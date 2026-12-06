@@ -61,6 +61,13 @@ int32 ASCVehicle::SendInteraction(const FString& SourceEntityId, FName Interacti
 bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What, int32 CallStop)
 {
     if (!Lifts.IsValidIndex(LiftIndex) || !Apply) return false;
+    // Review r10 #16: a call to a stop the lift does not have (or that its published value cannot carry) is refused before
+    // any claim, call or renewal.
+    if (CallStop != INDEX_NONE && (!Lifts[LiftIndex]->Stops.IsValidIndex(CallStop) || CallStop >= 62))
+    {
+        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_INPUT_REFUSED lift=%d stop=%d via=%s: no such stop (%d)"), LiftIndex, CallStop, What, Lifts[LiftIndex]->Stops.Num());
+        return false;
+    }
     // The denying arbiter while the ship's placement is not registered or is being torn down (review r4 #4, #5).
     ISCArbiter& Arbiter = SCGrants::ForNew(*this, ESCGrantKind::Lift);
     if (!Arbiter.IsShared()) return Apply();
@@ -69,6 +76,14 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
     FArbiterSession& State = GrantsForNew();
     const uint64 Serial = State.Serial;
     FLiftGrant& Grant = State.LiftGrants.FindOrAdd(LiftIndex);
+    if (Grant.bHeld && !Grant.bPending && Arbiter.Holds(Key))
+    {
+        // Review r10 #15 (§5): the registrar's word now (holder, fence, expiry), never the cached hold alone. Lost: the hold
+        // is claimed again (below); unknown: the input is refused.
+        const ELiftAuthority Now = LiftAuthority(LiftIndex, Grant.Fence);
+        if (Now == ELiftAuthority::Unknown) return false;
+        if (Now == ELiftAuthority::Lost) Grant.bHeld = false;
+    }
     if (Grant.bHeld && !Grant.bPending && Arbiter.Holds(Key))
     {
         const bool bApplied = Apply(); // outside code: the grant is found again after it (I3)
@@ -115,7 +130,8 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
             for (int32 I = 0; I < Inputs.Num(); ++I)
             {
                 const FLiftGrant* Now = Self->LiftGrantIn(LiftIndex, Serial);
-                if (!Now || Now->ClaimId != ClaimId || !Now->bHeld)
+                // Review r10 #15: a delayed input runs only while the registrar still says this claim holds the lift.
+                if (!Now || Now->ClaimId != ClaimId || !Now->bHeld || Self->LiftAuthority(LiftIndex, O.Epoch) != ELiftAuthority::Holds)
                 {
                     UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_GRANT lift=%d claim=%llu ended before input %d of %d: the rest dropped"), LiftIndex,
                            (unsigned long long)ClaimId, I, Inputs.Num());

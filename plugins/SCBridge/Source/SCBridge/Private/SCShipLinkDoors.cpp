@@ -587,15 +587,18 @@ bool ASCVehicle::ReadDoorSnapshot(int32 Index, const FSCGrantKey& Key, FDoorSnap
     return !Out.bWritten || SCGrants::DecodeDoor(View.Value, Out.Bits.bOpen, Out.Bits.bLocked);
 }
 
-bool ASCVehicle::RegistrarDoorLock(int32 Door, bool& bOutLocked) const
+bool ASCVehicle::RegistrarDoorLock(int32 Door, bool& bOutLocked, TOptional<uint64>* OutFence) const
 {
-    // Review r9 #19: the registrar read as IssueDoorGrant reads it (ReadDoorSnapshot: never written is the authored rest,
-    // unlocked), and an unavailable snapshot stays unavailable (never the rendered bit). A door that is not strict: its own.
+    // Review r9 #19, r10 #12: the registrar read as IssueDoorGrant reads it (ReadDoorSnapshot: never written is the authored
+    // rest, unlocked), for every shared door (a legacy one too), and an unavailable snapshot stays unavailable (never the
+    // rendered bit). Its epoch is the fence a caller binds its own check to. A local door: its own lock, no fence.
     bOutLocked = IsDoorLocked(Door);
-    if (!IsStrictDoor(Door)) return true;
+    if (OutFence) OutFence->Reset();
+    if (!Doors.IsValidIndex(Door) || !SCGrants::For(*this, ESCGrantKind::Door).IsShared()) return true;
     FDoorSnapshot Snap;
     if (!ReadDoorSnapshot(Door, SCGrants::DoorKey(*this, Door), Snap)) return false;
     bOutLocked = Snap.Bits.bLocked;
+    if (OutFence) *OutFence = Snap.Epoch;
     return true;
 }
 
@@ -616,16 +619,21 @@ bool ASCVehicle::IsOwnerCargoOpen(int32 Index, bool bOpen, bool bCargoAccess, FN
            !IsLiftDriven(Doors[Index].Rig.Get()) && !IsSecurePending(Index);
 }
 
-bool ASCVehicle::LiftAuthorityNow(int32 LiftIndex, uint64 Fence) const
+bool ASCVehicle::LiftAuthorityNow(int32 LiftIndex, uint64 Fence) const { return LiftAuthority(LiftIndex, Fence) == ELiftAuthority::Holds; }
+
+ASCVehicle::ELiftAuthority ASCVehicle::LiftAuthority(int32 LiftIndex, uint64 Fence) const
 {
     // Read from the registrar now (never the cached hold): this actor holds the lift under that fence, unexpired. The lift's
     // own arbiter (WP-F9 §5, per resource): an environment's lift in a bundle world is local, so its operator always holds
     // it (the per-actor arbiter would read a lift key the shared arbiter never holds and drop the lift's consequences).
     ISCArbiter& Arbiter = SCGrants::For(*this, ESCGrantKind::Lift);
-    if (!Arbiter.IsShared()) return true;
+    if (!Arbiter.IsShared()) return ELiftAuthority::Holds;
+    if (!Lifts.IsValidIndex(LiftIndex)) return ELiftAuthority::Lost;
     FSCGrantView View;
-    return Lifts.IsValidIndex(LiftIndex) && Arbiter.Read(SCGrants::LiftKey(*this, LiftIndex), View) &&
-           View.Holder == Arbiter.Actor() && View.Holder != 0 && (!Fence || View.Epoch == Fence) && (!View.Expires || View.Expires > View.Tick);
+    if (!Arbiter.Read(SCGrants::LiftKey(*this, LiftIndex), View)) return ELiftAuthority::Unknown; // review r10: no read, no verdict
+    return View.Holder == Arbiter.Actor() && View.Holder != 0 && (!Fence || View.Epoch == Fence) && (!View.Expires || View.Expires > View.Tick)
+        ? ELiftAuthority::Holds
+        : ELiftAuthority::Lost;
 }
 
 TFunction<void(TFunction<void()> Submit)> ASCVehicle::DoorCorrectionTestHook;
@@ -694,11 +702,12 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
     while (Queue && !Queue->IsEmpty() && !(*Queue)[0].bInFlight)
     {
         const FDoorGrant Head = (*Queue)[0]; // a copy: the check below may call a door-use query (outside code)
-        if (Head.Lift != INDEX_NONE && !LiftAuthorityNow(Head.Lift, Head.LiftFence))
-        {
-            AnswerHead(TEXT("Lift control ended"));
-            continue;
-        }
+        if (Head.Lift != INDEX_NONE)
+            if (const ELiftAuthority A = LiftAuthority(Head.Lift, Head.LiftFence); A != ELiftAuthority::Holds)
+            {
+                AnswerHead(A == ELiftAuthority::Unknown ? TEXT("Grant service unavailable") : TEXT("Lift control ended")); // review r10
+                continue;
+            }
         const FString Answer = Head.bCheck ? DoorOrderRefusalAt(Index, Head.Action, Head.Actor, Head.LocalUse, Snap.Bits.bLocked) : FString();
         Queue = DoorQueue(Index, Serial);
         if (!Queue || Queue->IsEmpty() || (*Queue)[0].OrderId != Head.OrderId) continue; // moved under the check: resolved again

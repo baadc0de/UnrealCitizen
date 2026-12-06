@@ -258,12 +258,17 @@ bool USCCargoSubsystem::RequestAccess(USCCargoGridComponent* Grid, bool bOpen, d
     if (Grid->Kind == ESCCargoGridKind::Vehicle && Requester.IsNone()) Requester = State->Player;
     ASCVehicle* Vehicle = Grid->OwnerVehicle.Get();
     const auto* ShipLink = USCShipLinkSubsystem::Get(this);
+    // Review r10 #12 (§5): the access doors' locks as orders resolve them (the registrar snapshot, never the rendered bit); an
+    // unavailable snapshot refuses.
+    bool bUnavailable = false;
     if (bOpen && Grid->Kind == ESCCargoGridKind::Vehicle && Vehicle && Grid->AccessDoors.ContainsByPredicate([&](int32 Door) {
-        return Vehicle->ShipDoors.IsValidIndex(Door) &&
-            (Vehicle->ShipDoors[Door].bLocked || Vehicle->HasCargoRelock(Door));
-    }) && (!ShipLink || ShipLink->RoleOf(Requester, Vehicle) != ESCShipRole::Owner))
+        bool bLocked = false;
+        if (!Vehicle->ShipDoors.IsValidIndex(Door)) return false;
+        if (!Vehicle->RegistrarDoorLock(Door, bLocked)) bUnavailable = true;
+        return bUnavailable || bLocked || Vehicle->HasCargoRelock(Door);
+    }) && (bUnavailable || !ShipLink || ShipLink->RoleOf(Requester, Vehicle) != ESCShipRole::Owner))
     {
-        if (OutRefusal) *OutRefusal = TEXT("Hold locked by owner");
+        if (OutRefusal) *OutRefusal = bUnavailable ? TEXT("Grant service unavailable") : TEXT("Hold locked by owner");
         return false;
     }
     if (Grid->bAccessRule && bOpen && !Grid->bAccessOpened)

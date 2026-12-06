@@ -479,13 +479,15 @@ void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
             State.LastInside = Now;
             State.ExitDelay = FMath::Max(State.ExitDelay, Sensor.ExitDelay);
             if (IsDoorOpen(Door)) continue;
-            // Review r9 #7 (I2): the sensor's open counts once it is accepted, in the session it was made in (a replacement
-            // session clears it with the rest of the per-session state).
+            // Review r9 #7, r10 #14 (I2): the sensor's open counts only once its own write is accepted (never an open another actor
+            // made, which the snapshot already shows), in the session it was made in.
             const uint64 Serial = GrantsForNew().Serial;
-            OrderShipDoor(Door, ESCShipDoorAction::Open, ShipLinkPlayer(), PlayerWorld, [Weak = TWeakObjectPtr<ASCVehicle>(this), Door, Serial](const FString& Why) {
-                if (ASCVehicle* Self = Weak.Get(); Self && Why.IsEmpty())
-                    if (FArbiterSession* S = Self->Grants(Serial)) S->SensorOpened.Add(Door);
-            });
+            RequestDoorGrant(Door, ESCShipDoorAction::Open, ShipLinkPlayer(), PlayerWorld, {}, true, {},
+                             [Weak = TWeakObjectPtr<ASCVehicle>(this), Door, Serial](uint64) {
+                                 if (ASCVehicle* Self = Weak.Get())
+                                     if (FArbiterSession* S = Self->Grants(Serial)) S->SensorOpened.Add(Door);
+                             },
+                             /*bOnlyAfterOwnWrite=*/true);
         }
     }
     TArray<int32> Left;

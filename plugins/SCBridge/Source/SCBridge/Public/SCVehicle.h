@@ -306,8 +306,9 @@ public:
     void SetCargoRelockForTests(int32 Door, bool bOn);
     /** Tests (review r9 #7): the door counts as opened by a sensor the player left at Now 0, with that exit delay. */
     void MarkOpenedBySensorForTests(int32 Door, float ExitDelay);
-    /** Review r9 #19: the door's lock bit as orders resolve it (strict: the registrar snapshot's); false: unavailable. */
-    bool RegistrarDoorLock(int32 Door, bool& bOutLocked) const;
+    /** Review r9 #19, r10 #12: the door's lock bit as orders resolve it (a shared door: the registrar snapshot's, with its epoch
+     *  in OutFence; a local door: its own); false: the snapshot is unavailable. */
+    bool RegistrarDoorLock(int32 Door, bool& bOutLocked, TOptional<uint64>* OutFence = nullptr) const;
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
     int32 DoorCorrections = 0, DoorCorrectionsDenied = 0;
     /** WP-F9 §5: strict doors whose presentation did not take a granted target (reported, never written back). */
@@ -629,6 +630,9 @@ public:
     bool IsLiftSettled(int32 LiftIndex) const;
     /** Read from the registrar now: this actor holds lift LiftIndex under Fence (0: any of its fences), unexpired. */
     bool LiftAuthorityNow(int32 LiftIndex, uint64 Fence) const;
+    /** Review r10 #15 (I4): the same read with its third answer: a read that did not succeed is Unknown, never "not held". */
+    enum class ELiftAuthority : uint8 { Holds, Lost, Unknown };
+    ELiftAuthority LiftAuthority(int32 LiftIndex, uint64 Fence) const;
     /** The lift whose own consequences (Host.Emit) are being delivered (INDEX_NONE: none). */
     int32 EmittingLift = INDEX_NONE;
     /** Lifts this instance stopped operating while their carriage was moving (tests). */

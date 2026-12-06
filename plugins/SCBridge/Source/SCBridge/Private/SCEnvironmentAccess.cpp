@@ -234,7 +234,8 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
             if (Door == INDEX_NONE) continue;
             // WP-F9 §5 (environment access): strict, the lock bit is the registrar snapshot's, as IssueDoorGrant reads it.
             bool bLocked = false;
-            if (!Vehicle->RegistrarDoorLock(Door, bLocked))
+            TOptional<uint64> Fence;
+            if (!Vehicle->RegistrarDoorLock(Door, bLocked, &Fence))
             {
                 Result.Refusal = TEXT("Grant service unavailable");
                 continue;
@@ -250,8 +251,13 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
             }
             // WP-N5b: the access door opens under its fence (a cargo open is the door's write like an order).
             // Already open there, it succeeds without a write (resolved against the registrar, not this presentation).
-            if (!Vehicle->FencedDoorPlay(Door, true, R.Requester, !R.Requester.IsNone()))
+            // Review r10 #12: the open is fenced on the snapshot the role check read (an owner's lock since then makes it fail its
+            // fence, never open a locked door); #13: a refused door is the access's refusal, never a grid reported open.
+            if (!Vehicle->FencedDoorPlay(Door, true, R.Requester, !R.Requester.IsNone(), 0.f, {}, Fence))
+            {
+                Result.Refusal = TEXT("Access door refused");
                 continue;
+            }
         }
         else if (!Vehicle->PlayClipAt(BestClip, Rig, 1.f)) continue;
         FSCAccessMove& Move = Result.Moves.AddDefaulted_GetRef();
