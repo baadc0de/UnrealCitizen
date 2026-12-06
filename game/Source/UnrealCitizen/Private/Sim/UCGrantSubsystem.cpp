@@ -388,7 +388,8 @@ uint64 UUCGrantSubsystem::ObservedEpoch(const FSCGrantKey& Key) const
 uint32 UUCGrantSubsystem::ReadView(uint32 Kind, uint64 Resource, uint64 Request, UcGrantView& V) const
 {
     V = UCSim::Record<UcGrantView>();
-    if (!Session || DeferredFailCode) return UC_STOPPED;
+    // Review r9 #16 (I4): the combined failure predicate (the arbiter's own, and a failure the sim raised).
+    if (!Session || FailurePending()) return UC_STOPPED;
     uint32 Rc = UC_BUSY;
     for (int32 I = 0; I < 64 && Rc == UC_BUSY; ++I) Rc = Session->GrantRead(Kind, Resource, ActorId, Request, V);
     // Review r6 #5: a terminal error stops this session's work at once, from wherever it was first seen; it is applied at
@@ -468,7 +469,7 @@ bool UUCGrantSubsystem::IsPending(const FSCGrantKey& Key) const
 
 void UUCGrantSubsystem::RegisterSeats(TConstArrayView<FSCGrantSeat> Seats)
 {
-    if (!Session || Seats.IsEmpty()) return;
+    if (!Session || FailurePending() || Seats.IsEmpty()) return; // review r9 #16: nothing reaches the registrar while failing
     TArray<UcSeatSpec> Specs;
     for (const FSCGrantSeat& S : Seats)
     {
@@ -479,6 +480,7 @@ void UUCGrantSubsystem::RegisterSeats(TConstArrayView<FSCGrantSeat> Seats)
     }
     const uint32 Rc = UCSim::Call(UCSim::Api()->registrar_seats, RegistrarToken(), Specs.GetData(), uint32(Specs.Num()));
     Count.SeatsRegistered += Rc == UC_OK ? Specs.Num() : 0;
+    if (IsTerminalCode(Rc)) NoteTerminal(Rc, TEXT("seats")); // review r9 #16: a terminal result stops the session's work
     UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SEATS actor=%llu seats=%d ship=%s code=%s"), (unsigned long long)ActorId, Specs.Num(), *Hex(Seats[0].Ship),
            UCSim::CodeName(Rc));
 }
@@ -498,8 +500,12 @@ uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
         // route) is refused here; releases and renewals go on.
         UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_REFUSED actor=%llu %s %s %s: the ship's placement is being torn down"), (unsigned long long)ActorId,
                OpName(R.Operation), SCGrants::KindName(R.Key.Kind), *Hex(R.Key.Id));
-        ++Count.Denied;
-        return Answer(R, FSCGrantOutcome());
+        // Review r9 #18: a local refusal (the admission gate), told as one: no registrar terminal, no registrar denial counted.
+        ++Count.RefusedLocally;
+        FSCGrantOutcome O;
+        O.bImmediate = true;
+        O.bRefusedLocally = true;
+        return Answer(R, O);
     }
     if (!Session || FailurePending())
     {
@@ -854,11 +860,17 @@ void UUCGrantSubsystem::Pump()
             // was lost goes on as the same request (an exact retry).
             UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_REFUSED actor=%llu id=%llu %s %s %s: the ship's placement is being torn down (at its first admission)"),
                    (unsigned long long)ActorId, (unsigned long long)R.Id, OpName(R.Operation), SCGrants::KindName(R.Key.Kind), *Hex(R.Key.Id));
+            // Review r9 #18: refused locally, never told as a registrar terminal (none was made).
             FUCGrantRecord Refused = MoveTemp(R);
             Queue.RemoveAt(0);
-            UcGrantView None = UCSim::Record<UcGrantView>();
-            None.terminal = UC_DENIED;
-            Resolve(Refused, None, PumpEpoch);
+            ++Count.RefusedLocally;
+            if (!Refused.bAbandoned)
+            {
+                FSCGrantOutcome O;
+                O.bRefusedLocally = true;
+                O.Request = Refused.Id;
+                PostDone(MoveTemp(Refused.Done), O, Refused.AnswerId());
+            }
             continue;
         }
         if (R.Purpose == FUCGrantRecord::EPurpose::Pose && R.Epoch != MyPoseEpoch)
@@ -983,6 +995,11 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
     O.bSeated = View.movement == UC_SEATED;
     O.FlightShip = View.flight_ship;
     O.FlightEpoch = View.flight_epoch;
+    // Review r9 #12 (I4): the receipt, taken here at the decision and carried with the queued completion.
+    O.bAdmitted = R.bAdmitted;
+    O.AdmissionTick = R.Admission.tick;
+    O.DueTick = R.Admission.due_tick;
+    O.RegistrarTerminal = View.terminal;
     // The view is the registrar's state now, the terminal the state at the decision. A success the resource has moved on
     // from (an expired claim another actor took, a write a later one superseded) is no authority to act on.
     const bool bClaimLike = R.Operation == UC_CLAIM && R.Purpose == FUCGrantRecord::EPurpose::Request;
@@ -1245,9 +1262,11 @@ void UUCGrantSubsystem::LoseHoldForTests(const FSCGrantKey& Key)
 int32 UUCGrantSubsystem::DropQueuedUses(const FSCGrantKey& Key)
 {
     // Review r6 #4: taken out of the live queue as one batch first, then each caller's answer queued (in queue order).
+    // Review r9 #13 (I4): only uses never admitted; one the registrar accepted (its acknowledgement lost, bDropAck) may have
+    // been applied: it stays queued and is retried exactly (its id and payload), and answered with the registrar's decision.
     TArray<FUCGrantRecord> Batch;
     for (int32 I = 0; I < Queue.Num();)
-        if (Queue[I].Key == Key && Queue[I].Operation == UC_USE && !Queue[I].bAdmitted)
+        if (Queue[I].Key == Key && Queue[I].Operation == UC_USE && !Queue[I].bAdmitted && !Queue[I].bDropAck)
         {
             Batch.Add(MoveTemp(Queue[I]));
             Queue.RemoveAt(I);

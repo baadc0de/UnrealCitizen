@@ -53,6 +53,11 @@ struct FSCGrantOutcome
     bool bUnknown = false;
     /** Review r9 #18: refused by this instance before it reached the registrar (the admission gate): no registrar terminal. */
     bool bRefusedLocally = false;
+    /** Review r9 #12: the decision's immutable receipt, taken when it was decided (never read back from bounded history):
+     *  admitted, its admission and due ticks, and the registrar's own terminal (0: none, a local answer). */
+    bool bAdmitted = false;
+    uint64 AdmissionTick = 0, DueTick = 0;
+    uint32 RegistrarTerminal = 0;
     /** The requesting actor's pose after the decision (seat requests): seated or walking, and its epoch. */
     bool bSeated = false;
     /** The request (0 inside the call), the resource epoch it was decided at and the effective tick. */

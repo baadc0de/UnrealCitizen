@@ -294,10 +294,12 @@ void FUCShipIdentity::Register(FUCPlacement& InP)
         // Registration (§4.1): strict sessions only; a refusal fails the placement, which is torn down (§3.5).
         FString Vanished;
         const uint64 Token = InP.Token, Bound = Epoch;
+        const EUCPlacementState Expected = InP.State;
         const bool bStands = !OnBeforeRegister || OnBeforeRegister(InP, Vanished);
-        // Review r8 (I3): the owner's call may run other code: the placement is found again before it is written.
+        // Review r8 (I3): the owner's call may run other code: the placement is found again before it is written. Review r9
+        // #11: and only in the state it was in (a teardown started from the hook moved it on: it is not registered).
         FUCPlacement* Found = Reacquire(Token, Bound);
-        if (!Found || Stopped()) return;
+        if (!Found || Stopped() || Found->State != Expected) return;
         FUCPlacement& P = *Found;
         if (!bStands)
         {
@@ -322,6 +324,15 @@ void FUCShipIdentity::Register(FUCPlacement& InP)
             {
                 ++RegistrationCount; // tests: a call reached the registrar
                 Rc = Session->Register(P.Id, P.Generation, P.Rows, H);
+            }
+            // Review r9 #14 (I4): a terminal code is no placement refusal: the stop is published and the operation leaves (no
+            // teardown hooks run on a session that is failing).
+            if (IsTerminalTransport(Rc))
+            {
+                UE_LOG(LogUCShipIdentity, Warning, TEXT("UCSIM_PLACEMENT registration token=%llu id=%s returned %s; stopped"), (unsigned long long)P.Token,
+                       *UCSim::IdString(P.Id), UCSim::CodeName(Rc));
+                if (OnTerminal) OnTerminal(Rc, TEXT("a registration returned a terminal code"));
+                return;
             }
             // UC_BUSY changes nothing (a step held the session): the registration is retried on the next latches, up to
             // the admission bound; any other refusal fails the placement.
@@ -463,6 +474,12 @@ void FUCShipIdentity::Gone(FUCPlacement& P)
 
 const FName FUCShipIdentity::ProducerLeaving(TEXT("sim_ship_leaving"));
 
+bool FUCShipIdentity::IsTerminalTransport(uint32 Rc)
+{
+    // As the arbiter classifies them (ucsim.h): no retry recovers from these.
+    return Rc == UC_PANIC || Rc == UC_POISONED || Rc == UC_STOPPED || Rc == UC_INCOMPATIBLE || Rc == UC_UNSUPPORTED;
+}
+
 FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
 {
     if (bSkipMembersLeaving && !P.bWaitMembers) return ELeave::None; // tests: a member that cannot leave (the destroy goes)
@@ -473,7 +490,19 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
     InjectMembersReadForTests = 0;
     const uint32 Rc = Injected ? Injected : Session ? Session->Read(UCSim::FreshCursor(), Full, 8) : UC_STOPPED;
     if (Rc == UC_BUSY) return ELeave::Retry;
-    if (Rc != UC_OK && Rc != UC_RESYNC) return ELeave::None; // a terminal session: the destroy goes, the fail-closed path decides
+    if (Rc != UC_OK && Rc != UC_RESYNC)
+    {
+        // Review r9 #14 (I4): only a successful read establishes an empty frame. A terminal code stops the session's work now
+        // (no destroy goes); anything else is read again at the next latch.
+        if (IsTerminalTransport(Rc))
+        {
+            UE_LOG(LogUCShipIdentity, Warning, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s: the membership read returned %s; stopped"), (unsigned long long)P.Token,
+                   *UCSim::IdString(P.Id), UCSim::CodeName(Rc));
+            if (OnTerminal) OnTerminal(Rc, TEXT("a teardown's membership read returned a terminal code"));
+            return ELeave::Stop;
+        }
+        return ELeave::Retry;
+    }
     const UcEntityView* Ship = Full.Find(P.Id);
     const UcFrame* Own = Full.Frames.FindByPredicate([&P](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == P.Id; });
     if (!Ship || !Own) return ELeave::None;
@@ -546,7 +575,8 @@ void FUCShipIdentity::LeaveOrDestroy(FUCPlacement& InP)
         }
         return;
     }
-    // Step 2, reconciled at every latch until no member is aboard (never on the strength of one submission).
+    // Step 2, reconciled at every latch until no member is aboard (never on the strength of one submission). A terminal read
+    // (Stop) leaves the operation: the owner applies the failure.
     if (MembersLeave(P) != ELeave::None)
     {
         P.bLeavingPending = true;

@@ -201,6 +201,8 @@ public:
     {
         int32 Submitted = 0, Admitted = 0, Granted = 0, Denied = 0, DuplicateTerminals = 0, Busy = 0, Full = 0, Invalid = 0;
         int32 DroppedAcks = 0, RetriedSame = 0, RetriedDiffer = 0, Renewals = 0, RenewDenied = 0, Lost = 0;
+        /** Review r9 #18: refused by the admission gate (no registrar terminal; not counted as denied). */
+        int32 RefusedLocally = 0;
         int32 PoseSamples = 0, PoseGranted = 0, StaleSamplesDropped = 0, StaleSamplesDenied = 0, RemoteDoors = 0, SeatsRegistered = 0;
         int32 Superseded = 0, Abandoned = 0, Unknown = 0, ReleaseRetries = 0, RemoteLifts = 0, OpenFailures = 0;
         int32 RegistrarReleases = 0, ReleasesNotHeld = 0, SessionFailures = 0, DeferredReleases = 0, DeferredAbandoned = 0;

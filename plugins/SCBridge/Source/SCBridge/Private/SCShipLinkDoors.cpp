@@ -580,14 +580,13 @@ bool ASCVehicle::ReadDoorSnapshot(int32 Index, const FSCGrantKey& Key, FDoorSnap
 
 bool ASCVehicle::RegistrarDoorLock(int32 Door, bool& bOutLocked) const
 {
+    // Review r9 #19: the registrar read as IssueDoorGrant reads it (ReadDoorSnapshot: never written is the authored rest,
+    // unlocked), and an unavailable snapshot stays unavailable (never the rendered bit). A door that is not strict: its own.
     bOutLocked = IsDoorLocked(Door);
-    if (SCGrants::IsBundleWorld(this))
-    {
-        FSCGrantView Snap;
-        bool bSnapOpen = false, bSnapLocked = false;
-        if (SCGrants::For(*this, ESCGrantKind::Door).Read(SCGrants::DoorKey(*this, Door), Snap) && SCGrants::DecodeDoor(Snap.Value, bSnapOpen, bSnapLocked))
-            bOutLocked = bSnapLocked;
-    }
+    if (!IsStrictDoor(Door)) return true;
+    FDoorSnapshot Snap;
+    if (!ReadDoorSnapshot(Door, SCGrants::DoorKey(*this, Door), Snap)) return false;
+    bOutLocked = Snap.Bits.bLocked;
     return true;
 }
 
@@ -933,9 +932,10 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
             if (!Snap.Bits.bOpen && Snap.Bits.bLocked) continue; // satisfied: nothing written
             if (!Snap.Bits.bOpen)
             {
-                // Closed and unlocked: no close is needed; the lock goes directly, fenced on the observed epoch.
-                Result.bPending = true;
-                RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false, Snap.Epoch);
+                // Closed and unlocked: no close is needed; the lock goes directly, fenced on the observed epoch. Review r9 #18:
+                // pending only when it was queued (an order refused at once, the admission gate's included, is told).
+                Result.Refusal = RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false, Snap.Epoch);
+                Result.bPending = Result.Refusal.IsEmpty() && IsDoorGrantPending(Id);
                 continue;
             }
             // Open: the close is ordered (the doorway-occupied check is a local veto), and the lock follows its granted
@@ -954,6 +954,7 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
                     Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false, Terminal);
                 }
             });
+            Result.bPending = Result.Refusal.IsEmpty(); // review r9 #18: queued work only
             continue;
         }
         if (IsDoorOpen(Id) && DoorwayOccupied(Id))

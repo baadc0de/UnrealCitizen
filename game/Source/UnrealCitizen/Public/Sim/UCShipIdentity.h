@@ -99,6 +99,9 @@ public:
 
     /** A broken invariant (§3.4): (lane, request, why). The owner closes the session through its fail-closed path. */
     TFunction<void(uint64, uint64, const FString&)> OnFailClosed;
+    /** Review r9 #14 (I4): a terminal transport code at one of the ledger's own registrar or session calls (a teardown's
+     *  membership read, a registration): (code, why). The owner publishes the stop; the operation leaves at once. */
+    TFunction<void(uint32, const FString&)> OnTerminal;
     /** Stamped and registered (Live), and Gone. */
     TFunction<void(const FUCPlacement&)> OnStamped, OnGone;
     /** Teardown steps 1 and 3 (§3.5): flight input and orders stop, held grants are released (the owner's). Step 2, the
@@ -130,8 +133,9 @@ public:
      *  (no placement processed, no registrar call) until the owner applies it. */
     TFunction<bool()> FailurePending;
     bool Stopped() const { return bHalted || (FailurePending && FailurePending()); }
-    /** Review r8 (I3): a placement found again by its token, in the session it was found in (nullptr: gone, or the ledger
-     *  rebound); every write to a placement after a call into its owner goes through it. */
+    /** Review r8 (I3): a placement found again by its token, in the session it was found in (nullptr: no entry, or the ledger
+     *  rebound). An entry is kept after Gone (a tombstone), so a caller checks the state it expects as well (review r9 #11);
+     *  every write to a placement after a call into its owner goes through it. */
     FUCPlacement* Reacquire(uint64 Token, uint64 BoundEpoch) { return BoundEpoch == Epoch ? Placements.Find(Token) : nullptr; }
 
     /** Tests: the next N retirements are answered UC_BUSY (registrar contention). */
@@ -195,8 +199,11 @@ private:
     /** Step 2 of a teardown: reframe the members of P's ship frame into the frame the ship is in, reconciled against the
      *  session's current view (None: no member aboard; Waiting: members aboard, their reframes in flight or retried; Retry:
      *  the view unavailable this latch). */
-    enum class ELeave : uint8 { None, Waiting, Retry };
+    /** None: no member aboard, read from a successful membership read only; Stop: the read returned a terminal code. */
+    enum class ELeave : uint8 { None, Waiting, Retry, Stop };
     ELeave MembersLeave(FUCPlacement& P);
+    /** A transport code no retry recovers from (review r9 #14). */
+    static bool IsTerminalTransport(uint32 Rc);
     /** The owner's steps, then the members step, then the destroy once no member is aboard; anything still in progress is
      *  reconciled again at the next latch. */
     void LeaveOrDestroy(FUCPlacement& P);

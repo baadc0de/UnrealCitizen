@@ -49,8 +49,12 @@ bool Id(const TSharedPtr<FJsonObject>& B, uint64& Out) { return UCSimGame::Resou
 /** Ids are 64-bit: sent as 16 hex digits (JSON numbers lose them). */
 bool UCSimGame::ResourceId(const TSharedPtr<FJsonObject>& B, uint64& Out)
 {
+    // Review r9 #20: the whole string is hexadecimal digits, at most 16 (a valid prefix never addresses another resource).
+    Out = 0;
     const FString S = Str(B, TEXT("id"));
-    if (S.IsEmpty()) return false;
+    if (S.IsEmpty() || S.Len() > 16) return false;
+    for (const TCHAR C : S)
+        if (!FChar::IsHexDigit(C)) return false;
     Out = FCString::Strtoui64(*S, nullptr, 16);
     return Out != 0;
 }
@@ -162,33 +166,17 @@ public:
             // decision, or "session closed" (unknown) when its session closes or fails first.
             struct FSettle
             {
-                bool bDone = false, bRecord = false, bAdmitted = false;
+                bool bDone = false;
                 FSCGrantOutcome O;
-                uint64 AdmissionTick = 0, DueTick = 0, TerminalEpoch = 0, EffectiveTick = 0, Holder = 0;
-                uint32 Terminal = 0;
             };
             const TSharedRef<FSettle> Settle = MakeShared<FSettle>();
-            // Review r8 #9: what the reply reports is captured with the settlement, from the record as it is when the answer is
-            // delivered (admitted or not, both admission ticks, the registrar's own terminal): history eviction changes nothing.
-            const TSharedRef<uint64> RequestRef = MakeShared<uint64>(0);
-            const TWeakObjectPtr<UUCGrantSubsystem> WeakForSettle = G;
-            const uint64 Request = G->Submit(K, Resource, Operation, Epoch, Value, [Settle, RequestRef, WeakForSettle](const FSCGrantOutcome& O) {
+            // Review r8 #9, r9 #12: what the reply reports is the decision's immutable receipt, carried in the queued completion
+            // (admitted, both admission ticks, the registrar's own terminal): history eviction, before or after delivery,
+            // changes nothing.
+            const uint64 Request = G->Submit(K, Resource, Operation, Epoch, Value, [Settle](const FSCGrantOutcome& O) {
                 Settle->bDone = true;
                 Settle->O = O;
-                if (const UUCGrantSubsystem* Arbiter = WeakForSettle.Get())
-                    if (const FUCGrantRecord* Rec = Arbiter->FindRecord(*RequestRef))
-                    {
-                        Settle->bRecord = true;
-                        Settle->bAdmitted = Rec->bAdmitted;
-                        Settle->AdmissionTick = Rec->Admission.tick;
-                        Settle->DueTick = Rec->Admission.due_tick;
-                        Settle->Terminal = Rec->Terminal;
-                        Settle->TerminalEpoch = Rec->View.terminal_epoch;
-                        Settle->EffectiveTick = Rec->View.effective_tick;
-                        Settle->Holder = Rec->View.holder;
-                    }
             });
-            *RequestRef = Request;
             // Review r6: refused at once (no session, a ship whose placement is not live): its answer goes to the delivery point.
             if (!Request || UUCGrantSubsystem::IsAnswerHandle(Request)) return Reply(Fail(TEXT("not queued")));
             bool bWait = false;
@@ -212,14 +200,16 @@ public:
                     // bounded history), the admission ticks added while the record is still there.
                     // Review r8 #9: every field from the settlement (captured at delivery), never the history read now.
                     const FSCGrantOutcome& D = Settle->O;
-                    O->SetBoolField(TEXT("admitted"), Settle->bAdmitted);
-                    O->SetNumberField(TEXT("admission_tick"), double(Settle->AdmissionTick));
-                    O->SetNumberField(TEXT("due_tick"), double(Settle->DueTick));
-                    O->SetStringField(TEXT("terminal"), UCSim::DispositionName(Settle->bRecord ? Settle->Terminal : D.bGranted ? UC_GRANTED : UC_DENIED));
+                    O->SetBoolField(TEXT("admitted"), D.bAdmitted);
+                    O->SetNumberField(TEXT("admission_tick"), double(D.AdmissionTick));
+                    O->SetNumberField(TEXT("due_tick"), double(D.DueTick));
+                    // A local refusal (the admission gate, review r9 #18) has no registrar terminal and says so.
+                    O->SetStringField(TEXT("terminal"), D.RegistrarTerminal ? FString(UCSim::DispositionName(D.RegistrarTerminal)) : FString(TEXT("none")));
+                    O->SetBoolField(TEXT("refused_locally"), D.bRefusedLocally);
                     O->SetBoolField(TEXT("superseded"), D.bSuperseded);
-                    O->SetNumberField(TEXT("terminal_epoch"), double(Settle->bRecord ? Settle->TerminalEpoch : D.Epoch));
-                    O->SetNumberField(TEXT("effective_tick"), double(Settle->bRecord ? Settle->EffectiveTick : D.Tick));
-                    O->SetNumberField(TEXT("holder"), double(Settle->bRecord ? Settle->Holder : D.Holder));
+                    O->SetNumberField(TEXT("terminal_epoch"), double(D.Epoch));
+                    O->SetNumberField(TEXT("effective_tick"), double(D.Tick));
+                    O->SetNumberField(TEXT("holder"), double(D.Holder));
                     return Okay(O);
                 }
                 if (!R) return Fail(TEXT("the request has no record (its session closed)"));

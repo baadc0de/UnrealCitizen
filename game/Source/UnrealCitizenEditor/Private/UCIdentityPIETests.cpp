@@ -3984,7 +3984,8 @@ bool FUCIdentityPIERawShipQueuedGateTest::RunTest(const FString&)
 {
     // Review r6 #8: a raw claim of a ship seat queued while the ship is live (the registrar busy: nothing admitted), then the
     // placement torn down: the gate is checked again before the claim's first admission and it is refused, never sent
-    // (before: checked at the enqueue only, the claim reached the registrar after the teardown had started).
+    // (before: checked at the enqueue only, the claim reached the registrar after the teardown had started). Review r9 #18: a
+    // local refusal, answered without a registrar terminal (its record leaves the queue unsent; none is made up).
     if (!NeedsRoute(*this)) return true;
     const TSharedRef<FRun> R = MakeShared<FRun>();
     Begin(this, R);
@@ -3993,6 +3994,7 @@ bool FUCIdentityPIERawShipQueuedGateTest::RunTest(const FString&)
     Do([this, R] {
         const FUCPlacement* X = P(R, TEXT("golem"));
         R->Values.Add(TEXT("pilot"), (X->Handle << 24) | PilotLocal(*X));
+        R->Values.Add(TEXT("refused0"), uint64(R->G()->Counts().RefusedLocally));
         R->G()->InjectSubmitCode(UC_BUSY, 100000000);
         RawShipSeatClaim(R, TEXT("raw"), R->Values[TEXT("pilot")]);
         TestEqual(TEXT("the raw claim queued while live"), R->Values[TEXT("raw.ok")], uint64(1));
@@ -4002,11 +4004,10 @@ bool FUCIdentityPIERawShipQueuedGateTest::RunTest(const FString&)
         TestTrue(TEXT("teardown"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("golem")], Error));
         R->G()->InjectSubmitCode(UC_BUSY, 0);
     });
-    Step(this, TEXT("the raw claim decided"), 30, [R] { return RecordDecided(R, TEXT("raw")); });
+    Step(this, TEXT("the raw claim refused"), 30, [R] { return uint64(R->G()->Counts().RefusedLocally) > R->Values[TEXT("refused0")]; });
     Do([this, R] {
-        const FUCGrantRecord* Rec = R->G()->FindRecord(R->Values[TEXT("raw.request")]);
-        TestTrue(TEXT("refused at its first admission"), Rec && Rec->Terminal != UC_GRANTED);
-        TestTrue(TEXT("never sent"), Rec && Rec->Submits == 0);
+        TestEqual(TEXT("refused locally at its first admission"), uint64(R->G()->Counts().RefusedLocally) - R->Values[TEXT("refused0")], uint64(1));
+        TestTrue(TEXT("never sent, and no registrar terminal recorded for it"), !R->G()->FindRecord(R->Values[TEXT("raw.request")]));
         FSCGrantView V;
         TestTrue(TEXT("the pilot seat never held"), R->G()->Read({ESCGrantKind::ShipSeat, R->Values[TEXT("pilot")]}, V) && V.Holder != R->Sim()->Actor());
     });

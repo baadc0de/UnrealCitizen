@@ -228,13 +228,32 @@ public:
                 return Reply(Fail(IdError));
             if (!Request && !Tick) return Reply(Fail(TEXT("request (+ entity) or tick is needed")));
             if (Request && !S->FindRequest(Entity, Request)) return Reply(Fail(TEXT("not a request of this game instance")));
-            if (Request) S->PinRequest(Entity, Request); // kept until this wait answers (not evicted at capacity)
             const double Start = FPlatformTime::Seconds();
             // Tied to this session generation: after a restart the same ids name another session's requests.
             const uint64 Generation = S->Generation();
             TWeakObjectPtr<UUCSimSubsystem> Weak = S;
+            // Review r9 #17 (I4): the request stays pinned (not evicted at capacity) for exactly the deferred wait's life: the pin
+            // is released when the wait's closure goes, answered or dropped unanswered by the server's stop, and only in the
+            // session generation it pinned in (r7 #14: a replacement's map is never touched).
+            struct FWaitPin
+            {
+                TWeakObjectPtr<UUCSimSubsystem> Sim;
+                uint64 Entity = 0, Request = 0, Generation = 0;
+                ~FWaitPin()
+                {
+                    if (UUCSimSubsystem* S = Sim.Get(); S && Request && S->Generation() == Generation) S->UnpinRequest(Entity, Request);
+                }
+            };
+            const TSharedRef<FWaitPin> Pin = MakeShared<FWaitPin>();
+            if (Request && S->PinRequest(Entity, Request))
+            {
+                Pin->Sim = S;
+                Pin->Entity = Entity;
+                Pin->Request = Request;
+                Pin->Generation = Generation;
+            }
             // A receipt or tick is seen at the latch of a later frame (the request was made at this one).
-            Host.Defer(TEXT("/sim/wait"), Num(B, TEXT("timeout_s"), 10), [Weak, Entity, Request, Tick, Start, Generation](bool bTimedOut) -> TSharedPtr<FJsonObject> {
+            Host.Defer(TEXT("/sim/wait"), Num(B, TEXT("timeout_s"), 10), [Weak, Entity, Request, Tick, Start, Generation, Pin](bool bTimedOut) -> TSharedPtr<FJsonObject> {
                 UUCSimSubsystem* Sim = Weak.Get();
                 if (!Sim) return Fail(TEXT("the session went away"));
                 if (Sim->Generation() != Generation)
@@ -247,14 +266,12 @@ public:
                 // Review r6 #10: settled once when its session closed (a fatal close keeps the generation) or is failing.
                 if (!Sim->HasSession() || Sim->IsFailPending())
                 {
-                    if (Request) Sim->UnpinRequest(Entity, Request);
                     return Fail(FString::Printf(TEXT("its session closed (generation %llu%s)"), (unsigned long long)Generation,
                                                 Sim->IsFailPending() ? TEXT(", failing") : TEXT("")));
                 }
                 const FUCSimRequest* Q = Request ? Sim->FindRequest(Entity, Request) : nullptr;
                 const bool bReached = Request ? (Q && Q->Terminals > 0) : uint64(Sim->View().Tick) >= Tick;
                 if (!bReached && !bTimedOut) return nullptr;
-                if (Request) Sim->UnpinRequest(Entity, Request);
                 // A receipt lost across a publication-history gap is reported as such, not as a result.
                 const bool bUnknown = Q && Q->Terminal == UCSim::OutcomeUnknown;
                 TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();

@@ -313,6 +313,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
         RequestFailSession(UC_POISONED, FString::Printf(TEXT("identity invariant on lane %s request %llu: %s"), *UCSim::IdString(Lane), (unsigned long long)Request, *Why));
     };
     LaneQueue.OnTerminal = [this](uint32 Code) { RequestFailSession(Code, TEXT("a submit returned a terminal code")); };
+    Ledger.OnTerminal = [this](uint32 Code, const FString& Why) { RequestFailSession(Code, Why); }; // review r9 #14
     // Teardown steps 1 and 3 (§3.5): nothing drives flight input in PR 1; the ship's held grants (its seats, lifts) go,
     // each through the runtime that holds it (review r2 finding 2): the first person's seat runtime releases its seat and
     // stands the character up once the release is decided (a claim in flight is abandoned), the vehicle releases its lifts.
@@ -531,7 +532,8 @@ void UUCSimSubsystem::PostLatch()
     if (Session && !bFailPending) TickActors();
     // Review r8 #14: the debug actor recreated here (its spawn notifies the world's subscribers inside this operation, which
     // enter no lifecycle), not inside the latch.
-    if (Session && bDebugWanted && !Debug.IsValid()) SetDebug(true, DebugAt, DebugScale);
+    // Review r9 #16 (I4): not once a failure is pending (TickActors may just have raised one).
+    if (Session && !bFailPending && !Ledger.Stopped() && bDebugWanted && !Debug.IsValid()) SetDebug(true, DebugAt, DebugScale);
 }
 
 void UUCSimSubsystem::SettleSurvivingVehicles()
@@ -976,7 +978,15 @@ uint64 UUCSimSubsystem::PlaceShipTyped(const UCCanon::FCanonContent& Vehicle, co
         }
     }
     const uint64 Id = RequestedId ? RequestedId : FreshShipId();
-    const uint64 Token = Ledger.Place(Id, C, R, ProducerShips, OutError);
+    uint64 Token = Ledger.Place(Id, C, R, ProducerShips, OutError);
+    // Review r9 #15 (I4): a terminal first submit (the failure now pending) or a halt fails the placement: no token, no
+    // actor job, the error told. A retryable admission keeps its pending token.
+    if (Token && (bFailPending || Ledger.Stopped()))
+    {
+        OutError = FString::Printf(TEXT("the placement's first submit stopped the session: %s"), bFailPending ? *PendingFailWhy : TEXT("the ledger halted"));
+        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_PLACEMENT token=%llu refused: %s"), (unsigned long long)Token, *OutError);
+        Token = 0;
+    }
     if (Token && !RequestedId) AdHoc.Add(Token, {C, R, 1});
     if (Token && Actor.IsSet())
     {
