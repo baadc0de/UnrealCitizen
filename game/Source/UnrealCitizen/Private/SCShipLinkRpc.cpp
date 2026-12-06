@@ -73,8 +73,8 @@ FObj SCShipLinkRpc::Snapshot(UWorld* World)
                 D->SetBoolField(TEXT("moving"), Ship->IsDoorPlaying(I));
                 D->SetBoolField(TEXT("grant_pending"), Ship->IsDoorGrantPending(I));
                 D->SetBoolField(TEXT("locked"), Ship->IsDoorLocked(I));
-                D->SetBoolField(TEXT("securing"), Info && Info->bSecurePending);
-                D->SetBoolField(TEXT("cargo_access"), Info && Info->bCargoRelock);
+                D->SetBoolField(TEXT("securing"), Ship->IsSecurePending(I));
+                D->SetBoolField(TEXT("cargo_access"), Ship->HasCargoRelock(I));
                 TArray<FString> PadStates;
                 for (const FSCScreenFace& Face : Ship->ScreenFaces)
                     if (const USCRigComponent* Rig = Ship->DoorForPanel(Face.Panel.Get()); Rig && Rig == Door.Rig.Get())

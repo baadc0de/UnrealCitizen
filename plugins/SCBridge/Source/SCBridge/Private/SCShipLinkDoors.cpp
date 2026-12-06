@@ -575,6 +575,19 @@ bool ASCVehicle::ReadDoorSnapshot(int32 Index, const FSCGrantKey& Key, FDoorSnap
     return !Out.bWritten || SCGrants::DecodeDoor(View.Value, Out.Bits.bOpen, Out.Bits.bLocked);
 }
 
+bool ASCVehicle::RegistrarDoorLock(int32 Door, bool& bOutLocked) const
+{
+    bOutLocked = IsDoorLocked(Door);
+    if (SCGrants::IsBundleWorld(this))
+    {
+        FSCGrantView Snap;
+        bool bSnapOpen = false, bSnapLocked = false;
+        if (SCGrants::For(*this, ESCGrantKind::Door).Read(SCGrants::DoorKey(*this, Door), Snap) && SCGrants::DecodeDoor(Snap.Value, bSnapOpen, bSnapLocked))
+            bOutLocked = bSnapLocked;
+    }
+    return true;
+}
+
 bool ASCVehicle::SyncDoorFromRegistrar(int32 Index, const FSCGrantKey& Key)
 {
     // Presentation only: the door shows the registrar's value (a refused presentation is tried again by the watch).

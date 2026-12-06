@@ -452,6 +452,20 @@ int32 ASCVehicle::DoorForRig(const USCRigComponent* Rig) const
         if (Doors[I].Rig == Rig) return I;
     return INDEX_NONE;
 }
+bool ASCVehicle::IsDoorOpenedBySensor(int32 Door) const
+{
+    const FSensorDoorState* State = SensorDoorStates.Find(Door);
+    return State && State->bOpenedBySensor;
+}
+
+void ASCVehicle::MarkOpenedBySensorForTests(int32 Door, float ExitDelay)
+{
+    FSensorDoorState& State = SensorDoorStates.FindOrAdd(Door);
+    State.LastInside = 0;
+    State.ExitDelay = ExitDelay;
+    State.bOpenedBySensor = true;
+}
+
 void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
 {
     for (const FSCDoorSensor& Sensor : DoorSensors)

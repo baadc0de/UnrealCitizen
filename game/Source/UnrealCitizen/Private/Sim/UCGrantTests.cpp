@@ -292,11 +292,11 @@ bool FUCGrantImmediateUnlockTest::RunTest(const FString&)
     Ship->Doors.AddDefaulted_GetRef().Rig = Rig;
     Ship->BuildShipDoors();
     TestFalse(TEXT("the test world's ship uses the immediate arbiter"), SCGrants::For(Ship).IsShared());
-    Ship->ShipDoors[0].bSecurePending = true;
+    Ship->SetSecurePendingForTests(0, true);
     TestFalse(TEXT("the door is unlocked"), Ship->IsDoorLocked(0));
     const FString Result = Ship->RequestDoorGrant(0, ESCShipDoorAction::Unlock, NAME_None, {}, {}, false);
     TestEqual(TEXT("the unlock is accepted inside the call"), Result, FString());
-    TestFalse(TEXT("and it cancels the pending secure"), Ship->ShipDoors[0].bSecurePending);
+    TestFalse(TEXT("and it cancels the pending secure"), Ship->IsSecurePending(0));
     TestFalse(TEXT("nothing is pending"), Ship->IsDoorGrantPending(0));
     return true;
 }

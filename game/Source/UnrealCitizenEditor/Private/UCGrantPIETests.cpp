@@ -890,7 +890,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         const UcGrantView V = S->Observe(UC_DOOR, S->Door.Id);
         TestEqual(TEXT("doors: the cargo open succeeded"), S->Said.FindRef(TEXT("d.cargo")), FString());
         TestEqual(TEXT("doors: the registrar holds open and unlocked during the cargo access"), V.value, SCGrants::DoorValue(true, false));
-        TestTrue(TEXT("doors: client 0 arms the relock"), S->C2Of(0)->ShipDoors[Ramp()].bCargoRelock);
+        TestTrue(TEXT("doors: client 0 arms the relock"), S->C2Of(0)->HasCargoRelock(Ramp()));
         S->Notes += FString::Printf(TEXT(" cargo_value=%lld"), (long long)V.value);
     });
     Step(this, TEXT("doors: client 1 presents the cargo access (open, unlocked)"), 10, [S, Ramp] {
@@ -899,7 +899,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     Do([] { ASCVehicle::RemoveDoorUseQuery(TEXT("n5b_cargo")); });
     Step(this, TEXT("doors: relocked after the cargo (registrar and client 1: closed, locked)"), 60, [S, Ramp] {
         return S->Observe(UC_DOOR, S->Door.Id).value == SCGrants::DoorValue(false, true) && !S->C2Of(1)->IsDoorOpen(Ramp()) &&
-               S->C2Of(1)->IsDoorLocked(Ramp()) && !S->C2Of(0)->ShipDoors[Ramp()].bCargoRelock;
+               S->C2Of(1)->IsDoorLocked(Ramp()) && !S->C2Of(0)->HasCargoRelock(Ramp());
     });
     Do([Order] { Order(0, ESCShipDoorAction::Unlock, TEXT("d.unlock5")); });
     Step(this, TEXT("doors: unlocked again"), 30, [S] { return S->AllDone({TEXT("d.unlock5")}); });
@@ -921,7 +921,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         ASCVehicle* Other = S->C2Of(1);
         Other->LiftInput(0, [Other] { return Other->Lifts[0]->RequestStop(2, TEXT("test"), NAME_None); }, TEXT("test"));
     });
-    Step(this, TEXT("lifts: client 1's press denied"), 30, [S] { return !S->C2Of(1)->LiftGrants.Contains(0); });
+    Step(this, TEXT("lifts: client 1's press denied"), 30, [S] { return !S->C2Of(1)->LiftGrantOf(0); });
     Step(this, TEXT("lifts: both lifts idle at one stop, the grant released"), 180, [S, LiftIdle] { return LiftIdle() && S->Lift(0).CurrentStop == S->Lift(1).CurrentStop; });
     Do([this, S, LiftKey] {
         FSCLiftIntent I;
@@ -1009,7 +1009,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         return S->Observe(UC_LIFT, LiftKey()).holder == S->G(0)->Actor() && S->Lift(0).State == ESCLiftState::Moving;
     });
     Do([S] { S->G(0)->PauseLatch(true); });
-    Step(this, TEXT("lifts: the carriage idle, its release undecided"), 60, [S] { return S->Lift(0).IsIdle() && !S->C2Of(0)->LiftGrants.Contains(0); });
+    Step(this, TEXT("lifts: the carriage idle, its release undecided"), 60, [S] { return S->Lift(0).IsIdle() && !S->C2Of(0)->LiftGrantOf(0); });
     Wait(1.0);
     Do([this, S] {
         TestTrue(TEXT("lifts: idle"), S->Lift(0).IsIdle());
@@ -1042,7 +1042,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     auto KeepMoving = [S, Other] {
         FSCLift& L = S->Lift(0);
         ASCVehicle* Ship = S->C2Of(0);
-        if (L.State != ESCLiftState::Moving && L.TargetStop == INDEX_NONE && L.Queue.IsEmpty() && Ship->LiftGrants.Contains(0))
+        if (L.State != ESCLiftState::Moving && L.TargetStop == INDEX_NONE && L.Queue.IsEmpty() && Ship->LiftGrantOf(0))
         {
             const int32 To = Other(L.CurrentStop);
             Ship->LiftInput(0, [Ship, To] { return Ship->Lifts[0]->RequestStop(To, TEXT("test"), NAME_None); }, TEXT("test"));
@@ -1067,7 +1067,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         TestTrue(TEXT("lifts: client 0's carriage is moving when it resumes"), S->Lift(0).State == ESCLiftState::Moving);
         S->G(0)->PauseLatch(false); // its next latch finds the lease gone (its queue still held: nothing goes out yet)
     });
-    Step(this, TEXT("lifts: client 0's control ended while moving"), 10, [S] { return !S->C2Of(0)->LiftGrants.Contains(0); });
+    Step(this, TEXT("lifts: client 0's control ended while moving"), 10, [S] { return !S->C2Of(0)->LiftGrantOf(0); });
     Do([this, S] {
         TestEqual(TEXT("lifts: it ended while the carriage moved"), S->C2Of(0)->LiftLossesWhileMoving - S->Renewals0, 1);
         S->G(0)->HoldQueue(false);
@@ -1087,7 +1087,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         TestEqual(TEXT("lifts: the same gate (open or closed)"), bGateA, bGateB);
         const int32 Writes = S->G(0)->CountWritesAfter(S->EpochBefore, true);
         TestEqual(TEXT("lifts: no shared write of client 0 took effect after its stall (its queued values dropped on loss)"), Writes, 0);
-        TestFalse(TEXT("lifts: client 0's control ended"), S->C2Of(0)->LiftGrants.Contains(0));
+        TestFalse(TEXT("lifts: client 0's control ended"), S->C2Of(0)->LiftGrantOf(0) != nullptr);
         S->Notes += FString::Printf(TEXT(" lift_loss_end=%d,%d lift_loss_moving=1 gate=%d,%d old_writes=%d"), A.CurrentStop, B.CurrentStop, bGateA, bGateB,
                                     Writes);
     });

@@ -51,6 +51,8 @@ struct FSCGrantOutcome
     bool bSuperseded = false;
     /** No decision will come (the session closed, or grants are unavailable: the denying arbiter). */
     bool bUnknown = false;
+    /** Review r9 #18: refused by this instance before it reached the registrar (the admission gate): no registrar terminal. */
+    bool bRefusedLocally = false;
     /** The requesting actor's pose after the decision (seat requests): seated or walking, and its epoch. */
     bool bSeated = false;
     /** The request (0 inside the call), the resource epoch it was decided at and the effective tick. */

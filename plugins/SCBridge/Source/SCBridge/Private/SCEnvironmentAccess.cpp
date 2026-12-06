@@ -233,17 +233,13 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
         {
             if (Door == INDEX_NONE) continue;
             // WP-F9 §5 (environment access): strict, the lock bit is the registrar snapshot's, as IssueDoorGrant reads it.
-            bool bLocked = Vehicle->IsDoorLocked(Door);
-            if (SCGrants::IsBundleWorld(Vehicle))
+            bool bLocked = false;
+            if (!Vehicle->RegistrarDoorLock(Door, bLocked))
             {
-                FSCGrantView Snap;
-                bool bSnapOpen = false, bSnapLocked = false;
-                if (SCGrants::For(*Vehicle, ESCGrantKind::Door).Read(SCGrants::DoorKey(*Vehicle, Door), Snap) &&
-                    SCGrants::DecodeDoor(Snap.Value, bSnapOpen, bSnapLocked))
-                    bLocked = bSnapLocked;
+                Result.Refusal = TEXT("Grant service unavailable");
+                continue;
             }
-            if (!R.Requester.IsNone() && (bLocked ||
-                (Vehicle->ShipDoors.IsValidIndex(Door) && Vehicle->ShipDoors[Door].bCargoRelock)))
+            if (!R.Requester.IsNone() && (bLocked || Vehicle->HasCargoRelock(Door)))
             {
                 const auto* Link = USCShipLinkSubsystem::Get(Vehicle);
                 if (!Link || Link->RoleOf(R.Requester, Vehicle) != ESCShipRole::Owner)

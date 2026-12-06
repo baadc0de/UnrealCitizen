@@ -306,6 +306,22 @@ public:
     bool IsStrictDoor(int32 Index) const;
     /** A door order of this vehicle is waiting for its grant. */
     bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
+    /** Review r9 (S2): the session-bound door state, read through these (the state journals, the tests). */
+    bool IsSecurePending(int32 Door) const { return ShipDoors.IsValidIndex(Door) && ShipDoors[Door].bSecurePending; }
+    bool HasCargoRelock(int32 Door) const { return ShipDoors.IsValidIndex(Door) && ShipDoors[Door].bCargoRelock; }
+    bool IsDoorOpenedBySensor(int32 Door) const;
+    /** Tests (review r9 #7): the door counts as opened by a sensor the player left at Now 0, with that exit delay. */
+    void MarkOpenedBySensorForTests(int32 Door, float ExitDelay);
+    /** Review r9 #19: the door's lock bit as orders resolve it (strict: the registrar snapshot's); false: unavailable. */
+    bool RegistrarDoorLock(int32 Door, bool& bOutLocked) const;
+    void SetSecurePendingForTests(int32 Door, bool bOn)
+    {
+        if (ShipDoors.IsValidIndex(Door)) ShipDoors[Door].bSecurePending = bOn;
+    }
+    void SetCargoRelockForTests(int32 Door, bool bOn)
+    {
+        if (ShipDoors.IsValidIndex(Door)) ShipDoors[Door].bCargoRelock = bOn;
+    }
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
     int32 DoorCorrections = 0, DoorCorrectionsDenied = 0;
     /** WP-F9 §5: strict doors whose presentation did not take a granted target (reported, never written back). */
@@ -585,6 +601,8 @@ public:
     };
     TMap<int32, FLiftGrant> LiftGrants;
     uint64 NextLiftClaim = 0;
+    /** Review r9 (S2): this vehicle's control of a lift in the current grant session (null: none). */
+    const FLiftGrant* LiftGrantOf(int32 LiftIndex) const { return LiftGrants.Find(LiftIndex); }
     /** Review r8 (I2): an arbiter session ended (a replacement was adopted): everything this vehicle carries for it is settled
      *  (door orders made in a session, with their waiters; a pending secure lock or cargo relock armed in one; lift claims),
      *  with no outside code run here: the waiters' answers go to OutAnswers for the owner's delivery point. Returns how many

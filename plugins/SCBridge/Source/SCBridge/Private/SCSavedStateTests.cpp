@@ -76,7 +76,7 @@ bool FSCSavedDoorStateTest::RunTest(const FString&)
     Source->PhysicsGridTriangles = {FVector(0), FVector(1, 0, 0), FVector(0, 1, 0)};
     Source->PhysicsGridShapeEnds = {3};
     Source->PhysicsGridBounds = FBox(FVector(0), FVector(1));
-    Source->ShipDoors[0].bSecurePending = true;
+    Source->SetSecurePendingForTests(0, true);
     // The doors' recorded states (ApplyDoorRestPoses records each door's authored state): a second door, without data,
     // whose open and close tags are one, so its recorded state reads open.
     USCRigComponent* Hatch = NewObject<USCRigComponent>(Source);
@@ -108,11 +108,14 @@ bool FSCSavedDoorStateTest::RunTest(const FString&)
                  Loaded->Doors[0].bReverseClose && Loaded->Doors[0].bStartsOpen && Loaded->Doors[0].Speed == 0.5f && Loaded->Doors[0].PortLinks.Num() == 1);
     TestTrue(TEXT("the ship door with its sweep and probes"),
              Loaded->ShipDoors.Num() == 1 && Loaded->ShipDoors[0].Group == ESCShipDoorGroup::Exterior && Loaded->ShipDoors[0].Label == TEXT("Ramp") &&
-                 Loaded->ShipDoors[0].bRamp && Loaded->ShipDoors[0].bLocked && Loaded->ShipDoors[0].bSecurePending &&
+                 Loaded->ShipDoors[0].bRamp && Loaded->ShipDoors[0].bLocked &&
                  Loaded->ShipDoors[0].Aperture.Equals(FBox(FVector(-1), FVector(1))) && Loaded->ShipDoors[0].MovementColliders.Num() == 1 &&
                  Loaded->ShipDoors[0].MovementColliders[0].Socket == TEXT("Ramp_Joint") && Loaded->ShipDoors[0].MovementColliders[0].Sweep.Num() == 1 &&
                  Loaded->ShipDoors[0].MovementColliders[0].Sweep[0].TravelCm == 12.5 && Loaded->ShipDoors[0].GroundProbes.Num() == 1 &&
                  Loaded->ShipDoors[0].GroundProbes[0].Bone == 3);
+    // Review r9 #6 (I2): a pending secure lock is a grant session's (the vehicle's transient per-session state): never saved,
+    // so a vehicle loaded later issues no lock through whatever session it then has (before: saved, its session stamp lost).
+    TestFalse(TEXT("a pending secure lock is not saved"), Loaded->IsSecurePending(0));
     TestTrue(TEXT("the pad operates its door from its reach"), Loaded->DoorForPanel(Pad) == Rig && Loaded->PanelReachOf(Pad) == 1500.f && Loaded->MaxPanelReach == 1500.f);
     TestTrue(TEXT("the sensor"), Loaded->DoorSensors.Num() == 1 && Loaded->DoorSensors[0].Anchor.Get() == SensorFrame &&
                                      Loaded->DoorSensors[0].ExitDelay == 2.f && Loaded->DoorSensors[0].Doors.Num() == 1 && Loaded->DoorSensors[0].Doors[0].Get() == Rig);

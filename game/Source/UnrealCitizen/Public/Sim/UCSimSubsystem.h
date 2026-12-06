@@ -209,6 +209,24 @@ public:
         ~FLifecycleScope() { --S.LifecycleDepth; }
         UUCSimSubsystem& S;
     };
+    /** Review r9 (I1, S1): a lifecycle entry's permission, held by one of its allowed callers around the call itself. */
+    struct FLifecycleEntry
+    {
+        FLifecycleEntry(UUCSimSubsystem& In, const TCHAR* InWho) : S(In), Saved(In.EntryWho)
+        {
+            ++S.EntryDepth;
+            S.EntryWho = InWho;
+        }
+        ~FLifecycleEntry()
+        {
+            --S.EntryDepth;
+            S.EntryWho = Saved;
+        }
+        UUCSimSubsystem& S;
+        const TCHAR* Saved;
+    };
+    /** Review r9 (S1): lifecycle entries refused since the instance started (no allowed caller, or an operation on the stack). */
+    int32 LifecycleRefusals() const { return LifecycleRefusalCount; }
     /** Tests (review r6 #11): the next legacy open fails with Code (no session created), as a refused replacement would. */
     static void FailNextLegacyOpenForTests(uint32 Code);
     /** Review r6: the one delivery point (the tick hook calls it after both latches, with no operation on the stack): the
@@ -339,6 +357,10 @@ private:
 
     TUniquePtr<FUCSimSession> Session;
     int32 LifecycleDepth = 0;
+    /** Review r9 (S1): allowed callers holding an entry (FLifecycleEntry), the innermost's name, and the refusals counted. */
+    int32 EntryDepth = 0;
+    const TCHAR* EntryWho = nullptr;
+    int32 LifecycleRefusalCount = 0;
     /** Review r6: queued lifecycle broadcasts and publications (Epoch: the session they belong to). */
     struct FSimDelivery
     {

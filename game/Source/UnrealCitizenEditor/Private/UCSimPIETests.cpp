@@ -56,6 +56,12 @@ TArray<UWorld*> PieWorlds()
     return Out;
 }
 UUCSimSubsystem* SimOf(UWorld* W) { return W && W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr; }
+/** Review r9 (S1): the tests' own top level is an allowed caller of a lifecycle entry. */
+bool EntryRestart(UUCSimSubsystem* S)
+{
+    UUCSimSubsystem::FLifecycleEntry Entry(*S, TEXT("test"));
+    return S->Restart();
+}
 void Threads(int32& Process, int32& Sim) { UCSim::CountThreads(Process, Sim); }
 /** WP-F9 §2.2: each game instance holds one session (bound to the process registrar; the toy content in it in these
  *  tests), and the arbiter submits through it. */
@@ -362,7 +368,7 @@ bool FUCSimPIERestartAfterBusyTest::RunTest(const FString&)
         const int32 Kept = S->PendingFrameCommands();
         St->Generation = S->Generation();
         TestEqual(TEXT("nothing recorded while busy but the toy content's creates"), S->RequestCount(), 3);
-        TestTrue(TEXT("restart"), S->Restart());
+        TestTrue(TEXT("restart"), EntryRestart(S));
         // The old batch is discarded; the new session opened busy, so its toy content (three creates) waits for the next
         // frame's batch instead of being lost (WP-F1).
         TestEqual(TEXT("only the new session's toy content is kept"), S->PendingFrameCommands(), 3);
@@ -434,7 +440,7 @@ bool FUCSimPIEToyContentPartialTest::RunTest(const FString&)
         if (!S) return;
         S->InjectBusySubmits(1);         // the open keeps all three creates
         S->InjectPartialSubmit(UC_BUSY); // the next batch submits the first, then is busy
-        TestTrue(TEXT("restart"), S->Restart());
+        TestTrue(TEXT("restart"), EntryRestart(S));
         TestEqual(TEXT("three creates kept"), S->PendingFrameCommands(), 3);
     });
     Step(this, TEXT("all three toy creates resolved"), 30, [St] {
@@ -460,7 +466,7 @@ bool FUCSimPIEToyContentPartialTest::RunTest(const FString&)
         TestEqual(TEXT("no failure after a busy partial batch"), S->ToyContentFailures(), 0);
         S->InjectBusySubmits(1);
         S->InjectPartialSubmit(UC_STOPPED); // the next batch submits the first, then fails
-        TestTrue(TEXT("restart"), S->Restart());
+        TestTrue(TEXT("restart"), EntryRestart(S));
     });
     Step(this, TEXT("the rest discarded and counted"), 30, [St] {
         const UUCSimSubsystem* S = SimOf(St->World.Get());
@@ -736,7 +742,7 @@ bool FUCSimPIESubmitBeforeFirstLatchTest::RunTest(const FString&)
     StartTicking(this, World);
     Do([this, World, Request] {
         UUCSimSubsystem* S = SimOf(World->Get());
-        TestTrue(TEXT("restart"), S->Restart()); // a fresh session, not yet latched
+        TestTrue(TEXT("restart"), EntryRestart(S)); // a fresh session, not yet latched
         UcAdmission A = UCSim::Record<UcAdmission>();
         TestEqual(TEXT("submit before the first latch"), S->Submit(UC_THRUST, 2, 9, 0, A, *Request), uint32(UC_OK));
         TestEqual(TEXT("admitted"), A.code, uint32(UC_ACCEPTED));

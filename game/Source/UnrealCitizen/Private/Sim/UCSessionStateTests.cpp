@@ -1,0 +1,234 @@
+// Review round 9 (Astra, `d92123d`): a vehicle's per-session grant state (I2's plugin side, S2) and the grant routes' key,
+// without a world's sessions: a fake shared arbiter whose session generation and decisions the test controls.
+//   UnrealCitizen.Grants.DoorWaitersAtEndPlay   (#9)  door orders outstanding when the actor goes are answered once each.
+//   UnrealCitizen.Grants.LocalHeadAfterSwap     (#10) a local order behind a settled shared head is issued, never stranded.
+//   UnrealCitizen.Grants.SensorCloseExplicit    (#7)  a sensor's exit closes explicitly (never a toggle resolved against
+//                                                     the registrar), and the sensor's open is a session's: cleared at a swap.
+//   UnrealCitizen.Grants.EnvironmentUnwrittenLock (#19) an unwritten shared door is unlocked for environment access too.
+//   UnrealCitizen.Grants.ResourceIdStrict       (#20) a grant route's resource id is the whole hex string, at most 16 digits.
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include "Dom/JsonObject.h"
+#include "Engine/World.h"
+#include "SCGrants.h"
+#include "SCRigComponent.h"
+#include "SCVehicle.h"
+#include "Sim/UCSimGame.h"
+
+namespace
+{
+constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter;
+
+/** A shared arbiter in a session the test names (Generation), whose writes are held until the test answers them, and whose
+ *  reads return the door value the test sets (0: never written). */
+class FHeldArbiter final : public ISCArbiter
+{
+public:
+    uint64 Generation = 1;
+    int64 DoorValue = 0;
+    uint64 DoorEpoch = 0;
+    TArray<int64> Writes;
+    TArray<FSCGrantDone> Held;
+    bool IsShared() const override { return true; }
+    uint64 SessionGeneration() const override { return Generation; }
+    uint64 Actor() const override { return 7; }
+    uint64 Claim(const FSCGrantKey&, FSCGrantDone Done, FSCGrantLost) override { return Hold(MoveTemp(Done)); }
+    uint64 Release(const FSCGrantKey&, FSCGrantDone Done) override { return Hold(MoveTemp(Done)); }
+    uint64 Use(const FSCGrantKey&, int64, FSCGrantDone Done) override { return Hold(MoveTemp(Done)); }
+    uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override { return WriteAt(Key, Value, 0, MoveTemp(Done)); }
+    uint64 WriteAt(const FSCGrantKey&, int64 Value, uint64, FSCGrantDone Done) override
+    {
+        Writes.Add(Value);
+        return Hold(MoveTemp(Done));
+    }
+    bool Holds(const FSCGrantKey&) const override { return false; }
+    bool Verify(const FSCGrantKey&) const override { return false; }
+    bool IsPending(const FSCGrantKey&) const override { return !Held.IsEmpty(); }
+    void Abandon(uint64) override {}
+    FSCGrantReleaser Releaser() override { return [](const FSCGrantKey&, FSCGrantDone) { return uint64(0); }; }
+    bool Read(const FSCGrantKey&, FSCGrantView& Out) const override
+    {
+        Out = FSCGrantView();
+        Out.Value = DoorValue;
+        Out.Epoch = DoorEpoch;
+        return true;
+    }
+    void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
+
+private:
+    uint64 Hold(FSCGrantDone Done)
+    {
+        Held.Add(MoveTemp(Done));
+        return uint64(Held.Num());
+    }
+};
+
+/** A world whose vehicles use Fake (shared, persistent ids), and the provider and strict query put back afterwards. */
+struct FFakeWorld
+{
+    UWorld* World = nullptr;
+    TFunction<ISCArbiter*(const UObject*)> SavedProvider;
+    bool bStrictWorld = false;
+    explicit FFakeWorld(FHeldArbiter& Fake, bool bStrict) : bStrictWorld(bStrict)
+    {
+        World = UWorld::CreateWorld(EWorldType::Game, false);
+        SavedProvider = SCGrants::GetProvider();
+        UWorld* W = World;
+        const TFunction<ISCArbiter*(const UObject*)> Saved = SavedProvider;
+        SCGrants::SetProvider([&Fake, W, Saved](const UObject* Context) -> ISCArbiter* {
+            if (Context && Context->GetWorld() == W) return &Fake;
+            return Saved ? Saved(Context) : nullptr;
+        });
+        if (bStrict) SCGrants::SetStrictQuery([W](const UObject* Context) { return Context && Context->GetWorld() == W; });
+    }
+    ~FFakeWorld()
+    {
+        SCGrants::SetProvider(SavedProvider);
+        SCGrants::ClearStrictQuery();
+        World->DestroyWorld(false);
+    }
+    /** A shared ship with Doors doors (rigs without clips: a door that cannot move answers "Door cannot move"); bOpen: each
+     *  rendered open (one tag for open and close, so its recorded rest reads open). */
+    ASCVehicle* Ship(int32 Doors, const TCHAR* Name, bool bOpen = false)
+    {
+        ASCVehicle* S = World->SpawnActor<ASCVehicle>();
+        S->GrantShipId = SCGrants::Id(TEXT("ship"), Name);
+        S->bGrantLocal = false;
+        // A strict world's shared ship is a registered incarnation (an Unreal-placed one is local there, WP-F9 §3.7).
+        if (bStrictWorld) S->GrantHandle = 1;
+        for (int32 I = 0; I < Doors; ++I)
+        {
+            USCRigComponent* Rig = NewObject<USCRigComponent>(S);
+            Rig->SetupAttachment(S->GetRootComponent());
+            Rig->RegisterComponent();
+            FSCDoorInteraction& Door = S->Doors.AddDefaulted_GetRef();
+            Door.Rig = Rig;
+            Door.Fragment = TEXT("door");
+            if (bOpen) Door.OpenTag = Door.CloseTag = TEXT("Toggle");
+        }
+        S->BuildShipDoors();
+        if (bOpen) S->ApplyDoorRestPoses();
+        return S;
+    }
+};
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantDoorWaitersAtEndPlayTest, "UnrealCitizen.Grants.DoorWaitersAtEndPlay", Flags)
+bool FUCGrantDoorWaitersAtEndPlayTest::RunTest(const FString&)
+{
+    // Review r9 #9 (I2, I4): a shared door write in flight and an order queued behind it, each with a waiter; the actor goes.
+    // Its per-session state is settled when its ownership ends: each waiter answered exactly once (before: the write's
+    // completion found no actor and returned, and the order behind it was never answered).
+    FHeldArbiter Fake;
+    FFakeWorld W(Fake, false);
+    ASCVehicle* S = W.Ship(1, TEXT("test:endplay"));
+    TestTrue(TEXT("the ship uses the shared (fake) arbiter"), SCGrants::For(S).IsShared());
+    const TSharedRef<TArray<FString>> Head = MakeShared<TArray<FString>>(), Behind = MakeShared<TArray<FString>>();
+    S->RequestDoorGrant(0, ESCShipDoorAction::Lock, NAME_None, {}, [Head](const FString& Why) { Head->Add(Why); }, false);
+    S->RequestDoorGrant(0, ESCShipDoorAction::Unlock, NAME_None, {}, [Behind](const FString& Why) { Behind->Add(Why); }, false);
+    TestEqual(TEXT("the head's write is in flight"), Fake.Held.Num(), 1);
+    TestTrue(TEXT("both orders pending"), S->IsDoorGrantPending(0));
+    S->Destroy();
+    TestEqual(TEXT("the head's waiter answered once"), Head->Num(), 1);
+    TestEqual(TEXT("the waiter behind it answered once"), Behind->Num(), 1);
+    TestTrue(TEXT("answered as not done"), Head->Num() == 1 && !(*Head)[0].IsEmpty() && Behind->Num() == 1 && !(*Behind)[0].IsEmpty());
+    // The write's late completion changes nothing and answers nobody again.
+    FSCGrantOutcome O;
+    O.bGranted = true;
+    for (FSCGrantDone& Done : Fake.Held)
+        if (Done) Done(O);
+    TestTrue(TEXT("still once each after the late completion"), Head->Num() == 1 && Behind->Num() == 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantLocalHeadAfterSwapTest, "UnrealCitizen.Grants.LocalHeadAfterSwap", Flags)
+bool FUCGrantLocalHeadAfterSwapTest::RunTest(const FString&)
+{
+    // Review r9 #10 (I2): a shared door write in flight (session 1); the ship turns local (an Unreal-placed ship once a bundle
+    // world opens) and a local order queues behind that head; the session is replaced. The shared head is settled and the
+    // local order behind it is issued (before: it stayed behind the removed head and was never started).
+    FHeldArbiter Fake;
+    FFakeWorld W(Fake, false);
+    ASCVehicle* S = W.Ship(1, TEXT("test:swap"));
+    const TSharedRef<TArray<FString>> Shared = MakeShared<TArray<FString>>(), Local = MakeShared<TArray<FString>>();
+    S->RequestDoorGrant(0, ESCShipDoorAction::Lock, NAME_None, {}, [Shared](const FString& Why) { Shared->Add(Why); }, false);
+    TestEqual(TEXT("the shared write is in flight"), Fake.Held.Num(), 1);
+    S->bGrantLocal = true; // from here the immediate arbiter decides this ship's orders
+    TestFalse(TEXT("the ship is local now"), SCGrants::For(S).IsShared());
+    S->RequestDoorGrant(0, ESCShipDoorAction::Unlock, NAME_None, {}, [Local](const FString& Why) { Local->Add(Why); }, false);
+    Fake.Generation = 2; // the replacement session, adopted
+    TArray<TFunction<void()>> Answers;
+    S->SettleArbiterSession(Answers);
+    for (TFunction<void()>& A : Answers) A(); // the owner's delivery point
+    TestEqual(TEXT("the shared head settled once"), Shared->Num(), 1);
+    TestEqual(TEXT("the local order behind it answered (issued)"), Local->Num(), 1);
+    TestFalse(TEXT("nothing stranded"), S->IsDoorGrantPending(0));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantSensorCloseExplicitTest, "UnrealCitizen.Grants.SensorCloseExplicit", Flags)
+bool FUCGrantSensorCloseExplicitTest::RunTest(const FString&)
+{
+    // Review r9 #7 (I2): (a) strict, the door rendered open while the registrar already says closed; the sensor's exit asks
+    // for a close, which that snapshot satisfies: nothing is written (before: a toggle resolved against the registrar ordered
+    // an open). (b) The sensor's open belongs to the session it was made in: a replacement session clears it (before: it
+    // survived the adoption and its delayed close went through the replacement).
+    FHeldArbiter Fake;
+    FFakeWorld W(Fake, true);
+    ASCVehicle* S = W.Ship(1, TEXT("test:sensor"), /*bOpen=*/true); // rendered open: a presentation the registrar moved on from
+    TestTrue(TEXT("a strict door"), S->IsStrictDoor(0));
+    TestTrue(TEXT("rendered open"), S->IsDoorOpen(0));
+    Fake.DoorValue = SCGrants::DoorValue(false, false); // written: closed, unlocked
+    Fake.DoorEpoch = 4;
+    S->MarkOpenedBySensorForTests(0, 1.f);
+    S->UpdateDoorSensors(FVector(1.0e9), 10.0); // the player far outside, past the exit delay
+    TestFalse(TEXT("no open written by the sensor's exit"), Fake.Writes.Contains(SCGrants::DoorValue(true, false)));
+    TestFalse(TEXT("the sensor's open is spent"), S->IsDoorOpenedBySensor(0));
+    S->MarkOpenedBySensorForTests(0, 1.f);
+    Fake.Generation = 2;
+    TArray<TFunction<void()>> Answers;
+    S->SettleArbiterSession(Answers);
+    for (TFunction<void()>& A : Answers) A();
+    TestFalse(TEXT("a replacement session clears the sensor's open"), S->IsDoorOpenedBySensor(0));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantEnvironmentUnwrittenLockTest, "UnrealCitizen.Grants.EnvironmentUnwrittenLock", Flags)
+bool FUCGrantEnvironmentUnwrittenLockTest::RunTest(const FString&)
+{
+    // Review r9 #19 (§5, registrar authority): a shared door the registrar has never written is at its authored rest,
+    // unlocked, for environment access as for orders, whatever its rendered lock bit says (before: the rendered bit stayed).
+    FHeldArbiter Fake;
+    FFakeWorld W(Fake, true);
+    ASCVehicle* S = W.Ship(1, TEXT("test:envlock"));
+    S->ApplyGrantedDoorState(0, false, true); // rendered closed and locked
+    Fake.DoorValue = 0;                       // never written
+    Fake.DoorEpoch = 3;
+    bool bLocked = true;
+    TestTrue(TEXT("the snapshot reads"), S->RegistrarDoorLock(0, bLocked));
+    TestFalse(TEXT("an unwritten door is unlocked"), bLocked);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantResourceIdStrictTest, "UnrealCitizen.Grants.ResourceIdStrict", Flags)
+bool FUCGrantResourceIdStrictTest::RunTest(const FString&)
+{
+    // Review r9 #20: the whole id is hexadecimal and at most 16 digits (before: a valid prefix addressed another resource).
+    auto Read = [](const TCHAR* Text, uint64& Out) {
+        const TSharedRef<FJsonObject> B = MakeShared<FJsonObject>();
+        B->SetStringField(TEXT("id"), Text);
+        return UCSimGame::ResourceId(B, Out);
+    };
+    uint64 V = 0;
+    TestTrue(TEXT("16 digits"), Read(TEXT("0000000001000002"), V) && V == 0x1000002ull);
+    TestTrue(TEXT("fewer digits"), Read(TEXT("1000002"), V) && V == 0x1000002ull);
+    TestFalse(TEXT("a valid prefix with a tail"), Read(TEXT("0000000001000002oops"), V));
+    TestFalse(TEXT("17 digits"), Read(TEXT("10000000000000002"), V));
+    TestFalse(TEXT("a sign"), Read(TEXT("-1"), V));
+    TestFalse(TEXT("a prefix"), Read(TEXT("0x1000002"), V));
+    TestFalse(TEXT("zero"), Read(TEXT("0000000000000000"), V));
+    TestFalse(TEXT("empty"), Read(TEXT(""), V));
+    return true;
+}
+#endif

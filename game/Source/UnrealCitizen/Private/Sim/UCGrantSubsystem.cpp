@@ -1223,6 +1223,17 @@ void UUCGrantSubsystem::Renew()
     }
 }
 
+void UUCGrantSubsystem::LoseHoldForTests(const FSCGrantKey& Key)
+{
+    FHeld H;
+    if (!Held.RemoveAndCopyValue(Key, H)) return;
+    ++Count.Lost;
+    const int32 Dropped = DropQueuedUses(Key);
+    UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_LOST actor=%llu %s %s (test: lost now) dropped_uses=%d"), (unsigned long long)ActorId, SCGrants::KindName(Key.Kind),
+           *Hex(Key.Id), Dropped);
+    PostLost(Key, MoveTemp(H.OnLost));
+}
+
 int32 UUCGrantSubsystem::DropQueuedUses(const FSCGrantKey& Key)
 {
     // Review r6 #4: taken out of the live queue as one batch first, then each caller's answer queued (in queue order).

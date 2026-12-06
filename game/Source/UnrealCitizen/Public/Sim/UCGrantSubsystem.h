@@ -174,6 +174,8 @@ public:
     void TerminalNextShipRead() { bTerminalShipRead = true; }
     /** Tests (review r7 #15): a completed record drops out of the history (as one evicted past its bound). */
     void ForgetRecordForTests(uint64 Id) { Done.RemoveAll([Id](const FUCGrantRecord& R) { return R.Id == Id; }); }
+    /** Tests (review r9 #13): this actor's hold of Key is lost now, as when its lease expired or another actor took it. */
+    void LoseHoldForTests(const FSCGrantKey& Key);
     /** Tests (review r6 #15): loss callbacks run for Key (each holder's OnLost call, counted where it is called). */
     int32 LossesDelivered(const FSCGrantKey& Key) const { return LossCalls.FindRef(Key); }
     /** Tests: the next N grant submissions return Code without calling the library (UC_POISONED: a terminal registrar). */

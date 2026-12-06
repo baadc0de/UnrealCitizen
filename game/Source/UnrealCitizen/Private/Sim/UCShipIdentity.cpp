@@ -469,7 +469,9 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
     // The whole current view (a publication read since a cursor carries only what changed): read fresh. A step holding
     // the session (UC_BUSY) is waited out by the next latch, never by blocking this one.
     FUCSimPublication Full;
-    const uint32 Rc = Session ? Session->Read(UCSim::FreshCursor(), Full, 8) : UC_STOPPED;
+    const uint32 Injected = InjectMembersReadForTests;
+    InjectMembersReadForTests = 0;
+    const uint32 Rc = Injected ? Injected : Session ? Session->Read(UCSim::FreshCursor(), Full, 8) : UC_STOPPED;
     if (Rc == UC_BUSY) return ELeave::Retry;
     if (Rc != UC_OK && Rc != UC_RESYNC) return ELeave::None; // a terminal session: the destroy goes, the fail-closed path decides
     const UcEntityView* Ship = Full.Find(P.Id);

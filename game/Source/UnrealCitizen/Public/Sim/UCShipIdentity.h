@@ -144,6 +144,8 @@ public:
     void InjectInvariantOnPublication() { bInvariantOnPublication = true; }
     /** Tests: the members-leave step submits no reframe (a member that cannot leave): the destroy goes and is DENIED. */
     void SkipMembersLeaving(bool bSkip) { bSkipMembersLeaving = bSkip; }
+    /** Tests (review r9 #14): the next membership read of a teardown returns this code instead of reading. */
+    uint32 InjectMembersReadForTests = 0;
     /** Tests: the next N members-leave reframes carry a membership epoch one past the member's (admitted, then STALE). */
     void InjectStaleLeave(int32 N) { StaleLeaveInjected = FMath::Max(0, N); }
     /** Tests (review r6 #6): called with a snapshot of a placement as its destroy is about to be submitted (each attempt);

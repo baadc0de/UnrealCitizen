@@ -43,14 +43,20 @@ bool Kind(const FString& Name, ESCGrantKind& Out)
         if (Name.Equals(SCGrants::KindName(K), ESearchCase::IgnoreCase)) return (Out = K), true;
     return false;
 }
+bool Id(const TSharedPtr<FJsonObject>& B, uint64& Out) { return UCSimGame::ResourceId(B, Out); }
+} // namespace
+
 /** Ids are 64-bit: sent as 16 hex digits (JSON numbers lose them). */
-bool Id(const TSharedPtr<FJsonObject>& B, uint64& Out)
+bool UCSimGame::ResourceId(const TSharedPtr<FJsonObject>& B, uint64& Out)
 {
     const FString S = Str(B, TEXT("id"));
     if (S.IsEmpty()) return false;
     Out = FCString::Strtoui64(*S, nullptr, 16);
     return Out != 0;
 }
+
+namespace
+{
 
 class FGrantRpc final : public ISCRpcExtension
 {
