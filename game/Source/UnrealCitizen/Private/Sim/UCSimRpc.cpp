@@ -3,6 +3,13 @@
 // driver, stalls and metrics, the debug view, a session restart, and the replay corpus through the DLL.
 #include "Sim/UCSimGame.h"
 #include "Sim/UCCanon.h"
+#include "Sim/UCSimSubsystem.h"
+
+/** Review r10 #1: the RPC routes' entry owner, defined only here: the three lifecycle routes make their entry with its key. */
+struct FUCSimRouteEntry
+{
+    static UUCSimSubsystem::FLifecycleKey Key() { return UUCSimSubsystem::FLifecycleKey(); }
+};
 #include "SCRpcExtension.h"
 #include "Dom/JsonObject.h"
 #include "Sim/UCSimSession.h"
@@ -183,7 +190,7 @@ public:
             }
             uint64 Token = 0;
             {
-                UUCSimSubsystem::FLifecycleEntry Entry(*S, TEXT("/sim/ship/create")); // review r9 (S1): an allowed caller
+                UUCSimSubsystem::FLifecycleEntry Entry(*S, FUCSimRouteEntry::Key(), TEXT("/sim/ship/create")); // review r9 (S1): an allowed caller
                 Token = S->PlaceShipTyped(*V, *F, *Pose, bRows ? &Rows : nullptr, Requested, At, Flag(B, TEXT("fail_actor"), false), Error, Id);
             }
             if (!Token) return Reply(Fail(Error));
@@ -204,7 +211,7 @@ public:
                 return Reply(Fail(Error));
             bool bStarted = false;
             {
-                UUCSimSubsystem::FLifecycleEntry Entry(*S, TEXT("/sim/ship/destroy")); // review r9 (S1): an allowed caller
+                UUCSimSubsystem::FLifecycleEntry Entry(*S, FUCSimRouteEntry::Key(), TEXT("/sim/ship/destroy")); // review r9 (S1): an allowed caller
                 bStarted = S->DestroyShip(Epoch, Token, Error);
             }
             if (!bStarted)
@@ -335,7 +342,7 @@ public:
             if (!S) return Reply(Fail(TEXT("no simulation subsystem")));
             bool bOpened = false;
             {
-                UUCSimSubsystem::FLifecycleEntry Entry(*S, TEXT("/sim/restart")); // review r9 (S1): an allowed caller
+                UUCSimSubsystem::FLifecycleEntry Entry(*S, FUCSimRouteEntry::Key(), TEXT("/sim/restart")); // review r9 (S1): an allowed caller
                 bOpened = S->Restart();
             }
             if (!bOpened) return Reply(Fail(TEXT("the session did not open")));

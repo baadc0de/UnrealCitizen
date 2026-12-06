@@ -133,9 +133,9 @@ struct UNREALCITIZEN_API FRegistrarOutcomeReader
 struct UNREALCITIZEN_API FContentReader
 {
     /** A vehicle by its section id (case-insensitive, as WP-F10 compares classes) or decimal ordinal. */
-    static TOptional<FCanonContent> Vehicle(FUCSimSession& Session, const FString& Class);
+    static TOptional<FCanonContent> Vehicle(const FUCSimSession& Session, const FString& Class);
     /** A content frame by id (0, the root, included). */
-    static TOptional<FCanonContent> Frame(FUCSimSession& Session, uint32 FrameId);
+    static TOptional<FCanonContent> Frame(const FUCSimSession& Session, uint32 FrameId);
 };
 struct UNREALCITIZEN_API FRecordReader
 {

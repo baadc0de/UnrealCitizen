@@ -500,7 +500,7 @@ uint32 FUCSimSession::AdmittedCounts(uint64& OutCommands, uint64& OutGrants)
     return Retry(64, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->admitted_counts, Session, &OutCommands, &OutGrants); });
 }
 
-uint32 FUCSimSession::LoadContent(uint32 Kind, const FContentKind*& Out)
+uint32 FUCSimSession::LoadContent(uint32 Kind, const FContentKind*& Out) const
 {
     Out = nullptr;
     if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
@@ -533,7 +533,7 @@ uint32 FUCSimSession::LoadContent(uint32 Kind, const FContentKind*& Out)
     return UC_OK;
 }
 
-uint32 FUCSimSession::ContentCount(uint32 Kind, uint32& Out)
+uint32 FUCSimSession::ContentCount(uint32 Kind, uint32& Out) const
 {
     Out = 0;
     const FContentKind* K = nullptr;
@@ -542,7 +542,7 @@ uint32 FUCSimSession::ContentCount(uint32 Kind, uint32& Out)
     return Rc;
 }
 
-uint32 FUCSimSession::ContentItem(uint32 Kind, uint32 Index, UcContentItem& Out)
+uint32 FUCSimSession::ContentItem(uint32 Kind, uint32 Index, UcContentItem& Out) const
 {
     Out = UCSim::Record<UcContentItem>();
     const FContentKind* K = nullptr;
@@ -553,7 +553,7 @@ uint32 FUCSimSession::ContentItem(uint32 Kind, uint32 Index, UcContentItem& Out)
     return UC_OK;
 }
 
-uint32 FUCSimSession::ContentId(uint32 Kind, uint32 Index, FString& Out)
+uint32 FUCSimSession::ContentId(uint32 Kind, uint32 Index, FString& Out) const
 {
     Out.Reset();
     const FContentKind* K = nullptr;

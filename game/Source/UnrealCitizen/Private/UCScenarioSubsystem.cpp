@@ -153,7 +153,7 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         const FString Pack = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectContentDir(), Prepared.Bundle->Pack));
         bool bOpening = false;
         {
-            UUCSimSubsystem::FLifecycleEntry Entry(*Sim, TEXT("scenario")); // review r9 (S1): an allowed caller
+            UUCSimSubsystem::FLifecycleEntry Entry(*Sim, UUCSimSubsystem::FLifecycleKey(), TEXT("scenario")); // review r9 (S1): an allowed caller
             bOpening = Sim->OpenBundle(Pack, Prepared.Bundle->Digest, OpenError);
         }
         if (!bOpening) return Refuse(FString::Printf(TEXT("the scenario's bundle session: %s"), *OpenError));
@@ -229,7 +229,7 @@ void UUCScenarioSubsystem::Fail(const FString& Why)
         if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>())
         {
             // Review r9 (S1): the scenario is an allowed caller (Fail runs from its tick and its two session handlers).
-            UUCSimSubsystem::FLifecycleEntry Entry(*Sim, TEXT("scenario"));
+            UUCSimSubsystem::FLifecycleEntry Entry(*Sim, UUCSimSubsystem::FLifecycleKey(), TEXT("scenario"));
             Sim->EndBundle(FString::Printf(TEXT("scenario %s failed: %s"), *Id, *Why));
         }
     // A -SCScript route waiting for the scenario's ship does not run against one loaded later (the scenario's own ship,

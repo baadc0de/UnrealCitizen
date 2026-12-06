@@ -143,6 +143,16 @@
 
 using namespace UCSimTest; // review r10 #1: the tests' access to the ledger, the session and the lane queue
 
+// Review r10 #1 (I1): the bypasses that no longer compile, checked here (this file is no friend of the entry's key): no entry
+// from a bare (subsystem, name), none copied or moved, no key made outside its owners, and read-only views of the ledger,
+// the session and the lane queue.
+static_assert(!std::is_constructible_v<UUCSimSubsystem::FLifecycleEntry, UUCSimSubsystem&, const TCHAR*>, "an entry needs its owner's key");
+static_assert(!std::is_copy_constructible_v<UUCSimSubsystem::FLifecycleEntry> && !std::is_move_constructible_v<UUCSimSubsystem::FLifecycleEntry>,
+              "an entry is neither copied nor moved");
+static_assert(!std::is_default_constructible_v<UUCSimSubsystem::FLifecycleKey>, "only the named owners make a key");
+static_assert(std::is_const_v<std::remove_reference_t<decltype(std::declval<UUCSimSubsystem&>().Identity())>>, "the ledger is read-only outside");
+static_assert(std::is_const_v<std::remove_pointer_t<decltype(std::declval<UUCSimSubsystem&>().GetSession())>>, "the session is read-only outside");
+static_assert(std::is_const_v<std::remove_reference_t<decltype(std::declval<UUCSimSubsystem&>().Queue())>>, "the lane queue is read-only outside");
 namespace
 {
 constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;

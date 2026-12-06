@@ -185,11 +185,12 @@ public:
     uint32 AdmittedCounts(uint64& OutCommands, uint64& OutGrants);
     /** WP-F9 §7.2: the content queries. The content is immutable: each kind is read once per session (every item and
      *  id) and served from that cache; any code but UC_OK fails the query (holistic review F9-2) and caches nothing. */
-    uint32 ContentCount(uint32 Kind, uint32& Out);
-    uint32 ContentItem(uint32 Kind, uint32 Index, UcContentItem& Out);
-    uint32 ContentId(uint32 Kind, uint32 Index, FString& Out);
+    uint32 ContentCount(uint32 Kind, uint32& Out) const;
+    uint32 ContentItem(uint32 Kind, uint32 Index, UcContentItem& Out) const;
+    uint32 ContentId(uint32 Kind, uint32 Index, FString& Out) const;
 
-    UcSession* Handle() const { return Session; }
+    /** Review r10 #1: the raw handle only from a mutable session (a read-only view gives no way around the wrapper). */
+    UcSession* Handle() { return Session; }
     uint32 Mode() const { return SessionMode; }
     /** The session clock (monotonic ns since creation) estimated on this thread from the platform clock, calibrated
      *  against uc_status at creation (both read the performance counter). */
@@ -203,9 +204,9 @@ private:
         TArray<UcContentItem> Items;
         TArray<FString> Ids;
     };
-    TMap<uint32, FContentKind> ContentCache;
+    mutable TMap<uint32, FContentKind> ContentCache;
     /** The cached items and ids of Kind, read once (UC_OK), else the failing call's code. */
-    uint32 LoadContent(uint32 Kind, const FContentKind*& Out);
+    uint32 LoadContent(uint32 Kind, const FContentKind*& Out) const;
     friend class FUCLaneQueue;
     friend struct FUCSimTestAccess;
     /** WP-F9 §5: private to the wrapper, called only by FUCLaneQueue (and FUCSimTestAccess for the ABI tests). */

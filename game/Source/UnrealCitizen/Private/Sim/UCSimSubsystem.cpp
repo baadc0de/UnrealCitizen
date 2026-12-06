@@ -188,7 +188,7 @@ void UUCSimSubsystem::Deinitialize()
     // Review r7 #1, #2: the coordinated shutdown (started by the arbiter's deinitialize when it runs first), then whatever
     // that queued last; the actor id is released only after both.
     {
-        FLifecycleEntry Entry(*this, TEXT("deinitialize")); // review r9 (S1): an allowed caller
+        FLifecycleEntry Entry(*this, FLifecycleKey(), TEXT("deinitialize")); // review r9 (S1): an allowed caller
         Shutdown();
         ShutdownDrain();
     }
@@ -600,6 +600,9 @@ void UUCSimSubsystem::Post(FSimDelivery::EKind Kind)
 bool UUCSimSubsystem::DeliverOne()
 {
     if (Deliveries.IsEmpty()) return false;
+    // Review r10 #2 (I1): a delivered callback is outside code: it runs with no allowed caller's permission, whoever drains
+    // (the shutdown's coordinator holds an entry while it drains).
+    TGuardValue<int32> NoEntry(EntryDepth, 0);
     FSimDelivery D = MoveTemp(Deliveries[0]);
     Deliveries.RemoveAt(0, EAllowShrinking::No);
     switch (D.Kind)

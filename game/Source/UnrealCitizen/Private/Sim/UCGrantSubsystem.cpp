@@ -148,7 +148,7 @@ void UUCGrantSubsystem::Deinitialize()
     // goes. Without the sim subsystem, this arbiter's own answers are settled here.
     UUCSimSubsystem* Owner = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
     TOptional<UUCSimSubsystem::FLifecycleEntry> Entry; // review r9 (S1): the shutdown's coordinating owner, an allowed caller
-    if (Owner) Entry.Emplace(*Owner, TEXT("arbiter deinitialize"));
+    if (Owner) Entry.Emplace(*Owner, UUCSimSubsystem::FLifecycleKey(), TEXT("arbiter deinitialize"));
     if (Owner) Owner->Shutdown();
     Close();
     if (Owner) Owner->ShutdownDrain();
@@ -174,7 +174,7 @@ void UUCGrantSubsystem::Bind(UUCSimSubsystem& Sim)
     }
     if (!Sim.HasSession() || !Sim.IsBound()) return;
     Close();
-    Session = Sim.GetSession();
+    Session = Sim.MutableSession();
     ActorId = Sim.Actor();
     bStrict = Sim.IsStrict();
     SessionEpoch = Sim.SessionEpoch();
@@ -448,7 +448,7 @@ void UUCGrantSubsystem::FailSessionNow(uint32 Rc, const TCHAR* Where)
     // (S1): the arbiter delivering its own terminal is an allowed caller (inside an operation the failure is still pending).
     if (Sim)
     {
-        UUCSimSubsystem::FLifecycleEntry Entry(*Sim, TEXT("arbiter terminal"));
+        UUCSimSubsystem::FLifecycleEntry Entry(*Sim, UUCSimSubsystem::FLifecycleKey(), TEXT("arbiter terminal"));
         Sim->FailSession(Rc, FString(TEXT("grant ")) + Where);
     }
 }

@@ -13,7 +13,7 @@ FString FUCShipRowsReport::Summary() const
 
 namespace UCShipRows
 {
-bool ContentSeats(FUCSimSession& Session, uint32 Ordinal, TArray<TPair<uint32, FString>>& Out)
+bool ContentSeats(const FUCSimSession& Session, uint32 Ordinal, TArray<TPair<uint32, FString>>& Out)
 {
     Out.Reset();
     uint32 N = 0;

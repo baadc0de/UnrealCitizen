@@ -102,7 +102,8 @@ public:
     virtual void Deinitialize() override;
 
     bool HasSession() const { return Session.IsValid(); }
-    FUCSimSession* GetSession() const { return Session.Get(); }
+    /** Review r10 #1: a read-only view of the session (its content, clock and mode); only the lifecycle mutates it. */
+    const FUCSimSession* GetSession() const { return Session.Get(); }
     /** The session's publication epoch (unique in the process), from its first publication. */
     uint64 Epoch() const { return LastCursor.epoch; }
     const UcCursor& Cursor() const { return LastCursor; }
@@ -143,8 +144,9 @@ public:
     bool IsStrict() const { return Session && Session->IsStrict(); }
     /** The open session runs a scenario's bundle (strict when bound; unbound under -UCNoGrants). */
     bool IsBundle() const { return bBundle; }
-    FUCLaneQueue& Queue() { return LaneQueue; }
-    FUCShipIdentity& Identity() { return Ledger; }
+    /** Review r10 #1: read-only views; the queue and the ledger change only through the lifecycle's guarded entries. */
+    const FUCLaneQueue& Queue() const { return LaneQueue; }
+    const FUCShipIdentity& Identity() const { return Ledger; }
     /** WP-F9 §2.2: the last close's status ({stop, destroy}); a poisoned registrar fails the instance closed. */
     const FUCSimClose& LastClose() const { return CloseStatus; }
     bool HasFailed() const { return bFailed; }
@@ -217,9 +219,21 @@ public:
      *  cleanup through its next tick), both subsystems' Deinitialize, the arbiter delivering its own terminal at the
      *  delivery point, and the tests at their own top level. Anything else is refused (logged, counted, an ensure outside
      *  automation), and its caller answered; FailSession is recorded as the pending failure instead (never dropped). */
+    /** Review r10 #1: the key an entry is made with. Only its named owners can make one (its constructor is private): this
+     *  subsystem (its Deinitialize), the scenario, the arbiter (its Deinitialize, its delivered terminal), the RPC routes
+     *  (FUCSimRouteEntry, defined only in UCSimRpc.cpp) and the editor tests (FUCSimLifecycleTestAccess). */
+    class FLifecycleKey
+    {
+        FLifecycleKey() = default;
+        friend class UUCSimSubsystem;
+        friend class UUCScenarioSubsystem;
+        friend class UUCGrantSubsystem;
+        friend struct FUCSimRouteEntry;
+        friend struct FUCSimLifecycleTestAccess;
+    };
     struct FLifecycleEntry
     {
-        FLifecycleEntry(UUCSimSubsystem& In, const TCHAR* InWho) : S(In), Saved(In.EntryWho)
+        FLifecycleEntry(UUCSimSubsystem& In, FLifecycleKey, const TCHAR* InWho) : S(In), Saved(In.EntryWho)
         {
             ++S.EntryDepth;
             S.EntryWho = InWho;
@@ -229,6 +243,11 @@ public:
             --S.EntryDepth;
             S.EntryWho = Saved;
         }
+        // Review r10 #1: an entry is the call's own, neither copied nor moved (nor kept beyond the scope that made it).
+        FLifecycleEntry(const FLifecycleEntry&) = delete;
+        FLifecycleEntry(FLifecycleEntry&&) = delete;
+        FLifecycleEntry& operator=(const FLifecycleEntry&) = delete;
+        FLifecycleEntry& operator=(FLifecycleEntry&&) = delete;
         UUCSimSubsystem& S;
         const TCHAR* Saved;
     };
@@ -344,6 +363,16 @@ public:
     FUCPublicationSubscribers OnPublication;
 
 private:
+    friend class UUCGrantSubsystem;        // the internal partner: binds to the session, unbinds at its close
+    friend struct FUCSimLifecycleTestAccess; // review r10 #1: the editor tests' mutable access (defined only there)
+    /** After a session is adopted, and before one is closed: the arbiter binds and answers its requests (review r10 #1: private,
+     *  nobody else broadcasts or binds them). */
+    FOnSession OnSessionOpened, OnSessionClosing;
+    /** The session itself, for the internal partner. */
+    FUCSimSession* MutableSession() const { return Session.Get(); }
+    /** Review r4 #3, r10 #1: the viewer was asked to remove a placement's actor (its owner's hook, installed by this subsystem):
+     *  the placement's teardown, which removes the actor once the ship is Gone. A placement already leaving goes on as it is. */
+    void TeardownForViewer(uint64 InEpoch, uint64 Token);
     bool Open();
     /** A bundle open in flight is cancelled: closed on arrival, never adopted (its scenario failed meanwhile, review r3 #8). */
     void CancelOpen();

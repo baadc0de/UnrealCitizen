@@ -17,7 +17,7 @@ TOptional<FCanonEpoch> FRegistrarOutcomeReader::FlightEpoch(const UcGrantView& V
     return FCanonEpoch(V.flight_epoch);
 }
 
-TOptional<FCanonContent> FContentReader::Vehicle(FUCSimSession& Session, const FString& Class)
+TOptional<FCanonContent> FContentReader::Vehicle(const FUCSimSession& Session, const FString& Class)
 {
     uint32 N = 0;
     if (Session.ContentCount(UC_CONTENT_VEHICLE, N) != UC_OK) return {};
@@ -49,7 +49,7 @@ TOptional<FCanonContent> FContentReader::Vehicle(FUCSimSession& Session, const F
     return {};
 }
 
-TOptional<FCanonContent> FContentReader::Frame(FUCSimSession& Session, uint32 FrameId)
+TOptional<FCanonContent> FContentReader::Frame(const FUCSimSession& Session, uint32 FrameId)
 {
     if (FrameId == 0) return FCanonContent(UC_CONTENT_FRAME, 0, FString()); // the root
     uint32 N = 0;

@@ -114,7 +114,7 @@ public:
     bool IsOpen() const { return Session != nullptr; }
     /** Review r6 #10: a failure is pending (no decision will come for this session's requests). */
     bool IsFailing() const { return FailurePending(); }
-    FUCSimSession* GetSession() const { return Session; }
+    const FUCSimSession* GetSession() const { return Session; } // review r10 #1: a read-only view
     /** WP-F9 §4.3: the session is strict (a bundle's): ship kinds, no UC_SEAT/UC_LIFT/UC_POSE, no presentation write-back. */
     bool IsStrict() const { return Session && bStrict; }
     /** WP-F9 §5: first UC_ACCEPTED returns of this attachment, one per request (a counter: holistic review F9-3). */

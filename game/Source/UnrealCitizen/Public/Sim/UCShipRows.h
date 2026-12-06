@@ -22,7 +22,7 @@ struct UNREALCITIZEN_API FUCShipRowsReport
 namespace UCShipRows
 {
 /** The Seat poses of vehicle Ordinal in the session's content: (local pose index, full pose id), in content order. */
-UNREALCITIZEN_API bool ContentSeats(FUCSimSession& Session, uint32 Ordinal, TArray<TPair<uint32, FString>>& Out);
+UNREALCITIZEN_API bool ContentSeats(const FUCSimSession& Session, uint32 Ordinal, TArray<TPair<uint32, FString>>& Out);
 /** Build the rows; OutSeatLocal maps each seat row's pose id (lower case) to its index. False with Report.Errors. */
 UNREALCITIZEN_API bool Build(const ASCVehicle& Vehicle, TConstArrayView<TPair<uint32, FString>> Seats, TArray<UcShipResource>& OutRows,
                              TMap<FString, uint32>& OutSeatLocal, FUCShipRowsReport& Report);
