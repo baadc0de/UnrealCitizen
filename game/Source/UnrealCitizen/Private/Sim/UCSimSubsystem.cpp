@@ -1183,7 +1183,15 @@ bool UUCSimSubsystem::DestroyShip(uint64 InEpoch, uint64 Token, FString& OutErro
                                    (unsigned long long)SimEpoch);
         return false;
     }
-    return Ledger.Teardown(Token, OutError);
+    if (!Ledger.Teardown(Token, OutError)) return false;
+    // Review r10 #6 (I4): a teardown that observed a terminal error inside its first step (a membership read, a registrar
+    // call) has not started anything that can progress: the halt and its cause are the answer.
+    if (bFailPending || Ledger.Stopped())
+    {
+        OutError = FString::Printf(TEXT("halted: the teardown observed a terminal error: %s"), bFailPending ? *PendingFailWhy : TEXT("the ledger halted"));
+        return false;
+    }
+    return true;
 }
 
 bool UUCSimSubsystem::CheckAudit(FString& OutWhy)
@@ -1200,8 +1208,16 @@ bool UUCSimSubsystem::CheckAudit(FString& OutWhy)
                    (unsigned long long)SimEpoch, (unsigned long long)ActorId, *Producer.ToString());
         }
     uint64 Commands = 0, Grants = 0;
-    const uint32 Injected = InjectedAuditCode; InjectedAuditCode = 0; // tests-first hook
-    if ((Injected ? Injected : Session->AdmittedCounts(Commands, Grants)) != UC_OK) return true; // busy: next frame
+    const uint32 Injected = InjectedAuditCode; // tests
+    InjectedAuditCode = 0;
+    const uint32 Rc = Injected ? Injected : Session->AdmittedCounts(Commands, Grants);
+    if (Rc != UC_OK)
+    {
+        // Review r10 #11 (I4): a terminal read is the session's stop, published now (never a passed audit, never a bypass); a
+        // busy one is read again next frame.
+        if (FUCShipIdentity::IsTerminalTransport(Rc)) RequestFailSession(Rc, TEXT("an audit read returned a terminal code"));
+        return true;
+    }
     const int64 Queued = LaneQueue.AcceptedCount();
     int64 Arbiter = 0;
     if (const UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>()) Arbiter = G->AuditCount();
@@ -1216,6 +1232,8 @@ TSharedRef<FJsonObject> UUCSimSubsystem::AuditJson()
     TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
     uint64 Commands = 0, Grants = 0;
     const uint32 Rc = Session ? Session->AdmittedCounts(Commands, Grants) : UC_STOPPED;
+    // Review r10 #11: the diagnostic read classified as the audit's: a terminal code is the session's stop, published now.
+    if (Session && FUCShipIdentity::IsTerminalTransport(Rc)) RequestFailSession(Rc, TEXT("an audit read returned a terminal code"));
     O->SetStringField(TEXT("code"), UCSim::CodeName(Rc));
     O->SetNumberField(TEXT("library_commands"), double(Commands));
     O->SetNumberField(TEXT("library_grants"), double(Grants));
@@ -1985,6 +2003,12 @@ TSharedRef<FJsonObject> UUCSimSubsystem::StateJson()
 
 void UUCSimSubsystem::SetDebug(bool bOn, TOptional<FVector> AtCm, double Scale)
 {
+    // Review r10 #10 (I4): no presentation of a failing session (the actor neither spawned nor moved).
+    if (bOn && (bFailPending || Ledger.Stopped()))
+    {
+        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_DEBUG refused session_epoch=%llu: a failure is pending"), (unsigned long long)SimEpoch);
+        return;
+    }
     bDebugWanted = bOn;
     DebugAt = AtCm;
     DebugScale = Scale > 0 ? Scale : 1.0;

@@ -102,6 +102,8 @@ public:
     /** Review r9 #14 (I4): a terminal transport code at one of the ledger's own registrar or session calls (a teardown's
      *  membership read, a registration): (code, why). The owner publishes the stop; the operation leaves at once. */
     TFunction<void(uint32, const FString&)> OnTerminal;
+    /** A transport code no retry recovers from (review r9 #14; the audit's too, r10 #11). */
+    static bool IsTerminalTransport(uint32 Rc);
     /** Stamped and registered (Live), and Gone. */
     TFunction<void(const FUCPlacement&)> OnStamped, OnGone;
     /** Teardown steps 1 and 3 (§3.5): flight input and orders stop, held grants are released (the owner's). Step 2, the
@@ -202,8 +204,6 @@ private:
     /** None: no member aboard, read from a successful membership read only; Stop: the read returned a terminal code. */
     enum class ELeave : uint8 { None, Waiting, Retry, Stop };
     ELeave MembersLeave(FUCPlacement& P);
-    /** A transport code no retry recovers from (review r9 #14). */
-    static bool IsTerminalTransport(uint32 Rc);
     /** The owner's steps, then the members step, then the destroy once no member is aboard; anything still in progress is
      *  reconciled again at the next latch. */
     void LeaveOrDestroy(FUCPlacement& P);

@@ -134,7 +134,10 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
             const FLiftGrant* G = Self ? Self->LiftGrantIn(LiftIndex, Serial) : nullptr;
             if (G && G->ClaimId == ClaimId) Self->EndLiftControl(LiftIndex, TEXT("lost")); // review r8 #8: only its own claim
         });
-    return true;
+    // Review r10 #8 (I4): a claim refused inside the call (the admission gate) ended this control already: the input was
+    // discarded, and the caller is told.
+    const FLiftGrant* After = LiftGrantIn(LiftIndex, Serial);
+    return After && After->ClaimId == ClaimId;
 }
 
 bool ASCVehicle::LiftRequestInput(int32 LiftIndex, FName CarriageSlot, const TCHAR* What)

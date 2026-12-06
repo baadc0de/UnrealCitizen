@@ -58,6 +58,9 @@ struct FSCGrantOutcome
     bool bAdmitted = false;
     uint64 AdmissionTick = 0, DueTick = 0;
     uint32 RegistrarTerminal = 0;
+    /** Review r10 #7: the submission was rejected before admission (the code the registrar's submit returned, or its
+     *  admission's): nothing was decided, there is no registrar terminal. */
+    uint32 AdmissionCode = 0;
     /** The requesting actor's pose after the decision (seat requests): seated or walking, and its epoch. */
     bool bSeated = false;
     /** The request (0 inside the call), the resource epoch it was decided at and the effective tick. */

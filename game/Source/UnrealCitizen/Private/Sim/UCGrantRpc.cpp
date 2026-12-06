@@ -159,7 +159,12 @@ public:
             int64 Value = 0;
             FString Error;
             FSCGrantView V;
-            if (!B || !B->HasField(TEXT("epoch"))) Epoch = G->Read({K, Resource}, V) ? V.Epoch : 0;
+            if (!B || !B->HasField(TEXT("epoch")))
+            {
+                // Review r10 #9 (I4): the fence from a read that succeeded, never a zero standing in for a failed one.
+                if (!G->Read({K, Resource}, V)) return Reply(Fail(TEXT("the resource's state did not read: no observed epoch to submit at")));
+                Epoch = V.Epoch;
+            }
             else if (!UCSimGame::UnsignedField(B, TEXT("epoch"), MAX_uint64, 0, Epoch, Error)) return Reply(Fail(Error));
             if (!UCSimGame::IntegerField(B, TEXT("value"), MIN_int64, MAX_int64, 0, Value, Error)) return Reply(Fail(Error));
             // Review r6 #10: the reply is bound to the request's own answer, which the arbiter delivers exactly once: its
@@ -177,10 +182,12 @@ public:
                 Settle->bDone = true;
                 Settle->O = O;
             });
-            // Review r6: refused at once (no session, a ship whose placement is not live): its answer goes to the delivery point.
-            if (!Request || UUCGrantSubsystem::IsAnswerHandle(Request)) return Reply(Fail(TEXT("not queued")));
+            if (!Request) return Reply(Fail(TEXT("not queued")));
             bool bWait = false;
             if (B) B->TryGetBoolField(TEXT("wait"), bWait);
+            // Review r6, r10 #8: refused at once (no session, the admission gate): its answer comes at the next delivery point,
+            // and the reply waits for it, so the local refusal (or the unknown) is told as such.
+            if (UUCGrantSubsystem::IsAnswerHandle(Request)) bWait = true;
             const TWeakObjectPtr<UUCGrantSubsystem> WeakG = G;
             auto Answer = [WeakG, Request, Settle]() -> TSharedPtr<FJsonObject> {
                 const UUCGrantSubsystem* G = WeakG.Get();
@@ -194,6 +201,18 @@ public:
                 const FUCGrantRecord* R = G ? G->FindRecord(Request) : nullptr;
                 FObj O = MakeShared<FJsonObject>();
                 O->SetNumberField(TEXT("request_id"), double(Request));
+                if (Settle->bDone && (Settle->O.bRefusedLocally || Settle->O.AdmissionCode))
+                {
+                    // Review r10 #7, #8 (I4): nothing was decided: a local refusal (the admission gate), or a submission
+                    // rejected before admission. No registrar terminal, never "denied".
+                    FObj E = Fail(Settle->O.bRefusedLocally ? TEXT("refused locally: the ship's placement takes no new work")
+                                                            : *FString::Printf(TEXT("rejected before admission: %s"), UCSim::CodeName(Settle->O.AdmissionCode)));
+                    E->SetNumberField(TEXT("request_id"), double(Request));
+                    E->SetBoolField(TEXT("refused_locally"), Settle->O.bRefusedLocally);
+                    E->SetStringField(TEXT("terminal"), TEXT("none"));
+                    if (Settle->O.AdmissionCode) E->SetStringField(TEXT("admission_error"), UCSim::CodeName(Settle->O.AdmissionCode));
+                    return E;
+                }
                 if (Settle->bDone)
                 {
                     // Review r7 #15: decided: the reply comes from the settled answer itself (its record may have left the

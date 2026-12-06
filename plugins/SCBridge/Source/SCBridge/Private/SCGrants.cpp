@@ -91,8 +91,11 @@ private:
             UE_LOG(LogSCGrants, Error, TEXT("GRANTS_UNAVAILABLE %s %016llx refused (refusals=%d): the grant session is not open"),
                    SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, Refusals);
         }
+        // Review r10 #8 (I4): the gate's refusal is a known local refusal, never "unknown" (no session's is unknown).
         FSCGrantOutcome O;
-        O.bImmediate = O.bUnknown = true;
+        O.bImmediate = true;
+        O.bRefusedLocally = bGate;
+        O.bUnknown = !bGate;
         if (Done) Done(O);
         return 0;
     }

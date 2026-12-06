@@ -185,6 +185,8 @@ public:
     void SkipReadsFor(double Seconds) { SkipReadsUntil = FPlatformTime::Seconds() + Seconds; }
     /** Tests: the latch's next read returns Code instead of reading (a terminal host: UC_POISONED, UC_STOPPED). */
     void InjectReadCode(uint32 Code) { InjectedReadCode = Code; }
+    /** Tests (review r10 #11): the next audit read returns Code instead of reading. */
+    void InjectAuditCodeForTests(uint32 Code) { InjectedAuditCode = Code; }
     /** The fail-closed path from inside processing (the ledger, a terminal read or submit): recorded now and applied when
      *  that processing has returned (review r1 findings 1 and 5); the latch stops at once. */
     void RequestFailSession(uint32 Code, const FString& Why);
@@ -300,16 +302,9 @@ public:
     /** WP-F9 §3.6: teardown of the placement (InEpoch, Token); false with OutError when the reference is another session
      *  epoch's or its token resolves to nothing (the route's 409). */
     bool DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError);
-    /** Review r4 #3: the viewer was asked to remove a placement's actor (its owner's hook): the placement's teardown, which
-     *  removes the actor once the ship is Gone. A placement already leaving goes on as it is. */
-    void TeardownForViewer(uint64 InEpoch, uint64 Token);
     /** WP-F9 §5: compare the audit at every latch even outside automation (tests, RPC). */
     void SetAuditEveryFrame(bool bOn) { bAuditEveryFrame = bOn; }
-    void InjectAuditCodeForTests(uint32 Rc) { InjectedAuditCode = Rc; } // tests-first hook
-    uint32 InjectedAuditCode = 0;
     DECLARE_MULTICAST_DELEGATE_OneParam(FOnSession, UUCSimSubsystem&);
-    /** After a session is adopted, and before one is closed (the grant subsystem binds and answers its requests). */
-    FOnSession OnSessionOpened, OnSessionClosing;
     /** After the instance failed closed (a broken invariant, a terminal code): the scenario fails with it (review r3 #8). */
     FOnSession OnSessionFailed;
     /** Review r4 #2: a bundle open was refused — on its arrival (a missing or incompatible pack), or at once after the session
@@ -406,6 +401,7 @@ private:
     int32 EntryDepth = 0;
     const TCHAR* EntryWho = nullptr;
     int32 LifecycleRefusalCount = 0;
+    uint32 InjectedAuditCode = 0;
     /** Review r6: queued lifecycle broadcasts and publications (Epoch: the session they belong to). */
     struct FSimDelivery
     {

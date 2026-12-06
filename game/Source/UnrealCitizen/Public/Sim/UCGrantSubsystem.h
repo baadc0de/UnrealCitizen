@@ -141,9 +141,6 @@ public:
     void SetPoseSamples(bool bOn) { bPoseSamples = bOn; }
     /** Tests: the latch reads no outcome while paused (a stalled game thread: decisions wait in the registrar). */
     void PauseLatch(bool bPause) { bLatchPaused = bPause; }
-    void InjectReadViewCodeForTests(uint32 Rc, int32 N = 1) { InjectedReadRc = Rc; InjectedReadN = N; } // tests-first hook
-    mutable uint32 InjectedReadRc = 0;
-    mutable int32 InjectedReadN = 0;
     /** Tests: the 10 Hz watch of doors and lifts paused (this client's presentation goes stale). */
     void PauseWatch(bool bPause) { bWatchPaused = bPause; }
     /** Tests: the last request id this actor submitted, and its value writes (set, use) with a later id (not pose samples). */
@@ -153,6 +150,8 @@ public:
     void InjectReadFailure(uint32 Rc) { PendingFailure = Rc; }
     /** Tests (review r5 #13): the next diagnostic view (/grants/view) reads Rc instead of the registrar. */
     void InjectViewCode(uint32 Rc) { InjectedViewCode = Rc; }
+    /** Tests (review r10 #9): the next Count registrar reads (every ReadView) return Rc instead of reading. */
+    void InjectReadViewCodeForTests(uint32 Rc, int32 N = 1) { InjectedReadViewCode = Rc; InjectedReadViews = N; }
     /** Tests: the outcome read after the next N successful ones in a latch's scan fails with UC_POISONED (-1: none). */
     void FailReadAfter(int32 N) { FailReadsAfter = N; }
     /** Tests: the next grant sessions fail to open (the fail-closed path: SCGrants::Denying). */
@@ -244,6 +243,10 @@ private:
     void WatchDoors(UWorld& World);
     void SamplePose(UWorld& World);
     uint64 ObservedEpoch(const FSCGrantKey& Key) const;
+    /** Review r10 #9: the resource's epoch from a read that succeeded; false when the read did not (no fence is guessed). */
+    bool ObserveEpoch(const FSCGrantKey& Key, uint64& Out) const;
+    /** Review r10: an answer of this instance that the registrar never saw (not held, dropped unsent). */
+    static FSCGrantOutcome LocalRefusal();
     /** One grant read (UC_BUSY retried); a terminal code is kept to fail the session at the next latch. */
     uint32 ReadView(uint32 Kind, uint64 Resource, uint64 Request, UcGrantView& V) const;
     /** A terminal session error, met inside any operation: recorded (NoteTerminal: nothing more is submitted) and applied
@@ -321,6 +324,8 @@ private:
     bool bWatchPaused = false;
     mutable uint32 PendingFailure = 0;
     mutable uint32 InjectedViewCode = 0;
+    mutable uint32 InjectedReadViewCode = 0;
+    mutable int32 InjectedReadViews = 0;
     int32 FailReadsAfter = -1;
     // Uncached releases that found the registrar busy: each bound to the occupancy it was asked for (its fence) and
     // carrying a handle (DeferredHandleBit set) that Abandon accepts through its retries and once it is submitted.

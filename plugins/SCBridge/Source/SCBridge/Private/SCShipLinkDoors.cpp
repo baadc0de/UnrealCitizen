@@ -521,12 +521,20 @@ TOptional<FString> ASCVehicle::EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant)
     // carried into the next session (the immediate, local arbiter takes it as before).
     if (SCGrants::ForNew(this).IsShared() && !Grant.Session)
     {
-        for (const TFunction<void(const FString&)>& W : Grant.Waiters) W(TEXT("Grant service unavailable"));
-        return FString(TEXT("Grant service unavailable"));
+        // Review r10 (I4): the admission gate's refusal (a ship registering or leaving) told as one, apart from no session.
+        const TCHAR* Why = SCGrants::RefusesNew(*this) ? TEXT("Ship not accepting orders") : TEXT("Grant service unavailable");
+        for (const TFunction<void(const FString&)>& W : Grant.Waiters) W(Why);
+        return FString(Why);
     }
     // Behind a pending one it waits its turn. One for the same action joins the last queued, if it would end the same way
     // (the same lift consequence under the same lift fence, or neither): a dropped lift consequence takes no other order.
-    FArbiterSession& S = *ArbiterState;
+    FArbiterSession* State = Grants(Serial);
+    if (!State)
+    {
+        for (const TFunction<void(const FString&)>& W : Grant.Waiters) W(TEXT("Grant session ended"));
+        return FString(TEXT("Grant session ended"));
+    }
+    FArbiterSession& S = *State;
     if (TArray<FDoorGrant>* Queue = S.DoorGrants.Find(Index))
     {
         FDoorGrant& Last = Queue->Last();
@@ -765,9 +773,11 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         TArray<FDoorGrant>* Q = Self ? Self->DoorQueue(Index, Serial) : nullptr;
         if (!Q || Q->IsEmpty() || (*Q)[0].OrderId != OrderId) return; // dropped meanwhile (its lift's control ended, a swap)
         const FDoorGrant Head = (*Q)[0]; // a copy: presenting a value below may play the door
-        if (O.bUnknown)
+        if (O.bUnknown || O.AdmissionCode || O.bRefusedLocally)
         {
-            Finish(TEXT("Grant service unavailable"), O);
+            // Review r10 (I4): nothing decided (unknown, rejected before admission) or refused here: told as such, never as
+            // another actor's write.
+            Finish(O.bRefusedLocally ? TEXT("Ship not accepting orders") : TEXT("Grant service unavailable"), O);
             return;
         }
         if (!O.bGranted)

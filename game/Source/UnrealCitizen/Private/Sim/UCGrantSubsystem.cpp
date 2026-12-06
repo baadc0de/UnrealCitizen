@@ -331,13 +331,19 @@ uint64 UUCGrantSubsystem::PostAnswer(FSCGrantDone&& InDone, const FSCGrantOutcom
 bool UUCGrantSubsystem::DeliverOne()
 {
     if (Deliveries.IsEmpty()) return false;
+    // Review r10 #2 (I1): a delivered callback runs with no allowed caller's permission, whoever drains.
+    UUCSimSubsystem* Sim = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr;
+    TOptional<TGuardValue<int32>> NoEntry;
+    if (Sim) NoEntry.Emplace(Sim->EntryDepth, 0);
     FDelivery D = MoveTemp(Deliveries[0]);
     Deliveries.RemoveAt(0, EAllowShrinking::No);
     if (D.bPresentation)
     {
         // Review r7 #3: the door's and lift's delegates (door motion, lift requests) run here, never inside the latch; a
         // closed session's state is not presented.
-        if (Current(D.Epoch)) D.Apply();
+        // Review r10 #10 (I4): and nothing presented while a failure is pending (the decisions read before it are still
+        // settled in their order; the actors do not move for a failing session).
+        if (Current(D.Epoch) && !FailurePending()) D.Apply();
         return true;
     }
     if (D.bLoss)
@@ -383,10 +389,27 @@ bool UUCGrantSubsystem::DeliverOne()
     return true;
 }
 
+FSCGrantOutcome UUCGrantSubsystem::LocalRefusal()
+{
+    FSCGrantOutcome O;
+    O.bRefusedLocally = true;
+    return O;
+}
+
 uint64 UUCGrantSubsystem::ObservedEpoch(const FSCGrantKey& Key) const
 {
     FSCGrantView V;
     return Read(Key, V) ? V.Epoch : 0;
+}
+
+bool UUCGrantSubsystem::ObserveEpoch(const FSCGrantKey& Key, uint64& Out) const
+{
+    // Review r10 #9 (I4): an epoch only from a read that succeeded (zero included, a resource never written); a busy or
+    // failed read gives none.
+    FSCGrantView V;
+    if (!Read(Key, V)) return false;
+    Out = V.Epoch;
+    return true;
 }
 
 uint32 UUCGrantSubsystem::ReadView(uint32 Kind, uint64 Resource, uint64 Request, UcGrantView& V) const
@@ -395,8 +418,13 @@ uint32 UUCGrantSubsystem::ReadView(uint32 Kind, uint64 Resource, uint64 Request,
     // Review r9 #16 (I4): the combined failure predicate (the arbiter's own, and a failure the sim raised).
     if (!Session || FailurePending()) return UC_STOPPED;
     uint32 Rc = UC_BUSY;
-    if (InjectedReadN > 0) { --InjectedReadN; Rc = InjectedReadRc; } else // tests-first hook
-    for (int32 I = 0; I < 64 && Rc == UC_BUSY; ++I) Rc = Session->GrantRead(Kind, Resource, ActorId, Request, V);
+    if (InjectedReadViews > 0) // tests
+    {
+        --InjectedReadViews;
+        Rc = InjectedReadViewCode;
+    }
+    else
+        for (int32 I = 0; I < 64 && Rc == UC_BUSY; ++I) Rc = Session->GrantRead(Kind, Resource, ActorId, Request, V);
     // Review r6 #5: a terminal error stops this session's work at once, from wherever it was first seen; it is applied at
     // the delivery point.
     if (IsTerminalCode(Rc)) NoteTerminal(Rc, TEXT("read"));
@@ -550,9 +578,16 @@ uint64 UUCGrantSubsystem::Claim(const FSCGrantKey& Key, FSCGrantDone InDone, FSC
     R.Kind = uint32(Key.Kind);
     R.Resource = Key.Id;
     R.Operation = UC_CLAIM;
-    R.Epoch = ObservedEpoch(Key);
     R.Done = MoveTemp(InDone);
     R.OnLost = MoveTemp(OnLost);
+    // Review r10 #9: claimed at an observed epoch only; a read that did not succeed answers unknown (no guessed fence).
+    if (Session && !FailurePending() && !RefusesShipWork(R) && !ObserveEpoch(Key, R.Epoch))
+    {
+        FSCGrantOutcome O;
+        O.bUnknown = true;
+        ++Count.Unknown;
+        return Answer(R, O);
+    }
     return Enqueue(MoveTemp(R));
 }
 
@@ -647,7 +682,22 @@ uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uin
 
 uint64 UUCGrantSubsystem::Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone InDone)
 {
-    return WriteAt(Key, Value, ObservedEpoch(Key), MoveTemp(InDone));
+    // Review r10 #9: written at an observed epoch only; a read that did not succeed answers unknown (no guessed fence).
+    uint64 Observed = 0;
+    if (Session && !FailurePending() && !ObserveEpoch(Key, Observed))
+    {
+        FUCGrantRecord R;
+        R.Key = Key;
+        R.Kind = uint32(Key.Kind);
+        R.Resource = Key.Id;
+        R.Operation = UC_SET;
+        R.Done = MoveTemp(InDone);
+        FSCGrantOutcome O;
+        O.bUnknown = true;
+        ++Count.Unknown;
+        return Answer(R, O);
+    }
+    return WriteAt(Key, Value, Observed, MoveTemp(InDone));
 }
 
 uint64 UUCGrantSubsystem::WriteAt(const FSCGrantKey& Key, int64 Value, uint64 ExpectedEpoch, FSCGrantDone InDone)
@@ -686,7 +736,7 @@ uint64 UUCGrantSubsystem::WriteValueAt(const FSCGrantKey& Key, const FSCGrantVal
 uint64 UUCGrantSubsystem::UseValue(const FSCGrantKey& Key, const FSCGrantValue& Value, FSCGrantDone InDone)
 {
     const FHeld* H = Held.Find(Key);
-    if (!H) return PostAnswer(MoveTemp(InDone), FSCGrantOutcome()); // not held: nothing to set under its fence
+    if (!H) return PostAnswer(MoveTemp(InDone), LocalRefusal()); // not held: nothing to set under its fence (review r10: a local refusal)
     FUCGrantRecord R;
     R.Key = Key;
     R.Kind = uint32(Key.Kind);
@@ -723,7 +773,7 @@ uint64 UUCGrantSubsystem::RenewNow(const FSCGrantKey& Key)
 uint64 UUCGrantSubsystem::Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone InDone)
 {
     const FHeld* H = Held.Find(Key);
-    if (!H) return PostAnswer(MoveTemp(InDone), FSCGrantOutcome()); // not held: nothing to set under its fence
+    if (!H) return PostAnswer(MoveTemp(InDone), LocalRefusal()); // not held: nothing to set under its fence (review r10: a local refusal)
     FUCGrantRecord R;
     R.Key = Key;
     R.Kind = uint32(Key.Kind);
@@ -928,6 +978,24 @@ void UUCGrantSubsystem::Pump()
                    OpName(R.Operation), KindName(R.Kind), *Hex(R.Resource), UCSim::CodeName(Rc));
             FUCGrantRecord Failed = MoveTemp(R);
             Queue.RemoveAt(0);
+            if (Failed.Purpose == FUCGrantRecord::EPurpose::Request || Failed.Purpose == FUCGrantRecord::EPurpose::Write ||
+                Failed.Purpose == FUCGrantRecord::EPurpose::Probe)
+            {
+                // Review r10 #7 (I4): rejected before admission: nothing was decided (a caller's request, write or raw route
+                // submission). The caller is told the admission's code,
+                // with no registrar terminal and no registrar denial counted (only the invalid submission).
+                if (Failed.Operation == UC_RELEASE) Releasing.Remove(Failed.Key);
+                if (!Failed.bAbandoned)
+                {
+                    FSCGrantOutcome O;
+                    O.Request = Failed.Id;
+                    O.AdmissionCode = Rc != UC_OK ? Rc : A.code;
+                    PostDone(MoveTemp(Failed.Done), O, Failed.AnswerId());
+                }
+                continue;
+            }
+            // The arbiter's own requests (renewals, deferred releases) keep their consequences (a renewal not admitted loses
+            // its hold).
             UcGrantView None = UCSim::Record<UcGrantView>();
             None.terminal = UC_DENIED;
             Resolve(Failed, None, PumpEpoch);
@@ -1278,7 +1346,7 @@ int32 UUCGrantSubsystem::DropQueuedUses(const FSCGrantKey& Key)
         }
         else ++I;
     for (FUCGrantRecord& R : Batch)
-        if (!R.bAbandoned) PostDone(MoveTemp(R.Done), FSCGrantOutcome(), R.Id); // not granted
+        if (!R.bAbandoned) PostDone(MoveTemp(R.Done), LocalRefusal(), R.Id); // not granted, never sent (review r10: a local refusal)
     return Batch.Num();
 }
 
