@@ -1168,8 +1168,9 @@ void UUCSimSubsystem::TeardownForViewer(uint64 InEpoch, uint64 Token)
            bStarted ? TEXT("torn down") : InEpoch != SimEpoch ? TEXT("another session's (ignored)") : *Error);
 }
 
-bool UUCSimSubsystem::DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError)
+bool UUCSimSubsystem::DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError, bool* bOutHalted)
 {
+    if (bOutHalted) *bOutHalted = false;
     // Review r9 (S1): a teardown is a lifecycle entry: an allowed caller's, no operation on the stack; its body is one.
     if (!EntryAllowed(TEXT("teardown")))
     {
@@ -1189,6 +1190,7 @@ bool UUCSimSubsystem::DestroyShip(uint64 InEpoch, uint64 Token, FString& OutErro
     if (bFailPending || Ledger.Stopped())
     {
         OutError = FString::Printf(TEXT("halted: the teardown observed a terminal error: %s"), bFailPending ? *PendingFailWhy : TEXT("the ledger halted"));
+        if (bOutHalted) *bOutHalted = true;
         return false;
     }
     return true;

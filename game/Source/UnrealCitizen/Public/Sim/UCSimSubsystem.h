@@ -300,8 +300,9 @@ public:
     /** The rows report of a placement's production build (empty before it ran). */
     const struct FUCShipRowsReport* PlacementRows(uint64 Token) const;
     /** WP-F9 §3.6: teardown of the placement (InEpoch, Token); false with OutError when the reference is another session
-     *  epoch's or its token resolves to nothing (the route's 409). */
-    bool DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError);
+     *  epoch's or its token resolves to nothing (the route's 409), or (review r10 #6) when the teardown's first step observed a
+     *  terminal error: then bOutHalted is set (the route's 503, "halted"). */
+    bool DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError, bool* bOutHalted = nullptr);
     /** WP-F9 §5: compare the audit at every latch even outside automation (tests, RPC). */
     void SetAuditEveryFrame(bool bOn) { bAuditEveryFrame = bOn; }
     DECLARE_MULTICAST_DELEGATE_OneParam(FOnSession, UUCSimSubsystem&);

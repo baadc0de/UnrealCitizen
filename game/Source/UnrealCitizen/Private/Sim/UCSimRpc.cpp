@@ -209,15 +209,17 @@ public:
             FString Error;
             if (!UCSimGame::EntityId(B, TEXT("session_epoch"), 0, Epoch, Error) || !UCSimGame::EntityId(B, TEXT("placement"), 0, Token, Error))
                 return Reply(Fail(Error));
-            bool bStarted = false;
+            bool bStarted = false, bHalted = false;
             {
                 UUCSimSubsystem::FLifecycleEntry Entry(*S, FUCSimRouteEntry::Key(), TEXT("/sim/ship/destroy")); // review r9 (S1): an allowed caller
-                bStarted = S->DestroyShip(Epoch, Token, Error);
+                bStarted = S->DestroyShip(Epoch, Token, Error, &bHalted);
             }
             if (!bStarted)
             {
+                // Review r10 #6 (I4): a halt (the teardown observed a terminal error) is the session's, not a stale reference.
                 TSharedRef<FJsonObject> O = Fail(Error);
-                O->SetNumberField(TEXT("status"), 409);
+                O->SetNumberField(TEXT("status"), bHalted ? 503 : 409);
+                O->SetBoolField(TEXT("halted"), bHalted);
                 return Reply(O);
             }
             TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
