@@ -81,6 +81,9 @@
         @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar \(lift authority expired\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.LiftAuthorityExpired'
            Gate = 'a held lift input is applied only on the registrar''s current authority (WP-F9 review r10 #15): the c2_hangar strict scenario'
            Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.LiftAuthorityExpired -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar \(lift gated input\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.LiftGatedInput'
+           Gate = 'a lift press whose claim the admission gate refuses is reported as refused (WP-F9 review r10 #8): the c2_hangar strict scenario'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.LiftGatedInput -RequireWitness -Extra '-Scenario=c2_hangar'" }
         @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy \(door order no session\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.DoorOrderNoSession'
            Gate = 'a door order made with no session is refused (WP-F9 review r8 #7): the c2_hangar legacy fixture'
            Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.DoorOrderNoSession -RequireWitness -Extra '-Scenario=c2_hangar -UCSessionMode=Legacy'" }

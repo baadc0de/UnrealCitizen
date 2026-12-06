@@ -104,7 +104,8 @@
 //                                                 GatedRefusedLocally (#18); (legacy fixture) SecureIdentity (#5)
 //   Review r10 (route): ShutdownForeignFail (#2), RegistrationAtClose (#5), AdmissionErrorNotTerminal (#7), GatedReplyLocal (#8),
 //                                                 BusyReadNoFence (#9), DebugWhileFailing (#10), AuditTerminal (#11); (legacy fixture)
-//                                                 TerminalCloseSettles (#3); (c2_hangar) LiftStopRefused (#16), LiftAuthorityExpired (#15)
+//                                                 TerminalCloseSettles (#3); (c2_hangar) LiftStopRefused (#16), LiftAuthorityExpired (#15),
+//                                                 LiftGatedInput (#8)
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "UCSimTestAccess.h"
@@ -153,6 +154,16 @@ static_assert(!std::is_default_constructible_v<UUCSimSubsystem::FLifecycleKey>, 
 static_assert(std::is_const_v<std::remove_reference_t<decltype(std::declval<UUCSimSubsystem&>().Identity())>>, "the ledger is read-only outside");
 static_assert(std::is_const_v<std::remove_pointer_t<decltype(std::declval<UUCSimSubsystem&>().GetSession())>>, "the session is read-only outside");
 static_assert(std::is_const_v<std::remove_reference_t<decltype(std::declval<UUCSimSubsystem&>().Queue())>>, "the lane queue is read-only outside");
+// The two bypasses the review named, checked directly: no close or stop through the session view, no teardown through the
+// ledger view.
+template <typename T> concept CanCloseSession = requires(T& S) { S.Close(); };
+template <typename T> concept CanStopSession = requires(T& S) { S.Stop(); };
+template <typename T> concept CanTeardown = requires(T& L, FString& E) { L.Teardown(uint64(1), E); };
+using FSessionView = std::remove_pointer_t<decltype(std::declval<UUCSimSubsystem&>().GetSession())>;
+using FLedgerView = std::remove_reference_t<decltype(std::declval<UUCSimSubsystem&>().Identity())>;
+static_assert(CanCloseSession<FUCSimSession> && CanStopSession<FUCSimSession> && CanTeardown<FUCShipIdentity>, "the checks see the members");
+static_assert(!CanCloseSession<FSessionView> && !CanStopSession<FSessionView>, "no close or stop through the session view");
+static_assert(!CanTeardown<FLedgerView>, "no teardown through the ledger view");
 namespace
 {
 constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
@@ -5338,11 +5349,22 @@ bool FUCIdentityPIEMembersReadTerminalTest::RunTest(const FString&)
         UUCSimSubsystem* S = R->Sim();
         LedgerOf(S).BeforeDestroyForTests = [R](const FUCPlacement&) { R->Values.Add(TEXT("destroyed"), 1); };
         LedgerOf(S).InjectMembersReadForTests = UC_POISONED;
-        auto Entry = FUCSimLifecycleTestAccess::Entry(*S);
+        // Review r10 #6: the membership read inside the first step was terminal: the route's reply is the halt, with its cause
+        // (never the asynchronous start's success, never the stale reference's 409).
+        FCaptureHost H;
+        H.W = R->W.Get();
+        TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+        Body->SetStringField(TEXT("session_epoch"), UCSim::IdString(S->SessionEpoch()));
+        Body->SetStringField(TEXT("placement"), UCSim::IdString(R->Tokens[TEXT("golem")]));
+        const TSharedPtr<FJsonObject> Reply = CallRouteCaptured(H, TEXT("/sim/ship/destroy"), Body);
+        if (!TestTrue(TEXT("the route answered"), Reply.IsValid())) return;
         FString Error;
-        // Review r10 #6: the membership read inside the first step was terminal: the halt is the answer, with its cause.
-        TestFalse(TEXT("the teardown answered as halted"), S->DestroyShip(S->SessionEpoch(), R->Tokens[TEXT("golem")], Error));
-        TestTrue(FString::Printf(TEXT("with its cause (%s)"), *Error), Error.StartsWith(TEXT("halted")));
+        bool bHalted = false;
+        Reply->TryGetStringField(TEXT("error"), Error);
+        Reply->TryGetBoolField(TEXT("halted"), bHalted);
+        TestFalse(TEXT("the teardown answered as halted"), Reply->GetBoolField(TEXT("ok")));
+        TestTrue(FString::Printf(TEXT("halted, with its cause (%s)"), *Error), bHalted && Error.StartsWith(TEXT("halted")));
+        TestEqual(TEXT("status 503, not the stale reference's 409"), int32(Reply->GetNumberField(TEXT("status"))), 503);
     });
     ExpectFailedClosed(this, R, TEXT("membership read"));
     Do([this, R] { TestFalse(TEXT("no destroy submitted"), R->Values.Contains(TEXT("destroyed"))); });
@@ -5715,22 +5737,40 @@ bool FUCIdentityPIEGatedReplyTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEBusyReadNoFenceTest, "UnrealCitizen.Sim.Identity.PIE.BusyReadNoFence", Flags)
 bool FUCIdentityPIEBusyReadNoFenceTest::RunTest(const FString&)
 {
-    // Review r10 #9 (I4): the registrar read a claim takes its fence from is busy: the claim is answered unknown and never
-    // submitted at a guessed epoch zero (before: submitted at zero, and granted on the unwritten resource).
+    // Review r10 #9 (I4): the registrar read a request takes its fence from is busy: a claim and a write are answered unknown,
+    // and /grants/submit without an epoch fails; none is submitted at a guessed epoch zero (before: each was submitted at
+    // zero, the claim granted on the unwritten resource).
     if (!NeedsRoute(*this)) return true;
     const TSharedRef<FRun> R = MakeShared<FRun>();
+    const TSharedRef<FCaptureHost> H = MakeShared<FCaptureHost>();
     const FSCGrantKey K{ESCGrantKind::Garage, 0x5EED00A700000091ull};
+    const FSCGrantKey KW{ESCGrantKind::Garage, 0x5EED00A700000092ull};
     Begin(this, R);
-    Do([R, K] {
+    Do([R, K, KW, H] {
         R->Values.Add(TEXT("submitted0"), uint64(R->G()->Counts().Submitted));
         R->G()->InjectReadViewCodeForTests(UC_BUSY, 1);
         Claim(R, TEXT("busy"), K);
+        R->G()->InjectReadViewCodeForTests(UC_BUSY, 1);
+        R->G()->Write(KW, 5, [R](const FSCGrantOutcome& O) {
+            R->Outcomes.Add(TEXT("write"), O);
+            R->Done.Add(TEXT("write"), true);
+        });
+        R->G()->InjectReadViewCodeForTests(UC_BUSY, 1);
+        H->W = R->W.Get();
+        TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+        Body->SetStringField(TEXT("kind"), TEXT("garage"));
+        Body->SetStringField(TEXT("id"), TEXT("5eed00a700000093"));
+        Body->SetStringField(TEXT("op"), TEXT("claim"));
+        const TSharedPtr<FJsonObject> Reply = CallRouteCaptured(*H, TEXT("/grants/submit"), Body);
+        R->Values.Add(TEXT("rpc_ok"), Reply.IsValid() && Reply->GetBoolField(TEXT("ok")) ? 1 : 0);
     });
-    Step(this, TEXT("answered"), 30, [R] { return R->Done.FindRef(TEXT("busy")); });
+    Step(this, TEXT("answered"), 30, [R] { return R->Done.FindRef(TEXT("busy")) && R->Done.FindRef(TEXT("write")); });
     Do([this, R] {
         const FSCGrantOutcome O = R->Outcomes.FindRef(TEXT("busy"));
         TestFalse(TEXT("not granted"), O.bGranted);
         TestTrue(TEXT("answered unknown (no observed epoch)"), O.bUnknown);
+        TestTrue(TEXT("the write answered unknown"), R->Outcomes.FindRef(TEXT("write")).bUnknown);
+        TestEqual(TEXT("the epoch-less submit failed"), R->Values.FindRef(TEXT("rpc_ok")), uint64(0));
         TestEqual(TEXT("never submitted"), uint64(R->G()->Counts().Submitted), R->Values[TEXT("submitted0")]);
     });
     Do([R] {
@@ -5792,7 +5832,7 @@ bool FUCIdentityPIEAuditTerminalTest::RunTest(const FString&)
 namespace
 {
 /** The c2_hangar strict scenario's registered C2 placed by the RPC path, its lift's gateway doors open (as LiftControls). */
-void BeginC2Lift(FAutomationTestBase* T, const TSharedRef<FRun>& R)
+void BeginC2Lift(FAutomationTestBase* T, const TSharedRef<FRun>& R, bool bHold = true)
 {
     BeginAny(T, R);
     Step(T, TEXT("the scenario running"), 900, [R] {
@@ -5818,6 +5858,7 @@ void BeginC2Lift(FAutomationTestBase* T, const TSharedRef<FRun>& R)
             if (const int32 I = A->DoorForRig(D.Rig.Get()); I != INDEX_NONE) A->RequestDoorGrant(I, ESCShipDoorAction::Open, A->ShipLinkPlayer(), {}, {}, false);
     });
     WaitMs(T, R, TEXT("the gateways opening"), 3000);
+    if (!bHold) return;
     Do([R] {
         ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("c2")]);
         if (A && !A->Lifts.IsEmpty()) A->LiftInput(0, [] { return true; }, TEXT("test"), A->Lifts[0]->CurrentStop); // claimed and held
@@ -5849,6 +5890,33 @@ bool FUCIdentityPIELiftStopRefusedTest::RunTest(const FString&)
         const int32 NoSuchStop = A->Lifts[0]->Stops.Num() + 3;
         TestFalse(TEXT("a call to a stop the lift does not have refused"), A->LiftInput(0, [] { return false; }, TEXT("test"), NoSuchStop));
         TestEqual(TEXT("no call written"), A->LiftCalls, Calls);
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIELiftGatedInputTest, "UnrealCitizen.Sim.Identity.PIE.LiftGatedInput", Flags)
+bool FUCIdentityPIELiftGatedInputTest::RunTest(const FString&)
+{
+    // Review r10 #8 (I4, I5): the registered C2's strict lift, not held, its ship's gate taking no new work (as while it leaves):
+    // the press's claim is refused locally at once, and LiftInput says so (false; sc.Lift.Call logs ok=0), with no call
+    // written (before: true, as if the input were queued behind a claim).
+    if (UUCSettings::Get()->ResolveScenario() != TEXT("c2_hangar") || UUCSimSubsystem::LegacyFixture())
+    {
+        AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar (lift gated input)"));
+        return true;
+    }
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    BeginC2Lift(this, R, false);
+    Do([this, R] {
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("c2")]);
+        if (!TestTrue(TEXT("the C2 with its lift"), A && !A->Lifts.IsEmpty())) return;
+        const int32 Calls = A->LiftCalls;
+        const ESCGrantGate Was = A->GrantGate;
+        A->GrantGate = ESCGrantGate::Leaving;
+        TestFalse(TEXT("the refused press reported as refused"), A->LiftInput(0, [] { return true; }, TEXT("test"), A->Lifts[0]->CurrentStop));
+        TestEqual(TEXT("no call written"), A->LiftCalls, Calls);
+        A->GrantGate = Was;
     });
     End(this);
     return true;

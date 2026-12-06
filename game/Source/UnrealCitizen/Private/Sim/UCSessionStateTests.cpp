@@ -7,11 +7,15 @@
 //   UnrealCitizen.Grants.EnvironmentUnwrittenLock (#19) an unwritten shared door is unlocked for environment access too.
 //   UnrealCitizen.Grants.ResourceIdStrict       (#20) a grant route's resource id is the whole hex string, at most 16 digits.
 //   UnrealCitizen.Grants.SensorOwnTransition    (r10 #14) a sensor arms only on its own accepted open.
+//   UnrealCitizen.Grants.CargoAccessRegistrarLock (r10 #12) cargo access reads a discovered access door's lock from the
+//                                                     registrar snapshot, never the rendered bit.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
+#include "Cargo/SCCargoGridComponent.h"
+#include "Cargo/SCCargoSubsystem.h"
 #include "SCGrants.h"
 #include "SCRigComponent.h"
 #include "SCVehicle.h"
@@ -253,6 +257,36 @@ bool FUCGrantSensorOwnTransitionTest::RunTest(const FString&)
     S->UpdateDoorSensors(S->GetActorLocation(), 1.0); // the player inside
     TestTrue(TEXT("nothing written (satisfied by the snapshot)"), Fake.Writes.IsEmpty());
     TestFalse(TEXT("the sensor takes no credit for another actor's open"), S->IsDoorOpenedBySensor(0));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantCargoAccessRegistrarLockTest, "UnrealCitizen.Grants.CargoAccessRegistrarLock", Flags)
+bool FUCGrantCargoAccessRegistrarLockTest::RunTest(const FString&)
+{
+    // Review r10 #12 (§5, registrar authority): a ship hold's previously discovered access door, on a registered strict ship.
+    // A guest's access is judged on the registrar's lock, as orders are: refused when the registrar shows it locked though it
+    // is rendered unlocked (an owner's lock ahead of its presentation), not refused for a lock only the rendering shows
+    // (before: the rendered bit decided both).
+    FHeldArbiter Fake;
+    FFakeWorld W(Fake, true);
+    USCCargoSubsystem* Cargo = W.World->GetSubsystem<USCCargoSubsystem>();
+    if (!TestNotNull(TEXT("cargo subsystem"), Cargo)) return false;
+    ASCVehicle* S = W.Ship(1, TEXT("test:cargo-access"));
+    auto* Grid = NewObject<USCCargoGridComponent>(S);
+    Grid->OwnerVehicle = S;
+    Grid->AccessDoors.Add(0);
+    Grid->Kind = ESCCargoGridKind::Vehicle;
+    const FName Guest(TEXT("Guest"));
+    FString Refusal;
+    S->ApplyGrantedDoorState(0, false, false); // rendered closed, unlocked
+    Fake.DoorValue = SCGrants::DoorValue(false, true); // the registrar: closed and locked
+    Fake.DoorEpoch = 4;
+    TestFalse(TEXT("refused on the registrar's lock"), Cargo->RequestAccess(Grid, true, 0, Guest, &Refusal));
+    TestEqual(TEXT("as the owner's lock"), Refusal, FString(TEXT("Hold locked by owner")));
+    Refusal.Reset();
+    S->ApplyGrantedDoorState(0, false, true); // rendered closed and locked
+    Fake.DoorValue = SCGrants::DoorValue(false, false); // the registrar: closed, unlocked
+    Cargo->RequestAccess(Grid, true, 0, Guest, &Refusal);
+    TestNotEqual(TEXT("no refusal for a lock only the rendering shows"), Refusal, FString(TEXT("Hold locked by owner")));
     return true;
 }
 #endif
