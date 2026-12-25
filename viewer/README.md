@@ -621,6 +621,8 @@ Invoke-SC /screenshot @{ name = 'after' }
 Stop-SCViewer $p
 ```
 
+A port that a process already listens on is refused, with its process id: `-Port` takes another one, for a second viewer beside the first.
+
 `game/scripts/rpc/explore.ps1 -Scenario <name> -Steps N -Seed S [-Video]` is the exploratory stability run (seeded
 random scene changes, checked after every step; report in `out/h1/`).
 

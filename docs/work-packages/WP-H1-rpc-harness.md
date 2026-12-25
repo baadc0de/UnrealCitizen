@@ -15,7 +15,7 @@ Code: `USCRpcSubsystem` (`Public/SCRpcSubsystem.h`, `Private/SCRpcSubsystem.cpp`
 | `-SCRpc` / `-SCRpc=<port>` | HTTP server on `127.0.0.1:<port>` (8770 by default). Turns the state log on. |
 | `-SCStateLog` / `-SCStateLog=<path>` | State log without the server; default `Saved/Logs/SCState.ndjson`. |
 | `-SCStateLogMaxMB=<n>` | Size at which the log rotates (64). |
-| `-SCStateLogFiles=<n>` | Files kept: `SCState.ndjson`, `SCState.1.ndjson` … (4). The previous run's log becomes `.1` at start; when somebody is reading it (or one behind it), so that it cannot be moved, it is continued instead. A log that cannot be written, because another session or process is writing it or somebody reads it without letting others write (.NET's `File.OpenRead`), is left alone, and the run has none (`RPC_STATE_LOG ... ok=0`). |
+| `-SCStateLogFiles=<n>` | Files kept: `SCState.ndjson`, `SCState.1.ndjson` … (4). The previous run's log becomes `.1` at start; when somebody is reading it (or one behind it), so that it cannot be moved, it is continued instead. A run that ended in the middle of moving them leaves `SCState.ndjson.rotating`, which the next one puts in its place. A log that cannot be written, because another session or process is writing it or somebody reads it without letting others write (.NET's `File.OpenRead`), is left alone, and the run has none (`RPC_STATE_LOG ... ok=0`). |
 | `-SCStateLogHz=<n>` | State records per second while anything happens (2); one every 10 s once settled. |
 
 | `-SCFfmpeg=<exe>` | ffmpeg for `/record` (default: `ffmpeg` on PATH). |
@@ -45,8 +45,11 @@ page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Ser
   another module has closed is opened, and closed again when it answers one of the harness's paths. What Windows lets stand side by
   side is not noticed: beside a program that listens on every address, 0.0.0.0, the harness starts, and callers of 127.0.0.1 reach the
   harness.) A process has one harness: that of a second play
-  session of one editor does not start, whatever its port, and writes no state log; the first one goes on undisturbed. After a
-  session its listener stays open, without a route, and the next session's harness starts it anew.
+  session of one editor does not start, whatever its port, and writes no state log; the first one goes on undisturbed. The port
+  is closed when the session ends, also to callers that still wait for an answer; one that is open when a harness starts is therefore somebody
+  else's. The engine has no call that removes a listener: a closed one of an ended session, or one that could not open its port (for want of
+  its TLS files, say), stays registered, and when another module calls `StartAllListeners` it opens, without a route, where the ini has it. The
+  harness then finds the port in use until the process ends.
 - A request whose caller is not a loopback address, or is unknown, is refused as well (403).
 - Routes that change state accept POST with a JSON body only; `/health`, `/state` and `/catalog` also answer GET.
   Anything else is refused with 405 and runs nothing. Every route an application registers (`SCRpcExtension.h`:
@@ -56,6 +59,12 @@ page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Ser
 - A refusal is logged (`RPC_REFUSED path=... code=...`) and written to the state log as `rpc_refused`.
 
 `Invoke-SC` (SCRpc.psm1) posts JSON, and the scripts' only GET is `/health` while they wait for a start.
+
+**One viewer to a port, for the scripts too.** `Start-SCViewer`, and `Start-SCProcess` for a package, start nothing when a process already
+listens on the port, whether it answers or is still loading; when another one gets the port while theirs comes up, theirs is ended and
+the other left alone. A viewer that does not come up in time is ended too. `Stop-SCViewer` sends `/quit` to the port its process was
+started with, but not when another process has that port, ends nothing but that process (and the game that a package's bootstrap executable
+started), and leaves the port that `Invoke-SC` calls as its caller has set it.
 
 ## Idle and settled
 

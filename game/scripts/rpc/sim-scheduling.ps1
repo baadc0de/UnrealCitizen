@@ -21,7 +21,7 @@ function Log([string]$Text) { $line = "$(Get-Date -Format HH:mm:ss) $Text"; Writ
 $p = $null
 if (-not $NoStart) {
     $extra = if ($Scenario) { "-Scenario=$Scenario" } else { '' }
-    $p = Start-SCViewer -Game -Extra $extra -Log 'UCSimScheduling.log' -Visible:$Visible
+    $p = Start-SCViewer -Game -Port $Port -Extra $extra -Log 'UCSimScheduling.log' -Visible:$Visible
 }
 try {
     if ($Scenario) {

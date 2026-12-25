@@ -51,7 +51,7 @@
 # -Promote accepts only an engine commit this gate passed on, or the one the committed pin names already. The record never
 # changes the verdict here. -Full holds that script's locks for its whole run: it does not start beside a sync step, or beside another -Full of this checkout. Not
 # recorded, though judged like any other, and the run says so: one with further switches (-Extra, -ExtraArgs, or from the
-# environment: UE-CmdLineArgs, SC_SPIKE*), one without NVIDIA's DLSS as scripts/install_dlss.ps1 installs it, one of the game project
+# environment: UE-CmdLineArgs, UBT_EXTRA_ARGS, SC_SPIKE*, those of the compilers), one without NVIDIA's DLSS as scripts/install_dlss.ps1 installs it, one of the game project
 # alone, one on an engine whose files are not its commit's, and one during which the engine or this repository's files changed. Leave the
 # checkout alone meanwhile: a file changed and put back during the run is not noticed.
 param(
@@ -90,12 +90,8 @@ $locks = @(if ($Full -and -not $DryRun) { Enter-EngineLocks $root $Engine -Share
 try { # to the end of the script, which is not indented for it: however it ends, the locks go
 if ($locks.Count) { Clear-EngineEvidence $root 'tests' } # a new attempt: the last one's record goes before anything here can fail
 if ($Full) { $engineBefore = Get-EngineState $Engine }
-# What makes the run another than the gate's: further switches, also those the editor takes from the environment, and what
-# SCBridge.Build.cs reads there.
-$switches = (@($Extra) + $ExtraArgs + @(foreach ($name in 'UE-CmdLineArgs', 'SC_SPIKE', 'SC_SPIKE_RAW_SERIALIZE') {
-    $value = [Environment]::GetEnvironmentVariable($name)
-    if ($value) { "`$env:$name=$value" }
-}) | Where-Object { $_ }) -join ' '
+# What makes the run another than the gate's: further switches, given or from the environment.
+$switches = (@($Extra) + $ExtraArgs + @(Get-EnvironmentSwitches) | Where-Object { $_ }) -join ' '
 if ($locks.Count) {
     $projectBefore = Get-ProjectState $root
     # Said now, not after the whole run. (The run is a gate all the same: the record is for engine_sync.ps1 -Promote.)

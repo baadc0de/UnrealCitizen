@@ -655,6 +655,9 @@ private:
     {
         if (Router)
             for (const FHttpRouteHandle& H : Routes) Router->UnbindRoute(H);
+        // The port goes with the session, from callers that still wait for an answer too: one that is open at the next start is somebody else's.
+        // (When the engine exits, the HTTP server closes all of them.)
+        if (bListening && !IsEngineExitRequested() && FHttpServerModule::Get().IsListening(Port, Router)) FHttpServerModule::Get().StopListener(Port);
         Routes.Reset();
         ReadOnly.Reset();
         Router.Reset();
@@ -669,19 +672,19 @@ private:
         // network (Remote Control, a web UI) must not open /console, /quit and file writes with them. Without the pin
         // there is no server. Dispatch refuses a caller that is not this machine as well.
         // And a port of its own: one that a listener of another module of this process has open, or another program on this address (IsPortFree),
-        // stays with it, with its callers.
-        // Only a listener that the harness itself opened (it stays open after a session, without routes) is stopped and started anew.
+        // stays with it, with its callers. The harness has none open here: it closes its own when a session ends.
         FHttpServerModule& Http = FHttpServerModule::Get();
         auto NotStarted = [this](const FString& Why) {
             StopHttp();
             UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: %s"), *Why);
         };
-        if (OwnPorts.Contains(Port)) Http.StopListener(Port);
         if (!IsPortFree(Port)) return NotStarted(FString::Printf(TEXT("%s:%d is in use"), BindAddress, Port));
         Router = StartPinned(Port);
         if (!Router)
         {
-            Announce(); // the pin withdrawn, which the HTTP server has read by the time a listener fails: the next one that starts reads the ini
+            // The pin withdrawn, which the HTTP server has read by the time a listener fails: the next one that starts reads the ini. (This one
+            // stays registered, closed and without a route: the engine has no call that removes it, and its StartAllListeners opens it.)
+            Announce();
             return NotStarted(FString::Printf(TEXT("no listener on %s:%d"), BindAddress, Port));
         }
         // Still free: the router is that of a listener which was running, on another address.
@@ -780,14 +783,12 @@ private:
         }
         bListening = true;
         ListeningPort = Port;
-        OwnPorts.Add(Port);
         UE_LOG(LogSCRpc, Display, TEXT("RPC_SERVER listening http://%s:%d routes=%d bind=pinned get=%s"), BindAddress, Port, Routes.Num(),
                *FString::Join(ReadOnly, TEXT(",")));
     }
     static constexpr const TCHAR* BindAddress = TEXT("127.0.0.1");
     static constexpr const TCHAR* ListenersSection = TEXT("HTTPServer.Listeners");
-    inline static int32 ListeningPort = 0; // of this process's server, 0 without one (game thread, like the next)
-    inline static TSet<int32> OwnPorts; // whose listener the harness opened
+    inline static int32 ListeningPort = 0; // of this process's server, 0 without one (game thread)
     inline static std::atomic<uint32> AnnouncingThread{0}; // the thread on which Announce speaks
     std::atomic<bool> bPinLost{false};
     FDelegateHandle SectionsHandle;

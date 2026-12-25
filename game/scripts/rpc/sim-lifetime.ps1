@@ -32,16 +32,9 @@ if ($Exe) {
     Remove-Item (Join-Path $logDir $logName) -ErrorAction SilentlyContinue
     $argv = @('-windowed', '-resx=1920', '-resy=1080', '-nosplash', "-SCRpc=$Port", "-log=$logName") + ($ExeArgs -split ' ' | Where-Object { $_ })
     if ($NoGrants) { $argv += '-UCNoGrants' }
-    $p = Start-Process -FilePath $Exe -ArgumentList $argv -PassThru -WindowStyle Minimized
-    $deadline = (Get-Date).AddSeconds(300)
-    $up = $false
-    while (-not $up -and (Get-Date) -lt $deadline) {
-        if ($p.HasExited) { throw "packaged game exited during start (code $($p.ExitCode))" }
-        try { $up = (Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 15).ok } catch { Start-Sleep -Milliseconds 500 }
-    }
-    if (-not $up) { throw "packaged game did not answer /health within 300 s" }
+    $p = Start-SCProcess -FilePath $Exe -ArgumentList $argv -Port $Port
 } else {
-    $p = Start-SCViewer -Game -Log $logName -Extra ($ExeArgs + $(if ($NoGrants) { ' -UCNoGrants' } else { '' }))
+    $p = Start-SCViewer -Game -Port $Port -Log $logName -Extra ($ExeArgs + $(if ($NoGrants) { ' -UCNoGrants' } else { '' }))
 }
 $rounds = @(); $fail = @()
 # Since WP-N5b a game instance also holds its grant session (UUCGrantSubsystem): two live sessions and four ucsim

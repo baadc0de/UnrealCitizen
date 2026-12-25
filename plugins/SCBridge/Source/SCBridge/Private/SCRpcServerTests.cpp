@@ -362,6 +362,28 @@ bool FSCRpcStateLogTest::RunTest(const FString&)
     }
 #endif
     Log.Close();
+
+    // The run before ended in the middle of a rotation: the newest file is aside, and all are there again after the next start.
+    auto Leave = [&](std::initializer_list<TPair<FString, const TCHAR*>> Files) {
+        Manager.DeleteDirectory(*Dir, false, true);
+        for (const TPair<FString, const TCHAR*>& F : Files) FFileHelper::SaveStringToFile(F.Value, *F.Key);
+    };
+    const FString Aside = File(0) + TEXT(".rotating");
+    Leave({{Aside, TEXT("x")}, {File(1), TEXT("y")}});
+    TestTrue(TEXT("a run after one that ended before the others were moved"), Log.Open());
+    Log.Write(TEXT("z"));
+    TestTrue(TEXT("has lost nothing"), Are({TEXT("z"), TEXT("x"), TEXT("y")}));
+    Log.Close();
+    Leave({{Aside, TEXT("x")}, {File(2), TEXT("y")}});
+    TestTrue(TEXT("and after one that ended when they were"), Log.Open());
+    Log.Write(TEXT("z"));
+    TestTrue(TEXT("nor has that"), Are({TEXT("z"), TEXT("x"), TEXT("y")}));
+    Log.Close();
+    Leave({{Aside, TEXT("w")}, {File(0), TEXT("x")}, {File(1), TEXT("y")}});
+    TestTrue(TEXT("and when there is a newer one beside it"), Log.Open());
+    Log.Write(TEXT("z"));
+    TestTrue(TEXT("only the oldest one goes"), Are({TEXT("z"), TEXT("x"), TEXT("w")}));
+    Log.Close();
     Log.Files = 1;
     TestTrue(TEXT("one file only"), Log.Open());
     TArray<FString> Left;
@@ -408,6 +430,28 @@ bool FSCRpcServerTest::RunTest(const FString&)
     TSharedRef<FInternetAddr> Other = Sockets->CreateInternetAddr(); // (of the loopback network, so that the test opens nothing to the outside)
     bool bValid = false;
     Other->SetIp(TEXT("127.0.0.2"), bValid);
+
+    // When a session of the harness has ended its port is closed, and whoever opens it then has it. Here another module does, by way of the very
+    // listener and router that were the harness's: the engine gives them to everybody who asks for the port.
+    {
+        const int32 Reused = FreeLoopbackPort();
+        FHttpServerModule& Http = FHttpServerModule::Get();
+        TestTrue(TEXT("the harness has the port first"), Run->Rpc->StartServer(Reused, false));
+        TestTrue(TEXT("which is open"), AnswersAt(TEXT("127.0.0.1"), Reused));
+        Run->Rpc->StopServer();
+        TestFalse(TEXT("and closed after its session"), AnswersAt(TEXT("127.0.0.1"), Reused));
+        const TSharedPtr<IHttpRouter> Router = Http.StartListener(Reused);
+        const FHttpRouteHandle Theirs = Router ? Router->BindRoute(FHttpPath(TEXT("/quit")), EHttpServerRequestVerbs::VERB_POST, FHttpRequestHandler::CreateLambda([](const FHttpServerRequest&, const FHttpResultCallback&) { return false; })) : nullptr;
+        TestTrue(TEXT("then another module has it"), Http.IsListening(Reused, Router) && Theirs.IsValid());
+        const FCaller Caller(TEXT("127.0.0.1"), Reused);
+        AddExpectedErrorPlain(FString::Printf(TEXT("127.0.0.1:%d is in use"), Reused), EAutomationExpectedErrorFlags::Contains, 1);
+        TestFalse(TEXT("no server in its place"), Run->Rpc->StartServer(Reused, false));
+        TestTrue(TEXT("it goes on, and its caller is still connected"), Http.IsListening(Reused, Router) && Caller.IsConnected());
+        Run->Rpc->StopServer();
+        TestTrue(TEXT("also when the harness that was refused is stopped"), Http.IsListening(Reused, Router) && Caller.IsConnected());
+        if (Theirs) Router->UnbindRoute(Theirs);
+        Http.StopListener(Reused);
+    }
 
     // The port is another module's, whose listener is open on another address: the harness neither joins it there nor moves it.
     {
@@ -551,7 +595,7 @@ bool FSCRpcServerTest::RunTest(const FString&)
         TestTrue(TEXT("the first server's caller is still connected"), Caller.IsConnected());
     }
 
-    // When the first one ends, the next can have the port: the listener is the harness's own.
+    // When the first one ends, the next can have the port.
     Run->Rpc->StopServer();
     TestTrue(TEXT("the next session's server listens on the same port"), Run->Second->StartServer(Run->Port, false));
     Run->Second->StopServer();

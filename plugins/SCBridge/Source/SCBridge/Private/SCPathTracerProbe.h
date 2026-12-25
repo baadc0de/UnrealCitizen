@@ -62,23 +62,25 @@ public:
         if (!Now) Held = Now = MakeShared<FSCPipelinesFirst>();
         return Now.ToSharedRef();
     }
-    FSCPipelinesFirst()
+    static constexpr const TCHAR* Setting = TEXT("r.RayTracing.NonBlockingPipelineCreation");
+    explicit FSCPipelinesFirst(const TCHAR* InName = Setting) : Name(InName) // (another name: its test's own variable)
     {
         // The priority that keeps one value for each tag: SetByCode has a single slot, where this value would replace somebody else's.
-        if (IConsoleVariable* Beside = Find()) Beside->Set(0, ECVF_SetByTemp, Tag());
+        if (IConsoleVariable* Beside = Find(Name)) Beside->Set(0, ECVF_SetByTemp, Tag());
     }
     ~FSCPipelinesFirst()
     {
-        if (IConsoleVariable* Beside = Find()) Beside->Unset(ECVF_SetByTemp, Tag()); // what the ini, the command line or other code says is back
+        if (IConsoleVariable* Beside = Find(Name)) Beside->Unset(ECVF_SetByTemp, Tag()); // what the ini, the command line or other code says is back
     }
     UE_NONCOPYABLE(FSCPipelinesFirst)
-    static bool IsInForce()
+    static bool IsInForce(const TCHAR* Name = Setting)
     {
-        const IConsoleVariable* Beside = Find();
+        const IConsoleVariable* Beside = Find(Name);
         return !Beside || Beside->GetInt() == 0;
     }
 
 private:
-    static IConsoleVariable* Find() { return IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.NonBlockingPipelineCreation")); }
+    static IConsoleVariable* Find(const TCHAR* Name) { return IConsoleManager::Get().FindConsoleVariable(Name); }
     static FName Tag() { return TEXT("SCPipelinesFirst"); }
+    const TCHAR* Name;
 };

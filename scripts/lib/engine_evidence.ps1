@@ -13,6 +13,16 @@ function Get-EngineEvidencePath([string]$Root, [string]$Step) { Join-Path $Root 
 # comes before every call whose exit code decides something.
 function Reset-ExitCode { $global:LASTEXITCODE = 9009 }
 
+# What the environment adds to the command line of a build or an editor: UE-CmdLineArgs to the editor's, UBT_EXTRA_ARGS to
+# UnrealBuildTool's, the next four to Visual C++'s compiler and linker, RUSTFLAGS to rustc's; SCBridge.Build.cs reads the last two. With one
+# of them a run is another than the one a record speaks of.
+function Get-EnvironmentSwitches {
+    foreach ($name in 'UE-CmdLineArgs', 'UBT_EXTRA_ARGS', 'CL', '_CL_', 'LINK', '_LINK_', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'SC_SPIKE', 'SC_SPIKE_RAW_SERIALIZE') {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value) { "`$env:$name=$value" }
+    }
+}
+
 # A git command's lines. An error when it fails, and when it could not look into a folder, which it only warns of. (Paths beyond 260
 # characters are nothing special to cargo, so git is to follow them whatever the checkout's setting is.)
 function Read-Git([string]$Repository, [string[]]$GitArgs) {
@@ -173,6 +183,42 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     return [pscustomobject]@{ Commit = $commit; Differs = $differs }
 }
 
+# The files that GitDependencies, on its next run, would delete, replace or leave there and take for its own although they are not what it
+# downloaded: changed here, or put here by somebody where the manifest has a download now. Its record alone does not tell: the tool goes by a
+# file's time, and when it leaves a changed file and downloads another one in the same run, it records the changed one as good. So a file it
+# is about to touch is read whatever its time. One that git tracks by now is git's.
+function Get-ChangedDownload([string]$Engine) {
+    $ErrorActionPreference = 'Stop'
+    $wanted = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($m in [regex]::Matches([IO.File]::ReadAllText("$Engine\Engine\Build\Commit.gitdeps.xml"), '<File Name="([^"]*)" Hash="([^"]*)"')) { $wanted[$m.Groups[1].Value] = $m.Groups[2].Value }
+    $known = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $look = New-Object Collections.Generic.List[object]
+    if (Test-Path -LiteralPath "$Engine\.uedependencies") {
+        foreach ($m in [regex]::Matches([IO.File]::ReadAllText("$Engine\.uedependencies"), '<File Name="([^"]*)"(?: Hash="([^"]*)")?(?: ExpectedHash="([^"]*)")? Timestamp="(\d+)"')) {
+            $name, $hash, $own, $time = $m.Groups[1, 2, 3, 4].Value
+            $null = $known.Add($name)
+            $path = "$Engine\$([Net.WebUtility]::HtmlDecode($name))"
+            if ([IO.File]::Exists($path) -and -not ($hash -eq $own -and $wanted[$name] -eq $own -and [string][IO.File]::GetLastWriteTimeUtc($path).Ticks -eq $time)) {
+                $look.Add([pscustomobject]@{ Name = $name; Path = $path; Sha1 = $own })
+            }
+        }
+    }
+    foreach ($name in $wanted.Keys) {
+        if ($known.Contains($name)) { continue }
+        $path = "$Engine\$([Net.WebUtility]::HtmlDecode($name))"
+        if ([IO.File]::Exists($path)) { $look.Add([pscustomobject]@{ Name = $name; Path = $path; Sha1 = $wanted[$name] }) }
+    }
+    # Its own download, or already what the manifest has now.
+    foreach ($want in { $_.Sha1 }, { if ($wanted.ContainsKey($_.Name)) { $wanted[$_.Name] } else { '-' } }) {
+        if (-not $look.Count) { return }
+        $same = Test-FileHashes @($look | ForEach-Object { $_.Path }) @($look | ForEach-Object $want)
+        $look = @(for ($i = 0; $i -lt $look.Count; $i++) { if (-not $same[$i]) { $look[$i] } })
+    }
+    if (-not $look.Count) { return }
+    $tracked = New-Object 'Collections.Generic.HashSet[string]' ([string[]](Read-Git $Engine 'ls-files')), ([StringComparer]::OrdinalIgnoreCase)
+    $look | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Name) } | Where-Object { -not $tracked.Contains($_) }
+}
+
 # This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not, and those
 # git ignores too: UnrealBuildTool and cargo compile a source file whatever .gitignore says. (Line ends as git takes them: LF and CRLF are
 # one content.) Problem: why these files cannot be the ones a record speaks of, or ''. Call it under the locks: its files are the same each
@@ -194,7 +240,7 @@ $projectApart = @(
     # and the layout before WP-O1-1.
     'ue') | ForEach-Object { if ($_ -match '{project}') { $_ -replace '{project}', 'game'; $_ -replace '{project}', 'viewer' } else { $_ } }
 $pluginApart = 'Binaries', 'Intermediate', 'DerivedDataCache', 'Saved', '.vs'
-# The same for StarBreaker, whose own .gitignore names these: its build, its exports and its developers' notes.
+# The same for what StarBreaker's own .gitignore keeps out: its build, its exports and its developers' notes.
 $starbreakerApart = 'docs', '**/*.md', '.claude', '.vscode', '.dev-logs', '.cargo/config.toml', '**/.mcp.json', '**/.env', 'target', 'exports', 'ships', 'research', 'test-artifacts', 'docs-local', 'graphify-out', '**/__pycache__/**'
 function Get-ProjectState([string]$Root) {
     function Remove-ProjectScratch {
@@ -223,9 +269,18 @@ function Get-ProjectState([string]$Root) {
             Remove-ProjectScratch
             $env:GIT_INDEX_FILE, $env:GIT_OBJECT_DIRECTORY = $callers
             $store = [string](Read-Git $repository 'rev-parse', '--path-format=absolute', '--git-path', 'objects')[0]
+            $unknown = if ($repository -ne $Root) { Read-Git $repository 'ls-files', '--others', '--exclude-standard' } # (by its own index)
             $null = New-Item -ItemType Directory -Force -Path "$objects\info" -ErrorAction Stop
             [IO.File]::WriteAllText("$objects\info\alternates", "$store`n")
             $env:GIT_INDEX_FILE, $env:GIT_OBJECT_DIRECTORY = $index, $objects
+            if ($repository -ne $Root) {
+                # The exporter's identity, which is compiled in and part of every cache key (scviewer-core's build.rs), is made of
+                # StarBreaker's commit, what differs from it, documents included, and which files git does not know yet: the same files in
+                # another commit, or added to the index, are another exporter.
+                $trees += [string](Read-Git $repository 'rev-parse', '--verify', 'HEAD')[0]
+                $trees += $unknown
+                $null = Read-Git $repository 'add', '--all', '--', '.'
+            }
             $null = Read-Git $repository (@('add', '--all', '--force', '--', '.') + @($apart | ForEach-Object { ":(exclude,glob)$_" }))
             # A repository of its own in here (a plugin somebody cloned) is one entry, its commit, whatever its files are.
             $nested = @((Read-Git $repository 'ls-files', '--stage') -match '^160000 ')

@@ -8,6 +8,7 @@
 #include "EngineModule.h"
 #include "LegacyScreenPercentageDriver.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "RendererInterface.h"
 #include "RenderingThread.h"
 #include "SCPathTracerProbe.h"
@@ -112,41 +113,49 @@ bool FSCPathTracerProbeTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPipelinesFirstTest, "SCBridge.Render.PipelinesFirst", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCPipelinesFirstTest::RunTest(const FString&)
 {
-    IConsoleVariable* Beside = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.NonBlockingPipelineCreation"));
-    if (!TestNotNull(TEXT("the engine's setting"), Beside)) return false;
-    const int32 Before = Beside->GetInt();
-    TSharedPtr<FSCPipelinesFirst> One = FSCPipelinesFirst::Hold(), Two = FSCPipelinesFirst::Hold();
-    TestEqual(TEXT("while two routes hold it"), Beside->GetInt(), 0);
-    TestTrue(TEXT("and it is in force"), FSCPipelinesFirst::IsInForce());
+    // The engine's setting: held once for all routes, and as it was after the last one, whatever this editor has set it to.
+    IConsoleVariable* Engine = IConsoleManager::Get().FindConsoleVariable(FSCPipelinesFirst::Setting);
+    if (!TestNotNull(TEXT("the engine's setting"), Engine)) return false;
+    const FString EngineBefore = Engine->GetString();
+    const EConsoleVariableFlags EngineSetBy = EConsoleVariableFlags(Engine->GetFlags() & ECVF_SetByMask);
+    {
+        TSharedPtr<FSCPipelinesFirst> One = FSCPipelinesFirst::Hold(), Two = FSCPipelinesFirst::Hold();
+        TestTrue(TEXT("two routes hold one setting"), One == Two);
+        TestTrue(TEXT("it is in force, or somebody has set it at the console"), FSCPipelinesFirst::IsInForce() || EngineSetBy > ECVF_SetByTemp);
+        One.Reset();
+        TestTrue(TEXT("and still while one holds it"), FSCPipelinesFirst::IsInForce() || EngineSetBy > ECVF_SetByTemp);
+    }
+    TestEqual(TEXT("the engine's setting is as it was"), Engine->GetString(), EngineBefore);
+    TestEqual(TEXT("and so is who has set it"), int32(Engine->GetFlags() & ECVF_SetByMask), int32(EngineSetBy));
+
+    // Beside other values: on a variable of the test's own, because a value that is replaced for the test could not be put back.
+    const TCHAR* Name = TEXT("sc.Test.PipelinesFirst");
+    IConsoleVariable* Own = IConsoleManager::Get().RegisterConsoleVariable(Name, 1, TEXT("SCBridge.Render.PipelinesFirst"));
+    if (!TestNotNull(TEXT("a variable of the test's own"), Own)) return false;
+    ON_SCOPE_EXIT { IConsoleManager::Get().UnregisterConsoleObject(Own, false); };
+    auto Hold = [Name] { return MakeUnique<FSCPipelinesFirst>(Name); };
+    TUniquePtr<FSCPipelinesFirst> One = Hold();
+    TestEqual(TEXT("held"), Own->GetInt(), 0);
     One.Reset();
-    TestEqual(TEXT("while one holds it"), Beside->GetInt(), 0);
-    Two.Reset();
-    TestEqual(TEXT("after the last one"), Beside->GetInt(), Before);
-    One = FSCPipelinesFirst::Hold();
-    TestEqual(TEXT("held again"), Beside->GetInt(), 0);
-    One.Reset();
-    TestEqual(TEXT("and let go again"), Beside->GetInt(), Before);
+    TestEqual(TEXT("let go"), Own->GetInt(), 1);
     // Somebody else's code has set it, before or meanwhile: that is what is back.
-    Beside->Set(2, ECVF_SetByCode, TEXT("SomebodyElse"));
-    One = FSCPipelinesFirst::Hold();
-    TestEqual(TEXT("held over a value set by code"), Beside->GetInt(), 0);
+    Own->Set(2, ECVF_SetByCode, TEXT("SomebodyElse"));
+    One = Hold();
+    TestEqual(TEXT("held over a value set by code"), Own->GetInt(), 0);
     One.Reset();
-    TestEqual(TEXT("the value set by code is back"), Beside->GetInt(), 2);
-    One = FSCPipelinesFirst::Hold();
-    Beside->Set(3, ECVF_SetByCode, TEXT("SomebodyElse"));
-    TestEqual(TEXT("held against a value set meanwhile"), Beside->GetInt(), 0);
+    TestEqual(TEXT("the value set by code is back"), Own->GetInt(), 2);
+    One = Hold();
+    Own->Set(3, ECVF_SetByCode, TEXT("SomebodyElse"));
+    TestEqual(TEXT("held against a value set meanwhile"), Own->GetInt(), 0);
     One.Reset();
-    TestEqual(TEXT("the value set meanwhile is in force"), Beside->GetInt(), 3);
-    Beside->Unset(ECVF_SetByCode, TEXT("SomebodyElse"));
-    TestEqual(TEXT("and nothing of it is left"), Beside->GetInt(), Before);
+    TestEqual(TEXT("the value set meanwhile is in force"), Own->GetInt(), 3);
     // A value typed at the console is above it: the route is told.
-    One = FSCPipelinesFirst::Hold();
-    Beside->Set(1, ECVF_SetByConsole);
-    TestFalse(TEXT("not in force against the console"), FSCPipelinesFirst::IsInForce());
-    Beside->Unset(ECVF_SetByConsole);
-    TestTrue(TEXT("in force again"), FSCPipelinesFirst::IsInForce());
+    One = Hold();
+    TestTrue(TEXT("in force"), FSCPipelinesFirst::IsInForce(Name));
+    Own->Set(1, ECVF_SetByConsole);
+    TestFalse(TEXT("not in force against the console"), FSCPipelinesFirst::IsInForce(Name));
     One.Reset();
-    TestEqual(TEXT("as it was before the test"), Beside->GetInt(), Before);
+    TestEqual(TEXT("the console's value stays"), Own->GetInt(), 1);
     return true;
 }
 #endif

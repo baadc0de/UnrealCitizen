@@ -31,9 +31,62 @@ function Find-SCFfmpeg {
     $null
 }
 
+# The process that listens on the port on this machine: whom Invoke-SC reaches. (Asked of Windows, not of /health: a viewer that is loading
+# answers late.) One on 127.0.0.1 has it before one that listens on every address, which Windows allows beside it.
+function Get-SCPortOwner([int]$Port) {
+    $listeners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+    foreach ($addresses in @('127.0.0.1'), @('0.0.0.0', '::')) {
+        $owners = @($listeners | Where-Object { $_.LocalAddress -in $addresses } | ForEach-Object { [int]$_.OwningProcess } | Select-Object -Unique)
+        if ($owners) { return $owners }
+    }
+}
+
+# A process started here, and the game that it started when it is a package's bootstrap executable (of the same name). Not what else it
+# started: an editor may have brought up the zenserver that others use.
+function Get-SCOwnProcess([System.Diagnostics.Process]$Process) {
+    $Process.Id
+    try { $name = $Process.ProcessName; $since = $Process.StartTime.AddSeconds(-1) } catch { return } # it has exited
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Process.Id)" |
+        Where-Object { $_.Name -like "$name*" -and $_.CreationDate -ge $since } | ForEach-Object { [int]$_.ProcessId }
+}
+
+function Stop-SCProcess([System.Diagnostics.Process]$Process) {
+    $own = @(Get-SCOwnProcess $Process)
+    [array]::Reverse($own)
+    Stop-Process -Id $own -Force -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+function Start-SCProcess {
+    # Starts a program that has the RPC (its arguments hold -SCRpc=<Port>) and returns the process once it answers /health on that port, or
+    # throws. The port must be free, and must become this process's: otherwise the calls that follow, /quit among them, would go to somebody
+    # else's viewer. One that does not get it, or does not come up, is ended.
+    param([Parameter(Mandatory)][string]$FilePath, [Parameter(Mandatory)][string[]]$ArgumentList, [Parameter(Mandatory)][int]$Port,
+          [string]$WindowStyle = 'Minimized', [string]$WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath, [int]$StartTimeoutSec = 300)
+    $taken = @(Get-SCPortOwner $Port)
+    if ($taken) { throw "port $Port is taken by process $($taken -join ', '): nothing was started. Stop that one, or pass another -Port" }
+    Set-SCRpcPort $Port
+    $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -WindowStyle $WindowStyle -WorkingDirectory $WorkingDirectory
+    $null = $p.Handle # held: its exit code can be read later, and its id is nobody else's until then
+    Add-Member -InputObject $p -NotePropertyName SCRpcPort -NotePropertyValue $Port # for Stop-SCViewer, whatever port this module calls by then
+    $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        if ($p.HasExited) { throw "viewer exited during start (code $($p.ExitCode))" }
+        $owners = @(Get-SCPortOwner $Port)
+        $own = @(if ($owners) { Get-SCOwnProcess $p })
+        if ($owners | Where-Object { $_ -notin $own }) {
+            Stop-SCProcess $p
+            throw "port $Port went to process $($owners -join ', ') while the viewer started here ($($p.Id)) came up: that one is left alone, this one is ended. Pass another -Port"
+        }
+        if ($owners) { try { $h = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 15; if ($h.ok -and $h.pid -in $own) { return $p } } catch { } }
+        Start-Sleep -Milliseconds 500
+    }
+    Stop-SCProcess $p
+    throw "viewer did not answer /health within $StartTimeoutSec s, and is ended"
+}
+
 function Start-SCViewer {
     # Launches the viewer (or with -Game the UnrealCitizen project, WP-O1) as a game with the RPC on; returns the process
-    # once /health answers (or throws).
+    # once /health answers, or throws (also when another process has the port: Start-SCProcess).
     # Without -Visible the viewer is rendered off screen (no window to take focus), unattended, no pause on exit;
     # screenshots and /record still capture the viewport. These are the switches UE 5.9's -AgentMode implied: that
     # switch is 5.9-only (Misc/AgentMode.h is not on ue6-main), so they are passed one by one.
@@ -45,7 +98,6 @@ function Start-SCViewer {
           [int]$StartTimeoutSec = 300)
     $editor = "$Engine\Engine\Binaries\Win64\UnrealEditor.exe"
     if (-not (Test-Path $editor)) { throw "no UnrealEditor.exe under $Engine (pass -Engine or set UE_ENGINE_ROOT)" }
-    Set-SCRpcPort $Port
     $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
     $proj = if ($Game) { "$root\game\UnrealCitizen.uproject" } else { "$root\viewer\SCViewer.uproject" }
     $argv = @("`"$proj`"", '-game', '-windowed', "-resx=$ResX", "-resy=$ResY", '-nosplash', "-SCRpc=$Port", "-log=$Log")
@@ -56,21 +108,22 @@ function Start-SCViewer {
     if ($Extra) { $argv += ($Extra -split ' ' | Where-Object { $_ }) }
     $style = if ($Visible) { 'Normal' } else { 'Minimized' }
     # From the repository root: the archive's processed cache goes to ./cache of the working directory (gitignored there).
-    $p = Start-Process -FilePath $editor -ArgumentList $argv -PassThru -WindowStyle $style -WorkingDirectory $root
-    $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
-    while ((Get-Date) -lt $deadline) {
-        if ($p.HasExited) { throw "viewer exited during start (code $($p.ExitCode))" }
-        try { $h = Invoke-RestMethod -Uri "$script:Base/health" -TimeoutSec 15; if ($h.ok) { return $p } } catch { }
-        Start-Sleep -Milliseconds 500
-    }
-    throw "viewer did not answer /health within $StartTimeoutSec s"
+    Start-SCProcess -FilePath $editor -ArgumentList $argv -Port $Port -WindowStyle $style -WorkingDirectory $root -StartTimeoutSec $StartTimeoutSec
 }
 
 function Stop-SCViewer {
-    # Asks the viewer to quit; kills that process (by its id only) if it has not exited within the grace period.
+    # Asks the viewer to quit; ends that process (and the game a package's bootstrap executable started) if it has not exited within the
+    # grace period. When the port is another process's, that one is not asked.
     param([Parameter(Mandatory)][System.Diagnostics.Process]$Process, [int]$GraceSec = 60)
-    if (-not $Process.HasExited) { Invoke-SC /quit | Out-Null }
-    if (-not $Process.WaitForExit($GraceSec * 1000)) { $Process.Kill(); return 'killed' }
+    $selected = $script:Base
+    try {
+        if ($Process.PSObject.Properties['SCRpcPort']) { Set-SCRpcPort $Process.SCRpcPort }
+        if (-not $Process.HasExited) {
+            $own = @(Get-SCOwnProcess $Process)
+            if (-not (@(Get-SCPortOwner ([uri]$script:Base).Port) | Where-Object { $_ -notin $own })) { Invoke-SC /quit | Out-Null }
+        }
+    } finally { $script:Base = $selected } # another viewer's, when its caller has chosen that one since
+    if (-not $Process.WaitForExit($GraceSec * 1000)) { Stop-SCProcess $Process; return 'killed' }
     "exit=$($Process.ExitCode)"
 }
 
@@ -80,4 +133,4 @@ function Invoke-SCRender {
     Invoke-SC /render $Request -TimeoutSec ($deadline + 30)
 }
 
-Export-ModuleMember -Function Invoke-SCRender, Invoke-SC, Set-SCRpcPort, Start-SCViewer, Stop-SCViewer, Find-SCFfmpeg
+Export-ModuleMember -Function Invoke-SCRender, Invoke-SC, Set-SCRpcPort, Start-SCProcess, Start-SCViewer, Stop-SCViewer, Find-SCFfmpeg

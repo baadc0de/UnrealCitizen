@@ -32,7 +32,7 @@ $witness = '^\S+ \d+ [0-9a-f]{64} [0-9a-f]{64}( [0-9a-f]{64})?$'
 $expected = @($bot[0]) + @($bot | Where-Object { $_ -cmatch $witness -and $_ -cnotmatch '^substitute/' }) + @($bot | Where-Object { $_ -cmatch '^PASS ' })
 
 $p = $null
-if (-not $NoStart) { $p = Start-SCViewer -Game -Log 'UCSimCorpus.log' }
+if (-not $NoStart) { $p = Start-SCViewer -Game -Port $Port -Log 'UCSimCorpus.log' }
 try {
     $r = Invoke-SC /sim/corpus
     $actual = @($r.lines)
