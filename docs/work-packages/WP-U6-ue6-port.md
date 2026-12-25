@@ -364,18 +364,27 @@ same two for its whole run (the engine's together with the tests of other checko
 build withdraws the tests' too. The tests' record also names the content of this repository's files, new and uncommitted ones
 included, the pin and the documents aside (`docs/`, every `.md` file, the records in `viewer/verification/`): `-Promote` refuses
 when they are others by then, because the pin says that these files work on that engine. (The build's does not: `-Full` builds
-this repository's part itself.) What git ignores here is built and prepared from the other files, with one exception: NVIDIA's
-plugins, which both projects compile. They must be what `scripts/install_dlss.ps1` of this checkout installs (their digests are in
+this repository's part itself.) Files that git ignores count too, because UnrealBuildTool and cargo compile a source file whatever
+`.gitignore` says; what is built, prepared, cached or set per machine is left out by its place (the list is in the script), and a
+StarBreaker that lies here without its `.git` is compared like the rest. NVIDIA's plugins are the exception, which git
+ignores and both projects compile. They must be what `scripts/install_dlss.ps1` of this checkout installs (their digests are in
 `scripts/lib/dlss.ps1`), at the test and at the promotion: a repair made in `plugins/NVIDIA` by hand would not reach the other
 checkouts, and without the plugins nobody would have seen whether they still build. `-Full` says either in its verdict.
 
 No record is written for a checkout that moved, or whose files at the end of the run are not those of its start, for a `-Build` narrowed by
-`-EngineTargets` or `-EngineTests`, for a `-Full` with further editor switches (`-Extra`, `-ExtraArgs`), or for a tree that is not the commit's: tracked files that are changed, missing (a sparse
+`-EngineTargets` or `-EngineTests`, for a `-Full` with further editor switches (`-Extra`, `-ExtraArgs`) or without the viewer project
+(another `-Base` can hide what changed in it), or for a tree that is not the commit's: tracked files that are changed, missing (a sparse
 checkout) or hidden from `git status` (assume-unchanged), or any other file under `Engine/Source`, `Plugins`, `Shaders`,
 `Platforms`, `Restricted` or `Build`, or directly in the root or `Engine`, git-ignored ones included. Two kinds of file are the commit's though git does not track them. What builds and IDEs write is told
 by its place. What Setup.bat downloads is named with its hash in a tracked manifest, and each such file, wherever it lies, must
-have that content: by GitDependencies' own record (`.uedependencies`: the hash it wrote and the file's time then) when that
-still fits, else by reading the file; one that it wrote and that is gone counts as a change. The whole check takes about 13 s.
+have that content; one that GitDependencies wrote and that is gone counts as a change.
+
+How a file's content is known: `-Build`, before it builds, and `-Promote` read every tracked and every downloaded file of the
+engine (about 390,000 files, near 100 GB) and compare it with the commit and the manifest, about two minutes each time.
+At the end of `-Build` and at both ends of `-Full` a file counts as unchanged while its time and size are those that
+git's index or GitDependencies' own record (`.uedependencies`) has for it, and is read otherwise: about 13 s. So a file replaced
+under its old time is found before anything is built or promoted, not by the test run.
+
 Both trees are looked at twice, when the step begins and when it ends: a file that somebody changes and puts back in between is
 not noticed, so leave the two checkouts alone while a step runs. Settings (`Engine/Config`, `BuildConfiguration.xml`) are the machine's and are not looked at. The other gates a change needs are
 named in its pull request; the script does not know them.

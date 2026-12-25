@@ -112,7 +112,7 @@ bool FSCPathTracerProbeTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPipelinesFirstTest, "SCBridge.Render.PipelinesFirst", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCPipelinesFirstTest::RunTest(const FString&)
 {
-    const IConsoleVariable* Beside = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.NonBlockingPipelineCreation"));
+    IConsoleVariable* Beside = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.NonBlockingPipelineCreation"));
     if (!TestNotNull(TEXT("the engine's setting"), Beside)) return false;
     const int32 Before = Beside->GetInt();
     TSharedPtr<FSCPipelinesFirst> One = FSCPipelinesFirst::Hold(), Two = FSCPipelinesFirst::Hold();
@@ -125,6 +125,19 @@ bool FSCPipelinesFirstTest::RunTest(const FString&)
     TestEqual(TEXT("held again"), Beside->GetInt(), 0);
     One.Reset();
     TestEqual(TEXT("and let go again"), Beside->GetInt(), Before);
+    // Somebody else's code has set it, before or meanwhile: that is what is back.
+    Beside->Set(2, ECVF_SetByCode, TEXT("SomebodyElse"));
+    One = FSCPipelinesFirst::Hold();
+    TestEqual(TEXT("held over a value set by code"), Beside->GetInt(), 0);
+    One.Reset();
+    TestEqual(TEXT("the value set by code is back"), Beside->GetInt(), 2);
+    One = FSCPipelinesFirst::Hold();
+    Beside->Set(3, ECVF_SetByCode, TEXT("SomebodyElse"));
+    TestEqual(TEXT("held against a value set meanwhile"), Beside->GetInt(), 0);
+    One.Reset();
+    TestEqual(TEXT("the value set meanwhile is in force"), Beside->GetInt(), 3);
+    Beside->Unset(ECVF_SetByCode, TEXT("SomebodyElse"));
+    TestEqual(TEXT("and nothing of it is left"), Beside->GetInt(), Before);
     return true;
 }
 #endif

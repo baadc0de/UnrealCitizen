@@ -166,7 +166,8 @@ function Invoke-Build {
     try { & $deps --force *> (Join-Path $logDir 'gitdependencies.log'); $code = $LASTEXITCODE } finally { Pop-Location }
     if ($code -ne 0) { throw "GitDependencies failed ($code): $logDir\gitdependencies.log" }
     # Only now: the download also removes and restores files, and until then those of the commit merged from are there.
-    $before = Get-EngineState $Engine
+    Write-Host 'ENGINE_SYNC reading every file of the engine, to compare it with the commit (some minutes)'
+    $before = Get-EngineState $Engine -Read
     if ($before.Differs) { Write-Host "ENGINE_SYNC NOTE: $($before.Differs). This build is for repairing; -Promote needs one of the committed tree" }
     # The libraries the projects' editor targets link, not in git: a fresh checkout has none. First, because they fail in
     # a minute and the engine takes an hour.
@@ -227,7 +228,8 @@ function Invoke-Promote {
     if ($current -eq $branch -and $ahead -and -not (Test-Ancestor $ahead $head)) { throw "$candidate holds commits $branch does not have: switch the engine checkout to it to promote it" }
     # A shallow clone's bundle would lack what lies below its cut, and `git bundle verify` does not say so.
     if ((Get-EngineGitLine @('rev-parse', '--is-shallow-repository')) -ne 'false') { throw '-Promote writes a backup of our whole line of commits, and this engine checkout is a shallow clone: git fetch --unshallow first' }
-    $why = Get-EngineEvidenceProblem $root $head
+    Write-Host 'ENGINE_SYNC comparing what -Build and ue_tests.ps1 -Full recorded, and every file of the engine with the commit (some minutes)'
+    $why = Get-EngineEvidenceProblem $root $head $Engine
     if ($why) { throw "-Promote: $why" }
     Update-Upstream # the pin names the newest upstream commit ours contains, which another checkout may have merged
     if (-not (Get-Commit $upstreamRef)) { throw "no $upstreamRemote/$upstreamBranch in the engine checkout (git fetch $upstreamRemote $upstreamBranch)" }

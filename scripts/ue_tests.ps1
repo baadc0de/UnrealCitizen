@@ -235,6 +235,11 @@ if ($Full) {
     $ownPin = try { [string](([IO.File]::ReadAllText("$root\scripts\engine_pin.json") | ConvertFrom-Json).commit) } catch { '' }
     $sameEngine = $enginePin -and $enginePin -eq $ownPin -and $engineBefore -and $engineBefore.Commit -eq $enginePin -and -not $engineBefore.Differs
     if (-not $sameEngine -or ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
+    # The viewer project is left out only on the engine the pins name, where there is nothing to promote, or when -Base hides a change.
+    if ($locks.Count -and -not $noRecord -and $projects -notcontains 'viewer') {
+        $noRecord = "it is the game project's run alone (nothing under viewer/ changed since $Base, and the engine is the one the pins name)"
+        Write-Host "this run will not be recorded for engine_sync.ps1 -Promote: $noRecord"
+    }
     if ($Why -and -not $sameEngine) { Write-Host "  the engine is not the one that both $Base's pin and this checkout's name: the viewer project too" }
 }
 function Get-Loaded([string]$Proj) {

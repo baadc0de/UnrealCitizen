@@ -244,8 +244,9 @@ def designed_hangar(cube, mats):
             fixture_face(f"Fill face {axis}{'+' if sign > 0 else '-'}{k}", cube, mats["M_HangarFillFace"], face, face_size)
             rect_light(f"Fill light {axis}{'+' if sign > 0 else '-'}{k}", centre, unreal.Rotator(pitch=0.0, yaw=yaw, roll=0.0),
                        FILL_PANEL, fill, FILL_KELVIN, reach)
-    unreal.log(f"VIEWER_HANGAR designed key_bars={len(KEY_BARS_X)} key_candela_each={key:.0f} key_lux_pad={KEY_LUX:.0f} "
-               f"fill_panels=8 fill_candela_each={fill:.0f} fill_lux_vertical={FILL_RATIO * KEY_LUX:.0f} accent_nits={ACCENT_NITS:.0f}")
+    # The candelas are the lights' property: twice the design's (rect_light).
+    unreal.log(f"VIEWER_HANGAR designed key_bars={len(KEY_BARS_X)} key_candela_each={2 * key:.0f} key_lux_pad={KEY_LUX:.0f} "
+               f"fill_panels=8 fill_candela_each={2 * fill:.0f} fill_lux_vertical={FILL_RATIO * KEY_LUX:.0f} accent_nits={ACCENT_NITS:.0f}")
 
 
 def box(label, cube, material, centre, size):

@@ -62,11 +62,12 @@ public:
     }
     FSCPipelinesFirst()
     {
-        if (IConsoleVariable* Beside = Find()) Beside->Set(0, ECVF_SetByCode, Tag());
+        // The priority that keeps one value for each tag: SetByCode has a single slot, where this value would replace somebody else's.
+        if (IConsoleVariable* Beside = Find()) Beside->Set(0, ECVF_SetByTemp, Tag());
     }
     ~FSCPipelinesFirst()
     {
-        if (IConsoleVariable* Beside = Find()) Beside->Unset(ECVF_SetByCode, Tag()); // what the ini or the command line says is back
+        if (IConsoleVariable* Beside = Find()) Beside->Unset(ECVF_SetByTemp, Tag()); // what the ini, the command line or other code says is back
     }
     UE_NONCOPYABLE(FSCPipelinesFirst)
 

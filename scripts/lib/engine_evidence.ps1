@@ -29,9 +29,65 @@ $engineBinaries = '^Engine/(Plugins|Platforms)/(?:(?!Source/)[^/]+/)*(Binaries|b
 # product in $engineBinaries.
 $engineSourceFile = '\.(h|isph|cpp|cxx|ixx|c|cc|m|mm|swift|rc|ispc|proto|hpp|hh|hxx|inl|inc|rc2|cs|csproj|props|targets|usf|ush|hlsl|glsl|uplugin|verse|vmodule)$'
 
+# SHA-1 of many files at once (the downloads are 130,000, near 100 GB: a minute or two). For each: whether it is the one given. One
+# that cannot be read is an error.
+function Test-FileHashes([string[]]$Paths, [string[]]$Sha1) {
+    if (-not ('EngineEvidence.Files' -as [type])) {
+        Add-Type -TypeDefinition @'
+namespace EngineEvidence {
+    public static class Files {
+        public static bool[] Match(string[] paths, string[] sha1) {
+            var same = new bool[paths.Length];
+            var degree = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = System.Math.Max(4, System.Environment.ProcessorCount / 2) };
+            System.Threading.Tasks.Parallel.For(0, paths.Length, degree, i => {
+                using (var hash = new System.Security.Cryptography.SHA1Cng())
+                using (var file = new System.IO.FileStream(paths[i], System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete, 1 << 20, System.IO.FileOptions.SequentialScan))
+                    same[i] = System.BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "").Equals(sha1[i], System.StringComparison.OrdinalIgnoreCase);
+            });
+            return same;
+        }
+    }
+}
+'@ -ReferencedAssemblies System.Core -ErrorAction Stop
+    }
+    , [EngineEvidence.Files]::Match($Paths, $Sha1)
+}
+
+# A tracked file whose bytes are not the commit's although git status, which goes by size and time, does not list it; '' when there is
+# none. By way of an index made here: it knows no times, so git reads every file (250,000, under a minute).
+function Get-UnseenChange([string]$Engine) {
+    $ErrorActionPreference = 'Continue'
+    $index = Join-Path ([IO.Path]::GetTempPath()) "engine_evidence-$PID.index"
+    $callers = $env:GIT_INDEX_FILE
+    try {
+        $env:GIT_INDEX_FILE = $index
+        Reset-ExitCode
+        & git -C $Engine read-tree HEAD
+        if ($LASTEXITCODE -ne 0) { throw "git cannot read the engine's commit" }
+        $null = & git -C $Engine update-index -q --refresh # (its exit code says that some differ)
+        Reset-ExitCode
+        $listed = @(& git -C $Engine -c core.quotePath=false diff-files --raw)
+        if ($LASTEXITCODE -ne 0) { throw "git cannot compare the engine's files" }
+        foreach ($line in $listed) {
+            # Upstream has files with line ends that its own .gitattributes would take out: git calls each of them changed in a new
+            # index. The same bytes are the same file.
+            $entry, $file = $line -split "`t", 2
+            if ([string](& git -C $Engine hash-object --no-filters -- $file) -ne $entry.Split(' ')[2]) { return $file }
+        }
+        return ''
+    }
+    finally {
+        $env:GIT_INDEX_FILE = $callers
+        foreach ($left in $index, "$index.lock") { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Force } }
+    }
+}
+
 # The engine checkout's commit, and why its sources are not that commit's ('' when they are): a changed tracked file, or a
 # file the commit does not know. $null when it is not a git checkout or cannot be read.
-function Get-EngineState([string]$Engine) {
+# A file counts as unchanged while its time and size are those that git or GitDependencies recorded for it. With -Read every tracked and
+# every downloaded file is read instead: for a file that was replaced and given the old one's time. That takes about two minutes, so
+# -Build does it before it builds and -Promote before it promotes, and what lies between them (ue_tests.ps1 -Full) does not.
+function Get-EngineState([string]$Engine, [switch]$Read) {
     $ErrorActionPreference = 'Continue'
     if (-not (Test-Path -LiteralPath (Join-Path $Engine '.git'))) { return $null }
     Reset-ExitCode
@@ -56,8 +112,9 @@ function Get-EngineState([string]$Engine) {
     $new = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($f in @($listed -notmatch $engineGenerated)) { if ($f -notmatch $engineBinaries -or $f -match $engineSourceFile) { $null = $new.Add($f) } }
     # The downloads, wherever they lie: each as the tracked manifest has it. GitDependencies keeps a record of what it wrote (content
-    # and time of every file), which settles it for a file nobody touched since, as git's index does for the tracked ones; any other
-    # is read. One that it wrote and that is gone counts too; one it never wrote was left out by Setup.bat (another platform's).
+    # and time of every file), which settles it for a file nobody touched since, as git's index does for the tracked ones (not with
+    # -Read); any other is read. One that it wrote and that is gone counts too; one it never wrote was left out by Setup.bat (another
+    # platform's).
     $manifest = Join-Path $Engine 'Engine\Build\Commit.gitdeps.xml'
     if (Test-Path -LiteralPath $manifest) {
         try {
@@ -66,14 +123,19 @@ function Get-EngineState([string]$Engine) {
             if (Test-Path -LiteralPath $record) {
                 foreach ($m in [regex]::Matches([IO.File]::ReadAllText($record), '<File Name="([^"]*)" Hash="([^"]*)"(?: ExpectedHash="[^"]*")? Timestamp="(\d+)"')) { $written[$m.Groups[1].Value] = "$($m.Groups[2].Value) $($m.Groups[3].Value)" }
             }
+            $files = New-Object Collections.Generic.List[string]
+            $hashes = New-Object Collections.Generic.List[string]
             foreach ($m in [regex]::Matches([IO.File]::ReadAllText($manifest), '<File Name="([^"]*)" Hash="([^"]*)"')) {
                 $name = $m.Groups[1].Value
                 $f = if ($name.Contains('&')) { [Net.WebUtility]::HtmlDecode($name) } else { $name }
                 $path = "$Engine\$f"
-                if ($written.ContainsKey($name) -and $written[$name] -eq "$($m.Groups[2].Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $null = $new.Remove($f) }
+                if (-not $Read -and $written.ContainsKey($name) -and $written[$name] -eq "$($m.Groups[2].Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $null = $new.Remove($f) }
                 elseif (-not [IO.File]::Exists($path)) { if ($written.ContainsKey($name)) { $null = $new.Add("$f, which is gone") } }
-                elseif ((Get-FileHash -Algorithm SHA1 -LiteralPath $path -ErrorAction Stop).Hash -eq $m.Groups[2].Value) { $null = $new.Remove($f) }
-                else { $null = $new.Add($f) }
+                else { $files.Add($f); $hashes.Add($m.Groups[2].Value) }
+            }
+            if ($files.Count) {
+                $same = Test-FileHashes @($files | ForEach-Object { "$Engine\$_" }) $hashes.ToArray()
+                for ($i = 0; $i -lt $files.Count; $i++) { if ($same[$i]) { $null = $new.Remove($files[$i]) } else { $null = $new.Add($files[$i]) } }
             }
         }
         catch { return $null }
@@ -82,14 +144,35 @@ function Get-EngineState([string]$Engine) {
                elseif ($hidden.Count) { "$($hidden.Count) tracked engine files are hidden from git status or not checked out (git update-index --no-assume-unchanged / --no-skip-worktree, git sparse-checkout disable; first: $($hidden[0].Substring(2)))" }
                elseif ($new.Count) { "$($new.Count) files in the engine's folders are not the commit's (first: $(@($new)[0]))" }
                else { '' }
+    if ($Read -and -not $differs) {
+        try { $unseen = Get-UnseenChange $Engine } catch { return $null }
+        if ($unseen) { $differs = "a tracked engine file is changed, which git status does not see (its time and size are the old ones): $unseen" }
+    }
     return [pscustomobject]@{ Commit = $commit; Differs = $differs }
 }
 
-# This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not.
-# Left out are the documents (docs, every .md file, the records in viewer/verification); the pin, which -Promote writes, and what
-# a killed one left of it; the input bindings the editor writes for the game (lib/affected.ps1); and what git ignores: that is built
-# and prepared from the others, but for NVIDIA's plugins, which have to be what this checkout's script installs (lib/dlss.ps1).
-# Problem: why these files cannot be the ones a record speaks of, or ''. Call it under the locks: its index is one file.
+# This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not, and those
+# git ignores too: UnrealBuildTool and cargo compile a source file whatever .gitignore says. Problem: why these files cannot be the ones a
+# record speaks of, or ''. Call it under the locks: its index is one file.
+# Left out, each by its place:
+$projectApart = @(
+    # the documents, the pin, which -Promote writes, with what a killed one left of it, and the input bindings the editor writes for the
+    # game (lib/affected.ps1);
+    'docs', '**/*.md', 'viewer/verification', 'scripts/engine_pin.json*', 'game/Config/DefaultInput.ini',
+    # the machine's settings and tools, as in the engine;
+    '.cargo/config.toml', '.mcp.json', '.env', '.claude', '**/*.sln',
+    # what is built, prepared, downloaded or cached from the rest. Below a module's Source folder no name is taken for a product;
+    'target', 'out', 'cache', 'exports', 'probe', '**/__pycache__/**',
+    '{project}/Binaries', '{project}/Intermediate', '{project}/DerivedDataCache', '{project}/Saved', '{project}/.vs', '{project}/Build/*/FileOpenOrder/**',
+    '{project}/Content/SC', '{project}/Content/SCAudio', '{project}/Content/SCPacks', '{project}/Content/SCPrepared', '{project}/Content/SciFi_Drone_4',
+    'plugins/*/Binaries/**', 'plugins/*/Intermediate/**', 'plugins/*/DerivedDataCache/**', 'plugins/*/Saved/**', 'plugins/*/.vs/**',
+    'game/Source/ThirdParty/UcSimLib/lib', 'plugins/*/Source/ThirdParty/SCBridgeLib/lib/**',
+    # NVIDIA's plugins, which have to be what this checkout's script installs (lib/dlss.ps1: Problem);
+    'plugins/NVIDIA',
+    # and the layout before WP-O1-1.
+    'ue') | ForEach-Object { if ($_ -match '{project}') { $_ -replace '{project}', 'game'; $_ -replace '{project}', 'viewer' } else { $_ } }
+# The same for StarBreaker, whose own .gitignore names these: its build, its exports and its developers' notes.
+$starbreakerApart = 'docs', '**/*.md', '.claude', '.vscode', '.dev-logs', '.cargo/config.toml', '.mcp.json', 'target', 'exports', 'ships', 'research', 'test-artifacts', 'docs-local', 'graphify-out', '**/__pycache__/**'
 function Get-ProjectState([string]$Root) {
     $ErrorActionPreference = 'Continue'
     $because = { param([string]$Problem) [pscustomobject]@{ Content = ''; Problem = $Problem } }
@@ -99,11 +182,14 @@ function Get-ProjectState([string]$Root) {
     $trees = @()
     try {
         $env:GIT_INDEX_FILE = $index
-        foreach ($repository in $Root, "$Root\vendor\StarBreaker") {
-            if (-not (Test-Path -LiteralPath "$repository\.git")) { continue } # the submodule is not checked out
+        # StarBreaker is a repository of its own, compared like this one; as plain files (a copy without its .git, which cargo builds too)
+        # it is part of this one.
+        $submodule = Test-Path -LiteralPath "$Root\vendor\StarBreaker\.git"
+        foreach ($repository in @($Root) + @(if ($submodule) { "$Root\vendor\StarBreaker" })) {
+            $apart = if ($repository -ne $Root) { $starbreakerApart } else { $projectApart + @(if ($submodule) { 'vendor/StarBreaker' } else { $starbreakerApart | ForEach-Object { "vendor/StarBreaker/$_" } }) }
             foreach ($left in $index, "$index.lock") { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Force } }
             Reset-ExitCode
-            & git -C $repository -c core.safecrlf=false -c advice.addEmbeddedRepo=false add --all -- . ':(exclude)docs' ':(exclude,glob)**/*.md' ':(exclude)viewer/verification' ':(exclude)vendor/StarBreaker' ':(exclude,glob)scripts/engine_pin.json*' ':(exclude)game/Config/DefaultInput.ini'
+            & git -C $repository -c core.safecrlf=false -c advice.addEmbeddedRepo=false add --all --force -- . @($apart | ForEach-Object { ":(exclude,glob)$_" })
             if ($LASTEXITCODE -ne 0) { return & $because "git cannot compare the files of $repository" }
             # A repository of its own in here (a plugin somebody cloned) is one entry, its commit, whatever its files are.
             Reset-ExitCode
@@ -202,9 +288,10 @@ function Write-EngineEvidence([string]$Root, [string]$Engine, [string]$Step, $Be
     return ''
 }
 
-# Why Commit may not be promoted, or '': exactly this commit was built and passed the tests, those after the build, which
-# withdraws their record, and with this repository's files as they are now: the pin says that these work on that engine.
-function Get-EngineEvidenceProblem([string]$Root, [string]$Commit) {
+# Why Commit, which is checked out in Engine, may not be promoted, or '': exactly this commit was built and passed the tests, those after
+# the build, which withdraws their record, and with this repository's files as they are now: the pin says that these work on that
+# engine. The engine's files are read here, all of them.
+function Get-EngineEvidenceProblem([string]$Root, [string]$Commit, [string]$Engine) {
     foreach ($step in 'build', 'tests') {
         $how = if ($step -eq 'build') { 'scripts/engine_sync.ps1 -Build' } else { 'scripts/ue_tests.ps1 -Full' }
         $path = Get-EngineEvidencePath $Root $step
@@ -218,5 +305,9 @@ function Get-EngineEvidenceProblem([string]$Root, [string]$Commit) {
             if ($record.project -ne $project.Content) { return "$how last passed with other files of this repository than are here now (documents and the pin aside): run it again" }
         }
     }
+    $state = Get-EngineState $Engine -Read
+    if (-not $state) { return "the files of the engine checkout could not be read ($Engine)" }
+    if ($state.Differs) { return "$($state.Differs): what was checked is no commit" }
+    if ($state.Commit -ne $Commit) { return "the engine checkout moved to $($state.Commit)" }
     return ''
 }
