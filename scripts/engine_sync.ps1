@@ -177,14 +177,14 @@ function Invoke-Build {
     # The binaries git does not hold (Setup.bat's download), for the commit that is checked out: -Merge does not fetch them.
     $deps = Join-Path $Engine 'Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe'
     if (-not (Test-Path -LiteralPath $deps)) { throw "no GitDependencies.exe under $Engine (run Setup.bat there once)" }
-    $changedHere = @(Get-ChangedDownload $Engine $deps)
-    if ($changedHere) { throw "-Build: $($changedHere.Count) files in places of Setup.bat's download are not what it downloaded: $(($changedHere | Select-Object -First 10) -join ', '). GitDependencies would replace them, or take them for its own. Move them away, then -Build again. Nothing was downloaded or built" }
     $gone = Read-Git $Engine 'diff', '--name-only', '--diff-filter=D'
+    $keep = Join-Path (Read-Git $Engine 'rev-parse', '--path-format=absolute', '--git-path', 'engine_sync-kept')[0].Replace('/', '\') (Get-Date -Format 'yyyyMMdd-HHmmss')
     Push-Location $Engine
     try {
         # Twice when it leaves one out: a file whose name upstream writes in other upper and lower case it deletes, under the old name, after it
         # has found it there under the new one.
         foreach ($log in 'gitdependencies.log', 'gitdependencies-again.log') {
+            Save-OwnFiles $Engine $deps $keep
             Reset-ExitCode
             & $deps *> (Join-Path $logDir $log)
             if ($global:LASTEXITCODE -ne 0) { throw "GitDependencies failed ($global:LASTEXITCODE): $logDir\$log" }
@@ -197,6 +197,8 @@ function Invoke-Build {
         # One that upstream has moved from the download into git: the tool deletes it, as a download that the manifest no longer has, before it
         # downloads anything (which can fail).
         foreach ($file in (Read-Git $Engine 'diff', '--name-only', '--diff-filter=D')) { if ($file -notin $gone) { $null = Invoke-EngineGit @('checkout-index', '-u', '--', (ConvertFrom-GitPath $file)) } }
+        $kept = @(Clear-KeptFiles $Engine $keep)
+        if ($kept) { Write-Host "ENGINE_SYNC NOTE: Setup.bat's download has replaced or deleted $($kept.Count) files that it had not written. They are kept in $(Split-Path $keep), until you delete them there: $(($kept | Select-Object -First 10) -join ', ')" }
     }
     # Only now: until the download those of the commit merged from are there.
     Write-Host 'ENGINE_SYNC reading every file of the engine, to compare it with the commit (some minutes)'

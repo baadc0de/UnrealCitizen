@@ -9,10 +9,17 @@
 
 $script:Base = $null # nobody, until one of the two: whoever has the default port may be somebody else's
 $script:Viewer = $null # the process that had the port then, or when a call first found one there: nobody else who gets the port later is called
+$script:Denied = 0     # the id of one that had it and could not be held: nobody is called then, until a port is chosen again
 
 function Set-SCRpcPort([int]$Port) {
     $script:Base = "http://127.0.0.1:$Port"
-    $script:Viewer = Get-SCHeldProcess (Get-SCPortOwner $Port | Select-Object -First 1)
+    Select-SCPortOwner
+}
+
+function Select-SCPortOwner {
+    $owner = [int](Get-SCPortOwner ([uri]$script:Base).Port | Select-Object -First 1)
+    $script:Viewer = Get-SCHeldProcess $owner
+    $script:Denied = if ($script:Viewer) { 0 } else { $owner }
 }
 
 # The process, its handle held: its id is nobody else's until that is let go. Nothing when there is none, or Windows does not let us (the handle
@@ -23,12 +30,9 @@ function Get-SCHeldProcess([int]$Id) {
 
 function Invoke-SC {
     param([Parameter(Mandatory)][string]$Path, [hashtable]$Body = @{}, [int]$TimeoutSec = 900)
-    if ($script:Base -and -not $script:Viewer) {
-        $owner = Get-SCPortOwner ([uri]$script:Base).Port | Select-Object -First 1
-        $script:Viewer = Get-SCHeldProcess $owner
-    }
+    if ($script:Base -and -not $script:Viewer -and -not $script:Denied) { Select-SCPortOwner }
     $nobody = if (-not $script:Base) { 'no viewer is chosen: Start-SCViewer starts one, Set-SCRpcPort <port> takes one that runs' }
-              elseif (-not $script:Viewer -and $owner) { "process $owner has port $(([uri]$script:Base).Port), but Windows does not let this session hold it (another user's, or one with more rights), so it could not be told from a later one: nothing was sent. Call it from a session like its own" }
+              elseif ($script:Denied) { "process $script:Denied had port $(([uri]$script:Base).Port), but Windows did not let this session hold it (another user's, or one with more rights, or it has just ended), so it could not be told from a later one: nothing was sent. Choose the port again, from a session like its own" }
               elseif (-not $script:Viewer) { "nobody listens on port $(([uri]$script:Base).Port) yet: nothing was sent" }
               elseif ($script:Viewer.HasExited) { "the viewer called until now (process $($script:Viewer.Id)) has ended: nothing was sent, another one can have its port" }
     if ($nobody) { return [pscustomobject]@{ ok = $false; error = $nobody } }
@@ -103,7 +107,7 @@ function Start-SCProcess {
         if ($owners) { try { $h = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 15; if ($h.ok -and $h.pid -in $own) { $viewer = Get-SCHeldProcess $h.pid } } catch { } }
         if ($viewer) {
             Add-Member -InputObject $p -NotePropertyName SCRpcViewer -NotePropertyValue $viewer # a package's game, $p its bootstrap executable
-            $script:Base = "http://127.0.0.1:$Port"; $script:Viewer = $viewer
+            $script:Base = "http://127.0.0.1:$Port"; $script:Viewer = $viewer; $script:Denied = 0
             return $p
         }
         Start-Sleep -Milliseconds 500
@@ -144,17 +148,18 @@ function Stop-SCViewer {
     # grace period, or not exited within another one. It is asked only when Windows says that the port is its own: another viewer that has got
     # the port meanwhile goes on.
     param([Parameter(Mandatory)][System.Diagnostics.Process]$Process, [int]$GraceSec = 60)
-    $selected = $script:Base, $script:Viewer
+    $selected = $script:Base, $script:Viewer, $script:Denied
     $viewer = if ($Process.PSObject.Properties['SCRpcViewer']) { $Process.SCRpcViewer } else { $Process } # it can outlive its bootstrap
     try {
         if ($Process.PSObject.Properties['SCRpcPort']) { $script:Base = "http://127.0.0.1:$($Process.SCRpcPort)" }
         if ($script:Base -and -not $viewer.HasExited) {
             $own = @($viewer.Id) + @(Get-SCOwnProcess $Process)
             $owners = @(Get-SCPortOwner ([uri]$script:Base).Port)
+            $script:Denied = 0
             $script:Viewer = if ($owners -and -not ($owners | Where-Object { $_ -notin $own })) { Get-SCHeldProcess $owners[0] }
             if ($script:Viewer) { $null = Invoke-SC /quit -TimeoutSec ([math]::Max(1, $GraceSec)) }
         }
-    } finally { $script:Base, $script:Viewer = $selected } # another viewer's, when its caller has chosen that one since
+    } finally { $script:Base, $script:Viewer, $script:Denied = $selected } # another viewer's, when its caller has chosen that one since
     if (-not $viewer.WaitForExit($GraceSec * 1000) -or -not $Process.WaitForExit($GraceSec * 1000)) {
         Stop-SCProcess $Process
         if (-not $viewer.HasExited) { Stop-Process -Id $viewer.Id -Force -Confirm:$false -ErrorAction SilentlyContinue }

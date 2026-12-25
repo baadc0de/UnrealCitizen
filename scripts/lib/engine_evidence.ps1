@@ -73,28 +73,44 @@ $msbuildFile = '\.(cs|props|targets)$'
 
 # SHA-1 of many files at once (the downloads are 130,000, near 100 GB: a minute or two). For each: whether it is the one given. One
 # that cannot be read is an error.
-function Test-FileHashes([string[]]$Paths, [string[]]$Sha1) {
+function Add-FilesType {
     if (-not ('EngineEvidence.Files' -as [type])) {
         Add-Type -TypeDefinition @'
 namespace EngineEvidence {
     public static class Files {
-        public static bool[] Match(string[] paths, string[] sha1) {
-            var same = new bool[paths.Length];
+        public static string[] Sha1(string[] paths) {
+            var sums = new string[paths.Length];
             var degree = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = System.Math.Max(4, System.Environment.ProcessorCount / 2) };
             System.Threading.Tasks.Parallel.For(0, paths.Length, degree, i => {
                 try {
                     using (var hash = new System.Security.Cryptography.SHA1Cng())
                     using (var file = new System.IO.FileStream(paths[i], System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete, 1 << 20, System.IO.FileOptions.SequentialScan))
-                        same[i] = System.BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "").Equals(sha1[i], System.StringComparison.OrdinalIgnoreCase);
+                        sums[i] = System.BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "");
                 }
                 catch (System.Exception e) { throw new System.IO.IOException(paths[i] + ": " + e.Message); }
             });
+            return sums;
+        }
+        public static bool[] Match(string[] paths, string[] sha1) {
+            var sums = Sha1(paths);
+            var same = new bool[paths.Length];
+            for (var i = 0; i < paths.Length; i++) same[i] = sums[i].Equals(sha1[i], System.StringComparison.OrdinalIgnoreCase);
             return same;
         }
+        // A second name for the file, which keeps its content when the first is deleted; a copy where the file system has none.
+        public static void Keep(string file, string name) {
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(name));
+            if (!CreateHardLinkW(name, file, System.IntPtr.Zero)) System.IO.File.Copy(file, name);
+        }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern bool CreateHardLinkW(string name, string file, System.IntPtr security);
     }
 }
 '@ -ReferencedAssemblies System.Core -ErrorAction Stop
     }
+}
+function Test-FileHashes([string[]]$Paths, [string[]]$Sha1) {
+    Add-FilesType
     try { , [EngineEvidence.Files]::Match($Paths, $Sha1) } catch { throw $_.Exception.GetBaseException().Message } # (of a crowd, the first)
 }
 
@@ -170,7 +186,7 @@ function Get-Downloads([string]$Engine) {
         $owner = $Matches['owner']
         if ($owner -notmatch '^[^/]+/$' -and -not [IO.Directory]::GetFiles("$Engine\$owner", '*.uplugin').Count) { continue }
         $prefix = if ($owner -match '^[^/]+/$') { '' } else { $owner }
-        foreach ($file in (Read-DownloadXml "$Engine\$manifest" 'DependencyManifest')) { $sha1[$prefix + $file.Name] = $file.Hash }
+        foreach ($file in (Read-DownloadXml "$Engine\$manifest" 'DependencyManifest')) { $sha1[$prefix + $file.Name.Replace('\', '/')] = $file.Hash }
     }
     return $sha1
 }
@@ -218,7 +234,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     try {
         $wanted = Get-Downloads $Engine
         $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
-        foreach ($file in (Read-DownloadRecord $Engine)) { $written[$file.Name] = "$($file.Hash) $($file.Timestamp)" }
+        foreach ($file in (Read-DownloadRecord $Engine)) { $written[$file.Name.Replace('\', '/')] = "$($file.Hash) $($file.Timestamp)" }
         $files = New-Object Collections.Generic.List[string]
         $hashes = New-Object Collections.Generic.List[string]
         foreach ($want in $wanted.GetEnumerator()) {
@@ -245,54 +261,51 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     return [pscustomobject]@{ Commit = $commit; Differs = $differs }
 }
 
-# The files that GitDependencies, on its next run, would delete, replace, or leave there and take for its own, although they are not what it
-# downloaded: changed here, or put here by somebody where the manifest has a download now. Which files it is about to touch the tool says itself
-# (--dry-run, some seconds). Not whether they are its own: it goes by a file's time, and when it leaves a changed file and downloads another one
-# in the same run, it records the changed one as good. So each is read here.
-function Get-ChangedDownload([string]$Engine, [string]$Tool) {
-    $ErrorActionPreference = 'Continue'
+# Before GitDependencies runs: each file that it is about to delete or replace gets a second name in $Keep, unless its content is a download (by its
+# SHA-1, whatever its name: one that the manifests or the tool's record have). Which files those are the tool says (--dry-run, some seconds); no
+# opinion about them is needed here, for nothing is lost if one is kept too many. The tool deletes and renames, it writes into no file but its
+# unfinished ones, X.incoming: what lies there under such a name is copied. (Unfinished ones of a run that was cut off it deletes for --dry-run too.)
+function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
+    $ErrorActionPreference = 'Stop' # (a file that cannot be kept ends it, before the tool runs)
     if (-not [IO.Directory]::GetFiles("$Engine\Engine\Build", '*.gitdeps.xml').Count) { throw "no *.gitdeps.xml in $Engine\Engine\Build: GitDependencies would take every download away" }
+    Add-FilesType
+    $downloads = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($sum in (Get-Downloads $Engine).Values) { $null = $downloads.Add($sum) }
+    $unfinished = foreach ($file in (Read-DownloadRecord $Engine)) { $null = $downloads.Add($file.ExpectedHash); if ($file.Timestamp -eq 0) { "$($file.Name).incoming" } }
+    $save = {
+        param([string[]]$Names, [bool]$Copy)
+        $Names = @($Names | Where-Object { $_ -and [IO.File]::Exists("\\?\$Engine\$_".Replace('/', '\')) })
+        if (-not $Names.Count) { return }
+        try { $sums = [EngineEvidence.Files]::Sha1(@($Names | ForEach-Object { "\\?\$Engine\$_".Replace('/', '\') })) } catch { throw $_.Exception.GetBaseException().Message }
+        for ($i = 0; $i -lt $Names.Count; $i++) {
+            $name = "\\?\$Keep\$($Names[$i])".Replace('/', '\')
+            if ($downloads.Contains($sums[$i]) -or [IO.File]::Exists($name)) { continue } # (there already: the same file under the same name)
+            $file = "\\?\$Engine\$($Names[$i])".Replace('/', '\')
+            if ($Copy) { $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($name)); [IO.File]::Copy($file, $name) } else { [EngineEvidence.Files]::Keep($file, $name) }
+        }
+    }
+    & $save $unfinished $true
     Reset-ExitCode
-    $said = @(& $Tool --dry-run "--root=$Engine" 2>&1 | ForEach-Object { "$_" })
+    $said = @(& { $ErrorActionPreference = 'Continue'; & $Tool --dry-run "--root=$Engine" 2>&1 } | ForEach-Object { "$_" })
     if ($global:LASTEXITCODE -ne 0) { throw "GitDependencies --dry-run failed ($global:LASTEXITCODE): $(($said | Select-Object -Last 3) -join ' ')" }
-    $own = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($file in (Read-DownloadRecord $Engine)) { $own[$file.Name] = $file.ExpectedHash }
-    $names = @($said | ForEach-Object { if ($_ -cmatch '^(Remove|Update) (.+)$') { $Matches[2] } } | Select-Object -Unique)
-    if (-not $names.Count) { return }
-    $unseen = $names | Where-Object { -not [IO.File]::Exists("$Engine\$_") } | Select-Object -First 1 # (the tool sees it)
-    if ($unseen) { throw "GitDependencies would touch a file whose name cannot be read here: $unseen" }
-    $same = Test-FileHashes @($names | ForEach-Object { "$Engine\$_" }) @($names | ForEach-Object { if ($own.ContainsKey($_) -and $own[$_]) { $own[$_] } else { '-' } })
-    $changed = @(for ($i = 0; $i -lt $names.Count; $i++) { if (-not $same[$i]) { $names[$i].Replace('\', '/') } })
-    if ($changed.Count) { $changed = @(Select-NotInIndex $Engine $changed) }
-    if ($changed.Count) { Select-Unprotected $Engine $changed }
+    $names = @(foreach ($line in $said) { if ($line -cmatch '^(Add|Remove|Update) (.+)$') {
+        if ($Matches[1] -ne 'Add' -and -not [IO.File]::Exists("\\?\$Engine\$($Matches[2])".Replace('/', '\'))) { throw "GitDependencies would touch a file whose name cannot be read here: $($Matches[2])" }
+        $Matches[2] } })
+    & $save $names $false
+    & $save @($names | ForEach-Object { "$_.incoming" }) $true
 }
-# Of these files, those whose content git's index does not have. (What upstream has moved from the download into git is git's: -Build puts it back
-# from there when the tool has deleted it.)
-function Select-NotInIndex([string]$Engine, [string[]]$Names) {
-    $index = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($line in (Read-Git $Engine 'ls-files', '--stage')) {
-        $entry, $name = $line -split "`t", 2
-        $index[(ConvertFrom-GitPath $name)] = $entry.Split(' ')[1]
+# After it: what is in its place all the same needs no second name. Returns what is kept, from earlier runs too, below the folder of all runs.
+function Clear-KeptFiles([string]$Engine, [string]$Keep) {
+    Add-FilesType
+    if ([IO.Directory]::Exists("\\?\$Keep")) {
+        foreach ($name in [IO.Directory]::GetFiles("\\?\$Keep", '*', 'AllDirectories')) {
+            $file = "\\?\$Engine" + $name.Substring("\\?\$Keep".Length)
+            if ([IO.File]::Exists($file)) { try { $sums = [EngineEvidence.Files]::Sha1(@($file, $name)); if ($sums[0] -eq $sums[1]) { [IO.File]::Delete($name) } } catch { } } # (one too many is no harm)
+        }
+        if (-not [IO.Directory]::GetFiles("\\?\$Keep", '*', 'AllDirectories').Count) { [IO.Directory]::Delete("\\?\$Keep", $true) }
     }
-    $known = @($Names | Where-Object { $index.ContainsKey($_) })
-    $safe = @(for ($i = 0; $i -lt $known.Count; $i += 100) {
-        $some = $known[$i..([Math]::Min($i + 99, $known.Count - 1))]
-        $here = Read-Git $Engine (@('hash-object', '--') + $some) # (as git would take it in)
-        for ($j = 0; $j -lt $some.Count; $j++) { if ($here[$j] -eq $index[$some[$j]]) { $some[$j] } }
-    })
-    $Names | Where-Object { $_ -notin $safe }
-}
-# Of these files, those that .gitdepsignore in the root does not protect: the others GitDependencies leaves alone, though its dry run lists them.
-# Which they are its own class says, compiled from the engine checkout; one that cannot be compiled protects nothing.
-function Select-Unprotected([string]$Engine, [string[]]$Names) {
-    if (-not [IO.File]::Exists("$Engine\.gitdepsignore")) { return $Names }
-    try {
-        $class = Add-Type -Path "$Engine\Engine\Source\Programs\GitDependencies\IgnoreFile.cs" -PassThru -ErrorAction Stop -WarningAction SilentlyContinue | Where-Object { $_.Name -eq 'IgnoreFile' }
-        $rules = [Activator]::CreateInstance($class, [object[]]@("$Engine\.gitdepsignore"))
-        $protected = @($Names | Where-Object { $class.GetMethod('IsExcludedFile').Invoke($rules, [object[]]@([string]$_)) })
-    }
-    catch { Write-Host "whether .gitdepsignore protects them cannot be told: $($_.Exception.GetBaseException().Message)"; return $Names }
-    $Names | Where-Object { $_ -notin $protected }
+    $all = [IO.Path]::GetDirectoryName($Keep)
+    if ([IO.Directory]::Exists("\\?\$all")) { [IO.Directory]::GetFiles("\\?\$all", '*', 'AllDirectories') | ForEach-Object { $_.Substring("\\?\$all\".Length) } }
 }
 
 # Whether GitDependencies has a file in its record that is not there.
