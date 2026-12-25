@@ -45,6 +45,9 @@
 # and each project's editor target (Build.bat -WaitMutex, incremental; it also restages the corpus). One cargo build and
 # one UE build at a time. Each step's seconds and their total are printed (`rebuild_seconds=`): the summary line's
 # `seconds=` is the editor alone.
+#
+# A -Full that passes is recorded with the engine's commit (scripts/lib/engine_evidence.ps1): scripts/engine_sync.ps1
+# -Promote accepts only an engine commit this gate passed on. The record never changes the verdict here.
 param(
     [string]$Base = 'origin/main',
     [string]$Filter = '',
@@ -69,6 +72,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 . "$PSScriptRoot\lib\affected.ps1"
 . "$PSScriptRoot\lib\editor.ps1"
+. "$PSScriptRoot\lib\engine_evidence.ps1"
 . "$PSScriptRoot\lib\target.ps1"
 # Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
 $targetDir = Get-CargoTargetDir -Root $root
@@ -274,6 +278,7 @@ $plans = foreach ($proj in $projects) {
 }
 if ($DryRun) { exit 0 }
 if (-not @($plans).Count) { Write-Host 'nothing runnable in this session; the outstanding gates above remain'; exit 1 }
+$engineBefore = if ($Full) { Start-EngineEvidence $root $Engine 'tests' }
 Push-Location $root
 try {
     # The fixed cost before the editor starts, step by step (the summary line's seconds are the editor's alone).
@@ -348,5 +353,9 @@ if ($failed) { 'FAIL'; exit 1 }
 $notes = @()
 if ($gates.Count) { $notes += "$($gates.Count) prerequisite exits: $((@($gates | ForEach-Object Test) | Sort-Object -Unique) -join ', '); their dedicated gates are listed above" }
 if ($outstanding) { $notes += "$(@($outstanding).Count) outstanding gates above" }
+if ($Full) {
+    $unrecorded = Write-EngineEvidence $root $Engine 'tests' $engineBefore (@($plans | ForEach-Object Log) -join '; ')
+    if ($unrecorded) { "not recorded for engine_sync.ps1 -Promote: $unrecorded" }
+}
 if ($notes) { "PASS ($($notes -join '; '))" } else { 'PASS' }
 exit 0

@@ -10,6 +10,8 @@
 #   - format arguments cast for the engine's compile-time format-string check (enum / int64 values passed to %d / %u).
 # Each replacement must match exactly as often as stated or the script stops: a newer plugin may not need them, or may
 # need others. The plugin is a project plugin: UBT compiles it against the engine the project builds with.
+# Everything is unpacked, checked and changed in a temporary directory first; the installed plugins are replaced, both
+# together, only when that has succeeded. A zip that does not fit leaves them as they were.
 #
 # Usage: powershell -File scripts/install_dlss.ps1 -Zip <path to ..._DLSS..._Plugin_vX.Y.Z.zip>
 param([Parameter(Mandatory = $true)][string]$Zip)
@@ -18,22 +20,8 @@ $repo = Split-Path -Parent $PSScriptRoot
 $dest = Join-Path $repo 'plugins\NVIDIA'
 $work = Join-Path ([IO.Path]::GetTempPath()) ('dlss-' + [guid]::NewGuid().ToString('N'))
 
-Write-Host "Extracting $Zip"
-Expand-Archive -LiteralPath $Zip -DestinationPath $work
-New-Item -ItemType Directory -Force $dest | Out-Null
-foreach ($plugin in 'DLSS', 'StreamlineNGXCommon') {
-    $src = Join-Path $work "Plugins\$plugin"
-    if (-not (Test-Path (Join-Path $src "$plugin.uplugin"))) { throw "$plugin not found in $Zip" }
-    $target = Join-Path $dest $plugin
-    if (Test-Path $target) { Remove-Item -LiteralPath $target -Recurse -Force }
-    Copy-Item -LiteralPath $src -Destination $target -Recurse
-    foreach ($stale in 'Binaries\Win64', 'Intermediate') {
-        $p = Join-Path $target $stale
-        if (Test-Path $p) { Remove-Item -LiteralPath $p -Recurse -Force }
-    }
-    Write-Host "Installed $plugin -> $target"
-}
-Remove-Item -LiteralPath $work -Recurse -Force
+$plugins = 'DLSS', 'StreamlineNGXCommon'
+$staged = Join-Path $work 'Plugins'
 
 # The fixes: file relative to DLSS\Source, exact old text, new text, expected matches. "`n" stands for the file's line end.
 $since3 = 'ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 3', '(ENGINE_MAJOR_VERSION > 5 || ENGINE_MINOR_VERSION >= 3)'
@@ -83,24 +71,68 @@ $fixes = @(
     @('DLSS\Private\DLSSUpscaler.cpp', 'GetMaxUpsampleResolutionFraction(), DLSSQualityMode);', 'GetMaxUpsampleResolutionFraction(), int32(DLSSQualityMode));', 1),
     @('DLSS\Private\DLSSUpscaler.cpp', 'TEXT("%u is not a valid Quality mode"), Quality);', 'TEXT("%u is not a valid Quality mode"), uint32(Quality));', 4)
 )
-foreach ($f in $fixes) {
-    $file = Join-Path $dest "DLSS\Source\$($f[0])"
-    $text = [IO.File]::ReadAllText($file)
-    $count = ([regex]::Matches($text, [regex]::Escape($f[1]))).Count
-    if ($count -ne $f[3]) { throw "UE 6 fix: expected $($f[3]) x '$($f[1])' in $($f[0]), found $count" }
-    $new = if ($text.Contains("`r`n")) { $f[2].Replace("`n", "`r`n") } else { $f[2] }
-    [IO.File]::WriteAllText($file, $text.Replace($f[1], $new))
-}
-Write-Host "Applied $($fixes.Count) UE 6 fixes."
+try {
+    Write-Host "Extracting $Zip"
+    Expand-Archive -LiteralPath $Zip -DestinationPath $work
+    foreach ($plugin in $plugins) {
+        if (-not (Test-Path -LiteralPath (Join-Path $staged "$plugin\$plugin.uplugin"))) { throw "$plugin not found in $Zip" }
+        foreach ($stale in 'Binaries\Win64', 'Intermediate') {
+            $p = Join-Path $staged "$plugin\$stale"
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
+        }
+    }
+    foreach ($f in $fixes) {
+        $file = Join-Path $staged "DLSS\Source\$($f[0])"
+        $text = [IO.File]::ReadAllText($file)
+        $count = ([regex]::Matches($text, [regex]::Escape($f[1]))).Count
+        if ($count -ne $f[3]) { throw "UE 6 fix: expected $($f[3]) x '$($f[1])' in $($f[0]), found $count" }
+        $new = if ($text.Contains("`r`n")) { $f[2].Replace("`n", "`r`n") } else { $f[2] }
+        [IO.File]::WriteAllText($file, $text.Replace($f[1], $new))
+    }
+    # The plugins declare the zip's engine version (5.8.0). An interactive editor asks whether to load them anyway; an
+    # unattended one (the cook of a packaged build) answers No and skips them, so their global shaders are not cooked and
+    # the packaged game, which loads them, stops at start ("Missing global shader FVelocityCombineCS"). Declare 6.0.
+    foreach ($plugin in $plugins) {
+        $file = Join-Path $staged "$plugin\$plugin.uplugin"
+        $text = [IO.File]::ReadAllText($file)
+        $count = ([regex]::Matches($text, '"EngineVersion": "5\.8\.0"')).Count
+        if ($count -ne 1) { throw "UE 6 fix: expected one EngineVersion 5.8.0 in $plugin.uplugin, found $count" }
+        [IO.File]::WriteAllText($file, $text.Replace('"EngineVersion": "5.8.0"', '"EngineVersion": "6.0.0"'))
+    }
+    Write-Host "Applied $($fixes.Count) UE 6 fixes; declared UE 6.0 in both plugins."
 
-# The plugins declare the zip's engine version (5.8.0). An interactive editor asks whether to load them anyway; an
-# unattended one (the cook of a packaged build) answers No and skips them, so their global shaders are not cooked and the
-# packaged game, which loads them, stops at start ("Missing global shader FVelocityCombineCS"). Declare 6.0.
-foreach ($plugin in 'DLSS', 'StreamlineNGXCommon') {
-    $file = Join-Path $dest "$plugin\$plugin.uplugin"
-    $text = [IO.File]::ReadAllText($file)
-    $count = ([regex]::Matches($text, '"EngineVersion": "5\.8\.0"')).Count
-    if ($count -ne 1) { throw "UE 6 fix: expected one EngineVersion 5.8.0 in $plugin.uplugin, found $count" }
-    [IO.File]::WriteAllText($file, $text.Replace('"EngineVersion": "5.8.0"', '"EngineVersion": "6.0.0"'))
+    # The new plugins are copied beside the installed ones (the temporary directory may be on another drive), then each
+    # pair of names is swapped. A failure (an editor holding a DLL) puts back what was moved. Unreal looks for plugins in
+    # every directory below plugins\, so both side copies are dropped before the script ends.
+    $null = New-Item -ItemType Directory -Force $dest
+    $incoming = Join-Path $dest '.incoming'
+    $previous = Join-Path $dest '.previous'
+    foreach ($d in $incoming, $previous) {
+        if (Test-Path -LiteralPath $d) { throw "$d is left from an interrupted run: move its plugins back to $dest if they are missing there, then delete it" }
+    }
+    $done = @()
+    try {
+        $null = New-Item -ItemType Directory $incoming, $previous
+        foreach ($plugin in $plugins) { Copy-Item -LiteralPath (Join-Path $staged $plugin) -Destination $incoming -Recurse }
+        foreach ($plugin in $plugins) {
+            $target = Join-Path $dest $plugin
+            if (Test-Path -LiteralPath $target) { [IO.Directory]::Move($target, (Join-Path $previous $plugin)) }
+            $done += $plugin
+            [IO.Directory]::Move((Join-Path $incoming $plugin), $target)
+        }
+    }
+    catch {
+        foreach ($plugin in $done) {
+            $target = Join-Path $dest $plugin
+            $old = Join-Path $previous $plugin
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+            if (Test-Path -LiteralPath $old) { [IO.Directory]::Move($old, $target) }
+        }
+        foreach ($d in $incoming, $previous) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+        throw
+    }
+    foreach ($d in $incoming, $previous) { Remove-Item -LiteralPath $d -Recurse -Force }
+    foreach ($plugin in $plugins) { Write-Host "Installed $plugin -> $(Join-Path $dest $plugin)" }
 }
-Write-Host "Declared UE 6.0 in DLSS.uplugin and StreamlineNGXCommon.uplugin. Build SCViewerEditor to compile the plugin."
+finally { if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force } }
+Write-Host 'Build SCViewerEditor (and UnrealCitizenEditor) to compile the plugin.'

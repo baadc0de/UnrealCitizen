@@ -113,7 +113,8 @@ inherit for all Rust that touches the vendored crates).
   the gates, `-Promote -Push`; never a rebase, never GitHub's "Sync fork". An engine commit of ours goes on the candidate
   and is promoted the same way; the new pin is committed here in the pull request that needed it. `-Push` sends the branch
   to the owner's private GitHub fork `baadc0de/UnrealEngine` (remote `fork`; `scviewer/5.9` and `5.9-base` there keep the
-  5.9 fork), and `-Promote` writes a bundle of our commits beside the checkout. **No agent publishes an
+  5.9 fork). `-Promote` takes only an engine commit that the last `-Build` and the last `ue_tests.ps1 -Full` of this
+  checkout passed on, and writes a bundle of our commits beside the engine checkout first. **No agent publishes an
   engine branch or makes a fork public**: the engine's licence allows it under conditions that are the owner's to meet
   (WP-U6 section 1). Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's
   behaviour as the default. Scripts take `-Engine` / `$env:UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-6-src`.

@@ -178,8 +178,10 @@ Four changes are more than a new address:
 
 - **The RPC listener's address** (security). `FHttpServerModule::SetListenerBindAddress` is gone. The harness now puts
   `(Port=<port>,BindAddress=127.0.0.1)` in front of `[HTTPServer.Listeners] ListenerOverrides` in the running process's
-  configuration, reads it back, and does not start without it (`WP-H1`). `SCBridge.Rpc.Server` opens the port in the
-  ini both ways, by default address and by an entry for the port, and checks that no other adapter answers.
+  configuration, keeping what else an entry for the port sets, reads it back, and does not start without it; then it
+  starts the port's listener anew, because one that is already running keeps its address (`WP-H1`).
+  `SCBridge.Rpc.Server` first has another listener on the port at 127.0.0.2, opens the port in the ini both ways, by
+  default address and by an entry for the port, and checks that neither 127.0.0.2 nor a network adapter answers.
 - **The Niagara spawn-info value is a budget.** `fx.Niagara.Stateless.MaxSpawnInfos` no longer limits what the engine
   simulates; `SCFxBuild` still sizes an effect's loops to it, so built effects do not change. Whether to drop it (loops
   of long-lived effects could be shorter, at a cost per spawn info) is a separate decision: it changes built effects and
@@ -328,7 +330,12 @@ not used on our branches: they write an unbuilt merge, or discard our commits.
 | `-Merge` | Merges upstream into the candidate; `-Upstream <commit>` stops at a named commit when upstream's head is broken. Conflicts: exit 2 and the list. |
 | `-Build` | Binary dependencies, `ShaderCompileWorker`, `UnrealEditor`, then `UnrealCitizenEditor` and `SCViewerEditor`, then the fork's own tests (`System.Renderer.SCViewer`); logs under `out/engine-sync/`. |
 | the gates | `scripts/ue_tests.ps1 -Full`, and what the change needs (AGENTS.md "Testing"). |
-| `-Promote [-Push]` | Fast-forwards `scviewer/6.x` to the candidate and writes the pin; `-Push` sends the branch to the fork remote. |
+| `-Promote [-Push]` | Fast-forwards `scviewer/6.x` to the candidate, writes the backup bundle, then the pin; `-Push` sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit; undone if the bundle cannot be written. |
+
+`-Build` and `scripts/ue_tests.ps1 -Full` each leave a record of the engine commit they passed on
+(`out/engine-sync/build.json`, `tests.json`; `scripts/lib/engine_evidence.ps1`), and withdraw it when they start again. No
+record is written for a tree with changed tracked files, or for a checkout that moved during the run. The other gates a
+change needs are named in its pull request; the script does not know them.
 
 **The pin** is `scripts/engine_pin.json`: branch, engine commit, the upstream commit it contains and its date, the day
 of promotion. It is committed with whatever the new engine needed changed in this repository, in one pull request, so
@@ -344,8 +351,8 @@ scheduled run is not set up by this work package: it starts hour-long builds on 
 owner's to schedule.
 
 **Backup.** A bundle of `scviewer/6.x` against `origin/ue6-main` is kept beside the engine checkout
-(`%USERPROFILE%\UnrealEngine-6-src.bundles`), renewed at each promotion: the private GitHub fork is deleted by GitHub
-if the account's link to Epic's organisation ends (section 1.3).
+(`%USERPROFILE%\UnrealEngine-6-src.bundles`), renewed and verified at each promotion before the pin is written: the
+private GitHub fork is deleted by GitHub if the account's link to Epic's organisation ends (section 1.3).
 
 ## 7. Verification
 
@@ -384,7 +391,8 @@ No file of the replay workspace changed, so the determinism runs and the cost me
 
 **The clearance runs refuse, as on 5.9.** `contact_gate.ps1 -Scenario phase1_clearance` reports 959.7 mm for the C2 in
 environment 2, 959.2 mm in environment 1, and refuses the Golem in environment 0. Those are the figures #107 recorded:
-the open clearance finding of WP-F7, not a result of this port.
+the open clearance finding of WP-F7, not a result of this port. The Golem run was repeated after the rest-height fix of
+section 4: the same figures.
 
 ### 7.2 The picture
 

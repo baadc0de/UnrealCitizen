@@ -599,24 +599,47 @@ private:
     FHttpResultCallback CurrentDone; // the request an application route is handling (ISCRpcHost::Defer)
 
     // ------------------------------------------------------------------------------------------------ http
+    /** An entry of ListenerOverrides as the engine reads it. */
+    static FString Unwrapped(const FString& Entry) { return Entry.TrimStartAndEnd().Replace(TEXT("("), TEXT("")).Replace(TEXT(")"), TEXT("")); }
+    /** The entry the engine applies to InPort: the first that names it (FHttpServerConfig::GetListenerConfig). */
+    static const FString* FindOverride(const TArray<FString>& Overrides, int32 InPort)
+    {
+        return Overrides.FindByPredicate([InPort](const FString& Entry) {
+            uint32 Named = 0;
+            return FParse::Value(*Unwrapped(Entry), TEXT("Port="), Named) && Named == uint32(InPort);
+        });
+    }
+    static bool IsPinned(const TArray<FString>& Overrides, int32 InPort)
+    {
+        const FString* Own = FindOverride(Overrides, InPort);
+        FString Address;
+        return Own && FParse::Value(*Unwrapped(*Own), TEXT("BindAddress="), Address) && Address == BindAddress;
+    }
+
     /** Pins the listener of InPort to BindAddress. A listener takes its address from [HTTPServer.Listeners] of the engine
      *  ini each time it starts: the section's defaults, then the first ListenerOverrides entry that names its port
-     *  (FHttpListener::StartListening, FHttpServerConfig::GetListenerConfig). The pin is such an entry, put in front of
-     *  every other in this process's configuration, and holds for each start of the listener until that configuration is
-     *  unloaded or rebuilt. False when it is not the first entry afterwards: the address a listener of this port would
-     *  bind is then not known. */
+     *  (FHttpListener::StartListening). The pin is such an entry, put in front of every other in this process's
+     *  configuration, and holds for each start of the listener until that configuration is unloaded or rebuilt. An entry
+     *  the ini already has for the port keeps its other settings (TLS files, buffers): they follow the address in the pin.
+     *  False when the entry the engine would apply afterwards does not name BindAddress. */
     static bool PinListener(int32 InPort)
     {
         const TCHAR* Section = TEXT("HTTPServer.Listeners");
         const TCHAR* Key = TEXT("ListenerOverrides");
         if (!GConfig) return false;
-        const FString Pin = FString::Printf(TEXT("(Port=%d,BindAddress=%s)"), InPort, BindAddress);
         TArray<FString> Overrides;
         GConfig->GetArray(Section, Key, Overrides, GEngineIni);
-        if (Overrides.IsEmpty() || Overrides[0] != Pin)
+        if (!IsPinned(Overrides, InPort))
         {
-            Overrides.Remove(Pin);
-            Overrides.Insert(Pin, 0);
+            FString Rest;
+            if (const FString* Own = FindOverride(Overrides, InPort))
+            {
+                Rest = Own->TrimStartAndEnd();
+                Rest.RemoveFromStart(TEXT("("));
+                Rest.RemoveFromEnd(TEXT(")"));
+                Rest.InsertAt(0, TEXT(",")); // a setting's first value counts, so the pin's port and address do
+            }
+            Overrides.Insert(FString::Printf(TEXT("(Port=%d,BindAddress=%s%s)"), InPort, BindAddress, *Rest), 0);
             // The entry belongs to this run: writing it leaves the ini as saved or unsaved as it was.
             FConfigFile* File = GConfig->FindConfigFile(GEngineIni);
             const bool bWasDirty = File && File->Dirty;
@@ -627,7 +650,7 @@ private:
         FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(Section)});
         TArray<FString> Applied;
         GConfig->GetArray(Section, Key, Applied, GEngineIni);
-        return !Applied.IsEmpty() && Applied[0] == Pin;
+        return IsPinned(Applied, InPort);
     }
 
     void StartHttp(int32 InPort)
@@ -635,14 +658,18 @@ private:
         Port = InPort;
         // Loopback whatever [HTTPServer.Listeners] says (VIEW-1): a machine whose ini opens its HTTP servers to the
         // network (Remote Control, a web UI) must not open /console, /quit and file writes with them. Without the pin
-        // there is no server. The pin applies to a listener that starts from here on; one that another module already
-        // started on this port keeps its address, which is why Dispatch also refuses a caller that is not this machine.
+        // there is no server. Dispatch refuses a caller that is not this machine as well.
         if (!PinListener(Port))
         {
             UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: the listener of port %d could not be pinned to %s"), Port, BindAddress);
             return;
         }
-        Router = FHttpServerModule::Get().GetHttpRouter(Port, /*bFailOnBindFailure=*/true);
+        // The port's listener starts anew, so that it reads the pin whoever opened the port first: GetHttpRouter would hand
+        // out the router of a listener another module already runs here, on that module's address. Routes such a module
+        // bound stay, from this machine only. Only this port is started, never every listener of the process.
+        FHttpServerModule& Http = FHttpServerModule::Get();
+        Http.StopListener(Port);
+        Router = Http.StartListener(Port);
         if (!Router)
         {
             UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER could not bind port %d"), Port);
@@ -729,7 +756,6 @@ private:
             Renderer.Stop(TEXT("quit"));
             FPlatformMisc::RequestExitWithStatus(false, uint8(Num(B, TEXT("code"), 0)));
         });
-        FHttpServerModule::Get().StartAllListeners();
         bListening = true;
         UE_LOG(LogSCRpc, Display, TEXT("RPC_SERVER listening http://%s:%d routes=%d bind=pinned get=%s"), BindAddress, Port, Routes.Num(),
                *FString::Join(ReadOnly, TEXT(",")));

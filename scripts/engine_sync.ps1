@@ -6,7 +6,8 @@
 #   ... -Merge -Upstream <commit>    # ... up to a named upstream commit (when upstream's head does not build)
 #   ... -Build                       # binary dependencies, the engine's editor, both projects' editor targets, the fork's own tests
 #   scripts/ue_tests.ps1 -Full       # the gates are this repository's own (AGENTS.md "Testing"), run on the candidate
-#   ... -Promote [-Push]             # the candidate becomes the branch; the pin and a bundle are written; -Push sends it to the fork
+#   ... -Promote [-Push]             # the candidate becomes the branch; a bundle and the pin are written; -Push sends it to the fork
+#                                    # (only a commit that -Build and ue_tests.ps1 -Full passed for, in this checkout)
 #
 # The branches, in the engine checkout (-Engine, else $env:UE_ENGINE_ROOT, else %USERPROFILE%\UnrealEngine-6-src):
 #   <UpstreamRemote>/<UpstreamBranch>   Epic's branch (origin/ue6-main), never committed to;
@@ -50,6 +51,7 @@ param(
 # table of defaults (not the session's), and Invoke-EngineGit, which that table reaches too, sets Continue for itself.
 $PSDefaultParameterValues = @{ '*:ErrorAction' = 'Stop' }
 $root = (Resolve-Path "$PSScriptRoot\..").Path
+. (Join-Path $PSScriptRoot 'lib\engine_evidence.ps1')
 $pinPath = Join-Path $PSScriptRoot 'engine_pin.json'
 if (@($Merge, $Build, $Promote | Where-Object { $_ }).Count -gt 1) { throw 'one step per call: -Merge, -Build or -Promote' }
 if ($Push -and -not $Promote) { throw '-Push goes with -Promote' }
@@ -97,6 +99,8 @@ if (-not (Get-Commit $Branch) -and -not (Get-Commit $Candidate)) { throw "the en
 if ($Build) {
     # What is checked out is what is built: the candidate after -Merge, or the branch itself (a fresh machine).
     $head = Get-Commit 'HEAD'
+    $before = Start-EngineEvidence $root $Engine 'build'
+    if (-not $before.Clean) { Write-Host 'ENGINE_SYNC NOTE: tracked engine files are changed. This build is for repairing them; -Promote needs one of the committed tree' }
     Write-Host "ENGINE_SYNC build branch=$(Get-CurrentBranch) commit=$($head.Substring(0, 12))"
     $logDir = Join-Path $root ("out\engine-sync\{0}-{1}" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $head.Substring(0, 12))
     $null = New-Item -ItemType Directory -Force -Path $logDir
@@ -138,7 +142,9 @@ if ($Build) {
         Write-Host 'ENGINE_SYNC verdict=TESTS_FAILED'
         exit 1
     }
-    Write-Host 'ENGINE_SYNC verdict=BUILT next: scripts/ue_tests.ps1 -Full (and the gates the change needs), then -Promote'
+    $why = Write-EngineEvidence $root $Engine 'build' $before $logDir
+    if ($why) { Write-Host "ENGINE_SYNC verdict=BUILT, not recorded for -Promote: $why" }
+    else { Write-Host 'ENGINE_SYNC verdict=BUILT next: scripts/ue_tests.ps1 -Full (and the gates the change needs), then -Promote' }
     exit 0
 }
 
@@ -151,11 +157,36 @@ if ($Promote) {
     if ($old -and -not (Test-Ancestor $old $head)) { throw "$Branch ($($old.Substring(0, 12))) is not an ancestor of the checked-out commit: the branch only moves forward" }
     $ahead = Get-Commit $Candidate
     if ($current -eq $Branch -and $ahead -and -not (Test-Ancestor $ahead $head)) { throw "$Candidate holds commits $Branch does not have: switch the engine checkout to it to promote it" }
+    if (-not (Get-Commit $upstreamRef)) { throw "no $upstreamRef in the engine checkout (git fetch $UpstreamRemote $UpstreamBranch)" }
+    $contained = (Get-EngineGitLine @('merge-base', $head, $upstreamRef))
+    $why = Get-EngineEvidenceProblem $root $head
+    if ($why) { throw "-Promote: $why" }
     # The branch is moved to the checked-out commit, and no file is written: switching to the old branch and forward
     # again would leave every changed source newer than what was just built from it, an hour of rebuilding.
     if ($current -eq $Candidate) { $null = Invoke-EngineGit @('switch', '--quiet', '-C', $Branch) }
-    if (-not (Get-Commit $upstreamRef)) { throw "no $upstreamRef in the engine checkout (git fetch $UpstreamRemote $UpstreamBranch)" }
-    $contained = (Get-EngineGitLine @('merge-base', $Branch, $upstreamRef))
+    # A bundle of what the branch has and upstream does not, beside the engine checkout: the copy of our commits that
+    # depends on no hosted fork. Restore into any clone that has upstream: git fetch <bundle> <Branch>:<Branch>.
+    # It comes before the pin and the push, and nothing is promoted without it. Written under another name first, so a
+    # failure leaves the previous bundle in place.
+    $bundleDir = "$($Engine.TrimEnd('\', '/')).bundles"
+    $bundle = Join-Path $bundleDir (($Branch -replace '[\\/]', '-') + '.bundle')
+    try {
+        $null = New-Item -ItemType Directory -Force -Path $bundleDir
+        $null = Invoke-EngineGit @('bundle', 'create', '--quiet', "$bundle.new", "$upstreamRef..$Branch")
+        $null = Invoke-EngineGit @('bundle', 'verify', '--quiet', "$bundle.new")
+        Move-Item -LiteralPath "$bundle.new" -Destination $bundle -Force
+    }
+    catch {
+        Write-Host "ENGINE_SYNC verdict=NO_BACKUP: $($_.Exception.Message)"
+        # Back to the candidate (the same commit: no file is written), and the branch to where it was.
+        if ($current -eq $Candidate) {
+            $null = Invoke-EngineGit @('switch', '--quiet', $Candidate)
+            $null = if ($old) { Invoke-EngineGit @('branch', '--quiet', '--force', $Branch, $old) } else { Invoke-EngineGit @('branch', '--quiet', '-D', $Branch) }
+        }
+        Write-Host "ENGINE_SYNC nothing was promoted: $Branch, the pin and the previous bundle are as they were, nothing was pushed. Make $bundleDir writable, then -Promote again"
+        exit 1
+    }
+    Write-Host "ENGINE_SYNC bundle: $bundle ($upstreamRef..$Branch)"
     $pin = [ordered]@{
         branch        = $Branch
         commit        = $head
@@ -166,18 +197,6 @@ if ($Promote) {
     }
     [IO.File]::WriteAllText($pinPath, (($pin | ConvertTo-Json) + "`n"), (New-Object Text.UTF8Encoding $false))
     Write-Host "ENGINE_SYNC promoted $Branch $(if ($old) { $old.Substring(0, 12) } else { '(new)' }) -> $($head.Substring(0, 12)) (upstream $($contained.Substring(0, 12)) of $($pin.upstream_date)); pin written: scripts/engine_pin.json"
-    # A bundle of what the branch has and upstream does not, beside the engine checkout: the copy of our commits that
-    # depends on no hosted fork. Restore into any clone that has upstream: git fetch <bundle> <Branch>:<Branch>.
-    # Written under another name first, so a failure leaves the previous bundle in place.
-    $bundleDir = "$($Engine.TrimEnd('\', '/')).bundles"
-    $null = New-Item -ItemType Directory -Force -Path $bundleDir
-    $bundle = Join-Path $bundleDir (($Branch -replace '[\\/]', '-') + '.bundle')
-    $null = Invoke-EngineGit @('bundle', 'create', '--quiet', "$bundle.new", "$upstreamRef..$Branch") -AllowFail
-    if ($LASTEXITCODE -eq 0) {
-        Move-Item -LiteralPath "$bundle.new" -Destination $bundle -Force
-        Write-Host "ENGINE_SYNC bundle: $bundle ($upstreamRef..$Branch)"
-    }
-    else { Write-Host "ENGINE_SYNC WARNING: no bundle written (git bundle exit $LASTEXITCODE); the previous one, if any, is unchanged" }
     if ($Push) {
         $null = Invoke-EngineGit @('push', $ForkRemote, "${Branch}:${Branch}")
         Write-Host "ENGINE_SYNC pushed $Branch to $ForkRemote"

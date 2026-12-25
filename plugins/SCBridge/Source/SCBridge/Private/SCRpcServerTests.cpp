@@ -5,6 +5,7 @@
 #include "Misc/AutomationTest.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "HttpServerModule.h"
 #include "IPAddress.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
@@ -179,7 +180,8 @@ bool FSCRpcPolicyTest::RunTest(const FString&)
     Plain.Add(TEXT("Host"), {TEXT("127.0.0.1:8770")});
     TestFalse(TEXT("POST to a route that changes state"), Check(false, Post, Plain, TEXT("127.0.0.1")).IsRefused());
     TestFalse(TEXT("GET of a route that reads"), Check(true, Get, Plain, TEXT("127.0.0.1")).IsRefused());
-    TestFalse(TEXT("POST to a route that reads"), Check(true, Post, Plain, TEXT("")).IsRefused());
+    TestFalse(TEXT("POST to a route that reads"), Check(true, Post, Plain, TEXT("127.0.0.1")).IsRefused());
+    TestEqual(TEXT("a caller whose address is unknown"), int32(Check(true, Get, Plain, TEXT("")).Code), 403);
     TestEqual(TEXT("GET of a route that changes state"), int32(Check(false, Get, Plain, TEXT("127.0.0.1")).Code), 405);
     TestEqual(TEXT("PUT"), int32(Check(false, EHttpServerRequestVerbs::VERB_PUT, Plain, TEXT("127.0.0.1")).Code), 405);
     TestEqual(TEXT("a caller on the network"), int32(Check(true, Get, Plain, TEXT("192.168.1.20")).Code), 403);
@@ -205,15 +207,38 @@ bool FSCRpcServerTest::RunTest(const FString&)
     Run->Port = FreeLoopbackPort();
     if (!TestTrue(TEXT("a free port"), Run->Port > 0)) return false;
 
-    // An ini that opens the engine's HTTP servers to the network, by its default and by an entry for this port: the harness must
-    // not follow it.
     Run->bHadBind = GConfig->GetString(ListenersSection, TEXT("DefaultBindAddress"), Run->SavedBind, GEngineIni);
-    GConfig->SetString(ListenersSection, TEXT("DefaultBindAddress"), TEXT("any"), GEngineIni);
     GConfig->GetArray(ListenersSection, OverridesKey, Run->SavedOverrides, GEngineIni);
-    TArray<FString> Opened = Run->SavedOverrides;
-    Opened.Insert(FString::Printf(TEXT("(Port=%d,BindAddress=any)"), Run->Port), 0);
-    GConfig->SetArray(ListenersSection, OverridesKey, Opened, GEngineIni);
-    FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(ListenersSection)});
+    auto Configure = [&Run](const TCHAR* DefaultBind, const FString& Entry) {
+        GConfig->SetString(ListenersSection, TEXT("DefaultBindAddress"), DefaultBind, GEngineIni);
+        TArray<FString> Overrides = Run->SavedOverrides;
+        Overrides.Insert(Entry, 0);
+        GConfig->SetArray(ListenersSection, OverridesKey, Overrides, GEngineIni);
+        FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(ListenersSection)});
+    };
+    auto Answers = [&Run, Sockets](FInternetAddr& Address) {
+        Address.SetPort(Run->Port);
+        FSocket* S = Connect(Address);
+        if (S) Sockets->DestroySocket(S);
+        return S != nullptr;
+    };
+
+    // Another module's listener already runs on the port, on another address: the harness must not join it there. (An
+    // address of the loopback network, so that the test opens nothing to the outside.)
+    Configure(TEXT("localhost"), FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.2)"), Run->Port));
+    TSharedRef<FInternetAddr> Other = Sockets->CreateInternetAddr();
+    bool bValid = false;
+    Other->SetIp(TEXT("127.0.0.2"), bValid);
+    const bool bOpened = FHttpServerModule::Get().StartListener(Run->Port).IsValid();
+    if (!TestTrue(TEXT("another module's listener answers on 127.0.0.2"), bValid && bOpened && Answers(*Other)))
+    {
+        Run->Close();
+        return false;
+    }
+
+    // An ini that opens the engine's HTTP servers to the network, by its default and by an entry for this port: the harness must
+    // not follow it, and must keep what else the entry says.
+    Configure(TEXT("any"), FString::Printf(TEXT("(Port=%d,BindAddress=any,ConnectionsBacklogSize=7)"), Run->Port));
 
     Run->Poke = MakeShared<FPokeExtension>();
     SCRpcExtensions::Add(TEXT("SCRpcServerTests"), Run->Poke.ToSharedRef());
@@ -225,7 +250,14 @@ bool FSCRpcServerTest::RunTest(const FString&)
         return false;
     }
 
-    // (1) Loopback only: this machine's other addresses do not answer on the port.
+    TArray<FString> Pinned;
+    GConfig->GetArray(ListenersSection, OverridesKey, Pinned, GEngineIni);
+    TestTrue(*FString::Printf(TEXT("the pin comes first and keeps the entry's other settings (%s)"), Pinned.IsEmpty() ? TEXT("none") : *Pinned[0]),
+             !Pinned.IsEmpty() && Pinned[0].StartsWith(FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.1,"), Run->Port))
+                 && Pinned[0].Contains(TEXT("ConnectionsBacklogSize=7")));
+
+    // (1) 127.0.0.1 only: neither the address the port was open on nor this machine's network addresses answer.
+    TestFalse(TEXT("127.0.0.2 does not answer any more"), Answers(*Other));
     TArray<TSharedPtr<FInternetAddr>> Adapters;
     Sockets->GetLocalAdapterAddresses(Adapters);
     int32 Tried = 0;
@@ -234,10 +266,7 @@ bool FSCRpcServerTest::RunTest(const FString&)
         // IPv4 only: the listener is an IPv4 socket, so an IPv6 address refuses whatever it is bound to.
         if (!A || A->GetProtocolType() != FNetworkProtocolTypes::IPv4 || SCRpcPolicy::IsLoopbackHost(A->ToString(false)) || Tried >= 2) continue;
         ++Tried;
-        A->SetPort(Run->Port);
-        FSocket* S = Connect(*A);
-        TestNull(*FString::Printf(TEXT("%s does not accept (DefaultBindAddress=any in the ini)"), *A->ToString(true)), S);
-        if (S) Sockets->DestroySocket(S);
+        TestFalse(*FString::Printf(TEXT("%s does not answer (DefaultBindAddress=any in the ini)"), *A->ToString(false)), Answers(*A));
     }
     if (Tried == 0) AddInfo(TEXT("no IPv4 adapter address besides loopback: the bind address was not probed from outside"));
 

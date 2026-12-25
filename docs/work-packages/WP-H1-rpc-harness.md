@@ -32,12 +32,13 @@ finds (PATH, or a winget install) as `-SCFfmpeg`.
 The server runs console commands, quits the app and writes files, so it answers only this machine and never a web
 page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Server`):
 
-- The server pins its listener to 127.0.0.1: before it asks for the port's router it puts
-  `(Port=<port>,BindAddress=127.0.0.1)` in front of `[HTTPServer.Listeners] ListenerOverrides` in the running process's
-  engine configuration, which a listener reads each time it starts, so neither `DefaultBindAddress` nor any other entry
-  for the port applies. Without that entry the server does not start (`RPC_SERVER not started`, an error). A request
-  whose caller is not a loopback address is refused as well (403): the pin applies to a listener that starts after it,
-  not to one another module already started on the same port.
+- The server pins its listener to 127.0.0.1: it puts `(Port=<port>,BindAddress=127.0.0.1)` in front of
+  `[HTTPServer.Listeners] ListenerOverrides` in the running process's engine configuration, so neither
+  `DefaultBindAddress` nor any other entry for the port decides the address. What else an entry for the port sets (TLS
+  files, buffer sizes) is kept in the pin. Without the pin the server does not start (`RPC_SERVER not started`, an
+  error). A listener reads that configuration only when it starts, so the port's listener is then started anew: one that
+  another module had already opened, on whatever address, answers on 127.0.0.1 alone from there on. No other port is
+  touched. A request whose caller is not a loopback address, or is unknown, is refused as well (403).
 - Routes that change state accept POST with a JSON body only; `/health`, `/state` and `/catalog` also answer GET.
   Anything else is refused with 405 and runs nothing. Every route an application registers (`SCRpcExtension.h`:
   `/cargo/*`, `/ship/*`, `/garage/*`, `/sim/*` ...) is a route that changes state, those that only read included.

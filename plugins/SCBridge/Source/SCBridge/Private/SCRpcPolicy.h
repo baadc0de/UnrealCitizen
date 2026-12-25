@@ -30,12 +30,13 @@ inline bool IsLoopbackHost(const FString& Host)
     return Name == TEXT("127.0.0.1") || Name.Equals(TEXT("localhost"), ESearchCase::IgnoreCase) || Name == TEXT("::1");
 }
 
-/** Peer: the caller's address without its port ("" when unknown: the listener is pinned to loopback).
+/** Peer: the caller's address without its port ("" when the socket did not say: refused).
  *  bReadOnly: the route only reads. */
 inline FRefusal Check(bool bReadOnly, EHttpServerRequestVerbs Verb, const TMap<FString, TArray<FString>>& Headers, const FString& Peer)
 {
-    if (!Peer.IsEmpty() && !IsLoopbackHost(Peer))
-        return {EHttpServerResponseCodes::Forbidden, FString::Printf(TEXT("only this machine may call the RPC harness (caller %s)"), *Peer)};
+    if (!IsLoopbackHost(Peer))
+        return {EHttpServerResponseCodes::Forbidden, FString::Printf(TEXT("only this machine may call the RPC harness (caller %s)"),
+                                                                     Peer.IsEmpty() ? TEXT("unknown") : *Peer)};
     // A browser names the page that made the request (every cross-origin POST, and same-origin ones after a DNS
     // rebind); no script of ours sends it.
     if (Headers.Contains(TEXT("Origin")))
