@@ -49,7 +49,9 @@ private:
 };
 
 /** Ray tracing pipelines are created before the frame that needs them, as long as somebody holds this. The engine creates them beside
- *  the frames by default (no stall) and draws the materials it lacks meanwhile black, and the path tracer counts those samples like others. */
+ *  the frames by default (no stall) and draws the materials it lacks meanwhile black, and the path tracer counts those samples like others.
+ *  Except when somebody has set the variable at the console (by -ExecCmds, a route's step or an RPC too): the engine puts that value
+ *  above every program's (IsInForce). */
 class FSCPipelinesFirst
 {
 public:
@@ -70,6 +72,11 @@ public:
         if (IConsoleVariable* Beside = Find()) Beside->Unset(ECVF_SetByTemp, Tag()); // what the ini, the command line or other code says is back
     }
     UE_NONCOPYABLE(FSCPipelinesFirst)
+    static bool IsInForce()
+    {
+        const IConsoleVariable* Beside = Find();
+        return !Beside || Beside->GetInt() == 0;
+    }
 
 private:
     static IConsoleVariable* Find() { return IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.NonBlockingPipelineCreation")); }

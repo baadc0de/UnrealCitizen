@@ -9,11 +9,13 @@ $dlssInstalled = [ordered]@{
 }
 
 # A plugin's digest: the SHA-256 of its files' list, one line "<path> <SHA-256>" each, ordered by path. What UnrealBuildTool
-# makes in it is not part of it.
+# makes in it is not part of it. A link in it is an error: UnrealBuildTool follows it, this does not, and the installer makes none.
 function Get-PluginDigest([string]$Directory) {
     $top = (Get-Item -LiteralPath $Directory -ErrorAction Stop).FullName.Length + 1
-    $lines = [string[]]@(Get-ChildItem -LiteralPath $Directory -Recurse -File -Force -ErrorAction Stop |
-        Where-Object { $_.FullName.Substring($top) -notmatch '^(Binaries\\Win64|Intermediate)\\' } |
+    $entries = @(Get-Item -LiteralPath $Directory -Force) + @(Get-ChildItem -LiteralPath $Directory -Recurse -Force -ErrorAction Stop)
+    $links = @($entries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })
+    if ($links) { throw "$($links[0].FullName) is a link" }
+    $lines = [string[]]@($entries | Where-Object { -not $_.PSIsContainer -and $_.FullName.Substring($top) -notmatch '^(Binaries\\Win64|Intermediate)\\' } |
         ForEach-Object { '{0} {1}' -f $_.FullName.Substring($top).Replace('\', '/'), (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName -ErrorAction Stop).Hash })
     [Array]::Sort($lines, [StringComparer]::Ordinal)
     $sha = [Security.Cryptography.SHA256]::Create()

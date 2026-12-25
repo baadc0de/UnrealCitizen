@@ -48,11 +48,12 @@
 # `seconds=` is the editor alone.
 #
 # A -Full that passes is recorded with the engine's commit (scripts/lib/engine_evidence.ps1): scripts/engine_sync.ps1
-# -Promote accepts only an engine commit this gate passed on. The record never changes the verdict here. -Full holds that
-# script's locks for its whole run: it does not start beside a sync step, or beside another -Full of this checkout. Not
-# recorded, though judged like any other: a run with -Extra or -ExtraArgs, and one without NVIDIA's DLSS as
-# scripts/install_dlss.ps1 installs it (the verdict names both). Leave the checkout alone meanwhile: a file changed and put back
-# during the run is not noticed.
+# -Promote accepts only an engine commit this gate passed on, or the one the committed pin names already. The record never
+# changes the verdict here. -Full holds that script's locks for its whole run: it does not start beside a sync step, or beside another -Full of this checkout. Not
+# recorded, though judged like any other, and the run says so: one with further switches (-Extra, -ExtraArgs, or from the
+# environment: UE-CmdLineArgs, SC_SPIKE*), one without NVIDIA's DLSS as scripts/install_dlss.ps1 installs it, one of the game project
+# alone, one on an engine whose files are not its commit's, and one during which the engine or this repository's files changed. Leave the
+# checkout alone meanwhile: a file changed and put back during the run is not noticed.
 param(
     [string]$Base = 'origin/main',
     [string]$Filter = '',
@@ -89,11 +90,16 @@ $locks = @(if ($Full -and -not $DryRun) { Enter-EngineLocks $root $Engine -Share
 try { # to the end of the script, which is not indented for it: however it ends, the locks go
 if ($locks.Count) { Clear-EngineEvidence $root 'tests' } # a new attempt: the last one's record goes before anything here can fail
 if ($Full) { $engineBefore = Get-EngineState $Engine }
-$switches = (@($Extra) + $ExtraArgs | Where-Object { $_ }) -join ' '
+# What makes the run another than the gate's: further switches, also those the editor takes from the environment, and what
+# SCBridge.Build.cs reads there.
+$switches = (@($Extra) + $ExtraArgs + @(foreach ($name in 'UE-CmdLineArgs', 'SC_SPIKE', 'SC_SPIKE_RAW_SERIALIZE') {
+    $value = [Environment]::GetEnvironmentVariable($name)
+    if ($value) { "`$env:$name=$value" }
+}) | Where-Object { $_ }) -join ' '
 if ($locks.Count) {
     $projectBefore = Get-ProjectState $root
     # Said now, not after the whole run. (The run is a gate all the same: the record is for engine_sync.ps1 -Promote.)
-    $noRecord = if ($switches) { "the further editor switches ($switches) make it another run than the gate" } else { $projectBefore.Problem }
+    $noRecord = if ($switches) { "further switches ($switches) make it another run than the gate" } else { $projectBefore.Problem }
     if ($noRecord) { Write-Host "this run will not be recorded for engine_sync.ps1 -Promote: $noRecord" }
 }
 # Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
@@ -235,7 +241,7 @@ if ($Full) {
     $ownPin = try { [string](([IO.File]::ReadAllText("$root\scripts\engine_pin.json") | ConvertFrom-Json).commit) } catch { '' }
     $sameEngine = $enginePin -and $enginePin -eq $ownPin -and $engineBefore -and $engineBefore.Commit -eq $enginePin -and -not $engineBefore.Differs
     if (-not $sameEngine -or ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
-    # The viewer project is left out only on the engine the pins name, where there is nothing to promote, or when -Base hides a change.
+    # The viewer project is left out only on the engine the pins name, which -Promote takes without a record, or when -Base hides a change.
     if ($locks.Count -and -not $noRecord -and $projects -notcontains 'viewer') {
         $noRecord = "it is the game project's run alone (nothing under viewer/ changed since $Base, and the engine is the one the pins name)"
         Write-Host "this run will not be recorded for engine_sync.ps1 -Promote: $noRecord"
@@ -396,7 +402,7 @@ if ($Full) {
     if ($engineIs) { $notes += $engineIs }
     $dlssIs = Get-DlssProblem $root
     if ($dlssIs) { $notes += $dlssIs }
-    if ($switches) { $notes += "with further editor switches: $switches" }
+    if ($switches) { $notes += "with further switches: $switches" }
     $unrecorded = if ($noRecord) { $noRecord } else { Write-EngineEvidence $root $Engine 'tests' $engineBefore (@($plans | ForEach-Object Log) -join '; ') $projectBefore }
     if ($unrecorded) { "not recorded for engine_sync.ps1 -Promote: $unrecorded" }
 }

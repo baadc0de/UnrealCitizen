@@ -1,15 +1,18 @@
 // USCRpcSubsystem (WP-H1): the HTTP/JSON routes, deferred answers (waits, package loads, screenshots), activity and
-// settling, and the NDJSON state log with size rotation. Everything runs on the game thread (the HTTP server ticks on
+// settling, and the records of the state log (its file: SCRpcStateLog.h). Everything runs on the game thread (the HTTP server ticks on
 // the core ticker); only the log capture device is called from any thread.
 #include "SCRpcSubsystem.h"
 
 #if SC_WITH_RPC
 #include "SCRpcJson.h"
 #include "SCRpcPolicy.h"
+#include "SCRpcStateLog.h"
 #include "SCRpcVideo.h"
 #include "SCRpcExtension.h"
 #include "SCViewerShell.h"
 #include "SCRpcRender.h"
+#include "SocketSubsystem.h"
+#include "Sockets.h"
 #include "SCViewerSubsystem.h"
 #include "SCViewerPawn.h"
 #include "SCVehicle.h"
@@ -55,63 +58,6 @@ using namespace SCRpcArgs;
 
 namespace
 {
-/** NDJSON file rotated by size: Path, Path.1 ... Path.(Files-1) (".ndjson" kept last). */
-class FSCStateLog
-{
-public:
-    FString Path;
-    int64 MaxBytes = 64ll << 20;
-    int32 Files = 4;
-
-    bool Open()
-    {
-        IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
-        if (IFileManager::Get().FileExists(*Path))
-        {
-            // Another session of this process, or another process, is writing it: then it and the ones behind it stay as they are.
-            Ar.Reset(IFileManager::Get().CreateFileWriter(*Path, FILEWRITE_Append | FILEWRITE_AllowRead | FILEWRITE_Silent));
-            if (!Ar) return false;
-            Rotate(false); // the previous run's log becomes .1
-        }
-        Ar.Reset(IFileManager::Get().CreateFileWriter(*Path, FILEWRITE_AllowRead));
-        Size = 0;
-        return Ar.IsValid();
-    }
-    void Write(const FString& Line)
-    {
-        if (!Ar) return;
-        const FTCHARToUTF8 Utf8(*Line);
-        if (Size > 0 && Size + Utf8.Length() + 1 > MaxBytes) Rotate(true);
-        if (!Ar) return;
-        Ar->Serialize(const_cast<ANSICHAR*>(Utf8.Get()), Utf8.Length());
-        char NewLine = '\n';
-        Ar->Serialize(&NewLine, 1);
-        Ar->Flush(); // a crash keeps every record before it
-        Size += Utf8.Length() + 1;
-    }
-    void Close() { Ar.Reset(); }
-
-private:
-    FString Numbered(int32 N) const
-    {
-        return N == 0 ? Path : FPaths::Combine(FPaths::GetPath(Path), FString::Printf(TEXT("%s.%d.%s"), *FPaths::GetBaseFilename(Path), N, *FPaths::GetExtension(Path)));
-    }
-    void Rotate(bool bReopen)
-    {
-        Ar.Reset();
-        IFileManager::Get().Delete(*Numbered(Files - 1), false, true, true);
-        for (int32 N = Files - 2; N >= 0; --N)
-            if (IFileManager::Get().FileExists(*Numbered(N))) IFileManager::Get().Move(*Numbered(N + 1), *Numbered(N), true, true);
-        if (bReopen)
-        {
-            Ar.Reset(IFileManager::Get().CreateFileWriter(*Path, FILEWRITE_AllowRead));
-            Size = 0;
-        }
-    }
-    TUniquePtr<FArchive> Ar;
-    int64 Size = 0;
-};
-
 /** Log lines worth a state-log record (warnings, errors, job and scene changes), and every line while a console command
  *  of an RPC runs (its answer). */
 class FSCRpcLogCapture final : public FOutputDevice
@@ -167,11 +113,11 @@ public:
 
     void Start(int32 InPort, bool bLog)
     {
-        // Two play sessions of one editor have one command line, so one port and one state log. The second one gets neither: starting
-        // the port's listener anew would cut off whoever waits for an answer of the first one.
-        if (PinnedPorts.Contains(InPort))
+        // One server for the process: two play sessions of one editor have one command line, so one port and one state log, and the
+        // second one gets neither. (On another port it would have to share the pin, which is the whole process's, with the first.)
+        if (InPort > 0 && ListeningPort > 0)
         {
-            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: another session of this process has its server on port %d"), InPort);
+            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: another session of this process has its server, on port %d"), ListeningPort);
             return;
         }
         const TCHAR* Cmd = FCommandLine::Get();
@@ -622,69 +568,87 @@ private:
     FHttpResultCallback CurrentDone; // the request an application route is handling (ISCRpcHost::Defer)
 
     // ------------------------------------------------------------------------------------------------ http
-    /** Calls Start with the listeners of Ports pinned to BindAddress: one that it starts opens there, every other one where the ini has
-     *  it. False when Start says so, and without calling it when the pins cannot be had.
+    /** Starts Port's listener on BindAddress: its router, or none when it cannot open there or the pin cannot be had. (A listener that runs
+     *  already is left as it is, wherever that is, and its router returned.)
      *  A listener takes its address from [HTTPServer.Listeners] of the engine ini each time it starts: the section's
      *  defaults, then the first ListenerOverrides entry that names its port (FHttpListener::StartListening). The pin is such
      *  an entry, and it is in this process's configuration only during the call: a changed value that stayed there
      *  would be written to the user's ini by the next save of the file, whatever made it, and bind that port on the
      *  next run without the harness too. The HTTP server reads the section once, for all ports, when the first listener starts after the
      *  section was announced as changed, and keeps that: so a pinned listener also comes back on BindAddress when something stops and
-     *  starts it. For the same reason every pinned port of the process is in the list each time (PinnedPorts), and a change somebody
-     *  else announces is followed by a new pin (OnSectionsChanged). */
-    static bool WithPins(TConstArrayView<int32> Ports, TFunctionRef<bool()> Start)
+     *  starts it, until somebody else announces a change (OnSectionsChanged). */
+    static TSharedPtr<IHttpRouter> StartPinned(int32 Port)
     {
         const TCHAR* Section = ListenersSection;
         const TCHAR* Key = TEXT("ListenerOverrides");
-        FConfigFile* File = GConfig ? GConfig->FindConfigFile(GEngineIni) : nullptr;
-        if (!File)
+        FConfigBranch* Branch = GConfig ? GConfig->FindBranch(TEXT("Engine"), GEngineIni) : nullptr;
+        if (!Branch)
         {
             UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER no engine configuration to pin a listener in"));
-            return false;
+            return nullptr;
         }
+        FConfigFile& File = Branch->InMemoryFile;
         TArray<FString> Before;
         GConfig->GetArray(Section, Key, Before, GEngineIni);
         // As written in the ini (Before has its %GAMEDIR% and the like filled in): what is put back.
         TArray<FString> Written;
-        if (const FConfigSection* Found = File->FindSection(Section))
+        if (const FConfigSection* Found = File.FindSection(Section))
         {
             TArray<const FConfigValue*> Values;
             Found->MultiFindPointer(Key, Values, true);
             for (const FConfigValue* Value : Values) Written.Add(Value->GetSavedValue());
         }
-        TArray<FString> Pins = Before;
-        for (const int32 Each : Ports) Pins = SCRpcPolicy::Pin(Pins, Each, BindAddress);
+        const TArray<FString> Pins = SCRpcPolicy::Pin(Before, Port, BindAddress);
         const bool bPin = Pins != Before;
-        const bool bWasDirty = File->Dirty;
+        // Every change of the configuration is also recorded, for saving it and for applying it again to a layer that comes later (a hotfix).
+        // Putting the value back would be such a change too, so the record is put back as well.
+        const bool bWasDirty = File.Dirty;
+        const FConfigCommandStream Recorded = Branch->SavedLayer;
         if (bPin) GConfig->SetArray(Section, Key, Pins, GEngineIni);
         ON_SCOPE_EXIT
         {
             if (!bPin) return;
             if (Written.IsEmpty()) GConfig->RemoveKey(Section, Key, GEngineIni);
             else GConfig->SetArray(Section, Key, Written, GEngineIni);
-            File->Dirty = bWasDirty;
+            Branch->SavedLayer = Recorded;
+            File.Dirty = bWasDirty;
         };
-        // From here on the next listener that starts makes the HTTP server read the section. (Not announced: that the ini's own value is back.)
-        AnnouncingThread = FPlatformTLS::GetCurrentThreadId();
-        FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(Section)});
-        AnnouncingThread = 0;
+        Announce(); // from here on the next listener that starts makes the HTTP server read the section
         TArray<FString> Applied;
         GConfig->GetArray(Section, Key, Applied, GEngineIni);
-        for (const int32 Each : Ports)
-            if (!SCRpcPolicy::IsPinned(Applied, Each, BindAddress))
-            {
-                UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER the listener of port %d could not be pinned to %s"), Each, BindAddress);
-                return false;
-            }
-        return Start();
+        if (!SCRpcPolicy::IsPinned(Applied, Port, BindAddress))
+        {
+            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER the listener of port %d could not be pinned to %s"), Port, BindAddress);
+            return nullptr;
+        }
+        return FHttpServerModule::Get().StartListener(Port);
+    }
+    static void Announce()
+    {
+        AnnouncingThread = FPlatformTLS::GetCurrentThreadId();
+        FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(ListenersSection)});
+        AnnouncingThread = 0;
     }
 
-    /** Somebody announced a change of the listeners' section (on whatever thread): the HTTP server will read the ini again,
-     *  without the pins, when the next listener starts. The next tick pins this server's port anew. Until then a listener that is
+    /** Somebody else announced a change of the listeners' section (on whatever thread): the HTTP server will read the ini again,
+     *  without the pin, when the next listener starts. The next tick pins this server's port anew. Until then a listener that is
      *  stopped and started can be on the ini's address; Dispatch refuses every caller but this machine there too. */
     void OnSectionsChanged(const FString& IniFilename, const TSet<FString>& SectionNames)
     {
         if (IniFilename == GEngineIni && SectionNames.Contains(ListenersSection) && AnnouncingThread != FPlatformTLS::GetCurrentThreadId()) bPinLost = true;
+    }
+
+    /** Whether nobody has Port on BindAddress, in this process or another. (Another address on the same port, "any" included, does not
+     *  count on Windows: a listener there and one here can be open at once.) */
+    static bool IsPortFree(int32 Port)
+    {
+        ISocketSubsystem* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+        const TSharedRef<FInternetAddr> Address = Sockets->CreateInternetAddr();
+        bool bValid = false;
+        Address->SetIp(BindAddress, bValid);
+        Address->SetPort(Port);
+        const FUniqueSocket Socket = Sockets->CreateUniqueSocket(NAME_Stream, TEXT("SCRpc port"), Address->GetProtocolType());
+        return bValid && Socket && Socket->Bind(*Address);
     }
 
     void StopHttp()
@@ -694,7 +658,7 @@ private:
         Routes.Reset();
         ReadOnly.Reset();
         Router.Reset();
-        if (bListening) PinnedPorts.RemoveSingle(Port);
+        if (bListening) ListeningPort = 0;
         bListening = false;
     }
 
@@ -704,21 +668,24 @@ private:
         // Loopback whatever [HTTPServer.Listeners] says (VIEW-1): a machine whose ini opens its HTTP servers to the
         // network (Remote Control, a web UI) must not open /console, /quit and file writes with them. Without the pin
         // there is no server. Dispatch refuses a caller that is not this machine as well.
-        // Another module may have the port's listener running already, on its own address and with its own callers: GetHttpRouter then
-        // hands out its router. So the routes are bound first, which that listener does not notice, and it starts anew, on BindAddress and
-        // with that module's routes, only when all of them could be had. Only this port's, never every listener of the process.
+        // And a port of its own: one that a listener of another module of this process has open, or another program on this address (IsPortFree),
+        // stays with it, with its callers.
+        // Only a listener that the harness itself opened (it stays open after a session, without routes) is stopped and started anew.
         FHttpServerModule& Http = FHttpServerModule::Get();
-        TArray<int32> Ports = PinnedPorts;
-        Ports.Add(Port);
         auto NotStarted = [this](const FString& Why) {
             StopHttp();
-            // The pin is withdrawn: the HTTP server will read the ini again. (With it go those of the other servers of this process, which
-            // hear this and pin their ports anew.)
-            FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(ListenersSection)});
             UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: %s"), *Why);
         };
-        if (!WithPins(Ports, [&] { Router = Http.GetHttpRouter(Port, true); return Router.IsValid(); }))
+        if (OwnPorts.Contains(Port)) Http.StopListener(Port);
+        if (!IsPortFree(Port)) return NotStarted(FString::Printf(TEXT("%s:%d is in use"), BindAddress, Port));
+        Router = StartPinned(Port);
+        if (!Router)
+        {
+            Announce(); // the pin withdrawn, which the HTTP server has read by the time a listener fails: the next one that starts reads the ini
             return NotStarted(FString::Printf(TEXT("no listener on %s:%d"), BindAddress, Port));
+        }
+        // Still free: the router is that of a listener which was running, on another address.
+        if (IsPortFree(Port)) return NotStarted(FString::Printf(TEXT("something else in this process has port %d open on another address"), Port));
         // bReadOnly: the route only reads and also answers GET; every other route answers POST only (SCRpcPolicy.h).
         // Both verbs are bound so that a refused GET gets a 405 that says why, not the router's 404.
         TArray<FString> Taken; // paths something else in this process answers on this port: the router keeps the first binding and gives no handle
@@ -803,25 +770,25 @@ private:
             Renderer.Stop(TEXT("quit"));
             FPlatformMisc::RequestExitWithStatus(false, uint8(Num(B, TEXT("code"), 0)));
         });
-        // A client would talk to somebody else there.
-        if (!Taken.IsEmpty()) return NotStarted(FString::Printf(TEXT("port %d is shared with something else in this process, which answers %s"), Port, *FString::Join(Taken, TEXT(", "))));
-        const bool bWasListening = Http.IsListening(Port, Router);
-        Http.StopListener(Port);
-        if (!WithPins(Ports, [&] { return Http.StartListener(Port).IsValid(); }))
+        // A listener that somebody had registered and closed can have routes. A client would talk to somebody else there, so it is closed
+        // again, and the pin withdrawn here too.
+        if (!Taken.IsEmpty())
         {
-            NotStarted(FString::Printf(TEXT("no listener on %s:%d"), BindAddress, Port));
-            if (bWasListening) Http.StartListener(Port); // where it was
-            return;
+            Http.StopListener(Port);
+            Announce();
+            return NotStarted(FString::Printf(TEXT("port %d is shared with something else in this process, which answers %s"), Port, *FString::Join(Taken, TEXT(", "))));
         }
         bListening = true;
-        PinnedPorts.Add(Port);
+        ListeningPort = Port;
+        OwnPorts.Add(Port);
         UE_LOG(LogSCRpc, Display, TEXT("RPC_SERVER listening http://%s:%d routes=%d bind=pinned get=%s"), BindAddress, Port, Routes.Num(),
                *FString::Join(ReadOnly, TEXT(",")));
     }
     static constexpr const TCHAR* BindAddress = TEXT("127.0.0.1");
     static constexpr const TCHAR* ListenersSection = TEXT("HTTPServer.Listeners");
-    inline static TArray<int32> PinnedPorts; // of every listening server of this process, one entry each (game thread)
-    inline static std::atomic<uint32> AnnouncingThread{0}; // the thread on which WithPins announces its own change
+    inline static int32 ListeningPort = 0; // of this process's server, 0 without one (game thread, like the next)
+    inline static TSet<int32> OwnPorts; // whose listener the harness opened
+    inline static std::atomic<uint32> AnnouncingThread{0}; // the thread on which Announce speaks
     std::atomic<bool> bPinLost{false};
     FDelegateHandle SectionsHandle;
     TSet<FString> ReadOnly; // routes that also answer GET

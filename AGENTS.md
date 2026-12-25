@@ -114,7 +114,7 @@ inherit for all Rust that touches the vendored crates).
   and is promoted the same way; the new pin is committed here in the pull request that needed it. `-Push` sends the branch
   to the owner's private GitHub fork `baadc0de/UnrealEngine` (remote `fork`; `scviewer/5.9` and `5.9-base` there keep the
   5.9 fork), and is given only on the owner's word. `-Promote` takes only an engine commit that the last `-Build` and the
-  last `ue_tests.ps1 -Full` of this checkout passed on, with this repository's files as they are (documents and the pin aside) and NVIDIA's plugins as `install_dlss.ps1` installs them, and
+  last `ue_tests.ps1 -Full` of this checkout passed on, with this repository's files as they are (documents and the pin aside) and NVIDIA's plugins as `install_dlss.ps1` installs them (or the one the committed pin names already, to complete branch, backup and push), and
   writes a bundle of our commits beside the engine checkout first. **No agent publishes an
   engine branch or makes a fork public**: the engine's licence allows it under conditions that are the owner's to meet
   (WP-U6 section 1). Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's

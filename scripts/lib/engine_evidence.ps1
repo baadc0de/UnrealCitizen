@@ -13,21 +13,36 @@ function Get-EngineEvidencePath([string]$Root, [string]$Step) { Join-Path $Root 
 # comes before every call whose exit code decides something.
 function Reset-ExitCode { $global:LASTEXITCODE = 9009 }
 
+# A git command's lines. An error when it fails, and when it could not look into a folder, which it only warns of. (Paths beyond 260
+# characters are nothing special to cargo, so git is to follow them whatever the checkout's setting is.)
+function Read-Git([string]$Repository, [string[]]$GitArgs) {
+    $ErrorActionPreference = 'Continue'
+    Reset-ExitCode
+    $all = @(& git -C $Repository -c core.longpaths=true -c core.safecrlf=false -c advice.addEmbeddedRepo=false @GitArgs 2>&1)
+    $code = $LASTEXITCODE
+    $said = @($all | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() })
+    if ($code -ne 0) { throw "git $($GitArgs[0]) failed ($code) in ${Repository}: $($said -join ' ')" }
+    $unread = @($said -match 'could not open directory')
+    if ($unread) { throw "git $($GitArgs[0]) in ${Repository}: $($unread[0])" }
+    return , @($all | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] })
+}
+
 # What git does not track in the engine's folders is the commit's all the same when a tracked manifest names it (what Setup.bat
-# and GitDependencies download), and is nothing the build starts from when it is the build's own product, which only its place
-# tells: Intermediate and Binaries of a plugin or platform (below a Source folder either name is a folder like others, whose
-# files are compiled); obj and bin of the C# programs and of a plugin's or platform's build scripts, which are uatobj and uatbin
-# where RunUAT builds them; Python's caches; the solution files that GenerateProjectFiles.bat and the IDEs write into the
-# root. Everything else counts as a change, whatever its name: a source file of any type, a .ubtignore, which takes a folder out of the build, a
-# text file in Engine/Build that marks a kind of installation. Not looked at: settings (Engine/Config, BuildConfiguration.xml),
-# which are the machine's, like its compiler.
+# and GitDependencies download), and is nothing the build starts from when it is the build's own product. Only its place tells that:
+# Intermediate and Binaries directly beside a plugin's tracked descriptor or in a platform's folder; obj and bin directly beside a
+# tracked C# project (uatobj and uatbin where RunUAT builds it); Python's caches; the solution files that GenerateProjectFiles.bat and
+# the IDEs write into the root. Anywhere else these names are folders like others, whose files are compiled. Everything else counts as a
+# change, whatever its name: a source file of any type, a .ubtignore, which takes a folder out of the build, a text file in Engine/Build
+# that marks a kind of installation. Not looked at: settings (Engine/Config, BuildConfiguration.xml), which are the machine's, like its
+# compiler; one that the commit has, or that its manifest downloads, is compared like any other file.
 $enginePlaces = @('Engine/Source', 'Engine/Plugins', 'Engine/Shaders', 'Engine/Platforms', 'Engine/Restricted', 'Engine/Build'),
                 @(':(glob)*', ':(glob)Engine/*') # the files directly in the root and in Engine (MSBuild's Directory.Build.props)
-$engineGenerated = '^Engine/(Plugins|Platforms)/(?:(?!Source/)[^/]+/)*(Intermediate|obj|uatobj)/|^Engine/(Platforms/[^/]+/)?Source/Programs/.*/(obj|uatobj)/|/__pycache__/[^/]*\.pyc$|^(\.uedependencies|\.vsconfig|compile_commands\.json|[^/]+\.(sln|slnx|code-workspace|user))$'
-$engineBinaries = '^Engine/(Plugins|Platforms)/(?:(?!Source/)[^/]+/)*(Binaries|bin|uatbin)/|^Engine/(Platforms/[^/]+/)?Source/Programs/.*/(bin|uatbin)/'
+$engineGenerated = '/__pycache__/[^/]*\.pyc$|^(\.uedependencies|\.vsconfig|compile_commands\.json|[^/]+\.(sln|slnx|code-workspace|user))$'
+$engineProducts = [regex]'/(Intermediate|Binaries|obj|uatobj|bin|uatbin)(?=/)'
 # Text the build reads, by extension (what UnrealBuildTool compiles or hashes for a module, C#, shaders, descriptors, Verse): never a
-# product in $engineBinaries.
+# product in Binaries or bin, and in obj only what MSBuild writes there.
 $engineSourceFile = '\.(h|isph|cpp|cxx|ixx|c|cc|m|mm|swift|rc|ispc|proto|hpp|hh|hxx|inl|inc|rc2|cs|csproj|props|targets|usf|ush|hlsl|glsl|uplugin|verse|vmodule)$'
+$msbuildFile = '\.(cs|props|targets)$'
 
 # SHA-1 of many files at once (the downloads are 130,000, near 100 GB: a minute or two). For each: whether it is the one given. One
 # that cannot be read is an error.
@@ -84,33 +99,40 @@ function Get-UnseenChange([string]$Engine) {
 
 # The engine checkout's commit, and why its sources are not that commit's ('' when they are): a changed tracked file, or a
 # file the commit does not know. $null when it is not a git checkout or cannot be read.
-# A file counts as unchanged while its time and size are those that git or GitDependencies recorded for it. With -Read every tracked and
-# every downloaded file is read instead: for a file that was replaced and given the old one's time. That takes about two minutes, so
-# -Build does it before it builds and -Promote before it promotes, and what lies between them (ue_tests.ps1 -Full) does not.
+# A tracked file counts as unchanged while its time and size are those in git's index, a downloaded one while its time is that in
+# GitDependencies' record, which has no sizes. With -Read every tracked and every downloaded file is read instead: for a file that was
+# replaced and given the old one's time. That takes about two minutes, so -Build does it before it builds and -Promote before it promotes,
+# and what lies between them (ue_tests.ps1 -Full) does not.
 function Get-EngineState([string]$Engine, [switch]$Read) {
     $ErrorActionPreference = 'Continue'
     if (-not (Test-Path -LiteralPath (Join-Path $Engine '.git'))) { return $null }
-    Reset-ExitCode
-    $commit = [string](& git -C $Engine rev-parse --verify --quiet HEAD)
-    if ($LASTEXITCODE -ne 0 -or -not $commit) { return $null }
-    Reset-ExitCode
-    $changed = @(& git -C $Engine status --porcelain --untracked-files=no)
-    if ($LASTEXITCODE -ne 0) { return $null }
-    # A tracked file that git was told not to look at (assume-unchanged, skip-worktree) is not in that list, changed or not. With
-    # skip-worktree it can also be missing (a sparse checkout), and UnrealBuildTool compiles the files it finds.
-    Reset-ExitCode
-    $hidden = @(& git -C $Engine ls-files -v) -cmatch '^([a-z]|S) '
-    if ($LASTEXITCODE -ne 0) { return $null }
-    # Ignored files too: the engine's .gitignore ignores everything but a list of file types. A directory that is a repository
-    # of its own is listed by its name alone, with a slash at the end (but not in one call with the glob patterns: hence two).
-    $listed = @()
-    foreach ($places in $enginePlaces) {
-        Reset-ExitCode
-        $listed += @(& git -C $Engine ls-files --others -- @places)
-        if ($LASTEXITCODE -ne 0) { return $null }
-    }
     $new = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($f in @($listed -notmatch $engineGenerated)) { if ($f -notmatch $engineBinaries -or $f -match $engineSourceFile) { $null = $new.Add($f) } }
+    try {
+        $commit = [string](Read-Git $Engine 'rev-parse', '--verify', 'HEAD')[0]
+        $changed = Read-Git $Engine 'status', '--porcelain', '--untracked-files=no'
+        # A tracked file that git was told not to look at (assume-unchanged, skip-worktree) is not in that list, changed or not. With
+        # skip-worktree it can also be missing (a sparse checkout), and UnrealBuildTool compiles the files it finds.
+        $hidden = @((Read-Git $Engine 'ls-files', '-v') -cmatch '^([a-z]|S) ')
+        $products = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($f in (Read-Git $Engine 'ls-files', '--', '*.uplugin', '*.csproj')) {
+            foreach ($name in $(if ($f -like '*.csproj') { 'obj', 'uatobj', 'bin', 'uatbin' } else { 'Intermediate', 'Binaries' })) { $null = $products.Add($f.Substring(0, $f.LastIndexOf('/') + 1) + $name) }
+        }
+        # Ignored files too: the engine's .gitignore ignores everything but a list of file types. A directory that is a repository
+        # of its own is listed by its name alone, with a slash at the end (but not in one call with the glob patterns: hence two).
+        foreach ($places in $enginePlaces) {
+            foreach ($f in (Read-Git $Engine (@('ls-files', '--others', '--') + $places)) -notmatch $engineGenerated) {
+                $product = $false
+                foreach ($m in $engineProducts.Matches($f)) {
+                    $folder = $f.Substring(0, $m.Index + $m.Length)
+                    if (-not $products.Contains($folder) -and $folder -notmatch '^Engine/Platforms/[^/]+/(Intermediate|Binaries)$') { continue }
+                    $product = $folder -like '*/Intermediate' -or $f -notmatch $engineSourceFile -or ($folder -like '*obj' -and $f -match $msbuildFile)
+                    break
+                }
+                if (-not $product) { $null = $new.Add($f) }
+            }
+        }
+    }
+    catch { Write-Host "the engine checkout cannot be read: $($_.Exception.Message)"; return $null }
     # The downloads, wherever they lie: each as the tracked manifest has it. GitDependencies keeps a record of what it wrote (content
     # and time of every file), which settles it for a file nobody touched since, as git's index does for the tracked ones (not with
     # -Read); any other is read. One that it wrote and that is gone counts too; one it never wrote was left out by Setup.bat (another
@@ -138,72 +160,84 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
                 for ($i = 0; $i -lt $files.Count; $i++) { if ($same[$i]) { $null = $new.Remove($files[$i]) } else { $null = $new.Add($files[$i]) } }
             }
         }
-        catch { return $null }
+        catch { Write-Host "the engine's downloads cannot be read: $($_.Exception.Message)"; return $null }
     }
     $differs = if ($changed.Count) { "$($changed.Count) tracked engine files are changed (first: $($changed[0].Trim()))" }
                elseif ($hidden.Count) { "$($hidden.Count) tracked engine files are hidden from git status or not checked out (git update-index --no-assume-unchanged / --no-skip-worktree, git sparse-checkout disable; first: $($hidden[0].Substring(2)))" }
                elseif ($new.Count) { "$($new.Count) files in the engine's folders are not the commit's (first: $(@($new)[0]))" }
                else { '' }
     if ($Read -and -not $differs) {
-        try { $unseen = Get-UnseenChange $Engine } catch { return $null }
+        try { $unseen = Get-UnseenChange $Engine } catch { Write-Host "the engine's files cannot be read: $($_.Exception.Message)"; return $null }
         if ($unseen) { $differs = "a tracked engine file is changed, which git status does not see (its time and size are the old ones): $unseen" }
     }
     return [pscustomobject]@{ Commit = $commit; Differs = $differs }
 }
 
 # This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not, and those
-# git ignores too: UnrealBuildTool and cargo compile a source file whatever .gitignore says. Problem: why these files cannot be the ones a
-# record speaks of, or ''. Call it under the locks: its index is one file.
-# Left out, each by its place:
+# git ignores too: UnrealBuildTool and cargo compile a source file whatever .gitignore says. (Line ends as git takes them: LF and CRLF are
+# one content.) Problem: why these files cannot be the ones a record speaks of, or ''. Call it under the locks: its files are the same each
+# time. Left out, each by its place:
 $projectApart = @(
     # the documents, the pin, which -Promote writes, with what a killed one left of it, and the input bindings the editor writes for the
     # game (lib/affected.ps1);
     'docs', '**/*.md', 'viewer/verification', 'scripts/engine_pin.json*', 'game/Config/DefaultInput.ini',
     # the machine's settings and tools, as in the engine;
-    '.cargo/config.toml', '.mcp.json', '.env', '.claude', '**/*.sln',
-    # what is built, prepared, downloaded or cached from the rest. Below a module's Source folder no name is taken for a product;
+    '.cargo/config.toml', '**/.mcp.json', '**/.env', '.claude', '**/*.sln', '**/*.slnx', '**/*.code-workspace', '**/*.user', '**/.vsconfig', '**/.vscode/**',
+    # what is built, prepared, downloaded or cached from the rest (and the same in each plugin's folder: $pluginApart). Below a module's
+    # Source folder, and in a folder that is no plugin, no name is taken for a product;
     'target', 'out', 'cache', 'exports', 'probe', '**/__pycache__/**',
     '{project}/Binaries', '{project}/Intermediate', '{project}/DerivedDataCache', '{project}/Saved', '{project}/.vs', '{project}/Build/*/FileOpenOrder/**',
     '{project}/Content/SC', '{project}/Content/SCAudio', '{project}/Content/SCPacks', '{project}/Content/SCPrepared', '{project}/Content/SciFi_Drone_4',
-    'plugins/*/Binaries/**', 'plugins/*/Intermediate/**', 'plugins/*/DerivedDataCache/**', 'plugins/*/Saved/**', 'plugins/*/.vs/**',
     'game/Source/ThirdParty/UcSimLib/lib', 'plugins/*/Source/ThirdParty/SCBridgeLib/lib/**',
     # NVIDIA's plugins, which have to be what this checkout's script installs (lib/dlss.ps1: Problem);
     'plugins/NVIDIA',
     # and the layout before WP-O1-1.
     'ue') | ForEach-Object { if ($_ -match '{project}') { $_ -replace '{project}', 'game'; $_ -replace '{project}', 'viewer' } else { $_ } }
+$pluginApart = 'Binaries', 'Intermediate', 'DerivedDataCache', 'Saved', '.vs'
 # The same for StarBreaker, whose own .gitignore names these: its build, its exports and its developers' notes.
-$starbreakerApart = 'docs', '**/*.md', '.claude', '.vscode', '.dev-logs', '.cargo/config.toml', '.mcp.json', 'target', 'exports', 'ships', 'research', 'test-artifacts', 'docs-local', 'graphify-out', '**/__pycache__/**'
+$starbreakerApart = 'docs', '**/*.md', '.claude', '.vscode', '.dev-logs', '.cargo/config.toml', '**/.mcp.json', '**/.env', 'target', 'exports', 'ships', 'research', 'test-artifacts', 'docs-local', 'graphify-out', '**/__pycache__/**'
 function Get-ProjectState([string]$Root) {
+    function Remove-ProjectScratch {
+        foreach ($left in $index, "$index.lock", $objects) { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Recurse -Force -ErrorAction Stop } }
+    }
     $ErrorActionPreference = 'Continue'
     $because = { param([string]$Problem) [pscustomobject]@{ Content = ''; Problem = $Problem } }
-    $index = Join-Path $Root 'out\engine-sync\project.index' # an index of its own, made anew each time: the checkout's is not touched
-    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $index)
-    $callers = $env:GIT_INDEX_FILE
+    # An index and an object store of its own, made anew each time and removed: nothing of this comes into the checkout's, where a file that
+    # git ignores (an export, somebody's key) has no business. What the repository has already is read from its own store.
+    $index = Join-Path $Root 'out\engine-sync\project.index'
+    $objects = Join-Path $Root 'out\engine-sync\project.objects'
+    $callers = $env:GIT_INDEX_FILE, $env:GIT_OBJECT_DIRECTORY
     $trees = @()
     try {
-        $env:GIT_INDEX_FILE = $index
         # StarBreaker is a repository of its own, compared like this one; as plain files (a copy without its .git, which cargo builds too)
         # it is part of this one.
         $submodule = Test-Path -LiteralPath "$Root\vendor\StarBreaker\.git"
+        $plugins = @(Get-ChildItem -LiteralPath "$Root\plugins" -Directory -Force -ErrorAction SilentlyContinue | Where-Object { Get-ChildItem -LiteralPath $_.FullName -Filter *.uplugin -File -Force })
         foreach ($repository in @($Root) + @(if ($submodule) { "$Root\vendor\StarBreaker" })) {
-            $apart = if ($repository -ne $Root) { $starbreakerApart } else { $projectApart + @(if ($submodule) { 'vendor/StarBreaker' } else { $starbreakerApart | ForEach-Object { "vendor/StarBreaker/$_" } }) }
-            foreach ($left in $index, "$index.lock") { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Force } }
-            Reset-ExitCode
-            & git -C $repository -c core.safecrlf=false -c advice.addEmbeddedRepo=false add --all --force -- . @($apart | ForEach-Object { ":(exclude,glob)$_" })
-            if ($LASTEXITCODE -ne 0) { return & $because "git cannot compare the files of $repository" }
+            $apart = if ($repository -ne $Root) { $starbreakerApart }
+                     else {
+                         $projectApart
+                         foreach ($plugin in $plugins) { $pluginApart | ForEach-Object { "plugins/$($plugin.Name)/$_" } }
+                         if ($submodule) { 'vendor/StarBreaker' } else { $starbreakerApart | ForEach-Object { "vendor/StarBreaker/$_" } }
+                     }
+            Remove-ProjectScratch
+            $env:GIT_INDEX_FILE, $env:GIT_OBJECT_DIRECTORY = $callers
+            $store = [string](Read-Git $repository 'rev-parse', '--path-format=absolute', '--git-path', 'objects')[0]
+            $null = New-Item -ItemType Directory -Force -Path "$objects\info" -ErrorAction Stop
+            [IO.File]::WriteAllText("$objects\info\alternates", "$store`n")
+            $env:GIT_INDEX_FILE, $env:GIT_OBJECT_DIRECTORY = $index, $objects
+            $null = Read-Git $repository (@('add', '--all', '--force', '--', '.') + @($apart | ForEach-Object { ":(exclude,glob)$_" }))
             # A repository of its own in here (a plugin somebody cloned) is one entry, its commit, whatever its files are.
-            Reset-ExitCode
-            $nested = @(& git -C $repository ls-files --stage) -match '^160000 '
-            if ($LASTEXITCODE -ne 0) { return & $because "git cannot list the files of $repository" }
+            $nested = @((Read-Git $repository 'ls-files', '--stage') -match '^160000 ')
             if ($nested) { return & $because "$repository holds a repository of its own, whose files git does not compare: $(($nested[0] -split "`t", 2)[1])" }
-            Reset-ExitCode
-            $trees += [string](& git -C $repository write-tree)
-            if ($LASTEXITCODE -ne 0) { return & $because "git cannot compare the files of $repository" }
+            $trees += [string](Read-Git $repository 'write-tree')[0]
         }
     }
+    catch { return & $because "the files of this repository cannot be compared: $($_.Exception.Message)" }
     finally {
-        $env:GIT_INDEX_FILE = $callers
-        if (Test-Path -LiteralPath $index) { Remove-Item -LiteralPath $index -Force }
+        $env:GIT_INDEX_FILE, $env:GIT_OBJECT_DIRECTORY = $callers
+        # What another program has open (a virus scanner) stays for the next call, which removes it first: the result stands.
+        try { Remove-ProjectScratch } catch { }
     }
     [pscustomobject]@{ Content = $trees -join ' '; Problem = Get-DlssProblem $Root }
 }

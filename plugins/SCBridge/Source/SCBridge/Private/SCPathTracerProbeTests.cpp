@@ -117,6 +117,7 @@ bool FSCPipelinesFirstTest::RunTest(const FString&)
     const int32 Before = Beside->GetInt();
     TSharedPtr<FSCPipelinesFirst> One = FSCPipelinesFirst::Hold(), Two = FSCPipelinesFirst::Hold();
     TestEqual(TEXT("while two routes hold it"), Beside->GetInt(), 0);
+    TestTrue(TEXT("and it is in force"), FSCPipelinesFirst::IsInForce());
     One.Reset();
     TestEqual(TEXT("while one holds it"), Beside->GetInt(), 0);
     Two.Reset();
@@ -138,6 +139,14 @@ bool FSCPipelinesFirstTest::RunTest(const FString&)
     TestEqual(TEXT("the value set meanwhile is in force"), Beside->GetInt(), 3);
     Beside->Unset(ECVF_SetByCode, TEXT("SomebodyElse"));
     TestEqual(TEXT("and nothing of it is left"), Beside->GetInt(), Before);
+    // A value typed at the console is above it: the route is told.
+    One = FSCPipelinesFirst::Hold();
+    Beside->Set(1, ECVF_SetByConsole);
+    TestFalse(TEXT("not in force against the console"), FSCPipelinesFirst::IsInForce());
+    Beside->Unset(ECVF_SetByConsole);
+    TestTrue(TEXT("in force again"), FSCPipelinesFirst::IsInForce());
+    One.Reset();
+    TestEqual(TEXT("as it was before the test"), Beside->GetInt(), Before);
     return true;
 }
 #endif

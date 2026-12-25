@@ -1,14 +1,15 @@
-# Keeping the engine fork level with Epic's ue6-main (plan D24; docs/work-packages/WP-U6-ue6-port.md "Sync").
+# Keeping the engine fork level with Epic's ue6-main (plan D24; docs/work-packages/WP-U6-ue6-port.md, section 6).
 # From the repository root. One step per call, in this order:
 #
-#   powershell -ExecutionPolicy Bypass -File scripts/engine_sync.ps1            # REPORT: nothing is changed
+#   powershell -ExecutionPolicy Bypass -File scripts/engine_sync.ps1            # REPORT: fetches Epic's branch, changes nothing else
 #   ... -Merge                       # merge upstream into the candidate branch (stops on conflicts, exit 2)
 #   ... -Merge -Upstream <commit>    # ... up to a named upstream commit (when upstream's head does not build)
 #   ... -Build                       # binary dependencies, the engine's editor, the Rust libraries, both projects' editor
 #                                    # targets, the fork's own tests
 #   scripts/ue_tests.ps1 -Full       # the gates are this repository's own (AGENTS.md "Testing"), run on the candidate
 #   ... -Promote [-Push]             # the candidate becomes the branch; a bundle and the pin are written; -Push sends it to the fork
-#                                    # (only a commit that -Build and ue_tests.ps1 -Full passed for, in this checkout)
+#                                    # (only a commit that -Build and ue_tests.ps1 -Full passed for, in this checkout; or the one
+#                                    # that the committed pin names already, to complete the branch, the bundle and the push)
 #   -NoFetch                         # with the report, -Merge and -Promote: Epic's branch as last fetched
 #
 # The branches, in the engine checkout (-Engine, else $env:UE_ENGINE_ROOT, else %USERPROFILE%\UnrealEngine-6-src):
@@ -106,6 +107,15 @@ function Get-CurrentBranch { $name = Get-EngineGitLine @('branch', '--show-curre
 function Assert-Clean([string]$What) {
     $dirty = @(Invoke-EngineGit @('status', '--porcelain', '--untracked-files=no'))
     if ($dirty.Count) { throw "$What needs a clean engine checkout; $($dirty.Count) tracked files are changed or unmerged (first: $($dirty[0]))" }
+}
+# The commit named by the pin that this repository's checked-out commit has; '' without one. It was promoted: only -Promote writes a pin.
+function Get-CommittedPin {
+    Reset-ExitCode
+    $text = @(& git -C $root show HEAD:scripts/engine_pin.json 2>$null) -join "`n"
+    if ($LASTEXITCODE -ne 0) { return '' }
+    try { $pin = $text | ConvertFrom-Json } catch { return '' }
+    if ($pin.branch -eq $branch) { return [string]$pin.commit }
+    return ''
 }
 function Get-Pin {
     if (-not (Test-Path -LiteralPath $pinPath)) { return $null }
@@ -228,9 +238,15 @@ function Invoke-Promote {
     if ($current -eq $branch -and $ahead -and -not (Test-Ancestor $ahead $head)) { throw "$candidate holds commits $branch does not have: switch the engine checkout to it to promote it" }
     # A shallow clone's bundle would lack what lies below its cut, and `git bundle verify` does not say so.
     if ((Get-EngineGitLine @('rev-parse', '--is-shallow-repository')) -ne 'false') { throw '-Promote writes a backup of our whole line of commits, and this engine checkout is a shallow clone: git fetch --unshallow first' }
-    Write-Host 'ENGINE_SYNC comparing what -Build and ue_tests.ps1 -Full recorded, and every file of the engine with the commit (some minutes)'
-    $why = Get-EngineEvidenceProblem $root $head $Engine
-    if ($why) { throw "-Promote: $why" }
+    if ($Push) { Assert-Remote $forkRemote $forkRepository -ToPush } # before the minutes that follow
+    # What the committed pin names was promoted, here or in another engine checkout. This one can still lack the branch, the backup and the
+    # push (they are not in this repository), and completing them says nothing new about the commit.
+    if ((Get-CommittedPin) -eq $head) { Write-Host "ENGINE_SYNC $(Get-Short $head) is what the committed pin names: promoted before; completing what is missing" }
+    else {
+        Write-Host 'ENGINE_SYNC comparing what -Build and ue_tests.ps1 -Full recorded, and every file of the engine with the commit (some minutes)'
+        $why = Get-EngineEvidenceProblem $root $head $Engine
+        if ($why) { throw "-Promote: $why" }
+    }
     Update-Upstream # the pin names the newest upstream commit ours contains, which another checkout may have merged
     if (-not (Get-Commit $upstreamRef)) { throw "no $upstreamRemote/$upstreamBranch in the engine checkout (git fetch $upstreamRemote $upstreamBranch)" }
     $contained = (Get-EngineGitLine @('merge-base', $head, $upstreamRef))
@@ -240,15 +256,14 @@ function Invoke-Promote {
     $bundleDir = "$($Engine.TrimEnd('\', '/')).bundles"
     $bundle = Join-Path $bundleDir (($branch -replace '[\\/]', '-') + '.bundle')
     $reached = @()
-    $pin = Get-Pin
-    if ($pin -and $pin.branch -eq $branch) { $reached += @{ What = "the pin ($pinPath)"; Commit = $pin.commit } }
+    $was = Get-Pin
+    if ($was -and $was.branch -eq $branch) { $reached += @{ What = "the pin ($pinPath)"; Commit = $was.commit } }
     if (Test-Path -LiteralPath $bundle) {
         $holds = @(Invoke-EngineGit @('bundle', 'list-heads', $bundle) -AllowFail)
         if ($LASTEXITCODE -ne 0 -or -not $holds.Count) { throw "the existing backup cannot be read, so what it holds cannot be compared: $bundle. Close what has it open, or move it away if it is no bundle" }
         foreach ($line in $holds) { $reached += @{ What = "the backup ($bundle)"; Commit = $line.Split(' ')[0] } } # ours has one, HEAD
     }
     if ($Push) {
-        Assert-Remote $forkRemote $forkRepository -ToPush
         foreach ($line in @(Invoke-EngineGit @('ls-remote', $forkRemote, $branchRef))) {
             $sha, $name = $line -split '\s+', 2
             if ($name -eq $branchRef) { $reached += @{ What = "the fork's $branch"; Commit = $sha } }
@@ -301,13 +316,15 @@ function Invoke-Promote {
         upstream_date = Get-ShortDate $contained
         promoted      = (Get-Date -Format 'yyyy-MM-dd')
     }
-    try { Set-FileText $pinPath (($pin | ConvertTo-Json) + "`n") }
+    # A pin that says this already stays as it is, with the day it was promoted.
+    $same = $was -and -not @($pin.Keys | Where-Object { $_ -ne 'promoted' -and [string]$was.$_ -ne [string]$pin[$_] })
+    try { if (-not $same) { Set-FileText $pinPath (($pin | ConvertTo-Json) + "`n") } }
     catch {
         Write-Host "ENGINE_SYNC verdict=NO_PIN: $($_.Exception.Message)"
         Write-Host "ENGINE_SYNC $branch is at $($head.Substring(0, 12)) in the engine checkout, but the pin is unchanged and nothing was pushed. Make scripts/engine_pin.json writable, then -Promote again"
         exit 1
     }
-    Write-Host "ENGINE_SYNC promoted $branch $(if ($old) { $old.Substring(0, 12) } else { '(new)' }) -> $($head.Substring(0, 12)) (upstream $($contained.Substring(0, 12)) of $($pin.upstream_date)); pin written: scripts/engine_pin.json"
+    Write-Host "ENGINE_SYNC promoted $branch $(if ($old) { $old.Substring(0, 12) } else { '(new)' }) -> $($head.Substring(0, 12)) (upstream $($contained.Substring(0, 12)) of $($pin.upstream_date)); $(if ($same) { 'the pin says so already' } else { 'pin written' }): scripts/engine_pin.json"
     if ($Push) {
         $null = Invoke-EngineGit @('push', '--no-follow-tags', $forkRemote, "${head}:$branchRef")
         Write-Host "ENGINE_SYNC pushed $branch to $forkRemote"

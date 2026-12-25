@@ -15,7 +15,7 @@ Code: `USCRpcSubsystem` (`Public/SCRpcSubsystem.h`, `Private/SCRpcSubsystem.cpp`
 | `-SCRpc` / `-SCRpc=<port>` | HTTP server on `127.0.0.1:<port>` (8770 by default). Turns the state log on. |
 | `-SCStateLog` / `-SCStateLog=<path>` | State log without the server; default `Saved/Logs/SCState.ndjson`. |
 | `-SCStateLogMaxMB=<n>` | Size at which the log rotates (64). |
-| `-SCStateLogFiles=<n>` | Files kept: `SCState.ndjson`, `SCState.1.ndjson` … (4). The previous run's log becomes `.1` at start. A log that another session or process is writing is left alone (`RPC_STATE_LOG ... ok=0`). |
+| `-SCStateLogFiles=<n>` | Files kept: `SCState.ndjson`, `SCState.1.ndjson` … (4). The previous run's log becomes `.1` at start; when somebody is reading it (or one behind it), so that it cannot be moved, it is continued instead. A log that cannot be written, because another session or process is writing it or somebody reads it without letting others write (.NET's `File.OpenRead`), is left alone, and the run has none (`RPC_STATE_LOG ... ok=0`). |
 | `-SCStateLogHz=<n>` | State records per second while anything happens (2); one every 10 s once settled. |
 
 | `-SCFfmpeg=<exe>` | ffmpeg for `/record` (default: `ffmpeg` on PATH). |
@@ -36,17 +36,18 @@ page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Ser
   `[HTTPServer.Listeners] ListenerOverrides` in the running process's engine configuration, so neither
   `DefaultBindAddress` nor any other entry for the port decides the address. What else an entry for the port sets (TLS
   files, buffer sizes) is kept in the pin. Without the pin the server does not start (`RPC_SERVER not started`, an
-  error). A listener reads that configuration only when it starts, so the port's listener is then started anew: one that
-  another module had already opened, on whatever address, answers on 127.0.0.1 alone from there on. No other port is
-  touched. The entry is in the configuration only while the listener starts, so that no later save writes it to the
-  user's ini. The engine's HTTP server keeps what it read, one list for all ports, until a change of that section is
-  announced: so the entry of every harness port of the process is there each time one starts, and when somebody else
-  announces a change (a hotfix), the harness opens its port anew on its next tick, pinned again. Calls that
-  wait for an answer at that moment lose their connection. When something else in the process already answers one of the
-  harness's paths on that port, the harness does not start there either and binds none of them, and the other module's listener
-  stays where it is, with its callers: it is started anew only when all paths could be had. Nor does the harness of a second play
-  session of one editor start, which has the same port: the first one's goes on undisturbed, and so does its state log, of which
-  the second one writes none. A request whose caller is not a loopback address, or is unknown, is refused as well (403).
+  error). The entry is in the configuration only while the listener starts, and leaves no trace there: no later save writes it to
+  the user's ini. The engine's HTTP server keeps what it read until a change of that section is announced; when somebody else
+  announces one (a hotfix), the harness opens its port anew on its next tick, pinned again, and calls that wait for an answer at
+  that moment lose their connection.
+- The port is the harness's own. When another program has it on 127.0.0.1, or another module's listener of the engine's HTTP server
+  has it open on whatever address, the harness does not start: that listener stays where it is, with its callers. (A listener which
+  another module has closed is opened, and closed again when it answers one of the harness's paths. What Windows lets stand side by
+  side is not noticed: beside a program that listens on every address, 0.0.0.0, the harness starts, and callers of 127.0.0.1 reach the
+  harness.) A process has one harness: that of a second play
+  session of one editor does not start, whatever its port, and writes no state log; the first one goes on undisturbed. After a
+  session its listener stays open, without a route, and the next session's harness starts it anew.
+- A request whose caller is not a loopback address, or is unknown, is refused as well (403).
 - Routes that change state accept POST with a JSON body only; `/health`, `/state` and `/catalog` also answer GET.
   Anything else is refused with 405 and runs nothing. Every route an application registers (`SCRpcExtension.h`:
   `/cargo/*`, `/ship/*`, `/garage/*`, `/sim/*` ...) is a route that changes state, those that only read included.

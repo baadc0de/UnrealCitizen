@@ -28,6 +28,8 @@ game/**/DerivedDataCache/
 game/**/Saved/
 game/**/.vs/
 *.sln
+*.slnx
+.vsconfig
 
 # Exports / probes / cache (large game-derived data never goes in git)
 /out/

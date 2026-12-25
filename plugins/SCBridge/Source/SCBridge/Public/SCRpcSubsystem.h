@@ -16,7 +16,9 @@ public:
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
     /** Starts the harness (Initialize does, from -SCRpc / -SCStateLog): the HTTP server on 127.0.0.1:Port when Port > 0,
-     *  and the state log. False when the port could not be pinned there or bound, or in a build without the harness. */
+     *  and the state log. False, with the reason in the log, when there is no HTTP server though Port asks for one: another session of
+     *  this process has its server (then there is no state log either), the port is that of another module's listener or, on 127.0.0.1,
+     *  of another program, or it could not be pinned to that address. Also in a build without the harness. */
     bool StartServer(int32 Port, bool bStateLog);
     void StopServer();
 

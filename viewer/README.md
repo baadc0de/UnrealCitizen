@@ -1128,7 +1128,7 @@ by default); a finished image of the unchanged view counts, and a ship or hangar
 (`sc.Vehicle.Spawn`) too, is waited for. It holds
 for ten frames at the least, whatever the count: until then it can be the previous view's. A route with a `waitpt` runs with
 `r.RayTracing.NonBlockingPipelineCreation 0` from its loading to its end (new materials would be drawn black while they are
-compiled). Only the first player's view in the route's own viewport is counted, not an editor viewport that is path traced beside
+compiled), unless that variable was set at the console: the log then warns when the wait begins. Only the first player's view in the route's own viewport is counted, not an editor viewport that is path traced beside
 it. Put it after `viewmode pathtracing`, and in a scene with animated lights after `pause`: a light that changes
 restarts the accumulation, every frame while it blinks (the Cutlass's do; the log then says `samples=1 ... timeout`).
 `snap <tag>` is

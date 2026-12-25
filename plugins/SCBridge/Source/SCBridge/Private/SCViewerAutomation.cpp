@@ -822,6 +822,8 @@ void FSCViewerAutomation::RunStep(USCViewerSubsystem& S, const FStep& Step)
     {
         // Hold the route until the path tracer has accumulated its full sample count, at most <seconds>.
         if (!PtProbe) PtProbe = FSceneViewExtensions::NewExtension<FSCPathTracerProbe>();
+        if (!FSCPipelinesFirst::IsInForce())
+            UE_LOG(LogSCViewerAutomation, Warning, TEXT("SCRIPT_WAITPT r.RayTracing.NonBlockingPipelineCreation was set at the console: materials that are still being compiled are drawn black, and those samples count"));
         PtProbe->Watch(ViewportOf(S));
         PtProbe->Samples = -1;
         PtFramesBefore = PtProbe->Frames;

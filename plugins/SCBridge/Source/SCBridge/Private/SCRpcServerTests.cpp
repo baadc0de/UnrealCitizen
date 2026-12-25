@@ -9,6 +9,7 @@
 #include "IHttpRouter.h"
 #include "IPAddress.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformFileManager.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
@@ -16,6 +17,7 @@
 #include "Misc/Paths.h"
 #include "SCRpcExtension.h"
 #include "SCRpcPolicy.h"
+#include "SCRpcStateLog.h"
 #include "SCRpcSubsystem.h"
 #include "SocketSubsystem.h"
 #include "Sockets.h"
@@ -53,13 +55,14 @@ struct FRpcServerRun
 {
     TStrongObjectPtr<UGameInstance> Game;
     TStrongObjectPtr<USCRpcSubsystem> Rpc;
-    TStrongObjectPtr<USCRpcSubsystem> Second; // another server of this process, on a port of its own
+    TStrongObjectPtr<USCRpcSubsystem> Second; // another play session's
     TSharedPtr<FPokeExtension> Poke;
     int32 Port = 0;
     FString SavedBind;
     bool bHadBind = false;
     TArray<FString> SavedOverrides;
     bool bDirty = false; // the engine ini had changes to save before this test
+    TOptional<FConfigCommandStream> Recorded; // and these on record
     FString CommandLine; // before this test put its own state log's path into it
     const FString LogDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("SCRpcServerTests"));
 
@@ -75,7 +78,11 @@ struct FRpcServerRun
         GConfig->SetString(ListenersSection, TEXT("DefaultBindAddress"), bHadBind ? *SavedBind : TEXT("localhost"), GEngineIni);
         if (SavedOverrides.IsEmpty()) GConfig->RemoveKey(ListenersSection, OverridesKey, GEngineIni);
         else GConfig->SetArray(ListenersSection, OverridesKey, SavedOverrides, GEngineIni);
-        if (FConfigFile* Ini = GConfig->FindConfigFile(GEngineIni)) Ini->Dirty = bDirty;
+        if (FConfigFile* Ini = GConfig->FindConfigFile(GEngineIni))
+        {
+            Ini->Dirty = bDirty;
+            if (Recorded && Ini->Branch) Ini->Branch->SavedLayer = *Recorded;
+        }
         FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(ListenersSection)});
         Rpc.Reset();
         Second.Reset();
@@ -281,6 +288,89 @@ bool FSCRpcPolicyTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRpcStateLogTest, "SCBridge.Rpc.StateLog", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCRpcStateLogTest::RunTest(const FString&)
+{
+    IFileManager& Manager = IFileManager::Get();
+    const FString Dir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("SCRpcStateLogTest"));
+    Manager.DeleteDirectory(*Dir, false, true);
+    ON_SCOPE_EXIT { Manager.DeleteDirectory(*Dir, false, true); };
+    auto File = [&Dir](int32 N) { return Dir / (N ? FString::Printf(TEXT("State.%d.ndjson"), N) : FString(TEXT("State.ndjson"))); };
+    auto Are = [&](std::initializer_list<const TCHAR*> Expected) { // the files' first lines, newest first; and no other file
+        TArray<FString> Found;
+        Manager.FindFiles(Found, *(Dir / TEXT("*")), true, false);
+        bool bSame = Found.Num() == int32(Expected.size());
+        int32 N = 0;
+        for (const TCHAR* Text : Expected)
+        {
+            FString Is;
+            FFileHelper::LoadFileToString(Is, *File(N++), FFileHelper::EHashOptions::None, FILEREAD_AllowWrite);
+            bSame &= Is.Replace(TEXT("\n"), TEXT(" ")).TrimEnd() == Text;
+        }
+        return bSame;
+    };
+    FSCStateLog Log;
+    Log.Path = File(0);
+    Log.MaxBytes = 6;
+    Log.Files = 3;
+    for (const TCHAR* Run : {TEXT("a"), TEXT("b"), TEXT("c"), TEXT("d")})
+    {
+        TestTrue(TEXT("a run begins its log"), Log.Open());
+        Log.Write(Run);
+        Log.Close();
+    }
+    TestTrue(TEXT("one file for each run, the oldest one dropped"), Are({TEXT("d"), TEXT("c"), TEXT("b")}));
+    for (const int32 N : {0, 2}) FPlatformFileManager::Get().GetPlatformFile().SetReadOnly(*File(N), true);
+    TestTrue(TEXT("a log that is read-only becomes .1 too"), Log.Open());
+    Log.Write(TEXT("e"));
+    TestTrue(TEXT("and those behind it move up, over a read-only one"), Are({TEXT("e"), TEXT("d"), TEXT("c")}));
+
+    // Another session's log on the same path: nothing is moved, whoever comes.
+    FSCStateLog Other;
+    Other.Path = Log.Path;
+    Other.Files = Log.Files;
+    TestFalse(TEXT("a log that is being written is not opened"), Other.Open());
+    Log.Write(TEXT("f"));
+    TestTrue(TEXT("nor touched"), Are({TEXT("e f"), TEXT("d"), TEXT("c")}));
+    Log.Write(TEXT("ghi")); // full
+    TestTrue(TEXT("a full file becomes .1"), Are({TEXT("ghi"), TEXT("e f"), TEXT("d")}));
+
+    // Somebody reads the newest file, and lets others write but not move it: it is continued, and moves when it is full again.
+    {
+        const TUniquePtr<IFileHandle> Reader(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*File(0), true));
+        Log.Write(TEXT("jkl"));
+#if PLATFORM_WINDOWS // (elsewhere an open file can be moved)
+        TestTrue(TEXT("a full file that is being read is continued"), Are({TEXT("ghi jkl"), TEXT("e f"), TEXT("d")}));
+    }
+    Log.Write(TEXT("mno"));
+    TestTrue(TEXT("and moves once nobody reads it"), Are({TEXT("mno"), TEXT("ghi jkl"), TEXT("e f")}));
+    // The same with one behind it.
+    {
+        const TUniquePtr<IFileHandle> Reader(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*File(1), true));
+        Log.Close();
+        TestTrue(TEXT("a run while somebody reads an earlier log"), Log.Open());
+        Log.Write(TEXT("p"));
+        FString Is;
+        FFileHelper::LoadFileToString(Is, *File(0), FFileHelper::EHashOptions::None, FILEREAD_AllowWrite);
+        TestEqual(TEXT("goes on in the last one's file"), Is, FString(TEXT("mno\np\n")));
+    }
+    Log.Close();
+    TestTrue(TEXT("the next one"), Log.Open());
+    Log.Write(TEXT("q"));
+    TestTrue(TEXT("has its own again"), Are({TEXT("q"), TEXT("mno p"), TEXT("ghi jkl")}));
+#else
+    }
+#endif
+    Log.Close();
+    Log.Files = 1;
+    TestTrue(TEXT("one file only"), Log.Open());
+    TArray<FString> Left;
+    Manager.FindFiles(Left, *(Dir / TEXT("*.rotating")), true, false);
+    TestEqual(TEXT("nothing is left aside"), Left.Num(), 0);
+    Log.Close();
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRpcServerTest, "SCBridge.Rpc.Server", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCRpcServerTest::RunTest(const FString&)
 {
@@ -291,7 +381,11 @@ bool FSCRpcServerTest::RunTest(const FString&)
 
     Run->bHadBind = GConfig->GetString(ListenersSection, TEXT("DefaultBindAddress"), Run->SavedBind, GEngineIni);
     GConfig->GetArray(ListenersSection, OverridesKey, Run->SavedOverrides, GEngineIni);
-    if (const FConfigFile* Ini = GConfig->FindConfigFile(GEngineIni)) Run->bDirty = Ini->Dirty;
+    if (const FConfigFile* Ini = GConfig->FindConfigFile(GEngineIni))
+    {
+        Run->bDirty = Ini->Dirty;
+        if (Ini->Branch) Run->Recorded = Ini->Branch->SavedLayer;
+    }
     auto Configure = [&Run](const TCHAR* DefaultBind, const FString& Entry) {
         GConfig->SetString(ListenersSection, TEXT("DefaultBindAddress"), DefaultBind, GEngineIni);
         TArray<FString> Overrides = Run->SavedOverrides;
@@ -306,17 +400,69 @@ bool FSCRpcServerTest::RunTest(const FString&)
         return S != nullptr;
     };
 
-    // Another module's listener already runs on the port, on another address: the harness must not join it there. (An
-    // address of the loopback network, so that the test opens nothing to the outside.)
-    Configure(TEXT("localhost"), FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.2)"), Run->Port));
-    TSharedRef<FInternetAddr> Other = Sockets->CreateInternetAddr();
+    Run->Poke = MakeShared<FPokeExtension>();
+    SCRpcExtensions::Add(TEXT("SCRpcServerTests"), Run->Poke.ToSharedRef());
+    Run->Game.Reset(NewObject<UGameInstance>(GEngine));
+    Run->Rpc.Reset(NewObject<USCRpcSubsystem>(Run->Game.Get()));
+    Run->Second.Reset(NewObject<USCRpcSubsystem>(Run->Game.Get()));
+    TSharedRef<FInternetAddr> Other = Sockets->CreateInternetAddr(); // (of the loopback network, so that the test opens nothing to the outside)
     bool bValid = false;
     Other->SetIp(TEXT("127.0.0.2"), bValid);
-    const bool bOpened = FHttpServerModule::Get().StartListener(Run->Port).IsValid();
-    if (!TestTrue(TEXT("another module's listener answers on 127.0.0.2"), bValid && bOpened && Answers(*Other)))
+
+    // The port is another module's, whose listener is open on another address: the harness neither joins it there nor moves it.
     {
-        Run->Close();
-        return false;
+        const int32 Theirs = FreeLoopbackPort();
+        Configure(TEXT("localhost"), FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.2)"), Theirs));
+        const TSharedPtr<IHttpRouter> Router = Theirs > 0 ? FHttpServerModule::Get().StartListener(Theirs) : nullptr;
+        if (!TestTrue(TEXT("another module's listener"), Router.IsValid())) { Run->Close(); return false; }
+        Configure(TEXT("localhost"), FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.3)"), Theirs)); // where it would come back
+        const FCaller Caller(TEXT("127.0.0.2"), Theirs);
+        AddExpectedErrorPlain(FString::Printf(TEXT("something else in this process has port %d open on another address"), Theirs), EAutomationExpectedErrorFlags::Contains, 1);
+        TestFalse(TEXT("no server on another module's port"), Run->Rpc->StartServer(Theirs, false));
+        TestTrue(TEXT("the other module's caller is still connected"), Caller.IsConnected());
+        TestTrue(TEXT("its listener is where it was"), AnswersAt(TEXT("127.0.0.2"), Theirs) && !AnswersAt(TEXT("127.0.0.1"), Theirs) && !AnswersAt(TEXT("127.0.0.3"), Theirs));
+        const FHttpRouteHandle Free = Router->BindRoute(FHttpPath(TEXT("/quit")), EHttpServerRequestVerbs::VERB_POST, FHttpRequestHandler::CreateLambda([](const FHttpServerRequest&, const FHttpResultCallback&) { return false; }));
+        TestTrue(TEXT("and none of the harness's paths is on it"), Free.IsValid());
+        FHttpServerModule::Get().StopListener(Theirs);
+
+        // The same listener, closed and with a path that is one of the harness's: it is closed again, and opens where the ini has it.
+        AddExpectedErrorPlain(TEXT("something else in this process, which answers /quit"), EAutomationExpectedErrorFlags::Contains, 1);
+        TestFalse(TEXT("no server where /quit is another module's"), Run->Rpc->StartServer(Theirs, false));
+        TestTrue(TEXT("the closed listener is closed"), !AnswersAt(TEXT("127.0.0.1"), Theirs) && !AnswersAt(TEXT("127.0.0.2"), Theirs) && !AnswersAt(TEXT("127.0.0.3"), Theirs));
+        FHttpServerModule::Get().StartListener(Theirs);
+        TestTrue(TEXT("and opens where the ini has it"), AnswersAt(TEXT("127.0.0.3"), Theirs) && !AnswersAt(TEXT("127.0.0.1"), Theirs));
+        if (Free) Router->UnbindRoute(Free);
+        FHttpServerModule::Get().StopListener(Theirs);
+    }
+
+    // The port is another program's. (The HTTP server is not even asked: it would log an error of its own, which fails this test, and keep a
+    // listener that its next StartAllListeners opens where the ini says.)
+    {
+        TSharedRef<FInternetAddr> At = Sockets->CreateInternetAddr();
+        At->SetLoopbackAddress();
+        At->SetPort(FreeLoopbackPort());
+        FSocket* Holder = Sockets->CreateSocket(NAME_Stream, TEXT("SCRpcServerTests.Holder"), At->GetProtocolType());
+        TestTrue(TEXT("127.0.0.1 is held"), Holder && Holder->Bind(*At) && Holder->Listen(5));
+        const FCaller Caller(TEXT("127.0.0.1"), At->GetPort());
+        AddExpectedErrorPlain(FString::Printf(TEXT("127.0.0.1:%d is in use"), At->GetPort()), EAutomationExpectedErrorFlags::Contains, 1);
+        TestFalse(TEXT("no server on a port that is held"), Run->Rpc->StartServer(At->GetPort(), false));
+        TestTrue(TEXT("the other program answers, and its caller is still connected"), Caller.IsConnected() && AnswersAt(TEXT("127.0.0.1"), At->GetPort()));
+        if (Holder) Sockets->DestroySocket(Holder);
+        Run->Rpc->StopServer();
+    }
+
+    // The listener does not start, here for want of its TLS files, and has read the pin by then: whoever opens the port later gets the ini's
+    // address all the same. (The ini is put right here without a word to the HTTP server, which would make it read the section anyway.)
+    {
+        const int32 Broken = FreeLoopbackPort();
+        Configure(TEXT("localhost"), FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.3,TlsCertificateChainFile=none.pem,TlsPrivateKeyFile=none.pem)"), Broken));
+        AddExpectedErrorPlain(FString::Printf(TEXT("HttpListener unable to serve port %d over TLS"), Broken), EAutomationExpectedErrorFlags::Contains, 1);
+        AddExpectedErrorPlain(FString::Printf(TEXT("no listener on 127.0.0.1:%d"), Broken), EAutomationExpectedErrorFlags::Contains, 1);
+        TestFalse(TEXT("no server whose listener does not start"), Run->Rpc->StartServer(Broken, false));
+        GConfig->SetArray(ListenersSection, OverridesKey, {FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.3)"), Broken)}, GEngineIni);
+        FHttpServerModule::Get().StartListener(Broken);
+        TestTrue(TEXT("the pin is withdrawn"), AnswersAt(TEXT("127.0.0.3"), Broken) && !AnswersAt(TEXT("127.0.0.1"), Broken));
+        FHttpServerModule::Get().StopListener(Broken);
     }
 
     // An ini that opens the engine's HTTP servers to the network, by its default and by an entry for this port: the harness must
@@ -326,13 +472,12 @@ bool FSCRpcServerTest::RunTest(const FString&)
     TArray<FString> Configured;
     GConfig->GetArray(ListenersSection, OverridesKey, Configured, GEngineIni);
     FConfigFile* Ini = GConfig->FindConfigFile(GEngineIni);
-    if (!TestNotNull(TEXT("the engine ini"), Ini)) { Run->Close(); return false; }
+    if (!TestTrue(TEXT("the engine ini"), Ini && Ini->Branch)) { Run->Close(); return false; }
     Ini->Dirty = false; // Close puts it back
+    // The changes on record, which the engine applies again to an ini layer that comes later (a hotfix), and saves. Here none of this
+    // section, as if its entries came from the project's ini.
+    Ini->Branch->SavedLayer.Remove(ListenersSection);
 
-    Run->Poke = MakeShared<FPokeExtension>();
-    SCRpcExtensions::Add(TEXT("SCRpcServerTests"), Run->Poke.ToSharedRef());
-    Run->Game.Reset(NewObject<UGameInstance>(GEngine));
-    Run->Rpc.Reset(NewObject<USCRpcSubsystem>(Run->Game.Get()));
     // With its state log, in a folder of the test's own, where an earlier run has left one.
     const FString StateLog = Run->LogDir / TEXT("SCState.ndjson"), Earlier = Run->LogDir / TEXT("SCState.1.ndjson");
     IFileManager::Get().DeleteDirectory(*Run->LogDir, false, true);
@@ -359,6 +504,7 @@ bool FSCRpcServerTest::RunTest(const FString&)
     GConfig->GetArray(ListenersSection, OverridesKey, After, GEngineIni);
     TestTrue(TEXT("the ini's own entries are back"), After == Configured);
     TestFalse(TEXT("the ini needs a save no more than before"), bool(Ini->Dirty));
+    TestNull(TEXT("and has no change on record"), Ini->Branch->SavedLayer.Find(ListenersSection));
     FString Saved;
     const bool bSaveAll = Ini->bCanSaveAllSections;
     Ini->bCanSaveAllSections = true; // else a save writes only the sections the engine lists
@@ -371,8 +517,9 @@ bool FSCRpcServerTest::RunTest(const FString&)
     FHttpServerModule::Get().StopListener(Run->Port);
     TestTrue(TEXT("the listener starts again"), FHttpServerModule::Get().StartListener(Run->Port).IsValid());
 
-    // (1) 127.0.0.1 only: neither the address the port was open on nor this machine's network addresses answer.
-    TestFalse(TEXT("127.0.0.2 does not answer any more"), Answers(*Other));
+    // (1) 127.0.0.1 only, though the ini says "any": neither another address of the loopback network nor this machine's network addresses answer.
+    TestTrue(TEXT("127.0.0.1 answers"), AnswersAt(TEXT("127.0.0.1"), Run->Port));
+    TestFalse(TEXT("127.0.0.2 does not"), Answers(*Other));
     TArray<TSharedPtr<FInternetAddr>> Adapters;
     Sockets->GetLocalAdapterAddresses(Adapters);
     int32 Tried = 0;
@@ -385,24 +532,15 @@ bool FSCRpcServerTest::RunTest(const FString&)
     }
     if (Tried == 0) AddInfo(TEXT("no IPv4 adapter address besides loopback: the bind address was not probed from outside"));
 
-    // A second server in this process, on its own port. The engine's HTTP server keeps one list of addresses for all ports and
-    // reads it anew here: the first port's pin must be in it, or that port comes back on the ini's address.
-    const int32 SecondPort = FreeLoopbackPort();
-    Run->Second.Reset(NewObject<USCRpcSubsystem>(Run->Game.Get()));
-    if (!TestTrue(TEXT("a second server listens"), SecondPort > 0 && Run->Second->StartServer(SecondPort, false))) { Run->Close(); return false; }
-    TestFalse(TEXT("127.0.0.2 does not answer on the second port"), AnswersAt(TEXT("127.0.0.2"), SecondPort));
-    FHttpServerModule::Get().StopListener(Run->Port);
-    TestTrue(TEXT("the first listener starts again beside a second server"), FHttpServerModule::Get().StartListener(Run->Port).IsValid());
-    TestFalse(TEXT("127.0.0.2 does not answer on the first port"), Answers(*Other));
-    TestTrue(TEXT("127.0.0.1 answers on the first port"), AnswersAt(TEXT("127.0.0.1"), Run->Port));
-    Run->Second->StopServer();
-
-    // A second server on the first one's port is refused, and the first one keeps its callers and its state log.
+    // A second play session: refused, on the first one's port (its command line says that) and on any other, and the first one keeps its
+    // callers and its state log.
     {
         const FCaller Caller(TEXT("127.0.0.1"), Run->Port);
-        AddExpectedErrorPlain(FString::Printf(TEXT("another session of this process has its server on port %d"), Run->Port), EAutomationExpectedErrorFlags::Contains, 1);
+        const int32 Free = FreeLoopbackPort();
+        AddExpectedErrorPlain(FString::Printf(TEXT("another session of this process has its server, on port %d"), Run->Port), EAutomationExpectedErrorFlags::Contains, 2);
         TestFalse(TEXT("no second server on the port"), Run->Second->StartServer(Run->Port, true));
-        TestTrue(TEXT("the first server's caller is still connected"), Caller.IsConnected());
+        TestFalse(TEXT("nor on another"), Run->Second->StartServer(Free, true));
+        TestFalse(TEXT("which stays closed"), AnswersAt(TEXT("127.0.0.1"), Free));
         TestTrue(TEXT("the first server's state log is as it was"), LogsAreThere());
         Run->Second->StopServer();
         // One without a port has only the log to write, and that is taken.
@@ -410,60 +548,14 @@ bool FSCRpcServerTest::RunTest(const FString&)
         TestTrue(TEXT("the state log stays with the server that has it"), LogsAreThere());
         Run->Second->StopServer();
         TestTrue(TEXT("and after the other has stopped"), LogsAreThere());
+        TestTrue(TEXT("the first server's caller is still connected"), Caller.IsConnected());
     }
 
-    // Another module answers one of the harness's paths on its port: there is no server then, nothing of it stays on that port, and that
-    // module notices nothing: its listener stays on its address, with its callers.
-    {
-        const int32 TakenPort = FreeLoopbackPort();
-        Configure(TEXT("localhost"), FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.2)"), TakenPort));
-        const TSharedPtr<IHttpRouter> Router = TakenPort > 0 ? FHttpServerModule::Get().StartListener(TakenPort) : nullptr;
-        if (!TestTrue(TEXT("another module's listener"), Router.IsValid())) { Run->Close(); return false; }
-        auto Take = [&Router](const TCHAR* Path) {
-            return Router->BindRoute(FHttpPath(Path), EHttpServerRequestVerbs::VERB_GET, FHttpRequestHandler::CreateLambda([](const FHttpServerRequest&, const FHttpResultCallback&) { return false; }));
-        };
-        const FHttpRouteHandle Theirs = Take(TEXT("/console"));
-        const FCaller Caller(TEXT("127.0.0.2"), TakenPort);
-        AddExpectedErrorPlain(TEXT("something else in this process, which answers /console"), EAutomationExpectedErrorFlags::Contains, 1);
-        TestFalse(TEXT("no server where /console is another module's"), Run->Second->StartServer(TakenPort, false));
-        TestTrue(TEXT("the other module's caller is still connected"), Caller.IsConnected());
-        TestTrue(TEXT("its listener is where it was"), AnswersAt(TEXT("127.0.0.2"), TakenPort) && !AnswersAt(TEXT("127.0.0.1"), TakenPort));
-        for (const TCHAR* Path : {TEXT("/health"), TEXT("/quit"), TEXT("/test/poke")})
-        {
-            const FHttpRouteHandle Free = Take(Path);
-            TestTrue(*FString::Printf(TEXT("%s was given back"), Path), Free.IsValid());
-            if (Free) Router->UnbindRoute(Free);
-        }
-        FHttpServerModule::Get().StopListener(TakenPort);
-        FHttpServerModule::Get().StartListener(TakenPort);
-        TestTrue(TEXT("and where the ini has it when it starts again"), AnswersAt(TEXT("127.0.0.2"), TakenPort));
-        Router->UnbindRoute(Theirs);
-        TestTrue(TEXT("the server starts once the path is free"), Run->Second->StartServer(TakenPort, false));
-        TestTrue(TEXT("on 127.0.0.1"), AnswersAt(TEXT("127.0.0.1"), TakenPort) && !AnswersAt(TEXT("127.0.0.2"), TakenPort));
-        Run->Second->StopServer();
-        FHttpServerModule::Get().StopListener(TakenPort);
-    }
-
-    // Another program has 127.0.0.1 on the port, another module of this process a listener on it at another address, whose paths are
-    // free: the harness cannot have the port, and the listener goes back to where it was.
-    {
-        const int32 HeldPort = FreeLoopbackPort();
-        Configure(TEXT("localhost"), FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.2)"), HeldPort));
-        TSharedRef<FInternetAddr> At = Sockets->CreateInternetAddr();
-        At->SetLoopbackAddress();
-        At->SetPort(HeldPort);
-        FSocket* Holder = Sockets->CreateSocket(NAME_Stream, TEXT("SCRpcServerTests.Holder"), At->GetProtocolType());
-        const bool bHeld = Holder && Holder->Bind(*At) && Holder->Listen(1);
-        if (TestTrue(TEXT("127.0.0.1 is held, 127.0.0.2 listens"), bHeld && FHttpServerModule::Get().StartListener(HeldPort).IsValid()))
-        {
-            AddExpectedErrorPlain(TEXT("HttpListener unable to bind"), EAutomationExpectedErrorFlags::Contains, 1);
-            AddExpectedErrorPlain(FString::Printf(TEXT("no listener on 127.0.0.1:%d"), HeldPort), EAutomationExpectedErrorFlags::Contains, 1);
-            TestFalse(TEXT("no server on a port that is held"), Run->Second->StartServer(HeldPort, false));
-            TestTrue(TEXT("the other module's listener is back"), AnswersAt(TEXT("127.0.0.2"), HeldPort));
-        }
-        if (Holder) Sockets->DestroySocket(Holder);
-        FHttpServerModule::Get().StopListener(HeldPort);
-    }
+    // When the first one ends, the next can have the port: the listener is the harness's own.
+    Run->Rpc->StopServer();
+    TestTrue(TEXT("the next session's server listens on the same port"), Run->Second->StartServer(Run->Port, false));
+    Run->Second->StopServer();
+    if (!TestTrue(TEXT("and the first session's again"), Run->Rpc->StartServer(Run->Port, false))) { Run->Close(); return false; }
 
     // Another module changes the section and announces it (a hotfix), then restarts the listener: for this frame it is on the ini's
     // address, which shows that the change took effect. The server's next tick pins it again.

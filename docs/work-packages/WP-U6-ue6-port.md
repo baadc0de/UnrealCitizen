@@ -179,18 +179,16 @@ These changes are more than a new address:
 
 - **The RPC listener's address** (security). `FHttpServerModule::SetListenerBindAddress` is gone. The harness now puts
   `(Port=<port>,BindAddress=127.0.0.1)` in front of `[HTTPServer.Listeners] ListenerOverrides` in the running process's
-  configuration, keeping what else an entry for the port sets, reads it back, and does not start without it; then it
-  starts the port's listener anew, because one that is already running keeps its address (`WP-H1`). Once the listener
+  configuration, keeping what else an entry for the port sets, reads it back, and does not start without it. Once the listener
   has started, the ini's own value is put back: a changed one would be saved to the user's ini with the next change to it.
-  The engine's HTTP server keeps one list of these entries for all its ports and reads it again after any announced change,
-  so every harness port of the process is in each announcement, and a change somebody else announces makes the harness open
-  its port anew. `SCBridge.Rpc.Server` first has another listener on the port at 127.0.0.2, opens the port in the ini both
-  ways, by default address and by an entry for the port, and checks that neither 127.0.0.2 nor a network adapter answers;
-  that the listener returns on the same address when it is stopped and started, also after a second harness port was opened;
+  The engine's HTTP server reads these entries again after any announced change, so a change that somebody else announces makes the
+  harness open its port anew. A listener that is already running keeps its address, so the harness has its port to itself: where
+  another module's listener has it, or another program on 127.0.0.1, or another harness runs in the process, it does not start and touches nothing (`WP-H1`).
+  `SCBridge.Rpc.Server` opens the port in the ini both ways, by default address and by an entry for the port, and checks that
+  neither 127.0.0.2 nor a network adapter answers; that the listener returns on the same address when it is stopped and started;
   that after a foreign change, which puts a listener restarted before the harness's next tick on the ini's address, that tick
-  has it on 127.0.0.1 alone again; and that a save writes nothing of the pin. The router keeps the first binding of a path, so when
-  something else in the process already answers one of the harness's on that port, the harness does not start there and gives the
-  others back; the test holds that too.
+  has it on 127.0.0.1 alone again; that nothing of the pin stays in the configuration or in what a save writes, nor in the HTTP server when the
+  listener cannot start; and, for each refusal, that the port's owner keeps its address and the callers it has.
 - **Area lights are half as bright as on 5.9, and right.** 5.9 divided a rect light's intensity by half its area and so
   drew twice the luminance its candelas stand for; upstream removed that factor (`6c51b5931d2c`, 2026-12-04), and rect lights
   saved before it keep their look through a flag on the component (`Viewer.umap`'s eleven; `create_viewer.py`, which makes that
@@ -207,7 +205,7 @@ These changes are more than a new address:
   viewport beside it would end the wait, and of those the first view, the first local player's. It waits for more than ten frames after the last load, a ship brought
   in beside the first (`sc.Vehicle.Spawn`) included, so that the previous picture's last frames are not taken for the new one's, and a route with a `waitpt` creates its ray tracing pipelines before it
   draws with them (`r.RayTracing.NonBlockingPipelineCreation 0`, until the route has ended): while one is compiled, the engine draws
-  new materials black, and those samples count too. Tests: `SCBridge.RenderGpu.PathTracerProbe` on a GPU, `SCBridge.Render.PipelinesFirst`.
+  new materials black, and those samples count too. (A value typed at the console is above the route's; the log then says so.) Tests: `SCBridge.RenderGpu.PathTracerProbe` on a GPU, `SCBridge.Render.PipelinesFirst`.
 - **The light grid estimate's test moved to the engine** (`System.Renderer.SCViewer.LightGridEstimate`), beside the shader
   function it checks. The exposure tests' copies of older fork rules are gone: no build could reach them.
 - **No control server but ours, and no agent tools.** ue6-main starts a Model Context Protocol server with every editor
@@ -357,36 +355,40 @@ same two for its whole run (the engine's together with the tests of other checko
 | `-Merge` | Merges upstream into the candidate, which starts again from the branch when it holds nothing the branch lacks; `-Upstream <commit>` stops at a named commit when upstream's head is broken. Conflicts: exit 2 and the list. |
 | `-Build` | Binary dependencies, the repository's two Rust libraries, `ShaderCompileWorker`, `UnrealEditor`, then `UnrealCitizenEditor` and `SCViewerEditor`, then the fork's own tests (`System.Renderer.SCViewer`); logs under `out/engine-sync/`. |
 | the gates | `scripts/ue_tests.ps1 -Full` (both projects: the viewer's is left out only when the engine is a clean checkout of the commit that both the base's pin and this checkout's name; the verdict says when the engine is not this checkout's pin), and what the change needs (AGENTS.md "Testing"). |
-| `-Promote [-Push]` | Fetches upstream, so that the pin names the upstream commit it really contains (`-NoFetch`: as last fetched), writes the backup bundle, moves `scviewer/6.x` forward to the candidate, then writes the pin; `-Push`, given on the owner's word, sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit; in a shallow clone, whose history cannot answer; when the existing backup cannot be read; and when the pin, the existing backup or (with `-Push`) the fork's branch is at a commit this one does not contain: an engine checkout that is behind takes none of them back. In that order, each step whole or not at all: a run that is killed or refused leaves nothing without a backup, and `-Promote` again completes it. |
+| `-Promote [-Push]` | Fetches upstream, so that the pin names the upstream commit it really contains (`-NoFetch`: as last fetched), writes the backup bundle, moves `scviewer/6.x` forward to the candidate, then writes the pin; `-Push`, given on the owner's word, sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit; in a shallow clone, whose history cannot answer; when the existing backup cannot be read; and when the pin, the existing backup or (with `-Push`) the fork's branch is at a commit this one does not contain: an engine checkout that is behind takes none of them back. In that order, each step whole or not at all: a run that is killed or refused leaves nothing without a backup, and `-Promote` again completes it. The commit that this repository's committed pin names was promoted already, here or on another machine: for it `-Promote` asks for no record and completes what is missing, `scviewer/6.x` in this engine checkout, the backup and, with `-Push`, the fork. |
 
-`-Build` and `scripts/ue_tests.ps1 -Full` each leave a record of the engine commit they passed on
+The records below are there against mistakes, a forgotten build, a test run that is out of date, a repair nobody committed; not
+against somebody who hides a change. `-Build` and `scripts/ue_tests.ps1 -Full` each leave a record of the engine commit they passed on
 (`out/engine-sync/build.json`, `tests.json`; `scripts/lib/engine_evidence.ps1`), and withdraw it when they start again; a
 build withdraws the tests' too. The tests' record also names the content of this repository's files, new and uncommitted ones
 included, the pin and the documents aside (`docs/`, every `.md` file, the records in `viewer/verification/`): `-Promote` refuses
 when they are others by then, because the pin says that these files work on that engine. (The build's does not: `-Full` builds
 this repository's part itself.) Files that git ignores count too, because UnrealBuildTool and cargo compile a source file whatever
-`.gitignore` says; what is built, prepared, cached or set per machine is left out by its place (the list is in the script), and a
+`.gitignore` says; what is built, prepared, cached or set per machine is left out by its place (the list is in the script; none of what
+is compared comes into the repository's object store), and a
 StarBreaker that lies here without its `.git` is compared like the rest. NVIDIA's plugins are the exception, which git
 ignores and both projects compile. They must be what `scripts/install_dlss.ps1` of this checkout installs (their digests are in
 `scripts/lib/dlss.ps1`), at the test and at the promotion: a repair made in `plugins/NVIDIA` by hand would not reach the other
 checkouts, and without the plugins nobody would have seen whether they still build. `-Full` says either in its verdict.
 
 No record is written for a checkout that moved, or whose files at the end of the run are not those of its start, for a `-Build` narrowed by
-`-EngineTargets` or `-EngineTests`, for a `-Full` with further editor switches (`-Extra`, `-ExtraArgs`) or without the viewer project
-(another `-Base` can hide what changed in it), or for a tree that is not the commit's: tracked files that are changed, missing (a sparse
+`-EngineTargets` or `-EngineTests`, for a `-Full` with further switches (`-Extra`, `-ExtraArgs`, or from the environment: `UE-CmdLineArgs`, `SC_SPIKE*`) or without the
+viewer project (the engine is then the one the pins name, which `-Promote` takes without a record, or another `-Base` hides what changed in the viewer), or for a tree that is not the commit's: tracked files that are changed, missing (a sparse
 checkout) or hidden from `git status` (assume-unchanged), or any other file under `Engine/Source`, `Plugins`, `Shaders`,
 `Platforms`, `Restricted` or `Build`, or directly in the root or `Engine`, git-ignored ones included. Two kinds of file are the commit's though git does not track them. What builds and IDEs write is told
-by its place. What Setup.bat downloads is named with its hash in a tracked manifest, and each such file, wherever it lies, must
+by its place, directly beside the plugin's descriptor or the C# project it belongs to, in a platform's folder, or as a solution's file in the root; Python's caches by their name. What Setup.bat downloads is named with its hash in a tracked manifest, and each such file, wherever it lies, must
 have that content; one that GitDependencies wrote and that is gone counts as a change.
 
 How a file's content is known: `-Build`, before it builds, and `-Promote` read every tracked and every downloaded file of the
 engine (about 390,000 files, near 100 GB) and compare it with the commit and the manifest, about two minutes each time.
-At the end of `-Build` and at both ends of `-Full` a file counts as unchanged while its time and size are those that
-git's index or GitDependencies' own record (`.uedependencies`) has for it, and is read otherwise: about 13 s. So a file replaced
+At the end of `-Build` and at both ends of `-Full` a tracked file counts as unchanged while its time and size are those in
+git's index, a downloaded one while its time is that in GitDependencies' own record (`.uedependencies`, which has no sizes), and is read
+otherwise: about 13 s. So a file replaced
 under its old time is found before anything is built or promoted, not by the test run.
 
 Both trees are looked at twice, when the step begins and when it ends: a file that somebody changes and puts back in between is
-not noticed, so leave the two checkouts alone while a step runs. Settings (`Engine/Config`, `BuildConfiguration.xml`) are the machine's and are not looked at. The other gates a change needs are
+not noticed, so leave the two checkouts alone while a step runs. Settings files that neither git nor the
+manifest knows (in `Engine/Config`, `BuildConfiguration.xml`) are the machine's and are not looked at. The other gates a change needs are
 named in its pull request; the script does not know them.
 
 **The pin** is `scripts/engine_pin.json`: branch, engine commit, the upstream commit it contains and its date, the day
@@ -440,7 +442,7 @@ earlier: two commits to Epic's WidgetExecutor plugin, which neither project uses
 
 | Gate | Result |
 | --- | --- |
-| `scripts/ue_tests.ps1 -Full` | **pass**: game 371 tests, viewer 194, 0 failed. Its 10 prerequisite exits are the dedicated gates below |
+| `scripts/ue_tests.ps1 -Full` | **pass**: game 372 tests, viewer 195, 0 failed. Its 10 prerequisite exits are the dedicated gates below |
 | `scripts/test.ps1 -Full` | **pass**: 1,001 tests, 0 failed |
 | `UnrealCitizen.Prepare.DeepRefusals` on `golem_showcase`; on `phase1_route` with the changed-vehicle bundle (`-RequireLine`) | pass, no prerequisite exit |
 | `UnrealCitizen.Prepare.Witnesses` (`HangarDoor_LargeFront-005`), `Scenario.PIE.WorldCleanup`, `Grants.PIE.Scenario` | pass |
