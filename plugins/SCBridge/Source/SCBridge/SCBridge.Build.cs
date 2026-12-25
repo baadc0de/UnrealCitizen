@@ -15,7 +15,7 @@ public class SCBridge : ModuleRules
         RuntimeDependencies.Add("$(PluginDir)/Resources/StarEngineRender.json");
         // -SCPlayerDemo's built-in route (SCViewerAutomation), in both apps.
         RuntimeDependencies.Add("$(PluginDir)/Resources/Routes/player-demo.txt");
-        PrivateDependencyModuleNames.AddRange(new[] { "Json", "StaticMeshDescription", "RenderCore", "RHI", "PhysicsCore", "Chaos", "ChaosCore", "GeometryCore", "ImageWrapper", "Projects", "Slate", "SlateCore", "InputCore", "ApplicationCore", "Niagara", "NiagaraShader", "XmlParser", "AudioMixer", "AudioExtensions", "SignalProcessing", "Synthesis", "AssetRegistry" });
+        PrivateDependencyModuleNames.AddRange(new[] { "Json", "StaticMeshDescription", "RenderCore", "RHI", "PhysicsCore", "Chaos", "ChaosCore", "GeometryCore", "ImageWrapper", "Projects", "Slate", "SlateCore", "InputCore", "ApplicationCore", "Niagara", "NiagaraShader", "XmlParser", "AudioMixer", "AudioExtensions", "SignalProcessing", "Synthesis", "AssetRegistry", "Renderer" });
         PublicDefinitions.Add("SC_SPIKE=" + (Environment.GetEnvironmentVariable("SC_SPIKE") == "1" ? "1" : "0"));
         PublicDefinitions.Add("SC_SPIKE_RAW_SERIALIZE=" + (Environment.GetEnvironmentVariable("SC_SPIKE_RAW_SERIALIZE") == "1" ? "1" : "0"));
         if (Target.bBuildEditor)
@@ -27,7 +27,7 @@ public class SCBridge : ModuleRules
         // RPC harness and state log (WP-H1): a localhost HTTP server for scripted testing; desktop, not Shipping.
         bool bRpc = Target.Configuration != UnrealTargetConfiguration.Shipping &&
                     (Target.Platform == UnrealTargetPlatform.Win64 || Target.Platform == UnrealTargetPlatform.Linux || Target.Platform == UnrealTargetPlatform.Mac);
-        if (bRpc) PrivateDependencyModuleNames.AddRange(new[] { "HTTPServer", "Sockets", "Renderer" });
+        if (bRpc) PrivateDependencyModuleNames.AddRange(new[] { "HTTPServer", "Sockets" });
         PrivateDefinitions.Add("SC_WITH_RPC=" + (bRpc ? "1" : "0"));
     }
 }

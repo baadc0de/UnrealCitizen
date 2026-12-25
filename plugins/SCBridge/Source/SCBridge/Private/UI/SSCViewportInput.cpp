@@ -48,12 +48,12 @@ FReply SSCViewportInput::OnMouseMove(const FGeometry& Geometry, const FPointerEv
 {
     if (Subsystem.IsValid() && Subsystem->GetFirstPerson() && Drag != EDrag::None)
     {
-        Subsystem->GetFirstPerson()->Look(Event.GetCursorDelta());
+        Subsystem->GetFirstPerson()->Look(FVector2D(Event.GetCursorDelta()));
         return FReply::Handled();
     }
     ASCViewerPawn* Pawn = Subsystem.IsValid() ? Subsystem->GetViewerPawn() : nullptr;
     if (Drag == EDrag::None || !Pawn) return FReply::Unhandled();
-    const FVector2D Delta = Event.GetCursorDelta();
+    const FVector2D Delta(Event.GetCursorDelta());
     if (Drag == EDrag::Rotate)
         Pawn->RotateDrag(Delta);
     else
@@ -81,7 +81,7 @@ FReply SSCViewportInput::OnMouseButtonDoubleClick(const FGeometry&, const FPoint
     if (!PC || !Viewport) return FReply::Handled();
     // Slate absolute position -> game viewport pixels (local units times the accumulated DPI scale).
     const FGeometry& ViewportGeometry = Viewport->GetCachedGeometry();
-    const FVector2D Pixel = ViewportGeometry.AbsoluteToLocal(Event.GetScreenSpacePosition()) * ViewportGeometry.Scale;
+    const FVector2D Pixel(ViewportGeometry.AbsoluteToLocal(Event.GetScreenSpacePosition()) * ViewportGeometry.Scale);
     FHitResult Hit;
     if (PC->GetHitResultAtScreenPosition(Pixel, ECC_Visibility, true, Hit) && Hit.GetActor() == S->GetVehicle())
         S->FocusComponent(Hit.GetComponent());

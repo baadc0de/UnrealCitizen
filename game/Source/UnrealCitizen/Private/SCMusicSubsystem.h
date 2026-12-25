@@ -31,7 +31,7 @@ public:
     void RequestCatalogue();
     /** A catalogue row as the player takes it (id, title, authored name and a finite positive length); false: it is left
      *  out. The prepared record's cue must be such a row (FUCPrepared::ResolveMusicCue). */
-    static bool ReadCue(const FJsonObject& Row, FSCMusicCue& Out);
+    static bool ReadCue(const class FJsonObject& Row, FSCMusicCue& Out);
     /** A prepared scenario's music (WP-O1-4b-3c): the catalogue as read at prep and the cues saved as waves (id -> asset).
      *  A prepared cue plays from its wave; without an archive reader the catalogue is the prepared one, listing the
      *  prepared cues only (the others cannot play). */

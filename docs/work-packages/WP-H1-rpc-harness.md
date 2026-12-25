@@ -22,9 +22,9 @@ Code: `USCRpcSubsystem` (`Public/SCRpcSubsystem.h`, `Private/SCRpcSubsystem.cpp`
 
 Built only for desktop targets that are not Shipping (`SC_WITH_RPC`); Shipping packages have neither.
 
-**No window.** `Start-SCViewer` (SCRpc.psm1) launches with UE 5.9's `-AgentMode`: the viewer renders off screen
-(`-RenderOffScreen`), runs unattended, and answers modal dialogs with their default, so nothing takes focus;
-screenshots and video still capture the viewport. `-Visible` shows the window instead. It also passes the ffmpeg it
+**No window.** `Start-SCViewer` (SCRpc.psm1) launches with `-RenderOffScreen -unattended` (UE 5.9's `-AgentMode`, which
+implied them, is not on ue6-main): the viewer renders off screen and answers modal dialogs with their default, so
+nothing takes focus; screenshots and video still capture the viewport. `-Visible` shows the window instead. It also passes the ffmpeg it
 finds (PATH, or a winget install) as `-SCFfmpeg`.
 
 ## Who may call it
@@ -32,10 +32,12 @@ finds (PATH, or a winget install) as `-SCFfmpeg`.
 The server runs console commands, quits the app and writes files, so it answers only this machine and never a web
 page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Server`):
 
-- The server pins its listener to 127.0.0.1 (`FHttpServerModule::SetListenerBindAddress`), whatever
-  `[HTTPServer.Listeners] DefaultBindAddress` says. A request whose caller is not a loopback address is refused as
-  well (403): the pin applies to the listener the harness makes, not to one another module made on the same port
-  before it.
+- The server pins its listener to 127.0.0.1: before it asks for the port's router it puts
+  `(Port=<port>,BindAddress=127.0.0.1)` in front of `[HTTPServer.Listeners] ListenerOverrides` in the running process's
+  engine configuration, which a listener reads each time it starts, so neither `DefaultBindAddress` nor any other entry
+  for the port applies. Without that entry the server does not start (`RPC_SERVER not started`, an error). A request
+  whose caller is not a loopback address is refused as well (403): the pin applies to a listener that starts after it,
+  not to one another module already started on the same port.
 - Routes that change state accept POST with a JSON body only; `/health`, `/state` and `/catalog` also answer GET.
   Anything else is refused with 405 and runs nothing. Every route an application registers (`SCRpcExtension.h`:
   `/cargo/*`, `/ship/*`, `/garage/*`, `/sim/*` ...) is a route that changes state, those that only read included.

@@ -34,13 +34,14 @@ function Find-SCFfmpeg {
 function Start-SCViewer {
     # Launches the viewer (or with -Game the UnrealCitizen project, WP-O1) as a game with the RPC on; returns the process
     # once /health answers (or throws).
-    # Without -Visible the viewer runs in UE 5.9 agent mode: rendered off screen (no window to take focus), unattended,
-    # no modal dialogs; screenshots and /record still capture the viewport.
-    # -Engine: the SCViewer fork of UE 5.9 built from source (plan D17); default $env:UE_ENGINE_ROOT, else
-    # %USERPROFILE%\UnrealEngine-5.9-src.
+    # Without -Visible the viewer is rendered off screen (no window to take focus), unattended, no pause on exit;
+    # screenshots and /record still capture the viewport. These are the switches UE 5.9's -AgentMode implied: that
+    # switch is 5.9-only (Misc/AgentMode.h is not on ue6-main), so they are passed one by one.
+    # -Engine: the SCViewer fork of UE 6 (ue6-main) built from source (plan D24); default $env:UE_ENGINE_ROOT, else
+    # %USERPROFILE%\UnrealEngine-6-src.
     param([string]$Extra = '', [int]$Port = 8770, [switch]$Game, [string]$Log = 'SCRpc.log', [string]$ShotDir = '', [switch]$Visible,
           [int]$ResX = 1920, [int]$ResY = 1080,
-          [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }),
+          [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }),
           [int]$StartTimeoutSec = 300)
     $editor = "$Engine\Engine\Binaries\Win64\UnrealEditor.exe"
     if (-not (Test-Path $editor)) { throw "no UnrealEditor.exe under $Engine (pass -Engine or set UE_ENGINE_ROOT)" }
@@ -48,7 +49,7 @@ function Start-SCViewer {
     $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
     $proj = if ($Game) { "$root\game\UnrealCitizen.uproject" } else { "$root\viewer\SCViewer.uproject" }
     $argv = @("`"$proj`"", '-game', '-windowed', "-resx=$ResX", "-resy=$ResY", '-nosplash', "-SCRpc=$Port", "-log=$Log")
-    if (-not $Visible) { $argv += '-AgentMode' }
+    if (-not $Visible) { $argv += '-RenderOffScreen', '-unattended', '-nopause' }
     $ffmpeg = Find-SCFfmpeg
     if ($ffmpeg) { $argv += "-SCFfmpeg=`"$ffmpeg`"" }
     if ($ShotDir) { $argv += "-SCShotDir=$ShotDir" }

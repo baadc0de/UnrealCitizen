@@ -120,11 +120,11 @@ const FSliderStyle& Slider()
     static const FSliderStyle Style = [] {
         FSlateColorBrush& Bar = Solid(PaperDim());
         FSlateColorBrush& Thumb = Solid(Ink());
-        Thumb.ImageSize = FVector2D(4, 18);
+        Thumb.ImageSize = FVector2f(4, 18);
         FSlateColorBrush& ThumbHover = Solid(Accent());
-        ThumbHover.ImageSize = FVector2D(4, 18);
+        ThumbHover.ImageSize = FVector2f(4, 18);
         FSlateColorBrush& ThumbOff = Solid(Rule());
-        ThumbOff.ImageSize = FVector2D(4, 18);
+        ThumbOff.ImageSize = FVector2f(4, 18);
         return FSliderStyle()
             .SetNormalBarImage(Bar).SetHoveredBarImage(Bar).SetDisabledBarImage(Bar)
             .SetNormalThumbImage(Thumb).SetHoveredThumbImage(ThumbHover).SetDisabledThumbImage(ThumbOff)

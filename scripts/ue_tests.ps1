@@ -63,7 +63,7 @@ param(
     # An editor still running after this many minutes is killed and the run fails (the gate takes about 10; a cold
     # derived-data cache more). $env:UE_EDITOR_TIMEOUT_MIN overrides it.
     [double]$TimeoutMin = 90,
-    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' })
+    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' })
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path

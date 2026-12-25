@@ -3,6 +3,7 @@
 #include "SSCMobiGlasWidgets.h"
 #include "SCMobiGlasModel.h"
 #include "UI/SCHudStyle.h"
+#include "Templates/Greater.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"

@@ -18,6 +18,7 @@
 #include "SCViewerSubsystem.h"
 #include "Engine/World.h"
 #include "Engine/OverlapResult.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 
 using namespace SCCargoFlightTuning;

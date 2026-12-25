@@ -105,13 +105,18 @@ inherit for all Rust that touches the vendored crates).
   the owner decides what goes. Regenerable, largest first: a merged worktree as a whole, stale `out/` directories,
   `game/Intermediate` and `viewer/Intermediate` with `Saved/StagedBuilds` (the next packaging recompiles the game
   target), `target/` (one workspace rebuild), the UE project's `Saved/Import/*.tar` test tars.
-- Unreal: **the SCViewer fork of UE 5.9, built from source, is the only engine** (plan D17): checkout
-  `C:\Users\bojan\UnrealEngine-5.9-src`, branch `scviewer/5.9`, registered as `UE_5.9_src` (the `.uproject`'s
-  `EngineAssociation`). The fork is backed up (owner, 2026-12-04): `scviewer/5.9` is pushed to the owner's private
-  GitHub fork `baadc0de/UnrealEngine` (remote `fork` in the engine checkout; `5.9-base` there marks the upstream merge
-  base `17f82df363`). Push `scviewer/5.9` there after every engine commit; a later 6.x port goes on its own
-  `scviewer/6.x` branch. Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's
-  behaviour as the default. Scripts take `-Engine` / `$env:UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-5.9-src`.
+- Unreal: **the SCViewer fork of Unreal Engine 6 (Epic's unreleased `ue6-main`), built from source, is the only
+  engine** (plan D24; `docs/work-packages/WP-U6-ue6-port.md`): checkout `C:\Users\bojan\UnrealEngine-6-src`, branch
+  `scviewer/6.x`, registered as `UE_6_src` (the `.uproject`'s `EngineAssociation`). `scripts/engine_pin.json` names the
+  engine commit this repository is built and tested against. **Upstream moves every day and is taken in only through
+  `scripts/engine_sync.ps1`**: a report (no switch), then `-Merge` into the candidate `scviewer/6.x-next`, `-Build`,
+  the gates, `-Promote -Push`; never a rebase, never GitHub's "Sync fork". An engine commit of ours goes on the candidate
+  and is promoted the same way; the new pin is committed here in the pull request that needed it. `-Push` sends the branch
+  to the owner's private GitHub fork `baadc0de/UnrealEngine` (remote `fork`; `scviewer/5.9` and `5.9-base` there keep the
+  5.9 fork), and `-Promote` writes a bundle of our commits beside the checkout. **No agent publishes an
+  engine branch or makes a fork public**: the engine's licence allows it under conditions that are the owner's to meet
+  (WP-U6 section 1). Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's
+  behaviour as the default. Scripts take `-Engine` / `$env:UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-6-src`.
   The launcher (binary) engine, the Web / Wasm build, the NVIDIA RTX-fork (UE 5.8) build and the shader text patches of
   D14 (`ue/EnginePatches`, `engine_patches.py`) are gone: WP-E1 carries them as engine features (the SSDO is E1-7,
   `r.SSDO*` and the `SSDO*` post-process settings; `sc.Look.SSDO`). The Lumen World Cache is
@@ -121,7 +126,7 @@ inherit for all Rust that touches the vendored crates).
   result or the feature is off in every build. Runtime-only state rebuilt when a prepared level loads is listed, with
   its measured cost, in `docs/work-packages/WP-C1-cooked-hangars.md`; the list is empty by default.
 - Win64, D3D12 SM6 (`viewer/Config/Windows/WindowsEngine.ini`): build with
-  `C:\Users\bojan\UnrealEngine-5.9-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs uproject> -WaitMutex`;
+  `C:\Users\bojan\UnrealEngine-6-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs uproject> -WaitMutex`;
   FFI via `scripts/build_ffi.ps1` (the viewer and the editor targets link it, through `SCBridgeImport`; the packaged game does not); NVIDIA DLSS / DLAA via `scripts/install_dlss.ps1` (gitignored
   download, compiled against the fork) — see `viewer/README.md`. Standalone showcase: `game/scripts/package_showcase.ps1
   -Scenario <name> -Config Shipping` (one scenario prepared by the prep step, `UnrealEditor-Cmd game/UnrealCitizen.uproject

@@ -8,6 +8,7 @@
 
 class ASCVehicle;
 class UMaterialInterface;
+class UTexture;
 struct FSCTextureCacheRequest;
 
 class FSCImportMaterials

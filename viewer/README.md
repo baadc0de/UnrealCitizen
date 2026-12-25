@@ -4,16 +4,18 @@
 > (download, requirements, controls). The public download is made with `viewer/scripts/package_viewer.ps1 -Release
 > -Version <x.y.z>` (Shipping, no DLSS, `out/release/SCViewer-<x.y.z>-win64.zip`).
 
-**Engine: the SCViewer fork of UE 5.9, built from source, is the only build** (plan D17, 2026-11-18): branch
-`scviewer/5.9` of `C:\Users\bojan\UnrealEngine-5.9-src` (upstream `5.9` plus engine features the viewer needs, WP-E1;
-UE's behaviour stays the default), registered as `UE_5.9_src` (`SCViewer.uproject`'s `EngineAssociation`). Build the
+**Engine: the SCViewer fork of Unreal Engine 6, built from source, is the only build** (plan D24, 2026-12-24; the
+fork of UE 5.9 before, D17): branch `scviewer/6.x` of `C:\Users\bojan\UnrealEngine-6-src` (Epic's unreleased `ue6-main`
+plus engine features the viewer needs, WP-E1; UE's behaviour stays the default), registered as `UE_6_src`
+(`SCViewer.uproject`'s `EngineAssociation`), at the commit `scripts/engine_pin.json` names. Build the
 engine once in the checkout (`Engine\Build\BatchFiles\Build.bat UnrealEditor Win64 Development -WaitMutex`), then the
-project. Scripts (`viewer/scripts/rpc/SCRpc.psm1` `Start-SCViewer`, `package_showcase.ps1`, the `.sh` helpers) take
-`-Engine` / `UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-5.9-src` (`~/UnrealEngine-5.9-src`). The
+project; `scripts/engine_sync.ps1 -Build` does both. Scripts (`viewer/scripts/rpc/SCRpc.psm1` `Start-SCViewer`,
+`package_showcase.ps1`, the `.sh` helpers) take
+`-Engine` / `UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-6-src` (`~/UnrealEngine-6-src`). The
 launcher (binary) engine, the Web / Wasm build and the NVIDIA RTX-fork (UE 5.8) build were removed in WP-E1 (E1-0).
 Editor-hosted -game sessions skip Python startup by default. Pass -EnablePython when a viewer session needs it.
 The game host's command-line flag has priority over the Editor Preferences Python override.
-The Lumen World Cache is off for now (plan D13); verification and the World Cache / G-buffer A/B routes:
+The Lumen World Cache is off (plan D13; it works on ue6-main, turning it on is a look decision); verification and the World Cache / G-buffer A/B routes:
 [verification/WP-U59.md](verification/WP-U59.md). The shader patches of plan D14 (`ue/EnginePatches`, written for the binary
 engine) are gone: WP-E1 replaced them with engine features (light falloff E1-2, projector shape E1-3, the game's SSDO E1-7:
 `SSDO*` post-process settings and `r.SSDO*`, always on in the look since 2026-11-19; `sc.Look.SSDO game|off` switches it for one session, diagnostics only).
@@ -48,15 +50,16 @@ The probe's project build products occupy about 434 MiB, plus 17 MiB under
 
 **Win64** (D3D12 SM6: `Config/Windows/WindowsEngine.ini`; the look is the shared one). The FFI is staged with
 `scripts/build_ffi.ps1` (`scbridge.dll` + import library; every build links it) and the build is
-`C:\Users\bojan\UnrealEngine-5.9-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs>\viewer\SCViewer.uproject -WaitMutex`.
+`C:\Users\bojan\UnrealEngine-6-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs>\viewer\SCViewer.uproject -WaitMutex`.
 `-SCShotDir=<dir>` saves route shots in-engine (no `capture_route.sh` on Windows). NVIDIA DLSS is enabled on Win64
 (`.uproject` entry, `Optional`; `r.NGX.DLSS.Enable 1`): DLAA at the default 100 % screen percentage, DLSS Super
 Resolution below it (`r.ScreenPercentage 67` = Quality). The plugin is NVIDIA's download (developer.nvidia.com/rtx/dlss,
 not redistributable): `powershell -File scripts/install_dlss.ps1 -Zip <zip>` installs DLSS and its dependency
-StreamlineNGXCommon into `plugins/NVIDIA/` (gitignored) and applies the casts UE 5.9's compile-time format check
-needs in NVIDIA's 8.7.2 (UE 5.8) source; without the plugin the project builds and runs with TSR.
+StreamlineNGXCommon into `plugins/NVIDIA/` (gitignored) and applies the source fixes UE 6 needs to NVIDIA's 8.7.2, a
+UE 5.8 plugin and the newest there is (2026-12-24); the script lists them. Without the plugin the project builds and runs
+with TSR.
 `viewer/scripts/routes/dlss-modes.txt` compares DLAA / TSR / DLSS Quality (Golem, small hightech hangar, RTX 4090, 1080p,
-GPU ms p50: 7.22 / 7.39 / 5.22). `install_dlss.ps1` also declares UE 5.9 in the two `.uplugin` files: with NVIDIA's 5.8.0
+GPU ms p50: 7.22 / 7.39 / 5.22). `install_dlss.ps1` also declares UE 6.0 in the two `.uplugin` files: with NVIDIA's 5.8.0
 an unattended cook skips the plugin, and a packaged game then stops at start ("Missing global shader FVelocityCombineCS").
 The DLSS plugin is a project plugin, so UBT compiles it against the source fork with the project.
 
@@ -264,10 +267,13 @@ rendering test; WP-U3 must validate our soft-skinned import before enabling it b
 
 `viewer/scripts/package_viewer.ps1 -Release` packages the SCViewer game target, which has no editor modules. Meshes are
 built at run time without Nanite, mesh distance fields or Lumen cards (`SCMeshBuild`: `disabled:non_editor_host`). Their
-builders (`NaniteBuilder`, `MeshUtilities`, `MeshBuilder`) are Developer modules. The Unreal Engine EULA counts any code
-in the Developer or Editor folders as Engine Tools, and a product that includes them may only be distributed through Fab
-or a fork of Epic's GitHub UnrealEngine network ("Restrictions on Engine Tools"), not as a public GitHub release. The
-editor host (`SCViewerEditor -game`) keeps all three.
+builders (`NaniteBuilder`, `MeshUtilities`, `MeshBuilder`) are Developer modules. Under the Unreal Engine EULA of
+2026-12-10 a product that includes anything from the engine's Developer or Editor directories is an Engine Product
+(section 7): it may be distributed, but its interface, readme and download page must say that it is an independently
+maintained fork of Unreal Engine, and Epic must be given a Release Form first (section 20). The public download stays
+an ordinary product, a Shipping build without them (`docs/work-packages/WP-U6-ue6-port.md` section 1.4; before that
+agreement such a product could not be a public GitHub release at all). The editor host (`SCViewerEditor -game`) keeps
+all three.
 
 What the download renders:
 - **Hardware ray tracing:**
@@ -429,7 +435,7 @@ Slate UI in every host. Run from the repository root (the cache defaults to
 `./cache/`, resolved from the launch directory):
 
 ```powershell
-& "$env:USERPROFILE\UnrealEngine-5.9-src\Engine\Binaries\Win64\UnrealEditor.exe" "$PWD\viewer\SCViewer.uproject" `
+& "$env:USERPROFILE\UnrealEngine-6-src\Engine\Binaries\Win64\UnrealEditor.exe" "$PWD\viewer\SCViewer.uproject" `
   -game -windowed -resx=1920 -resy=1080 -ddc=SCViewerDDC
 ```
 

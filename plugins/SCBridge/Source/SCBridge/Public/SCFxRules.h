@@ -8,8 +8,8 @@ namespace SCFxRules
 {
 /**
  * Spawn infos a looping lightweight emitter's spawn info keeps alive: one per loop whose particles may still live, i.e. the
- * loop being spawned plus ceil(MaxLifetime / LoopDuration) earlier ones (Niagara's stateless emitter draws at most
- * NiagaraStateless::MaxGpuSpawnInfos of them; the rest are dropped as "overflowed spawn infos").
+ * loop being spawned plus ceil(MaxLifetime / LoopDuration) earlier ones. Niagara's stateless emitter simulates every one; the
+ * builder keeps them within the project's budget (NiagaraStateless::GetMaxSpawnInfos()).
  */
 inline int32 LiveLoops(double MaxLifetime, double LoopDuration)
 {

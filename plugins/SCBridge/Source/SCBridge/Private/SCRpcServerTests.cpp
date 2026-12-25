@@ -17,6 +17,7 @@
 namespace
 {
 const TCHAR* ListenersSection = TEXT("HTTPServer.Listeners");
+const TCHAR* OverridesKey = TEXT("ListenerOverrides");
 
 struct FRpcCase
 {
@@ -50,13 +51,17 @@ struct FRpcServerRun
     int32 Port = 0;
     FString SavedBind;
     bool bHadBind = false;
+    TArray<FString> SavedOverrides;
 
     void Close()
     {
         if (Rpc) Rpc->StopServer();
         SCRpcExtensions::Remove(TEXT("SCRpcServerTests"));
-        if (bHadBind) GConfig->SetString(ListenersSection, TEXT("DefaultBindAddress"), *SavedBind, GEngineIni);
-        else GConfig->RemoveKey(ListenersSection, TEXT("DefaultBindAddress"), GEngineIni);
+        // Without a value of its own the section gets the engine's default, not no key: the HTTP server keeps the last address it
+        // read when the key is missing, and "any" must not outlive the test.
+        GConfig->SetString(ListenersSection, TEXT("DefaultBindAddress"), bHadBind ? *SavedBind : TEXT("localhost"), GEngineIni);
+        if (SavedOverrides.IsEmpty()) GConfig->RemoveKey(ListenersSection, OverridesKey, GEngineIni);
+        else GConfig->SetArray(ListenersSection, OverridesKey, SavedOverrides, GEngineIni);
         FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(ListenersSection)});
         Rpc.Reset();
         Game.Reset();
@@ -130,7 +135,7 @@ public:
             Answer.Append(Buffer, Read);
         }
         const FUTF8ToTCHAR Conv(reinterpret_cast<const ANSICHAR*>(Answer.GetData()), Answer.Num());
-        const FString Text(Conv.Length(), Conv.Get());
+        const FString Text = FString::ConstructFromPtrSize(Conv.Get(), Conv.Length());
         const int32 HeadEnd = Text.Find(TEXT("\r\n\r\n"));
         bool bComplete = false;
         if (HeadEnd != INDEX_NONE)
@@ -200,9 +205,14 @@ bool FSCRpcServerTest::RunTest(const FString&)
     Run->Port = FreeLoopbackPort();
     if (!TestTrue(TEXT("a free port"), Run->Port > 0)) return false;
 
-    // An ini that opens the engine's HTTP servers to the network: the harness must not follow it.
+    // An ini that opens the engine's HTTP servers to the network, by its default and by an entry for this port: the harness must
+    // not follow it.
     Run->bHadBind = GConfig->GetString(ListenersSection, TEXT("DefaultBindAddress"), Run->SavedBind, GEngineIni);
     GConfig->SetString(ListenersSection, TEXT("DefaultBindAddress"), TEXT("any"), GEngineIni);
+    GConfig->GetArray(ListenersSection, OverridesKey, Run->SavedOverrides, GEngineIni);
+    TArray<FString> Opened = Run->SavedOverrides;
+    Opened.Insert(FString::Printf(TEXT("(Port=%d,BindAddress=any)"), Run->Port), 0);
+    GConfig->SetArray(ListenersSection, OverridesKey, Opened, GEngineIni);
     FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(ListenersSection)});
 
     Run->Poke = MakeShared<FPokeExtension>();

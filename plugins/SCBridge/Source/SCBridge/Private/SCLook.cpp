@@ -30,6 +30,7 @@
 #include "Engine/SkinnedAsset.h"
 #include "Engine/StaticMesh.h"
 #include "Rendering/SkeletalMeshRenderData.h"
+#include "Slate/SceneViewport.h"
 #include "StaticMeshResources.h"
 #include "SCViewerSettings.h"
 #include "SCMaterialBuilder.h"

@@ -5,10 +5,13 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "SCRigComponent.h"
+#include "SCVehicle.h"
 #include "SCSkeletonBuilder.h"
 #include "SCMeshes.h"
 #include "Engine/World.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Components/StaticMeshComponent.h"
 #include "GameFramework/Actor.h"
 #include "Components/SceneComponent.h"
 #include "StaticMeshAttributes.h"
@@ -142,7 +145,7 @@ bool FSCRigRenderState::RunTest(const FString&)
         TestFalse(TEXT("a skeleton-only rig has no render geometry"), Bare->HasRenderGeometry());
         TestFalse(TEXT("a skeleton-only rig takes no render state"), Bare->ShouldCreateRenderState());
         TestTrue(TEXT("it stays registered"), Bare->IsRegistered());
-        TestTrue(TEXT("it stays visible (bounds, LowestVisibleZ and its children read this)"), Bare->IsVisible());
+        TestTrue(TEXT("it stays visible (its bounds and its children read this)"), Bare->IsVisible());
         TestTrue(TEXT("a rig with skinned triangles has render geometry"), Skinned->HasRenderGeometry());
         TestTrue(TEXT("a rig with skinned triangles takes a render state"), Skinned->ShouldCreateRenderState());
 
@@ -159,6 +162,62 @@ bool FSCRigRenderState::RunTest(const FString&)
         TestTrue(TEXT("the child on its bone moved with the pose"), Child->GetComponentLocation().Equals(ChildBefore + FVector(300, 0, 0), 0.01));
         TestTrue(TEXT("its follower's bounds followed"), Skinned->Bounds.GetBox().Max.X > FollowerBefore.Max.X + 250);
         TestTrue(TEXT("the pose refresh left it visible and out of the scene"), !Bare->ShouldCreateRenderState() && Bare->IsVisible());
+    }
+    World->DestroyWorld(false);
+    return true;
+}
+#endif
+
+// SCBridge.Rig.RestHeight: a ship rests on its lowest surface, never on a skeleton. The C2's root rig has no geometry, and
+// its landing gear bones turn about hinges far from the ship's origin: the rig's bounds (the empty box at the origin moved
+// by every bone) reach far below the gear, and the ship was set down about 18 m above the floor.
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRigRestHeight, "SCBridge.Rig.RestHeight",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCRigRestHeight::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ASCVehicle* Ship = World->SpawnActor<ASCVehicle>();
+    FSCDerivedMesh Data;
+    FSCRigNode Base;
+    Base.SourceName = TEXT("Root");
+    Data.RigNodes.Add(Base);
+    FSCRigNode Hinge;
+    Hinge.SourceName = TEXT("Gear");
+    Hinge.Parent = 0;
+    Hinge.Local = FTransform(FVector(3000, 0, 0));
+    Data.RigNodes.Add(Hinge);
+    USkeleton* Skeleton = nullptr;
+    USkeletalMesh* Mesh = FSCSkeletonBuilder::Build(Data, Ship, Skeleton);
+    FString Error;
+    UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")); // 100 cm, its origin in the middle
+    if (TestTrue(TEXT("the skeleton builds: ") + Error, Mesh && FSCSkeletalMeshImporter::Build(Data, Mesh, Error)) &&
+        TestNotNull(TEXT("the engine's cube loads"), Cube))
+    {
+        auto* Rig = NewObject<USCRigComponent>(Ship, TEXT("Skeleton"));
+        Rig->SetupAttachment(Ship->GetRootComponent());
+        Ship->AddInstanceComponent(Rig);
+        Rig->SetSkeletalMesh(Mesh);
+        Rig->RegisterComponent();
+        Rig->ResetPose();
+        auto* Foot = NewObject<UStaticMeshComponent>(Ship, TEXT("Foot"));
+        Foot->SetStaticMesh(Cube);
+        Foot->SetupAttachment(Rig, Rig->GetBoneName(Rig->GetNumBones() - 1)); // the hinge: the builder puts a root bone first
+        Foot->SetRelativeLocation(FVector(0, 0, -100));
+        Ship->AddInstanceComponent(Foot);
+        Foot->RegisterComponent();
+        FString Part;
+        TestEqual(TEXT("in the bind pose the ship rests on its foot"), Ship->LowestVisibleZ(&Part), -150.0, 0.1);
+
+        // The gear bone turned a quarter about its hinge: the foot (100 cm below it) swings level with it.
+        Rig->LocalPose.Last().SetRotation(FQuat(FVector::YAxisVector, UE_DOUBLE_HALF_PI));
+        Rig->RefreshBoneTransforms();
+        TestTrue(TEXT("the skeleton's own bounds reach far below or above the ship"), Rig->Bounds.GetBox().GetSize().Z > 2900);
+        TestEqual(TEXT("the ship still rests on its foot"), Ship->LowestVisibleZ(&Part), -50.0, 0.1);
+        TestTrue(TEXT("and the foot is the part named: ") + Part, Part.StartsWith(TEXT("Foot")));
+        Rig->LocalPose.Last().SetRotation(FQuat(FVector::YAxisVector, -UE_DOUBLE_HALF_PI)); // the other way: the box goes to the other side
+        Rig->RefreshBoneTransforms();
+        TestEqual(TEXT("and when it turns the other way"), Ship->LowestVisibleZ(&Part), -50.0, 0.1);
     }
     World->DestroyWorld(false);
     return true;

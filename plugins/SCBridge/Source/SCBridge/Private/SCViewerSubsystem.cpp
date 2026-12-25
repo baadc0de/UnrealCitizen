@@ -156,7 +156,7 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
             if (W)
                 ForEachObjectWithOuter(W, [](UObject* O) {
                     if (O->IsRooted()) UE_LOG(LogSCViewer, Error, TEXT("WORLD_TEARDOWN_ROOTED %s"), *O->GetFullName());
-                }, true);
+                });
     }) : FDelegateHandle();
 }
 void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)

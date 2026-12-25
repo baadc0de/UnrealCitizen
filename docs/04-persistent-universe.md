@@ -24,7 +24,7 @@ character's and the ship's position and state. Under the game direction (D23, `d
 planet or moon is a generated body from a fixed seed, not a Star Citizen location, and the station is a fleet station
 (a Star Citizen station interior stands in until fleet stations exist).
 
-**Platforms.** Windows clients only (Win64, the UE 5.9 fork, D17). All six servers run headless Linux; no Unreal runs on
+**Platforms.** Windows clients only (Win64, the UE 6 fork, D24). All six servers run headless Linux; no Unreal runs on
 a server. Determinism is gated on exactly two targets: `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`.
 
 ## 2. Architecture
@@ -65,8 +65,8 @@ Slice 1 seats players while a ship is under way. For walking, the first attempt 
 player's client the ship is held fixed in position and orientation and the rest of the universe moves. Frame
 membership, seats and doors stay in Rust; the avatar pose is sent in ruleset units from day one. If the WP-N4 gate
 fails, a frame-local capsule motor in Rust replaces CMC. Either way the motor arrives before witnessing or on-foot
-combat. Known constraint: the 5.9 fork refuses to attach a static component to a non-static parent
-(`Engine/Source/Runtime/Engine/Private/Components/SceneComponent.cpp:2380`), so exterior content under a moving root must
+combat. Known constraint: the engine refuses to attach a static component to a non-static parent
+(`Engine/Source/Runtime/Engine/Private/Components/SceneComponent.cpp`, `NoStaticToDynamicWarning`), so exterior content under a moving root must
 be movable.
 
 WP-N4 (2026-11-29, `viewer/verification/WP-N4.md`, after Codex Astra's cross-review): **the §6 Walking criteria pass,

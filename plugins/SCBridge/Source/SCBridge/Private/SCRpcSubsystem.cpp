@@ -36,9 +36,12 @@
 #include "IPAddress.h"
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "UObject/Package.h"
 #include "UObject/UObjectArray.h"
 #include "UnrealClient.h"
 
@@ -596,14 +599,49 @@ private:
     FHttpResultCallback CurrentDone; // the request an application route is handling (ISCRpcHost::Defer)
 
     // ------------------------------------------------------------------------------------------------ http
+    /** Pins the listener of InPort to BindAddress. A listener takes its address from [HTTPServer.Listeners] of the engine
+     *  ini each time it starts: the section's defaults, then the first ListenerOverrides entry that names its port
+     *  (FHttpListener::StartListening, FHttpServerConfig::GetListenerConfig). The pin is such an entry, put in front of
+     *  every other in this process's configuration, and holds for each start of the listener until that configuration is
+     *  unloaded or rebuilt. False when it is not the first entry afterwards: the address a listener of this port would
+     *  bind is then not known. */
+    static bool PinListener(int32 InPort)
+    {
+        const TCHAR* Section = TEXT("HTTPServer.Listeners");
+        const TCHAR* Key = TEXT("ListenerOverrides");
+        if (!GConfig) return false;
+        const FString Pin = FString::Printf(TEXT("(Port=%d,BindAddress=%s)"), InPort, BindAddress);
+        TArray<FString> Overrides;
+        GConfig->GetArray(Section, Key, Overrides, GEngineIni);
+        if (Overrides.IsEmpty() || Overrides[0] != Pin)
+        {
+            Overrides.Remove(Pin);
+            Overrides.Insert(Pin, 0);
+            // The entry belongs to this run: writing it leaves the ini as saved or unsaved as it was.
+            FConfigFile* File = GConfig->FindConfigFile(GEngineIni);
+            const bool bWasDirty = File && File->Dirty;
+            GConfig->SetArray(Section, Key, Overrides, GEngineIni);
+            if (File) File->Dirty = bWasDirty;
+        }
+        // The HTTP server keeps the section's values until it hears that the section changed.
+        FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(Section)});
+        TArray<FString> Applied;
+        GConfig->GetArray(Section, Key, Applied, GEngineIni);
+        return !Applied.IsEmpty() && Applied[0] == Pin;
+    }
+
     void StartHttp(int32 InPort)
     {
         Port = InPort;
-        // Loopback whatever [HTTPServer.Listeners] DefaultBindAddress says (VIEW-1): a machine whose ini opens its HTTP
-        // servers to the network (Remote Control, a web UI) must not open /console, /quit and file writes with them.
-        // The pin applies to the listener made below; one that another module already made on this port keeps its
-        // address, which is why Dispatch also refuses a caller that is not this machine.
-        FHttpServerModule::Get().SetListenerBindAddress(Port, BindAddress);
+        // Loopback whatever [HTTPServer.Listeners] says (VIEW-1): a machine whose ini opens its HTTP servers to the
+        // network (Remote Control, a web UI) must not open /console, /quit and file writes with them. Without the pin
+        // there is no server. The pin applies to a listener that starts from here on; one that another module already
+        // started on this port keeps its address, which is why Dispatch also refuses a caller that is not this machine.
+        if (!PinListener(Port))
+        {
+            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: the listener of port %d could not be pinned to %s"), Port, BindAddress);
+            return;
+        }
         Router = FHttpServerModule::Get().GetHttpRouter(Port, /*bFailOnBindFailure=*/true);
         if (!Router)
         {
@@ -720,7 +758,7 @@ private:
         if (!Request.Body.IsEmpty())
         {
             const FUTF8ToTCHAR Conv(reinterpret_cast<const ANSICHAR*>(Request.Body.GetData()), Request.Body.Num());
-            Text = FString(Conv.Length(), Conv.Get());
+            Text = FString::ConstructFromPtrSize(Conv.Get(), Conv.Length());
             Body = Parse(Text);
             if (!Body)
             {

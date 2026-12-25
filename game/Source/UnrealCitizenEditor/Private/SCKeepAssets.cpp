@@ -19,6 +19,7 @@
 #include "SkinnedAssetCompiler.h"
 #include "Engine/SkinnedAsset.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -88,13 +89,14 @@ struct FKeeper
             Name = FString::Printf(TEXT("%s_%d"), *Base, Suffix);
         UPackage* Package = CreatePackage(*(Root / TEXT("Materials") / Name));
         auto* MIC = NewObject<UMaterialInstanceConstant>(Package, *Name, RF_Public | RF_Standalone);
-        MIC->SetParentEditorOnly(MID->Parent);
+        FMaterialInstanceConstantBuildData& Build = MIC->GetPartial<FMaterialInstanceConstantBuildData>();
+        Build.SetParentEditorOnly(MID->Parent);
         for (const FScalarParameterValue& P : MID->ScalarParameterValues)
-            MIC->SetScalarParameterValueEditorOnly(P.ParameterInfo, P.ParameterValue);
+            Build.SetScalarParameterValueEditorOnly(P.ParameterInfo, P.ParameterValue);
         for (const FVectorParameterValue& P : MID->VectorParameterValues)
-            MIC->SetVectorParameterValueEditorOnly(P.ParameterInfo, P.ParameterValue);
+            Build.SetVectorParameterValueEditorOnly(P.ParameterInfo, P.ParameterValue);
         for (const FTextureParameterValue& P : MID->TextureParameterValues)
-            MIC->SetTextureParameterValueEditorOnly(P.ParameterInfo, P.ParameterValue);
+            Build.SetTextureParameterValueEditorOnly(P.ParameterInfo, P.ParameterValue);
         MIC->PostEditChange();
         Package->MarkPackageDirty();
         Packages.Add(Package);

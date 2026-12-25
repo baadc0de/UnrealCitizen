@@ -18,11 +18,19 @@
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
 #include "Interfaces/IPluginManager.h"
+#include "MaterialDomain.h"
+#include "MaterialShared.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
-#include "Materials/MaterialExpressionSubstrate.h"
+#if WITH_EDITOR
+// The material graph (expressions, the root node's inputs) and a constant instance's editing are editor data.
+#include "Materials/MaterialEditorBuildData.h"
+#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionSceneColor.h"
+#include "Materials/MaterialExpressionSubstrateEngineTypes.h"
+#include "Materials/MaterialInstanceConstantBuildData.h"
+#endif
 #include "Modules/ModuleManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -711,7 +719,7 @@ bool FSCMaterialsMasters::RunTest(const FString&)
                     // A translucent Substrate slab transmits only as a simple volume: the default diffusion type is
                     // demoted to no sub-surface (Substrate.ush) and the mean free path is then ignored.
                     int32 Slabs = 0;
-                    for (const UMaterialExpression* E : Parent->GetMaterial()->GetExpressions())
+                    for (const UMaterialExpression* E : Parent->GetMaterial()->GetPartial<FMaterialBuildData>().GetExpressions())
                         if (const auto* Slab = Cast<UMaterialExpressionSubstrateSlabBSDF>(E))
                         { ++Slabs; TestEqual(Path + TEXT(" slab is a simple volume"), int32(Slab->SubSurfaceType), int32(MSS_SimpleVolume)); }
                     TestEqual(Path + TEXT(" one glass slab"), Slabs, 1);
@@ -739,7 +747,7 @@ bool FSCMaterialsMasters::RunTest(const FString&)
                     TestEqual(Path + TEXT(" refracts by a 2D offset"), int32(Base->RefractionMethod), int32(RM_2DOffset));
                     TestTrue(Path + TEXT(" is drawn in the distortion pass"), Base->bUsesDistortion && Base->GetEditorOnlyData()->Refraction.IsConnected());
                     TestFalse(Path + TEXT(" reads no scene-colour copy (the old background replacement)"),
-                              Base->GetExpressions().ContainsByPredicate([](const UMaterialExpression* E) { return E && E->IsA<UMaterialExpressionSceneColor>(); }));
+                              Base->GetPartial<FMaterialBuildData>().GetExpressions().ContainsByPredicate([](const UMaterialExpression* E) { return E && E->IsA<UMaterialExpressionSceneColor>(); }));
                     float Look = -1.f;
                     TestTrue(Path + TEXT(" has the refraction switch"), Has(FSCMaterialBuilder::GlassRefractionLookParam) &&
                              Parent->GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(FSCMaterialBuilder::GlassRefractionLookParam), Look));
@@ -881,7 +889,7 @@ bool FSCMaterialsGlassRefractionLook::RunTest(const FString&)
     UMaterialInterface* ConstantGlass = nullptr;
 #if WITH_EDITOR
     auto* Constant = NewObject<UMaterialInstanceConstant>(GetTransientPackage(), NAME_None, RF_Transient);
-    Constant->SetParentEditorOnly(LoadObject<UMaterialInterface>(nullptr, *FSCMaterialBuilder::ParentPath(ESCMaster::Glass, ESCBlend::Translucent, false)));
+    Constant->GetPartial<FMaterialInstanceConstantBuildData>().SetParentEditorOnly(LoadObject<UMaterialInterface>(nullptr, *FSCMaterialBuilder::ParentPath(ESCMaster::Glass, ESCBlend::Translucent, false)));
     ConstantGlass = Constant;
     Cooked[0] = Part(Constant);
     Cooked[1] = Part(Constant);
@@ -927,7 +935,7 @@ bool FSCMaterialsGlassRefractionLook::RunTest(const FString&)
     // instance with the switch 0 too, rather than refracting at the master default 1.
     SCLook::SetGlassRefraction(World, false);
     auto* LaterConstant = NewObject<UMaterialInstanceConstant>(GetTransientPackage(), NAME_None, RF_Transient);
-    LaterConstant->SetParentEditorOnly(LoadObject<UMaterialInterface>(nullptr, *FSCMaterialBuilder::ParentPath(ESCMaster::Glass, ESCBlend::Translucent, false)));
+    LaterConstant->GetPartial<FMaterialInstanceConstantBuildData>().SetParentEditorOnly(LoadObject<UMaterialInterface>(nullptr, *FSCMaterialBuilder::ParentPath(ESCMaster::Glass, ESCBlend::Translucent, false)));
     UStaticMeshComponent* LaterPart = Part(LaterConstant);
     SCLook::RefreshGlassRefraction(World);
     auto* LaterOver = Cast<UMaterialInstanceDynamic>(LaterPart->GetMaterial(0));
@@ -1001,8 +1009,8 @@ bool FSCMaterialsGlassRefractionProfiles::RunTest(const FString&)
 #if WITH_EDITOR
     // A cooked constant authored with F0 0: the dynamic instance over it reads the constant's F0.
     auto* Constant = NewObject<UMaterialInstanceConstant>(GetTransientPackage(), NAME_None, RF_Transient);
-    Constant->SetParentEditorOnly(Master);
-    Constant->SetVectorParameterValueEditorOnly(FMaterialParameterInfo(TEXT("SpecularColor")), FLinearColor::Black);
+    Constant->GetPartial<FMaterialInstanceConstantBuildData>().SetParentEditorOnly(Master);
+    Constant->GetPartial<FMaterialInstanceConstantBuildData>().SetVectorParameterValueEditorOnly(FMaterialParameterInfo(TEXT("SpecularColor")), FLinearColor::Black);
     TestEqual(TEXT("over a constant with F0 0: canopy"), int32(SelectGlassProfile(UMaterialInstanceDynamic::Create(Constant, Ship), false)),
               int32(EGlassProfile::Canopy));
 #endif

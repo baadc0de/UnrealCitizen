@@ -10,7 +10,7 @@
 # Every command's exit and the refusal it printed go to <OutDir>\checks.txt; any unexpected result fails the script.
 #   powershell -ExecutionPolicy Bypass -File game/scripts/f10_record_checks.ps1 [-Base golem_showcase] [-OutDir out/f10/record-checks]
 param([string]$Base = 'golem_showcase', [string]$OutDir = '', [switch]$SkipCurrency,
-      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
+      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 if (-not $OutDir) { $OutDir = "out\f10\record-checks-$(Get-Date -Format yyyyMMdd-HHmmss)" }

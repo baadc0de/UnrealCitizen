@@ -15,7 +15,7 @@ param([int]$Runs = 2, [string]$Filter = 'UnrealCitizen.Sim+UnrealCitizen.Grants+
       # A dedicated gate's run: fail when a test exits early for a missing prerequisite (scripts/lib/prerequisite_exits.psd1)
       # instead of passing without checking. Without it such exits are listed, and an unknown one still fails.
       [switch]$RequireWitness,
-      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
+      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 $ErrorActionPreference = 'Stop'
 # Format-EditorArg, Invoke-Editor (waits for the editor alone, with the time limit), Get-AutomationResults.
 . "$PSScriptRoot\..\..\scripts\lib\editor.ps1"

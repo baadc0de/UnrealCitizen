@@ -1,6 +1,6 @@
 # Unreal app and importer design
 
-Target: the SCViewer fork of Unreal Engine 5.9 built from source (Win64, D3D12 SM6; plan D17, since 2026-11-18; the 5.9.0 preview-1 binary on Linux / Vulkan before, 5.8.2 until 2026-11-12). Project
+Target: the SCViewer fork of Unreal Engine 6 (Epic's `ue6-main`) built from source (Win64, D3D12 SM6; plan D24, since 2026-12-24; the fork of 5.9 from 2026-11-18 under D17, the 5.9.0 preview-1 binary on Linux / Vulkan before, 5.8.2 until 2026-11-12). Project
 `viewer` (C++). Plugin `plugins/SCBridge`:
 
 | Module | Type | Contents |

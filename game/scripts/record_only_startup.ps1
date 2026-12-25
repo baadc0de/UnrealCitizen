@@ -6,7 +6,7 @@
 # From the repository root:
 #   powershell -ExecutionPolicy Bypass -File game/scripts/record_only_startup.ps1 [-Scenario c2_hangar,phase1_route] [-OutDir out/f10/record-only]
 param([string[]]$Scenario = @('c2_hangar', 'phase1_route'), [string]$OutDir = '',
-      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
+      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 if (-not $OutDir) { $OutDir = "out\f10\record-only-$(Get-Date -Format yyyyMMdd-HHmmss)" }

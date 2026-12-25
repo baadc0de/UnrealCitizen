@@ -51,10 +51,10 @@ void SCLookLighting::ApplyDisplayOutput(const FSceneViewFamily& Family, FSceneVi
 
     switch (Family.RenderTarget->GetDisplayOutputFormat())
     {
-    case EDisplayOutputFormat::HDR_ACES_1000nit_ST2084:
-    case EDisplayOutputFormat::HDR_ACES_2000nit_ST2084:
-    case EDisplayOutputFormat::HDR_ACES_1000nit_ScRGB:
-    case EDisplayOutputFormat::HDR_ACES_2000nit_ScRGB:
+    case EDisplayOutputFormat::HDR_ST2084:
+    case EDisplayOutputFormat::HDR_ACES_2000nit_ST2084_DEPRECATED: // still a value of r.HDR.Display.OutputDevice
+    case EDisplayOutputFormat::HDR_scRGB:
+    case EDisplayOutputFormat::HDR_ACES_2000nit_ScRGB_DEPRECATED:
         // Standard ACES consumes the graded scene signal, the target's actual peak and its paper white.
         // The game's SDR shoulder saturates before UE can expand the signal for the display.
         View.FinalPostProcessSettings.TonemappingMethod = ETonemappingMethod::StandardACES;

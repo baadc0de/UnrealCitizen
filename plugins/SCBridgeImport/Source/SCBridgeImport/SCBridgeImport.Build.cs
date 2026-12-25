@@ -13,6 +13,7 @@ public class SCBridgeImport : ModuleRules
         PrivateDependencyModuleNames.AddRange(new[] { "Json", "StaticMeshDescription", "RenderCore", "RHI", "PhysicsCore", "Chaos", "ChaosCore",
             "GeometryCore", "ImageWrapper", "Projects", "Slate", "SlateCore", "InputCore", "ApplicationCore", "Niagara", "NiagaraShader", "XmlParser",
             "AudioMixer", "AudioExtensions", "SignalProcessing", "Synthesis", "AssetRegistry" });
+        PrivateDependencyModuleNames.Add("Renderer"); // the spot light proxy SCLightTests checks
         if (Target.bBuildEditor)
             PrivateDependencyModuleNames.AddRange(new[] { "TargetPlatform", "NaniteBuilder", "MeshBuilder", "MeshUtilities" });
     }

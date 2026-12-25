@@ -14,6 +14,7 @@
 #include "RenderingThread.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
+#include "ShowFlags/PostProcessShowFlags.h"
 #include "SCRpcRender.h"
 #include "SCLookLighting.h"
 #include "TextureResource.h"
@@ -29,7 +30,7 @@ public:
     FIntPoint GetSizeXY() const override { return FIntPoint(ChartWidth, ChartHeight); }
     const FTextureRHIRef& GetRenderTargetTexture() const override { return Resource->GetRenderTargetTexture(); }
     EDisplayOutputFormat GetDisplayOutputFormat() const override
-    { return bHDR ? EDisplayOutputFormat::HDR_ACES_1000nit_ST2084 : EDisplayOutputFormat::SDR_sRGB; }
+    { return bHDR ? EDisplayOutputFormat::HDR_ST2084 : EDisplayOutputFormat::SDR_sRGB; }
     bool GetSceneHDREnabled() const override { return bHDR; }
     float GetMaximumLuminanceInNits() const override { return bHDR ? 1000.f : 100.f; }
 private:
@@ -83,11 +84,12 @@ bool RenderChart(UWorld* World, ESceneCaptureSource Source, bool bHDR, TArray<FF
     FChartOutput Target(Resource, bHDR);
     auto Chart = FSceneViewExtensions::NewExtension<FFrozenChart>(&Target);
     FEngineShowFlags Flags(ESFIM_Game);
-    Flags.SetAntiAliasing(false);
-    Flags.SetMotionBlur(false);
-    Flags.SetBloom(false);
-    Flags.SetEyeAdaptation(false);
-    Flags.SetScreenPercentage(false);
+    FPostProcessShowFlags& PostProcess = Flags.AsMutable<FPostProcessShowFlags>();
+    PostProcess.SetAntiAliasing(false);
+    PostProcess.SetMotionBlur(false);
+    PostProcess.SetBloom(false);
+    PostProcess.SetEyeAdaptation(false);
+    PostProcess.SetScreenPercentage(false);
     FSceneViewFamilyContext Family(FSceneViewFamily::ConstructionValues(&Target, World->Scene, Flags)
         .SetTime(FGameTime::CreateUndilated(0, 1.f/30.f)));
     Family.SceneCaptureSource = Source;
@@ -108,7 +110,7 @@ bool RenderChart(UWorld* World, ESceneCaptureSource Source, bool bHDR, TArray<FF
     View->FinalPostProcessSettings.FilmGrainIntensity = 0.f;
     View->FinalPostProcessSettings.TonemappingMethod = ETonemappingMethod::HuePreservingShoulder;
     SCLookLighting::ApplyDisplayOutput(Family, *View, bNativeHDR);
-    FCanvas Canvas(&Target, nullptr, World, World->GetFeatureLevel());
+    FCanvas Canvas(&Target, nullptr, World, World->GetShaderPlatform());
     GetRendererModule().BeginRenderingViewFamily(&Canvas, &Family);
     FlushRenderingCommands();
     return Chart->bWritten && Resource->ReadFloat16Pixels(Pixels, FReadSurfaceDataFlags(RCM_MinMax)) &&

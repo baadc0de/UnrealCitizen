@@ -12,6 +12,7 @@
 #include "SCLights.h"
 #include "SCRigComponent.h"
 #include "Materials/MaterialInterface.h"
+#include "MaterialShared.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshResources.h"
 #include "Components/StaticMeshComponent.h"
@@ -860,7 +861,7 @@ bool ASCVehicle::IsInPhysicsGrid(const FVector& Bottom, const FVector& Top) cons
 
 double ASCVehicle::LowestVisibleZ(FString* OutPart) const
 {
-    // Candidates by bounds (a rig's bounds are its reference pose, a rotated part's box reaches below its surface), then
+    // Candidates by bounds (a rig's are its mesh's box moved by every bone, a rotated part's box reaches below its surface), then
     // the true lowest surface of every candidate near the bottom: a rig's CPU-skinned collision (current pose), else a
     // fine grid of vertical traces against the part's own collision; bounds only for parts without collision.
     TArray<const UPrimitiveComponent*> Parts;
@@ -870,6 +871,10 @@ double ASCVehicle::LowestVisibleZ(FString* OutPart) const
         // Only solid surfaces bear weight: parts the importer drew without shadows (glass, glow, decals, light beams) and
         // parts drawn entirely with translucent materials are skipped.
         if (!C->CastShadow) return;
+        // A rig that only carries a skeleton has no surface: what hangs on its bones is a part itself. Its bounds are its
+        // mesh's empty box at the origin moved by every bone, which a gear bone turned about a hinge far from the origin
+        // throws tens of metres below the ship.
+        if (const auto* Rig = Cast<USCRigComponent>(C); Rig && !Rig->HasRenderGeometry()) return;
         if (const auto* SM = Cast<UStaticMeshComponent>(C); SM && SM->GetStaticMesh() && SM->GetStaticMesh()->GetRenderData() &&
                                                             !SM->GetStaticMesh()->GetRenderData()->LODResources.IsEmpty())
         {

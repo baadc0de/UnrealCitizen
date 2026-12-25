@@ -7,20 +7,20 @@
 # camera; C third person, Z orbit, T teleport, F torch, LMB fire, RMB aim). The player character is prepared with the
 # scenario (WP-O1-4b-2: its own level, named by the record): the definition's "player" block picks the gender, the game
 # loadout, the weapons kept (entity class names) and whether their spare magazines are carried on the armour.
-# The engine is the SCViewer fork of UE 5.9 built from source (plan D17): -Engine, else $env:UE_ENGINE_ROOT, else
-# %USERPROFILE%\UnrealEngine-5.9-src.
+# The engine is the SCViewer fork of UE 6 (ue6-main) built from source (plan D24): -Engine, else $env:UE_ENGINE_ROOT, else
+# %USERPROFILE%\UnrealEngine-6-src.
 # Every level the record names is cooked (WP-F10: its level_digests' keys: all environments, all vehicles, the player,
 # cargo, obstacles and the terrain level), each stamp checked against StampFormat and the record's provenance.archive; no simulation pack
 # (.ucpack) is staged. -ListOnly prints the levels and their stamp results and stops (no FX check, no -Check, no
 # packaging); -SimPackCli <exe> is forwarded to the SCPrepare -Check run (a record prepared with an explicit writer) and, for a
 # record with a terrain level, must be the writer provenance.writer names (its BLAKE3; checked also with -ListOnly).
 # Usage: game/scripts/package_showcase.ps1 -Scenario golem_showcase
-#        [-Config Development|Shipping] [-Out <dir>] [-Engine <UE 5.9 source fork>] [-ListOnly] [-SimPackCli <exe>]
+#        [-Config Development|Shipping] [-Out <dir>] [-Engine <UE 6 source fork>] [-ListOnly] [-SimPackCli <exe>]
 param(
     [ValidateSet('Win64')][string]$Platform = 'Win64',
     [Parameter(Mandatory = $true)][string]$Scenario,
     [string]$Out = '',
-    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }),
+    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }),
     [string]$Config = 'Development',
     [switch]$ListOnly,
     [string]$SimPackCli = ''
@@ -38,7 +38,7 @@ $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($
 # (Windows / Win64), else -Out\Windows.
 $ArchiveDir = if ($Out.Split('\', [StringSplitOptions]::RemoveEmptyEntries) | Where-Object { $_ -like 'Windows*' -or $_ -like 'Win64*' }) { $Out } else { Join-Path $Out 'Windows' }
 if (-not (Test-Path (Join-Path $Engine 'Engine\Build\BatchFiles\RunUAT.bat'))) {
-    throw "No UE 5.9 source fork at $Engine (pass -Engine or set UE_ENGINE_ROOT)."
+    throw "No UE 6 source fork at $Engine (pass -Engine or set UE_ENGINE_ROOT)."
 }
 if (-not (Test-Path (Join-Path $Root 'plugins\NVIDIA\DLSS'))) {
     Write-Warning 'NVIDIA DLSS is not installed (scripts/install_dlss.ps1): the build anti-aliases with TSR instead of DLAA.'

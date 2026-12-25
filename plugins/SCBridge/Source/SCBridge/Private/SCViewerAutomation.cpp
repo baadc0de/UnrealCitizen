@@ -29,24 +29,28 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "InputCoreTypes.h"
+#include "PathTracingSampleAccess.h"
 #include "RenderTimer.h"
 #include "DynamicRHI.h"
 #include "SceneManagement.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
+#include "ShowFlags/LightingShowFlags.h"
 #include "UnrealClient.h"
 #include <atomic>
 
-// Reads the path tracer's accumulated sample count from the view state of path-traced views (game thread, per frame).
+// Reads the path tracer's accumulated sample count from the view state of path-traced views (rendering thread, once the view is
+// drawn).
 class FSCPathTracerProbe final : public FSceneViewExtensionBase
 {
 public:
     explicit FSCPathTracerProbe(const FAutoRegister& AutoRegister) : FSceneViewExtensionBase(AutoRegister) {}
     virtual void SetupViewFamily(FSceneViewFamily&) override {}
-    virtual void SetupView(FSceneViewFamily& Family, FSceneView& View) override
+    virtual void SetupView(FSceneViewFamily&, FSceneView&) override {}
+    virtual void PostRenderView_RenderThread(FRDGBuilder&, FSceneView& View) override
     {
 #if RHI_RAYTRACING // the path tracer and its sample count exist only with ray tracing
-        if (Family.EngineShowFlags.PathTracing && View.State) Samples = View.State->GetPathTracingSampleIndex();
+        if (View.Family->EngineShowFlags.As<FLightingShowFlags>().PathTracing && View.State) Samples = UE::PathTracingSamples::GetAccumulated(View);
 #endif
     }
     virtual void BeginRenderViewFamily(FSceneViewFamily&) override {}
@@ -891,7 +895,8 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
     {
         static const IConsoleVariable* Spp = IConsoleManager::Get().FindConsoleVariable(TEXT("r.PathTracing.SamplesPerPixel"));
         const int64 Target = Spp ? Spp->GetInt() : 1, Samples = PtProbe ? PtProbe->Samples.load() : -1;
-        if (Samples >= 0 && Samples < Target) bPtRestarted = true;
+        // The count is read once the frame is drawn, so a restart shows as 1 or more: with a target of 1 any count of this step will do.
+        if (Samples >= 0 && (Samples < Target || Target <= 1)) bPtRestarted = true;
         if (!(bPtRestarted && Samples >= Target) && Now <= WaitPtUntil) return;
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_WAITPT samples=%lld target=%lld seconds=%.1f%s"), Samples, Target, Now - WaitPtStart,
                Now > WaitPtUntil ? TEXT(" timeout") : TEXT(""));

@@ -20,7 +20,7 @@ public:
 
 private:
     /** Restrict the local player's view rect to the gap between the panels (scene centred, correct aspect). */
-    void SetPlayerViewRect(const FVector2D& Origin, const FVector2D& Size);
+    void SetPlayerViewRect(const FVector2f& Origin, const FVector2f& Size);
     TSharedRef<SWidget> MakeTopBar();
     TSharedRef<SWidget> MakeArchiveOverlay();
     TSharedRef<SWidget> MakeLoadingOverlay();
