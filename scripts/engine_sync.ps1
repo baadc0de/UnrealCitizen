@@ -104,17 +104,20 @@ function Test-Ancestor([string]$Older, [string]$Newer) {
     return ($LASTEXITCODE -eq 0)
 }
 function Get-CurrentBranch { $name = Get-EngineGitLine @('branch', '--show-current'); if ($name) { $name } else { 'no branch (detached)' } }
-# Tracked files only: the tree is full of build products, all ignored or untracked.
+# Tracked files only: the tree is full of build products, all ignored or untracked. A file that git was told to take for unchanged is not in
+# its status, and a merge that git gives up, because upstream has changed one of them, puts every one of them back as committed.
 function Assert-Clean([string]$What) {
+    $hidden = (Read-Git $Engine 'ls-files', '-v') -cmatch '^[a-z] '
+    if ($hidden) { throw "${What}: $($hidden.Count) tracked files are hidden from git status (first: $(ConvertFrom-GitPath $hidden[0].Substring(2))). Show them again (git update-index --no-assume-unchanged <file>), and commit or put back what is changed in them" }
     $dirty = @(Invoke-EngineGit @('status', '--porcelain', '--untracked-files=no'))
     if ($dirty.Count) { throw "$What needs a clean engine checkout; $($dirty.Count) tracked files are changed or unmerged (first: $($dirty[0]))" }
 }
-# The commit named by the pin that this repository's checked-out commit has; '' without one. It was promoted: only -Promote writes a pin.
+# The commit named by the pin that this repository's checked-out commit has; '' when it has none, or one of another branch. It was promoted:
+# only -Promote writes a pin. One that is there and cannot be read is an error: nobody knows how far the branch had come.
 function Get-CommittedPin {
-    Reset-ExitCode
-    $text = @(& git -C $root show HEAD:scripts/engine_pin.json 2>$null) -join "`n"
-    if ($LASTEXITCODE -ne 0) { return '' }
-    try { $pin = $text | ConvertFrom-Json } catch { return '' }
+    if (-not (Read-Git $root 'ls-tree', '--full-tree', 'HEAD', '--', 'scripts/engine_pin.json')) { return '' }
+    try { $pin = ((Read-Git $root 'show', 'HEAD:scripts/engine_pin.json') -join "`n") | ConvertFrom-Json; $why = 'it is no pin' } catch { $pin = $null; $why = $_.Exception.Message }
+    if (-not $pin -or $pin.commit -notmatch '^[0-9a-f]{40}$' -or -not $pin.branch) { throw "the committed pin (git show HEAD:scripts/engine_pin.json) cannot be read: $why. Repair it, or fetch it, first" }
     if ($pin.branch -eq $branch) { return [string]$pin.commit }
     return ''
 }
@@ -198,6 +201,7 @@ function Invoke-Build {
     # Only now: until the download those of the commit merged from are there.
     Write-Host 'ENGINE_SYNC reading every file of the engine, to compare it with the commit (some minutes)'
     $before = Get-EngineState $Engine -Read
+    if (-not $before) { throw '-Build: the files of the engine could not be read (above). Close what has them open, then -Build again. Nothing was built' }
     if ($before.Differs) { Write-Host "ENGINE_SYNC NOTE: $($before.Differs). This build is for repairing; -Promote needs one of the committed tree" }
     # The libraries the projects' editor targets link, not in git: a fresh checkout has none. First, because they fail in
     # a minute and the engine takes an hour.
@@ -247,13 +251,6 @@ function Invoke-Build {
     exit 0
 }
 
-# A path as git prints it: one with other than ASCII characters in quotation marks, its bytes in octal.
-function ConvertFrom-GitPath([string]$Path) {
-    if (-not $Path.StartsWith('"')) { return $Path }
-    $bytes = foreach ($m in [regex]::Matches($Path.Substring(1, $Path.Length - 2), '\\([0-7]{3})|\\?(.)')) { if ($m.Groups[1].Success) { [Convert]::ToByte($m.Groups[1].Value, 8) } else { [byte][char]$m.Groups[2].Value } }
-    [Text.Encoding]::UTF8.GetString([byte[]]$bytes)
-}
-
 # What a merge of Target would overwrite without a word: git asks before it replaces an untracked file, but not when .gitignore names it, and
 # upstream's names nearly everything it does not track. A file with the content that is coming is not in the way.
 function Assert-NothingInTheWay([string]$Target) {
@@ -270,7 +267,7 @@ function Assert-NothingInTheWay([string]$Target) {
             if ($here.Contains($folder)) { $folder; break } # a file where a folder is coming
             $there = $here.Contains("$folder/") -and [IO.File]::Exists("$Engine\$file") # in a repository of its own, which git lists by its folder alone
         }
-        if ($there) { if ((Get-EngineGitLine @('hash-object', '--', $file) -AllowFail) -ne (Get-EngineGitLine @('rev-parse', "${Target}:$file") -AllowFail)) { $file } }
+        if ($there) { if ((Get-EngineGitLine @('hash-object', '--', $file) -AllowFail) -ne (Get-EngineGitLine @('rev-parse', "${Target}:$file"))) { $file } }
         elseif ([IO.Directory]::Exists("$Engine\$file")) { # a folder where a file is coming
             $here | Where-Object { $_.StartsWith("$file/", [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
         }
@@ -386,6 +383,22 @@ function Invoke-Promote {
     exit 0
 }
 
+# What was built from a plugin or C# project that a merge has taken away: git ignores it, so it stays, and when no other of its kind is in the
+# folder nothing tells any more whose it is (Get-EngineState).
+function Show-Leftovers([string]$Before) {
+    $products = @{ '.uplugin' = 'Intermediate', 'Binaries'; '.csproj' = 'obj', 'uatobj', 'bin', 'uatbin' }
+    $place = '[^/]*(\.[^./]*)$', '$1' # the folder and the kind
+    $tracked = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in (Read-Git $Engine 'ls-files', '--', '*.uplugin', '*.csproj')) { $null = $tracked.Add(((ConvertFrom-GitPath $file) -replace $place)) }
+    foreach ($file in (Read-Git $Engine 'diff', '--cached', '--name-only', '--no-renames', '--diff-filter=D', $Before, '--', '*.uplugin', '*.csproj')) {
+        $file = ConvertFrom-GitPath $file
+        if (-not $tracked.Add(($file -replace $place))) { continue }
+        $folder = $file -replace '/?[^/]*$'
+        $left = @($products[[IO.Path]::GetExtension($file)] | Where-Object { Test-Path -LiteralPath "$Engine\$folder\$_" })
+        if ($left) { Write-Host "ENGINE_SYNC NOTE: upstream has removed $file, and what was built from it is still in $folder ($($left -join ', ')): delete that first, a -Build with it is not recorded for -Promote" }
+    }
+}
+
 function Invoke-ReportOrMerge {
     Update-Upstream
     $upstreamName = if ($Upstream) { $Upstream } else { "$upstreamRemote/$upstreamBranch" }
@@ -432,19 +445,22 @@ function Invoke-ReportOrMerge {
         if ($theirFiles.ContainsKey($f)) { Write-Host "ENGINE_SYNC SIGNAL licence: $f changed upstream since $($base.Substring(0, 12)). Read it before merging: a version is governed by the agreement provided with it" }
     }
     $entity = 'Engine/Plugins/EntityFramework'
+    # (A class is deprecated with a message between quotation marks, which can have brackets in it.)
+    $deprecated = 'class\s+UE_DEPRECATED\w*\([^,"]+,\s*(?:"(?:[^"\\]|\\.)*"\s*)+\)\s*(\w+_API\s+)?'
     $signals = @(
         @{ Path = "$entity/EntityFramework.uplugin"; Pattern = '"IsBetaVersion":\s*true'; Present = $true; Means = 'Scene Graph (EntityFramework) is no longer marked Beta' }
         @{ Path = "$entity/Source/EntityLevel/Public/LevelEntity.h"; Pattern = 'Temporary class'; Present = $true; Means = 'the per-level entity container no longer calls itself temporary (prep could write entities)' }
         @{ Path = "$entity/Source/Entity/Public/EntityPrefab.h"; Pattern = 'UEntityPrefab\s*:\s*public\s+UBlueprint'; Present = $true; Means = 'an entity prefab is no longer a Blueprint' }
         @{ Path = 'Engine/Source/Runtime/Mass/MassEngine/README.md'; Pattern = 'status:\s*experimental'; Present = $true; Means = 'MassEngine is no longer marked experimental (the remote-player design)' }
-        @{ Path = 'Engine/Source/Runtime/Engine/Classes/GameFramework/Actor.h'; Pattern = 'class\s+UE_DEPRECATED\([^)]*\)\s*(\w+_API\s+)?AActor\b'; Present = $false; Means = 'AActor carries a class-level deprecation (the container move)' }
-        @{ Path = 'Engine/Source/Runtime/Engine/Classes/Engine/LevelStreaming.h'; Pattern = 'class\s+UE_DEPRECATED\([^)]*\)\s*(\w+_API\s+)?ULevelStreaming\b'; Present = $false; Means = 'ULevelStreaming carries a class-level deprecation (the container move)' }
-        @{ Path = 'Engine/Source/Runtime/Engine/Classes/GameFramework/Character.h'; Pattern = 'class\s+UE_DEPRECATED\([^)]*\)\s*(\w+_API\s+)?ACharacter\b'; Present = $false; Means = 'ACharacter carries a class-level deprecation' }
+        @{ Path = 'Engine/Source/Runtime/Engine/Classes/GameFramework/Actor.h'; Pattern = "${deprecated}AActor\b"; Class = 'AActor'; Present = $false; Means = 'AActor carries a class-level deprecation (the container move)' }
+        @{ Path = 'Engine/Source/Runtime/Engine/Classes/Engine/LevelStreaming.h'; Pattern = "${deprecated}ULevelStreaming\b"; Class = 'ULevelStreaming'; Present = $false; Means = 'ULevelStreaming carries a class-level deprecation (the container move)' }
+        @{ Path = 'Engine/Source/Runtime/Engine/Classes/GameFramework/Character.h'; Pattern = "${deprecated}ACharacter\b"; Class = 'ACharacter'; Present = $false; Means = 'ACharacter carries a class-level deprecation' }
     )
     foreach ($s in $signals) {
         $text = Get-UpstreamText $s.Path
         if ($null -eq $text) { Write-Host "ENGINE_SYNC SIGNAL $($s.Path) is not in upstream any more; it was watched because: $($s.Means)" }
         elseif (($text -match $s.Pattern) -ne $s.Present) { Write-Host "ENGINE_SYNC SIGNAL $($s.Path): $($s.Means)" }
+        elseif ($s.Class -and $text -notmatch "\b$($s.Class)\s*(final\s*)?:\s*public\b") { Write-Host "ENGINE_SYNC SIGNAL $($s.Path) does not define $($s.Class) any more; it was watched because: $($s.Means)" }
     }
     $verseTemplates = @(Invoke-EngineGit @('ls-tree', '-r', '--name-only', $target, '--', 'Templates') | Where-Object { $_ -match '\.verse$' })
     if ($verseTemplates.Count) { Write-Host "ENGINE_SYNC SIGNAL Templates: $($verseTemplates.Count) Verse source files (first: $($verseTemplates[0])): a project template with Verse exists (a Verse pilot)" }
@@ -483,8 +499,10 @@ function Invoke-ReportOrMerge {
     elseif ($current -ne $candidate) { $null = Invoke-EngineGit ($noHooks + @('switch', '--quiet', '--no-overwrite-ignore', $candidate)) }
     Assert-NothingInTheWay $target # (git merge has that switch too, but heeds it only when it fast-forwards)
     $message = "Merge Epic Unreal Engine $upstreamBranch through $($target.Substring(0, 12))"
+    $from = Get-Commit 'HEAD'
     $null = Invoke-EngineGit ($noHooks + @('merge', '--no-ff', '--commit', '--no-edit', '-m', $message, $target)) -AllowFail
     $mergeCode = $LASTEXITCODE
+    Show-Leftovers $from # before the conflicts: no later step looks for them
     if ($mergeCode -ne 0) {
         $unmerged = @(Invoke-EngineGit @('diff', '--name-only', '--diff-filter=U'))
         if (-not $unmerged.Count) { throw "git merge failed without conflicts ($mergeCode): read its output above" }

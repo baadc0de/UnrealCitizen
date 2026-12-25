@@ -62,9 +62,14 @@ page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Ser
 
 **One viewer to a port, for the scripts too.** `Start-SCViewer`, and `Start-SCProcess` for a package, start nothing when a process already
 listens on the port, whether it answers or is still loading; when another one gets the port while theirs comes up, theirs is ended and
-the other left alone. A viewer that does not come up in time is ended too. `Stop-SCViewer` sends `/quit` to the port its process was
-started with, but not when another process has that port, ends nothing but that process (and the game that a package's bootstrap executable
-started), and leaves the port that `Invoke-SC` calls as its caller has set it.
+the other left alone. A viewer that does not come up in time is ended too. `Invoke-SC` calls the viewer that was started last (after a start
+that failed, the one before it), and nobody else once that one has ended. A viewer that somebody else started is called only on purpose,
+after `Set-SCRpcPort <port>`: nobody has the default port by right. It is then the process that has the port at that moment, as long as it
+lives (whoever gets the port next, when nobody has it yet). The scripts that attach (`c2-*`, `interaction-feedback`, `garage`, `ship-link`,
+`render_check`) do that with their `-Port`. Without either `Invoke-SC` sends nothing and answers `ok: false`. `Stop-SCViewer` sends `/quit` to
+the port its process was started with, naming the process, and only when Windows says that this one has the port; it ends nothing but that
+process (and the game that a package's bootstrap executable started, also when only the bootstrap has ended), and leaves the port that
+`Invoke-SC` calls as its caller has set it.
 
 ## Idle and settled
 
@@ -132,7 +137,7 @@ may call it"). Positions are world metres, rotations `[pitch, yaw, roll]` degree
 | `/grants/keys` | optional `entity` | The scene's persistent ids as this game instance derives them: `fleet` (for `entity`), `bay`, `ships` (instance, entity, ship, doors) |
 | `/grants/submit` | `kind`, `id`, `op` (`claim` \| `release` \| `use` \| `renew` \| `set`), optional `epoch` (default: observed), `value`, `wait` | A raw request (tests, e.g. an old-epoch command after a handoff): `request_id`, `admitted`, `admission_tick`, `due_tick`, `terminal`, `terminal_epoch`, `effective_tick`, `holder`; with `wait` the answer waits for the terminal (10 s) |
 | `/grants/drop_ack` | `count` (1) | The next admissions are treated as lost and the same command is retried (the gate's dropped acknowledgement) |
-| `/quit` | `code` | Exits |
+| `/quit` | `code`, `pid` | Exits; with `pid` only when that is this process (else 400) |
 
 ## State log (NDJSON)
 

@@ -1,8 +1,8 @@
 # WP-A1 A1-1 verification: the C2's audio in first person (RPC driver), with submix recordings as evidence.
-#   Import-Module viewer/scripts/rpc/SCRpc.psm1
+#   Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 #   $p = Start-SCViewer -Port 8771 -Extra '-SCLoad=CRUS_Starlifter_C2 -SCEnvironment=<hangar socpak> -SCCamera=first'
 #   Invoke-SC /wait @{ until = 'idle'; timeout_s = 1500 }
-#   viewer/scripts/rpc/c2-audio.ps1 -Port 8771 -Out <dir under out/audio>
+#   viewer/scripts/rpc/c2-audio.ps1 -Port $p.SCRpcPort -Out <dir under out/audio>
 # 1. Reverb probes: placed ambience off, one door sound posted in front of the listener in rooms of different
 #    environments, each recorded to reverb-<room>.wav (the tail after the sound ends measures the room's reverb), and
 #    again with the aux sends off to reverb-<room>-dry.wav (the dry path alone; the difference is the room's reverb).

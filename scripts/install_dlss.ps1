@@ -13,7 +13,8 @@
 # Only 8.7.2 itself is taken: every file of the two plugins is checked by content. For another release go through the fixes
 # below, then put its digests in (here and in scripts/lib/dlss.ps1).
 # Everything is unpacked, checked and changed in a temporary directory first; plugins\NVIDIA is replaced, as one
-# directory, only when that has succeeded. A zip that does not fit leaves it as it was.
+# directory, only when that has succeeded. A zip that does not fit leaves it as it was. Plugins that were changed there by hand are not
+# deleted but moved to out\install_dlss-replaced-<time>: git ignores plugins\NVIDIA, so nobody else has the change.
 #
 # Usage: powershell -File scripts/install_dlss.ps1 -Zip <path to ..._DLSS..._Plugin_vX.Y.Z.zip>
 param([Parameter(Mandatory = $true)][string]$Zip)
@@ -45,7 +46,15 @@ function Restore-Installed {
 function Clear-Swap {
     # Called with a plugins\NVIDIA in place, or none ever installed. The backup gets another name before it is deleted: what
     # is called $previous is always whole, also after a deletion that was cut short.
-    if (Test-Path -LiteralPath $previous) { [IO.Directory]::Move($previous, (Join-Path $swap ('old-' + [guid]::NewGuid().ToString('N')))) }
+    if (Test-Path -LiteralPath $previous) {
+        $edited = @($plugins | Where-Object { Test-Path -LiteralPath "$previous\$_" } | Where-Object { try { (Get-PluginDigest "$previous\$_") -ne $dlssInstalled[$_] } catch { $true } })
+        if ($edited) {
+            $kept = "$swap-replaced-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+            [IO.Directory]::Move($previous, $kept)
+            Write-Host "The $($edited -join ' and ') that was installed is not this script's: changed by hand, or installed by another version of it. Kept in $kept. Delete it when nothing in it is needed"
+        }
+        else { [IO.Directory]::Move($previous, (Join-Path $swap ('old-' + [guid]::NewGuid().ToString('N')))) }
+    }
     if (Test-Path -LiteralPath $swap) { Remove-Item -LiteralPath $swap -Recurse -Force }
 }
 

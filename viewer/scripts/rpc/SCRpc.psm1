@@ -1,17 +1,30 @@
 # SCRpc: PowerShell client of the viewer's RPC harness (WP-H1; docs/work-packages/WP-H1-rpc-harness.md).
-#   Import-Module viewer/scripts/rpc/SCRpc.psm1
+#   Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 #   $p = Start-SCViewer -Game -Extra '-SCCargoScenario=c2_hangar'  # UnrealCitizen (cargo is the game's) with -SCRpc, waits for /health
 #   Invoke-SC /wait @{ until = 'settled'; timeout_s = 600 }
 #   Invoke-SC /cargo/transfer @{ from = 'elevator'; to = 'ship'; commodity = 'organic'; scu = 32 }
 #   Stop-SCViewer $p
 # Every call returns the parsed JSON answer; an HTTP error answer (ok=false) is returned too, not thrown.
+# Invoke-SC calls the viewer that Start-SCViewer started. For one that runs already: Set-SCRpcPort 8770 (its port).
 
-$script:Base = 'http://127.0.0.1:8770'
+$script:Base = $null # nobody, until one of the two: whoever has the default port may be somebody else's
+$script:Viewer = $null # the process that had the port then, when there was one: nobody else who gets the port later is called
 
-function Set-SCRpcPort([int]$Port) { $script:Base = "http://127.0.0.1:$Port" }
+function Set-SCRpcPort([int]$Port) {
+    $script:Base = "http://127.0.0.1:$Port"
+    $script:Viewer = Get-SCHeldProcess (Get-SCPortOwner $Port | Select-Object -First 1)
+}
+
+# The process, its handle held: its id is nobody else's until that is let go. Nothing when there is none, or Windows does not let us.
+function Get-SCHeldProcess([int]$Id) {
+    if ($Id) { try { $process = Get-Process -Id $Id -ErrorAction Stop; $null = $process.Handle; $process } catch { } }
+}
 
 function Invoke-SC {
     param([Parameter(Mandatory)][string]$Path, [hashtable]$Body = @{}, [int]$TimeoutSec = 900)
+    $nobody = if (-not $script:Base) { 'no viewer is chosen: Start-SCViewer starts one, Set-SCRpcPort <port> takes one that runs' }
+              elseif ($script:Viewer -and $script:Viewer.HasExited) { "the viewer called until now (process $($script:Viewer.Id)) has ended: nothing was sent, another one can have its port" }
+    if ($nobody) { return [pscustomobject]@{ ok = $false; error = $nobody } }
     $json = $Body | ConvertTo-Json -Depth 8 -Compress
     try {
         Invoke-RestMethod -Method Post -Uri "$script:Base$Path" -Body $json -ContentType 'application/json' -TimeoutSec $TimeoutSec
@@ -59,12 +72,11 @@ function Stop-SCProcess([System.Diagnostics.Process]$Process) {
 function Start-SCProcess {
     # Starts a program that has the RPC (its arguments hold -SCRpc=<Port>) and returns the process once it answers /health on that port, or
     # throws. The port must be free, and must become this process's: otherwise the calls that follow, /quit among them, would go to somebody
-    # else's viewer. One that does not get it, or does not come up, is ended.
+    # else's viewer. One that does not get it, or does not come up, is ended, and Invoke-SC calls whom it called before.
     param([Parameter(Mandatory)][string]$FilePath, [Parameter(Mandatory)][string[]]$ArgumentList, [Parameter(Mandatory)][int]$Port,
           [string]$WindowStyle = 'Minimized', [string]$WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath, [int]$StartTimeoutSec = 300)
     $taken = @(Get-SCPortOwner $Port)
     if ($taken) { throw "port $Port is taken by process $($taken -join ', '): nothing was started. Stop that one, or pass another -Port" }
-    Set-SCRpcPort $Port
     # (A caller's $ErrorActionPreference does not reach into a module: without the catch this would go on after an error.)
     try { $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -WindowStyle $WindowStyle -WorkingDirectory $WorkingDirectory -ErrorAction Stop } catch { throw }
     $null = $p.Handle # held: its exit code can be read later, and its id is nobody else's until then
@@ -78,7 +90,13 @@ function Start-SCProcess {
             Stop-SCProcess $p
             throw "port $Port went to process $($owners -join ', ') while the viewer started here ($($p.Id)) came up: that one is left alone, this one is ended. Pass another -Port"
         }
-        if ($owners) { try { $h = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 15; if ($h.ok -and $h.pid -in $own) { return $p } } catch { } }
+        $viewer = $null
+        if ($owners) { try { $h = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 15; if ($h.ok -and $h.pid -in $own) { $viewer = Get-SCHeldProcess $h.pid } } catch { } }
+        if ($viewer) {
+            Add-Member -InputObject $p -NotePropertyName SCRpcViewer -NotePropertyValue $viewer # a package's game, $p its bootstrap executable
+            $script:Base = "http://127.0.0.1:$Port"; $script:Viewer = $viewer
+            return $p
+        }
         Start-Sleep -Milliseconds 500
     }
     Stop-SCProcess $p
@@ -114,17 +132,25 @@ function Start-SCViewer {
 
 function Stop-SCViewer {
     # Asks the viewer to quit; ends that process (and the game a package's bootstrap executable started) if it has not answered within the
-    # grace period, or not exited within another one. When the port is another process's, that one is not asked.
+    # grace period, or not exited within another one. It is asked only when Windows says that the port is its own, and by its process id: another
+    # viewer that has got the port meanwhile goes on.
     param([Parameter(Mandatory)][System.Diagnostics.Process]$Process, [int]$GraceSec = 60)
-    $selected = $script:Base
+    $selected = $script:Base, $script:Viewer
+    $viewer = if ($Process.PSObject.Properties['SCRpcViewer']) { $Process.SCRpcViewer } else { $Process } # it can outlive its bootstrap
     try {
-        if ($Process.PSObject.Properties['SCRpcPort']) { Set-SCRpcPort $Process.SCRpcPort }
-        if (-not $Process.HasExited) {
-            $own = @(Get-SCOwnProcess $Process)
-            if (-not (@(Get-SCPortOwner ([uri]$script:Base).Port) | Where-Object { $_ -notin $own })) { $null = Invoke-SC /quit -TimeoutSec ([math]::Max(1, $GraceSec)) }
+        if ($Process.PSObject.Properties['SCRpcPort']) { $script:Base = "http://127.0.0.1:$($Process.SCRpcPort)" }
+        if ($script:Base -and -not $viewer.HasExited) {
+            $script:Viewer = $viewer
+            $own = @($viewer.Id) + @(Get-SCOwnProcess $Process)
+            $owners = @(Get-SCPortOwner ([uri]$script:Base).Port)
+            if ($owners -and -not ($owners | Where-Object { $_ -notin $own })) { $null = Invoke-SC /quit @{ pid = $owners[0] } -TimeoutSec ([math]::Max(1, $GraceSec)) }
         }
-    } finally { $script:Base = $selected } # another viewer's, when its caller has chosen that one since
-    if (-not $Process.WaitForExit($GraceSec * 1000)) { Stop-SCProcess $Process; return 'killed' }
+    } finally { $script:Base, $script:Viewer = $selected } # another viewer's, when its caller has chosen that one since
+    if (-not $viewer.WaitForExit($GraceSec * 1000) -or -not $Process.WaitForExit($GraceSec * 1000)) {
+        Stop-SCProcess $Process
+        if (-not $viewer.HasExited) { Stop-Process -Id $viewer.Id -Force -Confirm:$false -ErrorAction SilentlyContinue }
+        return 'killed'
+    }
     "exit=$($Process.ExitCode)"
 }
 

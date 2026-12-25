@@ -104,7 +104,7 @@ try {
     $r = Check $Base
     Expect "$level's stamp from another build: -Check refuses" ($r.Exit -ne 0 -and $r.Line -match 'was prepared from archive build 00000000') $r.Line
     $ErrorActionPreference = 'Continue' # the refusal is a throw in the child: its exit code is what is checked
-    $list = & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\package_showcase.ps1" -Scenario $Base -ListOnly 2>&1 | ForEach-Object { "$_" }
+    $list = & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\package_showcase.ps1" -Engine $Engine -Scenario $Base -ListOnly 2>&1 | ForEach-Object { "$_" }
     $stale = ($list | Where-Object { $_ -like 'LEVEL STALE*' }) -join ' | '
     Expect '... package_showcase.ps1 -ListOnly refuses' ($LASTEXITCODE -ne 0 -and $stale -match [regex]::Escape($level)) $stale
     $r = Prepare $Base
@@ -112,7 +112,7 @@ try {
     Expect "the next prep rebuilds $level (not kept)" ($r.Exit -eq 0 -and -not $kept -and (Get-Content $stamp)[1] -eq $build) "$($r.Line) ($($r.Seconds) s)"
     $r = Check $Base
     Expect "... then -Check passes" ($r.Exit -eq 0) $r.Line
-    $list = & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\package_showcase.ps1" -Scenario $Base -ListOnly 2>&1 | ForEach-Object { "$_" }
+    $list = & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\package_showcase.ps1" -Engine $Engine -Scenario $Base -ListOnly 2>&1 | ForEach-Object { "$_" }
     Expect '... and -ListOnly' ($LASTEXITCODE -eq 0) (($list | Where-Object { $_ -like 'LISTED*' }) -join '')
 } finally { Pop-Location }
 if ($script:failures) { Note "FAIL $($script:failures) check(s) ($OutDir)"; exit 1 }

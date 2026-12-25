@@ -178,7 +178,12 @@ public:
     bool Update() override
     {
         ISocketSubsystem* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
-        if (Index >= Cases.Num()) { Run->Close(); return true; }
+        if (Index >= Cases.Num())
+        {
+            Test->TestFalse(TEXT("no case has asked the engine to exit"), IsEngineExitRequested());
+            Run->Close();
+            return true;
+        }
         const FRpcCase& C = Cases[Index];
         if (!Socket)
         {
@@ -632,6 +637,9 @@ bool FSCRpcServerTest::RunTest(const FString&)
     Cases.Add({TEXT("POST /console"), TEXT("POST"), TEXT("/console"), TEXT("{\"cmd\":\"stat fps\"}"), TEXT(""), 400, 2, TEXT("a world")});
     Cases.Add({TEXT("POST /mark"), TEXT("POST"), TEXT("/mark"), TEXT("{\"note\":\"SCRpcServerTests\"}"), TEXT(""), 200, 2, TEXT("\"ok\":true")});
     Cases.Add({TEXT("POST /health"), TEXT("POST"), TEXT("/health"), TEXT("{}"), TEXT(""), 200, 2, TEXT("\"ok\":true")});
+    // Meant for another process, which had the port a moment ago: this one goes on (and answers here at all).
+    Cases.Add({TEXT("POST /quit for another process"), TEXT("POST"), TEXT("/quit"), TEXT("{\"pid\":4}"), TEXT(""), 400, 2, TEXT("not 4")});
+    Cases.Add({TEXT("GET /health after it"), TEXT("GET"), TEXT("/health"), TEXT(""), TEXT(""), 200, 2, TEXT("\"ok\":true")});
     ADD_LATENT_AUTOMATION_COMMAND(FRpcCases(this, Run, MoveTemp(Cases)));
     return true;
 }

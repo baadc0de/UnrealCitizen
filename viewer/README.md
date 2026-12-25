@@ -613,7 +613,7 @@ jobs), idle / settled events, warnings and anomalies, rotated by size (`-SCState
 Desktop non-Shipping builds only. The routes and records are in `docs/work-packages/WP-H1-rpc-harness.md`.
 
 ```powershell
-Import-Module viewer/scripts/rpc/SCRpc.psm1
+Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 $p = Start-SCViewer -Game -Extra '-SCCargoScenario=c2_hangar'   # UnrealCitizen (cargo is the game's), off screen; -Visible for a window
 Invoke-SC /wait @{ until = 'settled'; timeout_s = 900 }
 Invoke-SC /cargo/transfer @{ from = 'elevator'; to = 'ship'; commodity = 'organic'; scu = 32 }
@@ -622,6 +622,7 @@ Stop-SCViewer $p
 ```
 
 A port that a process already listens on is refused, with its process id: `-Port` takes another one, for a second viewer beside the first.
+`Invoke-SC` calls the viewer started last; for one that runs already, say so first: `Set-SCRpcPort 8770`.
 
 `game/scripts/rpc/explore.ps1 -Scenario <name> -Steps N -Seed S [-Video]` is the exploratory stability run (seeded
 random scene changes, checked after every step; report in `out/h1/`).

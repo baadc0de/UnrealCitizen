@@ -12,7 +12,7 @@ if (-not $Shots) { $Shots = Join-Path $root 'viewer\reference\shots.json' }
 # Absolute: the viewer resolves the screenshot path against its own working directory, not this shell's.
 $Out = if ($Out) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out) } else { Join-Path $root 'out\reference' }
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
-Set-SCRpcPort $Port
+if ($Attach) { Set-SCRpcPort $Port }
 
 $list = Read-ReferenceShots $Shots
 if ($Id) {

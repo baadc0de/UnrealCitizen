@@ -15,11 +15,11 @@ function Reset-ExitCode { $global:LASTEXITCODE = 9009 }
 
 # What the environment adds to the command line of a build or an editor: UE-CmdLineArgs to the editor's, UBT_EXTRA_ARGS to
 # UnrealBuildTool's, the next four to Visual C++'s compiler and linker, RUSTFLAGS to rustc's; SCBridge.Build.cs reads the last two. With one
-# of them a run is another than the one a record speaks of.
+# of them a run is another than the one a record speaks of. Their names alone: what is printed goes into a pull request, and a value can
+# hold a password.
 function Get-EnvironmentSwitches {
     foreach ($name in 'UE-CmdLineArgs', 'UBT_EXTRA_ARGS', 'CL', '_CL_', 'LINK', '_LINK_', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'SC_SPIKE', 'SC_SPIKE_RAW_SERIALIZE') {
-        $value = [Environment]::GetEnvironmentVariable($name)
-        if ($value) { "`$env:$name=$value" }
+        if ([Environment]::GetEnvironmentVariable($name)) { "`$env:$name" }
     }
 }
 
@@ -28,13 +28,19 @@ function Get-EnvironmentSwitches {
 function Read-Git([string]$Repository, [string[]]$GitArgs) {
     $ErrorActionPreference = 'Continue'
     Reset-ExitCode
-    $all = @(& git -C $Repository -c core.longpaths=true -c core.safecrlf=false -c advice.addEmbeddedRepo=false @GitArgs 2>&1)
+    $all = @(& git -C $Repository -c core.quotepath=true -c core.longpaths=true -c core.safecrlf=false -c advice.addEmbeddedRepo=false @GitArgs 2>&1)
     $code = $LASTEXITCODE
     $said = @($all | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() })
     if ($code -ne 0) { throw "git $($GitArgs[0]) failed ($code) in ${Repository}: $($said -join ' ')" }
     $unread = @($said -match 'could not open directory')
     if ($unread) { throw "git $($GitArgs[0]) in ${Repository}: $($unread[0])" }
     return , @($all | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] })
+}
+# A path as git prints it: one with other than ASCII characters in quotation marks, its bytes in octal.
+function ConvertFrom-GitPath([string]$Path) {
+    if (-not $Path.StartsWith('"')) { return $Path }
+    $bytes = foreach ($m in [regex]::Matches($Path.Substring(1, $Path.Length - 2), '\\([0-7]{3})|\\?(.)')) { if ($m.Groups[1].Success) { [Convert]::ToByte($m.Groups[1].Value, 8) } else { [byte][char]$m.Groups[2].Value } }
+    [Text.Encoding]::UTF8.GetString([byte[]]$bytes)
 }
 
 # What git does not track in the engine's folders is the commit's all the same when a tracked manifest names it (what Setup.bat
@@ -65,9 +71,12 @@ namespace EngineEvidence {
             var same = new bool[paths.Length];
             var degree = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = System.Math.Max(4, System.Environment.ProcessorCount / 2) };
             System.Threading.Tasks.Parallel.For(0, paths.Length, degree, i => {
-                using (var hash = new System.Security.Cryptography.SHA1Cng())
-                using (var file = new System.IO.FileStream(paths[i], System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete, 1 << 20, System.IO.FileOptions.SequentialScan))
-                    same[i] = System.BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "").Equals(sha1[i], System.StringComparison.OrdinalIgnoreCase);
+                try {
+                    using (var hash = new System.Security.Cryptography.SHA1Cng())
+                    using (var file = new System.IO.FileStream(paths[i], System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete, 1 << 20, System.IO.FileOptions.SequentialScan))
+                        same[i] = System.BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "").Equals(sha1[i], System.StringComparison.OrdinalIgnoreCase);
+                }
+                catch (System.Exception e) { throw new System.IO.IOException(paths[i] + ": " + e.Message); }
             });
             return same;
         }
@@ -75,7 +84,7 @@ namespace EngineEvidence {
 }
 '@ -ReferencedAssemblies System.Core -ErrorAction Stop
     }
-    , [EngineEvidence.Files]::Match($Paths, $Sha1)
+    try { , [EngineEvidence.Files]::Match($Paths, $Sha1) } catch { throw $_.Exception.GetBaseException().Message } # (of a crowd, the first)
 }
 
 # A tracked file whose bytes are not the commit's although git status, which goes by size and time, does not list it; '' when there is
@@ -97,7 +106,12 @@ function Get-UnseenChange([string]$Engine) {
             # Upstream has files with line ends that its own .gitattributes would take out: git calls each of them changed in a new
             # index. The same bytes are the same file.
             $entry, $file = $line -split "`t", 2
-            if ([string](& git -C $Engine hash-object --no-filters -- $file) -ne $entry.Split(' ')[2]) { return $file }
+            $status = $entry.Split(' ')
+            if ($status[4] -eq 'D') { return $file }
+            Reset-ExitCode
+            $here = [string](& git -C $Engine hash-object --no-filters -- $file)
+            if ($LASTEXITCODE -ne 0) { throw "git cannot read $file" }
+            if ($here -ne $status[2]) { return $file }
         }
         return ''
     }
@@ -190,7 +204,8 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
 function Get-ChangedDownload([string]$Engine) {
     $ErrorActionPreference = 'Stop'
     $wanted = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($m in [regex]::Matches([IO.File]::ReadAllText("$Engine\Engine\Build\Commit.gitdeps.xml"), '<File Name="([^"]*)" Hash="([^"]*)"')) { $wanted[$m.Groups[1].Value] = $m.Groups[2].Value }
+    $written = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal) # to the tool a name in other upper and lower case is another file
+    foreach ($m in [regex]::Matches([IO.File]::ReadAllText("$Engine\Engine\Build\Commit.gitdeps.xml"), '<File Name="([^"]*)" Hash="([^"]*)"')) { $wanted[$m.Groups[1].Value] = $m.Groups[2].Value; $null = $written.Add($m.Groups[1].Value) }
     $known = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $look = New-Object Collections.Generic.List[object]
     if (Test-Path -LiteralPath "$Engine\.uedependencies") {
@@ -198,7 +213,7 @@ function Get-ChangedDownload([string]$Engine) {
             $name, $hash, $own, $time = $m.Groups[1, 2, 3, 4].Value
             $null = $known.Add($name)
             $path = "$Engine\$([Net.WebUtility]::HtmlDecode($name))"
-            if ([IO.File]::Exists($path) -and -not ($hash -eq $own -and $wanted[$name] -eq $own -and [string][IO.File]::GetLastWriteTimeUtc($path).Ticks -eq $time)) {
+            if ([IO.File]::Exists($path) -and -not ($hash -eq $own -and $written.Contains($name) -and $wanted[$name] -eq $own -and [string][IO.File]::GetLastWriteTimeUtc($path).Ticks -eq $time)) {
                 $look.Add([pscustomobject]@{ Name = $name; Path = $path; Sha1 = $own })
             }
         }
@@ -230,7 +245,7 @@ function Test-DownloadMissing([string]$Engine) {
 
 # This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not, and those
 # git ignores too: UnrealBuildTool and cargo compile a source file whatever .gitignore says. (Line ends as git takes them: LF and CRLF are
-# one content.) Problem: why these files cannot be the ones a record speaks of, or ''. Call it under the locks: its files are the same each
+# one content, but in a new file of StarBreaker, which counts byte for byte.) Problem: why these files cannot be the ones a record speaks of, or ''. Call it under the locks: its files are the same each
 # time. Left out, each by its place:
 $projectApart = @(
     # the documents, the pin, which -Promote writes, with what a killed one left of it, and the input bindings the editor writes for the
@@ -294,6 +309,11 @@ function Get-ProjectState([string]$Root) {
             # A repository of its own in here (a plugin somebody cloned) is one entry, its commit, whatever its files are.
             $nested = @((Read-Git $repository 'ls-files', '--stage') -match '^160000 ')
             if ($nested) { return & $because "$repository holds a repository of its own, whose files git does not compare: $(($nested[0] -split "`t", 2)[1])" }
+            foreach ($file in $unknown) { # byte for byte, as build.rs reads these: with other line ends they are another exporter too
+                $stream = [IO.File]::OpenRead("\\?\$repository\$(ConvertFrom-GitPath $file)".Replace('/', '\'))
+                $sha = [Security.Cryptography.SHA256]::Create()
+                try { $trees += [BitConverter]::ToString($sha.ComputeHash($stream)) } finally { $sha.Dispose(); $stream.Dispose() }
+            }
             $trees += [string](Read-Git $repository 'write-tree')[0]
         }
     }

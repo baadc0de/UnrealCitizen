@@ -17,7 +17,6 @@ param([int]$Port = 8770, [int]$Cycles = 10, [string]$OutDir = '', [string]$Trave
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
-Set-SCRpcPort $Port
 if (-not $OutDir) { $OutDir = "$root\out\n1b\lifetime-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 # Resolved as PowerShell does (relative, drive-relative or absolute, against the current location), not the process's.
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)

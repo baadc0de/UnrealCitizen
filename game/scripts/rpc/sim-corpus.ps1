@@ -8,9 +8,9 @@ param([int]$Port = 8770, [string]$OutDir = '', [switch]$NoStart, [switch]$KeepRu
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
-Set-SCRpcPort $Port
+if ($NoStart) { Set-SCRpcPort $Port }
 if (-not $OutDir) { $OutDir = "$root\out\n1b\corpus-$(Get-Date -Format yyyyMMdd-HHmmss)" }
-$OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
 # uc-bot, the canonical Windows build (its own target directory: target/x86_64-pc-windows-msvc).

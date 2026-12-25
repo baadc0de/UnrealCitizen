@@ -300,7 +300,7 @@ once an ordinary cook carries Verse).
   run, prep commandlet or `-game` launch of this work package mounted any of the three.
 - **After the port is green:** the spike below; then the part index.
 - **Signals, looked for at every engine sync.** The report of `scripts/engine_sync.ps1` prints a SIGNAL line when one of
-  these changes: the class deprecations, the "Temporary" and Blueprint markers of `LevelEntity.h` and `EntityPrefab.h`,
+  these changes: the class deprecations (or the class is not in its header any more), the "Temporary" and Blueprint markers of `LevelEntity.h` and `EntityPrefab.h`,
   the plugin's Beta and MassEngine's experimental mark, a Verse file under `Templates`. What each would open, with what
   the script cannot see and a person reads (*by hand*):
   - a class-level deprecation on `AActor`, `ACharacter` or `ULevelStreaming`: the container and game-mode move;
@@ -352,10 +352,10 @@ same two for its whole run (the engine's together with the tests of other checko
 | Call | Does |
 | --- | --- |
 | (no switch) | Fetches and reports: commits to take, how many of our files changed upstream, whether a trial merge conflicts (in git's object store: the checkout is not touched), whether the checkout is at the pin. The only ref it writes is `origin/ue6-main`. |
-| `-Merge` | Merges upstream into the candidate, which starts again from the branch when it holds nothing the branch lacks; `-Upstream <commit>` stops at a named commit when upstream's head is broken. Conflicts: exit 2 and the list. A file of the checkout that git does not track and that a file from upstream would overwrite is named, and nothing is merged: git does not ask when `.gitignore` names the file, and upstream's names nearly everything. Runs none of the checkout's hooks: the one that Setup.bat registers runs GitDependencies, with `--force` when Setup.bat was given that. |
+| `-Merge` | Merges upstream into the candidate, which starts again from the branch when it holds nothing the branch lacks; `-Upstream <commit>` stops at a named commit when upstream's head is broken. Conflicts: exit 2 and the list. A file of the checkout that git does not track and that a file from upstream would overwrite is named, and nothing is merged: git does not ask when `.gitignore` names the file, and upstream's names nearly everything. Tracked files hidden from `git status` (assume-unchanged) stop it too: git gives a merge up when upstream has changed one of them, and puts every one back as committed. What was built from a plugin or a C# project that upstream has removed is named: delete it before `-Build`, which leaves no record with it. Runs none of the checkout's hooks: the one that Setup.bat registers runs GitDependencies, with `--force` when Setup.bat was given that. |
 | `-Build` | Binary dependencies, the repository's two Rust libraries, `ShaderCompileWorker`, `UnrealEditor`, then `UnrealCitizenEditor` and `SCViewerEditor`, then the fork's own tests (`System.Renderer.SCViewer`); logs under `out/engine-sync/`. Stops, with nothing downloaded or built, when a file that GitDependencies would replace, delete or take for its own is not what it downloaded: a repair made in one, or a file of one's own where upstream now has a download. |
 | the gates | `scripts/ue_tests.ps1 -Full` (both projects: the viewer's is left out only when the engine is a clean checkout of the commit that both the base's pin and this checkout's name; the verdict says when the engine is not this checkout's pin), and what the change needs (AGENTS.md "Testing"). |
-| `-Promote [-Push]` | Fetches upstream, so that the pin names the upstream commit it really contains (`-NoFetch`: as last fetched), writes the backup bundle, moves `scviewer/6.x` forward to the candidate, then writes the pin; `-Push`, given on the owner's word, sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit; in a shallow clone, whose history cannot answer; when the existing backup cannot be read; and when the pin, in its file or as committed, the existing backup or (with `-Push`) the fork's branch is at a commit this one does not contain: an engine checkout that is behind takes none of them back. In that order, each step whole or not at all: a run that is killed or refused leaves nothing without a backup, and `-Promote` again completes it. The commit that this repository's committed pin names was promoted already, here or on another machine: for it `-Promote` asks for no record and completes what is missing, `scviewer/6.x` in this engine checkout, the backup and, with `-Push`, the fork. |
+| `-Promote [-Push]` | Fetches upstream, so that the pin names the upstream commit it really contains (`-NoFetch`: as last fetched), writes the backup bundle, moves `scviewer/6.x` forward to the candidate, then writes the pin; `-Push`, given on the owner's word, sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit; in a shallow clone, whose history cannot answer; when the existing backup or the committed pin cannot be read; and when the pin, in its file or as committed, the existing backup or (with `-Push`) the fork's branch is at a commit this one does not contain: an engine checkout that is behind takes none of them back. In that order, each step whole or not at all: a run that is killed or refused leaves nothing without a backup, and `-Promote` again completes it. The commit that this repository's committed pin names was promoted already, here or on another machine: for it `-Promote` asks for no record and completes what is missing, `scviewer/6.x` in this engine checkout, the backup and, with `-Push`, the fork. |
 
 The records below are there against mistakes, a forgotten build, a test run that is out of date, a repair nobody committed; not
 against somebody who hides a change. `-Build` and `scripts/ue_tests.ps1 -Full` each leave a record of the engine commit they passed on
@@ -367,10 +367,11 @@ this repository's part itself.) Files that git ignores count too, because Unreal
 `.gitignore` says; what is built, prepared, cached or set per machine is left out by its place (the list is in the script; none of what
 is compared comes into the repository's object store), and a
 StarBreaker that lies here without its `.git` is compared like the rest. As a repository of its own it counts with its commit, its
-documents and the names of its uncommitted new files too: the exporter's identity, compiled in and part of every cache key, is made of them. NVIDIA's plugins are the exception, which git
+documents and the names and very bytes of its uncommitted new files too: the exporter's identity, compiled in and part of every cache key, is made of them. NVIDIA's plugins are the exception, which git
 ignores and both projects compile. They must be what `scripts/install_dlss.ps1` of this checkout installs (their digests are in
 `scripts/lib/dlss.ps1`), at the test and at the promotion: a repair made in `plugins/NVIDIA` by hand would not reach the other
-checkouts, and without the plugins nobody would have seen whether they still build. `-Full` says either in its verdict.
+checkouts, and without the plugins nobody would have seen whether they still build. `-Full` says either in its verdict. (The installer
+keeps such a repair, in `out/install_dlss-replaced-<time>`, when it replaces the plugins.)
 
 No record is written for a checkout that moved, or whose files at the end of the run are not those of its start, for a `-Build` narrowed by
 `-EngineTargets` or `-EngineTests`, for either with further switches (from the environment: `UE-CmdLineArgs`, `UBT_EXTRA_ARGS`, `SC_SPIKE*`, those of the compilers; for `-Full` also `-Extra`, `-ExtraArgs`), for a `-Full` without the
@@ -388,7 +389,10 @@ otherwise: about 13 s. So a file replaced
 under its old time is found before anything is built or promoted, not by the test run.
 
 Both trees are looked at twice, when the step begins and when it ends: a file that somebody changes and puts back in between is
-not noticed, so leave the two checkouts alone while a step runs. Settings files that neither git nor the
+not noticed, so leave the two checkouts alone while a step runs. And what is compared are the sources, not what was built from them.
+UnrealBuildTool and cargo go by times: when a source was edited and built, and then put back from a copy that kept its old time
+(Explorer, `Copy-Item` and a renamed backup do that), the objects of the edit stay, and count as the commit's. Put a source back with git,
+which gives it a new time. Settings files that neither git nor the
 manifest knows (in `Engine/Config`, `BuildConfiguration.xml`) are the machine's and are not looked at. The other gates a change needs are
 named in its pull request; the script does not know them.
 

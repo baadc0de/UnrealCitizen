@@ -142,11 +142,12 @@ scripts/starbreaker.sh entity export Gladius out/gladius.glb --lod 1 --mip 2   #
 Driving the app from scripts (Windows):
 
 ```powershell
-Import-Module viewer/scripts/rpc/SCRpc.psm1
+Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 $p = Start-SCViewer -Game -Extra '-SCCargoScenario=hull_a_space'   # UnrealCitizen, off screen; -Visible for a window
 Invoke-SC /wait @{ until = 'settled'; timeout_s = 900 }
 Invoke-SC /screenshot @{ name = 'space' }
 Stop-SCViewer $p
+# For a viewer that runs already: Set-SCRpcPort 8770, then Invoke-SC
 game/scripts/rpc/explore.ps1 -Scenario hull_a_hangar -Steps 40 -Seed 1   # exploratory stability run
 ```
 
