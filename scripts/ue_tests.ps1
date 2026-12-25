@@ -51,7 +51,7 @@
 # -Promote accepts only an engine commit this gate passed on, or the one the committed pin names already. The record never
 # changes the verdict here. -Full holds that script's locks for its whole run: it does not start beside a sync step, or beside another -Full of this checkout. Not
 # recorded, though judged like any other, and the run says so: one with further switches (-Extra, -ExtraArgs, or from the
-# environment: UE-CmdLineArgs, UBT_EXTRA_ARGS, SC_SPIKE*, those of cargo and the compilers; their names are printed, never a value), one without NVIDIA's DLSS as scripts/install_dlss.ps1 installs it, one of the game project
+# environment: UE-CmdLineArgs, UBT_*, those of cargo and the compilers; their names are printed, never a value), one without NVIDIA's DLSS as scripts/install_dlss.ps1 installs it, one of the game project
 # alone, one on an engine whose files are not its commit's, and one during which the engine or this repository's files changed. Leave the
 # checkout alone meanwhile: a file changed and put back during the run is not noticed.
 param(

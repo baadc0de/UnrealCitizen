@@ -1,5 +1,4 @@
 using UnrealBuildTool;
-using System;
 public class SCBridge : ModuleRules
 {
     public SCBridge(ReadOnlyTargetRules Target) : base(Target)
@@ -16,8 +15,6 @@ public class SCBridge : ModuleRules
         // -SCPlayerDemo's built-in route (SCViewerAutomation), in both apps.
         RuntimeDependencies.Add("$(PluginDir)/Resources/Routes/player-demo.txt");
         PrivateDependencyModuleNames.AddRange(new[] { "Json", "StaticMeshDescription", "RenderCore", "RHI", "PhysicsCore", "Chaos", "ChaosCore", "GeometryCore", "ImageWrapper", "Projects", "Slate", "SlateCore", "InputCore", "ApplicationCore", "Niagara", "NiagaraShader", "XmlParser", "AudioMixer", "AudioExtensions", "SignalProcessing", "Synthesis", "AssetRegistry", "Renderer" });
-        PublicDefinitions.Add("SC_SPIKE=" + (Environment.GetEnvironmentVariable("SC_SPIKE") == "1" ? "1" : "0"));
-        PublicDefinitions.Add("SC_SPIKE_RAW_SERIALIZE=" + (Environment.GetEnvironmentVariable("SC_SPIKE_RAW_SERIALIZE") == "1" ? "1" : "0"));
         if (Target.bBuildEditor)
             PrivateDependencyModuleNames.AddRange(new[] { "TargetPlatform", "NaniteBuilder", "MeshBuilder", "MeshUtilities" });
         // Native p4k picker (WP-V1 startup screen): DesktopPlatform is a Developer module, absent from Shipping.

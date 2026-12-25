@@ -188,9 +188,9 @@ Nanite, Lumen GI/reflections, HWRT, VSM, distance fields and Vulkan SM6 are conf
 ```bash
 viewer/scripts/build.sh SCViewerEditor
 viewer/scripts/build.sh SCViewer                 # expected RulesError for Spike A
-SC_SPIKE_RAW_SERIALIZE=1 viewer/scripts/build.sh SCViewerEditor -NoUBTMakefiles
+viewer/scripts/build.sh SCViewerEditor -ProjectDefine:SC_SPIKE=1 -ProjectDefine:SC_SPIKE_RAW_SERIALIZE=1
                                              # expected link failure for Spike D
-viewer/scripts/build.sh SCViewerEditor -NoUBTMakefiles  # restore working probe
+viewer/scripts/build.sh SCViewerEditor -ProjectDefine:SC_SPIKE=1  # restore working probe
 viewer/scripts/run_spike.sh save                  # build, cook, save, then quit
 viewer/scripts/run_spike.sh load                  # fresh process: load and trace
 ```
@@ -410,7 +410,7 @@ Use these scripts with `UnrealEditor-Cmd -run=pythonscript -script=<absolute scr
 
 The old WP-U0 spike is quarantined behind `SC_SPIKE` (off by default). To reproduce
 it, explicitly rebuild with
-`SC_SPIKE=1 viewer/scripts/build.sh SCViewerEditor -NoUBTMakefiles`, then use
+`viewer/scripts/build.sh SCViewerEditor -ProjectDefine:SC_SPIKE=1`, then use
 `run_spike.sh`. Restore the default importer build afterward.
 
 Evidence, exact acceptance commands, input-revision notes and GPU TODOs are in

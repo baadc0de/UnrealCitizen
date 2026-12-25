@@ -177,7 +177,7 @@ function Invoke-Build {
     # The binaries git does not hold (Setup.bat's download), for the commit that is checked out: -Merge does not fetch them.
     $deps = Join-Path $Engine 'Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe'
     if (-not (Test-Path -LiteralPath $deps)) { throw "no GitDependencies.exe under $Engine (run Setup.bat there once)" }
-    $changedHere = @(Get-ChangedDownload $Engine)
+    $changedHere = @(Get-ChangedDownload $Engine $deps)
     if ($changedHere) { throw "-Build: $($changedHere.Count) files in places of Setup.bat's download are not what it downloaded: $(($changedHere | Select-Object -First 10) -join ', '). GitDependencies would replace them, or take them for its own. Move them away, then -Build again. Nothing was downloaded or built" }
     $gone = Read-Git $Engine 'diff', '--name-only', '--diff-filter=D'
     Push-Location $Engine
@@ -259,7 +259,7 @@ function Assert-NothingInTheWay([string]$Target) {
     $coming = @(Read-Git $Engine 'diff', '--name-only', '--no-renames', '--diff-filter=A', 'HEAD', $Target | ForEach-Object { $_ } | Where-Object { $theirs.Contains($_) } | ForEach-Object { ConvertFrom-GitPath $_ })
     if (-not $coming.Count) { return }
     $here = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($file in (Read-Git $Engine 'ls-files', '--others')) { $null = $here.Add($(if ($file.StartsWith('"')) { ConvertFrom-GitPath $file } else { $file })) }
+    foreach ($file in (Read-GitPath $Engine 'ls-files', '--others')) { $null = $here.Add($file) }
     $lost = @(foreach ($file in $coming) {
         $there = $here.Contains($file)
         for ($folder = $file; -not $there -and ($at = $folder.LastIndexOf('/')) -gt 0) {

@@ -8,29 +8,35 @@
 # Invoke-SC calls the viewer that Start-SCViewer started. For one that runs already: Set-SCRpcPort 8770 (its port).
 
 $script:Base = $null # nobody, until one of the two: whoever has the default port may be somebody else's
-$script:Viewer = $null # the process that had the port then, when there was one: nobody else who gets the port later is called
+$script:Viewer = $null # the process that had the port then, or when a call first found one there: nobody else who gets the port later is called
 
 function Set-SCRpcPort([int]$Port) {
     $script:Base = "http://127.0.0.1:$Port"
     $script:Viewer = Get-SCHeldProcess (Get-SCPortOwner $Port | Select-Object -First 1)
 }
 
-# The process, its handle held: its id is nobody else's until that is let go. Nothing when there is none, or Windows does not let us.
+# The process, its handle held: its id is nobody else's until that is let go. Nothing when there is none, or Windows does not let us (the handle
+# is empty then; PowerShell throws nothing).
 function Get-SCHeldProcess([int]$Id) {
-    if ($Id) { try { $process = Get-Process -Id $Id -ErrorAction Stop; $null = $process.Handle; $process } catch { } }
+    if ($Id) { try { $process = Get-Process -Id $Id -ErrorAction Stop; if ($process.Handle) { $process } } catch { } }
 }
 
 function Invoke-SC {
     param([Parameter(Mandatory)][string]$Path, [hashtable]$Body = @{}, [int]$TimeoutSec = 900)
+    if ($script:Base -and -not $script:Viewer) {
+        $owner = Get-SCPortOwner ([uri]$script:Base).Port | Select-Object -First 1
+        $script:Viewer = Get-SCHeldProcess $owner
+    }
     $nobody = if (-not $script:Base) { 'no viewer is chosen: Start-SCViewer starts one, Set-SCRpcPort <port> takes one that runs' }
-              elseif ($script:Viewer -and $script:Viewer.HasExited) { "the viewer called until now (process $($script:Viewer.Id)) has ended: nothing was sent, another one can have its port" }
+              elseif (-not $script:Viewer -and $owner) { "process $owner has port $(([uri]$script:Base).Port), but Windows does not let this session hold it (another user's, or one with more rights), so it could not be told from a later one: nothing was sent. Call it from a session like its own" }
+              elseif (-not $script:Viewer) { "nobody listens on port $(([uri]$script:Base).Port) yet: nothing was sent" }
+              elseif ($script:Viewer.HasExited) { "the viewer called until now (process $($script:Viewer.Id)) has ended: nothing was sent, another one can have its port" }
     if ($nobody) { return [pscustomobject]@{ ok = $false; error = $nobody } }
     $json = $Body | ConvertTo-Json -Depth 8 -Compress
     # The harness does nothing for a request that names another process: the one called until now can live on, its session ended and its port
     # somebody else's.
-    $for = if ($script:Viewer) { @{ 'X-SC-Process' = [string]$script:Viewer.Id } } else { @{} }
     try {
-        Invoke-RestMethod -Method Post -Uri "$script:Base$Path" -Headers $for -Body $json -ContentType 'application/json' -TimeoutSec $TimeoutSec
+        Invoke-RestMethod -Method Post -Uri "$script:Base$Path" -Headers @{ 'X-SC-Process' = [string]$script:Viewer.Id } -Body $json -ContentType 'application/json' -TimeoutSec $TimeoutSec
     } catch {
         $r = $_.Exception.Response
         if ($r -and $_.ErrorDetails.Message) { return $_.ErrorDetails.Message | ConvertFrom-Json }

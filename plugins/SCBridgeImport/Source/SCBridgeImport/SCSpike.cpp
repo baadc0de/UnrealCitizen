@@ -1,3 +1,9 @@
+#ifndef SC_SPIKE // see SCBridgeImportModule.cpp
+#define SC_SPIKE 0
+#endif
+#ifndef SC_SPIKE_RAW_SERIALIZE
+#define SC_SPIKE_RAW_SERIALIZE 0
+#endif
 #if SC_SPIKE && WITH_EDITOR
 // WP-U0 synthetic feasibility probes. No Star Citizen data or importer policy lives here.
 #include "CoreMinimal.h"
