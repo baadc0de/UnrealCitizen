@@ -56,11 +56,13 @@ public:
         const int32 Set = PerPixel && !View.bIsOfflineRender ? PerPixel->GetInt() : -1;
         Target = FMath::Max(Set > -1 ? Set : int32(View.FinalPostProcessSettings.PathTracingSamplesPerPixel), 1);
         Samples = UE::PathTracingSamples::GetAccumulated(View);
+        ++Frames;
 #endif
     }
     virtual void BeginRenderViewFamily(FSceneViewFamily&) override {}
     std::atomic<int64> Target{1};
     std::atomic<int64> Samples{-1}; // written after Target
+    std::atomic<int64> Frames{0};   // path-traced views read so far (written last)
 };
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCViewerAutomation, Log, All);
@@ -837,6 +839,7 @@ void FSCViewerAutomation::RunStep(USCViewerSubsystem& S, const FStep& Step)
         // Hold the route until the path tracer has accumulated its full sample count, at most <seconds>.
         if (!PtProbe) PtProbe = FSceneViewExtensions::NewExtension<FSCPathTracerProbe>();
         PtProbe->Samples = -1;
+        PtFramesBefore = PtProbe->Frames;
         bPtRestarted = false;
         WaitPtStart = Now;
         WaitPtUntil = Now + (Words.IsValidIndex(1) ? FCString::Atod(*Words[1]) : 600.0);
@@ -902,7 +905,16 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
         const int64 Samples = PtProbe ? PtProbe->Samples.load() : -1, Target = PtProbe ? PtProbe->Target.load() : 1;
         // The count is read once the frame is drawn, so a restart shows as 1 or more: with a target of 1 any count of this step will do.
         if (Samples >= 0 && (Samples < Target || Target <= 1)) bPtRestarted = true;
-        if (!(bPtRestarted && Samples >= Target) && Now <= WaitPtUntil) return;
+        // A ship or hangar still on its way (sc.Load leaves the old one in the picture until it is there): the wait starts over.
+        if (PtProbe && S.IsBusy())
+        {
+            PtFramesBefore = PtProbe->Frames;
+            bPtRestarted = false;
+        }
+        // Nothing has changed since the last finished image: it is this view's. A step that changed the view at once shows
+        // within the frames that were already on their way when the wait began, and one or two more.
+        const bool bSettled = PtProbe && PtProbe->Frames.load() - PtFramesBefore > 10;
+        if (!((bPtRestarted || bSettled) && Samples >= Target) && Now <= WaitPtUntil) return;
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_WAITPT samples=%lld target=%lld seconds=%.1f%s"), Samples, Target, Now - WaitPtStart,
                Now > WaitPtUntil ? TEXT(" timeout") : TEXT(""));
         WaitPtUntil = 0;

@@ -178,9 +178,11 @@ These changes are more than a new address:
 - **The RPC listener's address** (security). `FHttpServerModule::SetListenerBindAddress` is gone. The harness now puts
   `(Port=<port>,BindAddress=127.0.0.1)` in front of `[HTTPServer.Listeners] ListenerOverrides` in the running process's
   configuration, keeping what else an entry for the port sets, reads it back, and does not start without it; then it
-  starts the port's listener anew, because one that is already running keeps its address (`WP-H1`).
+  starts the port's listener anew, because one that is already running keeps its address (`WP-H1`). Once the listener
+  has started, the ini's own value is put back: a changed one would be saved to the user's ini with the next change to it.
   `SCBridge.Rpc.Server` first has another listener on the port at 127.0.0.2, opens the port in the ini both ways, by
-  default address and by an entry for the port, and checks that neither 127.0.0.2 nor a network adapter answers.
+  default address and by an entry for the port, and checks that neither 127.0.0.2 nor a network adapter answers, that
+  the listener returns on the same address when it is stopped and started, and that a save writes nothing of the pin.
 - **The Niagara spawn-info value is a budget.** `fx.Niagara.Stateless.MaxSpawnInfos` no longer limits what the engine
   simulates; `SCFxBuild` still sizes an effect's loops to it, so built effects do not change. Whether to drop it (loops
   of long-lived effects could be shorter, at a cost per spawn info) is a separate decision: it changes built effects and
@@ -331,11 +333,12 @@ not used on our branches: they write an unbuilt merge, or discard our commits.
 | `-Merge` | Merges upstream into the candidate; `-Upstream <commit>` stops at a named commit when upstream's head is broken. Conflicts: exit 2 and the list. |
 | `-Build` | Binary dependencies, the repository's two Rust libraries, `ShaderCompileWorker`, `UnrealEditor`, then `UnrealCitizenEditor` and `SCViewerEditor`, then the fork's own tests (`System.Renderer.SCViewer`); logs under `out/engine-sync/`. |
 | the gates | `scripts/ue_tests.ps1 -Full` (both projects, since the engine is not the base's pin), and what the change needs (AGENTS.md "Testing"). |
-| `-Promote [-Push]` | Fast-forwards `scviewer/6.x` to the candidate, writes the backup bundle, then the pin; `-Push` sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit; undone if the bundle cannot be written. |
+| `-Promote [-Push]` | Writes the backup bundle, moves `scviewer/6.x` forward to the candidate, then writes the pin; `-Push` sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit. In that order, each step whole or not at all: a run that is killed or refused leaves nothing without a backup, and `-Promote` again completes it. |
 
 `-Build` and `scripts/ue_tests.ps1 -Full` each leave a record of the engine commit they passed on
 (`out/engine-sync/build.json`, `tests.json`; `scripts/lib/engine_evidence.ps1`), and withdraw it when they start again. No
-record is written for a tree with changed tracked files or source files git does not know, for a checkout that moved
+record is written for a tree with changed tracked files or source files that are not the commit's (ignored ones included;
+what Setup.bat downloads is compared with the tracked manifest's hashes), for a checkout that moved
 during the run, or for a `-Build` narrowed by `-EngineTargets` or `-EngineTests`. The other gates a
 change needs are named in its pull request; the script does not know them.
 
@@ -360,8 +363,9 @@ scheduled run is not set up by this work package: it starts hour-long builds on 
 owner's to schedule.
 
 **Backup.** A bundle of `scviewer/6.x` against `origin/ue6-main` is kept beside the engine checkout
-(`%USERPROFILE%\UnrealEngine-6-src.bundles`), renewed and verified at each promotion before the pin is written: the
-private GitHub fork is deleted by GitHub if the account's link to Epic's organisation ends (section 1.3).
+(`%USERPROFILE%\UnrealEngine-6-src.bundles`), renewed and verified at each promotion before the branch moves: the
+private GitHub fork is deleted by GitHub if the account's link to Epic's organisation ends (section 1.3). Restore into
+any clone that has `ue6-main`: `git fetch <bundle> HEAD:scviewer/6.x`.
 
 ## 7. Verification
 

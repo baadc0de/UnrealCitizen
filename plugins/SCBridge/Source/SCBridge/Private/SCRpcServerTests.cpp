@@ -53,6 +53,7 @@ struct FRpcServerRun
     FString SavedBind;
     bool bHadBind = false;
     TArray<FString> SavedOverrides;
+    bool bDirty = false; // the engine ini had changes to save before this test
 
     void Close()
     {
@@ -63,6 +64,7 @@ struct FRpcServerRun
         GConfig->SetString(ListenersSection, TEXT("DefaultBindAddress"), bHadBind ? *SavedBind : TEXT("localhost"), GEngineIni);
         if (SavedOverrides.IsEmpty()) GConfig->RemoveKey(ListenersSection, OverridesKey, GEngineIni);
         else GConfig->SetArray(ListenersSection, OverridesKey, SavedOverrides, GEngineIni);
+        if (FConfigFile* Ini = GConfig->FindConfigFile(GEngineIni)) Ini->Dirty = bDirty;
         FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(ListenersSection)});
         Rpc.Reset();
         Game.Reset();
@@ -196,6 +198,17 @@ bool FSCRpcPolicyTest::RunTest(const FString&)
         TestTrue(*FString::Printf(TEXT("%s is loopback"), Host), IsLoopbackHost(Host));
     for (const TCHAR* Host : {TEXT("127.0.0.1.example.com"), TEXT("example.com:127"), TEXT("10.0.0.1:8770"), TEXT("")})
         TestFalse(*FString::Printf(TEXT("'%s' is not loopback"), Host), IsLoopbackHost(Host));
+
+    // The listener's pin: an entry in front of every other, with what else the entry in force for the port says.
+    const FString Address = TEXT("127.0.0.1");
+    const TArray<FString> Foreign{TEXT("(Port=1,BindAddress=any)"), TEXT(" (Port=8770,BindAddress=any,ConnectionsBacklogSize=7) "), TEXT("(Port=8770,BufferSize=9)")};
+    TestFalse(TEXT("an entry with another address is no pin"), IsPinned(Foreign, 8770, Address));
+    const TArray<FString> With = Pin(Foreign, 8770, Address);
+    TestTrue(TEXT("pinned"), IsPinned(With, 8770, Address));
+    TestTrue(*FString::Printf(TEXT("the pin keeps the settings of the entry it replaces (%s)"), *With[0]),
+             With.Num() == 4 && With[0].StartsWith(TEXT("(Port=8770,BindAddress=127.0.0.1,")) && With[0].Contains(TEXT("ConnectionsBacklogSize=7")) && !With[0].Contains(TEXT("BufferSize=9")));
+    TestTrue(TEXT("what is pinned stays as it is"), Pin(With, 8770, Address) == With);
+    TestTrue(TEXT("a port without an entry"), Pin({}, 8770, Address) == TArray<FString>{TEXT("(Port=8770,BindAddress=127.0.0.1)")});
     return true;
 }
 
@@ -209,6 +222,7 @@ bool FSCRpcServerTest::RunTest(const FString&)
 
     Run->bHadBind = GConfig->GetString(ListenersSection, TEXT("DefaultBindAddress"), Run->SavedBind, GEngineIni);
     GConfig->GetArray(ListenersSection, OverridesKey, Run->SavedOverrides, GEngineIni);
+    if (const FConfigFile* Ini = GConfig->FindConfigFile(GEngineIni)) Run->bDirty = Ini->Dirty;
     auto Configure = [&Run](const TCHAR* DefaultBind, const FString& Entry) {
         GConfig->SetString(ListenersSection, TEXT("DefaultBindAddress"), DefaultBind, GEngineIni);
         TArray<FString> Overrides = Run->SavedOverrides;
@@ -240,6 +254,12 @@ bool FSCRpcServerTest::RunTest(const FString&)
     // not follow it, and must keep what else the entry says.
     Configure(TEXT("any"), FString::Printf(TEXT("(Port=%d,BindAddress=any,ConnectionsBacklogSize=7)"), Run->Port));
 
+    TArray<FString> Configured;
+    GConfig->GetArray(ListenersSection, OverridesKey, Configured, GEngineIni);
+    FConfigFile* Ini = GConfig->FindConfigFile(GEngineIni);
+    if (!TestNotNull(TEXT("the engine ini"), Ini)) { Run->Close(); return false; }
+    Ini->Dirty = false; // Close puts it back
+
     Run->Poke = MakeShared<FPokeExtension>();
     SCRpcExtensions::Add(TEXT("SCRpcServerTests"), Run->Poke.ToSharedRef());
     Run->Game.Reset(NewObject<UGameInstance>(GEngine));
@@ -250,11 +270,23 @@ bool FSCRpcServerTest::RunTest(const FString&)
         return false;
     }
 
-    TArray<FString> Pinned;
-    GConfig->GetArray(ListenersSection, OverridesKey, Pinned, GEngineIni);
-    TestTrue(*FString::Printf(TEXT("the pin comes first and keeps the entry's other settings (%s)"), Pinned.IsEmpty() ? TEXT("none") : *Pinned[0]),
-             !Pinned.IsEmpty() && Pinned[0].StartsWith(FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.1,"), Run->Port))
-                 && Pinned[0].Contains(TEXT("ConnectionsBacklogSize=7")));
+    // The pin is this process's and only while the listener starts: nothing of it can reach the ini on disk, whatever saves
+    // the file later. (The text a save writes, whether or not one is due.)
+    TArray<FString> After;
+    GConfig->GetArray(ListenersSection, OverridesKey, After, GEngineIni);
+    TestTrue(TEXT("the ini's own entries are back"), After == Configured);
+    TestFalse(TEXT("the ini needs a save no more than before"), bool(Ini->Dirty));
+    FString Saved;
+    const bool bSaveAll = Ini->bCanSaveAllSections;
+    Ini->bCanSaveAllSections = true; // else a save writes only the sections the engine lists
+    Ini->WriteToString(Saved, Ini->Branch ? Ini->Branch->IniPath : FString()); // the path the engine saves it under: what differs from the inis below it
+    Ini->bCanSaveAllSections = bSaveAll;
+    TestTrue(TEXT("a save writes the ini's own entry"), Saved.Contains(FString::Printf(TEXT("(Port=%d,BindAddress=any"), Run->Port)));
+    TestFalse(TEXT("a save does not write the pin"), Saved.Contains(FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.1"), Run->Port)));
+
+    // Something stops and starts the listener: it comes back on the same address.
+    FHttpServerModule::Get().StopListener(Run->Port);
+    TestTrue(TEXT("the listener starts again"), FHttpServerModule::Get().StartListener(Run->Port).IsValid());
 
     // (1) 127.0.0.1 only: neither the address the port was open on nor this machine's network addresses answer.
     TestFalse(TEXT("127.0.0.2 does not answer any more"), Answers(*Other));

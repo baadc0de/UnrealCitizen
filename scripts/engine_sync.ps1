@@ -48,9 +48,11 @@ param(
     [switch]$NoFetch,
     [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' })
 )
-# git and the build tools report through exit codes and write progress to stderr, which Windows PowerShell 5.1 would
-# turn into terminating errors under ErrorActionPreference=Stop: cmdlets stop on errors through this script's own
-# table of defaults (not the session's), and Invoke-EngineGit, which that table reaches too, sets Continue for itself.
+# git and the build tools report through exit codes and write progress to stderr, which Windows PowerShell 5.1 turns into
+# terminating errors under ErrorActionPreference=Stop. So this script runs under Continue, also when its caller's is Stop,
+# and cmdlets stop on errors through this script's own table of defaults (not the session's). That table reaches
+# Invoke-EngineGit too, which sets Continue for itself.
+$ErrorActionPreference = 'Continue'
 $PSDefaultParameterValues = @{ '*:ErrorAction' = 'Stop' }
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 . (Join-Path $PSScriptRoot 'lib\engine_evidence.ps1')
@@ -59,6 +61,13 @@ if (@($Merge, $Build, $Promote | Where-Object { $_ }).Count -gt 1) { throw 'one 
 if ($Push -and -not $Promote) { throw '-Push goes with -Promote' }
 if ($Upstream -and -not $Merge) { throw '-Upstream goes with -Merge' }
 if (-not (Test-Path -LiteralPath (Join-Path $Engine '.git'))) { throw "no engine checkout at $Engine (pass -Engine or set UE_ENGINE_ROOT)" }
+# One name for both branches would merge upstream straight into the one the pin names, past -Build, the gates and -Promote.
+if ($Branch -eq $Candidate) { throw "-Branch and -Candidate are both ${Branch}: upstream is merged into the candidate, and only -Promote moves the branch" }
+if ($ForkRemote -eq $UpstreamRemote) { throw "-ForkRemote and -UpstreamRemote are both ${ForkRemote}: nothing is ever pushed to upstream" }
+foreach ($name in $Branch, $Candidate) {
+    $null = & git check-ref-format "refs/heads/$name"
+    if ($LASTEXITCODE -ne 0 -or $name -match '^(refs|heads)/') { throw "'$name' is not a branch's short name" }
+}
 
 # git in the engine checkout: its lines as an array; throws on a non-zero exit unless -AllowFail (then see $LASTEXITCODE).
 function Invoke-EngineGit {
@@ -77,6 +86,7 @@ function Get-EngineGitLine {
     return ''
 }
 function Get-Commit([string]$Ref) {
+    if ($Ref -eq $Branch -or $Ref -eq $Candidate) { $Ref = "refs/heads/$Ref" } # never a tag or a remote of that name
     $sha = Get-EngineGitLine @('rev-parse', '--verify', '--quiet', "$Ref^{commit}") -AllowFail
     if ($LASTEXITCODE -ne 0 -or -not $sha) { return $null }
     return $sha
@@ -85,7 +95,7 @@ function Test-Ancestor([string]$Older, [string]$Newer) {
     $null = Invoke-EngineGit @('merge-base', '--is-ancestor', $Older, $Newer) -AllowFail
     return ($LASTEXITCODE -eq 0)
 }
-function Get-CurrentBranch { (Get-EngineGitLine @('rev-parse', '--abbrev-ref', 'HEAD')) }
+function Get-CurrentBranch { $name = Get-EngineGitLine @('branch', '--show-current'); if ($name) { $name } else { 'no branch (detached)' } }
 # Tracked files only: the tree is full of build products, all ignored or untracked.
 function Assert-Clean([string]$What) {
     $dirty = @(Invoke-EngineGit @('status', '--porcelain', '--untracked-files=no'))
@@ -101,9 +111,8 @@ if (-not (Get-Commit $Branch) -and -not (Get-Commit $Candidate)) { throw "the en
 if ($Build) {
     # What is checked out is what is built: the candidate after -Merge, or the branch itself (a fresh machine).
     $head = Get-Commit 'HEAD'
-    $before = Start-EngineEvidence $root $Engine 'build'
+    $null = Start-EngineEvidence $root $Engine 'build'
     $partial = $PSBoundParameters.ContainsKey('EngineTargets') -or $PSBoundParameters.ContainsKey('EngineTests')
-    if ($before.Differs) { Write-Host "ENGINE_SYNC NOTE: $($before.Differs). This build is for repairing; -Promote needs one of the committed tree" }
     Write-Host "ENGINE_SYNC build branch=$(Get-CurrentBranch) commit=$($head.Substring(0, 12))"
     $logDir = Join-Path $root ("out\engine-sync\{0}-{1}" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $head.Substring(0, 12))
     $null = New-Item -ItemType Directory -Force -Path $logDir
@@ -114,6 +123,9 @@ if ($Build) {
     Push-Location $Engine
     try { & $deps --force *> (Join-Path $logDir 'gitdependencies.log'); $code = $LASTEXITCODE } finally { Pop-Location }
     if ($code -ne 0) { throw "GitDependencies failed ($code): $logDir\gitdependencies.log" }
+    # Only now: the download also removes and restores files, and until then those of the commit merged from are there.
+    $before = Get-EngineState $Engine
+    if ($before.Differs) { Write-Host "ENGINE_SYNC NOTE: $($before.Differs). This build is for repairing; -Promote needs one of the committed tree" }
     # The libraries the projects' editor targets link, not in git: a fresh checkout has none. First, because they fail in
     # a minute and the engine takes an hour.
     foreach ($script in 'game\scripts\build_ucsim.ps1', 'scripts\build_ffi.ps1') {
@@ -173,32 +185,44 @@ if ($Promote) {
     $contained = (Get-EngineGitLine @('merge-base', $head, $upstreamRef))
     $why = Get-EngineEvidenceProblem $root $head
     if ($why) { throw "-Promote: $why" }
-    # The branch is moved to the checked-out commit, and no file is written: switching to the old branch and forward
-    # again would leave every changed source newer than what was just built from it, an hour of rebuilding.
-    if ($current -eq $Candidate) { $null = Invoke-EngineGit @('switch', '--quiet', '-C', $Branch) }
-    # A bundle of what the branch has and upstream does not, beside the engine checkout: the copy of our commits that
-    # depends on no hosted fork. Restore into any clone that has upstream: git fetch <bundle> <Branch>:<Branch>.
-    # It comes before the pin and the push, and nothing is promoted without it. Written under another name first, so a
-    # failure leaves the previous bundle in place.
+    # Not by moving a branch another worktree has checked out: its files would silently be another commit's.
+    if ($current -ne $Branch -and @(Invoke-EngineGit @('worktree', 'list', '--porcelain')) -contains "branch refs/heads/$Branch") { throw "$Branch is checked out in another worktree of the engine (git worktree list)" }
+    # The order, for a run that ends anywhere (killed, or refused): first the backup, of exactly the commit that was
+    # checked, then the branch, then the pin, then the push. Each is done whole or not at all, a later one never stands
+    # without the earlier ones, and running -Promote again completes what is missing.
+    # The backup is a bundle of what the commit has and upstream does not, beside the engine checkout: the copy of our
+    # commits that depends on no hosted fork. Restore into any clone that has upstream: git fetch <bundle> HEAD:<Branch>.
     $bundleDir = "$($Engine.TrimEnd('\', '/')).bundles"
     $bundle = Join-Path $bundleDir (($Branch -replace '[\\/]', '-') + '.bundle')
     try {
         $null = New-Item -ItemType Directory -Force -Path $bundleDir
-        $null = Invoke-EngineGit @('bundle', 'create', '--quiet', "$bundle.new", "$upstreamRef..$Branch")
+        # What a run that was killed here left: git does not write where its lock file is. (A live one holds it: this fails then.)
+        foreach ($left in "$bundle.new.lock", "$bundle.new") { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Force } }
+        $null = Invoke-EngineGit @('bundle', 'create', '--quiet', "$bundle.new", "$upstreamRef..HEAD")
         $null = Invoke-EngineGit @('bundle', 'verify', '--quiet', "$bundle.new")
-        Move-Item -LiteralPath "$bundle.new" -Destination $bundle -Force
+        $holds = Get-EngineGitLine @('bundle', 'list-heads', "$bundle.new")
+        if ($holds -ne "$head HEAD") { throw "the bundle holds '$holds', not ${head}: the checkout moved" }
+        Move-FileInto "$bundle.new" $bundle
     }
     catch {
         Write-Host "ENGINE_SYNC verdict=NO_BACKUP: $($_.Exception.Message)"
-        # Back to the candidate (the same commit: no file is written), and the branch to where it was.
-        if ($current -eq $Candidate) {
-            $null = Invoke-EngineGit @('switch', '--quiet', $Candidate)
-            $null = if ($old) { Invoke-EngineGit @('branch', '--quiet', '--force', $Branch, $old) } else { Invoke-EngineGit @('branch', '--quiet', '-D', $Branch) }
-        }
         Write-Host "ENGINE_SYNC nothing was promoted: $Branch, the pin and the previous bundle are as they were, nothing was pushed. Make $bundleDir writable, then -Promote again"
         exit 1
     }
-    Write-Host "ENGINE_SYNC bundle: $bundle ($upstreamRef..$Branch)"
+    Write-Host "ENGINE_SYNC bundle: $bundle ($upstreamRef..$($head.Substring(0, 12)))"
+    # The branch goes to the checked commit only from where it was when it was compared with it (update-ref refuses
+    # otherwise; zeros: it must not exist). Then the checkout is on it, at the same commit: no file is written, where
+    # switching to the old branch and forward again would leave every changed source newer than what was just built from it.
+    try {
+        if ($old -ne $head) { $null = Invoke-EngineGit @('update-ref', '-m', 'engine_sync.ps1 -Promote', "refs/heads/$Branch", $head, $(if ($old) { $old } else { '0' * 40 })) }
+        if ($current -ne $Branch) { $null = Invoke-EngineGit @('switch', '--quiet', $Branch) }
+    }
+    catch {
+        $at = Get-Commit $Branch
+        Write-Host "ENGINE_SYNC verdict=NOT_MOVED: $($_.Exception.Message)"
+        Write-Host "ENGINE_SYNC $Branch is at $(if ($at) { $at.Substring(0, 12) } else { 'no commit' }), the checkout on $(Get-CurrentBranch); the pin is unchanged and nothing was pushed. -Promote again when the cause above is gone"
+        exit 1
+    }
     $pin = [ordered]@{
         branch        = $Branch
         commit        = $head
@@ -207,7 +231,7 @@ if ($Promote) {
         upstream_date = Get-ShortDate $contained
         promoted      = (Get-Date -Format 'yyyy-MM-dd')
     }
-    try { [IO.File]::WriteAllText($pinPath, (($pin | ConvertTo-Json) + "`n"), (New-Object Text.UTF8Encoding $false)) }
+    try { Set-FileText $pinPath (($pin | ConvertTo-Json) + "`n") }
     catch {
         Write-Host "ENGINE_SYNC verdict=NO_PIN: $($_.Exception.Message)"
         Write-Host "ENGINE_SYNC $Branch is at $($head.Substring(0, 12)) in the engine checkout, but the pin is unchanged and nothing was pushed. Make scripts/engine_pin.json writable, then -Promote again"
@@ -215,7 +239,7 @@ if ($Promote) {
     }
     Write-Host "ENGINE_SYNC promoted $Branch $(if ($old) { $old.Substring(0, 12) } else { '(new)' }) -> $($head.Substring(0, 12)) (upstream $($contained.Substring(0, 12)) of $($pin.upstream_date)); pin written: scripts/engine_pin.json"
     if ($Push) {
-        $null = Invoke-EngineGit @('push', $ForkRemote, "${Branch}:${Branch}")
+        $null = Invoke-EngineGit @('push', $ForkRemote, "${head}:refs/heads/$Branch")
         Write-Host "ENGINE_SYNC pushed $Branch to $ForkRemote"
     }
     else { Write-Host "ENGINE_SYNC not pushed (give -Push, or: git -C `"$Engine`" push $ForkRemote $Branch)" }
@@ -229,10 +253,12 @@ if ($Upstream -and -not (Test-Ancestor $target $upstreamRef)) { throw "-Upstream
 
 # The side under test: a candidate that holds work the branch does not have yet, else the branch.
 $candidateCommit = Get-Commit $Candidate
-$ours = if ($candidateCommit -and (-not (Get-Commit $Branch) -or -not (Test-Ancestor $candidateCommit $Branch))) { $Candidate } else { $Branch }
-$base = (Get-EngineGitLine @('merge-base', $ours, $target))
-$behind = [int](Get-EngineGitLine @('rev-list', '--count', "$ours..$target"))
-$oursFiles = @(Invoke-EngineGit @('diff', '--no-renames', '--name-only', $base, $ours))
+$branchCommit = Get-Commit $Branch
+$ours = if ($candidateCommit -and (-not $branchCommit -or -not (Test-Ancestor $candidateCommit $branchCommit))) { $Candidate } else { $Branch }
+$oursCommit = Get-Commit $ours
+$base = (Get-EngineGitLine @('merge-base', $oursCommit, $target))
+$behind = [int](Get-EngineGitLine @('rev-list', '--count', "$oursCommit..$target"))
+$oursFiles = @(Invoke-EngineGit @('diff', '--no-renames', '--name-only', $base, $oursCommit))
 $theirFiles = @{}
 foreach ($f in @(Invoke-EngineGit @('diff', '--no-renames', '--name-only', $base, $target))) { $theirFiles[$f] = $true }
 $both = @($oursFiles | Where-Object { $theirFiles.ContainsKey($_) })
@@ -284,7 +310,7 @@ if (-not $Merge) {
     if ($behind -eq 0) { Write-Host 'ENGINE_SYNC verdict=UP_TO_DATE'; exit 0 }
     # A trial merge in git's object store: no file in the checkout is touched. Files both sides changed are read
     # from the remote when the clone is a partial one.
-    $trial = @(Invoke-EngineGit @('merge-tree', '--write-tree', '--name-only', '--no-messages', $ours, $target) -AllowFail)
+    $trial = @(Invoke-EngineGit @('merge-tree', '--write-tree', '--name-only', '--no-messages', $oursCommit, $target) -AllowFail)
     $code = $LASTEXITCODE
     if ($code -eq 0) { Write-Host "ENGINE_SYNC verdict=MERGES_CLEANLY ($($both.Count) of our files change underneath us: a clean merge is not a build)" }
     elseif ($code -eq 1) {
@@ -301,7 +327,7 @@ Assert-Clean '-Merge'
 if ($behind -eq 0) { Write-Host 'ENGINE_SYNC verdict=UP_TO_DATE (nothing to merge)'; exit 0 }
 $current = Get-CurrentBranch
 if ($current -ne $Branch -and $current -ne $Candidate) { throw "-Merge starts from $Branch or $Candidate; the checkout is on $current" }
-if ($ours -eq $Branch) { $null = Invoke-EngineGit @('switch', '--quiet', '-C', $Candidate, $Branch) }
+if ($ours -eq $Branch) { $null = Invoke-EngineGit @('switch', '--quiet', '-C', $Candidate, $branchCommit) }
 elseif ($current -ne $Candidate) { $null = Invoke-EngineGit @('switch', '--quiet', $Candidate) }
 $message = "Merge Epic Unreal Engine $UpstreamBranch through $($target.Substring(0, 12))"
 $null = Invoke-EngineGit @('merge', '--no-ff', '--no-edit', '-m', $message, $target) -AllowFail

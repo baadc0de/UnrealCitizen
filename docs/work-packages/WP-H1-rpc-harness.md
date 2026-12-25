@@ -38,7 +38,9 @@ page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Ser
   files, buffer sizes) is kept in the pin. Without the pin the server does not start (`RPC_SERVER not started`, an
   error). A listener reads that configuration only when it starts, so the port's listener is then started anew: one that
   another module had already opened, on whatever address, answers on 127.0.0.1 alone from there on. No other port is
-  touched. A request whose caller is not a loopback address, or is unknown, is refused as well (403).
+  touched. The entry is in the configuration only while the listener starts, so that no later save writes it to the
+  user's ini; the engine's HTTP server keeps what it read, and the listener's address with it, until a change of that
+  section is announced (a hotfix). A request whose caller is not a loopback address, or is unknown, is refused as well (403).
 - Routes that change state accept POST with a JSON body only; `/health`, `/state` and `/catalog` also answer GET.
   Anything else is refused with 405 and runs nothing. Every route an application registers (`SCRpcExtension.h`:
   `/cargo/*`, `/ship/*`, `/garage/*`, `/sim/*` ...) is a route that changes state, those that only read included.

@@ -41,6 +41,7 @@
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectArray.h"
 #include "UnrealClient.h"
@@ -599,58 +600,58 @@ private:
     FHttpResultCallback CurrentDone; // the request an application route is handling (ISCRpcHost::Defer)
 
     // ------------------------------------------------------------------------------------------------ http
-    /** An entry of ListenerOverrides as the engine reads it. */
-    static FString Unwrapped(const FString& Entry) { return Entry.TrimStartAndEnd().Replace(TEXT("("), TEXT("")).Replace(TEXT(")"), TEXT("")); }
-    /** The entry the engine applies to InPort: the first that names it (FHttpServerConfig::GetListenerConfig). */
-    static const FString* FindOverride(const TArray<FString>& Overrides, int32 InPort)
-    {
-        return Overrides.FindByPredicate([InPort](const FString& Entry) {
-            uint32 Named = 0;
-            return FParse::Value(*Unwrapped(Entry), TEXT("Port="), Named) && Named == uint32(InPort);
-        });
-    }
-    static bool IsPinned(const TArray<FString>& Overrides, int32 InPort)
-    {
-        const FString* Own = FindOverride(Overrides, InPort);
-        FString Address;
-        return Own && FParse::Value(*Unwrapped(*Own), TEXT("BindAddress="), Address) && Address == BindAddress;
-    }
-
-    /** Pins the listener of InPort to BindAddress. A listener takes its address from [HTTPServer.Listeners] of the engine
-     *  ini each time it starts: the section's defaults, then the first ListenerOverrides entry that names its port
-     *  (FHttpListener::StartListening). The pin is such an entry, put in front of every other in this process's
-     *  configuration, and holds for each start of the listener until that configuration is unloaded or rebuilt. An entry
-     *  the ini already has for the port keeps its other settings (TLS files, buffers): they follow the address in the pin.
-     *  False when the entry the engine would apply afterwards does not name BindAddress. */
-    static bool PinListener(int32 InPort)
+    /** Opens the listener of InPort on BindAddress and returns its router; null when that cannot be had.
+     *  A listener takes its address from [HTTPServer.Listeners] of the engine ini each time it starts: the section's
+     *  defaults, then the first ListenerOverrides entry that names its port (FHttpListener::StartListening). The pin is such
+     *  an entry, and it is in this process's configuration only while the listener starts: a changed value that stayed there
+     *  would be written to the user's ini by the next save of the file, whatever made it, and bind that port on the
+     *  next run without the harness too. The HTTP server keeps what it read until the section is announced as changed, so
+     *  the listener also comes back on BindAddress when something stops and starts it.
+     *  The listener starts anew, so that it reads the pin whoever opened the port first: GetHttpRouter would hand out the
+     *  router of a listener another module already runs here, on that module's address. Routes such a module bound stay,
+     *  from this machine only. Only this port is started, never every listener of the process. */
+    static TSharedPtr<IHttpRouter> OpenPinned(int32 InPort)
     {
         const TCHAR* Section = TEXT("HTTPServer.Listeners");
         const TCHAR* Key = TEXT("ListenerOverrides");
-        if (!GConfig) return false;
-        TArray<FString> Overrides;
-        GConfig->GetArray(Section, Key, Overrides, GEngineIni);
-        if (!IsPinned(Overrides, InPort))
+        FConfigFile* File = GConfig ? GConfig->FindConfigFile(GEngineIni) : nullptr;
+        if (!File)
         {
-            FString Rest;
-            if (const FString* Own = FindOverride(Overrides, InPort))
-            {
-                Rest = Own->TrimStartAndEnd();
-                Rest.RemoveFromStart(TEXT("("));
-                Rest.RemoveFromEnd(TEXT(")"));
-                Rest.InsertAt(0, TEXT(",")); // a setting's first value counts, so the pin's port and address do
-            }
-            Overrides.Insert(FString::Printf(TEXT("(Port=%d,BindAddress=%s%s)"), InPort, BindAddress, *Rest), 0);
-            // The entry belongs to this run: writing it leaves the ini as saved or unsaved as it was.
-            FConfigFile* File = GConfig->FindConfigFile(GEngineIni);
-            const bool bWasDirty = File && File->Dirty;
-            GConfig->SetArray(Section, Key, Overrides, GEngineIni);
-            if (File) File->Dirty = bWasDirty;
+            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER no engine configuration to pin the listener of port %d in"), InPort);
+            return nullptr;
         }
-        // The HTTP server keeps the section's values until it hears that the section changed.
+        TArray<FString> Before;
+        GConfig->GetArray(Section, Key, Before, GEngineIni);
+        // As written in the ini (Before has its %GAMEDIR% and the like filled in): what is put back.
+        TArray<FString> Written;
+        if (const FConfigSection* Found = File->FindSection(Section))
+        {
+            TArray<const FConfigValue*> Values;
+            Found->MultiFindPointer(Key, Values, true);
+            for (const FConfigValue* Value : Values) Written.Add(Value->GetSavedValue());
+        }
+        const bool bPin = !SCRpcPolicy::IsPinned(Before, InPort, BindAddress);
+        const bool bWasDirty = File->Dirty;
+        if (bPin) GConfig->SetArray(Section, Key, SCRpcPolicy::Pin(Before, InPort, BindAddress), GEngineIni);
+        ON_SCOPE_EXIT
+        {
+            if (!bPin) return;
+            if (Written.IsEmpty()) GConfig->RemoveKey(Section, Key, GEngineIni);
+            else GConfig->SetArray(Section, Key, Written, GEngineIni);
+            File->Dirty = bWasDirty;
+        };
+        // The HTTP server reads the section again once it hears that it changed: here, and not when the ini's own value is back.
         FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(Section)});
         TArray<FString> Applied;
         GConfig->GetArray(Section, Key, Applied, GEngineIni);
-        return IsPinned(Applied, InPort);
+        if (!SCRpcPolicy::IsPinned(Applied, InPort, BindAddress))
+        {
+            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER the listener of port %d could not be pinned to %s"), InPort, BindAddress);
+            return nullptr;
+        }
+        FHttpServerModule& Http = FHttpServerModule::Get();
+        Http.StopListener(InPort);
+        return Http.StartListener(InPort);
     }
 
     void StartHttp(int32 InPort)
@@ -659,20 +660,10 @@ private:
         // Loopback whatever [HTTPServer.Listeners] says (VIEW-1): a machine whose ini opens its HTTP servers to the
         // network (Remote Control, a web UI) must not open /console, /quit and file writes with them. Without the pin
         // there is no server. Dispatch refuses a caller that is not this machine as well.
-        if (!PinListener(Port))
-        {
-            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: the listener of port %d could not be pinned to %s"), Port, BindAddress);
-            return;
-        }
-        // The port's listener starts anew, so that it reads the pin whoever opened the port first: GetHttpRouter would hand
-        // out the router of a listener another module already runs here, on that module's address. Routes such a module
-        // bound stay, from this machine only. Only this port is started, never every listener of the process.
-        FHttpServerModule& Http = FHttpServerModule::Get();
-        Http.StopListener(Port);
-        Router = Http.StartListener(Port);
+        Router = OpenPinned(Port);
         if (!Router)
         {
-            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER could not bind port %d"), Port);
+            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: no listener on %s:%d"), BindAddress, Port);
             return;
         }
         // bReadOnly: the route only reads and also answers GET; every other route answers POST only (SCRpcPolicy.h).

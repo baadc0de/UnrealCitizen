@@ -74,6 +74,11 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 . "$PSScriptRoot\lib\editor.ps1"
 . "$PSScriptRoot\lib\engine_evidence.ps1"
 . "$PSScriptRoot\lib\target.ps1"
+if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
+if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
+if ($Full -and ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game')) { throw '-Full runs every test of the game project (and of the viewer project when viewer/ or the engine changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
+# A new attempt: the last one's record goes before anything here can fail.
+$engineBefore = if ($Full -and -not $DryRun) { Start-EngineEvidence $root $Engine 'tests' }
 # Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
 $targetDir = Get-CargoTargetDir -Root $root
 
@@ -135,10 +140,7 @@ foreach ($m in $names) {
 
 $selectedTests = @()
 $everything = $false
-if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
-if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {
-    if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project (and of the viewer project when viewer/ or the engine changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
     $everything = $true
     foreach ($m in $names) { $selectedTests += @($modules[$m].Tests) }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
@@ -212,7 +214,7 @@ if ($Full) {
     $ErrorActionPreference = 'Continue' # (a base without the file: git says so on stderr)
     try { $enginePin = [string](((& git -C $root show "${Base}:scripts/engine_pin.json" 2>$null) -join "`n" | ConvertFrom-Json).commit) } catch { }
     $ErrorActionPreference = 'Stop'
-    $engineNow = Get-EngineState $Engine
+    $engineNow = if ($engineBefore) { $engineBefore } else { Get-EngineState $Engine }
     $sameEngine = $enginePin -and $engineNow -and $engineNow.Commit -eq $enginePin -and -not $engineNow.Differs
     if (-not $sameEngine -or ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
     if ($Why -and -not $sameEngine) { Write-Host "  the engine is not $Base's pin: the viewer project too" }
@@ -288,7 +290,6 @@ $plans = foreach ($proj in $projects) {
 }
 if ($DryRun) { exit 0 }
 if (-not @($plans).Count) { Write-Host 'nothing runnable in this session; the outstanding gates above remain'; exit 1 }
-$engineBefore = if ($Full) { Start-EngineEvidence $root $Engine 'tests' }
 Push-Location $root
 try {
     # The fixed cost before the editor starts, step by step (the summary line's seconds are the editor's alone).

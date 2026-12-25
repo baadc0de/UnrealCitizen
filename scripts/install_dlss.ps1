@@ -45,6 +45,21 @@ function Clear-Swap {
     if (Test-Path -LiteralPath $swap) { Remove-Item -LiteralPath $swap -Recurse -Force }
 }
 
+# What the archive must hold: as many files of each kind as 8.7.2 has (empty ones do not count), without the prebuilt modules.
+# The fixes read some of the sources only, and NGX's build rules pass a missing DLL over in silence: an archive that lacks one
+# of the others would replace plugins that work with some that do not build, or that run without DLSS.
+$holds = @{
+    DLSS = @{ cpp = 17; h = 28; cs = 10; usf = 3; lib = 4; dll = 4 }
+    StreamlineNGXCommon = @{ cpp = 1; h = 3; cs = 1 }
+}
+function Assert-Complete([string]$Plugin) {
+    $files = @(Get-ChildItem -LiteralPath (Join-Path $staged $Plugin) -Recurse -File -Force | Where-Object { $_.Length })
+    foreach ($kind in $holds[$Plugin].Keys) {
+        $count = @($files | Where-Object { $_.Extension -eq ".$kind" }).Count
+        if ($count -ne $holds[$Plugin][$kind]) { throw "$Plugin in $Zip has $count .$kind files instead of $($holds[$Plugin][$kind]): an incomplete archive, or another release than 8.7.2" }
+    }
+}
+
 # The fixes: file relative to DLSS\Source, exact old text, new text, expected matches. "`n" stands for the file's line end.
 $since3 = 'ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 3', '(ENGINE_MAJOR_VERSION > 5 || ENGINE_MINOR_VERSION >= 3)'
 $fixes = @(
@@ -96,8 +111,18 @@ $fixes = @(
 if ((Test-Path -LiteralPath $dest) -and ((Get-Item -LiteralPath $dest -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw "$dest is a link: run the script of the checkout it leads to"
 }
+# One run at a time in a checkout, from its first look at the swap directory to its last. The file goes with the process
+# that holds it, however that ends.
+$null = New-Item -ItemType Directory -Force (Split-Path -Parent $swap)
+try { $lock = New-Object IO.FileStream("$swap.lock", [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose) }
+catch { throw "another run of this script is at work in this checkout ($swap.lock): $($_.Exception.Message)" }
 try {
     Restore-Installed
+    foreach ($d in '.incoming', '.previous') {
+        if (Test-Path -LiteralPath (Join-Path $dest $d)) {
+            throw "$dest\$d was left by an interrupted run of an earlier version of this script. Unreal finds the plugins in it, and .previous can hold the only whole copy of those that were installed. Move it out of plugins\, run this script again, and delete it once the plugins are installed"
+        }
+    }
     Clear-Swap
     Write-Host "Extracting $Zip"
     Expand-Archive -LiteralPath $Zip -DestinationPath $work
@@ -108,6 +133,7 @@ try {
             if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
         }
     }
+    foreach ($plugin in $plugins) { Assert-Complete $plugin }
     foreach ($f in $fixes) {
         $file = Join-Path $staged "DLSS\Source\$($f[0])"
         $text = [IO.File]::ReadAllText($file)
@@ -157,8 +183,11 @@ try {
 }
 finally {
     # Also on Ctrl+C, which runs no catch block. What cannot be deleted is outside the plugin tree and left for the next run.
-    Restore-Installed
-    try { Clear-Swap } catch { Write-Warning "$swap could not be deleted: $($_.Exception.Message)" }
-    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Continue }
+    try {
+        Restore-Installed
+        try { Clear-Swap } catch { Write-Warning "$swap could not be deleted: $($_.Exception.Message)" }
+        if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Continue }
+    }
+    finally { $lock.Dispose() }
 }
 Write-Host 'Build SCViewerEditor (and UnrealCitizenEditor) to compile the plugin.'

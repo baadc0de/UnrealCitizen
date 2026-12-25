@@ -1122,7 +1122,7 @@ Console (first person): `sc.Player.Weapon <slot|none>`, `sc.Player.View fp|tp [y
 (detach/re-attach — frame-time A/B), `sc.FP.Key <key> 0|1` (press/release a key-table key).
 Route pseudo-commands: `waitkit [s]` holds the route until the body is attached; `waitpt [s]` holds it until the
 path tracer has accumulated `r.PathTracing.SamplesPerPixel`, or when that is unset the view's post-process count (2048
-by default). Put it after `viewmode pathtracing`, and in a scene with animated lights after `pause`: a light that changes
+by default); a finished image of the unchanged view counts, and a ship or hangar still loading is waited for. Put it after `viewmode pathtracing`, and in a scene with animated lights after `pause`: a light that changes
 restarts the accumulation, every frame while it blinks (the Cutlass's do; the log then says `samples=1 ... timeout`).
 `snap <tag>` is
 `shot` without clearing held input (moving shots). `slomo <x>` (engine) slows the animation while

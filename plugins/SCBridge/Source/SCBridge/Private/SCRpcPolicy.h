@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "HttpServerConstants.h"
 #include "HttpServerRequest.h"
+#include "Misc/Parse.h"
 
 namespace SCRpcPolicy
 {
@@ -49,5 +50,39 @@ inline FRefusal Check(bool bReadOnly, EHttpServerRequestVerbs Verb, const TMap<F
     if (Verb == EHttpServerRequestVerbs::VERB_POST) return {};
     if (Verb == EHttpServerRequestVerbs::VERB_GET && bReadOnly) return {};
     return {EHttpServerResponseCodes::BadMethod, bReadOnly ? TEXT("GET or POST only") : TEXT("this route changes state: POST with a JSON body only")};
+}
+
+/** An entry of [HTTPServer.Listeners] ListenerOverrides as the engine reads it. */
+inline FString Unwrapped(const FString& Entry) { return Entry.TrimStartAndEnd().Replace(TEXT("("), TEXT("")).Replace(TEXT(")"), TEXT("")); }
+/** The entry the engine applies to Port: the first that names it (FHttpServerConfig::GetListenerConfig). */
+inline const FString* FindOverride(const TArray<FString>& Overrides, int32 Port)
+{
+    return Overrides.FindByPredicate([Port](const FString& Entry) {
+        uint32 Named = 0;
+        return FParse::Value(*Unwrapped(Entry), TEXT("Port="), Named) && Named == uint32(Port);
+    });
+}
+inline bool IsPinned(const TArray<FString>& Overrides, int32 Port, const FString& Address)
+{
+    const FString* Own = FindOverride(Overrides, Port);
+    FString Applied;
+    return Own && FParse::Value(*Unwrapped(*Own), TEXT("BindAddress="), Applied) && Applied == Address;
+}
+/** Overrides with an entry in front that opens Port on Address. What else the entry in force for the port sets (TLS
+ *  files, buffers) follows in it: a setting's first value counts, so the pin's port and address do. */
+inline TArray<FString> Pin(const TArray<FString>& Overrides, int32 Port, const FString& Address)
+{
+    if (IsPinned(Overrides, Port, Address)) return Overrides;
+    FString Rest;
+    if (const FString* Own = FindOverride(Overrides, Port))
+    {
+        Rest = Own->TrimStartAndEnd();
+        Rest.RemoveFromStart(TEXT("("));
+        Rest.RemoveFromEnd(TEXT(")"));
+        Rest.InsertAt(0, TEXT(","));
+    }
+    TArray<FString> Out = Overrides;
+    Out.Insert(FString::Printf(TEXT("(Port=%d,BindAddress=%s%s)"), Port, *Address, *Rest), 0);
+    return Out;
 }
 } // namespace SCRpcPolicy

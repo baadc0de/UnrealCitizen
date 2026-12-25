@@ -330,18 +330,21 @@ bool FSCLightProjectorShape::RunTest(const FString&)
     TestTrue(TEXT("UE default: wrapping light function"), Spot->LightFunctionAddress == ELightFunctionAddress::Wrap);
     TestEqual(TEXT("UE default: no near clip"), Spot->ProjectorNearClip, 0.f);
     TestEqual(TEXT("UE default: bounding cone is the clamped outer cone"), Spot->GetHalfConeAngle(), Spot->GetClampedConeAngles().Y);
-    const auto Packed = [](const USpotLightComponent* S, FLightRenderParameters& P, float& LightFunctionTan, float& BoundingCone)
+    const auto Packed = [this](const USpotLightComponent* S, FLightRenderParameters& P, float& LightFunctionTan, float& BoundingCone)
     {
-        // As the renderer's factory makes it; CreateSceneProxy asks the scene for that factory, and a -nullrhi scene has none.
-        const TUniquePtr<FLightSceneProxy> Proxy(new FSpotLightSceneProxy(USpotLightComponent::BuildSceneProxyDesc(*S)));
+        // The component's own factory, as the renderer calls it. It asks the scene, and a -nullrhi scene makes no proxies: there
+        // the proxy is built from the same descriptor.
+        const TUniquePtr<FLightSceneProxy> Proxy(GUsingNullRHI ? new FSpotLightSceneProxy(USpotLightComponent::BuildSceneProxyDesc(*S)) : S->CreateSceneProxy());
+        if (!TestTrue(TEXT("the component makes a proxy"), Proxy.IsValid())) return false;
         FProxyTransform::Set(*Proxy, S->GetComponentTransform().ToMatrixNoScale(), S->GetComponentLocation());
         Proxy->GetLightShaderParameters(P);
         LightFunctionTan = Proxy->GetLightFunctionTanOuterAngle();
         BoundingCone = Proxy->GetOuterConeAngle();
+        return true;
     };
     FLightRenderParameters P;
     float LightFunctionTan = 0, BoundingCone = 0;
-    Packed(Spot, P, LightFunctionTan, BoundingCone);
+    if (!Packed(Spot, P, LightFunctionTan, BoundingCone)) return false;
     const FVector2f Clamped = Spot->GetClampedConeAngles();
     TestEqual(TEXT("cone: UE's spot angles"), double(P.SpotAngles.Y), 1.0 / (FMath::Cos(Clamped.X) - FMath::Cos(Clamped.Y)), 1e-3);
     TestEqual(TEXT("cone: the model word is UE's (all zero)"), FMath::AsUInt(P.GetPackedDistanceFalloff().Y) & 0xFFFFFFF0u, 0u);
@@ -351,7 +354,7 @@ bool FSCLightProjectorShape::RunTest(const FString&)
     Spot->LightFunctionAddress = ELightFunctionAddress::Border;
     Spot->ProjectorNearClip = 25.f;
     TestEqual(TEXT("square: bounding cone through the corners"), double(Spot->GetHalfConeAngle()), Corner, 1e-5);
-    Packed(Spot, P, LightFunctionTan, BoundingCone);
+    if (!Packed(Spot, P, LightFunctionTan, BoundingCone)) return false;
     TestEqual(TEXT("square: proxy culls with the corner cone"), double(BoundingCone), Corner, 1e-5);
     TestEqual(TEXT("square: light function UVs span the square (edge at tan(FOV / 2))"), double(LightFunctionTan), Tan, 1e-5);
     TestEqual(TEXT("square: SpotAngles.x is the corner cone"), double(P.SpotAngles.X), FMath::Cos(Corner), 1e-5);
