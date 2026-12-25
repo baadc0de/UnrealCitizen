@@ -1,5 +1,6 @@
 // FSCViewerAutomation: drives LoadEntity from the command line / console; never names an entity itself.
 #include "SCViewerAutomation.h"
+#include "SCPathTracerProbe.h"
 #include "Interfaces/IPluginManager.h"
 #include "SCViewerSubsystem.h"
 #include "SCViewerShell.h"
@@ -20,6 +21,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformTime.h"
@@ -29,43 +31,23 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "InputCoreTypes.h"
-#include "PathTracingSampleAccess.h"
 #include "RenderTimer.h"
+#include "Slate/SceneViewport.h"
 #include "DynamicRHI.h"
-#include "SceneManagement.h"
-#include "SceneView.h"
-#include "SceneViewExtension.h"
-#include "ShowFlags/LightingShowFlags.h"
 #include "UnrealClient.h"
-#include <atomic>
-
-// Reads the path tracer's accumulated sample count from the view state of path-traced views, and the count it stops at
-// (rendering thread, once the view is drawn).
-class FSCPathTracerProbe final : public FSceneViewExtensionBase
-{
-public:
-    explicit FSCPathTracerProbe(const FAutoRegister& AutoRegister) : FSceneViewExtensionBase(AutoRegister) {}
-    virtual void SetupViewFamily(FSceneViewFamily&) override {}
-    virtual void SetupView(FSceneViewFamily&, FSceneView&) override {}
-    virtual void PostRenderView_RenderThread(FRDGBuilder&, FSceneView& View) override
-    {
-#if RHI_RAYTRACING // the path tracer and its sample count exist only with ray tracing
-        if (!View.Family->EngineShowFlags.As<FLightingShowFlags>().PathTracing || !View.State) return;
-        // The console variable when it is set (not in an offline render), else the view's post-process setting; at least 1.
-        static const IConsoleVariable* PerPixel = IConsoleManager::Get().FindConsoleVariable(TEXT("r.PathTracing.SamplesPerPixel"));
-        const int32 Set = PerPixel && !View.bIsOfflineRender ? PerPixel->GetInt() : -1;
-        Target = FMath::Max(Set > -1 ? Set : int32(View.FinalPostProcessSettings.PathTracingSamplesPerPixel), 1);
-        Samples = UE::PathTracingSamples::GetAccumulated(View);
-        ++Frames;
-#endif
-    }
-    virtual void BeginRenderViewFamily(FSceneViewFamily&) override {}
-    std::atomic<int64> Target{1};
-    std::atomic<int64> Samples{-1}; // written after Target
-    std::atomic<int64> Frames{0};   // path-traced views read so far (written last)
-};
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCViewerAutomation, Log, All);
+
+namespace
+{
+/** The viewport this viewer is seen in: not the editor's, nor another play session's. */
+const FRenderTarget* ViewportOf(const USCViewerSubsystem& S)
+{
+    const UGameInstance* Game = S.GetGameInstance();
+    const UGameViewportClient* Client = Game ? Game->GetGameViewportClient() : nullptr;
+    return Client ? Client->Viewport : nullptr;
+}
+} // namespace
 
 FSCViewerAutomation::FSCViewerAutomation(USCViewerSubsystem& InOwner) : Owner(&InOwner)
 {
@@ -116,6 +98,11 @@ FSCViewerAutomation::FSCViewerAutomation(USCViewerSubsystem& InOwner) : Owner(&I
             Script.Add({FCString::Atod(*Delay), Command.TrimStartAndEnd()});
         }
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT loaded file=%s steps=%d"), *ScriptFile, Script.Num());
+        // While a ray tracing pipeline is compiled beside the frames, the engine draws the materials it lacks black, and the path
+        // tracer counts those samples like others. A route that waits for a full count gets its pipelines before it draws.
+        if (Script.ContainsByPredicate([](const FStep& Step) { return Step.Command.StartsWith(TEXT("waitpt")); }))
+            if (IConsoleVariable* Beside = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.NonBlockingPipelineCreation")))
+                Beside->Set(0, ECVF_SetByCode);
     }
     if (IsRunningCommandlet()) return; // headless hosts call the subsystem directly; one console registration
     // The sc.* commands are process-wide (WP-N1b review): registered by the first automation instance, kept while any lives,
@@ -838,9 +825,9 @@ void FSCViewerAutomation::RunStep(USCViewerSubsystem& S, const FStep& Step)
     {
         // Hold the route until the path tracer has accumulated its full sample count, at most <seconds>.
         if (!PtProbe) PtProbe = FSceneViewExtensions::NewExtension<FSCPathTracerProbe>();
+        PtProbe->Watch(ViewportOf(S));
         PtProbe->Samples = -1;
         PtFramesBefore = PtProbe->Frames;
-        bPtRestarted = false;
         WaitPtStart = Now;
         WaitPtUntil = Now + (Words.IsValidIndex(1) ? FCString::Atod(*Words[1]) : 600.0);
         StepAt = Now;
@@ -902,19 +889,15 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
     }
     if (WaitPtUntil > 0)
     {
+        const bool bOtherViewport = PtProbe && PtProbe->Watch(ViewportOf(S));
         const int64 Samples = PtProbe ? PtProbe->Samples.load() : -1, Target = PtProbe ? PtProbe->Target.load() : 1;
-        // The count is read once the frame is drawn, so a restart shows as 1 or more: with a target of 1 any count of this step will do.
-        if (Samples >= 0 && (Samples < Target || Target <= 1)) bPtRestarted = true;
         // A ship or hangar still on its way (sc.Load leaves the old one in the picture until it is there): the wait starts over.
-        if (PtProbe && S.IsBusy())
-        {
-            PtFramesBefore = PtProbe->Frames;
-            bPtRestarted = false;
-        }
-        // Nothing has changed since the last finished image: it is this view's. A step that changed the view at once shows
-        // within the frames that were already on their way when the wait began, and one or two more.
-        const bool bSettled = PtProbe && PtProbe->Frames.load() - PtFramesBefore > 10;
-        if (!((bPtRestarted || bSettled) && Samples >= Target) && Now <= WaitPtUntil) return;
+        if (PtProbe && (bOtherViewport || S.IsBusy())) PtFramesBefore = PtProbe->Frames;
+        // A count says nothing of whose image it is: the frames that were on their way when the wait began (or started over) can
+        // still finish the previous one. What changed the view or the scene has restarted the count within one or two more; after
+        // ten, a full count is this image's, also one that was finished before and never restarted.
+        const bool bThisImage = PtProbe && PtProbe->Frames.load() - PtFramesBefore > 10;
+        if (!(bThisImage && Samples >= Target) && Now <= WaitPtUntil) return;
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_WAITPT samples=%lld target=%lld seconds=%.1f%s"), Samples, Target, Now - WaitPtStart,
                Now > WaitPtUntil ? TEXT(" timeout") : TEXT(""));
         WaitPtUntil = 0;

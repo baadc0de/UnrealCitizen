@@ -56,7 +56,8 @@ The probe's project build products occupy about 434 MiB, plus 17 MiB under
 Resolution below it (`r.ScreenPercentage 67` = Quality). The plugin is NVIDIA's download (developer.nvidia.com/rtx/dlss,
 not redistributable): `powershell -File scripts/install_dlss.ps1 -Zip <zip>` installs DLSS and its dependency
 StreamlineNGXCommon into `plugins/NVIDIA/` (gitignored) and applies the source fixes UE 6 needs to NVIDIA's 8.7.2, a
-UE 5.8 plugin and the newest there is (2026-12-24); the script lists them. Without the plugin the project builds and runs
+UE 5.8 plugin and the newest there is (2026-12-24); the script lists them, and takes only a zip whose two plugins are that
+release's, file by file. Without the plugin the project builds and runs
 with TSR.
 `viewer/scripts/routes/dlss-modes.txt` compares DLAA / TSR / DLSS Quality (Golem, small hightech hangar, RTX 4090, 1080p,
 GPU ms p50: 7.22 / 7.39 / 5.22). `install_dlss.ps1` also declares UE 6.0 in the two `.uplugin` files: with NVIDIA's 5.8.0
@@ -1122,7 +1123,10 @@ Console (first person): `sc.Player.Weapon <slot|none>`, `sc.Player.View fp|tp [y
 (detach/re-attach — frame-time A/B), `sc.FP.Key <key> 0|1` (press/release a key-table key).
 Route pseudo-commands: `waitkit [s]` holds the route until the body is attached; `waitpt [s]` holds it until the
 path tracer has accumulated `r.PathTracing.SamplesPerPixel`, or when that is unset the view's post-process count (2048
-by default); a finished image of the unchanged view counts, and a ship or hangar still loading is waited for. Put it after `viewmode pathtracing`, and in a scene with animated lights after `pause`: a light that changes
+by default); a finished image of the unchanged view counts, and a ship or hangar still loading is waited for. It holds
+for ten frames at the least, whatever the count: until then it can be the previous view's. A route with a `waitpt` runs with
+`r.RayTracing.NonBlockingPipelineCreation 0` from its start (new materials would be drawn black while they are compiled). Only the route's own
+viewport is counted, not an editor viewport that is path traced beside it. Put it after `viewmode pathtracing`, and in a scene with animated lights after `pause`: a light that changes
 restarts the accumulation, every frame while it blinks (the Cutlass's do; the log then says `samples=1 ... timeout`).
 `snap <tag>` is
 `shot` without clearing held input (moving shots). `slomo <x>` (engine) slows the animation while

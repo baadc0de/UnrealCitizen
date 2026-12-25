@@ -28,6 +28,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTLS.h"
 #include "HttpPath.h"
 #include "HttpServerModule.h"
 #include "HttpServerRequest.h"
@@ -45,6 +46,7 @@
 #include "UObject/Package.h"
 #include "UObject/UObjectArray.h"
 #include "UnrealClient.h"
+#include <atomic>
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCRpc, Log, All);
 
@@ -182,7 +184,9 @@ public:
         Hello->SetNumberField(TEXT("port"), InPort);
         Write(Hello);
         TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateSP(this, &FSCRpcServer::Tick), 0.f);
-        if (InPort > 0) StartHttp(InPort);
+        if (InPort <= 0) return;
+        SectionsHandle = FCoreDelegates::TSOnConfigSectionsChanged().AddSP(this, &FSCRpcServer::OnSectionsChanged);
+        StartHttp(InPort);
     }
 
     bool IsListening() const { return bListening; }
@@ -196,11 +200,9 @@ public:
         TickHandle.Reset();
         for (FPending& P : Pending) P.Done(Reply(EHttpServerResponseCodes::ServerError, Error(TEXT("shutting down"))));
         Pending.Reset();
-        if (Router)
-            for (const FHttpRouteHandle& H : Routes) Router->UnbindRoute(H);
-        Routes.Reset();
-        Router.Reset();
-        bListening = false;
+        FCoreDelegates::TSOnConfigSectionsChanged().Remove(SectionsHandle);
+        SectionsHandle.Reset();
+        StopHttp();
         if (Capture)
         {
             GLog->RemoveOutputDevice(Capture.Get());
@@ -470,6 +472,13 @@ private:
     // ------------------------------------------------------------------------------------------------ tick
     bool Tick(float)
     {
+        // (A port that could not be opened is not tried again.)
+        if (bPinLost.exchange(false) && bListening)
+        {
+            const int32 Again = Port;
+            StopHttp();
+            StartHttp(Again);
+        }
         const double T = Now();
         if (Capture)
             for (FSCRpcLogCapture::FLine& L : Capture->Take())
@@ -605,14 +614,16 @@ private:
      *  defaults, then the first ListenerOverrides entry that names its port (FHttpListener::StartListening). The pin is such
      *  an entry, and it is in this process's configuration only while the listener starts: a changed value that stayed there
      *  would be written to the user's ini by the next save of the file, whatever made it, and bind that port on the
-     *  next run without the harness too. The HTTP server keeps what it read until the section is announced as changed, so
-     *  the listener also comes back on BindAddress when something stops and starts it.
+     *  next run without the harness too. The HTTP server keeps what it read, one list for all ports, until the section is
+     *  announced as changed, so the listener also comes back on BindAddress when something stops and starts it. For the
+     *  same reason every pinned port of the process is in the list each time (PinnedPorts), and a change somebody else
+     *  announces is followed by a new pin (OnSectionsChanged).
      *  The listener starts anew, so that it reads the pin whoever opened the port first: GetHttpRouter would hand out the
      *  router of a listener another module already runs here, on that module's address. Routes such a module bound stay,
      *  from this machine only. Only this port is started, never every listener of the process. */
     static TSharedPtr<IHttpRouter> OpenPinned(int32 InPort)
     {
-        const TCHAR* Section = TEXT("HTTPServer.Listeners");
+        const TCHAR* Section = ListenersSection;
         const TCHAR* Key = TEXT("ListenerOverrides");
         FConfigFile* File = GConfig ? GConfig->FindConfigFile(GEngineIni) : nullptr;
         if (!File)
@@ -630,9 +641,11 @@ private:
             Found->MultiFindPointer(Key, Values, true);
             for (const FConfigValue* Value : Values) Written.Add(Value->GetSavedValue());
         }
-        const bool bPin = !SCRpcPolicy::IsPinned(Before, InPort, BindAddress);
+        TArray<FString> Pins = SCRpcPolicy::Pin(Before, InPort, BindAddress);
+        for (const int32 Other : PinnedPorts) Pins = SCRpcPolicy::Pin(Pins, Other, BindAddress);
+        const bool bPin = Pins != Before;
         const bool bWasDirty = File->Dirty;
-        if (bPin) GConfig->SetArray(Section, Key, SCRpcPolicy::Pin(Before, InPort, BindAddress), GEngineIni);
+        if (bPin) GConfig->SetArray(Section, Key, Pins, GEngineIni);
         ON_SCOPE_EXIT
         {
             if (!bPin) return;
@@ -641,7 +654,9 @@ private:
             File->Dirty = bWasDirty;
         };
         // The HTTP server reads the section again once it hears that it changed: here, and not when the ini's own value is back.
+        AnnouncingThread = FPlatformTLS::GetCurrentThreadId();
         FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(Section)});
+        AnnouncingThread = 0;
         TArray<FString> Applied;
         GConfig->GetArray(Section, Key, Applied, GEngineIni);
         if (!SCRpcPolicy::IsPinned(Applied, InPort, BindAddress))
@@ -652,6 +667,25 @@ private:
         FHttpServerModule& Http = FHttpServerModule::Get();
         Http.StopListener(InPort);
         return Http.StartListener(InPort);
+    }
+
+    /** Somebody announced a change of the listeners' section (on whatever thread): the HTTP server will read the ini again,
+     *  without the pins, when the next listener starts. The next tick pins this server's port anew. Until then a listener that is
+     *  stopped and started can be on the ini's address; Dispatch refuses every caller but this machine there too. */
+    void OnSectionsChanged(const FString& IniFilename, const TSet<FString>& SectionNames)
+    {
+        if (IniFilename == GEngineIni && SectionNames.Contains(ListenersSection) && AnnouncingThread != FPlatformTLS::GetCurrentThreadId()) bPinLost = true;
+    }
+
+    void StopHttp()
+    {
+        if (Router)
+            for (const FHttpRouteHandle& H : Routes) Router->UnbindRoute(H);
+        Routes.Reset();
+        ReadOnly.Reset();
+        Router.Reset();
+        if (bListening) PinnedPorts.RemoveSingle(Port);
+        bListening = false;
     }
 
     void StartHttp(int32 InPort)
@@ -748,10 +782,16 @@ private:
             FPlatformMisc::RequestExitWithStatus(false, uint8(Num(B, TEXT("code"), 0)));
         });
         bListening = true;
+        PinnedPorts.Add(Port);
         UE_LOG(LogSCRpc, Display, TEXT("RPC_SERVER listening http://%s:%d routes=%d bind=pinned get=%s"), BindAddress, Port, Routes.Num(),
                *FString::Join(ReadOnly, TEXT(",")));
     }
     static constexpr const TCHAR* BindAddress = TEXT("127.0.0.1");
+    static constexpr const TCHAR* ListenersSection = TEXT("HTTPServer.Listeners");
+    inline static TArray<int32> PinnedPorts; // of every listening server of this process, one entry each (game thread)
+    inline static std::atomic<uint32> AnnouncingThread{0}; // the thread on which OpenPinned announces its own change
+    std::atomic<bool> bPinLost{false};
+    FDelegateHandle SectionsHandle;
     TSet<FString> ReadOnly; // routes that also answer GET
     bool bListening = false;
 

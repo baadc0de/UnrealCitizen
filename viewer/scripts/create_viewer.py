@@ -170,11 +170,13 @@ def kelvin_rgb(kelvin):
 
 
 def rect_light(label, centre, rotation, size, candela, kelvin, reach):
+    """The levels in Content/Maps were made on UE 5, which drew a rect light at twice its candelas; UE 6 corrected that and keeps
+    doubling the lights such a level holds. A light made now gets the doubled value, so the level is lit as it was."""
     light = spawn(unreal.RectLight, label, centre, rotation)
     component = light.rect_light_component
     component.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
     component.set_editor_property("intensity_units", unreal.LightUnits.CANDELAS)
-    component.set_editor_property("intensity", candela)
+    component.set_editor_property("intensity", 2 * candela)
     component.set_editor_property("source_width", size[0])
     component.set_editor_property("source_height", size[1])
     component.set_editor_property("attenuation_radius", reach)

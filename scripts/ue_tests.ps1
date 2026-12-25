@@ -16,7 +16,8 @@
 #
 # The gate (-Full) is what a PR's verification runs, once per push, after the last change: every library rebuilt (header
 # drift checked first), every automation test of the game project (about 10 minutes), and of the viewer project too
-# when anything under viewer/ changed or the engine is not the one -Base was tested with (its pin). Selection exists to iterate faster and is not a gate: it can miss a test.
+# when anything under viewer/ changed or the engine is not a clean checkout of the commit that both -Base's pin and this
+# checkout's name. Selection exists to iterate faster and is not a gate: it can miss a test.
 #
 # Iteration selection. Modules are the *.Build.cs under plugins/, game/Source/, viewer/Source/; a module depends on
 # another its rules name (and SCBridge on SCBridgeImport, whose archive provider its viewer opens at run time). A changed
@@ -47,7 +48,8 @@
 # `seconds=` is the editor alone.
 #
 # A -Full that passes is recorded with the engine's commit (scripts/lib/engine_evidence.ps1): scripts/engine_sync.ps1
-# -Promote accepts only an engine commit this gate passed on. The record never changes the verdict here.
+# -Promote accepts only an engine commit this gate passed on. The record never changes the verdict here. -Full holds that
+# script's locks for its whole run: it does not start beside a sync step, or beside another -Full of this checkout.
 param(
     [string]$Base = 'origin/main',
     [string]$Filter = '',
@@ -66,7 +68,9 @@ param(
     # An editor still running after this many minutes is killed and the run fails (the gate takes about 10; a cold
     # derived-data cache more). $env:UE_EDITOR_TIMEOUT_MIN overrides it.
     [double]$TimeoutMin = 90,
-    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' })
+    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }),
+    # Not for callers: this script gives it to itself, once -Full holds the locks (below).
+    [switch]$Locked
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
@@ -77,8 +81,18 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full -and ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game')) { throw '-Full runs every test of the game project (and of the viewer project when viewer/ or the engine changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
-# A new attempt: the last one's record goes before anything here can fail.
-$engineBefore = if ($Full -and -not $DryRun) { Start-EngineEvidence $root $Engine 'tests' }
+if ($Full -and -not $DryRun) {
+    if (-not $Locked) {
+        # The whole run under the locks (engine_evidence.ps1): nobody merges, builds or promotes the engine meanwhile, and no second
+        # -Full of this checkout replaces its binaries. The run is a call of its own, because the locks have to go however it ends.
+        $locks = @(Enter-EngineLocks $root $Engine -Shared)
+        try { & $PSCommandPath @PSBoundParameters -Locked; exit $LASTEXITCODE }
+        catch { throw }
+        finally { foreach ($lock in $locks) { $lock.Dispose() } }
+    }
+    Clear-EngineEvidence $root 'tests' # a new attempt: the last one's record goes before anything here can fail
+}
+$engineBefore = if ($Full) { Get-EngineState $Engine }
 # Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
 $targetDir = Get-CargoTargetDir -Root $root
 
@@ -206,18 +220,19 @@ if ($Full) {
 
 
 # The projects to run. The game project loads every module but the viewer's; the gate (-Full) also runs the viewer
-# project when anything under viewer/ changed (its configuration differs, and SCViewer's tests run only there), and when
-# the engine is not the one the base names in its pin: a new engine changes no file here and can break either project.
+# project when anything under viewer/ changed (its configuration differs, and SCViewer's tests run only there), and unless
+# the engine is the one that both the base's pin and this checkout's name: a new engine changes no file here and can break
+# either project.
 $projects = @($Project)
 if ($Full) {
     $enginePin = ''
     $ErrorActionPreference = 'Continue' # (a base without the file: git says so on stderr)
     try { $enginePin = [string](((& git -C $root show "${Base}:scripts/engine_pin.json" 2>$null) -join "`n" | ConvertFrom-Json).commit) } catch { }
     $ErrorActionPreference = 'Stop'
-    $engineNow = if ($engineBefore) { $engineBefore } else { Get-EngineState $Engine }
-    $sameEngine = $enginePin -and $engineNow -and $engineNow.Commit -eq $enginePin -and -not $engineNow.Differs
+    $ownPin = try { [string](([IO.File]::ReadAllText("$root\scripts\engine_pin.json") | ConvertFrom-Json).commit) } catch { '' }
+    $sameEngine = $enginePin -and $enginePin -eq $ownPin -and $engineBefore -and $engineBefore.Commit -eq $enginePin -and -not $engineBefore.Differs
     if (-not $sameEngine -or ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
-    if ($Why -and -not $sameEngine) { Write-Host "  the engine is not $Base's pin: the viewer project too" }
+    if ($Why -and -not $sameEngine) { Write-Host "  the engine is not the one that both $Base's pin and this checkout's name: the viewer project too" }
 }
 function Get-Loaded([string]$Proj) {
     if ($Proj -eq 'game') { @($names | Where-Object { $_ -ne 'SCViewer' }) }
@@ -303,6 +318,7 @@ try {
         # with its error stream redirected (`& scripts/ue_tests.ps1 ... 2>&1`), Windows PowerShell would turn the
         # first such line into a terminating error under Stop.
         $ErrorActionPreference = 'Continue'
+        Reset-ExitCode # a step that cannot start must not pass on the one before it
         try { & $exe @sargs } finally { $ErrorActionPreference = 'Stop' }
         if ($LASTEXITCODE -ne 0) { throw "$($s[0]) failed ($LASTEXITCODE): the run would test stale or drifted artifacts" }
         Write-Host "rebuilt $($s[0]): seconds=$([int]((Get-Date) - $stepStart).TotalSeconds)"
@@ -365,6 +381,11 @@ $notes = @()
 if ($gates.Count) { $notes += "$($gates.Count) prerequisite exits: $((@($gates | ForEach-Object Test) | Sort-Object -Unique) -join ', '); their dedicated gates are listed above" }
 if ($outstanding) { $notes += "$(@($outstanding).Count) outstanding gates above" }
 if ($Full) {
+    # A note and no failure: a candidate is tested before -Promote names it in the pin.
+    $engineIs = if (-not $engineBefore) { 'the engine is no git checkout that could be read' }
+                elseif ($engineBefore.Commit -ne $ownPin) { "engine $($engineBefore.Commit) is not this checkout's pin$(if ($ownPin) { " $ownPin" })" }
+                elseif ($engineBefore.Differs) { "the engine is not its commit's: $($engineBefore.Differs)" }
+    if ($engineIs) { $notes += $engineIs }
     $unrecorded = Write-EngineEvidence $root $Engine 'tests' $engineBefore (@($plans | ForEach-Object Log) -join '; ')
     if ($unrecorded) { "not recorded for engine_sync.ps1 -Promote: $unrecorded" }
 }

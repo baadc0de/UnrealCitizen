@@ -10,6 +10,8 @@
 #   - format arguments cast for the engine's compile-time format-string check (enum / int64 values passed to %d / %u).
 # Each replacement must match exactly as often as stated or the script stops: a newer plugin may not need them, or may
 # need others. The plugin is a project plugin: UBT compiles it against the engine the project builds with.
+# Only 8.7.2 itself is taken: every file of the two plugins is checked by content. For another release go through the fixes
+# below, then put its digests in.
 # Everything is unpacked, checked and changed in a temporary directory first; plugins\NVIDIA is replaced, as one
 # directory, only when that has succeeded. A zip that does not fit leaves it as it was.
 #
@@ -20,7 +22,8 @@ param([Parameter(Mandatory = $true)][string]$Zip)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $dest = Join-Path $repo 'plugins\NVIDIA'
-$work = Join-Path ([IO.Path]::GetTempPath()) ('dlss-' + [guid]::NewGuid().ToString('N'))
+# (One name per checkout: a run that was killed leaves it, 2 GB, and the next one finds and removes it.)
+$work = Join-Path ([IO.Path]::GetTempPath()) ('dlss-' + [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($repo.ToLowerInvariant())), 0, 8).Replace('-', ''))
 
 $plugins = 'DLSS', 'StreamlineNGXCommon'
 $staged = Join-Path $work 'Plugins'
@@ -45,19 +48,21 @@ function Clear-Swap {
     if (Test-Path -LiteralPath $swap) { Remove-Item -LiteralPath $swap -Recurse -Force }
 }
 
-# What the archive must hold: as many files of each kind as 8.7.2 has (empty ones do not count), without the prebuilt modules.
-# The fixes read some of the sources only, and NGX's build rules pass a missing DLL over in silence: an archive that lacks one
-# of the others would replace plugins that work with some that do not build, or that run without DLSS.
-$holds = @{
-    DLSS = @{ cpp = 17; h = 28; cs = 10; usf = 3; lib = 4; dll = 4 }
-    StreamlineNGXCommon = @{ cpp = 1; h = 3; cs = 1 }
+# What the archive must hold: the files of 8.7.2, each at its place, without the prebuilt modules. The fixes read some of the
+# sources only, and NGX's build rules pass a DLL that is not at its place over in silence: anything else could replace plugins
+# that work with some that do not build, or that run without DLSS. A plugin's digest is the SHA-256 of its files' list, one line
+# "<path> <SHA-256>" each, ordered by path.
+$digests = @{
+    DLSS                = 'D15B76BAEFB30D2827CBCAC9A8F0F2503F2D58E18F6D465446BC42294A5AA2E3'
+    StreamlineNGXCommon = '193064CBB2322BB6C2759D5D171A833B3A3A60B7618616B52694988C02973574'
 }
-function Assert-Complete([string]$Plugin) {
-    $files = @(Get-ChildItem -LiteralPath (Join-Path $staged $Plugin) -Recurse -File -Force | Where-Object { $_.Length })
-    foreach ($kind in $holds[$Plugin].Keys) {
-        $count = @($files | Where-Object { $_.Extension -eq ".$kind" }).Count
-        if ($count -ne $holds[$Plugin][$kind]) { throw "$Plugin in $Zip has $count .$kind files instead of $($holds[$Plugin][$kind]): an incomplete archive, or another release than 8.7.2" }
-    }
+function Get-TreeDigest([string]$Directory) {
+    $top = (Get-Item -LiteralPath $Directory).FullName.Length + 1
+    $lines = [string[]]@(Get-ChildItem -LiteralPath $Directory -Recurse -File -Force |
+        ForEach-Object { '{0} {1}' -f $_.FullName.Substring($top).Replace('\', '/'), (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash })
+    [Array]::Sort($lines, [StringComparer]::Ordinal)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($lines -join "`n"))).Replace('-', '') } finally { $sha.Dispose() }
 }
 
 # The fixes: file relative to DLSS\Source, exact old text, new text, expected matches. "`n" stands for the file's line end.
@@ -125,6 +130,7 @@ try {
     }
     Clear-Swap
     Write-Host "Extracting $Zip"
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
     Expand-Archive -LiteralPath $Zip -DestinationPath $work
     foreach ($plugin in $plugins) {
         if (-not (Test-Path -LiteralPath (Join-Path $staged "$plugin\$plugin.uplugin"))) { throw "$plugin not found in $Zip" }
@@ -133,7 +139,10 @@ try {
             if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
         }
     }
-    foreach ($plugin in $plugins) { Assert-Complete $plugin }
+    foreach ($plugin in $plugins) {
+        $digest = Get-TreeDigest (Join-Path $staged $plugin)
+        if ($digest -ne $digests[$plugin]) { throw "$plugin in $Zip is not 8.7.2's: an incomplete or changed archive, or another release (its digest is $digest)" }
+    }
     foreach ($f in $fixes) {
         $file = Join-Path $staged "DLSS\Source\$($f[0])"
         $text = [IO.File]::ReadAllText($file)
@@ -172,9 +181,13 @@ try {
     if (Test-Path -LiteralPath $dest) {
         # A file held open makes the rename fail, with nothing changed. A loaded DLL does not: ask for each one.
         foreach ($dll in Get-ChildItem -LiteralPath $dest -Recurse -File -Force -Filter *.dll) {
-            $dll.IsReadOnly = $false
-            try { [IO.File]::Open($dll.FullName, 'Open', 'ReadWrite', 'None').Dispose() }
+            $readOnly = $dll.IsReadOnly
+            try {
+                if ($readOnly) { $dll.IsReadOnly = $false } # only to ask
+                [IO.File]::Open($dll.FullName, 'Open', 'ReadWrite', 'None').Dispose()
+            }
             catch { throw "$($dll.FullName) is in use: close the editor or game that runs with it. $($_.Exception.Message)" }
+            finally { if ($readOnly) { $dll.IsReadOnly = $true } }
         }
         [IO.Directory]::Move($dest, $previous)
     }

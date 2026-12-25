@@ -76,8 +76,7 @@ private:
     double WaitKitUntil = 0; // "waitkit" pseudo-command: hold the route until the player body is attached
     // "waitpt" pseudo-command: hold the route until the path tracer has accumulated r.PathTracing.SamplesPerPixel (unset: the view's setting)
     double WaitPtUntil = 0, WaitPtStart = 0;
-    bool bPtRestarted = false; // seen below the target since waitpt began (not the previous view's finished image)
-    int64 PtFramesBefore = 0;  // path-traced frames read when waitpt began
+    int64 PtFramesBefore = 0; // path-traced frames of the viewport read when waitpt began, or started over
     TSharedPtr<FSCPathTracerProbe, ESPMode::ThreadSafe> PtProbe;
     FString PlayerWeapon, PlayerView; // command-line player options, applied once
     bool bPlayerOptionsApplied = false;

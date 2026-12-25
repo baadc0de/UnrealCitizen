@@ -48,6 +48,7 @@ struct FRpcServerRun
 {
     TStrongObjectPtr<UGameInstance> Game;
     TStrongObjectPtr<USCRpcSubsystem> Rpc;
+    TStrongObjectPtr<USCRpcSubsystem> Second; // another server of this process, on a port of its own
     TSharedPtr<FPokeExtension> Poke;
     int32 Port = 0;
     FString SavedBind;
@@ -58,6 +59,7 @@ struct FRpcServerRun
     void Close()
     {
         if (Rpc) Rpc->StopServer();
+        if (Second) Second->StopServer();
         SCRpcExtensions::Remove(TEXT("SCRpcServerTests"));
         // Without a value of its own the section gets the engine's default, not no key: the HTTP server keeps the last address it
         // read when the key is missing, and "any" must not outlive the test.
@@ -67,6 +69,7 @@ struct FRpcServerRun
         if (FConfigFile* Ini = GConfig->FindConfigFile(GEngineIni)) Ini->Dirty = bDirty;
         FCoreDelegates::TSOnConfigSectionsChanged().Broadcast(GEngineIni, {FString(ListenersSection)});
         Rpc.Reset();
+        Second.Reset();
         Game.Reset();
     }
 };
@@ -92,6 +95,37 @@ int32 FreeLoopbackPort()
     if (S) Sockets->DestroySocket(S);
     return Port;
 }
+
+bool AnswersAt(const TCHAR* Address, int32 Port)
+{
+    ISocketSubsystem* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+    TSharedRef<FInternetAddr> To = Sockets->CreateInternetAddr();
+    bool bValid = false;
+    To->SetIp(Address, bValid);
+    To->SetPort(Port);
+    FSocket* S = bValid ? Connect(*To) : nullptr;
+    if (S) Sockets->DestroySocket(S);
+    return S != nullptr;
+}
+
+/** Waits until the server has pinned its port anew after another module's change of the listeners' section. */
+class FRpcPinnedAgain final : public IAutomationLatentCommand
+{
+public:
+    FRpcPinnedAgain(FAutomationTestBase* InTest, TSharedRef<FRpcServerRun> InRun) : Test(InTest), Run(InRun) {}
+    bool Update() override
+    {
+        if (Started == 0) Started = FPlatformTime::Seconds();
+        if (AnswersAt(TEXT("127.0.0.2"), Run->Port) && FPlatformTime::Seconds() - Started < 10) return false;
+        Test->TestFalse(TEXT("after another module's change the port is on 127.0.0.1 alone again"), AnswersAt(TEXT("127.0.0.2"), Run->Port));
+        return true; // the cases that follow find the routes on 127.0.0.1
+    }
+
+private:
+    FAutomationTestBase* Test;
+    TSharedRef<FRpcServerRun> Run;
+    double Started = 0;
+};
 
 /** Sends the cases one after another; the server answers from the core ticker between updates. */
 class FRpcCases final : public IAutomationLatentCommand
@@ -301,6 +335,26 @@ bool FSCRpcServerTest::RunTest(const FString&)
         TestFalse(*FString::Printf(TEXT("%s does not answer (DefaultBindAddress=any in the ini)"), *A->ToString(false)), Answers(*A));
     }
     if (Tried == 0) AddInfo(TEXT("no IPv4 adapter address besides loopback: the bind address was not probed from outside"));
+
+    // A second server in this process, on its own port. The engine's HTTP server keeps one list of addresses for all ports and
+    // reads it anew here: the first port's pin must be in it, or that port comes back on the ini's address.
+    const int32 SecondPort = FreeLoopbackPort();
+    Run->Second.Reset(NewObject<USCRpcSubsystem>(Run->Game.Get()));
+    if (!TestTrue(TEXT("a second server listens"), SecondPort > 0 && Run->Second->StartServer(SecondPort, false))) { Run->Close(); return false; }
+    TestFalse(TEXT("127.0.0.2 does not answer on the second port"), AnswersAt(TEXT("127.0.0.2"), SecondPort));
+    FHttpServerModule::Get().StopListener(Run->Port);
+    TestTrue(TEXT("the first listener starts again beside a second server"), FHttpServerModule::Get().StartListener(Run->Port).IsValid());
+    TestFalse(TEXT("127.0.0.2 does not answer on the first port"), Answers(*Other));
+    TestTrue(TEXT("127.0.0.1 answers on the first port"), AnswersAt(TEXT("127.0.0.1"), Run->Port));
+    Run->Second->StopServer();
+
+    // Another module changes the section and announces it (a hotfix), then restarts the listener: for this frame it is on the ini's
+    // address, which shows that the change took effect. The server's next tick pins it again.
+    Configure(TEXT("localhost"), FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.2)"), Run->Port));
+    FHttpServerModule::Get().StopListener(Run->Port);
+    FHttpServerModule::Get().StartListener(Run->Port);
+    TestTrue(TEXT("the change took effect"), Answers(*Other));
+    ADD_LATENT_AUTOMATION_COMMAND(FRpcPinnedAgain(this, Run));
 
     // (2)-(5), and the same for an application's route.
     TArray<FRpcCase> Cases;

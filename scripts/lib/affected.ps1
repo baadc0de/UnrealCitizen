@@ -13,8 +13,9 @@ function Get-WorkspacePackages([string]$Root) {
     # (Native calls here run under Continue, in a scope of their own, and are judged by their exit code: git and cargo
     # write warnings to stderr, and when a caller runs the script in-process with its error stream redirected, Windows
     # PowerShell turns such a line into a terminating error under Stop.)
+    $global:LASTEXITCODE = 9009 # a cargo that is not there would leave the last program's
     $meta = (& { $ErrorActionPreference = 'Continue'; & cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $Root 'Cargo.toml') }) | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed (is the StarBreaker submodule checked out?)' }
+    if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed (is cargo on the PATH, and the StarBreaker submodule checked out?)' }
     $byDir = @{}; $users = @{}; $names = @()
     foreach ($p in $meta.packages) {
         $names += $p.name

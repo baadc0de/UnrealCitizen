@@ -69,4 +69,5 @@ try {
     }
     Get-Item "$lib/ucsim.dll" | ForEach-Object { "{0}: {1} bytes" -f $_.FullName, $_.Length }
     Get-Content "$lib/ucsim.build.txt"
-} finally { Pop-Location }
+} catch { throw } # else a program that is not there, or a .NET error, ends the script here with exit code 0
+finally { Pop-Location }

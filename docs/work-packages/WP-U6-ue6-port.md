@@ -23,8 +23,9 @@ that text's.
   documentation: "Beginning with Unreal Engine 5.9, the Unreal Engine source code repository on GitHub is fully public.
   You do not need to link your Epic Games and GitHub accounts to access it." The account-linked private repository
   `EpicGames/UnrealEngine` stays for versions before 5.9 under the previous terms; today both receive the same commits.
-- **Source may be distributed to anyone, modified or not** (section 3), where "Distribute" includes making a copy
-  available publicly (section 2). The conditions: a copy of the agreement goes with the source; recipients are told
+- **Source may be distributed to anyone, modified or not** (section 3). "Distribute" is wide (section 2): to "provide or
+  otherwise make a copy of the Licensed Technology or Product available publicly or to any other person or entity", or to
+  make "its functionality available on a network". The conditions: a copy of the agreement goes with the source; recipients are told
   they are licensed only under it; nothing is added or restricted (sections 3 and 6: the engine cannot be put under
   MIT, GPL or any other terms).
 - **UE 6.x is under the same agreement as 5.9.** `ue6-main` carries the same licence file, and Epic's public
@@ -37,7 +38,7 @@ GitHub network.
 
 ### 1.2 What a public fork owes
 
-1. **A Release Form before the first publication** (section 20: "Before you Distribute a Royalty Product that will
+1. **A Release Form before the first Distribution** (section 20: "Before you Distribute a Royalty Product that will
    generate revenue, or any Engine Product, you must give Epic notice ... by submitting the release form found at
    unrealengine.com/release ... in any event prior to the Distribution"). A full engine tree with its editor and tools
    is an Engine Product (section 7), in source form too, with or without revenue. Epic's plain-language summary of the
@@ -89,7 +90,8 @@ Facts of 2026-12-24, at upstream commit `9350a13836a2`.
 - **Unreleased and moving.** The branch reports 6.0.0; Epic has announced early access for the end of 2027. It takes
   about 275 commits per working day, publishes no tag or other known-good marker, and Epic says of it that it "may not
   even compile". Section 6 is built on that.
-- **It is not 5.9 plus more.** UE 5 work reaches it as separately ported commits (three merges in its whole history),
+- **It is not 5.9 plus more.** UE 5 work reaches it as separately ported commits (three merge commits among the 29,346 since Epic
+  populated the branch from UE 5 on 2026-06-09, that one included),
   and some of 5.9 is absent: the `-AgentMode` switch and `Misc/AgentMode.h` the viewer's RPC start used, for one
   (`Start-SCViewer` now passes the stock switches it implied).
 - **Toolchain:** Visual Studio 2026 with MSVC 14.50 (14.51 is refused), Windows SDK 10.0.26100, the bundled .NET 10.
@@ -180,13 +182,30 @@ These changes are more than a new address:
   configuration, keeping what else an entry for the port sets, reads it back, and does not start without it; then it
   starts the port's listener anew, because one that is already running keeps its address (`WP-H1`). Once the listener
   has started, the ini's own value is put back: a changed one would be saved to the user's ini with the next change to it.
-  `SCBridge.Rpc.Server` first has another listener on the port at 127.0.0.2, opens the port in the ini both ways, by
-  default address and by an entry for the port, and checks that neither 127.0.0.2 nor a network adapter answers, that
-  the listener returns on the same address when it is stopped and started, and that a save writes nothing of the pin.
+  The engine's HTTP server keeps one list of these entries for all its ports and reads it again after any announced change,
+  so every harness port of the process is in each announcement, and a change somebody else announces makes the harness open
+  its port anew. `SCBridge.Rpc.Server` first has another listener on the port at 127.0.0.2, opens the port in the ini both
+  ways, by default address and by an entry for the port, and checks that neither 127.0.0.2 nor a network adapter answers;
+  that the listener returns on the same address when it is stopped and started, also after a second harness port was opened;
+  that after a foreign change, which puts a listener restarted before the harness's next tick on the ini's address, that tick
+  has it on 127.0.0.1 alone again; and that a save writes nothing of the pin.
+- **Area lights are half as bright as on 5.9, and right.** 5.9 divided a rect light's intensity by half its area and so
+  drew twice the luminance its candelas stand for; upstream removed that factor (`6c51b5931d2c`, 2026-12-04), and rect lights
+  saved before it keep their look through a flag on the component (`Viewer.umap`'s eleven; `create_viewer.py`, which makes that
+  level anew, writes the doubled value). Ours are made at import from the game's data as luminance times area
+  (`FSCStarEngine::PlanarCandela`, D11), so ue6-main draws the value meant, and 5.9 drew twice that. No factor is added to
+  bring 5.9's look back. They are many (the C2 35, its large station hangar 53, the station 1,228) and small beside the other
+  lights; section 7.2 has what changes in the picture. Test, on a GPU: `SCBridge.Lights.PlanarLuminance`.
 - **The Niagara spawn-info value is a budget.** `fx.Niagara.Stateless.MaxSpawnInfos` no longer limits what the engine
   simulates; `SCFxBuild` still sizes an effect's loops to it, so built effects do not change. Whether to drop it (loops
   of long-lived effects could be shorter, at a cost per spawn info) is a separate decision: it changes built effects and
   needs a new `FxContractVersion`.
+- **`waitpt` counts the samples of the route's own viewport.** The count now comes from a scene view extension, which sees
+  every path-traced view of the process: it takes only the view that renders into the viewport the route plays in, or a
+  finished editor viewport beside it would end the wait. It waits for more than ten frames after the last load, so that the previous
+  picture's last frames are not taken for the new one's, and a route with a `waitpt` creates its ray tracing pipelines before it
+  draws with them (`r.RayTracing.NonBlockingPipelineCreation 0`): while one is compiled, the engine draws new materials black, and
+  those samples count too. Test, on a GPU: `SCBridge.RenderGpu.PathTracerProbe`.
 - **The light grid estimate's test moved to the engine** (`System.Renderer.SCViewer.LightGridEstimate`), beside the shader
   function it checks. The exposure tests' copies of older fork rules are gone: no build could reach them.
 - **No control server but ours, and no agent tools.** ue6-main starts a Model Context Protocol server with every editor
@@ -210,7 +229,7 @@ One defect that is not the port's was found by its gates and fixed with it:
 Left for later, on purpose:
 
 - `UE_LOG` is deprecated in favour of `UE_LOGF` (narrow format string, `%ls` for wide arguments). About 940 calls
-  warn; nothing else does. The change is mechanical and large: a pull request of its own.
+  warn; no other code of ours does. The change is mechanical and large: a pull request of its own.
 
 ## 5. Scene Graph and Verse
 
@@ -325,22 +344,28 @@ Upstream comes in by merge, never by rebase (the branch is pushed and pinned; `g
 checkout, so a conflict resolved once is resolved the same way next time). GitHub's "Sync fork" and `gh repo sync` are
 not used on our branches: they write an unbuilt merge, or discard our commits.
 
-`scripts/engine_sync.ps1`, one step per call:
+`scripts/engine_sync.ps1`, one step per call. The branches, the two remotes and the repositories they stand for are constants
+in it, not parameters; a remote that leads anywhere else, or pushes to more than one place, is refused before anything is
+written. `-Merge`, `-Build` and `-Promote` hold a lock on the engine checkout and on this one, and `ue_tests.ps1 -Full` holds the
+same two for its whole run (the engine's together with the tests of other checkouts): a second step stops at once.
 
 | Call | Does |
 | --- | --- |
-| (no switch) | Fetches and reports: commits to take, how many of our files changed upstream, whether a trial merge conflicts (in git's object store: the checkout is not touched), whether the checkout is at the pin. |
-| `-Merge` | Merges upstream into the candidate; `-Upstream <commit>` stops at a named commit when upstream's head is broken. Conflicts: exit 2 and the list. |
+| (no switch) | Fetches and reports: commits to take, how many of our files changed upstream, whether a trial merge conflicts (in git's object store: the checkout is not touched), whether the checkout is at the pin. The only ref it writes is `origin/ue6-main`. |
+| `-Merge` | Merges upstream into the candidate, which starts again from the branch when it holds nothing the branch lacks; `-Upstream <commit>` stops at a named commit when upstream's head is broken. Conflicts: exit 2 and the list. |
 | `-Build` | Binary dependencies, the repository's two Rust libraries, `ShaderCompileWorker`, `UnrealEditor`, then `UnrealCitizenEditor` and `SCViewerEditor`, then the fork's own tests (`System.Renderer.SCViewer`); logs under `out/engine-sync/`. |
-| the gates | `scripts/ue_tests.ps1 -Full` (both projects, since the engine is not the base's pin), and what the change needs (AGENTS.md "Testing"). |
-| `-Promote [-Push]` | Writes the backup bundle, moves `scviewer/6.x` forward to the candidate, then writes the pin; `-Push` sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit. In that order, each step whole or not at all: a run that is killed or refused leaves nothing without a backup, and `-Promote` again completes it. |
+| the gates | `scripts/ue_tests.ps1 -Full` (both projects: the viewer's is left out only when the engine is a clean checkout of the commit that both the base's pin and this checkout's name; the verdict says when the engine is not this checkout's pin), and what the change needs (AGENTS.md "Testing"). |
+| `-Promote [-Push]` | Fetches upstream, so that the pin names the upstream commit it really contains (`-NoFetch`: as last fetched), writes the backup bundle, moves `scviewer/6.x` forward to the candidate, then writes the pin; `-Push`, given on the owner's word, sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit; in a shallow clone, whose history cannot answer; when the existing backup cannot be read; and when the pin, the existing backup or (with `-Push`) the fork's branch is at a commit this one does not contain: an engine checkout that is behind takes none of them back. In that order, each step whole or not at all: a run that is killed or refused leaves nothing without a backup, and `-Promote` again completes it. |
 
 `-Build` and `scripts/ue_tests.ps1 -Full` each leave a record of the engine commit they passed on
-(`out/engine-sync/build.json`, `tests.json`; `scripts/lib/engine_evidence.ps1`), and withdraw it when they start again. No
-record is written for a tree with changed tracked files or source files that are not the commit's (ignored ones included;
-what Setup.bat downloads is compared with the tracked manifest's hashes), for a checkout that moved
-during the run, or for a `-Build` narrowed by `-EngineTargets` or `-EngineTests`. The other gates a
-change needs are named in its pull request; the script does not know them.
+(`out/engine-sync/build.json`, `tests.json`; `scripts/lib/engine_evidence.ps1`), and withdraw it when they start again; a
+build withdraws the tests' too. No record is written for a checkout that moved during the run, for a `-Build` narrowed by
+`-EngineTargets` or `-EngineTests`, or for a tree that is not the commit's: tracked files that are changed, missing (a sparse
+checkout) or hidden from `git status` (assume-unchanged), or any other file under `Engine/Source`, `Plugins`, `Shaders`,
+`Platforms`, `Restricted` or `Build`, or directly in the root or `Engine`, git-ignored ones included. Two kinds of file are the commit's though git does not track them: what the tracked manifest names (Setup.bat's downloads; those the
+build reads as text are compared with its hashes, the others by name), and what builds and IDEs write, which its place tells.
+Settings (`Engine/Config`, `BuildConfiguration.xml`) are the machine's and are not looked at. The other gates a change needs are
+named in its pull request; the script does not know them.
 
 **The pin** is `scripts/engine_pin.json`: branch, engine commit, the upstream commit it contains and its date, the day
 of promotion. It is committed with whatever the new engine needed changed in this repository, in one pull request, so
@@ -378,8 +403,9 @@ requests and records named, on the same machine.
 | Build | Result |
 | --- | --- |
 | Engine, `UnrealEditor` Win64 Development | stock 67.7 min; with the fork's features 50.1 min; no error |
-| `UnrealCitizenEditor`, `SCViewerEditor`, and the Game targets `UnrealCitizen` and `SCViewer` (Win64 Development) | succeed; the only warnings are `UE_LOG`'s deprecation. Nothing was packaged |
-| One sync by the script: `-Merge` (2 upstream commits), `-Build`, the gates, `-Promote -Push` | clean merge; engine 0.7 min; the fork's test passes |
+| `UnrealCitizenEditor`, `SCViewerEditor`, and the Game targets `UnrealCitizen` and `SCViewer` (Win64 Development) | succeed. Two kinds of warning: `UE_LOG`'s deprecation, and UnrealBuildTool's "Unable to find Visual Studio SDK. Editor integration will be disabled" (an optional component of Visual Studio that this machine lacks; it concerns the IDE's link to the editor). Nothing was packaged |
+| One sync by the script's first version: `-Merge` (2 upstream commits), `-Build`, the gates, `-Promote -Push` | clean merge; engine 0.7 min; the fork's test passes |
+| The script as it is now, on the pinned commit: `-Build`, `ue_tests.ps1 -Full`, `-Promote`; every other path on throwaway repositories and an engine of stubs | built and recorded; promoted, pin unchanged |
 
 All of the following ran on the engine the pin names, with this repository's final code, and on content prepared by it.
 What section 7.2 measures ran one engine merge earlier: two commits to Epic's WidgetExecutor plugin, which neither project
@@ -398,7 +424,7 @@ uses.
 | `game/scripts/record_only_startup.ps1`; `game/scripts/sim-tests.ps1` (2 runs) | pass |
 | `scripts/contact_gate.ps1` (`c2_hangar`) | pass: 3,364 queries, 3,314 compared (50 lie behind doors Unreal has no pose for), 0 disagreements, 0 outside tolerance |
 | `SCBridge.Materials.PackageRules` (exported Cutlass), `SCBridge.Gangway.PackageContact` (exported C2) | pass |
-| On the GPU: `UnrealCitizen.Prepare.TerrainView`, `SCBridge.RenderGpu.FrozenOutputDevice`, `Nvidia.DLSS.ModularFeature`, `SCBridge.Lights` | pass |
+| On the GPU: `UnrealCitizen.Prepare.TerrainView`, `SCBridge.RenderGpu.FrozenOutputDevice` and `.PathTracerProbe`, `Nvidia.DLSS.ModularFeature`, `SCBridge.Lights` (14 tests; `PlanarLuminance` runs only here) | pass |
 | `game/scripts/rpc/scenario-launch.ps1` (`phase1_route`, `c2_hangar`) | pass: running, levels and bundle as recorded |
 
 No file of the replay workspace changed, so the determinism runs and the cost measurement do not apply.
@@ -413,6 +439,12 @@ the open clearance finding of WP-F7, not a result of this port.
   large station hangar, the view of `viewer/verification/wp-f10/phase1_route-start.png`. The same view on ue6-main has
   mean luminance 49.1 (5.9: 49.3), median 36.2 (37.2), and the two pictures correlate at 0.990. The terrain views
   (`UnrealCitizen.Prepare.TerrainView`) have means 147.3 and 98.9 (5.9: 147.3 and 99.1).
+- **The area lights** (section 4), measured on ue6-main by drawing every imported one at its value and at twice that, which
+  is what 5.9 drew, each view repeated at its value for the noise; auto exposure on, brightness as mean linear luminance. The
+  C2 in the large high-tech hangar, five views: the doubled picture is at most 3.3 % brighter; in the hold 11 and 19 % of the
+  pixels differ by more than 5 % (repeat: 1 and 2 %), 4 and 6 % by more than 20 %; what no area light reaches does not
+  change. The station, ten places spread over its 1,228 area lights: in the main concourse 2 and 10 % brighter, in
+  one dark corner 1.4 % (4 % of its pixels by more than 20 %), elsewhere within 1 % of the repeat.
 - **Frame times** at 1920 x 1080 with DLAA, uncapped, median: Cutlass cargo bay 8.80 ms, looking aft 8.92, cockpit aft
   8.53, cockpit 8.61 (`routes/cutlass-look-defaults.txt`); the C2 in the large hangar 8.95. There is no 5.9 measurement
   of the same look settings to set beside them.
@@ -426,7 +458,9 @@ the open clearance finding of WP-F7, not a result of this port.
 
 `routes/cutlass-world-cache.txt` with `-ini:Engine:[SystemSettings]:r.Lumen.WorldCache.Supported=1` and the adaptive
 Substrate G-buffer. The deciding sign of D13, entries above 0 in the `r.Lumen.WorldCache.Debug 1` overlay, is met:
-61,973 allocated, 15,905 used in the frame, 2.8 samples per entry (5.9: 0, 0, 0).
+61,973 allocated, 15,905 used in the frame, 2.8 samples per entry. (Stock 5.9.0
+preview-1, WP-U59: 0, 0, 0. The 5.9 fork seeded the cache with a patch of ours from `393c8a06888e` on: 26,501 entries in a
+procedural scene; this view was not measured there.)
 
 | Cutlass cargo bay, SDR | World Cache | Surface Cache | World Cache again |
 | --- | --- | --- | --- |

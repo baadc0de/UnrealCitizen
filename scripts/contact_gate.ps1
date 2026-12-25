@@ -263,7 +263,8 @@ try {
     "gate contact_compare_exit=$exit floor_witness=$floorVerdict" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
     if ($exit -ne 0) { exit 1 }
     if ($floorFailures.Count) { "FAIL the floor witness at $($floorFailures -join ', ') (see $OutDir\environment.txt)"; exit 1 }
-} finally {
+} catch { throw } # else a program that is not there, or a .NET error, ends the gate here with exit code 0
+finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     Exit-ScriptEnvironment $savedEnv
     Pop-Location

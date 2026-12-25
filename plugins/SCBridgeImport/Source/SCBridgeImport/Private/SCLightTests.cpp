@@ -43,6 +43,16 @@ struct FAuthoredShadowRule
     FAuthoredShadowRule() { USCViewerSettings::Get()->bShadowAllLights = false; USCViewerSettings::Get()->bConfineLightsToRooms = true; }
     ~FAuthoredShadowRule() { USCViewerSettings::Get()->bShadowAllLights = bSaved; USCViewerSettings::Get()->bConfineLightsToRooms = bSavedConfine; }
 };
+// A proxy starts without a transform; the scene that takes it in sets one through a protected function. A proxy no scene
+// has taken in gets it here (its shader parameters read the light's rotation). Never instantiated: it names the function.
+struct FProxyTransform : FLightSceneProxy
+{
+    static void Set(FLightSceneProxy& Proxy, const FMatrix& LightToWorld, const FVector& Position)
+    {
+        (Proxy.*(&FProxyTransform::SetTransform))(LightToWorld, FVector4(Position, 1.0));
+    }
+    using FLightSceneProxy::SetTransform;
+};
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightDefaults, "SCBridge.Lights.DefaultsAndShadowBudget",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -265,6 +275,35 @@ bool FSCLightAuthoredModel::RunTest(const FString&)
     return true;
 }
 
+// What the renderer draws of a planar light: its luminance, pi * unit * I. The component's intensity (candela: luminance times
+// area) cannot show it: UE's 5.x engines divided by half the area and drew twice that, ue6-main divides by the area
+// (WP-U6 section 4). It needs a GPU session: a -nullrhi scene makes no proxies, and the engine does not export this one's class.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightPlanarLuminance, "SCBridge.Lights.PlanarLuminance",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+bool FSCLightPlanarLuminance::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    FSCFolderPackageSource Source(TEXT("/tmp"));
+    TArray<FString> Warnings;
+    const auto Helper = [](const FString&) -> USceneComponent* { return nullptr; };
+    FSCSceneInstance Instance;
+    Instance.LightJson.Add(TEXT(R"({"name":"Panel","semantic_light_kind":"area","transform_basis":"cryengine_z_up","radius_m":3,"intensity_candela_proxy":1500,)"
+                                R"("plane_width_m":0.5,"plane_height_m":0.2,"intensity_raw":2,"bulb_radius_m":0,"shadow_casting":false})"));
+    FSCLightImporter::Build(Source, Instance, Vehicle, Vehicle->GetRootComponent(), Helper, Warnings);
+    const auto* Panel = Vehicle->Lights.Num() == 1 ? Cast<URectLightComponent>(Vehicle->Lights[0]) : nullptr;
+    if (!TestNotNull(TEXT("a rect light"), Panel)) return false;
+    const TUniquePtr<FLightSceneProxy> Proxy(Panel->CreateSceneProxy());
+    if (!TestTrue(TEXT("the component makes a proxy"), Proxy.IsValid())) return false;
+    FProxyTransform::Set(*Proxy, Panel->GetComponentTransform().ToMatrixNoScale(), Panel->GetComponentLocation());
+    FLightRenderParameters P;
+    Proxy->GetLightShaderParameters(P);
+    const double Luminance = UE_DOUBLE_PI * FSCStarEngine::Get().SceneUnitNits * 2.0;
+    TestEqual(TEXT("drawn at luminance pi * unit * I"), double(P.Color.G), Luminance * Panel->GetLightColor().G, Luminance * 1e-4);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightSpecularMultiplier, "SCBridge.Lights.SpecularMultiplier",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCLightSpecularMultiplier::RunTest(const FString&)
@@ -293,20 +332,6 @@ bool FSCLightSpecularMultiplier::RunTest(const FString&)
     TestEqual(TEXT("diffuse untouched"), double(Vehicle->Lights[0]->DiffuseScale), 1.0, 1e-6);
     TestEqual(TEXT("no warnings"), Warnings.Num(), 0);
     return true;
-}
-
-namespace
-{
-// A proxy starts without a transform; the scene that takes it in sets one through a protected function. A proxy no scene
-// has taken in gets it here (its shader parameters read the light's rotation). Never instantiated: it names the function.
-struct FProxyTransform : FLightSceneProxy
-{
-    static void Set(FLightSceneProxy& Proxy, const FMatrix& LightToWorld, const FVector& Position)
-    {
-        (Proxy.*(&FProxyTransform::SetTransform))(LightToWorld, FVector4(Position, 1.0));
-    }
-    using FLightSceneProxy::SetTransform;
-};
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightProjectorShape, "SCBridge.Lights.ProjectorShape",
