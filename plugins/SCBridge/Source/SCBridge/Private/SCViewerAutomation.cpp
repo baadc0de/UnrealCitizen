@@ -850,12 +850,18 @@ void FSCViewerAutomation::CancelUnstartedScript()
     // A ship still queued (-SCLoad, -SCPlayerDemo) or loading may yet come: the route waits for it.
     if (!Queue.IsEmpty() || bWaiting) return;
     UE_LOG(LogSCViewerAutomation, Error, TEXT("SCRIPT_CANCELLED its ship is not coming (the -SCLoad queue or the scene's owner ended without one)"));
-    StepIndex = Script.Num(); // done: it does not run against a ship loaded later
+    EndScript(); // it does not run against a ship loaded later
+}
+
+void FSCViewerAutomation::EndScript()
+{
+    Script.Reset();
     PipelinesFirst.Reset();
 }
+
 void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
 {
-    if (Script.IsEmpty() || StepIndex >= Script.Num()) return;
+    if (Script.IsEmpty()) return;
     const double Now = FPlatformTime::Seconds();
     if (SampleUntil > 0)
     {
@@ -876,6 +882,7 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
         StepAt = Now + Script[0].Delay;
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_START steps=%d %s"), Script.Num(), *Where(S));
     }
+    const double NextDelay = Script.IsValidIndex(StepIndex) ? Script[StepIndex].Delay : 0; // none after the last step, which can be a wait
     if (WaitKitUntil > 0)
     {
         ASCFirstPersonCharacter* C = S.GetFirstPerson();
@@ -883,14 +890,15 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
         if (!bDone) return;
         WaitKitUntil = 0;
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_WAITKIT attached=%d status=\"%s\""), C && C->Body->HasBody(), *S.GetPlayerKitStatus());
-        StepAt = FMath::Max(StepAt, Now + Script[StepIndex].Delay);
+        StepAt = FMath::Max(StepAt, Now + NextDelay);
     }
     if (WaitPtUntil > 0)
     {
         const bool bOtherViewport = PtProbe && PtProbe->Watch(ViewportOf(S));
         const int64 Samples = PtProbe ? PtProbe->Samples.load() : -1, Target = PtProbe ? PtProbe->Target.load() : 1;
-        // A ship or hangar still on its way (sc.Load leaves the old one in the picture until it is there): the wait starts over.
-        if (PtProbe && (bOtherViewport || S.IsBusy())) PtFramesBefore = PtProbe->Frames;
+        // A ship or hangar still on its way (sc.Load leaves the old one in the picture until it is there; one more beside it,
+        // sc.Vehicle.Spawn, is hidden until it is placed): the wait starts over.
+        if (PtProbe && (bOtherViewport || S.IsBusy() || S.IsSpawningVehicles())) PtFramesBefore = PtProbe->Frames;
         // A count says nothing of whose image it is: the frames that were on their way when the wait began (or started over) can
         // still finish the previous one. What changed the view or the scene has restarted the count within one or two more; after
         // ten, a full count is this image's, also one that was finished before and never restarted.
@@ -899,12 +907,17 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_WAITPT samples=%lld target=%lld seconds=%.1f%s"), Samples, Target, Now - WaitPtStart,
                Now > WaitPtUntil ? TEXT(" timeout") : TEXT(""));
         WaitPtUntil = 0;
-        StepAt = FMath::Max(StepAt, Now + Script[StepIndex].Delay);
+        StepAt = FMath::Max(StepAt, Now + NextDelay);
     }
+    auto Done = [this, &S] {
+        UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_DONE steps=%d %s"), Script.Num(), *Where(S));
+        EndScript();
+    };
+    if (StepIndex >= Script.Num()) return Done(); // what the last step waited for has come
     // A timed move finishes before the next step's delay starts counting.
     if (ASCFirstPersonCharacter* C = S.GetFirstPerson(); C && C->IsHoldingMove())
     {
-        StepAt = FMath::Max(StepAt, Now + Script[StepIndex].Delay);
+        StepAt = FMath::Max(StepAt, Now + NextDelay);
         return;
     }
     if (Now < StepAt) return;
@@ -914,11 +927,8 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
     ++StepIndex;
     if (StepIndex < Script.Num())
         StepAt = FMath::Max(StepAt, Now) + Script[StepIndex].Delay;
-    else
-    {
-        UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_DONE steps=%d %s"), Script.Num(), *Where(S));
-        PipelinesFirst.Reset();
-    }
+    else if (SampleUntil <= 0 && WaitKitUntil <= 0 && WaitPtUntil <= 0)
+        Done();
 }
 
 void FSCViewerAutomation::Tick()

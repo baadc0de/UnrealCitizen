@@ -11,7 +11,7 @@
 # Each replacement must match exactly as often as stated or the script stops: a newer plugin may not need them, or may
 # need others. The plugin is a project plugin: UBT compiles it against the engine the project builds with.
 # Only 8.7.2 itself is taken: every file of the two plugins is checked by content. For another release go through the fixes
-# below, then put its digests in.
+# below, then put its digests in (here and in scripts/lib/dlss.ps1).
 # Everything is unpacked, checked and changed in a temporary directory first; plugins\NVIDIA is replaced, as one
 # directory, only when that has succeeded. A zip that does not fit leaves it as it was.
 #
@@ -20,12 +20,13 @@ param([Parameter(Mandatory = $true)][string]$Zip)
 # Every failure ends the script with exit code 1, a .NET exception too (PowerShell would print it and go on). No native
 # program is called here, whose progress on stderr this setting would turn into errors.
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\lib\dlss.ps1"
 $repo = Split-Path -Parent $PSScriptRoot
 $dest = Join-Path $repo 'plugins\NVIDIA'
 # (One name per checkout: a run that was killed leaves it, 2 GB, and the next one finds and removes it.)
 $work = Join-Path ([IO.Path]::GetTempPath()) ('dlss-' + [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($repo.ToLowerInvariant())), 0, 8).Replace('-', ''))
 
-$plugins = 'DLSS', 'StreamlineNGXCommon'
+$plugins = @($dlssInstalled.Keys)
 $staged = Join-Path $work 'Plugins'
 
 # The replacement: plugins\NVIDIA is moved to $previous, then $incoming (its complete successor) to plugins\NVIDIA. Two
@@ -50,19 +51,10 @@ function Clear-Swap {
 
 # What the archive must hold: the files of 8.7.2, each at its place, without the prebuilt modules. The fixes read some of the
 # sources only, and NGX's build rules pass a DLL that is not at its place over in silence: anything else could replace plugins
-# that work with some that do not build, or that run without DLSS. A plugin's digest is the SHA-256 of its files' list, one line
-# "<path> <SHA-256>" each, ordered by path.
+# that work with some that do not build, or that run without DLSS. (The digests with the fixes in: scripts/lib/dlss.ps1.)
 $digests = @{
     DLSS                = 'D15B76BAEFB30D2827CBCAC9A8F0F2503F2D58E18F6D465446BC42294A5AA2E3'
     StreamlineNGXCommon = '193064CBB2322BB6C2759D5D171A833B3A3A60B7618616B52694988C02973574'
-}
-function Get-TreeDigest([string]$Directory) {
-    $top = (Get-Item -LiteralPath $Directory).FullName.Length + 1
-    $lines = [string[]]@(Get-ChildItem -LiteralPath $Directory -Recurse -File -Force |
-        ForEach-Object { '{0} {1}' -f $_.FullName.Substring($top).Replace('\', '/'), (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash })
-    [Array]::Sort($lines, [StringComparer]::Ordinal)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($lines -join "`n"))).Replace('-', '') } finally { $sha.Dispose() }
 }
 
 # The fixes: file relative to DLSS\Source, exact old text, new text, expected matches. "`n" stands for the file's line end.
@@ -140,7 +132,7 @@ try {
         }
     }
     foreach ($plugin in $plugins) {
-        $digest = Get-TreeDigest (Join-Path $staged $plugin)
+        $digest = Get-PluginDigest (Join-Path $staged $plugin)
         if ($digest -ne $digests[$plugin]) { throw "$plugin in $Zip is not 8.7.2's: an incomplete or changed archive, or another release (its digest is $digest)" }
     }
     foreach ($f in $fixes) {
@@ -160,6 +152,11 @@ try {
         $count = ([regex]::Matches($text, '"EngineVersion": "5\.8\.0"')).Count
         if ($count -ne 1) { throw "UE 6 fix: expected one EngineVersion 5.8.0 in $plugin.uplugin, found $count" }
         [IO.File]::WriteAllText($file, $text.Replace('"EngineVersion": "5.8.0"', '"EngineVersion": "6.0.0"'))
+    }
+    # What the gates compare plugins\NVIDIA with (ue_tests.ps1 -Full, engine_sync.ps1 -Promote) has to be what is installed here.
+    foreach ($plugin in $plugins) {
+        $digest = Get-PluginDigest (Join-Path $staged $plugin)
+        if ($digest -ne $dlssInstalled[$plugin]) { throw "with the fixes of this script $plugin has the digest $digest, not the one in scripts/lib/dlss.ps1: when the fixes were changed, put it there" }
     }
     Write-Host "Applied $($fixes.Count) UE 6 fixes; declared UE 6.0 in both plugins."
     # The zip's file times are the day NVIDIA packed it. UBT compares times only, and keeps the objects of a project plugin

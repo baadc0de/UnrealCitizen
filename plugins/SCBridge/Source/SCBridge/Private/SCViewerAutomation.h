@@ -60,6 +60,7 @@ private:
     void RegisterLiftCommands(); // sc.Lift.* (WP-P5), SCLiftCommands.cpp
     void ApplyPlayerOptions(USCViewerSubsystem& S);
     void TickScript(USCViewerSubsystem& S);
+    void EndScript();
     void RunStep(USCViewerSubsystem& S, const FStep& Step);
     void LogFrameSamples();
     TWeakObjectPtr<USCViewerSubsystem> Owner;
@@ -69,8 +70,8 @@ private:
     double Hold = 0, NextAt = 0;
     bool bCommandUser = false; // counted in SCViewerAutomationCommands
     // -SCScript runner
-    TArray<FStep> Script;
-    int32 StepIndex = INDEX_NONE; // INDEX_NONE: not started; Script.Num(): done
+    TArray<FStep> Script; // empty: no route, or it has ended
+    int32 StepIndex = INDEX_NONE; // the next step (INDEX_NONE: not started; Script.Num(): the last one still waits)
     double StepAt = 0, SampleUntil = 0;
     FString SampleTag;
     double WaitKitUntil = 0; // "waitkit" pseudo-command: hold the route until the player body is attached

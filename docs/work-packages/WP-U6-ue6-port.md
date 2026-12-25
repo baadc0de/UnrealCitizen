@@ -204,8 +204,8 @@ These changes are more than a new address:
   needs a new `FxContractVersion`.
 - **`waitpt` counts the samples of the route's own viewport.** The count now comes from a scene view extension, which sees
   every path-traced frame of the process: it takes only the frames of the viewport the route plays in, or a finished editor
-  viewport beside it would end the wait, and of those the first view, the first local player's. It waits for more than ten frames after the last load, so that the previous
-  picture's last frames are not taken for the new one's, and a route with a `waitpt` creates its ray tracing pipelines before it
+  viewport beside it would end the wait, and of those the first view, the first local player's. It waits for more than ten frames after the last load, a ship brought
+  in beside the first (`sc.Vehicle.Spawn`) included, so that the previous picture's last frames are not taken for the new one's, and a route with a `waitpt` creates its ray tracing pipelines before it
   draws with them (`r.RayTracing.NonBlockingPipelineCreation 0`, until the route has ended): while one is compiled, the engine draws
   new materials black, and those samples count too. Tests: `SCBridge.RenderGpu.PathTracerProbe` on a GPU, `SCBridge.Render.PipelinesFirst`.
 - **The light grid estimate's test moved to the engine** (`System.Renderer.SCViewer.LightGridEstimate`), beside the shader
@@ -362,16 +362,22 @@ same two for its whole run (the engine's together with the tests of other checko
 `-Build` and `scripts/ue_tests.ps1 -Full` each leave a record of the engine commit they passed on
 (`out/engine-sync/build.json`, `tests.json`; `scripts/lib/engine_evidence.ps1`), and withdraw it when they start again; a
 build withdraws the tests' too. The tests' record also names the content of this repository's files, new and uncommitted ones
-included, documents and the pin aside: `-Promote` refuses when they are others by then, because the pin says that these files work
-on that engine. (The build's does not: `-Full` builds this repository's part itself.) No record is written for a checkout that
-moved or files that changed during the run, for a `-Build` narrowed by
-`-EngineTargets` or `-EngineTests`, or for a tree that is not the commit's: tracked files that are changed, missing (a sparse
+included, the pin and the documents aside (`docs/`, every `.md` file, the records in `viewer/verification/`): `-Promote` refuses
+when they are others by then, because the pin says that these files work on that engine. (The build's does not: `-Full` builds
+this repository's part itself.) What git ignores here is built and prepared from the other files, with one exception: NVIDIA's
+plugins, which both projects compile. They must be what `scripts/install_dlss.ps1` of this checkout installs (their digests are in
+`scripts/lib/dlss.ps1`), at the test and at the promotion: a repair made in `plugins/NVIDIA` by hand would not reach the other
+checkouts, and without the plugins nobody would have seen whether they still build. `-Full` says either in its verdict.
+
+No record is written for a checkout that moved, or whose files at the end of the run are not those of its start, for a `-Build` narrowed by
+`-EngineTargets` or `-EngineTests`, for a `-Full` with further editor switches (`-Extra`, `-ExtraArgs`), or for a tree that is not the commit's: tracked files that are changed, missing (a sparse
 checkout) or hidden from `git status` (assume-unchanged), or any other file under `Engine/Source`, `Plugins`, `Shaders`,
 `Platforms`, `Restricted` or `Build`, or directly in the root or `Engine`, git-ignored ones included. Two kinds of file are the commit's though git does not track them. What builds and IDEs write is told
 by its place. What Setup.bat downloads is named with its hash in a tracked manifest, and each such file, wherever it lies, must
 have that content: by GitDependencies' own record (`.uedependencies`: the hash it wrote and the file's time then) when that
 still fits, else by reading the file; one that it wrote and that is gone counts as a change. The whole check takes about 13 s.
-Settings (`Engine/Config`, `BuildConfiguration.xml`) are the machine's and are not looked at. The other gates a change needs are
+Both trees are looked at twice, when the step begins and when it ends: a file that somebody changes and puts back in between is
+not noticed, so leave the two checkouts alone while a step runs. Settings (`Engine/Config`, `BuildConfiguration.xml`) are the machine's and are not looked at. The other gates a change needs are
 named in its pull request; the script does not know them.
 
 **The pin** is `scripts/engine_pin.json`: branch, engine commit, the upstream commit it contains and its date, the day
@@ -414,9 +420,10 @@ requests and records named, on the same machine.
 | One sync by the script's first version: `-Merge` (2 upstream commits), `-Build`, the gates, `-Promote -Push` | clean merge; engine 0.7 min; the fork's test passes |
 | The script as it is now, on the pinned commit: `-Build`, `ue_tests.ps1 -Full`, `-Promote`; every other path on throwaway repositories and an engine of stubs | built and recorded; promoted, pin unchanged |
 
-All of the following ran on the engine the pin names, with this repository's final code, and on content prepared by it.
-What section 7.2 measures ran one engine merge earlier: two commits to Epic's WidgetExecutor plugin, which neither project
-uses.
+The gates ran on the engine the pin names, with this repository's final code. The content they ran on is what the preparation
+below made; what changed in this repository after it is the RPC harness, the route runner, tests, scripts and documents,
+none of which prep uses. In section 7.2 the comparison with 5.9 and the frame times, and all of 7.3, were measured one engine merge
+earlier: two commits to Epic's WidgetExecutor plugin, which neither project uses. The area lights were measured on the pinned engine.
 
 | Prep (`-run=SCPrepare`) | Result |
 | --- | --- |
@@ -424,7 +431,7 @@ uses.
 
 | Gate | Result |
 | --- | --- |
-| `scripts/ue_tests.ps1 -Full` | **pass**: game 370 tests, viewer 193, 0 failed. Its 10 prerequisite exits are the dedicated gates below |
+| `scripts/ue_tests.ps1 -Full` | **pass**: game 371 tests, viewer 194, 0 failed. Its 10 prerequisite exits are the dedicated gates below |
 | `scripts/test.ps1 -Full` | **pass**: 1,001 tests, 0 failed |
 | `UnrealCitizen.Prepare.DeepRefusals` on `golem_showcase`; on `phase1_route` with the changed-vehicle bundle (`-RequireLine`) | pass, no prerequisite exit |
 | `UnrealCitizen.Prepare.Witnesses` (`HangarDoor_LargeFront-005`), `Scenario.PIE.WorldCleanup`, `Grants.PIE.Scenario` | pass |

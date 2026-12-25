@@ -690,6 +690,13 @@ private:
 
     void StartHttp(int32 InPort)
     {
+        // Two play sessions of one editor have one command line, so one port. The listener starts anew below, which would cut off
+        // whoever waits for an answer of the first one.
+        if (PinnedPorts.Contains(InPort))
+        {
+            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: another session of this process has its server on port %d"), InPort);
+            return;
+        }
         Port = InPort;
         // Loopback whatever [HTTPServer.Listeners] says (VIEW-1): a machine whose ini opens its HTTP servers to the
         // network (Remote Control, a web UI) must not open /console, /quit and file writes with them. Without the pin

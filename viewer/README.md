@@ -57,8 +57,9 @@ Resolution below it (`r.ScreenPercentage 67` = Quality). The plugin is NVIDIA's 
 not redistributable): `powershell -File scripts/install_dlss.ps1 -Zip <zip>` installs DLSS and its dependency
 StreamlineNGXCommon into `plugins/NVIDIA/` (gitignored) and applies the source fixes UE 6 needs to NVIDIA's 8.7.2, a
 UE 5.8 plugin and the newest there is (2026-12-24); the script lists them, and takes only a zip whose two plugins are that
-release's, file by file. Without the plugin the project builds and runs
-with TSR.
+release's, file by file. A repair belongs into the script's fixes, with the new digest in `scripts/lib/dlss.ps1`: git does not see
+the folder, and `scripts/ue_tests.ps1 -Full` reports a plugin that is not what the script installs. Without the plugin the
+project builds and runs with TSR.
 `viewer/scripts/routes/dlss-modes.txt` compares DLAA / TSR / DLSS Quality (Golem, small hightech hangar, RTX 4090, 1080p,
 GPU ms p50: 7.22 / 7.39 / 5.22). `install_dlss.ps1` also declares UE 6.0 in the two `.uplugin` files: with NVIDIA's 5.8.0
 an unattended cook skips the plugin, and a packaged game then stops at start ("Missing global shader FVelocityCombineCS").
@@ -903,7 +904,7 @@ Console commands (game hosts; `sc.FP.*` other than `Spawn` need first-person mod
 non-comment line is `<delay seconds> <console command>`, delays count after the
 previous step (and after a timed `sc.FP.Move` ends). Every step logs
 `SCRIPT step=<n> cmd="..." mode=... pos=<vehicle-relative cm> yaw pitch speed floor crouched noclip stuck recover`,
-the end logs `SCRIPT_DONE`. Pseudo-commands: `shot <tag> [hold s]` logs
+the end logs `SCRIPT_DONE` (after the wait, when the last step is one). Pseudo-commands: `shot <tag> [hold s]` logs
 `SCRIPT_SHOT tag=<tag>` and holds still (default 3 s) for an external screenshot;
 `frametime <seconds> <tag>` logs `SCRIPT_FRAMETIME` (frame, game-thread, render-thread
 and GPU ms: mean/p50/p95, the `stat unit` sources). `quit` ends the app from the route.
@@ -1123,7 +1124,8 @@ Console (first person): `sc.Player.Weapon <slot|none>`, `sc.Player.View fp|tp [y
 (detach/re-attach — frame-time A/B), `sc.FP.Key <key> 0|1` (press/release a key-table key).
 Route pseudo-commands: `waitkit [s]` holds the route until the body is attached; `waitpt [s]` holds it until the
 path tracer has accumulated `r.PathTracing.SamplesPerPixel`, or when that is unset the view's post-process count (2048
-by default); a finished image of the unchanged view counts, and a ship or hangar still loading is waited for. It holds
+by default); a finished image of the unchanged view counts, and a ship or hangar still loading, an extra ship
+(`sc.Vehicle.Spawn`) too, is waited for. It holds
 for ten frames at the least, whatever the count: until then it can be the previous view's. A route with a `waitpt` runs with
 `r.RayTracing.NonBlockingPipelineCreation 0` from its loading to its end (new materials would be drawn black while they are
 compiled). Only the first player's view in the route's own viewport is counted, not an editor viewport that is path traced beside

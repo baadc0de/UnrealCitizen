@@ -4,6 +4,7 @@
 # withdraws its record when it begins (a build the tests' too, which ran on what it replaces). A step holds the locks below
 # from before that until it has ended, and -Promote while it reads: so there is no other attempt between.
 # Dot-source this file.
+. "$PSScriptRoot\dlss.ps1"
 
 function Get-EngineEvidencePath([string]$Root, [string]$Step) { Join-Path $Root "out\engine-sync\$Step.json" }
 
@@ -84,11 +85,14 @@ function Get-EngineState([string]$Engine) {
     return [pscustomobject]@{ Commit = $commit; Differs = $differs }
 }
 
-# A name for the content of this repository's files, as the tests find them: changed and new ones are in it, committed or not;
-# ignored ones (what is built and prepared from the others) are not. Left out: the documents; the pin, which -Promote writes, and
-# what a killed one left of it; the input bindings the editor writes for the game (lib/affected.ps1). $null when git cannot tell.
+# This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not.
+# Left out are the documents (docs, every .md file, the records in viewer/verification); the pin, which -Promote writes, and what
+# a killed one left of it; the input bindings the editor writes for the game (lib/affected.ps1); and what git ignores: that is built
+# and prepared from the others, but for NVIDIA's plugins, which have to be what this checkout's script installs (lib/dlss.ps1).
+# Problem: why these files cannot be the ones a record speaks of, or ''. Call it under the locks: its index is one file.
 function Get-ProjectState([string]$Root) {
     $ErrorActionPreference = 'Continue'
+    $because = { param([string]$Problem) [pscustomobject]@{ Content = ''; Problem = $Problem } }
     $index = Join-Path $Root 'out\engine-sync\project.index' # an index of its own, made anew each time: the checkout's is not touched
     $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $index)
     $callers = $env:GIT_INDEX_FILE
@@ -99,18 +103,23 @@ function Get-ProjectState([string]$Root) {
             if (-not (Test-Path -LiteralPath "$repository\.git")) { continue } # the submodule is not checked out
             foreach ($left in $index, "$index.lock") { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Force } }
             Reset-ExitCode
-            & git -C $repository -c core.safecrlf=false add --all -- . ':(exclude)docs' ':(exclude,glob)**/*.md' ':(exclude)vendor/StarBreaker' ':(exclude,glob)scripts/engine_pin.json*' ':(exclude)game/Config/DefaultInput.ini'
-            if ($LASTEXITCODE -ne 0) { return $null }
+            & git -C $repository -c core.safecrlf=false -c advice.addEmbeddedRepo=false add --all -- . ':(exclude)docs' ':(exclude,glob)**/*.md' ':(exclude)viewer/verification' ':(exclude)vendor/StarBreaker' ':(exclude,glob)scripts/engine_pin.json*' ':(exclude)game/Config/DefaultInput.ini'
+            if ($LASTEXITCODE -ne 0) { return & $because "git cannot compare the files of $repository" }
+            # A repository of its own in here (a plugin somebody cloned) is one entry, its commit, whatever its files are.
+            Reset-ExitCode
+            $nested = @(& git -C $repository ls-files --stage) -match '^160000 '
+            if ($LASTEXITCODE -ne 0) { return & $because "git cannot list the files of $repository" }
+            if ($nested) { return & $because "$repository holds a repository of its own, whose files git does not compare: $(($nested[0] -split "`t", 2)[1])" }
             Reset-ExitCode
             $trees += [string](& git -C $repository write-tree)
-            if ($LASTEXITCODE -ne 0) { return $null }
+            if ($LASTEXITCODE -ne 0) { return & $because "git cannot compare the files of $repository" }
         }
     }
     finally {
         $env:GIT_INDEX_FILE = $callers
         if (Test-Path -LiteralPath $index) { Remove-Item -LiteralPath $index -Force }
     }
-    return $trees -join ' '
+    [pscustomobject]@{ Content = $trees -join ' '; Problem = Get-DlssProblem $Root }
 }
 
 # Text into a file, all of it or none: written beside it, then renamed over it. An interrupted or failed write leaves the
@@ -170,18 +179,22 @@ function Clear-EngineEvidence([string]$Root, [string]$Step) {
 }
 
 # Records that Step passed. Before: Get-EngineState's result from before anything was built or started; the record is written
-# only when the engine was a commit's own, unchanged tree from then to now. Project, for the tests: Get-ProjectState's from then,
-# which has to be the same now. (A build's record is the engine's alone: the tests build this repository's part again.) Returns
-# why nothing was written, or ''.
-function Write-EngineEvidence([string]$Root, [string]$Engine, [string]$Step, $Before, [string]$Log, [string]$Project = '') {
+# only when the engine was a commit's own tree then and is the same now. Project, for the tests: Get-ProjectState's from then,
+# which has to be the same now. (A build's record is the engine's alone: the tests build this repository's part again.) These are
+# two moments: what somebody changes and puts back while the step runs is not seen. Returns why nothing was written, or ''.
+function Write-EngineEvidence([string]$Root, [string]$Engine, [string]$Step, $Before, [string]$Log, $Project = $null) {
     $now = Get-EngineState $Engine
     if (-not $Before -or -not $now) { return "the state of the engine checkout could not be read (is $Engine a git checkout?)" }
     foreach ($state in $Before, $now) { if ($state.Differs) { return "$($state.Differs): what was checked is no commit" } }
     if ($Before.Commit -ne $now.Commit) { return "the engine checkout moved from $($Before.Commit) to $($now.Commit) meanwhile" }
-    if ($Step -eq 'tests' -and (-not $Project -or $Project -ne (Get-ProjectState $Root))) { return 'files of this repository changed meanwhile, or git could not compare them' }
+    if ($Step -eq 'tests') {
+        $projectNow = Get-ProjectState $Root
+        foreach ($state in $Project, $projectNow) { if (-not $state) { return 'the state of this repository before the run is not known' } elseif ($state.Problem) { return $state.Problem } }
+        if ($Project.Content -ne $projectNow.Content) { return 'files of this repository changed meanwhile' }
+    }
     $null = New-Item -ItemType Directory -Force -Path (Join-Path $Root 'out\engine-sync') -ErrorAction Stop
     $path = Get-EngineEvidencePath $Root $Step
-    $record = [ordered]@{ step = $Step; commit = $now.Commit; project = $Project; at = [DateTime]::UtcNow.ToString('o'); log = $Log }
+    $record = [ordered]@{ step = $Step; commit = $now.Commit; project = $(if ($Project) { $Project.Content }); at = [DateTime]::UtcNow.ToString('o'); log = $Log }
     try {
         Set-FileText $path ($record | ConvertTo-Json)
     }
@@ -199,7 +212,11 @@ function Get-EngineEvidenceProblem([string]$Root, [string]$Commit) {
         try { $record = [IO.File]::ReadAllText($path) | ConvertFrom-Json -ErrorAction Stop }
         catch { return "the record that $how passed cannot be read ($path): $($_.Exception.Message)" }
         if ($record.commit -ne $Commit) { return "$how last passed for engine commit $($record.commit), not for $Commit" }
-        if ($step -eq 'tests' -and $record.project -ne (Get-ProjectState $Root)) { return "$how last passed with other files of this repository than are here now (documents and the pin aside): run it again" }
+        if ($step -eq 'tests') {
+            $project = Get-ProjectState $Root
+            if ($project.Problem) { return $project.Problem }
+            if ($record.project -ne $project.Content) { return "$how last passed with other files of this repository than are here now (documents and the pin aside): run it again" }
+        }
     }
     return ''
 }

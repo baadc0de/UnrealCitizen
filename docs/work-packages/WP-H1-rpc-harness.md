@@ -43,7 +43,8 @@ page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Ser
   announced: so the entry of every harness port of the process is there each time one starts, and when somebody else
   announces a change (a hotfix), the harness opens its port anew on its next tick, pinned again. Calls that
   wait for an answer at that moment lose their connection. When something else in the process already answers one of the
-  harness's paths on that port, the harness does not start there either and binds none of them. A request whose caller is not a loopback address, or is unknown, is refused as well (403).
+  harness's paths on that port, the harness does not start there either and binds none of them; nor does the harness of a second play
+  session of one editor, which has the same port: the first one's goes on undisturbed. A request whose caller is not a loopback address, or is unknown, is refused as well (403).
 - Routes that change state accept POST with a JSON body only; `/health`, `/state` and `/catalog` also answer GET.
   Anything else is refused with 405 and runs nothing. Every route an application registers (`SCRpcExtension.h`:
   `/cargo/*`, `/ship/*`, `/garage/*`, `/sim/*` ...) is a route that changes state, those that only read included.

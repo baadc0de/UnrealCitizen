@@ -49,7 +49,10 @@
 #
 # A -Full that passes is recorded with the engine's commit (scripts/lib/engine_evidence.ps1): scripts/engine_sync.ps1
 # -Promote accepts only an engine commit this gate passed on. The record never changes the verdict here. -Full holds that
-# script's locks for its whole run: it does not start beside a sync step, or beside another -Full of this checkout.
+# script's locks for its whole run: it does not start beside a sync step, or beside another -Full of this checkout. Not
+# recorded, though judged like any other: a run with -Extra or -ExtraArgs, and one without NVIDIA's DLSS as
+# scripts/install_dlss.ps1 installs it (the verdict names both). Leave the checkout alone meanwhile: a file changed and put back
+# during the run is not noticed.
 param(
     [string]$Base = 'origin/main',
     [string]$Filter = '',
@@ -85,7 +88,14 @@ if ($Full -and ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Projec
 $locks = @(if ($Full -and -not $DryRun) { Enter-EngineLocks $root $Engine -Shared })
 try { # to the end of the script, which is not indented for it: however it ends, the locks go
 if ($locks.Count) { Clear-EngineEvidence $root 'tests' } # a new attempt: the last one's record goes before anything here can fail
-if ($Full) { $engineBefore = Get-EngineState $Engine; $projectBefore = Get-ProjectState $root }
+if ($Full) { $engineBefore = Get-EngineState $Engine }
+$switches = (@($Extra) + $ExtraArgs | Where-Object { $_ }) -join ' '
+if ($locks.Count) {
+    $projectBefore = Get-ProjectState $root
+    # Said now, not after the whole run. (The run is a gate all the same: the record is for engine_sync.ps1 -Promote.)
+    $noRecord = if ($switches) { "the further editor switches ($switches) make it another run than the gate" } else { $projectBefore.Problem }
+    if ($noRecord) { Write-Host "this run will not be recorded for engine_sync.ps1 -Promote: $noRecord" }
+}
 # Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
 $targetDir = Get-CargoTargetDir -Root $root
 
@@ -379,7 +389,10 @@ if ($Full) {
                 elseif ($engineBefore.Commit -ne $ownPin) { "engine $($engineBefore.Commit) is not this checkout's pin$(if ($ownPin) { " $ownPin" })" }
                 elseif ($engineBefore.Differs) { "the engine is not its commit's: $($engineBefore.Differs)" }
     if ($engineIs) { $notes += $engineIs }
-    $unrecorded = Write-EngineEvidence $root $Engine 'tests' $engineBefore (@($plans | ForEach-Object Log) -join '; ') $projectBefore
+    $dlssIs = Get-DlssProblem $root
+    if ($dlssIs) { $notes += $dlssIs }
+    if ($switches) { $notes += "with further editor switches: $switches" }
+    $unrecorded = if ($noRecord) { $noRecord } else { Write-EngineEvidence $root $Engine 'tests' $engineBefore (@($plans | ForEach-Object Log) -join '; ') $projectBefore }
     if ($unrecorded) { "not recorded for engine_sync.ps1 -Promote: $unrecorded" }
 }
 if ($notes) { "PASS ($($notes -join '; '))" } else { 'PASS' }

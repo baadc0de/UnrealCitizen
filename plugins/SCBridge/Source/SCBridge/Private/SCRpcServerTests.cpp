@@ -349,6 +349,23 @@ bool FSCRpcServerTest::RunTest(const FString&)
     TestTrue(TEXT("127.0.0.1 answers on the first port"), AnswersAt(TEXT("127.0.0.1"), Run->Port));
     Run->Second->StopServer();
 
+    // A second server on the first one's port is refused, and a connection to the first one stays.
+    {
+        TSharedRef<FInternetAddr> To = Sockets->CreateInternetAddr();
+        To->SetLoopbackAddress();
+        To->SetPort(Run->Port);
+        FSocket* Caller = Connect(*To);
+        if (!TestNotNull(TEXT("a caller of the first server"), Caller)) { Run->Close(); return false; }
+        AddExpectedErrorPlain(FString::Printf(TEXT("another session of this process has its server on port %d"), Run->Port), EAutomationExpectedErrorFlags::Contains, 1);
+        TestFalse(TEXT("no second server on the port"), Run->Second->StartServer(Run->Port, false));
+        Caller->SetNonBlocking(true);
+        Caller->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromMilliseconds(300)); // a closed connection reads as an end
+        uint8 Byte = 0;
+        int32 Read = 0;
+        TestTrue(TEXT("the first server's caller is still connected"), Caller->Recv(&Byte, 1, Read));
+        Sockets->DestroySocket(Caller);
+    }
+
     // Another module answers one of the harness's paths on its port: there is no server then, and nothing of it stays on that port.
     {
         const int32 TakenPort = FreeLoopbackPort();
