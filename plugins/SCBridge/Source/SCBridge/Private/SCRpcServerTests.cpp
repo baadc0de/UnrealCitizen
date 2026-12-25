@@ -451,6 +451,13 @@ bool FSCRpcServerTest::RunTest(const FString&)
         TestTrue(TEXT("also when the harness that was refused is stopped"), Http.IsListening(Reused, Router) && Caller.IsConnected());
         if (Theirs) Router->UnbindRoute(Theirs);
         Http.StopListener(Reused);
+        // The pin went with the session too: the other module's listener opens where the ini has it.
+        Configure(TEXT("localhost"), FString::Printf(TEXT("(Port=%d,BindAddress=127.0.0.3)"), Reused));
+        TestTrue(TEXT("a session with the ini on another address"), Run->Rpc->StartServer(Reused, false) && AnswersAt(TEXT("127.0.0.1"), Reused));
+        Run->Rpc->StopServer();
+        TestTrue(TEXT("after it the port opens again"), Http.StartListener(Reused).IsValid());
+        TestTrue(TEXT("at the ini's address"), AnswersAt(TEXT("127.0.0.3"), Reused) && !AnswersAt(TEXT("127.0.0.1"), Reused));
+        Http.StopListener(Reused);
     }
 
     // The port is another module's, whose listener is open on another address: the harness neither joins it there nor moves it.

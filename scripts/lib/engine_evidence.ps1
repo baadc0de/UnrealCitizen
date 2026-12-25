@@ -145,15 +145,15 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     catch { Write-Host "the engine checkout cannot be read: $($_.Exception.Message)"; return $null }
     # The downloads, wherever they lie: each as the tracked manifest has it. GitDependencies keeps a record of what it wrote (content
     # and time of every file), which settles it for a file nobody touched since, as git's index does for the tracked ones (not with
-    # -Read); any other is read. One that it wrote and that is gone counts too; one it never wrote was left out by Setup.bat (another
-    # platform's).
+    # -Read); any other is read. One that is in its record and not there counts too; one that is not in the record was left out by Setup.bat
+    # (another platform's).
     $manifest = Join-Path $Engine 'Engine\Build\Commit.gitdeps.xml'
     if (Test-Path -LiteralPath $manifest) {
         try {
             $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
             $record = Join-Path $Engine '.uedependencies'
             if (Test-Path -LiteralPath $record) {
-                foreach ($m in [regex]::Matches([IO.File]::ReadAllText($record), '<File Name="([^"]*)" Hash="([^"]*)"(?: ExpectedHash="[^"]*")? Timestamp="(\d+)"')) { $written[$m.Groups[1].Value] = "$($m.Groups[2].Value) $($m.Groups[3].Value)" }
+                foreach ($m in [regex]::Matches([IO.File]::ReadAllText($record), '<File Name="([^"]*)"(?: Hash="([^"]*)")?(?: ExpectedHash="[^"]*")? Timestamp="(\d+)"')) { $written[$m.Groups[1].Value] = "$($m.Groups[2].Value) $($m.Groups[3].Value)" }
             }
             $files = New-Object Collections.Generic.List[string]
             $hashes = New-Object Collections.Generic.List[string]
@@ -219,6 +219,15 @@ function Get-ChangedDownload([string]$Engine) {
     $look | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Name) } | Where-Object { -not $tracked.Contains($_) }
 }
 
+# Whether GitDependencies has a file in its record that is not there.
+function Test-DownloadMissing([string]$Engine) {
+    if (-not (Test-Path -LiteralPath "$Engine\.uedependencies")) { return $false }
+    foreach ($m in [regex]::Matches([IO.File]::ReadAllText("$Engine\.uedependencies"), '<File Name="([^"]*)"')) {
+        if (-not [IO.File]::Exists("$Engine\$([Net.WebUtility]::HtmlDecode($m.Groups[1].Value))")) { return $true }
+    }
+    return $false
+}
+
 # This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not, and those
 # git ignores too: UnrealBuildTool and cargo compile a source file whatever .gitignore says. (Line ends as git takes them: LF and CRLF are
 # one content.) Problem: why these files cannot be the ones a record speaks of, or ''. Call it under the locks: its files are the same each
@@ -240,7 +249,7 @@ $projectApart = @(
     # and the layout before WP-O1-1.
     'ue') | ForEach-Object { if ($_ -match '{project}') { $_ -replace '{project}', 'game'; $_ -replace '{project}', 'viewer' } else { $_ } }
 $pluginApart = 'Binaries', 'Intermediate', 'DerivedDataCache', 'Saved', '.vs'
-# The same for what StarBreaker's own .gitignore keeps out: its build, its exports and its developers' notes.
+# The same for StarBreaker: its build, its exports and its developers' notes. (Its documents only where it lies here without its .git.)
 $starbreakerApart = 'docs', '**/*.md', '.claude', '.vscode', '.dev-logs', '.cargo/config.toml', '**/.mcp.json', '**/.env', 'target', 'exports', 'ships', 'research', 'test-artifacts', 'docs-local', 'graphify-out', '**/__pycache__/**'
 function Get-ProjectState([string]$Root) {
     function Remove-ProjectScratch {
@@ -391,7 +400,7 @@ function Get-EngineEvidenceProblem([string]$Root, [string]$Commit, [string]$Engi
         if ($step -eq 'tests') {
             $project = Get-ProjectState $Root
             if ($project.Problem) { return $project.Problem }
-            if ($record.project -ne $project.Content) { return "$how last passed with other files of this repository than are here now (documents and the pin aside): run it again" }
+            if ($record.project -ne $project.Content) { return "$how last passed with other files of this repository than are here now (the pin and this repository's documents aside, StarBreaker's not): run it again" }
         }
     }
     $state = Get-EngineState $Engine -Read

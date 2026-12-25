@@ -178,11 +178,23 @@ function Invoke-Build {
     if ($changedHere) { throw "-Build: $($changedHere.Count) files in places of Setup.bat's download are not what it downloaded: $(($changedHere | Select-Object -First 10) -join ', '). GitDependencies would replace them, or take them for its own. Move them away, then -Build again. Nothing was downloaded or built" }
     $gone = Read-Git $Engine 'diff', '--name-only', '--diff-filter=D'
     Push-Location $Engine
-    Reset-ExitCode
-    try { & $deps *> (Join-Path $logDir 'gitdependencies.log'); $code = $LASTEXITCODE } finally { Pop-Location }
-    if ($code -ne 0) { throw "GitDependencies failed ($code): $logDir\gitdependencies.log" }
-    # One that upstream has moved from the download into git: the tool deletes it, as a download that the manifest no longer has.
-    foreach ($file in (Read-Git $Engine 'diff', '--name-only', '--diff-filter=D')) { if ($file -notin $gone) { $null = Invoke-EngineGit @('checkout-index', '-u', '--', (ConvertFrom-GitPath $file)) } }
+    try {
+        # Twice when it leaves one out: a file whose name upstream writes in other upper and lower case it deletes, under the old name, after it
+        # has found it there under the new one.
+        foreach ($log in 'gitdependencies.log', 'gitdependencies-again.log') {
+            Reset-ExitCode
+            & $deps *> (Join-Path $logDir $log)
+            if ($LASTEXITCODE -ne 0) { throw "GitDependencies failed ($LASTEXITCODE): $logDir\$log" }
+            if (-not (Test-DownloadMissing $Engine)) { break }
+        }
+    }
+    catch { throw }
+    finally {
+        Pop-Location
+        # One that upstream has moved from the download into git: the tool deletes it, as a download that the manifest no longer has, before it
+        # downloads anything (which can fail).
+        foreach ($file in (Read-Git $Engine 'diff', '--name-only', '--diff-filter=D')) { if ($file -notin $gone) { $null = Invoke-EngineGit @('checkout-index', '-u', '--', (ConvertFrom-GitPath $file)) } }
+    }
     # Only now: until the download those of the commit merged from are there.
     Write-Host 'ENGINE_SYNC reading every file of the engine, to compare it with the commit (some minutes)'
     $before = Get-EngineState $Engine -Read

@@ -656,8 +656,12 @@ private:
         if (Router)
             for (const FHttpRouteHandle& H : Routes) Router->UnbindRoute(H);
         // The port goes with the session, from callers that still wait for an answer too: one that is open at the next start is somebody else's.
-        // (When the engine exits, the HTTP server closes all of them.)
-        if (bListening && !IsEngineExitRequested() && FHttpServerModule::Get().IsListening(Port, Router)) FHttpServerModule::Get().StopListener(Port);
+        // So is the listener from then on, and the pin is withdrawn. (When the engine exits, the HTTP server closes all of them.)
+        if (bListening && !IsEngineExitRequested())
+        {
+            if (FHttpServerModule::Get().IsListening(Port, Router)) FHttpServerModule::Get().StopListener(Port);
+            Announce();
+        }
         Routes.Reset();
         ReadOnly.Reset();
         Router.Reset();

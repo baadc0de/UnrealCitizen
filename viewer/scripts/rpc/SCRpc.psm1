@@ -65,7 +65,8 @@ function Start-SCProcess {
     $taken = @(Get-SCPortOwner $Port)
     if ($taken) { throw "port $Port is taken by process $($taken -join ', '): nothing was started. Stop that one, or pass another -Port" }
     Set-SCRpcPort $Port
-    $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -WindowStyle $WindowStyle -WorkingDirectory $WorkingDirectory
+    # (A caller's $ErrorActionPreference does not reach into a module: without the catch this would go on after an error.)
+    try { $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -WindowStyle $WindowStyle -WorkingDirectory $WorkingDirectory -ErrorAction Stop } catch { throw }
     $null = $p.Handle # held: its exit code can be read later, and its id is nobody else's until then
     Add-Member -InputObject $p -NotePropertyName SCRpcPort -NotePropertyValue $Port # for Stop-SCViewer, whatever port this module calls by then
     $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
@@ -112,15 +113,15 @@ function Start-SCViewer {
 }
 
 function Stop-SCViewer {
-    # Asks the viewer to quit; ends that process (and the game a package's bootstrap executable started) if it has not exited within the
-    # grace period. When the port is another process's, that one is not asked.
+    # Asks the viewer to quit; ends that process (and the game a package's bootstrap executable started) if it has not answered within the
+    # grace period, or not exited within another one. When the port is another process's, that one is not asked.
     param([Parameter(Mandatory)][System.Diagnostics.Process]$Process, [int]$GraceSec = 60)
     $selected = $script:Base
     try {
         if ($Process.PSObject.Properties['SCRpcPort']) { Set-SCRpcPort $Process.SCRpcPort }
         if (-not $Process.HasExited) {
             $own = @(Get-SCOwnProcess $Process)
-            if (-not (@(Get-SCPortOwner ([uri]$script:Base).Port) | Where-Object { $_ -notin $own })) { Invoke-SC /quit | Out-Null }
+            if (-not (@(Get-SCPortOwner ([uri]$script:Base).Port) | Where-Object { $_ -notin $own })) { $null = Invoke-SC /quit -TimeoutSec ([math]::Max(1, $GraceSec)) }
         }
     } finally { $script:Base = $selected } # another viewer's, when its caller has chosen that one since
     if (-not $Process.WaitForExit($GraceSec * 1000)) { Stop-SCProcess $Process; return 'killed' }
