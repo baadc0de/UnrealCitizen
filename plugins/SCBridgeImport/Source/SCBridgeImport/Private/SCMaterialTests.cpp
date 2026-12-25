@@ -539,7 +539,7 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     if (auto* X = Check(TEXT("hair_cards"), ESCMaster::Illum, ESCBlend::Masked, false, false))
     {
         TestEqual(TEXT("hair: opacity map is linear coverage"), int32(X->Textures[TEXT("OpacityMap")].Role), int32(ESCTextureRole::Linear));
-        // Melanin 0.5, no redness, no dye: UE GetHairColorFromMelanin -> exp(-sqrt(ln2 * sigma_eu) * D).
+        // Melanin 0.5, no redness, no dye: the published model gives exp(-sqrt(ln2 * sigma_eu) * F(0.3)).
         const float Dc = 5.969f - 0.215f * 0.3f + 2.532f * 0.09f - 10.73f * 0.027f + 5.574f * 0.0081f + 0.245f * 0.00243f;
         const FLinearColor Expected(FMath::Exp(-FMath::Sqrt(FMath::Loge(2.f) * 0.506f) * Dc),
             FMath::Exp(-FMath::Sqrt(FMath::Loge(2.f) * 0.841f) * Dc), FMath::Exp(-FMath::Sqrt(FMath::Loge(2.f) * 1.653f) * Dc));

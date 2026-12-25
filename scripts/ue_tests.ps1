@@ -16,7 +16,7 @@
 #
 # The gate (-Full) is what a PR's verification runs, once per push, after the last change: every library rebuilt (header
 # drift checked first), every automation test of the game project (about 10 minutes), and of the viewer project too
-# when anything under viewer/ changed. Selection exists to iterate faster and is not a gate: it can miss a test.
+# when anything under viewer/ changed or the engine is not the one -Base was tested with (its pin). Selection exists to iterate faster and is not a gate: it can miss a test.
 #
 # Iteration selection. Modules are the *.Build.cs under plugins/, game/Source/, viewer/Source/; a module depends on
 # another its rules name (and SCBridge on SCBridgeImport, whose archive provider its viewer opens at run time). A changed
@@ -138,7 +138,7 @@ $everything = $false
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {
-    if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project (and of the viewer project when viewer/ changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
+    if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project (and of the viewer project when viewer/ or the engine changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
     $everything = $true
     foreach ($m in $names) { $selectedTests += @($modules[$m].Tests) }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
@@ -204,9 +204,19 @@ if ($Full) {
 
 
 # The projects to run. The game project loads every module but the viewer's; the gate (-Full) also runs the viewer
-# project when anything under viewer/ changed (its configuration differs, and SCViewer's tests run only there).
+# project when anything under viewer/ changed (its configuration differs, and SCViewer's tests run only there), and when
+# the engine is not the one the base names in its pin: a new engine changes no file here and can break either project.
 $projects = @($Project)
-if ($Full -and $Project -eq 'game' -and ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
+if ($Full) {
+    $enginePin = ''
+    $ErrorActionPreference = 'Continue' # (a base without the file: git says so on stderr)
+    try { $enginePin = [string](((& git -C $root show "${Base}:scripts/engine_pin.json" 2>$null) -join "`n" | ConvertFrom-Json).commit) } catch { }
+    $ErrorActionPreference = 'Stop'
+    $engineNow = Get-EngineState $Engine
+    $sameEngine = $enginePin -and $engineNow -and $engineNow.Commit -eq $enginePin -and -not $engineNow.Differs
+    if (-not $sameEngine -or ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
+    if ($Why -and -not $sameEngine) { Write-Host "  the engine is not $Base's pin: the viewer project too" }
+}
 function Get-Loaded([string]$Proj) {
     if ($Proj -eq 'game') { @($names | Where-Object { $_ -ne 'SCViewer' }) }
     else { @($names | Where-Object { $_ -notmatch '^(UnrealCitizen|UnrealCitizenEditor|UcSimLib)$' }) }

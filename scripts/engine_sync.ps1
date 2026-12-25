@@ -4,7 +4,8 @@
 #   powershell -ExecutionPolicy Bypass -File scripts/engine_sync.ps1            # REPORT: nothing is changed
 #   ... -Merge                       # merge upstream into the candidate branch (stops on conflicts, exit 2)
 #   ... -Merge -Upstream <commit>    # ... up to a named upstream commit (when upstream's head does not build)
-#   ... -Build                       # binary dependencies, the engine's editor, both projects' editor targets, the fork's own tests
+#   ... -Build                       # binary dependencies, the engine's editor, the Rust libraries, both projects' editor
+#                                    # targets, the fork's own tests
 #   scripts/ue_tests.ps1 -Full       # the gates are this repository's own (AGENTS.md "Testing"), run on the candidate
 #   ... -Promote [-Push]             # the candidate becomes the branch; a bundle and the pin are written; -Push sends it to the fork
 #                                    # (only a commit that -Build and ue_tests.ps1 -Full passed for, in this checkout)
@@ -39,7 +40,8 @@ param(
     [string]$UpstreamRemote = 'origin',
     [string]$UpstreamBranch = 'ue6-main',
     [string]$ForkRemote = 'fork',
-    # -Build: the engine targets, then each project's editor target.
+    # -Build: the engine targets, then each project's editor target. A build given either of these is for repairing: it is
+    # not recorded for -Promote.
     [string[]]$EngineTargets = @('ShaderCompileWorker', 'UnrealEditor'),
     # -Build: the fork's own automation tests (an Automation RunTests prefix).
     [string]$EngineTests = 'System.Renderer.SCViewer',
@@ -100,7 +102,8 @@ if ($Build) {
     # What is checked out is what is built: the candidate after -Merge, or the branch itself (a fresh machine).
     $head = Get-Commit 'HEAD'
     $before = Start-EngineEvidence $root $Engine 'build'
-    if (-not $before.Clean) { Write-Host 'ENGINE_SYNC NOTE: tracked engine files are changed. This build is for repairing them; -Promote needs one of the committed tree' }
+    $partial = $PSBoundParameters.ContainsKey('EngineTargets') -or $PSBoundParameters.ContainsKey('EngineTests')
+    if ($before.Differs) { Write-Host "ENGINE_SYNC NOTE: $($before.Differs). This build is for repairing; -Promote needs one of the committed tree" }
     Write-Host "ENGINE_SYNC build branch=$(Get-CurrentBranch) commit=$($head.Substring(0, 12))"
     $logDir = Join-Path $root ("out\engine-sync\{0}-{1}" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $head.Substring(0, 12))
     $null = New-Item -ItemType Directory -Force -Path $logDir
@@ -111,6 +114,15 @@ if ($Build) {
     Push-Location $Engine
     try { & $deps --force *> (Join-Path $logDir 'gitdependencies.log'); $code = $LASTEXITCODE } finally { Pop-Location }
     if ($code -ne 0) { throw "GitDependencies failed ($code): $logDir\gitdependencies.log" }
+    # The libraries the projects' editor targets link, not in git: a fresh checkout has none. First, because they fail in
+    # a minute and the engine takes an hour.
+    foreach ($script in 'game\scripts\build_ucsim.ps1', 'scripts\build_ffi.ps1') {
+        $log = Join-Path $logDir "$([IO.Path]::GetFileNameWithoutExtension($script)).log"
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root $script) -NoHeaderWrite *> $log
+        $code = $LASTEXITCODE
+        Write-Host "ENGINE_SYNC $script exit=$code log=$log"
+        if ($code -ne 0) { Write-Host 'ENGINE_SYNC verdict=BUILD_FAILED (a library of this repository, not the engine)'; exit 1 }
+    }
     $bat = Join-Path $Engine 'Engine\Build\BatchFiles\Build.bat'
     $steps = @($EngineTargets | ForEach-Object { , @($_) })
     $steps += , @('UnrealCitizenEditor', "-Project=$root\game\UnrealCitizen.uproject")
@@ -142,7 +154,7 @@ if ($Build) {
         Write-Host 'ENGINE_SYNC verdict=TESTS_FAILED'
         exit 1
     }
-    $why = Write-EngineEvidence $root $Engine 'build' $before $logDir
+    $why = if ($partial) { '-EngineTargets or -EngineTests narrowed the step' } else { Write-EngineEvidence $root $Engine 'build' $before $logDir }
     if ($why) { Write-Host "ENGINE_SYNC verdict=BUILT, not recorded for -Promote: $why" }
     else { Write-Host 'ENGINE_SYNC verdict=BUILT next: scripts/ue_tests.ps1 -Full (and the gates the change needs), then -Promote' }
     exit 0
@@ -195,7 +207,12 @@ if ($Promote) {
         upstream_date = Get-ShortDate $contained
         promoted      = (Get-Date -Format 'yyyy-MM-dd')
     }
-    [IO.File]::WriteAllText($pinPath, (($pin | ConvertTo-Json) + "`n"), (New-Object Text.UTF8Encoding $false))
+    try { [IO.File]::WriteAllText($pinPath, (($pin | ConvertTo-Json) + "`n"), (New-Object Text.UTF8Encoding $false)) }
+    catch {
+        Write-Host "ENGINE_SYNC verdict=NO_PIN: $($_.Exception.Message)"
+        Write-Host "ENGINE_SYNC $Branch is at $($head.Substring(0, 12)) in the engine checkout, but the pin is unchanged and nothing was pushed. Make scripts/engine_pin.json writable, then -Promote again"
+        exit 1
+    }
     Write-Host "ENGINE_SYNC promoted $Branch $(if ($old) { $old.Substring(0, 12) } else { '(new)' }) -> $($head.Substring(0, 12)) (upstream $($contained.Substring(0, 12)) of $($pin.upstream_date)); pin written: scripts/engine_pin.json"
     if ($Push) {
         $null = Invoke-EngineGit @('push', $ForkRemote, "${Branch}:${Branch}")

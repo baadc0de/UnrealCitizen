@@ -203,7 +203,9 @@ One defect that is not the port's was found by its gates and fixed with it:
   geometry, for its lowest part: since #72 (2026-11-26) a rig's bounds are its mesh's box moved by every bone, and a gear
   bone turned about a hinge far from the origin throws an empty box tens of metres down. The 5.9 logs of 2026-11-29 have
   the same wrong height. A rig without render geometry is no longer a candidate; the C2 rests on its rear gear again
-  (`lowest_z=153.4`, the value before #72). Test: `SCBridge.Rig.RestHeight`.
+  (`lowest_z=153.4`, the value before #72). The other parts are searched from the lowest box up until a box starts above
+  the surface found, in place of the 150 cm above the lowest box that were searched before: the loose box of a rig with
+  some skin of its own could still hide a lower part. Test: `SCBridge.Rig.RestHeight`.
 
 Left for later, on purpose:
 
@@ -328,13 +330,14 @@ not used on our branches: they write an unbuilt merge, or discard our commits.
 | --- | --- |
 | (no switch) | Fetches and reports: commits to take, how many of our files changed upstream, whether a trial merge conflicts (in git's object store: the checkout is not touched), whether the checkout is at the pin. |
 | `-Merge` | Merges upstream into the candidate; `-Upstream <commit>` stops at a named commit when upstream's head is broken. Conflicts: exit 2 and the list. |
-| `-Build` | Binary dependencies, `ShaderCompileWorker`, `UnrealEditor`, then `UnrealCitizenEditor` and `SCViewerEditor`, then the fork's own tests (`System.Renderer.SCViewer`); logs under `out/engine-sync/`. |
-| the gates | `scripts/ue_tests.ps1 -Full`, and what the change needs (AGENTS.md "Testing"). |
+| `-Build` | Binary dependencies, the repository's two Rust libraries, `ShaderCompileWorker`, `UnrealEditor`, then `UnrealCitizenEditor` and `SCViewerEditor`, then the fork's own tests (`System.Renderer.SCViewer`); logs under `out/engine-sync/`. |
+| the gates | `scripts/ue_tests.ps1 -Full` (both projects, since the engine is not the base's pin), and what the change needs (AGENTS.md "Testing"). |
 | `-Promote [-Push]` | Fast-forwards `scviewer/6.x` to the candidate, writes the backup bundle, then the pin; `-Push` sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit; undone if the bundle cannot be written. |
 
 `-Build` and `scripts/ue_tests.ps1 -Full` each leave a record of the engine commit they passed on
 (`out/engine-sync/build.json`, `tests.json`; `scripts/lib/engine_evidence.ps1`), and withdraw it when they start again. No
-record is written for a tree with changed tracked files, or for a checkout that moved during the run. The other gates a
+record is written for a tree with changed tracked files or source files git does not know, for a checkout that moved
+during the run, or for a `-Build` narrowed by `-EngineTargets` or `-EngineTests`. The other gates a
 change needs are named in its pull request; the script does not know them.
 
 **The pin** is `scripts/engine_pin.json`: branch, engine commit, the upstream commit it contains and its date, the day
@@ -368,8 +371,10 @@ requests and records named, on the same machine.
 | `UnrealCitizenEditor`, `SCViewerEditor`, and the Game targets `UnrealCitizen` and `SCViewer` (Win64 Development) | succeed; the only warnings are `UE_LOG`'s deprecation. Nothing was packaged |
 | One sync by the script: `-Merge` (2 upstream commits), `-Build`, the gates, `-Promote -Push` | clean merge; engine 0.7 min; the fork's test passes |
 
-`scripts/ue_tests.ps1 -Full` ran on the merged engine the pin names. The preps and the dedicated gates ran one merge
-earlier; what came in between is two commits to Epic's WidgetExecutor plugin, which neither project uses.
+On the engine the pin names, and on this repository's final code: `-Build`, `scripts/ue_tests.ps1 -Full`,
+`scripts/test.ps1 -Full`, the contact gate, the three clearance runs and the launch. The preps and the other dedicated
+gates ran one merge earlier; what came in between is two commits to Epic's WidgetExecutor plugin, which neither project
+uses, and here the changes of the review rounds (the RPC listener, the rest height's search, scripts).
 
 | Prep (`-run=SCPrepare`) | Result |
 | --- | --- |
@@ -391,8 +396,7 @@ No file of the replay workspace changed, so the determinism runs and the cost me
 
 **The clearance runs refuse, as on 5.9.** `contact_gate.ps1 -Scenario phase1_clearance` reports 959.7 mm for the C2 in
 environment 2, 959.2 mm in environment 1, and refuses the Golem in environment 0. Those are the figures #107 recorded:
-the open clearance finding of WP-F7, not a result of this port. The Golem run was repeated after the rest-height fix of
-section 4: the same figures.
+the open clearance finding of WP-F7, not a result of this port.
 
 ### 7.2 The picture
 

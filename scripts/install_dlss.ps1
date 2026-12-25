@@ -15,7 +15,9 @@
 #
 # Usage: powershell -File scripts/install_dlss.ps1 -Zip <path to ..._DLSS..._Plugin_vX.Y.Z.zip>
 param([Parameter(Mandatory = $true)][string]$Zip)
-$PSDefaultParameterValues['*:ErrorAction'] = 'Stop'
+# Every failure ends the script with exit code 1, a .NET exception too (PowerShell would print it and go on). No native
+# program is called here, whose progress on stderr this setting would turn into errors.
+$ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $dest = Join-Path $repo 'plugins\NVIDIA'
 $work = Join-Path ([IO.Path]::GetTempPath()) ('dlss-' + [guid]::NewGuid().ToString('N'))

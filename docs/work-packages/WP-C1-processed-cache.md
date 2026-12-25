@@ -343,7 +343,7 @@ From the repository root, build once initially and use a fresh scratch cache for
 
 ```powershell
 $env:SC_SPIKE = '1'
-$engine = Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src'
+$engine = Join-Path $env:USERPROFILE 'UnrealEngine-6-src'
 $project = (Resolve-Path 'viewer/SCViewer.uproject').Path
 & "$engine/Engine/Build/BatchFiles/Build.bat" SCViewerEditor Win64 Development "-Project=$project" -WaitMutex
 $editor = "$engine/Engine/Binaries/Win64/UnrealEditor-Cmd.exe"

@@ -191,7 +191,8 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     rebuilds `ucsim.dll` and `scbridge.dll`, each with its C header checked against the Rust ABI and the staged copy
     (`-NoHeaderWrite`: drift fails, never repaired there), the writer (into `./target`) and the editor target, and
     runs every automation test of the game project (the count moves with every merge: `-Full -DryRun` prints it; the
-    editor took 3 to 6 minutes, warm to cold derived data, 182–368 s for the 346 tests of 2026-12-04), plus the viewer project's when anything under `viewer/` changed. The rebuild
+    editor took 3 to 6 minutes, warm to cold derived data, 182–368 s for the 346 tests of 2026-12-04), plus the viewer project's when anything under `viewer/` changed or the engine is not
+    the one the base's `scripts/engine_pin.json` names. The rebuild
     steps before the editor starts cost about a minute with nothing to rebuild: each step's seconds and
     `rebuild_seconds=` are printed (the summary line's `seconds=` is the editor alone). A fresh worktree pays for a
     whole editor-target build and a cold archive cache on its first run.

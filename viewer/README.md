@@ -9,7 +9,7 @@ fork of UE 5.9 before, D17): branch `scviewer/6.x` of `C:\Users\bojan\UnrealEngi
 plus engine features the viewer needs, WP-E1; UE's behaviour stays the default), registered as `UE_6_src`
 (`SCViewer.uproject`'s `EngineAssociation`), at the commit `scripts/engine_pin.json` names. Build the
 engine once in the checkout (`Engine\Build\BatchFiles\Build.bat UnrealEditor Win64 Development -WaitMutex`), then the
-project; `scripts/engine_sync.ps1 -Build` does both. Scripts (`viewer/scripts/rpc/SCRpc.psm1` `Start-SCViewer`,
+project; `scripts/engine_sync.ps1 -Build` does both, with the two Rust libraries the projects link. Scripts (`viewer/scripts/rpc/SCRpc.psm1` `Start-SCViewer`,
 `package_showcase.ps1`, the `.sh` helpers) take
 `-Engine` / `UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-6-src` (`~/UnrealEngine-6-src`). The
 launcher (binary) engine, the Web / Wasm build and the NVIDIA RTX-fork (UE 5.8) build were removed in WP-E1 (E1-0).
@@ -1121,7 +1121,10 @@ Console (first person): `sc.Player.Weapon <slot|none>`, `sc.Player.View fp|tp [y
 `sc.Player.State` (`PLAYER_STATE` log), `sc.Player.Load` (start/retry the kit), `sc.Player.Body 0|1`
 (detach/re-attach — frame-time A/B), `sc.FP.Key <key> 0|1` (press/release a key-table key).
 Route pseudo-commands: `waitkit [s]` holds the route until the body is attached; `waitpt [s]` holds it until the
-path tracer has accumulated `r.PathTracing.SamplesPerPixel` (put it after `viewmode pathtracing`); `snap <tag>` is
+path tracer has accumulated `r.PathTracing.SamplesPerPixel`, or when that is unset the view's post-process count (2048
+by default). Put it after `viewmode pathtracing`, and in a scene with animated lights after `pause`: a light that changes
+restarts the accumulation, every frame while it blinks (the Cutlass's do; the log then says `samples=1 ... timeout`).
+`snap <tag>` is
 `shot` without clearing held input (moving shots). `slomo <x>` (engine) slows the animation while
 route delays stay real time (mid-select frames).
 

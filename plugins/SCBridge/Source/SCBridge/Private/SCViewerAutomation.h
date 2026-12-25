@@ -74,7 +74,7 @@ private:
     double StepAt = 0, SampleUntil = 0;
     FString SampleTag;
     double WaitKitUntil = 0; // "waitkit" pseudo-command: hold the route until the player body is attached
-    // "waitpt" pseudo-command: hold the route until the path tracer has accumulated r.PathTracing.SamplesPerPixel
+    // "waitpt" pseudo-command: hold the route until the path tracer has accumulated r.PathTracing.SamplesPerPixel (unset: the view's setting)
     double WaitPtUntil = 0, WaitPtStart = 0;
     bool bPtRestarted = false; // seen below the target since waitpt began (not the previous view's finished image)
     TSharedPtr<FSCPathTracerProbe, ESPMode::ThreadSafe> PtProbe;

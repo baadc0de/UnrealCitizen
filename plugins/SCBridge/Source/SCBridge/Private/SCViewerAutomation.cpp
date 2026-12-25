@@ -39,8 +39,8 @@
 #include "UnrealClient.h"
 #include <atomic>
 
-// Reads the path tracer's accumulated sample count from the view state of path-traced views (rendering thread, once the view is
-// drawn).
+// Reads the path tracer's accumulated sample count from the view state of path-traced views, and the count it stops at
+// (rendering thread, once the view is drawn).
 class FSCPathTracerProbe final : public FSceneViewExtensionBase
 {
 public:
@@ -50,11 +50,17 @@ public:
     virtual void PostRenderView_RenderThread(FRDGBuilder&, FSceneView& View) override
     {
 #if RHI_RAYTRACING // the path tracer and its sample count exist only with ray tracing
-        if (View.Family->EngineShowFlags.As<FLightingShowFlags>().PathTracing && View.State) Samples = UE::PathTracingSamples::GetAccumulated(View);
+        if (!View.Family->EngineShowFlags.As<FLightingShowFlags>().PathTracing || !View.State) return;
+        // The console variable when it is set (not in an offline render), else the view's post-process setting; at least 1.
+        static const IConsoleVariable* PerPixel = IConsoleManager::Get().FindConsoleVariable(TEXT("r.PathTracing.SamplesPerPixel"));
+        const int32 Set = PerPixel && !View.bIsOfflineRender ? PerPixel->GetInt() : -1;
+        Target = FMath::Max(Set > -1 ? Set : int32(View.FinalPostProcessSettings.PathTracingSamplesPerPixel), 1);
+        Samples = UE::PathTracingSamples::GetAccumulated(View);
 #endif
     }
     virtual void BeginRenderViewFamily(FSceneViewFamily&) override {}
-    std::atomic<int64> Samples{-1};
+    std::atomic<int64> Target{1};
+    std::atomic<int64> Samples{-1}; // written after Target
 };
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCViewerAutomation, Log, All);
@@ -893,8 +899,7 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
     }
     if (WaitPtUntil > 0)
     {
-        static const IConsoleVariable* Spp = IConsoleManager::Get().FindConsoleVariable(TEXT("r.PathTracing.SamplesPerPixel"));
-        const int64 Target = Spp ? Spp->GetInt() : 1, Samples = PtProbe ? PtProbe->Samples.load() : -1;
+        const int64 Samples = PtProbe ? PtProbe->Samples.load() : -1, Target = PtProbe ? PtProbe->Target.load() : 1;
         // The count is read once the frame is drawn, so a restart shows as 1 or more: with a target of 1 any count of this step will do.
         if (Samples >= 0 && (Samples < Target || Target <= 1)) bPtRestarted = true;
         if (!(bPtRestarted && Samples >= Target) && Now <= WaitPtUntil) return;

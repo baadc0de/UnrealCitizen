@@ -6,7 +6,8 @@
 
 function Get-EngineEvidencePath([string]$Root, [string]$Step) { Join-Path $Root "out\engine-sync\$Step.json" }
 
-# The engine checkout's commit, and whether its tracked files are that commit's. $null when it is not a git checkout.
+# The engine checkout's commit, and why its sources are not that commit's ('' when they are): a changed tracked file, or a
+# source file git does not know, which the build compiles all the same. $null when it is not a git checkout.
 function Get-EngineState([string]$Engine) {
     $ErrorActionPreference = 'Continue'
     if (-not (Test-Path -LiteralPath (Join-Path $Engine '.git'))) { return $null }
@@ -14,7 +15,13 @@ function Get-EngineState([string]$Engine) {
     if ($LASTEXITCODE -ne 0 -or -not $commit) { return $null }
     $changed = @(& git -C $Engine status --porcelain --untracked-files=no)
     if ($LASTEXITCODE -ne 0) { return $null }
-    return [pscustomobject]@{ Commit = $commit; Clean = ($changed.Count -eq 0) }
+    $new = @(& git -C $Engine ls-files --others --exclude-standard -- Engine/Source Engine/Plugins Engine/Shaders |
+        Where-Object { $_ -match '\.(h|hpp|inl|c|cc|cpp|cs|usf|ush|ispc|uplugin)"?$' })
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $differs = if ($changed.Count) { "$($changed.Count) tracked engine files are changed (first: $($changed[0].Trim()))" }
+               elseif ($new.Count) { "$($new.Count) engine source files are not in git (first: $($new[0]))" }
+               else { '' }
+    return [pscustomobject]@{ Commit = $commit; Differs = $differs }
 }
 
 # A step begins: what it and the steps after it recorded no longer holds. Returns the engine's state, for
@@ -32,7 +39,7 @@ function Start-EngineEvidence([string]$Root, [string]$Engine, [string]$Step) {
 function Write-EngineEvidence([string]$Root, [string]$Engine, [string]$Step, $Before, [string]$Log) {
     $now = Get-EngineState $Engine
     if (-not $Before -or -not $now) { return 'the engine is not a git checkout' }
-    if (-not $Before.Clean -or -not $now.Clean) { return 'tracked engine files are changed: what was checked is no commit' }
+    foreach ($state in $Before, $now) { if ($state.Differs) { return "$($state.Differs): what was checked is no commit" } }
     if ($Before.Commit -ne $now.Commit) { return "the engine checkout moved from $($Before.Commit) to $($now.Commit) meanwhile" }
     $path = Get-EngineEvidencePath $Root $Step
     $record = [ordered]@{ step = $Step; commit = $now.Commit; at = [DateTime]::UtcNow.ToString('o'); log = $Log }
@@ -50,7 +57,8 @@ function Get-EngineEvidenceProblem([string]$Root, [string]$Commit) {
         $how = if ($step -eq 'build') { 'scripts/engine_sync.ps1 -Build' } else { 'scripts/ue_tests.ps1 -Full' }
         $path = Get-EngineEvidencePath $Root $step
         if (-not (Test-Path -LiteralPath $path)) { return "no record in this checkout that $how passed on its last run" }
-        $record = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+        try { $record = [IO.File]::ReadAllText($path) | ConvertFrom-Json -ErrorAction Stop }
+        catch { return "the record that $how passed cannot be read ($path): $($_.Exception.Message)" }
         if ($record.commit -ne $Commit) { return "$how last passed for engine commit $($record.commit), not for $Commit" }
     }
     return ''
