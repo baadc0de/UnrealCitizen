@@ -702,17 +702,20 @@ private:
         }
         // bReadOnly: the route only reads and also answers GET; every other route answers POST only (SCRpcPolicy.h).
         // Both verbs are bound so that a refused GET gets a 405 that says why, not the router's 404.
-        auto Bind = [this](const TCHAR* Path, FHandler Handler, bool bReadOnly = false) {
+        TArray<FString> Taken; // paths something else in this process answers on this port: the router keeps the first binding and gives no handle
+        auto Bind = [this, &Taken](const TCHAR* Path, FHandler Handler, bool bReadOnly = false) {
             TWeakPtr<FSCRpcServer> Weak = AsShared();
             const FString P = Path;
             if (bReadOnly) ReadOnly.Add(P);
-            Routes.Add(Router->BindRoute(FHttpPath(Path), EHttpServerRequestVerbs::VERB_GET | EHttpServerRequestVerbs::VERB_POST,
+            const FHttpRouteHandle Bound = Router->BindRoute(FHttpPath(Path), EHttpServerRequestVerbs::VERB_GET | EHttpServerRequestVerbs::VERB_POST,
                 FHttpRequestHandler::CreateLambda([Weak, P, Handler](const FHttpServerRequest& Request, const FHttpResultCallback& Done) {
                     const TSharedPtr<FSCRpcServer> Self = Weak.Pin();
                     if (!Self) return false;
                     Self->Dispatch(P, Request, Handler, Done);
                     return true;
-                })));
+                }));
+            if (Bound) Routes.Add(Bound);
+            else Taken.Add(P);
         };
         Bind(TEXT("/health"), [this](auto&, auto& Done) { Respond(Done, Health()); }, true);
         Bind(TEXT("/state"), [this](auto&, auto& Done) { FObj S = Snapshot(); S->SetBoolField(TEXT("ok"), true); Respond(Done, S); }, true);
@@ -781,6 +784,13 @@ private:
             Renderer.Stop(TEXT("quit"));
             FPlatformMisc::RequestExitWithStatus(false, uint8(Num(B, TEXT("code"), 0)));
         });
+        if (!Taken.IsEmpty())
+        {
+            // A client would talk to somebody else there. (The listener goes on for it, on BindAddress from now on.)
+            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: port %d is shared with something else in this process, which answers %s"), Port, *FString::Join(Taken, TEXT(", ")));
+            StopHttp();
+            return;
+        }
         bListening = true;
         PinnedPorts.Add(Port);
         UE_LOG(LogSCRpc, Display, TEXT("RPC_SERVER listening http://%s:%d routes=%d bind=pinned get=%s"), BindAddress, Port, Routes.Num(),

@@ -68,12 +68,11 @@ param(
     # An editor still running after this many minutes is killed and the run fails (the gate takes about 10; a cold
     # derived-data cache more). $env:UE_EDITOR_TIMEOUT_MIN overrides it.
     [double]$TimeoutMin = 90,
-    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }),
-    # Not for callers: this script gives it to itself, once -Full holds the locks (below).
-    [switch]$Locked
+    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' })
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
+if (Test-Path -LiteralPath $Engine) { $Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath } # a relative one: from the caller's place, not from where this script goes
 . "$PSScriptRoot\lib\affected.ps1"
 . "$PSScriptRoot\lib\editor.ps1"
 . "$PSScriptRoot\lib\engine_evidence.ps1"
@@ -81,18 +80,12 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full -and ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game')) { throw '-Full runs every test of the game project (and of the viewer project when viewer/ or the engine changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
-if ($Full -and -not $DryRun) {
-    if (-not $Locked) {
-        # The whole run under the locks (engine_evidence.ps1): nobody merges, builds or promotes the engine meanwhile, and no second
-        # -Full of this checkout replaces its binaries. The run is a call of its own, because the locks have to go however it ends.
-        $locks = @(Enter-EngineLocks $root $Engine -Shared)
-        try { & $PSCommandPath @PSBoundParameters -Locked; exit $LASTEXITCODE }
-        catch { throw }
-        finally { foreach ($lock in $locks) { $lock.Dispose() } }
-    }
-    Clear-EngineEvidence $root 'tests' # a new attempt: the last one's record goes before anything here can fail
-}
-$engineBefore = if ($Full) { Get-EngineState $Engine }
+# A gate runs under the locks (engine_evidence.ps1) from here to its end: nobody merges, builds or promotes the engine meanwhile, and
+# no second -Full of this checkout replaces its binaries.
+$locks = @(if ($Full -and -not $DryRun) { Enter-EngineLocks $root $Engine -Shared })
+try { # to the end of the script, which is not indented for it: however it ends, the locks go
+if ($locks.Count) { Clear-EngineEvidence $root 'tests' } # a new attempt: the last one's record goes before anything here can fail
+if ($Full) { $engineBefore = Get-EngineState $Engine; $projectBefore = Get-ProjectState $root }
 # Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
 $targetDir = Get-CargoTargetDir -Root $root
 
@@ -386,8 +379,11 @@ if ($Full) {
                 elseif ($engineBefore.Commit -ne $ownPin) { "engine $($engineBefore.Commit) is not this checkout's pin$(if ($ownPin) { " $ownPin" })" }
                 elseif ($engineBefore.Differs) { "the engine is not its commit's: $($engineBefore.Differs)" }
     if ($engineIs) { $notes += $engineIs }
-    $unrecorded = Write-EngineEvidence $root $Engine 'tests' $engineBefore (@($plans | ForEach-Object Log) -join '; ')
+    $unrecorded = Write-EngineEvidence $root $Engine 'tests' $engineBefore (@($plans | ForEach-Object Log) -join '; ') $projectBefore
     if ($unrecorded) { "not recorded for engine_sync.ps1 -Promote: $unrecorded" }
 }
 if ($notes) { "PASS ($($notes -join '; '))" } else { 'PASS' }
 exit 0
+}
+catch { throw } # else a program that is not there, or a .NET error, ends the script here with exit code 0
+finally { foreach ($lock in $locks) { $lock.Dispose() } }

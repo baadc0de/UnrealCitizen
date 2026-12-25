@@ -78,6 +78,7 @@ private:
     double WaitPtUntil = 0, WaitPtStart = 0;
     int64 PtFramesBefore = 0; // path-traced frames of the viewport read when waitpt began, or started over
     TSharedPtr<FSCPathTracerProbe, ESPMode::ThreadSafe> PtProbe;
+    TSharedPtr<class FSCPipelinesFirst> PipelinesFirst; // held by a route with a waitpt, from its loading to its end
     FString PlayerWeapon, PlayerView; // command-line player options, applied once
     bool bPlayerOptionsApplied = false;
     TArray<float> FrameMs, GameMs, RenderMs, RhiMs, GpuMs;

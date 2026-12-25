@@ -130,7 +130,8 @@ function Assert-Remote([string]$Name, [string]$Repository, [switch]$ToPush) {
         if ($direction.Count -and -not $ToPush) { continue }
         $leadsTo = @(Invoke-EngineGit (@('remote', 'get-url') + $direction + @('--all', $Name)) | ForEach-Object { Get-Repository $_ })
         if ($leadsTo.Count -ne 1 -or $leadsTo[0] -ne (Get-Repository $Repository)) {
-            throw "the engine checkout's remote '$Name' $(if ($direction.Count) { 'pushes' } else { 'leads' }) to $(@($leadsTo -replace '//[^@/?#\\]*@', '//') -join ' and '), not to $Repository alone: put that right first (git remote -v)"
+            # (Not where it leads instead: an address can hold a password or a token.)
+            throw "the engine checkout's remote '$Name' $(if ($direction.Count) { 'pushes' } else { 'leads' }) elsewhere than to $Repository alone: put that right first (git remote -v)"
         }
     }
 }
@@ -240,9 +241,9 @@ function Invoke-Promote {
     $pin = Get-Pin
     if ($pin -and $pin.branch -eq $branch) { $reached += @{ What = "the pin ($pinPath)"; Commit = $pin.commit } }
     if (Test-Path -LiteralPath $bundle) {
-        $holds = Get-EngineGitLine @('bundle', 'list-heads', $bundle) -AllowFail
-        if ($LASTEXITCODE -ne 0 -or -not $holds) { throw "the existing backup cannot be read, so what it holds cannot be compared: $bundle. Close what has it open, or move it away if it is no bundle" }
-        $reached += @{ What = "the backup ($bundle)"; Commit = $holds.Split(' ')[0] }
+        $holds = @(Invoke-EngineGit @('bundle', 'list-heads', $bundle) -AllowFail)
+        if ($LASTEXITCODE -ne 0 -or -not $holds.Count) { throw "the existing backup cannot be read, so what it holds cannot be compared: $bundle. Close what has it open, or move it away if it is no bundle" }
+        foreach ($line in $holds) { $reached += @{ What = "the backup ($bundle)"; Commit = $line.Split(' ')[0] } } # ours has one, HEAD
     }
     if ($Push) {
         Assert-Remote $forkRemote $forkRepository -ToPush

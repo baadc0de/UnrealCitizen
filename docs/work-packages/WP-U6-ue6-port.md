@@ -188,7 +188,9 @@ These changes are more than a new address:
   ways, by default address and by an entry for the port, and checks that neither 127.0.0.2 nor a network adapter answers;
   that the listener returns on the same address when it is stopped and started, also after a second harness port was opened;
   that after a foreign change, which puts a listener restarted before the harness's next tick on the ini's address, that tick
-  has it on 127.0.0.1 alone again; and that a save writes nothing of the pin.
+  has it on 127.0.0.1 alone again; and that a save writes nothing of the pin. The router keeps the first binding of a path, so when
+  something else in the process already answers one of the harness's on that port, the harness does not start there and gives the
+  others back; the test holds that too.
 - **Area lights are half as bright as on 5.9, and right.** 5.9 divided a rect light's intensity by half its area and so
   drew twice the luminance its candelas stand for; upstream removed that factor (`6c51b5931d2c`, 2026-12-04), and rect lights
   saved before it keep their look through a flag on the component (`Viewer.umap`'s eleven; `create_viewer.py`, which makes that
@@ -201,11 +203,11 @@ These changes are more than a new address:
   of long-lived effects could be shorter, at a cost per spawn info) is a separate decision: it changes built effects and
   needs a new `FxContractVersion`.
 - **`waitpt` counts the samples of the route's own viewport.** The count now comes from a scene view extension, which sees
-  every path-traced view of the process: it takes only the view that renders into the viewport the route plays in, or a
-  finished editor viewport beside it would end the wait. It waits for more than ten frames after the last load, so that the previous
+  every path-traced frame of the process: it takes only the frames of the viewport the route plays in, or a finished editor
+  viewport beside it would end the wait, and of those the first view, the first local player's. It waits for more than ten frames after the last load, so that the previous
   picture's last frames are not taken for the new one's, and a route with a `waitpt` creates its ray tracing pipelines before it
-  draws with them (`r.RayTracing.NonBlockingPipelineCreation 0`): while one is compiled, the engine draws new materials black, and
-  those samples count too. Test, on a GPU: `SCBridge.RenderGpu.PathTracerProbe`.
+  draws with them (`r.RayTracing.NonBlockingPipelineCreation 0`, until the route has ended): while one is compiled, the engine draws
+  new materials black, and those samples count too. Tests: `SCBridge.RenderGpu.PathTracerProbe` on a GPU, `SCBridge.Render.PipelinesFirst`.
 - **The light grid estimate's test moved to the engine** (`System.Renderer.SCViewer.LightGridEstimate`), beside the shader
   function it checks. The exposure tests' copies of older fork rules are gone: no build could reach them.
 - **No control server but ours, and no agent tools.** ue6-main starts a Model Context Protocol server with every editor
@@ -359,11 +361,16 @@ same two for its whole run (the engine's together with the tests of other checko
 
 `-Build` and `scripts/ue_tests.ps1 -Full` each leave a record of the engine commit they passed on
 (`out/engine-sync/build.json`, `tests.json`; `scripts/lib/engine_evidence.ps1`), and withdraw it when they start again; a
-build withdraws the tests' too. No record is written for a checkout that moved during the run, for a `-Build` narrowed by
+build withdraws the tests' too. The tests' record also names the content of this repository's files, new and uncommitted ones
+included, documents and the pin aside: `-Promote` refuses when they are others by then, because the pin says that these files work
+on that engine. (The build's does not: `-Full` builds this repository's part itself.) No record is written for a checkout that
+moved or files that changed during the run, for a `-Build` narrowed by
 `-EngineTargets` or `-EngineTests`, or for a tree that is not the commit's: tracked files that are changed, missing (a sparse
 checkout) or hidden from `git status` (assume-unchanged), or any other file under `Engine/Source`, `Plugins`, `Shaders`,
-`Platforms`, `Restricted` or `Build`, or directly in the root or `Engine`, git-ignored ones included. Two kinds of file are the commit's though git does not track them: what the tracked manifest names (Setup.bat's downloads; those the
-build reads as text are compared with its hashes, the others by name), and what builds and IDEs write, which its place tells.
+`Platforms`, `Restricted` or `Build`, or directly in the root or `Engine`, git-ignored ones included. Two kinds of file are the commit's though git does not track them. What builds and IDEs write is told
+by its place. What Setup.bat downloads is named with its hash in a tracked manifest, and each such file, wherever it lies, must
+have that content: by GitDependencies' own record (`.uedependencies`: the hash it wrote and the file's time then) when that
+still fits, else by reading the file; one that it wrote and that is gone counts as a change. The whole check takes about 13 s.
 Settings (`Engine/Config`, `BuildConfiguration.xml`) are the machine's and are not looked at. The other gates a change needs are
 named in its pull request; the script does not know them.
 

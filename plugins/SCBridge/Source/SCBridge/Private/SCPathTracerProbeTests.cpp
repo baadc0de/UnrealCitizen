@@ -1,4 +1,4 @@
-// waitpt's probe reads the path tracer of one viewport: another path-traced view in the same process does not count.
+// waitpt's probe reads the path tracer of one viewport's first view: another path-traced view in the same process does not count.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "CanvasTypes.h"
 #include "Engine/Engine.h"
@@ -22,7 +22,7 @@ namespace
 constexpr int32 Side = 64;
 constexpr int32 MaxFrames = 600;
 
-/** One path-traced view of the world with its own view state, drawn to a texture. */
+/** One path-traced view of the world with its own view state, drawn to a texture; Beside: a second player's in the same frame, to its right. */
 struct FTracedView
 {
     TStrongObjectPtr<UTextureRenderTarget2D> Texture;
@@ -34,7 +34,7 @@ struct FTracedView
         Texture->UpdateResourceImmediate();
     }
     FRenderTarget* Output() const { return Texture->GameThread_GetRenderTargetResource(); }
-    void Draw(UWorld* World, const TSharedRef<FSCPathTracerProbe, ESPMode::ThreadSafe>& Probe)
+    void Draw(UWorld* World, const TSharedRef<FSCPathTracerProbe, ESPMode::ThreadSafe>& Probe, FSceneViewStateReference* Beside = nullptr)
     {
         FEngineShowFlags Flags(ESFIM_Game);
         Flags.AsMutable<FLightingShowFlags>().SetPathTracing(true);
@@ -42,17 +42,21 @@ struct FTracedView
         FSceneViewFamilyContext Family(FSceneViewFamily::ConstructionValues(Output(), World->Scene, Flags).SetTime(FGameTime::CreateUndilated(0, 1.f / 30.f)));
         Family.ViewExtensions.Add(Probe);
         Family.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(Family, 1.f));
-        FSceneViewInitOptions Init;
-        Init.ViewFamily = &Family;
-        Init.SetViewRectangle(FIntRect(0, 0, Side, Side));
-        Init.ViewOrigin = FVector::ZeroVector;
-        Init.ViewRotationMatrix = FMatrix::Identity;
-        Init.ProjectionMatrix = FReversedZPerspectiveMatrix(UE_HALF_PI / 2, 1.f, 1.f, 10.f);
-        Init.SceneViewStateInterface = State.GetForWorld(World);
-        FSceneView* View = new FSceneView(Init);
-        Family.Views.Add(View);
-        View->StartFinalPostprocessSettings(Init.ViewOrigin);
-        View->EndFinalPostprocessSettings(Init);
+        const int32 Players = Beside ? 2 : 1;
+        for (int32 I = 0; I < Players; ++I)
+        {
+            FSceneViewInitOptions Init;
+            Init.ViewFamily = &Family;
+            Init.SetViewRectangle(FIntRect(I * Side / Players, 0, (I + 1) * Side / Players, Side));
+            Init.ViewOrigin = FVector::ZeroVector;
+            Init.ViewRotationMatrix = FMatrix::Identity;
+            Init.ProjectionMatrix = FReversedZPerspectiveMatrix(UE_HALF_PI / 2, 1.f, 1.f, 10.f);
+            Init.SceneViewStateInterface = (I == 0 ? State : *Beside).GetForWorld(World);
+            FSceneView* View = new FSceneView(Init);
+            Family.Views.Add(View);
+            View->StartFinalPostprocessSettings(Init.ViewOrigin);
+            View->EndFinalPostprocessSettings(Init);
+        }
         FCanvas Canvas(Output(), nullptr, World, World->GetShaderPlatform());
         GetRendererModule().BeginRenderingViewFamily(&Canvas, &Family);
         FlushRenderingCommands();
@@ -92,6 +96,35 @@ bool FSCPathTracerProbeTest::RunTest(const FString&)
     const int32 Goal = FMath::Min(Mine + 1, int32(Probe->Target.load()));
     for (int32 I = 0; I < MaxFrames && Probe->Samples < Goal; ++I) Other.Draw(World, Probe);
     TestTrue(*FString::Printf(TEXT("the other viewport's own count (%d of at least %d)"), int32(Probe->Samples.load()), Goal), Probe->Samples >= Goal);
+
+    // Two players in one viewport: the second one's image has several samples when the first one's starts anew.
+    FTracedView Earlier, Shared;
+    FSceneViewStateReference Second;
+    for (int32 I = 0; I < 4; ++I) Earlier.Draw(World, Probe, &Second);
+    Probe->Watch(Shared.Output());
+    const int64 Before = Probe->Frames;
+    Shared.Draw(World, Probe, &Second);
+    TestEqual(TEXT("a frame with two players' views counts once"), int32(Probe->Frames - Before), 1);
+    TestTrue(*FString::Printf(TEXT("the first player's count (%d of a first frame)"), int32(Probe->Samples.load())), Probe->Samples >= 0 && Probe->Samples <= 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPipelinesFirstTest, "SCBridge.Render.PipelinesFirst", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPipelinesFirstTest::RunTest(const FString&)
+{
+    const IConsoleVariable* Beside = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.NonBlockingPipelineCreation"));
+    if (!TestNotNull(TEXT("the engine's setting"), Beside)) return false;
+    const int32 Before = Beside->GetInt();
+    TSharedPtr<FSCPipelinesFirst> One = FSCPipelinesFirst::Hold(), Two = FSCPipelinesFirst::Hold();
+    TestEqual(TEXT("while two routes hold it"), Beside->GetInt(), 0);
+    One.Reset();
+    TestEqual(TEXT("while one holds it"), Beside->GetInt(), 0);
+    Two.Reset();
+    TestEqual(TEXT("after the last one"), Beside->GetInt(), Before);
+    One = FSCPipelinesFirst::Hold();
+    TestEqual(TEXT("held again"), Beside->GetInt(), 0);
+    One.Reset();
+    TestEqual(TEXT("and let go again"), Beside->GetInt(), Before);
     return true;
 }
 #endif

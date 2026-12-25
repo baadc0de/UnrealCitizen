@@ -6,6 +6,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "HttpServerModule.h"
+#include "IHttpRouter.h"
 #include "IPAddress.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
@@ -347,6 +348,29 @@ bool FSCRpcServerTest::RunTest(const FString&)
     TestFalse(TEXT("127.0.0.2 does not answer on the first port"), Answers(*Other));
     TestTrue(TEXT("127.0.0.1 answers on the first port"), AnswersAt(TEXT("127.0.0.1"), Run->Port));
     Run->Second->StopServer();
+
+    // Another module answers one of the harness's paths on its port: there is no server then, and nothing of it stays on that port.
+    {
+        const int32 TakenPort = FreeLoopbackPort();
+        const TSharedPtr<IHttpRouter> Router = TakenPort > 0 ? FHttpServerModule::Get().StartListener(TakenPort) : nullptr;
+        if (!TestTrue(TEXT("another module's listener"), Router.IsValid())) { Run->Close(); return false; }
+        auto Take = [&Router](const TCHAR* Path) {
+            return Router->BindRoute(FHttpPath(Path), EHttpServerRequestVerbs::VERB_GET, FHttpRequestHandler::CreateLambda([](const FHttpServerRequest&, const FHttpResultCallback&) { return false; }));
+        };
+        const FHttpRouteHandle Theirs = Take(TEXT("/console"));
+        AddExpectedErrorPlain(TEXT("something else in this process, which answers /console"), EAutomationExpectedErrorFlags::Contains, 1);
+        TestFalse(TEXT("no server where /console is another module's"), Run->Second->StartServer(TakenPort, false));
+        for (const TCHAR* Path : {TEXT("/health"), TEXT("/quit"), TEXT("/test/poke")})
+        {
+            const FHttpRouteHandle Free = Take(Path);
+            TestTrue(*FString::Printf(TEXT("%s was given back"), Path), Free.IsValid());
+            if (Free) Router->UnbindRoute(Free);
+        }
+        Router->UnbindRoute(Theirs);
+        TestTrue(TEXT("the server starts once the path is free"), Run->Second->StartServer(TakenPort, false));
+        Run->Second->StopServer();
+        FHttpServerModule::Get().StopListener(TakenPort);
+    }
 
     // Another module changes the section and announces it (a hotfix), then restarts the listener: for this frame it is on the ini's
     // address, which shows that the change took effect. The server's next tick pins it again.

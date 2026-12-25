@@ -25,8 +25,7 @@ $enginePlaces = @('Engine/Source', 'Engine/Plugins', 'Engine/Shaders', 'Engine/P
 $engineGenerated = '^Engine/(Plugins|Platforms)/(?:(?!Source/)[^/]+/)*(Intermediate|obj|uatobj)/|^Engine/(Platforms/[^/]+/)?Source/Programs/.*/(obj|uatobj)/|/__pycache__/[^/]*\.pyc$|^(\.uedependencies|\.vsconfig|compile_commands\.json|[^/]+\.(sln|slnx|code-workspace|user))$'
 $engineBinaries = '^Engine/(Plugins|Platforms)/(?:(?!Source/)[^/]+/)*(Binaries|bin|uatbin)/|^Engine/(Platforms/[^/]+/)?Source/Programs/.*/(bin|uatbin)/'
 # Text the build reads, by extension (what UnrealBuildTool compiles or hashes for a module, C#, shaders, descriptors, Verse): never a
-# product in $engineBinaries, and compared with the manifest by content, where the name is enough for the other downloads (tens
-# of gigabytes, which -Build has GitDependencies restore first).
+# product in $engineBinaries.
 $engineSourceFile = '\.(h|isph|cpp|cxx|ixx|c|cc|m|mm|swift|rc|ispc|proto|hpp|hh|hxx|inl|inc|rc2|cs|csproj|props|targets|usf|ush|hlsl|glsl|uplugin|verse|vmodule)$'
 
 # The engine checkout's commit, and why its sources are not that commit's ('' when they are): a changed tracked file, or a
@@ -55,13 +54,25 @@ function Get-EngineState([string]$Engine) {
     }
     $new = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($f in @($listed -notmatch $engineGenerated)) { if ($f -notmatch $engineBinaries -or $f -match $engineSourceFile) { $null = $new.Add($f) } }
+    # The downloads, wherever they lie: each as the tracked manifest has it. GitDependencies keeps a record of what it wrote (content
+    # and time of every file), which settles it for a file nobody touched since, as git's index does for the tracked ones; any other
+    # is read. One that it wrote and that is gone counts too; one it never wrote was left out by Setup.bat (another platform's).
     $manifest = Join-Path $Engine 'Engine\Build\Commit.gitdeps.xml'
-    if ($new.Count -and (Test-Path -LiteralPath $manifest)) {
+    if (Test-Path -LiteralPath $manifest) {
         try {
+            $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+            $record = Join-Path $Engine '.uedependencies'
+            if (Test-Path -LiteralPath $record) {
+                foreach ($m in [regex]::Matches([IO.File]::ReadAllText($record), '<File Name="([^"]*)" Hash="([^"]*)"(?: ExpectedHash="[^"]*")? Timestamp="(\d+)"')) { $written[$m.Groups[1].Value] = "$($m.Groups[2].Value) $($m.Groups[3].Value)" }
+            }
             foreach ($m in [regex]::Matches([IO.File]::ReadAllText($manifest), '<File Name="([^"]*)" Hash="([^"]*)"')) {
-                $f = [Net.WebUtility]::HtmlDecode($m.Groups[1].Value)
-                if (-not $new.Contains($f)) { continue }
-                if ($f -notmatch $engineSourceFile -or (Get-FileHash -Algorithm SHA1 -LiteralPath (Join-Path $Engine $f) -ErrorAction Stop).Hash -eq $m.Groups[2].Value) { $null = $new.Remove($f) }
+                $name = $m.Groups[1].Value
+                $f = if ($name.Contains('&')) { [Net.WebUtility]::HtmlDecode($name) } else { $name }
+                $path = "$Engine\$f"
+                if ($written.ContainsKey($name) -and $written[$name] -eq "$($m.Groups[2].Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $null = $new.Remove($f) }
+                elseif (-not [IO.File]::Exists($path)) { if ($written.ContainsKey($name)) { $null = $new.Add("$f, which is gone") } }
+                elseif ((Get-FileHash -Algorithm SHA1 -LiteralPath $path -ErrorAction Stop).Hash -eq $m.Groups[2].Value) { $null = $new.Remove($f) }
+                else { $null = $new.Add($f) }
             }
         }
         catch { return $null }
@@ -71,6 +82,35 @@ function Get-EngineState([string]$Engine) {
                elseif ($new.Count) { "$($new.Count) files in the engine's folders are not the commit's (first: $(@($new)[0]))" }
                else { '' }
     return [pscustomobject]@{ Commit = $commit; Differs = $differs }
+}
+
+# A name for the content of this repository's files, as the tests find them: changed and new ones are in it, committed or not;
+# ignored ones (what is built and prepared from the others) are not. Left out: the documents; the pin, which -Promote writes, and
+# what a killed one left of it; the input bindings the editor writes for the game (lib/affected.ps1). $null when git cannot tell.
+function Get-ProjectState([string]$Root) {
+    $ErrorActionPreference = 'Continue'
+    $index = Join-Path $Root 'out\engine-sync\project.index' # an index of its own, made anew each time: the checkout's is not touched
+    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $index)
+    $callers = $env:GIT_INDEX_FILE
+    $trees = @()
+    try {
+        $env:GIT_INDEX_FILE = $index
+        foreach ($repository in $Root, "$Root\vendor\StarBreaker") {
+            if (-not (Test-Path -LiteralPath "$repository\.git")) { continue } # the submodule is not checked out
+            foreach ($left in $index, "$index.lock") { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Force } }
+            Reset-ExitCode
+            & git -C $repository -c core.safecrlf=false add --all -- . ':(exclude)docs' ':(exclude,glob)**/*.md' ':(exclude)vendor/StarBreaker' ':(exclude,glob)scripts/engine_pin.json*' ':(exclude)game/Config/DefaultInput.ini'
+            if ($LASTEXITCODE -ne 0) { return $null }
+            Reset-ExitCode
+            $trees += [string](& git -C $repository write-tree)
+            if ($LASTEXITCODE -ne 0) { return $null }
+        }
+    }
+    finally {
+        $env:GIT_INDEX_FILE = $callers
+        if (Test-Path -LiteralPath $index) { Remove-Item -LiteralPath $index -Force }
+    }
+    return $trees -join ' '
 }
 
 # Text into a file, all of it or none: written beside it, then renamed over it. An interrupted or failed write leaves the
@@ -130,15 +170,18 @@ function Clear-EngineEvidence([string]$Root, [string]$Step) {
 }
 
 # Records that Step passed. Before: Get-EngineState's result from before anything was built or started; the record is written
-# only when the engine was a commit's own, unchanged tree from then to now. Returns why nothing was written, or ''.
-function Write-EngineEvidence([string]$Root, [string]$Engine, [string]$Step, $Before, [string]$Log) {
+# only when the engine was a commit's own, unchanged tree from then to now. Project, for the tests: Get-ProjectState's from then,
+# which has to be the same now. (A build's record is the engine's alone: the tests build this repository's part again.) Returns
+# why nothing was written, or ''.
+function Write-EngineEvidence([string]$Root, [string]$Engine, [string]$Step, $Before, [string]$Log, [string]$Project = '') {
     $now = Get-EngineState $Engine
     if (-not $Before -or -not $now) { return "the state of the engine checkout could not be read (is $Engine a git checkout?)" }
     foreach ($state in $Before, $now) { if ($state.Differs) { return "$($state.Differs): what was checked is no commit" } }
     if ($Before.Commit -ne $now.Commit) { return "the engine checkout moved from $($Before.Commit) to $($now.Commit) meanwhile" }
+    if ($Step -eq 'tests' -and (-not $Project -or $Project -ne (Get-ProjectState $Root))) { return 'files of this repository changed meanwhile, or git could not compare them' }
     $null = New-Item -ItemType Directory -Force -Path (Join-Path $Root 'out\engine-sync') -ErrorAction Stop
     $path = Get-EngineEvidencePath $Root $Step
-    $record = [ordered]@{ step = $Step; commit = $now.Commit; at = [DateTime]::UtcNow.ToString('o'); log = $Log }
+    $record = [ordered]@{ step = $Step; commit = $now.Commit; project = $Project; at = [DateTime]::UtcNow.ToString('o'); log = $Log }
     try {
         Set-FileText $path ($record | ConvertTo-Json)
     }
@@ -146,8 +189,8 @@ function Write-EngineEvidence([string]$Root, [string]$Engine, [string]$Step, $Be
     return ''
 }
 
-# Why Commit may not be promoted, or '': exactly this commit was built and passed the tests, and those after the build, which
-# withdraws their record.
+# Why Commit may not be promoted, or '': exactly this commit was built and passed the tests, those after the build, which
+# withdraws their record, and with this repository's files as they are now: the pin says that these work on that engine.
 function Get-EngineEvidenceProblem([string]$Root, [string]$Commit) {
     foreach ($step in 'build', 'tests') {
         $how = if ($step -eq 'build') { 'scripts/engine_sync.ps1 -Build' } else { 'scripts/ue_tests.ps1 -Full' }
@@ -156,6 +199,7 @@ function Get-EngineEvidenceProblem([string]$Root, [string]$Commit) {
         try { $record = [IO.File]::ReadAllText($path) | ConvertFrom-Json -ErrorAction Stop }
         catch { return "the record that $how passed cannot be read ($path): $($_.Exception.Message)" }
         if ($record.commit -ne $Commit) { return "$how last passed for engine commit $($record.commit), not for $Commit" }
+        if ($step -eq 'tests' -and $record.project -ne (Get-ProjectState $Root)) { return "$how last passed with other files of this repository than are here now (documents and the pin aside): run it again" }
     }
     return ''
 }

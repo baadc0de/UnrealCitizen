@@ -9,6 +9,7 @@ param([string[]]$Scenario = @('c2_hangar', 'phase1_route'), [string]$OutDir = ''
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+if (Test-Path -LiteralPath $Engine) { $Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath } # a relative one: from the caller's place, not from where this script goes
 if (-not $OutDir) { $OutDir = "out\f10\record-only-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 # sim-tests.ps1 takes its output directory relative to the working directory (the repository root).
 $full = [System.IO.Path]::GetFullPath((Join-Path $root $OutDir))

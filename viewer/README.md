@@ -1125,8 +1125,9 @@ Route pseudo-commands: `waitkit [s]` holds the route until the body is attached;
 path tracer has accumulated `r.PathTracing.SamplesPerPixel`, or when that is unset the view's post-process count (2048
 by default); a finished image of the unchanged view counts, and a ship or hangar still loading is waited for. It holds
 for ten frames at the least, whatever the count: until then it can be the previous view's. A route with a `waitpt` runs with
-`r.RayTracing.NonBlockingPipelineCreation 0` from its start (new materials would be drawn black while they are compiled). Only the route's own
-viewport is counted, not an editor viewport that is path traced beside it. Put it after `viewmode pathtracing`, and in a scene with animated lights after `pause`: a light that changes
+`r.RayTracing.NonBlockingPipelineCreation 0` from its loading to its end (new materials would be drawn black while they are
+compiled). Only the first player's view in the route's own viewport is counted, not an editor viewport that is path traced beside
+it. Put it after `viewmode pathtracing`, and in a scene with animated lights after `pause`: a light that changes
 restarts the accumulation, every frame while it blinks (the Cutlass's do; the log then says `samples=1 ... timeout`).
 `snap <tag>` is
 `shot` without clearing held input (moving shots). `slomo <x>` (engine) slows the animation while

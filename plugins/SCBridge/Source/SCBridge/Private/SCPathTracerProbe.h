@@ -1,5 +1,5 @@
-// Reads the path tracer's accumulated sample count from the view state of one viewport's path-traced views, and the count it
-// stops at (rendering thread, once the view is drawn). Behind the route command `waitpt` (SCViewerAutomation.cpp).
+// Behind the route command `waitpt` (SCViewerAutomation.cpp): the probe reads the path tracer's accumulated sample count from the
+// view state of one viewport's first view, and the count it stops at (rendering thread, once the frame is drawn).
 #pragma once
 #include "CoreMinimal.h"
 #include "HAL/IConsoleManager.h"
@@ -13,7 +13,7 @@ class FSCPathTracerProbe final : public FSceneViewExtensionBase
 {
 public:
     explicit FSCPathTracerProbe(const FAutoRegister& AutoRegister) : FSceneViewExtensionBase(AutoRegister) {}
-    /** From now on only views drawn to Viewport count: an editor viewport or a second play session can be path traced beside it.
+    /** From now on only frames drawn to Viewport count: an editor viewport or a second play session can be path traced beside it.
      *  True when that is another one than before; its count is then unknown until its next view. */
     bool Watch(const FRenderTarget* Viewport)
     {
@@ -23,11 +23,14 @@ public:
     }
     virtual void SetupViewFamily(FSceneViewFamily&) override {}
     virtual void SetupView(FSceneViewFamily&, FSceneView&) override {}
-    virtual void PostRenderView_RenderThread(FRDGBuilder&, FSceneView& View) override
+    virtual void PostRenderViewFamily_RenderThread(FRDGBuilder&, FSceneViewFamily& Family) override
     {
 #if RHI_RAYTRACING // the path tracer and its sample count exist only with ray tracing
-        if (!View.Family->RenderTarget || View.Family->RenderTarget != Watched) return;
-        if (!View.Family->EngineShowFlags.As<FLightingShowFlags>().PathTracing || !View.State) return;
+        if (!Family.RenderTarget || Family.RenderTarget != Watched || Family.Views.IsEmpty()) return;
+        // The first view is the first local player's, whom a route drives. Another player's in the same viewport is no frame of its own
+        // and its count says nothing of this one's.
+        const FSceneView& View = *Family.Views[0];
+        if (!Family.EngineShowFlags.As<FLightingShowFlags>().PathTracing || !View.State) return;
         // The console variable when it is set (not in an offline render), else the view's post-process setting; at least 1.
         static const IConsoleVariable* PerPixel = IConsoleManager::Get().FindConsoleVariable(TEXT("r.PathTracing.SamplesPerPixel"));
         const int32 Set = PerPixel && !View.bIsOfflineRender ? PerPixel->GetInt() : -1;
@@ -39,8 +42,35 @@ public:
     virtual void BeginRenderViewFamily(FSceneViewFamily&) override {}
     std::atomic<int64> Target{1};
     std::atomic<int64> Samples{-1}; // written after Target
-    std::atomic<int64> Frames{0};   // path-traced views read so far (written last)
+    std::atomic<int64> Frames{0};   // path-traced frames read so far (written last)
 
 private:
     std::atomic<const FRenderTarget*> Watched{nullptr}; // compared, never read through
+};
+
+/** Ray tracing pipelines are created before the frame that needs them, as long as somebody holds this. The engine creates them beside
+ *  the frames by default (no stall) and draws the materials it lacks meanwhile black, and the path tracer counts those samples like others. */
+class FSCPipelinesFirst
+{
+public:
+    static TSharedRef<FSCPipelinesFirst> Hold()
+    {
+        static TWeakPtr<FSCPipelinesFirst> Held; // one for all: the setting is the process's
+        TSharedPtr<FSCPipelinesFirst> Now = Held.Pin();
+        if (!Now) Held = Now = MakeShared<FSCPipelinesFirst>();
+        return Now.ToSharedRef();
+    }
+    FSCPipelinesFirst()
+    {
+        if (IConsoleVariable* Beside = Find()) Beside->Set(0, ECVF_SetByCode, Tag());
+    }
+    ~FSCPipelinesFirst()
+    {
+        if (IConsoleVariable* Beside = Find()) Beside->Unset(ECVF_SetByCode, Tag()); // what the ini or the command line says is back
+    }
+    UE_NONCOPYABLE(FSCPipelinesFirst)
+
+private:
+    static IConsoleVariable* Find() { return IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.NonBlockingPipelineCreation")); }
+    static FName Tag() { return TEXT("SCPipelinesFirst"); }
 };

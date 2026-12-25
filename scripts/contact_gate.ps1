@@ -29,6 +29,7 @@ param([string]$Scenario = 'c2_hangar', [int]$Environment = -1, [string]$Scenario
 # Native tools report through their exit codes (checked below); Windows PowerShell would stop on their stderr lines.
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if (Test-Path -LiteralPath $Engine) { $Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath } # a relative one: from the caller's place, not from where this script goes
 . "$PSScriptRoot\lib\target.ps1"
 $target = Get-CargoTargetDir -Root $root
 if (-not $OutDir) { $OutDir = "$root\out\n6\gate-$Scenario-$(Get-Date -Format yyyyMMdd-HHmmss)" }

@@ -21,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\..\scripts\lib\editor.ps1"
 $extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+if (Test-Path -LiteralPath $Engine) { $Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath } # a relative one: from the caller's place, not from where this script goes
 if (-not $OutDir) { $OutDir = "$root\out\n1b\tests-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 # An absolute OutDir (the default among them) is taken as it is: Windows PowerShell 5.1's Join-Path would prefix it with
 # the current directory, which GetFullPath refuses. A relative one is relative to the current directory.

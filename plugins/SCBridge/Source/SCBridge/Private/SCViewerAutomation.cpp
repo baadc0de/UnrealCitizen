@@ -98,11 +98,8 @@ FSCViewerAutomation::FSCViewerAutomation(USCViewerSubsystem& InOwner) : Owner(&I
             Script.Add({FCString::Atod(*Delay), Command.TrimStartAndEnd()});
         }
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT loaded file=%s steps=%d"), *ScriptFile, Script.Num());
-        // While a ray tracing pipeline is compiled beside the frames, the engine draws the materials it lacks black, and the path
-        // tracer counts those samples like others. A route that waits for a full count gets its pipelines before it draws.
-        if (Script.ContainsByPredicate([](const FStep& Step) { return Step.Command.StartsWith(TEXT("waitpt")); }))
-            if (IConsoleVariable* Beside = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.NonBlockingPipelineCreation")))
-                Beside->Set(0, ECVF_SetByCode);
+        // A route that waits for a full count must not count samples drawn without their materials (until the route's end).
+        if (Script.ContainsByPredicate([](const FStep& Step) { return Step.Command.StartsWith(TEXT("waitpt")); })) PipelinesFirst = FSCPipelinesFirst::Hold();
     }
     if (IsRunningCommandlet()) return; // headless hosts call the subsystem directly; one console registration
     // The sc.* commands are process-wide (WP-N1b review): registered by the first automation instance, kept while any lives,
@@ -854,6 +851,7 @@ void FSCViewerAutomation::CancelUnstartedScript()
     if (!Queue.IsEmpty() || bWaiting) return;
     UE_LOG(LogSCViewerAutomation, Error, TEXT("SCRIPT_CANCELLED its ship is not coming (the -SCLoad queue or the scene's owner ended without one)"));
     StepIndex = Script.Num(); // done: it does not run against a ship loaded later
+    PipelinesFirst.Reset();
 }
 void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
 {
@@ -917,7 +915,10 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
     if (StepIndex < Script.Num())
         StepAt = FMath::Max(StepAt, Now) + Script[StepIndex].Delay;
     else
+    {
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_DONE steps=%d %s"), Script.Num(), *Where(S));
+        PipelinesFirst.Reset();
+    }
 }
 
 void FSCViewerAutomation::Tick()
