@@ -750,7 +750,7 @@ ambiguous=<a> unclassified=<u>` (only slots with triangles count). The HUD proje
 `geometry=unavailable`); `sc.Screens <index> [cm]` puts the (fly) camera in front of one and logs the first surface on the
 ray to it, so a screen covered by other geometry shows up. `sc.FP.Pads` checks that each door pad is hittable (the first
 visibility hit is the pad itself) and resolves to its door; `sc.FP.Pads negative` repeats it with the pads' collision off
-and must find none (`FP_PADS_NEGATIVE ok=1`). Prepared levels are stamped with `FUCPrepared::FormatVersion` (WP-O1-4); an
+and must find none (`FP_PADS_NEGATIVE ok=1`). Prepared levels are stamped with `FUCPrepared::StampFormat` (WP-O1-4); an
 older one is refused by `package_showcase.ps1` and the game and prepared again by the prep step (`-run=SCPrepare`, which
 exports through the bridge, so its `ui_bindings` carry the current fields); pooled meshes are keyed by their Nanite build
 and section topology.

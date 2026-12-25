@@ -65,9 +65,8 @@ GitHub network.
   it that "private" hides: Epic's GitHub team "Developers" (every linked licensee, over half a million accounts) can
   read it, and GitHub deletes it if the account's link to Epic's organisation ends. A bundle of the branch is kept on
   the development machine for that reason (section 6 below).
-- **Not done by this work package**, because each is the owner's to do or decide: the Release Form; accepting the
-  section 3 and 5 grants; and the review of rights in the fork's changes that the section 5 warranty asks of anyone who
-  publishes modified engine code.
+- **Not part of this work package**, because each is the owner's to do or decide: publishing, the Release Form, and what
+  sections 3 and 5 ask of anyone who publishes modified engine code.
 
 ### 1.4 What it means for this repository
 
@@ -174,7 +173,7 @@ data. What a reader of the older code will look for:
 
 (A *partial* is ue6-main's way of splitting a class over modules: the same object's memory, reached by type.)
 
-Four changes are more than a new address:
+These changes are more than a new address:
 
 - **The RPC listener's address** (security). `FHttpServerModule::SetListenerBindAddress` is gone. The harness now puts
   `(Port=<port>,BindAddress=127.0.0.1)` in front of `[HTTPServer.Listeners] ListenerOverrides` in the running process's
@@ -186,10 +185,8 @@ Four changes are more than a new address:
   simulates; `SCFxBuild` still sizes an effect's loops to it, so built effects do not change. Whether to drop it (loops
   of long-lived effects could be shorter, at a cost per spawn info) is a separate decision: it changes built effects and
   needs a new `FxContractVersion`.
-- **The light grid estimate's test moved to the engine** (`System.Renderer.SCViewer.LightGridEstimate`, beside the
-  shader): it is a C++ form of an engine shader function, which this repository's licence cannot cover (section 1.4).
-  The exposure tests' copies of older fork rules are gone for the same reason and because no build could reach them.
-
+- **The light grid estimate's test moved to the engine** (`System.Renderer.SCViewer.LightGridEstimate`), beside the shader
+  function it checks. The exposure tests' copies of older fork rules are gone: no build could reach them.
 - **No control server but ours, and no agent tools.** ue6-main starts a Model Context Protocol server with every editor
   (127.0.0.1:8000, no authentication; its tools can include a shell). Both `.uproject` files turn off that plugin,
   `FuelRuntime` (on by default, and a hard dependency on that plugin brings it back however the project lists it),
@@ -205,7 +202,8 @@ One defect that is not the port's was found by its gates and fixed with it:
   the same wrong height. A rig without render geometry is no longer a candidate; the C2 rests on its rear gear again
   (`lowest_z=153.4`, the value before #72). The other parts are searched from the lowest box up until a box starts above
   the surface found, in place of the 150 cm above the lowest box that were searched before: the loose box of a rig with
-  some skin of its own could still hide a lower part. Test: `SCBridge.Rig.RestHeight`.
+  some skin of its own could still hide a lower part. Test: `SCBridge.Rig.RestHeight`. A prepared level holds the ship
+  where prep put it, so the level stamp moves (`FUCPrepared::StampFormat` 35): the next ordinary prep makes every level again.
 
 Left for later, on purpose:
 
@@ -282,13 +280,14 @@ once an ordinary cook carries Verse).
 - **After the port is green:** the spike below; then the part index.
 - **Signals, looked for at every engine sync.** The report of `scripts/engine_sync.ps1` prints a SIGNAL line when one of
   these changes: the class deprecations, the "Temporary" and Blueprint markers of `LevelEntity.h` and `EntityPrefab.h`,
-  the plugin's Beta and MassEngine's experimental mark, a Verse file under `Templates`. The others are read by hand:
+  the plugin's Beta and MassEngine's experimental mark, a Verse file under `Templates`. What each would open, with what
+  the script cannot see and a person reads (*by hand*):
   - a class-level deprecation on `AActor`, `ACharacter` or `ULevelStreaming`: the container and game-mode move;
-  - `LevelEntity.h` no longer "Temporary", `UEntityPrefab` no longer a `UBlueprint`, material overrides saved: prep
-    could write entities;
-  - run-time setters for channels, light function and IES on entity lights;
-  - MassEngine no longer experimental, with skinned meshes: the remote-player design;
-  - a Verse project or template in the tree and a cook that carries project Verse: a Verse pilot.
+  - `LevelEntity.h` no longer "Temporary", `UEntityPrefab` no longer a `UBlueprint`, and material overrides saved (*by
+    hand*): prep could write entities;
+  - run-time setters for channels, light function and IES on entity lights (*by hand*): lights could move;
+  - MassEngine no longer experimental, and skinned meshes in it (*by hand*): the remote-player design;
+  - a Verse project or template in the tree, and a cook that carries project Verse (*by hand*): a Verse pilot.
 
 ### 5.4 The spike that would change the verdict
 
@@ -348,6 +347,13 @@ every commit of `main` names an engine it builds against.
 Nanite derived-data versions, but not the versions of distance fields and Lumen cards, which the engine keeps private;
 the version string cannot tell two commits of `ue6-main` apart. The cache refills on the next load or prep.
 
+**A prepared level does not name its engine either.** Prep keeps a level whose stamp has the current `StampFormat` and the
+archive's build, whichever engine saved it. A sync, or a change here, that alters what a level holds (import, placement)
+moves `StampFormat` in the same pull request (WP-F10 section 3). That does not renew the meshes and textures the levels
+share (`game/Content/SC/*/Shared`): prep takes a pooled asset whose key matches, `-Force` or not, and the key names the
+source, not the build settings. A change of those settings goes into the key (`USCCookLibrary`), or the `Shared` folders
+are deleted before the prep.
+
 How often: upstream moves by about 1,400 commits a week. A weekly sync keeps each merge readable; a longer gap costs
 more than its length, because conflicts in the same files stack. The report mode is cheap and safe to run daily. A
 scheduled run is not set up by this work package: it starts hour-long builds on the development machine, which is the
@@ -371,14 +377,13 @@ requests and records named, on the same machine.
 | `UnrealCitizenEditor`, `SCViewerEditor`, and the Game targets `UnrealCitizen` and `SCViewer` (Win64 Development) | succeed; the only warnings are `UE_LOG`'s deprecation. Nothing was packaged |
 | One sync by the script: `-Merge` (2 upstream commits), `-Build`, the gates, `-Promote -Push` | clean merge; engine 0.7 min; the fork's test passes |
 
-On the engine the pin names, and on this repository's final code: `-Build`, `scripts/ue_tests.ps1 -Full`,
-`scripts/test.ps1 -Full`, the contact gate, the three clearance runs and the launch. The preps and the other dedicated
-gates ran one merge earlier; what came in between is two commits to Epic's WidgetExecutor plugin, which neither project
-uses, and here the changes of the review rounds (the RPC listener, the rest height's search, scripts).
+All of the following ran on the engine the pin names, with this repository's final code, and on content prepared by it.
+What section 7.2 measures ran one engine merge earlier: two commits to Epic's WidgetExecutor plugin, which neither project
+uses.
 
 | Prep (`-run=SCPrepare`) | Result |
 | --- | --- |
-| `golem_showcase`, `c2_hangar`, `phase1_clearance`, `phase1_route` | exit 0 each; levels, packs and records written by the UE 6 editor. The rest heights are 5.9's: Golem 85.3, C2 153.4 (section 4) |
+| `golem_showcase`, `c2_hangar`, `phase1_clearance`, `phase1_route`, in this order | every level made again in stamp format 35 by the UE 6 editor, every record published after its deep check. The rest heights are 5.9's: Golem 85.3, C2 153.4 (section 4). Exit 0, but for the run that imports the station (7.4) |
 
 | Gate | Result |
 | --- | --- |
@@ -390,7 +395,7 @@ uses, and here the changes of the review rounds (the RPC listener, the rest heig
 | `scripts/contact_gate.ps1` (`c2_hangar`) | pass: 3,364 queries, 3,314 compared (50 lie behind doors Unreal has no pose for), 0 disagreements, 0 outside tolerance |
 | `SCBridge.Materials.PackageRules` (exported Cutlass), `SCBridge.Gangway.PackageContact` (exported C2) | pass |
 | On the GPU: `UnrealCitizen.Prepare.TerrainView`, `SCBridge.RenderGpu.FrozenOutputDevice`, `Nvidia.DLSS.ModularFeature`, `SCBridge.Lights` | pass |
-| `game/scripts/rpc/scenario-launch.ps1 -Scenario phase1_route` | pass: running, levels and bundle as recorded |
+| `game/scripts/rpc/scenario-launch.ps1` (`phase1_route`, `c2_hangar`) | pass: running, levels and bundle as recorded |
 
 No file of the replay workspace changed, so the determinism runs and the cost measurement do not apply.
 
@@ -434,7 +439,15 @@ the port.
 
 - **`-Force` prep needs the commit limit to itself.** It rebuilds every ship and place of a scenario in one editor
   session: `phase1_clearance` passed 85 GB and ended with "Out of video memory", leaving shared content half written. An
-  ordinary prep of the four scenarios repaired it. Prefer the ordinary prep; it keeps levels whose stamp is current.
+  ordinary prep of the four scenarios repaired it. Prefer the ordinary prep; it keeps levels whose stamp is current. After
+  a new `StampFormat` it keeps none, so the order matters: `golem_showcase` and `c2_hangar` first, which make the ships,
+  the player and the boxes, then `phase1_clearance` (115 GB of commit at its peak even so; the page file grew), then
+  `phase1_route`. A run that stops early is run again: it goes on from the levels it saved.
+- **The prep that imports the station exits 1 and is complete.** The exporter cannot read one light's texture
+  (`lowtech_grate_diff`) and writes a placeholder PNG whose checksums are wrong; the engine logs two errors for it, and an
+  editor commandlet with a logged error exits 1. `SC_PREPARE_DONE` is printed and the record is published; the next
+  prep, which keeps the level, exits 0. 5.9 did the same (`viewer/verification/WP-F10.md`). The repair belongs in the
+  exporter (`create_white_png_fallback`), whose every change makes the archive cache cold.
 - **A damaged Zen store crashes the viewer.** The first GPU runs died in `FStaticMeshBuildEvents` with "Failed to recover
   Nanite streaming from DDC", then "A FRenderResource was deleted without being released first!". The local derived-data
   store listed 84 entries whose files had been missing since early December: writes were accepted, reads missed. With no

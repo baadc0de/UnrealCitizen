@@ -105,5 +105,5 @@ soft skin rendering, lit corridors, projector roll/gobos, Nanite/Lumen parity).
 A rig whose skeletal mesh has no render vertices is not added to the render scene
 (`USCRigComponent::ShouldCreateRenderState`). A launch logs no `LogSkinnedMeshComp` warning. The rig stays
 registered and visible: its pose, sockets, attached children, bounds, followers and collision need no render state,
-and visibility is read elsewhere (bounds, `LowestVisibleZ`, children). Test: `SCBridge.Rig.RenderState` (the rule;
+and visibility is read elsewhere (bounds, children). Test: `SCBridge.Rig.RenderState` (the rule;
 under `-nullrhi` no component has a render state, so the warning count is checked in a launch with a real RHI).

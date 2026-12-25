@@ -10,8 +10,8 @@
 #   - format arguments cast for the engine's compile-time format-string check (enum / int64 values passed to %d / %u).
 # Each replacement must match exactly as often as stated or the script stops: a newer plugin may not need them, or may
 # need others. The plugin is a project plugin: UBT compiles it against the engine the project builds with.
-# Everything is unpacked, checked and changed in a temporary directory first; the installed plugins are replaced, both
-# together, only when that has succeeded. A zip that does not fit leaves them as they were.
+# Everything is unpacked, checked and changed in a temporary directory first; plugins\NVIDIA is replaced, as one
+# directory, only when that has succeeded. A zip that does not fit leaves it as it was.
 #
 # Usage: powershell -File scripts/install_dlss.ps1 -Zip <path to ..._DLSS..._Plugin_vX.Y.Z.zip>
 param([Parameter(Mandatory = $true)][string]$Zip)
@@ -24,6 +24,26 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ('dlss-' + [guid]::NewGuid().ToStri
 
 $plugins = 'DLSS', 'StreamlineNGXCommon'
 $staged = Join-Path $work 'Plugins'
+
+# The replacement: plugins\NVIDIA is moved to $previous, then $incoming (its complete successor) to plugins\NVIDIA. Two
+# renames, on the repository's drive, in the git-ignored out\: Unreal looks for plugins in every directory below plugins\,
+# so a copy left there by a run that was killed would be found beside the installed one. Killed between the renames, a run
+# leaves no NVIDIA plugin (never half of each version), and the next run, whatever its zip, first puts the old ones back.
+$swap = Join-Path $repo 'out\install_dlss'
+$incoming = Join-Path $swap 'incoming'
+$previous = Join-Path $swap 'previous'
+function Restore-Installed {
+    if ((Test-Path -LiteralPath $previous) -and -not (Test-Path -LiteralPath $dest)) {
+        [IO.Directory]::Move($previous, $dest)
+        Write-Host "Put the installed plugins back: $dest"
+    }
+}
+function Clear-Swap {
+    # Called with a plugins\NVIDIA in place, or none ever installed. The backup gets another name before it is deleted: what
+    # is called $previous is always whole, also after a deletion that was cut short.
+    if (Test-Path -LiteralPath $previous) { [IO.Directory]::Move($previous, (Join-Path $swap ('old-' + [guid]::NewGuid().ToString('N')))) }
+    if (Test-Path -LiteralPath $swap) { Remove-Item -LiteralPath $swap -Recurse -Force }
+}
 
 # The fixes: file relative to DLSS\Source, exact old text, new text, expected matches. "`n" stands for the file's line end.
 $since3 = 'ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 3', '(ENGINE_MAJOR_VERSION > 5 || ENGINE_MINOR_VERSION >= 3)'
@@ -73,7 +93,12 @@ $fixes = @(
     @('DLSS\Private\DLSSUpscaler.cpp', 'GetMaxUpsampleResolutionFraction(), DLSSQualityMode);', 'GetMaxUpsampleResolutionFraction(), int32(DLSSQualityMode));', 1),
     @('DLSS\Private\DLSSUpscaler.cpp', 'TEXT("%u is not a valid Quality mode"), Quality);', 'TEXT("%u is not a valid Quality mode"), uint32(Quality));', 4)
 )
+if ((Test-Path -LiteralPath $dest) -and ((Get-Item -LiteralPath $dest -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "$dest is a link: run the script of the checkout it leads to"
+}
 try {
+    Restore-Installed
+    Clear-Swap
     Write-Host "Extracting $Zip"
     Expand-Archive -LiteralPath $Zip -DestinationPath $work
     foreach ($plugin in $plugins) {
@@ -102,39 +127,38 @@ try {
         [IO.File]::WriteAllText($file, $text.Replace('"EngineVersion": "5.8.0"', '"EngineVersion": "6.0.0"'))
     }
     Write-Host "Applied $($fixes.Count) UE 6 fixes; declared UE 6.0 in both plugins."
+    # The zip's file times are the day NVIDIA packed it. UBT compares times only, and keeps the objects of a project plugin
+    # below the project (Intermediate\External), which this script does not touch: a source older than the last build would
+    # keep the object of the version before.
+    $now = Get-Date
+    foreach ($f in Get-ChildItem -LiteralPath ($plugins | ForEach-Object { Join-Path $staged $_ }) -Recurse -File -Force) {
+        $f.IsReadOnly = $false
+        $f.LastWriteTime = $now
+    }
 
-    # The new plugins are copied beside the installed ones (the temporary directory may be on another drive), then each
-    # pair of names is swapped. A failure (an editor holding a DLL) puts back what was moved. Unreal looks for plugins in
-    # every directory below plugins\, so both side copies are dropped before the script ends.
-    $null = New-Item -ItemType Directory -Force $dest
-    $incoming = Join-Path $dest '.incoming'
-    $previous = Join-Path $dest '.previous'
-    foreach ($d in $incoming, $previous) {
-        if (Test-Path -LiteralPath $d) { throw "$d is left from an interrupted run: move its plugins back to $dest if they are missing there, then delete it" }
+    # The successor holds the new plugins and whatever else is installed in plugins\NVIDIA.
+    $null = New-Item -ItemType Directory -Force $incoming, (Split-Path -Parent $dest)
+    if (Test-Path -LiteralPath $dest) {
+        Get-ChildItem -LiteralPath $dest -Force | Where-Object { $_.Name -notin $plugins } |
+            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $incoming -Recurse -Force }
     }
-    $done = @()
-    try {
-        $null = New-Item -ItemType Directory $incoming, $previous
-        foreach ($plugin in $plugins) { Copy-Item -LiteralPath (Join-Path $staged $plugin) -Destination $incoming -Recurse }
-        foreach ($plugin in $plugins) {
-            $target = Join-Path $dest $plugin
-            if (Test-Path -LiteralPath $target) { [IO.Directory]::Move($target, (Join-Path $previous $plugin)) }
-            $done += $plugin
-            [IO.Directory]::Move((Join-Path $incoming $plugin), $target)
+    foreach ($plugin in $plugins) { Copy-Item -LiteralPath (Join-Path $staged $plugin) -Destination $incoming -Recurse }
+    if (Test-Path -LiteralPath $dest) {
+        # A file held open makes the rename fail, with nothing changed. A loaded DLL does not: ask for each one.
+        foreach ($dll in Get-ChildItem -LiteralPath $dest -Recurse -File -Force -Filter *.dll) {
+            $dll.IsReadOnly = $false
+            try { [IO.File]::Open($dll.FullName, 'Open', 'ReadWrite', 'None').Dispose() }
+            catch { throw "$($dll.FullName) is in use: close the editor or game that runs with it. $($_.Exception.Message)" }
         }
+        [IO.Directory]::Move($dest, $previous)
     }
-    catch {
-        foreach ($plugin in $done) {
-            $target = Join-Path $dest $plugin
-            $old = Join-Path $previous $plugin
-            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
-            if (Test-Path -LiteralPath $old) { [IO.Directory]::Move($old, $target) }
-        }
-        foreach ($d in $incoming, $previous) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
-        throw
-    }
-    foreach ($d in $incoming, $previous) { Remove-Item -LiteralPath $d -Recurse -Force }
+    [IO.Directory]::Move($incoming, $dest)
     foreach ($plugin in $plugins) { Write-Host "Installed $plugin -> $(Join-Path $dest $plugin)" }
 }
-finally { if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force } }
+finally {
+    # Also on Ctrl+C, which runs no catch block. What cannot be deleted is outside the plugin tree and left for the next run.
+    Restore-Installed
+    try { Clear-Swap } catch { Write-Warning "$swap could not be deleted: $($_.Exception.Message)" }
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Continue }
+}
 Write-Host 'Build SCViewerEditor (and UnrealCitizenEditor) to compile the plugin.'
