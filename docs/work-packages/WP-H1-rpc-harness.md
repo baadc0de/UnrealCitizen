@@ -56,6 +56,8 @@ page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Ser
   `/cargo/*`, `/ship/*`, `/garage/*`, `/sim/*` ...) is a route that changes state, those that only read included.
 - A request with an `Origin` header is refused (403): a browser sends it with every cross-origin POST. So is one
   whose `Host` header is not `127.0.0.1`, `localhost` or `[::1]` (a page whose name was re-pointed at this machine).
+- A request with an `X-SC-Process` header is meant for the process with that id. Any other harness refuses it (409), whatever the route:
+  the port can have come to it after the caller chose whom it calls.
 - A refusal is logged (`RPC_REFUSED path=... code=...`) and written to the state log as `rpc_refused`.
 
 `Invoke-SC` (SCRpc.psm1) posts JSON, and the scripts' only GET is `/health` while they wait for a start.
@@ -65,9 +67,10 @@ listens on the port, whether it answers or is still loading; when another one ge
 the other left alone. A viewer that does not come up in time is ended too. `Invoke-SC` calls the viewer that was started last (after a start
 that failed, the one before it), and nobody else once that one has ended. A viewer that somebody else started is called only on purpose,
 after `Set-SCRpcPort <port>`: nobody has the default port by right. It is then the process that has the port at that moment, as long as it
-lives (whoever gets the port next, when nobody has it yet). The scripts that attach (`c2-*`, `interaction-feedback`, `garage`, `ship-link`,
+lives (whoever gets the port next, when nobody has it yet). `Invoke-SC` names that process in every request (`X-SC-Process`), so a viewer that
+has got the port of one whose session is over does nothing for it; a package built before that header does not look at it. The scripts that attach (`c2-*`, `interaction-feedback`, `garage`, `ship-link`,
 `render_check`) do that with their `-Port`. Without either `Invoke-SC` sends nothing and answers `ok: false`. `Stop-SCViewer` sends `/quit` to
-the port its process was started with, naming the process, and only when Windows says that this one has the port; it ends nothing but that
+the port its process was started with, and only when Windows says that this one has the port; it ends nothing but that
 process (and the game that a package's bootstrap executable started, also when only the bootstrap has ended), and leaves the port that
 `Invoke-SC` calls as its caller has set it.
 
@@ -86,8 +89,8 @@ process (and the game that a package's bootstrap executable started, also when o
 
 Every route takes `POST` with a JSON object as its body (or no body); `/health`, `/state` and `/catalog` also take
 `GET`, whose `?key=value` query parameters are read as string fields (a POST's query string is ignored). Answers are
-JSON objects with `ok` (HTTP 200) or `ok: false` and `error` (HTTP 400; 403 and 405 for a refused request, see "Who
-may call it"). Positions are world metres, rotations `[pitch, yaw, roll]` degrees, forces newtons.
+JSON objects with `ok` (HTTP 200) or `ok: false` and `error` (HTTP 400; 403, 405 and 409 for a refused request, see
+"Who may call it"). Positions are world metres, rotations `[pitch, yaw, roll]` degrees, forces newtons.
 
 | Route | Body | Answer |
 |---|---|---|
@@ -137,7 +140,7 @@ may call it"). Positions are world metres, rotations `[pitch, yaw, roll]` degree
 | `/grants/keys` | optional `entity` | The scene's persistent ids as this game instance derives them: `fleet` (for `entity`), `bay`, `ships` (instance, entity, ship, doors) |
 | `/grants/submit` | `kind`, `id`, `op` (`claim` \| `release` \| `use` \| `renew` \| `set`), optional `epoch` (default: observed), `value`, `wait` | A raw request (tests, e.g. an old-epoch command after a handoff): `request_id`, `admitted`, `admission_tick`, `due_tick`, `terminal`, `terminal_epoch`, `effective_tick`, `holder`; with `wait` the answer waits for the terminal (10 s) |
 | `/grants/drop_ack` | `count` (1) | The next admissions are treated as lost and the same command is retried (the gate's dropped acknowledgement) |
-| `/quit` | `code`, `pid` | Exits; with `pid` only when that is this process (else 400) |
+| `/quit` | `code` | Exits |
 
 ## State log (NDJSON)
 

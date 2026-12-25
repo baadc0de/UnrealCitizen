@@ -374,11 +374,11 @@ checkouts, and without the plugins nobody would have seen whether they still bui
 keeps such a repair, in `out/install_dlss-replaced-<time>`, when it replaces the plugins.)
 
 No record is written for a checkout that moved, or whose files at the end of the run are not those of its start, for a `-Build` narrowed by
-`-EngineTargets` or `-EngineTests`, for either with further switches (from the environment: `UE-CmdLineArgs`, `UBT_EXTRA_ARGS`, `SC_SPIKE*`, those of the compilers; for `-Full` also `-Extra`, `-ExtraArgs`), for a `-Full` without the
+`-EngineTargets` or `-EngineTests`, for either with further switches (from the environment: `UE-CmdLineArgs`, `UBT_EXTRA_ARGS`, `SC_SPIKE*`, those of cargo and of the compilers; for `-Full` also `-Extra`, `-ExtraArgs`), for a `-Full` without the
 viewer project (the engine is then the one the pins name, which `-Promote` takes without a record, or another `-Base` hides what changed in the viewer), or for a tree that is not the commit's: tracked files that are changed, missing (a sparse
 checkout) or hidden from `git status` (assume-unchanged), or any other file under `Engine/Source`, `Plugins`, `Shaders`,
 `Platforms`, `Restricted` or `Build`, or directly in the root or `Engine`, git-ignored ones included. Two kinds of file are the commit's though git does not track them. What builds and IDEs write is told
-by its place, directly beside the plugin's descriptor or the C# project it belongs to, in a platform's folder, or as a solution's file in the root; Python's caches by their name. What Setup.bat downloads is named with its hash in a tracked manifest, and each such file, wherever it lies, must
+by its place, directly beside the plugin's descriptor or the C# project it belongs to, in a platform's folder, or as a solution's file in the root; Python's caches by their name. What Setup.bat downloads is named with its hash in a tracked manifest, the engine's or a plugin's, and each such file, wherever it lies, must
 have that content; one that GitDependencies wrote and that is gone counts as a change.
 
 How a file's content is known: `-Build`, before it builds, and `-Promote` read every tracked and every downloaded file of the
@@ -434,12 +434,21 @@ requests and records named, on the same machine.
 | Engine, `UnrealEditor` Win64 Development | stock 67.7 min; with the fork's features 50.1 min; no error |
 | `UnrealCitizenEditor`, `SCViewerEditor`, and the Game targets `UnrealCitizen` and `SCViewer` (Win64 Development) | succeed. Two kinds of warning: `UE_LOG`'s deprecation, and UnrealBuildTool's "Unable to find Visual Studio SDK. Editor integration will be disabled" (an optional component of Visual Studio that this machine lacks; it concerns the IDE's link to the editor). Nothing was packaged |
 | One sync by the script's first version: `-Merge` (2 upstream commits), `-Build`, the gates, `-Promote -Push` | clean merge; engine 0.7 min; the fork's test passes |
-| The script as it is now, on the pinned commit: `-Build`, `ue_tests.ps1 -Full`, `-Promote`; every other path on throwaway repositories and an engine of stubs | built and recorded; promoted, pin unchanged |
+| The script of `90989a88`, on the pinned commit: `-Build`, `ue_tests.ps1 -Full`; `-Promote` before that, with the script of `2adbb688`. Every other path on throwaway repositories and an engine of stubs | built and recorded; promoted, pin unchanged |
 
-The gates ran on the engine the pin names, with this repository's final code. The content they ran on is what the preparation
-below made; what changed in this repository after it is the RPC harness, the route runner, tests, scripts and documents,
-none of which prep uses. In section 7.2 the comparison with 5.9 and the frame times, and all of 7.3, were measured one engine merge
-earlier: two commits to Epic's WidgetExecutor plugin, which neither project uses. The area lights were measured on the pinned engine.
+The engine is the one the pin names, except that in section 7.2 the comparison with 5.9 and the frame times, and all of 7.3, were measured
+one engine merge earlier: two commits to Epic's WidgetExecutor plugin, which neither project uses. This repository changed while the port was
+reviewed, and the wide gates ran between the rounds, not after each. Which run is of which commit:
+
+| Commit | What ran on it |
+| --- | --- |
+| `ac705662` | the preparation. What changed later is the RPC harness, the route runner, tests, scripts and documents, none of which prep uses |
+| `2adbb688` | the Game targets, and every gate below but those of the next three rows |
+| `1949f62f` | `SCBridge.Lights` and `SCBridge.RenderGpu.PathTracerProbe`: `PlanarLuminance` and the probe's later cases came with it |
+| `dc23f82f` | the route that ends with `waitpt`, on the GPU |
+| `90989a88` | `ue_tests.ps1 -Full` once more, with the tests added since: the counts below (on `2adbb688`: 370 and 193) |
+
+The pull request says what ran on its last commit, and has the result of the complete set there before it is merged.
 
 | Prep (`-run=SCPrepare`) | Result |
 | --- | --- |

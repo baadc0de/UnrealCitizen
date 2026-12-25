@@ -42,7 +42,7 @@ function Prepare([string]$Id) { Run-Editor "prep-$Id" @('-run=SCPrepare', "-Scen
 function Verify([string]$Id, [string]$Record) {
     $ErrorActionPreference = 'Continue' # a refusal writes to stderr; its exit code is what is checked
     $out = & $writer scenario-verify --scenario $Id --record $Record 2>&1 | ForEach-Object { "$_" }
-    [pscustomobject]@{ Exit = $LASTEXITCODE; Out = ($out -join ' | ') }
+    [pscustomobject]@{ Exit = $global:LASTEXITCODE; Out = ($out -join ' | ') }
 }
 $records = "$root\game\Content\SCPrepared"
 $definitions = "$root\game\Config\Scenarios"
@@ -106,14 +106,14 @@ try {
     $ErrorActionPreference = 'Continue' # the refusal is a throw in the child: its exit code is what is checked
     $list = & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\package_showcase.ps1" -Engine $Engine -Scenario $Base -ListOnly 2>&1 | ForEach-Object { "$_" }
     $stale = ($list | Where-Object { $_ -like 'LEVEL STALE*' }) -join ' | '
-    Expect '... package_showcase.ps1 -ListOnly refuses' ($LASTEXITCODE -ne 0 -and $stale -match [regex]::Escape($level)) $stale
+    Expect '... package_showcase.ps1 -ListOnly refuses' ($global:LASTEXITCODE -ne 0 -and $stale -match [regex]::Escape($level)) $stale
     $r = Prepare $Base
     $kept = $r.Text -match ('SC_PREPARE kept ' + [regex]::Escape($level) + ' ')
     Expect "the next prep rebuilds $level (not kept)" ($r.Exit -eq 0 -and -not $kept -and (Get-Content $stamp)[1] -eq $build) "$($r.Line) ($($r.Seconds) s)"
     $r = Check $Base
     Expect "... then -Check passes" ($r.Exit -eq 0) $r.Line
     $list = & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\package_showcase.ps1" -Engine $Engine -Scenario $Base -ListOnly 2>&1 | ForEach-Object { "$_" }
-    Expect '... and -ListOnly' ($LASTEXITCODE -eq 0) (($list | Where-Object { $_ -like 'LISTED*' }) -join '')
+    Expect '... and -ListOnly' ($global:LASTEXITCODE -eq 0) (($list | Where-Object { $_ -like 'LISTED*' }) -join '')
 } finally { Pop-Location }
 if ($script:failures) { Note "FAIL $($script:failures) check(s) ($OutDir)"; exit 1 }
 Note "PASS ($OutDir)"

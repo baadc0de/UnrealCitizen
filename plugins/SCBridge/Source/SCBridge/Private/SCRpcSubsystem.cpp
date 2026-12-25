@@ -772,11 +772,7 @@ private:
             O->SetBoolField(TEXT("menu"), SCViewerShell::IsMenuOpen(V));
             Respond(Done, O);
         });
-        // {pid}: the process that is meant. The port can have come to this one after the caller looked whose it is.
         Bind(TEXT("/quit"), [this](auto& B, auto& Done) {
-            const uint32 Own = FPlatformProcess::GetCurrentProcessId();
-            const double Meant = Num(B, TEXT("pid"), Own);
-            if (Meant != double(Own)) return Respond(Done, Error(FString::Printf(TEXT("this is process %u, not %.0f: it goes on"), Own, Meant)));
             Respond(Done, Ok());
             Renderer.Stop(TEXT("quit"));
             FPlatformMisc::RequestExitWithStatus(false, uint8(Num(B, TEXT("code"), 0)));

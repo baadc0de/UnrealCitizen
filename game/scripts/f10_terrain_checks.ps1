@@ -43,7 +43,7 @@ function Check([string]$Name, [string[]]$Extra) {
 function List([string]$Cli) {
     $ErrorActionPreference = 'Continue'
     $out = & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\game\scripts\package_showcase.ps1" -Scenario $Scenario -ListOnly -SimPackCli $Cli -Engine $Engine 2>&1 | ForEach-Object { "$_" }
-    [pscustomobject]@{ Exit = $LASTEXITCODE; Writer = ($out | Where-Object { $_ -match '^WRITER|writer changed' }) -join ' | '; Listed = ($out | Where-Object { $_ -match '^LISTED' }) -join '' }
+    [pscustomobject]@{ Exit = $global:LASTEXITCODE; Writer = ($out | Where-Object { $_ -match '^WRITER|writer changed' }) -join ' | '; Listed = ($out | Where-Object { $_ -match '^LISTED' }) -join '' }
 }
 Push-Location $root
 try {
@@ -61,7 +61,7 @@ try {
     try {
         $env:CARGO_TARGET_DIR = $rebuildTarget
         & cargo build --locked -q -p scviewer-cli --bin scviewer
-        Expect 'cargo build in a separate target directory' ($LASTEXITCODE -eq 0) "exit $LASTEXITCODE"
+        Expect 'cargo build in a separate target directory' ($global:LASTEXITCODE -eq 0) "exit $global:LASTEXITCODE"
         Copy-Item "$rebuildTarget\debug\scviewer.exe" $rebuilt -Force
     } finally { $env:CARGO_TARGET_DIR = $savedTarget }
     $rebuiltDigest = Digest $rebuilt

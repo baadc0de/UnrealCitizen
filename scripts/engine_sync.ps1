@@ -76,13 +76,13 @@ $candidateRef = "refs/heads/$candidate"
 $upstreamRef = "refs/remotes/$upstreamRemote/$upstreamBranch"
 $noCommit = '0' * 40 # for update-ref: the ref must not exist
 
-# git in the engine checkout: its lines as an array; throws on a non-zero exit unless -AllowFail (then see $LASTEXITCODE).
+# git in the engine checkout: its lines as an array; throws on a non-zero exit unless -AllowFail (then see $global:LASTEXITCODE).
 function Invoke-EngineGit {
     param([Parameter(Mandatory)][string[]]$GitArgs, [switch]$AllowFail)
     $ErrorActionPreference = 'Continue'
     Reset-ExitCode
     $out = @(& git -C $Engine @GitArgs)
-    if ($LASTEXITCODE -ne 0 -and -not $AllowFail) { throw "git $($GitArgs -join ' ') failed ($LASTEXITCODE) in $Engine" }
+    if ($global:LASTEXITCODE -ne 0 -and -not $AllowFail) { throw "git $($GitArgs -join ' ') failed ($global:LASTEXITCODE) in $Engine" }
     return $out
 }
 # The first line of a git command's output ('' when it printed nothing). A function's one-line output arrives as a
@@ -96,12 +96,12 @@ function Get-EngineGitLine {
 # $null when it is not here. (A partial clone would fetch a commit it lacks from its remote, with that commit's whole history.)
 function Get-Commit([string]$Ref) {
     $sha = Get-EngineGitLine @('--no-lazy-fetch', 'rev-parse', '--verify', '--quiet', "$Ref^{commit}") -AllowFail
-    if ($LASTEXITCODE -ne 0 -or -not $sha) { return $null }
+    if ($global:LASTEXITCODE -ne 0 -or -not $sha) { return $null }
     return $sha
 }
 function Test-Ancestor([string]$Older, [string]$Newer) {
     $null = Invoke-EngineGit @('merge-base', '--is-ancestor', $Older, $Newer) -AllowFail
-    return ($LASTEXITCODE -eq 0)
+    return ($global:LASTEXITCODE -eq 0)
 }
 function Get-CurrentBranch { $name = Get-EngineGitLine @('branch', '--show-current'); if ($name) { $name } else { 'no branch (detached)' } }
 # Tracked files only: the tree is full of build products, all ignored or untracked. A file that git was told to take for unchanged is not in
@@ -187,7 +187,7 @@ function Invoke-Build {
         foreach ($log in 'gitdependencies.log', 'gitdependencies-again.log') {
             Reset-ExitCode
             & $deps *> (Join-Path $logDir $log)
-            if ($LASTEXITCODE -ne 0) { throw "GitDependencies failed ($LASTEXITCODE): $logDir\$log" }
+            if ($global:LASTEXITCODE -ne 0) { throw "GitDependencies failed ($global:LASTEXITCODE): $logDir\$log" }
             if (-not (Test-DownloadMissing $Engine)) { break }
         }
     }
@@ -209,7 +209,7 @@ function Invoke-Build {
         $log = Join-Path $logDir "$([IO.Path]::GetFileNameWithoutExtension($script)).log"
         Reset-ExitCode
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root $script) -NoHeaderWrite *> $log
-        $code = $LASTEXITCODE
+        $code = $global:LASTEXITCODE
         Write-Host "ENGINE_SYNC $script exit=$code log=$log"
         if ($code -ne 0) { Write-Host 'ENGINE_SYNC verdict=BUILD_FAILED (a library of this repository, not the engine)'; exit 1 }
     }
@@ -223,7 +223,7 @@ function Invoke-Build {
         $rest = @(if ($s.Count -gt 1) { $s[1..($s.Count - 1)] })
         Reset-ExitCode
         & $bat $s[0] Win64 Development @rest -WaitMutex *> $log
-        $code = $LASTEXITCODE
+        $code = $global:LASTEXITCODE
         Write-Host ("ENGINE_SYNC build {0} exit={1} minutes={2:N1} log={3}" -f $s[0], $code, ((Get-Date) - $started).TotalMinutes, $log)
         if ($code -ne 0) {
             Select-String -LiteralPath $log -Pattern ' error [A-Z]+[0-9]+|: error |: fatal error ' | Select-Object -First 30 | ForEach-Object { Write-Host "  $($_.Line.Trim())" }
@@ -310,7 +310,7 @@ function Invoke-Promote {
     if ($committed) { $reached += @{ What = "the committed pin (git show HEAD:scripts/engine_pin.json)"; Commit = $committed } }
     if (Test-Path -LiteralPath $bundle) {
         $holds = @(Invoke-EngineGit @('bundle', 'list-heads', $bundle) -AllowFail)
-        if ($LASTEXITCODE -ne 0 -or -not $holds.Count) { throw "the existing backup cannot be read, so what it holds cannot be compared: $bundle. Close what has it open, or move it away if it is no bundle" }
+        if ($global:LASTEXITCODE -ne 0 -or -not $holds.Count) { throw "the existing backup cannot be read, so what it holds cannot be compared: $bundle. Close what has it open, or move it away if it is no bundle" }
         foreach ($line in $holds) { $reached += @{ What = "the backup ($bundle)"; Commit = $line.Split(' ')[0] } } # ours has one, HEAD
     }
     if ($Push) {
@@ -470,7 +470,7 @@ function Invoke-ReportOrMerge {
         # A trial merge in git's object store: no file in the checkout is touched. Files both sides changed are read
         # from the remote when the clone is a partial one.
         $trial = @(Invoke-EngineGit @('merge-tree', '--write-tree', '--name-only', '--no-messages', $oursCommit, $target) -AllowFail)
-        $code = $LASTEXITCODE
+        $code = $global:LASTEXITCODE
         if ($code -eq 0) { Write-Host "ENGINE_SYNC verdict=MERGES_CLEANLY ($($both.Count) of our files change underneath us: a clean merge is not a build)" }
         elseif ($code -eq 1) {
             $conflicts = @($trial | Select-Object -Skip 1 | Where-Object { $_ })
@@ -501,7 +501,7 @@ function Invoke-ReportOrMerge {
     $message = "Merge Epic Unreal Engine $upstreamBranch through $($target.Substring(0, 12))"
     $from = Get-Commit 'HEAD'
     $null = Invoke-EngineGit ($noHooks + @('merge', '--no-ff', '--commit', '--no-edit', '-m', $message, $target)) -AllowFail
-    $mergeCode = $LASTEXITCODE
+    $mergeCode = $global:LASTEXITCODE
     Show-Leftovers $from # before the conflicts: no later step looks for them
     if ($mergeCode -ne 0) {
         $unmerged = @(Invoke-EngineGit @('diff', '--name-only', '--diff-filter=U'))

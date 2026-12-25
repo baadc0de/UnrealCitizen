@@ -34,7 +34,7 @@ try {
             "scenario $id definition_away=$movedDefinition packs_away=$movedPacks"
             & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Scenario.RecordOnly `
                 -OutDir "$relative\$id" -Engine $Engine -Extra "-Scenario=$id -ScenarioRecordOnly -SCNoArchive" | Out-Host
-            if ($LASTEXITCODE -ne 0) { $failed += $id }
+            if ($global:LASTEXITCODE -ne 0) { $failed += $id }
             $log = Get-Content "$full\$id\run1.log" -Raw
             $line = [regex]::Match($log, 'UCRECORDONLY scenario=[^\r\n]*').Value
             if (-not $line) { $failed += $id; "  no UCRECORDONLY line (the test skipped or did not reach Running)" } else { "  $line" }

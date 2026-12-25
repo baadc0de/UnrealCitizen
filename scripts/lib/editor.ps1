@@ -15,7 +15,7 @@
 
 # One editor argument per element: Start-Process joins its argument list with spaces and quotes nothing.
 function Format-EditorArg([string]$Arg) {
-    if ($Arg -match '"') { throw "an editor argument with a double quote cannot be passed whole: $Arg" }
+    if ($Arg -match '"') { throw "an editor argument with a double quote cannot be passed whole: $($Arg -replace '=.*', '=...')" }
     if ($Arg -notmatch '\s') { return $Arg }
     if ($Arg -match '^(-[^=\s]+=)(.*)$') { return "$($Matches[1])`"$($Matches[2])`"" }
     return "`"$Arg`""

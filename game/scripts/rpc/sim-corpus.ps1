@@ -20,7 +20,7 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     Push-Location $root
     $bot = @(& cargo run -q --locked --no-default-features --target x86_64-pc-windows-msvc -p uc-bot)
-    $botExit = $LASTEXITCODE
+    $botExit = $global:LASTEXITCODE
 } finally {
     Pop-Location
     $env:CARGO_ENCODED_RUSTFLAGS = $old.Flags

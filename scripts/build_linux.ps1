@@ -15,4 +15,4 @@ $linuxArgs = @(foreach ($a in $BotArgs) {
 $only = if ($BotOnly) { '1' } else { '' }
 # -e executes without a shell string, so each argument arrives as it is (a shell string loses the quoting).
 & wsl.exe -d archlinux -u root --cd $workspace -e env "UC_BOT_ONLY=$only" bash scripts/build_linux.sh @linuxArgs
-exit $LASTEXITCODE
+exit $global:LASTEXITCODE

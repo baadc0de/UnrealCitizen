@@ -275,6 +275,10 @@ bool FSCRpcPolicyTest::RunTest(const FString&)
     TMap<FString, TArray<FString>> Rebound;
     Rebound.Add(TEXT("Host"), {TEXT("attacker.example:8770")});
     TestEqual(TEXT("a host name that is not loopback"), int32(Check(true, Get, Rebound, TEXT("127.0.0.1")).Code), 403);
+    const auto For = [](const TCHAR* Id) { return TMap<FString, TArray<FString>>{{SCRpcPolicy::ProcessHeader, {Id}}}; };
+    TestFalse(TEXT("a request for this process"), Check(false, Post, For(TEXT("12")), TEXT("127.0.0.1"), 12).IsRefused());
+    for (const TCHAR* Id : {TEXT("13"), TEXT("null"), TEXT(""), TEXT("12.5"), TEXT("4294967308")})
+        TestEqual(*FString::Printf(TEXT("a request for process '%s'"), Id), int32(Check(false, Post, For(Id), TEXT("127.0.0.1"), 12).Code), 409);
     for (const TCHAR* Host : {TEXT("localhost"), TEXT("LOCALHOST:8770"), TEXT("127.0.0.1"), TEXT("[::1]:8770"), TEXT("[::1]")})
         TestTrue(*FString::Printf(TEXT("%s is loopback"), Host), IsLoopbackHost(Host));
     for (const TCHAR* Host : {TEXT("127.0.0.1.example.com"), TEXT("example.com:127"), TEXT("10.0.0.1:8770"), TEXT("")})
@@ -637,9 +641,12 @@ bool FSCRpcServerTest::RunTest(const FString&)
     Cases.Add({TEXT("POST /console"), TEXT("POST"), TEXT("/console"), TEXT("{\"cmd\":\"stat fps\"}"), TEXT(""), 400, 2, TEXT("a world")});
     Cases.Add({TEXT("POST /mark"), TEXT("POST"), TEXT("/mark"), TEXT("{\"note\":\"SCRpcServerTests\"}"), TEXT(""), 200, 2, TEXT("\"ok\":true")});
     Cases.Add({TEXT("POST /health"), TEXT("POST"), TEXT("/health"), TEXT("{}"), TEXT(""), 200, 2, TEXT("\"ok\":true")});
-    // Meant for another process, which had the port a moment ago: this one goes on (and answers here at all).
-    Cases.Add({TEXT("POST /quit for another process"), TEXT("POST"), TEXT("/quit"), TEXT("{\"pid\":4}"), TEXT(""), 400, 2, TEXT("not 4")});
-    Cases.Add({TEXT("GET /health after it"), TEXT("GET"), TEXT("/health"), TEXT(""), TEXT(""), 200, 2, TEXT("\"ok\":true")});
+    // Meant for another process, which had the port a moment ago, or for nobody one can tell: this one does nothing (and answers here at all).
+    Cases.Add({TEXT("POST of an application route for another process"), TEXT("POST"), TEXT("/test/poke"), TEXT("{}"), TEXT("X-SC-Process: 4"), 409, 2, TEXT("not '4'")});
+    Cases.Add({TEXT("POST /quit for another process"), TEXT("POST"), TEXT("/quit"), TEXT("{}"), TEXT("X-SC-Process: 4"), 409, 2, TEXT("not '4'")});
+    Cases.Add({TEXT("POST /quit for a process without an id"), TEXT("POST"), TEXT("/quit"), TEXT("{}"), TEXT("X-SC-Process: "), 409, 2, TEXT("not ''")});
+    Cases.Add({TEXT("POST for this process"), TEXT("POST"), TEXT("/test/poke"), TEXT("{}"), FString::Printf(TEXT("X-SC-Process: %u"), FPlatformProcess::GetCurrentProcessId()), 200, 3, TEXT("\"ok\":true")});
+    Cases.Add({TEXT("GET /health after it"), TEXT("GET"), TEXT("/health"), TEXT(""), TEXT(""), 200, 3, TEXT("\"ok\":true")});
     ADD_LATENT_AUTOMATION_COMMAND(FRpcCases(this, Run, MoveTemp(Cases)));
     return true;
 }

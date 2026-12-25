@@ -15,7 +15,7 @@ function Get-WorkspacePackages([string]$Root) {
     # PowerShell turns such a line into a terminating error under Stop.)
     $global:LASTEXITCODE = 9009 # a cargo that is not there would leave the last program's
     $meta = (& { $ErrorActionPreference = 'Continue'; & cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $Root 'Cargo.toml') }) | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed (is cargo on the PATH, and the StarBreaker submodule checked out?)' }
+    if ($global:LASTEXITCODE -ne 0) { throw 'cargo metadata failed (is cargo on the PATH, and the StarBreaker submodule checked out?)' }
     $byDir = @{}; $users = @{}; $names = @()
     foreach ($p in $meta.packages) {
         $names += $p.name
@@ -32,13 +32,13 @@ function Get-AffectedCrates([string]$Root, [string]$Base = 'origin/main') {
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     try {
         $mergeBase = (& { $ErrorActionPreference = 'Continue'; git -C $Root merge-base $Base HEAD })
-        if ($LASTEXITCODE -ne 0 -or -not $mergeBase) { throw "git merge-base $Base HEAD failed" }
+        if ($global:LASTEXITCODE -ne 0 -or -not $mergeBase) { throw "git merge-base $Base HEAD failed" }
         $mergeBase = $mergeBase.Trim()
         # --no-renames: a moved file lists both its old path (whose readers break) and its new one.
         $diff = @(& { $ErrorActionPreference = 'Continue'; git -C $Root -c core.quotepath=off diff --no-renames --name-only $mergeBase })
-        if ($LASTEXITCODE -ne 0) { throw "git diff --name-only $mergeBase failed" }
+        if ($global:LASTEXITCODE -ne 0) { throw "git diff --name-only $mergeBase failed" }
         $untracked = @(& { $ErrorActionPreference = 'Continue'; git -C $Root -c core.quotepath=off ls-files --others --exclude-standard })
-        if ($LASTEXITCODE -ne 0) { throw 'git ls-files --others failed' }
+        if ($global:LASTEXITCODE -ne 0) { throw 'git ls-files --others failed' }
     } finally { [Console]::OutputEncoding = $previous }
     # The owner's local input bindings: untracked and never committed (AGENTS.md), so no change a PR can carry.
     $local = @('game/Config/DefaultInput.ini', 'viewer/Config/DefaultInput.ini')

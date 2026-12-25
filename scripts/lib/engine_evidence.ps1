@@ -10,16 +10,20 @@ function Get-EngineEvidencePath([string]$Root, [string]$Step) { Join-Path $Root 
 
 # $LASTEXITCODE is the exit code of the last program that started. One that cannot start (missing, denied) leaves it as it was,
 # and under ErrorActionPreference=Continue the script goes on: an earlier program's 0 would be read as its success. So this
-# comes before every call whose exit code decides something.
+# comes before every call whose exit code decides something. It is read as $global:LASTEXITCODE, which is the one PowerShell sets: a caller
+# in the same session can have a $LASTEXITCODE of its own, and a plain one would be that.
 function Reset-ExitCode { $global:LASTEXITCODE = 9009 }
 
-# What the environment adds to the command line of a build or an editor: UE-CmdLineArgs to the editor's, UBT_EXTRA_ARGS to
-# UnrealBuildTool's, the next four to Visual C++'s compiler and linker, RUSTFLAGS to rustc's; SCBridge.Build.cs reads the last two. With one
-# of them a run is another than the one a record speaks of. Their names alone: what is printed goes into a pull request, and a value can
-# hold a password.
+# What the environment adds to a build or an editor: UE-CmdLineArgs to the editor's command line, UBT_EXTRA_ARGS to UnrealBuildTool's, the
+# next four to Visual C++'s compiler and linker; SCBridge.Build.cs reads the next two. Then what makes cargo build something else (another
+# compiler, its flags, a profile), and the C compiler of crates that hold C. With one of them a run is another than the one a record speaks
+# of. Their names alone: what is printed goes into a pull request, and a value can hold a password.
 function Get-EnvironmentSwitches {
-    foreach ($name in 'UE-CmdLineArgs', 'UBT_EXTRA_ARGS', 'CL', '_CL_', 'LINK', '_LINK_', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'SC_SPIKE', 'SC_SPIKE_RAW_SERIALIZE') {
-        if ([Environment]::GetEnvironmentVariable($name)) { "`$env:$name" }
+    $switch = '^(UE-CmdLineArgs|UBT_EXTRA_ARGS|_?CL_?|_?LINK_?|SC_SPIKE|SC_SPIKE_RAW_SERIALIZE|' +
+              'RUSTFLAGS|RUSTC|RUSTC_.+|RUSTUP_TOOLCHAIN|CARGO_ENCODED_RUSTFLAGS|CARGO_(BUILD|TARGET|PROFILE|UNSTABLE)_.+|((HOST|TARGET)_)?(CC|CXX|CFLAGS|CXXFLAGS)(_.+)?)$'
+    $variables = [Environment]::GetEnvironmentVariables()
+    foreach ($name in ($variables.Keys | Sort-Object)) {
+        if ($variables[$name] -and $name -match $switch -and $name -notmatch '^CARGO_(BUILD_)?TARGET_DIR$|^CARGO_BUILD_JOBS$') { "`$env:$name" } # (where, and how many at a time)
     }
 }
 
@@ -29,7 +33,7 @@ function Read-Git([string]$Repository, [string[]]$GitArgs) {
     $ErrorActionPreference = 'Continue'
     Reset-ExitCode
     $all = @(& git -C $Repository -c core.quotepath=true -c core.longpaths=true -c core.safecrlf=false -c advice.addEmbeddedRepo=false @GitArgs 2>&1)
-    $code = $LASTEXITCODE
+    $code = $global:LASTEXITCODE
     $said = @($all | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() })
     if ($code -ne 0) { throw "git $($GitArgs[0]) failed ($code) in ${Repository}: $($said -join ' ')" }
     $unread = @($said -match 'could not open directory')
@@ -97,11 +101,11 @@ function Get-UnseenChange([string]$Engine) {
         $env:GIT_INDEX_FILE = $index
         Reset-ExitCode
         & git -C $Engine read-tree HEAD
-        if ($LASTEXITCODE -ne 0) { throw "git cannot read the engine's commit" }
+        if ($global:LASTEXITCODE -ne 0) { throw "git cannot read the engine's commit" }
         $null = & git -C $Engine update-index -q --refresh # (its exit code says that some differ)
         Reset-ExitCode
         $listed = @(& git -C $Engine -c core.quotePath=false diff-files --raw)
-        if ($LASTEXITCODE -ne 0) { throw "git cannot compare the engine's files" }
+        if ($global:LASTEXITCODE -ne 0) { throw "git cannot compare the engine's files" }
         foreach ($line in $listed) {
             # Upstream has files with line ends that its own .gitattributes would take out: git calls each of them changed in a new
             # index. The same bytes are the same file.
@@ -110,7 +114,7 @@ function Get-UnseenChange([string]$Engine) {
             if ($status[4] -eq 'D') { return $file }
             Reset-ExitCode
             $here = [string](& git -C $Engine hash-object --no-filters -- $file)
-            if ($LASTEXITCODE -ne 0) { throw "git cannot read $file" }
+            if ($global:LASTEXITCODE -ne 0) { throw "git cannot read $file" }
             if ($here -ne $status[2]) { return $file }
         }
         return ''
@@ -119,6 +123,52 @@ function Get-UnseenChange([string]$Engine) {
         $env:GIT_INDEX_FILE = $callers
         foreach ($left in $index, "$index.lock") { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Force } }
     }
+}
+
+# GitDependencies' own rules for its files (Engine/Source/Programs/GitDependencies/Program.cs). First its record of what it wrote, a match for
+# each file: name, content, content as downloaded, time. While there is none, the older tool's; and when that is not there, what a run that was
+# ended while it wrote the record has left beside it, which the next run takes.
+function Read-DownloadRecord([string]$Engine) {
+    $path = "$Engine\.uedependencies"
+    if (-not [IO.File]::Exists($path) -and ([IO.File]::Exists("$Engine\.ue4dependencies") -or [IO.File]::Exists("$Engine\.ue4dependencies.tmp"))) { $path = "$Engine\.ue4dependencies" }
+    if (-not [IO.File]::Exists($path)) { $path += '.tmp' }
+    if ([IO.File]::Exists($path)) { [regex]::Matches([IO.File]::ReadAllText($path), '<File Name="([^"]*)"(?: Hash="([^"]*)")?(?: ExpectedHash="([^"]*)")? Timestamp="(\d+)"') }
+}
+# Then the downloads: *.gitdeps.xml in the Build folder of every folder in the root, and of every plugin below their Plugins folders, whose
+# names begin at the plugin. The last one that names a file counts. Tracked: those manifests alone that git knows. Returns how many there are,
+# each file's SHA-1, and its name as written.
+function Get-Downloads([string]$Engine, [switch]$Tracked) {
+    $Engine = $Engine.TrimEnd('\', '/')
+    $manifests = @(foreach ($base in [IO.Directory]::GetDirectories($Engine)) {
+        [pscustomobject]@{ Build = "$base\Build"; Prefix = '' }
+        $look = New-Object Collections.Generic.Stack[string]
+        $look.Push("$base\Plugins")
+        while ($look.Count) {
+            $folder = $look.Pop()
+            if (-not [IO.Directory]::Exists($folder)) { continue }
+            if ([IO.Directory]::GetFiles($folder, '*.uplugin').Count) { [pscustomobject]@{ Build = "$folder\Build"; Prefix = $folder.Substring($Engine.Length + 1).Replace('\', '/') + '/' }; continue }
+            $inside = [IO.Directory]::GetDirectories($folder)
+            [array]::Reverse($inside)
+            foreach ($f in $inside) { if (-not [IO.Path]::GetFileName($f).StartsWith('.')) { $look.Push($f) } }
+        }
+    }) | Where-Object { [IO.Directory]::Exists($_.Build) } | ForEach-Object {
+        foreach ($f in [IO.Directory]::GetFiles($_.Build, '*.gitdeps.xml')) { if ($f -like '*.gitdeps.xml' -and -not [IO.Path]::GetFileName($f).StartsWith('.')) { [pscustomobject]@{ Path = $f; Prefix = $_.Prefix } } }
+    }
+    if ($Tracked) {
+        $known = @(Read-Git $Engine 'ls-files', '--', '*.gitdeps.xml' | ForEach-Object { $_ } | ForEach-Object { ConvertFrom-GitPath $_ })
+        $manifests = $manifests | Where-Object { $_.Path.Substring($Engine.Length + 1).Replace('\', '/') -in $known }
+    }
+    $sha1 = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+    $spelled = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($manifest in $manifests) {
+        foreach ($m in [regex]::Matches([IO.File]::ReadAllText($manifest.Path), '<File Name="([^"]*)" Hash="([^"]*)"')) {
+            $name = $m.Groups[1].Value
+            if ($name.Contains('&')) { $name = [Net.WebUtility]::HtmlDecode($name) }
+            $name = $manifest.Prefix + $name
+            $sha1[$name] = $m.Groups[2].Value; $spelled[$name] = $name
+        }
+    }
+    [pscustomobject]@{ Manifests = @($manifests).Count; Sha1 = $sha1; Spelled = $spelled }
 }
 
 # The engine checkout's commit, and why its sources are not that commit's ('' when they are): a changed tracked file, or a
@@ -157,35 +207,33 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
         }
     }
     catch { Write-Host "the engine checkout cannot be read: $($_.Exception.Message)"; return $null }
-    # The downloads, wherever they lie: each as the tracked manifest has it. GitDependencies keeps a record of what it wrote (content
+    # The downloads, wherever they lie: each as the tracked manifests have it. GitDependencies keeps a record of what it wrote (content
     # and time of every file), which settles it for a file nobody touched since, as git's index does for the tracked ones (not with
     # -Read); any other is read. One that is in its record and not there counts too; one that is not in the record was left out by Setup.bat
     # (another platform's).
-    $manifest = Join-Path $Engine 'Engine\Build\Commit.gitdeps.xml'
-    if (Test-Path -LiteralPath $manifest) {
-        try {
-            $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
-            $record = Join-Path $Engine '.uedependencies'
-            if (Test-Path -LiteralPath $record) {
-                foreach ($m in [regex]::Matches([IO.File]::ReadAllText($record), '<File Name="([^"]*)"(?: Hash="([^"]*)")?(?: ExpectedHash="[^"]*")? Timestamp="(\d+)"')) { $written[$m.Groups[1].Value] = "$($m.Groups[2].Value) $($m.Groups[3].Value)" }
-            }
-            $files = New-Object Collections.Generic.List[string]
-            $hashes = New-Object Collections.Generic.List[string]
-            foreach ($m in [regex]::Matches([IO.File]::ReadAllText($manifest), '<File Name="([^"]*)" Hash="([^"]*)"')) {
-                $name = $m.Groups[1].Value
-                $f = if ($name.Contains('&')) { [Net.WebUtility]::HtmlDecode($name) } else { $name }
-                $path = "$Engine\$f"
-                if (-not $Read -and $written.ContainsKey($name) -and $written[$name] -eq "$($m.Groups[2].Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $null = $new.Remove($f) }
-                elseif (-not [IO.File]::Exists($path)) { if ($written.ContainsKey($name)) { $null = $new.Add("$f, which is gone") } }
-                else { $files.Add($f); $hashes.Add($m.Groups[2].Value) }
-            }
-            if ($files.Count) {
-                $same = Test-FileHashes @($files | ForEach-Object { "$Engine\$_" }) $hashes.ToArray()
-                for ($i = 0; $i -lt $files.Count; $i++) { if ($same[$i]) { $null = $new.Remove($files[$i]) } else { $null = $new.Add($files[$i]) } }
-            }
+    try {
+        $wanted = (Get-Downloads $Engine -Tracked).Sha1
+        $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($m in (Read-DownloadRecord $Engine)) {
+            $name = $m.Groups[1].Value
+            if ($name.Contains('&')) { $name = [Net.WebUtility]::HtmlDecode($name) }
+            $written[$name] = "$($m.Groups[2].Value) $($m.Groups[4].Value)"
         }
-        catch { Write-Host "the engine's downloads cannot be read: $($_.Exception.Message)"; return $null }
+        $files = New-Object Collections.Generic.List[string]
+        $hashes = New-Object Collections.Generic.List[string]
+        foreach ($want in $wanted.GetEnumerator()) {
+            $f = $want.Key
+            $path = "$Engine\$f"
+            if (-not $Read -and $written.ContainsKey($f) -and $written[$f] -eq "$($want.Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $null = $new.Remove($f) }
+            elseif (-not [IO.File]::Exists($path)) { if ($written.ContainsKey($f)) { $null = $new.Add("$f, which is gone") } }
+            else { $files.Add($f); $hashes.Add($want.Value) }
+        }
+        if ($files.Count) {
+            $same = Test-FileHashes @($files | ForEach-Object { "$Engine\$_" }) $hashes.ToArray()
+            for ($i = 0; $i -lt $files.Count; $i++) { if ($same[$i]) { $null = $new.Remove($files[$i]) } else { $null = $new.Add($files[$i]) } }
+        }
     }
+    catch { Write-Host "the engine's downloads cannot be read: $($_.Exception.Message)"; return $null }
     $differs = if ($changed.Count) { "$($changed.Count) tracked engine files are changed (first: $($changed[0].Trim()))" }
                elseif ($hidden.Count) { "$($hidden.Count) tracked engine files are hidden from git status or not checked out (git update-index --no-assume-unchanged / --no-skip-worktree, git sparse-checkout disable; first: $($hidden[0].Substring(2)))" }
                elseif ($new.Count) { "$($new.Count) files in the engine's folders are not the commit's (first: $(@($new)[0]))" }
@@ -203,24 +251,24 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
 # is about to touch is read whatever its time. One that git tracks by now is git's.
 function Get-ChangedDownload([string]$Engine) {
     $ErrorActionPreference = 'Stop'
-    $wanted = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
-    $written = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal) # to the tool a name in other upper and lower case is another file
-    foreach ($m in [regex]::Matches([IO.File]::ReadAllText("$Engine\Engine\Build\Commit.gitdeps.xml"), '<File Name="([^"]*)" Hash="([^"]*)"')) { $wanted[$m.Groups[1].Value] = $m.Groups[2].Value; $null = $written.Add($m.Groups[1].Value) }
+    $downloads = Get-Downloads $Engine
+    if (-not $downloads.Manifests) { throw "no *.gitdeps.xml in $Engine\Engine\Build: GitDependencies would take every download away" }
+    $wanted = $downloads.Sha1
     $known = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $look = New-Object Collections.Generic.List[object]
-    if (Test-Path -LiteralPath "$Engine\.uedependencies") {
-        foreach ($m in [regex]::Matches([IO.File]::ReadAllText("$Engine\.uedependencies"), '<File Name="([^"]*)"(?: Hash="([^"]*)")?(?: ExpectedHash="([^"]*)")? Timestamp="(\d+)"')) {
-            $name, $hash, $own, $time = $m.Groups[1, 2, 3, 4].Value
-            $null = $known.Add($name)
-            $path = "$Engine\$([Net.WebUtility]::HtmlDecode($name))"
-            if ([IO.File]::Exists($path) -and -not ($hash -eq $own -and $written.Contains($name) -and $wanted[$name] -eq $own -and [string][IO.File]::GetLastWriteTimeUtc($path).Ticks -eq $time)) {
-                $look.Add([pscustomobject]@{ Name = $name; Path = $path; Sha1 = $own })
-            }
+    foreach ($m in (Read-DownloadRecord $Engine)) {
+        $name, $hash, $own, $time = $m.Groups[1, 2, 3, 4].Value
+        if ($name.Contains('&')) { $name = [Net.WebUtility]::HtmlDecode($name) }
+        $null = $known.Add($name)
+        $path = "$Engine\$name"
+        # (To the tool a name in other upper and lower case is another file.)
+        if ([IO.File]::Exists($path) -and -not ($hash -eq $own -and $downloads.Spelled[$name] -ceq $name -and $wanted[$name] -eq $own -and [string][IO.File]::GetLastWriteTimeUtc($path).Ticks -eq $time)) {
+            $look.Add([pscustomobject]@{ Name = $name; Path = $path; Sha1 = $own })
         }
     }
     foreach ($name in $wanted.Keys) {
         if ($known.Contains($name)) { continue }
-        $path = "$Engine\$([Net.WebUtility]::HtmlDecode($name))"
+        $path = "$Engine\$name"
         if ([IO.File]::Exists($path)) { $look.Add([pscustomobject]@{ Name = $name; Path = $path; Sha1 = $wanted[$name] }) }
     }
     # Its own download, or already what the manifest has now.
@@ -231,13 +279,12 @@ function Get-ChangedDownload([string]$Engine) {
     }
     if (-not $look.Count) { return }
     $tracked = New-Object 'Collections.Generic.HashSet[string]' ([string[]](Read-Git $Engine 'ls-files')), ([StringComparer]::OrdinalIgnoreCase)
-    $look | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Name) } | Where-Object { -not $tracked.Contains($_) }
+    $look | ForEach-Object { $_.Name } | Where-Object { -not $tracked.Contains($_) }
 }
 
 # Whether GitDependencies has a file in its record that is not there.
 function Test-DownloadMissing([string]$Engine) {
-    if (-not (Test-Path -LiteralPath "$Engine\.uedependencies")) { return $false }
-    foreach ($m in [regex]::Matches([IO.File]::ReadAllText("$Engine\.uedependencies"), '<File Name="([^"]*)"')) {
+    foreach ($m in (Read-DownloadRecord $Engine)) {
         if (-not [IO.File]::Exists("$Engine\$([Net.WebUtility]::HtmlDecode($m.Groups[1].Value))")) { return $true }
     }
     return $false
@@ -356,7 +403,7 @@ function Enter-EngineLocks([string]$Root, [string]$Engine, [switch]$Shared) {
     if (Test-Path -LiteralPath (Join-Path $Engine '.git')) {
         Reset-ExitCode
         $git = [string](& git -C $Engine rev-parse --path-format=absolute --git-common-dir)
-        if ($LASTEXITCODE -ne 0 -or -not $git) { throw "the engine checkout's git directory cannot be found: $Engine" }
+        if ($global:LASTEXITCODE -ne 0 -or -not $git) { throw "the engine checkout's git directory cannot be found: $Engine" }
         $files += , @((Join-Path $git 'engine_sync.lock'), [bool]$Shared)
     }
     $files += , @((Join-Path $Root 'out\engine-sync\step.lock'), $false)

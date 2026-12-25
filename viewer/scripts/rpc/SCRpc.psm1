@@ -26,8 +26,11 @@ function Invoke-SC {
               elseif ($script:Viewer -and $script:Viewer.HasExited) { "the viewer called until now (process $($script:Viewer.Id)) has ended: nothing was sent, another one can have its port" }
     if ($nobody) { return [pscustomobject]@{ ok = $false; error = $nobody } }
     $json = $Body | ConvertTo-Json -Depth 8 -Compress
+    # The harness does nothing for a request that names another process: the one called until now can live on, its session ended and its port
+    # somebody else's.
+    $for = if ($script:Viewer) { @{ 'X-SC-Process' = [string]$script:Viewer.Id } } else { @{} }
     try {
-        Invoke-RestMethod -Method Post -Uri "$script:Base$Path" -Body $json -ContentType 'application/json' -TimeoutSec $TimeoutSec
+        Invoke-RestMethod -Method Post -Uri "$script:Base$Path" -Headers $for -Body $json -ContentType 'application/json' -TimeoutSec $TimeoutSec
     } catch {
         $r = $_.Exception.Response
         if ($r -and $_.ErrorDetails.Message) { return $_.ErrorDetails.Message | ConvertFrom-Json }
@@ -132,18 +135,18 @@ function Start-SCViewer {
 
 function Stop-SCViewer {
     # Asks the viewer to quit; ends that process (and the game a package's bootstrap executable started) if it has not answered within the
-    # grace period, or not exited within another one. It is asked only when Windows says that the port is its own, and by its process id: another
-    # viewer that has got the port meanwhile goes on.
+    # grace period, or not exited within another one. It is asked only when Windows says that the port is its own: another viewer that has got
+    # the port meanwhile goes on.
     param([Parameter(Mandatory)][System.Diagnostics.Process]$Process, [int]$GraceSec = 60)
     $selected = $script:Base, $script:Viewer
     $viewer = if ($Process.PSObject.Properties['SCRpcViewer']) { $Process.SCRpcViewer } else { $Process } # it can outlive its bootstrap
     try {
         if ($Process.PSObject.Properties['SCRpcPort']) { $script:Base = "http://127.0.0.1:$($Process.SCRpcPort)" }
         if ($script:Base -and -not $viewer.HasExited) {
-            $script:Viewer = $viewer
             $own = @($viewer.Id) + @(Get-SCOwnProcess $Process)
             $owners = @(Get-SCPortOwner ([uri]$script:Base).Port)
-            if ($owners -and -not ($owners | Where-Object { $_ -notin $own })) { $null = Invoke-SC /quit @{ pid = $owners[0] } -TimeoutSec ([math]::Max(1, $GraceSec)) }
+            $script:Viewer = if ($owners -and -not ($owners | Where-Object { $_ -notin $own })) { Get-SCHeldProcess $owners[0] }
+            if ($script:Viewer) { $null = Invoke-SC /quit -TimeoutSec ([math]::Max(1, $GraceSec)) }
         }
     } finally { $script:Base, $script:Viewer = $selected } # another viewer's, when its caller has chosen that one since
     if (-not $viewer.WaitForExit($GraceSec * 1000) -or -not $Process.WaitForExit($GraceSec * 1000)) {

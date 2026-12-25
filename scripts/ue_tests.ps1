@@ -51,7 +51,7 @@
 # -Promote accepts only an engine commit this gate passed on, or the one the committed pin names already. The record never
 # changes the verdict here. -Full holds that script's locks for its whole run: it does not start beside a sync step, or beside another -Full of this checkout. Not
 # recorded, though judged like any other, and the run says so: one with further switches (-Extra, -ExtraArgs, or from the
-# environment: UE-CmdLineArgs, UBT_EXTRA_ARGS, SC_SPIKE*, those of the compilers), one without NVIDIA's DLSS as scripts/install_dlss.ps1 installs it, one of the game project
+# environment: UE-CmdLineArgs, UBT_EXTRA_ARGS, SC_SPIKE*, those of cargo and the compilers; their names are printed, never a value), one without NVIDIA's DLSS as scripts/install_dlss.ps1 installs it, one of the game project
 # alone, one on an engine whose files are not its commit's, and one during which the engine or this repository's files changed. Leave the
 # checkout alone meanwhile: a file changed and put back during the run is not noticed.
 param(
@@ -90,8 +90,11 @@ $locks = @(if ($Full -and -not $DryRun) { Enter-EngineLocks $root $Engine -Share
 try { # to the end of the script, which is not indented for it: however it ends, the locks go
 if ($locks.Count) { Clear-EngineEvidence $root 'tests' } # a new attempt: the last one's record goes before anything here can fail
 if ($Full) { $engineBefore = Get-EngineState $Engine }
-# What makes the run another than the gate's: further switches, given or from the environment.
-$switches = (@($Extra) + $ExtraArgs + @(Get-EnvironmentSwitches) | Where-Object { $_ }) -join ' '
+# What makes the run another than the gate's: further switches, given or from the environment. What is printed here goes into a pull request,
+# and a value can be a password: of the editor's further arguments only the names are said.
+$extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
+$extraShown = @($extraArgv | ForEach-Object { if ($_ -match '^"?(-[^=\s"]+)(=?)') { "$($Matches[1])$(if ($Matches[2]) { '=...' })" } else { '...' } })
+$switches = ($extraShown + @(Get-EnvironmentSwitches)) -join ' '
 if ($locks.Count) {
     $projectBefore = Get-ProjectState $root
     # Said now, not after the whole run. (The run is a gate all the same: the record is for engine_sync.ps1 -Promote.)
@@ -308,10 +311,9 @@ $plans = foreach ($proj in $projects) {
     $log = Join-Path $outDir 'editor.log'
     # Not -nosound: the audio tests decode BINKA, whose codec factory -nosound leaves unregistered.
     $argv = @("`"$uproject`"", "-ExecCmds=`"Automation RunTests $($prefixes -join '+')`"", '-TestExit="Automation Test Queue Empty"',
-              '-unattended', '-nullrhi', '-nosplash', '-nopause', "-abslog=`"$log`"") +
-            @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
-    Write-Host "$proj ($($runnable.Count) tests): $editor $($argv -join ' ')"
-    [pscustomobject]@{ Project = $proj; Runnable = $runnable; OutDir = $outDir; Log = $log; Argv = $argv }
+              '-unattended', '-nullrhi', '-nosplash', '-nopause', "-abslog=`"$log`"")
+    Write-Host "$proj ($($runnable.Count) tests): $editor $(($argv + $extraShown) -join ' ')"
+    [pscustomobject]@{ Project = $proj; Runnable = $runnable; OutDir = $outDir; Log = $log; Argv = $argv + $extraArgv }
 }
 if ($DryRun) { exit 0 }
 if (-not @($plans).Count) { Write-Host 'nothing runnable in this session; the outstanding gates above remain'; exit 1 }
@@ -330,7 +332,7 @@ try {
         $ErrorActionPreference = 'Continue'
         Reset-ExitCode # a step that cannot start must not pass on the one before it
         try { & $exe @sargs } finally { $ErrorActionPreference = 'Stop' }
-        if ($LASTEXITCODE -ne 0) { throw "$($s[0]) failed ($LASTEXITCODE): the run would test stale or drifted artifacts" }
+        if ($global:LASTEXITCODE -ne 0) { throw "$($s[0]) failed ($global:LASTEXITCODE): the run would test stale or drifted artifacts" }
         Write-Host "rebuilt $($s[0]): seconds=$([int]((Get-Date) - $stepStart).TotalSeconds)"
     }
     if ($steps.Count) { Write-Host "rebuild_seconds=$([int]((Get-Date) - $rebuildStart).TotalSeconds) steps=$($steps.Count)" }
