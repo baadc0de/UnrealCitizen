@@ -178,7 +178,9 @@ function Invoke-Build {
     $deps = Join-Path $Engine 'Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe'
     if (-not (Test-Path -LiteralPath $deps)) { throw "no GitDependencies.exe under $Engine (run Setup.bat there once)" }
     $gone = Read-Git $Engine 'diff', '--name-only', '--diff-filter=D'
-    $keep = Join-Path (Read-Git $Engine 'rev-parse', '--path-format=absolute', '--git-path', 'engine_sync-kept')[0].Replace('/', '\') (Get-Date -Format 'yyyyMMdd-HHmmss')
+    # Its cache in the engine checkout, as by default: from the one it uses it deletes old files, whosever they are, and UE_GITDEPS can name any folder.
+    $cache, $keep = 'ue-gitdeps', 'engine_sync-kept' | ForEach-Object { (Read-Git $Engine 'rev-parse', '--path-format=absolute', '--git-path', $_)[0].Replace('/', '\') }
+    $keep = Join-Path $keep (Get-Date -Format 'yyyyMMdd-HHmmss')
     Push-Location $Engine
     try {
         # Twice when it leaves one out: a file whose name upstream writes in other upper and lower case it deletes, under the old name, after it
@@ -186,7 +188,7 @@ function Invoke-Build {
         foreach ($log in 'gitdependencies.log', 'gitdependencies-again.log') {
             Save-OwnFiles $Engine $deps $keep
             Reset-ExitCode
-            & $deps *> (Join-Path $logDir $log)
+            & $deps "--cache=$cache" *> (Join-Path $logDir $log)
             if ($global:LASTEXITCODE -ne 0) { throw "GitDependencies failed ($global:LASTEXITCODE): $logDir\$log" }
             if (-not (Test-DownloadMissing $Engine)) { break }
         }

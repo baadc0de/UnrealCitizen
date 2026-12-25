@@ -286,7 +286,13 @@ function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
     }
     & $save $unfinished $true
     Reset-ExitCode
-    $said = @(& { $ErrorActionPreference = 'Continue'; & $Tool --dry-run "--root=$Engine" 2>&1 } | ForEach-Object { "$_" })
+    # (In the console's own code page a name can come out as another file's. The tool writes in the encoding of the console that it is started in.)
+    $encoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+        $said = @(& { $ErrorActionPreference = 'Continue'; & $Tool --dry-run "--root=$Engine" 2>&1 } | ForEach-Object { "$_" })
+    }
+    finally { [Console]::OutputEncoding = $encoding }
     if ($global:LASTEXITCODE -ne 0) { throw "GitDependencies --dry-run failed ($global:LASTEXITCODE): $(($said | Select-Object -Last 3) -join ' ')" }
     $names = @(foreach ($line in $said) { if ($line -cmatch '^(Add|Remove|Update) (.+)$') {
         if ($Matches[1] -ne 'Add' -and -not [IO.File]::Exists("\\?\$Engine\$($Matches[2])".Replace('/', '\'))) { throw "GitDependencies would touch a file whose name cannot be read here: $($Matches[2])" }

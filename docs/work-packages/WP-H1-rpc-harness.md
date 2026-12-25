@@ -67,8 +67,9 @@ listens on the port, whether it answers or is still loading; when another one ge
 the other left alone. A viewer that does not come up in time is ended too. `Invoke-SC` calls the viewer that was started last (after a start
 that failed, the one before it), and nobody else once that one has ended. A viewer that somebody else started is called only on purpose,
 after `Set-SCRpcPort <port>`: nobody has the default port by right. It is then the process that has the port at that moment, as long as it
-lives (when nobody has it yet, the first one that a later call finds there; until then nothing is sent; nor when Windows does not let the session hold the one that has it, another user's or one with more rights: then nobody is called until the port is chosen again). `Invoke-SC` names that process in every request (`X-SC-Process`), so a viewer that
-has got the port of one whose session is over does nothing for it; a package built before that header does not look at it. The scripts that attach (`c2-*`, `interaction-feedback`, `garage`, `ship-link`,
+lives (when nobody has it yet, the first one that a later call finds there; until then nothing is sent; nor when Windows does not let the session hold the one that has it, another user's or one with more rights: then nobody is called until the port is chosen again). Before each request `Invoke-SC` asks Windows whether that process
+still has the port, and sends nothing when it has not. It also names the process in the request (`X-SC-Process`), because the port can change hands in between: another viewer
+does nothing for it then (a package built before that header does not look at it). The scripts that attach (`c2-*`, `interaction-feedback`, `garage`, `ship-link`,
 `render_check`) do that with their `-Port`. Without either `Invoke-SC` sends nothing and answers `ok: false`. `Stop-SCViewer` sends `/quit` to
 the port its process was started with, and only when Windows says that this one has the port; it ends nothing but that
 process (and the game that a package's bootstrap executable started, also when only the bootstrap has ended), and leaves the port that

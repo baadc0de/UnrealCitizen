@@ -440,7 +440,8 @@ requests and records named, on the same machine.
 
 The engine is the one the pin names, except that in section 7.2 the comparison with 5.9 and the frame times, and all of 7.3, were measured
 one engine merge earlier: two commits to Epic's WidgetExecutor plugin, which neither project uses. This repository changed while the port was
-reviewed, and the wide gates ran between the rounds, not after each. Which run is of which commit:
+reviewed, and the wide gates ran between the rounds, not after each. Which run is of which commit (some
+ran on the working tree just before it was committed: their logs name the commit before):
 
 | Commit | What ran on it |
 | --- | --- |
@@ -450,7 +451,7 @@ reviewed, and the wide gates ran between the rounds, not after each. Which run i
 | `dc23f82f` | the route that ends with `waitpt`, on the GPU |
 | `90989a88` | `ue_tests.ps1 -Full` once more, with the tests added since: the counts below (on `2adbb688`: 370 and 193) |
 
-The pull request says what ran on its last commit, and has the result of the complete set there before it is merged.
+The pull request says what ran on its last commit. The complete set on what was merged is the next nightly run's (`AGENTS.md`, "Process").
 
 | Prep (`-run=SCPrepare`) | Result |
 | --- | --- |

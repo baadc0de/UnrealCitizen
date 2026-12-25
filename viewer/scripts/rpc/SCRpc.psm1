@@ -35,10 +35,10 @@ function Invoke-SC {
               elseif ($script:Denied) { "process $script:Denied had port $(([uri]$script:Base).Port), but Windows did not let this session hold it (another user's, or one with more rights, or it has just ended), so it could not be told from a later one: nothing was sent. Choose the port again, from a session like its own" }
               elseif (-not $script:Viewer) { "nobody listens on port $(([uri]$script:Base).Port) yet: nothing was sent" }
               elseif ($script:Viewer.HasExited) { "the viewer called until now (process $($script:Viewer.Id)) has ended: nothing was sent, another one can have its port" }
+              elseif ($script:Viewer.Id -notin @(Get-SCPortOwner ([uri]$script:Base).Port)) { "the viewer called until now (process $($script:Viewer.Id)) has not got port $(([uri]$script:Base).Port) any more: nothing was sent" }
     if ($nobody) { return [pscustomobject]@{ ok = $false; error = $nobody } }
     $json = $Body | ConvertTo-Json -Depth 8 -Compress
-    # The harness does nothing for a request that names another process: the one called until now can live on, its session ended and its port
-    # somebody else's.
+    # The harness does nothing for a request that names another process: the port can change hands between the look and the request.
     try {
         Invoke-RestMethod -Method Post -Uri "$script:Base$Path" -Headers @{ 'X-SC-Process' = [string]$script:Viewer.Id } -Body $json -ContentType 'application/json' -TimeoutSec $TimeoutSec
     } catch {
