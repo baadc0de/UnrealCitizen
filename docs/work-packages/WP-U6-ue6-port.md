@@ -340,32 +340,55 @@ Branches in the engine checkout:
 - `scviewer/6.x-next`: the candidate, a merge of upstream into ours under test. A merge that conflicts, does not
   build or fails a gate is repaired there by further commits.
 
-Upstream comes in by merge, never by rebase (the branch is pushed and pinned; `git rerere` is on in the engine
-checkout, so a conflict resolved once is resolved the same way next time). GitHub's "Sync fork" and `gh repo sync` are
+Upstream comes in by merge, never by rebase (the branch is pushed and pinned). GitHub's "Sync fork" and `gh repo sync` are
 not used on our branches: they write an unbuilt merge, or discard our commits.
 
-**A sync**, one step after the other; the next begins only when the last has succeeded:
+**A sync is an agent's task, not a script's** (the owner, 2026-12-26). Upstream brings something else each time, and what a conflict, a
+broken build or a changed default means has to be understood, not matched against a list. A script for it was written twice and dropped:
+each review found one more state that it did not know. What follows is the agent's brief: what it is to reach, what holds whatever
+happens, and what is known. The way there is its own to find.
 
-1. Fetch `ue6-main` from Epic's repository. Read what changed in the licence (section 1), the signals (section 5.3), and which of
-   our files changed underneath us.
-2. Merge it into the candidate, which starts from the branch. When upstream's head is broken, an older commit of it.
-3. Bring the engine's downloads to what the merged commit's manifest (`Engine/Build/Commit.gitdeps.xml`) says, with Epic's
-   `Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe`.
-4. Build `ShaderCompileWorker`, `UnrealEditor`, `UnrealCitizenEditor` and `SCViewerEditor`, and run the fork's own tests
-   (`System.Renderer.SCViewer`). What does not build is repaired on the candidate by a commit.
-5. The gates: `scripts/ue_tests.ps1 -Full` and what the change needs.
-6. The backup (below), then `scviewer/6.x` goes forward to the candidate, then the pin. A push only on the owner's word.
+**What it is to reach.** `scviewer/6.x` contains a recent commit of `ue6-main`, builds, and passes; the features of our fork (`WP-E1-engine-fork-features.md`)
+still do what they did; and this repository has a pull request with the new pin, with whatever had to change here for it, and with the agent's report.
 
-The script that does these steps and refuses what is out of the ordinary comes in a pull request of its own. **Until it is there the
-engine stays at the pin**: nobody merges upstream in or moves the branch by hand.
+**What holds whatever happens:**
 
-Three things to know in the engine checkout:
+- Nothing is pushed to a remote of the engine, and nothing is published, without the owner's word.
+- The work is done on the candidate. `scviewer/6.x` only goes forward, to a commit that was built and passed, and only after the backup (below).
+- Nobody's files are lost. Before it begins: no build, editor or nightly run is going on, no tracked file is changed. A file that git does not track is not
+  overwritten or deleted before the agent knows what it is.
+- A feature of ours is not dropped, switched off or weakened to make a conflict or a failure go away, and a check is not loosened.
+- No code of the engine comes into this repository, which is public (section 1.4).
+- A conflict resolved by hand, and every other change of ours to the engine, is reviewed by another model before it is built.
+- The nightly run needs the engine checkout at the pin. When the work is not done by then, the checkout goes back to `scviewer/6.x` for the night.
 
-- Setup.bat registers git hooks that run GitDependencies after a merge, a switch or a restore, with `--force` when Setup.bat was
-  given that: use `git -c core.hooksPath=none ...`.
-- `git merge` overwrites a file that `.gitignore` names without asking, and the engine's names nearly everything git does not track.
-- Keep no change of your own in a downloaded file. GitDependencies names it once, records it as good all the same, and replaces it
-  without a word when upstream changes that file too.
+**It stops and asks the owner** when the licence changed in what section 1 rests on; when upstream now has its own version of something that we added,
+or both sides of a conflict cannot be kept; when what differs is how the picture looks and not whether something is broken; when the machine
+needs a new compiler or SDK; and when the third attempt at the same problem has failed. It says what it found, what it would do, and leaves
+`scviewer/6.x` and the pin where they are.
+
+**How it usually goes.** Fetch; read what came (the licence, the signals of section 5.3, the files that both sides changed, and what upstream says
+about deprecations and changed defaults); merge into the candidate; bring the engine's downloads to the merged commit's manifest; build
+`ShaderCompileWorker`, `UnrealEditor`, `UnrealCitizenEditor` and `SCViewerEditor`; run the fork's own tests (`System.Renderer.SCViewer`), then
+`scripts/ue_tests.ps1 -Full` and what the change needs; look at the picture when the renderer changed; backup, promotion, pin. When upstream's
+head is broken, an older commit of it will do. When a merge is too large to understand, it goes in slices.
+
+**The report**, in the pull request: the range of upstream that was taken; each conflict, and why it was resolved as it was; what changed underneath
+our features although it merged cleanly; what ran, with its result; what is worth a card (something of upstream's that replaces something of ours).
+
+**What is known about the engine checkout:**
+
+- `git merge` overwrites a file that `.gitignore` names without asking, and the engine's names nearly everything git does not track. `git merge-tree
+  --write-tree` works a merge out without touching a file and names its conflicts, and `git diff --name-status` against that tree the files it adds; `git switch` and `git merge --ff-only` take
+  `--no-overwrite-ignore`.
+- `git switch` can end with exit code 0 although a file that was held open was not written: look at `git status` after it.
+- Setup.bat registers git hooks that run GitDependencies after a merge, a switch or a restore, with `--force` when Setup.bat was given that: use
+  `git -c core.hooksPath=none ...`, and run `Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe` when it is due, that is when `Engine/Build/Commit.gitdeps.xml` changed.
+- GitDependencies names a downloaded file that somebody changed once, records it as good all the same, and replaces it without a word when upstream
+  changes that file too: keep no change of your own in one. When upstream has moved a file from its downloads into git, it deletes that file right after the merge has written it: `git
+  status` names it then, and it is restored from the commit.
+- The build tools compare file times alone. A source that is put back with an older time is not built again.
+- `git rerere` is on: a conflict that was resolved once is resolved the same way next time, also when that was wrong.
 
 **The pin** is `scripts/engine_pin.json`: branch, engine commit, the upstream commit it contains and its date, the day
 of promotion. It is committed with whatever the new engine needed changed in this repository, in one pull request, so
