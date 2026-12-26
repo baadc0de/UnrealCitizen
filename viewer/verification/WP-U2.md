@@ -485,7 +485,7 @@ game-derived scratch and is not in git). No asset names, no values copied from a
 | Macro normal over the blended layers | `LayerAttribs_AddMacroSurface`: `NormalTS = AddDetailNormals(macro, layer.NormalTS)` | `TexSlot3`, role `normal_gloss`, gated by `%NORMAL_MAP` (LayerBlend_V2) / `%MACRO_NORMAL_MAP` (HardSurface) in `string_gen_mask` | `MacroNormalMap` |
 | Macro gloss | same function: `Smoothness *= macroSmoothness` (DDNA alpha) | the slot's `derived_textures[]` roughness | `MacroRoughnessMap`, `UseMacroGloss` |
 | Macro UVs | LayerBlend_V2: base UVs; HardSurface: `baseTC × MacroTiling` | `public_params.MacroTiling` | `MacroTiling` (1 for LayerBlend_V2) |
-| HardSurface macro AO | `%MACRO_AO_MAP`: `Albedo *= AO; Reflectance *= AO` | `TexSlot1` (exported role `base_color`), loaded linear, red channel | `MacroAOMap` |
+| HardSurface macro AO | `%MACRO_AO_MAP`: `Albedo *= AO; Reflectance *= AO` | `TexSlot1` (exported role `base_color`; `macro_occlusion` since cache format 49), loaded linear, red channel | `MacroAOMap` |
 | HAL map AO | LayerBlend_V2 `HueAoLumMap` (TexSlot13), G: `Albedo *= AO; Reflectance *= AO` after the blend | `TexSlot13`, role `hal_control` | `HalMap`, `UseHalMap` |
 | HAL luminance | `Layer_ApplyLayerEffects` per layer, before accumulation: `saturate(colour × (lumShift × 0.2 + 0.8))`, `lumShift = B × 2` (`HAL_LUM_MAX_* = 0.2`), on albedo and reflectance | same map, B | same |
 | Layer blend | `LayerAttribs_MultiplyAdd` accumulates Albedo, Reflectance, NormalTS.xy and **Smoothness**; `LayerAttribs_BlendNormalize` = `ReconstructNormalZ(xy)` | — | graph: smoothness is blended (was roughness), normal XY blended and Z rebuilt (was normalize(xyz)) |

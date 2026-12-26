@@ -70,15 +70,14 @@ FObj Slot(const FObj& Sub, const TCHAR* Role)
     }
     return Best;
 }
-/** Exported texture slot by number: for slots whose meaning is fixed by the shader family (macro maps), where the
- *  lowest slot with a role is a different texture (LayerBlend_V2 TexSlot2 = POM decal normal, TexSlot3 = macro normal). */
-FObj SlotAt(const FObj& Sub, int32 Number)
+/** Exported texture slot by its name, or by number where the shader fixes what the slot is. */
+FObj SlotNamed(const FObj& Sub, const FString& Name)
 {
-    const FString Name = FString::Printf(TEXT("TexSlot%d"), Number);
     for (const auto& V : Arr(Sub, TEXT("texture_slots")))
         if (V->Type == EJson::Object && Str(V->AsObject(), TEXT("slot")) == Name && !Str(V->AsObject(), TEXT("export_path")).IsEmpty()) return V->AsObject();
     return nullptr;
 }
+FObj SlotAt(const FObj& Sub, int32 Number) { return SlotNamed(Sub, FString::Printf(TEXT("TexSlot%d"), Number)); }
 bool HasVirtualRole(const FObj& Sub, const TCHAR* Role)
 {
     for (const auto& V : Arr(Sub, TEXT("texture_slots")))
@@ -181,8 +180,9 @@ void Emission(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
         Strength = float(Num(Em, TEXT("strength"), 0.0));
         Glow = float(FMath::Max(0., Num(Em, TEXT("glow"), Glow)));
         Tint = Rgb(Em, TEXT("color"), FLinearColor::White);
-        Map = Str(Em, TEXT("emittance_texture"));
-        bEmittance |= !Map.IsEmpty();
+        const FString MapSlot = Str(Em, TEXT("emittance_texture")); // the slot's name (decomposed-export-contract.md)
+        Map = Str(SlotNamed(Sub, MapSlot), TEXT("export_path"));
+        bEmittance |= !MapSlot.IsEmpty();
         Cutoff = Em->TryGetNumberField(TEXT("alpha_glow_cutoff"), Cutoff) ? Cutoff : A.Param(TEXT("AlphaGlowCutoff"), 0.f);
         bool bBase = true;
         if (Em->TryGetBoolField(TEXT("uses_base_texture"), bBase) && !bBase && Strength > 0.f)
@@ -206,14 +206,18 @@ void Emission(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
     D.Scalars.Add(TEXT("AlphaGlowCutoff"), float(Cutoff));
     if (bEmittance)
     {
-        // TextureSemanticRole has no emittance role (mtl.rs): the base-colour slot unless v2 names the map.
+        // No shader's source names a map for %EMITTANCE_MAP: the base-colour slot unless v2 names the map.
         if (Map.IsEmpty()) if (const FObj Base = Slot(Sub, TEXT("base_color"))) Map = Str(Base, TEXT("export_path"));
         if (!Map.IsEmpty()) { Tex(D, TEXT("EmissiveMap"), Map, ESCTextureRole::Color); D.Scalars.Add(TEXT("UseEmissiveMap"), 1.f); }
     }
 }
 void Direct(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPalette* Palette)
 {
-    if (const FObj Base = Slot(Sub, TEXT("base_color"))) Tex(D, TEXT("DiffuseMap"), Str(Base, TEXT("export_path")), ESCTextureRole::Color);
+    FObj Base = Slot(Sub, TEXT("base_color"));
+    // TODO(WP-R5): Vegetation's colour is its lookup table read by season and by the index map (TexSlot3); the masters
+    // have no lookup, so the table is drawn as a picture.
+    if (!Base) Base = Slot(Sub, TEXT("color_lookup"));
+    if (Base) Tex(D, TEXT("DiffuseMap"), Str(Base, TEXT("export_path")), ESCTextureRole::Color);
     if (const FObj Spec = Slot(Sub, TEXT("specular_support"))) Tex(D, TEXT("SpecularMap"), Str(Spec, TEXT("export_path")), ESCTextureRole::Color);
     // Authored Diffuse multiplies the texture; without either, the Substrate default albedo (0.18) applies.
     FLinearColor Diffuse = A.Attr.Contains(TEXT("Diffuse")) || D.Textures.Contains(TEXT("DiffuseMap"))
@@ -314,7 +318,7 @@ bool Stencil(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCP
  *  TexSlot7 at (UseUV2ForStencil ? UV1 : UV0) x StencilTiling holds three distance fields; colours per channel by
  *  StencilTintOverride (paletteLib GetPaletteStencilColors): 2, or a $TintPaletteDecal material, = the palette's
  *  decal red/green/blue; 1 = the palette's primary/secondary/tertiary diffuse; else StencilDiffuseColor{,2,3}.
- *  The stencil breakup (TexSlot8: diffuse overlay R, wear alpha B) is not in the sidecars: it is taken as neutral
+ *  The stencil breakup (TexSlot8 `breakup`: diffuse overlay R, wear alpha B) is not drawn: it is taken as neutral
  *  (no overlay, alpha 1, which makes CalcStencilWearAlpha 1 at any wear). */
 void HardSurfaceStencil(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPalette* Palette)
 {
@@ -447,12 +451,13 @@ void Glass(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPal
     // lerp(Reflectance, 1, Schlick), so the master bypasses UE's thin-film node (not an identity at zero thickness).
     const bool bThinFilm = HasToken(Sub, TEXT("THIN_FILM"));
     D.Scalars.Add(TEXT("UseThinFilm"), bThinFilm ? 1.f : 0.f);
+    if (Slot(Sub, TEXT("decal_sheet"))) D.Warnings.Add(TEXT("GlassPBR %DECAL: the sheet on the pane (TexSlot13) is not drawn"));
     D.Scalars.Add(TEXT("ThinFilmThickness"), bThinFilm ? A.Param(TEXT("ThinFilmThickness"), float(Game.GlassThinFilmThicknessDefault)) : 0.f);
 }
 /** Material-level maps applied over the blended layers (game HardSurface.cfx / LayerBlend_V2.cfx):
  *  - macro normal + gloss: TexSlot3 ddna, compiled in by %MACRO_NORMAL_MAP (HardSurface, at baseTC x MacroTiling)
  *    or %NORMAL_MAP (LayerBlend, untiled); LayerAttribs_AddMacroSurface = detail-normal blend, smoothness x gloss;
- *  - HardSurface %MACRO_AO_MAP: TexSlot1, single channel, same UVs (exported with the base_color role);
+ *  - HardSurface %MACRO_AO_MAP: TexSlot1, single channel, same UVs;
  *  - LayerBlend TexSlot13: R hue shift, G AO, B luminance shift, sampled unconditionally at baseTC;
  *  - LayerBlend TexSlot11 WearMap (R = wear / curvature), sampled unconditionally at baseTC: the dirt blend map, and
  *    %WEAR_DIRT_AO_VERTEX: vertex colour R = wear (CalculateVertexDirt), B = AO (WP-U2b). */
@@ -673,7 +678,8 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     // MTL_FLAG_REQUIRE_FORWARD_RENDERING (0x8000) marks glow cards over the hull: their diffuse alpha is masked
     // coverage (they stay opaque-pass Nanite surfaces, so their emission feeds Lumen).
     // TODO(WP-R5): carry the forward/coverage decision in the sidecar's alpha_config.
-    const bool bDecal = F == TEXT("MeshDecal") || HasToken(Sub, TEXT("DECAL"));
+    // On glass and screens %DECAL is a sheet on the pane (GlassShared), not a decal surface.
+    const bool bDecal = F == TEXT("MeshDecal") || (HasToken(Sub, TEXT("DECAL")) && F != TEXT("GlassPBR") && F != TEXT("DisplayScreen"));
     // v2 `alpha_config` {alpha_test, opacity, two_sided, forward_rendering} when present; v1: authored attributes.
     const FObj AC = D.bV2 ? Child(Sub, TEXT("alpha_config")) : nullptr;
     const float Opacity = AC ? float(Num(AC, TEXT("opacity"), 1.0)) : A.Float(TEXT("Opacity"), 1.f);
@@ -681,9 +687,10 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     bool bForward = IsForward(A);
     if (AC) AC->TryGetBoolField(TEXT("forward_rendering"), bForward);
     D.bForward = bForward;
-    const bool bHairCards = F == TEXT("HairPBR") && Slot(Sub, TEXT("opacity"));
+    // Hair cards have an opacity map; a hair cap's coverage is its colour map's alpha.
+    const bool bHair = F == TEXT("HairPBR") && (Slot(Sub, TEXT("opacity")) || Slot(Sub, TEXT("base_color")));
     if (bDecal || In.bBlended || (Opacity < 1.f && AlphaTest <= 0.f)) D.Blend = ESCBlend::Translucent;
-    else if (AlphaTest > 0.f || bForward || bHairCards) D.Blend = ESCBlend::Masked;
+    else if (AlphaTest > 0.f || bForward || bHair) D.Blend = ESCBlend::Masked;
     // Cutoff: authored AlphaTest; a forward card without one uses UE's default opacity-mask clip value.
     const float Cutoff = AlphaTest > 0.f ? AlphaTest : GetDefault<UMaterial>()->OpacityMaskClipValue;
     D.bTwoSided = bDecal; // v1: mtl.rs is_double_sided
@@ -776,17 +783,17 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
                 D.Scalars.Add(TEXT("Opacity"), Opacity * A.Param(TEXT("DecalAlphaMultiplier"), 1.f) * A.Param(TEXT("DecalDiffuseOpacity"), 1.f));
             if (D.Master == ESCMaster::MeshDecal)
             {
-                // MeshDecal.cfx dirt (WP-U2b): BlendTexture ("blend texture for wear and dirt", role Other: the exported
-                // breakup / wear mask) at baseTC x WearTiling; vertex wear (alpha) -> CalculateVertexDirt under %VERTCOLORS.
-                FObj Blend = Slot(Sub, TEXT("breakup"));
-                if (!Blend) Blend = Slot(Sub, TEXT("wear_mask"));
-                if (Blend) Tex(D, TEXT("DirtBlendMap"), Str(Blend, TEXT("export_path")), ESCTextureRole::Linear);
+                // MeshDecal.cfx dirt (WP-U2b): BlendTexture ("blend texture for wear and dirt", TexSlot5) at baseTC x
+                // WearTiling; vertex wear (alpha) -> CalculateVertexDirt under %VERTCOLORS. `breakup` is the stencil's.
+                if (const FObj Blend = Slot(Sub, TEXT("wear_mask"))) Tex(D, TEXT("DirtBlendMap"), Str(Blend, TEXT("export_path")), ESCTextureRole::Linear);
                 D.Scalars.Add(TEXT("UseDirtBlendMap"), D.Textures.Contains(TEXT("DirtBlendMap")) ? 1.f : 0.f);
                 D.Scalars.Add(TEXT("DirtBlendTiling"), A.Param(TEXT("WearTiling"), 1.f));
                 D.Scalars.Add(TEXT("UseVertexColors"), HasToken(Sub, TEXT("VERTCOLORS")) ? 1.f : 0.f);
             }
         }
-        if (D.Master == ESCMaster::EmissiveUnlit && !D.Textures.Contains(TEXT("DiffuseMap")))
+        // HologramCIG reads a picture only with %USE_DIFFUSE_MAP; without it the authored colours are the hologram.
+        const bool bPlainHologram = F == TEXT("HologramCIG") && !HasToken(Sub, TEXT("USE_DIFFUSE_MAP"));
+        if (D.Master == ESCMaster::EmissiveUnlit && !D.Textures.Contains(TEXT("DiffuseMap")) && !bPlainHologram)
         {
             // UIPlane / Monitor / UIMesh / hologram faces with render-to-texture content (the HUD projector glass) draw
             // nothing: the owner's HUDs are the viewer's own UI (WP-I1). DisplayScreen faces take M_SC_Screen above.
