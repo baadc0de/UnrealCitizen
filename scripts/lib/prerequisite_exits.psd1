@@ -25,8 +25,15 @@
            Gate = 'the contact gate, on the prepared scenario (it fails unless this run''s Unreal outcomes are written and compared); the clearance placements add -Scenario phase1_clearance -Vehicle <record> -Environment <i>'
            Run = '& scripts/contact_gate.ps1 -Scenario c2_hangar' }
         @{ Match = '^UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
-           Gate = 'the scenario races, on the prepared c2_hangar; the test also retrieves a Golem from the Garage, which lists prepared ship levels only, so a scenario with the Golem (golem_showcase) is prepared too (without it the test fails: "This ship is not in your fleet")'
+           Gate = 'the scenario races, on the prepared c2_hangar, with golem_showcase prepared too (the test also retrieves a Golem from the Garage, which lists prepared ships only)'
            Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCGRANT_GATE scenario skipped: DRAK_Golem has no prepared level in today''s stamp format \(prepare golem_showcase\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
+           Gate = 'the Golem prepared first (this command, from the repository root: the archive cache follows the working directory), then the scenario races: & scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra ''-Scenario=c2_hangar'''
+           Run = '& "{editor}" --% "{project}" -run=SCPrepare -Scenario=golem_showcase -AllowCommandletRendering -unattended' }
+        # A part left out: the races for the seat, the pad and the ship itself need no prepared ship.
+        @{ Match = '^UCGRANT_GATE the Garage rows skipped: CRUS_Starlifter_C2 has no prepared level in today''s stamp format \(prepare c2_hangar\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Authority'
+           Gate = 'the C2 prepared first (this command, from the repository root: the archive cache follows the working directory), then the test: & scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Authority -RequireWitness'
+           Run = '& "{editor}" --% "{project}" -run=SCPrepare -Scenario=c2_hangar -AllowCommandletRendering -unattended' }
         @{ Match = '^UCSCENARIO_PIE skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.PIE.WorldCleanup'
            Gate = 'two PIE clients on the prepared c2_hangar: one client''s world goes while the other loads; the other keeps its cargo setup and runs with every box from its prepared level'
            Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Scenario.PIE.WorldCleanup -RequireWitness -Extra '-Scenario=c2_hangar'" }
