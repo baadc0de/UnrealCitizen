@@ -365,7 +365,8 @@ still do what they did; and this repository has a pull request with the new pin,
 - A conflict resolved by hand, and every other change of ours to the engine, is reviewed by another model before it is built.
 - There is one engine checkout, and nobody else can use it while the candidate is in it. Before the nightly run, before a question to the owner, and
   before it ends without a result, the agent puts it back: the branch `scviewer/6.x`, the downloads of its manifests, and `ShaderCompileWorker` and
-  `UnrealEditor` built from it. A switch of the branch alone leaves the candidate's downloads and programs there.
+  `UnrealEditor` built from it. A switch of the branch alone leaves the candidate's downloads and programs there. The other way it is the same: when it goes on with the candidate,
+  or the branch moves to it, after the checkout was put back, the downloads and the two targets are brought to that commit again.
 
 **It stops and asks the owner** when the licence changed in what section 1 rests on; when upstream now has its own version of something that we added,
 or both sides of a conflict cannot be kept; when what differs is how the picture looks and not whether something is broken; when the machine
@@ -375,7 +376,7 @@ needs a new compiler or SDK; and when the third attempt at the same problem has 
 **How it usually goes.** Fetch; read what came (the licence, the signals of section 5.3, the files that both sides changed, and what upstream says
 about deprecations and changed defaults); merge into the candidate; bring the engine's downloads to the merged commit's manifest; build
 `ShaderCompileWorker`, `UnrealEditor`, `UnrealCitizenEditor` and `SCViewerEditor`; run the fork's own tests (`System.Renderer.SCViewer`), then
-`scripts/ue_tests.ps1 -Full` and what the change needs; look at the picture when the renderer changed; the pull request with the pin, and its review; the backup; the merge, and with it the promotion. When upstream's
+`scripts/ue_tests.ps1 -Full` and what the change needs; look at the picture when the renderer changed (in SDR, with `-nohdr`: section 7.2); the pull request with the pin, and its review; the backup; the merge, and with it the promotion. When upstream's
 head is broken, an older commit of it will do. When a merge is too large to understand, it goes in slices.
 
 **NVIDIA's plugins** have to be in the checkout of this repository in which it builds and tests (`scripts/install_dlss.ps1`; a new worktree has none). Without them, or with
