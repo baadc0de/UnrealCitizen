@@ -113,12 +113,19 @@ public:
 
     void Start(int32 InPort, bool bLog)
     {
-        // One server for the process: two play sessions of one editor have one command line, so one port and one state log, and the
-        // second one gets neither. (On another port it would have to share the pin, which is the whole process's, with the first.)
-        if (InPort > 0 && ListeningPort > 0)
+        // The port first: a server that does not get it leaves the state log alone too, which a start moves along.
+        if (InPort > 0)
         {
-            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: another session of this process has its server, on port %d"), ListeningPort);
-            return;
+            // One server for the process: two play sessions of one editor have one command line, so one port and one state log, and the
+            // second one gets neither. (On another port it would have to share the pin, which is the whole process's, with the first.)
+            if (ListeningPort > 0)
+            {
+                UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: another session of this process has its server, on port %d"), ListeningPort);
+                return;
+            }
+            SectionsHandle = FCoreDelegates::TSOnConfigSectionsChanged().AddSP(this, &FSCRpcServer::OnSectionsChanged);
+            StartHttp(InPort);
+            if (!bListening) return;
         }
         const TCHAR* Cmd = FCommandLine::Get();
         if (bLog)
@@ -143,9 +150,6 @@ public:
         Hello->SetNumberField(TEXT("port"), InPort);
         Write(Hello);
         TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateSP(this, &FSCRpcServer::Tick), 0.f);
-        if (InPort <= 0) return;
-        SectionsHandle = FCoreDelegates::TSOnConfigSectionsChanged().AddSP(this, &FSCRpcServer::OnSectionsChanged);
-        StartHttp(InPort);
     }
 
     bool IsListening() const { return bListening; }

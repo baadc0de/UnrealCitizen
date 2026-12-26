@@ -505,7 +505,15 @@ bool FSCRpcServerTest::RunTest(const FString&)
         TestTrue(TEXT("127.0.0.1 is held"), Holder && Holder->Bind(*At) && Holder->Listen(5));
         const FCaller Caller(TEXT("127.0.0.1"), At->GetPort());
         AddExpectedErrorPlain(FString::Printf(TEXT("127.0.0.1:%d is in use"), At->GetPort()), EAutomationExpectedErrorFlags::Contains, 1);
-        TestFalse(TEXT("no server on a port that is held"), Run->Rpc->StartServer(At->GetPort(), false));
+        // (With a state log of which no second file is kept: a start would delete the earlier run's.)
+        const FString Kept = Run->LogDir / TEXT("Kept.ndjson"), CommandLine = FCommandLine::Get();
+        FFileHelper::SaveStringToFile(TEXT("earlier"), *Kept);
+        FCommandLine::Set(*FString::Printf(TEXT("-SCStateLog=\"%s\" -SCStateLogFiles=1 %s"), *Kept, *CommandLine));
+        TestFalse(TEXT("no server on a port that is held"), Run->Rpc->StartServer(At->GetPort(), true));
+        FCommandLine::Set(*CommandLine);
+        FString KeptNow;
+        FFileHelper::LoadFileToString(KeptNow, *Kept, FFileHelper::EHashOptions::None, FILEREAD_AllowWrite);
+        TestEqual(TEXT("the earlier run's state log"), KeptNow, FString(TEXT("earlier")));
         TestTrue(TEXT("the other program answers, and its caller is still connected"), Caller.IsConnected() && AnswersAt(TEXT("127.0.0.1"), At->GetPort()));
         if (Holder) Sockets->DestroySocket(Holder);
         Run->Rpc->StopServer();

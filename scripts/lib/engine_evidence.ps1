@@ -97,13 +97,6 @@ namespace EngineEvidence {
             for (var i = 0; i < paths.Length; i++) same[i] = sums[i].Equals(sha1[i], System.StringComparison.OrdinalIgnoreCase);
             return same;
         }
-        // A second name for the file, which keeps its content when the first is deleted; a copy where the file system has none.
-        public static void Keep(string file, string name) {
-            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(name));
-            if (!CreateHardLinkW(name, file, System.IntPtr.Zero)) System.IO.File.Copy(file, name);
-        }
-        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-        static extern bool CreateHardLinkW(string name, string file, System.IntPtr security);
     }
 }
 '@ -ReferencedAssemblies System.Core -ErrorAction Stop
@@ -200,7 +193,8 @@ function Get-Downloads([string]$Engine) {
 function Get-EngineState([string]$Engine, [switch]$Read) {
     $ErrorActionPreference = 'Continue'
     if (-not (Test-Path -LiteralPath (Join-Path $Engine '.git'))) { return $null }
-    $new = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $new = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase) # (a manifest can write a name in other upper and lower case)
+    $twice = ''
     try {
         $commit = [string](Read-Git $Engine 'rev-parse', '--verify', 'HEAD')[0]
         $changed = Read-Git $Engine 'status', '--porcelain', '--untracked-files=no'
@@ -222,7 +216,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
                     $product = $folder -like '*/Intermediate' -or $f -notmatch $engineSourceFile -or ($folder -like '*obj' -and $f -match $msbuildFile)
                     break
                 }
-                if (-not $product) { $null = $new.Add($f) }
+                if (-not $product -and -not $new.Add($f)) { $twice = $f }
             }
         }
     }
@@ -252,6 +246,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     catch { Write-Host "the engine's downloads cannot be read: $($_.Exception.Message)"; return $null }
     $differs = if ($changed.Count) { "$($changed.Count) tracked engine files are changed (first: $($changed[0].Trim()))" }
                elseif ($hidden.Count) { "$($hidden.Count) tracked engine files are hidden from git status or not checked out (git update-index --no-assume-unchanged / --no-skip-worktree, git sparse-checkout disable; first: $($hidden[0].Substring(2)))" }
+               elseif ($twice) { "two files in one folder have names that differ in upper and lower case alone, which are one name here: $twice" }
                elseif ($new.Count) { "$($new.Count) files in the engine's folders are not the commit's (first: $(@($new)[0]))" }
                else { '' }
     if ($Read -and -not $differs) {
@@ -261,10 +256,10 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     return [pscustomobject]@{ Commit = $commit; Differs = $differs }
 }
 
-# Before GitDependencies runs: each file that it is about to delete or replace gets a second name in $Keep, unless its content is a download (by its
+# Before GitDependencies runs: a copy in $Keep of each file that it is about to delete or to write, unless its content is a download (by its
 # SHA-1, whatever its name: one that the manifests or the tool's record have). Which files those are the tool says (--dry-run, some seconds); no
-# opinion about them is needed here, for nothing is lost if one is kept too many. The tool deletes and renames, it writes into no file but its
-# unfinished ones, X.incoming: what lies there under such a name is copied. (Unfinished ones of a run that was cut off it deletes for --dry-run too.)
+# opinion about them is needed here, for nothing is lost if one is kept too many. Beside X it writes X.incoming, into whatever has that name.
+# (The unfinished ones of a run that was cut off it deletes for --dry-run too.)
 function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
     $ErrorActionPreference = 'Stop' # (a file that cannot be kept ends it, before the tool runs)
     if (-not [IO.Directory]::GetFiles("$Engine\Engine\Build", '*.gitdeps.xml').Count) { throw "no *.gitdeps.xml in $Engine\Engine\Build: GitDependencies would take every download away" }
@@ -273,7 +268,7 @@ function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
     foreach ($sum in (Get-Downloads $Engine).Values) { $null = $downloads.Add($sum) }
     $unfinished = foreach ($file in (Read-DownloadRecord $Engine)) { $null = $downloads.Add($file.ExpectedHash); if ($file.Timestamp -eq 0) { "$($file.Name).incoming" } }
     $save = {
-        param([string[]]$Names, [bool]$Copy)
+        param([string[]]$Names)
         $Names = @($Names | Where-Object { $_ -and [IO.File]::Exists("\\?\$Engine\$_".Replace('/', '\')) })
         if (-not $Names.Count) { return }
         try { $sums = [EngineEvidence.Files]::Sha1(@($Names | ForEach-Object { "\\?\$Engine\$_".Replace('/', '\') })) } catch { throw $_.Exception.GetBaseException().Message }
@@ -284,11 +279,11 @@ function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
                 if ([EngineEvidence.Files]::Sha1(@($name))[0] -eq $sums[$i]) { continue }
                 throw "$($Names[$i]) has other bytes than the file of that name that was put into $Keep already: GitDependencies is not run, it could take the only copy. Move the file out of the engine"
             }
-            $file = "\\?\$Engine\$($Names[$i])".Replace('/', '\')
-            if ($Copy) { $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($name)); [IO.File]::Copy($file, $name) } else { [EngineEvidence.Files]::Keep($file, $name) }
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($name))
+            [IO.File]::Copy("\\?\$Engine\$($Names[$i])".Replace('/', '\'), $name)
         }
     }
-    & $save $unfinished $true
+    & $save $unfinished
     Reset-ExitCode
     # (In the console's own code page a name can come out as another file's. The tool writes in the encoding of the console that it is started in.)
     $encoding = [Console]::OutputEncoding
@@ -301,10 +296,9 @@ function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
     $names = @(foreach ($line in $said) { if ($line -cmatch '^(Add|Remove|Update) (.+)$') {
         if ($Matches[1] -ne 'Add' -and -not [IO.File]::Exists("\\?\$Engine\$($Matches[2])".Replace('/', '\'))) { throw "GitDependencies would touch a file whose name cannot be read here: $($Matches[2])" }
         $Matches[2] } })
-    & $save $names $false
-    & $save @($names | ForEach-Object { "$_.incoming" }) $true
+    & $save @($names | ForEach-Object { $_; "$_.incoming" })
 }
-# After it: what is in its place all the same needs no second name. Returns what is kept, from earlier runs too, below the folder of all runs.
+# After it: what is in its place all the same needs no copy. Returns what is kept, from earlier runs too, below the folder of all runs.
 function Clear-KeptFiles([string]$Engine, [string]$Keep) {
     Add-FilesType
     if ([IO.Directory]::Exists("\\?\$Keep")) {
