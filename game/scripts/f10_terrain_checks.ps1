@@ -1,6 +1,7 @@
 # WP-F10 PR 2 §8, the writer checks of a terrain record that need the commandlet and the packaging script
 # (docs/work-packages/WP-F10-scenario.md §4), from the repository root, on a prepared scenario with terrain_mesh:
-#   1. A genuinely rebuilt writer: target/debug/scviewer.exe (the record's provenance.writer) kept aside, and
+#   1. A genuinely rebuilt writer: target/debug/scviewer.exe, built as prep builds it (the record's provenance.writer), kept
+#      aside, and
 #      `cargo build -p scviewer-cli --bin scviewer` run in a separate target directory (another executable: another
 #      BLAKE3); the repository's target/ is never touched (review r1).
 #   2. -Check -SimPackCli=<rebuilt> is refused ("the writer changed") without regenerating: the log has no terrain-mesh and
@@ -53,10 +54,14 @@ try {
     $provenance = [string]$record.provenance.writer
     $prepWriter = "$OutDir\writer-prep.exe"
     $rebuilt = "$OutDir\writer-rebuilt.exe"
+    # The very build that prep makes (SCPrepareDeep::ResolveWriter): scripts/build_ffi.ps1 builds the writer together with the library,
+    # which is another file under the same name.
+    & cargo build --locked -q -p scviewer-cli --bin scviewer --target-dir "$root\target"
+    if ($global:LASTEXITCODE -ne 0) { throw "the writer does not build: exit $global:LASTEXITCODE" }
     Copy-Item $writer $prepWriter -Force
     Expect "target/debug/scviewer.exe is the record's writer" ((Digest $prepWriter) -ceq $provenance) "provenance.writer=$provenance"
-    # --- 1. A genuinely rebuilt writer, in its own target directory (review r1): the repository's target/ and its
-    # fingerprints are never touched, so nothing needs restoring after an interruption.
+    # --- 1. A genuinely rebuilt writer, in its own target directory (review r1): the prep's writer stays where it is, so
+    # nothing needs restoring after an interruption.
     $rebuildTarget = "$OutDir\target-rebuilt"
     $savedTarget = $env:CARGO_TARGET_DIR
     try {
