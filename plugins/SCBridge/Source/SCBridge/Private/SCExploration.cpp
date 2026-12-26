@@ -234,10 +234,11 @@ int32 ASCVehicle::ApplyDoorRestPoses()
 bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth, FName AsActor, const TOptional<FVector>& LocalUse, bool bCargoAccess)
 {
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig) return false;
+    if (PlayDoorRefuseTestHook && PlayDoorRefuseTestHook(*this, Index)) return false;
     const USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(this);
     const bool bOwnerCargoOpen = bOpen && bCargoAccess && Link &&
         Link->RoleOf(AsActor, this) == ESCShipRole::Owner && !IsLiftDriven(Doors[Index].Rig.Get()) &&
-        !(ShipDoors.IsValidIndex(Index) && ShipDoors[Index].bSecurePending);
+        !IsSecurePending(Index);
     if (!AsActor.IsNone() && !bOwnerCargoOpen &&
         !DoorOrderRefusal(Index, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close, AsActor, LocalUse).IsEmpty()) return false;
     if (Depth > 8) // a cycle of item-port links in the data
@@ -252,6 +253,9 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
     const float Speed = (SpeedScale > 0 ? SpeedScale : D.Speed) * (bBackward ? -1.f : 1.f);
     const uint64 PriorOrder = NextOrder;
     const bool bWasAtEnd = IsDoorStateKnown(Index) && IsDoorOpen(Index) == bOpen; // before the fragment records its tag
+    // Review r9 #4 (I2, S2): a legacy owner's cargo open arms its relock in the session state current when this playback
+    // starts, never in one a notification below (the door's motion, its unlock) may have swapped in.
+    const uint64 RelockSerial = bOwnerCargoOpen && !IsStrictDoor(Index) ? GrantsForNew().Serial : 0;
     const int32 OuterOrder = OrderingDoor;
     OrderingDoor = Index; // this door's move is reported below, once; other doors its fragment drives stop
     const bool bStarted = PlayFragmentAt(D.Fragment, Tag, Rig, Speed, ESCFragmentStart::CurrentPose);
@@ -271,10 +275,14 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
             State.Group == ESCShipDoorGroup::Exterior && LocalUse.IsSet() && IsInsideLightArea(LocalUse.GetValue());
         State.bActorOpenedWithoutAccess = bOpen && !AsActor.IsNone() && IsDoorLocked(Index) && !bOwnerCargoOpen && !bOwnerEgress;
     }
-    if (bOwnerCargoOpen && IsDoorLocked(Index))
+    // The playback-driven unlock and relock are legacy only (review r4 #10): a strict door's relock is armed by its accepted
+    // cargo transition alone (IssueDoorGrant), never from the rendered lock after a playback.
+    if (bOwnerCargoOpen && IsDoorLocked(Index) && !IsStrictDoor(Index))
     {
+        // Review r8 #6, r9 #4 (I2): the relock goes into the session state the playback started in, found again by its serial
+        // after the unlock's delegates: a session that ended meanwhile arms nothing, and the replacement's never gets it.
         SetDoorLocked(Index, false);
-        ShipDoors[Index].bCargoRelock = true;
+        if (FArbiterSession* X = Grants(RelockSerial)) X->Relocks.Add(Index, {++NextRelockId, 0});
     }
     FragmentTargets.Add({Rig, D.Fragment}, bOpen ? D.OpenTag : D.CloseTag);
     UnsettledTargets.Remove({Rig, D.Fragment});    if (!ScreenFaces.IsEmpty()) RefreshPanelScreens();
@@ -293,7 +301,10 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
             if (bTargetToggle) bTargetOpen = !IsDoorOpen(TargetDoor);
             // A batch order (sc.Doors.Play) gives its doors their own targets: a link does not reverse one of them.
             if (const bool* Wanted = DoorOrderBatch.Find(TargetDoor); Wanted && *Wanted != bTargetOpen) continue;
-            bHandled = IsDoorOpen(TargetDoor) == bTargetOpen || PlayDoor(TargetDoor, bTargetOpen, 0.f, Depth + 1, AsActor, LocalUse, bCargoAccess);
+            // A strict linked door is presentation here: the cargo access (its unlock and relock) is not forwarded to it
+            // (review r4 #10); its registrar state is its own orders'.
+            bHandled = IsDoorOpen(TargetDoor) == bTargetOpen ||
+                       PlayDoor(TargetDoor, bTargetOpen, 0.f, Depth + 1, AsActor, LocalUse, bCargoAccess && !IsStrictDoor(TargetDoor));
         }
         UE_LOG(LogTemp, Display, TEXT("DOOR_PORT_LINK source=%s slot=%s port=%s target=%s target_slot=%s handled=%d depth=%d"), *Rig->OwnerEntity,
                *L.SourceSlot.ToString(), *L.TargetPort, Target && Target->IsValid() ? *(*Target)->OwnerEntity : TEXT("-"), *L.TargetSlot.ToString(),
@@ -425,8 +436,9 @@ bool ASCVehicle::ToggleDoor(int32 Index)
 {
     if (!Doors.IsValidIndex(Index)) return false;
     const auto& D = Doors[Index];
-    // The press is the door's own (its DoorAnimationSpeed), from its current pose, and goes on along its port links.
-    if (!OrderShipDoor(Index, IsDoorOpen(Index) ? ESCShipDoorAction::Close : ESCShipDoorAction::Open, ShipLinkPlayer()).IsEmpty()) return false;
+    // The press is the door's own (its DoorAnimationSpeed), from its current pose, and goes on along its port links. Its
+    // action comes from the state orders resolve against (strict: the registrar's, never the rendered pose; WP-F9 §5).
+    if (!ToggleShipDoor(Index, false, ShipLinkPlayer()).IsEmpty()) return false;
     UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_DOOR fragment=%s owner=%s joint=%s open=%d label=\"%s\""), *D.Fragment.ToString(),
            D.Rig ? *D.Rig->OwnerEntity : TEXT("-"), *D.Joint.ToString(), IsDoorOpen(Index), *D.DisplayName);
     return true;
@@ -438,6 +450,20 @@ int32 ASCVehicle::DoorForRig(const USCRigComponent* Rig) const
         if (Doors[I].Rig == Rig) return I;
     return INDEX_NONE;
 }
+bool ASCVehicle::IsDoorOpenedBySensor(int32 Door) const
+{
+    const FArbiterSession* S = Grants();
+    return S && S->SensorOpened.Contains(Door);
+}
+
+void ASCVehicle::MarkOpenedBySensorForTests(int32 Door, float ExitDelay)
+{
+    FSensorDoorState& State = SensorDoorStates.FindOrAdd(Door);
+    State.LastInside = 0;
+    State.ExitDelay = ExitDelay;
+    GrantsForNew().SensorOpened.Add(Door);
+}
+
 void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
 {
     for (const FSCDoorSensor& Sensor : DoorSensors)
@@ -452,15 +478,28 @@ void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
             FSensorDoorState& State = SensorDoorStates.FindOrAdd(Door);
             State.LastInside = Now;
             State.ExitDelay = FMath::Max(State.ExitDelay, Sensor.ExitDelay);
-            if (!IsDoorOpen(Door) && OrderShipDoor(Door, ESCShipDoorAction::Open, ShipLinkPlayer(), PlayerWorld).IsEmpty()) State.bOpenedBySensor = true;
+            if (IsDoorOpen(Door)) continue;
+            // Review r9 #7, r10 #14 (I2): the sensor's open counts only once its own write is accepted (never an open another actor
+            // made, which the snapshot already shows), in the session it was made in.
+            const uint64 Serial = GrantsForNew().Serial;
+            RequestDoorGrant(Door, ESCShipDoorAction::Open, ShipLinkPlayer(), PlayerWorld, {}, true, {},
+                             [Weak = TWeakObjectPtr<ASCVehicle>(this), Door, Serial](uint64) {
+                                 if (ASCVehicle* Self = Weak.Get())
+                                     if (FArbiterSession* S = Self->Grants(Serial)) S->SensorOpened.Add(Door);
+                             },
+                             /*bOnlyAfterOwnWrite=*/true);
         }
     }
-    for (auto& [Door, State] : SensorDoorStates)
-        if (State.bOpenedBySensor && State.LastInside < Now && Now - State.LastInside > State.ExitDelay)
-        {
-            if (IsDoorOpen(Door)) ToggleDoor(Door);
-            State.bOpenedBySensor = false;
-        }
+    TArray<int32> Left;
+    for (const auto& [Door, State] : SensorDoorStates)
+        if (IsDoorOpenedBySensor(Door) && State.LastInside < Now && Now - State.LastInside > State.ExitDelay) Left.Add(Door);
+    for (const int32 Door : Left)
+    {
+        if (FArbiterSession* S = Grants()) S->SensorOpened.Remove(Door);
+        // Review r9 #7: an explicit close (never a toggle, which resolves against the registrar and would open a door the
+        // registrar already shows closed).
+        if (IsDoorOpen(Door)) OrderShipDoor(Door, ESCShipDoorAction::Close, ShipLinkPlayer());
+    }
 }
 
 bool ASCVehicle::SetPaint(int32 Index)

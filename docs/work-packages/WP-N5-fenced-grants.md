@@ -347,6 +347,31 @@ at expiry, as N5a specifies. A grant read after it expired is superseded and nev
 - **Presenting other actors' avatars and ships.** There is no entity replication in Phase 0. Agreement is on the
   grant state, the doors, the lifts and the UI (seat prompt, Garage row).
 
+### Amendments from WP-F9 PR 1
+
+- **The registrar belongs to the process** (§2.1): created once on first need (`UCSim::ProcessRegistrar`), destroyed only
+  at module shutdown; request ids per actor live as long as it does. No game instance destroys it.
+- **One session per game instance** (§2.2): the instance's `UUCSimSubsystem` session, bound to the registrar for its
+  actor; `UUCGrantSubsystem` submits and reads grants through it and opens none of its own. `-UCNoGrants`: one unbound
+  session, every grant the immediate arbiter's. A grant session failure (N5b's `FailSession`) closes the one session.
+- **Strict attachments** (§4.3): opened only by `uc_create_strict_with_pack` (a scenario's bundle; a bound
+  `uc_create_with_pack` stays legacy). A strict actor may not use `UC_SEAT`, `UC_LIFT` or `UC_POSE` (`UC_INVALID` at
+  admission); its ship resources are `UC_SHIP_SEAT` 9, `UC_SHIP_DOOR` 10, `UC_SHIP_LIFT` 11 under handles
+  `uc_registrar_register` allocates per incarnation (ids `(h << 24) | index`, only the exact registered rows). The strict
+  attach first releases the actor's own legacy seats and lifts. `uc_registrar_retire` and detach release and remove
+  everything under a handle; an exact retry keeps its original admission and terminal, a fresh request on a retired
+  handle is denied, each view with the actor's current pose. `uc_stop` returns `UC_POISONED` for a poisoned registrar.
+- **No presentation write-back** for strict attachments (§5): the door correction write is legacy only (a strict door
+  that does not take its target reports `DOOR_PRESENTATION_FAILED` and re-presents the registrar's value), toggles take
+  their target from the registrar snapshot, lift playback consequences are presentation only, `PublishHeldLifts` and
+  `ReleaseIdleLifts` are legacy only, the environment-access lock bit is the snapshot's, the pose producer is off.
+- **Per-resource arbiter** (`SCGrants::For(Ship, Kind)`): in a bundle world an environment's lift is local and its door
+  shared; Unreal-placed ships are local (§3.7, until F9 PR 2); pads and Garage records shared.
+- **The admission audit** (§5): the arbiter keeps a set of request ids filled on the first `UC_ACCEPTED` return (before
+  acknowledgement handling); its size equals the registrar's first-admission count (`uc_admitted_counts`).
+- **Gates:** the two-client scenario gate runs on `c2_hangar` with `-UCSessionMode=Legacy`; the PIE teardown gates
+  assert zero registrar users, zero sessions and joined workers with the registrar token still live.
+
 ## Verification
 
 - **Authority gate:** two PIE clients race for one seat, one pad and one Garage retrieval: exactly one winning grant per

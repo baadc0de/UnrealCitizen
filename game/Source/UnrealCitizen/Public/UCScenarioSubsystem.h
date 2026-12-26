@@ -39,6 +39,8 @@ public:
     virtual void Deinitialize() override;
 
     EState GetState() const { return State; }
+    /** Tests: the Loading state's timeout in seconds (0: the default), as a load that does not finish in time. */
+    static double LoadingSecondsForTests;
     const FString& GetId() const { return Id; }
     const FUCScenario& GetScenario() const { return Scenario; }
     const FUCPrepared& GetPrepared() const { return Prepared; }
@@ -65,6 +67,11 @@ private:
     FUCPrepared Prepared;
     int32 PendingPlacement = INDEX_NONE; // LoadPlacement's, bound once its ship is in
     bool bVehicleRequested = false;
+    /** WP-F9 §2.3: this run replaced the session by its bundle's (Loading waits for the background open). */
+    bool bBundleSession = false;
+    /** Review r5 #8: the run started on a session of this instance (its bundle's, or the legacy one): that session failing
+     *  closed fails the run. */
+    bool bSessionDependent = false;
     bool bCameraSet = false, bStartPlaced = false;
     double StartedAt = 0, LoadingSince = 0;
     /** World audio time (stops while the game is paused, not dilated) the scenario entered Starting: its prepared cargo

@@ -2,11 +2,19 @@
 // command, wait for its terminal receipt or a tick, read the session's state and hashes, the Scheduling gate's input
 // driver, stalls and metrics, the debug view, a session restart, and the replay corpus through the DLL.
 #include "Sim/UCSimGame.h"
+#include "Sim/UCCanon.h"
+#include "Sim/UCSimSubsystem.h"
+
+/** Review r10 #1: the RPC routes' entry owner, defined only here: the three lifecycle routes make their entry with its key. */
+struct FUCSimRouteEntry
+{
+    static UUCSimSubsystem::FLifecycleKey Key() { return UUCSimSubsystem::FLifecycleKey(); }
+};
 #include "SCRpcExtension.h"
 #include "Dom/JsonObject.h"
 #include "Sim/UCSimSession.h"
 
-bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Default, uint64& Out, FString& Error)
+bool UCSimGame::IntegerField(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, int64 Min, int64 Max, int64 Default, int64& Out, FString& Error)
 {
     const TSharedPtr<FJsonValue> V = Body ? Body->TryGetField(Key) : nullptr;
     if (!V)
@@ -14,27 +22,43 @@ bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, 
         Out = Default;
         return true;
     }
-    if (V->IsNull())
-    {
-        Error = FString::Printf(TEXT("%s: null is not an id"), Key);
-        return false;
-    }
-    if (V->Type == EJson::String)
-    {
-        if (UCSim::ParseId(V->AsString(), Out)) return true;
-        Error = FString::Printf(TEXT("%s: not a decimal id (%s)"), Key, *V->AsString());
-        return false;
-    }
-    // A JSON number has already been rounded to a double by the parser (1.00000000000000001 arrives as 1.0): the token
-    // cannot be checked, so a number is never taken as an id.
-    Error = FString::Printf(TEXT("%s: an id is a decimal string (\"2\"), not a number"), Key);
+    FString Why;
+    if (UCCanon::FRpcPoseParser::Integer(V, Min, Max, Out, Why)) return true;
+    Error = FString::Printf(TEXT("%s: %s"), Key, *Why);
     return false;
+}
+
+bool UCSimGame::UnsignedField(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Max, uint64 Default, uint64& Out, FString& Error)
+{
+    const TSharedPtr<FJsonValue> V = Body ? Body->TryGetField(Key) : nullptr;
+    if (!V)
+    {
+        Out = Default;
+        return true;
+    }
+    FString Why;
+    if (UCCanon::FRpcPoseParser::Unsigned(V, Max, Out, Why)) return true;
+    Error = FString::Printf(TEXT("%s: %s"), Key, *Why);
+    return false;
+}
+
+bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Default, uint64& Out, FString& Error)
+{
+    // An id is a decimal string (a JSON number is not taken as one), read by the one reader.
+    const TSharedPtr<FJsonValue> V = Body ? Body->TryGetField(Key) : nullptr;
+    if (V && V->Type == EJson::Number)
+    {
+        Error = FString::Printf(TEXT("%s: an id is a decimal string (\"2\"), not a number"), Key);
+        return false;
+    }
+    return UnsignedField(Body, Key, MAX_uint64, Default, Out, Error);
 }
 
 #if SC_WITH_RPC
 #include "SCRpcJson.h"
 #include "Sim/UCSimCorpus.h"
 #include "Sim/UCSimSubsystem.h"
+#include "SCViewerSubsystem.h"
 #include "Engine/World.h"
 #include "HAL/PlatformTime.h"
 
@@ -96,8 +120,11 @@ public:
             uint64 Entity = 0;
             FString IdError;
             if (!UCSimGame::EntityId(B, TEXT("entity"), 1, Entity, IdError)) return Reply(Fail(IdError));
-            const uint64 Target = uint64(Num(B, TEXT("target_tick"), 0));
-            const uint32 Rc = S->Submit(K, Entity, int64(Num(B, TEXT("delta"), 0)), Target, A, Request);
+            uint64 Target = 0;
+            int64 Delta = 0;
+            if (!UCSimGame::UnsignedField(B, TEXT("target_tick"), MAX_uint64, 0, Target, IdError) || !UCSimGame::IntegerField(B, TEXT("delta"), MIN_int64, MAX_int64, 0, Delta, IdError))
+                return Reply(Fail(IdError));
+            const uint32 Rc = S->Submit(K, Entity, Delta, Target, A, Request);
             if (Rc != UC_OK) return Reply(Fail(FString::Printf(TEXT("uc_submit returned %s"), UCSim::CodeName(Rc))));
             TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
             O->SetBoolField(TEXT("ok"), A.code == UC_ACCEPTED);
@@ -111,32 +138,149 @@ public:
             if (const FUCSimRequest* Q = S->FindRequest(Entity, Request)) O->SetNumberField(TEXT("target_tick"), double(Q->TargetTick));
             Reply(O);
         });
+        // WP-F9 §3.6: ad hoc ships at canonical poses (the caller is an input source, logged as such; never an Unreal
+        // transform). {vehicle, frame, pos_mm: [x, y, z], orientation: [x, y, z, w] at 2^30 (all zeros: identity), id?
+        // (decimal string), rows?: [{kind: seat|door|lift, index, pilot}]} -> {session_epoch, placement, id}.
+        Out.Add(TEXT("/sim/ship/create"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
+            UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
+            if (!S || !S->HasSession()) return Reply(Fail(TEXT("no simulation session")));
+            // Review r4 #12: every integer of the body through the one parser (type, integrality and range checked); the pose
+            // is parsed once, and logged from what was parsed.
+            FString Error;
+            const TOptional<UCCanon::FCallerPose> Pose = UCCanon::FRpcPoseParser::Parse(B, Error);
+            if (!Pose) return Reply(Fail(Error));
+            int64 Frame = 0;
+            if (const TSharedPtr<FJsonValue> F = B ? B->TryGetField(TEXT("frame")) : nullptr)
+                if (FString Why; !UCCanon::FRpcPoseParser::Integer(F, 0, MAX_uint32, Frame, Why)) return Reply(Fail(TEXT("frame: ") + Why));
+            const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
+            TArray<UcShipResource> Rows;
+            const bool bRows = B && B->TryGetArrayField(TEXT("rows"), A);
+            if (bRows)
+                for (const TSharedPtr<FJsonValue>& V : *A)
+                {
+                    const TSharedPtr<FJsonObject> R = V->AsObject();
+                    if (!R) return Reply(Fail(TEXT("rows: objects")));
+                    UcShipResource Row = UCSim::Record<UcShipResource>();
+                    const FString Kind = Str(R, TEXT("kind"), TEXT("seat"));
+                    Row.kind = Kind == TEXT("seat") ? UC_SHIP_SEAT : Kind == TEXT("door") ? UC_SHIP_DOOR : Kind == TEXT("lift") ? UC_SHIP_LIFT : 0;
+                    int64 Index = 0;
+                    if (const TSharedPtr<FJsonValue> I = R->TryGetField(TEXT("index")))
+                        if (FString Why; !UCCanon::FRpcPoseParser::Integer(I, 0, MAX_uint32, Index, Why)) return Reply(Fail(TEXT("rows: index: ") + Why));
+                    Row.index = uint32(Index);
+                    Row.pilot = Flag(R, TEXT("pilot"), false) ? 1 : 0;
+                    Rows.Add(Row);
+                }
+            uint64 Requested = 0;
+            if (!UCSimGame::EntityId(B, TEXT("id"), 0, Requested, Error)) return Reply(Fail(Error));
+            uint64 Id = 0;
+            const FString Vehicle = Str(B, TEXT("vehicle"));
+            UE_LOG(LogTemp, Log, TEXT("UCSIM_SHIP_CREATE input=rpc vehicle=%s frame=%lld pos_mm=(%lld,%lld,%lld)"), *Vehicle, (long long)Frame,
+                   (long long)Pose->PosMm()[0], (long long)Pose->PosMm()[1], (long long)Pose->PosMm()[2]);
+            // Typed provenance (§5): the vehicle and frame from the content queries, the pose from the parser only.
+            const TOptional<UCCanon::FCanonContent> V = UCCanon::FContentReader::Vehicle(*S->GetSession(), Vehicle);
+            const TOptional<UCCanon::FCanonContent> F = UCCanon::FContentReader::Frame(*S->GetSession(), uint32(Frame));
+            if (!V || !F) return Reply(Fail(!V ? TEXT("no such vehicle") : TEXT("no such content frame")));
+            // An Unreal actor presents it when the vehicle has a prepared level (actor: false opts out; ue_cm places it).
+            TOptional<FTransform> At;
+            if (Flag(B, TEXT("actor"), !USCViewerSubsystem::CookedShipLevel(V->Id()).IsEmpty()))
+            {
+                FVector Where = FVector::ZeroVector;
+                if (B && B->TryGetArrayField(TEXT("ue_cm"), A) && A->Num() == 3) Where = FVector((*A)[0]->AsNumber(), (*A)[1]->AsNumber(), (*A)[2]->AsNumber());
+                At = FTransform(Where);
+            }
+            uint64 Token = 0;
+            {
+                UUCSimSubsystem::FLifecycleEntry Entry(*S, FUCSimRouteEntry::Key(), TEXT("/sim/ship/create")); // review r9 (S1): an allowed caller
+                Token = S->PlaceShipTyped(*V, *F, *Pose, bRows ? &Rows : nullptr, Requested, At, Flag(B, TEXT("fail_actor"), false), Error, Id);
+            }
+            if (!Token) return Reply(Fail(Error));
+            TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+            O->SetStringField(TEXT("session_epoch"), UCSim::IdString(S->SessionEpoch()));
+            O->SetStringField(TEXT("placement"), UCSim::IdString(Token));
+            O->SetStringField(TEXT("id"), UCSim::IdString(Id));
+            Reply(Okay(O));
+        });
+        // {session_epoch, placement} (decimal strings): teardown; another epoch's reference, or a token that resolves to
+        // nothing (Gone, Failed), is refused with status 409 and submits nothing.
+        Out.Add(TEXT("/sim/ship/destroy"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
+            UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
+            if (!S) return Reply(Fail(TEXT("no simulation subsystem")));
+            uint64 Epoch = 0, Token = 0;
+            FString Error;
+            if (!UCSimGame::EntityId(B, TEXT("session_epoch"), 0, Epoch, Error) || !UCSimGame::EntityId(B, TEXT("placement"), 0, Token, Error))
+                return Reply(Fail(Error));
+            bool bStarted = false, bHalted = false;
+            {
+                UUCSimSubsystem::FLifecycleEntry Entry(*S, FUCSimRouteEntry::Key(), TEXT("/sim/ship/destroy")); // review r9 (S1): an allowed caller
+                bStarted = S->DestroyShip(Epoch, Token, Error, &bHalted);
+            }
+            if (!bStarted)
+            {
+                // Review r10 #6 (I4): a halt (the teardown observed a terminal error) is the session's, not a stale reference.
+                TSharedRef<FJsonObject> O = Fail(Error);
+                O->SetNumberField(TEXT("status"), bHalted ? 503 : 409);
+                O->SetBoolField(TEXT("halted"), bHalted);
+                return Reply(O);
+            }
+            TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+            O->SetStringField(TEXT("placement"), UCSim::IdString(Token));
+            Reply(Okay(O));
+        });
         Out.Add(TEXT("/sim/wait"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S || !S->HasSession()) return Reply(Fail(TEXT("no simulation session")));
             uint64 Entity = 0;
             FString IdError;
             if (!UCSimGame::EntityId(B, TEXT("entity"), 1, Entity, IdError)) return Reply(Fail(IdError));
-            const uint64 Request = uint64(Num(B, TEXT("request"), 0));
-            const uint64 Tick = uint64(Num(B, TEXT("tick"), 0));
+            uint64 Request = 0, Tick = 0;
+            if (!UCSimGame::UnsignedField(B, TEXT("request"), MAX_uint64, 0, Request, IdError) || !UCSimGame::UnsignedField(B, TEXT("tick"), MAX_uint64, 0, Tick, IdError))
+                return Reply(Fail(IdError));
             if (!Request && !Tick) return Reply(Fail(TEXT("request (+ entity) or tick is needed")));
             if (Request && !S->FindRequest(Entity, Request)) return Reply(Fail(TEXT("not a request of this game instance")));
-            if (Request) S->PinRequest(Entity, Request); // kept until this wait answers (not evicted at capacity)
             const double Start = FPlatformTime::Seconds();
             // Tied to this session generation: after a restart the same ids name another session's requests.
             const uint64 Generation = S->Generation();
             TWeakObjectPtr<UUCSimSubsystem> Weak = S;
+            // Review r9 #17 (I4): the request stays pinned (not evicted at capacity) for exactly the deferred wait's life: the pin
+            // is released when the wait's closure goes, answered or dropped unanswered by the server's stop, and only in the
+            // session generation it pinned in (r7 #14: a replacement's map is never touched).
+            struct FWaitPin
+            {
+                TWeakObjectPtr<UUCSimSubsystem> Sim;
+                uint64 Entity = 0, Request = 0, Generation = 0;
+                ~FWaitPin()
+                {
+                    if (UUCSimSubsystem* S = Sim.Get(); S && Request && S->Generation() == Generation) S->UnpinRequest(Entity, Request);
+                }
+            };
+            const TSharedRef<FWaitPin> Pin = MakeShared<FWaitPin>();
+            if (Request && S->PinRequest(Entity, Request))
+            {
+                Pin->Sim = S;
+                Pin->Entity = Entity;
+                Pin->Request = Request;
+                Pin->Generation = Generation;
+            }
             // A receipt or tick is seen at the latch of a later frame (the request was made at this one).
-            Host.Defer(TEXT("/sim/wait"), Num(B, TEXT("timeout_s"), 10), [Weak, Entity, Request, Tick, Start, Generation](bool bTimedOut) -> TSharedPtr<FJsonObject> {
+            Host.Defer(TEXT("/sim/wait"), Num(B, TEXT("timeout_s"), 10), [Weak, Entity, Request, Tick, Start, Generation, Pin](bool bTimedOut) -> TSharedPtr<FJsonObject> {
                 UUCSimSubsystem* Sim = Weak.Get();
                 if (!Sim) return Fail(TEXT("the session went away"));
                 if (Sim->Generation() != Generation)
+                {
+                    // Review r7 #14: the request map is the replacement's now (reset at its adoption, its ids from one again):
+                    // this wait's pin went with the old map, and the replacement's records are not touched.
                     return Fail(FString::Printf(TEXT("the session was restarted (generation %llu, now %llu)"), (unsigned long long)Generation,
                                                 (unsigned long long)Sim->Generation()));
+                }
+                // Review r6 #10: settled once when its session closed (a fatal close keeps the generation) or is failing.
+                if (!Sim->HasSession() || Sim->IsFailPending())
+                {
+                    return Fail(FString::Printf(TEXT("its session closed (generation %llu%s)"), (unsigned long long)Generation,
+                                                Sim->IsFailPending() ? TEXT(", failing") : TEXT("")));
+                }
                 const FUCSimRequest* Q = Request ? Sim->FindRequest(Entity, Request) : nullptr;
                 const bool bReached = Request ? (Q && Q->Terminals > 0) : uint64(Sim->View().Tick) >= Tick;
                 if (!bReached && !bTimedOut) return nullptr;
-                if (Request) Sim->UnpinRequest(Entity, Request);
                 // A receipt lost across a publication-history gap is reported as such, not as a result.
                 const bool bUnknown = Q && Q->Terminal == UCSim::OutcomeUnknown;
                 TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
@@ -159,7 +303,8 @@ public:
         Out.Add(TEXT("/sim/driver"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S) return Reply(Fail(TEXT("no simulation subsystem")));
-            S->SetDriver(Flag(B, TEXT("on"), true));
+            const bool bOn = Flag(B, TEXT("on"), true);
+            if (S->SetDriver(bOn) != bOn) return Reply(Fail(TEXT("the scheduling driver runs on the toy session only (-UCSimToy, no bundle)")));
             TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
             O->SetBoolField(TEXT("driver"), S->IsDriving());
             Reply(Okay(O));
@@ -177,7 +322,10 @@ public:
         Out.Add(TEXT("/sim/stall"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S) return Reply(Fail(TEXT("no simulation subsystem")));
-            S->ScheduleStalls(Num(B, TEXT("ms"), 100), int32(Num(B, TEXT("count"), 1)), Num(B, TEXT("every_s"), 1));
+            int64 Count = 1;
+            FString Error;
+            if (!UCSimGame::IntegerField(B, TEXT("count"), 0, MAX_int32, 1, Count, Error)) return Reply(Fail(Error));
+            S->ScheduleStalls(Num(B, TEXT("ms"), 100), int32(Count), Num(B, TEXT("every_s"), 1));
             Reply(Okay(MakeShared<FJsonObject>()));
         });
         Out.Add(TEXT("/sim/debug"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
@@ -194,7 +342,12 @@ public:
         Out.Add(TEXT("/sim/restart"), [](const TSharedPtr<FJsonObject>&, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S) return Reply(Fail(TEXT("no simulation subsystem")));
-            if (!S->Restart()) return Reply(Fail(TEXT("the session did not open")));
+            bool bOpened = false;
+            {
+                UUCSimSubsystem::FLifecycleEntry Entry(*S, FUCSimRouteEntry::Key(), TEXT("/sim/restart")); // review r9 (S1): an allowed caller
+                bOpened = S->Restart();
+            }
+            if (!bOpened) return Reply(Fail(TEXT("the session did not open")));
             Reply(Okay(S->StateJson()));
         });
         Out.Add(TEXT("/sim/corpus"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost&, const ISCRpcHost::FReply& Reply) {

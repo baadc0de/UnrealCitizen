@@ -635,7 +635,7 @@ fn the_watermark_measured_in_a_bound_session() {
         {
             let mut h = host_of(s);
             for id in (1..=32).chain(41..=72) {
-                h.submit_pilot(id, 1, 1, 1);
+                h.submit_pilot(id, 1, 1, 1, false);
             }
         }
         let orders = |ids: std::ops::RangeInclusive<u64>, seq: u64, tick: u64, action: u32, dest: u32| {

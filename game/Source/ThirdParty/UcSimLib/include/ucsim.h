@@ -53,6 +53,18 @@
  *  zero) with the acting actor in the payload; command 23 is reserved. UcWalker, UcLiftState and
  *  UcAperture arrive with UcBuffers and UcPublication v3.4 (covered together); UcStatus v3.4 adds
  *  the walker diagnostics. UC_CAP_WALK_GRANTS (bit 18) is reserved for F8 Part B.
+ * Incarnations (UC_CAP_INCARNATION, WP-F9 section 4): uc_create_strict_with_pack opens the only
+ *  strict attachment (live, registrar and actor nonzero; its attach first releases the actor's own
+ *  legacy UC_SEAT and UC_LIFT leases). A strict actor may not use UC_SEAT, UC_LIFT or UC_POSE
+ *  (UC_INVALID at admission); its ship seats, doors and lifts are UC_SHIP_SEAT, UC_SHIP_DOOR and
+ *  UC_SHIP_LIFT under handles uc_registrar_register allocates per live ship incarnation (1 to
+ *  2^40 - 1, never reissued), ids (handle << 24) | index, only the exact registered rows.
+ *  uc_registrar_retire and detach release and remove everything under a handle. uc_create and
+ *  uc_create_with_pack always attach legacy. uc_stop returns UC_POISONED for a poisoned registrar.
+ *  uc_admitted_counts reports the session's admitted commands and its attachment's first grant
+ *  admissions. Content (UC_CAP_CONTENT, WP-F9 section 7.2): uc_content_count, uc_content_item and
+ *  uc_content_id describe vehicles, environments, destinations, bodies, seats and content frames;
+ *  pads (kind 3) are UC_UNSUPPORTED. UC_CAP_LOG (bit 23) is reserved for F9 Part B.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -68,6 +80,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <stddef.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#define UCSIM_ALIGNED(n) __declspec(align(n))
+#else
+#define UCSIM_ALIGNED(n) __attribute__((aligned(n)))
+#endif
 
 #define UC_ABI_VERSION 3
 
@@ -144,6 +161,24 @@
  */
 #define UC_CAP_WALK_GRANTS 262144
 
+/*
+ F9 (WP-F9 §4, §7.1): incarnation handles — `uc_create_strict_with_pack` (strict attachments), registration and
+ retirement of ship incarnations under handles (kinds `UC_SHIP_SEAT`, `UC_SHIP_DOOR`, `UC_SHIP_LIFT`, ids
+ `(handle << 24) | index`), detach retiring a strict attachment's handles, `uc_admitted_counts`, and `uc_stop`'s
+ `UC_POISONED` for a poisoned registrar.
+ */
+#define UC_CAP_INCARNATION 2097152
+
+/*
+ F9 (WP-F9 §7.2): the content queries `uc_content_count`, `uc_content_item` (`UcContentItem`) and `uc_content_id`.
+ */
+#define UC_CAP_CONTENT 4194304
+
+/*
+ F9 Part B (WP-F9 §18.1): the host command log. Reserved: never advertised by F9 PR 1.
+ */
+#define UC_CAP_LOG 8388608
+
 #define UC_SEAT 1
 
 #define UC_DOOR 2
@@ -159,6 +194,58 @@
 #define UC_POSE 7
 
 #define UC_LIFT 8
+
+/*
+ WP-F9 §4.1 (UC_CAP_INCARNATION): a registered ship incarnation's seat, door and lift, id `(handle << 24) | index`;
+ only strict attachments, only their own handles' exact registered rows.
+ */
+#define UC_SHIP_SEAT 9
+
+#define UC_SHIP_DOOR 10
+
+#define UC_SHIP_LIFT 11
+
+/*
+ WP-F9 §7.1: rows per registration (a per-call shape limit: above it UC_INVALID).
+ */
+#define UC_SHIP_ROWS_MAX 256
+
+/*
+ WP-F9 §7.2 (UC_CAP_CONTENT): content query kinds. Pads are F9 Part B's (UC_UNSUPPORTED until then).
+ */
+#define UC_CONTENT_VEHICLE 1
+
+#define UC_CONTENT_ENVIRONMENT 2
+
+#define UC_CONTENT_PAD 3
+
+#define UC_CONTENT_DESTINATION 4
+
+#define UC_CONTENT_BODY 5
+
+#define UC_CONTENT_SEAT 6
+
+#define UC_CONTENT_FRAME 7
+
+/*
+ UcContentItem.flags: a destination on its parent's surface.
+ */
+#define UC_CONTENT_ON_PARENT_SURFACE 1
+
+/*
+ UcContentItem.flags: reserved for a seat's pilot flag; zero in v3.0 (the content carries none).
+ */
+#define UC_CONTENT_SEAT_PILOT 2
+
+/*
+ UcContentItem.flags: a frame spins.
+ */
+#define UC_CONTENT_SPINS 4
+
+/*
+ UcContentItem.flags: reserved for "seat flag known"; zero in v3.0.
+ */
+#define UC_CONTENT_SEAT_FLAG_KNOWN 2147483648
 
 #define UC_USE 4
 
@@ -467,6 +554,16 @@
 #define UC_GRANT_VIEW_SIZE_V3_0 136
 
 #define UC_SEAT_SPEC_SIZE_V3_0 32
+
+/*
+ WP-F9 §7.1: a plain input array element, fixed for the major.
+ */
+#define UC_SHIP_RESOURCE_SIZE_V3_0 24
+
+/*
+ WP-F9 §7.2: an output record under the extension rule.
+ */
+#define UC_CONTENT_ITEM_SIZE_V3_0 120
 
 #define UC_FRAME_SIZE_V3_0 104
 
@@ -1146,6 +1243,55 @@ typedef struct UcSchedule {
 } UcSchedule;
 
 /*
+ One row of a ship incarnation's registration (WP-F9 §7.1, UC_CAP_INCARNATION), a plain input array element fixed
+ for the major: size exactly UC_SHIP_RESOURCE_SIZE_V3_0, version 3, kind UC_SHIP_SEAT, UC_SHIP_DOOR or UC_SHIP_LIFT,
+ index below 2^24 (a seat's pose index in its vehicle's complete pose array; a door's or lift's ordinal on the
+ prepared actor), pilot 0 or 1 (seats only), reserved zero. The row's id is (handle << 24) | index. Aligned to 8
+ bytes like every record (its fields alone would align it to 4).
+ */
+typedef struct UCSIM_ALIGNED(8) UcShipResource {
+  uint32_t size;
+  uint32_t version;
+  uint32_t kind;
+  uint32_t index;
+  uint32_t pilot;
+  uint32_t reserved;
+} UcShipResource;
+
+/*
+ A signed 128-bit integer as two little-endian words (WP-F9 §7.2): value = hi × 2^64 + lo.
+ */
+typedef struct UcI128 {
+  uint64_t lo;
+  int64_t hi;
+} UcI128;
+
+/*
+ One content item (WP-F9 §7.2, UC_CAP_CONTENT), an output record under the extension rule. kind and index name it;
+ frame: an environment's binding content frame (0: no frame binds it), a destination's, body's or pad's frame, a
+ frame's own id; owner: a seat's vehicle ordinal, a pad's environment ordinal, a frame's parent; flags:
+ UC_CONTENT_*; local: a seat's index in its vehicle's complete pose array; resource: a pad's content resource id;
+ value_mm: a body's reference radius and atmosphere height (floor mm); translation: an i128 per axis in s-units as
+ (lo, hi) words (a frame's exact translation in its parent; a pad's position); orientation: a frame's static
+ orientation at 2^30 (a spinning frame's at tick 0; a pad's in its frame). Every field is copied or exactly derived
+ from the session's content.
+ */
+typedef struct UcContentItem {
+  uint32_t size;
+  uint32_t version;
+  uint32_t kind;
+  uint32_t index;
+  uint32_t frame;
+  uint32_t owner;
+  uint32_t flags;
+  uint32_t local;
+  uint64_t resource;
+  int64_t value_mm[2];
+  struct UcI128 translation[3];
+  int32_t orientation[4];
+} UcContentItem;
+
+/*
  Negotiated bootstrap prefix followed by complete function pointer slots in declaration order.
  */
 typedef struct UcApi {
@@ -1200,6 +1346,29 @@ typedef struct UcApi {
   uint32_t (*schedule)(struct UcSession *session, struct UcSchedule *out);
   uint32_t (*registrar_seats)(uint64_t token, const struct UcSeatSpec *seats, uint32_t count);
   uint32_t (*lane_receipt)(struct UcSession *session, uint64_t lane, struct UcReceipt *out);
+  uint32_t (*create_strict_with_pack)(const struct UcConfig *config,
+                                      const uint8_t *bytes,
+                                      uint32_t len,
+                                      struct UcSession **out);
+  uint32_t (*registrar_register)(struct UcSession *session,
+                                 uint64_t ship,
+                                 uint64_t generation,
+                                 const struct UcShipResource *rows,
+                                 uint32_t count,
+                                 uint64_t *handle);
+  uint32_t (*registrar_retire)(struct UcSession *session, uint64_t ship, uint64_t generation);
+  uint32_t (*admitted_counts)(struct UcSession *session, uint64_t *commands, uint64_t *grants);
+  uint32_t (*content_count)(struct UcSession *session, uint32_t kind, uint32_t *out);
+  uint32_t (*content_item)(struct UcSession *session,
+                           uint32_t kind,
+                           uint32_t index,
+                           struct UcContentItem *out);
+  uint32_t (*content_id)(struct UcSession *session,
+                         uint32_t kind,
+                         uint32_t index,
+                         uint8_t *bytes,
+                         uint32_t capacity,
+                         uint32_t *required);
 } UcApi;
 
 #ifdef __cplusplus
@@ -1240,6 +1409,97 @@ uint32_t uc_create_with_pack(const struct UcConfig *config,
                              const uint8_t *bytes,
                              uint32_t len,
                              struct UcSession **out);
+
+/*
+ WP-F9 §7.1 (UC_CAP_INCARNATION): uc_create_with_pack's contract, plus mode UC_LIVE and a nonzero registrar and
+ actor (else UC_INVALID, the handle null). The only way to open a strict attachment: its actor may not use UC_SEAT,
+ UC_LIFT or UC_POSE, its ship resources are UC_SHIP_* under its own handles, and the attach first releases the actor's
+ own legacy UC_SEAT and UC_LIFT leases. uc_create and uc_create_with_pack always attach legacy.
+
+ # Safety
+ As uc_create_with_pack.
+ */
+uint32_t uc_create_strict_with_pack(const struct UcConfig *config,
+                                    const uint8_t *bytes,
+                                    uint32_t len,
+                                    struct UcSession **out);
+
+/*
+ WP-F9 §4.1, §7.1: register ship incarnation (ship, generation), live in this strict session, with exactly `rows`
+ (0 to UC_SHIP_ROWS_MAX distinct (kind, index) pairs); atomic: on UC_OK the new handle is written, else nothing
+ changes. UC_INVALID for a legacy session, a dead incarnation, a second registration or a broken row; UC_FULL at a
+ registrar capacity; UC_UNSUPPORTED unbound; UC_BUSY retries.
+
+ # Safety
+ Use a live handle. For nonzero `count`, `rows` must be an aligned array of `count` initialized rows; `handle`
+ exclusively writable storage for one u64 (null or misaligned: UC_INVALID, nothing changes).
+ */
+uint32_t uc_registrar_register(struct UcSession *session,
+                               uint64_t ship,
+                               uint64_t generation,
+                               const struct UcShipResource *rows,
+                               uint32_t count,
+                               uint64_t *handle);
+
+/*
+ WP-F9 §4.4, §7.1: retire this session's handle for (ship, generation): none is a no-op (UC_OK); the incarnation
+ still live in this session is UC_INVALID; else every lease held under it is released (a held seat stands its
+ holder) and everything under the handle removed. Nonblocking: UC_BUSY changes nothing; retry.
+
+ # Safety
+ Use a live handle.
+ */
+uint32_t uc_registrar_retire(struct UcSession *session,
+                             uint64_t ship,
+                             uint64_t generation);
+
+/*
+ WP-F9 §5, §7.1: the caller commands this session's host admitted (UC_ACCEPTED), and the grant requests the registrar
+ first admitted for this session's attachment (0 unbound; an exact retry is not counted), each counted at admission.
+ Both written, or neither.
+
+ # Safety
+ Use a live handle; both outputs exclusively writable storage for one u64 (null or misaligned: UC_INVALID).
+ */
+uint32_t uc_admitted_counts(struct UcSession *session,
+                            uint64_t *commands,
+                            uint64_t *grants);
+
+/*
+ WP-F9 §7.2 (UC_CAP_CONTENT): the number of items of a content kind (UC_CONTENT_*). Pads: UC_UNSUPPORTED.
+
+ # Safety
+ Use a live handle; `out` aligned, exclusively writable storage for one u32.
+ */
+uint32_t uc_content_count(struct UcSession *session,
+                          uint32_t kind,
+                          uint32_t *out);
+
+/*
+ WP-F9 §7.2: one content item by the output-prefix rule; UC_INVALID out of range.
+
+ # Safety
+ Use a live handle; `out` an aligned UcContentItem whose size is set.
+ */
+uint32_t uc_content_item(struct UcSession *session,
+                         uint32_t kind,
+                         uint32_t index,
+                         struct UcContentItem *out);
+
+/*
+ WP-F9 §7.2: a content item's id, UTF-8 without a terminator. `*required` is its length; UC_TOO_SMALL (writing only
+ `*required`) when `capacity` is below it. A sizing call passes `bytes` null and `capacity` 0.
+
+ # Safety
+ Use a live handle; `required` aligned writable storage for one u32; for nonzero `capacity`, `bytes` exclusively
+ writable for `capacity` bytes.
+ */
+uint32_t uc_content_id(struct UcSession *session,
+                       uint32_t kind,
+                       uint32_t index,
+                       uint8_t *bytes,
+                       uint32_t capacity,
+                       uint32_t *required);
 
 /*
  Remote admission is unsupported in this local implementation.
@@ -1310,7 +1570,9 @@ uint32_t uc_schedule(struct UcSession *session,
 uint32_t uc_stop(struct UcSession *session);
 
 /*
- Detach callers before passing exclusive ownership. Stops, joins all workers, then releases the handle. Never reuse the pointer.
+ Detach callers before passing exclusive ownership. Stops, joins all workers, detaches the actor from its registrar, then
+ releases the handle. Never reuse the pointer. `UC_POISONED`: the registrar was poisoned, so the detach ran no cleanup (the
+ handle is released all the same).
 
  # Safety
  Pass a live handle returned by `uc_create` exactly once. All other calls using
@@ -1449,6 +1711,11 @@ uint32_t uc_grant_read(struct UcSession *session,
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #define UCSIM_ASSERT _Static_assert
 #endif
+#if defined(__cplusplus)
+#define UCSIM_ALIGNOF alignof
+#else
+#define UCSIM_ALIGNOF _Alignof
+#endif
 #ifdef UCSIM_ASSERT
 UCSIM_ASSERT(sizeof(struct UcConfig) == 128, "UcConfig size");
 UCSIM_ASSERT(sizeof(struct UcSeatSpec) == 32, "UcSeatSpec size");
@@ -1543,10 +1810,34 @@ UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");
 UCSIM_ASSERT(sizeof(struct UcCorpusCommand) == 184, "UcCorpusCommand size");
 UCSIM_ASSERT(sizeof(struct UcSchedule) == 72, "UcSchedule size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 304, "UcApi size");
+UCSIM_ASSERT(sizeof(struct UcApi) == 360, "UcApi size");
+UCSIM_ASSERT(offsetof(struct UcApi, lane_receipt) == 296, "lane_receipt slot");
+UCSIM_ASSERT(offsetof(struct UcApi, create_strict_with_pack) == 304, "F9 PR 1 slots after lane_receipt");
+UCSIM_ASSERT(offsetof(struct UcApi, registrar_register) == 312, "registrar_register slot");
+UCSIM_ASSERT(offsetof(struct UcApi, registrar_retire) == 320, "registrar_retire slot");
+UCSIM_ASSERT(offsetof(struct UcApi, admitted_counts) == 328, "admitted_counts slot");
+UCSIM_ASSERT(offsetof(struct UcApi, content_count) == 336, "content_count slot");
+UCSIM_ASSERT(offsetof(struct UcApi, content_item) == 344, "content_item slot");
+UCSIM_ASSERT(offsetof(struct UcApi, content_id) == 352, "content_id slot");
+UCSIM_ASSERT(sizeof(struct UcShipResource) == 24, "UcShipResource size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcShipResource) == 8, "UcShipResource alignment");
+UCSIM_ASSERT(offsetof(struct UcShipResource, kind) == 8, "ship resource kind");
+UCSIM_ASSERT(offsetof(struct UcShipResource, index) == 12, "ship resource index");
+UCSIM_ASSERT(offsetof(struct UcShipResource, pilot) == 16, "ship resource pilot");
+UCSIM_ASSERT(sizeof(struct UcI128) == 16, "UcI128 size");
+UCSIM_ASSERT(sizeof(struct UcContentItem) == 120, "UcContentItem size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcContentItem) == 8, "UcContentItem alignment");
+UCSIM_ASSERT(offsetof(struct UcContentItem, frame) == 16, "content item frame");
+UCSIM_ASSERT(offsetof(struct UcContentItem, flags) == 24, "content item flags");
+UCSIM_ASSERT(offsetof(struct UcContentItem, local) == 28, "content item local");
+UCSIM_ASSERT(offsetof(struct UcContentItem, resource) == 32, "content item resource");
+UCSIM_ASSERT(offsetof(struct UcContentItem, value_mm) == 40, "content item values");
+UCSIM_ASSERT(offsetof(struct UcContentItem, translation) == 56, "content item translation");
+UCSIM_ASSERT(offsetof(struct UcContentItem, orientation) == 104, "content item orientation");
 UCSIM_ASSERT(offsetof(struct UcApi, create) == 144, "bootstrap prefix");
 UCSIM_ASSERT(offsetof(struct UcCommandHeader, entity) == 16, "command prefix");
 UCSIM_ASSERT(((UC_QUANTUM_REFUSAL_TAG << 32) | 1) == UINT64_C(0x0000001500000001), "quantum refusal 1");
 #undef UCSIM_ASSERT
 #endif
+#undef UCSIM_ALIGNOF
 #endif

@@ -13,6 +13,11 @@ uc-core = { path = "../uc-core" }
 uc-protocol = { path = "../uc-protocol" }
 blake3 = "1.8"
 
+[features]
+# WP-F9 §4.3: `ucsim::fixtures` (the privately stepped offline strict fixture and white-box registrar helpers) for
+# uc-conformance's incarnation corpus. Never enabled for the library the game loads.
+fixtures = []
+
 [dev-dependencies]
 # The built-in bundles' generators and the checkpoint tests parse the uc-pack fixtures (test only, review r3).
 serde_json.workspace = true

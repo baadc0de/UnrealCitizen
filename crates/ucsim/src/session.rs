@@ -1,4 +1,5 @@
-//! Session lifetime, exclusive tick ownership, and independent monotonic deadlines.
+//! Session lifetime, exclusive tick ownership, and independent monotonic deadlines. WP-F9 §4.2: a bound session takes
+//! its pilot authority by its attachment's mode — a strict session only from the handles it registered.
 use crate::{
     host::{Host, Publication},
     records::*,
@@ -22,6 +23,9 @@ static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct Shared {
     start: Instant,
     pub host: Mutex<Host>,
+    /// The session's content (immutable for its lifetime): the content queries read it without the host lock, so they
+    /// never compete with a step (WP-F9 §7.2; holistic review F9-2).
+    pub content: Arc<uc_rules::Content>,
     pub binding: Option<crate::registrar::Binding>,
     pub mode: u32,
     pub stopped: AtomicBool,
@@ -44,6 +48,33 @@ impl Shared {
     }
     pub fn step(&self, host: &mut Host) -> Result<(), u32> {
         host.step(self.now())?;
+        if let Some(binding) = self.binding.as_ref().filter(|b| b.strict) {
+            // WP-F9 §4.2, strict: only the ships this session registered, each read from its handle's ShipFlight; no
+            // floor; transitions coalesced by (ship, generation). A ship it has not registered gets no transition.
+            // The handles' ShipFlight leases are read in the same locked step that advances the registrar (holistic
+            // review F9-4): no per-ship try-lock, so a busy registrar never makes a pilot transition slip a tick.
+            use uc_rules::grants::Resource::ShipFlight;
+            let ships: Vec<(u64, u64, u64, u64)> = host
+                .world
+                .entities()
+                .iter()
+                .filter_map(|(id, e)| {
+                    let s = e.ship.as_ref()?;
+                    let h = *host.handles.get(&(id.0, u64::from(e.generation)))?;
+                    Some((id.0, u64::from(e.generation), s.pilot.epoch, h))
+                })
+                .collect();
+            let reads: Vec<_> = ships.iter().map(|&(.., h)| ShipFlight(h)).collect();
+            let leases = binding
+                .registrar
+                .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?, &reads);
+            for ((ship, generation, epoch, _), l) in ships.into_iter().zip(leases) {
+                if l.epoch > epoch {
+                    host.submit_pilot(ship, generation, l.holder, l.epoch, true);
+                }
+            }
+            return Ok(());
+        }
         if let Some(binding) = &self.binding {
             // Trusted pilot input (WP-F4 §3): a FlightControl transition newer than a ship's pilot epoch, and newer than
             // the lease its destroyed predecessor held, is applied by the host at the next tick. A renewal keeps the
@@ -71,7 +102,7 @@ impl Shared {
                     && l.epoch > epoch
                     && l.epoch > floor
                 {
-                    host.submit_pilot(ship, generation, l.holder, l.epoch);
+                    host.submit_pilot(ship, generation, l.holder, l.epoch, false);
                 }
             }
         }
@@ -132,14 +163,16 @@ impl UcSession {
     pub(crate) fn new(
         config: UcConfig,
         content: Arc<uc_rules::Content>,
+        strict: bool,
     ) -> Result<Box<Self>, u32> {
         let epoch = NEXT_EPOCH
             .try_update(SeqCst, SeqCst, |n| n.checked_add(1))
             .map_err(|_| UC_INVALID)?;
         let shared = Arc::new(Shared {
             start: Instant::now(),
+            content: content.clone(),
             host: Mutex::new(Host::new(config, content, epoch)?),
-            binding: crate::registrar::Binding::open(config)?,
+            binding: crate::registrar::Binding::open(config, strict)?,
             mode: config.mode,
             stopped: AtomicBool::new(false),
             terminal: AtomicU32::new(0),
@@ -196,20 +229,35 @@ impl UcSession {
             w.thread().unpark();
         }
     }
-    pub(crate) fn stop(&self) {
+    /// Stop: `UC_POISONED` when the bound registrar is poisoned, so the detach cleanup cannot be trusted (WP-F9 §4.5);
+    /// the session stops either way. The answer is taken after the waits (review r5 #5): from the registrar lock the
+    /// cancellation acquires, and a final look at the registrar once every lock has been waited for.
+    pub(crate) fn stop(&self) -> Result<(), u32> {
         self.request_stop();
+        let mut cancelled = Ok(());
         // A poisoned guard may hold a partially mutated host. Teardown can
         // always join the workers without trying to publish that state.
-        let Ok(mut host) = self.shared.host.lock() else {
-            return;
-        };
-        if self.shared.terminal.load(SeqCst) == 0 {
+        if let Ok(mut host) = self.shared.host.lock()
+            && self.shared.terminal.load(SeqCst) == 0
+        {
             host.cancel(self.shared.now());
             if let Some(binding) = &self.shared.binding {
-                binding.registrar.stop(binding.actor);
+                cancelled = binding.registrar.stop(binding.actor);
             }
         }
+        if self.shared.binding.as_ref().is_some_and(|b| b.registrar.poisoned()) {
+            return Err(UC_POISONED);
+        }
+        cancelled
     }
+    /// Stop and join every worker (destroy and drop).
+    pub(crate) fn join_workers(&mut self) {
+        self.request_stop();
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+    }
+
     pub(crate) fn sample(&self) -> Result<UcSendSample, u32> {
         if self.shared.mode != UC_LIVE {
             return Err(UC_UNSUPPORTED);
@@ -226,10 +274,7 @@ impl UcSession {
 }
 impl Drop for UcSession {
     fn drop(&mut self) {
-        self.request_stop();
-        for w in self.workers.drain(..) {
-            let _ = w.join();
-        }
+        self.join_workers();
     }
 }
 

@@ -89,8 +89,8 @@ Other published sizes on `main`, each the record's only size (`_V3_0`): `UcAdmis
 `UcCommand` is 176 bytes (an 80-byte header and a 96-byte payload); the payloads the header asserts: `UcWalk` 72,
 `UcDoorOrder` 24, `UcLiftCall` 24. `UC_CHECKPOINT_MAX_BYTES` is 405,289,256.
 
-Planned records: `UcShipResource` 24 and `UcContentItem` 120 (WP-F9 PR 1); `UcLogEntry` (WP-F9 Part B, size with its
-PR).
+`UcShipResource` 24 and `UcContentItem` 120, both 8-byte aligned (WP-F9 PR 1, #116, Merged; size, offsets and alignment asserted in `lib.rs` and `ucsim.h`; `UcShipResource` declares its alignment, `#[repr(C, align(8))]` and `UCSIM_ALIGNED(8)`, since its `u32` fields alone align it to 4).
+Planned: `UcLogEntry` (WP-F9 Part B, size with its PR).
 
 Return codes (`records.rs`): `UC_OK` 0, `UC_INVALID` 1, `UC_UNSUPPORTED` 2, `UC_BUSY` 3, `UC_TOO_SMALL` 4, `UC_RESYNC` 5,
 `UC_NO_DATA` 6, `UC_STOPPED` 7, `UC_PANIC` 8, `UC_POISONED` 9, `UC_INCOMPATIBLE` 10, `UC_BAD_FP_MODE` 11 (#105). 12 is
@@ -124,9 +124,9 @@ powers of two and pairwise disjoint. Library capabilities: `uc_get_api` advertis
 | 18 | 262,144 | `UC_CAP_WALK_GRANTS` | WP-F8 PR 3 | #107 defines it, never advertises it | Reserved |
 | 19 | 524,288 | `UC_CAP_LANDING` | WP-F7 PR 2 | — | Planned, fixed (WP-F7 "Numbering") |
 | 20 | 1,048,576 | WP-F7's second bit, "if it ever needs" one; WP-F7 says it does not | WP-F7 | — | Planned, fixed; unnamed (open item 3) |
-| 21 | 2,097,152 | `UC_CAP_INCARNATION` | WP-F9 PR 1 | — | Planned, fixed (WP-F9 "Numbering") |
-| 22 | 4,194,304 | `UC_CAP_CONTENT` | WP-F9 PR 1 | — | Planned, fixed |
-| 23 | 8,388,608 | `UC_CAP_LOG` (reserved by WP-F9 PR 1 for its Part B, never advertised by PR 1) | WP-F9 Part B | — | Planned, fixed |
+| 21 | 2,097,152 | `UC_CAP_INCARNATION` | WP-F9 PR 1 | #116 | Merged |
+| 22 | 4,194,304 | `UC_CAP_CONTENT` | WP-F9 PR 1 | #116 | Merged |
+| 23 | 8,388,608 | `UC_CAP_LOG` (WP-F9 Part B's; #116 defines it, never advertises it) | WP-F9 Part B | #116 | Reserved |
 | 24–63 | — | — | — | — | Free |
 
 ## 4. Command kinds (`UcCommandHeader.kind`) and refusal tags
@@ -228,22 +228,23 @@ Defined in `crates/ucsim/src/records.rs`. The `kind` of `uc_grant_submit` and `u
 | 6 | `UC_CONTACT_GROUP` (the reserved claim of `docs/04` §2.3) | WP-N5 | #79 | Merged |
 | 7 | `UC_POSE` (its `Use` samples are retired under `UC_CAP_WALK_GRANTS`, WP-F8 PR 3) | WP-N5 | #79 | Merged |
 | 8 | `UC_LIFT` | WP-N5b | #84 | Merged |
-| 9 | `UC_SHIP_SEAT` | WP-F9 PR 1 | — | Planned, first merge |
-| 10 | `UC_SHIP_DOOR` | WP-F9 PR 1 | — | Planned, first merge |
-| 11 | `UC_SHIP_LIFT` | WP-F9 PR 1 | — | Planned, first merge |
+| 9 | `UC_SHIP_SEAT` | WP-F9 PR 1 | #116 | Merged |
+| 10 | `UC_SHIP_DOOR` | WP-F9 PR 1 | #116 | Merged |
+| 11 | `UC_SHIP_LIFT` | WP-F9 PR 1 | #116 | Merged |
 | 12 | — | — | — | Free |
 
 Grant operations: claim 2 and release 3 (the command kinds' values), `UC_USE` 4, `UC_RENEW` 5, `UC_SET` 6. 7 is free.
 
-Content-query kinds (`UcContentItem.kind`, a separate space; WP-F9 PR 1, Planned): 1 vehicle, 2 environment, 3 pad
+Content-query kinds (`UcContentItem.kind`, a separate space; WP-F9 PR 1, #116, Merged): 1 vehicle, 2 environment, 3 pad
 (answered from WP-F9 Part B), 4 destination, 5 body, 6 seat, 7 content frame.
 
 ## 8. `UcApi` function slots
 
 Defined in `crates/ucsim/src/lib.rs` (`struct UcApi`, declaration order). The table starts with 16 bytes (`size`,
-`version`, `capabilities`) and `toy_config` (128 bytes); slots are 8 bytes each from offset 144. `sizeof(UcApi)` = 304
-and `offsetof(UcApi, create)` = 144 are asserted in the header (`crates/ucsim/cbindgen.toml`); the other offsets of
-slots 2–20 below follow from the declaration order and the asserted total, and are not asserted one by one.
+`version`, `capabilities`) and `toy_config` (128 bytes); slots are 8 bytes each from offset 144. `sizeof(UcApi)` = 360
+(304 before #116), `offsetof(UcApi, create)` = 144 and the offsets of slots 20–27 are asserted in the header
+(`crates/ucsim/cbindgen.toml`); the other offsets of slots 2–19 follow from the declaration order and the asserted
+total, and are not asserted one by one.
 
 | # | Offset | Slot | Owner | PR | Status |
 |---:|---:|---|---|---|---|
@@ -256,7 +257,7 @@ slots 2–20 below follow from the declaration order and the asserted total, and
 | 18 | 280 | `schedule` | WP-N1b | #83 | Merged |
 | 19 | 288 | `registrar_seats` | WP-N5b | #84 | Merged |
 | 20 | 296 | `lane_receipt` | WP-F1 | #92 | Merged |
-| 21–27 | 304–352 | `create_strict_with_pack`, `registrar_register`, `registrar_retire`, `admitted_counts`, `content_count`, `content_item`, `content_id` (`UcApi` becomes 360 bytes; each offset asserted on the branch) | WP-F9 PR 1 | — | Planned, first merge |
+| 21–27 | 304–352 | `create_strict_with_pack`, `registrar_register`, `registrar_retire`, `admitted_counts`, `content_count`, `content_item`, `content_id` (`UcApi` 360 bytes; each offset asserted in `cbindgen.toml`) | WP-F9 PR 1 | #116 | Merged |
 | next two | — | `log_control`, `log_read` | WP-F9 Part B | — | Planned |
 | next | — | a walking-sample read call | WP-F8 PR 3 | — | Planned (named in WP-F9 "Numbering" only) |
 

@@ -417,8 +417,14 @@ public:
      *  is the actor transform as given). */
     /** Level: a prepared level to stream for it (an obstacle's, as its record names it); empty: PreparedShipLevelFor. */
     int32 SpawnVehicleInstance(const FString& Entity, const FTransform& World, bool bRest = true, const FString& Level = FString());
-    /** Remove an extra instance (queued, loading or ready); id 0 (the loaded vehicle) is refused. */
+    /** Remove an extra instance (queued, loading or ready); id 0 (the loaded vehicle) is refused. An instance with an owner
+     *  (SetVehicleInstanceOwner: the application's identity ledger) is not removed here: its owner is asked to tear it down
+     *  (true: asked), and removes it through DestroyOwnedVehicleInstance (review r4 #3: /ship/despawn, sc.Vehicle.Destroy). */
     bool DestroyVehicleInstance(int32 Id);
+    /** The owner of instance Id: OnRemoveRequest runs instead of a removal DestroyVehicleInstance is asked for. */
+    void SetVehicleInstanceOwner(int32 Id, TFunction<void()> OnRemoveRequest) { InstanceOwners.Add(Id, MoveTemp(OnRemoveRequest)); }
+    /** The owner's own removal of instance Id (its owner dropped first). */
+    bool DestroyOwnedVehicleInstance(int32 Id);
     /** The loaded vehicle first, then every ready extra instance by id. */
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") TArray<ASCVehicle*> GetVehicles() const;
     /** Every instance with its state (queued and failed ones too); the loaded vehicle is id 0. */
@@ -429,6 +435,9 @@ public:
      *  ship's identity goes with its load request instead: LoadGarageVehicle, LoadPreparedEntity). It is given to the
      *  instance's actor when the actor is assigned (StampPlacementShipId) and dropped if the instance fails. */
     void SetPlacementShipId(int32 Id, uint64 ShipId) { if (ShipId) PlacementShipIds.Add(Id, ShipId); else PlacementShipIds.Remove(Id); }
+    /** Review r4 #4: the placement of instance Id is registered only after its actor is ready: the actor is stamped
+     *  ESCGrantGate::Registering when it is assigned (its seats, doors and lifts take no new claim until the owner opens it). */
+    void SetPlacementRegistering(int32 Id) { PlacementRegistering.Add(Id); }
     uint64 GetPlacementShipId(int32 Id) const { return PlacementShipIds.FindRef(Id); }
     /** Give slot Id's pending placement identity to Actor (now assigned to it) and consume it. */
     void StampPlacementShipId(int32 Id, ASCVehicle* Actor);
@@ -544,6 +553,8 @@ private:
     float SpaceSunLux = 8000.f;
     static constexpr float SpaceFillShare = 0.1f;
     TMap<int32, uint64> PlacementShipIds; // WP-N5b (SetPlacementShipId)
+    TSet<int32> PlacementRegistering;    // review r4 #4 (SetPlacementRegistering)
+    TMap<int32, TFunction<void()>> InstanceOwners; // review r4 #3 (SetVehicleInstanceOwner)
     FString EnvironmentFolder; // a package folder, or an archive object-container path (*.socpak)
     FString PreferredEnvironment; // what SetEnvironment asked for; EnvironmentFolder may be a larger hangar of its style
     bool bFitEnvironment = false;
