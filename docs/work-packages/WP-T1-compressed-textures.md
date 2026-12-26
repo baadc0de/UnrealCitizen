@@ -38,8 +38,9 @@ written mip, pixel format FourCC `DX10`. DX10: `resource_dimension = 3` (2D), `m
   or a block-compressed format whose **selected top mip** width or height is not a multiple of 4
   (including 1×1, 2×2 and odd sizes). Smaller tail mips remain valid; this alignment limit applies only
   to the top level. The bridge rejects packages with invalid mip counts or unaligned compressed tops too.
-- Normal flavour: the `_ddna` colour mips (BC5) only; the smoothness alpha is not in this file. Same
-  `texture_path_looks_normal_gloss` gate as the PNG loader.
+- Normal flavour: the `_ddna` colour mips (BC5) only; the smoothness alpha is not in this file. A texture that is not a
+  normal map to the game (two channels, or `_ddn` in the name) is not exported as one; one that is, in another format than
+  BC5, goes out as a PNG (WP-R5).
 - DDNA smoothness (the roughness derivation): the alpha mips, from the requested mip clamped to the alpha mips
   present, as one DDS (BC4 UNORM 80 / BC4 SNORM 81 / R8 61 per `alpha_mip_format_for_mip`); PNG as today when the
   written alpha mips do not share one format or a size does not match. Its `derived_textures[]` /
