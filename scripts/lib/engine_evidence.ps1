@@ -186,6 +186,16 @@ function Get-Downloads([string]$Engine) {
     return $sha1
 }
 
+# A file's name as the disk has it, which can differ from the one that finds it in upper and lower case: one that git has now under another spelling is git's.
+function Get-NameOnDisk([string]$Engine, [string]$File) {
+    $at = $Engine
+    foreach ($part in $File.Split('/')) {
+        $names = @([IO.Directory]::GetFileSystemEntries($at, $part) | ForEach-Object { [IO.Path]::GetFileName($_) } | Where-Object { $_ -eq $part })
+        $at += '\' + $(if ($names -ccontains $part) { $part } else { $names[0] })
+    }
+    return $at.Substring($Engine.Length + 1).Replace('\', '/')
+}
+
 # Whether a file beside such a project, which imports it, says what the generator writes: where this engine is, and nothing else.
 function Test-PluginProps([string]$Engine, [string]$File) {
     $says = [IO.File]::ReadAllText("$Engine\$File") -replace '>\s+<', '><'
@@ -264,7 +274,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
         $foreign = @($written.Keys | Where-Object { [IO.File]::Exists("$Engine\$_") })
         if ($foreign) {
             $tracked = New-Object 'Collections.Generic.HashSet[string]' ([string[]](Read-GitPath $Engine 'ls-files')), ([StringComparer]::Ordinal)
-            $foreign = @($foreign | Where-Object { -not $tracked.Contains($_) })
+            $foreign = @($foreign | Where-Object { -not $tracked.Contains($_) -and -not $tracked.Contains((Get-NameOnDisk $Engine $_)) })
             foreach ($f in $foreign) { $null = $new.Remove($f); $wrong.Add("$f is none of the commit's") }
             if ($foreign) {
                 $same = Test-FileHashes @($foreign | ForEach-Object { "$Engine\$_" }) @($foreign | ForEach-Object { $came[$_] })

@@ -186,6 +186,8 @@ function Invoke-Build {
     Clear-EngineEvidence $root 'build'
     if (-not $partial) {
         Assert-NothingBegun '-Build'
+        $current = Get-CurrentBranch
+        if ($current -ne $candidate -and $current -ne $branch) { throw "-Build: the checkout is on $current, and -Promote takes $candidate or $branch alone. -Merge checks $candidate out; a repair from elsewhere goes there with git -c core.hooksPath=none merge <commit>. (With -EngineTargets it builds any commit, without a record)" }
         Assert-NoneGoesBack '-Build (with -EngineTargets it builds any commit, without a record)' $head
     }
     Write-Host "ENGINE_SYNC build branch=$(Get-CurrentBranch) commit=$($head.Substring(0, 12))"
@@ -202,7 +204,7 @@ function Invoke-Build {
     }
     if ($before.Kept) { throw "-Build: $($before.Kept) was a download, is none of this commit's, and somebody has changed it. GitDependencies would leave it there and forget it: move it out of the engine, then -Build again" }
     if ($before.Downloads) {
-        throw "-Build: $($before.Downloads). Run $downloadTool with nothing else at work on the engine, then -Build again. It deletes and replaces files. One that it says was modified, or leaves as it is, delete first; one that is in git now it deletes too: git -c core.hooksPath=none restore <file>"
+        throw "-Build: $($before.Downloads). Run $downloadTool with nothing else at work on the engine, then -Build again. It deletes and replaces files. One that it says was modified, or leaves as it is, somebody has changed: move it out of the engine, then run it again. One that is in git now it deletes too: git -c core.hooksPath=none restore <file>"
     }
     if ($before.Differs) { Write-Host "ENGINE_SYNC NOTE: $($before.Differs). This build is for repairing; -Promote needs one of the committed tree" }
     # The libraries the projects' editor targets link, not in git: a fresh checkout has none. First, because they fail in
@@ -392,7 +394,7 @@ function Invoke-Promote {
         $null = Invoke-EngineGit @('push', '--no-follow-tags', $forkRemote, "${head}:$branchRef")
         Write-Host "ENGINE_SYNC pushed $branch to $forkRemote"
     }
-    else { Write-Host "ENGINE_SYNC not pushed (give -Push, or: git -C `"$Engine`" push $forkRemote $branch)" }
+    else { Write-Host "ENGINE_SYNC not pushed (-Promote -Push does that, on the owner's word)" }
     exit 0
 }
 
@@ -482,6 +484,10 @@ function Invoke-ReportOrMerge {
     if ($verseTemplates.Count) { Write-Host "ENGINE_SYNC SIGNAL Templates: $($verseTemplates.Count) Verse source files (first: $($verseTemplates[0])): a project template with Verse exists (a Verse pilot)" }
 
     $missing = Get-Missing $oursCommit
+    if ($missing -and $Upstream) {
+        $has = Get-EngineGitLine @('merge-base', $missing.Commit, $upstreamRef)
+        if (-not (Test-Ancestor $has $target)) { throw "$($missing.What) is at $(Get-Short $missing.Commit), which contains upstream through $(Get-Short $has): newer than $(Get-Short $target), or beside it. $branch only moves forward, so nothing that is promoted can stop at $(Get-Short $target)" }
+    }
     if ($missing) { Write-Host "ENGINE_SYNC $($missing.What) is at $(Get-Short $missing.Commit), which is no part of $ours ($(Get-Short $oursCommit)): $branch only moves forward" }
     if (-not $Merge) {
         if ($missing) {
