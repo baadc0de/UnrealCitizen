@@ -1,9 +1,8 @@
 # WP-F10 PR 2 §8, the writer checks of a terrain record that need the commandlet and the packaging script
 # (docs/work-packages/WP-F10-scenario.md §4), from the repository root, on a prepared scenario with terrain_mesh:
-#   1. A genuinely rebuilt writer: target/debug/scviewer.exe, built as prep builds it (the record's provenance.writer), kept
-#      aside, and
-#      `cargo build -p scviewer-cli --bin scviewer` run in a separate target directory (another executable: another
-#      BLAKE3); the repository's target/ is never touched (review r1).
+#   1. A genuinely rebuilt writer: target/debug/scviewer.exe (the record's provenance.writer), built as prep builds it and
+#      kept aside, and the same `cargo build -p scviewer-cli --bin scviewer` in a target directory of its own (another
+#      executable: another BLAKE3), which is deleted afterwards.
 #   2. -Check -SimPackCli=<rebuilt> is refused ("the writer changed") without regenerating: the log has no terrain-mesh and
 #      no scenario-verify child. -Check -SimPackCli=<prep's writer> and a plain -Check pass.
 #   3. package_showcase.ps1 -ListOnly -SimPackCli <prep's writer> passes; with the rebuilt one it fails, and so does a file
