@@ -6,7 +6,7 @@
 #   ... -Merge -Upstream <commit>    # ... up to a named upstream commit (when upstream's head does not build)
 #   <engine>\Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe
 #                                    # what git does not hold, as Setup.bat downloads it: Epic's tool, and it is run by hand, because it deletes and
-#                                    # replaces files. -Build says when it is needed
+#                                    # replaces files. -Build stops while something is left for it to do
 #   ... -Build                       # the Rust libraries, the engine's editor, both projects' editor targets, the fork's own tests
 #   scripts/ue_tests.ps1 -Full       # the gates are this repository's own (AGENTS.md "Testing"), run on the candidate
 #   ... -Promote [-Push]             # the candidate becomes the branch; a bundle and the pin are written; -Push sends it to the fork
@@ -169,25 +169,8 @@ $noHooks = '-c', "core.hooksPath=$root/out/engine-sync/no-hooks" # (there is no 
 # Before the first promotion there is only a candidate; -Promote then makes the branch.
 if (-not (Get-Commit $branchRef) -and -not (Get-Commit $candidateRef)) { throw "the engine checkout has neither $branch nor $candidate" }
 
-# What git does not hold has to be as this commit's manifests have it. The tool that downloads it is asked here (--dry-run), and never run.
-function Assert-Downloaded {
-    $tool = Join-Path $Engine 'Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe'
-    if (-not (Test-Path -LiteralPath $tool)) { throw "no GitDependencies.exe under $Engine (run Setup.bat there once)" }
-    $next = "Run $tool with nothing else at work on the engine, then -Build again. (It is what Setup.bat runs. It deletes and replaces downloaded files, also one that the merge brought into git: git restore that one. A file that you have changed it leaves, unless it is run with --force from the start)"
-    # (With another manifest, one less, or one whose plugin is gone, it would bring or delete what is not as this commit has it.)
-    $manifests = @(Read-Git $Engine @('status', '--porcelain', '--untracked-files=all', '--', '*.gitdeps.xml', '*.uplugin') | Where-Object { $_ -match '\.gitdeps\.xml"?$' -or $_ -match '^( D|D )' })
-    if ($manifests) { throw "-Build: the manifests of the engine's download are not as the commit has them: $($manifests[0].Trim()). Put that right first (git restore, or delete what is not the commit's)" }
-    $record = Read-DownloadRecord $Engine
-    # (What such a run has left unfinished the tool deletes even when it is only asked.)
-    if ($record | Where-Object { $_.Timestamp -eq 0 }) { throw "-Build: the last run of the engine's download has not completed it (it was cut off, or left a file as you have changed it). $next" }
-    Reset-ExitCode
-    $said = @(& $tool --dry-run "--root=$Engine" 2>&1 | ForEach-Object { "$_" })
-    if ($global:LASTEXITCODE -ne 0) { throw "-Build: GitDependencies --dry-run failed ($global:LASTEXITCODE): $(($said | Select-Object -Last 3) -join ' ')" }
-    $missing = @($said -cmatch '^(Add|Update) ' -replace '^\w+ ')
-    if ($missing) { throw "-Build: $($missing.Count) of the engine's downloads are not there as this commit has them (first: $($missing[0])). $next" }
-    $foreign = @(Get-ForeignDownloads $Engine (Get-Downloads $Engine) $record)
-    if ($foreign) { throw "-Build: the engine has $($foreign.Count) downloads that no manifest of this commit names (first: $($foreign[0])). $next" }
-}
+# What brings the engine's downloads to what a commit's manifest says. It is Epic's, it is what Setup.bat runs, and nothing here runs it: it deletes and replaces files.
+$downloadTool = Join-Path $Engine 'Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe'
 
 function Invoke-Build {
     # What is checked out is what is built: the candidate after -Merge, or the branch itself (a fresh machine).
@@ -196,10 +179,15 @@ function Invoke-Build {
     Write-Host "ENGINE_SYNC build branch=$(Get-CurrentBranch) commit=$($head.Substring(0, 12))"
     $logDir = Join-Path $root ("out\engine-sync\{0}-{1}" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $head.Substring(0, 12))
     $null = New-Item -ItemType Directory -Force -Path $logDir
-    Assert-Downloaded
-    Write-Host 'ENGINE_SYNC reading every file of the engine, to compare it with the commit (some minutes)'
-    $before = Get-EngineState $Engine -Read
-    if (-not $before) { throw '-Build: the files of the engine could not be read (above). Close what has them open, then -Build again. Nothing was built' }
+    $before = Get-EngineState $Engine
+    if ($before -and -not $before.Downloads) {
+        Write-Host 'ENGINE_SYNC reading every file of the engine, to compare it with the commit (some minutes)'
+        $before = Get-EngineState $Engine -Read
+    }
+    if (-not $before) { throw '-Build: the engine cannot be compared with its commit (above). Put that right, or close what has the file open, then -Build again. Nothing was built' }
+    if ($before.Downloads) {
+        throw "-Build: $($before.Downloads). Run $downloadTool with nothing else at work on the engine, then -Build again. It deletes and replaces files. One that it says was modified, or leaves as it is, delete first; one that is in git now it deletes too: git restore it"
+    }
     if ($before.Differs) { Write-Host "ENGINE_SYNC NOTE: $($before.Differs). This build is for repairing; -Promote needs one of the committed tree" }
     # The libraries the projects' editor targets link, not in git: a fresh checkout has none. First, because they fail in
     # a minute and the engine takes an hour.
@@ -510,7 +498,7 @@ function Invoke-ReportOrMerge {
         exit 2
     }
     if (-not (Test-Ancestor $target 'HEAD')) { throw 'git merge ended without a commit: look at the engine checkout (git status)' }
-    Write-Host "ENGINE_SYNC verdict=MERGED $behind upstream commits into $candidate; next: -Build, which says whether the engine's download has to run first"
+    Write-Host "ENGINE_SYNC verdict=MERGED $behind upstream commits into $candidate; next: $downloadTool, then -Build"
     exit 0
 }
 

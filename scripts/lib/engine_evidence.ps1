@@ -55,7 +55,7 @@ function Read-GitPath([string]$Repository, [string[]]$GitArgs) {
     return , @(foreach ($line in (Read-Git $Repository $GitArgs)) { if ($line.StartsWith('"')) { ConvertFrom-GitPath $line } else { $line } })
 }
 
-# What git does not track in the engine's folders is the commit's all the same when a tracked manifest names it (what Setup.bat
+# What git does not track in the engine's folders is the commit's all the same when its manifest names it (what Setup.bat
 # and GitDependencies download), and is nothing the build starts from when it is the build's own product. Only its place tells that:
 # Intermediate and Binaries directly beside a plugin's tracked descriptor or in a platform's folder; obj and bin directly beside a
 # tracked C# project (uatobj and uatbin where RunUAT builds it); Python's caches; the solution files that GenerateProjectFiles.bat and
@@ -134,7 +134,7 @@ function Get-UnseenChange([string]$Engine) {
     }
 }
 
-# GitDependencies' files are XML: the manifests, which name every download with its SHA-1, and its record of what it wrote. Read by .NET's
+# GitDependencies' files are XML: the manifest, which names every download with its SHA-1, and its record of what it wrote. Read by .NET's
 # serializer, so that what is no entry (one in a comment) is none here.
 function Read-DownloadXml([string]$Path, [string]$Type) {
     if (-not ('EngineEvidence.WorkingManifest' -as [type])) {
@@ -161,42 +161,26 @@ namespace EngineEvidence {
     catch { throw "${Path}: $($_.Exception.GetBaseException().Message)" }
     finally { $reader.Dispose() }
 }
-# Its record, for each file: name, content, time (0: not downloaded yet, the run was cut off). While there is none, the older tool's; and when that is not there, what
-# a run that was ended while it wrote the record has left beside it, which the next run takes. One that cannot be read is none to it.
-function Read-DownloadRecord([string]$Engine) {
-    $path = "$Engine\.uedependencies"
-    if (-not [IO.File]::Exists($path) -and ([IO.File]::Exists("$Engine\.ue4dependencies") -or [IO.File]::Exists("$Engine\.ue4dependencies.tmp"))) { $path = "$Engine\.ue4dependencies" }
-    if (-not [IO.File]::Exists($path)) { $path += '.tmp' }
-    if ([IO.File]::Exists($path)) { try { return Read-DownloadXml $path 'WorkingManifest' } catch { Write-Host "GitDependencies' record cannot be read, and is none to it: $($_.Exception.Message)" } }
-    return , @()
-}
-# The downloads of the commit, each with its SHA-1: what the manifests say that git tracks, the engine's (in the Build folder of a folder of the
-# root) and a plugin's (in the Build folder beside its descriptor), whose names begin at the plugin.
+# The downloads of the commit, each with its SHA-1: what its manifest says. GitDependencies goes by every manifest that it finds in the checkout, so this
+# one has to be as the commit has it, by its content, and the only one. (Upstream has no other, though the tool knows more places for them.)
+$engineManifest = 'Engine/Build/Commit.gitdeps.xml'
 function Get-Downloads([string]$Engine) {
+    $other = @((Read-GitPath $Engine 'ls-files', '--', '*.gitdeps.xml') + (Read-GitPath $Engine 'ls-files', '--others', '--', '*.gitdeps.xml') | Where-Object { $_ -cne $engineManifest })
+    if ($other) { throw "$($other[0]) is another manifest than $engineManifest, the only one that the scripts know" }
+    $committed = [string](Read-Git $Engine 'rev-parse', '--verify', "HEAD:$engineManifest")[0]
+    if (-not [IO.File]::Exists("$Engine\$engineManifest")) { throw "$engineManifest is not there: git restore it" }
+    $here = foreach ($raw in @('--no-filters'), @()) { [string](Read-Git $Engine (@('hash-object') + $raw + @('--', $engineManifest)))[0] }
+    if ($committed -notin $here) { throw "$engineManifest is not as the commit has it: git restore it" }
     $sha1 = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($manifest in (Read-GitPath $Engine 'ls-files', '--', '*.gitdeps.xml')) {
-        if ($manifest -notmatch '^(?<owner>.+/)Build/[^/.][^/]*$' -or -not [IO.File]::Exists("$Engine\$manifest")) { continue }
-        $owner = $Matches['owner']
-        if ($owner -notmatch '^[^/]+/$' -and -not [IO.Directory]::GetFiles("$Engine\$owner", '*.uplugin').Count) { continue }
-        $prefix = if ($owner -match '^[^/]+/$') { '' } else { $owner }
-        foreach ($file in (Read-DownloadXml "$Engine\$manifest" 'DependencyManifest')) {
-            if (-not $file.IsPlain()) { throw "$manifest has a name that is not a plain path below the engine: '$($file.Name)'" }
-            $sha1[$prefix + $file.Name.Replace('\', '/')] = $file.Hash
-        }
+    foreach ($file in (Read-DownloadXml "$Engine\$engineManifest" 'DependencyManifest')) {
+        if (-not $file.IsPlain()) { throw "$engineManifest has a name that is not a plain path below the engine: '$($file.Name)'" }
+        $sha1[$file.Name.Replace('\', '/')] = $file.Hash
     }
     return $sha1
 }
-# What the tool has downloaded and the commit does not have: upstream has dropped it, or a manifest that git does not track names it. (One that upstream
-# has taken into git since is the commit's.)
-function Get-ForeignDownloads([string]$Engine, $Downloads, $Record) {
-    $foreign = @($Record | ForEach-Object { $_.Name.Replace('\', '/') } | Where-Object { -not $Downloads.ContainsKey($_) -and [IO.File]::Exists("$Engine\$_") })
-    if (-not $foreign.Count) { return }
-    $tracked = New-Object 'Collections.Generic.HashSet[string]' ([string[]](Read-GitPath $Engine 'ls-files')), ([StringComparer]::OrdinalIgnoreCase)
-    $foreign | Where-Object { -not $tracked.Contains($_) }
-}
 
 # The engine checkout's commit, and why its sources are not that commit's ('' when they are): a changed tracked file, or a
-# file the commit does not know. $null when it is not a git checkout or cannot be read.
+# file the commit does not know. Downloads: that part of it which GitDependencies can put right. $null when it is not a git checkout or cannot be read.
 # A tracked file counts as unchanged while its time and size are those in git's index, a downloaded one while its time is that in
 # GitDependencies' record, which has no sizes. With -Read every tracked and every downloaded file is read instead: for a file that was
 # replaced and given the old one's time. That takes about two minutes, so -Build does it before it builds and -Promote before it promotes,
@@ -232,41 +216,51 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
         }
     }
     catch { Write-Host "the engine checkout cannot be read: $($_.Exception.Message)"; return $null }
-    # The downloads, wherever they lie: each as the tracked manifests have it. GitDependencies keeps a record of what it wrote (content
-    # and time of every file), which settles it for a file nobody touched since, as git's index does for the tracked ones (not with
-    # -Read); any other is read. One that is in its record and not there counts too, and one that the commit does not have; one that is not in the
-    # record was left out by Setup.bat (another platform's).
+    # The downloads, wherever they lie: each has to be there, as the manifest has it. GitDependencies keeps a record of what it wrote (content and time of
+    # every file), which settles it for a file nobody touched since, as git's index does for the tracked ones (not with -Read); any other is read. What
+    # it wrote and the commit does not have is no less wrong: upstream has dropped it, or it came by another manifest. Without the record nobody can tell.
+    $wrong = New-Object Collections.Generic.List[string]
     try {
         $wanted = Get-Downloads $Engine
-        $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
-        $record = Read-DownloadRecord $Engine
+        $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+        $record = try { Read-DownloadXml "$Engine\.uedependencies" 'WorkingManifest' } catch { }
+        if (-not $record) { $wrong.Add("GitDependencies' record of them, .uedependencies, is not there or cannot be read") }
         foreach ($file in $record) { $written[$file.Name.Replace('\', '/')] = "$($file.Hash) $($file.Timestamp)" }
-        foreach ($f in (Get-ForeignDownloads $Engine $wanted $record)) { $null = $new.Remove($f); $null = $new.Add("$f, a download that no manifest of the commit has") }
         $files = New-Object Collections.Generic.List[string]
         $hashes = New-Object Collections.Generic.List[string]
         foreach ($want in $wanted.GetEnumerator()) {
             $f = $want.Key
             $path = "$Engine\$f"
-            if (-not $Read -and $written.ContainsKey($f) -and $written[$f] -eq "$($want.Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $null = $new.Remove($f) }
-            elseif (-not [IO.File]::Exists($path)) { if ($written.ContainsKey($f)) { $null = $new.Add("$f, which is gone") } }
-            else { $files.Add($f); $hashes.Add($want.Value) }
+            $null = $new.Remove($f)
+            $by = ''
+            $known = $written.TryGetValue($f, [ref]$by)
+            if ($known) { $null = $written.Remove($f) }
+            if (-not [IO.File]::Exists($path)) { $wrong.Add("$f is not there") }
+            elseif ($Read -or -not $known -or $by -ne "$($want.Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $files.Add($f); $hashes.Add($want.Value) }
         }
         if ($files.Count) {
             $same = Test-FileHashes @($files | ForEach-Object { "$Engine\$_" }) $hashes.ToArray()
-            for ($i = 0; $i -lt $files.Count; $i++) { if ($same[$i]) { $null = $new.Remove($files[$i]) } else { $null = $new.Add($files[$i]) } }
+            for ($i = 0; $i -lt $files.Count; $i++) { if (-not $same[$i]) { $wrong.Add("$($files[$i]) is another file") } }
+        }
+        $foreign = @($written.Keys | Where-Object { [IO.File]::Exists("$Engine\$_") })
+        if ($foreign) {
+            $tracked = New-Object 'Collections.Generic.HashSet[string]' ([string[]](Read-GitPath $Engine 'ls-files')), ([StringComparer]::Ordinal)
+            foreach ($f in $foreign) { if (-not $tracked.Contains($f)) { $null = $new.Remove($f); $wrong.Add("$f is none of the commit's") } }
         }
     }
     catch { Write-Host "the engine's downloads cannot be read: $($_.Exception.Message)"; return $null }
+    $downloads = if ($wrong.Count) { "$($wrong.Count) of the engine's downloads are not as the commit has them (first: $($wrong[0]))" } else { '' }
     $differs = if ($changed.Count) { "$($changed.Count) tracked engine files are changed (first: $($changed[0].Trim()))" }
                elseif ($hidden.Count) { "$($hidden.Count) tracked engine files are hidden from git status or not checked out (git update-index --no-assume-unchanged / --no-skip-worktree, git sparse-checkout disable; first: $($hidden[0].Substring(2)))" }
                elseif ($twice) { "two files in one folder have names that differ in upper and lower case alone, which are one name here: $twice" }
+               elseif ($downloads) { $downloads }
                elseif ($new.Count) { "$($new.Count) files in the engine's folders are not the commit's (first: $(@($new)[0]))" }
                else { '' }
     if ($Read -and -not $differs) {
         try { $unseen = Get-UnseenChange $Engine } catch { Write-Host "the engine's files cannot be read: $($_.Exception.Message)"; return $null }
         if ($unseen) { $differs = "a tracked engine file is changed, which git status does not see (its time and size are the old ones): $unseen" }
     }
-    return [pscustomobject]@{ Commit = $commit; Differs = $differs }
+    return [pscustomobject]@{ Commit = $commit; Differs = $differs; Downloads = $downloads }
 }
 
 # This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not, and those

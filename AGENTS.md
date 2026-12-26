@@ -109,7 +109,7 @@ inherit for all Rust that touches the vendored crates).
   engine** (plan D24; `docs/work-packages/WP-U6-ue6-port.md`): checkout `C:\Users\bojan\UnrealEngine-6-src`, branch
   `scviewer/6.x`, registered as `UE_6_src` (the `.uproject`'s `EngineAssociation`). `scripts/engine_pin.json` names the
   engine commit this repository is built and tested against. **Upstream moves every day and is taken in only through
-  `scripts/engine_sync.ps1`**: a report (no switch), then `-Merge` into the candidate `scviewer/6.x-next`, the engine's own download when `-Build` asks for it, `-Build`,
+  `scripts/engine_sync.ps1`**: a report (no switch), then `-Merge` into the candidate `scviewer/6.x-next`, the engine's own download by hand (`-Build` stops without it), `-Build`,
   the gates, `-Promote`; never a rebase, never GitHub's "Sync fork". An engine commit of ours goes on the candidate
   and is promoted the same way; the new pin is committed here in the pull request that needed it. `-Push` sends the branch
   to the owner's private GitHub fork `baadc0de/UnrealEngine` (remote `fork`; `scviewer/5.9` and `5.9-base` there keep the
