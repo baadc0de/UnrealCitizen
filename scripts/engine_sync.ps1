@@ -75,7 +75,7 @@ $forkRepository = 'https://github.com/baadc0de/UnrealEngine'
 # In full, so that git takes no tag or remote of the same name for one of them.
 $branchRef = "refs/heads/$branch"
 $candidateRef = "refs/heads/$candidate"
-$upstreamRef = "refs/remotes/$upstreamRemote/$upstreamBranch"
+$upstreamRef = "refs/engine-sync/$upstreamBranch" # what is upstream's, here: only Update-Upstream writes it (origin/ue6-main stays what it was when the remote's address changes)
 $noCommit = '0' * 40 # for update-ref: the ref must not exist
 
 # git in the engine checkout: its lines as an array; throws on a non-zero exit unless -AllowFail (then see $global:LASTEXITCODE).
@@ -157,7 +157,7 @@ function Assert-Remote([string]$Name, [string]$Repository, [switch]$ToPush) {
         $leadsTo = @(Invoke-EngineGit (@('remote', 'get-url') + $direction + @('--all', $Name)) | ForEach-Object { Get-Repository $_ })
         if ($leadsTo.Count -ne 1 -or $leadsTo[0] -ne (Get-Repository $Repository)) {
             # (Not where it leads instead: an address can hold a password or a token.)
-            throw "the engine checkout's remote '$Name' $(if ($direction.Count) { 'pushes' } else { 'leads' }) elsewhere than to $Repository alone: put that right first (git remote -v), then run this without -NoFetch, because what was last fetched is the other one's"
+            throw "the engine checkout's remote '$Name' $(if ($direction.Count) { 'pushes' } else { 'leads' }) elsewhere than to $Repository alone: put that right first (git remote -v)"
         }
     }
 }
@@ -166,11 +166,14 @@ function Assert-NotElsewhere([string]$Name) {
     if (@(Invoke-EngineGit @('worktree', 'list', '--porcelain')) -contains "branch refs/heads/$Name") { throw "$Name is checked out in another worktree of the engine (git worktree list)" }
 }
 
-# This one ref is written, whatever the remote's own refspecs say.
+# These refs are written, whatever the remote's own refspecs say. The second is for whoever looks at the checkout by hand.
 function Update-Upstream {
-    Assert-Remote $upstreamRemote $upstreamRepository # (with -NoFetch too: what was fetched from another repository is not upstream's)
-    if ($NoFetch) { return }
-    $null = Invoke-EngineGit @('fetch', '--quiet', '--no-tags', '--refmap=', $upstreamRemote, "+refs/heads/${upstreamBranch}:$upstreamRef")
+    if ($NoFetch) {
+        if (-not (Get-Commit $upstreamRef)) { throw "-NoFetch goes by what this script has fetched from $upstreamRepository last, and here it has fetched nothing yet: run this without -NoFetch first" }
+        return
+    }
+    Assert-Remote $upstreamRemote $upstreamRepository
+    $null = Invoke-EngineGit @('fetch', '--quiet', '--no-tags', '--refmap=', $upstreamRemote, "+refs/heads/${upstreamBranch}:$upstreamRef", "+refs/heads/${upstreamBranch}:refs/remotes/$upstreamRemote/$upstreamBranch")
 }
 
 # For what writes the checkout: without its hooks. Setup.bat registers some that run GitDependencies after a merge or a switch, with the
@@ -261,9 +264,11 @@ function Invoke-Build {
 # What a merge of Target would overwrite without a word: git asks before it replaces an untracked file, but not when .gitignore names it, and
 # upstream's names nearly everything it does not track. A file with the content that is coming is not in the way.
 function Assert-NothingInTheWay([string]$Target) {
-    # What the target has and we do not, but for what we deleted and upstream left as it was: that stays deleted.
-    $theirs = New-Object 'Collections.Generic.HashSet[string]' ([string[]](Read-Git $Engine 'diff', '--name-only', '--no-renames', (Get-EngineGitLine @('merge-base', 'HEAD', $Target)), $Target)), ([StringComparer]::Ordinal)
-    $coming = @(Read-Git $Engine 'diff', '--name-only', '--no-renames', '--diff-filter=A', 'HEAD', $Target | ForEach-Object { $_ } | Where-Object { $theirs.Contains($_) } | ForEach-Object { ConvertFrom-GitPath $_ })
+    # git works the merge out in its object store first, and that says what it writes and where: what upstream adds to a folder that has another name here
+    # goes into that one. (With conflicts too: the tree has the files as the merge would leave them.)
+    $merged = Get-EngineGitLine @('merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', $Target) -AllowFail
+    if ($global:LASTEXITCODE -notin 0, 1 -or $merged -notmatch '^[0-9a-f]{40}$') { throw "git merge-tree failed ($global:LASTEXITCODE)" }
+    $coming = Read-GitPath $Engine 'diff', '--name-only', '--no-renames', '--diff-filter=A', 'HEAD', $merged
     if (-not $coming.Count) { return }
     $here = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in (Read-GitPath $Engine 'ls-files', '--others')) { $null = $here.Add($file) }
@@ -274,7 +279,7 @@ function Assert-NothingInTheWay([string]$Target) {
             if ($here.Contains($folder)) { $folder; break } # a file where a folder is coming
             $there = $here.Contains("$folder/") -and [IO.File]::Exists("$Engine\$file") # in a repository of its own, which git lists by its folder alone
         }
-        if ($there) { if ((Get-EngineGitLine @('hash-object', '--', $file) -AllowFail) -ne (Get-EngineGitLine @('rev-parse', "${Target}:$file"))) { $file } }
+        if ($there) { if ((Get-EngineGitLine @('hash-object', '--', $file) -AllowFail) -ne (Get-EngineGitLine @('rev-parse', "${merged}:$file"))) { $file } }
         elseif ([IO.Directory]::Exists("$Engine\$file")) { # a folder where a file is coming
             $here | Where-Object { $_.StartsWith("$file/", [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
         }
@@ -323,7 +328,7 @@ function Get-Missing([string]$Commit) {
     foreach ($at in $reached) {
         $here = Get-Commit $at.Commit
         if ($at.Commit -eq $Commit -or ($here -and (Test-Ancestor $at.Commit $Commit))) { continue }
-        if (-not $here) { throw "$($at.What) is at $(Get-Short $at.Commit), which this engine checkout does not have. When it was pushed, this again without -NoFetch brings it from the fork (the remote $forkRemote, to $forkRepository). Else: git fetch $upstreamRemote $upstreamBranch, then git fetch <the backup bundle of the engine checkout that promoted it> HEAD, then this again" }
+        if (-not $here) { throw "$($at.What) is at $(Get-Short $at.Commit), which this engine checkout does not have. When it was pushed, this again without -NoFetch brings it from the fork$(if ($forkRemote -notin @(Invoke-EngineGit @('remote'))) { ", for which this checkout needs a remote first: git remote add $forkRemote $forkRepository" }). Else: git fetch $upstreamRemote $upstreamBranch, then git fetch <the backup bundle of the engine checkout that promoted it> HEAD, then this again" }
         $at
     }
 }
@@ -351,7 +356,6 @@ function Invoke-Promote {
         if ($why) { throw "-Promote: $why" }
     }
     Update-Upstream # the pin names the newest upstream commit ours contains, which another checkout may have merged
-    if (-not (Get-Commit $upstreamRef)) { throw "no $upstreamRemote/$upstreamBranch in the engine checkout (git fetch $upstreamRemote $upstreamBranch)" }
     $contained = (Get-EngineGitLine @('merge-base', $head, $upstreamRef))
     $was = Get-Pin
     if ($current -ne $branch) { Assert-NotElsewhere $branch }
@@ -536,7 +540,7 @@ function Invoke-ReportOrMerge {
 
     Assert-Clean '-Merge'
     $current = Get-CurrentBranch
-    if (-not (Get-EngineGitLine @('for-each-ref', '--count=1', '--contains', 'HEAD', 'refs/heads', 'refs/remotes'))) { throw '-Merge leaves the commit that is checked out, and no branch has it: git branch <a name> first, to keep it' }
+    if (-not (Get-EngineGitLine @('for-each-ref', '--count=1', '--contains', 'HEAD', 'refs/heads', 'refs/remotes', $upstreamRef))) { throw '-Merge leaves the commit that is checked out, and no branch has it: git branch <a name> first, to keep it' }
     # (With nothing to merge the checkout can still be on the other of the two: -Build builds what is checked out, and a commit of our own goes on the candidate.)
     if (-not $missing -and $behind -eq 0 -and $current -eq $candidate -and $head -eq $oursCommit) { Write-Host 'ENGINE_SYNC verdict=UP_TO_DATE (nothing to merge)'; exit 0 }
     # Git overwrites a changed file whose time and size are the old ones (a repair that was put there by a copy which keeps the time), as its status does not see it.

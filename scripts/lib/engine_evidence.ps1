@@ -179,6 +179,8 @@ function Get-Downloads([string]$Engine) {
     # (What is staged can be the only copy of a change: nothing is said about the file before that is settled.)
     if (Read-Git $Engine 'diff', '--cached', '--name-only', 'HEAD', '--', $engineManifest) { throw "a change of $engineManifest is staged. In a merge, finish that first; one that is meant, commit; to give it up for good: git -c core.hooksPath=none restore --staged $engineManifest" }
     $asCommitted = "The commit's comes back with git -c core.hooksPath=none restore $engineManifest"
+    $blocking = Get-Blocking $Engine $engineManifest
+    if ($blocking) { throw "$blocking is in the way of the manifest $engineManifest (a folder where a file goes, or a file where a folder goes), and git would delete it with all that is in it: move it out of the engine first. $asCommitted" }
     if (-not [IO.File]::Exists("$Engine\$engineManifest")) { throw "$engineManifest is not there. $asCommitted" }
     $here = foreach ($raw in @('--no-filters'), @()) { [string](Read-Git $Engine (@('hash-object') + $raw + @('--', $engineManifest)))[0] }
     if ($committed -notin $here) { throw "$engineManifest is not as the commit has it. A change that is meant, commit; else move the file out of the engine. $asCommitted" }
