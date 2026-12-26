@@ -152,6 +152,9 @@ The owner's rules since 2026-12-25, for every task, those under way included. Wh
   Antigravity, OpenCode or Kimi), one at a time, and what it waits for, the owner among others, and links its pull request, which whoever opens
   it puts on the same board (nothing does that by itself). The session that hands a task out moves its card, because a worker
   in a sandbox may have no network; a worker that finds more work reports it, and it becomes a card, not a part of the task.
+- **Iterations.** The boards' views "Current iteration" and "Next iteration" show a card by its field Iteration (two weeks each), so whoever sets the status sets that
+  field too: the current iteration for a card that is in progress, in review or done now, the next one for a card that is Ready, none in the backlog. A card that is not
+  finished when its iteration ends goes into the new one. Where the owner put a Ready card, it stays.
 - **A task that belongs on none of them** is told to the owner, who makes a project for it.
 - **Findings.** P1 (loses work, wrong results for everybody, a crash) and P2 (a realistic wrong result) are fixed in the task. **P3 findings are
   not fixed unasked**: they are collected on the task's triage card, "Triage: P3 findings of <the task>", on the task's board, each with its place, its effect and what
