@@ -113,6 +113,7 @@ after U1 (disjoint files).
 
 ## Agent orchestration rules
 
+- **Boards, checks and the nightly run:** `AGENTS.md` "Process" (owner, 2026-12-25). It counts where a line here or in a brief asks for more.
 - **Orchestrator:** a Claude Code session in this repo dispatches WPs. Codex via the
   `codex:codex-rescue` subagent / `codex` CLI (model `gpt-6-astra`, reasoning high,
   `approvals_reviewer = user`); Opus 5.5 via the `Agent` tool (`model: "opus"`). The
@@ -130,10 +131,9 @@ after U1 (disjoint files).
 - **Cross-review** by the other model before merge (Codex ⇄ Opus 5.5): done-criteria
   met, upstream rules kept (root-cause fixes, no per-asset hard-coding, `//!` headers),
   verification commands actually run and pasted.
-- **Definition of done:** brief's criteria met; the gates of `AGENTS.md` "Testing: the fast loop" green on the pushed
-  head: `scripts/test.ps1 -Full` where Rust changed, `scripts/ue_tests.ps1 -Full` where C++, editor-loaded Rust,
-  assets or configuration changed, and the wide gates the change covers (determinism, cost, contact); docs updated
-  when a contract changed.
+- **Definition of done:** brief's criteria met; a review that says merge; the narrow checks of `AGENTS.md` "Process" green on the pushed
+  head; docs updated when a contract changed. The gates (`scripts/test.ps1 -Full`, `scripts/ue_tests.ps1 -Full`, determinism, cost, contact) are
+  the nightly run's.
 - **Game data rules:** never set `SC_DATA_P4K`; never commit game-derived files;
   exports to `./out/` or the scratchpad; keep `target/` and the UE `DerivedDataCache/`
   bounded (as `AGENTS.md` "Building" says: `cargo sweep --maxsize 10GB .`, no blind `cargo clean`).
