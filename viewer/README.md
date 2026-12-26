@@ -9,7 +9,7 @@ fork of UE 5.9 before, D17): branch `scviewer/6.x` of `C:\Users\bojan\UnrealEngi
 plus engine features the viewer needs, WP-E1; UE's behaviour stays the default), registered as `UE_6_src`
 (`SCViewer.uproject`'s `EngineAssociation`), at the commit `scripts/engine_pin.json` names. Build the
 engine once in the checkout (`Engine\Build\BatchFiles\Build.bat UnrealEditor Win64 Development -WaitMutex`), then the
-project; `scripts/engine_sync.ps1 -Build` does both, with the two Rust libraries the projects link. Scripts (`viewer/scripts/rpc/SCRpc.psm1` `Start-SCViewer`,
+two Rust libraries the projects link (`scripts/build_ffi.ps1`, `game/scripts/build_ucsim.ps1`) and the project. Scripts (`viewer/scripts/rpc/SCRpc.psm1` `Start-SCViewer`,
 `package_showcase.ps1`, the `.sh` helpers) take
 `-Engine` / `UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-6-src` (`~/UnrealEngine-6-src`). The
 launcher (binary) engine, the Web / Wasm build and the NVIDIA RTX-fork (UE 5.8) build were removed in WP-E1 (E1-0).

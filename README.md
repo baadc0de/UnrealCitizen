@@ -87,8 +87,8 @@ The engine is the SCViewer fork of Unreal Engine 6, built from source (plan D24)
 `UnrealEngine` checkout (`%USERPROFILE%\UnrealEngine-6-src`, registered as `UE_6_src`), Epic's unreleased `ue6-main`
 plus engine features the viewer needs (WP-E1), with UE's behaviour as the default. It is the only build: there is no
 launcher-engine, web or RTX-fork build. `scripts/engine_pin.json` names the engine commit a checkout of this repository
-builds against, and `scripts/engine_sync.ps1` keeps the fork level with upstream
-([WP-U6](docs/work-packages/WP-U6-ue6-port.md)). The fork is not published: building this repository needs the nine
+builds against; how the fork is kept level with upstream is in
+[WP-U6](docs/work-packages/WP-U6-ue6-port.md), section 6. The fork is not published: building this repository needs the nine
 WP-E1 features, which stock Unreal Engine does not have.
 
 | Target | Engine / RHI | Notes |

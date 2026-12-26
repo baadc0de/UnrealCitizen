@@ -16,8 +16,9 @@
 #
 # The gate (-Full) is what a PR's verification runs, once per push, after the last change: every library rebuilt (header
 # drift checked first), every automation test of the game project (about 10 minutes), and of the viewer project too
-# when anything under viewer/ changed or the engine is not a clean checkout of the commit that both -Base's pin and this
-# checkout's name. Selection exists to iterate faster and is not a gate: it can miss a test.
+# when anything under viewer/ changed or the engine is another than the one both -Base's pin and this checkout's
+# (scripts/engine_pin.json) name, or has changed files. The verdict says so when it is not this checkout's.
+# Selection exists to iterate faster and is not a gate: it can miss a test.
 #
 # Iteration selection. Modules are the *.Build.cs under plugins/, game/Source/, viewer/Source/; a module depends on
 # another its rules name (and SCBridge on SCBridgeImport, whose archive provider its viewer opens at run time). A changed
@@ -46,14 +47,6 @@
 # and each project's editor target (Build.bat -WaitMutex, incremental; it also restages the corpus). One cargo build and
 # one UE build at a time. Each step's seconds and their total are printed (`rebuild_seconds=`): the summary line's
 # `seconds=` is the editor alone.
-#
-# A -Full that passes is recorded with the engine's commit (scripts/lib/engine_evidence.ps1): scripts/engine_sync.ps1
-# -Promote accepts only an engine commit this gate passed on, or the one the committed pin names already. The record never
-# changes the verdict here. -Full holds that script's locks for its whole run: it does not start beside a sync step, or beside another -Full of this checkout. Not
-# recorded, though judged like any other, and the run says so: one with further switches (-Extra, -ExtraArgs, or from the
-# environment: UE-CmdLineArgs, UBT_*, those of cargo and the compilers; their names are printed, never a value), one without NVIDIA's DLSS as scripts/install_dlss.ps1 installs it, one of the game project
-# alone, one on an engine whose files are not its commit's, and one during which the engine or this repository's files changed. Leave the
-# checkout alone meanwhile: a file changed and put back during the run is not noticed.
 param(
     [string]$Base = 'origin/main',
     [string]$Filter = '',
@@ -76,31 +69,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
-if (Test-Path -LiteralPath $Engine) { $Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath } # a relative one: from the caller's place, not from where this script goes
 . "$PSScriptRoot\lib\affected.ps1"
+. "$PSScriptRoot\lib\dlss.ps1"
 . "$PSScriptRoot\lib\editor.ps1"
-. "$PSScriptRoot\lib\engine_evidence.ps1"
 . "$PSScriptRoot\lib\target.ps1"
-if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
-if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
-if ($Full -and ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game')) { throw '-Full runs every test of the game project (and of the viewer project when viewer/ or the engine changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
-# A gate runs under the locks (engine_evidence.ps1) from here to its end: nobody merges, builds or promotes the engine meanwhile, and
-# no second -Full of this checkout replaces its binaries.
-$locks = @(if ($Full -and -not $DryRun) { Enter-EngineLocks $root $Engine -Shared })
-try { # to the end of the script, which is not indented for it: however it ends, the locks go
-if ($locks.Count) { Clear-EngineEvidence $root 'tests' } # a new attempt: the last one's record goes before anything here can fail
-if ($Full) { $engineBefore = Get-EngineState $Engine }
-# What makes the run another than the gate's: further switches, given or from the environment. What is printed here goes into a pull request,
-# and a value can be a password: of the editor's further arguments only the names are said.
-$extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
-$extraShown = @($extraArgv | ForEach-Object { if ($_ -match '^"?(-[^=\s"]+)(=?)') { "$($Matches[1])$(if ($Matches[2]) { '=...' })" } else { '...' } })
-$switches = ($extraShown + @(Get-EnvironmentSwitches)) -join ' '
-if ($locks.Count) {
-    $projectBefore = Get-ProjectState $root
-    # Said now, not after the whole run. (The run is a gate all the same: the record is for engine_sync.ps1 -Promote.)
-    $noRecord = if ($switches) { "further switches ($switches) make it another run than the gate" } else { $projectBefore.Problem }
-    if ($noRecord) { Write-Host "this run will not be recorded for engine_sync.ps1 -Promote: $noRecord" }
-}
 # Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
 $targetDir = Get-CargoTargetDir -Root $root
 
@@ -162,7 +134,10 @@ foreach ($m in $names) {
 
 $selectedTests = @()
 $everything = $false
+if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
+if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {
+    if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project (and of the viewer project when viewer/ or the engine changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
     $everything = $true
     foreach ($m in $names) { $selectedTests += @($modules[$m].Tests) }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
@@ -233,19 +208,17 @@ if ($Full) {
 # either project.
 $projects = @($Project)
 if ($Full) {
-    $enginePin = ''
-    $ErrorActionPreference = 'Continue' # (a base without the file: git says so on stderr)
-    try { $enginePin = [string](((& git -C $root show "${Base}:scripts/engine_pin.json" 2>$null) -join "`n" | ConvertFrom-Json).commit) } catch { }
-    $ErrorActionPreference = 'Stop'
-    $ownPin = try { [string](([IO.File]::ReadAllText("$root\scripts\engine_pin.json") | ConvertFrom-Json).commit) } catch { '' }
-    $sameEngine = $enginePin -and $enginePin -eq $ownPin -and $engineBefore -and $engineBefore.Commit -eq $enginePin -and -not $engineBefore.Differs
-    if (-not $sameEngine -or ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
-    # The viewer project is left out only on the engine the pins name, which -Promote takes without a record, or when -Base hides a change.
-    if ($locks.Count -and -not $noRecord -and $projects -notcontains 'viewer') {
-        $noRecord = "it is the game project's run alone (nothing under viewer/ changed since $Base, and the engine is the one the pins name)"
-        Write-Host "this run will not be recorded for engine_sync.ps1 -Promote: $noRecord"
+    $ErrorActionPreference = 'Continue' # (git says on stderr what a base or an engine folder has not got)
+    $ownPin, $basePin = foreach ($text in [IO.File]::ReadAllText("$root\scripts\engine_pin.json"), (@(& git -C $root show "${Base}:scripts/engine_pin.json" 2>$null) -join "`n")) {
+        try { [string]($text | ConvertFrom-Json).commit } catch { '' }
     }
-    if ($Why -and -not $sameEngine) { Write-Host "  the engine is not the one that both $Base's pin and this checkout's name: the viewer project too" }
+    $engineHead = [string](& git -C $Engine rev-parse HEAD 2>$null)
+    $engineChanged = @(& git -C $Engine status --porcelain --untracked-files=no 2>$null)
+    $ErrorActionPreference = 'Stop'
+    $engineIs = if (-not $engineHead) { 'the engine is no git checkout that could be read' }
+                elseif ($engineHead -ne $ownPin) { "engine $engineHead is not this checkout's pin $ownPin" }
+                elseif ($engineChanged) { "$($engineChanged.Count) tracked engine files are changed (first: $($engineChanged[0].Trim()))" }
+    if ($engineIs -or $basePin -ne $ownPin -or ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
 }
 function Get-Loaded([string]$Proj) {
     if ($Proj -eq 'game') { @($names | Where-Object { $_ -ne 'SCViewer' }) }
@@ -311,9 +284,10 @@ $plans = foreach ($proj in $projects) {
     $log = Join-Path $outDir 'editor.log'
     # Not -nosound: the audio tests decode BINKA, whose codec factory -nosound leaves unregistered.
     $argv = @("`"$uproject`"", "-ExecCmds=`"Automation RunTests $($prefixes -join '+')`"", '-TestExit="Automation Test Queue Empty"',
-              '-unattended', '-nullrhi', '-nosplash', '-nopause', "-abslog=`"$log`"")
-    Write-Host "$proj ($($runnable.Count) tests): $editor $(($argv + $extraShown) -join ' ')"
-    [pscustomobject]@{ Project = $proj; Runnable = $runnable; OutDir = $outDir; Log = $log; Argv = $argv + $extraArgv }
+              '-unattended', '-nullrhi', '-nosplash', '-nopause', "-abslog=`"$log`"") +
+            @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
+    Write-Host "$proj ($($runnable.Count) tests): $editor $($argv -join ' ')"
+    [pscustomobject]@{ Project = $proj; Runnable = $runnable; OutDir = $outDir; Log = $log; Argv = $argv }
 }
 if ($DryRun) { exit 0 }
 if (-not @($plans).Count) { Write-Host 'nothing runnable in this session; the outstanding gates above remain'; exit 1 }
@@ -330,7 +304,7 @@ try {
         # with its error stream redirected (`& scripts/ue_tests.ps1 ... 2>&1`), Windows PowerShell would turn the
         # first such line into a terminating error under Stop.
         $ErrorActionPreference = 'Continue'
-        Reset-ExitCode # a step that cannot start must not pass on the one before it
+        $global:LASTEXITCODE = 9009 # a step that cannot start must not pass on the one before it
         try { & $exe @sargs } finally { $ErrorActionPreference = 'Stop' }
         if ($global:LASTEXITCODE -ne 0) { throw "$($s[0]) failed ($global:LASTEXITCODE): the run would test stale or drifted artifacts" }
         Write-Host "rebuilt $($s[0]): seconds=$([int]((Get-Date) - $stepStart).TotalSeconds)"
@@ -392,20 +366,6 @@ if ($failed) { 'FAIL'; exit 1 }
 $notes = @()
 if ($gates.Count) { $notes += "$($gates.Count) prerequisite exits: $((@($gates | ForEach-Object Test) | Sort-Object -Unique) -join ', '); their dedicated gates are listed above" }
 if ($outstanding) { $notes += "$(@($outstanding).Count) outstanding gates above" }
-if ($Full) {
-    # A note and no failure: a candidate is tested before -Promote names it in the pin.
-    $engineIs = if (-not $engineBefore) { 'the engine is no git checkout that could be read' }
-                elseif ($engineBefore.Commit -ne $ownPin) { "engine $($engineBefore.Commit) is not this checkout's pin$(if ($ownPin) { " $ownPin" })" }
-                elseif ($engineBefore.Differs) { "the engine is not its commit's: $($engineBefore.Differs)" }
-    if ($engineIs) { $notes += $engineIs }
-    $dlssIs = Get-DlssProblem $root
-    if ($dlssIs) { $notes += $dlssIs }
-    if ($switches) { $notes += "with further switches: $switches" }
-    $unrecorded = if ($noRecord) { $noRecord } else { Write-EngineEvidence $root $Engine 'tests' $engineBefore (@($plans | ForEach-Object Log) -join '; ') $projectBefore }
-    if ($unrecorded) { "not recorded for engine_sync.ps1 -Promote: $unrecorded" }
-}
+if ($Full) { $notes += @($engineIs, (Get-DlssProblem $root) | Where-Object { $_ }) }
 if ($notes) { "PASS ($($notes -join '; '))" } else { 'PASS' }
 exit 0
-}
-catch { throw } # else a program that is not there, or a .NET error, ends the script here with exit code 0
-finally { foreach ($lock in $locks) { $lock.Dispose() } }

@@ -162,7 +162,7 @@ try {
         if ($count -ne 1) { throw "UE 6 fix: expected one EngineVersion 5.8.0 in $plugin.uplugin, found $count" }
         [IO.File]::WriteAllText($file, $text.Replace('"EngineVersion": "5.8.0"', '"EngineVersion": "6.0.0"'))
     }
-    # What the gates compare plugins\NVIDIA with (ue_tests.ps1 -Full, engine_sync.ps1 -Promote) has to be what is installed here.
+    # What the gates compare plugins\NVIDIA with (ue_tests.ps1 -Full) has to be what is installed here.
     foreach ($plugin in $plugins) {
         $digest = Get-PluginDigest (Join-Path $staged $plugin)
         if ($digest -ne $dlssInstalled[$plugin]) { throw "with the fixes of this script $plugin has the digest $digest, not the one in scripts/lib/dlss.ps1: when the fixes were changed, put it there" }

@@ -299,10 +299,10 @@ once an ordinary cook carries Verse).
   dependencies, `RT/Projects/Private/PluginManager.cpp:2919-2990`). The value is `"Enabled": false`, and no editor test
   run, prep commandlet or `-game` launch of this work package mounted any of the three.
 - **After the port is green:** the spike below; then the part index.
-- **Signals, looked for at every engine sync.** The report of `scripts/engine_sync.ps1` prints a SIGNAL line when one of
-  these changes: the class deprecations (or the class is not in its header any more), the "Temporary" and Blueprint markers of `LevelEntity.h` and `EntityPrefab.h`,
-  the plugin's Beta and MassEngine's experimental mark, a Verse file under `Templates`. What each would open, with what
-  the script cannot see and a person reads (*by hand*):
+- **Signals, looked for at every engine sync**, in the upstream commit that is taken: the class deprecations (or the class is
+  not in its header any more), the "Temporary" and Blueprint markers of `LevelEntity.h` and `EntityPrefab.h`, the plugin's
+  Beta and MassEngine's experimental mark, a Verse file under `Templates`. What each would open, with what no search for a word
+  finds and a person reads (*by hand*):
   - a class-level deprecation on `AActor`, `ACharacter` or `ULevelStreaming`: the container and game-mode move;
   - `LevelEntity.h` no longer "Temporary", `UEntityPrefab` no longer a `UBlueprint`, and material overrides saved (*by
     hand*): prep could write entities;
@@ -335,7 +335,7 @@ names the engine commit it was tested against. Upstream's head is neither.
 
 Branches in the engine checkout:
 
-- `origin/ue6-main`: Epic's. Never committed to. (The script goes by a copy, `refs/engine-sync/ue6-main`, which nothing but its own fetch from Epic's address writes.)
+- `origin/ue6-main`: Epic's. Never committed to.
 - `scviewer/6.x`: ours. It only moves forward, by promotion.
 - `scviewer/6.x-next`: the candidate, a merge of upstream into ours under test. A merge that conflicts, does not
   build or fails a gate is repaired there by further commits.
@@ -344,63 +344,28 @@ Upstream comes in by merge, never by rebase (the branch is pushed and pinned; `g
 checkout, so a conflict resolved once is resolved the same way next time). GitHub's "Sync fork" and `gh repo sync` are
 not used on our branches: they write an unbuilt merge, or discard our commits.
 
-`scripts/engine_sync.ps1`, one step per call. The branches, the two remotes and the repositories they stand for are constants
-in it, not parameters; a remote that leads anywhere else, or pushes to more than one place, is refused before anything is
-fetched from it or pushed to it. (`-NoFetch` goes by what the script has fetched from Epic's address before, wherever `origin` leads now.) `-Merge`, `-Build` and `-Promote` hold a lock on the engine checkout and on this one, and `ue_tests.ps1 -Full` holds the
-same two for its whole run (the engine's together with the tests of other checkouts): a second step stops at once.
+**A sync**, one step after the other; the next begins only when the last has succeeded:
 
-| Call | Does |
-| --- | --- |
-| (no switch) | Fetches and reports: commits to take, how many of our files changed upstream, whether a trial merge conflicts (in git's object store: the checkout is not touched), whether the checkout is at the pin. The only refs it writes are `origin/ue6-main` with the script's copy of it and, when it has to bring that commit here, `fork/scviewer/6.x`. It says, too, when what `-Merge` would build on lacks a commit that was promoted (below, `-Promote`): the branch and the candidate have parted, or this engine checkout is behind. |
-| `-Merge` | Merges upstream into the candidate, which starts again from the branch when it holds nothing the branch lacks, and leaves it checked out, also when there is nothing to merge, whatever branch was checked out before. When the candidate lacks a commit that was promoted (the report says so), that one is merged into it first, on its own, and `-Merge` again, with the same `-Upstream`, takes upstream's. `-Upstream <commit>` stops at a named commit when upstream's head is broken; one that does not contain all that the candidate and every promoted commit have of upstream (older, or on another side of one of upstream's merges) is refused before anything changes. A merge takes nothing out: when the candidate has the broken one already, it is put aside by renaming it (`git branch -m scviewer/6.x-next <another name>`), and the merge begun again. Conflicts: exit 2 and the list. A file of the checkout that git does not track and that a file from upstream would overwrite is named, to be moved away, and nothing is merged; one with the very content that comes there stays and is git's from then on. `git merge` does not ask when `.gitignore` names the file, and upstream's names nearly everything; on the way to a finished commit git can be told to refuse that. So the merge is worked out in git's object store, and the checkout then goes to its commit. With conflicts it goes there and back, which shows what is in the way, before `git merge` leaves them in the files; `-Merge` cut off in between leaves the checkout on that commit, whose message says that it is a trial. After one that was cut off, or that could not write a file, `-Merge` again says what to put back. Tracked files hidden from `git status` (assume-unchanged) stop it too: git gives a merge up when upstream has changed one of them, and puts every one back as committed. So does a changed file with its old size and time, which git would overwrite: every tracked file is read first, a minute or two. What was built from a plugin or a C# project that upstream has removed is named: move it away before `-Build`, which leaves no record with it. Runs none of the checkout's hooks: the one that Setup.bat registers runs GitDependencies, with `--force` when Setup.bat was given that. |
-| `GitDependencies.exe` | Epic's own tool, not a call of this script: `Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe` in the engine checkout, which Setup.bat runs too. It brings what git does not hold, for every platform (no `--exclude`: `-Build` wants all of it). After a merge `-Build` comes first: it looks at the new manifest, and says when the tool has to run. It is run by hand, with nothing else at work on the engine, because it deletes and replaces files, a file of one's own where a download goes among them. One that upstream has moved from the download into git it deletes too: `git -c core.hooksPath=none restore <file>` in the engine brings it back. (Setup.bat's hook runs the tool after a plain `git switch`, `checkout`, `restore`, `merge` or `pull` as well: by hand, `restore`, and `checkout` of a file, are given that option. Switching, merging and pulling are left to the script, which also looks for files in the way: git replaces one that `.gitignore` names without a word.) A download that somebody has changed it names once, enters in its record as good all the same, and replaces without a word when upstream changes that download too; a former one it leaves and forgets; and where a folder has the name of a download it fails: `-Build` names all three before it says to run the tool. A repair of a download is committed (`git add -f`) with the file's line taken out of `Engine/Build/Commit.gitdeps.xml`: with both, git and the tool would each put their own there. |
-| `-Build` | Compares the engine with its commit and stops when a download is not what the commit's manifest says; it changes no file of the engine that git or the download has. It stops, too, in the middle of a merge, rebase or bisection, on another branch than these two (what is checked out there, committed, becomes the candidate by its name, without a merge: `git branch -m scviewer/6.x-next <another name>`, `git branch scviewer/6.x-next`, then `-Merge`), and on a commit that lacks a promoted one, all of which `-Promote` would refuse; with `-EngineTargets`, whose build leaves no record, it builds these all the same, but a merge that changes the engine's manifest, as upstream's nearly always do, has to be committed first. Then the repository's two Rust libraries, `ShaderCompileWorker`, `UnrealEditor`, `UnrealCitizenEditor` and `SCViewerEditor`, and the fork's own tests (`System.Renderer.SCViewer`); logs under `out/engine-sync/`. |
-| the gates | `scripts/ue_tests.ps1 -Full` (both projects: the viewer's is left out only when the engine is a clean checkout of the commit that both the base's pin and this checkout's name; the verdict says when the engine is not this checkout's pin), and what the change needs (AGENTS.md "Testing"). |
-| `-Promote [-Push]` | Fetches upstream, so that the pin names the upstream commit it really contains (`-NoFetch`: as last fetched), writes the backup bundle, moves `scviewer/6.x` forward to the candidate, then writes the pin; `-Push`, given on the owner's word, sends the branch to the fork remote. Refused unless the last `-Build` and the last `ue_tests.ps1 -Full` of this checkout passed on exactly this commit; in a shallow clone, whose history cannot answer; when the existing backup or the committed pin cannot be read; and when `scviewer/6.x`, the pin, in its file or as committed, the existing backup or the fork's branch (which is asked for each time, unless `-NoFetch` is given without `-Push`; the remote `fork` must lead to our repository) is at a commit this one does not contain: an engine checkout that is behind takes none of them back, and `-Merge` brings in what it lacks. In the middle of a merge, rebase or bisection it does nothing either. In that order, each step whole or not at all: a run that is killed or refused leaves nothing without a backup, and `-Promote` again completes it. The commit that this repository's committed pin names was promoted already, here or on another machine: for it `-Promote` asks for no record and completes what is missing, `scviewer/6.x` in this engine checkout, the backup and, with `-Push`, the fork. |
+1. Fetch `ue6-main` from Epic's repository. Read what changed in the licence (section 1), the signals (section 5.3), and which of
+   our files changed underneath us.
+2. Merge it into the candidate, which starts from the branch. When upstream's head is broken, an older commit of it.
+3. Bring the engine's downloads to what the merged commit's manifest (`Engine/Build/Commit.gitdeps.xml`) says, with Epic's
+   `Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe`.
+4. Build `ShaderCompileWorker`, `UnrealEditor`, `UnrealCitizenEditor` and `SCViewerEditor`, and run the fork's own tests
+   (`System.Renderer.SCViewer`). What does not build is repaired on the candidate by a commit.
+5. The gates: `scripts/ue_tests.ps1 -Full`, which runs both projects on an engine that is not the pin, and what the change needs.
+6. The backup (below), then `scviewer/6.x` goes forward to the candidate, then the pin. A push only on the owner's word.
 
-The records below are there against mistakes, a forgotten build, a test run that is out of date, a repair nobody committed; not
-against somebody who hides a change. `-Build` and `scripts/ue_tests.ps1 -Full` each leave a record of the engine commit they passed on
-(`out/engine-sync/build.json`, `tests.json`; `scripts/lib/engine_evidence.ps1`), and withdraw it when they start again; a
-build withdraws the tests' too. The tests' record also names the content of this repository's files, new and uncommitted ones
-included, the pin and the documents aside (`docs/`, every `.md` file, the records in `viewer/verification/`): `-Promote` refuses
-when they are others by then, because the pin says that these files work on that engine. (The build's does not: `-Full` builds
-this repository's part itself.) Files that git ignores count too, because UnrealBuildTool and cargo compile a source file whatever
-`.gitignore` says; what is built, prepared, cached or set per machine is left out by its place (the list is in the script; none of what
-is compared comes into the repository's object store; with a symbolic link or a repository among them there is no record, because git does not compare what those hold), and a
-StarBreaker that lies here without its `.git` is compared like the rest. As a repository of its own it counts with its commit, its
-documents, the names and very bytes of its uncommitted new files, and whether git calls it clean too: the exporter's identity, compiled in and part of every cache key, is made of them. NVIDIA's plugins are the exception, which git
-ignores and both projects compile. They must be what `scripts/install_dlss.ps1` of this checkout installs (their digests are in
-`scripts/lib/dlss.ps1`), at the test and at the promotion: a repair made in `plugins/NVIDIA` by hand would not reach the other
-checkouts, and without the plugins nobody would have seen whether they still build. `-Full` says either in its verdict. (The installer
-keeps such a repair, in `out/install_dlss-replaced-<time>`, when it replaces the plugins.)
+The script that does these steps and refuses what is out of the ordinary comes in a pull request of its own. **Until it is there the
+engine stays at the pin**: nobody merges upstream in or moves the branch by hand.
 
-No record is written for a checkout that moved, or whose files at the end of the run are not those of its start, for a `-Build` narrowed by
-`-EngineTargets` or `-EngineTests`, for either with further switches (from the environment: `UE-CmdLineArgs`, `UBT_*`, those of cargo and of the compilers, a developer prompt's among them; for `-Full` also `-Extra`, `-ExtraArgs`), for a `-Full` without the
-viewer project (the engine is then the one the pins name, which `-Promote` takes without a record, or another `-Base` hides what changed in the viewer), or for a tree that is not the commit's: tracked files that are changed, missing (a sparse
-checkout) or hidden from `git status` (assume-unchanged), a folder that was added while it was a repository of its own (the commit has none of its files), or any other file under `Engine/Source`, `Plugins`, `Shaders`,
-`Platforms`, `Restricted` or `Build`, or directly in the root or `Engine`, git-ignored ones included. Two kinds of file are the commit's though git does not track them. What builds and IDEs write is told
-by its place, directly beside the plugin's descriptor or the C# project it belongs to, in a platform's folder, or as a project generator's file in the root; Python's caches by their name. What Setup.bat downloads is named with its hash in the engine's manifest, `Engine/Build/Commit.gitdeps.xml`,
-and each of those files has to be there with that content and in GitDependencies' own record (`.uedependencies`): one that was copied from elsewhere is not. One that the record names and the commit does not have counts as a change too, and so does a missing record:
-only a new checkout or the old record helps then, because the tool would begin another one that does not name what former downloads have left (in `Engine/Binaries`, say, where nothing else is looked at).
-The manifest itself has to be the commit's, and the only `*.gitdeps.xml` in the checkout (upstream has no other): that tool goes by each that it finds.
-Nor may there be a `.gitdepsignore`: the tool leaves out what it names, and forgets what is there of it.
+Three things to know in the engine checkout:
 
-How a file's content is known: `-Build`, before it builds, and `-Promote` read every tracked and every downloaded file of the
-engine (about 390,000 files, near 100 GB) and compare it with the commit and the manifest, about two minutes each time.
-At the end of `-Build` and at both ends of `-Full` a tracked file counts as unchanged while its time and size are those in
-git's index, a downloaded one while its time is that in GitDependencies' record (which has no sizes), and is read
-otherwise: under half a minute. So a file replaced
-under its old time is found before anything is built or promoted, not by the test run.
-
-Both trees are looked at twice, when the step begins and when it ends: a file that somebody changes and puts back in between is
-not noticed, so leave the two checkouts alone while a step runs. And what is compared are the sources, not what was built from them.
-UnrealBuildTool and cargo go by times: when a source was edited and built, and then put back from a copy that kept its old time
-(Explorer, `Copy-Item` and a renamed backup do that), the objects of the edit stay, and count as the commit's. Put a source back with git,
-which gives it a new time. Settings files that neither git nor the
-manifest knows (in `Engine/Config`, `BuildConfiguration.xml`) are the machine's and are not looked at. A variable of the environment that
-changes a build is looked for by its name (the list is in the script), and only while it is set: what was compiled under one, with `CL` for
-instance, stays when it is gone. After such a build delete the products and build again. The other gates a change needs are
-named in its pull request; the script does not know them.
+- Setup.bat registers git hooks that run GitDependencies after a merge, a switch or a restore, with `--force` when Setup.bat was
+  given that: use `git -c core.hooksPath=none ...`.
+- `git merge` overwrites a file that `.gitignore` names without asking, and the engine's names nearly everything git does not track.
+- Keep no change of your own in a downloaded file. GitDependencies names it once, records it as good all the same, and replaces it
+  without a word when upstream changes that file too.
 
 **The pin** is `scripts/engine_pin.json`: branch, engine commit, the upstream commit it contains and its date, the day
 of promotion. It is committed with whatever the new engine needed changed in this repository, in one pull request, so
@@ -418,7 +383,7 @@ source, not the build settings. A change of those settings goes into the key (`U
 are deleted before the prep.
 
 How often: upstream moves by about 1,400 commits a week. A weekly sync keeps each merge readable; a longer gap costs
-more than its length, because conflicts in the same files stack. The report mode is cheap and safe to run daily. A
+more than its length, because conflicts in the same files stack. A
 scheduled run is not set up by this work package: it starts hour-long builds on the development machine, which is the
 owner's to schedule.
 
@@ -439,8 +404,7 @@ requests and records named, on the same machine.
 | --- | --- |
 | Engine, `UnrealEditor` Win64 Development | stock 67.7 min; with the fork's features 50.1 min; no error |
 | `UnrealCitizenEditor`, `SCViewerEditor`, and the Game targets `UnrealCitizen` and `SCViewer` (Win64 Development) | succeed. Two kinds of warning: `UE_LOG`'s deprecation, and UnrealBuildTool's "Unable to find Visual Studio SDK. Editor integration will be disabled" (an optional component of Visual Studio that this machine lacks; it concerns the IDE's link to the editor). Nothing was packaged |
-| One sync by the script's first version: `-Merge` (2 upstream commits), `-Build`, the gates, `-Promote -Push` | clean merge; engine 0.7 min; the fork's test passes |
-| The script of `90989a88`, on the pinned commit: `-Build`, `ue_tests.ps1 -Full`; `-Promote` before that, with the script of `2adbb688`. Every other path on throwaway repositories and an engine of stubs | built and recorded; promoted, pin unchanged |
+| One sync (2 upstream commits), all steps of section 6, pushed on the owner's private fork | clean merge; engine 0.7 min; the fork's test passes |
 
 The engine is the one the pin names, except that in section 7.2 the comparison with 5.9 and the frame times, and all of 7.3, were measured
 one engine merge earlier: two commits to Epic's WidgetExecutor plugin, which neither project uses. This repository changed while the port was

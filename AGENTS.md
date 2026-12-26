@@ -108,14 +108,12 @@ inherit for all Rust that touches the vendored crates).
 - Unreal: **the SCViewer fork of Unreal Engine 6 (Epic's unreleased `ue6-main`), built from source, is the only
   engine** (plan D24; `docs/work-packages/WP-U6-ue6-port.md`): checkout `C:\Users\bojan\UnrealEngine-6-src`, branch
   `scviewer/6.x`, registered as `UE_6_src` (the `.uproject`'s `EngineAssociation`). `scripts/engine_pin.json` names the
-  engine commit this repository is built and tested against. **Upstream moves every day and is taken in only through
-  `scripts/engine_sync.ps1`**: a report (no switch), then `-Merge` into the candidate `scviewer/6.x-next`, `-Build` (it stops and says so when the engine's own download has to run first, by hand),
-  the gates, `-Promote`; never a rebase, never GitHub's "Sync fork". An engine commit of ours goes on the candidate
-  and is promoted the same way; the new pin is committed here in the pull request that needed it. `-Push` sends the branch
-  to the owner's private GitHub fork `baadc0de/UnrealEngine` (remote `fork`; `scviewer/5.9` and `5.9-base` there keep the
-  5.9 fork), and is given only on the owner's word. `-Promote` takes only an engine commit that the last `-Build` and the
-  last `ue_tests.ps1 -Full` of this checkout passed on, with this repository's files as they are (the pin and its documents aside, StarBreaker's not) and NVIDIA's plugins as `install_dlss.ps1` installs them (or the one the committed pin names already, to complete branch, backup and push), and
-  writes a bundle of our commits beside the engine checkout first. **No agent publishes an
+  engine commit this repository is built and tested against. **Upstream moves every day and is taken in only by the
+  steps of WP-U6 section 6**: a merge (never a rebase, never GitHub's "Sync fork") into the candidate `scviewer/6.x-next`,
+  the builds, the gates, then the branch and the pin. The script for that is a pull request of its own; until it is there the
+  engine stays at the pin. An engine commit of ours takes the same way, and the new pin is committed here in the pull request
+  that needed it. The branch is pushed to the owner's private GitHub fork `baadc0de/UnrealEngine` (remote `fork`;
+  `scviewer/5.9` and `5.9-base` there keep the 5.9 fork) only on the owner's word. **No agent publishes an
   engine branch or makes a fork public**: the engine's licence allows it under conditions that are the owner's to meet
   (WP-U6 section 1). Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's
   behaviour as the default. Scripts take `-Engine` / `$env:UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-6-src`.
@@ -193,12 +191,11 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     (`-NoHeaderWrite`: drift fails, never repaired there), the writer (into `./target`) and the editor target, and
     runs every automation test of the game project (the count moves with every merge: `-Full -DryRun` prints it; the
     editor took 3 to 6 minutes, warm to cold derived data, 182–368 s for the 346 tests of 2026-12-04), plus the viewer project's when anything under `viewer/` changed or the engine is not
-    a clean checkout of the commit that both the base's and this checkout's `scripts/engine_pin.json` name (the verdict
+    at the commit that both the base's and this checkout's `scripts/engine_pin.json` name, or has changed files (the verdict
     says so when it is not this checkout's). The rebuild
     steps before the editor starts cost about a minute with nothing to rebuild: each step's seconds and
     `rebuild_seconds=` are printed (the summary line's `seconds=` is the editor alone). A fresh worktree pays for a
     whole editor-target build and a cold archive cache on its first run.
-    `-Full` does not start beside another `-Full` of the same checkout or beside a step of `scripts/engine_sync.ps1`.
   - While iterating, the default selects the modules a change reaches (its own module, the external module of a Rust
     crate the editor loads, the staged corpus, their dependents; anything outside a module runs everything), and
     `-Fast` the test files a changed file reaches through includes. Both can miss a test: they never replace `-Full`.
