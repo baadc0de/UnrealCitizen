@@ -354,24 +354,33 @@ still do what they did; and this repository has a pull request with the new pin,
 **What holds whatever happens:**
 
 - Nothing is pushed to a remote of the engine, and nothing is published, without the owner's word.
-- The work is done on the candidate. `scviewer/6.x` only goes forward, to a commit that was built and passed, and only after the backup (below).
+- The work is done on the candidate. A new sync starts it from `scviewer/6.x`; commits of an earlier sync that are still on it are gone on with, or dropped on purpose.
+- `scviewer/6.x` only goes forward, to a commit that was built and passed, after the backup (below), and **together with the merge of the pull request that has the new
+  pin**. Until then `main` names the old engine, and every other checkout and the nightly run need that one. The pin in the pull request is the candidate's
+  commit, which the move does not change.
 - Nobody's files are lost. Before it begins: no build, editor or nightly run is going on, no tracked file is changed. A file that git does not track is not
   overwritten or deleted before the agent knows what it is.
 - A feature of ours is not dropped, switched off or weakened to make a conflict or a failure go away, and a check is not loosened.
 - No code of the engine comes into this repository, which is public (section 1.4).
 - A conflict resolved by hand, and every other change of ours to the engine, is reviewed by another model before it is built.
-- The nightly run needs the engine checkout at the pin. When the work is not done by then, the checkout goes back to `scviewer/6.x` for the night.
+- There is one engine checkout, and nobody else can use it while the candidate is in it. Before the nightly run, before a question to the owner, and
+  before it ends without a result, the agent puts it back: the branch `scviewer/6.x`, the downloads of its manifests, and `ShaderCompileWorker` and
+  `UnrealEditor` built from it. A switch of the branch alone leaves the candidate's downloads and programs there.
 
 **It stops and asks the owner** when the licence changed in what section 1 rests on; when upstream now has its own version of something that we added,
 or both sides of a conflict cannot be kept; when what differs is how the picture looks and not whether something is broken; when the machine
-needs a new compiler or SDK; and when the third attempt at the same problem has failed. It says what it found, what it would do, and leaves
-`scviewer/6.x` and the pin where they are.
+needs a new compiler or SDK; and when the third attempt at the same problem has failed. It says what it found and what it would do, leaves
+`scviewer/6.x` and the pin where they are, and puts the checkout back.
 
 **How it usually goes.** Fetch; read what came (the licence, the signals of section 5.3, the files that both sides changed, and what upstream says
 about deprecations and changed defaults); merge into the candidate; bring the engine's downloads to the merged commit's manifest; build
 `ShaderCompileWorker`, `UnrealEditor`, `UnrealCitizenEditor` and `SCViewerEditor`; run the fork's own tests (`System.Renderer.SCViewer`), then
-`scripts/ue_tests.ps1 -Full` and what the change needs; look at the picture when the renderer changed; backup, promotion, pin. When upstream's
+`scripts/ue_tests.ps1 -Full` and what the change needs; look at the picture when the renderer changed; the pull request with the pin, and its review; the backup; the merge, and with it the promotion. When upstream's
 head is broken, an older commit of it will do. When a merge is too large to understand, it goes in slices.
+
+**NVIDIA's plugins** have to be in the checkout of this repository in which it builds and tests (`scripts/install_dlss.ps1`; a new worktree has none). Without them, or with
+changed ones, both projects build and `ue_tests.ps1 -Full` passes all the same, with a note beside its `PASS`. What the plugins need changed for the new
+engine goes into that script, in the same pull request, never into the installed files alone.
 
 **The report**, in the pull request: the range of upstream that was taken; each conflict, and why it was resolved as it was; what changed underneath
 our features although it merged cleanly; what ran, with its result; what is worth a card (something of upstream's that replaces something of ours).
@@ -379,13 +388,15 @@ our features although it merged cleanly; what ran, with its result; what is wort
 **What is known about the engine checkout:**
 
 - `git merge` overwrites a file that `.gitignore` names without asking, and the engine's names nearly everything git does not track. `git merge-tree
-  --write-tree` works a merge out without touching a file and names its conflicts, and `git diff --name-status` against that tree the files it adds; `git switch` and `git merge --ff-only` take
+  --write-tree` works a merge out without touching a file and names its conflicts, and `git diff --no-renames --name-status` against that tree the files it adds; `git switch` and `git merge --ff-only` take
   `--no-overwrite-ignore`.
 - `git switch` can end with exit code 0 although a file that was held open was not written: look at `git status` after it.
 - Setup.bat registers git hooks that run GitDependencies after a merge, a switch or a restore, with `--force` when Setup.bat was given that: use
-  `git -c core.hooksPath=none ...`, and run `Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe` when it is due, that is when `Engine/Build/Commit.gitdeps.xml` changed.
-- GitDependencies names a downloaded file that somebody changed once, records it as good all the same, and replaces it without a word when upstream
-  changes that file too: keep no change of your own in one. When upstream has moved a file from its downloads into git, it deletes that file right after the merge has written it: `git
+  `git -c core.hooksPath=none ...`, and run `Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe` when it is due, that is
+  when a `*.gitdeps.xml` or `.gitdepsignore` changed (today there is one manifest, `Engine/Build/Commit.gitdeps.xml`; the tool reads all it finds).
+- GitDependencies ends with exit code 0 also when it left files out: a downloaded file that somebody changed, or a file of somebody's where a new download
+  belongs. It names them once ("have been modified"), records them as good all the same, and replaces them without a word when upstream changes them again. So read what
+  it prints (`--dry-run` only lists), settle each file it names, and keep no change of your own in a downloaded one. When upstream has moved a file from its downloads into git, it deletes that file right after the merge has written it: `git
   status` names it then, and it is restored from the commit.
 - The build tools compare file times alone. A source that is put back with an older time is not built again.
 - `git rerere` is on: a conflict that was resolved once is resolved the same way next time, also when that was wrong.
@@ -410,10 +421,11 @@ more than its length, because conflicts in the same files stack. A
 scheduled run is not set up by this work package: it starts hour-long builds on the development machine, which is the
 owner's to schedule.
 
-**Backup.** A bundle of `scviewer/6.x` against `origin/ue6-main` is kept beside the engine checkout
-(`%USERPROFILE%\UnrealEngine-6-src.bundles`), renewed and verified at each promotion before the branch moves: the
+**Backup.** A bundle of our commits against `origin/ue6-main` is kept beside the engine checkout
+(`%USERPROFILE%\UnrealEngine-6-src.bundles`). Before the branch moves, a new one is made of the candidate, the commit that `scviewer/6.x` is about to
+name, and verified: with the candidate checked out, `git bundle create <file> origin/ue6-main..HEAD`. The one before goes only then. The reason: the
 private GitHub fork is deleted by GitHub if the account's link to Epic's organisation ends (section 1.3). Restore into
-any clone that has `ue6-main`: `git fetch <bundle> HEAD:scviewer/6.x`.
+any clone that has `ue6-main`: `git fetch <bundle> HEAD:scviewer/6.x` (the bundle names its commit `HEAD` only when it was made as above).
 
 ## 7. Verification
 

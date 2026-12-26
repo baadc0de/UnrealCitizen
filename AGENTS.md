@@ -110,7 +110,7 @@ inherit for all Rust that touches the vendored crates).
   `scviewer/6.x`, registered as `UE_6_src` (the `.uproject`'s `EngineAssociation`). `scripts/engine_pin.json` names the
   engine commit this repository is built and tested against. **Upstream moves every day and is taken in only by the
   steps of WP-U6 section 6**: a merge (never a rebase, never GitHub's "Sync fork") into the candidate `scviewer/6.x-next`,
-  the builds, the gates, then the branch and the pin. That is an agent's task, with a brief there, not a script's.
+  the builds, the gates, a pull request here with the new pin, and with its merge the branch. That is an agent's task, with a brief there, not a script's.
   An engine commit of ours takes the same way, and the new pin is committed here in the pull request
   that needed it. The branch is pushed to the owner's private GitHub fork `baadc0de/UnrealEngine` (remote `fork`;
   `scviewer/5.9` and `5.9-base` there keep the 5.9 fork) only on the owner's word. **No agent publishes an
@@ -349,7 +349,7 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
 ## Working rules
 
 - Every WP = one branch `wp/<id>-<slug>` → PR → squash into `main`. Cross-review by
-  another model than the author's before merge: Codex Terra or Antigravity (`agy`). Codex Astra reviews only what has pictures or a graphic style to
+  another model than the author's before merge: Codex Terra, Antigravity (`agy`) or Claude. Codex Astra reviews only what has pictures or a graphic style to
   judge (the owner, 2026-12-26).
 - Rust files start with a `//!` module header. Tests first for bug fixes.
 - Verification commands and their output go in the PR description.
