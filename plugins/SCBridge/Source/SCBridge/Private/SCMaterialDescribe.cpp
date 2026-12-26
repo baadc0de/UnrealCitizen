@@ -419,6 +419,8 @@ void Glass(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPal
     D.Vectors.Add(TEXT("SpecularColor"), FLinearColor(Specular.R, Specular.R, Specular.R));
     D.Scalars.Add(TEXT("GlassTiling"), A.Param(TEXT("GlassTiling"), float(Game.GlassTilingDefault)));
     D.Scalars.Add(TEXT("GlassVStretch"), A.Param(TEXT("GlassVStretch"), float(Game.GlassVStretchDefault)));
+    // How far behind the glass its background is taken to be, in metres: the limit of the look's bend (GLASS_REFRACTION_OFFSET).
+    D.Scalars.Add(TEXT("GlassRefractionDistance"), A.Param(TEXT("RefractionDist"), float(Game.GlassRefractionDistDefault)));
     FLinearColor Colour = A.Color(TEXT("Diffuse"), FLinearColor::White);
     if (HasToken(Sub, TEXT("USE_TINT_PALETTE")))
     {

@@ -125,7 +125,7 @@ The general texture-role classifier, which used texture-name heuristics, is repl
 
 - The infusion bags (`medical_bag_1_a`, GlassPBR with `%DECAL`) have their clear shell; it was hidden as a decal. The sheet printed on it is not drawn, and the import says so.
 - The window of the medical room is whole. The crack map was its normal map, so any light on the pane showed one large crack.
-- The fluid in the tanks of the C2's engineering room has its waves (`bubble_ddna`); it was flat. They look too strong: the viewer's glass bends the picture as if the background were metres behind the pane, and this material states 1.1 cm (`RefractionDist`), which the viewer does not read.
+- The fluid in the tanks of the C2's engineering room has its waves (`bubble_ddna`); it was flat. They looked too strong until the viewer's glass took the background's distance from the material (`RefractionDist`, 1.1 cm here; `viewer/verification/WP-U3b.md` §14.10).
 
 ### Verification commands and results
 

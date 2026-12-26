@@ -13,7 +13,7 @@ const TCHAR* SyntheticFixture = TEXT(R"({"schema":"star_engine_render_v1",
   "middleGray":{"value":0.5},"MaxDisplayNitsLDR":{"value":50},"LOG_MIN":{"value":-6},"LOG_MAX":{"value":10},
   "glassColourDensityScale":{"value":0.5},"glassColourFloor":{"value":0.125},"glassVertexHeightBias":{"value":0.2},
   "glassVertexHeightScale":{"value":2},"glassHeightClip":{"value":0.05},"glassTintStrengthDefault":{"value":0.75},
-  "glassTilingDefault":{"value":4},"glassVStretchDefault":{"value":0.5},"glassThinFilmThicknessDefault":{"value":0.25},"detailScale":{"value":3},
+  "glassTilingDefault":{"value":4},"glassVStretchDefault":{"value":0.5},"glassRefractionDistDefault":{"value":5},"glassThinFilmThicknessDefault":{"value":0.25},"detailScale":{"value":3},
   "forcedFalloffFraction":{"value":0.25},"meterMaxCompensationPerBlend":{"value":4},"meterMinCompensationPerBlend":{"value":-1},
   "incidentMiddleGray":{"value":0.18},"dbaMiddleGray":{"value":0.25},"dbaMinAdaptedEV":{"value":2},"dbaMaxAdaptedEV":{"value":12},
   "monitorViewingAngleDefault":{"value":90},"monitorEmissiveContrastDefault":{"value":0.5},"monitorEmissiveSaturationDefault":{"value":1.5},
@@ -54,12 +54,12 @@ bool FSCStarEngineFixture::RunTest(const FString&)
     TestTrue(TEXT("meter range is a range"), S.MeterLogMax > S.MeterLogMin);
     TestTrue(TEXT("discard ratios leave a band"), S.DiscardRatioDark >= 0 && S.DiscardRatioBright >= 0 && S.DiscardRatioDark + S.DiscardRatioBright < 1);
     TestTrue(TEXT("glass absorption constants are positive"), S.GlassDensityScale > 0 && S.GlassColourFloor > 0 && S.GlassVertexHeightScale > 0);
-    TestTrue(TEXT("glass parameter defaults are in their domain"), S.GlassTilingDefault > 0 && S.GlassVStretchDefault > 0 && S.GlassThinFilmThicknessDefault >= 0);
+    TestTrue(TEXT("glass parameter defaults are in their domain"), S.GlassTilingDefault > 0 && S.GlassVStretchDefault > 0 && S.GlassRefractionDistDefault > 0 && S.GlassThinFilmThicknessDefault >= 0);
     TestTrue(TEXT("the forced fade band is a fraction of the radius"), S.ForcedFadeFraction > 0 && S.ForcedFadeFraction <= 1);
     FSCStarEngine Synthetic;
     if (TestTrue(TEXT("the synthetic fixture loads: ") + Error, LoadText(SyntheticFixture, Synthetic, Error)))
         TestTrue(TEXT("glass parameter defaults are read from the fixture"),
-                 Synthetic.GlassTilingDefault == 4 && Synthetic.GlassVStretchDefault == 0.5 && Synthetic.GlassThinFilmThicknessDefault == 0.25);
+                 Synthetic.GlassTilingDefault == 4 && Synthetic.GlassVStretchDefault == 0.5 && Synthetic.GlassRefractionDistDefault == 5 && Synthetic.GlassThinFilmThicknessDefault == 0.25);
     TestTrue(TEXT("the meter is read from the fixture (WP-E1 E1-5)"),
              Synthetic.ExposureMeterMode == 3 && Synthetic.IncidentBlendAmount == 0.25 && Synthetic.IncidentSmoothingTime == 0.75 &&
              Synthetic.MeterMaxCompensationPerBlend == 4 && Synthetic.MeterMinCompensationPerBlend == -1 && Synthetic.IncidentMiddleGrey == 0.18);
@@ -105,6 +105,7 @@ bool FSCStarEngineDomain::RunTest(const FString&)
         {TEXT("a glass colour floor that divides by zero"), TEXT(R"("glassColourFloor":{"value":0.125})"), TEXT(R"("glassColourFloor":{"value":0})"), TEXT("glassColourFloor")},
         {TEXT("no glass tiling"), TEXT(R"("glassTilingDefault":{"value":4})"), TEXT(R"("glassTilingDefault":{"value":0})"), TEXT("glassTilingDefault")},
         {TEXT("no glass V stretch"), TEXT(R"("glassVStretchDefault":{"value":0.5})"), TEXT(R"("glassVStretchDefault":{"value":0})"), TEXT("glassVStretchDefault")},
+        {TEXT("no refraction distance"), TEXT(R"("glassRefractionDistDefault":{"value":5})"), TEXT(R"("glassRefractionDistDefault":{"value":0})"), TEXT("glassRefractionDistDefault")},
         {TEXT("a negative film thickness"), TEXT(R"("glassThinFilmThicknessDefault":{"value":0.25})"), TEXT(R"("glassThinFilmThicknessDefault":{"value":-1})"), TEXT("glassThinFilmThicknessDefault")},
         {TEXT("no vertex height slope"), TEXT(R"("glassVertexHeightScale":{"value":2})"), TEXT(R"("glassVertexHeightScale":{"value":0})"), TEXT("glassVertexHeightScale")},
         {TEXT("no fade band"), TEXT(R"("forcedFalloffFraction":{"value":0.25})"), TEXT(R"("forcedFalloffFraction":{"value":0})"), TEXT("forcedFalloffFraction")},

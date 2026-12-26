@@ -633,7 +633,9 @@ GLASS_COVERAGE ="return lerp(1.0, HeightMap < Clip ? 0.0 : 1.0, UseHeightMap);"
 # returns the offset in viewport UV (xy, y down) and the dispersion spread (z: red at 1 - z, blue at 1 + z, the fork's distortion
 # pass, WP-E1 E1-8). Two terms, as angles seen from the camera (view space, x right, y up):
 # - wedge: the surface tilt of the normal map deviates the ray by (IOR - 1) x tilt x Strength, a thin prism; at the background
-#   that is x (1 - glass depth / background depth), so a surface right behind the pane barely moves;
+#   that is x (1 - glass depth / background depth), so a surface right behind the pane barely moves. The background is taken to
+#   be at most RefractionDist metres behind the pane, as the material states it (CalculateRefraction's relativeBackDepth =
+#   refractionDist / (pixel depth + refractionDist)): 20 m for most panes, centimetres for strongly curved or wavy glass (master default: no limit);
 # - slab: a pane Thickness cm thick shifts the ray sideways by t sin(i) (1 - cos(i) / sqrt(n^2 - sin^2(i))) (zero head-on, growing
 #   towards grazing incidence), seen at the background's distance.
 # Dispersion spread s = GlassDispersion x (2 - N.V) (wider towards grazing). The offset is shrunk so every channel's sample stays on
@@ -651,7 +653,8 @@ float3 Nw = normalize(mul(normalize(NormalTS), (float3x3)Parameters.TangentToWor
 if (dot(Nw, Ng) < 0.0) Nw = -Nw;
 float Zg = PixelZ;
 float Zb = max(SceneZ, Zg + 0.01);
-float2 a = (TransformWorldVectorToView(Ng).xy - TransformWorldVectorToView(Nw).xy) * ((n - 1.0) * Strength * (1.0 - Zg / Zb));
+float Zw = min(Zb, Zg + max(Distance, 0.0) * 100.0);
+float2 a = (TransformWorldVectorToView(Ng).xy - TransformWorldVectorToView(Nw).xy) * ((n - 1.0) * Strength * (1.0 - Zg / Zw));
 float sin2 = 1.0 - NoV * NoV;
 float shift = Thickness * sqrt(sin2) * (1.0 - NoV / sqrt(max(n * n - sin2, 1e-4)));
 float3 D = -(Ng - NoV * V);
@@ -723,7 +726,7 @@ def glass_refraction(g, normal):
     offset = g.custom(GLASS_REFRACTION_OFFSET, f3,
                       Look=g.scalar("GlassRefractionLook", 1.0, "Look"), Strength=g.scalar("GlassRefractionStrength", 1.0, "Look"),
                       IOR=g.scalar("GlassRefractionIOR", 1.5, "Look"), Thickness=g.scalar("GlassRefractionThickness", 1.5, "Look"),
-                      Dispersion=g.scalar("GlassDispersion", 0.25, "Look"), NormalTS=normal, SceneZ=scene_z, PixelZ=pixel_z)
+                      Dispersion=g.scalar("GlassDispersion", 0.25, "Look"), Distance=g.scalar("GlassRefractionDistance", 1e6), NormalTS=normal, SceneZ=scene_z, PixelZ=pixel_z)
 
     def depth_at(k):
         e = g.node(unreal.MaterialExpressionSceneDepth, input_mode=unreal.MaterialSceneAttributeInputMode.COORDINATES)
