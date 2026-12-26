@@ -9,6 +9,7 @@
 #include "SCTextureImporter.h"
 #include "Engine/Texture2D.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformFileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -68,6 +69,41 @@ bool FSCProcessedCacheDiskTest::RunTest(const FString&)
     TestFalse(TEXT("Clear persists across restart"), Cache.ReadBlob(A, Read));
     return true;
 }
+
+#if PLATFORM_WINDOWS // a file another program holds: Windows' share modes
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCProcessedCacheManifestTest, "SCBridge.Import.ProcessedCache.Manifest",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCProcessedCacheManifestTest::RunTest(const FString&)
+{
+    const FString Root = FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir() / TEXT("Tests") /
+        FString::Printf(TEXT("ProcessedCache-%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    const FString Key = FSCProcessedCache::Key(TEXT("build-1"), TEXT("a"));
+    const TArray<uint8> Value{1, 2, 3, 4};
+    FString Directory;
+    {
+        FSCProcessedCache Cache(Root, 8);
+        TestTrue(TEXT("Write an entry"), Cache.WriteBlob(Key, Value));
+        if (!TestTrue(TEXT("The entry is there"), Cache.Find(Key, Directory))) return false;
+        TestTrue(TEXT("Manifest is published"), Cache.Flush());
+    }
+    {
+        const TUniquePtr<IFileHandle> Held(FPlatformFileManager::Get().GetPlatformFile().OpenWrite(
+            *(Root / TEXT("manifest.json")), true, false));
+        if (!TestTrue(TEXT("Hold the manifest without sharing it"), Held.IsValid())) return false;
+        AddExpectedErrorPlain(TEXT("cannot be read; nothing deleted"), EAutomationExpectedErrorFlags::Contains, 1);
+        FSCProcessedCache Cache(Root, 8);
+        TestFalse(TEXT("The cache is off while its manifest cannot be read"), Cache.IsEnabled());
+        TestTrue(TEXT("Its entries stay on disk"), IFileManager::Get().DirectoryExists(*Directory));
+    }
+    FSCProcessedCache Cache(Root, 8);
+    TArray<uint8> Read;
+    TestTrue(TEXT("The next start finds the entry"), Cache.ReadBlob(Key, Read));
+    TestTrue(TEXT("Data is unchanged"), Read == Value);
+    return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCProcessedCachePinTest, "SCBridge.Import.ProcessedCache.Pin",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

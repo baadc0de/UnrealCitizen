@@ -77,7 +77,7 @@ fn live_c2_hangar() {
         &std::fs::read(root.join("game/Config/Scenarios/c2_hangar.json")).unwrap(),
     )
     .unwrap();
-    let session = scviewer_core::Session::open(None, Some(&out.join("cache"))).unwrap();
+    let session = scviewer_core::Session::open(None, Some(&root.join("cache"))).unwrap();
     for (key, file) in [
         ("vehicle", "c2.ucpack"),
         ("environment", "c2_hangar.ucpack"),

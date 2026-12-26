@@ -20,6 +20,8 @@ cache, or rebuild the loaded model with the same options. The footer reports lay
 counts. The manifest publishes atomically while an OS mutex guards the root. Loaded assets keep their bulk files
 until Unreal purges them. Retired files still count toward the disk budget during that period. A package whose
 files pass disk checksums but cannot restore is retired by generation, leaving a concurrent replacement intact.
+A manifest that is there but cannot be read (another program holds it) switches the cache off for that run, with a
+warning, and nothing is deleted. A start that removes directories says so: `PROCESSED_CACHE removed=<n> kept=<n> manifest=…`.
 
 The synthetic production-path restart probe on the Win64 fork built a 100,352-triangle mesh in **1.820 s** and
 persisted 24.73 MiB in **0.070 s**. A separate process loaded it in **0.031 s**. It restored 3,260 Nanite clusters
