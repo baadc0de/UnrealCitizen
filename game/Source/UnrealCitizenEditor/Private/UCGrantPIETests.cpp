@@ -5,14 +5,14 @@
 //       one admission and exactly one terminal; a dropped acknowledgement and an exact retry return the same outcome
 //       without a second grant; old-epoch commands after a seat handoff have no effect (and walking samples of the old pose
 //       epoch are dropped or denied); a long-held lease is renewed with its fence; the two clients' views, the losing
-//       client's Garage row and the observer agree.
+//       client's Garage row and the observer agree. (The Garage rows are left out, with a note, while the C2 is not prepared.)
 //   UnrealCitizen.Grants.PIE.Scenario   the same races through the real paths in a prepared scenario (the editor started
 //       with -Scenario=c2_hangar): both first persons press E at the pilot seat in one frame; both Garages store, then
 //       retrieve the C2 to the bay in one frame; then a pad race (one retrieves the C2, the other the Golem, to the bay).
 //       Round two of the review adds, on the real C2: a door order against a stale presentation, a write keeping the
 //       registrar's lock bit, the door correction race, an ad hoc ship kept local, lift queued stops and a denial, a
 //       blocked follower's recovery, a lift holder lost mid-trip, and a seat's live change waiting for its release.
-//       Skipped (with a note) without a scenario.
+//       Skipped (with a note) without a scenario, or while the Golem is not prepared: the Garage lists prepared ships only.
 // Each records its numbers (AddInfo, UCGRANT_GATE lines) for viewer/verification/WP-N5.md.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
@@ -34,6 +34,7 @@
 #include "Sim/UCGrantSubsystem.h"
 #include "Sim/UCSimSubsystem.h"
 #include "Tests/AutomationEditorCommon.h"
+#include "UCScenario.h"
 #include "UCScenarioSubsystem.h"
 #include "UCSettings.h"
 
@@ -43,6 +44,9 @@ constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAu
 const TCHAR* Map = TEXT("/Game/Maps/Viewer");
 const TCHAR* C2 = TEXT("CRUS_Starlifter_C2");
 const TCHAR* Golem = TEXT("DRAK_Golem");
+
+/** The ship's own level is prepared in today's stamp format: without the archive the Garage lists no other ship. */
+bool IsPrepared(const TCHAR* Ship) { return FUCPrepared::IsLevelCurrent(FUCPrepared::VehicleLevelPath(Ship, FString())); }
 
 TArray<UWorld*> PieWorlds()
 {
@@ -297,7 +301,9 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
             Loser->RequestCatalog();
             Winner->RequestCatalog();
             const TArray<FSCGarageRow> LR = Loser->Rows(C2), WR = Winner->Rows(C2);
-            if (TestEqual(TEXT("the C2 row in both Garages"), LR.Num() + WR.Num(), 2))
+            if (!IsPrepared(C2))
+                AddInfo(TEXT("UCGRANT_GATE the Garage rows skipped: CRUS_Starlifter_C2 has no prepared level in today's stamp format (prepare c2_hangar)"));
+            else if (TestEqual(TEXT("the C2 row in both Garages"), LR.Num() + WR.Num(), 2))
             {
                 TestTrue(TEXT("loser: out in another session, held by the winner"),
                          LR[0].Status == ESCGarageStatus::Unavailable && LR[0].HeldBy == G[S->Winner[2]]->Actor());
@@ -458,6 +464,11 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     if (UUCSettings::Get()->ResolveScenario().IsEmpty())
     {
         AddInfo(TEXT("UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar"));
+        return true;
+    }
+    if (!IsPrepared(Golem))
+    {
+        AddInfo(TEXT("UCGRANT_GATE scenario skipped: DRAK_Golem has no prepared level in today's stamp format (prepare golem_showcase)"));
         return true;
     }
     const TSharedRef<FGate> S = MakeShared<FGate>();

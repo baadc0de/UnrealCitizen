@@ -381,7 +381,7 @@ head is broken, an older commit of it will do. When a merge is too large to unde
 
 With the new pin committed on the pull request's branch, one command makes the builds and runs the tests in that checkout, and compares the engine with the pin before
 and after: `scripts/nightly.ps1 -Here -Only engine,build,game-editor,engine-tests,viewer-editor,prep-golem_showcase,prep-c2_hangar,ue,engine-last`. The two preps are
-there because two tests of `ue_tests.ps1 -Full` fail on levels that were prepared in an older stamp format; levels that are current are kept. The first sync
+there because `ue_tests.ps1 -Full` leaves out what it would check on them while they are not prepared, and fails a test on a record of an older stamp format; levels that are current are kept. The first sync
 (2026-12-26, four small commits) took 28 minutes to the pull request; an engine that has to be built from nothing takes about 50 more.
 
 **NVIDIA's plugins** have to be in the checkout of this repository in which it builds and tests (`scripts/install_dlss.ps1`; a new worktree has none). Without them, or with
