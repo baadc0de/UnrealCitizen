@@ -69,6 +69,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
+if (Test-Path -LiteralPath $Engine) { $Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath } # a relative one: from the caller's place, not from where this script goes
 . "$PSScriptRoot\lib\affected.ps1"
 . "$PSScriptRoot\lib\dlss.ps1"
 . "$PSScriptRoot\lib\editor.ps1"
@@ -208,16 +209,12 @@ if ($Full) {
 # either project.
 $projects = @($Project)
 if ($Full) {
-    $ErrorActionPreference = 'Continue' # (git says on stderr what a base or an engine folder has not got)
+    $ErrorActionPreference = 'Continue' # (git says on stderr what a base has not got)
     $ownPin, $basePin = foreach ($text in [IO.File]::ReadAllText("$root\scripts\engine_pin.json"), (@(& git -C $root show "${Base}:scripts/engine_pin.json" 2>$null) -join "`n")) {
         try { [string]($text | ConvertFrom-Json).commit } catch { '' }
     }
-    $engineHead = [string](& git -C $Engine rev-parse HEAD 2>$null)
-    $engineChanged = @(& git -C $Engine status --porcelain --untracked-files=no 2>$null)
     $ErrorActionPreference = 'Stop'
-    $engineIs = if (-not $engineHead) { 'the engine is no git checkout that could be read' }
-                elseif ($engineHead -ne $ownPin) { "engine $engineHead is not this checkout's pin $ownPin" }
-                elseif ($engineChanged) { "$($engineChanged.Count) tracked engine files are changed (first: $($engineChanged[0].Trim()))" }
+    $engineIs = Get-EngineProblem $Engine $ownPin
     if ($engineIs -or $basePin -ne $ownPin -or ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
 }
 function Get-Loaded([string]$Proj) {
@@ -284,10 +281,12 @@ $plans = foreach ($proj in $projects) {
     $log = Join-Path $outDir 'editor.log'
     # Not -nosound: the audio tests decode BINKA, whose codec factory -nosound leaves unregistered.
     $argv = @("`"$uproject`"", "-ExecCmds=`"Automation RunTests $($prefixes -join '+')`"", '-TestExit="Automation Test Queue Empty"',
-              '-unattended', '-nullrhi', '-nosplash', '-nopause', "-abslog=`"$log`"") +
-            @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
-    Write-Host "$proj ($($runnable.Count) tests): $editor $($argv -join ' ')"
-    [pscustomobject]@{ Project = $proj; Runnable = $runnable; OutDir = $outDir; Log = $log; Argv = $argv }
+              '-unattended', '-nullrhi', '-nosplash', '-nopause', "-abslog=`"$log`"")
+    $extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
+    # What is printed here goes into a pull request, and a value can be a password: of the caller's further arguments only the names are said.
+    $extraShown = @($extraArgv | ForEach-Object { if ($_ -match '^"?(-[^=\s"]+)(=?)') { "$($Matches[1])$(if ($Matches[2]) { '=...' })" } else { '...' } })
+    Write-Host "$proj ($($runnable.Count) tests): $editor $(($argv + $extraShown) -join ' ')"
+    [pscustomobject]@{ Project = $proj; Runnable = $runnable; OutDir = $outDir; Log = $log; Argv = $argv + $extraArgv }
 }
 if ($DryRun) { exit 0 }
 if (-not @($plans).Count) { Write-Host 'nothing runnable in this session; the outstanding gates above remain'; exit 1 }

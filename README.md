@@ -100,8 +100,8 @@ WP-E1 features, which stock Unreal Engine does not have.
 ### Quick start
 
 Star Citizen must be installed: `Data.p4k` is found in the standard RSI install locations. **Do not set
-`SC_DATA_P4K`.** Rust (stable) and a built UE 6 source fork (`Build.bat UnrealEditor Win64 Development` in its
-checkout) are required.
+`SC_DATA_P4K`.** Rust (stable) and a built UE 6 source fork (`Build.bat ShaderCompileWorker Win64 Development`,
+then `Build.bat UnrealEditor Win64 Development` in its checkout) are required.
 
 ```bash
 git submodule update --init

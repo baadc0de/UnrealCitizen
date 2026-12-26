@@ -414,10 +414,11 @@ ran on the working tree just before it was committed: their logs name the commit
 | Commit | What ran on it |
 | --- | --- |
 | `ac705662` | the preparation. What changed later is the RPC harness, the route runner, tests, scripts and documents, none of which prep uses |
-| `2adbb688` | the Game targets, and every gate below but those of the next three rows |
+| `2adbb688` | every gate below but those of the next three rows |
 | `1949f62f` | `SCBridge.Lights` and `SCBridge.RenderGpu.PathTracerProbe`: `PlanarLuminance` and the probe's later cases came with it |
 | `dc23f82f` | the route that ends with `waitpt`, on the GPU |
 | `90989a88` | `ue_tests.ps1 -Full` once more, with the tests added since: the counts below (on `2adbb688`: 370 and 193) |
+| `81433c39` | the Game targets, built from nothing in the clone of the nightly run. Of the projects' C++ and configuration only a comment has changed since |
 
 The pull request says what ran on its last commit. The complete set on what was merged is the next nightly run's (`AGENTS.md`, "Process").
 
