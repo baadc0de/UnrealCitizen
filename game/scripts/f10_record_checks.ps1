@@ -36,7 +36,7 @@ function Run-Editor([string]$Name, [double]$Limit, [string[]]$Arguments) {
     $log = "$OutDir\$($script:n)-$Name.log"
     $r = Invoke-Editor -Editor $editor -Log $log -TimeoutMin $Limit -Arguments (@($project) + $Arguments + @('-unattended', '-nosplash', '-nopause', "-abslog=$log") |
         ForEach-Object { Format-EditorArg $_ })
-    $line = if ($r.TimedOut) { "no end within $Limit min" } else { [regex]::Match($r.Text, '(SC_PREPARE_CHECK|SC_PREPARE_FAILED|SC_PREPARE_DONE)[^\r\n]*').Value }
+    $line = if ($r.TimedOut) { "ended at its time limit, $($r.Seconds) s" } else { [regex]::Match($r.Text, '(SC_PREPARE_CHECK|SC_PREPARE_FAILED|SC_PREPARE_DONE)[^\r\n]*').Value }
     [pscustomobject]@{ Exit = $r.ExitCode; Line = $line; Log = $log; Text = $r.Text; Seconds = $r.Seconds }
 }
 function Check([string]$Id) { Run-Editor "check-$Id" 30 @('-run=SCPrepare', "-Scenario=$Id", '-Check') }

@@ -37,7 +37,7 @@ function Check([string]$Name, [string[]]$Extra) {
     $r = Invoke-Editor -Editor $editor -Log $log -TimeoutMin $TimeoutMin -Arguments (@($project, '-run=SCPrepare', "-Scenario=$Scenario", '-Check') + $Extra + @('-unattended', '-nosplash',
         '-nopause', "-abslog=$log") | ForEach-Object { Format-EditorArg $_ })
     [pscustomobject]@{
-        Exit = $r.ExitCode; Line = $(if ($r.TimedOut) { "no end within $TimeoutMin min" } else { [regex]::Match($r.Text, 'SC_PREPARE_CHECK[^\r\n]*').Value }); Seconds = $r.Seconds
+        Exit = $r.ExitCode; Line = $(if ($r.TimedOut) { "ended at its time limit" } else { [regex]::Match($r.Text, 'SC_PREPARE_CHECK[^\r\n]*').Value }); Seconds = $r.Seconds
         Children = @([regex]::Matches($r.Text, 'SC_PREPARE_CHILD (\S+)') | ForEach-Object { $_.Groups[1].Value })
     }
 }
@@ -79,7 +79,7 @@ try {
     $current = "SC_PREPARE_CHECK scenario=$Scenario current"
     $r = Check 'rebuilt-writer' @("-SimPackCli=$rebuilt")
     Expect '-Check with the rebuilt writer is refused' ($r.Exit -eq 1 -and $r.Line.StartsWith("SC_PREPARE_CHECK scenario=$Scenario stale: scenario ${Scenario}: the writer changed (") -and $r.Line.Contains("writer-rebuilt.exe is $rebuiltDigest, the record's provenance.writer $provenance)")) "$($r.Line) ($($r.Seconds) s)"
-    Expect '... without regenerating (no writer child ran)' ($r.Children.Count -eq 0) "children: $($r.Children -join ', ')"
+    Expect '... without regenerating (no writer child ran)' ($r.Exit -eq 1 -and $r.Children.Count -eq 0) "children: $($r.Children -join ', ')"
     $r = Check 'prep-writer' @("-SimPackCli=$prepWriter")
     Expect "-Check with the prep's writer passes" ($r.Exit -eq 0 -and $r.Line -ceq $current) "$($r.Line) ($($r.Seconds) s; children: $($r.Children -join ', '))"
     $r = Check 'plain' @()
