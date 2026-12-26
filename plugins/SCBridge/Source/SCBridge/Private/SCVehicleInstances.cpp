@@ -177,13 +177,22 @@ FSCVehiclePlacementResult FSCVehiclePlacement::FindFreeFloor(UWorld* World, cons
                Area.Min.X, Area.Min.Y, Area.Max.X, Area.Max.Y, Q.FloorZ, Q.FloorToleranceCm, ContactProbes, MissedProbes, *ContactRange);
         return Done();
     };
+    TArray<double> Searched;
     for (double Yaw : Q.Yaws)
     {
+        // A half turn about its centre puts the envelope on the same floor: a direction that failed fails backwards too.
+        if (Searched.ContainsByPredicate([&](double Y) {
+                const double Turn = FMath::Abs(FRotator::NormalizeAxis(Yaw - Y));
+                return Turn < 0.01 || Turn > 179.99;
+            }))
+            continue;
+        Searched.Add(Yaw);
         const FQuat Rot(FRotator(0, Yaw, 0));
         const FVector CentreOffset = Rot.RotateVector(FVector(Centre.X, Centre.Y, 0));
         for (const FVector2D& P : Points)
         {
-            if (R.Tested >= Q.MaxCandidates)
+            // Only what is looked at in the world counts: a keep-out box costs next to nothing.
+            if (R.Tested - KeptOut >= Q.MaxCandidates)
                 return Refusal(TEXT("candidate limit reached"));
             ++R.Tested;
             const FTransform Actor(Rot, FVector(P.X - CentreOffset.X, P.Y - CentreOffset.Y, Q.FloorZ - Q.LocalEnvelope.Min.Z));
