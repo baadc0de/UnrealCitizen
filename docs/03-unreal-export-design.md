@@ -8,7 +8,7 @@ Target: the SCViewer fork of Unreal Engine 6 (Epic's `ue6-main`) built from sour
 | `SCBridgeLib` | ThirdParty (`SCBridgeImport` plugin) | links `scbridge.dll` / `libscbridge.so`, ships `scbridge.h` |
 | `SCBridgeImport` | Runtime (`SCBridgeImport` plugin) | FFI client, package reader, runtime importers, processed caches, Ogg decoder; registers the archive and importer behind `ISCArchive` / `ISCImporting` (WP-O1-4c-3b). The viewer and the game's editor load it, a packaged game does not |
 | `SCBridge` | Runtime | package sources, `ASCVehicle`, `USCClipCatalog`, player pawn, collision, in-game UI (UMG/Slate), app game mode, the archive and importer interfaces |
-| `SCBridgeEditor` | Editor (optional host) | "Keep as assets" (save transient objects to `/Game/SC/<Entity>/`), viewer-level helpers, Interchange baseline tooling |
+| `UnrealCitizenEditor` | Editor (the game project, `game/Source`) | "Keep as assets" (save transient objects to `/Game/SC/<Entity>/`), the prep step (`-run=SCPrepare`), Interchange baseline tooling |
 
 Everything the user touches lives in the **Runtime** module so it works in the
 standalone app. The editor module only adds persistence.
@@ -19,22 +19,23 @@ standalone app. The editor module only adds persistence.
 | --- | --- | --- |
 | Editor PIE / viewer level | `UnrealEditor SCViewer.uproject`, open `Viewer`, Play | development host; map created and verified headlessly |
 | **B: Editor-target `-game`** | `UnrealEditor SCViewer.uproject -game -windowed -resx=1600 -resy=900 -ddc=SCViewerDDC` | **selected**; builds Nanite resources and full-resolution complex collision in a game world; cooked-package reload survives restart and an empty DDC |
-| A: Development Game target | `SCViewer Linux Development` linking `NaniteBuilder`, `MeshBuilder`, `MeshDescription`, `StaticMeshDescription` | UBT rejects `MeshBuilder -> MeshUtilities -> MaterialUtilities -> UnrealEd`; no executable for runtime comparisons |
+| A: Game target | `viewer/scripts/package_viewer.ps1` (`-Release`: the public download) | built without the mesh builders, which UBT rejected in WP-U0: meshes have no Nanite, distance fields or Lumen cards (`viewer/README.md` "Packaged viewer") |
 
 Measurements, exact commands, and errors are in `viewer/README.md` and
 `viewer/verification/WP-U0.md`. The measured geometry is synthetic (100,352 triangles),
 not a Gladius import. The test environment has no GPU device nodes; Vulkan reports
 zero devices. All successful runtime probes used `-nullrhi`. Nanite **data** and
-collision are verified; rendered Nanite, Lumen and HWRT remain a WP-U0 gate on the
-GPU-equipped host. Shipping is out of scope. The runtime module owns the console
+collision are verified there; rendered Nanite, Lumen and HWRT were checked on the RTX 4090 on
+2026-11-09 (`viewer/README.md` "GPU validation"; the Lumen and ray-tracing data that runtime-built meshes lacked came with
+WP-U1, `viewer/verification/WP-U1-gpu.md`). The public download is a Shipping build of host A (WP-S1). The runtime module owns the console
 probes and future user-facing code; build/save APIs remain behind `WITH_EDITOR`.
 
-## How a view happens (same in every host)
+## How a view happens (viewer and editor hosts; a scenario of the game streams prepared levels instead)
 
 ```
-[Model browser UI]  p4k path (auto-discovered or picked) ──► sc_open()
-       │ search "gladius" ──► sc_search_entities()  (FFI, worker thread)
-       │ pick entity + options (LOD, mip, attachments, interior, lights, animations, collision)
+[menu (F1), -SCLoad, RPC]  p4k path (auto-discovered or -SCArchive) ──► sc_open()
+       │ environments, vehicles, paints ──► sc_viewer_catalog()  (FFI, worker thread)
+       │ entity + options (LOD, mip, attachments, interior, lights, animations, collision)
        ▼
 sc_export_decomposed_mem()  ──►  in-memory tar: scene.json, Data/**.glb,
        │                          **.materials.json, **.png, animations/*.json
@@ -49,7 +50,7 @@ FSCPackageSource(memory)  ──►  FSCImporter (worker thread for parsing/deco
        ▼
 spawn ASCVehicle in the Viewer level (Lumen GI + reflections, Nanite, HWRT)
        ▼
-[UI] hierarchy · clip list + transport · camera mode (orbit / fly / first person) · (editor host: Keep)
+[UI] F1 menu · camera mode (orbit / fly / first person) · (editor host: Keep)
 ```
 
 Loading a second entity destroys the previous actor and its transient objects
@@ -76,13 +77,13 @@ Data/**/*.png                                      # textures the DDS contract c
 
 | Source | UE object (transient at runtime; asset when kept) | Notes |
 | --- | --- | --- |
-| mesh `.glb` (rigid, opaque/masked) | `UStaticMesh`, **Nanite on**, fallback relative error 1 % | `FMeshDescription` from GLB primitives: metres → cm (×100); glTF Y-up RH → UE Z-up LH, matrix locked by a unit test against the Interchange baseline and DataCore ship dimensions. Keep normals/tangents, UV0/UV1, vertex colours. |
+| mesh `.glb` (rigid, opaque/masked) | `UStaticMesh`, **Nanite on** (editor host), fallback mesh with all triangles | `FMeshDescription` from GLB primitives: metres → cm (×100); glTF Y-up RH → UE Z-up LH, matrix locked by a unit test against the Interchange baseline and DataCore ship dimensions. Keep normals/tangents, UV0/UV1, vertex colours. |
 | same mesh, collision | `UBodySetup` complex trimesh (Chaos, cooked at runtime) or Nanite fallback-mesh collision | per D7; `CollisionTraceFlag = UseComplexAsSimple`; worker-cooked full-resolution triangles; processed caching is WP-C1 |
-| soft-skinned submesh set | `USkeletalMesh` + `USkeleton` from CHR bones | Nanite off by default (option; experimental). One render section per material slot; each section's bone map lists only the joints that weight its vertices (influences index into it); the LOD's required/active bones stay the whole skeleton (sockets and attachments) |
+| soft-skinned submesh set | `USkeletalMesh` + `USkeleton` from CHR bones | No Nanite. One render section per material slot; each section's bone map lists only the joints that weight its vertices (influences index into it); the LOD's required/active bones stay the whole skeleton (sockets and attachments) |
 | `.mtl` submaterial | `UMaterialInstanceDynamic` of a master per shader family | Illum, HardSurface, Glass, Layered (tint palette), MeshDecal (POM), Emissive/Unlit (screens, holograms), NoDraw (skipped), Fallback. Character families (WP-P2 round 2) map plainly onto the Illum master: `HumanSkin_V2` and `Eye` = base colour, DDNA normal, spec map, authored F0 (no subsurface/DNA/wrinkles); `HairPBR` = masked cards, coverage from the `opacity` slot's red channel (`OpacityMap`), colour from the authored melanin parameters (the published absorption model of Chiang et al. 2016, `HairColorFromMelanin`: `BaseMelanin`, `BaseMelaninRedness`, `DyeColor` × `DyeAmount`, × `BaseTintColor`), authored `Diffuse` when the material has no melanin (hair caps). Every master is flagged for skeletal meshes (`bUsedWithSkeletalMesh`): a standalone `-game` session cannot add a usage flag at runtime and would draw the engine's WorldGrid default material on skinned parts. The layered family (HardSurface, Layered) also draws the material-level macro surface from the game's shaders: `TexSlot3` macro normal + gloss over the blended layers (`%MACRO_NORMAL_MAP` / `%NORMAL_MAP`), HardSurface `TexSlot1` macro AO (`%MACRO_AO_MAP`), LayerBlend_V2 `TexSlot13` HAL map (AO, per-layer luminance; hue shift and wear layers not drawn). All lit masters map gloss as the game does: roughness = 1 − min(gloss, 251/255) (`viewer/verification/WP-U2.md`, "Macro surface, HAL and the gloss convention") |
 | texture slot | `UTexture2D` | A package DDS (`docs/work-packages/WP-T1-compressed-textures.md`) is uploaded as the game's blocks, never decoded: BC1/BC2/BC3/BC4/BC5/BC7, R8, B8G8R8A8, R8G8B8A8 in the matching `EPixelFormat`, the mips as stored, the colour encoding from its DXGI format (the exporter writes the `_SRGB` variant for the game's sRGB flag). The bridge (`sc_dds_prepare`) re-biases BC4/BC5 SNORM blocks to UNORM (UE has no SNORM block formats) and, for a DDNA normal map, negates green in the blocks (glTF/OpenGL +Y → UE −Y); single-channel formats sample as (R, 0, 0, 1), as in the game. The DDNA smoothness map is the `_ddna` alpha mips as stored, read by the masters as smoothness (`SmoothnessMap`); the exporter's PNG fallback in its place (derived roughness sqrt(1 − s)) is decoded back to smoothness 1 − r² before its mips are built (`ESCTextureRole::DerivedRoughness`). A PNG (exporter fallback, light gobos) keeps the BGRA8 path: encoding from its `sRGB` / `gAMA` chunk, else the slot role. DDNA → `TC_Normalmap` linear; smoothness/masks → linear; dedupe by source path; decode on worker threads. The viewer exports mip 0 (full resolution); the budget counts uploaded bytes |
 | `interiors[].lights` | point / spot / rect light components | Authored intensity, bulb/plane size, attenuation and shadow fields below; `radius_m` ×100, linear colour, half-angles, gobo → light function. `intensity_candela_proxy` is the legacy `raw_x1500` proxy, not calibrated cd; physical mapping belongs to UE (the game renderer's light model, WP-U3b §13.2). `ambient_proxy` skipped with a log. Positions are final in the export: a tile-attached light group sits on its container item port (`interactionOffset`, owner frame), not on its `.soc` position (WP-U3b §12.2) |
-| `interiors[].room_volumes` | lighting channels (`FSCLightAreas`) | Box / prism / trimesh room extents from `entitycomponentroom.xml` areas. A light with `affects_this_area_only` lights only its own area in the engine (clip volumes); UE maps this onto its three lighting channels (WP-L1): channel 0 = outside every room; each room takes channel 1 or 2, coloured to minimise the area-only lights that reach a room sharing their channel (attenuation sphere vs the room's volume bounds; every colouring tried up to 16 rooms). Area-only lights take their room's channel, other lights all three; primitives take the room most of their rest-pose vertex samples are in; environment lights get all three; the player body follows the capsule. Shadows: only the authored `shadow_casting` lights |
+| `interiors[].room_volumes` | lighting channels (`FSCLightAreas`) | Box / prism / trimesh room extents from `entitycomponentroom.xml` areas. A light with `affects_this_area_only` lights only its own area in the engine (clip volumes); UE maps this onto its three lighting channels (WP-L1): channel 0 = outside every room; each room takes channel 1 or 2, coloured to minimise the area-only lights that reach a room sharing their channel (attenuation sphere vs the room's volume bounds; every colouring tried up to 16 rooms). Area-only lights take their room's channel, other lights all three; primitives take the room most of their rest-pose vertex samples are in; environment lights get all three; the player body follows the capsule. The confinement is off by default (`bConfineLightsToRooms`): every light then reaches all three channels, and while MegaLights is active every light casts shadows (`bShadowAllLights`), so walls hold the light; without MegaLights only the authored `shadow_casting` lights cast |
 | clip sidecar | `UAnimSequence`s on the skeleton | Blender Z-up wxyz → UE; linear keys, each track at the rate and length of its own source animation (clip-level when the clip lists no `sources`); a binding holds one sequence per source timing (rate and length) with that animation's keys verbatim; hemisphere-align; `bind · (start⁻¹ · sample)` when the source has a `start_rotation`; hash-collision arrays by provenance (whitepaper §14.8) |
 | Mannequin fragments | `USCClipCatalog` | clip id, display name, owner entity, source, fragment/tags/scopes, boomerang flag |
 | scene hierarchy | `ASCVehicle` | root scene component; rigid meshes as `UStaticMeshComponent` on sockets named after their owning bone; soft parts as `USkeletalMeshComponent`; children via `local_transform_sc` (`gltf_y_up`); interiors via `container_transform` / placements; `SpawnPoints` derived from seats, entrances (door helpers) and interior floors |
@@ -96,7 +97,7 @@ Data/**/*.png                                      # textures the DDS contract c
 | MeshDecal with `%DIFFUSE_MAP` colour sheet (`color_sheet`) | masked/blended colour from the sheet where alpha × `DecalAlphaMultiplier` × `DecalDiffuseOpacity` > 0 |
 | MeshDecal with `%STENCIL_MAP` + `$TintPaletteDecal` (`stencil_palette`) | colour from the palette `decal` red/green/blue channels selected by the stencil texture, `StencilDiffuseColor*`, `StencilOpacity` |
 | HardSurface with `%STENCIL_MAP` (camo liveries) | stencilLib non-sticker tint of the Primary albedo after its primer, before the wear blend: `TexSlot7` (three distance fields) at (`UseUV2ForStencil` ? UV1 : UV0) × `StencilTiling`, anti-aliased by `fwidth`, channel priority R over G over B, × `StencilOpacity`; colours by `StencilTintOverride` = 2 (or `$TintPaletteDecal`): palette decal red/green/blue, = 1: palette primary/secondary/tertiary, else `StencilDiffuseColor*`. The breakup texture (TexSlot8) is not exported and is taken as neutral (`viewer/verification/PAINT-1.md`) |
-| Illum with CryEngine forward flag (`MtlFlags & 0x8000`) | diffuse alpha is coverage (masked); upstream should emit this in `alpha_config` (TODO WP-R5). `MtlFlags & 0x2` = two-sided, not yet honoured |
+| Illum with CryEngine forward flag (`MtlFlags & 0x8000`) | diffuse alpha is coverage (masked), from `alpha_config.forward_rendering`; `alpha_config.two_sided` (`MtlFlags & 0x2`) picks the two-sided material |
 | GlassPBR | translucent clear dielectric (F0 = `Specular.r`); colour only as absorption: `Diffuse`, moved to the palette `glass` channel by `GlassTintStrength` under `%USE_TINT_PALETTE`, × vertex colour / tint map; maps at `baseUV × GlassTiling` (v × `GlassVStretch`); `Opacity` unused; `EmissiveOpacity` not mapped (`viewer/verification/WP-U3b.md` §14) |
 | Vehicle `MultiLight` port lights (`lights[]` from WP-R5) and `interiors[].lights` | Same authored mapping as above. Always use authored `defaultState`, even intensity 0; only an absent default permits the first positive auxiliary → emergency → cinematic fallback. Preserve all states for the UI. |
 
@@ -131,7 +132,7 @@ Blender keeps shadows enabled for area-contained lights, otherwise honouring
 the authored shadow flag.
 
 Unknown optional numeric fields are null; authored zeroes remain zero. Scene and
-material schemas stay v2. `scviewer-core::CACHE_FORMAT_VERSION` is **12** (was 11)
+material schemas stay v2. `scviewer-core::CACHE_FORMAT_VERSION` went from 11 to 12 (the current number: `crates/scviewer-core/src/cache.rs`)
 so old layer-1 packages miss. `SCPackageReader` continues accepting scene v1/v2;
 it must read the additive v2 light fields, not require a scene version 12.
 
@@ -162,14 +163,16 @@ from** (the repo root in development; gitignored); a packaged build's is the `ca
 `SCViewer.exe` (`FPaths::RootDir()`, whatever a shortcut's start directory). Overridable with `--cache <dir>`,
 `-SCCacheDir=` or in settings. Never a global or home-directory location. Key material: archive build id (`BuildId` from
 `build_manifest.id`, else `Data.p4k` size + mtime), entity class name, the full
-options struct, and a cache-format version per layer. A `manifest.json` per root
-tracks entries, sizes and last-use for LRU eviction under a size cap (default 20 GB).
+options struct, the exporter identity and the cache-format version (layer 1; layer 2 is keyed by the build and each mesh's or
+PNG's own bytes, `work-packages/WP-C1-processed-cache.md`). A `manifest.json` per root tracks entries, sizes and last-use for
+LRU eviction under a size cap (default 20 GB; in layer 1 `SCVIEWER_CACHE_CAP_GB` goes before it, then the need prep states or
+last recorded, and what a running prep uses is never evicted).
 
 | Layer | Owner | Content | Hit means |
 | --- | --- | --- | --- |
-| 1a entity index | Rust (`scviewer-core`, dir passed to `sc_open`) | `entities.<buildid>.bin` | model list appears without walking DataCore |
-| 1b package | Rust | `<key>.tar` — the decomposed package | no StarBreaker decode/export |
-| 2 processed data | UE (`FSCProcessedCache`) | per mesh hash: cooked package holding `FStaticMeshRenderData` incl. `Nanite::FResources` + cooked `UBodySetup`; per texture hash: platform data; per entity: skeleton, `UAnimSequence` raw data, `USCClipCatalog`, assembled `scene` | no Nanite build, no collision cook, no texture build — objects are loaded from packages and the actor is assembled |
+| 1a entity index | Rust (`scviewer-core`, dir passed to `sc_open`) | `v2/entities.v<format>.<buildid>.<exporter>.bin` | the archive opens and entity search answers without walking DataCore (the viewer menu's lists still walk it, `viewer_catalog`) |
+| 1b package | Rust | `v2/<key>.tar` — the decomposed package, with its sidecar `<key>.tar.meta` | no StarBreaker decode/export |
+| 2 processed data | UE (`FSCProcessedCache`) | per mesh hash: cooked package holding `FStaticMeshRenderData` incl. `Nanite::FResources`, and beside it the cooked collision (`mesh.bin`); per PNG hash: its decoded mips (a package DDS is uploaded as blocks and not cached). Skeletons, clips and the scene are not cached | no Nanite build, no collision cook, no texture build — objects are loaded from packages and the actor is assembled |
 
 WP-U0 selects the **cooked-package fallback** for the installed 5.8.2 host.
 Calling `FStaticMeshRenderData::Serialize` directly from a plugin fails to link
@@ -183,10 +186,10 @@ The spike uses `./cache/spike/` relative to the invoking working directory, pass
 explicitly by `viewer/scripts/run_spike.sh` because UE changes cwd during startup.
 A fresh process with an empty DDC loaded the cooked mesh's Nanite resources and
 collision and passed a line trace without rebuilding the spike. GPU rendering of
-the reloaded data is still blocked by absent GPU access. The package writer is a
-single-package feasibility sink, not WP-C1's production cache: WP-C1 must add
-version/key checks, atomic publication, dependency handling, LRU/size limits and
-texture/skeleton/animation coverage. The application cache must be independent
+the reloaded data was checked on 2026-11-09: Nanite renders it, and the Lumen and ray-tracing
+data it lacked came with WP-U1. WP-C1's cache (`FSCProcessedCache`) uses the
+same package writer and adds keys, checksums, atomic publication and an LRU cap;
+it does not cover skeletons and animations. The application cache must be independent
 of the engine DDC; the latter is project-local build scratch in `DerivedDataCache/`.
 
 ## Player modes (WP-P1)
@@ -221,13 +224,13 @@ looks up physics-asset bodies. No second collision cache is introduced.
 `children[].item_type` is the authored DataCore
 `Components[SAttachableComponentParams].AttachDef.Type` string, or null when
 absent; never inferred from entity/asset names. The Rust mirror accepts absent
-fields. Layer-1 `CACHE_FORMAT_VERSION` is 13, invalidating older packages and
+fields. Layer-1 `CACHE_FORMAT_VERSION` became 13, invalidating older packages and
 catalogues. The FFI ABI stays unchanged: the additive field travels in the package.
 
 Static wear (WP-U2, 2026-11-10): generic texture PNGs carry their colour encoding
 (`sRGB` chunk, or `gAMA` 100000 for linear data, from the DDS header), and
 `palettes.json` `finish.<channel>.glossiness` is the DataCore `TintEntry.glossiness`
-UNorm8 as a 0..1 fraction (was the raw byte). Layer-1 `CACHE_FORMAT_VERSION` is 14.
+UNorm8 as a 0..1 fraction (was the raw byte). Layer-1 `CACHE_FORMAT_VERSION` became 14.
 A `--skip-existing-assets` export into a directory written by an older exporter
 keeps its untagged PNGs (role fallback); export into a fresh directory instead.
 UE reads HardSurface static wear from `public_params.WearBlendBase`, the `Wear`
@@ -246,11 +249,11 @@ source: played forward the animations start together, played backwards (a fragme
 negative speed) each starts at its own end, as each entity does in the game
 (`FSCAnimImporter::TrackFrame`). A rate that is not a whole number of frames a second, a
 channel with keys past its animation's length and an animation longer than its clip are
-import errors. Layer-1 `CACHE_FORMAT_VERSION` is 18 (17: packages
+import errors. Layer-1 `CACHE_FORMAT_VERSION` became 18 (17: packages
 without `sources`, where a shorter animation starts late when its clip runs backwards;
 earlier: packages that can hold another clip's keys, e.g. Open and Close exchanged).
-Contract and known gaps: submodule
-`docs/decomposed-export-contract.md` "Animation Records"; validator
+Contract and known gaps:
+`vendor/StarBreaker/docs/decomposed-export-contract.md` "Animation Records"; validator
 `scripts/verify_clip_pairing.py`; evidence `viewer/verification/WP-P1.md`.
 
 Instance palette (2026-11-10): UE resolves an instance's tint palette as the first id that
@@ -307,7 +310,7 @@ headless physics evidence and GPU acceptance still to be filled by the orchestra
 ## FFI (`crates/scbridge-ffi`, `scbridge.h`)
 
 The generated `crates/scbridge-ffi/include/scbridge.h` is the ABI source of truth.
-The twelve production entry points and their value types are:
+The first twelve production entry points and their value types (the header has about fifty):
 
 ```c
 typedef struct sc_handle sc_handle;
@@ -430,16 +433,15 @@ header carrying the UTF-8 path key for the following regular entry. No GNU
 longlink records are emitted. Shared-cache C/CLI exports are byte-identical;
 independent exports may differ in upstream export-stamp timestamps.
 
-## Open questions after WP-U0
+## Questions WP-U0 left open, and their answers
 
-- ~~GPU validation of path B~~ done 2026-11-09 (`viewer/README.md` §GPU validation).
-  New: runtime-built meshes must gain Lumen mesh cards, a distance field and RT
-  geometry (WP-U1) and the cache must carry them (WP-C1).
-- Gladius-sized import timing and Interchange baseline (deferred; no cargo in U0).
-- Exact glTF→UE basis matrix (lock with a synthetic-GLB unit test in WP-U1).
-- WP-C1 cache format/versioning and processed texture/skeleton/animation coverage.
-- Nanite skeletal support is present in 5.8 with `r.Nanite.AllowSkinnedMeshes=1`;
-  see U0's source/documentation findings. Soft-skin rendering is not tested here.
+- GPU validation of path B: done 2026-11-09 (`viewer/README.md` §GPU validation). In the editor host runtime-built
+  meshes have Lumen mesh cards, a distance field and RT geometry (WP-U1), and the cache carries them (WP-C1).
+- Import timing: Gladius LOD 0, mip 2, null renderer: 46 s cold, 3.8 s warm (`work-packages/WP-C1-processed-cache.md`).
+  The direct GLB path matches the Interchange baseline (`viewer/verification/WP-U1.md`).
+- glTF→UE basis matrix: locked by the test `SCBridge.Mesh.BasisAndAttributes`.
+- Processed cache: static meshes, their collision and PNG mips; skeletons and animations are not cached (WP-C1).
+- Skeletal Nanite stays off (`viewer/verification/WP-U3.md`).
 
 ## Player package API (WP-P2a)
 

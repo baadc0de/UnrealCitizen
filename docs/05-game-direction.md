@@ -2,7 +2,7 @@
 
 Status: **direction declared by the owner** (2026-11-29). Decision record: D23 in `docs/02-implementation-plan.md`.
 This document says what UnrealCitizen is about. The architecture of D20 (`docs/04-persistent-universe.md`) is the
-means. Phase 0 continues as planned; §10 lists which of its choices this direction changes.
+means. Phase 0 went on as planned (closed 2026-11-30); §10 lists which of its choices this direction changes.
 
 UnrealCitizen does **not** reproduce the planets and moons of Stanton, Pyro and Nyx. Star systems are **generated,
 randomized and episodic**. The persistent part of the universe is humanity's fleet, not the places it visits.
@@ -155,16 +155,17 @@ open (§11).
 
 - **D20 architecture: unchanged.** Peer authority, the deterministic core, `persistd`, the phases and their gates all
   stand. Generation fits the deterministic core: a seed and a generator version replace shipped world data.
-- **Phase 1 and the first slice.** "Quantum-travel to a planet or moon and land" now targets a **generated body from a
-  fixed seed**. The station is a fleet station; until there are fleet stations, a Star Citizen station interior stands
+- **Phase 1 and the first slice.** Phase 1 flies from Green Glade Station to Lorville on Hurston (owner, 2026-11-30;
+  `docs/04-persistent-universe.md` §8). In the first slice (Phase 2), "quantum-travel to a planet or moon and land"
+  targets a **generated body from a fixed seed**. The station is a fleet station; until there are fleet stations, a Star Citizen station interior stands
   in. Jumps between systems and episodes are not in the first slice.
 - **WP-N3.** Its station and ship candidates stand. Its body records now serve as reference ranges for the generator
   (radius, gravity, atmosphere, landing areas), not as the slice's destination.
 - **WP-N7: narrowed** (owner, 2026-11-29) to Star Citizen's planet **surface materials and ground cover**, as asset
   kits a generator could drive. It does not reconstruct Star Citizen's planets, moons or systems at all: no heights,
   body parameters, frames or locations. Its first pass (the Hurston spike) found that the game generates surfaces at
-  run time from a seed over authored layers. Its elevation sample is an **aesthetic reference** for what a planet in
-  Star Citizen's style looks like, not an input: UnrealCitizen does not use it directly.
+  run time from a seed over authored layers. Its elevation sample is an **aesthetic reference** for the generator, not an input to it. Phase 1 does use Hurston's
+  coarse elevation map, for the approach to Lorville (owner, 2026-11-30).
 - **Synthetic planet data in Phase 0** (owner, 2026-11-29) becomes the first step toward the generator rather than a
   stopgap.
 - **The viewer is unaffected.**
@@ -185,7 +186,7 @@ open (§11).
 
 | Proposed WP | Scope |
 | --- | --- |
-| W1 System generator spike | Rust, deterministic: seed → star, bodies, orbits and frames; Windows/Linux hash equality like WP-N2; feeds Phase 1's generated body |
+| W1 System generator spike | Rust, deterministic: seed → star, bodies, orbits and frames; Windows/Linux hash equality like WP-N2; feeds the first slice's generated body |
 | W2 Episode and jump-core model | The claim and the scramble, jump cores, the jump counter, the threat clock and its inputs, as canonical rules; simulated with headless bots |
 | W3 Faction bible | The faction list and one document per faction, from §7 |
 | W4 Court rules | The NPC court's petitions, shops and contracts; assessment, allocation and adjudication as core commands and fenced grants; the game master's pacing tools |
