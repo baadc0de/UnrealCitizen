@@ -147,7 +147,7 @@ placements, is `phase1_clearance`; `golem_showcase` and `c2_hangar` name their s
   "bundle": { "pack": "<file>", "digest": "<blake3>", "inputs": ["<pack digest>", "…"] },
   "placements": [ { "id": 0, "vehicle": "<class>", "vehicle_index": 0, "landing_area": "<guid>", "environment": "<socpak>", "environment_index": 2, "pad": "<mount>/<guid>", "pilot": true } ],
   "level_digests": { "<every level the record names>": "<blake3>" },
-  "provenance": { "archive": "<build>", "writer": "<BLAKE3 of the scviewer executable prep ran>", "stamp_format": 34 },
+  "provenance": { "archive": "<build>", "writer": "<BLAKE3 of the scviewer executable prep ran>", "stamp_format": 35 },
   "terrain_level": { "level": "<level>", "frame": ["…"], "mesh_digest": "<blake3 of the glb>" }
 }
 ```
@@ -249,7 +249,8 @@ None of these changed `RecordFormat`; the rule from here on is below.
 **Formats.** The record format becomes 35. Level stamps keep their own format, split from the record's
 (`FUCPrepared::StampFormat` stays 34, `RecordFormat` becomes 35), because a level's content does not change with the
 record's schema: existing levels are reused, and only the records are rewritten. Every stamp reader
-(`IsLevelCurrent`, `package_showcase.ps1`) compares stamps with `StampFormat`.
+(`IsLevelCurrent`, `package_showcase.ps1`) compares stamps with `StampFormat`. (`StampFormat` is 35 since WP-U6, which
+changed how a ship is placed and which editor saves the levels; that the two numbers are equal again means nothing.)
 
 **When `RecordFormat` moves** (written and accepted by the owner 2026-12-04: no rule was
 written before, and the additions listed above were made at 35). `RecordFormat` moves in any PR that adds a field

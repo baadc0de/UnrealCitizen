@@ -336,7 +336,7 @@ WP-N7 added `scviewer p4k-member <container> <member>` for these reads. Its Hurs
 The helper uses the existing `target/release/scbridge.dll` `sc_p4k_read` entry point, with null archive and cache paths. Python runs isolated with bytecode writes disabled. The XML decoding follows the vendored CryXmlB header, node and attribute layout. The `.soc` calls below select the embedded CryXmlB entity list of the cited members. [SCBridge archive API](../../crates/scbridge-ffi/src/lib.rs) · [CryXmlB layout](../../vendor/StarBreaker/crates/starbreaker-cryxml/src/types.rs)
 
 ```powershell
-$n3py = "$env:USERPROFILE\UnrealEngine-5.9-src\Engine\Binaries\ThirdParty\Python3\Win64\python.exe"
+$n3py = "$env:USERPROFILE\UnrealEngine-6-src\Engine\Binaries\ThirdParty\Python3\3.13\Win64\python.exe"
 $n3reader = @'
 import ctypes as C
 import io, json, pathlib, struct, sys, zipfile

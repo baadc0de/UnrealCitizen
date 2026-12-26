@@ -12,7 +12,7 @@ if (-not $Shots) { $Shots = Join-Path $root 'viewer\reference\shots.json' }
 # Absolute: the viewer resolves the screenshot path against its own working directory, not this shell's.
 $Out = if ($Out) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out) } else { Join-Path $root 'out\reference' }
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
-Set-SCRpcPort $Port
+if ($Attach) { Set-SCRpcPort $Port }
 
 $list = Read-ReferenceShots $Shots
 if ($Id) {
@@ -33,17 +33,7 @@ $commit = (git -C $root rev-parse --short HEAD).Trim()
 $dirty = [bool](git -C $root status --porcelain --untracked-files=no -- plugins viewer game)
 $proc = $null
 if (-not $Attach) {
-    # Never drive (or quit) a viewer that already owns the port: Start-SCViewer's /health check cannot tell them apart.
-    $busy = try { (Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 3).ok } catch { $false }
-    if ($busy) { throw "a viewer already answers on port ${Port}: pass -Attach to use it, or another -Port" }
-    $started = Start-SCViewer -Port $Port -Extra $Extra -Log 'SCReference.log'
-    # Another viewer can still win the port between the probe and the start: drive only the process this script started.
-    $owner = (Invoke-SC /health).pid
-    if ($owner -ne $started.Id) {
-        if (-not $started.HasExited) { $started.Kill() }
-        throw "port $Port answers from process $owner, not the viewer started here ($($started.Id)): left it alone"
-    }
-    $proc = $started
+    $proc = Start-SCViewer -Port $Port -Extra $Extra -Log 'SCReference.log' # refuses a port that is taken: -Attach uses the viewer there
 }
 try {
     Wait-For idle

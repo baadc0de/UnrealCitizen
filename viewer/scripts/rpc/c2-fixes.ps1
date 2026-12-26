@@ -1,8 +1,8 @@
 # C2 fixes verification (RPC driver): the C2 Hercules in hangar_xltop_001, off screen, first person.
-#   Import-Module viewer/scripts/rpc/SCRpc.psm1
+#   Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 #   $p = Start-SCViewer -Port 8771 -ShotDir <dir> -Log <log> -Extra '-SCLoad=CRUS_Starlifter_C2 -SCEnvironment=<hangar socpak> -SCCamera=first'
 #   Invoke-SC /wait @{ until = 'idle'; timeout_s = 1500 }
-#   viewer/scripts/rpc/c2-fixes.ps1 -Port 8771 -Log <log> [-From <step>]
+#   viewer/scripts/rpc/c2-fixes.ps1 -Port $p.SCRpcPort -Log <log> [-From <step>]
 # 1-3 doors: the rear ramp at spawn (closed, the data's IsOpened), opened and closed by its own press (DOOR_POSE traces: no
 #   jump of its joint), 4-5 the front: at spawn, then the front hatch's press opening the doors and the ramp through its
 #   item-port links, and its panel, 6 the hold's light panel: each row aimed and pressed (LIGHT_PANEL_PRESS,

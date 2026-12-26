@@ -30,7 +30,7 @@ changes the game or touches your account.
 > (`game/`); see [WP-O1](docs/work-packages/WP-O1-unrealcitizen-split.md). The rest of this page describes how the
 > viewer is built.
 
-An **Unreal Engine 5.9 viewer for Star Citizen game data**. Point it at a `Data.p4k` and it lists the entities inside
+An **Unreal Engine 6 viewer for Star Citizen game data**. Point it at a `Data.p4k` and it lists the entities inside
 and exports the chosen one in memory through Rust. It then builds real UE objects at run time and shows them under Nanite, Lumen
 and MegaLights:
 - Nanite meshes with Lumen cards, distance fields and ray-tracing geometry;
@@ -83,22 +83,26 @@ vendored as a git submodule at `vendor/StarBreaker` (our patches live on `scview
 
 ### Platforms and builds
 
-The engine is the SCViewer fork of UE 5.9, built from source (plan D17): branch `scviewer/5.9` of a local
-`UnrealEngine` checkout (`%USERPROFILE%\UnrealEngine-5.9-src`, registered as `UE_5.9_src`), upstream `5.9` plus engine
-features the viewer needs (WP-E1), with UE's behaviour as the default. It is the only build: there is no launcher-engine,
-web or RTX-fork build.
+The engine is the SCViewer fork of Unreal Engine 6, built from source (plan D24): branch `scviewer/6.x` of a local
+`UnrealEngine` checkout (`%USERPROFILE%\UnrealEngine-6-src`, registered as `UE_6_src`), Epic's unreleased `ue6-main`
+plus engine features the viewer needs (WP-E1), with UE's behaviour as the default. It is the only build: there is no
+launcher-engine, web or RTX-fork build. `scripts/engine_pin.json` names the engine commit a checkout of this repository
+builds against; how the fork is kept level with upstream is in
+[WP-U6](docs/work-packages/WP-U6-ue6-port.md), section 6. The fork is not published: building this repository needs the nine
+WP-E1 features, which stock Unreal Engine does not have.
 
 | Target | Engine / RHI | Notes |
 | --- | --- | --- |
-| Windows | UE 5.9 source fork, D3D12 SM6 | Optional NVIDIA DLSS (`scripts/install_dlss.ps1`, compiled against the fork; DLAA by default, TSR without it). |
+| Windows | UE 6 source fork, D3D12 SM6 | Optional NVIDIA DLSS (`scripts/install_dlss.ps1`, compiled against the fork; DLAA by default, TSR without it). |
 | Win64 viewer release | Shipping package | The public download: `viewer/scripts/package_viewer.ps1 -Release -Version <x.y.z>` makes `out/release/SCViewer-<x.y.z>-win64.zip` (no DLSS: TSR). |
 | Win64 showcase | Shipping package | One cooked ship and hangar at maximum Lumen quality with hardware ray tracing and DLAA, started as a player (`game/scripts/package_showcase.ps1`). |
 
 ### Quick start
 
 Star Citizen must be installed: `Data.p4k` is found in the standard RSI install locations. **Do not set
-`SC_DATA_P4K`.** Rust (stable) and a built UE 5.9 source fork (`Build.bat UnrealEditor Win64 Development` in its
-checkout) are required.
+`SC_DATA_P4K`.** Rust (stable) and a built UE 6 source fork are required: in its checkout `Setup.bat` once, then
+`Build.bat ShaderCompileWorker Win64 Development` and `Build.bat UnrealEditor Win64 Development` (Visual Studio 2026, MSVC 14.50;
+[WP-U6](docs/work-packages/WP-U6-ue6-port.md), section 2).
 
 ```bash
 git submodule update --init
@@ -107,15 +111,15 @@ git submodule update --init
 Windows (PowerShell):
 
 ```powershell
-$UE = "$env:USERPROFILE\UnrealEngine-5.9-src"          # the UE 5.9 source fork
-powershell -File scripts/build_ffi.ps1               # scbridge.dll + import library
+$UE = "$env:USERPROFILE\UnrealEngine-6-src"            # the UE 6 source fork
+powershell -ExecutionPolicy Bypass -File scripts/build_ffi.ps1   # scbridge.dll + import library
 & "$UE\Engine\Build\BatchFiles\Build.bat" SCViewerEditor Win64 Development `
   "-Project=$PWD\viewer\SCViewer.uproject" -WaitMutex
 & "$UE\Engine\Binaries\Win64\UnrealEditor.exe" "$PWD\viewer\SCViewer.uproject" `
   -game -windowed -resx=1920 -resy=1080
 ```
 
-The Linux shell scripts under `viewer/scripts/` (and `scripts/build_ffi.sh`) default to `~/UnrealEngine-5.9-src` too; a
+The Linux shell scripts under `viewer/scripts/` default to `~/UnrealEngine-6-src` too; a
 Linux build of the fork is not set up.
 
 Start the viewer from the repository root, so its cache goes to `./cache/`. Useful switches:
@@ -136,14 +140,17 @@ cargo run -p scviewer-cli -- decomposed-tar Gladius out/gladius.tar
 scripts/starbreaker.sh entity export Gladius out/gladius.glb --lod 1 --mip 2   # the upstream StarBreaker CLI
 ```
 
-Driving the app from scripts (Windows):
+Driving the app from scripts (Windows). UnrealCitizen (`-Game`) needs its own library and target first: `game/scripts/build_ucsim.ps1`, then
+`Build.bat UnrealCitizenEditor Win64 Development -Project=<abs>\game\UnrealCitizen.uproject -WaitMutex`.
 
 ```powershell
-Import-Module viewer/scripts/rpc/SCRpc.psm1
+Set-ExecutionPolicy -Scope Process Bypass   # unless this machine runs scripts anyway
+Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 $p = Start-SCViewer -Game -Extra '-SCCargoScenario=hull_a_space'   # UnrealCitizen, off screen; -Visible for a window
 Invoke-SC /wait @{ until = 'settled'; timeout_s = 900 }
 Invoke-SC /screenshot @{ name = 'space' }
 Stop-SCViewer $p
+# For a viewer that runs already: Set-SCRpcPort 8770, then Invoke-SC
 game/scripts/rpc/explore.ps1 -Scenario hull_a_hangar -Steps 40 -Seed 1   # exploratory stability run
 ```
 
@@ -157,9 +164,9 @@ plugins/SCBridge        shared UE plugin: Runtime module (vehicles, doors and pa
                         shell and its extension points, the archive and importer interfaces); no archive library
 plugins/SCBridgeImport  importing from the archive: SCBridgeImport (FFI client, package reader, importer, caches),
                         SCBridgeFx (effects build), ThirdParty/SCBridgeLib; the viewer and the game's editor only
-viewer/                 the viewer: UE 5.9 project (game-mode app, Viewer map), scripts/ (builds, material generation,
+viewer/                 the viewer: UE 6 project (game-mode app, Viewer map), scripts/ (builds, material generation,
                         routes/, rpc/ with the RPC module), verification/ (records and evidence per work package)
-game/                   UnrealCitizen: UE 5.9 project with the game module (cargo, mobiGlas, Ship Link, Garage, music,
+game/                   UnrealCitizen: UE 6 project with the game module (cargo, mobiGlas, Ship Link, Garage, music,
                         their RPC routes; cargo scenarios in Config/Cargo/*.json), its editor module (cooking, keep as
                         assets) and scripts/ (cooks, packaging, cargo art, cargo and mobiGlas routes, rpc/ explorer)
 scripts/                FFI and StarBreaker builds, DLSS install, export and verification helpers
@@ -174,7 +181,7 @@ out/, cache/            exports and the local cache (gitignored)
 | --- | --- |
 | [docs/viewer/USER_GUIDE.md](docs/viewer/USER_GUIDE.md) | the viewer for players: requirements, download, menu, paint colours, controls, troubleshooting |
 | [docs/01-starbreaker-analysis.md](docs/01-starbreaker-analysis.md) | what StarBreaker provides and the gaps it left |
-| [docs/02-implementation-plan.md](docs/02-implementation-plan.md) | architecture decisions (D1–D17), milestones, work packages and their status, orchestration rules |
+| [docs/02-implementation-plan.md](docs/02-implementation-plan.md) | architecture decisions (D1–D24), milestones, work packages and their status, orchestration rules |
 | [docs/03-unreal-export-design.md](docs/03-unreal-export-design.md) | UE app design: hosts, view flow, object mapping, Nanite / Lumen rules, player modes, UI, FFI |
 | [docs/work-packages/](docs/work-packages/) | one brief per work package (goal, behaviour, data, tests, verification) |
 | [docs/cargo/](docs/cargo/) | cargo datamining and UI research |
@@ -197,3 +204,9 @@ in `out/` and `cache/`. Game values are derived from DataCore and the archive, n
 
 This repository: MIT (see `LICENSE`). StarBreaker: MIT. Star Citizen game data is © Cloud Imperium Games and is never
 committed here.
+
+Unreal Engine is not part of this repository and not under its licence. The engine the projects build against is a
+fork of Epic's `ue6-main`, governed by the Unreal Engine End User License Agreement in the engine tree's `LICENSE.txt`
+(<https://www.unrealengine.com/eula>): downloading or using the engine is acceptance of that agreement, which can
+require royalties or seat fees. MIT covers code written here that calls the engine, not code taken or adapted from it
+(`docs/work-packages/WP-U6-ue6-port.md`, section 1).

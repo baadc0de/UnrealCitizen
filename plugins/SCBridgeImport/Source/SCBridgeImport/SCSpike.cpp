@@ -1,3 +1,9 @@
+#ifndef SC_SPIKE // see SCBridgeImportModule.cpp
+#define SC_SPIKE 0
+#endif
+#ifndef SC_SPIKE_RAW_SERIALIZE
+#define SC_SPIKE_RAW_SERIALIZE 0
+#endif
 #if SC_SPIKE && WITH_EDITOR
 // WP-U0 synthetic feasibility probes. No Star Citizen data or importer policy lives here.
 #include "CoreMinimal.h"
@@ -11,6 +17,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "MeshDescription.h"
 #include "Misc/CommandLine.h"
@@ -26,6 +33,8 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEditorData.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -89,7 +98,7 @@ static UWorld* GameWorld()
 static void Describe(UStaticMesh* Mesh, const TCHAR* Phase, double Seconds)
 {
     const FStaticMeshRenderData* Data = Mesh->GetRenderData();
-    const Nanite::FResources* Nanite = Data ? Data->NaniteResourcesPtr.Get() : nullptr;
+    const Nanite::FResources* Nanite = Data ? Data->GetNaniteResources() : nullptr;
     const FStaticMeshLODResources* Lod = Data && !Data->LODResources.IsEmpty() ? &Data->LODResources[0] : nullptr;
     UE_LOG(LogSCSpike, Display, TEXT("REPRESENTATIONS phase=%s cards=%d distance_field=%d ray_tracing=%d"),
         Phase, Lod && Lod->CardRepresentationData, Lod && Lod->DistanceFieldData,
@@ -97,7 +106,7 @@ static void Describe(UStaticMesh* Mesh, const TCHAR* Phase, double Seconds)
     UE_LOG(LogSCSpike, Display, TEXT("%s seconds=%.6f editor=%d nanite=%d clusters=%u input_triangles=%u fallback_triangles=%d physics_meshes=%d build_calls=%d cook_calls=%d"),
         Phase, Seconds, WITH_EDITOR, Data && Data->HasValidNaniteData(), Nanite ? Nanite->NumClusters : 0,
         Nanite ? Nanite->NumInputTriangles : 0, Data && Data->LODResources.Num() ? Data->LODResources[0].GetNumTriangles() : 0,
-        Mesh->GetBodySetup() ? Mesh->GetBodySetup()->TriMeshGeometries.Num() : 0, BuildCalls, CookCalls);
+        Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() ? Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->TriMeshGeometries.Num() : 0, BuildCalls, CookCalls);
 }
 
 static bool PlaceAndTrace(UWorld* World, UStaticMesh* Mesh)
@@ -208,9 +217,9 @@ static UStaticMesh* Build(UWorld* World)
     Mesh->GetNaniteSettings().FallbackTarget = ENaniteFallbackTarget::PercentTriangles;
     Mesh->GetNaniteSettings().FallbackPercentTriangles = 1.0f;
     Mesh->GetNaniteSettings().FallbackRelativeError = 0.0f;
-    Mesh->CreateBodySetup();
-    Mesh->GetBodySetup()->CollisionTraceFlag = CTF_UseComplexAsSimple;
-    Mesh->GetBodySetup()->bDoubleSidedGeometry = true;
+    Mesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+    Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CollisionTraceFlag = CTF_UseComplexAsSimple;
+    Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->bDoubleSidedGeometry = true;
     UStaticMesh::FBuildMeshDescriptionsParams Params;
     Params.bFastBuild = !WITH_EDITOR;
     Params.bAllowCpuAccess = true;
@@ -225,10 +234,10 @@ static UStaticMesh* Build(UWorld* World)
     bPassed &= Mesh->GetRenderData()->HasValidNaniteData()
         && Mesh->GetRenderData()->LODResources[0].GetNumTriangles() == Description.Triangles().Num();
     // Invalidate any automatically generated collision so the timed cook is real.
-    Mesh->GetBodySetup()->InvalidatePhysicsData();
+    Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->InvalidatePhysicsData();
     const double CookStart = FPlatformTime::Seconds();
     ++CookCalls;
-    Mesh->GetBodySetup()->CreatePhysicsMeshes();
+    Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CreatePhysicsMeshes();
     Describe(Mesh, TEXT("COOK"), FPlatformTime::Seconds() - CookStart);
     PlaceAndTrace(World, Mesh);
     return Mesh;
@@ -245,8 +254,8 @@ static void SaveRaw()
     FMemoryWriter Writer(Bytes, true);
     FObjectAndNameAsStringProxyArchive Archive(Writer, false);
     Mesh->GetRenderData()->Serialize(Archive, Mesh, false);
-    Mesh->GetBodySetup()->Serialize(Archive);
-    Mesh->GetBodySetup()->CookedFormatData.Serialize(Archive, Mesh->GetBodySetup());
+    Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->Serialize(Archive);
+    Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CookedFormatData.Serialize(Archive, Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
     FFileHelper::SaveArrayToFile(Bytes, *(CacheRoot() / TEXT("render-body.bin")));
 }
 static void LoadRaw(UWorld* World)
@@ -256,12 +265,12 @@ static void LoadRaw(UWorld* World)
     const double Start = FPlatformTime::Seconds();
     UStaticMesh* Mesh = NewObject<UStaticMesh>();
     Mesh->SetRenderData(MakeUnique<FStaticMeshRenderData>());
-    Mesh->CreateBodySetup();
+    Mesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
     FMemoryReader Reader(Bytes, true);
     FObjectAndNameAsStringProxyArchive Archive(Reader, true);
     Mesh->GetRenderData()->Serialize(Archive, Mesh, false);
-    Mesh->GetBodySetup()->Serialize(Archive);
-    Mesh->GetBodySetup()->CookedFormatData.Serialize(Archive, Mesh->GetBodySetup());
+    Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->Serialize(Archive);
+    Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->CookedFormatData.Serialize(Archive, Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup());
     Mesh->InitResources();
     Describe(Mesh, TEXT("LOAD_RAW"), FPlatformTime::Seconds() - Start);
     PlaceAndTrace(World, Mesh);
@@ -290,7 +299,7 @@ static void SavePackage()
     Mesh->Rename(TEXT("SpikeMesh"), Package, REN_DontCreateRedirectors | REN_NonTransactional);
     Mesh->ClearFlags(RF_Transient);
     Mesh->SetFlags(RF_Public | RF_Standalone);
-    Mesh->GetBodySetup()->ClearFlags(RF_Transient);
+    Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->ClearFlags(RF_Transient);
     const FString PlatformName(ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName()));
     const ITargetPlatform* Platform = GetTargetPlatformManagerRef().FindTargetPlatform(*PlatformName);
     if (!Platform)
@@ -353,8 +362,8 @@ static void LoadPackage(UWorld* World)
 #if WITH_EDITOR
     FStaticMeshCompilingManager::Get().FinishAllCompilation();
     const bool bCooked = Mesh->GetPackage()->HasAnyPackageFlags(PKG_Cooked);
-    UE_LOG(LogSCSpike, Display, TEXT("CACHE_OBJECT cooked=%d source_models=%d"), bCooked, Mesh->GetNumSourceModels());
-    bPassed &= bCooked && Mesh->GetNumSourceModels() == 0;
+    UE_LOG(LogSCSpike, Display, TEXT("CACHE_OBJECT cooked=%d source_models=%d"), bCooked, Mesh->GetPartial<FStaticMeshEditorData>().GetNumSourceModels());
+    bPassed &= bCooked && Mesh->GetPartial<FStaticMeshEditorData>().GetNumSourceModels() == 0;
 #endif
     FStaticMeshRenderData* Data = Mesh->GetRenderData();
     if (!Data || !Data->HasValidNaniteData())
@@ -364,7 +373,7 @@ static void LoadPackage(UWorld* World)
         return;
     }
     // Force a real read of the streaming sidecar; NullRHI alone never requests GPU pages.
-    Nanite::FResources& Nanite = *Data->NaniteResourcesPtr;
+    Nanite::FResources& Nanite = *Data->GetNaniteResources();
     const int64 StreamBytes = Nanite.StreamablePages.GetBulkDataSize();
     const void* Stream = Nanite.StreamablePages.LockReadOnly();
     bPassed &= Stream && StreamBytes > 0 && Nanite.RootData.Num() > 0;
@@ -385,12 +394,12 @@ static void ExerciseCacheLifetime(UWorld* World)
     // with this name. Then use the same loaded mesh in two actors.
     LoadPackage(World);
     UStaticMesh* First = LastMesh.Get();
-    if (!First || !First->GetBodySetup() || First->GetBodySetup()->TriMeshGeometries.Num() != 1)
+    if (!First || !First->GetPartial<FStaticMeshEngineData>().GetBodySetup() || First->GetPartial<FStaticMeshEngineData>().GetBodySetup()->TriMeshGeometries.Num() != 1)
     {
         bPassed = false;
         return;
     }
-    const auto* Collision = First->GetBodySetup()->TriMeshGeometries[0].GetReference();
+    const auto* Collision = First->GetPartial<FStaticMeshEngineData>().GetBodySetup()->TriMeshGeometries[0].GetReference();
     AStaticMeshActor* Other = World->SpawnActor<AStaticMeshActor>(FVector(2000, 0, 150), FRotator::ZeroRotator);
     if (!Other)
     {
@@ -401,7 +410,7 @@ static void ExerciseCacheLifetime(UWorld* World)
     Other->GetStaticMeshComponent()->SetStaticMesh(First);
     LoadPackage(World);
     const bool bShared = First == LastMesh.Get() && Other->GetStaticMeshComponent()->GetStaticMesh() == First &&
-        First->GetBodySetup()->TriMeshGeometries.Num() == 1 && First->GetBodySetup()->TriMeshGeometries[0].GetReference() == Collision;
+        First->GetPartial<FStaticMeshEngineData>().GetBodySetup()->TriMeshGeometries.Num() == 1 && First->GetPartial<FStaticMeshEngineData>().GetBodySetup()->TriMeshGeometries[0].GetReference() == Collision;
     ProductionCache->Clear();
     const bool bKept = ProductionCache->Stats().Entries == 0 && ProductionCache->Stats().Bytes > 0;
     Other->Destroy();

@@ -132,7 +132,7 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
             for (int32 I = 0; I < Interiors.Num(); ++I)
             {
                 const FSCInterior& Interior = Interiors[I];
-                if ((SourceIndex != INDEX_NONE && SourceIndex != Interior.SourceIndex) ||
+                if ((SourceIndex != double(INDEX_NONE) && SourceIndex != Interior.SourceIndex) ||
                     Interior.Container.EntityName != SourceContainer ||
                     !Interior.Entities.ContainsByPredicate([&](const FSCInteriorEntity& Entity) {
                         return Entity.Kind == TEXT("light_group") && Entity.EntityId == State.GroupEntityId;

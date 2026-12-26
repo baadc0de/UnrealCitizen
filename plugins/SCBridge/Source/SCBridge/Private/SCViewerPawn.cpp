@@ -6,6 +6,7 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
 #include "GameFramework/PlayerController.h"
+#include "Slate/SceneViewport.h"
 #include "UnrealClient.h"
 #include "Engine/World.h"
 

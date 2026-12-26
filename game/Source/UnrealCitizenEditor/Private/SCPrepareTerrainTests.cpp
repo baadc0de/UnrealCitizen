@@ -43,6 +43,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshEditorData.h"
 #include "UObject/Package.h"
 
 namespace
@@ -101,7 +102,7 @@ bool FSCTerrainBasisTest::RunTest(const FString&)
     ON_SCOPE_EXIT { IFileManager::Get().Delete(*File, false, true, true); };
     if (!TestNotNull(TEXT("the witness imported: ") + Error, Mesh)) return false;
     // The saved asset's source description: three triangles, each centroid at a marker.
-    const FMeshDescription* Description = Mesh->GetMeshDescription(0);
+    const FMeshDescription* Description = Mesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(0);
     if (!TestNotNull(TEXT("its source description"), Description)) return false;
     const FStaticMeshConstAttributes Attributes(*Description);
     const auto Positions = Attributes.GetVertexPositions();
@@ -195,7 +196,7 @@ bool FSCTerrainViewTest::RunTest(const FString&)
     // the pack axes, Z up in the city frame).
     for (AActor* Actor : EditorWorld->PersistentLevel->Actors)
         if (const AStaticMeshActor* Ground = Cast<AStaticMeshActor>(Actor); Ground && Ground->GetStaticMeshComponent()->GetStaticMesh())
-            if (const FMeshDescription* Description = Ground->GetStaticMeshComponent()->GetStaticMesh()->GetMeshDescription(0))
+            if (const FMeshDescription* Description = Ground->GetStaticMeshComponent()->GetStaticMesh()->GetPartial<FStaticMeshEditorData>().GetMeshDescription(0))
             {
                 const auto Positions = FStaticMeshConstAttributes(*Description).GetVertexPositions();
                 FVector Nearest = FVector::ZeroVector;

@@ -8,10 +8,12 @@
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
 #include "Components/StaticMeshComponent.h"
+#include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
+#include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
 #include "RenderingThread.h"
 

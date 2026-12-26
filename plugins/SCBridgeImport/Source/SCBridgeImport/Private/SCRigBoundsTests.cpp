@@ -5,10 +5,13 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "SCRigComponent.h"
+#include "SCVehicle.h"
 #include "SCSkeletonBuilder.h"
 #include "SCMeshes.h"
 #include "Engine/World.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Components/StaticMeshComponent.h"
 #include "GameFramework/Actor.h"
 #include "Components/SceneComponent.h"
 #include "StaticMeshAttributes.h"
@@ -77,6 +80,35 @@ bool FSCRigPosedBounds::RunTest(const FString&)
 // Under -nullrhi no component has a render state, so this checks the rule (ShouldCreateRenderState); that the warnings
 // are gone is checked in a launch with a real RHI (the PR's record).
 #if WITH_DEV_AUTOMATION_TESTS
+/** A flat triangle of 100 cm legs at the origin, skinned to one bone of a rig of two nodes. */
+static void AddSkinnedTriangle(FSCDerivedMesh& Data, int32 Node)
+{
+    Data.MaterialNames.Add(TEXT("Synthetic"));
+    Data.GltfToRig.Add(0, 0);
+    Data.GltfToRig.Add(1, 1);
+    FStaticMeshAttributes A(Data.Description);
+    A.Register();
+    A.GetVertexInstanceUVs().SetNumChannels(2);
+    const auto Group = Data.Description.CreatePolygonGroup();
+    TArray<FVertexInstanceID> Corners;
+    for (int32 I = 0; I < 3; ++I)
+    {
+        const auto V = Data.Description.CreateVertex();
+        A.GetVertexPositions()[V] = FVector3f(I == 1 ? 100 : 0, I == 2 ? 100 : 0, 0);
+        FSCVertexWeights W;
+        W.Joints[0] = Node;
+        W.Weights[0] = 1;
+        Data.SkinWeights.Add(V, W);
+        const auto VI = Data.Description.CreateVertexInstance(V);
+        Corners.Add(VI);
+        A.GetVertexInstanceNormals()[VI] = FVector3f(0, 0, 1);
+        A.GetVertexInstanceTangents()[VI] = FVector3f(1, 0, 0);
+        A.GetVertexInstanceBinormalSigns()[VI] = 1;
+        A.GetVertexInstanceColors()[VI] = FVector4f(1, 1, 1, 1);
+    }
+    Data.Description.CreateTriangle(Group, Corners);
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRigRenderState, "SCBridge.Rig.RenderState",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCRigRenderState::RunTest(const FString&)
@@ -96,33 +128,7 @@ bool FSCRigRenderState::RunTest(const FString&)
         Tip.Parent = 0;
         Tip.Local = FTransform(FVector(0, 0, 100));
         Data.RigNodes.Add(Tip);
-        if (bSkinned)
-        {
-            Data.MaterialNames.Add(TEXT("Synthetic"));
-            Data.GltfToRig.Add(0, 0);
-            Data.GltfToRig.Add(1, 1);
-            FStaticMeshAttributes A(Data.Description);
-            A.Register();
-            A.GetVertexInstanceUVs().SetNumChannels(2);
-            const auto Group = Data.Description.CreatePolygonGroup();
-            TArray<FVertexInstanceID> Corners;
-            for (int32 I = 0; I < 3; ++I)
-            {
-                const auto V = Data.Description.CreateVertex();
-                A.GetVertexPositions()[V] = FVector3f(I == 1 ? 100 : 0, I == 2 ? 100 : 0, 0);
-                FSCVertexWeights W;
-                W.Joints[0] = 1;
-                W.Weights[0] = 1;
-                Data.SkinWeights.Add(V, W);
-                const auto VI = Data.Description.CreateVertexInstance(V);
-                Corners.Add(VI);
-                A.GetVertexInstanceNormals()[VI] = FVector3f(0, 0, 1);
-                A.GetVertexInstanceTangents()[VI] = FVector3f(1, 0, 0);
-                A.GetVertexInstanceBinormalSigns()[VI] = 1;
-                A.GetVertexInstanceColors()[VI] = FVector4f(1, 1, 1, 1);
-            }
-            Data.Description.CreateTriangle(Group, Corners);
-        }
+        if (bSkinned) AddSkinnedTriangle(Data, 1);
         USkeleton* Skeleton = nullptr;
         USkeletalMesh* Mesh = FSCSkeletonBuilder::Build(Data, Owner, Skeleton);
         FString Error;
@@ -142,7 +148,7 @@ bool FSCRigRenderState::RunTest(const FString&)
         TestFalse(TEXT("a skeleton-only rig has no render geometry"), Bare->HasRenderGeometry());
         TestFalse(TEXT("a skeleton-only rig takes no render state"), Bare->ShouldCreateRenderState());
         TestTrue(TEXT("it stays registered"), Bare->IsRegistered());
-        TestTrue(TEXT("it stays visible (bounds, LowestVisibleZ and its children read this)"), Bare->IsVisible());
+        TestTrue(TEXT("it stays visible (its bounds and its children read this)"), Bare->IsVisible());
         TestTrue(TEXT("a rig with skinned triangles has render geometry"), Skinned->HasRenderGeometry());
         TestTrue(TEXT("a rig with skinned triangles takes a render state"), Skinned->ShouldCreateRenderState());
 
@@ -161,6 +167,78 @@ bool FSCRigRenderState::RunTest(const FString&)
         TestTrue(TEXT("the pose refresh left it visible and out of the scene"), !Bare->ShouldCreateRenderState() && Bare->IsVisible());
     }
     World->DestroyWorld(false);
+    return true;
+}
+#endif
+
+// SCBridge.Rig.RestHeight: a ship rests on its lowest surface, whatever its rig's bounds say. The C2's root rig has no
+// geometry, and its landing gear bones turn about hinges far from the ship's origin: the rig's bounds (the empty box at the
+// origin moved by every bone) reach far below the gear, and the ship was set down about 18 m above the floor. A rig with
+// some skin of its own has the same loose bounds, and must not hide a lower part of the ship either.
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRigRestHeight, "SCBridge.Rig.RestHeight",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCRigRestHeight::RunTest(const FString&)
+{
+    UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")); // 100 cm, its origin in the middle
+    if (!TestNotNull(TEXT("the engine's cube loads"), Cube)) return false;
+    for (const bool bSkinned : {false, true})
+    {
+        const FString Case = bSkinned ? TEXT("rig with skin: ") : TEXT("skeleton only: ");
+        UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+        ASCVehicle* Ship = World->SpawnActor<ASCVehicle>();
+        FSCDerivedMesh Data;
+        FSCRigNode Base;
+        Base.SourceName = TEXT("Root");
+        Data.RigNodes.Add(Base);
+        FSCRigNode Hinge;
+        Hinge.SourceName = TEXT("Gear");
+        Hinge.Parent = 0;
+        Hinge.Local = FTransform(FVector(3000, 0, 0));
+        Data.RigNodes.Add(Hinge);
+        FString Error;
+        if (bSkinned)
+        {
+            // The ship's own skin: at the origin's height, on the root bone; no vertex hangs on the gear bone.
+            AddSkinnedTriangle(Data, 0);
+            TestTrue(Case + TEXT("its collision derives: ") + Error, FSCSkeletalMeshImporter::DeriveCollision(Data, Error));
+        }
+        USkeleton* Skeleton = nullptr;
+        USkeletalMesh* Mesh = FSCSkeletonBuilder::Build(Data, Ship, Skeleton);
+        if (TestTrue(Case + TEXT("the skeleton builds: ") + Error, Mesh && FSCSkeletalMeshImporter::Build(Data, Mesh, Error)))
+        {
+            auto* Rig = NewObject<USCRigComponent>(Ship, TEXT("Skeleton"));
+            Rig->SetupAttachment(Ship->GetRootComponent());
+            Ship->AddInstanceComponent(Rig);
+            Rig->SetSkeletalMesh(Mesh);
+            TestEqual(Case + TEXT("has a surface"), Rig->InitializeCollision(Data), bSkinned);
+            Rig->RegisterComponent();
+            Rig->ResetPose();
+            auto* Foot = NewObject<UStaticMeshComponent>(Ship, TEXT("Foot"));
+            Foot->SetStaticMesh(Cube);
+            Foot->SetupAttachment(Rig, Rig->GetBoneName(Rig->GetNumBones() - 1)); // the hinge: the builder puts a root bone first
+            Foot->SetRelativeLocation(FVector(0, 0, -100));
+            Ship->AddInstanceComponent(Foot);
+            Foot->RegisterComponent();
+            FString Part;
+            TestEqual(Case + TEXT("in the bind pose the ship rests on its foot"), Ship->LowestVisibleZ(&Part), -150.0, 0.1);
+
+            // The gear bone turned a quarter about its hinge: the foot (100 cm below it) swings level with it.
+            Rig->LocalPose.Last().SetRotation(FQuat(FVector::YAxisVector, UE_DOUBLE_HALF_PI));
+            Rig->RefreshBoneTransforms();
+            TestTrue(Case + TEXT("the rig's own bounds reach far below or above the ship"), Rig->Bounds.GetBox().GetSize().Z > 2900);
+            TestEqual(Case + TEXT("the ship still rests on its foot"), Ship->LowestVisibleZ(&Part), -50.0, 0.1);
+            TestTrue(Case + TEXT("and the foot is the part named: ") + Part, Part.StartsWith(TEXT("Foot")));
+            Rig->LocalPose.Last().SetRotation(FQuat(FVector::YAxisVector, -UE_DOUBLE_HALF_PI)); // the other way: the box goes to the other side
+            Rig->RefreshBoneTransforms();
+            TestEqual(Case + TEXT("and when it turns the other way"), Ship->LowestVisibleZ(&Part), -50.0, 0.1);
+
+            // The foot out of the way, above the ship: the skin is what is left to rest on.
+            Foot->SetRelativeLocation(FVector(1000, 0, 0)); // along the turned bone's axis, up
+            if (bSkinned) TestEqual(Case + TEXT("with the foot up it rests on its skin"), Ship->LowestVisibleZ(&Part), 0.0, 0.1);
+        }
+        World->DestroyWorld(false);
+    }
     return true;
 }
 #endif

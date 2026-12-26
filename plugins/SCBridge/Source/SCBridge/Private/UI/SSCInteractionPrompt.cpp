@@ -50,7 +50,7 @@ void SSCInteractionPrompt::Tick(const FGeometry& Geometry, double Time, float De
     FVector2D Pixel;
     if (!PC || !Viewport || !PC->ProjectWorldLocationToScreen(C->GetPrompt().Anchor, Pixel, false)) return;
     const FGeometry& View = Viewport->GetCachedGeometry();
-    Projected = Geometry.AbsoluteToLocal(View.LocalToAbsolute(Pixel / FMath::Max(0.01f, View.Scale)));
+    Projected = Geometry.AbsoluteToLocal(View.LocalToAbsolute(FVector2f(Pixel / FMath::Max(0.01f, View.Scale))));
 }
 
 int32 SSCInteractionPrompt::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer,
@@ -99,7 +99,7 @@ int32 SSCInteractionPrompt::OnPaint(const FPaintArgs&, const FGeometry& G, const
     if (P.bAnchored)
     {
         if (!Projected.IsSet()) return Layer;
-        A = FVector2f(Projected.GetValue());
+        A = Projected.GetValue();
         if (A.X < 0 || A.Y < 0 || A.X > ViewSize.X || A.Y > ViewSize.Y) return Layer;
     }
     const float Side = A.X + LeaderRise + LeaderShelf + Size.X + CalloutScreenInset > ViewSize.X ? -1.f : 1.f;

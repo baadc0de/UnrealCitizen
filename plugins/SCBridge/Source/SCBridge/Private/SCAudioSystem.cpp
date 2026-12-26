@@ -20,6 +20,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Serialization/JsonReader.h"
@@ -28,6 +29,7 @@
 #include "Sound/SoundSubmix.h"
 #include "SubmixEffects/SubmixEffectConvolutionReverb.h"
 #include "Tasks/Task.h"
+#include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCAudio, Log, All);

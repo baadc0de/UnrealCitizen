@@ -36,7 +36,7 @@ function Resolve-GitBash {
     $starts = @()
     $git = Resolve-Tool 'git'
     if ($git) { $starts += (Split-Path -Parent $git) }
-    try { $exec = & git --exec-path 2>$null; if ($LASTEXITCODE -eq 0 -and $exec) { $starts += ($exec -replace '/', '\') } } catch {}
+    try { $exec = & git --exec-path 2>$null; if ($global:LASTEXITCODE -eq 0 -and $exec) { $starts += ($exec -replace '/', '\') } } catch {}
     foreach ($s in $starts) {
         $d = $s
         for ($i = 0; $i -lt 5 -and $d; $i++) {
@@ -61,7 +61,7 @@ function Get-CTestTools {
     }
     # A real interpreter, not something that only has the name.
     $version = & $python -I -c 'import sys; print(sys.version_info[0])' 2>$null
-    if ($LASTEXITCODE -ne 0 -or "$version".Trim() -ne '3') { throw "$python does not run as Python 3 (exit $LASTEXITCODE)" }
+    if ($global:LASTEXITCODE -ne 0 -or "$version".Trim() -ne '3') { throw "$python does not run as Python 3 (exit $global:LASTEXITCODE)" }
     [pscustomobject]@{
         Python = $python; Rg = $rg; Bash = $bash
         PathPrefix = (@((Split-Path -Parent $python), (Split-Path -Parent $rg), (Split-Path -Parent $bash)) | Select-Object -Unique) -join ';'

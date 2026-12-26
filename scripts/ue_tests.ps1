@@ -15,8 +15,8 @@
 #                                                    # A DEDICATED GATE: fails if a selected test exits early again
 #
 # The gate (-Full) is what a PR's verification runs, once per push, after the last change: every library rebuilt (header
-# drift checked first), every automation test of the game project (about 10 minutes), and of the viewer project too
-# when anything under viewer/ changed. Selection exists to iterate faster and is not a gate: it can miss a test.
+# drift checked first), every automation test of the game project and of the viewer project (about 10 minutes).
+# Selection exists to iterate faster and is not a gate: it can miss a test.
 #
 # Iteration selection. Modules are the *.Build.cs under plugins/, game/Source/, viewer/Source/; a module depends on
 # another its rules name (and SCBridge on SCBridgeImport, whose archive provider its viewer opens at run time). A changed
@@ -63,11 +63,13 @@ param(
     # An editor still running after this many minutes is killed and the run fails (the gate takes about 10; a cold
     # derived-data cache more). $env:UE_EDITOR_TIMEOUT_MIN overrides it.
     [double]$TimeoutMin = 90,
-    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' })
+    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' })
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
+$Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath # from the caller's place, not from where this script goes; an error when it is not there
 . "$PSScriptRoot\lib\affected.ps1"
+. "$PSScriptRoot\lib\dlss.ps1"
 . "$PSScriptRoot\lib\editor.ps1"
 . "$PSScriptRoot\lib\target.ps1"
 # Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
@@ -134,7 +136,7 @@ $everything = $false
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {
-    if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project (and of the viewer project when viewer/ changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
+    if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project and of the viewer project on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
     $everything = $true
     foreach ($m in $names) { $selectedTests += @($modules[$m].Tests) }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
@@ -199,10 +201,9 @@ if ($Full) {
 }
 
 
-# The projects to run. The game project loads every module but the viewer's; the gate (-Full) also runs the viewer
-# project when anything under viewer/ changed (its configuration differs, and SCViewer's tests run only there).
-$projects = @($Project)
-if ($Full -and $Project -eq 'game' -and ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
+# The projects to run. The game project loads every module but the viewer's; the gate (-Full) also runs the viewer project:
+# its configuration differs, and SCViewer's tests run only there.
+$projects = @(if ($Full) { 'game', 'viewer' } else { $Project })
 function Get-Loaded([string]$Proj) {
     if ($Proj -eq 'game') { @($names | Where-Object { $_ -ne 'SCViewer' }) }
     else { @($names | Where-Object { $_ -notmatch '^(UnrealCitizen|UnrealCitizenEditor|UcSimLib)$' }) }
@@ -267,10 +268,12 @@ $plans = foreach ($proj in $projects) {
     $log = Join-Path $outDir 'editor.log'
     # Not -nosound: the audio tests decode BINKA, whose codec factory -nosound leaves unregistered.
     $argv = @("`"$uproject`"", "-ExecCmds=`"Automation RunTests $($prefixes -join '+')`"", '-TestExit="Automation Test Queue Empty"',
-              '-unattended', '-nullrhi', '-nosplash', '-nopause', "-abslog=`"$log`"") +
-            @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
-    Write-Host "$proj ($($runnable.Count) tests): $editor $($argv -join ' ')"
-    [pscustomobject]@{ Project = $proj; Runnable = $runnable; OutDir = $outDir; Log = $log; Argv = $argv }
+              '-unattended', '-nullrhi', '-nosplash', '-nopause', "-abslog=`"$log`"")
+    $extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
+    # What is printed here goes into a pull request, and a value can be a password: of the caller's further arguments only the names are said.
+    $extraShown = @($extraArgv | ForEach-Object { if ($_ -match '^"?(-[^=\s"]+)(=?)') { "$($Matches[1])$(if ($Matches[2]) { '=...' })" } else { '...' } })
+    Write-Host "$proj ($($runnable.Count) tests): $editor $(($argv + $extraShown) -join ' ')"
+    [pscustomobject]@{ Project = $proj; Runnable = $runnable; OutDir = $outDir; Log = $log; Argv = $argv + $extraArgv }
 }
 if ($DryRun) { exit 0 }
 if (-not @($plans).Count) { Write-Host 'nothing runnable in this session; the outstanding gates above remain'; exit 1 }
@@ -287,8 +290,9 @@ try {
         # with its error stream redirected (`& scripts/ue_tests.ps1 ... 2>&1`), Windows PowerShell would turn the
         # first such line into a terminating error under Stop.
         $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = 9009 # a step that cannot start must not pass on the one before it
         try { & $exe @sargs } finally { $ErrorActionPreference = 'Stop' }
-        if ($LASTEXITCODE -ne 0) { throw "$($s[0]) failed ($LASTEXITCODE): the run would test stale or drifted artifacts" }
+        if ($global:LASTEXITCODE -ne 0) { throw "$($s[0]) failed ($global:LASTEXITCODE): the run would test stale or drifted artifacts" }
         Write-Host "rebuilt $($s[0]): seconds=$([int]((Get-Date) - $stepStart).TotalSeconds)"
     }
     if ($steps.Count) { Write-Host "rebuild_seconds=$([int]((Get-Date) - $rebuildStart).TotalSeconds) steps=$($steps.Count)" }
@@ -348,5 +352,6 @@ if ($failed) { 'FAIL'; exit 1 }
 $notes = @()
 if ($gates.Count) { $notes += "$($gates.Count) prerequisite exits: $((@($gates | ForEach-Object Test) | Sort-Object -Unique) -join ', '); their dedicated gates are listed above" }
 if ($outstanding) { $notes += "$(@($outstanding).Count) outstanding gates above" }
+if ($Full) { $notes += @(Get-DlssProblem $root | Where-Object { $_ }) }
 if ($notes) { "PASS ($($notes -join '; '))" } else { 'PASS' }
 exit 0

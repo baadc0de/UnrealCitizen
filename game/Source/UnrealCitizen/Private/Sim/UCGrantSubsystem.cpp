@@ -380,7 +380,7 @@ uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uin
         // actor there under that fence: released under it. Anything else (not held, or held under a later claim's fence) is
         // answered not granted with the authoritative pose, never a success for "nothing held".
         const uint64 Want = Bound ? Bound : LastGranted.FindRef(Key);
-        UcGrantView V;
+        UcGrantView V{};
         uint32 Rc = UC_BUSY;
         if (BusyReleaseReads > 0) --BusyReleaseReads; // test: the registrar busy for this read
         else Rc = ReadView(uint32(Key.Kind), Key.Id, 0, V);
@@ -753,7 +753,7 @@ void UUCGrantSubsystem::Latch(UWorld& World)
     for (int32 I = 0; I < InFlight.Num();)
     {
         FUCGrantRecord& R = InFlight[I];
-        UcGrantView V;
+        UcGrantView V{};
         uint32 Rc = Session->GrantRead(R.Kind, R.Resource, ActorId, R.Id, V);
         if (FailReadsAfter >= 0 && FailReadsAfter-- == 0) Rc = UC_POISONED; // test: a later read of this scan fails
         if (IsTerminalCode(Rc))

@@ -42,11 +42,10 @@
 //         EmitPerDistance particles per metre at any length (the spawn rate's expression, which the fork evaluates per
 //         loop: WP-E1 E1-6);
 //         infinite loops re-read their rates per loop and last min(lifetime, 0.25 s) so strength and beam length follow,
-//         stretched only where the loops alive at once (1 + ceil(lifetime / loop)) would not fit the spawn infos a
-//         lightweight emitter draws (NiagaraStateless::GetMaxSpawnInfos(), the engine's effective limit
-//         fx.Niagara.Stateless.MaxSpawnInfos, which the project's DefaultEngine.ini raises to 32 for the editor, the game and
-//         this commandlet alike; SCFxRules.h); a pulse burst whose bursts
-//         alive at once do not fit is reported (its period is the data's);
+//         stretched only where the loops alive at once (1 + ceil(lifetime / loop)) would not fit the project's budget of
+//         spawn infos per lightweight emitter (NiagaraStateless::GetMaxSpawnInfos(): fx.Niagara.Stateless.MaxSpawnInfos, 32 in
+//         the project's DefaultEngine.ini; the engine simulates every spawn info it is given; SCFxRules.h); a pulse burst
+//         whose bursts alive at once do not fit is reported (its period is the data's);
 //         SpawnDelay -> delay.
 //  lifetime (+Random) -> InitializeParticle Lifetime range [v(1-r), v].
 //  size (+Random, Aspect) -> Sprite Size: CryEngine's Size is a radius -> 2 x 100 x size; age_curve -> ScaleSpriteSize.
@@ -105,6 +104,7 @@
 #include "Dom/JsonObject.h"
 #include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -114,9 +114,10 @@
 #include "NiagaraLightRendererProperties.h"
 #include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraSystem.h"
+#include "RenderCooker/TextureBuildData.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
-#include "Stateless/NiagaraStatelessSpawnInfoCapacity.h" // NiagaraStateless::MaxGpuSpawnInfos (the fork's public constant)
+#include "Stateless/NiagaraStatelessSpawnInfoCapacity.h" // NiagaraStateless::GetMaxSpawnInfos (the fork's)
 #include "Stateless/Expressions/NiagaraStatelessExpressionFloat.h"
 #include "Stateless/Expressions/NiagaraStatelessExpressionVec2.h"
 #include "Stateless/Expressions/NiagaraStatelessExpressionVec3.h"
@@ -165,10 +166,9 @@ const FName UserBeamTangent(TEXT("User.SC.BeamStartTangent"));
 const FName UserBeamLength(TEXT("User.SC.BeamLength"));
 const FName UserBeamLength2(TEXT("User.SC.BeamLength2"));
 constexpr double DefaultBeamCm = 100.0;
-// The spawn infos a lightweight emitter draws on the GPU: the loops (and bursts) of a looping emitter whose particles may
-// live at once must fit them (SCFxRules::LoopDuration). The engine's effective limit (WP-E1 E1-6 review:
-// fx.Niagara.Stateless.MaxSpawnInfos, UE's 8 by default, 32 in the project's DefaultEngine.ini, which this commandlet reads as
-// the game does), so the guard follows what the project ships with.
+// The project's budget of spawn infos per lightweight emitter: the loops (and bursts) of a looping emitter whose particles may
+// live at once must fit it (SCFxRules::LoopDuration). The engine simulates every spawn info it is given and pays for each; the
+// budget is fx.Niagara.Stateless.MaxSpawnInfos (WP-E1 E1-6), 32 in the project's DefaultEngine.ini.
 int32 SpawnInfoCapacity() { return int32(NiagaraStateless::GetMaxSpawnInfos()); }
 const FName UserFxContract(TEXT("User.SC.FxContract"));
 // Infinite loops re-read bound and expression rates once per loop: this short, so strength and beam length follow.
@@ -723,11 +723,12 @@ struct FBuilder
         UTexture2D* Tex = FindObject<UTexture2D>(Package, *Name);
         if (!Tex) Tex = NewObject<UTexture2D>(Package, *Name, RF_Public | RF_Standalone);
         Tex->PreEditChange(nullptr);
-        Tex->Source.Init(W, Hgt, 1, 1, TSF_BGRA8, Bgra.GetData());
+        FTextureBuildData& Build = Tex->GetPartial<FTextureBuildData>();
+        Build.Source.Init(W, Hgt, 1, 1, TSF_BGRA8, Bgra.GetData());
         Tex->SRGB = bSRGB;
         Tex->CompressionSettings = Role == ETexRole::Normal ? TC_Normalmap : Role == ETexRole::Flow ? TC_VectorDisplacementmap : TC_Default;
         Tex->LODGroup = TEXTUREGROUP_Effects;
-        Tex->MipGenSettings = TMGS_FromTextureGroup;
+        Build.MipGenSettings = TMGS_FromTextureGroup;
         Tex->PostEditChange();
         if (!Save(Tex)) return nullptr;
         UE_LOG(LogSCFx, Display, TEXT("SC_FX_TEXTURE %s -> %s %dx%d %s srgb=%d"), *ArchivePath, *Tex->GetPathName(), W, Hgt, *Format, bSRGB ? 1 : 0);
@@ -790,12 +791,13 @@ struct FBuilder
         UMaterialInstanceConstant* MI = FindObject<UMaterialInstanceConstant>(Package, *Name);
         if (!MI) MI = NewObject<UMaterialInstanceConstant>(Package, *Name, RF_Public | RF_Standalone);
         MI->PreEditChange(nullptr);
-        MI->SetParentEditorOnly(Master);
-        MI->ClearParameterValuesEditorOnly();
-        if (Tex) MI->SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("SpriteTexture")), Tex);
-        if (Flow) MI->SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("FlowTexture")), Flow);
-        if (Normal) MI->SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("NormalTexture")), Normal);
-        auto Scalar = [MI](const TCHAR* N, double V) { MI->SetScalarParameterValueEditorOnly(FMaterialParameterInfo(N), float(V)); };
+        FMaterialInstanceConstantBuildData& Build = MI->GetPartial<FMaterialInstanceConstantBuildData>();
+        Build.SetParentEditorOnly(Master);
+        Build.ClearParameterValuesEditorOnly();
+        if (Tex) Build.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("SpriteTexture")), Tex);
+        if (Flow) Build.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("FlowTexture")), Flow);
+        if (Normal) Build.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("NormalTexture")), Normal);
+        auto Scalar = [&Build](const TCHAR* N, double V) { Build.SetScalarParameterValueEditorOnly(FMaterialParameterInfo(N), float(V)); };
         Scalar(TEXT("EmissiveScale"), SceneUnitNits);
         Scalar(TEXT("FramesU"), M.Frames.X);
         Scalar(TEXT("FramesV"), M.Frames.Y);
@@ -853,7 +855,7 @@ struct FBuilder
             L.Mapped.Add(Pulse > 0 ? TEXT("spawn.burst+pulse") : TEXT("spawn.burst"));
             // A pulse's bursts alive at once are spawn infos too; the period is the data's, so an overflow is reported.
             if (Pulse > 0 && SCFxRules::LiveBursts(Life, Pulse) > LoopCapacity)
-                L.Approx.Add(FString::Printf(TEXT("pulse %.3gs: %d bursts alive > %d spawn infos (the newest are not drawn)"), Pulse, SCFxRules::LiveBursts(Life, Pulse), LoopCapacity));
+                L.Approx.Add(FString::Printf(TEXT("pulse %.3gs: %d bursts alive > the budget of %d spawn infos"), Pulse, SCFxRules::LiveBursts(Life, Pulse), LoopCapacity));
             return S;
         }
         double Alive = Count * ParentCount;
@@ -880,9 +882,8 @@ struct FBuilder
         S.Loop = EmitterLife > 0 ? ENiagaraLoopBehavior::Once : ENiagaraLoopBehavior::Infinite;
         // Infinite loops re-read bound / expression rates once per loop: keep them short so strength and length follow.
         S.Duration = EmitterLife > 0 ? EmitterLife : (F.Strength || F.Beam ? FMath::Min(Life, FollowLoopSeconds) : Life);
-        // Every loop whose particles still live is a spawn info of its own on the GPU, and a lightweight emitter draws at
-        // most NiagaraStateless::MaxGpuSpawnInfos of them (UE 5.9: 8, the fork: 32; the rest are dropped: "overflowed
-        // spawn infos", flicker): the loop is stretched only where 1 + ceil(lifetime / loop) would not fit.
+        // Every loop whose particles still live is a spawn info of its own that the engine simulates: the loop is stretched only
+        // where 1 + ceil(lifetime / loop) would not fit the budget (SpawnInfoCapacity).
         if (S.Loop == ENiagaraLoopBehavior::Infinite)
         {
             const double Wanted = S.Duration;
@@ -890,9 +891,9 @@ struct FBuilder
             if (S.Duration > Wanted)
                 L.Approx.Add(FString::Printf(TEXT("loop %.3gs -> %.3gs (lifetime %.3gs, %d spawn infos)"), Wanted, S.Duration, Life, LoopCapacity));
             // Review fixes 3 (Astra A8): with one spawn info no loop fits (consecutive intervals overlap while particles live); the
-            // wanted loop is kept and reported (the engine draws the newest that fit).
+            // wanted loop is kept and reported.
             if (!SCFxRules::LoopsFit(Life, S.Duration, LoopCapacity))
-                L.Approx.Add(FString::Printf(TEXT("loop %.3gs: %d live loops > %d spawn info(s), cannot fit (the newest are not drawn)"), S.Duration, SCFxRules::LiveLoops(Life, S.Duration), LoopCapacity));
+                L.Approx.Add(FString::Printf(TEXT("loop %.3gs: %d live loops > the budget of %d spawn info(s), cannot fit"), S.Duration, SCFxRules::LiveLoops(Life, S.Duration), LoopCapacity));
             L.Mapped.Add(FString::Printf(TEXT("loop=%.3gs(live_loops=%d/%d)"), S.Duration, SCFxRules::LiveLoops(Life, S.Duration), LoopCapacity));
         }
         if (Mode != TEXT("per_distance")) L.Mapped.Add(TEXT("spawn.continuous"));
@@ -943,7 +944,7 @@ struct FBuilder
         if (S.bBurst)
         {
             Info.Type = ENiagaraStatelessSpawnInfoType::Burst;
-            Info.SpawnTime = float(S.Delay);
+            Info.SpawnTime.InitConstant(float(S.Delay));
             const double K = CountStrength.At1;
             Info.Amount.Mode = S.AmountMin == S.AmountMax ? ENiagaraDistributionMode::UniformConstant : ENiagaraDistributionMode::UniformRange;
             Info.Amount.Min = int32(FMath::RoundToDouble(S.AmountMin * K));
@@ -1330,7 +1331,7 @@ struct FBuilder
         }
         // The effect's scale (CryEngine scales an emitter's sizes with its spawn scale, e.g. a MaterialEffects entry's
         // minscale..maxscale) is the component's: it moves positions and speeds of a local-space emitter, and Niagara's
-        // Apply Owner Scale To Attributes module (UE 5.9's opt-in; off, a sprite's size ignores the component's scale)
+        // Apply Owner Scale To Attributes module (UE's opt-in; off, a sprite's size ignores the component's scale)
         // scales the initial sprite size by the component's largest axis. Guided beams are never scaled (their length is
         // SC.BeamLength).
         if (Kind != EKind::Light && !bBeam)

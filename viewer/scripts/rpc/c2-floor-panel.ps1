@@ -1,9 +1,9 @@
 # WP-P5 floor panel verification: the C2 lift's floor-select panel (the viewer's own UI on the inner panel's screen face),
 # operated in first person (RPC driver).
-#   Import-Module viewer/scripts/rpc/SCRpc.psm1
+#   Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 #   $p = Start-SCViewer -Port 8771 -ShotDir <dir> -Extra '-SCLoad=CRUS_Starlifter_C2 -SCEnvironment=<hangar socpak> -SCCamera=first'
 #   Invoke-SC /wait @{ until = 'idle'; timeout_s = 1500 }
-#   viewer/scripts/rpc/c2-floor-panel.ps1 -Port 8771 [-From <step>]
+#   viewer/scripts/rpc/c2-floor-panel.ps1 -Port $p.SCRpcPort [-From <step>]
 # The view is turned with sc.Lift.PanelAim (an option's centre, or a content point of the face) and E is sc.FP.Interact,
 # the same press path as the key. Positions are vehicle-relative cm (as c2-lift.ps1). Screenshots go to -SCShotDir.
 param([int]$Port = 8771, [int]$From = 1)

@@ -33,6 +33,7 @@
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Rendering/NaniteResources.h"
 #include "StaticMeshResources.h"
+#include "StaticMeshEngineData.h"
 #include "Async/Async.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "IImageWrapperModule.h"
@@ -40,6 +41,7 @@
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
 #include "Components/StaticMeshComponent.h"
+#include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Misc/Paths.h"
 #if WITH_DEV_AUTOMATION_TESTS
@@ -1012,10 +1014,10 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
     {
         ++Result.CachedMeshes;
         const FStaticMeshRenderData* Render = Mesh->GetRenderData();
-        if (Render->HasValidNaniteData() && Render->NaniteResourcesPtr->HasStreamingData())
+        if (Render->HasValidNaniteData() && Render->GetNaniteResources()->HasStreamingData())
         {
             ++CachedNaniteStreamable;
-            CachedNaniteDemandPaged += !Render->NaniteResourcesPtr->StreamablePages.IsBulkDataLoaded();
+            CachedNaniteDemandPaged += !Render->GetNaniteResources()->StreamablePages.IsBulkDataLoaded();
         }
     }
     else
@@ -1566,8 +1568,8 @@ void FSCImportJob::FState::Assemble()
                     C->SetRelativeTransform(FTransform(FSCMeshes::Transform(E.Mesh->RigNodes[Node].World).Inverse()));
                 }
                 C->ComponentTags.Add(FName(*I.MeshAsset));
-                const bool bCollides = Options.bBuildCollision && (*Variants)[Variant]->GetBodySetup() &&
-                                       (*Variants)[Variant]->GetBodySetup()->bCreatedPhysicsMeshes;
+                const bool bCollides = Options.bBuildCollision && (*Variants)[Variant]->GetPartial<FStaticMeshEngineData>().GetBodySetup() &&
+                                       (*Variants)[Variant]->GetPartial<FStaticMeshEngineData>().GetBodySetup()->bCreatedPhysicsMeshes;
                 C->SetCollisionProfileName(bCollides ? TEXT("BlockAll") : TEXT("NoCollision"));
                 if (const TSet<int32>* GameColliders = GamePhysicsVariants.Find(I.MeshAsset))
                 {

@@ -4,16 +4,20 @@
 > (download, requirements, controls). The public download is made with `viewer/scripts/package_viewer.ps1 -Release
 > -Version <x.y.z>` (Shipping, no DLSS, `out/release/SCViewer-<x.y.z>-win64.zip`).
 
-**Engine: the SCViewer fork of UE 5.9, built from source, is the only build** (plan D17, 2026-11-18): branch
-`scviewer/5.9` of `C:\Users\bojan\UnrealEngine-5.9-src` (upstream `5.9` plus engine features the viewer needs, WP-E1;
-UE's behaviour stays the default), registered as `UE_5.9_src` (`SCViewer.uproject`'s `EngineAssociation`). Build the
-engine once in the checkout (`Engine\Build\BatchFiles\Build.bat UnrealEditor Win64 Development -WaitMutex`), then the
-project. Scripts (`viewer/scripts/rpc/SCRpc.psm1` `Start-SCViewer`, `package_showcase.ps1`, the `.sh` helpers) take
-`-Engine` / `UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-5.9-src` (`~/UnrealEngine-5.9-src`). The
+**Engine: the SCViewer fork of Unreal Engine 6, built from source, is the only build** (plan D24, 2026-12-24; the
+fork of UE 5.9 before, D17): branch `scviewer/6.x` of `C:\Users\bojan\UnrealEngine-6-src` (Epic's unreleased `ue6-main`
+plus engine features the viewer needs, WP-E1; UE's behaviour stays the default), registered as `UE_6_src`
+(`SCViewer.uproject`'s `EngineAssociation`), at the commit `scripts/engine_pin.json` names. What the engine and the two
+projects need before their first build (`Setup.bat`, the compiler) is in the [quick start](../README.md#quick-start). Build the
+engine once in the checkout (`Engine\Build\BatchFiles\Build.bat ShaderCompileWorker Win64 Development -WaitMutex`, a program of its
+own without which the editor ends at its first shader, and the same with `UnrealEditor`), then the
+two Rust libraries the projects link (`scripts/build_ffi.ps1`, `game/scripts/build_ucsim.ps1`) and the project. Scripts (`viewer/scripts/rpc/SCRpc.psm1` `Start-SCViewer`,
+`package_showcase.ps1`, the `.sh` helpers) take
+`-Engine` / `UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-6-src` (`~/UnrealEngine-6-src`). The
 launcher (binary) engine, the Web / Wasm build and the NVIDIA RTX-fork (UE 5.8) build were removed in WP-E1 (E1-0).
 Editor-hosted -game sessions skip Python startup by default. Pass -EnablePython when a viewer session needs it.
 The game host's command-line flag has priority over the Editor Preferences Python override.
-The Lumen World Cache is off for now (plan D13); verification and the World Cache / G-buffer A/B routes:
+The Lumen World Cache is off (plan D13; it works on ue6-main, turning it on is a look decision); verification and the World Cache / G-buffer A/B routes:
 [verification/WP-U59.md](verification/WP-U59.md). The shader patches of plan D14 (`ue/EnginePatches`, written for the binary
 engine) are gone: WP-E1 replaced them with engine features (light falloff E1-2, projector shape E1-3, the game's SSDO E1-7:
 `SSDO*` post-process settings and `r.SSDO*`, always on in the look since 2026-11-19; `sc.Look.SSDO game|off` switches it for one session, diagnostics only).
@@ -48,23 +52,26 @@ The probe's project build products occupy about 434 MiB, plus 17 MiB under
 
 **Win64** (D3D12 SM6: `Config/Windows/WindowsEngine.ini`; the look is the shared one). The FFI is staged with
 `scripts/build_ffi.ps1` (`scbridge.dll` + import library; every build links it) and the build is
-`C:\Users\bojan\UnrealEngine-5.9-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs>\viewer\SCViewer.uproject -WaitMutex`.
+`C:\Users\bojan\UnrealEngine-6-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs>\viewer\SCViewer.uproject -WaitMutex`.
 `-SCShotDir=<dir>` saves route shots in-engine (no `capture_route.sh` on Windows). NVIDIA DLSS is enabled on Win64
 (`.uproject` entry, `Optional`; `r.NGX.DLSS.Enable 1`): DLAA at the default 100 % screen percentage, DLSS Super
 Resolution below it (`r.ScreenPercentage 67` = Quality). The plugin is NVIDIA's download (developer.nvidia.com/rtx/dlss,
-not redistributable): `powershell -File scripts/install_dlss.ps1 -Zip <zip>` installs DLSS and its dependency
-StreamlineNGXCommon into `plugins/NVIDIA/` (gitignored) and applies the casts UE 5.9's compile-time format check
-needs in NVIDIA's 8.7.2 (UE 5.8) source; without the plugin the project builds and runs with TSR.
+not redistributable): `powershell -ExecutionPolicy Bypass -File scripts/install_dlss.ps1 -Zip <zip>` installs DLSS and its dependency
+StreamlineNGXCommon into `plugins/NVIDIA/` (gitignored) and applies the source fixes UE 6 needs to NVIDIA's 8.7.2, a
+UE 5.8 plugin and the newest there is (2026-12-24); the script lists them, and takes only a zip whose two plugins are that
+release's, file by file. A repair belongs into the script's fixes, with the new digest in `scripts/lib/dlss.ps1`: git does not see
+the folder, and `scripts/ue_tests.ps1 -Full` reports a plugin that is not what the script installs. Without the plugin the
+project builds and runs with TSR.
 `viewer/scripts/routes/dlss-modes.txt` compares DLAA / TSR / DLSS Quality (Golem, small hightech hangar, RTX 4090, 1080p,
-GPU ms p50: 7.22 / 7.39 / 5.22). `install_dlss.ps1` also declares UE 5.9 in the two `.uplugin` files: with NVIDIA's 5.8.0
+GPU ms p50: 7.22 / 7.39 / 5.22). `install_dlss.ps1` also declares UE 6.0 in the two `.uplugin` files: with NVIDIA's 5.8.0
 an unattended cook skips the plugin, and a packaged game then stops at start ("Missing global shader FVelocityCombineCS").
 The DLSS plugin is a project plugin, so UBT compiles it against the source fork with the project.
 
 **Win64 showcase (standalone directory):** UnrealCitizen running one prepared scenario, dynamic lighting:
 Nanite, Lumen GI and reflections at Cinematic with hardware ray tracing and hit lighting for GI and reflections
 (`-SCMaxQuality`, `SCLook::ApplyMaxQuality`), DLAA. Prepare the scenario (WP-O1-4a: `UnrealEditor-Cmd
-game/UnrealCitizen.uproject -run=SCPrepare -Scenario=golem_showcase -AllowCommandletRendering -unattended`, full
-resolution), then `powershell -File game/scripts/package_showcase.ps1 -Scenario golem_showcase -Config Shipping` writes
+<abs>\game\UnrealCitizen.uproject -run=SCPrepare -Scenario=golem_showcase -AllowCommandletRendering -unattended`, full
+resolution), then `powershell -ExecutionPolicy Bypass -File game/scripts/package_showcase.ps1 -Scenario golem_showcase -Config Shipping` writes
 `out/win64/<scenario>`: run `Play_UnrealCitizen.bat` there (a Windows build does not read the staged
 `UECommandLine.txt`, so the launcher passes `-Scenario`, `-SCShowcase` and `-SCMaxQuality`; `UnrealCitizen.exe` alone
 starts the game without a scenario). Preparing and packaging happen only on the owner's request. Shipping keeps its log (`%LOCALAPPDATA%\UnrealCitizen\Saved\Logs`, or `-abslog=<file>`; `game/Source/UnrealCitizen.Target.cs`), and `-SCQualityReport=<file>` writes the effective settings,
@@ -93,7 +100,7 @@ viewer's 40 000 cd cone (`FP_TORCH_LIGHT source=fallback`). It is Movable (a Sta
 and sits ahead of the helmet (the game's `helperName` / `helperOffset` on `HeadCam` are not used). `viewer/scripts/routes/showcase-player.txt` checks torch, firing, aiming, third person and `Z`.
 
 Preparing the showcase content (WP-O1-4): UnrealCitizen's prep step imports a scenario's hangar and ship from the
-archive into the game project as levels: `UnrealEditor-Cmd game/UnrealCitizen.uproject -run=SCPrepare
+archive into the game project as levels: `UnrealEditor-Cmd <abs>\game\UnrealCitizen.uproject -run=SCPrepare
 -Scenario=golem_showcase -AllowCommandletRendering -unattended` (`game/Config/Scenarios/golem_showcase.json`; see
 `SCPrepareCommandlet.h`). A prepared ship is `/Game/SC/Ships/Maps/<entity>[__<paint>]` (gear down, on the floor, rigs
 baked static, pool `/Game/SC/Ships/Shared`); the game runs the scenario from it (`-Scenario=<name>`) with or without an
@@ -134,7 +141,7 @@ and the separately timed recook follows `InvalidatePhysicsData()`.
 Exact chosen launch command, from the repository root (GPU validation still needed):
 
 ```bash
-"$HOME/UnrealEngine/5.9/Engine/Binaries/Linux/UnrealEditor" \
+"${UE_ENGINE_ROOT:-$HOME/UnrealEngine-6-src}/Engine/Binaries/Linux/UnrealEditor" \
   "$PWD/viewer/SCViewer.uproject" \
   -game -windowed -resx=1920 -resy=1080 -vulkan -ddc=SCViewerDDC
 ```
@@ -183,9 +190,9 @@ Nanite, Lumen GI/reflections, HWRT, VSM, distance fields and Vulkan SM6 are conf
 ```bash
 viewer/scripts/build.sh SCViewerEditor
 viewer/scripts/build.sh SCViewer                 # expected RulesError for Spike A
-SC_SPIKE_RAW_SERIALIZE=1 viewer/scripts/build.sh SCViewerEditor -NoUBTMakefiles
+viewer/scripts/build.sh SCViewerEditor -ProjectDefine:SC_SPIKE=1 -ProjectDefine:SC_SPIKE_RAW_SERIALIZE=1
                                              # expected link failure for Spike D
-viewer/scripts/build.sh SCViewerEditor -NoUBTMakefiles  # restore working probe
+viewer/scripts/build.sh SCViewerEditor -ProjectDefine:SC_SPIKE=1  # restore working probe
 viewer/scripts/run_spike.sh save                  # build, cook, save, then quit
 viewer/scripts/run_spike.sh load                  # fresh process: load and trace
 ```
@@ -201,7 +208,7 @@ These visual checks have **not** passed in this environment.
 Headless commandlet (passed):
 
 ```bash
-"$HOME/UnrealEngine/5.9/Engine/Binaries/Linux/UnrealEditor-Cmd" \
+"${UE_ENGINE_ROOT:-$HOME/UnrealEngine-6-src}/Engine/Binaries/Linux/UnrealEditor-Cmd" \
   "$PWD/viewer/SCViewer.uproject" -run=pythonscript \
   -script="$PWD/viewer/scripts/headless_smoke.py" \
   -unattended -nop4 -nosplash -nullrhi -ddc=SCViewerDDC
@@ -264,10 +271,13 @@ rendering test; WP-U3 must validate our soft-skinned import before enabling it b
 
 `viewer/scripts/package_viewer.ps1 -Release` packages the SCViewer game target, which has no editor modules. Meshes are
 built at run time without Nanite, mesh distance fields or Lumen cards (`SCMeshBuild`: `disabled:non_editor_host`). Their
-builders (`NaniteBuilder`, `MeshUtilities`, `MeshBuilder`) are Developer modules. The Unreal Engine EULA counts any code
-in the Developer or Editor folders as Engine Tools, and a product that includes them may only be distributed through Fab
-or a fork of Epic's GitHub UnrealEngine network ("Restrictions on Engine Tools"), not as a public GitHub release. The
-editor host (`SCViewerEditor -game`) keeps all three.
+builders (`NaniteBuilder`, `MeshUtilities`, `MeshBuilder`) are Developer modules. Under the Unreal Engine EULA of
+2026-12-10 a product that includes anything from the engine's Developer or Editor directories is an Engine Product
+(section 7): it may be distributed, but its interface, readme and download page must say that it is an independently
+maintained fork of Unreal Engine, and Epic must be given a Release Form first (section 20). The public download stays
+an ordinary product, a Shipping build without them (`docs/work-packages/WP-U6-ue6-port.md` section 1.4; before that
+agreement such a product could not be a public GitHub release at all). The editor host (`SCViewerEditor -game`) keeps
+all three.
 
 What the download renders:
 - **Hardware ray tracing:**
@@ -402,7 +412,7 @@ Use these scripts with `UnrealEditor-Cmd -run=pythonscript -script=<absolute scr
 
 The old WP-U0 spike is quarantined behind `SC_SPIKE` (off by default). To reproduce
 it, explicitly rebuild with
-`SC_SPIKE=1 viewer/scripts/build.sh SCViewerEditor -NoUBTMakefiles`, then use
+`viewer/scripts/build.sh SCViewerEditor -ProjectDefine:SC_SPIKE=1`, then use
 `run_spike.sh`. Restore the default importer build afterward.
 
 Evidence, exact acceptance commands, input-revision notes and GPU TODOs are in
@@ -429,7 +439,7 @@ Slate UI in every host. Run from the repository root (the cache defaults to
 `./cache/`, resolved from the launch directory):
 
 ```powershell
-& "$env:USERPROFILE\UnrealEngine-5.9-src\Engine\Binaries\Win64\UnrealEditor.exe" "$PWD\viewer\SCViewer.uproject" `
+& "$env:USERPROFILE\UnrealEngine-6-src\Engine\Binaries\Win64\UnrealEditor.exe" "$PWD\viewer\SCViewer.uproject" `
   -game -windowed -resx=1920 -resy=1080 -ddc=SCViewerDDC
 ```
 
@@ -605,13 +615,17 @@ jobs), idle / settled events, warnings and anomalies, rotated by size (`-SCState
 Desktop non-Shipping builds only. The routes and records are in `docs/work-packages/WP-H1-rpc-harness.md`.
 
 ```powershell
-Import-Module viewer/scripts/rpc/SCRpc.psm1
+Set-ExecutionPolicy -Scope Process Bypass   # unless this machine runs scripts anyway
+Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 $p = Start-SCViewer -Game -Extra '-SCCargoScenario=c2_hangar'   # UnrealCitizen (cargo is the game's), off screen; -Visible for a window
 Invoke-SC /wait @{ until = 'settled'; timeout_s = 900 }
 Invoke-SC /cargo/transfer @{ from = 'elevator'; to = 'ship'; commodity = 'organic'; scu = 32 }
 Invoke-SC /screenshot @{ name = 'after' }
 Stop-SCViewer $p
 ```
+
+A port that a process already listens on is refused, with its process id: `-Port` takes another one, for a second viewer beside the first.
+`Invoke-SC` calls the viewer started last; for one that runs already, say so first: `Set-SCRpcPort 8770`.
 
 `game/scripts/rpc/explore.ps1 -Scenario <name> -Steps N -Seed S [-Video]` is the exploratory stability run (seeded
 random scene changes, checked after every step; report in `out/h1/`).
@@ -744,7 +758,7 @@ ambiguous=<a> unclassified=<u>` (only slots with triangles count). The HUD proje
 `geometry=unavailable`); `sc.Screens <index> [cm]` puts the (fly) camera in front of one and logs the first surface on the
 ray to it, so a screen covered by other geometry shows up. `sc.FP.Pads` checks that each door pad is hittable (the first
 visibility hit is the pad itself) and resolves to its door; `sc.FP.Pads negative` repeats it with the pads' collision off
-and must find none (`FP_PADS_NEGATIVE ok=1`). Prepared levels are stamped with `FUCPrepared::FormatVersion` (WP-O1-4); an
+and must find none (`FP_PADS_NEGATIVE ok=1`). Prepared levels are stamped with `FUCPrepared::StampFormat` (WP-O1-4); an
 older one is refused by `package_showcase.ps1` and the game and prepared again by the prep step (`-run=SCPrepare`, which
 exports through the bridge, so its `ui_bindings` carry the current fields); pooled meshes are keyed by their Nanite build
 and section topology.
@@ -896,7 +910,7 @@ Console commands (game hosts; `sc.FP.*` other than `Spawn` need first-person mod
 non-comment line is `<delay seconds> <console command>`, delays count after the
 previous step (and after a timed `sc.FP.Move` ends). Every step logs
 `SCRIPT step=<n> cmd="..." mode=... pos=<vehicle-relative cm> yaw pitch speed floor crouched noclip stuck recover`,
-the end logs `SCRIPT_DONE`. Pseudo-commands: `shot <tag> [hold s]` logs
+the end logs `SCRIPT_DONE` (after the wait, when the last step is one). Pseudo-commands: `shot <tag> [hold s]` logs
 `SCRIPT_SHOT tag=<tag>` and holds still (default 3 s) for an external screenshot;
 `frametime <seconds> <tag>` logs `SCRIPT_FRAMETIME` (frame, game-thread, render-thread
 and GPU ms: mean/p50/p95, the `stat unit` sources). `quit` ends the app from the route.
@@ -1115,7 +1129,15 @@ Console (first person): `sc.Player.Weapon <slot|none>`, `sc.Player.View fp|tp [y
 `sc.Player.State` (`PLAYER_STATE` log), `sc.Player.Load` (start/retry the kit), `sc.Player.Body 0|1`
 (detach/re-attach — frame-time A/B), `sc.FP.Key <key> 0|1` (press/release a key-table key).
 Route pseudo-commands: `waitkit [s]` holds the route until the body is attached; `waitpt [s]` holds it until the
-path tracer has accumulated `r.PathTracing.SamplesPerPixel` (put it after `viewmode pathtracing`); `snap <tag>` is
+path tracer has accumulated `r.PathTracing.SamplesPerPixel`, or when that is unset the view's post-process count (2048
+by default); a finished image of the unchanged view counts, and a ship or hangar still loading, an extra ship
+(`sc.Vehicle.Spawn`) too, is waited for. It holds
+for ten frames at the least, whatever the count: until then it can be the previous view's. A route with a `waitpt` runs with
+`r.RayTracing.NonBlockingPipelineCreation 0` from its loading to its end (new materials would be drawn black while they are
+compiled), unless that variable was set at the console: the log then warns when the wait begins. Only the first player's view in the route's own viewport is counted, not an editor viewport that is path traced beside
+it. Put it after `viewmode pathtracing`, and in a scene with animated lights after `pause`: a light that changes
+restarts the accumulation, every frame while it blinks (the Cutlass's do; the log then says `samples=1 ... timeout`).
+`snap <tag>` is
 `shot` without clearing held input (moving shots). `slomo <x>` (engine) slows the animation while
 route delays stay real time (mid-select frames).
 

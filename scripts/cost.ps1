@@ -34,7 +34,7 @@ if (-not (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) {
 
 # The deterministic crates: workspace members without a path dependency (direct or through another member) into vendor/.
 $meta = (& { $ErrorActionPreference = 'Continue'; & cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $root 'Cargo.toml') }) | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed (is the StarBreaker submodule checked out?)' }
+if ($global:LASTEXITCODE -ne 0) { throw 'cargo metadata failed (is the StarBreaker submodule checked out?)' }
 $members = @{}; foreach ($p in $meta.packages) { $members[$p.name] = $p }
 $vendored = @{}
 do {
@@ -91,7 +91,7 @@ Push-Location $root
 $saved = Enter-ScriptEnvironment @{ CARGO_TARGET_DIR = $targetDir; UC_C2_HANGAR_PACKS = $packs }
 # cargo and nextest report on stderr; under Stop, Windows PowerShell would turn the first such line into an error.
 $ErrorActionPreference = 'Continue'
-try { $lines = @(& cargo @argv 2>&1 | ForEach-Object { "$_" } | ForEach-Object { Write-Host $_; $_ }); $code = $LASTEXITCODE }
+try { $lines = @(& cargo @argv 2>&1 | ForEach-Object { "$_" } | ForEach-Object { Write-Host $_; $_ }); $code = $global:LASTEXITCODE }
 finally { Exit-ScriptEnvironment $saved; Pop-Location }
 $ErrorActionPreference = 'Stop'
 

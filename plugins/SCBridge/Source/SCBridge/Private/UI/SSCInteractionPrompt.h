@@ -27,5 +27,5 @@ private:
     double Now = 0, Born = -1; // the time the shown prompt's thing came under the crosshair (the placard's fade-in)
     FString ShownKey;
     /** The anchor in this widget's space, projected this frame; unset when it is behind the camera or the prompt has none. */
-    TOptional<FVector2D> Projected;
+    TOptional<FVector2f> Projected;
 };

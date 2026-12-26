@@ -19,6 +19,7 @@
 #include "Algo/AllOf.h"
 #include "LightDefinitions.h"
 #include "LightSceneProxy.h"
+#include "Lights/SpotLightSceneProxy.h"
 #include "Misc/ScopeExit.h"
 #include "SceneManagement.h"
 #include "SpotLightSceneProxyDesc.h"
@@ -41,6 +42,16 @@ struct FAuthoredShadowRule
     bool bSaved = USCViewerSettings::Get()->bShadowAllLights, bSavedConfine = USCViewerSettings::Get()->bConfineLightsToRooms;
     FAuthoredShadowRule() { USCViewerSettings::Get()->bShadowAllLights = false; USCViewerSettings::Get()->bConfineLightsToRooms = true; }
     ~FAuthoredShadowRule() { USCViewerSettings::Get()->bShadowAllLights = bSaved; USCViewerSettings::Get()->bConfineLightsToRooms = bSavedConfine; }
+};
+// A proxy starts without a transform; the scene that takes it in sets one through a protected function. A proxy no scene
+// has taken in gets it here (its shader parameters read the light's rotation). Never instantiated: it names the function.
+struct FProxyTransform : FLightSceneProxy
+{
+    static void Set(FLightSceneProxy& Proxy, const FMatrix& LightToWorld, const FVector& Position)
+    {
+        (Proxy.*(&FProxyTransform::SetTransform))(LightToWorld, FVector4(Position, 1.0));
+    }
+    using FLightSceneProxy::SetTransform;
 };
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightDefaults, "SCBridge.Lights.DefaultsAndShadowBudget",
@@ -264,6 +275,35 @@ bool FSCLightAuthoredModel::RunTest(const FString&)
     return true;
 }
 
+// What the renderer draws of a planar light: its luminance, pi * unit * I. The component's intensity (candela: luminance times
+// area) cannot show it: UE's 5.x engines divided by half the area and drew twice that, ue6-main divides by the area
+// (WP-U6 section 4). It needs a GPU session: a -nullrhi scene makes no proxies, and the engine does not export this one's class.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightPlanarLuminance, "SCBridge.Lights.PlanarLuminance",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+bool FSCLightPlanarLuminance::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    FSCFolderPackageSource Source(TEXT("/tmp"));
+    TArray<FString> Warnings;
+    const auto Helper = [](const FString&) -> USceneComponent* { return nullptr; };
+    FSCSceneInstance Instance;
+    Instance.LightJson.Add(TEXT(R"({"name":"Panel","semantic_light_kind":"area","transform_basis":"cryengine_z_up","radius_m":3,"intensity_candela_proxy":1500,)"
+                                R"("plane_width_m":0.5,"plane_height_m":0.2,"intensity_raw":2,"bulb_radius_m":0,"shadow_casting":false})"));
+    FSCLightImporter::Build(Source, Instance, Vehicle, Vehicle->GetRootComponent(), Helper, Warnings);
+    const auto* Panel = Vehicle->Lights.Num() == 1 ? Cast<URectLightComponent>(Vehicle->Lights[0]) : nullptr;
+    if (!TestNotNull(TEXT("a rect light"), Panel)) return false;
+    const TUniquePtr<FLightSceneProxy> Proxy(Panel->CreateSceneProxy());
+    if (!TestTrue(TEXT("the component makes a proxy"), Proxy.IsValid())) return false;
+    FProxyTransform::Set(*Proxy, Panel->GetComponentTransform().ToMatrixNoScale(), Panel->GetComponentLocation());
+    FLightRenderParameters P;
+    Proxy->GetLightShaderParameters(P);
+    const double Luminance = UE_DOUBLE_PI * FSCStarEngine::Get().SceneUnitNits * 2.0;
+    TestEqual(TEXT("drawn at luminance pi * unit * I"), double(P.Color.G), Luminance * Panel->GetLightColor().G, Luminance * 1e-4);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightSpecularMultiplier, "SCBridge.Lights.SpecularMultiplier",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCLightSpecularMultiplier::RunTest(const FString&)
@@ -315,19 +355,21 @@ bool FSCLightProjectorShape::RunTest(const FString&)
     TestTrue(TEXT("UE default: wrapping light function"), Spot->LightFunctionAddress == ELightFunctionAddress::Wrap);
     TestEqual(TEXT("UE default: no near clip"), Spot->ProjectorNearClip, 0.f);
     TestEqual(TEXT("UE default: bounding cone is the clamped outer cone"), Spot->GetHalfConeAngle(), Spot->GetClampedConeAngles().Y);
-    const auto Packed = [](const USpotLightComponent* S, FLightRenderParameters& P, float& LightFunctionTan, float& BoundingCone)
+    const auto Packed = [this](const USpotLightComponent* S, FLightRenderParameters& P, float& LightFunctionTan, float& BoundingCone)
     {
-        FLightSceneProxy* Proxy = S->CreateSceneProxy();
-        if (!Proxy) return false;
+        // The component's own factory, as the renderer calls it. It asks the scene, and a -nullrhi scene makes no proxies: there
+        // the proxy is built from the same descriptor.
+        const TUniquePtr<FLightSceneProxy> Proxy(GUsingNullRHI ? new FSpotLightSceneProxy(USpotLightComponent::BuildSceneProxyDesc(*S)) : S->CreateSceneProxy());
+        if (!TestTrue(TEXT("the component makes a proxy"), Proxy.IsValid())) return false;
+        FProxyTransform::Set(*Proxy, S->GetComponentTransform().ToMatrixNoScale(), S->GetComponentLocation());
         Proxy->GetLightShaderParameters(P);
         LightFunctionTan = Proxy->GetLightFunctionTanOuterAngle();
         BoundingCone = Proxy->GetOuterConeAngle();
-        delete Proxy;
         return true;
     };
     FLightRenderParameters P;
     float LightFunctionTan = 0, BoundingCone = 0;
-    if (!TestTrue(TEXT("cone proxy"), Packed(Spot, P, LightFunctionTan, BoundingCone))) return false;
+    if (!Packed(Spot, P, LightFunctionTan, BoundingCone)) return false;
     const FVector2f Clamped = Spot->GetClampedConeAngles();
     TestEqual(TEXT("cone: UE's spot angles"), double(P.SpotAngles.Y), 1.0 / (FMath::Cos(Clamped.X) - FMath::Cos(Clamped.Y)), 1e-3);
     TestEqual(TEXT("cone: the model word is UE's (all zero)"), FMath::AsUInt(P.GetPackedDistanceFalloff().Y) & 0xFFFFFFF0u, 0u);
@@ -337,7 +379,7 @@ bool FSCLightProjectorShape::RunTest(const FString&)
     Spot->LightFunctionAddress = ELightFunctionAddress::Border;
     Spot->ProjectorNearClip = 25.f;
     TestEqual(TEXT("square: bounding cone through the corners"), double(Spot->GetHalfConeAngle()), Corner, 1e-5);
-    if (!TestTrue(TEXT("square proxy"), Packed(Spot, P, LightFunctionTan, BoundingCone))) return false;
+    if (!Packed(Spot, P, LightFunctionTan, BoundingCone)) return false;
     TestEqual(TEXT("square: proxy culls with the corner cone"), double(BoundingCone), Corner, 1e-5);
     TestEqual(TEXT("square: light function UVs span the square (edge at tan(FOV / 2))"), double(LightFunctionTan), Tan, 1e-5);
     TestEqual(TEXT("square: SpotAngles.x is the corner cone"), double(P.SpotAngles.X), FMath::Cos(Corner), 1e-5);
@@ -726,30 +768,6 @@ bool FSCLightRoomChannels::RunTest(const FString&)
 
 namespace
 {
-// The light grid's cell estimate (LightCulling.ush EstimateLocalLight, engine fork WP-E1 E1-2), statement for statement, with the
-// range window and distance law of LocalLightFalloff.ush. RangeFadeScale 0: UE's window; > 0: 1 / F (squared linear tail).
-double EngineRangeFade(double DistSq, double InvRadius, double RangeFadeScale)
-{
-    if (RangeFadeScale > 0) return FMath::Square(FMath::Clamp(RangeFadeScale * (1.0 - FMath::Sqrt(DistSq) * InvRadius), 0.0, 1.0));
-    return FMath::Square(FMath::Clamp(1.0 - FMath::Square(DistSq * FMath::Square(InvRadius)), 0.0, 1.0));
-}
-double EngineDistanceLaw(double DistSq, double DistBiasSq, bool bBulb, double B, double C)
-{
-    return bBulb ? 1.0 / FMath::Square(FMath::Max(FMath::Sqrt(DistSq), B) + C) : 1.0 / (DistSq + DistBiasSq);
-}
-double EngineEstimateLocalLight(double DistSq, double Power, double InvRadius, double FalloffExponent, double RangeFadeScale, bool bBulb, double B, double C)
-{
-    if (FalloffExponent <= 0 && bBulb)
-        return Power * EngineRangeFade(DistSq, InvRadius, RangeFadeScale) * EngineDistanceLaw(DistSq, 0, bBulb, B, C) / UE_DOUBLE_PI;
-    const double TrueDistSq = DistSq;
-    DistSq = FMath::Max(DistSq, 0.01);
-    double Falloff = 1;
-    if (FalloffExponent > 0)
-        Falloff = FMath::Pow(1.0 - FMath::Clamp(DistSq * FMath::Square(InvRadius), 0.0, 1.0), FalloffExponent);
-    else
-        Falloff = EngineRangeFade(RangeFadeScale > 0 ? TrueDistSq : DistSq, InvRadius, RangeFadeScale) * EngineDistanceLaw(DistSq, 0, bBulb, B, C);
-    return Power * Falloff / UE_DOUBLE_PI;
-}
 double ProbeLux(const UWorld* World, const FVector& Point)
 {
     const TArray<FString> Lines = FSCLights::Probe(World, Point, nullptr, 0);
@@ -757,29 +775,6 @@ double ProbeLux(const UWorld* World, const FVector& Point)
     if (Lines.Num()) FParse::Value(*Lines[0], TEXT("lux_unshadowed="), Lux);
     return Lux;
 }
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightGridEstimate, "SCBridge.Lights.LightGridEstimate",
-                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FSCLightGridEstimate::RunTest(const FString&)
-{
-    // The cell estimate is evaluated at the cell's nearest point (0 inside a cell that contains the light) and must not cull a cell
-    // the light lights (Astra E1-1..E1-4 review 4): a tiny range-fade-only light (SquaredLinearTail, UE's inverse square, radius
-    // 0.05 cm) has a positive window everywhere inside its radius.
-    const double Radius = 0.05, InvRadius = 1.0 / Radius, Tail = 1.0 / 0.2;
-    TestTrue(TEXT("tiny tail light: positive estimate at the light"), EngineEstimateLocalLight(0, 1, InvRadius, 0, Tail, false, 0, 0) > 0);
-    TestTrue(TEXT("tiny tail light: positive estimate inside its radius"), EngineEstimateLocalLight(FMath::Square(0.04), 1, InvRadius, 0, Tail, false, 0, 0) > 0);
-    TestEqual(TEXT("tiny tail light: none at its radius"), EngineEstimateLocalLight(FMath::Square(Radius), 1, InvRadius, 0, Tail, false, 0, 0), 0.0);
-    // Conservative: never below what shading gives there (shading's inverse square is 1 / (d^2 + 1)).
-    for (const double D : {0.0, 0.01, 0.02, 0.03, 0.04})
-        TestTrue(FString::Printf(TEXT("tiny tail light: estimate >= shading at %.2f cm"), D),
-                 EngineEstimateLocalLight(D * D, 1, InvRadius, 0, Tail, false, 0, 0) >= EngineRangeFade(D * D, InvRadius, Tail) * EngineDistanceLaw(D * D, 1, false, 0, 0) / UE_DOUBLE_PI);
-    // UE's window keeps UE's estimate (clamped distance), unchanged.
-    TestEqual(TEXT("UE window: UE's estimate at the light"), EngineEstimateLocalLight(0, 1, 1.0 / 100, 0, 0, false, 0, 0),
-              EngineRangeFade(0.01, 1.0 / 100, 0) / 0.01 / UE_DOUBLE_PI, 1e-9);
-    // The negative-offset bulb (E1-2 review) stays at the true distance: its peak 1 / (b + c)^2.
-    TestEqual(TEXT("bulb offset: the peak at the light"), EngineEstimateLocalLight(0, 1, 1.0 / 100, 0, Tail, true, 0.05, -0.04), 1.0 / FMath::Square(0.01) / UE_DOUBLE_PI, 1e-3);
-    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightProbeFollowsRenderer, "SCBridge.Lights.ProbeFollowsRenderer",

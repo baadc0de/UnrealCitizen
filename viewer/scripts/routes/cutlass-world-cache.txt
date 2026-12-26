@@ -1,4 +1,4 @@
-# UE 5.9 Lumen World Cache GPU check (plan D13): the Cutlass cargo bay lit through the World Cache, then
+# Lumen World Cache GPU check (plan D13; the config has it off: add -ini:Engine:[SystemSettings]:r.Lumen.WorldCache.Supported=1): the Cutlass cargo bay lit through the World Cache, then
 # through the classic Surface Cache (r.Lumen.WorldCache.Allowed 0) from the same view, the frame cost of
 # each, the World Cache debug overlay, and a ProfileGPU dump whose pass tree must name LumenWorldCache.
 # Host: -SCDefaults -SCLoad=DRAK_Cutlass_Black -SCCamera=first

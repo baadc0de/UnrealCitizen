@@ -1,8 +1,8 @@
 # C2 doors opened again (RPC driver): the C2 Hercules in hangar_xltop_001, off screen, first person.
-#   Import-Module viewer/scripts/rpc/SCRpc.psm1
+#   Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 #   $p = Start-SCViewer -Port 8771 -ShotDir <dir> -Log <log> -Extra '-SCLoad=CRUS_Starlifter_C2 -SCEnvironment=<hangar socpak> -SCCamera=first'
 #   Invoke-SC /wait @{ until = 'idle'; timeout_s = 1500 }
-#   viewer/scripts/rpc/c2-doors-reopen.ps1 -Port 8771 -Log <log> -ShotDir <dir> [-Cycles 3] [-Sensor <label>] [-Pad <label>]
+#   viewer/scripts/rpc/c2-doors-reopen.ps1 -Port $p.SCRpcPort -Log <log> -ShotDir <dir> [-Cycles 3] [-Sensor <label>] [-Pad <label>]
 # 1 the doors: FP_DOOR_LIST, the proximity sensors (sc.Doors.Sensors: box, exit delay, doors); 2 a sensor door (the first
 #   door labelled -Sensor that a sensor drives): Cycles times the player walks in (put in the sensor's box), stays until it
 #   is open, leaves (put 15 m above, outside every sensor) until it has closed; 3 a pad door (the first labelled -Pad that no

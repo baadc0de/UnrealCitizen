@@ -6,6 +6,7 @@
 #include "InterchangeManager.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshResources.h"
+#include "StaticMeshEditorData.h"
 #include "StaticMeshCompiler.h"
 #include "Rendering/NaniteResources.h"
 #include "StaticMeshAttributes.h"
@@ -55,7 +56,7 @@ bool USCInterchangeBaseline::ImportGLB(const FString& Filename)
         if (auto* Mesh = Cast<UStaticMesh>(Object))
         {
             ++Meshes; const auto* R = Mesh->GetRenderData();
-            const FMeshDescription* D = Mesh->GetMeshDescription(0);
+            const FMeshDescription* D = Mesh->GetPartial<FStaticMeshEditorData>().GetMeshDescription(0);
             const FBox Bounds = Mesh->GetBoundingBox();
             bool bBounds = Bounds.Min.Equals(DirectBounds.Min, 0.1) && Bounds.Max.Equals(DirectBounds.Max, 0.1);
             bMatch &= bBounds;

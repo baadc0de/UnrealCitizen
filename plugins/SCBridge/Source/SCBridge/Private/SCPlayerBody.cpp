@@ -812,7 +812,7 @@ void USCPlayerBodyComponent::UpdateDepthOfField(const FVector& EyeWorld, const F
 }
 void USCPlayerBodyComponent::SetNearFieldSharp(bool bSharp)
 {
-    // UE 5.9's diaphragm depth of field has no focal region (DepthOfFieldFocalRegion is mobile only); its foreground
+    // UE's diaphragm depth of field has no focal region (DepthOfFieldFocalRegion is mobile only); its foreground
     // blur is capped by r.DOF.Kernel.MaxForegroundRadius: 0 keeps everything in front of the focus sharp.
     if (bSharp == bNearFieldSharp) return;
     IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DOF.Kernel.MaxForegroundRadius"));

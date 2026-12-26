@@ -23,6 +23,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
+#include "MaterialDomain.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/Material.h"
@@ -33,6 +34,7 @@
 #include "UObject/Package.h"
 #if WITH_EDITOR
 #include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceConstantBuildData.h"
 #endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCEmissive, Log, All);
@@ -332,7 +334,7 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
                 if (!Base)
                 {
                     Base = NewObject<UMaterialInstanceConstant>(GetTransientPackage(), NAME_None, RF_Transient);
-                    Base->SetParentEditorOnly(Master);
+                    Base->GetPartial<FMaterialInstanceConstantBuildData>().SetParentEditorOnly(Master);
                     Base->BasePropertyOverrides.bOverride_BlendMode = true;
                     Base->BasePropertyOverrides.BlendMode = BLEND_Opaque;
                     Base->PostEditChange(); // compiles the opaque permutation

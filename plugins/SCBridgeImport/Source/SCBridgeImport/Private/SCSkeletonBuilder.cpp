@@ -14,6 +14,7 @@
 #include "StaticMeshAttributes.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Rendering/SkeletalMeshLODRenderData.h"
+#include "MaterialDomain.h"
 #include "Materials/Material.h"
 
 FName FSCSkeletonBuilder::BoneName(const FSCDerivedMesh& Data, int32 Node)
@@ -136,7 +137,7 @@ bool FSCSkeletalMeshImporter::Build(const FSCDerivedMesh& Data, USkeletalMesh* M
                     if (Weights[V].InfluenceWeights[K]) Used.AddUnique(FBoneIndexType(Weights[V].InfluenceBones[K]));
             Used.Sort();
             if (Used.IsEmpty()) Used.Add(0);
-            Section.BoneMap = Used;
+            Section.BoneMap = FSkelMeshBoneMap(Used);
             for (int32 V = Section.BaseVertexIndex; V < Vertices.Num(); ++V)
                 for (int32 K = 0; K < 4; ++K)
                 {

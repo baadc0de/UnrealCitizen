@@ -2,7 +2,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "SCFxRules.h"
-#include "Stateless/NiagaraStatelessSpawnInfoCapacity.h" // NiagaraStateless::MaxGpuSpawnInfos (the fork's public constant)
+#include "Stateless/NiagaraStatelessSpawnInfoCapacity.h" // NiagaraStateless::GetMaxSpawnInfos (the fork's)
 
 namespace
 {
@@ -48,15 +48,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFxEngineCapacityTest, "SCBridge.Fx.EngineCap
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCFxEngineCapacityTest::RunTest(const FString&)
 {
-    // The builder's guard is the engine's effective limit (E1-6 review): fx.Niagara.Stateless.MaxSpawnInfos, UE's 8 by default, which
-    // the project's DefaultEngine.ini raises to the fork's compiled storage, 32.
-    TestEqual(TEXT("compiled storage: 32"), int32(NiagaraStateless::MaxGpuSpawnInfos), 32);
-    TestEqual(TEXT("UE's default limit: 8"), int32(NiagaraStateless::DefaultMaxSpawnInfos), 8);
+    // The builder's guard is the project's budget of spawn infos per emitter (WP-E1 E1-6): fx.Niagara.Stateless.MaxSpawnInfos, 8 by
+    // default, 32 (its largest value) in the project's DefaultEngine.ini. The engine itself applies no limit.
+    TestEqual(TEXT("the budget's largest value: 32"), int32(NiagaraStateless::MaxGpuSpawnInfos), 32);
+    TestEqual(TEXT("the budget's default: 8"), int32(NiagaraStateless::DefaultMaxSpawnInfos), 8);
     const int32 N = int32(NiagaraStateless::GetMaxSpawnInfos());
-    TestEqual(TEXT("the project's limit (DefaultEngine.ini): the storage"), N, int32(NiagaraStateless::MaxGpuSpawnInfos));
-    TestTrue(TEXT("capacity above UE 5.9's 8"), N > 8);
-    TestTrue(TEXT("a multiple of 4 (scalar arrays pack four per float4)"), N % 4 == 0);
-    TestTrue(TEXT("the guard is weaker than at UE's 8"), SCFxRules::MinLoopDuration(1.0, N) < SCFxRules::MinLoopDuration(1.0, 8));
+    TestEqual(TEXT("the project's budget (DefaultEngine.ini)"), N, int32(NiagaraStateless::MaxGpuSpawnInfos));
+    TestTrue(TEXT("above the default"), N > 8);
+    TestTrue(TEXT("the guard is weaker than at the default 8"), SCFxRules::MinLoopDuration(1.0, N) < SCFxRules::MinLoopDuration(1.0, 8));
     // The project's effects loop every 0.25 s (strength and beam length follow per loop): no stretch below (N - 1) / 4 s of life.
     TestEqual(TEXT("0.25 s loops up to (N - 1) x 0.25 s of life"), SCFxRules::LoopDuration(0.25, 0.25 * (N - 1) / 1.002, N), 0.25);
     TestTrue(TEXT("stretched beyond"), SCFxRules::LoopDuration(0.25, 0.25 * N, N) > 0.25);

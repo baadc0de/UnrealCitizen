@@ -19,15 +19,18 @@
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialExpressionCustom.h"
-#include "Materials/MaterialExpressionEyeAdaptation.h"
-#include "Materials/MaterialExpressionEyeAdaptationInverse.h"
-#include "Materials/MaterialExpressionEyeAdaptationUnclamped.h"
 #include "Materials/MaterialInterface.h"
 #include "MaterialShared.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 #include "StaticMeshResources.h"
+#if WITH_EDITOR
+#include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionEyeAdaptation.h"
+#include "Materials/MaterialExpressionEyeAdaptationInverse.h"
+#include "Materials/MaterialExpressionEyeAdaptationUnclamped.h"
+#endif
 
 namespace
 {
@@ -297,7 +300,7 @@ UMaterial* EmissiveOf(UClass* Class)
     UMaterial* M = NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient);
     UMaterialExpression* E = NewObject<UMaterialExpression>(M, Class, NAME_None, RF_Transient);
     E->Material = M;
-    M->GetExpressionCollection().AddExpression(E);
+    M->GetPartial<FMaterialBuildData>().GetExpressionCollection().AddExpression(E);
     M->GetEditorOnlyData()->EmissiveColor.Connect(0, E);
     M->PostEditChange();
     return M;
@@ -317,7 +320,7 @@ bool FSCScreenExposureNode::RunTest(const FString&)
         if (!TestNotNull(Path, Master)) continue;
         int32 Nodes = 0, Inverse = 0;
         const UMaterialExpressionCustom* DBA = nullptr;
-        for (UMaterialExpression* E : Master->GetExpressions())
+        for (UMaterialExpression* E : Master->GetPartial<FMaterialBuildData>().GetExpressions())
         {
             Nodes += E && E->IsA<UMaterialExpressionEyeAdaptationUnclamped>();
             Inverse += E && E->IsA<UMaterialExpressionEyeAdaptationInverse>();

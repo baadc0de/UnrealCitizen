@@ -15,12 +15,13 @@ param([int]$Runs = 2, [string]$Filter = 'UnrealCitizen.Sim+UnrealCitizen.Grants+
       # A dedicated gate's run: fail when a test exits early for a missing prerequisite (scripts/lib/prerequisite_exits.psd1)
       # instead of passing without checking. Without it such exits are listed, and an unknown one still fails.
       [switch]$RequireWitness,
-      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
+      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 $ErrorActionPreference = 'Stop'
 # Format-EditorArg, Invoke-Editor (waits for the editor alone, with the time limit), Get-AutomationResults.
 . "$PSScriptRoot\..\..\scripts\lib\editor.ps1"
 $extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+$Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath # from the caller's place, not from where this script goes; an error when it is not there
 if (-not $OutDir) { $OutDir = "$root\out\n1b\tests-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 # An absolute OutDir (the default among them) is taken as it is: Windows PowerShell 5.1's Join-Path would prefix it with
 # the current directory, which GetFullPath refuses. A relative one is relative to the current directory.

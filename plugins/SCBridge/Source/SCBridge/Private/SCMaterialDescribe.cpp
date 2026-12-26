@@ -246,21 +246,23 @@ void Ping(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
     D.Scalars.Add(TEXT("NoiseOctave0"), A.Param(TEXT("NoiseOctave0"), 1.f));
     D.Scalars.Add(TEXT("NoiseSpeed0"), A.Param(TEXT("NoiseSpeed0"), 0.f));
 }
-/** UE HairShadingCommon.ush GetHairColorFromMelanin (absorption model, [0..1] melanin), on the CPU. */
+/** The colour of hair by its pigments. Chiang et al. 2016, "A Practical and Controllable Hair and Fur Model for Production
+ *  Path Tracing", relate a fibre's absorption s to the colour C many of them show: s = (ln C / F(b))^2, F a quintic of the
+ *  azimuthal roughness b. Pigments and dye add as absorption. The melanins' absorption per concentration and the scale from
+ *  an authored 0..1 to a concentration, -ln(1 - m), are the ones Blender's Principled Hair uses. The engine's
+ *  hair shading rests on the same model, so cards drawn with this colour match strands. */
 FLinearColor HairColorFromMelanin(float Melanin01, float Redness, const FLinearColor& Dye)
 {
-    constexpr float B = 0.3f;
-    const float D = 5.969f - 0.215f * B + 2.532f * B * B - 10.73f * B * B * B + 5.574f * B * B * B * B + 0.245f * B * B * B * B * B;
-    const float Melanin = -FMath::Loge(FMath::Max(1.f - FMath::Clamp(Melanin01, 0.f, 1.f), 0.0001f));
-    const float Eu = Melanin * (1.f - FMath::Clamp(Redness, 0.f, 1.f)), Pheo = Melanin * FMath::Clamp(Redness, 0.f, 1.f);
-    const float EuA[3] = {0.506f, 0.841f, 1.653f}, PheoA[3] = {0.343f, 0.733f, 1.924f}, DyeC[3] = {Dye.R, Dye.G, Dye.B};
-    float Out[3];
-    for (int32 I = 0; I < 3; ++I)
-    {
-        const float DyeAbs = FMath::Square(FMath::Loge(FMath::Clamp(DyeC[I], 1e-4f, 1.f)) / D);
-        Out[I] = FMath::Exp(-FMath::Sqrt(Eu * EuA[I] + Pheo * PheoA[I] + DyeAbs) * D);
-    }
-    return FLinearColor(Out[0], Out[1], Out[2]);
+    const auto Quintic = [](double B) { return 5.969 + B * (-0.215 + B * (2.532 + B * (-10.73 + B * (5.574 + B * 0.245)))); };
+    static const double ColorScale = Quintic(0.3);
+    static const FVector Eumelanin(0.506, 0.841, 1.653), Pheomelanin(0.343, 0.733, 1.924);
+    const double Concentration = -FMath::Loge(FMath::Max(1.0 - FMath::Clamp(double(Melanin01), 0.0, 1.0), 1e-4));
+    const FVector Pigment = Concentration * FMath::Lerp(Eumelanin, Pheomelanin, FMath::Clamp(double(Redness), 0.0, 1.0));
+    const auto Channel = [](double Absorption, float DyeColor) {
+        const double DyeRoot = FMath::Loge(FMath::Clamp(double(DyeColor), 1e-4, 1.0)) / ColorScale;
+        return float(FMath::Exp(-ColorScale * FMath::Sqrt(Absorption + DyeRoot * DyeRoot)));
+    };
+    return FLinearColor(Channel(Pigment.X, Dye.R), Channel(Pigment.Y, Dye.G), Channel(Pigment.Z, Dye.B));
 }
 /** HairPBR: card coverage from the `opacity` slot (red channel) and, when the material authors BaseMelanin,
  *  colour = melanin model (BaseMelanin, BaseMelaninRedness, DyeColor x DyeAmount) x BaseTintColor; otherwise

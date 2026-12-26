@@ -7,6 +7,7 @@
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/PackageName.h"
 #include "SCAudioSystem.h"
 #include "SCViewerSubsystem.h"
 #include "Serialization/JsonReader.h"

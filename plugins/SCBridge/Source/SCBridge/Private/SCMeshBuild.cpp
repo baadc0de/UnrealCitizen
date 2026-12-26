@@ -5,6 +5,8 @@
 #include "StaticMeshOperations.h"
 #include "Util/ColorConstants.h"
 #include "StaticMeshResources.h"
+#include "StaticMeshEngineData.h"
+#include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Rendering/NaniteResources.h"
@@ -14,6 +16,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #if WITH_EDITOR
+#include "StaticMeshEditorData.h"
 #include "StaticMeshCompiler.h"
 #include "DistanceFieldAtlas.h"
 #include "MeshCardBuild.h"
@@ -165,7 +168,7 @@ void CommitSource(UStaticMesh& Mesh)
     UStaticMesh::FCommitMeshDescriptionParams Commit;
     Commit.bMarkPackageDirty = false;
     Commit.bUseHashAsGuid = true;
-    Mesh.CommitMeshDescription(0, Commit);
+    Mesh.GetPartial<FStaticMeshEditorData>().CommitMeshDescription(0, Commit);
 #endif
 }
 
@@ -183,8 +186,8 @@ UStaticMesh* ConfigureMesh(const FSCDerivedMesh& Data, UObject* Outer, FName Nam
     for (int32 I = 0; I < Data.MaterialNames.Num(); ++I)
         Mesh->GetStaticMaterials().Add(
             FStaticMaterial(Material ? Material : UMaterial::GetDefaultMaterial(MD_Surface), FName(*FString::Printf(TEXT("Slot_%d"), I))));
-    Mesh->CreateBodySetup();
-    auto* Body = Mesh->GetBodySetup();
+    Mesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
+    auto* Body = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
     Body->CollisionTraceFlag = CTF_UseComplexAsSimple;
     Body->bDoubleSidedGeometry = true;
     Body->bNeverNeedsCookedCollisionData = true; // Avoid the synchronous implicit cook in Build().
@@ -202,7 +205,8 @@ UStaticMesh* ConfigureMesh(const FSCDerivedMesh& Data, UObject* Outer, FName Nam
     Mesh->GetNaniteSettings().FallbackRelativeError = 0.0f;
     Stats.bNaniteEnabled = Data.bEnableNanite;
     Stats.NaniteReason = Data.bEnableNanite ? TEXT("accepted") : TEXT("skipped:translucent");
-    auto& Model = Mesh->AddSourceModel();
+    auto& Source = Mesh->GetPartial<FStaticMeshEditorData>();
+    auto& Model = Source.AddSourceModel();
     Model.BuildSettings.bRecomputeNormals = false;
     Model.BuildSettings.bRecomputeTangents = !Data.bHasTangents;
     Model.BuildSettings.bUseMikkTSpace = true;
@@ -212,10 +216,10 @@ UStaticMesh* ConfigureMesh(const FSCDerivedMesh& Data, UObject* Outer, FName Nam
     Model.BuildSettings.bRemoveDegenerates = false;
     Model.BuildSettings.MaxLumenMeshCards = Data.bEnableNanite ? 12 : 0;
     if (DeferredSource)
-        Mesh->CreateMeshDescription(0, MoveTemp(*DeferredSource));
+        Source.CreateMeshDescription(0, MoveTemp(*DeferredSource));
     else
     {
-        Mesh->CreateMeshDescription(0, Data.Description);
+        Source.CreateMeshDescription(0, Data.Description);
         CommitSource(*Mesh);
     }
     for (int32 I = 0; I < Data.MaterialNames.Num(); ++I)
@@ -266,7 +270,7 @@ bool FinishMesh(UStaticMesh* Mesh, const FSCDerivedMesh& Data, bool bBuildCollis
 {
     if (bBuildCollision)
     {
-        auto* Body = Mesh->GetBodySetup();
+        auto* Body = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
         // The coarse mesh already owns the exact, immutable collision geometry.
         if (ProxyBody && ProxyBody->TriMeshGeometries.Num() == 1)
         {
@@ -287,7 +291,7 @@ bool FinishMesh(UStaticMesh* Mesh, const FSCDerivedMesh& Data, bool bBuildCollis
     }
     const auto& LOD = Render->LODResources[0];
     Stats.FallbackTriangles = LOD.GetNumTriangles();
-    Stats.Clusters = Render->HasValidNaniteData() ? Render->NaniteResourcesPtr->NumClusters : 0;
+    Stats.Clusters = Render->HasValidNaniteData() ? Render->GetNaniteResources()->NumClusters : 0;
     Stats.bDistanceField = LOD.DistanceFieldData != nullptr;
     Stats.bRayTracingGeometry = LOD.RayTracingGeometry != nullptr || (Render->RayTracingProxy && !Render->RayTracingProxy->LODs.IsEmpty() &&
                                                                       Render->RayTracingProxy->LODs[0].RayTracingGeometry);
@@ -396,7 +400,8 @@ bool FSCMeshes::FinishFineBuild(UStaticMesh* Mesh, const FSCDerivedMesh& Data, U
     }
 #endif
     check(IsFineBuildReady(Mesh));
-    return FinishMesh(Mesh, Data, bBuildCollision, Stats, Error, bBuildCollision ? Proxy->GetBodySetup() : nullptr);
+    return FinishMesh(Mesh, Data, bBuildCollision, Stats, Error,
+        bBuildCollision ? Proxy->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr);
 }
 
 TArray<UStaticMesh*> FSCMeshes::InstantiateBatch(const TArray<const FSCDerivedMesh*>& Data, UObject* Outer, TArray<FSCMeshBuildStats>& Stats,
@@ -431,6 +436,7 @@ TArray<UStaticMesh*> FSCMeshes::InstantiateBatch(const TArray<const FSCDerivedMe
 
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "UObject/Package.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFineBuildTest, "SCBridge.Import.GeometryStreaming.FineBuild",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -470,8 +476,8 @@ bool FSCFineBuildTest::RunTest(const FString&)
     if (!TestTrue(*Error, FSCMeshes::FinishFineBuild(Fine, Data, Proxy, true, true, FineStats, Error))) return false;
     TestTrue(TEXT("capture waits for all fine work"), FSCMeshes::IsFineBuildReady(Fine));
     TestEqual(TEXT("fine render triangles"), FineStats.Triangles, 1);
-    auto* FineBody = Fine->GetBodySetup();
-    auto* ProxyBody = Proxy->GetBodySetup();
+    auto* FineBody = Fine->GetPartial<FStaticMeshEngineData>().GetBodySetup();
+    auto* ProxyBody = Proxy->GetPartial<FStaticMeshEngineData>().GetBodySetup();
     if (!TestEqual(TEXT("exact fine collision shapes"), FineBody->TriMeshGeometries.Num(), 1)) return false;
     TestTrue(TEXT("fine build reuses the exact proxy collision"), FineBody->TriMeshGeometries[0] == ProxyBody->TriMeshGeometries[0]);
     ProxyBody->ClearPhysicsMeshes();

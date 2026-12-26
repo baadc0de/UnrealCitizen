@@ -15,6 +15,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "StaticMeshResources.h"
+#include "StaticMeshEngineData.h"
 #include "UObject/Package.h"
 #include "UObject/DevObjectVersion.h"
 #if WITH_EDITOR
@@ -56,13 +57,13 @@ bool CookMesh(UStaticMesh& Mesh, const FString& PackageName, const FString& File
 {
     const FString PlatformName(ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName()));
     const ITargetPlatform* Platform = GetTargetPlatformManagerRef().FindTargetPlatform(*PlatformName);
-    if (!Platform || !Mesh.GetBodySetup()) return false;
+    if (!Platform || !Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()) return false;
 
     UObject* OriginalOuter = Mesh.GetOuter();
     const FString OriginalName = Mesh.GetName();
     const EObjectFlags OriginalFlags = Mesh.GetFlags() & (RF_Transient | RF_Public | RF_Standalone);
-    const EObjectFlags OriginalBodyFlags = Mesh.GetBodySetup()->GetFlags() & RF_Transient;
-    UBodySetup& Body = *Mesh.GetBodySetup();
+    const EObjectFlags OriginalBodyFlags = Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup()->GetFlags() & RF_Transient;
+    UBodySetup& Body = *Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup();
     const bool bOriginalCookedData = Body.bHasCookedCollisionData;
     const bool bOriginalNeverCook = Body.bNeverNeedsCookedCollisionData;
     UPackage* Package = CreatePackage(*PackageName);
@@ -116,10 +117,13 @@ FString SCProcessedMeshCache::RenderFormat()
         const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name);
         return Var ? Var->GetString() : FString();
     };
+    // The engine's version string is one and the same for every commit of ue6-main; its derived-data versions are what
+    // moves. Nanite's is separate from the mesh's, and the cooked resources carry no version of their own.
     const auto& MeshVersion = FDevSystemGuids::GetSystemGuid(FDevSystemGuids::Get().STATICMESH_DERIVEDDATA_VER);
-    return FString::Printf(TEXT("mesh:%d|derive:%u|%s|%s|ddc=%s|rhi=%d,%d|render=%d|nanite=%s|df=%s,%s,%s|rt=%s"),
+    const auto& NaniteVersion = FDevSystemGuids::GetSystemGuid(FDevSystemGuids::Get().NANITE_DERIVEDDATA_VER);
+    return FString::Printf(TEXT("mesh:%d|derive:%u|%s|%s|ddc=%s,%s|rhi=%d,%d|render=%d|nanite=%s|df=%s,%s,%s|rt=%s"),
         RecordVersion, FSCMeshImporter::DerivedFormatVersion, *FEngineVersion::Current().ToString(),
-        ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName()), *MeshVersion.ToString(), int32(RHIGetInterfaceType()),
+        ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName()), *MeshVersion.ToString(), *NaniteVersion.ToString(), int32(RHIGetInterfaceType()),
         int32(GMaxRHIShaderPlatform), FApp::CanEverRender(),
         *Setting(TEXT("r.Nanite")), *Setting(TEXT("r.GenerateMeshDistanceFields")),
         *Setting(TEXT("r.DistanceFields.DefaultVoxelDensity")), *Setting(TEXT("r.DistanceFields.MaxPerMeshResolution")),
@@ -184,7 +188,7 @@ UStaticMesh* SCProcessedMeshCache::Load(FSCProcessedCache& Cache, const FSCProce
     {
         FString Error;
         int32 Triangles = 0;
-        if (!FSCMeshes::InstallCollision(Mesh->GetBodySetup(), Record.Collision, Record.Versions, Triangles, Error) ||
+        if (!FSCMeshes::InstallCollision(Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup(), Record.Collision, Record.Versions, Triangles, Error) ||
             Triangles != Record.Stats.CollisionTriangles) return nullptr;
     }
     Stats = MoveTemp(Record.Stats);

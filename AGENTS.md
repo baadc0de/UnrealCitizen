@@ -105,13 +105,18 @@ inherit for all Rust that touches the vendored crates).
   the owner decides what goes. Regenerable, largest first: a merged worktree as a whole, stale `out/` directories,
   `game/Intermediate` and `viewer/Intermediate` with `Saved/StagedBuilds` (the next packaging recompiles the game
   target), `target/` (one workspace rebuild), the UE project's `Saved/Import/*.tar` test tars.
-- Unreal: **the SCViewer fork of UE 5.9, built from source, is the only engine** (plan D17): checkout
-  `C:\Users\bojan\UnrealEngine-5.9-src`, branch `scviewer/5.9`, registered as `UE_5.9_src` (the `.uproject`'s
-  `EngineAssociation`). The fork is backed up (owner, 2026-12-04): `scviewer/5.9` is pushed to the owner's private
-  GitHub fork `baadc0de/UnrealEngine` (remote `fork` in the engine checkout; `5.9-base` there marks the upstream merge
-  base `17f82df363`). Push `scviewer/5.9` there after every engine commit; a later 6.x port goes on its own
-  `scviewer/6.x` branch. Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's
-  behaviour as the default. Scripts take `-Engine` / `$env:UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-5.9-src`.
+- Unreal: **the SCViewer fork of Unreal Engine 6 (Epic's unreleased `ue6-main`), built from source, is the only
+  engine** (plan D24; `docs/work-packages/WP-U6-ue6-port.md`): checkout `C:\Users\bojan\UnrealEngine-6-src`, branch
+  `scviewer/6.x`, registered as `UE_6_src` (the `.uproject`'s `EngineAssociation`). `scripts/engine_pin.json` names the
+  engine commit this repository is built and tested against. **Upstream moves every day and is taken in only by the
+  steps of WP-U6 section 6**: a merge (never a rebase, never GitHub's "Sync fork") into the candidate `scviewer/6.x-next`,
+  the builds, the gates, then the branch and the pin. The script for that is a pull request of its own; until it is there the
+  engine stays at the pin. An engine commit of ours takes the same way, and the new pin is committed here in the pull request
+  that needed it. The branch is pushed to the owner's private GitHub fork `baadc0de/UnrealEngine` (remote `fork`;
+  `scviewer/5.9` and `5.9-base` there keep the 5.9 fork) only on the owner's word. **No agent publishes an
+  engine branch or makes a fork public**: the engine's licence allows it under conditions that are the owner's to meet
+  (WP-U6 section 1). Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's
+  behaviour as the default. Scripts take `-Engine` / `$env:UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-6-src`.
   The launcher (binary) engine, the Web / Wasm build, the NVIDIA RTX-fork (UE 5.8) build and the shader text patches of
   D14 (`ue/EnginePatches`, `engine_patches.py`) are gone: WP-E1 carries them as engine features (the SSDO is E1-7,
   `r.SSDO*` and the `SSDO*` post-process settings; `sc.Look.SSDO`). The Lumen World Cache is
@@ -121,10 +126,10 @@ inherit for all Rust that touches the vendored crates).
   result or the feature is off in every build. Runtime-only state rebuilt when a prepared level loads is listed, with
   its measured cost, in `docs/work-packages/WP-C1-cooked-hangars.md`; the list is empty by default.
 - Win64, D3D12 SM6 (`viewer/Config/Windows/WindowsEngine.ini`): build with
-  `C:\Users\bojan\UnrealEngine-5.9-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs uproject> -WaitMutex`;
+  `C:\Users\bojan\UnrealEngine-6-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs uproject> -WaitMutex`;
   FFI via `scripts/build_ffi.ps1` (the viewer and the editor targets link it, through `SCBridgeImport`; the packaged game does not); NVIDIA DLSS / DLAA via `scripts/install_dlss.ps1` (gitignored
   download, compiled against the fork) — see `viewer/README.md`. Standalone showcase: `game/scripts/package_showcase.ps1
-  -Scenario <name> -Config Shipping` (one scenario prepared by the prep step, `UnrealEditor-Cmd game/UnrealCitizen.uproject
+  -Scenario <name> -Config Shipping` (one scenario prepared by the prep step, `UnrealEditor-Cmd <abs>\game\UnrealCitizen.uproject
   -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended`, which fails without
   `-AllowCommandletRendering`; `-SCMaxQuality`; the script's default is Development). Agents may run the prep step at their
   discretion (owner, 2026-11-29); packaging happens only on the owner's request.
@@ -185,7 +190,8 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     rebuilds `ucsim.dll` and `scbridge.dll`, each with its C header checked against the Rust ABI and the staged copy
     (`-NoHeaderWrite`: drift fails, never repaired there), the writer (into `./target`) and the editor target, and
     runs every automation test of the game project (the count moves with every merge: `-Full -DryRun` prints it; the
-    editor took 3 to 6 minutes, warm to cold derived data, 182–368 s for the 346 tests of 2026-12-04), plus the viewer project's when anything under `viewer/` changed. The rebuild
+    editor took 3 to 6 minutes, warm to cold derived data, 182–368 s for the 346 tests of 2026-12-04) and of the viewer project
+    (195 tests on 2026-12-25, a minute). The rebuild
     steps before the editor starts cost about a minute with nothing to rebuild: each step's seconds and
     `rebuild_seconds=` are printed (the summary line's `seconds=` is the editor alone). A fresh worktree pays for a
     whole editor-target build and a cold archive cache on its first run.

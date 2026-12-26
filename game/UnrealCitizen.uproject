@@ -1,6 +1,6 @@
 {
   "FileVersion": 3,
-  "EngineAssociation": "UE_5.9_src",
+  "EngineAssociation": "UE_6_src",
   "Category": "",
   "Description": "UnrealCitizen: scenarios on Star Citizen ships and places, with the mobiGlas, cargo operations and music (WP-O1)",
   "AdditionalPluginDirectories": [
@@ -61,6 +61,38 @@
     },
     {
       "Name": "AndroidFileServer",
+      "Enabled": false
+    },
+    {
+      "Name": "EntityFramework",
+      "Enabled": false
+    },
+    {
+      "Name": "VerseContentBrowser",
+      "Enabled": false
+    },
+    {
+      "Name": "UniversalSearch",
+      "Enabled": false
+    },
+    {
+      "Name": "ModelContextProtocol",
+      "Enabled": false
+    },
+    {
+      "Name": "FuelRuntime",
+      "Enabled": false
+    },
+    {
+      "Name": "AllToolsets",
+      "Enabled": false
+    },
+    {
+      "Name": "SlateDebugger",
+      "Enabled": false
+    },
+    {
+      "Name": "InputDebugging",
       "Enabled": false
     },
     {

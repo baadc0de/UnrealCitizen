@@ -5,8 +5,8 @@
 # Lumen cards (SCMeshBuild: "disabled:non_editor_host"). Its cache is the "cache" folder beside SCViewer.exe.
 # -Release makes the public download (docs/viewer/USER_GUIDE.md): Shipping, no debug symbols, the Visual C++ runtime
 # installer staged, and out/release/SCViewer-<Version>-win64.zip with one SCViewer folder (SCViewer.exe, README.txt).
-# The engine is the SCViewer fork of UE 5.9 built from source (plan D17): -Engine, else $env:UE_ENGINE_ROOT, else
-# %USERPROFILE%\UnrealEngine-5.9-src. The FFI library must be built first (scripts/build_ffi.ps1 [-Release]).
+# The engine is the SCViewer fork of UE 6 (ue6-main) built from source (plan D24): -Engine, else $env:UE_ENGINE_ROOT, else
+# %USERPROFILE%\UnrealEngine-6-src. The FFI library must be built first (scripts/build_ffi.ps1 [-Release]).
 # Usage: viewer/scripts/package_viewer.ps1 [-Config Development|Shipping] [-Out <dir>] [-Engine <dir>]
 #        viewer/scripts/package_viewer.ps1 -Release -Version 0.1.0
 param(
@@ -14,7 +14,7 @@ param(
     [string]$Out = '',
     [switch]$Release,
     [string]$Version = '',
-    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' })
+    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' })
 )
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -26,7 +26,7 @@ if ($Release) {
 if (-not $Out) { $Out = Join-Path $Root "out\win64\viewer-$($Config.ToLower())" }
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 if (-not (Test-Path (Join-Path $Engine 'Engine\Build\BatchFiles\RunUAT.bat'))) {
-    throw "No UE 5.9 source fork at $Engine (pass -Engine or set UE_ENGINE_ROOT)."
+    throw "No UE 6 source fork at $Engine (pass -Engine or set UE_ENGINE_ROOT)."
 }
 if (-not (Test-Path (Join-Path $Root 'plugins\SCBridgeImport\Source\ThirdParty\SCBridgeLib\lib\Win64\scbridge.dll'))) {
     throw 'No scbridge.dll: run scripts/build_ffi.ps1 first.'

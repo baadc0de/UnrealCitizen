@@ -235,7 +235,10 @@ are Cloud Imperium Games' work: follow their fan content rules when you share.
 [github.com/baadc0de/UnrealCitizen/issues](https://github.com/baadc0de/UnrealCitizen/issues). Say which ship, hangar
 and paint, what you expected and what happened, and attach the log.
 
-**Licence.** The viewer is MIT-licensed (`LICENSE.txt` in the download). It reads the game's formats with
-[StarBreaker](https://github.com/diogotr7/StarBreaker) (MIT) and is built with Unreal Engine 5 (Unreal® Engine,
-Copyright Epic Games, Inc.). Star Citizen®, its ships and its art are © Cloud Imperium Rights LLC and Cloud Imperium
-Rights Ltd.
+**Licence.** The viewer's own code is MIT-licensed (`LICENSE.txt` in the download). It reads the game's formats with
+[StarBreaker](https://github.com/diogotr7/StarBreaker) (MIT). SC Viewer uses Unreal® Engine. Unreal® is a trademark or
+registered trademark of Epic Games, Inc. in the United States of America and elsewhere. Unreal® Engine, Copyright
+1998 - 2026, Epic Games, Inc. All rights reserved. The Unreal Engine code inside the download is not under the MIT
+licence: you may use it only as part of the viewer, and it is provided as it is, with no representation, warranty,
+condition or liability of any kind from Epic Games or from the viewer's authors. Star Citizen®, its ships and its art
+are © Cloud Imperium Rights LLC and Cloud Imperium Rights Ltd.

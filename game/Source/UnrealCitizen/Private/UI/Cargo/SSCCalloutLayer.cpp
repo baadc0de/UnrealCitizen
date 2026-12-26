@@ -62,13 +62,13 @@ void SSCCalloutLayer::Gather(const FGeometry& Geometry)
         auto Project = [&](const FVector& Point, FVector2D& Out) {
             FVector2D Pixel;
             if (!PC->ProjectWorldLocationToScreen(Point, Pixel, false)) return false;
-            Out = Geometry.AbsoluteToLocal(View.LocalToAbsolute(Pixel / FMath::Max(0.01f, View.Scale)));
+            Out = FVector2D(Geometry.AbsoluteToLocal(View.LocalToAbsolute(FVector2f(Pixel / FMath::Max(0.01f, View.Scale)))));
             return true;
         };
-        const FVector2D LocalSize = Geometry.GetLocalSize();
+        const FVector2D LocalSize(Geometry.GetLocalSize());
         Area = FBox2D(FVector2D::ZeroVector, LocalSize);
         if (const TOptional<FSlateRect>& Clear = Model->GetClearArea())
-            Area = FBox2D(Geometry.AbsoluteToLocal(FVector2D(Clear->Left, Clear->Top)), Geometry.AbsoluteToLocal(FVector2D(Clear->Right, Clear->Bottom)));
+            Area = FBox2D(FVector2D(Geometry.AbsoluteToLocal(FVector2f(Clear->Left, Clear->Top))), FVector2D(Geometry.AbsoluteToLocal(FVector2f(Clear->Right, Clear->Bottom))));
         auto Add = [&](int32 Key, EKind Kind, const FString& Name, const FString& Value, const FVector& AnchorWorld, const FBox& Bounds, int32 Priority,
                        bool bSelected, bool bNeutral = false, const FString& Extra = FString()) {
             FVector2D Anchor;
@@ -249,9 +249,9 @@ void SSCCalloutLayer::Solve(const FGeometry& Geometry)
         T.PreviousSide = I.bLabel ? I.Side : ESCCalloutSide::None;
         Keys.Add(Pair.Key);
     }
-    FBox2D Screen(FVector2D::ZeroVector, Geometry.GetLocalSize());
+    FBox2D Screen(FVector2D::ZeroVector, FVector2D(Geometry.GetLocalSize()));
     if (const TOptional<FSlateRect>& Clear = Model->GetClearArea())
-        Screen = FBox2D(Geometry.AbsoluteToLocal(FVector2D(Clear->Left, Clear->Top)), Geometry.AbsoluteToLocal(FVector2D(Clear->Right, Clear->Bottom)));
+        Screen = FBox2D(FVector2D(Geometry.AbsoluteToLocal(FVector2f(Clear->Left, Clear->Top))), FVector2D(Geometry.AbsoluteToLocal(FVector2f(Clear->Right, Clear->Bottom))));
     Screen = Screen.ExpandBy(-CalloutScreenInset);
     FSCCalloutParams P;
     P.Margin = CalloutMargin;
@@ -273,7 +273,7 @@ void SSCCalloutLayer::Solve(const FGeometry& Geometry)
         {
             Labels += I.bLabel;
             const FBox2D Rect = I.bLabel ? Out[N].Label : FBox2D(I.Anchor - FVector2D(6), I.Anchor + FVector2D(6));
-            Hits.Add(Keys[N] - DoorKey, FBox2D(Geometry.LocalToAbsolute(Rect.Min), Geometry.LocalToAbsolute(Rect.Max)));
+            Hits.Add(Keys[N] - DoorKey, FBox2D(FVector2D(Geometry.LocalToAbsolute(FVector2f(Rect.Min))), FVector2D(Geometry.LocalToAbsolute(FVector2f(Rect.Max)))));
         }
         if (!I.bLabel) continue;
         I.Side = Out[N].Side;
