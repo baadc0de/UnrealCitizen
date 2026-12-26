@@ -5,29 +5,30 @@ exporting and importing an object container on every start.
 
 ## Scope
 
-- The base hangar of each style and size: modern (`hightech_a`) and utility (`util_a`) x small/medium/large top/front +
-  XL top = 14 maps. City and dressing variants (`_newbab`, `_orison`, `_lorville`, ...) are not cooked.
+- The environments the scenarios in `game/Config/Scenarios` name, city variants and a rest stop among them (WP-O1-4a, WP-F10).
+  The first cook (2026-11) made the 14 base hangars: modern (`hightech_a`) and utility (`util_a`) x small/medium/large
+  top/front + XL top.
 - One plain level per hangar (not World Partition): a hangar is one ~200 m room, always loaded whole, so streaming cells
-  and HLODs buy nothing. The viewer loads it as a level instance.
+  and HLODs buy nothing. The game loads it as a level instance.
 - Cooked content is game-derived: it never enters git (gitignored content folder).
 
 ## Pipeline
 
-1. `scripts/export_hangars.sh`: StarBreaker `socpak export` (decomposed GLB + DDS at full resolution, LOD 0: the DDS path the viewer imports; the cook decodes each texture's blocks to an editable source via sc_texels_decode_bgra8) into `out/hangars`,
-   one shared `Data/` tree.
+1. `UnrealEditor-Cmd <abs>\game\UnrealCitizen.uproject -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended` (WP-O1-4a) exports the scenario's environments in memory through the bridge (LOD 0, full resolution; the cook decodes each texture's blocks to an editable source via sc_texels_decode_bgra8).
 2. Editor cook (commandlet): import the package as an environment (effect-only placements hidden, repeated parts
    instanced), present the door fragments' Open end pose (elevator raised), place the ship floor at the map floor,
-   **bake rigs static** in that pose, keep meshes/materials/textures as assets, save the level.
-3. Viewer: `SetEnvironment` loads the cooked level when one exists for the requested container, else falls back to the
-   runtime export/import.
+   save the rigs with their skeletons, clips and collision, so doors and lifts still move (`bKeepRigs`, WP-O1-4b),
+   keep meshes/materials/textures as assets, save the level.
+3. The game: `SetEnvironment` streams the prepared level when its stamp is current, else falls back to the runtime
+   export/import (not in a packaged game, which has no importer). The viewer always imports (WP-O1-3).
 4. Hangar by ship size: the cook records each hangar's ship capacity in `/Game/SC/Hangars/HangarIndex`
    (`USCHangarIndex`): the ship elevator's footprint, the clear height above it (vertical traces; none = open roof) and
    whether ships enter through a roof hatch (its largest moving part above the floor lies flat) or front doors. The
-   viewer treats the chosen hangar (settings, environment picker) as a style: after each ship loads it takes the
+   game, started without a scenario, treats the hangar of its settings as a style (the viewer loads exactly the hangar picked): after each ship loads it takes the
    smallest cooked hangar of that style whose platform holds the ship's solid footprint (centred on the elevator) and
    height, the chosen entrance kind first; none holds it: the largest. `-SCEnvironment` / `sc.Environment` load exactly
-   what they name; `USCViewerSettings::bFitHangarToShip` turns it off. Already-cooked hangars are measured with
-   `SC_COOK_MEASURE=1 game/scripts/cook_hangars.sh` (~30 s each).
+   what they name; `USCViewerSettings::bFitHangarToShip` turns it off. The prep step measures each hangar
+   it prepares.
 
 ## Status (2026-11-13)
 
@@ -97,10 +98,9 @@ load.
 
 ## Follow-ups
 
-- **Animatable cooked rigs** (owner: later): doors and the ship elevator are baked static in their presented pose because
-  Keep cannot persist runtime skeletal meshes yet (`SCKeepAssets.cpp`: no editor ImportedModel). Building the editor
-  source model for rigs would let cooked hangars keep their door/elevator clips.
+- **Animatable cooked rigs**: done in WP-O1-4b. Prep saves each rig as an asset with an editor source model (`SCRigAssets`),
+  its clips and its collision; Keep as assets keeps rigs too.
 - Galaxy-class ships (2026-11-13, `viewer/verification/LOOK-7.md`): the RSI Galaxy loads at runtime (47 s warm, 11-15 ms frames
   in the XL hangar). Measured, streaming its 14 interior containers by camera position would save < 1 ms once short-range
-  AO follows the ray-tracing budget, so it stays one vehicle. Cooking a ship as a map would cut the load to the cooked
-  hangars' ~10 s but bakes its doors, lifts and gear; it waits for animatable cooked rigs above.
+  AO follows the ray-tracing budget, so it stays one vehicle. A scenario's ships are prepared as levels with
+  their moving parts since WP-O1-4b.

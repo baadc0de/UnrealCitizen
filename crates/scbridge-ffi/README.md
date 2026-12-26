@@ -1,18 +1,18 @@
 # SCBridge C ABI
 
-Linux `cdylib` over `scviewer-core`, with a cbindgen-generated C/C++ header.
-Build from the workspace root (one Cargo build at a time):
+`cdylib` (Windows and Linux) over `scviewer-core`, with a cbindgen-generated C/C++ header.
+Build from the workspace root (one Cargo build at a time; on Linux `scripts/build_ffi.sh`, `--check-header`):
 
-```sh
-scripts/build_ffi.sh
-scripts/build_ffi.sh --check-header
-CARGO_TARGET_DIR=./target cargo test -p scbridge-ffi -- --nocapture
+```powershell
+scripts/build_ffi.ps1
+scripts/build_ffi.ps1 -CheckHeader
+scripts/test.ps1 -Package scbridge-ffi   # -Profile default adds the tests that read Data.p4k
 ```
 
 The build script defaults to the workspace debug profile for development.
-`--release` or `SC_FFI_PROFILE=release` selects the shipping profile (thin LTO,
+`-Release` (`build_ffi.sh`: `--release` or `SC_FFI_PROFILE=release`) selects the shipping profile (thin LTO,
 stripping, unwinding panics). It stages the library and header under the Unreal external
-module `Source/ThirdParty/SCBridgeLib`. Only the header, module rules and ignore
+module `plugins/SCBridgeImport/Source/ThirdParty/SCBridgeLib`. Only the header, module rules and ignore
 rule belong in git; the staged `.so` is ignored. Add `SCBridgeLib` to the consuming
 Runtime module's dependencies. No editor dependency is introduced here.
 
@@ -81,7 +81,7 @@ under the core cache lock: missing cache/manifest reports zero, malformed manife
 recover using the existing core policy, and the latest Hit/Miss is unchanged.
 Eviction is a one-shot cap, not a persistent configuration change.
 
-The C integration test is an explicit script step, separate from `cargo test`.
+The C integration test (Linux: it loads `libscbridge.so`) is an explicit script step, separate from `cargo test`.
 It never invokes Cargo. The build script builds the library, CLI and discovery
 probe together so they share the same exporter/cache identity:
 
@@ -160,8 +160,8 @@ state add `intensity_candela_proxy_model: "raw_x1500"`. Existing `intensity`,
 `intensity_cd` and `intensity_candela_proxy` compatibility values retain their
 maths (including ambient glow multiplier ×0.25); they are not calibrated cd.
 No C ABI signature changes. The same fields appear in decomposed scene v2 and
-bundled GLB light extras. Layer-1 `CACHE_FORMAT_VERSION` is 12 (previously 11);
-UE `SCPackageReader` continues accepting scene v1/v2.
+bundled GLB light extras. Layer-1 `CACHE_FORMAT_VERSION` went from 11 to 12 with it;
+UE `SCPackageReader` accepts scene v1 to v3.
 
 Since format 14 the package's texture PNGs state their colour encoding (`sRGB`
 chunk or `gAMA` 1.0) and `palettes.json` `finish.*.glossiness` is a 0..1
@@ -182,11 +182,11 @@ loadout in name order. It returns the same owned, scene-first tar as
 INVALID_ARGUMENT with an empty blob. Cancellation checkpoints bracket assembly,
 tar creation and cache publication. Existing entry points and structs are unchanged.
 
-`scripts/build_ffi.sh` explicitly defaults to the debug profile for development
-(as required by AGENTS.md), and stages `target/debug/libscbridge.so`. For shipping,
-use `scripts/build_ffi.sh --release` or `SC_FFI_PROFILE=release scripts/build_ffi.sh`;
-this builds and stages `target/release/libscbridge.so`. `--check-header` checks the
-C ABI header without staging a library. `SC_FFI_PROFILE` accepts only `debug` or
+Both build scripts default to the debug profile for development (as required by
+AGENTS.md). For shipping, use `scripts/build_ffi.ps1 -Release` (Linux:
+`scripts/build_ffi.sh --release` or `SC_FFI_PROFILE=release scripts/build_ffi.sh`),
+which builds and stages the release library. `-CheckHeader` (`--check-header`) checks
+the C ABI header without staging a library. `SC_FFI_PROFILE` accepts only `debug` or
 `release`; an explicit `--release` overrides it.
 
 

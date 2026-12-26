@@ -25,7 +25,7 @@ changes the game or touches your account.
 
 ## For developers
 
-> Formerly `SC_UE_ModelViewer`. The repository is being split into the StarBreaker core (`vendor/StarBreaker`,
+> Formerly `SC_UE_ModelViewer`. The repository is split into the StarBreaker core (`vendor/StarBreaker`,
 > `crates/`), the viewer (`viewer/`, with the shared plugin `plugins/SCBridge`) and the UnrealCitizen game
 > (`game/`); see [WP-O1](docs/work-packages/WP-O1-unrealcitizen-split.md). The rest of this page describes how the
 > viewer is built.
@@ -37,8 +37,8 @@ and MegaLights:
 - skeletal meshes and animation sequences;
 - Substrate materials and lights.
 
-You can then explore ships in first person or move cargo with drones. The app runs as a game-mode application (the editor binary
-launched with `-game`); the Unreal Editor is a development host, not the deliverable.
+You can then explore ships in first person. Moving cargo with drones is part of UnrealCitizen (`game/`), not of the viewer. In development the app is the editor binary
+launched with `-game`. The download is a packaged Shipping build, which makes its meshes without Nanite, distance fields and Lumen cards.
 
 The archive formats are read by the Rust crates of [StarBreaker](https://github.com/diogotr7/StarBreaker) (MIT),
 vendored as a git submodule at `vendor/StarBreaker` (our patches live on `scviewer/<topic>` branches of the
@@ -53,13 +53,13 @@ vendored as a git submodule at `vendor/StarBreaker` (our patches live on `scview
 - **Game-derived appearance.**
   - Materials follow the game's shader families: HardSurface, Layered, Illum, glass, decals, stencils, paints from
     the tint system, dirt.
-  - Lights use the game's photometry and room confinement.
+  - Lights use the game's photometry. With MegaLights every ship light casts a shadow; room confinement (WP-L1) is off by default.
   - Exposure and the display curve are taken from the installed game's renderer
     (`StarEngineRender.json`, checked by `scripts/verify_star_engine_render.py`).
   - Nothing is tuned per asset (plan D11). The look target is a modern path-traced sci-fi look with GI on (D15).
-- **Environments.** Game hangars and other object containers (`.socpak`) load as levels around the ship, either live
-  from the archive or as cooked levels (WP-C1). Ships come out of the hangar elevator, and their doors open from
-  their pads and on approach.
+- **Environments.** The viewer imports game hangars and other object containers (`.socpak`) around the ship from the
+  archive; UnrealCitizen runs from levels prepared beforehand (`-run=SCPrepare`, WP-O1). Ships stand on the hangar's
+  ship elevator, and their doors open from their pads and on approach.
 - **Animations.** A clip catalogue (`chrparams`, DBA, Mannequin) with play, snap, loop and compose on the vehicle
   rig: landing gear, canopies, wings, doors.
 - **First person.**
@@ -67,7 +67,7 @@ vendored as a git submodule at `vendor/StarBreaker` (our patches live on `scview
   - Use doors and ramps through their animation fragments; teleport, torch, noclip.
   - The armed player body is exported from a game loadout: blend-space locomotion, weapons that fire, aim down
     sights, third person.
-- **Cargo by drones.** Cargo grids, boxes and tractor-beam values come from the package and DataCore:
+- **Cargo by drones (UnrealCitizen only).** Cargo grids, boxes and tractor-beam values come from the package and DataCore:
   - Drones lift boxes physically along the grid normal and fly them on swept, obstacle-aware routes. They work in
     teams sized by beam force and volume (WP-K1).
   - Transfers are ordered from an in-game mobiGlas Cargo app.
@@ -127,7 +127,7 @@ Start the viewer from the repository root, so its cache goes to `./cache/`. Usef
 - `-SCEnvironment=<socpak>`;
 - `-SCCamera=first`;
 - `-SCCargoScenario=hull_a_hangar` (or `c2_hangar`, `hull_a_multi`, `hull_a_space`; UnrealCitizen only, `game/UnrealCitizen.uproject`);
-- `-SCScript=viewer/scripts/routes/<route> -SCShotDir=<dir>`;
+- `-SCScript=<absolute path of a file in viewer/scripts/routes> -SCShotDir=<absolute folder>`;
 - `-SCRpc`.
 
 The full list, keys and console commands are in [viewer/README.md](viewer/README.md).
@@ -188,11 +188,10 @@ out/, cache/            exports and the local cache (gitignored)
 | [viewer/README.md](viewer/README.md) | engine setup, every build / package / cook command, switches, console commands, logs |
 | [AGENTS.md](AGENTS.md) | working rules for contributors and agents (branches, build locks, game-data rules) |
 
-Open work is listed in the plan. It includes:
+Open work is on the project boards ([viewer](https://github.com/users/baadc0de/projects/2),
+[game](https://github.com/users/baadc0de/projects/3)). It includes:
 - the animation panel (WP-V2);
-- the processed-data cache for meshes, collision and textures (WP-C1);
-- collision that follows opening doors and ramps (WP-P4);
-- the standalone launcher and settings UX (WP-S1);
+- the processed-data cache for skeletal and animation data (WP-C1);
 - CI (WP-Q1).
 
 ### Rules for game data

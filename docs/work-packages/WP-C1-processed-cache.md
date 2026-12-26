@@ -15,9 +15,9 @@ Source paths preserve each
 asset's identity for materials and import diagnostics. PNG mips are cached by bytes and sampling
 role. DDS textures enter the importer with their authored mip chains.
 
-The model browser's **Cache options** lets the user set the cap, choose the next launch's folder, clear the processed
-cache, or rebuild the loaded model with the same options. The footer reports layer-1 export hits and layer-2 mesh
-counts. The manifest publishes atomically while an OS mutex guards the root. Loaded assets keep their bulk files
+The cap (`ProcessedCacheMiB`) and the folder (`CacheDir`; `-SCCacheDir=` for one run) are settings in `GameUserSettings.ini`; to clear
+the processed cache, delete its folder while the viewer is closed (the model browser with its options is gone, WP-O1-3). The footer's
+**Details** show layer-1 export hits and layer-2 mesh counts. The manifest publishes atomically while an OS mutex guards the root. Loaded assets keep their bulk files
 until Unreal purges them. Retired files still count toward the disk budget during that period. A package whose
 files pass disk checksums but cannot restore is retired by generation, leaving a concurrent replacement intact.
 
@@ -51,8 +51,8 @@ dropped from **1.9325 s** to **0.5766 s**. GLB derive worker time stayed at appr
 import cursor waiting **0.3697 s** as it caught up with the workers. Whole-process time went from **10.29 s** to
 **9.59 s**. The grouped NullRHI suite passed eight tests, including the exact lighting-sample comparison.
 
-The recorded LOD 0 Gladius result is **0.778 s** above the under-three-second gate. The entity index,
-persistent skeletal data and packaged Shipping validation remain open.
+The recorded LOD 0 Gladius result is **0.778 s** above the under-three-second gate. The entity index and
+persistent skeletal data remain open. A packaged viewer stores only PNG mips here: the editor host alone writes mesh packages.
 
 For faster local feedback, the same procedural NullRHI route at LOD 2, mip 4 measured **14.398 s**
 with an empty processed cache and **2.653 s** on the warm restart. Whole-process time was **20.330 s**

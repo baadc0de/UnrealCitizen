@@ -74,12 +74,12 @@ Nanite, Lumen GI and reflections at Cinematic with hardware ray tracing and hit 
 resolution), then `powershell -ExecutionPolicy Bypass -File game/scripts/package_showcase.ps1 -Scenario golem_showcase -Config Shipping` writes
 `out/win64/<scenario>`: run `Play_UnrealCitizen.bat` there (a Windows build does not read the staged
 `UECommandLine.txt`, so the launcher passes `-Scenario`, `-SCShowcase` and `-SCMaxQuality`; `UnrealCitizen.exe` alone
-starts the game without a scenario). Preparing and packaging happen only on the owner's request. Shipping keeps its log (`%LOCALAPPDATA%\UnrealCitizen\Saved\Logs`, or `-abslog=<file>`; `game/Source/UnrealCitizen.Target.cs`), and `-SCQualityReport=<file>` writes the effective settings,
+starts the game without a scenario). Agents may run the prep step at their discretion; packaging happens only on the owner's request. Shipping keeps its log (`%LOCALAPPDATA%\UnrealCitizen\Saved\Logs`, or `-abslog=<file>`; `game/Source/UnrealCitizen.Target.cs`), and `-SCQualityReport=<file>` writes the effective settings,
 and `viewer/scripts/routes/showcase-max-quality.txt` takes a shot with and without hit lighting (`-SCScript=... -SCShotDir=...`).
 Golem, small hightech hangar (2026-11-14, RTX 4090, Shipping): 1.7 GB of content; the report reads
 `gi=4 reflections=4 lumen_hwrt=1 lighting_mode=1 hit_shadow_mode=2 probe_downsample=8 nanite=1 dlss=1 screen_percentage=100`.
 
-The launcher starts the showcase as a player (`-SCShowcase -SCCamera=first`): no viewer top bar, footer or panels; the
+The launcher starts the showcase as a player (`-SCShowcase`; the camera and the start seat come from the scenario's `"player"` block): no viewer top bar, footer or panels; the
 first-person HUD and its teleport menu stay. Keys: WASD/Shift/Space/Ctrl move, `C` first/third person, `Z` held orbits
 the third-person camera around the player (double-tap: behind again), `T` teleport menu, `F` torch, `1`.. draw a weapon,
 right mouse aims down sights, left mouse fires. The player character is prepared with the scenario (WP-O1-4b-2: its own
@@ -103,7 +103,7 @@ Preparing the showcase content (WP-O1-4): UnrealCitizen's prep step imports a sc
 archive into the game project as levels: `UnrealEditor-Cmd <abs>\game\UnrealCitizen.uproject -run=SCPrepare
 -Scenario=golem_showcase -AllowCommandletRendering -unattended` (`game/Config/Scenarios/golem_showcase.json`; see
 `SCPrepareCommandlet.h`). A prepared ship is `/Game/SC/Ships/Maps/<entity>[__<paint>]` (gear down, on the floor, rigs
-baked static, pool `/Game/SC/Ships/Shared`); the game runs the scenario from it (`-Scenario=<name>`) with or without an
+kept, pool `/Game/SC/Ships/Shared`); the game runs the scenario from it (`-Scenario=<name>`) with or without an
 archive. The viewer itself never streams prepared levels (WP-O1-3).
 
 ## Decision
@@ -113,7 +113,7 @@ A fails the installed engine's module rules. B builds Nanite data and cooks comp
 collision in a game world, and reloads a cooked package after process restart.
 **GPU acceptance (added after the sandbox run):** rendered Nanite, Lumen GI and
 HWRT are verified on the RTX 4090 — see *GPU validation* below — with one finding:
-runtime-built meshes have no Lumen scene / ray-tracing representation yet.
+runtime-built meshes had no Lumen scene / ray-tracing representation; WP-U1 added it.
 
 | Probe | A: Development Game target | B: Editor target with `-game` |
 | --- | --- | --- |
@@ -138,7 +138,7 @@ The three files total 17,374,663 bytes. These are single-run synthetic measureme
 not Gladius timings; the mesh-build time includes UE's automatic collision work,
 and the separately timed recook follows `InvalidatePhysicsData()`.
 
-Exact chosen launch command, from the repository root (GPU validation still needed):
+Launch command of the Linux host of that time (today's: *WP-V1 viewer app* below):
 
 ```bash
 "${UE_ENGINE_ROOT:-$HOME/UnrealEngine-6-src}/Engine/Binaries/Linux/UnrealEditor" \
@@ -174,22 +174,24 @@ left the game running; stop the game by PID, not by pattern.
 
 ## Project and commands
 
+The commands on this page that call `viewer/scripts/*.sh` or `Binaries/Linux` are those of the former Linux host (Vulkan). On
+Win64 use the build command at the top of this page and the launch command of *WP-V1 viewer app*.
+
 `SCViewer` is a C++ Game target; `SCViewerEditor` is its Editor target. Both use
-5.8's `BuildSettingsVersion.V7`. `SCBridge` is Runtime; `SCBridgeEditor` is Editor;
-`SCBridgeLib` is an empty external module awaiting WP-R4. The Development Game
-build deliberately retains the builder dependencies to reproduce Spike A's failure.
+`BuildSettingsVersion.Latest`. `SCBridge` and `SCBridgeImport` are Runtime; `SCBridgeFx` is Editor;
+`SCBridgeLib` is the external module of the Rust library. The mesh builder
+modules are linked in editor targets only.
 The app-facing probes live in Runtime, with editor-only build/save paths guarded.
 No cargo was run, no game data was exported, and nothing was pushed or opened as a PR.
 
-The `Viewer` map contains sky/directional lights, sky atmosphere, a neutral
-collision floor, three Nanite cubes, an emissive sphere and a PlayerStart. The
-three content files are synthetic UE assets, not game exports.
-Nanite, Lumen GI/reflections, HWRT, VSM, distance fields and Vulkan SM6 are configured.
+The `Viewer` map is a closed hangar (below) with a neutral collision floor, three
+Nanite cubes, an emissive sphere and a PlayerStart. The content files are synthetic
+UE assets, not game exports.
+Nanite, Lumen GI/reflections, HWRT, VSM, distance fields and D3D12 SM6 (Win64) are configured.
 `.claude/launch.json` provides `ue-editor` and `ue-game`.
 
 ```bash
 viewer/scripts/build.sh SCViewerEditor
-viewer/scripts/build.sh SCViewer                 # expected RulesError for Spike A
 viewer/scripts/build.sh SCViewerEditor -ProjectDefine:SC_SPIKE=1 -ProjectDefine:SC_SPIKE_RAW_SERIALIZE=1
                                              # expected link failure for Spike D
 viewer/scripts/build.sh SCViewerEditor -ProjectDefine:SC_SPIKE=1  # restore working probe
@@ -203,7 +205,7 @@ Load must run in a fresh process to measure persistence. Runtime probes otherwis
 quit after 20 seconds of frames; that wait is included in process wall times.
 Use `viewmode naniteoverview` / `r.Nanite.Visualize clusters` for Nanite inspection,
 and the editor viewport's **Lumen Overview / Lumen Scene** for the Lumen check.
-These visual checks have **not** passed in this environment.
+These visual checks passed on 2026-11-09 (*GPU validation* above).
 
 Headless commandlet (passed):
 
@@ -215,9 +217,9 @@ Headless commandlet (passed):
 ```
 
 `verify_viewer.py` can replace `headless_smoke.py` to verify the hangar's scene actors
-(floor, walls, ceiling, 16 ceiling lights, smoke cubes, emissive sphere, start), the Nanite
+(floor, walls, ceiling, landing pad, 3 key lights, 8 wall fill lights, smoke cubes, emissive sphere, start), the Nanite
 flags, floor collision and emissive material assignment.
-`create_viewer.py` generates the default map (a closed hangar, WP-U3b §11.9) and the untracked
+`create_viewer.py` generates the default map (a closed hangar, WP-U3b §11.9) and the
 presets `Content/Maps/Presets/Viewer_{Daylight,Space}` through the same commandlet. It refuses
 existing maps: for intentional regeneration remove `Content/Maps/Viewer.umap` and
 `Content/Maps/Presets/` first; assets under `Content/Smoke/` are reused when present.
@@ -310,11 +312,7 @@ Test with `-noraytracing`. Software Lumen with world-space GI in the download wo
 at run time by our own code: GeometryCore's `SparseNarrowBandMeshSDF` and `MeshCardRepresentation::SetCardsFromBounds`
 are runtime modules. That is not done yet.
 
-## Open work
 
-TODO(WP-U0): Run Vulkan Nanite cluster visualization, Lumen scene view and HWRT checks on a host exposing the RTX 4090; also render the reloaded cooked package.
-TODO(WP-U0): Commit the prepared files when `.git` is writable. Initial branch creation failed; by final verification the checkout was `wp/u0-unreal-spike` at a2e64db, but staging still failed with `.git/index.lock: Read-only file system`. All changes remain uncommitted. Use the requested `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` trailer; do not push or open a PR.
-TODO(WP-U0): Interchange Gladius baseline is not done. The export wrapper runs cargo, prohibited for this task; feature preservation, orientation and dimensions remain unmeasured for WP-U1.
 
 ## WP-U1 runtime importer
 
@@ -334,11 +332,11 @@ clip records. Material metadata remains lossless JSON for WP-U2; it retains both
 array ordinals and authored (potentially sparse) indices. `ASCVehicle` owns the
 transient meshes and `USCClipCatalog`. Repeated paths share one mesh. Helpers,
 resolved child transforms and interior placements assemble the component tree;
-loading another package replaces the previous vehicle. All drawable components
-currently use the engine's grey grid placeholder master, and skins are static.
+loading another package replaces the previous vehicle. Drawable components
+get the game's materials (WP-U2; `bImportMaterials=false` keeps the grey placeholder), and rigs move (WP-U3).
 
 The **direct GLB / FMeshDescription builder is selected**. The editor-only
-`USCInterchangePipeline` / `USCInterchangeBaseline` remains available for
+`USCInterchangePipeline` / `USCInterchangeBaseline` (UnrealCitizen's editor module) remains available for
 comparison. It sets Nanite before import and applies the same ship-facing yaw.
 The direct path preserves authored normals, tangents, UV0/UV1 and vertex colours,
 generates missing tangents with MikkTSpace, and preserves material slot numbers.
@@ -364,8 +362,8 @@ retaining all nondegenerate triangles for collision. Empty assets retain helpers
 and log `disabled:empty_geometry`. Tiny planar surfaces can have a built card
 representation with zero selected cards; the hull must have actual cards.
 All editor-only dependencies are behind the editor target/`WITH_EDITOR` guards.
-The non-editor fast-build fallback remains in source; it is not a validated
-Nanite/Lumen host.
+The non-editor build path, without Nanite, distance fields and Lumen cards, is
+the packaged viewer's (above).
 
 Cache boundaries for WP-C1:
 
@@ -400,13 +398,13 @@ viewer/scripts/run_import.sh out/dec -nullrhi \
   -SCVerifyTar="$PWD/viewer/Saved/Import/dec.tar"
 ```
 
-The editor File menu contains **Import SC package folder…**. Runtime callers can
+UnrealCitizen's editor File menu contains **Import SC package folder…** (the viewer's does not). Runtime callers can
 also use `sc.Import <folder>` or `USCImportLibrary::ImportFolder` (these convenience
 entry points lift the bounds one metre above the Viewer floor); Python exposes
 `unreal.SCImportLibrary`. `viewer/scripts/import_package.py` is the headless import
 entry point. `viewer/scripts/test_importer.py` runs the synthetic automation tests;
 passing `-SCPackage` and `-SCVerifyTar` also runs the real folder/tar integration
-test. `game/scripts/interchange_baseline.py` accepts `-SCBaseline=<absolute GLB>`.
+test. `game/scripts/interchange_baseline.py` (with `game/UnrealCitizen.uproject`) accepts `-SCBaseline=<absolute GLB>`.
 Use these scripts with `UnrealEditor-Cmd -run=pythonscript -script=<absolute script>
 -nullrhi -unattended -nop4 -nosplash -ddc=SCViewerDDC`.
 
@@ -416,9 +414,8 @@ it, explicitly rebuild with
 `run_spike.sh`. Restore the default importer build afterward.
 
 Evidence, exact acceptance commands, input-revision notes and GPU TODOs are in
-[verification/WP-U1.md](verification/WP-U1.md). This sandbox has no Vulkan device;
-CPU representations are verified, while rendered Nanite/Lumen/HWRT acceptance
-must be completed on the orchestrator's GPU.
+[verification/WP-U1.md](verification/WP-U1.md). The GPU acceptance (Nanite, Lumen, HWRT) is in
+[verification/WP-U1-gpu.md](verification/WP-U1-gpu.md).
 WP-U2 materials (Substrate decision, masters, builder, textures, macro surface / HAL / gloss convention,
 HardSurface static wear, palette finish, PNG colour encoding, energy split):
 [verification/WP-U2.md](verification/WP-U2.md).
@@ -448,7 +445,7 @@ double-click a part to focus, F to frame all; Fly mode uses WASD/QE with Shift/C
 Switches: `-SCArchive=<Data.p4k>`, `-SCCacheDir=<dir|none>`, `-SCSearch=<q>` (fills the menu's vehicle search),
 `-SCLoad=a,b`, `-SCHold=<s>`, `-SCCamera=fly`, `-SCFlyView=dx,dy,dz,pitch,yaw`,
 `-SCDefaults`, `-SCLod=`, `-SCMip=`, `-SCQuitAfterLoad`, `-SCNoUI`, `-SCHostExposure`; console `sc.Load`,
-`sc.Unload`, `sc.Cancel`, `sc.Camera`. `viewer/scripts/capture_viewer.sh` screenshots a run.
+`sc.Unload`, `sc.Cancel`, `sc.Camera`. `viewer/scripts/capture_viewer.sh` (Linux host) screenshots a run.
 **Dirt** (WP-U2b, [verification/WP-U2b.md](verification/WP-U2b.md)): `sc.Dirt <amount> [preset]` (Dust / Sand / Mud /
 Ash; the options panel with its slider went with the side panels in WP-O1-3) puts the game's dirt rule on exterior
 surfaces, saved per user. The game's ships author no dirt; the defaults are viewer choices.
@@ -472,7 +469,7 @@ SpawnVehicleInstance / DestroyVehicleInstance / GetVehicles / GetVehicleInstance
 
 **Cargo by drones** (WP-K1, [brief](../docs/work-packages/WP-K1-cargo-drones.md),
 [verification/WP-K1.md](verification/WP-K1.md)): cargo grids come from the package (`inventory_containers`), boxes are
-exported box entities, drones are stand-in art (`/Game/Cargo` in the game, rebuilt by `game/scripts/create_cargo_art.py`).
+exported box entities, drones use the art `game/Config/Cargo/drone_art.json` names when it is installed, else stand-in art (`/Game/Cargo` in the game, rebuilt by `game/scripts/create_cargo_art.py`).
 Scenarios (`game/Config/Cargo/*.json`, `-SCCargoScenario=<name>`) set the stock, docks and owners:
 
 | Scenario | Host switches | Route |
@@ -481,7 +478,7 @@ Scenarios (`game/Config/Cargo/*.json`, `-SCCargoScenario=<name>`) set the stock,
 | `hull_a_multi` (3 Hull A, 3 owners) | as above | `cargo-multi.txt`, `mobiglas-multi.txt` |
 | `c2_hangar` | `-SCLoad=CRUS_Starlifter_C2 -SCEnvironment=…/hightech_a/hangar_xltop_001.socpak` | `cargo-c2.txt` |
 
-Add `-SCCamera=first` (and `-SCScript=game/scripts/routes/<route> -SCShotDir=<dir>` for a route; run in UnrealCitizen). **F1** opens the
+Add `-SCCamera=first` (and `-SCScript=<absolute path of a file in game/scripts/routes> -SCShotDir=<absolute folder>` for a route; run in UnrealCitizen). **F1** opens the
 mobiGlas Cargo app (Esc closes): every cargo grid in the level, nearest first (`CargoGridListRadiusM` > 0 limits it),
 grid detail, transfer composer (from, to, commodity, amount in whole boxes, fit preview with refusals), transfers in
 progress; the view becomes an orbit camera (drag, wheel) around the selected ship or elevator. World callouts label
@@ -590,7 +587,8 @@ auto exposure and the display curve follow the installed game's renderer. The va
 at run time (cvar defaults of the executable, shader constants) live in the extracted fixture
 `plugins/SCBridge/Resources/StarEngineRender.json` (provenance `StarEngineRender.notes.md`; no in-code
 fallback — a missing or out-of-domain fixture is fatal). Re-check it after every game patch:
-`python3 -I scripts/verify_star_engine_render.py` → `STAR_ENGINE_RENDER OK: 47/47 checks match the installed
+`python3 -I scripts/verify_star_engine_render.py --exe "<LIVE>\Bin64\StarCitizen.exe" --p4k "<LIVE>\Data.p4k"` (`<LIVE>`: the installed
+game's folder; needs binutils' `objdump` on the `PATH`) → `STAR_ENGINE_RENDER OK: <n>/<n> checks match the installed
 game`. At `StartPlay` the game mode spawns an unbound post-process volume above the map's own
 (`SCViewerExposure::Install`, log line `VIEWER_GAME_EXPOSURE …`): histogram exposure with the game's
 EV-compensation curve, multiplier clamp and discard ratios, the game's meter (`r_exposureMeterMode` 3: the reflected meter
@@ -673,10 +671,9 @@ Labels are the entity names (an inventory container's: its entity class; the pad
 without the editor's instance counter (`-029`) or a mesh LOD suffix; repeated labels are numbered `#1`, `#2`... A waypoint
 is listed only where a standing capsule fits on a walkable floor around it (the teleport's own spawn search,
 `HANGAR_WAYPOINT_REJECT` otherwise; checked again whenever the menu opens and on `sc.FP.Spawns`, since the ship and cargo
-move); the waypoints are rebuilt when the environment's state changes (`sc.Environment.State`); doors are not places of their own here (no hangar placement carries `door` data). A cooked
-environment keeps the waypoints its cook saved (`Waypoints` is saved with the actor; `present_environment` builds them
-before `cook_environment` bakes the rigs); cook format 8 marks levels cooked before as STALE (re-cook). An export without
-`ui_bindings[].interaction_distance` (before cache format 40) warns at import and is refused by the cook scripts.
+move); the waypoints are rebuilt when the environment's state changes (`sc.Environment.State`); doors are not places of their own here (no hangar placement carries `door` data). A prepared
+environment keeps its waypoints and the sources they are built from (`Waypoints`, `WaypointSources`, saved with the actor). An export without
+`ui_bindings[].interaction_distance` (before cache format 40) warns at import.
 
 **Doors (C2 fixes, cache format 39).** A door's own data (`door` on placements and loadout children: `SCItemDoorParams`)
 decides how it moves and makes it a door even without a Mannequin Open/Close pair: it spawns in its authored state
@@ -721,7 +718,7 @@ and first-person possession without opening Data.p4k. `-SCWalkSeconds=2` adds a
 scripted forward walk, a mode/unload/reload cycle and a quit while in first person,
 and exits with `P1_GAME_WALK` / `P1_GAME_LIFECYCLE`. The archive-backed host accepts
 `-SCCamera=first` after `-SCLoad=<entity>`. Rebuild/restage the debug FFI library
-with `scripts/build_ffi.sh` after exporter changes.
+with `scripts/build_ffi.ps1` after exporter changes.
 
 ### Door and lift panel screens (WP-I1)
 
@@ -915,6 +912,8 @@ the end logs `SCRIPT_DONE` (after the wait, when the last step is one). Pseudo-c
 `frametime <seconds> <tag>` logs `SCRIPT_FRAMETIME` (frame, game-thread, render-thread
 and GPU ms: mean/p50/p95, the `stat unit` sources). `quit` ends the app from the route.
 
+On Win64 pass `-SCScript=<absolute route file> -SCShotDir=<absolute directory>`: the app saves `<shot>.png` itself (a relative
+path is taken from the engine's `Binaries/Win64`). On the former Linux host
 `viewer/scripts/capture_route.sh <tag> <route> [host args]` launches the host like
 `capture_viewer.sh`, screenshots the window at every `SCRIPT_SHOT` into
 `out/smoke/<tag>-<shot>.png`, stops UE after `SCRIPT_DONE` (or reports the exit status
@@ -1015,10 +1014,11 @@ world subsystem) plays it:
   the same tag name, the `InTransit` tag effect plays from `Start` to `Stop`. Panels: a top-level
   `ASCVehicle::SendInteraction` (a press) fires the source entity's `Activate` effects. Flashlight: the kit item's
   `Light_On_SFX` / `Light_Off_SFX`. Weapon: its `fireAudioTrigger` per shot.
-- **Cooked levels.** UnrealCitizen's prep step (`-run=SCPrepare`, `SCPrepareAudio.h`) copies the package's
-  audio beside the prepared level (`Content/SCAudio/<level>`, gitignored, staged as non-UFS files; a missing `audio.json`
-  or payload stops that level's cook, cook format 7: levels staged before A1-2's bus effects are stale); `ASCVehicle::BeginPlay` loads it (`CookedAudio`). Cooked levels
-  bake their rigs, so they carry the placed audio and the reverb; door, lift and panel sounds need a live import.
+- **Cooked levels.** UnrealCitizen's prep step (`-run=SCPrepare`, `SCPrepareAudio.h`) saves the package's
+  media as SoundWave assets of the prepared level (`CookedAudioMedia`) and puts `audio.json`, the impulse responses and the
+  interior records beside it (`Content/SCAudio/<level>`, gitignored, staged as non-UFS files), which `ASCVehicle::BeginPlay`
+  loads (`CookedAudio`); a missing `audio.json`, impulse response or media stops that level's prep. Prepared levels
+  keep their rigs and audio emitters, so door, lift and panel sounds play there too.
 
 Console: `sc.Audio.List` (voices: trigger, emitter, distance, gain, reverb send, environment, bus), `sc.Audio.Rooms`
 (every room's environment and reverb parameters), `sc.Audio.Play <trigger>` (in front of the listener),
@@ -1031,8 +1031,8 @@ Logs: `AUDIO_SCENE` (triggers, media, buses, environments, rooms per scene), `AU
 areas per interior), `AUDIO_ENVIRONMENT`, `AUDIO_BUS` (each submix's level and its parts), `AUDIO_REVERB` (each
 convolution: IR, wet, dry), `AUDIO_PLAY` (trigger, media, emitter, position, distance, gain, bus, environment, send),
 `AUDIO_SKIP` (an unresolvable trigger and why), `AUDIO_AREA` (area fades), `AUDIO_ROOM` (the listener's room, its
-environment and reverb parameters), `AUDIO_LIMITER`, `AUDIO_BUSFX`, `AUDIO_MIX_TRACE`, `AUDIO_RTPC`, `AUDIO_METER`, `AUDIO_SENDS`, `AUDIO_RECORD`, `AUDIO_COOKED`. `WindowsEngine.ini` raises UE's voice limit to 256
-(`AudioMaxChannels`). The scripted C2 run is `viewer/scripts/rpc/c2-audio.ps1` (WP-A1 "Result (A1-1)").
+environment and reverb parameters), `AUDIO_LIMITER`, `AUDIO_BUSFX`, `AUDIO_MIX_TRACE`, `AUDIO_RTPC`, `AUDIO_METER`, `AUDIO_SENDS`, `AUDIO_RECORD`, `AUDIO_COOKED`. `DefaultEngine.ini` raises UE's voice limit to 256
+(`MaxChannels`), and `WindowsEngine.ini` the source pool with it (`AudioMaxChannels`). The scripted C2 run is `viewer/scripts/rpc/c2-audio.ps1` (WP-A1 "Result (A1-1)").
 
 ## Armed first person: the real player body (WP-P2)
 
