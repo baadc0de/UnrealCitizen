@@ -2,7 +2,7 @@
 # instances spawned and despawned, boxes added and removed, transfers started and cancelled, grids extended and
 # retracted), some waited on until the scene settles and some fired back to back, with the viewer's anomalies, its
 # liveness and its log checked after every step. Writes <OutDir>/steps.ndjson, report.json and screenshots.
-#   powershell -File game/scripts/rpc/explore.ps1 -Scenario c2_hangar -Steps 40 -Seed 1
+#   powershell -ExecutionPolicy Bypass -File game/scripts/rpc/explore.ps1 -Scenario c2_hangar -Steps 40 -Seed 1
 # Holds out/locks/ue.lock (one UE build or game at a time) for the run.
 param(
     [string]$Scenario = 'c2_hangar',

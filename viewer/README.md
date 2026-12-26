@@ -55,7 +55,7 @@ The probe's project build products occupy about 434 MiB, plus 17 MiB under
 `-SCShotDir=<dir>` saves route shots in-engine (no `capture_route.sh` on Windows). NVIDIA DLSS is enabled on Win64
 (`.uproject` entry, `Optional`; `r.NGX.DLSS.Enable 1`): DLAA at the default 100 % screen percentage, DLSS Super
 Resolution below it (`r.ScreenPercentage 67` = Quality). The plugin is NVIDIA's download (developer.nvidia.com/rtx/dlss,
-not redistributable): `powershell -File scripts/install_dlss.ps1 -Zip <zip>` installs DLSS and its dependency
+not redistributable): `powershell -ExecutionPolicy Bypass -File scripts/install_dlss.ps1 -Zip <zip>` installs DLSS and its dependency
 StreamlineNGXCommon into `plugins/NVIDIA/` (gitignored) and applies the source fixes UE 6 needs to NVIDIA's 8.7.2, a
 UE 5.8 plugin and the newest there is (2026-12-24); the script lists them, and takes only a zip whose two plugins are that
 release's, file by file. A repair belongs into the script's fixes, with the new digest in `scripts/lib/dlss.ps1`: git does not see
@@ -69,8 +69,8 @@ The DLSS plugin is a project plugin, so UBT compiles it against the source fork 
 **Win64 showcase (standalone directory):** UnrealCitizen running one prepared scenario, dynamic lighting:
 Nanite, Lumen GI and reflections at Cinematic with hardware ray tracing and hit lighting for GI and reflections
 (`-SCMaxQuality`, `SCLook::ApplyMaxQuality`), DLAA. Prepare the scenario (WP-O1-4a: `UnrealEditor-Cmd
-game/UnrealCitizen.uproject -run=SCPrepare -Scenario=golem_showcase -AllowCommandletRendering -unattended`, full
-resolution), then `powershell -File game/scripts/package_showcase.ps1 -Scenario golem_showcase -Config Shipping` writes
+<abs>\game\UnrealCitizen.uproject -run=SCPrepare -Scenario=golem_showcase -AllowCommandletRendering -unattended`, full
+resolution), then `powershell -ExecutionPolicy Bypass -File game/scripts/package_showcase.ps1 -Scenario golem_showcase -Config Shipping` writes
 `out/win64/<scenario>`: run `Play_UnrealCitizen.bat` there (a Windows build does not read the staged
 `UECommandLine.txt`, so the launcher passes `-Scenario`, `-SCShowcase` and `-SCMaxQuality`; `UnrealCitizen.exe` alone
 starts the game without a scenario). Preparing and packaging happen only on the owner's request. Shipping keeps its log (`%LOCALAPPDATA%\UnrealCitizen\Saved\Logs`, or `-abslog=<file>`; `game/Source/UnrealCitizen.Target.cs`), and `-SCQualityReport=<file>` writes the effective settings,
@@ -99,7 +99,7 @@ viewer's 40 000 cd cone (`FP_TORCH_LIGHT source=fallback`). It is Movable (a Sta
 and sits ahead of the helmet (the game's `helperName` / `helperOffset` on `HeadCam` are not used). `viewer/scripts/routes/showcase-player.txt` checks torch, firing, aiming, third person and `Z`.
 
 Preparing the showcase content (WP-O1-4): UnrealCitizen's prep step imports a scenario's hangar and ship from the
-archive into the game project as levels: `UnrealEditor-Cmd game/UnrealCitizen.uproject -run=SCPrepare
+archive into the game project as levels: `UnrealEditor-Cmd <abs>\game\UnrealCitizen.uproject -run=SCPrepare
 -Scenario=golem_showcase -AllowCommandletRendering -unattended` (`game/Config/Scenarios/golem_showcase.json`; see
 `SCPrepareCommandlet.h`). A prepared ship is `/Game/SC/Ships/Maps/<entity>[__<paint>]` (gear down, on the floor, rigs
 baked static, pool `/Game/SC/Ships/Shared`); the game runs the scenario from it (`-Scenario=<name>`) with or without an
@@ -140,7 +140,7 @@ and the separately timed recook follows `InvalidatePhysicsData()`.
 Exact chosen launch command, from the repository root (GPU validation still needed):
 
 ```bash
-"$HOME/UnrealEngine/5.9/Engine/Binaries/Linux/UnrealEditor" \
+"${UE_ENGINE_ROOT:-$HOME/UnrealEngine-6-src}/Engine/Binaries/Linux/UnrealEditor" \
   "$PWD/viewer/SCViewer.uproject" \
   -game -windowed -resx=1920 -resy=1080 -vulkan -ddc=SCViewerDDC
 ```
@@ -207,7 +207,7 @@ These visual checks have **not** passed in this environment.
 Headless commandlet (passed):
 
 ```bash
-"$HOME/UnrealEngine/5.9/Engine/Binaries/Linux/UnrealEditor-Cmd" \
+"${UE_ENGINE_ROOT:-$HOME/UnrealEngine-6-src}/Engine/Binaries/Linux/UnrealEditor-Cmd" \
   "$PWD/viewer/SCViewer.uproject" -run=pythonscript \
   -script="$PWD/viewer/scripts/headless_smoke.py" \
   -unattended -nop4 -nosplash -nullrhi -ddc=SCViewerDDC
@@ -614,6 +614,7 @@ jobs), idle / settled events, warnings and anomalies, rotated by size (`-SCState
 Desktop non-Shipping builds only. The routes and records are in `docs/work-packages/WP-H1-rpc-harness.md`.
 
 ```powershell
+Set-ExecutionPolicy -Scope Process Bypass   # unless this machine runs scripts anyway
 Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 $p = Start-SCViewer -Game -Extra '-SCCargoScenario=c2_hangar'   # UnrealCitizen (cargo is the game's), off screen; -Visible for a window
 Invoke-SC /wait @{ until = 'settled'; timeout_s = 900 }

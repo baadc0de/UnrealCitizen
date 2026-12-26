@@ -441,8 +441,8 @@ The pull request says what ran on its last commit. The complete set on what was 
 No file of the replay workspace changed, so the determinism runs and the cost measurement do not apply.
 
 **The clearance runs refuse, as on 5.9.** `contact_gate.ps1 -Scenario phase1_clearance` reports 959.7 mm for the C2 in
-environment 2, 959.2 mm in environment 1, and refuses the Golem in environment 0. Those are the figures #107 recorded:
-the open clearance finding of WP-F7, not a result of this port.
+environment 2, 959.2 mm in environment 1, and refuses the Golem in environment 0. The first and the Golem's distance are what #107 recorded;
+it measured nothing in environment 1. This is the open clearance finding of WP-F7, not a result of this port.
 
 ### 7.2 The picture
 

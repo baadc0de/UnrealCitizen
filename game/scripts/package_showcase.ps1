@@ -1,6 +1,6 @@
 # Package the Win64 showcase: UnrealCitizen running one prepared scenario (game/Config/Scenarios/<name>.json), started
 # with -Scenario=<name>, which streams the scenario's prepared levels. Prepare it first (WP-O1-4, the prep step):
-#   UnrealEditor-Cmd game/UnrealCitizen.uproject -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended
+#   UnrealEditor-Cmd <abs>\game\UnrealCitizen.uproject -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended
 # A standalone directory (out/win64/<scenario>): Nanite, Lumen GI and reflections with hardware ray tracing at
 # -SCMaxQuality (Cinematic, hit lighting; SCLook::ApplyMaxQuality) and DLAA (the NVIDIA DLSS plugin at 100 %,
 # viewer/README.md). <Out>\Play_UnrealCitizen.bat starts it as the showcase (-SCShowcase: no viewer chrome; the scenario's
@@ -48,7 +48,7 @@ if (-not (Test-Path (Join-Path $Root 'plugins\NVIDIA\DLSS'))) {
 # format (FUCPrepared::RecordFormat), each level its stamp format (FUCPrepared::StampFormat, in <level>.cookformat beside
 # its .umap; split from the record's in WP-F10). An older preparation keeps outdated screens and pooled meshes, so it is
 # refused rather than packaged.
-$Prepare = "UnrealEditor-Cmd game\UnrealCitizen.uproject -run=SCPrepare -Scenario=$Scenario -AllowCommandletRendering -unattended"
+$Prepare = "UnrealEditor-Cmd `"$Root\game\UnrealCitizen.uproject`" -run=SCPrepare -Scenario=$Scenario -AllowCommandletRendering -unattended"
 $Header = Join-Path $Root 'game\Source\UnrealCitizen\Public\UCScenario.h'
 $HeaderText = Get-Content -Raw $Header
 $RecordFormat = [int]([regex]::Match($HeaderText, 'RecordFormat = (\d+);').Groups[1].Value)

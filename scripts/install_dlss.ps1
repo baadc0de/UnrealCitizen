@@ -16,7 +16,7 @@
 # directory, only when that has succeeded. A zip that does not fit leaves it as it was. Plugins that were changed there by hand are not
 # deleted but moved to out\install_dlss-replaced-<time>: git ignores plugins\NVIDIA, so nobody else has the change.
 #
-# Usage: powershell -File scripts/install_dlss.ps1 -Zip <path to ..._DLSS..._Plugin_vX.Y.Z.zip>
+# Usage: powershell -ExecutionPolicy Bypass -File scripts/install_dlss.ps1 -Zip <path to ..._DLSS..._Plugin_vX.Y.Z.zip>
 param([Parameter(Mandatory = $true)][string]$Zip)
 # Every failure ends the script with exit code 1, a .NET exception too (PowerShell would print it and go on). No native
 # program is called here, whose progress on stderr this setting would turn into errors.

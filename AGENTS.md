@@ -129,7 +129,7 @@ inherit for all Rust that touches the vendored crates).
   `C:\Users\bojan\UnrealEngine-6-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs uproject> -WaitMutex`;
   FFI via `scripts/build_ffi.ps1` (the viewer and the editor targets link it, through `SCBridgeImport`; the packaged game does not); NVIDIA DLSS / DLAA via `scripts/install_dlss.ps1` (gitignored
   download, compiled against the fork) — see `viewer/README.md`. Standalone showcase: `game/scripts/package_showcase.ps1
-  -Scenario <name> -Config Shipping` (one scenario prepared by the prep step, `UnrealEditor-Cmd game/UnrealCitizen.uproject
+  -Scenario <name> -Config Shipping` (one scenario prepared by the prep step, `UnrealEditor-Cmd <abs>\game\UnrealCitizen.uproject
   -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended`, which fails without
   `-AllowCommandletRendering`; `-SCMaxQuality`; the script's default is Development). Agents may run the prep step at their
   discretion (owner, 2026-11-29); packaging happens only on the owner's request.

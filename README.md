@@ -100,8 +100,9 @@ WP-E1 features, which stock Unreal Engine does not have.
 ### Quick start
 
 Star Citizen must be installed: `Data.p4k` is found in the standard RSI install locations. **Do not set
-`SC_DATA_P4K`.** Rust (stable) and a built UE 6 source fork (`Build.bat ShaderCompileWorker Win64 Development`,
-then `Build.bat UnrealEditor Win64 Development` in its checkout) are required.
+`SC_DATA_P4K`.** Rust (stable) and a built UE 6 source fork are required: in its checkout `Setup.bat` once, then
+`Build.bat ShaderCompileWorker Win64 Development` and `Build.bat UnrealEditor Win64 Development` (Visual Studio 2026, MSVC 14.50;
+[WP-U6](docs/work-packages/WP-U6-ue6-port.md), section 2).
 
 ```bash
 git submodule update --init
@@ -111,7 +112,7 @@ Windows (PowerShell):
 
 ```powershell
 $UE = "$env:USERPROFILE\UnrealEngine-6-src"            # the UE 6 source fork
-powershell -File scripts/build_ffi.ps1               # scbridge.dll + import library
+powershell -ExecutionPolicy Bypass -File scripts/build_ffi.ps1   # scbridge.dll + import library
 & "$UE\Engine\Build\BatchFiles\Build.bat" SCViewerEditor Win64 Development `
   "-Project=$PWD\viewer\SCViewer.uproject" -WaitMutex
 & "$UE\Engine\Binaries\Win64\UnrealEditor.exe" "$PWD\viewer\SCViewer.uproject" `
@@ -139,9 +140,11 @@ cargo run -p scviewer-cli -- decomposed-tar Gladius out/gladius.tar
 scripts/starbreaker.sh entity export Gladius out/gladius.glb --lod 1 --mip 2   # the upstream StarBreaker CLI
 ```
 
-Driving the app from scripts (Windows):
+Driving the app from scripts (Windows). UnrealCitizen (`-Game`) needs its own library and target first: `game/scripts/build_ucsim.ps1`, then
+`Build.bat UnrealCitizenEditor Win64 Development -Project=<abs>\game\UnrealCitizen.uproject -WaitMutex`.
 
 ```powershell
+Set-ExecutionPolicy -Scope Process Bypass   # unless this machine runs scripts anyway
 Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 $p = Start-SCViewer -Game -Extra '-SCCargoScenario=hull_a_space'   # UnrealCitizen, off screen; -Visible for a window
 Invoke-SC /wait @{ until = 'settled'; timeout_s = 900 }
