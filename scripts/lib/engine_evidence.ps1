@@ -134,6 +134,19 @@ function Get-UnseenChange([string]$Engine) {
     }
 }
 
+# What git status keeps quiet about; '' when there is nothing. A tracked file that git was told not to look at (assume-unchanged, skip-worktree) is not in its list,
+# changed or not, and with skip-worktree it can also be missing (a sparse checkout), while UnrealBuildTool compiles the files it finds. A folder that was a repository of its own
+# when it was added is one entry, without any of its files.
+function Get-Unlisted([string]$Engine) {
+    $files = Read-Git $Engine 'ls-files', '-v', '--stage'
+    $name = { ConvertFrom-GitPath ($args[0] -split "`t", 2)[1] }
+    $hidden = @($files -cmatch '^([a-z]|S) ')
+    if ($hidden) { return "$($hidden.Count) tracked engine files are hidden from git status or not checked out (git update-index --no-assume-unchanged / --no-skip-worktree <file>, git sparse-checkout disable; first: $(& $name $hidden[0]))" }
+    $links = @($files -cmatch '^. 160000 ')
+    if ($links) { return "$(& $name $links[0]) was a repository of its own when it was added, so the commit has none of its files: git rm --cached it, move the .git in it out of the engine, add it again and commit" }
+    return ''
+}
+
 # GitDependencies' files are XML: the manifest, which names every download with its SHA-1, and its record of what it wrote. Read by .NET's
 # serializer, so that what is no entry (one in a comment) is none here. A name that is no plain path below the engine is an error: the tool would write or
 # delete there.
@@ -220,7 +233,7 @@ function Test-PluginProps([string]$Engine, [string]$File) {
 }
 
 # The engine checkout's commit, and why its sources are not that commit's ('' when they are): a changed tracked file, or a
-# file the commit does not know. Downloads: that part of it which is about them; Recorded: whether GitDependencies' record is there; Kept: a former download that somebody has changed, which the tool would leave and forget; Blocked: what is where one has to go. $null when it is not a git checkout or cannot be read.
+# file the commit does not know. Downloads: that part of it which is about them; Recorded: whether GitDependencies' record is there; Changed: the downloads, former ones too, that somebody has changed, and other files in the place of one, which the tool would replace, or leave and forget; Twice: one that git has too; Blocked: what is where one has to go. $null when it is not a git checkout or cannot be read.
 # A tracked file counts as unchanged while its time and size are those in git's index, a downloaded one while its time is that in
 # GitDependencies' record, which has no sizes. With -Read every tracked and every downloaded file is read instead: for a file that was
 # replaced and given the old one's time. That takes about two minutes, so -Build does it before it builds and -Promote before it promotes,
@@ -233,9 +246,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     try {
         $commit = [string](Read-Git $Engine 'rev-parse', '--verify', 'HEAD')[0]
         $changed = Read-Git $Engine 'status', '--porcelain', '--untracked-files=no'
-        # A tracked file that git was told not to look at (assume-unchanged, skip-worktree) is not in that list, changed or not. With
-        # skip-worktree it can also be missing (a sparse checkout), and UnrealBuildTool compiles the files it finds.
-        $hidden = @((Read-Git $Engine 'ls-files', '-v') -cmatch '^([a-z]|S) ')
+        $unlisted = Get-Unlisted $Engine
         $products = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
         foreach ($f in (Read-GitPath $Engine 'ls-files', '--', '*.uplugin', '*.csproj')) {
             foreach ($name in $(if ($f -like '*.csproj') { 'obj', 'uatobj', 'bin', 'uatbin' } else { 'Intermediate', 'Binaries' })) { $null = $products.Add($f.Substring(0, $f.LastIndexOf('/') + 1) + $name) }
@@ -262,7 +273,8 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     # it wrote and the commit does not have is no less wrong: upstream has dropped it, or it came by another manifest. Only the record tells, so each has to be
     # in it too: one that somebody copied here would stay unnamed when upstream drops it.
     $wrong = New-Object Collections.Generic.List[string]
-    $kept = $blocked = ''
+    $both = $blocked = ''
+    $edited = @()
     try {
         $wanted = Get-Downloads $Engine
         $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
@@ -272,6 +284,9 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
         foreach ($file in $record) { $f = $file.Name.Replace('\', '/'); $written[$f] = "$($file.Hash) $($file.Timestamp)"; $came[$f] = $file.ExpectedHash }
         $files = New-Object Collections.Generic.List[string]
         $hashes = New-Object Collections.Generic.List[string]
+        # What lies in the place of a download, wanted or former, and is not what the commit wants there: with the SHA-1 it has when nobody has changed it. (The tool says once that a file was
+        # modified, and enters it in its record as good all the same: when upstream changes that download too, it replaces the file and says nothing.)
+        $instead = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
         foreach ($want in $wanted.GetEnumerator()) {
             $f = $want.Key
             $path = "$Engine\$f"
@@ -280,28 +295,28 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
             $known = $written.TryGetValue($f, [ref]$by)
             if ($known) { $null = $written.Remove($f) }
             if (-not [IO.File]::Exists($path)) { $wrong.Add("$f is not there"); if (-not $blocked) { $blocked = Get-Blocking $Engine $f } }
-            elseif (-not $known) { $wrong.Add("$f is not in GitDependencies' record") }
+            elseif (-not $known) { $wrong.Add("$f is not in GitDependencies' record"); $instead[$f] = $want.Value }
             elseif ($Read -or $by -ne "$($want.Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $files.Add($f); $hashes.Add($want.Value) }
         }
         if ($files.Count) {
             $same = Test-FileHashes @($files | ForEach-Object { "$Engine\$_" }) $hashes.ToArray()
-            for ($i = 0; $i -lt $files.Count; $i++) { if (-not $same[$i]) { $wrong.Add("$($files[$i]) is another file") } }
+            for ($i = 0; $i -lt $files.Count; $i++) { if (-not $same[$i]) { $f = $files[$i]; $wrong.Add("$f is another file"); $instead[$f] = $came[$f] } }
         }
         $foreign = @($written.Keys | Where-Object { [IO.File]::Exists("$Engine\$_") })
-        if ($foreign) {
+        if ($foreign -or $instead.Count) {
             $tracked = New-Object 'Collections.Generic.HashSet[string]' ([string[]](Read-GitPath $Engine 'ls-files')), ([StringComparer]::Ordinal)
-            $foreign = @($foreign | Where-Object { -not $tracked.Contains($_) -and -not $tracked.Contains((Get-NameOnDisk $Engine $_)) })
-            foreach ($f in $foreign) { $null = $new.Remove($f); $wrong.Add("$f is none of the commit's") }
-            if ($foreign) {
-                $same = Test-FileHashes @($foreign | ForEach-Object { "$Engine\$_" }) @($foreign | ForEach-Object { $came[$_] })
-                $kept = for ($i = 0; $i -lt $foreign.Count; $i++) { if (-not $same[$i]) { $foreign[$i]; break } }
-            }
+            $isTracked = { $tracked.Contains($args[0]) -or $tracked.Contains((Get-NameOnDisk $Engine $args[0])) }
+            $both = [string]($instead.Keys | Where-Object { & $isTracked $_ } | Select-Object -First 1)
+            foreach ($f in $foreign) { if (-not (& $isTracked $f)) { $null = $new.Remove($f); $wrong.Add("$f is none of the commit's"); $instead[$f] = $came[$f] } }
+            $files = [string[]]@($instead.Keys)
+            if ($files) { $same = Test-FileHashes @($files | ForEach-Object { "$Engine\$_" }) @($files | ForEach-Object { $instead[$_] }) }
+            $edited = @(for ($i = 0; $i -lt $files.Count; $i++) { if (-not $same[$i]) { $files[$i] } })
         }
     }
     catch { Write-Host "the engine's downloads cannot be read: $($_.Exception.Message)"; return $null }
     $downloads = if ($wrong.Count) { "$($wrong.Count) of the engine's downloads are not as the commit has them (first: $($wrong[0]))" } else { '' }
     $differs = if ($changed.Count) { "$($changed.Count) tracked engine files are changed (first: $($changed[0].Trim()))" }
-               elseif ($hidden.Count) { "$($hidden.Count) tracked engine files are hidden from git status or not checked out (git update-index --no-assume-unchanged / --no-skip-worktree, git sparse-checkout disable; first: $($hidden[0].Substring(2)))" }
+               elseif ($unlisted) { $unlisted }
                elseif ($twice) { "two files in one folder have names that differ in upper and lower case alone, which are one name here: $twice" }
                elseif ($downloads) { $downloads }
                elseif ($new.Count) { "$($new.Count) files in the engine's folders are not the commit's (first: $(@($new)[0]))" }
@@ -310,7 +325,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
         try { $unseen = Get-UnseenChange $Engine } catch { Write-Host "the engine's files cannot be read: $($_.Exception.Message)"; return $null }
         if ($unseen) { $differs = "a tracked engine file is changed, which git status does not see (its time and size are the old ones): $unseen" }
     }
-    return [pscustomobject]@{ Commit = $commit; Differs = $differs; Downloads = $downloads; Recorded = [bool]$record; Kept = $kept; Blocked = $blocked }
+    return [pscustomobject]@{ Commit = $commit; Differs = $differs; Downloads = $downloads; Recorded = [bool]$record; Changed = $edited; Twice = $both; Blocked = $blocked }
 }
 
 # This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not, and those

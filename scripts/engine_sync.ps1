@@ -115,14 +115,14 @@ function Assert-NothingBegun([string]$What) {
         if (Test-Path -LiteralPath "$gitDir/$name") { throw "${What}: the engine checkout is in the middle of a merge, cherry-pick, revert, rebase or bisection ($name): finish it (resolve, git commit) or give it up first. git status says how; $byHand" }
     }
 }
-# Tracked files only: the tree is full of build products, all ignored or untracked. A file that git was told to take for unchanged is not in
-# its status, and a merge that git gives up, because upstream has changed one of them, puts every one of them back as committed.
+# Tracked files only: the tree is full of build products, all ignored or untracked. (A merge that git gives up, because upstream has changed a file that it was told to take
+# for unchanged, puts every one of these back as committed.)
 function Assert-Clean([string]$What) {
     Assert-NothingBegun $What
-    $hidden = (Read-Git $Engine 'ls-files', '-v') -cmatch '^([a-z]|S) '
-    if ($hidden) { throw "${What}: $($hidden.Count) tracked files are hidden from git status or not checked out (first: $(ConvertFrom-GitPath $hidden[0].Substring(2))). Show them again (git update-index --no-assume-unchanged / --no-skip-worktree <file>, git sparse-checkout disable), and commit or put back what is changed in them ($byHand)" }
+    $unlisted = Get-Unlisted $Engine
+    if ($unlisted) { throw "${What}: $unlisted. What is changed in such a file, commit or put back ($byHand)" }
     $dirty = @(Invoke-EngineGit @('status', '--porcelain', '--untracked-files=no'))
-    if ($dirty.Count) { throw "$What needs a clean engine checkout; $($dirty.Count) tracked files are changed or unmerged (first: $($dirty[0]))" }
+    if ($dirty.Count) { throw "$What needs a clean engine checkout; $($dirty.Count) tracked files are changed or unmerged (first: $($dirty[0]))$(if ($What -eq '-Merge') { ". When a -Merge was cut off here (its window closed, say), that is what git had written until then: look through them (git status) for a change of your own, then git -c core.hooksPath=none restore --staged --worktree ." })" }
 }
 # The commit named by the pin that this repository's checked-out commit has; '' when it has none, or one of another branch. It was promoted:
 # only -Promote writes a pin. One that is there and cannot be read is an error: nobody knows how far the branch had come.
@@ -136,7 +136,7 @@ function Get-CommittedPin {
 function Get-Pin {
     if (-not (Test-Path -LiteralPath $pinPath)) { return $null }
     try { $pin = [IO.File]::ReadAllText($pinPath) | ConvertFrom-Json } catch { $pin = $null }
-    if (-not $pin -or $pin.commit -notmatch '^[0-9a-f]{40}$' -or -not $pin.branch) { throw "$pinPath cannot be read as a pin. In a merge of this repository take the one of the two whose commit contains the other's (git merge-base --is-ancestor, in the engine checkout); else put the committed one back" }
+    if (-not $pin -or $pin.commit -notmatch '^[0-9a-f]{40}$' -or -not $pin.branch) { throw "$pinPath cannot be read as a pin. In a merge of this repository take the one of the two whose commit contains the other's (git merge-base --is-ancestor, in the engine checkout). When neither does, or git does not know one of them there, take the one that is not this branch's own (git show HEAD:scripts/engine_pin.json is), and run this again: it says how -Merge brings that commit in, and -Promote then writes a pin for both. Outside a merge put the committed one back" }
     return $pin
 }
 function Get-Short([string]$Commit) { $Commit.Substring(0, 12) }
@@ -179,6 +179,7 @@ function Update-Upstream {
 # For what writes the checkout: without its hooks. Setup.bat registers some that run GitDependencies after a merge or a switch, with the
 # switches Setup.bat was given, and --force among them deletes what was changed in a downloaded file.
 $noHooks = '-c', "core.hooksPath=$root/out/engine-sync/no-hooks" # (there is no such folder)
+$noOptions = '-c', "branch.$candidate.mergeOptions=" # what the checkout's settings would add to a merge on that branch
 # Before the first promotion there is only a candidate; -Promote then makes the branch.
 if (-not (Get-Commit $branchRef) -and -not (Get-Commit $candidateRef)) { throw "the engine checkout has neither $branch nor $candidate" }
 
@@ -207,10 +208,14 @@ function Invoke-Build {
     if ($before.Downloads -and -not $before.Recorded) { # (the tool would begin a new record, and what only the old one had is there for good, unnamed)
         throw "-Build: $($before.Downloads). Only that record names the files of former downloads that this commit no longer has. Put it back, or make the engine checkout anew. In one that never had the download: run Setup.bat"
     }
-    if ($before.Kept) { throw "-Build: $($before.Kept) was a download, is none of this commit's, and somebody has changed it. GitDependencies would leave it there and forget it: move it out of the engine, then -Build again" }
+    if ($before.Twice) { throw "-Build: git has $($before.Twice), and so has the manifest, with other content: GitDependencies and git would each put their own there. For git's to stay, take the file's line out of $engineManifest and commit that; for the download, git rm --cached it, commit, and move the file out of the engine. Then -Build again" }
+    if ($before.Changed) {
+        $before.Changed | ForEach-Object { Write-Host "  $_" }
+        throw "-Build: $($before.Changed.Count) files (above) lie in the place of a download, or of a former one, and are not what was downloaded: somebody has changed them, or put them there. GitDependencies would replace them without a word, or leave them and forget them: move them out of the engine, then -Build again"
+    }
     if ($before.Blocked) { throw "-Build: $($before.Blocked) is in the way of a download, a folder where a file goes or a file where a folder goes: move it out of the engine, then -Build again" }
     if ($before.Downloads) {
-        throw "-Build: $($before.Downloads). Run $downloadTool with nothing else at work on the engine, then -Build again. It deletes and replaces files. One that it says was modified, or leaves as it is, somebody has changed: move it out of the engine, then run it again. One that is in git now it deletes too: git -c core.hooksPath=none restore <file>"
+        throw "-Build: $($before.Downloads). Run $downloadTool with nothing else at work on the engine, then -Build again. It deletes and replaces files, one that is in git now too: git -c core.hooksPath=none restore <file>"
     }
     if ($before.Differs) { Write-Host "ENGINE_SYNC NOTE: $($before.Differs). This build is for repairing; -Promote needs one of the committed tree" }
     # The libraries the projects' editor targets link, not in git: a fresh checkout has none. First, because they fail in
@@ -261,30 +266,62 @@ function Invoke-Build {
     exit 0
 }
 
-# What a merge of Target would overwrite without a word: git asks before it replaces an untracked file, but not when .gitignore names it, and
-# upstream's names nearly everything it does not track. A file with the content that is coming is not in the way.
-function Assert-NothingInTheWay([string]$Target) {
-    # git works the merge out in its object store first, and that says what it writes and where: what upstream adds to a folder that has another name here
-    # goes into that one. (With conflicts too: the tree has the files as the merge would leave them.)
-    $merged = Get-EngineGitLine @('merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', $Target) -AllowFail
-    if ($global:LASTEXITCODE -notin 0, 1 -or $merged -notmatch '^[0-9a-f]{40}$') { throw "git merge-tree failed ($global:LASTEXITCODE)" }
-    $coming = Read-GitPath $Engine 'diff', '--name-only', '--no-renames', '--diff-filter=A', 'HEAD', $merged
-    if (-not $coming.Count) { return }
-    $here = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($file in (Read-GitPath $Engine 'ls-files', '--others')) { $null = $here.Add($file) }
-    $lost = @(foreach ($file in $coming) {
-        $there = $here.Contains($file)
-        for ($folder = $file; -not $there -and ($at = $folder.LastIndexOf('/')) -gt 0) {
-            $folder = $folder.Substring(0, $at)
-            if ($here.Contains($folder)) { $folder; break } # a file where a folder is coming
-            $there = $here.Contains("$folder/") -and [IO.File]::Exists("$Engine\$file") # in a repository of its own, which git lists by its folder alone
+# A merge worked out in git's object store: no file of the checkout is touched. (What both sides changed is read from the remote when the clone is a partial one.)
+function Get-MergeResult([string]$Ours, [string]$Target) {
+    $said = @(Invoke-EngineGit @('merge-tree', '--write-tree', '--name-only', '--no-messages', $Ours, $Target) -AllowFail)
+    $code = $global:LASTEXITCODE
+    if ($code -notin 0, 1 -or [string]$said[0] -notmatch '^[0-9a-f]{40}$') { throw "git merge-tree failed ($code)" }
+    return [pscustomobject]@{ Tree = [string]$said[0]; Clean = ($code -eq 0); Conflicts = @($said | Select-Object -Skip 1 | Where-Object { $_ }) }
+}
+
+# Takes the checkout to Target, a commit or a branch. git refuses that when it would lose a file which it does not track, with --no-overwrite-ignore one that .gitignore names too
+# (upstream's names nearly everything that it does not track). Before it writes anything it has looked at all of them. (git merge heeds that switch for a fast-forward alone.)
+# Files with the very content that is to come are not in the way: what a -Merge that was cut off has left, a download that upstream has in git now. Once git's index has them, git leaves them as they are.
+function Move-Checkout([string]$Target, [string[]]$GitArgs) {
+    $ErrorActionPreference = 'Continue'
+    $OutputEncoding = [Text.Encoding]::ASCII # (what git is given below are paths as it prints them)
+    $from = Get-Commit 'HEAD'
+    $to = Get-Commit $Target
+    $present = @() # what is there already of the files that come
+    $others = @()
+    while ($true) {
+        Reset-ExitCode
+        $said = @(& git -C $Engine -c advice.commitBeforeMerge=false @noHooks @GitArgs 2>&1 | ForEach-Object { "$_" })
+        $code = $global:LASTEXITCODE
+        # (git switch ends with 0 when it could not write a file.)
+        if ($code -eq 0 -and -not ($said -match '^error:')) { return }
+        $refused = @($said | Where-Object { $_ -match '^\t' } | ForEach-Object { $_.Trim() })
+        if (-not $refused -or $said -match '^error: Your local changes' -or $present) { break }
+        $gone = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase) # (one that comes under another spelling)
+        $coming = foreach ($line in (Read-Git $Engine 'diff', '--raw', '--no-abbrev', '--no-renames', '--diff-filter=AD', $from, $to)) {
+            $entry, $name = $line -split "`t", 2
+            $null, $mode, $null, $blob, $kind = $entry -split ' '
+            $path = ConvertFrom-GitPath $name
+            if ($kind -eq 'D') { $null = $gone.Add($path) } elseif ($mode -like '100*' -and [IO.File]::Exists("$Engine\$path")) { [pscustomobject]@{ Path = $path; Name = $name; Mode = $mode; Blob = $blob } }
         }
-        if ($there) { if ((Get-EngineGitLine @('hash-object', '--', $file) -AllowFail) -ne (Get-EngineGitLine @('rev-parse', "${merged}:$file"))) { $file } }
-        elseif ([IO.Directory]::Exists("$Engine\$file")) { # a folder where a file is coming
-            $here | Where-Object { $_.StartsWith("$file/", [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+        $coming = @($coming | Where-Object { -not $gone.Contains($_.Path) })
+        if (-not $coming) { break }
+        Reset-ExitCode
+        $here = @($coming.Name | & git -C $Engine hash-object --stdin-paths)
+        if ($global:LASTEXITCODE -ne 0) { throw 'git cannot read the files that are in the way of the merge (above): close what has one open, then this again' }
+        for ($i = 0; $i -lt $coming.Count; $i++) { if ($here[$i] -eq $coming[$i].Blob) { $present += $coming[$i] } else { $others += $coming[$i].Path } }
+        if (-not $present) { break }
+        for ($i = 0; $i -lt $present.Count; $i += 100) { # (as many as a command line holds)
+            $null = Invoke-EngineGit (@('update-index', '--add') + @($present[$i..([Math]::Min($i + 99, $present.Count - 1))] | ForEach-Object { '--cacheinfo'; "$($_.Mode),$($_.Blob),$($_.Path)" }))
         }
-    }) | Select-Object -Unique
-    if ($lost) { throw "-Merge would overwrite $(@($lost).Count) files of this checkout that git does not track, with files that upstream has now: $(@($lost | Select-Object -First 10) -join ', '). Move them out of the engine, one that Setup.bat downloaded too (somebody can have changed it), then -Merge again" }
+    }
+    if ($present) { $null = Invoke-EngineGit ($noHooks + @('reset', '--quiet')) } # out of the index again
+    if ($refused -and -not ($said -match '^error: Your local changes')) {
+        # (git's own list ends after 4,096 bytes, but it has the folders too.)
+        $all = @($others) + @($refused | Where-Object { $_ -notin $others -and (Test-Path -LiteralPath "$Engine\$_") })
+        if (-not $all) { $all = $refused }
+        $all | ForEach-Object { Write-Host "  $_" }
+        throw "-Merge would overwrite $($all.Count) files of this checkout that git does not track, or folders with such files in them (above). Move them out of the engine, one that Setup.bat downloaded too (somebody can have changed it), then this again"
+    }
+    # Not every file could be written. None was changed before (Assert-Clean), so what is changed now is git's writing, unless it is a file that git had nothing to do with.
+    $written = New-Object 'Collections.Generic.HashSet[string]' ([string[]](Read-GitPath $Engine 'diff', '--name-only', '--no-renames', $from, $to)), ([StringComparer]::Ordinal)
+    if (-not ((Read-GitPath $Engine 'diff', '--name-only', '--no-renames', 'HEAD') | Where-Object { -not $written.Contains($_) })) { $null = & git -C $Engine @noHooks restore --staged --worktree . 2>&1 }
+    throw "git could not write every file of the engine checkout ($code): $($said -join ' '). Close what has the file open, or make room on the disk, then this again"
 }
 
 # Where the backup is: a bundle beside the engine checkout.
@@ -323,12 +360,12 @@ function Get-Missing([string]$Commit) {
     if (Test-Path -LiteralPath $bundle) {
         $holds = @(Invoke-EngineGit @('bundle', 'list-heads', $bundle) -AllowFail)
         if ($global:LASTEXITCODE -ne 0 -or -not $holds.Count) { throw "the existing backup cannot be read, so what it holds cannot be compared: $bundle. Close what has it open, or move it away if it is no bundle" }
-        foreach ($line in $holds) { $reached += @{ What = "the backup ($bundle)"; Commit = $line.Split(' ')[0] } } # ours has one, HEAD
+        foreach ($line in $holds) { $sha, $name = $line -split ' ', 2; $reached += @{ What = "the backup ($bundle)"; Commit = $sha; From = "`"$bundle`" $name" } } # ours has one, HEAD
     }
     foreach ($at in $reached) {
         $here = Get-Commit $at.Commit
         if ($at.Commit -eq $Commit -or ($here -and (Test-Ancestor $at.Commit $Commit))) { continue }
-        if (-not $here) { throw "$($at.What) is at $(Get-Short $at.Commit), which this engine checkout does not have. When it was pushed, this again without -NoFetch brings it from the fork$(if ($forkRemote -notin @(Invoke-EngineGit @('remote'))) { ", for which this checkout needs a remote first: git remote add $forkRemote $forkRepository" }). Else: git fetch $upstreamRemote $upstreamBranch, then git fetch <the backup bundle of the engine checkout that promoted it> HEAD, then this again" }
+        if (-not $here) { throw "$($at.What) is at $(Get-Short $at.Commit), which this engine checkout does not have. When it was pushed, this again without -NoFetch brings it from the fork$(if ($forkRemote -notin @(Invoke-EngineGit @('remote'))) { ", for which this checkout needs a remote first: git remote add $forkRemote $forkRepository" }). Else: git fetch $upstreamRemote $upstreamBranch, then git fetch $(if ($at.From) { $at.From } else { '<the backup bundle of the engine checkout that promoted it> HEAD' }), then this again" }
         $at
     }
 }
@@ -523,24 +560,20 @@ function Invoke-ReportOrMerge {
             exit 0
         }
         if ($behind -eq 0) { Write-Host "ENGINE_SYNC verdict=UP_TO_DATE$(if ($head -ne $oursCommit) { " ($ours, which is not what is checked out); next: -Merge, which checks it out" })"; exit 0 }
-        # A trial merge in git's object store: no file in the checkout is touched. Files both sides changed are read
-        # from the remote when the clone is a partial one.
-        $trial = @(Invoke-EngineGit @('merge-tree', '--write-tree', '--name-only', '--no-messages', $oursCommit, $target) -AllowFail)
-        $code = $global:LASTEXITCODE
-        if ($code -eq 0) { Write-Host "ENGINE_SYNC verdict=MERGES_CLEANLY ($($both.Count) of our files change underneath us: a clean merge is not a build)" }
-        elseif ($code -eq 1) {
-            $conflicts = @($trial | Select-Object -Skip 1 | Where-Object { $_ })
-            Write-Host "ENGINE_SYNC verdict=CONFLICTS files=$($conflicts.Count)"
-            $conflicts | ForEach-Object { Write-Host "  $_" }
+        $result = Get-MergeResult $oursCommit $target
+        if ($result.Clean) { Write-Host "ENGINE_SYNC verdict=MERGES_CLEANLY ($($both.Count) of our files change underneath us: a clean merge is not a build)" }
+        else {
+            Write-Host "ENGINE_SYNC verdict=CONFLICTS files=$($result.Conflicts.Count)"
+            $result.Conflicts | ForEach-Object { Write-Host "  $_" }
         }
-        else { throw "git merge-tree failed ($code)" }
         Write-Host 'ENGINE_SYNC next: -Merge'
         exit 0
     }
 
     Assert-Clean '-Merge'
     $current = Get-CurrentBranch
-    if (-not (Get-EngineGitLine @('for-each-ref', '--count=1', '--contains', 'HEAD', 'refs/heads', 'refs/remotes', $upstreamRef))) { throw '-Merge leaves the commit that is checked out, and no branch has it: git branch <a name> first, to keep it' }
+    $trial = '(engine_sync.ps1 -Merge tries out where the files go, conflicts and all: nothing to keep)'
+    if (-not (Get-EngineGitLine @('show', '-s', '--format=%s', 'HEAD')).StartsWith($trial) -and -not (Get-EngineGitLine @('for-each-ref', '--count=1', '--contains', 'HEAD', 'refs/heads', 'refs/remotes', $upstreamRef))) { throw '-Merge leaves the commit that is checked out, and no branch has it: git branch <a name> first, to keep it' }
     # (With nothing to merge the checkout can still be on the other of the two: -Build builds what is checked out, and a commit of our own goes on the candidate.)
     if (-not $missing -and $behind -eq 0 -and $current -eq $candidate -and $head -eq $oursCommit) { Write-Host 'ENGINE_SYNC verdict=UP_TO_DATE (nothing to merge)'; exit 0 }
     # Git overwrites a changed file whose time and size are the old ones (a repair that was put there by a copy which keeps the time), as its status does not see it.
@@ -550,36 +583,46 @@ function Invoke-ReportOrMerge {
     if ($ours -eq $branch) {
         # The candidate has nothing the branch lacks and starts again from the branch. Only from where it was found above: a
         # commit somebody has made on it since then is a repair, and must not be left without a name.
-        if ($current -eq $candidate) { $null = Invoke-EngineGit ($noHooks + @('merge', '--quiet', '--ff-only', '--no-overwrite-ignore', $branchCommit)) }
+        if ($current -eq $candidate) { Move-Checkout $branchCommit ($noOptions + @('merge', '--quiet', '--ff-only', '--no-overwrite-ignore', $branchCommit)) }
         else {
             Assert-NotElsewhere $candidate
             $null = Invoke-EngineGit @('update-ref', '-m', 'engine_sync.ps1 -Merge', $candidateRef, $branchCommit, $(if ($candidateCommit) { $candidateCommit } else { $noCommit }))
-            $null = Invoke-EngineGit ($noHooks + @('switch', '--quiet', '--no-overwrite-ignore', $candidate))
+            Move-Checkout $candidateRef @('switch', '--quiet', '--no-overwrite-ignore', $candidate)
         }
     }
-    elseif ($current -ne $candidate) { $null = Invoke-EngineGit ($noHooks + @('switch', '--quiet', '--no-overwrite-ignore', $candidate)) }
+    elseif ($current -ne $candidate) { Move-Checkout $candidateRef @('switch', '--quiet', '--no-overwrite-ignore', $candidate) }
     if (-not $missing -and $behind -eq 0) { Write-Host "ENGINE_SYNC verdict=UP_TO_DATE (nothing to merge); $candidate is checked out now, next: -Build"; exit 0 }
-    $kind, $message = '--no-ff', "Merge Epic Unreal Engine $upstreamBranch through $($target.Substring(0, 12))"
+    $again = if ($Upstream) { "-Merge -Upstream $(Get-Short $target) again" } else { '-Merge again' }
+    $message = "Merge Epic Unreal Engine $upstreamBranch through $($target.Substring(0, 12))"
     $done = "$behind upstream commits into $candidate; next: -Build, which looks at the new manifest and says when the engine's download has to run first"
-    if ($missing) { # (its own commit, where nothing else is on the candidate: that is the one that was promoted)
+    if ($missing) {
         $target = $missing.Commit
-        $kind, $message = '--ff', "Merge $branch at $(Get-Short $target)"
-        $done = "$($missing.What) into $candidate; next: -Merge again, for what is new upstream"
+        $message = "Merge $branch at $(Get-Short $target)"
+        $done = "$($missing.What) into $candidate; next: $again, for what is new upstream"
     }
-    Assert-NothingInTheWay $target # (git merge has that switch too, but heeds it only when it fast-forwards)
     $from = Get-Commit 'HEAD'
-    $null = Invoke-EngineGit ($noHooks + @('merge', $kind, '--commit', '--no-edit', '-m', $message, $target)) -AllowFail
-    $mergeCode = $global:LASTEXITCODE
-    Show-Leftovers $from # before the conflicts: no later step looks for them
-    if ($mergeCode -ne 0) {
+    $result = Get-MergeResult $from $target
+    # (A promoted commit is taken as it is when nothing else is on the candidate.)
+    $commit = if ($missing -and (Test-Ancestor $from $target)) { $target } else { Get-EngineGitLine @('commit-tree', $result.Tree, '-p', $from, '-p', $target, '-m', $(if ($result.Clean) { $message } else { "$trial $message" })) }
+    if ($result.Clean) {
+        Move-Checkout $commit ($noOptions + @('merge', '--quiet', '--ff-only', '--no-overwrite-ignore', $commit))
+        if ((Get-Commit 'HEAD') -ne $commit) { throw 'git merge ended without the commit: look at the engine checkout (git status)' }
+        Show-Leftovers $from
+    }
+    else {
+        # There and back, for git to say what is in the way of any file that the merge writes. Then the merge itself, which leaves the conflicts as git does.
+        Move-Checkout $commit @('switch', '--quiet', '--detach', '--no-overwrite-ignore', $commit)
+        Move-Checkout $candidateRef @('switch', '--quiet', '--no-overwrite-ignore', $candidate)
+        $null = Invoke-EngineGit ($noHooks + $noOptions + @('merge', '-s', 'ort', '--no-ff', '--commit', '--no-edit', '-m', $message, $target)) -AllowFail
+        $mergeCode = $global:LASTEXITCODE
+        Show-Leftovers $from # before the conflicts: no later step looks for them
+        if (-not (Test-Path -LiteralPath "$(Get-EngineGitLine @('rev-parse', '--absolute-git-dir'))/MERGE_HEAD")) { throw "git merge failed ($mergeCode): read its output above" }
         $unmerged = @(Invoke-EngineGit @('diff', '--name-only', '--diff-filter=U'))
-        if (-not $unmerged.Count) { throw "git merge failed without conflicts ($mergeCode): read its output above" }
-        Write-Host "ENGINE_SYNC verdict=CONFLICTS files=$($unmerged.Count) on $candidate"
-        $unmerged | ForEach-Object { Write-Host "  $_" }
-        Write-Host "ENGINE_SYNC next: resolve them keeping every upstream change (git checkout and git restore $byHand), git commit (the message is prepared), then $(if ($missing) { '-Merge again' } else { '-Build' }). To give up: git -C `"$Engine`" merge --abort"
+        Write-Host "ENGINE_SYNC verdict=CONFLICTS files=$($result.Conflicts.Count) on $candidate"
+        $result.Conflicts | ForEach-Object { Write-Host "  $_$(if ($_ -notin $unmerged) { ' (staged already, resolved as it was before: git rerere. Look at it)' })" }
+        Write-Host "ENGINE_SYNC next: resolve them keeping every upstream change (git checkout and git restore $byHand), git commit (the message is prepared), then $(if ($missing) { $again } else { '-Build' }). To give up: git -C `"$Engine`" merge --abort"
         exit 2
     }
-    if (-not (Test-Ancestor $target 'HEAD')) { throw 'git merge ended without a commit: look at the engine checkout (git status)' }
     Write-Host "ENGINE_SYNC verdict=MERGED $done"
     exit 0
 }
