@@ -13,7 +13,7 @@
 # make up for a night on which that was off. Leave the engine checkout alone while it runs: its commit has to be the pin's, at the first gate and at the last.
 # When main has a version of this file that does not run: repair it, then -Register again.
 [CmdletBinding()]
-param([switch]$Here, [string]$Only = '', [switch]$Night, [switch]$Register, [string]$At = '02:17', [switch]$Unregister, [switch]$Updated, # (-Updated: from -Night alone)
+param([switch]$Here, [string[]]$Only = @(), [switch]$Night, [switch]$Register, [string]$At = '02:17', [switch]$Unregister, [switch]$Updated, # (-Updated: from -Night alone)
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
