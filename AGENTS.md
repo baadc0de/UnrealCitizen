@@ -165,13 +165,13 @@ The owner's rules since 2026-12-25, for every task, those under way included. Wh
 - **A pull request merges** on a review of the whole of it that ends in `VERDICT: merge` (no P1 or P2 open; P3s do not hold it up), with those narrow
   checks on its head. It does not wait for the nightly run, whatever it changes. Its description says what ran, on which commit, and what is left
   to that run.
-- **Reviews that do not converge.** When a third round still finds new faults in one part, the owner is told, and that part leaves the pull request to come
+- **Reviews that do not converge.** When a third round still finds a new P1 or P2 in one part, the owner is told, and that part leaves the pull request to come
   back smaller; it is not reviewed on and on. A tool that one person runs on one machine refuses an unusual state in one line; it does not handle it.
-- **The nightly run.** All gates described below run once per night, on what is on `main`, in a clone that nobody works in. It is a task of the Windows Task Scheduler on the
+- **The nightly run.** The gates described below run once per night, on what is on `main`, in a clone that nobody works in. It is a task of the Windows Task Scheduler on the
   development machine: that is not woken for it, and a missed night is not made up for, because when the machine is on is the owner's choice. The result is the card "Nightly gates"
-  on board #4. A gate that failed gets a card of its own before anybody works on it, and is the next task when it is a P1 or P2. The script that does this comes in a
-  pull request of its own; until it is there, a session runs the gates by hand, in such a clone, when the day's work asks for it. Once it is there, a gate
-  that is added or changed below is added or changed in that script too, in the same pull request.
+  on board #4. A gate that failed gets a card of its own before anybody works on it, and is the next task when it is a P1 or P2.
+  The script that does this comes in a pull request of its own; its table says gate by gate what runs, and with what. Until it is there, a session runs by hand, in such a clone, the
+  gates that the day's work asks for. Once it is there, a gate that is added or changed below is added or changed in that table too, in the same pull request.
 
 ## Testing: the fast loop
 
@@ -235,10 +235,7 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
     `-TimeoutMin` (90; killed). Prerequisite exits (`<TAG> skipped`, `Supply -<switch>`) are judged against the
     checked-in table `scripts/lib/prerequisite_exits.psd1`: such a test passed without checking, so the verdict is
     never a plain `PASS` beside one (`PASS (<n> prerequisite exits: <tests>; ...)`), and each is printed with its
-    dedicated gate command (`scripts/contact_gate.ps1`, ...). The nightly run runs every one of them, and gives them what the table leaves open:
-    the door that its entry names; the ships `DRAK_Cutlass_Black` (`-SCPackage`) and `CRUS_Starlifter_C2` (`-SCGangwayPackage`), exported just before with
-    `scviewer decomposed <ship> <folder>`; a new folder of the run for the terrain view's pictures; the deep refusals on `golem_showcase` and on `phase1_route`; the record-only startup on each of the four scenarios that prep makes for the
-    gates (`golem_showcase`, `c2_hangar`, `phase1_clearance`, `phase1_route`; its own default is two of them). **An exit the table does not
+    dedicated gate command (`scripts/contact_gate.ps1`, ...). **An exit the table does not
     know fails the run**: a test that gains an early exit adds it to the table, with its gate, in the same PR (an
     ordinary log line that says "skipped" is entered as `Kind = 'log'`). Tests no run can reach (`NonNullRHI` under
     `-nullrhi`, a module the run projects do not load) are listed as outstanding gates. `-Filter 'A+B'` names tests
@@ -322,7 +319,7 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
     and deleted at the next lookup, write, eviction or manifest rebuild.
   Run prep from the checkout it prepares (the cache is `./cache/v2` of the repository root; the writer's children are
   given the editor's cache directory, and `--no-cache` when the editor has none, `-SCCacheDir=none`).
-- **Wide gates, in the nightly run: all of them, every night, with every switch and scenario named here, whatever has changed.** What a gate
+- **Wide gates, in the nightly run**, with every switch and scenario named here, whatever has changed. What a gate
   covers is said with it, for the reader of a failure, and for the task that is about it. The commands are the ones #107 and #111 ran. The record-taking
   ones (the determinism switches below and the contact runs) read prepared records
   (`game/Content/SCPrepared/<scenario>.json`, written by prep, not in git), so those scenarios are prepared on the
