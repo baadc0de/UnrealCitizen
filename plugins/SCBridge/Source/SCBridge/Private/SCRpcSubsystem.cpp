@@ -699,12 +699,10 @@ private:
         if (IsPortFree(Port)) return NotStarted(FString::Printf(TEXT("something else in this process has port %d open on another address"), Port));
         // bReadOnly: the route only reads and also answers GET; every other route answers POST only (SCRpcPolicy.h).
         // Both verbs are bound so that a refused GET gets a 405 that says why, not the router's 404.
-        TArray<FString> Taken; // paths something else in this process answers on this port: the router keeps the first binding and gives no handle,
-                               // and a preprocessor sees a request before any route, so each path is asked for
-        const TSharedRef<FInternetAddr> Caller = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->CreateInternetAddr();
-        bool bValid = false;
-        Caller->SetIp(BindAddress, bValid);
-        auto Bind = [this, &Taken, Caller](const TCHAR* Path, FHandler Handler, bool bReadOnly = false) {
+        // Paths something else in this process answers on this port: the router keeps the first binding and gives no handle. (Whether somebody has
+        // registered a preprocessor with it, the router tells nobody; the engine leaves it to its HTTP server's callers to agree about ports.)
+        TArray<FString> Taken;
+        auto Bind = [this, &Taken](const TCHAR* Path, FHandler Handler, bool bReadOnly = false) {
             TWeakPtr<FSCRpcServer> Weak = AsShared();
             const FString P = Path;
             if (bReadOnly) ReadOnly.Add(P);
@@ -712,24 +710,11 @@ private:
                 FHttpRequestHandler::CreateLambda([Weak, P, Handler](const FHttpServerRequest& Request, const FHttpResultCallback& Done) {
                     const TSharedPtr<FSCRpcServer> Self = Weak.Pin();
                     if (!Self) return false;
-                    if (!Self->bAsking) Self->Dispatch(P, Request, Handler, Done);
-                    Self->bAsking = false;
+                    Self->Dispatch(P, Request, Handler, Done);
                     return true;
                 }));
             if (Bound) Routes.Add(Bound);
-            bool bOurs = Bound.IsValid();
-            for (const EHttpServerRequestVerbs Verb : {EHttpServerRequestVerbs::VERB_GET, EHttpServerRequestVerbs::VERB_POST})
-            {
-                const TSharedRef<FHttpServerRequest> Ask = MakeShared<FHttpServerRequest>();
-                Ask->FullPath = Ask->RelativePath = FHttpPath(P);
-                Ask->Verb = Verb;
-                Ask->PeerAddress = Caller;
-                bAsking = true;
-                Router->Query(Ask, [](TUniquePtr<FHttpServerResponse>&&) {});
-                bOurs &= !bAsking;
-                bAsking = false;
-            }
-            if (!bOurs) Taken.Add(P);
+            else Taken.Add(P);
         };
         Bind(TEXT("/health"), [this](auto&, auto& Done) { Respond(Done, Health()); }, true);
         Bind(TEXT("/state"), [this](auto&, auto& Done) { FObj S = Snapshot(); S->SetBoolField(TEXT("ok"), true); Respond(Done, S); }, true);
@@ -818,7 +803,6 @@ private:
     std::atomic<bool> bPinLost{false};
     FDelegateHandle SectionsHandle;
     TSet<FString> ReadOnly; // routes that also answer GET
-    bool bAsking = false;   // the request that comes next only asks whether it gets here
     bool bListening = false;
 
     void Dispatch(const FString& Path, const FHttpServerRequest& Request, const FHandler& Handler, const FHttpResultCallback& Done)

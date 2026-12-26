@@ -4,8 +4,10 @@
 #   powershell -ExecutionPolicy Bypass -File scripts/engine_sync.ps1            # REPORT: fetches Epic's branch, changes nothing else
 #   ... -Merge                       # merge upstream into the candidate branch (stops on conflicts, exit 2)
 #   ... -Merge -Upstream <commit>    # ... up to a named upstream commit (when upstream's head does not build)
-#   ... -Build                       # binary dependencies, the engine's editor, the Rust libraries, both projects' editor
-#                                    # targets, the fork's own tests
+#   <engine>\Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe
+#                                    # what git does not hold, as Setup.bat downloads it: Epic's tool, and it is run by hand, because it deletes and
+#                                    # replaces files. -Build says when it is needed
+#   ... -Build                       # the Rust libraries, the engine's editor, both projects' editor targets, the fork's own tests
 #   scripts/ue_tests.ps1 -Full       # the gates are this repository's own (AGENTS.md "Testing"), run on the candidate
 #   ... -Promote [-Push]             # the candidate becomes the branch; a bundle and the pin are written; -Push sends it to the fork
 #                                    # (only a commit that -Build and ue_tests.ps1 -Full passed for, in this checkout; or the one
@@ -162,10 +164,27 @@ function Update-Upstream {
 }
 
 # For what writes the checkout: without its hooks. Setup.bat registers some that run GitDependencies after a merge or a switch, with the
-# switches Setup.bat was given, and --force among them deletes what was changed in a downloaded file. -Build runs it, and looks first.
+# switches Setup.bat was given, and --force among them deletes what was changed in a downloaded file.
 $noHooks = '-c', "core.hooksPath=$root/out/engine-sync/no-hooks" # (there is no such folder)
 # Before the first promotion there is only a candidate; -Promote then makes the branch.
 if (-not (Get-Commit $branchRef) -and -not (Get-Commit $candidateRef)) { throw "the engine checkout has neither $branch nor $candidate" }
+
+# What git does not hold has to be as this commit's manifests have it. The tool that downloads it is asked here (--dry-run), and never run.
+function Assert-Downloaded {
+    $tool = Join-Path $Engine 'Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe'
+    if (-not (Test-Path -LiteralPath $tool)) { throw "no GitDependencies.exe under $Engine (run Setup.bat there once)" }
+    $next = "Run $tool, then -Build again. (It is what Setup.bat runs. It deletes and replaces downloaded files, with --force those too that it says were modified: keep a copy of what you have changed)"
+    $record = Read-DownloadRecord $Engine
+    # (What such a run has left unfinished the tool deletes even when it is only asked.)
+    if ($record | Where-Object { $_.Timestamp -eq 0 }) { throw "-Build: the last run of the engine's download has not completed it (it was cut off, or left a file as you have changed it). $next" }
+    Reset-ExitCode
+    $said = @(& $tool --dry-run "--root=$Engine" 2>&1 | ForEach-Object { "$_" })
+    if ($global:LASTEXITCODE -ne 0) { throw "-Build: GitDependencies --dry-run failed ($global:LASTEXITCODE): $(($said | Select-Object -Last 3) -join ' ')" }
+    $missing = @($said -cmatch '^(Add|Update) ' -replace '^\w+ ')
+    if ($missing) { throw "-Build: $($missing.Count) of the engine's downloads are not there as this commit has them (first: $($missing[0])). $next" }
+    $foreign = @(Get-ForeignDownloads $Engine (Get-Downloads $Engine) $record)
+    if ($foreign) { throw "-Build: the engine has $($foreign.Count) downloads that no manifest of this commit names (first: $($foreign[0])). $next" }
+}
 
 function Invoke-Build {
     # What is checked out is what is built: the candidate after -Merge, or the branch itself (a fresh machine).
@@ -174,35 +193,7 @@ function Invoke-Build {
     Write-Host "ENGINE_SYNC build branch=$(Get-CurrentBranch) commit=$($head.Substring(0, 12))"
     $logDir = Join-Path $root ("out\engine-sync\{0}-{1}" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $head.Substring(0, 12))
     $null = New-Item -ItemType Directory -Force -Path $logDir
-    # The binaries git does not hold (Setup.bat's download), for the commit that is checked out: -Merge does not fetch them.
-    $deps = Join-Path $Engine 'Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe'
-    if (-not (Test-Path -LiteralPath $deps)) { throw "no GitDependencies.exe under $Engine (run Setup.bat there once)" }
-    $gone = Read-Git $Engine 'diff', '--name-only', '--diff-filter=D'
-    # Its cache in the engine checkout, as by default: from the one it uses it deletes old files, whosever they are, and UE_GITDEPS can name any folder.
-    $cache, $keep = 'ue-gitdeps', 'engine_sync-kept' | ForEach-Object { (Read-Git $Engine 'rev-parse', '--path-format=absolute', '--git-path', $_)[0].Replace('/', '\') }
-    $keep = Join-Path $keep (Get-Date -Format 'yyyyMMdd-HHmmss')
-    Push-Location $Engine
-    try {
-        # Twice when it leaves one out: a file whose name upstream writes in other upper and lower case it deletes, under the old name, after it
-        # has found it there under the new one.
-        foreach ($log in 'gitdependencies.log', 'gitdependencies-again.log') {
-            Save-OwnFiles $Engine $deps $keep
-            Reset-ExitCode
-            & $deps "--cache=$cache" *> (Join-Path $logDir $log)
-            if ($global:LASTEXITCODE -ne 0) { throw "GitDependencies failed ($global:LASTEXITCODE): $logDir\$log" }
-            if (-not (Test-DownloadMissing $Engine)) { break }
-        }
-    }
-    catch { throw }
-    finally {
-        Pop-Location
-        # One that upstream has moved from the download into git: the tool deletes it, as a download that the manifest no longer has, before it
-        # downloads anything (which can fail).
-        foreach ($file in (Read-Git $Engine 'diff', '--name-only', '--diff-filter=D')) { if ($file -notin $gone) { $null = Invoke-EngineGit @('checkout-index', '-u', '--', (ConvertFrom-GitPath $file)) } }
-        $kept = @(Clear-KeptFiles $Engine $keep)
-        if ($kept) { Write-Host "ENGINE_SYNC NOTE: Setup.bat's download has replaced or deleted $($kept.Count) files that it had not written. They are kept in $(Split-Path $keep), until you delete them there: $(($kept | Select-Object -First 10) -join ', ')" }
-    }
-    # Only now: until the download those of the commit merged from are there.
+    Assert-Downloaded
     Write-Host 'ENGINE_SYNC reading every file of the engine, to compare it with the commit (some minutes)'
     $before = Get-EngineState $Engine -Read
     if (-not $before) { throw '-Build: the files of the engine could not be read (above). Close what has them open, then -Build again. Nothing was built' }
@@ -516,7 +507,7 @@ function Invoke-ReportOrMerge {
         exit 2
     }
     if (-not (Test-Ancestor $target 'HEAD')) { throw 'git merge ended without a commit: look at the engine checkout (git status)' }
-    Write-Host "ENGINE_SYNC verdict=MERGED $behind upstream commits into $candidate; next: -Build"
+    Write-Host "ENGINE_SYNC verdict=MERGED $behind upstream commits into $candidate; next: -Build, which says whether the engine's download has to run first"
     exit 0
 }
 
