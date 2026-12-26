@@ -305,6 +305,8 @@ fn live_phase1_world() {
     // ---- The rules consume the bundle ----
     let frames = bundle_frames(&bundle).unwrap();
     assert_eq!(frames.len(), 8);
+    // (The exported environments have no interior section, which the rules require of each.)
+    let bundle = uc_rules::interior::with_inert_interiors(bundle);
     let encoded = bundle.encode().unwrap();
     let (decoded, digest) = Bundle::decode(&encoded).unwrap();
     assert_eq!(decoded, bundle);
