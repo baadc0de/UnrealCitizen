@@ -269,9 +269,10 @@ hierarchy without pre-baking those transforms; static CGF interiors keep their
 existing flattened path. UE targets interactions to one receiving rig instance.
 
 `ASCVehicle::SpawnPoints` holds kind, display name and vehicle-local transform.
-Seat/SeatAccess/Door/Entrance item types, fragment joints, interior placement
-bounds and the hull top produce hints. First-person entry searches entrances,
-seat access, seats, interiors, then hull; lower entrance hints are tried first.
+Seat/SeatAccess/Door item types, the entrances that the game marks
+(`root_entity.entrances[]`), fragment joints, interior placement bounds and the
+hull top produce hints. First-person entry searches entrances, seat access,
+seats, interiors, then hull; the entrances in the game's order, the others lowest first.
 Each hint is resolved to a walkable surface with standing-capsule clearance and
 a supported short stride. A Seat hint carries the vehicle-local box of the seat item's
 collidable geometry (`FSCSpawnPoint::Bounds`); a seat start is accepted only when the

@@ -20,9 +20,9 @@ const FName FSCSpawnKind::Selected(TEXT("Selected"));
 const FName FSCSpawnKind::Hangar(TEXT("Hangar"));
 const TArray<FName>& FSCSpawnKind::StartOrder()
 {
-    // Entrance only when the data identifies a hull entrance (see WP-P1 follow-ups: no exported
-    // property yet). A generic DataCore Door (lockers, weapon racks, bulkheads) never outranks the
-    // seat access / seat hints. Selected ("spawn where I look") is a user choice, never ranked.
+    // Entrance: where the game marks one (AddEntrance). A generic DataCore Door (lockers, weapon racks,
+    // bulkheads) never outranks the seat access / seat hints. Selected ("spawn where I look") is a user
+    // choice, never ranked.
     static const TArray<FName> Order = {Entrance, SeatAccess, Seat, Interior, Door, Hull};
     return Order;
 }
@@ -50,6 +50,10 @@ void ASCVehicle::AddItemSpawn(const FSCSceneInstance& Instance, USceneComponent*
         if (Instance.ItemType.Equals(Kind.ToString(), ESearchCase::IgnoreCase))
             PendingItemSpawns.Add({Kind, Instance.EntityName, Anchor});
 }
+void ASCVehicle::AddEntrance(const FSCEntrance& Entrance, USceneComponent* Joint)
+{
+    if (Entrance.bGrounded) PendingItemSpawns.Add({FSCSpawnKind::Entrance, Entrance.Name, Joint, Entrance.Offset});
+}
 FBox ASCVehicle::ExplorationBounds() const
 {
     FBox Box(ForceInit);
@@ -62,13 +66,20 @@ void ASCVehicle::BuildExploration()
 {
     Doors.Reset();
     // Item spawns first (stable order: kind:n addressing), from the assembled anchor transforms.
-    TArray<FSCSpawnPoint> Items;
+    TArray<FSCSpawnPoint> Items, Entrances;
     for (const auto& Pending : PendingItemSpawns)
         if (Pending.Anchor.IsValid())
         {
             FSCSpawnPoint Point;
             Point.Kind = Pending.Kind;
             Point.DisplayName = Pending.Label;
+            if (Pending.Kind == FSCSpawnKind::Entrance)
+            {
+                // The mark hangs beside a panel or behind a ramp: TeleportToSpawn finds the floor below it.
+                Point.Transform = FTransform(Pending.Offset) * Pending.Anchor->GetComponentTransform().GetRelativeTransform(GetActorTransform());
+                Entrances.Add(Point);
+                continue;
+            }
             // Hint: the floor of the item's own geometry (bottom centre of what it carries), else its
             // anchor. Some ports sit at the vehicle origin and the item's mesh carries the offset.
             FTransform World = Pending.Anchor->GetComponentTransform();
@@ -102,6 +113,8 @@ void ASCVehicle::BuildExploration()
     const FBox Bounds = ExplorationBounds();
     if (Bounds.IsValid)
         AddSpawnPoint(FSCSpawnKind::Hull, TEXT("Above hull centre"), FTransform(FVector(Bounds.GetCenter().X, Bounds.GetCenter().Y, Bounds.Max.Z)));
+    // Last, so that the other spawns keep the numbers that `sc.FP.Spawn <n>` and the recorded routes use.
+    SpawnPoints.Append(Entrances);
     const int32 Posed = ApplyDoorRestPoses();
     BuildShipDoors();
     UE_LOG(LogTemp, Display, TEXT("EXPLORATION spawns=%d doors=%d door_rest_poses=%d collision_ready=%d"), SpawnPoints.Num(), Doors.Num(), Posed,
