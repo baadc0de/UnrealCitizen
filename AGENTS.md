@@ -170,8 +170,8 @@ The owner's rules since 2026-12-25, for every task, those under way included. Wh
 - **The nightly run: `scripts/nightly.ps1`.** All gates described below run once per night, on what is on `main`, each once (the table at the top of the script), in a clone
   that is the run's alone: `<checkout>-nightly`, made with the task of the Windows Task Scheduler by `-Register`, called once in an ordinary checkout. The machine is not woken for it, and a missed
   night is not made up for, because when the machine is on is the owner's choice. While it runs, nobody touches the engine checkout: its commit has to be the pin's
-  from the first gate to the last. The result is `out/nightly/<time>/report.md` in that clone, with a log for each gate, and the card "Nightly gates" on board #4. After a failure the next night
-  runs all gates again, on the same commit too. **A session that starts looks at that card.** A gate that failed gets a card of its own before anybody works on it, and is the next task when it is a P1 or P2.
+  from the first gate to the last. The result is `out/nightly/<time>/report.md` in that clone, with a log for each gate, and the card "Nightly gates" on board #4.
+  **A session that starts looks at that card.** A gate that failed gets a card of its own before anybody works on it, and is the next task when it is a P1 or P2.
   - `scripts/nightly.ps1 -Here -Only <gates>` runs gates of the table in this checkout as it stands (it runs nothing that they need: name the build too), for a task that is about one, or to see a failure again.
   - A gate that is added or changed below is added or changed in that table too, in the same pull request.
 

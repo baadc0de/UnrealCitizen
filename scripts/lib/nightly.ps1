@@ -20,14 +20,15 @@ function Build-Engine {
     foreach ($target in 'ShaderCompileWorker', 'UnrealEditor') { Build-Target $target }
 }
 
-# The engine in the shared checkout has to be the commit that this repository names, and no tracked file of it changed: another one's results say nothing about it.
+# The engine in the shared checkout has to be the commit that this repository names, with no file changed and no source file added: another one's results say nothing about it.
 function Assert-EngineAtPin {
     $ErrorActionPreference = 'Continue' # (git's exit code counts, not what it writes to its error stream)
     $pin = (Get-Content -Raw -LiteralPath "$root\scripts\engine_pin.json" | ConvertFrom-Json).commit
     $head = [string](Invoke-Checked { & git -C $engine rev-parse HEAD })
     if ($head -ne $pin) { throw "the engine is at $head, scripts/engine_pin.json names $pin" }
     $changed = @(Invoke-Checked { & git -C $engine status --porcelain --untracked-files=no })
-    if ($changed) { throw "$($changed.Count) files of the engine are changed (first: $($changed[0].Trim()))" }
+    $changed += @(Invoke-Checked { & git -C $engine ls-files --others --exclude-standard -- '*.cpp' '*.c' '*.h' '*.hpp' '*.inl' '*.ispc' '*.cs' '*.usf' '*.ush' })
+    if ($changed) { throw "$($changed.Count) files of the engine are changed or new (first: $($changed[0].Trim()))" }
     "engine $pin"
 }
 

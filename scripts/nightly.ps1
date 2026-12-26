@@ -8,9 +8,9 @@
 # out/nightly/<time>/report.md says how it went, with a log for each gate beside it. The exit code is 1 when a gate failed or did not run.
 #
 # -Night runs only in that clone, which is the night's alone: it throws away all that is not committed there, brings the clone to origin/main, runs the gates, and writes the
-# report on the card "Nightly gates" of the board "Engine and Tooling". It does nothing when all gates passed on the same commit before; after a failure, or when the
-# card could not be written, it runs them again. It runs while the user is logged on (the tests need the desktop's GPU), does not wake the computer, and does not
-# make up for a night on which that was off. Leave the engine checkout alone while it runs: its commit has to be the pin's, at the first gate and at the last.
+# report on the card "Nightly gates" of the board "Engine and Tooling"; the exit code is 1 when that could not be written, too. It runs while the user is logged on (the
+# tests need the desktop's GPU), does not wake the computer, and does not make up for a night on which that was off. Leave the engine checkout alone while it runs: its
+# commit has to be the pin's, at the first gate and at the last.
 # When main has a version of this file that does not run: repair it, then -Register again.
 [CmdletBinding()]
 param([switch]$Here, [string[]]$Only = @(), [switch]$Night, [switch]$Register, [string]$At = '02:17', [switch]$Unregister, [switch]$Updated, # (-Updated: from -Night alone)
@@ -105,11 +105,12 @@ function Set-Card([string]$Title, [string]$Body) {
     catch { Write-Host "NIGHTLY the card was not written: $_"; return $false }
 }
 
-# One gate in a PowerShell of its own. Returns its exit code, or why it has none.
+# One gate in a PowerShell of its own. Returns its exit code, or why it has none. (In the night's clone, variables that lead to another checkout's files do not count.)
 function Invoke-Gate([hashtable]$Gate, [string]$Out) {
     $quote = { "'" + $args[0].Replace("'", "''") + "'" }
     $file = "$Out\$($Gate.Name).ps1"
-    [IO.File]::WriteAllLines($file, [string[]]@("`$ErrorActionPreference = 'Stop'", "`$root = $(& $quote $root); `$engine = $(& $quote $Engine); `$out = $(& $quote $Out); `$env:UE_ENGINE_ROOT = `$engine",
+    $other = if ($own) { 'Remove-Item Env:CARGO_TARGET_DIR, Env:UC_COST_OUT, Env:UC_C2_HANGAR_PACKS -ErrorAction SilentlyContinue' }
+    [IO.File]::WriteAllLines($file, [string[]]@("`$ErrorActionPreference = 'Stop'", $other, "`$root = $(& $quote $root); `$engine = $(& $quote $Engine); `$out = $(& $quote $Out); `$env:UE_ENGINE_ROOT = `$engine",
         'Set-Location -LiteralPath $root', '. "$root\scripts\lib\nightly.ps1"', '$global:LASTEXITCODE = 0', $Gate.Do, 'exit $global:LASTEXITCODE'), (New-Object Text.UTF8Encoding $true))
     # (cmd writes the log: Windows PowerShell would make errors of what a program writes to its error stream.)
     $process = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -PassThru -WindowStyle Hidden -WorkingDirectory $root -ArgumentList "/d /c `"powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$file`" > `"$Out\$($Gate.Name).log`" 2>&1`""
@@ -157,6 +158,13 @@ function Wait-ForQuiet {
     }
 }
 
+# Held while gates run in a checkout.
+function Lock-Checkout([string]$At) {
+    $null = New-Item -ItemType Directory -Force -Path "$At\out\nightly"
+    try { return [IO.File]::Open("$At\out\nightly\lock", 'OpenOrCreate', 'ReadWrite', 'None') } catch { throw "gates are running in $At" }
+}
+
+if (-not $Here -and (Test-Path Env:GIT_DIR, Env:GIT_WORK_TREE, Env:GIT_INDEX_FILE) -contains $true) { throw 'GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE is set: git would work in another checkout' }
 if ($Unregister) { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false; "the task '$taskName' is gone"; exit 0 }
 
 if ($Register) {
@@ -170,8 +178,12 @@ if ($Register) {
         [IO.File]::WriteAllText("$clone\$marker", '')
     }
     if (-not (Test-Path -LiteralPath "$clone\$marker")) { throw "$clone is there, and it is not a clone that this script made" }
-    $null = Invoke-Git $clone 'fetch', '-q', 'origin', 'main'
-    $null = Invoke-Git $clone 'checkout', '-q', '-f', '--detach', 'origin/main'
+    $lock = Lock-Checkout $clone
+    try {
+        $null = Invoke-Git $clone 'fetch', '-q', 'origin', 'main'
+        $null = Invoke-Git $clone 'checkout', '-q', '-f', '--detach', 'origin/main'
+    }
+    finally { $lock.Dispose() }
     if (-not (Test-Path -LiteralPath "$clone\scripts\nightly.ps1")) { throw 'main has no scripts/nightly.ps1 yet' }
     # Priority 5 is a program's ordinary one; a task's default is below it, for its disk accesses too. No -WakeToRun and no -StartWhenAvailable, on purpose.
     $null = Register-ScheduledTask -TaskName $taskName -Force -Description "The gates of UnrealCitizen, once per night on main ($clone\scripts\nightly.ps1)" `
@@ -188,9 +200,8 @@ if ($Night -and -not $own) { throw '-Night throws away what is not committed: it
 $chosen = @($Only -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $unknown = @($chosen | Where-Object { $_ -notin $gates.Name })
 if ($unknown) { throw "no gate has the name $($unknown -join ', '). There are: $($gates.Name -join ', ')" }
-$null = New-Item -ItemType Directory -Force -Path $nightly
-try { $lock = [IO.File]::Open("$nightly\lock", 'OpenOrCreate', 'ReadWrite', 'None') } catch { throw 'gates of another run are on in this checkout' }
-$passed = if (Test-Path -LiteralPath "$nightly\passed") { [IO.File]::ReadAllText("$nightly\passed") } # the commit on which every gate last passed, and the card says so
+$lock = Lock-Checkout $root
+$passed = if (Test-Path -LiteralPath "$nightly\passed") { [IO.File]::ReadAllText("$nightly\passed") } # the commit on which every gate last passed
 $day = Get-Date -Format 'yyyy-MM-dd'
 $out = "$nightly\$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 $exit = 1
@@ -212,17 +223,14 @@ try {
     }
     else {
         $main = (Invoke-Git $root 'rev-parse', 'HEAD')[0]
-        if ($main -eq $passed) { Write-Host "NIGHTLY nothing new: every gate passed on $main"; $exit = 0 }
-        else {
-            # Thirty nights are kept (each some hundred MB). Some paths in them are longer than Remove-Item knows.
-            Get-ChildItem -LiteralPath $nightly -Directory | Where-Object Name -match '^\d{8}-\d{6}$' | Sort-Object Name -Descending | Select-Object -Skip 29 | ForEach-Object { [IO.Directory]::Delete("\\?\$($_.FullName)", $true) }
-            if (Test-Path -LiteralPath "$root\target") { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\prune_target.ps1" -Apply -Quiet | Out-Host }
-            $end = Invoke-Gates $out @()
-            $report = [IO.File]::ReadAllText("$out\report.md")
-            if ($passed) { $report += "`n### On main since every gate passed`n`n$((Invoke-Git $root 'log', '-50', '--format=- %h %s', "$passed..$main") -join "`n")`n" }
-            if ((Set-Card "Nightly gates: $($end.Verdict) on $day ($($main.Substring(0, 8)))" $report) -and $end.Good) { [IO.File]::WriteAllText("$nightly\passed", $main) }
-            $exit = [int](-not $end.Good)
-        }
+        # Thirty nights are kept (each some hundred MB). Some paths in them are longer than Remove-Item knows.
+        Get-ChildItem -LiteralPath $nightly -Directory | Where-Object Name -match '^\d{8}-\d{6}$' | Sort-Object Name -Descending | Select-Object -Skip 29 | ForEach-Object { [IO.Directory]::Delete("\\?\$($_.FullName)", $true) }
+        if (Test-Path -LiteralPath "$root\target") { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\prune_target.ps1" -Apply -Quiet | Out-Host }
+        $end = Invoke-Gates $out @()
+        $report = [IO.File]::ReadAllText("$out\report.md")
+        if ($passed -and $passed -ne $main) { $report += "`n### On main since every gate passed`n`n$((Invoke-Git $root 'log', '-50', '--format=- %h %s', "$passed..$main") -join "`n")`n" }
+        if ($end.Good) { [IO.File]::WriteAllText("$nightly\passed", $main) }
+        $exit = [int](-not ((Set-Card "Nightly gates: $($end.Verdict) on $day ($($main.Substring(0, 8)))" $report) -and $end.Good))
     }
 }
 catch {
