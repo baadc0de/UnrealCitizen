@@ -493,6 +493,14 @@ bool FSCRpcServerTest::RunTest(const FString&)
         TestTrue(TEXT("and opens where the ini has it"), AnswersAt(TEXT("127.0.0.3"), Theirs) && !AnswersAt(TEXT("127.0.0.1"), Theirs));
         if (Free) Router->UnbindRoute(Free);
         FHttpServerModule::Get().StopListener(Theirs);
+
+        // Closed and without a route, but something of that module sees each request before the routes do, and answers one of them.
+        const FDelegateHandle First = Router->RegisterRequestPreprocessor(FHttpRequestHandler::CreateLambda([](const FHttpServerRequest& Request, const FHttpResultCallback&) { return Request.Verb == EHttpServerRequestVerbs::VERB_GET && Request.RelativePath.GetPath() == TEXT("/health"); }));
+        AddExpectedErrorPlain(TEXT("something else in this process, which answers /health"), EAutomationExpectedErrorFlags::Contains, 1);
+        TestFalse(TEXT("no server where something else answers /health first"), Run->Rpc->StartServer(Theirs, false));
+        Router->UnregisterRequestPreprocessor(First);
+        TestTrue(TEXT("without it the harness has the port"), Run->Rpc->StartServer(Theirs, false));
+        Run->Rpc->StopServer();
     }
 
     // The port is another program's. (The HTTP server is not even asked: it would log an error of its own, which fails this test, and keep a

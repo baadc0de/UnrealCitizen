@@ -98,14 +98,6 @@ namespace EngineEvidence {
             for (var i = 0; i < paths.Length; i++) same[i] = sums[i].Equals(sha1[i], System.StringComparison.OrdinalIgnoreCase);
             return same;
         }
-        // The file that a path means to Windows ("a/./b", "a//b", a dot at the end), written so that nothing is left to resolve and no length is too much.
-        public static string Resolve(string path) {
-            var full = new System.Text.StringBuilder(32768);
-            if (GetFullPathNameW(path, 32768, full, System.IntPtr.Zero) == 0) throw new System.IO.IOException("no path: " + path);
-            return @"\\?\" + full;
-        }
-        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-        static extern uint GetFullPathNameW(string name, uint size, System.Text.StringBuilder full, System.IntPtr part);
     }
 }
 '@ -ReferencedAssemblies System.Core -ErrorAction Stop
@@ -158,9 +150,19 @@ function Read-DownloadXml([string]$Path, [string]$Type) {
         Add-Type -TypeDefinition @'
 namespace EngineEvidence {
     using System.Xml.Serialization;
-    public class DependencyFile { [XmlAttribute] public string Name = ""; [XmlAttribute] public string Hash = ""; }
+    public class Named {
+        [XmlAttribute] public string Name = "";
+        // The first that is no plain name below the engine: with a root, an empty part, "." or "..", a part that ends in a dot or a space, or a character
+        // that no file name has. Of such a one git, Windows and the tool do not say the same.
+        public static string FirstOther(string[] names) {
+            return System.Array.Find(names, name => System.Array.Exists(name.Split('/', '\\'), part => part.Length == 0 || part[part.Length - 1] == '.' || part[part.Length - 1] == ' '
+                || part.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0));
+        }
+        public static string FirstOther(Named[] files) { return FirstOther(System.Array.ConvertAll(files, file => file.Name ?? "")); }
+    }
+    public class DependencyFile : Named { [XmlAttribute] public string Hash = ""; }
     public class DependencyManifest { [XmlArrayItem("File")] public DependencyFile[] Files = new DependencyFile[0]; }
-    public class WorkingFile { [XmlAttribute] public string Name = ""; [XmlAttribute] public string Hash = ""; [XmlAttribute] public string ExpectedHash = ""; [XmlAttribute] public long Timestamp; }
+    public class WorkingFile : Named { [XmlAttribute] public string Hash = ""; [XmlAttribute] public string ExpectedHash = ""; [XmlAttribute] public long Timestamp; }
     public class WorkingManifest { [XmlArrayItem("File")] public WorkingFile[] Files = new WorkingFile[0]; }
 }
 '@ -ReferencedAssemblies System.Xml -ErrorAction Stop
@@ -170,13 +172,20 @@ namespace EngineEvidence {
     catch { throw "${Path}: $($_.Exception.GetBaseException().Message)" }
     finally { $reader.Dispose() }
 }
+function Assert-PlainNames($Files, [string]$From) {
+    $other = if (@($Files).Count) { [EngineEvidence.Named]::FirstOther($Files) }
+    if ($null -ne $other) { throw "$From has a name that is not a plain path below the engine: '$other'" }
+}
 # Its record, for each file: name, content, content as downloaded, time. While there is none, the older tool's; and when that is not there, what
 # a run that was ended while it wrote the record has left beside it, which the next run takes. One that cannot be read is none to it.
 function Read-DownloadRecord([string]$Engine) {
     $path = "$Engine\.uedependencies"
     if (-not [IO.File]::Exists($path) -and ([IO.File]::Exists("$Engine\.ue4dependencies") -or [IO.File]::Exists("$Engine\.ue4dependencies.tmp"))) { $path = "$Engine\.ue4dependencies" }
     if (-not [IO.File]::Exists($path)) { $path += '.tmp' }
-    if ([IO.File]::Exists($path)) { try { return Read-DownloadXml $path 'WorkingManifest' } catch { Write-Host "GitDependencies' record cannot be read, and is none to it: $($_.Exception.Message)" } }
+    if ([IO.File]::Exists($path)) { try { $files = Read-DownloadXml $path 'WorkingManifest' } catch { Write-Host "GitDependencies' record cannot be read, and is none to it: $($_.Exception.Message)"; return , @() }
+        Assert-PlainNames $files $path
+        return , $files
+    }
     return , @()
 }
 # The downloads of the commit, each with its SHA-1: what the manifests say that git tracks, the engine's (in the Build folder of a folder of the
@@ -188,7 +197,9 @@ function Get-Downloads([string]$Engine) {
         $owner = $Matches['owner']
         if ($owner -notmatch '^[^/]+/$' -and -not [IO.Directory]::GetFiles("$Engine\$owner", '*.uplugin').Count) { continue }
         $prefix = if ($owner -match '^[^/]+/$') { '' } else { $owner }
-        foreach ($file in (Read-DownloadXml "$Engine\$manifest" 'DependencyManifest')) { $sha1[$prefix + $file.Name.Replace('\', '/')] = $file.Hash }
+        $files = Read-DownloadXml "$Engine\$manifest" 'DependencyManifest'
+        Assert-PlainNames $files $manifest
+        foreach ($file in $files) { $sha1[$prefix + $file.Name.Replace('\', '/')] = $file.Hash }
     }
     return $sha1
 }
@@ -271,20 +282,19 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
 # (The unfinished ones of a run that was cut off it deletes for --dry-run too.)
 function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
     $ErrorActionPreference = 'Stop' # (a file that cannot be kept ends it, before the tool runs)
-    # (One whose name begins with a dot, as macOS leaves them, is no manifest to the tool.)
-    if (-not ([IO.Directory]::GetFiles("$Engine\Engine\Build", '*.gitdeps.xml') | Where-Object { -not [IO.Path]::GetFileName($_).StartsWith('.') })) { throw "no *.gitdeps.xml in $Engine\Engine\Build: GitDependencies would take every download away" }
+    # It takes away what its manifests do not have, all of it when one is missing or cut short: they have to be the commit's.
+    $manifests = Read-GitPath $Engine 'ls-files', '--', '*.gitdeps.xml'
+    $others = @($manifests | Where-Object { -not [IO.File]::Exists("$Engine\$_") }) + @(Read-GitPath $Engine 'diff', '--name-only', 'HEAD', '--', '*.gitdeps.xml')
+    if (-not ($manifests -match '^Engine/Build/[^/.][^/]*$')) { $others += 'Engine/Build has none' }
+    if ($others) { throw "GitDependencies is not run, it could take downloads away: its manifests (*.gitdeps.xml) are not those of a commit ($($others[0])). Put it back (git restore) or commit it" }
     Add-FilesType
     $downloads = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($sum in (Get-Downloads $Engine).Values) { $null = $downloads.Add($sum) }
     $unfinished = foreach ($file in (Read-DownloadRecord $Engine)) { $null = $downloads.Add($file.ExpectedHash); if ($file.Timestamp -eq 0) { "$($file.Name).incoming" } }
-    $resolve = { # the tool leaves it to Windows which file a name means
-        $file = [EngineEvidence.Files]::Resolve("$Engine\$($args[0])")
-        if (-not $file.StartsWith("\\?\$Engine\", [StringComparison]::OrdinalIgnoreCase)) { throw "GitDependencies has a name that leads out of the engine: $($args[0])" }
-        $file
-    }
+    $at = { "\\?\$Engine\$($args[0])".Replace('/', '\') }
     $save = {
         param([string[]]$Names)
-        $files = @($Names | Where-Object { $_ } | ForEach-Object { & $resolve $_ } | Where-Object { [IO.File]::Exists($_) })
+        $files = @($Names | Where-Object { $_ } | ForEach-Object { & $at $_ } | Where-Object { [IO.File]::Exists($_) })
         if (-not $files.Count) { return }
         try { $sums = [EngineEvidence.Files]::Sha1($files) } catch { throw $_.Exception.GetBaseException().Message }
         for ($i = 0; $i -lt $files.Count; $i++) {
@@ -309,8 +319,9 @@ function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
     finally { [Console]::OutputEncoding = $encoding }
     if ($global:LASTEXITCODE -ne 0) { throw "GitDependencies --dry-run failed ($global:LASTEXITCODE): $(($said | Select-Object -Last 3) -join ' ')" }
     $names = @(foreach ($line in $said) { if ($line -cmatch '^(Add|Remove|Update) (.+)$') {
-        if ($Matches[1] -ne 'Add' -and -not [IO.File]::Exists((& $resolve $Matches[2]))) { throw "GitDependencies would touch a file whose name cannot be read here: $($Matches[2])" }
+        if ($Matches[1] -ne 'Add' -and -not [IO.File]::Exists((& $at $Matches[2]))) { throw "GitDependencies would touch a file whose name cannot be read here: $($Matches[2])" }
         $Matches[2] } })
+    Assert-PlainNames ([string[]]$names) 'what GitDependencies would touch'
     & $save @($names | ForEach-Object { $_; "$_.incoming" })
 }
 # After it: what is in its place all the same needs no copy. Returns what is kept, from earlier runs too, below the folder of all runs.

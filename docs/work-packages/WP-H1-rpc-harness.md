@@ -42,7 +42,7 @@ page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Ser
   that moment lose their connection.
 - The port is the harness's own. When another program has it on 127.0.0.1, or another module's listener of the engine's HTTP server
   has it open on whatever address, the harness does not start, and writes no state log: that listener stays where it is, with its callers. (A listener which
-  another module has closed is opened, and closed again when it answers one of the harness's paths. What Windows lets stand side by
+  another module has closed is opened, and closed again when it answers one of the harness's paths, with a route or before the routes. What Windows lets stand side by
   side is not noticed: beside a program that listens on every address, 0.0.0.0, the harness starts, and callers of 127.0.0.1 reach the
   harness.) A process has one harness: that of a second play
   session of one editor does not start, whatever its port, and writes no state log; the first one goes on undisturbed. The port
