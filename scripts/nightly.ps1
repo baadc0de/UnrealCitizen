@@ -68,7 +68,7 @@ $gates = @(
     @{ Name = 'gpu-route'; Needs = 'viewer-editor'; Do = "Invoke-Route pathtraced-waitpt '-SCLoad=DRAK_Cutlass_Black', '-SCCamera=first' 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'VEHICLE_SPAWN idx=1 \S+ ok=1 ', 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'SCRIPT_DONE '" }
     @{ Name = 'game-targets'; Needs = 'build'; Hours = 4; Do = "Build-Target UnrealCitizen 'game\UnrealCitizen.uproject'; Build-Target SCViewer 'viewer\SCViewer.uproject'" }
     # Not run at all: two cases of DeepRefusals (a placement moved to another environment, a second vehicle that points at another ship's level), which only phase1_clearance could
-    # give, where the test cannot pass with -RequireWitness; game/scripts/f10_record_checks.ps1 and f10_terrain_checks.ps1, which may wait for ever for what an editor leaves running.
+    # give, where the test cannot pass with -RequireWitness.
     # Last, those whose tests change prepared files or a scenario's definition for a check and put them back: one that is cut off leaves them changed, and no other gate reads them then.
     @{ Name = 'ue'; Needs = 'build'; Hours = 4; Do = '& scripts/ue_tests.ps1 -Full' }
     @{ Name = 'game-editor-last'; Needs = 'build'; Do = "Build-Target UnrealCitizenEditor 'game\UnrealCitizen.uproject'" } # (both editors' projects share the plugins: the one that was built last starts)
@@ -77,6 +77,9 @@ $gates = @(
     @{ Name = 'deep-golem'; Needs = 'prep-golem_showcase', 'game-editor-last'; Do = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -RequireWitness -Extra '-UCDeepScenario=golem_showcase'" }
     @{ Name = 'deep-route'; Needs = 'prep-phase1_route', 'game-editor-last' # (with a bundle made from the prepared one, but for its vehicle)
        Do = "Invoke-Checked { & scripts/test.ps1 -Profile archive -Package scviewer-core -Test terrain_mesh -Filter phase1_bundle_with_a_vehicle_section_changed -Pass '--run-ignored only' }; & scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -RequireWitness -RequireLine 'UCDEEP vehicle change: bundle ' -Extra '-UCDeepScenario=phase1_route'" }
+    @{ Name = 'terrain-checks'; Needs = 'prep-phase1_route', 'game-editor-last'; Do = '& game/scripts/f10_terrain_checks.ps1 -OutDir "$out\terrain-checks"' }
+    # (The last of them all: it has the Golem's level made anew, and the records of the other scenarios name that as it was.)
+    @{ Name = 'record-checks'; Needs = 'prep-golem_showcase', 'game-editor-last'; Hours = 4; Do = '& game/scripts/f10_record_checks.ps1 -OutDir "$out\record-checks"' }
     @{ Name = 'engine-last'; Do = 'Assert-EngineAtPin' } # (moved meanwhile, the engine says nothing about the pin's)
 )
 

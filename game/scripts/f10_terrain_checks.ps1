@@ -7,15 +7,17 @@
 #      no scenario-verify child. -Check -SimPackCli=<prep's writer> and a plain -Check pass.
 #   3. package_showcase.ps1 -ListOnly -SimPackCli <prep's writer> passes; with the rebuilt one it fails, and so does a file
 #      that would report the recorded digest (the engine hashes the bytes, SCPrepare -WriterDigest).
+# Each editor has a time limit (scripts/lib/editor.ps1): -TimeoutMin.
 # Every command's exit and the line it printed go to <OutDir>\checks.txt; any unexpected result fails the script.
-#   powershell -ExecutionPolicy Bypass -File game/scripts/f10_terrain_checks.ps1 [-Scenario phase1_route] [-OutDir out/f10pr2/terrain-checks]
-param([string]$Scenario = 'phase1_route', [string]$OutDir = '',
+#   powershell -ExecutionPolicy Bypass -File game/scripts/f10_terrain_checks.ps1 [-Scenario phase1_route] [-OutDir out/f10pr2/terrain-checks] [-TimeoutMin 30]
+param([string]$Scenario = 'phase1_route', [string]$OutDir = '', [double]$TimeoutMin = 30,
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+. "$root\scripts\lib\editor.ps1"
 $Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath # from the caller's place, not from where this script goes; an error when it is not there
 if (-not $OutDir) { $OutDir = "out\f10pr2\terrain-checks-$(Get-Date -Format yyyyMMdd-HHmmss)" }
-$OutDir = [System.IO.Path]::GetFullPath((Join-Path $root $OutDir))
+$OutDir = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($root, $OutDir))
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $editor = "$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
 $project = "$root\game\UnrealCitizen.uproject"
@@ -32,12 +34,11 @@ $script:n = 0
 function Check([string]$Name, [string[]]$Extra) {
     $script:n++
     $log = "$OutDir\$($script:n)-$Name.log"
-    $start = Get-Date
-    $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -Wait -ArgumentList (@("`"$project`"", '-run=SCPrepare', "-Scenario=$Scenario", '-Check') + $Extra + @('-unattended', '-nosplash', '-nopause', "-abslog=`"$log`""))
-    $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+    $r = Invoke-Editor -Editor $editor -Log $log -TimeoutMin $TimeoutMin -Arguments (@($project, '-run=SCPrepare', "-Scenario=$Scenario", '-Check') + $Extra + @('-unattended', '-nosplash',
+        '-nopause', "-abslog=$log") | ForEach-Object { Format-EditorArg $_ })
     [pscustomobject]@{
-        Exit = $p.ExitCode; Line = [regex]::Match($text, 'SC_PREPARE_CHECK[^\r\n]*').Value; Seconds = [int]((Get-Date) - $start).TotalSeconds
-        Children = @([regex]::Matches($text, 'SC_PREPARE_CHILD (\S+)') | ForEach-Object { $_.Groups[1].Value })
+        Exit = $r.ExitCode; Line = $(if ($r.TimedOut) { "no end within $TimeoutMin min" } else { [regex]::Match($r.Text, 'SC_PREPARE_CHECK[^\r\n]*').Value }); Seconds = $r.Seconds
+        Children = @([regex]::Matches($r.Text, 'SC_PREPARE_CHILD (\S+)') | ForEach-Object { $_.Groups[1].Value })
     }
 }
 function List([string]$Cli) {
@@ -63,34 +64,38 @@ try {
         & cargo build --locked -q -p scviewer-cli --bin scviewer
         Expect 'cargo build in a separate target directory' ($global:LASTEXITCODE -eq 0) "exit $global:LASTEXITCODE"
         Copy-Item "$rebuildTarget\debug\scviewer.exe" $rebuilt -Force
-    } finally { $env:CARGO_TARGET_DIR = $savedTarget }
+    } finally {
+        $env:CARGO_TARGET_DIR = $savedTarget
+        if ([IO.Directory]::Exists("\\?\$rebuildTarget")) { [IO.Directory]::Delete("\\?\$rebuildTarget", $true) } # (gigabytes, with paths too long for Remove-Item)
+    }
     $rebuiltDigest = Digest $rebuilt
     Expect 'the rebuilt writer is another identity' ($rebuiltDigest -cne $provenance) "rebuilt=$rebuiltDigest"
     Expect "target/debug still holds the prep's writer" ((Digest $writer) -ceq $provenance) $writer
     # --- 2. -Check ---
+    $current = "SC_PREPARE_CHECK scenario=$Scenario current"
     $r = Check 'rebuilt-writer' @("-SimPackCli=$rebuilt")
-    Expect '-Check with the rebuilt writer is refused' ($r.Exit -ne 0 -and $r.Line -match 'the writer changed') "$($r.Line) ($($r.Seconds) s)"
+    Expect '-Check with the rebuilt writer is refused' ($r.Exit -eq 1 -and $r.Line.StartsWith("SC_PREPARE_CHECK scenario=$Scenario stale: scenario ${Scenario}: the writer changed (") -and $r.Line.Contains("writer-rebuilt.exe is $rebuiltDigest, the record's provenance.writer $provenance)")) "$($r.Line) ($($r.Seconds) s)"
     Expect '... without regenerating (no writer child ran)' ($r.Children.Count -eq 0) "children: $($r.Children -join ', ')"
     $r = Check 'prep-writer' @("-SimPackCli=$prepWriter")
-    Expect "-Check with the prep's writer passes" ($r.Exit -eq 0 -and $r.Line -match 'current') "$($r.Line) ($($r.Seconds) s; children: $($r.Children -join ', '))"
+    Expect "-Check with the prep's writer passes" ($r.Exit -eq 0 -and $r.Line -ceq $current) "$($r.Line) ($($r.Seconds) s; children: $($r.Children -join ', '))"
     $r = Check 'plain' @()
-    Expect '-Check with the built target (untouched) passes' ($r.Exit -eq 0 -and $r.Line -match 'current') "$($r.Line) ($($r.Seconds) s)"
+    Expect '-Check with the built target (untouched) passes' ($r.Exit -eq 0 -and $r.Line -ceq $current) "$($r.Line) ($($r.Seconds) s)"
     # --- 3. package_showcase.ps1 -ListOnly ---
     $l = List $prepWriter
-    Expect "-ListOnly -SimPackCli <the prep's writer> passes" ($l.Exit -eq 0 -and $l.Listed) "$($l.Writer) $($l.Listed)"
+    Expect "-ListOnly -SimPackCli <the prep's writer> passes" ($l.Exit -eq 0 -and $l.Listed.StartsWith("LISTED scenario=$Scenario ") -and $l.Writer.StartsWith("WRITER ok $prepWriter digest=")) "$($l.Writer) $($l.Listed)"
     $l = List $rebuilt
-    Expect '-ListOnly -SimPackCli <a rebuilt writer> fails' ($l.Exit -ne 0 -and $l.Writer -match 'writer changed|CHANGED') $l.Writer
+    Expect '-ListOnly -SimPackCli <a rebuilt writer> fails' ($l.Exit -ne 0 -and $l.Writer.StartsWith("WRITER CHANGED $rebuilt digest=$rebuiltDigest provenance=$provenance")) $l.Writer
     # A file that would claim the recorded digest if asked (review r1): -ListOnly never asks it, it hashes the bytes.
     $liar = "$OutDir\writer-liar.cmd"
     [System.IO.File]::WriteAllText($liar, "@echo $provenance %2`r`n")
     $l = List $liar
-    Expect '-ListOnly -SimPackCli <a file that reports the recorded digest> fails' ($l.Exit -ne 0 -and $l.Writer -match 'writer changed|CHANGED') $l.Writer
+    Expect '-ListOnly -SimPackCli <a file that reports the recorded digest> fails' ($l.Exit -ne 0 -and $l.Writer.StartsWith("WRITER CHANGED $liar digest=")) $l.Writer
     # The prep's writer under a path with spaces (review r2): -WriterDigest="<path>" reaches the engine whole.
     $spaced = "$OutDir\writer path with spaces"
     New-Item -ItemType Directory -Force $spaced | Out-Null
     Copy-Item $prepWriter "$spaced\writer prep.exe" -Force
     $l = List "$spaced\writer prep.exe"
-    Expect "-ListOnly -SimPackCli <the prep's writer under a path with spaces> passes" ($l.Exit -eq 0 -and $l.Listed -and $l.Writer -match '^WRITER ok') "$($l.Writer) $($l.Listed)"
+    Expect "-ListOnly -SimPackCli <the prep's writer under a path with spaces> passes" ($l.Exit -eq 0 -and $l.Listed.StartsWith("LISTED scenario=$Scenario ") -and $l.Writer.StartsWith("WRITER ok $spaced\writer prep.exe digest=")) "$($l.Writer) $($l.Listed)"
 } finally { Pop-Location }
 Note "failures=$($script:failures)"
 if ($script:failures) { exit 1 }
