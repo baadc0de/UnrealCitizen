@@ -109,7 +109,7 @@ function Set-Card([string]$Title, [string]$Body) {
 function Invoke-Gate([hashtable]$Gate, [string]$Out) {
     $quote = { "'" + $args[0].Replace("'", "''") + "'" }
     $file = "$Out\$($Gate.Name).ps1"
-    $other = if ($own) { 'Remove-Item Env:CARGO_TARGET_DIR, Env:UC_COST_OUT, Env:UC_C2_HANGAR_PACKS -ErrorAction SilentlyContinue' }
+    $other = if ($own) { 'Remove-Item Env:CARGO_TARGET_DIR, Env:UC_* -ErrorAction SilentlyContinue' }
     [IO.File]::WriteAllLines($file, [string[]]@("`$ErrorActionPreference = 'Stop'", $other, "`$root = $(& $quote $root); `$engine = $(& $quote $Engine); `$out = $(& $quote $Out); `$env:UE_ENGINE_ROOT = `$engine",
         'Set-Location -LiteralPath $root', '. "$root\scripts\lib\nightly.ps1"', '$global:LASTEXITCODE = 0', $Gate.Do, 'exit $global:LASTEXITCODE'), (New-Object Text.UTF8Encoding $true))
     # (cmd writes the log: Windows PowerShell would make errors of what a program writes to its error stream.)
