@@ -27,16 +27,30 @@ def git(*args, stdin=""):
     return run.stdout.decode().splitlines()
 
 
+def spans(lines):
+    """(line number, code) of every `code` of a paragraph, given as (number, line): one may go on in the next line."""
+    text = "\n".join(line for _, line in lines)
+    for found in re.finditer(r"`([^`]+)`", text):
+        yield lines[text.count("\n", 0, found.start())][0], found[1].replace("\n", " ")
+
+
 def code(text):
     """(line number, code) of every `code` and every line of a code block."""
-    block = False
+    block, paragraph = False, []
     for number, line in enumerate(text.splitlines(), 1):
-        if line.lstrip().startswith("```"):
-            block = not block
-        elif block:
+        fence = line.lstrip().startswith("```")
+        if block and not fence:
             yield number, line
+            continue
+        line = line.lstrip(" >")
+        if fence or not line or re.match(r"([-*+]|#+|\d+\.)\s|\|", line):  # a list item, a heading or a table row
+            yield from spans(paragraph)
+            paragraph = []
+        if fence:
+            block = not block
         else:
-            yield from ((number, c) for c in re.findall(r"`([^`]+)`", line))
+            paragraph.append((number, line))
+    yield from spans(paragraph)
 
 
 def switches(script):
@@ -53,7 +67,10 @@ def switches(script):
 
 
 def main():
-    files = set(git("ls-files")) | {f"{SUBMODULE}/{f}" for f in git("-C", SUBMODULE, "ls-files")}
+    submodule = git("-C", SUBMODULE, "ls-files")
+    if not submodule:
+        sys.exit(f"{SUBMODULE} is not checked out: git submodule update --init")
+    files = set(git("ls-files")) | {f"{SUBMODULE}/{f}" for f in submodule}
     known = files | {f[:i] for f in files for i, c in enumerate(f) if c == "/"}
     top = {f.split("/")[0] for f in known if "/" in f}
     missing, wrong = {}, []
@@ -67,7 +84,7 @@ def main():
             for script, rest in re.findall(r"([\w./-]+\.ps1)\b([^|;]*)", text):
                 script = script.removeprefix("./")
                 if script in files:
-                    given = re.findall(r"(?<=\s)-([A-Za-z]\w*)", re.sub(r"'[^']*'|\"[^\"]*\"", "", rest))
+                    given = re.findall(r"(?<=[\s\[(])-([A-Za-z]\w*)", re.sub(r"'[^']*'|\"[^\"]*\"", "", rest))
                     wrong += [f"{place}: {script} has no -{s}" for s in given if s.lower() not in switches(script)]
     ignored = set(git("check-ignore", "--no-index", "--stdin", stdin="".join(f"{m}\n{m}/x\n" for m in missing)))
     wrong += [f"{p}: {m} is not there" for m, places in missing.items() if not {m, m + "/x"} & ignored for p in places]

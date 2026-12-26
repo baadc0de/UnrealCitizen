@@ -34,7 +34,7 @@ probes and future user-facing code; build/save APIs remain behind `WITH_EDITOR`.
 
 ```
 [menu (F1), -SCLoad, RPC]  p4k path (auto-discovered or -SCArchive) ──► sc_open()
-       │ environments, vehicles, paints ──► sc_viewer_catalog()  (FFI, worker thread)
+       │ environments, vehicles ──► sc_viewer_catalog()  (FFI, worker thread)
        │ entity + options (LOD, mip, attachments, interior, lights, animations, collision)
        ▼
 sc_export_decomposed_mem()  ──►  in-memory tar: scene.json, Data/**.glb,
