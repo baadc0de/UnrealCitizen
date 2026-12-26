@@ -170,8 +170,8 @@ The owner's rules since 2026-12-25, for every task, those under way included. Wh
 - **The nightly run.** All gates described below run once per night, on what is on `main`, in a clone that nobody works in. It is a task of the Windows Task Scheduler on the
   development machine: that is not woken for it, and a missed night is not made up for, because when the machine is on is the owner's choice. The result is the card "Nightly gates"
   on board #4. A gate that failed gets a card of its own before anybody works on it, and is the next task when it is a P1 or P2. The script that does this comes in a
-  pull request of its own; until it is there, a session runs the gates by hand, in such a clone, when the day's work asks for it.
-  A gate that is added or changed below is added or changed in that script, in the same pull request.
+  pull request of its own; until it is there, a session runs the gates by hand, in such a clone, when the day's work asks for it. Once it is there, a gate
+  that is added or changed below is added or changed in that script too, in the same pull request.
 
 ## Testing: the fast loop
 
@@ -319,29 +319,29 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
     and deleted at the next lookup, write, eviction or manifest rebuild.
   Run prep from the checkout it prepares (the cache is `./cache/v2` of the repository root; the writer's children are
   given the editor's cache directory, and `--no-cache` when the editor has none, `-SCCacheDir=none`).
-- **Wide gates, in the nightly run.** The commands are the ones #107 and #111 ran. The record-taking
+- **Wide gates, in the nightly run: all of them, every night, with every switch and scenario named here, whatever has changed.** What a gate
+  covers is said with it, for the reader of a failure, and for the task that is about it. The commands are the ones #107 and #111 ran. The record-taking
   ones (the determinism switches below and the contact runs) read prepared records
   (`game/Content/SCPrepared/<scenario>.json`, written by prep, not in git), so those scenarios are prepared on the
   head first, and so is `c2_hangar` for the walker cost gate, which reads that scenario's prepared packs
   (`game/Content/SCPacks/c2_hangar`) and only prints `skipped` without them. Only the bare determinism run (the
   corpus) needs no prep.
-  - **Rules changed** (a crate of the replay workspace, `scripts/build_linux.sh`'s list, or the corpus):
+  - **The rules** (the crates of the replay workspace, `scripts/build_linux.sh`'s list, and the corpus):
     `scripts/check_determinism.ps1`, the corpus on Windows and Arch (Arch also runs the replay workspace's unit
-    tests there). Its switches add the real-content witnesses, each
-    needed when its code changed:
+    tests there). Its switches add the real-content witnesses:
     - `-QuantumRoute game/Content/SCPrepared/phase1_route.json` for the quantum leg or the world it crosses (WP-F6 §12);
     - `-WalkC2 game/Content/SCPrepared/c2_hangar.json` for the motor, its queries, doors, lifts or the broad phase
       (WP-F8 §9.3): the 10-minute walk starts from the exit feet in the record's `player_start`, which `c2_hangar`
       records (`exit_witness`);
     - `-Landing game/Content/SCPrepared/phase1_route.json,game/Content/SCPrepared/phase1_clearance.json` for
       `landing/` or content admission (WP-F7 §16 PR 1).
-  - **The motor or its queries changed:** the cost measurement, 25 µs p99 per walker-tick (WP-F8 §10 "Cost"):
+  - **The motor and its queries:** the cost measurement, 25 µs p99 per walker-tick (WP-F8 §10 "Cost"):
     **`scripts/cost.ps1`**, every cost test of the deterministic crates (a test named `*cost*`, or any test of a
     `tests/cost*.rs`) in one release build, one at a time, and one table of their `…COST` lines (`-Out <file>` to
     compare two runs; on an idle machine). The walker test reads this checkout's prepared `c2_hangar` packs
     (`UC_C2_HANGAR_PACKS`) and asserts nothing about the target: the run counts only if the table has its
     measure (p99 ≤ 25), not `(skipped)`; the nightly run checks that row. It has no Arch run yet.
-  - **Placement or contact changed:** `scripts/contact_gate.ps1` (default `-Scenario c2_hangar`), and the clearance
+  - **Placement and contact:** `scripts/contact_gate.ps1` (default `-Scenario c2_hangar`), and the clearance
     runs `-Scenario phase1_clearance -Vehicle CRUS_Starlifter_C2 -Environment 2` (and `1`) and `-Vehicle DRAK_Golem
     -Environment 0` (WP-F8 §8). In Arch it only builds and runs the bot. `-RulesOnly` leaves out the Unreal
     half and is not the gate.
