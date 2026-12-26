@@ -58,14 +58,14 @@ function Read-GitPath([string]$Repository, [string[]]$GitArgs) {
 # What git does not track in the engine's folders is the commit's all the same when its manifest names it (what Setup.bat
 # and GitDependencies download), and is nothing the build starts from when it is the build's own product. Only its place tells that:
 # Intermediate and Binaries directly beside a plugin's tracked descriptor or in a platform's folder; obj and bin directly beside a
-# tracked C# project (uatobj and uatbin where RunUAT builds it); Python's caches; the solution files that GenerateProjectFiles.bat and
-# the IDEs write into the root. Anywhere else these names are folders like others, whose files are compiled. Everything else counts as a
+# tracked C# project (uatobj and uatbin where RunUAT builds it); Python's caches; what GenerateProjectFiles.bat and the IDEs write into
+# the root, and beside a project of UnrealBuildTool's plugins. Anywhere else these names are folders like others, whose files are compiled. Everything else counts as a
 # change, whatever its name: a source file of any type, a .ubtignore, which takes a folder out of the build, a text file in Engine/Build
 # that marks a kind of installation. Not looked at: settings (Engine/Config, BuildConfiguration.xml), which are the machine's, like its
 # compiler; one that the commit has, or that its manifest downloads, is compared like any other file.
 $enginePlaces = @('Engine/Source', 'Engine/Plugins', 'Engine/Shaders', 'Engine/Platforms', 'Engine/Restricted', 'Engine/Build'),
                 @(':(glob)*', ':(glob)Engine/*') # the files directly in the root and in Engine (MSBuild's Directory.Build.props)
-$engineGenerated = '/__pycache__/[^/]*\.pyc$|^(\.uedependencies|\.vsconfig|compile_commands\.json|[^/]+\.(sln|slnx|code-workspace|user))$'
+$engineGenerated = '/__pycache__/[^/]*\.pyc$|\.ubtplugin\.csproj\.props$|^(\.uedependencies|\.vsconfig|\.ignore|compile_commands\.json|[^/]+\.(sln|slnx|code-workspace|user))$'
 $engineProducts = [regex]'/(Intermediate|Binaries|obj|uatobj|bin|uatbin)(?=/)'
 # Text the build reads, by extension (what UnrealBuildTool compiles or hashes for a module, C#, shaders, descriptors, Verse): never a
 # product in Binaries or bin, and in obj only what MSBuild writes there.
@@ -178,7 +178,7 @@ function Get-Downloads([string]$Engine) {
     $committed = [string](Read-Git $Engine 'rev-parse', '--verify', "HEAD:$engineManifest")[0]
     if (-not [IO.File]::Exists("$Engine\$engineManifest")) { throw "$engineManifest is not there: git restore it" }
     $here = foreach ($raw in @('--no-filters'), @()) { [string](Read-Git $Engine (@('hash-object') + $raw + @('--', $engineManifest)))[0] }
-    if ($committed -notin $here) { throw "$engineManifest is not as the commit has it: git restore it" }
+    if ($committed -notin $here) { throw "$engineManifest is not as the commit has it: git restore it, or in a merge finish that first" }
     $sha1 = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in (Read-DownloadXml "$Engine\$engineManifest" 'DependencyManifest')) {
         $sha1[$file.Name.Replace('\', '/')] = $file.Hash

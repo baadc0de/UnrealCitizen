@@ -126,7 +126,7 @@ function Get-CommittedPin {
 function Get-Pin {
     if (-not (Test-Path -LiteralPath $pinPath)) { return $null }
     try { $pin = [IO.File]::ReadAllText($pinPath) | ConvertFrom-Json } catch { $pin = $null }
-    if (-not $pin -or $pin.commit -notmatch '^[0-9a-f]{40}$' -or -not $pin.branch) { throw "$pinPath cannot be read as a pin (a merge conflict in it?): put the committed one back" }
+    if (-not $pin -or $pin.commit -notmatch '^[0-9a-f]{40}$' -or -not $pin.branch) { throw "$pinPath cannot be read as a pin. In a merge of this repository take the one of the two whose commit contains the other's (git merge-base --is-ancestor, in the engine checkout); else put the committed one back" }
     return $pin
 }
 function Get-Short([string]$Commit) { $Commit.Substring(0, 12) }
@@ -175,6 +175,7 @@ $downloadTool = Join-Path $Engine 'Engine\Binaries\DotNET\GitDependencies\win-x6
 function Invoke-Build {
     # What is checked out is what is built: the candidate after -Merge, or the branch itself (a fresh machine).
     $head = Get-Commit 'HEAD'
+    if (Get-Commit 'MERGE_HEAD') { throw '-Build: the engine checkout is in a merge that is not committed: resolve what is left of it, git commit, then -Build' }
     Clear-EngineEvidence $root 'build'
     Write-Host "ENGINE_SYNC build branch=$(Get-CurrentBranch) commit=$($head.Substring(0, 12))"
     $logDir = Join-Path $root ("out\engine-sync\{0}-{1}" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $head.Substring(0, 12))
@@ -216,7 +217,7 @@ function Invoke-Build {
         Write-Host ("ENGINE_SYNC build {0} exit={1} minutes={2:N1} log={3}" -f $s[0], $code, ((Get-Date) - $started).TotalMinutes, $log)
         if ($code -ne 0) {
             Select-String -LiteralPath $log -Pattern ' error [A-Z]+[0-9]+|: error |: fatal error ' | Select-Object -First 30 | ForEach-Object { Write-Host "  $($_.Line.Trim())" }
-            Write-Host 'ENGINE_SYNC verdict=BUILD_FAILED (repair on this branch, commit, run -Build again; or merge up to an older upstream commit)'
+            Write-Host "ENGINE_SYNC verdict=BUILD_FAILED. Repair it on $candidate, commit, -Build again; or take an older upstream commit (-Merge -Upstream <commit> says how)"
             exit 1
         }
     }
@@ -264,35 +265,17 @@ function Assert-NothingInTheWay([string]$Target) {
     if ($lost) { throw "-Merge would overwrite $(@($lost).Count) files of this checkout that git does not track, with files that upstream has now: $(@($lost | Select-Object -First 10) -join ', '). Move them away (delete one that Setup.bat downloaded), then -Merge again" }
 }
 
-function Invoke-Promote {
-    Assert-Clean '-Promote'
-    $current = Get-CurrentBranch
-    if ($current -ne $candidate -and $current -ne $branch) { throw "-Promote runs on $candidate (or on $branch, to write the pin of what is checked out); the checkout is on $current" }
-    $head = Get-Commit 'HEAD'
-    $old = Get-Commit $branchRef
-    if ($old -and -not (Test-Ancestor $old $head)) { throw "$branch ($(Get-Short $old)) is not an ancestor of the checked-out commit: the branch only moves forward" }
-    $ahead = Get-Commit $candidateRef
-    if ($current -eq $branch -and $ahead -and -not (Test-Ancestor $ahead $head)) { throw "$candidate holds commits $branch does not have: switch the engine checkout to it to promote it" }
-    # A shallow clone's bundle would lack what lies below its cut, and `git bundle verify` does not say so.
-    if ((Get-EngineGitLine @('rev-parse', '--is-shallow-repository')) -ne 'false') { throw '-Promote writes a backup of our whole line of commits, and this engine checkout is a shallow clone: git fetch --unshallow first' }
-    if ($Push) { Assert-Remote $forkRemote $forkRepository -ToPush } # before the minutes that follow
-    # What the committed pin names was promoted, here or in another engine checkout. This one can still lack the branch, the backup and the
-    # push (they are not in this repository), and completing them says nothing new about the commit.
-    if ((Get-CommittedPin) -eq $head) { Write-Host "ENGINE_SYNC $(Get-Short $head) is what the committed pin names: promoted before; completing what is missing" }
-    else {
-        Write-Host 'ENGINE_SYNC comparing what -Build and ue_tests.ps1 -Full recorded, and every file of the engine with the commit (some minutes)'
-        $why = Get-EngineEvidenceProblem $root $head $Engine
-        if ($why) { throw "-Promote: $why" }
-    }
-    Update-Upstream # the pin names the newest upstream commit ours contains, which another checkout may have merged
-    if (-not (Get-Commit $upstreamRef)) { throw "no $upstreamRemote/$upstreamBranch in the engine checkout (git fetch $upstreamRemote $upstreamBranch)" }
-    $contained = (Get-EngineGitLine @('merge-base', $head, $upstreamRef))
-    if ($current -ne $branch) { Assert-NotElsewhere $branch }
-    # Our branch here can be behind (another checkout of the engine, or none of that name yet) and still pass for its own past:
-    # the pin, the backup and the fork say how far it had come elsewhere. None of them goes back.
-    $bundleDir = "$($Engine.TrimEnd('\', '/')).bundles"
-    $bundle = Join-Path $bundleDir (($branch -replace '[\\/]', '-') + '.bundle')
+# Where the backup is: a bundle beside the engine checkout.
+$bundleDir = "$($Engine.TrimEnd('\', '/')).bundles"
+$bundle = Join-Path $bundleDir (($branch -replace '[\\/]', '-') + '.bundle')
+
+# What was promoted before, by the branch, the pin, the backup and, with -Push, the fork: the branch here can be behind (another checkout of the engine, or
+# none of that name yet) and still pass for its own past. None of them goes back: a commit that lacks one of these is not promoted, and so nothing is merged
+# into it or built on it either.
+function Assert-NoneGoesBack([string]$Commit) {
     $reached = @()
+    $at = Get-Commit $branchRef
+    if ($at) { $reached += @{ What = $branch; Commit = $at } }
     $was = Get-Pin
     if ($was -and $was.branch -eq $branch) { $reached += @{ What = "the pin ($pinPath)"; Commit = $was.commit } }
     $committed = Get-CommittedPin # (the file can be gone, or an older one)
@@ -309,10 +292,39 @@ function Invoke-Promote {
         }
     }
     foreach ($r in $reached) {
-        if ($r.Commit -ne $head -and (-not (Get-Commit $r.Commit) -or -not (Test-Ancestor $r.Commit $head))) {
-            throw "$($r.What) is at $(Get-Short $r.Commit), which is no part of the checked-out commit $(Get-Short $head): $branch only moves forward. Bring this checkout up to it first (git fetch $forkRemote, or git fetch <bundle> HEAD)"
-        }
+        $here = Get-Commit $r.Commit
+        if ($r.Commit -eq $Commit -or ($here -and (Test-Ancestor $r.Commit $Commit))) { continue }
+        # (A merge by hand runs the checkout's hooks, as $noHooks says.)
+        $next = if (-not $here) { "This engine checkout does not have it: git fetch $forkRemote, or git fetch <bundle> HEAD, then this again" }
+                else { "On $candidate (git switch -c $candidate, when there is none): git -c core.hooksPath=none merge $(Get-Short $r.Commit)" }
+        if ($here -and $Commit -eq (Get-Commit $candidateRef)) { $next += ". Or give up what only $candidate has: on $branch, git branch -m $candidate <another name>" }
+        throw "$($r.What) is at $(Get-Short $r.Commit), which is no part of $(Get-Short $Commit): $branch only moves forward. $next"
     }
+}
+
+function Invoke-Promote {
+    Assert-Clean '-Promote'
+    $current = Get-CurrentBranch
+    if ($current -ne $candidate -and $current -ne $branch) { throw "-Promote runs on $candidate (or on $branch, to write the pin of what is checked out); the checkout is on $current" }
+    $head = Get-Commit 'HEAD'
+    $old = Get-Commit $branchRef
+    # A shallow clone's bundle would lack what lies below its cut, and `git bundle verify` does not say so.
+    if ((Get-EngineGitLine @('rev-parse', '--is-shallow-repository')) -ne 'false') { throw '-Promote writes a backup of our whole line of commits, and this engine checkout is a shallow clone: git fetch --unshallow first' }
+    if ($Push) { Assert-Remote $forkRemote $forkRepository -ToPush }
+    Assert-NoneGoesBack $head # before the minutes that follow
+    # What the committed pin names was promoted, here or in another engine checkout. This one can still lack the branch, the backup and the
+    # push (they are not in this repository), and completing them says nothing new about the commit.
+    if ((Get-CommittedPin) -eq $head) { Write-Host "ENGINE_SYNC $(Get-Short $head) is what the committed pin names: promoted before; completing what is missing" }
+    else {
+        Write-Host 'ENGINE_SYNC comparing what -Build and ue_tests.ps1 -Full recorded, and every file of the engine with the commit (some minutes)'
+        $why = Get-EngineEvidenceProblem $root $head $Engine
+        if ($why) { throw "-Promote: $why" }
+    }
+    Update-Upstream # the pin names the newest upstream commit ours contains, which another checkout may have merged
+    if (-not (Get-Commit $upstreamRef)) { throw "no $upstreamRemote/$upstreamBranch in the engine checkout (git fetch $upstreamRemote $upstreamBranch)" }
+    $contained = (Get-EngineGitLine @('merge-base', $head, $upstreamRef))
+    $was = Get-Pin
+    if ($current -ne $branch) { Assert-NotElsewhere $branch }
     # The order, for a run that ends anywhere (killed, or refused): first the backup, of exactly the commit that was
     # checked, then the branch, then the pin, then the push. Each is done whole or not at all, a later one never stands
     # without the earlier ones, and running -Promote again completes what is missing.
@@ -402,6 +414,9 @@ function Invoke-ReportOrMerge {
     $oursCommit = if ($ours -eq $candidate) { $candidateCommit } else { $branchCommit }
     $base = (Get-EngineGitLine @('merge-base', $oursCommit, $target))
     $behind = [int](Get-EngineGitLine @('rev-list', '--count', "$oursCommit..$target"))
+    if ($behind -eq 0 -and $Upstream -and ($has = Get-EngineGitLine @('merge-base', $oursCommit, $upstreamRef)) -ne $target) {
+        throw "$ours contains upstream through $(Get-Short $has) already, which is newer than $(Get-Short $target), and a merge takes nothing out$(if ($ours -eq $candidate) { ". To begin again without what it took: git switch $branch, git branch -m $candidate <another name>, then this again" })"
+    }
     $oursFiles = @(Invoke-EngineGit @('diff', '--no-renames', '--name-only', $base, $oursCommit))
     $theirFiles = @{}
     foreach ($f in @(Invoke-EngineGit @('diff', '--no-renames', '--name-only', $base, $target))) { $theirFiles[$f] = $true }
@@ -454,6 +469,7 @@ function Invoke-ReportOrMerge {
     $verseTemplates = @(Invoke-EngineGit @('ls-tree', '-r', '--name-only', $target, '--', 'Templates') | Where-Object { $_ -match '\.verse$' })
     if ($verseTemplates.Count) { Write-Host "ENGINE_SYNC SIGNAL Templates: $($verseTemplates.Count) Verse source files (first: $($verseTemplates[0])): a project template with Verse exists (a Verse pilot)" }
 
+    Assert-NoneGoesBack $oursCommit
     if (-not $Merge) {
         if ($behind -eq 0) { Write-Host "ENGINE_SYNC verdict=UP_TO_DATE$(if ($head -ne $oursCommit) { " ($ours, which is not what is checked out); next: -Merge, which checks it out" })"; exit 0 }
         # A trial merge in git's object store: no file in the checkout is touched. Files both sides changed are read
@@ -474,8 +490,8 @@ function Invoke-ReportOrMerge {
     Assert-Clean '-Merge'
     $current = Get-CurrentBranch
     if ($current -ne $branch -and $current -ne $candidate) { throw "-Merge starts from $branch or $candidate; the checkout is on $current" }
-    # (With nothing to merge the checkout can still be on the other of the two: -Build builds what is checked out.)
-    if ($behind -eq 0 -and $head -eq $oursCommit) { Write-Host 'ENGINE_SYNC verdict=UP_TO_DATE (nothing to merge)'; exit 0 }
+    # (With nothing to merge the checkout can still be on the other of the two: -Build builds what is checked out, and a commit of our own goes on the candidate.)
+    if ($behind -eq 0 -and $current -eq $candidate -and $head -eq $oursCommit) { Write-Host 'ENGINE_SYNC verdict=UP_TO_DATE (nothing to merge)'; exit 0 }
     # Git overwrites a changed file whose time and size are the old ones (a repair that was put there by a copy which keeps the time), as its status does not see it.
     Write-Host 'ENGINE_SYNC reading every tracked file of the engine, to compare it with the commit (a minute or two)'
     $unseen = Get-UnseenChange $Engine
