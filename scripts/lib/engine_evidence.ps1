@@ -279,7 +279,11 @@ function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
         try { $sums = [EngineEvidence.Files]::Sha1(@($Names | ForEach-Object { "\\?\$Engine\$_".Replace('/', '\') })) } catch { throw $_.Exception.GetBaseException().Message }
         for ($i = 0; $i -lt $Names.Count; $i++) {
             $name = "\\?\$Keep\$($Names[$i])".Replace('/', '\')
-            if ($downloads.Contains($sums[$i]) -or [IO.File]::Exists($name)) { continue } # (there already: the same file under the same name)
+            if ($downloads.Contains($sums[$i])) { continue }
+            if ([IO.File]::Exists($name)) { # listed twice; or another file, whose name differs in case only, which not every folder tells apart
+                if ([EngineEvidence.Files]::Sha1(@($name))[0] -eq $sums[$i]) { continue }
+                throw "$($Names[$i]) has other bytes than the file of that name that was put into $Keep already: GitDependencies is not run, it could take the only copy. Move the file out of the engine"
+            }
             $file = "\\?\$Engine\$($Names[$i])".Replace('/', '\')
             if ($Copy) { $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($name)); [IO.File]::Copy($file, $name) } else { [EngineEvidence.Files]::Keep($file, $name) }
         }
@@ -387,9 +391,10 @@ function Get-ProjectState([string]$Root) {
                 $null = Read-Git $repository 'add', '--all', '--', '.'
             }
             $null = Read-Git $repository (@('add', '--all', '--force', '--', '.') + @($apart | ForEach-Object { ":(exclude,glob)$_" }))
-            # A repository of its own in here (a plugin somebody cloned) is one entry, its commit, whatever its files are.
-            $nested = @((Read-Git $repository 'ls-files', '--stage') -match '^160000 ')
-            if ($nested) { return & $because "$repository holds a repository of its own, whose files git does not compare: $(($nested[0] -split "`t", 2)[1])" }
+            # A repository of its own in here (a plugin somebody cloned) is one entry, its commit, whatever its files are; a symbolic link is
+            # its target's name, whatever that holds.
+            $nested = @((Read-Git $repository 'ls-files', '--stage') -match '^1[26]0000 ')
+            if ($nested) { return & $because "$repository holds $(if ($nested[0][1] -eq '6') { 'a repository of its own, whose files' } else { 'a symbolic link, whose target''s content' }) git does not compare: $(($nested[0] -split "`t", 2)[1])" }
             foreach ($file in $(if ($repository -ne $Root) { $unknown })) { # byte for byte, as build.rs reads these: with other line ends they are another exporter too
                 $stream = [IO.File]::OpenRead("\\?\$repository\$file".Replace('/', '\'))
                 $sha = [Security.Cryptography.SHA256]::Create()

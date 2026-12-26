@@ -365,7 +365,7 @@ included, the pin and the documents aside (`docs/`, every `.md` file, the record
 when they are others by then, because the pin says that these files work on that engine. (The build's does not: `-Full` builds
 this repository's part itself.) Files that git ignores count too, because UnrealBuildTool and cargo compile a source file whatever
 `.gitignore` says; what is built, prepared, cached or set per machine is left out by its place (the list is in the script; none of what
-is compared comes into the repository's object store), and a
+is compared comes into the repository's object store; with a symbolic link or a repository among them there is no record, because git does not compare what those hold), and a
 StarBreaker that lies here without its `.git` is compared like the rest. As a repository of its own it counts with its commit, its
 documents, the names and very bytes of its uncommitted new files, and whether git calls it clean too: the exporter's identity, compiled in and part of every cache key, is made of them. NVIDIA's plugins are the exception, which git
 ignores and both projects compile. They must be what `scripts/install_dlss.ps1` of this checkout installs (their digests are in

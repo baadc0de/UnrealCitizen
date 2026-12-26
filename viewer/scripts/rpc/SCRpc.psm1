@@ -57,14 +57,11 @@ function Find-SCFfmpeg {
     $null
 }
 
-# The process that listens on the port on this machine: whom Invoke-SC reaches. (Asked of Windows, not of /health: a viewer that is loading
-# answers late.) One on 127.0.0.1 has it before one that listens on every address, which Windows allows beside it.
-function Get-SCPortOwner([int]$Port) {
-    $listeners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
-    foreach ($addresses in @('127.0.0.1'), @('0.0.0.0', '::')) {
-        $owners = @($listeners | Where-Object { $_.LocalAddress -in $addresses } | ForEach-Object { [int]$_.OwningProcess } | Select-Object -Unique)
-        if ($owners) { return $owners }
-    }
+# The process that listens on the port at 127.0.0.1. (Asked of Windows, not of /health: a viewer that is loading answers late.) The harness
+# listens there and nowhere else, so who listens on every address, which Windows allows beside it, is no viewer.
+function Get-SCPortOwner([int]$Port, [string[]]$At = '127.0.0.1') {
+    Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -in $At } |
+        ForEach-Object { [int]$_.OwningProcess } | Select-Object -Unique
 }
 
 # A process started here, and the game that it started when it is a package's bootstrap executable (of the same name). Not what else it
@@ -88,7 +85,7 @@ function Start-SCProcess {
     # else's viewer. One that does not get it, or does not come up, is ended, and Invoke-SC calls whom it called before.
     param([Parameter(Mandatory)][string]$FilePath, [Parameter(Mandatory)][string[]]$ArgumentList, [Parameter(Mandatory)][int]$Port,
           [string]$WindowStyle = 'Minimized', [string]$WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath, [int]$StartTimeoutSec = 300)
-    $taken = @(Get-SCPortOwner $Port)
+    $taken = @(Get-SCPortOwner $Port '127.0.0.1', '0.0.0.0') # (the second can keep the harness from listening)
     if ($taken) { throw "port $Port is taken by process $($taken -join ', '): nothing was started. Stop that one, or pass another -Port" }
     # (A caller's $ErrorActionPreference does not reach into a module: without the catch this would go on after an error.)
     try { $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -WindowStyle $WindowStyle -WorkingDirectory $WorkingDirectory -ErrorAction Stop } catch { throw }
