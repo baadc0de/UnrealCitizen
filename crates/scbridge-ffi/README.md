@@ -138,7 +138,10 @@ panic-hook text goes to stderr; execution survives and returns status 3.
 `bulb_radius_m`, optional `plane_width_m` / `plane_height_m`, `shadow_casting`,
 optional `max_shadow_cast_distance_m`, `affects_this_area_only`, `affect_gi`,
 `attenuation_tweak`, optional `plane_softness`, optional `fade_min_distance_m` /
-`fade_max_distance_m`, optional signed `importance`, and `glow_multiplier`.
+`fade_max_distance_m`, optional signed `importance`, and `glow_multiplier`; since
+cache format 48 also `affects_objects`, `affects_fog`, `focused_beam` and `fov_deg`
+(null when unknown), and `authored_color` in each state, whose `color` is then
+that of its temperature with `use_temperature`.
 Distances are metres; unknown optional values are null and authored zeroes are
 preserved. Sparse components inherit every missing attribute (including nested
 states) from the entity class's DataCore `LightComponentParams` at export time.

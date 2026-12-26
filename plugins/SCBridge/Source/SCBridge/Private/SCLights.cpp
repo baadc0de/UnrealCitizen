@@ -112,9 +112,31 @@ UMaterialInstanceDynamic* GoboMaterial(ASCVehicle* Vehicle, UMaterialInterface* 
     return MID;
 }
 } // namespace
+bool FSCLights::LightsSurfaces(const TSharedPtr<FJsonObject>& Light)
+{
+    bool bAffectsObjects = true;
+    if (Light->TryGetBoolField(TEXT("affects_objects"), bAffectsObjects) && !bAffectsObjects) return false;
+    return LightString(Light, TEXT("light_type")) != TEXT("Projector") || !LightString(Light, TEXT("projector_texture")).IsEmpty();
+}
+double FSCLights::BeamLengthM(const TSharedPtr<FJsonObject>& Light)
+{
+    bool bFocused = false;
+    const double HalfFov = LightNumber(Light, TEXT("outer_angle"), 0.5 * LightNumber(Light, TEXT("fov_deg"), -1)); // null for FOV 0
+    if (!Light->TryGetBoolField(TEXT("focused_beam"), bFocused) || !bFocused || HalfFov < 0 ||
+        LightString(Light, TEXT("semantic_light_kind")) != TEXT("spot"))
+        return 0;
+    return FSCStarEngine::BeamLength(LightNumber(Light, TEXT("bulb_radius_m")), HalfFov);
+}
+FSCLights::FDistanceLaw FSCLights::DistanceLaw(const TSharedPtr<FJsonObject>& Light)
+{
+    const double Tweak = LightNumber(Light, TEXT("attenuation_tweak"), 1.0);
+    if (const double Beam = BeamLengthM(Light); Beam > 0 && Tweak > 0) return {0, FMath::Max(Beam, FSCStarEngine::MinBulbM) / Tweak};
+    const double Bulb = FMath::Max(LightNumber(Light, TEXT("bulb_radius_m")), FSCStarEngine::MinBulbM);
+    return {Bulb, FSCStarEngine::Get().AttenuationOffset(Bulb, Tweak)};
+}
 UClass* FSCLights::ComponentClass(const TSharedPtr<FJsonObject>& Light)
 {
-    if (LightString(Light, TEXT("transform_basis")) != TEXT("cryengine_z_up")) return nullptr;
+    if (LightString(Light, TEXT("transform_basis")) != TEXT("cryengine_z_up") || !LightsSurfaces(Light)) return nullptr;
     const FString Kind = LightString(Light, TEXT("semantic_light_kind"));
     if (Kind == TEXT("point")) return UPointLightComponent::StaticClass();
     if (Kind == TEXT("spot")) return USpotLightComponent::StaticClass();
@@ -142,22 +164,23 @@ double FSCLights::StateCandela(const TSharedPtr<FJsonObject>& Light, const TShar
 {
     if (!HasAuthoredModel(Light))
         return FMath::Max(0., LightNumber(State, TEXT("intensity_candela_proxy"), LightNumber(Light, TEXT("intensity_candela_proxy"))));
-    // The game renderer's light model (FSCStarEngine, viewer/verification/WP-U3b.md §13): the authored intensity is the
-    // brightness (scene units, Lambert pi folded in) reached 1 m from the bulb surface, falling off as
-    // GetPhysicalLightAttenuation; planar lights carry it as the plane's luminance.
+    // The game renderer's light model (FSCStarEngine; docs/work-packages/WP-L3-light-range-fade.md): the authored intensity
+    // (scene units, Lambert pi folded in) scaled by the client for the bulb, falling off as GetPhysicalLightAttenuation; for
+    // planar lights the same scale for the panel's size gives its luminance.
     const FSCStarEngine& Game = FSCStarEngine::Get();
     const double Raw = FMath::Max(0., LightNumber(State, TEXT("intensity_raw"), LightNumber(Light, TEXT("intensity_raw"))));
     if (LightString(Light, TEXT("semantic_light_kind")) == TEXT("area"))
         return Game.PlanarCandela(Raw, FMath::Max(0., LightNumber(Light, TEXT("plane_width_m"))),
                                   FMath::Max(0., LightNumber(Light, TEXT("plane_height_m"))));
-    return Game.PointCandela(Raw, FMath::Max(0., LightNumber(Light, TEXT("bulb_radius_m"))),
-                             LightNumber(Light, TEXT("attenuation_tweak"), 1.0));
+    const double Beam = BeamLengthM(Light);
+    return Game.PointCandela(Raw, Beam > 0 ? Beam : LightNumber(Light, TEXT("bulb_radius_m")), LightNumber(Light, TEXT("attenuation_tweak"), 1.0));
 }
 void FSCLights::MakeProjector(USpotLightComponent* Spot, double HalfFovDeg)
 {
     Spot->SetShape(ESpotLightShape::SquareFrustum);
-    Spot->SetOuterConeAngle(float(HalfFovDeg));
-    Spot->SetInnerConeAngle(float(HalfFovDeg)); // unused by the square frustum; no cone falloff in the game either
+    const float Angle = float(FMath::Clamp(HalfFovDeg, FSCStarEngine::MinHalfFovDeg, FSCStarEngine::MaxHalfFovDeg));
+    Spot->SetOuterConeAngle(Angle);
+    Spot->SetInnerConeAngle(Angle); // unused by the square frustum; no cone falloff in the game either
     Spot->SetLightFunctionAddress(ELightFunctionAddress::Border);
 }
 UMaterialInterface* FSCLights::GoboLightFunction(ASCVehicle* Vehicle, UTexture2D* Texture)

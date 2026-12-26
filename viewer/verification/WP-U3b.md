@@ -100,7 +100,7 @@ nothing measurable under MegaLights (b vs c). MegaLights' denoiser is included i
   WP-U2's `GlowToEmissive` (10 units per Glow) was tuned to the old fixed exposure; under auto
   exposure emissives read 0.6–1 stop brighter on sun-lit exteriors and 1.3 stops dimmer in the Cutlass bay.
   (Superseded by §13.3: emissive strength is cd/m² from the game's glow rule; `GlowToEmissive` is gone.)
-- **Spot cones.** Authored 90° half-angles (180° projector FOV) are clamped by UE to 88.9°.
+- **Spot cones.** Authored 90° half-angles (180° projector FOV) are clamped by UE to 88.9° (since WP-L3 part 4 to the client's 87.5°).
 - **Rect lights.** `Planar` lights → rect lights at the UE default 64×64 cm source size; the
   emitter size (`planeWidth`/`planeHeight`) is not exported.
 - **Gladius reference.** Hull, livery and decals are unchanged by MegaLights (sun-lit; compare
@@ -885,6 +885,9 @@ submodule unchanged (`1f8993a4`), cache format still 16.
   cvars the executable registers). The validator applies the same domain rules as the loader.
 
 ### 13.2 Light intensity (H-SE, replaces H-CE of §11.2)
+
+**Replaced on 2026-12-26** by what the client does (WP-L3 part 4): the two inferences below about its half were wrong for tweaks other
+than 1 and for planar lights.
 
 - One unit of scene colour is `HDR_LUMINANCE_SCALE` = **1000 cd/m²** (`common.cfib`).
 - Point and projector lights attenuate with `GetPhysicalLightAttenuation`

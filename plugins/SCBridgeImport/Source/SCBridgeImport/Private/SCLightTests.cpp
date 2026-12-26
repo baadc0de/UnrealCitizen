@@ -213,8 +213,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightAuthoredModel, "SCBridge.Lights.Authore
 bool FSCLightAuthoredModel::RunTest(const FString&)
 {
     const FAuthoredShadowRule AuthoredShadows;
-    // Synthetic lights (not game data). Point / spot: pi * unit * I * (1 + bulb / tweak)^2; planar: pi * unit * I * w * h,
-    // unit = the scene unit in cd/m2 from the extracted fixture.
+    // Synthetic lights (not game data). Point / spot: pi * unit * I * ((1 + bulb) / tweak)^2; planar: pi * unit * I * (1 + 1 / s)^2
+    // * w * h with s = (w + h) / 4, unit = the scene unit in cd/m2 from the extracted fixture.
     const double Unit = UE_DOUBLE_PI * FSCStarEngine::Get().SceneUnitNits;
     auto* MegaLights = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MegaLights.EnableForProject"));
     const int32 Previous = MegaLights->GetInt();
@@ -233,17 +233,19 @@ bool FSCLightAuthoredModel::RunTest(const FString&)
     Instance.LightJson.Add(TEXT(R"({"name":"Legacy","semantic_light_kind":"point","transform_basis":"cryengine_z_up","radius_m":3,"intensity_candela_proxy":25})"));
     Instance.LightJson.Add(FString::Printf(TEXT(R"({"name":"Tweaked","semantic_light_kind":"spot",%s,"intensity_raw":2,"bulb_radius_m":0.1,"attenuation_tweak":0.25,"shadow_casting":false,"outer_angle":40,"inner_angle":30})"), Common));
     Instance.LightJson.Add(FString::Printf(TEXT(R"({"name":"NoBulb","semantic_light_kind":"point",%s,"intensity_raw":2,"bulb_radius_m":0,"shadow_casting":false})"), Common));
+    Instance.LightJson.Add(TEXT(R"({"name":"Thin","semantic_light_kind":"area","transform_basis":"cryengine_z_up","radius_m":3,"plane_width_m":0.5,"plane_height_m":0.001,"intensity_raw":2,"bulb_radius_m":0,"shadow_casting":false})"));
     FSCLightImporter::Build(Source, Instance, Vehicle, Vehicle->GetRootComponent(), Helper, Warnings);
-    TestEqual(TEXT("six components"), Vehicle->Lights.Num(), 6);
+    if (!TestEqual(TEXT("seven components"), Vehicle->Lights.Num(), 7)) return false;
     const auto Candela = [&](int32 Index) { return double(Vehicle->Lights[Index]->Intensity); };
     TestEqual(TEXT("point: reached 1 m from the bulb surface"), Candela(0), Unit * 2.0 * FMath::Square(1.1), Unit * 1e-5);
     TestEqual(TEXT("point: small bulb"), Candela(1), Unit * 2.0 * FMath::Square(1.01), Unit * 1e-5);
-    TestEqual(TEXT("planar: luminance pi * I over the plane"), Candela(2), Unit * 2.0 * 0.5 * 0.2, Unit * 1e-5);
+    TestEqual(TEXT("planar: luminance pi * I * (1 + 1 / 0.175)^2 over the plane"), Candela(2), Unit * 2.0 * FMath::Square(1 + 1 / 0.175) * 0.5 * 0.2, Unit * 1e-5);
     TestEqual(TEXT("legacy packages keep the proxy"), Candela(3), 25.0, 0.001);
-    TestEqual(TEXT("attenuation tweak scales the bulb term"), Candela(4), Unit * 2.0 * FMath::Square(1.0 + 0.1 / 0.25), Unit * 1e-5);
-    TestEqual(TEXT("no bulb: the authored intensity at 1 m"), Candela(5), Unit * 2.0, Unit * 1e-5);
+    TestEqual(TEXT("the attenuation tweak divides 1 + bulb"), Candela(4), Unit * 2.0 * FMath::Square(1.1 / 0.25), Unit * 1e-4);
+    TestEqual(TEXT("no bulb: the client's smallest"), Candela(5), Unit * 2.0 * FMath::Square(1.002), Unit * 1e-5);
     TestEqual(TEXT("bulb is the source radius (cm)"), double(Cast<UPointLightComponent>(Vehicle->Lights[0])->SourceRadius), 10.0, 0.001);
     TestEqual(TEXT("plane is the rect source (cm)"), double(Cast<URectLightComponent>(Vehicle->Lights[2])->SourceWidth), 50.0, 0.001);
+    TestEqual(TEXT("a thin panel: the client's smallest side (cm)"), double(Cast<URectLightComponent>(Vehicle->Lights[6])->SourceHeight), 0.4, 1e-6);
     // GetPhysicalLightAttenuation is the engine fork's bulb offset law (WP-E1 E1-2): candela / (max(d, b) + c)^2 with the
     // bulb b and the tweak's distance offset c = b (1 - tweak) / tweak, both in cm, on authored point and spot lights.
     const auto* Bulb = Cast<ULocalLightComponent>(Vehicle->Lights[0]);
@@ -256,9 +258,8 @@ bool FSCLightAuthoredModel::RunTest(const FString&)
     TestEqual(TEXT("tweak offset is carried (cm)"), double(Tweaked->AttenuationDistanceOffset), 30.0, 0.001);
     TestEqual(TEXT("planar: UE's area law"), Cast<ULocalLightComponent>(Vehicle->Lights[2])->DistanceAttenuation, ELightDistanceAttenuation::Default);
     TestEqual(TEXT("legacy packages: UE's law"), Cast<ULocalLightComponent>(Vehicle->Lights[3])->DistanceAttenuation, ELightDistanceAttenuation::Default);
-    TestEqual(TEXT("no bulb: no bulb offset law"), Cast<ULocalLightComponent>(Vehicle->Lights[5])->DistanceAttenuation, ELightDistanceAttenuation::Default);
-    // SoftSourceRadius keeps its UE meaning (the soft specular radius); the importer leaves it alone.
-    TestEqual(TEXT("soft source radius untouched"), double(Cast<UPointLightComponent>(Vehicle->Lights[4])->SoftSourceRadius), 0.0, 1e-9);
+    TestEqual(TEXT("no bulb: the smallest bulb (cm)"), double(Cast<ULocalLightComponent>(Vehicle->Lights[5])->AttenuationBulbRadius), 0.2, 1e-6);
+    TestEqual(TEXT("only a SoftOmni has a soft source"), double(Cast<UPointLightComponent>(Vehicle->Lights[4])->SoftSourceRadius), 0.0, 1e-9);
     // GetLightForcedDistanceFade is every local light's range fade: the squared linear tail over the fixture's fraction.
     for (int32 I = 0; I < 6; ++I)
     {
@@ -275,7 +276,91 @@ bool FSCLightAuthoredModel::RunTest(const FString&)
     return true;
 }
 
-// What the renderer draws of a planar light: its luminance, pi * unit * I. The component's intensity (candela: luminance times
+// The illuminance real lights give a facing surface, in the game, at 1, 5 and 20 m: worked out from the client's and the shaders'
+// formulas apart from this code (WP-R5 light audit, 2026-12-26). Records reduced to what the light model reads.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightGameNumbers, "SCBridge.Lights.GameNumbers",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLightGameNumbers::RunTest(const FString&)
+{
+    struct FCase
+    {
+        const TCHAR* Name;
+        const TCHAR* Record;
+        double Lux[3];
+    };
+    const FCase Cases[] = {
+        {TEXT("C2 headlight"),
+         TEXT(R"("light_type":"Projector","semantic_light_kind":"spot","projector_texture":"gobo.png","focused_beam":true,"outer_angle":30,"intensity_raw":0.5,"bulb_radius_m":0.05,"attenuation_tweak":0.004,"radius_m":2500)"),
+         {225900, 163200, 66800}},
+        {TEXT("Cutlass Black headlight"),
+         TEXT(R"("light_type":"Projector","semantic_light_kind":"spot","projector_texture":"gobo.png","focused_beam":true,"outer_angle":30,"intensity_raw":0.5,"bulb_radius_m":0.05,"attenuation_tweak":0.006,"radius_m":1500)"),
+         {216300, 136400, 43450}},
+        {TEXT("hangar wall fill, not focused"),
+         TEXT(R"("light_type":"Projector","semantic_light_kind":"spot","projector_texture":"gobo.png","focused_beam":false,"outer_angle":45,"intensity_raw":0.3,"bulb_radius_m":0.1,"attenuation_tweak":0.05,"radius_m":110)"),
+         {54240, 9581, 951}},
+        {TEXT("hangar SoftOmni fill"),
+         TEXT(R"("light_type":"SoftOmni","semantic_light_kind":"point","intensity_raw":0.18,"bulb_radius_m":8,"attenuation_tweak":0.3,"radius_m":50)"),
+         {716, 716, 340}},
+    };
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    ON_SCOPE_EXIT { Vehicle->Destroy(); World->DestroyWorld(false); };
+    FSCFolderPackageSource Source(TEXT("/tmp"));
+    TArray<FString> Warnings; // the gobos are not in this package
+    FSCSceneInstance Instance;
+    for (const FCase& C : Cases)
+        Instance.LightJson.Add(FString::Printf(TEXT("{\"name\":\"%s\",\"transform_basis\":\"cryengine_z_up\",\"affects_objects\":true,%s}"), C.Name, C.Record));
+    FSCLightImporter::Build(Source, Instance, Vehicle, Vehicle->GetRootComponent(), [](const FString&) -> USceneComponent* { return nullptr; }, Warnings);
+    if (!TestEqual(TEXT("one component per light"), Vehicle->Lights.Num(), int32(UE_ARRAY_COUNT(Cases)))) return false;
+    for (int32 I = 0; I < Vehicle->Lights.Num(); ++I)
+    {
+        const auto* Light = Cast<UPointLightComponent>(Vehicle->Lights[I]);
+        if (!TestTrue(TEXT("a point or spot light with the bulb offset law"), Light && Light->DistanceAttenuation == ELightDistanceAttenuation::BulbOffset)) return false;
+        const double Metres[] = {1, 5, 20};
+        for (int32 D = 0; D < 3; ++D)
+        {
+            const double Range = Light->AttenuationRadius / 100.0;
+            const double Fade = FMath::Square(FMath::Clamp((1 - Metres[D] / Range) / double(Light->RangeFadeFraction), 0.0, 1.0));
+            const double Distance = FMath::Max(Metres[D], Light->AttenuationBulbRadius / 100.0) + Light->AttenuationDistanceOffset / 100.0;
+            TestEqual(FString::Printf(TEXT("%s: lux at %g m"), Cases[I].Name, Metres[D]), Light->Intensity / FMath::Square(Distance) * Fade, Cases[I].Lux[D], Cases[I].Lux[D] * 0.004);
+        }
+    }
+    const auto* Soft = Cast<UPointLightComponent>(Vehicle->Lights[3]);
+    TestEqual(TEXT("SoftOmni: no visible disc"), double(Soft->SourceRadius), 0.0, 1e-9);
+    TestEqual(TEXT("SoftOmni: the bulb widens the highlight (cm)"), double(Soft->SoftSourceRadius), 800.0, 1e-3);
+    // The wall strip's panel, 5 x 0.1 m with intensity 6: luminance pi * 1000 * 6 * 3.184 cd/m2.
+    TestEqual(TEXT("planar: far-field candela"), FSCStarEngine::Get().PlanarCandela(6, 5, 0.1), 30010.0, 30.0);
+    return true;
+}
+
+// The lights the game lights no surface with are left out: `affectsObjects` off, and a projector without a texture.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightNoSurface, "SCBridge.Lights.NoSurface",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLightNoSurface::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    ON_SCOPE_EXIT { Vehicle->Destroy(); World->DestroyWorld(false); };
+    FSCFolderPackageSource Source(TEXT("/tmp"));
+    TArray<FString> Warnings;
+    FSCSceneInstance Instance;
+    const TCHAR* Common = TEXT(R"("transform_basis":"cryengine_z_up","radius_m":3,"intensity_raw":2,"bulb_radius_m":0.1,"shadow_casting":true)");
+    for (const TCHAR* Light : {TEXT(R"("name":"Glow","semantic_light_kind":"point","light_type":"Omni","affects_objects":false)"),
+                               TEXT(R"("name":"NoTexture","semantic_light_kind":"spot","light_type":"Projector","outer_angle":40,"projector_texture":null)"),
+                               TEXT(R"("name":"Lit","semantic_light_kind":"point","light_type":"Omni","affects_objects":true)"),
+                               TEXT(R"("name":"Unknown","semantic_light_kind":"point","light_type":"Omni","affects_objects":null)")})
+        Instance.LightJson.Add(FString::Printf(TEXT("{%s,%s}"), Light, Common));
+    FSCLightImporter::Build(Source, Instance, Vehicle, Vehicle->GetRootComponent(), [](const FString&) -> USceneComponent* { return nullptr; }, Warnings);
+    if (!TestEqual(TEXT("two of the four light surfaces"), Vehicle->LightStates.Num(), 2)) return false;
+    TestEqual(TEXT("the one that says so"), Vehicle->LightStates[0].Name, FString(TEXT("Lit")));
+    TestEqual(TEXT("and the one that does not say"), Vehicle->LightStates[1].Name, FString(TEXT("Unknown")));
+    TestEqual(TEXT("no warnings"), Warnings.Num(), 0);
+    Vehicle->Manifest.Root = Instance;
+    TestTrue(TEXT("the verification expects the same lights"), FSCLights::Verify(Vehicle));
+    return true;
+}
+
+// What the renderer draws of a planar light: its luminance. The component's intensity (candela: luminance times
 // area) cannot show it: UE's 5.x engines divided by half the area and drew twice that, ue6-main divides by the area
 // (WP-U6 section 4). It needs a GPU session: a -nullrhi scene makes no proxies, and the engine does not export this one's class.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightPlanarLuminance, "SCBridge.Lights.PlanarLuminance",
@@ -299,8 +384,8 @@ bool FSCLightPlanarLuminance::RunTest(const FString&)
     FProxyTransform::Set(*Proxy, Panel->GetComponentTransform().ToMatrixNoScale(), Panel->GetComponentLocation());
     FLightRenderParameters P;
     Proxy->GetLightShaderParameters(P);
-    const double Luminance = UE_DOUBLE_PI * FSCStarEngine::Get().SceneUnitNits * 2.0;
-    TestEqual(TEXT("drawn at luminance pi * unit * I"), double(P.Color.G), Luminance * Panel->GetLightColor().G, Luminance * 1e-4);
+    const double Luminance = UE_DOUBLE_PI * FSCStarEngine::Get().SceneUnitNits * 2.0 * FMath::Square(1 + 1 / 0.175);
+    TestEqual(TEXT("drawn at luminance pi * unit * I * (1 + 1 / s)^2"), double(P.Color.G), Luminance * Panel->GetLightColor().G, Luminance * 1e-4);
     return true;
 }
 
@@ -404,6 +489,21 @@ bool FSCLightProjectorShape::RunTest(const FString&)
     const double R = Spot->AttenuationRadius;
     TestTrue(TEXT("square: the corner is inside the bounds"), Spot->AffectsBounds(FBoxSphereBounds(CornerDir * 0.5 * R - Lateral * 2.0, FVector(1), 1)));
     TestFalse(TEXT("square: past the corner is outside the bounds"), Spot->AffectsBounds(FBoxSphereBounds(CornerDir * 0.5 * R + Lateral * 0.05 * R, FVector(1), 1)));
+    // The client's limits, for the frustum and the beam length alike: many fills have FOV 180.
+    USpotLightComponent* Fill = NewObject<USpotLightComponent>(World);
+    FSCLights::MakeProjector(Fill, 90.0);
+    TestEqual(TEXT("FOV 180: the client's widest frustum"), double(Fill->OuterConeAngle), 87.5, 1e-6);
+    FSCLights::MakeProjector(Fill, 0.0);
+    TestEqual(TEXT("FOV 0: the client's narrowest frustum"), double(Fill->OuterConeAngle), 0.25, 1e-6);
+    const auto Beam = [](const TCHAR* Angles)
+    {
+        TSharedPtr<FJsonObject> J;
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(FString::Printf(TEXT(R"({"semantic_light_kind":"spot","focused_beam":true,"bulb_radius_m":0.05%s})"), Angles)), J);
+        return FSCLights::BeamLengthM(J);
+    };
+    TestEqual(TEXT("FOV 180: beam length"), Beam(TEXT(R"(,"outer_angle":90,"fov_deg":180)")), 0.05 / FMath::Tan(FMath::DegreesToRadians(87.5)), 1e-9);
+    TestEqual(TEXT("FOV 0: beam length"), Beam(TEXT(R"(,"outer_angle":null,"fov_deg":0)")), 0.05 / FMath::Tan(FMath::DegreesToRadians(0.25)), 1e-9);
+    TestEqual(TEXT("no field of view: no beam length"), Beam(TEXT("")), 0.0);
     // UE's limit stays: a 90-degree half-FOV is an infinite frustum.
     const float Wide = USpotLightComponent::GetClampedSquareFrustumHalfAngle(90.f);
     TestEqual(TEXT("limit: half-FOV clamped like UE's outer cone"), double(Wide), FMath::DegreesToRadians(88.9) + 0.001, 1e-6);

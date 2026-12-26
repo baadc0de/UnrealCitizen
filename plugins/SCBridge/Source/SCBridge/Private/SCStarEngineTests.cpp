@@ -139,9 +139,12 @@ bool FSCStarEngineRules::RunTest(const FString&)
     TestEqual(TEXT("glow: unit * factor * Glow^2"), S.GlowNits(2.0), 3600.0, 1e-9);
     TestEqual(TEXT("instance glow: unit * amount, linear"), S.InstanceGlowNits(2.0), S.SceneUnitNits * 2.0, 1e-9);
     TestEqual(TEXT("point: pi * unit * I * (1 + bulb)^2"), S.PointCandela(2, 0.5, 1), Pi * 100 * 2 * 2.25, 1e-9);
-    TestEqual(TEXT("point: the tweak divides the bulb"), S.PointCandela(2, 0.5, 0.25), Pi * 100 * 2 * 9.0, 1e-9);
-    TestEqual(TEXT("point: no bulb"), S.PointCandela(2, 0, 1), Pi * 100 * 2, 1e-9);
-    TestEqual(TEXT("planar: pi * unit * I * area"), S.PlanarCandela(2, 0.5, 0.2), Pi * 100 * 2 * 0.1, 1e-9);
+    TestEqual(TEXT("point: the tweak divides 1 + bulb"), S.PointCandela(2, 0.5, 0.25), Pi * 100 * 2 * 36.0, 1e-9);
+    TestEqual(TEXT("point: no bulb is the smallest bulb, 2 mm"), S.PointCandela(2, 0, 1), Pi * 100 * 2 * 1.002 * 1.002, 1e-9);
+    // s = (0.5 + 0.3) / 4 = 0.2: (1 + 1 / s)^2 = 36.
+    TestEqual(TEXT("planar: pi * unit * I * (1 + 1 / s)^2 * area"), S.PlanarCandela(2, 0.5, 0.3), Pi * 100 * 2 * 36 * 0.15, 1e-9);
+    TestEqual(TEXT("focused beam: bulb / tan(half FOV)"), FSCStarEngine::BeamLength(0.5, 45), 0.5, 1e-12);
+    TestEqual(TEXT("focused beam: the half FOV ends at 87.5 degrees"), FSCStarEngine::BeamLength(0.5, 90), 0.5 / FMath::Tan(FMath::DegreesToRadians(87.5)), 1e-12);
     // GetLightForcedDistanceFade: saturate((1 - d / R) / fraction)^2 (fraction 0.25 here).
     TestEqual(TEXT("range fade: full inside the fade band"), S.LightRangeFade(5, 10), 1.0, 1e-12);
     TestEqual(TEXT("range fade: full where the band starts"), S.LightRangeFade(7.5, 10), 1.0, 1e-12);
@@ -151,18 +154,18 @@ bool FSCStarEngineRules::RunTest(const FString&)
     TestEqual(TEXT("range fade: zero beyond the radius"), S.LightRangeFade(12, 10), 0.0, 1e-12);
     TestEqual(TEXT("range fade: no radius, no light"), S.LightRangeFade(1, 0), 0.0, 1e-12);
     // The tweak's distance offset c = bulb (1 - tweak) / tweak: the importer's far-field candela over (max(d, bulb) + c)^2
-    // is GetPhysicalLightAttenuation normalised to the authored intensity 1 m from the bulb surface, at every distance.
+    // is GetPhysicalLightAttenuation times the client's (1 + 1 / bulb)^2, at every distance.
     TestEqual(TEXT("offset: bulb (1 - tweak) / tweak"), S.AttenuationOffset(0.5, 0.25), 1.5, 1e-12);
     TestEqual(TEXT("offset: tweak 1 has none"), S.AttenuationOffset(0.5, 1), 0.0, 1e-12);
     TestEqual(TEXT("offset: tweak above 1 pulls it in"), S.AttenuationOffset(0.1, 2), -0.05, 1e-12);
-    TestEqual(TEXT("offset: no bulb, none"), S.AttenuationOffset(0, 0.3), 0.0, 1e-12);
+    TestEqual(TEXT("offset: no bulb is the smallest bulb"), S.AttenuationOffset(0, 0.25), 0.006, 1e-12);
     TestEqual(TEXT("offset: no falloff term, none"), S.AttenuationOffset(0.5, 0), 0.0, 1e-12);
     for (const double Tweak : {0.05, 0.3, 1.0, 2.0})
         for (const double Bulb : {0.05, 0.5, 8.0})
             for (const double D : {0.01, Bulb, 1.0, 10.0, 40.0})
             {
                 const auto Shader = [&](double X) { return 1.0 / FMath::Square(FMath::Max(Tweak * X / Bulb - Tweak, 0.0) + 1.0); };
-                const double Game = Pi * 100 * 2 * Shader(D) / Shader(Bulb + 1); // 1 m from the bulb surface, 100 = unit
+                const double Game = Pi * 100 * 2 * FMath::Square(1 + 1 / Bulb) * Shader(D); // 100 = unit
                 const double Mapped = S.PointCandela(2, Bulb, Tweak) / FMath::Square(FMath::Max(D, Bulb) + S.AttenuationOffset(Bulb, Tweak));
                 TestEqual(FString::Printf(TEXT("offset reproduces the shader (bulb %g, tweak %g, d %g)"), Bulb, Tweak, D), Mapped, Game, Game * 1e-9);
             }
