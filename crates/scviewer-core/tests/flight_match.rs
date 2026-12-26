@@ -16,7 +16,8 @@ use uc_pack::{Body, Bundle, Pack};
 
 const HULLS: [&str; 3] = ["CRUS_Starlifter_C2", "DRAK_Golem", "AEGS_Gladius"];
 
-/// The ship's encoded simulation pack: an empty vehicle frame and the real flight section.
+/// The ship's encoded simulation pack: an empty vehicle frame, the real flight and quantum sections, and the inert
+/// landing and interior sections a session requires of a ship.
 fn pack(f: &uc_pack::flight::Flight, q: &uc_pack::Quantum) -> Vec<u8> {
     let empty = Pack {
         frame: "ship".into(),
@@ -30,7 +31,7 @@ fn pack(f: &uc_pack::flight::Flight, q: &uc_pack::Quantum) -> Vec<u8> {
         Bundle::single("ship", Body::Flight(f.clone())),
         Bundle::single("ship", Body::Quantum(q.clone())),
     ])
-    .and_then(|b| b.encode())
+    .and_then(|b| uc_rules::landing::with_inert_sections(b).encode())
     .unwrap()
 }
 
