@@ -93,7 +93,7 @@ private:
     void Unpin(const FString& Directory);
     void Reclaim(const FString& Generation);
     void AfterGarbagePurge();
-    void LoadIndex();
+    bool LoadIndex();
     bool FlushLocked();
     void Remove(const FString& Key);
     void Trim();

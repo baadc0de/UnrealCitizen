@@ -9,6 +9,7 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
+#include "SCImportLog.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/UObjectGlobals.h"
 #if PLATFORM_WINDOWS
@@ -64,11 +65,10 @@ FSCProcessedCache::FSCProcessedCache(FString InRoot, int64 InCapBytes)
 #endif
     const FString RootKey = Key(TEXT("root"), LockPath);
     Owner = MakeUnique<FSystemWideCriticalSection>(TEXT("SCProcessedCache-") + RootKey);
-    if (!Owner->IsValid() || !IFileManager::Get().MakeDirectory(*Root, true)) return;
+    if (!Owner->IsValid() || !IFileManager::Get().MakeDirectory(*Root, true) || !LoadIndex()) return;
     bEnabled = true;
     Mount = TEXT("/SCProcessedCache_") + RootKey.Left(16) + TEXT("/");
     FPackageName::RegisterMountPoint(Mount, Root / TEXT(""));
-    LoadIndex();
     Trim();
     PostPurge = FCoreUObjectDelegates::GetPostPurgeGarbageDelegate().AddRaw(this, &FSCProcessedCache::AfterGarbagePurge);
 }
@@ -118,15 +118,23 @@ bool FSCProcessedCache::FileDigest(const FString& Path, int64 ExpectedSize, FStr
     return true;
 }
 
-void FSCProcessedCache::LoadIndex()
+// False when the manifest is there but cannot be read (another program holds it): the cache is then off for this run.
+// An empty index would delete every entry here, and the next Flush would replace the intact manifest.
+bool FSCProcessedCache::LoadIndex()
 {
+    const FString Path = Root / ManifestName;
+    const bool bStored = IFileManager::Get().FileExists(*Path);
     FString Data;
     TSharedPtr<FJsonObject> Index;
     int32 Version = 0;
     const TSharedPtr<FJsonObject>* Stored = nullptr;
     TSet<FString> Referenced;
-    if (FFileHelper::LoadFileToString(Data, *(Root / ManifestName)) &&
-        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Data), Index) && Index &&
+    if (bStored && !FFileHelper::LoadFileToString(Data, *Path))
+    {
+        UE_LOG(LogSCImport, Warning, TEXT("PROCESSED_CACHE off for this run: %s cannot be read; nothing deleted"), *Path);
+        return false;
+    }
+    if (bStored && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Data), Index) && Index &&
         Index->TryGetNumberField(TEXT("version"), Version) && Version == ManifestVersion &&
         Index->TryGetObjectField(TEXT("entries"), Stored))
     {
@@ -167,9 +175,15 @@ void FSCProcessedCache::LoadIndex()
     }
     TArray<FString> Directories;
     IFileManager::Get().FindFiles(Directories, *(Root / TEXT("*")), false, true);
+    int32 Removed = 0;
     for (const FString& Dir : Directories)
-        if (IsHex(Dir, 32) && !Referenced.Contains(Dir))
-            IFileManager::Get().DeleteDirectory(*(Root / Dir), false, true);
+        if (IsHex(Dir, 32) && !Referenced.Contains(Dir) &&
+            IFileManager::Get().DeleteDirectory(*(Root / Dir), false, true))
+            ++Removed;
+    if (Removed > 0)
+        UE_LOG(LogSCImport, Display, TEXT("PROCESSED_CACHE removed=%d kept=%d manifest=%s"), Removed, Entries.Num(),
+            Stored ? TEXT("read") : bStored ? TEXT("unusable") : TEXT("missing"));
+    return true;
 }
 
 bool FSCProcessedCache::FlushLocked()
