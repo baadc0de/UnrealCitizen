@@ -1,0 +1,141 @@
+# What a gate of scripts/nightly.ps1 calls that no other script has. Each gate runs in a PowerShell of its own, whose first lines set $root,
+# $engine and $out (the folder of the run) and load this file. A gate fails by throwing or by its exit code.
+. "$PSScriptRoot\editor.ps1"
+$binaries = "$engine\Engine\Binaries\Win64"
+
+function Invoke-Checked([scriptblock]$Call) {
+    $global:LASTEXITCODE = 9009 # (what cannot be started sets none)
+    & $Call
+    if ($global:LASTEXITCODE -ne 0) { throw "exit $global:LASTEXITCODE`: $("$Call".Trim())" }
+}
+
+function Build-Target([string]$Target, [string]$Project) {
+    $of = @(if ($Project) { "-Project=$root\$Project" })
+    Invoke-Checked { & "$engine\Engine\Build\BatchFiles\Build.bat" $Target Win64 Development @of -WaitMutex }
+}
+
+# The libraries that the editors link, and the engine's own targets.
+function Build-Engine {
+    foreach ($script in 'game\scripts\build_ucsim.ps1', 'scripts\build_ffi.ps1') { Invoke-Checked { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\$script" -NoHeaderWrite } }
+    foreach ($target in 'ShaderCompileWorker', 'UnrealEditor') { Build-Target $target }
+}
+
+# The engine in the shared checkout has to be the commit that this repository names, with no file changed and no source file added: another one's results say nothing about it.
+function Assert-EngineAtPin {
+    $ErrorActionPreference = 'Continue' # (git's exit code counts, not what it writes to its error stream)
+    $pin = (Get-Content -Raw -LiteralPath "$root\scripts\engine_pin.json" | ConvertFrom-Json).commit
+    $head = [string](Invoke-Checked { & git -C $engine rev-parse HEAD })
+    if ($head -ne $pin) { throw "the engine is at $head, scripts/engine_pin.json names $pin" }
+    $changed = @(Invoke-Checked { & git -C $engine status --porcelain --untracked-files=no })
+    $changed += @(Invoke-Checked { & git -C $engine ls-files --others --exclude-standard -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.ixx' '*.h' '*.hpp' '*.inl' '*.inc' '*.rc' '*.ispc' '*.isph' '*.proto' '*.cs' '*.usf' '*.ush' })
+    if ($changed) { throw "$($changed.Count) files of the engine are changed or new (first: $($changed[0].Trim()))" }
+    "engine $pin"
+}
+
+# NVIDIA's plugins, which are in no repository, as this commit names them.
+function Assert-Dlss {
+    . "$root\scripts\lib\dlss.ps1"
+    $problem = Get-DlssProblem $root
+    if ($problem) { throw "$problem (scripts/install_dlss.ps1, in $root)" }
+}
+
+# An ordinary prep: what is up to date stays.
+function Invoke-Prep([string]$Scenario) {
+    $log = "$out\prep-$Scenario.editor.log"
+    $run = Invoke-Editor -Editor "$binaries\UnrealEditor-Cmd.exe" -Log $log -TimeoutMin 180 -Arguments (@("$root\game\UnrealCitizen.uproject", '-run=SCPrepare', "-Scenario=$Scenario",
+        '-AllowCommandletRendering', '-unattended', '-nosplash', "-abslog=$log") | ForEach-Object { Format-EditorArg $_ })
+    $run.Text -split "`r?`n" -match 'SC_PREPARE'
+    if ($run.ExitCode -ne 0 -or $run.Text -notmatch 'SC_PREPARE_DONE scenario=') { throw "prep of $Scenario failed: exit $($run.ExitCode), $log" }
+}
+
+# The one figure of the cost table that has a limit, which its row names (WP-F8 section 10 "Cost"). Without the row it was not measured.
+function Assert-WalkerCost {
+    $row = Select-String -LiteralPath "$out\cost.txt" -Pattern '^WALKER_TICK_COST_US .*p99 ([\d.]+), .*\(target ([\d.]+)\)' | Select-Object -First 1
+    if (-not $row) { throw 'the cost of a walker was not measured' }
+    $p99, $limit = $row.Matches[0].Groups[1..2] | ForEach-Object { [double]::Parse($_.Value, [Globalization.CultureInfo]::InvariantCulture) }
+    if ($p99 -gt $limit) { throw "a walker costs $p99 us per tick (p99), the limit is $limit" }
+    "a walker costs $p99 us per tick (p99), within $limit"
+}
+
+# game/scripts/sim-tests.ps1 passes, too, when a group of tests gave no result or a test ended early for want of something. (Its -RequireWitness refuses the one
+# that needs a scenario as well, and that has a gate of its own: grants.)
+function Assert-SimWitness([string]$Folder) {
+    $runs = @(Get-Content -Raw -LiteralPath "$Folder\summary.json" | ConvertFrom-Json | ForEach-Object { $_ })
+    if ($runs.Count -ne 2) { throw "$($runs.Count) runs instead of 2" }
+    foreach ($run in $runs) {
+        $lacks = @($run.groups_without_result) + @($run.prerequisite_exits | Where-Object { $_ -and $_ -ne 'UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar' }) | Where-Object { $_ }
+        if ($lacks) { throw "run $($run.run) did not check: $($lacks -join '; ')" }
+    }
+}
+
+# The clearance scenario's ships do not spawn at rest on their gear (docs/work-packages/WP-F7, open). This passes when the contact gate refuses for that: its one test has these
+# two errors, each once, and nothing else is wrong. When the gate passes, the finding is repaired, and this has to become a plain gate.
+function Assert-ClearanceRefusal([string]$Vehicle, [int]$Environment, [string]$Offset, [int]$Queries) {
+    $folder = "$out\clearance-$Vehicle-$Environment"
+    $global:LASTEXITCODE = 0
+    $refused = try { & "$root\scripts\contact_gate.ps1" -Scenario phase1_clearance -Vehicle $Vehicle -Environment $Environment -OutDir $folder | Out-Host; $global:LASTEXITCODE -ne 0 } catch { Write-Host "$_"; $true }
+    if (-not $refused) { throw 'it is known to refuse, and it passes: make it a plain gate' }
+    $run = Get-Content -Raw -LiteralPath "$folder\editor\summary.json" | ConvertFrom-Json
+    $errors = @(Select-String -LiteralPath "$folder\editor\run1.log" -Pattern 'LogAutomationController: Error: (?!Test Completed\. )(.*)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+    $known = "ship is $([regex]::Escape($Offset))\S{1,3} from its resting transform .*its spawn does not rest it on its gear", "^Expected 'an outcome per query' to be $Queries, but it was 0\."
+    if ($run.exit -ne 0 -or $run.timed_out -or @($run.failed).Count -ne 1 -or $run.sessions_opened -ne $run.sessions_closed -or $run.prerequisite_exits -or $run.unknown_prerequisite_exits -or
+        $run.groups_without_result -or $errors.Count -ne 2 -or @($known | Where-Object { @($errors -match $_).Count -ne 1 }).Count) { throw "it refuses, but not as it is known to: $($errors -join ' | ')" }
+    $global:LASTEXITCODE = 0
+    "refuses as known: $Offset degrees from rest"
+}
+
+# Automation tests that scripts/ue_tests.ps1 does not run: those that need the GPU (it runs with -nullrhi), and the engine fork's own. Each name has to
+# have a result, and each result to be Success; a test that ended early for want of something is a failure here, because the caller gives it everything.
+function Invoke-Tests([string]$Name, [string]$Project, [string[]]$Tests, [string[]]$Extra = @(), [string]$Exe = 'UnrealEditor-Cmd.exe') {
+    $log = "$out\$Name.editor.log"
+    $run = Invoke-Editor -Editor "$binaries\$Exe" -Log $log -TimeoutMin 45 -Arguments (@("$root\$Project", "-ExecCmds=Automation RunTests $($Tests -join '+')") + $Extra + @('-nosplash',
+        '-unattended', '-nopause', '-nosound', '-TestExit=Automation Test Queue Empty', "-abslog=$log") | ForEach-Object { Format-EditorArg $_ })
+    $results = @(Get-AutomationResults $run.Text)
+    $results | ForEach-Object { "$($_.Result) $($_.Test)" }
+    $silent = @($Tests | Where-Object { $name = $_.Trim('^', '$', '.'); -not ($results | Where-Object { $_.Test -eq $name -or $_.Test.StartsWith("$name.") }) })
+    $early = Get-PrerequisiteExits -Text $run.Text -Engine $engine
+    $early = @($early.Gates | ForEach-Object { $_.Message }) + @($early.Unknown)
+    if ($run.ExitCode -ne 0 -or $silent -or $early -or ($results | Where-Object { $_.Result -ne 'Success' })) {
+        throw "exit $($run.ExitCode); without a result: $($silent -join ', '); ended early: $($early -join ', '); $log"
+    }
+}
+
+# The test passes without its two pictures when it finds no terrain level or no writer (scripts/lib/prerequisite_exits.psd1).
+function Assert-TerrainViews {
+    $said = Get-Content -Raw -LiteralPath "$out\terrain-view.editor.log"
+    foreach ($view in 'wide', 'near') {
+        $png = "$out\terrain-$view.png"
+        if (-not (Test-Path -LiteralPath $png) -or $said -notmatch "UCTERRAIN view $view [^\r\n]* png=$([regex]::Escape($png)) ok=1") { throw "no picture of the terrain, $view`: $png" }
+    }
+}
+
+# A route in the viewer (viewer/scripts/routes), which has to log these patterns in this order. The viewer stays open at a route's end: one that ends by itself has crashed.
+function Invoke-Route([string]$Route, [string[]]$Extra, [string[]]$InOrder) {
+    $log = "$out\route-$Route.viewer.log"
+    $viewer = Start-Process -FilePath "$binaries\UnrealEditor.exe" -PassThru -WindowStyle Minimized -WorkingDirectory $root -ArgumentList (@("$root\viewer\SCViewer.uproject", '-game', '-windowed',
+        '-resx=1920', '-resy=1080', '-nosplash', '-RenderOffScreen', '-unattended', '-nopause', '-SCDefaults', '-nohdr') + $Extra + @("-SCScript=$root\viewer\scripts\routes\$Route.txt",
+        "-SCShotDir=$out\route-$Route", "-abslog=$log") | ForEach-Object { Format-EditorArg $_ })
+    $null = $viewer.Handle
+    $until = (Get-Date).AddMinutes(15)
+    try { while (-not $viewer.HasExited -and (Get-Date) -lt $until -and -not ((Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -Pattern 'SCRIPT_DONE' -Quiet))) { Start-Sleep 2 }; $crashed = $viewer.WaitForExit(10000) } # (it clears up after the route)
+    finally { if (-not $viewer.HasExited) { $viewer.Kill(); $null = $viewer.WaitForExit(30000) } }
+    $text = if (Test-Path -LiteralPath $log) { Get-Content -Raw -LiteralPath $log } else { '' }
+    $text -split "`r?`n" -match 'SCRIPT_|VEHICLE_SPAWN|Error:'
+    if ($crashed) { throw "the viewer ended by itself, exit $($viewer.ExitCode); $log" }
+    if ($text -notmatch "(?s)$($InOrder -join '.*')") { throw "the route did not log, in this order: $($InOrder -join ' | '); $log" }
+}
+
+# (The exporter writes names that make a path longer than the 260 characters which Remove-Item knows.)
+function Remove-Folder([string]$Path) { if ([IO.Directory]::Exists("\\?\$Path")) { [IO.Directory]::Delete("\\?\$Path", $true) } }
+
+# A test with a ship as the exporter writes it today ($package in the test). It is some GB, and goes afterwards.
+function Use-ExportedShip([string]$Entity, [scriptblock]$Test) {
+    $package = "$out\export-$Entity"
+    if (Test-Path -LiteralPath $package) { throw "$package is there already" }
+    Invoke-Checked { & cargo build --locked -q -p scviewer-cli --bin scviewer --target-dir target }
+    try {
+        Invoke-Checked { & "$root\target\debug\scviewer.exe" decomposed $Entity $package } | Out-Host
+        & $Test
+    }
+    finally { Remove-Folder $package }
+}
