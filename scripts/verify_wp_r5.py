@@ -66,6 +66,7 @@ LIGHT_FIELDS = (
     "attenuation_tweak", "plane_softness", "fade_min_distance_m",
     "fade_max_distance_m", "importance", "glow_multiplier",
     "intensity_candela_proxy_model", "importance_name", "affect_gi_mode",
+    "affects_objects", "affects_fog", "fov_deg", "focused_beam",
 )
 
 

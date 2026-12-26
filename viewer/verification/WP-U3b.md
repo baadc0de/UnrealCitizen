@@ -886,6 +886,9 @@ submodule unchanged (`1f8993a4`), cache format still 16.
 
 ### 13.2 Light intensity (H-SE, replaces H-CE of §11.2)
 
+**Replaced on 2026-12-26** by what the client does (WP-L3 part 4): the two inferences below about its half were wrong for tweaks other
+than 1 and for planar lights.
+
 - One unit of scene colour is `HDR_LUMINANCE_SCALE` = **1000 cd/m²** (`common.cfib`).
 - Point and projector lights attenuate with `GetPhysicalLightAttenuation`
   = `1 / (tweak · (d − bulb) / bulb + 1)²`, and the Lambert π is folded into the light colour

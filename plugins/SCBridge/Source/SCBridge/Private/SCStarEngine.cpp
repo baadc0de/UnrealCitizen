@@ -169,21 +169,27 @@ const FSCStarEngine& FSCStarEngine::Get()
 
 double FSCStarEngine::PointCandela(double Intensity, double BulbRadiusM, double AttenuationTweak) const
 {
-    // Normalised intensity I * (1 + tweak / bulb)^2 times the far field (bulb / (tweak * d))^2 of the attenuation.
-    if (AttenuationTweak <= 0) return 0; // no falloff term: not a far-field light
-    return UE_DOUBLE_PI * SceneUnitNits * Intensity * FMath::Square(1.0 + BulbRadiusM / AttenuationTweak);
+    // The client's I * (1 + 1 / bulb)^2 times the far field (bulb / (tweak * d))^2 of the attenuation.
+    if (AttenuationTweak <= 0) return 0; // no falloff term: not a far-field light (none is authored)
+    return UE_DOUBLE_PI * SceneUnitNits * Intensity * FMath::Square((1.0 + FMath::Max(BulbRadiusM, MinBulbM)) / AttenuationTweak);
 }
 
 double FSCStarEngine::AttenuationOffset(double BulbRadiusM, double AttenuationTweak) const
 {
     // (tweak (d - b) / b + 1)^2 = (tweak / b)^2 (d + b (1 - tweak) / tweak)^2 for d >= b; PointCandela holds the rest.
-    if (AttenuationTweak <= 0 || BulbRadiusM <= 0) return 0;
-    return BulbRadiusM * (1.0 - AttenuationTweak) / AttenuationTweak;
+    if (AttenuationTweak <= 0) return 0;
+    return FMath::Max(BulbRadiusM, MinBulbM) * (1.0 - AttenuationTweak) / AttenuationTweak;
+}
+
+double FSCStarEngine::BeamLength(double BulbRadiusM, double HalfFovDeg)
+{
+    return FMath::Max(BulbRadiusM, MinBulbM) / FMath::Tan(FMath::DegreesToRadians(FMath::Clamp(HalfFovDeg, MinHalfFovDeg, MaxHalfFovDeg)));
 }
 
 double FSCStarEngine::PlanarCandela(double Intensity, double WidthM, double HeightM) const
 {
-    return UE_DOUBLE_PI * SceneUnitNits * Intensity * WidthM * HeightM;
+    const double W = FMath::Max(WidthM, MinPlaneM), H = FMath::Max(HeightM, MinPlaneM);
+    return UE_DOUBLE_PI * SceneUnitNits * Intensity * FMath::Square(1.0 + 1.0 / FMath::Max((W + H) / 4.0, MinBulbM)) * W * H;
 }
 
 double FSCStarEngine::LightRangeFade(double Distance, double Radius) const

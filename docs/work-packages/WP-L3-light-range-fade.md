@@ -5,6 +5,8 @@ falloff function that decides how far a light reaches)? Compared on the Aeroview
 (`Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_medfrnt_001.socpak`, pad "A1") against an Alpha
 3.10 marketing screenshot of the same hangar.
 
+**The rules as they are now: part 4.** Parts 1 to 3 are the record of how they were found; part 4 replaces their candela formulas.
+
 ## How a game light becomes a UE light (before this WP; part 2 adds the tweak offset)
 
 | Game field (`EntityComponentLight`) | Export (`scene.json` light) | UE (`FSCLightImporter::Build`) |
@@ -195,13 +197,8 @@ hangar; that is the evidence that would settle it.**
   blends up to eight such layers.
 - The viewer is neutral too. The Viewer map's only post-process volume overrides exposure only, and
   `M_SC_DisplayMapping` (the game's `HuePreservingShoulder`) replaces UE's tonemapper and its grading.
-- **Light colours (open).** 465 of the hangar's 683 lights are temperature-driven (2100 K ×94, 15000 K ×61,
-  1000 K ×47, …). The exporter converts with Tanner Helland's approximation (`socpak.rs` `kelvin_to_rgb`), which is
-  display-encoded RGB used as linear light colour: a 2100 K light is (1, 0.56, 0.11) as exported against
-  (1, 0.27, 0.01) linearised. The game's conversion is CPU-side (`colorTemperature` in `StarCitizen.exe`): neither
-  Helland's nor Krystek's (UE's) constants occur in the executable, and no shader converts temperatures. Settling
-  it needs a disassembly of the executable, and the validator's `objdump` is not installed on this host. Unchanged
-  until then.
+- **Light colours.** 465 of the hangar's 683 lights are temperature-driven (2100 K ×94, 15000 K ×61,
+  1000 K ×47, …). Their conversion is in the client, not in a shader: answered in part 4.
 
 ### Tone mapping and exposure
 
@@ -231,6 +228,60 @@ Measured in the viewer: Lumen GI off lowers the left wall base 0.0197 → 0.0138
 starved of lights. No GI change was made: there is no game value to move it to. The game's probe ambient is spatially
 uniform within a box (darkened only by SSDO, which the look D15 replaced with Lumen's AO), while Lumen is locally
 occluded. That is the likely reason for the deeper recesses Astra notes.
+
+## Part 4: the client's half of the light model (2026-12-26)
+
+The shaders show only what the GPU does with a light. What the client does to it before was inferred in WP-U3b §13.2 and
+parts 1 to 3; it has now been read in the client (StarCitizen.exe 4.10.201.48085), and two of the inferences were wrong. The
+rules, with `K = π · 1000` cd/m² (the scene unit), `I` the authored intensity of the state, `b` the bulb radius (at least 0.002 m),
+`t` the attenuation tweak, `R` the light radius, all in metres:
+
+| Light | Rule | Before |
+|---|---|---|
+| Any with `affectsObjects` off | lights no surface: left out (`FSCLights::LightsSurfaces`). 1061 of the 3464 lit lights of the C2, the Cutlass Black, the Golem and the three high-tech hangars: fog panels, and the sources of glows and lens flares | drawn as any light |
+| Projector without a texture | not drawn: left out | a cone with an invented inner angle |
+| Omni, SoftOmni, projector | `I_cd = K · I · ((1 + b) / t)²` over `(max(d, b) + b · (1 − t) / t)²` (`PointCandela`, `AttenuationOffset`): the client multiplies by `(1 + 1 / b)²`, whatever the tweak | `K · I · (1 + b / t)²`: the same for t = 1, too dim by up to 378 times below |
+| Focused projector (`focusedBeam`, on unless switched off: 6 of the Cutlass Black's 184 projectors, all 423 of the C2, 458 of 506 in the largest high-tech hangar) | the bulb fills the lens: the light point lies `L = b / tan(FOV / 2)` behind the authored position, and L takes the bulb's place. `d` metres before the lens, on the axis: `K · I · ((1 + L) / t)² / (d + L / t)²` (`FSCLights::DistanceLaw`) | as an unfocused one |
+| Planar | luminance `K · I · (1 + 1 / s)²`, `s = (w + h) / 4` (`PlanarCandela`) | `K · I`: 1.3 to 228 times too dim, 6 times in the middle |
+| SoftOmni | its bulb widens the highlight and shows no disc: UE's soft source radius | a source sphere of the bulb's size |
+| `useTemperature` | the state's authored RGB is not read. The temperature, limited to 1000–15000 K, by Neil Bartlett's fit of the black body (its green above 6600 K with the linear term at another place), decoded with a power of 2.2 (`socpak_light_fields.rs` `temperature_rgb`; every state's `color`, the authored one is `authored_color`) | the authored RGB: the C2's body lights red instead of warm white, its headlights white instead of blue-white |
+
+What that is in numbers, on a surface facing the light (lux at 1 / 5 / 20 m; `SCBridge.Lights.GameNumbers`):
+
+| Light | Game | Before |
+|---|---|---|
+| C2 headlight (I 0.5, b 0.05, t 0.004, R 2500, FOV 60, focused) | 225,900 / 163,200 / 66,800 | 1,582 / 940 / 272 |
+| Cutlass Black headlight (t 0.006, R 1500) | 216,300 / 136,400 / 43,450 | 1,588 / 776 / 171 |
+| Hangar wall fill (I 0.3, b 0.1, t 0.05, R 110, not focused) | 54,240 / 9,581 / 951 | 1,009 / 178 / 18 |
+| Hangar SoftOmni fill (I 0.18, b 8, t 0.3, R 50) | 716 / 716 / 340 | 609 / 609 / 290 |
+
+Where the viewer still differs:
+
+- **A focused projector's light stays at its lens**, with the length in its distance law: exact on the beam's axis; the square beam is
+  narrower by the bulb's radius on each side. The game's light point is inside the fixture (3 cm for half of them, 11 m for the largest hangar lamp),
+  and the look traces every light's shadow, so there the fixture would hold the light back. The engine would have to end
+  those rays at the lens.
+- **Planar lights** have no cone (`fov_deg`, `plane_softness`: a soft round one, measured from the panel's nearest point) and UE integrates
+  the panel exactly where the game takes five points: near a long strip the game is darker (0.36 to 0.98 of UE at 1 m).
+- **Fog** has its own rule (a bulb of at least 0.4 m, `fogMultiplier`, `affectsFog`), and clip boxes (`clipBoxParams`), distance fades and
+  ambient lights are not drawn.
+- **A SoftOmni's shadow has a hard edge.** None of the 487 SoftOmni lights of the two ships and the hangar casts a shadow in the
+  game; the look (D15) lets every light cast, and this one now from a point instead of its bulb. No such edge shows in the
+  pictures below.
+
+### Result of part 4 (Win64, D3D12 SM6, `-nohdr`, `hangar_xltop_001`, 2026-12-26)
+
+The same views with the build of `a0f95405` and with part 4; images under `out/l3/before` and `out/l3/after` (not in git).
+568 of the hangar's 1501 lights light no surface and are left out, 53 of the C2's (28 of them in its hold) and 2 of the Cutlass Black's 103.
+
+| View | What changed | Metered luminance before / after |
+|---|---|---|
+| Cutlass Black, from the front | the headlights light the floor before the ship, in warm white; before, only a faint spot under the nose. The tops of the hangar's walls are darker and the bright discs on them are gone: those were fog and flare lights | 18.9 / 19.2 |
+| Cutlass Black, cockpit from behind | the hangar's wall before the ship is lit by the headlights; the interior is the same | 2.61 / 2.41 |
+| Cutlass Black, hold | the same | 2.57 / 2.57 |
+| C2, from the front | the lamp under the nose is bright; the walls' tops are darker, as above | 17.1 / 14.8 |
+| C2, corridor | the lower walls and the door at the end are brighter | 5.49 / 5.96 |
+| C2, bridge | the interior is the same; the stand before the ship is in its headlights | 7.06 / 7.89 |
 
 ## Owner decision (2026-11-20)
 

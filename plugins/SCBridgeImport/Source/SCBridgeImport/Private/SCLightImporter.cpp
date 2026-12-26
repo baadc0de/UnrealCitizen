@@ -73,9 +73,11 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
     Vehicle->bMegaLightsActive = MegaLightsActive();
     FSCLights::NoteMegaLightsPolicy(Vehicle); // reconciled on the next tick if MegaLights changes before it
     const double ShadowRadius = FSCLights::ShadowRadiusThreshold(Instance.LightJson);
-    int32 NonUnitSpecular = 0;
+    int32 NonUnitSpecular = 0, Unlit = 0;
     ON_SCOPE_EXIT
     {
+        if (Unlit)
+            UE_LOG(LogSCImport, Display, TEXT("LIGHT_SKIPPED instance=%s lights_no_surface=%d of %d"), *Instance.EntityName, Unlit, Instance.LightJson.Num());
         if (NonUnitSpecular)
             UE_LOG(LogSCImport, Display, TEXT("LIGHT_SPECULAR instance=%s non_unit=%d of %d"), *Instance.EntityName, NonUnitSpecular,
                    Instance.LightJson.Num());
@@ -93,6 +95,11 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
         if (LightString(J, TEXT("transform_basis")) != TEXT("cryengine_z_up"))
         {
             Warnings.Add(Name + TEXT(": unsupported light basis"));
+            continue;
+        }
+        if (!FSCLights::LightsSurfaces(J))
+        {
+            ++Unlit;
             continue;
         }
         UClass* Class = FSCLights::ComponentClass(J);
@@ -208,15 +215,16 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
         {
             if (auto* Point = Cast<UPointLightComponent>(Light)) // also spot lights
             {
-                const double Bulb = FMath::Max(0., LightNumber(J, TEXT("bulb_radius_m")));
-                Point->SetSourceRadius(Bulb * 100);
-                // GetPhysicalLightAttenuation: candela / (max(d, bulb) + offset)^2 with the attenuation tweak's distance offset
-                // (FSCStarEngine::AttenuationOffset; negative for tweak > 1), the engine fork's bulb offset law (WP-E1 E1-2).
-                // A light without a bulb has no such law (b + c = 0) and keeps UE's inverse square.
-                const double BulbCm = Bulb * 100;
-                const double OffsetCm = FSCStarEngine::Get().AttenuationOffset(Bulb, LightNumber(J, TEXT("attenuation_tweak"), 1.0)) * 100;
-                if (ULocalLightComponent::IsValidBulbOffsetAttenuation(float(BulbCm), float(OffsetCm)))
-                    Point->SetDistanceAttenuation(ELightDistanceAttenuation::BulbOffset, float(BulbCm), float(OffsetCm));
+                // The game's direct specular (GetSpecModelLightType, AreaLightIntersection): an Omni's bulb shows as a disc, a
+                // SoftOmni's only widens the highlight.
+                const double BulbCm = FMath::Max(0., LightNumber(J, TEXT("bulb_radius_m"))) * 100;
+                const bool bSoft = LightString(J, TEXT("light_type")) == TEXT("SoftOmni");
+                Point->SetSourceRadius(bSoft ? 0.f : float(BulbCm));
+                Point->SetSoftSourceRadius(bSoft ? float(BulbCm) : 0.f);
+                // GetPhysicalLightAttenuation: candela / (max(d, bulb) + offset)^2, the engine fork's bulb offset law (WP-E1 E1-2).
+                const FSCLights::FDistanceLaw Law = FSCLights::DistanceLaw(J);
+                if (ULocalLightComponent::IsValidBulbOffsetAttenuation(float(Law.BulbM * 100), float(Law.OffsetM * 100)))
+                    Point->SetDistanceAttenuation(ELightDistanceAttenuation::BulbOffset, float(Law.BulbM * 100), float(Law.OffsetM * 100));
             }
             else if (auto* Rect = Cast<URectLightComponent>(Light))
             {

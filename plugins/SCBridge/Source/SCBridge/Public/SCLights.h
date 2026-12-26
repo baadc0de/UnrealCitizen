@@ -70,8 +70,22 @@ public:
     // renderer's model (FSCStarEngine::PointCandela / PlanarCandela; viewer/verification/WP-U3b.md §13); older packages
     // keep the x1500 proxy.
     static double StateCandela(const TSharedPtr<FJsonObject>& Light, const TSharedPtr<FJsonObject>& State);
+    /** Whether the game lights surfaces with the light at all. Not with `affectsObjects` off (`affects_objects`: fog lights and the
+     *  sources of a glow or a lens flare; about a third of a ship's or hangar's lit lights) and not with a projector that has no
+     *  texture (StarCitizen.exe 4.10.201.48085 sub_1408b5470, sub_146e13240). Packages without the field light everything. */
+    static bool LightsSurfaces(const TSharedPtr<FJsonObject>& Light);
+    /** Beam length (m) of a focused projector (FSCStarEngine::BeamLength); 0 for every other light. */
+    static double BeamLengthM(const TSharedPtr<FJsonObject>& Light);
+    /**
+     * The distance law of a point or projector light: candela / (max(d, BulbM) + OffsetM)^2, d in metres from its authored
+     * position (the engine fork's bulb offset law). A focused projector's light point lies its beam length behind that position, inside
+     * the fixture, where a traced shadow would never let it out; so the light stays at its lens and the law carries the length:
+     * exact on the axis, and the square beam is narrower by the bulb's radius.
+     */
+    struct FDistanceLaw { double BulbM = 0, OffsetM = 0; };
+    static FDistanceLaw DistanceLaw(const TSharedPtr<FJsonObject>& Light);
     // The component class Build creates for a light record; nullptr for the records it builds nothing for (the
-    // ambient proxy, a foreign transform basis, an unknown kind).
+    // ambient proxy, a light that lights no surface, a foreign transform basis, an unknown kind).
     static UClass* ComponentClass(const TSharedPtr<FJsonObject>& Light);
     // Fallback shadow rule (no MegaLights) of one scene instance: the upper-quartile attenuation radius (metres) of
     // its point, spot and area records.
@@ -88,8 +102,8 @@ public:
     // the projected position with a border sampler) with no cone falloff. The engine fork's spot light shape (WP-E1 E1-3)
     // renders exactly that: Shape SquareFrustum with OuterConeAngle = FOV / 2 (UE's light function UVs then span the
     // square: LightFunctionScale stays uniform) and LightFunctionAddress Border (black outside the gobo). The engine keeps
-    // UE's 88.9-degree limit on the half-FOV. The game's near-depth cut (projDepthCutoff) is not set: the CPU mapping of
-    // projectorNearPlane is unverified (ProjectorNearClip stays 0).
+    // UE's 88.9-degree limit on the half-FOV. The game's near-depth cut (projDepthCutoff) is a focused projector's beam length:
+    // nothing behind the lens is lit. With the light at its lens (DistanceLaw) that holds by itself, and ProjectorNearClip stays 0.
     static void MakeProjector(class USpotLightComponent* Spot, double HalfFovDeg);
     // The light-function material of a gobo: one M_SC_LightFunction instance per texture on the vehicle (the light function atlas
     // de-duplicates slots by material; a MID per light exhausts it). Null without a texture or the master material.
