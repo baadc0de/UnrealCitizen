@@ -27,7 +27,7 @@ function Assert-EngineAtPin {
     $head = [string](Invoke-Checked { & git -C $engine rev-parse HEAD })
     if ($head -ne $pin) { throw "the engine is at $head, scripts/engine_pin.json names $pin" }
     $changed = @(Invoke-Checked { & git -C $engine status --porcelain --untracked-files=no })
-    $changed += @(Invoke-Checked { & git -C $engine ls-files --others --exclude-standard -- '*.cpp' '*.c' '*.h' '*.hpp' '*.inl' '*.ispc' '*.cs' '*.usf' '*.ush' })
+    $changed += @(Invoke-Checked { & git -C $engine ls-files --others --exclude-standard -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.ixx' '*.h' '*.hpp' '*.inl' '*.inc' '*.rc' '*.ispc' '*.isph' '*.proto' '*.cs' '*.usf' '*.ush' })
     if ($changed) { throw "$($changed.Count) files of the engine are changed or new (first: $($changed[0].Trim()))" }
     "engine $pin"
 }

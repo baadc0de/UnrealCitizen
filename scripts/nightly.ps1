@@ -215,8 +215,9 @@ try {
         $null = Invoke-Git $root 'checkout', '-q', '-f', '--detach', 'origin/main'
         $null = Invoke-Git $root 'submodule', 'update', '-q', '--init', '--force'
         # What stays is what makes the next night faster, and the reports: what was built, the archive cache, and NVIDIA's plugins, which are in no repository.
+        # (cache/processed goes: what is in it was made by the engine of the night before, and its keys do not name every change of that.)
         $null = Invoke-Git $root 'submodule', 'foreach', '-q', 'git -c core.longpaths=true clean -ffdxq'
-        $null = Invoke-Git $root 'clean', '-ffdxq', '-e', '/target/', '-e', '/cache/', '-e', '/out/nightly/', '-e', '/plugins/NVIDIA/', '-e', 'Binaries/', '-e', 'Intermediate/', '-e', 'DerivedDataCache/'
+        $null = Invoke-Git $root 'clean', '-ffdxq', '-e', '/target/', '-e', '/cache/v2/', '-e', '/out/nightly/', '-e', '/plugins/NVIDIA/', '-e', 'Binaries/', '-e', 'Intermediate/', '-e', 'DerivedDataCache/'
         $lock.Dispose()
         & "$root\scripts\nightly.ps1" -Night -Updated -Engine $Engine # main's version of this file
         $exit = $global:LASTEXITCODE
