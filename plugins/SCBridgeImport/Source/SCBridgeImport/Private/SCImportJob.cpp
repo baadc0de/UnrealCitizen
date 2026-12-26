@@ -2081,6 +2081,17 @@ void FSCImportJob::FState::Assemble()
     UE_LOG(LogSCImport, Display, TEXT("PAINTS variants=%d slots=%d"), Manifest.Paints.Num(), V->PaintSlots.Num());
     UE_LOG(LogSCImport, Display, TEXT("LIGHTS components=%d"), V->Lights.Num());
     UE_LOG(LogSCImport, Display, TEXT("PHYSICS_GRID triangles=%d hull_colliders=%d"), V->PhysicsGridTriangles.Num() / 3, V->HullColliders.Num());
+    if (FEntity* Ship = Entities.Find(Manifest.Root.EntityName))
+        for (const FSCEntrance& Entrance : Manifest.Entrances)
+        {
+            // Only a joint that the ship's body has: the game marks nothing for another one (a few ships name some), and
+            // ResolveHelper would take the ship's origin. Case does not count here; in the game it does (AEGS_Sabre: "nose" for "Nose").
+            bool bHelper;
+            if ((Ship->Rig && Ship->Rig->DoesSocketExist(FName(*Entrance.Joint))) || (Ship->Mesh && Ship->Mesh->Nodes.Contains(Entrance.Joint)))
+                V->AddEntrance(Entrance, ResolveHelper(Ship, Entrance.Name, Manifest.Root.EntityName, Entrance.Joint, bHelper));
+            else
+                UE_LOG(LogSCImport, Display, TEXT("ENTRANCE_WITHOUT_JOINT name=\"%s\" joint=%s"), *Entrance.Name, *Entrance.Joint);
+        }
     const double RoomStart = FPlatformTime::Seconds();
     FSCLightAreas::Apply(V); // after every light and placement exists, in the rest pose
     const double RoomSeconds = FPlatformTime::Seconds() - RoomStart;

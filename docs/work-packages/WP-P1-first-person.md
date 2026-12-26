@@ -222,9 +222,13 @@ Open TODOs:
   rig instance; the orbit-UI toggle keeps its own (untargeted) state.
 - **Spawn kinds:** `Seat`, `SeatAccess`, `Door` (DataCore `AttachDef.Type`; interaction
   joints are `Door` too), `Interior`, `Hull`, `Selected` (spawn where I look, replaced on
-  reuse, never ranked). `Entrance` is reserved for a data-identified hull entrance (not
-  exported yet; see `viewer/verification/WP-P1.md` Follow-ups). Start ranking:
-  `Entrance > SeatAccess > Seat > Interior > Door > Hull`.
+  reuse, never ranked). `Entrance` is a way in that the game marks for a player outside
+  (`root_entity.entrances[]`, cache format 47: the ship's `SEntrancesDef` record, with the kind, a joint, an offset
+  and the ship state): one spawn per mark that is offered while the ship stands on the ground, listed after the other
+  spawns, so that these keep their numbers. The mark hangs at the way in: metres above the ground, on a boom, or by a
+  ramp's panel inside the hold. The player stands on the ground below it, facing the ship: not on the ship, and clear
+  of its hull also where the ship's physics grid, inside which walking ignores the hull, reaches past it. Start ranking: `Entrance > SeatAccess > Seat > Interior > Door > Hull`, entrances in
+  the game's order (a big ship's ramp before its lift), the other kinds lowest first.
 - **Skinned collision** is refit by our own CPU skinning (`USCRigComponent::RefitCollision`)
   on every pose change of a weighting bone, identically with and without a GPU; the
   serialized trimesh carries an identity external vertex map.

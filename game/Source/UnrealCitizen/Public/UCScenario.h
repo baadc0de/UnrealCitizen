@@ -163,8 +163,8 @@ struct UNREALCITIZEN_API FUCPrepared
      *  player kit's sniper fire clips). 35: WP-U6 (levels saved by the Unreal Engine 6 editor; a ship saved resting on its
      *  true lowest surface, ASCVehicle::LowestVisibleZ: the C2 stood 18.7 m above its floor). 36: the exporter's
      *  stand-in for a projector texture that it cannot read is an image that loads (its light is a square projector; it
-     *  stayed a cone). */
-    static constexpr int32 StampFormat = 36;
+     *  stayed a cone). 37: WP-P1 the ship's entrances (kind Entrance) among a vehicle's saved spawns. */
+    static constexpr int32 StampFormat = 37;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance). */

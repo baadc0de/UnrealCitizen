@@ -245,8 +245,14 @@ bool FSCFirstPersonCollision::RunTest(const FString&)
         }
         TestTrue(TEXT("start spawn repeats"), Character->TeleportToSpawn(StartIndex));
     }
-    TestFalse(TEXT("doors are not entrances without data"), V->SpawnPoints.ContainsByPredicate([](const FSCSpawnPoint& P) {
-        return P.Kind == FSCSpawnKind::Entrance; }));
+    auto Number = [](const auto& List, auto Is) { int32 N = 0; for (const auto& Item : List) N += Is(Item); return N; };
+    TestEqual(TEXT("the entrances are the game's marks of a ship on the ground"),
+        Number(V->SpawnPoints, [](const FSCSpawnPoint& P) { return P.Kind == FSCSpawnKind::Entrance; }),
+        Number(V->Manifest.Entrances, [](const FSCEntrance& E) { return E.bGrounded; }));
+    const FBox Around = V->ExplorationBounds().ExpandBy(500);
+    for (const FSCSpawnPoint& P : V->SpawnPoints)
+        if (P.Kind == FSCSpawnKind::Entrance)
+            TestTrue(TEXT("an entrance is at the ship: ") + P.DisplayName, Around.IsInside((P.Transform * V->GetActorTransform()).GetLocation()));
     {
         const int32 Revision = V->SpawnRevision, Count = V->SpawnPoints.Num();
         const int32 First = V->SetSelectedSpawn(Character->GetActorTransform());
@@ -429,6 +435,82 @@ ASCVehicle* SeatVehicle(UWorld* World, const FTransform& At, std::initializer_li
     V->bCollisionReady = true;
     return V;
 }
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFirstPersonEntrance, "SCBridge.FirstPerson.Entrance",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCFirstPersonEntrance::RunTest(const FString&)
+{
+    // A ship with a seat and three marked entrances over a floor 6 m below: the player starts on the floor under the
+    // first one that is offered on the ground, facing the ship, and not on the ship's own deck between the mark and the
+    // floor. Under a mark on a boom that hangs too low to stand below, the player stands beside the boom, also where the
+    // ship's physics grid, inside which its hull is ignored, reaches down there. Synthetic geometry; no game data.
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    World->InitializeActorsForPlay(FURL());
+    World->BeginPlay();
+    AActor* Set = World->SpawnActor<AActor>();
+    auto* SetRoot = NewObject<USceneComponent>(Set);
+    Set->SetRootComponent(SetRoot);
+    SetRoot->RegisterComponent();
+    AddBlock(Set, SetRoot, FVector(0, 0, -50), FVector(5000, 5000, 50));
+    const FTransform At(FRotator(0, 90, 0), FVector(0, 0, 600));
+    auto* V = World->SpawnActor<ASCVehicle>(ASCVehicle::StaticClass(), At);
+    auto Anchor = [&](const FTransform& Relative)
+    {
+        auto* C = NewObject<USceneComponent>(V);
+        C->SetupAttachment(V->GetRootComponent());
+        C->SetRelativeTransform(Relative);
+        C->RegisterComponent();
+        return C;
+    };
+    AddBlock(V, V->GetRootComponent(), FVector::ZeroVector, FVector(800, 200, 100)); // the hull
+    AddBlock(V, V->GetRootComponent(), FVector(-900, 300, -160), FVector(150, 150, 10)); // a deck below the first mark
+    UBoxComponent* Boom = AddBlock(V, V->GetRootComponent(), FVector(-900, -300, -450), FVector(60, 60, 50));
+    V->HullColliders.Add(Boom);
+    V->PhysicsGridTriangles = {FVector(-3000, -3000, -550), FVector(3000, -3000, -550), FVector(0, 6000, -550)};
+    for (const FVector& P : V->PhysicsGridTriangles) V->PhysicsGridBounds += P;
+    FSCSceneInstance Seat;
+    Seat.ItemType = TEXT("Seat");
+    Seat.EntityName = TEXT("SyntheticSeat");
+    USceneComponent* SeatAnchor = Anchor(FTransform(FVector(300, 0, 100)));
+    AddBlock(V, SeatAnchor, FVector(0, 0, 10), FVector(30, 30, 10));
+    V->AddItemSpawn(Seat, SeatAnchor);
+    USceneComponent* Joint = Anchor(FTransform(FRotator(0, 90, 0), FVector(-900, 0, 0)));
+    V->AddEntrance({TEXT("Dock"), TEXT("joint"), FVector(0, 0, 0), false}, Joint);
+    V->AddEntrance({TEXT("Back Ramp"), TEXT("joint"), FVector(300, 0, -50), true}, Joint);
+    V->AddEntrance({TEXT("Lift"), TEXT("joint"), FVector(-300, 0, -400), true}, Joint); // lower, but not the first
+    V->BuildExploration();
+    V->bCollisionReady = true;
+    TArray<FString> Kinds;
+    for (const FSCSpawnPoint& P : V->SpawnPoints) Kinds.Add(P.Kind.ToString() + TEXT(" ") + P.DisplayName);
+    TestEqual(TEXT("the entrances are listed after the others, which keep their numbers"), FString::Join(Kinds, TEXT(", ")),
+        FString(TEXT("Seat SyntheticSeat, Hull Above hull centre, Entrance Back Ramp, Entrance Lift")));
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto* Character = World->SpawnActor<ASCFirstPersonCharacter>(ASCFirstPersonCharacter::StaticClass(), FTransform(FVector(0, 0, 5000)), Params);
+    if (TestTrue(TEXT("starts at an entrance"), Character->Explore(V) && V->SpawnPoints.IsValidIndex(Character->CurrentSpawn)))
+    {
+        TestEqual(TEXT("the first one in the game's order"), V->SpawnPoints[Character->CurrentSpawn].DisplayName, FString(TEXT("Back Ramp")));
+        // The offset is in the joint's own frame: 3 m along the axis of a joint that is turned by 90 degrees.
+        const FVector Spot = At.TransformPosition(FVector(-900, 300, 0));
+        const FVector Feet = Character->GetActorLocation() - FVector(0, 0, Character->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+        TestTrue(TEXT("on the floor below the mark: ") + Feet.ToString(), FVector::Dist2D(Feet, Spot) < 1 && FMath::Abs(Feet.Z) < 10);
+        const FVector ToHull = (At.GetLocation() - Feet).GetSafeNormal2D();
+        TestTrue(TEXT("facing the ship"), (Character->GetActorForwardVector() | ToHull) > .99);
+        const FVector Below = At.TransformPosition(FVector(-900, -300, -550));
+        TestTrue(TEXT("the grid reaches down there"), V->IsInPhysicsGrid(Below - FVector(0, 0, 20), Below + FVector(0, 0, 20)));
+        if (TestTrue(TEXT("the mark on the boom"), Character->TeleportToSpawn(V->SpawnPoints.Num() - 1)))
+        {
+            const UCapsuleComponent* Capsule = Character->GetCapsuleComponent();
+            const FVector Centre = Character->GetActorLocation();
+            TestTrue(TEXT("standing"), Capsule->GetScaledCapsuleHalfHeight() == Capsule->GetUnscaledCapsuleHalfHeight() && !Character->bIsCrouched);
+            TestTrue(TEXT("on the floor beside it: ") + Centre.ToString(), FMath::Abs(Centre.Z - Capsule->GetScaledCapsuleHalfHeight()) < 10 &&
+                                                                          FVector::Dist2D(Centre, Below) < 300);
+            FHitResult Hit;
+            TestFalse(TEXT("clear of the boom"), Boom->SweepComponent(Hit, Centre, Centre + FVector(0, 0, .1), FQuat::Identity, Capsule->GetCollisionShape()));
+        }
+    }
+    World->DestroyWorld(false);
+    return !HasAnyErrors();
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFirstPersonSeatReach, "SCBridge.FirstPerson.SeatReach",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

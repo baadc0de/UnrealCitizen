@@ -642,8 +642,8 @@ Spawn kinds come from data: `Seat`, `SeatAccess`, `Door` (DataCore `AttachDef.Ty
 `Door` also for every interaction's driven joint, `Interior` (interior container
 floors), `Hull` (above the collision bounds) and `Selected` ("spawn where I look",
 replaced on each use, never ranked). The first-person start ranks
-`Entrance` (only when the data marks a hull entrance — not exported yet) > `SeatAccess`
-> `Seat` > `Interior` > `Door` > `Hull`. Interactions are Mannequin fragments with an
+`Entrance` (where the game marks a way into a ship on the ground: outside, on the floor below the
+mark, facing the ship) > `SeatAccess` > `Seat` > `Interior` > `Door` > `Hull`. Interactions are Mannequin fragments with an
 Open/Close tag pair on a rig the clip binds; their open state is the tag last played
 on that rig instance.
 

@@ -288,7 +288,7 @@ void ASCFirstPersonCharacter::AddGridIgnores(FCollisionQueryParams& Params, cons
     if (Vehicle && Vehicle->IsInPhysicsGrid(Centre - FVector(0, 0, HalfHeight), Centre + FVector(0, 0, HalfHeight)))
         for (const UPrimitiveComponent* Hull : Vehicle->HullColliders) Params.AddIgnoredComponent(Hull);
 }
-bool ASCFirstPersonCharacter::FindCapsuleSpot(FVector Hint, double Half, FVector& Centre, const FSCSeatBox* Seat) const
+bool ASCFirstPersonCharacter::FindCapsuleSpot(FVector Hint, double Half, FVector& Centre, const FSCSeatBox* Seat, bool bOutside) const
 {
     const bool bSeated = Seat != nullptr;
     const double Radius = Profile.CapsuleRadius, Step = Profile.StepHeight;
@@ -306,14 +306,15 @@ bool ASCFirstPersonCharacter::FindCapsuleSpot(FVector Hint, double Half, FVector
             // Grid membership (hull colliders ignored inside the vehicle's physics grid) is decided where each query is,
             // as movement decides it for the capsule: the floor probe at its column, the capsule tests at the candidate.
             FCollisionQueryParams Column = Base;
-            AddGridIgnores(Column, Hint + Offset + FVector(0, 0, Half), Half);
+            if (bOutside) Column.AddIgnoredActor(Vehicle);
+            else AddGridIgnores(Column, Hint + Offset + FVector(0, 0, Half), Half);
             FHitResult Hit;
             if (!GetWorld()->LineTraceSingleByChannel(Hit, Hint + Offset + FVector(0, 0, Half + Step),
                     Hint + Offset - FVector(0, 0, bSeated ? Step : Half * 4), ECC_Pawn, Column) ||
                 Hit.ImpactNormal.Z < WalkableZ) continue;
             const FVector Candidate = Hit.ImpactPoint + FVector(0, 0, Half + Skin);
             FCollisionQueryParams Params = Base;
-            AddGridIgnores(Params, Candidate, Half);
+            if (!bOutside) AddGridIgnores(Params, Candidate, Half);
             if (GetWorld()->OverlapBlockingTestByChannel(Candidate, FQuat::Identity, ECC_Pawn, Shape, Params)) continue;
             if (Seat)
             {
@@ -348,7 +349,7 @@ bool ASCFirstPersonCharacter::FindCapsuleSpot(FVector Hint, double Half, FVector
         }
     return false;
 }
-bool ASCFirstPersonCharacter::ResolveSpawn(FVector Hint, FVector& Centre, bool& bCrouched, const FSCSeatBox* Seat) const
+bool ASCFirstPersonCharacter::ResolveSpawn(FVector Hint, FVector& Centre, bool& bCrouched, const FSCSeatBox* Seat, bool bOutside) const
 {
     if (Seat)
     {
@@ -358,8 +359,8 @@ bool ASCFirstPersonCharacter::ResolveSpawn(FVector Hint, FVector& Centre, bool& 
         return bCrouched;
     }
     bCrouched = false;
-    if (FindCapsuleSpot(Hint, Profile.StandingHalfHeight, Centre)) return true;
-    bCrouched = FindCapsuleSpot(Hint, Profile.CrouchedHalfHeight, Centre);
+    if (FindCapsuleSpot(Hint, Profile.StandingHalfHeight, Centre, nullptr, bOutside)) return true;
+    bCrouched = FindCapsuleSpot(Hint, Profile.CrouchedHalfHeight, Centre, nullptr, bOutside);
     return bCrouched;
 }
 bool ASCFirstPersonCharacter::TeleportToFloor(FVector Floor, bool bSeated)
@@ -372,12 +373,12 @@ bool ASCFirstPersonCharacter::TeleportToSeat(FVector Floor, const FBox& Seat, co
     const FSCSeatBox Box{Seat, Frame};
     return Place(Floor, &Box);
 }
-bool ASCFirstPersonCharacter::Place(FVector Floor, const FSCSeatBox* Seat)
+bool ASCFirstPersonCharacter::Place(FVector Floor, const FSCSeatBox* Seat, bool bOutside)
 {
     if (TraversalOwnsMovement()) return false;
     FVector Centre;
     bool bCrouchedSpot = false;
-    if (!ResolveSpawn(Floor, Centre, bCrouchedSpot, Seat)) return false;
+    if (!ResolveSpawn(Floor, Centre, bCrouchedSpot, Seat, bOutside)) return false;
     if (bCrouchedSpot)
     {
         // Shrink the capsule now so it is placed at the crouched centre without overlapping.
@@ -401,8 +402,21 @@ bool ASCFirstPersonCharacter::TeleportToSpawn(int32 Index)
 {
     if (!Vehicle || !Vehicle->SpawnPoints.IsValidIndex(Index)) return false;
     const auto& Point = Vehicle->SpawnPoints[Index];
-    const FVector Floor = (Point.Transform * Vehicle->GetActorTransform()).GetLocation();
+    FVector Floor = (Point.Transform * Vehicle->GetActorTransform()).GetLocation();
     const bool bSeat = Point.Kind == FSCSpawnKind::Seat;
+    bool bOutside = false;
+    if (Point.Kind == FSCSpawnKind::Entrance)
+    {
+        // The game's mark hangs at the way in: metres above the ground, or by a ramp's panel inside the hold. The place to stand
+        // is on the ground below it, outside the ship; on the ship's own floor only where there is no ground.
+        const FCollisionQueryParams Any(SCENE_QUERY_STAT(SCSpawn), false, this);
+        FCollisionQueryParams Ground = Any;
+        Ground.AddIgnoredActor(Vehicle);
+        const FVector Top = Floor + FVector(0, 0, Profile.StandingHalfHeight + Profile.StepHeight), Bottom(Floor.X, Floor.Y, FMath::Min(RecoveryZ, Floor.Z));
+        FHitResult Hit;
+        bOutside = GetWorld()->LineTraceSingleByChannel(Hit, Top, Bottom, ECC_Pawn, Ground);
+        if (bOutside || GetWorld()->LineTraceSingleByChannel(Hit, Top, Bottom, ECC_Pawn, Any)) Floor = Hit.ImpactPoint;
+    }
     bool bPlaced;
     if (bSeat && Point.Bounds.IsValid)
     {
@@ -414,7 +428,7 @@ bool ASCFirstPersonCharacter::TeleportToSpawn(int32 Index)
         bPlaced = TeleportToSeat(Floor, Box, FTransform(Actor.GetRotation(), Actor.GetLocation()));
     }
     else
-        bPlaced = TeleportToFloor(Floor, bSeat);
+        bPlaced = bOutside ? Place(Floor, nullptr, true) : TeleportToFloor(Floor, bSeat);
     if (!bPlaced)
     {
         UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_SPAWN_REJECT index=%d kind=%s pos=%s label=\"%s\" reason=no_clear_capsule"), Index,
@@ -422,6 +436,12 @@ bool ASCFirstPersonCharacter::TeleportToSpawn(int32 Index)
         return false;
     }
     CurrentSpawn = Index;
+    if (Point.Kind == FSCSpawnKind::Entrance)
+    {
+        // Outside, facing the ship.
+        const FVector ToShip = Vehicle->GetActorTransform().InverseTransformVectorNoScale(Vehicle->ExplorationBounds().GetCenter() - GetActorLocation());
+        SetVehicleRelativeView(float(ToShip.Rotation().Yaw), 0);
+    }
     UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_AT index=%d kind=%s label=\"%s\""), Index, *Point.Kind.ToString(), *Point.DisplayName);
     return true;
 }
@@ -570,11 +590,12 @@ bool ASCFirstPersonCharacter::Explore(ASCVehicle* InVehicle)
     const FBox Bounds = Vehicle->ExplorationBounds();
     RecoveryZ = (Bounds.IsValid ? FMath::Min(0.0, Bounds.Min.Z) : 0.0) - Profile.StandingHalfHeight * 4;
     HangarRecoveryFor.Reset(); // the hangar's floors are added on the first teleport to one of its places
-    TArray<int32> Candidates;
-    for (int32 I = 0; I < Vehicle->SpawnPoints.Num(); ++I) Candidates.Add(I);
+    TArray<int32> Listed, Candidates;
+    for (int32 I = 0; I < Vehicle->SpawnPoints.Num(); ++I) Listed.Add(I);
+    Candidates = Listed;
     Candidates.StableSort([&](int32 A, int32 B) { return Vehicle->SpawnPoints[A].Transform.GetLocation().Z < Vehicle->SpawnPoints[B].Transform.GetLocation().Z; });
     for (FName Kind : FSCSpawnKind::StartOrder())
-        for (int32 I : Candidates)
+        for (int32 I : Kind == FSCSpawnKind::Entrance ? Listed : Candidates) // the entrances in the game's order, the main one first
             if (Vehicle->SpawnPoints[I].Kind == Kind && TeleportToSpawn(I))
             {
                 UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_BEST kind=%s label=%s"), *Kind.ToString(), *Vehicle->SpawnPoints[I].DisplayName);

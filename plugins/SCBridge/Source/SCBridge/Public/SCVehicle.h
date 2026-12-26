@@ -346,6 +346,8 @@ public:
     /** Replace the single user-selected spawn ("spawn where I look"); returns its index. */
     int32 SetSelectedSpawn(const FTransform& WorldTransform);
     void AddItemSpawn(const FSCSceneInstance& Instance, USceneComponent* Anchor);
+    /** A spawn point where the game marks an entrance of a ship on the ground; one that is only offered in flight is none. */
+    void AddEntrance(const struct FSCEntrance& Entrance, USceneComponent* Joint);
     void BuildExploration();
     /** An environment's doors (a hangar's gates): door interactions, their authored rest poses and door state, as
      *  BuildExploration builds them for an explored vehicle, without its spawn points. */
@@ -856,6 +858,7 @@ private:
         FName Kind;
         FString Label;
         TWeakObjectPtr<USceneComponent> Anchor;
+        FVector Offset = FVector::ZeroVector; // an entrance's, from its joint
     };
     TArray<FPendingSpawn> PendingItemSpawns;
     UPROPERTY() uint64 NextOrder = 0; // saved with the held layers it orders

@@ -684,6 +684,23 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
                 Out.PhysicsGridShapeEnds.Add(Out.PhysicsGrid.Num());
             }
     }
+    for (const auto& Value : ReaderArray(*Root, TEXT("entrances")))
+    {
+        const auto O = Object(Value);
+        FSCEntrance Entrance;
+        const TArray<TSharedPtr<FJsonValue>>* Offset = nullptr;
+        if (!O || (Entrance.Joint = String(O, TEXT("joint"))).IsEmpty() || !O->TryGetArrayField(TEXT("offset"), Offset) || Offset->Num() != 3)
+        {
+            Warn(TEXT("entrances"), TEXT("an entrance without a joint or offset"));
+            continue;
+        }
+        const FString Name = String(O, TEXT("name")), State = String(O, TEXT("ship_state"));
+        Entrance.Name = Name.IsEmpty() ? String(O, TEXT("name_key")) : Name;
+        // In a joint's frame the CryEngine axes are the glTF node's own (as FSCLights::ContainerBasis at a helper).
+        Entrance.Offset = FSCMeshes::Position(FVector((*Offset)[0]->AsNumber(), (*Offset)[1]->AsNumber(), (*Offset)[2]->AsNumber()));
+        Entrance.bGrounded = State == TEXT("Both") || State == TEXT("Grounded");
+        Out.Entrances.Add(MoveTemp(Entrance));
+    }
     // Nested assemblies (a personal weapon's own children) follow their parent depth-first; ParentId binds
     // them to that instance even when the authored parent name differs from the instance's entity name.
     TArray<FString> NestedPackages; // nested assemblies keep their own palettes next to their manifest
