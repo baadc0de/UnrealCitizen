@@ -228,8 +228,9 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
             }
             else if (auto* Rect = Cast<URectLightComponent>(Light))
             {
-                Rect->SetSourceWidth(FMath::Max(0., LightNumber(J, TEXT("plane_width_m"))) * 100);
-                Rect->SetSourceHeight(FMath::Max(0., LightNumber(J, TEXT("plane_height_m"))) * 100);
+                // The same sides as in PlanarCandela, which UE divides by their area.
+                Rect->SetSourceWidth(FMath::Max(FSCStarEngine::MinPlaneM, LightNumber(J, TEXT("plane_width_m"))) * 100);
+                Rect->SetSourceHeight(FMath::Max(FSCStarEngine::MinPlaneM, LightNumber(J, TEXT("plane_height_m"))) * 100);
             }
         }
         if (auto* Spot = Cast<USpotLightComponent>(Light))

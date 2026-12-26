@@ -242,6 +242,7 @@ rules, with `K = π · 1000` cd/m² (the scene unit), `I` the authored intensity
 | Projector without a texture | not drawn: left out | a cone with an invented inner angle |
 | Omni, SoftOmni, projector | `I_cd = K · I · ((1 + b) / t)²` over `(max(d, b) + b · (1 − t) / t)²` (`PointCandela`, `AttenuationOffset`): the client multiplies by `(1 + 1 / b)²`, whatever the tweak | `K · I · (1 + b / t)²`: the same for t = 1, too dim by up to 378 times below |
 | Focused projector (`focusedBeam`, on unless switched off: 6 of the Cutlass Black's 184 projectors, all 423 of the C2, 458 of 506 in the largest high-tech hangar) | the bulb fills the lens: the light point lies `L = b / tan(FOV / 2)` behind the authored position, and L takes the bulb's place. `d` metres before the lens, on the axis: `K · I · ((1 + L) / t)² / (d + L / t)²` (`FSCLights::DistanceLaw`) | as an unfocused one |
+| Projector, field of view | limited to 0.5° to 175° (`MakeProjector`). FOV 180 is common: 42 projectors of the Cutlass Black, 25 of the C2, 12 in the hangar | UE's limit, 177.9°: the frustum 2.4 times wider on each side |
 | Planar | luminance `K · I · (1 + 1 / s)²`, `s = (w + h) / 4` (`PlanarCandela`) | `K · I`: 1.3 to 228 times too dim, 6 times in the middle |
 | SoftOmni | its bulb widens the highlight and shows no disc: UE's soft source radius | a source sphere of the bulb's size |
 | `useTemperature` | the state's authored RGB is not read. The temperature, limited to 1000–15000 K, by Neil Bartlett's fit of the black body (its green above 6600 K with the linear term at another place), decoded with a power of 2.2 (`socpak_light_fields.rs` `temperature_rgb`; every state's `color`, the authored one is `authored_color`) | the authored RGB: the C2's body lights red instead of warm white, its headlights white instead of blue-white |
@@ -272,6 +273,7 @@ Where the viewer still differs:
 ### Result of part 4 (Win64, D3D12 SM6, `-nohdr`, `hangar_xltop_001`, 2026-12-26)
 
 The same views with the build of `a0f95405` and with part 4; images under `out/l3/before` and `out/l3/after` (not in git).
+The limit of the field of view came after these pictures, in review.
 568 of the hangar's 1501 lights light no surface and are left out, 53 of the C2's (28 of them in its hold) and 2 of the Cutlass Black's 103.
 
 | View | What changed | Metered luminance before / after |

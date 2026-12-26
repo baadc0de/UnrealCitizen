@@ -233,8 +233,9 @@ bool FSCLightAuthoredModel::RunTest(const FString&)
     Instance.LightJson.Add(TEXT(R"({"name":"Legacy","semantic_light_kind":"point","transform_basis":"cryengine_z_up","radius_m":3,"intensity_candela_proxy":25})"));
     Instance.LightJson.Add(FString::Printf(TEXT(R"({"name":"Tweaked","semantic_light_kind":"spot",%s,"intensity_raw":2,"bulb_radius_m":0.1,"attenuation_tweak":0.25,"shadow_casting":false,"outer_angle":40,"inner_angle":30})"), Common));
     Instance.LightJson.Add(FString::Printf(TEXT(R"({"name":"NoBulb","semantic_light_kind":"point",%s,"intensity_raw":2,"bulb_radius_m":0,"shadow_casting":false})"), Common));
+    Instance.LightJson.Add(TEXT(R"({"name":"Thin","semantic_light_kind":"area","transform_basis":"cryengine_z_up","radius_m":3,"plane_width_m":0.5,"plane_height_m":0.001,"intensity_raw":2,"bulb_radius_m":0,"shadow_casting":false})"));
     FSCLightImporter::Build(Source, Instance, Vehicle, Vehicle->GetRootComponent(), Helper, Warnings);
-    TestEqual(TEXT("six components"), Vehicle->Lights.Num(), 6);
+    if (!TestEqual(TEXT("seven components"), Vehicle->Lights.Num(), 7)) return false;
     const auto Candela = [&](int32 Index) { return double(Vehicle->Lights[Index]->Intensity); };
     TestEqual(TEXT("point: reached 1 m from the bulb surface"), Candela(0), Unit * 2.0 * FMath::Square(1.1), Unit * 1e-5);
     TestEqual(TEXT("point: small bulb"), Candela(1), Unit * 2.0 * FMath::Square(1.01), Unit * 1e-5);
@@ -244,6 +245,7 @@ bool FSCLightAuthoredModel::RunTest(const FString&)
     TestEqual(TEXT("no bulb: the client's smallest"), Candela(5), Unit * 2.0 * FMath::Square(1.002), Unit * 1e-5);
     TestEqual(TEXT("bulb is the source radius (cm)"), double(Cast<UPointLightComponent>(Vehicle->Lights[0])->SourceRadius), 10.0, 0.001);
     TestEqual(TEXT("plane is the rect source (cm)"), double(Cast<URectLightComponent>(Vehicle->Lights[2])->SourceWidth), 50.0, 0.001);
+    TestEqual(TEXT("a thin panel: the client's smallest side (cm)"), double(Cast<URectLightComponent>(Vehicle->Lights[6])->SourceHeight), 0.4, 1e-6);
     // GetPhysicalLightAttenuation is the engine fork's bulb offset law (WP-E1 E1-2): candela / (max(d, b) + c)^2 with the
     // bulb b and the tweak's distance offset c = b (1 - tweak) / tweak, both in cm, on authored point and spot lights.
     const auto* Bulb = Cast<ULocalLightComponent>(Vehicle->Lights[0]);
@@ -487,6 +489,21 @@ bool FSCLightProjectorShape::RunTest(const FString&)
     const double R = Spot->AttenuationRadius;
     TestTrue(TEXT("square: the corner is inside the bounds"), Spot->AffectsBounds(FBoxSphereBounds(CornerDir * 0.5 * R - Lateral * 2.0, FVector(1), 1)));
     TestFalse(TEXT("square: past the corner is outside the bounds"), Spot->AffectsBounds(FBoxSphereBounds(CornerDir * 0.5 * R + Lateral * 0.05 * R, FVector(1), 1)));
+    // The client's limits, for the frustum and the beam length alike: many fills have FOV 180.
+    USpotLightComponent* Fill = NewObject<USpotLightComponent>(World);
+    FSCLights::MakeProjector(Fill, 90.0);
+    TestEqual(TEXT("FOV 180: the client's widest frustum"), double(Fill->OuterConeAngle), 87.5, 1e-6);
+    FSCLights::MakeProjector(Fill, 0.0);
+    TestEqual(TEXT("FOV 0: the client's narrowest frustum"), double(Fill->OuterConeAngle), 0.25, 1e-6);
+    const auto Beam = [](const TCHAR* Angles)
+    {
+        TSharedPtr<FJsonObject> J;
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(FString::Printf(TEXT(R"({"semantic_light_kind":"spot","focused_beam":true,"bulb_radius_m":0.05%s})"), Angles)), J);
+        return FSCLights::BeamLengthM(J);
+    };
+    TestEqual(TEXT("FOV 180: beam length"), Beam(TEXT(R"(,"outer_angle":90,"fov_deg":180)")), 0.05 / FMath::Tan(FMath::DegreesToRadians(87.5)), 1e-9);
+    TestEqual(TEXT("FOV 0: beam length"), Beam(TEXT(R"(,"outer_angle":null,"fov_deg":0)")), 0.05 / FMath::Tan(FMath::DegreesToRadians(0.25)), 1e-9);
+    TestEqual(TEXT("no field of view: no beam length"), Beam(TEXT("")), 0.0);
     // UE's limit stays: a 90-degree half-FOV is an infinite frustum.
     const float Wide = USpotLightComponent::GetClampedSquareFrustumHalfAngle(90.f);
     TestEqual(TEXT("limit: half-FOV clamped like UE's outer cone"), double(Wide), FMath::DegreesToRadians(88.9) + 0.001, 1e-6);

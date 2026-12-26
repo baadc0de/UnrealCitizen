@@ -101,8 +101,8 @@ public:
     // A game projector is its texture over a square frustum of half-angle FOV / 2 (TiledShading samples SpotTexArray at
     // the projected position with a border sampler) with no cone falloff. The engine fork's spot light shape (WP-E1 E1-3)
     // renders exactly that: Shape SquareFrustum with OuterConeAngle = FOV / 2 (UE's light function UVs then span the
-    // square: LightFunctionScale stays uniform) and LightFunctionAddress Border (black outside the gobo). The engine keeps
-    // UE's 88.9-degree limit on the half-FOV. The game's near-depth cut (projDepthCutoff) is a focused projector's beam length:
+    // square: LightFunctionScale stays uniform) and LightFunctionAddress Border (black outside the gobo). The half-FOV has
+    // the client's limits (FSCStarEngine::MinHalfFovDeg, MaxHalfFovDeg), inside UE's 88.9 degrees. The game's near-depth cut (projDepthCutoff) is a focused projector's beam length:
     // nothing behind the lens is lit. With the light at its lens (DistanceLaw) that holds by itself, and ProjectorNearClip stays 0.
     static void MakeProjector(class USpotLightComponent* Spot, double HalfFovDeg);
     // The light-function material of a gobo: one M_SC_LightFunction instance per texture on the vehicle (the light function atlas

@@ -121,8 +121,8 @@ bool FSCLights::LightsSurfaces(const TSharedPtr<FJsonObject>& Light)
 double FSCLights::BeamLengthM(const TSharedPtr<FJsonObject>& Light)
 {
     bool bFocused = false;
-    const double HalfFov = LightNumber(Light, TEXT("outer_angle"));
-    if (!Light->TryGetBoolField(TEXT("focused_beam"), bFocused) || !bFocused || HalfFov <= 0 ||
+    const double HalfFov = LightNumber(Light, TEXT("outer_angle"), 0.5 * LightNumber(Light, TEXT("fov_deg"), -1)); // null for FOV 0
+    if (!Light->TryGetBoolField(TEXT("focused_beam"), bFocused) || !bFocused || HalfFov < 0 ||
         LightString(Light, TEXT("semantic_light_kind")) != TEXT("spot"))
         return 0;
     return FSCStarEngine::BeamLength(LightNumber(Light, TEXT("bulb_radius_m")), HalfFov);
@@ -178,8 +178,9 @@ double FSCLights::StateCandela(const TSharedPtr<FJsonObject>& Light, const TShar
 void FSCLights::MakeProjector(USpotLightComponent* Spot, double HalfFovDeg)
 {
     Spot->SetShape(ESpotLightShape::SquareFrustum);
-    Spot->SetOuterConeAngle(float(HalfFovDeg));
-    Spot->SetInnerConeAngle(float(HalfFovDeg)); // unused by the square frustum; no cone falloff in the game either
+    const float Angle = float(FMath::Clamp(HalfFovDeg, FSCStarEngine::MinHalfFovDeg, FSCStarEngine::MaxHalfFovDeg));
+    Spot->SetOuterConeAngle(Angle);
+    Spot->SetInnerConeAngle(Angle); // unused by the square frustum; no cone falloff in the game either
     Spot->SetLightFunctionAddress(ELightFunctionAddress::Border);
 }
 UMaterialInterface* FSCLights::GoboLightFunction(ASCVehicle* Vehicle, UTexture2D* Texture)
