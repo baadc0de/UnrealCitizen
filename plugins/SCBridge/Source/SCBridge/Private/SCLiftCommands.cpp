@@ -8,6 +8,7 @@
 #include "SCFirstPersonCharacter.h"
 #include "Components/MeshComponent.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
 #include "TextureResource.h"
 #include "Misc/Paths.h"

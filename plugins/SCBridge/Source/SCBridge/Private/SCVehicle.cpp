@@ -12,6 +12,7 @@
 #include "SCLights.h"
 #include "SCRigComponent.h"
 #include "Materials/MaterialInterface.h"
+#include "MaterialShared.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshResources.h"
 #include "Components/StaticMeshComponent.h"
@@ -879,16 +880,20 @@ bool ASCVehicle::IsInPhysicsGrid(const FVector& Bottom, const FVector& Top) cons
 
 double ASCVehicle::LowestVisibleZ(FString* OutPart) const
 {
-    // Candidates by bounds (a rig's bounds are its reference pose, a rotated part's box reaches below its surface), then
-    // the true lowest surface of every candidate near the bottom: a rig's CPU-skinned collision (current pose), else a
-    // fine grid of vertical traces against the part's own collision; bounds only for parts without collision.
+    // The true lowest surface of the parts, the lowest box first: a rig's CPU-skinned collision (current pose), else the
+    // part's own collision triangles; bounds only for parts without collision. A box holds its part, so the search ends at
+    // the first box that starts above the surface found. How far a box reaches below its part does not matter (a rig's is
+    // its mesh's box moved by every bone, those that carry none of its skin included): it only costs a look at the part.
     TArray<const UPrimitiveComponent*> Parts;
-    double BoundsLowest = TNumericLimits<double>::Max();
     ForEachComponent<UPrimitiveComponent>(false, [&](const UPrimitiveComponent* C) {
         if (!C->IsRegistered() || !C->IsVisible() || C->bHiddenInGame || C->ComponentHasTag(TEXT("SCGameCollision"))) return;
         // Only solid surfaces bear weight: parts the importer drew without shadows (glass, glow, decals, light beams) and
         // parts drawn entirely with translucent materials are skipped.
         if (!C->CastShadow) return;
+        // A rig that only carries a skeleton has no surface: what hangs on its bones is a part itself. Its bounds are its
+        // mesh's empty box at the origin moved by every bone, which a gear bone turned about a hinge far from the origin
+        // throws tens of metres below the ship.
+        if (const auto* Rig = Cast<USCRigComponent>(C); Rig && !Rig->HasRenderGeometry()) return;
         if (const auto* SM = Cast<UStaticMeshComponent>(C); SM && SM->GetStaticMesh() && SM->GetStaticMesh()->GetRenderData() &&
                                                             !SM->GetStaticMesh()->GetRenderData()->LODResources.IsEmpty())
         {
@@ -899,9 +904,8 @@ double ASCVehicle::LowestVisibleZ(FString* OutPart) const
             if (!bSolid) return;
         }
         Parts.Add(C);
-        BoundsLowest = FMath::Min(BoundsLowest, C->Bounds.GetBox().Min.Z);
     });
-    constexpr double CandidateBandCm = 150.0; // a part whose box starts this close to the lowest box may hold the lowest point
+    Parts.Sort([](const UPrimitiveComponent& A, const UPrimitiveComponent& B) { return A.Bounds.GetBox().Min.Z < B.Bounds.GetBox().Min.Z; });
     double Lowest = TNumericLimits<double>::Max();
     auto TakeAt = [&](const FVector& P, const UPrimitiveComponent* C) {
         if (P.Z >= Lowest) return;
@@ -915,7 +919,7 @@ double ASCVehicle::LowestVisibleZ(FString* OutPart) const
     for (const UPrimitiveComponent* C : Parts)
     {
         const FBox Box = C->Bounds.GetBox();
-        if (Box.Min.Z > BoundsLowest + CandidateBandCm) continue;
+        if (Box.Min.Z >= Lowest) break;
         if (const auto* Rig = Cast<USCRigComponent>(C); Rig && Rig->ReadCollisionVertices(Skinned) && !Skinned.IsEmpty())
         {
             const FTransform& World = Rig->GetComponentTransform();

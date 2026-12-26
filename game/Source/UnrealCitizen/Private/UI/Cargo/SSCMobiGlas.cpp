@@ -378,7 +378,7 @@ FReply SSCMobiGlas::OnMouseButtonDown(const FGeometry&, const FPointerEvent& Eve
     if (!InLiveView(Event)) return FReply::Handled();
     const FKey Button = Event.GetEffectingButton();
     if (Button == EKeys::LeftMouseButton && Model->GetApp() == ESCMobiGlasApp::ShipLink &&
-        Model->GetShipLink().SelectCallout(Event.GetScreenSpacePosition())) return FReply::Handled();
+        Model->GetShipLink().SelectCallout(FVector2D(Event.GetScreenSpacePosition()))) return FReply::Handled();
     const bool bPan = Button == EKeys::MiddleMouseButton || (Button == EKeys::LeftMouseButton && Event.IsShiftDown());
     if (!bPan && Button != EKeys::LeftMouseButton && Button != EKeys::RightMouseButton) return FReply::Handled();
     Drag = bPan ? EDrag::Pan : EDrag::Rotate;
@@ -393,7 +393,7 @@ FReply SSCMobiGlas::OnMouseButtonUp(const FGeometry&, const FPointerEvent&)
 FReply SSCMobiGlas::OnMouseMove(const FGeometry& Geometry, const FPointerEvent& Event)
 {
     if (Drag == EDrag::None) return FReply::Unhandled();
-    const FVector2D Delta = Event.GetCursorDelta();
+    const FVector2D Delta(Event.GetCursorDelta());
     if (Drag == EDrag::Rotate)
         Orbit.Rotate(Delta);
     else if (Clear)

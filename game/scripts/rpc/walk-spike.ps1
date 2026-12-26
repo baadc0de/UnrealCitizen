@@ -31,10 +31,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
-Set-SCRpcPort $Port
+if ($NoStart) { Set-SCRpcPort $Port }
 if (-not $OutDir) { $OutDir = "$root\out\n4\$(Get-Date -Format yyyyMMdd-HHmmss)" }
 # Absolute once, here: PowerShell and the game would resolve a relative path against different directories.
-$OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 $Phases = @($Phases | ForEach-Object { $_ -split ',' } | Where-Object { $_ }) # -File passes "a,b" as one string
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 function C([string]$Cmd) { (Invoke-SC /console @{ cmd = $Cmd }).lines }

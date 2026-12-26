@@ -20,6 +20,7 @@
 #include "RenderingThread.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
+#include "Slate/SceneViewport.h"
 #include "Tasks/Task.h"
 #include "UnrealClient.h"
 

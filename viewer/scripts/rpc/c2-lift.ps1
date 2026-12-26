@@ -1,8 +1,8 @@
 # WP-P5 P5-1 verification: the C2 Hercules internal lift, operated from its real buttons in first person (RPC driver).
-#   Import-Module viewer/scripts/rpc/SCRpc.psm1
+#   Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 #   $p = Start-SCViewer -Port 8771 -ShotDir <dir> -Extra '-SCLoad=CRUS_Starlifter_C2 -SCEnvironment=<hangar socpak> -SCCamera=first'
 #   Invoke-SC /wait @{ until = 'idle'; timeout_s = 1500 }
-#   viewer/scripts/rpc/c2-lift.ps1 -Port 8771 [-From <step>]
+#   viewer/scripts/rpc/c2-lift.ps1 -Port $p.SCRpcPort [-From <step>]
 # Positions are vehicle-relative cm and views vehicle-relative degrees, found with sc.FP.Probe / sc.Screens on the LIVE
 # 4.10.2 C2 (they frame the buttons; nothing in the lift reads them). The ground call button is a helper without geometry,
 # pressed with sc.Lift.Send until WP-I1 makes helper-only panels pressable. Screenshots go to the viewer's -SCShotDir.

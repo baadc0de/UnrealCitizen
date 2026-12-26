@@ -15,16 +15,16 @@ Code: `USCRpcSubsystem` (`Public/SCRpcSubsystem.h`, `Private/SCRpcSubsystem.cpp`
 | `-SCRpc` / `-SCRpc=<port>` | HTTP server on `127.0.0.1:<port>` (8770 by default). Turns the state log on. |
 | `-SCStateLog` / `-SCStateLog=<path>` | State log without the server; default `Saved/Logs/SCState.ndjson`. |
 | `-SCStateLogMaxMB=<n>` | Size at which the log rotates (64). |
-| `-SCStateLogFiles=<n>` | Files kept: `SCState.ndjson`, `SCState.1.ndjson` … (4). The previous run's log becomes `.1` at start. |
+| `-SCStateLogFiles=<n>` | Files kept: `SCState.ndjson`, `SCState.1.ndjson` … (4). The previous run's log becomes `.1` at start; when somebody is reading it (or one behind it), so that it cannot be moved, it is continued instead. A run that ended in the middle of moving them leaves `SCState.ndjson.rotating`, which the next one puts in its place. A log that cannot be written, because another session or process is writing it or somebody reads it without letting others write (.NET's `File.OpenRead`), is left alone, and the run has none (`RPC_STATE_LOG ... ok=0`). |
 | `-SCStateLogHz=<n>` | State records per second while anything happens (2); one every 10 s once settled. |
 
 | `-SCFfmpeg=<exe>` | ffmpeg for `/record` (default: `ffmpeg` on PATH). |
 
 Built only for desktop targets that are not Shipping (`SC_WITH_RPC`); Shipping packages have neither.
 
-**No window.** `Start-SCViewer` (SCRpc.psm1) launches with UE 5.9's `-AgentMode`: the viewer renders off screen
-(`-RenderOffScreen`), runs unattended, and answers modal dialogs with their default, so nothing takes focus;
-screenshots and video still capture the viewport. `-Visible` shows the window instead. It also passes the ffmpeg it
+**No window.** `Start-SCViewer` (SCRpc.psm1) launches with `-RenderOffScreen -unattended` (UE 5.9's `-AgentMode`, which
+implied them, is not on ue6-main): the viewer renders off screen and answers modal dialogs with their default, so
+nothing takes focus; screenshots and video still capture the viewport. `-Visible` shows the window instead. It also passes the ffmpeg it
 finds (PATH, or a winget install) as `-SCFfmpeg`.
 
 ## Who may call it
@@ -32,18 +32,50 @@ finds (PATH, or a winget install) as `-SCFfmpeg`.
 The server runs console commands, quits the app and writes files, so it answers only this machine and never a web
 page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Server`):
 
-- The server pins its listener to 127.0.0.1 (`FHttpServerModule::SetListenerBindAddress`), whatever
-  `[HTTPServer.Listeners] DefaultBindAddress` says. A request whose caller is not a loopback address is refused as
-  well (403): the pin applies to the listener the harness makes, not to one another module made on the same port
-  before it.
+- The server pins its listener to 127.0.0.1: it puts `(Port=<port>,BindAddress=127.0.0.1)` in front of
+  `[HTTPServer.Listeners] ListenerOverrides` in the running process's engine configuration, so neither
+  `DefaultBindAddress` nor any other entry for the port decides the address. What else an entry for the port sets (TLS
+  files, buffer sizes) is kept in the pin. Without the pin the server does not start (`RPC_SERVER not started`, an
+  error). The entry is in the configuration only while the listener starts, and leaves no trace there: no later save writes it to
+  the user's ini. The engine's HTTP server keeps what it read until a change of that section is announced; when somebody else
+  announces one (a hotfix), the harness opens its port anew on its next tick, pinned again, and calls that wait for an answer at
+  that moment lose their connection.
+- The port is the harness's own. When another program has it on 127.0.0.1, or another module's listener of the engine's HTTP server
+  has it open on whatever address, the harness does not start, and writes no state log: that listener stays where it is, with its callers. (A listener which
+  another module has closed is opened, and closed again when it answers one of the harness's paths. What Windows lets stand side by
+  side is not noticed: beside a program that listens on every address, 0.0.0.0, the harness starts, and callers of 127.0.0.1 reach the
+  harness. Nor is a request preprocessor that another module has registered with a listener it then closed: the engine tells nobody whether there is one,
+  and leaves it to the callers of its HTTP server to agree about ports. No module that either project loads registers one.) A process has one harness: that of a second play
+  session of one editor does not start, whatever its port, and writes no state log; the first one goes on undisturbed. The port
+  is closed when the session ends, also to callers that still wait for an answer; one that is open when a harness starts is therefore somebody
+  else's. The engine has no call that removes a listener: a closed one of an ended session, or one that could not open its port (for want of
+  its TLS files, say), stays registered, and when another module calls `StartAllListeners` it opens, without a route, where the ini has it. The
+  harness then finds the port in use until the process ends.
+- A request whose caller is not a loopback address, or is unknown, is refused as well (403).
 - Routes that change state accept POST with a JSON body only; `/health`, `/state` and `/catalog` also answer GET.
   Anything else is refused with 405 and runs nothing. Every route an application registers (`SCRpcExtension.h`:
   `/cargo/*`, `/ship/*`, `/garage/*`, `/sim/*` ...) is a route that changes state, those that only read included.
 - A request with an `Origin` header is refused (403): a browser sends it with every cross-origin POST. So is one
   whose `Host` header is not `127.0.0.1`, `localhost` or `[::1]` (a page whose name was re-pointed at this machine).
+- A request with an `X-SC-Process` header is meant for the process with that id. Any other harness refuses it (409), whatever the route:
+  the port can have come to it after the caller chose whom it calls.
 - A refusal is logged (`RPC_REFUSED path=... code=...`) and written to the state log as `rpc_refused`.
 
 `Invoke-SC` (SCRpc.psm1) posts JSON, and the scripts' only GET is `/health` while they wait for a start.
+
+**One viewer to a port, for the scripts too.** `Start-SCViewer`, and `Start-SCProcess` for a package, start nothing when a process already
+listens on the port, whether it answers or is still loading; when another one gets the port while theirs comes up, theirs is ended and
+the other left alone. A viewer that does not come up in time is ended too. (The harness keeps what the engine ini sets for its port beside the address, TLS files too, but
+the scripts speak plain HTTP: they cannot use a port that has them, and say so when they give up.) `Invoke-SC` calls the viewer that was started last (after a start
+that failed, the one before it), and nobody else once that one has ended. A viewer that somebody else started is called only on purpose,
+after `Set-SCRpcPort <port>`: nobody has the default port by right. It is then the process that has the port at that moment, as long as it
+lives (when nobody has it yet, the first one that a later call finds there; until then nothing is sent; nor when Windows does not let the session hold the one that has it, another user's or one with more rights: then nobody is called until the port is chosen again). Before each request `Invoke-SC` asks Windows whether that process
+still has the port, and sends nothing when it has not. It also names the process in the request (`X-SC-Process`), because the port can change hands in between: another viewer
+does nothing for it then (a package built before that header does not look at it). The scripts that attach (`c2-*`, `interaction-feedback`, `garage`, `ship-link`,
+`render_check`) do that with their `-Port`. Without either `Invoke-SC` sends nothing and answers `ok: false`. `Stop-SCViewer` sends `/quit` to
+the port its process was started with, and only when Windows says that this one has the port; it ends nothing but that
+process (and the game that a package's bootstrap executable started, also when only the bootstrap has ended), and leaves the port that
+`Invoke-SC` calls as its caller has set it.
 
 ## Idle and settled
 
@@ -60,8 +92,8 @@ page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Ser
 
 Every route takes `POST` with a JSON object as its body (or no body); `/health`, `/state` and `/catalog` also take
 `GET`, whose `?key=value` query parameters are read as string fields (a POST's query string is ignored). Answers are
-JSON objects with `ok` (HTTP 200) or `ok: false` and `error` (HTTP 400; 403 and 405 for a refused request, see "Who
-may call it"). Positions are world metres, rotations `[pitch, yaw, roll]` degrees, forces newtons.
+JSON objects with `ok` (HTTP 200) or `ok: false` and `error` (HTTP 400; 403, 405 and 409 for a refused request, see
+"Who may call it"). Positions are world metres, rotations `[pitch, yaw, roll]` degrees, forces newtons.
 
 | Route | Body | Answer |
 |---|---|---|
@@ -124,7 +156,7 @@ One JSON object per line; every record has `ev`, `t` (world seconds), `wall` (UT
 | `settled` / `unsettled` | `idle_for_s` / `why` |
 | `state` | `idle`, `settled`, `reasons`, `unsettled`, `frame_ms`, `speed_ms`, `world` (map; id `<name>#<object index>.<serial>`: changes with every world, a travel to the same map included, since the serial number is never reused), `anomalies`, `load` (entity, pending, phase, archive, environment: the request, environment_ready: that hangar loaded, space), `vehicles` (id, entity, state, pos, rot, error), `camera` (mode, pos, rot), `cargo`: `grids` (id, kind, vehicle, owner, group, label, access, used / reserved / capacity SCU, boxes, pos), `boxes` (id, entity, scu, commodity, owner, state, grid, job, actor, pos, rot, sim, vel, ang_vel, slot_err_cm), `drones` (id, state, owner, dock, job, move, carrying, pos, vel, beam_force_n, beam_rest_m, beam_len_m, blocked, in_move), `docks`, `beacons` (id, name, origin, origin_label, owner, scu, boxes, pos, accepts_drops), `jobs` (id, state, owner, moves, moves_done, summary, reason, age_s); boxes also carry `beacon` and `origin` |
 | `rpc` / `rpc_done` | `id`, `path`, `body` / `ok`, `ms`, `error` |
-| `rpc_refused` | `path`, `code` (403, 405), `error`: a request that was not allowed and ran nothing |
+| `rpc_refused` | `path`, `code` (403, 405, 409), `error`: a request that was not allowed and ran nothing |
 | `log` | `level`, `cat`, `msg`: warnings, errors, and job / scene lines (`CARGO_JOB`, `CARGO_DRONE_OVERLAP`, `VEHICLE_`, …) |
 | `anomaly` / `anomaly_cleared` | `key`: `nan:<kind>:<id>`, `fell:<kind>:<id>` (below −10 m), `box_no_actor`, `box_off_slot` (a stored box > 5 cm from its slot), `box_simulated_on_grid`, `box_stored_without_grid`, `box_reserved_nowhere`, `box_unbeaconed` (loose and at rest but in no beacon), `drone_orphaned` (out of its bay in no move that has not ended) |
 | `mark` | `note` |

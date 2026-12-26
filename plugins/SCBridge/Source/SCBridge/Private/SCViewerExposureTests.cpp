@@ -767,33 +767,11 @@ bool FSCViewerExposureToneCurveOrder::RunTest(const FString&)
 
 namespace
 {
-// The engine's review-3 exposure rules (UE::AutoExposure, SCVIEWER_ENGINE_EXPOSURE 6). On an older fork the test runs the rules that
-// engine applied, transcribed from it (PostProcessEyeAdaptation.cpp / .usf, PostProcessing.cpp), so it shows what failed there.
-#if SCVIEWER_ENGINE_EXPOSURE >= 6
+// The engine's exposure rules (UE::AutoExposure).
 FVector2f LutScaleBias(const UE::AutoExposure::FCompensationCurveLUTDomain& D) { return UE::AutoExposure::GetCompensationCurveLUTScaleBias(D); }
 FVector2f OutputLimits(float Lower, float CurveAtLower, float Upper, float CurveAtUpper) { return UE::AutoExposure::GetTwoStageOutputScaleLimits(Lower, CurveAtLower, Upper, CurveAtUpper); }
 bool Tiles(TConstArrayView<FIntRect> Rects) { return UE::AutoExposure::DoRectsTileTheirBounds(Rects); }
 bool Collapsed(FIntRect Rect, FIntPoint Extent, int32 Divisor) { return UE::AutoExposure::IsDownscaledViewRectCollapsed(Rect, Extent, FIntPoint(Divisor)); }
-#else
-FVector2f LutScaleBias(const UE::AutoExposure::FCompensationCurveLUTDomain& D) // GetExposureCompensationCurveLUTScaleBias, in float
-{
-    const float Scale = (D.NumSamples - 1) / (D.NumSamples * (D.MaxX - D.MinX));
-    return FVector2f(Scale, (0.5f / D.NumSamples) - (D.MinX * Scale));
-}
-FVector2f OutputLimits(float Lower, float CurveAtLower, float Upper, float CurveAtUpper) // the shader's clamp(AdaptedScale, x, y)
-{
-    const float L = FMath::Max(Lower, 1e-20f), U = FMath::Max(Upper, L);
-    return FVector2f(0.18f * CurveAtUpper / U, 0.18f * CurveAtLower / L);
-}
-bool Tiles(TConstArrayView<FIntRect> Rects) // the all-view check: summed area equals the union's
-{
-    FIntRect Union = Rects[0];
-    int64 Area = 0;
-    for (const FIntRect& R : Rects) { Union.Union(R); Area += int64(R.Width()) * R.Height(); }
-    return Area == int64(Union.Width()) * Union.Height();
-}
-bool Collapsed(FIntRect, FIntPoint, int32) { return false; } // no check: GetDownscaledViewRect expanded a collapsed rect to one texel
-#endif
 
 // The compensation LUT as the shader reads it: CreateCurveLUT's half-float texels of 2^curve, addressed with the scale / bias and
 // sampled with bilinear filtering and clamped addressing (texel centres at (i + 0.5) / N).
@@ -878,7 +856,6 @@ bool FSCViewerExposureReviewRules3::RunTest(const FString&)
     return true;
 }
 
-#if SCVIEWER_ENGINE_EXPOSURE >= 7
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCViewerExposureReviewRules4, "SCBridge.ViewerExposure.ReviewRules4",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCViewerExposureReviewRules4::RunTest(const FString&)
@@ -902,7 +879,6 @@ bool FSCViewerExposureReviewRules4::RunTest(const FString&)
     TestTrue(TEXT("an incident meter: the scene colour slice with the SceneColor permutation"), ChooseHistogramInput(EMeterFallback::None, true, true, true, true, false) == (FHistogramInputChoice{EHistogramInput::ViewSceneColorSlice, true}));
     return true;
 }
-#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCViewerExposureLegacyClear, "SCBridge.ViewerExposure.LegacyClearMigration",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -930,7 +906,6 @@ bool FSCViewerExposureLegacyClear::RunTest(const FString&)
     Struct->ImportText(TEXT("(OverriddenNoneAssetsClear=1)"), &Masked, nullptr, PPF_None, &Errors, Struct->GetName());
     Struct->GetCppStructOps()->PostSerialize(Ar, &Masked);
     TestEqual(TEXT("A13: a saved mask is kept"), Masked.OverriddenNoneAssetsClear, int32(EPostProcessOverriddenNoneAsset::ColorGradingLUT));
-#if SCVIEWER_ENGINE_TONE_CURVE >= 5
     // As old assets arrive: tagged data in the layout the E1-4 review fork saved (FSCLegacyOverriddenNoneClear: the bool, a BoolProperty
     // tag), loaded by the current struct (SerializeItem: tagged properties, then PostSerialize). Review fixes 4: the migration acts on the
     // tag's presence, so an instance's saved false over an archetype already migrated to All clears the mask (Astra fixes-3 review 6).
@@ -973,7 +948,6 @@ bool FSCViewerExposureLegacyClear::RunTest(const FString&)
         Load(Empty, Plain, &Archetype);
         TestEqual(TEXT("A13: without the legacy tag the inherited mask stays"), Plain.OverriddenNoneAssetsClear, int32(EPostProcessOverriddenNoneAsset::All));
     }
-#endif
 #endif
     return true;
 }

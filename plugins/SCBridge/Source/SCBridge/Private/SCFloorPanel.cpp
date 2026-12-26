@@ -14,6 +14,7 @@
 #include "Engine/Texture2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "GlobalRenderResources.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/App.h"
 #include "Misc/Paths.h"
@@ -290,7 +291,7 @@ bool DrawPanel(FSCFloorPanel& P, const FSCFloorPanelView& V, UWorld* World)
     if (!Resource) return false;
     const FVector2D Size(RT->SizeX, RT->SizeY);
     const FSCFloorPanelColours& C = P.Colours;
-    FCanvas Canvas(Resource, nullptr, World, World->GetFeatureLevel());
+    FCanvas Canvas(Resource, nullptr, World, World->GetShaderPlatform());
     if (P.Kind == ESCPanelKind::Buttons)
     {
         // The game's render of the owner's current state over the whole target (the target is the render's own image

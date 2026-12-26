@@ -304,7 +304,6 @@ bool FSCViewerSSDOLumenInterplay::RunTest(const FString&)
     TestEqual(TEXT("amount 0: unoccluded"), DirectLightFactor(1.f, -1.f, 1e8f, 100.f, 0.f), 1.f);
     return true;
 }
-#if SCVIEWER_ENGINE_SSDO >= 2
 namespace
 {
 // Star Engine's DirOcclusionPS sector bits, transcribed from the game source (DeferredShading.cfxb ACosFast and the visibility-bitmask
@@ -434,8 +433,6 @@ bool FSCViewerSSDOHorizonBits::RunTest(const FString&)
     TestTrue(FString::Printf(TEXT("ACosEst2 is the game's (worst %g)"), WorstEst2), WorstEst2 <= 1e-6);
     return true;
 }
-#endif
-#if SCVIEWER_ENGINE_SSDO >= 3
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCViewerSSDORestrictions, "SCBridge.ViewerExposure.SSDO.Restrictions",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCViewerSSDORestrictions::RunTest(const FString&)
@@ -458,5 +455,4 @@ bool FSCViewerSSDORestrictions::RunTest(const FString&)
     TestFalse(TEXT("a disabled view stays disabled"), Off.bEnabled);
     return true;
 }
-#endif
 #endif

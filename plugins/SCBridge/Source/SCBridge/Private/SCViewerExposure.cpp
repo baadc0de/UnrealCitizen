@@ -7,17 +7,17 @@
 #include "EngineUtils.h"
 #include "AutoExposureConversion.h"
 #include "SCViewerEngineFeatures.h"
-#if !defined(SCVIEWER_ENGINE_TONE_CURVE) || SCVIEWER_ENGINE_TONE_CURVE < 2
-#error "SCBridge needs the SCViewer fork of UE 5.9 with the display curve (WP-E1 E1-4 with its review fixes, SCVIEWER_ENGINE_TONE_CURVE 2)"
+#if !defined(SCVIEWER_ENGINE_TONE_CURVE) || SCVIEWER_ENGINE_TONE_CURVE < 5
+#error "SCBridge needs the SCViewer fork of UE 6 (scripts/engine_pin.json) with the display curve (WP-E1 E1-4): SCVIEWER_ENGINE_TONE_CURVE 5"
 #endif
-#if !defined(SCVIEWER_ENGINE_EXPOSURE) || SCVIEWER_ENGINE_EXPOSURE < 4
-#error "SCBridge needs the SCViewer fork of UE 5.9 with the exposure features and their review fixes (WP-E1 E1-5, SCVIEWER_ENGINE_EXPOSURE 4)"
+#if !defined(SCVIEWER_ENGINE_EXPOSURE) || SCVIEWER_ENGINE_EXPOSURE < 8
+#error "SCBridge needs the SCViewer fork of UE 6 (scripts/engine_pin.json) with the exposure features (WP-E1 E1-5): SCVIEWER_ENGINE_EXPOSURE 8"
 #endif
 #if !defined(SCVIEWER_ENGINE_SCREEN_EXPOSURE) || SCVIEWER_ENGINE_SCREEN_EXPOSURE < 2
-#error "SCBridge needs the SCViewer fork of UE 5.9 with the unclamped exposure for materials and its readback (WP-E1 E1-9, SCVIEWER_ENGINE_SCREEN_EXPOSURE 2)"
+#error "SCBridge needs the SCViewer fork of UE 6 (scripts/engine_pin.json) with the unclamped exposure for materials (WP-E1 E1-9): SCVIEWER_ENGINE_SCREEN_EXPOSURE 2"
 #endif
-#if !defined(SCVIEWER_ENGINE_SSDO) || SCVIEWER_ENGINE_SSDO < 1
-#error "SCBridge needs the SCViewer fork of UE 5.9 with screen-space directional occlusion (WP-E1 E1-7, SCVIEWER_ENGINE_SSDO 1)"
+#if !defined(SCVIEWER_ENGINE_SSDO) || SCVIEWER_ENGINE_SSDO < 4
+#error "SCBridge needs the SCViewer fork of UE 6 (scripts/engine_pin.json) with screen-space directional occlusion (WP-E1 E1-7): SCVIEWER_ENGINE_SSDO 4"
 #endif
 #include "SCViewerSettings.h"
 

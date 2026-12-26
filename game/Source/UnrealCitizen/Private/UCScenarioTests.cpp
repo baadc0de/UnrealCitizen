@@ -1076,8 +1076,8 @@ bool FUCPrepared35Test::RunTest(const FString&)
     };
     {
         FUCPrepared X = R;
-        X.Format = FUCPrepared::StampFormat;
-        Refused(TEXT("the stamp format as the record's"), X);
+        X.Format = FUCPrepared::RecordFormat - 1;
+        Refused(TEXT("a record of the format before"), X);
     }
     {
         FUCPrepared X = R;

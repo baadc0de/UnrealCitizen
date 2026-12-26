@@ -10,9 +10,10 @@
 # Every command's exit and the line it printed go to <OutDir>\checks.txt; any unexpected result fails the script.
 #   powershell -ExecutionPolicy Bypass -File game/scripts/f10_terrain_checks.ps1 [-Scenario phase1_route] [-OutDir out/f10pr2/terrain-checks]
 param([string]$Scenario = 'phase1_route', [string]$OutDir = '',
-      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
+      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+$Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath # from the caller's place, not from where this script goes; an error when it is not there
 if (-not $OutDir) { $OutDir = "out\f10pr2\terrain-checks-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 $OutDir = [System.IO.Path]::GetFullPath((Join-Path $root $OutDir))
 New-Item -ItemType Directory -Force $OutDir | Out-Null
@@ -42,7 +43,7 @@ function Check([string]$Name, [string[]]$Extra) {
 function List([string]$Cli) {
     $ErrorActionPreference = 'Continue'
     $out = & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\game\scripts\package_showcase.ps1" -Scenario $Scenario -ListOnly -SimPackCli $Cli -Engine $Engine 2>&1 | ForEach-Object { "$_" }
-    [pscustomobject]@{ Exit = $LASTEXITCODE; Writer = ($out | Where-Object { $_ -match '^WRITER|writer changed' }) -join ' | '; Listed = ($out | Where-Object { $_ -match '^LISTED' }) -join '' }
+    [pscustomobject]@{ Exit = $global:LASTEXITCODE; Writer = ($out | Where-Object { $_ -match '^WRITER|writer changed' }) -join ' | '; Listed = ($out | Where-Object { $_ -match '^LISTED' }) -join '' }
 }
 Push-Location $root
 try {
@@ -60,7 +61,7 @@ try {
     try {
         $env:CARGO_TARGET_DIR = $rebuildTarget
         & cargo build --locked -q -p scviewer-cli --bin scviewer
-        Expect 'cargo build in a separate target directory' ($LASTEXITCODE -eq 0) "exit $LASTEXITCODE"
+        Expect 'cargo build in a separate target directory' ($global:LASTEXITCODE -eq 0) "exit $global:LASTEXITCODE"
         Copy-Item "$rebuildTarget\debug\scviewer.exe" $rebuilt -Force
     } finally { $env:CARGO_TARGET_DIR = $savedTarget }
     $rebuiltDigest = Digest $rebuilt

@@ -13,11 +13,13 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Components/PointLightComponent.h"
 #include "SCLights.h"
 #include "SCPlayerKitData.h"
 #include "SCTraversalClips.h"
+#include "UObject/Package.h"
 #include <limits>
 
 #if WITH_DEV_AUTOMATION_TESTS

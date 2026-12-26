@@ -342,10 +342,9 @@ patch are in `out/xl-cold-geometry/`. The scratch route can be run with
 From the repository root, build once initially and use a fresh scratch cache for each independent comparison.
 
 ```powershell
-$env:SC_SPIKE = '1'
-$engine = Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src'
+$engine = Join-Path $env:USERPROFILE 'UnrealEngine-6-src'
 $project = (Resolve-Path 'viewer/SCViewer.uproject').Path
-& "$engine/Engine/Build/BatchFiles/Build.bat" SCViewerEditor Win64 Development "-Project=$project" -WaitMutex
+& "$engine/Engine/Build/BatchFiles/Build.bat" SCViewerEditor Win64 Development "-Project=$project" -WaitMutex -ProjectDefine:SC_SPIKE=1
 $editor = "$engine/Engine/Binaries/Win64/UnrealEditor-Cmd.exe"
 $scratch = Join-Path (Get-Location) 'out/c1-probe'
 foreach ($phase in 'save', 'load', 'cycle') {

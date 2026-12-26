@@ -57,7 +57,7 @@
 namespace
 {
 constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
-const TCHAR* Map = TEXT("/Game/Maps/Viewer");
+const TCHAR* ViewerMap = TEXT("/Game/Maps/Viewer");
 
 /** The PIE resting witness for one gear point (Astra r4 of PR #107, finding 10): `SunkMm` its depth below the posed surface
  *  (unset: no surface within 1 m). The lowest gear point, which defines the resting height, must have a surface hit; any
@@ -899,7 +899,7 @@ bool FUCContactGateTest::RunTest(const FString&)
     FParse::Value(FCommandLine::Get(), TEXT("UCContactResting="), S->RestingPath);
     FString Override;
     S->bOverridePilot = FParse::Value(FCommandLine::Get(), TEXT("UCContactActorOverride="), Override) && Override == TEXT("pilot");
-    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(ViewerMap));
     Do([] { StartPIE(); });
     // The scenario runs from its record (-ScenarioRecord=<path>: a prep's candidate) with its start environment and the pilot
     // ship; the gate's environment is the record's entry it names (WP-F10 §5), loaded in place of the start one when it is

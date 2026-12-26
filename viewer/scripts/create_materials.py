@@ -1109,7 +1109,7 @@ def distortion_master():
     g = Graph("M_SC_Particle_Distortion", unreal.BlendMode.BLEND_TRANSLUCENT)
     particle_usages(g)
     g.m.set_editor_property("refraction_method", unreal.RefractionMode.RM_PIXEL_NORMAL_OFFSET)
-    # Distortion is accumulated for translucency rendered before depth of field only: UE 5.9's default pass for a new
+    # Distortion is accumulated for translucency rendered before depth of field only: UE's default pass for a new
     # translucent material (After DOF, separate translucency) skips the distortion pass, so nothing would bend.
     g.m.set_editor_property("translucency_pass", unreal.MaterialTranslucencyPass.MTP_BEFORE_DOF)
     sample = particle_sample(g)

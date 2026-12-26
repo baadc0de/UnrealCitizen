@@ -15,7 +15,7 @@
 
 # One editor argument per element: Start-Process joins its argument list with spaces and quotes nothing.
 function Format-EditorArg([string]$Arg) {
-    if ($Arg -match '"') { throw "an editor argument with a double quote cannot be passed whole: $Arg" }
+    if ($Arg -match '"') { throw "an editor argument with a double quote cannot be passed whole: $($Arg -replace '=.*', '=...')" }
     if ($Arg -notmatch '\s') { return $Arg }
     if ($Arg -match '^(-[^=\s]+=)(.*)$') { return "$($Matches[1])`"$($Matches[2])`"" }
     return "`"$Arg`""
@@ -75,7 +75,7 @@ function Get-AutomationResults([string]$Text) {
 # early exit says "<TAG> ... skipped" or is added to $untagged, and gets its entry in the table.
 # -Engine: the engine fork's root, for the {editor} a gate command names ({project} is this repository's game project).
 function Get-PrerequisiteExits([string]$Text,
-        [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' })) {
+        [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' })) {
     $table = (Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'prerequisite_exits.psd1')).Entries
     foreach ($e in $table) {
         if (-not $e.Match -or $e.Match -notmatch '^\^.*\$$' -or $e.Kind -notin 'gate', 'log' -or ($e.Kind -eq 'gate' -and -not ($e.Test -and $e.Gate -and $e.Run))) {

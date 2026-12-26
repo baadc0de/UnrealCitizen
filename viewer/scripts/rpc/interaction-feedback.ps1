@@ -1,9 +1,9 @@
 # WP-I1-4 verification: the game's hover look on operating panels under the crosshair, and the interaction popout (its
 # actions, the wheel's choice) on a door, a light panel's row and a usable (RPC driver).
-#   Import-Module viewer/scripts/rpc/SCRpc.psm1
+#   Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 #   $p = Start-SCViewer -Port 8772 -ShotDir <dir> -Extra '-SCLoad=CRUS_Starlifter_C2 -SCEnvironment=<hangar socpak> -SCCamera=first'
 #   Invoke-SC /wait @{ until = 'idle'; timeout_s = 1800 }
-#   viewer/scripts/rpc/interaction-feedback.ps1 -Port 8772 -ShotDir <dir>
+#   viewer/scripts/rpc/interaction-feedback.ps1 -Port $p.SCRpcPort -ShotDir <dir>
 # Positions are vehicle-relative cm from the viewer's own listings (sc.Panels.Hover, sc.Lift.Panels); the view is held on
 # a point with sc.FP.AimAt / sc.Lift.PanelAim, E is sc.FP.Interact and the wheel sc.FP.Key MouseScrollDown 1.
 param([int]$Port = 8772, [string]$ShotDir = '', [int]$From = 1)

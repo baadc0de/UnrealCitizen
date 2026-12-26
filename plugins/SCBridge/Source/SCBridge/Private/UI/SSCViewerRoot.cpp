@@ -95,18 +95,18 @@ void SSCViewerRoot::Construct(const FArguments& Args)
 
 SSCViewerRoot::~SSCViewerRoot()
 {
-    SetPlayerViewRect(FVector2D::ZeroVector, FVector2D::UnitVector);
+    SetPlayerViewRect(FVector2f::ZeroVector, FVector2f::UnitVector);
 }
 void SSCViewerRoot::Tick(const FGeometry& Geometry, double CurrentTime, float DeltaTime)
 {
     SCompoundWidget::Tick(Geometry, CurrentTime, DeltaTime);
     // A failed open shows the archive screen (MakeArchiveOverlay): the user reads why before choosing Data.p4k there.
     const FGeometry& ViewGeometry = View->GetTickSpaceGeometry();
-    const FVector2D RootSize = Geometry.GetAbsoluteSize();
+    const FVector2f RootSize = Geometry.GetAbsoluteSize();
     if (RootSize.X < 1 || RootSize.Y < 1) return;
     SetPlayerViewRect((ViewGeometry.GetAbsolutePosition() - Geometry.GetAbsolutePosition()) / RootSize, ViewGeometry.GetAbsoluteSize() / RootSize);
 }
-void SSCViewerRoot::SetPlayerViewRect(const FVector2D& Origin, const FVector2D& Size)
+void SSCViewerRoot::SetPlayerViewRect(const FVector2f& Origin, const FVector2f& Size)
 {
     UGameViewportClient* Client = GEngine ? GEngine->GameViewport : nullptr;
     if (!Client || !Client->SplitscreenInfo.IsValidIndex(ESplitScreenType::None) ||

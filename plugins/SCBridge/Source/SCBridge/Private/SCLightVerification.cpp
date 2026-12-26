@@ -183,7 +183,7 @@ bool FSCLights::Verify(ASCVehicle* Vehicle)
             const FVector3f Tint = Sample / Scale;
             ExpectedIntensity *= State.WallLightScale * State.FloorWashScale * Scale;
             const FLinearColor Color = State.BaseColor * FLinearColor(Tint.X, Tint.Y, Tint.Z);
-            OK &= Light->GetLightColor().Equals(FLinearColor(Color.ToFColor(true)), 1e-5);
+            OK &= Light->GetLightColor().Equals(FLinearColor(Color.ToFColor(true)), 1e-5f);
         }
         OK &= FMath::IsNearlyEqual(double(Light->Intensity), ExpectedIntensity, 1e-5 * FMath::Max(1.0, ExpectedIntensity));
         const auto* Local = Cast<ULocalLightComponent>(Light);

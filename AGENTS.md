@@ -105,13 +105,18 @@ inherit for all Rust that touches the vendored crates).
   the owner decides what goes. Regenerable, largest first: a merged worktree as a whole, stale `out/` directories,
   `game/Intermediate` and `viewer/Intermediate` with `Saved/StagedBuilds` (the next packaging recompiles the game
   target), `target/` (one workspace rebuild), the UE project's `Saved/Import/*.tar` test tars.
-- Unreal: **the SCViewer fork of UE 5.9, built from source, is the only engine** (plan D17): checkout
-  `C:\Users\bojan\UnrealEngine-5.9-src`, branch `scviewer/5.9`, registered as `UE_5.9_src` (the `.uproject`'s
-  `EngineAssociation`). The fork is backed up (owner, 2026-12-04): `scviewer/5.9` is pushed to the owner's private
-  GitHub fork `baadc0de/UnrealEngine` (remote `fork` in the engine checkout; `5.9-base` there marks the upstream merge
-  base `17f82df363`). Push `scviewer/5.9` there after every engine commit; a later 6.x port goes on its own
-  `scviewer/6.x` branch. Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's
-  behaviour as the default. Scripts take `-Engine` / `$env:UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-5.9-src`.
+- Unreal: **the SCViewer fork of Unreal Engine 6 (Epic's unreleased `ue6-main`), built from source, is the only
+  engine** (plan D24; `docs/work-packages/WP-U6-ue6-port.md`): checkout `C:\Users\bojan\UnrealEngine-6-src`, branch
+  `scviewer/6.x`, registered as `UE_6_src` (the `.uproject`'s `EngineAssociation`). `scripts/engine_pin.json` names the
+  engine commit this repository is built and tested against. **Upstream moves every day and is taken in only by the
+  steps of WP-U6 section 6**: a merge (never a rebase, never GitHub's "Sync fork") into the candidate `scviewer/6.x-next`,
+  the builds, the gates, then the branch and the pin. The script for that is a pull request of its own; until it is there the
+  engine stays at the pin. An engine commit of ours takes the same way, and the new pin is committed here in the pull request
+  that needed it. The branch is pushed to the owner's private GitHub fork `baadc0de/UnrealEngine` (remote `fork`;
+  `scviewer/5.9` and `5.9-base` there keep the 5.9 fork) only on the owner's word. **No agent publishes an
+  engine branch or makes a fork public**: the engine's licence allows it under conditions that are the owner's to meet
+  (WP-U6 section 1). Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's
+  behaviour as the default. Scripts take `-Engine` / `$env:UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-6-src`.
   The launcher (binary) engine, the Web / Wasm build, the NVIDIA RTX-fork (UE 5.8) build and the shader text patches of
   D14 (`ue/EnginePatches`, `engine_patches.py`) are gone: WP-E1 carries them as engine features (the SSDO is E1-7,
   `r.SSDO*` and the `SSDO*` post-process settings; `sc.Look.SSDO`). The Lumen World Cache is
@@ -121,10 +126,10 @@ inherit for all Rust that touches the vendored crates).
   result or the feature is off in every build. Runtime-only state rebuilt when a prepared level loads is listed, with
   its measured cost, in `docs/work-packages/WP-C1-cooked-hangars.md`; the list is empty by default.
 - Win64, D3D12 SM6 (`viewer/Config/Windows/WindowsEngine.ini`): build with
-  `C:\Users\bojan\UnrealEngine-5.9-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs uproject> -WaitMutex`;
+  `C:\Users\bojan\UnrealEngine-6-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs uproject> -WaitMutex`;
   FFI via `scripts/build_ffi.ps1` (the viewer and the editor targets link it, through `SCBridgeImport`; the packaged game does not); NVIDIA DLSS / DLAA via `scripts/install_dlss.ps1` (gitignored
   download, compiled against the fork) — see `viewer/README.md`. Standalone showcase: `game/scripts/package_showcase.ps1
-  -Scenario <name> -Config Shipping` (one scenario prepared by the prep step, `UnrealEditor-Cmd game/UnrealCitizen.uproject
+  -Scenario <name> -Config Shipping` (one scenario prepared by the prep step, `UnrealEditor-Cmd <abs>\game\UnrealCitizen.uproject
   -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended`, which fails without
   `-AllowCommandletRendering`; `-SCMaxQuality`; the script's default is Development). Agents may run the prep step at their
   discretion (owner, 2026-11-29); packaging happens only on the owner's request.
@@ -135,12 +140,44 @@ inherit for all Rust that touches the vendored crates).
   Run `scripts/build_linux.ps1` for the replay workspace in root's `~/uc` (the crates `scripts/build_linux.sh` lists; artifacts in `~/uc-target`).
   The Arch image needs rustup, base-devel, clang and rsync. `scripts/check_determinism.ps1` runs both platforms.
 
+## Process: boards, reviews, the nightly run
+
+The owner's rules since 2026-12-25, for every task, those under way included. Where another document asks for more checks, this section counts.
+
+- **Boards.** Work is coordinated on three GitHub projects: [#2, the Model Viewer](https://github.com/users/baadc0de/projects/2),
+  [#3, the Persistent Universe](https://github.com/users/baadc0de/projects/3) (the game), and
+  [#4, Engine and Tooling](https://github.com/users/baadc0de/projects/4) (the engine fork, StarBreaker and the import pipeline, build and test
+  scripts, the process; its field "Area" says which). A task is a card before anybody works on it: what is to
+  be done, the brief or the lines it comes from, what done means, the check that shows it. The card names the agent that has it (Claude, Codex,
+  Antigravity, OpenCode or Kimi), one at a time, and what it waits for, the owner among others, and links its pull request, which whoever opens
+  it puts on the same board (nothing does that by itself). The session that hands a task out moves its card, because a worker
+  in a sandbox may have no network; a worker that finds more work reports it, and it becomes a card, not a part of the task.
+- **A task that belongs on none of them** is told to the owner, who makes a project for it.
+- **Findings.** P1 (loses work, wrong results for everybody, a crash) and P2 (a realistic wrong result) are fixed in the task. **P3 findings are
+  not fixed unasked**: they are collected on the task's triage card, "Triage: P3 findings of <the task>", on the task's board, each with its place, its effect and what
+  a fix would cost, and the owner decides what is fixed and what is dropped. That holds for an agent's own findings as for a reviewer's.
+- **A card has one writer**, the session that has its task (and the owner: read it just before you write). An edit replaces the whole text, and with it what somebody
+  else has added since it was read.
+- **Checks between iterations** are the smallest that can fail for the change, a matter of minutes: the changed target compiles, one Rust test
+  binary (`scripts/test.ps1 -Package <crate> -Test <file>`), the editor tests of what changed (`scripts/ue_tests.ps1 -Filter <tests>`, or `-Fast`),
+  a changed script's own test. Documents need none. **Not between iterations or review rounds**, unless it is what the task is about: `-Full` of
+  either script, prep, a scenario or package loaded for a look, GPU tests, the determinism, cost and contact gates, an engine build.
+- **A pull request merges** on a review of the whole of it that ends in `VERDICT: merge` (no P1 or P2 open; P3s do not hold it up), with those narrow
+  checks on its head. It does not wait for the nightly run, whatever it changes. Its description says what ran, on which commit, and what is left
+  to that run.
+- **Reviews that do not converge.** When a third round still finds a new P1 or P2 in one part, the owner is told, and that part leaves the pull request to come
+  back smaller; it is not reviewed on and on. A tool that one person runs on one machine refuses an unusual state in one line; it does not handle it.
+- **The nightly run.** The gates described below run once per night, on what is on `main`, in a clone that nobody works in. It is a task of the Windows Task Scheduler on the
+  development machine: that is not woken for it, and a missed night is not made up for, because when the machine is on is the owner's choice. The result is the card "Nightly gates"
+  on board #4. A gate that failed gets a card of its own before anybody works on it, and is the next task when it is a P1 or P2.
+  The script that does this comes in a pull request of its own; its table says gate by gate what runs, and with what. Until it is there, a session runs by hand, in such a clone, the
+  gates that the day's work asks for. Once it is there, a gate that is added or changed below is added or changed in that table too, in the same pull request.
+
 ## Testing: the fast loop
 
-Iterate on the narrowest check that can fail; run the wide gates after the **last** change they cover, once per push
-or review round, not after every edit (measured 2026-12-03 on WP-F8 PR 2: an agent spent about an hour of a six-hour
-round waiting on re-prepping all four scenarios and 20 minutes on full editor test runs). Narrow checks never replace a
-gate the PR needs: every gate a PR's verification lists runs on the head that is pushed.
+What runs when is said above: the narrowest check while working and between reviews, the gates once per night. (Measured 2026-12-03 on WP-F8 PR 2: an
+agent spent about an hour of a six-hour round waiting on re-prepping all four scenarios and 20 minutes on full editor test runs; on #120, 2026-12-25,
+each of ten review rounds cost another one to one and a half hours of gates.) "The gate" below is what the nightly run does.
 
 - **Rust: [cargo-nextest](https://nexte.st)** (`cargo-nextest.exe` in `~/.cargo/bin`, the prebuilt binary from
   `https://get.nexte.st/latest/windows`; config `.config/nextest.toml`). Each test runs in its own process, all binaries
@@ -169,7 +206,7 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     `quick` never opens `Data.p4k`: a rules-crate change selects the viewer crates as dependents, and their `live_*`
     readers (one at a time, minutes) are the gate's. A viewer-crate change therefore does not run its archive readers
     under `quick` either: run them by name with `-Profile default`, or leave them to `-Full`.
-  - **The gate is `scripts/test.ps1 -Full`**, once per push: every workspace test, `--locked`, the `default` profile.
+  - **The gate is `scripts/test.ps1 -Full`**, once per night: every workspace test, `--locked`, the `default` profile.
     The archive readers run one at a time (group `heavy`); the rules crates' two single-threaded long tests run
     beside them and beside each other (group `rules-cpu`); the two narrow-phase oracle tests check their casts on all
     cores (same seeds, same cases, the failing cast index named) and so each runs alone, taking every test slot for
@@ -181,11 +218,12 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
   - Build only what you run: `-Test` / `-Lib` build single binaries, `-p <crate>` (or the script's selection) those
     crates' test binaries; `--workspace` builds the viewer's (StarBreaker) as well.
 - **Unreal automation: `scripts/ue_tests.ps1`**, `-nullrhi`, one editor process per project.
-  - **The gate is `-Full`**, once per push after the last C++, editor-loaded Rust, asset or configuration change: it
+  - **The gate is `-Full`**, once per night: it
     rebuilds `ucsim.dll` and `scbridge.dll`, each with its C header checked against the Rust ABI and the staged copy
     (`-NoHeaderWrite`: drift fails, never repaired there), the writer (into `./target`) and the editor target, and
     runs every automation test of the game project (the count moves with every merge: `-Full -DryRun` prints it; the
-    editor took 3 to 6 minutes, warm to cold derived data, 182–368 s for the 346 tests of 2026-12-04), plus the viewer project's when anything under `viewer/` changed. The rebuild
+    editor took 3 to 6 minutes, warm to cold derived data, 182–368 s for the 346 tests of 2026-12-04) and of the viewer project
+    (195 tests on 2026-12-25, a minute). The rebuild
     steps before the editor starts cost about a minute with nothing to rebuild: each step's seconds and
     `rebuild_seconds=` are printed (the summary line's `seconds=` is the editor alone). A fresh worktree pays for a
     whole editor-target build and a cold archive cache on its first run.
@@ -197,7 +235,7 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     `-TimeoutMin` (90; killed). Prerequisite exits (`<TAG> skipped`, `Supply -<switch>`) are judged against the
     checked-in table `scripts/lib/prerequisite_exits.psd1`: such a test passed without checking, so the verdict is
     never a plain `PASS` beside one (`PASS (<n> prerequisite exits: <tests>; ...)`), and each is printed with its
-    dedicated gate command (`scripts/contact_gate.ps1`, ...), which is the PR's to run. **An exit the table does not
+    dedicated gate command (`scripts/contact_gate.ps1`, ...). **An exit the table does not
     know fails the run**: a test that gains an early exit adds it to the table, with its gate, in the same PR (an
     ordinary log line that says "skipped" is entered as `Kind = 'log'`). Tests no run can reach (`NonNullRHI` under
     `-nullrhi`, a module the run projects do not load) are listed as outstanding gates. `-Filter 'A+B'` names tests
@@ -281,29 +319,29 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     and deleted at the next lookup, write, eviction or manifest rebuild.
   Run prep from the checkout it prepares (the cache is `./cache/v2` of the repository root; the writer's children are
   given the editor's cache directory, and `--no-cache` when the editor has none, `-SCCacheDir=none`).
-- **Wide gates, after the last change they cover.** The commands are the ones #107 and #111 ran. The record-taking
+- **Wide gates, in the nightly run**, with every switch and scenario named here, whatever has changed. What a gate
+  covers is said with it, for the reader of a failure, and for the task that is about it. The commands are the ones #107 and #111 ran. The record-taking
   ones (the determinism switches below and the contact runs) read prepared records
   (`game/Content/SCPrepared/<scenario>.json`, written by prep, not in git), so those scenarios are prepared on the
   head first, and so is `c2_hangar` for the walker cost gate, which reads that scenario's prepared packs
   (`game/Content/SCPacks/c2_hangar`) and only prints `skipped` without them. Only the bare determinism run (the
   corpus) needs no prep.
-  - **Rules changed** (a crate of the replay workspace, `scripts/build_linux.sh`'s list, or the corpus):
+  - **The rules** (the crates of the replay workspace, `scripts/build_linux.sh`'s list, and the corpus):
     `scripts/check_determinism.ps1`, the corpus on Windows and Arch (Arch also runs the replay workspace's unit
-    tests there). Its switches add the real-content witnesses, each
-    needed when its code changed:
+    tests there). Its switches add the real-content witnesses:
     - `-QuantumRoute game/Content/SCPrepared/phase1_route.json` for the quantum leg or the world it crosses (WP-F6 §12);
     - `-WalkC2 game/Content/SCPrepared/c2_hangar.json` for the motor, its queries, doors, lifts or the broad phase
       (WP-F8 §9.3): the 10-minute walk starts from the exit feet in the record's `player_start`, which `c2_hangar`
       records (`exit_witness`);
     - `-Landing game/Content/SCPrepared/phase1_route.json,game/Content/SCPrepared/phase1_clearance.json` for
       `landing/` or content admission (WP-F7 §16 PR 1).
-  - **The motor or its queries changed:** the cost measurement, 25 µs p99 per walker-tick (WP-F8 §10 "Cost"):
+  - **The motor and its queries:** the cost measurement, 25 µs p99 per walker-tick (WP-F8 §10 "Cost"):
     **`scripts/cost.ps1`**, every cost test of the deterministic crates (a test named `*cost*`, or any test of a
     `tests/cost*.rs`) in one release build, one at a time, and one table of their `…COST` lines (`-Out <file>` to
     compare two runs; on an idle machine). The walker test reads this checkout's prepared `c2_hangar` packs
     (`UC_C2_HANGAR_PACKS`) and asserts nothing about the target: the run counts only if the table has its
-    measure (p99 ≤ 25), not `(skipped)`; quote that row in the PR. It has no Arch run yet.
-  - **Placement or contact changed:** `scripts/contact_gate.ps1` (default `-Scenario c2_hangar`), and the clearance
+    measure (p99 ≤ 25), not `(skipped)`; the nightly run checks that row. It has no Arch run yet.
+  - **Placement and contact:** `scripts/contact_gate.ps1` (default `-Scenario c2_hangar`), and the clearance
     runs `-Scenario phase1_clearance -Vehicle CRUS_Starlifter_C2 -Environment 2` (and `1`) and `-Vehicle DRAK_Golem
     -Environment 0` (WP-F8 §8). In Arch it only builds and runs the bot. `-RulesOnly` leaves out the Unreal
     half and is not the gate.
@@ -311,7 +349,7 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
 ## Working rules
 
 - Every WP = one branch `wp/<id>-<slug>` → PR → squash into `main`. Cross-review by
-  the other model (Codex ⇄ Opus 5.5) before merge.
+  another model than the author's before merge.
 - Rust files start with a `//!` module header. Tests first for bug fixes.
 - Verification commands and their output go in the PR description.
 - Docs change in the same PR as the contract they describe.

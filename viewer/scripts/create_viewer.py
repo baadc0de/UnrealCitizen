@@ -170,11 +170,13 @@ def kelvin_rgb(kelvin):
 
 
 def rect_light(label, centre, rotation, size, candela, kelvin, reach):
+    """The levels in Content/Maps were made on UE 5, which drew a rect light at twice its candelas; UE 6 corrected that and keeps
+    doubling the lights such a level holds. A light made now gets the doubled value, so the level is lit as it was."""
     light = spawn(unreal.RectLight, label, centre, rotation)
     component = light.rect_light_component
     component.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
     component.set_editor_property("intensity_units", unreal.LightUnits.CANDELAS)
-    component.set_editor_property("intensity", candela)
+    component.set_editor_property("intensity", 2 * candela)
     component.set_editor_property("source_width", size[0])
     component.set_editor_property("source_height", size[1])
     component.set_editor_property("attenuation_radius", reach)
@@ -242,8 +244,9 @@ def designed_hangar(cube, mats):
             fixture_face(f"Fill face {axis}{'+' if sign > 0 else '-'}{k}", cube, mats["M_HangarFillFace"], face, face_size)
             rect_light(f"Fill light {axis}{'+' if sign > 0 else '-'}{k}", centre, unreal.Rotator(pitch=0.0, yaw=yaw, roll=0.0),
                        FILL_PANEL, fill, FILL_KELVIN, reach)
-    unreal.log(f"VIEWER_HANGAR designed key_bars={len(KEY_BARS_X)} key_candela_each={key:.0f} key_lux_pad={KEY_LUX:.0f} "
-               f"fill_panels=8 fill_candela_each={fill:.0f} fill_lux_vertical={FILL_RATIO * KEY_LUX:.0f} accent_nits={ACCENT_NITS:.0f}")
+    # The candelas are the lights' property: twice the design's (rect_light).
+    unreal.log(f"VIEWER_HANGAR designed key_bars={len(KEY_BARS_X)} key_candela_each={2 * key:.0f} key_lux_pad={KEY_LUX:.0f} "
+               f"fill_panels=8 fill_candela_each={2 * fill:.0f} fill_lux_vertical={FILL_RATIO * KEY_LUX:.0f} accent_nits={ACCENT_NITS:.0f}")
 
 
 def box(label, cube, material, centre, size):

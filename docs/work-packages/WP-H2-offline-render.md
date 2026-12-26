@@ -45,7 +45,7 @@ it can pass them through unchanged:
 | `name` or `path` | Output folder (frames + sidecar). Default `<-SCShotDir or Saved/Renders>/<name>/` |
 | `fps` | Output frame rate (30) |
 | `seconds` or `frames` | Length |
-| `width`, `height` | Output size (default the viewport's); independent of the window under `-AgentMode` |
+| `width`, `height` | Output size (default the viewport's); independent of the window with `-RenderOffScreen` |
 | `outputs` | Any of `exr` (linear, see below), `png16` (display-referred SDR, 16-bit), `png8` (SDR, 8-bit) — default `["png16"]` |
 | `warmup_frames` | Frames rendered and discarded at the start pose before frame 0 (default 256) |
 | `setup` | Actions applied before warm-up (start pose, console commands) |
@@ -117,7 +117,7 @@ Spike both, at most a day each, then pick one and write down why in `docs/02-imp
 decisions):
 
 - **A. Movie Render Queue / Graph at runtime.** Enable the MovieRenderPipeline plugins; render through
-  `UMoviePipelineQueueEngineSubsystem` in `-game` (also under `-AgentMode`). A transient level sequence with a camera
+  `UMoviePipelineQueueEngineSubsystem` in `-game` (also with `-RenderOffScreen`). A transient level sequence with a camera
   cut to a camera actor that the viewer drives per frame from the path (or keys the path into the sequence). This
   gives MRQ's warm-up, temporal and spatial sample accumulation (real motion blur, AA without history artefacts), EXR
   / PNG writers and render passes. The render passes (base colour, normals, lighting-only) would be footage for the
@@ -131,7 +131,7 @@ decisions):
 Acceptance for the spike: a 5 s orbit of `DRAK_Cutlass_Black` in the default hangar meets the frame count, evenness
 and live repeatability checks, and the frozen chart passes the HDR-independence check. Prefer A if it passes
 them without fighting the runtime; else B. Engine changes,
-if any, follow the WP-E1 rules (fork branch `scviewer/5.9`, UE behaviour as the default).
+if any, follow the WP-E1 rules (fork branch `scviewer/6.x`, UE behaviour as the default).
 
 ## Data and code
 
@@ -186,7 +186,7 @@ if any, follow the WP-E1 rules (fork branch `scviewer/5.9`, UE behaviour as the 
    Repeat acceptance runs use the checked-in limits. The provided limits were calibrated at 32 warm-up frames
    and also apply to the 256-frame default. Use `-Calibrate` when deliberately establishing a new baseline for
    this fixture and fix the limits before scoring a held-out capture.
-6. **Off screen.** All of the above under `-AgentMode` (`Start-SCViewer` without `-Visible`).
+6. **Off screen.** All of the above with `-RenderOffScreen` (`Start-SCViewer` without `-Visible`).
 7. **Cost.** Render wall time per frame for the orbit, with and without the streaming holds.
 
 ## Consumer
@@ -262,7 +262,7 @@ post-processing pipeline in a D3D12 game world. The input scene colour is fixed 
 the float render target advertises SDR/sRGB or HDR10/PQ. Across every RGB sample, the production PNG
 and EXR capture sources each had zero difference. Its positive control, the ordinary display-referred
 source, produced a peak difference of 0.356934 on the same chart. The six renders took 0.259 s inside
-the test, with no physical display changes or imported assets. Run in `-game -AgentMode` with
+the test, with no physical display changes or imported assets. Run in `-game -RenderOffScreen -unattended` with
 `-ExecCmds="Automation Now; RunTests SCBridge.RenderGpu.FrozenOutputDevice"` and
 `-TestExit="Automation Test Queue Empty"`. This isolates the renderer's output-device selection from
 scene history. The real Cutlass HDR result above remains the integration measurement.

@@ -9,6 +9,9 @@
 #include "HAL/IConsoleManager.h"
 ISCImporting& SCImportingInstance();
 FSCAudioSourcePtr MakeImporterOggSource(const TSharedPtr<const TArray<uint8>, ESPMode::ThreadSafe>& Ogg, FString& Error);
+#ifndef SC_SPIKE // -ProjectDefine:SC_SPIKE=1 on UnrealBuildTool's command line builds the WP-U0 spike in (viewer/README.md)
+#define SC_SPIKE 0
+#endif
 #if SC_SPIKE && WITH_EDITOR
 namespace SCSpike { void Start(); void Stop(); }
 #endif

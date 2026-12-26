@@ -25,10 +25,11 @@
 [CmdletBinding()]
 param([string]$Scenario = 'c2_hangar', [int]$Environment = -1, [string]$ScenarioRecord = '', [string]$OutDir = '', [switch]$RulesOnly,
       [string]$Vehicle = '', [int]$Placement = -1, [switch]$OverridePilotActor,
-      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
+      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 # Native tools report through their exit codes (checked below); Windows PowerShell would stop on their stderr lines.
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$Engine = (Resolve-Path -LiteralPath $Engine -ErrorAction Stop).ProviderPath # from the caller's place, not from where this script goes; an error when it is not there
 . "$PSScriptRoot\lib\target.ps1"
 $target = Get-CargoTargetDir -Root $root
 if (-not $OutDir) { $OutDir = "$root\out\n6\gate-$Scenario-$(Get-Date -Format yyyyMMdd-HHmmss)" }
@@ -95,7 +96,7 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     $flags = @('--locked', '--no-default-features', '--target', 'x86_64-pc-windows-msvc')
     & cargo build -q @flags -p uc-bot
-    if ($LASTEXITCODE -ne 0) { throw 'uc-bot build failed' }
+    if ($global:LASTEXITCODE -ne 0) { throw 'uc-bot build failed' }
     # The canonical flags are the bot's alone: the pack writer below is a host build, and with the flags still set
     # cargo would compile it and its StarBreaker graph a second time.
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
@@ -105,7 +106,7 @@ try {
     $lines = @()
     foreach ($pack in @(@($vehicle, $vehicleDigest), @($envPack, $environmentDigest))) {
         $report = @(& $bot --pack $pack[0])
-        if ($LASTEXITCODE -ne 0) { throw "uc-bot could not load $($pack[0])" }
+        if ($global:LASTEXITCODE -ne 0) { throw "uc-bot could not load $($pack[0])" }
         # uc-bot --pack: "pack-v2 digest=<bundle digest> sections=<n>" first (uc_conformance::contact::file).
         $digest = ($report[0] -replace '^pack-v2 digest=(\S+).*$', '$1')
         $ok = $digest -eq $pack[1]
@@ -120,7 +121,7 @@ try {
         foreach ($p in @($record.placements | Where-Object { [int]$_.vehicle_index -eq $vehicleIndex })) {
             $pEnv = Join-Path "$root\game\Content" (@($record.environments)[[int]$p.environment_index]).pack
             $r = (& $bot --resting $vehicle $pEnv $p.pad) | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0) { throw "uc-bot --resting refused placement $($p.id) on $($p.pad)" }
+            if ($global:LASTEXITCODE -ne 0) { throw "uc-bot --resting refused placement $($p.id) on $($p.pad)" }
             $r | Add-Member -NotePropertyName placement -NotePropertyValue ([int]$p.id)
             if ([int]$p.id -eq $placementId) { $selected = $r } else { $others += $r }
         }
@@ -137,7 +138,7 @@ try {
     # 2. The rules' outcomes on Windows and in Arch.
     $windowsRules = "$OutDir\rules-windows.json"
     $text = (& $bot --contact-gate $vehicle $envPack) -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed on Windows' }
+    if ($global:LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed on Windows' }
     [System.IO.File]::WriteAllText($windowsRules, $text, $utf8)
     # A refusal is the bot's own: its rejection exit (1) with the checksum diagnostic for this very file. Any other
     # non-zero exit (the file not copied into Arch, a build that failed, a crash) is a setup failure, not a refusal.
@@ -149,7 +150,7 @@ try {
         }
     }
     $flipped = @(& $bot --pack $bad 2>&1 | ForEach-Object { "$_" })
-    $flippedExit = $LASTEXITCODE
+    $flippedExit = $global:LASTEXITCODE
     $lines += "windows flipped pack exit=$flippedExit $flipped"
     Assert-FlippedRefusal 'Windows' $flippedExit $flipped
 
@@ -158,18 +159,18 @@ try {
     $linux = "$PSScriptRoot\build_linux.ps1"
     $linuxRules = "$OutDir\rules-linux.json"
     $text = (& $linux -BotOnly --contact-gate $vehicle $envPack 2>$null) -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed in Arch' }
+    if ($global:LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed in Arch' }
     [System.IO.File]::WriteAllText($linuxRules, $text, $utf8)
     $flippedLinux = @(& $linux -BotOnly --pack $bad 2>&1 | ForEach-Object { "$_" })
-    $flippedExit = $LASTEXITCODE
+    $flippedExit = $global:LASTEXITCODE
     $lines += "linux flipped pack exit=$flippedExit $($flippedLinux | Select-Object -Last 1)"
     Assert-FlippedRefusal 'Arch' $flippedExit $flippedLinux
     # The session loads each pack under its recorded digest and refuses a mismatched digest or a flipped byte.
     foreach ($pack in @(@($vehicle, $vehicleDigest), @($envPack, $environmentDigest))) {
         $win = & $bot --session-pack $pack[0] $pack[1]
-        if ($LASTEXITCODE -ne 0) { throw "Windows session check failed: $win" }
+        if ($global:LASTEXITCODE -ne 0) { throw "Windows session check failed: $win" }
         $lin = & $linux -BotOnly --session-pack $pack[0] $pack[1] 2>$null
-        if ($LASTEXITCODE -ne 0) { throw "Arch session check failed: $lin" }
+        if ($global:LASTEXITCODE -ne 0) { throw "Arch session check failed: $lin" }
         $lines += "windows $win"
         $lines += "linux   $lin"
     }
@@ -190,12 +191,12 @@ try {
     # The floor witness (WP-F10 section 6 step 1): the environment's fixed pads (scviewer pad-set: not attached), their
     # pack origin and up axis; the PIE run traces each from 1 m above its mapped origin against the live collision.
     & cargo build -q --locked -p scviewer-cli --bin scviewer
-    if ($LASTEXITCODE -ne 0) { throw 'scviewer build failed' }
+    if ($global:LASTEXITCODE -ne 0) { throw 'scviewer build failed' }
     $writer = Join-Path $target 'debug\scviewer.exe'
     $packPads = (& $writer pack-json $envPack --part pads) | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw "pack-json could not read $envPack" }
+    if ($global:LASTEXITCODE -ne 0) { throw "pack-json could not read $envPack" }
     $padSet = @(& $writer pad-set $packPads.id --pack $envPack 2>&1 | ForEach-Object { "$_" })
-    if ($LASTEXITCODE -ne 0) { throw "pad-set refused the environment pack: $($padSet -join ' | ')" }
+    if ($global:LASTEXITCODE -ne 0) { throw "pad-set refused the environment pack: $($padSet -join ' | ')" }
     # The archive pad-set read must be the one the record was prepared from (review r2): a game update or another install
     # would judge the prepared level against another build's floors.
     function Assert-RecordArchive([string[]]$Lines, [string]$What, [string]$Expected) {
@@ -221,7 +222,7 @@ try {
         "-Scenario=$Scenario", "-ScenarioRecord=$ScenarioRecord", "-UCContactEnvironment=$Environment", "-UCContactRules=$linuxRules",
         "-UCContactOut=$unreal", "-UCContactRun=$run", "-UCContactPads=$padsFile", "-UCContactVehicle=$vehicleIndex", "-UCContactPlacement=$placementId",
         "-UCContactResting=$restingFile", $(if ($OverridePilotActor) { "-UCContactActorOverride=pilot" } else { "-UCContactActorOverride=none" })) | Out-Host
-    $testExit = $LASTEXITCODE
+    $testExit = $global:LASTEXITCODE
     if ($testExit -ne 0) { throw "the editor test run failed (exit $testExit, see $OutDir\editor)" }
     if (-not (Test-Path $unreal)) { throw "the editor wrote no Unreal outcomes (see $OutDir\editor)" }
     if ((Get-Item $unreal).LastWriteTime -lt $launched) { throw "$unreal predates this run" }
@@ -241,7 +242,7 @@ try {
     # no authored floor, or a trace of any other pad, fails.
     $floor = @($identity.pad_floor)
     $witness = @(& $writer pad-set $packPads.id --pack $envPack --floor-witness $unreal 2>&1 | ForEach-Object { "$_" })
-    $witnessExit = $LASTEXITCODE
+    $witnessExit = $global:LASTEXITCODE
     Assert-RecordArchive $witness 'pad-set --floor-witness' ([string]$record.provenance.archive)
     $witness | Where-Object { $_ -match '^(floor |floor-witness |FAIL )' } | Tee-Object -FilePath "$OutDir\environment.txt" -Append
     $floorFailures = @($witness | Where-Object { $_ -match '^floor-witness ' -and $_ -notmatch ' pass=true$' } | ForEach-Object { ($_ -replace '^floor-witness pad=(\S+).*$', '$1') })
@@ -250,7 +251,7 @@ try {
     "floor_witness expected_fixed=$($expectedFixed.Count) traced=$($floor.Count) passed=$(@($witness | Where-Object { $_ -match '^floor-witness .* pass=true$' }).Count) verdict=$floorVerdict $($floorFailures -join ' ')" |
         Tee-Object -FilePath "$OutDir\environment.txt" -Append
     $report = & $bot --contact-compare $vehicle $envPack $linuxRules $unreal
-    $exit = $LASTEXITCODE
+    $exit = $global:LASTEXITCODE
     $report | Set-Content -Encoding utf8 "$OutDir\compare.txt"
     $report | Select-Object -First 8 | Out-Host
     # The pad queries (e/pad/...) of the script and how many of them were compared (not uncovered).
@@ -263,7 +264,8 @@ try {
     "gate contact_compare_exit=$exit floor_witness=$floorVerdict" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
     if ($exit -ne 0) { exit 1 }
     if ($floorFailures.Count) { "FAIL the floor witness at $($floorFailures -join ', ') (see $OutDir\environment.txt)"; exit 1 }
-} finally {
+} catch { throw } # else a program that is not there, or a .NET error, ends the gate here with exit code 0
+finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     Exit-ScriptEnvironment $savedEnv
     Pop-Location

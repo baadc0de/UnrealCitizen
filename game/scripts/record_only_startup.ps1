@@ -6,9 +6,10 @@
 # From the repository root:
 #   powershell -ExecutionPolicy Bypass -File game/scripts/record_only_startup.ps1 [-Scenario c2_hangar,phase1_route] [-OutDir out/f10/record-only]
 param([string[]]$Scenario = @('c2_hangar', 'phase1_route'), [string]$OutDir = '',
-      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
+      [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+$Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath # from the caller's place, not from where this script goes; an error when it is not there
 if (-not $OutDir) { $OutDir = "out\f10\record-only-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 # sim-tests.ps1 takes its output directory relative to the working directory (the repository root).
 $full = [System.IO.Path]::GetFullPath((Join-Path $root $OutDir))
@@ -33,7 +34,7 @@ try {
             "scenario $id definition_away=$movedDefinition packs_away=$movedPacks"
             & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Scenario.RecordOnly `
                 -OutDir "$relative\$id" -Engine $Engine -Extra "-Scenario=$id -ScenarioRecordOnly -SCNoArchive" | Out-Host
-            if ($LASTEXITCODE -ne 0) { $failed += $id }
+            if ($global:LASTEXITCODE -ne 0) { $failed += $id }
             $log = Get-Content "$full\$id\run1.log" -Raw
             $line = [regex]::Match($log, 'UCRECORDONLY scenario=[^\r\n]*').Value
             if (-not $line) { $failed += $id; "  no UCRECORDONLY line (the test skipped or did not reach Running)" } else { "  $line" }

@@ -7,6 +7,12 @@ package was written and verified on upstream `32e0d4024`; the fork has since mer
 which is its merge base now (`5.9-base` on the remote `fork`, `baadc0de/UnrealEngine`), and `scviewer/5.9` is at
 `393c8a0688`. Where this brief compares with "the pre-fork code (`32e0d4024`)", that is the base those checks ran on.
 
+**Since 2026-12-24 the features live on `scviewer/6.x`, the fork of Epic's `ue6-main`** (plan D24;
+`WP-U6-ue6-port.md` section 3 records what was re-homed there and what upstream now does itself: the Lumen World Cache
+seeding, the Niagara spawn-info limit). This brief stays the record of the features as designed, built and verified on
+5.9: its file names, function names, commit ids and measurements are 5.9's. What a feature guarantees today is stated
+in the engine's `SCViewerEngineFeatures.h`.
+
 Owner request (2026-11-18): move the lighting, texturing, material, particle, exposure and tonemapping hacks and shader
 patches into the local UE 5.9 source where they belong. A new setting where it is a new setting; a toggle or mode where
 it is a different behaviour; other content keeps working on this engine, SC content sets the toggles to look exactly
@@ -38,7 +44,7 @@ fallback), and the shader text patches of plan D14 (`engine_patches.py`) end onc
 - **Constants come from the game via the project** (`StarEngineRender.json` → importer / runtime). The engine carries
   mechanisms and UE-neutral defaults, never SC values.
 - **Commits** on `scviewer/5.9`, one feature per commit, subject `SCViewer: <topic>`, body naming this WP, ending with
-  the repo's attribution trailer. Not pushed (no fork exists yet).
+  the repo's attribution trailer. Pushed to the owner's private fork (remote `fork`) since 2026-12-04.
 - **Capabilities header** `Engine/Source/Runtime/Engine/Public/SCViewerEngineFeatures.h`: `SCVIEWER_ENGINE_FEATURES 1`
   plus one `SCVIEWER_ENGINE_<FEATURE> <version>` per feature below, as the fork's record of what it adds. The plugin
   uses the features directly and never writes borrowed fields.

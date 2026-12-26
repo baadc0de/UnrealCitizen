@@ -12,7 +12,7 @@ set -u
 SC_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$SC_REPO" || exit 1
 TAG=$1; ROUTE=$(realpath "$2"); shift 2
-SC_ENGINE=${UE_ENGINE_ROOT:-"$HOME/UnrealEngine-5.9-src"}  # the UE 5.9 source fork (plan D17)
+SC_ENGINE=${UE_ENGINE_ROOT:-"$HOME/UnrealEngine-6-src"}  # the UE 6 source fork (plan D24)
 OUT=out/smoke; LOGDIR=viewer/Saved/Viewer; SHOTS="$HOME/Pictures/Screenshots"; mkdir -p "$OUT" "$LOGDIR" "$SHOTS"
 LOG="$LOGDIR/$TAG.log"; rm -f "$LOG"
 "$SC_ENGINE/Engine/Binaries/Linux/UnrealEditor" "$SC_REPO/viewer/SCViewer.uproject" -game -windowed \

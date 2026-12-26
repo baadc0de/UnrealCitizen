@@ -1,26 +1,26 @@
 # Package the Win64 showcase: UnrealCitizen running one prepared scenario (game/Config/Scenarios/<name>.json), started
 # with -Scenario=<name>, which streams the scenario's prepared levels. Prepare it first (WP-O1-4, the prep step):
-#   UnrealEditor-Cmd game/UnrealCitizen.uproject -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended
+#   UnrealEditor-Cmd <abs>\game\UnrealCitizen.uproject -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended
 # A standalone directory (out/win64/<scenario>): Nanite, Lumen GI and reflections with hardware ray tracing at
 # -SCMaxQuality (Cinematic, hit lighting; SCLook::ApplyMaxQuality) and DLAA (the NVIDIA DLSS plugin at 100 %,
 # viewer/README.md). <Out>\Play_UnrealCitizen.bat starts it as the showcase (-SCShowcase: no viewer chrome; the scenario's
 # camera; C third person, Z orbit, T teleport, F torch, LMB fire, RMB aim). The player character is prepared with the
 # scenario (WP-O1-4b-2: its own level, named by the record): the definition's "player" block picks the gender, the game
 # loadout, the weapons kept (entity class names) and whether their spare magazines are carried on the armour.
-# The engine is the SCViewer fork of UE 5.9 built from source (plan D17): -Engine, else $env:UE_ENGINE_ROOT, else
-# %USERPROFILE%\UnrealEngine-5.9-src.
+# The engine is the SCViewer fork of UE 6 (ue6-main) built from source (plan D24): -Engine, else $env:UE_ENGINE_ROOT, else
+# %USERPROFILE%\UnrealEngine-6-src.
 # Every level the record names is cooked (WP-F10: its level_digests' keys: all environments, all vehicles, the player,
 # cargo, obstacles and the terrain level), each stamp checked against StampFormat and the record's provenance.archive; no simulation pack
 # (.ucpack) is staged. -ListOnly prints the levels and their stamp results and stops (no FX check, no -Check, no
 # packaging); -SimPackCli <exe> is forwarded to the SCPrepare -Check run (a record prepared with an explicit writer) and, for a
 # record with a terrain level, must be the writer provenance.writer names (its BLAKE3; checked also with -ListOnly).
 # Usage: game/scripts/package_showcase.ps1 -Scenario golem_showcase
-#        [-Config Development|Shipping] [-Out <dir>] [-Engine <UE 5.9 source fork>] [-ListOnly] [-SimPackCli <exe>]
+#        [-Config Development|Shipping] [-Out <dir>] [-Engine <UE 6 source fork>] [-ListOnly] [-SimPackCli <exe>]
 param(
     [ValidateSet('Win64')][string]$Platform = 'Win64',
     [Parameter(Mandatory = $true)][string]$Scenario,
     [string]$Out = '',
-    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }),
+    [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }),
     [string]$Config = 'Development',
     [switch]$ListOnly,
     [string]$SimPackCli = ''
@@ -38,7 +38,7 @@ $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($
 # (Windows / Win64), else -Out\Windows.
 $ArchiveDir = if ($Out.Split('\', [StringSplitOptions]::RemoveEmptyEntries) | Where-Object { $_ -like 'Windows*' -or $_ -like 'Win64*' }) { $Out } else { Join-Path $Out 'Windows' }
 if (-not (Test-Path (Join-Path $Engine 'Engine\Build\BatchFiles\RunUAT.bat'))) {
-    throw "No UE 5.9 source fork at $Engine (pass -Engine or set UE_ENGINE_ROOT)."
+    throw "No UE 6 source fork at $Engine (pass -Engine or set UE_ENGINE_ROOT)."
 }
 if (-not (Test-Path (Join-Path $Root 'plugins\NVIDIA\DLSS'))) {
     Write-Warning 'NVIDIA DLSS is not installed (scripts/install_dlss.ps1): the build anti-aliases with TSR instead of DLAA.'
@@ -48,7 +48,7 @@ if (-not (Test-Path (Join-Path $Root 'plugins\NVIDIA\DLSS'))) {
 # format (FUCPrepared::RecordFormat), each level its stamp format (FUCPrepared::StampFormat, in <level>.cookformat beside
 # its .umap; split from the record's in WP-F10). An older preparation keeps outdated screens and pooled meshes, so it is
 # refused rather than packaged.
-$Prepare = "UnrealEditor-Cmd game\UnrealCitizen.uproject -run=SCPrepare -Scenario=$Scenario -AllowCommandletRendering -unattended"
+$Prepare = "UnrealEditor-Cmd `"$Root\game\UnrealCitizen.uproject`" -run=SCPrepare -Scenario=$Scenario -AllowCommandletRendering -unattended"
 $Header = Join-Path $Root 'game\Source\UnrealCitizen\Public\UCScenario.h'
 $HeaderText = Get-Content -Raw $Header
 $RecordFormat = [int]([regex]::Match($HeaderText, 'RecordFormat = (\d+);').Groups[1].Value)

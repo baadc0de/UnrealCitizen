@@ -21,9 +21,12 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshResources.h"
+#include "StaticMeshEngineData.h"
+#include "StaticMeshEditorData.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/PackageName.h"
 #include "Misc/SecureHash.h"
@@ -46,7 +49,7 @@ namespace
  *  render description stays: a window's triangles), empty without any. */
 FString CollisionId(const UStaticMesh& Mesh)
 {
-    UBodySetup* Body = Mesh.GetBodySetup();
+    UBodySetup* Body = Mesh.GetPartial<FStaticMeshEngineData>().GetBodySetup();
     if (!Body || Body->TriMeshGeometries.IsEmpty()) return FString();
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
@@ -64,9 +67,10 @@ FString ContentId(const UObject* Object, const FString& Fallback)
 {
     if (const auto* Mesh = Cast<UStaticMesh>(Object))
     {
-        const bool bDescription = Mesh->GetNumSourceModels() > 0 && Mesh->GetSourceModel(0).StaticMeshDescriptionBulkData &&
-                                  !Mesh->GetSourceModel(0).StaticMeshDescriptionBulkData->GetBulkData().IsEmpty();
-        return (bDescription ? Mesh->GetSourceModel(0).StaticMeshDescriptionBulkData->GetBulkData().GetUnversionedIdString() : Fallback) +
+        const FStaticMeshEditorData& Source = Mesh->GetPartial<FStaticMeshEditorData>();
+        const bool bDescription = Source.GetNumSourceModels() > 0 && Source.GetSourceModel(0).StaticMeshDescriptionBulkData &&
+                                  !Source.GetSourceModel(0).StaticMeshDescriptionBulkData->GetBulkData().IsEmpty();
+        return (bDescription ? Source.GetSourceModel(0).StaticMeshDescriptionBulkData->GetBulkData().GetUnversionedIdString() : Fallback) +
                TEXT(";collision=") + CollisionId(*Mesh);
     }
     if (const auto* Texture = Cast<UTexture2D>(Object))
@@ -168,17 +172,18 @@ struct FCooker
             Name = FString::Printf(TEXT("%s_%d"), *Base, Suffix);
         UPackage* Package = CreatePackage(*(Root / TEXT("Materials") / Name));
         auto* MIC = NewObject<UMaterialInstanceConstant>(Package, *Name, RF_Public | RF_Standalone);
-        MIC->SetParentEditorOnly(Constant(MID->Parent));
+        FMaterialInstanceConstantBuildData& Edit = MIC->GetPartial<FMaterialInstanceConstantBuildData>();
+        Edit.SetParentEditorOnly(Constant(MID->Parent));
         // The glass refraction switch is never baked: a cooked glass keeps the master default (on, the viewer's look since
         // 2026-11-19; the session diagnostic sc.Look.GlassRefraction 0 reaches it through a dynamic instance at load).
         for (const FScalarParameterValue& P : MID->ScalarParameterValues)
-            if (P.ParameterInfo.Name != FSCMaterialBuilder::GlassRefractionLookParam) MIC->SetScalarParameterValueEditorOnly(P.ParameterInfo, P.ParameterValue);
-        for (const FVectorParameterValue& P : MID->VectorParameterValues) MIC->SetVectorParameterValueEditorOnly(P.ParameterInfo, P.ParameterValue);
+            if (P.ParameterInfo.Name != FSCMaterialBuilder::GlassRefractionLookParam) Edit.SetScalarParameterValueEditorOnly(P.ParameterInfo, P.ParameterValue);
+        for (const FVectorParameterValue& P : MID->VectorParameterValues) Edit.SetVectorParameterValueEditorOnly(P.ParameterInfo, P.ParameterValue);
         for (const FTextureParameterValue& P : MID->TextureParameterValues)
         {
             UTexture* Texture = P.ParameterValue;
             if (UObject** Pooled = Texture ? Remap.Find(Texture) : nullptr) Texture = Cast<UTexture>(*Pooled);
-            MIC->SetTextureParameterValueEditorOnly(P.ParameterInfo, Texture);
+            Edit.SetTextureParameterValueEditorOnly(P.ParameterInfo, Texture);
         }
         MIC->PostEditChange();
         Package->MarkPackageDirty();

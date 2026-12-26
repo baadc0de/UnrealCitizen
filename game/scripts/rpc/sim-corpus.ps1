@@ -8,9 +8,9 @@ param([int]$Port = 8770, [string]$OutDir = '', [switch]$NoStart, [switch]$KeepRu
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
-Set-SCRpcPort $Port
+if ($NoStart) { Set-SCRpcPort $Port }
 if (-not $OutDir) { $OutDir = "$root\out\n1b\corpus-$(Get-Date -Format yyyyMMdd-HHmmss)" }
-$OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
 # uc-bot, the canonical Windows build (its own target directory: target/x86_64-pc-windows-msvc).
@@ -20,7 +20,7 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     Push-Location $root
     $bot = @(& cargo run -q --locked --no-default-features --target x86_64-pc-windows-msvc -p uc-bot)
-    $botExit = $LASTEXITCODE
+    $botExit = $global:LASTEXITCODE
 } finally {
     Pop-Location
     $env:CARGO_ENCODED_RUSTFLAGS = $old.Flags
@@ -32,7 +32,7 @@ $witness = '^\S+ \d+ [0-9a-f]{64} [0-9a-f]{64}( [0-9a-f]{64})?$'
 $expected = @($bot[0]) + @($bot | Where-Object { $_ -cmatch $witness -and $_ -cnotmatch '^substitute/' }) + @($bot | Where-Object { $_ -cmatch '^PASS ' })
 
 $p = $null
-if (-not $NoStart) { $p = Start-SCViewer -Game -Log 'UCSimCorpus.log' }
+if (-not $NoStart) { $p = Start-SCViewer -Game -Port $Port -Log 'UCSimCorpus.log' }
 try {
     $r = Invoke-SC /sim/corpus
     $actual = @($r.lines)

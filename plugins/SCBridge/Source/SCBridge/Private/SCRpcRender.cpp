@@ -24,10 +24,13 @@
 #include "SceneManagement.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
+#include "ShowFlags/PostProcessShowFlags.h"
+#include "Slate/SceneViewport.h"
 #include "SCViewerSubsystem.h"
 #include "SCVehicle.h"
 #include "SCViewerPawn.h"
 #include "Camera/CameraComponent.h"
+#include "TextureResource.h"
 #include "UnrealClient.h"
 
 namespace
@@ -195,10 +198,11 @@ USceneCaptureComponent2D* CreateCapture(UWorld* World, int32 Width, int32 Height
     Capture->TextureTarget = Target;
     Capture->RegisterComponentWithWorld(World);
     // OnRegister rebuilds ShowFlags from the archetype, disabling temporal AA and translucency.
-    const auto& Flags = GEngine->GameViewport->EngineShowFlags;
-    Capture->ShowFlags.SetTemporalAA(Flags.TemporalAA);
-    Capture->ShowFlags.SetMotionBlur(Flags.MotionBlur);
-    Capture->ShowFlags.SetSeparateTranslucency(Flags.SeparateTranslucency);
+    const FPostProcessShowFlags& Flags = GEngine->GameViewport->EngineShowFlags.As<FPostProcessShowFlags>();
+    FPostProcessShowFlags& CaptureFlags = Capture->ShowFlags.AsMutable<FPostProcessShowFlags>();
+    CaptureFlags.SetTemporalAA(Flags.TemporalAA);
+    CaptureFlags.SetMotionBlur(Flags.MotionBlur);
+    CaptureFlags.SetSeparateTranslucency(Flags.SeparateTranslucency);
     return Capture;
 }
 // The readback already has a finite set of half-float bit patterns. Compute the transfer once

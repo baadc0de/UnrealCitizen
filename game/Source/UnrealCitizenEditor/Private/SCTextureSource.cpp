@@ -2,13 +2,14 @@
 #include "SCTextureSource.h"
 #include "SCBridgeClient.h" // scbridge.h: sc_texels_decode_bgra8
 #include "Engine/Texture2D.h"
+#include "RenderCooker/TextureBuildData.h"
 #include "TextureResource.h"
 
 bool SCTextureSource::Add(UTexture2D* Texture, FString& Error)
 {
     // A texture with a source already (a prepared one, its source made at prep from the uploaded pixels) keeps it: a
     // decode of its platform mips would replace it with the block-compressed approximation.
-    if (Texture && Texture->Source.IsValid()) return true;
+    if (Texture && Texture->GetPartial<FTextureBuildData>().Source.IsValid()) return true;
     FTexturePlatformData* Platform = Texture ? Texture->GetPlatformData() : nullptr;
     if (!Platform || Platform->Mips.IsEmpty())
     {
@@ -31,7 +32,7 @@ bool SCTextureSource::Add(UTexture2D* Texture, FString& Error)
         const int64 Expected = int64(Mip.SizeX) * Mip.SizeY * Float.Bytes;
         const uint8* Data = static_cast<const uint8*>(Mip.BulkData.LockReadOnly());
         const bool bOK = Data && Mip.BulkData.GetBulkDataSize() == Expected;
-        if (bOK) Texture->Source.Init(Mip.SizeX, Mip.SizeY, 1, 1, Float.Source, Data);
+        if (bOK) Texture->GetPartial<FTextureBuildData>().Source.Init(Mip.SizeX, Mip.SizeY, 1, 1, Float.Source, Data);
         Mip.BulkData.Unlock();
         if (!bOK)
         {
@@ -70,6 +71,6 @@ bool SCTextureSource::Add(UTexture2D* Texture, FString& Error)
         Error = FString::Printf(TEXT("decode failed (%s)"), Data ? UTF8_TO_TCHAR(sc_last_error(nullptr)) : TEXT("mip 0 not CPU-resident"));
         return false;
     }
-    Texture->Source.Init(Mip.SizeX, Mip.SizeY, 1, 1, TSF_BGRA8, Bgra.GetData());
+    Texture->GetPartial<FTextureBuildData>().Source.Init(Mip.SizeX, Mip.SizeY, 1, 1, TSF_BGRA8, Bgra.GetData());
     return true;
 }

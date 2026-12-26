@@ -14,6 +14,7 @@
 #include "Misc/ScopeExit.h"
 #include "SCVehicle.h"
 #include "Components/StaticMeshComponent.h"
+#include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ObjectSaveContext.h"

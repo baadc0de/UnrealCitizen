@@ -12,7 +12,7 @@ param([int]$Port = 8770, [double]$Seconds = 60, [double]$Every = 2, [string]$Sce
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
-Set-SCRpcPort $Port
+if ($NoStart) { Set-SCRpcPort $Port }
 if (-not $OutDir) { $OutDir = "$root\out\n1b\scheduling-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 # Resolved as PowerShell does (relative, drive-relative or absolute, against the current location): the default is absolute.
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
@@ -24,7 +24,7 @@ if (-not $NoStart) {
     # WP-F9 §2.2: N1's toy content and driver run only under -UCSimToy.
     # A scenario keeps the legacy session (-UCSessionMode=Legacy): the driver runs on the toy session only (review r3 #12).
     $extra = if ($Scenario) { "-UCSimToy -UCSessionMode=Legacy -Scenario=$Scenario" } else { '-UCSimToy' }
-    $p = Start-SCViewer -Game -Extra $extra -Log 'UCSimScheduling.log' -Visible:$Visible
+    $p = Start-SCViewer -Game -Port $Port -Extra $extra -Log 'UCSimScheduling.log' -Visible:$Visible
 }
 try {
     # Settled before the first phase, also without a scenario: the game's start loads its default environment (an archive

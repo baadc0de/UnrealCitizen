@@ -36,11 +36,11 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     $flags = @('--locked', '--no-default-features', '--target', 'x86_64-pc-windows-msvc')
     Invoke-Native { cargo test @flags -p uc-bot --test cli } | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw 'Windows perturbation check failed' }
+    if ($global:LASTEXITCODE -ne 0) { throw 'Windows perturbation check failed' }
     $windows = @(Invoke-Native { cargo run -q @flags -p uc-bot })
-    $windowsExit = $LASTEXITCODE
+    $windowsExit = $global:LASTEXITCODE
     $linux = @(Invoke-Native { & "$PSScriptRoot/build_linux.ps1" })
-    $linuxExit = $LASTEXITCODE
+    $linuxExit = $global:LASTEXITCODE
 
     $equal = $true
     $rows = for ($i = 0; $i -lt [Math]::Max($windows.Count, $linux.Count); $i++) {
@@ -75,9 +75,9 @@ try {
         if (!$pack) { throw "The record $record names no bundle.pack" }
         $bundle = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $record)) $pack)).Path
         $winRoute = @(Invoke-Native { cargo run -q @flags -p uc-bot -- --quantum-route $record $bundle })
-        $winRouteExit = $LASTEXITCODE
+        $winRouteExit = $global:LASTEXITCODE
         $linRoute = @(Invoke-Native { & "$PSScriptRoot/build_linux.ps1" -BotOnly --quantum-route $record $bundle })
-        $linRouteExit = $LASTEXITCODE
+        $linRouteExit = $global:LASTEXITCODE
         $routeEqual = $winRoute.Count -eq $linRoute.Count
         for ($i = 0; $i -lt [Math]::Max($winRoute.Count, $linRoute.Count); $i++) {
             $same = [string]::Equals([string]$winRoute[$i], [string]$linRoute[$i], [StringComparison]::Ordinal)
@@ -99,9 +99,9 @@ try {
         if (!$pack) { throw "The record $record names no bundle.pack" }
         $bundle = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $record)) $pack)).Path
         $winWalk = @(Invoke-Native { cargo run -q @flags -p uc-bot -- --walk-c2 $record $bundle })
-        $winWalkExit = $LASTEXITCODE
+        $winWalkExit = $global:LASTEXITCODE
         $linWalk = @(Invoke-Native { & "$PSScriptRoot/build_linux.ps1" -BotOnly --walk-c2 $record $bundle })
-        $linWalkExit = $LASTEXITCODE
+        $linWalkExit = $global:LASTEXITCODE
         $walkEqual = $winWalk.Count -eq $linWalk.Count
         for ($i = 0; $i -lt [Math]::Max($winWalk.Count, $linWalk.Count); $i++) {
             $same = [string]::Equals([string]$winWalk[$i], [string]$linWalk[$i], [StringComparison]::Ordinal)
@@ -120,9 +120,9 @@ try {
         if (!$pack) { throw "The record $record names no bundle.pack" }
         $bundle = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $record)) $pack)).Path
         $winLanding = @(Invoke-Native { cargo run -q @flags -p uc-bot -- --content-resources $record $bundle })
-        $winLandingExit = $LASTEXITCODE
+        $winLandingExit = $global:LASTEXITCODE
         $linLanding = @(Invoke-Native { & "$PSScriptRoot/build_linux.ps1" -BotOnly --content-resources $record $bundle })
-        $linLandingExit = $LASTEXITCODE
+        $linLandingExit = $global:LASTEXITCODE
         $landingEqual = $winLanding.Count -eq $linLanding.Count
         for ($i = 0; $i -lt [Math]::Max($winLanding.Count, $linLanding.Count); $i++) {
             $same = [string]::Equals([string]$winLanding[$i], [string]$linLanding[$i], [StringComparison]::Ordinal)

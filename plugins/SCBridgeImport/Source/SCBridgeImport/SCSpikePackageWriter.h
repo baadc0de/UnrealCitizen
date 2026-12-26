@@ -49,6 +49,7 @@ public:
     virtual void UpdateLastReferenceDateAndPruneStaleOps(UE::Cook::Artifact::FUpdateOplogPackagesContext&) override { checkNoEntry(); }
     virtual TArray<FName> GetOplogPackageNames() override { return {}; }
     virtual FCbObject GetOplogAttachment(FName, FUtf8StringView) override { return {}; }
+    virtual EIoErrorCode TryGetOplogEntry(FUtf8StringView, FCbObject& OutEntry) override { OutEntry = FCbObject(); return EIoErrorCode::NotFound; }
     virtual void GetOplogAttachments(TArrayView<FName>, TArrayView<FUtf8StringView>, TUniqueFunction<void(FName, FUtf8StringView, FCbObject&&)>&&) override { checkNoEntry(); }
     virtual void GetBaseGameOplogAttachments(TArrayView<FName>, TArrayView<FUtf8StringView>, TUniqueFunction<void(FName, FUtf8StringView, FCbObject&&)>&&) override { checkNoEntry(); }
     virtual ECommitStatus GetCommitStatus(FName) override { return bWritten ? ECommitStatus::Success : ECommitStatus::NotCommitted; }
@@ -71,6 +72,8 @@ public:
         if (Info.BulkDataType == FBulkDataInfo::AppendToExports) Append(InlineBulk, Data);
         else Append(Files.FindOrAdd(Info.LooseFilePath), Data);
     }
+    // The owner class and tags of a bulk data payload: nothing reads them from one loose package.
+    virtual void WriteBulkDataPayloadInfo(FName, FBulkDataPayloadInfo&&) override {}
     virtual void WriteAdditionalFile(const FAdditionalFileInfo& Info, const FIoBuffer& Data) override
     {
         check(Info.MultiOutputIndex == 0);

@@ -31,6 +31,14 @@ Problems and ideas:
     (attach %LOCALAPPDATA%\SCViewer\Saved\Logs\SCViewer.log)
 
 SC Viewer is a fan project, not made or endorsed by Cloud Imperium Games. It
-only reads the game's files. Licence: LICENSE.txt (MIT). Star Citizen and its
-ships are (c) Cloud Imperium Rights LLC and Cloud Imperium Rights Ltd. Built
-with Unreal Engine (c) Epic Games, Inc.
+only reads the game's files. Star Citizen and its ships are (c) Cloud Imperium
+Rights LLC and Cloud Imperium Rights Ltd.
+
+Licence. SC Viewer's own code is MIT-licensed (LICENSE.txt). SC Viewer uses
+Unreal(R) Engine. Unreal(R) is a trademark or registered trademark of Epic
+Games, Inc. in the United States of America and elsewhere. Unreal(R) Engine,
+Copyright 1998 - 2026, Epic Games, Inc. All rights reserved. The Unreal Engine
+code inside SC Viewer is not under the MIT licence: you may use it only as
+part of SC Viewer, and it is provided as it is, with no representation,
+warranty, condition or liability of any kind from Epic Games or from SC
+Viewer's authors.

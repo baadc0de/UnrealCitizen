@@ -24,6 +24,7 @@
 #include "Misc/PackageName.h"
 #include "Misc/ScopeExit.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "RenderCooker/TextureBuildData.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "StaticMeshAttributes.h"
 #include "UObject/LinkerLoad.h"
@@ -298,7 +299,8 @@ void CheckFloatTexture(FAutomationTestBase& Test, ERGBFormat Format, int32 Bits)
     if (!Test.TestNotNull(What + TEXT("the EXR imports"), Texture)) return;
     FString Error;
     if (!Test.TestTrue(What + TEXT("a source: ") + Error, SCTextureSource::Add(Texture, Error))) return;
-    Test.TestTrue(What + TEXT("a float source, kept float"), FTextureSource::IsHDR(Texture->Source.GetFormat()) && Texture->CompressionSettings != TC_Default);
+    Test.TestTrue(What + TEXT("a float source, kept float"),
+                  FTextureSource::IsHDR(Texture->GetPartial<FTextureBuildData>().Source.GetFormat()) && Texture->CompressionSettings != TC_Default);
 
     const FString PackageName = FString::Printf(TEXT("/Game/SCTests/Gobo_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits).Left(8));
     const FString File = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
@@ -317,8 +319,8 @@ void CheckFloatTexture(FAutomationTestBase& Test, ERGBFormat Format, int32 Bits)
     if (!Test.TestNotNull(What + TEXT("the texture loads"), Reloaded)) return;
     Loaded = Reloaded->GetPackage();
     TArray64<uint8> Mip;
-    const ETextureSourceFormat Source = Reloaded->Source.GetFormat();
-    if (!Test.TestTrue(What + TEXT("its source reads"), Reloaded->Source.GetMipData(Mip, 0) && FTextureSource::IsHDR(Source))) return;
+    const ETextureSourceFormat Source = Reloaded->GetPartial<FTextureBuildData>().Source.GetFormat();
+    if (!Test.TestTrue(What + TEXT("its source reads"), Reloaded->GetPartial<FTextureBuildData>().Source.GetMipData(Mip, 0) && FTextureSource::IsHDR(Source))) return;
     // The first value, 2.0, in the source's float layout (its first channel either way).
     const bool bHalf = Source == TSF_RGBA16F || Source == TSF_R16F;
     const float First = bHalf ? float(reinterpret_cast<const FFloat16*>(Mip.GetData())[0]) : reinterpret_cast<const float*>(Mip.GetData())[0];
@@ -342,13 +344,14 @@ bool FSCTextureSourceTest::RunTest(const FString&)
     UTexture2D* Texture = FImageUtils::ImportBufferAsTexture2D(TArray<uint8>(Compressed.GetData(), int32(Compressed.Num())));
     if (!TestNotNull(TEXT("the EXR imports"), Texture)) return false;
     const float Authored[] = {7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7};
-    Texture->Source.Init(2, 2, 1, 1, TSF_RGBA32F, reinterpret_cast<const uint8*>(Authored));
+    FTextureSource& Source = Texture->GetPartial<FTextureBuildData>().Source;
+    Source.Init(2, 2, 1, 1, TSF_RGBA32F, reinterpret_cast<const uint8*>(Authored));
     TArray64<uint8> Before, After;
-    Texture->Source.GetMipData(Before, 0);
+    Source.GetMipData(Before, 0);
     FString Error;
     TestTrue(TEXT("a texture with a source: ") + Error, SCTextureSource::Add(Texture, Error));
-    Texture->Source.GetMipData(After, 0);
-    TestTrue(TEXT("its source kept byte for byte"), Before == After && Texture->Source.GetFormat() == TSF_RGBA32F);
+    Source.GetMipData(After, 0);
+    TestTrue(TEXT("its source kept byte for byte"), Before == After && Source.GetFormat() == TSF_RGBA32F);
     return true;
 }
 #endif // WITH_DEV_AUTOMATION_TESTS

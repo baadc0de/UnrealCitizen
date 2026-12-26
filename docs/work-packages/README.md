@@ -25,7 +25,8 @@ proposed in its §12 and have no briefs yet.
 Phase 1 (the F series; `WP-F0-phase1-plan.md` is the plan), as of 2026-12-04: F1 to F6 and F10 are merged (F6's PR 3
 waits on an owner choice); F7 PR 1 and F8 PRs 1–2 are merged, and the Part B sections of those two briefs are
 reserved designs that are reviewed again before their PRs start; F9 PR 1 is in review on `wp/F9-presentation`; F11
-is not briefed. Also added since: WP-O1 (the repository split), WP-E1 (engine-fork features). Every number a brief
+is not briefed. Also added since: WP-O1 (the repository split), WP-E1 (engine-fork features), WP-U6 (the engine fork
+on Unreal Engine 6's `ue6-main`: licence, port, upstream sync, Scene Graph and Verse). Every number a brief
 allocates (section kinds, commands, capability bits, versions) is in `docs/pu/allocations.md`; the status of each
 package is the PU-1 row of `docs/02-implementation-plan.md`.
 

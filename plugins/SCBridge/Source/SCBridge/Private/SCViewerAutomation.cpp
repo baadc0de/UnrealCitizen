@@ -1,5 +1,6 @@
 // FSCViewerAutomation: drives LoadEntity from the command line / console; never names an entity itself.
 #include "SCViewerAutomation.h"
+#include "SCPathTracerProbe.h"
 #include "Interfaces/IPluginManager.h"
 #include "SCViewerSubsystem.h"
 #include "SCViewerShell.h"
@@ -20,6 +21,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformTime.h"
@@ -30,30 +32,22 @@
 #include "Misc/Paths.h"
 #include "InputCoreTypes.h"
 #include "RenderTimer.h"
+#include "Slate/SceneViewport.h"
 #include "DynamicRHI.h"
-#include "SceneManagement.h"
-#include "SceneView.h"
-#include "SceneViewExtension.h"
 #include "UnrealClient.h"
-#include <atomic>
-
-// Reads the path tracer's accumulated sample count from the view state of path-traced views (game thread, per frame).
-class FSCPathTracerProbe final : public FSceneViewExtensionBase
-{
-public:
-    explicit FSCPathTracerProbe(const FAutoRegister& AutoRegister) : FSceneViewExtensionBase(AutoRegister) {}
-    virtual void SetupViewFamily(FSceneViewFamily&) override {}
-    virtual void SetupView(FSceneViewFamily& Family, FSceneView& View) override
-    {
-#if RHI_RAYTRACING // the path tracer and its sample count exist only with ray tracing
-        if (Family.EngineShowFlags.PathTracing && View.State) Samples = View.State->GetPathTracingSampleIndex();
-#endif
-    }
-    virtual void BeginRenderViewFamily(FSceneViewFamily&) override {}
-    std::atomic<int64> Samples{-1};
-};
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCViewerAutomation, Log, All);
+
+namespace
+{
+/** The viewport this viewer is seen in: not the editor's, nor another play session's. */
+const FRenderTarget* ViewportOf(const USCViewerSubsystem& S)
+{
+    const UGameInstance* Game = S.GetGameInstance();
+    const UGameViewportClient* Client = Game ? Game->GetGameViewportClient() : nullptr;
+    return Client ? Client->Viewport : nullptr;
+}
+} // namespace
 
 FSCViewerAutomation::FSCViewerAutomation(USCViewerSubsystem& InOwner) : Owner(&InOwner)
 {
@@ -104,6 +98,8 @@ FSCViewerAutomation::FSCViewerAutomation(USCViewerSubsystem& InOwner) : Owner(&I
             Script.Add({FCString::Atod(*Delay), Command.TrimStartAndEnd()});
         }
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT loaded file=%s steps=%d"), *ScriptFile, Script.Num());
+        // A route that waits for a full count must not count samples drawn without their materials (until the route's end).
+        if (Script.ContainsByPredicate([](const FStep& Step) { return Step.Command.StartsWith(TEXT("waitpt")); })) PipelinesFirst = FSCPipelinesFirst::Hold();
     }
     if (IsRunningCommandlet()) return; // headless hosts call the subsystem directly; one console registration
     // The sc.* commands are process-wide (WP-N1b review): registered by the first automation instance, kept while any lives,
@@ -826,8 +822,11 @@ void FSCViewerAutomation::RunStep(USCViewerSubsystem& S, const FStep& Step)
     {
         // Hold the route until the path tracer has accumulated its full sample count, at most <seconds>.
         if (!PtProbe) PtProbe = FSceneViewExtensions::NewExtension<FSCPathTracerProbe>();
+        if (!FSCPipelinesFirst::IsInForce())
+            UE_LOG(LogSCViewerAutomation, Warning, TEXT("SCRIPT_WAITPT r.RayTracing.NonBlockingPipelineCreation was set at the console: materials that are still being compiled are drawn black, and those samples count"));
+        PtProbe->Watch(ViewportOf(S));
         PtProbe->Samples = -1;
-        bPtRestarted = false;
+        PtFramesBefore = PtProbe->Frames;
         WaitPtStart = Now;
         WaitPtUntil = Now + (Words.IsValidIndex(1) ? FCString::Atod(*Words[1]) : 600.0);
         StepAt = Now;
@@ -853,11 +852,18 @@ void FSCViewerAutomation::CancelUnstartedScript()
     // A ship still queued (-SCLoad, -SCPlayerDemo) or loading may yet come: the route waits for it.
     if (!Queue.IsEmpty() || bWaiting) return;
     UE_LOG(LogSCViewerAutomation, Error, TEXT("SCRIPT_CANCELLED its ship is not coming (the -SCLoad queue or the scene's owner ended without one)"));
-    StepIndex = Script.Num(); // done: it does not run against a ship loaded later
+    EndScript(); // it does not run against a ship loaded later
 }
+
+void FSCViewerAutomation::EndScript()
+{
+    Script.Reset();
+    PipelinesFirst.Reset();
+}
+
 void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
 {
-    if (Script.IsEmpty() || StepIndex >= Script.Num()) return;
+    if (Script.IsEmpty()) return;
     const double Now = FPlatformTime::Seconds();
     if (SampleUntil > 0)
     {
@@ -878,6 +884,7 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
         StepAt = Now + Script[0].Delay;
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_START steps=%d %s"), Script.Num(), *Where(S));
     }
+    const double NextDelay = Script.IsValidIndex(StepIndex) ? Script[StepIndex].Delay : 0; // none after the last step, which can be a wait
     if (WaitKitUntil > 0)
     {
         ASCFirstPersonCharacter* C = S.GetFirstPerson();
@@ -885,23 +892,34 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
         if (!bDone) return;
         WaitKitUntil = 0;
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_WAITKIT attached=%d status=\"%s\""), C && C->Body->HasBody(), *S.GetPlayerKitStatus());
-        StepAt = FMath::Max(StepAt, Now + Script[StepIndex].Delay);
+        StepAt = FMath::Max(StepAt, Now + NextDelay);
     }
     if (WaitPtUntil > 0)
     {
-        static const IConsoleVariable* Spp = IConsoleManager::Get().FindConsoleVariable(TEXT("r.PathTracing.SamplesPerPixel"));
-        const int64 Target = Spp ? Spp->GetInt() : 1, Samples = PtProbe ? PtProbe->Samples.load() : -1;
-        if (Samples >= 0 && Samples < Target) bPtRestarted = true;
-        if (!(bPtRestarted && Samples >= Target) && Now <= WaitPtUntil) return;
+        const bool bOtherViewport = PtProbe && PtProbe->Watch(ViewportOf(S));
+        const int64 Samples = PtProbe ? PtProbe->Samples.load() : -1, Target = PtProbe ? PtProbe->Target.load() : 1;
+        // A ship or hangar still on its way (sc.Load leaves the old one in the picture until it is there; one more beside it,
+        // sc.Vehicle.Spawn, is hidden until it is placed): the wait starts over.
+        if (PtProbe && (bOtherViewport || S.IsBusy() || S.IsSpawningVehicles())) PtFramesBefore = PtProbe->Frames;
+        // A count says nothing of whose image it is: the frames that were on their way when the wait began (or started over) can
+        // still finish the previous one. What changed the view or the scene has restarted the count within one or two more; after
+        // ten, a full count is this image's, also one that was finished before and never restarted.
+        const bool bThisImage = PtProbe && PtProbe->Frames.load() - PtFramesBefore > 10;
+        if (!(bThisImage && Samples >= Target) && Now <= WaitPtUntil) return;
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_WAITPT samples=%lld target=%lld seconds=%.1f%s"), Samples, Target, Now - WaitPtStart,
                Now > WaitPtUntil ? TEXT(" timeout") : TEXT(""));
         WaitPtUntil = 0;
-        StepAt = FMath::Max(StepAt, Now + Script[StepIndex].Delay);
+        StepAt = FMath::Max(StepAt, Now + NextDelay);
     }
+    auto Done = [this, &S] {
+        UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_DONE steps=%d %s"), Script.Num(), *Where(S));
+        EndScript();
+    };
+    if (StepIndex >= Script.Num()) return Done(); // what the last step waited for has come
     // A timed move finishes before the next step's delay starts counting.
     if (ASCFirstPersonCharacter* C = S.GetFirstPerson(); C && C->IsHoldingMove())
     {
-        StepAt = FMath::Max(StepAt, Now + Script[StepIndex].Delay);
+        StepAt = FMath::Max(StepAt, Now + NextDelay);
         return;
     }
     if (Now < StepAt) return;
@@ -911,8 +929,8 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
     ++StepIndex;
     if (StepIndex < Script.Num())
         StepAt = FMath::Max(StepAt, Now) + Script[StepIndex].Delay;
-    else
-        UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_DONE steps=%d %s"), Script.Num(), *Where(S));
+    else if (SampleUntil <= 0 && WaitKitUntil <= 0 && WaitPtUntil <= 0)
+        Done();
 }
 
 void FSCViewerAutomation::Tick()

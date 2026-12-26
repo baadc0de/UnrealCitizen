@@ -26,7 +26,7 @@ try {
             # ($args[1..0] would be the two elements in reverse: a command without arguments gets none.)
             $rest = @(if ($args.Count -gt 1) { $args[1..($args.Count - 1)] })
             & $args[0] @rest
-            if ($LASTEXITCODE -ne 0) { throw "failed ($LASTEXITCODE): $args" }
+            if ($global:LASTEXITCODE -ne 0) { throw "failed ($global:LASTEXITCODE): $args" }
         }
         finally { Exit-ScriptEnvironment $saved }
     }
@@ -69,4 +69,5 @@ try {
     }
     Get-Item "$lib/ucsim.dll" | ForEach-Object { "{0}: {1} bytes" -f $_.FullName, $_.Length }
     Get-Content "$lib/ucsim.build.txt"
-} finally { Pop-Location }
+} catch { throw } # else a program that is not there, or a .NET error, ends the script here with exit code 0
+finally { Pop-Location }
