@@ -235,7 +235,10 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
     `-TimeoutMin` (90; killed). Prerequisite exits (`<TAG> skipped`, `Supply -<switch>`) are judged against the
     checked-in table `scripts/lib/prerequisite_exits.psd1`: such a test passed without checking, so the verdict is
     never a plain `PASS` beside one (`PASS (<n> prerequisite exits: <tests>; ...)`), and each is printed with its
-    dedicated gate command (`scripts/contact_gate.ps1`, ...), which the nightly run runs. **An exit the table does not
+    dedicated gate command (`scripts/contact_gate.ps1`, ...). The nightly run runs every one of them, and gives them what the table leaves open:
+    the door that its entry names; the ships `DRAK_Cutlass_Black` (`-SCPackage`) and `CRUS_Starlifter_C2` (`-SCGangwayPackage`), exported just before with
+    `scviewer decomposed <ship> <folder>`; a new folder of the run for the terrain view's pictures; the deep refusals on `golem_showcase` and on `phase1_route`; the record-only startup on each of the four scenarios that prep makes for the
+    gates (`golem_showcase`, `c2_hangar`, `phase1_clearance`, `phase1_route`; its own default is two of them). **An exit the table does not
     know fails the run**: a test that gains an early exit adds it to the table, with its gate, in the same PR (an
     ordinary log line that says "skipped" is entered as `Kind = 'log'`). Tests no run can reach (`NonNullRHI` under
     `-nullrhi`, a module the run projects do not load) are listed as outstanding gates. `-Filter 'A+B'` names tests
