@@ -32,10 +32,11 @@ function Get-EnvironmentSwitches {
 
 # A git command's lines. An error when it fails, and when it could not look into a folder, which it only warns of. (Paths beyond 260
 # characters are nothing special to cargo, so git is to follow them whatever the checkout's setting is.)
+# (core.ignorecase=false: in a folder that tells upper from lower case, git otherwise takes foo.h for the tracked Foo.h, and names no other file.)
 function Read-Git([string]$Repository, [string[]]$GitArgs) {
     $ErrorActionPreference = 'Continue'
     Reset-ExitCode
-    $all = @(& git -C $Repository -c core.quotepath=true -c core.longpaths=true -c core.safecrlf=false -c advice.addEmbeddedRepo=false @GitArgs 2>&1)
+    $all = @(& git -C $Repository -c core.quotepath=true -c core.ignorecase=false -c core.longpaths=true -c core.safecrlf=false -c advice.addEmbeddedRepo=false @GitArgs 2>&1)
     $code = $global:LASTEXITCODE
     $said = @($all | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() })
     if ($code -ne 0) { throw "git $($GitArgs[0]) failed ($code) in ${Repository}: $($said -join ' ')" }
@@ -97,6 +98,14 @@ namespace EngineEvidence {
             for (var i = 0; i < paths.Length; i++) same[i] = sums[i].Equals(sha1[i], System.StringComparison.OrdinalIgnoreCase);
             return same;
         }
+        // The file that a path means to Windows ("a/./b", "a//b", a dot at the end), written so that nothing is left to resolve and no length is too much.
+        public static string Resolve(string path) {
+            var full = new System.Text.StringBuilder(32768);
+            if (GetFullPathNameW(path, 32768, full, System.IntPtr.Zero) == 0) throw new System.IO.IOException("no path: " + path);
+            return @"\\?\" + full;
+        }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern uint GetFullPathNameW(string name, uint size, System.Text.StringBuilder full, System.IntPtr part);
     }
 }
 '@ -ReferencedAssemblies System.Core -ErrorAction Stop
@@ -262,25 +271,31 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
 # (The unfinished ones of a run that was cut off it deletes for --dry-run too.)
 function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
     $ErrorActionPreference = 'Stop' # (a file that cannot be kept ends it, before the tool runs)
-    if (-not [IO.Directory]::GetFiles("$Engine\Engine\Build", '*.gitdeps.xml').Count) { throw "no *.gitdeps.xml in $Engine\Engine\Build: GitDependencies would take every download away" }
+    # (One whose name begins with a dot, as macOS leaves them, is no manifest to the tool.)
+    if (-not ([IO.Directory]::GetFiles("$Engine\Engine\Build", '*.gitdeps.xml') | Where-Object { -not [IO.Path]::GetFileName($_).StartsWith('.') })) { throw "no *.gitdeps.xml in $Engine\Engine\Build: GitDependencies would take every download away" }
     Add-FilesType
     $downloads = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($sum in (Get-Downloads $Engine).Values) { $null = $downloads.Add($sum) }
     $unfinished = foreach ($file in (Read-DownloadRecord $Engine)) { $null = $downloads.Add($file.ExpectedHash); if ($file.Timestamp -eq 0) { "$($file.Name).incoming" } }
+    $resolve = { # the tool leaves it to Windows which file a name means
+        $file = [EngineEvidence.Files]::Resolve("$Engine\$($args[0])")
+        if (-not $file.StartsWith("\\?\$Engine\", [StringComparison]::OrdinalIgnoreCase)) { throw "GitDependencies has a name that leads out of the engine: $($args[0])" }
+        $file
+    }
     $save = {
         param([string[]]$Names)
-        $Names = @($Names | Where-Object { $_ -and [IO.File]::Exists("\\?\$Engine\$_".Replace('/', '\')) })
-        if (-not $Names.Count) { return }
-        try { $sums = [EngineEvidence.Files]::Sha1(@($Names | ForEach-Object { "\\?\$Engine\$_".Replace('/', '\') })) } catch { throw $_.Exception.GetBaseException().Message }
-        for ($i = 0; $i -lt $Names.Count; $i++) {
-            $name = "\\?\$Keep\$($Names[$i])".Replace('/', '\')
+        $files = @($Names | Where-Object { $_ } | ForEach-Object { & $resolve $_ } | Where-Object { [IO.File]::Exists($_) })
+        if (-not $files.Count) { return }
+        try { $sums = [EngineEvidence.Files]::Sha1($files) } catch { throw $_.Exception.GetBaseException().Message }
+        for ($i = 0; $i -lt $files.Count; $i++) {
+            $name = "\\?\$Keep" + $files[$i].Substring("\\?\$Engine".Length)
             if ($downloads.Contains($sums[$i])) { continue }
             if ([IO.File]::Exists($name)) { # listed twice; or another file, whose name differs in case only, which not every folder tells apart
                 if ([EngineEvidence.Files]::Sha1(@($name))[0] -eq $sums[$i]) { continue }
-                throw "$($Names[$i]) has other bytes than the file of that name that was put into $Keep already: GitDependencies is not run, it could take the only copy. Move the file out of the engine"
+                throw "$($files[$i].Substring(4)) has other bytes than the file of that name that was put into $Keep already: GitDependencies is not run, it could take the only copy. Move the file out of the engine"
             }
             $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($name))
-            [IO.File]::Copy("\\?\$Engine\$($Names[$i])".Replace('/', '\'), $name)
+            [IO.File]::Copy($files[$i], $name)
         }
     }
     & $save $unfinished
@@ -294,7 +309,7 @@ function Save-OwnFiles([string]$Engine, [string]$Tool, [string]$Keep) {
     finally { [Console]::OutputEncoding = $encoding }
     if ($global:LASTEXITCODE -ne 0) { throw "GitDependencies --dry-run failed ($global:LASTEXITCODE): $(($said | Select-Object -Last 3) -join ' ')" }
     $names = @(foreach ($line in $said) { if ($line -cmatch '^(Add|Remove|Update) (.+)$') {
-        if ($Matches[1] -ne 'Add' -and -not [IO.File]::Exists("\\?\$Engine\$($Matches[2])".Replace('/', '\'))) { throw "GitDependencies would touch a file whose name cannot be read here: $($Matches[2])" }
+        if ($Matches[1] -ne 'Add' -and -not [IO.File]::Exists((& $resolve $Matches[2]))) { throw "GitDependencies would touch a file whose name cannot be read here: $($Matches[2])" }
         $Matches[2] } })
     & $save @($names | ForEach-Object { $_; "$_.incoming" })
 }
