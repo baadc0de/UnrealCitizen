@@ -2314,7 +2314,8 @@
    "public_params": {
     "GlassTintStrength": 1.0,
     "GlassTiling": 2.0,
-    "GlassVStretch": 3.0
+    "GlassVStretch": 3.0,
+    "RefractionDist": 0.05
    },
    "activation_state": {
     "state": "active",

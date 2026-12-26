@@ -310,6 +310,7 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("thin film"), X->Scalars[TEXT("ThinFilmThickness")], 0.06f);
         TestEqual(TEXT("unset GlassTiling is the shader default"), X->Scalars[TEXT("GlassTiling")], float(Star.GlassTilingDefault));
         TestEqual(TEXT("unset GlassVStretch is the shader default"), X->Scalars[TEXT("GlassVStretch")], float(Star.GlassVStretchDefault));
+        TestEqual(TEXT("unset RefractionDist is the shader default"), X->Scalars[TEXT("GlassRefractionDistance")], float(Star.GlassRefractionDistDefault));
         TestEqual(TEXT("complete glass: nothing reported"), X->Warnings.Num(), 0);
         TestEqual(TEXT("glass roughness"), X->Textures[TEXT("SmoothnessMap")].Path, FString(TEXT("tex/glass_ddna_smoothness.dds")));
         // The game leaves the colour alone when the instance carries no palette (paletteIndex == 0).
@@ -324,6 +325,7 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("height map is linear"), int32(X->Textures[TEXT("HeightMap")].Role), int32(ESCTextureRole::Linear));
         TestEqual(TEXT("authored GlassTiling"), X->Scalars[TEXT("GlassTiling")], 2.f);
         TestEqual(TEXT("authored GlassVStretch"), X->Scalars[TEXT("GlassVStretch")], 3.f);
+        TestEqual(TEXT("authored RefractionDist"), X->Scalars[TEXT("GlassRefractionDistance")], 0.05f);
         TestEqual(TEXT("no %THIN_FILM: no film"), X->Scalars[TEXT("ThinFilmThickness")], 0.f);
     }
     if (auto* X = Check(TEXT("glass_vertex_tint"), ESCMaster::Glass, ESCBlend::Translucent, false, true))
@@ -816,7 +818,8 @@ bool FSCMaterialsMasters::RunTest(const FString&)
                     // profiles set them to 0), so the master carries none of their parameters. The dispersion drives the fork's
                     // per-channel distortion (WP-E1 E1-8).
                     const TPair<const TCHAR*, float> Defaults[] = {{TEXT("GlassRefractionStrength"), 1.f}, {TEXT("GlassRefractionIOR"), 1.5f},
-                        {TEXT("GlassRefractionThickness"), 1.5f}, {TEXT("GlassDispersion"), 0.25f}};
+                        {TEXT("GlassRefractionThickness"), 1.5f}, {TEXT("GlassDispersion"), 0.25f},
+                        {TEXT("GlassRefractionDistance"), 1e6f}};
                     for (const TCHAR* Gone : {TEXT("GlassBanding"), TEXT("GlassBandPeriod"), TEXT("GlassBandStreak")})
                         TestFalse(Path + TEXT(" has no ") + Gone, Has(Gone));
                     for (const auto& [Name, Expected] : Defaults)

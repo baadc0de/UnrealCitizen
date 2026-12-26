@@ -53,6 +53,7 @@ bool FSCStarEngine::Load(const FString& Path, FSCStarEngine& Out, FString& Error
     Out.GlassTintStrengthDefault = Value(TEXT("shader_constants"), TEXT("glassTintStrengthDefault"));
     Out.GlassTilingDefault = Value(TEXT("shader_constants"), TEXT("glassTilingDefault"));
     Out.GlassVStretchDefault = Value(TEXT("shader_constants"), TEXT("glassVStretchDefault"));
+    Out.GlassRefractionDistDefault = Value(TEXT("shader_constants"), TEXT("glassRefractionDistDefault"));
     Out.GlassThinFilmThicknessDefault = Value(TEXT("shader_constants"), TEXT("glassThinFilmThicknessDefault"));
     Out.DirtDetailScale = Value(TEXT("shader_constants"), TEXT("detailScale"));
     Out.ForcedFadeFraction = Value(TEXT("shader_constants"), TEXT("forcedFalloffFraction"));
@@ -123,6 +124,7 @@ bool FSCStarEngine::Load(const FString& Path, FSCStarEngine& Out, FString& Error
     Require(Out.GlassTintStrengthDefault >= 0 && Out.GlassTintStrengthDefault <= 1, TEXT("0 <= glassTintStrengthDefault <= 1"));
     Require(Out.GlassTilingDefault > 0, TEXT("glassTilingDefault > 0"));
     Require(Out.GlassVStretchDefault > 0, TEXT("glassVStretchDefault > 0"));
+    Require(Out.GlassRefractionDistDefault > 0, TEXT("glassRefractionDistDefault > 0"));
     Require(Out.GlassThinFilmThicknessDefault >= 0, TEXT("glassThinFilmThicknessDefault >= 0"));
     Require(Out.ForcedFadeFraction > 0 && Out.ForcedFadeFraction <= 1, TEXT("0 < forcedFalloffFraction <= 1"));
     Require(Out.MultiplierMin > 0 && Out.MultiplierMin < Out.MultiplierMax, TEXT("0 < r_ExposureMultiplierMin < r_ExposureMultiplierMax"));

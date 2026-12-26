@@ -1407,9 +1407,10 @@ on** (owner, 2026-11-19: "there is no more off anymore … I only care about the
   computed from a scene-colour copy any more. The glass slab itself is the game's again (no emission, no transmittance
   factor); the material reads no scene colour, so the translucency pass makes no copy for it and the fog limit of the first
   version is gone.
-- Offset (`GLASS_REFRACTION_OFFSET`, viewport UV): the first version's two terms, unchanged: the normal map's wedge, `(IOR − 1) ×
+- Offset (`GLASS_REFRACTION_OFFSET`, viewport UV): the first version's two terms: the normal map's wedge, `(IOR − 1) ×
   tilt × GlassRefractionStrength × (1 − glass depth / background depth)`, and the slab's sideways shift for
-  `GlassRefractionThickness` cm; the dispersion spread `s = GlassDispersion × (2 − N·V)` (wider towards grazing, as before); shrunk
+  `GlassRefractionThickness` cm. For the wedge the background is at most `GlassRefractionDistance` metres behind the glass (see
+  *The background's distance* below); the dispersion spread `s = GlassDispersion × (2 − N·V)` (wider towards grazing, as before); shrunk
   so every channel's sample (`× (1 + s)`) stays on the screen (by the room towards the edge it moves to).
 - Guard (`GLASS_REFRACTION_GUARD`): three scene-depth probes at 1, ½ and ¼ of the offset, taken at the blue channel's reach
   (`× (1 + s)`); the offset is shortened to the longest
@@ -1446,6 +1447,14 @@ on** (owner, 2026-11-19: "there is no more off anymore … I only care about the
 | Kit | glass on the first-person player kit actor (`USCPlayerBodyComponent::GetKit()`: weapon optics, visor) | 0.125 | 0.25 |
 | Canopy | other glass authored not to reflect: game F0 (`SpecularColor.r`) < 1e-6 | 1 | 0.25 |
 | Default | all other glass | 5 | 0.5 |
+
+**The background's distance (2026-12-26).** The game takes the background to be `RefractionDist` metres behind the glass
+(`CalculateRefraction`: `relativeBackDepth = refractionDist / (pixel depth + refractionDist)`), a value each material states; its
+default is 20 m, and the shader's own help text advises less for strongly curved glass. The viewer used the real depth behind
+every glass. Now the wedge uses the nearer of the two, so no glass bends more than it did. On the C2 the canopy, the cabin's
+panes and the sleeves of the engineering cylinder state 20 m and look as the owner tuned them. The fluid in that cylinder states
+1.1 cm. Its normal map has waves (used since the texture roles of WP-R5; a flat one before), which tore the picture into green and
+blue bands; now they move it by a few pixels, and the edges behind the fluid are doubled less than they were with the flat map. Of the game's 5,777 GlassPBR materials with `%REFRACTION`, 2,369 state less than 20 m.
 
 **Fringing: an engine feature (WP-E1 E1-8, `SCVIEWER_ENGINE_REFRACTION_DISPERSION`).** UE's distortion pass moves the scene by one
 2D offset per pixel; per-channel taps of a scene-colour copy in the glass's own blend would bring the embossing back (the copy
