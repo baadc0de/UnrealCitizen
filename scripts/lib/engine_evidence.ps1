@@ -170,15 +170,16 @@ namespace EngineEvidence {
 # repository of its own). Upstream has no other. The tool goes by a .gitdepsignore too: it leaves out what that names, and forgets what is there of it.
 $engineManifest = 'Engine/Build/Commit.gitdeps.xml'
 function Get-Downloads([string]$Engine) {
-    if ([IO.File]::Exists("$Engine\.gitdepsignore")) { throw "$Engine\.gitdepsignore keeps GitDependencies from some of them: take it away" }
+    if ([IO.File]::Exists("$Engine\.gitdepsignore")) { throw "$Engine\.gitdepsignore keeps GitDependencies from some of them: move it away" }
     $full = [IO.Path]::GetFullPath($Engine).TrimEnd('\')
     $found = [IO.Directory]::GetFiles("\\?\$full", '*.gitdeps.xml', [IO.SearchOption]::AllDirectories) # (some seconds)
     $other = @($found | ForEach-Object { $_.Substring($full.Length + 5).Replace('\', '/') } | Where-Object { $_ -like '*.gitdeps.xml' -and $_ -cne $engineManifest })
     if ($other) { throw "$($other[0]) is another manifest than $engineManifest, the only one that the scripts know" }
     $committed = [string](Read-Git $Engine 'rev-parse', '--verify', "HEAD:$engineManifest")[0]
-    if (-not [IO.File]::Exists("$Engine\$engineManifest")) { throw "$engineManifest is not there: git -c core.hooksPath=none restore it" }
+    $asCommitted = "The commit's comes back with git -c core.hooksPath=none restore --staged --worktree $engineManifest" # (without --staged: the index's)
+    if (-not [IO.File]::Exists("$Engine\$engineManifest")) { throw "$engineManifest is not there. $asCommitted" }
     $here = foreach ($raw in @('--no-filters'), @()) { [string](Read-Git $Engine (@('hash-object') + $raw + @('--', $engineManifest)))[0] }
-    if ($committed -notin $here) { throw "$engineManifest is not as the commit has it: git -c core.hooksPath=none restore it, or in a merge finish that first" }
+    if ($committed -notin $here) { throw "$engineManifest is not as the commit has it. In a merge, finish that first; a change that is meant, commit; else move the file out of the engine. $asCommitted" }
     $sha1 = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in (Read-DownloadXml "$Engine\$engineManifest" 'DependencyManifest')) {
         $sha1[$file.Name.Replace('\', '/')] = $file.Hash

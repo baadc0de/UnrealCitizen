@@ -187,7 +187,7 @@ function Invoke-Build {
     if (-not $partial) {
         Assert-NothingBegun '-Build'
         $current = Get-CurrentBranch
-        if ($current -ne $candidate -and $current -ne $branch) { throw "-Build: the checkout is on $current, and -Promote takes $candidate or $branch alone. -Merge checks $candidate out; a repair from elsewhere goes there with git -c core.hooksPath=none merge <commit>. (With -EngineTargets it builds any commit, without a record)" }
+        if ($current -ne $candidate -and $current -ne $branch) { throw "-Build: the checkout is on $current, and -Promote takes $candidate or $branch alone. -Merge checks $candidate out. To make what is checked out here the candidate instead: git branch -m $candidate <another name>, which keeps what only that one has, git branch $candidate, then -Merge. (With -EngineTargets it builds any commit, without a record)" }
         Assert-NoneGoesBack '-Build (with -EngineTargets it builds any commit, without a record)' $head
     }
     Write-Host "ENGINE_SYNC build branch=$(Get-CurrentBranch) commit=$($head.Substring(0, 12))"
@@ -276,18 +276,19 @@ function Assert-NothingInTheWay([string]$Target) {
             $here | Where-Object { $_.StartsWith("$file/", [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
         }
     }) | Select-Object -Unique
-    if ($lost) { throw "-Merge would overwrite $(@($lost).Count) files of this checkout that git does not track, with files that upstream has now: $(@($lost | Select-Object -First 10) -join ', '). Move them away (delete one that Setup.bat downloaded), then -Merge again" }
+    if ($lost) { throw "-Merge would overwrite $(@($lost).Count) files of this checkout that git does not track, with files that upstream has now: $(@($lost | Select-Object -First 10) -join ', '). Move them out of the engine, one that Setup.bat downloaded too (somebody can have changed it), then -Merge again" }
 }
 
 # Where the backup is: a bundle beside the engine checkout.
 $bundleDir = "$($Engine.TrimEnd('\', '/')).bundles"
 $bundle = Join-Path $bundleDir (($branch -replace '[\\/]', '-') + '.bundle')
 
-# What was promoted before and is no part of Commit, or nothing: by the branch, the pin, the backup and the fork (as last fetched and, with -Push, as it is
+# All that was promoted before and is no part of Commit: by the branch, the pin, the backup and the fork (as last fetched and, with -Push, as it is
 # now). The branch here can be behind (another checkout of the engine, or none of that name yet) and still pass for its own past. None of them goes back: a
 # commit that lacks one of these is not promoted, and so -Merge brings that in first and -Build does not begin.
 function Get-Missing([string]$Commit) {
     $reached = @()
+    if (Get-Commit "refs/remotes/$forkRemote/$branch") { Assert-Remote $forkRemote $forkRepository } # (another repository's branch of that name was not promoted here)
     foreach ($at in @{ What = $branch; Commit = (Get-Commit $branchRef) }, @{ What = "the fork's $branch"; Commit = (Get-Commit "refs/remotes/$forkRemote/$branch") }) { if ($at.Commit) { $reached += $at } }
     $was = Get-Pin
     if ($was -and $was.branch -eq $branch) { $reached += @{ What = "the pin ($pinPath)"; Commit = $was.commit } }
@@ -308,11 +309,11 @@ function Get-Missing([string]$Commit) {
         $here = Get-Commit $at.Commit
         if ($at.Commit -eq $Commit -or ($here -and (Test-Ancestor $at.Commit $Commit))) { continue }
         if (-not $here -or $at.New) { throw "$($at.What) is at $(Get-Short $at.Commit), which this engine checkout has not fetched: git fetch $forkRemote, or git fetch <bundle> HEAD, then this again" }
-        return $at
+        $at
     }
 }
 function Assert-NoneGoesBack([string]$What, [string]$Commit) {
-    $missing = Get-Missing $Commit
+    $missing = Get-Missing $Commit | Select-Object -First 1
     if ($missing) { throw "${What}: $($missing.What) is at $(Get-Short $missing.Commit), which is no part of $(Get-Short $Commit): $branch only moves forward. Next: -Merge, which brings it into $candidate" }
 }
 
@@ -410,8 +411,13 @@ function Show-Leftovers([string]$Before) {
         if (-not $tracked.Add(($file -replace $place))) { continue }
         $folder = $file -replace '/?[^/]*$'
         $left = @($products[[IO.Path]::GetExtension($file)] | Where-Object { Test-Path -LiteralPath "$Engine\$folder\$_" })
-        if ($left) { Write-Host "ENGINE_SYNC NOTE: upstream has removed $file, and what was built from it is still in $folder ($($left -join ', ')): delete that first, a -Build with it is not recorded for -Promote" }
+        if ($left) { Write-Host "ENGINE_SYNC NOTE: upstream has removed $file, and what was built from it is still in $folder ($($left -join ', ')): move that out of the engine first, a -Build with it is not recorded for -Promote" }
     }
+}
+
+# What Commit has of upstream that Target does not contain: newer than it, or beside it, on another side of one of upstream's own merges. Or nothing.
+function Get-Beyond([string]$Commit, [string]$Target) {
+    Invoke-EngineGit @('merge-base', '--all', $Commit, $upstreamRef) | Where-Object { -not (Test-Ancestor $_ $Target) } | Select-Object -First 1
 }
 
 function Invoke-ReportOrMerge {
@@ -428,8 +434,8 @@ function Invoke-ReportOrMerge {
     $oursCommit = if ($ours -eq $candidate) { $candidateCommit } else { $branchCommit }
     $base = (Get-EngineGitLine @('merge-base', $oursCommit, $target))
     $behind = [int](Get-EngineGitLine @('rev-list', '--count', "$oursCommit..$target"))
-    if ($behind -eq 0 -and $Upstream -and ($has = Get-EngineGitLine @('merge-base', $oursCommit, $upstreamRef)) -ne $target) {
-        throw "$ours contains upstream through $(Get-Short $has) already, which is newer than $(Get-Short $target), and a merge takes nothing out$(if ($ours -eq $candidate) { ". To begin again without what it took: git branch -m $candidate <another name>, then this again" })"
+    if ($Upstream -and ($has = Get-Beyond $oursCommit $target)) {
+        throw "$ours contains upstream through $(Get-Short $has) already, which is newer than $(Get-Short $target) or beside it, and a merge takes nothing out$(if ($ours -eq $candidate) { ". To begin again without what it took: git branch -m $candidate <another name>, then this again" })"
     }
     $oursFiles = @(Invoke-EngineGit @('diff', '--no-renames', '--name-only', $base, $oursCommit))
     $theirFiles = @{}
@@ -483,11 +489,14 @@ function Invoke-ReportOrMerge {
     $verseTemplates = @(Invoke-EngineGit @('ls-tree', '-r', '--name-only', $target, '--', 'Templates') | Where-Object { $_ -match '\.verse$' })
     if ($verseTemplates.Count) { Write-Host "ENGINE_SYNC SIGNAL Templates: $($verseTemplates.Count) Verse source files (first: $($verseTemplates[0])): a project template with Verse exists (a Verse pilot)" }
 
-    $missing = Get-Missing $oursCommit
-    if ($missing -and $Upstream) {
-        $has = Get-EngineGitLine @('merge-base', $missing.Commit, $upstreamRef)
-        if (-not (Test-Ancestor $has $target)) { throw "$($missing.What) is at $(Get-Short $missing.Commit), which contains upstream through $(Get-Short $has): newer than $(Get-Short $target), or beside it. $branch only moves forward, so nothing that is promoted can stop at $(Get-Short $target)" }
+    $missing = @(Get-Missing $oursCommit)
+    if ($Upstream) {
+        foreach ($at in $missing) {
+            $has = Get-Beyond $at.Commit $target
+            if ($has) { throw "$($at.What) is at $(Get-Short $at.Commit), which contains upstream through $(Get-Short $has): newer than $(Get-Short $target), or beside it. $branch only moves forward, so nothing that is promoted can stop at $(Get-Short $target)" }
+        }
     }
+    $missing = $missing | Select-Object -First 1 # (one at a time)
     if ($missing) { Write-Host "ENGINE_SYNC $($missing.What) is at $(Get-Short $missing.Commit), which is no part of $ours ($(Get-Short $oursCommit)): $branch only moves forward" }
     if (-not $Merge) {
         if ($missing) {
