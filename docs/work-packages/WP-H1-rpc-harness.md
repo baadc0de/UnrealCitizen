@@ -65,7 +65,8 @@ page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Ser
 
 **One viewer to a port, for the scripts too.** `Start-SCViewer`, and `Start-SCProcess` for a package, start nothing when a process already
 listens on the port, whether it answers or is still loading; when another one gets the port while theirs comes up, theirs is ended and
-the other left alone. A viewer that does not come up in time is ended too. `Invoke-SC` calls the viewer that was started last (after a start
+the other left alone. A viewer that does not come up in time is ended too. (The harness keeps what the engine ini sets for its port beside the address, TLS files too, but
+the scripts speak plain HTTP: they cannot use a port that has them, and say so when they give up.) `Invoke-SC` calls the viewer that was started last (after a start
 that failed, the one before it), and nobody else once that one has ended. A viewer that somebody else started is called only on purpose,
 after `Set-SCRpcPort <port>`: nobody has the default port by right. It is then the process that has the port at that moment, as long as it
 lives (when nobody has it yet, the first one that a later call finds there; until then nothing is sent; nor when Windows does not let the session hold the one that has it, another user's or one with more rights: then nobody is called until the port is chosen again). Before each request `Invoke-SC` asks Windows whether that process

@@ -165,7 +165,7 @@ namespace EngineEvidence {
 # one has to be as the commit has it, by its content, and the only one. (Upstream has no other, though the tool knows more places for them.)
 $engineManifest = 'Engine/Build/Commit.gitdeps.xml'
 function Get-Downloads([string]$Engine) {
-    $other = @((Read-GitPath $Engine 'ls-files', '--', '*.gitdeps.xml') + (Read-GitPath $Engine 'ls-files', '--others', '--', '*.gitdeps.xml') | Where-Object { $_ -cne $engineManifest })
+    $other = @((Read-GitPath $Engine 'ls-files', '--', ':(icase)*.gitdeps.xml') + (Read-GitPath $Engine 'ls-files', '--others', '--', ':(icase)*.gitdeps.xml') | Where-Object { $_ -cne $engineManifest })
     if ($other) { throw "$($other[0]) is another manifest than $engineManifest, the only one that the scripts know" }
     $committed = [string](Read-Git $Engine 'rev-parse', '--verify', "HEAD:$engineManifest")[0]
     if (-not [IO.File]::Exists("$Engine\$engineManifest")) { throw "$engineManifest is not there: git restore it" }
@@ -180,7 +180,7 @@ function Get-Downloads([string]$Engine) {
 }
 
 # The engine checkout's commit, and why its sources are not that commit's ('' when they are): a changed tracked file, or a
-# file the commit does not know. Downloads: that part of it which GitDependencies can put right. $null when it is not a git checkout or cannot be read.
+# file the commit does not know. Downloads: that part of it which is about them; Recorded: whether GitDependencies' record is there. $null when it is not a git checkout or cannot be read.
 # A tracked file counts as unchanged while its time and size are those in git's index, a downloaded one while its time is that in
 # GitDependencies' record, which has no sizes. With -Read every tracked and every downloaded file is read instead: for a file that was
 # replaced and given the old one's time. That takes about two minutes, so -Build does it before it builds and -Promote before it promotes,
@@ -260,7 +260,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
         try { $unseen = Get-UnseenChange $Engine } catch { Write-Host "the engine's files cannot be read: $($_.Exception.Message)"; return $null }
         if ($unseen) { $differs = "a tracked engine file is changed, which git status does not see (its time and size are the old ones): $unseen" }
     }
-    return [pscustomobject]@{ Commit = $commit; Differs = $differs; Downloads = $downloads }
+    return [pscustomobject]@{ Commit = $commit; Differs = $differs; Downloads = $downloads; Recorded = [bool]$record }
 }
 
 # This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not, and those

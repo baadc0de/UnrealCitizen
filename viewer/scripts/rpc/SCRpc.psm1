@@ -109,8 +109,9 @@ function Start-SCProcess {
         }
         Start-Sleep -Milliseconds 500
     }
+    $has = @(Get-SCPortOwner $Port) # (nobody but the viewer: that was looked at above)
     Stop-SCProcess $p
-    throw "viewer did not answer /health within $StartTimeoutSec s, and is ended"
+    throw "viewer did not answer /health within $StartTimeoutSec s, and is ended$(if ($has) { ". It had opened port ${Port}: when [HTTPServer.Listeners] of the engine ini names TLS files for that port, pass another -Port, because these scripts speak plain HTTP" })"
 }
 
 function Start-SCViewer {

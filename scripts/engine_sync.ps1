@@ -4,10 +4,10 @@
 #   powershell -ExecutionPolicy Bypass -File scripts/engine_sync.ps1            # REPORT: fetches Epic's branch, changes nothing else
 #   ... -Merge                       # merge upstream into the candidate branch (stops on conflicts, exit 2)
 #   ... -Merge -Upstream <commit>    # ... up to a named upstream commit (when upstream's head does not build)
-#   <engine>\Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe
-#                                    # what git does not hold, as Setup.bat downloads it: Epic's tool, and it is run by hand, because it deletes and
-#                                    # replaces files. -Build stops while something is left for it to do
 #   ... -Build                       # the Rust libraries, the engine's editor, both projects' editor targets, the fork's own tests
+#   <engine>\Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe
+#                                    # only when -Build stops and says so, then -Build again: what git does not hold, as Setup.bat downloads it. Epic's
+#                                    # tool, and it is run by hand, because it deletes and replaces files
 #   scripts/ue_tests.ps1 -Full       # the gates are this repository's own (AGENTS.md "Testing"), run on the candidate
 #   ... -Promote [-Push]             # the candidate becomes the branch; a bundle and the pin are written; -Push sends it to the fork
 #                                    # (only a commit that -Build and ue_tests.ps1 -Full passed for, in this checkout; or the one
@@ -109,8 +109,8 @@ function Get-CurrentBranch { $name = Get-EngineGitLine @('branch', '--show-curre
 # Tracked files only: the tree is full of build products, all ignored or untracked. A file that git was told to take for unchanged is not in
 # its status, and a merge that git gives up, because upstream has changed one of them, puts every one of them back as committed.
 function Assert-Clean([string]$What) {
-    $hidden = (Read-Git $Engine 'ls-files', '-v') -cmatch '^[a-z] '
-    if ($hidden) { throw "${What}: $($hidden.Count) tracked files are hidden from git status (first: $(ConvertFrom-GitPath $hidden[0].Substring(2))). Show them again (git update-index --no-assume-unchanged <file>), and commit or put back what is changed in them" }
+    $hidden = (Read-Git $Engine 'ls-files', '-v') -cmatch '^([a-z]|S) '
+    if ($hidden) { throw "${What}: $($hidden.Count) tracked files are hidden from git status or not checked out (first: $(ConvertFrom-GitPath $hidden[0].Substring(2))). Show them again (git update-index --no-assume-unchanged / --no-skip-worktree <file>, git sparse-checkout disable), and commit or put back what is changed in them" }
     $dirty = @(Invoke-EngineGit @('status', '--porcelain', '--untracked-files=no'))
     if ($dirty.Count) { throw "$What needs a clean engine checkout; $($dirty.Count) tracked files are changed or unmerged (first: $($dirty[0]))" }
 }
@@ -185,6 +185,9 @@ function Invoke-Build {
         $before = Get-EngineState $Engine -Read
     }
     if (-not $before) { throw '-Build: the engine cannot be compared with its commit (above). Put that right, or close what has the file open, then -Build again. Nothing was built' }
+    if ($before.Downloads -and -not $before.Recorded) { # (the tool would begin a new record, and what only the old one had is there for good, unnamed)
+        throw "-Build: $($before.Downloads). Only that record names the files of former downloads that this commit no longer has. Put it back, or make the engine checkout anew. In one that never had the download: run Setup.bat"
+    }
     if ($before.Downloads) {
         throw "-Build: $($before.Downloads). Run $downloadTool with nothing else at work on the engine, then -Build again. It deletes and replaces files. One that it says was modified, or leaves as it is, delete first; one that is in git now it deletes too: git restore it"
     }
@@ -470,6 +473,10 @@ function Invoke-ReportOrMerge {
 
     Assert-Clean '-Merge'
     if ($behind -eq 0) { Write-Host 'ENGINE_SYNC verdict=UP_TO_DATE (nothing to merge)'; exit 0 }
+    # Git overwrites a changed file whose time and size are the old ones (a repair that was put there by a copy which keeps the time), as its status does not see it.
+    Write-Host 'ENGINE_SYNC reading every tracked file of the engine, to compare it with the commit (a minute or two)'
+    $unseen = Get-UnseenChange $Engine
+    if ($unseen) { throw "-Merge: $unseen is changed, which git status does not see (its time and size are the old ones). Save it anew, then commit it or put it back" }
     $current = Get-CurrentBranch
     if ($current -ne $branch -and $current -ne $candidate) { throw "-Merge starts from $branch or $candidate; the checkout is on $current" }
     if ($ours -eq $branch) {
@@ -498,7 +505,7 @@ function Invoke-ReportOrMerge {
         exit 2
     }
     if (-not (Test-Ancestor $target 'HEAD')) { throw 'git merge ended without a commit: look at the engine checkout (git status)' }
-    Write-Host "ENGINE_SYNC verdict=MERGED $behind upstream commits into $candidate; next: $downloadTool, then -Build"
+    Write-Host "ENGINE_SYNC verdict=MERGED $behind upstream commits into $candidate; next: -Build, which looks at the new manifest and says when the engine's download has to run first"
     exit 0
 }
 
