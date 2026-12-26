@@ -59,13 +59,13 @@ function Read-GitPath([string]$Repository, [string[]]$GitArgs) {
 # and GitDependencies download), and is nothing the build starts from when it is the build's own product. Only its place tells that:
 # Intermediate and Binaries directly beside a plugin's tracked descriptor or in a platform's folder; obj and bin directly beside a
 # tracked C# project (uatobj and uatbin where RunUAT builds it); Python's caches; what GenerateProjectFiles.bat and the IDEs write into
-# the root, and beside a project of UnrealBuildTool's plugins. Anywhere else these names are folders like others, whose files are compiled. Everything else counts as a
+# the root, and beside a project of UnrealBuildTool's plugins (Test-PluginProps). Anywhere else these names are folders like others, whose files are compiled. Everything else counts as a
 # change, whatever its name: a source file of any type, a .ubtignore, which takes a folder out of the build, a text file in Engine/Build
 # that marks a kind of installation. Not looked at: settings (Engine/Config, BuildConfiguration.xml), which are the machine's, like its
 # compiler; one that the commit has, or that its manifest downloads, is compared like any other file.
 $enginePlaces = @('Engine/Source', 'Engine/Plugins', 'Engine/Shaders', 'Engine/Platforms', 'Engine/Restricted', 'Engine/Build'),
                 @(':(glob)*', ':(glob)Engine/*') # the files directly in the root and in Engine (MSBuild's Directory.Build.props)
-$engineGenerated = '/__pycache__/[^/]*\.pyc$|\.ubtplugin\.csproj\.props$|^(\.uedependencies|\.vsconfig|\.ignore|compile_commands\.json|[^/]+\.(sln|slnx|code-workspace|user))$'
+$engineGenerated = '/__pycache__/[^/]*\.pyc$|^(\.uedependencies|\.vsconfig|\.ignore|compile_commands\.json|[^/]+\.(sln|slnx|code-workspace|user))$'
 $engineProducts = [regex]'/(Intermediate|Binaries|obj|uatobj|bin|uatbin)(?=/)'
 # Text the build reads, by extension (what UnrealBuildTool compiles or hashes for a module, C#, shaders, descriptors, Verse): never a
 # product in Binaries or bin, and in obj only what MSBuild writes there.
@@ -153,7 +153,7 @@ namespace EngineEvidence {
     }
     public class DependencyFile : Download { }
     public class DependencyManifest { [XmlArrayItem("File")] public DependencyFile[] Files = new DependencyFile[0]; }
-    public class WorkingFile : Download { [XmlAttribute] public long Timestamp; }
+    public class WorkingFile : Download { [XmlAttribute] public string ExpectedHash = ""; [XmlAttribute] public long Timestamp; }
     public class WorkingManifest { [XmlArrayItem("File")] public WorkingFile[] Files = new WorkingFile[0]; }
 }
 '@ -ReferencedAssemblies System.Xml -ErrorAction Stop
@@ -176,9 +176,9 @@ function Get-Downloads([string]$Engine) {
     $other = @($found | ForEach-Object { $_.Substring($full.Length + 5).Replace('\', '/') } | Where-Object { $_ -like '*.gitdeps.xml' -and $_ -cne $engineManifest })
     if ($other) { throw "$($other[0]) is another manifest than $engineManifest, the only one that the scripts know" }
     $committed = [string](Read-Git $Engine 'rev-parse', '--verify', "HEAD:$engineManifest")[0]
-    if (-not [IO.File]::Exists("$Engine\$engineManifest")) { throw "$engineManifest is not there: git restore it" }
+    if (-not [IO.File]::Exists("$Engine\$engineManifest")) { throw "$engineManifest is not there: git -c core.hooksPath=none restore it" }
     $here = foreach ($raw in @('--no-filters'), @()) { [string](Read-Git $Engine (@('hash-object') + $raw + @('--', $engineManifest)))[0] }
-    if ($committed -notin $here) { throw "$engineManifest is not as the commit has it: git restore it, or in a merge finish that first" }
+    if ($committed -notin $here) { throw "$engineManifest is not as the commit has it: git -c core.hooksPath=none restore it, or in a merge finish that first" }
     $sha1 = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in (Read-DownloadXml "$Engine\$engineManifest" 'DependencyManifest')) {
         $sha1[$file.Name.Replace('\', '/')] = $file.Hash
@@ -186,8 +186,15 @@ function Get-Downloads([string]$Engine) {
     return $sha1
 }
 
+# Whether a file beside such a project, which imports it, says what the generator writes: where this engine is, and nothing else.
+function Test-PluginProps([string]$Engine, [string]$File) {
+    $says = [IO.File]::ReadAllText("$Engine\$File") -replace '>\s+<', '><'
+    $form = '<?xml version="1.0" encoding="utf-8"?><Project ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><PropertyGroup><EngineDir Condition="''$(EngineDir)'' == ''''">{0}</EngineDir></PropertyGroup></Project>'
+    return $says.Trim() -eq $form.Replace('{0}', "$([IO.Path]::GetFullPath($Engine).TrimEnd('\'))\Engine")
+}
+
 # The engine checkout's commit, and why its sources are not that commit's ('' when they are): a changed tracked file, or a
-# file the commit does not know. Downloads: that part of it which is about them; Recorded: whether GitDependencies' record is there. $null when it is not a git checkout or cannot be read.
+# file the commit does not know. Downloads: that part of it which is about them; Recorded: whether GitDependencies' record is there; Kept: a former download that somebody has changed, which the tool would leave and forget. $null when it is not a git checkout or cannot be read.
 # A tracked file counts as unchanged while its time and size are those in git's index, a downloaded one while its time is that in
 # GitDependencies' record, which has no sizes. With -Read every tracked and every downloaded file is read instead: for a file that was
 # replaced and given the old one's time. That takes about two minutes, so -Build does it before it builds and -Promote before it promotes,
@@ -206,12 +213,13 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
         $products = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
         foreach ($f in (Read-GitPath $Engine 'ls-files', '--', '*.uplugin', '*.csproj')) {
             foreach ($name in $(if ($f -like '*.csproj') { 'obj', 'uatobj', 'bin', 'uatbin' } else { 'Intermediate', 'Binaries' })) { $null = $products.Add($f.Substring(0, $f.LastIndexOf('/') + 1) + $name) }
+            if ($f -like '*.ubtplugin.csproj') { $null = $products.Add("$f.props") }
         }
         # Ignored files too: the engine's .gitignore ignores everything but a list of file types. A directory that is a repository
         # of its own is listed by its name alone, with a slash at the end (but not in one call with the glob patterns: hence two).
         foreach ($places in $enginePlaces) {
             foreach ($f in (Read-GitPath $Engine (@('ls-files', '--others', '--') + $places)) -notmatch $engineGenerated) {
-                $product = $false
+                $product = $products.Contains($f) -and (Test-PluginProps $Engine $f)
                 foreach ($m in $engineProducts.Matches($f)) {
                     $folder = $f.Substring(0, $m.Index + $m.Length)
                     if (-not $products.Contains($folder) -and $folder -notmatch '^Engine/Platforms/[^/]+/(Intermediate|Binaries)$') { continue }
@@ -228,12 +236,14 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     # it wrote and the commit does not have is no less wrong: upstream has dropped it, or it came by another manifest. Only the record tells, so each has to be
     # in it too: one that somebody copied here would stay unnamed when upstream drops it.
     $wrong = New-Object Collections.Generic.List[string]
+    $kept = ''
     try {
         $wanted = Get-Downloads $Engine
         $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
         $record = try { Read-DownloadXml "$Engine\.uedependencies" 'WorkingManifest' } catch { }
         if (-not $record) { $wrong.Add("GitDependencies' record of them, .uedependencies, is not there or cannot be read"); $wanted.Clear() }
-        foreach ($file in $record) { $written[$file.Name.Replace('\', '/')] = "$($file.Hash) $($file.Timestamp)" }
+        $came = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal) # (what it wrote, where a later look found another file)
+        foreach ($file in $record) { $f = $file.Name.Replace('\', '/'); $written[$f] = "$($file.Hash) $($file.Timestamp)"; $came[$f] = $file.ExpectedHash }
         $files = New-Object Collections.Generic.List[string]
         $hashes = New-Object Collections.Generic.List[string]
         foreach ($want in $wanted.GetEnumerator()) {
@@ -254,7 +264,12 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
         $foreign = @($written.Keys | Where-Object { [IO.File]::Exists("$Engine\$_") })
         if ($foreign) {
             $tracked = New-Object 'Collections.Generic.HashSet[string]' ([string[]](Read-GitPath $Engine 'ls-files')), ([StringComparer]::Ordinal)
-            foreach ($f in $foreign) { if (-not $tracked.Contains($f)) { $null = $new.Remove($f); $wrong.Add("$f is none of the commit's") } }
+            $foreign = @($foreign | Where-Object { -not $tracked.Contains($_) })
+            foreach ($f in $foreign) { $null = $new.Remove($f); $wrong.Add("$f is none of the commit's") }
+            if ($foreign) {
+                $same = Test-FileHashes @($foreign | ForEach-Object { "$Engine\$_" }) @($foreign | ForEach-Object { $came[$_] })
+                $kept = for ($i = 0; $i -lt $foreign.Count; $i++) { if (-not $same[$i]) { $foreign[$i]; break } }
+            }
         }
     }
     catch { Write-Host "the engine's downloads cannot be read: $($_.Exception.Message)"; return $null }
@@ -269,7 +284,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
         try { $unseen = Get-UnseenChange $Engine } catch { Write-Host "the engine's files cannot be read: $($_.Exception.Message)"; return $null }
         if ($unseen) { $differs = "a tracked engine file is changed, which git status does not see (its time and size are the old ones): $unseen" }
     }
-    return [pscustomobject]@{ Commit = $commit; Differs = $differs; Downloads = $downloads; Recorded = [bool]$record }
+    return [pscustomobject]@{ Commit = $commit; Differs = $differs; Downloads = $downloads; Recorded = [bool]$record; Kept = $kept }
 }
 
 # This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not, and those
