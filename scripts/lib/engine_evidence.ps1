@@ -176,10 +176,12 @@ function Get-Downloads([string]$Engine) {
     $other = @($found | ForEach-Object { $_.Substring($full.Length + 5).Replace('\', '/') } | Where-Object { $_ -like '*.gitdeps.xml' -and $_ -cne $engineManifest })
     if ($other) { throw "$($other[0]) is another manifest than $engineManifest, the only one that the scripts know" }
     $committed = [string](Read-Git $Engine 'rev-parse', '--verify', "HEAD:$engineManifest")[0]
-    $asCommitted = "The commit's comes back with git -c core.hooksPath=none restore --staged --worktree $engineManifest" # (without --staged: the index's)
+    # (What is staged can be the only copy of a change: nothing is said about the file before that is settled.)
+    if (Read-Git $Engine 'diff', '--cached', '--name-only', 'HEAD', '--', $engineManifest) { throw "a change of $engineManifest is staged. In a merge, finish that first; one that is meant, commit; to give it up for good: git -c core.hooksPath=none restore --staged $engineManifest" }
+    $asCommitted = "The commit's comes back with git -c core.hooksPath=none restore $engineManifest"
     if (-not [IO.File]::Exists("$Engine\$engineManifest")) { throw "$engineManifest is not there. $asCommitted" }
     $here = foreach ($raw in @('--no-filters'), @()) { [string](Read-Git $Engine (@('hash-object') + $raw + @('--', $engineManifest)))[0] }
-    if ($committed -notin $here) { throw "$engineManifest is not as the commit has it. In a merge, finish that first; a change that is meant, commit; else move the file out of the engine. $asCommitted" }
+    if ($committed -notin $here) { throw "$engineManifest is not as the commit has it. A change that is meant, commit; else move the file out of the engine. $asCommitted" }
     $sha1 = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in (Read-DownloadXml "$Engine\$engineManifest" 'DependencyManifest')) {
         $sha1[$file.Name.Replace('\', '/')] = $file.Hash
@@ -197,6 +199,17 @@ function Get-NameOnDisk([string]$Engine, [string]$File) {
     return $at.Substring($Engine.Length + 1).Replace('\', '/')
 }
 
+# What is where a download has to go: a folder of its name, or a file where one of its folders has to be. '' when nothing is.
+function Get-Blocking([string]$Engine, [string]$File) {
+    if ([IO.Directory]::Exists("$Engine\$File")) { return $File }
+    while (($at = $File.LastIndexOf('/')) -gt 0) {
+        $File = $File.Substring(0, $at)
+        if ([IO.File]::Exists("$Engine\$File")) { return $File }
+        if ([IO.Directory]::Exists("$Engine\$File")) { break }
+    }
+    return ''
+}
+
 # Whether a file beside such a project, which imports it, says what the generator writes: where this engine is, and nothing else.
 function Test-PluginProps([string]$Engine, [string]$File) {
     $says = [IO.File]::ReadAllText("$Engine\$File") -replace '>\s+<', '><'
@@ -205,7 +218,7 @@ function Test-PluginProps([string]$Engine, [string]$File) {
 }
 
 # The engine checkout's commit, and why its sources are not that commit's ('' when they are): a changed tracked file, or a
-# file the commit does not know. Downloads: that part of it which is about them; Recorded: whether GitDependencies' record is there; Kept: a former download that somebody has changed, which the tool would leave and forget. $null when it is not a git checkout or cannot be read.
+# file the commit does not know. Downloads: that part of it which is about them; Recorded: whether GitDependencies' record is there; Kept: a former download that somebody has changed, which the tool would leave and forget; Blocked: what is where one has to go. $null when it is not a git checkout or cannot be read.
 # A tracked file counts as unchanged while its time and size are those in git's index, a downloaded one while its time is that in
 # GitDependencies' record, which has no sizes. With -Read every tracked and every downloaded file is read instead: for a file that was
 # replaced and given the old one's time. That takes about two minutes, so -Build does it before it builds and -Promote before it promotes,
@@ -247,7 +260,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     # it wrote and the commit does not have is no less wrong: upstream has dropped it, or it came by another manifest. Only the record tells, so each has to be
     # in it too: one that somebody copied here would stay unnamed when upstream drops it.
     $wrong = New-Object Collections.Generic.List[string]
-    $kept = ''
+    $kept = $blocked = ''
     try {
         $wanted = Get-Downloads $Engine
         $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
@@ -264,7 +277,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
             $by = ''
             $known = $written.TryGetValue($f, [ref]$by)
             if ($known) { $null = $written.Remove($f) }
-            if (-not [IO.File]::Exists($path)) { $wrong.Add("$f is not there") }
+            if (-not [IO.File]::Exists($path)) { $wrong.Add("$f is not there"); if (-not $blocked) { $blocked = Get-Blocking $Engine $f } }
             elseif (-not $known) { $wrong.Add("$f is not in GitDependencies' record") }
             elseif ($Read -or $by -ne "$($want.Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $files.Add($f); $hashes.Add($want.Value) }
         }
@@ -295,7 +308,7 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
         try { $unseen = Get-UnseenChange $Engine } catch { Write-Host "the engine's files cannot be read: $($_.Exception.Message)"; return $null }
         if ($unseen) { $differs = "a tracked engine file is changed, which git status does not see (its time and size are the old ones): $unseen" }
     }
-    return [pscustomobject]@{ Commit = $commit; Differs = $differs; Downloads = $downloads; Recorded = [bool]$record; Kept = $kept }
+    return [pscustomobject]@{ Commit = $commit; Differs = $differs; Downloads = $downloads; Recorded = [bool]$record; Kept = $kept; Blocked = $blocked }
 }
 
 # This repository's files, as the tests find them. Content: a name for them, changed and new ones included, committed or not, and those

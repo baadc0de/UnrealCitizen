@@ -12,7 +12,7 @@
 #   ... -Promote [-Push]             # the candidate becomes the branch; a bundle and the pin are written; -Push sends it to the fork
 #                                    # (only a commit that -Build and ue_tests.ps1 -Full passed for, in this checkout; or the one
 #                                    # that the committed pin names already, to complete the branch, the bundle and the push)
-#   -NoFetch                         # with the report, -Merge and -Promote: Epic's branch as last fetched
+#   -NoFetch                         # with the report, -Merge and -Promote: Epic's branch as last fetched, and the fork is asked for a -Push alone
 #
 # The branches, in the engine checkout (-Engine, else $env:UE_ENGINE_ROOT, else %USERPROFILE%\UnrealEngine-6-src):
 #   origin/ue6-main       Epic's branch, never committed to;
@@ -106,11 +106,13 @@ function Test-Ancestor([string]$Older, [string]$Newer) {
     return ($global:LASTEXITCODE -eq 0)
 }
 function Get-CurrentBranch { $name = Get-EngineGitLine @('branch', '--show-current'); if ($name) { $name } else { 'no branch (detached)' } }
+# What a message says about git by hand. (post-checkout runs for a single file too.)
+$byHand = "with git -c core.hooksPath=none, because Setup.bat's hook runs the download"
 # In the middle of one of these git switches no branch, and its status can look clean all the same.
 function Assert-NothingBegun([string]$What) {
     $gitDir = Get-EngineGitLine @('rev-parse', '--absolute-git-dir')
     foreach ($name in 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer', 'rebase-merge', 'rebase-apply', 'BISECT_LOG') {
-        if (Test-Path -LiteralPath "$gitDir/$name") { throw "${What}: the engine checkout is in the middle of a merge, cherry-pick, revert, rebase or bisection ($name): finish it (resolve, git commit) or give it up first. git status says how; with git -c core.hooksPath=none, because Setup.bat's hook runs the download" }
+        if (Test-Path -LiteralPath "$gitDir/$name") { throw "${What}: the engine checkout is in the middle of a merge, cherry-pick, revert, rebase or bisection ($name): finish it (resolve, git commit) or give it up first. git status says how; $byHand" }
     }
 }
 # Tracked files only: the tree is full of build products, all ignored or untracked. A file that git was told to take for unchanged is not in
@@ -118,7 +120,7 @@ function Assert-NothingBegun([string]$What) {
 function Assert-Clean([string]$What) {
     Assert-NothingBegun $What
     $hidden = (Read-Git $Engine 'ls-files', '-v') -cmatch '^([a-z]|S) '
-    if ($hidden) { throw "${What}: $($hidden.Count) tracked files are hidden from git status or not checked out (first: $(ConvertFrom-GitPath $hidden[0].Substring(2))). Show them again (git update-index --no-assume-unchanged / --no-skip-worktree <file>, git sparse-checkout disable), and commit or put back what is changed in them" }
+    if ($hidden) { throw "${What}: $($hidden.Count) tracked files are hidden from git status or not checked out (first: $(ConvertFrom-GitPath $hidden[0].Substring(2))). Show them again (git update-index --no-assume-unchanged / --no-skip-worktree <file>, git sparse-checkout disable), and commit or put back what is changed in them ($byHand)" }
     $dirty = @(Invoke-EngineGit @('status', '--porcelain', '--untracked-files=no'))
     if ($dirty.Count) { throw "$What needs a clean engine checkout; $($dirty.Count) tracked files are changed or unmerged (first: $($dirty[0]))" }
 }
@@ -155,7 +157,7 @@ function Assert-Remote([string]$Name, [string]$Repository, [switch]$ToPush) {
         $leadsTo = @(Invoke-EngineGit (@('remote', 'get-url') + $direction + @('--all', $Name)) | ForEach-Object { Get-Repository $_ })
         if ($leadsTo.Count -ne 1 -or $leadsTo[0] -ne (Get-Repository $Repository)) {
             # (Not where it leads instead: an address can hold a password or a token.)
-            throw "the engine checkout's remote '$Name' $(if ($direction.Count) { 'pushes' } else { 'leads' }) elsewhere than to $Repository alone: put that right first (git remote -v)"
+            throw "the engine checkout's remote '$Name' $(if ($direction.Count) { 'pushes' } else { 'leads' }) elsewhere than to $Repository alone: put that right first (git remote -v), then run this without -NoFetch, because what was last fetched is the other one's"
         }
     }
 }
@@ -166,8 +168,8 @@ function Assert-NotElsewhere([string]$Name) {
 
 # This one ref is written, whatever the remote's own refspecs say.
 function Update-Upstream {
+    Assert-Remote $upstreamRemote $upstreamRepository # (with -NoFetch too: what was fetched from another repository is not upstream's)
     if ($NoFetch) { return }
-    Assert-Remote $upstreamRemote $upstreamRepository
     $null = Invoke-EngineGit @('fetch', '--quiet', '--no-tags', '--refmap=', $upstreamRemote, "+refs/heads/${upstreamBranch}:$upstreamRef")
 }
 
@@ -187,7 +189,7 @@ function Invoke-Build {
     if (-not $partial) {
         Assert-NothingBegun '-Build'
         $current = Get-CurrentBranch
-        if ($current -ne $candidate -and $current -ne $branch) { throw "-Build: the checkout is on $current, and -Promote takes $candidate or $branch alone. -Merge checks $candidate out. To make what is checked out here the candidate instead: git branch -m $candidate <another name>, which keeps what only that one has, git branch $candidate, then -Merge. (With -EngineTargets it builds any commit, without a record)" }
+        if ($current -ne $candidate -and $current -ne $branch) { throw "-Build: the checkout is on $current, and -Promote takes $candidate or $branch alone. -Merge checks $candidate out. To make what is checked out here the candidate instead: commit what is changed in it, then git branch -m $candidate <another name>, which keeps what only that one has, git branch $candidate, then -Merge. (With -EngineTargets it builds any commit, without a record)" }
         Assert-NoneGoesBack '-Build (with -EngineTargets it builds any commit, without a record)' $head
     }
     Write-Host "ENGINE_SYNC build branch=$(Get-CurrentBranch) commit=$($head.Substring(0, 12))"
@@ -203,6 +205,7 @@ function Invoke-Build {
         throw "-Build: $($before.Downloads). Only that record names the files of former downloads that this commit no longer has. Put it back, or make the engine checkout anew. In one that never had the download: run Setup.bat"
     }
     if ($before.Kept) { throw "-Build: $($before.Kept) was a download, is none of this commit's, and somebody has changed it. GitDependencies would leave it there and forget it: move it out of the engine, then -Build again" }
+    if ($before.Blocked) { throw "-Build: $($before.Blocked) is in the way of a download, a folder where a file goes or a file where a folder goes: move it out of the engine, then -Build again" }
     if ($before.Downloads) {
         throw "-Build: $($before.Downloads). Run $downloadTool with nothing else at work on the engine, then -Build again. It deletes and replaces files. One that it says was modified, or leaves as it is, somebody has changed: move it out of the engine, then run it again. One that is in git now it deletes too: git -c core.hooksPath=none restore <file>"
     }
@@ -283,13 +286,31 @@ function Assert-NothingInTheWay([string]$Target) {
 $bundleDir = "$($Engine.TrimEnd('\', '/')).bundles"
 $bundle = Join-Path $bundleDir (($branch -replace '[\\/]', '-') + '.bundle')
 
-# All that was promoted before and is no part of Commit: by the branch, the pin, the backup and the fork (as last fetched and, with -Push, as it is
-# now). The branch here can be behind (another checkout of the engine, or none of that name yet) and still pass for its own past. None of them goes back: a
+# The commit of the fork's branch, brought here, or '' when it has none. The fork is asked each time: what was fetched from a remote of that name before can be
+# another repository's. Not with -NoFetch, but for a push; and for that alone it has to answer.
+function Get-ForkCommit {
+    if (($NoFetch -and -not $Push) -or $forkRemote -notin @(Invoke-EngineGit @('remote'))) { return '' }
+    Assert-Remote $forkRemote $forkRepository
+    $said = @(Invoke-EngineGit @('ls-remote', $forkRemote, $branchRef) -AllowFail)
+    if ($global:LASTEXITCODE -ne 0) {
+        if ($Push) { throw "the fork does not say where its $branch is" }
+        Write-Host "ENGINE_SYNC NOTE: the fork cannot be asked now; if another engine checkout has promoted something and pushed it there, this one does not know (-Promote -Push will ask)"
+        return ''
+    }
+    foreach ($line in $said) {
+        $sha, $name = $line -split '\s+', 2
+        if ($name -ne $branchRef) { continue }
+        if (-not (Get-Commit $sha)) { $null = Invoke-EngineGit @('fetch', '--quiet', '--no-tags', '--refmap=', $forkRemote, "+${branchRef}:refs/remotes/$forkRemote/$branch") }
+        return $sha
+    }
+    return ''
+}
+
+# All that was promoted before and is no part of Commit: by the branch, the pin, the backup and the fork. The branch here can be behind (another checkout of the engine, or none of that name yet) and still pass for its own past. None of them goes back: a
 # commit that lacks one of these is not promoted, and so -Merge brings that in first and -Build does not begin.
 function Get-Missing([string]$Commit) {
     $reached = @()
-    if (Get-Commit "refs/remotes/$forkRemote/$branch") { Assert-Remote $forkRemote $forkRepository } # (another repository's branch of that name was not promoted here)
-    foreach ($at in @{ What = $branch; Commit = (Get-Commit $branchRef) }, @{ What = "the fork's $branch"; Commit = (Get-Commit "refs/remotes/$forkRemote/$branch") }) { if ($at.Commit) { $reached += $at } }
+    foreach ($at in @{ What = $branch; Commit = (Get-Commit $branchRef) }, @{ What = "the fork's $branch"; Commit = (Get-ForkCommit) }) { if ($at.Commit) { $reached += $at } }
     $was = Get-Pin
     if ($was -and $was.branch -eq $branch) { $reached += @{ What = "the pin ($pinPath)"; Commit = $was.commit } }
     $committed = Get-CommittedPin # (the file can be gone, or an older one)
@@ -299,16 +320,10 @@ function Get-Missing([string]$Commit) {
         if ($global:LASTEXITCODE -ne 0 -or -not $holds.Count) { throw "the existing backup cannot be read, so what it holds cannot be compared: $bundle. Close what has it open, or move it away if it is no bundle" }
         foreach ($line in $holds) { $reached += @{ What = "the backup ($bundle)"; Commit = $line.Split(' ')[0] } } # ours has one, HEAD
     }
-    if ($Push) {
-        foreach ($line in @(Invoke-EngineGit @('ls-remote', $forkRemote, $branchRef))) {
-            $sha, $name = $line -split '\s+', 2
-            if ($name -eq $branchRef) { $reached += @{ What = "the fork's $branch"; Commit = $sha; New = $sha -ne (Get-Commit "refs/remotes/$forkRemote/$branch") } }
-        }
-    }
     foreach ($at in $reached) {
         $here = Get-Commit $at.Commit
         if ($at.Commit -eq $Commit -or ($here -and (Test-Ancestor $at.Commit $Commit))) { continue }
-        if (-not $here -or $at.New) { throw "$($at.What) is at $(Get-Short $at.Commit), which this engine checkout has not fetched: git fetch $forkRemote, or git fetch <bundle> HEAD, then this again" }
+        if (-not $here) { throw "$($at.What) is at $(Get-Short $at.Commit), which this engine checkout does not have. When it was pushed, this again without -NoFetch brings it from the fork (the remote $forkRemote, to $forkRepository). Else: git fetch $upstreamRemote $upstreamBranch, then git fetch <the backup bundle of the engine checkout that promoted it> HEAD, then this again" }
         $at
     }
 }
@@ -527,7 +542,7 @@ function Invoke-ReportOrMerge {
     # Git overwrites a changed file whose time and size are the old ones (a repair that was put there by a copy which keeps the time), as its status does not see it.
     Write-Host 'ENGINE_SYNC reading every tracked file of the engine, to compare it with the commit (a minute or two)'
     $unseen = Get-UnseenChange $Engine
-    if ($unseen) { throw "-Merge: $unseen is changed, which git status does not see (its time and size are the old ones). Save it anew, then commit it or put it back" }
+    if ($unseen) { throw "-Merge: $unseen is changed, which git status does not see (its time and size are the old ones). Save it anew, then commit it or put it back ($byHand)" }
     if ($ours -eq $branch) {
         # The candidate has nothing the branch lacks and starts again from the branch. Only from where it was found above: a
         # commit somebody has made on it since then is a repair, and must not be left without a name.
@@ -557,7 +572,7 @@ function Invoke-ReportOrMerge {
         if (-not $unmerged.Count) { throw "git merge failed without conflicts ($mergeCode): read its output above" }
         Write-Host "ENGINE_SYNC verdict=CONFLICTS files=$($unmerged.Count) on $candidate"
         $unmerged | ForEach-Object { Write-Host "  $_" }
-        Write-Host "ENGINE_SYNC next: resolve them keeping every upstream change, git commit (the message is prepared), then $(if ($missing) { '-Merge again' } else { '-Build' }). To give up: git -C `"$Engine`" merge --abort"
+        Write-Host "ENGINE_SYNC next: resolve them keeping every upstream change (git checkout and git restore $byHand), git commit (the message is prepared), then $(if ($missing) { '-Merge again' } else { '-Build' }). To give up: git -C `"$Engine`" merge --abort"
         exit 2
     }
     if (-not (Test-Ancestor $target 'HEAD')) { throw 'git merge ended without a commit: look at the engine checkout (git status)' }
