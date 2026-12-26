@@ -379,6 +379,11 @@ about deprecations and changed defaults); merge into the candidate; bring the en
 `scripts/ue_tests.ps1 -Full` and what the change needs; look at the picture when the renderer changed (in SDR, with `-nohdr`: section 7.2); the pull request with the pin, and its review; the backup; the merge, and with it the promotion. When upstream's
 head is broken, an older commit of it will do. When a merge is too large to understand, it goes in slices.
 
+With the new pin committed on the pull request's branch, one command makes the builds and runs the tests in that checkout, and compares the engine with the pin before
+and after: `scripts/nightly.ps1 -Here -Only engine,build,game-editor,engine-tests,viewer-editor,prep-golem_showcase,prep-c2_hangar,ue,engine-last`. The two preps are
+there because two tests of `ue_tests.ps1 -Full` fail on levels that were prepared in an older stamp format; levels that are current are kept. The first sync
+(2026-12-26, four small commits) took 28 minutes to the pull request; an engine that has to be built from nothing takes about 50 more.
+
 **NVIDIA's plugins** have to be in the checkout of this repository in which it builds and tests (`scripts/install_dlss.ps1`; a new worktree has none). Without them, or with
 changed ones, both projects build and `ue_tests.ps1 -Full` passes all the same, with a note beside its `PASS`. What the plugins need changed for the new
 engine goes into that script, in the same pull request, never into the installed files alone.
@@ -403,7 +408,7 @@ our features although it merged cleanly; what ran, with its result; what is wort
 - `git rerere` is on: a conflict that was resolved once is resolved the same way next time, also when that was wrong.
 
 **The pin** is `scripts/engine_pin.json`: branch, engine commit, the upstream commit it contains and its date, the day
-of promotion. It is committed with whatever the new engine needed changed in this repository, in one pull request, so
+of promotion (written before it: correct it when the merge comes on a later day). It is committed with whatever the new engine needed changed in this repository, in one pull request, so
 every commit of `main` names an engine it builds against.
 
 **After a sync, delete `cache/processed`** in each checkout that uses the new engine. Its key names the engine's mesh and
