@@ -1,7 +1,7 @@
 //! WP-F8 §10 PR 2 on the real prepared packs (ignored: they need a prep): the walker index's build time and memory, and
 //! the cost per walker-tick — 1,000 walkers walking and turning, in the C2 and in the hangar around it, p99 against
 //! 25 µs (Declared, §10 "Cost"). The packs are `c2_hangar`'s, written by `scviewer sim-pack CRUS_Starlifter_C2`, `sim-pack
-//! <hangar_xltop_001.socpak>` and `actor-pack Player` (`UC_C2_HANGAR_PACKS`, default `<main checkout>/out/f8pr2-packs`:
+//! <hangar_xltop_001.socpak>` and `actor-pack Player` (`UC_C2_HANGAR_PACKS`, default this checkout's `game/Content/SCPacks/c2_hangar`:
 //! `vehicle-0.ucpack`, `env-0.ucpack`, `actor.ucpack`; without an actor pack the Player fixture is added).
 //! Run in release: `cargo test --release -p uc-rules --test walk_real -- --ignored --nocapture`. The ship's own tick
 //! (its flight and contact steps with no walker, about 9 ms) is measured first and subtracted: the target is per
@@ -25,7 +25,7 @@ use uc_rules::{Content, Create, Kind, Op, Requirements};
 
 fn packs() -> Option<Arc<Content>> {
     let dir = std::env::var("UC_C2_HANGAR_PACKS")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../../out/f8pr2-packs").into());
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../game/Content/SCPacks/c2_hangar").into());
     let read = |name: &str| -> Option<Bundle> {
         let bytes = std::fs::read(format!("{dir}/{name}")).ok()?;
         Some(Bundle::decode(&bytes).expect("a prepared pack decodes").0)
@@ -134,16 +134,16 @@ fn c2_hangar_index_and_cost() {
 /// §8 on the real C2 (the `c2_hangar` and `phase1_clearance` start): the pilot seat's full pose id resolves, the initial
 /// support query grounds it on the C2's own section (the exit witness), the first tick lands on that support, and the bone name alone is
 /// refused naming the candidates. (The Golem's pilot seat is a valid seated start, but its exit end has no floor of its own section —
-/// notes i28, i29 — so its exit is decided at runtime on what the ship rests on; asserted when `UC_GOLEM_PACK` names it.)
+/// notes i28, i29 — so its exit is decided at runtime on what the ship rests on; asserted on `UC_GOLEM_PACK`, default the
+/// prepared `phase1_route`'s Golem.) Without its packs the test fails.
 #[test]
 #[ignore = "needs the prepared c2_hangar packs"]
 fn c2_prepared_start() {
     let dir = std::env::var("UC_C2_HANGAR_PACKS")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../../out/f8pr2-packs").into());
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../game/Content/SCPacks/c2_hangar").into());
     let read = |path: &str| -> Option<Bundle> { Some(Bundle::decode(&std::fs::read(path).ok()?).expect("a pack decodes").0) };
     let (Some(vehicle), Some(actor)) = (read(&format!("{dir}/vehicle-0.ucpack")), read(&format!("{dir}/actor.ucpack"))) else {
-        eprintln!("no prepared c2_hangar packs: skipped");
-        return;
+        panic!("no prepared c2_hangar packs in {dir}");
     };
     let sections = |b: &Bundle| -> (Option<uc_pack::Pack>, Option<uc_pack::interior::Interior>, Option<uc_pack::Actor>) {
         let mut out = (None, None, None);
@@ -164,8 +164,8 @@ fn c2_prepared_start() {
     eprintln!("C2 player_start: {s:?}");
     // Note i29: the runtime exit of the same seat (the C2 at rest in its hangar, its deck the floor in its own frame)
     // lands where the prepared exit witness says: the same feet and facing.
-    if let Some(content) = packs() {
-        let mut sim: Sim = Sim::on(content);
+    {
+        let mut sim: Sim = Sim::on(packs().expect("the prepared c2_hangar packs"));
         // At rest on the hangar's pad (`placement::resting` on its first `Pad` pose), so no hangar geometry pierces it.
         let env = sim.w.content().environments()[0].clone();
         let pad = env.poses.iter().find(|p| p.kind == uc_pack::PoseKind::Pad).expect("a pad in the hangar").id.clone();
@@ -181,7 +181,10 @@ fn c2_prepared_start() {
     }
     let e = uc_rules::walk::start::prepared_start(&pack, &interior, &actor, "pilot_sit_pos").unwrap_err();
     assert!(e.contains(seat), "{e}");
-    if let Some(golem) = std::env::var("UC_GOLEM_PACK").ok().and_then(|p| read(&p)) {
+    let golem = std::env::var("UC_GOLEM_PACK")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../game/Content/SCPacks/phase1_route/vehicle-0.ucpack").into());
+    {
+        let golem = read(&golem).unwrap_or_else(|| panic!("no prepared Golem: {golem}"));
         // Note i29: the Golem's pilot seat is a valid seated start (resolved, its exit route present), while its exit end
         // has no floor of the Golem's own section (it lands on whatever the ship rests on, decided at runtime).
         let (Some(pack), Some(interior), _) = sections(&golem) else { panic!("the Golem pack has its vehicle and interior") };
@@ -208,10 +211,7 @@ fn golem_seat_exit_on_its_pad() {
     let read = |name: &str| -> Option<Bundle> { Some(Bundle::decode(&std::fs::read(format!("{dir}/{name}")).ok()?).expect("a pack decodes").0) };
     // The recorded bundle (world, environments, vehicles, actor in `bundle_inputs` order): environment 0 is Green Glade's
     // exterior, vehicle 0 the Golem; the content frame bound to environment 0 carries the world's (Hurston's) gravity.
-    let Some(bundle) = read("bundle.ucpack") else {
-        eprintln!("no prepared phase1_route bundle in {dir}: skipped");
-        return;
-    };
+    let bundle = read("bundle.ucpack").unwrap_or_else(|| panic!("no prepared phase1_route bundle in {dir}"));
     let contacts = |kind: uc_pack::Kind| -> Vec<uc_pack::Pack> {
         bundle.sections.iter().filter(|s| s.body.kind() == kind).filter_map(|s| s.body.contact().cloned()).collect()
     };

@@ -340,35 +340,75 @@ Branches in the engine checkout:
 - `scviewer/6.x-next`: the candidate, a merge of upstream into ours under test. A merge that conflicts, does not
   build or fails a gate is repaired there by further commits.
 
-Upstream comes in by merge, never by rebase (the branch is pushed and pinned; `git rerere` is on in the engine
-checkout, so a conflict resolved once is resolved the same way next time). GitHub's "Sync fork" and `gh repo sync` are
+Upstream comes in by merge, never by rebase (the branch is pushed and pinned). GitHub's "Sync fork" and `gh repo sync` are
 not used on our branches: they write an unbuilt merge, or discard our commits.
 
-**A sync**, one step after the other; the next begins only when the last has succeeded:
+**A sync is an agent's task, not a script's** (the owner, 2026-12-26). Upstream brings something else each time, and what a conflict, a
+broken build or a changed default means has to be understood, not matched against a list. A script for it was written twice and dropped:
+each review found one more state that it did not know. What follows is the agent's brief: what it is to reach, what holds whatever
+happens, and what is known. The way there is its own to find.
 
-1. Fetch `ue6-main` from Epic's repository. Read what changed in the licence (section 1), the signals (section 5.3), and which of
-   our files changed underneath us.
-2. Merge it into the candidate, which starts from the branch. When upstream's head is broken, an older commit of it.
-3. Bring the engine's downloads to what the merged commit's manifest (`Engine/Build/Commit.gitdeps.xml`) says, with Epic's
-   `Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe`.
-4. Build `ShaderCompileWorker`, `UnrealEditor`, `UnrealCitizenEditor` and `SCViewerEditor`, and run the fork's own tests
-   (`System.Renderer.SCViewer`). What does not build is repaired on the candidate by a commit.
-5. The gates: `scripts/ue_tests.ps1 -Full` and what the change needs.
-6. The backup (below), then `scviewer/6.x` goes forward to the candidate, then the pin. A push only on the owner's word.
+**What it is to reach.** `scviewer/6.x` contains a recent commit of `ue6-main`, builds, and passes; the features of our fork (`WP-E1-engine-fork-features.md`)
+still do what they did; and this repository has a pull request with the new pin, with whatever had to change here for it, and with the agent's report.
 
-The script that does these steps and refuses what is out of the ordinary comes in a pull request of its own. **Until it is there the
-engine stays at the pin**: nobody merges upstream in or moves the branch by hand.
+**What holds whatever happens:**
 
-Three things to know in the engine checkout:
+- Nothing is pushed to a remote of the engine, and nothing is published, without the owner's word.
+- The work is done on the candidate. A new sync starts it from `scviewer/6.x`; commits of an earlier sync that are still on it are gone on with, or dropped on purpose.
+- `scviewer/6.x` only goes forward, to a commit that was built and passed, after the backup (below), and **together with the merge of the pull request that has the new
+  pin**. Until then `main` names the old engine, and every other checkout and the nightly run need that one. The pin in the pull request is the candidate's
+  commit, which the move does not change.
+- Nobody's files are lost. Before it begins: no build, editor or nightly run is going on, no tracked file is changed. A file that git does not track is not
+  overwritten or deleted before the agent knows what it is.
+- A feature of ours is not dropped, switched off or weakened to make a conflict or a failure go away, and a check is not loosened.
+- No code of the engine comes into this repository, which is public (section 1.4).
+- A conflict resolved by hand, and every other change of ours to the engine, is reviewed by another model before it is built.
+- There is one engine checkout, and nobody else can use it while the candidate is in it. Before the nightly run, before a question to the owner, and
+  before it ends without a result, the agent puts it back: the branch `scviewer/6.x`, the downloads of its manifests, and `ShaderCompileWorker` and
+  `UnrealEditor` built from it. A switch of the branch alone leaves the candidate's downloads and programs there. The other way it is the same: when it goes on with the candidate,
+  or the branch moves to it, after the checkout was put back, the downloads and the two targets are brought to that commit again.
 
-- Setup.bat registers git hooks that run GitDependencies after a merge, a switch or a restore, with `--force` when Setup.bat was
-  given that: use `git -c core.hooksPath=none ...`.
-- `git merge` overwrites a file that `.gitignore` names without asking, and the engine's names nearly everything git does not track.
-- Keep no change of your own in a downloaded file. GitDependencies names it once, records it as good all the same, and replaces it
-  without a word when upstream changes that file too.
+**It stops and asks the owner** when the licence changed in what section 1 rests on; when upstream now has its own version of something that we added,
+or both sides of a conflict cannot be kept; when what differs is how the picture looks and not whether something is broken; when the machine
+needs a new compiler or SDK; and when the third attempt at the same problem has failed. It says what it found and what it would do, leaves
+`scviewer/6.x` and the pin where they are, and puts the checkout back.
+
+**How it usually goes.** Fetch; read what came (the licence, the signals of section 5.3, the files that both sides changed, and what upstream says
+about deprecations and changed defaults); merge into the candidate; bring the engine's downloads to the merged commit's manifest; build
+`ShaderCompileWorker`, `UnrealEditor`, `UnrealCitizenEditor` and `SCViewerEditor`; run the fork's own tests (`System.Renderer.SCViewer`), then
+`scripts/ue_tests.ps1 -Full` and what the change needs; look at the picture when the renderer changed (in SDR, with `-nohdr`: section 7.2); the pull request with the pin, and its review; the backup; the merge, and with it the promotion. When upstream's
+head is broken, an older commit of it will do. When a merge is too large to understand, it goes in slices.
+
+With the new pin committed on the pull request's branch, one command makes the builds and runs the tests in that checkout, and compares the engine with the pin before
+and after: `scripts/nightly.ps1 -Here -Only engine,build,game-editor,engine-tests,viewer-editor,prep-golem_showcase,prep-c2_hangar,ue,engine-last`. The two preps are
+there because `ue_tests.ps1 -Full` leaves out what it would check on them while they are not prepared, and fails a test on a record of an older stamp format; levels that are current are kept. The first sync
+(2026-12-26, four small commits) took 28 minutes to the pull request; an engine that has to be built from nothing takes about 50 more.
+
+**NVIDIA's plugins** have to be in the checkout of this repository in which it builds and tests (`scripts/install_dlss.ps1`; a new worktree has none). Without them, or with
+changed ones, both projects build and `ue_tests.ps1 -Full` passes all the same, with a note beside its `PASS`. What the plugins need changed for the new
+engine goes into that script, in the same pull request, never into the installed files alone.
+
+**The report**, in the pull request: the range of upstream that was taken; each conflict, and why it was resolved as it was; what changed underneath
+our features although it merged cleanly; what ran, with its result; what is worth a card (something of upstream's that replaces something of ours).
+
+**What is known about the engine checkout:**
+
+- `git merge` overwrites a file that `.gitignore` names without asking, and the engine's names nearly everything git does not track. `git merge-tree
+  --write-tree` works a merge out without touching a file and names its conflicts, and `git diff --no-renames --name-status` against that tree the files it adds; `git switch` and `git merge --ff-only` take
+  `--no-overwrite-ignore`.
+- `git switch` can end with exit code 0 although a file that was held open was not written: look at `git status` after it.
+- Setup.bat registers git hooks that run GitDependencies after a merge, a switch or a restore, with `--force` when Setup.bat was given that: use
+  `git -c core.hooksPath=none ...`, and run `Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe` when it is due, that is
+  when a `*.gitdeps.xml` or `.gitdepsignore` changed (today there is one manifest, `Engine/Build/Commit.gitdeps.xml`; the tool reads all it finds).
+- GitDependencies ends with exit code 0 also when it left files out: a downloaded file that somebody changed, or a file of somebody's where a new download
+  belongs. It names them once ("have been modified"), records them as good all the same, and replaces them without a word when upstream changes them again. So read what
+  it prints (`--dry-run` only lists), settle each file it names, and keep no change of your own in a downloaded one. When upstream has moved a file from its downloads into git, it deletes that file right after the merge has written it: `git
+  status` names it then, and it is restored from the commit.
+- The build tools compare file times alone. A source that is put back with an older time is not built again.
+- `git rerere` is on: a conflict that was resolved once is resolved the same way next time, also when that was wrong.
 
 **The pin** is `scripts/engine_pin.json`: branch, engine commit, the upstream commit it contains and its date, the day
-of promotion. It is committed with whatever the new engine needed changed in this repository, in one pull request, so
+of promotion (written before it: correct it when the merge comes on a later day). It is committed with whatever the new engine needed changed in this repository, in one pull request, so
 every commit of `main` names an engine it builds against.
 
 **After a sync, delete `cache/processed`** in each checkout that uses the new engine. Its key names the engine's mesh and
@@ -387,15 +427,16 @@ more than its length, because conflicts in the same files stack. A
 scheduled run is not set up by this work package: it starts hour-long builds on the development machine, which is the
 owner's to schedule.
 
-**Backup.** A bundle of `scviewer/6.x` against `origin/ue6-main` is kept beside the engine checkout
-(`%USERPROFILE%\UnrealEngine-6-src.bundles`), renewed and verified at each promotion before the branch moves: the
+**Backup.** A bundle of our commits against `origin/ue6-main` is kept beside the engine checkout
+(`%USERPROFILE%\UnrealEngine-6-src.bundles`). Before the branch moves, a new one is made of the candidate, the commit that `scviewer/6.x` is about to
+name, and verified: with the candidate checked out, `git bundle create <file> origin/ue6-main..HEAD`. The one before goes only then. The reason: the
 private GitHub fork is deleted by GitHub if the account's link to Epic's organisation ends (section 1.3). Restore into
-any clone that has `ue6-main`: `git fetch <bundle> HEAD:scviewer/6.x`.
+any clone that has `ue6-main`: `git fetch <bundle> HEAD:scviewer/6.x` (the bundle names its commit `HEAD` only when it was made as above).
 
 ## 7. Verification
 
 Development machine: RTX 4090 (driver 621.24), 48 GB of memory with a 92.5 GB commit limit, Windows 11, Star Citizen
-LIVE `4.10.201.48085`. Engine: the commit in `scripts/engine_pin.json`. The 5.9 values are those recorded by the pull
+LIVE `4.10.201.48085`. Engine: `3832c5b92261`, the pin when the port was merged; what a later sync ran is in its pull request. The 5.9 values are those recorded by the pull
 requests and records named, on the same machine.
 
 ### 7.1 Builds, preparation, gates
@@ -406,7 +447,7 @@ requests and records named, on the same machine.
 | `UnrealCitizenEditor`, `SCViewerEditor`, and the Game targets `UnrealCitizen` and `SCViewer` (Win64 Development) | succeed. Two kinds of warning: `UE_LOG`'s deprecation, and UnrealBuildTool's "Unable to find Visual Studio SDK. Editor integration will be disabled" (an optional component of Visual Studio that this machine lacks; it concerns the IDE's link to the editor). Nothing was packaged |
 | One sync (2 upstream commits), all steps of section 6, pushed on the owner's private fork | clean merge; engine 0.7 min; the fork's test passes |
 
-The engine is the one the pin names, except that in section 7.2 the comparison with 5.9 and the frame times, and all of 7.3, were measured
+The engine is that one, except that in section 7.2 the comparison with 5.9 and the frame times, and all of 7.3, were measured
 one engine merge earlier: two commits to Epic's WidgetExecutor plugin, which neither project uses. This repository changed while the port was
 reviewed, and the wide gates ran between the rounds, not after each. Which run is of which commit (some
 ran on the working tree just before it was committed: their logs name the commit before):

@@ -115,7 +115,7 @@ after U1 (disjoint files).
 
 - **Boards, checks and the nightly run:** `AGENTS.md` "Process" (owner, 2026-12-25). It counts where a line here or in a brief asks for more.
 - **Orchestrator:** a Claude Code session in this repo dispatches WPs. Codex via the
-  `codex:codex-rescue` subagent / `codex` CLI (model `gpt-6-astra`, reasoning high,
+  `codex:codex-rescue` subagent / `codex` CLI (reasoning high,
   `approvals_reviewer = user`); Opus 5.5 via the `Agent` tool (`model: "opus"`). The
   dispatcher adds only the current commit, the branch name and anything learned since
   the brief was written.
@@ -128,7 +128,7 @@ after U1 (disjoint files).
 - **Branching:** one branch per WP (`wp/u1-runtime-importer`), PR into `main`, squash
   merge. Submodule patches on `scviewer/<topic>` branches in `vendor/StarBreaker`,
   pinned by the superproject; WP-D1 upstreams them.
-- **Cross-review** by the other model before merge (Codex ⇄ Opus 5.5): done-criteria
+- **Cross-review** by another model than the author's before merge (which one: `AGENTS.md`, "Working rules"): done-criteria
   met, upstream rules kept (root-cause fixes, no per-asset hard-coding, `//!` headers),
   verification commands actually run and pasted.
 - **Definition of done:** brief's criteria met; a review that says merge; the narrow checks of `AGENTS.md` "Process" green on the pushed

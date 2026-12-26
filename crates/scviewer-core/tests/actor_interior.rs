@@ -191,7 +191,7 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
         let record: Record = serde_json::from_str(&text).unwrap();
         let mut inputs: Vec<(String, &[Kind])> = vec![];
         inputs.extend(record.environments.iter().map(|e| (e.pack.clone(), &[Kind::Environment, Kind::Interior][..])));
-        inputs.extend(record.vehicles.iter().map(|v| (v.pack.clone(), &[Kind::Vehicle, Kind::Flight, Kind::Quantum, Kind::Interior][..])));
+        inputs.extend(record.vehicles.iter().map(|v| (v.pack.clone(), &[Kind::Vehicle, Kind::Flight, Kind::Quantum, Kind::Landing, Kind::Interior][..])));
         inputs.extend(record.actor.iter().map(|a| (a.pack.clone(), &[Kind::Actor][..])));
         for (rel, kinds) in &inputs {
             let bundle = decode(rel);

@@ -1,0 +1,10 @@
+5 viewmode pathtracing
+0 r.PathTracing.SamplesPerPixel 64
+0 pause
+1 waitpt 60
+0 shot before
+0 sc.Vehicle.Spawn DRAK_Golem 1
+0 waitpt 300
+0 shot after
+1 r.PathTracing.MaxBounces 1
+0 waitpt 60

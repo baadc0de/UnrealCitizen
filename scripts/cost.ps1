@@ -79,8 +79,7 @@ Write-Host "cargo $($argv -join ' ')"
 if ($DryRun) { exit 0 }
 
 # Prepared packs come from THIS checkout's prep (game/Content/SCPacks/<scenario>), never from another checkout's
-# scratch: uc-rules' walk_real cost test otherwise falls back to a path outside the repository that an older prep
-# left behind (packs of another schema fail admission). Without a prep here the test prints `skipped`.
+# (packs of another schema fail admission). Without a prep here uc-rules' walk_real cost test prints `skipped`.
 # A caller's own UC_C2_HANGAR_PACKS is kept. Both variables are set for this cargo call only and put back after it
 # (scripts/lib/target.ps1): left behind, a later in-process run in another checkout would take this checkout's packs
 # and target for the caller's choice, and label their numbers with its own head.

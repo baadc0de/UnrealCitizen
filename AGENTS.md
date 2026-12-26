@@ -33,7 +33,7 @@ inherit for all Rust that touches the vendored crates).
 - `docs/` — analysis, plan, UE design, persistent universe (`04`), game direction (`05-game-direction.md`, D23),
   game mechanics (`game/`),
   `work-packages/` briefs.
-- `scripts/` — the gates (`test.ps1`, `ue_tests.ps1`, `check_determinism.ps1`, `contact_gate.ps1`), the builds
+- `scripts/` — the nightly run (`nightly.ps1`), the gates (`test.ps1`, `ue_tests.ps1`, `check_determinism.ps1`, `contact_gate.ps1`), the builds
   (`build_ffi`, `build_linux`, `install_dlss`), `lib/affected.ps1` (the change selection the test scripts share),
   `starbreaker.sh` (build + run vendored CLI), `glbinfo.py` and the `verify_*` / `check_*` helpers.
 - `out/` — exports (gitignored). Scratch belongs in the session scratchpad.
@@ -110,8 +110,8 @@ inherit for all Rust that touches the vendored crates).
   `scviewer/6.x`, registered as `UE_6_src` (the `.uproject`'s `EngineAssociation`). `scripts/engine_pin.json` names the
   engine commit this repository is built and tested against. **Upstream moves every day and is taken in only by the
   steps of WP-U6 section 6**: a merge (never a rebase, never GitHub's "Sync fork") into the candidate `scviewer/6.x-next`,
-  the builds, the gates, then the branch and the pin. The script for that is a pull request of its own; until it is there the
-  engine stays at the pin. An engine commit of ours takes the same way, and the new pin is committed here in the pull request
+  the builds, the gates, a pull request here with the new pin, and with its merge the branch. That is an agent's task, with a brief there, not a script's.
+  An engine commit of ours takes the same way, and the new pin is committed here in the pull request
   that needed it. The branch is pushed to the owner's private GitHub fork `baadc0de/UnrealEngine` (remote `fork`;
   `scviewer/5.9` and `5.9-base` there keep the 5.9 fork) only on the owner's word. **No agent publishes an
   engine branch or makes a fork public**: the engine's licence allows it under conditions that are the owner's to meet
@@ -167,11 +167,13 @@ The owner's rules since 2026-12-25, for every task, those under way included. Wh
   to that run.
 - **Reviews that do not converge.** When a third round still finds a new P1 or P2 in one part, the owner is told, and that part leaves the pull request to come
   back smaller; it is not reviewed on and on. A tool that one person runs on one machine refuses an unusual state in one line; it does not handle it.
-- **The nightly run.** The gates described below run once per night, on what is on `main`, in a clone that nobody works in. It is a task of the Windows Task Scheduler on the
-  development machine: that is not woken for it, and a missed night is not made up for, because when the machine is on is the owner's choice. The result is the card "Nightly gates"
-  on board #4. A gate that failed gets a card of its own before anybody works on it, and is the next task when it is a P1 or P2.
-  The script that does this comes in a pull request of its own; its table says gate by gate what runs, and with what. Until it is there, a session runs by hand, in such a clone, the
-  gates that the day's work asks for. Once it is there, a gate that is added or changed below is added or changed in that table too, in the same pull request.
+- **The nightly run: `scripts/nightly.ps1`.** All gates described below run once per night, on what is on `main`, each once (the table at the top of the script), in a clone
+  that is the run's alone: `<checkout>-nightly`, made with the task of the Windows Task Scheduler by `-Register`, called once in an ordinary checkout. The machine is not woken for it, and a missed
+  night is not made up for, because when the machine is on is the owner's choice. While it runs, nobody touches the engine checkout: its commit has to be the pin's
+  from the first gate to the last. The result is `out/nightly/<time>/report.md` in that clone, with a log for each gate, and the card "Nightly gates" on board #4.
+  **A session that starts looks at that card.** A gate that failed gets a card of its own before anybody works on it, and is the next task when it is a P1 or P2.
+  - `scripts/nightly.ps1 -Here -Only <gates>` runs gates of the table in this checkout as it stands (it runs nothing that they need: name the build too), for a task that is about one, or to see a failure again.
+  - A gate that is added or changed below is added or changed in that table too, in the same pull request.
 
 ## Testing: the fast loop
 
@@ -252,8 +254,8 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
     and the untagged lines `scripts/lib/editor.ps1` lists): a test that returns early says `<TAG> ... skipped`.
   - The scripts of this repository that run the editor to completion go through `Invoke-Editor`
     (`scripts/lib/editor.ps1`: `ue_tests.ps1`, `sim-tests.ps1` and with it `contact_gate.ps1` and
-    `record_only_startup.ps1`, every editor run of `package_showcase.ps1`; `f10_record_checks.ps1` and
-    `f10_terrain_checks.ps1` not yet, a follow-up): it waits for the editor alone (`Start-Process -Wait` also waits for the zenserver the
+    `record_only_startup.ps1`, `f10_record_checks.ps1`, `f10_terrain_checks.ps1`, every editor run of
+    `package_showcase.ps1`): it waits for the editor alone (`Start-Process -Wait` also waits for the zenserver the
     editor leaves running, and never returns on a machine where this editor started it), reads only the log of this
     launch, and kills an editor that outlives its time limit (`$env:UE_EDITOR_TIMEOUT_MIN` overrides every script's
     limit). A new script uses it; none calls `Start-Process -Wait` on the editor.
@@ -349,7 +351,8 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
 ## Working rules
 
 - Every WP = one branch `wp/<id>-<slug>` → PR → squash into `main`. Cross-review by
-  another model than the author's before merge.
+  another model than the author's before merge: Codex Terra, Antigravity (`agy`) or Claude. Codex Astra reviews only what has pictures or a graphic style to
+  judge (the owner, 2026-12-26).
 - Rust files start with a `//!` module header. Tests first for bug fixes.
 - Verification commands and their output go in the PR description.
 - Docs change in the same PR as the contract they describe.
