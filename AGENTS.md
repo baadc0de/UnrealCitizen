@@ -254,8 +254,8 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
     and the untagged lines `scripts/lib/editor.ps1` lists): a test that returns early says `<TAG> ... skipped`.
   - The scripts of this repository that run the editor to completion go through `Invoke-Editor`
     (`scripts/lib/editor.ps1`: `ue_tests.ps1`, `sim-tests.ps1` and with it `contact_gate.ps1` and
-    `record_only_startup.ps1`, every editor run of `package_showcase.ps1`; `f10_record_checks.ps1` and
-    `f10_terrain_checks.ps1` not yet, a follow-up): it waits for the editor alone (`Start-Process -Wait` also waits for the zenserver the
+    `record_only_startup.ps1`, `f10_record_checks.ps1`, `f10_terrain_checks.ps1`, every editor run of
+    `package_showcase.ps1`): it waits for the editor alone (`Start-Process -Wait` also waits for the zenserver the
     editor leaves running, and never returns on a machine where this editor started it), reads only the log of this
     launch, and kills an editor that outlives its time limit (`$env:UE_EDITOR_TIMEOUT_MIN` overrides every script's
     limit). A new script uses it; none calls `Start-Process -Wait` on the editor.
