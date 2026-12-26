@@ -355,9 +355,9 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     {
         TestEqual(TEXT("colour decal parent"), FSCMaterialBuilder::ParentPath(X->Master, X->Blend, X->bTwoSided),
             FString(TEXT("/SCBridge/Materials/MI_SC_MeshDecal_TwoSided.MI_SC_MeshDecal_TwoSided")));
-        // MeshDecal.cfx dirt (WP-U2b): BlendTexture (the exported breakup / wear mask) at baseTC x WearTiling, vertex
+        // MeshDecal.cfx dirt (WP-U2b): BlendTexture (TexSlot5, not the stencil's breakup in TexSlot8) at baseTC x WearTiling, vertex
         // wear under %VERTCOLORS (CalculateVertexDirt), AO 1.
-        TestEqual(TEXT("decal dirt blend map"), X->Textures.Contains(TEXT("DirtBlendMap")) ? X->Textures[TEXT("DirtBlendMap")].Path : FString(), FString(TEXT("tex/decal_breakup.png")));
+        TestEqual(TEXT("decal dirt blend map"), X->Textures.Contains(TEXT("DirtBlendMap")) ? X->Textures[TEXT("DirtBlendMap")].Path : FString(), FString(TEXT("tex/decal_dirt.png")));
         TestEqual(TEXT("decal dirt blend map on"), X->Scalars.FindRef(TEXT("UseDirtBlendMap"), -1.f), 1.f);
         TestEqual(TEXT("decal dirt blend tiling = WearTiling"), X->Scalars.FindRef(TEXT("DirtBlendTiling"), -1.f), 4.f);
         TestEqual(TEXT("decal vertex wear on with %VERTCOLORS"), X->Scalars.FindRef(TEXT("UseVertexColors"), -1.f), 1.f);
@@ -594,6 +594,66 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestFalse(TEXT("scene v4 rejected"), FSCPackageReader::Read(Source, Unknown, Error, TEXT("scene_v4.json")));
         TestEqual(TEXT("rejected by the version check"), Error, FString(TEXT("Expected decomposed scene version 1 to 3")));
     }
+    return true;
+}
+
+// What a texture is drawn as follows from the role its shader and slot give it (texture_roles.rs of the exporter).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsTextureRoles, "SCBridge.Materials.TextureRoles", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCMaterialsTextureRoles::RunTest(const FString&)
+{
+    // Slots: "<slot number> <role>" separated by commas; the exported file is "tex/<slot number>.png".
+    auto Describe = [](const TCHAR* Family, const TCHAR* Tokens, const TCHAR* Slots, const TCHAR* EmittanceSlot = nullptr)
+    {
+        TArray<FString> Parts, SlotJson, TokenJson;
+        FString(Slots).ParseIntoArray(Parts, TEXT(","));
+        for (const FString& Part : Parts)
+        {
+            FString Number, Role; Part.Split(TEXT(" "), &Number, &Role);
+            SlotJson.Add(FString::Printf(TEXT(R"({"slot":"TexSlot%s","role":"%s","is_virtual":false,"export_path":"tex/%s.png"})"), *Number, *Role, *Number));
+        }
+        Parts.Reset(); FString(Tokens).ParseIntoArray(Parts, TEXT(" "));
+        for (const FString& Token : Parts) TokenJson.Add(TEXT("\"") + Token + TEXT("\""));
+        FSCSubmaterial S; S.Name = TEXT("m"); S.ShaderFamily = Family;
+        S.Json = FString::Printf(TEXT(R"({"index":0,"submaterial_name":"m","shader_family":"%s","shader":"%s",
+            "authored_attributes":[{"name":"Diffuse","value":"0.2,0.4,0.6"},{"name":"Specular","value":"0.04,0.04,0.04"},{"name":"Glow","value":"0.5"}],
+            "public_params":{},"alpha_config":{"alpha_test":0.0,"forward_rendering":false,"opacity":1.0,"two_sided":false},
+            "emissive":{"alpha_glow_cutoff":null,"color":[1.0,1.0,1.0],"emittance_texture":%s,"forward_rendering":false,"glow":0.5,"strength":0.5,"uses_base_texture":true},
+            "decoded_feature_flags":{"tokens":[%s]},"texture_slots":[%s],"derived_textures":[],"layer_manifest":[],
+            "palette_routing":{"layer_channels":[],"material_channel":null},"activation_state":{"state":"active","reason":"synthetic"}})"),
+            Family, Family, EmittanceSlot ? *FString::Printf(TEXT("\"%s\""), EmittanceSlot) : TEXT("null"),
+            *FString::Join(TokenJson, TEXT(",")), *FString::Join(SlotJson, TEXT(",")));
+        return FSCMaterialBuilder::Describe(S, nullptr);
+    };
+    auto Path = [](const FSCMaterialDesc& D, const TCHAR* Name) { const auto* T = D.Textures.Find(Name); return T ? T->Path : FString(); };
+    auto Warned = [](const FSCMaterialDesc& D, const TCHAR* Text)
+    { return D.Warnings.ContainsByPredicate([Text](const FString& W) { return W.Contains(Text); }); };
+
+    // Glass with a sheet of stickers on it is glass, and the sheet that is not drawn is reported.
+    const FSCMaterialDesc Sheet = Describe(TEXT("GlassPBR"), TEXT("DECAL NORMAL_MAP"), TEXT("2 normal_gloss,13 decal_sheet"));
+    TestEqual(TEXT("glass with a decal sheet: glass"), int32(Sheet.Master), int32(ESCMaster::Glass));
+    TestFalse(TEXT("glass with a decal sheet: visible"), Sheet.bHidden);
+    TestFalse(TEXT("glass with a decal sheet: not two-sided like a decal"), Sheet.bTwoSided);
+    TestTrue(TEXT("glass with a decal sheet: the sheet is reported"), Warned(Sheet, TEXT("TexSlot13")));
+    TestFalse(TEXT("glass without a sheet: nothing reported"), Warned(Describe(TEXT("GlassPBR"), TEXT("NORMAL_MAP"), TEXT("2 normal_gloss")), TEXT("TexSlot13")));
+    // Cracks have their own normal map: the pane's surface stays smooth.
+    TestEqual(TEXT("cracked glass: the crack map is not its normal"), Path(Describe(TEXT("GlassPBR"), TEXT("CRACKS"), TEXT("3 crack_normal_gloss,10 crack_mask")), TEXT("NormalGlossMap")), FString());
+    TestEqual(TEXT("cracked glass: its own normal"), Path(Describe(TEXT("GlassPBR"), TEXT("CRACKS NORMAL_MAP"), TEXT("3 crack_normal_gloss,2 normal_gloss")), TEXT("NormalGlossMap")), FString(TEXT("tex/2.png")));
+    // The second layer's maps are not the surface's own.
+    const FSCMaterialDesc Blend = Describe(TEXT("Illum"), TEXT("BLENDLAYER"), TEXT("3 secondary_normal_gloss,2 normal_gloss,1 base_color,9 alternate_base_color"));
+    TestEqual(TEXT("blended: the first layer's normal"), Path(Blend, TEXT("NormalGlossMap")), FString(TEXT("tex/2.png")));
+    TestEqual(TEXT("blended: the first layer's colour"), Path(Blend, TEXT("DiffuseMap")), FString(TEXT("tex/1.png")));
+    // The emissive block names a slot, not a file.
+    const FSCMaterialDesc Glow = Describe(TEXT("HardSurface"), TEXT("MACRO_EMISSIVE_MAP"), TEXT("14 emissive"), TEXT("TexSlot14"));
+    TestEqual(TEXT("emissive map: the file in the named slot"), Path(Glow, TEXT("EmissiveMap")), FString(TEXT("tex/14.png")));
+    TestEqual(TEXT("emissive map on"), Glow.Scalars.FindRef(TEXT("UseEmissiveMap")), 1.f);
+    // A hair cap's coverage is the alpha of its colour map.
+    const FSCMaterialDesc Cap = Describe(TEXT("HairPBR"), TEXT("HAIR_CAP"), TEXT("1 base_color"));
+    TestEqual(TEXT("hair cap with a map: masked"), int32(Cap.Blend), int32(ESCBlend::Masked));
+    TestEqual(TEXT("hair cap with a map: the map"), Path(Cap, TEXT("DiffuseMap")), FString(TEXT("tex/1.png")));
+    // A hologram without a picture glows in its authored colours; a panel without one is dark.
+    TestTrue(TEXT("plain hologram glows"), Describe(TEXT("HologramCIG"), TEXT(""), TEXT("1 unknown")).Scalars.FindRef(TEXT("EmissiveStrength")) > 0.f);
+    TestEqual(TEXT("hologram without its picture is dark"), Describe(TEXT("HologramCIG"), TEXT("USE_DIFFUSE_MAP"), TEXT("")).Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
+    TestEqual(TEXT("panel without a picture is dark"), Describe(TEXT("UIPlane"), TEXT(""), TEXT("")).Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
     return true;
 }
 
