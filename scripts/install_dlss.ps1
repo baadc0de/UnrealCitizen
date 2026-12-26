@@ -129,6 +129,11 @@ try {
             throw "$dest\$d was left by an interrupted run of an earlier version of this script. Unreal finds the plugins in it, and .previous can hold the only whole copy of those that were installed. Move it out of plugins\, run this script again, and delete it once the plugins are installed"
         }
     }
+    # The directory is replaced as a whole. What it holds besides the two plugins, and links, which a copy or a deletion would follow, are for whoever put them there.
+    if (Test-Path -LiteralPath $dest) {
+        $odd = @(Get-ChildItem -LiteralPath $dest -Force | Where-Object { $_.Name -notin $plugins }) + @(Get-ChildItem -LiteralPath $dest -Recurse -Force -Attributes ReparsePoint)
+        if ($odd) { throw "$dest holds more than $($plugins -join ' and '), or a link: $(($odd | ForEach-Object FullName | Sort-Object -Unique) -join ', '). Move that out of $dest first" }
+    }
     Clear-Swap
     Write-Host "Extracting $Zip"
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
@@ -177,12 +182,7 @@ try {
         $f.LastWriteTime = $now
     }
 
-    # The successor holds the new plugins and whatever else is installed in plugins\NVIDIA.
     $null = New-Item -ItemType Directory -Force $incoming, (Split-Path -Parent $dest)
-    if (Test-Path -LiteralPath $dest) {
-        Get-ChildItem -LiteralPath $dest -Force | Where-Object { $_.Name -notin $plugins } |
-            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $incoming -Recurse -Force }
-    }
     foreach ($plugin in $plugins) { Copy-Item -LiteralPath (Join-Path $staged $plugin) -Destination $incoming -Recurse }
     if (Test-Path -LiteralPath $dest) {
         # A file held open makes the rename fail, with nothing changed. A loaded DLL does not: ask for each one.
