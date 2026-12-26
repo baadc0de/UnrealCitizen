@@ -19,6 +19,7 @@ $Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath # from the caller's p
 if (-not $OutDir) { $OutDir = "out\f10pr2\terrain-checks-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 $OutDir = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($root, $OutDir))
 New-Item -ItemType Directory -Force $OutDir | Out-Null
+$OutDir = (Resolve-Path -LiteralPath $OutDir).ProviderPath.TrimEnd('\') # as package_showcase.ps1 will name it: no separator at the end, the drive's own letter
 $editor = "$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
 $project = "$root\game\UnrealCitizen.uproject"
 $writer = "$root\target\debug\scviewer.exe"
