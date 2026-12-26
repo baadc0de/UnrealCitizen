@@ -173,7 +173,10 @@ if (-not (Get-Commit $branchRef) -and -not (Get-Commit $candidateRef)) { throw "
 function Assert-Downloaded {
     $tool = Join-Path $Engine 'Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe'
     if (-not (Test-Path -LiteralPath $tool)) { throw "no GitDependencies.exe under $Engine (run Setup.bat there once)" }
-    $next = "Run $tool, then -Build again. (It is what Setup.bat runs. It deletes and replaces downloaded files, with --force those too that it says were modified: keep a copy of what you have changed)"
+    $next = "Run $tool with nothing else at work on the engine, then -Build again. (It is what Setup.bat runs. It deletes and replaces downloaded files, also one that the merge brought into git: git restore that one. A file that you have changed it leaves, unless it is run with --force from the start)"
+    # (With another manifest, one less, or one whose plugin is gone, it would bring or delete what is not as this commit has it.)
+    $manifests = @(Read-Git $Engine @('status', '--porcelain', '--untracked-files=all', '--', '*.gitdeps.xml', '*.uplugin') | Where-Object { $_ -match '\.gitdeps\.xml"?$' -or $_ -match '^( D|D )' })
+    if ($manifests) { throw "-Build: the manifests of the engine's download are not as the commit has them: $($manifests[0].Trim()). Put that right first (git restore, or delete what is not the commit's)" }
     $record = Read-DownloadRecord $Engine
     # (What such a run has left unfinished the tool deletes even when it is only asked.)
     if ($record | Where-Object { $_.Timestamp -eq 0 }) { throw "-Build: the last run of the engine's download has not completed it (it was cut off, or left a file as you have changed it). $next" }
