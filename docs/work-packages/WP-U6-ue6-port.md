@@ -431,7 +431,7 @@ any clone that has `ue6-main`: `git fetch <bundle> HEAD:scviewer/6.x` (the bundl
 ## 7. Verification
 
 Development machine: RTX 4090 (driver 621.24), 48 GB of memory with a 92.5 GB commit limit, Windows 11, Star Citizen
-LIVE `4.10.201.48085`. Engine: the commit in `scripts/engine_pin.json`. The 5.9 values are those recorded by the pull
+LIVE `4.10.201.48085`. Engine: `3832c5b92261`, the pin when the port was merged; what a later sync ran is in its pull request. The 5.9 values are those recorded by the pull
 requests and records named, on the same machine.
 
 ### 7.1 Builds, preparation, gates
@@ -442,7 +442,7 @@ requests and records named, on the same machine.
 | `UnrealCitizenEditor`, `SCViewerEditor`, and the Game targets `UnrealCitizen` and `SCViewer` (Win64 Development) | succeed. Two kinds of warning: `UE_LOG`'s deprecation, and UnrealBuildTool's "Unable to find Visual Studio SDK. Editor integration will be disabled" (an optional component of Visual Studio that this machine lacks; it concerns the IDE's link to the editor). Nothing was packaged |
 | One sync (2 upstream commits), all steps of section 6, pushed on the owner's private fork | clean merge; engine 0.7 min; the fork's test passes |
 
-The engine is the one the pin names, except that in section 7.2 the comparison with 5.9 and the frame times, and all of 7.3, were measured
+The engine is that one, except that in section 7.2 the comparison with 5.9 and the frame times, and all of 7.3, were measured
 one engine merge earlier: two commits to Epic's WidgetExecutor plugin, which neither project uses. This repository changed while the port was
 reviewed, and the wide gates ran between the rounds, not after each. Which run is of which commit (some
 ran on the working tree just before it was committed: their logs name the commit before):
