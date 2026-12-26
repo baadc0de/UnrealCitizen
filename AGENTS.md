@@ -153,6 +153,11 @@ The owner's rules since 2026-12-25, for every task, those under way included. Wh
   it puts on the same board (nothing does that by itself). The session that hands a task out moves its card, because a worker
   in a sandbox may have no network; a worker that finds more work reports it, and it becomes a card, not a part of the task.
 - **A task that belongs on none of them** is told to the owner, who makes a project for it.
+- **Iterations.** The boards' views "Current iteration" and "Next iteration" show the items, cards and pull requests, by their field Iteration (two weeks each). Whoever
+  puts an item on a board or changes its status sets the field with it: the current iteration when it is in progress, in review or done now; when it is Ready, the running
+  or coming iteration that it already has, or else the next one (the current one for what is to be done next, a failed gate for example); none in the backlog. The first
+  session that starts in a new iteration moves into it what is in progress, in review or Ready and still has an older one: this field only, for all cards of the three
+  boards. The cards that report or collect ("Nightly gates", "Triage: …") have none.
 - **Findings.** P1 (loses work, wrong results for everybody, a crash) and P2 (a realistic wrong result) are fixed in the task. **P3 findings are
   not fixed unasked**: they are collected on the task's triage card, "Triage: P3 findings of <the task>", on the task's board, each with its place, its effect and what
   a fix would cost, and the owner decides what is fixed and what is dropped. That holds for an agent's own findings as for a reviewer's.
