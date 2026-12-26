@@ -492,11 +492,11 @@ the port.
   a new `StampFormat` it keeps none, so the order matters: `golem_showcase` and `c2_hangar` first, which make the ships,
   the player and the boxes, then `phase1_clearance` (115 GB of commit at its peak even so; the page file grew), then
   `phase1_route`. A run that stops early is run again: it goes on from the levels it saved.
-- **The prep that imports the station exits 1 and is complete.** The exporter cannot read one light's texture
-  (`lowtech_grate_diff`) and writes a placeholder PNG whose checksums are wrong; the engine logs two errors for it, and an
-  editor commandlet with a logged error exits 1. `SC_PREPARE_DONE` is printed and the record is published; the next
-  prep, which keeps the level, exits 0. 5.9 did the same (`viewer/verification/WP-F10.md`). The repair belongs in the
-  exporter (`create_white_png_fallback`), whose every change makes the archive cache cold.
+- **The prep that imports the station exited 1 and was complete.** One light names a projector texture that the archive
+  does not have (`lowtech_grate_diff`). The exporter writes a white image in its place, whose checksums were wrong; the
+  engine logs two errors for that, and an editor commandlet with a logged error exits 1. 5.9 did the same
+  (`viewer/verification/WP-F10.md`). Repaired since: the image is valid, that light is a square projector like the
+  others, and the level stamp is 36 for it.
 - **A damaged Zen store crashes the viewer.** The first GPU runs died in `FStaticMeshBuildEvents` with "Failed to recover
   Nanite streaming from DDC", then "A FRenderResource was deleted without being released first!". The local derived-data
   store listed 84 entries whose files had been missing since early December: writes were accepted, reads missed. With no
