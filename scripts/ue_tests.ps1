@@ -15,9 +15,7 @@
 #                                                    # A DEDICATED GATE: fails if a selected test exits early again
 #
 # The gate (-Full) is what a PR's verification runs, once per push, after the last change: every library rebuilt (header
-# drift checked first), every automation test of the game project (about 10 minutes), and of the viewer project too
-# when anything under viewer/ changed or the engine is another than the one both -Base's pin and this checkout's
-# (scripts/engine_pin.json) name, or has changed files. The verdict says so when it is not this checkout's.
+# drift checked first), every automation test of the game project and of the viewer project (about 10 minutes).
 # Selection exists to iterate faster and is not a gate: it can miss a test.
 #
 # Iteration selection. Modules are the *.Build.cs under plugins/, game/Source/, viewer/Source/; a module depends on
@@ -69,7 +67,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
-if (Test-Path -LiteralPath $Engine) { $Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath } # a relative one: from the caller's place, not from where this script goes
+$Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath # from the caller's place, not from where this script goes; an error when it is not there
 . "$PSScriptRoot\lib\affected.ps1"
 . "$PSScriptRoot\lib\dlss.ps1"
 . "$PSScriptRoot\lib\editor.ps1"
@@ -138,7 +136,7 @@ $everything = $false
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {
-    if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project (and of the viewer project when viewer/ or the engine changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
+    if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project and of the viewer project on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
     $everything = $true
     foreach ($m in $names) { $selectedTests += @($modules[$m].Tests) }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
@@ -203,20 +201,9 @@ if ($Full) {
 }
 
 
-# The projects to run. The game project loads every module but the viewer's; the gate (-Full) also runs the viewer
-# project when anything under viewer/ changed (its configuration differs, and SCViewer's tests run only there), and unless
-# the engine is the one that both the base's pin and this checkout's name: a new engine changes no file here and can break
-# either project.
-$projects = @($Project)
-if ($Full) {
-    $ErrorActionPreference = 'Continue' # (git says on stderr what a base has not got)
-    $ownPin, $basePin = foreach ($text in [IO.File]::ReadAllText("$root\scripts\engine_pin.json"), (@(& git -C $root show "${Base}:scripts/engine_pin.json" 2>$null) -join "`n")) {
-        try { [string]($text | ConvertFrom-Json).commit } catch { '' }
-    }
-    $ErrorActionPreference = 'Stop'
-    $engineIs = Get-EngineProblem $Engine $ownPin
-    if ($engineIs -or $basePin -ne $ownPin -or ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
-}
+# The projects to run. The game project loads every module but the viewer's; the gate (-Full) also runs the viewer project:
+# its configuration differs, and SCViewer's tests run only there.
+$projects = @(if ($Full) { 'game', 'viewer' } else { $Project })
 function Get-Loaded([string]$Proj) {
     if ($Proj -eq 'game') { @($names | Where-Object { $_ -ne 'SCViewer' }) }
     else { @($names | Where-Object { $_ -notmatch '^(UnrealCitizen|UnrealCitizenEditor|UcSimLib)$' }) }
@@ -365,6 +352,6 @@ if ($failed) { 'FAIL'; exit 1 }
 $notes = @()
 if ($gates.Count) { $notes += "$($gates.Count) prerequisite exits: $((@($gates | ForEach-Object Test) | Sort-Object -Unique) -join ', '); their dedicated gates are listed above" }
 if ($outstanding) { $notes += "$(@($outstanding).Count) outstanding gates above" }
-if ($Full) { $notes += @($engineIs, (Get-DlssProblem $root) | Where-Object { $_ }) }
+if ($Full) { $notes += @(Get-DlssProblem $root | Where-Object { $_ }) }
 if ($notes) { "PASS ($($notes -join '; '))" } else { 'PASS' }
 exit 0

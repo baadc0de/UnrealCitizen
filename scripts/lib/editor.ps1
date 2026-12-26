@@ -99,19 +99,3 @@ function Get-PrerequisiteExits([string]$Text,
     }
     [pscustomobject]@{ Gates = $gates; Unknown = $unknown }
 }
-
-# Why the engine checkout is not the commit that scripts/engine_pin.json names, or ''. A changed tracked file counts, and a source file that git does not know:
-# UnrealBuildTool compiles what lies in a module's folder. (Of other untracked files an engine checkout always has some: its downloads, what an editor writes.)
-function Get-EngineProblem([string]$Engine, [string]$Pin) {
-    $ErrorActionPreference = 'Continue' # (git says on stderr what a folder has not got)
-    $global:LASTEXITCODE = 9009
-    $head = [string](& git -C $Engine rev-parse HEAD 2>$null)
-    if ($global:LASTEXITCODE -ne 0) { return "the engine $Engine is no git checkout that could be read" }
-    if ($head -ne $Pin) { return "engine $head is not this checkout's pin $Pin" }
-    $global:LASTEXITCODE = 9009
-    $said = @(& git -C $Engine status --porcelain --untracked-files=all 2>$null)
-    if ($global:LASTEXITCODE -ne 0) { return "git does not say whether files of the engine $Engine are changed" }
-    $changed = @($said | Where-Object { $_ -notmatch '^\?\? ' -or $_ -match '\.(c|cc|cpp|h|hpp|inl|ispc|cs|usf|ush|uplugin)"?$' })
-    if ($changed) { return "$($changed.Count) engine files are changed or not git's (first: $($changed[0].Trim()))" }
-    return ''
-}

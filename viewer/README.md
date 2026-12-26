@@ -7,7 +7,8 @@
 **Engine: the SCViewer fork of Unreal Engine 6, built from source, is the only build** (plan D24, 2026-12-24; the
 fork of UE 5.9 before, D17): branch `scviewer/6.x` of `C:\Users\bojan\UnrealEngine-6-src` (Epic's unreleased `ue6-main`
 plus engine features the viewer needs, WP-E1; UE's behaviour stays the default), registered as `UE_6_src`
-(`SCViewer.uproject`'s `EngineAssociation`), at the commit `scripts/engine_pin.json` names. Build the
+(`SCViewer.uproject`'s `EngineAssociation`), at the commit `scripts/engine_pin.json` names. What the engine and the two
+projects need before their first build (`Setup.bat`, the compiler) is in the [quick start](../README.md#quick-start). Build the
 engine once in the checkout (`Engine\Build\BatchFiles\Build.bat ShaderCompileWorker Win64 Development -WaitMutex`, a program of its
 own without which the editor ends at its first shader, and the same with `UnrealEditor`), then the
 two Rust libraries the projects link (`scripts/build_ffi.ps1`, `game/scripts/build_ucsim.ps1`) and the project. Scripts (`viewer/scripts/rpc/SCRpc.psm1` `Start-SCViewer`,

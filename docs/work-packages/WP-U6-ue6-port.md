@@ -353,7 +353,7 @@ not used on our branches: they write an unbuilt merge, or discard our commits.
    `Engine\Binaries\DotNET\GitDependencies\win-x64\GitDependencies.exe`.
 4. Build `ShaderCompileWorker`, `UnrealEditor`, `UnrealCitizenEditor` and `SCViewerEditor`, and run the fork's own tests
    (`System.Renderer.SCViewer`). What does not build is repaired on the candidate by a commit.
-5. The gates: `scripts/ue_tests.ps1 -Full`, which runs both projects on an engine that is not the pin, and what the change needs.
+5. The gates: `scripts/ue_tests.ps1 -Full` and what the change needs.
 6. The backup (below), then `scviewer/6.x` goes forward to the candidate, then the pin. A push only on the owner's word.
 
 The script that does these steps and refuses what is out of the ordinary comes in a pull request of its own. **Until it is there the
