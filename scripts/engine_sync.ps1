@@ -455,7 +455,7 @@ function Invoke-ReportOrMerge {
     if ($verseTemplates.Count) { Write-Host "ENGINE_SYNC SIGNAL Templates: $($verseTemplates.Count) Verse source files (first: $($verseTemplates[0])): a project template with Verse exists (a Verse pilot)" }
 
     if (-not $Merge) {
-        if ($behind -eq 0) { Write-Host 'ENGINE_SYNC verdict=UP_TO_DATE'; exit 0 }
+        if ($behind -eq 0) { Write-Host "ENGINE_SYNC verdict=UP_TO_DATE$(if ($head -ne $oursCommit) { " ($ours, which is not what is checked out); next: -Merge, which checks it out" })"; exit 0 }
         # A trial merge in git's object store: no file in the checkout is touched. Files both sides changed are read
         # from the remote when the clone is a partial one.
         $trial = @(Invoke-EngineGit @('merge-tree', '--write-tree', '--name-only', '--no-messages', $oursCommit, $target) -AllowFail)
@@ -472,13 +472,14 @@ function Invoke-ReportOrMerge {
     }
 
     Assert-Clean '-Merge'
-    if ($behind -eq 0) { Write-Host 'ENGINE_SYNC verdict=UP_TO_DATE (nothing to merge)'; exit 0 }
+    $current = Get-CurrentBranch
+    if ($current -ne $branch -and $current -ne $candidate) { throw "-Merge starts from $branch or $candidate; the checkout is on $current" }
+    # (With nothing to merge the checkout can still be on the other of the two: -Build builds what is checked out.)
+    if ($behind -eq 0 -and $head -eq $oursCommit) { Write-Host 'ENGINE_SYNC verdict=UP_TO_DATE (nothing to merge)'; exit 0 }
     # Git overwrites a changed file whose time and size are the old ones (a repair that was put there by a copy which keeps the time), as its status does not see it.
     Write-Host 'ENGINE_SYNC reading every tracked file of the engine, to compare it with the commit (a minute or two)'
     $unseen = Get-UnseenChange $Engine
     if ($unseen) { throw "-Merge: $unseen is changed, which git status does not see (its time and size are the old ones). Save it anew, then commit it or put it back" }
-    $current = Get-CurrentBranch
-    if ($current -ne $branch -and $current -ne $candidate) { throw "-Merge starts from $branch or $candidate; the checkout is on $current" }
     if ($ours -eq $branch) {
         # The candidate has nothing the branch lacks and starts again from the branch. Only from where it was found above: a
         # commit somebody has made on it since then is a repair, and must not be left without a name.
@@ -490,6 +491,7 @@ function Invoke-ReportOrMerge {
         }
     }
     elseif ($current -ne $candidate) { $null = Invoke-EngineGit ($noHooks + @('switch', '--quiet', '--no-overwrite-ignore', $candidate)) }
+    if ($behind -eq 0) { Write-Host "ENGINE_SYNC verdict=UP_TO_DATE (nothing to merge); $candidate is checked out now, next: -Build"; exit 0 }
     Assert-NothingInTheWay $target # (git merge has that switch too, but heeds it only when it fast-forwards)
     $message = "Merge Epic Unreal Engine $upstreamBranch through $($target.Substring(0, 12))"
     $from = Get-Commit 'HEAD'

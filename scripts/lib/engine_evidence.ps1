@@ -135,13 +135,14 @@ function Get-UnseenChange([string]$Engine) {
 }
 
 # GitDependencies' files are XML: the manifest, which names every download with its SHA-1, and its record of what it wrote. Read by .NET's
-# serializer, so that what is no entry (one in a comment) is none here.
+# serializer, so that what is no entry (one in a comment) is none here. A name that is no plain path below the engine is an error: the tool would write or
+# delete there.
 function Read-DownloadXml([string]$Path, [string]$Type) {
     if (-not ('EngineEvidence.WorkingManifest' -as [type])) {
         Add-Type -TypeDefinition @'
 namespace EngineEvidence {
     using System.Xml.Serialization;
-    public class DependencyFile {
+    public class Download {
         [XmlAttribute] public string Name = ""; [XmlAttribute] public string Hash = "";
         // Below the engine, as git writes it: without a root, an empty part, "." or "..", a part that ends in a dot or a space, or a character that no file
         // name has. By any other name git, Windows and the tool do not mean the same file.
@@ -150,22 +151,29 @@ namespace EngineEvidence {
                 || part.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0);
         }
     }
+    public class DependencyFile : Download { }
     public class DependencyManifest { [XmlArrayItem("File")] public DependencyFile[] Files = new DependencyFile[0]; }
-    public class WorkingFile { [XmlAttribute] public string Name = ""; [XmlAttribute] public string Hash = ""; [XmlAttribute] public long Timestamp; }
+    public class WorkingFile : Download { [XmlAttribute] public long Timestamp; }
     public class WorkingManifest { [XmlArrayItem("File")] public WorkingFile[] Files = new WorkingFile[0]; }
 }
 '@ -ReferencedAssemblies System.Xml -ErrorAction Stop
     }
     $reader = New-Object IO.StreamReader $Path
-    try { , (New-Object Xml.Serialization.XmlSerializer ("EngineEvidence.$Type" -as [type])).Deserialize($reader).Files }
+    try { $files = (New-Object Xml.Serialization.XmlSerializer ("EngineEvidence.$Type" -as [type])).Deserialize($reader).Files }
     catch { throw "${Path}: $($_.Exception.GetBaseException().Message)" }
     finally { $reader.Dispose() }
+    foreach ($file in $files) { if (-not $file.IsPlain()) { throw "$Path has a name that is not a plain path below the engine: '$($file.Name)'" } }
+    return , $files
 }
 # The downloads of the commit, each with its SHA-1: what its manifest says. GitDependencies goes by every manifest that it finds in the checkout, so this
-# one has to be as the commit has it, by its content, and the only one. (Upstream has no other, though the tool knows more places for them.)
+# one has to be as the commit has it, by its content, and the only one, whatever git says of another (one that it ignores, or in a plugin that is a
+# repository of its own). Upstream has no other. The tool goes by a .gitdepsignore too: it leaves out what that names, and forgets what is there of it.
 $engineManifest = 'Engine/Build/Commit.gitdeps.xml'
 function Get-Downloads([string]$Engine) {
-    $other = @((Read-GitPath $Engine 'ls-files', '--', ':(icase)*.gitdeps.xml') + (Read-GitPath $Engine 'ls-files', '--others', '--', ':(icase)*.gitdeps.xml') | Where-Object { $_ -cne $engineManifest })
+    if ([IO.File]::Exists("$Engine\.gitdepsignore")) { throw "$Engine\.gitdepsignore keeps GitDependencies from some of them: take it away" }
+    $full = [IO.Path]::GetFullPath($Engine).TrimEnd('\')
+    $found = [IO.Directory]::GetFiles("\\?\$full", '*.gitdeps.xml', [IO.SearchOption]::AllDirectories) # (some seconds)
+    $other = @($found | ForEach-Object { $_.Substring($full.Length + 5).Replace('\', '/') } | Where-Object { $_ -like '*.gitdeps.xml' -and $_ -cne $engineManifest })
     if ($other) { throw "$($other[0]) is another manifest than $engineManifest, the only one that the scripts know" }
     $committed = [string](Read-Git $Engine 'rev-parse', '--verify', "HEAD:$engineManifest")[0]
     if (-not [IO.File]::Exists("$Engine\$engineManifest")) { throw "$engineManifest is not there: git restore it" }
@@ -173,7 +181,6 @@ function Get-Downloads([string]$Engine) {
     if ($committed -notin $here) { throw "$engineManifest is not as the commit has it: git restore it" }
     $sha1 = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in (Read-DownloadXml "$Engine\$engineManifest" 'DependencyManifest')) {
-        if (-not $file.IsPlain()) { throw "$engineManifest has a name that is not a plain path below the engine: '$($file.Name)'" }
         $sha1[$file.Name.Replace('\', '/')] = $file.Hash
     }
     return $sha1
@@ -218,13 +225,14 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
     catch { Write-Host "the engine checkout cannot be read: $($_.Exception.Message)"; return $null }
     # The downloads, wherever they lie: each has to be there, as the manifest has it. GitDependencies keeps a record of what it wrote (content and time of
     # every file), which settles it for a file nobody touched since, as git's index does for the tracked ones (not with -Read); any other is read. What
-    # it wrote and the commit does not have is no less wrong: upstream has dropped it, or it came by another manifest. Without the record nobody can tell.
+    # it wrote and the commit does not have is no less wrong: upstream has dropped it, or it came by another manifest. Only the record tells, so each has to be
+    # in it too: one that somebody copied here would stay unnamed when upstream drops it.
     $wrong = New-Object Collections.Generic.List[string]
     try {
         $wanted = Get-Downloads $Engine
         $written = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
         $record = try { Read-DownloadXml "$Engine\.uedependencies" 'WorkingManifest' } catch { }
-        if (-not $record) { $wrong.Add("GitDependencies' record of them, .uedependencies, is not there or cannot be read") }
+        if (-not $record) { $wrong.Add("GitDependencies' record of them, .uedependencies, is not there or cannot be read"); $wanted.Clear() }
         foreach ($file in $record) { $written[$file.Name.Replace('\', '/')] = "$($file.Hash) $($file.Timestamp)" }
         $files = New-Object Collections.Generic.List[string]
         $hashes = New-Object Collections.Generic.List[string]
@@ -236,7 +244,8 @@ function Get-EngineState([string]$Engine, [switch]$Read) {
             $known = $written.TryGetValue($f, [ref]$by)
             if ($known) { $null = $written.Remove($f) }
             if (-not [IO.File]::Exists($path)) { $wrong.Add("$f is not there") }
-            elseif ($Read -or -not $known -or $by -ne "$($want.Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $files.Add($f); $hashes.Add($want.Value) }
+            elseif (-not $known) { $wrong.Add("$f is not in GitDependencies' record") }
+            elseif ($Read -or $by -ne "$($want.Value) $([IO.File]::GetLastWriteTimeUtc($path).Ticks)") { $files.Add($f); $hashes.Add($want.Value) }
         }
         if ($files.Count) {
             $same = Test-FileHashes @($files | ForEach-Object { "$Engine\$_" }) $hashes.ToArray()
