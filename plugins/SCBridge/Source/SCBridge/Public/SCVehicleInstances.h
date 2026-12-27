@@ -67,11 +67,14 @@ struct SCBRIDGE_API FSCVehiclePlacementQuery
     TArray<FBox> KeepOut;
     /** Actors the geometry test ignores (the vehicle being placed, vehicles about to move). */
     TArray<const AActor*> Ignore;
-    /** Candidate yaws (degrees), the preferred first; every free spot of the first yaw beats the next yaw's. */
+    /** Candidate yaws (degrees), the preferred first; every free spot of the first yaw beats the next yaw's. One that is a
+     *  half turn of one before it is left out: the envelope would cover the same floor. */
     TArray<double> Yaws = {0, 180, 90, 270};
     /** Bounds of the search (world XY); invalid: 200 m around the anchor. */
     FBox SearchArea = FBox(ForceInit);
-    int32 MaxCandidates = 60000;
+    /** Positions outside the keep-out boxes that are looked at in the world, at most. The XL hangar (364 x 256 m) has
+     *  186,000 at the finest step and in the two directions that differ: there "no free floor" means that all were tried. */
+    int32 MaxCandidates = 200000;
 };
 struct SCBRIDGE_API FSCVehiclePlacementResult
 {
