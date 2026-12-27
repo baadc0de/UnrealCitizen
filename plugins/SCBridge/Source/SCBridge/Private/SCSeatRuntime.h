@@ -48,6 +48,7 @@ public:
      *  rules find an exit's floor in the same span: crates/uc-rules/src/walk/start.rs, `support_at`.) */
     static TOptional<FVector> StandingPlace(const UWorld& World, const FCollisionShape& Capsule, const FCollisionQueryParams& Params, FVector Centre, float Step,
         float WalkableZ);
+    static bool StandingClear(const ASCFirstPersonCharacter& Character, FVector Centre);
 
 private:
     enum class EPhase : uint8
@@ -85,7 +86,6 @@ private:
     FTransform Motion(const ASCFirstPersonCharacter& Character, float Seconds) const;
     FTransform SeatedTransform(const FRoute& Route) const;
     bool ReturnToSeat(ASCFirstPersonCharacter& Character, const FRoute& Route);
-    static bool StandingClear(const ASCFirstPersonCharacter& Character, FVector Centre);
     void Restore(ASCFirstPersonCharacter& Character);
     TArray<FRoute> Routes;
     TWeakObjectPtr<ASCVehicle> Host, PlayerKit;

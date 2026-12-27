@@ -242,6 +242,14 @@ void FSCViewerAutomation::RegisterFirstPersonCommands()
         if (const ASCFirstPersonCharacter* Character = Weak.IsValid() ? Weak->GetFirstPerson() : nullptr)
             UE_LOG(LogSCViewerAutomation, Display, TEXT("%s"), *Character->LadderStatus());
     });
+    Add(TEXT("sc.Usable.State"), TEXT("sc.Usable.State: log the use of a sofa or a bed that the player is in"), [Weak](const TArray<FString>&) {
+        if (const ASCFirstPersonCharacter* Character = Weak.IsValid() ? Weak->GetFirstPerson() : nullptr)
+            UE_LOG(LogSCViewerAutomation, Display, TEXT("%s"), *Character->UsableStatus());
+    });
+    Add(TEXT("sc.Usable.Use"), TEXT("sc.Usable.Use <interaction>: start it at the usable under the crosshair (Sit, LieDown), or get up without a name"), [Weak](const TArray<FString>& Args) {
+        ASCFirstPersonCharacter* Character = Weak.IsValid() ? Weak->GetFirstPerson() : nullptr;
+        UE_LOG(LogSCViewerAutomation, Display, TEXT("USABLE_USE started=%d"), Character && Character->UseUsable(Args.IsEmpty() ? NAME_None : FName(*Args[0])));
+    });
     Add(TEXT("sc.Ladder.List"), TEXT("sc.Ladder.List: log the loaded ladder endpoints"), [Weak](const TArray<FString>&) {
         const ASCVehicle* Vehicle = Weak.IsValid() ? Weak->GetVehicle() : nullptr;
         if (!Vehicle) return;
@@ -405,6 +413,15 @@ void FSCViewerAutomation::RegisterFirstPersonCommands()
                 UE_LOG(LogSCViewerAutomation, Display, TEXT("USABLE entity=%s label=\"%s\" at=%s centre=%s options=%s"), *U.EntityId, *U.Label,
                        A ? *Ship.InverseTransformPosition(A->GetComponentLocation()).ToCompactString() : TEXT("-"),
                        Bounds.IsValid ? *Ship.InverseTransformPosition(Bounds.GetCenter()).ToCompactString() : TEXT("-"), *FString::Join(Options, TEXT(";")));
+                for (const FSCUsableSlot& Slot : U.Slots)
+                {
+                    const FTransform Place = A ? (Slot.Anchor * A->GetComponentTransform()).GetRelativeTransform(Ship) : FTransform::Identity;
+                    TArray<FString> Uses; // per use: interaction=its ways in/poses/ways out
+                    for (const FSCUsableUse& Use : Slot.Uses)
+                        Uses.Add(FString::Printf(TEXT("%s=%d/%d/%d"), *Use.Interaction.ToString(), Use.Enter.Num(), Use.Idle.Num(), Use.Exit.Num()));
+                    UE_LOG(LogSCViewerAutomation, Display, TEXT("USABLE_PLACE entity=%s helper=%s located=%d at=%s yaw=%.1f uses=%s"), *U.EntityId, *Slot.Helper,
+                           Slot.bLocated, *Place.GetLocation().ToCompactString(), Place.Rotator().Yaw, *FString::Join(Uses, TEXT(";")));
+                }
             }
         });
     Add(TEXT("sc.FP.Door"), TEXT("sc.FP.Door <index>: toggle an interaction by index (sc.FP.Spawns lists them)"), [Weak](const TArray<FString>& Args) {

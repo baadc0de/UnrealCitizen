@@ -85,6 +85,7 @@ USTRUCT()
 struct SCBRIDGE_API FSCInteractionPoint
 {
     GENERATED_BODY()
+    UPROPERTY() int32 Index = INDEX_NONE; // in the entity's authored list
     UPROPERTY() FString HelperName;
     UPROPERTY() float Radius = 0.f;          // metres, 0 when not authored
     UPROPERTY() TOptional<float> AngleRange; // degrees

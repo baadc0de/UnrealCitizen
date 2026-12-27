@@ -178,8 +178,9 @@ struct UNREALCITIZEN_API FUCPrepared
      *  48: WP-P2 the kit has the player's breathing (saved kit version 5).
      *  49: WP-A1-4 the parts of a fragment for the hull and for each landing gear leg are told apart (FSCClipFragment::Contexts,
      *  USCRigComponent::ScopeContext).
-     *  50: WP-A1-4 the clips' fragments have their sounds (FSCClipFragment::Sounds). */
-    static constexpr int32 StampFormat = 50;
+     *  50: WP-A1-4 the clips' fragments have their sounds (FSCClipFragment::Sounds).
+     *  51: WP-P6-4 the usables have their places and clips (FSCUsableTarget::Slots). */
+    static constexpr int32 StampFormat = 51;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance). */

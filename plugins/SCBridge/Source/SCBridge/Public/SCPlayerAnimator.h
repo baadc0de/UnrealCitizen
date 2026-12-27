@@ -155,6 +155,8 @@ public:
     void BeginActionBlend() { ActionBlendPose = Pose; }
     /** World-joint motion in leader component space, with the action's first sample as the origin. */
     FTransform ActionRootDelta(const FSCPlayerClip& Clip, float Seconds) const;
+    /** Where the head looks in an action's pose, in leader component space (the camera joint, against its rest). */
+    FVector ActionLook(const FSCPlayerClip& Clip, float Seconds) const;
     const TArray<FTransform>& GetPose() const { return Pose; }
     /** Component-space transform of Bone in the current pose. */
     FTransform ComponentSpace(int32 Bone) const;

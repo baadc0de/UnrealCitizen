@@ -476,6 +476,17 @@ bool FSCSeatActionRootMotion::RunTest(const FString&)
     Animator.SampleAction(Clip, 1.f, .5f, 0.f);
     TestTrue(TEXT("Body pose keeps World pinned while the actor moves"), Animator.GetPose()[RootBone].Equals(FTransform::Identity));
     TestTrue(TEXT("Seat action blends from the previous body pose"), Animator.GetPose()[HeadBone].GetLocation().Equals(FVector(0, 0, 30)));
+    // The direction of the head, on a skeleton whose forward axis is not the vertical (as the exported one's).
+    Data.RigNodes[0].Local = FTransform(FRotator(90, 0, 0));
+    Mesh = FSCSkeletonBuilder::Build(Data, GetTransientPackage(), Skeleton);
+    if (!TestTrue(TEXT("Animator initializes on a lying skeleton"), Animator.Init(Kit, Mesh->GetRefSkeleton(), {}, Error))) return false;
+    TestTrue(TEXT("It faces somewhere"), Animator.Forward().IsNormalized());
+    TestTrue(TEXT("A head at rest looks forward"), Animator.ActionLook(Clip, 1.f).Equals(Animator.Forward(), .001));
+    const FQuat Turn = FQuat::FindBetweenNormals(Animator.Forward(), FVector::UpVector);
+    const FQuat RootAt = Animator.ComponentSpace(RootBone).GetRotation();
+    Clip.Tracks[1].RotTimes = {0.f, 1.f};
+    Clip.Tracks[1].Rot = {FQuat4f::Identity, FQuat4f(RootAt.Inverse() * Turn * RootAt)};
+    TestTrue(TEXT("A head thrown back looks up"), Animator.ActionLook(Clip, 1.f).Equals(FVector::UpVector, .001));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerWeaponStates, "SCBridge.Player.WeaponStateMachine", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

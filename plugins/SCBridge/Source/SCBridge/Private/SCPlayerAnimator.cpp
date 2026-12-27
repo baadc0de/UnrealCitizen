@@ -812,6 +812,16 @@ FTransform FSCPlayerAnimator::ActionRootDelta(const FSCPlayerClip& Clip, float S
         ParentSpace *= RefPose[Parent];
     return (Start * ParentSpace).Inverse() * (End * ParentSpace);
 }
+FVector FSCPlayerAnimator::ActionLook(const FSCPlayerClip& Clip, float Seconds) const
+{
+    const int32 Camera = Kit ? Bone(Kit->CameraBone) : INDEX_NONE;
+    if (Camera == INDEX_NONE || !RefPose.IsValidIndex(RootMotion)) return ForwardCS;
+    TArray<FTransform> Sampled = RefPose;
+    Clip.Sample(Seconds, Sampled);
+    Sampled[RootMotion] = RefPose[RootMotion];
+    const FQuat At = FSCPoseLayers::ComponentSpace(Parents, Sampled, Camera).GetRotation(), AtRest = FSCPoseLayers::ComponentSpace(Parents, RefPose, Camera).GetRotation();
+    return (At * AtRest.Inverse()).RotateVector(ForwardCS);
+}
 void FSCPlayerAnimator::ApplyPitch(float Degrees)
 {
     if (SpineChain.IsEmpty() || FMath::IsNearlyZero(Degrees)) return;
