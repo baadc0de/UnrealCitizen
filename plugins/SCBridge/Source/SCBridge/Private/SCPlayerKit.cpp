@@ -410,6 +410,7 @@ bool FSCPlayerKit::Parse(const FString& SceneJson, const FString& PackageDir, FS
     for (FSCMotionState& State : Out.States)
         for (TArray<int32>* List : {&State.Overlays, &State.OverlaysAimed}) List->RemoveAll([&](int32 I) { return !Out.Overlays.IsValidIndex(I); });
     Out.PoseRig = ParsePoseRig(Obj(Motion, TEXT("rig")));
+    Out.Breathing = FSCBreathingSet::Parse(Obj(Motion, TEXT("breathing")));
     for (const auto& V : Arr(Player, TEXT("blend_spaces")))
     {
         if (V->Type != EJson::Object) continue;

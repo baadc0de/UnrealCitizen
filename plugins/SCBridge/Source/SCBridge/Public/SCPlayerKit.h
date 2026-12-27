@@ -213,6 +213,7 @@ struct SCBRIDGE_API FSCPlayerKit
     TArray<FSCMotionState> States;
     TArray<FSCMotionOverlay> Overlays;
     FSCPoseRig PoseRig;
+    FSCBreathingSet Breathing;
     TMap<FName, FSCBlendSpace> BlendSpaces;
     /** Body clips by name -> sidecar path (export-root relative), from root_entity.animations. */
     TMap<FName, FString> ClipSidecars;

@@ -682,6 +682,57 @@ bool FSCPlayerWeaponMotion::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerBreathing, "SCBridge.Player.Breathing", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlayerBreathing::RunTest(const FString&)
+{
+    // The numbers are the test's own. Straight curves: handles on the line between the keys.
+    auto Line = [](float X0, float Y0, float X1, float Y1) {
+        const float X = (X1 - X0) / 3, Y = (Y1 - Y0) / 3;
+        return FString::Printf(TEXT(R"({"points":[{"x":%f,"y":%f},{"x":%f,"y":%f},{"x":%f,"y":%f},{"x":%f,"y":%f},{"x":%f,"y":%f},{"x":%f,"y":%f}]})"), X0 - X, Y0 - Y, X0, Y0,
+                               X0 + X, Y0 + Y, X1 - X, Y1 - Y, X1, Y1, X1 + X, Y1 + Y);
+    };
+    const FString None = TEXT("null"), Ramp = Line(0, -1, 1, 1);
+    auto Part = [&](const FString& X, const FString& Z, float Hip, float Eye) {
+        return FString::Printf(TEXT(R"({"curveX":%s,"curveY":null,"curveZ":%s,"magnitude":%f,"magnitudeADS":%f})"), *X, *Z, Hip, Eye);
+    };
+    auto Exertion = [&](float Stamina, float Hip) {
+        return FString::Printf(TEXT(R"({"max_stamina":%f,"max_fullness":0.5,"weapon":{"relativeToShoulder":true,"additionalScale":2,"translation":%s,"rotation":%s}})"), Stamina,
+                               *Part(None, Ramp, Hip, 0.001f), *Part(Ramp, None, 0.01f, 0));
+    };
+    const FString Text = FString::Printf(TEXT(R"({"shoulder_joint":"Shoulder","style":{"maxInputValue":1,"VO2FromInput":%s,"durationFromVO2":%s,"volumeFromVO2":%s,
+        "minDuration":0.4,"maxDuration":1.5,"minVolume":0.1,"maxVolume":1},"exertions":[%s,%s]})"), *Line(0, 1, 1, 0), *Line(0, 2.5f, 1, 0.4f), *Line(0, 0.2f, 1, 0.7f),
+        *Exertion(1, 0.005f), *Exertion(0.7f, 1));
+    TSharedPtr<FJsonObject> Json;
+    if (!TestTrue(TEXT("test record parses"), FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Json) && Json)) return false;
+    const FSCBreathingSet Set = FSCBreathingSet::Parse(Json);
+    TestTrue(FString::Printf(TEXT("rested: %.2f s, %.2f of a full breath"), Set.HalfSeconds, Set.Depth), FMath::IsNearlyEqual(Set.HalfSeconds, 1.5f, 1e-3f) && FMath::IsNearlyEqual(Set.Depth, 0.2f, 1e-3f));
+    TestTrue(TEXT("the curves of a rested player"), FMath::IsNearlyEqual(Set.Place.Hip, 0.01f, 1e-6f) && FMath::IsNearlyEqual(Set.Turn.Hip, 0.02f, 1e-6f) && Set.Pivot == TEXT("Shoulder"));
+    TestTrue(TEXT("a kit without breathing"), FSCBreathingSet::Parse(nullptr) == FSCBreathingSet());
+    // In and out in 3 s: the first breath in moves nothing; from then on every breath is as deep as the data say, to a tenth.
+    const FVector Shoulder(-0.1, -0.5, 0);
+    constexpr float Dt = 1.f / 60;
+    FSCWeaponBreath B;
+    auto Run = [&](int32 Frames, bool bAimed) { for (int32 I = 0; I < Frames; ++I) B.Advance(Set, bAimed, Dt); };
+    auto Now = [&](const FVector& Pivot) { return B.Native(Set, Pivot); };
+    Run(89, false);
+    TestTrue(TEXT("the first breath in"), Now(Shoulder).Equals(FTransform::Identity, 1e-6));
+    Run(90, false); // 2.98 s: breathed out, at the end of the curves
+    const FTransform Out = Now(FVector::ZeroVector);
+    const double Deep = Out.GetTranslation().Z / 0.01, Angle = 2 * Out.GetRotation().X;
+    TestTrue(FString::Printf(TEXT("breathed out: %.4f of a full breath"), Deep), Deep > 0.17 && Deep < 0.225 && Out.GetTranslation().X == 0 && Out.GetTranslation().Y == 0);
+    TestTrue(FString::Printf(TEXT("... its angle about X (%.5f)"), Angle), FMath::IsNearlyEqual(Angle, Deep * 0.02, 1e-5));
+    const FVector Turned = Now(Shoulder).GetTranslation() - Out.GetTranslation();
+    TestTrue(FString::Printf(TEXT("... about the shoulder: the muzzle up lifts the weapon (%s)"), *(Turned * 1000).ToCompactString()), Turned.Equals(FVector(0, 0, 0.5 * Angle), 1e-5));
+    TestTrue(TEXT("the shoulder stays"), Now(Shoulder).TransformPosition(Shoulder).Equals(Shoulder + Out.GetTranslation(), 1e-7));
+    Run(180, false);
+    TestTrue(TEXT("a breath later the same"), FMath::IsNearlyEqual(Now(FVector::ZeroVector).GetTranslation().Z / 0.01, 0.2, 0.025));
+    Run(180, true);
+    TestTrue(TEXT("at the eye as much less as the data say"), FMath::IsNearlyEqual(Now(FVector::ZeroVector).GetTranslation().Z / 0.002, 0.2, 0.025) && Now(Shoulder).GetRotation().IsIdentity(1e-7));
+    B.Advance(Set, false, 100);
+    TestTrue(TEXT("a long frame"), !Now(Shoulder).ContainsNaN() && Now(Shoulder).GetTranslation().Size() < 0.01);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerAimPose, "SCBridge.Player.AimPose", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCPlayerAimPose::RunTest(const FString&)
 {
@@ -905,6 +956,25 @@ bool FSCPlayerKitRig::RunTest(const FString&)
         FString Source;
         const bool bSight = C->Body->GetSightFrame(Hip, &Source);
         const FVector HipEye = C->Camera->GetComponentLocation();
+        // Standing still, the weapon rises and sinks with the breath: over two breaths, from the camera's joint.
+        const FSCPlayerAnimator& A = C->Body->GetAnimator();
+        auto Held = [&] {
+            return FSCWeaponMotion::ToGame(A.ComponentSpace(A.Bone(TEXT("CustomAim"))).GetRelativeTransform(A.ComponentSpace(A.Bone(TEXT("HeadCam")))).GetTranslation());
+        };
+        auto Breathe = [&] {
+            FBox Reach(ForceInit);
+            double Step = 0;
+            for (int32 Frame = 0; Frame < 600; ++Frame)
+            {
+                const FVector From = Held();
+                C->Body->Step(1.f / 60);
+                Step = FMath::Max(Step, FVector::Dist(From, Held()));
+                Reach += Held();
+            }
+            AddInfo(FString::Printf(TEXT("%s breathes (%s) mm, %.3f mm in a frame"), *W->Entity, *(Reach.GetSize() * 1000).ToCompactString(), Step * 1000));
+            return Reach.GetSize().Z * 1000;
+        };
+        const double AtHip = Breathe();
         IConsoleVariable* Foreground = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DOF.Kernel.MaxForegroundRadius"));
         C->Body->SetAiming(true);
         double Farthest = 0;
@@ -935,15 +1005,15 @@ bool FSCPlayerKitRig::RunTest(const FString&)
             }
             TestTrue(TEXT("aimed: ahead of the eye, not at the lens"), Ahead > 10);
             // The eye goes by the sight's place on the weapon and by the data's offset: what is left between them is the weapon's place.
-            const FSCPlayerAnimator& A = C->Body->GetAnimator();
-            const FTransform Held = A.ComponentSpace(A.Bone(TEXT("CustomAim"))).GetRelativeTransform(A.ComponentSpace(A.Bone(TEXT("HeadCam"))));
-            const double Left = (FSCWeaponMotion::ToGame(Held.GetTranslation()).Y - W->Motion.EyeOffset.Y) * 100;
+            const double Left = (Held().Y - W->Motion.EyeOffset.Y) * 100;
             TestTrue(FString::Printf(TEXT("aimed: the eye is %.2f cm behind the sight, by the data %.2f"), Ahead, Left), FMath::Abs(Ahead - Left) < 0.2);
             TestTrue(TEXT("aimed: no jump of the hand"), Farthest < 12);
             const FVector Shift = C->Camera->GetComponentLocation() - C->Body->HeadLocation();
             TestTrue(TEXT("aimed: the eye leaves the camera joint along the view only"), Shift.Size() < 20 && FVector::CrossProduct(Shift, Axis).Size() < 0.1);
             TestTrue(TEXT("aimed: depth of field on"), C->Body->GetFocusFStop() > 0 && C->Camera->PostProcessSettings.bOverride_DepthOfFieldFocalDistance);
             TestTrue(TEXT("aimed: nothing in front of the focus blurs"), Foreground && Foreground->GetFloat() == 0.f);
+            const double AtEye = Breathe();
+            TestTrue(FString::Printf(TEXT("the breath: %.2f mm at the hip, %.2f at the eye"), AtHip, AtEye), AtHip > 3 && AtHip < 9 && AtEye > 0.3 && AtEye < 0.9);
         }
         C->Body->SetAiming(false);
         for (int32 Frame = 0; Frame < 90; ++Frame) C->Body->Step(1.f / 60);

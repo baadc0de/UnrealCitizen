@@ -174,8 +174,9 @@ struct UNREALCITIZEN_API FUCPrepared
      *  44: WP-F10 every texture of a source, however large they are together (the rest stop lacked 403).
      *  45: WP-A1 the player's items have their sounds (torch; drawing, holstering, aiming and firing a weapon).
      *  46: WP-P2 the player's kit has the hands' and aim poses of the weapons (saved kit version 3).
-     *  47: WP-P2 the kit has the weapons' own motion and the poses at the sights (saved kit version 4). */
-    static constexpr int32 StampFormat = 47;
+     *  47: WP-P2 the kit has the weapons' own motion and the poses at the sights (saved kit version 4).
+     *  48: WP-P2 the kit has the player's breathing (saved kit version 5). */
+    static constexpr int32 StampFormat = 48;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance). */

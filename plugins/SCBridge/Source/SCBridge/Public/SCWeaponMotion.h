@@ -1,6 +1,7 @@
 // WP-P2: how a held weapon moves before its holder: its place at the hip and at the eye, the sway behind a turn, the kick of
 // a first step, the bob of the walk. The numbers are the weapon's own procedural animation record (`weapons[].motion`);
-// FSCPlayerAnimator applies the result to the joint that carries the weapon, before both arms are solved to it. Plain C++.
+// FSCPlayerAnimator applies the result to the joint that carries the weapon, before both arms are solved to it. Then the
+// player's breath moves it (`motion.breathing`), the same for every weapon. Plain C++.
 #pragma once
 #include "CoreMinimal.h"
 #include "Math/RandomStream.h"
@@ -67,6 +68,43 @@ struct SCBRIDGE_API FSCWeaponMotionSet
     static FSCWeaponMotionSet Parse(const TSharedPtr<FJsonObject>& Motion);
     /** For each kind the first set-up that fits State and has one (null: none). */
     void Find(const TMap<FString, FString>& State, const FPose*& Pose, const FSway*& Sway, const FBob*& Bob) const;
+};
+
+/** How the breath of a rested player moves the weapon (there is no stamina yet that would make them breathe harder). */
+struct SCBRIDGE_API FSCBreathingSet
+{
+    /** A share of a full breath, in metres or radians, times a curve for each axis over the breath (0..1: in, then out). */
+    struct FPart
+    {
+        float Hip = 0, Eye = 0;
+        FSCWeaponMotionSet::FCurve Curves[3];
+        FVector At(float Phase, float Aimed) const;
+        bool operator==(const FPart&) const = default;
+    };
+    /** Seconds to breathe in, and as long to breathe out; 0: the kit has no breathing. */
+    float HalfSeconds = 0;
+    /** How deep the breaths are, of a full one. */
+    float Depth = 0;
+    FPart Place, Turn;
+    /** The joint about which Turn turns the weapon (empty: the weapon's own). */
+    FString Pivot;
+    bool operator==(const FSCBreathingSet&) const = default;
+    static FSCBreathingSet Parse(const TSharedPtr<FJsonObject>& Breathing);
+};
+
+class SCBRIDGE_API FSCWeaponBreath
+{
+public:
+    void Advance(const FSCBreathingSet& Set, bool bAimed, float DeltaSeconds);
+    /** The offset of the weapon's joint in its own axes, the game's (metres). Pivot: the place of that joint from it. */
+    FTransform Native(const FSCBreathingSet& Set, const FVector& Pivot) const;
+
+private:
+    bool bOut = false;
+    float Way = 0;              // of the half breath, 0..1
+    float From = 0, To = 0;     // depth at its start and its end: every breath is a little different
+    float Aimed = 0;            // 0 hip, 1 eye
+    FRandomStream Noise{0xB4};
 };
 
 class SCBRIDGE_API FSCWeaponMotion

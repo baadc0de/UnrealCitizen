@@ -46,6 +46,16 @@ FArchive& operator<<(FArchive& Ar, FSCWeaponMotionSet::FSetup& S)
 {
     return Ar << S.Filters << S.Pose << S.Sway << S.Bob;
 }
+FArchive& operator<<(FArchive& Ar, FSCBreathingSet::FPart& P)
+{
+    Ar << P.Hip << P.Eye;
+    for (FSCWeaponMotionSet::FCurve& C : P.Curves) Ar << C;
+    return Ar;
+}
+FArchive& operator<<(FArchive& Ar, FSCBreathingSet& B)
+{
+    return Ar << B.HalfSeconds << B.Depth << B.Place << B.Turn << B.Pivot;
+}
 FArchive& operator<<(FArchive& Ar, FSCWeaponMotionSet& M)
 {
     return Ar << M.AimSeconds << M.EyeOffset << M.Setups;
@@ -115,7 +125,7 @@ FArchive& operator<<(FArchive& Ar, FSCPlayerKit::FPart& P)
 FArchive& operator<<(FArchive& Ar, FSCPlayerKit& K)
 {
     return Ar << K.Gender << K.Loadout << K.Skeleton << K.CameraBone << K.RootMotionBone << K.HandPorts << K.Weapons << K.Flashlights << K.States
-              << K.Overlays << K.PoseRig << K.BlendSpaces << K.ClipSidecars << K.RootPort << K.Parts << K.Diagnostics;
+              << K.Overlays << K.PoseRig << K.Breathing << K.BlendSpaces << K.ClipSidecars << K.RootPort << K.Parts << K.Diagnostics;
 }
 FArchive& operator<<(FArchive& Ar, FSCPlayerClip::FTrack& T)
 {
