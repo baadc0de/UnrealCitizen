@@ -1091,8 +1091,8 @@ blend-space parameters `MoveSpeed`/`TravelAngle`):
   = the fragment option with the fewest query fragment tags; movement blend spaces sampled at
   (ground speed, travel angle) as the closest point of the authored faces, examples phase-locked;
   cross-fades with the fragment's `blend_in`; additive layers `local = delta * base` (parent
-  space), translation added; select/deselect one-shots on top; root-motion joint pinned; view pitch
-  spread over the camera joint's ancestors below the pelvis (interim: aim poses are not exported).
+  space), translation added; select/deselect one-shots on top, whose last frame fades out after their end (their layers'
+  blend times) or is covered by the next one; root-motion joint pinned.
   Walk / run speeds = nominal forward example speeds of the slowest / fastest move-speed tag
   (P4-AR: 357 / 601 cm/s, unarmed 345 / 600). Running is allowed only where the fast tag's movement
   space covers the intended direction (movement input); the same decision picks the animation tag
@@ -1104,9 +1104,18 @@ blend-space parameters `MoveSpeed`/`TravelAngle`):
   author different clips at +π and −π). A queued weapon swap starts the new draw with the time
   left in the frame on both the animation and state-machine clocks. A weapon whose draw, holster
   or armed idle references an unreadable clip is not given a slot (`PLAYER_SLOT_DISABLED`); an
-  unreadable unarmed idle fails the kit (capsule only; the kit actor and data are destroyed). Off-hand two-bone IK to the weapon's off-hand grip
-  helper is implemented but off by default (`sc.Player.OffHandIK 1`): the game's clips author their
-  left-weapon IK blend at 0 for these states.
+  unreadable unarmed idle fails the kit (capsule only; the kit actor and data are destroyed).
+- `FSCPoseLayers` (plain C++): how a weapon is held, as the game composes it. Over the body's layers go the
+  other scopes of the same fragment (`motion.overlays`), by the controller's layer number: the aim pose
+  (`.aim`: 15 or 21 poses, blended between the four around the view direction, measured from the pose
+  below), then the hands' and arms' additive poses, weighted by the joint that the game's entry names. The head
+  joints share what is still missing to the view direction. Last, the left hand's target takes the
+  place of the weapon's own joint for it (`L_IkGripTarget`), and both arms are solved to their targets
+  (`3BAS`: clavicle, upper arm, forearm). In first person the draw and holster clips play below the hands' layers and
+  above the aim pose, on the controller's layer 12. Without an aim pose (seated, kits exported before this) the view
+  pitch is spread over the spine as before. `sc.Player.State` prints `hands_off_cm` (how far a hand
+  is from its target) and the layers that play. Not done yet: the weapon's own motion (bob, sway, breathing), so in
+  first person it is still on the screen while walking; the wrist's share of a turn that the arm cannot reach.
 
 - **Aim down sights (hold the right mouse button, `sc.FP.Aim 1|0`)**: first person with an armed
   weapon. The sight line is the game's `ADS_align` helper (the helper the camera aligns to when a

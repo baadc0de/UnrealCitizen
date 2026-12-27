@@ -23,6 +23,7 @@
 #include "Camera/CameraComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
@@ -257,6 +258,158 @@ bool FSCPlayerAdditive::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerArmSolution, "SCBridge.Player.ArmSolution", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlayerArmSolution::RunTest(const FString&)
+{
+    // Spine > clavicle > upper arm > forearm > hand, a slightly bent arm forward, joints turned at random.
+    const TArray<int32> Parents = {INDEX_NONE, 0, 1, 2, 3};
+    FRandomStream Random(7);
+    auto Any = [&](double Degrees) { return FQuat(Random.GetUnitVector(), FMath::DegreesToRadians(Random.FRandRange(0.f, float(Degrees)))); };
+    int32 Far = 0;
+    for (int32 Case = 0; Case < 200; ++Case)
+    {
+        TArray<FTransform> Bind = {FTransform(FQuat::Identity, FVector(0, 0, 140)), FTransform(Any(180), FVector(0, 5, 5)), FTransform(Any(180), FVector(0, 14, 0)),
+                                   FTransform(Any(180), FVector(0, 0, 28)), FTransform(Any(180), FVector(0, 0, 26))};
+        const FTransform Shoulder = FSCPoseLayers::ComponentSpace(Parents, Bind, 2);
+        const FVector Goal = Shoulder.GetLocation() + Random.GetUnitVector() * Random.FRandRange(25.f, 48.f);
+        TArray<FTransform> Pose = Bind;
+        const FTransform Wanted(Any(180), Goal);
+        FSCPoseLayers::SolveArm(Parents, 4, Wanted, Pose);
+        const FTransform Hand = FSCPoseLayers::ComponentSpace(Parents, Pose, 4);
+        TestTrue(FString::Printf(TEXT("case %d: the hand has the goal's rotation"), Case), Hand.GetRotation().Equals(Wanted.GetRotation(), 1e-4) || Hand.GetRotation().Equals(Wanted.GetRotation() * -1.0, 1e-4));
+        for (int32 B = 1; B < 5; ++B)
+            TestTrue(FString::Printf(TEXT("case %d: bone %d keeps its length"), Case, B), Pose[B].GetTranslation().Equals(Bind[B].GetTranslation(), 1e-6) && !Pose[B].ContainsNaN());
+        // Within the elbow's limits and off the clavicle's near end the goal is reached.
+        Far += FVector::Dist(Hand.GetLocation(), Goal) > 0.1;
+    }
+    AddInfo(FString::Printf(TEXT("goals not reached: %d of 200"), Far));
+    TestTrue(TEXT("nearly every goal within the arm's reach is reached"), Far <= 20);
+    // A goal out of reach: the hand ends towards it and nothing breaks.
+    TArray<FTransform> Pose = {FTransform::Identity, FTransform(FVector(0, 5, 0)), FTransform(FVector(0, 14, 0)), FTransform(FVector(0, 0, 28)), FTransform(FVector(0, 20, 16))};
+    const FVector Away(0, 300, 0);
+    FSCPoseLayers::SolveArm(Parents, 4, FTransform(Away), Pose);
+    const FVector End = FSCPoseLayers::ComponentSpace(Parents, Pose, 4).GetLocation();
+    TestTrue(TEXT("out of reach: along the line to the goal"), !End.ContainsNaN() && End.Y > 40 && FMath::Abs(End.X) < 1 && FMath::Abs(End.Z) < 1);
+    // A goal where the hand already is changes nothing but the rotation.
+    Pose = {FTransform::Identity, FTransform(FVector(0, 5, 0)), FTransform(FVector(0, 14, 0)), FTransform(FVector(0, 0, 28)), FTransform(FVector(0, 20, 16))};
+    const TArray<FTransform> Before = Pose;
+    FSCPoseLayers::SolveArm(Parents, 4, FSCPoseLayers::ComponentSpace(Parents, Pose, 4), Pose);
+    for (int32 B = 0; B < 5; ++B) TestTrue(TEXT("already there: the pose stands"), Pose[B].Equals(Before[B], 1e-4));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerPoseLayers, "SCBridge.Player.PoseLayers", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlayerPoseLayers::RunTest(const FString&)
+{
+    // The poses around a direction: three rows (up, level, down) of columns from right to left.
+    {
+        TArray<FVector2f> Grid;
+        for (float Pitch : {80.f, 0.f, -80.f})
+            for (float Yaw : {-90.f, 0.f, 90.f}) Grid.Emplace(FMath::DegreesToRadians(Yaw), FMath::DegreesToRadians(Pitch));
+        TArray<TPair<int32, float>, TInlineAllocator<4>> W;
+        auto Weight = [&](float Yaw, float Pitch, int32 Index) {
+            FSCPoseLayers::Around(Grid, FMath::DegreesToRadians(Yaw), FMath::DegreesToRadians(Pitch), W);
+            float Sum = 0, Found = 0;
+            for (const auto& P : W) { Sum += P.Value; Found += P.Key == Index ? P.Value : 0; }
+            TestTrue(TEXT("the weights add up to 1"), FMath::IsNearlyEqual(Sum, 1.f, 1e-4f));
+            return Found;
+        };
+        TestTrue(TEXT("straight ahead: the middle pose alone"), FMath::IsNearlyEqual(Weight(0, 0, 4), 1.f, 1e-4f));
+        TestTrue(TEXT("half way up"), FMath::IsNearlyEqual(Weight(0, 40, 1), 0.5f, 1e-3f));
+        TestTrue(TEXT("down and left"), FMath::IsNearlyEqual(Weight(45, -80, 8), 0.5f, 1e-3f));
+        TestTrue(TEXT("beyond the set: its edge"), FMath::IsNearlyEqual(Weight(170, 89, 2), 1.f, 1e-3f));
+    }
+    // A body with an eye on a spine and a weight joint. The eye looks along its own forward axis; the aim clip turns the spine
+    // (added to the pose below) and replaces the weight joint's place.
+    const FVector ForwardAxis = FSCClipSampling::SidecarPosition(FVector(0, 0, 1)).GetSafeNormal(), RightAxis = FSCClipSampling::SidecarPosition(FVector(1, 0, 0)).GetSafeNormal();
+    const FVector UpAxis = FSCClipSampling::SidecarPosition(FVector(0, -1, 0)).GetSafeNormal();
+    const FQuat Upright = FRotationMatrix::MakeFromXZ(ForwardAxis, UpAxis).ToQuat().Inverse(); // component X forward, Z up
+    const TMap<FString, int32> Bones = {{TEXT("Root"), 0}, {TEXT("Spine"), 1}, {TEXT("Eye"), 2}, {TEXT("Blend"), 3}};
+    const TArray<int32> Parents = {INDEX_NONE, 0, 1, 1};
+    const TArray<FTransform> Rest = {FTransform(Upright), FTransform(FVector(0, 0, 100)), FTransform(FVector(0, 0, 50)), FTransform::Identity};
+    const FQuat Pitch80(RightAxis, FMath::DegreesToRadians(80.0));
+    const bool bUp = (Pitch80.RotateVector(ForwardAxis) | UpAxis) > 0;
+    TSharedRef<FSCPlayerClip> Aim = MakeShared<FSCPlayerClip>(), Hands = MakeShared<FSCPlayerClip>();
+    Aim->Name = TEXT("aim");
+    Aim->Directional = FSCPlayerClip::EDirectional::Aim;
+    Aim->Frames = 8;
+    Aim->Duration = 8.f / 30;
+    FSCPlayerClip::FTrack Spine, Blend;
+    Spine.Bone = 1;
+    Blend.Bone = 3;
+    for (int32 Frame = 0; Frame < 9; ++Frame)
+    {
+        const FQuat Row = Frame < 3 ? (bUp ? Pitch80 : Pitch80.Inverse()) : Frame < 6 ? FQuat::Identity : (bUp ? Pitch80.Inverse() : Pitch80);
+        const FQuat Column(UpAxis, FMath::DegreesToRadians((Frame % 3 - 1) * 90.0));
+        const bool bLeft = (FQuat(UpAxis, 0.1).RotateVector(ForwardAxis) | RightAxis) < 0;
+        Spine.RotTimes.Add(float(Frame));
+        Spine.Rot.Add(FQuat4f((bLeft ? Column : Column.Inverse()) * Row));
+    }
+    Blend.PosTimes = {0};
+    Blend.Pos = {FVector3f(RightAxis * 100)};
+    Aim->Tracks = {Spine, Blend};
+    Hands->Name = TEXT("hands");
+    Hands->bAdditive = true;
+    FSCPlayerClip::FTrack Move;
+    Move.Bone = 0;
+    Move.PosTimes = {0};
+    Move.Pos = {FVector3f(10, 0, 0)};
+    Hands->Tracks = {Move};
+    FSCPlayerKit Kit;
+    Kit.PoseRig.DirectionJoint = TEXT("Eye");
+    Kit.PoseRig.HeadJoints = 1;
+    Kit.PoseRig.AimLayer = 10;
+    Kit.PoseRig.AimJoints = {{TEXT("Spine"), FSCPoseRig::ERule::Additive, FSCPoseRig::ERule::Excluded, true, false},
+                             {TEXT("Blend"), FSCPoseRig::ERule::Override, FSCPoseRig::ERule::Override, false, true}};
+    auto Overlay = [&](const TCHAR* Fragment, const TCHAR* Scope, int32 First, const TCHAR* Clip, bool bAdditive) {
+        FSCMotionOverlay& O = Kit.Overlays.AddDefaulted_GetRef();
+        O.Fragment = Fragment;
+        O.Scope = Scope;
+        O.FirstLayer = First;
+        FSCMotionLayer& L = O.Layers.AddDefaulted_GetRef();
+        L.Clip = Clip;
+        L.bAdditive = bAdditive;
+        L.BlendIn = 0.2f;
+    };
+    Overlay(TEXT("Idle"), TEXT("Hands"), 14, TEXT("hands"), true);
+    Kit.Overlays[0].WeightJoint = TEXT("Blend");
+    Overlay(TEXT("Idle"), TEXT("Aim"), 10, TEXT("aim"), false);
+    Overlay(TEXT("Move"), TEXT("Aim"), 10, TEXT("aim"), false);
+    FSCMotionState State;
+    State.Overlays = {1, 0, 2};
+    FSCPoseLayers Layers;
+    Layers.Init(Kit, {{TEXT("aim"), Aim}, {TEXT("hands"), Hands}}, Bones, Parents, Rest);
+    auto Look = [&](const TArray<FTransform>& Pose) { return FSCPoseLayers::ComponentSpace(Parents, Pose, 2).GetRotation().RotateVector(ForwardAxis); };
+    Layers.Advance(&State, TEXT("Idle"), 0);
+    TestEqual(TEXT("the first state plays at once"), Layers.AimWeight(), 1.f);
+    for (const FRotator& Wanted : {FRotator(0, 0, 0), FRotator(40, 0, 0), FRotator(-60, 0, 0), FRotator(0, 45, 0)})
+    {
+        // The body below leans: the aim pose is measured from it, and the head takes the rest.
+        TArray<FTransform> Pose = Rest;
+        Pose[1].SetRotation(FQuat(RightAxis, 0.2));
+        Layers.Apply(1, 13, Wanted.Vector(), Pose);
+        const double Off = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Look(Pose) | Wanted.Vector(), -1.0, 1.0)));
+        TestTrue(FString::Printf(TEXT("aim %s: %.2f deg off"), *Wanted.ToCompactString(), Off), Off < 8);
+        TestTrue(TEXT("a replaced joint has the clip's place"), FMath::IsNearlyEqual(FSCPoseLayers::AuthoredWeight(Pose[3]), 1.f, 1e-3f));
+        Layers.TurnHead(Wanted.Vector(), 1, Pose);
+        TestTrue(TEXT("the head looks there exactly"), Look(Pose).Equals(Wanted.Vector(), 1e-3));
+        Layers.Apply(14, MAX_int32, Wanted.Vector(), Pose);
+        TestTrue(TEXT("the hands count by their weight joint"), FMath::IsNearlyEqual(Pose[0].GetTranslation().X, 10.0, 1e-3));
+    }
+    TArray<FTransform> Pose = Rest;
+    Layers.Apply(14, MAX_int32, FVector::ForwardVector, Pose);
+    TestTrue(TEXT("weight joint at rest: no hands"), Pose[0].GetTranslation().IsNearlyZero());
+    Layers.Advance(&State, TEXT("Move"), 0.1f);
+    TestEqual(TEXT("the same clip in another fragment goes on"), Layers.AimWeight(), 1.f);
+    Layers.Advance(nullptr, NAME_None, 0.1f);
+    TestTrue(TEXT("nothing to play: it fades over its blend"), FMath::IsNearlyEqual(Layers.AimWeight(), 0.5f, 1e-3f));
+    Layers.Advance(nullptr, NAME_None, 0.2f);
+    TestEqual(TEXT("... and is gone"), Layers.AimWeight(), 0.f);
+    Layers.Advance(&State, TEXT("Idle"), 0.05f);
+    TestTrue(TEXT("back: it blends in"), FMath::IsNearlyEqual(Layers.AimWeight(), 0.25f, 1e-3f));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatActionRootMotion, "SCBridge.Seat.ActionRootMotion",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FSCSeatActionRootMotion::RunTest(const FString&)
@@ -459,7 +612,34 @@ bool FSCPlayerKitRig::RunTest(const FString&)
     const double EyeHeight = Leader->GetSocketLocation(FName(*Data->CameraBone)).Z - Floor.Z;
     AddInfo(FString::Printf(TEXT("camera joint height above the capsule floor: %.1f cm"), EyeHeight));
     TestTrue(TEXT("camera joint at standing eye height (feet on the capsule floor)"), EyeHeight > 140 && EyeHeight < 200);
-    for (int32 Slot = 0; Slot < FMath::Min(2, C->Body->NumSlots()); ++Slot)
+    // Both hands on the weapon as the game holds it, wherever the player looks: the right one carries it, the left one is
+    // at the weapon's own joint for it, and the eye looks along the view.
+    APlayerController* Controller = World->SpawnActor<APlayerController>();
+    if (!TestNotNull(TEXT("controller"), Controller)) return false;
+    Controller->Possess(C);
+    auto CheckHands = [&](int32 Slot) {
+        const FSCPlayerWeapon* W = C->Body->SlotWeapon(Slot);
+        const FSCPlayerAnimator& Animator = C->Body->GetAnimator();
+        const FSCPoseRig::FGrip* Grip = Data->PoseRig.Grips.FindByPredicate([&](const FSCPoseRig::FGrip& G) { return G.WeaponJoint == Data->HandPortFor(*W)->AttachBone; });
+        const FSCInstanceHelpers* Helpers = Kit->InstanceHelpers.Find(W->ChildId);
+        const FString* Name = Grip && Helpers ? Grip->Helpers.FindByPredicate([&](const FString& H) { return Helpers->Frames.Contains(H); }) : nullptr;
+        for (float Pitch : {0.f, 45.f, -45.f, 0.f})
+        {
+            Controller->SetControlRotation(FRotator(Pitch, C->GetActorRotation().Yaw, 0));
+            for (int32 Frame = 0; Frame < 3; ++Frame) C->Body->Step(1.f / 60);
+            TestTrue(TEXT("looking up and down"), FMath::IsNearlyEqual(FRotator::NormalizeAxis(C->GetViewRotation().Pitch), double(Pitch), 0.01));
+            AddInfo(FString::Printf(TEXT("%s pitch %.0f: hands %.3f cm off their targets"), *W->Entity, C->GetViewRotation().Pitch, Animator.GetLayers().LimbError()));
+            TestTrue(TEXT("a held weapon has an aim pose"), Animator.GetLayers().AimWeight() > 0.99f);
+            TestTrue(TEXT("hands on their targets"), Animator.GetLayers().LimbError() >= 0 && Animator.GetLayers().LimbError() < 1.5f);
+            if (!Name) continue;
+            const FTransform Wanted = Helpers->Frames[*Name] * Kit->InstanceAnchors[W->ChildId]->GetRelativeTransform() * Animator.ComponentSpace(Animator.Bone(Grip->WeaponJoint));
+            const FTransform Hand = Animator.ComponentSpace(Animator.Bone(TEXT("LeftHand")));
+            AddInfo(FString::Printf(TEXT("... left hand %.3f cm and %.2f deg from %s"), FVector::Dist(Hand.GetLocation(), Wanted.GetLocation()),
+                                    FMath::RadiansToDegrees(Hand.GetRotation().AngularDistance(Wanted.GetRotation())), **Name));
+            TestTrue(TEXT("left hand at the weapon's own joint"), FVector::Dist(Hand.GetLocation(), Wanted.GetLocation()) < 1.5);
+        }
+    };
+    for (int32 Slot = 0; Slot < C->Body->NumSlots(); ++Slot)
     {
         const FSCPlayerWeapon* W = C->Body->SlotWeapon(Slot);
         const FName Stow(*W->StowPort.AttachBone), Hand(*Data->HandPortFor(*W)->AttachBone);
@@ -474,12 +654,45 @@ bool FSCPlayerKitRig::RunTest(const FString&)
         TestEqual(TEXT("armed"), C->Body->GetWeaponState(), ESCWeaponState::Armed);
         for (int32 Frame = 0; Frame < 30; ++Frame) C->Body->Step(1.f / 60);
         AddInfo(FString::Printf(TEXT("%s armed: %s"), *W->Entity, *C->Body->Describe()));
+        CheckHands(Slot);
+        const double Start = FPlatformTime::Seconds();
+        for (int32 Frame = 0; Frame < 100; ++Frame) C->Body->Step(1.f / 60);
+        AddInfo(FString::Printf(TEXT("%s: a body step takes %.0f us"), *W->Entity, (FPlatformTime::Seconds() - Start) * 1e4));
         TestTrue(TEXT("holster accepted"), C->Body->RequestSlot(Slot));
         TestEqual(TEXT("in hand during the deselect"), C->Body->WeaponParentBone(Slot), Hand);
         for (int32 Frame = 0; Frame < 300 && C->Body->GetWeaponState() != ESCWeaponState::Unarmed; ++Frame) C->Body->Step(1.f / 60);
         TestEqual(TEXT("unarmed"), C->Body->GetWeaponState(), ESCWeaponState::Unarmed);
         TestEqual(TEXT("back on the stow joint after the deselect"), C->Body->WeaponParentBone(Slot), Stow);
         TestTrue(TEXT("anchor really back on the stow frame"), AttachedTo(Anchor, Leader, Stow) && Anchor->GetAttachSocketName() != Hand);
+    }
+    // From one weapon to the next, and to an empty hand, no hand jumps: what has ended fades, what begins covers it.
+    const int32 LastSlot = C->Body->NumSlots() - 1;
+    for (const TPair<int32, int32>& Swap : {TPair<int32, int32>(0, 1), {1, 0}, {0, LastSlot}, {LastSlot, 0}, {0, 0}})
+    {
+        if (LastSlot < 1) break;
+        C->Body->RequestSlot(Swap.Key);
+        for (int32 Frame = 0; Frame < 300 && C->Body->GetWeaponState() != ESCWeaponState::Armed; ++Frame) C->Body->Step(1.f / 60);
+        for (int32 Frame = 0; Frame < 30; ++Frame) C->Body->Step(1.f / 60);
+        C->Body->RequestSlot(Swap.Value); // its own slot: holster only
+        const FSCPlayerAnimator& Animator = C->Body->GetAnimator();
+        const int32 Hands[] = {Animator.Bone(TEXT("LeftHand")), Animator.Bone(TEXT("RightHand"))};
+        FVector Before[] = {Animator.ComponentSpace(Hands[0]).GetLocation(), Animator.ComponentSpace(Hands[1]).GetLocation()};
+        double Farthest = 0;
+        for (int32 Frame = 0; Frame < 150; ++Frame)
+        {
+            C->Body->Step(1.f / 60);
+            for (int32 H = 0; H < 2; ++H)
+            {
+                const FVector Now = Animator.ComponentSpace(Hands[H]).GetLocation();
+                Farthest = FMath::Max(Farthest, FVector::Dist(Now, Before[H]));
+                Before[H] = Now;
+            }
+        }
+        AddInfo(FString::Printf(TEXT("slot %d to %d: a hand moves at most %.1f cm in a frame"), Swap.Key + 1, Swap.Value + 1, Farthest));
+        TestTrue(TEXT("no jump of a hand between two weapons"), Farthest < 40);
+        TestEqual(TEXT("the swap has ended"), C->Body->GetWeaponState(), Swap.Key == Swap.Value ? ESCWeaponState::Unarmed : ESCWeaponState::Armed);
+        if (C->Body->GetWeaponState() == ESCWeaponState::Armed) C->Body->RequestSlot(C->Body->GetActiveSlot());
+        for (int32 Frame = 0; Frame < 150; ++Frame) C->Body->Step(1.f / 60);
     }
     // Queued swap with long frames (review #10): animator one-shot time and state machine clock agree.
     if (C->Body->NumSlots() > 1)

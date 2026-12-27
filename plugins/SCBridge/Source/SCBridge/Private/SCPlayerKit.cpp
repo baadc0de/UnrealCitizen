@@ -52,6 +52,77 @@ FString GripHelper(const FObj& Grip)
 {
     return Str(Grip, TEXT("optionalHelper"));
 }
+TArray<FSCMotionLayer> ParseLayers(const FObj& Entry)
+{
+    TArray<FSCMotionLayer> Out;
+    for (const auto& V : Arr(Entry, TEXT("layers")))
+    {
+        if (V->Type != EJson::Object) continue;
+        const FObj L = V->AsObject();
+        FSCMotionLayer Layer;
+        Layer.Clip = FName(*Str(L, TEXT("clip")));
+        Layer.BlendSpace = FName(*Str(L, TEXT("blend_space")));
+        Layer.bAdditive = Bool(L, TEXT("additive"));
+        Layer.bMissing = Bool(L, TEXT("missing"));
+        Layer.bLoop = Bool(L, TEXT("loop"));
+        Layer.Speed = Num(L, TEXT("speed"), 1);
+        Layer.BlendIn = Num(L, TEXT("blend_in"), 0);
+        Layer.BlendOut = Num(L, TEXT("blend_out"), 0);
+        Layer.Weight = Num(L, TEXT("weight"), 1);
+        Layer.StartTime = Num(L, TEXT("start_time"), 0);
+        Layer.ExitTime = Num(L, TEXT("exit_time"), 0);
+        Layer.Layer = int32(Num(L, TEXT("layer"), 0));
+        const TSharedPtr<FJsonValue> Mask = L->TryGetField(TEXT("joint_mask"));
+        Layer.HasJointMask = Mask.IsValid() && !Mask->IsNull();
+        Out.Add(Layer);
+    }
+    return Out;
+}
+/** The `value` of a procedural's parameter Name, "" when it has none. */
+FString Parameter(const FObj& Procedural, const TCHAR* Name)
+{
+    for (const auto& V : Arr(Obj(Procedural, TEXT("params")), TEXT("children")))
+        if (V->Type == EJson::Object && Str(V->AsObject(), TEXT("name")) == Name) return Str(Obj(V->AsObject(), TEXT("attributes")), TEXT("value"));
+    return FString();
+}
+FSCMotionOverlay ParseOverlay(const FObj& Entry)
+{
+    FSCMotionOverlay Out;
+    Out.Fragment = FName(*Str(Entry, TEXT("fragment")));
+    Out.Scope = FName(*Str(Entry, TEXT("scope")));
+    Out.FirstLayer = int32(Num(Entry, TEXT("first_layer"), 0));
+    Out.Layers = ParseLayers(Entry);
+    for (const auto& V : Arr(Entry, TEXT("procedurals")))
+        if (V->Type == EJson::Object && Str(V->AsObject(), TEXT("type")) == TEXT("IKLayerWeight"))
+        {
+            Out.WeightJoint = Parameter(V->AsObject(), TEXT("ControlJoint"));
+            Out.WeightLayer = FCString::Atoi(*Parameter(V->AsObject(), TEXT("ScopeLayer")));
+            Out.bInvertWeight = Parameter(V->AsObject(), TEXT("Invert")).ToBool();
+        }
+    return Out;
+}
+FSCPoseRig ParsePoseRig(const FObj& Rig)
+{
+    FSCPoseRig Out;
+    auto Rule = [](const FString& Name) {
+        return Name == TEXT("override") ? FSCPoseRig::ERule::Override : Name == TEXT("additive") ? FSCPoseRig::ERule::Additive : FSCPoseRig::ERule::Excluded;
+    };
+    const FObj Aim = Obj(Rig, TEXT("aim_poses"));
+    Out.DirectionJoint = Str(Aim, TEXT("direction_joint"));
+    Out.HeadJoints = int32(Num(Aim, TEXT("head_joints"), 0));
+    Out.AimLayer = int32(Num(Aim, TEXT("layer"), 0));
+    for (const auto& V : Arr(Aim, TEXT("joints")))
+        if (const FObj J = V->Type == EJson::Object ? V->AsObject() : FObj())
+            Out.AimJoints.Add({Str(J, TEXT("joint")), Rule(Str(J, TEXT("rotation"))), Rule(Str(J, TEXT("position"))), Num(J, TEXT("primary"), 0) != 0,
+                               Bool(J, TEXT("skip_in_look"))});
+    for (const auto& V : Arr(Rig, TEXT("ik_targets")))
+        if (const FObj T = V->Type == EJson::Object ? V->AsObject() : FObj())
+            Out.Targets.Add({Str(T, TEXT("solver")), Str(T, TEXT("root")), Str(T, TEXT("end_effector")), Str(T, TEXT("target")), Str(T, TEXT("weight"))});
+    for (const auto& V : Arr(Rig, TEXT("grips")))
+        if (const FObj G = V->Type == EJson::Object ? V->AsObject() : FObj())
+            Out.Grips.Add({Str(G, TEXT("weapon_joint")), Strings(G, TEXT("helpers")), Strings(G, TEXT("targets"))});
+    return Out;
+}
 } // namespace
 
 bool FSCFlashlight::Parse(const FObj& Entry, FSCFlashlight& Out, FString& Error)
@@ -151,6 +222,13 @@ FSCItemPort FSCPlayerKit::ParsePort(const FObj& O)
     P.Offset = FSCMeshes::PortOffset(O);
     return P;
 }
+bool FSCMotionOverlay::PlaysAs(const FSCMotionOverlay& Other) const
+{
+    if (Scope != Other.Scope || Layers.Num() != Other.Layers.Num()) return false;
+    for (int32 I = 0; I < Layers.Num(); ++I)
+        if (Layers[I].Clip != Other.Layers[I].Clip || Layers[I].BlendSpace != Other.Layers[I].BlendSpace) return false;
+    return true;
+}
 bool FSCPlayerKit::Parse(const FString& SceneJson, const FString& PackageDir, FSCPlayerKit& Out, FString& Error)
 {
     Out = FSCPlayerKit();
@@ -214,13 +292,13 @@ bool FSCPlayerKit::Parse(const FString& SceneJson, const FString& PackageDir, FS
         Weapon.Size = int32(Num(W, TEXT("size"), 0));
         Weapon.StowPort = ParsePort(Obj(W, TEXT("stow_port")));
         Weapon.MannequinTags = Strings(W, TEXT("mannequin_tags"));
-        // The first authored grip is the default carry: hand helper meets the hand port, off-hand helper takes
-        // the other hand (gripData.grips[0].handGrip / offHandGrip optionalHelper).
+        Weapon.MannequinTags.Append(Strings(W, TEXT("class_tags")));
+        // The first authored grip is the default carry: its helper meets the hand port (gripData.grips[0].handGrip). The
+        // other hand goes to a joint of the weapon that the rig names (FSCPoseRig::FGrip).
         const auto& Grips = Arr(Obj(W, TEXT("grip_data")), TEXT("grips"));
         if (!Grips.IsEmpty() && Grips[0]->Type == EJson::Object)
         {
             Weapon.HandGripHelper = GripHelper(Obj(Grips[0]->AsObject(), TEXT("handGrip")));
-            Weapon.OffHandGripHelper = GripHelper(Obj(Grips[0]->AsObject(), TEXT("offHandGrip")));
         }
         for (const auto& A : Arr(W, TEXT("fire_actions")))
         {
@@ -294,27 +372,8 @@ bool FSCPlayerKit::Parse(const FString& SceneJson, const FString& PackageDir, FS
             Fragment.Tags = Strings(F, TEXT("tags"));
             Fragment.FragTags = Strings(F, TEXT("frag_tags"));
             Fragment.QueryFragTags = Strings(F, TEXT("query_frag_tags"));
-            for (const auto& LV : Arr(F, TEXT("layers")))
-            {
-                if (LV->Type != EJson::Object) continue;
-                const FObj L = LV->AsObject();
-                FSCMotionLayer Layer;
-                Layer.Clip = FName(*Str(L, TEXT("clip")));
-                Layer.BlendSpace = FName(*Str(L, TEXT("blend_space")));
-                Layer.bAdditive = Bool(L, TEXT("additive"));
-                Layer.bMissing = Bool(L, TEXT("missing"));
-                Layer.bLoop = Bool(L, TEXT("loop"));
-                Layer.Speed = Num(L, TEXT("speed"), 1);
-                Layer.BlendIn = Num(L, TEXT("blend_in"), 0);
-                Layer.BlendOut = Num(L, TEXT("blend_out"), 0);
-                Layer.Weight = Num(L, TEXT("weight"), 1);
-                Layer.StartTime = Num(L, TEXT("start_time"), 0);
-                Layer.ExitTime = Num(L, TEXT("exit_time"), 0);
-                Layer.Layer = int32(Num(L, TEXT("layer"), 0));
-                const TSharedPtr<FJsonValue> Mask = L->TryGetField(TEXT("joint_mask"));
-                Layer.HasJointMask = Mask.IsValid() && !Mask->IsNull();
-                Fragment.Layers.Add(Layer);
-            }
+            Fragment.FirstLayer = int32(Num(F, TEXT("first_layer"), 0));
+            Fragment.Layers = ParseLayers(F);
             // Guards for data the animator does not evaluate yet (none occur in LIVE 4.10.2 kits): sequenced entries
             // (several entries on one layer, exit/start times) and joint masks. Reported once per fragment.
             TMap<int32, int32> PerLayer;
@@ -334,8 +393,15 @@ bool FSCPlayerKit::Parse(const FString& SceneJson, const FString& PackageDir, FS
                     bMasked ? TEXT(" joint mask (applied to every joint)") : TEXT("")));
             State.Fragments.Add(MoveTemp(Fragment));
         }
+        for (const auto& OV : Arr(S, TEXT("overlays")))
+            State.Overlays.Add(int32(OV->AsNumber()));
         Out.States.Add(MoveTemp(State));
     }
+    for (const auto& V : Arr(Motion, TEXT("overlays")))
+        Out.Overlays.Add(ParseOverlay(V->Type == EJson::Object ? V->AsObject() : FObj()));
+    for (FSCMotionState& State : Out.States)
+        State.Overlays.RemoveAll([&](int32 I) { return !Out.Overlays.IsValidIndex(I); });
+    Out.PoseRig = ParsePoseRig(Obj(Motion, TEXT("rig")));
     for (const auto& V : Arr(Player, TEXT("blend_spaces")))
     {
         if (V->Type != EJson::Object) continue;
@@ -467,15 +533,18 @@ const FSCItemPort* FSCPlayerKit::HandPortFor(const FSCPlayerWeapon& Weapon) cons
 TSet<FName> FSCPlayerKit::ReferencedClips() const
 {
     TSet<FName> Out;
+    auto Add = [&](const TArray<FSCMotionLayer>& Layers) {
+        for (const auto& L : Layers)
+        {
+            if (L.bMissing) continue;
+            if (!L.Clip.IsNone()) Out.Add(L.Clip);
+            if (const FSCBlendSpace* B = BlendSpaces.Find(L.BlendSpace))
+                for (const auto& E : B->Examples)
+                    if (!E.bMissing) Out.Add(E.Clip);
+        }
+    };
     for (const auto& S : States)
-        for (const auto& F : S.Fragments)
-            for (const auto& L : F.Layers)
-            {
-                if (L.bMissing) continue;
-                if (!L.Clip.IsNone()) Out.Add(L.Clip);
-                if (const FSCBlendSpace* B = BlendSpaces.Find(L.BlendSpace))
-                    for (const auto& E : B->Examples)
-                        if (!E.bMissing) Out.Add(E.Clip);
-            }
+        for (const auto& F : S.Fragments) Add(F.Layers);
+    for (const auto& O : Overlays) Add(O.Layers);
     return Out;
 }

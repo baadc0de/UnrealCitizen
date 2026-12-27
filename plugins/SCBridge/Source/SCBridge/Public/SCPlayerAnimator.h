@@ -1,10 +1,11 @@
 // WP-P2b: plain, unit-testable player animator (no UObjects). Samples body clip sidecars, 2-D Mannequin blend
 // spaces with phase-synchronised examples, cross-fades fragments with their exported blend times, layers additive
-// and one-shot (select/deselect) fragments, pins the root-motion joint, distributes view pitch over the spine and
-// solves the off-hand two-bone IK. Output: a local pose for the body skeleton (USCRigComponent::LocalPose).
+// and one-shot (select/deselect) fragments, pins the root-motion joint and lays the poses of a held weapon over it
+// (SCPoseLayers.h). Output: a local pose for the body skeleton (USCRigComponent::LocalPose).
 #pragma once
 #include "CoreMinimal.h"
 #include "SCPlayerKit.h"
+#include "SCPoseLayers.h"
 
 struct FReferenceSkeleton;
 
@@ -18,10 +19,16 @@ struct SCBRIDGE_API FSCPlayerClip
         TArray<float> RotTimes, PosTimes; // frames
         TArray<FQuat4f> Rot;
         TArray<FVector3f> Pos;
+        /** The channel at a frame, held before the first key and after the last; the channel must have a key. */
+        FQuat RotationAt(float Frame) const;
+        FVector PositionAt(float Frame) const;
     };
     FName Name;
     float Fps = 30, Frames = 0, Duration = 0;
     bool bAdditive = false, bCyclic = false;
+    /** A set of poses by direction, one per frame (the sidecar's `directional`), and not a motion. */
+    enum class EDirectional : uint8 { None, Aim, Look };
+    EDirectional Directional = EDirectional::None;
     TArray<FTrack> Tracks;
 
     /** BoneIndex maps a sidecar joint name to the body skeleton (INDEX_NONE: not routed). */
@@ -109,10 +116,10 @@ struct SCBRIDGE_API FSCAnimatorInput
     float IntentAngle = std::numeric_limits<float>::quiet_NaN();
     float PitchDegrees = 0; // view pitch, up positive
     float DeltaSeconds = 0;
-    /** Off-hand IK: weapon helper relative to the hand-port joint; Weight 0 disables. */
-    float OffHandWeight = 0;
-    int32 HandBone = INDEX_NONE, OffHandBone = INDEX_NONE;
-    FTransform OffHandTargetInHand = FTransform::Identity;
+    /** Where the other hand holds the weapon, relative to the weapon's joint, and the target joints it is written to
+     *  (none: the clips' own targets stand). */
+    FTransform Grip = FTransform::Identity;
+    TArray<int32, TInlineAllocator<2>> GripTargets;
 };
 
 class SCBRIDGE_API FSCPlayerAnimator
@@ -152,7 +159,7 @@ public:
      *  intended travel direction. Drives both the animation tag and the capsule's run speed. */
     bool CanRun(const FSCAnimatorInput& Input) const;
     float OneShotProgress() const;
-    float OneShotDuration() const { return OneShot.Fragment ? OneShot.Duration : 0.f; }
+    float OneShotDuration() const { return Running() ? OneShots.Last().Duration : 0.f; }
     /** Walk/run speeds (m/s) for a weapon: nominal forward speeds of the slowest / fastest speed tag. */
     void LocomotionSpeeds(const FString& WeaponChildId, bool bFirstPerson, float& Slow, float& Fast) const;
     /** Character facing in component space (the root-motion joint's native +Y). */
@@ -160,7 +167,7 @@ public:
     int32 Bone(const FString& Name) const;
     const TArray<int32>& PitchChain() const { return SpineChain; }
     FString Describe() const { return Debug; }
-    float LastOffHandError() const { return OffHandError; }
+    const FSCPoseLayers& GetLayers() const { return Layers; }
 
 private:
     struct FSource
@@ -176,13 +183,21 @@ private:
     {
         const FSCMotionFragment* Fragment = nullptr;
         float Time = 0, Duration = 0;
+        /** How far a layer has come in, and how much of it is left: at its end it holds its last frame and fades out. */
+        float In(const FSCMotionLayer& L) const { return L.BlendIn > 0 ? FMath::Clamp(FMath::Min(Time, Duration) / L.BlendIn, 0.f, 1.f) : 1.f; }
+        float Left(const FSCMotionLayer& L) const { return Time < Duration ? 1.f : L.BlendOut > 0 ? FMath::Max(0.f, 1 - (Time - Duration) / L.BlendOut) : 0.f; }
+        float Covers() const { return In(Fragment->Layers[0]); }
     };
     const FSCMotionState* ResolveState(const FSCAnimatorInput& Input, bool* bFastOut = nullptr) const;
     void SpeedTags(const FString& Weapon, const FString& Stance, bool bFirstPerson, FString& Slow, FString& Fast) const;
     const FSCMotionLayer* BaseLayer(const FSCMotionFragment& F) const;
     void EvaluateSource(FSource& S, const FSCAnimatorInput& Input, TArray<FTransform>& Out, bool bAdvance);
     void ApplyPitch(float Degrees);
-    void SolveOffHand(const FSCAnimatorInput& Input);
+    void AdvanceOneShots(float DeltaSeconds);
+    void PlayOneShotLayers();
+    bool Running() const { return !OneShots.IsEmpty() && OneShots.Last().Time < OneShots.Last().Duration; }
+    /** Writes where the weapon wants the other hand; the hold passes from one weapon to the next as the draw comes in. */
+    void PlaceGrip(const FSCAnimatorInput& Input);
     float Length(const FSCMotionFragment& F) const;
     const FSCPlayerClip* Clip(FName Name) const;
 
@@ -194,7 +209,12 @@ private:
     int32 RootMotion = INDEX_NONE;
     FVector ForwardCS = FVector::ForwardVector;
     TArray<FSource> Sources;
-    FOneShot OneShot;
-    float OffHandBlend = 0, OffHandError = -1;
+    TArray<FOneShot> OneShots; // the last one runs or fades out, the ones before it are being covered by it
+    FTransform Grip = FTransform::Identity; // the last weapon's, kept while its poses fade
+    TArray<int32, TInlineAllocator<2>> GripTargets;
+    FString GripWeapon;
+    TArray<int32> GripBones; // every joint a grip may be written to
+    TArray<FTransform> GripFrom, GripNow; // by GripBones: at the change of weapon, in the last frame
+    FSCPoseLayers Layers;
     FString Debug;
 };

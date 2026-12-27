@@ -215,10 +215,8 @@ or ship names in code.
 
 Built as specified, with these deviations (each decided from the data, not by eye):
 
-- **Off-hand IK** is implemented (two-bone, effector = the other hand port's joint, target = the first grip's
-  `offHandGrip.optionalHelper`) but **off by default** (`sc.Player.OffHandIK 1` enables it). The LIVE stocked
-  idle and locomotion clips author their `LWeapon_IKBlend` channel at 0 (and `LHand2Aim_IKBlend` at 1): the game
-  does not pull the off hand to the grip helper in these states, and doing so moves it back to the magazine well.
+- **Off-hand IK** was off, because it moved the wrong joint to the grip. Since 2026-12-27 the arms are solved as the
+  game does (`FSCPoseLayers`; "The hands on the weapon" below).
 - **Stow frame**: a bone port's joint is resolved first as a same-named helper on the port's owner item when that
   item is placed (the backpack carries `wep_stocked_attach_2/3_override`), else as the body joint. Rifles then sit
   upright on the backpack sides instead of inside it.
@@ -233,9 +231,30 @@ Built as specified, with these deviations (each decided from the data, not by ey
   `backward_left` movement option (same space with foot-lead variants of the diagonal clips) is not selected.
 - **Camera**: position at `camera_bone` (animated: bob included), orientation = control rotation only; the joint's
   animated rotation offset is not added (judged as motion sickness risk without a tested damping).
-- **Not done**: turn-in-place, jump/crouch clips beyond the crouch states the data resolves, aim poses (spine
-  pitch interim), frame cost within 10 % (see verification: the visible skinned body parts cost ~0.6 ms GPU and
+- **Not done**: turn-in-place, jump/crouch clips beyond the crouch states the data resolves, aim poses (done
+  2026-12-27, below), frame cost within 10 % (see verification: the visible skinned body parts cost ~0.6 ms GPU and
   ~1 ms render thread).
+
+### The hands on the weapon (2026-12-27)
+
+The body's clips alone leave the arms where a generic rifle would be. What fits them to the weapon is played by other
+scopes of the same Mannequin fragments, and by the animation-driven IK of the skeleton's parameters:
+
+1. **Data.** The exporter asks the motion queries with the weapon's class tags as well, resolves the scopes that the
+   controller gives tags of their own (`motion.overlays`), exports the `.aim` files as clips of poses, and passes on the
+   skeleton's rules (`motion.rig`). Fields: the export contract in the StarBreaker submodule.
+2. **Order of a frame.** Body layers, aim pose, head joints, hands' and arms' additive poses, the left hand's target from
+   the weapon's own joint, then the arms. Draw and holster clips sit on the controller's layer 12, between the aim pose
+   and the hands' poses. When a draw or holster has ended, its last frame fades over the layer's own blend-out time, and
+   a following one covers it over its blend-in time; the grip passes from one weapon to the next with it, and stays the
+   last weapon's while its poses fade. No hand moves more than 40 cm in a frame of 1/60 s then (kit test; 19 to 29 cm
+   measured, up to 70 cm while the ended clip was dropped at once).
+3. **Measure.** In the kit test every weapon of the default loadout is drawn and looked with 45 degrees up and down: both hands are
+   within 1.5 cm of their targets (measured: 0.2 mm) and the left hand is at the weapon's `L_IkGripTarget`.
+
+Left for a later step: the weapon's own motion in first person (bob from the walk, sway behind a turn, breathing, the
+pose offsets of a weapon), whose values come from each weapon's `proceduralAnimationRecord`; the wrist's share of a turn
+that the arm cannot reach; the recoil of the torso in third person.
 
 ### P2b round 2 status (look and correctness; evidence in `viewer/verification/WP-P2.md` "Round 2")
 

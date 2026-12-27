@@ -82,7 +82,9 @@ use std::{
 // 49: `texture_slots[].role` follows from the shader, the slot and the material's tokens, not from the file's name; more
 //     roles. WP-R5 texture roles.
 // 50: `texture_identity` and the derived smoothness follow from a normal map's alpha mips, not from `ddna` in its name.
-pub const CACHE_FORMAT_VERSION: u32 = 50;
+// 51: the player's `motion.overlays`, `states[].overlays`, `fragments[].first_layer` and `motion.rig`; `.aim` clips with
+//     `directional`; the motion of a weapon asked with its class tags. WP-P2 hands on the weapon.
+pub const CACHE_FORMAT_VERSION: u32 = 51;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.
