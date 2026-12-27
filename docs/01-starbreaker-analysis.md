@@ -119,3 +119,20 @@ is our interchange. Ordered by how much they block that path:
 | `RSI_Scorpius` | the whitepaper's worked example: 33‑bone gear rig, wings, canopy, asymmetric keys |
 | `DRAK_Cutlass_Black` | interior socpak, lights, doors/ramps (interior clips keyed per entity) |
 | `masculinedefault.chf` (via `chf to-glb`) | soft-skinned character path, face clips (later milestone) |
+
+## Upstream status
+
+The rest of this document is the state of 2026-10-15. This section is kept up to date by the sync (WP-D1, "The StarBreaker
+sync").
+
+- **Upstream's changes with us:** the pin holds all of upstream's `main` at `1ce32d1b` (0.4.0, 2026-12-20) since 2026-12-27.
+  What it brings that the viewer does not use yet: shader graphs translated from the game's shaders (an export option, off
+  here: a quarter more time for a Gladius and 1.5 % more data), light probes, fog, decal projectors.
+- **Our changes upstream:**
+
+| Pull request | Subject | State |
+| --- | --- | --- |
+| [#54](https://github.com/diogotr7/StarBreaker/pull/54) | Decomposed GLB export, animation catalogue, lights, collision, interior doors, player kit | merged 2026-11-13 |
+
+What we have beyond upstream (about 24,000 lines) goes there by subject: archive and loadout corrections; material slots,
+attachment frames and lights; interiors and their interactions; Mannequin and player kits; sound; the screens of panels.

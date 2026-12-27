@@ -171,6 +171,41 @@ bool FSCScreenFamily::RunTest(const FString&)
         TestEqual(TEXT("UIPlane: dark"), D.Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
         TestTrue(TEXT("UIPlane: split mesh"), D.bNonNanite);
     }
+    // Nor is one with monitor effects a face (the C2 pilot's HUD pane has HIGHTECH, an engineering screen LOWTECH): it
+    // draws its image over what is behind it, so without one it covers nothing.
+    for (const TCHAR* Effect : {TEXT("MONITOREFFECTS_LOWTECH"), TEXT("MONITOREFFECTS_HIGHTECH")})
+    {
+        FSCSubmaterial Sub = ScreenSub(TEXT("Panel"), TEXT("UIPlane"), true);
+        Sub.Json.ReplaceInline(TEXT("EMISSIVE_MAP"), Effect);
+        const FSCMaterialDesc D = FSCMaterialBuilder::Describe(Sub, nullptr);
+        const FString Where = FString(Effect) + TEXT(" UIPlane: ");
+        TestEqual(Where + TEXT("additive unlit"), FSCMaterialBuilder::ParentPath(D.Master, D.Blend, D.bTwoSided), UnlitMaster);
+        TestEqual(Where + TEXT("dark"), D.Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
+    }
+    // No authored Opacity: the export says 0, the engine's value, which only a pass that blends by it uses
+    // (`pass_opacity`). The Cutlass' screens and the C2's `invis` sheets are written so.
+    {
+        const auto Unauthored = [](const TCHAR* Family, bool bRenderToTexture, float Pass, bool bForward = false, bool bGlow = true)
+        {
+            FSCSubmaterial Sub = ScreenSub(TEXT("NoOpacity"), Family, bRenderToTexture, bForward);
+            if (!bGlow) Sub.Json.ReplaceInline(TEXT("0.08"), TEXT("0"));
+            Sub.Json.ReplaceInline(TEXT(R"({"name":"Opacity","value":"1"},)"), TEXT(""));
+            Sub.Json.ReplaceInline(TEXT(R"("opacity":1,)"), *FString::Printf(TEXT(R"("opacity":0,"pass_opacity":%g,)"), Pass));
+            return FSCMaterialBuilder::Describe(Sub, nullptr);
+        };
+        const FSCMaterialDesc Screen = Unauthored(TEXT("DisplayScreen"), true, 1.f);
+        TestEqual(TEXT("screen without Opacity: the screen master"), int32(Screen.Master), int32(ESCMaster::Screen));
+        TestEqual(TEXT("screen without Opacity: opaque"), int32(Screen.Blend), int32(ESCBlend::Opaque));
+        TestEqual(TEXT("decal without Opacity: drawn"), Unauthored(TEXT("MeshDecal"), false, 1.f).Scalars.FindRef(TEXT("Opacity"), -1.f), 1.f);
+        const FSCMaterialDesc Illum = Unauthored(TEXT("Illum"), false, 0.f);
+        TestEqual(TEXT("Illum without Opacity: translucent"), int32(Illum.Blend), int32(ESCBlend::Translucent));
+        TestEqual(TEXT("Illum without Opacity: nothing drawn"), Illum.Scalars.FindRef(TEXT("Opacity"), -1.f), 0.f);
+        // With the forward flag it takes another way: hidden without a glow, a glow card with one.
+        const FSCMaterialDesc Dark = Unauthored(TEXT("Illum"), false, 0.f, true, false);
+        TestTrue(TEXT("dark forward Illum without Opacity: hidden"), Dark.bHidden);
+        TestEqual(TEXT("dark forward Illum without Opacity: covers nothing"), FSCMaterialBuilder::ParentPath(Dark.Master, Dark.Blend, Dark.bTwoSided), UnlitMaster);
+        TestTrue(TEXT("glowing forward Illum without Opacity: a glow card"), Unauthored(TEXT("Illum"), false, 0.f, true).bGlowCard);
+    }
     {
         // A DisplayScreen without a render-to-texture slot draws its own exported image as before.
         const FSCMaterialDesc D = FSCMaterialBuilder::Describe(ScreenSub(TEXT("baked"), TEXT("DisplayScreen"), false, false, TEXT("active"), TEXT("tex/baked.png")), nullptr);

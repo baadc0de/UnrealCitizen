@@ -120,6 +120,27 @@ FMemorySource MixedMaterials()
 }
 
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderLightStyleFormats, "SCBridge.Reader.LightStyleFormats",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderLightStyleFormats::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":2,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture"},
+        "light_styles":{"1":{"samples_per_second":8,"samples":[[0.5,0.5,0.5],[1,1,1]]},
+        "2":{"speed":8,"keyframes":[[0.5],[1,1,1]]},"3":{"speed":null,"keyframes":[[0.25,0.5,1.0]]}}})"));
+    FSCSceneManifest Scene;
+    FString Error;
+    if (!TestTrue(TEXT("Read the scene"), FSCPackageReader::Read(Source, Scene, Error))) return false;
+    const FSCLightStyleWaveform* Legacy = Scene.LightStyles.Find(1);
+    const FSCLightStyleWaveform* Current = Scene.LightStyles.Find(2);
+    const FSCLightStyleWaveform* Constant = Scene.LightStyles.Find(3);
+    if (!TestTrue(TEXT("All waveform records read"), Legacy && Current && Constant)) return false;
+    TestEqual(TEXT("Authored speed"), Current->SamplesPerSecond, Legacy->SamplesPerSecond);
+    TestTrue(TEXT("Scalar key expanded to RGB"), Current->Samples == Legacy->Samples);
+    TestTrue(TEXT("Constant RGB key with no speed"), Constant->Samples == TArray<FVector3f>{FVector3f(0.25f, 0.5f, 1.0f)});
+    return true;
+}
+
 // WP-A1-4: a gear leg is a character of its own for the ship's controller, and a clip's fragment options name theirs.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderFragmentCharacters, "SCBridge.Rig.FragmentCharacters",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

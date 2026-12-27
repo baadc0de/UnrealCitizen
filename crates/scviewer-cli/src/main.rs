@@ -239,6 +239,9 @@ enum PlayerCommand {
         /// Put each kept weapon's default attachments (e.g. magazines) into the wearer's empty ports.
         #[arg(long)]
         spare_attachments: bool,
+        /// Include translated material shader graphs in the kit.
+        #[arg(long)]
+        shader_graphs: bool,
     },
     Loadouts {
         #[arg(long, default_value = "male", value_parser = ["male", "female"])]
@@ -260,6 +263,9 @@ enum MaterialArg {
 }
 #[derive(Args)]
 struct Options {
+    /// Include translated material shader graphs in a decomposed export.
+    #[arg(long)]
+    shader_graphs: bool,
     #[arg(long, default_value_t = GlbOptions::default().lod)]
     lod: u32,
     #[arg(long, default_value_t = GlbOptions::default().mip)]
@@ -288,6 +294,7 @@ struct Options {
 impl Options {
     fn options(&self, decomposed: bool) -> GlbOptions {
         GlbOptions {
+            shader_graphs: self.shader_graphs,
             lod: self.lod,
             mip: self.mip,
             materials: match self.materials {
@@ -496,15 +503,16 @@ pub(crate) fn main() -> Result<()> {
     )?;
     match cli.command {
         Command::Player { command } => match command {
-            PlayerCommand::Export { out, gender, loadout, weapons, spare_attachments } => write(
+            PlayerCommand::Export { out, gender, loadout, weapons, spare_attachments, shader_graphs } => write(
                 &out,
-                &session.export_player(
+                &session.export_player_with_shader_graphs(
                     &scviewer_core::PlayerRequest {
                         gender,
                         loadout,
                         weapons: (!weapons.is_empty()).then_some(weapons),
                         spare_attachments,
                     },
+                    shader_graphs,
                     None,
                 )?,
             )?,
