@@ -833,11 +833,11 @@ gear of the Gladius, for example, has no animation events; its fragment `Landing
   layer does; the triggers are in `audio.json`.
 - **Play.** The importer keeps an option's sounds (`FSCClipFragment::Sounds`). `PlayFragmentAt` starts those of the option it
   chose, each at its time: at the joint of the rig it plays on, else at that joint of the vehicle's own rig (some legs' parts
-  name a joint of the hull), else at the item it poses (a seat without that joint), else at the vehicle. A raw clip (the
-  viewer's list) ends the sounds of the parts that it moves and has those of the fragments that play it in that direction.
-  A fragment that is only held at an end is silent, and one that starts in the middle (a door turned around) leaves out the
-  sounds before it, but not those at its very start. An order repeated while the door moves or rests at its end (its sensor
-  does that) starts none again.
+  name a joint of the hull), else at the item it poses (a seat without that joint), else at the vehicle. A clip played by
+  itself (the viewer's list, `sc.Vehicle.Clip`) has only the sounds of its own animation events: which fragment's sounds
+  belong to it is not known then. A fragment that is only held at an end is silent, and one that starts in the middle (a door
+  turned around) leaves out the sounds before it, but not those at its very start. An order repeated while the door moves or
+  rests at its end (its sensor does that) starts none again.
 - **Its end.** A sound stops when the next entry of its layer starts or another fragment takes one of its scopes, as in the
   client (`StarCitizen.exe` 4.10.201.48085 sub_142c3ca00 starts the sound with the procedural clip, sub_142c3b2c0 ends it).
   172 of the ships' sounds have such a next entry, 41 of them would otherwise ring on for 0.2 to 3 s. It does not stop with

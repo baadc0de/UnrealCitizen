@@ -832,9 +832,6 @@ private:
     void StartFragmentSounds(const FSCClipFragment& Option, TConstArrayView<int32> Clips, USCRigComponent* Target, float SpeedScale = 1, double Skipped = 0);
     /** Whether one of the clips, played for these contexts, poses Rig. */
     bool PlaysClipsOn(TConstArrayView<int32> Clips, const TArray<FName>& Contexts, const USCRigComponent* Rig) const;
-    /** For a clip started by itself: ends the sounds of the parts that it moves, starts those of the fragments that play it in
-     *  this direction (none at speed 0, a snap). */
-    void StartClipSounds(int32 Index, float Speed, USCRigComponent* Target);
     void TickFragmentSounds(double DeltaSeconds);
     /** The rig that a fragment's sound is heard from. */
     USCRigComponent* FragmentSoundRig(const FSCFragmentSoundPlay& P) const;

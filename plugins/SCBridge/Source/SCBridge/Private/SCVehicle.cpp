@@ -397,7 +397,6 @@ bool ASCVehicle::PlayClip(FName Id)
     if (!ClipCatalog) return false;
     const int32 Index = ClipCatalog->Clips.IndexOfByPredicate([&](const FSCImportedClip& C) { return C.Id == Id; });
     if (!StartClip(Index, 1, false, false)) return false;
-    StartClipSounds(Index, 1, nullptr);
     ReconcileDoorStates(Index, nullptr, true);
     return true;
 }
@@ -406,14 +405,12 @@ bool ASCVehicle::SnapClip(FName Id, bool bLast)
     if (!ClipCatalog) return false;
     const int32 Index = ClipCatalog->Clips.IndexOfByPredicate([&](const FSCImportedClip& C) { return C.Id == Id; });
     if (!StartClip(Index, 1, true, bLast)) return false;
-    StartClipSounds(Index, 0, nullptr);
     ReconcileDoorStates(Index, nullptr, bLast);
     return true;
 }
 bool ASCVehicle::PlayClipAt(int32 Index, USCRigComponent* Target, float Speed)
 {
     if (!StartClip(Index, Speed, false, false, {}, Target)) return false;
-    StartClipSounds(Index, Speed, Target);
     ReconcileDoorStates(Index, Target, Speed > 0); // held at speed zero: its first frame, as a snap to it
 
     return true;
@@ -421,7 +418,6 @@ bool ASCVehicle::PlayClipAt(int32 Index, USCRigComponent* Target, float Speed)
 bool ASCVehicle::SnapClipAt(int32 Index, USCRigComponent* Target, bool bLast)
 {
     if (!StartClip(Index, 1, true, bLast, {}, Target)) return false;
-    StartClipSounds(Index, 0, Target);
     ReconcileDoorStates(Index, Target, bLast);
     return true;
 }
@@ -504,7 +500,12 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
     // A reproducible actor-local random stream makes option selection testable.
     bool Found = false;
     const bool bHold = Start == ESCFragmentStart::HoldFirst || Start == ESCFragmentStart::HoldLast;
-    TMap<int32, FVector2D> Spans; // of each clip started here: its seconds left out at the start, and those left to play
+    struct FSpan
+    {
+        double Skipped = 0, Rest = 0; // seconds of the clip left out at its start, and left to play
+        bool bGoesOn = false;         // it was on its way there, or at its end, already
+    };
+    TMap<int32, FSpan> Spans; // of the clips started here
     while (!Options.IsEmpty())
     {
         Options.Sort([](const FOption& A, const FOption& B) { return A.Key < B.Key; });
@@ -542,9 +543,11 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
         Indices.Sort();
         TOptional<double> Skipped; // seconds of the option left out at its start, by the clip that leaves out least
         double Rest = 0;           // and those left to play, by the clip that has most
-        auto Count = [&](const FVector2D& Span) {
-            Skipped = FMath::Min(Skipped.Get(Span.X), Span.X);
-            Rest = FMath::Max(Rest, Span.Y);
+        bool bGoesOn = true;       // all its clips do
+        auto Count = [&](const FSpan& Span) {
+            Skipped = FMath::Min(Skipped.Get(Span.Skipped), Span.Skipped);
+            Rest = FMath::Max(Rest, Span.Rest);
+            bGoesOn &= Span.bGoesOn;
         };
         for (int32 Index : Indices)
         {
@@ -575,6 +578,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
                     if (P.Clip == Index && AppliesTo(P, Target) && (!Same || P.Order > Same->Order)) Same = &P;
             constexpr double ShownCost = 1e-4; // rad + m over the clip's channels: the same pose to sampling precision
             const TCHAR* FromWhat = TEXT("begin");
+            FSpan Span;
             if (Start == ESCFragmentStart::CurrentPose && TargetBinding)
             {
                 const FSCImportedClip& C = ClipCatalog->Clips[Index];
@@ -582,6 +586,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
                 {
                     From = Same->Frame;
                     FromWhat = TEXT("playhead");
+                    Span.bGoesOn = Same->Speed * Speed > 0;
                 }
                 else
                 {
@@ -595,16 +600,18 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
                        ClipCatalog->Clips[Index].LastFrame, Speed, FromWhat);
             const FSCImportedClip& Clip = ClipCatalog->Clips[Index];
             const double Frames = From < 0 ? 0 : Speed > 0 ? From : Clip.LastFrame - From, PerSecond = FMath::Max(Clip.Fps * FMath::Abs(Speed), UE_SMALL_NUMBER);
-            Count(Spans.Add(Index, {Frames / PerSecond, (Clip.LastFrame - Frames) / PerSecond}));
+            Span.Skipped = Frames / PerSecond;
+            Span.Rest = (Clip.LastFrame - Frames) / PerSecond;
+            Count(Spans.Add(Index, Span));
             // Held at the start or the end of play: a fragment that plays its clip backwards (speed < 0) ends at frame 0.
             Found |= StartClip(Index, Speed, bHold, (Start == ESCFragmentStart::HoldLast) == (Speed >= 0), Selected.Scopes, Target, From, Selected.Contexts);
         }
         // An order repeated (a door sensor's) goes on with the sounds that it has, and one for the pose it shows already has none.
-        const bool bGoesOn = Start == ESCFragmentStart::CurrentPose && SpeedScale > 0 && FragmentSounds.ContainsByPredicate([&](const FSCFragmentSoundPlay& P) {
+        const bool bRepeated = bGoesOn && FragmentSounds.ContainsByPredicate([&](const FSCFragmentSoundPlay& P) {
             return P.Option == Selected.Key && P.bTargeted == (Target != nullptr) && P.TargetRig.Get() == Target;
         });
         // A pose that is only held takes the scopes in silence.
-        if (!bGoesOn) StartFragmentSounds(*Selected.Fragment, Indices, Target, bHold || Rest < 1e-3 ? 0 : SpeedScale, Skipped.Get(0));
+        if (!bRepeated) StartFragmentSounds(*Selected.Fragment, Indices, Target, bHold || Rest < 1e-3 ? 0 : SpeedScale, Skipped.Get(0));
         Options.RemoveAll([&](const FOption& O) { return Conflicts(Selected.Scopes, O.Scopes); });
     }
     if (Found)
@@ -846,8 +853,9 @@ void ASCVehicle::StartFragmentSounds(const FSCClipFragment& Option, TConstArrayV
     if (SpeedScale > 0)
         for (const FSCFragmentSound& Sound : Option.Sounds)
         {
-            const double Wait = Sound.Time / SpeedScale - Skipped;
-            if (Wait < 0 && Sound.Time > 0) continue;
+            const double Wait = Sound.Time / SpeedScale - Skipped, End = Sound.End / SpeedScale - Skipped;
+            const bool bEnds = Sound.End >= 0;
+            if ((Wait < 0 && Sound.Time > 0) || (bEnds && End <= 0)) continue;
             FSCFragmentSoundPlay& P = FragmentSounds.AddDefaulted_GetRef();
             P.Sound = Sound;
             P.Option = Option.OptionId.IsEmpty() ? Option.Json : Option.OptionId;
@@ -857,27 +865,9 @@ void ASCVehicle::StartFragmentSounds(const FSCClipFragment& Option, TConstArrayV
             P.TargetRig = Target;
             P.bTargeted = Target != nullptr;
             P.Wait = FMath::Max(Wait, 0.);
-            if (Sound.End >= 0) P.Left = (Sound.End - Sound.Time) / SpeedScale;
+            if (bEnds) P.Left = End - P.Wait;
         }
     UpdateTickEnabled();
-}
-void ASCVehicle::StartClipSounds(int32 Index, float Speed, USCRigComponent* Target)
-{
-    // A clip by itself takes the parts of the fragment options that play it, any part when none does.
-    const FSCClipFragment Any;
-    TArray<const FSCClipFragment*> Options;
-    for (const FSCClipFragment& X : ClipCatalog->Clips[Index].Fragments)
-        if (PlaysOn(X.Contexts, Target)) Options.Add(&X);
-    if (Options.IsEmpty()) Options.Add(&Any);
-    for (const FSCClipFragment* X : Options) StartFragmentSounds(*X, {Index}, Target, 0);
-    // It has the sounds of those that play it in this direction, of one option for each part.
-    TArray<const FSCClipFragment*> Started;
-    for (const FSCClipFragment* X : Options)
-    {
-        if (X->Sounds.IsEmpty() || X->Speed * Speed <= 0 || Started.ContainsByPredicate([&](const FSCClipFragment* S) { return Conflicts(S->Scopes, X->Scopes); })) continue;
-        StartFragmentSounds(*X, {Index}, Target, Speed / X->Speed);
-        Started.Add(X);
-    }
 }
 bool ASCVehicle::PlaysClipsOn(TConstArrayView<int32> Clips, const TArray<FName>& Contexts, const USCRigComponent* Rig) const
 {

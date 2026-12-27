@@ -273,13 +273,6 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
     Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Deploy"), Hull, -1);
     TestEqual(TEXT("a fragment played backwards is silent"), Num(), 0);
 
-    // A clip by itself has the sounds of the fragment that plays it in this direction, in its tempo.
-    Vehicle->ResetPose();
-    Vehicle->PlayClip(TEXT("Door"));
-    TestTrue(TEXT("forwards"), Num() == 3 && Find(TEXT("open")));
-    Vehicle->PlayClipAt(0, nullptr, -2);
-    TestTrue(TEXT("backwards, twice as fast"), Num() == 3 && Find(TEXT("shut")) && FMath::IsNearlyEqual(Find(TEXT("shut"))->Wait, 1.5, 1e-6));
-
     // A door sensor repeats its order: the sounds go on, none starts again, neither on the way nor at the end.
     auto Order = [&](const TCHAR* Tag) { Vehicle->PlayFragmentAt(TEXT("Gear"), Tag, Hull, 1, ESCFragmentStart::CurrentPose); };
     Vehicle->ResetPose();
@@ -304,6 +297,17 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
     TestTrue(TEXT("it goes on after the clip"), Vehicle->Playback.IsEmpty() && Vehicle->IsActorTickEnabled() && FMath::IsNearlyEqual(Find(TEXT("close"))->Left, 0.5, 1e-3));
     Vehicle->Tick(1);
     TestTrue(TEXT("until its end"), !Vehicle->IsActorTickEnabled() && Find(TEXT("close"))->Left < 0);
+    auto TurnedAround = [&](float End) {
+        Vehicle->ResetPose();
+        Clips[0].Fragments[1].Sounds[0].End = End;
+        Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Deploy"), Hull);
+        Vehicle->Tick(2);
+        Order(TEXT("Retract"));
+        const FSCFragmentSoundPlay* P = Find(TEXT("close"));
+        return P ? P->Left : -1;
+    };
+    TestTrue(TEXT("turned around in the middle: sooner"), FMath::IsNearlyEqual(TurnedAround(3), 1., 1e-3));
+    TestTrue(TEXT("over before the place where it turns: not at all"), TurnedAround(1.5f) < 0 && !Find(TEXT("close")) && Find(TEXT("shut")));
 
     // The whole vehicle's sounds and one rig's own replace each other where they pose the same rig.
     Vehicle->ResetPose();
@@ -319,28 +323,28 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
     Vehicle->Tick(0.1f);
     TestTrue(TEXT("at the seat"), At(TEXT("yoke")) == Seat && At(TEXT("chair")) == Seat);
 
-    // A clip by itself ends the sounds of the parts that it moves, also when it has none in this direction: the next order
-    // is a new one.
+    // A clip that something else played in between: the next order is a new one.
     auto Sit = [&] { Vehicle->PlayFragmentAt(TEXT("Seat"), TEXT("Deploy"), Seat, 1, ESCFragmentStart::CurrentPose); };
     Vehicle->ResetPose();
     Sit();
     Vehicle->Tick(5);
-    TestEqual(TEXT("the seat's sounds"), Num(), 2);
     Vehicle->PlayClipAt(2, nullptr, -1);
-    TestEqual(TEXT("ended by its clip"), Num(), 0);
     Vehicle->Tick(5);
     Sit();
-    TestTrue(TEXT("and there again"), Num() == 2 && !Find(TEXT("chair"))->bPosted);
-    Vehicle->SnapClipAt(2, Seat, false);
-    TestEqual(TEXT("ended by a snap"), Num(), 0);
-    // Two parts with one clip: the sounds of both.
+    TestTrue(TEXT("there again"), Num() == 2 && !Find(TEXT("chair"))->bPosted);
+
+    // Two parts with one clip: the sounds of both, once.
     FSCClipFragment Belt = Clips[2].Fragments[0];
     Belt.OptionId = TEXT("Belt");
     Belt.Scopes = {TEXT("Belt")};
     Belt.Sounds = {Sound(TEXT("belt"), TEXT("Chair"), 1)};
     Clips[2].Fragments.Add(Belt);
-    Vehicle->PlayClip(TEXT("Chair"));
+    Vehicle->ResetPose();
+    Sit();
     TestTrue(TEXT("one clip, two parts"), Num() == 3 && Find(TEXT("yoke")) && Find(TEXT("belt")));
+    Vehicle->Tick(2);
+    Sit();
+    TestTrue(TEXT("... repeated"), Num() == 3 && Find(TEXT("yoke"))->bPosted && Find(TEXT("belt"))->bPosted);
     Vehicle->Destroy();
     World->DestroyWorld(false);
     return true;
