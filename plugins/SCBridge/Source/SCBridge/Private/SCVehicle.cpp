@@ -287,7 +287,7 @@ TArray<int32> ASCVehicle::EligibleFragmentClips(FName Fragment, FName Tag, const
     TArray<int32> Out;
     if (!ClipCatalog) return Out;
     auto Matches = [&](const FSCClipFragment& F) {
-        return F.Fragment == Fragment && F.OptionWeight > 0 && (Tag.IsNone() ? F.WhenTags.IsEmpty() : F.HasTag(Tag)) &&
+        return F.Fragment == Fragment && F.OptionWeight > 0 && (Tag.IsNone() || F.Tags.Contains(Tag) || F.FragmentTags.Contains(Tag)) &&
                PlaysOn(F.Contexts, Target);
     };
     auto OwnPath = [](FString Path) {
@@ -370,7 +370,7 @@ void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target,
         auto Forward = [&](FName Tag) {
             // The fragment entry that plays this clip itself (EligibleFragmentClips' choice), not an alias naming another.
             const FSCClipFragment* F = Clip.Fragments.FindByPredicate([&](const FSCClipFragment& X) {
-                return X.Fragment == D.Fragment && X.OptionWeight > 0 && X.HasTag(Tag) &&
+                return X.Fragment == D.Fragment && X.OptionWeight > 0 && (X.Tags.Contains(Tag) || X.FragmentTags.Contains(Tag)) &&
                        (X.AnimationNames.Contains(Clip.Id) || !X.AnimationNames.ContainsByPredicate([&](FName Id) {
                            return ClipCatalog->Clips.ContainsByPredicate([&](const FSCImportedClip& Other) { return Other.Id == Id; });
                        }));
@@ -437,7 +437,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
     TArray<FOption> Options;
     const uint64 OrderBefore = NextOrder;
     auto Matches = [&](const FSCClipFragment& F) {
-        return F.Fragment == Fragment && F.OptionWeight > 0 && (Tag.IsNone() ? F.WhenTags.IsEmpty() : F.HasTag(Tag)) &&
+        return F.Fragment == Fragment && F.OptionWeight > 0 && (Tag.IsNone() || F.Tags.Contains(Tag) || F.FragmentTags.Contains(Tag)) &&
                PlaysOn(F.Contexts, Target);
     };
     // Geometries that share bone names bind each other's clips (the C2's hold and top lift doors): a rig plays the clips
@@ -1036,7 +1036,7 @@ int32 ASCVehicle::RestOnLandingGear()
     {
         const FSCImportedClip& C = ClipCatalog->Clips[Index];
         if (!C.Bindings.IsEmpty() && C.Fragments.ContainsByPredicate([](const auto& F) {
-                return F.Fragment == FName(TEXT("Landing_Gear")) && F.HasTag(TEXT("Compress"));
+                return F.Fragment == FName(TEXT("Landing_Gear")) && F.FragmentTags.Contains(FName(TEXT("Compress")));
             }))
             Posed += StartClip(Index, 1, true, true) ? 1 : 0;
     }

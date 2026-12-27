@@ -109,14 +109,14 @@ impl Keys {
         self.layers.iter().any(|l| l.contains_key(&b))
     }
 }
-/// An option that no scope of its controller chooses (an explicit empty `scopes`): the importer leaves it out.
+/// An option that the importer leaves out: no scope of its controller chooses it (an explicit empty `scopes`), or only in
+/// a state of the running game that nothing here sets (`when_tags`: a weapon's fire mode, a seat's `AI`).
 pub(super) fn never_chosen(f: &J) -> bool {
-    f["scopes"].as_array().is_some_and(Vec::is_empty)
+    f["scopes"].as_array().is_some_and(Vec::is_empty) || !arr(&f["when_tags"]).is_empty()
 }
 /// The clips the runtime plays for one fragment and tag on one instance (`ASCVehicle::PlayFragmentAt`): fragments named
 /// `fragment` that carry `tag` (in tags or fragment tags) with a positive option weight, on clips that bind the instance,
-/// never an alias (a fragment naming another existing clip's animation) nor one that waits for another tag (`when_tags`, a
-/// state of the running game); only the instance's own clips when it has any.
+/// never an alias (a fragment naming another existing clip's animation); only the instance's own clips when it has any.
 /// The candidates group into options (`guid`, else the fragment itself); of those that share a scope the runtime draws one
 /// by weight from an actor-local stream, which a pack cannot reproduce, so the heaviest option is taken (ties by key, the
 /// runtime's sort order), then the heaviest of those in other scopes. Each clip comes with whether it ends on its last keys (speed >= 0) or its first (played backwards).
@@ -154,7 +154,6 @@ pub(super) fn fragment_play<'a>(
         f["fragment"].as_str() == Some(fragment)
             && option_weight(f) > 0.
             && tagged
-            && arr(&f["when_tags"]).iter().all(|v| v.as_str() == Some(tag))
             && !alias
             && !never_chosen(f)
     };
