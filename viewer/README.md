@@ -1120,7 +1120,9 @@ blend-space parameters `MoveSpeed`/`TravelAngle`):
   place at the hip and at the eye, the sway behind a turn and the dip of a first step, the bob of the walk. It moves the joint that
   carries the weapon and the hands' targets, after the aim pose and before the arms are solved. Which clips play
   follows from the holder's state (hip or eye, standing, moving, sprinting, falling; first or third person).
-  `sc.Player.State` prints it (`motion=`). Not done yet: breathing, the push after a turn, the lean, the raise before a wall.
+  `sc.Player.State` prints it (`motion=`). Not done yet: the push after a turn, the lean, the raise before a wall.
+- `FSCWeaponBreath` (plain C++): the player's breath on the same joint, after that motion (`motion.breathing`): a rested player's,
+  the same for every weapon, smaller while aiming.
 
 - **Aim down sights (hold the right mouse button, `sc.FP.Aim 1|0`)**: a drawn weapon that has an aiming action with a
   time of its own (`aimAction.zoomTime`), in both views; the multitool and grenades have none. The sight line is the game's `ADS_align` helper (the helper the camera aligns to when a

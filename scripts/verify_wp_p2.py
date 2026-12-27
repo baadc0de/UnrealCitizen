@@ -122,6 +122,15 @@ def verify(path, required):
         rig = player['motion']['rig']
         assert rig['aim_poses']['direction_joint'] in joints and rig['aim_poses']['layer'] > 0
         assert rig['weapon_motion_joint'] in joints
+        breathing = player['motion']['breathing']
+        assert breathing['shoulder_joint'] in joints and breathing['style']['durationFromVO2']['points']
+        assert [e['max_stamina'] for e in breathing['exertions']] == sorted((e['max_stamina'] for e in breathing['exertions']), reverse=True)
+        for exertion in breathing['exertions']:
+            assert exertion['weapon']['joint'] == rig['weapon_motion_joint'], exertion['name']
+            for part in ('translation', 'rotation'):
+                for axis in ('curveX', 'curveY', 'curveZ'):
+                    points = exertion['weapon'][part][axis]['points']
+                    assert len(points) >= 6 and len(points) % 3 == 0, (exertion['name'], part, axis)
         for target in rig['ik_targets']:
             assert target['end_effector'] in joints, target
         armed_standing = 0

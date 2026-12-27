@@ -232,8 +232,7 @@ Built as specified, with these deviations (each decided from the data, not by ey
 - **Camera**: position at `camera_bone` (animated: bob included), orientation = control rotation only; the joint's
   animated rotation offset is not added (judged as motion sickness risk without a tested damping).
 - **Not done**: turn-in-place, jump/crouch clips beyond the crouch states the data resolves, aim poses (done
-  2026-12-27, below), frame cost within 10 % (see verification: the visible skinned body parts cost ~0.6 ms GPU and
-  ~1 ms render thread).
+  2026-12-27, below), frame cost within 10 % (met since Unreal Engine 6: +2.8 % on the same route, see verification §4).
 
 ### The hands on the weapon (2026-12-27)
 
@@ -273,7 +272,16 @@ scopes of the same Mannequin fragments, and by the animation-driven IK of the sk
 A sprint in first person shows no weapon most of the time: the game's data leave the aim layers empty then, and the weapon is where the
 body's sprint clip carries it. This was compared with the data, not with a recording of the game.
 
-Left for a later step: breathing (about 4 mm at the hip and 0.4 mm at the eye when rested); the push after a turn has ended, which only the
+### The breath (2026-12-27)
+
+The player's breath moves the same joint, after the weapon's own motion, in the weapon's axes and turning about the right shoulder
+(`FSCWeaponBreath`, `motion.breathing` in the export). It is the player's, not the weapon's: length and depth come from the style the
+player breathes in, the way from the curves of their breathing set-up. There is no stamina in our rules yet, so the player is always
+rested: 2.5 s in and 2.5 s out, a fifth of a full breath, each one up to a tenth deeper or shallower. Kit test: the pistol rises and sinks by 5.9 mm
+at the hip and 0.6 mm at the eye, the other weapons by 4.9 to 6.2 mm and 0.5 to 0.6 mm; the sight stays on the view's axis. The curves for a player out of breath are in the export too.
+Not done: holding the breath, the breath of the body itself, the turn of the view with it (about 0.2 degrees while aiming), its sound.
+
+Left for a later step: the push after a turn has ended, which only the
 sniper rifle has among these weapons; the lean, and the raise in front of a wall or a friend; the wrist's share of a turn that the arm cannot
 reach; the recoil of the torso in third person.
 
@@ -288,7 +296,7 @@ reach; the recoil of the torso in third person.
 - **Third-person E** reaches from the eye joint. Review fixes (Codex review of f60b36b) are listed per item
   in the verification.
 - **Not done**: `stop` run-to-idle spaces (the option is chosen by gait-phase frag tags `forward_hip` /
-  `backward_hip` the export does not explain), turn-in-place, frame cost within 10 %.
+  `backward_hip` the export does not explain), turn-in-place, frame cost within 10 % (met since Unreal Engine 6).
 
 ## Out of scope
 Firing, reload, ADS, recoil, zero-g / EVA, prone, ladders, seats, character

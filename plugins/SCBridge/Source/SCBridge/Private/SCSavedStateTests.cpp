@@ -429,6 +429,13 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
     Kit->PoseRig.DirectionJoint = TEXT("HeadCam");
     Kit->PoseRig.HeadJoints = 4;
     Kit->PoseRig.CarrierJoint = TEXT("Carrier");
+    Kit->Breathing.HalfSeconds = 2.5f;
+    Kit->Breathing.Depth = 0.2f;
+    Kit->Breathing.Pivot = TEXT("Shoulder");
+    Kit->Breathing.Place.Hip = 0.015f;
+    Kit->Breathing.Place.Curves[2].Points = {{-1, 0}, {0, 0}, {1, 0}};
+    Kit->Breathing.Turn.Eye = 0.0015f;
+    Kit->Breathing.Turn.Curves[0].Points = {{0, 1}};
     Kit->PoseRig.AimLayer = 10;
     Kit->PoseRig.AimJoints = {{TEXT("Hips"), FSCPoseRig::ERule::Additive, FSCPoseRig::ERule::Override, true, true}};
     Kit->PoseRig.Targets = {{TEXT("3BAS"), TEXT("Shoulder"), TEXT("Hand"), TEXT("HandTarget"), TEXT("HandBlend")}};
@@ -569,6 +576,7 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
     TestTrue(TEXT("what plays beside the fragment"), K.States[0].Overlays == TArray<int32>{0} && K.States[0].OverlaysAimed == TArray<int32>{0} && K.States[0].Fragments[0].FirstLayer == 12 && K.Overlays.Num() == 1 &&
                                                          K.Overlays[0].PlaysAs(Overlay) && K.Overlays[0].Fragment == TEXT("MotionIdle") && K.Overlays[0].FirstLayer == 14 &&
                                                          K.Overlays[0].WeightJoint == TEXT("Blend") && K.Overlays[0].WeightLayer == 1 && K.Overlays[0].bInvertWeight && K.Overlays[0].bAimBlend);
+    TestTrue(TEXT("the breathing"), K.Breathing == Kit->Breathing && K.Breathing.Depth == 0.2f);
     const FSCPoseRig& Rig = K.PoseRig;
     TestTrue(TEXT("the pose rig"), Rig.DirectionJoint == TEXT("HeadCam") && Rig.CarrierJoint == TEXT("Carrier") && Rig.HeadJoints == 4 && Rig.AimLayer == 10);
     TestTrue(TEXT("... its aim joint"), Rig.AimJoints.Num() == 1 && Rig.AimJoints[0].Joint == TEXT("Hips") && Rig.AimJoints[0].Rotation == FSCPoseRig::ERule::Additive &&

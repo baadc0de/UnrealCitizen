@@ -1,7 +1,8 @@
 // FSCWeaponMotion (SCWeaponMotion.h). The rules follow the game client (StarCitizen.exe 4.10.201.48085): composition
 // sub_144053990, sway sub_144051e70 / sub_144051360, bob sub_14404f2b0, pose sub_144052c00, which set-up counts
 // sub_145a0df30, the eye at the sights sub_145b9bd00. Left out: the push after a turn has ended (only the sniper rifle and the rifle's sights have one), the
-// lean, and the raise before a wall or a friend.
+// lean, and the raise before a wall or a friend. The breath: cycle sub_145cb7ed0 / sub_145cb8120, offset sub_145cc8fd0, the
+// turn about the shoulder sub_145b9c6c0. Left out: exertion, held breath, and what the breath does to the body and the view.
 #include "SCWeaponMotion.h"
 #include "SCClipCatalog.h"
 #include "Dom/JsonObject.h"
@@ -14,6 +15,8 @@ constexpr double FollowRate = 20, FollowJump = 0.1;
 constexpr float DeadTurn = 0.2f, FullTurn = 2.8f, TiltShare = 0.4f;
 // weapon_bob_override.maxSpeed: below it the bob follows the steps of the walk (m/s).
 constexpr float StepSpeed = 3.5f;
+// The breath: seconds from its size at the hip to the one at the eye, and by how much each one is deeper or shallower.
+constexpr float BreathToEye = 0.5f, BreathChance = 0.1f;
 // Ours: how long the weapon's place takes to fade once there is none (the weapon was put away), seconds.
 constexpr float PutAway = 0.2f;
 
@@ -39,6 +42,13 @@ FVector3f Vec(const FObj& O, const TCHAR* Key)
     const FObj V = Obj(O, Key);
     return FVector3f(Num(V, TEXT("x")), Num(V, TEXT("y")), Num(V, TEXT("z")));
 }
+void ParsePoints(const FObj& Curve, FSCWeaponMotionSet::FCurve& Out)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Points;
+    if (Curve && Curve->TryGetArrayField(TEXT("points"), Points))
+        for (const auto& P : *Points)
+            if (P->Type == EJson::Object) Out.Points.Add(FVector2f(Num(P->AsObject(), TEXT("x")), Num(P->AsObject(), TEXT("y"))));
+}
 void ParseCurves(const FObj& Entry, FSCWeaponMotionSet::FCurve (&Out)[3])
 {
     const TCHAR* const Names[] = {TEXT("xCurve"), TEXT("yCurve"), TEXT("zCurve")};
@@ -46,11 +56,7 @@ void ParseCurves(const FObj& Entry, FSCWeaponMotionSet::FCurve (&Out)[3])
     for (int32 I = 0; I < 3; ++I)
     {
         Out[I].Max = Num(Entry, Maxima[I]);
-        const TArray<TSharedPtr<FJsonValue>>* Points;
-        const FObj Curve = Obj(Obj(Entry, TEXT("curves")), Names[I]);
-        if (Curve && Curve->TryGetArrayField(TEXT("points"), Points))
-            for (const auto& P : *Points)
-                if (P->Type == EJson::Object) Out[I].Points.Add(FVector2f(Num(P->AsObject(), TEXT("x")), Num(P->AsObject(), TEXT("y"))));
+        ParsePoints(Obj(Obj(Entry, TEXT("curves")), Names[I]), Out[I]);
     }
 }
 FSCWeaponMotionSet::FPose ParsePose(const FObj& C)
@@ -193,6 +199,67 @@ void FSCWeaponMotionSet::Find(const TMap<FString, FString>& State, const FPose*&
         if (!Sway && !S.Sway.IsEmpty()) Sway = &S.Sway[0];
         if (!Bob && !S.Bob.IsEmpty()) Bob = &S.Bob[0];
     }
+}
+
+FVector FSCBreathingSet::FPart::At(float Phase, float Aimed) const
+{
+    return FVector(Curves[0].At(Phase), Curves[1].At(Phase), Curves[2].At(Phase)) * FMath::Lerp(Hip, Eye, Aimed);
+}
+FSCBreathingSet FSCBreathingSet::Parse(const FObj& Breathing)
+{
+    FSCBreathingSet Out;
+    const FObj Style = Obj(Breathing, TEXT("style"));
+    const TArray<TSharedPtr<FJsonValue>>* Exertions;
+    if (!Style || !Breathing->TryGetArrayField(TEXT("exertions"), Exertions)) return Out;
+    // The last degree of exertion that a rested player's stamina still falls under, as the client goes through them.
+    const float Stamina = Num(Style, TEXT("maxInputValue"), 1);
+    FObj Rested;
+    for (const auto& V : *Exertions)
+    {
+        const FObj E = V->Type == EJson::Object ? V->AsObject() : FObj();
+        if (Num(E, TEXT("max_stamina")) < Stamina) break;
+        Rested = E;
+    }
+    const FObj Weapon = Obj(Rested, TEXT("weapon"));
+    if (!Weapon) return Out;
+    auto Curve = [&](const TCHAR* Name, float X) {
+        FSCWeaponMotionSet::FCurve C;
+        ParsePoints(Obj(Style, Name), C);
+        return C.At(X);
+    };
+    const float Effort = Curve(TEXT("VO2FromInput"), Stamina);
+    Out.HalfSeconds = FMath::Clamp(Curve(TEXT("durationFromVO2"), Effort), Num(Style, TEXT("minDuration")), Num(Style, TEXT("maxDuration")));
+    Out.Depth = FMath::Min(FMath::Clamp(Curve(TEXT("volumeFromVO2"), Effort), Num(Style, TEXT("minVolume")), Num(Style, TEXT("maxVolume"))),
+                           Num(Rested, TEXT("max_fullness"), 1));
+    const float Scale = Num(Weapon, TEXT("additionalScale"), 1);
+    auto Part = [&](const TCHAR* Name, FPart& To) {
+        const FObj P = Obj(Weapon, Name);
+        To.Hip = Num(P, TEXT("magnitude")) * Scale;
+        To.Eye = Num(P, TEXT("magnitudeADS")) * Scale;
+        const TCHAR* const Names[] = {TEXT("curveX"), TEXT("curveY"), TEXT("curveZ")};
+        for (int32 I = 0; I < 3; ++I) ParsePoints(Obj(P, Names[I]), To.Curves[I]);
+    };
+    Part(TEXT("translation"), Out.Place);
+    Part(TEXT("rotation"), Out.Turn);
+    if (Bool(Weapon, TEXT("relativeToShoulder"))) Breathing->TryGetStringField(TEXT("shoulder_joint"), Out.Pivot);
+    return Out;
+}
+void FSCWeaponBreath::Advance(const FSCBreathingSet& Set, bool bAimed, float DeltaSeconds)
+{
+    if (Set.HalfSeconds <= 0 || DeltaSeconds <= 0) return;
+    Aimed = FMath::FInterpConstantTo(Aimed, bAimed ? 1.f : 0.f, DeltaSeconds, 1 / BreathToEye);
+    Way += DeltaSeconds / Set.HalfSeconds;
+    if (Way < 1) return;
+    Way = FMath::Frac(Way);
+    bOut = !bOut;
+    From = To;
+    if (bOut) To = Set.Depth * Noise.FRandRange(1 - BreathChance, 1 + BreathChance);
+}
+FTransform FSCWeaponBreath::Native(const FSCBreathingSet& Set, const FVector& Pivot) const
+{
+    const float Phase = (bOut ? 0.5f : 0.f) + Way / 2, Deep = FMath::Lerp(From, To, Way);
+    const FQuat Turned = FSCWeaponMotion::Turn(FMath::RadiansToDegrees(Set.Turn.At(Phase, Aimed) * Deep));
+    return FTransform(Turned, Set.Place.At(Phase, Aimed) * Deep + Pivot - Turned.RotateVector(Pivot));
 }
 
 void FSCWeaponMotion::FSmooth::FollowPlace(const FVector& Target, double DeltaSeconds)

@@ -465,6 +465,8 @@ bool FSCPlayerAnimator::Init(const FSCPlayerKit& InKit, const FReferenceSkeleton
     for (int32 B : GripBones) GripNow.Add(RefPose[B]);
     Layers.Init(*Kit, Clips, BoneIndex, Parents, RefPose);
     Motion.Reset();
+    Breath = FSCWeaponBreath();
+    BreathPivot = Bone(Kit->Breathing.Pivot);
     EyeShift = FVector::ZeroVector;
     return true;
 }
@@ -761,6 +763,12 @@ void FSCPlayerAnimator::MoveWeapon(const FSCAnimatorInput& Input, const FSCMotio
     const FTransform Offset = Motion.Local();
     Pose[Carrier].SetRotation((Offset.GetRotation() * Pose[Carrier].GetRotation()).GetNormalized());
     Pose[Carrier].AddToTranslation(Offset.GetTranslation());
+    // The breath moves it in its own axes, turning about the shoulder.
+    Breath.Advance(Kit->Breathing, Input.Aiming.bAimed, Input.DeltaSeconds);
+    FVector Pivot = FVector::ZeroVector;
+    if (BreathPivot != INDEX_NONE)
+        Pivot = FSCWeaponMotion::ToGame(FSCPoseLayers::ComponentSpace(Parents, Pose, Carrier).InverseTransformPosition(FSCPoseLayers::ComponentSpace(Parents, Pose, BreathPivot).GetTranslation()));
+    Pose[Carrier] = FSCWeaponMotion::ToJoint(Breath.Native(Kit->Breathing, Pivot)) * Pose[Carrier];
 }
 void FSCPlayerAnimator::PlaceGrip(const FSCAnimatorInput& Input)
 {

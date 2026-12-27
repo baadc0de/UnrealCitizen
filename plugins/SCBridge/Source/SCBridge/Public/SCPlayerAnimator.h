@@ -231,6 +231,8 @@ private:
     TArray<FTransform> GripFrom, GripNow; // by GripBones: at the change of weapon, in the last frame
     FSCPoseLayers Layers;
     FSCWeaponMotion Motion;
+    FSCWeaponBreath Breath;
+    int32 BreathPivot = INDEX_NONE;
     FVector EyeShift = FVector::ZeroVector;
     FString Debug;
 };

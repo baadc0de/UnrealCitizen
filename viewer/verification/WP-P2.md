@@ -251,6 +251,22 @@ uploads) but the cost is elsewhere: the mean is dominated by a bimodal frame-tim
 per-part cost. Next: an Unreal Insights capture of the body-on frames (render thread: skin-cache dispatch and
 the 14 follower proxies' dynamic-data updates), then merging the body parts into one skeletal mesh.
 
+### Again on Unreal Engine 6 (2026-12-27): within the budget
+
+The same route (`cutlass-armed-walkthrough.txt`), RTX 4090, D3D12, 1920x1080, off screen, no frame limit:
+
+```text
+SCRIPT_FRAMETIME tag=body-a       frames=776 frame_ms[mean=7.74 p50=7.76 p95=8.15] game_ms[mean=2.36] render_ms[mean=4.30 p50=4.30] gpu_ms[mean=7.40 p50=7.42]
+SCRIPT_FRAMETIME tag=capsule-only frames=798 frame_ms[mean=7.53 p50=7.52 p95=8.07] game_ms[mean=1.58] render_ms[mean=4.27 p50=4.25] gpu_ms[mean=7.21 p50=7.22]
+SCRIPT_FRAMETIME tag=body-b       frames=775 frame_ms[mean=7.74 p50=7.77 p95=8.22] game_ms[mean=2.39] render_ms[mean=4.32 p50=4.32] gpu_ms[mean=7.41 p50=7.42]
+```
+
+Body vs capsule-only: mean +2.8 % (0.21 ms). **PASS** for the 10 % budget. Outside, where the rest of the picture costs less, three
+alternating pairs of 8 s each: beside the ship 6.77 ms against 6.45 (+5 %), looking away from it 6.67 against 6.18 (+8 %). The two groups
+of fast and slow frames are gone: p95 is 0.4 to 0.6 ms above the median, with and without the body. The game thread pays 0.7 to 0.8 ms for the body,
+which does not show while the GPU sets the pace. The parts are not merged and nothing was done for this; the engine and the
+graphics interface are others than in round 2, and which of them it was has not been looked into.
+
 ## Tests (round 2)
 
 ```bash
@@ -283,7 +299,7 @@ degenerate faces, selectors, seam, 20 kit grids, seam measurement, 6 combined sp
 | Body shadows right, third person unaffected | **PASS (limit)** | away from walls identical to round 1; while a wall is in reach the body casts no shadow (engine first-person rule); `-26` third person |
 | TP E from the head | **PASS** | `p2r2-cutlass-18b-tp-bulkhead-prompt` |
 | Stop / turn-in-place | **not done** | see §3 |
-| Frame time within 10 % | **FAIL** | §4: +33 % mean, +9 % p50, +11 % GPU |
+| Frame time within 10 % | **FAIL**; **PASS** on Unreal Engine 6 | §4: +33 % mean, +9 % p50, +11 % GPU; on 2026-12-27 +2.8 % mean |
 
 ## Known defects after round 2 (most visible first)
 
@@ -294,7 +310,7 @@ degenerate faces, selectors, seam, 20 kit grids, seam measurement, 6 combined sp
    interior — see "Round 3" below.*
 2. **No body shadow while a wall is in reach** (first-person primitives cast none). A proper fix is the
    engine's world-space-representation pairing with `r.AllowStaticLighting=False` (project-wide).
-3. **Frame cost** (§4).
+3. **Frame cost** (§4). *Within the budget since Unreal Engine 6.*
 4. Third-person camera in tight spaces is pulled into the helmet (`-18b`, `-23`): presentation only.
 5. Turn-in-place and run-to-idle stops are not played; jump has no clip.
 6. Female kit unusable (exporter skin binds, unchanged).
