@@ -76,6 +76,27 @@ pub(crate) fn parse_localization(data: &[u8]) -> HashMap<String, String> {
         })
         .collect()
 }
+/// A loc key's text. The keys of `global.ini` may carry a `,P` suffix that the records leave out
+/// (`parse_localization` keeps it).
+pub(crate) fn localize(loc: &HashMap<String, String>, key: &str) -> Option<String> {
+    let k = key.trim().trim_start_matches('@').to_lowercase();
+    if k.is_empty() {
+        return None;
+    }
+    loc.get(&k).or_else(|| loc.get(&format!("{k},p"))).cloned()
+}
+/// The list an entity belongs to, by its item type and sub-type (`EItemType`, `EItemSubType` in its `AttachDef`).
+/// The Garage takes its fleet from "Ships" (`FSCGaragePolicy::IsFleetCandidate`): a salvageable wreck has a ship's type
+/// and name too, but no crew.
+fn category(item_type: &str, sub_type: &str, crewed: bool) -> &'static str {
+    match (item_type, sub_type) {
+        ("NOITEM_Vehicle", "Vehicle_Spaceship") if crewed => "Ships",
+        ("NOITEM_Vehicle", "Vehicle_GroundVehicle") => "Ground Vehicles",
+        ("WeaponGun" | "WeaponPersonal" | "WeaponMining" | "WeaponDefensive" | "WeaponAttachment", _) => "Weapons",
+        ("Turret" | "TurretBase" | "Missile" | "MissileLauncher" | "GroundVehicleMissileLauncher" | "Bomb" | "BombLauncher", _) => "Weapons",
+        _ => "Other",
+    }
+}
 pub(crate) fn normalize(path: &str) -> String {
     path.replace('\\', "/").trim_matches('/').to_owned()
 }
@@ -119,27 +140,30 @@ impl BrowserIndex {
         );
         let entities = loaded.index.with_dependent(|_, idx| -> Result<Vec<EntityHit>> {
             let db = idx.db;
-            let query = db.compile_rooted::<Value>("EntityClassDefinition.Components[SAttachableComponentParams].AttachDef.Localization.Name").optional()?;
+            let attach = |field: &str| db.compile_rooted::<Value>(&format!("EntityClassDefinition.Components[SAttachableComponentParams].AttachDef.{field}"));
+            let (name_key, item_type, sub_type) = (attach("Localization.Name")?, attach("Type")?, attach("SubType")?);
+            let crew = db.compile_rooted::<Value>("EntityClassDefinition.Components[SEntityComponentCrewManifestParams]")?;
             let mut entities = Vec::new();
             for record in db.records_by_type_name("EntityClassDefinition").filter(|r|db.is_main_record(r)) {
                 let full_name = db.resolve_string2(record.name_offset);
                 let name = full_name.rsplit('.').next().unwrap_or(full_name).to_owned();
-                let key = match query.as_ref().map(|q| db.query_single::<Value>(q, record).optional()).transpose() {
-                    Ok(value) => value.flatten().flatten(),
-                    Err(error) => { eprintln!("WARNING: skipping Localization.Name for {name}: {error}"); None }
+                let read = |query, field: &str| match db.query_single::<Value>(query, record).optional() {
+                    Ok(value) => match value.flatten() {
+                        Some(Value::String(s) | Value::Locale(s) | Value::Enum(s)) => s,
+                        None => "",
+                        Some(other) => { eprintln!("WARNING: skipping {field} for {name}: unexpected type {other:?}"); "" }
+                    },
+                    Err(error) => { eprintln!("WARNING: skipping {field} for {name}: {error}"); "" }
                 };
-                let display_name = match key {
-                    Some(Value::String(s) | Value::Locale(s)) => loc.get(&s.trim_start_matches('@').to_lowercase()).cloned(),
-                    None => None,
-                    Some(other) => { eprintln!("WARNING: skipping Localization.Name for {name}: unexpected type {other:?}"); None },
+                let display_name = localize(&loc, read(&name_key, "Localization.Name"));
+                let crewed = match db.query_no_references(&crew, record) {
+                    Ok(manifests) => !manifests.is_empty(),
+                    // The component is there and does not read: a ship stays in the list.
+                    Err(error) => { eprintln!("WARNING: the crew manifest of {name} does not read: {error}"); true }
                 };
-                let source = normalize(db.resolve_string(record.file_name_offset)).to_lowercase();
-                // TODO(WP-R1): replace inherited path-based categories with DataCore type metadata.
-                let category = if source.contains("entities/spaceships") { "Ships" }
-                    else if source.contains("entities/groundvehicles") { "Ground Vehicles" }
-                    else if source.contains("weapon") { "Weapons" } else { "Other" };
-                entities.push(EntityHit { name, guid: record.id.to_string(), geometry_path: idx.query_geometry_paths(record).0,
-                    category: category.into(), display_name });
+                let category = category(read(&item_type, "Type"), read(&sub_type, "SubType"), crewed);
+                entities.push(EntityHit { geometry_path: idx.query_geometry_paths(record).0, guid: record.id.to_string(),
+                    category: category.into(), display_name, name });
             }
             entities.sort_by(|a,b| (a.name.len(), &a.name).cmp(&(b.name.len(), &b.name)));
             Ok(entities)
@@ -223,5 +247,23 @@ mod tests {
         let l = parse_localization("\u{feff};comment\n#comment\n ItEm = A=B \n".as_bytes());
         assert_eq!(l.len(), 1);
         assert_eq!(l["item"], "A=B");
+    }
+    /// The records name a key without the `,P` that `global.ini` may give it; a key of its own wins over that one.
+    #[test]
+    fn a_name_is_found_by_a_key_with_the_p_suffix() {
+        let l = parse_localization("vehicle_NameA,P=Alpha\nvehicle_NameB=Beta\nvehicle_NameB,P=other\n".as_bytes());
+        assert_eq!(localize(&l, "@vehicle_NameA").as_deref(), Some("Alpha"));
+        assert_eq!(localize(&l, "@Vehicle_NameB").as_deref(), Some("Beta"));
+        assert_eq!(localize(&l, "@vehicle_NameC"), None);
+        assert_eq!(localize(&l, "@"), None);
+    }
+    /// The Garage offers "Ships": a wreck has a ship's type and is none.
+    #[test]
+    fn a_category_is_the_item_type_and_a_wreck_is_no_ship() {
+        assert_eq!(category("NOITEM_Vehicle", "Vehicle_Spaceship", true), "Ships");
+        assert_eq!(category("NOITEM_Vehicle", "Vehicle_Spaceship", false), "Other");
+        assert_eq!(category("NOITEM_Vehicle", "Vehicle_GroundVehicle", false), "Ground Vehicles");
+        assert_eq!(category("Missile", "Torpedo", false), "Weapons");
+        assert_eq!(category("Usable", "UNDEFINED", false), "Other");
     }
 }

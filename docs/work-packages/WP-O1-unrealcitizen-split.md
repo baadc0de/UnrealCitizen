@@ -167,13 +167,15 @@ fixes the same 229 vehicles; `skipped` holds one record, an AI Gladius whose cre
 environments always import from the archive through the local cache. The locally cooked ships and hangars (ignored)
 moved to `game/Content/SC`; the built effects (`/Game/SC/FX`, also ignored) are in both projects.
 
+**The entity index's names and categories** (`crates/scviewer-core/src/index.rs`, 2026-12-27; found by this research):
+a name is looked up with and without the `,P` suffix that some `global.ini` keys carry, as in the catalogue. The
+category, from which the Garage takes its fleet ("Ships"), is the item's own type and sub-type (`AttachDef.Type`,
+`SubType`), not its record's path. The salvageable wrecks have a ship's type and its name; they lack the component for
+a crew manifest (`SEntityComponentCrewManifestParams`) that every ship has, and so are no ships. A component that is
+there and does not read counts as there, with a warning.
+
 **Open (found by the research, not changed here):**
 
-- `parse_localization` (`crates/scviewer-core/src/index.rs`) keeps the `,P` suffix some `global.ini` keys carry, so
-  those keys never resolve in the entity index's display names; the catalogue looks keys up with and without it.
-  Fixing the parser changes the cached browser index (a cache-format bump re-exports every cached package).
-- `BrowserIndex::build` sets an entity's `category` from its record path (`entities/spaceships`): a path filter;
-  `AttachDef.SubType` is the data's answer.
 - Hangars without a place in data show their record name; ship fit by size (`sizeId` against `LandingPadSize` and
   `maxBoundingBoxSize`) is likely but not linked in data, so the menu does not filter hangars by the loaded ship.
 
