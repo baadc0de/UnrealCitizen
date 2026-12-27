@@ -234,7 +234,7 @@ struct FSCImportJob::FState
     {
         if (ReadTask.IsValid()) ReadTask.Wait();
         if (MaterialPrep.IsValid()) MaterialPrep.Wait();
-        if (CacheFlush.IsValid()) CacheFlush.Wait(); // or the worker would hold the cache's last reference and end it there
+        if (CacheFlush.IsValid()) CacheFlush.Wait(); // it writes with the cache that Options keep
         for (FMeshSlot& Slot : Slots)
         {
             if (Slot.Derive.IsValid()) Slot.Derive.Wait();
@@ -2168,8 +2168,9 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 UE_LOG(LogSCImport, Display, TEXT("ENTRANCE_WITHOUT_JOINT name=\"%s\" joint=%s"), *Entrance.Name, *Entrance.Joint);
         }
     // Everything that is cached has been written by now. A worker writes the index (0.2 s) while the rest is assembled.
+    // It gets a plain pointer: its future is ready before the worker lets go of what the task holds. Options keep the cache.
     if (!MeshCacheNamespace.IsEmpty())
-        CacheFlush = Async(EAsyncExecution::ThreadPool, [Cache = ProcessedCacheOf(Options)] { return Cache->Flush(); });
+        CacheFlush = Async(EAsyncExecution::ThreadPool, [Cache = ProcessedCacheOf(Options).Get()] { return Cache->Flush(); });
     co_await FPause();
     const double RoomStart = FPlatformTime::Seconds();
     FSCLightAreas::Apply(V); // after every light and placement exists, in the rest pose
