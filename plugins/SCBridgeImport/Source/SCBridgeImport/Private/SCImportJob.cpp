@@ -203,6 +203,7 @@ struct FSCImportJob::FState
     FSCImportMaterials Materials;
     TFuture<void> MaterialPrep;
     double MaterialStart = 0;
+    TFuture<bool> CacheFlush; // the processed cache's index, written while the actor is assembled
 
     TArray<FMeshSlot> Slots;
     int32 Current = 0;
@@ -233,6 +234,7 @@ struct FSCImportJob::FState
     {
         if (ReadTask.IsValid()) ReadTask.Wait();
         if (MaterialPrep.IsValid()) MaterialPrep.Wait();
+        if (CacheFlush.IsValid()) CacheFlush.Wait(); // or the worker would hold the cache's last reference and end it there
         for (FMeshSlot& Slot : Slots)
         {
             if (Slot.Derive.IsValid()) Slot.Derive.Wait();
@@ -488,7 +490,7 @@ bool FSCImportJob::HasPendingWorkers() const { return S->HasPendingWorkers(); }
 bool FSCImportJob::FState::HasPendingWorkers() const
 {
     auto Pending = [](const auto& Future) { return Future.IsValid() && !Future.IsReady(); };
-    if (Pending(ReadTask) || Pending(MaterialPrep)) return true;
+    if (Pending(ReadTask) || Pending(MaterialPrep) || Pending(CacheFlush)) return true;
     for (const FMeshSlot& Slot : Slots)
         if (Pending(Slot.Derive) || Pending(Slot.Prepare)) return true;
     return false;
@@ -2166,9 +2168,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 UE_LOG(LogSCImport, Display, TEXT("ENTRANCE_WITHOUT_JOINT name=\"%s\" joint=%s"), *Entrance.Name, *Entrance.Joint);
         }
     // Everything that is cached has been written by now. A worker writes the index (0.2 s) while the rest is assembled.
-    TFuture<bool> Committed;
     if (!MeshCacheNamespace.IsEmpty())
-        Committed = Async(EAsyncExecution::ThreadPool, [Cache = ProcessedCacheOf(Options)] { return Cache->Flush(); });
+        CacheFlush = Async(EAsyncExecution::ThreadPool, [Cache = ProcessedCacheOf(Options)] { return Cache->Flush(); });
     co_await FPause();
     const double RoomStart = FPlatformTime::Seconds();
     FSCLightAreas::Apply(V); // after every light and placement exists, in the rest pose
@@ -2176,15 +2177,6 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     co_await FPause();
     FSCDirt::MarkExterior(V); // exterior = outside every room, from the channels just set
     FSCDirt::Push(V->GetWorld());
-    // WP-I1-4: a usable is found by the geometry under its anchor (FindUsableTarget): its meshes stay its own.
-    for (const auto& [Anchor, Usable] : V->UsableTargets)
-        if (const USceneComponent* A = Anchor.Get())
-        {
-            TArray<USceneComponent*> Parts;
-            A->GetChildrenComponents(true, Parts);
-            for (USceneComponent* Part : Parts)
-                if (Part->IsA<UStaticMeshComponent>()) Part->ComponentTags.AddUnique(FSCInstancing::KeepTag);
-        }
     // After light areas and dirt set channels / custom data, before emissive proxies attach.
     co_await FPause();
     const FSCInstancingStats Instancing = Options.bInstanceRepeatedParts ? FSCInstancing::Consolidate(V, DeferredRegistration) : FSCInstancingStats();
@@ -2207,7 +2199,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         while (!Glow.Resume(co_await FSCSlicedStep::FDeadline())) co_await FPause();
     }
     if (EffectOnlySkipped) UE_LOG(LogSCImport, Display, TEXT("EFFECT_ONLY_PLACEMENTS skipped=%d"), EffectOnlySkipped);
-    while (Committed.IsValid() && !Committed.IsReady() && co_await FSCSlicedStep::FDeadline() > 0) co_await FSCSlicedStep::FNextFrame();
+    while (CacheFlush.IsValid() && !CacheFlush.IsReady() && co_await FSCSlicedStep::FDeadline() > 0) co_await FSCSlicedStep::FNextFrame();
     bLastSlice = true;
     co_await FSCSlicedStep::FNextFrame();
     // The last slice: from here on the actor is heard, found by others, and handed over in the same frame.
@@ -2226,7 +2218,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     Result.TotalSeconds = FPlatformTime::Seconds() - Start;
     if (!MeshCacheNamespace.IsEmpty())
     {
-        const bool bCommitted = Committed.Get();
+        const bool bCommitted = CacheFlush.Get();
         UE_LOG(LogSCImport, Display, TEXT("PROCESSED_CACHE meshes_hit=%d mesh_builds=%d collision_builds=%d manifest_written=%d nanite_streamable=%d nanite_demand_paged=%d"),
             Result.CachedMeshes, Result.MeshBuilds, Result.CollisionBuilds, bCommitted, CachedNaniteStreamable, CachedNaniteDemandPaged);
     }

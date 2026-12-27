@@ -282,14 +282,9 @@ private:
         for (const TSharedRef<ISCRpcExtension>& X : SCRpcExtensions::All()) X->Activity(World(), Busy, OutSpeed);
         if (const USCViewerSubsystem* V = Viewer())
         {
-            bool bAppearing = V->GetEnvironment() && V->GetEnvironment()->IsAppearing();
             for (const ASCVehicle* Vehicle : V->GetVehicles())
-                if (Vehicle)
-                {
-                    OutSpeed = FMath::Max(OutSpeed, Vehicle->GetVelocity().Size());
-                    bAppearing |= Vehicle->IsAppearing();
-                }
-            if (bAppearing) Out.Add(TEXT("appearing"));
+                if (Vehicle) OutSpeed = FMath::Max(OutSpeed, Vehicle->GetVelocity().Size());
+            if (V->IsAppearing()) Out.Add(TEXT("appearing"));
             if (const ASCFirstPersonCharacter* FP = V->GetFirstPerson()) OutSpeed = FMath::Max(OutSpeed, FP->GetVelocity().Size());
         }
         if (OutSpeed > 1.0) Out.Add(TEXT("moving"));

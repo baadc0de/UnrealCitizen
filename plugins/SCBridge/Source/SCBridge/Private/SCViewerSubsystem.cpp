@@ -428,6 +428,13 @@ bool USCViewerSubsystem::IsBusy() const
            (bEnvironmentPending && !EnvironmentAwaitsArchive()) || EnvJob.IsValid() || EnvExport.IsValid() || EnvParse.IsValid() ||
            EnvPlaceInTicks > 0 || (EnvLevel && !Environment.IsValid());
 }
+bool USCViewerSubsystem::IsAppearing() const
+{
+    if (Environment.IsValid() && Environment->IsAppearing()) return true;
+    for (const ASCVehicle* V : GetVehicles())
+        if (V && V->IsAppearing()) return true;
+    return false;
+}
 bool USCViewerSubsystem::StreamsPreparedTogether()
 {
     // The default is the serial order (owner, 2026-12-04): the environment alone, then the ship and the body, then the

@@ -879,7 +879,7 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
     if (StepIndex == INDEX_NONE)
     {
         // Start once a load finished (folder harness or archive), after the -SCCamera switch.
-        if (!S.GetVehicle() || S.IsBusy() || bWaiting || !Queue.IsEmpty() || (!Camera.IsEmpty() && !bCameraApplied)) return;
+        if (!S.GetVehicle() || S.IsBusy() || S.IsAppearing() || bWaiting || !Queue.IsEmpty() || (!Camera.IsEmpty() && !bCameraApplied)) return;
         StepIndex = 0;
         StepAt = Now + Script[0].Delay;
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT_START steps=%d %s"), Script.Num(), *Where(S));
@@ -899,8 +899,8 @@ void FSCViewerAutomation::TickScript(USCViewerSubsystem& S)
         const bool bOtherViewport = PtProbe && PtProbe->Watch(ViewportOf(S));
         const int64 Samples = PtProbe ? PtProbe->Samples.load() : -1, Target = PtProbe ? PtProbe->Target.load() : 1;
         // A ship or hangar still on its way (sc.Load leaves the old one in the picture until it is there; one more beside it,
-        // sc.Vehicle.Spawn, is hidden until it is placed): the wait starts over.
-        if (PtProbe && (bOtherViewport || S.IsBusy() || S.IsSpawningVehicles())) PtFramesBefore = PtProbe->Frames;
+        // sc.Vehicle.Spawn, is hidden until it is placed; both are drawn some frames after they are there): the wait starts over.
+        if (PtProbe && (bOtherViewport || S.IsBusy() || S.IsSpawningVehicles() || S.IsAppearing())) PtFramesBefore = PtProbe->Frames;
         // A count says nothing of whose image it is: the frames that were on their way when the wait began (or started over) can
         // still finish the previous one. What changed the view or the scene has restarted the count within one or two more; after
         // ten, a full count is this image's, also one that was finished before and never restarted.

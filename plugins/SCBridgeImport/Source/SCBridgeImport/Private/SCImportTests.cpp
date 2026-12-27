@@ -10,6 +10,7 @@
 #include "Misc/CommandLine.h"
 #include "SCImporter.h"
 #include "SCImportJob.h"
+#include "SCProcessedCache.h"
 #include "SCInstancing.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -24,6 +25,7 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
 #include "Misc/ScopeExit.h"
+#include "HAL/FileManager.h"
 #include "UObject/UObjectGlobals.h"
 
 namespace
@@ -439,8 +441,25 @@ bool FSCDeferredInstancingTest::RunTest(const FString&)
         Expected.Add(FTransform(Position));
         TestFalse(TEXT("source component is still unregistered"), Component->IsRegistered());
     }
+    // Two of the same under the anchors of usables (chairs): each is found by its own parts (FindUsableTarget).
+    TArray<UStaticMeshComponent*> Chairs;
+    for (int32 I = 0; I < 2; ++I)
+    {
+        auto* Anchor = NewObject<USceneComponent>(Vehicle);
+        Anchor->SetupAttachment(Vehicle->GetRootComponent());
+        Anchor->RegisterComponent();
+        Vehicle->UsableTargets.Add(Anchor);
+        auto* Chair = NewObject<UStaticMeshComponent>(Vehicle);
+        Vehicle->AddInstanceComponent(Chair);
+        Chair->SetupAttachment(Anchor);
+        Chair->SetStaticMesh(Mesh);
+        Chair->UpdateComponentToWorld();
+        Chairs.Add(Chair);
+        Parts.Add(Chair);
+    }
     const FSCInstancingStats Stats = FSCInstancing::Consolidate(Vehicle, Parts);
     TestEqual(TEXT("both placements were batched"), Stats.Consolidated, 2);
+    for (const UStaticMeshComponent* Chair : Chairs) TestTrue(TEXT("a usable's part stays a component"), IsValid(Chair));
     const auto* Instances = Vehicle->FindComponentByClass<UInstancedStaticMeshComponent>();
     if (TestNotNull(TEXT("resulting component"), Instances))
     {
@@ -558,6 +577,23 @@ bool FSCSlicedAssemblyTest::RunTest(const FString&)
         FSCImportJob Job(Assets.ToSharedRef(), Options);
         Drive(Job, StopAt);
         Gone(Job, *FString::Printf(TEXT("from assets, pause %d"), StopAt));
+    }
+    // With a processed cache, whose index a worker writes meanwhile: nobody holds the cache when a cancelled job is gone.
+    const FString Root = FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir() / TEXT("Tests") /
+        FString::Printf(TEXT("SlicedAssembly-%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    for (int32 StopAt = 1; StopAt <= Pauses; ++StopAt)
+    {
+        const auto Cache = MakeShared<FSCProcessedCache, ESPMode::ThreadSafe>(Root, 1 << 24);
+        {
+            FSCImportOptions Cached = Options;
+            Cached.ProcessedCache = Cache;
+            Cached.CacheArchiveBuild = TEXT("test");
+            FSCImportJob Job(Source, Cached);
+            Drive(Job, StopAt);
+            TestFalse(TEXT("no worker is left"), Job.HasPendingWorkers());
+        }
+        TestEqual(FString::Printf(TEXT("pause %d: the cache is the test's alone"), StopAt), Cache.GetSharedReferenceCount(), 1);
     }
     CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
     FSCImportJob Last(Assets.ToSharedRef(), Options);
