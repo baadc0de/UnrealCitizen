@@ -236,7 +236,7 @@ public:
     void ClearInput();
     /** Find a walkable surface and unoccupied capsule around a semantic spawn hint; standing first,
      *  crouched when only a crouched capsule fits (seats under canopies). */
-    bool ResolveSpawn(FVector Hint, FVector& CapsuleCentre, bool& bCrouched, const FSCSeatBox* Seat = nullptr) const;
+    bool ResolveSpawn(FVector Hint, FVector& CapsuleCentre, bool& bCrouched, const FSCSeatBox* Seat = nullptr, bool bOutside = false) const;
     bool ResolveSpawn(FVector Hint, FVector& CapsuleCentre) const { bool C; return ResolveSpawn(Hint, CapsuleCentre, C); }
 private:
     FSCCharacterProfile Profile;
@@ -298,8 +298,10 @@ private:
     friend class FSCLadderRuntime;
     TPimplPtr<FSCSeatRuntime> Seats;
     TPimplPtr<FSCLadderRuntime> Ladder;
-    bool FindCapsuleSpot(FVector Hint, double HalfHeight, FVector& Centre, const FSCSeatBox* Seat = nullptr) const;
-    bool Place(FVector Floor, const FSCSeatBox* Seat);
+    /** bOutside: a place beside the ship, on the ground: never on the ship, and clear of its hull also inside its physics
+     *  grid, whose volume reaches past the hull (under the Cutlass's tail booms). */
+    bool FindCapsuleSpot(FVector Hint, double HalfHeight, FVector& Centre, const FSCSeatBox* Seat = nullptr, bool bOutside = false) const;
+    bool Place(FVector Floor, const FSCSeatBox* Seat, bool bOutside = false);
     UFUNCTION() void CapsuleHit(UPrimitiveComponent* HitComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp,
                                FVector NormalImpulse, const FHitResult& Hit);
 };

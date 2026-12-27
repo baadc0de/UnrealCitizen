@@ -101,13 +101,24 @@ void FSCImportMaterials::Decode(const FSCPackageSource& Source, const FSCTexture
     TextureStats.DecodeSeconds = FPlatformTime::Seconds() - Start;
 }
 
-void FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warnings)
+bool FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warnings, double Deadline)
 {
     check(IsInGameThread());
     double Start = FPlatformTime::Seconds();
+    auto OutOfTime = [Deadline, bFirst = true]() mutable { // one object at least in every call, however late it is
+        const bool bStop = !bFirst && Deadline > 0 && FPlatformTime::Seconds() >= Deadline;
+        bFirst = false;
+        return bStop;
+    };
     Owner = Vehicle;
-    for (FSCDecodedTexture& D : Decoded)
+    while (NextTexture < Decoded.Num())
     {
+        if (OutOfTime())
+        {
+            TextureStats.CreateSeconds += FPlatformTime::Seconds() - Start;
+            return false;
+        }
+        FSCDecodedTexture& D = Decoded[NextTexture++];
         if (!D.Error.IsEmpty()) { ++TextureStats.Failed; Warnings.Add(D.Key.Path + TEXT(": ") + D.Error); continue; }
         if (!SampledKeys.Contains(D.Key)) continue; // mean-only: resolved in Decode
         TextureStats.Bytes += D.UploadBytes();
@@ -120,12 +131,19 @@ void FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warni
             ++TextureStats.Created;
         }
     }
+    if (!Decoded.IsEmpty()) TextureStats.CreateSeconds += FPlatformTime::Seconds() - Start;
     Decoded.Empty();
-    TextureStats.CreateSeconds = FPlatformTime::Seconds() - Start;
+    NextTexture = 0;
     Start = FPlatformTime::Seconds();
-    for (FSet& Set : Sets)
-        for (int32 I = 0; I < Set.Descs.Num(); ++I)
+    for (; NextSet < Sets.Num(); ++NextSet, NextDesc = 0)
+        for (FSet& Set = Sets[NextSet]; NextDesc < Set.Descs.Num();)
         {
+            if (OutOfTime())
+            {
+                MaterialSeconds += FPlatformTime::Seconds() - Start;
+                return false;
+            }
+            const int32 I = NextDesc++;
             const FSCMaterialDesc& Desc = Set.Descs[I];
             for (const FString& W : Desc.Warnings) Warnings.Add(FString::Printf(TEXT("%s[%d] %s: %s"), *Set.Sidecar, I, *Desc.Name, *W));
             UMaterialInstanceDynamic* MID = FSCMaterialBuilder::Create(Desc, Textures, Vehicle, Warnings);
@@ -134,7 +152,8 @@ void FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warni
             Vehicle->Materials.Add(MID); ++MaterialCount; ++MasterCounts.FindOrAdd(Desc.Master);
             if (Set.EngineGlow[I]) { Vehicle->EngineGlowMaterials.Add(MID); ++EngineGlowCount; }
         }
-    MaterialSeconds = FPlatformTime::Seconds() - Start;
+    MaterialSeconds += FPlatformTime::Seconds() - Start;
+    return true;
 }
 
 int32 FSCImportMaterials::SetIndex(const FString& Sidecar, const FString& PaletteId) const
@@ -225,10 +244,11 @@ FString FSCImportMaterials::HostChannel(const FSCMaterialSet* Set, const TArray<
     static const TCHAR* Priority[] = {TEXT("primary"), TEXT("secondary"), TEXT("tertiary")};
     TMap<FString, int64> Weight;
     for (int32 Slot = 0; Slot < SlotTriangles.Num(); ++Slot)
-        if (const FSCSubmaterial* Sub = Resolve(Set, SourceNames, Slot))
+        if (const FSCSubmaterial* Sub = SlotTriangles[Slot] > 0 ? Resolve(Set, SourceNames, Slot) : nullptr) // empty slots weigh nothing
         {
-            const FString Channel = FSCMaterialBuilder::HostChannel(*Sub);
-            if (!Channel.IsEmpty() && SlotTriangles[Slot] > 0) Weight.FindOrAdd(Channel) += SlotTriangles[Slot]; // empty slots weigh nothing
+            const FString* Channel = SubmaterialChannels.Find(Sub);
+            if (!Channel) Channel = &SubmaterialChannels.Add(Sub, FSCMaterialBuilder::HostChannel(*Sub));
+            if (!Channel->IsEmpty()) Weight.FindOrAdd(*Channel) += SlotTriangles[Slot];
         }
     FString Best; int64 BestWeight = -1;
     for (const TCHAR* Channel : Priority) if (const int64* W = Weight.Find(Channel); W && *W > BestWeight) { Best = Channel; BestWeight = *W; }

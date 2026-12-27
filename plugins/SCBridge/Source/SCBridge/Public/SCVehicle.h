@@ -402,6 +402,8 @@ public:
     /** Replace the single user-selected spawn ("spawn where I look"); returns its index. */
     int32 SetSelectedSpawn(const FTransform& WorldTransform);
     void AddItemSpawn(const FSCSceneInstance& Instance, USceneComponent* Anchor);
+    /** A spawn point where the game marks an entrance of a ship on the ground; one that is only offered in flight is none. */
+    void AddEntrance(const struct FSCEntrance& Entrance, USceneComponent* Joint);
     void BuildExploration();
     /** An environment's doors (a hangar's gates): door interactions, their authored rest poses and door state, as
      *  BuildExploration builds them for an explored vehicle, without its spawn points. */
@@ -706,6 +708,16 @@ public:
     /** Tick while clips, lifts, pending door work, or light styles are active. */
     void UpdateTickEnabled();
 
+    /** An import that builds the actor over several frames: it is not drawn and does not tick until EndAssembly. Called
+     *  before it has components (nothing is made again for it). */
+    void BeginAssembly();
+    /** The actor is complete. Its scene proxies are made over the next frames, as many in each as its time allows (all of
+     *  a large ship's together stop the picture for a second), and the players see it when the last of them is there; with
+     *  bAtOnce in this frame. */
+    void EndAssembly(bool bAtOnce);
+    /** Not all of it is drawn yet. */
+    bool IsAppearing() const { return bAssembling || !Unseen.IsEmpty(); }
+
     virtual void Tick(float DeltaSeconds) override;
     UPROPERTY(BlueprintReadOnly, Category = "SC") TArray<TObjectPtr<USkeletalMesh>> SkeletalMeshes;
     /** WP-O1-4b: the soft source data each rig mesh was built from (FSCImportOptions::bRetainRigSources; editor hosts):
@@ -854,6 +866,15 @@ public:
     /** sc.Doors.Trace: the door logged every tick while a clip plays on its rig (DOOR_TICK, DOOR_AUDIO_EVENT); INDEX_NONE off. */
     int32 TraceDoor = INDEX_NONE;
 private:
+    // BeginAssembly / EndAssembly: registered components whose scene proxies are still to be made, lights last.
+    bool bAssembling = false;
+    TArray<TWeakObjectPtr<UActorComponent>> Unseen;
+    int32 UnseenLamps = 0;   // how many of them, at the end, are lights
+    int32 AppearCount = 0;   // for the next frame
+    double LastAppear = 0;   // FPlatformTime::Seconds()
+    void Appear(int32 Count);
+    /** Leave the actor out of the local players' views, or not any more. */
+    void HideFromPlayers(bool bHide);
     bool StartClip(int32 Index, float Speed, bool bSnap, bool bLast, const TArray<FName>& Scopes = {}, USCRigComponent* Target = nullptr,
                    double StartFrame = -1);
     /** Whether later layers on Rig (Playback or HeldPlayback, targeted at Rig or untargeted) drive every channel Entry drives
@@ -1006,6 +1027,7 @@ private:
         FName Kind;
         FString Label;
         TWeakObjectPtr<USceneComponent> Anchor;
+        FVector Offset = FVector::ZeroVector; // an entrance's, from its joint
     };
     TArray<FPendingSpawn> PendingItemSpawns;
     UPROPERTY() uint64 NextOrder = 0; // saved with the held layers it orders

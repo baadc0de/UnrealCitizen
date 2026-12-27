@@ -46,6 +46,7 @@ struct SCBRIDGE_API FSCStarEngine
     // v *= GlassVStretch; under %THIN_FILM the iridescence LUT is read at NdotV * ThinFilmThickness. These are the
     // shader's values for a material that does not set the parameter.
     double GlassTilingDefault = 0, GlassVStretchDefault = 0;
+    double GlassRefractionDistDefault = 0; // RefractionDist: how far behind the glass its background is taken to be (m)
     double GlassThinFilmThicknessDefault = 0;
     // LayerBlend_V2 GetAlphaBlendDetailMaps (WP-U2b): the engine's wear/dirt/frost detail map (shader_textures; scviewer-core
     // copies it into packages with a LayerBlend_V2 material under this path) sampled at baseUV * DirtDetailScale.
@@ -81,10 +82,17 @@ struct SCBRIDGE_API FSCStarEngine
     /** UE emissive luminance (cd/m2) of a per-instance glow amount: CalculateEmissive adds instData.glow to the
      *  linear material glow without a conversion, so it is already in scene units. */
     double InstanceGlowNits(double Amount) const { return SceneUnitNits * Amount; }
+    /** The client's smallest bulb radius and planar side (m), and the limits of a projector's half field of view (degrees): its
+     *  light node clamps the authored values to them (StarCitizen.exe 4.10.201.48085 sub_146da3c70). */
+    static constexpr double MinBulbM = 0.002;
+    static constexpr double MinPlaneM = 0.004;
+    static constexpr double MinHalfFovDeg = 0.25;
+    static constexpr double MaxHalfFovDeg = 87.5;
     /**
-     * Far-field luminous intensity (cd) of a point / projector light. The engine scales the authored intensity so
-     * that it is reached one metre from the bulb surface and attenuates with
-     * GetPhysicalLightAttenuation = 1 / (tweak * (d - bulb) / bulb + 1)^2; the Lambert pi is folded into the colour.
+     * Far-field luminous intensity (cd) of a point / projector light. The client multiplies the authored intensity by
+     * (1 + 1 / bulb)^2, whatever the tweak (sub_1408b5470), and the shader attenuates with
+     * GetPhysicalLightAttenuation = 1 / (tweak * (d - bulb) / bulb + 1)^2; the Lambert pi is folded into the colour. So the
+     * authored intensity is what a surface one metre from the bulb gets only for tweak 1.
      */
     double PointCandela(double Intensity, double BulbRadiusM, double AttenuationTweak) const;
     /**
@@ -93,7 +101,15 @@ struct SCBRIDGE_API FSCStarEngine
      * importer sets it as the light's bulb offset law (engine fork, ULocalLightComponent::DistanceAttenuation = BulbOffset).
      */
     double AttenuationOffset(double BulbRadiusM, double AttenuationTweak) const;
-    /** Normal luminous intensity (cd) of a planar light: its colour is luminance / pi (PlanarLightDiffuse). */
+    /**
+     * Beam length L (m) of a focused projector (`focusedBeam`): its bulb fills the lens, so the light point lies
+     * L = bulb / tan(FOV / 2) behind the authored position (sub_146dba8d0, sub_1408b5470). L takes the bulb's place in
+     * PointCandela and the shader's distances run from the light point: d metres in front of the lens, on the beam's axis,
+     * that is PointCandela(I, L, tweak) / (d + L / tweak)^2, with the range window as for any light.
+     */
+    static double BeamLength(double BulbRadiusM, double HalfFovDeg);
+    /** Normal luminous intensity (cd) of a planar light: its colour is luminance / pi (PlanarLightDiffuse), after the
+     *  client's (1 + 1 / s)^2 with s = (width + height) / 4 in the bulb's place (sub_1408b5470). */
     double PlanarCandela(double Intensity, double WidthM, double HeightM) const;
     /** The game's range window of a local light at a distance (any unit, the radius' unit): GetLightForcedDistanceFade. */
     double LightRangeFade(double Distance, double Radius) const;

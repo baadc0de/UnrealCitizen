@@ -266,8 +266,8 @@ Engine `20605cb76` (with the E1-1 review fixes), after `dd77a0317` (E1-2 review 
   (static lights; GPU Lightmass would read tan h as a cone falloff), the editor's spot light visualizer (draws a cone).
 - **Project.** `FSCLightImporter::MakeProjector`: a projector whose gobo binds gets `SquareFrustum`, outer = inner = the
   game's half-FOV, `Border`; `FProjectorCone` and the lateral `LightFunctionScale` rescale are gone (the scale stays UE's
-  uniform default). `ProjectorNearClip` stays 0: the export carries no field that can be shown to map to the shader's
-  `projDepthCutoff` (WP-L3 part 3). `create_light_material.py` lost its border node (luminance of the gobo only, still atlas
+  uniform default). `ProjectorNearClip` stays 0: the shader's `projDepthCutoff` is a focused projector's beam length, and the light
+  stays at its lens (WP-L3 part 4). `create_light_material.py` lost its border node (luminance of the gobo only, still atlas
   compatible); `M_SC_LightFunction` regenerated with the fork's editor. The probe evaluates the square;
   `sc.Lights.ProjectorShape 0|1|2` switches every imported projector to UE's cone + wrap at the same angles (0), back to
   the import (1), or to the E1-2 importer's emulation (2: corner cone, lateral light function scale, wrap). The look's floor

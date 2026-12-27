@@ -225,7 +225,7 @@ Defined in `crates/ucsim/src/records.rs`. The `kind` of `uc_grant_submit` and `u
 | 3 | `UC_PAD` (WP-F7 PR 2 keeps the kind; its key becomes the content resource id) | WP-N5 | #79 | Merged |
 | 4 | `UC_GARAGE` | WP-N5 | #79 | Merged |
 | 5 | `UC_FLIGHT_CONTROL` | WP-N5, WP-F4 | #79, #94 | Merged |
-| 6 | `UC_CONTACT_GROUP` (the reserved claim of `docs/04` §2.3) | WP-N5 | #79 | Merged |
+| 6 | `UC_CONTACT_GROUP` (the reserved claim of `docs/04-persistent-universe.md` §2.3) | WP-N5 | #79 | Merged |
 | 7 | `UC_POSE` (its `Use` samples are retired under `UC_CAP_WALK_GRANTS`, WP-F8 PR 3) | WP-N5 | #79 | Merged |
 | 8 | `UC_LIFT` | WP-N5b | #84 | Merged |
 | 9 | `UC_SHIP_SEAT` | WP-F9 PR 1 | #116 | Merged |
@@ -281,8 +281,8 @@ total, and are not asserted one by one.
 | Item | Value | Defined in | Owner, PR | Status |
 |---|---|---|---|---|
 | `FUCPrepared::RecordFormat` | 35 | `game/Source/UnrealCitizen/Public/UCScenario.h` | WP-F10 PR 1, #98 | Merged |
-| `FUCPrepared::StampFormat` | 36 | `UCScenario.h` | the level stamp (its history is the constant's comment) | Merged |
-| `CACHE_FORMAT_VERSION` | 46 | `crates/scviewer-core/src/cache.rs` | viewer | Merged |
+| `FUCPrepared::StampFormat` | 42 | `UCScenario.h` | the level stamp (its history is the constant's comment) | Merged |
+| `CACHE_FORMAT_VERSION` | 50 | `crates/scviewer-core/src/cache.rs` | viewer | Merged |
 | `CATALOGUE_VERSION` | 2 | `crates/scviewer-core/src/catalogue.rs` | viewer | Merged |
 | Contact gate script | `contact-gate-v1` | `crates/uc-conformance/src/gate.rs` | WP-N6b, #85 | Merged |
 
@@ -320,8 +320,8 @@ does not take `project_v4`'s output.
 
 D1 to D22 are assigned in `docs/02-implementation-plan.md`; D21 is the replaceable flight model (2026-11-30, #91) and
 D22 the AVBD solver (2026-12-02, #104). **D23** is the game direction (declared 2026-11-29, recorded by WP-W0, PR #82,
-which numbered it D21 before main assigned that id; renumbered by the owner's decision of 2026-12-04). **The next
-free id is D24.**
+which numbered it D21 before main assigned that id; renumbered by the owner's decision of 2026-12-04). **D24** is the engine, the fork of
+Unreal Engine 6 (2026-12-24, #120). **The next free id is D25.**
 
 ## Open items
 

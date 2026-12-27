@@ -86,3 +86,25 @@ Use the procedural Cutlass plus Buccaneer case for routine fleet changes. Use th
 ship in the authored XL run. The Cutlass envelope with 3 m on either side needs at least 32.1 m of width.
 The XL platform is 304 × 184 m and the exported walls leave up to about 28 m around it before railings and
 reserved access lanes.
+
+### The search reaches every position (2026-12-27)
+
+`FindFreeFloor` counted positions inside keep-out boxes against its limit of 60,000 and stopped inside its first
+direction, so a refusal in this hangar said nothing about the floor. It now counts only the positions that it looks at in
+the world, leaves out the direction that is a half turn of one already searched (the envelope covers the same floor), and
+its limit is above what this hangar has. Test: `SCBridge.Garage.FloorSearchLarge`, a floor of this hangar's size.
+
+`c2_hangar`, the C2 on its pad, one ship after the other to the floor:
+
+| Ship (envelope, m) | Result | Positions tried | Outside keep-out boxes | Search |
+| --- | --- | --- | --- | --- |
+| Mirai Fury (7.2 x 5.5 x 6.2) | placed at (-28.39, 98.12), yaw 0, as before | 31,825 | | 0.01 s |
+| Golem (21.9 x 8.1 x 11.7) | no free floor | 183,388 | 43,725 | 0.22 s |
+| Argo MPUV (12.2 x 13.4 x 7.8) | no free floor | 80,304 | 20,190 | 0.10 s |
+| Cutter (23.5 x 12.7 x 7.5) | no free floor | 73,738 | 16,237 | 0.08 s |
+| Buccaneer (14.5 x 15.9 x 7.7) | no free floor | 56,682 | 13,457 | 0.06 s |
+| Gladius (21.4 x 17.4 x 13.1) | no free floor | 39,648 | 8,606 | 0.04 s |
+
+So beside the pad there is room for a ship of the Fury's size and not for these. The pad is the ship elevator and is kept
+free as a whole, also where the C2 does not stand; whether a second ship may stand there is a decision, not a fault of the
+search.

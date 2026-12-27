@@ -337,6 +337,14 @@ struct SCBRIDGE_API FSCLightStyleWaveform
     UPROPERTY() TArray<FVector3f> Samples;
     FVector3f Sample(double TimeSeconds, double Speed, double Phase) const;
 };
+/** A way into the ship that the game marks for a player outside (`root_entity.entrances[]`, cache format 47). */
+struct FSCEntrance
+{
+    FString Name;                         // the game's word for it ("Ramp"); its localisation key without one
+    FString Joint;                        // a node of the root entity's geometry
+    FVector Offset = FVector::ZeroVector; // in the joint's frame, in UE axes, cm
+    bool bGrounded = false;               // offered while the ship stands on the ground (`ship_state` Both or Grounded)
+};
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCSceneManifest
 {
@@ -355,6 +363,8 @@ struct SCBRIDGE_API FSCSceneManifest
     /** WP-P3: `root_entity.physics_grid` as a triangle soup in the root entity's UE frame (cm); empty without one. */
     TArray<FVector> PhysicsGrid;
     TArray<int32> PhysicsGridShapeEnds; // end (exclusive) in PhysicsGrid of each shape: every shape is its own volume
+    /** WP-P1: the ship's entrances, in the authored order; empty for anything but a vehicle. */
+    TArray<FSCEntrance> Entrances;
     /** WP-K1: `inventory_containers[]` of the vehicle (loadout items) and of its interiors (InteriorIndex set). */
     UPROPERTY(BlueprintReadOnly) TArray<FSCInventoryContainerRecord> InventoryContainers;
     /** WP-K1: the root item's footprint (`root_entity.inventory_occupancy` & co.); bValid false without one. */

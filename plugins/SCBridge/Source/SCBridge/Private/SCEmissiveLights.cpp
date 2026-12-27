@@ -32,9 +32,11 @@
 #include "SCMeshes.h"
 #include "StaticMeshAttributes.h"
 #include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
 #if WITH_EDITOR
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
+#include "Materials/MaterialUpdateContext.h"
 #endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCEmissive, Log, All);
@@ -60,135 +62,141 @@ struct FEmissiveSection
 
 TArray<TWeakObjectPtr<URectLightComponent>> GSpawned;
 
+// The glowing sections of one component.
+void CollectFrom(UStaticMeshComponent* C, const ASCVehicle* Vehicle, double MinNits, TArray<FEmissiveSection>& Out)
+{
+    const UStaticMesh* Mesh = C ? C->GetStaticMesh() : nullptr;
+    // Instanced components (FSCInstancing) hold only non-emissive parts; their single transform is not the parts'.
+    if (C && C->IsA<UInstancedStaticMeshComponent>()) return;
+    if (!Mesh || !C->IsVisible() || C->ComponentHasTag(TEXT("SCGameCollision")) || !Mesh->GetRenderData() ||
+        Mesh->GetRenderData()->LODResources.IsEmpty())
+        return;
+    const FStaticMeshLODResources& LOD = Mesh->GetRenderData()->LODResources[0];
+    const FPositionVertexBuffer& Positions = LOD.VertexBuffers.PositionVertexBuffer;
+    const FStaticMeshVertexBuffer& Tangents = LOD.VertexBuffers.StaticMeshVertexBuffer;
+    if (!Positions.GetVertexData() || !Tangents.GetTangentData()) return; // no CPU copy (cooked)
+    const FIndexArrayView Indices = LOD.IndexBuffer.GetArrayView();
+    const FTransform& World = C->GetComponentTransform();
+    for (int32 S = 0; S < LOD.Sections.Num(); ++S)
+    {
+        const FStaticMeshSection& Section = LOD.Sections[S];
+        const UMaterialInterface* Material = C->GetMaterial(Section.MaterialIndex);
+        float Strength = 0;
+        FLinearColor Colour = FLinearColor::Black;
+        if (!Material || !Material->GetScalarParameterValue(FHashedMaterialParameterInfo(FName(TEXT("EmissiveStrength"))), Strength) ||
+            !Material->GetVectorParameterValue(FHashedMaterialParameterInfo(FName(TEXT("EmissiveColor"))), Colour))
+            continue;
+        const double Nits = double(Strength) * Colour.GetLuminance();
+        // A section that emits nothing (an unbound screen, WP-I1) is never an emitter, whatever the threshold.
+        if (Nits <= 0 || Nits < MinNits || Section.NumTriangles == 0) continue;
+        // Contiguous parts: triangles joined through shared corners (positions welded at 0.1 mm, so UV / normal
+        // seams do not split a strip). One emitter per part, shaped like it.
+        TArray<FVector> Corner;
+        TArray<FVector> TriNormal;
+        TArray<double> TriArea;
+        Corner.Reserve(Section.NumTriangles * 3);
+        for (uint32 T = 0; T < Section.NumTriangles; ++T)
+        {
+            FVector N = FVector::ZeroVector;
+            for (int32 K = 0; K < 3; ++K)
+            {
+                const uint32 Index = Indices[Section.FirstIndex + T * 3 + K];
+                Corner.Add(World.TransformPosition(FVector(Positions.VertexPosition(Index))));
+                N += World.TransformVectorNoScale(FVector(FVector3f(Tangents.VertexTangentZ(Index))));
+            }
+            const FVector* P = &Corner[T * 3];
+            TriArea.Add(0.5 * FVector::CrossProduct(P[1] - P[0], P[2] - P[0]).Size());
+            TriNormal.Add(N.GetSafeNormal());
+        }
+        TArray<int32> Parent;
+        Parent.SetNum(Section.NumTriangles);
+        for (int32 T = 0; T < Parent.Num(); ++T) Parent[T] = T;
+        auto Find = [&](int32 X) { while (Parent[X] != X) X = Parent[X] = Parent[Parent[X]]; return X; };
+        TMap<FIntVector, int32> Welded;
+        for (int32 I = 0; I < Corner.Num(); ++I)
+        {
+            const FIntVector Key(FMath::RoundToInt(Corner[I].X * 100), FMath::RoundToInt(Corner[I].Y * 100), FMath::RoundToInt(Corner[I].Z * 100));
+            if (const int32* Other = Welded.Find(Key)) Parent[Find(I / 3)] = Find(*Other / 3);
+            else Welded.Add(Key, I);
+        }
+        TMap<int32, TArray<int32>> Parts;
+        for (int32 T = 0; T < Parent.Num(); ++T)
+            if (TriArea[T] > 0) Parts.FindOrAdd(Find(T)).Add(T);
+        for (const auto& [Root, Tris] : Parts)
+        {
+            FEmissiveSection E;
+            E.Component = C;
+            E.Section = S;
+            E.Nits = Nits;
+            E.Colour = Colour / FMath::Max(Colour.GetMax(), 1e-6f);
+            double Area = 0;
+            FVector Centroid = FVector::ZeroVector, Normal = FVector::ZeroVector;
+            for (int32 T : Tris)
+            {
+                Area += TriArea[T];
+                Centroid += (Corner[T * 3] + Corner[T * 3 + 1] + Corner[T * 3 + 2]) / 3 * TriArea[T];
+                Normal += TriNormal[T] * TriArea[T];
+                for (int32 K = 0; K < 3; ++K) E.Bounds += Corner[T * 3 + K];
+            }
+            E.AreaM2 = Area / 1e4;
+            E.Centre = Centroid / Area;
+            E.Normal = Normal.GetSafeNormal();
+            if (E.Normal.IsNearlyZero()) continue; // a closed shape (both sides) has no facing
+            // Principal in-plane axes (2x2 covariance of the corners): a strip's length runs along Axis.
+            FVector A = FVector::CrossProduct(E.Normal, FMath::Abs(E.Normal.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector).GetSafeNormal();
+            FVector B = FVector::CrossProduct(E.Normal, A);
+            double Sxx = 0, Syy = 0, Sxy = 0;
+            for (int32 T : Tris)
+                for (int32 K = 0; K < 3; ++K)
+                {
+                    const FVector D = Corner[T * 3 + K] - E.Centre;
+                    const double X = FVector::DotProduct(D, A), Y = FVector::DotProduct(D, B);
+                    Sxx += X * X; Syy += Y * Y; Sxy += X * Y;
+                }
+            const double Angle = 0.5 * FMath::Atan2(2 * Sxy, Sxx - Syy);
+            E.Axis = (A * FMath::Cos(Angle) + B * FMath::Sin(Angle)).GetSafeNormal();
+            const FVector Across = FVector::CrossProduct(E.Normal, E.Axis);
+            FVector2D Lo(TNumericLimits<double>::Max()), Hi(TNumericLimits<double>::Lowest());
+            for (int32 T : Tris)
+                for (int32 K = 0; K < 3; ++K)
+                {
+                    const FVector D = Corner[T * 3 + K] - E.Centre;
+                    const FVector2D R(FVector::DotProduct(D, E.Axis), FVector::DotProduct(D, Across));
+                    Lo = FVector2D(FMath::Min(Lo.X, R.X), FMath::Min(Lo.Y, R.Y));
+                    Hi = FVector2D(FMath::Max(Hi.X, R.X), FMath::Max(Hi.Y, R.Y));
+                }
+            E.Width = FMath::Max(1.0, Hi.X - Lo.X);   // along the strip
+            E.Height = FMath::Max(1.0, Hi.Y - Lo.Y);  // across it
+            E.Centre += E.Axis * (Lo.X + Hi.X) / 2 + Across * (Lo.Y + Hi.Y) / 2; // centre of the fitted rectangle
+            E.Triangles = Tris.Num();
+            E.SourceTriangles = Tris;
+            E.Material = FString::Printf(TEXT("%s/%s"), *GetNameSafe(Material->GetMaterial()), *StaticEnum<EBlendMode>()->GetNameStringByValue(Material->GetBlendMode()));
+            // Paired: an authored light within PairCm of the fitted rectangle (distance measured in its frame).
+            for (const ULightComponent* Light : Vehicle->Lights)
+                if (Light)
+                {
+                    const FVector D = Light->GetComponentLocation() - E.Centre;
+                    const double X = FMath::Max(0.0, FMath::Abs(FVector::DotProduct(D, E.Axis)) - E.Width / 2);
+                    const double Y = FMath::Max(0.0, FMath::Abs(FVector::DotProduct(D, Across)) - E.Height / 2);
+                    const double Z = FVector::DotProduct(D, E.Normal);
+                    const double Dist = FMath::Sqrt(X * X + Y * Y + Z * Z);
+                    if (Dist < E.NearestLightCm) { E.NearestLightCm = Dist; E.NearestLight = Light->GetName(); }
+                }
+            Out.Add(MoveTemp(E));
+        }
+    }
+}
+void SortByPower(TArray<FEmissiveSection>& Sections)
+{
+    Sections.Sort([](const FEmissiveSection& A, const FEmissiveSection& B) { return A.Nits * A.AreaM2 > B.Nits * B.AreaM2; });
+}
 TArray<FEmissiveSection> Collect(ASCVehicle* Vehicle, double MinNits)
 {
     TArray<FEmissiveSection> Out;
     TArray<UStaticMeshComponent*> Components;
     Vehicle->GetComponents(Components);
-    for (UStaticMeshComponent* C : Components)
-    {
-        const UStaticMesh* Mesh = C ? C->GetStaticMesh() : nullptr;
-        // Instanced components (FSCInstancing) hold only non-emissive parts; their single transform is not the parts'.
-        if (C && C->IsA<UInstancedStaticMeshComponent>()) continue;
-        if (!Mesh || !C->IsVisible() || C->ComponentHasTag(TEXT("SCGameCollision")) || !Mesh->GetRenderData() ||
-            Mesh->GetRenderData()->LODResources.IsEmpty())
-            continue;
-        const FStaticMeshLODResources& LOD = Mesh->GetRenderData()->LODResources[0];
-        const FPositionVertexBuffer& Positions = LOD.VertexBuffers.PositionVertexBuffer;
-        const FStaticMeshVertexBuffer& Tangents = LOD.VertexBuffers.StaticMeshVertexBuffer;
-        if (!Positions.GetVertexData() || !Tangents.GetTangentData()) continue; // no CPU copy (cooked)
-        const FIndexArrayView Indices = LOD.IndexBuffer.GetArrayView();
-        const FTransform& World = C->GetComponentTransform();
-        for (int32 S = 0; S < LOD.Sections.Num(); ++S)
-        {
-            const FStaticMeshSection& Section = LOD.Sections[S];
-            const UMaterialInterface* Material = C->GetMaterial(Section.MaterialIndex);
-            float Strength = 0;
-            FLinearColor Colour = FLinearColor::Black;
-            if (!Material || !Material->GetScalarParameterValue(FHashedMaterialParameterInfo(FName(TEXT("EmissiveStrength"))), Strength) ||
-                !Material->GetVectorParameterValue(FHashedMaterialParameterInfo(FName(TEXT("EmissiveColor"))), Colour))
-                continue;
-            const double Nits = double(Strength) * Colour.GetLuminance();
-            // A section that emits nothing (an unbound screen, WP-I1) is never an emitter, whatever the threshold.
-            if (Nits <= 0 || Nits < MinNits || Section.NumTriangles == 0) continue;
-            // Contiguous parts: triangles joined through shared corners (positions welded at 0.1 mm, so UV / normal
-            // seams do not split a strip). One emitter per part, shaped like it.
-            TArray<FVector> Corner;
-            TArray<FVector> TriNormal;
-            TArray<double> TriArea;
-            Corner.Reserve(Section.NumTriangles * 3);
-            for (uint32 T = 0; T < Section.NumTriangles; ++T)
-            {
-                FVector N = FVector::ZeroVector;
-                for (int32 K = 0; K < 3; ++K)
-                {
-                    const uint32 Index = Indices[Section.FirstIndex + T * 3 + K];
-                    Corner.Add(World.TransformPosition(FVector(Positions.VertexPosition(Index))));
-                    N += World.TransformVectorNoScale(FVector(FVector3f(Tangents.VertexTangentZ(Index))));
-                }
-                const FVector* P = &Corner[T * 3];
-                TriArea.Add(0.5 * FVector::CrossProduct(P[1] - P[0], P[2] - P[0]).Size());
-                TriNormal.Add(N.GetSafeNormal());
-            }
-            TArray<int32> Parent;
-            Parent.SetNum(Section.NumTriangles);
-            for (int32 T = 0; T < Parent.Num(); ++T) Parent[T] = T;
-            auto Find = [&](int32 X) { while (Parent[X] != X) X = Parent[X] = Parent[Parent[X]]; return X; };
-            TMap<FIntVector, int32> Welded;
-            for (int32 I = 0; I < Corner.Num(); ++I)
-            {
-                const FIntVector Key(FMath::RoundToInt(Corner[I].X * 100), FMath::RoundToInt(Corner[I].Y * 100), FMath::RoundToInt(Corner[I].Z * 100));
-                if (const int32* Other = Welded.Find(Key)) Parent[Find(I / 3)] = Find(*Other / 3);
-                else Welded.Add(Key, I);
-            }
-            TMap<int32, TArray<int32>> Parts;
-            for (int32 T = 0; T < Parent.Num(); ++T)
-                if (TriArea[T] > 0) Parts.FindOrAdd(Find(T)).Add(T);
-            for (const auto& [Root, Tris] : Parts)
-            {
-                FEmissiveSection E;
-                E.Component = C;
-                E.Section = S;
-                E.Nits = Nits;
-                E.Colour = Colour / FMath::Max(Colour.GetMax(), 1e-6f);
-                double Area = 0;
-                FVector Centroid = FVector::ZeroVector, Normal = FVector::ZeroVector;
-                for (int32 T : Tris)
-                {
-                    Area += TriArea[T];
-                    Centroid += (Corner[T * 3] + Corner[T * 3 + 1] + Corner[T * 3 + 2]) / 3 * TriArea[T];
-                    Normal += TriNormal[T] * TriArea[T];
-                    for (int32 K = 0; K < 3; ++K) E.Bounds += Corner[T * 3 + K];
-                }
-                E.AreaM2 = Area / 1e4;
-                E.Centre = Centroid / Area;
-                E.Normal = Normal.GetSafeNormal();
-                if (E.Normal.IsNearlyZero()) continue; // a closed shape (both sides) has no facing
-                // Principal in-plane axes (2x2 covariance of the corners): a strip's length runs along Axis.
-                FVector A = FVector::CrossProduct(E.Normal, FMath::Abs(E.Normal.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector).GetSafeNormal();
-                FVector B = FVector::CrossProduct(E.Normal, A);
-                double Sxx = 0, Syy = 0, Sxy = 0;
-                for (int32 T : Tris)
-                    for (int32 K = 0; K < 3; ++K)
-                    {
-                        const FVector D = Corner[T * 3 + K] - E.Centre;
-                        const double X = FVector::DotProduct(D, A), Y = FVector::DotProduct(D, B);
-                        Sxx += X * X; Syy += Y * Y; Sxy += X * Y;
-                    }
-                const double Angle = 0.5 * FMath::Atan2(2 * Sxy, Sxx - Syy);
-                E.Axis = (A * FMath::Cos(Angle) + B * FMath::Sin(Angle)).GetSafeNormal();
-                const FVector Across = FVector::CrossProduct(E.Normal, E.Axis);
-                FVector2D Lo(TNumericLimits<double>::Max()), Hi(TNumericLimits<double>::Lowest());
-                for (int32 T : Tris)
-                    for (int32 K = 0; K < 3; ++K)
-                    {
-                        const FVector D = Corner[T * 3 + K] - E.Centre;
-                        const FVector2D R(FVector::DotProduct(D, E.Axis), FVector::DotProduct(D, Across));
-                        Lo = FVector2D(FMath::Min(Lo.X, R.X), FMath::Min(Lo.Y, R.Y));
-                        Hi = FVector2D(FMath::Max(Hi.X, R.X), FMath::Max(Hi.Y, R.Y));
-                    }
-                E.Width = FMath::Max(1.0, Hi.X - Lo.X);   // along the strip
-                E.Height = FMath::Max(1.0, Hi.Y - Lo.Y);  // across it
-                E.Centre += E.Axis * (Lo.X + Hi.X) / 2 + Across * (Lo.Y + Hi.Y) / 2; // centre of the fitted rectangle
-                E.Triangles = Tris.Num();
-                E.SourceTriangles = Tris;
-                E.Material = FString::Printf(TEXT("%s/%s"), *GetNameSafe(Material->GetMaterial()), *StaticEnum<EBlendMode>()->GetNameStringByValue(Material->GetBlendMode()));
-                // Paired: an authored light within PairCm of the fitted rectangle (distance measured in its frame).
-                for (const ULightComponent* Light : Vehicle->Lights)
-                    if (Light)
-                    {
-                        const FVector D = Light->GetComponentLocation() - E.Centre;
-                        const double X = FMath::Max(0.0, FMath::Abs(FVector::DotProduct(D, E.Axis)) - E.Width / 2);
-                        const double Y = FMath::Max(0.0, FMath::Abs(FVector::DotProduct(D, Across)) - E.Height / 2);
-                        const double Z = FVector::DotProduct(D, E.Normal);
-                        const double Dist = FMath::Sqrt(X * X + Y * Y + Z * Z);
-                        if (Dist < E.NearestLightCm) { E.NearestLightCm = Dist; E.NearestLight = Light->GetName(); }
-                    }
-                Out.Add(MoveTemp(E));
-            }
-        }
-    }
-    Out.Sort([](const FEmissiveSection& A, const FEmissiveSection& B) { return A.Nits * A.AreaM2 > B.Nits * B.AreaM2; });
+    for (UStaticMeshComponent* C : Components) CollectFrom(C, Vehicle, MinNits, Out);
+    SortByPower(Out);
     return Out;
 }
 
@@ -256,21 +264,45 @@ void SetLights(UWorld* World, bool bOn, double MinNits, double PairCm)
 
 TMap<TWeakObjectPtr<ASCVehicle>, TArray<TWeakObjectPtr<UStaticMeshComponent>>> GLumenProxyMap;
 
-void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
+#if WITH_EDITOR
+// A master's opaque permutation, made once per process and kept. Not with PostEditChange(), which makes the render state of
+// every component in the world again (0.6 to 1.2 s with a large ship): nothing draws this instance yet.
+UMaterialInstanceConstant* OpaqueBaseOf(UMaterial* Master)
 {
+    static TMap<TObjectKey<UMaterial>, UMaterialInstanceConstant*> Bases;
+    UMaterialInstanceConstant*& Base = Bases.FindOrAdd(Master);
+    if (!Base)
+    {
+        Base = NewObject<UMaterialInstanceConstant>(GetTransientPackage(), NAME_None, RF_Transient);
+        Base->AddToRoot();
+        Base->GetPartial<FMaterialInstanceConstantBuildData>().SetParentEditorOnly(Master);
+        FMaterialInstanceBasePropertyOverrides Opaque;
+        Opaque.bOverride_BlendMode = true;
+        Opaque.BlendMode = BLEND_Opaque;
+        FMaterialUpdateContext Update(EMaterialUpdateOptions::SkipUpdateStaticDrawLists);
+        Base->UpdateStaticPermutation(FStaticParameterSet(), Opaque, false, &Update); // compiles the opaque permutation
+    }
+    return Base;
+}
+#endif
+// What it makes between two pauses is held by nobody else until a component of the vehicle draws it: Held.
+FSCSlicedStep LumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
+{
+    using FPause = FSCSlicedStep::FPause;
     if (TArray<TWeakObjectPtr<UStaticMeshComponent>>* Old = GLumenProxyMap.Find(Vehicle))
         for (const auto& Proxy : *Old)
             if (Proxy.IsValid()) Proxy->DestroyComponent();
     GLumenProxyMap.Remove(Vehicle);
-    TArray<TWeakObjectPtr<UStaticMeshComponent>>& GLumenProxies = GLumenProxyMap.FindOrAdd(Vehicle);
+    GLumenProxyMap.Add(Vehicle);
 #if WITH_EDITOR
-    const double Start = FPlatformTime::Seconds();
+    double Mark = FPlatformTime::Seconds();
+    auto Lap = [&Mark] { const double Now = FPlatformTime::Seconds(), Seconds = Now - Mark; Mark = Now; return Seconds; }; // the time in between is other frames'
     int32 Parts = 0, ClusterCount = 0, Triangles = 0, WithCards = 0, Built = 0, Instanced = 0, NotSurface = 0;
-    double CollectSeconds = 0, DeriveSeconds = 0, BuildSeconds = 0;
+    double CollectSeconds = 0, DeriveSeconds = 0, BuildSeconds = 0, PlaceSeconds = 0;
+    TArray<TStrongObjectPtr<UObject>> Held;
     if (bOn && Vehicle)
     {
         TMap<UMaterialInterface*, UMaterialInterface*> Opaque;
-        TMap<UMaterial*, UMaterialInstanceConstant*> OpaqueBase;
         // Proxies are clusters of contiguous parts: Lumen's card builder needs the geometry to cover its own bounds
         // (scattered thin strips across a large mesh get no card at all), but one mesh per part does not scale (a large
         // ship has ~16k glowing parts, each a primitive). The parts of one source section inside one ClusterCm cell of
@@ -279,7 +311,17 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
         constexpr double ClusterCm = 200.0; // a cell budget (not game data): small enough for cards to cover a cluster
         struct FCluster { const FEmissiveSection* First = nullptr; TArray<int32> Triangles; };
         TMap<FString, FCluster> Clusters; // per component, section and mesh-space cell
-        const TArray<FEmissiveSection> Sections = Collect(Vehicle, MinNits); // outlives the clusters that point into it
+        TArray<FEmissiveSection> Sections; // outlives the clusters that point into it
+        TArray<UStaticMeshComponent*> Components;
+        Vehicle->GetComponents(Components);
+        for (UStaticMeshComponent* C : Components)
+        {
+            CollectFrom(C, Vehicle, MinNits, Sections);
+            CollectSeconds += Lap();
+            co_await FPause();
+            Lap();
+        }
+        SortByPower(Sections);
         for (const FEmissiveSection& E : Sections)
         {
             UStaticMeshComponent* C = E.Component;
@@ -304,8 +346,7 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
             ++Parts;
         }
         ClusterCount = Clusters.Num();
-        const double DeriveStart = FPlatformTime::Seconds();
-        CollectSeconds = DeriveStart - Start;
+        CollectSeconds += Lap();
         // Pass 1: one derived mesh per distinct cluster (same mesh, section and triangles in every placement).
         struct FPlacement { UStaticMeshComponent* Component; UMaterialInterface* Material; int32 Mesh; };
         TArray<FPlacement> Placements;
@@ -313,6 +354,9 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
         TMap<FString, int32> MeshIndex;
         for (auto& [ClusterKey, Cluster] : Clusters)
         {
+            DeriveSeconds += Lap();
+            co_await FPause();
+            Lap();
             const FEmissiveSection& E = *Cluster.First;
             Cluster.Triangles.Sort();
             UStaticMeshComponent* C = E.Component;
@@ -329,17 +373,8 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
             {
                 // The opaque permutation is compiled once per master (a constant instance with the blend override); each
                 // glowing material is a dynamic instance of it with the material's own parameters (no compile).
-                UMaterial* Master = Material->GetMaterial();
-                UMaterialInstanceConstant*& Base = OpaqueBase.FindOrAdd(Master);
-                if (!Base)
-                {
-                    Base = NewObject<UMaterialInstanceConstant>(GetTransientPackage(), NAME_None, RF_Transient);
-                    Base->GetPartial<FMaterialInstanceConstantBuildData>().SetParentEditorOnly(Master);
-                    Base->BasePropertyOverrides.bOverride_BlendMode = true;
-                    Base->BasePropertyOverrides.BlendMode = BLEND_Opaque;
-                    Base->PostEditChange(); // compiles the opaque permutation
-                }
-                UMaterialInstanceDynamic* Instance = UMaterialInstanceDynamic::Create(Base, Vehicle);
+                UMaterialInstanceDynamic* Instance = UMaterialInstanceDynamic::Create(OpaqueBaseOf(Material->GetMaterial()), Vehicle);
+                Held.Emplace(Instance);
                 Instance->CopyMaterialUniformParameters(Material);
                 ProxyMaterial = Instance;
             }
@@ -364,6 +399,13 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
             A.GetVertexInstanceUVs().SetNumChannels(FMath::Max(UVs, 1));
             const FPolygonGroupID PolygonGroup = Data.Description.CreatePolygonGroup();
             A.GetPolygonGroupMaterialSlotNames()[PolygonGroup] = FName(TEXT("Slot_0"));
+            // Looked up by name: once per mesh, not per corner.
+            const auto VertexPositions = A.GetVertexPositions();
+            const auto Normals = A.GetVertexInstanceNormals();
+            const auto TangentsX = A.GetVertexInstanceTangents();
+            const auto BinormalSigns = A.GetVertexInstanceBinormalSigns();
+            const auto VertexColours = A.GetVertexInstanceColors();
+            const auto TexCoords = A.GetVertexInstanceUVs();
             for (int32 T : Cluster.Triangles)
             {
                 TArray<FVertexInstanceID, TInlineAllocator<3>> Corners;
@@ -371,13 +413,13 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
                 {
                     const uint32 Index = Indices[Section.FirstIndex + T * 3 + K];
                     const FVertexID Vertex = Data.Description.CreateVertex();
-                    A.GetVertexPositions()[Vertex] = Positions.VertexPosition(Index);
+                    VertexPositions[Vertex] = Positions.VertexPosition(Index);
                     const FVertexInstanceID VI = Data.Description.CreateVertexInstance(Vertex);
-                    A.GetVertexInstanceNormals()[VI] = FVector3f(Vertices.VertexTangentZ(Index));
-                    A.GetVertexInstanceTangents()[VI] = FVector3f(Vertices.VertexTangentX(Index));
-                    A.GetVertexInstanceBinormalSigns()[VI] = 1;
-                    A.GetVertexInstanceColors()[VI] = bColours ? FVector4f(FLinearColor(Colours.VertexColor(Index))) : FVector4f(1, 1, 1, 1);
-                    for (int32 UV = 0; UV < UVs; ++UV) A.GetVertexInstanceUVs().Set(VI, UV, Vertices.GetVertexUV(Index, UV));
+                    Normals[VI] = FVector3f(Vertices.VertexTangentZ(Index));
+                    TangentsX[VI] = FVector3f(Vertices.VertexTangentX(Index));
+                    BinormalSigns[VI] = 1;
+                    VertexColours[VI] = bColours ? FVector4f(FLinearColor(Colours.VertexColor(Index))) : FVector4f(1, 1, 1, 1);
+                    for (int32 UV = 0; UV < UVs; ++UV) TexCoords.Set(VI, UV, Vertices.GetVertexUV(Index, UV));
                     Corners.Add(VI);
                 }
                 Data.Description.CreateTriangle(PolygonGroup, Corners);
@@ -387,28 +429,39 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
             MeshIndex.Add(MeshKey, Derived.Num() - 1);
             Placements.Add({C, ProxyMaterial, Derived.Num() - 1});
         }
-        // Pass 2: build every proxy mesh together (the editor compiles them in parallel).
-        DeriveSeconds = FPlatformTime::Seconds() - DeriveStart;
-        const double BuildStart = FPlatformTime::Seconds();
-        TArray<const FSCDerivedMesh*> ToBuild;
-        for (const FSCDerivedMesh& D : Derived) ToBuild.Add(&D);
-        TArray<FSCMeshBuildStats> BuildStats;
-        TArray<FString> Errors;
-        const TArray<UStaticMesh*> ProxyMeshes = FSCMeshes::InstantiateBatch(ToBuild, GetTransientPackage(), BuildStats, Errors);
-        for (int32 I = 0; I < ProxyMeshes.Num(); ++I)
+        DeriveSeconds += Lap();
+        // Pass 2: build the proxy meshes, a batch at a time (the editor compiles those of one batch in parallel).
+        constexpr int32 BatchSize = 128;
+        TArray<UStaticMesh*> ProxyMeshes;
+        for (int32 First = 0; First < Derived.Num(); First += BatchSize)
         {
-            if (!ProxyMeshes[I]) { UE_LOG(LogSCEmissive, Warning, TEXT("EMISSIVE_LUMEN proxy %d: %s"), I, *Errors[I]); continue; }
-            ++Built;
-            Triangles += BuildStats[I].Triangles;
-            WithCards += BuildStats[I].Cards > 0;
+            co_await FPause();
+            Lap();
+            TArray<const FSCDerivedMesh*> ToBuild;
+            for (int32 I = First; I < FMath::Min(First + BatchSize, Derived.Num()); ++I) ToBuild.Add(&Derived[I]);
+            TArray<FSCMeshBuildStats> BuildStats;
+            TArray<FString> Errors;
+            const TArray<UStaticMesh*> Batch = FSCMeshes::InstantiateBatch(ToBuild, GetTransientPackage(), BuildStats, Errors);
+            for (int32 I = 0; I < Batch.Num(); ++I)
+            {
+                ProxyMeshes.Add(Batch[I]);
+                if (!Batch[I]) { UE_LOG(LogSCEmissive, Warning, TEXT("EMISSIVE_LUMEN proxy %d: %s"), First + I, *Errors[I]); continue; }
+                Held.Emplace(Batch[I]);
+                ++Built;
+                Triangles += BuildStats[I].Triangles;
+                WithCards += BuildStats[I].Cards > 0;
+            }
+            BuildSeconds += Lap();
         }
-        BuildSeconds = FPlatformTime::Seconds() - BuildStart;
         // Pass 3: rigid placements as instances, parts under a rig as components that follow it.
         struct FGroup { UStaticMesh* Mesh; UMaterialInterface* Material; FLightingChannels Channels; TArray<FTransform> Instances; };
         TMap<FString, FGroup> Groups;
         USceneComponent* Root = Vehicle->GetRootComponent();
         for (const FPlacement& Placement : Placements)
         {
+            PlaceSeconds += Lap();
+            co_await FPause();
+            Lap();
             UStaticMesh* ProxyMesh = ProxyMeshes[Placement.Mesh];
             if (!ProxyMesh) continue;
             UStaticMeshComponent* C = Placement.Component;
@@ -434,10 +487,13 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
             Proxy->LightingChannels = C->LightingChannels;
             Proxy->ComponentTags.Add(TEXT("SCEmissiveExperiment"));
             Proxy->RegisterComponent();
-            GLumenProxies.Add(Proxy);
+            GLumenProxyMap.FindOrAdd(Vehicle).Add(Proxy);
         }
         for (auto& [Key, Group] : Groups)
         {
+            PlaceSeconds += Lap();
+            co_await FPause();
+            Lap();
             auto* Proxy = NewObject<UInstancedStaticMeshComponent>(Vehicle, NAME_None, RF_Transient);
             Proxy->SetMobility(EComponentMobility::Movable); // the actor is moved onto the floor after import
             Proxy->SetupAttachment(Root);
@@ -453,17 +509,20 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
             Proxy->ComponentTags.Add(TEXT("SCEmissiveExperiment"));
             Proxy->RegisterComponent();
             Proxy->AddInstances(Group.Instances, false, false);
-            GLumenProxies.Add(Proxy);
+            GLumenProxyMap.FindOrAdd(Vehicle).Add(Proxy);
             ++Instanced;
         }
+        PlaceSeconds += Lap();
     }
     UE_LOG(LogSCEmissive, Display, TEXT("EMISSIVE_LUMEN parts=%d clusters=%d meshes=%d with_cards=%d triangles=%d instanced_components=%d components=%d not_surface_parts=%d min_nits=%.1f collect_s=%.2f derive_s=%.2f mesh_build_s=%.2f build_s=%.2f"),
-           Parts, ClusterCount, Built, WithCards, Triangles, Instanced, GLumenProxies.Num(), NotSurface, MinNits, CollectSeconds, DeriveSeconds,
-           BuildSeconds, FPlatformTime::Seconds() - Start);
+           Parts, ClusterCount, Built, WithCards, Triangles, Instanced, GLumenProxyMap.FindOrAdd(Vehicle).Num(), NotSurface, MinNits, CollectSeconds, DeriveSeconds,
+           BuildSeconds, CollectSeconds + DeriveSeconds + BuildSeconds + PlaceSeconds);
 #else
     UE_LOG(LogSCEmissive, Warning, TEXT("EMISSIVE_LUMEN needs a development editor-host build"));
 #endif
+    co_return;
 }
+void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits) { LumenProxies(Vehicle, bOn, MinNits).Resume(0); }
 
 double Arg(const TArray<FString>& Args, int32 I, double Default) { return Args.IsValidIndex(I) ? FCString::Atod(*Args[I]) : Default; }
 
@@ -485,3 +544,4 @@ FAutoConsoleCommandWithWorldAndArgs GSCEmissiveLights(
 }
 
 void FSCEmissive::SetLumen(ASCVehicle* Vehicle, bool bOn, double MinNits) { SetLumenProxies(Vehicle, bOn, MinNits); }
+FSCSlicedStep FSCEmissive::SetLumenSliced(ASCVehicle* Vehicle, bool bOn, double MinNits) { return LumenProxies(Vehicle, bOn, MinNits); }

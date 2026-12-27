@@ -3,10 +3,11 @@
 # and placed on free floor beside it (envelope = every clip's reach, 3 m walkway, freight-elevator access lanes kept out).
 # Instance 1 extends its hull (misc_hull_a_cargo_deploy, 544 frames) while 0 and 2 stay retracted (each instance
 # animates on its own), then retracts it; instance 2 is destroyed (VEHICLE_DESTROY alive_after_gc), then everything
-# unloads (VEHICLE_RESET, VIEWER_UNLOAD alive_after_gc).
+# unloads (VEHICLE_RESET, VIEWER_UNLOAD alive_after_gc; both counts need sc.Viewer.CountUnloaded 1).
 # Host: -SCLoad=MISC_Hull_A -SCExtraVehicles=*2
 #   -SCEnvironment=Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_lrgtop_001.socpak -SCShotDir=<dir>
 # The script starts once the ship and the hangar are in; the instances follow (about 5-6 s each).
+0 sc.Viewer.CountUnloaded 1
 1 sc.Vehicle.List
 25 sc.Vehicle.List
 0 sc.Vehicle.Focus all

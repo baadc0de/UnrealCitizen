@@ -95,7 +95,7 @@ Method:
 | `glassColourDensityScale`, `glassColourFloor` | `M_SC_Glass` (instance parameters from `FSCStarEngine`) | `density = (1 / max(transmissive, 0.01) − 1) × 0.1`, `transmittance = exp(−density × path)` (`GlassShared`) |
 | `glassVertexHeightBias`, `glassVertexHeightScale` | `M_SC_Glass` | `%PER_VERTEX_CURVATURE`: `height ×= saturate((vertex blue − 0.25) × 3)` |
 | `glassHeightClip` | `M_SC_Glass` coverage | `clip(heightMap − 0.01)` under `%HEIGHT_MAP` |
-| `glassTintStrengthDefault`, `glassTilingDefault`, `glassVStretchDefault`, `glassThinFilmThicknessDefault` | `FSCMaterialBuilder` `Glass` | the shader's declared default of a public parameter the material does not author (`GlassTintStrength`, `GlassTiling`, `GlassVStretch`; `ThinFilmThickness` under `%THIN_FILM`) |
+| `glassTintStrengthDefault`, `glassTilingDefault`, `glassVStretchDefault`, `glassRefractionDistDefault`, `glassThinFilmThicknessDefault` | `FSCMaterialBuilder` `Glass` | the shader's declared default of a public parameter the material does not author (`GlassTintStrength`, `GlassTiling`, `GlassVStretch`, `RefractionDist` in metres; `ThinFilmThickness` under `%THIN_FILM`) |
 | `forcedFalloffFraction` | `FSCStarEngine::LightRangeFade`; the importer's range fade (engine fork `ELightRangeFade::SquaredLinearTail`, WP-E1 E1-2) | a local light's range window: `GetLightForcedDistanceFade` = `saturate((1 − d / R) / 0.2)²`, full strength until the last 20 % of `lightRadius`; replaces UE's `(1 − (d / R)⁴)²`. Read from `lightbeam.cfxb`, which passes `1.0 / 0.2` (`volumetricfog.cfxb` passes the same `1 / 0.2f`) |
 | `r_ssdo`, `r_ssdoQuality` | `FSCSSDOSettings`: `r_ssdo` 0 leaves every amount at 0; quality 0 (the one ported: 3 slices × 6 samples per side) is the engine's default `r.SSDO.Quality` 1, any other quality is unsupported (the look then keeps UE's) | `DirOcclusionPS` without `%_RT_SAMPLE0` |
 | `r_ssdoRadius`, `r_ssdoStrength` | the engine fork's `SSDORadius` (× 100: cm) and `SSDOStrength` (WP-E1 E1-7) | the search radius in metres (`GetSSDORadius`: projected with `0.5 · P[1][1]`, clamped to 0.1–1 of the screen height) and the AO exponent |
@@ -120,7 +120,7 @@ Functions and what was taken from each:
 | `PupilAdaptation`, `PigmentAdaptation`, `ExponentialDecay`, `ApplyEyeAdaptation` | **ported** to the fork's two-stage adaptation (`EyeAdaptationCommon`, `TWO_STAGE_ADAPTATION`); `SCBridge.ViewerExposure.Meter` fails when one of these hashes (or the meter's) differs from the one the port was written from |
 | `ParallelReduce_Range` | histogram reduction (discard ratios, threshold range) |
 | `MaterialGlowToLinearGlow`, `CalculateEmissive` | `GlowNits` (material term) and `InstanceGlowNits` (instance term) |
-| `GetPhysicalLightAttenuation` | `PointCandela`: `1 / (tweak · (d − bulb) / bulb + 1)²`; `AttenuationOffset` = `bulb · (1 − tweak) / tweak`, the distance offset of the same curve (engine fork `ELightDistanceAttenuation::BulbOffset`, WP-E1 E1-2) |
+| `GetPhysicalLightAttenuation` | `PointCandela`: `1 / (tweak · (d − bulb) / bulb + 1)²`, after the client's `(1 + 1 / bulb)²`; `AttenuationOffset` = `bulb · (1 − tweak) / tweak`, the distance offset of the same curve (engine fork `ELightDistanceAttenuation::BulbOffset`, WP-E1 E1-2) |
 | `GetLightForcedDistanceFade` | the range window `LightRangeFade` and the importer's range fade (engine fork, WP-E1 E1-2) |
 | `DirOcclusionPS`, `GetSSDORadius`, `CalculateSSDO`, `DeriveSpecularOcclusion` | **ported** to the engine fork's screen-space directional occlusion (`ScreenSpaceDirectionalOcclusion.usf` / `Common.ush`, `UE::SSDO`, WP-E1 E1-7); `SCBridge.ViewerExposure.SSDO.Mapping` fails when one of these hashes differs from the one the port was written from |
 | `ACosFast` (DeferredShading.cfxb), `ACosEst2`, `ASinEst` (CIGMathLib.cfib) | **ported** as the SSDO's horizon angles (`UE::SSDO::AcosFastGame` for the front / back angles, `AcosEst2Game` for the projected normal; WP-E1 E1-7 review); checked by `SCBridge.ViewerExposure.SSDO.Mapping` and `.HorizonBits` |
@@ -141,13 +141,10 @@ with the rule above, update the port or the rule and its tests, then update the 
 
 These are stated in WP-U3b §13 with their evidence; they are the places a future contradiction would land.
 
-- The CPU-side normalisation of a point light's intensity includes the attenuation tweak (so that the authored
-  intensity is reached one metre from the bulb surface for any tweak). The shader shows only the GPU half.
-- The tiled lighting path (`MergedTiledShading.cfi`) reads the forced-fade factor from the light's
-  `attenuationParams.z`, which the CPU fills; no cvar or light field for it was found in the executable. It is taken
-  to be the `1 / 0.2` the volumetric paths compile in (`forcedFalloffFraction`), which is also the CryEngine 5 value
-  (WP-L3).
-- Planar lights are not normalised on the CPU: the authored intensity is the panel's luminance over π.
+- None is left for the lights. The three that stood here were checked in the client on 2026-12-26 (WP-L3 part 4, StarCitizen.exe
+  4.10.201.48085 sub_1408b5470): the forced-fade factor it puts into `attenuationParams.z` is the `1 / 0.2` the volumetric paths
+  compile in; but the intensity is multiplied by `(1 + 1 / bulb)²` without the attenuation tweak, and planar lights are multiplied
+  too, with a quarter of width plus height in the bulb's place.
 - An entity-effect Glow value (DataCore `materialEffects`, `materialProperty == Glow`; `controls.engine_glow`) is the
   instance-glow amount as the shader receives it. The shader multiplies `instData.glow` by a per-material glow
   factor (`GetPerInstanceGlowFactor`, constant `PM_TintOverWrite_Opacity_fAlphaRef_GlowFactor.w`) whose value,

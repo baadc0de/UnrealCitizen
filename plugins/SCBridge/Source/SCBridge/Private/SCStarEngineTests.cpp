@@ -13,7 +13,7 @@ const TCHAR* SyntheticFixture = TEXT(R"({"schema":"star_engine_render_v1",
   "middleGray":{"value":0.5},"MaxDisplayNitsLDR":{"value":50},"LOG_MIN":{"value":-6},"LOG_MAX":{"value":10},
   "glassColourDensityScale":{"value":0.5},"glassColourFloor":{"value":0.125},"glassVertexHeightBias":{"value":0.2},
   "glassVertexHeightScale":{"value":2},"glassHeightClip":{"value":0.05},"glassTintStrengthDefault":{"value":0.75},
-  "glassTilingDefault":{"value":4},"glassVStretchDefault":{"value":0.5},"glassThinFilmThicknessDefault":{"value":0.25},"detailScale":{"value":3},
+  "glassTilingDefault":{"value":4},"glassVStretchDefault":{"value":0.5},"glassRefractionDistDefault":{"value":5},"glassThinFilmThicknessDefault":{"value":0.25},"detailScale":{"value":3},
   "forcedFalloffFraction":{"value":0.25},"meterMaxCompensationPerBlend":{"value":4},"meterMinCompensationPerBlend":{"value":-1},
   "incidentMiddleGray":{"value":0.18},"dbaMiddleGray":{"value":0.25},"dbaMinAdaptedEV":{"value":2},"dbaMaxAdaptedEV":{"value":12},
   "monitorViewingAngleDefault":{"value":90},"monitorEmissiveContrastDefault":{"value":0.5},"monitorEmissiveSaturationDefault":{"value":1.5},
@@ -54,12 +54,12 @@ bool FSCStarEngineFixture::RunTest(const FString&)
     TestTrue(TEXT("meter range is a range"), S.MeterLogMax > S.MeterLogMin);
     TestTrue(TEXT("discard ratios leave a band"), S.DiscardRatioDark >= 0 && S.DiscardRatioBright >= 0 && S.DiscardRatioDark + S.DiscardRatioBright < 1);
     TestTrue(TEXT("glass absorption constants are positive"), S.GlassDensityScale > 0 && S.GlassColourFloor > 0 && S.GlassVertexHeightScale > 0);
-    TestTrue(TEXT("glass parameter defaults are in their domain"), S.GlassTilingDefault > 0 && S.GlassVStretchDefault > 0 && S.GlassThinFilmThicknessDefault >= 0);
+    TestTrue(TEXT("glass parameter defaults are in their domain"), S.GlassTilingDefault > 0 && S.GlassVStretchDefault > 0 && S.GlassRefractionDistDefault > 0 && S.GlassThinFilmThicknessDefault >= 0);
     TestTrue(TEXT("the forced fade band is a fraction of the radius"), S.ForcedFadeFraction > 0 && S.ForcedFadeFraction <= 1);
     FSCStarEngine Synthetic;
     if (TestTrue(TEXT("the synthetic fixture loads: ") + Error, LoadText(SyntheticFixture, Synthetic, Error)))
         TestTrue(TEXT("glass parameter defaults are read from the fixture"),
-                 Synthetic.GlassTilingDefault == 4 && Synthetic.GlassVStretchDefault == 0.5 && Synthetic.GlassThinFilmThicknessDefault == 0.25);
+                 Synthetic.GlassTilingDefault == 4 && Synthetic.GlassVStretchDefault == 0.5 && Synthetic.GlassRefractionDistDefault == 5 && Synthetic.GlassThinFilmThicknessDefault == 0.25);
     TestTrue(TEXT("the meter is read from the fixture (WP-E1 E1-5)"),
              Synthetic.ExposureMeterMode == 3 && Synthetic.IncidentBlendAmount == 0.25 && Synthetic.IncidentSmoothingTime == 0.75 &&
              Synthetic.MeterMaxCompensationPerBlend == 4 && Synthetic.MeterMinCompensationPerBlend == -1 && Synthetic.IncidentMiddleGrey == 0.18);
@@ -105,6 +105,7 @@ bool FSCStarEngineDomain::RunTest(const FString&)
         {TEXT("a glass colour floor that divides by zero"), TEXT(R"("glassColourFloor":{"value":0.125})"), TEXT(R"("glassColourFloor":{"value":0})"), TEXT("glassColourFloor")},
         {TEXT("no glass tiling"), TEXT(R"("glassTilingDefault":{"value":4})"), TEXT(R"("glassTilingDefault":{"value":0})"), TEXT("glassTilingDefault")},
         {TEXT("no glass V stretch"), TEXT(R"("glassVStretchDefault":{"value":0.5})"), TEXT(R"("glassVStretchDefault":{"value":0})"), TEXT("glassVStretchDefault")},
+        {TEXT("no refraction distance"), TEXT(R"("glassRefractionDistDefault":{"value":5})"), TEXT(R"("glassRefractionDistDefault":{"value":0})"), TEXT("glassRefractionDistDefault")},
         {TEXT("a negative film thickness"), TEXT(R"("glassThinFilmThicknessDefault":{"value":0.25})"), TEXT(R"("glassThinFilmThicknessDefault":{"value":-1})"), TEXT("glassThinFilmThicknessDefault")},
         {TEXT("no vertex height slope"), TEXT(R"("glassVertexHeightScale":{"value":2})"), TEXT(R"("glassVertexHeightScale":{"value":0})"), TEXT("glassVertexHeightScale")},
         {TEXT("no fade band"), TEXT(R"("forcedFalloffFraction":{"value":0.25})"), TEXT(R"("forcedFalloffFraction":{"value":0})"), TEXT("forcedFalloffFraction")},
@@ -139,9 +140,12 @@ bool FSCStarEngineRules::RunTest(const FString&)
     TestEqual(TEXT("glow: unit * factor * Glow^2"), S.GlowNits(2.0), 3600.0, 1e-9);
     TestEqual(TEXT("instance glow: unit * amount, linear"), S.InstanceGlowNits(2.0), S.SceneUnitNits * 2.0, 1e-9);
     TestEqual(TEXT("point: pi * unit * I * (1 + bulb)^2"), S.PointCandela(2, 0.5, 1), Pi * 100 * 2 * 2.25, 1e-9);
-    TestEqual(TEXT("point: the tweak divides the bulb"), S.PointCandela(2, 0.5, 0.25), Pi * 100 * 2 * 9.0, 1e-9);
-    TestEqual(TEXT("point: no bulb"), S.PointCandela(2, 0, 1), Pi * 100 * 2, 1e-9);
-    TestEqual(TEXT("planar: pi * unit * I * area"), S.PlanarCandela(2, 0.5, 0.2), Pi * 100 * 2 * 0.1, 1e-9);
+    TestEqual(TEXT("point: the tweak divides 1 + bulb"), S.PointCandela(2, 0.5, 0.25), Pi * 100 * 2 * 36.0, 1e-9);
+    TestEqual(TEXT("point: no bulb is the smallest bulb, 2 mm"), S.PointCandela(2, 0, 1), Pi * 100 * 2 * 1.002 * 1.002, 1e-9);
+    // s = (0.5 + 0.3) / 4 = 0.2: (1 + 1 / s)^2 = 36.
+    TestEqual(TEXT("planar: pi * unit * I * (1 + 1 / s)^2 * area"), S.PlanarCandela(2, 0.5, 0.3), Pi * 100 * 2 * 36 * 0.15, 1e-9);
+    TestEqual(TEXT("focused beam: bulb / tan(half FOV)"), FSCStarEngine::BeamLength(0.5, 45), 0.5, 1e-12);
+    TestEqual(TEXT("focused beam: the half FOV ends at 87.5 degrees"), FSCStarEngine::BeamLength(0.5, 90), 0.5 / FMath::Tan(FMath::DegreesToRadians(87.5)), 1e-12);
     // GetLightForcedDistanceFade: saturate((1 - d / R) / fraction)^2 (fraction 0.25 here).
     TestEqual(TEXT("range fade: full inside the fade band"), S.LightRangeFade(5, 10), 1.0, 1e-12);
     TestEqual(TEXT("range fade: full where the band starts"), S.LightRangeFade(7.5, 10), 1.0, 1e-12);
@@ -151,18 +155,18 @@ bool FSCStarEngineRules::RunTest(const FString&)
     TestEqual(TEXT("range fade: zero beyond the radius"), S.LightRangeFade(12, 10), 0.0, 1e-12);
     TestEqual(TEXT("range fade: no radius, no light"), S.LightRangeFade(1, 0), 0.0, 1e-12);
     // The tweak's distance offset c = bulb (1 - tweak) / tweak: the importer's far-field candela over (max(d, bulb) + c)^2
-    // is GetPhysicalLightAttenuation normalised to the authored intensity 1 m from the bulb surface, at every distance.
+    // is GetPhysicalLightAttenuation times the client's (1 + 1 / bulb)^2, at every distance.
     TestEqual(TEXT("offset: bulb (1 - tweak) / tweak"), S.AttenuationOffset(0.5, 0.25), 1.5, 1e-12);
     TestEqual(TEXT("offset: tweak 1 has none"), S.AttenuationOffset(0.5, 1), 0.0, 1e-12);
     TestEqual(TEXT("offset: tweak above 1 pulls it in"), S.AttenuationOffset(0.1, 2), -0.05, 1e-12);
-    TestEqual(TEXT("offset: no bulb, none"), S.AttenuationOffset(0, 0.3), 0.0, 1e-12);
+    TestEqual(TEXT("offset: no bulb is the smallest bulb"), S.AttenuationOffset(0, 0.25), 0.006, 1e-12);
     TestEqual(TEXT("offset: no falloff term, none"), S.AttenuationOffset(0.5, 0), 0.0, 1e-12);
     for (const double Tweak : {0.05, 0.3, 1.0, 2.0})
         for (const double Bulb : {0.05, 0.5, 8.0})
             for (const double D : {0.01, Bulb, 1.0, 10.0, 40.0})
             {
                 const auto Shader = [&](double X) { return 1.0 / FMath::Square(FMath::Max(Tweak * X / Bulb - Tweak, 0.0) + 1.0); };
-                const double Game = Pi * 100 * 2 * Shader(D) / Shader(Bulb + 1); // 1 m from the bulb surface, 100 = unit
+                const double Game = Pi * 100 * 2 * FMath::Square(1 + 1 / Bulb) * Shader(D); // 100 = unit
                 const double Mapped = S.PointCandela(2, Bulb, Tweak) / FMath::Square(FMath::Max(D, Bulb) + S.AttenuationOffset(Bulb, Tweak));
                 TestEqual(FString::Printf(TEXT("offset reproduces the shader (bulb %g, tweak %g, d %g)"), Bulb, Tweak, D), Mapped, Game, Game * 1e-9);
             }

@@ -314,7 +314,7 @@ no ensure/assert in any log below).
    whose driven joint carries the hit part, else the nearest joint), else the nearest joint
    within 3 m — door hinges/hydraulics can sit > 3 m from the panel you face.
 2. Door items and door interactions are kind `Door`; `Entrance` is reserved for data-identified
-   hull entrances (none exported yet). Start ranking `Entrance > SeatAccess > Seat > Interior >
+   hull entrances (none exported yet; since 2026-12-26 the marks of `SEntrancesDef`, see "The start at the entrance"). Start ranking `Entrance > SeatAccess > Seat > Interior >
    Door > Hull`. Item spawn hints are read after assembly from the bottom of the item's own
    collidable geometry (ports at the vehicle origin carry their offset in the mesh); an item
    at the origin without geometry has no location data and is skipped
@@ -368,7 +368,8 @@ SCRIPT_FRAMETIME tag=first-person-b  frames=1000 frame_ms[mean=6.01 p50=5.60 p95
 
 ### Follow-ups
 
-- **Hull entrance (exporter, cargo lock):** export per child `NavigationLinkComponentParams.navLinks[].linkingType`
+- **Hull entrance** (done 2026-12-26 from another record: the links below mark every door between two zones, not the
+  way in; see "The start at the entrance"): export per child `NavigationLinkComponentParams.navLinks[].linkingType`
   (or a boolean `exterior_link` = any link `LinksToExternalZone`/`LinksFromExternalZone`). Read-only
   `target/debug/starbreaker dcb query EntityClassDefinition --filter '*.<name>'`: present on
   `Door_RN_RoomConnector_Breachable_OpenReverse_Cutlass_Ramp` and `..._Cutlass` (side doors),
@@ -730,3 +731,34 @@ does not read `sources`. A merged clip still keeps only the first contributor's 
 unrelated items still merge by name (contract "Known gaps"). At the start of `Retract` the gear jumps from
 its rest pose (compressed, on the floor) to the clip's end pose (extended) — present before this change,
 not addressed.
+
+## The start at the entrance (2026-12-26)
+
+First person starts where the game marks a way into the ship for a player outside it, not at a seat, an interior or on the
+hull. Source: `EntranceDisplayComponentParams.entrancesRecord` → `SEntrancesDef.entranceArray[]` (kind, joint, offset, ship
+state), exported as `root_entity.entrances[]` (`vendor/StarBreaker/docs/decomposed-export-contract.md`). 223 of the 229 ships of the
+viewer's list have a mark that is offered on the ground; the other six (`AEGS_Javelin`, `GAMA_Syulen`, `MISC_Fortune`, `ORIG_X1`,
+`ORIG_X1_Force`, `ORIG_X1_Velocity`) start as before.
+
+Six ships loaded from the archive in the large hangar, first-person start, one picture ahead and one behind (`viewer/SCViewer.uproject
+-game -SCLoad=<ship> -SCCamera=first`, game build 4.10.201.48085). The marks (cm, the ship's frame) are the positions that follow
+from the record and the ship's skeleton, computed apart from this code:
+
+| Ship | Marks offered on the ground | Where the player stands |
+| --- | --- | --- |
+| `AEGS_Gladius` | ladder (922, −171, −104) | at the nose ladder |
+| `AEGS_Avenger_Titan` | ladder (729, −135, −136), ramp (−950, 0, −212) | under the cockpit, at the ladder |
+| `DRAK_Cutlass_Black` | ramps (−1173, ∓317, −410) | beside the tail boom, at the ramp's panel ("OPEN") |
+| `RSI_Zeus_CL` | ramp (−924, 407, −258), ladder (1272, −236, −240) | in front of the ramp's panel ("OPEN") |
+| `CRUS_Starlifter_C2` | ramps (1240, −534, −965), (−2522, −910, −1030), lift (−303, −739, −1450) | under the bow, at the front ramp |
+| `ANVL_Carrack` | ramp (2360, 500, −1500) | under the bow, at the ramp |
+
+The Gladius's second mark ("Canopy") names a joint that its skeleton does not have; no spawn, and the log says so
+(`ENTRANCE_WITHOUT_JOINT`).
+
+Two starts were wrong at first and are cases of the test `SCBridge.FirstPerson.Entrance` now:
+
+- C2: the mark hangs at the ramp's panel on the inside wall, and the floor below it was the hold's. The ground is looked for
+  with the ship left out.
+- Cutlass: the mark hangs on the tail boom, a metre above the ground, inside the ship's physics grid, where walking ignores the hull.
+  The free place was found inside the hollow boom (a black picture). A place outside has to be clear of the hull too, wherever the grid reaches.

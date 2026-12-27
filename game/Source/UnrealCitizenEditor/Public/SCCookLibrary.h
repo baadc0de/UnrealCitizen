@@ -7,6 +7,7 @@
 #include "SCCookLibrary.generated.h"
 
 class ASCVehicle;
+class UStaticMesh;
 
 UCLASS()
 class UNREALCITIZENEDITOR_API USCCookLibrary : public UBlueprintFunctionLibrary
@@ -35,6 +36,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "SC|Cook")
     static bool CookEnvironment(ASCVehicle* Environment, const FString& Root, const FString& SharedRoot = TEXT("/Game/SC/Hangars/Shared"),
                                 const FString& SourceBuild = TEXT(""), bool bKeepRigs = false, bool bInstanceParts = true);
+    /** A mesh's build in its pool key: Nanite or conventional, each section's slot and triangles, and whether slots are empty
+     *  (the pool outlives the levels: a mesh saved with a material in every slot must not stand in for one without). */
+    static FString PoolTopology(const UStaticMesh& Mesh);
     /** Measures a presented environment (rigs alive: before CookEnvironment) and records its ship capacity under
      *  Style/Name in the hangar index (USCHangarIndex::AssetPath), saving it. bOutMeasured is false without a ship
      *  elevator (nothing recorded, an older entry for the hangar removed); returns false when the index could not be saved. */

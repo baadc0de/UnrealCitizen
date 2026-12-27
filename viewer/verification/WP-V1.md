@@ -183,3 +183,97 @@ include it. The first capture attempt showed the ship framed far too close even 
 external input to the shared window is not excluded.
 
 TODO(WP-V1): the game host shows UE's red on-screen debug line for the `LogSkinnedMeshComp: Invalid Lod 0` warnings (runtime skeletal meshes have no LOD 0 render data for some attachments) at the top of the 3D view; silence the warning at its source or disable on-screen debug messages in the viewer (seen in out/smoke/orch-final2-gladius.png, 2026-11-09).
+
+## Changing ships without a freeze (VIEW-8, 2026-12-27)
+
+An unload walked every object twice, collected all garbage at once and counted what was left, all in one frame. That proof
+that nothing leaks is a developer's; it now runs in a headless viewer and with `sc.Viewer.CountUnloaded 1`. Otherwise the
+engine is asked for a collection (`GEngine->ForceGarbageCollection(false)`): it finds the garbage in the next frame and
+destroys it in slices over the ones after it. The same holds for a stored ship (`VEHICLE_DESTROY`) and a cancelled import.
+
+Viewer, 1920x1080, no hangar, warm cache; the frame of the unload in ms:
+
+| Ship that goes | before | now |
+|---|---|---|
+| Cutlass Black | 284 | 34 |
+| Golem | 227 | 12 |
+| Gladius | 206 | 12 |
+| C2 Starlifter | 1417 | 636 |
+
+- **The C2's 636 ms** are the destruction of its actor; not changed here.
+- **One more frame, 126 to 164 ms (C2: 519 ms)**, comes when the engine has destroyed the last object. The engine's source
+  has its memory trim there (`FMemory::Trim`, a frame of its own after a collection in slices); not measured by itself.
+- **Nothing stays behind**: the object count after each of the four collections is 64,968, 64,963, 64,963 and 65,018.
+- **Larger, and as before**: the last frame of a load, in which the ship is assembled, takes about 1.9 s for a small ship,
+  4 s for the Cutlass and 12 s for the C2. That has its own card.
+
+```text
+out/m2/swap.ps1 (Cutlass, Golem, Gladius, C2, Cutlass over RPC, -LogCmds="LogGarbage Log")
+#  LogGarbage: GC purged 28614 objects (93582 -> 64968) in 62.850ms (27 iteration(s))
+#  LogGarbage: GC purged 70936 objects (135954 -> 65018) in 201.183ms (80 iteration(s))
+the same with -dpcvars=sc.Viewer.CountUnloaded=1
+#  VIEWER_UNLOAD tracked=16571 alive_after_gc=0 live_static_meshes=34 live_textures=3140 live_mids=10
+UnrealEditor-Cmd viewer/SCViewer.uproject -run=pythonscript -script=viewer/scripts/ue_load_gladius.py -nullrhi
+    -SCEnvironment=none -SCEntity=AEGS_Gladius -SCAlso=DRAK_Golem        # exit 0
+#  WP-V1 HEADLESS_LOAD_OK entity=AEGS_Gladius components=893 clips=64
+#  WP-V1 HEADLESS_TEARDOWN_OK alive_after_gc=0
+```
+
+## A load goes on drawing frames while the ship is assembled (2026-12-27)
+
+The last step of a load, "Assembling actor", ran in one frame. It now runs in slices, and the parts are made for drawing over
+the frames after it (`FSCSlicedStep`, `ASCVehicle::BeginAssembly` / `EndAssembly`). Before: `d2706969`; now: this change. Both
+measured the same way: frames over 60 ms written to the log by one added line in `USCViewerSubsystem::Tick`, warm caches, RTX 4090.
+
+Ship changes over RPC, no hangar. The longest frame while the ship is assembled, the longest in which it appears, and
+the whole load (`total_s` of `VIEWER_LOAD`: from the request to the assembled ship):
+
+| Ship | assembling, before | now | appearing, before | now | whole load, before | now |
+|---|---|---|---|---|---|---|
+| Cutlass Black (its second load in the run) | 4066 ms | 138 ms | 214 ms | under 60 ms | 9.2 s | 5.6 s |
+| Golem | 1834 ms | 141 ms | 146 ms | under 60 ms | 10.4 s | 9.2 s |
+| Gladius | 2081 ms | 109 ms | 69 ms | 74 ms | 9.1 s | 7.5 s |
+| C2 Starlifter | 12169 ms | 141 ms | 1010 ms | 227 ms | 25.8 s | 15.6 s |
+
+The same ships in the largest hangar (`hangar_xltop_001`), the viewer started with the ship, 1600x900:
+
+| | before | now |
+|---|---|---|
+| Hangar: longest frame of its assembly | 7929 ms | 502 ms |
+| Cutlass Black: longest frame, assembling and appearing | 4082 ms | 237 ms |
+| Cutlass Black: whole load | 8.7 s | 6.5 s |
+| C2 Starlifter: longest frame, assembling and appearing | 17380 ms | 264 ms |
+| C2 Starlifter: whole load | 35.6 s | 18.2 s |
+
+- **The hangar still jerks a little.** Its instancing is one step of 0.5 s (9252 instances), and in the second after its load five
+  or six frames take 230 to 300 ms while its parts are made for drawing. The engine's hitch report names single steps of the engine
+  in them: the texture streaming registers the new parts (156 ms in one frame), and one mesh is made for drawing in 60 ms.
+- **The first run of this change was not warm** (the C2 in the hangar took 50 s, most of it reading meshes); the table has its second run.
+- **Same picture**: nine views (`front`, `side`, `cargo`, `cockpit` of the Cutlass; `front`, `side`, `corridor`, `hold`, `bridge` of
+  the C2) differ by 0.18 to 0.84 of 255 on average. The largest difference (0.19 % of the pixels by more than 32) is the lamp of a
+  locker beside the Cutlass's cockpit, which flickers in the game's data: 30 pictures of it in one run have a mean red of 83 to 101,
+  the two compared pictures 81 and 100.
+- **Same objects** in a headless viewer: Gladius 604 static meshes, 13 skeletal meshes, 3430 material instances; Golem 621, 13, 3035;
+  Cutlass 1137, 18, 5784. Before there were three static meshes and ten textures more with every ship: content of the
+  Water plugin, which `ChaosCloth` brought along and which is off now.
+
+```text
+bash out/v1/ab.sh before | after      # builds the viewer, the two ships in the hangar with pictures, then the ship changes
+UnrealEditor-Cmd viewer/SCViewer.uproject -run=pythonscript -script=viewer/scripts/ue_load_gladius.py -nullrhi
+    -SCEnvironment=none -SCEntity=AEGS_Gladius -SCAlso=DRAK_Golem,DRAK_Cutlass_Black        # exit 0
+#  VIEWER_UNLOAD tracked=10332 alive_after_gc=0 · tracked=8798 alive_after_gc=0 · tracked=23412 alive_after_gc=0
+#  WP-V1 HEADLESS_LOAD_OK entity=AEGS_Gladius components=893 clips=64
+#  WP-V1 HEADLESS_TEARDOWN_OK alive_after_gc=0
+UnrealEditor-Cmd viewer/SCViewer.uproject -run=pythonscript -script=viewer/scripts/test_viewer_cancel.py -nullrhi
+    -SCEnvironment=none        # exit 0
+#  WP-V1 CANCEL during_import result=CANCELLED meshes_built_at_cancel=3 workers_pending_at_cancel=True partial_objects=4 partial_alive=0
+#  WP-V1 CANCEL teardown_with_pending_work alive_after_gc=0
+#  WP-V1 CANCEL_OK
+three more ships beside the loaded Cutlass in the hangar (/ship/spawn: the same ship, a Golem, a Gladius)
+#  VEHICLE_SPAWN idx=1 entity=DRAK_Cutlass_Black ok=1 shared=1 total_s=0.41
+#  VEHICLE_SPAWN idx=2 entity=DRAK_Golem ok=1 shared=0 total_s=4.43
+#  VEHICLE_SPAWN idx=3 entity=AEGS_Gladius ok=1 shared=0 total_s=4.25
+UnrealEditor-Cmd game/UnrealCitizen.uproject -run=SCPrepare -Scenario=golem_showcase -AllowCommandletRendering -unattended      # exit 0
+#  SC_PREPARE scenario_verify OK scenario=golem_showcase environments=1 vehicles=1 bundle=true
+the game started with it (-Scenario=golem_showcase, ChaosCloth off): SCENARIO running, hangar and Golem complete in the picture
+```

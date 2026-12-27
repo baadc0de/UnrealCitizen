@@ -15,7 +15,7 @@ inherit for all Rust that touches the vendored crates).
   rules), `ucsim` (the session and its C ABI), `uc-conformance` (the corpus and the gates' rules side), `uc-bot`,
   `uc-world-walk`, and `uc-core` and `uc-protocol`, copied from Orrery. The numbers these allocate (section kinds,
   commands, capability bits, versions): `docs/pu/allocations.md`.
-- The repository (GitHub `baadc0de/UnrealCitizen`, formerly `SC_UE_ModelViewer`) is being split into the
+- The repository (GitHub `baadc0de/UnrealCitizen`, formerly `SC_UE_ModelViewer`) is split into the
   StarBreaker core, the viewer and the UnrealCitizen game: `docs/work-packages/WP-O1-unrealcitizen-split.md`.
 - `plugins/SCBridge/` — the shared Unreal plugin: Runtime module (ships and places, doors and panels, player, HUD, RPC
   harness, the viewer shell and its extension points `SCViewerShell.h` / `SCRpcExtension.h`, the archive and importer
@@ -24,7 +24,7 @@ inherit for all Rust that touches the vendored crates).
   job and importers, processed caches, Ogg decoder, the tests that import), `SCBridgeFx` (effects build, editor),
   `ThirdParty/SCBridgeLib`. The viewer enables it; the game in editor targets only.
 - `viewer/` — the viewer Unreal project (`SCViewer.uproject`; game-mode app, Viewer level), its `scripts/`
-  (RPC driver in `scripts/rpc/`, `Start-SCViewer -Game` launches UnrealCitizen) and `verification/` records.
+  (RPC driver in `viewer/scripts/rpc/`, `Start-SCViewer -Game` launches UnrealCitizen) and `verification/` records.
 - `game/` — the UnrealCitizen Unreal project (`UnrealCitizen.uproject`): module `UnrealCitizen` (cargo, mobiGlas,
   Ship Link, Garage, music, their RPC routes; registers them with the shell), editor module `UnrealCitizenEditor`
   (cooking, Keep as assets), `Config/Cargo`, `scripts/` (cooks, packaging). Build target `UnrealCitizenEditor`.
@@ -153,6 +153,11 @@ The owner's rules since 2026-12-25, for every task, those under way included. Wh
   it puts on the same board (nothing does that by itself). The session that hands a task out moves its card, because a worker
   in a sandbox may have no network; a worker that finds more work reports it, and it becomes a card, not a part of the task.
 - **A task that belongs on none of them** is told to the owner, who makes a project for it.
+- **Iterations.** The boards' views "Current iteration" and "Next iteration" show the items, cards and pull requests, by their field Iteration (two weeks each). Whoever
+  puts an item on a board or changes its status sets the field with it: the current iteration when it is in progress, in review or done now; when it is Ready, the running
+  or coming iteration that it already has, or else the next one (the current one for what is to be done next, a failed gate for example); none in the backlog. The first
+  session that starts in a new iteration moves into it what is in progress, in review or Ready and still has an older one: this field only, for all cards of the three
+  boards. The cards that report or collect ("Nightly gates", "Triage: …") have none.
 - **Findings.** P1 (loses work, wrong results for everybody, a crash) and P2 (a realistic wrong result) are fixed in the task. **P3 findings are
   not fixed unasked**: they are collected on the task's triage card, "Triage: P3 findings of <the task>", on the task's board, each with its place, its effect and what
   a fix would cost, and the owner decides what is fixed and what is dropped. That holds for an agent's own findings as for a reviewer's.
@@ -160,7 +165,7 @@ The owner's rules since 2026-12-25, for every task, those under way included. Wh
   else has added since it was read.
 - **Checks between iterations** are the smallest that can fail for the change, a matter of minutes: the changed target compiles, one Rust test
   binary (`scripts/test.ps1 -Package <crate> -Test <file>`), the editor tests of what changed (`scripts/ue_tests.ps1 -Filter <tests>`, or `-Fast`),
-  a changed script's own test. Documents need none. **Not between iterations or review rounds**, unless it is what the task is about: `-Full` of
+  a changed script's own test, `python scripts/check_docs.py` for documents (do the files, folders and script switches they name exist; a second). **Not between iterations or review rounds**, unless it is what the task is about: `-Full` of
   either script, prep, a scenario or package loaded for a look, GPU tests, the determinism, cost and contact gates, an engine build.
 - **A pull request merges** on a review of the whole of it that ends in `VERDICT: merge` (no P1 or P2 open; P3s do not hold it up), with those narrow
   checks on its head. It does not wait for the nightly run, whatever it changes. Its description says what ran, on which commit, and what is left
@@ -345,7 +350,8 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
     measure (p99 ≤ 25), not `(skipped)`; the nightly run checks that row. It has no Arch run yet.
   - **Placement and contact:** `scripts/contact_gate.ps1` (default `-Scenario c2_hangar`), and the clearance
     runs `-Scenario phase1_clearance -Vehicle CRUS_Starlifter_C2 -Environment 2` (and `1`) and `-Vehicle DRAK_Golem
-    -Environment 0` (WP-F8 §8). In Arch it only builds and runs the bot. `-RulesOnly` leaves out the Unreal
+    -Environment 0` (WP-F8 §8). These three refuse for now: the game does not yet put ships at rest on their pads
+    (WP-F8 note i30, open for WP-F7), and the nightly run passes on exactly that refusal. In Arch it only builds and runs the bot. `-RulesOnly` leaves out the Unreal
     half and is not the gate.
 
 ## Working rules

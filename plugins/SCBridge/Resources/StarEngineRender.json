@@ -252,6 +252,11 @@
       "file": "glassLib.cfib",
       "pattern": "float GlassVStretch < .*? ; > = (\\S+) ;"
     },
+    "glassRefractionDistDefault": {
+      "value": 20.0,
+      "file": "glassLib.cfib",
+      "pattern": "float RefractionDist < .*? ; > = (\\S+) ;"
+    },
     "glassThinFilmThicknessDefault": {
       "value": 1.0,
       "file": "glassLib.cfib",

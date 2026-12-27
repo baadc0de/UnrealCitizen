@@ -87,7 +87,7 @@ CharacterMovement; its switch to the motor is WP-F8 PR 4, after WP-F9.
 ### 2.3 Rollback and claims
 
 No rollback driver in the slice. Claims on shared state are **pessimistic** (the client waits for the grant), because
-Orrery's leases otherwise assume optimistic claims with rollback (`docs/adr/0007-authority-and-leases.md:14` in Orrery).
+Orrery's leases otherwise assume optimistic claims with rollback (`orrery:docs/adr/0007-authority-and-leases.md:14`).
 Required now: stable event ids, state install on authority transfer, a reserved contact-group claim. A rollback ring
 (Orrery's #1052 driver) is ported when ship-to-ship contact arrives.
 
@@ -343,13 +343,14 @@ and were accepted by the owner on 2026-12-04.
   the container's layout (`docs/pu/simulation-pack.md` "Versioning").
 - **`RecordFormat`** (the prepared record) — *accepted (owner, 2026-12-04):* `docs/work-packages/WP-F10-scenario.md` §3 "When
   `RecordFormat` moves". **`StampFormat`** moves when the level writer changes (same section).
-- **`CACHE_FORMAT_VERSION`** (`crates/scviewer-core/src/cache.rs`): moves in the commit that alters what a cached
-  package holds, because the cache key does not hash the writer's code (`AGENTS.md` "Testing: the fast loop", Prep);
+- **`CACHE_FORMAT_VERSION`** (`crates/scviewer-core/src/cache.rs`): moves for what the cache key cannot see (a
+  consumer-visible format change, a change in a helper outside `CACHED_BYTES_SOURCES`); the key hashes the sources on
+  that list (`AGENTS.md` "Testing: the fast loop", Prep);
   the constant's comment keeps the history.
 
 **Canonical builds (N2).** The workspace pins Rust 1.100.0 with rustfmt and clippy. The replay gate uses
 `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`, resolver 2, the committed Cargo.lock,
-`--no-default-features` and `-Ctarget-cpu=x86-64`. The three canonical crates define no optional features.
+`--no-default-features` and `-Ctarget-cpu=x86-64`. Of the four canonical crates only `uc-rules` defines an optional feature, `rebaseline` (test-only).
 Their manifests select serde derive, BLAKE3 defaults, libm and rand_chacha without default features.
 Canonical math uses explicit integer overflow semantics and portable libm for continuous math. The toy saturates
 position and velocity. Plain integer overflow wraps in all profiles for these crates, so a missed operation has
@@ -436,8 +437,8 @@ Values a later work package changes are re-registered here by that package.
 | Registrar delivery delay in ticks, minimum one seal even for zero delay. Shared pending capacity 128 (N1 queue bound) | New N5a test transport, `ucsim/src/registrar.rs` | Vary delay and contention across PIE sessions | **adopt for tests**; the test transport is replaced by `persistd` in Phase 2 |
 | ≤ 1 Mbit/s uplink per player | Orrery P1 criterion | Minimum player connection | owner: decided before Phase 2 brings in outside players (§8) |
 | Mesh ≤ 8, interest mesh ≤ 32, field host above | Orrery D6 | Crowd cap per hub | owner: crowd cap 32, then 128, raised only by measurement (§8) |
-| 4 hot entities, 10 diff records/s per player, 260 B | `docs/09-services-and-ops.md:317` | Replaced by the 5 s checkpoint model | replaced |
-| 4 vCPU per hot cell | `docs/09-services-and-ops.md:168` | Hub hosts relay instead of simulate | replaced |
+| 4 hot entities, 10 diff records/s per player, 260 B | `orrery:docs/09-services-and-ops.md:317` | Replaced by the 5 s checkpoint model | replaced |
+| 4 vCPU per hot cell | `orrery:docs/09-services-and-ops.md:168` | Hub hosts relay instead of simulate | replaced |
 | Witness set K = 3, ≥ 5 non-party peers | Orrery D28 | Sparse space; sampled server replay | **defer → Phase 3**: witnessing runs in shadow there |
 | Regolith / Skirmish craft rules | `orrery_games` | Not UnrealCitizen flight | rejected |
 | Root grid 0 (`u32`), persistent ID and absolute tick (`u64`) | `orrery_protocol/src/{grid,persist}.rs` | Frame ancestry and ID range | **adopt**: Replay gate |

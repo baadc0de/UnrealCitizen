@@ -194,6 +194,17 @@ struct FCooker
 };
 } // namespace
 
+FString USCCookLibrary::PoolTopology(const UStaticMesh& Mesh)
+{
+    FString Topology = Mesh.IsNaniteEnabled() ? TEXT("nanite;") : TEXT("conventional;");
+    if (const FStaticMeshRenderData* Render = Mesh.GetRenderData(); Render && !Render->LODResources.IsEmpty())
+        for (const FStaticMeshSection& S : Render->LODResources[0].Sections) Topology += FString::Printf(TEXT("%u:%u;"), S.MaterialIndex, S.NumTriangles);
+    int32 Empty = 0;
+    for (const FStaticMaterial& Slot : Mesh.GetStaticMaterials()) Empty += !Slot.MaterialInterface;
+    if (Empty) Topology += FString::Printf(TEXT("empty=%d;"), Empty);
+    return Topology;
+}
+
 bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Root, const FString& SharedRoot, const FString& SourceBuild,
                                      bool bKeepRigs, bool bInstanceParts)
 {
@@ -320,10 +331,7 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
             // The pool key carries the mesh's build (Nanite or conventional) and section topology (slot, triangles): a
             // source asset split or built differently (a screen or glass slot moved between the Nanite and the translucent
             // variant, a whole mesh turned translucent) is a different pooled mesh.
-            FString Topology = Mesh->IsNaniteEnabled() ? TEXT("nanite;") : TEXT("conventional;");
-            if (const FStaticMeshRenderData* Render = Mesh->GetRenderData(); Render && !Render->LODResources.IsEmpty())
-                for (const FStaticMeshSection& S : Render->LODResources[0].Sections) Topology += FString::Printf(TEXT("%u:%u;"), S.MaterialIndex, S.NumTriangles);
-            Cook.Pool(Object, Key + TEXT("#topology=") + FMD5::HashAnsiString(*Topology).Left(8), TEXT("Meshes"));
+            Cook.Pool(Object, Key + TEXT("#topology=") + FMD5::HashAnsiString(*PoolTopology(*Mesh)).Left(8), TEXT("Meshes"));
         }
         else if (Object)
         {

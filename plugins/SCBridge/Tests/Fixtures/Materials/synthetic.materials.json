@@ -218,7 +218,7 @@
    "texture_slots": [
     {
      "slot": "TexSlot1",
-     "role": "base_color",
+     "role": "macro_occlusion",
      "is_virtual": false,
      "export_path": "tex/hard_macro_ao.png"
     },
@@ -419,7 +419,7 @@
     },
     {
      "slot": "TexSlot2",
-     "role": "normal_gloss",
+     "role": "unknown",
      "is_virtual": false,
      "export_path": "tex/blend_decal_ddna.png",
      "source_path": "src/blend_decal_ddna.tif",
@@ -1178,6 +1178,12 @@
      "slot": "TexSlot1",
      "role": "base_color",
      "export_path": "tex/decal_diff.png",
+     "is_virtual": false
+    },
+    {
+     "slot": "TexSlot5",
+     "role": "wear_mask",
+     "export_path": "tex/decal_dirt.png",
      "is_virtual": false
     },
     {
@@ -2290,7 +2296,7 @@
    "texture_slots": [
     {
      "slot": "TexSlot8",
-     "role": "unknown",
+     "role": "height",
      "is_virtual": false,
      "export_path": "tex/glass_height.png",
      "source_path": "src/glass_height.tif"
@@ -2308,7 +2314,8 @@
    "public_params": {
     "GlassTintStrength": 1.0,
     "GlassTiling": 2.0,
-    "GlassVStretch": 3.0
+    "GlassVStretch": 3.0,
+    "RefractionDist": 0.05
    },
    "activation_state": {
     "state": "active",
@@ -2351,7 +2358,7 @@
    "texture_slots": [
     {
      "slot": "TexSlot4",
-     "role": "unknown",
+     "role": "tint_map",
      "is_virtual": false,
      "export_path": "tex/glass_tint.png",
      "source_path": "src/glass_tint.tif"
@@ -2405,7 +2412,7 @@
    "texture_slots": [
     {
      "slot": "TexSlot8",
-     "role": "unknown",
+     "role": "height",
      "is_virtual": false,
      "export_path": "",
      "source_path": "src/glass_bare_height.tif"
@@ -2462,7 +2469,7 @@
    "texture_slots": [
     {
      "slot": "TexSlot1",
-     "role": "base_color",
+     "role": "macro_occlusion",
      "is_virtual": false,
      "export_path": "tex/hard_macro_ao.png"
     },
@@ -2668,7 +2675,7 @@
    "texture_slots": [
     {
      "slot": "TexSlot1",
-     "role": "base_color",
+     "role": "macro_occlusion",
      "is_virtual": false,
      "export_path": "tex/hard_macro_ao.png"
     },
@@ -2874,7 +2881,7 @@
    "texture_slots": [
     {
      "slot": "TexSlot1",
-     "role": "base_color",
+     "role": "macro_occlusion",
      "is_virtual": false,
      "export_path": "tex/hard_macro_ao.png"
     },

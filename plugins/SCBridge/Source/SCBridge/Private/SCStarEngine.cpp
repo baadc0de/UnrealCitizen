@@ -53,6 +53,7 @@ bool FSCStarEngine::Load(const FString& Path, FSCStarEngine& Out, FString& Error
     Out.GlassTintStrengthDefault = Value(TEXT("shader_constants"), TEXT("glassTintStrengthDefault"));
     Out.GlassTilingDefault = Value(TEXT("shader_constants"), TEXT("glassTilingDefault"));
     Out.GlassVStretchDefault = Value(TEXT("shader_constants"), TEXT("glassVStretchDefault"));
+    Out.GlassRefractionDistDefault = Value(TEXT("shader_constants"), TEXT("glassRefractionDistDefault"));
     Out.GlassThinFilmThicknessDefault = Value(TEXT("shader_constants"), TEXT("glassThinFilmThicknessDefault"));
     Out.DirtDetailScale = Value(TEXT("shader_constants"), TEXT("detailScale"));
     Out.ForcedFadeFraction = Value(TEXT("shader_constants"), TEXT("forcedFalloffFraction"));
@@ -123,6 +124,7 @@ bool FSCStarEngine::Load(const FString& Path, FSCStarEngine& Out, FString& Error
     Require(Out.GlassTintStrengthDefault >= 0 && Out.GlassTintStrengthDefault <= 1, TEXT("0 <= glassTintStrengthDefault <= 1"));
     Require(Out.GlassTilingDefault > 0, TEXT("glassTilingDefault > 0"));
     Require(Out.GlassVStretchDefault > 0, TEXT("glassVStretchDefault > 0"));
+    Require(Out.GlassRefractionDistDefault > 0, TEXT("glassRefractionDistDefault > 0"));
     Require(Out.GlassThinFilmThicknessDefault >= 0, TEXT("glassThinFilmThicknessDefault >= 0"));
     Require(Out.ForcedFadeFraction > 0 && Out.ForcedFadeFraction <= 1, TEXT("0 < forcedFalloffFraction <= 1"));
     Require(Out.MultiplierMin > 0 && Out.MultiplierMin < Out.MultiplierMax, TEXT("0 < r_ExposureMultiplierMin < r_ExposureMultiplierMax"));
@@ -169,21 +171,27 @@ const FSCStarEngine& FSCStarEngine::Get()
 
 double FSCStarEngine::PointCandela(double Intensity, double BulbRadiusM, double AttenuationTweak) const
 {
-    // Normalised intensity I * (1 + tweak / bulb)^2 times the far field (bulb / (tweak * d))^2 of the attenuation.
-    if (AttenuationTweak <= 0) return 0; // no falloff term: not a far-field light
-    return UE_DOUBLE_PI * SceneUnitNits * Intensity * FMath::Square(1.0 + BulbRadiusM / AttenuationTweak);
+    // The client's I * (1 + 1 / bulb)^2 times the far field (bulb / (tweak * d))^2 of the attenuation.
+    if (AttenuationTweak <= 0) return 0; // no falloff term: not a far-field light (none is authored)
+    return UE_DOUBLE_PI * SceneUnitNits * Intensity * FMath::Square((1.0 + FMath::Max(BulbRadiusM, MinBulbM)) / AttenuationTweak);
 }
 
 double FSCStarEngine::AttenuationOffset(double BulbRadiusM, double AttenuationTweak) const
 {
     // (tweak (d - b) / b + 1)^2 = (tweak / b)^2 (d + b (1 - tweak) / tweak)^2 for d >= b; PointCandela holds the rest.
-    if (AttenuationTweak <= 0 || BulbRadiusM <= 0) return 0;
-    return BulbRadiusM * (1.0 - AttenuationTweak) / AttenuationTweak;
+    if (AttenuationTweak <= 0) return 0;
+    return FMath::Max(BulbRadiusM, MinBulbM) * (1.0 - AttenuationTweak) / AttenuationTweak;
+}
+
+double FSCStarEngine::BeamLength(double BulbRadiusM, double HalfFovDeg)
+{
+    return FMath::Max(BulbRadiusM, MinBulbM) / FMath::Tan(FMath::DegreesToRadians(FMath::Clamp(HalfFovDeg, MinHalfFovDeg, MaxHalfFovDeg)));
 }
 
 double FSCStarEngine::PlanarCandela(double Intensity, double WidthM, double HeightM) const
 {
-    return UE_DOUBLE_PI * SceneUnitNits * Intensity * WidthM * HeightM;
+    const double W = FMath::Max(WidthM, MinPlaneM), H = FMath::Max(HeightM, MinPlaneM);
+    return UE_DOUBLE_PI * SceneUnitNits * Intensity * FMath::Square(1.0 + 1.0 / FMath::Max((W + H) / 4.0, MinBulbM)) * W * H;
 }
 
 double FSCStarEngine::LightRangeFade(double Distance, double Radius) const

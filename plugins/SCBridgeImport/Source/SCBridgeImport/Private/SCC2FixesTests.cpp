@@ -647,7 +647,11 @@ bool FSCReaderC2FixesTest::RunTest(const FString&)
         }
         TArray<FString> ListFiles(const FString&) const override { return {TEXT("scene.json")}; }
     } Source;
-    Source.Text = TEXT(R"({"version":2,"export_kind":"Decomposed","root_entity":{"entity_name":"Ship"},
+    Source.Text = TEXT(R"({"version":2,"export_kind":"Decomposed","root_entity":{"entity_name":"Ship","entrances":[
+        {"name_key":"@synthetic_ramp","name":"Back Ramp","joint":"joint_b","offset":[1,2,0.5],"ship_state":"Both"},
+        {"name_key":"@synthetic_ladder","name":null,"joint":"joint_a","offset":[0,0,0],"ship_state":"Grounded"},
+        {"name_key":"@synthetic_dock","name":"Dock","joint":"joint_c","offset":[0,0,0],"ship_state":"Flying"},
+        {"name_key":"@synthetic_broken","name":"Broken","joint":null,"offset":[0,0,0],"ship_state":"Both"}]},
       "children":[{"entity_name":"Hatch","source_transform_basis":"gltf_y_up","local_transform_sc":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],
         "door":{"animation_params":"SCItemDoorSingleProceduralParams","animation_speed":1.5,"is_opened":false,"is_locked":true,"transition_tag":"Open","open_tag":null,"close_tag":null},
         "item_port_links":[{"source_slot":"Open","target_port":"hardpoint_front_ramp","target_slot":"Open"}]},
@@ -691,6 +695,16 @@ bool FSCReaderC2FixesTest::RunTest(const FString&)
     TestTrue(TEXT("child door"), D.bValid && D.bIsOpened.IsSet() && !D.bIsOpened.GetValue() && D.TransitionTag == FName(TEXT("Open")) &&
                                      D.OpenTag.IsNone() && FMath::IsNearlyEqual(D.AnimationSpeed, 1.5f) && D.AnimationParams == TEXT("SCItemDoorSingleProceduralParams"));
     TestTrue(TEXT("authored lock state"), D.bIsLocked.Get(false));
+    if (TestEqual(TEXT("entrances with a joint, in their order"), M.Entrances.Num(), 3))
+    {
+        const FSCEntrance& Ramp = M.Entrances[0];
+        TestTrue(TEXT("an entrance"), Ramp.Name == TEXT("Back Ramp") && Ramp.Joint == TEXT("joint_b") && Ramp.bGrounded);
+        // The ship's root node, where a joint has the ship's own axes: 1 m right, 2 m forward, 0.5 m up of it.
+        TestTrue(TEXT("its offset at a joint with the ship's axes"),
+            FVector(FSCMeshes::Transform(FSCMeshes::CryToGltf()).TransformPosition(Ramp.Offset)).Equals(FVector(200, 100, 50), .01));
+        TestTrue(TEXT("an entrance without a localised name keeps its key"), M.Entrances[1].Name == TEXT("@synthetic_ladder") && M.Entrances[1].bGrounded);
+        TestFalse(TEXT("an entrance offered in flight only"), M.Entrances[2].bGrounded);
+    }
     TestTrue(TEXT("item port link"), M.Children[0].ItemPortLinks.Num() == 1 && M.Children[0].ItemPortLinks[0].TargetPort == TEXT("hardpoint_front_ramp"));
     const FSCSceneInstance& P = M.Interiors[0].Placements[0];
     TestTrue(TEXT("sendable"), P.SendableInteractions.Num() == 1 && P.SendableInteractions[0].LinkingTag == TEXT("/Interaction/LightGroup/SetEmergency"));

@@ -76,7 +76,13 @@ use std::{
 //     the fragments of their class's Mannequin controller. WP-A1 hangar doors.
 // 46: a rig whose chrparams declares its clips by a wildcard rule only (no tracks database: `#filepath` + `**/*.caf`)
 //     gets every loose CAF the rule matches, named after its file (the BEHR P6-LR sniper's fire clips). WP-A1 follow-ups.
-pub const CACHE_FORMAT_VERSION: u32 = 46;
+// 47: `root_entity.entrances[]`, a vehicle's ways in as the game marks them (`SEntrancesDef`). WP-P1.
+// 48: lights: the colour of a temperature by the game's formula, `affects_objects`, `affects_fog`, `fov_deg`, `focused_beam`,
+// `states.<name>.authored_color`. WP-L3.
+// 49: `texture_slots[].role` follows from the shader, the slot and the material's tokens, not from the file's name; more
+//     roles. WP-R5 texture roles.
+// 50: `texture_identity` and the derived smoothness follow from a normal map's alpha mips, not from `ddna` in its name.
+pub const CACHE_FORMAT_VERSION: u32 = 50;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.

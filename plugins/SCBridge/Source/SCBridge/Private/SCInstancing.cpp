@@ -57,12 +57,14 @@ bool FSCInstancing::UnderRig(const USceneComponent* C)
 
 bool FSCInstancing::UnderInteraction(const ASCVehicle* Vehicle, const USceneComponent* C)
 {
-    // A press finds its panel by walking up from the part it hits (FindLiftPanel, FindInteraction, the Garage kiosks): a
-    // part under a lift panel's, a door pad's or a kiosk's anchor must stay a component there.
+    // A press finds its panel by walking up from the part it hits (FindLiftPanel, FindInteraction, the Garage kiosks,
+    // FindUsableTarget): a part under a lift panel's, a door pad's, a kiosk's or a usable's anchor must stay a component there.
     for (const USceneComponent* P = C->GetAttachParent(); Vehicle && P; P = P->GetAttachParent())
     {
         USceneComponent* Key = const_cast<USceneComponent*>(P);
-        if (Vehicle->LiftPanels.Contains(Key) || Vehicle->DoorControls.Contains(Key) || Vehicle->GarageKiosks.Contains(Key)) return true;
+        if (Vehicle->LiftPanels.Contains(Key) || Vehicle->DoorControls.Contains(Key) || Vehicle->GarageKiosks.Contains(Key) ||
+            Vehicle->UsableTargets.Contains(Key))
+            return true;
     }
     return false;
 }

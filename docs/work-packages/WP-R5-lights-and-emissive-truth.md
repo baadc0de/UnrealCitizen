@@ -121,7 +121,11 @@ orchestrator will branch the existing `scviewer/clip-catalogue` work as
 `scviewer/lights`.
 
 TODO(WP-R5): Audit the pre-existing SOC candela-proxy constants, projector inner-angle ratio and sparse-component defaults against source data in a separate lighting-units change; WP-R5 preserves the documented cross-DCC conversion for parity and removes only the invented empty-group light.
-TODO(WP-R5): The pre-existing general texture-role classifier consulted for Blender decal parity still uses texture-name heuristics. Replace those with verified family/slot rules in a separate material-contract change; the new emissive selection and engine-glow gate do not use asset names.
+The general texture-role classifier, which used texture-name heuristics, is replaced (cache format 49): a role follows from the shader, the slot and the material's tokens, by a table read from the game's shader sources (`crates/starbreaker-3d/src/texture_roles.rs` in the submodule; "Texture roles" in its `docs/decomposed-export-contract.md`). Seen before and after, in the medical room `medical_room_area18` and in the C2:
+
+- The infusion bags (`medical_bag_1_a`, GlassPBR with `%DECAL`) have their clear shell; it was hidden as a decal. The sheet printed on it is not drawn, and the import says so.
+- The window of the medical room is whole. The crack map was its normal map, so any light on the pane showed one large crack.
+- The fluid in the tanks of the C2's engineering room has its waves (`bubble_ddna`); it was flat. They looked too strong until the viewer's glass took the background's distance from the material (`RefractionDist`, 1.1 cm here; `viewer/verification/WP-U3b.md` §14.10).
 
 ### Verification commands and results
 

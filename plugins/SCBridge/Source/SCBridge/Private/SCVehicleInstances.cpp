@@ -31,6 +31,9 @@ namespace
 {
 // Game-thread time per frame given to an instance's import (the viewer's own load budget).
 constexpr double ImportBudgetSeconds = 0.030;
+// Where an instance is built that finds its own place afterwards: away from everything, because its colliders are there before
+// it is placed, and the origin is inside the loaded ship.
+const FTransform Yard(FVector(2e6, 0, 0));
 // The geometry test starts this far above the floor: floor trims, markings and lips are not obstacles.
 constexpr double FloorLiftCm = 50.0;
 // Vertical reach of the floor traces below the reference floor.
@@ -177,13 +180,22 @@ FSCVehiclePlacementResult FSCVehiclePlacement::FindFreeFloor(UWorld* World, cons
                Area.Min.X, Area.Min.Y, Area.Max.X, Area.Max.Y, Q.FloorZ, Q.FloorToleranceCm, ContactProbes, MissedProbes, *ContactRange);
         return Done();
     };
+    TArray<double> Searched;
     for (double Yaw : Q.Yaws)
     {
+        // A half turn about its centre puts the envelope on the same floor: a direction that failed fails backwards too.
+        if (Searched.ContainsByPredicate([&](double Y) {
+                const double Turn = FMath::Abs(FRotator::NormalizeAxis(Yaw - Y));
+                return Turn < 0.01 || Turn > 179.99;
+            }))
+            continue;
+        Searched.Add(Yaw);
         const FQuat Rot(FRotator(0, Yaw, 0));
         const FVector CentreOffset = Rot.RotateVector(FVector(Centre.X, Centre.Y, 0));
         for (const FVector2D& P : Points)
         {
-            if (R.Tested >= Q.MaxCandidates)
+            // Only what is looked at in the world counts: a keep-out box costs next to nothing.
+            if (R.Tested - KeptOut >= Q.MaxCandidates)
                 return Refusal(TEXT("candidate limit reached"));
             ++R.Tested;
             const FTransform Actor(Rot, FVector(P.X - CentreOffset.X, P.Y - CentreOffset.Y, Q.FloorZ - Q.LocalEnvelope.Min.Z));
@@ -510,12 +522,15 @@ bool FSCVehicleInstances::Destroy(int32 Id)
                             SetSessions.FindKey(Session) != nullptr;
         if (!bInUse) Sessions.Add(Session);
     }
+    // Counted only on request, because the picture stands still for it; otherwise tracked and alive_after_gc say -1.
+    const bool bCount = Viewer.CountsUnloaded();
     TArray<TWeakObjectPtr<UObject>> Tracked;
-    Track(Actors, Sessions, Tracked);
-    const int32 Alive = CollectAndCount(Tracked);
+    if (bCount) Track(Actors, Sessions, Tracked);
+    const int32 Alive = bCount ? CollectAndCount(Tracked) : INDEX_NONE;
+    if (!bCount) USCViewerSubsystem::CollectLater();
     // A prepared instance's objects go when its level has unloaded (asynchronously, after this count).
     UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_DESTROY idx=%d entity=%s prepared=%d tracked=%d alive_after_gc=%d asset_set_released=%d shared_objects=%d"), Id,
-           *I.Info.Entity, I.Info.bPrepared, Tracked.Num(), Alive, bLastOfKey && Released > 0, Released);
+           *I.Info.Entity, I.Info.bPrepared, bCount ? Tracked.Num() : INDEX_NONE, Alive, bLastOfKey && Released > 0, Released);
     Changed();
     return true;
 }
@@ -615,7 +630,7 @@ void FSCVehicleInstances::Start(FInstance& I)
     }
     FSCImportOptions Options;
     Options.World = World;
-    Options.ActorTransform = I.Info.bAutoPlaced ? FTransform::Identity : I.Requested;
+    Options.ActorTransform = I.Info.bAutoPlaced ? Yard : I.Requested;
     Options.bPublish = false; // not the world's current import: the viewer's vehicle slot stays the loaded one
     Options.bReplacePrevious = false;
     if (const TSharedPtr<FSCImportedAssets>* Set = AssetSets.Find(I.Key); Set && *Set && ShareAssets() && ISCImporting::Get())
@@ -756,7 +771,7 @@ void FSCVehicleInstances::StepRunning()
         }
         FSCImportOptions Options;
         Options.World = Viewer.GetGameInstance()->GetWorld();
-        Options.ActorTransform = I->Info.bAutoPlaced ? FTransform::Identity : I->Requested;
+        Options.ActorTransform = I->Info.bAutoPlaced ? Yard : I->Requested;
         Options.bBuildCollision = !Viewer.GetOptions() || Viewer.GetOptions()->bCollision;
         Options.bPublish = false;
         Options.bReplacePrevious = false;
@@ -772,7 +787,8 @@ void FSCVehicleInstances::StepRunning()
         I->Info.State = ESCVehicleInstanceState::Importing;
         return;
     }
-    if (!Job || !Job->Tick(false, ImportBudgetSeconds)) return;
+    // Not beside a hangar's import: a place is searched when this one ends, on a floor that has to be there.
+    if (!Job || Viewer.IsBusy() || !Job->Tick(false, ImportBudgetSeconds)) return;
     const FSCImportTimings T = Job->GetTimings();
     I->ImportSeconds = FPlatformTime::Seconds() - I->Started - I->ExportSeconds;
     if (Job->GetStage() != ESCImportStage::Succeeded)
@@ -896,7 +912,9 @@ void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor)
     }
     I.Info.Actor = Actor;
     Viewer.StampPlacementShipId(I.Info.Id, Actor); // WP-N5b: the placement's identity, consumed by its actor
-    Actor->SetActorHiddenInGame(true); // never drawn before it is placed
+    // Never drawn before it is placed. (An imported one shows itself from the next frames on: EndAssembly.)
+    const bool bHide = !Actor->IsAppearing();
+    if (bHide) Actor->SetActorHiddenInGame(true);
     const double PlaceStart = FPlatformTime::Seconds();
     FString Error;
     if (!Place(I, {}, Error))
@@ -907,7 +925,7 @@ void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor)
         return;
     }
     if (!I.Info.bPrepared) Actor->BuildExploration(); // a prepared level keeps its own (built at prep, actor-relative)
-    Actor->SetActorHiddenInGame(false);
+    if (bHide) Actor->SetActorHiddenInGame(false);
     PlacedIn = Viewer.GetEnvironment();
     SCLook::UpdateShortRangeAO(Actor->GetWorld());
     SCLook::RefreshGlassRefraction(Actor->GetWorld());

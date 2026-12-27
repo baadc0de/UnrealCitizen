@@ -16,6 +16,9 @@
 #include "Engine/StaticMesh.h"
 #include "StaticMeshResources.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/LightComponentBase.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Chaos/TriangleMeshImplicitObject.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Engine/SkeletalMesh.h"
@@ -614,6 +617,21 @@ void ASCVehicle::ResetPose()
 void ASCVehicle::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if (!Unseen.IsEmpty())
+    {
+        // The frame since the last call made the proxies marked in it: twice as many at most, half as many at least.
+        constexpr double FrameGoal = 0.05;
+        const double Now = FPlatformTime::Seconds();
+        if (LastAppear > 0)
+            AppearCount = FMath::Clamp(int32(AppearCount * FMath::Clamp(FrameGoal / (Now - LastAppear), 0.5, 2.0)), 100, 2000);
+        LastAppear = Now;
+        Appear(AppearCount);
+        if (GetWorld()->IsPaused())
+        {
+            if (Unseen.IsEmpty()) UpdateTickEnabled();
+            return;
+        }
+    }
     if (DeltaSeconds <= 0) return;
     FSCLights::TickStyles(this);
     // Lifts first (pre-physics, before the riders' movement: FSCLift moves the carriage anchor, doors start here).
@@ -768,14 +786,65 @@ void ASCVehicle::FireClipAudio(FSCClipPlayback& P, double Previous)
     }
 }
 
+void ASCVehicle::BeginAssembly()
+{
+    bAssembling = true;
+    SetHidden(true);
+    UpdateTickEnabled();
+}
+void ASCVehicle::EndAssembly(bool bAtOnce)
+{
+    if (!bAssembling) return;
+    bAssembling = false;
+    SetHidden(false); // the flag only: each component's proxy follows when it is marked
+    TArray<UActorComponent*> Lamps;
+    for (UActorComponent* C : GetComponents())
+    {
+        const USceneComponent* Scene = Cast<USceneComponent>(C);
+        if (!Scene || !Scene->IsRegistered() || !Scene->GetVisibleFlag() || Scene->bHiddenInGame) continue; // looks the same with the actor shown
+        if (Scene->IsA<ULightComponentBase>()) Lamps.Add(C); // last: no light through a wall that is not there yet
+        else if (Scene->IsA<UPrimitiveComponent>()) Unseen.Add(C);
+    }
+    for (UActorComponent* C : Lamps) Unseen.Add(C);
+    UnseenLamps = Lamps.Num();
+    AppearCount = 100;
+    LastAppear = 0;
+    if (bAtOnce) Appear(Unseen.Num());
+    else if (Unseen.Num() > UnseenLamps) HideFromPlayers(true);
+    UpdateTickEnabled();
+}
+void ASCVehicle::Appear(int32 Count)
+{
+    const bool bParts = Unseen.Num() > UnseenLamps;
+    Count = FMath::Min(Count, Unseen.Num());
+    for (int32 I = 0; I < Count; ++I)
+        if (UActorComponent* C = Unseen[I].Get()) C->MarkRenderStateDirty();
+    Unseen.RemoveAt(0, Count);
+    if (bParts && Unseen.Num() <= UnseenLamps) HideFromPlayers(false); // this frame draws the last of them
+}
+void ASCVehicle::HideFromPlayers(bool bHide)
+{
+    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+        if (APlayerController* Player = It->Get())
+        {
+            if (bHide) Player->HiddenActors.AddUnique(this);
+            else Player->HiddenActors.Remove(this);
+        }
+}
 void ASCVehicle::UpdateTickEnabled()
 {
+    if (bAssembling)
+    {
+        SetActorTickEnabled(false);
+        return;
+    }
+    SetTickableWhenPaused(!Unseen.IsEmpty()); // a ship loaded in a paused world is shown too
     bool bLifts = false;
     for (const TSharedPtr<FSCLift>& Lift : Lifts) bLifts |= Lift->NeedsTick();
     const FArbiterSession* S = Grants();
     const bool bSessionWork = S && (!S->Relocks.IsEmpty() || !S->Secure.IsEmpty() || !S->LiftGrants.IsEmpty());
     SetActorTickEnabled(bSessionWork || !Playback.IsEmpty() || bLifts ||
-                        !LoopingLights.IsEmpty() || !DoorMotions.IsEmpty());
+                        !LoopingLights.IsEmpty() || !DoorMotions.IsEmpty() || !Unseen.IsEmpty());
 }
 void ASCVehicle::EvaluateClips()
 {

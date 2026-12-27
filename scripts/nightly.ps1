@@ -35,6 +35,7 @@ $gates = @(
     @{ Name = 'prep-c2_hangar'; Needs = 'game-editor'; Hours = 4; Do = 'Invoke-Prep c2_hangar' }
     @{ Name = 'prep-phase1_clearance'; Needs = 'prep-golem_showcase', 'prep-c2_hangar'; Hours = 4; Do = 'Invoke-Prep phase1_clearance' }
     @{ Name = 'prep-phase1_route'; Needs = 'prep-golem_showcase', 'prep-phase1_clearance'; Hours = 4; Do = 'Invoke-Prep phase1_route' }
+    @{ Name = 'documents'; Do = '. scripts/lib/tools.ps1; & (Resolve-Tool python3) scripts/check_docs.py' }
     @{ Name = 'rust'; Needs = 'engine'; Hours = 3; Do = '& scripts/test.ps1 -Full' }
     @{ Name = 'determinism'; Needs = 'prep-phase1_route', 'prep-c2_hangar', 'prep-phase1_clearance'; Hours = 3
        Do = '$at = "game/Content/SCPrepared"; & scripts/check_determinism.ps1 -QuantumRoute "$at/phase1_route.json" -WalkC2 "$at/c2_hangar.json" -Landing "$at/phase1_route.json", "$at/phase1_clearance.json"' }

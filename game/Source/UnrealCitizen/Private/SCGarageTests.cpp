@@ -136,6 +136,46 @@ bool FSCGarageFloorSearchTest::RunTest(const FString&)
     TestTrue(TEXT("the clearance check reports the blocked spot"), Blocked.Reason.Contains(TEXT("1 blocked")));
     return !HasAnyErrors();
 }
+/** A floor the size of the XL hangar, a pad on it that keeps nearly all of it, and a ship the size of a Golem: the search
+ *  reaches the floor that is left, in whichever direction the ship fits, or says that there is none. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGarageFloorSearchLargeTest, "SCBridge.Garage.FloorSearchLarge",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCGarageFloorSearchLargeTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    AActor* Floor = World->SpawnActor<AActor>();
+    UBoxComponent* Slab = NewObject<UBoxComponent>(Floor);
+    Floor->SetRootComponent(Slab);
+    Slab->SetBoxExtent(FVector(18200, 12800, 50));
+    Slab->SetRelativeLocation(FVector(0, 0, -50));
+    Slab->SetCollisionProfileName(TEXT("BlockAll"));
+    Slab->RegisterComponent();
+    FSCVehiclePlacementQuery Query;
+    Query.LocalEnvelope = FBox(FVector(-1095, -405, -300), FVector(1095, 405, 870));
+    Query.SearchArea = FBox(FVector(-18200, -12800, 0), FVector(18200, 12800, 0));
+
+    // 32 m are free at one end, further away than 60,000 other positions.
+    Query.KeepOut = {FBox(FVector(-18200, -12800, 0), FVector(15000, 12800, 3000))};
+    const FSCVehiclePlacementResult Far = FSCVehiclePlacement::FindFreeFloor(World, Query);
+    TestTrue(TEXT("the far end of the floor is found: ") + Far.Reason, Far.bFound);
+    TestTrue(TEXT("... in the preferred direction"), FMath::IsNearlyZero(Far.Transform.Rotator().Yaw, 0.01));
+    TestTrue(TEXT("... clear of the pad and on the floor"), Far.Transform.GetLocation().X >= 15000 + 1095 + Query.ClearanceCm
+        && Far.Transform.GetLocation().X <= 18200 - 1095 * 0.9);
+
+    // 20 m are free there: the ship fits only across.
+    Query.KeepOut[0].Max.X = 16200;
+    const FSCVehiclePlacementResult Across = FSCVehiclePlacement::FindFreeFloor(World, Query);
+    TestTrue(TEXT("a place across is found: ") + Across.Reason, Across.bFound);
+    TestTrue(TEXT("... turned by a quarter"), FMath::IsNearlyEqual(FMath::Abs(Across.Transform.Rotator().Yaw), 90.0, 0.01));
+
+    // 6 m are free: none in any direction, and that is known, not given up.
+    Query.KeepOut[0].Max.X = 17600;
+    const FSCVehiclePlacementResult None = FSCVehiclePlacement::FindFreeFloor(World, Query);
+    TestFalse(TEXT("no place"), None.bFound);
+    TestTrue(TEXT("... and the search says so: ") + None.Reason, None.Reason.StartsWith(TEXT("no free floor")));
+    return !HasAnyErrors();
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGaragePreparedDetailsTest, "SCBridge.Garage.PreparedDetails",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCGaragePreparedDetailsTest::RunTest(const FString&)
