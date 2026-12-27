@@ -1,4 +1,4 @@
-// sc.Lift.* console commands (WP-P5): list, call, request, doors, send an interaction along the exported links, where;
+// sc.Lift.* console commands (WP-P5): list, call, request, cancel, what is in the way, doors, send an interaction along the exported links, where;
 // the floor panels (list, and aiming the first-person view at an option or a point of a panel's face).
 #include "SCViewerAutomation.h"
 #include "SCViewerSubsystem.h"
@@ -56,12 +56,24 @@ void FSCViewerAutomation::RegisterLiftCommands()
             }
         }
         if (!V) return;
-        for (const auto& [Anchor, Panel] : V->LiftPanels)
-        {
-            TArray<FString> Choices;
+        auto Describe = [V](const FSCLiftPanel& Panel, int32 Rides, const FVector& At) {
+            // offers: what a player can send there with E, on the panel's drawn rows or by the wheel.
+            TArray<FString> Choices, Offers;
             for (const FSCPointInteraction& C : Panel.Choices) Choices.Add(FString::Printf(TEXT("%s=%s"), *C.Name.ToString(), *C.DisplayName));
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_PANEL entity=%s label=\"%s\" choices=\"%s\" at=%s"), *Panel.EntityId, *Panel.Label,
-                   *FString::Join(Choices, TEXT(", ")), Anchor ? *V->GetActorTransform().InverseTransformPosition(Anchor->GetComponentLocation()).ToCompactString() : TEXT("-"));
+            for (const FSCPointInteraction& O : V->LiftPanelOffers(Panel)) Offers.Add(FString::Printf(TEXT("%s=%s"), *O.Name.ToString(), *O.DisplayName));
+            for (const FSCFloorPanel& P : V->FloorPanels)
+                if (P.Interior == Panel.Interior && P.EntityId == Panel.EntityId)
+                    for (const FSCFloorPanelOption& O : P.Layout.Options) Offers.Add(FString::Printf(TEXT("%s=%s"), *O.Interaction.ToString(), *O.Label));
+            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_PANEL entity=%s label=\"%s\" choices=\"%s\" offers=\"%s\" rides=%d at=%s"), *Panel.EntityId, *Panel.Label,
+                   *FString::Join(Choices, TEXT(", ")), *FString::Join(Offers, TEXT(", ")), Rides, *At.ToCompactString());
+        };
+        for (const auto& [Anchor, Panel] : V->LiftPanels)
+            if (Anchor) Describe(Panel, V->LiftCarrying(Anchor), V->GetActorTransform().InverseTransformPosition(Anchor->GetComponentLocation()));
+        for (const FSCLiftPoint& Point : V->LiftPoints)
+        {
+            bool bPanel = false; // an outside button with a mesh is among them already
+            for (const auto& [Anchor, Panel] : V->LiftPanels) bPanel |= Panel.Interior == Point.Panel.Interior && Panel.EntityId == Point.Panel.EntityId;
+            if (!bPanel) Describe(Point.Panel, INDEX_NONE, Point.Local);
         }
     });
     Add(TEXT("sc.Lift.Call"), TEXT("sc.Lift.Call <lift> <stop>: as a call button at that stop (Ascent/DescentRequest on its node)"),
@@ -83,6 +95,26 @@ void FSCViewerAutomation::RegisterLiftCommands()
             const FName Slot(*(TEXT("From Elevator call ") + Args[1]));
             const bool OK = V->LiftInput(L->Id, [Shared, Slot] { return Shared->ReceiveCarriage(Slot, TEXT("console"), TEXT("sc.Lift.Request")); }, TEXT("console"));
             UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD request lift=%d stop=%s ok=%d"), L->Id, *Args[1], OK);
+        });
+    Add(TEXT("sc.Lift.Cancel"), TEXT("sc.Lift.Cancel <lift> <stop>: take a waiting request back (CancelStop)"),
+        [](ASCVehicle* V, const TArray<FString>& Args) {
+            FSCLift* L = LiftArg(V, Args);
+            if (!L || !Args.IsValidIndex(1)) return;
+            const TSharedPtr<FSCLift> Shared = V->Lifts[L->Id];
+            const int32 Stop = FCString::Atoi(*Args[1]);
+            const bool OK = V->LiftInput(L->Id, [Shared, Stop] { return Shared->CancelStop(Stop); }, TEXT("console"));
+            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD cancel lift=%d stop=%d ok=%d"), L->Id, Stop, OK);
+        });
+    Add(TEXT("sc.Lift.Way"), TEXT("sc.Lift.Way <lift> <stop>: which door is in the way from where the lift stands (LIFT_WAY)"),
+        [](ASCVehicle* V, const TArray<FString>& Args) {
+            const FSCLift* L = LiftArg(V, Args);
+            if (!L || !Args.IsValidIndex(1)) return;
+            FString By;
+            int32 Door = INDEX_NONE;
+            const FSCLiftHost::ELeg Way = V->SweepLiftLeg(L->Id, L->CurrentStop, FCString::Atoi(*Args[1]), By, &Door);
+            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_WAY lift=%d from=%d to=%s way=%s door=%d label=\"%s\""), L->Id, L->CurrentStop, *Args[1],
+                   Way == FSCLiftHost::ELeg::Clear ? TEXT("clear") : Way == FSCLiftHost::ELeg::Wait ? TEXT("wait") : TEXT("blocked"), Door,
+                   Door == INDEX_NONE ? TEXT("") : *V->ShipDoorLabel(Door));
         });
     Add(TEXT("sc.Lift.Doors"), TEXT("sc.Lift.Doors <lift> open|close: OpenInnerDoor + the stop's DoorOpen / CloseAllDoors + DoorClose"),
         [](ASCVehicle* V, const TArray<FString>& Args) {

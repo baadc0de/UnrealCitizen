@@ -25,6 +25,7 @@ void SSCCargoBar::Construct(const FArguments& Args)
     FillColour = Args._FillColour.IsSet() ? Args._FillColour : TAttribute<FLinearColor>(Ink());
     ExtraColour = Args._ExtraColour.IsSet() ? Args._ExtraColour : TAttribute<FLinearColor>(Accent());
     TrackColour = Args._TrackColour.IsSet() ? Args._TrackColour : TAttribute<FLinearColor>(PaperDim());
+    ForceVolatile(true); // painted every frame, as SSCInteractionPrompt: it moves towards its value
 }
 void SSCCargoBar::Tick(const FGeometry& Geometry, double Time, float Delta)
 {

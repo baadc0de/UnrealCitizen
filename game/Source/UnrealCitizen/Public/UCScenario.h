@@ -179,8 +179,10 @@ struct UNREALCITIZEN_API FUCPrepared
      *  49: WP-A1-4 the parts of a fragment for the hull and for each landing gear leg are told apart (FSCClipFragment::Contexts,
      *  USCRigComponent::ScopeContext).
      *  50: WP-A1-4 the clips' fragments have their sounds (FSCClipFragment::Sounds).
-     *  51: WP-P6-4 the usables have their places and clips (FSCUsableTarget::Slots). */
-    static constexpr int32 StampFormat = 51;
+     *  51: WP-P6-4 the usables have their places and clips (FSCUsableTarget::Slots).
+     *  52: WP-P5-2 a lift's gateway doors include the hull's doors that a shaft's door opens (FSCSavedLift), and the call
+     *  buttons without a mesh are kept (ASCVehicle::LiftPoints). */
+    static constexpr int32 StampFormat = 52;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance). */

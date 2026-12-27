@@ -133,6 +133,15 @@ sync").
 | Pull request | Subject | State |
 | --- | --- | --- |
 | [#54](https://github.com/diogotr7/StarBreaker/pull/54) | Decomposed GLB export, animation catalogue, lights, collision, interior doors, player kit | merged 2026-11-13 |
+| [#81](https://github.com/diogotr7/StarBreaker/pull/81) | The text of elements in converted binary XML | open since 2026-12-27 |
+| [#82](https://github.com/diogotr7/StarBreaker/pull/82) | An entry of the enclosing loadout wins over the class's default on the same port | open since 2026-12-27 |
+| [#83](https://github.com/diogotr7/StarBreaker/pull/83) | An item exported by itself keeps its default geometry | open since 2026-12-27 |
+| [#84](https://github.com/diogotr7/StarBreaker/pull/84) | Smoothness of normal maps with a separate alpha file, whatever their name | open since 2026-12-27 |
+| [#85](https://github.com/diogotr7/StarBreaker/pull/85) | The opacity that a material's pass uses, in its sidecar | open since 2026-12-27 |
+| [#86](https://github.com/diogotr7/StarBreaker/pull/86) | The colour of every light state, with its temperature | open since 2026-12-27 |
+| [#87](https://github.com/diogotr7/StarBreaker/pull/87) | Loose aim poses in the character catalogue and its clip export | open since 2026-12-27 |
+| [#88](https://github.com/diogotr7/StarBreaker/pull/88) | Filters with `**` find every file they describe | open since 2026-12-27 |
+| [#89](https://github.com/diogotr7/StarBreaker/pull/89) | Panel layout applies the size limits of styles and of the other axis | open since 2026-12-27 |
 
 What we have beyond upstream (about 24,000 lines) goes there by subject: archive and loadout corrections; material slots,
 attachment frames and lights; interiors and their interactions; Mannequin and player kits; sound; the screens of panels.

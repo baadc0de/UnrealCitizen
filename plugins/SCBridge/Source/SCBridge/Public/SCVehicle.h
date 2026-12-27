@@ -148,6 +148,17 @@ struct FSCLiftPanel
     UPROPERTY() FString Label;
     UPROPERTY() TArray<FSCPointInteraction> Choices; // the interaction point's interactions that send a link, in authored order
 };
+/** A place to call a lift from, looked at from as far as its radius: a call button without a mesh (the C2, the Reclaimer and
+ *  the 600i are called from the ground by one under the hull), or one outside on the hull, which is one of LiftPanels too. Saved. */
+USTRUCT()
+struct FSCLiftPoint
+{
+    GENERATED_BODY()
+    UPROPERTY() FSCLiftPanel Panel;
+    UPROPERTY() FVector Local = FVector::ZeroVector; // vehicle cm
+    UPROPERTY() float RadiusCm = 0;
+    UPROPERTY() float ViewAngleLimit = 0; // degrees: used only within half this of the view; 0 (or >= 180): any
+};
 /** The last tag played for a fragment on a rig instance (null: the untargeted orbit-UI toggle): a door's state
  *  (ASCVehicle::IsDoorOpen), saved with a prepared level. */
 USTRUCT()
@@ -503,6 +514,7 @@ public:
     UPROPERTY() FSCInteractionNetwork Interactions;
     using FLiftPanel = FSCLiftPanel;
     UPROPERTY() TMap<TObjectPtr<USceneComponent>, FSCLiftPanel> LiftPanels;
+    UPROPERTY() TArray<FSCLiftPoint> LiftPoints;
     /** Doors a lift opens and closes itself (its gate and landing doors): not toggled by E (FindInteraction / NearestDoor),
      *  as the C2's lift doors offer the player no interaction of their own. sc.FP.Door still drives them. */
     UPROPERTY() TSet<TObjectPtr<USCRigComponent>> LiftDrivenRigs; // saved with the doors (WP-O1-4b-1b-1)
@@ -568,8 +580,12 @@ public:
     void EndLiftControl(int32 LiftIndex, const TCHAR* Why);
     /** The lift panel under the view ray (its anchor owns the hit part), or null. */
     const FLiftPanel* FindLiftPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore) const;
-    /** WP-P5 section 5 step 3: which door stands in lift LiftIndex's leg From -> To (a sweep of the carriage's collision box). */
-    FSCLiftHost::ELeg SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy);
+    /** The call place (LiftPoints) that is used from Eye: within its radius and its angle of the view, nothing in front of it
+     *  but the lift itself or a door that its press opens; of several the one nearest the middle of the view. None while a door's pad, or a door that its press does not open, is under the crosshair within Reach. */
+    const FSCLiftPoint* FindLiftPoint(FVector Eye, FVector Direction, float Reach, const AActor* Player, const AActor* PlayerBody = nullptr) const;
+    /** WP-P5 section 5 step 3: which door stands in lift LiftIndex's leg From -> To (a sweep of the carriage's collision box);
+     *  OutDoor: its index in Doors when the leg is not clear. */
+    FSCLiftHost::ELeg SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy, int32* OutDoor = nullptr);
     /** Deliver again the opening door deliveries of a source's interaction (a queued request's gateway); returns the doors started. */
     int32 RedeliverDoorLinks(int32 Interior, const FString& SourceEntityId, FName Interaction, int32 LiftIndex = INDEX_NONE);
     /** WP-N5b: this instance operates lift LiftIndex under its grant (always with the immediate arbiter). A lift it does not
@@ -591,8 +607,8 @@ public:
      *  without. The stand-in for membership of the carriage's own physics grid. */
     int32 LiftRiddenBy(const FVector& Bottom, const UPrimitiveComponent* Base = nullptr, double FootReach = 50.0) const;
     /** What lift Lift's current leg passes through: the colliders that block the player inside the box of the carriage's
-     *  colliders swept from where it stands to the leg's stop, other than the carriage and its riders, door rigs (the leg
-     *  check decides on doors) and pawns. Its riders are carried through them (the game carries the members of the
+     *  colliders swept from where it stands to the leg's stop, other than the carriage and its riders, the lift's own
+     *  doors and pawns. Its riders are carried through them (the game carries the members of the
      *  carriage's grid). Computed once per leg. */
     const TArray<TWeakObjectPtr<UPrimitiveComponent>>& LiftPathObstacles(int32 Lift);
     struct FLiftPath
@@ -633,9 +649,16 @@ public:
     /** A lift panel's floor options: its interactions whose links ask one carriage for a stop (`From Elevator call <N>`),
      *  labelled with the stop's name, from the highest stop down; empty for a call button or a panel reaching two lifts. */
     TArray<FSCFloorPanelOption> FloorPanelOptions(const FLiftPanel& Panel, int32& OutLift, bool* bOutSeveralLifts = nullptr) const;
-    /** What E on a lift panel sends without aiming at a drawn row: a call button its primary interaction (its first when
-     *  none is marked); a floor-select panel (FloorPanelOptions) nothing, drawn or not: a floor is chosen on its face. */
-    FName LiftPanelPressInteraction(const FLiftPanel& Panel) const;
+    /** The panel's interactions that call a lift: their links reach one of its stops, not the carriage. */
+    TArray<FSCPointInteraction> LiftPanelCalls(const FLiftPanel& Panel) const;
+    /** What E offers on a lift panel without a drawn row under the crosshair: a call button its primary interaction (its
+     *  first when none is marked); a panel that asks for floors (FloorPanelOptions) and has no screen face its call, if it
+     *  has one, and its floors, from the highest down (the wheel chooses, as for a usable's actions); one with a face
+     *  nothing: a floor is chosen there. */
+    TArray<FSCPointInteraction> LiftPanelOffers(const FLiftPanel& Panel) const;
+    /** Why a lift standing at a stop will not go where a panel's Interaction sends it: a closed door in the way that the
+     *  same press does not open ("<door> is closed"). Empty: nothing known against it. */
+    FString LiftOfferRefusal(int32 Interior, const FString& EntityId, FName Interaction);
     /** The floor panel face under the view ray within Reach (its front, nothing that collides in front of it) and the
      *  option under the crosshair there (INDEX_NONE off every row). False: no panel face under the ray. */
     bool AimFloorPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore, int32& OutPanel, int32& OutOption,
