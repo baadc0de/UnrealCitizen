@@ -1111,24 +1111,27 @@ blend-space parameters `MoveSpeed`/`TravelAngle`):
   below), then the hands' and arms' additive poses, weighted by the joint that the game's entry names. The head
   joints share what is still missing to the view direction. Last, the left hand's target takes the
   place of the weapon's own joint for it (`L_IkGripTarget`), and both arms are solved to their targets
-  (`3BAS`: clavicle, upper arm, forearm). In first person the draw and holster clips play below the hands' layers and
+  (`3BAS`: clavicle, upper arm, forearm). While the weapon is aimed, the state's `overlays_aimed` play in their place, and the
+  aim pose changes in what is left of the weapon's aiming time. In first person the draw and holster clips play below the hands' layers and
   above the aim pose, on the controller's layer 12. Without an aim pose (seated, kits exported before this) the view
   pitch is spread over the spine as before. `sc.Player.State` prints `hands_off_cm` (how far a hand
-  is from its target) and the layers that play. Not done yet: the weapon's own motion (bob, sway, breathing), so in
-  first person it is still on the screen while walking; the wrist's share of a turn that the arm cannot reach.
+  is from its target) and the layers that play. Not done yet: the wrist's share of a turn that the arm cannot reach.
+- `FSCWeaponMotion` (plain C++): the weapon's own motion, from its procedural animation record (`weapons[].motion`): its
+  place at the hip and at the eye, the sway behind a turn and the dip of a first step, the bob of the walk. It moves the joint that
+  carries the weapon and the hands' targets, after the aim pose and before the arms are solved. Which clips play
+  follows from the holder's state (hip or eye, standing, moving, sprinting, falling; first or third person).
+  `sc.Player.State` prints it (`motion=`). Not done yet: breathing, the push after a turn, the lean, the raise before a wall.
 
-- **Aim down sights (hold the right mouse button, `sc.FP.Aim 1|0`)**: first person with an armed
-  weapon. The sight line is the game's `ADS_align` helper (the helper the camera aligns to when a
+- **Aim down sights (hold the right mouse button, `sc.FP.Aim 1|0`)**: a drawn weapon that has an aiming action with a
+  time of its own (`aimAction.zoomTime`), in both views; the multitool and grenades have none. The sight line is the game's `ADS_align` helper (the helper the camera aligns to when a
   weapon's DataCore `useAdsHelper` is set), read from the weapon GLB; an attachment that carries one
   (an optic on the sight rail, a nested assembly entry: `ASCVehicle::AttachmentHelpers`) replaces the
   weapon's own. Its axes are the game's (+Y along the line, +Z up) carried through the importer's
-  basis (`USCPlayerBodyComponent::SightAxes`). The player package has no ADS clips or pose, so over
-  0.25 s (viewer constant; DataCore `aimAction.zoomTime` is not exported) the arm roots — per hand
-  joint, the first joint not on the camera joint's chain (`LeftShoulder`/`RightShoulder`) — take the
-  world delta that puts the sight origin on the view axis and its line along the view (no cant); the
-  head and eye do not move. The eye sits 2 cm (the near plane) behind the helper, or behind the rear
-  end of an optic's geometry (DataCore `adsCameraOffset` is not exported either). Released, holstering
-  or third person: back to the clip's pose. Log: `PLAYER_SIGHT`, `PLAYER_AIM`; `sc.Player.State`
+  basis (`USCPlayerBodyComponent::SightAxes`). The game's aim pose for the sights and the weapon's place at the eye
+  (`FSCWeaponMotion`) lay the sight on the view axis, in the weapon's own time. The eye moves along the view to
+  its place behind the sight: the weapon's `defaultAdsCameraOffset`, or the `adsCameraOffset` of an attached optic. Where a wall
+  holds the eye back, both arms come along (their roots, `LeftShoulder`/`RightShoulder`). Released or holstering: back
+  to the hip. Log: `PLAYER_SIGHT`, `PLAYER_AIM`; `sc.Player.State`
   reports `sight_axis_cm` / `sight_angle_deg` (0 when aimed).
 - **Depth of field (camera post-process override, viewer look)**: aiming focuses on what the view axis
   hits (trace ignoring the player) and blurs only the far field — the f-stop is solved so infinity

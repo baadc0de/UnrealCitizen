@@ -120,6 +120,16 @@ struct SCBRIDGE_API FSCAnimatorInput
      *  (none: the clips' own targets stand). */
     FTransform Grip = FTransform::Identity;
     TArray<int32, TInlineAllocator<2>> GripTargets;
+    /** The weapon at the eye, or on its way there. */
+    FSCPoseLayers::FAiming Aiming;
+    /** The held weapon's own motion (null: it has none), its joint, and its sight from there. */
+    const FSCWeaponMotionSet* Motion = nullptr;
+    int32 WeaponJoint = INDEX_NONE;
+    FTransform Sight = FTransform::Identity;
+    float PitchRate = 0, YawRate = 0;       // of the player's look, rad/s, up and left positive
+    FVector2f Move = FVector2f::ZeroVector; // where the player wants to go: right, forward, up to 1
+    FVector Velocity = FVector::ZeroVector; // m/s, Z up
+    bool bAirborne = false;
 };
 
 class SCBRIDGE_API FSCPlayerAnimator
@@ -168,6 +178,8 @@ public:
     const TArray<int32>& PitchChain() const { return SpineChain; }
     FString Describe() const { return Debug; }
     const FSCPoseLayers& GetLayers() const { return Layers; }
+    /** How far the eye is from the camera joint while a weapon is aimed: cm, X along the view, Y right, Z up. */
+    const FVector& GetEyeShift() const { return EyeShift; }
 
 private:
     struct FSource
@@ -198,6 +210,8 @@ private:
     bool Running() const { return !OneShots.IsEmpty() && OneShots.Last().Time < OneShots.Last().Duration; }
     /** Writes where the weapon wants the other hand; the hold passes from one weapon to the next as the draw comes in. */
     void PlaceGrip(const FSCAnimatorInput& Input);
+    /** Moves the joint that carries the weapon as the weapon's own motion says. */
+    void MoveWeapon(const FSCAnimatorInput& Input, const FSCMotionState* State);
     float Length(const FSCMotionFragment& F) const;
     const FSCPlayerClip* Clip(FName Name) const;
 
@@ -216,5 +230,7 @@ private:
     TArray<int32> GripBones; // every joint a grip may be written to
     TArray<FTransform> GripFrom, GripNow; // by GripBones: at the change of weapon, in the last frame
     FSCPoseLayers Layers;
+    FSCWeaponMotion Motion;
+    FVector EyeShift = FVector::ZeroVector;
     FString Debug;
 };

@@ -69,6 +69,7 @@ void FSCPoseLayers::Init(const FSCPlayerKit& InKit, const FSCPlayerClipMap& InCl
         return Found ? *Found : INDEX_NONE;
     };
     DirectionBone = Bone(Rig.DirectionJoint);
+    CarrierBone = Bone(Rig.CarrierJoint);
     for (int32 B = DirectionBone; B != INDEX_NONE && HeadChain.Num() < Rig.HeadJoints; B = Parents[B]) HeadChain.Add(B);
     Rules.SetNum(Parents.Num());
     for (const FSCPoseRig::FAimJoint& J : Rig.AimJoints)
@@ -120,15 +121,15 @@ bool FSCPoseLayers::IsPlayable(const FSCMotionOverlay& Overlay) const
     }
     return true;
 }
-void FSCPoseLayers::Advance(const FSCMotionState* State, FName Fragment, float DeltaSeconds)
+void FSCPoseLayers::Advance(const FSCMotionState* State, FName Fragment, const FAiming& Aiming, float DeltaSeconds)
 {
     if (!Kit) return;
+    const TArray<int32> None, &Chosen = !State ? None : Aiming.bAimed && !State->OverlaysAimed.IsEmpty() ? State->OverlaysAimed : State->Overlays;
     for (FScope& Scope : Scopes)
     {
         int32 Wanted = INDEX_NONE;
-        if (State)
-            for (int32 I : State->Overlays)
-                if (Kit->Overlays[I].Scope == Scope.Name && Kit->Overlays[I].Fragment == Fragment && IsPlayable(Kit->Overlays[I])) Wanted = I;
+        for (int32 I : Chosen)
+            if (Kit->Overlays[I].Scope == Scope.Name && Kit->Overlays[I].Fragment == Fragment && IsPlayable(Kit->Overlays[I])) Wanted = I;
         if (Wanted == INDEX_NONE)
             for (FSource& S : Scope.Sources) S.bLeaving = true;
         else if (!Scope.Sources.IsEmpty() && Kit->Overlays[Scope.Sources.Last().Overlay].PlaysAs(Kit->Overlays[Wanted]))
@@ -137,13 +138,18 @@ void FSCPoseLayers::Advance(const FSCMotionState* State, FName Fragment, float D
             Scope.Sources.Last().bLeaving = false;
         }
         else
-            Scope.Sources.Add({Wanted, 0, bStarted ? 0.f : 1.f, false});
+        {
+            // To and from the sights the head goes in the weapon's own time, the part of the way that is left.
+            const bool bSights = !Scope.Sources.IsEmpty() && Kit->Overlays[Scope.Sources.Last().Overlay].bAimBlend != Kit->Overlays[Wanted].bAimBlend;
+            const float Way = Aiming.Seconds * (Aiming.bAimed ? 1 - Aiming.Progress : Aiming.Progress);
+            Scope.Sources.Add({Wanted, 0, bStarted ? 0.f : 1.f, false, bSights ? Way : -1.f});
+        }
         for (int32 I = 0; I < Scope.Sources.Num(); ++I)
         {
             FSource& S = Scope.Sources[I];
             const FSCMotionLayer& L = Kit->Overlays[S.Overlay].Layers[0];
             S.Clock += DeltaSeconds;
-            const float Seconds = S.bLeaving && L.BlendOut > 0 ? L.BlendOut : L.BlendIn;
+            const float Seconds = S.bLeaving && L.BlendOut > 0 ? L.BlendOut : S.FadeSeconds >= 0 ? S.FadeSeconds : L.BlendIn;
             const float Step = Seconds > 0 ? DeltaSeconds / Seconds : 1.f;
             if (S.bLeaving) S.Weight = FMath::Max(0.f, S.Weight - Step);
             else if (I + 1 == Scope.Sources.Num()) S.Weight = FMath::Min(1.f, S.Weight + Step);
@@ -265,6 +271,21 @@ void FSCPoseLayers::TurnHead(const FVector& Direction, float Weight, TArray<FTra
     const FVector Now = ComponentSpace(Parents, Pose, DirectionBone).GetRotation().RotateVector(ForwardAxis());
     const FQuat Rest = FQuat::FindBetweenNormals(Now, Direction);
     Turn(Parents, HeadChain, FQuat(Rest.GetRotationAxis(), FMath::UnwindRadians(Rest.GetAngle()) * Weight / HeadChain.Num()), Pose);
+}
+FTransform FSCPoseLayers::OnCarrier(FTransform Place, int32 WeaponJoint, const TArray<FTransform>& Pose) const
+{
+    /** Takes Place from the space of joint From to that of its ancestor To; false when To is none. */
+    auto Up = [&](int32 From, int32 To) {
+        for (; From != To && Pose.IsValidIndex(From); From = Parents[From]) Place = Place * Pose[From];
+        return From == To;
+    };
+    const FTransform OnWeapon = Place;
+    for (const FLimb& Limb : Limbs)
+    {
+        Place = OnWeapon;
+        if (Up(WeaponJoint, Limb.End) && Up(Limb.Target, CarrierBone)) return Place;
+    }
+    return OnWeapon;
 }
 void FSCPoseLayers::DrawLimbs(TArray<FTransform>& Pose)
 {

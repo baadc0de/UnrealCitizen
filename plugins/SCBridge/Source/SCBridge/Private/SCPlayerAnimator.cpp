@@ -464,6 +464,8 @@ bool FSCPlayerAnimator::Init(const FSCPlayerKit& InKit, const FReferenceSkeleton
     GripNow.Reset();
     for (int32 B : GripBones) GripNow.Add(RefPose[B]);
     Layers.Init(*Kit, Clips, BoneIndex, Parents, RefPose);
+    Motion.Reset();
+    EyeShift = FVector::ZeroVector;
     return true;
 }
 int32 FSCPlayerAnimator::Bone(const FString& Name) const
@@ -686,12 +688,13 @@ void FSCPlayerAnimator::Tick(const FSCAnimatorInput& Input)
     const double Pitch = FMath::DegreesToRadians(Input.PitchDegrees);
     const FVector Direction = ForwardCS * FMath::Cos(Pitch) + FVector::UpVector * FMath::Sin(Pitch);
     const int32 AimLayer = Layers.AimLayer(), HandLayer = FMath::Max(AimLayer + 1, OneShots.IsEmpty() ? 0 : OneShots.Last().Fragment->FirstLayer);
-    Layers.Advance(State, Fragment ? Fragment->Fragment : NAME_None, Input.DeltaSeconds);
+    Layers.Advance(State, Fragment ? Fragment->Fragment : NAME_None, Input.Aiming, Input.DeltaSeconds);
     const float Aimed = Layers.AimWeight();
     Layers.Apply(1, AimLayer - 1, Direction, Pose);
     ApplyPitch(Input.PitchDegrees * (1 - Aimed)); // a state without poses by direction bends the spine
     Layers.Apply(AimLayer, AimLayer, Direction, Pose);
     if (!Input.bFirstPerson) Layers.TurnHead(Direction, Aimed, Pose);
+    MoveWeapon(Input, State);
     PlaceGrip(Input);
     Layers.Apply(AimLayer + 1, HandLayer - 1, Direction, Pose);
     PlayOneShotLayers();
@@ -699,11 +702,11 @@ void FSCPlayerAnimator::Tick(const FSCAnimatorInput& Input)
     PinRoot();
     if (Input.bFirstPerson) Layers.TurnHead(Direction, Aimed, Pose); // the eye is the player's own: nothing above may turn it
     Layers.DrawLimbs(Pose);
-    Debug = FString::Printf(TEXT("state=%s/%s/%s/%s fragment=%s base=%s sources=%d fast=%d oneshot=%s hands_off_cm=%.2f layers=%s"),
+    Debug = FString::Printf(TEXT("state=%s/%s/%s/%s fragment=%s base=%s sources=%d fast=%d oneshot=%s hands_off_cm=%.2f motion=%s layers=%s"),
         State ? *State->WeaponChildId : TEXT("-"), State ? *State->Stance : TEXT("-"), State ? *State->MoveSpeedTag : TEXT("-"),
         State && State->bFirstPerson ? TEXT("fp") : TEXT("tp"), Fragment ? *Fragment->Fragment.ToString() : TEXT("-"), *Key.ToString(),
         Sources.Num(), bFast, Running() ? *OneShots.Last().Fragment->Fragment.ToString() : TEXT("-"),
-        Layers.LimbError(), *Layers.Describe());
+        Layers.LimbError(), *Motion.Describe(), *Layers.Describe());
 }
 void FSCPlayerAnimator::AdvanceOneShots(float DeltaSeconds)
 {
@@ -732,6 +735,32 @@ void FSCPlayerAnimator::PlayOneShotLayers()
             else C->Overlay(T, W, Pose);
         }
     }
+}
+void FSCPlayerAnimator::MoveWeapon(const FSCAnimatorInput& Input, const FSCMotionState* State)
+{
+    const int32 Carrier = Layers.Carrier();
+    EyeShift = FVector::ZeroVector;
+    if (!Pose.IsValidIndex(Carrier)) return;
+    FSCWeaponMotion::FInput In;
+    In.DeltaSeconds = Input.DeltaSeconds;
+    In.PitchRate = Input.PitchRate;
+    In.YawRate = Input.YawRate;
+    In.Move = Input.Move;
+    In.Velocity = Input.Velocity;
+    if (!Sources.IsEmpty() && Kit->BlendSpaces.Contains(Sources.Last().Key)) In.Cycle = Sources.Last().Time; // the walk's own phase
+    if (Input.Motion)
+    {
+        In.Sight = FSCWeaponMotion::ToGame(Layers.OnCarrier(Input.Sight, Input.WeaponJoint, Pose).GetTranslation());
+        EyeShift = FSCWeaponMotion::EyeShift(*Input.Motion, In.Sight, Input.Aiming.Progress);
+    }
+    In.State = {{TEXT("CharacterType"), TEXT("PlayersOnly")}, {TEXT("PlayerCamera"), Input.bFirstPerson ? TEXT("FirstPerson") : TEXT("ThirdPerson")},
+                {TEXT("MotionSpeed"), Input.Speed < MoveThreshold ? TEXT("Idle") : State && State->MoveSpeedTag == TEXT("sprint") ? TEXT("Sprint") : TEXT("Movement")}};
+    if (Input.Aiming.bAimed) In.State.Add(TEXT("AimStanceState"), TEXT("ADS"));
+    if (Input.bAirborne) In.State.Add(TEXT("State"), Input.Velocity.Z > 0 ? TEXT("Jump") : TEXT("Fall"));
+    Motion.Advance(Input.Motion, In);
+    const FTransform Offset = Motion.Local();
+    Pose[Carrier].SetRotation((Offset.GetRotation() * Pose[Carrier].GetRotation()).GetNormalized());
+    Pose[Carrier].AddToTranslation(Offset.GetTranslation());
 }
 void FSCPlayerAnimator::PlaceGrip(const FSCAnimatorInput& Input)
 {

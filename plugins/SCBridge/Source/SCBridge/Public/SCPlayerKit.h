@@ -4,6 +4,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "SCPackageSource.h"
+#include "SCWeaponMotion.h"
 
 class FJsonObject;
 
@@ -55,6 +56,7 @@ struct SCBRIDGE_API FSCPlayerWeapon
     TArray<FString> MannequinTags;
     /** First authored grip: the helper on the weapon that meets the hand port joint ("" = source frame). */
     FString HandGripHelper;
+    FSCWeaponMotionSet Motion;
     TArray<FSCFireAction> FireActions;
     TArray<FSCWeaponFragment> FireFragments;
     /** The weapon's own clips (its child `animations`): base name (lower case) -> sidecar path. */
@@ -97,6 +99,8 @@ struct SCBRIDGE_API FSCMotionOverlay
     FString WeightJoint;
     int32 WeightLayer = 0;
     bool bInvertWeight = false;
+    /** The game's WeaponADSBlend: the change to and from this overlay takes the time the weapon takes to the sights. */
+    bool bAimBlend = false;
     /** The same clips: the change from one to the other needs no blend. */
     bool PlaysAs(const FSCMotionOverlay& Other) const;
 };
@@ -130,6 +134,8 @@ struct SCBRIDGE_API FSCPoseRig
     TArray<FAimJoint> AimJoints;
     TArray<FTarget> Targets;
     TArray<FGrip> Grips;
+    /** The joint that carries the weapon and both hands' targets: a weapon's own motion moves it. */
+    FString CarrierJoint;
 };
 struct SCBRIDGE_API FSCMotionState
 {
@@ -140,6 +146,8 @@ struct SCBRIDGE_API FSCMotionState
     TArray<FSCMotionFragment> Fragments;
     /** What plays beside the fragments: indices into FSCPlayerKit::Overlays, in the order of their layers. */
     TArray<int32> Overlays;
+    /** The same while the holder looks down the sights. */
+    TArray<int32> OverlaysAimed;
     /** The fragment option with the fewest query fragment tags (the plain request), skipping unplayable ones. */
     const FSCMotionFragment* Default(FName Fragment) const;
 };
