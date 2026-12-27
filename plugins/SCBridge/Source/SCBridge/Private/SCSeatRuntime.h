@@ -40,6 +40,14 @@ public:
      *  may play nothing: they only take the body from one pose to another, and end with the next tick then. The pack writer
      *  has the same rule (crates/scviewer-core/src/interior_data.rs, `seats`). */
     static bool RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEntrance& Entrance, TMap<FName, FSCSeatAction>& Out);
+    /** Whether an entrance (or a gateway of it) can be used with the ship as it is. A ship at rest under gravity is landed:
+     *  none hovers and none docks yet (WP-F7 brings the landing state). A condition that is not known here does not hold. */
+    static bool ConditionsHold(const TMap<FName, FName>& Conditions, bool bIdle, bool bSpace);
+    /** Where a capsule stands that an exit's motion leaves at Centre: there, when nothing is in its way, or on a walkable
+     *  floor up to one step above. A ship stands on its gear a little higher or lower than the animation's ground. (The
+     *  rules find an exit's floor in the same span: crates/uc-rules/src/walk/start.rs, `support_at`.) */
+    static TOptional<FVector> StandingPlace(const UWorld& World, const FCollisionShape& Capsule, const FCollisionQueryParams& Params, FVector Centre, float Step,
+        float WalkableZ);
 
 private:
     enum class EPhase : uint8
@@ -85,6 +93,7 @@ private:
     FSCPlayerClipMap Clips;
     FTransform BodyInActor = FTransform::Identity;
     FTransform StartInShip = FTransform::Identity, ExitInShip = FTransform::Identity;
+    double ExitRise = 0; // cm that the exit's end is lifted to stand on its floor, spread over the motion
     EPhase Phase = EPhase::Walk;
     int32 Active = INDEX_NONE;
     FName ActionState;

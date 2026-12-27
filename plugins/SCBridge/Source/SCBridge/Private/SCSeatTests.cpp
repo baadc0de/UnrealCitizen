@@ -2,6 +2,10 @@
 // (crates/scviewer-core/src/interior_data_tests.rs).
 #include "Misc/AutomationTest.h"
 #include "SCSeatRuntime.h"
+#include "Components/BoxComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -46,6 +50,66 @@ bool FSCSeatRouteActionsTest::RunTest(const FString&)
     FSCSeatDefinition Elsewhere = Seat(TEXT("Enter"), false);
     Add(Elsewhere, TEXT("Enter"), TEXT("clip")).QueryTags = {TEXT("ship"), TEXT("Enter"), TEXT("ZeroG")};
     TestFalse(TEXT("another entrance's Enter"), FSCSeatRuntime::RouteActions(Elsewhere, Entrance, Actions));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatConditionsTest, "SCBridge.Seat.EntranceConditions", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSeatConditionsTest::RunTest(const FString&)
+{
+    const FName Yes = TEXT("True"), No = TEXT("False"), Idle = TEXT("idle"), Landed = TEXT("landed"), ZeroG = TEXT("zero_g"), Docked = TEXT("docked"),
+                Quantum = TEXT("in_quantum");
+    // The sets of the game's data: the ladder of a parked ship (Gladius, M50), the way in from space, the docking collar.
+    const TMap<FName, FName> Ladder = {{Idle, Yes}, {Landed, Yes}, {ZeroG, No}}, Eva = {{Idle, Yes}, {Quantum, No}, {Landed, No}, {ZeroG, Yes}, {Docked, No}},
+                             Collar = {{Docked, Yes}, {Idle, Yes}, {Landed, No}};
+    auto Check = [&](const TCHAR* What, bool bIdle, bool bSpace, bool bLadder, bool bEva) {
+        TestEqual(FString::Printf(TEXT("%s: the ladder"), What), FSCSeatRuntime::ConditionsHold(Ladder, bIdle, bSpace), bLadder);
+        TestEqual(FString::Printf(TEXT("%s: from space"), What), FSCSeatRuntime::ConditionsHold(Eva, bIdle, bSpace), bEva);
+        TestFalse(FString::Printf(TEXT("%s: the docking collar"), What), FSCSeatRuntime::ConditionsHold(Collar, bIdle, bSpace));
+        TestTrue(FString::Printf(TEXT("%s: no condition"), What), FSCSeatRuntime::ConditionsHold({}, bIdle, bSpace));
+        TestFalse(FString::Printf(TEXT("%s: an unknown condition"), What), FSCSeatRuntime::ConditionsHold({{TEXT("landing_gear_up"), No}}, bIdle, bSpace));
+    };
+    Check(TEXT("parked"), true, false, true, false);
+    Check(TEXT("moving under gravity"), false, false, false, false);
+    Check(TEXT("at rest in space"), true, true, false, true);
+    Check(TEXT("moving in space"), false, true, false, false);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatStandingPlaceTest, "SCBridge.Seat.StandingPlace", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSeatStandingPlaceTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(false);
+    };
+    AActor* Owner = World->SpawnActor<AActor>();
+    auto Block = [&](FVector Lo, FVector Hi) {
+        auto* Box = NewObject<UBoxComponent>(Owner);
+        Box->SetBoxExtent((Hi - Lo) / 2);
+        Box->SetCollisionProfileName(TEXT("BlockAll"));
+        Box->SetWorldLocation((Lo + Hi) / 2);
+        Box->RegisterComponentWithWorld(World);
+        return Box;
+    };
+    // A floor at height 0; a capsule of 34 x 88 cm stands with its centre at 88.
+    Block(FVector(-500, -500, -50), FVector(500, 500, 0));
+    const FCollisionShape Capsule = FCollisionShape::MakeCapsule(34, 88);
+    auto Place = [&](double Feet, double X = 0) {
+        return FSCSeatRuntime::StandingPlace(*World, Capsule, FCollisionQueryParams::DefaultQueryParam, FVector(X, 0, Feet + 88), 45.f, .7f);
+    };
+    const TOptional<FVector> Above = Place(10), Sunk = Place(-21), Deep = Place(-46);
+    TestTrue(TEXT("above the floor: where the motion ends"), Above && FMath::IsNearlyEqual(Above->Z, 98., .01));
+    TestTrue(TEXT("21 cm into the floor (the Gladius): on it"), Sunk && Sunk->Z > 88 && Sunk->Z < 91);
+    TestFalse(TEXT("more than a step into the floor: no place"), Deep.IsSet());
+    // A ceiling that leaves no room to stand on that floor; then a wall beside the end.
+    UBoxComponent* Ceiling = Block(FVector(-100, -100, 160), FVector(100, 100, 170));
+    TestFalse(TEXT("no room under a ceiling"), Place(-21).IsSet());
+    Ceiling->DestroyComponent();
+    Block(FVector(320, -100, 0), FVector(340, 100, 300));
+    TestFalse(TEXT("in a wall"), Place(-21, 330).IsSet());
     return true;
 }
 
