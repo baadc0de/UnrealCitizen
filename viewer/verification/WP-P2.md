@@ -106,7 +106,7 @@ Screenshots `out/smoke/p2-cutlass-*.png` (gitignored); every one was inspected.
 2. **Weapon clips into walls** when pressed against geometry (`18-fp-bulkhead-closed`): no weapon pull-back /
    lowered-at-wall state. The camera itself is swept back out of geometry.
 3. **Frame cost** over budget (above): the visible skinned body parts.
-4. **Female kit** not usable until the exporter fixes the female skin binds.
+4. ~~**Female kit** not usable until the exporter fixes the female skin binds~~: fixed 2026-12-27, "Female kit" below.
 5. Turn-in-place is not played (yaw follows the mouse instantly; feet slide when turning on the spot); jump has
    no clip; the camera has no animated rotation (position bob only).
 6. Walk-to-idle uses the idle clip directly (the `stop` run-to-idle spaces are not used): a short blend instead
@@ -115,7 +115,7 @@ Screenshots `out/smoke/p2-cutlass-*.png` (gitignored); every one was inspected.
 
 ## Exporter follow-ups
 
-- **Female skins**: `Data/Characters/player_female/*` (head, undersuit, arms, core, mobiglas, scalp) carry inverse
+- **Female skins** (done 2026-12-27, "Female kit" below): `Data/Characters/player_female/*` (head, undersuit, arms, core, mobiglas, scalp) carry inverse
   binds that disagree with the node reference pose (importer check, tolerance 0.002) — export the bind skeleton
   the skins were authored against (WP-R6 skeleton sidecar) or bake the skins to the exported rig.
 - **Movement speeds**: the player's walk/run/sprint speeds live in DataCore actor movement parameters (not in the
@@ -313,7 +313,7 @@ degenerate faces, selectors, seam, 20 kit grids, seam measurement, 6 combined sp
 3. **Frame cost** (§4). *Within the budget since Unreal Engine 6.*
 4. Third-person camera in tight spaces is pulled into the helmet (`-18b`, `-23`): presentation only.
 5. Turn-in-place and run-to-idle stops are not played; jump has no clip.
-6. Female kit unusable (exporter skin binds, unchanged).
+6. ~~Female kit unusable (exporter skin binds)~~: fixed 2026-12-27, "Female kit" below.
 
 ## Exporter follow-ups added in round 2
 
@@ -356,3 +356,22 @@ cost (§4) is unchanged. Tests: `test_importer.py` 17/17, `test_player.py` 5/5.
 2. ~~Ship paint too glossy / too clean~~: fixed 2026-11-10 (HardSurface static wear, palette finish gloss and
    specular, DDS colour encoding, energy split; WP-U2.md). Dirt and per-instance wear are still not drawn.
 3. Items 2–6 of the round-2 list, unchanged.
+
+## Female kit (2026-12-27)
+
+The garments were bound to the right skeleton all along. The export lays the head's skeleton over the body's
+(`bhf_skeleton_v2.chr`), and took the head file's whole local pose for the bones that both have. The male files agree there to
+0.1 degrees. The female head's rest has the shoulders 5.5 degrees off the body's, and `RightTrapezius_def` turned around, so
+everything below the shoulders was exported in another pose than the one its skins are bound to. Now such a bone moves with the
+head's, from the head's rest to its pose, and a head at rest leaves the body at its bind (StarBreaker `overlay_bones`).
+
+| Check | Result |
+| --- | --- |
+| Skins of a fresh female kit (default loadout, `Brightsky.xml`) whose joints disagree with their binds | 0 (before: 4 of the 6 garments, 8 to 75 joints each) |
+| `SCBridge.Player` on that kit | 10 of 10, with the rig, all clips and the weapons; the off hand 0.000 cm from the weapon's `L_IkGripTarget_HumanFemale` |
+| Camera joint above the capsule floor | 166.7 cm (male: 172.4 cm) |
+| Viewer, `-SCPlayerGender=female`, in armour and in a jumpsuit without a helmet | stands, holds the sniper rifle and the submachine gun, aims the latter; neck and collar meet |
+
+Without a helmet the female eyes were mirrors: the head's `eyedetails` part holds the layers that the game blends over the
+eyeball (`EYE_SPECULAR_OVERLAY`, `EYE_AO_OVERLAY`, `EYE_CARUNCLE_BLEND_OVERLAY`), and we drew them solid. They are not drawn now;
+the wet film and the shade of the lids are missing. (The male kit has that part without a material.)
