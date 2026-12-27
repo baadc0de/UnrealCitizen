@@ -26,7 +26,9 @@ struct SCBRIDGE_API FSCClipFragment
     UPROPERTY(BlueprintReadOnly) float OptionWeight = 1;
     UPROPERTY(BlueprintReadOnly) float Speed = 1;
     UPROPERTY(BlueprintReadOnly) FString Json;
-    /** Whether the option is one for Tag; None is no tag. */
+    /** Whether the option is one for Tag; None is no tag. A request has one tag and a vehicle holds no state tags yet, so an
+     *  option that waits for a state is had by that state's tag alone, and one that waits for two not at all: its scopes play
+     *  their default. */
     bool HasTag(FName Tag) const
     {
         return !Tag.IsNone() && (FragmentTags.Contains(Tag) || Tags.Contains(Tag)) && !WhenTags.ContainsByPredicate([&](FName T) { return T != Tag; });
