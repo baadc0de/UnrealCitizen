@@ -27,6 +27,8 @@ public:
     FString State() const;
     /** Why Interaction cannot be started at that point (empty: it can). */
     static FString Refusal(const ASCFirstPersonCharacter& Character, const FSCUsableTarget& Usable, int32 Point, FName Interaction);
+    /** Why the player cannot start a use now (empty: they can). */
+    static FString Unready(const ASCFirstPersonCharacter& Character);
 
     /** The game's choice among the options of a fragment: the clip whose start is nearest to where the player is. It looks at
      *  neither the direction nor the name (StarCitizen.exe 4.10.201.48085 sub_1461ea4c0). INDEX_NONE without a start. */

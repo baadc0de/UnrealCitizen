@@ -808,7 +808,8 @@ which clips take the player in, hold and bring them out. E on such a point (`FSC
 
 - holsters the weapon, as a cockpit seat does, then takes, of the ways in, the clip that starts nearest to where the
   player stands. The player is pulled to that start while the clip begins (`PositionAdjust`), and the clip's own motion does the
-  rest. Where the clip's ground is not the floor's height, the difference wears off on the way;
+  rest. Where the clip's ground is not the floor's height, the difference wears off on the way. Who looks away, opens a
+  menu or switches to noclip before the clip begins stays standing;
 - the view turns to where the head of the pose looks and then moves within the limits of the place;
 - E again, or a movement key where the data says so, gets up, by the way out that ends nearest to where the player came
   from and has room to stand. With no such way (a chair at a desk) it is the way one sits down, played backwards; with

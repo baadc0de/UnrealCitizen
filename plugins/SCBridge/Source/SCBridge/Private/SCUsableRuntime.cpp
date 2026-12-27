@@ -55,6 +55,11 @@ FRotator FSCUsableRuntime::RestView(FVector Look, const FSCUsableSlot& Slot)
 FString FSCUsableRuntime::Refusal(const ASCFirstPersonCharacter& Character, const FSCUsableTarget& Usable, int32 Point, FName Interaction)
 {
     if (!Usable.Points.IsValidIndex(Point) || !Usable.FindSlot(Usable.Points[Point].Index, Interaction)) return TEXT("not in the viewer yet");
+    return Unready(Character);
+}
+
+FString FSCUsableRuntime::Unready(const ASCFirstPersonCharacter& Character)
+{
     if (!Character.Body->HasBody()) return TEXT("needs the player's body");
     if (Character.bNoclip) return TEXT("leave noclip first");
     if (Character.bIsCrouched) return TEXT("stand up first");
@@ -290,8 +295,12 @@ void FSCUsableRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     }
     if (!OwnsMovement())
     {
-        const FSCUsableTarget* Aimed = Character.AimedUsable();
-        if (Aimed != Target()) { Stop(Character); return; } // walked on, or looks at something else
+        // Meanwhile walked on, looks at something else, opened a menu, switched to noclip, crouched or jumped.
+        if (Character.AimedUsable() != Target() || Character.bMenuOpen || Character.bTeleportMenuOpen || !Unready(Character).IsEmpty())
+        {
+            Stop(Character);
+            return;
+        }
         if (Phase == EPhase::LoadClips)
         {
             auto Result = Request.Take();
