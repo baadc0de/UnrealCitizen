@@ -159,7 +159,7 @@ public:
      *  intended travel direction. Drives both the animation tag and the capsule's run speed. */
     bool CanRun(const FSCAnimatorInput& Input) const;
     float OneShotProgress() const;
-    float OneShotDuration() const { return OneShot.Fragment ? OneShot.Duration : 0.f; }
+    float OneShotDuration() const { return Running() ? OneShots.Last().Duration : 0.f; }
     /** Walk/run speeds (m/s) for a weapon: nominal forward speeds of the slowest / fastest speed tag. */
     void LocomotionSpeeds(const FString& WeaponChildId, bool bFirstPerson, float& Slow, float& Fast) const;
     /** Character facing in component space (the root-motion joint's native +Y). */
@@ -183,13 +183,21 @@ private:
     {
         const FSCMotionFragment* Fragment = nullptr;
         float Time = 0, Duration = 0;
+        /** How far a layer has come in, and how much of it is left: at its end it holds its last frame and fades out. */
+        float In(const FSCMotionLayer& L) const { return L.BlendIn > 0 ? FMath::Clamp(FMath::Min(Time, Duration) / L.BlendIn, 0.f, 1.f) : 1.f; }
+        float Left(const FSCMotionLayer& L) const { return Time < Duration ? 1.f : L.BlendOut > 0 ? FMath::Max(0.f, 1 - (Time - Duration) / L.BlendOut) : 0.f; }
+        float Covers() const { return In(Fragment->Layers[0]); }
     };
     const FSCMotionState* ResolveState(const FSCAnimatorInput& Input, bool* bFastOut = nullptr) const;
     void SpeedTags(const FString& Weapon, const FString& Stance, bool bFirstPerson, FString& Slow, FString& Fast) const;
     const FSCMotionLayer* BaseLayer(const FSCMotionFragment& F) const;
     void EvaluateSource(FSource& S, const FSCAnimatorInput& Input, TArray<FTransform>& Out, bool bAdvance);
     void ApplyPitch(float Degrees);
-    void PlayOneShotLayers(float DeltaSeconds);
+    void AdvanceOneShots(float DeltaSeconds);
+    void PlayOneShotLayers();
+    bool Running() const { return !OneShots.IsEmpty() && OneShots.Last().Time < OneShots.Last().Duration; }
+    /** Writes where the weapon wants the other hand; the hold passes from one weapon to the next as the draw comes in. */
+    void PlaceGrip(const FSCAnimatorInput& Input);
     float Length(const FSCMotionFragment& F) const;
     const FSCPlayerClip* Clip(FName Name) const;
 
@@ -201,7 +209,12 @@ private:
     int32 RootMotion = INDEX_NONE;
     FVector ForwardCS = FVector::ForwardVector;
     TArray<FSource> Sources;
-    FOneShot OneShot;
+    TArray<FOneShot> OneShots; // the last one runs or fades out, the ones before it are being covered by it
+    FTransform Grip = FTransform::Identity; // the last weapon's, kept while its poses fade
+    TArray<int32, TInlineAllocator<2>> GripTargets;
+    FString GripWeapon;
+    TArray<int32> GripBones; // every joint a grip may be written to
+    TArray<FTransform> GripFrom, GripNow; // by GripBones: at the change of weapon, in the last frame
     FSCPoseLayers Layers;
     FString Debug;
 };

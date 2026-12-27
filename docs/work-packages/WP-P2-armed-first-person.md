@@ -245,7 +245,10 @@ scopes of the same Mannequin fragments, and by the animation-driven IK of the sk
    skeleton's rules (`motion.rig`). Fields: the export contract in the StarBreaker submodule.
 2. **Order of a frame.** Body layers, aim pose, head joints, hands' and arms' additive poses, the left hand's target from
    the weapon's own joint, then the arms. Draw and holster clips sit on the controller's layer 12, between the aim pose
-   and the hands' poses.
+   and the hands' poses. When a draw or holster has ended, its last frame fades over the layer's own blend-out time, and
+   a following one covers it over its blend-in time; the grip passes from one weapon to the next with it, and stays the
+   last weapon's while its poses fade. No hand moves more than 40 cm in a frame of 1/60 s then (kit test; 19 to 29 cm
+   measured, up to 70 cm while the ended clip was dropped at once).
 3. **Measure.** In the kit test every weapon of the default loadout is drawn and looked with 45 degrees up and down: both hands are
    within 1.5 cm of their targets (measured: 0.2 mm) and the left hand is at the weapon's `L_IkGripTarget`.
 

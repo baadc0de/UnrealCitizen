@@ -1091,7 +1091,8 @@ blend-space parameters `MoveSpeed`/`TravelAngle`):
   = the fragment option with the fewest query fragment tags; movement blend spaces sampled at
   (ground speed, travel angle) as the closest point of the authored faces, examples phase-locked;
   cross-fades with the fragment's `blend_in`; additive layers `local = delta * base` (parent
-  space), translation added; select/deselect one-shots on top; root-motion joint pinned.
+  space), translation added; select/deselect one-shots on top, whose last frame fades out after their end (their layers'
+  blend times) or is covered by the next one; root-motion joint pinned.
   Walk / run speeds = nominal forward example speeds of the slowest / fastest move-speed tag
   (P4-AR: 357 / 601 cm/s, unarmed 345 / 600). Running is allowed only where the fast tag's movement
   space covers the intended direction (movement input); the same decision picks the animation tag

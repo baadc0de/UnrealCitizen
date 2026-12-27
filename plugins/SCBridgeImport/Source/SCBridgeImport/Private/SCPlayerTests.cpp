@@ -665,6 +665,35 @@ bool FSCPlayerKitRig::RunTest(const FString&)
         TestEqual(TEXT("back on the stow joint after the deselect"), C->Body->WeaponParentBone(Slot), Stow);
         TestTrue(TEXT("anchor really back on the stow frame"), AttachedTo(Anchor, Leader, Stow) && Anchor->GetAttachSocketName() != Hand);
     }
+    // From one weapon to the next, and to an empty hand, no hand jumps: what has ended fades, what begins covers it.
+    const int32 LastSlot = C->Body->NumSlots() - 1;
+    for (const TPair<int32, int32>& Swap : {TPair<int32, int32>(0, 1), {1, 0}, {0, LastSlot}, {LastSlot, 0}, {0, 0}})
+    {
+        if (LastSlot < 1) break;
+        C->Body->RequestSlot(Swap.Key);
+        for (int32 Frame = 0; Frame < 300 && C->Body->GetWeaponState() != ESCWeaponState::Armed; ++Frame) C->Body->Step(1.f / 60);
+        for (int32 Frame = 0; Frame < 30; ++Frame) C->Body->Step(1.f / 60);
+        C->Body->RequestSlot(Swap.Value); // its own slot: holster only
+        const FSCPlayerAnimator& Animator = C->Body->GetAnimator();
+        const int32 Hands[] = {Animator.Bone(TEXT("LeftHand")), Animator.Bone(TEXT("RightHand"))};
+        FVector Before[] = {Animator.ComponentSpace(Hands[0]).GetLocation(), Animator.ComponentSpace(Hands[1]).GetLocation()};
+        double Farthest = 0;
+        for (int32 Frame = 0; Frame < 150; ++Frame)
+        {
+            C->Body->Step(1.f / 60);
+            for (int32 H = 0; H < 2; ++H)
+            {
+                const FVector Now = Animator.ComponentSpace(Hands[H]).GetLocation();
+                Farthest = FMath::Max(Farthest, FVector::Dist(Now, Before[H]));
+                Before[H] = Now;
+            }
+        }
+        AddInfo(FString::Printf(TEXT("slot %d to %d: a hand moves at most %.1f cm in a frame"), Swap.Key + 1, Swap.Value + 1, Farthest));
+        TestTrue(TEXT("no jump of a hand between two weapons"), Farthest < 40);
+        TestEqual(TEXT("the swap has ended"), C->Body->GetWeaponState(), Swap.Key == Swap.Value ? ESCWeaponState::Unarmed : ESCWeaponState::Armed);
+        if (C->Body->GetWeaponState() == ESCWeaponState::Armed) C->Body->RequestSlot(C->Body->GetActiveSlot());
+        for (int32 Frame = 0; Frame < 150; ++Frame) C->Body->Step(1.f / 60);
+    }
     // Queued swap with long frames (review #10): animator one-shot time and state machine clock agree.
     if (C->Body->NumSlots() > 1)
     {

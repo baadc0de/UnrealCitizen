@@ -30,12 +30,13 @@ FVector2f Angles(const FVector& Local)
     const double X = Local | RightAxis(), Y = Local | ForwardAxis(), Z = Local | UpAxis();
     return FVector2f(float(FMath::Atan2(-X, Y)), float(FMath::Atan2(Z, FMath::Sqrt(X * X + Y * Y))));
 }
-void Mix(FTransform& Into, const FTransform& With, float Alpha)
+} // namespace
+
+void FSCPoseLayers::Mix(FTransform& Into, const FTransform& With, float Alpha)
 {
     Into.SetRotation(FQuat::Slerp(Into.GetRotation(), With.GetRotation(), Alpha).GetNormalized());
     Into.SetTranslation(FMath::Lerp(Into.GetTranslation(), With.GetTranslation(), double(Alpha)));
 }
-} // namespace
 
 float FSCPoseLayers::AuthoredWeight(const FTransform& Local)
 {

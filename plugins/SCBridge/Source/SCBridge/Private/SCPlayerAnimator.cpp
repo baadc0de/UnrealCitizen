@@ -453,7 +453,16 @@ bool FSCPlayerAnimator::Init(const FSCPlayerKit& InKit, const FReferenceSkeleton
     ForwardCS = ForwardCS.GetSafeNormal();
     Pose = RefPose;
     Sources.Reset();
-    OneShot = FOneShot();
+    OneShots.Reset();
+    GripTargets.Reset();
+    GripWeapon.Reset();
+    GripBones.Reset();
+    for (const FSCPoseRig::FGrip& G : Kit->PoseRig.Grips)
+        for (const FString& Target : G.Targets)
+            if (const int32 B = Bone(Target); B != INDEX_NONE) GripBones.AddUnique(B);
+    GripFrom.Reset();
+    GripNow.Reset();
+    for (int32 B : GripBones) GripNow.Add(RefPose[B]);
     Layers.Init(*Kit, Clips, BoneIndex, Parents, RefPose);
     return true;
 }
@@ -573,12 +582,9 @@ float FSCPlayerAnimator::PlayOneShot(FName Fragment, const FSCAnimatorInput& Inp
 {
     const FSCMotionState* State = ResolveState(Input);
     const FSCMotionFragment* F = State ? State->Default(Fragment) : nullptr;
-    OneShot = FOneShot();
-    if (!F) return 0;
-    OneShot.Fragment = F;
-    OneShot.Duration = Length(*F);
-    OneShot.Time = StartTime;
-    return OneShot.Duration;
+    if (Running()) OneShots.Last().Duration = OneShots.Last().Time; // cut short: it stays where it is and fades
+    if (!F || F->Layers.IsEmpty()) return 0;
+    return OneShots.Add_GetRef({F, StartTime, Length(*F)}).Duration;
 }
 float FSCPlayerAnimator::LayerSeconds(const FSCMotionLayer& L, float ClipDuration, float Clock)
 {
@@ -616,7 +622,7 @@ bool FSCPlayerAnimator::CanRun(const FSCAnimatorInput& Input) const
 }
 float FSCPlayerAnimator::OneShotProgress() const
 {
-    return OneShot.Fragment && OneShot.Duration > 0 ? OneShot.Time / OneShot.Duration : -1.f;
+    return Running() ? OneShots.Last().Time / OneShots.Last().Duration : -1.f;
 }
 void FSCPlayerAnimator::Tick(const FSCAnimatorInput& Input)
 {
@@ -676,23 +682,19 @@ void FSCPlayerAnimator::Tick(const FSCAnimatorInput& Input)
     auto PinRoot = [&] { if (Pose.IsValidIndex(RootMotion)) Pose[RootMotion] = RefPose[RootMotion]; };
     PinRoot();
     // The held weapon's poses over the body, in the order of the game's skeleton layers.
+    AdvanceOneShots(Input.DeltaSeconds);
     const double Pitch = FMath::DegreesToRadians(Input.PitchDegrees);
     const FVector Direction = ForwardCS * FMath::Cos(Pitch) + FVector::UpVector * FMath::Sin(Pitch);
-    const int32 AimLayer = Layers.AimLayer(), HandLayer = FMath::Max(AimLayer + 1, OneShot.Fragment ? OneShot.Fragment->FirstLayer : 0);
+    const int32 AimLayer = Layers.AimLayer(), HandLayer = FMath::Max(AimLayer + 1, OneShots.IsEmpty() ? 0 : OneShots.Last().Fragment->FirstLayer);
     Layers.Advance(State, Fragment ? Fragment->Fragment : NAME_None, Input.DeltaSeconds);
     const float Aimed = Layers.AimWeight();
     Layers.Apply(1, AimLayer - 1, Direction, Pose);
     ApplyPitch(Input.PitchDegrees * (1 - Aimed)); // a state without poses by direction bends the spine
     Layers.Apply(AimLayer, AimLayer, Direction, Pose);
     if (!Input.bFirstPerson) Layers.TurnHead(Direction, Aimed, Pose);
-    for (int32 Target : Input.GripTargets)
-        if (Pose.IsValidIndex(Target))
-        {
-            Pose[Target].SetRotation(Input.Grip.GetRotation());
-            Pose[Target].SetTranslation(Input.Grip.GetTranslation());
-        }
+    PlaceGrip(Input);
     Layers.Apply(AimLayer + 1, HandLayer - 1, Direction, Pose);
-    PlayOneShotLayers(Input.DeltaSeconds);
+    PlayOneShotLayers();
     Layers.Apply(HandLayer, MAX_int32, Direction, Pose);
     PinRoot();
     if (Input.bFirstPerson) Layers.TurnHead(Direction, Aimed, Pose); // the eye is the player's own: nothing above may turn it
@@ -700,31 +702,54 @@ void FSCPlayerAnimator::Tick(const FSCAnimatorInput& Input)
     Debug = FString::Printf(TEXT("state=%s/%s/%s/%s fragment=%s base=%s sources=%d fast=%d oneshot=%s hands_off_cm=%.2f layers=%s"),
         State ? *State->WeaponChildId : TEXT("-"), State ? *State->Stance : TEXT("-"), State ? *State->MoveSpeedTag : TEXT("-"),
         State && State->bFirstPerson ? TEXT("fp") : TEXT("tp"), Fragment ? *Fragment->Fragment.ToString() : TEXT("-"), *Key.ToString(),
-        Sources.Num(), bFast, OneShot.Fragment ? *OneShot.Fragment->Fragment.ToString() : TEXT("-"),
+        Sources.Num(), bFast, Running() ? *OneShots.Last().Fragment->Fragment.ToString() : TEXT("-"),
         Layers.LimbError(), *Layers.Describe());
 }
-void FSCPlayerAnimator::PlayOneShotLayers(float DeltaSeconds)
+void FSCPlayerAnimator::AdvanceOneShots(float DeltaSeconds)
 {
-    // One-shot fragment (select/deselect): full layers override sparsely, additive layers compose on top.
-    if (OneShot.Fragment)
+    for (FOneShot& S : OneShots) S.Time += DeltaSeconds;
+    for (int32 I = OneShots.Num() - 1; I >= 0; --I)
     {
-        OneShot.Time += DeltaSeconds;
-        for (const auto& L : OneShot.Fragment->Layers)
+        const FOneShot& S = OneShots[I];
+        const bool bCovered = I + 1 < OneShots.Num() && OneShots[I + 1].Covers() >= 1;
+        if (bCovered || !S.Fragment->Layers.ContainsByPredicate([&](const FSCMotionLayer& L) { return S.Left(L) > 0; })) OneShots.RemoveAt(I);
+    }
+}
+void FSCPlayerAnimator::PlayOneShotLayers()
+{
+    // One-shot fragments (select/deselect): full layers override sparsely, additive layers compose on top.
+    for (int32 I = 0; I < OneShots.Num(); ++I)
+    {
+        const FOneShot& S = OneShots[I];
+        float Seen = 1; // of an additive layer; a full one is covered by the full layers after it
+        for (int32 Newer = I + 1; Newer < OneShots.Num(); ++Newer) Seen *= 1 - OneShots[Newer].Covers();
+        for (const auto& L : S.Fragment->Layers)
         {
             const FSCPlayerClip* C = Clip(L.Clip);
             if (!C) continue;
-            const float T = FMath::Max(0.f, OneShot.Time) * L.Speed;
-            const float End = C->Duration / FMath::Max(L.Speed, UE_KINDA_SMALL_NUMBER);
-            float W = L.Weight * (L.BlendIn > 0 ? FMath::Clamp(OneShot.Time / L.BlendIn, 0.f, 1.f) : 1.f);
-            if (L.bAdditive)
-                C->ApplyAdditive(T, W, Pose);
-            else
-            {
-                if (L.BlendOut > 0) W *= FMath::Clamp((End - OneShot.Time) / L.BlendOut, 0.f, 1.f);
-                C->Overlay(T, W, Pose);
-            }
+            const float T = FMath::Clamp(S.Time, 0.f, S.Duration) * L.Speed, W = L.Weight * S.In(L) * S.Left(L);
+            if (L.bAdditive) C->ApplyAdditive(T, W * Seen, Pose);
+            else C->Overlay(T, W, Pose);
         }
-        if (OneShot.Time >= OneShot.Duration) OneShot = FOneShot();
+    }
+}
+void FSCPlayerAnimator::PlaceGrip(const FSCAnimatorInput& Input)
+{
+    if (!Input.WeaponChildId.IsEmpty())
+    {
+        if (Input.WeaponChildId != GripWeapon) GripFrom = GripNow;
+        GripWeapon = Input.WeaponChildId;
+        Grip = Input.Grip;
+        GripTargets = Input.GripTargets;
+    }
+    const float Taken = OneShots.IsEmpty() ? 1.f : OneShots.Last().Covers();
+    if (Taken >= 1) GripFrom.Reset();
+    for (int32 I = 0; I < GripBones.Num(); ++I)
+    {
+        FTransform& Target = Pose[GripBones[I]];
+        if (GripTargets.Contains(GripBones[I])) FSCPoseLayers::Mix(Target, Grip, 1);
+        if (GripFrom.IsValidIndex(I)) FSCPoseLayers::Mix(Target, GripFrom[I], 1 - Taken);
+        GripNow[I] = Target;
     }
 }
 void FSCPlayerAnimator::SampleAction(const FSCPlayerClip& Clip, float Seconds, float Blend, float PitchDegrees)

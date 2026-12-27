@@ -40,6 +40,8 @@ public:
     /** Turns the joints of Chain by Step each, a rotation in component space (they add up from the chain's top). */
     static void Turn(const TArray<int32>& Parents, TConstArrayView<int32> Chain, const FQuat& Step, TArray<FTransform>& Pose);
     static FTransform ComponentSpace(const TArray<int32>& Parents, const TArray<FTransform>& Pose, int32 Bone);
+    /** Rotation and place of Into, Alpha of the way to With's. */
+    static void Mix(FTransform& Into, const FTransform& With, float Alpha);
     /** The first coordinate, in metres, of a joint's own place in the game's axes: how the clips say a weight. */
     static float AuthoredWeight(const FTransform& Local);
 
