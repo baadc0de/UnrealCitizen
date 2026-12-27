@@ -1236,6 +1236,16 @@ bool FSCMaterialsTextures::RunTest(const FString&)
     const TArray<FSCDecodedTexture> Batch = FSCTextureImporter::DecodeAll(Source, {{TEXT("bw.png"), ESCTextureRole::Linear}, {TEXT("t.png"), ESCTextureRole::Color}}, Budget);
     TestTrue(TEXT("over the aggregate budget the textures lose resolution"), Batch.Num() == 2 && Batch[0].Error.IsEmpty() && Batch[1].Error.IsEmpty() &&
         Batch[0].SkipMips == 1 && Batch[1].SkipMips == 2 && Batch[0].UploadBytes() + Batch[1].UploadBytes() <= Budget.BudgetBytes);
+    // An image that is only read takes nothing of the budget; a label's mask keeps its size, and the others give way.
+    const TArray<FSCTextureKey> Two = {{TEXT("bw.png"), ESCTextureRole::Linear}, {TEXT("t.png"), ESCTextureRole::Color}};
+    const TArray<FSCDecodedTexture> Read = FSCTextureImporter::DecodeAll(Source, Two, Budget, nullptr, {{Two[1]}, {}});
+    TestTrue(TEXT("an image that is not uploaded costs no resolution"), Read.Num() == 2 && Read[0].Error.IsEmpty() && Read[1].Error.IsEmpty() &&
+        Read[0].SkipMips == 0 && Read[1].SkipMips == 0 && Read[1].Mips.Num() > 0);
+    FSCTextureLimits Room = Budget; Room.BudgetBytes = Batch[1].Mips.IsEmpty() ? 0 : FSCTextureImporter::DecodedBytes(Batch[1].Width, Batch[1].Height) + 4;
+    const TArray<FSCDecodedTexture> Label = FSCTextureImporter::DecodeAll(Source, Two, Room, nullptr, {{}, {Two[1]}});
+    TestEqual(TEXT("the larger one gives way when it is no label's"), FSCTextureImporter::DecodeAll(Source, Two, Room)[1].SkipMips, 1);
+    TestTrue(TEXT("a label's mask keeps its size"), Label.Num() == 2 && Label[0].Error.IsEmpty() && Label[1].Error.IsEmpty() &&
+        Label[0].SkipMips == 1 && Label[1].SkipMips == 0 && Label[0].UploadBytes() + Label[1].UploadBytes() <= Room.BudgetBytes);
     Budget.BudgetBytes = 4;
     const TArray<FSCDecodedTexture> Tiny = FSCTextureImporter::DecodeAll(Source, {{TEXT("bw.png"), ESCTextureRole::Linear}, {TEXT("t.png"), ESCTextureRole::Color}}, Budget);
     TestTrue(TEXT("over it with one texel each: the first ones only"), Tiny.Num() == 2 && Tiny[0].Error.IsEmpty() && Tiny[1].Mips.IsEmpty() && Tiny[1].Error.Contains(TEXT("budget")));

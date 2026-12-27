@@ -279,7 +279,7 @@ TArray<int32> FSCTextureImporter::MipsToLeaveOut(TConstArrayView<FSCTextureMips>
     {
         const FSCTextureMips& T = Textures[I];
         const int32 Next = Skip[I] + 1, W = T.Width >> Next, H = T.Height >> Next;
-        if (Next >= T.Bytes.Num() || (T.bBlocks && (W % 4 || H % 4 || !W || !H))) return;
+        if (T.bWhole || Next >= T.Bytes.Num() || (T.bBlocks && (W % 4 || H % 4 || !W || !H))) return;
         Heap.HeapPush({int64(FMath::Max(1, T.Width >> Skip[I])) * FMath::Max(1, T.Height >> Skip[I]), I}, First);
     };
     if (Total > BudgetBytes) for (int32 I = 0; I < Textures.Num(); ++I) Offer(I);
@@ -294,7 +294,7 @@ TArray<int32> FSCTextureImporter::MipsToLeaveOut(TConstArrayView<FSCTextureMips>
 }
 
 TArray<FSCDecodedTexture> FSCTextureImporter::DecodeAll(const FSCPackageSource& Source, const TArray<FSCTextureKey>& Keys,
-    const FSCTextureLimits& Limits, const FSCTextureCacheRequest* Cache)
+    const FSCTextureLimits& Limits, const FSCTextureCacheRequest* Cache, const FSCTextureUses& Uses)
 {
     TArray<FSCDecodedTexture> Out; Out.SetNum(Keys.Num());
     TArray<FProbe> Probes; Probes.SetNum(Keys.Num());
@@ -308,10 +308,11 @@ TArray<FSCDecodedTexture> FSCTextureImporter::DecodeAll(const FSCPackageSource& 
     TArray<FSCTextureMips> Mips; Mips.SetNum(Keys.Num());
     for (int32 I = 0; I < Keys.Num(); ++I)
     {
-        if (!Ok[I]) continue;
+        if (!Ok[I] || Uses.NotUploaded.Contains(Keys[I])) continue; // no bytes: neither counted nor reduced
         const FProbe& P = Probes[I];
         const EPixelFormat Format = P.bDds ? EPixelFormat(P.Format) : PF_B8G8R8A8;
         Mips[I].Width = int32(P.Width); Mips[I].Height = int32(P.Height); Mips[I].bBlocks = RequiresBlock4Alignment(Format);
+        Mips[I].bWhole = Uses.Whole.Contains(Keys[I]);
         const int32 Count = P.bDds ? P.MipCount : int32(FMath::FloorLog2(uint32(FMath::Max(P.Width, P.Height)))) + 1;
         for (int32 Mip = 0; Mip < Count; ++Mip)
             Mips[I].Bytes.Add(int64(GPixelFormats[Format].Get2DTextureMipSizeInBytes(uint32(P.Width), uint32(P.Height), uint32(Mip))));

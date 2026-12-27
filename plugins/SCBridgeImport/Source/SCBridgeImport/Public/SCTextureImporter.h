@@ -61,6 +61,14 @@ struct SCBRIDGEIMPORT_API FSCTextureMips
     int32 Width = 0, Height = 0;
     TArray<int64, TInlineAllocator<14>> Bytes; // per mip, largest first
     bool bBlocks = false;                      // block-compressed: the first mip's sides are multiples of 4
+    bool bWhole = false;                       // keeps every mip (FSCTextureUses::Whole)
+};
+
+/** The textures of an import that the limit treats otherwise than by their size. */
+struct FSCTextureUses
+{
+    TSet<FSCTextureKey> NotUploaded; // only read (for the mean colour): takes no graphics memory
+    TSet<FSCTextureKey> Whole;       // its size in pixels is a measure for who draws it (a label's mask): never reduced
 };
 
 class SCBRIDGEIMPORT_API FSCTextureImporter
@@ -78,7 +86,8 @@ public:
      *  rejected, in key order) -> parallel decode of the accepted keys. Rejected keys carry an Error and are never
      *  decompressed. */
     static TArray<FSCDecodedTexture> DecodeAll(const FSCPackageSource& Source, const TArray<FSCTextureKey>& Keys,
-        const FSCTextureLimits& Limits = FSCTextureLimits::FromHost(), const FSCTextureCacheRequest* Cache = nullptr);
+        const FSCTextureLimits& Limits = FSCTextureLimits::FromHost(), const FSCTextureCacheRequest* Cache = nullptr,
+        const FSCTextureUses& Uses = FSCTextureUses());
     /** Encoding of a PNG's RGB channels: an `sRGB` chunk means sRGB, `gAMA` 1.0 means linear (both written by
      *  the exporter from the DDS header); a PNG without either falls back to the role. Normal is always linear. */
     static bool ResolveSRGB(TConstArrayView<uint8> Png, ESCTextureRole Role);
