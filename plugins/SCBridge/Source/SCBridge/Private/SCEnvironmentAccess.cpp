@@ -157,7 +157,7 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
             const FName Tag = Door.bReverseClose ? Door.OpenTag : Door.CloseTag;
             const int32 Closing = Clips.IndexOfByPredicate([&](const FSCImportedClip& C) {
                 return C.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Mesh; }) &&
-                       C.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == Door.Fragment && (F.FragmentTags.Contains(Tag) || F.Tags.Contains(Tag)); });
+                       C.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == Door.Fragment && F.HasTag(Tag); });
             });
             if (Closing == INDEX_NONE) continue;
             const FSCImportedClip& C = Clips[Closing];
@@ -180,7 +180,7 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
             if (Door.Rig != Rig) continue;
             for (int32 Index = 0; Index < Clips.Num(); ++Index)
                 if (!ClipDoor.Contains(Index) && Clips[Index].Fragments.ContainsByPredicate([&](const FSCClipFragment& F) {
-                        return F.Fragment == Door.Fragment && (F.FragmentTags.Contains(Door.OpenTag) || F.Tags.Contains(Door.OpenTag));
+                        return F.Fragment == Door.Fragment && F.HasTag(Door.OpenTag);
                     }))
                     ClipDoor.Add(Index, D);
         }

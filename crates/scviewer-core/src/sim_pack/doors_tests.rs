@@ -29,6 +29,7 @@ fn frag(fragment: &str, tags: &[&str], scopes: &[&str], speed: f32, key: &str, c
         frag_tags: tags.iter().map(|s| s.to_string()).collect(),
         scopes: scopes.iter().map(|s| s.to_string()).collect(),
         contexts: vec![],
+        when_tags: vec![],
         speed,
         animations: vec![clip.into()],
         joints: vec![],
@@ -239,6 +240,12 @@ fn an_option_plays_on_the_characters_it_names_and_not_at_all_without_a_scope() {
     assert_eq!(frags(serde_json::json!([])).len(), 0);
     assert_eq!(frags(serde_json::Value::Null)[0].contexts, ["Self"]);
     assert_eq!(frags(serde_json::json!(["S"])).len(), 1);
+    // One for a state of the running game answers only to that state's tag.
+    let mut waiting = side(serde_json::json!(["S"]));
+    waiting["fragments"][0]["tags"] = serde_json::json!(["Damaged"]);
+    waiting["fragments"][0]["when_tags"] = serde_json::json!(["Damaged"]);
+    let waiting = Catalog::clip(&entry, &waiting, "ship").unwrap().frags;
+    assert_eq!([waiting[0].has_tag("Open"), waiting[0].has_tag("damaged")], [false, true]);
 }
 
 /// A doorway rig with two leaves (`leaf_a`, `leaf_b`) and options for the open tag.

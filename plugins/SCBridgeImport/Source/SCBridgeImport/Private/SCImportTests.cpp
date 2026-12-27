@@ -133,7 +133,8 @@ bool FSCReaderFragmentCharacters::RunTest(const FString&)
         {"fragment":"Gear","frag_tags":["Deploy"],"scopes":["Hull"],"contexts":["Self"],"animations":[{"name":"gear","speed":-1.0}]},
         {"fragment":"Gear","frag_tags":["Deploy"],"tags":["Other_Ship"],"scopes":[],"animations":[{"name":"gear"}]},
         {"fragment":"Gear","frag_tags":["Deploy"],"tags":["Leg"],"scopes":["Left","Right"],"contexts":["GearLeft","GearRight"],"animations":[{"name":"gear"}]},
-        {"fragment":"Ladder","frag_tags":["Open"],"animations":[{"name":"gear"}]}]})"));
+        {"fragment":"Ladder","frag_tags":["Open"],"animations":[{"name":"gear"}]},
+        {"fragment":"Ladder","frag_tags":["Open"],"tags":["Damaged"],"scopes":["Hull"],"when_tags":["Damaged"],"animations":[{"name":"gear"}]}]})"));
     FSCSceneManifest Scene;
     FString Error;
     if (!TestTrue(TEXT("Read the scene"), FSCPackageReader::Read(Source, Scene, Error)) || !TestEqual(TEXT("Both children"), Scene.Children.Num(), 2)) return false;
@@ -145,10 +146,11 @@ bool FSCReaderFragmentCharacters::RunTest(const FString&)
     FSCImportedClip Clip;
     TSharedPtr<FJsonObject> Json;
     if (!TestTrue(TEXT("Read the clip"), FSCAnimImporter::Read(Source, Record, TEXT("Fixture"), Clip, Json, Error)) ||
-        !TestEqual(TEXT("The option that no scope chooses is left out"), Clip.Fragments.Num(), 3)) return false;
+        !TestEqual(TEXT("The option that no scope chooses is left out"), Clip.Fragments.Num(), 4)) return false;
     TestTrue(TEXT("The hull's option"), Clip.Fragments[0].Contexts == TArray<FName>{TEXT("Self")} && Clip.Fragments[0].Speed == -1);
     TestTrue(TEXT("The legs' option"), Clip.Fragments[1].Contexts == TArray<FName>{TEXT("GearLeft"), TEXT("GearRight")} && Clip.Fragments[1].Scopes.Num() == 2);
     TestTrue(TEXT("A fragment without scopes stays, for every rig"), Clip.Fragments[2].Scopes.IsEmpty() && Clip.Fragments[2].Contexts.IsEmpty());
+    TestTrue(TEXT("The option for a state waits for its tag"), Clip.Fragments[3].HasTag(TEXT("Damaged")) && !Clip.Fragments[3].HasTag(TEXT("Open")) && Clip.Fragments[2].HasTag(TEXT("Open")));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSeats, "SCBridge.Seat.PackageMetadata",

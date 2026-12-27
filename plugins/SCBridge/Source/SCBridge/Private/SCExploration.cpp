@@ -136,10 +136,9 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
         for (const auto& Clip : ClipCatalog->Clips)
             for (const auto& Fragment : Clip.Fragments)
             {
-                auto HasTag = [](const FSCClipFragment& F, FName Tag) { return !Tag.IsNone() && (F.FragmentTags.Contains(Tag) || F.Tags.Contains(Tag)); };
                 auto FragmentHasTag = [&](FName Tag) {
                     return ClipCatalog->Clips.ContainsByPredicate([&](const FSCImportedClip& Other) {
-                        return Other.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == Fragment.Fragment && HasTag(F, Tag); });
+                        return Other.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == Fragment.Fragment && F.HasTag(Tag); });
                     });
                 };
                 // A door by its own data (C2 fixes): a rig the clip binds whose door record's open tag (a single-procedural door's
@@ -150,10 +149,10 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
                         R && R->Door.bValid && Clip.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); }))
                     {
                         const bool bSingle = !R->Door.TransitionTag.IsNone();
-                        bDataDoor |= HasTag(Fragment, bSingle ? R->Door.TransitionTag : R->Door.OpenTag) && (bSingle || FragmentHasTag(R->Door.CloseTag));
+                        bDataDoor |= Fragment.HasTag(bSingle ? R->Door.TransitionTag : R->Door.OpenTag) && (bSingle || FragmentHasTag(R->Door.CloseTag));
                     }
                 // Else the category is the Mannequin Open/Close tag pair on a rig the clip binds; no fragment or entity vocabulary.
-                if (!bDataDoor && (!HasTag(Fragment, TEXT("Open")) || !FragmentHasTag(TEXT("Close")))) continue;
+                if (!bDataDoor && (!Fragment.HasTag(TEXT("Open")) || !FragmentHasTag(TEXT("Close")))) continue;
                 TArray<FName> Joints;
                 TSharedPtr<FJsonObject> Json;
                 if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Fragment.Json), Json) && Json)

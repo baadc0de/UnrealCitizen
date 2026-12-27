@@ -62,7 +62,7 @@ const FSCImportedClip* ReversibleDoorClip(const USCClipCatalog* Catalog, const F
         });
         if (!Binding || !Clip.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) {
             return F.OptionWeight > 0 && F.Fragment == Door.Fragment &&
-                (F.Tags.Contains(Door.OpenTag) || F.FragmentTags.Contains(Door.OpenTag)) &&
+                F.HasTag(Door.OpenTag) &&
                 (F.AnimationNames.IsEmpty() || F.AnimationNames.Contains(Clip.Id));
         })) continue;
         if (Selected) return nullptr;

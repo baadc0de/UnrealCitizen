@@ -106,6 +106,7 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
         Names(TEXT("frag_tags"), F.FragmentTags);
         Names(TEXT("scopes"), F.Scopes);
         Names(TEXT("contexts"), F.Contexts);
+        Names(TEXT("when_tags"), F.WhenTags);
         for (const auto& A : Arr(O, TEXT("animations")))
             if (A->Type == EJson::Object)
             {

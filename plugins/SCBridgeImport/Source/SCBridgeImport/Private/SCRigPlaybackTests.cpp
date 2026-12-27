@@ -119,6 +119,17 @@ bool FSCRigPlayback::RunTest(const FString&)
     Vehicle->PlayFragment(TEXT("Door"), TEXT("Open"));
     TestEqual(TEXT("disjoint scopes play together"), Vehicle->Playback.Num(), 2);
     Vehicle->ResetPose();
+    // An option for a state of the running game (a damaged door) plays only when that state's tag is asked for.
+    OtherOption.Tags.Add(TEXT("Damaged"));
+    OtherOption.WhenTags = {TEXT("Damaged")};
+    Vehicle->PlayFragment(TEXT("Door"), TEXT("Open"));
+    TestTrue(TEXT("without its tag it does not play"), Vehicle->Playback.Num() == 1 && Vehicle->Playback[0].Clip == 0);
+    Vehicle->ResetPose();
+    Vehicle->PlayFragment(TEXT("Door"), TEXT("Damaged"));
+    TestTrue(TEXT("with it, it does"), Vehicle->Playback.Num() == 1 && Vehicle->Playback[0].Clip == 1);
+    Vehicle->ResetPose();
+    OtherOption.Tags.Pop();
+    OtherOption.WhenTags.Reset();
     // One clip in two options of disjoint scopes is played once, in the scopes of both; for other characters, once for each.
     auto& FirstOption = Vehicle->ClipCatalog->Clips[0].Fragments[0];
     FSCClipFragment Twin = FirstOption;

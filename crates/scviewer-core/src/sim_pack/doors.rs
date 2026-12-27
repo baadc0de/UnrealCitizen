@@ -62,6 +62,8 @@ pub(crate) struct Frag {
     pub scopes: Vec<String>,
     /// The characters it plays on (`FSCClipFragment::Contexts`): empty for every rig, else [`Rig::context`]s.
     pub contexts: Vec<String>,
+    /// The tags of a state of the running game it waits for (`FSCClipFragment::WhenTags`).
+    pub when_tags: Vec<String>,
     /// The speed of this clip in the fragment (`animations[name == clip].speed`, default 1), binary32 as the runtime holds it.
     pub speed: f32,
     pub animations: Vec<String>,
@@ -69,7 +71,7 @@ pub(crate) struct Frag {
 }
 impl Frag {
     pub fn has_tag(&self, tag: &str) -> bool {
-        !tag.is_empty() && self.frag_tags.iter().chain(&self.tags).any(|t| ci(t, tag))
+        !tag.is_empty() && self.frag_tags.iter().chain(&self.tags).any(|t| ci(t, tag)) && self.when_tags.iter().all(|t| ci(t, tag))
     }
     /// Whether the option plays on the rig (`FSCClipFragment::PlaysOn`).
     fn plays_on(&self, rig: &Rig) -> bool {
@@ -233,6 +235,7 @@ impl Catalog {
                     frag_tags: strings(&f["frag_tags"]),
                     scopes: strings(&f["scopes"]),
                     contexts: strings(&f["contexts"]),
+                    when_tags: strings(&f["when_tags"]),
                     speed,
                     animations,
                     joints,

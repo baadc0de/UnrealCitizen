@@ -109,7 +109,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                             return Binding.Mesh == Target->GetSkeletalMeshAsset();
                         }) &&
                         Clip.Fragments.ContainsByPredicate([](const FSCClipFragment& Fragment) {
-                            return Fragment.Fragment == SeatState;
+                            return Fragment.Fragment == SeatState && Fragment.WhenTags.IsEmpty();
                         });
                 });
             };

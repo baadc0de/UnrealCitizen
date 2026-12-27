@@ -364,6 +364,10 @@ fn a_seat_plays_one_option_of_each_scope_and_none_without_a_scope() {
     let clips = [clip("ai", json!([]), 9.), clip("a", json!(["Seat"]), 1.), clip("b", json!(["seat"]), 2.), clip("dash", json!(["Dash"]), 1.)];
     assert_eq!(played(&clips), ["b", "dash"]);
     assert_eq!(played(&clips[1..2]), ["a"]);
+    // An option for a state of the running game waits for that state's tag.
+    let mut waiting = clips.clone();
+    waiting[2]["fragments"][0]["when_tags"] = json!(["Damaged"]);
+    assert_eq!(played(&waiting), ["a", "dash"]);
     // Equal weights: the smaller key, the order the runtime sorts them in.
     assert_eq!(played(&[clip("d", json!(["Seat"]), 1.), clip("c", json!(["Seat"]), 1.)]), ["c"]);
 }

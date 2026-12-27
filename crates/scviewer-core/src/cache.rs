@@ -86,8 +86,8 @@ use std::{
 //     `directional`; the motion of a weapon asked with its class tags. WP-P2 hands on the weapon.
 // 52: the player's `weapons[].motion`, `states[].overlays_aimed` and `rig.weapon_motion_joint`. WP-P2 weapon motion.
 // 53: the player's `motion.breathing`. WP-P2 breathing.
-// 54: a clip fragment's `scopes` are those in which the option is chosen, with its `contexts`, and `children[].scope_context`;
-//     `procedurals[].time`, and their sounds in `audio.json`. WP-A1-4.
+// 54: a clip fragment's `scopes` are those in which the option is chosen, with its `when_tags` and `contexts`, and
+//     `children[].scope_context`; `procedurals[].time`, and their sounds in `audio.json`. WP-A1-4.
 pub const CACHE_FORMAT_VERSION: u32 = 54;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
