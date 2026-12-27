@@ -471,8 +471,9 @@ record, which its deep check then reports stale where outputs changed. Order:
 8. **`Problem(Deep)`** on the candidate, then the replace.
 
 **Resources.** Prep logs wall time and peak working set per step, for the editor and for each CLI child (the merge
-reads all inputs: about 420 MB for this scenario). If the editor cannot hold the three environments in one run, prep
-saves and unloads each environment level before the next. The cost of Green Glade's exterior (the largest yet:
+reads all inputs: about 420 MB for this scenario). Prep
+unloads each environment and vehicle after its save, with every asset and the graphics memory they took, and once more
+before the packs (`SC_PREPARE unloaded`, with the editor's private commit before and after). The cost of Green Glade's exterior (the largest yet:
 193,889 objects in its pack, about 3 minutes uncached for its pack) is recorded. A warm prep reports `cache=hit(…)`
 for every archive child and `evicted_mb=0`; a miss carries its reason (`why="…"`), and an eviction, pinned entries over
 the cache cap or a cap below prep's need are printed as `SC_PREPARE_WARN` with the child or export and the numbers.
