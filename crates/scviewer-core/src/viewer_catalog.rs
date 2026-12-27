@@ -10,7 +10,7 @@
 //!
 //! Rows are `{id, label, group, detail}` (`CatalogRow`); `id` is what the viewer loads (an archive path, an entity).
 use crate::Session;
-use crate::index::parse_localization;
+use crate::index::{localize, parse_localization};
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -177,14 +177,6 @@ pub(crate) fn crew_reference(component: Option<&Json>, query_failed: bool) -> st
     }
 }
 
-/// A loc key's text; keys in `global.ini` may carry a `,P` suffix (`parse_localization` keeps it).
-fn localize(loc: &HashMap<String, String>, key: &str) -> Option<String> {
-    let k = key.trim().trim_start_matches('@').to_lowercase();
-    if k.is_empty() {
-        return None;
-    }
-    loc.get(&k).or_else(|| loc.get(&format!("{k},p"))).cloned()
-}
 /// No key, or one of the `@LOC_*` placeholder family (`@LOC_PLACEHOLDER`, `@LOC_EMPTY`, ...).
 fn placeholder(key: &str) -> bool {
     let k = key.trim().to_lowercase();

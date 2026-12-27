@@ -375,7 +375,8 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
                 if (const FReaderObject Procedure = ProcedureValue && ProcedureValue->Type == EJson::Object ? ProcedureValue->AsObject() : nullptr;
                     Procedure && String(Procedure, TEXT("type")).Equals(TEXT("PositionAdjust"), ESearchCase::IgnoreCase))
                     Action.PositionAdjust = float(Number(Procedure, TEXT("blend"), 0.0));
-            if (!Action.State.IsNone() && !Action.Animation.IsNone()) Seat.Actions.Add(MoveTemp(Action));
+            // One without a clip plays nothing; which states may do that is the seat runtime's rule (RouteActions).
+            if (!Action.State.IsNone()) Seat.Actions.Add(MoveTemp(Action));
         }
         Instance.Seat = MoveTemp(Seat);
     }

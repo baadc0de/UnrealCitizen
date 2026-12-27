@@ -121,18 +121,6 @@ pub fn played_ticks(d: f32, s: f32, what: &str) -> Result<u32> {
 pub(crate) fn interior(session: &Session, source: &str, ex: &Exported) -> Result<Interior> {
     Ok(build(session, source, ex)?.0)
 }
-/// A source's aperture rows with the archive test's report lines, its lifts, sensors, links, ladders and seats left out: the
-/// Gladius, whose seat the writer refuses, has its doors checked all the same (review round 3, Astra finding 13).
-pub fn door_report(session: &Session, source: &str) -> Result<(Vec<ApertureRow>, Vec<String>)> {
-    let ex = crate::sim_pack::export_model(session, source)?;
-    let pack = match &ex.section.body {
-        uc_pack::Body::Vehicle(p) | uc_pack::Body::Environment(p) => p,
-        _ => bail!("{source}: not a contact section"),
-    };
-    let mut report = vec![];
-    let rows = Parts::new(&ex.model, &ex.scene, pack, !ex.environment, &mut report)?.apertures;
-    Ok((rows, report))
-}
 /// The `interior` section of a source with the archive test's report lines (WP-F8 §3.5).
 pub fn interior_report(session: &Session, source: &str) -> Result<(Interior, Vec<String>)> {
     let ex = crate::sim_pack::export_model(session, source)?;
@@ -1043,20 +1031,35 @@ impl<'m> Parts<'m> {
                         return None;
                     }
                     let layer = arr(&f["layers"]).iter().find(|l| l["layer"].as_f64() == Some(0.))?;
-                    // The package reader keeps no action without an animation (`SCPackageReader.cpp:378`; review round 4,
-                    // Astra finding 7).
+                    // Without an animation the action plays nothing (review round 4, Astra finding 7; `plays_nothing`).
                     let animation = layer["animation"].as_str().filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case("None"))?;
                     let speed = layer["speed"].as_f64().unwrap_or(1.) as f32;
                     (speed.is_finite() && speed > 0.).then(|| (animation.to_owned(), speed))
                 })
             };
-            // The runtime keeps a route only with all seven actions (`SCSeatRuntime.cpp:153`), Retract, Idle and Deploy
+            // Select and Deselect take the body from one pose to another, and a seat whose clips need no such step has an
+            // authored fragment that plays nothing (the Gladius's `ctrl_Gladius+Select`: an empty layer; its Enter clip,
+            // `…_enter_combat_…`, by its name ends in the pose to fly in). It ends as soon as a phase can: the shortest time
+            // that the pack admits, as in the runtime (`FSCSeatAction::PlaysNothing`). No fragment at all is still no route.
+            let plays_nothing = |state: &str| -> bool {
+                matches!(state, "Select" | "Deselect")
+                    && arr(&seat["user_fragments"]).iter().filter(|f| f["look_layer"] != true && f["state"].as_str() == Some(state)).any(|f| {
+                        let clip = arr(&f["layers"]).iter().find(|l| l["layer"].as_f64() == Some(0.)).and_then(|l| l["animation"].as_str());
+                        clip.is_none_or(|a| a.is_empty() || a.eq_ignore_ascii_case("None"))
+                    })
+            };
+            // The runtime keeps a route only with all seven actions (`FSCSeatRuntime::RouteActions`), Retract, Idle and Deploy
             // included although their durations are the rigs' or none (review round 3, Astra finding 8).
             for state in ["Retract", "Idle", "Deploy"] {
                 action(state).with_context(|| format!("{what}: no {state} action with a positive speed; the runtime has no route there"))?;
             }
             let mut body = BTreeMap::new();
             for state in ["Enter", "Select", "Deselect", "Exit"] {
+                if action(state).is_none() && plays_nothing(state) {
+                    let still = (V::ZERO, Q::IDENTITY);
+                    body.insert(state, (uc_pack::interior::bounds::PLAYED_TICKS.0, "nothing".to_owned(), PlayerClip { duration: 0., start: still, end: still }));
+                    continue;
+                }
                 let (name, speed) = action(state).with_context(|| format!("{what}: no {state} action with a positive speed"))?;
                 let clip = player.get(&name, &format!("{what}: {state}"))?;
                 body.insert(state, (played_ticks(clip.duration, speed, &format!("{what}: {state} ({name})"))?, name, clip.clone()));

@@ -355,18 +355,15 @@ fn the_vehicle_interiors() {
     let entry = lines.iter().find(|l| l.contains("/entry_door door")).expect("the Golem's entry door is a door (finding r14-1)");
     println!("Golem entry door: {entry}");
     assert!(golem.lifts.is_empty() && golem.sensors.is_empty());
-    // The Gladius (in no prepared scenario): its pilot seat's Select fragment has no layer, so the runtime has no seat
-    // route there and the writer refuses the seat by name (implementation note i11); its doors are analysed before.
-    let (rows, lines) = interior_data::door_report(&s, "AEGS_Gladius").unwrap();
-    for l in &lines {
-        println!("{l}");
-    }
-    every_runtime_door_is_a_door_row("Gladius", &rows, &lines);
+    // The Gladius: its pilot seat's Select fragment is authored and plays nothing: one tick (implementation note i11).
+    let (gladius, lines) = report(&s, "AEGS_Gladius");
+    every_runtime_door_is_a_door_row("Gladius", &gladius.apertures, &lines);
     the_oracle_agrees("AEGS_Gladius", &s, &lines);
-    let gladius = interior_data::interior_report(&s, "AEGS_Gladius").map(|_| ()).unwrap_err();
-    println!("==== AEGS_Gladius refused: {gladius:#}");
-    assert!(format!("{gladius:#}").contains("no Select action"), "{gladius:#}");
-    for (name, i) in [("C2", &c2), ("Golem", &golem)] {
+    assert_eq!(gladius.seats.len(), 1, "the pilot's");
+    let seat = &gladius.seats[0];
+    assert_eq!(seat.select_ticks, 1, "{seat:?}");
+    assert!([seat.enter_ticks, seat.deselect_ticks, seat.exit_ticks].iter().all(|t| *t > 1), "{seat:?}");
+    for (name, i) in [("C2", &c2), ("Golem", &golem), ("Gladius", &gladius)] {
         println!("{name}: {}", i.summary());
     }
 }

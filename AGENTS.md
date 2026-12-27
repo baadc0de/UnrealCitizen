@@ -274,13 +274,15 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack
-  seconds (the large hangar 5–9 s, `c2_hangar` 36 s warm against 262 s cold); a miss costs one to eight minutes per
-  environment (hangars 1–2.5 min, the rest stop 5–10 min), and each source is exported twice, once with the editor's
+  seconds (the large hangar 5–9 s, `c2_hangar` 36 s warm against 262 s cold); a miss costs one to five minutes per
+  source (hangars 1–1.5 min, the C2 3 min, the rest stop 3–5 min), and each source is exported twice, once with the editor's
   options and once with the writer's (no materials, no lights; sharing one package is held back, see
   `sim_pack::export_model`). Packages are 0.9–4.5 GB for ships and hangars and 13.3 GB for the rest stop;
-  `phase1_route` needs about 45 GB of cache for both variants. An export **commits** far more memory than it touches
-  (the rest stop's: over 100 GB of private commit at a working set near 12 GB, measured 2026-12-04), so a cold
-  `phase1_route` prep needs the machine's commit to itself: with other editors running it fails at the system's limit.
+  `phase1_route` needs about 45 GB of cache for both variants. **Memory** (private commit, measured 2026-12-27):
+  an export of the rest stop takes 26 GB, of a hangar 8 GB; the editor 59 GB while it imports the rest stop and about 7 GB
+  between two levels, which it unloads after each save (`SC_PREPARE unloaded … editor_commit_mb=<after> (<before> …)
+  peak_editor_commit_mb=…`). A prep with the rest stop therefore wants 60 GB beside what else runs: no other editor and no
+  heavy build with it. An editor that is much larger after an unload holds something it should not.
   - **Layout.** The archive cache is `cache/v2/` of the repository root (`CACHE_LAYOUT_DIR`): its `manifest.json`,
     the packages and indexes with their sidecars, and `pins/`. A checkout of `main` before the WP-H pipeline pass
     keeps its own files at the top of `cache/` and never looks into `v2/`, so the two can share a `cache/` without

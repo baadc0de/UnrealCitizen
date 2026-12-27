@@ -136,23 +136,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                 UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=missing_rig_or_role"), *Entrance.Name);
                 continue;
             }
-            for (const FSCSeatAction& Action : Route.Definition.Actions)
-            {
-                const FString* Path = Action.State == Enter ? &Entrance.Enter.FragmentTags : Action.State == Exit ? &Entrance.Exit.FragmentTags : nullptr;
-                if (Path)
-                {
-                    TArray<FString> Tags;
-                    Path->ParseIntoArray(Tags, TEXT("+"), true);
-                    if (Action.QueryTags.Num() != Tags.Num() + 2 ||
-                        Tags.ContainsByPredicate([&](const FString& Tag) { return !Action.QueryTags.Contains(FName(*Tag)); }))
-                        continue;
-                }
-                if (!Route.Actions.Contains(Action.State) && FMath::IsFinite(Action.Speed) && Action.Speed > 0.f)
-                    Route.Actions.Add(Action.State, Action);
-            }
-            bool bComplete = true;
-            for (const FName State : {Enter, Retract, Select, Idle, Deselect, Deploy, Exit}) bComplete &= Route.Actions.Contains(State);
-            if (!bComplete) continue;
+            if (!RouteActions(Route.Definition, Entrance, Route.Actions)) continue;
             for (const FSCInteractionPoint& Point : Access.InteractionPoints)
             {
                 const auto* Press = Point.Interactions.FindByPredicate([&](const FSCPointInteraction& I) { return I.Name == Entrance.Enter.Interaction; });
@@ -205,6 +189,29 @@ FSCGrantKey FSCSeatRuntime::KeyOf(const FRoute& Route) const
         if (const uint32* Local = V->RegisteredSeatLocal(Route.PoseId.ToLower()))
             return {ESCGrantKind::ShipSeat, (V->RegisteredHandle() << 24) | uint64(*Local)};
     return {ESCGrantKind::Seat, Route.SeatId};
+}
+
+bool FSCSeatRuntime::RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEntrance& Entrance, TMap<FName, FSCSeatAction>& Out)
+{
+    Out.Reset();
+    for (const FSCSeatAction& Action : Seat.Actions)
+    {
+        const FString* Path = Action.State == Enter ? &Entrance.Enter.FragmentTags : Action.State == Exit ? &Entrance.Exit.FragmentTags : nullptr;
+        if (Path)
+        {
+            TArray<FString> Tags;
+            Path->ParseIntoArray(Tags, TEXT("+"), true);
+            if (Action.QueryTags.Num() != Tags.Num() + 2 ||
+                Tags.ContainsByPredicate([&](const FString& Tag) { return !Action.QueryTags.Contains(FName(*Tag)); }))
+                continue;
+        }
+        if (Action.PlaysNothing() ? Action.State != Select && Action.State != Deselect : !FMath::IsFinite(Action.Speed) || Action.Speed <= 0.f) continue;
+        const FSCSeatAction* Have = Out.Find(Action.State);
+        if (!Have || (Have->PlaysNothing() && !Action.PlaysNothing())) Out.Add(Action.State, Action);
+    }
+    for (const FName State : {Enter, Retract, Select, Idle, Deselect, Deploy, Exit})
+        if (!Out.Contains(State)) return false;
+    return true;
 }
 
 TArray<uint64> FSCSeatRuntime::SeatIds() const
@@ -425,8 +432,10 @@ int32 FSCSeatRuntime::Focus(const ASCFirstPersonCharacter& Character) const
         FHitResult Hit;
         if (Character.GetWorld()->LineTraceSingleByChannel(Hit, Eye, Point.GetLocation(), ECC_Visibility, Params) &&
             !DescendsFrom(Hit.GetComponent(), Route.Access.Get()) && !DescendsFrom(Hit.GetComponent(), Route.SeatAnchor.Get()) &&
+            // The rig, or a mesh on its joints. A fighter's canopy and ladder are parts of the hull's rig, and its point lies
+            // in the hull (the Gladius's by the ladder, 6 cm under the skin).
             !Route.GatewayDoors.ContainsByPredicate([&](int32 Index) {
-                return Host->Doors.IsValidIndex(Index) && Host->Doors[Index].Rig == Hit.GetComponent();
+                return Host->Doors.IsValidIndex(Index) && DescendsFrom(Hit.GetComponent(), Host->Doors[Index].Rig.Get());
             }))
             continue;
         if (Best == INDEX_NONE || Aim > BestAngle || (FMath::IsNearlyEqual(Aim, BestAngle) && Distance < BestDistance))
@@ -484,7 +493,8 @@ bool FSCSeatRuntime::Interact(ASCFirstPersonCharacter& Character)
 bool FSCSeatRuntime::RequestClips(ASCFirstPersonCharacter& Character)
 {
     TArray<FString> Names;
-    for (const auto& [State, Action] : Routes[Active].Actions) Names.AddUnique(Action.Animation.ToString());
+    for (const auto& [State, Action] : Routes[Active].Actions)
+        if (!Action.PlaysNothing()) Names.AddUnique(Action.Animation.ToString());
     if (!Request.Start(*Character.Body, USCViewerSubsystem::Get(&Character), MoveTemp(Names), TEXT("SCSeatClipsPackage="))) return false;
     PlayerKit = Character.Body->GetKit();
     Phase = EPhase::LoadClips;
@@ -549,21 +559,25 @@ bool FSCSeatRuntime::PlayRigs(const FRoute& Route, ASCVehicle& Vehicle, FName Ta
 
 bool FSCSeatRuntime::CanUse(const FRoute& Route, const ASCFirstPersonCharacter& Character) const
 {
+    if (!Host.IsValid()) return false;
     const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(&Character);
-    const bool bSpace = Viewer && Viewer->IsSpace();
-    auto Matches = [&](const TMap<FName, FName>& Conditions) {
-        for (const auto& [Key, Expected] : Conditions)
-        {
-            TOptional<bool> Actual;
-            if (Key == TEXT("idle")) Actual = Host->GetVelocity().IsNearlyZero();
-            if (Key == TEXT("zero_g")) Actual = bSpace;
-            if (Key == TEXT("in_quantum")) Actual = false;
-            if (!Actual.IsSet() || Expected != (Actual.GetValue() ? TEXT("True") : TEXT("False"))) return false;
-        }
-        return true;
-    };
-    return Host.IsValid() && Matches(Route.Entrance.Conditions) &&
-        !Route.Entrance.Gateways.ContainsByPredicate([&](const FSCSeatGateway& Gate) { return !Matches(Gate.Conditions); });
+    const bool bSpace = Viewer && Viewer->IsSpace(), bIdle = Host->GetVelocity().IsNearlyZero();
+    return ConditionsHold(Route.Entrance.Conditions, bIdle, bSpace) &&
+        !Route.Entrance.Gateways.ContainsByPredicate([&](const FSCSeatGateway& Gate) { return !ConditionsHold(Gate.Conditions, bIdle, bSpace); });
+}
+
+bool FSCSeatRuntime::ConditionsHold(const TMap<FName, FName>& Conditions, bool bIdle, bool bSpace)
+{
+    for (const auto& [Key, Expected] : Conditions)
+    {
+        TOptional<bool> Actual;
+        if (Key == TEXT("idle")) Actual = bIdle;
+        if (Key == TEXT("zero_g")) Actual = bSpace;
+        if (Key == TEXT("landed")) Actual = bIdle && !bSpace;
+        if (Key == TEXT("in_quantum") || Key == TEXT("docked")) Actual = false;
+        if (!Actual.IsSet() || Expected != (Actual.GetValue() ? TEXT("True") : TEXT("False"))) return false;
+    }
+    return true;
 }
 
 void FSCSeatRuntime::StartGateways(EPhase NewPhase)
@@ -622,8 +636,31 @@ void FSCSeatRuntime::StartExit(ASCFirstPersonCharacter& Character, const FRoute&
     const FTransform Frame = SeatedTransform(Route);
     ExitInShip = Frame.GetRelativeTransform(Host->GetActorTransform());
     const FSCPlayerClip& ExitClip = *Clips.FindChecked(Route.Actions.FindChecked(Exit).Animation);
-    if (!StandingClear(Character, (Motion(Character, ExitClip.Duration) * Frame).GetLocation()))
-        ReturnToSeat(Character, Route);
+    const FVector End = (Motion(Character, ExitClip.Duration) * Frame).GetLocation();
+    const UCapsuleComponent* Capsule = Character.GetCapsuleComponent();
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(SCSeatExit), false, &Character);
+    Character.AddGridIgnores(Params, End, Capsule->GetScaledCapsuleHalfHeight());
+    const TOptional<FVector> Place = StandingPlace(*Character.GetWorld(), Capsule->GetCollisionShape(), Params, End,
+        Character.GetCharacterMovement()->MaxStepHeight, Character.GetCharacterMovement()->GetWalkableFloorZ());
+    ExitRise = Place ? Place->Z - End.Z : 0;
+    if (!Place) ReturnToSeat(Character, Route);
+}
+
+TOptional<FVector> FSCSeatRuntime::StandingPlace(const UWorld& World, const FCollisionShape& Capsule, const FCollisionQueryParams& Params, FVector Centre,
+    float Step, float WalkableZ)
+{
+    const auto Clear = [&](FVector At) { return !World.OverlapBlockingTestByChannel(At, FQuat::Identity, ECC_Pawn, Capsule, Params); };
+    if (Clear(Centre)) return Centre;
+    // The floor is looked for with the capsule's lower end alone. The way it sweeps lies inside the capsule on any floor that
+    // it finds, so what is in its way would be in the capsule's; the whole capsule, a step up, would meet a low overhang.
+    const float Radius = Capsule.GetCapsuleRadius();
+    const FVector ToEnd(0, 0, Capsule.GetCapsuleHalfHeight() - Radius);
+    FHitResult Floor;
+    if (!World.SweepSingleByChannel(Floor, Centre - ToEnd + FVector(0, 0, Step), Centre - ToEnd, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeSphere(Radius),
+            Params) || Floor.bStartPenetrating || Floor.ImpactNormal.Z < WalkableZ)
+        return {};
+    const FVector Place = Floor.Location + ToEnd + FVector(0, 0, UCharacterMovementComponent::MIN_FLOOR_DIST);
+    return Clear(Place) ? TOptional<FVector>(Place) : TOptional<FVector>();
 }
 
 void FSCSeatRuntime::FinishExit(ASCFirstPersonCharacter& Character, const FRoute& Route)
@@ -890,9 +927,10 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
     default: break;
     }
     const FSCSeatAction& Action = Route.Actions.FindChecked(ActionState);
-    const FSCPlayerClip* Clip = Clips.FindChecked(Action.Animation).Get();
+    // Without a clip (Select or Deselect only) the body keeps its pose and the phase is over.
+    const FSCPlayerClip* Clip = Action.PlaysNothing() ? nullptr : Clips.FindChecked(Action.Animation).Get();
     const float Seconds = ActionClock * Action.Speed;
-    const float Sample = Action.bLoop ? FMath::Fmod(Seconds, Clip->Duration) : FMath::Min(Seconds, Clip->Duration);
+    const float Sample = !Clip ? 0.f : Action.bLoop ? FMath::Fmod(Seconds, Clip->Duration) : FMath::Min(Seconds, Clip->Duration);
     const float Blend = Action.BlendIn > 0.f ? FMath::Clamp(ActionClock / Action.BlendIn, 0.f, 1.f) : 1.f;
     FTransform Frame = SeatedTransform(Route);
     if (Phase == EPhase::Enter)
@@ -903,12 +941,16 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
         Warped.Blend(Start, Aligned, Action.PositionAdjust > 0.f ? FMath::Clamp(ActionClock / Action.PositionAdjust, 0.f, 1.f) : 1.f);
         Frame = Motion(Character, Sample) * Warped;
     }
-    if (Phase == EPhase::Exit) Frame = Motion(Character, Sample) * ExitInShip * Host->GetActorTransform();
+    if (Phase == EPhase::Exit)
+    {
+        Frame = Motion(Character, Sample) * ExitInShip * Host->GetActorTransform();
+        Frame.AddToTranslation(FVector(0, 0, ExitRise * Sample / Clip->Duration));
+    }
     Character.SetActorTransform(Frame, false, nullptr, ETeleportType::TeleportPhysics);
     ApplyLook(Character, FVector2D::ZeroVector);
-    Character.Body->SetSeatAction(Clip, Sample, Blend, float(RelativeView.Pitch));
+    if (Clip) Character.Body->SetSeatAction(Clip, Sample, Blend, float(RelativeView.Pitch));
 
-    const bool bBodyDone = Seconds >= Clip->Duration;
+    const bool bBodyDone = !Clip || Seconds >= Clip->Duration;
     switch (Phase)
     {
     case EPhase::Enter:

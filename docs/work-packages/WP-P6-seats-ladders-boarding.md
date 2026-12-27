@@ -78,6 +78,15 @@ reported the expected driver or crew role and returned to a standing floor. The 
 canopy and ladder pairs in both directions. The C1 fixture needed a cockpit-floor waypoint below the roof for
 the state-polled smoke test.
 
+**Boarding from the ground (2026-12-27).** An entrance may state conditions. `idle`, `zero_g`, `in_quantum`, `landed` and
+`docked` are the ones that the game's 466 seat accesses use; a ship at rest under gravity is landed, and none docks yet
+(`FSCSeatRuntime::ConditionsHold`). 34 entrances ask for `landed` (Gladius, M50, Hawk, 85X, Basher, …). The access point of
+such a fighter can lie under its skin (the Gladius's 6 cm, by the ladder): no part of the rig that carries the entrance's
+gateways hides it. The exit's motion ends on the animation's ground, which is not the ship's: the Gladius stands 21 cm
+too high for it. The player then stands on a walkable floor up to one step above the motion's end
+(`FSCSeatRuntime::StandingPlace`, the span of the rules' `support_at`), and the motion is lifted by that much on its way.
+A Select or Deselect that is authored without a clip (the Gladius's Select) takes one tick.
+
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
 starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.
