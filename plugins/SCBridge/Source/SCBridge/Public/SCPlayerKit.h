@@ -4,6 +4,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "SCPackageSource.h"
+#include "SCWeaponMotion.h"
 
 class FJsonObject;
 
@@ -26,6 +27,8 @@ struct SCBRIDGE_API FSCFireAction
 {
     FString Kind;       // the action's DataCore type (rapid, single, ...)
     float FireRate = 0; // rounds per minute
+    /** The game parameter that tells the action's sounds the seconds between two shots (the action's fireRateRTPC). */
+    FString FireRateRtpc;
     FName FireFragment, StopFragment, OneShotFragment;
     FString FireHelper, MuzzleHelper; // launch helpers on the weapon (projectile origin, muzzle)
     TArray<FString> EffectHelpers;    // fire-effect helpers (muzzle flash, shell ejection)
@@ -49,10 +52,11 @@ struct SCBRIDGE_API FSCPlayerWeapon
     FString Entity, ChildId, Subtype, ItemType;
     int32 Size = 0;
     FSCItemPort StowPort;
+    /** Every tag the weapon has in the animation databases: `mannequin_tags`, then `class_tags`. */
     TArray<FString> MannequinTags;
-    /** First authored grip: helper on the weapon that meets the hand port joint ("" = source frame) and the
-     *  off-hand grip helper ("" = no off-hand grip). */
-    FString HandGripHelper, OffHandGripHelper;
+    /** First authored grip: the helper on the weapon that meets the hand port joint ("" = source frame). */
+    FString HandGripHelper;
+    FSCWeaponMotionSet Motion;
     TArray<FSCFireAction> FireActions;
     TArray<FSCWeaponFragment> FireFragments;
     /** The weapon's own clips (its child `animations`): base name (lower case) -> sidecar path. */
@@ -79,7 +83,59 @@ struct SCBRIDGE_API FSCMotionFragment
     FName Fragment;
     TArray<FString> Tags, FragTags, QueryFragTags;
     TArray<FSCMotionLayer> Layers;
+    /** The skeleton layer that the fragment's own scope starts on: 0 for the body, higher for the hands. */
+    int32 FirstLayer = 0;
     bool IsPlayable() const;
+};
+/** What a scope of the game's action controller plays beside the body while a fragment runs (`motion.overlays[]`): the hold
+ *  of the upper body, the aim pose, the hands. Scopes play in the order of their skeleton layers. */
+struct SCBRIDGE_API FSCMotionOverlay
+{
+    FName Fragment, Scope;
+    int32 FirstLayer = 0;
+    TArray<FSCMotionLayer> Layers;
+    /** The game's IKLayerWeight: the scope's layer WeightLayer counts as much as the first coordinate of this joint's
+     *  own place, 0 to 1 (or the rest to 1, inverted). Empty: the layers count fully. */
+    FString WeightJoint;
+    int32 WeightLayer = 0;
+    bool bInvertWeight = false;
+    /** The game's WeaponADSBlend: the change to and from this overlay takes the time the weapon takes to the sights. */
+    bool bAimBlend = false;
+    /** The same clips: the change from one to the other needs no blend. */
+    bool PlaysAs(const FSCMotionOverlay& Other) const;
+};
+/** What the skeleton's own parameters say about the poses of a held weapon (`motion.rig`), by joint name. */
+struct SCBRIDGE_API FSCPoseRig
+{
+    enum class ERule : uint8 { Excluded, Additive, Override };
+    struct FAimJoint
+    {
+        FString Joint;
+        ERule Rotation = ERule::Excluded, Position = ERule::Excluded;
+        /** In the chain that gives the direction; a look clip moves only these. */
+        bool bPrimary = false, bSkipInLook = false;
+    };
+    /** A limb that is drawn to a target joint, as much as the first coordinate of the weight joint's own place says. */
+    struct FTarget
+    {
+        FString Solver, Root, EndEffector, Target, Weight;
+    };
+    /** Where the weapon in the hand of WeaponJoint is held by the other hand: the first of Helpers that the weapon has. */
+    struct FGrip
+    {
+        FString WeaponJoint;
+        TArray<FString> Helpers, Targets;
+    };
+    FString DirectionJoint;
+    /** Joints from the direction joint upwards that turn the head the rest of the way. */
+    int32 HeadJoints = 0;
+    /** The skeleton layer of the aim poses. */
+    int32 AimLayer = 0;
+    TArray<FAimJoint> AimJoints;
+    TArray<FTarget> Targets;
+    TArray<FGrip> Grips;
+    /** The joint that carries the weapon and both hands' targets: a weapon's own motion moves it. */
+    FString CarrierJoint;
 };
 struct SCBRIDGE_API FSCMotionState
 {
@@ -88,6 +144,10 @@ struct SCBRIDGE_API FSCMotionState
     bool bFirstPerson = false;
     TArray<FString> Tags;
     TArray<FSCMotionFragment> Fragments;
+    /** What plays beside the fragments: indices into FSCPlayerKit::Overlays, in the order of their layers. */
+    TArray<int32> Overlays;
+    /** The same while the holder looks down the sights. */
+    TArray<int32> OverlaysAimed;
     /** The fragment option with the fewest query fragment tags (the plain request), skipping unplayable ones. */
     const FSCMotionFragment* Default(FName Fragment) const;
 };
@@ -151,6 +211,9 @@ struct SCBRIDGE_API FSCPlayerKit
     /** Personal lights in loadout order; the first is the player's torch. Empty: the loadout has none. */
     TArray<FSCFlashlight> Flashlights;
     TArray<FSCMotionState> States;
+    TArray<FSCMotionOverlay> Overlays;
+    FSCPoseRig PoseRig;
+    FSCBreathingSet Breathing;
     TMap<FName, FSCBlendSpace> BlendSpaces;
     /** Body clips by name -> sidecar path (export-root relative), from root_entity.animations. */
     TMap<FName, FString> ClipSidecars;

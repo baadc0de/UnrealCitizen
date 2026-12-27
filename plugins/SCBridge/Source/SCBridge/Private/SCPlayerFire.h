@@ -55,7 +55,7 @@ public:
      *  its launch helper on its anchor. */
     void Attach(ASCVehicle* Kit, const FSCPlayerKit& Data);
     void Reset();
-    void SetTrigger(bool bDown) { bTrigger = bDown; }
+    void SetTrigger(bool bDown);
     bool IsTriggerDown() const { return bTrigger; }
     /** Advance with the drawn weapon (index into Data.Weapons; INDEX_NONE: nothing drawn, the trigger does nothing).
      *  AimOrigin/AimDirection: the view axis the shots go along. Returns the view kick (pitch, yaw degrees). */
@@ -91,11 +91,17 @@ private:
         float Time = 0;
     };
     void Pose(FWeaponFire& W, const FPlaying& Main, const FPlaying& Tail);
+    /** WP-A1: the sound of the weapon's current fire action, at the weapon: a trigger field of the action, or of the one
+     *  it wraps (a charged action or a sequence its shot). bOptional: the action need not have it. */
+    bool Sound(const FWeaponFire& W, const TCHAR* Field, bool bOptional = false) const;
+    /** Ends the sound that the trigger holds with the action's stop trigger. */
+    void EndBurst();
     void Shoot(FWeaponFire& W, const FVector& AimOrigin, const FVector& AimDirection, UWorld* World, const TArray<const AActor*>& Ignore);
 
     TArray<FWeaponFire> Weapons; // parallel to the kit's weapons
     FPlaying Firing, Stopping;
     int32 Posed = INDEX_NONE; // weapon whose rig carries a fire pose
+    int32 Burst = INDEX_NONE; // weapon whose sound the trigger holds
     bool bTrigger = false, bWasFiring = false;
     float ShotClock = 0;
     FVector2D Recoil = FVector2D::ZeroVector; // kick not yet recovered

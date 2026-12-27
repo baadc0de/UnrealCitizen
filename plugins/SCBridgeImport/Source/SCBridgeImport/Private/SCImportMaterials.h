@@ -78,6 +78,7 @@ private:
     TMap<FString, TMap<FString, int32>> SetBySidecarAndPalette;
     TArray<FSCTextureKey> Keys;
     TSet<FSCTextureKey> SampledKeys, MeanKeys; // bound to a material / read for its mean colour (may be both)
+    TSet<FSCTextureKey> LabelKeys; // label masks, drawn by their size in pixels (FSCLiftStopLabel::EmPx)
     TArray<FSCDecodedTexture> Decoded;
     int32 NextTexture = 0, NextSet = 0, NextDesc = 0; // where Instantiate goes on
     TMap<const FSCSubmaterial*, FString> SubmaterialChannels; // each one's host paint channel: finding it reads its JSON

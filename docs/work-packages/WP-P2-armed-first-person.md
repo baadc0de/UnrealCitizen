@@ -215,10 +215,8 @@ or ship names in code.
 
 Built as specified, with these deviations (each decided from the data, not by eye):
 
-- **Off-hand IK** is implemented (two-bone, effector = the other hand port's joint, target = the first grip's
-  `offHandGrip.optionalHelper`) but **off by default** (`sc.Player.OffHandIK 1` enables it). The LIVE stocked
-  idle and locomotion clips author their `LWeapon_IKBlend` channel at 0 (and `LHand2Aim_IKBlend` at 1): the game
-  does not pull the off hand to the grip helper in these states, and doing so moves it back to the magazine well.
+- **Off-hand IK** was off, because it moved the wrong joint to the grip. Since 2026-12-27 the arms are solved as the
+  game does (`FSCPoseLayers`; "The hands on the weapon" below).
 - **Stow frame**: a bone port's joint is resolved first as a same-named helper on the port's owner item when that
   item is placed (the backpack carries `wep_stocked_attach_2/3_override`), else as the body joint. Rifles then sit
   upright on the backpack sides instead of inside it.
@@ -233,9 +231,59 @@ Built as specified, with these deviations (each decided from the data, not by ey
   `backward_left` movement option (same space with foot-lead variants of the diagonal clips) is not selected.
 - **Camera**: position at `camera_bone` (animated: bob included), orientation = control rotation only; the joint's
   animated rotation offset is not added (judged as motion sickness risk without a tested damping).
-- **Not done**: turn-in-place, jump/crouch clips beyond the crouch states the data resolves, aim poses (spine
-  pitch interim), frame cost within 10 % (see verification: the visible skinned body parts cost ~0.6 ms GPU and
-  ~1 ms render thread).
+- **Not done**: turn-in-place, jump/crouch clips beyond the crouch states the data resolves, aim poses (done
+  2026-12-27, below), frame cost within 10 % (met since Unreal Engine 6: +2.8 % on the same route, see verification §4).
+
+### The hands on the weapon (2026-12-27)
+
+The body's clips alone leave the arms where a generic rifle would be. What fits them to the weapon is played by other
+scopes of the same Mannequin fragments, and by the animation-driven IK of the skeleton's parameters:
+
+1. **Data.** The exporter asks the motion queries with the weapon's class tags as well, resolves the scopes that the
+   controller gives tags of their own (`motion.overlays`), exports the `.aim` files as clips of poses, and passes on the
+   skeleton's rules (`motion.rig`). Fields: the export contract in the StarBreaker submodule.
+2. **Order of a frame.** Body layers, aim pose, head joints, the weapon's own motion, hands' and arms' additive poses, the left hand's target from
+   the weapon's own joint, then the arms. Draw and holster clips sit on the controller's layer 12, between the aim pose
+   and the hands' poses. When a draw or holster has ended, its last frame fades over the layer's own blend-out time, and
+   a following one covers it over its blend-in time; the grip passes from one weapon to the next with it, and stays the
+   last weapon's while its poses fade. No hand moves more than 40 cm in a frame of 1/60 s then (kit test; 19 to 29 cm
+   measured, up to 70 cm while the ended clip was dropped at once).
+3. **Measure.** In the kit test every weapon of the default loadout is drawn and looked with 45 degrees up and down: both hands are
+   within 1.5 cm of their targets (measured: 0.2 mm) and the left hand is at the weapon's `L_IkGripTarget`.
+
+### The weapon's own motion and the sights (2026-12-27)
+
+1. **Data.** Each weapon's `proceduralAnimationRecord` (`weapons[].motion` in the export): a list of set-ups with the
+   states that they are for (at the eye or not, standing, moving, falling …), each with clips of numbers. For each kind of
+   clip the first set-up counts that fits the state and has one. Three kinds are played (`FSCWeaponMotion`): the weapon's **place** at the hip and
+   at the eye, the **sway** (it trails a turn and a look up or down, dips at the first step, stays to the side while the
+   player walks sideways), and the **bob** (below 3.5 m/s with the walk's own cycle, above on its own clock).
+2. **Where it acts.** The result moves one joint, `CustomAim` below the camera joint, after the aim pose and before the
+   arms are solved: the weapon and both hands' targets hang on it, so the hands stay on the weapon.
+3. **The sights.** While aiming, the motion queries carry the tag `ADS` (`states[].overlays_aimed`), which gives the
+   `_iron` aim poses; the weapon's place takes the sight's own offset off, which lays the sight on the view's axis. The way
+   there takes the weapon's `aimAction.zoomTime` times the place's factor, with its authored dip. The eye moves ahead
+   along the view by the sight's place on the weapon plus the weapon's `defaultAdsCameraOffset`, or the `adsCameraOffset` of an attached optic. Nothing of
+   this is a number of ours, and a weapon without an aiming action (the multitool, grenades) cannot be aimed.
+4. **Measure.** Kit test, standing: the sight is within 0.02 cm of the view's axis and 0.01 degrees along it for the sniper rifle, the SMG and
+   the pistol; the medgun is not laid on the axis by its data (0.17 cm, 0.8 degrees). The eye is 20, 10, 42 and 25 cm behind the sight. In the
+   viewer the same holds for looking 45 degrees up and down and crouched. Walking, the pistol moves 0.8 cm to either side at the hip and 0.03 cm at the eye.
+
+A sprint in first person shows no weapon most of the time: the game's data leave the aim layers empty then, and the weapon is where the
+body's sprint clip carries it. This was compared with the data, not with a recording of the game.
+
+### The breath (2026-12-27)
+
+The player's breath moves the same joint, after the weapon's own motion, in the weapon's axes and turning about the right shoulder
+(`FSCWeaponBreath`, `motion.breathing` in the export). It is the player's, not the weapon's: length and depth come from the style the
+player breathes in, the way from the curves of their breathing set-up. There is no stamina in our rules yet, so the player is always
+rested: 2.5 s in and 2.5 s out, a fifth of a full breath, each one up to a tenth deeper or shallower. Kit test: the pistol rises and sinks by 5.9 mm
+at the hip and 0.6 mm at the eye, the other weapons by 4.9 to 6.2 mm and 0.5 to 0.6 mm; the sight stays on the view's axis. The curves for a player out of breath are in the export too.
+Not done: holding the breath, the breath of the body itself, the turn of the view with it (about 0.2 degrees while aiming), its sound.
+
+Left for a later step: the push after a turn has ended, which only the
+sniper rifle has among these weapons; the lean, and the raise in front of a wall or a friend; the wrist's share of a turn that the arm cannot
+reach; the recoil of the torso in third person.
 
 ### P2b round 2 status (look and correctness; evidence in `viewer/verification/WP-P2.md` "Round 2")
 
@@ -248,7 +296,7 @@ Built as specified, with these deviations (each decided from the data, not by ey
 - **Third-person E** reaches from the eye joint. Review fixes (Codex review of f60b36b) are listed per item
   in the verification.
 - **Not done**: `stop` run-to-idle spaces (the option is chosen by gait-phase frag tags `forward_hip` /
-  `backward_hip` the export does not explain), turn-in-place, frame cost within 10 %.
+  `backward_hip` the export does not explain), turn-in-place, frame cost within 10 % (met since Unreal Engine 6).
 
 ## Out of scope
 Firing, reload, ADS, recoil, zero-g / EVA, prone, ladders, seats, character

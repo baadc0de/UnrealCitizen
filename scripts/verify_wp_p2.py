@@ -76,6 +76,12 @@ def verify(path, required):
             fragments = [f['fragment'].lower() for s in player['motion']['states']
                          if s['weapon_child_id'] == w['child_id'] for f in s['fragments']]
             assert 'select' in fragments and 'deselect' in fragments, w['entity']
+            if w['motion'] is not None:
+                offset = w['motion']['eye_offset']
+                assert all(abs(offset[axis]) < 1 for axis in 'xyz'), (w['entity'], offset)
+                assert w['motion']['aim_seconds'] is None or 0 < w['motion']['aim_seconds'] < 5, w['entity']
+                kinds = {clip['__type'] for setup in w['motion']['setups'] for clip in setup['clips']}
+                assert 'WeaponProceduralClipPose' in kinds, (w['entity'], kinds)
         clips = {}
         for index in root['animations']:
             clip = json.loads(read(package + '/' + index['sidecar']))
@@ -105,6 +111,28 @@ def verify(path, required):
                        for s in player['motion']['states'] if s['weapon_child_id'] == weapon_id]
             assert len(queries) == len(set(queries)) and set(queries) == unarmed_queries, (
                 'weapon speed/view/stance matrix differs from unarmed', weapon_id)
+        overlays = player['motion']['overlays']
+        for overlay in overlays:
+            assert overlay['scope'] and (overlay['layers'] or overlay['procedurals']), overlay
+            for layer in overlay['layers']:
+                assert layer.get('missing') or layer.get('clip') in clips or layer.get('blend_space') in spaces, overlay
+        for state in player['motion']['states']:
+            assert all(0 <= i < len(overlays) for i in state['overlays'] + state.get('overlays_aimed', [])), state['tags']
+        assert all('overlays_aimed' in s for s in player['motion']['states'] if s['weapon_child_id'] is not None)
+        rig = player['motion']['rig']
+        assert rig['aim_poses']['direction_joint'] in joints and rig['aim_poses']['layer'] > 0
+        assert rig['weapon_motion_joint'] in joints
+        breathing = player['motion']['breathing']
+        assert breathing['shoulder_joint'] in joints and breathing['style']['durationFromVO2']['points']
+        assert [e['max_stamina'] for e in breathing['exertions']] == sorted((e['max_stamina'] for e in breathing['exertions']), reverse=True)
+        for exertion in breathing['exertions']:
+            assert exertion['weapon']['joint'] == rig['weapon_motion_joint'], exertion['name']
+            for part in ('translation', 'rotation'):
+                for axis in ('curveX', 'curveY', 'curveZ'):
+                    points = exertion['weapon'][part][axis]['points']
+                    assert len(points) >= 6 and len(points) % 3 == 0, (exertion['name'], part, axis)
+        for target in rig['ik_targets']:
+            assert target['end_effector'] in joints, target
         armed_standing = 0
         for state in player['motion']['states']:
             if state['weapon_child_id'] is not None and state['stance'] == 'stand':

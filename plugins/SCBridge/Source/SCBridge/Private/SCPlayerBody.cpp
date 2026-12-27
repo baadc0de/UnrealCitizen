@@ -4,6 +4,7 @@
 #include "SCPlayerBody.h"
 #include "SCMeshes.h"
 #include "SCPlayerFire.h"
+#include "SCAudioSystem.h"
 #include "HAL/IConsoleManager.h"
 #include "SCFirstPersonCharacter.h"
 #include "SCRigComponent.h"
@@ -20,10 +21,6 @@
 #include "Rendering/SkeletalMeshLODRenderData.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCPlayer, Log, All);
-// Off by default: the LIVE stocked idle/locomotion clips author their left-weapon IK blend channel at 0 (the
-// clip places the off hand itself); forcing IK to the grip helper pulls the hand back to the magazine well.
-static TAutoConsoleVariable<int32> CVarOffHandIK(TEXT("sc.Player.OffHandIK"), 0,
-    TEXT("1: off-hand two-bone IK to the weapon's off-hand grip helper while armed; 0 (default): the clip's own off hand"));
 // Depth of field (viewer look, not game data): the camera's lens while aiming (third person has none since 2026-11-19).
 static TAutoConsoleVariable<float> CVarAimFarBlur(TEXT("sc.Player.AimFarBlur"), 0.012f,
     TEXT("aim-down-sights depth of field: blur at infinity as a fraction of the image width, focused on what the sight points "
@@ -268,9 +265,7 @@ bool USCPlayerBodyComponent::Attach(ASCVehicle* InKit, TSharedPtr<const FSCPlaye
         if (Box.IsValid) WeaponBoxes.Add(W, Box);
     }
     // Sight line per weapon: its sight helper, or an attachment's (an optic on the sight rail replaces the weapon's
-    // own: the game hides the iron sights when an optic attaches). The eye sits behind the helper by the near plane,
-    // and behind the rear end of an optic's geometry (it encloses its helper). DataCore's adsCameraOffset is not in
-    // the player package.
+    // own: the game hides the iron sights when an optic attaches). How far the eye is from it comes from the weapon's data.
     Sights.Reset();
     for (int32 W = 0; W < Data->Weapons.Num(); ++W)
     {
@@ -280,7 +275,6 @@ bool USCPlayerBodyComponent::Attach(ASCVehicle* InKit, TSharedPtr<const FSCPlaye
         auto Use = [&](USceneComponent* Owner, const FTransform& Frame, const FString& Name) {
             Sight.Owner = Owner;
             Sight.Frame = SightAxes() * Frame;
-            Sight.Relief = NearClip;
             Sight.Source = Name + TEXT("/") + SightHelper;
         };
         TArray<USceneComponent*> Under;
@@ -296,22 +290,7 @@ bool USCPlayerBodyComponent::Attach(ASCVehicle* InKit, TSharedPtr<const FSCPlaye
             if (const FSCInstanceHelpers* Helpers = Kit->InstanceHelpers.Find(Data->Weapons[W].ChildId))
                 if (const FTransform* Frame = FindSightHelper(*Helpers)) Use(Anchor, *Frame, Data->Weapons[W].Entity);
         if (!Sight.Owner.IsValid()) continue;
-        if (Sight.Owner.Get() != Anchor)
-        {
-            TArray<USceneComponent*> Parts;
-            Sight.Owner->GetChildrenComponents(true, Parts);
-            Parts.Add(Sight.Owner.Get());
-            const FTransform ToSight = (Sight.Frame * Sight.Owner->GetComponentTransform()).Inverse();
-            FBox Box(ForceInit);
-            for (USceneComponent* Part : Parts)
-                if (const UPrimitiveComponent* P = Cast<UPrimitiveComponent>(Part))
-                {
-                    const FBox Local = P->CalcBounds(FTransform::Identity).GetBox();
-                    if (Local.IsValid) Box += Local.TransformBy(P->GetComponentTransform() * ToSight);
-                }
-            if (Box.IsValid) Sight.Relief += float(FMath::Max(0.0, -Box.Min.X));
-        }
-        UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_SIGHT weapon=%s sight=%s relief_cm=%.1f"), *Data->Weapons[W].Entity, *Sight.Source, Sight.Relief);
+        UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_SIGHT weapon=%s sight=%s"), *Data->Weapons[W].Entity, *Sight.Source);
         Sights.Add(W, MoveTemp(Sight));
     }
     // Arm roots: per hand joint, the first joint on its chain that is not on the camera joint's chain (the clavicles
@@ -461,6 +440,7 @@ void USCPlayerBodyComponent::Detach()
     Sights.Reset();
     ArmRoots.Reset();
     bAimRequested = false;
+    SightsUp = INDEX_NONE;
     AimLinear = AimAlpha = 0;
     ClearDepthOfField();
     bThirdPerson = false;
@@ -537,22 +517,32 @@ FSCAnimatorInput USCPlayerBodyComponent::MakeInput(float DeltaSeconds) const
     // Intended direction (movement input) decides whether running is allowed, before the velocity turns.
     const FVector Intent = C->GetActorRotation().UnrotateVector(C->GetCharacterMovement()->GetCurrentAcceleration());
     if (!FVector2D(Intent).IsNearlyZero()) In.IntentAngle = float(FMath::Atan2(-Intent.Y, Intent.X));
+    In.Move = FVector2f(FVector2D(Intent.Y, Intent.X) / FMath::Max(C->GetCharacterMovement()->GetMaxAcceleration(), 1.f));
+    In.Velocity = C->bNoclip ? FVector::ZeroVector : Local / 100;
+    In.bAirborne = C->GetCharacterMovement()->IsFalling();
+    In.YawRate = LookRate.X;
+    In.PitchRate = LookRate.Y;
     In.PitchDegrees = float(FRotator::NormalizeAxis(C->GetViewRotation().Pitch));
     if (Weapons.GetState() != ESCWeaponState::Unarmed && Slots.IsValidIndex(Weapons.GetActive()))
     {
         const FSCPlayerWeapon& W = Data->Weapons[Slots[Weapons.GetActive()]];
         In.WeaponChildId = W.ChildId;
+        In.Motion = &W.Motion;
+        In.Aiming = {IsAiming(), W.Motion.AimSeconds, AimLinear};
         const FSCItemPort* Hand = Data->HandPortFor(W);
-        const FSCItemPort* Off = Data->HandPorts.FindByPredicate([&](const FSCItemPort& P) { return &P != Hand; });
+        // Where the weapon itself says the other hand goes: the joint for that hand, by the names the rig gives.
         const FSCInstanceHelpers* Helpers = Kit->InstanceHelpers.Find(W.ChildId);
-        const FTransform* Grip = Helpers && !W.OffHandGripHelper.IsEmpty() ? Helpers->Frames.Find(W.OffHandGripHelper) : nullptr;
         USceneComponent* Anchor = Kit->InstanceAnchors.FindRef(W.ChildId);
-        if (Hand && Off && Grip && Anchor)
+        In.WeaponJoint = Hand ? Animator.Bone(Hand->AttachBone) : INDEX_NONE;
+        FTransform Sight;
+        if (Anchor && GetSightFrame(Sight)) In.Sight = Sight * Anchor->GetComponentTransform().Inverse() * Anchor->GetRelativeTransform();
+        for (const FSCPoseRig::FGrip& Grip : Data->PoseRig.Grips)
         {
-            In.HandBone = Animator.Bone(Hand->AttachBone);
-            In.OffHandBone = Animator.Bone(Off->AttachBone);
-            In.OffHandTargetInHand = *Grip * Anchor->GetRelativeTransform(); // helper -> anchor -> hand joint
-            In.OffHandWeight = Weapons.GetState() == ESCWeaponState::Armed && CVarOffHandIK.GetValueOnGameThread() ? 1.f : 0.f;
+            if (!Hand || !Helpers || !Anchor || Grip.WeaponJoint != Hand->AttachBone) continue;
+            const FString* Name = Grip.Helpers.FindByPredicate([&](const FString& Helper) { return Helpers->Frames.Contains(Helper); });
+            if (!Name) continue; // held with one hand: the clips' own targets stand
+            In.Grip = Helpers->Frames[*Name] * Anchor->GetRelativeTransform(); // helper -> anchor -> hand joint
+            for (const FString& Target : Grip.Targets) In.GripTargets.Add(Animator.Bone(Target));
         }
     }
     In.bFast = C->IsRunning() && Animator.CanRun(In);
@@ -601,6 +591,11 @@ void USCPlayerBodyComponent::Step(float DeltaSeconds)
     }
     default: break;
     }
+    AdvanceAim(DeltaSeconds);
+    // How fast the player looks around: from the end of the last step, so without the kick of a shot, and without what the
+    // vehicle turns.
+    const FRotator Turned = LastLook ? (C->GetVehicleRelativeView() - *LastLook).GetNormalized() : FRotator::ZeroRotator;
+    LookRate = DeltaSeconds > 0 ? FVector2f(FMath::DegreesToRadians(-Turned.Yaw), FMath::DegreesToRadians(Turned.Pitch)) / DeltaSeconds : FVector2f::ZeroVector;
     const FSCAnimatorInput Input = MakeInput(DeltaSeconds);
     LastTravelAngle = FMath::UnwindRadians(Input.TravelAngle);
     if (SeatClip) Animator.SampleAction(*SeatClip, SeatSeconds, SeatBlend, SeatPitch);
@@ -612,16 +607,17 @@ void USCPlayerBodyComponent::Step(float DeltaSeconds)
     Leader->RefreshBoneTransforms();
     // Crouching shrinks the capsule about its bottom: keep the feet on the floor.
     Kit->GetRootComponent()->SetRelativeLocation(FVector(0, 0, -C->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
-    ApplyView(); // eye, then the aim correction of the arms
+    ApplyView();
     PropagatePose();
     // Fire after the pose: the launch helper rides the drawn weapon where the hands hold it this frame.
     const int32 Drawn = Weapons.GetState() == ESCWeaponState::Armed && Slots.IsValidIndex(Weapons.GetActive()) ? Slots[Weapons.GetActive()] : INDEX_NONE;
     if (Fire)
     {
-        const FVector2D Kick = Fire->Step(DeltaSeconds, Drawn, bAimRequested && !bThirdPerson, C->Camera->GetComponentLocation(),
+        const FVector2D Kick = Fire->Step(DeltaSeconds, Drawn, IsAiming(), C->Camera->GetComponentLocation(),
                                           C->Camera->GetForwardVector(), GetWorld(), {C, Kit});
         if (!Kick.IsZero()) C->AddViewKick(Kick.X, Kick.Y);
     }
+    LastLook = C->GetVehicleRelativeView();
 }
 void USCPlayerBodyComponent::PropagatePose()
 {
@@ -650,25 +646,26 @@ void USCPlayerBodyComponent::ApplyView()
     if (!bThirdPerson)
     {
         // The camera joint leans ahead of the capsule (armed stance, spine pitch): never let it enter geometry the
-        // capsule is touching. Sweep from the capsule axis at eye height to the joint, keeping the near plane clear.
-        const FVector Axis = Capsule.TransformPosition(FVector(0, 0, Capsule.InverseTransformPosition(HeadWorld).Z));
+        // capsule is touching. Sweep from the capsule axis at eye height to the joint, keeping the near plane clear. At the
+        // sights of a weapon the eye leaves the joint for its place behind them.
+        const FVector Wanted = HeadWorld + (SeatClip ? FVector::ZeroVector : C->GetViewRotation().RotateVector(Animator.GetEyeShift()));
+        const FVector Axis = Capsule.TransformPosition(FVector(0, 0, Capsule.InverseTransformPosition(Wanted).Z));
         FHitResult Hit;
         FCollisionQueryParams Params(SCENE_QUERY_STAT(SCEyeClamp), false, C);
         Params.AddIgnoredActor(Kit);
-        const bool bBlocked = !SeatClip && GetWorld() && GetWorld()->SweepSingleByChannel(Hit, Axis, HeadWorld, FQuat::Identity, ECC_Camera,
+        const bool bBlocked = !SeatClip && GetWorld() && GetWorld()->SweepSingleByChannel(Hit, Axis, Wanted, FQuat::Identity, ECC_Camera,
                                                                              FCollisionShape::MakeSphere(NearClip * 2), Params);
-        Eye = Capsule.InverseTransformPosition(bBlocked ? Hit.Location : HeadWorld);
+        Eye = Capsule.InverseTransformPosition(bBlocked ? Hit.Location : Wanted);
         C->Camera->bUsePawnControlRotation = true;
         C->RefreshEye();
         C->Flashlight->SetRelativeLocationAndRotation(FVector(ASCFirstPersonCharacter::TorchAhead, 0, 0), FRotator::ZeroRotator); // ahead of the eye camera
         const FVector EyeWorld = Capsule.TransformPosition(Eye);
-        ApplyAim(EyeWorld, LastDelta);
+        if (bBlocked && AimAlpha > 0) ShiftArms((EyeWorld - Wanted) * AimAlpha);
         UpdateFirstPersonScale(EyeWorld, LastDelta);
         UpdateDepthOfField(EyeWorld, HeadWorld, LastDelta);
         return;
     }
     UpdateFirstPersonScale(FVector::ZeroVector, -1); // third person: world-space body, scale 1
-    AimLinear = AimAlpha = 0; // the clip's own pose (no sight at the orbit camera)
     // Third person: orbit the camera joint at a presentation distance, pulled in by the level's camera channel.
     const FRotator View = C->GetViewRotation() + FRotator(-OrbitPitch, OrbitYaw, 0);
     const FVector Desired = HeadWorld - View.Vector() * OrbitDistance;
@@ -694,13 +691,6 @@ FTransform USCPlayerBodyComponent::SightAxes()
     const FVector Along = FSCMeshes::Transform(FTranslationMatrix(FVector(0, 1, 0))).GetOrigin();
     const FVector Up = FSCMeshes::Transform(FTranslationMatrix(FVector(0, 0, 1))).GetOrigin();
     return FTransform(FRotationMatrix::MakeFromXZ(Along, Up).ToQuat());
-}
-FTransform USCPlayerBodyComponent::AimTarget(const FTransform& Sight, const FVector& Eye, const FQuat& View, float Relief, float Alpha)
-{
-    const float A = FMath::Clamp(Alpha, 0.f, 1.f);
-    const FVector Aligned = Eye + View.GetForwardVector() * Relief;
-    return FTransform(FQuat::Slerp(Sight.GetRotation(), View, A).GetNormalized(), FMath::Lerp(Sight.GetLocation(), Aligned, double(A)),
-                      Sight.GetScale3D());
 }
 FTransform USCPlayerBodyComponent::ArmRootLocal(const FTransform& Local, const FTransform& ParentSpace, const FTransform& ComponentToWorld,
                                                 const FTransform& Sight, const FTransform& Goal)
@@ -743,27 +733,35 @@ bool USCPlayerBodyComponent::GetSightFrame(FTransform& Out, FString* Source) con
     if (Source) *Source = Sight->Source;
     return true;
 }
-void USCPlayerBodyComponent::ApplyAim(const FVector& EyeWorld, float DeltaSeconds)
+void USCPlayerBodyComponent::SetSights(int32 Slot)
 {
-    ASCFirstPersonCharacter* C = Character();
-    const bool bHeld = Weapons.GetState() != ESCWeaponState::Unarmed && Slots.IsValidIndex(Weapons.GetActive());
-    const bool bWant = bAimRequested && Weapons.GetState() == ESCWeaponState::Armed;
-    AimLinear = bHeld ? FMath::FInterpConstantTo(AimLinear, bWant ? 1.f : 0.f, FMath::Max(DeltaSeconds, 0.f), 1.f / AimSeconds) : 0.f;
+    if (Slot == SightsUp) return;
+    if (SightsUp != INDEX_NONE) WeaponSound(SightsUp, TEXT("aimAction.aimStop"));
+    SightsUp = Slot;
+    if (SightsUp != INDEX_NONE) WeaponSound(SightsUp, TEXT("aimAction.aimStart"));
+}
+bool USCPlayerBodyComponent::IsAiming() const
+{
+    return bAimRequested && !SeatClip && Weapons.GetState() == ESCWeaponState::Armed && SlotWeapon(Weapons.GetActive()) &&
+           SlotWeapon(Weapons.GetActive())->Motion.AimSeconds > 0;
+}
+void USCPlayerBodyComponent::AdvanceAim(float DeltaSeconds)
+{
+    const FSCPlayerWeapon* W = Weapons.GetState() != ESCWeaponState::Unarmed ? SlotWeapon(Weapons.GetActive()) : nullptr;
+    const bool bAim = IsAiming();
+    SetSights(bAim ? Weapons.GetActive() : INDEX_NONE);
+    AimLinear = W && W->Motion.AimSeconds > 0 ? FMath::FInterpConstantTo(AimLinear, bAim ? 1.f : 0.f, FMath::Max(DeltaSeconds, 0.f), 1.f / W->Motion.AimSeconds) : 0.f;
     AimAlpha = FMath::SmoothStep(0.f, 1.f, AimLinear);
-    FTransform Sight;
-    if (AimAlpha <= 0 || ArmRoots.IsEmpty() || !GetSightFrame(Sight)) return;
-    // The clip's pose is fresh this frame: blend from its sight frame to the eye-aligned one, moving the arm roots by
-    // the same world delta (hands, weapon and its attachments follow; the head and the eye do not move).
-    const float Relief = Sights.FindChecked(Slots[Weapons.GetActive()]).Relief;
-    const FTransform Goal = AimTarget(Sight, EyeWorld, C->GetViewRotation().Quaternion(), Relief, AimAlpha);
+}
+void USCPlayerBodyComponent::ShiftArms(const FVector& Shift)
+{
     const FReferenceSkeleton& Ref = Leader->GetSkeletalMeshAsset()->GetRefSkeleton();
-    const FTransform ComponentToWorld = Leader->GetComponentTransform();
     TArray<FTransform, TInlineAllocator<2>> Roots;
     for (int32 Root : ArmRoots)
     {
         FTransform Parent = FTransform::Identity;
         for (int32 B = Ref.GetParentIndex(Root); B != INDEX_NONE; B = Ref.GetParentIndex(B)) Parent = Parent * Leader->LocalPose[B];
-        Roots.Add(ArmRootLocal(Leader->LocalPose[Root], Parent, ComponentToWorld, Sight, Goal));
+        Roots.Add(ArmRootLocal(Leader->LocalPose[Root], Parent, Leader->GetComponentTransform(), FTransform::Identity, FTransform(Shift)));
     }
     for (int32 I = 0; I < ArmRoots.Num(); ++I) Leader->LocalPose[ArmRoots[I]] = Roots[I];
     Leader->RefreshBoneTransforms();
@@ -943,6 +941,7 @@ void USCPlayerBodyComponent::BeginSelect(int32 Slot, float AlreadyElapsed, float
     // The weapon is on the hand port for the whole select (the clip carries the hand joint to it).
     PlaceWeapon(Slots[Slot], true);
     Weapons.BeginSelect(Slot, Seconds, AlreadyElapsed);
+    WeaponSound(Slot, TEXT("soundDatabase.select"));
     UpdateProfile();
     UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_WEAPON state=Selecting weapon=%s seconds=%.3f view=%s"), *Data->Weapons[Slots[Slot]].Entity, Seconds,
            bThirdPerson ? TEXT("tp") : TEXT("fp"));
@@ -951,8 +950,15 @@ void USCPlayerBodyComponent::BeginDeselect(int32 Then)
 {
     const float Seconds = Animator.PlayOneShot(FSCPlayerAnimator::DeselectFragment, MakeInput(0));
     Weapons.BeginDeselect(Seconds, Then);
+    WeaponSound(Weapons.GetActive(), TEXT("soundDatabase.deselect"));
     UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_WEAPON state=Deselecting weapon=%s seconds=%.3f then=%d"), *SlotWeapon(Weapons.GetActive())->Entity,
            Seconds, Weapons.GetQueued() + 1);
+}
+void USCPlayerBodyComponent::WeaponSound(int32 Slot, const TCHAR* Action) const
+{
+    const FSCPlayerWeapon* Weapon = SlotWeapon(Slot);
+    USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this);
+    if (Weapon && Audio) Audio->PlayItemAction(Kit, Weapon->Entity, Action, Kit->InstanceAnchors.FindRef(Weapon->ChildId));
 }
 bool USCPlayerBodyComponent::RequestSlot(int32 Slot)
 {
@@ -1007,8 +1013,8 @@ FString USCPlayerBodyComponent::Describe() const
                                FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Sight.GetUnitAxis(EAxis::X), Axis), -1.0, 1.0))));
     }
     Aim += FString::Printf(TEXT(" focus_cm=%.0f fstop=%.2f"), FocusDistance, FocusFStop);
-    return FString::Printf(TEXT("weapon_state=%s weapon=%s parent=%s view=%s oneshot=%.2f offhand_error_cm=%.1f eye=%s %s %s"),
+    return FString::Printf(TEXT("weapon_state=%s weapon=%s parent=%s view=%s oneshot=%.2f eye=%s %s %s"),
                            FSCWeaponStateMachine::Name(Weapons.GetState()), W ? *W->Entity : TEXT("-"),
                            *WeaponParentBone(Weapons.GetActive()).ToString(), bThirdPerson ? TEXT("tp") : TEXT("fp"), Animator.OneShotProgress(),
-                           Animator.LastOffHandError(), *Eye.ToCompactString(), *Aim, *Animator.Describe());
+                           *Eye.ToCompactString(), *Aim, *Animator.Describe());
 }

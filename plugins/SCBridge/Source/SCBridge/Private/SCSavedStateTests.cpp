@@ -367,10 +367,40 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
     Weapon.Entity = TEXT("behr_rifle_ballistic_01");
     Weapon.Size = 3;
     Weapon.StowPort.Name = TEXT("wep_stocked_2");
-    Weapon.OffHandGripHelper = TEXT("grip_off");
+    // Every number of the weapon's motion another one: what is not saved, or in another order, shows.
+    float Number = 0;
+    auto Next = [&] { return ++Number; };
+    auto Next2 = [&] { const float X = Next(); return FVector2f(X, Next()); };
+    auto Next3 = [&] { const FVector2f XY = Next2(); return FVector3f(XY.X, XY.Y, Next()); };
+    Weapon.Motion.AimSeconds = Next();
+    Weapon.Motion.EyeOffset = Next3();
+    FSCWeaponMotionSet::FSetup& Setup = Weapon.Motion.Setups.AddDefaulted_GetRef();
+    Setup.Filters.Add(TEXT("AimStanceState"), TEXT("ADS"));
+    FSCWeaponMotionSet::FPose& Place = Setup.Pose.AddDefaulted_GetRef();
+    Place.Position = Next3();
+    Place.Rotation = Next3();
+    Place.bToSight = true;
+    Place.TimeFactor = Next();
+    Place.BlendTime = Next();
+    for (int32 I = 0; I < 3; ++I)
+        for (FSCWeaponMotionSet::FCurve* Curve : {&Place.PositionCurves[I], &Place.RotationCurves[I]})
+        {
+            Curve->Max = Next();
+            Curve->Points = {Next2(), Next2()};
+        }
+    FSCWeaponMotionSet::FSway& Sway = Setup.Sway.AddDefaulted_GetRef();
+    for (float* To : {&Sway.EaseIn, &Sway.EaseOut, &Sway.Gain, &Sway.LowPass, &Sway.Exponent, &Sway.Front, &Sway.FallScale}) *To = Next();
+    Sway.bHoldSide = true;
+    Sway.LookOffset = Next2();
+    for (FVector3f* To : {&Sway.TurnRotation, &Sway.TiltRotation, &Sway.KickOffset, &Sway.SideRotation, &Sway.FrontRotation}) *To = Next3();
+    FSCWeaponMotionSet::FBob& Bob = Setup.Bob.AddDefaulted_GetRef();
+    for (float* To : {&Bob.Rise, &Bob.RiseNoise, &Bob.Side, &Bob.SideNoise, &Bob.Frequency, &Bob.FrequencyNoise, &Bob.Phase, &Bob.MinTime, &Bob.MinSpeed,
+                     &Bob.MaxSpeed, &Bob.SideRotationNoise, &Bob.RiseRotationNoise}) *To = Next();
+    for (FVector3f* To : {&Bob.SideRotation, &Bob.RiseRotation}) *To = Next3();
     FSCFireAction& Action = Weapon.FireActions.AddDefaulted_GetRef();
     Action.Kind = TEXT("rapid");
     Action.FireRate = 600.f;
+    Action.FireRateRtpc = TEXT("Rate");
     Action.StopFragment = TEXT("stop");
     Action.EffectHelpers = {TEXT("eject")};
     FSCWeaponFragment& Fire = Weapon.FireFragments.AddDefaulted_GetRef();
@@ -387,6 +417,32 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
     FSCMotionFragment& Idle = State.Fragments.AddDefaulted_GetRef();
     Idle.Fragment = TEXT("MotionIdle");
     Idle.QueryFragTags = {TEXT("ADS")};
+    Idle.FirstLayer = 12;
+    State.Overlays = {0};
+    State.OverlaysAimed = {0};
+    FSCMotionOverlay& Overlay = Kit->Overlays.AddDefaulted_GetRef();
+    Overlay.Fragment = TEXT("MotionIdle");
+    Overlay.Scope = TEXT("Hands");
+    Overlay.FirstLayer = 14;
+    Overlay.WeightJoint = TEXT("Blend");
+    Overlay.bAimBlend = true;
+    Overlay.WeightLayer = 1;
+    Overlay.bInvertWeight = true;
+    Overlay.Layers.AddDefaulted_GetRef().Clip = TEXT("hands_add");
+    Kit->PoseRig.DirectionJoint = TEXT("HeadCam");
+    Kit->PoseRig.HeadJoints = 4;
+    Kit->PoseRig.CarrierJoint = TEXT("Carrier");
+    Kit->Breathing.HalfSeconds = 2.5f;
+    Kit->Breathing.Depth = 0.2f;
+    Kit->Breathing.Pivot = TEXT("Shoulder");
+    Kit->Breathing.Place.Hip = 0.015f;
+    Kit->Breathing.Place.Curves[2].Points = {{-1, 0}, {0, 0}, {1, 0}};
+    Kit->Breathing.Turn.Eye = 0.0015f;
+    Kit->Breathing.Turn.Curves[0].Points = {{0, 1}};
+    Kit->PoseRig.AimLayer = 10;
+    Kit->PoseRig.AimJoints = {{TEXT("Hips"), FSCPoseRig::ERule::Additive, FSCPoseRig::ERule::Override, true, true}};
+    Kit->PoseRig.Targets = {{TEXT("3BAS"), TEXT("Shoulder"), TEXT("Hand"), TEXT("HandTarget"), TEXT("HandBlend")}};
+    Kit->PoseRig.Grips = {{TEXT("WeaponBone"), {TEXT("L_Grip")}, {TEXT("HandTarget")}}};
     FSCMotionLayer& Layer = Idle.Layers.AddDefaulted_GetRef();
     Layer.Clip = TEXT("idle");
     Layer.BlendSpace = TEXT("move2d");
@@ -480,6 +536,7 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
     Part.MeshAsset = TEXT("helmet.glb");
     Clip->Fps = 60.f;
     Clip->bAdditive = true;
+    Clip->Directional = FSCPlayerClip::EDirectional::Look;
     Track.PosTimes = {7.f};
     USCPlayerKitData* Data = NewObject<USCPlayerKitData>(V, TEXT("PlayerKit"));
     Data->Kit = Kit;
@@ -500,9 +557,12 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
     if (TestEqual(TEXT("a weapon"), K.Weapons.Num(), 1))
     {
         const FSCPlayerWeapon& W = K.Weapons[0];
-        TestTrue(TEXT("... its entity, size, stow port and grip"), W.Entity == Weapon.Entity && W.Size == 3 && W.StowPort.Name == Weapon.StowPort.Name &&
-                                                                     W.OffHandGripHelper == TEXT("grip_off"));
-        TestTrue(TEXT("... its fire action"), W.FireActions.Num() == 1 && W.FireActions[0].FireRate == 600.f && W.FireActions[0].StopFragment == TEXT("stop") &&
+        const FSCWeaponMotionSet &M = W.Motion, &Was = Weapon.Motion;
+        TestTrue(TEXT("... its motion"), M.AimSeconds == Was.AimSeconds && M.EyeOffset == Was.EyeOffset && M.Setups.Num() == 1 &&
+                                             M.Setups[0].Filters.OrderIndependentCompareEqual(Was.Setups[0].Filters) && M.Setups[0].Pose == Was.Setups[0].Pose &&
+                                             M.Setups[0].Sway == Was.Setups[0].Sway && M.Setups[0].Bob == Was.Setups[0].Bob);
+        TestTrue(TEXT("... its entity, size and stow port"), W.Entity == Weapon.Entity && W.Size == 3 && W.StowPort.Name == Weapon.StowPort.Name);
+        TestTrue(TEXT("... its fire action"), W.FireActions.Num() == 1 && W.FireActions[0].FireRate == 600.f && W.FireActions[0].FireRateRtpc == TEXT("Rate") && W.FireActions[0].StopFragment == TEXT("stop") &&
                                                  W.FireActions[0].EffectHelpers.Num() == 1);
         TestTrue(TEXT("... its fire fragment"), W.FireFragments.Num() == 1 && W.FireFragments[0].Layers.Num() == 1 && W.FireFragments[0].Layers[0].bLoop &&
                                                    W.FireFragments[0].Layers[0].Speed == 1.5f);
@@ -516,6 +576,16 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
         TestTrue(TEXT("... the state"), K.States[0].bFirstPerson && K.States[0].Stance == TEXT("stand") && K.States[0].Fragments[0].QueryFragTags.Num() == 1);
         TestTrue(TEXT("... the layer"), L.Clip == TEXT("idle") && L.BlendSpace == TEXT("move2d") && L.bAdditive && L.BlendOut == 0.25f && L.Layer == 2 && L.bUnsupported);
     }
+    TestTrue(TEXT("what plays beside the fragment"), K.States[0].Overlays == TArray<int32>{0} && K.States[0].OverlaysAimed == TArray<int32>{0} && K.States[0].Fragments[0].FirstLayer == 12 && K.Overlays.Num() == 1 &&
+                                                         K.Overlays[0].PlaysAs(Overlay) && K.Overlays[0].Fragment == TEXT("MotionIdle") && K.Overlays[0].FirstLayer == 14 &&
+                                                         K.Overlays[0].WeightJoint == TEXT("Blend") && K.Overlays[0].WeightLayer == 1 && K.Overlays[0].bInvertWeight && K.Overlays[0].bAimBlend);
+    TestTrue(TEXT("the breathing"), K.Breathing == Kit->Breathing && K.Breathing.Depth == 0.2f);
+    const FSCPoseRig& Rig = K.PoseRig;
+    TestTrue(TEXT("the pose rig"), Rig.DirectionJoint == TEXT("HeadCam") && Rig.CarrierJoint == TEXT("Carrier") && Rig.HeadJoints == 4 && Rig.AimLayer == 10);
+    TestTrue(TEXT("... its aim joint"), Rig.AimJoints.Num() == 1 && Rig.AimJoints[0].Joint == TEXT("Hips") && Rig.AimJoints[0].Rotation == FSCPoseRig::ERule::Additive &&
+                                            Rig.AimJoints[0].Position == FSCPoseRig::ERule::Override && Rig.AimJoints[0].bPrimary && Rig.AimJoints[0].bSkipInLook);
+    TestTrue(TEXT("... its target and grip"), Rig.Targets.Num() == 1 && Rig.Targets[0].Solver == TEXT("3BAS") && Rig.Targets[0].Weight == TEXT("HandBlend") &&
+                                                  Rig.Grips.Num() == 1 && Rig.Grips[0].Helpers.Num() == 1 && Rig.Grips[0].Targets.Num() == 1);
     if (const FSCBlendSpace* B = K.BlendSpaces.Find(TEXT("move2d")); TestNotNull(TEXT("the blend space"), B))
     {
         TestTrue(TEXT("... its dimension"), B->Dimensions.Num() == 1 && B->Dimensions[0].Max == 7.f && B->Dimensions[0].AuthoredMin == 0.5f);
@@ -566,7 +636,7 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
     }
     if (!TestEqual(TEXT("the clips"), Back->Clips->Num(), 2)) return false;
     const TSharedPtr<const FSCPlayerClip> C = Back->Clips->FindRef(TEXT("idle"));
-    if (!TestTrue(TEXT("the idle clip"), C.IsValid() && C->Name == TEXT("idle") && C->bCyclic && C->bAdditive && C->Fps == 60.f && C->Frames == 30.f &&
+    if (!TestTrue(TEXT("the idle clip"), C.IsValid() && C->Name == TEXT("idle") && C->bCyclic && C->bAdditive && C->Directional == FSCPlayerClip::EDirectional::Look && C->Fps == 60.f && C->Frames == 30.f &&
                                              C->Duration == 1.f && C->Tracks.Num() == 1))
         return false;
     const FSCPlayerClip::FTrack& T = C->Tracks[0];

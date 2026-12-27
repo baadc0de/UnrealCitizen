@@ -53,6 +53,8 @@ public:
     /** Move to play time Frame (frames since the first pass began, counting the passes over the loop region), as a Wwise
      *  voice resumed "from elapsed time" does; past the end of a finite play nothing is left. False on a decoder error. */
     bool SeekPlay(uint64 Frame);
+    /** The pass that plays now is the last: it goes on to the end of the media (Wwise's break of a looping sound). */
+    void Break() { Passes = 1; PassesLeft = 0; }
     bool IsOpen() const { return Decoder.IsValid(); }
     /** The frames all passes play (< 0: forever), from the passes the stream will really play (a media that never
      *  reaches its loop region plays once). With an end found only while decoding, the media's own length stands in. */

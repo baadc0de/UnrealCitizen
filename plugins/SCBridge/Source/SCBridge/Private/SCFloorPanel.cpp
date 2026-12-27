@@ -282,6 +282,15 @@ constexpr int32 PanelPixelsMax = 2048;
  *  wide (ours: the game draws its own hover state, which the exporter does not render). */
 constexpr double ButtonFrameWidth = 0.012;
 
+/** The texture's graphics copy, made here when it has none: the import makes none in a preparation
+ *  (FSCTextureImporter::Create), which draws the panels all the same. Null without a texture. */
+FTextureResource* Drawable(UTexture2D* Texture)
+{
+    if (!Texture) return nullptr;
+    if (!Texture->GetResource()) Texture->UpdateResource();
+    return Texture->GetResource();
+}
+
 /** False when nothing could be drawn (no render target resource, no world, a host that never renders). */
 bool DrawPanel(FSCFloorPanel& P, const FSCFloorPanelView& V, UWorld* World)
 {
@@ -297,9 +306,9 @@ bool DrawPanel(FSCFloorPanel& P, const FSCFloorPanelView& V, UWorld* World)
         // The game's render of the owner's current state over the whole target (the target is the render's own image
         // space), and our frame around the node under the crosshair.
         Canvas.Clear(FLinearColor::Black);
-        if (UTexture2D* T = P.Images.FindRef(V.Image).Get(); T && T->GetResource())
+        if (FTextureResource* Image = Drawable(P.Images.FindRef(V.Image).Get()))
         {
-            FCanvasTileItem Tile(FVector2D::ZeroVector, T->GetResource(), Size, FLinearColor::White);
+            FCanvasTileItem Tile(FVector2D::ZeroVector, Image, Size, FLinearColor::White);
             Tile.BlendMode = SE_BLEND_Opaque;
             Canvas.DrawItem(Tile);
         }
@@ -341,12 +350,13 @@ bool DrawPanel(FSCFloorPanel& P, const FSCFloorPanelView& V, UWorld* World)
         const FLinearColor Ink = bHighlight ? C.LabelHighlight : C.Label;
         const FVector2D Centre = O.Rect.GetCenter() * Size;
         UTexture2D* T = P.Masks.IsValidIndex(I) ? P.Masks[I].Get() : nullptr;
-        if (T && P.MaskEm[I] > 0)
+        FTextureResource* Mask = P.MaskEm.IsValidIndex(I) && P.MaskEm[I] > 0 ? Drawable(T) : nullptr;
+        if (Mask)
         {
             double Scale = RowH * Size.Y * 0.45 / P.MaskEm[I];
             Scale = FMath::Min(Scale, O.Rect.GetSize().X * Size.X * 0.8 / FMath::Max(1, T->GetSizeX()));
             const FVector2D Dim(T->GetSizeX() * Scale, T->GetSizeY() * Scale);
-            FCanvasTileItem Text(Centre - Dim * 0.5, T->GetResource(), Dim, Ink);
+            FCanvasTileItem Text(Centre - Dim * 0.5, Mask, Dim, Ink);
             Text.BlendMode = SE_BLEND_Translucent;
             Canvas.DrawItem(Text);
         }

@@ -91,6 +91,9 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
     {
         if (V->Type != EJson::Object) continue;
         const auto O = V->AsObject();
+        const TArray<TSharedPtr<FJsonValue>>* Scopes = nullptr;
+        if (O->TryGetArrayField(TEXT("scopes"), Scopes) && Scopes->IsEmpty()) continue; // no scope of the controller chooses this option
+        if (!Arr(O, TEXT("when_tags")).IsEmpty()) continue; // chosen only in a state of the running game, and nothing sets one
         FSCClipFragment F;
         F.Fragment = FName(*Str(O, TEXT("fragment")));
         auto Names = [&](const TCHAR* Key, TArray<FName>& Dest) {
@@ -103,6 +106,7 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
         Names(TEXT("tags"), F.Tags);
         Names(TEXT("frag_tags"), F.FragmentTags);
         Names(TEXT("scopes"), F.Scopes);
+        Names(TEXT("contexts"), F.Contexts);
         for (const auto& A : Arr(O, TEXT("animations")))
             if (A->Type == EJson::Object)
             {
@@ -114,6 +118,21 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
                     if (A->AsObject()->TryGetNumberField(TEXT("speed"), Speed) && FMath::IsFinite(Speed)) F.Speed = Speed;
                 }
             }
+        for (const auto& P : Arr(O, TEXT("procedurals")))
+        {
+            if (P->Type != EJson::Object) continue;
+            const FString Type = Str(P->AsObject(), TEXT("type"));
+            const FObj* Params;
+            if ((Type != TEXT("Audio") && Type != TEXT("PlaySound")) || !P->AsObject()->TryGetObjectField(TEXT("params"), Params)) continue;
+            FSCFragmentSound Sound;
+            Sound.Trigger = Str(*Params, TEXT("StartTrigger"));
+            Sound.Joint = FName(*Str(*Params, TEXT("AttachmentJoint")));
+            double Time = 0, End = 0;
+            if (P->AsObject()->TryGetNumberField(TEXT("time"), Time) && FMath::IsFinite(Time)) Sound.Time = FMath::Max(0., Time);
+            if (P->AsObject()->TryGetNumberField(TEXT("end"), End) && FMath::IsFinite(End)) Sound.End = FMath::Max(0., End);
+            const bool bOver = Sound.End >= 0 && Sound.End <= Sound.Time; // the next of its layer starts with it
+            if (!Sound.Trigger.IsEmpty() && !bOver) F.Sounds.Add(MoveTemp(Sound));
+        }
         FJsonSerializer::Serialize(O.ToSharedRef(), TJsonWriterFactory<>::Create(&F.Json));
         Clip.Fragments.Add(MoveTemp(F));
     }

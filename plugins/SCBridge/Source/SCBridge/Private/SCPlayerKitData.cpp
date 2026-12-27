@@ -12,7 +12,7 @@ FArchive& operator<<(FArchive& Ar, FSCItemPort& P)
 }
 FArchive& operator<<(FArchive& Ar, FSCFireAction& A)
 {
-    return Ar << A.Kind << A.FireRate << A.FireFragment << A.StopFragment << A.OneShotFragment << A.FireHelper << A.MuzzleHelper << A.EffectHelpers;
+    return Ar << A.Kind << A.FireRate << A.FireRateRtpc << A.FireFragment << A.StopFragment << A.OneShotFragment << A.FireHelper << A.MuzzleHelper << A.EffectHelpers;
 }
 FArchive& operator<<(FArchive& Ar, FSCWeaponFragment::FLayer& L)
 {
@@ -22,10 +22,48 @@ FArchive& operator<<(FArchive& Ar, FSCWeaponFragment& F)
 {
     return Ar << F.Fragment << F.Tags << F.FragTags << F.Layers;
 }
+FArchive& operator<<(FArchive& Ar, FSCWeaponMotionSet::FCurve& C)
+{
+    return Ar << C.Max << C.Points;
+}
+FArchive& operator<<(FArchive& Ar, FSCWeaponMotionSet::FPose& P)
+{
+    Ar << P.Position << P.Rotation << P.bToSight << P.TimeFactor << P.BlendTime;
+    for (int32 I = 0; I < 3; ++I) Ar << P.PositionCurves[I] << P.RotationCurves[I];
+    return Ar;
+}
+FArchive& operator<<(FArchive& Ar, FSCWeaponMotionSet::FSway& S)
+{
+    return Ar << S.EaseIn << S.EaseOut << S.Gain << S.LowPass << S.Exponent << S.Front << S.FallScale << S.bHoldSide << S.LookOffset
+              << S.TurnRotation << S.TiltRotation << S.KickOffset << S.SideRotation << S.FrontRotation;
+}
+FArchive& operator<<(FArchive& Ar, FSCWeaponMotionSet::FBob& B)
+{
+    return Ar << B.Rise << B.RiseNoise << B.Side << B.SideNoise << B.Frequency << B.FrequencyNoise << B.Phase << B.MinTime << B.MinSpeed
+              << B.MaxSpeed << B.SideRotation << B.RiseRotation << B.SideRotationNoise << B.RiseRotationNoise;
+}
+FArchive& operator<<(FArchive& Ar, FSCWeaponMotionSet::FSetup& S)
+{
+    return Ar << S.Filters << S.Pose << S.Sway << S.Bob;
+}
+FArchive& operator<<(FArchive& Ar, FSCBreathingSet::FPart& P)
+{
+    Ar << P.Hip << P.Eye;
+    for (FSCWeaponMotionSet::FCurve& C : P.Curves) Ar << C;
+    return Ar;
+}
+FArchive& operator<<(FArchive& Ar, FSCBreathingSet& B)
+{
+    return Ar << B.HalfSeconds << B.Depth << B.Place << B.Turn << B.Pivot;
+}
+FArchive& operator<<(FArchive& Ar, FSCWeaponMotionSet& M)
+{
+    return Ar << M.AimSeconds << M.EyeOffset << M.Setups;
+}
 FArchive& operator<<(FArchive& Ar, FSCPlayerWeapon& W)
 {
     return Ar << W.Entity << W.ChildId << W.Subtype << W.ItemType << W.Size << W.StowPort << W.MannequinTags << W.HandGripHelper
-              << W.OffHandGripHelper << W.FireActions << W.FireFragments << W.ClipSidecars << W.FireClipJson;
+              << W.Motion << W.FireActions << W.FireFragments << W.ClipSidecars << W.FireClipJson;
 }
 FArchive& operator<<(FArchive& Ar, FSCMotionLayer& L)
 {
@@ -34,11 +72,31 @@ FArchive& operator<<(FArchive& Ar, FSCMotionLayer& L)
 }
 FArchive& operator<<(FArchive& Ar, FSCMotionFragment& F)
 {
-    return Ar << F.Fragment << F.Tags << F.FragTags << F.QueryFragTags << F.Layers;
+    return Ar << F.Fragment << F.Tags << F.FragTags << F.QueryFragTags << F.Layers << F.FirstLayer;
+}
+FArchive& operator<<(FArchive& Ar, FSCMotionOverlay& O)
+{
+    return Ar << O.Fragment << O.Scope << O.FirstLayer << O.Layers << O.WeightJoint << O.WeightLayer << O.bInvertWeight << O.bAimBlend;
+}
+FArchive& operator<<(FArchive& Ar, FSCPoseRig::FAimJoint& J)
+{
+    return Ar << J.Joint << J.Rotation << J.Position << J.bPrimary << J.bSkipInLook;
+}
+FArchive& operator<<(FArchive& Ar, FSCPoseRig::FTarget& T)
+{
+    return Ar << T.Solver << T.Root << T.EndEffector << T.Target << T.Weight;
+}
+FArchive& operator<<(FArchive& Ar, FSCPoseRig::FGrip& G)
+{
+    return Ar << G.WeaponJoint << G.Helpers << G.Targets;
+}
+FArchive& operator<<(FArchive& Ar, FSCPoseRig& R)
+{
+    return Ar << R.DirectionJoint << R.HeadJoints << R.AimLayer << R.AimJoints << R.Targets << R.Grips << R.CarrierJoint;
 }
 FArchive& operator<<(FArchive& Ar, FSCMotionState& S)
 {
-    return Ar << S.WeaponChildId << S.Stance << S.MoveSpeedTag << S.bFirstPerson << S.Tags << S.Fragments;
+    return Ar << S.WeaponChildId << S.Stance << S.MoveSpeedTag << S.bFirstPerson << S.Tags << S.Fragments << S.Overlays << S.OverlaysAimed;
 }
 FArchive& operator<<(FArchive& Ar, FSCBlendDimension& D)
 {
@@ -67,7 +125,7 @@ FArchive& operator<<(FArchive& Ar, FSCPlayerKit::FPart& P)
 FArchive& operator<<(FArchive& Ar, FSCPlayerKit& K)
 {
     return Ar << K.Gender << K.Loadout << K.Skeleton << K.CameraBone << K.RootMotionBone << K.HandPorts << K.Weapons << K.Flashlights << K.States
-              << K.BlendSpaces << K.ClipSidecars << K.RootPort << K.Parts << K.Diagnostics;
+              << K.Overlays << K.PoseRig << K.Breathing << K.BlendSpaces << K.ClipSidecars << K.RootPort << K.Parts << K.Diagnostics;
 }
 FArchive& operator<<(FArchive& Ar, FSCPlayerClip::FTrack& T)
 {
@@ -75,7 +133,7 @@ FArchive& operator<<(FArchive& Ar, FSCPlayerClip::FTrack& T)
 }
 FArchive& operator<<(FArchive& Ar, FSCPlayerClip& C)
 {
-    return Ar << C.Name << C.Fps << C.Frames << C.Duration << C.bAdditive << C.bCyclic << C.Tracks;
+    return Ar << C.Name << C.Fps << C.Frames << C.Duration << C.bAdditive << C.bCyclic << C.Directional << C.Tracks;
 }
 
 namespace

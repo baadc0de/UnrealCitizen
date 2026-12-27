@@ -75,6 +75,12 @@ bool FSCAudioStreamPassesTest::RunTest(const FString&)
     // Three passes: start..LoopEnd, the loop region, then on into the tail.
     TestTrue(TEXT("opens"), S.Open(Ramp(400, 100, 300), 3));
     TestTrue(TEXT("three passes"), Drain(S) == Expected({{0, 300}, {100, 300}, {100, 400}}));
+    // A break in the second of endless passes: that pass goes on into the tail, and nothing follows it.
+    S.Open(Ramp(400, 100, 300), 0);
+    TArray<float> Broken = Drain(S, 350);
+    S.Break();
+    Broken.Append(Drain(S));
+    TestTrue(TEXT("a break ends with the pass that plays"), Broken == Expected({{0, 300}, {100, 400}}));
     // One pass plays the whole media; the whole-file mode loops all of it.
     S.Open(Ramp(400, 100, 300), 1);
     TestTrue(TEXT("one pass"), Drain(S) == Expected({{0, 400}}));

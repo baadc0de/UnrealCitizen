@@ -337,7 +337,7 @@ showcase then ships decoded game audio, the same status as its meshes and textur
 | Flashlight | `SCItemFlashlightParams.Light_On_SFX/Off_SFX` of the kit's flashlight item | the F toggle in `ASCFirstPersonCharacter` (`Flashlight->SetVisibility`) |
 | Weapon draw / holster | route D `playerSounds.adb` `select`/`deselect` with the weapon tag | the stash/unstash fragment play (WP-P2), at the fragment's procedural-clip time |
 | Aim, fire | `SCItemWeaponComponentParams.aimAction`, `fireActions[]` | the aim toggle; `FSCPlayerFire` (`SCPlayerFire.cpp`): single shot → `fireAudioTrigger`; rapid start/stop → `startFire`/`stopFire`; empty → dry fire; report tail by environment later |
-| Landing gear, ramps | route C on the exterior CHR's clips | the same `Tick` event hook as doors |
+| Landing gear, ramps, nacelles, canopies, ladders, seats | route C on the exterior CHR's clips, and route D: the `Audio` / `PlaySound` procedurals of the ship's and the item's own fragments | the same `Tick` event hook as doors; `ASCVehicle::StartFragmentSounds` when a fragment starts (Result A1-4) |
 | Ambient emitters | route A | spawned at import per interior from `scene.json` `interiors[]`, beside `room_volumes`: spots at container-local positions, multi-position copies from the links, area volumes from `AreaShape` (the `FSCRoomVolume` prism parser in `SCLightAreas.cpp` already reads the same shape kind); loops start at load; `playRandom` spots run their own timer |
 
 ## 5. Package contract (proposal for A1-1)
@@ -445,9 +445,9 @@ random, sequence, blend and loop; RTPCs at their defaults).
 ## 7. Later slices
 
 - **A1-2, hangar.** `hangar_xltop_001` areas and spots; the loading-platform gates (route B effect groups).
-- **A1-3, player kit.** Flashlight on and off; weapon draw and holster (route D), aim, single and rapid fire, dry
-  fire.
-- **A1-4, exterior.** Landing gear, ramps, nacelles (route C on the exterior CHR).
+- **A1-3, player kit.** Flashlight on and off; weapon draw and holster (route D), aim, single and rapid fire: done
+  (Result A1-3). Dry fire is left: neither the viewer nor the game counts ammunition, so a weapon is never empty.
+- **A1-4, exterior.** Landing gear, ramps, nacelles, canopies, ladders and seats (routes C and D): done (Result A1-4).
 - **A1-5, footsteps.** `surface_type` from the materials into the package; foot-plant detection with the
   `FoleyFootstepDefinition` thresholds; the footwear from the kit.
 - **A1-6, engine idle and flight.** `ShipAudioComponentParams` thruster loops with power state; `VehicleAudioPoint`
@@ -524,7 +524,7 @@ assets), `USCAudioSubsystem` (containers, curves, RTPCs, spots, areas, rooms, ho
 - Lift: `RampUp` → `…_Move_Start`, `InTransit` → `…_Move_Loop` from `Start` to `Stop`, `Stop` → `…_Move_Stop`, once
   per ride (two rides). Buttons: one `Play_UI_Levski_Elevator_Button` per press (2 call, 2 floor panel).
 - The player package (re-exported after the review fix) carries its items' audio: 3 triggers, 1 class (flashlight,
-  weapon fire). The scripted walk does not exercise them.
+  weapon fire). The scripted walk does not exercise them. (They were later lost and came back with Result A1-3.)
 
 **Mix (Phase 3).** Each Wwise bus is a submix under its parent at bus volume + make-up + RTPC defaults + Gain effects
 (`AUDIO_BUS`); on the C2 / hangar chains every bus is 0 dB except the reverb return `2920869659` at −10 dB, applied once
@@ -792,6 +792,71 @@ the top doors play their clips' animation events (`Play_MCAN_Hangar_Doors_Highte
   synthetic manifest), `SCBridge.Doors.PresentedState`; `FirstPerson.SkeletalCollision` and `Player.KitRigAndWeapons`
   export their packages from the archive (SCTestPackages.h) and pass (the first stands the ship on the viewer's floor);
   `Package.FolderTarImport` is retired (the archive library exports tars only; the import harness keeps the comparison).
+
+## Result (A1-3)
+
+The torch, drawing, holstering, raising and lowering the sights, and firing are heard, each from the item's own audio
+fields. The exporter had dropped them (a manifest held only the trigger effects and door sounds of a class); it writes
+every trigger of an item's class again, with the path of its property (`entity_classes.*.actions`).
+
+- **Binding.** `PlayItemAction(item, field)` plays the class's trigger whose path ends in the field: `Light_On_SFX` /
+  `Light_Off_SFX` of the helmet, `soundDatabase.select` / `deselect`, `aimAction.aimStart` / `aimStop`, and of the fire
+  action in use `startFireAudioTrigger` / `stopFireAudioTrigger` while a rapid one is held, `fireAudioTrigger` per shot
+  otherwise. An item without the field is silent and logged (`AUDIO_SKIP`): the grenades and the multitool have no aim
+  sound, and the medgun's draw sound holds no media in the archive.
+- **A burst.** A rapid weapon's start trigger plays containers of up to hundreds of shots each. Their interval is authored as
+  0 with a curve over a game parameter (Wwise property 0x37, exported as `transition_time`); the fire action names the
+  parameter (`fireRateRTPC`, exported as `fire_rate_rtpc`), and it takes the seconds between two shots, 60 / `fireRate`.
+  Without it all shots start at once: about 1,200 voices in one frame of 330 ms for the P8-SC. The player gives each post
+  its item's parameters (`FSCAudioPlace::Parameters`), and starts a container with a trigger rate item by item as the
+  items come due, not the whole run in advance: a frame ahead, so that each sounds in its place also when frames are
+  slower than the rate. An item that a hitch made later than the render lead (two buffers) is left out.
+- **Its end.** The stop trigger's actions are of type 0x1A03. In the game's Wwise version that is a break, not a stop
+  (`StarCitizen.exe` 4.10.201.48085 sub_147511310 creates the action, sub_1475553b0 runs it): no container starts a further
+  item, a looping sound ends with the pass it is in, and what plays plays out.
+- **Measured** (viewer, first person beside the Gladius, every weapon slot drawn, aimed, fired for 0.9 s and put away): the
+  P8-SC's 15 shots have 121 voices at the end of the burst, 2 five seconds later and none after its holster, with no hitch,
+  no gap and no voice cut (`AUDIO_HEALTH`).
+- **Left out.** Dry fire (nothing counts ammunition), the beams of the multitool and the medgun (they fire no beam yet), the
+  switch of the fire mode.
+
+## Result (A1-4)
+
+Two routes give a ship's moving parts their sounds, and most ships use the second: animation events in the clips (route C,
+played since A1-1), and the `Audio` and `PlaySound` procedurals of the fragment that plays the clips (route D). The landing
+gear of the Gladius, for example, has no animation events; its fragment `Landing_Gear` names a sound and a joint for each leg.
+
+- **Which part plays.** A gear fragment is installed on the scopes of the legs and of the hull, and each chooses its own
+  option (`fragments[].scopes`, `contexts`); before, one of them was drawn and the sounds would have been those of a part
+  that did not move. The contract (`fragments`) and `docs/03-unreal-export-design.md` describe it.
+- **Export.** `procedurals[].time` is when a procedural starts, from the blends before it, and `end` when the next one of its
+  layer does; the triggers are in `audio.json`.
+- **Play.** The importer keeps an option's sounds (`FSCClipFragment::Sounds`). `PlayFragmentAt` starts those of the option it
+  chose, each at its time: at the joint of the rig it plays on, else at that joint of the vehicle's own rig (some legs' parts
+  name a joint of the hull), else at the item it poses (a seat without that joint), else at the vehicle. A clip played by
+  itself (the viewer's list, `sc.Vehicle.Clip`) has only the sounds of its own animation events: which fragment's sounds
+  belong to it is not known then. A fragment that is only held at an end is silent, and one that starts in the middle (a door
+  turned around) leaves out the sounds before it, but not those at its very start. An order repeated while the door moves or
+  rests at its end (its sensor does that) starts none again.
+- **Its end.** A sound stops when the next entry of its layer starts or another fragment takes one of its scopes, as in the
+  client (`StarCitizen.exe` 4.10.201.48085 sub_142c3ca00 starts the sound with the procedural clip, sub_142c3b2c0 ends it).
+  172 of the ships' sounds have such a next entry, 41 of them would otherwise ring on for 0.2 to 3 s. It does not stop with
+  the clip: the sounds of a seat go on after the seat's own animation, because the player's takes longer.
+- **Measured** (viewer, `sc.Fragment` and `sc.Vehicle.Clip`, `sc.Audio.Log 1`): each of these leaves its `AUDIO_PLAY` line at
+  its time and joint, in both directions: the gear of the Gladius, Cutlass Black, Golem, Avenger Titan and C2, the
+  canopies of the Gladius and the Avenger, the Gladius's ladder, the C2's nacelles and its pilots' seats.
+- **Silent in the data.** The Golem's front leg names a trigger that does not exist (`Play_SSSMP_…`). The C2's weapon and turret
+  arms name `Play_SSMP_CRUS_StarLifter_Weapon_Deploy`, whose tree holds no media, and nothing for folding in; its missile and
+  bomb doors name nothing. The C2's gear clip also carries events of the Mustang, at joints that the C2 does not have:
+  they play at the ship's origin and are not heard from outside. The Avenger's `Cargo_Door` and `Hatch_Front` name clips that
+  its animation list does not have; its ramp is an object of its own, with its own clips.
+- **Not known.** Whether the game plays a sound without a joint once for each scope that chose the option (the Golem's three
+  legs share one). It is played once. And some ships name one sound both in an animation event of the clip and in the fragment
+  (doors of the Ursa, the Reliant and the Starfarer, the Prospector's hatch, the canopy of the Hornet F7C-M): it is played
+  twice, as the data says; whether the game does is open.
+- **Left out.** Options with sounds and no animation: the exporter lists fragments with the clips they play, so
+  these have no place yet. Among ships: the gear of the Idris and the MPUV, the cockpit of the Sabres, the Stinger's gunner
+  seat. The player's own (`playerSounds.adb`) and the voices of the landing control are of this kind too.
 
 ## Proof decode (research)
 

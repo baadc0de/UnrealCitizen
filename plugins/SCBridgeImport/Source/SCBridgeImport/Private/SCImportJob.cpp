@@ -1212,8 +1212,10 @@ bool FSCImportJob::FState::StepMaterials(double Deadline) // 0: blocking
         Result.MaterialSeconds = FPlatformTime::Seconds() - MaterialStart;
         Result.TextureCount = T.Created;
         Result.MaterialCount = Materials.MaterialCount;
-        UE_LOG(LogSCImport, Display, TEXT("TEXTURES requested=%d created=%d failed=%d bytes=%lld decode_s=%.4f create_s=%.4f png_cache_hits=%d"),
-               T.Requested, T.Created, T.Failed, T.Bytes, T.DecodeSeconds, T.CreateSeconds, T.Cached);
+        UE_LOG(LogSCImport, Display, TEXT("TEXTURES requested=%d created=%d failed=%d reduced=%d bytes=%lld decode_s=%.4f create_s=%.4f png_cache_hits=%d"),
+               T.Requested, T.Created, T.Failed, T.Reduced, T.Bytes, T.DecodeSeconds, T.CreateSeconds, T.Cached);
+        UE_CLOG(T.Failed > 0, LogSCImport, Warning, TEXT("TEXTURES_LEFT_OUT %d of %d; an ASSET_WARNING line above names each and says why"),
+                T.Failed, T.Requested);
         FString Masters;
         for (const auto& Pair : Materials.MasterCounts)
             Masters += FString::Printf(TEXT(" %s=%d"), FSCMaterialBuilder::MasterName(Pair.Key), Pair.Value);
@@ -1585,6 +1587,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             E.Rig->SetSkeletalMesh(*RigMesh);
             E.Rig->MeshAsset = I.MeshAsset;
             E.Rig->OwnerEntity = I.EntityName;
+            if (!I.ScopeContext.IsEmpty()) E.Rig->ScopeContext = FName(*I.ScopeContext);
             // C2 fixes: the door data of the instance that carries the rig (its spawn state, fragment tags, port links).
             if (I.Door.bValid || !I.ItemPortLinks.IsEmpty()) V->DoorRecords.Add(E.Rig, {I.Door, I.ItemPortLinks});
             E.Rig->SetCollisionProfileName(TEXT("NoCollision"));

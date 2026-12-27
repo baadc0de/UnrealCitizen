@@ -218,6 +218,29 @@ TArray<const FSCAudioEffect*> FSCAudioClass::EffectsForDoorEvent(const FSCAudioD
     }
     return Out;
 }
+
+float FSCAudioNode::TransitionSeconds(TFunctionRef<float(const FString&)> Value) const
+{
+    float Seconds = TransitionS;
+    for (const FSCAudioRtpcCurve& C : Props.Rtpc)
+        if (C.Type == 0 && C.Param == TEXT("transition_time") && C.IsSupported()) Seconds = C.Apply(Seconds, Value(C.Rtpc));
+    return Seconds;
+}
+
+const FString* FSCAudioClass::ActionTrigger(const FString& Field, const FString& Within) const
+{
+    const FString* Trigger = nullptr;
+    int32 Shortest = MAX_int32;
+    for (const auto& [Path, T] : Actions)
+        if (Path.Len() < Shortest && (Path == Field || Path.EndsWith(TEXT(".") + Field)) &&
+            (Within.IsEmpty() || Path.Contains(TEXT(".") + Within + TEXT("."))))
+        {
+            Trigger = &T;
+            Shortest = Path.Len();
+        }
+    return Trigger;
+}
+
 TArray<const FSCAudioDoorSound*> FSCAudioClass::DoorSoundsFor(const FString& Event) const
 {
     TArray<const FSCAudioDoorSound*> Out;

@@ -69,6 +69,8 @@ public:
     {
         return Audio::EAudioMixerStreamDataFormat::Float;
     }
+    /** The loop pass that plays now is the last one (FSCAudioStream::Break). */
+    void Break();
     virtual void OnBeginGenerate() override;
     virtual void BeginDestroy() override;
     int32 Channels = 0, Rate = 0;
@@ -217,6 +219,7 @@ struct SCBRIDGE_API FSCAudioPlace
     FString AreaFadeRtpc;                   // the RTPC the emitter drives with its area's fade
     bool bListener = false;                 // an area bed at the listener
     double EpochClock = -1.0;               // a placed loop: its looping voices keep the scene's timeline
+    TMap<FString, float> Parameters;        // the emitter's own game parameters, over the defaults (a weapon's rate of fire)
     FString Label;                          // for logs: who played it
     /** The game object it plays on when one object plays at several points (a door's helpers and pivot): object-scoped
      *  stops and per-object container histories match it instead of the attachment, socket and label. */
@@ -265,9 +268,12 @@ public:
     void HandleDoorMotion(ASCVehicle* Vehicle, int32 Door, bool bOpen, uint8 Event);
     /** The door posts and state tags held now (tests, diagnostics). */
     int32 NumDoorHolds(const ASCVehicle* Vehicle, int32 Door) const;
-    /** An item's own action (WP-A1 hooks: flashlight, weapon): the trigger of the item class's audio field Field (a
-     *  DataCore field name, the last element of the action's property path), played at Attach. */
-    int32 PlayItemAction(ASCVehicle* Kit, const FString& ItemEntity, const FString& Field, USceneComponent* Attach);
+    /** An item's own action (WP-A1 hooks: flashlight, weapon): the trigger of the item class's audio field Field (the end
+     *  of the action's path in audio.json, from a dot on: "Light_On_SFX", "aimAction.aimStart"), played at Attach.
+     *  Within: only below this element of the path (FSCAudioClass::ActionTrigger); bOptional: an item without the field
+     *  is not logged; Parameters: the item's own game parameters. */
+    int32 PlayItemAction(ASCVehicle* Kit, const FString& ItemEntity, const FString& Field, USceneComponent* Attach,
+                         const FString& Within = FString(), bool bOptional = false, const TMap<FString, float>& Parameters = {});
     /** A clip audio event crossed on Rig (route C). */
     int32 PlayClipEvent(ASCVehicle* Vehicle, USCRigComponent* Rig, const FString& Trigger, const FString& Bone, const FVector& OffsetCry);
 
@@ -358,6 +364,7 @@ private:
         TObjectPtr<USCAudioWave> Wave;
         int32 Leaf = INDEX_NONE;
         double Start = 0, End = 0; // End: +inf for a voice that loops forever
+        double Lead = 0;           // its component plays this much before Start; the wave waits (silence) for its place
         double FadeInEnd = 0, FadeOutStart = 0, FadeOutEnd = 0;
         bool bPower = false;       // crossfade_power curves
         float StaticDb = 0, StaticAux = 0;
@@ -397,13 +404,34 @@ private:
         double StopAt = 0;
         double PostTime = 0;       // the subsystem clock at the post
         double PostAudioClock = 0; // the audio clock its voices are scheduled against (the post's, plus a render lead)
+        double RenderLead = 0.04;  // that lead: a voice later than this cannot be in its place any more
         FString Environment;
         FVector Position = FVector::ZeroVector;
     };
     double Start(FInstance& I, FSCAudioScene& S, const TArray<int32>& Path, double T0, float FadeIn, float CrossfadeOut);
     double StartVoice(FInstance& I, FSCAudioScene& S, const TArray<int32>& Path, double T0, float FadeIn);
     /** When a continuous container's next item starts, after an item that played [ItemStart, ItemEnd). */
-    double NextItemAt(const FSCAudioNode& N, FInstance& I, double ItemStart, double ItemEnd) const;
+    double NextItemAt(const FSCAudioScene& S, const FSCAudioNode& N, FInstance& I, double ItemStart, double ItemEnd) const;
+    /** The container's transition at the instance's parameters, without its random offset. */
+    float TransitionSeconds(const FSCAudioScene& S, const FSCAudioNode& N, const FInstance& I) const;
+    /** Wwise's break: no container starts a further item, a looping sound ends with the pass it is in, and what plays plays
+     *  out (a weapon whose trigger is let go: the last shots keep their tails). */
+    void BreakInstance(FInstance& I, double Now);
+    /** A break action whose delay runs: it reaches what plays when it is due, also what was posted in between. */
+    struct FPendingBreak
+    {
+        TWeakPtr<FSCAudioScene> Scene;
+        uint32 Target = 0;
+        bool bObject = false;
+        FSCAudioPlace Place;
+        double At = 0;
+    };
+    TArray<FPendingBreak> PendingBreaks;
+    /** What a stop or break action reaches: the playing actions of S whose root is Target, on Where's emitter (bObject) or on any. */
+    void EachTarget(const FSCAudioScene& S, uint32 Target, bool bObject, const FSCAudioPlace& Where, TFunctionRef<void(FInstance&)> Do);
+    /** WP-A1: a held door post that plays Target is not posted again, also one with no live instance now (between two of its repetitions). */
+    void StopHeldPosts(const FSCAudioScene& S, uint32 Target, bool bObject, const FSCAudioPlace& Where);
+    void BreakTarget(const FSCAudioScene& S, uint32 Target, bool bObject, const FSCAudioPlace& Where, double At);
     /** A blend child's gain from its layers at the current RTPC values (dB; -200 when a layer silences it). */
     float BlendGainDb(const FSCAudioScene& S, const FInstance& I, const FSCAudioNode& Blend, int32 ChildPos, const FVector& Emitter) const;
     FSCAudioContainerState& ContainerState(FSCAudioScene& S, int32 Node, const FInstance& I);
@@ -447,6 +475,7 @@ private:
     /** I stops: its voices fade from From (the clock) over FadeS; nothing more of it is scheduled. */
     void ScheduleStop(FInstance& I, double From, float FadeS);
     int32 NextId = 1;
+    double FrameS = 0; // the last tick's length, at most kMaxAheadS
     double Clock = 0;
     UPROPERTY() TMap<uint32, TObjectPtr<USoundSubmix>> BusSubmixes;
     UPROPERTY() TMap<FString, TObjectPtr<USoundSubmix>> EnvSubmixes;

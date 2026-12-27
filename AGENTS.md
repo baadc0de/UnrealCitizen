@@ -279,9 +279,9 @@ each of ten review rounds cost another one to one and a half hours of gates.) "T
   options and once with the writer's (no materials, no lights; sharing one package is held back, see
   `sim_pack::export_model`). Packages are 0.9–4.5 GB for ships and hangars and 13.3 GB for the rest stop;
   `phase1_route` needs about 45 GB of cache for both variants. **Memory** (private commit, measured 2026-12-27):
-  an export of the rest stop takes 26 GB, of a hangar 8 GB; the editor 59 GB while it imports the rest stop and about 7 GB
+  an export of the rest stop takes 26 GB, of a hangar 8 GB; the editor 43 GB while it imports the rest stop and about 7 GB
   between two levels, which it unloads after each save (`SC_PREPARE unloaded … editor_commit_mb=<after> (<before> …)
-  peak_editor_commit_mb=…`). A prep with the rest stop therefore wants 60 GB beside what else runs: no other editor and no
+  peak_editor_commit_mb=…`). A prep with the rest stop therefore wants 45 GB beside what else runs: no other editor and no
   heavy build with it. An editor that is much larger after an unload holds something it should not.
   - **Layout.** The archive cache is `cache/v2/` of the repository root (`CACHE_LAYOUT_DIR`): its `manifest.json`,
     the packages and indexes with their sidecars, and `pins/`. A checkout of `main` before the WP-H pipeline pass

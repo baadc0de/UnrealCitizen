@@ -119,6 +119,7 @@ bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, con
     { Error = TEXT("Unsupported transform basis: ") + Out.SourceTransformBasis; return false; }
     Out.Id = String(O, TEXT("id"));
     Out.PortPath = SCCargoRecords::PortPath(O);
+    Out.ScopeContext = String(O, TEXT("scope_context"));
     // WP-I1: the UI screens the entity carries. An image path outside the package is dropped (no image), not trusted.
     for (const auto& V : ReaderArray(O, TEXT("ui_bindings")))
     {
