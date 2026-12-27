@@ -28,6 +28,7 @@ fn frag(fragment: &str, tags: &[&str], scopes: &[&str], speed: f32, key: &str, c
         tags: vec![],
         frag_tags: tags.iter().map(|s| s.to_string()).collect(),
         scopes: scopes.iter().map(|s| s.to_string()).collect(),
+        contexts: vec![],
         speed,
         animations: vec![clip.into()],
         joints: vec![],
@@ -51,6 +52,7 @@ fn rig(id: &str, owner: &str, nodes: &[&str], door: Option<DoorRecord>) -> Rig {
         id: id.into(),
         owner: owner.into(),
         mesh: format!("{owner}.glb"),
+        context: "Self".into(),
         nodes: nodes.iter().map(|s| s.to_string()).collect(),
         animate: vec![true; nodes.len()],
         door,
@@ -210,6 +212,33 @@ fn timing_over_several_rigs_agrees_or_is_refused_in_rig_id_order() {
         let e = err(run(generic(1., 1., 30), &rigs, &unit("F", vec![0, 1], &["leaf"])));
         assert!(e.contains("rig-a") && e.contains("rig-b"), "{e}");
     }
+}
+
+#[test]
+fn an_option_plays_on_the_characters_it_names_and_not_at_all_without_a_scope() {
+    let on = |contexts: &[&str]| {
+        let mut f = frag("F", &["Open"], &["S"], 1., "k", "c");
+        f.contexts = contexts.iter().map(|c| c.to_string()).collect();
+        let catalog = Catalog { clips: vec![clip("c", "ship", 30, 30, vec![f], &[("leaf", 30)])] };
+        let (hull, leg) = (rig("ship", "ship", &["leaf"], None), Rig { context: "GearLeft".into(), ..rig("leg", "leg", &["leaf"], None) });
+        [&hull, &leg].map(|r| catalog.options("F", "Open", r, 1.).len())
+    };
+    assert_eq!(on(&[]), [1, 1], "no contexts: every rig");
+    assert_eq!(on(&["Self"]), [1, 0]);
+    assert_eq!(on(&["gearleft", "GearRight"]), [0, 1]);
+    // An explicit empty `scopes`: the controller never chooses the option. A missing one says nothing.
+    let entry = serde_json::json!({ "name": "c" });
+    let side = |scopes: serde_json::Value| {
+        let mut fragment = serde_json::json!({ "fragment": "F", "frag_tags": ["Open"], "contexts": ["Self"] });
+        if !scopes.is_null() {
+            fragment["scopes"] = scopes;
+        }
+        serde_json::json!({ "name": "c", "fps": 30, "frame_count": 30, "fragments": [fragment] })
+    };
+    let frags = |scopes| Catalog::clip(&entry, &side(scopes), "ship").unwrap().frags;
+    assert_eq!(frags(serde_json::json!([])).len(), 0);
+    assert_eq!(frags(serde_json::Value::Null)[0].contexts, ["Self"]);
+    assert_eq!(frags(serde_json::json!(["S"])).len(), 1);
 }
 
 /// A doorway rig with two leaves (`leaf_a`, `leaf_b`) and options for the open tag.

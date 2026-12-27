@@ -25,7 +25,7 @@ pub(crate) const COMPONENT_OPTIONS: usize = 16;
 fn ci(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
-fn strings(v: &J) -> Vec<String> {
+pub(super) fn strings(v: &J) -> Vec<String> {
     arr(v).iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()
 }
 
@@ -60,6 +60,8 @@ pub(crate) struct Frag {
     pub tags: Vec<String>,
     pub frag_tags: Vec<String>,
     pub scopes: Vec<String>,
+    /// The characters it plays on (`FSCClipFragment::Contexts`): empty for every rig, else [`Rig::context`]s.
+    pub contexts: Vec<String>,
     /// The speed of this clip in the fragment (`animations[name == clip].speed`, default 1), binary32 as the runtime holds it.
     pub speed: f32,
     pub animations: Vec<String>,
@@ -68,6 +70,10 @@ pub(crate) struct Frag {
 impl Frag {
     pub fn has_tag(&self, tag: &str) -> bool {
         !tag.is_empty() && self.frag_tags.iter().chain(&self.tags).any(|t| ci(t, tag))
+    }
+    /// Whether the option plays on the rig (`FSCClipFragment::PlaysOn`).
+    fn plays_on(&self, rig: &Rig) -> bool {
+        self.contexts.is_empty() || self.contexts.iter().any(|c| ci(c, &rig.context))
     }
 }
 /// A clip of the catalog (`FSCImportedClip`).
@@ -123,6 +129,8 @@ pub(crate) struct Rig {
     /// `OwnerEntity`: the child's entity name, a placement's geometry path, the root's name.
     pub owner: String,
     pub mesh: String,
+    /// The character it is for the ship's controller: its `scope_context` (a landing gear leg), else `Self`.
+    pub context: String,
     /// Every node name (sockets) and the animated ones (an identically named ancestor's alias is not animated).
     pub nodes: Vec<String>,
     pub animate: Vec<bool>,
@@ -203,7 +211,7 @@ impl Catalog {
         let frag_source = if side["fragments"].is_array() { &side["fragments"] } else { &entry["fragments"] };
         let frags = arr(frag_source)
             .iter()
-            .filter(|f| f.is_object())
+            .filter(|f| f.is_object() && !super::motion::never_chosen(f))
             .map(|f| {
                 let animations: Vec<String> = arr(&f["animations"]).iter().filter_map(|a| a["name"].as_str().map(str::to_owned)).collect();
                 let speed = super::motion::fragment_speed(f, &name);
@@ -224,6 +232,7 @@ impl Catalog {
                     tags: strings(&f["tags"]),
                     frag_tags: strings(&f["frag_tags"]),
                     scopes: strings(&f["scopes"]),
+                    contexts: strings(&f["contexts"]),
                     speed,
                     animations,
                     joints,
@@ -332,7 +341,7 @@ impl Catalog {
     }
     /// `PlayFragmentAt`'s options for a fragment and tag on a rig, each clip at `F.Speed × scale` in binary32.
     pub fn options(&self, fragment: &str, tag: &str, rig: &Rig, scale: f32) -> Vec<Opt> {
-        let matches = |f: &Frag| ci(&f.fragment, fragment) && f.weight > 0. && (tag.is_empty() || f.has_tag(tag));
+        let matches = |f: &Frag| ci(&f.fragment, fragment) && f.weight > 0. && (tag.is_empty() || f.has_tag(tag)) && f.plays_on(rig);
         let target = own_path(&rig.owner);
         let own = |c: &Clip| !target.is_empty() && own_path(&c.owner) == target;
         let candidates = |c: usize| self.binds(c, rig) && self.clips[c].frags.iter().any(|f| matches(f) && !self.alias(&self.clips[c], f));
@@ -369,7 +378,7 @@ pub(crate) struct Opt {
     pub scopes: Vec<String>,
     pub clips: BTreeMap<usize, f32>,
 }
-fn conflicts(a: &[String], b: &[String]) -> bool {
+pub(super) fn conflicts(a: &[String], b: &[String]) -> bool {
     a.is_empty() || b.is_empty() || a.iter().any(|s| b.iter().any(|t| ci(s, t)))
 }
 

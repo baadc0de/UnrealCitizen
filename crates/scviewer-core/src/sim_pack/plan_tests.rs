@@ -352,6 +352,22 @@ fn a_seat_option_weight_is_the_runtimes_binary32() {
     assert!(motion::fragment_play(&clips, "seat", "SeatState", "Deploy", |_| true).is_empty());
 }
 
+#[test]
+fn a_seat_plays_one_option_of_each_scope_and_none_without_a_scope() {
+    let clip = |name: &str, scopes: J, weight: f64| {
+        json!({ "name": name, "owner_entity": "seat", "fragments": [{ "fragment": "SeatState", "frag_tags": ["Deploy"], "guid": name,
+            "option_weight": weight, "scopes": scopes, "animations": [{ "name": name }] }] })
+    };
+    let played = |clips: &[J]| -> Vec<String> {
+        motion::fragment_play(clips, "seat", "SeatState", "Deploy", |_| true).iter().map(|(c, _)| c["name"].as_str().unwrap().to_owned()).collect()
+    };
+    let clips = [clip("ai", json!([]), 9.), clip("a", json!(["Seat"]), 1.), clip("b", json!(["seat"]), 2.), clip("dash", json!(["Dash"]), 1.)];
+    assert_eq!(played(&clips), ["b", "dash"]);
+    assert_eq!(played(&clips[1..2]), ["a"]);
+    // Equal weights: the smaller key, the order the runtime sorts them in.
+    assert_eq!(played(&[clip("d", json!(["Seat"]), 1.), clip("c", json!(["Seat"]), 1.)]), ["c"]);
+}
+
 // ---- Review round 3 (Astra, Kimi) ----
 
 /// The door of the aperture `id`.

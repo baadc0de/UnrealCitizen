@@ -13,7 +13,11 @@ struct SCBRIDGE_API FSCClipFragment
     UPROPERTY(BlueprintReadOnly) FName Fragment;
     UPROPERTY(BlueprintReadOnly) TArray<FName> Tags;
     UPROPERTY(BlueprintReadOnly) TArray<FName> FragmentTags;
+    /** The controller scopes in which this option is chosen: options with disjoint scopes play together (a ship's gear legs
+     *  and its hull doors), the others are alternatives. Empty: not known, an alternative to every option. */
     UPROPERTY(BlueprintReadOnly) TArray<FName> Scopes;
+    /** The characters those scopes animate (USCRigComponent::ScopeContext, `Self` for a rig without one); empty: every rig. */
+    UPROPERTY(BlueprintReadOnly) TArray<FName> Contexts;
     UPROPERTY(BlueprintReadOnly) TArray<FName> AnimationNames;
     UPROPERTY(BlueprintReadOnly) FString OptionId;
     UPROPERTY(BlueprintReadOnly) float OptionWeight = 1;

@@ -177,6 +177,8 @@ struct SCBRIDGE_API FSCSceneInstance
     UPROPERTY(BlueprintReadOnly) FString PortJson;
     /** Item-port names from the root entity to this item (`port_path`, WP-K1); empty for the root and placements. */
     UPROPERTY(BlueprintReadOnly) TArray<FString> PortPath;
+    /** USCRigComponent::ScopeContext (`scope_context`). */
+    UPROPERTY(BlueprintReadOnly) FString ScopeContext;
     /** `port.attachment == "bone"` without a resolved local transform: placed by aligning the port's
      *  item_offset_helper with the parent joint plus the port offset (contract "Player kits"). */
     bool bBonePort = false;

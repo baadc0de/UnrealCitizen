@@ -229,6 +229,7 @@ struct FSCClipPlayback
     UPROPERTY() bool bPlaying = true;
     UPROPERTY() uint64 Order = 0;
     UPROPERTY() TArray<FName> Scopes;
+    UPROPERTY() TArray<FName> Contexts; // of an untargeted entry: the characters it poses (FSCClipFragment::Contexts); empty = all
     UPROPERTY() bool bAudioFresh = true; // WP-A1: the first advance plays the start-of-play events (they sit at t = 0.0001 / 0.9999)
     UPROPERTY() bool bTargeted = false;  // started for one rig (TargetRig): once that rig is gone the entry poses nothing
     UPROPERTY() int32 OpeningGangway = INDEX_NONE;
@@ -427,8 +428,11 @@ public:
     /** How far Local is from Clip's pose at Frame sampled in that direction (rotation radians plus translation metres, summed
      *  over the binding's tracks). */
     static double ClipPoseCost(const FSCImportedClip& Clip, const FSCClipBinding& Binding, const TArray<FTransform>& Local, double Frame, bool bBackward);
-    /** Whether playback entry P poses Rig (its own rig when targeted, none once that rig is gone; every rig when untargeted). */
+    /** Whether playback entry P poses Rig (its own rig when targeted, none once that rig is gone; every rig of its contexts
+     *  when untargeted). */
     static bool AppliesTo(const FSCClipPlayback& P, const USCRigComponent* Rig);
+    /** Whether Contexts (FSCClipFragment::Contexts) has the character that Rig is. */
+    static bool PlaysOn(const TArray<FName>& Contexts, const USCRigComponent* Rig);
     // ------------------------------------------------------------------------------------- doors (data state, C2 fixes)
     /** Door data by rig (`door`, `item_port_links` of the instance that carries the rig), filled at import. */
     UPROPERTY() TMap<TObjectPtr<USCRigComponent>, FSCDoorRecord> DoorRecords; // saved
@@ -791,7 +795,7 @@ private:
     /** Leave the actor out of the local players' views, or not any more. */
     void HideFromPlayers(bool bHide);
     bool StartClip(int32 Index, float Speed, bool bSnap, bool bLast, const TArray<FName>& Scopes = {}, USCRigComponent* Target = nullptr,
-                   double StartFrame = -1);
+                   double StartFrame = -1, const TArray<FName>& Contexts = {});
     /** Whether later layers on Rig (Playback or HeldPlayback, targeted at Rig or untargeted) drive every channel Entry drives
      *  there, so Entry shows nothing on Rig (its audio events are not Rig's). */
     bool IsCoveredOnRig(const FSCClipPlayback& Entry, const USCRigComponent* Rig, int32 OnlyDoor = INDEX_NONE) const;
