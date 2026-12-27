@@ -88,7 +88,8 @@ use std::{
 // 53: the player's `motion.breathing`. WP-P2 breathing.
 // 54: a clip fragment's `scopes` are those in which the option is chosen, with its `when_tags` and `contexts`, and
 //     `children[].scope_context`; `procedurals[].time`, and their sounds in `audio.json`. WP-A1-4.
-pub const CACHE_FORMAT_VERSION: u32 = 54;
+// 55: `procedurals[].end`, when the next one of its layer ends it. WP-A1-4.
+pub const CACHE_FORMAT_VERSION: u32 = 55;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.

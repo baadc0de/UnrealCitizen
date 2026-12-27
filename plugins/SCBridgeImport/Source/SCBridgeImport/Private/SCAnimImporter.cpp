@@ -118,6 +118,21 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
                     if (A->AsObject()->TryGetNumberField(TEXT("speed"), Speed) && FMath::IsFinite(Speed)) F.Speed = Speed;
                 }
             }
+        for (const auto& P : Arr(O, TEXT("procedurals")))
+        {
+            if (P->Type != EJson::Object) continue;
+            const FString Type = Str(P->AsObject(), TEXT("type"));
+            const FObj* Params;
+            if ((Type != TEXT("Audio") && Type != TEXT("PlaySound")) || !P->AsObject()->TryGetObjectField(TEXT("params"), Params)) continue;
+            FSCFragmentSound Sound;
+            Sound.Trigger = Str(*Params, TEXT("StartTrigger"));
+            Sound.Joint = FName(*Str(*Params, TEXT("AttachmentJoint")));
+            double Time = 0, End = 0;
+            if (P->AsObject()->TryGetNumberField(TEXT("time"), Time) && FMath::IsFinite(Time)) Sound.Time = FMath::Max(0., Time);
+            if (P->AsObject()->TryGetNumberField(TEXT("end"), End) && FMath::IsFinite(End)) Sound.End = FMath::Max(0., End);
+            const bool bOver = Sound.End >= 0 && Sound.End <= Sound.Time; // the next of its layer starts with it
+            if (!Sound.Trigger.IsEmpty() && !bOver) F.Sounds.Add(MoveTemp(Sound));
+        }
         FJsonSerializer::Serialize(O.ToSharedRef(), TJsonWriterFactory<>::Create(&F.Json));
         Clip.Fragments.Add(MoveTemp(F));
     }
