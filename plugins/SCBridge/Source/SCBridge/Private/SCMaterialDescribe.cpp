@@ -822,6 +822,8 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
         D.Master = ESCMaster::EmissiveUnlit; D.Blend = ESCBlend::Translucent; D.bGlowCard = true;
         D.Scalars.Add(TEXT("AlphaWeight"), 1.f);
     }
+    // Without glow and without an authored Opacity its pass blends it away (the Vanguard Sentinel's `screen_1`).
+    else if (bForwardIllum && D.Blend == ESCBlend::Translucent && Opacity <= 0.f && !A.Attr.Contains(TEXT("Opacity"))) D.bHidden = true;
     if (D.Blend == ESCBlend::Masked) D.Scalars.Add(TEXT("AlphaTest"), Cutoff);
     if (D.bHidden)
     {

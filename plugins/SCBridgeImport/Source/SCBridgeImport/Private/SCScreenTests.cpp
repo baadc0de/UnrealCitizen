@@ -185,9 +185,10 @@ bool FSCScreenFamily::RunTest(const FString&)
     // No authored Opacity: the export says 0, the engine's value, which only a pass that blends by it uses
     // (`pass_opacity`). The Cutlass' screens and the C2's `invis` sheets are written so.
     {
-        const auto Unauthored = [](const TCHAR* Family, bool bRenderToTexture, float Pass)
+        const auto Unauthored = [](const TCHAR* Family, bool bRenderToTexture, float Pass, bool bForward = false, bool bGlow = true)
         {
-            FSCSubmaterial Sub = ScreenSub(TEXT("NoOpacity"), Family, bRenderToTexture);
+            FSCSubmaterial Sub = ScreenSub(TEXT("NoOpacity"), Family, bRenderToTexture, bForward);
+            if (!bGlow) Sub.Json.ReplaceInline(TEXT("0.08"), TEXT("0"));
             Sub.Json.ReplaceInline(TEXT(R"({"name":"Opacity","value":"1"},)"), TEXT(""));
             Sub.Json.ReplaceInline(TEXT(R"("opacity":1,)"), *FString::Printf(TEXT(R"("opacity":0,"pass_opacity":%g,)"), Pass));
             return FSCMaterialBuilder::Describe(Sub, nullptr);
@@ -199,6 +200,11 @@ bool FSCScreenFamily::RunTest(const FString&)
         const FSCMaterialDesc Illum = Unauthored(TEXT("Illum"), false, 0.f);
         TestEqual(TEXT("Illum without Opacity: translucent"), int32(Illum.Blend), int32(ESCBlend::Translucent));
         TestEqual(TEXT("Illum without Opacity: nothing drawn"), Illum.Scalars.FindRef(TEXT("Opacity"), -1.f), 0.f);
+        // With the forward flag it takes another way: hidden without a glow, a glow card with one.
+        const FSCMaterialDesc Dark = Unauthored(TEXT("Illum"), false, 0.f, true, false);
+        TestTrue(TEXT("dark forward Illum without Opacity: hidden"), Dark.bHidden);
+        TestEqual(TEXT("dark forward Illum without Opacity: covers nothing"), FSCMaterialBuilder::ParentPath(Dark.Master, Dark.Blend, Dark.bTwoSided), UnlitMaster);
+        TestTrue(TEXT("glowing forward Illum without Opacity: a glow card"), Unauthored(TEXT("Illum"), false, 0.f, true).bGlowCard);
     }
     {
         // A DisplayScreen without a render-to-texture slot draws its own exported image as before.
