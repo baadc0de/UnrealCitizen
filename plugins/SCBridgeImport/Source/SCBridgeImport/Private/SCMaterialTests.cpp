@@ -1234,8 +1234,30 @@ bool FSCMaterialsTextures::RunTest(const FString&)
     TestTrue(TEXT("rejected before decode"), Rejected.Mips.IsEmpty() && Rejected.Error.Contains(TEXT("RHI limit")));
     FSCTextureLimits Budget; Budget.MaxDimension = 64; Budget.BudgetBytes = FSCTextureImporter::DecodedBytes(2, 1);
     const TArray<FSCDecodedTexture> Batch = FSCTextureImporter::DecodeAll(Source, {{TEXT("bw.png"), ESCTextureRole::Linear}, {TEXT("t.png"), ESCTextureRole::Color}}, Budget);
-    TestTrue(TEXT("first texture within budget"), Batch.Num() == 2 && Batch[0].Error.IsEmpty() && Batch[0].Mips.Num() == 2);
-    TestTrue(TEXT("second texture over the aggregate budget"), Batch.Num() == 2 && Batch[1].Mips.IsEmpty() && Batch[1].Error.Contains(TEXT("budget")));
+    TestTrue(TEXT("over the aggregate budget the textures lose resolution"), Batch.Num() == 2 && Batch[0].Error.IsEmpty() && Batch[1].Error.IsEmpty() &&
+        Batch[0].SkipMips == 1 && Batch[1].SkipMips == 2 && Batch[0].UploadBytes() + Batch[1].UploadBytes() <= Budget.BudgetBytes);
+    Budget.BudgetBytes = 4;
+    const TArray<FSCDecodedTexture> Tiny = FSCTextureImporter::DecodeAll(Source, {{TEXT("bw.png"), ESCTextureRole::Linear}, {TEXT("t.png"), ESCTextureRole::Color}}, Budget);
+    TestTrue(TEXT("over it with one texel each: the first ones only"), Tiny.Num() == 2 && Tiny[0].Error.IsEmpty() && Tiny[1].Mips.IsEmpty() && Tiny[1].Error.Contains(TEXT("budget")));
+    // Which mips are left out: the largest texture's next one, until the sum fits; blocks keep sides that are multiples of 4.
+    const auto Chain = [](int32 W, int32 H, int32 Count, bool bBlocks)
+    {
+        FSCTextureMips T; T.Width = W; T.Height = H; T.bBlocks = bBlocks;
+        for (int32 I = 0; I < Count; ++I) T.Bytes.Add(int64(FMath::Max(1, W >> I)) * FMath::Max(1, H >> I));
+        return T;
+    };
+    const TArray<FSCTextureMips> Three = {Chain(64, 64, 3, true), Chain(256, 256, 3, true), Chain(128, 128, 3, true)}; // 5376 + 86016 + 21504 bytes
+    TestEqual(TEXT("within the budget nothing is left out"), FSCTextureImporter::MipsToLeaveOut(Three, 112896), TArray<int32>{0, 0, 0});
+    TestEqual(TEXT("one byte over: the largest one's top mip"), FSCTextureImporter::MipsToLeaveOut(Three, 112895), TArray<int32>{0, 1, 0});
+    TestEqual(TEXT("then the first of the largest that are left"), FSCTextureImporter::MipsToLeaveOut(Three, 40000), TArray<int32>{0, 2, 0});
+    TestEqual(TEXT("the last mip stays"), FSCTextureImporter::MipsToLeaveOut(Three, 0), TArray<int32>{2, 2, 2});
+    const TArray<FSCTextureMips> Odd = {Chain(24, 24, 4, true), Chain(24, 24, 4, false)};
+    TestEqual(TEXT("blocks keep sides that are multiples of 4"), FSCTextureImporter::MipsToLeaveOut(Odd, 0), TArray<int32>{1, 3});
+    // The budget is the drawing host's: a prepared level has every texture, whatever card it is prepared on.
+    TestEqual(TEXT("the viewer's budget is a third of the card"), FSCTextureLimits::ImportBudget(24ll << 30, false), 8ll << 30);
+    TestEqual(TEXT("never less than the default"), FSCTextureLimits::ImportBudget(2ll << 30, false), FSCTextureLimits().BudgetBytes);
+    TestEqual(TEXT("a card of unknown size has the default"), FSCTextureLimits::ImportBudget(-1, false), FSCTextureLimits().BudgetBytes);
+    TestEqual(TEXT("the preparation has none"), FSCTextureLimits::ImportBudget(2ll << 30, true), int64(MAX_int64));
     FSCDecodedTexture Missing;
     TestFalse(TEXT("missing file reports"), FSCTextureImporter::Decode(Source, {TEXT("none.png"), ESCTextureRole::Linear}, Missing));
     UPackage* Outer = GetTransientPackage();
@@ -1362,6 +1384,11 @@ bool FSCMaterialsDdsTextures::RunTest(const FString&)
         TestEqual(TEXT("texture mips"), T->GetNumMips(), 2);
         TestFalse(TEXT("texture linear"), T->SRGB);
     }
+    AsColor.SkipMips = 1;
+    TestEqual(TEXT("uploads the blocks of the mips that are left"), AsColor.UploadBytes(), int64(16));
+    UTexture2D* Reduced = FSCTextureImporter::Create(MoveTemp(AsColor), GetTransientPackage());
+    if (TestNotNull(TEXT("reduced texture"), Reduced))
+        TestTrue(TEXT("a reduced texture begins with its second mip"), Reduced->GetSizeX() == 4 && Reduced->GetSizeY() == 4 && Reduced->GetNumMips() == 1);
     UTexture2D* C = FSCTextureImporter::Create(MoveTemp(Color), GetTransientPackage());
     if (TestNotNull(TEXT("BC1 texture"), C)) { TestEqual(TEXT("texture DXT1"), int32(C->GetPixelFormat()), int32(PF_DXT1)); TestTrue(TEXT("texture sRGB"), C->SRGB); }
     return true;

@@ -122,6 +122,7 @@ bool FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warni
         if (!D.Error.IsEmpty()) { ++TextureStats.Failed; Warnings.Add(D.Key.Path + TEXT(": ") + D.Error); continue; }
         if (!SampledKeys.Contains(D.Key)) continue; // mean-only: resolved in Decode
         TextureStats.Bytes += D.UploadBytes();
+        TextureStats.Reduced += D.SkipMips > 0;
         const FSCTextureKey Key = D.Key;
         if (UTexture2D* T = FSCTextureImporter::Create(MoveTemp(D), Vehicle))
         {
