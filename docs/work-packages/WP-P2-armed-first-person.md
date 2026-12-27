@@ -243,7 +243,7 @@ scopes of the same Mannequin fragments, and by the animation-driven IK of the sk
 1. **Data.** The exporter asks the motion queries with the weapon's class tags as well, resolves the scopes that the
    controller gives tags of their own (`motion.overlays`), exports the `.aim` files as clips of poses, and passes on the
    skeleton's rules (`motion.rig`). Fields: the export contract in the StarBreaker submodule.
-2. **Order of a frame.** Body layers, aim pose, head joints, hands' and arms' additive poses, the left hand's target from
+2. **Order of a frame.** Body layers, aim pose, head joints, the weapon's own motion, hands' and arms' additive poses, the left hand's target from
    the weapon's own joint, then the arms. Draw and holster clips sit on the controller's layer 12, between the aim pose
    and the hands' poses. When a draw or holster has ended, its last frame fades over the layer's own blend-out time, and
    a following one covers it over its blend-in time; the grip passes from one weapon to the next with it, and stays the
@@ -252,9 +252,30 @@ scopes of the same Mannequin fragments, and by the animation-driven IK of the sk
 3. **Measure.** In the kit test every weapon of the default loadout is drawn and looked with 45 degrees up and down: both hands are
    within 1.5 cm of their targets (measured: 0.2 mm) and the left hand is at the weapon's `L_IkGripTarget`.
 
-Left for a later step: the weapon's own motion in first person (bob from the walk, sway behind a turn, breathing, the
-pose offsets of a weapon), whose values come from each weapon's `proceduralAnimationRecord`; the wrist's share of a turn
-that the arm cannot reach; the recoil of the torso in third person.
+### The weapon's own motion and the sights (2026-12-27)
+
+1. **Data.** Each weapon's `proceduralAnimationRecord` (`weapons[].motion` in the export): a list of set-ups with the
+   states that they are for (at the eye or not, standing, moving, falling …), each with clips of numbers. For each kind of
+   clip the first set-up counts that fits the state and has one. Three kinds are played (`FSCWeaponMotion`): the weapon's **place** at the hip and
+   at the eye, the **sway** (it trails a turn and a look up or down, dips at the first step, stays to the side while the
+   player walks sideways), and the **bob** (below 3.5 m/s with the walk's own cycle, above on its own clock).
+2. **Where it acts.** The result moves one joint, `CustomAim` below the camera joint, after the aim pose and before the
+   arms are solved: the weapon and both hands' targets hang on it, so the hands stay on the weapon.
+3. **The sights.** While aiming, the motion queries carry the tag `ADS` (`states[].overlays_aimed`), which gives the
+   `_iron` aim poses; the weapon's place takes the sight's own offset off, which lays the sight on the view's axis. The way
+   there takes the weapon's `aimAction.zoomTime` times the place's factor, with its authored dip. The eye moves ahead
+   along the view by the sight's place on the weapon plus the weapon's `defaultAdsCameraOffset`, or the `adsCameraOffset` of an attached optic. Nothing of
+   this is a number of ours, and a weapon without an aiming action (the multitool, grenades) cannot be aimed.
+4. **Measure.** Kit test, standing: the sight is within 0.02 cm of the view's axis and 0.01 degrees along it for the sniper rifle, the SMG and
+   the pistol; the medgun is not laid on the axis by its data (0.17 cm, 0.8 degrees). The eye is 20, 10, 42 and 25 cm behind the sight. In the
+   viewer the same holds for looking 45 degrees up and down and crouched. Walking, the pistol moves 0.8 cm to either side at the hip and 0.03 cm at the eye.
+
+A sprint in first person shows no weapon most of the time: the game's data leave the aim layers empty then, and the weapon is where the
+body's sprint clip carries it. This was compared with the data, not with a recording of the game.
+
+Left for a later step: breathing (about 4 mm at the hip and 0.4 mm at the eye when rested); the push after a turn has ended, which only the
+sniper rifle has among these weapons; the lean, and the raise in front of a wall or a friend; the wrist's share of a turn that the arm cannot
+reach; the recoil of the torso in third person.
 
 ### P2b round 2 status (look and correctness; evidence in `viewer/verification/WP-P2.md` "Round 2")
 

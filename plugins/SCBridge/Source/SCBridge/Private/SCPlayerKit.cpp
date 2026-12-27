@@ -93,12 +93,16 @@ FSCMotionOverlay ParseOverlay(const FObj& Entry)
     Out.FirstLayer = int32(Num(Entry, TEXT("first_layer"), 0));
     Out.Layers = ParseLayers(Entry);
     for (const auto& V : Arr(Entry, TEXT("procedurals")))
-        if (V->Type == EJson::Object && Str(V->AsObject(), TEXT("type")) == TEXT("IKLayerWeight"))
+    {
+        const FString Type = V->Type == EJson::Object ? Str(V->AsObject(), TEXT("type")) : FString();
+        Out.bAimBlend |= Type == TEXT("WeaponADSBlend");
+        if (Type == TEXT("IKLayerWeight"))
         {
             Out.WeightJoint = Parameter(V->AsObject(), TEXT("ControlJoint"));
             Out.WeightLayer = FCString::Atoi(*Parameter(V->AsObject(), TEXT("ScopeLayer")));
             Out.bInvertWeight = Parameter(V->AsObject(), TEXT("Invert")).ToBool();
         }
+    }
     return Out;
 }
 FSCPoseRig ParsePoseRig(const FObj& Rig)
@@ -121,6 +125,7 @@ FSCPoseRig ParsePoseRig(const FObj& Rig)
     for (const auto& V : Arr(Rig, TEXT("grips")))
         if (const FObj G = V->Type == EJson::Object ? V->AsObject() : FObj())
             Out.Grips.Add({Str(G, TEXT("weapon_joint")), Strings(G, TEXT("helpers")), Strings(G, TEXT("targets"))});
+    Out.CarrierJoint = Str(Rig, TEXT("weapon_motion_joint"));
     return Out;
 }
 } // namespace
@@ -300,6 +305,7 @@ bool FSCPlayerKit::Parse(const FString& SceneJson, const FString& PackageDir, FS
         {
             Weapon.HandGripHelper = GripHelper(Obj(Grips[0]->AsObject(), TEXT("handGrip")));
         }
+        Weapon.Motion = FSCWeaponMotionSet::Parse(Obj(W, TEXT("motion")));
         for (const auto& A : Arr(W, TEXT("fire_actions")))
         {
             if (A->Type != EJson::Object) continue;
@@ -395,12 +401,14 @@ bool FSCPlayerKit::Parse(const FString& SceneJson, const FString& PackageDir, FS
         }
         for (const auto& OV : Arr(S, TEXT("overlays")))
             State.Overlays.Add(int32(OV->AsNumber()));
+        for (const auto& OV : Arr(S, TEXT("overlays_aimed")))
+            State.OverlaysAimed.Add(int32(OV->AsNumber()));
         Out.States.Add(MoveTemp(State));
     }
     for (const auto& V : Arr(Motion, TEXT("overlays")))
         Out.Overlays.Add(ParseOverlay(V->Type == EJson::Object ? V->AsObject() : FObj()));
     for (FSCMotionState& State : Out.States)
-        State.Overlays.RemoveAll([&](int32 I) { return !Out.Overlays.IsValidIndex(I); });
+        for (TArray<int32>* List : {&State.Overlays, &State.OverlaysAimed}) List->RemoveAll([&](int32 I) { return !Out.Overlays.IsValidIndex(I); });
     Out.PoseRig = ParsePoseRig(Obj(Motion, TEXT("rig")));
     for (const auto& V : Arr(Player, TEXT("blend_spaces")))
     {

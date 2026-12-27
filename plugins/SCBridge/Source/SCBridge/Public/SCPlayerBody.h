@@ -96,11 +96,13 @@ public:
     int32 GetShots() const;
 
     // Aim down sights (first person, weapon armed).
-    /** Hold to aim. First person with an armed weapon: its sight line comes onto the view axis over AimSeconds;
-     *  released (or holstering, third person) it returns to the clip's own pose. */
+    /** Hold to aim. An armed weapon with an aiming action of its own comes to the eye as its data says (FSCWeaponMotion);
+     *  released, or put away, it returns to the hip. */
     void SetAiming(bool bOn);
     bool IsAimRequested() const { return bAimRequested; }
-    /** Aim weight applied this frame: 0 = the clip's pose, 1 = sight on the view axis (eased). */
+    /** The drawn weapon is at the eye or on its way there. */
+    bool IsAiming() const;
+    /** How far the weapon is on its way to the eye: 0 = hip, 1 = its aiming time has passed (eased). */
     float GetAimAlpha() const { return AimAlpha; }
     /** World frame of the drawn weapon's sight line (X along the line toward the target, Z up); false when no
      *  weapon is in hand or it has no sight helper. Source: "<owner entity>/<helper>". */
@@ -108,14 +110,9 @@ public:
     /** Depth-of-field focal distance (cm) and f-stop applied to the camera this frame (0: no player DoF). */
     float GetFocusDistance() const { return FocusDistance; }
     float GetFocusFStop() const { return FocusFStop; }
-    /** Hip -> sights time (s). Viewer constant: the weapon's DataCore aimAction.zoomTime is not in the player package. */
-    static constexpr float AimSeconds = 0.25f;
     /** Local re-orientation of an imported sight helper frame: the game's helper axes (+Y along the sight line, +Z up,
      *  as weapons and optics author them) carried through the importer's basis, as X along the line and Z up. */
     static FTransform SightAxes();
-    /** Pure (unit-tested): where the sight frame goes at aim weight Alpha. Alpha 1: origin on the view axis Relief cm
-     *  ahead of the eye, axes = the view (X forward, Z up); Alpha 0: Sight; between: position lerp, rotation slerp. */
-    static FTransform AimTarget(const FTransform& Sight, const FVector& Eye, const FQuat& View, float Relief, float Alpha);
     /** Pure (unit-tested): new local transform of an arm root (local Local under a parent at ParentSpace in component
      *  space, component at ComponentToWorld) so that everything below it moves from Sight to Goal (world frames). */
     static FTransform ArmRootLocal(const FTransform& Local, const FTransform& ParentSpace, const FTransform& ComponentToWorld,
@@ -149,8 +146,10 @@ private:
     FSCAnimatorInput MakeInput(float DeltaSeconds) const;
     /** Leader pose -> leader-pose followers and pose-copy followers (after the aim correction). */
     void PropagatePose();
-    /** First person: ease the aim weight and move the arm roots so the sight frame meets the eye's view axis. */
-    void ApplyAim(const FVector& EyeWorld, float DeltaSeconds);
+    /** Moves the weapon on its way to the eye or back. */
+    void AdvanceAim(float DeltaSeconds);
+    /** The weapon at the eye, and the eye held back by a wall: both arms come along by Shift (world). */
+    void ShiftArms(const FVector& Shift);
     /** The weapon of Slot goes up to the eye, or the one that is there goes down (INDEX_NONE): their sounds, once per change. */
     void SetSights(int32 Slot);
     /** Camera depth of field: aiming, focus on what the view axis hits with only the far field blurred; third person,
@@ -192,13 +191,11 @@ private:
     int32 CameraBone = INDEX_NONE;
     float LastDelta = 0;
     float LastTravelAngle = 0; // unwound, for the +-pi seam
-    /** Sight line of a weapon: a helper frame (X along the line) on the weapon's anchor or on an attachment's anchor,
-     *  and how far behind it the eye sits (cm). */
+    /** Sight line of a weapon: a helper frame (X along the line) on the weapon's anchor or on an attachment's anchor. */
     struct FSight
     {
         TWeakObjectPtr<USceneComponent> Owner;
         FTransform Frame;
-        float Relief = 0;
         FString Source;
     };
     TMap<int32, FSight> Sights; // weapon index -> sight
@@ -208,6 +205,8 @@ private:
     bool bAimRequested = false;
     int32 SightsUp = INDEX_NONE; // the slot of the weapon that is being brought up to the eye, or is there
     float AimLinear = 0, AimAlpha = 0;
+    TOptional<FRotator> LastLook;     // the player's look at the end of the last step, from the vehicle
+    FVector2f LookRate = FVector2f::ZeroVector; // yaw to the left, pitch up, rad/s
     float FocusDistance = 0, FocusFStop = 0;
     bool bNearFieldSharp = false;
     float SavedForegroundRadius = 0;

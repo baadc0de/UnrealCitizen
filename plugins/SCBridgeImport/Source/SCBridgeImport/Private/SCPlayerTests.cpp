@@ -21,8 +21,10 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/CollisionProfile.h"
 #include "Camera/CameraComponent.h"
+#include "Dom/JsonObject.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
@@ -30,6 +32,9 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "SCSkeletonBuilder.h"
+#include "SCWeaponMotion.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -348,6 +353,9 @@ bool FSCPlayerPoseLayers::RunTest(const FString&)
     Blend.PosTimes = {0};
     Blend.Pos = {FVector3f(RightAxis * 100)};
     Aim->Tracks = {Spine, Blend};
+    TSharedRef<FSCPlayerClip> Sights = MakeShared<FSCPlayerClip>(*Aim);
+    Sights->Name = TEXT("sights");
+    Sights->Tracks[1].Pos = {FVector3f(RightAxis * 200)};
     Hands->Name = TEXT("hands");
     Hands->bAdditive = true;
     FSCPlayerClip::FTrack Move;
@@ -375,12 +383,15 @@ bool FSCPlayerPoseLayers::RunTest(const FString&)
     Kit.Overlays[0].WeightJoint = TEXT("Blend");
     Overlay(TEXT("Idle"), TEXT("Aim"), 10, TEXT("aim"), false);
     Overlay(TEXT("Move"), TEXT("Aim"), 10, TEXT("aim"), false);
+    Overlay(TEXT("Idle"), TEXT("Aim"), 10, TEXT("sights"), false);
+    Kit.Overlays[3].bAimBlend = true;
     FSCMotionState State;
     State.Overlays = {1, 0, 2};
+    State.OverlaysAimed = {3, 0};
     FSCPoseLayers Layers;
-    Layers.Init(Kit, {{TEXT("aim"), Aim}, {TEXT("hands"), Hands}}, Bones, Parents, Rest);
+    Layers.Init(Kit, {{TEXT("aim"), Aim}, {TEXT("hands"), Hands}, {TEXT("sights"), Sights}}, Bones, Parents, Rest);
     auto Look = [&](const TArray<FTransform>& Pose) { return FSCPoseLayers::ComponentSpace(Parents, Pose, 2).GetRotation().RotateVector(ForwardAxis); };
-    Layers.Advance(&State, TEXT("Idle"), 0);
+    Layers.Advance(&State, TEXT("Idle"), {}, 0);
     TestEqual(TEXT("the first state plays at once"), Layers.AimWeight(), 1.f);
     for (const FRotator& Wanted : {FRotator(0, 0, 0), FRotator(40, 0, 0), FRotator(-60, 0, 0), FRotator(0, 45, 0)})
     {
@@ -399,14 +410,28 @@ bool FSCPlayerPoseLayers::RunTest(const FString&)
     TArray<FTransform> Pose = Rest;
     Layers.Apply(14, MAX_int32, FVector::ForwardVector, Pose);
     TestTrue(TEXT("weight joint at rest: no hands"), Pose[0].GetTranslation().IsNearlyZero());
-    Layers.Advance(&State, TEXT("Move"), 0.1f);
+    Layers.Advance(&State, TEXT("Move"), {}, 0.1f);
     TestEqual(TEXT("the same clip in another fragment goes on"), Layers.AimWeight(), 1.f);
-    Layers.Advance(nullptr, NAME_None, 0.1f);
+    Layers.Advance(nullptr, NAME_None, {}, 0.1f);
     TestTrue(TEXT("nothing to play: it fades over its blend"), FMath::IsNearlyEqual(Layers.AimWeight(), 0.5f, 1e-3f));
-    Layers.Advance(nullptr, NAME_None, 0.2f);
+    Layers.Advance(nullptr, NAME_None, {}, 0.2f);
     TestEqual(TEXT("... and is gone"), Layers.AimWeight(), 0.f);
-    Layers.Advance(&State, TEXT("Idle"), 0.05f);
+    Layers.Advance(&State, TEXT("Idle"), {}, 0.05f);
     TestTrue(TEXT("back: it blends in"), FMath::IsNearlyEqual(Layers.AimWeight(), 0.25f, 1e-3f));
+    Layers.Advance(&State, TEXT("Idle"), {}, 1);
+    // To the sights and back in the weapon's own time; what is left of the way when it turns round. The progress is the one
+    // after the frame, as the body has it.
+    auto Beside = [&] {
+        TArray<FTransform> Now = Rest;
+        Layers.Apply(10, 10, FVector::ForwardVector, Now);
+        return Now[3].GetTranslation() | RightAxis;
+    };
+    Layers.Advance(&State, TEXT("Idle"), {true, 0.4f, 0.25f}, 0.1f);
+    TestTrue(FString::Printf(TEXT("a quarter of the way to the sights (%.2f)"), Beside()), FMath::IsNearlyEqual(Beside(), 125.0, 0.1));
+    Layers.Advance(&State, TEXT("Idle"), {true, 0.4f, 1}, 0.3f);
+    TestTrue(FString::Printf(TEXT("at the sights (%.2f)"), Beside()), FMath::IsNearlyEqual(Beside(), 200.0, 0.1));
+    Layers.Advance(&State, TEXT("Idle"), {false, 0.4f, 0.25f}, 0.1f);
+    TestTrue(FString::Printf(TEXT("half of the way back (%.2f)"), Beside()), FMath::IsNearlyEqual(Beside(), 150.0, 0.1));
     return true;
 }
 
@@ -499,23 +524,168 @@ bool FSCPlayerFirstPersonScale::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerWeaponMotion, "SCBridge.Player.WeaponMotion", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlayerWeaponMotion::RunTest(const FString&)
+{
+    // The numbers are the test's own, of the size a pistol has; what they must give was worked out from the rules by hand
+    // and by a separate simulation.
+    const FString Sway = TEXT(R"({"__type":"WeaponProceduralClipSway","easeFactorInc":4,"easeFactorDec":10,"velocityInterpolationMultiplier":1.2,
+        "velocityLowPassFilter":25,"accelerationSmoothing":0.6,"accelerationFrontAugmentation":9,"lockStrafeRot":true,"verticalVelocityScale":-0.2,
+        "lookOffset":{"x":5,"y":3},"horizLookRot":{"x":0,"y":-15,"z":3},"vertLookRot":{"x":4,"y":0,"z":0},"strafeOffset":{"x":0.4,"y":0.4,"z":0.6},
+        "sideStrafeRot":{"x":0,"y":4,"z":0},"frontStrafeRot":{"x":3,"y":0,"z":0}})");
+    const FString Bob = TEXT(R"({"__type":"WeaponProceduralClipHandsOverlay","amplitude":0.88,"maxDistance":1,"frequency":5,"minSpeed":0.2,"maxSpeed":3.4,
+        "minTimeModifier":0.4,"rotation":{"x":145,"y":0,"z":0},"vDisplacementRotation":{"x":0,"y":90,"z":-135}})");
+    auto Pose = [](const TCHAR* Position, bool bSight, const TCHAR* Hand = TEXT("RightHand")) {
+        return FString::Printf(TEXT(R"({"__type":"WeaponProceduralClipPose","poseType":"%s","position":%s,"rotation":{"x":0,"y":0,"z":0},"useAimHelperOffset":%s,
+            "zoomTransitionTimeMultiplier":1.5,"blendTime":1,"interpolationCurves":{"positonCurves":{"xMaxValue":0,"yMaxValue":-0.03,"zMaxValue":0,"curves":{
+            "yCurve":{"points":[{"x":0,"y":0},{"x":0,"y":0},{"x":0.2,"y":0},{"x":0.3,"y":1},{"x":0.5,"y":1},{"x":0.7,"y":1},{"x":0.8,"y":0},{"x":1,"y":0},{"x":1,"y":0}]}}}}})"),
+            Hand, Position, bSight ? TEXT("true") : TEXT("false"));
+    };
+    const FString Text = FString::Printf(TEXT(R"({"aim_seconds":0.2,"eye_offset":{"x":0,"y":-0.12,"z":0},"setups":[
+        {"filters":{"AimStanceState":"ADS","MotionSpeed":"Idle"},"clips":[{"__type":"WeaponProceduralClipSway","easeFactorInc":1}]},
+        {"filters":{"AimStanceState":"ADS"},"clips":[%s,%s]},
+        {"filters":{"State":"Fall"},"clips":[{"__type":"WeaponProceduralClipRaise"}]},
+        {"filters":{},"clips":[%s,%s,%s]}]})"), *Pose(TEXT(R"({"x":0,"y":-0.08,"z":0.1})"), true, TEXT("LeftHand")), *Pose(TEXT(R"({"x":0,"y":-0.08,"z":0.1})"), true),
+        *Pose(TEXT(R"({"x":0,"y":0,"z":0})"), false), *Sway, *Bob);
+    TSharedPtr<FJsonObject> Json;
+    if (!TestTrue(TEXT("test record parses"), FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Json) && Json)) return false;
+    const FSCWeaponMotionSet Set = FSCWeaponMotionSet::Parse(Json);
+    if (!TestEqual(TEXT("set-ups with something we play"), Set.Setups.Num(), 3)) return false;
+    // Which set-up counts: for each kind the first that fits and has one.
+    const FSCWeaponMotionSet::FPose* P;
+    const FSCWeaponMotionSet::FSway* S;
+    const FSCWeaponMotionSet::FBob* B;
+    const TMap<FString, FString> Hip = {{TEXT("MotionSpeed"), TEXT("Movement")}}, Eye = {{TEXT("MotionSpeed"), TEXT("Idle")}, {TEXT("AimStanceState"), TEXT("ADS")}};
+    Set.Find(Hip, P, S, B);
+    TestTrue(TEXT("hip: everything from the last"), P == &Set.Setups[2].Pose[0] && S == &Set.Setups[2].Sway[0] && B == &Set.Setups[2].Bob[0]);
+    Set.Find(Eye, P, S, B);
+    TestTrue(TEXT("eye: the sway of the first, the pose of the second, the bob of the last"),
+             P == &Set.Setups[1].Pose[0] && S == &Set.Setups[0].Sway[0] && B == &Set.Setups[2].Bob[0]);
+    // The eye at the sights: behind them by the weapon's offset, from the head it looks out of at the hip.
+    TestTrue(TEXT("at the hip the eye is at home"), FSCWeaponMotion::EyeShift(Set, FVector(0.01, 0.05, 0.06), 0).IsNearlyZero());
+    TestTrue(TEXT("at the sights it is behind them"), FSCWeaponMotion::EyeShift(Set, FVector(0.01, 0.05, 0.06), 1).Equals(FVector(-7, 0, 0), 1e-4));
+    // The curve: its keys, level at its top.
+    const FSCWeaponMotionSet::FCurve& Curve = Set.Setups[2].Pose[0].PositionCurves[1];
+    TestTrue(TEXT("curve"), FMath::IsNearlyZero(Curve.At(0)) && FMath::IsNearlyEqual(Curve.At(0.5f), 1.f, 1e-4f) && FMath::IsNearlyZero(Curve.At(1)) &&
+                                FMath::IsNearlyEqual(Curve.At(0.25f), 0.5f, 1e-3f));
+    // Axes: in the game's a positive turn about X lifts the muzzle; the joint of the imported skeleton moves the same way.
+    TestTrue(TEXT("+X lifts the muzzle"), FSCWeaponMotion::Turn(FVector(5, 0, 0)).RotateVector(FVector(0, 1, 0)).Z > 0.08);
+    const FTransform Offset(FSCWeaponMotion::Turn(FVector(10, -20, 30)), FVector(0.1, 0.2, -0.3));
+    const FVector Muzzle(0.02, 0.4, 0.05), InJoint = FSCWeaponMotion::ToJoint(FTransform(Muzzle)).GetTranslation();
+    TestTrue(TEXT("a place there and back"), FSCWeaponMotion::ToGame(InJoint).Equals(Muzzle, 1e-6));
+    TestTrue(TEXT("a joint is turned and moved as the game's"),
+             FSCWeaponMotion::ToGame(FSCWeaponMotion::ToJoint(Offset).TransformPosition(InJoint)).Equals(Offset.TransformPosition(Muzzle), 1e-6));
+    auto Cm = [](const FSCWeaponMotion& M) { return M.Native().GetTranslation() * 100; };
+    auto Ahead = [](const FSCWeaponMotion& M) { return M.Native().GetRotation().RotateVector(FVector(0, 1, 0)); };
+    constexpr float Dt = 1.f / 60;
+    FSCWeaponMotion::FInput In;
+    In.DeltaSeconds = Dt;
+    In.State = Hip;
+    // The kick of a first step ahead: back and down, the muzzle up; gone while the walk goes on.
+    {
+        FSCWeaponMotion M;
+        M.Advance(&Set, In);
+        In.Move = FVector2f(0, 1);
+        double Lowest = 0;
+        for (int32 Frame = 1; Frame <= 60; ++Frame)
+        {
+            M.Advance(&Set, In);
+            Lowest = FMath::Min(Lowest, Cm(M).Z);
+            if (Frame != 12) continue;
+            TestTrue(FString::Printf(TEXT("0.2 s after the first step (%.2f, %.2f, %.2f)"), Cm(M).X, Cm(M).Y, Cm(M).Z), Cm(M).Equals(FVector(0, -0.34, -0.51), 0.03));
+            TestTrue(TEXT("... muzzle up"), FMath::IsNearlyEqual(FMath::RadiansToDegrees(FMath::Asin(Ahead(M).Z)), 2.54, 0.15));
+        }
+        TestTrue(TEXT("the kick has passed"), Cm(M).Size() < 0.02 && Lowest > -0.6);
+        In.Move = FVector2f(1, 0);
+        for (int32 Frame = 0; Frame < 60; ++Frame) M.Advance(&Set, In);
+        TestTrue(FString::Printf(TEXT("to the side it is held (%s)"), *Cm(M).ToCompactString()), Cm(M).Equals(FVector(-0.4, 0, -0.6), 0.03));
+        In.Move = FVector2f::ZeroVector;
+    }
+    // Turning: nothing below the dead rate, everything at 3 rad/s; the weapon stays behind the view.
+    for (const TPair<float, float>& Rate : {TPair<float, float>(0.15f, 0.f), {3.f, 1.f}, {-3.f, -1.f}})
+    {
+        FSCWeaponMotion M;
+        In.YawRate = Rate.Key;
+        for (int32 Frame = 0; Frame < 120; ++Frame) M.Advance(&Set, In);
+        TestTrue(FString::Printf(TEXT("turning at %.2f rad/s (%s)"), Rate.Key, *M.Describe()), Cm(M).Equals(FVector(5 * Rate.Value, 0, 0), 0.05));
+        TestTrue(TEXT("... with its angles"), M.Native().GetRotation().AngularDistance(FSCWeaponMotion::Turn(FVector(0, -15, 3) * Rate.Value)) < 0.01);
+        In.YawRate = 0;
+        for (int32 Frame = 0; Frame < 60; ++Frame) M.Advance(&Set, In);
+        TestTrue(TEXT("... and back"), M.Native().Equals(FTransform::Identity, 1e-3));
+    }
+    // Put away in the middle of a turn and drawn again by a player who walks straight on: it moves as one that is drawn for
+    // the first time, with nothing left of the turn, and the walk is not a first step.
+    {
+        FSCWeaponMotion M, First;
+        In.YawRate = 3;
+        In.Move = FVector2f(1, 0);
+        for (int32 Frame = 0; Frame < 60; ++Frame) M.Advance(&Set, In);
+        TestTrue(TEXT("in the turn"), Cm(M).Size() > 4);
+        In.YawRate = 0;
+        In.Move = FVector2f(0, 1);
+        for (int32 Frame = 0; Frame < 60; ++Frame)
+            for (FSCWeaponMotion* Each : {&M, &First}) Each->Advance(nullptr, In);
+        double Apart = 0, Turned = 0;
+        for (int32 Frame = 0; Frame < 60; ++Frame)
+        {
+            for (FSCWeaponMotion* Each : {&M, &First}) Each->Advance(&Set, In);
+            Apart = FMath::Max(Apart, FVector::Dist(Cm(M), Cm(First)));
+            Turned = FMath::Max(Turned, double(M.Native().GetRotation().GetAngle()));
+        }
+        TestTrue(FString::Printf(TEXT("drawn again: as if for the first time (%.4f cm apart, %.4f rad)"), Apart, Turned), Apart < 1e-3 && Turned < 1e-3);
+        In.Move = FVector2f::ZeroVector;
+    }
+    // The bob goes with the walk: once from side to side and twice up in a cycle, and none without steps.
+    {
+        FSCWeaponMotion M;
+        In.Velocity = FVector(0, 2, 0);
+        FVector Low(1e3), High(-1e3), Quarter = FVector::ZeroVector;
+        for (int32 Frame = 0; Frame < 180; ++Frame)
+        {
+            In.Cycle = float(Frame % 60) / 60;
+            M.Advance(&Set, In);
+            if (Frame < 120) continue;
+            Low = Low.ComponentMin(Cm(M));
+            High = High.ComponentMax(Cm(M));
+            if (Frame == 135) Quarter = Cm(M);
+        }
+        TestTrue(FString::Printf(TEXT("bob from %s to %s"), *Low.ToCompactString(), *High.ToCompactString()),
+                 Low.Equals(FVector(-0.51, 0, 0.15), 0.04) && High.Equals(FVector(0.51, 0, 0.45), 0.04));
+        TestTrue(FString::Printf(TEXT("a quarter into the cycle (%s)"), *Quarter.ToCompactString()), Quarter.Equals(FVector(0.43, 0, 0.39), 0.05));
+        In.Velocity = FVector::ZeroVector;
+        In.Cycle = -1;
+        for (int32 Frame = 0; Frame < 60; ++Frame) M.Advance(&Set, In);
+        TestTrue(TEXT("standing: none"), Cm(M).Size() < 0.01);
+    }
+    // To the eye: in 1.5 times the aiming time, the sight on the view's axis, over the curve's dip; turned round on the way
+    // it goes back from where it is; put away, it goes.
+    {
+        FSCWeaponMotion M;
+        In.Sight = FVector(0.01, 0.2, 0.06);
+        M.Advance(&Set, In);
+        TestTrue(TEXT("a weapon starts at the hip"), Cm(M).IsNearlyZero(1e-6));
+        In.State = Eye;
+        for (int32 Frame = 0; Frame < 9; ++Frame) M.Advance(&Set, In);
+        TestTrue(FString::Printf(TEXT("half of the way (%s)"), *Cm(M).ToCompactString()), Cm(M).Equals(FVector(-0.5, -7, 2), 0.01));
+        In.State = Hip;
+        const FVector Turned = Cm(M);
+        M.Advance(&Set, In);
+        TestTrue(TEXT("turned round: no jump"), FVector::Dist(Cm(M), Turned) < 4);
+        In.State = Eye;
+        for (int32 Frame = 0; Frame < 20; ++Frame) M.Advance(&Set, In);
+        TestTrue(FString::Printf(TEXT("at the eye (%s)"), *Cm(M).ToCompactString()), Cm(M).Equals(FVector(-1, -8, 4), 1e-3));
+        for (int32 Frame = 0; Frame < 6; ++Frame) M.Advance(nullptr, In);
+        TestTrue(TEXT("put away: on its way"), Cm(M).Size() > 1 && Cm(M).Size() < 8);
+        for (int32 Frame = 0; Frame < 10; ++Frame) M.Advance(nullptr, In);
+        TestTrue(TEXT("put away: gone"), Cm(M).IsNearlyZero(1e-3));
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerAimPose, "SCBridge.Player.AimPose", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCPlayerAimPose::RunTest(const FString&)
 {
     using B = USCPlayerBodyComponent;
-    // A hip-pose sight frame (canted, low right, aimed off-axis) and an eye looking up and to the left.
-    const FTransform Sight(FRotator(-8, 12, 15).Quaternion(), FVector(30, 18, -25));
-    const FVector Eye(0, 0, 0);
-    const FQuat View = FRotator(10, -20, 0).Quaternion();
-    const FTransform Aligned = B::AimTarget(Sight, Eye, View, 2.f, 1.f);
-    TestTrue(TEXT("aligned: sight origin on the view axis, 2 cm ahead of the eye"), Aligned.GetLocation().Equals(Eye + View.GetForwardVector() * 2, 1e-4));
-    TestTrue(TEXT("aligned: sight line along the view, its up the view's up (no cant)"),
-             Aligned.GetUnitAxis(EAxis::X).Equals(View.GetForwardVector(), 1e-5) && Aligned.GetUnitAxis(EAxis::Z).Equals(View.GetUpVector(), 1e-5));
-    TestTrue(TEXT("weight 0: the clip's own sight frame"), B::AimTarget(Sight, Eye, View, 2.f, 0.f).Equals(Sight, 1e-4));
-    const FTransform Half = B::AimTarget(Sight, Eye, View, 2.f, 0.5f);
-    TestTrue(TEXT("weight 0.5: halfway along the straight path"), Half.GetLocation().Equals((Sight.GetLocation() + Aligned.GetLocation()) / 2, 1e-4));
-    TestTrue(TEXT("weight 0.5: half the rotation"),
-             FMath::IsNearlyEqual(Half.GetRotation().AngularDistance(Sight.GetRotation()), Half.GetRotation().AngularDistance(View), 1e-4));
     // Imported sight helper (the P8-SC's ADS_align under the GLB's Z-up root, metres): X runs along the sight line
     // toward a point straight ahead of it, Z toward a point straight above it.
     {
@@ -537,7 +707,7 @@ bool FSCPlayerAimPose::RunTest(const FString&)
     const FTransform SightInHand(FRotator(2, -4, 1).Quaternion(), FVector(10, -3, 8));
     auto World = [&](const FTransform& Root) { return SightInHand * Hand * Root * Chest * ComponentToWorld; };
     const FTransform Before = World(Clavicle);
-    const FTransform Goal = B::AimTarget(Before, ComponentToWorld.GetLocation() + FVector(0, 0, 160), View, 3.f, 1.f);
+    const FTransform Goal(FRotator(10, -20, 0).Quaternion(), ComponentToWorld.GetLocation() + FVector(3, -1, 161));
     const FTransform After = World(B::ArmRootLocal(Clavicle, Chest, ComponentToWorld, Before, Goal));
     TestTrue(TEXT("arm root correction puts the sight on the goal"), After.Equals(Goal, 1e-3));
     TestTrue(TEXT("identity goal leaves the arm root"), B::ArmRootLocal(Clavicle, Chest, ComponentToWorld, Before, Before).Equals(Clavicle, 1e-4));
@@ -604,6 +774,7 @@ bool FSCPlayerKitRig::RunTest(const FString&)
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     ASCFirstPersonCharacter* C = World->SpawnActor<ASCFirstPersonCharacter>(ASCFirstPersonCharacter::StaticClass(), FTransform(FVector(0, 0, 500)), Params);
     if (!TestNotNull(TEXT("character"), C)) return false;
+    C->GetCharacterMovement()->SetMovementMode(MOVE_Walking); // on its feet: a fall has poses of its own
     TestTrue(TEXT("body attaches"), C->Body->Attach(Kit, Data, Clips, Error));
     TestTrue(TEXT("weapon slots"), C->Body->NumSlots() > 0);
     TestTrue(TEXT("head parts hidden in first person"), C->Body->NumHeadParts() > 0);
@@ -722,40 +893,77 @@ bool FSCPlayerKitRig::RunTest(const FString&)
     TestTrue(TEXT("camera at the camera joint"), FVector::Dist(C->Camera->GetComponentLocation(), C->Body->HeadLocation()) < 5);
     TestEqual(TEXT("no wall in reach: world-space body"), C->Body->GetFirstPersonScale(), 1.f);
     TestFalse(TEXT("no wall in reach: no first-person primitives"), C->Body->AreFirstPersonPrimitivesActive());
+    // Aim down sights: once the weapon has come to the eye its sight line lies on the view axis ahead of the eye; one that
+    // has no aiming action stays where it is.
+    for (int32 Slot = 0; Slot < C->Body->NumSlots(); ++Slot)
+    {
+        C->Body->RequestSlot(Slot);
+        for (int32 Frame = 0; Frame < 300 && C->Body->GetWeaponState() != ESCWeaponState::Armed; ++Frame) C->Body->Step(1.f / 60);
+        for (int32 Frame = 0; Frame < 30; ++Frame) C->Body->Step(1.f / 60);
+        const FSCPlayerWeapon* W = C->Body->SlotWeapon(Slot);
+        FTransform Hip, Sight;
+        FString Source;
+        const bool bSight = C->Body->GetSightFrame(Hip, &Source);
+        const FVector HipEye = C->Camera->GetComponentLocation();
+        IConsoleVariable* Foreground = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DOF.Kernel.MaxForegroundRadius"));
+        C->Body->SetAiming(true);
+        double Farthest = 0;
+        FVector Before = C->Body->GetAnimator().ComponentSpace(C->Body->GetAnimator().Bone(TEXT("RightHand"))).GetLocation();
+        for (int32 Frame = 0; Frame < 90; ++Frame)
+        {
+            C->Body->Step(1.f / 60);
+            const FVector Now = C->Body->GetAnimator().ComponentSpace(C->Body->GetAnimator().Bone(TEXT("RightHand"))).GetLocation();
+            Farthest = FMath::Max(Farthest, FVector::Dist(Now, Before));
+            Before = Now;
+        }
+        TestEqual(TEXT("at the eye, if it can be aimed"), C->Body->GetAimAlpha(), W->Motion.AimSeconds > 0 ? 1.f : 0.f);
+        if (W->Motion.AimSeconds > 0 && bSight && C->Body->GetSightFrame(Sight))
+        {
+            const FVector Axis = C->GetViewRotation().Vector(), Offset = Sight.GetLocation() - C->Camera->GetComponentLocation();
+            const double Ahead = FVector::DotProduct(Offset, Axis), OffAxis = (Offset - Axis * Ahead).Size();
+            const double Angle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Sight.GetUnitAxis(EAxis::X), Axis), -1.0, 1.0)));
+            const FSCWeaponMotionSet::FPose* Pose;
+            const FSCWeaponMotionSet::FSway* Sway;
+            const FSCWeaponMotionSet::FBob* Bob;
+            W->Motion.Find({{TEXT("AimStanceState"), TEXT("ADS")}, {TEXT("MotionSpeed"), TEXT("Idle")}}, Pose, Sway, Bob);
+            AddInfo(FString::Printf(TEXT("%s, sight %s: hip %.1f cm from the eye; aimed %.3f cm off the view axis, %.1f cm ahead, %.3f deg; hand at most %.1f cm in a frame; %s"),
+                                    *W->Entity, *Source, FVector::Dist(Hip.GetLocation(), HipEye), OffAxis, Ahead, Angle, Farthest, *C->Body->Describe()));
+            if (Pose && Pose->bToSight)
+            {
+                TestTrue(TEXT("aimed: sight on the view axis"), OffAxis < 0.1);
+                TestTrue(TEXT("aimed: sight line along the view"), Angle < 0.1);
+            }
+            TestTrue(TEXT("aimed: ahead of the eye, not at the lens"), Ahead > 10);
+            // The eye goes by the sight's place on the weapon and by the data's offset: what is left between them is the weapon's place.
+            const FSCPlayerAnimator& A = C->Body->GetAnimator();
+            const FTransform Held = A.ComponentSpace(A.Bone(TEXT("CustomAim"))).GetRelativeTransform(A.ComponentSpace(A.Bone(TEXT("HeadCam"))));
+            const double Left = (FSCWeaponMotion::ToGame(Held.GetTranslation()).Y - W->Motion.EyeOffset.Y) * 100;
+            TestTrue(FString::Printf(TEXT("aimed: the eye is %.2f cm behind the sight, by the data %.2f"), Ahead, Left), FMath::Abs(Ahead - Left) < 0.2);
+            TestTrue(TEXT("aimed: no jump of the hand"), Farthest < 12);
+            const FVector Shift = C->Camera->GetComponentLocation() - C->Body->HeadLocation();
+            TestTrue(TEXT("aimed: the eye leaves the camera joint along the view only"), Shift.Size() < 20 && FVector::CrossProduct(Shift, Axis).Size() < 0.1);
+            TestTrue(TEXT("aimed: depth of field on"), C->Body->GetFocusFStop() > 0 && C->Camera->PostProcessSettings.bOverride_DepthOfFieldFocalDistance);
+            TestTrue(TEXT("aimed: nothing in front of the focus blurs"), Foreground && Foreground->GetFloat() == 0.f);
+        }
+        C->Body->SetAiming(false);
+        for (int32 Frame = 0; Frame < 90; ++Frame) C->Body->Step(1.f / 60);
+        FTransform Back;
+        if (bSight && C->Body->GetSightFrame(Back))
+        {
+            const double Off = FVector::Dist(Back.GetLocation() - C->Camera->GetComponentLocation(), Hip.GetLocation() - HipEye);
+            TestTrue(FString::Printf(TEXT("released: at the hip again (%.2f cm)"), Off), Off < 2);
+        }
+        TestTrue(TEXT("released: foreground blur radius restored"), Foreground && Foreground->GetFloat() > 0.f);
+        TestEqual(TEXT("released: no aim"), C->Body->GetAimAlpha(), 0.f);
+        TestFalse(TEXT("released: no depth of field override"), C->Camera->PostProcessSettings.bOverride_DepthOfFieldFocalDistance);
+        C->Body->RequestSlot(Slot);
+        for (int32 Frame = 0; Frame < 300 && C->Body->GetWeaponState() != ESCWeaponState::Unarmed; ++Frame) C->Body->Step(1.f / 60);
+    }
     // Weapon drawn, a wall 10 cm ahead of the capsule: the body is scaled toward the eye, then released in third person.
     if (C->Body->NumSlots() > 0)
     {
         C->Body->RequestSlot(0);
         for (int32 Frame = 0; Frame < 300 && C->Body->GetWeaponState() != ESCWeaponState::Armed; ++Frame) C->Body->Step(1.f / 60);
-        // Aim down sights: after the blend the sight line lies on the view axis just ahead of the eye.
-        FTransform Hip, Sight;
-        FString Source;
-        if (C->Body->GetSightFrame(Hip, &Source))
-        {
-            C->Body->SetAiming(true);
-            for (int32 Frame = 0; Frame < 30; ++Frame) C->Body->Step(1.f / 60);
-            TestEqual(TEXT("aimed: full weight"), C->Body->GetAimAlpha(), 1.f);
-            TestTrue(TEXT("aimed: sight frame"), C->Body->GetSightFrame(Sight));
-            const FVector Axis = C->GetViewRotation().Vector(), Offset = Sight.GetLocation() - C->Camera->GetComponentLocation();
-            const double OffAxis = (Offset - Axis * FVector::DotProduct(Offset, Axis)).Size();
-            const double Angle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Sight.GetUnitAxis(EAxis::X), Axis), -1.0, 1.0)));
-            AddInfo(FString::Printf(TEXT("sight %s: hip %.1f cm from the eye; aimed %.3f cm off the view axis, %.1f cm ahead, %.3f deg"), *Source,
-                                    FVector::Dist(Hip.GetLocation(), C->Camera->GetComponentLocation()), OffAxis, FVector::DotProduct(Offset, Axis), Angle));
-            TestTrue(TEXT("aimed: sight origin on the view axis"), OffAxis < 0.1);
-            TestTrue(TEXT("aimed: sight line along the view"), Angle < 0.1);
-            TestTrue(TEXT("aimed: ahead of the eye"), FVector::DotProduct(Offset, Axis) > 0);
-            TestTrue(TEXT("aimed: camera still at the camera joint"), FVector::Dist(C->Camera->GetComponentLocation(), C->Body->HeadLocation()) < 5);
-            TestTrue(TEXT("aimed: depth of field on"), C->Body->GetFocusFStop() > 0 && C->Camera->PostProcessSettings.bOverride_DepthOfFieldFocalDistance);
-            IConsoleVariable* Foreground = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DOF.Kernel.MaxForegroundRadius"));
-            TestTrue(TEXT("aimed: nothing in front of the focus blurs"), Foreground && Foreground->GetFloat() == 0.f);
-            C->Body->SetAiming(false);
-            for (int32 Frame = 0; Frame < 30; ++Frame) C->Body->Step(1.f / 60);
-            TestTrue(TEXT("released: foreground blur radius restored"), Foreground && Foreground->GetFloat() > 0.f);
-            TestEqual(TEXT("released: the clip's pose"), C->Body->GetAimAlpha(), 0.f);
-            TestFalse(TEXT("released: no depth of field override"), C->Camera->PostProcessSettings.bOverride_DepthOfFieldFocalDistance);
-        }
-        else
-            AddWarning(TEXT("slot 1 weapon has no sight helper: aim pose not checked"));
         UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
         AStaticMeshActor* Wall = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(),
             FTransform(FRotator::ZeroRotator, C->GetActorLocation() + C->GetActorForwardVector() * (C->GetCapsuleComponent()->GetScaledCapsuleRadius() + 10 + 50), FVector(1, 4, 4)), Params);

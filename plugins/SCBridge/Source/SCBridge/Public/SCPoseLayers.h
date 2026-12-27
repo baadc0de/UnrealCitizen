@@ -14,8 +14,14 @@ class SCBRIDGE_API FSCPoseLayers
 public:
     void Init(const FSCPlayerKit& Kit, const FSCPlayerClipMap& Clips, const TMap<FString, int32>& Bones, const TArray<int32>& Parents,
               const TArray<FTransform>& RefPose);
+    /** How far the weapon is on its way to the eye when the frame ends, and how long the whole way takes. */
+    struct FAiming
+    {
+        bool bAimed = false;
+        float Seconds = 0, Progress = 0;
+    };
     /** Chooses what every scope plays while the state's Fragment runs, and moves their clocks and blends. */
-    void Advance(const FSCMotionState* State, FName Fragment, float DeltaSeconds);
+    void Advance(const FSCMotionState* State, FName Fragment, const FAiming& Aiming, float DeltaSeconds);
     /** Applies the scopes that start on a skeleton layer from First to Last. Direction: where the player looks, a unit
      *  vector in component space. */
     void Apply(int32 First, int32 Last, const FVector& Direction, TArray<FTransform>& Pose);
@@ -24,6 +30,10 @@ public:
     float AimWeight() const;
     /** Turns the head, its joints in equal shares, until the direction joint looks along Direction. */
     void TurnHead(const FVector& Direction, float Weight, TArray<FTransform>& Pose) const;
+    /** The joint that carries the weapon and the hands' targets (INDEX_NONE: the rig names none). */
+    int32 Carrier() const { return CarrierBone; }
+    /** Where Place, on the weapon in the hand of WeaponJoint, is from the carrier once that arm is at its target. */
+    FTransform OnCarrier(FTransform Place, int32 WeaponJoint, const TArray<FTransform>& Pose) const;
     /** Draws every limb of the rig's list to its target, in the list's order. */
     void DrawLimbs(TArray<FTransform>& Pose);
     /** How far the hands were from their targets after DrawLimbs, the farthest one, cm (-1: none was drawn). */
@@ -51,6 +61,7 @@ private:
         int32 Overlay = INDEX_NONE;
         float Clock = 0, Weight = 0;
         bool bLeaving = false;
+        float FadeSeconds = -1; // below 0: the clip's own
     };
     struct FScope
     {
@@ -84,7 +95,7 @@ private:
     TMap<FName, TArray<FVector2f>> Directions;
     TArray<int32> WeightBones;        // by overlay: its WeightJoint's bone
     TArray<FTransform> Base, Aimed;
-    int32 DirectionBone = INDEX_NONE;
+    int32 DirectionBone = INDEX_NONE, CarrierBone = INDEX_NONE;
     float Error = -1;
     bool bStarted = false;
 };
