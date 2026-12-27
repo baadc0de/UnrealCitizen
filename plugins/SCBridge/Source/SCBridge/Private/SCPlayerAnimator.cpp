@@ -1,5 +1,5 @@
 // FSCPlayerAnimator: body-clip sampling, blend-space weights, fragment cross-fades, additive and one-shot layers,
-// root-motion pin, spine pitch and off-hand two-bone IK. Every name it uses comes from the player block; the only
+// root-motion pin and spine pitch. Every name it uses comes from the player block; the only
 // vocabulary is Mannequin's (fragment ids, stance tags, blend-space parameter names).
 #include "SCPlayerAnimator.h"
 #include "SCClipCatalog.h"
@@ -40,20 +40,6 @@ template <typename T> void Bracket(const TArray<float>& Times, const TArray<T>& 
     A = FMath::Max(0, B - 1);
     const float Span = Times[B] - Times[A];
     Alpha = Span > 0 ? FMath::Clamp((Frame - Times[A]) / Span, 0.f, 1.f) : 0.f;
-}
-FQuat SampleRot(const FSCPlayerClip::FTrack& T, float Frame)
-{
-    int32 A, B;
-    float Alpha;
-    Bracket(T.RotTimes, T.Rot, Frame, A, B, Alpha);
-    return FQuat(FQuat4f::Slerp(T.Rot[A], T.Rot[B], Alpha));
-}
-FVector SamplePos(const FSCPlayerClip::FTrack& T, float Frame)
-{
-    int32 A, B;
-    float Alpha;
-    Bracket(T.PosTimes, T.Pos, Frame, A, B, Alpha);
-    return FVector(FMath::Lerp(T.Pos[A], T.Pos[B], Alpha));
 }
 void BlendInto(TArray<FTransform>& Acc, const TArray<FTransform>& Pose, float Alpha)
 {
@@ -122,6 +108,21 @@ void ComputeCS(const TArray<FTransform>& Local, const TArray<int32>& Parents, TA
 
 // ---------------------------------------------------------------- clips
 
+FQuat FSCPlayerClip::FTrack::RotationAt(float Frame) const
+{
+    int32 A, B;
+    float Alpha;
+    Bracket(RotTimes, Rot, Frame, A, B, Alpha);
+    return FQuat(FQuat4f::Slerp(Rot[A], Rot[B], Alpha));
+}
+FVector FSCPlayerClip::FTrack::PositionAt(float Frame) const
+{
+    int32 A, B;
+    float Alpha;
+    Bracket(PosTimes, Pos, Frame, A, B, Alpha);
+    return FVector(FMath::Lerp(Pos[A], Pos[B], Alpha));
+}
+
 bool FSCPlayerClip::Parse(const FString& Text, TFunctionRef<int32(const FString&)> BoneIndex, FSCPlayerClip& Out, FString& Error)
 {
     Out = FSCPlayerClip();
@@ -145,8 +146,9 @@ bool FSCPlayerClip::Parse(const FString& Text, TFunctionRef<int32(const FString&
     Out.Frames = Out.Duration * Out.Fps;
     Json->TryGetBoolField(TEXT("additive"), Out.bAdditive);
     Json->TryGetBoolField(TEXT("cyclic"), Out.bCyclic);
-    FString Skeleton;
+    FString Skeleton, Directional;
     Json->TryGetStringField(TEXT("source_skeleton_path"), Skeleton);
+    if (Json->TryGetStringField(TEXT("directional"), Directional)) Out.Directional = Directional == TEXT("look") ? EDirectional::Look : EDirectional::Aim;
     const FObj* Bones;
     if (!Json->TryGetObjectField(TEXT("bones"), Bones))
     {
@@ -210,8 +212,8 @@ void FSCPlayerClip::Sample(float Seconds, TArray<FTransform>& Pose) const
     for (const FTrack& T : Tracks)
     {
         if (!Pose.IsValidIndex(T.Bone)) continue;
-        if (!T.Rot.IsEmpty()) Pose[T.Bone].SetRotation(SampleRot(T, Frame));
-        if (!T.Pos.IsEmpty()) Pose[T.Bone].SetTranslation(SamplePos(T, Frame));
+        if (!T.Rot.IsEmpty()) Pose[T.Bone].SetRotation(T.RotationAt(Frame));
+        if (!T.Pos.IsEmpty()) Pose[T.Bone].SetTranslation(T.PositionAt(Frame));
     }
 }
 FTransform FSCPlayerClip::SampleBone(int32 Bone, float Seconds, const FTransform& Base) const
@@ -220,8 +222,8 @@ FTransform FSCPlayerClip::SampleBone(int32 Bone, float Seconds, const FTransform
     const FTrack* Track = Tracks.FindByPredicate([Bone](const FTrack& T) { return T.Bone == Bone; });
     if (!Track) return Result;
     const float Frame = FMath::Clamp(Seconds * Fps, 0.f, Frames);
-    if (!Track->Pos.IsEmpty()) Result.SetTranslation(SamplePos(*Track, Frame));
-    if (!Track->Rot.IsEmpty()) Result.SetRotation(SampleRot(*Track, Frame));
+    if (!Track->Pos.IsEmpty()) Result.SetTranslation(Track->PositionAt(Frame));
+    if (!Track->Rot.IsEmpty()) Result.SetRotation(Track->RotationAt(Frame));
     return Result;
 }
 void FSCPlayerClip::Overlay(float Seconds, float Alpha, TArray<FTransform>& Pose) const
@@ -231,8 +233,8 @@ void FSCPlayerClip::Overlay(float Seconds, float Alpha, TArray<FTransform>& Pose
     for (const FTrack& T : Tracks)
     {
         if (!Pose.IsValidIndex(T.Bone)) continue;
-        if (!T.Rot.IsEmpty()) Pose[T.Bone].SetRotation(FQuat::Slerp(Pose[T.Bone].GetRotation(), SampleRot(T, Frame), Alpha).GetNormalized());
-        if (!T.Pos.IsEmpty()) Pose[T.Bone].SetTranslation(FMath::Lerp(Pose[T.Bone].GetTranslation(), SamplePos(T, Frame), double(Alpha)));
+        if (!T.Rot.IsEmpty()) Pose[T.Bone].SetRotation(FQuat::Slerp(Pose[T.Bone].GetRotation(), T.RotationAt(Frame), Alpha).GetNormalized());
+        if (!T.Pos.IsEmpty()) Pose[T.Bone].SetTranslation(FMath::Lerp(Pose[T.Bone].GetTranslation(), T.PositionAt(Frame), double(Alpha)));
     }
 }
 void FSCPlayerClip::ApplyAdditive(float Seconds, float Alpha, TArray<FTransform>& Pose) const
@@ -244,10 +246,10 @@ void FSCPlayerClip::ApplyAdditive(float Seconds, float Alpha, TArray<FTransform>
         if (!Pose.IsValidIndex(T.Bone)) continue;
         if (!T.Rot.IsEmpty())
         {
-            const FQuat Delta = FQuat::Slerp(FQuat::Identity, SampleRot(T, Frame), Alpha);
+            const FQuat Delta = FQuat::Slerp(FQuat::Identity, T.RotationAt(Frame), Alpha);
             Pose[T.Bone].SetRotation((Delta * Pose[T.Bone].GetRotation()).GetNormalized()); // parent-space delta on the base
         }
-        if (!T.Pos.IsEmpty()) Pose[T.Bone].AddToTranslation(SamplePos(T, Frame) * Alpha);
+        if (!T.Pos.IsEmpty()) Pose[T.Bone].AddToTranslation(T.PositionAt(Frame) * Alpha);
     }
 }
 
@@ -452,6 +454,7 @@ bool FSCPlayerAnimator::Init(const FSCPlayerKit& InKit, const FReferenceSkeleton
     Pose = RefPose;
     Sources.Reset();
     OneShot = FOneShot();
+    Layers.Init(*Kit, Clips, BoneIndex, Parents, RefPose);
     return true;
 }
 int32 FSCPlayerAnimator::Bone(const FString& Name) const
@@ -669,10 +672,43 @@ void FSCPlayerAnimator::Tick(const FSCAnimatorInput& Input)
             if (L.bAdditive)
                 if (const FSCPlayerClip* C = Clip(L.Clip))
                     C->ApplyAdditive(LayerSeconds(L, C->Duration, Sources.Last().Clock), L.Weight * Sources.Last().Weight, Pose);
+    // The capsule moves the character; the root-motion joint stays at its bind so the mesh does not run away.
+    auto PinRoot = [&] { if (Pose.IsValidIndex(RootMotion)) Pose[RootMotion] = RefPose[RootMotion]; };
+    PinRoot();
+    // The held weapon's poses over the body, in the order of the game's skeleton layers.
+    const double Pitch = FMath::DegreesToRadians(Input.PitchDegrees);
+    const FVector Direction = ForwardCS * FMath::Cos(Pitch) + FVector::UpVector * FMath::Sin(Pitch);
+    const int32 AimLayer = Layers.AimLayer(), HandLayer = FMath::Max(AimLayer + 1, OneShot.Fragment ? OneShot.Fragment->FirstLayer : 0);
+    Layers.Advance(State, Fragment ? Fragment->Fragment : NAME_None, Input.DeltaSeconds);
+    const float Aimed = Layers.AimWeight();
+    Layers.Apply(1, AimLayer - 1, Direction, Pose);
+    ApplyPitch(Input.PitchDegrees * (1 - Aimed)); // a state without poses by direction bends the spine
+    Layers.Apply(AimLayer, AimLayer, Direction, Pose);
+    if (!Input.bFirstPerson) Layers.TurnHead(Direction, Aimed, Pose);
+    for (int32 Target : Input.GripTargets)
+        if (Pose.IsValidIndex(Target))
+        {
+            Pose[Target].SetRotation(Input.Grip.GetRotation());
+            Pose[Target].SetTranslation(Input.Grip.GetTranslation());
+        }
+    Layers.Apply(AimLayer + 1, HandLayer - 1, Direction, Pose);
+    PlayOneShotLayers(Input.DeltaSeconds);
+    Layers.Apply(HandLayer, MAX_int32, Direction, Pose);
+    PinRoot();
+    if (Input.bFirstPerson) Layers.TurnHead(Direction, Aimed, Pose); // the eye is the player's own: nothing above may turn it
+    Layers.DrawLimbs(Pose);
+    Debug = FString::Printf(TEXT("state=%s/%s/%s/%s fragment=%s base=%s sources=%d fast=%d oneshot=%s hands_off_cm=%.2f layers=%s"),
+        State ? *State->WeaponChildId : TEXT("-"), State ? *State->Stance : TEXT("-"), State ? *State->MoveSpeedTag : TEXT("-"),
+        State && State->bFirstPerson ? TEXT("fp") : TEXT("tp"), Fragment ? *Fragment->Fragment.ToString() : TEXT("-"), *Key.ToString(),
+        Sources.Num(), bFast, OneShot.Fragment ? *OneShot.Fragment->Fragment.ToString() : TEXT("-"),
+        Layers.LimbError(), *Layers.Describe());
+}
+void FSCPlayerAnimator::PlayOneShotLayers(float DeltaSeconds)
+{
     // One-shot fragment (select/deselect): full layers override sparsely, additive layers compose on top.
     if (OneShot.Fragment)
     {
-        OneShot.Time += Input.DeltaSeconds;
+        OneShot.Time += DeltaSeconds;
         for (const auto& L : OneShot.Fragment->Layers)
         {
             const FSCPlayerClip* C = Clip(L.Clip);
@@ -690,14 +726,6 @@ void FSCPlayerAnimator::Tick(const FSCAnimatorInput& Input)
         }
         if (OneShot.Time >= OneShot.Duration) OneShot = FOneShot();
     }
-    // The capsule moves the character; the root-motion joint stays at its bind so the mesh does not run away.
-    if (Pose.IsValidIndex(RootMotion)) Pose[RootMotion] = RefPose[RootMotion];
-    ApplyPitch(Input.PitchDegrees);
-    SolveOffHand(Input);
-    Debug = FString::Printf(TEXT("state=%s/%s/%s/%s fragment=%s base=%s sources=%d fast=%d oneshot=%s"),
-        State ? *State->WeaponChildId : TEXT("-"), State ? *State->Stance : TEXT("-"), State ? *State->MoveSpeedTag : TEXT("-"),
-        State && State->bFirstPerson ? TEXT("fp") : TEXT("tp"), Fragment ? *Fragment->Fragment.ToString() : TEXT("-"), *Key.ToString(),
-        Sources.Num(), bFast, OneShot.Fragment ? *OneShot.Fragment->Fragment.ToString() : TEXT("-"));
 }
 void FSCPlayerAnimator::SampleAction(const FSCPlayerClip& Clip, float Seconds, float Blend, float PitchDegrees)
 {
@@ -725,54 +753,8 @@ FTransform FSCPlayerAnimator::ActionRootDelta(const FSCPlayerClip& Clip, float S
 void FSCPlayerAnimator::ApplyPitch(float Degrees)
 {
     if (SpineChain.IsEmpty() || FMath::IsNearlyZero(Degrees)) return;
-    TArray<FTransform> CS;
-    ComputeCS(Pose, Parents, CS);
-    // Rotating every chain joint by the same component-space increment: L' = Rp^-1 * dq * Rp * L with the
-    // parent's original rotation Rp (the increments of the ancestors compose on the way down).
     const FVector Axis = FVector::CrossProduct(ForwardCS, FVector::UpVector).GetSafeNormal();
-    const FQuat Step(Axis, FMath::DegreesToRadians(Degrees) / SpineChain.Num());
-    for (int32 B : SpineChain)
-    {
-        const FQuat Rp = Parents[B] == INDEX_NONE ? FQuat::Identity : CS[Parents[B]].GetRotation();
-        Pose[B].SetRotation((Rp.Inverse() * Step * Rp * Pose[B].GetRotation()).GetNormalized());
-    }
-}
-void FSCPlayerAnimator::SolveOffHand(const FSCAnimatorInput& Input)
-{
-    OffHandBlend = FMath::FInterpConstantTo(OffHandBlend, Input.OffHandWeight, Input.DeltaSeconds, 5.f);
-    OffHandError = -1;
-    const int32 Effector = Input.OffHandBone;
-    if (!Pose.IsValidIndex(Effector) || !Pose.IsValidIndex(Input.HandBone)) return;
-    const int32 End = Parents[Effector], Lower = End != INDEX_NONE ? Parents[End] : INDEX_NONE, Upper = Lower != INDEX_NONE ? Parents[Lower] : INDEX_NONE;
-    if (Upper == INDEX_NONE) return;
-    TArray<FTransform> CS;
-    ComputeCS(Pose, Parents, CS);
-    const FVector Target = (Input.OffHandTargetInHand * CS[Input.HandBone]).GetLocation();
-    const FVector E = CS[Effector].GetLocation();
-    OffHandError = FVector::Dist(E, Target);
-    if (OffHandBlend <= 0) return;
-    const FVector Goal = FMath::Lerp(E, Target, double(OffHandBlend));
-    const FVector A = CS[Upper].GetLocation(), B = CS[Lower].GetLocation(), C = CS[End].GetLocation();
-    const FVector CGoal = Goal - (E - C); // the effector rides on the end joint, whose rotation is kept
-    const double La = FVector::Dist(A, B), Lb = FVector::Dist(B, C);
-    FVector ToGoal = CGoal - A;
-    const double Dist = FMath::Clamp(ToGoal.Size(), FMath::Abs(La - Lb) + 0.01, La + Lb - 0.01);
-    const FVector D = ToGoal.GetSafeNormal();
-    FVector Bend = (B - A) - D * ((B - A) | D);
-    if (Bend.IsNearlyZero()) Bend = FVector::CrossProduct(FVector::CrossProduct(C - A, B - A), D);
-    Bend = Bend.GetSafeNormal();
-    const double CosA = FMath::Clamp((La * La + Dist * Dist - Lb * Lb) / (2 * La * Dist), -1.0, 1.0);
-    const FVector B2 = A + D * (La * CosA) + Bend * (La * FMath::Sqrt(1 - CosA * CosA));
-    const FVector C2 = A + D * Dist;
-    const FQuat UpperDelta = FQuat::FindBetweenVectors(B - A, B2 - A);
-    const FQuat UpperRot = UpperDelta * CS[Upper].GetRotation();
-    const FQuat LowerRot0 = UpperDelta * CS[Lower].GetRotation();
-    const FQuat LowerDelta = FQuat::FindBetweenVectors(UpperDelta.RotateVector(C - B), C2 - B2);
-    const FQuat LowerRot = LowerDelta * LowerRot0;
-    const FQuat ParentRot = Parents[Upper] == INDEX_NONE ? FQuat::Identity : CS[Parents[Upper]].GetRotation();
-    Pose[Upper].SetRotation((ParentRot.Inverse() * UpperRot).GetNormalized());
-    Pose[Lower].SetRotation((UpperRot.Inverse() * LowerRot).GetNormalized());
-    Pose[End].SetRotation((LowerRot.Inverse() * CS[End].GetRotation()).GetNormalized());
+    FSCPoseLayers::Turn(Parents, SpineChain, FQuat(Axis, FMath::DegreesToRadians(Degrees) / SpineChain.Num()), Pose);
 }
 
 // ---------------------------------------------------------------- package loading

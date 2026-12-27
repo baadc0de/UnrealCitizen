@@ -105,6 +105,17 @@ def verify(path, required):
                        for s in player['motion']['states'] if s['weapon_child_id'] == weapon_id]
             assert len(queries) == len(set(queries)) and set(queries) == unarmed_queries, (
                 'weapon speed/view/stance matrix differs from unarmed', weapon_id)
+        overlays = player['motion']['overlays']
+        for overlay in overlays:
+            assert overlay['scope'] and (overlay['layers'] or overlay['procedurals']), overlay
+            for layer in overlay['layers']:
+                assert layer.get('missing') or layer.get('clip') in clips or layer.get('blend_space') in spaces, overlay
+        for state in player['motion']['states']:
+            assert all(0 <= i < len(overlays) for i in state['overlays']), state['tags']
+        rig = player['motion']['rig']
+        assert rig['aim_poses']['direction_joint'] in joints and rig['aim_poses']['layer'] > 0
+        for target in rig['ik_targets']:
+            assert target['end_effector'] in joints, target
         armed_standing = 0
         for state in player['motion']['states']:
             if state['weapon_child_id'] is not None and state['stance'] == 'stand':

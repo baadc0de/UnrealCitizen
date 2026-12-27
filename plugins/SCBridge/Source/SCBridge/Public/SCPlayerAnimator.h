@@ -1,10 +1,11 @@
 // WP-P2b: plain, unit-testable player animator (no UObjects). Samples body clip sidecars, 2-D Mannequin blend
 // spaces with phase-synchronised examples, cross-fades fragments with their exported blend times, layers additive
-// and one-shot (select/deselect) fragments, pins the root-motion joint, distributes view pitch over the spine and
-// solves the off-hand two-bone IK. Output: a local pose for the body skeleton (USCRigComponent::LocalPose).
+// and one-shot (select/deselect) fragments, pins the root-motion joint and lays the poses of a held weapon over it
+// (SCPoseLayers.h). Output: a local pose for the body skeleton (USCRigComponent::LocalPose).
 #pragma once
 #include "CoreMinimal.h"
 #include "SCPlayerKit.h"
+#include "SCPoseLayers.h"
 
 struct FReferenceSkeleton;
 
@@ -18,10 +19,16 @@ struct SCBRIDGE_API FSCPlayerClip
         TArray<float> RotTimes, PosTimes; // frames
         TArray<FQuat4f> Rot;
         TArray<FVector3f> Pos;
+        /** The channel at a frame, held before the first key and after the last; the channel must have a key. */
+        FQuat RotationAt(float Frame) const;
+        FVector PositionAt(float Frame) const;
     };
     FName Name;
     float Fps = 30, Frames = 0, Duration = 0;
     bool bAdditive = false, bCyclic = false;
+    /** A set of poses by direction, one per frame (the sidecar's `directional`), and not a motion. */
+    enum class EDirectional : uint8 { None, Aim, Look };
+    EDirectional Directional = EDirectional::None;
     TArray<FTrack> Tracks;
 
     /** BoneIndex maps a sidecar joint name to the body skeleton (INDEX_NONE: not routed). */
@@ -109,10 +116,10 @@ struct SCBRIDGE_API FSCAnimatorInput
     float IntentAngle = std::numeric_limits<float>::quiet_NaN();
     float PitchDegrees = 0; // view pitch, up positive
     float DeltaSeconds = 0;
-    /** Off-hand IK: weapon helper relative to the hand-port joint; Weight 0 disables. */
-    float OffHandWeight = 0;
-    int32 HandBone = INDEX_NONE, OffHandBone = INDEX_NONE;
-    FTransform OffHandTargetInHand = FTransform::Identity;
+    /** Where the other hand holds the weapon, relative to the weapon's joint, and the target joints it is written to
+     *  (none: the clips' own targets stand). */
+    FTransform Grip = FTransform::Identity;
+    TArray<int32, TInlineAllocator<2>> GripTargets;
 };
 
 class SCBRIDGE_API FSCPlayerAnimator
@@ -160,7 +167,7 @@ public:
     int32 Bone(const FString& Name) const;
     const TArray<int32>& PitchChain() const { return SpineChain; }
     FString Describe() const { return Debug; }
-    float LastOffHandError() const { return OffHandError; }
+    const FSCPoseLayers& GetLayers() const { return Layers; }
 
 private:
     struct FSource
@@ -182,7 +189,7 @@ private:
     const FSCMotionLayer* BaseLayer(const FSCMotionFragment& F) const;
     void EvaluateSource(FSource& S, const FSCAnimatorInput& Input, TArray<FTransform>& Out, bool bAdvance);
     void ApplyPitch(float Degrees);
-    void SolveOffHand(const FSCAnimatorInput& Input);
+    void PlayOneShotLayers(float DeltaSeconds);
     float Length(const FSCMotionFragment& F) const;
     const FSCPlayerClip* Clip(FName Name) const;
 
@@ -195,6 +202,6 @@ private:
     FVector ForwardCS = FVector::ForwardVector;
     TArray<FSource> Sources;
     FOneShot OneShot;
-    float OffHandBlend = 0, OffHandError = -1;
+    FSCPoseLayers Layers;
     FString Debug;
 };

@@ -21,10 +21,6 @@
 #include "Rendering/SkeletalMeshLODRenderData.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCPlayer, Log, All);
-// Off by default: the LIVE stocked idle/locomotion clips author their left-weapon IK blend channel at 0 (the
-// clip places the off hand itself); forcing IK to the grip helper pulls the hand back to the magazine well.
-static TAutoConsoleVariable<int32> CVarOffHandIK(TEXT("sc.Player.OffHandIK"), 0,
-    TEXT("1: off-hand two-bone IK to the weapon's off-hand grip helper while armed; 0 (default): the clip's own off hand"));
 // Depth of field (viewer look, not game data): the camera's lens while aiming (third person has none since 2026-11-19).
 static TAutoConsoleVariable<float> CVarAimFarBlur(TEXT("sc.Player.AimFarBlur"), 0.012f,
     TEXT("aim-down-sights depth of field: blur at infinity as a fraction of the image width, focused on what the sight points "
@@ -545,16 +541,16 @@ FSCAnimatorInput USCPlayerBodyComponent::MakeInput(float DeltaSeconds) const
         const FSCPlayerWeapon& W = Data->Weapons[Slots[Weapons.GetActive()]];
         In.WeaponChildId = W.ChildId;
         const FSCItemPort* Hand = Data->HandPortFor(W);
-        const FSCItemPort* Off = Data->HandPorts.FindByPredicate([&](const FSCItemPort& P) { return &P != Hand; });
+        // Where the weapon itself says the other hand goes: the joint for that hand, by the names the rig gives.
         const FSCInstanceHelpers* Helpers = Kit->InstanceHelpers.Find(W.ChildId);
-        const FTransform* Grip = Helpers && !W.OffHandGripHelper.IsEmpty() ? Helpers->Frames.Find(W.OffHandGripHelper) : nullptr;
         USceneComponent* Anchor = Kit->InstanceAnchors.FindRef(W.ChildId);
-        if (Hand && Off && Grip && Anchor)
+        for (const FSCPoseRig::FGrip& Grip : Data->PoseRig.Grips)
         {
-            In.HandBone = Animator.Bone(Hand->AttachBone);
-            In.OffHandBone = Animator.Bone(Off->AttachBone);
-            In.OffHandTargetInHand = *Grip * Anchor->GetRelativeTransform(); // helper -> anchor -> hand joint
-            In.OffHandWeight = Weapons.GetState() == ESCWeaponState::Armed && CVarOffHandIK.GetValueOnGameThread() ? 1.f : 0.f;
+            if (!Hand || !Helpers || !Anchor || Grip.WeaponJoint != Hand->AttachBone) continue;
+            const FString* Name = Grip.Helpers.FindByPredicate([&](const FString& Helper) { return Helpers->Frames.Contains(Helper); });
+            if (!Name) continue; // held with one hand: the clips' own targets stand
+            In.Grip = Helpers->Frames[*Name] * Anchor->GetRelativeTransform(); // helper -> anchor -> hand joint
+            for (const FString& Target : Grip.Targets) In.GripTargets.Add(Animator.Bone(Target));
         }
     }
     In.bFast = C->IsRunning() && Animator.CanRun(In);
@@ -1026,8 +1022,8 @@ FString USCPlayerBodyComponent::Describe() const
                                FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Sight.GetUnitAxis(EAxis::X), Axis), -1.0, 1.0))));
     }
     Aim += FString::Printf(TEXT(" focus_cm=%.0f fstop=%.2f"), FocusDistance, FocusFStop);
-    return FString::Printf(TEXT("weapon_state=%s weapon=%s parent=%s view=%s oneshot=%.2f offhand_error_cm=%.1f eye=%s %s %s"),
+    return FString::Printf(TEXT("weapon_state=%s weapon=%s parent=%s view=%s oneshot=%.2f eye=%s %s %s"),
                            FSCWeaponStateMachine::Name(Weapons.GetState()), W ? *W->Entity : TEXT("-"),
                            *WeaponParentBone(Weapons.GetActive()).ToString(), bThirdPerson ? TEXT("tp") : TEXT("fp"), Animator.OneShotProgress(),
-                           Animator.LastOffHandError(), *Eye.ToCompactString(), *Aim, *Animator.Describe());
+                           *Eye.ToCompactString(), *Aim, *Animator.Describe());
 }

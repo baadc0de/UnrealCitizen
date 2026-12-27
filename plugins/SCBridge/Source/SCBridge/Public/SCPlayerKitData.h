@@ -15,7 +15,7 @@ public:
     /** Layout of what Serialize writes: a field added to the kit or clip structs is written in SCPlayerKitData.cpp and bumps
      *  this; data of another layout loads as none, read to its end and skipped (the body is then unavailable, and the prep
      *  step's format refuses the level before that). */
-    static constexpr int32 Version = 2;
+    static constexpr int32 Version = 3;
     /** Both set, or neither (nothing prepared, or data of another layout). */
     TSharedPtr<const FSCPlayerKit> Kit;
     TSharedPtr<const FSCPlayerClipMap> Clips;
