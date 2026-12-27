@@ -406,6 +406,7 @@ bool ASCVehicle::SnapClip(FName Id, bool bLast)
     if (!ClipCatalog) return false;
     const int32 Index = ClipCatalog->Clips.IndexOfByPredicate([&](const FSCImportedClip& C) { return C.Id == Id; });
     if (!StartClip(Index, 1, true, bLast)) return false;
+    StartClipSounds(Index, 0, nullptr);
     ReconcileDoorStates(Index, nullptr, bLast);
     return true;
 }
@@ -420,6 +421,7 @@ bool ASCVehicle::PlayClipAt(int32 Index, USCRigComponent* Target, float Speed)
 bool ASCVehicle::SnapClipAt(int32 Index, USCRigComponent* Target, bool bLast)
 {
     if (!StartClip(Index, 1, true, bLast, {}, Target)) return false;
+    StartClipSounds(Index, 0, Target);
     ReconcileDoorStates(Index, Target, bLast);
     return true;
 }
@@ -861,10 +863,21 @@ void ASCVehicle::StartFragmentSounds(const FSCClipFragment& Option, TConstArrayV
 }
 void ASCVehicle::StartClipSounds(int32 Index, float Speed, USCRigComponent* Target)
 {
-    const FSCClipFragment* F = ClipCatalog->Clips[Index].Fragments.FindByPredicate([&](const FSCClipFragment& X) {
-        return !X.Sounds.IsEmpty() && X.Speed * Speed > 0 && PlaysOn(X.Contexts, Target);
-    });
-    if (F) StartFragmentSounds(*F, {Index}, Target, Speed / F->Speed);
+    // A clip by itself takes the parts of the fragment options that play it, any part when none does.
+    const FSCClipFragment Any;
+    TArray<const FSCClipFragment*> Options;
+    for (const FSCClipFragment& X : ClipCatalog->Clips[Index].Fragments)
+        if (PlaysOn(X.Contexts, Target)) Options.Add(&X);
+    if (Options.IsEmpty()) Options.Add(&Any);
+    for (const FSCClipFragment* X : Options) StartFragmentSounds(*X, {Index}, Target, 0);
+    // It has the sounds of those that play it in this direction, of one option for each part.
+    TArray<const FSCClipFragment*> Started;
+    for (const FSCClipFragment* X : Options)
+    {
+        if (X->Sounds.IsEmpty() || X->Speed * Speed <= 0 || Started.ContainsByPredicate([&](const FSCClipFragment* S) { return Conflicts(S->Scopes, X->Scopes); })) continue;
+        StartFragmentSounds(*X, {Index}, Target, Speed / X->Speed);
+        Started.Add(X);
+    }
 }
 bool ASCVehicle::PlaysClipsOn(TConstArrayView<int32> Clips, const TArray<FName>& Contexts, const USCRigComponent* Rig) const
 {

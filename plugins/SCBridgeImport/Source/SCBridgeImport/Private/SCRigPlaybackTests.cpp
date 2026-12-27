@@ -318,6 +318,29 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
     Vehicle->PlayFragment(TEXT("Seat"), TEXT("Deploy"));
     Vehicle->Tick(0.1f);
     TestTrue(TEXT("at the seat"), At(TEXT("yoke")) == Seat && At(TEXT("chair")) == Seat);
+
+    // A clip by itself ends the sounds of the parts that it moves, also when it has none in this direction: the next order
+    // is a new one.
+    auto Sit = [&] { Vehicle->PlayFragmentAt(TEXT("Seat"), TEXT("Deploy"), Seat, 1, ESCFragmentStart::CurrentPose); };
+    Vehicle->ResetPose();
+    Sit();
+    Vehicle->Tick(5);
+    TestEqual(TEXT("the seat's sounds"), Num(), 2);
+    Vehicle->PlayClipAt(2, nullptr, -1);
+    TestEqual(TEXT("ended by its clip"), Num(), 0);
+    Vehicle->Tick(5);
+    Sit();
+    TestTrue(TEXT("and there again"), Num() == 2 && !Find(TEXT("chair"))->bPosted);
+    Vehicle->SnapClipAt(2, Seat, false);
+    TestEqual(TEXT("ended by a snap"), Num(), 0);
+    // Two parts with one clip: the sounds of both.
+    FSCClipFragment Belt = Clips[2].Fragments[0];
+    Belt.OptionId = TEXT("Belt");
+    Belt.Scopes = {TEXT("Belt")};
+    Belt.Sounds = {Sound(TEXT("belt"), TEXT("Chair"), 1)};
+    Clips[2].Fragments.Add(Belt);
+    Vehicle->PlayClip(TEXT("Chair"));
+    TestTrue(TEXT("one clip, two parts"), Num() == 3 && Find(TEXT("yoke")) && Find(TEXT("belt")));
     Vehicle->Destroy();
     World->DestroyWorld(false);
     return true;
