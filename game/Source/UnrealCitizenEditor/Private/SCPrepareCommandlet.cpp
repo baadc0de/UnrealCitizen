@@ -36,6 +36,8 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/ScopeExit.h"
+#include "RenderingThread.h"
+#include "RHICommandList.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -210,14 +212,14 @@ public:
 
     /** Audio staged (a player body's too, as its live import registers it: its items' audio actions), the actor cooked, the
      *  level saved and stamped. */
-    bool Finish(ASCVehicle* Actor, const FString& Level, const FString& Root, const FString& Shared, const FSCPackageSource& Source,
+    bool Finish(ASCVehicle* Actor, const FString& Level, const FString& Root, const FString& Shared, TSharedPtr<FSCTarPackageSource> Source,
                 const FString& Scene, FString& Error, bool bInstanceParts = true)
     {
         const FString Name = FPackageName::GetShortName(Level);
         const FString AudioFolder = TEXT("SCAudio/") + Name;
         int32 AudioFiles = 0;
         const FString Staged = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir() / AudioFolder);
-        if (!SCPrepareAudio::Stage(Source, Scene, Staged, AudioFiles, Error)) return false;
+        if (!SCPrepareAudio::Stage(*Source, Scene, Staged, AudioFiles, Error)) return false;
         // VIEW-4: a level without sound (a cargo box) keeps no audio: no loose files and no reference to them, so a load
         // reads and registers nothing. (A level prepared before this still names its files; the runtime registers no
         // scene for it either.)
@@ -233,10 +235,11 @@ public:
         else
         {
             // The media: SoundWave assets in the level's folder (deleted with an older level, NewLevel).
-            if (!SCPrepareAudio::MakeWaves(Source, Scene, Root / TEXT("Audio"), Actor->CookedAudioMedia, Error)) return false;
+            if (!SCPrepareAudio::MakeWaves(*Source, Scene, Root / TEXT("Audio"), Actor->CookedAudioMedia, Error)) return false;
             Actor->CookedAudio = AudioFolder;
             Actor->CookedAudioScene = Scene;
         }
+        Source.Reset(); // the audio read it last: a rest stop's 13 GB are not held through the cook
         if (!USCCookLibrary::CookEnvironment(Actor, Root, Shared, Viewer ? Viewer->GetArchiveBuildId() : FString(), /*bKeepRigs*/ true, bInstanceParts))
         {
             Error = TEXT("the cook of ") + Level + TEXT(" did not save every asset");
@@ -350,7 +353,7 @@ public:
 
     bool PrepareEnvironment(const FString& Container, const FString& Level, FString& Error)
     {
-        const TSharedPtr<FSCTarPackageSource> Source = Export(true, Container, Error);
+        TSharedPtr<FSCTarPackageSource> Source = Export(true, Container, Error);
         if (!Source) return false;
         const FString Scene = FSCPlayerKit::FindRootScene(*Source);
         if (Scene.IsEmpty())
@@ -377,7 +380,7 @@ public:
             return false;
         }
         UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE environment %s offset=%s capacity_recorded=%d"), *Container, *Offset.ToCompactString(), bMeasured);
-        return Finish(Environment, Level, TEXT("/Game/SC/Hangars/") + Name, TEXT("/Game/SC/Hangars/Shared"), *Source, Scene, Error);
+        return Finish(Environment, Level, TEXT("/Game/SC/Hangars/") + Name, TEXT("/Game/SC/Hangars/Shared"), MoveTemp(Source), Scene, Error);
     }
 
     /** A vehicle class's level with a paint (Skin, as the scenario's "skin" reads; the variant names it); Level and its
@@ -484,7 +487,7 @@ public:
         const int32 GearClips = USCPlacementLibrary::RestOnFloor(Ship, FloorZ);
         UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE vehicle %s paint=%s gear_clips=%d"), *Class,
                Paint == INDEX_NONE ? TEXT("default") : *Paints[Paint].Label(), GearClips);
-        return Finish(Ship, Level, TEXT("/Game/SC/Ships/") + Name, TEXT("/Game/SC/Ships/Shared"), *Source, Scene, Error);
+        return Finish(Ship, Level, TEXT("/Game/SC/Ships/") + Name, TEXT("/Game/SC/Ships/Shared"), MoveTemp(Source), Scene, Error);
     }
 
     /** The player body's level (WP-O1-4b-2): the kit actor as the viewer imports it, its rigs kept, with its kit and body clips
@@ -492,7 +495,7 @@ public:
      *  the archive. */
     bool PreparePlayer(const FUCScenario& Scenario, const FString& Level, FString& Error)
     {
-        const TSharedPtr<FSCTarPackageSource> Source = ExportPlayer(Scenario, Error);
+        TSharedPtr<FSCTarPackageSource> Source = ExportPlayer(Scenario, Error);
         if (!Source) return false;
         const FString Scene = FSCPlayerKit::FindRootScene(*Source);
         if (Scene.IsEmpty())
@@ -538,14 +541,14 @@ public:
         Body->SetActorLabel(TEXT("Player ") + Name);
         UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE player gender=%s loadout=%s weapons=%d states=%d blend_spaces=%d clips=%d clip_failures=%d rigs=%d cookies=%d"),
                *Kit->Gender, *Kit->Loadout, Kit->Weapons.Num(), Kit->States.Num(), Kit->BlendSpaces.Num(), Clips->Num(), FailedClips, Body->Rigs.Num(), Cookies);
-        return Finish(Body, Level, TEXT("/Game/SC/Players/") + Name, TEXT("/Game/SC/Players/Shared"), *Source, Scene, Error);
+        return Finish(Body, Level, TEXT("/Game/SC/Players/") + Name, TEXT("/Game/SC/Players/Shared"), MoveTemp(Source), Scene, Error);
     }
 
     /** A cargo box entity's level (WP-O1-4b-3): the box as the box library imports it (no collision: the box body collides;
      *  no clips), hidden, its parts not instanced (each box copies them); a run streams it as the box's template. */
     bool PrepareBox(const FString& Entity, const FString& Level, FString& Error)
     {
-        const TSharedPtr<FSCTarPackageSource> Source = Export(false, Entity, Error);
+        TSharedPtr<FSCTarPackageSource> Source = Export(false, Entity, Error);
         if (!Source) return false;
         const FString Scene = FSCPlayerKit::FindRootScene(*Source);
         if (Scene.IsEmpty())
@@ -581,7 +584,7 @@ public:
         Box->SetActorLabel(TEXT("Box ") + Name);
         UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE box %s scu=%d size_m=%s mass=%.0f"), *Entity, Occupancy.StandardCargoUnits,
                *Occupancy.Dimensions.ToString(), Occupancy.Mass);
-        return Finish(Box, Level, TEXT("/Game/SC/Cargo/") + Name, TEXT("/Game/SC/Cargo/Shared"), *Source, Scene, Error, /*bInstanceParts*/ false);
+        return Finish(Box, Level, TEXT("/Game/SC/Cargo/") + Name, TEXT("/Game/SC/Cargo/Shared"), MoveTemp(Source), Scene, Error, /*bInstanceParts*/ false);
     }
 
     /** The tractor record the cargo setup names, as DataCore answers it (WP-O1-4b-3): a run applies it instead of asking.
@@ -945,6 +948,32 @@ FString FailLines(const FString& Out, const FString& Error)
         if (Line.StartsWith(TEXT("FAIL "))) Fails.Add(Line);
     return Fails.IsEmpty() ? Error : FString::Join(Fails, TEXT("; "));
 }
+/** Nothing of a saved level is held while the next one imports or the writer exports (WP-F10 §6 "Resources"). */
+void UnloadLevel(const FString& Level)
+{
+    GEditor->NewMap(/*bIsPartitionedWorld*/ false);
+    CollectGarbage(RF_NoFlags, true); // the editor's own flags keep every saved asset (RF_Standalone)
+    // D3D12 frees the heaps of the textures and buffers now gone, and those they were uploaded through, when frames end
+    // (some at one page a frame), and a commandlet draws none: end empty ones until that frees nothing more.
+    auto CommitMb = [] { return FPlatformMemory::GetStats().UsedVirtual / 1048576.0; };
+    const double Before = CommitMb();
+    double Last, Now = Before;
+    constexpr int32 Batch = 128;
+    int32 Frames = 0;
+    do
+    {
+        Last = Now;
+        ENQUEUE_RENDER_COMMAND(SCPrepareEmptyFrames)([Batch](FRHICommandListImmediate& Commands) {
+            for (int32 I = 0; I < Batch; ++I) Commands.EndFrame();
+            Commands.SubmitAndBlockUntilGPUIdle();
+        });
+        FlushRenderingCommands();
+        Frames += Batch;
+        Now = CommitMb();
+    } while (Frames < 2 * Batch || Last - Now > 64); // what the first batch's frames held goes with the second's
+    UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE unloaded %s editor_commit_mb=%.0f (%.0f before %d empty frames) peak_editor_commit_mb=%.0f"), *Level, Now, Before,
+           Frames, FPlatformMemory::GetStats().PeakUsedVirtual / 1048576.0);
+}
 } // namespace
 
 USCPrepareCommandlet::USCPrepareCommandlet()
@@ -1074,12 +1103,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         if (!Prepare.Kept(E.Level))
         {
             if (!Prepare.PrepareEnvironment(E.Source, E.Level, Error)) return Failed(Id, Error);
-            // The saved level is not held while the next one imports (WP-F10 §6 "Resources"): an empty editor world in its
-            // place, then a full collection.
-            GEditor->NewMap(/*bIsPartitionedWorld*/ false);
-            CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE environments[%d] saved and unloaded used_editor_mb=%.0f peak_editor_mb=%.0f"), I,
-                   FPlatformMemory::GetStats().UsedPhysical / 1048576.0, FPlatformMemory::GetStats().PeakUsedPhysical / 1048576.0);
+            UnloadLevel(E.Level);
         }
         Record.Environments.Add(E);
     }
@@ -1096,9 +1120,12 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         // A default paint's level is known before the export (a named paint's only from the package's paints).
         const bool bDefaultPaint = I > 0 || Scenario.HasDefaultSkin();
         V.Level = FUCPrepared::VehicleLevelPath(V.Record, FString());
-        if (!(bDefaultPaint && Prepare.Kept(V.Level)) &&
-            !Prepare.PrepareVehicle(V.Record, bDefaultPaint ? FString(TEXT("default")) : Scenario.Skin, V.Level, V.PaintKey, Error))
-            return Failed(Id, Error);
+        if (!(bDefaultPaint && Prepare.Kept(V.Level)))
+        {
+            if (!Prepare.PrepareVehicle(V.Record, bDefaultPaint ? FString(TEXT("default")) : Scenario.Skin, V.Level, V.PaintKey, Error))
+                return Failed(Id, Error);
+            UnloadLevel(V.Level);
+        }
         Record.Vehicles.Add(V);
     }
     Record.VehicleLevel = Record.Vehicles[0].Level;
@@ -1126,8 +1153,12 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
             // for a fleet ship whatever fails later.
             if (O.Entity != Scenario.Vehicle && !Prepare.PrepareGarageDetails({{O.Entity, false, FString()}}, Error)) return Failed(Id, Error);
             FString Level = USCViewerSubsystem::ShipLevelPath(O.Entity), Key;
-            if (!Prepare.Kept(Level) && !Prepare.PrepareVehicle(O.Entity, TEXT("default"), Level, Key, Error))
-                return Failed(Id, TEXT("obstacle ") + O.Entity + TEXT(": ") + Error);
+            if (!Prepare.Kept(Level))
+            {
+                if (!Prepare.PrepareVehicle(O.Entity, TEXT("default"), Level, Key, Error))
+                    return Failed(Id, TEXT("obstacle ") + O.Entity + TEXT(": ") + Error);
+                UnloadLevel(Level);
+            }
             Record.ObstacleLevels.Add(O.Entity, Level);
         }
         FSCCargoDroneDefinition Drone;
@@ -1160,6 +1191,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE presentation %s level_from_authored_cm=%s ship_bay=%s"), *E.Source, *E.TranslationCm.ToString(),
                E.ShipBay.IsEmpty() ? TEXT("(none)") : *E.ShipBay);
     }
+    UnloadLevel(TEXT("the levels read back")); // the writer exports each source again, beside this process
     Step(TEXT("presentation"));
 
     // 3. The packs, always regenerated, by the one writer with the resolved archive, each to a temporary file under ./out/,
