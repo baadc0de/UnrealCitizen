@@ -314,14 +314,46 @@ fn the_synthetic_seat() {
     assert!(e.contains("Deploy"), "{e}");
 }
 
+#[test]
+fn a_seat_action_that_plays_nothing_takes_one_tick() {
+    // The Gladius's Select is an authored fragment with an empty layer. The runtime goes on with the next tick; so does
+    // the pack.
+    let edit = |state: &str, layers: J| {
+        let (mut m, player) = seat_scene(&SEVEN, true);
+        for f in m.children[0]["seat"]["user_fragments"].as_array_mut().unwrap() {
+            if f["state"] == state {
+                f["layers"] = layers.clone();
+            }
+        }
+        m.parts(|p| p.seats(&player).map(|_| p.seats.clone())).map(|(seats, _)| seats[0].clone())
+    };
+    for nothing in [json!([]), json!([{ "layer": 0, "animation": "", "speed": 1.0 }]), json!([{ "layer": 1, "animation": "exit", "speed": 1.0 }])] {
+        let s = edit("Select", nothing.clone()).unwrap();
+        assert_eq!((s.enter_ticks, s.retract_ticks, s.select_ticks, s.deselect_ticks, s.deploy_ticks, s.exit_ticks), (60, 60, 1, 30, 90, 45), "{nothing}");
+        assert_eq!(edit("Deselect", nothing.clone()).unwrap().deselect_ticks, 1, "{nothing}");
+        // The others carry the body or hold its pose: refused.
+        for state in ["Enter", "Retract", "Idle", "Deploy", "Exit"] {
+            let e = format!("{:#}", edit(state, nothing.clone()).unwrap_err());
+            assert!(e.contains(&format!("no {state} action")), "{nothing}: {e}");
+        }
+    }
+    // A clip that does not run is not an action that plays nothing, and no fragment at all is no action.
+    let e = format!("{:#}", edit("Select", json!([{ "layer": 0, "animation": "select", "speed": 0.0 }])).unwrap_err());
+    assert!(e.contains("no Select action"), "{e}");
+    let states: Vec<&str> = SEVEN.iter().copied().filter(|s| *s != "Select").collect();
+    let (m, player) = seat_scene(&states, true);
+    let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
+    assert!(e.contains("no Select action"), "{e}");
+}
+
 // ---- Review round 4 (Astra) ----
 
 #[test]
 fn a_seat_route_needs_an_entrance_and_actions_the_runtime_keeps() {
     // Astra finding 7: `FSCSeatRuntime::Setup` (`SCSeatRuntime.cpp:63`) skips an entrance without an exit interaction (or
     // an enter one, an unsupported gateway sequence, a skip state it cannot play, an attachment other than the seat's), and
-    // the package reader keeps no action without an animation (`SCPackageReader.cpp:378`). The positive fixture is a
-    // usable route; each of these is refused by name.
+    // `RouteActions` a seat whose Enter, Retract, Idle, Deploy or Exit plays nothing. The positive fixture is a usable
+    // route; each of these is refused by name.
     let (m, player) = seat_scene(&SEVEN, true);
     assert_eq!(m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap().0, 1);
     // The data writes no skip state as `None`, the `FName` none (the Golem's pilot entrance): still a route.

@@ -131,7 +131,8 @@ bool FSCReaderSeats::RunTest(const FString&)
                    "dashboard":{"port":"panel"},"usable":{"validate_exit":true},
                    "user_fragments":[{"state":"Select","look_layer":false,"query_frag_tags":["control","Select"],
                      "layers":[{"layer":0,"animation":"fixture_clip","speed":1.0}],
-                     "procedurals":[{"type":"PositionAdjust","blend":0.4}]}]}},
+                     "procedurals":[{"type":"PositionAdjust","blend":0.4}]},
+                    {"state":"Deselect","look_layer":false,"query_frag_tags":["control","Deselect"],"layers":[]}]}},
           {"entity_name":"FixtureAccess","source_transform_basis":"gltf_y_up",
            "interaction_points":[{"helper_name":"access","radius":1.2,"angle_range":180,"view_angle_limit":90,
                                   "interactions":[{"name":"press","display_name":"Use chair"}]}],
@@ -152,8 +153,10 @@ bool FSCReaderSeats::RunTest(const FString&)
     TestEqual(TEXT("A flight-observer seat is Crew"), int32(Seat->Role), int32(ESCSeatRole::Crew));
     TestEqual(TEXT("Attachment"), Seat->Attachment, FName(TEXT("sitting")));
     TestTrue(TEXT("Exit validation preserved"), Seat->ValidateExit.Get(false));
-    if (TestEqual(TEXT("One authored action"), Seat->Actions.Num(), 1))
+    if (TestEqual(TEXT("Both authored actions"), Seat->Actions.Num(), 2))
     {
+        TestTrue(TEXT("The one without a layer plays nothing"), Seat->Actions[1].State == TEXT("Deselect") && Seat->Actions[1].PlaysNothing());
+        TestFalse(TEXT("The one with a clip plays it"), Seat->Actions[0].PlaysNothing());
         TestEqual(TEXT("Action clip"), Seat->Actions[0].Animation, FName(TEXT("fixture_clip")));
         TestEqual(TEXT("PositionAdjust blend"), Seat->Actions[0].PositionAdjust, 0.4f);
     }

@@ -23,6 +23,8 @@ struct FSCSeatAction
     UPROPERTY() float BlendIn = 0.f;
     UPROPERTY() float PositionAdjust = 0.f;
     UPROPERTY() bool bLoop = false;
+    /** An authored fragment without a clip (the Gladius's Select). */
+    bool PlaysNothing() const { return Animation.IsNone(); }
 };
 
 /** Saved with a prepared level (the manifest's children keep it: a seat's routes are made from it). */

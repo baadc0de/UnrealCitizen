@@ -169,8 +169,9 @@ struct UNREALCITIZEN_API FUCPrepared
      *  40: WP-U3b the glass's background is as far behind it as its material states (GlassRefractionDistance).
      *  41: WP-R5 smoothness of normal maps whose file is not called ddna (most armour and clothes).
      *  42: WP-V1 the parts of repeated usables (chairs, beds) stay components, so they can be used; slots of a Nanite mesh
-     *  that draw nothing hold no material. */
-    static constexpr int32 StampFormat = 42;
+     *  that draw nothing hold no material.
+     *  43: WP-F8 a seat keeps an authored action that plays nothing (the Gladius's pilot seat has its boarding route). */
+    static constexpr int32 StampFormat = 43;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance). */
