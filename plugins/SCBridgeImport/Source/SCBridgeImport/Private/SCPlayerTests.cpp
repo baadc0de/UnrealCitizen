@@ -613,6 +613,28 @@ bool FSCPlayerWeaponMotion::RunTest(const FString&)
         for (int32 Frame = 0; Frame < 60; ++Frame) M.Advance(&Set, In);
         TestTrue(TEXT("... and back"), M.Native().Equals(FTransform::Identity, 1e-3));
     }
+    // Put away in the middle of a turn and drawn again by a player who walks straight on: it moves as one that is drawn for
+    // the first time, with nothing left of the turn, and the walk is not a first step.
+    {
+        FSCWeaponMotion M, First;
+        In.YawRate = 3;
+        In.Move = FVector2f(1, 0);
+        for (int32 Frame = 0; Frame < 60; ++Frame) M.Advance(&Set, In);
+        TestTrue(TEXT("in the turn"), Cm(M).Size() > 4);
+        In.YawRate = 0;
+        In.Move = FVector2f(0, 1);
+        for (int32 Frame = 0; Frame < 60; ++Frame)
+            for (FSCWeaponMotion* Each : {&M, &First}) Each->Advance(nullptr, In);
+        double Apart = 0, Turned = 0;
+        for (int32 Frame = 0; Frame < 60; ++Frame)
+        {
+            for (FSCWeaponMotion* Each : {&M, &First}) Each->Advance(&Set, In);
+            Apart = FMath::Max(Apart, FVector::Dist(Cm(M), Cm(First)));
+            Turned = FMath::Max(Turned, double(M.Native().GetRotation().GetAngle()));
+        }
+        TestTrue(FString::Printf(TEXT("drawn again: as if for the first time (%.4f cm apart, %.4f rad)"), Apart, Turned), Apart < 1e-3 && Turned < 1e-3);
+        In.Move = FVector2f::ZeroVector;
+    }
     // The bob goes with the walk: once from side to side and twice up in a cycle, and none without steps.
     {
         FSCWeaponMotion M;

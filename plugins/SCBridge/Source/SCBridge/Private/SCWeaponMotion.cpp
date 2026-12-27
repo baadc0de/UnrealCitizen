@@ -220,6 +220,12 @@ void FSCWeaponMotion::Advance(const FSCWeaponMotionSet* Set, const FInput& Input
     if (Input.DeltaSeconds <= 0) return;
     static const FSCWeaponMotionSet::FSway NoSway;
     static const FSCWeaponMotionSet::FBob NoBob;
+    if (!Sway)
+    {
+        // Nothing sways (no weapon in the hand): it starts from what the player does then, not from an old turn.
+        Turned = Tilted = Front = Side = 0;
+        Filtered = Input.Move;
+    }
     AdvanceSway(Sway ? *Sway : NoSway, Input);
     AdvanceBob(Bob ? *Bob : NoBob, Input);
 }
@@ -258,13 +264,14 @@ void FSCWeaponMotion::AdvanceSway(const FSCWeaponMotionSet::FSway& S, const FInp
     // The kick: the change of where the player wants to go; to the side it can be held.
     const float G = FMath::Min(1.f, Dt * S.LowPass);
     const FVector2f Before = Filtered;
-    Filtered += (FVector2f(Input.Move.X / (S.Front != 0 ? S.Front : 1), Input.Move.Y * S.Front) - Filtered) * G;
+    Filtered += (Input.Move - Filtered) * G;
+    const FVector2f Share(S.Front != 0 ? 1 / S.Front : 1.f, S.Front), Now = Filtered * Share, Change = (Filtered - Before) * Share;
     auto Shaped = [&](float D) {
         const float V = FMath::Clamp(D / Dt * S.Gain, -1.f, 1.f);
         return V == 0 ? 0.f : FMath::Sign(V) * FMath::Pow(FMath::Abs(V), S.Exponent);
     };
-    Front += G * (Shaped(Filtered.Y - Before.Y) - Front);
-    Side += G * (Shaped(S.bHoldSide ? Filtered.X : Filtered.X - Before.X) - Side);
+    Front += G * (Shaped(Change.Y) - Front);
+    Side += G * (Shaped(S.bHoldSide ? Now.X : Change.X) - Side);
     Kick.FollowPlace(FVector(-S.KickOffset.X * Side, -S.KickOffset.Y * Front, -S.KickOffset.Z * FMath::Max(FMath::Abs(Side), FMath::Abs(Front))) * 0.01, Dt);
     Kick.FollowRotation(Turn(FVector(S.SideRotation) * Side) * Turn(FVector(S.FrontRotation) * Front), Dt);
 }

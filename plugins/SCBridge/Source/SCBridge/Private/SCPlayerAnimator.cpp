@@ -822,6 +822,9 @@ bool SCLoadPlayerKit(const FSCPackageSource& Source, const FString& ScenePath, c
     if (!FSCPlayerKit::Parse(FString(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num())), FPaths::GetPath(ScenePath), *Kit,
                              Error))
         return false;
+    if (!Kit->Weapons.IsEmpty() && Kit->PoseRig.CarrierJoint.IsEmpty())
+        UE_LOG(LogTemp, Warning, TEXT("PLAYER_KIT_OLD scene=%s: exported before weapons had a motion of their own; they stay still and cannot be aimed until the kit is exported again"),
+               *ScenePath);
     const TArray<FName> Names = Kit->ReferencedClips().Array();
     TArray<TSharedPtr<FSCPlayerClip>> Parsed;
     Parsed.SetNum(Names.Num());
