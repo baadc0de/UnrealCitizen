@@ -166,6 +166,123 @@ bool FSCRigPlayback::RunTest(const FString&)
     World->DestroyWorld(false);
     return true;
 }
+// WP-A1-4: the sounds of a fragment's options: when each starts, where, and what ends it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRigFragmentSounds, "SCBridge.Rig.FragmentSounds",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCRigFragmentSounds::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    Vehicle->ClipCatalog = NewObject<USCClipCatalog>(Vehicle);
+    // A hull with a door and a gear leg, each with a clip of four seconds.
+    const TCHAR* Joints[] = {TEXT("Door"), TEXT("Foot")};
+    const TCHAR* Contexts[] = {TEXT("Self"), TEXT("GearLeft")};
+    for (int32 I = 0; I < 2; ++I)
+    {
+        FSCDerivedMesh Data;
+        FSCRigNode Node;
+        Node.SourceName = Joints[I];
+        Data.RigNodes.Add(Node);
+        USkeleton* Skeleton;
+        auto* Mesh = FSCSkeletonBuilder::Build(Data, Vehicle, Skeleton);
+        FString Error;
+        TestTrue(TEXT("rig"), FSCSkeletalMeshImporter::Build(Data, Mesh, Error));
+        auto* Rig = NewObject<USCRigComponent>(Vehicle);
+        Vehicle->AddInstanceComponent(Rig);
+        Rig->SetSkeletalMesh(Mesh);
+        if (I) Rig->ScopeContext = Contexts[I];
+        Rig->RegisterComponent();
+        Rig->ResetPose();
+        Vehicle->Rigs.Add(Rig);
+        Vehicle->SkeletalMeshes.Add(Mesh);
+        FSCImportedClip Clip;
+        Clip.Id = Joints[I];
+        Clip.LastFrame = 4;
+        Clip.Fps = 1;
+        FSCClipBinding Binding;
+        Binding.Mesh = Mesh;
+        FSCBoneTrack Track;
+        Track.Bone = 1;
+        Track.bPosition = true;
+        Track.Fps = 1;
+        for (int32 Frame = 0; Frame <= 4; ++Frame) Track.Keys.Add(FTransform(FVector(Frame * 10, 0, 0)));
+        Binding.Tracks.Add(Track);
+        Clip.Bindings.Add(Binding);
+        for (const float Speed : {1.f, -1.f})
+        {
+            FSCClipFragment F;
+            F.Fragment = TEXT("Gear");
+            F.FragmentTags.Add(Speed > 0 ? TEXT("Deploy") : TEXT("Retract"));
+            F.Scopes = {Joints[I]};
+            F.Contexts = {Contexts[I]};
+            F.Speed = Speed;
+            F.OptionId = FString::Printf(TEXT("%s%g"), Joints[I], Speed);
+            F.AnimationNames.Add(Clip.Id);
+            Clip.Fragments.Add(F);
+        }
+        Vehicle->ClipCatalog->Clips.Add(Clip);
+    }
+    USCRigComponent *Hull = Vehicle->Rigs[0], *Leg = Vehicle->Rigs[1];
+    Vehicle->ClipCatalog->RootMesh = Hull->GetSkeletalMeshAsset();
+    auto Sound = [](const TCHAR* Trigger, const TCHAR* Joint, float Time) {
+        FSCFragmentSound S;
+        S.Trigger = Trigger;
+        S.Joint = FName(Joint);
+        S.Time = Time;
+        return S;
+    };
+    auto& Clips = Vehicle->ClipCatalog->Clips;
+    Clips[0].Fragments[0].Sounds = {Sound(TEXT("lock"), TEXT(""), 0), Sound(TEXT("open"), TEXT("Door"), 1.5f), Sound(TEXT("late"), TEXT("Gone"), 9)};
+    Clips[0].Fragments[1].Sounds = {Sound(TEXT("close"), TEXT("Door"), 0), Sound(TEXT("early"), TEXT("Door"), 1), Sound(TEXT("shut"), TEXT("Door"), 3)};
+    Clips[1].Fragments[0].Sounds = {Sound(TEXT("foot"), TEXT("Foot"), 0), Sound(TEXT("bay"), TEXT("Door"), 0)};
+    auto Find = [&](const TCHAR* Trigger) { return Vehicle->GetFragmentSounds().FindByPredicate([&](const FSCFragmentSoundPlay& P) { return P.Sound.Trigger == Trigger; }); };
+    auto At = [&](const TCHAR* Trigger) { const FSCFragmentSoundPlay* P = Find(Trigger); return P && P->bPosted ? P->Rig.Get() : nullptr; };
+    auto Num = [&] { return Vehicle->GetFragmentSounds().Num(); };
+
+    Vehicle->PlayFragment(TEXT("Gear"), TEXT("Deploy"));
+    TestEqual(TEXT("the sounds of both options"), Num(), 5);
+    Vehicle->Tick(0.5f);
+    TestTrue(TEXT("without a joint: at the vehicle"), At(TEXT("lock")) == Hull);
+    TestTrue(TEXT("at the leg's joint"), At(TEXT("foot")) == Leg);
+    TestTrue(TEXT("a joint of the hull, named by the leg's option"), At(TEXT("bay")) == Hull);
+    TestTrue(TEXT("a later one waits"), Find(TEXT("open")) && !Find(TEXT("open"))->bPosted);
+    Vehicle->Tick(1.25f);
+    TestTrue(TEXT("until its time"), At(TEXT("open")) == Hull);
+    Vehicle->Tick(3);
+    TestTrue(TEXT("the clips are over, one sound is not"), Vehicle->Playback.IsEmpty() && Vehicle->IsActorTickEnabled() && !Find(TEXT("late"))->bPosted);
+    Vehicle->Tick(5);
+    TestTrue(TEXT("it comes, at the vehicle when its joint is gone"), At(TEXT("late")) == Hull);
+    TestFalse(TEXT("then nothing is left to do"), Vehicle->IsActorTickEnabled());
+
+    Vehicle->ResetPose();
+    TestEqual(TEXT("a reset ends them all"), Num(), 0);
+    Vehicle->PlayFragment(TEXT("Gear"), TEXT("Deploy"));
+    Vehicle->Tick(0.5f);
+    Vehicle->PlayFragment(TEXT("Gear"), TEXT("Retract"));
+    TestTrue(TEXT("turned around: the new sounds in place of the old"), Num() == 3 && Find(TEXT("close")) && Find(TEXT("shut")) && !Find(TEXT("open")) && !Find(TEXT("foot")));
+
+    // A door turned around two seconds into its four: the start's sound, not what lies in the part left out, the rest earlier.
+    Vehicle->ResetPose();
+    Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Deploy"), Hull);
+    TestTrue(TEXT("only the hull's sounds for the hull"), Num() == 3 && !Find(TEXT("foot")));
+    Vehicle->Tick(2);
+    Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Retract"), Hull, 1, ESCFragmentStart::CurrentPose);
+    TestTrue(TEXT("from the pose it shows"), Num() == 2 && Find(TEXT("close"))->Wait == 0 && FMath::IsNearlyEqual(Find(TEXT("shut"))->Wait, 1., 1e-3));
+    Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Deploy"), Hull, 1, ESCFragmentStart::HoldLast);
+    TestEqual(TEXT("a pose that is only held is silent, and takes the scopes"), Num(), 0);
+    Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Deploy"), Hull, -1);
+    TestEqual(TEXT("a fragment played backwards is silent"), Num(), 0);
+
+    // A clip by itself has the sounds of the fragment that plays it in this direction, in its tempo.
+    Vehicle->ResetPose();
+    Vehicle->PlayClip(TEXT("Door"));
+    TestTrue(TEXT("forwards"), Num() == 3 && Find(TEXT("open")));
+    Vehicle->PlayClipAt(0, nullptr, -2);
+    TestTrue(TEXT("backwards, twice as fast"), Num() == 3 && Find(TEXT("shut")) && FMath::IsNearlyEqual(Find(TEXT("shut"))->Wait, 1.5, 1e-6));
+    Vehicle->Destroy();
+    World->DestroyWorld(false);
+    return true;
+}
 // WP-P5: two door geometries that share bone names (the C2's hold and top lift doors, CRUS_Starlifter_Lift_Doors.cga and
 // _Lift_Doors_Top.cga: the hold clip moves the cage too, 80 frames; the top clip 50) bind both clips to both rigs. A door
 // rig plays the clip authored for its own geometry (the clip's owner), never the other door's at random.

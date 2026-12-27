@@ -234,6 +234,19 @@ struct FSCClipPlayback
     UPROPERTY() bool bTargeted = false;  // started for one rig (TargetRig): once that rig is gone the entry poses nothing
     UPROPERTY() int32 OpeningGangway = INDEX_NONE;
 };
+/** WP-A1: a sound of a fragment that was started on a vehicle: waiting for its time, or posted and to be stopped when
+ *  another fragment takes its scopes. */
+struct FSCFragmentSoundPlay
+{
+    FSCFragmentSound Sound;
+    TArray<FName> Scopes, Contexts;
+    TWeakObjectPtr<USCRigComponent> TargetRig;
+    bool bTargeted = false;
+    double Wait = 0; // seconds left; what is posted has none
+    bool bPosted = false;
+    TWeakObjectPtr<USCRigComponent> Rig; // where it was posted
+    int32 Post = INDEX_NONE;             // of the audio subsystem; none when it has nothing for the trigger
+};
 UCLASS(BlueprintType)
 class SCBRIDGE_API ASCVehicle : public AActor
 {
@@ -782,6 +795,8 @@ public:
      *  last one's trigger. */
     uint64 ClipAudioEvents = 0;
     FString LastClipAudioTrigger;
+    /** WP-A1: the sounds of the fragments that hold their scopes now (diagnostics, tests). */
+    const TArray<FSCFragmentSoundPlay>& GetFragmentSounds() const { return FragmentSounds; }
     /** sc.Doors.Trace: the door logged every tick while a clip plays on its rig (DOOR_TICK, DOOR_AUDIO_EVENT); INDEX_NONE off. */
     int32 TraceDoor = INDEX_NONE;
 private:
@@ -807,6 +822,16 @@ private:
     void ReconcileDoorStates(int32 Index, const USCRigComponent* Target, bool bEndsAtLast);
     /** WP-A1: play the audio events of P's clip bindings crossed between Previous and P.Frame. */
     void FireClipAudio(FSCClipPlayback& P, double Previous);
+    /** WP-A1: a fragment option takes Scopes on Target (null: untargeted): the sounds of what held them stop, Sounds start,
+     *  each at its time. SpeedScale: how fast the fragment is played, without sounds when not forward; Skipped: how many
+     *  seconds of it are left out at the start (a door turned around in mid-stroke), with the sounds in them; the ones at
+     *  its very start are played all the same. */
+    void StartFragmentSounds(const TArray<FSCFragmentSound>& Sounds, const TArray<FName>& Scopes, const TArray<FName>& Contexts,
+                             USCRigComponent* Target, float SpeedScale = 1, double Skipped = 0);
+    /** The sounds of the fragment that plays clip Index in this direction, for a clip started by itself. */
+    void StartClipSounds(int32 Index, float Speed, USCRigComponent* Target);
+    void TickFragmentSounds(double DeltaSeconds);
+    TArray<FSCFragmentSoundPlay> FragmentSounds;
     void MarkDirty(int32 ClipIndex);
     TSet<USkeletalMesh*> DirtyMeshes;
     // Last tag played per (rig instance, fragment); the nullptr rig is the untargeted toggle. Saved: the doors' state.

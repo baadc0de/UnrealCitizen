@@ -130,7 +130,10 @@ bool FSCReaderFragmentCharacters::RunTest(const FString&)
         {"entity_name":"Leg","source_transform_basis":"gltf_y_up","scope_context":"GearLeft"},
         {"entity_name":"Chair","source_transform_basis":"gltf_y_up","scope_context":null}]})"));
     Source.Add(TEXT("gear.json"), TEXT(R"({"name":"gear","fps":30,"frame_count":30,"bones":{},"fragments":[
-        {"fragment":"Gear","frag_tags":["Deploy"],"scopes":["Hull"],"contexts":["Self"],"animations":[{"name":"gear","speed":-1.0}]},
+        {"fragment":"Gear","frag_tags":["Deploy"],"scopes":["Hull"],"contexts":["Self"],"animations":[{"name":"gear","speed":-1.0}],"procedurals":[
+            {"type":"Audio","time":1.5,"params":{"StartTrigger":"Play_Door","StopTrigger":"","AttachmentJoint":"door_left"}},
+            {"type":"PlaySound","time":0.0,"params":{"StartTrigger":"Play_Lock","AttachmentJoint":""}},
+            {"type":"Audio","time":0.0,"params":{"StartTrigger":""}},{"type":"ParticleEffect","time":0.0,"params":{"StartTrigger":"Not_A_Sound"}}]},
         {"fragment":"Gear","frag_tags":["Deploy"],"tags":["Other_Ship"],"scopes":[],"animations":[{"name":"gear"}]},
         {"fragment":"Gear","frag_tags":["Deploy"],"tags":["Leg"],"scopes":["Left","Right"],"contexts":["GearLeft","GearRight"],"animations":[{"name":"gear"}]},
         {"fragment":"Ladder","frag_tags":["Open"],"tags":["AI"],"scopes":["Hull"],"when_tags":["AI"],"animations":[{"name":"gear"}]},
@@ -148,6 +151,13 @@ bool FSCReaderFragmentCharacters::RunTest(const FString&)
     if (!TestTrue(TEXT("Read the clip"), FSCAnimImporter::Read(Source, Record, TEXT("Fixture"), Clip, Json, Error)) ||
         !TestEqual(TEXT("The option that no scope chooses is left out, and the one for a state"), Clip.Fragments.Num(), 3)) return false;
     TestTrue(TEXT("The hull's option"), Clip.Fragments[0].Contexts == TArray<FName>{TEXT("Self")} && Clip.Fragments[0].Speed == -1);
+    const TArray<FSCFragmentSound>& Sounds = Clip.Fragments[0].Sounds;
+    if (TestEqual(TEXT("Its two sounds"), Sounds.Num(), 2))
+    {
+        TestTrue(TEXT("one at a joint, later"), Sounds[0].Trigger == TEXT("Play_Door") && Sounds[0].Joint == TEXT("door_left") && Sounds[0].Time == 1.5f);
+        TestTrue(TEXT("one at once"), Sounds[1].Trigger == TEXT("Play_Lock") && Sounds[1].Joint.IsNone() && Sounds[1].Time == 0);
+    }
+    TestTrue(TEXT("The legs' option has none"), Clip.Fragments[1].Sounds.IsEmpty());
     TestTrue(TEXT("The legs' option"), Clip.Fragments[1].Contexts == TArray<FName>{TEXT("GearLeft"), TEXT("GearRight")} && Clip.Fragments[1].Scopes.Num() == 2);
     TestTrue(TEXT("A fragment without scopes stays, for every rig"), Clip.Fragments[2].Scopes.IsEmpty() && Clip.Fragments[2].Contexts.IsEmpty());
     return true;

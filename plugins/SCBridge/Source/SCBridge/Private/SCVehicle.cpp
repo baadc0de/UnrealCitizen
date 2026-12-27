@@ -396,6 +396,7 @@ bool ASCVehicle::PlayClip(FName Id)
     if (!ClipCatalog) return false;
     const int32 Index = ClipCatalog->Clips.IndexOfByPredicate([&](const FSCImportedClip& C) { return C.Id == Id; });
     if (!StartClip(Index, 1, false, false)) return false;
+    StartClipSounds(Index, 1, nullptr);
     ReconcileDoorStates(Index, nullptr, true);
     return true;
 }
@@ -410,6 +411,7 @@ bool ASCVehicle::SnapClip(FName Id, bool bLast)
 bool ASCVehicle::PlayClipAt(int32 Index, USCRigComponent* Target, float Speed)
 {
     if (!StartClip(Index, Speed, false, false, {}, Target)) return false;
+    StartClipSounds(Index, Speed, Target);
     ReconcileDoorStates(Index, Target, Speed > 0); // held at speed zero: its first frame, as a snap to it
 
     return true;
@@ -419,6 +421,14 @@ bool ASCVehicle::SnapClipAt(int32 Index, USCRigComponent* Target, bool bLast)
     if (!StartClip(Index, 1, true, bLast, {}, Target)) return false;
     ReconcileDoorStates(Index, Target, bLast);
     return true;
+}
+namespace
+{
+/** Whether two fragment options want one scope; one without a list may want any. */
+bool Conflicts(const TArray<FName>& A, const TArray<FName>& B)
+{
+    return A.IsEmpty() || B.IsEmpty() || A.ContainsByPredicate([&](FName Scope) { return B.Contains(Scope); });
+}
 }
 bool ASCVehicle::PlayFragment(FName Fragment, FName Tag)
 {
@@ -432,6 +442,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
         FString Key;
         float Weight = 1;
         TArray<FName> Scopes, Contexts;
+        TArray<FSCFragmentSound> Sounds;
         TMap<int32, float> Clips;
     };
     TArray<FOption> Options;
@@ -480,6 +491,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
                 NewOption.Weight = F.OptionWeight;
                 NewOption.Scopes = F.Scopes;
                 NewOption.Contexts = F.Contexts;
+                NewOption.Sounds = F.Sounds;
                 Option = &Options.Add_GetRef(MoveTemp(NewOption));
             }
             Option->Clips.Add(Index, F.Speed * SpeedScale);
@@ -487,10 +499,8 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
     }
     // Weighted alternatives compete for scopes; disjoint scope groups can run together.
     // A reproducible actor-local random stream makes option selection testable.
-    auto Conflicts = [](const TArray<FName>& A, const TArray<FName>& B) {
-        return A.IsEmpty() || B.IsEmpty() || A.ContainsByPredicate([&](FName Scope) { return B.Contains(Scope); });
-    };
     bool Found = false;
+    const bool bHold = Start == ESCFragmentStart::HoldFirst || Start == ESCFragmentStart::HoldLast;
     while (!Options.IsEmpty())
     {
         Options.Sort([](const FOption& A, const FOption& B) { return A.Key < B.Key; });
@@ -526,6 +536,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
         TArray<int32> Indices;
         Selected.Clips.GetKeys(Indices);
         Indices.Sort();
+        TOptional<double> Skipped; // seconds of the option left out at its start, by the clip that leaves out least
         for (int32 Index : Indices)
         {
             const float Speed = Selected.Clips[Index];
@@ -572,10 +583,14 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
                 UE_LOG(LogTemp, Display, TEXT("DOOR_CLIP_START owner=%s rig=%s fragment=%s tag=%s clip=%s from=%.2f last=%d speed=%.2f start=%s"),
                        Target ? *Target->OwnerEntity : TEXT("-"), Target ? *Target->GetName() : TEXT("-"), *Fragment.ToString(), *Tag.ToString(), *ClipCatalog->Clips[Index].Id.ToString(), From,
                        ClipCatalog->Clips[Index].LastFrame, Speed, FromWhat);
-            const bool bHold = Start == ESCFragmentStart::HoldFirst || Start == ESCFragmentStart::HoldLast;
+            const FSCImportedClip& Clip = ClipCatalog->Clips[Index];
+            const double Out = From < 0 || Speed == 0 || Clip.Fps <= 0 ? 0 : (Speed > 0 ? From : Clip.LastFrame - From) / (Clip.Fps * FMath::Abs(Speed));
+            Skipped = FMath::Min(Skipped.Get(Out), Out);
             // Held at the start or the end of play: a fragment that plays its clip backwards (speed < 0) ends at frame 0.
             Found |= StartClip(Index, Speed, bHold, (Start == ESCFragmentStart::HoldLast) == (Speed >= 0), Selected.Scopes, Target, From, Selected.Contexts);
         }
+        // A pose that is only held takes the scopes in silence.
+        StartFragmentSounds(Selected.Sounds, Selected.Scopes, Selected.Contexts, Target, bHold ? 0 : SpeedScale, Skipped.Get(0));
         Options.RemoveAll([&](const FOption& O) { return Conflicts(Selected.Scopes, O.Scopes); });
     }
     if (Found)
@@ -625,6 +640,9 @@ void ASCVehicle::ResetPose()
     for (int32 D = 0; D < Doors.Num(); ++D) CancelDoorMotion(D); // every move and rest hold stops (WP-A1)
     Playback.Reset();
     HeldPlayback.Reset();
+    if (USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this))
+        for (const FSCFragmentSoundPlay& P : FragmentSounds) Audio->Stop(P.Post, 0.05f);
+    FragmentSounds.Reset();
     DirtyMeshes.Reset();
     FragmentTargets.Reset();
     UnsettledTargets.Reset();
@@ -667,6 +685,7 @@ void ASCVehicle::Tick(float DeltaSeconds)
     Playback.RemoveAll(Orphaned);
     HeldPlayback.RemoveAll(Orphaned);
     RestoreCargoDoorLocks();
+    TickFragmentSounds(DeltaSeconds);
     if (!ClipCatalog || Playback.IsEmpty())
     {
         UpdateDoorMotions({}); // moves whose playback is gone (a reset, their rig destroyed) stop
@@ -794,6 +813,73 @@ void ASCVehicle::FireClipAudio(FSCClipPlayback& P, double Previous)
     }
 }
 
+void ASCVehicle::StartFragmentSounds(const TArray<FSCFragmentSound>& Sounds, const TArray<FName>& Scopes, const TArray<FName>& Contexts,
+                                     USCRigComponent* Target, float SpeedScale, double Skipped)
+{
+    USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this);
+    // The game ends a sound with its procedural clip, when another fragment takes the scope. (One whose fragment is over
+    // rings out: nothing took its place.)
+    for (int32 I = FragmentSounds.Num() - 1; I >= 0; --I)
+    {
+        const FSCFragmentSoundPlay& P = FragmentSounds[I];
+        if (P.bTargeted && !P.TargetRig.IsValid()) FragmentSounds.RemoveAt(I);
+        else if (P.bTargeted == (Target != nullptr) && P.TargetRig.Get() == Target && Conflicts(Scopes, P.Scopes))
+        {
+            if (Audio) Audio->Stop(P.Post, 0.05f); // none for a sound that still waits
+            FragmentSounds.RemoveAt(I);
+        }
+    }
+    if (SpeedScale > 0)
+        for (const FSCFragmentSound& Sound : Sounds)
+        {
+            const double Wait = Sound.Time / SpeedScale - Skipped;
+            if (Wait < 0 && Sound.Time > 0) continue;
+            FSCFragmentSoundPlay& P = FragmentSounds.AddDefaulted_GetRef();
+            P.Sound = Sound;
+            P.Scopes = Scopes;
+            P.Contexts = Contexts;
+            P.TargetRig = Target;
+            P.bTargeted = Target != nullptr;
+            P.Wait = FMath::Max(Wait, 0.);
+        }
+    UpdateTickEnabled();
+}
+void ASCVehicle::StartClipSounds(int32 Index, float Speed, USCRigComponent* Target)
+{
+    const FSCClipFragment* F = ClipCatalog->Clips[Index].Fragments.FindByPredicate([&](const FSCClipFragment& X) {
+        return !X.Sounds.IsEmpty() && X.WhenTags.IsEmpty() && X.Speed * Speed > 0 && PlaysOn(X.Contexts, Target);
+    });
+    if (F) StartFragmentSounds(F->Sounds, F->Scopes, F->Contexts, Target, Speed / F->Speed);
+}
+void ASCVehicle::TickFragmentSounds(double DeltaSeconds)
+{
+    USCAudioSubsystem* Audio = nullptr;
+    for (int32 I = 0; I < FragmentSounds.Num(); ++I)
+    {
+        FSCFragmentSoundPlay& P = FragmentSounds[I];
+        if (P.bPosted || (P.Wait -= DeltaSeconds) > 0) continue;
+        P.bPosted = true;
+        P.Wait = 0;
+        // At the joint of the rig it plays on, else of the vehicle's own rigs (the legs' part names the ship's joints on
+        // some ships), else at the vehicle.
+        auto Has = [&](const USCRigComponent* Rig, bool bOwn) {
+            return Rig && PlaysOn(bOwn ? TArray<FName>{TEXT("Self")} : P.Contexts, Rig) && Rig->GetBoneIndex(P.Sound.Joint) != INDEX_NONE;
+        };
+        USCRigComponent* Rig = P.TargetRig.Get();
+        if (P.bTargeted && !Rig) continue;
+        for (const bool bOwn : {false, true})
+            for (int32 R = 0; R < Rigs.Num() && !Rig && !P.Sound.Joint.IsNone(); ++R)
+                if (Has(Rigs[R], bOwn)) Rig = Rigs[R];
+        for (int32 R = 0; R < Rigs.Num() && !Rig; ++R)
+            if (Rigs[R] && ClipCatalog && ClipCatalog->RootMesh && Rigs[R]->GetSkeletalMeshAsset() == ClipCatalog->RootMesh) Rig = Rigs[R];
+        for (int32 R = 0; R < Rigs.Num() && !Rig; ++R)
+            if (Rigs[R] && PlaysOn(P.Contexts, Rigs[R])) Rig = Rigs[R];
+        P.Rig = Rig;
+        if (!Audio) Audio = USCAudioSubsystem::Get(this);
+        if (Audio) P.Post = Audio->PlayClipEvent(this, Rig, P.Sound.Trigger, P.Sound.Joint.IsNone() ? FString() : P.Sound.Joint.ToString(), FVector::ZeroVector);
+    }
+}
+
 void ASCVehicle::BeginAssembly()
 {
     bAssembling = true;
@@ -850,7 +936,8 @@ void ASCVehicle::UpdateTickEnabled()
     bool bLifts = false;
     for (const TSharedPtr<FSCLift>& Lift : Lifts) bLifts |= Lift->NeedsTick();
     SetActorTickEnabled(ShipDoors.ContainsByPredicate([](const FShipDoor& Door) { return Door.bCargoRelock || Door.bSecurePending; }) || !Playback.IsEmpty() || bLifts || !LiftGrants.IsEmpty() ||
-                        !LoopingLights.IsEmpty() || !DoorMotions.IsEmpty() || !Unseen.IsEmpty());
+                        !LoopingLights.IsEmpty() || !DoorMotions.IsEmpty() || !Unseen.IsEmpty() ||
+                        FragmentSounds.ContainsByPredicate([](const FSCFragmentSoundPlay& P) { return !P.bPosted; }));
 }
 void ASCVehicle::EvaluateClips()
 {
