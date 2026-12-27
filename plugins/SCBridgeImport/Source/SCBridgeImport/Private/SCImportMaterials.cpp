@@ -73,7 +73,7 @@ void FSCImportMaterials::Describe(const FSCSceneManifest& Manifest)
             for (const FSCLiftStopLabel& Label : Lift.PanelStyle.Labels)
             {
                 const FSCTextureKey Key{Label.Image, ESCTextureRole::Color};
-                Unique.Add(Key); SampledKeys.Add(Key);
+                Unique.Add(Key); SampledKeys.Add(Key); LabelKeys.Add(Key);
             }
     Keys = Unique.Array();
     Keys.Sort([](const FSCTextureKey& A, const FSCTextureKey& B) { return A.Path == B.Path ? A.Role < B.Role : A.Path < B.Path; });
@@ -84,7 +84,7 @@ void FSCImportMaterials::Describe(const FSCSceneManifest& Manifest)
 void FSCImportMaterials::Decode(const FSCPackageSource& Source, const FSCTextureCacheRequest* Cache)
 {
     const double Start = FPlatformTime::Seconds();
-    Decoded = FSCTextureImporter::DecodeAll(Source, Keys, FSCTextureLimits::FromHost(), Cache);
+    Decoded = FSCTextureImporter::DecodeAll(Source, Keys, FSCTextureLimits::FromHost(), Cache, {MeanKeys.Difference(SampledKeys), LabelKeys});
     for (const FSCDecodedTexture& Texture : Decoded) TextureStats.Cached += Texture.bFromCache;
     TextureStats.Requested = Keys.Num();
     TArray<FLinearColor> Mean; Mean.SetNum(Decoded.Num());
@@ -122,6 +122,7 @@ bool FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warni
         if (!D.Error.IsEmpty()) { ++TextureStats.Failed; Warnings.Add(D.Key.Path + TEXT(": ") + D.Error); continue; }
         if (!SampledKeys.Contains(D.Key)) continue; // mean-only: resolved in Decode
         TextureStats.Bytes += D.UploadBytes();
+        TextureStats.Reduced += D.SkipMips > 0;
         const FSCTextureKey Key = D.Key;
         if (UTexture2D* T = FSCTextureImporter::Create(MoveTemp(D), Vehicle))
         {

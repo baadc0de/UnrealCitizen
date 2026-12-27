@@ -239,7 +239,7 @@ bool FSCProcessedCacheTextureTest::RunTest(const FString&)
     TestFalse(TEXT("Other archive builds cannot hit"), FSCTextureImporter::DecodeAll(Source, Keys, Limits, &Request)[0].bFromCache);
     Limits.BudgetBytes = First[0].UploadBytes();
     const auto Budgeted = FSCTextureImporter::DecodeAll(Source, Keys, Limits, &Request);
-    TestTrue(TEXT("Warm bytes still count against the texture budget"), Budgeted[0].bFromCache && !Budgeted[1].Error.IsEmpty());
+    TestTrue(TEXT("Warm bytes still count against the texture budget"), Budgeted[0].bFromCache && Budgeted[0].SkipMips + Budgeted[1].SkipMips > 0);
     return true;
 }
 #endif

@@ -477,6 +477,10 @@ before the packs (`SC_PREPARE unloaded`, with the editor's private commit before
 193,889 objects in its pack, about 3 minutes uncached for its pack) is recorded. A warm prep reports `cache=hit(…)`
 for every archive child and `evicted_mb=0`; a miss carries its reason (`why="…"`), and an eviction, pinned entries over
 the cache cap or a cap below prep's need are printed as `SC_PREPARE_WARN` with the child or export and the numbers.
+A level holds every texture of its source: the limit by the graphics card's memory
+(`FSCTextureLimits::ImportBudget`) is the viewer's, which draws an import whole. An import over that limit leaves out the
+top mips of its largest textures until it fits (`reduced=` in the `TEXTURES` line). A texture left out for another reason
+(its file is missing or damaged) has its line `ASSET_WARNING material`, and `TEXTURES_LEFT_OUT` counts them.
 
 ## 7. The Hurston surface mesh (PR 2)
 

@@ -16,19 +16,28 @@
 
 FSCTextureLimits FSCTextureLimits::FromHost()
 {
-    FSCTextureLimits L; L.MaxDimension = GetMax2DTextureDimension();
-    // One import may hold a third of the GPU's dedicated memory (game environments carry ~1000 textures), never less
-    // than the default budget.
     FTextureMemoryStats Stats;
     RHIGetTextureMemoryStats(Stats);
-    if (Stats.DedicatedVideoMemory > 0) L.BudgetBytes = FMath::Max(L.BudgetBytes, Stats.DedicatedVideoMemory / 3);
+    FSCTextureLimits L; L.MaxDimension = GetMax2DTextureDimension();
+    L.BudgetBytes = ImportBudget(Stats.DedicatedVideoMemory, IsRunningCommandlet());
     return L;
+}
+
+int64 FSCTextureLimits::ImportBudget(int64 DedicatedVideoMemory, bool bPrepares)
+{
+    if (bPrepares) return MAX_int64;
+    const int64 Default = FSCTextureLimits().BudgetBytes;
+    return DedicatedVideoMemory > 0 ? FMath::Max(Default, DedicatedVideoMemory / 3) : Default;
 }
 
 int64 FSCDecodedTexture::UploadBytes() const
 {
-    if (IsBlocks()) return Dds.Num() - DataOffset;
-    int64 Bytes = 0; for (const auto& Mip : Mips) Bytes += Mip.Num();
+    int64 Bytes = 0;
+    if (IsBlocks())
+        for (int32 I = SkipMips; I < MipCount; ++I)
+            Bytes += int64(GPixelFormats[PixelFormat].Get2DTextureMipSizeInBytes(uint32(Width), uint32(Height), uint32(I)));
+    else
+        for (int32 I = SkipMips; I < Mips.Num(); ++I) Bytes += Mips[I].Num();
     return Bytes;
 }
 
@@ -258,8 +267,34 @@ void FSCTextureImporter::BuildMips(FSCDecodedTexture& T)
     }
 }
 
+TArray<int32> FSCTextureImporter::MipsToLeaveOut(TConstArrayView<FSCTextureMips> Textures, int64 BudgetBytes)
+{
+    TArray<int32> Skip; Skip.Init(0, Textures.Num());
+    int64 Total = 0;
+    for (const FSCTextureMips& T : Textures) for (const int64 Bytes : T.Bytes) Total += Bytes;
+    struct FNext { int64 Texels; int32 Index; };
+    const auto First = [](const FNext& A, const FNext& B) { return A.Texels != B.Texels ? A.Texels > B.Texels : A.Index < B.Index; };
+    TArray<FNext> Heap;
+    const auto Offer = [&](int32 I) // the texture without one mip more, when it can do without it
+    {
+        const FSCTextureMips& T = Textures[I];
+        const int32 Next = Skip[I] + 1, W = T.Width >> Next, H = T.Height >> Next;
+        if (T.bWhole || Next >= T.Bytes.Num() || (T.bBlocks && (W % 4 || H % 4 || !W || !H))) return;
+        Heap.HeapPush({int64(FMath::Max(1, T.Width >> Skip[I])) * FMath::Max(1, T.Height >> Skip[I]), I}, First);
+    };
+    if (Total > BudgetBytes) for (int32 I = 0; I < Textures.Num(); ++I) Offer(I);
+    while (Total > BudgetBytes && Heap.Num())
+    {
+        FNext Largest;
+        Heap.HeapPop(Largest, First);
+        Total -= Textures[Largest.Index].Bytes[Skip[Largest.Index]++];
+        Offer(Largest.Index);
+    }
+    return Skip;
+}
+
 TArray<FSCDecodedTexture> FSCTextureImporter::DecodeAll(const FSCPackageSource& Source, const TArray<FSCTextureKey>& Keys,
-    const FSCTextureLimits& Limits, const FSCTextureCacheRequest* Cache)
+    const FSCTextureLimits& Limits, const FSCTextureCacheRequest* Cache, const FSCTextureUses& Uses)
 {
     TArray<FSCDecodedTexture> Out; Out.SetNum(Keys.Num());
     TArray<FProbe> Probes; Probes.SetNum(Keys.Num());
@@ -270,11 +305,26 @@ TArray<FSCDecodedTexture> FSCTextureImporter::DecodeAll(const FSCPackageSource& 
         Out[I].Key = Keys[I];
         Ok[I] = Probe(Source, Keys[I], Limits, Probes[I], Out[I].Error, Namespace);
     });
+    TArray<FSCTextureMips> Mips; Mips.SetNum(Keys.Num());
+    for (int32 I = 0; I < Keys.Num(); ++I)
+    {
+        if (!Ok[I] || Uses.NotUploaded.Contains(Keys[I])) continue; // no bytes: neither counted nor reduced
+        const FProbe& P = Probes[I];
+        const EPixelFormat Format = P.bDds ? EPixelFormat(P.Format) : PF_B8G8R8A8;
+        Mips[I].Width = int32(P.Width); Mips[I].Height = int32(P.Height); Mips[I].bBlocks = RequiresBlock4Alignment(Format);
+        Mips[I].bWhole = Uses.Whole.Contains(Keys[I]);
+        const int32 Count = P.bDds ? P.MipCount : int32(FMath::FloorLog2(uint32(FMath::Max(P.Width, P.Height)))) + 1;
+        for (int32 Mip = 0; Mip < Count; ++Mip)
+            Mips[I].Bytes.Add(int64(GPixelFormats[Format].Get2DTextureMipSizeInBytes(uint32(P.Width), uint32(P.Height), uint32(Mip))));
+    }
+    const TArray<int32> Skip = MipsToLeaveOut(Mips, Limits.BudgetBytes);
     int64 Total = 0; // aggregate budget in deterministic key order
     for (int32 I = 0; I < Keys.Num(); ++I)
     {
         if (!Ok[I]) continue;
-        const int64 Bytes = Probes[I].Upload;
+        Out[I].SkipMips = Skip[I];
+        int64 Bytes = 0;
+        for (int32 Mip = Skip[I]; Mip < Mips[I].Bytes.Num(); ++Mip) Bytes += Mips[I].Bytes[Mip];
         if (Total + Bytes > Limits.BudgetBytes)
         { Ok[I] = false; Probes[I] = FProbe(); Out[I].Error = TEXT("Import texture budget exhausted: ") + Keys[I].Path; continue; }
         Total += Bytes;
@@ -298,7 +348,7 @@ UTexture2D* FSCTextureImporter::Create(FSCDecodedTexture&& D, UObject* Outer)
     UTexture2D* T = NewObject<UTexture2D>(Outer, MakeUniqueObjectName(Outer, UTexture2D::StaticClass(), FName(TEXT("T_") + Name)), RF_Transient);
     auto* Platform = new FTexturePlatformData();
     const EPixelFormat Format = D.IsBlocks() ? EPixelFormat(D.PixelFormat) : PF_B8G8R8A8;
-    Platform->SizeX = D.Width; Platform->SizeY = D.Height; Platform->SetNumSlices(1); Platform->PixelFormat = Format;
+    Platform->SizeX = FMath::Max(1, D.Width >> D.SkipMips); Platform->SizeY = FMath::Max(1, D.Height >> D.SkipMips); Platform->SetNumSlices(1); Platform->PixelFormat = Format;
     auto AddMip = [Platform](int32 W, int32 H, const uint8* Bytes, int64 Num)
     {
         auto* Mip = new FTexture2DMipMap(W, H, 1);
@@ -313,18 +363,14 @@ UTexture2D* FSCTextureImporter::Create(FSCDecodedTexture&& D, UObject* Outer)
         for (int32 I = 0; I < D.MipCount; ++I)
         {
             const int64 Num = int64(GPixelFormats[Format].Get2DTextureMipSizeInBytes(uint32(D.Width), uint32(D.Height), uint32(I)));
-            AddMip(FMath::Max(1, D.Width >> I), FMath::Max(1, D.Height >> I), D.Dds.GetData() + Offset, Num);
+            if (I >= D.SkipMips) AddMip(FMath::Max(1, D.Width >> I), FMath::Max(1, D.Height >> I), D.Dds.GetData() + Offset, Num);
             Offset += Num;
         }
     }
     else
     {
-        int32 W = D.Width, H = D.Height;
-        for (const TArray64<uint8>& Bytes : D.Mips)
-        {
-            AddMip(W, H, Bytes.GetData(), Bytes.Num());
-            W = FMath::Max(1, W / 2); H = FMath::Max(1, H / 2);
-        }
+        for (int32 I = D.SkipMips; I < D.Mips.Num(); ++I)
+            AddMip(FMath::Max(1, D.Width >> I), FMath::Max(1, D.Height >> I), D.Mips[I].GetData(), D.Mips[I].Num());
     }
     T->SetPlatformData(Platform);
     T->bNotOfflineProcessed = true; // Mips are uploaded as-is; never platform-processed.
@@ -335,7 +381,9 @@ UTexture2D* FSCTextureImporter::Create(FSCDecodedTexture&& D, UObject* Outer)
     T->LODGroup = D.Key.Role == ESCTextureRole::Normal ? TEXTUREGROUP_WorldNormalMap : bData ? TEXTUREGROUP_WorldSpecular : TEXTUREGROUP_World;
     T->Filter = TF_Default;
     T->AddressX = T->AddressY = TA_Wrap;
-    T->UpdateResource();
+    // A preparation (a commandlet) draws with very few of them, and Windows counts a graphics copy as the process's memory:
+    // what draws there makes the copy it needs (the floor panels: Drawable, SCFloorPanel.cpp).
+    if (!IsRunningCommandlet()) T->UpdateResource();
     D.Mips.Empty(); D.Dds.Empty();
     return T;
 }
