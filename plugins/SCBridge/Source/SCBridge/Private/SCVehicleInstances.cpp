@@ -519,12 +519,15 @@ bool FSCVehicleInstances::Destroy(int32 Id)
                             SetSessions.FindKey(Session) != nullptr;
         if (!bInUse) Sessions.Add(Session);
     }
+    // Counted only on request, because the picture stands still for it; otherwise tracked and alive_after_gc say -1.
+    const bool bCount = Viewer.CountsUnloaded();
     TArray<TWeakObjectPtr<UObject>> Tracked;
-    Track(Actors, Sessions, Tracked);
-    const int32 Alive = CollectAndCount(Tracked);
+    if (bCount) Track(Actors, Sessions, Tracked);
+    const int32 Alive = bCount ? CollectAndCount(Tracked) : INDEX_NONE;
+    if (!bCount) USCViewerSubsystem::CollectLater();
     // A prepared instance's objects go when its level has unloaded (asynchronously, after this count).
     UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_DESTROY idx=%d entity=%s prepared=%d tracked=%d alive_after_gc=%d asset_set_released=%d shared_objects=%d"), Id,
-           *I.Info.Entity, I.Info.bPrepared, Tracked.Num(), Alive, bLastOfKey && Released > 0, Released);
+           *I.Info.Entity, I.Info.bPrepared, bCount ? Tracked.Num() : INDEX_NONE, Alive, bLastOfKey && Released > 0, Released);
     Changed();
     return true;
 }

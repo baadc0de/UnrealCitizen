@@ -65,6 +65,9 @@ namespace
 constexpr double ViewerFloorZ = -5.0;
 // Progress-bar shares of the pipeline phases (export dominates cold loads, import dominates cache hits).
 constexpr float ExportShare = 0.45f, ParseShare = 0.05f;
+TAutoConsoleVariable<int32> CVarCountUnloaded(TEXT("sc.Viewer.CountUnloaded"), 0,
+    TEXT("1: an unloaded or stored ship is collected at once and what stays of it is counted (alive_after_gc in the log); the picture\n")
+    TEXT("stands still meanwhile. 0: the engine collects it in the next frames. A headless viewer always counts."));
 // Game-thread time per frame given to the import job; the rest of the frame renders the UI and viewport.
 constexpr double ImportBudgetSeconds = 0.030;
 
@@ -300,6 +303,15 @@ void USCViewerSubsystem::TrackSession(const UObject* Actor, const FString& Sessi
     for (TObjectIterator<UObject> It; It; ++It) // includes garbage-marked objects (destroyed, not yet collected)
         if ((Actor && (*It == Actor || It->IsIn(Actor))) || (!Session.IsEmpty() && It->GetOutermost()->GetName().StartsWith(Session)))
             Out.Add(*It);
+}
+bool USCViewerSubsystem::CountsUnloaded() const
+{
+    const UGameInstance* Instance = GetGameInstance();
+    return CVarCountUnloaded.GetValueOnGameThread() != 0 || (Instance && Instance->IsRooted()); // rooted: CreateHeadless
+}
+void USCViewerSubsystem::CollectLater()
+{
+    if (GEngine) GEngine->ForceGarbageCollection(/*bFullPurge=*/false);
 }
 int32 USCViewerSubsystem::CollectAndCount(const TArray<TWeakObjectPtr<UObject>>& Tracked)
 {
@@ -1514,11 +1526,13 @@ void USCViewerSubsystem::StepLoad(bool bBlocking)
         else
         {
             // The job destroyed its partial actor; account for what it had created and prove GC releases it.
+            const bool bCount = CountsUnloaded();
             TArray<TWeakObjectPtr<UObject>> Partial;
-            TrackSession(Job->GetSpawnedVehicle(), Job->GetSessionPath(), Partial);
+            if (bCount) TrackSession(Job->GetSpawnedVehicle(), Job->GetSessionPath(), Partial);
             Job.Reset(); // drains any remaining workers
             Report.PartialObjects = Partial.Num();
-            Report.PartialObjectsAlive = CollectAndCount(Partial);
+            Report.PartialObjectsAlive = bCount ? CollectAndCount(Partial) : 0;
+            if (!bCount) CollectLater();
             UE_LOG(LogSCViewer, Display, TEXT("VIEWER_IMPORT_CLEANUP stage=%d meshes_built_at_cancel=%d workers_pending_at_cancel=%d tracked=%d alive_after_gc=%d"),
                    int32(Stage), Report.MeshesBuiltAtCancel, Report.bWorkersPendingAtCancel, Report.PartialObjects, Report.PartialObjectsAlive);
         }
@@ -1655,14 +1669,16 @@ void USCViewerSubsystem::UnloadInternal(bool bCollect, bool bKeepExtras, bool bF
     IsolateComponent(nullptr);
     Focused = nullptr;
     ASCVehicle* Previous = Vehicle.Get();
+    const bool bCount = bCollect && CountsUnloaded();
+    const bool bReleases = Previous || (VehicleInstances && !bKeepExtras && !VehicleInstances->GetInstances().IsEmpty());
     TArray<TWeakObjectPtr<UObject>> Tracked;
     // Extra vehicle instances and their retained assets go with the loaded vehicle (counted in the same accounting).
     if (VehicleInstances)
     {
         if (bKeepExtras) VehicleInstances->SetPrimary(nullptr, nullptr, FString());
         else if (const bool bWorldAlive = ViewerWorld && !ViewerWorld->bIsTearingDown && !IsEngineExitRequested(); bForPendingLoad)
-            VehicleInstances->ResetForLoad(bCollect ? &Tracked : nullptr, bWorldAlive, LoadSerial);
-        else VehicleInstances->Reset(bCollect ? &Tracked : nullptr, bWorldAlive);
+            VehicleInstances->ResetForLoad(bCount ? &Tracked : nullptr, bWorldAlive, LoadSerial);
+        else VehicleInstances->Reset(bCount ? &Tracked : nullptr, bWorldAlive);
     }
     if (ShipLevel)
     {
@@ -1675,7 +1691,7 @@ void USCViewerSubsystem::UnloadInternal(bool bCollect, bool bKeepExtras, bool bF
         ForgetGeometry(Previous);
         const FString Session = bKeepExtras && VehicleInstances && VehicleInstances->RetainsSession(Previous->SessionPath)
             ? FString() : Previous->SessionPath;
-        TrackSession(Previous, Session, Tracked);
+        if (bCount) TrackSession(Previous, Session, Tracked);
         UWorld* World = Previous->GetWorld();
         // Without an importer nothing was imported: a prepared vehicle has nothing of its to unload.
         if (ISCImporting* const Importer = ISCImporting::Get(); World && Importer) Importer->Unload(World);
@@ -1686,7 +1702,12 @@ void USCViewerSubsystem::UnloadInternal(bool bCollect, bool bKeepExtras, bool bF
     LoadedEntity.Empty();
     LoadedKey.Empty();
     LoadedShipLevel.Empty();
-    if (!bCollect || Tracked.IsEmpty()) return;
+    if (bCollect && !bCount && bReleases)
+    {
+        CollectLater();
+        UE_LOG(LogSCViewer, Display, TEXT("VIEWER_UNLOAD collected by the engine in the next frames (sc.Viewer.CountUnloaded 1: at once, and counted)"));
+    }
+    if (!bCount || Tracked.IsEmpty()) return;
     const int32 Alive = CollectAndCount(Tracked);
     Report.PreviousObjects = Tracked.Num();
     Report.PreviousObjectsAlive = Alive;

@@ -183,3 +183,38 @@ include it. The first capture attempt showed the ship framed far too close even 
 external input to the shared window is not excluded.
 
 TODO(WP-V1): the game host shows UE's red on-screen debug line for the `LogSkinnedMeshComp: Invalid Lod 0` warnings (runtime skeletal meshes have no LOD 0 render data for some attachments) at the top of the 3D view; silence the warning at its source or disable on-screen debug messages in the viewer (seen in out/smoke/orch-final2-gladius.png, 2026-11-09).
+
+## Changing ships without a freeze (VIEW-8, 2026-12-27)
+
+An unload walked every object twice, collected all garbage at once and counted what was left, all in one frame. That proof
+that nothing leaks is a developer's; it now runs in a headless viewer and with `sc.Viewer.CountUnloaded 1`. Otherwise the
+engine is asked for a collection (`GEngine->ForceGarbageCollection(false)`): it finds the garbage in the next frame and
+destroys it in slices over the ones after it. The same holds for a stored ship (`VEHICLE_DESTROY`) and a cancelled import.
+
+Viewer, 1920x1080, no hangar, warm cache; the frame of the unload in ms:
+
+| Ship that goes | before | now |
+|---|---|---|
+| Cutlass Black | 284 | 34 |
+| Golem | 227 | 12 |
+| Gladius | 206 | 12 |
+| C2 Starlifter | 1417 | 636 |
+
+- **The C2's 636 ms** are the destruction of its actor; not changed here.
+- **One more frame, 126 to 164 ms (C2: 519 ms)**, comes when the engine has destroyed the last object. The engine's source
+  has its memory trim there (`FMemory::Trim`, a frame of its own after a collection in slices); not measured by itself.
+- **Nothing stays behind**: the object count after each of the four collections is 64,968, 64,963, 64,963 and 65,018.
+- **Larger, and as before**: the last frame of a load, in which the ship is assembled, takes about 1.9 s for a small ship,
+  4 s for the Cutlass and 12 s for the C2. That has its own card.
+
+```text
+out/m2/swap.ps1 (Cutlass, Golem, Gladius, C2, Cutlass over RPC, -LogCmds="LogGarbage Log")
+#  LogGarbage: GC purged 28614 objects (93582 -> 64968) in 62.850ms (27 iteration(s))
+#  LogGarbage: GC purged 70936 objects (135954 -> 65018) in 201.183ms (80 iteration(s))
+the same with -dpcvars=sc.Viewer.CountUnloaded=1
+#  VIEWER_UNLOAD tracked=16571 alive_after_gc=0 live_static_meshes=34 live_textures=3140 live_mids=10
+UnrealEditor-Cmd viewer/SCViewer.uproject -run=pythonscript -script=viewer/scripts/ue_load_gladius.py -nullrhi
+    -SCEnvironment=none -SCEntity=AEGS_Gladius -SCAlso=DRAK_Golem        # exit 0
+#  WP-V1 HEADLESS_LOAD_OK entity=AEGS_Gladius components=893 clips=64
+#  WP-V1 HEADLESS_TEARDOWN_OK alive_after_gc=0
+```
