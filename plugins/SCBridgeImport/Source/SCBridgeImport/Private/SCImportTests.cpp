@@ -9,6 +9,7 @@
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
 #include "SCImporter.h"
+#include "SCImportJob.h"
 #include "SCInstancing.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -22,6 +23,8 @@
 #include "StaticMeshResources.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
+#include "Misc/ScopeExit.h"
+#include "UObject/UObjectGlobals.h"
 
 namespace
 {
@@ -90,6 +93,27 @@ FString PaxPath(const FString& Path)
     int32 Length = FTCHARToUTF8(*Body).Length() + 2;
     for (;;) { const int32 Next = FTCHARToUTF8(*Body).Length() + FString::FromInt(Length).Len() + 1; if (Next == Length) break; Length = Next; }
     return FString::FromInt(Length) + TEXT(" ") + Body;
+}
+// One mesh with an opaque, a glass, a decal and a blended material, each on a triangle of its own; the scene is the caller's.
+FMemorySource MixedMaterials()
+{
+    auto Source = Triangle();
+    Source.Files[TEXT("triangle.glb")] = EditGLB(Source.Files[TEXT("triangle.glb")], [](auto J)
+    {
+        TArray<TSharedPtr<FJsonValue>> Materials;
+        for (const TCHAR* Name : {TEXT("Opaque"), TEXT("Glass"), TEXT("Decal"), TEXT("Blended")}) { auto M=MakeShared<FJsonObject>(); M->SetStringField(TEXT("name"),Name); Materials.Add(MakeShared<FJsonValueObject>(M)); }
+        J->SetArrayField(TEXT("materials"),Materials);
+        auto Mesh=J->GetArrayField(TEXT("meshes"))[0]->AsObject(); auto P=Mesh->GetArrayField(TEXT("primitives"))[0]->AsObject();
+        TArray<TSharedPtr<FJsonValue>> Primitives;
+        for (int32 Slot = 0; Slot < 4; ++Slot)
+        {
+            auto Primitive = MakeShared<FJsonObject>(); Primitive->Values = P->Values;
+            Primitive->SetNumberField(TEXT("material"), Slot); Primitives.Add(MakeShared<FJsonValueObject>(Primitive));
+        }
+        Mesh->SetArrayField(TEXT("primitives"), Primitives);
+    });
+    Source.Add(TEXT("mixed.json"), TEXT(R"({"submaterials":[{"submaterial_name":"Opaque","shader_family":"Illum"},{"submaterial_name":"Glass","shader_family":"GlassPBR"},{"submaterial_name":"Decal","shader_family":"MeshDecal"},{"submaterial_name":"Blended","shader_family":"Illum","alpha_config":{"mode":"blended"}}]})"));
+    return Source;
 }
 
 }
@@ -348,23 +372,8 @@ bool FSCReviewScale::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReviewMaterials, "SCBridge.Review.MaterialSplit", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReviewMaterials::RunTest(const FString&)
 {
-    auto Source = Triangle();
-    Source.Files[TEXT("triangle.glb")] = EditGLB(Source.Files[TEXT("triangle.glb")], [](auto J)
-    {
-        TArray<TSharedPtr<FJsonValue>> Materials;
-        for (const TCHAR* Name : {TEXT("Opaque"), TEXT("Glass"), TEXT("Decal"), TEXT("Blended")}) { auto M=MakeShared<FJsonObject>(); M->SetStringField(TEXT("name"),Name); Materials.Add(MakeShared<FJsonValueObject>(M)); }
-        J->SetArrayField(TEXT("materials"),Materials);
-        auto Mesh=J->GetArrayField(TEXT("meshes"))[0]->AsObject(); auto P=Mesh->GetArrayField(TEXT("primitives"))[0]->AsObject();
-        TArray<TSharedPtr<FJsonValue>> Primitives;
-        for (int32 Slot = 0; Slot < 4; ++Slot)
-        {
-            auto Primitive = MakeShared<FJsonObject>(); Primitive->Values = P->Values;
-            Primitive->SetNumberField(TEXT("material"), Slot); Primitives.Add(MakeShared<FJsonValueObject>(Primitive));
-        }
-        Mesh->SetArrayField(TEXT("primitives"), Primitives);
-    });
+    auto Source = MixedMaterials();
     Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Root","mesh_asset":"triangle.glb","material_sidecar":"mixed.json"}})"));
-    Source.Add(TEXT("mixed.json"), TEXT(R"({"submaterials":[{"submaterial_name":"Opaque","shader_family":"Illum"},{"submaterial_name":"Glass","shader_family":"GlassPBR"},{"submaterial_name":"Decal","shader_family":"MeshDecal"},{"submaterial_name":"Blended","shader_family":"Illum","alpha_config":{"mode":"blended"}}]})"));
     UWorld* World=UWorld::CreateWorld(EWorldType::Game,false);
     FSCImportOptions Options; Options.World=World; Options.bBuildCollision=false; FSCImportResult Result;
     TestTrue(TEXT("mixed material import"),FSCImporter::Import(Source,Options,Result));
@@ -445,6 +454,116 @@ bool FSCDeferredInstancingTest::RunTest(const FString&)
         }
     }
     World->DestroyWorld(false);
+    return true;
+}
+
+// An actor assembled in slices, with a garbage collection in every pause, is the one that a blocking import makes; so is the
+// one assembled from the first one's assets, also after an assembly from them was cancelled at any of its pauses.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSlicedAssemblyTest, "SCBridge.Import.SlicedAssembly",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSlicedAssemblyTest::RunTest(const FString&)
+{
+    FMemorySource Source = MixedMaterials();
+    FString Children;
+    for (int32 I = 0; I < 4; ++I)
+        Children += FString::Printf(TEXT(R"(%s{"entity_name":"Part%d","parent_entity_name":"Root","mesh_asset":"triangle.glb","material_sidecar":"mixed.json",
+            "source_transform_basis":"cryengine_z_up","local_transform_sc":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[%d,0,0,1]]})"), I ? TEXT(",") : TEXT(""), I, I + 1);
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Root","mesh_asset":"triangle.glb",
+        "material_sidecar":"mixed.json"},"children":[)") + Children + TEXT("]}"));
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { FSCImporter::Unload(World); World->DestroyWorld(false); };
+    FSCImportOptions Options;
+    Options.World = World;
+    Options.bBuildCollision = false;
+    Options.bPublish = false;
+    Options.bRetainAssets = true;
+    // Every part of an actor: where it is and what it draws.
+    auto Describe = [](const ASCVehicle* Vehicle) {
+        TArray<FString> Parts;
+        for (const UActorComponent* Component : Vehicle->GetComponents())
+        {
+            const auto* Scene = Cast<USceneComponent>(Component);
+            if (!Scene) continue;
+            FString Part = Scene->GetClass()->GetName() + TEXT(" ") + Scene->GetComponentLocation().ToCompactString() + (Scene->IsRegistered() ? TEXT("") : TEXT(" not registered"));
+            if (const auto* Drawn = Cast<UStaticMeshComponent>(Scene))
+                for (int32 Slot = 0; Slot < Drawn->GetNumMaterials(); ++Slot)
+                    Part += TEXT(" ") + (Drawn->GetMaterial(Slot) ? Drawn->GetMaterial(Slot)->GetMaterial()->GetName() : FString(TEXT("-")));
+            if (const auto* Instances = Cast<UInstancedStaticMeshComponent>(Scene)) Part += FString::Printf(TEXT(" x%d"), Instances->GetInstanceCount());
+            Parts.Add(Part);
+        }
+        Parts.Sort();
+        return FString::Join(Parts, TEXT("\n"));
+    };
+    // Runs a job a slice at a time and cancels it at pause number StopAt; the number of pauses its assembly made.
+    auto Drive = [this](FSCImportJob& Job, int32 StopAt = MAX_int32) {
+        int32 Pauses = 0;
+        while (!Job.Tick(false, 0)) // stops at every pause
+        {
+            const ASCVehicle* Vehicle = Job.GetSpawnedVehicle();
+            if (Job.GetStage() != ESCImportStage::Assembling || !Vehicle || !Vehicle->IsAppearing())
+            {
+                FPlatformProcess::Sleep(0.001f);
+                continue;
+            }
+            TestTrue(TEXT("half an actor is not drawn"), Vehicle->IsHidden());
+            if (++Pauses == StopAt) Job.Cancel();
+            else if (StopAt == MAX_int32) CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+        }
+        return Pauses;
+    };
+    auto Gone = [this](const FSCImportJob& Job, const TCHAR* What) {
+        TestEqual(FString(What) + TEXT(": cancelled"), int32(Job.GetStage()), int32(ESCImportStage::Cancelled));
+        TestFalse(FString(What) + TEXT(": the partial actor is destroyed"), IsValid(Job.GetSpawnedVehicle()));
+    };
+
+    FSCImportResult Reference;
+    if (!TestTrue(TEXT("blocking import"), FSCImporter::Import(Source, Options, Reference)) || !Reference.Vehicle.IsValid()) return false;
+    const FString Expected = Describe(Reference.Vehicle.Get());
+    TestTrue(TEXT("a slot of a Nanite mesh that none of its triangles use has no material"), Expected.Contains(TEXT(" -")));
+    TestFalse(TEXT("a blocking import's actor is there at once"), Reference.Vehicle->IsAppearing() || Reference.Vehicle->IsHidden());
+
+    TSharedPtr<FSCImportedAssets> Assets;
+    int32 Pauses = 0;
+    {
+        FSCImportJob Job(Source, Options);
+        Pauses = Drive(Job);
+        ASCVehicle* Vehicle = Job.GetResult().Vehicle.Get();
+        if (!TestEqual(TEXT("sliced import"), int32(Job.GetStage()), int32(ESCImportStage::Succeeded)) || !TestNotNull(TEXT("its actor"), Vehicle)) return false;
+        TestTrue(TEXT("the assembly paused"), Pauses > 5);
+        TestEqual(TEXT("the sliced import's actor"), Describe(Vehicle), Expected);
+        TestFalse(TEXT("the complete actor is not hidden"), Vehicle->IsHidden());
+        TestTrue(TEXT("it appears in the frames that follow"), Vehicle->IsAppearing() && Vehicle->IsActorTickEnabled());
+        for (int32 Frame = 0; Frame < 10 && Vehicle->IsAppearing(); ++Frame) Vehicle->Tick(0.01f);
+        TestFalse(TEXT("it has appeared"), Vehicle->IsAppearing());
+        Assets = Job.GetRetainedAssets();
+    }
+    if (!TestTrue(TEXT("its assets are retained"), Assets.IsValid())) return false;
+    for (const int32 StopAt : {1, Pauses / 2, Pauses})
+    {
+        FSCImportJob Job(Source, Options);
+        Drive(Job, StopAt);
+        Gone(Job, *FString::Printf(TEXT("import, pause %d"), StopAt));
+        TestFalse(TEXT("a cancelled import retains nothing"), Job.GetRetainedAssets().IsValid());
+    }
+    int32 FromAssets = 0;
+    {
+        FSCImportJob Job(Assets.ToSharedRef(), Options);
+        FromAssets = Drive(Job);
+        ASCVehicle* Vehicle = Job.GetResult().Vehicle.Get();
+        if (!TestNotNull(TEXT("an actor from the retained assets"), Vehicle)) return false;
+        TestEqual(TEXT("it is the same"), Describe(Vehicle), Expected);
+    }
+    for (int32 StopAt = 1; StopAt <= FromAssets; ++StopAt)
+    {
+        FSCImportJob Job(Assets.ToSharedRef(), Options);
+        Drive(Job, StopAt);
+        Gone(Job, *FString::Printf(TEXT("from assets, pause %d"), StopAt));
+    }
+    CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+    FSCImportJob Last(Assets.ToSharedRef(), Options);
+    Drive(Last);
+    ASCVehicle* Vehicle = Last.GetResult().Vehicle.Get();
+    if (TestNotNull(TEXT("an actor from the same assets after the cancelled ones"), Vehicle)) TestEqual(TEXT("it is the same"), Describe(Vehicle), Expected);
     return true;
 }
 

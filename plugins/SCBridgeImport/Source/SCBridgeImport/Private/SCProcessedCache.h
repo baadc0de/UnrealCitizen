@@ -55,6 +55,7 @@ public:
     virtual int64 GetCapBytes() const override;
     virtual void SetCapBytes(int64 Bytes) override;
     virtual void Clear() override;
+    /** Write the index of what is there now. Readers, writers and Stats() do not wait for it. */
     bool Flush();
 
 private:
@@ -74,6 +75,7 @@ private:
     bool bEnabled = false, bDirty = false;
     TUniquePtr<FSystemWideCriticalSection> Owner;
     mutable FCriticalSection Mutex;
+    FCriticalSection IndexMutex; // one index at a time is written; taken before Mutex, never inside it
     TMap<FString, FEntry> Entries;
     struct FResident
     {
@@ -94,7 +96,7 @@ private:
     void Reclaim(const FString& Generation);
     void AfterGarbagePurge();
     void LoadIndex();
-    bool FlushLocked();
+    bool WriteIndex(const TMap<FString, FEntry>& Listed) const;
     void Remove(const FString& Key);
     void Trim();
 };

@@ -172,12 +172,28 @@ void FSCProcessedCache::LoadIndex()
             IFileManager::Get().DeleteDirectory(*(Root / Dir), false, true);
 }
 
-bool FSCProcessedCache::FlushLocked()
+bool FSCProcessedCache::Flush()
 {
-    if (!bDirty) return true;
+    // The index of a full cache takes a quarter of a second to write, and the status line asks for Stats() every frame.
+    FScopeLock Writing(&IndexMutex);
+    TMap<FString, FEntry> Listed;
+    {
+        FScopeLock Guard(&Mutex);
+        if (!bDirty) return true;
+        Listed = Entries;
+        bDirty = false;
+    }
+    if (WriteIndex(Listed)) return true;
+    FScopeLock Guard(&Mutex);
+    bDirty = true;
+    return false;
+}
+
+bool FSCProcessedCache::WriteIndex(const TMap<FString, FEntry>& Listed) const
+{
     const TSharedRef<FJsonObject> Index = MakeShared<FJsonObject>();
     const TSharedRef<FJsonObject> Stored = MakeShared<FJsonObject>();
-    for (const auto& Pair : Entries)
+    for (const auto& Pair : Listed)
     {
         const FEntry& Entry = Pair.Value;
         const TSharedRef<FJsonObject> Object = MakeShared<FJsonObject>();
@@ -198,12 +214,9 @@ bool FSCProcessedCache::FlushLocked()
     Index->SetObjectField(TEXT("entries"), Stored);
     FString Contents;
     const FString Temp = Root / TEXT("manifest.tmp");
-    if (!FJsonSerializer::Serialize(Index, TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Contents)) ||
-        !FFileHelper::SaveStringToFile(Contents, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ||
-        !ReplaceManifest(Root / ManifestName, Temp))
-        return false;
-    bDirty = false;
-    return true;
+    return FJsonSerializer::Serialize(Index, TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Contents)) &&
+        FFileHelper::SaveStringToFile(Contents, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) &&
+        ReplaceManifest(Root / ManifestName, Temp);
 }
 
 void FSCProcessedCache::Remove(const FString& Key)
@@ -448,29 +461,27 @@ int64 FSCProcessedCache::GetCapBytes() const
 
 void FSCProcessedCache::SetCapBytes(int64 Bytes)
 {
-    FScopeLock Guard(&Mutex);
-    CapBytes = FMath::Max<int64>(0, Bytes);
-    if (CapBytes == 0)
     {
-        TArray<FString> Keys;
-        Entries.GetKeys(Keys);
-        for (const FString& Key : Keys) Remove(Key);
+        FScopeLock Guard(&Mutex);
+        CapBytes = FMath::Max<int64>(0, Bytes);
+        if (CapBytes == 0)
+        {
+            TArray<FString> Keys;
+            Entries.GetKeys(Keys);
+            for (const FString& Key : Keys) Remove(Key);
+        }
+        Trim();
     }
-    Trim();
-    FlushLocked();
+    Flush();
 }
 
 void FSCProcessedCache::Clear()
 {
-    FScopeLock Guard(&Mutex);
-    TArray<FString> Keys;
-    Entries.GetKeys(Keys);
-    for (const FString& Key : Keys) Remove(Key);
-    FlushLocked();
-}
-
-bool FSCProcessedCache::Flush()
-{
-    FScopeLock Guard(&Mutex);
-    return FlushLocked();
+    {
+        FScopeLock Guard(&Mutex);
+        TArray<FString> Keys;
+        Entries.GetKeys(Keys);
+        for (const FString& Key : Keys) Remove(Key);
+    }
+    Flush();
 }
