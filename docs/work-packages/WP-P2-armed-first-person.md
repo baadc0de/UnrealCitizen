@@ -232,8 +232,7 @@ Built as specified, with these deviations (each decided from the data, not by ey
 - **Camera**: position at `camera_bone` (animated: bob included), orientation = control rotation only; the joint's
   animated rotation offset is not added (judged as motion sickness risk without a tested damping).
 - **Not done**: turn-in-place, jump/crouch clips beyond the crouch states the data resolves, aim poses (done
-  2026-12-27, below), frame cost within 10 % (see verification: the visible skinned body parts cost ~0.6 ms GPU and
-  ~1 ms render thread).
+  2026-12-27, below), frame cost within 10 % (met since Unreal Engine 6: +2.8 % on the same route, see verification §4).
 
 ### The hands on the weapon (2026-12-27)
 
@@ -297,7 +296,7 @@ reach; the recoil of the torso in third person.
 - **Third-person E** reaches from the eye joint. Review fixes (Codex review of f60b36b) are listed per item
   in the verification.
 - **Not done**: `stop` run-to-idle spaces (the option is chosen by gait-phase frag tags `forward_hip` /
-  `backward_hip` the export does not explain), turn-in-place, frame cost within 10 %.
+  `backward_hip` the export does not explain), turn-in-place, frame cost within 10 % (met since Unreal Engine 6).
 
 ## Out of scope
 Firing, reload, ADS, recoil, zero-g / EVA, prone, ladders, seats, character
