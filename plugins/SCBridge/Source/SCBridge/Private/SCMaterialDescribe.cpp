@@ -674,7 +674,10 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     else if (D.Shader == TEXT("Ping")) D.Master = ESCMaster::Ping;
     else if (F != TEXT("NoDraw"))
         D.Warnings.Add(FString::Printf(TEXT("Unknown shader family '%s' (shader '%s'); using M_SC_Fallback"), *F, *D.Shader));
-    D.bHidden = F == TEXT("NoDraw") || Str(Child(Sub, TEXT("activation_state")), TEXT("state")) == TEXT("inactive");
+    // The layers that the game blends over the eyeball (the wet film, the shade of the lids, the corner of the eye) are left
+    // out: drawn solid they would hide the eye.
+    const bool bEyeLayer = F == TEXT("Eye") && (HasToken(Sub, TEXT("EYE_SPECULAR_OVERLAY")) || HasToken(Sub, TEXT("EYE_AO_OVERLAY")) || HasToken(Sub, TEXT("EYE_CARUNCLE_BLEND_OVERLAY")));
+    D.bHidden = F == TEXT("NoDraw") || bEyeLayer || Str(Child(Sub, TEXT("activation_state")), TEXT("state")) == TEXT("inactive");
 
     // mtl.rs alpha_config: NoDraw/decal -> blend; AlphaTest -> mask; Opacity < 1 -> blend. CryEngine's
     // MTL_FLAG_REQUIRE_FORWARD_RENDERING (0x8000) marks glow cards over the hull: their diffuse alpha is masked
