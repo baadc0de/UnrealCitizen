@@ -174,10 +174,10 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     auto* Vehicle = World->SpawnActor<ASCVehicle>();
     Vehicle->ClipCatalog = NewObject<USCClipCatalog>(Vehicle);
-    // A hull with a door and a gear leg, each with a clip of four seconds.
-    const TCHAR* Joints[] = {TEXT("Door"), TEXT("Foot")};
-    const TCHAR* Contexts[] = {TEXT("Self"), TEXT("GearLeft")};
-    for (int32 I = 0; I < 2; ++I)
+    // A hull with a door, a gear leg and a seat, each with a clip of four seconds.
+    const TCHAR* Joints[] = {TEXT("Door"), TEXT("Foot"), TEXT("Chair")};
+    const TCHAR* Contexts[] = {TEXT("Self"), TEXT("GearLeft"), TEXT("Self")};
+    for (int32 I = 0; I < 3; ++I)
     {
         FSCDerivedMesh Data;
         FSCRigNode Node;
@@ -190,7 +190,7 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
         auto* Rig = NewObject<USCRigComponent>(Vehicle);
         Vehicle->AddInstanceComponent(Rig);
         Rig->SetSkeletalMesh(Mesh);
-        if (I) Rig->ScopeContext = Contexts[I];
+        if (I == 1) Rig->ScopeContext = Contexts[I];
         Rig->RegisterComponent();
         Rig->ResetPose();
         Vehicle->Rigs.Add(Rig);
@@ -211,7 +211,7 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
         for (const float Speed : {1.f, -1.f})
         {
             FSCClipFragment F;
-            F.Fragment = TEXT("Gear");
+            F.Fragment = I < 2 ? TEXT("Gear") : TEXT("Seat");
             F.FragmentTags.Add(Speed > 0 ? TEXT("Deploy") : TEXT("Retract"));
             F.Scopes = {Joints[I]};
             F.Contexts = {Contexts[I]};
@@ -222,7 +222,7 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
         }
         Vehicle->ClipCatalog->Clips.Add(Clip);
     }
-    USCRigComponent *Hull = Vehicle->Rigs[0], *Leg = Vehicle->Rigs[1];
+    USCRigComponent *Hull = Vehicle->Rigs[0], *Leg = Vehicle->Rigs[1], *Seat = Vehicle->Rigs[2];
     Vehicle->ClipCatalog->RootMesh = Hull->GetSkeletalMeshAsset();
     auto Sound = [](const TCHAR* Trigger, const TCHAR* Joint, float Time) {
         FSCFragmentSound S;
@@ -279,6 +279,45 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
     TestTrue(TEXT("forwards"), Num() == 3 && Find(TEXT("open")));
     Vehicle->PlayClipAt(0, nullptr, -2);
     TestTrue(TEXT("backwards, twice as fast"), Num() == 3 && Find(TEXT("shut")) && FMath::IsNearlyEqual(Find(TEXT("shut"))->Wait, 1.5, 1e-6));
+
+    // A door sensor repeats its order: the sounds go on, none starts again, neither on the way nor at the end.
+    auto Order = [&](const TCHAR* Tag) { Vehicle->PlayFragmentAt(TEXT("Gear"), Tag, Hull, 1, ESCFragmentStart::CurrentPose); };
+    Vehicle->ResetPose();
+    Order(TEXT("Deploy"));
+    Vehicle->Tick(1);
+    Order(TEXT("Deploy"));
+    TestTrue(TEXT("repeated on the way"), Num() == 3 && Find(TEXT("lock"))->bPosted && FMath::IsNearlyEqual(Find(TEXT("open"))->Wait, 0.5, 1e-3));
+    Vehicle->Tick(4);
+    Order(TEXT("Deploy"));
+    TestTrue(TEXT("repeated at the end"), Num() == 3 && Find(TEXT("lock"))->bPosted && Find(TEXT("open"))->bPosted);
+    Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Deploy"), Hull, 1, ESCFragmentStart::HoldLast);
+    Order(TEXT("Deploy"));
+    TestEqual(TEXT("nor for a door that was open from the start"), Num(), 0);
+    Order(TEXT("Retract"));
+    TestTrue(TEXT("the other order has its sounds"), Num() == 3 && Find(TEXT("close")));
+
+    // The next entry of its layer ends a sound, after the clip too.
+    Vehicle->ResetPose();
+    Clips[0].Fragments[1].Sounds[0].End = 6;
+    Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Retract"), Hull, 2);
+    Vehicle->Tick(2.5f);
+    TestTrue(TEXT("it goes on after the clip"), Vehicle->Playback.IsEmpty() && Vehicle->IsActorTickEnabled() && FMath::IsNearlyEqual(Find(TEXT("close"))->Left, 0.5, 1e-3));
+    Vehicle->Tick(1);
+    TestTrue(TEXT("until its end"), !Vehicle->IsActorTickEnabled() && Find(TEXT("close"))->Left < 0);
+
+    // The whole vehicle's sounds and one rig's own replace each other where they pose the same rig.
+    Vehicle->ResetPose();
+    Vehicle->PlayFragment(TEXT("Gear"), TEXT("Deploy"));
+    Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Retract"), Hull);
+    TestTrue(TEXT("the hull's, not the leg's"), Num() == 5 && Find(TEXT("close")) && !Find(TEXT("open")) && Find(TEXT("foot")));
+    Vehicle->PlayFragment(TEXT("Gear"), TEXT("Deploy"));
+    TestTrue(TEXT("and back"), Num() == 5 && !Find(TEXT("close")) && Find(TEXT("open")));
+
+    // A seat that lacks the joint is still where its sound is, not the vehicle's origin.
+    Clips[2].Fragments[0].Sounds = {Sound(TEXT("yoke"), TEXT("Gone"), 0), Sound(TEXT("chair"), TEXT("Chair"), 0)};
+    Vehicle->PlayFragment(TEXT("Seat"), TEXT("Deploy"));
+    Vehicle->Tick(0.1f);
+    TestTrue(TEXT("at the seat"), At(TEXT("yoke")) == Seat && At(TEXT("chair")) == Seat);
     Vehicle->Destroy();
     World->DestroyWorld(false);
     return true;

@@ -127,9 +127,11 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
             FSCFragmentSound Sound;
             Sound.Trigger = Str(*Params, TEXT("StartTrigger"));
             Sound.Joint = FName(*Str(*Params, TEXT("AttachmentJoint")));
-            double Time = 0;
+            double Time = 0, End = 0;
             if (P->AsObject()->TryGetNumberField(TEXT("time"), Time) && FMath::IsFinite(Time)) Sound.Time = FMath::Max(0., Time);
-            if (!Sound.Trigger.IsEmpty()) F.Sounds.Add(MoveTemp(Sound));
+            if (P->AsObject()->TryGetNumberField(TEXT("end"), End) && FMath::IsFinite(End)) Sound.End = FMath::Max(0., End);
+            const bool bOver = Sound.End >= 0 && Sound.End <= Sound.Time; // the next of its layer starts with it
+            if (!Sound.Trigger.IsEmpty() && !bOver) F.Sounds.Add(MoveTemp(Sound));
         }
         FJsonSerializer::Serialize(O.ToSharedRef(), TJsonWriterFactory<>::Create(&F.Json));
         Clip.Fragments.Add(MoveTemp(F));

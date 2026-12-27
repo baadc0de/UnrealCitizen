@@ -829,15 +829,18 @@ gear of the Gladius, for example, has no animation events; its fragment `Landing
 - **Which part plays.** A gear fragment is installed on the scopes of the legs and of the hull, and each chooses its own
   option (`fragments[].scopes`, `contexts`); before, one of them was drawn and the sounds would have been those of a part
   that did not move. The contract (`fragments`) and `docs/03-unreal-export-design.md` describe it.
-- **Export.** `procedurals[].time` is when a procedural starts, from the blends before it; the triggers are in `audio.json`.
+- **Export.** `procedurals[].time` is when a procedural starts, from the blends before it, and `end` when the next one of its
+  layer does; the triggers are in `audio.json`.
 - **Play.** The importer keeps an option's sounds (`FSCClipFragment::Sounds`). `PlayFragmentAt` starts those of the option it
   chose, each at its time: at the joint of the rig it plays on, else at that joint of the vehicle's own rig (some legs' parts
-  name a joint of the hull), else at the vehicle. A raw clip (the viewer's list) has the sounds of the fragment that plays it
-  in that direction. A fragment that is only held at an end is silent, and one that starts in the middle (a door turned
-  around) leaves out the sounds before it, but not those at its very start.
-- **Its end.** A sound stops when another fragment takes one of its scopes, as in the client (`StarCitizen.exe`
-  4.10.201.48085 sub_142c3ca00 starts the sound with the procedural clip, sub_142c3b2c0 ends it). It does not stop with the
-  clip: the sounds of a seat go on after the seat's own animation, because the player's takes longer.
+  name a joint of the hull), else at the item it poses (a seat without that joint), else at the vehicle. A raw clip (the
+  viewer's list) has the sounds of the fragment that plays it in that direction. A fragment that is only held at an end is
+  silent, and one that starts in the middle (a door turned around) leaves out the sounds before it, but not those at its very
+  start. An order repeated while the door moves or rests at its end (its sensor does that) starts none again.
+- **Its end.** A sound stops when the next entry of its layer starts or another fragment takes one of its scopes, as in the
+  client (`StarCitizen.exe` 4.10.201.48085 sub_142c3ca00 starts the sound with the procedural clip, sub_142c3b2c0 ends it).
+  172 of the ships' sounds have such a next entry, 41 of them would otherwise ring on for 0.2 to 3 s. It does not stop with
+  the clip: the sounds of a seat go on after the seat's own animation, because the player's takes longer.
 - **Measured** (viewer, `sc.Fragment` and `sc.Vehicle.Clip`, `sc.Audio.Log 1`): each of these leaves its `AUDIO_PLAY` line at
   its time and joint, in both directions: the gear of the Gladius, Cutlass Black, Golem, Avenger Titan and C2, the
   canopies of the Gladius and the Avenger, the Gladius's ladder, the C2's nacelles and its pilots' seats.
@@ -847,7 +850,9 @@ gear of the Gladius, for example, has no animation events; its fragment `Landing
   they play at the ship's origin and are not heard from outside. The Avenger's `Cargo_Door` and `Hatch_Front` name clips that
   its animation list does not have; its ramp is an object of its own, with its own clips.
 - **Not known.** Whether the game plays a sound without a joint once for each scope that chose the option (the Golem's three
-  legs share one). It is played once.
+  legs share one). It is played once. And some ships name one sound both in an animation event of the clip and in the fragment
+  (doors of the Ursa, the Reliant and the Starfarer, the Prospector's hatch, the canopy of the Hornet F7C-M): it is played
+  twice, as the data says; whether the game does is open.
 - **Left out.** Options with sounds and no animation: the exporter lists fragments with the clips they play, so
   these have no place yet. Among ships: the gear of the Idris and the MPUV, the cockpit of the Sabres, the Stinger's gunner
   seat. The player's own (`playerSounds.adb`) and the voices of the landing control are of this kind too.

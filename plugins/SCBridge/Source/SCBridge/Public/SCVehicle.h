@@ -234,15 +234,18 @@ struct FSCClipPlayback
     UPROPERTY() bool bTargeted = false;  // started for one rig (TargetRig): once that rig is gone the entry poses nothing
     UPROPERTY() int32 OpeningGangway = INDEX_NONE;
 };
-/** WP-A1: a sound of a fragment that was started on a vehicle: waiting for its time, or posted and to be stopped when
- *  another fragment takes its scopes. */
+/** WP-A1: a sound of a fragment that was started on a vehicle: waiting for its time, or posted and to be stopped at its end
+ *  or when another fragment takes its scopes. */
 struct FSCFragmentSoundPlay
 {
     FSCFragmentSound Sound;
+    FString Option; // of the fragment option (OptionId, or its Json)
+    TArray<int32> Clips; // that the option plays: with the contexts they say which rigs the sound belongs to
     TArray<FName> Scopes, Contexts;
     TWeakObjectPtr<USCRigComponent> TargetRig;
     bool bTargeted = false;
     double Wait = 0; // seconds left; what is posted has none
+    double Left = -1; // seconds until it is stopped, from its start on; negative: it plays out
     bool bPosted = false;
     TWeakObjectPtr<USCRigComponent> Rig; // where it was posted
     int32 Post = INDEX_NONE;             // of the audio subsystem; none when it has nothing for the trigger
@@ -822,15 +825,18 @@ private:
     void ReconcileDoorStates(int32 Index, const USCRigComponent* Target, bool bEndsAtLast);
     /** WP-A1: play the audio events of P's clip bindings crossed between Previous and P.Frame. */
     void FireClipAudio(FSCClipPlayback& P, double Previous);
-    /** WP-A1: a fragment option takes Scopes on Target (null: untargeted): the sounds of what held them stop, Sounds start,
-     *  each at its time. SpeedScale: how fast the fragment is played, without sounds when not forward; Skipped: how many
-     *  seconds of it are left out at the start (a door turned around in mid-stroke), with the sounds in them; the ones at
-     *  its very start are played all the same. */
-    void StartFragmentSounds(const TArray<FSCFragmentSound>& Sounds, const TArray<FName>& Scopes, const TArray<FName>& Contexts,
-                             USCRigComponent* Target, float SpeedScale = 1, double Skipped = 0);
+    /** WP-A1: a fragment option that plays Clips takes its scopes on Target (null: untargeted): the sounds of what held them
+     *  stop, its own start, each at its time. SpeedScale: how fast the fragment is played, without sounds when not forward;
+     *  Skipped: how many seconds of it are left out at the start (a door turned around in mid-stroke), with the sounds in
+     *  them; the ones at its very start are played all the same. */
+    void StartFragmentSounds(const FSCClipFragment& Option, TConstArrayView<int32> Clips, USCRigComponent* Target, float SpeedScale = 1, double Skipped = 0);
+    /** Whether one of the clips, played for these contexts, poses Rig. */
+    bool PlaysClipsOn(TConstArrayView<int32> Clips, const TArray<FName>& Contexts, const USCRigComponent* Rig) const;
     /** The sounds of the fragment that plays clip Index in this direction, for a clip started by itself. */
     void StartClipSounds(int32 Index, float Speed, USCRigComponent* Target);
     void TickFragmentSounds(double DeltaSeconds);
+    /** The rig that a fragment's sound is heard from. */
+    USCRigComponent* FragmentSoundRig(const FSCFragmentSoundPlay& P) const;
     TArray<FSCFragmentSoundPlay> FragmentSounds;
     void MarkDirty(int32 ClipIndex);
     TSet<USkeletalMesh*> DirtyMeshes;

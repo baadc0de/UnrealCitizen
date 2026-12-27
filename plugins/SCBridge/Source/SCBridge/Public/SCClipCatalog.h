@@ -14,6 +14,7 @@ struct SCBRIDGE_API FSCFragmentSound
     UPROPERTY(BlueprintReadOnly) FString Trigger;
     UPROPERTY(BlueprintReadOnly) FName Joint; // None: at the vehicle itself
     UPROPERTY(BlueprintReadOnly) float Time = 0; // seconds from the start of the fragment
+    UPROPERTY(BlueprintReadOnly) float End = -1; // seconds likewise, when the next entry of its layer ends it; negative: none does
 };
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCClipFragment
