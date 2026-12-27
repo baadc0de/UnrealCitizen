@@ -59,7 +59,8 @@ struct SCBRIDGE_API FSCWeaponMotionSet
     };
     /** Seconds from the hip to the sights; 0: the weapon has no aiming action of its own. */
     float AimSeconds = 0;
-    /** Where the eye is at the sights, from the sight along the view and from the view's axis across it (metres). */
+    /** Added to the way of the eye to the sights (metres): it goes ahead by the sight's place on the weapon, which the weapon's
+     *  own motion does not change, and by this. */
     FVector3f EyeOffset = FVector3f::ZeroVector;
     TArray<FSetup> Setups;
 
@@ -91,7 +92,7 @@ public:
     static FTransform ToJoint(const FTransform& Native);
     /** A place in such a joint's space, in the game's axes and metres. */
     static FVector ToGame(const FVector& InJoint);
-    /** How far the eye has left the player's head for its place behind the sight, Progress of the way there (0..1): in the
+    /** How far the eye has gone ahead of the player's head towards the sights, Progress of the way there (0..1): in the
      *  view's axes, X ahead, Y right, Z up, centimetres. Sight: as in FInput. */
     static FVector EyeShift(const FSCWeaponMotionSet& Set, const FVector& Sight, float Progress);
     FString Describe() const;

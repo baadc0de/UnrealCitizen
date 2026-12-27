@@ -14,7 +14,7 @@ class SCBRIDGE_API FSCPoseLayers
 public:
     void Init(const FSCPlayerKit& Kit, const FSCPlayerClipMap& Clips, const TMap<FString, int32>& Bones, const TArray<int32>& Parents,
               const TArray<FTransform>& RefPose);
-    /** How far the weapon is on its way to the eye, and how long the way takes. */
+    /** How far the weapon is on its way to the eye when the frame ends, and how long the whole way takes. */
     struct FAiming
     {
         bool bAimed = false;

@@ -139,9 +139,9 @@ void FSCPoseLayers::Advance(const FSCMotionState* State, FName Fragment, const F
         }
         else
         {
-            // To and from the sights the head goes in the weapon's own time, the part of the way that is left.
+            // To and from the sights the head goes in the weapon's own time, the part of the way that was left before this frame.
             const bool bSights = !Scope.Sources.IsEmpty() && Kit->Overlays[Scope.Sources.Last().Overlay].bAimBlend != Kit->Overlays[Wanted].bAimBlend;
-            const float Way = Aiming.Seconds * (Aiming.bAimed ? 1 - Aiming.Progress : Aiming.Progress);
+            const float Way = FMath::Min(Aiming.Seconds, Aiming.Seconds * (Aiming.bAimed ? 1 - Aiming.Progress : Aiming.Progress) + DeltaSeconds);
             Scope.Sources.Add({Wanted, 0, bStarted ? 0.f : 1.f, false, bSights ? Way : -1.f});
         }
         for (int32 I = 0; I < Scope.Sources.Num(); ++I)

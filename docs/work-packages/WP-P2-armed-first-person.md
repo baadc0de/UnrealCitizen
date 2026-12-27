@@ -263,8 +263,8 @@ scopes of the same Mannequin fragments, and by the animation-driven IK of the sk
    arms are solved: the weapon and both hands' targets hang on it, so the hands stay on the weapon.
 3. **The sights.** While aiming, the motion queries carry the tag `ADS` (`states[].overlays_aimed`), which gives the
    `_iron` aim poses; the weapon's place takes the sight's own offset off, which lays the sight on the view's axis. The way
-   there takes the weapon's `aimAction.zoomTime` times the place's factor, with its authored dip. The eye moves along the
-   view to its distance behind the sight: the weapon's `defaultAdsCameraOffset`, or the `adsCameraOffset` of an attached optic. Nothing of
+   there takes the weapon's `aimAction.zoomTime` times the place's factor, with its authored dip. The eye moves ahead
+   along the view by the sight's place on the weapon plus the weapon's `defaultAdsCameraOffset`, or the `adsCameraOffset` of an attached optic. Nothing of
    this is a number of ours, and a weapon without an aiming action (the multitool, grenades) cannot be aimed.
 4. **Measure.** Kit test, standing: the sight is within 0.02 cm of the view's axis and 0.01 degrees along it for the sniper rifle, the SMG and
    the pistol; the medgun is not laid on the axis by its data (0.17 cm, 0.8 degrees). The eye is 20, 10, 42 and 25 cm behind the sight. In the

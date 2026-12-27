@@ -419,17 +419,18 @@ bool FSCPlayerPoseLayers::RunTest(const FString&)
     Layers.Advance(&State, TEXT("Idle"), {}, 0.05f);
     TestTrue(TEXT("back: it blends in"), FMath::IsNearlyEqual(Layers.AimWeight(), 0.25f, 1e-3f));
     Layers.Advance(&State, TEXT("Idle"), {}, 1);
-    // To the sights and back in the weapon's own time; what is left of the way when it turns round.
+    // To the sights and back in the weapon's own time; what is left of the way when it turns round. The progress is the one
+    // after the frame, as the body has it.
     auto Beside = [&] {
         TArray<FTransform> Now = Rest;
         Layers.Apply(10, 10, FVector::ForwardVector, Now);
         return Now[3].GetTranslation() | RightAxis;
     };
-    Layers.Advance(&State, TEXT("Idle"), {true, 0.4f, 0}, 0.1f);
+    Layers.Advance(&State, TEXT("Idle"), {true, 0.4f, 0.25f}, 0.1f);
     TestTrue(FString::Printf(TEXT("a quarter of the way to the sights (%.2f)"), Beside()), FMath::IsNearlyEqual(Beside(), 125.0, 0.1));
-    Layers.Advance(&State, TEXT("Idle"), {true, 0.4f, 0.25f}, 0.3f);
+    Layers.Advance(&State, TEXT("Idle"), {true, 0.4f, 1}, 0.3f);
     TestTrue(FString::Printf(TEXT("at the sights (%.2f)"), Beside()), FMath::IsNearlyEqual(Beside(), 200.0, 0.1));
-    Layers.Advance(&State, TEXT("Idle"), {false, 0.4f, 0.5f}, 0.1f);
+    Layers.Advance(&State, TEXT("Idle"), {false, 0.4f, 0.25f}, 0.1f);
     TestTrue(FString::Printf(TEXT("half of the way back (%.2f)"), Beside()), FMath::IsNearlyEqual(Beside(), 150.0, 0.1));
     return true;
 }
@@ -911,6 +912,11 @@ bool FSCPlayerKitRig::RunTest(const FString&)
                 TestTrue(TEXT("aimed: sight line along the view"), Angle < 0.1);
             }
             TestTrue(TEXT("aimed: ahead of the eye, not at the lens"), Ahead > 10);
+            // The eye goes by the sight's place on the weapon and by the data's offset: what is left between them is the weapon's place.
+            const FSCPlayerAnimator& A = C->Body->GetAnimator();
+            const FTransform Held = A.ComponentSpace(A.Bone(TEXT("CustomAim"))).GetRelativeTransform(A.ComponentSpace(A.Bone(TEXT("HeadCam"))));
+            const double Left = (FSCWeaponMotion::ToGame(Held.GetTranslation()).Y - W->Motion.EyeOffset.Y) * 100;
+            TestTrue(FString::Printf(TEXT("aimed: the eye is %.2f cm behind the sight, by the data %.2f"), Ahead, Left), FMath::Abs(Ahead - Left) < 0.2);
             TestTrue(TEXT("aimed: no jump of the hand"), Farthest < 12);
             const FVector Shift = C->Camera->GetComponentLocation() - C->Body->HeadLocation();
             TestTrue(TEXT("aimed: the eye leaves the camera joint along the view only"), Shift.Size() < 20 && FVector::CrossProduct(Shift, Axis).Size() < 0.1);

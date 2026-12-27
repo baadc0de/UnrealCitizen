@@ -1128,8 +1128,8 @@ blend-space parameters `MoveSpeed`/`TravelAngle`):
   (an optic on the sight rail, a nested assembly entry: `ASCVehicle::AttachmentHelpers`) replaces the
   weapon's own. Its axes are the game's (+Y along the line, +Z up) carried through the importer's
   basis (`USCPlayerBodyComponent::SightAxes`). The game's aim pose for the sights and the weapon's place at the eye
-  (`FSCWeaponMotion`) lay the sight on the view axis, in the weapon's own time. The eye moves along the view to
-  its place behind the sight: the weapon's `defaultAdsCameraOffset`, or the `adsCameraOffset` of an attached optic. Where a wall
+  (`FSCWeaponMotion`) lay the sight on the view axis, in the weapon's own time. The eye moves ahead along the
+  view by the sight's place on the weapon plus the weapon's `defaultAdsCameraOffset`, or the `adsCameraOffset` of an attached optic. Where a wall
   holds the eye back, both arms come along (their roots, `LeftShoulder`/`RightShoulder`). Released or holstering: back
   to the hip. Log: `PLAYER_SIGHT`, `PLAYER_AIM`; `sc.Player.State`
   reports `sight_axis_cm` / `sight_angle_deg` (0 when aimed).

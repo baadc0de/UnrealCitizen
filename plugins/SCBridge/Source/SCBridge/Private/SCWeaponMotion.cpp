@@ -321,7 +321,7 @@ FVector FSCWeaponMotion::ToGame(const FVector& P)
 }
 FVector FSCWeaponMotion::EyeShift(const FSCWeaponMotionSet& Set, const FVector& Sight, float Progress)
 {
-    // Along the view the offset counts from the sight, across it from the view's axis, where the pose puts the sight.
+    // Along the view by the sight's place on the weapon and the offset, across it by the offset alone: the pose puts the sight there.
     return FVector(Sight.Y + Set.EyeOffset.Y, Set.EyeOffset.X, Set.EyeOffset.Z) * 100 * Progress;
 }
 FString FSCWeaponMotion::Describe() const
