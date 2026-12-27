@@ -171,6 +171,14 @@ bool FSCScreenFamily::RunTest(const FString&)
         TestEqual(TEXT("UIPlane: dark"), D.Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
         TestTrue(TEXT("UIPlane: split mesh"), D.bNonNanite);
     }
+    for (const TCHAR* Effect : {TEXT("MONITOREFFECTS_LOWTECH"), TEXT("MONITOREFFECTS_HIGHTECH")})
+    {
+        FSCSubmaterial Sub = ScreenSub(TEXT("Panel"), TEXT("UIPlane"), true);
+        Sub.Json.ReplaceInline(TEXT("EMISSIVE_MAP"), Effect);
+        const FSCMaterialDesc D = FSCMaterialBuilder::Describe(Sub, nullptr);
+        TestEqual(FString(Effect) + TEXT(" screen family"), int32(D.Master), int32(ESCMaster::Screen));
+        TestEqual(FString(Effect) + TEXT(" opaque"), int32(D.Blend), int32(ESCBlend::Opaque));
+    }
     {
         // A DisplayScreen without a render-to-texture slot draws its own exported image as before.
         const FSCMaterialDesc D = FSCMaterialBuilder::Describe(ScreenSub(TEXT("baked"), TEXT("DisplayScreen"), false, false, TEXT("active"), TEXT("tex/baked.png")), nullptr);

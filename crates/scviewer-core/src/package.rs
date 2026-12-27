@@ -156,6 +156,7 @@ pub(crate) mod tests {
     fn long_split_paths_use_plain_ustar_entries() {
         let path = format!("Data/{}/{}.glb", "directory".repeat(8), "mesh".repeat(15));
         let p = DecomposedExport {
+            streamed_paths: Default::default(),
             files: vec![
                 ExportedFile {
                     relative_path: "Packages/a/scene.json".into(),
@@ -179,6 +180,7 @@ pub(crate) mod tests {
     fn unsplittable_names_use_pax_path_without_gnu_longlink() {
         let path = format!("Data/{}.glb", "a".repeat(110));
         let p = DecomposedExport {
+            streamed_paths: Default::default(),
             files: vec![
                 ExportedFile {
                     relative_path: "Packages/a/scene.json".into(),
@@ -209,6 +211,7 @@ pub(crate) mod tests {
     #[test]
     fn scene_first_deterministic_and_byte_identical() {
         let p = DecomposedExport {
+            streamed_paths: Default::default(),
             files: vec![
                 ExportedFile {
                     relative_path: "Data/a.glb".into(),
@@ -255,6 +258,7 @@ pub(crate) mod tests {
             kind: ExportedFileKind::MeshAsset,
         };
         let p = DecomposedExport {
+            streamed_paths: Default::default(),
             files: vec![
                 file("Data/empty.glb".into(), 0),
                 file("Data/one.glb".into(), 1),

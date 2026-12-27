@@ -660,9 +660,12 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     else if (F == TEXT("LayerBlend_V2") || F == TEXT("Layer")) D.Master = ESCMaster::Layered;
     else if (F == TEXT("GlassPBR")) D.Master = ESCMaster::Glass;
     else if (F == TEXT("MeshDecal")) D.Master = ESCMaster::MeshDecal;
-    // WP-I1: the display face of a panel or MFD, whose image the game renders at run time into the virtual
-    // $RenderToTexture slot, is an opaque deferred surface (alpha_config opacity 1): dark glass, lit by the bound image.
-    else if (F == TEXT("DisplayScreen") && HasVirtualRole(Sub, TEXT("render_to_texture"))) D.Master = ESCMaster::Screen;
+    // Panel and MFD faces use the runtime image. UIPlane monitor effects identify
+    // display faces within the shader family that also draws the HUD projector.
+    else if ((F == TEXT("DisplayScreen") ||
+              (F == TEXT("UIPlane") && (HasToken(Sub, TEXT("MONITOREFFECTS_LOWTECH")) ||
+                                       HasToken(Sub, TEXT("MONITOREFFECTS_HIGHTECH"))))) &&
+             HasVirtualRole(Sub, TEXT("render_to_texture"))) D.Master = ESCMaster::Screen;
     else if (F == TEXT("DisplayScreen") || F == TEXT("UIPlane") || F == TEXT("Monitor") || F == TEXT("UIMesh")
         || F == TEXT("Hologram") || F == TEXT("HologramCIG") || F == TEXT("Shield_Holo")) D.Master = ESCMaster::EmissiveUnlit;
     // Character families (WP-P2 round 2): plain lit mapping of their textures through the Illum master, no

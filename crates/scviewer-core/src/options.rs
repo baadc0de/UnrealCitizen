@@ -24,6 +24,9 @@ pub struct GlbOptions {
     #[serde(default = "default_animation_tags")]
     pub default_animation_tags: Vec<String>,
     pub include_animations: bool,
+    /// Emit translated material shader graphs for decomposed exports.
+    #[serde(default)]
+    pub shader_graphs: bool,
 }
 impl Default for GlbOptions {
     fn default() -> Self {
@@ -41,6 +44,7 @@ impl Default for GlbOptions {
             apply_default_pose: o.apply_default_animation_pose,
             default_animation_tags: o.default_animation_tags,
             include_animations: true,
+            shader_graphs: false,
         }
     }
 }
@@ -70,6 +74,7 @@ impl GlbOptions {
             apply_default_animation_pose: self.apply_default_pose,
             default_animation_tags: self.default_animation_tags.clone(),
             include_animations: self.include_animations,
+            shader_graphs: kind == ExportKind::Decomposed && self.shader_graphs,
             ..Default::default()
         }
     }

@@ -19,6 +19,15 @@ impl Session {
         request: &PlayerRequest,
         cancel: Option<&CancelToken>,
     ) -> Result<Vec<u8>> {
+        self.export_player_with_shader_graphs(request, false, cancel)
+    }
+
+    pub fn export_player_with_shader_graphs(
+        &self,
+        request: &PlayerRequest,
+        shader_graphs: bool,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Vec<u8>> {
         self.checkpoint(cancel, 0.0, "Preparing player")?;
         ensure!(
             matches!(
@@ -27,15 +36,17 @@ impl Session {
             ),
             "gender must be male or female"
         );
-        let key = player_key(&self.build_id, request)?;
-        let about = cache::About::new("player kit", &self.build_id).fields("request", request);
+        let key = player_key(&self.build_id, request, shader_graphs)?;
+        let about = cache::About::new("player kit", &self.build_id)
+            .fields("request", request)
+            .with("shader_graphs", shader_graphs);
         if let Some(bytes) = self.cached_player_tar(&key, &about, cancel)? {
             return Ok(bytes);
         }
         self.checkpoint(cancel, 0.1, "Assembling player")?;
         let loaded = self.loaded()?;
         let mut result = loaded.index.with_dependent(|_, idx| {
-            starbreaker_3d::character::player::export_player(&loaded.p4k, idx.db, request)
+            starbreaker_3d::character::player::export_player_with_shader_graphs(&loaded.p4k, idx.db, request, shader_graphs)
         })?;
         // The kit's LayerBlend_V2 armour samples the engine detail map too (WP-U2b); player textures are full mip.
         crate::engine_textures::add_to_package(&mut result, &loaded.p4k, 0)?;
@@ -89,12 +100,13 @@ fn player_clips_key(build: &str, request: &PlayerClipsRequest) -> Result<String>
     ))?;
     Ok(format!("player-clips-{}.tar", cache::digest(&material)))
 }
-fn player_key(build: &str, request: &PlayerRequest) -> Result<String> {
-    player_key_for_exporter(build, request, cache::EXPORTER_VERSION)
+fn player_key(build: &str, request: &PlayerRequest, shader_graphs: bool) -> Result<String> {
+    player_key_for_exporter(build, request, shader_graphs, cache::EXPORTER_VERSION)
 }
 fn player_key_for_exporter(
     build: &str,
     request: &PlayerRequest,
+    shader_graphs: bool,
     exporter: &str,
 ) -> Result<String> {
     // Player-kit layout revision: 2 adds `player.flashlights` and their cookies.
@@ -105,6 +117,7 @@ fn player_key_for_exporter(
         exporter,
         build,
         request,
+        shader_graphs,
     ))?;
     Ok(format!("player-{}.tar", cache::digest(&material)))
 }
@@ -123,12 +136,13 @@ mod tests {
     #[test]
     fn player_cache_separates_gender_loadout_and_archive() {
         let a = PlayerRequest::default();
-        let key = player_key("synthetic_build", &a).unwrap();
+        let key = player_key("synthetic_build", &a, false).unwrap();
+        assert_ne!(key, player_key("synthetic_build", &a, true).unwrap());
         assert_ne!(
-            player_key_for_exporter("synthetic_build", &a, "one").unwrap(),
-            player_key_for_exporter("synthetic_build", &a, "two").unwrap()
+            player_key_for_exporter("synthetic_build", &a, false, "one").unwrap(),
+            player_key_for_exporter("synthetic_build", &a, false, "two").unwrap()
         );
-        assert_ne!(key, player_key("other_build", &a).unwrap());
+        assert_ne!(key, player_key("other_build", &a, false).unwrap());
         assert_ne!(
             key,
             player_key(
@@ -136,7 +150,8 @@ mod tests {
                 &PlayerRequest {
                     gender: "female".into(),
                     ..a.clone()
-                }
+                },
+                false,
             )
             .unwrap()
         );
@@ -147,7 +162,8 @@ mod tests {
                 &PlayerRequest {
                     loadout: Some("synthetic.xml".into()),
                     ..a.clone()
-                }
+                },
+                false,
             )
             .unwrap()
         );
@@ -159,7 +175,8 @@ mod tests {
                     weapons: Some(vec!["synthetic_weapon".into()]),
                     spare_attachments: true,
                     ..a
-                }
+                },
+                false,
             )
             .unwrap()
         );
