@@ -963,17 +963,20 @@ void ASCFirstPersonCharacter::ApplyHeldInput()
 bool ASCFirstPersonCharacter::HandleAction(ESCFirstPersonAction Action, bool bDown)
 {
     using A = ESCFirstPersonAction;
-    if (Seats && Seats->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
+    // A menu can be opened by its button in a seat, on a ladder and at rest too: there its keys close it as elsewhere.
+    const bool bClosesMenu = (bMenuOpen && (Action == A::Menu || Action == A::Close)) || (bTeleportMenuOpen && (Action == A::Teleport || Action == A::Close));
+    if (!bClosesMenu && Seats && Seats->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
         return true;
-    if (Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back &&
+    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back &&
         Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
     {
         if (!bDown && Held.Remove(Action) && HoldSeconds <= 0) ApplyHeldInput();
         return true;
     }
-    if (Usables && Usables->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
+    if (!bClosesMenu && Usables && Usables->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
     {
-        if (bDown && (Action == A::Forward || Action == A::Back || Action == A::Left || Action == A::Right)) Usables->Move(*this);
+        const bool bMoves = Action == A::Forward || Action == A::Back || Action == A::Left || Action == A::Right;
+        if (bDown && bMoves && !bMenuOpen && !bTeleportMenuOpen) Usables->Move(*this);
         return true;
     }
     // The open teleport menu takes W / S as Up / Down (a press moves the selection; nothing is held, so closing the menu
