@@ -170,8 +170,9 @@ moved to `game/Content/SC`; the built effects (`/Game/SC/FX`, also ignored) are 
 **The entity index's names and categories** (`crates/scviewer-core/src/index.rs`, 2026-12-27; found by this research):
 a name is looked up with and without the `,P` suffix that some `global.ini` keys carry, as in the catalogue. The
 category, from which the Garage takes its fleet ("Ships"), is the item's own type and sub-type (`AttachDef.Type`,
-`SubType`), not its record's path. The salvageable wrecks have a ship's type and its name; they lack the crew manifest
-that every ship has, and so are no ships.
+`SubType`), not its record's path. The salvageable wrecks have a ship's type and its name; they lack the component for
+a crew manifest (`SEntityComponentCrewManifestParams`) that every ship has, and so are no ships. A component that is
+there and does not read counts as there, with a warning.
 
 **Open (found by the research, not changed here):**
 

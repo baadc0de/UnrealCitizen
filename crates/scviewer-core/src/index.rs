@@ -140,15 +140,15 @@ impl BrowserIndex {
         );
         let entities = loaded.index.with_dependent(|_, idx| -> Result<Vec<EntityHit>> {
             let db = idx.db;
-            let attach = |field: &str| db.compile_rooted::<Value>(&format!("EntityClassDefinition.Components[SAttachableComponentParams].AttachDef.{field}")).optional();
+            let attach = |field: &str| db.compile_rooted::<Value>(&format!("EntityClassDefinition.Components[SAttachableComponentParams].AttachDef.{field}"));
             let (name_key, item_type, sub_type) = (attach("Localization.Name")?, attach("Type")?, attach("SubType")?);
-            let crew = db.compile_rooted::<Value>("EntityClassDefinition.Components[SEntityComponentCrewManifestParams]").optional()?;
+            let crew = db.compile_rooted::<Value>("EntityClassDefinition.Components[SEntityComponentCrewManifestParams]")?;
             let mut entities = Vec::new();
             for record in db.records_by_type_name("EntityClassDefinition").filter(|r|db.is_main_record(r)) {
                 let full_name = db.resolve_string2(record.name_offset);
                 let name = full_name.rsplit('.').next().unwrap_or(full_name).to_owned();
-                let read = |query: &Option<_>, field: &str| match query.as_ref().map(|q| db.query_single::<Value>(q, record).optional()).transpose() {
-                    Ok(value) => match value.flatten().flatten() {
+                let read = |query, field: &str| match db.query_single::<Value>(query, record).optional() {
+                    Ok(value) => match value.flatten() {
                         Some(Value::String(s) | Value::Locale(s) | Value::Enum(s)) => s,
                         None => "",
                         Some(other) => { eprintln!("WARNING: skipping {field} for {name}: unexpected type {other:?}"); "" }
@@ -156,7 +156,11 @@ impl BrowserIndex {
                     Err(error) => { eprintln!("WARNING: skipping {field} for {name}: {error}"); "" }
                 };
                 let display_name = localize(&loc, read(&name_key, "Localization.Name"));
-                let crewed = crew.as_ref().is_some_and(|q| db.query_no_references(q, record).is_ok_and(|v| !v.is_empty()));
+                let crewed = match db.query_no_references(&crew, record) {
+                    Ok(manifests) => !manifests.is_empty(),
+                    // The component is there and does not read: a ship stays in the list.
+                    Err(error) => { eprintln!("WARNING: the crew manifest of {name} does not read: {error}"); true }
+                };
                 let category = category(read(&item_type, "Type"), read(&sub_type, "SubType"), crewed);
                 entities.push(EntityHit { geometry_path: idx.query_geometry_paths(record).0, guid: record.id.to_string(),
                     category: category.into(), display_name, name });
