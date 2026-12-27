@@ -4,6 +4,7 @@
 #include "SCPlayerBody.h"
 #include "SCMeshes.h"
 #include "SCPlayerFire.h"
+#include "SCAudioSystem.h"
 #include "HAL/IConsoleManager.h"
 #include "SCFirstPersonCharacter.h"
 #include "SCRigComponent.h"
@@ -461,6 +462,7 @@ void USCPlayerBodyComponent::Detach()
     Sights.Reset();
     ArmRoots.Reset();
     bAimRequested = false;
+    SightsUp = INDEX_NONE;
     AimLinear = AimAlpha = 0;
     ClearDepthOfField();
     bThirdPerson = false;
@@ -669,6 +671,7 @@ void USCPlayerBodyComponent::ApplyView()
     }
     UpdateFirstPersonScale(FVector::ZeroVector, -1); // third person: world-space body, scale 1
     AimLinear = AimAlpha = 0; // the clip's own pose (no sight at the orbit camera)
+    SetSights(INDEX_NONE);
     // Third person: orbit the camera joint at a presentation distance, pulled in by the level's camera channel.
     const FRotator View = C->GetViewRotation() + FRotator(-OrbitPitch, OrbitYaw, 0);
     const FVector Desired = HeadWorld - View.Vector() * OrbitDistance;
@@ -743,11 +746,19 @@ bool USCPlayerBodyComponent::GetSightFrame(FTransform& Out, FString* Source) con
     if (Source) *Source = Sight->Source;
     return true;
 }
+void USCPlayerBodyComponent::SetSights(int32 Slot)
+{
+    if (Slot == SightsUp) return;
+    if (SightsUp != INDEX_NONE) WeaponSound(SightsUp, TEXT("aimAction.aimStop"));
+    SightsUp = Slot;
+    if (SightsUp != INDEX_NONE) WeaponSound(SightsUp, TEXT("aimAction.aimStart"));
+}
 void USCPlayerBodyComponent::ApplyAim(const FVector& EyeWorld, float DeltaSeconds)
 {
     ASCFirstPersonCharacter* C = Character();
     const bool bHeld = Weapons.GetState() != ESCWeaponState::Unarmed && Slots.IsValidIndex(Weapons.GetActive());
     const bool bWant = bAimRequested && Weapons.GetState() == ESCWeaponState::Armed;
+    SetSights(bWant ? Weapons.GetActive() : INDEX_NONE);
     AimLinear = bHeld ? FMath::FInterpConstantTo(AimLinear, bWant ? 1.f : 0.f, FMath::Max(DeltaSeconds, 0.f), 1.f / AimSeconds) : 0.f;
     AimAlpha = FMath::SmoothStep(0.f, 1.f, AimLinear);
     FTransform Sight;
@@ -943,6 +954,7 @@ void USCPlayerBodyComponent::BeginSelect(int32 Slot, float AlreadyElapsed, float
     // The weapon is on the hand port for the whole select (the clip carries the hand joint to it).
     PlaceWeapon(Slots[Slot], true);
     Weapons.BeginSelect(Slot, Seconds, AlreadyElapsed);
+    WeaponSound(Slot, TEXT("soundDatabase.select"));
     UpdateProfile();
     UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_WEAPON state=Selecting weapon=%s seconds=%.3f view=%s"), *Data->Weapons[Slots[Slot]].Entity, Seconds,
            bThirdPerson ? TEXT("tp") : TEXT("fp"));
@@ -951,8 +963,15 @@ void USCPlayerBodyComponent::BeginDeselect(int32 Then)
 {
     const float Seconds = Animator.PlayOneShot(FSCPlayerAnimator::DeselectFragment, MakeInput(0));
     Weapons.BeginDeselect(Seconds, Then);
+    WeaponSound(Weapons.GetActive(), TEXT("soundDatabase.deselect"));
     UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_WEAPON state=Deselecting weapon=%s seconds=%.3f then=%d"), *SlotWeapon(Weapons.GetActive())->Entity,
            Seconds, Weapons.GetQueued() + 1);
+}
+void USCPlayerBodyComponent::WeaponSound(int32 Slot, const TCHAR* Action) const
+{
+    const FSCPlayerWeapon* Weapon = SlotWeapon(Slot);
+    USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this);
+    if (Weapon && Audio) Audio->PlayItemAction(Kit, Weapon->Entity, Action, Kit->InstanceAnchors.FindRef(Weapon->ChildId));
 }
 bool USCPlayerBodyComponent::RequestSlot(int32 Slot)
 {

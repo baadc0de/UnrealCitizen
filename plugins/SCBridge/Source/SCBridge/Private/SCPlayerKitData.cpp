@@ -12,7 +12,7 @@ FArchive& operator<<(FArchive& Ar, FSCItemPort& P)
 }
 FArchive& operator<<(FArchive& Ar, FSCFireAction& A)
 {
-    return Ar << A.Kind << A.FireRate << A.FireFragment << A.StopFragment << A.OneShotFragment << A.FireHelper << A.MuzzleHelper << A.EffectHelpers;
+    return Ar << A.Kind << A.FireRate << A.FireRateRtpc << A.FireFragment << A.StopFragment << A.OneShotFragment << A.FireHelper << A.MuzzleHelper << A.EffectHelpers;
 }
 FArchive& operator<<(FArchive& Ar, FSCWeaponFragment::FLayer& L)
 {

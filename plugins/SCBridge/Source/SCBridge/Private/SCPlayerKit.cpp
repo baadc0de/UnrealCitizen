@@ -229,6 +229,7 @@ bool FSCPlayerKit::Parse(const FString& SceneJson, const FString& PackageDir, FS
             FSCFireAction Action;
             Action.Kind = Str(F, TEXT("kind"));
             Action.FireRate = Num(F, TEXT("fire_rate"), 0);
+            Action.FireRateRtpc = Str(F, TEXT("fire_rate_rtpc"));
             Action.FireFragment = FName(*Str(F, TEXT("fire_fragment")));
             Action.StopFragment = FName(*Str(F, TEXT("stop_fragment")));
             Action.OneShotFragment = FName(*Str(F, TEXT("one_shot_fragment")));

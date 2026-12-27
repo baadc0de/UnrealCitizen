@@ -1183,4 +1183,121 @@ bool FSCAudioDoorHoldRuntimeTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+// SCBridge.Audio.TriggerRateRuntime (WP-A1-3): a weapon's burst is a container of up to hundreds of shots at the interval the
+// weapon gives. Its shots start one by one as they come due, a stop ends it, and what a hitch made late is left out.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCAudioTriggerRateRuntimeTest, "SCBridge.Audio.TriggerRateRuntime", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCAudioTriggerRateRuntimeTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    USCAudioSubsystem* Audio = World->GetSubsystem<USCAudioSubsystem>();
+    if (!TestNotNull(TEXT("audio subsystem"), Audio)) return false;
+    auto* Kit = World->SpawnActor<ASCVehicle>();
+    const TSharedRef<FSCAudioScene> Scene = MakeShared<FSCAudioScene>();
+    Scene->Vehicle = Kit;
+    Scene->Name = TEXT("synthetic");
+    FSCAudioManifest& M = Scene->Manifest;
+    FSCAudioNode& Burst = M.Nodes.AddDefaulted_GetRef();
+    Burst.Id = 100;
+    Burst.Kind = ESCAudioNodeKind::Random;
+    Burst.Children = {1};
+    Burst.bContinuous = true;
+    Burst.LoopCount = 170;
+    Burst.Transition = TEXT("trigger_rate");
+    FSCAudioRtpcCurve& Interval = Burst.Props.Rtpc.AddDefaulted_GetRef();
+    Interval.Rtpc = TEXT("Shot_Interval");
+    Interval.Param = TEXT("transition_time");
+    Interval.Accum = 2;
+    Interval.Curve.Points = {{0.01f, 0.01f, 4}, {60.f, 60.f, 4}};
+    FSCAudioNode& Shot = M.Nodes.AddDefaulted_GetRef();
+    Shot.Id = 101;
+    Shot.Media = 7; // longer than the test: the voices playing are the shots started
+    M.RtpcDefaults.Add(TEXT("Shot_Interval"), 0.15f);
+    M.Media.Add(7, {TEXT("silent.ogg"), TEXT("vorbis"), FString(), 1, 48000, 20.f});
+    Scene->Sources.Add(7, MakeShared<FSilentSource, ESPMode::ThreadSafe>(960000));
+    FSCAudioTrigger& Play = M.Triggers.Add(TEXT("Play_Burst"));
+    Play.Status = TEXT("playable");
+    Play.Play.Add({0});
+    FSCAudioTrigger& StopIt = M.Triggers.Add(TEXT("Stop_Burst"));
+    StopIt.Status = TEXT("stop_only");
+    StopIt.Other.Add({0x0100, 100, 0.f, 0.f});
+    FSCAudioTrigger& BreakIt = M.Triggers.Add(TEXT("Break_Burst"));
+    BreakIt.Status = TEXT("stop_only");
+    BreakIt.Other.Add({0x1A03, 100, 0.f, 0.f}); // on its own emitter
+    FSCAudioClass& Class = M.Classes.Add(TEXT("cls"));
+    Class.Name = TEXT("EntityClassDefinition.SyntheticGun");
+    Class.Actions.Add({TEXT("Components[Gun].fireActions[Rapid].start"), TEXT("Play_Burst")});
+    Class.Actions.Add({TEXT("Components[Gun].fireActions[Rapid].stop"), TEXT("Stop_Burst")});
+    Class.Actions.Add({TEXT("Components[Gun].fireActions[Rapid].release"), TEXT("Break_Burst")});
+    Audio->AddScene(Scene);
+    auto Fire = [&](const TCHAR* Field, const TMap<FString, float>& Parameters) {
+        return Audio->PlayItemAction(Kit, TEXT("SyntheticGun"), Field, Kit->GetRootComponent(), TEXT("fireActions[Rapid]"), false, Parameters);
+    };
+    auto Ticks = [&](int32 Count, float Seconds) {
+        for (int32 K = 0; K < Count; ++K) Audio->Tick(Seconds);
+        return Audio->VoiceCount();
+    };
+
+    // Items are started a frame ahead (at most 0.1 s), so that each sounds in its place.
+    TestTrue(TEXT("the burst plays"), Fire(TEXT("start"), {{TEXT("Shot_Interval"), 0.08f}}) != INDEX_NONE);
+    TestEqual(TEXT("one shot at first, not the whole burst"), Audio->VoiceCount(), 1);
+    TestEqual(TEXT("a shot every 0.08 s"), Ticks(5, 0.05f), 4); // 0 to 0.24, of 0.25 s and the next frame
+    Fire(TEXT("stop"), {});
+    TestEqual(TEXT("the stop ends the burst"), Ticks(20, 0.05f), 0);
+
+    Fire(TEXT("start"), {});
+    TestEqual(TEXT("the parameter's default when the item gives none"), Ticks(7, 0.05f), 3); // 0, 0.15 and 0.3 of 0.35 s
+    Fire(TEXT("stop"), {});
+    Ticks(20, 0.05f);
+
+    Fire(TEXT("start"), {{TEXT("Shot_Interval"), 0.03f}});
+    TestEqual(TEXT("a rate faster than the frames: the first frame's shots"), Audio->VoiceCount(), 2); // 0 and 0.03
+    TestEqual(TEXT("and the next one's"), Ticks(1, 0.05f), 4);                                         // 0.06 and 0.09
+    TestEqual(TEXT("a hitch does not play what it made late"), Ticks(1, 1.f), 9); // 1.02 to 1.14; 0.12 to 0.99 are left out
+    TestEqual(TEXT("the burst ends after its shots"), Ticks(100, 0.05f), 170 - 30);
+    Fire(TEXT("stop"), {});
+    Ticks(20, 0.05f);
+
+    // The trigger let go: no further shot, and those that sound play out (20 s; a looping one ends with its pass).
+    M.Nodes[1].LoopCount = 0;
+    Fire(TEXT("start"), {{TEXT("Shot_Interval"), 0.08f}});
+    TestEqual(TEXT("four shots, and one that is started ahead"), Ticks(6, 0.05f), 5); // 0.32, of 0.3 s
+    Fire(TEXT("release"), {});
+    TestEqual(TEXT("a break starts no more and cuts nothing"), Ticks(20, 0.5f), 4);
+    TestEqual(TEXT("and all of it ends"), Ticks(30, 0.5f), 0);
+    Ticks(1, 0.05f);
+
+    // A break with a delay reaches what plays when it is due, also a burst that began in between.
+    M.Triggers[TEXT("Break_Burst")].Other[0].DelayS = 0.5f;
+    Fire(TEXT("start"), {{TEXT("Shot_Interval"), 0.08f}});
+    Fire(TEXT("release"), {});
+    Ticks(3, 0.05f);
+    Fire(TEXT("start"), {{TEXT("Shot_Interval"), 0.08f}});
+    TestEqual(TEXT("both play until the break is due"), Ticks(5, 0.05f), 6 + 4); // 0 to 0.4; 0.15 to 0.39
+    TestEqual(TEXT("it ends both"), Ticks(3, 0.05f), 7 + 5);                     // 0.48; 0.47
+    TestEqual(TEXT("nothing follows"), Ticks(10, 0.05f), 12);
+    Ticks(60, 0.5f);
+
+    // A looping sound with a stop ahead: a break ends it with its pass, before the stop.
+    M.Triggers[TEXT("Break_Burst")].Other[0].DelayS = 0.f;
+    M.Triggers[TEXT("Stop_Burst")].Other[0].DelayS = 100.f;
+    Fire(TEXT("start"), {{TEXT("Shot_Interval"), 0.5f}});
+    Fire(TEXT("stop"), {});
+    TestEqual(TEXT("it plays on until its stop"), Ticks(50, 0.5f), 1);
+    Fire(TEXT("release"), {});
+    TestEqual(TEXT("a break ends it with its pass"), Ticks(41, 0.5f), 0); // 20 s
+
+    // A run that is scheduled whole: the item whose start and break passed in one hitch has not played, and does not.
+    M.Nodes[0].Transition = TEXT("delay");
+    M.Nodes[0].LoopCount = 3;
+    M.Nodes[1].LoopCount = 1;
+    M.Triggers[TEXT("Break_Burst")].Other[0].DelayS = 21.f;
+    Fire(TEXT("start"), {{TEXT("Shot_Interval"), 0.1f}});
+    TestEqual(TEXT("three items, one after the other"), Audio->VoiceCount(), 3);
+    Fire(TEXT("release"), {});
+    Ticks(1, 0.05f);
+    TestEqual(TEXT("no item starts after its break"), Ticks(1, 25.f), 0);
+    return !HasAnyErrors();
+}
+
 #endif

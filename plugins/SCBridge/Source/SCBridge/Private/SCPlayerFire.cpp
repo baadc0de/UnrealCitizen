@@ -126,6 +126,7 @@ void ASCShotFx::Tick(float DeltaSeconds)
 
 void FSCPlayerFire::Reset()
 {
+    EndBurst();
     for (FWeaponFire& W : Weapons)
         if (USCRigComponent* Rig = W.Rig.Get(); Rig && W.BindPose.Num())
         {
@@ -207,13 +208,32 @@ void FSCPlayerFire::Pose(FWeaponFire& W, const FPlaying& Main, const FPlaying& T
     Rig->LocalPose = MoveTemp(Local);
     Rig->RefreshBoneTransforms();
 }
+bool FSCPlayerFire::Sound(const FWeaponFire& W, const TCHAR* Field, bool bOptional) const
+{
+    USceneComponent* Anchor = W.Anchor.Get();
+    USCAudioSubsystem* Audio = Anchor ? USCAudioSubsystem::Get(Anchor) : nullptr;
+    if (!Audio || !W.Weapon || W.Weapon->FireActions.IsEmpty()) return false;
+    const FSCFireAction& Action = W.Weapon->FireActions[0];
+    TMap<FString, float> Parameters; // the sound of a burst repeats its shots by it
+    if (!Action.FireRateRtpc.IsEmpty() && Action.FireRate > 0) Parameters.Add(Action.FireRateRtpc, 60.f / Action.FireRate);
+    return Audio->PlayItemAction(Kit.Get(), W.Weapon->Entity, Field, Anchor, FString::Printf(TEXT("fireActions[%s]"), *Action.Kind), bOptional,
+                                 Parameters) != INDEX_NONE;
+}
+void FSCPlayerFire::EndBurst()
+{
+    if (Weapons.IsValidIndex(Burst)) Sound(Weapons[Burst], TEXT("stopFireAudioTrigger"), true);
+    Burst = INDEX_NONE;
+}
+void FSCPlayerFire::SetTrigger(bool bDown)
+{
+    bTrigger = bDown;
+    if (!bDown) EndBurst(); // here, not in Step: a player who sits down or climbs is not stepped any more
+}
 void FSCPlayerFire::Shoot(FWeaponFire& W, const FVector& AimOrigin, const FVector& AimDirection, UWorld* World, const TArray<const AActor*>& Ignore)
 {
     ++Shots;
     USceneComponent* Anchor = W.Anchor.Get();
-    // WP-A1: the weapon's own fire sound (its class's fireAudioTrigger field).
-    if (USCAudioSubsystem* Audio = World ? USCAudioSubsystem::Get(World) : nullptr; Audio && W.Weapon && Anchor)
-        Audio->PlayItemAction(Kit.Get(), W.Weapon->Entity, TEXT("fireAudioTrigger"), Anchor);
+    if (Burst == INDEX_NONE) Sound(W, TEXT("fireAudioTrigger")); // a held sound covers its shots
     if (!World || !Anchor || !W.bLaunch) return;
     const FVector Muzzle = (W.Launch * Anchor->GetComponentTransform()).GetLocation();
     FCollisionQueryParams Params(SCENE_QUERY_STAT(SCShot), true);
@@ -230,6 +250,7 @@ FVector2D FSCPlayerFire::Step(float DeltaSeconds, int32 WeaponIndex, bool bAimin
                               UWorld* World, const TArray<const AActor*>& Ignore)
 {
     FVector2D Kick = FVector2D::ZeroVector;
+    if (Burst != WeaponIndex) EndBurst(); // put away or changed with the trigger held
     if (Posed != INDEX_NONE && Posed != WeaponIndex && Weapons.IsValidIndex(Posed))
     {
         if (USCRigComponent* Rig = Weapons[Posed].Rig.Get())
@@ -259,6 +280,8 @@ FVector2D FSCPlayerFire::Step(float DeltaSeconds, int32 WeaponIndex, bool bAimin
         Firing = {W->Weapon->FindFireFragment(Action->FireFragment, bAiming), 0};
         Stopping = FPlaying();
         ShotClock = 0;
+        // A rapid or burst action has one sound for all its shots; an action without one sounds with each shot.
+        if (Sound(*W, TEXT("startFireAudioTrigger"), true)) Burst = WeaponIndex;
         Shot();
         ShotClock = Interval;
     }

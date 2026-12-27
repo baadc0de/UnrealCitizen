@@ -136,6 +136,8 @@ private:
     void ResolvePortFrame(const FSCItemPort& Port, USceneComponent*& Parent, FName& Socket, FTransform& Frame) const;
     void BeginSelect(int32 Slot, float AlreadyElapsed = 0, float FrameDelta = 0);
     void BeginDeselect(int32 Then);
+    /** WP-A1: a sound of the weapon in Slot (an audio action of its class), at the weapon. */
+    void WeaponSound(int32 Slot, const TCHAR* Action) const;
     void UpdateProfile();
     void ApplyView();
     /** First person: probe from the eye to the held weapon's box corners and the hand joints, scale the body toward
@@ -149,6 +151,8 @@ private:
     void PropagatePose();
     /** First person: ease the aim weight and move the arm roots so the sight frame meets the eye's view axis. */
     void ApplyAim(const FVector& EyeWorld, float DeltaSeconds);
+    /** The weapon of Slot goes up to the eye, or the one that is there goes down (INDEX_NONE): their sounds, once per change. */
+    void SetSights(int32 Slot);
     /** Camera depth of field: aiming, focus on what the view axis hits with only the far field blurred; third person,
      *  on the character's eye joint with the whole character sharp. */
     void UpdateDepthOfField(const FVector& EyeWorld, const FVector& HeadWorld, float DeltaSeconds);
@@ -202,6 +206,7 @@ private:
      *  aim correction moves these (arms and held weapon) and never the head. */
     TArray<int32> ArmRoots;
     bool bAimRequested = false;
+    int32 SightsUp = INDEX_NONE; // the slot of the weapon that is being brought up to the eye, or is there
     float AimLinear = 0, AimAlpha = 0;
     float FocusDistance = 0, FocusFStop = 0;
     bool bNearFieldSharp = false;

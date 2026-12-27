@@ -26,6 +26,8 @@ struct SCBRIDGE_API FSCFireAction
 {
     FString Kind;       // the action's DataCore type (rapid, single, ...)
     float FireRate = 0; // rounds per minute
+    /** The game parameter that tells the action's sounds the seconds between two shots (the action's fireRateRTPC). */
+    FString FireRateRtpc;
     FName FireFragment, StopFragment, OneShotFragment;
     FString FireHelper, MuzzleHelper; // launch helpers on the weapon (projectile origin, muzzle)
     TArray<FString> EffectHelpers;    // fire-effect helpers (muzzle flash, shell ejection)

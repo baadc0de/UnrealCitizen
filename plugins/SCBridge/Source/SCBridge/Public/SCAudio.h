@@ -75,6 +75,9 @@ struct SCBRIDGE_API FSCAudioNode
     FString Transition; // disabled, crossfade_amp, crossfade_power, delay, sample_accurate, trigger_rate
     float TransitionS = 0;
     FVector2f TransitionRandomS = FVector2f::ZeroVector; // a random offset in [min, max] s added to each transition
+    /** The transition's seconds with the parameters at Value (its transition_time curves): a weapon's container starts one
+     *  shot after the other by the weapon's rate of fire, and is authored with 0. Without the random offset. */
+    float TransitionSeconds(TFunctionRef<float(const FString&)> Value) const;
     bool bGlobal = false; // one selection history for every emitter (else one per emitter)
     // Blend: per layer, the RTPC and each child's linear-gain curve over the RTPC value (children by index).
     struct FLayer
@@ -229,11 +232,15 @@ struct SCBRIDGE_API FSCAudioClass
 {
     FString Name;
     TArray<FSCAudioEffect> Effects;
-    TArray<TPair<FString, FString>> Actions; // (property path, trigger)
+    TArray<TPair<FString, FString>> Actions; // (property path, trigger), in the record's order
     TMap<FString, FSCAudioDoorEvent> DoorEvents; // by event name
     TArray<FSCAudioDoorSound> DoorSounds;
     /** Effects whose tag (its own name, the last element of its path) is Tag, of kind On ("" = any). */
     TArray<const FSCAudioEffect*> EffectsFor(const FString& Tag, const FString& On = FString()) const;
+    /** The trigger of the action whose path ends in Field (from a dot on), below the path element Within when one is
+     *  given. An action can wrap another one of the same field (a charged or a sequence fire action its shot): the
+     *  shortest path counts, the record's first of equal ones. Null: no such action. */
+    const FString* ActionTrigger(const FString& Field, const FString& Within = FString()) const;
     /** The sounds of the effect group Event names (none without a group). */
     TArray<const FSCAudioDoorSound*> DoorSoundsFor(const FString& Event) const;
     /** The effects of kind On whose tag is the door event's: by its full path when both carry one, else by the leaf. */
