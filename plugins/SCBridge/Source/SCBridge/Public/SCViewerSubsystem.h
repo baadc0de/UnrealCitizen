@@ -86,10 +86,12 @@ struct SCBRIDGE_API FSCLoadReport
     UPROPERTY(BlueprintReadOnly, Category = "SC") int32 Textures = 0;
     UPROPERTY(BlueprintReadOnly, Category = "SC") int32 MaterialInstances = 0;
     UPROPERTY(BlueprintReadOnly, Category = "SC") int32 Vehicles = 0;
-    /** Objects of the previous vehicle tracked before unload, and how many survived GC (must be 0). */
+    /** Objects of the previous vehicle tracked before unload, and how many survived GC (must be 0). Counted in a headless
+     *  viewer and with sc.Viewer.CountUnloaded 1; both 0 otherwise. */
     UPROPERTY(BlueprintReadOnly, Category = "SC") int32 PreviousObjects = 0;
     UPROPERTY(BlueprintReadOnly, Category = "SC") int32 PreviousObjectsAlive = 0;
-    /** Cancelled/failed import: objects it had created (partial actor + session packages) and survivors after GC. */
+    /** Cancelled/failed import: objects it had created (partial actor + session packages) and survivors after GC. Counted
+     *  like the previous vehicle's. */
     UPROPERTY(BlueprintReadOnly, Category = "SC") int32 PartialObjects = 0;
     UPROPERTY(BlueprintReadOnly, Category = "SC") int32 PartialObjectsAlive = 0;
     /** State when CancelLoad was called: static meshes already built, and whether worker tasks were still running. */
@@ -435,6 +437,11 @@ public:
     void ClearPlacementShipId(int32 Id) { PlacementShipIds.Remove(Id); }
     /** The running load request's ship identity (0: none, or no load running). */
     uint64 GetLoadShipIdentity() const { return LoadShipIdentity; }
+    /** Whether an unload walks every object, collects at once and counts what stayed: a freeze of 0.2 to 1.4 s that nobody
+     *  should see (a headless viewer, sc.Viewer.CountUnloaded). Otherwise the engine collects in the frames that follow. */
+    bool CountsUnloaded() const;
+    /** Ask the engine for that collection: found in the next frame, destroyed a little in each one after it. */
+    static void CollectLater();
     bool IsSpawningVehicles() const;
     /** Incremented whenever GetVehicles() changes (an instance ready or gone, the loaded vehicle changed, re-placement). */
     int32 GetVehiclesRevision() const;

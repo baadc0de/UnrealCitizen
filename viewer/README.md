@@ -446,12 +446,15 @@ Switches: `-SCArchive=<Data.p4k>`, `-SCCacheDir=<dir|none>`, `-SCSearch=<q>` (fi
 `-SCLoad=a,b`, `-SCHold=<s>`, `-SCCamera=fly`, `-SCFlyView=dx,dy,dz,pitch,yaw`,
 `-SCDefaults`, `-SCLod=`, `-SCMip=`, `-SCQuitAfterLoad`, `-SCNoUI`, `-SCHostExposure`; console `sc.Load`,
 `sc.Unload`, `sc.Cancel`, `sc.Camera`. `viewer/scripts/capture_viewer.sh` (Linux host) screenshots a run.
+A ship that is unloaded or stored is collected by the engine in the frames that follow; `sc.Viewer.CountUnloaded 1`
+collects at once and logs what stayed (`alive_after_gc`, 0 is right), for which the picture stands still.
 **Dirt** (WP-U2b, [verification/WP-U2b.md](verification/WP-U2b.md)): `sc.Dirt <amount> [preset]` (Dust / Sand / Mud /
 Ash; the options panel with its slider went with the side panels in WP-O1-3) puts the game's dirt rule on exterior
 surfaces, saved per user. The game's ships author no dirt; the defaults are viewer choices.
 
 Headless (WP-Q1): `UnrealEditor-Cmd … -run=pythonscript -script=viewer/scripts/ue_load_gladius.py
--nullrhi` drives `USCViewerSubsystem.LoadEntity` through the FFI. Settings persist in
+-nullrhi -SCEnvironment=none` drives `USCViewerSubsystem.LoadEntity` through the FFI and always counts what an unload
+leaves (without the switch the default hangar loads first and the ship is refused). Settings persist in
 `Saved/Config/<Platform>/GameUserSettings.ini`. Evidence: [verification/WP-V1.md](verification/WP-V1.md).
 
 **Extra vehicle instances** (WP-K1f, [verification/WP-K1.md](verification/WP-K1.md) "K1f"): more vehicles beside the
