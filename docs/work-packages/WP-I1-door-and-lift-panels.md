@@ -1446,8 +1446,7 @@ panel's `AuxLightsButton` change; a node of another canvas changes nothing (not 
   the choice holds while the same thing stays under the crosshair (`FSCInteractionPrompt::Update`).
 - **Usables**: placements with `usable_interactions[]` (doors excepted: see Review) are registered by anchor with their
   points (`UsableTargets`, `FindUsableTarget`); the popout lists the use-starting interactions of the point in reach
-  (C2 bed: Sit, Lie Down, Sleep). Performing a use is WP-P6-4:
-  E logs `FP_USABLE … performed=0`.
+  (C2 bed: Sit, Lie Down, Sleep). The uses themselves came with WP-P6-4.
 - Console: `sc.FP.Prompt` (`FP_PROMPT_NOW`), `FP_PROMPT` / `FP_PROMPT_SELECT` on change; the wheel is
   `sc.FP.Key MouseScrollDown 1`; `sc.Panels.Hover` lists the hover faces (`PANEL_AIM`) and usables (`USABLE`).
 
@@ -1486,7 +1485,8 @@ Fixed:
   (`FSCLadderRuntime::CanMount`, the approach `Interact` takes, without side effects).
 - **Usable points** (both): the actions were the union over every point. A usable keeps its points (the helper from the
   mesh's nodes, `radius`, `viewAngleLimit`); the prompt offers the point within reach nearest where the ray hits
-  (`FindUsableTarget`), keyed `usable:<entity>:<point>`.
+  (`FindUsableTarget`), keyed `usable:<entity>:<point>`. In reach is a point whose radius goes from the eye to where the ray
+  hits, as in the game, or to the point itself (WP-P6-4; a chair's point is the floor under it, out of a standing eye's reach).
 - **Door usables** (found in the run): door classes carry `SActorUsableParams` too (a navigation link, `StepThrough`, with
   `canPlayerUse` set): 41 "usables" on the C2 were mostly doors, and a usable outranks the door prompt. A door
   (`SCItemDoorParams`) is no longer registered as a usable: its own interaction is what E does there.
@@ -1540,7 +1540,7 @@ the view. A seat in use and a ladder climbed have no anchor: the popout sits by 
 - `scviewer-core`'s exporter stamp can be stale when another worktree's session builds into the same `target/`: here the
   DLL carried another branch's revision until `build.rs` was touched, so an exporter commit hit the old package cache.
   The stamp should be keyed per checkout (follow-up; not changed here).
-- Performing uses (sit, lie down) is WP-P6-4; the Buccaneer ground point's five interactions (P6-3) would use the same
+- Performing uses (sit, lie down) is WP-P6-4 (done); the Buccaneer ground point's five interactions (P6-3) would use the same
   popout and wheel.
 
 ## 7. Out of scope: HUDs and MFDs (replaced by our own UI)

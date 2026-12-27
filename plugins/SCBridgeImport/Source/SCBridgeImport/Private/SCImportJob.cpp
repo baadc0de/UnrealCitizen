@@ -26,6 +26,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "SCViewerSettings.h"
 #include "SCRigComponent.h"
+#include "SCPlayerBody.h"
 #include "Cargo/SCCargoRecords.h"
 #include "Cargo/SCCargoPlanner.h"
 #include "SCHangarWaypoints.h"
@@ -1556,21 +1557,44 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             Usable.Interior = PlacingInterior != INDEX_NONE ? PlacingInterior : I.PromotedInterior; // a promoted placement: its container's
             Usable.EntityId = I.EntityId;
             Usable.Label = I.SocEntityName.IsEmpty() ? I.EntityName : I.SocEntityName;
+            // The helper in the item's frame (as AddHelpers): the mesh keeps the helper nodes, named with or without '$'.
+            const auto Helper = [&E](const FString& Name) {
+                const FMatrix* Node = E.Mesh ? E.Mesh->Nodes.Find(Name) : nullptr;
+                if (!Node && E.Mesh) Node = E.Mesh->Nodes.Find(Name.Replace(TEXT("$"), TEXT("")));
+                return Node ? TOptional<FTransform>(FTransform(FSCMeshes::Transform(*Node))) : TOptional<FTransform>();
+            };
+            // WP-P6-4: its places. A helper's own +Y is where the body looks there (SightAxes).
+            Usable.Slots = I.UsableSlots;
+            for (FSCUsableSlot& Slot : Usable.Slots)
+            {
+                if (const TOptional<FTransform> Place = Helper(Slot.Helper))
+                {
+                    Slot.Anchor = USCPlayerBodyComponent::SightAxes() * *Place;
+                    Slot.Anchor.RemoveScaling();
+                    Slot.bLocated = true;
+                }
+                else Warn(I.EntityName, TEXT("Place of a usable not in the item: ") + Slot.Helper);
+                for (const FSCInteractionPoint& Point : I.InteractionPoints)
+                    for (const FSCPointInteraction& X : Point.Interactions)
+                        if (X.Name == Slot.ExitInteraction && Slot.ExitLabel.IsEmpty()) Slot.ExitLabel = X.DisplayName;
+            }
             for (const FSCInteractionPoint& Point : I.InteractionPoints)
             {
+                // A point that offers the way out is for the one who is in it: a bed offers Sit and Sleep there to who lies.
+                if (Point.Interactions.ContainsByPredicate([&](const FSCPointInteraction& X) {
+                        return Usable.Slots.ContainsByPredicate([&](const FSCUsableSlot& Slot) { return Slot.ExitInteraction == X.Name; });
+                    })) continue;
                 FSCUsablePoint P;
+                P.Index = Point.Index;
                 P.Helper = Point.HelperName;
                 P.RadiusCm = Point.Radius * 100.f;
                 P.ViewAngleLimit = Point.ViewAngleLimit.Get(0.f);
                 for (const FSCPointInteraction& X : Point.Interactions)
                     if (I.UsableInteractions.Contains(X.Name)) P.Options.Add(X);
                 if (P.Options.IsEmpty()) continue;
-                // The helper in the item's frame (as AddHelpers): the mesh keeps the helper nodes, named with or without '$'.
-                const FMatrix* Node = E.Mesh ? E.Mesh->Nodes.Find(Point.HelperName) : nullptr;
-                if (!Node && E.Mesh) Node = E.Mesh->Nodes.Find(Point.HelperName.Replace(TEXT("$"), TEXT("")));
-                if (Node)
+                if (const TOptional<FTransform> Place = Helper(Point.HelperName))
                 {
-                    P.Local = FTransform(FSCMeshes::Transform(*Node)).GetLocation();
+                    P.Local = Place->GetLocation();
                     P.bLocated = true;
                 }
                 Usable.Points.Add(MoveTemp(P));

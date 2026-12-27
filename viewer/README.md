@@ -797,9 +797,27 @@ a seat in use, the ladder climbed, the garage kiosk, a drawn panel's row, a lift
 door (title: its display name; the action its verb, unavailable with the refusal when the ship-link rules refuse it).
 The E key cap marks the action E performs. With several, the **mouse wheel** moves it (`FP_PROMPT_SELECT`); the choice
 is kept while the same thing stays under the crosshair. Usables (`usable_interactions[]`: beds, sofas, chairs) list the
-interactions that start a use (a C2 bed: Sit, Lie Down, Sleep), dimmed "not in the viewer yet": uses are WP-P6-4
-(`FP_USABLE … performed=0`). `sc.FP.Prompt` logs the current prompt (`FP_PROMPT_NOW key title options`, `>` the
+interactions that start a use (a C2 bed: Sit, Lie Down, Sleep); one without a clip for the player (Sleep) is dimmed "not
+in the viewer yet". `sc.FP.Prompt` logs the current prompt (`FP_PROMPT_NOW key title options`, `>` the
 selected, `-` unavailable); `sc.FP.Key MouseScrollDown 1` is the wheel. The prompt left the HUD's status text.
+
+### Sofas, chairs and beds (WP-P6-4)
+
+A usable's places (`usable.slots[]`, cache format 56) say where a body is in it, which interaction points lead there and
+which clips take the player in, hold and bring them out. E on such a point (`FSCUsableRuntime`):
+
+- holsters the weapon, as a cockpit seat does, then takes, of the ways in, the clip that starts nearest to where the
+  player stands. The player is pulled to that start while the clip begins (`PositionAdjust`), and the clip's own motion does the
+  rest. Where the clip's ground is not the floor's height, the difference wears off on the way. Who looks away, opens a
+  menu or switches to noclip before the clip begins stays standing;
+- the view turns to where the head of the pose looks and then moves within the limits of the place;
+- E again, or a movement key where the data says so, gets up, by the way out that ends nearest to where the player came
+  from and has room to stand. With no such way (a chair at a desk) it is the way one sits down, played backwards; with
+  no room there either the player is put back where they stood (`USABLE_EXIT_BLOCKED`).
+
+Console: `sc.Panels.Hover` lists the places (`USABLE_PLACE`), `sc.Usable.Use <interaction>` starts one at the usable under
+the crosshair and gets up without a name, `sc.Usable.State` logs it. `viewer/scripts/rpc/usables.ps1` tries every place from
+six sides. A prepared scenario has the clips in its set (`SCTraversal::ClipNames`).
 
 ### Lifts (WP-P5)
 

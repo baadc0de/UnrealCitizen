@@ -21,7 +21,7 @@
 DEFINE_LOG_CATEGORY_STATIC(LogSCTraversal, Log, All);
 
 bool FSCTraversalClips::Start(const USCPlayerBodyComponent& Body, USCViewerSubsystem* Viewer,
-    TArray<FString> Names, const TCHAR* FixtureOption)
+    TArray<FString> Names, const TCHAR* FixtureOption, bool bSkipMissing)
 {
     if (Names.IsEmpty() || !Body.GetLeader() || !Body.GetLeader()->GetSkeletalMeshAsset()) return false;
     const FString Gender = Body.Gender();
@@ -39,7 +39,7 @@ bool FSCTraversalClips::Start(const USCPlayerBodyComponent& Body, USCViewerSubsy
     if (Viewer && Viewer->UsesPreparedTraversalClips())
     {
         const TSharedPtr<const FSCPlayerClipMap> Set = Viewer->GetPreparedTraversalClips();
-        bPrepared = ServeFromPrepared(Set.Get(), Names, Viewer->GetArchiveState() == ESCArchiveState::Ready, Prepared);
+        bPrepared = ServeFromPrepared(Set.Get(), Names, Viewer->GetArchiveState() == ESCArchiveState::Ready, Prepared, bSkipMissing);
     }
     const bool bFixture = !bPrepared && FParse::Value(FCommandLine::Get(), FixtureOption, File);
     UE_LOG(LogSCTraversal, Display, TEXT("TRAVERSAL_CLIPS_SOURCE source=%s names=%d%s"), bPrepared ? TEXT("prepared") : bFixture ? TEXT("fixture") : TEXT("archive"),
@@ -50,10 +50,10 @@ bool FSCTraversalClips::Start(const USCPlayerBodyComponent& Body, USCViewerSubsy
     }
     else if (bFixture)
     {
-        Parse = UE::Tasks::Launch(UE_SOURCE_LOCATION, [File, Gender, Names = MoveTemp(Names), Bones = MoveTemp(Bones)] {
+        Parse = UE::Tasks::Launch(UE_SOURCE_LOCATION, [File, Gender, bSkipMissing, Names = MoveTemp(Names), Bones = MoveTemp(Bones)] {
             TArray64<uint8> Tar;
             if (!FFileHelper::LoadFileToArray(Tar, *File)) return FResult{{}, TEXT("Cannot read traversal clips: ") + File};
-            return Read(MoveTemp(Tar), Gender, Names, Bones);
+            return Read(MoveTemp(Tar), Gender, Names, Bones, bSkipMissing);
         }, UE::Tasks::ETaskPriority::BackgroundNormal);
     }
     else
@@ -62,23 +62,24 @@ bool FSCTraversalClips::Start(const USCPlayerBodyComponent& Body, USCViewerSubsy
         if (!Client) return false;
         Progress = MakeShared<FSCExportProgress, ESPMode::ThreadSafe>();
         auto Export = Client->ExportPlayerClips(Gender, Names, Progress.ToSharedRef());
-        Parse = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Export, Gender, Names = MoveTemp(Names), Bones = MoveTemp(Bones)]() mutable {
+        Parse = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Export, Gender, bSkipMissing, Names = MoveTemp(Names), Bones = MoveTemp(Bones)]() mutable {
             FSCExportResult& Result = Export.GetResult();
             if (!Result.bOK) return FResult{{}, Result.Error.ToString()};
-            return Read(MoveTemp(Result.Tar), Gender, Names, Bones);
+            return Read(MoveTemp(Result.Tar), Gender, Names, Bones, bSkipMissing);
         }, UE::Tasks::Prerequisites(Export), UE::Tasks::ETaskPriority::BackgroundNormal);
     }
     return true;
 }
 
 FSCTraversalClips::FResult FSCTraversalClips::Read(FSCPackageBytes&& Tar, const FString& Gender, const TArray<FString>& Names,
-    const TMap<FString, int32>& Bones)
+    const TMap<FString, int32>& Bones, bool bSkipMissing)
 {
     FSCTarPackageSource Source(MoveTemp(Tar));
     FResult Result;
     TArray<FString> Skipped;
     if (!Source.IsValid()) Result.Error = Source.GetError();
-    else if (!SCTraversal::ReadClips(Source, Gender, Names, Bones, false, Result.Clips, Skipped, Result.Error)) Result.Clips.Reset();
+    else if (!SCTraversal::ReadClips(Source, Gender, Names, Bones, bSkipMissing, Result.Clips, Skipped, Result.Error)) Result.Clips.Reset();
+    for (const FString& Clip : Skipped) UE_LOG(LogSCTraversal, Display, TEXT("TRAVERSAL_CLIPS_SKIPPED %s"), *Clip);
     return Result;
 }
 
@@ -154,11 +155,13 @@ TArray<FString> SCTraversal::ClipNames(const ASCVehicle& Vehicle)
     for (const FSCLadderAnchor& Ladder : Vehicle.LadderAnchors)
         for (const auto& [State, Action] : Ladder.Data.Actions)
             if (!Action.Clip.IsNone()) Names.AddUnique(Action.Clip.ToString());
+    for (const auto& [Anchor, Usable] : Vehicle.UsableTargets)
+        for (const FSCUsableSlot& Slot : Usable.Slots) Slot.ClipNames(Names);
     Names.Sort();
     return Names;
 }
 
-bool FSCTraversalClips::ServeFromPrepared(const FSCPlayerClipMap* Set, const TArray<FString>& Names, bool bArchive, FResult& Out)
+bool FSCTraversalClips::ServeFromPrepared(const FSCPlayerClipMap* Set, const TArray<FString>& Names, bool bArchive, FResult& Out, bool bSkipMissing)
 {
     Out = FResult();
     if (!Set)
@@ -174,6 +177,7 @@ bool FSCTraversalClips::ServeFromPrepared(const FSCPlayerClipMap* Set, const TAr
             Out.Clips.Add(FName(*Name), *Clip);
             continue;
         }
+        if (bSkipMissing && !bArchive) continue;
         Out.Clips.Reset();
         Out.Error = TEXT("Traversal animation ") + Name + TEXT(" was not prepared");
         return !bArchive;

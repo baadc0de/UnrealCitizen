@@ -54,11 +54,12 @@ struct FSCScreenFace
     UPROPERTY(Transient) FString Hovered;
 };
 /** WP-I1-4: one interaction point of a placed usable: where its helper is (anchor space, when the mesh names it), how
- *  near the player must be (its `radius`) and what it offers a standing player there (its interactions that start a use). */
+ *  near the player must be to it or to the place looked at (its `radius`) and what it offers a standing player there (its interactions that start a use). */
 USTRUCT()
 struct FSCUsablePoint
 {
     GENERATED_BODY()
+    UPROPERTY() int32 Index = INDEX_NONE; // in the entity's own list, as its places name it (FSCUsableSlot::Points)
     UPROPERTY() FString Helper;
     UPROPERTY() FVector Local = FVector::ZeroVector;
     UPROPERTY() bool bLocated = false;
@@ -75,6 +76,13 @@ struct FSCUsableTarget
     UPROPERTY() FString EntityId;
     UPROPERTY() FString Label;
     UPROPERTY() TArray<FSCUsablePoint> Points;
+    /** WP-P6-4: its places with their clips; empty for a package of before cache format 56. */
+    UPROPERTY() TArray<FSCUsableSlot> Slots;
+    /** The place that Interaction uses when it is started at Point (FSCUsablePoint::Index); null: there is no such use. */
+    const FSCUsableSlot* FindSlot(int32 Point, FName Interaction) const
+    {
+        return Slots.FindByPredicate([&](const FSCUsableSlot& Slot) { return Slot.FindUse(Point, Interaction) != nullptr; });
+    }
 };
 /** WP-I1-4: an operating panel's face whose render has clickable nodes and that is not drawn as a FloorPanel (a door pad,
  *  a lift call panel, a kiosk): where its buttons are on the face, for the game's hover look under the crosshair. */

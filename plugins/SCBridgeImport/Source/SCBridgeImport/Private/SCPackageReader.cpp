@@ -308,6 +308,7 @@ TArray<FSCInteractionPoint> InteractionPoints(const FReaderObject& O)
         const FReaderObject P = V && V->Type == EJson::Object ? V->AsObject() : nullptr;
         if (!P) continue;
         FSCInteractionPoint& Point = Out.AddDefaulted_GetRef();
+        Point.Index = int32(Number(P, TEXT("index"), Out.Num() - 1));
         Point.HelperName = String(P, TEXT("helper_name"));
         Point.Radius = float(Number(P, TEXT("radius"), 0));
         double Angle = 0;
@@ -323,6 +324,78 @@ TArray<FSCInteractionPoint> InteractionPoints(const FReaderObject& O)
                 Interaction.DisplayName = String(I, TEXT("display_name"));
                 I->TryGetBoolField(TEXT("primary"), Interaction.bPrimary);
             }
+    }
+    return Out;
+}
+/** One fragment of the player's body: its clip on the first layer and how long it is pulled into place. */
+FSCSeatAction BodyAction(const FReaderObject& Fragment)
+{
+    FSCSeatAction Action;
+    Action.State = FName(*String(Fragment, TEXT("state")));
+    for (const auto& Tag : ReaderArray(Fragment, TEXT("query_frag_tags")))
+        if (Tag && Tag->Type == EJson::String) Action.QueryTags.Add(FName(*Tag->AsString()));
+    for (const auto& LayerValue : ReaderArray(Fragment, TEXT("layers")))
+        if (const FReaderObject Layer = LayerValue && LayerValue->Type == EJson::Object ? LayerValue->AsObject() : nullptr;
+            Layer && Number(Layer, TEXT("layer"), -1) == 0)
+        {
+            Action.Animation = FName(*String(Layer, TEXT("animation")));
+            Action.Speed = float(Number(Layer, TEXT("speed"), 1.0));
+            Action.BlendIn = float(Number(Layer, TEXT("blend_in"), 0.0));
+            Layer->TryGetBoolField(TEXT("loop"), Action.bLoop);
+            break;
+        }
+    for (const auto& ProcedureValue : ReaderArray(Fragment, TEXT("procedurals")))
+        if (const FReaderObject Procedure = ProcedureValue && ProcedureValue->Type == EJson::Object ? ProcedureValue->AsObject() : nullptr;
+            Procedure && String(Procedure, TEXT("type")).Equals(TEXT("PositionAdjust"), ESearchCase::IgnoreCase))
+            Action.PositionAdjust = float(Number(Procedure, TEXT("blend"), 0.0));
+    return Action;
+}
+TArray<FSCUsableSlot> UsableSlots(const FReaderObject& O)
+{
+    TArray<FSCUsableSlot> Out;
+    const FReaderObject* Usable = nullptr;
+    if (!O || !O->TryGetObjectField(TEXT("usable"), Usable)) return Out;
+    for (const auto& SlotValue : ReaderArray(*Usable, TEXT("slots")))
+    {
+        const FReaderObject S = SlotValue && SlotValue->Type == EJson::Object ? SlotValue->AsObject() : nullptr;
+        if (!S) continue;
+        FSCUsableSlot Slot;
+        Slot.Helper = String(S, TEXT("helper"));
+        for (const auto& Point : ReaderArray(S, TEXT("points")))
+            if (int32 Index = INDEX_NONE; Point && Point->TryGetNumber(Index)) Slot.Points.Add(Index);
+        if (const FReaderObject* Limits; S->TryGetObjectField(TEXT("view_limits"), Limits))
+        {
+            auto Limit = [Limits](const TCHAR* Field) {
+                double Value = 0;
+                return (*Limits)->TryGetNumberField(Field, Value) && FMath::IsFinite(Value) ? TOptional<double>(Value) : TOptional<double>();
+            };
+            Slot.MinYaw = Limit(TEXT("min_yaw")); Slot.MaxYaw = Limit(TEXT("max_yaw"));
+            Slot.MinPitch = Limit(TEXT("min_pitch")); Slot.MaxPitch = Limit(TEXT("max_pitch"));
+        }
+        if (const FReaderObject* Exit; S->TryGetObjectField(TEXT("exit"), Exit))
+        {
+            Slot.ExitInteraction = FName(*String(*Exit, TEXT("interaction")));
+            (*Exit)->TryGetBoolField(TEXT("on_movement"), Slot.bExitOnMovement);
+        }
+        for (const auto& UseValue : ReaderArray(S, TEXT("uses")))
+        {
+            const FReaderObject U = UseValue && UseValue->Type == EJson::Object ? UseValue->AsObject() : nullptr;
+            if (!U) continue;
+            FSCUsableUse Use;
+            Use.Interaction = FName(*String(U, TEXT("interaction")));
+            Use.Stance = FName(*String(U, TEXT("stance")));
+            for (const auto& ActionValue : ReaderArray(U, TEXT("actions")))
+                if (const FReaderObject A = ActionValue && ActionValue->Type == EJson::Object ? ActionValue->AsObject() : nullptr)
+                {
+                    FSCSeatAction Action = BodyAction(A);
+                    if (Action.PlaysNothing()) continue;
+                    if (Action.State == TEXT("enter")) Use.Enter.Add(MoveTemp(Action));
+                    else if (Action.State == TEXT("idle")) Use.Idle.Add(MoveTemp(Action));
+                    else if (Action.State == TEXT("exit")) Use.Exit.Add(MoveTemp(Action));
+                }
+            if (!Use.Interaction.IsNone() && !Use.Enter.IsEmpty() && !Use.Exit.IsEmpty()) Slot.Uses.Add(MoveTemp(Use));
+        }
+        if (!Slot.Uses.IsEmpty()) Out.Add(MoveTemp(Slot));
     }
     return Out;
 }
@@ -358,24 +431,7 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
             bool bLook = false;
             Fragment->TryGetBoolField(TEXT("look_layer"), bLook);
             if (bLook) continue;
-            FSCSeatAction Action;
-            Action.State = Name(Fragment, TEXT("state"));
-            for (const auto& Tag : ReaderArray(Fragment, TEXT("query_frag_tags")))
-                if (Tag && Tag->Type == EJson::String) Action.QueryTags.Add(FName(*Tag->AsString()));
-            for (const auto& LayerValue : ReaderArray(Fragment, TEXT("layers")))
-                if (const FReaderObject Layer = LayerValue && LayerValue->Type == EJson::Object ? LayerValue->AsObject() : nullptr;
-                    Layer && Number(Layer, TEXT("layer"), -1) == 0)
-                {
-                    Action.Animation = Name(Layer, TEXT("animation"));
-                    Action.Speed = float(Number(Layer, TEXT("speed"), 1.0));
-                    Action.BlendIn = float(Number(Layer, TEXT("blend_in"), 0.0));
-                    Layer->TryGetBoolField(TEXT("loop"), Action.bLoop);
-                    break;
-                }
-            for (const auto& ProcedureValue : ReaderArray(Fragment, TEXT("procedurals")))
-                if (const FReaderObject Procedure = ProcedureValue && ProcedureValue->Type == EJson::Object ? ProcedureValue->AsObject() : nullptr;
-                    Procedure && String(Procedure, TEXT("type")).Equals(TEXT("PositionAdjust"), ESearchCase::IgnoreCase))
-                    Action.PositionAdjust = float(Number(Procedure, TEXT("blend"), 0.0));
+            FSCSeatAction Action = BodyAction(Fragment);
             // One without a clip plays nothing; which states may do that is the seat runtime's rule (RouteActions).
             if (!Action.State.IsNone()) Seat.Actions.Add(MoveTemp(Action));
         }
@@ -471,6 +527,7 @@ void ReadInteractions(const FReaderObject& O, FSCSceneInstance& Out)
     Out.InteractionLinks = InteractionLinks(O);
     Out.Parent = ParentAttachment(O);
     Out.InteractionPoints = InteractionPoints(O);
+    Out.UsableSlots = UsableSlots(O);
     // `door`, `item_port_links` and `sendable_interactions` are read by Instance (every instance carries them).
 }
 template <typename FWarn>
@@ -839,6 +896,7 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         Child.InteractionPoints = Placement.InteractionPoints;
         Child.SendableInteractions = Placement.SendableInteractions;
         Child.UsableInteractions = Placement.UsableInteractions;
+        Child.UsableSlots = Placement.UsableSlots;
         Child.PromotedInterior = int32(Into - Out.Interiors.GetData());
         Into->Placements.Add(MoveTemp(Placement));
     }

@@ -8,6 +8,7 @@
 #include "SCLadderRecords.h"
 #include "SCSeatRecords.h"
 #include "SCThrusterPreview.h"
+#include "SCUsableRecords.h"
 #include "SCSceneManifest.generated.h"
 
 /** `ui_bindings[].state_images[]` (WP-I1 I1-3): the render of the UI owner in one other state of its interaction state
@@ -216,6 +217,8 @@ struct SCBRIDGE_API FSCSceneInstance
     /** Cache format 43 (placements): the class's interactions that start a use of its usable (`usable_interactions[]`:
      *  a bed's Sit, LieDown, Sleep); empty for an entity that is no usable. */
     TArray<FName> UsableInteractions;
+    /** Cache format 56 (placements): the places of the usable and their clips (`usable.slots[]`). */
+    TArray<FSCUsableSlot> UsableSlots;
     /** `ui_bindings[]`: the UI screens this entity carries (WP-I1). */
     TArray<FSCUiBinding> UiBindings;
     /** Every image a screen face of this instance may show (FSCUiBinding::PanelImage), decoded with the material
