@@ -4,6 +4,7 @@
 #include "SCPackageSource.h"
 #include "SCPackageReader.h"
 #include "SCMeshImporter.h"
+#include "SCAnimImporter.h"
 #include "StaticMeshAttributes.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -118,6 +119,38 @@ FMemorySource MixedMaterials()
     return Source;
 }
 
+}
+// WP-A1-4: a gear leg is a character of its own for the ship's controller, and a clip's fragment options name theirs.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderFragmentCharacters, "SCBridge.Rig.FragmentCharacters",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderFragmentCharacters::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture"},"children":[
+        {"entity_name":"Leg","source_transform_basis":"gltf_y_up","scope_context":"GearLeft"},
+        {"entity_name":"Chair","source_transform_basis":"gltf_y_up","scope_context":null}]})"));
+    Source.Add(TEXT("gear.json"), TEXT(R"({"name":"gear","fps":30,"frame_count":30,"bones":{},"fragments":[
+        {"fragment":"Gear","frag_tags":["Deploy"],"scopes":["Hull"],"contexts":["Self"],"animations":[{"name":"gear","speed":-1.0}]},
+        {"fragment":"Gear","frag_tags":["Deploy"],"tags":["Other_Ship"],"scopes":[],"animations":[{"name":"gear"}]},
+        {"fragment":"Gear","frag_tags":["Deploy"],"tags":["Leg"],"scopes":["Left","Right"],"contexts":["GearLeft","GearRight"],"animations":[{"name":"gear"}]},
+        {"fragment":"Ladder","frag_tags":["Open"],"tags":["AI"],"scopes":["Hull"],"when_tags":["AI"],"animations":[{"name":"gear"}]},
+        {"fragment":"Ladder","frag_tags":["Open"],"animations":[{"name":"gear"}]}]})"));
+    FSCSceneManifest Scene;
+    FString Error;
+    if (!TestTrue(TEXT("Read the scene"), FSCPackageReader::Read(Source, Scene, Error)) || !TestEqual(TEXT("Both children"), Scene.Children.Num(), 2)) return false;
+    TestEqual(TEXT("The leg's context"), Scene.Children[0].ScopeContext, FString(TEXT("GearLeft")));
+    TestTrue(TEXT("The chair has none"), Scene.Children[1].ScopeContext.IsEmpty());
+    FSCClipRecord Record;
+    Record.Name = TEXT("gear");
+    Record.Sidecar = TEXT("gear.json");
+    FSCImportedClip Clip;
+    TSharedPtr<FJsonObject> Json;
+    if (!TestTrue(TEXT("Read the clip"), FSCAnimImporter::Read(Source, Record, TEXT("Fixture"), Clip, Json, Error)) ||
+        !TestEqual(TEXT("The option that no scope chooses is left out, and the one for a state"), Clip.Fragments.Num(), 3)) return false;
+    TestTrue(TEXT("The hull's option"), Clip.Fragments[0].Contexts == TArray<FName>{TEXT("Self")} && Clip.Fragments[0].Speed == -1);
+    TestTrue(TEXT("The legs' option"), Clip.Fragments[1].Contexts == TArray<FName>{TEXT("GearLeft"), TEXT("GearRight")} && Clip.Fragments[1].Scopes.Num() == 2);
+    TestTrue(TEXT("A fragment without scopes stays, for every rig"), Clip.Fragments[2].Scopes.IsEmpty() && Clip.Fragments[2].Contexts.IsEmpty());
+    return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSeats, "SCBridge.Seat.PackageMetadata",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

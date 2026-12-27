@@ -1587,6 +1587,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             E.Rig->SetSkeletalMesh(*RigMesh);
             E.Rig->MeshAsset = I.MeshAsset;
             E.Rig->OwnerEntity = I.EntityName;
+            if (!I.ScopeContext.IsEmpty()) E.Rig->ScopeContext = FName(*I.ScopeContext);
             // C2 fixes: the door data of the instance that carries the rig (its spawn state, fragment tags, port links).
             if (I.Door.bValid || !I.ItemPortLinks.IsEmpty()) V->DoorRecords.Add(E.Rig, {I.Door, I.ItemPortLinks});
             E.Rig->SetCollisionProfileName(TEXT("NoCollision"));

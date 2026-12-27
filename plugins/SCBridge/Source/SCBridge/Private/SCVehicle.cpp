@@ -99,8 +99,14 @@ double ASCVehicle::NearestClipFrame(const FSCImportedClip& Clip, const FSCClipBi
 }
 bool ASCVehicle::AppliesTo(const FSCClipPlayback& P, const USCRigComponent* Rig)
 {
-    // A targeted entry poses its own rig only (none once that rig is gone); an untargeted one every rig its clip binds.
-    return P.bTargeted ? (Rig && P.TargetRig.Get() == Rig) : true;
+    // A targeted entry poses its own rig only (none once that rig is gone); an untargeted one every rig its clip binds, of
+    // the characters it plays on.
+    return P.bTargeted ? (Rig && P.TargetRig.Get() == Rig) : PlaysOn(P.Contexts, Rig);
+}
+bool ASCVehicle::PlaysOn(const TArray<FName>& Contexts, const USCRigComponent* Rig)
+{
+    static const FName Self(TEXT("Self"));
+    return Contexts.IsEmpty() || !Rig || Contexts.Contains(Rig->ScopeContext.IsNone() ? Self : Rig->ScopeContext);
 }
 bool ASCVehicle::IsCoveredOnRig(const FSCClipPlayback& Entry, const USCRigComponent* Rig, int32 OnlyDoor) const
 {
@@ -142,14 +148,20 @@ bool ASCVehicle::IsCoveredOnRig(const FSCClipPlayback& Entry, const USCRigCompon
         if ((T.bRotation && Counts(T.Bone, true) && !Covered(T.Bone, true)) || (T.bPosition && Counts(T.Bone, false) && !Covered(T.Bone, false))) return false;
     return true;
 }
-bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, const TArray<FName>& Scopes, USCRigComponent* Target, double StartFrame)
+bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, const TArray<FName>& Scopes, USCRigComponent* Target, double StartFrame,
+                           const TArray<FName>& Contexts)
 {
     if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index) || !FMath::IsFinite(Speed)) return false;
     const auto& Clip = ClipCatalog->Clips[Index];
     if (Clip.Bindings.IsEmpty()) return false;
-    // The same clip on the same target is replaced; targeted entries whose rig is gone are dropped.
+    // The same clip on the same target is replaced (on other characters it stays: a hull and its gear legs may play one clip
+    // in opposite directions); targeted entries whose rig is gone are dropped.
+    auto Covers = [&](const FSCClipPlayback& P) {
+        return Contexts.IsEmpty() || (!P.Contexts.IsEmpty() && !P.Contexts.ContainsByPredicate([&](FName C) { return !Contexts.Contains(C); }));
+    };
     auto Replaced = [&](const FSCClipPlayback& P) {
-        return (P.bTargeted && !P.TargetRig.IsValid()) || (P.Clip == Index && P.bTargeted == (Target != nullptr) && P.TargetRig.Get() == Target);
+        return (P.bTargeted && !P.TargetRig.IsValid()) ||
+               (P.Clip == Index && P.bTargeted == (Target != nullptr) && P.TargetRig.Get() == Target && (Target || Covers(P)));
     };
     Playback.RemoveAll(Replaced);
     HeldPlayback.RemoveAll(Replaced);
@@ -162,6 +174,7 @@ bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, con
     P.bPlaying = !bSnap && Speed != 0 && Clip.LastFrame > 0;
     P.Order = ++NextOrder;
     P.Scopes = Scopes;
+    if (!Target) P.Contexts = Contexts;
     (P.bPlaying ? Playback : HeldPlayback).Add(MoveTemp(P));
     MarkDirty(Index);
     EvaluateClips();
@@ -184,7 +197,7 @@ void ASCVehicle::StartDoorMotion(int32 Door, bool bOpen, uint64 AfterOrder, bool
     // plays to (in Playback until the next tick) or a one-frame clip shows it at the order's end. (A layer authored at
     // speed zero, a pose, is not judged: no door option in the data is one.)
     auto Ours = [&](const FSCClipPlayback& P) {
-        return P.Order > AfterOrder && (P.TargetRig.Get() == Rig || !P.bTargeted) && P.Speed != 0 && ClipCatalog && ClipCatalog->Clips.IsValidIndex(P.Clip);
+        return P.Order > AfterOrder && AppliesTo(P, Rig) && P.Speed != 0 && ClipCatalog && ClipCatalog->Clips.IsValidIndex(P.Clip);
     };
     TArray<uint64> Orders;
     bool bAtEnd = false;
@@ -274,7 +287,8 @@ TArray<int32> ASCVehicle::EligibleFragmentClips(FName Fragment, FName Tag, const
     TArray<int32> Out;
     if (!ClipCatalog) return Out;
     auto Matches = [&](const FSCClipFragment& F) {
-        return F.Fragment == Fragment && F.OptionWeight > 0 && (Tag.IsNone() || F.Tags.Contains(Tag) || F.FragmentTags.Contains(Tag));
+        return F.Fragment == Fragment && F.OptionWeight > 0 && (Tag.IsNone() || F.Tags.Contains(Tag) || F.FragmentTags.Contains(Tag)) &&
+               PlaysOn(F.Contexts, Target);
     };
     auto OwnPath = [](FString Path) {
         Path.ReplaceInline(TEXT("\\"), TEXT("/"));
@@ -417,13 +431,14 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
     {
         FString Key;
         float Weight = 1;
-        TArray<FName> Scopes;
+        TArray<FName> Scopes, Contexts;
         TMap<int32, float> Clips;
     };
     TArray<FOption> Options;
     const uint64 OrderBefore = NextOrder;
     auto Matches = [&](const FSCClipFragment& F) {
-        return F.Fragment == Fragment && F.OptionWeight > 0 && (Tag.IsNone() || F.Tags.Contains(Tag) || F.FragmentTags.Contains(Tag));
+        return F.Fragment == Fragment && F.OptionWeight > 0 && (Tag.IsNone() || F.Tags.Contains(Tag) || F.FragmentTags.Contains(Tag)) &&
+               PlaysOn(F.Contexts, Target);
     };
     // Geometries that share bone names bind each other's clips (the C2's hold and top lift doors): a rig plays the clips
     // authored for its own geometry (the clip's owner) when it has any, never another geometry's at random.
@@ -464,6 +479,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
                 NewOption.Key = Key;
                 NewOption.Weight = F.OptionWeight;
                 NewOption.Scopes = F.Scopes;
+                NewOption.Contexts = F.Contexts;
                 Option = &Options.Add_GetRef(MoveTemp(NewOption));
             }
             Option->Clips.Add(Index, F.Speed * SpeedScale);
@@ -513,6 +529,15 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
         for (int32 Index : Indices)
         {
             const float Speed = Selected.Clips[Index];
+            // Two options of disjoint scopes with one clip for the same characters: one playback, in the scopes of both.
+            auto Started = [&](const FSCClipPlayback& P) { return P.Order > OrderBefore && P.Clip == Index && P.Speed == Speed && P.Contexts == Selected.Contexts; };
+            FSCClipPlayback* Shared = Playback.FindByPredicate(Started);
+            if (!Shared) Shared = HeldPlayback.FindByPredicate(Started);
+            if (Shared)
+            {
+                for (const FName Scope : Selected.Scopes) Shared->Scopes.AddUnique(Scope);
+                continue;
+            }
             double From = -1;
             // From the rig's current pose: the frame of this clip nearest to what the rig shows now (a door turned around
             // mid-stroke, or one whose rest pose is not its clip's first frame), so nothing snaps.
@@ -549,7 +574,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
                        ClipCatalog->Clips[Index].LastFrame, Speed, FromWhat);
             const bool bHold = Start == ESCFragmentStart::HoldFirst || Start == ESCFragmentStart::HoldLast;
             // Held at the start or the end of play: a fragment that plays its clip backwards (speed < 0) ends at frame 0.
-            Found |= StartClip(Index, Speed, bHold, (Start == ESCFragmentStart::HoldLast) == (Speed >= 0), Selected.Scopes, Target, From);
+            Found |= StartClip(Index, Speed, bHold, (Start == ESCFragmentStart::HoldLast) == (Speed >= 0), Selected.Scopes, Target, From, Selected.Contexts);
         }
         Options.RemoveAll([&](const FOption& O) { return Conflicts(Selected.Scopes, O.Scopes); });
     }

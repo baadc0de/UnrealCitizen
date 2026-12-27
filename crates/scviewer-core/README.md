@@ -175,7 +175,7 @@ cache status and total process timing on stderr. `--cache` and `--no-cache` appl
   fragments: Vec<Fragment>, boomerang }`.
 - `ClipSource::{Chrparams,DbaOnly,Caf}` distinguishes named DBA events, remaining
   DBA metadata entries, and standalone CAFs. `Fragment` holds `fragment`, `tags`,
-  `frag_tags`, `scopes`.
+  `frag_tags`, `scopes` (those in which the option is chosen; empty = never).
 
 IDs use precisely the export's `root_entity.animations[].name` convention.
 Chrparams names containing `*` or `?` are mapping rules, not playable clip names,

@@ -704,6 +704,7 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                     id: id.clone(),
                     owner: owner.clone(),
                     mesh: path.to_owned(),
+                    context: record["scope_context"].as_str().unwrap_or("Self").to_owned(),
                     nodes,
                     animate,
                     door: doors::DoorRecord::read(door),

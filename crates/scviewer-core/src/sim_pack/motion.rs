@@ -109,12 +109,17 @@ impl Keys {
         self.layers.iter().any(|l| l.contains_key(&b))
     }
 }
+/// An option that the importer leaves out: no scope of its controller chooses it (an explicit empty `scopes`), or only in
+/// a state of the running game that nothing here sets (`when_tags`: a weapon's fire mode, a seat's `AI`).
+pub(super) fn never_chosen(f: &J) -> bool {
+    f["scopes"].as_array().is_some_and(Vec::is_empty) || !arr(&f["when_tags"]).is_empty()
+}
 /// The clips the runtime plays for one fragment and tag on one instance (`ASCVehicle::PlayFragmentAt`): fragments named
 /// `fragment` that carry `tag` (in tags or fragment tags) with a positive option weight, on clips that bind the instance,
 /// never an alias (a fragment naming another existing clip's animation); only the instance's own clips when it has any.
-/// The candidates group into options (`guid`, else the fragment itself); the runtime draws one by weight from an
-/// actor-local stream, which a pack cannot reproduce, so the heaviest option is taken (ties by key, the runtime's sort
-/// order). Each clip comes with whether it ends on its last keys (speed >= 0) or its first (played backwards).
+/// The candidates group into options (`guid`, else the fragment itself); of those that share a scope the runtime draws one
+/// by weight from an actor-local stream, which a pack cannot reproduce, so the heaviest option is taken (ties by key, the
+/// runtime's sort order), then the heaviest of those in other scopes. Each clip comes with whether it ends on its last keys (speed >= 0) or its first (played backwards).
 pub(super) fn fragment_play<'a>(
     clips: &'a [J],
     owner: &str,
@@ -150,6 +155,7 @@ pub(super) fn fragment_play<'a>(
             && option_weight(f) > 0.
             && tagged
             && !alias
+            && !never_chosen(f)
     };
     let candidates: Vec<(&J, &J)> = clips
         .iter()
@@ -168,8 +174,12 @@ pub(super) fn fragment_play<'a>(
                 .is_some_and(|o| own_path(o) == target)
     };
     let only_own = candidates.iter().any(|(c, _)| own(c));
-    type Played<'c> = Vec<(&'c J, bool)>;
-    let mut options: BTreeMap<String, (f64, Played<'a>)> = BTreeMap::new();
+    struct Alternative<'c> {
+        weight: f64,
+        scopes: Vec<String>,
+        clips: Vec<(&'c J, bool)>,
+    }
+    let mut options: BTreeMap<String, Alternative<'a>> = BTreeMap::new();
     for (c, f) in candidates.into_iter().filter(|(c, _)| !only_own || own(c)) {
         let key = f["guid"]
             .as_str()
@@ -179,20 +189,17 @@ pub(super) fn fragment_play<'a>(
         let speed = fragment_speed(f, name(c).unwrap_or_default());
         let entry = options
             .entry(key)
-            .or_insert((f64::from(option_weight(f)), vec![]));
-        entry.1.push((c, speed >= 0.));
+            .or_insert_with(|| Alternative { weight: f64::from(option_weight(f)), scopes: super::doors::strings(&f["scopes"]), clips: vec![] });
+        entry.clips.push((c, speed >= 0.));
     }
-    options
-        .into_iter()
-        .fold(
-            None::<(f64, Vec<(&J, bool)>)>,
-            |best, (_, (w, clips))| match best {
-                Some((bw, _)) if bw >= w => best,
-                _ => Some((w, clips)),
-            },
-        )
-        .map(|(_, clips)| clips)
-        .unwrap_or_default()
+    let mut options: Vec<Alternative> = options.into_values().collect();
+    let mut played = vec![];
+    while let Some(best) = options.iter().enumerate().rev().max_by(|(_, a), (_, b)| a.weight.total_cmp(&b.weight)).map(|(i, _)| i) {
+        let chosen = options.remove(best);
+        options.retain(|o| !super::doors::conflicts(&chosen.scopes, &o.scopes));
+        played.extend(chosen.clips);
+    }
+    played
 }
 /// A clip's speed in a fragment entry as the importer reads it (`FSCAnimImporter::Read`, `SCAnimImporter.cpp:108`): every
 /// animation whose name equals the clip's as an `FString` (case-insensitive) sets it from its finite `speed`, in order,

@@ -119,6 +119,35 @@ bool FSCRigPlayback::RunTest(const FString&)
     Vehicle->PlayFragment(TEXT("Door"), TEXT("Open"));
     TestEqual(TEXT("disjoint scopes play together"), Vehicle->Playback.Num(), 2);
     Vehicle->ResetPose();
+    // One clip in two options of disjoint scopes is played once, in the scopes of both; for other characters, once for each.
+    auto& FirstOption = Vehicle->ClipCatalog->Clips[0].Fragments[0];
+    FSCClipFragment Twin = FirstOption;
+    Twin.OptionId = TEXT("twin");
+    Twin.Scopes = {TEXT("OtherScope")};
+    OtherOption.OptionWeight = 0;
+    Vehicle->ClipCatalog->Clips[0].Fragments.Add(Twin);
+    Vehicle->PlayFragment(TEXT("Door"), TEXT("Open"));
+    TestEqual(TEXT("one clip of two options plays once"), Vehicle->Playback.Num(), 1);
+    TestEqual(TEXT("in the scopes of both"), Vehicle->Playback[0].Scopes.Num(), 2);
+    Vehicle->ResetPose();
+    Vehicle->Rigs[0]->ScopeContext = TEXT("GearFront");
+    Vehicle->ClipCatalog->Clips[0].Fragments[0].Contexts = {TEXT("Self")};
+    auto& Leg = Vehicle->ClipCatalog->Clips[0].Fragments.Last();
+    Leg.Contexts = {TEXT("GearFront")};
+    Leg.Speed = -1;
+    Vehicle->PlayFragment(TEXT("Door"), TEXT("Open"));
+    TestEqual(TEXT("the hull and the leg play it, each in its own direction"), Vehicle->Playback.Num(), 2);
+    for (const FSCClipPlayback& P : Vehicle->Playback)
+        TestEqual(TEXT("the rig follows its own option"), ASCVehicle::AppliesTo(P, Vehicle->Rigs[0]), P.Speed < 0);
+    Vehicle->PlayFragment(TEXT("Door"), TEXT("Open"));
+    TestEqual(TEXT("played again, each replaces its own"), Vehicle->Playback.Num() + Vehicle->HeldPlayback.Num(), 2);
+    TestTrue(TEXT("a fragment for the leg alone"), Vehicle->PlayFragmentAt(TEXT("Door"), TEXT("Open"), Vehicle->Rigs[0]));
+    TestTrue(TEXT("takes the leg's option"), Vehicle->Playback.ContainsByPredicate([](const FSCClipPlayback& P) { return P.bTargeted && P.Speed < 0; }));
+    TestFalse(TEXT("and not the hull's"), Vehicle->Playback.ContainsByPredicate([](const FSCClipPlayback& P) { return P.bTargeted && P.Speed > 0; }));
+    Vehicle->Rigs[0]->ScopeContext = NAME_None;
+    Vehicle->ClipCatalog->Clips[0].Fragments.Pop();
+    Vehicle->ClipCatalog->Clips[0].Fragments[0].Contexts.Reset();
+    Vehicle->ResetPose();
     OtherOption.Scopes = {TEXT("DoorScope")};
     OtherOption.OptionWeight = 1000;
     int32 WeightedWins = 0;

@@ -91,6 +91,9 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
     {
         if (V->Type != EJson::Object) continue;
         const auto O = V->AsObject();
+        const TArray<TSharedPtr<FJsonValue>>* Scopes = nullptr;
+        if (O->TryGetArrayField(TEXT("scopes"), Scopes) && Scopes->IsEmpty()) continue; // no scope of the controller chooses this option
+        if (!Arr(O, TEXT("when_tags")).IsEmpty()) continue; // chosen only in a state of the running game, and nothing sets one
         FSCClipFragment F;
         F.Fragment = FName(*Str(O, TEXT("fragment")));
         auto Names = [&](const TCHAR* Key, TArray<FName>& Dest) {
@@ -103,6 +106,7 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
         Names(TEXT("tags"), F.Tags);
         Names(TEXT("frag_tags"), F.FragmentTags);
         Names(TEXT("scopes"), F.Scopes);
+        Names(TEXT("contexts"), F.Contexts);
         for (const auto& A : Arr(O, TEXT("animations")))
             if (A->Type == EJson::Object)
             {
