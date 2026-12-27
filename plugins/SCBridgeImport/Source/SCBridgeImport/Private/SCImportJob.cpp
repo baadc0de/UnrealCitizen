@@ -3,6 +3,7 @@
 // prepare incl. collision BVH, game-thread UObject build) -> Materials (worker decode overlapped with meshes,
 // game-thread textures/MIDs) -> Assembling (components, lights, publish).
 #include "SCImportJob.h"
+#include "SCSlicedStep.h"
 #include "SCMeshImporter.h"
 #include "SCMeshes.h"
 #include "SCInstancing.h"
@@ -180,6 +181,7 @@ struct FSCImportJob::FState
     // assembly from those assets at a time. Only the running job references the actor and tears a partial one down.
     const FSCImportJob* RunOwner = nullptr;
     bool bAssetsSynced = false; // this run's actor's objects are in the asset set (retained or adopted)
+    bool bLastSlice = false;    // only the assembly's last slice is left: the asset set is made first, in a frame of its own
 
     // Reading (worker output)
     TFuture<bool> ReadTask;
@@ -201,6 +203,7 @@ struct FSCImportJob::FState
     FSCImportMaterials Materials;
     TFuture<void> MaterialPrep;
     double MaterialStart = 0;
+    TFuture<bool> CacheFlush; // the processed cache's index, written while the actor is assembled
 
     TArray<FMeshSlot> Slots;
     int32 Current = 0;
@@ -231,6 +234,7 @@ struct FSCImportJob::FState
     {
         if (ReadTask.IsValid()) ReadTask.Wait();
         if (MaterialPrep.IsValid()) MaterialPrep.Wait();
+        if (CacheFlush.IsValid()) CacheFlush.Wait(); // it writes with the cache that Options keep
         for (FMeshSlot& Slot : Slots)
         {
             if (Slot.Derive.IsValid()) Slot.Derive.Wait();
@@ -239,6 +243,7 @@ struct FSCImportJob::FState
     }
     void DestroyPartial()
     {
+        Assembly.Reset();
         if (GeometryStreamingOf(Options)) GeometryStreamingOf(Options)->Forget(Vehicle);
         if (Vehicle && IsValid(Vehicle) && Vehicle->GetWorld() && !Vehicle->IsActorBeingDestroyed()) Vehicle->Destroy();
         Vehicle = nullptr;
@@ -256,8 +261,11 @@ struct FSCImportJob::FState
     void BuildNextVariant(FMeshSlot& Slot);
     void FinishBuild(FMeshSlot& Slot);
     bool HasPendingWorkers() const;
-    bool StepMaterials(bool bBlocking);
-    void Assemble();
+    bool StepMaterials(double Deadline);
+    FSCSlicedStep Assemble();
+
+    FSCSlicedStep Assembly; // running while Stage is Assembling; last: its locals go before what they point at
+    double AssemblySliceStart = 0;
 };
 
 /** A finished import's state plus the first actor's asset references, copied onto every actor assembled from it. The
@@ -391,6 +399,7 @@ FSCImportJob::FSCImportJob(TSharedRef<FSCImportedAssets> InAssets, FSCImportOpti
     S->Timings = FSCImportTimings();
     S->bCancel = false;
     S->bAssetsSynced = false;
+    S->bLastSlice = false;
     S->Start = FPlatformTime::Seconds();
     S->Vehicle = nullptr;
     S->Spawned = nullptr;
@@ -414,9 +423,17 @@ FSCImportJob::~FSCImportJob()
 {
     if (S->RunOwner != this) return; // an asset set's state run by a later assembly, or by nobody
     S->Drain();
-    if (S->Stage != ESCImportStage::Succeeded) S->DestroyPartial();
+    if (S->Stage != ESCImportStage::Succeeded) DropPartial();
     S->RunOwner = nullptr;
     S->Vehicle = nullptr; // the actor lives on in its world; a retained state references no actor
+}
+void FSCImportJob::DropPartial()
+{
+    // What a cancelled assembly from retained assets added to their caches has to stay valid for the next one.
+    const bool bOwn = S->Options.bRetainAssets; // an import's own set, made before its last slice: goes with the actor
+    if (Assets && !bOwn && S->Vehicle) Assets->Adopt(S->Vehicle);
+    S->DestroyPartial();
+    if (bOwn) Assets.Reset();
 }
 void FSCImportJob::AddReferencedObjects(FReferenceCollector& Collector)
 {
@@ -473,7 +490,7 @@ bool FSCImportJob::HasPendingWorkers() const { return S->HasPendingWorkers(); }
 bool FSCImportJob::FState::HasPendingWorkers() const
 {
     auto Pending = [](const auto& Future) { return Future.IsValid() && !Future.IsReady(); };
-    if (Pending(ReadTask) || Pending(MaterialPrep)) return true;
+    if (Pending(ReadTask) || Pending(MaterialPrep) || Pending(CacheFlush)) return true;
     for (const FMeshSlot& Slot : Slots)
         if (Pending(Slot.Derive) || Pending(Slot.Prepare)) return true;
     return false;
@@ -536,15 +553,17 @@ bool FSCImportJob::Tick(bool bBlocking, double BudgetSeconds)
         if (S->bCancel)
         {
             S->Drain();
-            S->DestroyPartial();
+            DropPartial();
             S->Result.Error = TEXT("Import cancelled");
             S->Stage = ESCImportStage::Cancelled;
             UE_LOG(LogSCImport, Display, TEXT("IMPORT_CANCELLED after %.3f s"), FPlatformTime::Seconds() - S->Start);
             break;
         }
-        if (S->Vehicle && !IsValid(S->Vehicle))
+        // Null as well once it had been spawned: the collector clears the reference to a destroyed actor.
+        if (!S->Spawned.IsExplicitlyNull() && !IsValid(S->Vehicle))
         {
             S->Drain();
+            S->Assembly.Reset();
             S->Fail(TEXT("Vehicle destroyed during import (world teardown)"));
             break;
         }
@@ -553,10 +572,29 @@ bool FSCImportJob::Tick(bool bBlocking, double BudgetSeconds)
         {
         case ESCImportStage::Reading: bProgressed = S->StepRead(bBlocking); break;
         case ESCImportStage::Meshes: bProgressed = S->StepMesh(bBlocking); break;
-        case ESCImportStage::Materials: bProgressed = S->StepMaterials(bBlocking); break;
+        case ESCImportStage::Materials: bProgressed = S->StepMaterials(bBlocking ? 0 : TickStart + BudgetSeconds); break;
         case ESCImportStage::Assembling:
-            S->Assemble();
-            bProgressed = true;
+            if (!S->Assembly)
+            {
+                S->Assembly = S->Assemble();
+                if (!bBlocking) S->Vehicle->BeginAssembly();
+            }
+            S->AssemblySliceStart = FPlatformTime::Seconds();
+            if (S->bLastSlice && !S->bAssetsSynced && !Assets && S->Options.bRetainAssets)
+            {
+                S->bAssetsSynced = true;
+                RetainAssets();
+                S->Timings.Assemble += FPlatformTime::Seconds() - S->AssemblySliceStart;
+                bProgressed = bBlocking;
+                break;
+            }
+            if (S->Assembly.Resume(bBlocking ? 0 : TickStart + BudgetSeconds))
+            {
+                S->Assembly.Reset();
+                S->Vehicle->EndAssembly(bBlocking);
+            }
+            else S->Timings.Assemble += FPlatformTime::Seconds() - S->AssemblySliceStart;
+            bProgressed = !S->Assembly; // paused: the frame's time is used up
             break;
         default: break;
         }
@@ -1154,21 +1192,22 @@ void FSCImportJob::FState::FinishBuild(FMeshSlot& Slot)
     Derived.Add(Path, MoveTemp(Slot.Data));
 }
 
-bool FSCImportJob::FState::StepMaterials(bool bBlocking)
+bool FSCImportJob::FState::StepMaterials(double Deadline) // 0: blocking
 {
     if (Options.bImportMaterials)
     {
-        if (!bBlocking && !MaterialPrep.IsReady()) return false;
+        if (Deadline > 0 && MaterialPrep.IsValid() && !MaterialPrep.IsReady()) return false;
         const double WaitStart = FPlatformTime::Seconds();
-        MaterialPrep.Wait();
+        if (MaterialPrep.IsValid()) MaterialPrep.Wait();
         MaterialPrep = TFuture<void>();
         const double WaitSeconds = FPlatformTime::Seconds() - WaitStart;
         const double InstantiateStart = FPlatformTime::Seconds();
         TArray<FString> MaterialWarnings;
-        Materials.Instantiate(Vehicle, MaterialWarnings);
+        const bool bDone = Materials.Instantiate(Vehicle, MaterialWarnings, Deadline);
         for (const FString& W : MaterialWarnings)
             Warn(TEXT("material"), W);
-        Timings.Materials = FPlatformTime::Seconds() - InstantiateStart;
+        Timings.Materials += FPlatformTime::Seconds() - InstantiateStart;
+        if (!bDone) return true;
         const auto& T = Materials.TextureStats;
         Result.MaterialSeconds = FPlatformTime::Seconds() - MaterialStart;
         Result.TextureCount = T.Created;
@@ -1187,16 +1226,22 @@ bool FSCImportJob::FState::StepMaterials(bool bBlocking)
     return true;
 }
 
-void FSCImportJob::FState::Assemble()
+// The actor's components, lights and links from what the stages before have built. In slices: at every pause the frame may
+// end, with the actor half assembled in the world (ASCVehicle::BeginAssembly: not drawn and not ticking until the end). What
+// a pause leaves in local pointers belongs to the actor.
+FSCSlicedStep FSCImportJob::FState::Assemble()
 {
-    const double AssembleStart = FPlatformTime::Seconds();
+    using FPause = FSCSlicedStep::FPause;
+    double FinalizeSeconds = 0;
     Vehicle->ClipCatalog->RootMesh = RigMeshes.FindRef(Manifest.Root.MeshAsset);
     for (auto& Clip : Vehicle->ClipCatalog->Clips)
     {
+        const double ClipStart = FPlatformTime::Seconds();
         if (Clip.Bindings.IsEmpty()) Warn(Clip.Source, TEXT("No receiver bones in exported geometry"));
         FSCAnimImporter::Finalize(Vehicle->ClipCatalog->RootMesh, Vehicle, Clip);
+        FinalizeSeconds += FPlatformTime::Seconds() - ClipStart;
+        co_await FPause();
     }
-    const double FinalizeSeconds = FPlatformTime::Seconds() - AssembleStart;
     UE_LOG(LogSCImport, Display, TEXT("ANIMATIONS imported=%d indexed=%d"), Vehicle->ClipCatalog->Clips.Num(), Manifest.Clips.Num());
     ASCVehicle* V = Vehicle;
     TMap<FString, FEntity> Entities, EntitiesById;
@@ -1268,14 +1313,22 @@ void FSCImportJob::FState::Assemble()
         return ResolveHelper(E, I.EntityName, I.ParentEntityName, I.ParentNodeName, bHelper);
     };
     int32 RenderInstances = 0;
+    // Meshes are registered at the end: nothing stands in the way before, their lighting channels and dirt are set by then
+    // (each of them set later makes the scene proxy again), and instancing destroys no body just made. Rooms, dirt and lifts
+    // need their places at once, so the actor must not be moved before the job is done.
     TArray<UStaticMeshComponent*> DeferredRegistration;
+    auto Defer = [&DeferredRegistration](UStaticMeshComponent* C) {
+        C->UpdateComponentToWorld();
+        C->UpdateBounds();
+        DeferredRegistration.Add(C);
+    };
     double RegisterSeconds = 0, LightSeconds = 0, RigSeconds = 0;
     // Host paint channel depends only on (sidecar, mesh asset); HostChannel parses submaterial JSON, so compute once.
     TMap<TPair<FString, FString>, FString> HostChannels;
     auto HostFor = [&](const FString& Sidecar, const FString& Asset, const FSCMaterialSet* Set, const FSCDerivedMesh& Mesh) -> const FString& {
         const TPair<FString, FString> Key(Sidecar, Asset);
         if (const FString* Found = HostChannels.Find(Key)) return *Found;
-        return HostChannels.Add(Key, FSCImportMaterials::HostChannel(Set, Mesh.MaterialSourceNames, MeshSlotTriangles.FindRef(Asset)));
+        return HostChannels.Add(Key, Materials.HostChannel(Set, Mesh.MaterialSourceNames, MeshSlotTriangles.FindRef(Asset)));
     };
     // A split mesh can bind the same slot on many components. Compute its paint material list once for each
     // (mesh, sidecar, palette, slot) and use it for both the soft rig and rigid companions.
@@ -1352,6 +1405,20 @@ void FSCImportJob::FState::Assemble()
         if (const FStaticMeshRenderData* R = Mesh ? Mesh->GetRenderData() : nullptr; R && !R->LODResources.IsEmpty())
             for (const FStaticMeshSection& S : R->LODResources[0].Sections) N += S.MaterialIndex == Slot ? S.NumTriangles : 0;
         return N;
+    };
+    // The slots of a Nanite mesh that have triangles; the others hold no material, in the mesh as in its components. A mesh
+    // has a slot for every submaterial of its material file, often far more than it draws, and for each slot with a material
+    // the engine looks through all slots again, several times whenever a component is drawn anew (MaterialAudit).
+    TMap<UStaticMesh*, TBitArray<>> DrawnSlots;
+    auto DrawnBy = [&](UStaticMesh* Mesh) -> const TBitArray<>& {
+        if (const TBitArray<>* Known = DrawnSlots.Find(Mesh)) return *Known;
+        TArray<FStaticMaterial>& Slots = Mesh->GetStaticMaterials();
+        TBitArray<> Drawn(false, Slots.Num());
+        for (const FStaticMeshSection& S : Mesh->GetRenderData()->LODResources[0].Sections)
+            if (S.NumTriangles && Drawn.IsValidIndex(S.MaterialIndex)) Drawn[S.MaterialIndex] = true;
+        for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
+            if (!Drawn[Slot]) Slots[Slot].MaterialInterface = nullptr;
+        return DrawnSlots.Add(Mesh, MoveTemp(Drawn));
     };
     auto SkeletalSlotTriangles = [](USkeletalMesh* Mesh, int32 Slot) {
         uint32 N = 0;
@@ -1589,7 +1656,7 @@ void FSCImportJob::FState::Assemble()
                             C->ComponentTags.Add(TEXT("SCHullCollision"));
                             V->HullColliders.Add(C);
                         }
-                        C->RegisterComponent();
+                        Defer(C);
                         continue;
                     }
                     if (GamePhysicsReplacesRender.Contains(I.MeshAsset))
@@ -1597,7 +1664,7 @@ void FSCImportJob::FState::Assemble()
                 }
                 C->SetVisibility(!I.bInvisible);
                 C->SetHiddenInGame(I.bInvisible);
-                const UStaticMesh* Mesh = (*Variants)[Variant];
+                UStaticMesh* Mesh = (*Variants)[Variant];
                 const TSet<int32>& Translucent = MeshTranslucentSlots.FindRef(I.MeshAsset);
                 // Cooked cache packages strip the editor settings even when their Nanite resources are valid.
                 const bool bNanite = Mesh->HasValidNaniteData() || OpaqueProxies.Contains(Mesh);
@@ -1614,8 +1681,11 @@ void FSCImportJob::FState::Assemble()
                     Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == I.MaterialSidecar; });
                 const FString Host = HostFor(I.MaterialSidecar, I.MeshAsset, Set, *E.Mesh); // paint lookup can grow HostChannels
                 TArray<int32> GlowSlots;
+                // Not for a stand-in: its slots are those of the detailed mesh that takes its place.
+                const TBitArray<>* Drawn = Mesh->HasValidNaniteData() && !OpaqueProxies.Contains(Mesh) ? &DrawnBy(Mesh) : nullptr;
                 for (int32 Slot = 0; Set && Slot < E.Mesh->MaterialNames.Num(); ++Slot)
                 {
+                    if (Drawn && Drawn->IsValidIndex(Slot) && !(*Drawn)[Slot]) continue;
                     // Bind only sections this variant draws; Nanite never receives a translucent instance.
                     if (bNanite && Translucent.Contains(Slot)) continue;
                     const FSCSubmaterial* Sub = FSCImportMaterials::Resolve(Set, E.Mesh->MaterialSourceNames, Slot);
@@ -1634,15 +1704,7 @@ void FSCImportJob::FState::Assemble()
                     }
                 }
                 const double RegisterStart = FPlatformTime::Seconds();
-                if (Options.bInstanceRepeatedParts && GlowSlots.IsEmpty() && !E.Rig && !C->ComponentHasTag(FSCInstancing::KeepTag))
-                {
-                    // Give room and dirt classification a world transform without creating a scene proxy or a
-                    // physics body that instancing would immediately destroy.
-                    C->UpdateComponentToWorld();
-                    C->UpdateBounds();
-                    DeferredRegistration.Add(C);
-                }
-                else C->RegisterComponent();
+                Defer(C);
                 RegisterSeconds += FPlatformTime::Seconds() - RegisterStart;
                 ++RenderInstances;
                 for (int32 Slot : GlowSlots) // engine-glow diagnostics: binding, visibility, bounds
@@ -1726,7 +1788,8 @@ void FSCImportJob::FState::Assemble()
         return E;
     };
     int32 EffectOnlySkipped = 0;
-    auto EffectOnly = [&](const FSCSceneInstance& I) {
+    TMap<FString, bool> EffectOnlySets; // by sidecar: the answer reads the JSON of all its submaterials
+    auto ReadEffectOnly = [&](const FSCSceneInstance& I) {
         const FSCMaterialSet* Set = Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == I.MaterialSidecar; });
         if (!Set || Set->Submaterials.IsEmpty()) return false;
         for (const FSCSubmaterial& Sub : Set->Submaterials)
@@ -1738,6 +1801,10 @@ void FSCImportJob::FState::Assemble()
                 return false;
         }
         return true;
+    };
+    auto EffectOnly = [&](const FSCSceneInstance& I) {
+        const bool* Known = EffectOnlySets.Find(I.MaterialSidecar);
+        return Known ? *Known : EffectOnlySets.Add(I.MaterialSidecar, ReadEffectOnly(I));
     };
     auto CanPlace = [&](const FSCSceneInstance& I) {
         if (!I.ImportWarning.IsEmpty() || (!I.MeshAsset.IsEmpty() && !Meshes.Contains(I.MeshAsset)))
@@ -1764,6 +1831,7 @@ void FSCImportJob::FState::Assemble()
     ChildEntities.SetNum(Manifest.Children.Num());
     for (int32 ChildIndex = 0; ChildIndex < Manifest.Children.Num(); ++ChildIndex)
     {
+        co_await FPause();
         const FSCSceneInstance& I = Manifest.Children[ChildIndex];
         bool bHelper;
         auto* Parent = FindParent(I, bHelper);
@@ -1803,6 +1871,7 @@ void FSCImportJob::FState::Assemble()
                     break;
                 }
     }
+    co_await FPause();
     // WP-K1: one anchor per inventory container in the container entity's frame, axes X = SC y, Y = SC x, Z = SC z
     // (the frame placed items use: SC (x, y, z) m -> (y, x, z) cm). A loadout grid hangs on its parent item's helper
     // (following that item's rig); an interior grid on its container (below).
@@ -1881,6 +1950,7 @@ void FSCImportJob::FState::Assemble()
     WaypointSources.SetNum(WaypointCandidates.Num());
     for (int32 InteriorIndex = 0; InteriorIndex < Manifest.Interiors.Num(); ++InteriorIndex)
     {
+        co_await FPause();
         const FSCInterior& Interior = Manifest.Interiors[InteriorIndex];
         bool bHelper;
         auto* Parent = FindParent(Interior.Container, bHelper);
@@ -1898,12 +1968,15 @@ void FSCImportJob::FState::Assemble()
         for (int32 L = LightsBefore; L < V->LightStates.Num(); ++L) V->LightStates[L].Interior = InteriorIndex; // group ids are per container
         PlacingInterior = InteriorIndex; // the interior Place() runs for (button panels keep it)
         ON_SCOPE_EXIT { PlacingInterior = INDEX_NONE; };
+        co_await FPause();
         const int32 AreasBefore = V->LightAreas.Num();
         FSCLightAreas::Register(V, Container, Interior.RoomVolumeJson, bHelper, Result.Warnings);
         TMap<FString, FEntity> ById; // entity ids are unique within one container
         TMap<int32, FEntity> ByPlacement;
         const int32 FirstDeferred = DeferredRegistration.Num();
         for (int32 PlacementIndex = 0; PlacementIndex < Interior.Placements.Num(); ++PlacementIndex)
+        {
+            co_await FPause();
             if (const auto& P = Interior.Placements[PlacementIndex]; P.PromotedChild != INDEX_NONE)
             {
                 // WP-A1: a promoted placement (a hangar door) is its child, placed above: the container's entity by id.
@@ -1927,6 +2000,8 @@ void FSCImportJob::FState::Assemble()
                     V->LadderAnchors.Add({Ladder, P.EntityId, P.Ladder.GetValue()});
                 }
             }
+        }
+        co_await FPause();
         // Waypoints of this interior: a transit gateway at its entity frame (an anchor of its own: the entity has no
         // geometry), a panel at its placement's anchor.
         for (int32 WaypointIndex = 0; WaypointIndex < WaypointCandidates.Num(); ++WaypointIndex)
@@ -2092,37 +2167,43 @@ void FSCImportJob::FState::Assemble()
             else
                 UE_LOG(LogSCImport, Display, TEXT("ENTRANCE_WITHOUT_JOINT name=\"%s\" joint=%s"), *Entrance.Name, *Entrance.Joint);
         }
+    // Everything that is cached has been written by now. A worker writes the index (0.2 s) while the rest is assembled.
+    // It gets a plain pointer: its future is ready before the worker lets go of what the task holds. Options keep the cache.
+    if (!MeshCacheNamespace.IsEmpty())
+        CacheFlush = Async(EAsyncExecution::ThreadPool, [Cache = ProcessedCacheOf(Options).Get()] { return Cache->Flush(); });
+    co_await FPause();
     const double RoomStart = FPlatformTime::Seconds();
     FSCLightAreas::Apply(V); // after every light and placement exists, in the rest pose
     const double RoomSeconds = FPlatformTime::Seconds() - RoomStart;
+    co_await FPause();
     FSCDirt::MarkExterior(V); // exterior = outside every room, from the channels just set
     FSCDirt::Push(V->GetWorld());
-    // WP-I1-4: a usable is found by the geometry under its anchor (FindUsableTarget): its meshes stay its own.
-    for (const auto& [Anchor, Usable] : V->UsableTargets)
-        if (const USceneComponent* A = Anchor.Get())
-        {
-            TArray<USceneComponent*> Parts;
-            A->GetChildrenComponents(true, Parts);
-            for (USceneComponent* Part : Parts)
-                if (Part->IsA<UStaticMeshComponent>()) Part->ComponentTags.AddUnique(FSCInstancing::KeepTag);
-        }
-    if (Options.bInstanceRepeatedParts) // after light areas and dirt set channels / custom data, before emissive proxies attach
+    // After light areas and dirt set channels / custom data, before emissive proxies attach.
+    co_await FPause();
+    const FSCInstancingStats Instancing = Options.bInstanceRepeatedParts ? FSCInstancing::Consolidate(V, DeferredRegistration) : FSCInstancingStats();
+    const int32 Placed = DeferredRegistration.Num();
+    DeferredRegistration.RemoveAll([](const UStaticMeshComponent* C) { return !IsValid(C) || C->IsBeingDestroyed(); }); // before a pause: nobody holds them
+    for (UStaticMeshComponent* Component : DeferredRegistration)
     {
-        const FSCInstancingStats Instancing = FSCInstancing::Consolidate(V, DeferredRegistration);
-        int32 Registered = 0;
-        for (UStaticMeshComponent* Component : DeferredRegistration)
-            if (IsValid(Component) && !Component->IsBeingDestroyed())
-            {
-                const double RegisterStart = FPlatformTime::Seconds();
-                Component->RegisterComponent();
-                RegisterSeconds += FPlatformTime::Seconds() - RegisterStart;
-                ++Registered;
-            }
-        UE_LOG(LogSCImport, Display, TEXT("INSTANCING components=%d consolidated=%d instanced_components=%d before_registration=%d registered_individually=%d"),
-               Instancing.Components, Instancing.Consolidated, Instancing.Instanced, DeferredRegistration.Num() - Registered, Registered);
+        const double RegisterStart = FPlatformTime::Seconds();
+        Component->RegisterComponent();
+        RegisterSeconds += FPlatformTime::Seconds() - RegisterStart;
+        co_await FPause();
     }
-    if (!V->Lights.IsEmpty()) FSCEmissive::SetLumen(V, USCViewerSettings::Get()->bEmissiveInLumen); // ships and environments, not the player kit
+    if (Options.bInstanceRepeatedParts)
+        UE_LOG(LogSCImport, Display, TEXT("INSTANCING components=%d consolidated=%d instanced_components=%d before_registration=%d registered_individually=%d"),
+               Instancing.Components, Instancing.Consolidated, Instancing.Instanced, Placed - DeferredRegistration.Num(), DeferredRegistration.Num());
+    co_await FPause();
+    if (!V->Lights.IsEmpty()) // ships and environments, not the player kit
+    {
+        FSCSlicedStep Glow = FSCEmissive::SetLumenSliced(V, USCViewerSettings::Get()->bEmissiveInLumen);
+        while (!Glow.Resume(co_await FSCSlicedStep::FDeadline())) co_await FPause();
+    }
     if (EffectOnlySkipped) UE_LOG(LogSCImport, Display, TEXT("EFFECT_ONLY_PLACEMENTS skipped=%d"), EffectOnlySkipped);
+    while (CacheFlush.IsValid() && !CacheFlush.IsReady() && co_await FSCSlicedStep::FDeadline() > 0) co_await FSCSlicedStep::FNextFrame();
+    bLastSlice = true;
+    co_await FSCSlicedStep::FNextFrame();
+    // The last slice: from here on the actor is heard, found by others, and handed over in the same frame.
     if (Audio && Options.World->IsGameWorld())
         if (USCAudioSubsystem* AudioSystem = USCAudioSubsystem::Get(V)) AudioSystem->AddScene(Audio.ToSharedRef());
     if (Options.bPublish)
@@ -2136,13 +2217,13 @@ void FSCImportJob::FState::Assemble()
     Result.Vehicle = V;
     Result.MeshCount = Meshes.Num();
     Result.TotalSeconds = FPlatformTime::Seconds() - Start;
-    Timings.Assemble = FPlatformTime::Seconds() - AssembleStart;
     if (!MeshCacheNamespace.IsEmpty())
     {
-        const bool bCommitted = ProcessedCacheOf(Options)->Flush();
+        const bool bCommitted = CacheFlush.Get();
         UE_LOG(LogSCImport, Display, TEXT("PROCESSED_CACHE meshes_hit=%d mesh_builds=%d collision_builds=%d manifest_written=%d nanite_streamable=%d nanite_demand_paged=%d"),
             Result.CachedMeshes, Result.MeshBuilds, Result.CollisionBuilds, bCommitted, CachedNaniteStreamable, CachedNaniteDemandPaged);
     }
+    Timings.Assemble += FPlatformTime::Seconds() - AssemblySliceStart;
     Stage = ESCImportStage::Succeeded;
     UE_LOG(LogSCImport, Display,
            TEXT("IMPORT_OK seconds=%.4f assets=%d instances=%d children=%d interiors=%d materials=%d palettes=%d clips=%d game_world=%d "

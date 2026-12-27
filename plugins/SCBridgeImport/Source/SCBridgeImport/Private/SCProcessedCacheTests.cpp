@@ -7,6 +7,7 @@
 #include "StaticMeshAttributes.h"
 #include "SCProcessedTextureCache.h"
 #include "SCTextureImporter.h"
+#include "Async/Async.h"
 #include "Engine/Texture2D.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
@@ -66,6 +67,44 @@ bool FSCProcessedCacheDiskTest::RunTest(const FString&)
     FSCProcessedCache Cache(Root, 8);
     TArray<uint8> Read;
     TestFalse(TEXT("Clear persists across restart"), Cache.ReadBlob(A, Read));
+    return true;
+}
+
+// Entries that arrive while an index is written are in the next one: none is lost, whoever writes last.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCProcessedCacheFlushTest, "SCBridge.Import.ProcessedCache.FlushBesideWrites",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCProcessedCacheFlushTest::RunTest(const FString&)
+{
+    const FString Root = FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir() / TEXT("Tests") /
+        FString::Printf(TEXT("ProcessedCache-%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    constexpr int32 Count = 200;
+    auto KeyOf = [](int32 I) { return FSCProcessedCache::Key(TEXT("beside"), LexToString(I)); };
+    {
+        FSCProcessedCache Cache(Root, 1 << 20);
+        if (!TestTrue(TEXT("Cache opens"), Cache.IsEnabled())) return false;
+        std::atomic<bool> bWriting{true};
+        TFuture<int32> Flushes = Async(EAsyncExecution::Thread, [&] {
+            int32 Failed = 0;
+            while (bWriting) Failed += !Cache.Flush();
+            return Failed;
+        });
+        int32 Written = 0;
+        for (int32 I = 0; I < Count; ++I) Written += Cache.WriteBlob(KeyOf(I), TArray<uint8>{uint8(I), 1, 2, 3});
+        bWriting = false;
+        TestEqual(TEXT("Every index was written"), Flushes.Get(), 0);
+        TestEqual(TEXT("Every entry was written"), Written, Count);
+        TestTrue(TEXT("The last index"), Cache.Flush());
+    }
+    FSCProcessedCache Cache(Root, 1 << 20);
+    int32 Read = 0;
+    for (int32 I = 0; I < Count; ++I)
+    {
+        TArray<uint8> Bytes;
+        Read += Cache.ReadBlob(KeyOf(I), Bytes) && Bytes == TArray<uint8>{uint8(I), 1, 2, 3};
+    }
+    TestEqual(TEXT("Every entry is in the index after a restart"), Read, Count);
     return true;
 }
 

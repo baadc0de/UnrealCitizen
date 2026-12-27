@@ -6,6 +6,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/PackageName.h"
 #include "UObject/UObjectGlobals.h"
 
 const FName FSCMaterialBuilder::GlassReflectanceScaleParam(TEXT("GlassReflectanceScale"));
@@ -16,7 +17,11 @@ const FName FSCMaterialBuilder::ScreenImageParam(TEXT("ScreenImage"));
 bool FSCMaterialBuilder::IsGlassMaster(const UMaterialInterface* Material)
 {
     const UMaterial* Base = Material ? Material->GetMaterial() : nullptr;
-    return Base && Base->GetPathName() == ParentPath(ESCMaster::Glass, ESCBlend::Translucent, false);
+    if (!Base) return false;
+    // Asked for every material of a ship: by its name first, which only the glass master has as a rule.
+    static const FString Path = ParentPath(ESCMaster::Glass, ESCBlend::Translucent, false);
+    static const FName Name(*FPackageName::ObjectPathToObjectName(Path));
+    return Base->GetFName() == Name && Base->GetPathName() == Path;
 }
 
 bool FSCMaterialBuilder::IsScreenMaster(const UMaterialInterface* Material)
@@ -81,12 +86,20 @@ FString FSCMaterialBuilder::ParentPath(ESCMaster Master, ESCBlend Blend, bool bT
     return FString::Printf(TEXT("/SCBridge/Materials/%s.%s"), *Name, *Name);
 }
 
+UMaterialInterface* FSCMaterialBuilder::LoadMaster(const TCHAR* Path)
+{
+    check(IsInGameThread());
+    auto* Master = LoadObject<UMaterialInterface>(nullptr, Path);
+    if (Master && !Master->IsRooted()) Master->AddToRoot();
+    return Master;
+}
+
 UMaterialInstanceDynamic* FSCMaterialBuilder::Create(const FSCMaterialDesc& Desc, const TMap<FSCTextureKey, UTexture2D*>& Textures,
     UObject* Outer, TArray<FString>& Warnings)
 {
     check(IsInGameThread());
     const FString Path = ParentPath(Desc.Master, Desc.Blend, Desc.bTwoSided);
-    UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *Path);
+    UMaterialInterface* Parent = LoadMaster(*Path);
     if (!Parent) { Warnings.Add(TEXT("Missing master material ") + Path); return nullptr; }
     FString Name = TEXT("MID_") + Desc.Name;
     for (TCHAR& C : Name) if (!FChar::IsAlnum(C) && C != TEXT('_')) C = TEXT('_');

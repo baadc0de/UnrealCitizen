@@ -193,6 +193,8 @@ public:
      *  (a mid-import state for cancel/teardown tests). False if the import ends first. */
     UFUNCTION(BlueprintCallable, Category = "SC|Viewer") bool WaitForImportedMeshes(int32 MinMeshes, float TimeoutSeconds = 600.f);
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") bool IsBusy() const;
+    /** The environment or a vehicle has been imported and is not drawn yet, or its lights are not (ASCVehicle::IsAppearing). */
+    bool IsAppearing() const;
     /** A game environment (e.g. a hangar object container exported as a decomposed package folder) imported beside
      *  the ship, outside the vehicle slot; the map's own hangar geometry and lights are hidden while it is loaded.
      *  Folder: a package folder on disk; a `*.socpak` archive path: exported from the open archive (cached, textures

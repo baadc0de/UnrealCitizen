@@ -3,6 +3,7 @@
 #include "UObject/UObjectIterator.h"
 #include "SCLightJson.h"
 #include "SCLightAreas.h"
+#include "SCMaterialBuilder.h"
 #include "Dom/JsonObject.h"
 #include "EngineUtils.h"
 #include "SCViewerSettings.h"
@@ -185,7 +186,7 @@ void FSCLights::MakeProjector(USpotLightComponent* Spot, double HalfFovDeg)
 }
 UMaterialInterface* FSCLights::GoboLightFunction(ASCVehicle* Vehicle, UTexture2D* Texture)
 {
-    auto* Master = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_LightFunction.M_SC_LightFunction"));
+    UMaterialInterface* Master = FSCMaterialBuilder::LoadMaster(TEXT("/SCBridge/Materials/M_SC_LightFunction.M_SC_LightFunction"));
     return Vehicle && Texture && Master ? GoboMaterial(Vehicle, Master, Texture) : nullptr;
 }
 FSCLights::FFlashlightSettings FSCLights::FlashlightSettings(const FSCFlashlight& Light)

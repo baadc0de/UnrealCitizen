@@ -57,6 +57,7 @@ private:
     friend class FSCImportedAssets;
     struct FState;
     void RetainAssets();
+    void DropPartial();
     // Shared with the asset set once retained: an assembly from assets runs on the original import's state.
     TSharedPtr<FState> S;
     TSharedPtr<FSCImportedAssets> Assets;

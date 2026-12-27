@@ -284,6 +284,7 @@ private:
         {
             for (const ASCVehicle* Vehicle : V->GetVehicles())
                 if (Vehicle) OutSpeed = FMath::Max(OutSpeed, Vehicle->GetVelocity().Size());
+            if (V->IsAppearing()) Out.Add(TEXT("appearing"));
             if (const ASCFirstPersonCharacter* FP = V->GetFirstPerson()) OutSpeed = FMath::Max(OutSpeed, FP->GetVelocity().Size());
         }
         if (OutSpeed > 1.0) Out.Add(TEXT("moving"));

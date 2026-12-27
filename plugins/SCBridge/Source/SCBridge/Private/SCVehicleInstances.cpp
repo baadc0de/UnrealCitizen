@@ -31,6 +31,9 @@ namespace
 {
 // Game-thread time per frame given to an instance's import (the viewer's own load budget).
 constexpr double ImportBudgetSeconds = 0.030;
+// Where an instance is built that finds its own place afterwards: away from everything, because its colliders are there before
+// it is placed, and the origin is inside the loaded ship.
+const FTransform Yard(FVector(2e6, 0, 0));
 // The geometry test starts this far above the floor: floor trims, markings and lips are not obstacles.
 constexpr double FloorLiftCm = 50.0;
 // Vertical reach of the floor traces below the reference floor.
@@ -627,7 +630,7 @@ void FSCVehicleInstances::Start(FInstance& I)
     }
     FSCImportOptions Options;
     Options.World = World;
-    Options.ActorTransform = I.Info.bAutoPlaced ? FTransform::Identity : I.Requested;
+    Options.ActorTransform = I.Info.bAutoPlaced ? Yard : I.Requested;
     Options.bPublish = false; // not the world's current import: the viewer's vehicle slot stays the loaded one
     Options.bReplacePrevious = false;
     if (const TSharedPtr<FSCImportedAssets>* Set = AssetSets.Find(I.Key); Set && *Set && ShareAssets() && ISCImporting::Get())
@@ -768,7 +771,7 @@ void FSCVehicleInstances::StepRunning()
         }
         FSCImportOptions Options;
         Options.World = Viewer.GetGameInstance()->GetWorld();
-        Options.ActorTransform = I->Info.bAutoPlaced ? FTransform::Identity : I->Requested;
+        Options.ActorTransform = I->Info.bAutoPlaced ? Yard : I->Requested;
         Options.bBuildCollision = !Viewer.GetOptions() || Viewer.GetOptions()->bCollision;
         Options.bPublish = false;
         Options.bReplacePrevious = false;
@@ -784,7 +787,8 @@ void FSCVehicleInstances::StepRunning()
         I->Info.State = ESCVehicleInstanceState::Importing;
         return;
     }
-    if (!Job || !Job->Tick(false, ImportBudgetSeconds)) return;
+    // Not beside a hangar's import: a place is searched when this one ends, on a floor that has to be there.
+    if (!Job || Viewer.IsBusy() || !Job->Tick(false, ImportBudgetSeconds)) return;
     const FSCImportTimings T = Job->GetTimings();
     I->ImportSeconds = FPlatformTime::Seconds() - I->Started - I->ExportSeconds;
     if (Job->GetStage() != ESCImportStage::Succeeded)
@@ -908,7 +912,9 @@ void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor)
     }
     I.Info.Actor = Actor;
     Viewer.StampPlacementShipId(I.Info.Id, Actor); // WP-N5b: the placement's identity, consumed by its actor
-    Actor->SetActorHiddenInGame(true); // never drawn before it is placed
+    // Never drawn before it is placed. (An imported one shows itself from the next frames on: EndAssembly.)
+    const bool bHide = !Actor->IsAppearing();
+    if (bHide) Actor->SetActorHiddenInGame(true);
     const double PlaceStart = FPlatformTime::Seconds();
     FString Error;
     if (!Place(I, {}, Error))
@@ -919,7 +925,7 @@ void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor)
         return;
     }
     if (!I.Info.bPrepared) Actor->BuildExploration(); // a prepared level keeps its own (built at prep, actor-relative)
-    Actor->SetActorHiddenInGame(false);
+    if (bHide) Actor->SetActorHiddenInGame(false);
     PlacedIn = Viewer.GetEnvironment();
     SCLook::UpdateShortRangeAO(Actor->GetWorld());
     SCLook::RefreshGlassRefraction(Actor->GetWorld());

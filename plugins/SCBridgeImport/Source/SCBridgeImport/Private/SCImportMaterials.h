@@ -18,13 +18,14 @@ public:
     void Describe(const FSCSceneManifest& Manifest);
     /** Worker: decode the deduplicated texture set and resolve the descriptions' texture means. */
     void Decode(const FSCPackageSource& Source, const FSCTextureCacheRequest* Cache = nullptr);
-    /** Game thread: textures and material instances, retained by the vehicle. */
-    void Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warnings);
+    /** Game thread: textures and material instances, retained by the vehicle. Until Deadline (FPlatformTime::Seconds();
+     *  0: all of them), then false: the next call goes on. What it creates in a frame, that frame uploads. */
+    bool Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warnings, double Deadline);
     /** Material for a mesh slot of an instance, or null to keep the mesh's placeholder. Host-tinted decals
      *  get one instance per host palette channel (created on first use). */
     UMaterialInterface* Find(const FString& Sidecar, const FString& PaletteId, int32 Ordinal, const FString& HostChannel = FString());
     /** Dominant host paint channel of a mesh slot set, weighted by triangles (add-on rule; priority order on ties). */
-    static FString HostChannel(const FSCMaterialSet* Set, const TArray<FString>& SourceNames, const TArray<int32>& SlotTriangles);
+    FString HostChannel(const FSCMaterialSet* Set, const TArray<FString>& SourceNames, const TArray<int32>& SlotTriangles);
     /** WP-I1: the instance for a screen slot (M_SC_Screen) showing `Image` (a package path from the instance's
      *  ui_bindings, FSCSceneInstance::ScreenSlotImage): one instance per (sidecar, submaterial, image), shared by every
      *  panel with that image, emitting at the authored glow (FSCMaterialDesc::ScreenGlow; Find's unbound instance emits
@@ -78,4 +79,6 @@ private:
     TArray<FSCTextureKey> Keys;
     TSet<FSCTextureKey> SampledKeys, MeanKeys; // bound to a material / read for its mean colour (may be both)
     TArray<FSCDecodedTexture> Decoded;
+    int32 NextTexture = 0, NextSet = 0, NextDesc = 0; // where Instantiate goes on
+    TMap<const FSCSubmaterial*, FString> SubmaterialChannels; // each one's host paint channel: finding it reads its JSON
 };

@@ -11,6 +11,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Misc/ConfigCacheIni.h"
+#include "SCCookLibrary.h"
 #include "SCPrepareDeep.h"
 #include "SCSceneManifest.h"
 #include "SCSeatRecords.h"
@@ -616,6 +617,24 @@ bool FSCStartSeatIndexTest::RunTest(const FString&)
     TestTrue(TEXT("child/0, the crew instance"), SCPrepareDeep::IndexedSeatProblem(Children, 0, TEXT("TEST_Seat"), TEXT("pos_sit"), bNoSeat).Contains(TEXT("role crew")) && !bNoSeat);
     TestTrue(TEXT("past the children"), !SCPrepareDeep::IndexedSeatProblem(Children, 2, TEXT("TEST_Seat"), TEXT("pos_sit"), bNoSeat).IsEmpty() && bNoSeat);
     TestTrue(TEXT("another entity"), !SCPrepareDeep::IndexedSeatProblem(Children, 1, TEXT("OTHER_Seat"), TEXT("pos_sit"), bNoSeat).IsEmpty() && bNoSeat);
+    return true;
+}
+
+/** WP-V1: the shared pool outlives the levels, so a mesh whose unused slots hold no material must not be answered with one
+ *  saved before, whose slots all hold one. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPoolTopologyTest, "UnrealCitizen.Prepare.PoolTopology", Flags)
+bool FSCPoolTopologyTest::RunTest(const FString&)
+{
+    const UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+    if (!TestNotNull(TEXT("the engine cube"), Cube)) return false;
+    UStaticMesh* Mesh = DuplicateObject<UStaticMesh>(Cube, GetTransientPackage());
+    const FString Plain = USCCookLibrary::PoolTopology(*Mesh);
+    TestEqual(TEXT("the same mesh, the same key"), Plain, USCCookLibrary::PoolTopology(*Cube));
+    FStaticMaterial Unused = Mesh->GetStaticMaterials()[0];
+    Mesh->GetStaticMaterials().Add(Unused);
+    TestEqual(TEXT("a slot that no section draws, with a material: as before"), USCCookLibrary::PoolTopology(*Mesh), Plain);
+    Mesh->GetStaticMaterials().Last().MaterialInterface = nullptr;
+    TestNotEqual(TEXT("without one: another mesh in the pool"), USCCookLibrary::PoolTopology(*Mesh), Plain);
     return true;
 }
 

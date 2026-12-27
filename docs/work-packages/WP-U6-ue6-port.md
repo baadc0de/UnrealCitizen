@@ -214,6 +214,9 @@ These changes are more than a new address:
   `AllToolsets` (some 45 plugins of tools for it) and the two debuggers that pull in CommonUI, which logs an error at
   each PIE start of a project with its own viewport client. About 80 fewer plugins load. The harness of this repository is
   the RPC server, which has no authentication either but runs only when asked for (`-SCRpc`, `WP-H1`).
+- **No cloth plugin.** `ChaosCloth` is on by default and brings the Water and Buoyancy plugins, whose manager looks through
+  a whole actor for every part of it that gains or loses physics: 0.6 s when a C2 is unloaded. Nothing here uses cloth or
+  water; both `.uproject` files turn it off.
 
 One defect that is not the port's was found by its gates and fixed with it:
 

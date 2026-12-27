@@ -64,6 +64,10 @@
       "Enabled": false
     },
     {
+      "Name": "ChaosCloth",
+      "Enabled": false
+    },
+    {
       "Name": "EntityFramework",
       "Enabled": false
     },

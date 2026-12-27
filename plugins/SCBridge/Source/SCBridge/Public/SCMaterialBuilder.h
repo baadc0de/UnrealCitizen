@@ -67,6 +67,9 @@ public:
     static const TCHAR* MasterName(ESCMaster Master);
     /** Object path of the master or its blend/two-sided constant variant. */
     static FString ParentPath(ESCMaster Master, ESCBlend Blend, bool bTwoSided);
+    /** Game thread. A material of the plugin, loaded once and kept until the process ends: with the last ship that uses it
+     *  it would be collected, and the next ship would wait for the disk (10 to 50 ms for each). Null: there is none. */
+    static UMaterialInterface* LoadMaster(const TCHAR* Path);
     /** M_SC_Glass scalars: F0' = max(F0 x scale, floor where F0 > 0) (look values, USCViewerSettings::GlassReflectanceScale /
      *  GlassReflectanceFloor; master defaults 1 and 0 = the game's F0). */
     static const FName GlassReflectanceScaleParam;
