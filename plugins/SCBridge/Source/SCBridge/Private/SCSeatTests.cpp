@@ -104,9 +104,12 @@ bool FSCSeatStandingPlaceTest::RunTest(const FString&)
     TestTrue(TEXT("above the floor: where the motion ends"), Above && FMath::IsNearlyEqual(Above->Z, 98., .01));
     TestTrue(TEXT("21 cm into the floor (the Gladius): on it"), Sunk && Sunk->Z > 88 && Sunk->Z < 91);
     TestFalse(TEXT("more than a step into the floor: no place"), Deep.IsSet());
-    // A ceiling that leaves no room to stand on that floor; then a wall beside the end.
+    // A ceiling that leaves no room to stand on that floor; one that does, though not a step higher; a wall beside the end.
     UBoxComponent* Ceiling = Block(FVector(-100, -100, 160), FVector(100, 100, 170));
     TestFalse(TEXT("no room under a ceiling"), Place(-21).IsSet());
+    Ceiling->DestroyComponent();
+    Ceiling = Block(FVector(-100, -100, 190), FVector(100, 100, 200));
+    TestTrue(TEXT("room under a low overhang"), Place(-21).IsSet());
     Ceiling->DestroyComponent();
     Block(FVector(320, -100, 0), FVector(340, 100, 300));
     TestFalse(TEXT("in a wall"), Place(-21, 330).IsSet());

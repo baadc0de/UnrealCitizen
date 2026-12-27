@@ -630,11 +630,15 @@ TOptional<FVector> FSCSeatRuntime::StandingPlace(const UWorld& World, const FCol
 {
     const auto Clear = [&](FVector At) { return !World.OverlapBlockingTestByChannel(At, FQuat::Identity, ECC_Pawn, Capsule, Params); };
     if (Clear(Centre)) return Centre;
+    // The floor is looked for with the capsule's lower end alone. The way it sweeps lies inside the capsule on any floor that
+    // it finds, so what is in its way would be in the capsule's; the whole capsule, a step up, would meet a low overhang.
+    const float Radius = Capsule.GetCapsuleRadius();
+    const FVector ToEnd(0, 0, Capsule.GetCapsuleHalfHeight() - Radius);
     FHitResult Floor;
-    if (!World.SweepSingleByChannel(Floor, Centre + FVector(0, 0, Step), Centre, FQuat::Identity, ECC_Pawn, Capsule, Params) || Floor.bStartPenetrating ||
-        Floor.ImpactNormal.Z < WalkableZ)
+    if (!World.SweepSingleByChannel(Floor, Centre - ToEnd + FVector(0, 0, Step), Centre - ToEnd, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeSphere(Radius),
+            Params) || Floor.bStartPenetrating || Floor.ImpactNormal.Z < WalkableZ)
         return {};
-    const FVector Place = Floor.Location + FVector(0, 0, UCharacterMovementComponent::MIN_FLOOR_DIST);
+    const FVector Place = Floor.Location + ToEnd + FVector(0, 0, UCharacterMovementComponent::MIN_FLOOR_DIST);
     return Clear(Place) ? TOptional<FVector>(Place) : TOptional<FVector>();
 }
 
