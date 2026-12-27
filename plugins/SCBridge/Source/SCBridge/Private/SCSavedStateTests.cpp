@@ -368,6 +368,7 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
     FSCFireAction& Action = Weapon.FireActions.AddDefaulted_GetRef();
     Action.Kind = TEXT("rapid");
     Action.FireRate = 600.f;
+    Action.FireRateRtpc = TEXT("Rate");
     Action.StopFragment = TEXT("stop");
     Action.EffectHelpers = {TEXT("eject")};
     FSCWeaponFragment& Fire = Weapon.FireFragments.AddDefaulted_GetRef();
@@ -499,7 +500,7 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
         const FSCPlayerWeapon& W = K.Weapons[0];
         TestTrue(TEXT("... its entity, size, stow port and grip"), W.Entity == Weapon.Entity && W.Size == 3 && W.StowPort.Name == Weapon.StowPort.Name &&
                                                                      W.OffHandGripHelper == TEXT("grip_off"));
-        TestTrue(TEXT("... its fire action"), W.FireActions.Num() == 1 && W.FireActions[0].FireRate == 600.f && W.FireActions[0].StopFragment == TEXT("stop") &&
+        TestTrue(TEXT("... its fire action"), W.FireActions.Num() == 1 && W.FireActions[0].FireRate == 600.f && W.FireActions[0].FireRateRtpc == TEXT("Rate") && W.FireActions[0].StopFragment == TEXT("stop") &&
                                                  W.FireActions[0].EffectHelpers.Num() == 1);
         TestTrue(TEXT("... its fire fragment"), W.FireFragments.Num() == 1 && W.FireFragments[0].Layers.Num() == 1 && W.FireFragments[0].Layers[0].bLoop &&
                                                    W.FireFragments[0].Layers[0].Speed == 1.5f);

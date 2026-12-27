@@ -35,7 +35,8 @@ const TCHAR* Manifest = TEXT(R"json({
       "bus": 7, "spatial": true, "attenuation": 9, "use_game_aux": true },
     { "id": 101, "kind": "sound", "media": 500, "loop_count": 1, "volume_db": -3, "bus": 7, "spatial": true, "attenuation": 9, "use_game_aux": true },
     { "id": 102, "kind": "sound", "media": 501, "loop_count": 0, "bus": 7, "spatial": true, "attenuation": 9, "use_game_aux": true },
-    { "id": 103, "kind": "blend", "children": [1, 2], "global": true, "transition_random_s": [-0.5, 0.5],
+    { "id": 103, "kind": "blend", "children": [1, 2], "global": true, "transition_s": 0.5, "transition_random_s": [-0.5, 0.5],
+      "rtpc": [ { "rtpc": "Shot_Interval", "rtpc_type": 0, "param": "transition_time", "scaling": 0, "accum": 2, "points": [[0.01, 0.01, 4], [60, 60, 4]] } ],
       "layers": [ { "rtpc": "Listener_Volume", "children": [[1, [[0, 1, 4], [1, 0, 4]]]] } ] }
   ],
   "attenuations": { "9": { "max_distance": 10, "volume_dry": { "scaling": 2, "points": [[0, 0, 9], [1, 0, 4], [10, -1, 4]] },
@@ -62,7 +63,12 @@ const TCHAR* Manifest = TEXT(R"json({
   "rooms": { "ABC-Room": { "name": "Room", "volume_m3": 400, "size_m": 7.37, "interiority": 1, "environment": "VERB_Synthetic", "rule": "r" } },
   "entity_classes": { "CLASS-1": { "name": "Lift", "effects": [
       { "on": "trigger", "tag": "RampUp", "tag_path": "A/Elevators/RampUp", "trigger": "Play_Synthetic", "bone": "b", "offset": [3, -3, 2] },
-      { "on": "tag", "tag": "InTransit", "tag_path": "A/Elevators/InTransit", "trigger": "Play_Synthetic" } ], "actions": [] } },
+      { "on": "tag", "tag": "InTransit", "tag_path": "A/Elevators/InTransit", "trigger": "Play_Synthetic" } ], "actions": [
+      { "path": "Components[Gun].fireActions[Charged].weaponAction.fire", "trigger": "Charged" },
+      { "path": "Components[Gun].fireActions[Rapid].npc.start", "trigger": "Npc" },
+      { "path": "Components[Gun].fireActions[Rapid].start", "trigger": "Rapid" },
+      { "path": "Components[Gun].fireActions[Rapid].start", "trigger": "SecondRapid" },
+      { "path": "soundDatabase.select", "trigger": "Draw" } ] } },
   "root_entity_class": "class-0"
 })json");
 
@@ -86,6 +92,8 @@ bool FSCAudioManifestParseTest::RunTest(const FString&)
     TestTrue(TEXT("blend layer gain at 0.25"), FMath::IsNearlyEqual(M.Nodes[3].Layers[0].Children[0].Value.Eval(0.25f), 0.75f));
     TestTrue(TEXT("global container"), M.Nodes[3].bGlobal && !M.Nodes[0].bGlobal);
     TestTrue(TEXT("transition random range"), M.Nodes[3].TransitionRandomS == FVector2f(-0.5f, 0.5f));
+    TestEqual(TEXT("a transition follows its parameter"), M.Nodes[3].TransitionSeconds([](const FString& R) { return R == TEXT("Shot_Interval") ? 0.075f : 9.f; }), 0.575f);
+    TestEqual(TEXT("a transition without a curve"), M.Nodes[0].TransitionSeconds([](const FString&) { return 9.f; }), 1.f);
     TestEqual(TEXT("root kind"), int32(M.Nodes[0].Kind), int32(ESCAudioNodeKind::Random));
     TestTrue(TEXT("continuous"), M.Nodes[0].bContinuous);
     TestEqual(TEXT("loop forever"), M.Nodes[0].LoopCount, 0);
@@ -107,6 +115,15 @@ bool FSCAudioManifestParseTest::RunTest(const FString&)
     TestEqual(TEXT("trigger effects by tag"), C.EffectsFor(TEXT("RampUp"), TEXT("trigger")).Num(), 1);
     TestEqual(TEXT("no trigger effect for a state tag"), C.EffectsFor(TEXT("InTransit"), TEXT("trigger")).Num(), 0);
     TestEqual(TEXT("effect offset"), C.Effects[0].Offset, FVector(3, -3, 2));
+    auto Action = [&C](const TCHAR* Field, const TCHAR* Within = TEXT("")) {
+        const FString* Trigger = C.ActionTrigger(Field, Within);
+        return Trigger ? *Trigger : FString(TEXT("none"));
+    };
+    TestEqual(TEXT("an action by its whole path"), Action(TEXT("soundDatabase.select")), FString(TEXT("Draw")));
+    TestEqual(TEXT("an action by its field: the shortest path, the first of equal ones"), Action(TEXT("start")), FString(TEXT("Rapid")));
+    TestEqual(TEXT("the field of a wrapped action"), Action(TEXT("fire"), TEXT("fireActions[Charged]")), FString(TEXT("Charged")));
+    TestEqual(TEXT("not the field of another action"), Action(TEXT("fire"), TEXT("fireActions[Rapid]")), FString(TEXT("none")));
+    TestEqual(TEXT("not a part of a field's name"), Action(TEXT("tart")), FString(TEXT("none")));
     TestEqual(TEXT("emitters"), M.SpotCount, 3);
     FSCAudioManifest Bad;
     FString Error;

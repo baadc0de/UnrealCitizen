@@ -445,8 +445,8 @@ random, sequence, blend and loop; RTPCs at their defaults).
 ## 7. Later slices
 
 - **A1-2, hangar.** `hangar_xltop_001` areas and spots; the loading-platform gates (route B effect groups).
-- **A1-3, player kit.** Flashlight on and off; weapon draw and holster (route D), aim, single and rapid fire, dry
-  fire.
+- **A1-3, player kit.** Flashlight on and off; weapon draw and holster (route D), aim, single and rapid fire: done
+  (Result A1-3). Dry fire is left: neither the viewer nor the game counts ammunition, so a weapon is never empty.
 - **A1-4, exterior.** Landing gear, ramps, nacelles (route C on the exterior CHR).
 - **A1-5, footsteps.** `surface_type` from the materials into the package; foot-plant detection with the
   `FoleyFootstepDefinition` thresholds; the footwear from the kit.
@@ -524,7 +524,7 @@ assets), `USCAudioSubsystem` (containers, curves, RTPCs, spots, areas, rooms, ho
 - Lift: `RampUp` → `…_Move_Start`, `InTransit` → `…_Move_Loop` from `Start` to `Stop`, `Stop` → `…_Move_Stop`, once
   per ride (two rides). Buttons: one `Play_UI_Levski_Elevator_Button` per press (2 call, 2 floor panel).
 - The player package (re-exported after the review fix) carries its items' audio: 3 triggers, 1 class (flashlight,
-  weapon fire). The scripted walk does not exercise them.
+  weapon fire). The scripted walk does not exercise them. (They were later lost and came back with Result A1-3.)
 
 **Mix (Phase 3).** Each Wwise bus is a submix under its parent at bus volume + make-up + RTPC defaults + Gain effects
 (`AUDIO_BUS`); on the C2 / hangar chains every bus is 0 dB except the reverb return `2920869659` at −10 dB, applied once
@@ -792,6 +792,33 @@ the top doors play their clips' animation events (`Play_MCAN_Hangar_Doors_Highte
   synthetic manifest), `SCBridge.Doors.PresentedState`; `FirstPerson.SkeletalCollision` and `Player.KitRigAndWeapons`
   export their packages from the archive (SCTestPackages.h) and pass (the first stands the ship on the viewer's floor);
   `Package.FolderTarImport` is retired (the archive library exports tars only; the import harness keeps the comparison).
+
+## Result (A1-3)
+
+The torch, drawing, holstering, raising and lowering the sights, and firing are heard, each from the item's own audio
+fields. The exporter had dropped them (a manifest held only the trigger effects and door sounds of a class); it writes
+every trigger of an item's class again, with the path of its property (`entity_classes.*.actions`).
+
+- **Binding.** `PlayItemAction(item, field)` plays the class's trigger whose path ends in the field: `Light_On_SFX` /
+  `Light_Off_SFX` of the helmet, `soundDatabase.select` / `deselect`, `aimAction.aimStart` / `aimStop`, and of the fire
+  action in use `startFireAudioTrigger` / `stopFireAudioTrigger` while a rapid one is held, `fireAudioTrigger` per shot
+  otherwise. An item without the field is silent and logged (`AUDIO_SKIP`): the grenades and the multitool have no aim
+  sound, and the medgun's draw sound holds no media in the archive.
+- **A burst.** A rapid weapon's start trigger plays containers of up to hundreds of shots each. Their interval is authored as
+  0 with a curve over a game parameter (Wwise property 0x37, exported as `transition_time`); the fire action names the
+  parameter (`fireRateRTPC`, exported as `fire_rate_rtpc`), and it takes the seconds between two shots, 60 / `fireRate`.
+  Without it all shots start at once: about 1,200 voices in one frame of 330 ms for the P8-SC. The player gives each post
+  its item's parameters (`FSCAudioPlace::Parameters`), and starts a container with a trigger rate item by item as the
+  items come due, not the whole run in advance: a frame ahead, so that each sounds in its place also when frames are
+  slower than the rate. An item that a hitch made later than the render lead (two buffers) is left out.
+- **Its end.** The stop trigger's actions are of type 0x1A03. In the game's Wwise version that is a break, not a stop
+  (`StarCitizen.exe` 4.10.201.48085 sub_147511310 creates the action, sub_1475553b0 runs it): no container starts a further
+  item, a looping sound ends with the pass it is in, and what plays plays out.
+- **Measured** (viewer, first person beside the Gladius, every weapon slot drawn, aimed, fired for 0.9 s and put away): the
+  P8-SC's 15 shots have 121 voices at the end of the burst, 2 five seconds later and none after its holster, with no hitch,
+  no gap and no voice cut (`AUDIO_HEALTH`).
+- **Left out.** Dry fire (nothing counts ammunition), the beams of the multitool and the medgun (they fire no beam yet), the
+  switch of the fire mode.
 
 ## Proof decode (research)
 

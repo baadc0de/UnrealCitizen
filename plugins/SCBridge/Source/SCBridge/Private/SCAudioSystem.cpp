@@ -41,6 +41,8 @@ namespace
 const FString kAzimuth = TEXT("Azimuth");
 const FString kListenerCone = TEXT("Listener_Cone");
 constexpr double kForever = 1e18;
+constexpr double kMinRateS = 0.01;  // the shortest trigger rate: where the banks' own rate curves begin (0.01 to 60 s)
+constexpr double kMaxAheadS = 0.1;  // how far ahead the items of a trigger rate are started, at most
 // A newly audible room can start dozens of decoders and components in one tick.
 constexpr int32 PlacedVoiceStartsPerTick = 6;
 constexpr double PlacedStartRetrySeconds = 0.5;
@@ -160,6 +162,12 @@ bool USCAudioWave::Init(const FSCAudioSourcePtr& Source, int32 Loops, bool bWhol
     // The passes the stream will play: a media that never reaches its loop region ends after one, even when looping.
     if (Stream.PlayFrames() >= 0 && Rate > 0) PlaySeconds = double(Stream.PlayFrames()) / Rate;
     return true;
+}
+
+void USCAudioWave::Break()
+{
+    FScopeLock Guard(&Lock);
+    Stream.Break();
 }
 
 void USCAudioWave::OnBeginGenerate()
@@ -1082,6 +1090,7 @@ FString USCAudioSubsystem::EnvironmentAt(const FSCAudioScene& S, const FInstance
 
 float USCAudioSubsystem::RtpcValue(const FSCAudioScene& S, const FInstance& I, const FString& Name, const FVector& Emitter) const
 {
+    if (const float* Own = I.Place.Parameters.Find(Name)) return *Own;
     if (!I.Place.AreaFadeRtpc.IsEmpty() && Name == I.Place.AreaFadeRtpc)
     {
         if (S.Areas.IsValidIndex(I.Place.Area)) return S.Areas[I.Place.Area].Fade;
@@ -1115,30 +1124,25 @@ int32 USCAudioSubsystem::Post(FSCAudioScene& S, const FString& Trigger, const FS
     // Stop actions stop what their target plays: object-scoped stops (an odd low byte: Stop_E_O, Stop_ALL_O, ...) only
     // on this emitter, the others everywhere in the scene; after the action's delay, over its fade. The target is matched
     // against each playing action's root (a stop aimed at an ancestor or a descendant of that root is not resolved).
+    // Break actions (0x1Axx in the game's Wwise version: StarCitizen.exe 4.10.201.48085 sub_147511310, sub_1475553b0) reach
+    // it the same way and end it after what plays now.
     for (const auto& O : T->Other)
-        if ((O.ActionType >> 8) == 0x01)
+        if (const bool bBreak = (O.ActionType >> 8) == 0x1A; bBreak || (O.ActionType >> 8) == 0x01)
         {
             const bool bObject = (O.ActionType & 0x01) != 0;
-            for (auto& [Id, I] : Instances)
-                if (I.Scene.Pin().Get() == &S && I.Action && S.Manifest.Nodes.IsValidIndex(I.Action->Root) && S.Manifest.Nodes[I.Action->Root].Id == O.Target &&
-                    (!bObject || I.Place.SameEmitter(Where)))
-                    ScheduleStop(I, Clock + O.DelayS, O.FadeS); // that action only (Stop on a post's first action is its group)
-            // WP-A1: a held door post it targets is not posted again, also one with no live instance now (between two of
-            // its repetitions). (A stop's delay is not kept for a held post: one reached between repetitions ends now.)
-            auto MarkHeld = [&](TArray<FHeldPost>& Posts) {
-                for (FHeldPost& P : Posts)
-                {
-                    if (P.bStopped || (bObject && !P.Place.SameEmitter(Where))) continue;
-                    const FSCAudioTrigger* HT = S.Manifest.Triggers.Find(P.Trigger);
-                    P.bStopped = HT && HT->Play.ContainsByPredicate([&](const FSCAudioAction& A) {
-                        return S.Manifest.Nodes.IsValidIndex(A.Root) && S.Manifest.Nodes[A.Root].Id == O.Target;
-                    });
-                }
-            };
-            for (FDoorHold& H : DoorHolds)
-                if (SceneOf(H.Vehicle.Get()).Get() == &S) MarkHeld(H.Loops);
-            for (auto& [Key, TH] : TagHolds)
-                if (SceneOf(TH.Vehicle.Get()).Get() == &S) MarkHeld(TH.Effects);
+            if (!bBreak)
+            {
+                // That action only (Stop on a post's first action is its group). The delay is not kept for a held post: one
+                // reached between repetitions ends now.
+                EachTarget(S, O.Target, bObject, Where, [&](FInstance& I) { ScheduleStop(I, Clock + O.DelayS, O.FadeS); });
+                StopHeldPosts(S, O.Target, bObject, Where);
+            }
+            else if (O.DelayS > 0)
+            {
+                for (const TSharedRef<FSCAudioScene>& X : Scenes)
+                    if (&X.Get() == &S) PendingBreaks.Add({X, O.Target, bObject, Where, Clock + O.DelayS});
+            }
+            else BreakTarget(S, O.Target, bObject, Where, Clock);
         }
     if (!T->IsPlayable())
     {
@@ -1165,6 +1169,7 @@ int32 USCAudioSubsystem::Post(FSCAudioScene& S, const FString& Trigger, const FS
         {
             const double Buffer = Device->GetBufferLength() > 0 && Device->GetSampleRate() > 0 ? double(Device->GetBufferLength()) / Device->GetSampleRate() : 0.0;
             I.PostAudioClock = Device->GetAudioTime() + 2.0 * Buffer;
+            if (Buffer > 0) I.RenderLead = 2.0 * Buffer;
         }
         I.Action = &A;
         I.Random.Initialize(int32(GetTypeHash(Trigger) ^ uint32(Id * 2654435761u)));
@@ -1230,7 +1235,7 @@ double USCAudioSubsystem::Start(FInstance& I, FSCAudioScene& S, const TArray<int
         const int32 C = SCAudioPick(N, ContainerState(S, NodeIndex, I), I.Random);
         if (C == INDEX_NONE) return {At, -1.0};
         const int32 Before = I.Voices.Num();
-        const double End = Start(I, S, Child(C), At, bFirst ? FadeIn : (bCrossfade ? N.TransitionS : 0.f), 0.f);
+        const double End = Start(I, S, Child(C), At, bFirst ? FadeIn : (bCrossfade ? TransitionSeconds(S, N, I) : 0.f), 0.f);
         for (int32 V = Before; V < I.Voices.Num(); ++V) I.Voices[V].bPower = bPower;
         return {At, End};
     };
@@ -1242,10 +1247,15 @@ double USCAudioSubsystem::Start(FInstance& I, FSCAudioScene& S, const TArray<int
             I.Voices[V].FadeOutEnd = End;
         }
     };
-    if (N.LoopCount > 0)
+    // A finite run at a trigger rate goes item by item too: a weapon's burst is authored as up to hundreds of shots, which
+    // end when the trigger is let go. Not within another continuous container: that one has to know the end.
+    bool bWithin = false;
+    for (int32 K = 0; K + 1 < Path.Num(); ++K) bWithin |= S.Manifest.Nodes[Path[K]].bContinuous;
+    const bool bRate = N.Transition == TEXT("trigger_rate");
+    const int32 Items = N.LoopCount * N.Children.Num();
+    if (N.LoopCount > 0 && (bWithin || !bRate))
     {
         double At = T0, Last = T0;
-        const int32 Items = N.LoopCount * N.Children.Num();
         for (int32 K = 0; K < Items; ++K)
         {
             const int32 Before = I.Voices.Num();
@@ -1253,7 +1263,7 @@ double USCAudioSubsystem::Start(FInstance& I, FSCAudioScene& S, const TArray<int
             if (R.Value < 0) break;
             Last = FMath::Max(Last, R.Value);
             if (R.Value >= kForever) return kForever;
-            const double Next = NextItemAt(N, I, R.Key, R.Value);
+            const double Next = NextItemAt(S, N, I, R.Key, R.Value);
             if (K + 1 < Items) FadeIntoNext(Before, R.Value, Next);
             At = Next;
         }
@@ -1262,25 +1272,30 @@ double USCAudioSubsystem::Start(FInstance& I, FSCAudioScene& S, const TArray<int
     const int32 Before = I.Voices.Num();
     const TPair<double, double> R = Item(T0, true);
     if (R.Value < 0) return T0;
-    if (R.Value >= kForever) return kForever;
+    if (R.Value >= kForever && !bRate) return kForever; // a rate goes by the starts: a looping item does not hold it
     FRun Run;
     Run.Node = NodeIndex;
     Run.Path = Path;
-    Run.ItemsLeft = INDEX_NONE;
-    Run.NextAt = NextItemAt(N, I, R.Key, R.Value);
+    Run.ItemsLeft = N.LoopCount > 0 ? Items - 1 : INDEX_NONE;
+    Run.NextAt = NextItemAt(S, N, I, R.Key, R.Value);
     FadeIntoNext(Before, R.Value, Run.NextAt);
     I.Runs.Add(MoveTemp(Run));
     return kForever;
 }
 
-double USCAudioSubsystem::NextItemAt(const FSCAudioNode& N, FInstance& I, double ItemStart, double ItemEnd) const
+float USCAudioSubsystem::TransitionSeconds(const FSCAudioScene& S, const FSCAudioNode& N, const FInstance& I) const
 {
-    // The authored transition time plus a draw from its random range.
+    return FMath::Max(0.f, N.TransitionSeconds([&](const FString& Rtpc) { return RtpcValue(S, I, Rtpc, I.Position); }));
+}
+
+double USCAudioSubsystem::NextItemAt(const FSCAudioScene& S, const FSCAudioNode& N, FInstance& I, double ItemStart, double ItemEnd) const
+{
+    // The transition time at the emitter's parameters plus a draw from its random range.
     const float Random = N.TransitionRandomS.X != 0.f || N.TransitionRandomS.Y != 0.f ? I.Random.FRandRange(N.TransitionRandomS.X, N.TransitionRandomS.Y) : 0.f;
-    const double T = FMath::Max(0.0, double(N.TransitionS + Random));
+    const double T = FMath::Max(0.0, double(TransitionSeconds(S, N, I) + Random));
     if (N.Transition.StartsWith(TEXT("crossfade"))) return FMath::Max(ItemStart, ItemEnd - T);
     if (N.Transition == TEXT("delay")) return ItemEnd + T;
-    if (N.Transition == TEXT("trigger_rate")) return ItemStart + T; // the next item starts a fixed time after the last one started
+    if (N.Transition == TEXT("trigger_rate")) return ItemStart + FMath::Max(T, kMinRateS); // the next item starts a fixed time after the last one started
     return ItemEnd;                                                 // disabled, sample accurate
 }
 
@@ -1460,6 +1475,59 @@ void USCAudioSubsystem::ScheduleStop(FInstance& I, double From, float FadeS)
     }
 }
 
+void USCAudioSubsystem::EachTarget(const FSCAudioScene& S, uint32 Target, bool bObject, const FSCAudioPlace& Where, TFunctionRef<void(FInstance&)> Do)
+{
+    for (auto& [Id, I] : Instances)
+        if (I.Scene.Pin().Get() == &S && I.Action && S.Manifest.Nodes.IsValidIndex(I.Action->Root) && S.Manifest.Nodes[I.Action->Root].Id == Target &&
+            (!bObject || I.Place.SameEmitter(Where)))
+            Do(I);
+}
+
+void USCAudioSubsystem::StopHeldPosts(const FSCAudioScene& S, uint32 Target, bool bObject, const FSCAudioPlace& Where)
+{
+    auto Mark = [&](TArray<FHeldPost>& Posts) {
+        for (FHeldPost& P : Posts)
+        {
+            if (P.bStopped || (bObject && !P.Place.SameEmitter(Where))) continue;
+            const FSCAudioTrigger* T = S.Manifest.Triggers.Find(P.Trigger);
+            P.bStopped = T && T->Play.ContainsByPredicate([&](const FSCAudioAction& A) {
+                return S.Manifest.Nodes.IsValidIndex(A.Root) && S.Manifest.Nodes[A.Root].Id == Target;
+            });
+        }
+    };
+    for (FDoorHold& H : DoorHolds)
+        if (SceneOf(H.Vehicle.Get()).Get() == &S) Mark(H.Loops);
+    for (auto& [Key, H] : TagHolds)
+        if (SceneOf(H.Vehicle.Get()).Get() == &S) Mark(H.Effects);
+}
+
+void USCAudioSubsystem::BreakTarget(const FSCAudioScene& S, uint32 Target, bool bObject, const FSCAudioPlace& Where, double At)
+{
+    EachTarget(S, Target, bObject, Where, [&](FInstance& I) { BreakInstance(I, At); });
+    StopHeldPosts(S, Target, bObject, Where);
+}
+
+void USCAudioSubsystem::BreakInstance(FInstance& I, double Now)
+{
+    I.Runs.Reset();
+    for (FVoice& V : I.Voices)
+    {
+        if (V.Start > Now || (V.Component && V.Plays == 0))
+        {
+            V.End = FMath::Min(V.End, Now); // an item scheduled ahead that has not played: it does not
+            V.bStopped = true;
+            continue;
+        }
+        const USCAudioWave* W = V.Wave.Get();
+        if (W && W->Rate > 0 && (W->PlaySeconds < 0 || W->PlaySeconds > double(W->MediaFrames) / W->Rate)) // it loops, for ever or a number of times
+        {
+            V.Wave->Break();
+            V.End = FMath::Min(V.End, Now + double(W->MediaFrames) / W->Rate / FMath::Max(W->Pitch, 0.01f)); // at the latest
+        }
+        if (V.FadeOutStart > Now && !V.bStopped) V.FadeOutStart = V.FadeOutEnd = V.End; // no successor to fade into
+    }
+}
+
 bool USCAudioSubsystem::HasStarted(int32 Id) const
 {
     // A post whose group has a voice or a scheduled run (a playable trigger whose media is missing posts none).
@@ -1493,9 +1561,21 @@ void USCAudioSubsystem::UpdateInstance(FInstance& I, double Now)
     for (int32 R = 0; R < I.Runs.Num(); ++R)
     {
         FRun& Run = I.Runs[R];
-        if (Now < Run.NextAt || Run.ItemsLeft == 0) continue;
         const int32 NodeIndex = Run.Node;
         const FSCAudioNode& N = S.Manifest.Nodes[NodeIndex];
+        const bool bRate = N.Transition == TEXT("trigger_rate");
+        // The items of a rate are started a frame ahead, so that each sounds in its place also when frames are slower
+        // than the rate.
+        const double Due = Now + (bRate ? FrameS : 0.0);
+        if (Due < Run.NextAt || Run.ItemsLeft == 0) continue;
+        // What a hitch made late is left out: it would play at once with what is due, and not in its place.
+        while (bRate && Run.ItemsLeft != 0 && Now - Run.NextAt > I.RenderLead)
+        {
+            Run.NextAt = NextItemAt(S, N, I, Run.NextAt, Run.NextAt);
+            if (Run.ItemsLeft > 0) --Run.ItemsLeft;
+        }
+        if (Due < Run.NextAt || Run.ItemsLeft == 0) continue;
+        if (Run.ItemsLeft > 0) --Run.ItemsLeft;
         const int32 C = SCAudioPick(N, ContainerState(S, NodeIndex, I), I.Random);
         if (C == INDEX_NONE) { Run.ItemsLeft = 0; continue; }
         const bool bCrossfade = N.Transition.StartsWith(TEXT("crossfade"));
@@ -1503,11 +1583,12 @@ void USCAudioSubsystem::UpdateInstance(FInstance& I, double Now)
         P.Add(N.Children[C]);
         const double At = Run.NextAt;
         const int32 Before = I.Voices.Num();
-        const double End = Start(I, S, P, At, bCrossfade ? N.TransitionS : 0.f, 0.f);
-        const double Next = End >= kForever ? kForever : NextItemAt(N, I, At, End);
+        const double End = Start(I, S, P, At, bCrossfade ? TransitionSeconds(S, N, I) : 0.f, 0.f);
+        const double Next = End >= kForever && !bRate ? kForever : NextItemAt(S, N, I, At, End);
         for (int32 V = Before; V < I.Voices.Num(); ++V)
         {
             I.Voices[V].bPower = N.Transition == TEXT("crossfade_power");
+            if (bRate) I.Voices[V].Lead = FrameS;
             if (bCrossfade && End < kForever)
             {
                 I.Voices[V].FadeOutStart = FMath::Min(Next, End);
@@ -1515,6 +1596,7 @@ void USCAudioSubsystem::UpdateInstance(FInstance& I, double Now)
             }
         }
         if (I.Runs.IsValidIndex(R)) I.Runs[R].NextAt = Next;
+        if (bRate && Due >= Next) --R; // a rate can be faster than the frames: every start that is due
     }
     I.Runs.RemoveAll([](const FRun& R) { return R.ItemsLeft == 0 || R.NextAt >= kForever; });
     I.Position = PlacePosition(I);
@@ -1557,7 +1639,7 @@ void USCAudioSubsystem::UpdateInstance(FInstance& I, double Now)
             I.Voices.RemoveAt(Vi);
             continue;
         }
-        if (Now < V.Start) continue;
+        if (Now < V.Start - V.Lead) continue;
         if (V.Component && !V.Component->IsPlaying())
         {
             if (V.Plays > 0)
@@ -1999,6 +2081,10 @@ void USCAudioSubsystem::Tick(float DeltaTime)
     }
     if (Totals.Since == 0) Totals.Since = WallNow();
     Clock += DeltaTime;
+    FrameS = FMath::Clamp(double(DeltaTime), 0.0, kMaxAheadS);
+    for (const FPendingBreak& P : PendingBreaks)
+        if (const TSharedPtr<FSCAudioScene> S = P.Scene.Pin(); S && Clock >= P.At) BreakTarget(*S, P.Target, P.bObject, P.Place, P.At);
+    PendingBreaks.RemoveAll([&](const FPendingBreak& P) { return Clock >= P.At || !P.Scene.IsValid(); });
     // WP-A1: door holds end with their scene or rig; held posts that ended play again (on this tick's clock: a delayed stop
     // whose time has come is not reposted).
     UpdateDoorHolds();
@@ -2321,7 +2407,8 @@ int32 USCAudioSubsystem::NumDoorHolds(const ASCVehicle* Vehicle, int32 Door) con
     return N;
 }
 
-int32 USCAudioSubsystem::PlayItemAction(ASCVehicle* Kit, const FString& ItemEntity, const FString& Field, USceneComponent* Attach)
+int32 USCAudioSubsystem::PlayItemAction(ASCVehicle* Kit, const FString& ItemEntity, const FString& Field, USceneComponent* Attach,
+                                       const FString& Within, bool bOptional, const TMap<FString, float>& Parameters)
 {
     const TSharedPtr<FSCAudioScene> S = SceneOf(Kit);
     if (!S || ItemEntity.IsEmpty()) return INDEX_NONE;
@@ -2329,16 +2416,17 @@ int32 USCAudioSubsystem::PlayItemAction(ASCVehicle* Kit, const FString& ItemEnti
     for (const auto& [Guid, C] : S->Manifest.Classes)
     {
         if (C.Name != ItemEntity && C.Name != Qualified) continue;
-        for (const auto& [Path, Trigger] : C.Actions)
-            if (Path == Field || Path.EndsWith(TEXT(".") + Field))
-            {
-                FSCAudioPlace P;
-                P.Attach = Attach;
-                P.Label = ItemEntity + TEXT(":") + Field;
-                return Post(*S, Trigger, P);
-            }
+        const FString* Trigger = C.ActionTrigger(Field, Within);
+        if (!Trigger) continue;
+        FSCAudioPlace P;
+        P.Attach = Attach;
+        P.Parameters = Parameters;
+        P.Label = ItemEntity + TEXT(":") + Field;
+        // The item is one game object: what one of its actions starts, another one stops (a burst of shots).
+        P.Emitter = FString::Printf(TEXT("item:%s:%s"), *ItemEntity, *GetNameSafe(Attach));
+        return Post(*S, *Trigger, P);
     }
-    if (bLog) UE_LOG(LogSCAudio, Display, TEXT("AUDIO_SKIP item=%s field=%s reason=\"the item class has no such audio field\""), *ItemEntity, *Field);
+    if (bLog && !bOptional) UE_LOG(LogSCAudio, Display, TEXT("AUDIO_SKIP item=%s field=%s reason=\"the item class has no such audio field\""), *ItemEntity, *Field);
     return INDEX_NONE;
 }
 
@@ -2364,6 +2452,7 @@ void USCAudioSubsystem::StopAll()
         for (FHeldPost& P : H.Loops) P.bStopped = true;
     for (auto& [Key, T] : TagHolds)
         for (FHeldPost& P : T.Effects) P.bStopped = true;
+    PendingBreaks.Reset();
     TArray<int32> Ids;
     Instances.GetKeys(Ids);
     for (int32 Id : Ids) Stop(Id, 0.05f);
