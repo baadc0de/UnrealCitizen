@@ -36,6 +36,10 @@ public:
     TArray<uint64> SeatIds() const;
     /** The persistent id of the seat the character is focused on (0: none). */
     uint64 FocusedSeat(const ASCFirstPersonCharacter& Character) const;
+    /** The seat's actions for this entrance, by state; false if one of the seven is missing (no route). Select and Deselect
+     *  may play nothing: they only take the body from one pose to another, and end with the next tick then. The pack writer
+     *  has the same rule (crates/scviewer-core/src/interior_data.rs, `seats`). */
+    static bool RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEntrance& Entrance, TMap<FName, FSCSeatAction>& Out);
 
 private:
     enum class EPhase : uint8
