@@ -652,10 +652,10 @@ bool FSCMaterialsTextureRoles::RunTest(const FString&)
     const FSCMaterialDesc Cap = Describe(TEXT("HairPBR"), TEXT("HAIR_CAP"), TEXT("1 base_color"));
     TestEqual(TEXT("hair cap with a map: masked"), int32(Cap.Blend), int32(ESCBlend::Masked));
     TestEqual(TEXT("hair cap with a map: the map"), Path(Cap, TEXT("DiffuseMap")), FString(TEXT("tex/1.png")));
-    // A hologram without a picture glows in its authored colours; a panel without one is dark.
     TestFalse(TEXT("eyeball: visible"), Describe(TEXT("Eye"), TEXT("NORMAL_MAP VERTCOLORS"), TEXT("1 base_color,2 normal_gloss")).bHidden);
     for (const TCHAR* Layer : {TEXT("NORMAL_MAP EYE_SPECULAR_OVERLAY VERTCOLORS"), TEXT("EYE_AO_OVERLAY VERTCOLORS"), TEXT("EYE_CARUNCLE_BLEND_OVERLAY")})
         TestTrue(TEXT("a layer over the eyeball: not drawn"), Describe(TEXT("Eye"), Layer, TEXT("1 base_color")).bHidden);
+    // A hologram without a picture glows in its authored colours; a panel without one is dark.
     TestTrue(TEXT("plain hologram glows"), Describe(TEXT("HologramCIG"), TEXT(""), TEXT("1 unknown")).Scalars.FindRef(TEXT("EmissiveStrength")) > 0.f);
     TestEqual(TEXT("hologram without its picture is dark"), Describe(TEXT("HologramCIG"), TEXT("USE_DIFFUSE_MAP"), TEXT("")).Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
     TestEqual(TEXT("panel without a picture is dark"), Describe(TEXT("UIPlane"), TEXT(""), TEXT("")).Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
