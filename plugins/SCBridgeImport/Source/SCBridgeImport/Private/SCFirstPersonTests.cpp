@@ -115,12 +115,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFirstPersonCollision, "SCBridge.FirstPerson.
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCFirstPersonCollision::RunTest(const FString&)
 {
-    // -SCPackage=<exported folder>, else a ship with skinned (soft) geometry, seats and doors exported from the archive.
+    // -SCPackage=<exported folder>, else a ship with skinned (soft) geometry (its landing gear), seats and doors exported from the archive.
     FString Package, PackageError;
     TSharedPtr<FSCPackageSource> Exported;
     if (!FParse::Value(FCommandLine::Get(), TEXT("SCPackage="), Package))
     {
-        Exported = SCTestPackages::Vehicle(TEXT("DRAK_Golem"), PackageError);
+        Exported = SCTestPackages::Vehicle(TEXT("AEGS_Gladius"), PackageError);
         if (!TestTrue(TEXT("package (-SCPackage, else exported): ") + PackageError, Exported.IsValid())) return false;
     }
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
@@ -180,6 +180,7 @@ bool FSCFirstPersonCollision::RunTest(const FString&)
     TInlineComponentArray<UStaticMeshComponent*> Static(V);
     for (const auto* C : Static)
         if (Cast<USCRigComponent>(C->GetAttachParent()) && C->IsCollisionEnabled()) ++AttachedBodies;
+    TestTrue(TEXT("the ship has a rig with soft geometry that was moved"), Refitted > 0);
     TestTrue(TEXT("animated geometry has query bodies"), Soft + AttachedBodies > 0);
     TestTrue(TEXT("legacy-compatible hull spawn"), V->SpawnPoints.ContainsByPredicate([](const FSCSpawnPoint& P) { return P.Kind == TEXT("Hull"); }));
     const int32 ExpectedSeats = V->Manifest.Children.FilterByPredicate([](const FSCSceneInstance& I) { return I.ItemType == TEXT("Seat"); }).Num();
