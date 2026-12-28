@@ -644,6 +644,8 @@ bool RunMiddleDismount(FAutomationTestBase& Test, EMiddleExit Case)
     }
     Test.TestTrue(TEXT("the side's own clip plays"), bContact);
     StandsBeside(bRight ? -1 : 1, DeckFloor);
+    Test.TestNearlyEqual(TEXT("he looks on to the deck, not past it by the turn of his head"),
+        FMath::FindDeltaAngleDegrees(F.Player->GetViewRotation().Yaw, bRight ? -90. : 90.), 0., 1.);
     return !Test.HasAnyErrors();
 }
 

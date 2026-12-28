@@ -952,6 +952,12 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
             const double Rise = FVector::DotProduct(Frame.GetLocation() - Source.GetLocation(), Up);
             Frame.AddToTranslation(Up * FMath::Max(0., -Rise));
         }
+        if (Phase == EPhase::Dismount && AtMiddleDeck(Action))
+        {
+            // The clip turns the body to the deck, where the head may be turned already. That goes back over the rest of the clip.
+            const float Rest = FMath::Max(Clip->Duration / Motion.Speed - ActionClock, 0.f);
+            if (Delta > 0.f) RelativeView.Yaw *= Rest / (Rest + Delta);
+        }
     }
     else if (bSliding)
     {
