@@ -100,7 +100,7 @@ except for exporting packages: the cargo logic itself is plain C++.
   per drone from a tractor-beam record named by the drone definition (data, e.g. the multitool cargo mode); a load
   needs `ceil(m·g / F)` drones, which fly in formation. The container hangs from the drones by a physics handle
   (it sways, collides, has its mass); placing it snaps to the slot and locks.
-- **Tractor values.** The setup names the record and the action in it (`drone.tractor`: `record`, `record_guid`,
+- **Tractor values.** The setup names the record and the action in it (`drone.tractor_beam`: `record`, `record_guid`,
   `action`); every number is read from the record, and a setup that still carries one is refused by name. Preparation
   fails when the record is missing or lacks a value the drones need. A run without an applicable record keeps its docks
   and boxes and refuses transfers with the reason (`CARGO_TRACTOR failed: …`).

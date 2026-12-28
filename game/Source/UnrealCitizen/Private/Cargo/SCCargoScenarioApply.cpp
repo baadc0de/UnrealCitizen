@@ -356,9 +356,11 @@ void USCCargoSubsystem::TryScenario()
         else
         {
             State->Fx->Start(Viewer->GetClient(), S.Drone);
+            State->Fx->Expect(S.Ship);
         }
-        for (const auto& [Id, Box] : State->Boxes) State->Fx->Want(S.Ship, Box.Occupancy.SurfaceGroup); // those here before it
+        State->FxPackages = INDEX_NONE;
     }
+    State->WantBoxEffects();
     // Nothing loaded and no -SCLoad: the scenario's own ship and environment (not under a game scenario: it loads them).
     FString Ignored;
     if (!State->bScenarioLoadRequested && !UUCSettings::Get()->bScenarioOwnsScene && !S.Ship.IsEmpty() && Viewer->GetLoadedEntity().IsEmpty() && Viewer->GetPendingEntity().IsEmpty() &&
@@ -635,7 +637,6 @@ int32 USCCargoSubsystem::SpawnBox(USCCargoGridComponent* Grid, const FString& En
     B.Slot = Slot;
     Grid->Placed.Add(Slot);
     State->Boxes.Add(B.Id, B);
-    if (State->Fx) State->Fx->Want(State->Scenario.Ship, B.Occupancy.SurfaceGroup);
     UE_LOG(LogSCCargo, Display, TEXT("CARGO_BOX id=%d entity=%s scu=%d grid=%d origin=%s cells=%s rotated=%d world=%s"), B.Id, *Entity,
            Item.SCU, Grid->GridId, *Slot.Origin.ToString(), *Slot.Cells.ToString(), Slot.bRotated, *World.GetLocation().ToString());
     ++Revision;

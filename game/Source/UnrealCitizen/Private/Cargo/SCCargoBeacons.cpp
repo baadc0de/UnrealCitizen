@@ -350,7 +350,6 @@ TArray<int32> USCCargoSubsystem::AddLooseBoxes(const FString& Entity, int32 Coun
         A->BoxId = B.Id;
         A->Release(); // falls onto whatever is below, comes to rest, joins a beacon
         State->Boxes.Add(B.Id, B);
-        if (State->Fx) State->Fx->Want(State->Scenario.Ship, B.Occupancy.SurfaceGroup);
         Ids.Add(B.Id);
         UE_LOG(LogSCCargo, Display, TEXT("CARGO_BOX id=%d entity=%s scu=%d loose=1 world=%s"), B.Id, *Entity, B.Occupancy.StandardCargoUnits, *Pose.GetLocation().ToString());
         ++Revision;

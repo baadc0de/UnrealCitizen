@@ -259,6 +259,7 @@ void FSCCargoBoxLibrary::Adopt(const FString& Entity, ASCVehicle* Template, cons
         return;
     }
     E.State = EState::Ready;
+    ++Adopted;
     UE_LOG(LogSCCargoBoxes, Display, TEXT("CARGO_BOX_PACKAGE entity=%s ok=1 source=%s seconds=%.2f size_m=%s scu=%d mass=%.0f surface=%s meshes=%d"), *Entity, From,
            FPlatformTime::Seconds() - E.Started, *E.Occupancy.Dimensions.ToString(), E.Occupancy.StandardCargoUnits, E.Occupancy.Mass,
            *E.Occupancy.SurfaceGroup, Template->Meshes.Num());

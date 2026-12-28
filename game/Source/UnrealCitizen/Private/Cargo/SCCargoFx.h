@@ -42,8 +42,10 @@ public:
     }
     UNiagaraSystem* Beam() const { return BeamSystem.Get(); }
     UNiagaraSystem* Muzzle() const { return MuzzleSystem.Get(); }
-    /** A box of surface group Group is here: what it can play is resolved ahead, so its first hit plays too (the tractor's
-     *  on it, and its own on the ship of ShipEntity; empty: no ship). */
+    /** Reads ahead what the contacts with the ship of ShipEntity need whatever hits it: its record and MaterialEffects.xml. */
+    void Expect(const FString& ShipEntity);
+    /** Boxes of surface group Group will be here: what they can play is resolved ahead, so a first hit plays too (the
+     *  tractor's on them, and theirs on the ship of ShipEntity; empty: no ship). */
     void Want(const FString& ShipEntity, const FString& Group);
     /** The tractor's hit on a box of surface group Group; null while it is being resolved (started on the first ask), when
      *  there is none, or for a box whose surface is not known (Group empty). */
@@ -75,7 +77,17 @@ private:
     TMap<FString, FPlayed> Hits;                     // by surface group
     TMap<TPair<FString, FString>, FPlayed> Contacts; // by ship entity and surface group
 
+    /** A ship's contact effect (CollisionMFXEntityParams.customEffect of its record; empty: none), read once. */
+    struct FShipEffect
+    {
+        bool bKnown = false;
+        FString CustomName;
+        TArray<TFunction<void(FSCCargoFx&, const FString&)>> Waiting;
+    };
+    TMap<FString, FShipEffect> Ships; // by ship entity
+
     void WithMaterialEffects(TFunction<void()> Then);
+    void WithShipEffect(const FString& ShipEntity, TFunction<void(FSCCargoFx&, const FString&)> Then);
     /** What custom effect CustomName plays on surface group Group, through MaterialEffects.xml and its FXLib entry, then
      *  Done with it (System null: none). What: for the log. */
     void ResolvePlayed(const FString& CustomName, const FString& Group, const TCHAR* What, TFunction<void(FSCCargoFx&, FPlayed&&)> Done);

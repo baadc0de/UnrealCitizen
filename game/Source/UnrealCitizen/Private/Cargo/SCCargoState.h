@@ -447,6 +447,9 @@ struct FSCCargoState
         ++TractorSerial;
     }
     TSharedPtr<class FSCCargoFx> Fx;       // the game's effects, resolved once the tractor is read (WP-K4c)
+    int32 FxPackages = INDEX_NONE;         // Library.ReadyCount() when WantBoxEffects last asked
+    /** What the boxes can play is resolved once their package is here, before one is placed: its first hit plays too. */
+    void WantBoxEffects();
     TMap<int32, double> ContactAt;         // box id -> when it last played a contact effect
     // Route searches of all moves share SearchBudgetSeconds of search time each frame (SearchSpent: what they took so
     // far this frame; the planning around them, its sweeps and overlaps, does not eat into it).

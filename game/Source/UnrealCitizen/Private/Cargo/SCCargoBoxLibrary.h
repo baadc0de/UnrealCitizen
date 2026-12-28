@@ -42,6 +42,8 @@ public:
     const FEntry* Find(const FString& Entity) const { return Entries.Find(Entity); }
     /** Every requested entity (RPC catalogue). */
     TArray<FString> Entities() const { TArray<FString> Out; Entries.GetKeys(Out); return Out; }
+    /** How many packages have become Ready so far (Reset does not take it back): a change means that one is new. */
+    int32 ReadyCount() const { return Adopted; }
     /** Every requested entity is Ready or Failed. */
     bool IsSettled() const;
     void Reset();
@@ -72,6 +74,7 @@ private:
     TArray<TObjectPtr<ULevelStreamingDynamic>> Released;
     TMap<FString, FEntry> Entries;
     TArray<FString> Order;
+    int32 Adopted = 0;
     FString Running; // the archive export in flight (prepared boxes have no single slot)
     TSharedPtr<FSCExportProgress, ESPMode::ThreadSafe> Progress;
     UE::Tasks::TTask<FSCExportResult> Export;

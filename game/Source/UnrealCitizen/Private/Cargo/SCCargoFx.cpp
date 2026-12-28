@@ -313,6 +313,13 @@ void FSCCargoFx::StartPrepared(const TSharedPtr<ISCArchive, ESPMode::ThreadSafe>
     }
 }
 
+void FSCCargoFx::Expect(const FString& ShipEntity)
+{
+    if (!Client || ShipEntity.IsEmpty()) return;
+    WithMaterialEffects([] {});
+    WithShipEffect(ShipEntity, [](FSCCargoFx&, const FString&) {});
+}
+
 void FSCCargoFx::Want(const FString& ShipEntity, const FString& Group)
 {
     Hit(Group);
@@ -343,19 +350,37 @@ UNiagaraSystem* FSCCargoFx::Contact(const FString& ShipEntity, const FString& Gr
     }
     if (!Client) return nullptr;
     Contacts.Add(Key);
+    WithShipEffect(ShipEntity, [Key](FSCCargoFx& Self, const FString& CustomName) {
+        if (CustomName.IsEmpty()) return;
+        Self.ResolvePlayed(CustomName, Key.Value, *(TEXT("contact ship=") + Key.Key), [Key](FSCCargoFx& S, FPlayed&& P) { S.Contacts.Add(Key, MoveTemp(P)); });
+    });
+    return nullptr;
+}
+
+void FSCCargoFx::WithShipEffect(const FString& ShipEntity, TFunction<void(FSCCargoFx&, const FString&)> Then)
+{
+    FShipEffect& Ship = Ships.FindOrAdd(ShipEntity);
+    if (Ship.bKnown)
+    {
+        const FString CustomName = Ship.CustomName;
+        Then(*this, CustomName);
+        return;
+    }
+    Ship.Waiting.Add(MoveTemp(Then));
+    if (Ship.Waiting.Num() > 1) return; // its record is being read
     TWeakPtr<FSCCargoFx> Weak = AsShared();
-    Client->DataCoreRecord(EntityRecord(ShipEntity), [Weak, Key](const FSCTextResult& R) {
+    Client->DataCoreRecord(EntityRecord(ShipEntity), [Weak, ShipEntity](const FSCTextResult& R) {
         TSharedPtr<FSCCargoFx> Self = Weak.Pin();
         if (!Self) return;
         const FString CustomName = R.bOK ? FSCCargoFxMapping::ContactCustomEffect(R.Json) : FString();
         if (CustomName.IsEmpty())
-        {
-            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX contact ship=%s: no CollisionMFXEntityParams.customEffect (%s)"), *Key.Key, R.bOK ? TEXT("record") : *R.Error.ToString());
-            return;
-        }
-        Self->ResolvePlayed(CustomName, Key.Value, *(TEXT("contact ship=") + Key.Key), [Key](FSCCargoFx& S, FPlayed&& P) { S.Contacts.Add(Key, MoveTemp(P)); });
+            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX contact ship=%s: no CollisionMFXEntityParams.customEffect (%s)"), *ShipEntity, R.bOK ? TEXT("record") : *R.Error.ToString());
+        FShipEffect& Known = Self->Ships.FindOrAdd(ShipEntity);
+        Known.bKnown = true;
+        Known.CustomName = CustomName;
+        const TArray<TFunction<void(FSCCargoFx&, const FString&)>> Run = MoveTemp(Known.Waiting);
+        for (const TFunction<void(FSCCargoFx&, const FString&)>& F : Run) F(*Self, CustomName);
     });
-    return nullptr;
 }
 
 void FSCCargoFx::ResolvePlayed(const FString& CustomName, const FString& Group, const TCHAR* What, TFunction<void(FSCCargoFx&, FPlayed&&)> Done)
@@ -414,6 +439,16 @@ void FSCCargoFx::WithMaterialEffects(TFunction<void()> Then)
 }
 
 // ---------------------------------------------------------------------------------------------------- subsystem hooks
+
+void FSCCargoState::WantBoxEffects()
+{
+    if (!Fx || FxPackages == Library.ReadyCount()) return;
+    FxPackages = Library.ReadyCount();
+    for (const FString& Entity : Library.Entities())
+        if (const FSCCargoBoxLibrary::FEntry* E = Library.Find(Entity); E && E->State == FSCCargoBoxLibrary::EState::Ready)
+            Fx->Want(Scenario.Ship, E->Occupancy.SurfaceGroup);
+    for (const auto& [Id, Box] : Boxes) Fx->Want(Scenario.Ship, Box.Occupancy.SurfaceGroup); // one whose package is gone since
+}
 
 FSCCargoFx* USCCargoSubsystem::GetFx() const
 {
