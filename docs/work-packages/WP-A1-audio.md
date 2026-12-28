@@ -180,7 +180,8 @@ That is 164 distinct triggers. The `_default` and `_emergency` light-state layer
      Heavy boots include layers authored near silence, and the surface lift layers gated by yaw rate are silent
      during a straight walk.
 
-  Ladder transition footstep markers are unplayed. Walking off a ledge without jumping has no landing sound.
+  Ladder transition footstep markers are unplayed. Walking off a ledge without jumping has no landing sound, nor has a
+  fall after letting go of a ladder caught in the air; jumping off a ladder has neither a takeoff nor a landing sound.
   Backward and leftward plants can sound early, and lifts can sound late.
 - **Flashlight.** `SCItemFlashlightParams.Light_On_SFX` / `Light_Off_SFX`: helmets use
   `Play_CGHL_Spacesuit_Helmet_Light_On/Off`; the weapon attachment uses `Play_WPFA_Attachments_Flashlight_On/Off/Loop`.

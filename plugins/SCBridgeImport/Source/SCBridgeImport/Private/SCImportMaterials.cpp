@@ -67,6 +67,7 @@ void FSCImportMaterials::Describe(const FSCSceneManifest& Manifest)
             else Warnings.Add(TEXT("Projected decal requires one unambiguous submaterial"));
             for (const FString& Warning : Warnings) ProjectorWarnings.Add(Sidecar + TEXT(": ") + Warning);
             Out.EngineGlow.Init(false, Out.Descs.Num());
+            Out.FootSurfaces.Init(NAME_None, Out.Descs.Num());
             for (const FSCMaterialDesc& Desc : Out.Descs)
                 for (const auto& Tex : Desc.Textures) { Unique.Add(Tex.Value); SampledKeys.Add(Tex.Value); }
         }
