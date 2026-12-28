@@ -29,6 +29,8 @@
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "MaterialShared.h"
+#include "RenderingThread.h"
+#include "RHI.h"
 #if WITH_EDITOR
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionAppendVector.h"
@@ -195,6 +197,8 @@ bool FSCImportProjectedDecal::RunTest(const FString&)
     if (!TestEqual(TEXT("only the proved projector becomes a decal"), Decals.Num(), 1)) return false;
     if (!TestEqual(TEXT("interior anchor count"), Vehicle->InteriorAnchors.Num(), 1)) return false;
     UDecalComponent* Decal = Decals[0];
+    UMaterialInterface* Material = Decal->GetDecalMaterial();
+    if (!TestNotNull(TEXT("decal material"), Material)) return false;
     const auto ShowInterior = [World](const TCHAR* Command)
     {
         IConsoleManager::Get().ProcessUserConsoleInput(Command, *GLog, World);
@@ -206,13 +210,29 @@ bool FSCImportProjectedDecal::RunTest(const FString&)
     auto* Assembly = World->SpawnActor<ASCVehicle>();
     if (!TestNotNull(TEXT("assembly fixture"), Assembly)) return false;
     Assembly->BeginAssembly();
-    auto* PlainDecal = NewObject<UDecalComponent>(Assembly);
-    Assembly->AddInstanceComponent(PlainDecal);
-    PlainDecal->SetupAttachment(Assembly->GetRootComponent());
-    PlainDecal->SetDecalMaterial(UMaterial::GetDefaultMaterial(MD_DeferredDecal));
-    PlainDecal->RegisterComponent();
+    TArray<UDecalComponent*> RevealControls;
+    UMaterialInterface* ControlMaterials[] = {Material, UMaterial::GetDefaultMaterial(MD_DeferredDecal)};
+    for (UMaterialInterface* ControlMaterial : ControlMaterials)
+    {
+        auto* Control = NewObject<UDecalComponent>(Assembly);
+        Assembly->AddInstanceComponent(Control);
+        Control->SetupAttachment(Assembly->GetRootComponent());
+        Control->SetDecalMaterial(ControlMaterial);
+        Control->RegisterComponent();
+        TestFalse(TEXT("a decal registered under a hidden actor cannot render"), Control->ShouldRender());
+        RevealControls.Add(Control);
+    }
     Assembly->EndAssembly(false);
-    TestTrue(TEXT("the reveal schedules a plain decal even when there are no meshes"), Assembly->IsAppearing());
+    TestTrue(TEXT("the reveal schedules decals even when there are no meshes"), Assembly->IsAppearing());
+    if (!GUsingNullRHI)
+    {
+        Assembly->Tick(0.f);
+        World->SendAllEndOfFrameUpdates();
+        FlushRenderingCommands();
+        TestNotNull(TEXT("the projected material's decal enters the scene after reveal"), RevealControls[0]->GetSceneData().SceneProxy);
+        TestNotNull(TEXT("the engine material's decal enters the scene after reveal"), RevealControls[1]->GetSceneData().SceneProxy);
+        AddInfo(TEXT("Checked the projected and default decal proxies with an active renderer"));
+    }
     TestEqual(TEXT("directly attached to the interior"), Decal->GetAttachParent(), Vehicle->InteriorAnchors[0].Get());
     TestTrue(TEXT("both translation frames in centimetres"), Decal->GetComponentLocation().Equals(FVector(2500, 1300, 3700)));
     TestTrue(TEXT("cube half extents in centimetres"), Decal->DecalSize.Equals(FVector(75)));
@@ -224,8 +244,6 @@ bool FSCImportProjectedDecal::RunTest(const FString&)
     TestTrue(TEXT("projector follows its moving interior"), Decal->GetComponentLocation().Equals(FVector(2600, 1300, 3700)));
     Vehicle->AddActorWorldOffset(FVector(0, 0, 100));
     TestTrue(TEXT("projector moves with vehicle"), Decal->GetComponentLocation().Equals(FVector(2600, 1300, 3800)));
-    UMaterialInterface* Material = Decal->GetDecalMaterial();
-    if (!TestNotNull(TEXT("decal material"), Material)) return false;
     const UMaterial* Master = Material->GetMaterial();
     TestEqual(TEXT("oil material uses one colour, normal and gloss pass"), Master->GetFName(), FName(TEXT("M_SC_ProjectedDecal_7")));
     TestEqual(TEXT("decal uses a deferred master"), int32(Master->MaterialDomain), int32(MD_DeferredDecal));
