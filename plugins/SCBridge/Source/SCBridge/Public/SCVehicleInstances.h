@@ -163,7 +163,7 @@ private:
     FInstance* FindInstance(int32 Id);
     void Start(FInstance& I);
     void StepRunning();
-    void Finish(FInstance& I, ASCVehicle* Actor);
+    void Finish(FInstance& I, ASCVehicle* Actor, const TSharedPtr<FSCImportedAssets>& Assets = nullptr);
     void Fail(FInstance& I, const FString& Error);
     void ResetImpl(TArray<TWeakObjectPtr<UObject>>* Tracked, bool bWorldAlive, const uint32* KeepFor);
     /** Place I's actor (auto: free floor; else the requested transform). Others: instances to ignore while placing. */

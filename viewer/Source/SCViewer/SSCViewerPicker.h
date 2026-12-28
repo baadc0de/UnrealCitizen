@@ -11,6 +11,8 @@
 class USCViewerSubsystem;
 class ASCVehicle;
 class SEditableTextBox;
+class SSCViewerAnimation;
+class UWorld;
 
 class SSCViewerPicker : public SCompoundWidget
 {
@@ -27,6 +29,10 @@ public:
     virtual bool SupportsKeyboardFocus() const override { return true; }
     /** Opens the menu with only the paint column (the ship stays in view), or back to all lists. */
     void ShowShip(bool bOn);
+    void ShowAnimations(bool bOn);
+    bool ShowsAnimations() const { return bAnimationOpen; }
+    TSharedPtr<SSCViewerAnimation> GetAnimations() const { return Animations; }
+    static TSharedPtr<SSCViewerPicker> FindForWorld(const UWorld* World);
 
     /** A paint row of Owner's manifest: INDEX_NONE is the vehicle's own. */
     struct FPaintRow
@@ -108,6 +114,8 @@ private:
     bool bHidScreenMessages = false; // the menu turned GAreScreenMessagesEnabled off when it opened
     /** Show ship: only the paint column, over the view (the rest of the screen stays the view's: orbit while painting). */
     bool bPaintOnly = false;
+    bool bAnimationOpen = false;
+    TSharedPtr<SSCViewerAnimation> Animations;
     // The latest choice the running load could not take yet (applied from Tick), and the archive session it was made in
     // (the lists it came from): a choice from an earlier session is dropped, not applied to another archive.
     TOptional<FString> QueuedEnvironment, QueuedVehicle;

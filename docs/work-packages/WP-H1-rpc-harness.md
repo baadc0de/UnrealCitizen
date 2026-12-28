@@ -103,9 +103,10 @@ JSON objects with `ok` (HTTP 200) or `ok: false` and `error` (HTTP 400; 403, 405
 | `/wait` | `until`: `idle` \| `settled` \| `job` (+ `job`) \| `lift_idle` (+ `lift`, default every lift; WP-P5; WP-N5b: no lift grant pending or held, no lift release undecided), `timeout_s` (120), `min_s` | Answers once the condition holds on a frame after the request: `waited_s`, `reasons`, `unsettled`, `anomalies` (`lift_idle`: and `lifts[]`); `ok: false` on timeout |
 | `/mark` | `note` | Writes a `mark` record (a driver's step marker) |
 | `/console` | `cmd` | Runs a console command; `lines`: what it logged (verification hooks: `sc.Cargo.LoseDrone busy`, `sc.Cargo.Interrupt [job]`) |
+| `/animation` (viewer) | `op`: `open`, `back`, `state`, `list`, `filter` (+ `query`), `select` (+ `clip` index, optional `add`), `play`, `pause`, `stop`, `first`, `last`, `reset`, `seek` (+ frame `value`), `step` (+ `value` ±1), `loop` (+ `value` 0 once, 1 loop, 2 ping-pong), `speed` (+ `value` 0.25–2), `skeleton` (+ bool `show`) | The panel's controls and selection. `list` also returns the loaded catalogue with playable indices. |
 | `/load`, `/unload` | `entity` | Loads / unloads the main vehicle (instance 0) |
 | `/environment` | `folder` | Sets the hangar (object container path) |
-| `/ship/spawn` | `entity` (`loaded`), `x_m`, `y_m`, [`z_m`], [`yaw`]; or none of them: free floor beside the ship; `wait` | `id`; with `wait`, answers when the instance is ready |
+| `/ship/spawn` | `entity` (`loaded`), `x_m`, `y_m`, [`z_m`], [`yaw`]; or none of them: free floor beside the ship; `wait` | `id`; with `wait`, answers when the instance is ready or returns its refusal, such as a vehicle or solid geometry overlapping the requested pose |
 | `/ship/state` | — | `ship.pairings`, `ship.doors`, `ship.lights`; also present in `/state` and the state log |
 | `/ship/door` | `ship` (instance id, default 0), `door` id or `group` name, `action` (open/close/lock/unlock), optional `as` actor and `local` | Per-door `pending` / refusal. `local: true` uses the actual first-person location for owner egress. In UnrealCitizen an order waits one round trip for its door grant (WP-N5b): `pending` covers that wait, and `/ship/state` doors carry `grant_pending`. |
 | `/ship/secure` | `ship`, optional `as` actor | Close exterior doors and lock after playback. Per-door outcomes. |

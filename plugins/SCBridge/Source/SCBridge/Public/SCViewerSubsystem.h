@@ -417,9 +417,9 @@ public:
     /** Queue an instance on free floor beside the loaded vehicle (FSCVehiclePlacement). Entity empty or "loaded": the
      *  loaded entity. Returns its id (>= 1; ids are not reused). */
     int32 SpawnVehicleInstance(const FString& Entity);
-    /** Queue an instance at World: landing gear rested and its lowest visible point on World's Z (bRest false: World
-     *  is the actor transform as given). */
-    /** Level: a prepared level to stream for it (an obstacle's, as its record names it); empty: PreparedShipLevelFor. */
+    /** Queue an instance at World. bRest deploys the landing gear and uses World's Z as the floor.
+     *  Its final pose must fit. GetVehicleInstances reports the outcome and any refusal.
+     *  Level overrides PreparedShipLevelFor with a scenario's recorded level. */
     int32 SpawnVehicleInstance(const FString& Entity, const FTransform& World, bool bRest = true, const FString& Level = FString());
     /** Remove an extra instance (queued, loading or ready); id 0 (the loaded vehicle) is refused. */
     bool DestroyVehicleInstance(int32 Id);
@@ -430,11 +430,11 @@ public:
     /** Id of a vehicle of the set (0 = the loaded one), INDEX_NONE for any other actor. */
     int32 GetVehicleInstanceId(const ASCVehicle* InVehicle) const;
     /** WP-N5b: the persistent ship id a placer (the Garage) gives the vehicle instance Id it has just requested (the loaded
-     *  ship's identity goes with its load request instead: LoadGarageVehicle, LoadPreparedEntity). It is given to the
-     *  instance's actor when the actor is assigned (StampPlacementShipId) and dropped if the instance fails. */
+     *  ship's identity goes with LoadGarageVehicle or LoadPreparedEntity). The actor receives the id after placement
+     *  succeeds and before it becomes ready. A failed placement drops the id. */
     void SetPlacementShipId(int32 Id, uint64 ShipId) { if (ShipId) PlacementShipIds.Add(Id, ShipId); else PlacementShipIds.Remove(Id); }
     uint64 GetPlacementShipId(int32 Id) const { return PlacementShipIds.FindRef(Id); }
-    /** Give slot Id's pending placement identity to Actor (now assigned to it) and consume it. */
+    /** Give the placed actor its pending ship identity and consume it. */
     void StampPlacementShipId(int32 Id, ASCVehicle* Actor);
     void ClearPlacementShipId(int32 Id) { PlacementShipIds.Remove(Id); }
     /** The running load request's ship identity (0: none, or no load running). */
