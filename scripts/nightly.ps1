@@ -120,7 +120,10 @@ function Get-Triage([string]$Out, [string]$Passed) {
         $null = $process.Handle
         if (-not $process.WaitForExit(1800000)) { $null = & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $process.Id; throw 'no answer after 30 minutes' }
         if ($process.ExitCode -ne 0) { throw "Codex ended with $($process.ExitCode), see triage.log" }
-        return [IO.File]::ReadAllText("$Out\triage.md").Trim()
+        $said = [IO.File]::ReadAllText("$Out\triage.md").Trim()
+        # The card holds 15,000 characters, and the report comes after this.
+        if ($said.Length -gt 6000) { $said = $said.Substring(0, 6000) + "`n(cut; the rest is in triage.md)" }
+        return $said
     }
     catch { return "No triage: $_" }
 }

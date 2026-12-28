@@ -4,7 +4,7 @@ For looking up. What runs when is said in `AGENTS.md`, "Process"; the short form
 
 (Measured 2026-12-03 on WP-F8 PR 2: an
 agent spent about an hour of a six-hour round waiting on re-prepping all four scenarios and 20 minutes on full editor test runs; on #120, 2026-12-25,
-each of ten review rounds cost another one to one and a half hours of gates; on 2026-12-28 three tests that export took 141 of the 169 seconds of 209 editor
+each of ten review rounds cost another one to one and a half hours of gates; on 2026-12-28 three tests that export took 147 of the 169 seconds of 209 editor
 tests.) "The gate" below is what the nightly run does.
 
 - **Rust: [cargo-nextest](https://nexte.st)** (`cargo-nextest.exe` in `~/.cargo/bin`, the prebuilt binary from

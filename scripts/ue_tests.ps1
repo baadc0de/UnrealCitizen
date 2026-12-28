@@ -33,7 +33,7 @@
 # an editor still running after -TimeoutMin (killed), and on a prerequisite exit the table does not know.
 # Prerequisite exits ("<TAG> skipped", "Supply -<switch>") are judged against scripts/lib/prerequisite_exits.psd1:
 # such a test passed without checking, the verdict counts them and prints the dedicated gate of each
-# (scripts/contact_gate.ps1, ...), which is the PR's to run; a new one must be added to the table with its gate.
+# (scripts/contact_gate.ps1, ...), which the nightly run runs; a new one must be added to the table with its gate.
 # Tests no run here can reach (NonNullRHI under -nullrhi; a module the run projects do not load) are listed as
 # outstanding gates. Logs: out/ue-tests/<stamp>-<project>/editor.log.
 # -RequireWitness is for the dedicated gates the table prints: the run names its tests (-Filter) and what they need
@@ -134,6 +134,7 @@ foreach ($m in $names) {
 
 $selectedTests = @()
 $everything = $false
+$left = @()
 # What a run that selects by the change leaves to the nightly one, unless the change is in the test's own file: these export from the archive (cold after every
 # change of the exporter) or play whole sessions, and take longer than all the others together.
 $nightlyTests = 'SCBridge.FirstPerson.SkeletalCollision', 'SCBridge.Player.BlendWeights', 'SCBridge.Player.KitRigAndWeapons', 'SCBridge.Rpc.Server',
@@ -272,7 +273,9 @@ $plans = foreach ($proj in $projects) {
     # as `^name$`, and one that is a group as `^name.`, the prefix ending at the dot; a name that is both, as both.
     $prefixes = @(foreach ($k in $prefixes) {
         if ($runnable | Where-Object { $_.Name -eq $k }) { "^$k`$" }
-        if ($runnable | Where-Object { $_.Name.StartsWith("$k.") }) { "^$k." }
+        $under = @($runnable | Where-Object { $_.Name.StartsWith("$k.") })
+        # (A group with a test in it that is left to the nightly run is named test by test.)
+        if ($left | Where-Object { $_.Name.StartsWith("$k.") }) { $under | ForEach-Object { "^$($_.Name)`$" } } elseif ($under) { "^$k." }
     })
     $uproject = if ($proj -eq 'game') { "$root\game\UnrealCitizen.uproject" } else { "$root\viewer\SCViewer.uproject" }
     $outDir = Join-Path $root "out\ue-tests\$stamp-$proj"
@@ -323,7 +326,7 @@ foreach ($plan in $plans) {
     # Every selected runnable test must have run (a complex test reports its cases as "<name> <case>" or "<name>.<case>").
     $notRun = @($plan.Runnable | Where-Object { $n = $_.Name; -not ($tests | Where-Object { $_.Test -eq $n -or $_.Test.StartsWith("$n.") -or $_.Test.StartsWith("$n ") }) } | ForEach-Object Name)
     # Early exits for a missing prerequisite, judged against the checked-in table (scripts/lib/prerequisite_exits.psd1):
-    # a known one is counted and named with its dedicated gate, which is the PR's to run; an unknown one fails the run
+    # a known one is counted and named with its dedicated gate, which the nightly run runs; an unknown one fails the run
     # (a new early exit joins the table, with its gate, in the PR that adds it).
     $pre = Get-PrerequisiteExits $text -Engine $Engine
     Write-Host "== $($plan.Project)"

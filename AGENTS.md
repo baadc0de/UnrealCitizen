@@ -75,7 +75,7 @@ What everybody needs. Tools, disk, target directories, Linux and packaging in de
   (game: `UnrealCitizenEditor`, `game\UnrealCitizen.uproject`). The bridge library: `scripts/build_ffi.ps1`; the rules library: `game/scripts/build_ucsim.ps1`; DLSS: `scripts/install_dlss.ps1`.
 - User-facing code goes in the Runtime module. A feature that changes the picture or the sound may not exist only behind `WITH_EDITOR`: either prep persists its result or it is off in
   every build. Runtime-only state that is rebuilt when a prepared level loads is listed with its cost in `docs/work-packages/WP-C1-cooked-hangars.md`; the list is empty by default.
-- Prep (`-run=SCPrepare`) is at an agent's discretion, for the scenarios that a change can alter: `docs/development/prep.md`. **Packaging only on the owner's request.**
+- Prep (`-run=SCPrepare`) needs no permission, but the nightly run does it: only when the task is about a prepared level, and only the scenarios it needs (`docs/development/prep.md`). **Packaging only on the owner's request.**
 
 ## Process
 
@@ -122,7 +122,7 @@ The commands; everything else about the tools and the gates: `docs/development/t
 | A Rust crate | `scripts/test.ps1 -Package <crate> -Test <file>` (or `-Lib`): builds one test binary |
 | More than one crate | `scripts/test.ps1`: the crates that the change reaches, without the long tests and the archive's |
 | C++ | `scripts/ue_tests.ps1 -Project viewer\|game -NoRebuild -Filter 'SCBridge.X+SCBridge.Y'` after a build, or `-Fast`: the tests that the changed files reach, without the slow ones |
-| A test that reads the archive | by name: `scripts/test.ps1 -Profile archive -Package <crate> -Test <file> -Pass '--run-ignored only'` |
+| A test that reads the archive | by name: `scripts/test.ps1 -Profile archive -Package <crate> -Test <file> -Pass '--run-ignored only'`; the `live_*` tests with `-Profile default` and no `-Pass` |
 | Documents | `python scripts/check_docs.py` |
 
 A new test takes less than a second. One that exports from the archive or plays a whole session goes on the list `$nightlyTests` in `scripts/ue_tests.ps1`. A test that returns early

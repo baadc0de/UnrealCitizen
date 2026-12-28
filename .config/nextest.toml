@@ -1,5 +1,5 @@
-# cargo-nextest configuration (https://nexte.st). Profiles and groups for the fast iteration loop in AGENTS.md
-# "Testing": `quick` while iterating, `default` before a push. Run from the repository root (scripts/test.ps1 sets
+# cargo-nextest configuration (https://nexte.st). Profiles and groups for the fast iteration loop in
+# docs/development/testing.md: `quick` while iterating, `default` before a push. Run from the repository root (scripts/test.ps1 sets
 # this checkout's CARGO_TARGET_DIR); nextest runs every test in its own process, all binaries in parallel.
 
 [test-groups]
