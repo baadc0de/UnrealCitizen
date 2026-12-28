@@ -87,6 +87,11 @@ too high for it. The player then stands on a walkable floor up to one step above
 (`FSCSeatRuntime::StandingPlace`, the span of the rules' `support_at`), and the motion is lifted by that much on its way.
 A Select or Deselect that is authored without a clip (the Gladius's Select) takes one tick.
 
+Each direction's `SeatSkipStates` value independently skips Deploy, Retract, both or neither
+(`StarCitizen.exe` 4.10.201.48085, `sub_14604be50`). The viewer keeps the entrance's body clip and linked gateways in
+a `SkipBoth` transition. An occupied seat is recovered through Select if its exit skipped Deploy. A blocked exit that
+deployed the seat first retracts it again.
+
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
 starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.

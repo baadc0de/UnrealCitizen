@@ -19,6 +19,22 @@ const FName SeatState(TEXT("SeatState"));
 const FName Enter(TEXT("Enter")), Retract(TEXT("Retract")), Select(TEXT("Select")), Idle(TEXT("Idle"));
 const FName Deselect(TEXT("Deselect")), Deploy(TEXT("Deploy")), Exit(TEXT("Exit"));
 
+// DataCore SeatSkipStates applies separately to the entry and exit sequences.
+bool SkipsDeploy(FName State)
+{
+    return State == TEXT("SkipDeploy") || State == TEXT("SkipBoth");
+}
+
+bool SkipsRetract(FName State)
+{
+    return State == TEXT("SkipRetract") || State == TEXT("SkipBoth");
+}
+
+bool KnownSkipState(FName State)
+{
+    return State.IsNone() || SkipsDeploy(State) || SkipsRetract(State);
+}
+
 bool DescendsFrom(const USceneComponent* Component, const USceneComponent* Ancestor)
 {
     for (; Component; Component = Component->GetAttachParent()) if (Component == Ancestor) return true;
@@ -60,10 +76,15 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
         }
         for (const FSCSeatEntrance& Entrance : Access.SeatEntrances)
         {
-            if (Entrance.bUnsupportedSequence || Entrance.Enter.Interaction.IsNone() || Entrance.Exit.Interaction.IsNone() ||
-                (Entrance.Enter.SkipState != TEXT("SkipDeploy") && !Entrance.Enter.SkipState.IsNone()) ||
-                (Entrance.Exit.SkipState != TEXT("SkipRetract") && !Entrance.Exit.SkipState.IsNone()))
+            if (Entrance.bUnsupportedSequence || Entrance.Enter.Interaction.IsNone() || Entrance.Exit.Interaction.IsNone())
             {
+                ++Unsupported;
+                continue;
+            }
+            if (!KnownSkipState(Entrance.Enter.SkipState) || !KnownSkipState(Entrance.Exit.SkipState))
+            {
+                UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=skip_state enter=%s exit=%s"),
+                    *Entrance.Name, *Entrance.Enter.SkipState.ToString(), *Entrance.Exit.SkipState.ToString());
                 ++Unsupported;
                 continue;
             }
@@ -151,7 +172,8 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                     continue;
                 }
                 Route.PointFrame = *Resolved;
-                if (PlayRigs(Route, Vehicle, Entrance.Enter.SkipState == TEXT("SkipDeploy") ? Deploy : Retract, true))
+                const FName Skip = Entrance.Enter.SkipState;
+                if ((SkipsDeploy(Skip) && SkipsRetract(Skip)) || PlayRigs(Route, Vehicle, SkipsDeploy(Skip) ? Deploy : Retract, true))
                 {
                     const FVector Local = Vehicle.GetActorTransform().InverseTransformPosition(
                         (Route.PointFrame * Anchor->GetComponentTransform()).GetLocation());
@@ -178,8 +200,12 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
 bool FSCSeatRuntime::RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEntrance& Entrance, TMap<FName, FSCSeatAction>& Out)
 {
     Out.Reset();
+    if (!KnownSkipState(Entrance.Enter.SkipState) || !KnownSkipState(Entrance.Exit.SkipState)) return false;
+    const bool bDeploy = !SkipsDeploy(Entrance.Exit.SkipState);
+    const bool bRetract = !SkipsRetract(Entrance.Enter.SkipState) || bDeploy; // also used to undo a blocked exit's Deploy
     for (const FSCSeatAction& Action : Seat.Actions)
     {
+        if ((Action.State == Deploy && !bDeploy) || (Action.State == Retract && !bRetract)) continue;
         const FString* Path = Action.State == Enter ? &Entrance.Enter.FragmentTags : Action.State == Exit ? &Entrance.Exit.FragmentTags : nullptr;
         if (Path)
         {
@@ -193,8 +219,9 @@ bool FSCSeatRuntime::RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEn
         const FSCSeatAction* Have = Out.Find(Action.State);
         if (!Have || (Have->PlaysNothing() && !Action.PlaysNothing())) Out.Add(Action.State, Action);
     }
-    for (const FName State : {Enter, Retract, Select, Idle, Deselect, Deploy, Exit})
+    for (const FName State : {Enter, Select, Idle, Deselect, Exit})
         if (!Out.Contains(State)) return false;
+    if ((bDeploy && !Out.Contains(Deploy)) || (bRetract && !Out.Contains(Retract))) return false;
     return true;
 }
 
@@ -508,13 +535,13 @@ void FSCSeatRuntime::Begin(ASCFirstPersonCharacter& Character)
     bSavedControllerYaw = Character.bUseControllerRotationYaw;
     Character.bUseControllerRotationYaw = false;
     RelativeView = (Character.GetActorQuat().Inverse() * Character.GetViewRotation().Quaternion()).Rotator();
-    if (Route.GatewayDoors.IsEmpty() && Route.Entrance.Enter.SkipState == TEXT("SkipDeploy"))
+    if (Route.GatewayDoors.IsEmpty() && SkipsDeploy(Route.Entrance.Enter.SkipState))
     {
         StartAction(EPhase::Enter, Enter);
         return;
     }
     StartGateways(EPhase::OpenForEnter);
-    if (Route.Entrance.Enter.SkipState.IsNone() && !PlayRigs(Route, *Host, Deploy)) Stop(Character);
+    if (!SkipsDeploy(Route.Entrance.Enter.SkipState) && !PlayRigs(Route, *Host, Deploy)) Stop(Character);
 }
 
 void FSCSeatRuntime::StartAction(EPhase NewPhase, FName State)
@@ -710,17 +737,24 @@ bool FSCSeatRuntime::StandingClear(const ASCFirstPersonCharacter& Character, FVe
         Centre, FQuat::Identity, ECC_Pawn, Character.GetCapsuleComponent()->GetCollisionShape(), Params);
 }
 
-bool FSCSeatRuntime::ReturnToSeat(ASCFirstPersonCharacter& Character, const FRoute& Route)
+void FSCSeatRuntime::SelectSeat(ASCFirstPersonCharacter& Character, const FRoute& Route, bool bRetract)
+{
+    if (!bRetract) StartAction(EPhase::Select, Select);
+    else if (PlayRigs(Route, *Host, Retract)) StartAction(EPhase::Retract, Retract);
+    else Stop(Character);
+}
+
+void FSCSeatRuntime::OpenForExit(ASCFirstPersonCharacter& Character, const FRoute& Route)
+{
+    if (Route.GatewayDoors.IsEmpty()) StartExit(Character, Route);
+    else StartGateways(EPhase::OpenForExit);
+}
+
+void FSCSeatRuntime::ReturnToSeat(ASCFirstPersonCharacter& Character, const FRoute& Route)
 {
     UE_LOG(LogSCSeat, Display, TEXT("SEAT_EXIT_BLOCKED route=%s"), *Route.Entrance.Name);
-    if (!PlayRigs(Route, *Host, Retract))
-    {
-        Stop(Character);
-        return false;
-    }
     Character.SetActorTransform(SeatedTransform(Route), false, nullptr, ETeleportType::TeleportPhysics);
-    StartAction(EPhase::Retract, Retract);
-    return true;
+    SelectSeat(Character, Route, !SkipsDeploy(Route.Entrance.Exit.SkipState));
 }
 
 void FSCSeatRuntime::Restore(ASCFirstPersonCharacter& Character)
@@ -891,15 +925,12 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
     case EPhase::CloseOnEnter:
         Character.SetActorTransform(SeatedTransform(Route), false, nullptr, ETeleportType::TeleportPhysics);
         if (UpdateGateways(Character, Route, true, false))
-        {
-            if (PlayRigs(Route, *Host, Retract)) StartAction(EPhase::Retract, Retract);
-            else Stop(Character);
-        }
+            SelectSeat(Character, Route, !SkipsRetract(Route.Entrance.Enter.SkipState));
         return;
     case EPhase::CloseOnExit:
         if (UpdateGateways(Character, Route, false, false))
         {
-            if (Route.Entrance.Exit.SkipState.IsNone()) PlayRigs(Route, *Host, Retract);
+            if (!SkipsRetract(Route.Entrance.Exit.SkipState)) PlayRigs(Route, *Host, Retract);
             FinishExit(Character, Route);
         }
         return;
@@ -938,8 +969,7 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
             const double Error = FVector::Dist(Frame.GetLocation(), SeatedTransform(Route).GetLocation());
             UE_LOG(LogSCSeat, Display, TEXT("SEAT_ATTACH route=%s err_cm=%.3f"), *Route.Entrance.Name, Error);
             if (!Route.GatewayDoors.IsEmpty()) StartGateways(EPhase::CloseOnEnter);
-            else if (PlayRigs(Route, *Host, Retract)) StartAction(EPhase::Retract, Retract);
-            else Stop(Character);
+            else SelectSeat(Character, Route, !SkipsRetract(Route.Entrance.Enter.SkipState));
         }
         break;
     case EPhase::Retract:
@@ -951,16 +981,13 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
     case EPhase::Deselect:
         if (bBodyDone)
         {
-            if (PlayRigs(Route, *Host, Deploy)) StartAction(EPhase::Deploy, Deploy);
+            if (SkipsDeploy(Route.Entrance.Exit.SkipState)) OpenForExit(Character, Route);
+            else if (PlayRigs(Route, *Host, Deploy)) StartAction(EPhase::Deploy, Deploy);
             else Stop(Character);
         }
         break;
     case EPhase::Deploy:
-        if (bRigsDone)
-        {
-            if (Route.GatewayDoors.IsEmpty()) StartExit(Character, Route);
-            else StartGateways(EPhase::OpenForExit);
-        }
+        if (bRigsDone) OpenForExit(Character, Route);
         break;
     case EPhase::Exit:
         if (bBodyDone)
@@ -969,7 +996,7 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
                 StartGateways(EPhase::CloseOnExit);
             else
             {
-                if (Route.Entrance.Exit.SkipState.IsNone()) PlayRigs(Route, *Host, Retract);
+                if (!SkipsRetract(Route.Entrance.Exit.SkipState)) PlayRigs(Route, *Host, Retract);
                 FinishExit(Character, Route);
             }
         }

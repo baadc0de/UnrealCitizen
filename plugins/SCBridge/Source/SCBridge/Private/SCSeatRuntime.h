@@ -36,9 +36,8 @@ public:
     TArray<uint64> SeatIds() const;
     /** The persistent id of the seat the character is focused on (0: none). */
     uint64 FocusedSeat(const ASCFirstPersonCharacter& Character) const;
-    /** The seat's actions for this entrance, by state; false if one of the seven is missing (no route). Select and Deselect
-     *  may play nothing: they only take the body from one pose to another, and end with the next tick then. The pack writer
-     *  has the same rule (crates/scviewer-core/src/interior_data.rs, `seats`). */
+    /** The actions used by this entrance, by state. Select and Deselect may play nothing and end on the next tick.
+     *  Deploy and Retract are only required for routes that use them. */
     static bool RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEntrance& Entrance, TMap<FName, FSCSeatAction>& Out);
     /** Whether an entrance (or a gateway of it) can be used with the ship as it is. A ship at rest under gravity is landed:
      *  none hovers and none docks yet (WP-F7 brings the landing state). A condition that is not known here does not hold. */
@@ -51,6 +50,8 @@ public:
     static bool StandingClear(const ASCFirstPersonCharacter& Character, FVector Centre);
 
 private:
+    friend class FSCSeatBlockedExitTest;
+
     enum class EPhase : uint8
     {
         Walk, LoadClips, Holster, Claim, OpenForEnter, Enter, CloseOnEnter, Retract, Select, Seated,
@@ -85,7 +86,9 @@ private:
     bool PlayRigs(const FRoute& Route, ASCVehicle& Vehicle, FName Tag, bool bHold = false);
     FTransform Motion(const ASCFirstPersonCharacter& Character, float Seconds) const;
     FTransform SeatedTransform(const FRoute& Route) const;
-    bool ReturnToSeat(ASCFirstPersonCharacter& Character, const FRoute& Route);
+    void SelectSeat(ASCFirstPersonCharacter& Character, const FRoute& Route, bool bRetract);
+    void OpenForExit(ASCFirstPersonCharacter& Character, const FRoute& Route);
+    void ReturnToSeat(ASCFirstPersonCharacter& Character, const FRoute& Route);
     void Restore(ASCFirstPersonCharacter& Character);
     TArray<FRoute> Routes;
     TWeakObjectPtr<ASCVehicle> Host, PlayerKit;

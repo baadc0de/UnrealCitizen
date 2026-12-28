@@ -2,6 +2,8 @@
 // (crates/scviewer-core/src/interior_data_tests.rs).
 #include "Misc/AutomationTest.h"
 #include "SCSeatRuntime.h"
+#include "SCFirstPersonCharacter.h"
+#include "SCVehicle.h"
 #include "Components/BoxComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -50,6 +52,20 @@ bool FSCSeatRouteActionsTest::RunTest(const FString&)
     FSCSeatDefinition Elsewhere = Seat(TEXT("Enter"), false);
     Add(Elsewhere, TEXT("Enter"), TEXT("clip")).QueryTags = {TEXT("ship"), TEXT("Enter"), TEXT("ZeroG")};
     TestFalse(TEXT("another entrance's Enter"), FSCSeatRuntime::RouteActions(Elsewhere, Entrance, Actions));
+
+    FSCSeatDefinition Direct = Seat(TEXT("Deploy"), false);
+    Direct.Actions.RemoveAll([](const FSCSeatAction& Action) { return Action.State == TEXT("Retract"); });
+    Entrance.Enter.SkipState = Entrance.Exit.SkipState = TEXT("SkipBoth");
+    TestTrue(TEXT("direct entry and exit need neither rig transition"),
+        FSCSeatRuntime::RouteActions(Direct, Entrance, Actions) && Actions.Num() == 5);
+    Entrance.Exit.SkipState = TEXT("SkipRetract");
+    TestFalse(TEXT("exit still needs Deploy and blocked-exit recovery"), FSCSeatRuntime::RouteActions(Direct, Entrance, Actions));
+    Entrance.Exit.SkipState = TEXT("SkipBoth");
+    Entrance.Enter.SkipState = TEXT("SkipDeploy");
+    TestFalse(TEXT("entry still needs Retract"), FSCSeatRuntime::RouteActions(Direct, Entrance, Actions));
+    Entrance.Enter.SkipState = TEXT("Unrecognized");
+    TestFalse(TEXT("unknown skip state refuses even a seat with all actions"),
+        FSCSeatRuntime::RouteActions(Seat(NAME_None, false), Entrance, Actions));
     return true;
 }
 
@@ -113,6 +129,46 @@ bool FSCSeatStandingPlaceTest::RunTest(const FString&)
     Ceiling->DestroyComponent();
     Block(FVector(320, -100, 0), FVector(340, 100, 300));
     TestFalse(TEXT("in a wall"), Place(-21, 330).IsSet());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatBlockedExitTest, "SCBridge.Seat.ExitBlocked", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSeatBlockedExitTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(false);
+    };
+    ASCVehicle* Ship = World->SpawnActor<ASCVehicle>();
+    ASCFirstPersonCharacter* Character = World->SpawnActor<ASCFirstPersonCharacter>();
+    FSCSeatRuntime Runtime;
+    Runtime.Host = Ship;
+    Runtime.Active = 0;
+    auto& Route = Runtime.Routes.AddDefaulted_GetRef();
+    Route.SeatAnchor = Ship->GetRootComponent();
+    Route.bStaticSocket = true;
+    Route.Entrance.Name = TEXT("fixture");
+    Route.Entrance.Exit.SkipState = TEXT("SkipBoth");
+    Route.Actions.Add(TEXT("Select"));
+
+    // A box moves onto the exit endpoint while the player is leaving.
+    const FVector ExitCentre(250, 0, 100);
+    auto* Box = NewObject<UBoxComponent>(World->SpawnActor<AActor>());
+    Box->SetBoxExtent(FVector(40, 40, 90));
+    Box->SetCollisionProfileName(TEXT("BlockAll"));
+    Box->SetWorldLocation(ExitCentre + FVector(0, 300, 0));
+    Box->RegisterComponentWithWorld(World);
+    TestTrue(TEXT("exit was clear"), FSCSeatRuntime::StandingClear(*Character, ExitCentre));
+    Box->SetWorldLocation(ExitCentre);
+    Character->SetActorLocation(ExitCentre, false, nullptr, ETeleportType::TeleportPhysics);
+    Runtime.Phase = FSCSeatRuntime::EPhase::Exit;
+    AddExpectedMessage(TEXT("SEAT_EXIT_BLOCKED route=fixture"), ELogVerbosity::Display, EAutomationExpectedMessageFlags::Contains, 1);
+    Runtime.FinishExit(*Character, Route);
+    TestTrue(TEXT("the exit returns to Select without a skipped rig transition"), Runtime.Phase == FSCSeatRuntime::EPhase::Select);
+    TestTrue(TEXT("the body returns to the seat socket"), Character->GetActorLocation().Equals(Route.Socket().GetLocation()));
     return true;
 }
 
