@@ -11,14 +11,25 @@ class FSCCargoTestArchive : public ISCArchive
 public:
     TMap<FString, FString> Records, Xml, Entries;
     TArray<FString> Asked; // records and entries, in order
+    /** The callback answers wait for Release, as the archive's come some frames after the question. */
+    bool bHold = false;
+    /** Gives the oldest answer held back; false: there is none. */
+    bool Release()
+    {
+        if (Held.IsEmpty()) return false;
+        const TFunction<void()> Next = MoveTemp(Held[0]);
+        Held.RemoveAt(0);
+        Next();
+        return true;
+    }
 
     virtual UE::Tasks::TTask<FSCTextResult> DataCoreRecord(const FString& Name) override
     {
         return UE::Tasks::MakeCompletedTask<FSCTextResult>(Answer(Records, Name));
     }
-    virtual void DataCoreRecord(const FString& Name, TFunction<void(const FSCTextResult&)> OnDone) override { OnDone(Answer(Records, Name)); }
-    virtual void P4kReadXml(const FString& Path, TFunction<void(const FSCTextResult&)> OnDone) override { OnDone(Answer(Xml, Path)); }
-    virtual void MaterialEffect(const FString& Entry, TFunction<void(const FSCTextResult&)> OnDone) override { OnDone(Answer(Entries, Entry)); }
+    virtual void DataCoreRecord(const FString& Name, TFunction<void(const FSCTextResult&)> OnDone) override { Give(Answer(Records, Name), MoveTemp(OnDone)); }
+    virtual void P4kReadXml(const FString& Path, TFunction<void(const FSCTextResult&)> OnDone) override { Give(Answer(Xml, Path), MoveTemp(OnDone)); }
+    virtual void MaterialEffect(const FString& Entry, TFunction<void(const FSCTextResult&)> OnDone) override { Give(Answer(Entries, Entry), MoveTemp(OnDone)); }
 
     using FProgress = TSharedRef<FSCExportProgress, ESPMode::ThreadSafe>;
     virtual UE::Tasks::TTask<FSCOpenResult> Open(const FString&, const FString&) override { return None<FSCOpenResult>(); }
@@ -37,6 +48,12 @@ public:
     virtual bool TakePanic(FText&) override { return false; }
 
 private:
+    TArray<TFunction<void()>> Held;
+    void Give(FSCTextResult&& R, TFunction<void(const FSCTextResult&)>&& OnDone)
+    {
+        if (bHold) Held.Add([R = MoveTemp(R), OnDone = MoveTemp(OnDone)] { OnDone(R); });
+        else OnDone(R);
+    }
     template <typename T> static UE::Tasks::TTask<T> None() { return UE::Tasks::MakeCompletedTask<T>(); }
     FSCTextResult Answer(const TMap<FString, FString>& From, const FString& Key)
     {

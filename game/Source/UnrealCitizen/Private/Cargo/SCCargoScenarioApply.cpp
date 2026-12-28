@@ -391,7 +391,9 @@ void USCCargoSubsystem::TryScenario()
         return;
     }
     // Loose stock (WP-K2): put down once the rest is placed, at its poses or at free reachable spots from the scenario's seed.
-    if (State->bScenarioPlaced && !State->bLoosePlaced && !Viewer->IsSpawningVehicles())
+    // It is put down once, so all of it is ready first (what a box plays when it hits the ship comes after its package).
+    auto Awaited = [&](const FSCCargoScenario::FLoose& L) { FString Why; return RequestLooseBox(L.Entity, Why) == 0; };
+    if (State->bScenarioPlaced && !State->bLoosePlaced && !Viewer->IsSpawningVehicles() && !S.Loose.ContainsByPredicate(Awaited))
     {
         State->bLoosePlaced = true;
         FRandomStream Rng(S.Seed);

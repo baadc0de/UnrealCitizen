@@ -53,7 +53,7 @@ public:
     bool IsObstacleInstance(int32 Id) const;
     /** A location's name for people: a grid's "group · grid", a beacon's name. */
     FText LocationLabel(int32 LocationId) const;
-    /** Puts Count boxes of a ready package down loose: at At (each further one a box length aside), or each at a free
+    /** Puts Count boxes of a ready package (RequestLooseBox) down loose: at At (each further one a box length aside), or each at a free
      *  floor spot with a clear lift corridor drawn from Rng (reachable by drones); they fall, come to rest and join or found
      *  a beacon. The ids placed; OutError says why any was not. */
     TArray<int32> AddLooseBoxes(const FString& Entity, int32 Count, const FTransform* At, FRandomStream* Rng, FName Commodity, const FText& Label, FName Owner,
@@ -101,6 +101,8 @@ public:
     TSharedRef<class FJsonObject> CatalogJson() const;
     /** Requests a box entity's package (export and import once): 1 ready, 0 still loading, -1 failed (OutError). */
     int32 RequestBoxPackage(const FString& Entity, FString& OutError);
+    /** The same for a box that goes down loose (AddLooseBoxes): 1 once what it plays when it hits the ship is known too. */
+    int32 RequestLooseBox(const FString& Entity, FString& OutError);
     /** Puts Count boxes of a ready package on the grid, best fit; the ids placed. OutError says why any was not. */
     TArray<int32> AddBoxes(int32 GridId, const FString& Entity, int32 Count, FName Commodity, const FText& Label, FName Owner, FString& OutError);
     /** Removes a box. One a job holds is refused unless bForce: then that job is abandoned (as when one of its grids is

@@ -327,13 +327,20 @@ void FSCCargoFx::Want(const FString& ShipEntity, const FString& Group)
     Contact(ShipEntity, Group, MinScale, MaxScale);
 }
 
+bool FSCCargoFx::IsPending(const FString& ShipEntity, const FString& Group) const
+{
+    const FPlayed* OnBox = Hits.Find(Group);
+    const FPlayed* OnShip = Contacts.Find(TPair<FString, FString>(ShipEntity, Group));
+    return (OnBox && OnBox->bPending) || (OnShip && OnShip->bPending);
+}
+
 UNiagaraSystem* FSCCargoFx::Hit(const FString& Group)
 {
     if (HitName.IsEmpty() || Group.IsEmpty()) return nullptr;
     // Known first: a prepared mapping answers without the archive.
     if (const FPlayed* Known = Hits.Find(Group)) return Known->System.Get();
     if (!Client) return nullptr;
-    Hits.Add(Group);
+    Hits.Add(Group).bPending = true;
     ResolvePlayed(HitName, Group, TEXT("hit"), [Group](FSCCargoFx& Self, FPlayed&& P) { Self.Hits.Add(Group, MoveTemp(P)); });
     return nullptr;
 }
@@ -349,9 +356,13 @@ UNiagaraSystem* FSCCargoFx::Contact(const FString& ShipEntity, const FString& Gr
         return Known->System.Get();
     }
     if (!Client) return nullptr;
-    Contacts.Add(Key);
+    Contacts.Add(Key).bPending = true;
     WithShipEffect(ShipEntity, [Key](FSCCargoFx& Self, const FString& CustomName) {
-        if (CustomName.IsEmpty()) return;
+        if (CustomName.IsEmpty())
+        {
+            Self.Contacts.Add(Key, FPlayed()); // the ship plays none
+            return;
+        }
         Self.ResolvePlayed(CustomName, Key.Value, *(TEXT("contact ship=") + Key.Key), [Key](FSCCargoFx& S, FPlayed&& P) { S.Contacts.Add(Key, MoveTemp(P)); });
     });
     return nullptr;
@@ -393,6 +404,7 @@ void FSCCargoFx::ResolvePlayed(const FString& CustomName, const FString& Group, 
         if (Entry.IsEmpty())
         {
             UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX %s custom=%s: no entry for surface group %s"), *What, *CustomName, *Group);
+            Done(*Self, FPlayed());
             return;
         }
         Self->Client->MaterialEffect(Entry, [Weak, CustomName, Group, What, Entry, Done](const FSCTextResult& R) {
@@ -413,8 +425,7 @@ void FSCCargoFx::ResolvePlayed(const FString& CustomName, const FString& Group, 
 
 void FSCCargoFx::WithMaterialEffects(TFunction<void()> Then)
 {
-    if (Xml == EXml::Ready) { Then(); return; }
-    if (Xml == EXml::Failed || !Client) return;
+    if (Xml == EXml::Ready || Xml == EXml::Failed) { Then(); return; }
     AfterXml.Add(MoveTemp(Then));
     if (Xml == EXml::Loading) return;
     Xml = EXml::Loading;
@@ -422,19 +433,18 @@ void FSCCargoFx::WithMaterialEffects(TFunction<void()> Then)
     Client->P4kReadXml(TEXT("Data/Libs/MaterialEffects/MaterialEffects.xml"), [Weak](const FSCTextResult& R) {
         TSharedPtr<FSCCargoFx> Self = Weak.Pin();
         if (!Self) return;
+        const bool bCustoms = R.bOK && FSCCargoFxMapping::ParseCustomEffects(R.Json, Self->Custom);
+        Self->Xml = bCustoms ? EXml::Ready : EXml::Failed;
         if (!R.bOK)
         {
-            Self->Xml = EXml::Failed;
-            Self->AfterXml.Reset();
             UE_LOG(LogSCCargoFx, Warning, TEXT("CARGO_FX MaterialEffects.xml: %s"), *R.Error.ToString());
-            return;
         }
-        const bool bCustoms = FSCCargoFxMapping::ParseCustomEffects(R.Json, Self->Custom);
-        Self->Xml = bCustoms ? EXml::Ready : EXml::Failed;
-        UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX MaterialEffects.xml custom_effects=%d%s"), Self->Custom.Num(), bCustoms ? TEXT("") : TEXT(" (no CustomEffects)"));
+        else
+        {
+            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX MaterialEffects.xml custom_effects=%d%s"), Self->Custom.Num(), bCustoms ? TEXT("") : TEXT(" (no CustomEffects)"));
+        }
         TArray<TFunction<void()>> Run = MoveTemp(Self->AfterXml);
-        if (Self->Xml == EXml::Ready)
-            for (TFunction<void()>& F : Run) F();
+        for (TFunction<void()>& F : Run) F();
     });
 }
 
@@ -448,6 +458,13 @@ void FSCCargoState::WantBoxEffects()
         if (const FSCCargoBoxLibrary::FEntry* E = Library.Find(Entity); E && E->State == FSCCargoBoxLibrary::EState::Ready)
             Fx->Want(Scenario.Ship, E->Occupancy.SurfaceGroup);
     for (const auto& [Id, Box] : Boxes) Fx->Want(Scenario.Ship, Box.Occupancy.SurfaceGroup); // one whose package is gone since
+}
+
+bool FSCCargoState::AwaitsBoxEffects(const FString& SurfaceGroup)
+{
+    if (!Fx) return Scenario.IsSet(); // they start once its tractor record is read and the archive has opened, or neither can
+    Fx->Want(Scenario.Ship, SurfaceGroup);
+    return Fx->IsPending(Scenario.Ship, SurfaceGroup);
 }
 
 FSCCargoFx* USCCargoSubsystem::GetFx() const

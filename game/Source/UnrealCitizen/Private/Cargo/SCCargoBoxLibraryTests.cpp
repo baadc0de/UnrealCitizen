@@ -224,6 +224,65 @@ bool FSCCargoBoxEffectsAheadTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+// The archive answers some frames after the question: a box that goes down loose waits for what it plays, and an answer that
+// fails, or an effect the data does not name, ends the wait too.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCCargoLooseBoxWaitsTest, "SCBridge.Cargo.BoxLibrary.LooseBoxWaitsForEffects", BoxLibraryTestFlags)
+bool FSCCargoLooseBoxWaitsTest::RunTest(const FString&)
+{
+    const FString Xml = TEXT("Data/Libs/MaterialEffects/MaterialEffects.xml"), ShipRecord = TEXT("EntityClassDefinition.Ship"), Entry = TEXT("lib:one");
+    const FString Table = TEXT("<MaterialEffects><CustomEffects><Effect name=\"Ship_Hit\"><SurfaceTypeGroup name=\"metal\" fx=\"lib:one\"/></Effect>")
+                          TEXT("<Effect name=\"Box_Hit\"><SurfaceTypeGroup name=\"metal\" fx=\"lib:one\"/></Effect></CustomEffects></MaterialEffects>");
+    AddExpectedError(TEXT("CARGO_FX MaterialEffects.xml: nothing named"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("CARGO_FX entry lib:one: nothing named"), EAutomationExpectedErrorFlags::Contains, 2); // the hit's and the contact's
+    struct FCase
+    {
+        const TCHAR* What;
+        bool bRecord, bTable, bEntry;
+        const TCHAR* Surface;
+        float MinScale; // of the contact, once known (1: none)
+    };
+    const FCase Cases[] = {{TEXT("all known"), true, true, true, TEXT("metal"), 3},      {TEXT("no ship record"), false, true, true, TEXT("metal"), 1},
+                           {TEXT("no table of effects"), true, false, true, TEXT("metal"), 1}, {TEXT("no entry"), true, true, false, TEXT("metal"), 1},
+                           {TEXT("a surface the table does not name"), true, true, true, TEXT("glass"), 1}};
+    for (const FCase& C : Cases)
+    {
+        const TSharedRef<FSCCargoTestArchive, ESPMode::ThreadSafe> Archive = MakeShared<FSCCargoTestArchive, ESPMode::ThreadSafe>();
+        Archive->bHold = true;
+        if (C.bRecord) Archive->Records.Add(ShipRecord, TEXT("{\"Components\": [{\"__type\": \"CollisionMFXEntityParams\", \"customEffect\": \"Ship_Hit\"}]}"));
+        if (C.bTable) Archive->Xml.Add(Xml, Table);
+        if (C.bEntry) Archive->Entries.Add(Entry, TEXT("{\"particles\": [{\"attributes\": {\"minscale\": \"3\", \"maxscale\": \"3\"}}]}"));
+        const FString What = FString(C.What) + TEXT(": ");
+        FSCCargoState State;
+        TestFalse(What + TEXT("without a setup nothing is waited for"), State.AwaitsBoxEffects(C.Surface));
+        State.Scenario.Path = TEXT("synthetic");
+        State.Scenario.Ship = TEXT("Ship");
+        State.Scenario.Drone.HitEffectName = TEXT("Box_Hit");
+        TestTrue(What + TEXT("waits for the effects to start"), State.AwaitsBoxEffects(C.Surface));
+        State.Fx = MakeShared<FSCCargoFx>();
+        State.Fx->Start(Archive, State.Scenario.Drone);
+        // Not known before the last answer is here; then it is, and stays so.
+        int32 Answers = 0;
+        while (State.AwaitsBoxEffects(C.Surface) && Archive->Release()) ++Answers;
+        TestFalse(What + TEXT("no answer is waited for that does not come"), State.AwaitsBoxEffects(C.Surface));
+        TestFalse(What + TEXT("... and none is still to come"), Archive->Release());
+        TestEqual(What + TEXT("one answer to each question"), Answers, Archive->Asked.Num());
+        TestTrue(What + TEXT("the ship's record and the table were asked for"), Archive->Asked.Contains(ShipRecord) && Archive->Asked.Contains(Xml));
+        float Min = 1, Max = 1;
+        State.Fx->Contact(TEXT("Ship"), C.Surface, Min, Max);
+        TestEqual(What + TEXT("the contact's scale at the first hit"), Min, C.MinScale);
+        TestEqual(What + TEXT("... with nothing asked again"), Archive->Asked.Num(), Answers);
+    }
+    // Without an archive there is nothing to wait for.
+    FSCCargoState State;
+    State.Scenario.Path = TEXT("synthetic");
+    State.Scenario.Ship = TEXT("Ship");
+    State.Scenario.Drone.HitEffectName = TEXT("Box_Hit");
+    State.Fx = MakeShared<FSCCargoFx>();
+    State.Fx->Start(nullptr, State.Scenario.Drone);
+    TestFalse(TEXT("no archive: nothing is waited for"), State.AwaitsBoxEffects(TEXT("metal")));
+    return !HasAnyErrors();
+}
+
 // The default order: one prepared box at a time, the next once the one before it is adopted or has failed.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCCargoBoxLibrarySerialTest, "SCBridge.Cargo.BoxLibrary.PreparedOneAtATime", BoxLibraryTestFlags)
 bool FSCCargoBoxLibrarySerialTest::RunTest(const FString&)

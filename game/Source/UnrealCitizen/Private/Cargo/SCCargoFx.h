@@ -47,6 +47,8 @@ public:
     /** Boxes of surface group Group will be here: what they can play is resolved ahead, so a first hit plays too (the
      *  tractor's on them, and theirs on the ship of ShipEntity; empty: no ship). */
     void Want(const FString& ShipEntity, const FString& Group);
+    /** Whether an answer of what Want asked is still to come (it always does: one that fails is "none"). */
+    bool IsPending(const FString& ShipEntity, const FString& Group) const;
     /** The tractor's hit on a box of surface group Group; null while it is being resolved (started on the first ask), when
      *  there is none, or for a box whose surface is not known (Group empty). */
     UNiagaraSystem* Hit(const FString& Group);
@@ -71,6 +73,7 @@ private:
     /** An effect as resolved (System null: being resolved, none, or not built here). */
     struct FPlayed
     {
+        bool bPending = false; // being resolved
         TStrongObjectPtr<UNiagaraSystem> System;
         float MinScale = 1, MaxScale = 1;
     };
@@ -86,10 +89,11 @@ private:
     };
     TMap<FString, FShipEffect> Ships; // by ship entity
 
+    /** Then once MaterialEffects.xml is read, or cannot be (Custom is empty then). Needs Client. */
     void WithMaterialEffects(TFunction<void()> Then);
     void WithShipEffect(const FString& ShipEntity, TFunction<void(FSCCargoFx&, const FString&)> Then);
     /** What custom effect CustomName plays on surface group Group, through MaterialEffects.xml and its FXLib entry, then
-     *  Done with it (System null: none). What: for the log. */
+     *  Done with it (System null: none), whatever fails on the way. What: for the log. */
     void ResolvePlayed(const FString& CustomName, const FString& Group, const TCHAR* What, TFunction<void(FSCCargoFx&, FPlayed&&)> Done);
     /** The built system of an effect reference (SCFxNames rule); null, logged once, when it is not built. */
     static UNiagaraSystem* Load(const FString& Reference, const TCHAR* What);
