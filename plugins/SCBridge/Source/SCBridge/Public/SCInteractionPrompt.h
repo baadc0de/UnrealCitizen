@@ -17,7 +17,7 @@ struct SCBRIDGE_API FSCInteractionPrompt
 {
     /** What the prompt is for (the selection is kept while it stays the same). Empty: nothing to interact with. */
     FString Key;
-    /** The thing's name when the data names it (a door), else empty. */
+    /** The thing's name when the data names it (a door), what a button without a caption is for (a pad's lights), else empty. */
     FString Title;
     TArray<FSCPromptOption> Options;
     int32 Selected = 0;
