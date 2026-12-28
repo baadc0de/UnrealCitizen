@@ -621,6 +621,12 @@ FVector ASCFirstPersonCharacter::InteractionOrigin() const
     // Third person: reach from the character's eye (camera joint) along its view, not from the orbit camera.
     return Body && Body->HasBody() && Body->IsThirdPerson() ? Body->HeadLocation() : Camera->GetComponentLocation();
 }
+void ASCFirstPersonCharacter::OnJumped_Implementation()
+{
+    Super::OnJumped_Implementation();
+    if (Body && !bNoclip) Body->PlayJumpTakeoff();
+}
+
 void ASCFirstPersonCharacter::Landed(const FHitResult& Hit)
 {
     if (Body && JumpCurrentCount > 0 && !bNoclip)

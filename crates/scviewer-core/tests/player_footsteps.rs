@@ -45,6 +45,7 @@ fn check_kit(session: &Session, loadout: Option<&str>, equipped: bool) -> String
     assert!(steps["heightThreshold"].as_f64().unwrap() > 0.0);
     assert_eq!(steps["footBones"].as_array().unwrap().len(), 2);
     assert_eq!(steps["velocityRTPCName"], "Footstep_Speed");
+    assert_eq!(steps["playerViewRotationRTPCName"], "Character_Rotation_Z");
     let surfaces = steps["surfaceMap"]["audioSurfaces"].as_array().unwrap();
     assert!(surfaces.len() >= 36, "{surfaces:?}");
     let carpet = surfaces.iter().find(|r| r["surfaceType"] == "carpet").unwrap();
@@ -72,9 +73,11 @@ fn check_kit(session: &Session, loadout: Option<&str>, equipped: bool) -> String
     let fallback_heel = fallback_row["heelLandAudioTrigger"].as_str().unwrap();
     assert_eq!(audio["triggers"][fallback_heel]["status"], "playable");
     let landing = steps["jump_landings"].as_array().unwrap().iter().find(|row| row["min_speed"] == 0.0).unwrap();
-    for view in ["first_person", "third_person"] {
-        let trigger = landing[view]["trigger"].as_str().unwrap();
-        assert_eq!(audio["triggers"][trigger]["status"], "playable", "{trigger}");
+    for source in [landing, &steps["jump_takeoff"]] {
+        for view in ["first_person", "third_person"] {
+            let trigger = source[view]["trigger"].as_str().unwrap();
+            assert_eq!(audio["triggers"][trigger]["status"], "playable", "{trigger}");
+        }
     }
     steps["definition"].as_str().unwrap().to_owned()
 }

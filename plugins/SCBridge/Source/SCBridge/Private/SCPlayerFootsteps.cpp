@@ -15,6 +15,17 @@ FSCFootstepTriggers Triggers(const FJsonObject& O)
 {
     return {String(O, TEXT("heelLandAudioTrigger")), String(O, TEXT("footLiftAudioTrigger"))};
 }
+
+FSCJumpViewSounds JumpSounds(const FJsonObject& O)
+{
+    auto ReadView = [&O](const TCHAR* Field) -> FSCJumpViewSounds::FSound
+    {
+        const TSharedPtr<FJsonObject>* View;
+        if (!O.TryGetObjectField(Field, View)) return {};
+        return {String(**View, TEXT("trigger")), FName(*String(**View, TEXT("bone")))};
+    };
+    return {ReadView(TEXT("first_person")), ReadView(TEXT("third_person"))};
+}
 }
 
 FArchive& operator<<(FArchive& Ar, FSCFootstepTriggers& Triggers)
@@ -22,10 +33,14 @@ FArchive& operator<<(FArchive& Ar, FSCFootstepTriggers& Triggers)
     return Ar << Triggers.Down << Triggers.Up;
 }
 
+FArchive& operator<<(FArchive& Ar, FSCJumpViewSounds& Sounds)
+{
+    return Ar << Sounds.FirstPerson.Trigger << Sounds.FirstPerson.Bone << Sounds.ThirdPerson.Trigger << Sounds.ThirdPerson.Bone;
+}
+
 FArchive& operator<<(FArchive& Ar, FSCJumpLandingSound& Landing)
 {
-    return Ar << Landing.MinSpeed << Landing.FirstPerson.Trigger << Landing.FirstPerson.Bone
-              << Landing.ThirdPerson.Trigger << Landing.ThirdPerson.Bone;
+    return Ar << Landing.MinSpeed << Landing.Sounds;
 }
 
 bool FSCFootstepDefinition::Parse(const TSharedPtr<FJsonObject>& Object, FSCFootstepDefinition& Out)
@@ -35,6 +50,7 @@ bool FSCFootstepDefinition::Parse(const TSharedPtr<FJsonObject>& Object, FSCFoot
     Out.Name = String(*Object, TEXT("definition"));
     Out.DefaultSurface = FName(*String(*Object, TEXT("default_surface")));
     Out.SpeedParameter = String(*Object, TEXT("velocityRTPCName"));
+    Out.ViewRotationParameter = String(*Object, TEXT("playerViewRotationRTPCName"));
     if (Out.Name.IsEmpty() || Out.DefaultSurface.IsNone() ||
         !Object->TryGetNumberField(TEXT("footMovementThreshold"), Out.MovementCm) || Out.MovementCm <= 0 ||
         !Object->TryGetNumberField(TEXT("footRotationThreshold"), Out.RotationRadians) || Out.RotationRadians < 0 ||
@@ -78,33 +94,39 @@ bool FSCFootstepDefinition::Parse(const TSharedPtr<FJsonObject>& Object, FSCFoot
                 Out.Parameters.Add(Name, ValueAtPost);
         }
     Out.Footwear = Triggers(*Object);
+    const TSharedPtr<FJsonObject>* Takeoff;
+    if (Object->TryGetObjectField(TEXT("jump_takeoff"), Takeoff)) Out.JumpTakeoff = JumpSounds(**Takeoff);
     if (Object->TryGetArrayField(TEXT("jump_landings"), Rows))
         for (const auto& Value : *Rows)
         {
             const auto Row = Value->AsObject();
             FSCJumpLandingSound Landing;
             if (!Row || !Row->TryGetNumberField(TEXT("min_speed"), Landing.MinSpeed)) return false;
-            auto ReadSound = [&](const TCHAR* Field, FSCJumpLandingSound::FSound& Sound)
-            {
-                const TSharedPtr<FJsonObject>* View;
-                if (!Row->TryGetObjectField(Field, View)) return;
-                Sound.Trigger = String(**View, TEXT("trigger"));
-                Sound.Bone = FName(*String(**View, TEXT("bone")));
-            };
-            ReadSound(TEXT("first_person"), Landing.FirstPerson);
-            ReadSound(TEXT("third_person"), Landing.ThirdPerson);
+            Landing.Sounds = JumpSounds(*Row);
             Out.JumpLandings.Add(MoveTemp(Landing));
         }
     Out.JumpLandings.StableSort([](const auto& A, const auto& B) { return A.MinSpeed > B.MinSpeed; });
     return true;
 }
 
+void FSCFootstepDefinition::SetPoseParameters(TMap<FString, float>& Post, bool bLocalPlayer, bool bFirstPerson,
+                                               bool bCrouched, float YawRate) const
+{
+    // StarCitizen.exe 4.10.201.48085 sub_14626a220 writes the local view values. Other bodies use the bank default.
+    Post.Add(TEXT("SC_Local_Perspective"), bLocalPlayer ? (bFirstPerson ? 1.f : 2.f) : 0.f);
+    // Actor_Stance takes the stance enum directly (sub_145af9200).
+    Post.Add(TEXT("Actor_Stance"), bCrouched ? 2.f : 1.f);
+    if (!ViewRotationParameter.IsEmpty())
+        Post.Add(ViewRotationParameter, FMath::RadiansToDegrees(FMath::Abs(YawRate)));
+}
+
 FArchive& operator<<(FArchive& Ar, FSCFootstepDefinition& Definition)
 {
-    return Ar << Definition.Name << Definition.SpeedParameter << Definition.Bones << Definition.DefaultSurface
+    return Ar << Definition.Name << Definition.SpeedParameter << Definition.ViewRotationParameter
+              << Definition.Bones << Definition.DefaultSurface
               << Definition.MovementCm << Definition.RotationRadians << Definition.RelativeSpeed << Definition.HeightCm
               << Definition.SpeedMin << Definition.SpeedMax << Definition.Footwear << Definition.Surfaces
-              << Definition.Parameters << Definition.JumpLandings;
+              << Definition.Parameters << Definition.JumpTakeoff << Definition.JumpLandings;
 }
 
 ESCFootContact FSCFootContact::Advance(const FSCFootstepDefinition& D, const FTransform& Foot, const FVector& Direction, bool bWalking)

@@ -118,7 +118,8 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
 
     USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this);
     const float DistanceOverride = CVarFootstepListenerDistance.GetValueOnGameThread();
-    const bool bListenerBody = DistanceOverride < 0 && C->IsPlayerControlled() && C->IsLocallyControlled();
+    const bool bLocalPlayer = C->IsPlayerControlled() && C->IsLocallyControlled();
+    const bool bListenerBody = DistanceOverride < 0 && bLocalPlayer;
     auto OutOfRange = [&]
     {
         if (bListenerBody || FootstepRadiusCm < 0) return false;
@@ -179,6 +180,7 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
                 Place.Offset = Floor->GetComponentTransform().InverseTransformPosition(Place.World);
             }
         Place.Parameters = D.Parameters;
+        D.SetPoseParameters(Place.Parameters, bLocalPlayer, Input.bFirstPerson, Input.bCrouched, Input.YawRate);
         if (!D.SpeedParameter.IsEmpty())
             Place.Parameters.Add(D.SpeedParameter, FMath::Clamp(Speed, D.SpeedMin, D.SpeedMax));
         // The walking banks also use the actor's normalized locomotion speed. Their zero-speed gain is silence.
@@ -197,29 +199,44 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
         const int32 FootwearPost = Footwear.IsEmpty() ? INDEX_NONE : Audio->Post(*Scene, Footwear, Place);
         const int32 SurfacePost = SurfaceTrigger.IsEmpty() || SurfaceTrigger == Footwear ? INDEX_NONE : Audio->Post(*Scene, SurfaceTrigger, Place);
         if (Logging && (!SurfaceTrigger.IsEmpty() || !Footwear.IsEmpty()))
-            UE_LOGF(LogSCFootsteps, Display, "FOOTSTEP t=%.4f foot=%ls kind=%ls surface=%ls trigger=%ls footwear=%ls posted=%d z_cm=%.2f world_z_cm=%.2f actor_speed=%.4f emitter_error_cm=%.2f source_surface=%ls fallback=%d",
+            UE_LOGF(LogSCFootsteps, Display, "FOOTSTEP t=%.4f foot=%ls kind=%ls surface=%ls trigger=%ls footwear=%ls posted=%d z_cm=%.2f world_z_cm=%.2f actor_speed=%.4f emitter_error_cm=%.2f source_surface=%ls fallback=%d stance=%.0f perspective=%.0f view_yaw_deg_s=%.2f",
                     GetWorld()->GetTimeSeconds(), *D.Bones[I].ToString(), bPlant ? TEXT("land") : TEXT("lift"), *SoundType.ToString(),
                     *SurfaceTrigger, *Footwear, int32(FootwearPost != INDEX_NONE || SurfacePost != INDEX_NONE), Local.GetLocation().Z, World.Z,
                     Place.Parameters.FindRef(TEXT("Actor_Speed")), FVector::Distance(World, Place.World),
-                    *FloorType.ToString(), int32(FloorType != SoundType));
+                    *FloorType.ToString(), int32(FloorType != SoundType), Place.Parameters.FindRef(TEXT("Actor_Stance")),
+                    Place.Parameters.FindRef(TEXT("SC_Local_Perspective")), Place.Parameters.FindRef(D.ViewRotationParameter));
     }
+}
+
+void USCPlayerBodyComponent::PlayJumpTakeoff() const
+{
+    if (Data) PlayJumpSound(Data->Footsteps.JumpTakeoff, Character()->GetActorLocation(), {});
 }
 
 void USCPlayerBodyComponent::PlayJumpLanding(const FHitResult& Hit, float Speed) const
 {
-    if (!Data || !Kit || !Leader || SeatClip) return;
+    if (!Data) return;
     const auto* Landing = Data->Footsteps.JumpLandings.FindByPredicate([Speed](const auto& Row) { return Speed >= Row.MinSpeed; });
-    if (!Landing) return;
-    const auto& Sound = bThirdPerson ? Landing->ThirdPerson : Landing->FirstPerson;
+    if (Landing) PlayJumpSound(Landing->Sounds, Hit.ImpactPoint, Speed);
+}
+
+void USCPlayerBodyComponent::PlayJumpSound(const FSCJumpViewSounds& Sounds, const FVector& Position, TOptional<float> LandingSpeed) const
+{
+    if (!Kit || !Leader || SeatClip) return;
+    const ASCFirstPersonCharacter* C = Character();
+    const bool bLocalPlayer = C->IsPlayerControlled() && C->IsLocallyControlled();
+    const auto& Sound = bLocalPlayer && !bThirdPerson ? Sounds.FirstPerson : Sounds.ThirdPerson;
     if (Sound.Trigger.IsEmpty()) return;
     USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this);
     const TSharedPtr<FSCAudioScene> Scene = Audio ? Audio->SceneOf(Kit) : nullptr;
     if (!Scene || Audio->bMuted) return;
     FSCAudioPlace Place;
-    Place.World = Hit.ImpactPoint;
-    Place.Label = TEXT("jump landing");
-    if (Scene->Manifest.RtpcDefaults.Contains(TEXT("Actor_Landing_Speed")))
-        Place.Parameters.Add(TEXT("Actor_Landing_Speed"), Speed);
+    const FSCFootstepDefinition& D = Data->Footsteps;
+    Place.World = Position;
+    Place.Label = LandingSpeed ? TEXT("jump landing") : TEXT("jump takeoff");
+    D.SetPoseParameters(Place.Parameters, bLocalPlayer, !bThirdPerson, C->bIsCrouched, LookRate.X);
+    if (LandingSpeed && Scene->Manifest.RtpcDefaults.Contains(TEXT("Actor_Landing_Speed")))
+        Place.Parameters.Add(TEXT("Actor_Landing_Speed"), LandingSpeed.GetValue());
     if (Leader->DoesSocketExist(Sound.Bone))
     {
         Place.Attach = Leader;
@@ -227,6 +244,9 @@ void USCPlayerBodyComponent::PlayJumpLanding(const FHitResult& Hit, float Speed)
     }
     const int32 Posted = Audio->Post(*Scene, Sound.Trigger, Place);
     if (CVarFootstepLog.GetValueOnGameThread())
-        UE_LOGF(LogSCFootsteps, Display, "JUMP_LAND t=%.4f speed_mps=%.3f trigger=%ls posted=%d",
-                GetWorld()->GetTimeSeconds(), Speed, *Sound.Trigger, int32(Posted != INDEX_NONE));
+        UE_LOGF(LogSCFootsteps, Display, "%ls t=%.4f speed_mps=%.3f trigger=%ls posted=%d stance=%.0f perspective=%.0f view_yaw_deg_s=%.2f",
+                LandingSpeed ? TEXT("JUMP_LAND") : TEXT("JUMP_TAKEOFF"), GetWorld()->GetTimeSeconds(),
+                LandingSpeed.Get(0.f), *Sound.Trigger, int32(Posted != INDEX_NONE),
+                Place.Parameters.FindRef(TEXT("Actor_Stance")), Place.Parameters.FindRef(TEXT("SC_Local_Perspective")),
+                Place.Parameters.FindRef(D.ViewRotationParameter));
 }

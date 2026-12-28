@@ -162,7 +162,7 @@ That is 164 distinct triggers. The `_default` and `_emergency` light-state layer
   1. Footwear: worn armour `SCItemSuitArmorParams.automaticFootstepDef` (undersuits → `armor_boot_undersuit_default`),
      else `Player.baseFootstepDef` (`barefoot`).
   2. That points to a `FoleyFootstepDefinition` (29 records). It holds:
-     - `velocityRTPCName Footstep_Speed`;
+     - `velocityRTPCName Footstep_Speed` and `playerViewRotationRTPCName Character_Rotation_Z`;
      - detection thresholds `footMovementThreshold 0.01`, `footRotationThreshold 10`, `heightThreshold 0.3`;
      - user RTPCs;
      - `surfaceMap.audioSurfaces[]`: 36 surface types, each `surfaceType` → `heelLandAudioTrigger` /
@@ -172,6 +172,13 @@ That is 164 distinct triggers. The `_default` and `_emergency` light-state layer
      lookup uses `mat_default` for an empty type (StarCitizen.exe 4.10.201.48085 sub_146e750e0). Footstep foley
      uses the definition's `metal_dense` row for an untyped hit or a type with no matching foley row
      (sub_145afcd70, sub_145b2a080).
+  4. Steps, jump takeoff and jump landing post `Actor_Stance` as 1 standing or 2 crouched (sub_145af9200 and sub_141e6f940).
+     The named rotation RTPC takes absolute view yaw rate in degrees per second (sub_145b2c940, sub_145b2a080).
+     The local view uses `SC_Local_Perspective` 1 in first person and 2 in third person (sub_146282c00,
+     sub_14626a220). The local-player writer covers the two local views. Remote posts use the bank default of 0.
+     The banks open different layers at each value.
+     Heavy boots include layers authored near silence, and the surface lift layers gated by yaw rate are silent
+     during a straight walk.
 - **Flashlight.** `SCItemFlashlightParams.Light_On_SFX` / `Light_Off_SFX`: helmets use
   `Play_CGHL_Spacesuit_Helmet_Light_On/Off`; the weapon attachment uses `Play_WPFA_Attachments_Flashlight_On/Off/Loop`.
 - **Weapon** `behr_rifle_ballistic_01`:
@@ -386,7 +393,7 @@ Each clip `sources[]` entry gets `audio_events[]`:
 Layer-1 `CACHE_FORMAT_VERSION` bumps.
 
 The player kit's `player.footsteps` holds the active DataCore definition, the equipped item's name (null for
-the player fallback), resolved foot joint names and the archive's default surface. Its footwear, surface and jump landing
+the player fallback), resolved foot joint names and the foley fallback surface. Its footwear, surface and jump
 triggers are resolved with the other player sounds. The export log names unresolved triggers and counts new
 Ogg payload bytes. Collision surfaces use their original indices through to the collision mesh, including
 submaterials removed from the render mesh. Prepared materials carry the surface name as a physical material,

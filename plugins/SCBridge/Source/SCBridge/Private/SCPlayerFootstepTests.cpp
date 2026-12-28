@@ -5,6 +5,7 @@
 #include "SCPlayerKitData.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
@@ -164,6 +165,58 @@ bool FSCPlayerFootstepSurfaces::RunTest(const FString&)
     TSharedPtr<const FSCPlayerClipMap> Clips;
     if (TestTrue(TEXT("prepared kit round trip"), USCPlayerKitData::ReadPayload(USCPlayerKitData::Version, Bytes, Read, Clips)))
         TestEqual(TEXT("prepared kit keeps the surface trigger"), Read->Footsteps.Surfaces.FindChecked(Types[1]).Down, FString(TEXT("right_down")));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerFootstepParameters, "SCBridge.Audio.StepParameters",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCPlayerFootstepParameters::RunTest(const FString&)
+{
+    const auto Object = MakeShared<FJsonObject>();
+    Object->SetStringField(TEXT("definition"), TEXT("test_footwear"));
+    Object->SetStringField(TEXT("default_surface"), TEXT("test_default"));
+    Object->SetStringField(TEXT("playerViewRotationRTPCName"), TEXT("authored_yaw_rate"));
+    Object->SetNumberField(TEXT("footMovementThreshold"), 0.01);
+    Object->SetNumberField(TEXT("footRotationThreshold"), 10.);
+    Object->SetNumberField(TEXT("relativeSpeedThreshold"), 0.01);
+    Object->SetNumberField(TEXT("heightThreshold"), 0.3);
+    Object->SetNumberField(TEXT("velocityRTPCMinimum"), 0.);
+    Object->SetNumberField(TEXT("velocityRTPCMaximum"), 5.);
+    Object->SetArrayField(TEXT("footBones"), {MakeShared<FJsonValueString>(TEXT("a")), MakeShared<FJsonValueString>(TEXT("b"))});
+    const auto SurfaceMap = MakeShared<FJsonObject>();
+    SurfaceMap->SetArrayField(TEXT("audioSurfaces"), {});
+    Object->SetObjectField(TEXT("surfaceMap"), SurfaceMap);
+    const auto Takeoff = MakeShared<FJsonObject>();
+    const auto TakeoffSound = MakeShared<FJsonObject>();
+    TakeoffSound->SetStringField(TEXT("trigger"), TEXT("authored_jump"));
+    TakeoffSound->SetStringField(TEXT("bone"), TEXT("spine"));
+    Takeoff->SetObjectField(TEXT("first_person"), TakeoffSound);
+    Object->SetObjectField(TEXT("jump_takeoff"), Takeoff);
+
+    FSCPlayerKit Kit;
+    if (!TestTrue(TEXT("parse authored pose parameter"), FSCFootstepDefinition::Parse(Object, Kit.Footsteps))) return false;
+    TArray<uint8> Bytes;
+    USCPlayerKitData::WritePayload(Kit, {}, Bytes);
+    TSharedPtr<const FSCPlayerKit> Read;
+    TSharedPtr<const FSCPlayerClipMap> Clips;
+    if (!TestTrue(TEXT("prepared kit round trip"), USCPlayerKitData::ReadPayload(USCPlayerKitData::Version, Bytes, Read, Clips))) return false;
+    TestEqual(TEXT("prepared kit retains the authored rotation parameter name"), Read->Footsteps.ViewRotationParameter, FString(TEXT("authored_yaw_rate")));
+    TestEqual(TEXT("prepared kit retains the jump cue"), Read->Footsteps.JumpTakeoff.FirstPerson.Trigger, FString(TEXT("authored_jump")));
+
+    const auto CheckPost = [&](bool bLocal, bool bFirstPerson, bool bCrouched, float YawRate, float Perspective, float Stance, float Rotation)
+    {
+        TMap<FString, float> Parameters{{TEXT("other"), 0.5f}};
+        Read->Footsteps.SetPoseParameters(Parameters, bLocal, bFirstPerson, bCrouched, YawRate);
+        TestEqual(TEXT("post carries the perspective"), Parameters.FindRef(TEXT("SC_Local_Perspective")), Perspective);
+        TestEqual(TEXT("post carries the stance"), Parameters.FindRef(TEXT("Actor_Stance")), Stance);
+        const float* ActualRotation = Parameters.Find(TEXT("authored_yaw_rate"));
+        TestTrue(TEXT("post carries the absolute view yaw rate in degrees per second"), ActualRotation && FMath::IsNearlyEqual(*ActualRotation, Rotation));
+        TestEqual(TEXT("other post parameters retain their values"), Parameters.FindRef(TEXT("other")), 0.5f);
+    };
+    CheckPost(true, true, false, 0.f, 1.f, 1.f, 0.f);
+    CheckPost(true, false, true, -UE_HALF_PI, 2.f, 2.f, 90.f);
+    CheckPost(false, true, false, UE_HALF_PI, 0.f, 1.f, 90.f);
     return !HasAnyErrors();
 }
 

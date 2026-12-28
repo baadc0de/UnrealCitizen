@@ -71,6 +71,7 @@ public:
     const FSCPlayerAnimator& GetAnimator() const { return Animator; }
     const FString& Gender() const { return Data->Gender; }
     void SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees);
+    void PlayJumpTakeoff() const;
     void PlayJumpLanding(const FHitResult& Hit, float Speed) const;
     FTransform BodyFrame() const;
     FString HUDLine() const;
@@ -146,6 +147,7 @@ private:
     bool IsHairOnly(const USCRigComponent* Rig) const;
     FSCAnimatorInput MakeInput(float DeltaSeconds) const;
     void StepSounds(const FSCAnimatorInput& Input);
+    void PlayJumpSound(const FSCJumpViewSounds& Sounds, const FVector& Position, TOptional<float> LandingSpeed) const;
     /** Leader pose -> leader-pose followers and pose-copy followers (after the aim correction). */
     void PropagatePose();
     /** Moves the weapon on its way to the eye or back. */
