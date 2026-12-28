@@ -3,6 +3,7 @@
 // vehicle keeps it (ASCVehicle::Manifest, saved with a prepared level). Split from SCPackageReader.h.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCClipCatalog.h"
 #include "Cargo/SCCargoTypes.h"
 #include "SCInteractionRecords.h"
 #include "SCLadderRecords.h"
@@ -380,6 +381,8 @@ struct SCBRIDGE_API FSCSceneManifest
     UPROPERTY(BlueprintReadOnly) TArray<FSCPalette> Palettes;
     UPROPERTY(BlueprintReadOnly) TArray<FSCPaintVariant> Paints;
     UPROPERTY(BlueprintReadOnly) TArray<FSCClipRecord> Clips;
+    // Import staging. The vehicle's clip catalogue keeps these with the prepared level.
+    TArray<FSCClipFragment> SoundOnlyFragments;
     UPROPERTY(BlueprintReadOnly) FSCEngineGlow EngineGlow;
     UPROPERTY() TMap<int32, FSCLightStyleWaveform> LightStyles;
     UPROPERTY(BlueprintReadOnly) FString ContentHash;

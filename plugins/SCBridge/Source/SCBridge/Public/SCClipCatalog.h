@@ -30,6 +30,8 @@ struct SCBRIDGE_API FSCClipFragment
     UPROPERTY(BlueprintReadOnly) TArray<FName> Contexts;
     UPROPERTY(BlueprintReadOnly) TArray<FName> AnimationNames;
     UPROPERTY(BlueprintReadOnly) FString OptionId;
+    // A sound-only option's owning item. Empty means the package root's controller.
+    UPROPERTY() FString Owner;
     UPROPERTY(BlueprintReadOnly) float OptionWeight = 1;
     UPROPERTY(BlueprintReadOnly) float Speed = 1;
     UPROPERTY(BlueprintReadOnly) TArray<FSCFragmentSound> Sounds;
@@ -97,6 +99,7 @@ class SCBRIDGE_API USCClipCatalog : public UDataAsset
     GENERATED_BODY()
 public:
     UPROPERTY(BlueprintReadOnly, Category = "SC") TArray<FSCImportedClip> Clips;
+    UPROPERTY() TArray<FSCClipFragment> SoundOnlyFragments;
     /** The vehicle's root rig mesh (the manifest root's, built whether or not it was placed): the skeleton of its clips
      *  without receiving bones (FSCAnimImporter::Finalize); Keep as assets builds them on it. Null without a root rig. */
     UPROPERTY(BlueprintReadOnly, Category = "SC") TObjectPtr<USkeletalMesh> RootMesh;
