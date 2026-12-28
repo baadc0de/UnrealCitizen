@@ -59,14 +59,27 @@ try {
     Start-Sleep 2
 
     C 'sc.Ladder.List'
-    C 'sc.FP.Teleport 175 -700 -887'
+    [void](C 'sc.FP.Noclip 1')
+    C 'sc.FP.Place 175 -700 -783'
     [void](C 'sc.FP.Look 0 0')
+    C 'sc.FP.Noclip 0'
     Mark 'ladder'
-    C 'sc.FP.Interact'
-    Start-Sleep 5
-    C 'sc.Ladder.State'
-    Walk 7
-    C 'sc.Ladder.State'
+    $climbing = $false
+    for ($attempt = 0; $attempt -lt 3; ++$attempt) {
+        C 'sc.FP.Interact'
+        Start-Sleep 2
+        $status = C 'sc.Ladder.State'
+        $status
+        if ($status -match 'state=(climb|mount_)') { $climbing = $true; break }
+    }
+    if ($climbing) {
+        Walk 7
+        $status = C 'sc.Ladder.State'
+        $status
+        if ($status -match 'state=climb') { C 'sc.FP.Interact' }
+    } else {
+        Write-Warning 'The player could not mount the C2 ladder'
+    }
 
     C 'sc.FP.Teleport -300 -450 -150'
     [void](C 'sc.FP.Look 0 0')
@@ -82,7 +95,9 @@ try {
     Start-Sleep 2
 
     C 'sc.FP.Spawn hangar:0'
-    [void](C 'sc.FP.Look 0 0')
+    # Run across the bay behind the ship.
+    C 'sc.FP.Teleport -7000 0 -1498'
+    [void](C 'sc.FP.Look 180 0')
     [void](C 'sc.Player.View tp')
     Mark 'hangar_run'
     Walk 3 1
