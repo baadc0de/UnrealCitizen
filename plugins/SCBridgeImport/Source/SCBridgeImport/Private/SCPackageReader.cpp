@@ -475,6 +475,8 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         };
         bool bDriver = false;
         if ((*Data)->TryGetBoolField(TEXT("can_drive"), bDriver)) Seat.Role = bDriver ? ESCSeatRole::Driver : ESCSeatRole::Crew;
+        else if (Instance.ItemType == TEXT("TurretBase") || Instance.ItemType == TEXT("UtilityTurret"))
+            Seat.Role = ESCSeatRole::Crew;
         Seat.ClassTag = String(*Data, TEXT("class_tag"));
         Seat.TransitionTemplate = String(*Data, TEXT("transition_template"));
         Seat.ControlTemplate = String(*Data, TEXT("control_template"));
@@ -487,17 +489,23 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
             bool bValidate = false;
             if ((*Sub)->TryGetBoolField(TEXT("validate_exit"), bValidate)) Seat.ValidateExit = bValidate;
         }
+        bool bLookIdle = false;
         for (const auto& Value : ReaderArray(*Data, TEXT("user_fragments")))
         {
             const FReaderObject Fragment = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
             if (!Fragment) continue;
             bool bLook = false;
             Fragment->TryGetBoolField(TEXT("look_layer"), bLook);
-            if (bLook) continue;
+            if (bLook)
+            {
+                bLookIdle |= Name(Fragment, TEXT("state")) == TEXT("Idle");
+                continue;
+            }
             FSCSeatAction Action = BodyAction(Fragment);
             // One without a clip plays nothing; which states may do that is the seat runtime's rule (RouteActions).
             if (!Action.State.IsNone()) Seat.Actions.Add(MoveTemp(Action));
         }
+        Seat.bLookOnlyIdle = bLookIdle && !Seat.Actions.ContainsByPredicate([](const FSCSeatAction& Action) { return Action.State == TEXT("Idle"); });
         Instance.Seat = MoveTemp(Seat);
     }
     if (!Object || !Object->TryGetObjectField(TEXT("seat_access"), Data)) return;
@@ -508,6 +516,7 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         Result.Interaction = FName(*String(*Step, TEXT("interaction")));
         Result.FragmentTags = String(*Step, TEXT("fragment_tags"));
         Result.SkipState = FName(*String(*Step, TEXT("skip_state")));
+        (*Step)->TryGetBoolField(TEXT("interior"), Result.bInterior);
         if (const FReaderObject* Attachment; (*Step)->TryGetObjectField(TEXT("attachment"), Attachment))
             Result.Attachment = FName(*String(*Attachment, TEXT("bone")));
     };
@@ -555,9 +564,12 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         for (const auto& Link : ReaderArray(O, TEXT("linked_gateways")))
         {
             const FReaderObject L = Link && Link->Type == EJson::Object ? Link->AsObject() : nullptr;
-            const FSCSeatGateway* Definition = L ? Gateways.Find(FName(*String(L, TEXT("gateway")))) : nullptr;
+            const FName GatewayName(*String(L, TEXT("gateway")));
+            const FSCSeatGateway* Definition = Gateways.Find(GatewayName);
             if (!Definition || Definition->OpenTag.IsNone() || Definition->CloseTag.IsNone())
             {
+                UE_LOG(LogTemp, Display, TEXT("SEAT_GATEWAY_SEQUENCE_UNSUPPORTED entrance=\"%s\" gateway=%s reason=missing_definition_or_tags"),
+                    *Entrance.Name, *GatewayName.ToString());
                 Entrance.bUnsupportedSequence = true;
                 break;
             }
@@ -565,10 +577,17 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
             bool bSync = false, bOneWay = false;
             L->TryGetBoolField(TEXT("sync_to_entrance"), bSync);
             L->TryGetBoolField(TEXT("one_way"), bOneWay);
-            if (bSync || bOneWay || !L->TryGetObjectField(TEXT("open"), Open) || !L->TryGetObjectField(TEXT("close"), Close) ||
-                !String(*Open, TEXT("dependency")).Equals(TEXT("Never"), ESearchCase::IgnoreCase) ||
-                !String(*Close, TEXT("dependency")).Equals(TEXT("Never"), ESearchCase::IgnoreCase))
+            L->TryGetObjectField(TEXT("open"), Open);
+            L->TryGetObjectField(TEXT("close"), Close);
+            const FName OpenDependency(*String(Open ? *Open : nullptr, TEXT("dependency")));
+            const FName CloseDependency(*String(Close ? *Close : nullptr, TEXT("dependency")));
+            // The viewer already waits for every opening gateway before traversing it, in either direction.
+            const bool bOpenDependency = OpenDependency == TEXT("Never") || OpenDependency == TEXT("Enter") ||
+                OpenDependency == TEXT("Exit") || OpenDependency == TEXT("Always");
+            if (bSync || bOneWay || !bOpenDependency || CloseDependency != TEXT("Never"))
             {
+                UE_LOG(LogTemp, Display, TEXT("SEAT_GATEWAY_SEQUENCE_UNSUPPORTED entrance=\"%s\" gateway=%s sync_to_entrance=%d one_way=%d open_dependency=%s close_dependency=%s"),
+                    *Entrance.Name, *GatewayName.ToString(), bSync, bOneWay, *OpenDependency.ToString(), *CloseDependency.ToString());
                 Entrance.bUnsupportedSequence = true;
                 break;
             }
