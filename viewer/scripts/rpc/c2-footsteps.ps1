@@ -141,6 +141,9 @@ try {
     Start-Sleep 1
 
     ToHold
+    Mark 'hold_run'
+    Walk 2 1
+    ToHold
     Mark 'moving_ship_standing'
     Offsets 2
     Mark 'moving_ship_walking'
@@ -224,6 +227,7 @@ try {
     C 'sc.FP.Teleport -7000 0 -1498'
     [void](C 'sc.FP.Look 180 0')
     [void](C 'sc.Player.View tp')
+    C 'sc.Player.State'
     Mark 'hangar_run'
     Walk 3 1
     Mark 'end'
