@@ -23,6 +23,11 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
+#if WITH_EDITOR
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#endif
 #include "MaterialShared.h"
 #include "StaticMeshResources.h"
 #include "Dom/JsonObject.h"
@@ -135,10 +140,16 @@ FMemorySource ProjectedDecalPackage()
         ]}]})"));
     Source.Add(TEXT("projected.json"), TEXT(R"({"version":2,"submaterials":[{
         "submaterial_name":"Fixture","shader_family":"Decal","shader":"Decal",
-        "authored_attributes":[{"name":"Diffuse","value":"0.2,0.3,0.4"},{"name":"Opacity","value":"0.8"}],
-        "public_params":{"AlphaFalloff":2,"AngleFadeThreshold":0.55,"ColorBlendFactor":0.7},
-        "declared_param_defaults":{"AlbedoBlendMode":[0],"ObjectTypeCullMask":[0],"IndoorCull":[0]},
-        "texture_slots":[{"role":"base_color","export_path":"pixel.png"}]
+        "decoded_feature_flags":{"tokens":["NORMAL_MAP"]},
+        "authored_attributes":[{"name":"Diffuse","value":"1,1,1"},{"name":"Opacity","value":"0.88999999"},
+                               {"name":"Shininess","value":"255"},{"name":"StringGenMask","value":"%NORMAL_MAP"}],
+        "public_params":{"AlphaFalloff":2,"AngleFadeThreshold":0.55000001,"ColorBlendFactor":1,
+                         "NormalBlendFactor":1,"GlossySpecularBlendFactor":1},
+        "declared_param_defaults":{"AlbedoBlendMode":[0],"NormalBlendMode":[0],"SpecGlossBlendMode":[0],
+                                   "ObjectTypeCullMask":[0],"IndoorCull":[0]},
+        "texture_slots":[{"role":"base_color","export_path":"pixel.png"},
+                         {"role":"normal_gloss","source_path":"normal.dds","export_path":"pixel.png"}],
+        "derived_textures":[{"role":"roughness","source_path":"normal.dds","export_path":"pixel.png"}]
     }]})"));
     FBase64::Decode(TEXT("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="),
         Source.Files.Add(TEXT("pixel.png")));
@@ -189,7 +200,24 @@ bool FSCImportProjectedDecal::RunTest(const FString&)
     Vehicle->AddActorWorldOffset(FVector(0, 0, 100));
     TestTrue(TEXT("projector moves with vehicle"), Decal->GetComponentLocation().Equals(FVector(2600, 1300, 3800)));
     UMaterialInterface* Material = Decal->GetDecalMaterial();
-    TestTrue(TEXT("decal uses a deferred master"), Material && Material->GetMaterial()->MaterialDomain == MD_DeferredDecal);
+    if (!TestNotNull(TEXT("decal material"), Material)) return false;
+    const UMaterial* Master = Material->GetMaterial();
+    TestEqual(TEXT("oil material uses one colour, normal and gloss pass"), Master->GetFName(), FName(TEXT("M_SC_ProjectedDecal_7")));
+    TestEqual(TEXT("decal uses a deferred master"), int32(Master->MaterialDomain), int32(MD_DeferredDecal));
+    float Opacity = 0;
+    TestTrue(TEXT("the oil material retains its authored opacity"),
+        Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Opacity")), Opacity) && FMath::IsNearlyEqual(Opacity, 0.88999999f));
+#if WITH_EDITOR
+    // Cry's Decal pass uses green for U and red for V. The upload already negated green.
+    const auto* Normal = Cast<UMaterialExpressionCustom>(Master->GetEditorOnlyData()->Normal.Expression);
+    if (TestNotNull(TEXT("projected DDNA is remapped before Unreal's tangent transform"), Normal))
+    {
+        TestTrue(TEXT("U is the original green, V is the original red"), Normal->Code.Contains(TEXT("float3(-Normal.y, Normal.x, Normal.z)")));
+        const auto* Texture = Normal->Inputs.Num() == 1
+            ? Cast<UMaterialExpressionTextureSampleParameter2D>(Normal->Inputs[0].Input.Expression) : nullptr;
+        TestTrue(TEXT("remap reads the normal-gloss texture"), Texture && Texture->ParameterName == TEXT("NormalGlossMap"));
+    }
+#endif
     return true;
 }
 
