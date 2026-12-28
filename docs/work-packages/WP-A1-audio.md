@@ -140,7 +140,7 @@ That is 164 distinct triggers. The `_default` and `_emergency` light-state layer
 | Belly hatch | `Door_Ship_Exterior_CRUS_Starlifter_Elevator_Door` | B | Door Open / Close / Opened / Closed → `Play_Silence` (authored silence); its `.chrparams` has no events | — |
 | Lift buttons (`ButtonsInner`, `ButtonsCall`, `Buttons_Exterior`) | `SEntityComponentEffects` | B | trigger tag `Interactions/Activate` → `Play_UI_Levski_Elevator_Button` (bank `UI_MCCS_Lift_Controls.bnk`) | bone `SCItem_MOLever` |
 | Ramps, landing gear, nacelles, weapon hatches | `CRUS_Starlifter.chrparams`, `Starlifter_Rear_Ramp.chrparams` … → `crus_starlifter.animevents`, `crus_starlifter_rear_ramp.animevents` | C | `Play_SSMP_CRUS_StarLifter_Landing_Gear_{Front,RearLeft,RearRight}_{Deploy,Retract}` (radius 250), `…_Rear_Ramp_{Deploy,Retract}` (radius 100), `…_Nacelle_*`, `…_Weapon_*` (radius 500) | gear hardpoints, `Rear_ramp_FloorLevel` |
-| Engine idle / thrusters | `CRUS_Starlifter_C2` `ShipAudioComponentParams.playerParams.thrusterParams[]` | B | `Play/Stop_SSTH_CRUS_Starlifter_{Primary,MAV,Retro}_LP`, `…_Engine_On/Off`, take-off, landing; ship size switch `SW_Spaceship_Size:Large` | driven by flight state and RTPCs (later slice) |
+| Engine idle / thrusters | `CRUS_Starlifter_C2` loadout `ThrusterAudioComponentParams` and ship `ShipAudioComponentParams` | B | Main item `Play_SSSS_CRUS_StarLifter_Ignite_Main_Thruster`, `Play/Stop_SSTP_CRUS_StarLifter_Loop` and `Play_SSSS_CRUS_StarLifter_Shutdown_Main_Thruster`; ship size switch `SW_Spaceship_Size:Large` | Engine preview; flight inputs are a later slice |
 
 ### 1.4 The hangar `hangar_xltop_001`
 
@@ -883,6 +883,50 @@ gear of the Gladius, for example, has no animation events; its fragment `Landing
   takes its scopes silently, and a repeated current-pose order starts no new sound.
 - **Left out.** The player's general `playerSounds.adb` scope and landing-control voices need their own controller
   sources and action dispatch. Weapon draw and holster keep their existing player-kit route.
+
+## Result (A1-6, engine preview)
+
+In LIVE 4.10.2 all 206 non-ground entries in the viewer catalogue have `ShipAudioComponentParams`,
+including 11 hover bikes. The full primary-record census found 1,055 ship audio classes and 1,474
+thruster audio classes. Of 3,406 distinct nonempty trigger names across those components and the
+`VehicleAudioPoint` class, the bank resolver found media for 2,082. The point class leaves its trigger
+fields blank. A placed point supplies them through its container's entity overrides.
+
+| Record | Sources and fields |
+|---|---|
+| Ship controller | `shipPowerOnAudioTrigger` / `shipPowerOffAudioTrigger`, the realistic and sound-sim `shipMovement…Start/Stop` pairs, `masterModeSpoolingStartedAudioTrigger` / `…FinishedAudioTrigger`, `landedSweetener`, `contactSweetener`, `shipCollisionFeedback` and `shipGasCloudFeedback` use the ship proxy. `offsetTranslation` / `offsetRotation` locate it. `shipSizeSwitch` and `shipManufacturerTag` supply identity. |
+| Player groups | `playerParams.thrusterParams[]` selects `Main`, `Maneuver` or `Retro`. Each has `startLoop` / `stopLoop`, `startOneShot` / `stopOneShot`, `afterburnerStartLoop` / `afterburnerStopLoop`, `afterburnerEnabledOneShot` / `afterburnerDisabledOneShot`, and `thrusterFire.fireOneShot` with its threshold and cooldown. The group can name `thrusterStrengthSmoothedRtpc` and `timeSinceLastAfterburnerEnabledRtpc`. The client builds the group proxies in `StarCitizen.exe 4.10.201.48085 sub_1447bf940` and binds installed items in `sub_1447d2e90`. |
+| Other ship routes | Player takeoff, landing and linear/angular jerk have their own one-shots, cooldowns and jerk thresholds, smoothing and RTPCs. `nlpcParams` has the movement and afterburner loops, pass-by, boost, takeoff and landing one-shots, relative speed and allegiance RTPCs and pass-by thresholds. `trackviewParams` names a movement start and stop with speed, acceleration and camera distance RTPCs. `landingGearAudio` has extend and retract triggers at a bone and offsets. `shipWideAudioObjects[]` has a loop start and stop, bone, offsets and `updatePosition` for motion and cockpit sweeteners. |
+| Installed thruster | `ThrusterAudioComponentParams` runs on the item-port frame with its bone and offsets. Its sound fields cover spool start/stop and up/down start/completion, thruster and afterburner loop start/stop, afterburner on/off, thruster on/off and misfire start/stop and on/off. It also names manufacturer, size, class and panning switches, the output-to-RTPC lists, spool time and RTPC, one-shot time-since-last RTPCs, and audio group, size and technology properties. |
+| Placed vehicle point | `EntityComponentVehicleAudioPointParams` has `loopStart/Stop`, `shipAudioOn/OffOneshot`, `soundSimOn/OffOneshot`, `rtpcs` and `rtpcLists`. The point registers its own proxy with its parent ship (`StarCitizen.exe 4.10.201.48085 sub_144607bd0`). Its position and room come from the container entity. |
+
+The three sample ships use item audio. The C2's older `SSTH` group trigger names are absent from the LIVE
+trigger dictionary. The Cutlass Black and Gladius leave those group trigger fields empty. The item banks read
+`Thruster_Thrust`, its smoothed variants, and `Thruster_Boost` on the C2 (0–1 with defaults of 0).
+The Gladius and Cutlass primary beds also read `GP_Thrusters_Usage` and `…Slow_Lerp` from
+`FireStrengthSmoothed` (0–1). `thrustersOutputsToRtpcs` gives the source and smoothing per parameter.
+For example, the C2 main thruster's `Thruster_Thrust` has attack/release slew 1/1 and its slow variant 0.55/0.55.
+`ifcsOutputsToRtpcs` supplies ship-wide values and identifies what also goes to child emitters. It includes
+velocity, acceleration and afterburner state. `Ship_Translation_Speed` has an ATL range of 0–10 and default 0.
+`Ship_Engine_Power` and `Ship_System_Power` are declared in the ship records. The sampled primary beds use
+spool, boost and thrust/usage curves. The Gladius and Cutlass also use a cooling bed whose shutdown event
+stops that bed after 60 seconds with a five-second fade.
+
+The controller also names build quality, driver, spool, ship and thruster health, temperature, overheat,
+misfire, degradation, tech level, the civilian/industrial/military/racing/stealth categories, collision damage
+and gas density RTPCs. The IFCS lists can carry an authored default, time-based slew, interpolation or rolling
+average. The client writes engine and system power as 0 or 1 (`StarCitizen.exe 4.10.201.48085 sub_1447dbcb0`)
+and advances the per-item spool ratio by elapsed time over the configured duration (`sub_1448236d0`).
+
+The C2, Gladius and Cutlass ship-size values are Large, Small and Medium. The Gladius and Cutlass banks use
+the manufacturer, thruster-size and thruster-class switch groups. The Cutlass also has gain and low-pass curves
+on `SC_Local_Perspective`. The same thruster event can provide several layers for different listening conditions.
+The preview supplies containment where a bank reads it, using the existing room and occupied-seat queries.
+It uses the bank's pressure and perspective defaults. Ship-to-listener propagation is covered by WP-A2.
+
+The package stores these bindings in `audio.json.engine_audio`. Prepared levels stage that same manifest,
+media and port anchors. The preview drives the Main group, with Maneuver and Retro at idle, and shares the
+power and group input method with future flight presentation. Cache and prepared stamp format 69.
 
 ## Proof decode (research)
 
