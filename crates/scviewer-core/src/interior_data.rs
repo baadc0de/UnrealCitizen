@@ -117,17 +117,25 @@ pub fn played_ticks(d: f32, s: f32, what: &str) -> Result<u32> {
     u32::try_from(t).map_err(|_| anyhow::anyhow!("{what}: {d} s at speed {s} does not fit a tick count"))
 }
 
-/// The `interior` section of an exported source.
-pub(crate) fn interior(session: &Session, source: &str, ex: &mut Exported) -> Result<Interior> {
-    Ok(build(session, source, ex)?.0)
+/// The `interior` section of an exported source and its omitted-seat notices.
+pub(crate) fn interior(session: &Session, source: &str, ex: &mut Exported) -> Result<(Interior, Vec<String>)> {
+    let built = build(session, source, ex)?;
+    Ok((built.interior, built.omitted_seats))
 }
 /// The `interior` section of a source with the archive test's report lines (WP-F8 §3.5).
 pub fn interior_report(session: &Session, source: &str) -> Result<(Interior, Vec<String>)> {
     let mut ex = crate::sim_pack::export_model(session, source)?;
-    build(session, source, &mut ex)
+    let built = build(session, source, &mut ex)?;
+    Ok((built.interior, built.report))
 }
 
-fn build(session: &Session, source: &str, ex: &mut Exported) -> Result<(Interior, Vec<String>)> {
+struct InteriorBuild {
+    interior: Interior,
+    omitted_seats: Vec<String>,
+    report: Vec<String>,
+}
+
+fn build(session: &Session, source: &str, ex: &mut Exported) -> Result<InteriorBuild> {
     let pack = match &mut ex.section.body {
         uc_pack::Body::Vehicle(p) | uc_pack::Body::Environment(p) => p,
         _ => bail!("{source}: not a contact section"),
@@ -145,15 +153,17 @@ fn build(session: &Session, source: &str, ex: &mut Exported) -> Result<(Interior
     };
     report.push(format!("grid {grid:?}"));
     let mut parts = Parts::new(&ex.model, &ex.scene, pack, vehicle, &mut report)?;
-    if vehicle {
+    let omitted_seats = if vehicle {
         let clips = parts.player_clip_names();
         let player = if clips.is_empty() { PlayerClips::default() } else { PlayerClips::export(session, &clips)? };
         parts.lifts()?;
         parts.sensors()?;
         parts.links()?;
         parts.ladders(&player)?;
-        parts.seats(&player)?;
-    }
+        parts.seats(&player)?
+    } else {
+        vec![]
+    };
     let mut interior = Interior {
         owner: if vehicle { Owner::Vehicle.code() } else { Owner::Environment.code() },
         grid,
@@ -182,7 +192,7 @@ fn build(session: &Session, source: &str, ex: &mut Exported) -> Result<(Interior
     }
     interior.validate().with_context(|| format!("{source}: its interior section"))?;
     report.push(format!("summary {}", interior.summary()));
-    Ok((interior, report))
+    Ok(InteriorBuild { interior, omitted_seats, report })
 }
 
 /// Seat rows are in contact pose order. Keep the corresponding poses and update their ordinals.
@@ -1039,7 +1049,8 @@ impl<'m> Parts<'m> {
         }
         Ok(())
     }
-    fn seats(&mut self, player: &PlayerClips) -> Result<()> {
+    fn seats(&mut self, player: &PlayerClips) -> Result<Vec<String>> {
+        let mut omitted = vec![];
         let m = self.model;
         let children = arr(&self.scene["children"]);
         'seat: for (pose_index, pose) in self.pack.poses.iter().enumerate() {
@@ -1062,7 +1073,7 @@ impl<'m> Parts<'m> {
                         && usable_entrance(&x["seat_access"], e, bone)
                 })
             else {
-                self.report.push(format!("{what}: omitted (no seat access entrance for its port with a supported gravity route)"));
+                omitted.push(format!("{what}: omitted (no seat access entrance for its port with a supported gravity route)"));
                 continue;
             };
             let tags = |k: &str| -> Vec<String> { entrance[k]["fragment_tags"].as_str().unwrap_or_default().split('+').filter(|t| !t.is_empty()).map(str::to_owned).collect() };
@@ -1102,7 +1113,7 @@ impl<'m> Parts<'m> {
             // included although their durations are the rigs' or none (review round 3, Astra finding 8).
             for state in ["Retract", "Idle", "Deploy"] {
                 if action(state).is_none() {
-                    self.report.push(format!("{what}: omitted (no {state} action with a positive speed)"));
+                    omitted.push(format!("{what}: omitted (no {state} action with a positive speed)"));
                     continue 'seat;
                 }
             }
@@ -1114,7 +1125,7 @@ impl<'m> Parts<'m> {
                     continue;
                 }
                 let Some((name, speed)) = action(state) else {
-                    self.report.push(format!("{what}: omitted (no {state} action with a positive speed)"));
+                    omitted.push(format!("{what}: omitted (no {state} action with a positive speed)"));
                     continue 'seat;
                 };
                 let clip = player.get(&name, &format!("{what}: {state}"))?;
@@ -1136,7 +1147,7 @@ impl<'m> Parts<'m> {
                     match crate::sim_pack::seat_rig_playback(m, r, tag)? {
                         SeatPlayback::Unanimated => {}
                         SeatPlayback::MissingOption => {
-                            self.report.push(format!("{what}: omitted (no SeatState option plays {tag} on rig {})", m.rigs[r].id));
+                            omitted.push(format!("{what}: omitted (no SeatState option plays {tag} on rig {})", m.rigs[r].id));
                             return Ok(None);
                         }
                         SeatPlayback::Played { ticks: played, clips } => {
@@ -1193,7 +1204,8 @@ impl<'m> Parts<'m> {
             self.provenance.push(format!("children[{child}].seat, seat_access {}", entrance["name"].as_str().unwrap_or_default()));
         }
         let _ = CloseMode::None;
-        Ok(())
+        self.report.extend(omitted.iter().cloned());
+        Ok(omitted)
     }
 }
 

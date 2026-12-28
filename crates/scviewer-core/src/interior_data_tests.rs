@@ -403,7 +403,8 @@ fn omitting_a_seat_preserves_other_poses_and_renumbers_seat_rows() {
     let (mut pack, model) = crate::sim_pack::model_from_files(&scene, |p| Ok(&m.files[p]), true).unwrap();
     let mut report = vec![];
     let mut parts = Parts::new(&model, &scene, &pack, true, &mut report).unwrap();
-    parts.seats(&player).unwrap();
+    let omitted = parts.seats(&player).unwrap();
+    assert_eq!(omitted, ["seat child/0:seat/att: omitted (no Idle action with a positive speed)"]);
     let mut rows = parts.seats;
     assert_eq!(rows.len(), 1);
     let before = rows[0].pose as usize;

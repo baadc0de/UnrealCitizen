@@ -1347,8 +1347,13 @@ pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> 
 /// (WP-F8 §3.2, `crate::interior_data`), all under the same id; for an environment, its `environment` and `interior`
 /// sections.
 pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
+    Ok(export_pack_with_notices(session, source)?.0)
+}
+
+/// Export a simulation pack and return the omitted-seat notices separately from the bundle.
+pub fn export_pack_with_notices(session: &Session, source: &str) -> Result<(uc_pack::Bundle, Vec<String>)> {
     let mut exported = export_model(session, source)?;
-    let interior = crate::interior_data::interior(session, source, &mut exported)?;
+    let (interior, omitted_seats) = crate::interior_data::interior(session, source, &mut exported)?;
     let contact = exported.section;
     let mut sections = Vec::new();
     if matches!(contact.body, uc_pack::Body::Vehicle(_)) {
@@ -1368,7 +1373,7 @@ pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
         sections.push(contact.clone());
     }
     sections.push(uc_pack::Section::new(contact.id, uc_pack::Body::Interior(interior)));
-    Ok(uc_pack::Bundle { sections })
+    Ok((uc_pack::Bundle { sections }, omitted_seats))
 }
 
 /// WP-F7 §17 PR 1's archive test: a ship's support points with the helper frame each was derived in (bone, then the
