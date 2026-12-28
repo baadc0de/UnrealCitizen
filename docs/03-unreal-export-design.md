@@ -286,6 +286,10 @@ Shared hull, gear and dashboard actions keep shared IDs. `/animation` with
 `op: "pose"` and an `owner` filter reports the matching rigs' local bone positions
 in centimetres and rotations as XYZW quaternions.
 
+The package also carries sound-only options in `root_entity.fragments`. The importer keeps them in the clip
+catalogue so a Mannequin order can select them alongside animated options on other scopes. Each has an explicit
+empty `animations` array and, for an item controller, its `owner_entity`.
+
 Child controllers use scoped clip IDs and fragment animation references. Raw
 interior geometry can acquire a controller through an unambiguous exact DataCore
 geometry relationship. Animated CGA interior meshes retain their NMC receiving

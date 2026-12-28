@@ -6,6 +6,7 @@
 #include "SCRigComponent.h"
 #include "SCAnimImporter.h"
 #include "SCSkeletonBuilder.h"
+#include "SCAudioSystem.h"
 #include "Engine/World.h"
 #include "Engine/SkeletalMesh.h"
 #include "Dom/JsonObject.h"
@@ -167,6 +168,102 @@ bool FSCRigPlayback::RunTest(const FString&)
     return true;
 }
 // WP-A1-4: the sounds of a fragment's options: when each starts, where, and what ends it.
+namespace
+{
+class FFragmentTestDecoder final : public ISCAudioDecoder
+{
+public:
+    bool Seek(uint64) override { return true; }
+    int32 Read(float* Out, int32 Frames) override
+    {
+        FMemory::Memzero(Out, Frames * sizeof(float));
+        return Frames;
+    }
+};
+
+class FFragmentTestSource final : public FSCAudioSource
+{
+public:
+    TUniquePtr<ISCAudioDecoder> NewDecoder() const override { return MakeUnique<FFragmentTestDecoder>(); }
+    const TCHAR* Kind() const override { return TEXT("fixture"); }
+};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSoundOnlyFragmentPlayback, "SCBridge.Audio.SoundOnlyFragment",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSoundOnlyFragmentPlayback::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    Vehicle->Manifest.Root.EntityName = TEXT("Fixture");
+    Vehicle->ClipCatalog = NewObject<USCClipCatalog>(Vehicle);
+    auto* Audio = USCAudioSubsystem::Get(Vehicle);
+    if (!TestNotNull(TEXT("audio subsystem"), Audio))
+    {
+        World->DestroyWorld(false);
+        return false;
+    }
+
+    auto Scene = MakeShared<FSCAudioScene>();
+    Scene->Vehicle = Vehicle;
+    FSCAudioNode& Node = Scene->Manifest.Nodes.AddDefaulted_GetRef();
+    Node.Media = 1;
+    Node.LoopCount = 1;
+    Scene->Manifest.Media.Add(1).Seconds = 1;
+    auto Source = MakeShared<FFragmentTestSource>();
+    Source->Channels = 1;
+    Source->Rate = 48000;
+    Source->Frames = Source->DecodedEnd = 48000;
+    Scene->Sources.Add(1, Source);
+    FSCAudioTrigger& Trigger = Scene->Manifest.Triggers.Add(TEXT("fixture_motor"));
+    Trigger.Status = TEXT("playable");
+    Trigger.Play.AddDefaulted_GetRef().Root = 0;
+    Audio->AddScene(Scene);
+    Audio->bLog = true;
+
+    FSCClipFragment F;
+    F.Fragment = TEXT("Gear");
+    F.FragmentTags = {TEXT("Deploy")};
+    F.Scopes = {TEXT("Motor")};
+    F.OptionId = TEXT("fixture_deploy");
+    FSCFragmentSound& Sound = F.Sounds.AddDefaulted_GetRef();
+    Sound.Trigger = TEXT("fixture_motor");
+    Sound.Time = .5f;
+    Sound.End = 1.f;
+    FSCClipFragment Reverse = F;
+    Reverse.FragmentTags = {TEXT("Retract")};
+    Reverse.OptionId = TEXT("fixture_retract");
+    Vehicle->ClipCatalog->SoundOnlyFragments = {F, Reverse};
+
+    const auto Current = ESCFragmentStart::CurrentPose;
+    Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Deploy"), nullptr, 1, ESCFragmentStart::HoldFirst);
+    TestTrue(TEXT("the held start is silent"), Vehicle->GetFragmentSounds().IsEmpty());
+    Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Deploy"), nullptr, 1, Current);
+    TestEqual(TEXT("the held start can still start a cue"), Vehicle->GetFragmentSounds().Num(), 1);
+    Vehicle->ResetPose();
+    TestTrue(TEXT("hold accepts the order"), Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Deploy"), nullptr, 1, ESCFragmentStart::HoldLast));
+    TestTrue(TEXT("a held option is silent"), Vehicle->GetFragmentSounds().IsEmpty());
+    TestTrue(TEXT("recognises the order at rest"), Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Deploy"), nullptr, 1, Current));
+    TestTrue(TEXT("a repeated held order stays silent"), Vehicle->GetFragmentSounds().IsEmpty());
+
+    AddExpectedMessage(TEXT("AUDIO_PLAY trigger=fixture_motor media=1 emitter=\"Fixture:\""), ELogVerbosity::Display,
+        EAutomationExpectedMessageFlags::Contains, 1);
+    TestTrue(TEXT("the opposite transition starts"), Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Retract"), nullptr, 1, Current));
+    Vehicle->Tick(.25f);
+    TestTrue(TEXT("no fake clip and the cue waits"), Vehicle->Playback.IsEmpty() && Vehicle->GetFragmentSounds().Num() == 1 &&
+        !Vehicle->GetFragmentSounds()[0].bPosted);
+    Vehicle->Tick(.25f);
+    TestTrue(TEXT("the cue posts at its start"), Vehicle->GetFragmentSounds().Num() == 1 && Vehicle->GetFragmentSounds()[0].Post != INDEX_NONE);
+    Vehicle->Tick(.5f);
+    TestTrue(TEXT("the cue stops at its authored end"), Vehicle->GetFragmentSounds().Num() == 1 &&
+        Vehicle->GetFragmentSounds()[0].Post == INDEX_NONE && !Vehicle->IsActorTickEnabled());
+    Vehicle->PlayFragmentAt(TEXT("Gear"), TEXT("Retract"), nullptr, 1, Current);
+    TestTrue(TEXT("a repeated order does not queue another cue"), !Vehicle->IsActorTickEnabled());
+    Vehicle->Destroy();
+    World->DestroyWorld(false);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRigFragmentSounds, "SCBridge.Rig.FragmentSounds",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCRigFragmentSounds::RunTest(const FString&)
@@ -332,6 +429,19 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
     Vehicle->Tick(5);
     Sit();
     TestTrue(TEXT("there again"), Num() == 2 && !Find(TEXT("chair"))->bPosted);
+
+    // A separate scope with no clip plays in the same order as the animated scopes.
+    FSCClipFragment Motor = Clips[0].Fragments[0];
+    Motor.AnimationNames.Reset();
+    Motor.OptionId = TEXT("Motor");
+    Motor.Scopes = {TEXT("Motor")};
+    Motor.Sounds = {Sound(TEXT("motor"), TEXT("Door"), .5f)};
+    Vehicle->ClipCatalog->SoundOnlyFragments.Add(Motor);
+    Vehicle->ResetPose();
+    Vehicle->PlayFragment(TEXT("Gear"), TEXT("Deploy"));
+    TestTrue(TEXT("both animated scopes and the sound-only scope"), Vehicle->Playback.Num() == 2 && Num() == 6 && Find(TEXT("motor")));
+    Vehicle->Tick(.5f);
+    TestTrue(TEXT("the motor's joint"), At(TEXT("motor")) == Hull);
 
     // Two parts with one clip: the sounds of both, once.
     FSCClipFragment Belt = Clips[2].Fragments[0];

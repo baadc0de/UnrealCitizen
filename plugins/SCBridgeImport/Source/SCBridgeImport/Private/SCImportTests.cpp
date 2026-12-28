@@ -211,6 +211,41 @@ bool FSCReaderItemClip::RunTest(const FString&)
         TestEqual(TEXT("The namespaced id finds its authored speed"), Clip.Fragments[0].Speed, -0.5f);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSoundOnlyFragment, "SCBridge.Reader.SoundOnlyFragment",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderSoundOnlyFragment::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture",
+        "animations":[{"name":"missing","sidecar":"missing.json"}],
+        "fragments":[
+            {"fragment":"Gear","guid":"option","owner_entity":"Leg","frag_tags":["Deploy"],"scopes":["Motor"],
+             "contexts":["Left"],"option_weight":0.5,"animations":[],"procedurals":[
+                {"type":"PlaySound","time":0.5,"end":1.75,"params":{"StartTrigger":"fixture_gear","AttachmentJoint":"leg"}}]},
+            {"fragment":"Gear","animations":[{"name":"missing"}],"procedurals":[{"type":"Audio","params":{"StartTrigger":"fixture_missing"}}]},
+            {"fragment":"Gear","procedurals":[{"type":"Audio","params":{"StartTrigger":"fixture_missing"}}]},
+            {"fragment":"Gear","animations":[],"scopes":[],"procedurals":[{"type":"Audio","params":{"StartTrigger":"fixture_inactive"}}]},
+            {"fragment":"Gear","animations":[],"scopes":["Motor"],"when_tags":["Power"],"procedurals":[{"type":"Audio","params":{"StartTrigger":"fixture_inactive"}}]}
+        ]}})"));
+    FSCSceneManifest Scene;
+    FString Error;
+    if (!TestTrue(TEXT("read the scene"), FSCPackageReader::Read(Source, Scene, Error)) ||
+        !TestEqual(TEXT("one authored sound-only option"), Scene.SoundOnlyFragments.Num(), 1)) return false;
+    TestEqual(TEXT("the missing clip is still indexed"), Scene.Clips.Num(), 1);
+    const FSCClipFragment& F = Scene.SoundOnlyFragments[0];
+    TestTrue(TEXT("the whole option"), F.Fragment == TEXT("Gear") && F.OptionId == TEXT("option") &&
+        F.Owner == TEXT("Leg") && F.OptionWeight == 0.5f && F.FragmentTags == TArray<FName>{TEXT("Deploy")} &&
+        F.Scopes == TArray<FName>{TEXT("Motor")} && F.Contexts == TArray<FName>{TEXT("Left")} && F.AnimationNames.IsEmpty());
+    if (TestEqual(TEXT("one sound"), F.Sounds.Num(), 1))
+        TestTrue(TEXT("trigger, joint and timing"), F.Sounds[0].Trigger == TEXT("fixture_gear") &&
+            F.Sounds[0].Joint == TEXT("leg") && F.Sounds[0].Time == 0.5f && F.Sounds[0].End == 1.75f);
+
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Legacy"}})"));
+    TestTrue(TEXT("old scene still reads"), FSCPackageReader::Read(Source, Scene, Error));
+    TestTrue(TEXT("old scene has no independent options"), Scene.SoundOnlyFragments.IsEmpty());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSeats, "SCBridge.Seat.PackageMetadata",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderSeats::RunTest(const FString&)
