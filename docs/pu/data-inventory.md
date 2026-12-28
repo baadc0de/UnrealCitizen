@@ -43,7 +43,7 @@ In field paths, `C[T]` means the entry of `Components[]` whose `__type` is `T`. 
 
 The loadout join is `H.C[SEntityComponentDefaultLoadoutParams].loadout.entries[]`, keyed by `itemPortName`. Follow `entityClassName` or `entityClassReference`. The Golem uses a GUID with an empty name for its controller, drive, tank and thrusters [verified]. Its three GUID queries above resolve to `EntityClassDefinition.Controller_Flight_DRAK_Golem`, `EntityClassDefinition.QDRV_JUST_S01_Goliath_SCItem` and `EntityClassDefinition.QTNK_DRAK_Golem` respectively [verified].
 
-`H.C[VehicleComponentParams].vehicleDefinition` supplies **V**. `modification` is empty for all three hulls [verified]. The C2 references the shared Starlifter XML [verified]. The mass below is the authored root-part mass. Fuel, cargo and installed equipment can change the mass relevant to flight [inferred].
+`H.C[VehicleComponentParams].vehicleDefinition` supplies **V**. `modification` is empty for all three hulls [verified]. A ship that has one takes its parts, ports and mass from the file as that modification changes it (`starbreaker_3d::vehicle_file`; the M2, the Avenger Titan). The C2 references the shared Starlifter XML [verified]. The mass below is the authored root-part mass. Fuel, cargo and installed equipment can change the mass relevant to flight [inferred].
 
 | Query and field | Unit | C2 [verified] | Golem [verified] | Gladius [verified] |
 |---|---|---:|---:|---:|

@@ -296,3 +296,21 @@ fn instances_hold_the_layouts_and_constraints_their_rows_name() {
     assert!(flight_inventory::check_instance(&t, &full)
         .contains(&"SCItemThrusterParams: gimbalInteractionStateOverrides holds 2 elements, not none".to_owned()));
 }
+
+#[test]
+fn the_root_parts_mass_is_the_number_its_text_begins_with() {
+    let part = |attributes: Vec<(String, String)>| Element { tag: "Part".into(), attributes, ..Default::default() };
+    let file = |text: &str| Element {
+        tag: "Vehicle".into(),
+        children: vec![Element {
+            tag: "Parts".into(),
+            children: vec![part(vec![("mass".into(), text.into())]), part(vec![("mass".into(), "7".into())])],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(root_mass(&file("48552.06")).unwrap(), 48552.06);
+    assert_eq!(root_mass(&file(" 51501.51\u{202c}")).unwrap(), 51501.51);
+    assert!(root_mass(&file("heavy")).is_err());
+    assert!(root_mass(&Element { children: vec![Element { tag: "Parts".into(), children: vec![part(vec![])], ..Default::default() }], ..Default::default() }).is_err());
+}

@@ -27,6 +27,18 @@ impl Session {
             }
         })
     }
+
+    /// The vehicle file of `EntityClassDefinition.<entity>` as the game reads it for this record: its modification applied,
+    /// skipped parts left out. `None` for a record that names no file, an error when the file cannot be read.
+    pub fn vehicle_file(&self, entity: &str) -> Result<Option<starbreaker_3d::VehicleFile>> {
+        let loaded = self.loaded()?;
+        loaded.index.with_dependent(|_, idx| -> Result<_> {
+            let name = format!("EntityClassDefinition.{entity}");
+            let matches = find_records(idx.db, &name);
+            let [record] = matches.as_slice() else { bail!("{} DataCore records are named {name}", matches.len()) };
+            starbreaker_3d::vehicle_file(idx.db, &loaded.p4k, record).map_err(|e| anyhow!("{name}: vehicle file {e}"))
+        })
+    }
 }
 
 /// One property of a DataCore struct as the record schema declares it (WP-F5 §5.2: the flight inventory's archive test
