@@ -429,8 +429,8 @@ bool FSCRigClipOwner::RunTest(const FString&)
     Right->LoadoutPort = TEXT("wing/right");
     Vehicle->PortRigs.Add(Left->LoadoutPort, Left);
     Vehicle->PortRigs.Add(Right->LoadoutPort, Right);
-    Vehicle->ClipCatalog->Clips[0].ReceiverPort = Left->LoadoutPort;
-    Vehicle->ClipCatalog->Clips[1].ReceiverPort = Right->LoadoutPort;
+    Vehicle->ClipCatalog->Clips[0].ReceiverPorts = {Left->LoadoutPort};
+    Vehicle->ClipCatalog->Clips[1].ReceiverPorts = {Right->LoadoutPort};
     Vehicle->ResetPose();
     TestFalse(TEXT("an explicit target cannot play the other mount's clip"), Vehicle->PlayClipAt(0, Right, 1.f));
     TestTrue(TEXT("raw id finds the left mount"), Vehicle->SnapClip(TEXT("hold_open"), true));
@@ -439,6 +439,11 @@ bool FSCRigClipOwner::RunTest(const FString&)
     TestTrue(TEXT("the right mount finds its own fragment"), Vehicle->PlayFragmentAt(TEXT("SCItemDoor"), TEXT("Open"), Right));
     if (TestEqual(TEXT("one right mount action"), Vehicle->Playback.Num(), 1))
         TestEqual(TEXT("the right clip plays"), Vehicle->Playback[0].Clip, 1);
+    Vehicle->ResetPose();
+    Vehicle->ClipCatalog->Clips[0].ReceiverPorts.Add(Right->LoadoutPort);
+    TestTrue(TEXT("one scoped clip can address two parts together"), Vehicle->SnapClip(TEXT("hold_open"), true));
+    TestTrue(TEXT("both of the host's receivers moved"),
+        Left->LocalPose[1].GetTranslation() == FVector(0, -100, 0) && Right->LocalPose[1].GetTranslation() == FVector(0, -100, 0));
     Vehicle->Destroy();
     World->DestroyWorld(false);
     return true;

@@ -126,7 +126,7 @@ bool ASCVehicle::SetThrusterPreview(ESCThrusterPreviewMode Mode)
             const int32 ClipIndex = ClipCatalog->Clips.IndexOfByPredicate([&](const FSCImportedClip& Clip) {
                 if (!Clip.BindingFor(Thruster.Rig)) return false;
                 FString LocalName;
-                if (!Clip.ReceiverPort.IsEmpty() && Clip.Name.Split(TEXT("__"), nullptr, &LocalName) &&
+                if (!Clip.ReceiverPorts.IsEmpty() && Clip.Name.Split(TEXT("__"), nullptr, &LocalName) &&
                     LocalName.Equals(Animation, ESearchCase::IgnoreCase)) return true;
                 return Clip.Name.Equals(Animation, ESearchCase::IgnoreCase) ||
                     Clip.Fragments.ContainsByPredicate([&](const FSCClipFragment& Fragment) {

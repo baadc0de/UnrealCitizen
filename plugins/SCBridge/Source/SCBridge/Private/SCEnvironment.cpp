@@ -40,7 +40,7 @@ TArray<USCRigComponent*> FSCEnvironment::ClipRigs(const ASCVehicle* Vehicle, int
             Bound.Add(Rig);
             if (!Clip.Owner.IsEmpty() && FSCImportedClip::SameOwner(Rig->OwnerEntity, Clip.Owner)) Owned.Add(Rig);
         }
-    return Owned.IsEmpty() ? Bound : Owned;
+    return Owned.IsEmpty() || !Clip.ReceiverPorts.IsEmpty() ? Bound : Owned;
 }
 
 int32 FSCEnvironment::SetState(ASCVehicle* Environment, const FString& State)

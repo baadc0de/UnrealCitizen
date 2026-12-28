@@ -85,12 +85,24 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
     if (Clip.DisplayName.IsEmpty()) Clip.DisplayName = Clip.Name;
     Clip.Owner = Owner;
     Json->TryGetStringField(TEXT("owner_entity"), Clip.Owner);
-    if (Json->HasField(TEXT("receiver_port_path")))
+    if (Json->HasField(TEXT("receiver_port_paths")))
     {
-        const TArray<TSharedPtr<FJsonValue>>* Path = nullptr;
-        TArray<FString> Segments;
-        if (Json->TryGetArrayField(TEXT("receiver_port_path"), Path))
-            for (const auto& Value : *Path)
+        const auto& Paths = Arr(Json, TEXT("receiver_port_paths"));
+        if (Paths.IsEmpty())
+        {
+            Error = TEXT("Clip receiver requires an item port path");
+            return false;
+        }
+        for (const auto& Path : Paths)
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+            if (!Path->TryGetArray(Values) || Values->IsEmpty())
+            {
+                Error = TEXT("Invalid clip receiver port path");
+                return false;
+            }
+            TArray<FString> Segments;
+            for (const auto& Value : *Values)
             {
                 FString Segment;
                 if (!Value->TryGetString(Segment) || Segment.IsEmpty() || Segment.Contains(TEXT("/")))
@@ -100,12 +112,8 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
                 }
                 Segments.Add(MoveTemp(Segment));
             }
-        if (Segments.IsEmpty())
-        {
-            Error = TEXT("Clip receiver requires an item port path");
-            return false;
+            Clip.ReceiverPorts.AddUnique(SCCargoRecords::PortKey(Segments));
         }
-        Clip.ReceiverPort = SCCargoRecords::PortKey(Segments);
     }
     Clip.Source = Record.Sidecar;
     Clip.Fps = Fps;

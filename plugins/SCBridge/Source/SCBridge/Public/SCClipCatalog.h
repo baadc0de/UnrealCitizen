@@ -79,8 +79,8 @@ struct SCBRIDGE_API FSCImportedClip
     UPROPERTY(BlueprintReadOnly) FString Name;
     UPROPERTY(BlueprintReadOnly) FString DisplayName;
     UPROPERTY(BlueprintReadOnly) FString Owner;
-    /** The receiving item port, or empty for a clip shared by geometry. */
-    UPROPERTY() FString ReceiverPort;
+    /** The receiving item ports, or empty for a clip shared by geometry. */
+    UPROPERTY() TArray<FString> ReceiverPorts;
     UPROPERTY(BlueprintReadOnly) FString Source;
     UPROPERTY(BlueprintReadOnly) TArray<FString> Contributors;
     UPROPERTY(BlueprintReadOnly) TArray<FSCClipFragment> Fragments;

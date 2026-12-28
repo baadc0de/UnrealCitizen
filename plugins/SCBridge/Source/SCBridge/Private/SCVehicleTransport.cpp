@@ -16,7 +16,7 @@ bool FSCImportedClip::SameOwner(const FString& A, const FString& B)
 
 const FSCClipBinding* FSCImportedClip::BindingFor(const USCRigComponent* Rig) const
 {
-    if (!Rig || (!ReceiverPort.IsEmpty() && ReceiverPort != Rig->LoadoutPort)) return nullptr;
+    if (!Rig || (!ReceiverPorts.IsEmpty() && !ReceiverPorts.Contains(Rig->LoadoutPort))) return nullptr;
     const USkeletalMesh* Mesh = Rig->GetSkeletalMeshAsset();
     return Mesh ? Bindings.FindByPredicate([Mesh](const FSCClipBinding& B) { return B.Mesh == Mesh; }) : nullptr;
 }
@@ -52,7 +52,7 @@ bool ASCVehicle::StartPreviewLayer(int32 Index, ESCClipLoop Loop, float Speed, i
     Layer.bPaused = PausedFrame != INDEX_NONE && Clip.LastFrame > 0;
     Layer.bAudioFresh = PausedFrame == INDEX_NONE;
     const bool bChild = !Clip.Owner.IsEmpty() && !FSCImportedClip::SameOwner(Clip.Owner, Manifest.Root.EntityName);
-    if (bChild && Rigs.ContainsByPredicate([&](const USCRigComponent* Rig) {
+    if (Clip.ReceiverPorts.IsEmpty() && bChild && Rigs.ContainsByPredicate([&](const USCRigComponent* Rig) {
         return Rig && FSCImportedClip::SameOwner(Clip.Owner, Rig->OwnerEntity) &&
             Clip.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); });
     }))

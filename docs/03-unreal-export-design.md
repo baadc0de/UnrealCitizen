@@ -276,8 +276,9 @@ material file it has the game's, `palette/default`). Every other part and the in
 engine glow, which `controls.engine_glow` names on the parts' own material files, is on the same slot of a
 paint's file, and a slot that any paint draws translucent is split from the Nanite mesh. Contract: `decomposed-export-contract.md`, "Material Sidecars".
 
-Independent loadout clips carry the receiving item-port path. The importer binds
-the clip to that port's mesh and playback addresses the port's rig instance.
+Independent loadout clips carry their receiving item-port paths. The importer binds
+the clip to those ports' meshes and playback addresses their rig instances. Parts
+registered in the same attach host's `ItemPort` scopes can share a clip.
 The catalogue and animation panel display the item's action with its rig and port.
 Shared hull, gear and dashboard actions keep shared IDs. `/animation` with
 `op: "pose"` and an `owner` filter reports the matching rigs' local bone positions

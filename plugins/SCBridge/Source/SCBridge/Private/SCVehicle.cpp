@@ -103,7 +103,8 @@ bool ASCVehicle::AppliesTo(const FSCClipPlayback& P, const USCRigComponent* Rig)
     // A targeted entry poses its own rig only (none once that rig is gone); an untargeted one every rig its clip binds, of
     // the characters it plays on.
     return P.bTargeted ? (Rig && P.TargetRig.Get() == Rig)
-                      : PlaysOn(P.Contexts, Rig) && (P.ReceiverOwner.IsEmpty() || (Rig && FSCImportedClip::SameOwner(P.ReceiverOwner, Rig->OwnerEntity)));
+                      : PlaysOn(P.Contexts, Rig) && (P.ReceiverPorts.IsEmpty() || (Rig && P.ReceiverPorts.Contains(Rig->LoadoutPort))) &&
+                        (P.ReceiverOwner.IsEmpty() || (Rig && FSCImportedClip::SameOwner(P.ReceiverOwner, Rig->OwnerEntity)));
 }
 bool ASCVehicle::PlaysOn(const TArray<FName>& Contexts, const USCRigComponent* Rig)
 {
@@ -159,10 +160,14 @@ bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, con
     if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index) || !FMath::IsFinite(Speed)) return false;
     const auto& Clip = ClipCatalog->Clips[Index];
     if (Clip.Bindings.IsEmpty()) return false;
-    if (!Clip.ReceiverPort.IsEmpty())
+    if (!Clip.ReceiverPorts.IsEmpty())
     {
-        if (!Target) Target = PortRigs.FindRef(Clip.ReceiverPort).Get();
-        if (!Clip.BindingFor(Target) || !PlaysOn(Contexts, Target)) return false;
+        if (!Target && Clip.ReceiverPorts.Num() == 1)
+        {
+            Target = PortRigs.FindRef(Clip.ReceiverPorts[0]).Get();
+            if (!Target) return false;
+        }
+        if (Target && (!Clip.BindingFor(Target) || !PlaysOn(Contexts, Target))) return false;
     }
     // The same clip on the same target is replaced (on other characters it stays: a hull and its gear legs may play one clip
     // in opposite directions); targeted entries whose rig is gone are dropped.
@@ -184,6 +189,7 @@ bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, con
     P.bPlaying = !bSnap && Speed != 0 && Clip.LastFrame > 0;
     P.Order = ++NextOrder;
     P.Scopes = Scopes;
+    P.ReceiverPorts = Clip.ReceiverPorts;
     if (!Target) P.Contexts = Contexts;
     (P.bPlaying ? Playback : HeldPlayback).Add(MoveTemp(P));
     MarkDirty(Index);

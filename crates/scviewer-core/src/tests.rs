@@ -368,16 +368,16 @@ fn live_clip_catalogue_matches_scene_and_persists() {
                         .find(|clip| clip.owner_entity == owner && clip.id.ends_with("__open")).unwrap();
                     let entry = exported.iter().find(|entry| entry["name"] == clip.id).unwrap();
                     assert_eq!(entry["owner_entity"], owner);
-                    assert_eq!(entry["receiver_port_path"], item["port_path"]);
+                    assert_eq!(entry["receiver_port_paths"], serde_json::json!([item["port_path"]]));
                     assert_eq!(entry["sources"].as_array().unwrap().len(), 1);
                 }
                 assert!(fresh.clips.iter().any(|clip| clip.id == "landing_gear_extend" && clip.contributors.len() > 1));
-                assert!(fresh.clips.iter().any(|clip| clip.id == "spin" &&
-                    clip.contributors.iter().any(|owner| owner == "GATS_BallisticGatling_Barrel_S3")),
-                    "the barrel's ItemPort scope keeps it in the attach host's shared clip set");
             }
         }
     }
+    let redeemer = session.clip_catalogue("AEGS_Redeemer").unwrap();
+    assert!(redeemer.clips.iter().filter(|clip| clip.id.ends_with("__spin") &&
+        clip.contributors.iter().any(|owner| owner == "BEHR_BallisticGatling_Barrel_S4")).count() >= 2);
     let no_geometry = session.loaded().unwrap().index.with_dependent(|_, idx| {
         use starbreaker_datacore::{QueryResultExt, query::value::Value};
         let query = idx

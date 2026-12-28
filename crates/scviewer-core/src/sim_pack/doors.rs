@@ -83,7 +83,7 @@ pub(crate) struct Clip {
     pub entry: usize,
     pub name: String,
     pub owner: String,
-    receiver_port: Option<String>,
+    receiver_ports: Vec<String>,
     pub fps: u32,
     pub last_frame: u32,
     pub frags: Vec<Frag>,
@@ -161,7 +161,7 @@ pub(super) fn port_key(path: &J) -> Option<String> {
 
 impl Clip {
     fn plays_on(&self, rig: &Rig) -> bool {
-        self.receiver_port.as_ref().is_none_or(|port| rig.loadout_port.as_ref() == Some(port))
+        self.receiver_ports.is_empty() || rig.loadout_port.as_ref().is_some_and(|port| self.receiver_ports.contains(port))
     }
 }
 /// The importer's `Validate` of one channel's keys (`SCAnimImporter.cpp:217`): as many key times as values when any,
@@ -224,9 +224,9 @@ impl Catalog {
         let name = entry["name"].as_str().or(entry["id"].as_str()).or(side["name"].as_str())?.to_owned();
         // `Clip.Owner`: the sidecar's `owner_entity`, else the root entity's name (`SCImportJob.cpp`, `FSCAnimImporter::Read`).
         let owner = side["owner_entity"].as_str().filter(|o| !o.is_empty()).unwrap_or(root).to_owned();
-        let receiver_port = match side.get("receiver_port_path") {
-            Some(path) => Some(port_key(path)?),
-            None => None,
+        let receiver_ports = match side.get("receiver_port_paths") {
+            Some(paths) => paths.as_array().filter(|paths| !paths.is_empty())?.iter().map(port_key).collect::<Option<_>>()?,
+            None => Vec::new(),
         };
         let frag_source = if side["fragments"].is_array() { &side["fragments"] } else { &entry["fragments"] };
         let frags = arr(frag_source)
@@ -303,7 +303,7 @@ impl Catalog {
                 });
             }
         }
-        Some(Clip { entry: 0, name, owner, receiver_port, fps, last_frame, frags, channels, cyclic: super::motion::cyclic(side) })
+        Some(Clip { entry: 0, name, owner, receiver_ports, fps, last_frame, frags, channels, cyclic: super::motion::cyclic(side) })
     }
     /// The variant of a clip's bucket a receiving node binds: the one `ProvenanceScore` ranks first (the exact node name,
     /// then the rig's mesh path; ties to the smaller `path/name`).

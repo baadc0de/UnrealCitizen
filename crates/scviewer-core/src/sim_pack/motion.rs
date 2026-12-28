@@ -9,7 +9,9 @@ pub(super) fn clip<'a>(clips: &'a [J], owner: &str, port: &J, tag: &str) -> Opti
                 .as_str()
                 .is_some_and(|s| s.eq_ignore_ascii_case(owner))
         })
-        .filter(|c| c.get("receiver_port_path").is_none_or(|path| super::doors::port_key(path).is_some_and(|p| Some(p) == port)))
+        .filter(|c| c.get("receiver_port_paths").is_none_or(|paths| port.as_ref().is_some_and(|port| {
+            arr(paths).iter().any(|path| super::doors::port_key(path).as_ref() == Some(port))
+        })))
         .filter(|c| {
             arr(&c["fragments"]).iter().any(|f| {
                 arr(&f["frag_tags"])

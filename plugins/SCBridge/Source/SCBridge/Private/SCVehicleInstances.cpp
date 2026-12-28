@@ -1023,9 +1023,9 @@ int32 FindClip(const ASCVehicle* V, const FString& Part)
     {
         const auto& Clip = Clips[Index];
         if (Clip.Bindings.IsEmpty() || (!Clip.Id.ToString().Contains(Part) &&
-            (Clip.ReceiverPort.IsEmpty() || !Clip.DisplayName.Contains(Part)))) continue;
+            (Clip.ReceiverPorts.IsEmpty() || !Clip.DisplayName.Contains(Part)))) continue;
         if (Match == INDEX_NONE) Match = Index;
-        else if (!Clip.ReceiverPort.IsEmpty() || !Clips[Match].ReceiverPort.IsEmpty()) return INDEX_NONE;
+        else if (!Clip.ReceiverPorts.IsEmpty() || !Clips[Match].ReceiverPorts.IsEmpty()) return INDEX_NONE;
     }
     return Match;
 }

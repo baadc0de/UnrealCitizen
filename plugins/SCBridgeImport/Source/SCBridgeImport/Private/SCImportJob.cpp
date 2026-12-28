@@ -840,8 +840,8 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
         for (int32 Index = 0; Index < ClipJson.Num(); ++Index)
         {
             auto& Clip = Vehicle->ClipCatalog->Clips[Index];
-            if (!Clip.ReceiverPort.IsEmpty() && !Manifest.Children.ContainsByPredicate([&](const FSCSceneInstance& Child) {
-                return Child.MeshAsset == Path && SCCargoRecords::PortKey(Child.PortPath) == Clip.ReceiverPort;
+            if (!Clip.ReceiverPorts.IsEmpty() && !Manifest.Children.ContainsByPredicate([&](const FSCSceneInstance& Child) {
+                return Child.MeshAsset == Path && Clip.ReceiverPorts.Contains(SCCargoRecords::PortKey(Child.PortPath));
             })) continue;
             FSCClipBinding Binding;
             FString Error;

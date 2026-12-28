@@ -9,7 +9,8 @@ namespace
 {
 bool SharesReceiver(const FSCImportedClip& A, const FSCImportedClip& B)
 {
-    if (!A.ReceiverPort.IsEmpty() && !B.ReceiverPort.IsEmpty() && A.ReceiverPort != B.ReceiverPort) return false;
+    if (!A.ReceiverPorts.IsEmpty() && !B.ReceiverPorts.IsEmpty() && !A.ReceiverPorts.ContainsByPredicate(
+        [&](const FString& Port) { return B.ReceiverPorts.Contains(Port); })) return false;
     return A.Bindings.ContainsByPredicate([&](const FSCClipBinding& X) {
         return X.Mesh && B.Bindings.ContainsByPredicate([&](const FSCClipBinding& Y) { return X.Mesh == Y.Mesh; });
     });
@@ -44,7 +45,7 @@ void DistinguishReceivers(TArray<FSCViewerAnimationList::FItem>& Rows, TConstArr
         {
             auto Row = MakeShared<FSCViewerAnimationList::FRow>(*Rows[Items[I]]);
             const FName* Joint = Joints[I].FindByPredicate([&](FName Name) { return Uses.FindRef(Name) == 1; });
-            FString Receiver = Clips[Row->Index].ReceiverPort;
+            FString Receiver = FString::Join(Clips[Row->Index].ReceiverPorts, TEXT(", "));
             if (Receiver.IsEmpty())
                 Receiver = Joint ? Joint->ToString().Replace(TEXT("_"), TEXT(" ")) : FString::Printf(TEXT("#%d"), Row->Index);
             Row->Name += TEXT("  ·  ") + Receiver;

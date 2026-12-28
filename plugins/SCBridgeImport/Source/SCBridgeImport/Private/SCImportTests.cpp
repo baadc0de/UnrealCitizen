@@ -195,7 +195,7 @@ bool FSCReaderItemClip::RunTest(const FString&)
     Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture","animations":[
         {"name":"item_left__release","sidecar":"left.json"}]}})"));
     Source.Add(TEXT("left.json"), TEXT(R"({"name":"item_left__release","owner_entity":"Rack","display_name":"Rack - Release [left]",
-        "receiver_port_path":["wing","left"],"fps":30,"frame_count":30,"bones":{},"fragments":[
+        "receiver_port_paths":[["wing","left"]],"fps":30,"frame_count":30,"bones":{},"fragments":[
         {"fragment":"Rack","animations":[{"name":"item_left__release","speed":-0.5}]}]})"));
     FSCSceneManifest Scene;
     FString Error;
@@ -206,7 +206,7 @@ bool FSCReaderItemClip::RunTest(const FString&)
     if (!TestTrue(TEXT("Read the sidecar"), FSCAnimImporter::Read(Source, Scene.Clips[0], TEXT("Fixture"), Clip, Json, Error))) return false;
     TestEqual(TEXT("The clip keeps its own animation id"), Clip.Id, FName(TEXT("item_left__release")));
     TestEqual(TEXT("The rack owns the clip"), Clip.Owner, FString(TEXT("Rack")));
-    TestEqual(TEXT("The nested receiver is kept"), Clip.ReceiverPort, FString(TEXT("wing/left")));
+    TestTrue(TEXT("The nested receiver is kept"), Clip.ReceiverPorts == TArray<FString>{TEXT("wing/left")});
     if (TestEqual(TEXT("The item's fragment is kept"), Clip.Fragments.Num(), 1))
         TestEqual(TEXT("The namespaced id finds its authored speed"), Clip.Fragments[0].Speed, -0.5f);
     return true;
