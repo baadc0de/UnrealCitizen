@@ -815,7 +815,11 @@ Terra (gpt-6.1-terra, xhigh) and Astra (gpt-6.2-astra, high) on `out/lifts/revie
   door deliveries of the queued requests' own links (`LINK_REDELIVER`, `LIFT_GATEWAY`); checked in the game (ground call
   during hold → top: the hatch reopened at the top and the carriage went down, `t_leg` 6.958 s vs 6.957 s).
 - **Leaving with a door open** (Astra, high): before a leg the gate and the stop's landing door must be closed (closed
-  if needed); a door that stays open blocks it (`reason=door_did_not_close`).
+  if needed); a door that stays open blocks it (`reason=door_did_not_close`). A scrubbed or repeating
+  gate or landing door needs a Close order before departure, including while waiting for the hatch.
+  Calls and door inputs at the current stop restore its doors to the requested endpoint.
+  A shaft hatch in one-shot motion is waited for. A hatch in an unknown pose that will not settle can
+  be opened by the request's links. A parked lift can hold a paused pose and still be idle.
 - **A door without a clip strands the lift** (both, high): such a door is not waited for (`played=0`); one stuck open
   blocks the leg and the lift stands open. Test `SCBridge.Lift.Faults`. A landing door without a placed rig is reported
   at build.
@@ -1119,8 +1123,8 @@ the vehicle platform of its exploration module, and no lift's: no panel or carri
 - **Exporter** (contract "Interaction wiring, entities and lifts"): `interaction_graph::traversal_links` reads a class's tree;
   a door's links that go vehicle → port become `item_port_links`; a door without a mesh that some interaction reaches is an
   `entities[]` record of kind `door`.
-- **Viewer:** such an entity stands for the hull's door at its port (`LIFT_SHAFT_DOOR`): it is a gateway door of the lift, its
-  `Open` opens the hull's door, and the lift waits for it.
+- The viewer binds the entity to the hull's door at its port (`LIFT_SHAFT_DOOR`). The pack writer uses the same
+  aperture for the lift's gateway, call verbs and close-on-arrival links.
 
 About 20 door classes link to vehicle ports this way. A placed switch can also override the destination
 port of its class traversal tree. WP-I1 resolves these switches through the vehicle's loadout.
@@ -1187,8 +1191,7 @@ state never did: the popout, the cargo callouts, mobiGlas's bars and its cargo g
 
 ### Not covered
 
-- The lifts start and stop faster than the game's (question 1 of section 10): the rules move the canonical carriage by the
-  same profile, so both change together, in a card of their own.
 - A call button's light when the carriage arrives (`ElevatorArrived`).
-- The simulation packs (`uc-pack`) know a lift's doors by their placements only, so a pack of the Corsair, the Reclaimer or the
-  Starlancer would have the lift without its shaft's door. No scenario packs one of them; a card of its own.
+- The rules look for a door in a leg's way by the door's origin only (WP-F8 section 6.3 (b), `World::shaft`), the viewer also by
+  its collision in the middle of the path. In the rules the Starlancer MAX's lift therefore does not wait for the gate below
+  stop 1, nor the Corsair's for the roof door between stops 1 and 2. No scenario packs one of them; a card of its own.
