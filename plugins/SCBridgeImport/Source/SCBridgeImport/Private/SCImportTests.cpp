@@ -200,7 +200,8 @@ bool FSCReaderSeats::RunTest(const FString&)
                    "user_fragments":[{"state":"Select","look_layer":false,"query_frag_tags":["control","Select"],
                      "layers":[{"layer":0,"animation":"fixture_clip","speed":1.0}],
                      "procedurals":[{"type":"PositionAdjust","blend":0.4}]},
-                    {"state":"Deselect","look_layer":false,"query_frag_tags":["control","Deselect"],"layers":[]}]}},
+                    {"state":"Deselect","look_layer":false,"query_frag_tags":["control","Deselect"],"layers":[]},
+                    {"state":"Idle","look_layer":true,"query_frag_tags":["control"],"layers":[{"layer":0,"animation":"look"}]}]}},
           {"entity_name":"FixtureAccess","source_transform_basis":"gltf_y_up",
            "interaction_points":[{"helper_name":"access","radius":1.2,"angle_range":180,"view_angle_limit":90,
                                   "interactions":[{"name":"press","display_name":"Use chair"}]}],
@@ -209,7 +210,8 @@ bool FSCReaderSeats::RunTest(const FString&)
              "entrances":[{"name":"boarding","seat_port_path":["owner","seat"],
              "conditions":{"zero_g":"Either","landed":"True"},"linked_gateways":[{"gateway":"gate",
                "open":{"dependency":"Never","enter_delay":0.25},"close":{"dependency":"Never"}}],
-             "enter":{"interaction":"press","fragment_tags":"Back","skip_state":"SkipDeploy"}}]}},
+             "enter":{"interaction":"press","fragment_tags":"Back","skip_state":"SkipDeploy"},
+             "exit":{"interior":true}}]}},
           {"entity_name":"Unknown","source_transform_basis":"gltf_y_up","seat":{"attachment":{"bone":"unknown"}}}
         ]})"));
     FSCSceneManifest Scene;
@@ -221,6 +223,7 @@ bool FSCReaderSeats::RunTest(const FString&)
     TestEqual(TEXT("A flight-observer seat is Crew"), int32(Seat->Role), int32(ESCSeatRole::Crew));
     TestEqual(TEXT("Attachment"), Seat->Attachment, FName(TEXT("sitting")));
     TestTrue(TEXT("Exit validation preserved"), Seat->ValidateExit.Get(false));
+    TestTrue(TEXT("Idle has an authored look layer and no body layer"), Seat->bLookOnlyIdle);
     if (TestEqual(TEXT("Both authored actions"), Seat->Actions.Num(), 2))
     {
         TestTrue(TEXT("The one without a layer plays nothing"), Seat->Actions[1].State == TEXT("Deselect") && Seat->Actions[1].PlaysNothing());
@@ -233,6 +236,7 @@ bool FSCReaderSeats::RunTest(const FString&)
     {
         TestEqual(TEXT("Nested path preserved"), FString::Join(Access.SeatEntrances[0].SeatPortPath, TEXT("/")), FString(TEXT("owner/seat")));
         TestEqual(TEXT("Resolved interaction"), Access.SeatEntrances[0].Enter.Interaction, FName(TEXT("press")));
+        TestTrue(TEXT("Interior exit"), Access.SeatEntrances[0].Exit.bInterior);
         TestEqual(TEXT("Only specific world conditions are retained"), Access.SeatEntrances[0].Conditions.Num(), 1);
         TestEqual(TEXT("Landed condition"), Access.SeatEntrances[0].Conditions.FindRef(TEXT("landed")), FName(TEXT("True")));
         const auto& Gates = Access.SeatEntrances[0].Gateways;
@@ -246,6 +250,62 @@ bool FSCReaderSeats::RunTest(const FString&)
         TestEqual(TEXT("View angle"), Access.InteractionPoints[0].ViewAngleLimit.Get(0.f), 90.f);
     if (TestTrue(TEXT("Unknown seat definition is kept"), Scene.Children[2].Seat.IsSet()))
         TestEqual(TEXT("Missing pilot capability leaves role unknown"), int32(Scene.Children[2].Seat->Role), int32(ESCSeatRole::Unknown));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderTurretSeats, "SCBridge.Seat.TurretRole",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderTurretSeats::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture"},
+        "children":[
+          {"entity_name":"RotatingMount","source_transform_basis":"gltf_y_up","item_type":"TurretBase","seat":{"attachment":{"bone":"fixture"}}},
+          {"entity_name":"WorkMount","source_transform_basis":"gltf_y_up","item_type":"UtilityTurret","seat":{"attachment":{"bone":"fixture"}}},
+          {"entity_name":"OtherMount","source_transform_basis":"gltf_y_up","item_type":"TurretBase"}
+        ]})"));
+    FString Error;
+    FSCSceneManifest Scene;
+    if (!TestTrue(TEXT("read the scene"), FSCPackageReader::Read(Source, Scene, Error)) ||
+        !TestEqual(TEXT("three mount records"), Scene.Children.Num(), 3)) return false;
+    for (int32 Index = 0; Index < 2; ++Index)
+        if (TestTrue(TEXT("mount has an authored seat"), Scene.Children[Index].Seat.IsSet()))
+            TestTrue(TEXT("the turret operator occupies a crew seat"), Scene.Children[Index].Seat->Role == ESCSeatRole::Crew);
+    TestFalse(TEXT("a mount needs an authored seat"), Scene.Children[2].Seat.IsSet());
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSeatGateway, "SCBridge.Seat.GatewayDependencies",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderSeatGateway::RunTest(const FString&)
+{
+    auto Check = [&](const TCHAR* Open, const TCHAR* Close, bool bSync, bool bOneWay, bool bSupported) {
+        FMemorySource Source;
+        Source.Add(TEXT("scene.json"), *FString::Printf(TEXT(R"({"version":1,"export_kind":"Decomposed",
+            "root_entity":{"entity_name":"Fixture"},"children":[
+            {"entity_name":"Access","source_transform_basis":"gltf_y_up",
+            "seat_access":{"gateways":[{"name":"gate","open":{"fragment_tags":"Open"},"close":{"fragment_tags":"Close"}}],
+            "entrances":[{"name":"boarding","linked_gateways":[{"gateway":"gate","sync_to_entrance":%s,"one_way":%s,
+                "open":{"dependency":"%s","enter_delay":0.25,"exit_delay":0.75},"close":{"dependency":"%s"}}]}]}}]})"),
+            bSync ? TEXT("true") : TEXT("false"), bOneWay ? TEXT("true") : TEXT("false"), Open, Close));
+        FString Error;
+        FSCSceneManifest Scene;
+        if (!TestTrue(TEXT("read the scene"), FSCPackageReader::Read(Source, Scene, Error)) ||
+            !TestEqual(TEXT("one child"), Scene.Children.Num(), 1) ||
+            !TestEqual(TEXT("one entrance"), Scene.Children[0].SeatEntrances.Num(), 1)) return;
+        const FSCSeatEntrance& Entrance = Scene.Children[0].SeatEntrances[0];
+        TestEqual(FString::Printf(TEXT("gateway support: %s/%s sync=%d one-way=%d"), Open, Close, bSync, bOneWay),
+            !Entrance.bUnsupportedSequence, bSupported);
+        if (bSupported && TestEqual(TEXT("one linked gate retained"), Entrance.Gateways.Num(), 1))
+        {
+            TestEqual(TEXT("entry delay"), Entrance.Gateways[0].OpenEnter, 0.25f);
+            TestEqual(TEXT("exit delay"), Entrance.Gateways[0].OpenExit, 0.75f);
+        }
+    };
+    for (const TCHAR* Open : {TEXT("Never"), TEXT("Enter"), TEXT("Exit"), TEXT("Always")})
+        Check(Open, TEXT("Never"), false, false, true);
+    Check(TEXT("Unknown"), TEXT("Never"), false, false, false);
+    Check(TEXT("Never"), TEXT("Always"), false, false, false);
+    Check(TEXT("Never"), TEXT("Never"), true, false, false);
+    Check(TEXT("Never"), TEXT("Never"), false, true, false);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSparse, "SCBridge.Package.SparseAuthoredMaterialIndices", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

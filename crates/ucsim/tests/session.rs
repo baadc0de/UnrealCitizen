@@ -427,7 +427,7 @@ fn checkpoint_restores_pending_commands_lanes_and_changes_revision() {
 }
 
 #[test]
-fn invalid_restore_is_atomic_and_v2_checkpoints_are_refused() {
+fn invalid_restore_is_atomic_and_older_checkpoints_are_refused() {
     let s = Session::new(UC_OFFLINE);
     let other = Session::new(UC_OFFLINE);
     s.submit(&[create(1, 1, 1, UC_KIND_SHIP, 0, [0; 3], [0; 3])]);
@@ -437,9 +437,11 @@ fn invalid_restore_is_atomic_and_v2_checkpoints_are_refused() {
     let mut saved = s.checkpoint();
     let n = saved.len() as u32;
     assert_eq!(unsafe { uc_restore(s.0, saved.as_ptr(), n - 1) }, UC_INVALID);
-    let mut v2 = saved.clone();
-    v2[..8].copy_from_slice(b"UCN1CP01");
-    assert_eq!(unsafe { uc_restore(s.0, v2.as_ptr(), n) }, UC_INCOMPATIBLE);
+    for magic in [b"UCN1CP01", b"UCN1CP07"] {
+        let mut old = saved.clone();
+        old[..8].copy_from_slice(magic);
+        assert_eq!(unsafe { uc_restore(s.0, old.as_ptr(), n) }, UC_INCOMPATIBLE);
+    }
     let mut seed = saved.clone();
     seed[8 + 4 + 64] ^= 1; // first byte of the seed
     assert_eq!(unsafe { uc_restore(s.0, seed.as_ptr(), n) }, UC_INCOMPATIBLE);

@@ -117,7 +117,7 @@ merge order this brief once had to allow for is decided: WP-F8's PR 1 (#106) and
 - **As merged (PR 1, #111):** pack section kind 9 `landing`, schema 1.
 - **As planned (PR 2):** commands 26 `UC_PAD_LEASE`, 27 `UC_PAD_SPAWN`, 28 `UC_ENV_DOOR`; refusal tags 27 and 28 (and
   code 1 under tags 16 and 18); events 72 `UC_LANDED`, 73 `UC_LIFTED`, 74 `UC_SUPPORT_LOST`, 75 `UC_PAD_VACATED`;
-  `UC_CAP_LANDING` = 524,288; read tier 5 (v3.5, `TIER_LANDING`); registry encoding 6, checkpoint v8 (`UCN1CP08`),
+  `UC_CAP_LANDING` = 524,288; read tier 5 (v3.5, `TIER_LANDING`); registry encoding 6, checkpoint v9 (`UCN1CP09`),
   `RULES_VERSION` 6.
 - **As planned (PR 3):** terrain schema 2 (§11.2); the world section is unchanged.
 
@@ -1496,7 +1496,7 @@ front door likewise. F7 makes the apertures of content frames canonical state, o
 - **Which aperture to open** is found from data, never by name: `landing::column_apertures` (§11.3) returns the
   apertures that block a path.
 
-## 9. ABI v3.5, encoding 6, checkpoint v8 (Part A, PR 2)
+## 9. ABI v3.5, encoding 6, checkpoint v9 (Part A, PR 2)
 
 **Capability** `UC_CAP_LANDING` = 524,288 (fixed, Deliverables) is a library capability: `uc_get_api` advertises it
 when the library implements the three commands, the four events, the event record's `subject` (below) and the three
@@ -1593,7 +1593,7 @@ coverage is `UC_INVALID`; `UC_TOO_SMALL` writes the header with every count. Lay
   the pads that differ from their initial row, `(ordinal u32, holder u64, epoch u64, occupant u64, occupant_generation
   u32)` in strictly increasing ordinal; then a `u32` count and the frame apertures that differ from their pack's initial
   state, `(ordinal u32, open u8)` in strictly increasing ordinal.
-- Checkpoint v8, magic `UCN1CP08`; a v7 checkpoint is refused. The ceiling and `UC_CHECKPOINT_MAX_BYTES` are recomputed.
+- Checkpoint v9, magic `UCN1CP09`; a v8 checkpoint is refused. The ceiling and `UC_CHECKPOINT_MAX_BYTES` are recomputed.
 
 **Restore** validates, besides everything before it (every derived value equal to its recomputation, and F6's quantum
 checks, which a parked ship now meets because 3q runs for it, §6.3; as WP-F6 §8.2),
@@ -3044,7 +3044,7 @@ and investigated before PR 3 (as F4 did).
 | 2 | `WP-F5-gravity-atmosphere.md` §5.3 item 4, §3.1 | gear drag stays omitted with the gear always deployed for contact; landed ships take no gravity |
 | 2 | `WP-F8-capsule-motor.md` §4.1, §6.2, §8 (F8's PR 2 landed first, #107: F7's PR 2 makes this amendment) | §10.3's Part A ↔ F8 interface note: the combined tick order (stage 5L before F8's lifts and walkers; F7's stage-6 steps before F8's walker steps), F7's canonicalization reframes counted by F8's arrival check, content-frame apertures taking `UC_ENV_DOOR` with F8's door occupancy test over walkers whose contact set holds the environment (members 1–2), pad placements by `UC_PAD_SPAWN` under a lease; `placement::resting` replaced by `landing::rest` |
 | 2 | `WP-N5-fenced-grants.md` key table (a requirement on F9) | the game's pad key is F7's resource id; F9 places pad placements with `UC_PAD_SPAWN` under the grant, a fenced use carrying the lease epoch |
-| 2 | `docs/04-persistent-universe.md` §3, §4 | ABI v3.5, encoding 6, checkpoint v8, `UcEvent` v4; PR 2's rows; `docs/pu/allocations.md`: its rows from Planned to Merged, the events-per-tick source table |
+| 2 | `docs/04-persistent-universe.md` §3, §4 | ABI v3.5, encoding 6, checkpoint v9, `UcEvent` v4; PR 2's rows; `docs/pu/allocations.md`: its rows from Planned to Merged, the events-per-tick source table |
 | 3 | `WP-F3-world-pack.md` §3 | terrain schema 2 (`control_residual_max`, `control_count`) |
 | 2 | `WP-F5-gravity-atmosphere.md` §2.5 | F5's crossings unchanged; stage 5L (landing) before stage 6; stage 6 then runs F7's canonicalization (one reframe to `canonical_frame`, which also enters a body from any frame of its parent's cluster and leaves an environment-free descendant grid beyond the body's band), vacating and claiming (§10.3) |
 | 2 | `WP-F1-entity-registry.md` `Create`, `Reframe`; `ucsim/src/host.rs`, `session.rs` | canonical placement (`F = canonical_frame(F, p, R)`) refuses a create or reframe (§3.3); a ship create inside a pad volume refused with tag 16 code 1 (§7.2); the host places the tick's `UC_PAD_LEASE` transitions first in stage 1, from pad keys read in the session's one locked `advance` call (§7.1) |

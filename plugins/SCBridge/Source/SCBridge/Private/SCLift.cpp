@@ -2,6 +2,7 @@
 #include "SCLift.h"
 #include "SCRigComponent.h"
 #include "Components/SceneComponent.h"
+#include <cmath>
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCLift, Log, All);
 
@@ -43,62 +44,72 @@ const TCHAR* LexToString(ESCLiftDoorState State)
 }
 
 // ------------------------------------------------------------------------------------------------------------- profile
-FSCLiftProfile FSCLiftProfile::Make(double Distance, double MaxSpeed, double EasingDistance)
+FSCLiftProfile::FRamp FSCLiftProfile::FRamp::Make(double Segment, double Speed, double Ease, double Available)
 {
-    // The reading of the data (WP-P5 Q1): the carriage ramps up over EasingDistance to MaxSpeed with constant acceleration,
-    // cruises, and ramps down the same way. A zero EasingDistance is an instant step to MaxSpeed.
+    FRamp Ramp;
+    const double Length = FMath::Min(FMath::Max(Ease, 0.1), Segment);
+    Ramp.Base = 0.01 * Segment;
+    Ramp.Slope = (Speed - Ramp.Base) / Length;
+    Ramp.Travel = FMath::Min(Length, Available);
+    // The integral of 1 / (Base + Slope * distance), from the end of the leg to the cruise.
+    Ramp.Time = Ramp.Slope == 0 ? Ramp.Travel / Ramp.Base : std::log1p(Ramp.Slope * Ramp.Travel / Ramp.Base) / Ramp.Slope;
+    return Ramp;
+}
+
+double FSCLiftProfile::FRamp::PositionAt(double T) const
+{
+    return Slope == 0 ? Base * T : Base * std::expm1(Slope * T) / Slope;
+}
+
+double FSCLiftProfile::FRamp::VelocityAt(double T) const
+{
+    return Base + Slope * PositionAt(T);
+}
+
+FSCLiftProfile FSCLiftProfile::Make(double Distance, double MaxSpeed, double EasingDistance, double FirstSegment, double LastSegment)
+{
     FSCLiftProfile P;
     P.Distance = FMath::Max(0.0, Distance);
-    P.MaxSpeed = MaxSpeed;
     if (P.Distance <= 0 || MaxSpeed <= 0) return P;
-    if (EasingDistance <= 0)
-    {
-        P.Accel = 0;
-        P.CruiseTime = P.Distance / MaxSpeed;
-        P.PeakSpeed = MaxSpeed;
-        return P;
-    }
-    P.Accel = MaxSpeed * MaxSpeed / (2 * EasingDistance);
-    if (P.Distance >= 2 * EasingDistance)
-    {
-        P.RampTime = MaxSpeed / P.Accel;
-        P.CruiseTime = (P.Distance - 2 * EasingDistance) / MaxSpeed;
-        P.PeakSpeed = MaxSpeed;
-    }
-    else // triangle: half the leg accelerating, half decelerating
-    {
-        P.RampTime = FMath::Sqrt(P.Distance / P.Accel);
-        P.PeakSpeed = P.Accel * P.RampTime;
-    }
+    // StarCitizen.exe 4.10.201.48085 sub_143e5cfa0, sub_143e68b30 and sub_143e76860.
+    // On a single short segment the start ramp takes precedence where the ramps overlap.
+    FirstSegment = FirstSegment > 0 ? FirstSegment : Distance;
+    LastSegment = LastSegment > 0 ? LastSegment : Distance;
+    P.Up = FRamp::Make(FirstSegment, MaxSpeed, EasingDistance, Distance);
+    P.Down = FRamp::Make(LastSegment, MaxSpeed, EasingDistance, Distance - P.Up.Travel);
+    P.CruiseSpeed = MaxSpeed;
+    P.CruiseEnd = P.Up.Time + ((Distance - P.Up.Travel) - P.Down.Travel) / MaxSpeed;
+    P.PeakSpeed = FMath::Max3(MaxSpeed, P.Up.Base, P.Down.Base);
     return P;
 }
+
 double FSCLiftProfile::PositionAt(double T) const
 {
-    T = FMath::Clamp(T, 0.0, Duration());
-    if (Accel <= 0) return FMath::Min(Distance, T * MaxSpeed);
-    const double Ramp = 0.5 * Accel * RampTime * RampTime;
-    if (T <= RampTime) return 0.5 * Accel * T * T;
-    if (T <= RampTime + CruiseTime) return Ramp + PeakSpeed * (T - RampTime);
-    const double Down = Duration() - T;
-    return Distance - 0.5 * Accel * Down * Down;
+    if (T <= 0) return 0;
+    if (T >= Duration()) return Distance;
+    if (T < Up.Time) return FMath::Min(Up.Travel, Up.PositionAt(T));
+    if (T < CruiseEnd) return Up.Travel + CruiseSpeed * (T - Up.Time);
+    return Distance - FMath::Min(Down.Travel, Down.PositionAt(Duration() - T));
 }
+
 double FSCLiftProfile::VelocityAt(double T) const
 {
     if (T <= 0 || T >= Duration()) return 0;
-    if (Accel <= 0) return MaxSpeed;
-    if (T <= RampTime) return Accel * T;
-    if (T <= RampTime + CruiseTime) return PeakSpeed;
-    return Accel * (Duration() - T);
+    if (T < Up.Time) return Up.VelocityAt(T);
+    if (T < CruiseEnd) return CruiseSpeed;
+    return Down.VelocityAt(Duration() - T);
 }
+
 ESCLiftSpeedPhase FSCLiftProfile::PhaseAt(double T) const
 {
     if (T < 0 || T >= Duration()) return ESCLiftSpeedPhase::None;
-    if (T < RampTime) return ESCLiftSpeedPhase::RampUp;
-    if (T < RampTime + CruiseTime) return ESCLiftSpeedPhase::FullSpeed;
+    if (T < Up.Time) return ESCLiftSpeedPhase::RampUp;
+    if (T < CruiseEnd) return ESCLiftSpeedPhase::FullSpeed;
     return ESCLiftSpeedPhase::RampDown;
 }
 
-FSCLiftLegPlan FSCLiftLegPlan::Make(double StartS, double StopS, TOptional<double> ContactTravel, double MaxSpeed, double EasingDistance)
+FSCLiftLegPlan FSCLiftLegPlan::Make(double StartS, double StopS, TOptional<double> ContactTravel, double MaxSpeed, double EasingDistance,
+                                   TConstArrayView<FSCLiftStop> Stops)
 {
     FSCLiftLegPlan P;
     P.StartS = StartS;
@@ -112,7 +123,19 @@ FSCLiftLegPlan FSCLiftLegPlan::Make(double StartS, double StopS, TOptional<doubl
         P.Distance = *ContactTravel;
         P.EndS = StartS + (StopS >= StartS ? 1.0 : -1.0) * P.Distance;
     }
-    P.Profile = FSCLiftProfile::Make(P.Distance, MaxSpeed, EasingDistance);
+    double FirstSegment = P.Distance, LastSegment = P.Distance;
+    const double Sign = P.EndS >= StartS ? 1.0 : -1.0;
+    for (const FSCLiftStop& Stop : Stops)
+    {
+        const double FromStart = (Stop.S - StartS) * Sign;
+        const double FromEnd = (P.EndS - Stop.S) * Sign;
+        if (FromStart > 0 && FromEnd > 0)
+        {
+            FirstSegment = FMath::Min(FirstSegment, FromStart);
+            LastSegment = FMath::Min(LastSegment, FromEnd);
+        }
+    }
+    P.Profile = FSCLiftProfile::Make(P.Distance, MaxSpeed, EasingDistance, FirstSegment, LastSegment);
     return P;
 }
 
@@ -154,10 +177,7 @@ void FSCLift::Init(const FSCLiftRecord& Record, TFunctionRef<FVector(const FVect
     CurrentStop = RestStop;
     S = Stops.IsValidIndex(RestStop) ? Stops[RestStop].S : 0;
     State = ESCLiftState::Idle;
-    UE_LOG(LogSCLift, Display,
-           TEXT("LIFT_PROFILE lift=%d reading=constant_acceleration a=MaxSpeed^2/(2*EasingDistance) max_speed=%.3f easing_m=%.3f accel=%.4f ")
-           TEXT("(WP-P5 Q1: the ramp's shape is engine code; this reading is not verified against the game)"),
-           Id, MaxSpeed, EasingDistance, EasingDistance > 0 ? MaxSpeed * MaxSpeed / (2 * EasingDistance) : 0.0);
+    UE_LOG(LogSCLift, Display, TEXT("LIFT_PROFILE lift=%d reading=distance_ramp max_speed=%.3f easing_m=%.3f"), Id, MaxSpeed, EasingDistance);
 }
 int32 FSCLift::StopOfNode(const FString& NodeId) const
 {
@@ -348,7 +368,7 @@ void FSCLift::BeginLeg(int32 To)
     TOptional<double> Contact;
     FString ContactBy;
     if (double Travel = 0; Host.GroundContact && Host.GroundContact(To, Travel, ContactBy)) Contact = Travel;
-    const FSCLiftLegPlan Plan = FSCLiftLegPlan::Make(S, Stops[To].S, Contact, MaxSpeed, EasingDistance);
+    const FSCLiftLegPlan Plan = FSCLiftLegPlan::Make(S, Stops[To].S, Contact, MaxSpeed, EasingDistance, Stops);
     Direction = Stops[To].S > S ? 1 : -1;
     Leg = Plan.Profile;
     LegStartS = Plan.StartS;
@@ -365,7 +385,7 @@ void FSCLift::BeginLeg(int32 To)
         UE_LOG(LogSCLift, Display,
                TEXT("LIFT_GROUND_CONTACT lift=%d stop=%d authored_z=%.1f contact_z=%.1f authored_dist_m=%.3f dist_m=%.3f authored_s=%.3f predicted_s=%.3f by=%s t=%.3f"),
                Id, To, Stops[To].ZCm, ZAt(Plan.EndS), Plan.AuthoredDistance, Plan.Distance,
-               FSCLiftProfile::Make(Plan.AuthoredDistance, MaxSpeed, EasingDistance).Duration(), Leg.Duration(), *ContactBy, Clock);
+               FSCLiftLegPlan::Make(Plan.StartS, Stops[To].S, {}, MaxSpeed, EasingDistance, Stops).Profile.Duration(), Leg.Duration(), *ContactBy, Clock);
     OnDeparted.Broadcast(FromStop);
     CurrentStop = INDEX_NONE;
     SetState(ESCLiftState::Moving);
