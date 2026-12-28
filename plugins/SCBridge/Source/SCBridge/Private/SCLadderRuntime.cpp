@@ -44,9 +44,9 @@ bool RightFoot(float Height, float Cycle)
     return FMath::RoundToInt(Height / (Cycle * .5f)) % 2 == 0;
 }
 
-float FootHeight(float Height, float Cycle)
+float FootHeight(float Height, float Cycle, const FSCLadderDefinition& Ladder)
 {
-    return FMath::GridSnap(Height, Cycle * .5f);
+    return FMath::Clamp(FMath::GridSnap(Height, Cycle * .5f), Ladder.StopBottom * 100.f, Ladder.Height * 100.f);
 }
 }
 
@@ -492,7 +492,7 @@ void FSCLadderRuntime::StopSlide(const FSCLadderAnchor& Ladder)
     Velocity = 0.f;
     const FTransform Frame = Ladder.Anchor->GetComponentTransform();
     Start = OnLadder(Ladder, Height).GetRelativeTransform(Frame);
-    const float Target = FMath::Clamp(FootHeight(Height, Cycle), Ladder.Data.StopBottom * 100.f, Ladder.Data.Height * 100.f);
+    const float Target = FootHeight(Height, Cycle, Ladder.Data);
     End = OnLadder(Ladder, Target).GetRelativeTransform(Frame);
     StartAction(Ladder, SlideStop[RightFoot(Target, Cycle)], EPhase::SlideStop);
 }
@@ -631,7 +631,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
                 Height = FMath::Min(Height, FMath::Max(PreviousHeight, float((Data.Height - Stop) * 100.)));
             }
             if (FMath::IsNearlyZero(Input) && FMath::IsNearlyZero(Velocity) && Data.SettleSpeed > 0.f)
-                Height = FMath::Max(Bottom, FMath::FInterpConstantTo(Height, FootHeight(Height, Cycle), Delta, Data.SettleSpeed * PerRung));
+                Height = FMath::FInterpConstantTo(Height, FootHeight(Height, Cycle, Data), Delta, Data.SettleSpeed * PerRung);
             Sample = ClimbSample(*Clip);
         }
         else
@@ -676,7 +676,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
         if (Input > 0.f) TryDismount(Character, Ladder, true);
         else if (Input < 0.f && Height <= Bottom) TryDismount(Character, Ladder, false);
         else if (FMath::IsNearlyZero(Input) && FMath::IsNearlyZero(Velocity) &&
-            FMath::IsNearlyEqual(FootHeight(Height, Cycle), Height) && Data.LookReturnSpeed > 0.f &&
+            FMath::IsNearlyEqual(FootHeight(Height, Cycle, Data), Height) && Data.LookReturnSpeed > 0.f &&
             FMath::Abs(RelativeView.Yaw) > Data.LookReturnAngle && Data.Actions.Contains(LookAround[RightFoot(Height, Cycle)]))
             StartAction(Ladder, LookAround[RightFoot(Height, Cycle)], EPhase::Look);
         return;

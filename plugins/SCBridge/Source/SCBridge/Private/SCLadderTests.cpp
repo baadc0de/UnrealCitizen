@@ -165,15 +165,18 @@ struct FSCLadderTestFixture
         for (int32 I = 0; I < Frames; ++I) Runtime.Tick(*Player, 1.f / 60);
     }
 
-    bool MountBottom()
+    bool MountBottom(bool bClimb = true)
     {
         Place(-75, 0, MOVE_Walking);
         if (!Runtime.Interact(*Player)) return false;
         Step(35);
-        Player->SetMoveInput(FVector(1, 0, 0));
-        Step(60);
-        Player->SetMoveInput(FVector::ZeroVector);
-        Step(10);
+        if (bClimb)
+        {
+            Player->SetMoveInput(FVector(1, 0, 0));
+            Step(60);
+            Player->SetMoveInput(FVector::ZeroVector);
+            Step(10);
+        }
         return Runtime.State().Contains(TEXT("state=climb"));
     }
 
@@ -202,7 +205,7 @@ namespace
 {
 constexpr auto Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
 
-enum class ECase { Slide, SlideBlocked, Jump, JumpBlocked, Look, AirMount, AirMountReverse, GroundMount, MountBlocked, RungProfile, MovingAndFolding };
+enum class ECase { Slide, SlideBlocked, Jump, JumpBlocked, Look, LookAtBottom, AirMount, AirMountReverse, GroundMount, MountBlocked, RungProfile, MovingAndFolding };
 
 bool RunMove(FAutomationTestBase& Test, ECase Case)
 {
@@ -236,7 +239,9 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
     }
 
     if (Case == ECase::RungProfile) F.Ladder.Rungs = {29.25f, -4.25f};
-    if (!Test.TestTrue(TEXT("climbing from the bottom"), F.MountBottom())) return false;
+    const bool bLookAtBottom = Case == ECase::LookAtBottom;
+    if (bLookAtBottom) F.Ladder.Rungs = {29.99f, -3.f};
+    if (!Test.TestTrue(TEXT("climbing from the bottom"), F.MountBottom(!bLookAtBottom))) return false;
     Test.TestTrue(TEXT("climb pose follows the clip's root rise"), F.PoseFollowsRise());
     const FVector Before = F.Player->GetActorLocation();
     if (Case == ECase::RungProfile)
@@ -277,7 +282,7 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
                 F.Runtime.State().Contains(TEXT("airborne_clip=jump_fall")));
         }
     }
-    else if (Case == ECase::Look)
+    else if (Case == ECase::Look || bLookAtBottom)
     {
         F.Player->Body->Step(0);
         const auto& Animator = F.Player->Body->GetAnimator();
@@ -327,6 +332,9 @@ bool FSCLadderJumpBlockedTest::RunTest(const FString&) { return RunMove(*this, E
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderLookTest, "SCBridge.Ladder.Moves.Look", Flags)
 bool FSCLadderLookTest::RunTest(const FString&) { return RunMove(*this, ECase::Look); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderLookAtBottomTest, "SCBridge.Ladder.Moves.LookAtBottom", Flags)
+bool FSCLadderLookAtBottomTest::RunTest(const FString&) { return RunMove(*this, ECase::LookAtBottom); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderAirMountTest, "SCBridge.Ladder.Moves.AirMount", Flags)
 bool FSCLadderAirMountTest::RunTest(const FString&) { return RunMove(*this, ECase::AirMount); }
