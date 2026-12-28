@@ -1154,13 +1154,18 @@ pub(crate) fn shared_rigs(cat: &Catalog, rigs: &[Rig], units: &[(&Unit, &Door)],
     }
 }
 
+pub(crate) enum SeatPlayback {
+    Unanimated,
+    MissingOption,
+    Played { ticks: u64, clips: String },
+}
+
 /// A rig-timed action (a seat's Retract or Deploy, WP-F8 §3.2): the playback tick of the fragment's options for `tag` on
 /// the rig at speed 1, by the door playback rule, when the seat runtime animates the rig: a clip of its own that binds it
 /// has a fragment `fragment` (`HasSeatAnimation`, `SCSeatRuntime.cpp:104`). Each tag then plays as `PlayFragmentAt` plays
-/// it, another entity's binding clips included when the rig has none of its own for that tag (review round 3, Astra
-/// finding 9); an animated rig with no option for `tag` drops the route in the runtime (`SCSeatRuntime.cpp:170`, `:507`)
-/// and is refused by name. The options' complete outcomes must agree on the tick.
-pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> Result<Option<(u64, String)>> {
+/// it, including another entity's binding clips when the rig has none of its own for that tag. The options' complete
+/// outcomes must agree on the tick.
+pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> Result<SeatPlayback> {
     let target = own_path(&rig.owner);
     let animated = !target.is_empty()
         && cat
@@ -1169,18 +1174,16 @@ pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> R
             .enumerate()
             .any(|(i, c)| own_path(&c.owner) == target && cat.binds(i, rig) && c.frags.iter().any(|f| ci(&f.fragment, fragment)));
     if !animated {
-        return Ok(None);
+        return Ok(SeatPlayback::Unanimated);
     }
     let options = cat.options(fragment, tag, rig, 1.);
-    ensure!(
-        !options.is_empty(),
-        "rig {}: the seat runtime animates it (it owns {fragment} clips), but no option of {fragment} plays {tag} on it; the runtime drops the route (WP-F8 §3.2, implementation note i20)",
-        rig.id
-    );
+    if options.is_empty() {
+        return Ok(SeatPlayback::MissingOption);
+    }
     let unit = Unit { id: format!("{} {fragment}/{tag}", rig.id), fragment: fragment.to_owned(), rigs: vec![0], bones: BTreeMap::new() };
     let c = call(cat, rig, &unit, 0, tag, options, false)?;
     let clips = c.ends.iter().map(|(x, _)| cat.clips[*x].name.clone()).collect::<Vec<_>>().join(",");
-    Ok(Some((c.playback, clips)))
+    Ok(SeatPlayback::Played { ticks: c.playback, clips })
 }
 
 /// The clips a rig's door calls for `fragment` select (`PlayFragmentAt`'s options: the open tag, and the close tag unless

@@ -309,10 +309,19 @@ fn the_synthetic_seat() {
         assert_eq!(seats, 0);
         assert!(report.iter().any(|line| line.contains(&format!("no {missing} action"))), "{report:?}");
     }
-    // An animated seat rig whose Deploy no clip plays: the runtime stops the route; refused by name.
-    let (m, player) = seat_scene(&SEVEN, false);
-    let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
-    assert!(e.contains("Deploy"), "{e}");
+}
+
+#[test]
+fn an_animated_seat_without_a_rig_option_is_omitted() {
+    for (authored, missing) in [("Retract", "Deploy"), ("Deploy", "Retract")] {
+        let (mut m, player) = seat_scene(&SEVEN, false);
+        m.animations.clear();
+        m.clip("seat_state", "seat", "SeatState", authored, 30, "base");
+
+        let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+        assert_eq!(seats, 0);
+        assert!(report.iter().any(|line| line.contains(&format!("no SeatState option plays {missing}"))), "{report:?}");
+    }
 }
 
 #[test]

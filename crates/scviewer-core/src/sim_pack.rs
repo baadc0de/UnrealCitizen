@@ -11,7 +11,7 @@ mod metadata;
 mod motion;
 #[cfg(test)]
 mod plan_tests;
-pub(crate) use doors::{CloseMode, Door, Unit};
+pub(crate) use doors::{CloseMode, Door, SeatPlayback, Unit};
 use crate::{DecomposedOptions, Materials, Session};
 use anyhow::{Context, Result, bail, ensure};
 use geometry::{Asset, bake};
@@ -251,7 +251,7 @@ pub(crate) fn instance_records(scene: &J) -> BTreeMap<String, &J> {
 }
 /// A seat's rig-timed action (WP-F8 §3.2's seats row): the playback ticks of the `SeatState` fragment's options for
 /// `tag` on a rig at speed 1 (`PlayRigs`, `SCSeatRuntime.cpp:519`), when the rig has such clips of its own.
-pub(crate) fn seat_rig_playback(model: &Model, rig: usize, tag: &str) -> Result<Option<(u64, String)>> {
+pub(crate) fn seat_rig_playback(model: &Model, rig: usize, tag: &str) -> Result<SeatPlayback> {
     doors::playback(&model.catalog, &model.rigs[rig], "SeatState", tag)
 }
 impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {

@@ -21,7 +21,7 @@
 //! Every refusal names the part, the value and the rule. The report lines (`build`) are the archive test's printout.
 use crate::Session;
 use crate::actor_data::convert;
-use crate::sim_pack::{CloseMode, Exported, Model};
+use crate::sim_pack::{CloseMode, Exported, Model, SeatPlayback};
 use anyhow::{Context, Result, bail, ensure};
 use glam::{DMat3, DMat4 as M, DQuat as Q, DVec3 as V};
 use serde_json::Value as J;
@@ -1105,13 +1105,20 @@ impl<'m> Parts<'m> {
                 path.push(J::from(d));
                 m.ports.get(&serde_json::to_string(&path).ok()?).and_then(|id| m.rigs.iter().position(|r| &r.id == id))
             });
-            let rig_ticks = |tag: &str| -> Result<(u32, String)> {
+            let mut rig_ticks = |tag: &str| -> Result<Option<(u32, String)>> {
                 let mut ticks = 0u64;
                 let mut from = vec![];
                 for r in [seat_rig, dash_rig].into_iter().flatten() {
-                    if let Some(t) = crate::sim_pack::seat_rig_playback(m, r, tag)? {
-                        ticks = ticks.max(t.0);
-                        from.push(format!("{} [{}]", m.rigs[r].id, t.1));
+                    match crate::sim_pack::seat_rig_playback(m, r, tag)? {
+                        SeatPlayback::Unanimated => {}
+                        SeatPlayback::MissingOption => {
+                            self.report.push(format!("{what}: omitted (no SeatState option plays {tag} on rig {})", m.rigs[r].id));
+                            return Ok(None);
+                        }
+                        SeatPlayback::Played { ticks: played, clips } => {
+                            ticks = ticks.max(played);
+                            from.push(format!("{} [{clips}]", m.rigs[r].id));
+                        }
                     }
                 }
                 ensure!(
@@ -1119,10 +1126,10 @@ impl<'m> Parts<'m> {
                     "{what}: {tag} plays {ticks} ticks, beyond the {} a seat's rig-timed action admits (WP-F8 §3.4, implementation note i8)",
                     uc_pack::interior::bounds::DOOR_TICKS
                 );
-                Ok((ticks as u32, from.join(", ")))
+                Ok(Some((ticks as u32, from.join(", "))))
             };
-            let (retract_ticks, retract_from) = rig_ticks("Retract")?;
-            let (deploy_ticks, deploy_from) = rig_ticks("Deploy")?;
+            let Some((retract_ticks, retract_from)) = rig_ticks("Retract")? else { continue };
+            let Some((deploy_ticks, deploy_from)) = rig_ticks("Deploy")? else { continue };
             // The exit end at the attachment's initial state: the seat's frame, unquantised, composed with the exit clip's root
             // delta and rounded once (review round 3, Astra finding 7: the pose's stored origin is whole millimetres).
             let (t, r) = root_delta(&body["Exit"].2);
