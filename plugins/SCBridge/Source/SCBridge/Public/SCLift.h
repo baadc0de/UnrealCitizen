@@ -53,8 +53,8 @@ struct FSCLiftStop;
 
 /** Where one leg ends and how it moves. Rule (WP-P5 ground stop): a leg toward a stop ends early where the carriage first
  *  meets a blocking surface on its way (ContactTravel: metres along the leg from StartS), and the profile is made for that
- *  shortened distance, so the carriage still ramps down to rest on the surface. Without a contact inside the leg (unset,
- *  negative, or at or beyond the stop) the authored stop ends it. The game's data names no ground stop (SCItemElevatorParams
+ *  shortened distance. A single-segment leg no longer than its effective easing distance reaches the surface without
+ *  braking. Without a contact inside the leg (unset, negative, or at or beyond the stop) the authored stop ends it. The game's data names no ground stop (SCItemElevatorParams
  *  `Collision` is null on every lift class of LIVE 4.10.2): this is the viewer's reading, see WP-P5 "Ground stop". */
 struct SCBRIDGE_API FSCLiftLegPlan
 {

@@ -388,8 +388,8 @@ fn forward(facing: u32) -> Walk {
     }
 }
 
-/// A rider on the carriage (§4.3, §4.6): grounded on a carriage triangle at every tick of the leg, its feet carried with
-/// the carriage to the lower stop (6 m down), its stored transport the carriage's displacement.
+/// A rider on the carriage (§4.3, §4.6) stays grounded on it for both legs of a 6 m round trip.
+/// Its stored transport is the carriage's displacement.
 #[test]
 fn a_rider_rides_the_lift() {
     let mut sim = sim_with_ship();
@@ -398,19 +398,25 @@ fn a_rider_rides_the_lift() {
     sim.run(5);
     let s = sim.e(7).walker.unwrap().support.expect("grounded");
     assert_eq!(s.object, 2, "on the carriage");
-    sim.step(&[call(&sim, 0)]);
-    for _ in 0..581 {
-        sim.run(1);
-        let w = sim.e(7).walker.unwrap();
-        let s = w.support.expect("grounded at every tick of the leg");
-        assert_eq!(s.object, 2);
-        let l = views(&sim).0[0].clone();
-        assert_eq!(s.support_vel, [0, 0, l.row.disp], "the stored transport is the carriage's step");
-        let dz = sim.e(7).pos[2] - i128::from(l.offset);
-        assert!(dz.abs() < 3_600_000, "the feet on the carriage: {dz}");
+    for (stop, direction) in [(0, -1), (1, 1)] {
+        assert_eq!(sim.step(&[call(&sim, stop)]), vec![Code::Applied]);
+        for _ in 0..1_000 {
+            sim.run(1);
+            let w = sim.e(7).walker.unwrap();
+            let s = w.support.expect("grounded at every tick of the leg");
+            assert_eq!(s.object, 2);
+            let l = views(&sim).0[0].clone();
+            assert!(l.row.disp * direction >= 0, "the carriage moves toward stop {stop}");
+            assert_eq!(s.support_vel, [0, 0, l.row.disp], "the stored transport is the carriage's step");
+            let dz = sim.e(7).pos[2] - i128::from(l.offset);
+            assert!(dz.abs() < 3_600_000, "the feet on the carriage: {dz}");
+            if l.row.at == stop {
+                break;
+            }
+        }
+        assert_eq!(views(&sim).0[0].row.at, stop, "the rider reached the requested stop");
+        assert_eq!(sim.e(7).frame, frame);
     }
-    assert_eq!(views(&sim).0[0].row.at, 0, "the rider reached the lower stop");
-    assert_eq!(sim.e(7).frame, frame);
 }
 
 /// Membership crossings (§5.2): a walker walking off the ship's grid relocates into the hangar frame (membership + 1),

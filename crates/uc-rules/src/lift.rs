@@ -1,7 +1,7 @@
-//! WP-F8 §6.3: the lift's leg plan (F8-13) and its ground contact (F8-17), both exact integer arithmetic.
+//! WP-F8 §6.3: the lift's leg plan (F8-13) and its exact integer ground contact (F8-17).
 //!
-//! - **The leg plan** (WP-P5 Q1): integrate the speed as a function of distance from each end, then sample the
-//!   closed form at 60 Hz. The carriage and its riders use the resulting integer offsets.
+//! - **The leg plan** (WP-P5 Q1): evaluate the binary64 ramps at 60 Hz with the pinned `libm` and round to the
+//!   motion lattice. Cruise steps and stop offsets are exact.
 //! - **The ground contact's box cast** (finding r39-a1): in the ship's frame, the carriage box rebased on its lower
 //!   corner, the leg along one pack axis, each candidate triangle carried in by F4's integer carry; the separating-axis
 //!   test over the three box normals, the triangle's normal and the nine edge–axis products, entries and exits exact

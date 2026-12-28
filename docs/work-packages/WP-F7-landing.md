@@ -118,7 +118,7 @@ merge order this brief once had to allow for is decided: WP-F8's PR 1 (#106) and
 - **As planned (PR 2):** commands 26 `UC_PAD_LEASE`, 27 `UC_PAD_SPAWN`, 28 `UC_ENV_DOOR`; refusal tags 27 and 28 (and
   code 1 under tags 16 and 18); events 72 `UC_LANDED`, 73 `UC_LIFTED`, 74 `UC_SUPPORT_LOST`, 75 `UC_PAD_VACATED`;
   `UC_CAP_LANDING` = 524,288; read tier 5 (v3.5, `TIER_LANDING`); registry encoding 6, checkpoint v9 (`UCN1CP09`),
-  `RULES_VERSION` 7.
+  `RULES_VERSION` 6.
 - **As planned (PR 3):** terrain schema 2 (§11.2); the world section is unchanged.
 
 If WP-F8's PR 3 merges before PR 2 and takes an encoding or a checkpoint number, PR 2 takes the next ones and says so

@@ -470,7 +470,8 @@ typed calls), `OnCalled` (now `OnRequested`), `OnArrived`, `OnDeparted` and the 
 2. In first person, in the hold: E on the hold call button (the real button, by crosshair) finds the carriage already
    there, so it only opens the gate and the hold door (`LIFT_DOOR … open`). Walk in. E on the floor panel, "Top Deck":
    - gate (0.5 s) and hold door (2.67 s) close, the carriage climbs, and the gate and top door open;
-   - `LIFT_ARRIVED stop=2 dist_m=7.375 t_leg=` within 0.1 s of the profile (4.96 s under the stated reading);
+   - `LIFT_ARRIVED stop=2 dist_m=7.375 t_leg=` within 0.1 s of the distance-based profile in §10. The authored C2 legs
+     take 10.33 s hold ↔ top, 10.13 s ground ↔ hold and 12.74 s ground ↔ top.
    - the player's Z rises 737.5 cm with `LIFT_RIDE base=<carriage>` throughout, no `stuck`, no `recover`;
    - the player walks out onto the top deck.
 3. On the top deck: send the empty carriage down with `sc.Lift.Request 0 1`. Then E on the top call button brings it
@@ -731,20 +732,20 @@ not data. The intersection test the executable names is the likely mechanism, bu
   - It ignores the vehicle itself (hull, gear, carriage), pawns (the riders), actors attached to the vehicle, anything the
     box already overlaps, and hits whose normal does not oppose the motion.
 - The first hit above the stop ends the leg there.
-- The profile is made for the shortened distance, so it ramps down onto the surface.
+- The profile uses the shortened distance. A single-segment leg no longer than its effective easing distance reaches
+  the surface without braking.
 - The arrival is the stop's own: `Arrived at <N>`, gate, events and `LIFT_ARRIVED … contact=1`.
 - The next leg starts from the contact.
 - When nothing is hit, the authored stop is used.
 - Log: `LIFT_GROUND_CONTACT lift stop authored_z contact_z authored_dist_m dist_m authored_s predicted_s by` (with
   `carriage_bottom_z_cm`, vehicle frame).
 
-Hold ↔ top is unchanged: no surface lies under an upward leg, and the ship is not ground. The test is
-`SCBridge.Lift.GroundStop`:
+The hold → top leg uses its authored endpoints. `SCBridge.Lift.GroundStop` checks both the contact and authored legs:
 
 - the rule alone: a contact above the stop gives the contact and the recomputed time; unset, at the stop, beyond it or
   negative gives the authored stop;
 - the lift with a stub surface: hold → ground arrives on it (doors, `Arrived at 0`), ground → hold takes the shortened leg,
-  hold → top is still 4.956 s.
+  hold → top takes the 10.33 s authored leg.
 
 **Run** (`P5_ground_run2.log`, `viewer/scripts/rpc/c2-lift.ps1`, shots and `driver.txt` in `out/lifts/ground`).
 `c2-lift.ps1` now stands the player in the middle of the carriage (`OnCarriage`) before "Exit Ship" and before the ride up
