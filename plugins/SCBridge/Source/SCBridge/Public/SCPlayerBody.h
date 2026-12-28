@@ -71,6 +71,8 @@ public:
     const FSCPlayerAnimator& GetAnimator() const { return Animator; }
     const FString& Gender() const { return Data->Gender; }
     void SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees, TOptional<FVector> HeadDirection = {});
+    void PlayJumpTakeoff() const;
+    void PlayJumpLanding(const FHitResult& Hit, float Speed) const;
     FTransform BodyFrame() const;
     FString HUDLine() const;
     FString Describe() const;
@@ -144,6 +146,8 @@ private:
     /** Every submaterial of the rig's part is in the HairPBR family (hair cards, scalp cap, brows, lashes). */
     bool IsHairOnly(const USCRigComponent* Rig) const;
     FSCAnimatorInput MakeInput(float DeltaSeconds) const;
+    void StepSounds(const FSCAnimatorInput& Input);
+    void PlayJumpSound(const FSCJumpViewSounds& Sounds, const FVector& Position, TOptional<float> LandingSpeed) const;
     /** Leader pose -> leader-pose followers and pose-copy followers (after the aim correction). */
     void PropagatePose();
     /** Moves the weapon on its way to the eye or back. */
@@ -178,6 +182,9 @@ private:
     TSharedPtr<const FSCPlayerKit> Data;
     TSharedPtr<const FSCPlayerClipMap> ClipStore;
     FSCPlayerAnimator Animator;
+    FSCFootContact FootContacts[2];
+    int32 FootBones[2] = {INDEX_NONE, INDEX_NONE};
+    double FootstepRadiusCm = -1.;
     const FSCPlayerClip* SeatClip = nullptr;
     float SeatSeconds = 0.f, SeatBlend = 1.f, SeatPitch = 0.f;
     TOptional<FVector> SeatHeadDirection;

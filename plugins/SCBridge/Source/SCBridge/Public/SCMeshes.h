@@ -25,6 +25,12 @@ struct SCBRIDGE_API FSCVertexWeights
     int32 Joints[4] = {0,0,0,0}; // GLB node indices until skeleton remap
     float Weights[4] = {1,0,0,0};
 };
+struct FSCPhysicsMaterialSlot
+{
+    int32 SourceSlot = INDEX_NONE;
+    FName AttachmentSurface;
+    bool operator==(const FSCPhysicsMaterialSlot&) const = default;
+};
 /** Pure CPU data: safe to derive on a worker, cache without retaining UObjects. */
 struct SCBRIDGE_API FSCDerivedMesh
 {
@@ -57,6 +63,8 @@ struct SCBRIDGE_API FSCDerivedMesh
     TArray<FVector3f> PhysicsPositions;
     TArray<FIntVector> PhysicsTriangles;
     TArray<int32> PhysicsTriangleNodes;
+    TArray<int32> PhysicsTriangleMaterials; // Temporary slot indices parallel to PhysicsTriangles.
+    TArray<FSCPhysicsMaterialSlot> PhysicsMaterialSlots; // Authored source slot, or a CDF attachment's own surface.
     int32 PhysicsShapes = 0, PhysicsFilteredShapes = 0; // colliders used / non-obstacle classes left out
     int32 PhysicsFailedShapes = 0; // blocking colliders that could not be built (malformed record, degenerate node)
     /** The colliders of class `grid_volume`: each extends the vehicle's physics grid (ASCVehicle::GridVolumes) and moves
@@ -76,7 +84,7 @@ class SCBRIDGE_API FSCMeshes
 {
 public:
     static FSCDerivedMesh Select(const FSCDerivedMesh& Data, const TArray<FTriangleID>& Triangles);
-    /** Collision-only mesh of the game colliders owned by Owner (INDEX_NONE: all), non-Nanite, one slot. */
+    /** Collision-only mesh of the game colliders owned by Owner (INDEX_NONE: all), non-Nanite. */
     static FSCDerivedMesh SelectPhysics(const FSCDerivedMesh& Data, int32 Owner);
     /** Triangles of one `extras.sc_physics` record in its node frame (glTF units), outward-wound for the convex
      *  primitives; false with Error for a malformed record. Trimeshes resolve their glTF mesh through MeshTriangles. */

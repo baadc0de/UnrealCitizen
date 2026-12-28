@@ -151,9 +151,6 @@ bool FSCMeshes::PhysicsShapeTriangles(const TSharedPtr<FJsonObject>& Shape, TArr
 FSCDerivedMesh FSCMeshes::SelectPhysics(const FSCDerivedMesh& Data, int32 Owner)
 {
     FSCDerivedMesh Result;
-    Result.MaterialNames = {TEXT("GamePhysics")};
-    Result.MaterialSourceNames = {FString()};
-    Result.MaterialFamilies = {FString()};
     Result.ContentHash = Data.ContentHash;
     Result.bHasTangents = false;
     Result.bEnableNanite = false;
@@ -161,8 +158,7 @@ FSCDerivedMesh FSCMeshes::SelectPhysics(const FSCDerivedMesh& Data, int32 Owner)
     FStaticMeshAttributes A(Result.Description);
     A.Register();
     A.GetVertexInstanceUVs().SetNumChannels(1);
-    const FPolygonGroupID Group = Result.Description.CreatePolygonGroup();
-    A.GetPolygonGroupMaterialSlotNames()[Group] = FName(TEXT("Slot_0"));
+    TMap<int32, FPolygonGroupID> Groups;
     TMap<int32, FVertexID> Vertices;
     for (int32 T = 0; T < Data.PhysicsTriangles.Num(); ++T)
     {
@@ -185,7 +181,20 @@ FSCDerivedMesh FSCMeshes::SelectPhysics(const FSCDerivedMesh& Data, int32 Owner)
             A.GetVertexInstanceUVs().Set(VI, 0, FVector2f::ZeroVector);
             Corners.Add(VI);
         }
-        Result.Description.CreateTriangle(Group, Corners);
+        const int32 Material = Data.PhysicsTriangleMaterials.IsValidIndex(T) ? Data.PhysicsTriangleMaterials[T] : INDEX_NONE;
+        FPolygonGroupID* ExistingGroup = Groups.Find(Material);
+        if (!ExistingGroup)
+        {
+            const FPolygonGroupID Group = Result.Description.CreatePolygonGroup();
+            const int32 Slot = Result.PhysicsMaterialSlots.Add(
+                Data.PhysicsMaterialSlots.IsValidIndex(Material) ? Data.PhysicsMaterialSlots[Material] : FSCPhysicsMaterialSlot{});
+            A.GetPolygonGroupMaterialSlotNames()[Group] = FName(*FString::Printf(TEXT("Slot_%d"), Slot));
+            Result.MaterialNames.Add(TEXT("GamePhysics"));
+            Result.MaterialSourceNames.Add(FString());
+            Result.MaterialFamilies.Add(FString());
+            ExistingGroup = &Groups.Add(Material, Group);
+        }
+        Result.Description.CreateTriangle(*ExistingGroup, Corners);
     }
     Result.bHasGeometry = Result.Description.Triangles().Num() > 0;
     return Result;

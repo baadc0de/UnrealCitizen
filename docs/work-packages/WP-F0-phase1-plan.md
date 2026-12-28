@@ -52,7 +52,7 @@ from code.
   seat and flight-control keys).
 - **Last:** F11 runs the gate.
 
-Cargo builds stay one at a time across agents, so the parallel packages share that lock; UE builds are the second lock.
+The parallel packages share the cargo lock (at most two builds at a time, `AGENTS.md`, "Building"); UE builds are the second lock.
 
 ## Flight-model seam (D21)
 

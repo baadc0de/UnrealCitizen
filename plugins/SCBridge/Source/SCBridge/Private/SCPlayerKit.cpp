@@ -255,6 +255,12 @@ bool FSCPlayerKit::Parse(const FString& SceneJson, const FString& PackageDir, FS
     }
     Out.Gender = Str(Player, TEXT("gender"));
     Out.Loadout = Str(Player, TEXT("loadout"));
+    const TSharedPtr<FJsonObject>* Footsteps;
+    if (Player->TryGetObjectField(TEXT("footsteps"), Footsteps) && !FSCFootstepDefinition::Parse(*Footsteps, Out.Footsteps))
+    {
+        Error = TEXT("Invalid player footstep definition");
+        return false;
+    }
     Out.Skeleton = Str(Player, TEXT("skeleton"));
     Out.CameraBone = Str(Player, TEXT("camera_bone"));
     Out.RootMotionBone = Str(Player, TEXT("root_motion_bone"));

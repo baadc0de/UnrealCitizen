@@ -362,6 +362,7 @@ struct FSCImportJob::FState
     TMap<FString, TSet<FName>> SeatControlJoints;
     TMap<FString, TSet<int32>> MeshTranslucentSlots;
     TMap<FString, TSet<int32>> GamePhysicsVariants; // per mesh asset: variants holding the game's colliders (WP-P3)
+    TMap<const UStaticMesh*, TArray<FSCPhysicsMaterialSlot>> GamePhysicsMaterialSlots;
     TSet<FString> GamePhysicsReplacesRender; // mesh assets whose every blocking collider was built: render ignores the pawn
     TMap<FString, TArray<int32>> MeshSlotTriangles; // host-paint weighting for POM decal tint
     TMap<FString, TMap<int32, FSCScreenFaceGeometry>> MeshScreenGeometry; // WP-P5 floor panel: per mesh asset, screen slot -> triangles
@@ -1342,7 +1343,11 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
     {
         Vehicle->Meshes.Add(Mesh);
         Vehicle->SourcePaths.Add(Mesh, Path + Suffix);
-        if (Part.bGamePhysics) Slot.GamePhysicsVariants.Add(Slot.Variants.Num());
+        if (Part.bGamePhysics)
+        {
+            Slot.GamePhysicsVariants.Add(Slot.Variants.Num());
+            GamePhysicsMaterialSlots.Add(Mesh, MoveTemp(Variant.PhysicsMaterialSlots));
+        }
         else Vehicle->MeshSamples.Add(Mesh, Part.bDeferredGeometry ? MoveTemp(Cached.LightSamples) : FSCLightAreas::Sample(Variant.Description));
         Slot.Variants.Add(Mesh);
         SocketNodes.FindOrAdd(Path).Add(Variant.SocketNode);
@@ -1400,6 +1405,8 @@ void FSCImportJob::FState::FinishBuild(FMeshSlot& Slot)
     Slot.Data->PhysicsPositions.Empty();
     Slot.Data->PhysicsTriangles.Empty();
     Slot.Data->PhysicsTriangleNodes.Empty();
+    Slot.Data->PhysicsTriangleMaterials.Empty();
+    Slot.Data->PhysicsMaterialSlots.Empty();
     MeshTranslucentSlots.Add(Path, MoveTemp(Slot.TranslucentSlots));
     // Assembly needs helper matrices only. Release CPU geometry and serialized BVH now.
     if (const double* Depth = LadderMeshDepths.Find(Path))
@@ -1465,6 +1472,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     }
     UE_LOG(LogSCImport, Display, TEXT("ANIMATIONS imported=%d indexed=%d"), Vehicle->ClipCatalog->Clips.Num(), Manifest.Clips.Num());
     ASCVehicle* V = Vehicle;
+    Materials.Rebind(V);
     TMap<FString, FEntity> Entities, EntitiesById;
     double AnchorSeconds = 0, BindSeconds = 0;
     V->bCollisionReady = Options.bBuildCollision;
@@ -1893,6 +1901,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         if (const auto* Variants = Meshes.Find(I.MeshAsset);
             Variants && E.Mesh && (E.Mesh->bHasGeometry || !GamePhysicsVariants.FindRef(I.MeshAsset).IsEmpty()))
         {
+            const FSCMaterialSet* Set =
+                Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == I.MaterialSidecar; });
             ++Result.InstanceCount;
             for (int32 Variant = 0; Variant < Variants->Num(); ++Variant)
             {
@@ -1924,6 +1934,14 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                         C->bAffectDynamicIndirectLighting = false;
                         C->bVisibleInRayTracing = false;
                         C->ComponentTags.Add(TEXT("SCGameCollision"));
+                        if (const auto* Slots = GamePhysicsMaterialSlots.Find((*Variants)[Variant]))
+                            for (int32 Slot = 0; Slot < Slots->Num(); ++Slot)
+                            {
+                                const FSCPhysicsMaterialSlot& Source = (*Slots)[Slot];
+                                const FName Surface = Set && Source.SourceSlot >= 0 ? Set->CollisionSurface(Source.SourceSlot) : Source.AttachmentSurface;
+                                if (auto* Material = Materials.SurfaceOnly(Surface))
+                                    C->SetMaterial(Slot, Material);
+                            }
                         if (bRoot) // the vehicle's own colliders: not blocking inside its physics grid
                         {
                             C->ComponentTags.Add(TEXT("SCHullCollision"));
@@ -1950,23 +1968,26 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 }
                 const double BindStart = FPlatformTime::Seconds();
                 ON_SCOPE_EXIT { BindSeconds += FPlatformTime::Seconds() - BindStart; };
-                const FSCMaterialSet* Set =
-                    Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == I.MaterialSidecar; });
                 const FString Host = HostFor(I.MaterialSidecar, I.MeshAsset, Set, *E.Mesh); // paint lookup can grow HostChannels
                 TArray<int32> GlowSlots;
                 // Not for a stand-in: its slots are those of the detailed mesh that takes its place.
                 const TBitArray<>* Drawn = Mesh->HasValidNaniteData() && !OpaqueProxies.Contains(Mesh) ? &DrawnBy(Mesh) : nullptr;
                 for (int32 Slot = 0; Set && Slot < E.Mesh->MaterialNames.Num(); ++Slot)
                 {
-                    if (Drawn && Drawn->IsValidIndex(Slot) && !(*Drawn)[Slot]) continue;
-                    // Bind only sections this variant draws; Nanite never receives a translucent instance.
-                    if (bNanite && Translucent.Contains(Slot)) continue;
                     const FSCSubmaterial* Sub = FSCImportMaterials::Resolve(Set, E.Mesh->MaterialSourceNames, Slot);
+                    // The exact BVH includes sections removed from this variant's render mesh.
+                    if ((Drawn && Drawn->IsValidIndex(Slot) && !(*Drawn)[Slot]) || (bNanite && Translucent.Contains(Slot)))
+                    {
+                        if (Sub && bCollides)
+                            if (auto* Material = Materials.SurfaceOnly(Sub->FootSurface)) C->SetMaterial(Slot, Material);
+                        continue;
+                    }
                     UMaterialInterface* Material = Sub ? Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, Host) : nullptr;
                     UMaterialInterface* Screen = Material ? ScreenMaterial(Sub, Slot, Node, StaticSlotTriangles(Mesh, Slot), false, C) : nullptr;
                     if (Screen) Material = Screen;
                     // A split (decal/glass/glow) section without its instance is hidden, never drawn opaque.
                     if (!Material && !bNanite && Translucent.Contains(Slot)) Material = Materials.Invisible();
+                    if (!Material && Sub && bCollides) Material = Materials.SurfaceOnly(Sub->FootSurface);
                     if (Material) C->SetMaterial(Slot, Material);
                     // A panel's image does not follow the paint.
                     if (Material && Material != Materials.Invisible() && !Screen) RecordPaint(I, C, Slot, *E.Mesh, Paints);

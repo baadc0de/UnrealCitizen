@@ -156,19 +156,33 @@ That is 164 distinct triggers. The `_default` and `_emergency` light-state layer
 
 ### 1.5 The player kit
 
-- **Footsteps.** Steps are detected by code from foot motion: locomotion CAFs carry no `footstep` events; the 270
-  that exist are in emotes and ladders. The data:
+- **Footsteps.** Walking contacts are detected from foot motion. Locomotion CAFs carry no `footstep` events.
+  The ladder climb loops use hand-grab audio markers, and the ladder transition clips can carry explicit `footstep`
+  markers (StarCitizen.exe 4.10.201.48085 sub_145af9d40). The walking detector stays off during ladder poses. The data:
   1. Footwear: worn armour `SCItemSuitArmorParams.automaticFootstepDef` (undersuits → `armor_boot_undersuit_default`),
      else `Player.baseFootstepDef` (`barefoot`).
   2. That points to a `FoleyFootstepDefinition` (29 records). It holds:
-     - `velocityRTPCName Footstep_Speed`;
+     - `velocityRTPCName Footstep_Speed` and `playerViewRotationRTPCName Character_Rotation_Z`;
      - detection thresholds `footMovementThreshold 0.01`, `footRotationThreshold 10`, `heightThreshold 0.3`;
      - user RTPCs;
      - `surfaceMap.audioSurfaces[]`: 36 surface types, each `surfaceType` → `heelLandAudioTrigger` /
        `footLiftAudioTrigger` (for example `carpet` → `Play_CMFS_HM_Material_Carpet_Down/_Up`).
   3. The surface type comes from the ground's material; `SurfaceAudioPropertiesDefinition` maps each surface type to
-     the switch `SurfaceType:<name>`. The viewer does not carry material surface types to the runtime yet (WP-K4
-     notes the same gap).
+     the switch `SurfaceType:<name>`. The parent material's authored type applies to the collider. Material
+     lookup uses `mat_default` for an empty type (StarCitizen.exe 4.10.201.48085 sub_146e750e0). Footstep foley
+     uses the definition's `metal_dense` row for an untyped hit or a type with no matching foley row
+     (sub_145afcd70, sub_145b2a080).
+  4. Steps, jump takeoff and jump landing post `Actor_Stance` as 1 standing or 2 crouched (sub_145af9200 and sub_141e6f940).
+     The named rotation RTPC takes absolute view yaw rate in degrees per second (sub_145b2c940, sub_145b2a080).
+     The local view uses `SC_Local_Perspective` 1 in first person and 2 in third person (sub_146282c00,
+     sub_14626a220). The local-player writer covers the two local views. Remote posts use the bank default of 0.
+     The banks open different layers at each value.
+     Heavy boots include layers authored near silence, and the surface lift layers gated by yaw rate are silent
+     during a straight walk.
+
+  Ladder transition footstep markers are unplayed. Walking off a ledge without jumping has no landing sound, nor has a
+  fall after letting go of a ladder caught in the air; jumping off a ladder has neither a takeoff nor a landing sound.
+  Backward and leftward plants can sound early, and lifts can sound late.
 - **Flashlight.** `SCItemFlashlightParams.Light_On_SFX` / `Light_Off_SFX`: helmets use
   `Play_CGHL_Spacesuit_Helmet_Light_On/Off`; the weapon attachment uses `Play_WPFA_Attachments_Flashlight_On/Off/Loop`.
 - **Weapon** `behr_rifle_ballistic_01`:
@@ -333,7 +347,8 @@ showcase then ships decoded game audio, the same status as its meshes and textur
 | Lift start, travel loop, stop | route B: trigger tags `Elevators/{Start,RampUp,FullSpeed,RampDown,Stop,PowerUp,PowerDown}`, state tag `Elevators/InTransit` | `FSCLift::OnPhase` (`SCLift.h:136`) already broadcasts exactly those names (`Phase("Start")`, `Phase(PhaseName(P))`, `Phase("Stop")`, `PowerUp`/`PowerDown`). Map a phase to the trigger effect with the same tag name. Hold `InTransit` from `Start` to `Stop` (`LIFT_DEPARTED` → `LIFT_ARRIVED`). The emitter is attached to the carriage anchor |
 | Lift gate, belly hatch | none (no events) / `Play_Silence` | nothing plays, as in the game |
 | Panel press | route B trigger tag `Interactions/Activate` on the pressed entity | the top-level `ASCVehicle::SendInteraction(SourceEntityId, …)` call (`SCVehicleLifts.cpp:40`, `SendDepth == 0`) from the panel press (`SCFloorPanel`, call buttons, DOORS-1 pads) fires the source entity's `Activate` effect at its bone |
-| Footsteps | `FoleyFootstepDefinition` surface map, steps detected from foot motion | `SCPlayerAnimator` / `SCPlayerBody`: heel-plant detection on `LeftFoot`/`RightFoot` with the definition's thresholds; surface type from the hit component's material (needs `surface_type` in the package, a later slice); `Footstep_Speed` from the character speed |
+| Footsteps | `FoleyFootstepDefinition` surface map, steps detected from foot motion | The player body samples the definition's foot joints after posing. A plant queries the collision material at the foot. The lift uses the last contact's surface. The footwear and surface sounds (StarCitizen.exe 4.10.201.48085 sub_145b2a080) use the definition's RTPCs and the player's speed. The banks' `Actor_Speed` gain also receives speed normalized over the authored range. |
+| Jump landing | The default jump's landing rows in `jumpFallLandConfig` and their sound fragments | On landing from a jump, select the authored speed band and play its primary cue for the current view. |
 | Flashlight | `SCItemFlashlightParams.Light_On_SFX/Off_SFX` of the kit's flashlight item | the F toggle in `ASCFirstPersonCharacter` (`Flashlight->SetVisibility`) |
 | Weapon draw / holster | route D `playerSounds.adb` `select`/`deselect` with the weapon tag | the stash/unstash fragment play (WP-P2), at the fragment's procedural-clip time |
 | Aim, fire | `SCItemWeaponComponentParams.aimAction`, `fireActions[]` | the aim toggle; `FSCPlayerFire` (`SCPlayerFire.cpp`): single shot → `fireAudioTrigger`; rapid start/stop → `startFire`/`stopFire`; empty → dry fire; report tail by environment later |
@@ -380,6 +395,13 @@ Each clip `sources[]` entry gets `audio_events[]`:
 - `{ "time": 0.0001, "dir": "forward|reverse|both", "trigger": "…", "bone": "…" }`.
 
 Layer-1 `CACHE_FORMAT_VERSION` bumps.
+
+The player kit's `player.footsteps` holds the active DataCore definition, the equipped item's name (null for
+the player fallback), resolved foot joint names and the foley fallback surface. Its footwear, surface and jump
+triggers are resolved with the other player sounds. The export log names unresolved triggers and counts new
+Ogg payload bytes. Collision surfaces use their original indices through to the collision mesh, including
+submaterials removed from the render mesh. Prepared materials carry the surface name as a physical material,
+and the prepared player kit carries the parsed definition.
 
 ## 6. Recommended first slice: A1-1 "the C2 sounds like the C2"
 

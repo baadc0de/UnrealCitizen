@@ -21,8 +21,8 @@
 # two executables and no library).
 # -Filter <substring> narrows to matching test names; -Pass '<args>' hands further arguments to nextest, split on
 # spaces. CARGO_TARGET_DIR is this checkout's ./target unless already set (scripts/lib/target.ps1); it and the tool
-# variables below are set for the script's cargo calls only and put back afterwards. One cargo build at a time
-# across agents.
+# variables below are set for the script's cargo calls only and put back afterwards. At most two cargo builds
+# at a time across agents (AGENTS.md, "Building").
 #
 # Tools. The scbridge-ffi C-runner test launches python3, Git's bash and rg. The script resolves each to a full path
 # (scripts/lib/tools.ps1: never the Store stub or the WSL launcher under WindowsApps / System32) and hands them to
