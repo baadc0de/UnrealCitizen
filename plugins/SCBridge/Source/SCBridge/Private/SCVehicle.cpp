@@ -1088,6 +1088,8 @@ void ASCVehicle::EvaluateClips()
                         if (T.bRotation) Pose[T.Bone].SetRotation(Sample.GetRotation());
                         if (T.bPosition) Pose[T.Bone].SetTranslation(Sample.GetTranslation());
                     }
+        // Clip layers supply the rig pose. The seat controller owns its authored pedal channels.
+        Rig->ApplySeatControlPose(Pose);
         bool Changed = Pose.Num() != Rig->LocalPose.Num();
         for (int32 I = 0; !Changed && I < Pose.Num(); ++I)
             Changed |= !Pose[I].Equals(Rig->LocalPose[I], 1.e-8);

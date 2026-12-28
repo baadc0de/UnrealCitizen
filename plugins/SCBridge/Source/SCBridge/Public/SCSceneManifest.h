@@ -225,6 +225,8 @@ struct SCBRIDGE_API FSCSceneInstance
     UPROPERTY() TArray<FSCInteractionPoint> InteractionPoints;
     /** Saved (WP-O1-4b-1b-3): a prepared vehicle's seat routes are made from them (FSCSeatRuntime::Setup). */
     UPROPERTY() TOptional<FSCSeatDefinition> Seat;
+    UPROPERTY() TArray<FSCSeatActorIK> SeatActorIKs;
+    UPROPERTY() TArray<FSCSeatJointControl> SeatJointControls;
     TOptional<FSCLadderDefinition> Ladder;
     UPROPERTY() TArray<FSCSeatEntrance> SeatEntrances;
     /** Cache format 39: interactions forwarded to the items of vehicle ports, and the Sendable interactions with tags. */

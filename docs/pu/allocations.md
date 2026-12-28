@@ -280,8 +280,8 @@ slots 2–20 below follow from the declaration order and the asserted total, and
 | Item | Value | Defined in | Owner, PR | Status |
 |---|---|---|---|---|
 | `FUCPrepared::RecordFormat` | 36 | `game/Source/UnrealCitizen/Public/UCScenario.h` | WP-F10 PR 1, #98; 36: WP-K4 | Merged |
-| `FUCPrepared::StampFormat` | 64 | `UCScenario.h` | the level stamp (its history is the constant's comment) | WP-R3 |
-| `CACHE_FORMAT_VERSION` | 64 | `crates/scviewer-core/src/cache.rs` | viewer | WP-R3 |
+| `FUCPrepared::StampFormat` | 66 | `UCScenario.h` | the level stamp (its history is the constant's comment) | WP-R3 |
+| `CACHE_FORMAT_VERSION` | 66 | `crates/scviewer-core/src/cache.rs` | viewer | WP-R3 |
 | `CATALOGUE_VERSION` | 2 | `crates/scviewer-core/src/catalogue.rs` | viewer | Merged |
 | Contact gate script | `contact-gate-v1` | `crates/uc-conformance/src/gate.rs` | WP-N6b, #85 | Merged |
 
