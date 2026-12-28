@@ -117,7 +117,8 @@ A terrain section (WP-F3 PR 2, `crates/uc-pack/src/terrain.rs`, written by `worl
 A flight section (WP-F2, `crates/uc-pack/src/flight.rs`, written by `crates/scviewer-core/src/flight_data.rs`) holds:
 - the hull and its fitted flight controller, the root part mass and `maxBoundingBoxSize` (mass and ports are of the vehicle file as the record's `modification` changes it: ships that share a file differ in both);
 - the IFCS speeds, both angular-rate sets, the authored motion limits, and both afterburner sets with all eight of their multiplier triples (linear acceleration and speed, each sign; angular acceleration and velocity; linear and angular time to full acceleration). Their ramp and capacitor fields are schema 2's (below);
-- one thruster per port the vehicle XML types as a thruster and the default loadout fits: its item, group, both capacities, the authored flags and their axes;
+- one thruster per port the vehicle XML types as a thruster and the hull loadout fits: its item, group, both capacities, the authored flags and their axes;
+- the flight controller, quantum drive and quantum tank roles use the hull's own ports first, with authored nested loadout entries of fitted items filling roles absent there;
 - the aerodynamic coefficients and every aero surface;
 - the fitted quantum drive's normal and spline profiles, its disconnect range, and the quantum tank's capacity.
 

@@ -13,7 +13,7 @@ use crate::Session;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value as J;
 use starbreaker_cryxml::Element;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use uc_pack::flight::ext::{FlightExt, IfcsExt, Leaves, List, Source, SurfaceExt, ThrusterExt};
 use uc_pack::flight::{
     Aero, AeroSurface, Afterburner, Direction, Flight, Ifcs, Quantum, QuantumProfile, Thruster,
@@ -313,8 +313,8 @@ fn fitted(session: &Session, entry: &J, ctx: &str) -> Result<Option<J>> {
 }
 
 /// A hull joined to its fitted items as N3 did (`docs/pu/data-inventory.md` §1–2): the hull record, the root part's mass
-/// in its vehicle XML (as its modification changes it), its thruster ports with their authored flags, every fitted item
-/// by port, and the items in the flight roles, found by their authored type (`SAttachableComponentParams.AttachDef.Type`),
+/// in its vehicle XML (as its modification changes it), its thruster ports with their authored flags, the fitted items
+/// at the hull's own ports, and the flight roles found by item type (`SAttachableComponentParams.AttachDef.Type`),
 /// never by name. Hull and items hold only the components that the sections need. The `flight` writer and the `quantum`
 /// writer (WP-F6 §3, `crate::quantum_data`) read the same join.
 #[derive(Clone, Debug)]
@@ -323,7 +323,7 @@ pub struct Join {
     pub mass: f64,
     /// Thruster ports (the vehicle XML types them as thrusters) → their authored `ItemPort/@flags`.
     pub ports: BTreeMap<String, String>,
-    /// The fitted item of every loadout port.
+    /// The fitted items at the hull's own ports.
     pub by_port: BTreeMap<String, J>,
     pub controller: Option<J>,
     pub drive: Option<J>,
@@ -358,7 +358,7 @@ pub fn join(session: &Session, hull: &str) -> Result<Join> {
             ports.insert(name.to_owned(), port.attribute("flags").unwrap_or_default().to_owned());
         }
     }
-    // The default loadout, by port name.
+    // The hull's default loadout and the nested loadouts authored on its fitted entries.
     let loadout = component(&record, "SEntityComponentDefaultLoadoutParams", ctx)?;
     let entries = at(loadout, "loadout.entries", ctx)?
         .as_array()
@@ -368,13 +368,16 @@ pub fn join(session: &Session, hull: &str) -> Result<Join> {
     let mut controller = None;
     let mut drive = None;
     let mut tank = None;
-    for entry in entries {
+    let mut primary_roles = BTreeSet::new();
+    let mut pending: VecDeque<(Option<String>, &J)> = entries.iter().map(|entry| (None, entry)).collect();
+    while let Some((parent, entry)) = pending.pop_front() {
         let port = entry["itemPortName"].as_str().unwrap_or_default();
-        // A port on a part that the vehicle does not have: the game fits nothing there.
-        if file.absent_ports.contains(port) {
+        // A hull port removed by a modification takes its whole subtree with it.
+        if parent.is_none() && file.absent_ports.contains(port) {
             continue;
         }
-        let Some(item) = fitted(session, entry, ctx)? else { continue };
+        let path = parent.as_ref().map_or_else(|| port.to_owned(), |p| format!("{p}/{port}"));
+        let Some(item) = fitted(session, entry, &format!("{ctx}: port {path}"))? else { continue };
         let kind = component(&item, "SAttachableComponentParams", ctx)
             .ok()
             .and_then(|a| a["AttachDef"]["Type"].as_str())
@@ -386,11 +389,22 @@ pub fn join(session: &Session, hull: &str) -> Result<Join> {
             "QuantumFuelTank" => Some((&mut tank, "quantum fuel tank")),
             _ => None,
         };
-        if let Some((slot, what)) = slot {
-            ensure!(slot.is_none(), "{ctx}: several {what}s fitted");
+        // A nested installation only fills a role the hull leaves empty. A primary tank may have auxiliary tanks.
+        if let Some((slot, what)) = slot
+            && (parent.is_none() || !primary_roles.contains(what))
+        {
+            ensure!(slot.is_none(), "{ctx}: several {what}s fitted (including port {path})");
             *slot = Some(item.clone());
+            if parent.is_none() {
+                primary_roles.insert(what);
+            }
         }
-        by_port.insert(port.to_owned(), item);
+        if let Some(children) = entry.pointer("/loadout/entries").and_then(J::as_array) {
+            pending.extend(children.iter().map(|child| (Some(path.clone()), child)));
+        }
+        if parent.is_none() {
+            by_port.insert(port.to_owned(), item);
+        }
     }
     Ok(Join { record, mass, ports, by_port, controller, drive, tank })
 }
