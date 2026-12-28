@@ -128,6 +128,20 @@ struct FSCLadderTestFixture
         TopMount->Tracks[0].Rot = {FQuat4f(Facing), FQuat4f(FRotator(0, 180, 0).Quaternion() * Facing)};
         TopMount->Tracks[0].RotTimes = {0, 15};
         Action(TEXT("dismount_bottom"), -60);
+        const FVector3f ExitTravel[] = {FVector3f(-145, 0, 0), FVector3f(0, -145, 0), FVector3f(0, 145, 0)};
+        const TCHAR* ExitNames[][2] = {
+            {TEXT("dismount_back_left"), TEXT("dismount_back_right")},
+            {TEXT("dismount_left_left"), TEXT("dismount_left_right")},
+            {TEXT("dismount_right_left"), TEXT("dismount_right_right")}
+        };
+        for (int32 Side = 0; Side < UE_ARRAY_COUNT(ExitTravel); ++Side)
+            for (const TCHAR* Name : ExitNames[Side])
+            {
+                auto Exit = Action(FName(Name), 210);
+                Exit->Tracks[0].Pos[1] += ExitTravel[Side];
+                Exit->Tracks[0].Pos.Insert(ExitTravel[Side] * .8f + FVector3f(0, 0, 60), 1);
+                Exit->Tracks[0].PosTimes.Insert(7.5f, 1);
+            }
         Action(TEXT("mount_jump_left"), 0);
         Action(TEXT("mount_jump_right"), 0);
         Action(TEXT("mount_fall_left"), 0);
@@ -261,6 +275,46 @@ bool RunTopMount(FAutomationTestBase& Test, bool bHatch)
     return !Test.HasAnyErrors();
 }
 
+bool RunTopDismount(FAutomationTestBase& Test, int32 Direction, bool bHatch, bool bCloseDuringExit = false)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    F.BuildTopDeck(bHatch);
+    F.Ladder.Data.TopExits[Direction] = 1;
+    F.Ladder.Data.StopTop[Direction] = 2.f;
+    F.Place(85, 0, MOVE_Walking);
+    F.Player->SetVehicleRelativeView(180, 0);
+    if (!Test.TestTrue(TEXT("attaches from the bottom"), F.Runtime.Interact(*F.Player))) return false;
+    F.Step(35);
+    F.Player->SetMoveInput(FVector(1, 0, 0));
+    F.Step(149);
+    const TCHAR* ExitStates[] = {TEXT("state=dismount_back"), TEXT("state=dismount_left"), TEXT("state=dismount_right")};
+    Test.TestEqual(TEXT("authored exit starts only with the shaft open"), F.Runtime.State().Contains(ExitStates[Direction]), !bHatch);
+    if (bCloseDuringExit) F.Block(FVector(25, 0, 785), FVector(69, 74, 3));
+    F.Step(60);
+    if (bHatch)
+    {
+        Test.TestTrue(TEXT("blocked exit leaves the player attached"), F.Runtime.OwnsMovement());
+        F.Runtime.Interact(*F.Player);
+        Test.TestNearlyEqual(TEXT("return after a blocked ascent uses the standing approach"), F.Player->GetActorLocation().X, 85.0, .1);
+    }
+    else if (bCloseDuringExit)
+    {
+        Test.TestFalse(TEXT("closing the hatch interrupts the top exit"), F.Runtime.OwnsMovement());
+        Test.TestNearlyEqual(TEXT("the interruption returns to the standing approach"), F.Player->GetActorLocation().X, 85.0, .1);
+    }
+    else
+    {
+        Test.TestFalse(TEXT("top exit returns movement to walking"), F.Runtime.OwnsMovement());
+        const FVector At = F.Player->GetActorLocation();
+        Test.TestNearlyEqual(TEXT("the player stands on the upper deck"), At.Z - F.HalfHeight, 802.5, .1);
+        const double Side[] = {At.X, At.Y, -At.Y};
+        Test.TestTrue(TEXT("the player stands on the authored side"), Side[Direction] > 94.0);
+    }
+    return !Test.HasAnyErrors();
+}
+
 enum class ECase { Slide, SlideBlocked, Jump, JumpBlocked, Look, LookAtBottom, AirMount, AirMountReverse, GroundMount, MountBlocked, RungProfile, MovingAndFolding };
 
 bool RunMove(FAutomationTestBase& Test, ECase Case)
@@ -379,6 +433,21 @@ bool FSCLadderTopMountTest::RunTest(const FString&) { return RunTopMount(*this, 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderTopMountBlockedTest, "SCBridge.Ladder.Moves.TopMountBlocked", Flags)
 bool FSCLadderTopMountBlockedTest::RunTest(const FString&) { return RunTopMount(*this, true); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderTopExitBackTest, "SCBridge.Ladder.Moves.TopExit.Back", Flags)
+bool FSCLadderTopExitBackTest::RunTest(const FString&) { return RunTopDismount(*this, 0, false); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderTopExitLeftTest, "SCBridge.Ladder.Moves.TopExit.Left", Flags)
+bool FSCLadderTopExitLeftTest::RunTest(const FString&) { return RunTopDismount(*this, 1, false); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderTopExitRightTest, "SCBridge.Ladder.Moves.TopExit.Right", Flags)
+bool FSCLadderTopExitRightTest::RunTest(const FString&) { return RunTopDismount(*this, 2, false); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderTopExitBlockedTest, "SCBridge.Ladder.Moves.TopExit.Blocked", Flags)
+bool FSCLadderTopExitBlockedTest::RunTest(const FString&) { return RunTopDismount(*this, 2, true); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderTopExitHatchClosesTest, "SCBridge.Ladder.Moves.TopExit.HatchCloses", Flags)
+bool FSCLadderTopExitHatchClosesTest::RunTest(const FString&) { return RunTopDismount(*this, 2, false, true); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderSlideTest, "SCBridge.Ladder.Moves.Slide", Flags)
 bool FSCLadderSlideTest::RunTest(const FString&) { return RunMove(*this, ECase::Slide); }

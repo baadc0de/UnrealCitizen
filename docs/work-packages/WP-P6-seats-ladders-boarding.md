@@ -111,9 +111,9 @@ starts the corresponding clip once the body and clips are ready. W and S move up
 The loop pose follows the clip's root rise in both directions. The importer saves the pitch and contact
 origin of repeated rung cross-sections. The clip's rise follows that pitch when the mesh has a regular
 rung profile. At a top approach, the mount's root motion and the clear shaft choose the contact face.
-Ladders with the authored static collision exception check the shaft during the top mount so the clip can
-cross the deck edge. Top dismount chooses only enabled sides and hands off to walking at a checked
-standing position. E returns to the approach if the player needs to leave the ladder early.
+Ladders with the authored static collision exception check the shaft during top entry and exit so the
+clips can cross the deck edge. Top dismount chooses only enabled sides and hands off to walking at a
+checked standing position. E returns to the approach if the player needs to leave the ladder early.
 
 On a slideable ladder, Shift+S enters a slide through the foot-specific `LadderSlideV2` clip. Descent starts
 at `SlideEnterFinished`, then turns into the loop. Releasing either key plays the stop clip. A clear bottom

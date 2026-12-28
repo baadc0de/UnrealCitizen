@@ -63,7 +63,7 @@ private:
     TWeakObjectPtr<ASCVehicle> Host, Kit;
     int32 Active = INDEX_NONE;
     bool bLoading = false, bClipLoadFailed = false, bManualPending = false;
-    bool bSavedControllerYaw = false, bNeedFreshInput = false, bSlideHeld = false;
+    bool bSavedControllerYaw = false, bNeedFreshInput = false, bSlideHeld = false, bTopDismount = false;
     ECollisionEnabled::Type SavedCollision = ECollisionEnabled::QueryAndPhysics;
     float FacingSign = 1.f, Height = 0.f, Velocity = 0.f, ActionClock = 0.f, Cycle = 0.f;
     float RemountDelay = 0.f;

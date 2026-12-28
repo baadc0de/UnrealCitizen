@@ -375,11 +375,15 @@ bool FSCLadderRuntime::PathBlocked(const ASCFirstPersonCharacter& Character, con
 
 bool FSCLadderRuntime::TryDismount(ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder, bool bTop, bool bSlide)
 {
-    int32 Choices = bTop ? 3 : 1;
+    const int32 Choices = bTop ? 3 : 1;
     const auto& Data = Ladder.Data;
     for (int32 Direction = 0; Direction < Choices; ++Direction)
     {
-        if (bTop && (!Data.TopExits[Direction] || Height < float((Data.Height - Data.StopTop[Direction]) * 100.))) continue;
+        if (bTop)
+        {
+            if (!Data.TopExits[Direction] || Height < float((Data.Height - Data.StopTop[Direction]) * 100.)) continue;
+            if (Data.bIgnoreStaticCollision && TopPathBlocked(Character, Ladder, Height, FacingSign, BodyInActor)) return false;
+        }
         const FName State = bTop ? DismountTop[Direction][RightFoot(Height, Cycle)] : (bSlide ? SlideDismount : DismountBottom);
         const FSCLadderAction* Motion = Data.Actions.Find(State);
         if (!Motion || Motion->Speed <= 0.f) continue;
@@ -396,6 +400,7 @@ bool FSCLadderRuntime::TryDismount(ASCFirstPersonCharacter& Character, const FSC
         Start = Current.GetRelativeTransform(Anchor);
         End = Target.GetRelativeTransform(Anchor);
         RemountDelay = bTop ? Data.Top.RemountDelay : Data.Bottom.RemountDelay;
+        bTopDismount = bTop;
         StartAction(Ladder, State, EPhase::Dismount);
         return true;
     }
@@ -582,7 +587,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     const FTransform Anchor = Component->GetComponentTransform();
     const FTransform Carried = Character.GetActorTransform().GetRelativeTransform(PreviousAnchor) * Anchor;
     const FVector Position = Carried.GetLocation();
-    const bool bAcrossDeck = Action == MountTop && Data.bIgnoreStaticCollision;
+    const bool bAcrossDeck = Data.bIgnoreStaticCollision && (Action == MountTop || (Phase == EPhase::Dismount && bTopDismount));
     const FVector Carry = Position - Character.GetActorLocation();
     if (!Carry.IsNearlyZero())
     {
@@ -703,7 +708,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
         Frame = OnLadder(Ladder, Height);
     }
 
-    // The top mount's authored root crosses the deck edge. Keep its shaft clear
+    // The authored top transfers cross the deck edge. Keep the shaft clear
     // throughout the transition, including when a hatch closes after it started.
     const bool bBlocked = bAcrossDeck ? TopPathBlocked(Character, Ladder, Height, FacingSign, BodyInActor)
                                       : PathBlocked(Character, Ladder, Position, Frame.GetLocation(), true);
@@ -712,7 +717,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
         Height = PreviousHeight;
         Velocity = 0.f;
         if (bSliding) StopSlide(Ladder);
-        else if (Phase == EPhase::Mount) Recover(Character);
+        else if (Phase == EPhase::Mount || bAcrossDeck) Recover(Character);
         else if (Phase == EPhase::Dismount || Phase == EPhase::SlideStop)
         {
             const FTransform Contact = OnLadder(Ladder, Height);
