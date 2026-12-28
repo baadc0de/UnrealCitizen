@@ -83,7 +83,7 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
                 const FVector Towards = Frame.TransformPosition(Target) - Feet;
                 const double Distance = Towards.SizeSquared();
                 if (Distance >= BestDistance || Distance > FMath::Square(Radius)) return;
-                const FVector Direction = Towards.GetSafeNormal2D();
+                const FVector Direction = (Frame.TransformPosition(FVector(0, 0, Target.Z)) - Feet).GetSafeNormal2D();
                 if (!Direction.IsNearlyZero() && (!Faces(Forward, Direction, FacingAngle) ||
                     (bAutomatic && !Faces(Input, Direction, ApproachAngle)))) return;
                 Best = {I, Vehicle, Entry, Sign, At};

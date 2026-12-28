@@ -2068,6 +2068,17 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 if (Placed.Anchor) AddLadder(P, Placed.Anchor);
             }
         }
+        for (const FSCSceneInstance& P : Interior.Placements)
+        {
+            if (!P.Ladder.IsSet() || P.Parent.ParentEntityId.IsEmpty()) continue;
+            FEntity* Rider = ById.Find(P.EntityId);
+            FEntity* Parent = ById.Find(P.Parent.ParentEntityId);
+            if (!Rider || !Rider->Anchor || !Parent || Rider == Parent) continue;
+            bool bAtHelper = false;
+            USceneComponent* Frame = ResolveHelper(Parent, P.EntityId, P.Parent.ParentEntityId, P.Parent.AttachmentTarget, bAtHelper);
+            if (Frame && Frame != Rider->Anchor && !Frame->IsAttachedTo(Rider->Anchor))
+                Rider->Anchor->AttachToComponent(Frame, FAttachmentTransformRules::KeepWorldTransform);
+        }
         co_await FPause();
         // Waypoints of this interior: a transit gateway at its entity frame (an anchor of its own: the entity has no
         // geometry), a panel at its placement's anchor.

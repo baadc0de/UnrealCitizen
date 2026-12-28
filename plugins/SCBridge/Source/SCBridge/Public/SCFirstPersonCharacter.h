@@ -188,6 +188,7 @@ public:
     FVector GetInteractionOrigin() const { return InteractionOrigin(); }
     float GetInteractReach() const;
     void Look(FVector2D Pixels);
+    virtual void Jump() override;
     /** Weapon kick on the view (degrees; pitch positive up). */
     void AddViewKick(float PitchDegrees, float YawDegrees);
     /** Absolute view relative to the vehicle (degrees). */

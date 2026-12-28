@@ -892,6 +892,11 @@ void ASCFirstPersonCharacter::SetCrouching(bool bCrouch)
     if (TraversalOwnsMovement()) return;
     if (bCrouch) Crouch(); else UnCrouch();
 }
+void ASCFirstPersonCharacter::Jump()
+{
+    if (Ladder && Ladder->OwnsMovement()) Ladder->Jump(*this);
+    else Super::Jump();
+}
 void ASCFirstPersonCharacter::SetMenuOpen(bool bOpen)
 {
     bOpen = bOpen && SCViewerShell::HasMenu(); // without an application menu (the viewer) F1 opens nothing
@@ -979,7 +984,7 @@ bool ASCFirstPersonCharacter::HandleAction(ESCFirstPersonAction Action, bool bDo
         return true;
     if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action == A::Up)
     {
-        if (bDown && !bMenuOpen && !bTeleportMenuOpen) Ladder->Jump(*this);
+        if (bDown && !bMenuOpen && !bTeleportMenuOpen) Jump();
         return true;
     }
     if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back && Action != A::Run &&

@@ -10,11 +10,11 @@ const FJsonObject* Object(const FJsonObject& Parent, const TCHAR* Key)
     return Parent.TryGetObjectField(Key, Value) ? Value->Get() : nullptr;
 }
 
-bool Number(const FJsonObject& Parent, const TCHAR* Key, float& Out)
+bool Number(const FJsonObject& Parent, const TCHAR* Key, float& Out, bool bSigned = false)
 {
     double Value = 0;
     if (!Parent.TryGetNumberField(Key, Value) || !FMath::IsFinite(Value) ||
-        Value < 0.0 || Value > TNumericLimits<float>::Max()) return false;
+        (!bSigned && Value < 0.0) || FMath::Abs(Value) > TNumericLimits<float>::Max()) return false;
     Out = float(Value);
     return true;
 }
@@ -25,7 +25,7 @@ bool ReadEnd(const FJsonObject& Definition, bool bTop, FSCLadderEnd& End)
         bTop ? TEXT("autoMountableRadiusParametersAtTop") : TEXT("autoMountableRadiusParametersAtBottom"));
     float Walk = 0, Run = 0;
     if (!Radii || !Number(*Radii, TEXT("radiusWhenWalking"), Walk) ||
-        !Number(*Radii, TEXT("radiusWhenRunning"), Run) || !Number(*Radii, TEXT("radiusOffset"), End.RadiusOffset) ||
+        !Number(*Radii, TEXT("radiusWhenRunning"), Run) || !Number(*Radii, TEXT("radiusOffset"), End.RadiusOffset, true) ||
         !Number(Definition, bTop ? TEXT("approachAngleAtTop") : TEXT("approachAngleAtBottom"), End.ApproachAngle) ||
         !Number(Definition, bTop ? TEXT("facingAngleAtTop") : TEXT("facingAngleAtBottom"), End.FacingAngle) ||
         !Number(Definition, bTop ? TEXT("remountDelayAtTop") : TEXT("remountDelayAtBottom"), End.RemountDelay)) return false;
@@ -50,7 +50,7 @@ void ReadMidEntries(const FJsonObject& Definition, TArray<FSCLadderMidEntry>& Ou
             const FJsonObject* Params = Object(*Point, *(Side.ToLower() + TEXT("EntryParams")));
             FSCLadderMidEntry Entry;
             if (!Params || !Number(*Params, TEXT("autoMountRadius"), Entry.Radius) || Entry.Radius <= 0.f ||
-                !Number(*Params, TEXT("autoMountRadiusOffset"), Entry.RadiusOffset) ||
+                !Number(*Params, TEXT("autoMountRadiusOffset"), Entry.RadiusOffset, true) ||
                 !Number(*Params, TEXT("approachAngle"), Entry.ApproachAngle) ||
                 !Number(*Params, TEXT("facingAngle"), Entry.FacingAngle)) continue;
             Entry.Rung = Rung;
