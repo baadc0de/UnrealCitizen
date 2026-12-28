@@ -58,7 +58,7 @@ public:
     FName WeaponParentBone(int32 Slot) const;
 
     // View
-    void SetThirdPerson(bool bOn, float OrbitYawDegrees = 0, float OrbitDistance = -1);
+    void SetThirdPerson(bool bOn, float OrbitYawDegrees = 0, float OrbitDistance = -1, float FocusHeight = 0, float FocusAhead = 0);
     /** Third person: turn the camera around the player (degrees; pitch positive up), the player keeps facing. */
     void AddOrbit(float YawDegrees, float PitchDegrees);
     /** Third person: the camera behind the player again. */
@@ -70,7 +70,7 @@ public:
     int32 NumHeadParts() const { return HeadParts.Num(); }
     const FSCPlayerAnimator& GetAnimator() const { return Animator; }
     const FString& Gender() const { return Data->Gender; }
-    void SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees);
+    void SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees, TOptional<FVector> HeadDirection = {});
     FTransform BodyFrame() const;
     FString HUDLine() const;
     FString Describe() const;
@@ -139,7 +139,7 @@ private:
     void ApplyView();
     /** First person: probe from the eye to the held weapon's box corners and the hand joints, scale the body toward
      *  the camera when a probe reaches into the world (engine first-person rendering). */
-    void UpdateFirstPersonScale(const FVector& EyeWorld, float DeltaSeconds);
+    void UpdateFirstPersonScale(const FVector& EyeWorld, float DeltaSeconds, float FootPlantWeight = 0.f);
     void SetFirstPersonPrimitives(bool bOn);
     /** Every submaterial of the rig's part is in the HairPBR family (hair cards, scalp cap, brows, lashes). */
     bool IsHairOnly(const USCRigComponent* Rig) const;
@@ -180,11 +180,13 @@ private:
     FSCPlayerAnimator Animator;
     const FSCPlayerClip* SeatClip = nullptr;
     float SeatSeconds = 0.f, SeatBlend = 1.f, SeatPitch = 0.f;
+    TOptional<FVector> SeatHeadDirection;
     FSCWeaponStateMachine Weapons;
     TArray<int32> Slots; // indices into Data->Weapons
     TMap<int32, FName> WeaponAttach; // weapon index -> port joint/helper it sits on now
     FString ProfileWeapon = TEXT("<none>");
     bool bThirdPerson = false;
+    float OrbitFocusHeight = 0, OrbitFocusAhead = 0;
     float OrbitYaw = 0, OrbitPitch = 0, OrbitDistance = 250; // third-person presentation (cm), not game data
     TPimplPtr<FSCPlayerFire> Fire;
     FVector Eye = FVector::ZeroVector; // capsule space
