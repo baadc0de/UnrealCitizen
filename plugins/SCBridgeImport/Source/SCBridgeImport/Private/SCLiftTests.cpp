@@ -754,7 +754,6 @@ bool FSCSavedLiftsTest::RunTest(const FString&)
     Panel.Label = TEXT("Elevator panel");
     Panel.Choices = {Choice(TEXT("RequestSurface"), TEXT("Exit Ship"), true)};
     V->LiftPanels.Add(PanelAnchor, Panel);
-    V->LiftPoints.Add({Panel, FVector(0, 350, 210), 800, 110}); // a call button without a mesh
     FSCLift& Lift = *V->Lifts[0];
     // Its anchors and gate rig are the vehicle's components (saved with it, remapped to the loaded actor's own).
     Lift.Anchor = NewObject<USceneComponent>(V, TEXT("LiftAnchor"));
@@ -797,9 +796,6 @@ bool FSCSavedLiftsTest::RunTest(const FString&)
     const FSCLiftPanel* SavedPanel = LoadedPanelAnchor ? Loaded->LiftPanels.Find(LoadedPanelAnchor) : nullptr;
     TestTrue(TEXT("the lift panel"), SavedPanel && SavedPanel->EntityId == TEXT("panel") && SavedPanel->Choices.Num() == 1 &&
                                          SavedPanel->Choices[0].DisplayName == TEXT("Exit Ship"));
-    TestTrue(TEXT("the call button without a mesh"), Loaded->LiftPoints.Num() == 1 && Loaded->LiftPoints[0].Local == FVector(0, 350, 210) &&
-                                                         Loaded->LiftPoints[0].RadiusCm == 800 && Loaded->LiftPoints[0].ViewAngleLimit == 110 &&
-                                                         Loaded->LiftPoints[0].Panel.EntityId == TEXT("panel"));
     TestEqual(TEXT("a second restore makes nothing"), Loaded->RestoreLifts(), 0);
 
     // The loaded carriage still rides the lift's anchor and its rider the carriage; driven to the exit stop (doors stubbed,
@@ -858,13 +854,12 @@ bool FSCSavedLiftsTest::RunTest(const FString&)
     ASCVehicle* Busy = MakeC2Vehicle(M);
     ON_SCOPE_EXIT { Busy->RemoveFromRoot(); };
     Busy->LiftPanels.Add(NewObject<USceneComponent>(Busy), Panel);
-    Busy->LiftPoints.AddDefaulted();
     Busy->Playback.AddDefaulted();
     TestFalse(TEXT("not at rest while a clip plays"), Busy->LiftsAtRest());
     Busy->SaveLifts();
     Busy->Lifts.Reset();
     TestTrue(TEXT("its lifts left out, and their controls on load"),
-             Busy->bLiftsOmitted && Busy->SavedLifts.IsEmpty() && Busy->RestoreLifts() == 0 && Busy->LiftPanels.IsEmpty() && Busy->LiftPoints.IsEmpty() &&
+             Busy->bLiftsOmitted && Busy->SavedLifts.IsEmpty() && Busy->RestoreLifts() == 0 && Busy->LiftPanels.IsEmpty() &&
                  Busy->Interactions.Find(0, TEXT("platform"))->Lift == INDEX_NONE);
     return true;
 }

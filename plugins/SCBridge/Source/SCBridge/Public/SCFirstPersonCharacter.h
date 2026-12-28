@@ -12,7 +12,6 @@
 #include "SCFirstPersonCharacter.generated.h"
 class ASCVehicle;
 struct FSCUsableTarget;
-struct FSCLiftPoint;
 class USpotLightComponent;
 class USCPlayerBodyComponent;
 class FSCSeatRuntime;
@@ -180,8 +179,6 @@ public:
     /** The usable under the crosshair (the ship's or the hangar's), the point the player uses there and its host; null
      *  without (ASCVehicle::FindUsableTarget). */
     const FSCUsableTarget* AimedUsable(int32* OutPoint = nullptr, const ASCVehicle** OutHost = nullptr, FVector* OutWorld = nullptr) const;
-    /** The ship's call place that E presses from here; null without (ASCVehicle::FindLiftPoint). */
-    const FSCLiftPoint* AimedLiftPoint() const;
     /** Where the view ray first meets something within Reach (else a point 1.5 m along it): a popout anchor. */
     FVector AimPoint(float Reach) const;
     /** The eye the interactions trace from and its reach (interaction providers, SCViewerShell). */

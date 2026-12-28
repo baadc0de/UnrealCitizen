@@ -710,7 +710,6 @@ bool ASCFirstPersonCharacter::Interact()
         const TArray<FSCPointInteraction>& Options = Usable->Points[Point].Options; // the prompt lists them in this order
         return Usables && Options.IsValidIndex(Prompt.Selected) && Usables->Interact(*this, Options[Prompt.Selected].Name);
     }
-    if (const FSCLiftPoint* Call = AimedLiftPoint()) return Press(Call->Panel);
     // The door interaction (a pad, the rig under the crosshair, or the nearest driven joint), logged with how it was found.
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, &Pick);
@@ -736,7 +735,6 @@ bool ASCFirstPersonCharacter::FocusedPanel(FString& EntityId, FName& Choice) con
         return true;
     }
     const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this);
-    if (const FSCLiftPoint* Call = Panel ? nullptr : AimedLiftPoint()) Panel = &Call->Panel;
     if (!Panel || Panel->Choices.IsEmpty()) return false;
     EntityId = Panel->EntityId;
     const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(*Panel);
@@ -1068,8 +1066,7 @@ void ASCFirstPersonCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
 {
     // What Interact() acts on, in its order: a seat in use, the ladder climbed, the application's kinds (SCViewerShell;
-    // UnrealCitizen: the garage kiosk), a drawn panel's row, a lift panel, a seat access, a usable, a lift's call
-    // button without a mesh, a door. Labels are the data's (display names, the door's verb and name).
+    // UnrealCitizen: the garage kiosk), a drawn panel's row, a lift panel, a seat access, a usable, a door. Labels are the data's (display names, the door's verb and name).
     FSCInteractionPrompt P;
     if (!Vehicle || bMenuOpen || bTeleportMenuOpen) return P;
     auto Add = [&P](const FString& Label, bool bAvailable = true, const FString& Note = FString()) { P.Options.Add({Label, bAvailable, Note}); };
@@ -1160,15 +1157,6 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
         }
         return P;
     }
-    if (const FSCLiftPoint* Call = AimedLiftPoint())
-    {
-        // One button can be at several places (the Reclaimer's at three), each with its own popout; and it is used from where
-        // it is out of view, over the player's head.
-        const int32 Place = int32(Call - Vehicle->LiftPoints.GetData());
-        Offer(Call->Panel, FString::Printf(TEXT("%s:%d"), *Call->Panel.EntityId, Place), Vehicle->GetActorTransform().TransformPosition(Call->Local));
-        P.bHoldInView = true;
-        return P;
-    }
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(Eye, View, InteractReach, this, &Pick);
     if (Door == INDEX_NONE) return P;
@@ -1223,10 +1211,6 @@ const FSCUsableTarget* ASCFirstPersonCharacter::AimedUsable(int32* OutPoint, con
             return Usable;
         }
     return nullptr;
-}
-const FSCLiftPoint* ASCFirstPersonCharacter::AimedLiftPoint() const
-{
-    return Vehicle ? Vehicle->FindLiftPoint(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, Body ? Body->GetKit() : nullptr) : nullptr;
 }
 void ASCFirstPersonCharacter::UpdatePanelHover()
 {

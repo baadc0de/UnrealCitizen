@@ -28,8 +28,6 @@ struct SCBRIDGE_API FSCInteractionPrompt
      *  popout stays on it as the view moves. Unset (seated, on a ladder): the popout sits by the crosshair. */
     FVector Anchor = FVector::ZeroVector;
     bool bAnchored = false;
-    /** An anchor off the view is held at the view's edge instead of hiding the popout. */
-    bool bHoldInView = false;
 
     bool IsValid() const { return !Options.IsEmpty(); }
     const FSCPromptOption* SelectedOption() const { return Options.IsValidIndex(Selected) ? &Options[Selected] : nullptr; }

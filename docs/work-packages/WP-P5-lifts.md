@@ -852,7 +852,7 @@ Lows (open):
 
 - Hangar platforms, transit gateways (exported, not used by the viewer), a call button's lit state (`ElevatorArrived`).
 - The Q2 and Q3 readings (dwell and batching, `timingInTransit`) are unverified against the game.
-- The ground call button has no geometry: it was pressed with `sc.Lift.Send` only, until P5-2 ("Call places").
+- The ground call button has no geometry: it was pressed with `sc.Lift.Send` only, and still is after P5-2 ("Not covered").
 - A request made during a leg is served after the leg: the carriage does not stop at a requested stop it passes.
 - Cooked builds (R7): the ship cook bakes rigs and clears the clip catalogue, and the lift is runtime state, so a cooked
   C2 has a static lift (review, not fixed).
@@ -1132,15 +1132,6 @@ About 20 door classes link to vehicle ports this way. Switches do it too, but in
   (`LiftPanelOffers`).
 - **A call button that can also send the lift to a floor** (the Corsair's outer ones) offered nothing either. It now offers
   the call first, then the floor by its stop's name.
-- **Call places.** The C2, the Reclaimer and the 600i are called from the ground by an entity that has only
-  interaction points: a place under the hull, a radius (6 to 10 m) and an angle of the view (110°). The viewer keeps them with
-  the ship (`ASCVehicle::LiftPoints`, saved: level stamp 52) and offers "Call Elevator" there (`FindLiftPoint`): within radius
-  and angle, not through the hull, but through the closed door that the press opens and through the carriage, as the seats'
-  points do. What the crosshair is on comes first: a pad, or a door that the button does not open. The popout is pinned to the
-  point, and held at the edge of the view while the point is over the player's head. The points of the outside buttons that
-  have a mesh (those that call the lift to a stop without a landing door) are places too: the Starlancer's mesh is a mark of
-  4 cm, half a metre inside the hull, and the button one sees, a yellow "OPEN", belongs to the hull. A player there was
-  offered the hull's door only, and it opened without calling the lift.
 - **The rider and the hull's own doors.** The Corsair's belly door, open, leaves an edge in the shaft that caught the rider.
   Such a door and what hangs on it now belong to what the leg passes through (`LiftPathObstacles`), and while the lift
   moves nobody can close a door it opens ("The lift is moving", `DoorInUse`).
@@ -1159,27 +1150,27 @@ state never did: the popout, the cargo callouts, mobiGlas's bars and its cargo g
 
 - `cargo test -p starbreaker-3d --lib -- lifts:: interior_interactions interaction_graph`: 23 passed, with the Corsair's and the
   Reclaimer's shaft doors from the installed game (`a_shaft_door_without_a_mesh_opens_the_hulls_door`).
-- Editor tests: new `SCBridge.Lift.HullDoor` and `SCBridge.Lift.CallPoint` and
-  `SCBridge.Interaction.PopoutRepaints`; `SCBridge.FloorPanel.OptionsAndLayout`, `SCBridge.Reader.C2FixesFields` and the
+- Editor tests: new `SCBridge.Lift.HullDoor` and `SCBridge.Interaction.PopoutRepaints`; `SCBridge.FloorPanel.OptionsAndLayout`, `SCBridge.Reader.C2FixesFields` and the
   network test extended.
 - **`viewer/scripts/rpc/ship-lifts.ps1`** (new, for any ship): calls every lift from every floor and rides to every floor, with
   the buttons that the ship's data has, and counts failures. A viewer per ship, in first person:
 
-| Ship | Lifts | Calls | Rides | Called from outside, as a player |
-|---|---|---|---|---|
-| Corsair | 1, three floors | 3 of 3 | 3 of 3 | the belly's and the roof's button |
-| Reclaimer | 1, six floors | 6 of 6 | 6 of 6 | its three places |
-| 600i | 2, two and three floors | 5 of 5 | 5 of 5 | its place |
-| C2 | 1, three floors | 3 of 3 | 3 of 3 | the lower of its two places |
-| RAFT | 1, three floors | 3 of 3 | 3 of 3 | its button |
-| Starlancer | 1, three floors | 3 of 3 | 3 of 3 | the display on the hull |
+| Ship | Lifts | Calls | Rides |
+|---|---|---|---|
+| Corsair | 1, three floors | 3 of 3 | 3 of 3 |
+| Reclaimer | 1, six floors | 6 of 6 | 6 of 6 |
+| 600i | 2, two and three floors | 5 of 5 | 5 of 5 |
+| C2 | 1, three floors | 3 of 3 | 3 of 3 |
+| RAFT | 1, three floors | 3 of 3 | 3 of 3 |
+| Starlancer | 1, three floors | 3 of 3 | 3 of 3 |
 
-  The rider slips 0.0 cm on the carriage in every ride but one (1.0 cm, the C2's lower deck). The C2's upper place is 3.4 m over
-  the ground with a radius of 2.5 m: out of reach from there, in the game's data. The table was made before the outside
-  buttons became places; the Corsair's, the RAFT's and the Starlancer's were pressed again after it.
+  The rider slips 0.0 cm on the carriage in every ride but one (1.0 cm, the C2's lower deck). The script sends
+  what a button sends; a player pressed the outer buttons of the Corsair (the belly's and the roof's) and of the RAFT.
 
 ### Not covered
 
+- **Calling from the ground where no button can be aimed at**: the C2, the Reclaimer and the 600i have an entity there with
+  interaction points only, and the Starlancer's button is a mark of 4 cm inside the hull. A pull request of its own.
 - The lifts start and stop faster than the game's (question 1 of section 10): the rules move the canonical carriage by the
   same profile, so both change together, in a card of their own.
 - A call button's light when the carriage arrives (`ElevatorArrived`).
