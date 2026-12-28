@@ -291,7 +291,7 @@ fn a_sensor_opens_and_its_window_closes() {
     assert!(v.is_none_or(|v| !v.row.target_open && !v.row.by_sensor), "closed by the window's end: {v:?}");
 }
 
-/// A call from the rest stop down to stop 0 (§6.3): Idle → Waiting → Moving for the plan's N = 270 ticks, the
+/// A call from the rest stop down to stop 0 (§6.3): Idle → Waiting → Moving for the plan's N = 576 ticks, the
 /// displacements summing to the leg, then Opening and Open; checkpointed mid-leg and restored, equal to uninterrupted.
 #[test]
 fn a_lift_call_runs_a_leg() {
@@ -302,23 +302,37 @@ fn a_lift_call_runs_a_leg() {
     assert_eq!((l.row.phase, l.row.queue.len(), l.row.dest), (phase::WAITING, 1, 0));
     sim.run(1);
     let l = views(&sim).0[0].clone();
-    assert_eq!((l.row.phase, l.row.n, l.row.dir), (phase::MOVING, 270, -1));
+    assert_eq!((l.row.phase, l.row.n, l.row.dir), (phase::MOVING, 576, -1));
     let mut total = 0i64;
-    let mut mid = None;
-    for j in 1..=270 {
-        sim.run(1);
+    let mut mid: Option<Sim> = None;
+    for j in 1..=576 {
+        if j == 60 {
+            let before = views(&sim).0[0].clone();
+            assert_eq!(sim.step(&[call(&sim, 1)]), vec![Code::Applied]);
+            let after = views(&sim).0[0].clone();
+            assert_eq!((after.row.dest, after.row.start), (before.row.dest, before.row.start));
+            assert_eq!(after.offset, before.offset + after.row.disp);
+            assert!(after.offset < before.offset, "the return call queues while the carriage descends");
+        } else {
+            sim.run(1);
+        }
         let l = views(&sim).0[0].clone();
         total += l.row.disp;
         if j == 100 {
             mid = Some(restored(&sim));
+            assert_eq!(views(mid.as_ref().unwrap()).0[0].offset, l.offset);
+        } else if let Some(twin) = mid.as_mut() {
+            twin.run(1);
+            assert_eq!(twin.w.state_hash(), sim.w.state_hash(), "tick {j} after departure");
         }
     }
     assert_eq!(total, -21_600_000_000, "the leg is 6 m");
     let l = views(&sim).0[0].clone();
     assert_eq!((l.row.phase, l.row.at, l.offset), (phase::OPENING, 0, -21_600_000_000));
+    assert_eq!(views(&restored(&sim)).0[0].row.disp, l.row.disp, "the final step survives restore");
     sim.run(31);
     assert_eq!(views(&sim).0[0].row.phase, phase::OPEN);
-    // The restored twin from tick 100 of the leg reaches the same state.
+    assert_eq!(views(&sim).0[0].row.queue[0].stop, 1, "the return call waits until the open dwell");
     let mut twin = mid.unwrap();
     while twin.tick < sim.tick {
         twin.run(1);
@@ -385,7 +399,7 @@ fn a_rider_rides_the_lift() {
     let s = sim.e(7).walker.unwrap().support.expect("grounded");
     assert_eq!(s.object, 2, "on the carriage");
     sim.step(&[call(&sim, 0)]);
-    for _ in 0..275 {
+    for _ in 0..581 {
         sim.run(1);
         let w = sim.e(7).walker.unwrap();
         let s = w.support.expect("grounded at every tick of the leg");
@@ -395,6 +409,7 @@ fn a_rider_rides_the_lift() {
         let dz = sim.e(7).pos[2] - i128::from(l.offset);
         assert!(dz.abs() < 3_600_000, "the feet on the carriage: {dz}");
     }
+    assert_eq!(views(&sim).0[0].row.at, 0, "the rider reached the lower stop");
     assert_eq!(sim.e(7).frame, frame);
 }
 

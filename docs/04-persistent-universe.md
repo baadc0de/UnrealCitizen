@@ -206,7 +206,7 @@ versions) is allocated in [`docs/pu/allocations.md`](pu/allocations.md), which a
     tier.
 - **Resync** delivers a full baseline: the client replaces its view and retires what is absent.
 
-**Registry encoding (the state hash; checkpoint v7, magic `UCN1CP07`, WP-F8 §2.4; v6 was WP-F6 §8.2's).**
+**Registry encoding (the state hash; checkpoint v8, magic `UCN1CP08`, WP-P5).**
 - **Format.** Little-endian. A `u32` encoding version (5, WP-F8; 4 was WP-F6's, 3 WP-F3's), then four parts in this order, each prefixed by its
   byte length (`u64`). Rows are in ascending id order.
   1. **Counters:** the mint cursor (`u64`) and the frame allocator (`u32`).
@@ -332,7 +332,10 @@ and were accepted by the owner on 2026-12-04.
   admission) leaves it alone: any change to the canonical sources changes the **rules digest** (BLAKE3 over the
   canonical sources and the flight model's tag), a session and a checkpoint are refused on either the version or the
   digest, and such a PR classifies its corpus changes instead (the `NEW_*` and `CHANGED_*` lists of
-  `uc-conformance/src/rebaseline.rs`).
+  `uc-conformance/src/rebaseline.rs`). WP-P5 takes rules version 6 because a stored Moving lift row now represents a
+  different plan. The registry row layout stays at encoding 5. Checkpoint v8 refuses previous rides before restore.
+  Regenerate the Windows witnesses with `UC_REBASELINE=1` and `scripts/test.ps1 -Package uc-conformance -Lib -Filter corpus_files`.
+  The changed cases are `walk-lift`, `walk-jump-carriage`, `walk-jump-rising` and `walk-ground-contact`.
 - **Read tier ("v3.n")**: the extension rule above. **`UC_ABI_VERSION`** moves only for a change no published size
   can express (a command that needs more than the 96-byte payload, a frozen record).
 - **Pack `(kind, schema)`**: a new layout of a kind is a new schema of that kind; the container magic moves only with

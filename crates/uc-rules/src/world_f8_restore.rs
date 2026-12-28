@@ -146,14 +146,16 @@ impl<M: FlightModel> World<M> {
                 if !on_leg {
                     return Err("a Moving lift's endpoint is not on its leg");
                 }
-                let len = (i128::from(r.to_offset) - i128::from(r.at_offset)).abs();
-                let plan_n = if len == 0 { 0 } else { Plan::new(len, data.max_speed_um_s, data.easing_distance_um).ticks() };
-                if i128::from(r.n) != plan_n || k - r.start >= u64::from(r.n.max(1)) {
+                let j = k - r.start;
+                let (ticks, step) = if r.to_offset == r.at_offset {
+                    (0, 0)
+                } else {
+                    let plan = Plan::new(r.at_offset, r.to_offset, &ld.offsets, data.max_speed_um_s, data.easing_distance_um);
+                    (plan.ticks(), plan.s(j) - plan.s(j.saturating_sub(1)))
+                };
+                if r.n != ticks || j >= u64::from(r.n.max(1)) {
                     return Err("a Moving lift's plan");
                 }
-                let j = i128::from(k - r.start);
-                let plan = Plan::new(len.max(1), data.max_speed_um_s, data.easing_distance_um);
-                let step = if j == 0 || len == 0 { 0 } else { plan.s(j) - plan.s(j - 1) };
                 if i128::from(r.disp) != i128::from(r.dir) * step {
                     return Err("a Moving lift's displacement");
                 }
@@ -167,7 +169,8 @@ impl<M: FlightModel> World<M> {
                 }
                 let entered_now = r.start == k;
                 if r.phase == phase::OPENING && entered_now {
-                    if r.disp != 0 && (i128::from(r.disp).signum() != i128::from(r.dir) || i128::from(r.disp).abs() > final_step_bound(data.max_speed_um_s, data.easing_distance_um)) {
+                    let span = (o(0) - o(stops - 1)).abs();
+                    if r.disp != 0 && (i128::from(r.disp).signum() != i128::from(r.dir) || i128::from(r.disp).abs() > final_step_bound(data.max_speed_um_s, span)) {
                         return Err("an arrival's displacement");
                     }
                 } else if r.disp != 0 {

@@ -1,72 +1,123 @@
 //! WP-F8 §6.3: the lift's leg plan (F8-13) and its ground contact (F8-17), both exact integer arithmetic.
 //!
-//! - **The leg plan** (Declared discrete form of WP-P5's trapezoid, `a = v² ÷ (2E)`): `L` s-units, `E` µm, `v` µm/s;
-//!   `n_r = min(⌈120 E ÷ v⌉, ⌈√(2 E L) ÷ v⌉)` (the second the least `n` with `(n v)² ≥ 2 E L`, no `libm`),
-//!   `n_c = max(0, ⌈L ÷ (60 v)⌉ − n_r)`, `D = n_r + n_c`, `N = 2 n_r + n_c`; the offset after `j` ticks `s(j)` rises by
-//!   floors and falls by the subtracted ceiling, `s(0) = 0`, `s(N) = L`, non-decreasing.
+//! - **The leg plan** (WP-P5 Q1): integrate the speed as a function of distance from each end, then sample the
+//!   closed form at 60 Hz. The carriage and its riders use the resulting integer offsets.
 //! - **The ground contact's box cast** (finding r39-a1): in the ship's frame, the carriage box rebased on its lower
 //!   corner, the leg along one pack axis, each candidate triangle carried in by F4's integer carry; the separating-axis
 //!   test over the three box normals, the triangle's normal and the nine edge–axis products, entries and exits exact
 //!   rationals compared by cross-multiplication in [`I384`]. A start overlap (flush included) is never counted; a hit
 //!   counts only with `n̂ · d̂ ≤ −0.1`, decided exactly (`a · d < 0` and `100 (a · e_k)² ≥ |a|²`).
 
-/// A leg's plan (§6.3, F8-13).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Plan {
-    pub l: i128,
-    pub n_r: i128,
-    pub n_c: i128,
+use crate::position::{PER_MM, PER_UM};
+use uc_core::executor::TICK_HZ;
+
+const UNITS_PER_METRE: f64 = (1_000 * PER_MM) as f64;
+const TICKS_PER_SECOND: f64 = TICK_HZ as f64;
+
+struct Ramp {
+    base: f64,
+    slope: f64,
+    travel: f64,
+    time: f64,
 }
+
+impl Ramp {
+    fn new(segment: f64, speed: f64, ease: f64, available: f64) -> Self {
+        let length = ease.max(0.1).min(segment);
+        let base = 0.01 * segment;
+        let slope = (speed - base) / length;
+        let travel = length.min(available);
+        // Integrate 1 / (base + slope * distance). log1p and expm1 also resolve short ramps.
+        let time = if slope == 0.0 { travel / base } else { libm::log1p(slope * travel / base) / slope };
+        Self { base, slope, travel, time }
+    }
+
+    fn position(&self, t: f64) -> f64 {
+        let x = if self.slope == 0.0 { self.base * t } else { self.base * libm::expm1(self.slope * t) / self.slope };
+        x.min(self.travel)
+    }
+}
+
+/// The lift's elapsed-time curve. A fixed number of operations gives any sample, including after restore.
+pub(crate) struct Plan {
+    length: i128,
+    up: Ramp,
+    down: Ramp,
+    cruise_end: f64,
+    cruise_origin: i128,
+    cruise_step: i128,
+}
+
 impl Plan {
-    /// The plan for a leg of `l ≥ 1` s-units at `MaxSpeed` `v` µm/s and `EasingDistance` `e` µm.
-    pub fn new(l: i128, v: u32, e: u32) -> Plan {
-        let (v, e) = (i128::from(v), i128::from(e));
-        let ramp_cap = (120 * e + v - 1) / v;
-        // The least n with (n v)² ≥ 2 E L: a floating estimate corrected exactly.
-        let target = 2 * e * l;
-        let mut n = (libm::sqrt(target as f64) / v as f64) as i128;
-        while n > 0 && (n - 1) * v * (n - 1) * v >= target {
-            n -= 1;
+    /// A positive leg between two offsets, with the path nodes in s-units and the pack's speed and easing.
+    pub(crate) fn new(from: i64, to: i64, stops: &[i64], v: u32, e: u32) -> Self {
+        let travel = i128::from(to) - i128::from(from);
+        let length = travel.abs();
+        let mut first = length;
+        let mut last = length;
+        for &stop in stops {
+            let from_start = (i128::from(stop) - i128::from(from)) * travel.signum();
+            let from_end = length - from_start;
+            if from_start > 0 && from_end > 0 {
+                first = first.min(from_start);
+                last = last.min(from_end);
+            }
         }
-        while n * v * n * v < target {
-            n += 1;
+        let distance = length as f64 / UNITS_PER_METRE;
+        let speed = f64::from(v) / 1_000_000.0;
+        let ease = f64::from(e) / 1_000_000.0;
+        // StarCitizen.exe 4.10.201.48085 sub_143e5cfa0, sub_143e68b30 and sub_143e76860.
+        // Start and end use their adjacent segments. On an overlap the start ramp runs first.
+        let up = Ramp::new(first as f64 / UNITS_PER_METRE, speed, ease, distance);
+        let remaining = distance - up.travel;
+        let down = Ramp::new(last as f64 / UNITS_PER_METRE, speed, ease, remaining);
+        let cruise_end = up.time + (remaining - down.travel) / speed;
+        // During cruise, adding an exact lattice step keeps the transport at or below its speed bound.
+        let cruise_origin = if up.slope == 0.0 { 0 } else { libm::floor((up.travel - speed * up.time) * UNITS_PER_METRE) as i128 };
+        let cruise_step = PER_UM / i128::from(TICK_HZ) * i128::from(v);
+        Self { length, up, down, cruise_end, cruise_origin, cruise_step }
+    }
+
+    fn duration(&self) -> f64 {
+        self.cruise_end + self.down.time
+    }
+
+    /// First tick at or after the exact stop.
+    pub fn ticks(&self) -> u32 {
+        libm::ceil(self.duration() * TICKS_PER_SECOND) as u32
+    }
+
+    /// Offset in s-units, rounded toward the start of the leg.
+    pub fn s(&self, tick: u64) -> i128 {
+        let t = tick as f64 / TICKS_PER_SECOND;
+        if tick == 0 {
+            return 0;
         }
-        let n_r = ramp_cap.min(n).max(1);
-        let full = (l + 60 * v - 1) / (60 * v);
-        let n_c = (full - n_r).max(0);
-        Plan { l, n_r, n_c }
-    }
-    pub fn d(&self) -> i128 {
-        self.n_r + self.n_c
-    }
-    /// The plan's `N`, the leg's ticks.
-    pub fn ticks(&self) -> i128 {
-        2 * self.n_r + self.n_c
-    }
-    /// The offset after `j` ticks, s-units along the leg.
-    pub fn s(&self, j: i128) -> i128 {
-        let (l, nr, nc, d, n) = (self.l, self.n_r, self.n_c, self.d(), self.ticks());
-        if j <= 0 {
-            0
-        } else if j >= n {
-            l
-        } else if j <= nr {
-            l * j * j / (2 * nr * d)
-        } else if j <= nr + nc {
-            l * (2 * j - nr) / (2 * d)
+        if tick >= u64::from(self.ticks()) {
+            return self.length;
+        }
+        let cruise = self.cruise_origin + i128::from(tick) * self.cruise_step;
+        if t < self.up.time {
+            if self.up.slope == 0.0 {
+                return i128::from(tick) * self.cruise_step;
+            }
+            let x = (self.up.position(t) * UNITS_PER_METRE) as i128;
+            // Preserve the tangent bound across rounding at the cruise join.
+            if self.up.slope > 0.0 { x.max(cruise) } else { x }
+        } else if t < self.cruise_end || self.down.slope == 0.0 {
+            cruise
         } else {
-            let k = n - j;
-            let num = l * k * k;
-            let den = 2 * nr * d;
-            l - (num + den - 1) / den
+            let x = self.length - libm::ceil(self.down.position(self.duration() - t) * UNITS_PER_METRE) as i128;
+            if self.down.slope > 0.0 { x.min(cruise) } else { x }
         }
     }
 }
 
-/// The arrival step bound `⌈v² ÷ (4E)⌉` s-units (§6.3, finding r38-a5).
-pub fn final_step_bound(v: u32, e: u32) -> i128 {
-    let (v, e) = (i128::from(v), i128::from(e));
-    (v * v + 4 * e - 1) / (4 * e)
+/// Bound an arrival's final step after its leg endpoints have been replaced by the stationary row.
+/// A ramp can occupy the whole last segment, and its base speed is 1/100 of that segment per second.
+pub(crate) fn final_step_bound(v: u32, span: i64) -> i128 {
+    let base_step = (span as u64).div_ceil(100 * u64::from(TICK_HZ));
+    (PER_UM / i128::from(TICK_HZ) * i128::from(v)).max(i128::from(base_step))
 }
 
 /// A signed 384-bit integer, two's complement in six little-endian 64-bit limbs (the box cast's widths, §6.3).
@@ -310,33 +361,52 @@ pub fn contact_travel(hit: &BoxHit, l_a: i128) -> i128 {
 mod tests {
     use super::*;
 
-    /// The C2's three witness legs (§6.3, recomputed in round 29).
     #[test]
     fn the_c2_legs() {
         let (v, e) = (3_500_000, 5_100_000);
-        let p = Plan::new(26_550_000_000, v, e);
-        assert_eq!((p.n_r, p.n_c, p.ticks()), (149, 0, 298));
-        let p = Plan::new(50_940_000_000, v, e);
-        assert_eq!((p.n_r, p.n_c, p.ticks()), (175, 68, 418));
-        let p = Plan::new(21_477_600_000, v, e);
-        assert_eq!((p.n_r, p.n_c, p.ticks()), (134, 0, 268));
-        assert_eq!(final_step_bound(v, e), 600_491);
+        let stops = [0, 24_390_000_000, 50_940_000_000];
+        for (from, to, seconds, ticks, after_one_second) in [
+            (stops[1], stops[2], 10.327629387, 620, 0.105143196853),
+            (stops[0], stops[1], 10.126117751, 608, 0.096652331718),
+            (stops[0], stops[2], 12.735412624, 765, 0.096652331718),
+            (stops[2], stops[0], 12.735412624, 765, 0.105143196853),
+            (stops[1], 2_912_400_000, 9.562518447, 574, 0.085186177752),
+        ] {
+            let p = Plan::new(from, to, &stops, v, e);
+            assert_eq!(p.ticks(), ticks);
+            assert!((p.duration() - seconds).abs() < 1e-8);
+            assert!((p.s(60) as f64 / UNITS_PER_METRE - after_one_second).abs() < 1e-9);
+        }
     }
 
-    /// `s(0) = 0`, `s(N) = L`, non-decreasing, each step within `⌈L ÷ D⌉`, and the final step within the bound.
     #[test]
-    fn the_plan_is_monotone() {
-        for &(l, v, e) in &[(26_550_000_000i128, 3_500_000, 5_100_000), (1, 500_000, 25_000), (230_400_000_000, 10_000_000, 10_000_000)] {
-            let p = Plan::new(l, v, e);
+    fn the_reclaimer_leg() {
+        let p = Plan::new(0, 47_728_800_000, &[], 3_500_000, 5_000_000);
+        assert_eq!(p.ticks(), 640);
+        assert!((p.duration() - 10.651450388).abs() < 1e-8);
+        assert!((p.s(60) as f64 / UNITS_PER_METRE - 0.189190890243).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_plan_is_monotone_and_stops_exactly() {
+        for &(l, v, e) in &[
+            (26_550_000_000, 3_500_000, 5_100_000),
+            (1, 500_000, 25_000),
+            (230_400_000_000, 10_000_000, 10_000_000),
+            (230_400_000_000, 500_000, 100_000), // base speed greater than the authored speed
+            (180_000_000_000, 500_000, 100_000), // equal speeds
+            (350_000_000, 500_000, 0), // the client's easing floor
+        ] {
+            let p = Plan::new(0, l, &[], v, e);
+            let n = u64::from(p.ticks());
             assert_eq!(p.s(0), 0);
-            assert_eq!(p.s(p.ticks()), l);
-            let step_max = (l + p.d() - 1) / p.d();
-            for j in 1..=p.ticks() {
+            assert_eq!(p.s(n), i128::from(l));
+            assert_eq!(p.s(n + 1), i128::from(l));
+            let step_max = final_step_bound(v, l);
+            for j in 1..=n {
                 let step = p.s(j) - p.s(j - 1);
-                assert!(step >= 0 && step <= step_max, "j {j}: step {step}");
+                assert!((0..=step_max).contains(&step), "leg {l} tick {j}: step {step}, max {step_max}");
             }
-            let last = p.s(p.ticks()) - p.s(p.ticks() - 1);
-            assert!(last <= final_step_bound(v, e));
         }
     }
 
