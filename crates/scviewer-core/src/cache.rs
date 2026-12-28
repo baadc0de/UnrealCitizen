@@ -101,7 +101,9 @@ use std::{
 // 60: `root_entity.surface` of an item with standard cargo units: the surface type of its colliders and the type's effect
 //     group (`type`, `fx_group`). WP-K4.
 // 61: placed switch traversal links use the instance's vehicle ports. WP-I1.
-pub const CACHE_FORMAT_VERSION: u32 = 61;
+// 62: `ui_bindings[].state_images[].buttons`: a state's own buttons (the light shelf of a door pad); the canvases around a
+//     component's instance override the component's own look in UI renders. WP-I1.
+pub const CACHE_FORMAT_VERSION: u32 = 62;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.
