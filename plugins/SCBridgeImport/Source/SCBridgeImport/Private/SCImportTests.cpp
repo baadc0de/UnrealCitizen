@@ -206,7 +206,8 @@ bool FSCReaderSeats::RunTest(const FString&)
              "entrances":[{"name":"boarding","seat_port_path":["owner","seat"],
              "conditions":{"zero_g":"Either","landed":"True"},"linked_gateways":[{"gateway":"gate",
                "open":{"dependency":"Never","enter_delay":0.25},"close":{"dependency":"Never"}}],
-             "enter":{"interaction":"press","fragment_tags":"Back","skip_state":"SkipDeploy"}}]}},
+             "enter":{"interaction":"press","fragment_tags":"Back","skip_state":"SkipDeploy"},
+             "exit":{"interior":true}}]}},
           {"entity_name":"Unknown","source_transform_basis":"gltf_y_up","seat":{"attachment":{"bone":"unknown"}}}
         ]})"));
     FSCSceneManifest Scene;
@@ -231,6 +232,7 @@ bool FSCReaderSeats::RunTest(const FString&)
     {
         TestEqual(TEXT("Nested path preserved"), FString::Join(Access.SeatEntrances[0].SeatPortPath, TEXT("/")), FString(TEXT("owner/seat")));
         TestEqual(TEXT("Resolved interaction"), Access.SeatEntrances[0].Enter.Interaction, FName(TEXT("press")));
+        TestTrue(TEXT("Interior exit"), Access.SeatEntrances[0].Exit.bInterior);
         TestEqual(TEXT("Only specific world conditions are retained"), Access.SeatEntrances[0].Conditions.Num(), 1);
         TestEqual(TEXT("Landed condition"), Access.SeatEntrances[0].Conditions.FindRef(TEXT("landed")), FName(TEXT("True")));
         const auto& Gates = Access.SeatEntrances[0].Gateways;

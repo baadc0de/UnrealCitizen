@@ -471,6 +471,7 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         Result.Interaction = FName(*String(*Step, TEXT("interaction")));
         Result.FragmentTags = String(*Step, TEXT("fragment_tags"));
         Result.SkipState = FName(*String(*Step, TEXT("skip_state")));
+        (*Step)->TryGetBoolField(TEXT("interior"), Result.bInterior);
         if (const FReaderObject* Attachment; (*Step)->TryGetObjectField(TEXT("attachment"), Attachment))
             Result.Attachment = FName(*String(*Attachment, TEXT("bone")));
     };

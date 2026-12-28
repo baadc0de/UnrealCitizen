@@ -51,7 +51,7 @@ public:
     static TOptional<FVector> StandingPlace(const UWorld& World, const FCollisionShape& Capsule, const FCollisionQueryParams& Params, FVector Centre, float Step,
         float WalkableZ);
     static TOptional<FVector> ExitStandingPlace(const UWorld& World, const FCollisionShape& Capsule, const FCollisionQueryParams& Params,
-        const AActor& Ship, FVector Centre, FVector Approach, float Step, float WalkableZ);
+        const AActor& Ship, FVector Centre, FVector Approach, float Step, float WalkableZ, bool bInteriorGateway = false);
     static bool StandingClear(const ASCFirstPersonCharacter& Character, FVector Centre);
 
 private:

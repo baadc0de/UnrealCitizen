@@ -696,7 +696,7 @@ void FSCSeatRuntime::StartExit(ASCFirstPersonCharacter& Character, const FRoute&
     const FTransform Ship = Host->GetActorTransform();
     const TOptional<FVector> Place = ExitStandingPlace(*Character.GetWorld(), Capsule->GetCollisionShape(), Params, *Host,
         End, Ship.TransformPosition(StartInShip.GetLocation()), Character.GetCharacterMovement()->MaxStepHeight,
-        Character.GetCharacterMovement()->GetWalkableFloorZ());
+        Character.GetCharacterMovement()->GetWalkableFloorZ(), Route.Entrance.Exit.bInterior && !Route.GatewayDoors.IsEmpty());
     ExitAdjustment = Place ? Ship.InverseTransformVector(*Place - End) : FVector::ZeroVector;
     if (!Place)
     {
@@ -724,7 +724,7 @@ TOptional<FVector> FSCSeatRuntime::StandingPlace(const UWorld& World, const FCol
 }
 
 TOptional<FVector> FSCSeatRuntime::ExitStandingPlace(const UWorld& World, const FCollisionShape& Capsule,
-    const FCollisionQueryParams& Params, const AActor& Ship, FVector Centre, FVector Approach, float Step, float WalkableZ)
+    const FCollisionQueryParams& Params, const AActor& Ship, FVector Centre, FVector Approach, float Step, float WalkableZ, bool bInteriorGateway)
 {
     if (const TOptional<FVector> Place = StandingPlace(World, Capsule, Params, Centre, Step, WalkableZ)) return Place;
     // The animation's end can be beside a ship rim with room for the body, but not the walking capsule.
@@ -746,7 +746,8 @@ TOptional<FVector> FSCSeatRuntime::ExitStandingPlace(const UWorld& World, const 
             if (const TOptional<FVector> Place = StandingPlace(World, Capsule, Params, Candidate, Step, WalkableZ))
                 return Place;
     }
-    return {};
+    // An interior gateway opens onto the approach the player used. A shared exit clip can end at another ship's console.
+    return bInteriorGateway ? StandingPlace(World, Capsule, Params, Approach, Step, WalkableZ) : TOptional<FVector>();
 }
 
 void FSCSeatRuntime::FinishExit(ASCFirstPersonCharacter& Character, const FRoute& Route)

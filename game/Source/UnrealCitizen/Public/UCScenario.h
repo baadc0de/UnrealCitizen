@@ -188,8 +188,9 @@ struct UNREALCITIZEN_API FUCPrepared
      *  56: WP-D1 a ship that shares its vehicle file has the ports and parts of its own modification of it.
      *  57: WP-P6 saved seats accept linked gateway opening dependencies.
      *  58: WP-P6 saved seats distinguish an authored look-only Idle.
-     *  59: WP-P6 authored turret seats without a flight capability are saved as Crew. */
-    static constexpr int32 StampFormat = 59;
+     *  59: WP-P6 authored turret seats without a flight capability are saved as Crew.
+     *  60: WP-P6 saved seat transitions retain the authored interior entrance flag. */
+    static constexpr int32 StampFormat = 60;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,

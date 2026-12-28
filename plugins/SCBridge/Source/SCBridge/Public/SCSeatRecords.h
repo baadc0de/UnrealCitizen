@@ -56,6 +56,7 @@ struct FSCSeatTransition
     UPROPERTY() FName SkipState;
     UPROPERTY() FName Attachment;
     UPROPERTY() FString FragmentTags;
+    UPROPERTY() bool bInterior = false;
 };
 
 USTRUCT()

@@ -147,6 +147,18 @@ bool FSCSeatStandingPlaceTest::RunTest(const FString&)
     TestTrue(TEXT("exit clears a fixed ship rim toward the approach"), AtRim && AtRim->Equals(FVector(64, 250, 90)));
     Block(FVector(25, 245, 0), FVector(35, 255, 180), World->SpawnActor<AActor>());
     TestFalse(TEXT("a separate blocking box refuses the exit"), ExitAtRim().IsSet());
+
+    const FVector AtConsole(130, -250, 90), AtDoor(310, -250, 90);
+    Block(FVector(0, -300, 0), FVector(220, -200, 300));
+    auto ExitAtDoor = [&](bool bInteriorGateway) {
+        return FSCSeatRuntime::ExitStandingPlace(*World, Capsule, FCollisionQueryParams::DefaultQueryParam,
+            *Owner, AtConsole, AtDoor, 45.f, .7f, bInteriorGateway);
+    };
+    TestFalse(TEXT("a seat without an interior gateway keeps its local exit"), ExitAtDoor(false).IsSet());
+    const TOptional<FVector> ThroughDoor = ExitAtDoor(true);
+    TestTrue(TEXT("an interior gateway can return to the clear standing approach"), ThroughDoor && ThroughDoor->Equals(AtDoor));
+    Block(FVector(280, -275, 0), FVector(350, -225, 180), World->SpawnActor<AActor>());
+    TestFalse(TEXT("a box at the standing approach refuses the gateway exit"), ExitAtDoor(true).IsSet());
     return true;
 }
 

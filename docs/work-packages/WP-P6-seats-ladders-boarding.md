@@ -109,7 +109,8 @@ It boards and leaves through its seat access and attachment. The seat grant carr
 
 When the exit's capsule clips the ship's rim, the viewer can move the endpoint up to one capsule diameter toward the
 standing approach. The line from the exit centre to that spot must be clear. A separate blocking object still keeps
-the player seated.
+the player seated. An interior gateway can also use its original standing approach when a shared exit clip puts
+the capsule into the ship and the approach still has room (the Vulture's side door).
 
 For a viewer check, launch with RPC and a named log, then run `viewer/scripts/rpc/seat-roundtrip.ps1 -Log <log>
 -Route <entrance> -Role <driver|crew> -Shots`. The script approaches the exported interaction point, presses E,
