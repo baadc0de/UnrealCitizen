@@ -272,7 +272,9 @@ class Graph:
 
     def save(self):
         mel.layout_material_expressions(self.m)
-        mel.recompile_material(self.m)
+        errors = mel.recompile_material(self.m)
+        if errors:
+            raise RuntimeError(f"{self.m.get_path_name()} failed to compile:\n" + "\n".join(errors))
         eal.save_loaded_asset(self.m)
         stats = mel.get_statistics(self.m)
         unreal.log(f"SC_MATERIAL {self.m.get_path_name()} expressions={mel.get_num_material_expressions(self.m)} "
@@ -896,7 +898,11 @@ def projected_decal_master(channels):
     if channels & 1:
         g.out(*g.mul((color, "RGB"), g.vector("DiffuseColor", (1, 1, 1))), MP.MP_BASE_COLOR)
     if channels & 2:
-        g.out(g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB", MP.MP_NORMAL)
+        # Projected DDNA uses green for U and red for V. The upload negates green.
+        sample = g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv)
+        u = g.mul((sample, "G"), g.const(-1.0))
+        uv_normal = g.op(unreal.MaterialExpressionAppendVector, u, (sample, "R"))
+        g.out(*g.op(unreal.MaterialExpressionAppendVector, uv_normal, (sample, "B")), MP.MP_NORMAL)
     if channels & 4:
         smoothness = g.mul(g.map_smoothness("SmoothnessMap", uv), g.scalar("GlossMult", 1.0))
         g.out(*g.gloss_to_roughness(smoothness), MP.MP_ROUGHNESS)

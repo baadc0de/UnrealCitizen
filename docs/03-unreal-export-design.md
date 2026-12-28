@@ -161,6 +161,8 @@ source order for overlaps. The importer refuses unsupported material permutation
 receiver filters. A receiver inside the cube is eligible
 when it writes opaque depth and accepts Unreal decals. The package carries no vis-area membership and the interior
 import has no terrain receiver. DBuffer reflectance uses Unreal's dielectric specular range.
+Projected DDNA maps green to the projector's U axis and red to V in Unreal's reversed V basis.
+The normal sampler sees green negated by the texture upload, so the projected master reads `(-G, R, B)` from the sample.
 
 ## Nanite / Lumen rules
 

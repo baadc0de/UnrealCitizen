@@ -24,6 +24,13 @@
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "MaterialShared.h"
+#if WITH_EDITOR
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionAppendVector.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#endif
 #include "StaticMeshResources.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -202,6 +209,20 @@ bool FSCImportProjectedDecal::RunTest(const FString&)
     float Opacity = 0;
     TestTrue(TEXT("the oil material retains its authored opacity"),
         Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Opacity")), Opacity) && FMath::IsNearlyEqual(Opacity, 0.88999999f));
+#if WITH_EDITOR
+    const auto* Normal = Cast<UMaterialExpressionAppendVector>(Master->GetEditorOnlyData()->Normal.Expression);
+    if (!TestNotNull(TEXT("projected normal is assembled from DDNA channels"), Normal)) return false;
+    const auto* UV = Cast<UMaterialExpressionAppendVector>(Normal->A.Expression);
+    if (!TestNotNull(TEXT("projected normal assembles U and V"), UV)) return false;
+    const auto* NegativeGreen = Cast<UMaterialExpressionMultiply>(UV->A.Expression);
+    if (!TestNotNull(TEXT("U undoes the upload's green inversion"), NegativeGreen)) return false;
+    const auto* Sample = Cast<UMaterialExpressionTextureSampleParameter2D>(UV->B.Expression);
+    const auto* Sign = Cast<UMaterialExpressionConstant>(NegativeGreen->B.Expression);
+    TestTrue(TEXT("V reads red from the DDNA sampler"), Sample && Sample->ParameterName == TEXT("NormalGlossMap") && UV->B.MaskR);
+    TestTrue(TEXT("U reads negative green from the same sampler"), Sample && NegativeGreen->A.Expression == Sample
+        && NegativeGreen->A.MaskG && Sign && Sign->R == -1.0f);
+    TestTrue(TEXT("Z keeps the reconstructed blue component"), Sample && Normal->B.Expression == Sample && Normal->B.MaskB);
+#endif
     return true;
 }
 
