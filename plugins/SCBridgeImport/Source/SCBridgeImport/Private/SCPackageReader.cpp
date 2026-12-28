@@ -417,12 +417,56 @@ TArray<FSCUsableSlot> UsableSlots(const FReaderObject& O)
     }
     return Out;
 }
+void ReadSeatActorIKs(const FReaderObject& Object, FSCSceneInstance& Instance)
+{
+    for (const auto& Value : ReaderArray(Object, TEXT("actor_iks")))
+    {
+        const FReaderObject IK = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+        if (!IK) continue;
+        FSCSeatActorIK Target;
+        Target.Limb = FName(*String(IK, TEXT("limb")));
+        Target.Bone = FName(*String(IK, TEXT("bone")));
+        if (Target.Limb.IsNone() || Target.Bone.IsNone()) continue;
+        if (float Seconds; IK->TryGetNumberField(TEXT("blend_time"), Seconds) && FMath::IsFinite(Seconds))
+            Target.BlendTime = FMath::Max(0.f, Seconds);
+        IK->TryGetBoolField(TEXT("align_end_effector"), Target.bAlignEndEffector);
+        Instance.SeatActorIKs.Add(Target);
+    }
+}
+
+void ReadSeatJointControls(const FReaderObject& Object, FSCSceneInstance& Instance)
+{
+    for (const auto& Value : ReaderArray(Object, TEXT("seat_joint_controls")))
+    {
+        const FReaderObject Curve = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+        if (!Curve) continue;
+
+        FSCSeatJointControl Control;
+        Control.Joint = FName(*String(Curve, TEXT("joint")));
+        Control.Variable = FName(*String(Curve, TEXT("variable")));
+        Control.Interpolation = FName(*String(Curve, TEXT("interpolation")));
+        auto Read = [&](const TCHAR* Key, float& Out) { return Curve->TryGetNumberField(Key, Out) && FMath::IsFinite(Out); };
+        if (Control.Joint.IsNone() || Control.Variable.IsNone() || !Curve->TryGetNumberField(TEXT("axis"), Control.Axis) ||
+            Control.Axis < 0 || Control.Axis > 2 || !Curve->TryGetBoolField(TEXT("rotation"), Control.bRotation) ||
+            !Read(TEXT("from_start"), Control.FromStart) || !Read(TEXT("from_end"), Control.FromEnd) ||
+            !Read(TEXT("to_start"), Control.ToStart) || !Read(TEXT("to_end"), Control.ToEnd) ||
+            !Read(TEXT("minimum"), Control.Minimum) || !Read(TEXT("maximum"), Control.Maximum) ||
+            !Read(TEXT("default"), Control.Default) || Control.Maximum < Control.Minimum)
+            continue;
+        Read(TEXT("time"), Control.Time);
+        Instance.SeatJointControls.Add(Control);
+    }
+}
+
 void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
 {
+    ReadSeatActorIKs(Object, Instance);
+    ReadSeatJointControls(Object, Instance);
     const FReaderObject* Data = nullptr;
     if (Object && Object->TryGetObjectField(TEXT("seat"), Data))
     {
         FSCSeatDefinition Seat;
+        ReadSeatActorIKs(*Data, Instance);
         auto Name = [](const FReaderObject& Obj, const TCHAR* Field) { return FName(*String(Obj, Field)); };
         auto Limit = [Data](const TCHAR* Field) -> TOptional<double> {
             double Value = 0;

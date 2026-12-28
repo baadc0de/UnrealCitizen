@@ -48,6 +48,37 @@ struct FSCSeatDefinition
     UPROPERTY() TArray<FSCSeatAction> Actions;
 };
 
+/** A character limb driven by a joint or helper on this instance. */
+USTRUCT()
+struct FSCSeatActorIK
+{
+    GENERATED_BODY()
+    UPROPERTY() FName Limb;
+    UPROPERTY() FName Bone;
+    UPROPERTY() float BlendTime = 0.f;
+    UPROPERTY() bool bAlignEndEffector = true;
+};
+
+/** One local joint axis driven by a player's control variable, in native game axes and units. */
+USTRUCT()
+struct FSCSeatJointControl
+{
+    GENERATED_BODY()
+    UPROPERTY() FName Joint;
+    UPROPERTY() FName Variable;
+    UPROPERTY() int32 Axis = 0;
+    UPROPERTY() bool bRotation = false;
+    UPROPERTY() float FromStart = 0.f;
+    UPROPERTY() float FromEnd = 0.f;
+    UPROPERTY() float ToStart = 0.f;
+    UPROPERTY() float ToEnd = 0.f;
+    UPROPERTY() float Minimum = 0.f;
+    UPROPERTY() float Maximum = 0.f;
+    UPROPERTY() float Default = 0.f;
+    UPROPERTY() float Time = 0.f;
+    UPROPERTY() FName Interpolation;
+};
+
 USTRUCT()
 struct FSCSeatTransition
 {

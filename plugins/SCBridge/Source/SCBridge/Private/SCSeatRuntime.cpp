@@ -106,11 +106,12 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
             Route.Access = Anchor;
             Route.SeatAnchor = SeatAnchor;
             Route.SeatRig = Rig;
+            const FSCInstanceHelpers* SeatHelpers = Child->Id.IsEmpty() ? Vehicle.AttachmentHelpers.Find(SeatAnchor)
+                : Vehicle.InstanceHelpers.Find(Child->Id);
+            Route.SeatFeet.Bind(*Child, SeatAnchor, Rig, SeatHelpers);
             if (!Rig || !Rig->DoesSocketExist(Child->Seat->Attachment))
             {
-                const FSCInstanceHelpers* Helpers = Child->Id.IsEmpty() ? Vehicle.AttachmentHelpers.Find(SeatAnchor)
-                    : Vehicle.InstanceHelpers.Find(Child->Id);
-                const FTransform* Socket = Helpers ? Helpers->Frames.Find(Child->Seat->Attachment.ToString()) : nullptr;
+                const FTransform* Socket = SeatHelpers ? SeatHelpers->Frames.Find(Child->Seat->Attachment.ToString()) : nullptr;
                 if (!Socket) continue;
                 Route.StaticSocket = *Socket;
                 Route.bStaticSocket = true;
@@ -122,7 +123,17 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
             {
                 TArray<FString> DashPath = Entrance.SeatPortPath;
                 DashPath.Last() = Route.Definition.DashboardPort;
-                Route.DashRig = Vehicle.PortRigs.FindRef(SCCargoRecords::PortKey(DashPath));
+                const FString DashKey = SCCargoRecords::PortKey(DashPath);
+                Route.DashRig = Vehicle.PortRigs.FindRef(DashKey);
+                if (const FSCSceneInstance* Dash = Vehicle.Manifest.Children.FindByPredicate([&](const FSCSceneInstance& I) {
+                        return SCCargoRecords::PortKey(I.PortPath) == DashKey;
+                    }))
+                {
+                    USceneComponent* DashAnchor = Vehicle.PortAnchors.FindRef(DashKey);
+                    const FSCInstanceHelpers* DashHelpers = Dash->Id.IsEmpty() ? Vehicle.AttachmentHelpers.Find(DashAnchor)
+                        : Vehicle.InstanceHelpers.Find(Dash->Id);
+                    Route.DashFeet.Bind(*Dash, DashAnchor, Route.DashRig.Get(), DashHelpers);
+                }
             }
             auto HasSeatAnimation = [&](const USCRigComponent* Target) {
                 if (!Target || !Vehicle.ClipCatalog) return false;
@@ -566,6 +577,7 @@ void FSCSeatRuntime::Begin(ASCFirstPersonCharacter& Character)
         Stop(Character);
         return;
     }
+    Feet.Begin(Route.Entrance.Name, Route.SeatFeet, Route.DashFeet);
     Character.ClearViewHold();
     Character.ClearInput();
     Character.SetBase(static_cast<FMovementBaseInterfaceData*>(nullptr));
@@ -588,6 +600,22 @@ void FSCSeatRuntime::Begin(ASCFirstPersonCharacter& Character)
     }
     StartGateways(EPhase::OpenForEnter);
     if (!SkipsDeploy(Route.Entrance.Enter.SkipState) && !PlayRigs(Route, *Host, Deploy)) Stop(Character);
+}
+
+void FSCSeatRuntime::ApplyFeet(const ASCFirstPersonCharacter& Character, USCRigComponent& Body,
+    const FSCPoseRig& Definition, const FVector& Forward, float DeltaSeconds)
+{
+    if (Feet.IsEmpty() || !Routes.IsValidIndex(Active)) return;
+    const bool bPlant = Phase == EPhase::Select || Phase == EPhase::Seated;
+    const FRoute& Route = Routes[Active];
+    const float AuthoredBlend = Route.Actions.FindChecked(bPlant ? Select : Deselect).BlendIn;
+    // A seat with an instantaneous IK record and action still needs a short visual crossfade.
+    constexpr float MinimumVisualBlend = 0.15f;
+    using A = ESCFirstPersonAction;
+    auto Axis = [&](A Positive, A Negative) { return double(Character.Held.Contains(Positive)) - double(Character.Held.Contains(Negative)); };
+    const FVector Input = HasFootControls() && !Character.bMenuOpen && !Character.bTeleportMenuOpen
+        ? FVector(Axis(A::Forward, A::Back), Axis(A::Right, A::Left), Axis(A::Up, A::Down)) : FVector::ZeroVector;
+    Feet.Apply(Body, Definition, Forward, Input, bPlant, AuthoredBlend > 0.f ? AuthoredBlend : MinimumVisualBlend, DeltaSeconds);
 }
 
 void FSCSeatRuntime::StartAction(EPhase NewPhase, FName State)
@@ -847,6 +875,7 @@ void FSCSeatRuntime::ReturnToSeat(ASCFirstPersonCharacter& Character, const FRou
 
 void FSCSeatRuntime::Restore(ASCFirstPersonCharacter& Character)
 {
+    Feet.Clear();
     Character.Body->SetSeatAction(nullptr, 0.f, 1.f, 0.f);
     Character.bUseControllerRotationYaw = bSavedControllerYaw;
     Character.GetCapsuleComponent()->SetCollisionEnabled(SavedCollision);
@@ -888,7 +917,7 @@ void FSCSeatRuntime::BeginLeave(ASCFirstPersonCharacter& Character)
     const bool bReleasing = Phase == EPhase::Release; // an exit's release is already on its way
     Phase = EPhase::Leave;
     Active = INDEX_NONE;
-    Clips.Reset();
+    Feet.Clear();
     UE_LOG(LogSCSeat, Display, TEXT("SEAT_LEAVE seat=%016llx: standing up once the release is decided"), (unsigned long long)GrantInfo.Seat);
     if (!bReleasing) SubmitRelease();
     TickLeave(Character); // a release decided inside the call (an answer for a seat no longer held) completes now
