@@ -321,12 +321,28 @@ fn a_cyclic_clips_translation_is_a_delta_about_the_bind() {
 }
 
 #[test]
+fn a_door_replacing_its_scope_leaves_missing_channels_at_bind() {
+    let mesh = || gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }]));
+    let rotations = [rot("leaf", R1)];
+    let mut open = rotations.clone();
+    open[0]["has_position"] = json!(true);
+    open[0]["position"] = json!([[0., 0., 2.], [0., 0., 3.]]);
+    let closed = [rot("leaf", REST)];
+    let with_sparse_position = door_endpoints(mesh(), &open, &closed).unwrap();
+    let rotations_only = door_endpoints(mesh(), &rotations, &closed).unwrap();
+    assert_eq!(with_sparse_position.0, rotations_only.0);
+    assert_ne!(with_sparse_position.1, rotations_only.1);
+}
+
+#[test]
 fn an_endpoint_keying_collision_the_other_leaves_is_refused() {
-    // Terra finding 5: a two-clip door whose open clip keys only `light` (no collision) and whose close clip keys `leaf`:
-    // the runtime holds finished playbacks (`EvaluateClips`), so `leaf`'s pose after a close and an open depends on
-    // history; one aperture's two endpoints cannot carry it. Refused for an instance door and a root door.
+    // Independent scopes can still hold their pose under the opposite action.
     let mesh = || gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }, { "name": "light" }]));
-    let e = format!("{:#}", door_endpoints(mesh(), &[rot("light", R1)], &[rot("leaf", R1)]).unwrap_err());
+    let mut s = Scene::default();
+    s.raw("open", "d.cgf", "F", "Open", "OpenScope", &[rot("light", R1)]);
+    s.raw("shut", "d.cgf", "F", "Close", "CloseScope", &[rot("leaf", R1)]);
+    s.place_glb("D", "d.cgf", "d.glb", mesh(), true);
+    let e = error(&s, true);
     assert!(e.contains("interior/0:deck0/0:D") && e.contains("leaf"), "{e}");
     let mut s = Scene::default();
     s.raw("open", "ship", "F", "Open", "F", &[rot("light", R1)]);
