@@ -417,9 +417,9 @@ public:
     /** Queue an instance on free floor beside the loaded vehicle (FSCVehiclePlacement). Entity empty or "loaded": the
      *  loaded entity. Returns its id (>= 1; ids are not reused). */
     int32 SpawnVehicleInstance(const FString& Entity);
-    /** Queue an instance at World: landing gear rested and its lowest visible point on World's Z (bRest false: World
-     *  is the actor transform as given). */
-    /** Level: a prepared level to stream for it (an obstacle's, as its record names it); empty: PreparedShipLevelFor. */
+    /** Queue an instance at World. bRest deploys the landing gear and uses World's Z as the floor.
+     *  Its final pose must fit. GetVehicleInstances reports the outcome and any refusal.
+     *  Level overrides PreparedShipLevelFor with a scenario's recorded level. */
     int32 SpawnVehicleInstance(const FString& Entity, const FTransform& World, bool bRest = true, const FString& Level = FString());
     /** Remove an extra instance (queued, loading or ready); id 0 (the loaded vehicle) is refused. */
     bool DestroyVehicleInstance(int32 Id);
