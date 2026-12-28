@@ -64,6 +64,8 @@ public:
      *  `bWholeFileLoops` replays the whole media from its start instead (the pre-fix behaviour, kept for A/B
      *  measurement: sc.Audio.Legacy). */
     bool Init(const FSCAudioSourcePtr& Source, int32 Loops, bool bWholeFileLoops = false);
+    /** Fade the first decoded samples of a returning engine layer. Call before playback. */
+    void FadeInOnStart() { FadeInFrame = 0; }
     virtual int32 OnGeneratePCMAudio(TArray<uint8>& OutAudio, int32 NumSamples) override;
     virtual Audio::EAudioMixerStreamDataFormat::Type GetGeneratedPCMDataFormat() const override
     {
@@ -94,6 +96,7 @@ private:
     FSCAudioStream Stream;
     bool bEnded = false;
     bool bAligned = false;     // the first pull placed the stream on the audio clock
+    int32 FadeInFrame = INDEX_NONE;
     int64 LeadSilence = 0;     // frames of silence before the audio (a start scheduled after the first pull)
     int64 PlayFrame = 0;       // the play-time frame of the next frame pulled
 };
@@ -161,6 +164,8 @@ struct SCBRIDGE_API FSCAudioScene
     TArray<FSCAudioPlaced> Spots, Areas;
     TMap<FString, FSCAudioEntity> Entities; // "<interior>/<entity id>"
     TMap<uint64, FSCAudioContainerState> Containers; // by node index (high word) and emitter (low word; 0 = global)
+    TArray<FSCEngineAudioPlayback> Engines;
+    bool bEnginesOn = false, bEngineBoost = false, bEngineListenerInside = false, bEnginePlayerVehicle = false;
     int32 MediaMissing = 0;
     /** The audio-clock time the scene's placed loops began (all at once, as the game posts a zone's spots on entering
      *  it); < 0 until the subsystem sets it. */
@@ -220,6 +225,9 @@ struct SCBRIDGE_API FSCAudioPlace
     bool bListener = false;                 // an area bed at the listener
     double EpochClock = -1.0;               // a placed loop: its looping voices keep the scene's timeline
     TMap<FString, float> Parameters;        // the emitter's own game parameters, over the defaults (a weapon's rate of fire)
+    TSharedPtr<const FSCEngineAudioControls> EngineControls;
+    const TMap<uint32, uint32>* Switches = nullptr; // owned by the scene's manifest
+    bool bEngineTail = false;
     FString Label;                          // for logs: who played it
     /** The game object it plays on when one object plays at several points (a door's helpers and pivot): object-scoped
      *  stops and per-object container histories match it instead of the attachment, socket and label. */
@@ -254,6 +262,9 @@ public:
     bool IsPlaying(int32 Instance) const;
     /** The post started something: a voice or a scheduled run (not a playable trigger whose media is missing). */
     bool HasStarted(int32 Post) const;
+
+    /** Set the ship's engine power and current inputs for its authored thruster groups. */
+    bool SetEngineAudio(ASCVehicle* Vehicle, bool bOn, TConstArrayView<FSCEngineAudioInput> Groups);
 
     // ---------------------------------------------------------------- viewer events (no trigger names: effects by tag)
     /** Fire the trigger effects tagged Tag of entity EntityId in Interior of Vehicle (e.g. a lift phase, a press). */
@@ -310,6 +321,11 @@ public:
     void StopMeter();
 
 private:
+    friend class FSCEngineAudioRuntimeTest;
+    TArray<TWeakPtr<FSCAudioScene>> ActiveEngines;
+    void UpdateEngineAudio(float DeltaTime);
+    void ClearEngineAudio(FSCAudioScene& Scene);
+    void ReleaseEnginePost(int32 Post, bool bRespectEvent);
     TArray<TPair<uint32, TSharedRef<FSCBusMeter, ESPMode::ThreadSafe>>> Meters;
     TSharedPtr<FSCLimiterTrace, ESPMode::ThreadSafe> LimiterTrace;
     TArray<TPair<TWeakObjectPtr<USoundSubmix>, TSharedRef<class FSCLimiterTap, ESPMode::ThreadSafe>>> LimiterTaps;
@@ -369,12 +385,18 @@ private:
         bool bPower = false;       // crossfade_power curves
         float StaticDb = 0, StaticAux = 0;
         TArray<const FSCAudioRtpcCurve*> Dynamic; // curves on RTPCs that change while playing
+        TArray<TPair<int32, int32>> EngineBlends; // (blend node, child position)
+        TArray<const FSCAudioRtpcCurve*> EngineCurves;
+        uint32 EngineRevision = MAX_uint32;
+        float EngineDb = 0.f, EngineAux = 0.f, PitchCents = 0.f, LastPitch = 1.f;
+        float Lpf = 0.f, Hpf = 0.f, LastLpf = 0.f, LastHpf = 0.f;
         const FSCAudioAttenuation* Attenuation = nullptr;
         bool bSpatial = false, bAux = false, bSent = false;
         TObjectPtr<USoundSubmix> DrySubmix; // the voice's bus (a send: the base submix output is off)
         uint32 Bus = 0;
         float LastGain = 0, LastDistance = 0, LastSend = 0;
         float AppliedDryLevel = -1.f, AppliedWetLevel = -1.f; // invalidated when playback or its room changes
+        bool bEngineVirtual = false; // a silent engine layer keeps its timeline without a mixer voice
         bool bStopped = false;      // Stop() set End: the voice ends there (after its fade), not at its media's end
         int32 Plays = 0;            // Play() calls (more than one: the engine stopped the component and it restarted)
         double PlayWall = 0;        // FPlatformTime::Seconds of the first Play()
@@ -401,6 +423,7 @@ private:
         TArray<FRun> Runs;
         FRandomStream Random;
         bool bStopping = false;
+        bool bBoundEngineTail = false;
         double StopAt = 0;
         double PostTime = 0;       // the subsystem clock at the post
         double PostAudioClock = 0; // the audio clock its voices are scheduled against (the post's, plus a render lead)
@@ -437,6 +460,7 @@ private:
     FSCAudioContainerState& ContainerState(FSCAudioScene& S, int32 Node, const FInstance& I);
     void SetSpatial(FInstance& I, bool bListener);
     void UpdateInstance(FInstance& I, double Now);
+    void UpdateEngineVoice(const FSCAudioScene& S, const FInstance& I, FVoice& V, const FVector& Emitter);
     void UpdateAreasAndSpots(FSCAudioScene& S, double Now, int32& StartsLeft);
     float RtpcValue(const FSCAudioScene& S, const FInstance& I, const FString& Name, const FVector& Emitter) const;
     FVector PlacePosition(const FInstance& I) const;

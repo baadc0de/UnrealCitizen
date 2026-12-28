@@ -1,5 +1,6 @@
 // Ship Link controls authored exhaust effects without changing the ship's movement.
 #include "SCThrusterPreview.h"
+#include "SCAudioSystem.h"
 #include "SCVehicle.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
@@ -62,11 +63,17 @@ const TCHAR* ModeName(ESCThrusterPreviewMode Mode)
 
 bool ASCVehicle::SetThrusterPreview(ESCThrusterPreviewMode Mode)
 {
-    if (Thrusters.IsEmpty()) return false;
-    ThrusterPreview = Mode;
-    bThrusterPreviewActive = true;
     const bool bOff = Mode == ESCThrusterPreviewMode::Off;
     const bool bMinimum = Mode == ESCThrusterPreviewMode::Minimum;
+    bool bAudio = false;
+    if (USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this))
+    {
+        const FSCEngineAudioInput Forward{FName(TEXT("Main")), bOff || bMinimum ? 0.f : 1.f, Mode == ESCThrusterPreviewMode::Boosted};
+        bAudio = Audio->SetEngineAudio(this, !bOff, MakeArrayView(&Forward, 1));
+    }
+    if (Thrusters.IsEmpty() && !bAudio) return false;
+    ThrusterPreview = Mode;
+    bThrusterPreviewActive = true;
     float DefaultGlow = 0;
     if (!bOff)
     {

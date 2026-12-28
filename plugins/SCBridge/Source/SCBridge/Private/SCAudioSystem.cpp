@@ -229,11 +229,22 @@ int32 USCAudioWave::OnGeneratePCMAudio(TArray<uint8>& OutAudio, int32 NumSamples
         Done = N; // already zero
         LeadSilence -= N;
     }
+    const int32 FirstDecoded = Done;
     while (Stream.IsOpen() && !bEnded && Done < Frames)
     {
         const int64 Got = Stream.Read(Out + Done * Ch, Frames - Done);
         if (Got > 0) { Done += int32(Got); continue; }
         bEnded = true;
+    }
+    if (FadeInFrame != INDEX_NONE)
+    {
+        const int32 FadeFrames = FMath::Max(1, Rate / 200); // 5 ms, starting at the first decoded frame
+        for (int32 Frame = FirstDecoded; Frame < Done && FadeInFrame < FadeFrames; ++Frame, ++FadeInFrame)
+        {
+            const float Gain = float(FadeInFrame) / FadeFrames;
+            for (int32 C = 0; C < Ch; ++C) Out[Frame * Ch + C] *= Gain;
+        }
+        if (FadeInFrame == FadeFrames) FadeInFrame = INDEX_NONE;
     }
     // A pull that finds the stream already ended means the mixer has consumed all of its audio: the voice is done.
     if (bWasEnded) Health.bFinished.store(true, std::memory_order_relaxed);
@@ -876,6 +887,7 @@ void USCAudioSubsystem::Deinitialize()
         for (FVoice& V : I.Voices)
             if (V.Component) V.Component->Stop();
     Instances.Reset();
+    ActiveEngines.Reset();
     Scenes.Reset();
     DoorHolds.Reset();
     TagHolds.Reset();
@@ -909,10 +921,16 @@ void USCAudioSubsystem::AddScene(const TSharedRef<FSCAudioScene>& Scene)
 void USCAudioSubsystem::RemoveScene(const ASCVehicle* Vehicle)
 {
     EndDoorHolds(Vehicle, INDEX_NONE, false); // its doors' held posts and state tags (WP-A1)
+    PendingBreaks.RemoveAll([&](const FPendingBreak& Break) {
+        const auto Scene = Break.Scene.Pin();
+        return !Scene || !Scene->Vehicle.IsValid() || Scene->Vehicle.Get() == Vehicle;
+    });
+    for (const auto& S : Scenes)
+        if (S->Vehicle.Get() == Vehicle || !S->Vehicle.IsValid()) ClearEngineAudio(*S);
     for (auto It = Instances.CreateIterator(); It; ++It)
     {
         const TSharedPtr<FSCAudioScene> S = It->Value.Scene.Pin();
-        if (S && S->Vehicle.Get() != Vehicle) continue;
+        if (S && S->Vehicle.IsValid() && S->Vehicle.Get() != Vehicle) continue;
         for (FVoice& V : It->Value.Voices)
             if (V.Component) V.Component->DestroyComponent();
         It.RemoveCurrent();
@@ -1090,6 +1108,8 @@ FString USCAudioSubsystem::EnvironmentAt(const FSCAudioScene& S, const FInstance
 
 float USCAudioSubsystem::RtpcValue(const FSCAudioScene& S, const FInstance& I, const FString& Name, const FVector& Emitter) const
 {
+    if (I.Place.EngineControls)
+        if (const float* Own = I.Place.EngineControls->Values.Find(Name)) return *Own;
     if (const float* Own = I.Place.Parameters.Find(Name)) return *Own;
     if (!I.Place.AreaFadeRtpc.IsEmpty() && Name == I.Place.AreaFadeRtpc)
     {
@@ -1172,10 +1192,18 @@ int32 USCAudioSubsystem::Post(FSCAudioScene& S, const FString& Trigger, const FS
             if (Buffer > 0) I.RenderLead = 2.0 * Buffer;
         }
         I.Action = &A;
+        // A shutdown may start a cooling loop and schedule its own stop in the same event. Keep that stop on
+        // the new post, so it cannot reach a later restart. A tail without such an end gets one media pass.
+        const FSCAudioTrigger::FOther* SelfStop = Where.bEngineTail ? T->Other.FindByPredicate([&](const auto& Other) {
+            return (Other.ActionType >> 8) == 0x01 && Other.DelayS > 0.f && S.Manifest.Nodes[A.Root].Id == Other.Target;
+        }) : nullptr;
+        I.bBoundEngineTail = Where.bEngineTail && !SelfStop;
         I.Random.Initialize(int32(GetTypeHash(Trigger) ^ uint32(Id * 2654435761u)));
         I.Position = PlacePosition(I);
         I.Environment = EnvironmentAt(S, I, I.Position);
         Start(I, S, {A.Root}, Clock + A.DelayS + A.Context.InitialDelayS, A.FadeInS, 0.f);
+        if (SelfStop) ScheduleStop(I, Clock + SelfStop->DelayS, SelfStop->FadeS);
+        if (I.bBoundEngineTail) I.Runs.RemoveAll([](const FRun& Run) { return Run.ItemsLeft == INDEX_NONE; });
         if (CreatedVoices) *CreatedVoices += I.Voices.Num();
         UpdateInstance(I, Clock);
         if (bLog)
@@ -1207,14 +1235,29 @@ double USCAudioSubsystem::Start(FInstance& I, FSCAudioScene& S, const TArray<int
     {
     case ESCAudioNodeKind::Sound:
         return StartVoice(I, S, Path, T0, FadeIn);
+    case ESCAudioNodeKind::Switch:
+        if (const uint32* State = I.Place.Switches ? I.Place.Switches->Find(N.SwitchGroup) : nullptr)
+            if (const TArray<int32>* Branch = N.SwitchBranches.Find(*State))
+            {
+                double End = T0;
+                for (int32 Node : *Branch)
+                {
+                    TArray<int32> P = Path;
+                    P.Add(Node);
+                    End = FMath::Max(End, Start(I, S, P, T0, FadeIn, CrossfadeOut));
+                }
+                return End;
+            }
+        [[fallthrough]];
     case ESCAudioNodeKind::Blend:
     case ESCAudioNodeKind::Mixer:
-    case ESCAudioNodeKind::Switch:
     {
         double End = T0;
         const FVector Here = PlacePosition(I);
+        const bool bLiveBlend = N.Kind == ESCAudioNodeKind::Blend && I.Place.EngineControls &&
+            N.Layers.ContainsByPredicate([&](const auto& Layer) { return I.Place.EngineControls->Values.Contains(Layer.Rtpc); });
         for (int32 C = 0; C < N.Children.Num(); ++C)
-            if (N.Kind != ESCAudioNodeKind::Blend || BlendGainDb(S, I, N, C, Here) > -200.f) // a layer that silences a child
+            if (N.Kind != ESCAudioNodeKind::Blend || bLiveBlend || BlendGainDb(S, I, N, C, Here) > -200.f)
                 End = FMath::Max(End, Start(I, S, Child(C), T0, FadeIn, CrossfadeOut));
         return End;
     }
@@ -1360,38 +1403,69 @@ double USCAudioSubsystem::StartVoice(FInstance& I, FSCAudioScene& S, const TArra
     auto IsDynamic = [&](const FString& R) {
         return R == kAzimuth || R == kListenerCone || (!I.Place.AreaFadeRtpc.IsEmpty() && R == I.Place.AreaFadeRtpc) || (RtpcBank && RtpcBank->Driven().Contains(R));
     };
+    auto IsEngine = [&](const FString& R) { return I.Place.EngineControls && I.Place.EngineControls->Values.Contains(R); };
     auto AddProps = [&](const FSCAudioProps& P) {
         FSCAudioProps Static = P;
-        Static.Rtpc.RemoveAll([&](const FSCAudioRtpcCurve& C) { return IsDynamic(C.Rtpc); });
+        Static.Rtpc.RemoveAll([&](const FSCAudioRtpcCurve& C) { return IsDynamic(C.Rtpc) || IsEngine(C.Rtpc); });
         Gain.Add(Static, [&](const FString& R) { return RtpcValue(S, I, R, Here); }, &I.Random);
+        if (I.Place.EngineControls)
+        {
+            V.Lpf += P.Lpf;
+            V.Hpf += P.Hpf;
+            for (const FSCAudioRtpcCurve& C : Static.Rtpc)
+                if (C.Type == 0)
+                {
+                    if (C.Param == TEXT("lpf")) V.Lpf += C.Curve.Eval(RtpcValue(S, I, C.Rtpc, Here));
+                    if (C.Param == TEXT("hpf")) V.Hpf += C.Curve.Eval(RtpcValue(S, I, C.Rtpc, Here));
+                }
+        }
         if (bLogStep)
             for (const FSCAudioRtpcCurve& C : Static.Rtpc)
                 if (C.Type == 0 && C.Rtpc == TEXT("Actor_Speed") &&
                     (FSCAudioBus::IsVoiceGain(C.Param) || FSCAudioBus::IsOutputGain(C.Param)))
                     SpeedGain += C.Curve.EvalDb(ActorSpeed);
         for (const FSCAudioRtpcCurve& C : P.Rtpc)
-            if (IsDynamic(C.Rtpc) && C.Type == 0) V.Dynamic.Add(&C);
+            if (C.Type == 0)
+            {
+                if (IsEngine(C.Rtpc)) V.EngineCurves.Add(&C);
+                else if (IsDynamic(C.Rtpc)) V.Dynamic.Add(&C);
+            }
     };
     AddProps(I.Action->Context);
     for (int32 Node : Path) AddProps(S.Manifest.Nodes[Node].Props);
     // The buses' voice volumes and voice-stage curves (applied to the voice, before its dry / wet split); curves on a
     // meter-driven parameter stay live.
     const TArray<const FSCAudioBus*> Chain = S.Manifest.BusChain(Leaf.Bus);
-    Gain.AddBusVoice(Chain, IsDynamic, S.Manifest.RtpcDefaults);
+    Gain.AddBusVoice(Chain, [&](const FString& R) { return IsDynamic(R) || IsEngine(R); }, S.Manifest.RtpcDefaults);
     for (const FSCAudioBus* B : Chain)
         for (const FSCAudioRtpcCurve& C : B->Rtpc)
-            if (C.Type == 0 && FSCAudioBus::IsVoiceGain(C.Param) && IsDynamic(C.Rtpc) && S.Manifest.RtpcDefaults.Contains(C.Rtpc)) V.Dynamic.Add(&C);
+            if (C.Type == 0 && FSCAudioBus::IsVoiceGain(C.Param) && S.Manifest.RtpcDefaults.Contains(C.Rtpc))
+            {
+                if (IsEngine(C.Rtpc)) V.EngineCurves.Add(&C);
+                else if (IsDynamic(C.Rtpc)) V.Dynamic.Add(&C);
+            }
     float BlendDb = 0.f; // the blend layers' gains on the path (RTPCs at their values when the voice starts)
     for (int32 K = 0; K + 1 < Path.Num(); ++K)
         if (const FSCAudioNode& P = S.Manifest.Nodes[Path[K]]; P.Kind == ESCAudioNodeKind::Blend)
-            BlendDb += BlendGainDb(S, I, P, P.Children.IndexOfByKey(Path[K + 1]), Here);
+        {
+            const int32 Child = P.Children.IndexOfByKey(Path[K + 1]);
+            if (P.Layers.ContainsByPredicate([&](const auto& Layer) { return IsEngine(Layer.Rtpc); }))
+                V.EngineBlends.Add({Path[K], Child});
+            else BlendDb += BlendGainDb(S, I, P, Child, Here);
+        }
     float BusCents = 0.f;
     for (const FSCAudioBus* B : S.Manifest.BusChain(Leaf.Bus)) BusCents += B->PitchCents;
     V.StaticDb = Gain.VolumeDb + I.Place.VolumeDb + BlendDb;
     V.StaticAux = Gain.GameAuxDb;
-    const float PitchRatio = FMath::Pow(2.f, (Gain.PitchCents + BusCents + I.Place.PitchCents) / 1200.f);
+    V.PitchCents = Gain.PitchCents + BusCents + I.Place.PitchCents;
+    float InitialCents = V.PitchCents;
+    for (const FSCAudioRtpcCurve* C : V.EngineCurves)
+        if (C->Param == TEXT("pitch")) InitialCents += C->Curve.Eval(RtpcValue(S, I, C->Rtpc, Here));
+    const float PitchRatio = FMath::Pow(2.f, InitialCents / 1200.f);
+    V.LastPitch = PitchRatio;
+    const int32 Loops = I.bBoundEngineTail && Leaf.LoopCount == 0 ? 1 : Leaf.LoopCount;
     USCAudioWave* Wave = NewObject<USCAudioWave>(this);
-    if (!Wave->Init(*Played, Leaf.LoopCount, (GLegacy & 1) != 0)) return T0;
+    if (!Wave->Init(*Played, Loops, (GLegacy & 1) != 0)) return T0;
     Wave->Pitch = PitchRatio;
     // Sample-aligned timing: a voice that loops forever in a placed loop keeps the scene's timeline (the game posts a
     // zone's spots together and its virtual voices resume from elapsed time: `virtual_queue_behavior` 1 in the banks);
@@ -1399,7 +1473,7 @@ double USCAudioSubsystem::StartVoice(FInstance& I, FSCAudioScene& S, const TArra
     if (FAudioDeviceHandle Device = GetWorld()->GetAudioDevice())
     {
         Wave->ClockDevice = Device.GetAudioDevice();
-        const bool bEpoch = Leaf.LoopCount == 0 && I.Place.EpochClock >= 0.0;
+        const bool bEpoch = Loops == 0 && I.Place.EpochClock >= 0.0;
         Wave->ScheduledClock = (bEpoch ? I.Place.EpochClock : I.PostAudioClock) + (T0 - I.PostTime);
         Wave->bSeek = bEpoch;
         if (bLogStep)
@@ -1408,12 +1482,12 @@ double USCAudioSubsystem::StartVoice(FInstance& I, FSCAudioScene& S, const TArra
     }
     // The scheduled end (container timing, fades): all passes over the loop region at the voice's pitch. The voice
     // itself plays until its audio has (UpdateInstance).
-    const double Seconds = Wave->PlaySeconds >= 0 ? Wave->PlaySeconds : Media->Seconds * Leaf.LoopCount;
+    const double Seconds = Wave->PlaySeconds >= 0 ? Wave->PlaySeconds : Media->Seconds * Loops;
     V.Start = T0;
     V.FadeInEnd = T0 + FadeIn;
     // A voice that loops for ever stays until stopped, as the containers and placed loops expect (also a media that ends
     // before its loop region and so plays once: none of the game's media does).
-    V.End = Leaf.LoopCount == 0 ? kForever : T0 + Seconds / FMath::Max(PitchRatio, 0.01f);
+    V.End = Loops == 0 ? kForever : T0 + Seconds / FMath::Max(PitchRatio, 0.01f);
     V.FadeOutStart = V.FadeOutEnd = V.End;
 
     if (!Host)
@@ -1560,7 +1634,9 @@ bool USCAudioSubsystem::IsPlaying(int32 Id) const
 int32 USCAudioSubsystem::VoiceCount() const
 {
     int32 N = 0;
-    for (const auto& [Id, I] : Instances) N += I.Voices.Num();
+    for (const auto& [Id, I] : Instances)
+        for (const FVoice& V : I.Voices)
+            N += !I.Place.EngineControls || (V.Plays > 0 && !V.bEngineVirtual);
     return N;
 }
 
@@ -1634,7 +1710,7 @@ void USCAudioSubsystem::UpdateInstance(FInstance& I, double Now)
     {
         FVoice& V = I.Voices[Vi];
         bool bDone = Now >= V.End;
-        if (const USCAudioWave* W = V.Wave.Get(); W && V.End < kForever && !V.bStopped && (GLegacy & 2) == 0)
+        if (const USCAudioWave* W = V.Wave.Get(); W && V.End < kForever && !V.bStopped && !V.bEngineVirtual && (GLegacy & 2) == 0)
         {
             // A finite voice ends when its audio has played out, not at its game-clock end: its audio starts a little
             // after Play() (later still after a hitch), so the clock end would cut its last part.
@@ -1652,26 +1728,12 @@ void USCAudioSubsystem::UpdateInstance(FInstance& I, double Now)
             continue;
         }
         if (Now < V.Start - V.Lead) continue;
-        if (V.Component && !V.Component->IsPlaying())
-        {
-            if (V.Plays > 0)
-            {
-                ++Totals.Restarted;
-                UE_LOG(LogSCAudio, Display, TEXT("AUDIO_VOICE_RESTART trigger=%s media=%u emitter=\"%s\" plays=%d t=%.2f"), *I.Trigger,
-                       S.Manifest.Nodes[V.Leaf].Media, *I.Place.Label, V.Plays + 1, Now);
-            }
-            else
-                V.PlayWall = Wall;
-            ++V.Plays;
-            V.Component->Play();
-            // The engine consumes pending sends on Play; a new active sound needs its sends again.
-            V.AppliedDryLevel = V.AppliedWetLevel = -1.f;
-        }
-        CheckVoice(I, V);
         if (V.Component && !I.Place.Attach.IsValid()) V.Component->SetWorldLocation(I.Position);
         const FVector Emitter = V.Component ? V.Component->GetComponentLocation() : I.Position;
-        float Db = V.StaticDb + AreaOffsetDb;
-        float AuxDb = V.StaticAux;
+        if (I.Place.EngineControls && V.EngineRevision != I.Place.EngineControls->Revision)
+            UpdateEngineVoice(S, I, V, Emitter);
+        float Db = V.StaticDb + V.EngineDb + AreaOffsetDb;
+        float AuxDb = V.StaticAux + V.EngineAux;
         for (const FSCAudioRtpcCurve* C : V.Dynamic)
         {
             const float X = RtpcValue(S, I, C->Rtpc, Emitter);
@@ -1708,6 +1770,57 @@ void USCAudioSubsystem::UpdateInstance(FInstance& I, double Now)
         V.LastDistance = float(DistanceM);
         const bool bSceneMuted = MutedScenes.ContainsByPredicate([&](const FString& M) { return S.Name.Contains(M); });
         const float Linear = bMuted || bSceneMuted ? 0.f : FSCAudioGain::Linear(Db + Common) * Fade;
+        if (I.Place.EngineControls && V.Component)
+        {
+            if (Linear <= 0.f)
+            {
+                if (!V.bEngineVirtual && V.Plays) V.Component->Stop();
+                V.bEngineVirtual = true;
+                V.LastLinear = 0.f;
+                continue;
+            }
+            if (V.bEngineVirtual)
+            {
+                if (V.Plays)
+                {
+                    const FSCAudioNode& Leaf = S.Manifest.Nodes[V.Leaf];
+                    const int32 Loops = I.bBoundEngineTail && Leaf.LoopCount == 0 ? 1 : Leaf.LoopCount;
+                    USCAudioWave* Voice = NewObject<USCAudioWave>(this);
+                    if (!Voice->Init(S.Sources.FindRef(Leaf.Media), Loops, (GLegacy & 1) != 0)) continue;
+                    Voice->ClockDevice = V.Wave->ClockDevice;
+                    Voice->ScheduledClock = V.Wave->ScheduledClock;
+                    Voice->Pitch = V.LastPitch;
+                    Voice->SoundSubmixObject = V.DrySubmix;
+                    Voice->bEnableBaseSubmix = false;
+                    Voice->bEnableSubmixSends = true;
+                    V.Component->SetSound(Voice);
+                    V.Component->SetVolumeMultiplier(0.f);
+                    V.Wave = Voice;
+                    V.Plays = V.LoggedGaps = 0;
+                    V.LoggedSources = 1;
+                }
+                // A virtual layer returns at the elapsed position of its original post.
+                V.Wave->bSeek = true;
+                V.Wave->FadeInOnStart();
+                V.bEngineVirtual = false;
+            }
+        }
+        if (V.Component && !V.Component->IsPlaying())
+        {
+            if (V.Plays > 0)
+            {
+                ++Totals.Restarted;
+                UE_LOG(LogSCAudio, Display, TEXT("AUDIO_VOICE_RESTART trigger=%s media=%u emitter=\"%s\" plays=%d t=%.2f"), *I.Trigger,
+                       S.Manifest.Nodes[V.Leaf].Media, *I.Place.Label, V.Plays + 1, Now);
+            }
+            else
+                V.PlayWall = Wall;
+            ++V.Plays;
+            V.Component->Play();
+            // The engine consumes pending sends on Play; a new active sound needs its sends again.
+            V.AppliedDryLevel = V.AppliedWetLevel = -1.f;
+        }
+        CheckVoice(I, V);
         V.MinLinear = FMath::Min(V.MinLinear, Linear);
         if (V.Component)
         {
@@ -2105,6 +2218,7 @@ void USCAudioSubsystem::Tick(float DeltaTime)
     if (Scenes.ContainsByPredicate([](const TSharedRef<FSCAudioScene>& S) { return !S->Vehicle.IsValid(); })) RemoveScene(nullptr);
     if (APlayerController* PC = World->GetFirstPlayerController())
         PC->GetAudioListenerPosition(ListenerPos, ListenerFwd, ListenerRight);
+    UpdateEngineAudio(DeltaTime);
     int32 StartsLeft = PlacedVoiceStartsPerTick;
     for (const TSharedRef<FSCAudioScene>& S : TArray<TSharedRef<FSCAudioScene>>(Scenes))
     {
@@ -2459,6 +2573,7 @@ int32 USCAudioSubsystem::PlayClipEvent(ASCVehicle* Vehicle, USCRigComponent* Rig
 
 void USCAudioSubsystem::StopAll()
 {
+    for (const auto& S : Scenes) ClearEngineAudio(*S);
     // WP-A1: every held door post too, also one between two of its repetitions (no live instance now).
     for (FDoorHold& H : DoorHolds)
         for (FHeldPost& P : H.Loops) P.bStopped = true;
@@ -2489,8 +2604,9 @@ FString USCAudioSubsystem::Describe() const
                                   *ListenerRoom, *ListenerEnvironment);
     for (const auto& [Id, I] : Instances)
         for (const FVoice& V : I.Voices)
-            Out += FString::Printf(TEXT("  #%d %s \"%s\" dist_m=%.1f gain_db=%.1f send_db=%.1f env=%s bus=%u\n"), Id, *I.Trigger, *I.Place.Label, V.LastDistance, V.LastGain,
-                                   V.LastSend, *I.Environment, V.Bus);
+            if (!I.Place.EngineControls || (V.Plays > 0 && !V.bEngineVirtual))
+                Out += FString::Printf(TEXT("  #%d %s \"%s\" dist_m=%.1f gain_db=%.1f send_db=%.1f env=%s bus=%u\n"), Id, *I.Trigger, *I.Place.Label, V.LastDistance, V.LastGain,
+                                       V.LastSend, *I.Environment, V.Bus);
     return Out;
 }
 

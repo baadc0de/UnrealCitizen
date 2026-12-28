@@ -265,6 +265,7 @@ bool FSCAudioManifest::Parse(const FString& Json, FSCAudioManifest& Out, FString
         return false;
     }
     Out = FSCAudioManifest();
+    FSCEngineAudioEmitter::Parse(Root, Out.EngineEmitters);
     for (const auto& V : Arr(Root, TEXT("nodes")))
     {
         const FObj O = V->AsObject();
@@ -278,6 +279,13 @@ bool FSCAudioManifest::Parse(const FString& Json, FSCAudioManifest& Out, FString
                : Kind == TEXT("mixer")    ? ESCAudioNodeKind::Mixer
                                           : ESCAudioNodeKind::Sound;
         for (const auto& C : Arr(O, TEXT("children"))) N.Children.Add(int32(C->AsNumber()));
+        N.SwitchGroup = IdField(O, TEXT("group_id"));
+        if (const FObj Branches = Obj(O, TEXT("switch_branches")))
+            for (const auto& [Key, Children] : Branches->Values)
+            {
+                TArray<int32>& Branch = N.SwitchBranches.Add(Id(FString(Key)));
+                for (const auto& C : Children->AsArray()) Branch.Add(int32(C->AsNumber()));
+            }
         N.Props.Parse(O);
         N.Bus = IdField(O, TEXT("bus"));
         N.Attenuation = IdField(O, TEXT("attenuation"));

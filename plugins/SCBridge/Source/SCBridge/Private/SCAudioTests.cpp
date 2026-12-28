@@ -410,6 +410,23 @@ bool FSCAudioBusFxInstanceTest::RunTest(const FString&)
     const float Thr = FMath::Pow(10.f, -6.f / 20.f);
     TestTrue(FString::Printf(TEXT("the instance limits (peak %.3f)"), Peak), Peak > 0.f && Peak <= Thr * FMath::Pow(4.f / Thr, 1.f / 40.f) * 1.0001f);
     USoundEffectPreset::UnregisterInstance(Fx);
+
+    FSCAudioBus Master;
+    FSCAudioBusEffect& MasterEffect = Master.Effects.AddDefaulted_GetRef();
+    MasterEffect.Kind = TEXT("peak_limiter");
+    MasterEffect.Limiter = {true, true, true, -0.1f, 40.f, 0.010f, 0.050f, 0.f};
+    auto Limit = [&](const FSCAudioBus& Bus) {
+        FSCBusDsp BusDsp(3, Bus, M.RtpcDefaults, Bank, 0.f);
+        auto State = BusDsp.MakeState(48000.f, 2);
+        TArray<float> Loud;
+        Loud.Init(10.f, 4800 * 2);
+        BusDsp.Process(*State, Loud.GetData(), 4800);
+        return Loud.Last();
+    };
+    TestTrue(TEXT("the device-bound bus stays within full scale"), Limit(Master) <= 1.f);
+    FSCAudioBus Child = Master;
+    Child.Parent = 3;
+    TestTrue(TEXT("an internal bus keeps the authored ratio above full scale"), Limit(Child) > 1.f);
     return true;
 }
 
