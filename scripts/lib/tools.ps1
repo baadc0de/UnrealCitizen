@@ -1,4 +1,4 @@
-# Resolves the Windows tools the Rust gate's tests launch (dot-sourced by scripts/test.ps1; AGENTS.md "Building").
+# Resolves the Windows tools the Rust gate's tests launch (dot-sourced by scripts/test.ps1; docs/development/building.md).
 #
 # crates/scbridge-ffi/tests/shell.rs runs python3, which runs Git's bash, which runs rg and python3. By name, each of
 # them depends on the launching shell's PATH: Windows puts a Store stub for python3 and the WSL launcher for bash in
@@ -16,7 +16,7 @@ function Test-StubPath([string]$Path) { $Path -match '\\WindowsApps\\|\\Windows\
 function Resolve-Tool([string]$Name) {
     $seen = @()
     # The process PATH first, then the PATH the registry holds now (a process started before a change misses it), then
-    # where AGENTS.md says the tools live.
+    # where docs/development/building.md says the tools live.
     $dirs = @($env:PATH -split ';') +
             @([Environment]::GetEnvironmentVariable('PATH', 'User') -split ';') +
             @([Environment]::GetEnvironmentVariable('PATH', 'Machine') -split ';') +
