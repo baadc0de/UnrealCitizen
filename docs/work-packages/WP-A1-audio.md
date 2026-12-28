@@ -941,6 +941,14 @@ The package stores these bindings in `audio.json.engine_audio`. Prepared levels 
 media and port anchors. The preview drives the Main group, with Maneuver and Retro at idle, and shares the
 power and group input method with future flight presentation. Cache and prepared stamp format 69.
 
+LIVE 4.10.2 package measurements count additional encoded Ogg bytes after media-ID deduplication.
+
+| Ship | Engine triggers (playable) | Bound ports / points | Additional Ogg files | Additional MB |
+|---|---:|---:|---:|---:|
+| C2 | 77 (37) | 28 / 16 | 188 | 13.25 |
+| Cutlass Black | 20 (15) | 30 / 0 | 224 | 14.15 |
+| Gladius | 41 (25) | 12 / 14 | 155 | 16.12 |
+
 `viewer/scripts/rpc/engine-audio.ps1` exercises Off, Minimum, Full, Boosted and shutdown from the orbit camera
 and an authored interior spawn. It writes the main-submix recordings and state times and checks that engine
 voices clear after shutdown.
