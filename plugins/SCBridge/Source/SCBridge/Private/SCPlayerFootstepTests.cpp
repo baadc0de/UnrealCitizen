@@ -4,6 +4,7 @@
 #include "SCMeshes.h"
 #include "SCPlayerKitData.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/Engine.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -28,7 +29,12 @@ bool FSCPlayerFootstepSurfaces::RunTest(const FString&)
 {
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     if (!TestNotNull(TEXT("world"), World)) return false;
-    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(false);
+    };
     AActor* Floor = World->SpawnActor<AActor>();
     auto* Component = NewObject<UStaticMeshComponent>(Floor);
     Floor->SetRootComponent(Component);
