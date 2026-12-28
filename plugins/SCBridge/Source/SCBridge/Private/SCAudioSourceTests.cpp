@@ -159,35 +159,35 @@ bool FSCAudioStreamPassesTest::RunTest(const FString&)
 #if WITH_EDITORONLY_DATA
 namespace
 {
-/** Low-passed noise (a fixed seed), interleaved stereo: no two stretches alike, so a match has one lag. */
-TArray<float> Noise(int32 Frames)
+/** Low-passed noise (a fixed seed), interleaved, each channel its own: no two stretches alike, so a match has one lag. */
+TArray<float> Noise(int32 Frames, int32 Channels = 2)
 {
-    TArray<float> Pcm;
-    Pcm.SetNumUninitialized(Frames * 2);
+    TArray<float> Pcm, State;
+    Pcm.SetNumUninitialized(Frames * Channels);
+    State.SetNumZeroed(Channels);
     FRandomStream Random(1234);
-    float L = 0, R = 0;
     for (int32 F = 0; F < Frames; ++F)
-    {
-        L += 0.2f * (Random.FRandRange(-1.f, 1.f) - L);
-        R += 0.1f * (Random.FRandRange(-1.f, 1.f) - R);
-        Pcm[F * 2] = 1.2f * L;
-        Pcm[F * 2 + 1] = 1.5f * R;
-    }
+        for (int32 C = 0; C < Channels; ++C)
+        {
+            State[C] += (C % 2 ? 0.1f : 0.2f) * (Random.FRandRange(-1.f, 1.f) - State[C]);
+            Pcm[F * Channels + C] = (C % 2 ? 1.5f : 1.2f) * State[C];
+        }
     return Pcm;
 }
 
 /** A wave as the prep step makes one (FillSoundWave), its compressed audio cached. */
-USoundWave* MakeWave(const TArray<float>& Pcm, int32 Rate, uint64 Frames, uint64 LoopStart, uint64 LoopEnd)
+USoundWave* MakeWave(const TArray<float>& Pcm, int32 Rate, uint64 Frames, uint64 LoopStart, uint64 LoopEnd, int32 Channels = 2)
 {
     USoundWave* Wave = NewObject<USoundWave>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), USoundWave::StaticClass(), TEXT("SCSourceTest")));
-    FillSoundWave(Wave, Pcm.GetData(), Pcm.Num() / 2, 2, Rate, Frames, LoopStart, LoopEnd);
+    FillSoundWave(Wave, Pcm.GetData(), Pcm.Num() / Channels, Channels, Rate, Frames, LoopStart, LoopEnd);
     Wave->CachePlatformData(false);
     return Wave;
 }
 
 /** The lag in [-Search, Search] (frames) at which Got best matches Want's media frames from Start, and its relative
- *  RMS error (left channel, Len frames). */
-TPair<int32, double> BestLag(const float* Got, const TArray<float>& Want, int64 Start, int32 Len, int32 Search)
+ *  RMS error (Len frames; Got's channel GotC against Want's WantC, the left ones unless said). */
+TPair<int32, double> BestLag(const float* Got, const TArray<float>& Want, int64 Start, int32 Len, int32 Search, int32 Channels = 2, int32 GotC = 0,
+                             int32 WantC = 0)
 {
     int32 Best = 0;
     double BestErr = 1e30, Energy = 0;
@@ -197,8 +197,8 @@ TPair<int32, double> BestLag(const float* Got, const TArray<float>& Want, int64 
         for (int32 I = 0; I < Len; ++I)
         {
             const int64 F = Start + I + Lag;
-            const double W = (F >= 0 && F * 2 < Want.Num()) ? Want[F * 2] : 0.0;
-            Err += FMath::Square(Got[I * 2] - W);
+            const double W = (F >= 0 && F * Channels < Want.Num()) ? Want[F * Channels + WantC] : 0.0;
+            Err += FMath::Square(Got[I * Channels + GotC] - W);
             E += W * W;
         }
         if (Err < BestErr) { BestErr = Err; Best = Lag; Energy = E; }
@@ -300,6 +300,53 @@ bool FSCAudioSoundWaveLengthTest::RunTest(const FString&)
     Got = 0;
     for (int64 N; Got < Frames * 4 && (N = S.Read(Out.GetData() + Got * 2, 1000)) > 0;) Got += N;
     TestEqual(TEXT("ending before its loop: once"), Got, int64(Frames));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCAudioSoundWaveSurroundTest, "SCBridge.Audio.SoundWaveSurround", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCAudioSoundWaveSurroundTest::RunTest(const FString&)
+{
+    // A media with more than two channels (a rifle's far echoes have four): every channel comes back in its own place, over
+    // a wrap and after a seek.
+    constexpr int32 Rate = 48000, Frames = 30000, LoopStart = 6000, LoopEnd = 24000, Len = 1024;
+    for (const int32 Ch : {4, 6, 8})
+    {
+        const FString What = FString::Printf(TEXT("%d channels"), Ch);
+        TestTrue(What + TEXT(": can be saved"), CanFillSoundWave(Ch));
+        const TArray<float> Pcm = Noise(Frames, Ch);
+        FString Error;
+        const FSCAudioSourcePtr Source = MakeSoundWaveSource(MakeWave(Pcm, Rate, Frames, LoopStart, LoopEnd, Ch), Error);
+        if (!TestTrue(What + TEXT(": a source: ") + Error, Source.IsValid())) return false;
+        TestEqual(What + TEXT(": channels"), Source->Channels, Ch);
+        TestEqual(What + TEXT(": frames"), Source->Frames, uint64(Frames));
+        FSCAudioStream S;
+        if (!TestTrue(What + TEXT(": opens"), S.Open(Source, 2))) return false;
+        TArray<float> Out;
+        Out.SetNumZeroed(Frames * 2 * Ch);
+        int64 Got = 0;
+        for (int64 N; (N = S.Read(Out.GetData() + Got * Ch, 1000)) > 0;) Got += N;
+        TestEqual(What + TEXT(": two passes' frames"), Got, int64(LoopEnd + Frames - LoopStart));
+        TArray<float> After;
+        After.SetNumZeroed(Len * Ch);
+        TestTrue(What + TEXT(": seeks"), S.SeekPlay(12000));
+        int32 Read = 0;
+        for (int64 N; Read < Len && (N = S.Read(After.GetData() + Read * Ch, Len - Read)) > 0;) Read += int32(N);
+        struct FCheck { const float* Got; int64 Media; const TCHAR* Where; };
+        for (const FCheck& C : {FCheck{Out.GetData() + 4000 * Ch, 4000, TEXT("the first pass")},
+                                FCheck{Out.GetData() + (LoopEnd + 100) * Ch, LoopStart + 100, TEXT("after the wrap")}, FCheck{After.GetData(), 12000, TEXT("after a seek")}})
+            for (int32 GotC = 0; GotC < Ch; ++GotC)
+            {
+                int32 Best = INDEX_NONE;
+                TPair<int32, double> Match{0, 1e30};
+                for (int32 WantC = 0; WantC < Ch; ++WantC)
+                    if (const TPair<int32, double> L = BestLag(C.Got, Pcm, C.Media, Len, 50, Ch, GotC, WantC); L.Value < Match.Value) { Match = L; Best = WantC; }
+                const FString Label = FString::Printf(TEXT("%s, %s, channel %d (error %.4f)"), *What, C.Where, GotC, Match.Value);
+                TestEqual(Label + TEXT(": the media's channel"), Best, GotC);
+                TestEqual(Label + TEXT(": lag"), Match.Key, 0);
+                TestTrue(Label + TEXT(": matches"), Match.Value < 0.35);
+            }
+    }
+    for (const int32 Ch : {0, 3, 5, 7, 9}) TestFalse(FString::Printf(TEXT("%d channels cannot be saved"), Ch), CanFillSoundWave(Ch));
     return true;
 }
 #endif // WITH_EDITORONLY_DATA

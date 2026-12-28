@@ -371,8 +371,9 @@ library of ours. In stages:
   wave's first decode returned silence while its chunk loaded), and as cue points the media's Wwise loop region as given
   and its exact lengths (its own and where its decoding ends: UE keeps a wave's length as seconds times rate, which can
   lose a frame; 64 frames of silence pad the raw data so that never cuts audio). The prep step fails on a media that is
-  missing, does not decode, has more than two channels (a surround wave needs UE's per-channel source layout; none of the
-  game's media has more than two) or whose saved wave does not play. The prepared actor references the waves
+  missing, does not decode, has a channel count UE cannot cook or play (3, 5, 7 or more than 8) or whose saved wave does not play. A
+  media with more than two channels (a rifle's far echoes have four) keeps their order: its raw data is one mono wave per
+  speaker, as UE wants a surround wave's. The prepared actor references the waves
   (`ASCVehicle::CookedAudioMedia`), so cooking takes them; the loose staging keeps audio.json, the impulse responses and
   the interiors' records, no media. A voice plays a source (`SCAudioSource.h`): its passes over the loop region
   (`FSCAudioStream`, the Wwise looping of the Rust stream, now in C++ over any decoder) read through UE's decoder
