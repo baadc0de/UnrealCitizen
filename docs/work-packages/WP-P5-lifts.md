@@ -1126,8 +1126,8 @@ the vehicle platform of its exploration module, and no lift's: no panel or carri
 - The viewer binds the entity to the hull's door at its port (`LIFT_SHAFT_DOOR`). The pack writer uses the same
   aperture for the lift's gateway, call verbs and close-on-arrival links.
 
-About 20 door classes link to vehicle ports this way. Switches do it too, but in the placed entity and not in the class
-(Caterpillar, Cutlass and others): a card of its own.
+About 20 door classes link to vehicle ports this way. A placed switch can also override the destination
+port of its class traversal tree. WP-I1 resolves these switches through the vehicle's loadout.
 
 ### Rules that changed
 
