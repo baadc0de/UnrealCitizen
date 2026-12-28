@@ -134,6 +134,34 @@ bool FSCPlayerFootstepSurfaces::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerLadderFootsteps, "SCBridge.Audio.LadderFootsteps",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCPlayerLadderFootsteps::RunTest(const FString&)
+{
+    FSCFootstepDefinition D;
+    D.MovementCm = 1.;
+    D.HeightCm = 30.;
+    D.RotationRadians = FMath::DegreesToRadians(10.);
+    // Approximate a climb swing in rung coordinates. The ankle rises, reaches toward the ladder, then settles.
+    const FVector ClimbPose[] = {{0, 0, 15}, {0, -1, 14}, {0, 7, 21}, {0, 33, 26},
+                                 {0, 38, 18}, {0, 34, 14}, {0, 20, 12}, {0, 0, 15}};
+    auto Plants = [&](bool bActionPose, bool bOnGround)
+    {
+        FSCFootContact Foot;
+        int32 Count = 0;
+        const bool bTracking = FSCFootContact::CanTrack(bActionPose, bOnGround);
+        for (const FVector& Sample : ClimbPose)
+            if (Foot.Advance(D, FTransform(Sample), FVector::YAxisVector, bTracking) == ESCFootContact::Plant) ++Count;
+        return Count;
+    };
+    TestEqual(TEXT("the motion can produce a plant in the walking detector"), Plants(false, true), 1);
+    TestEqual(TEXT("a climb action emits no walking contact"), Plants(true, false), 0);
+    TestEqual(TEXT("a mount action with a ground base emits no walking contact"), Plants(true, true), 0);
+    TestEqual(TEXT("an airborne locomotion pose emits no walking contact"), Plants(false, false), 0);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPreparedFootstepSurfaces, "SCBridge.Audio.PreparedStepSurfaces",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

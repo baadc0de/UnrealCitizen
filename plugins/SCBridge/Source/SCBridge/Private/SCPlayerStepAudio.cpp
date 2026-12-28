@@ -57,7 +57,7 @@ double AudibleRadiusCm(const FSCAudioManifest& Manifest, const FSCFootstepDefini
 }
 
 bool TraceFoot(const ASCFirstPersonCharacter& Character, const ASCVehicle* Kit, const FVector& Position,
-               double HeightCm, bool bLadder, FHitResult& Hit)
+               double HeightCm, FHitResult& Hit)
 {
     const UCapsuleComponent* Capsule = Character.GetCapsuleComponent();
     FCollisionQueryParams Params(SCENE_QUERY_STAT(SCFootstep), true, &Character);
@@ -65,12 +65,6 @@ bool TraceFoot(const ASCFirstPersonCharacter& Character, const ASCVehicle* Kit, 
     Params.AddIgnoredActor(Kit);
     for (const UPrimitiveComponent* Ignored : Capsule->GetMoveIgnoreComponents()) Params.AddIgnoredComponent(Ignored);
     for (const AActor* Ignored : Capsule->GetMoveIgnoreActors()) Params.AddIgnoredActor(Ignored);
-    if (bLadder)
-    {
-        // The traversal capsule does not block the rungs. Sample their drawn material along the foot's approach.
-        const FVector Reach = Character.GetActorForwardVector() * HeightCm;
-        return Character.GetWorld()->LineTraceSingleByChannel(Hit, Position - Reach, Position + Reach, ECC_Visibility, Params);
-    }
     const auto* Movement = Character.GetCharacterMovement();
     const FVector Offset = -Movement->GetGravityDirection() * HeightCm;
     const FCollisionResponseParams Response(Capsule->GetCollisionResponseToChannels());
@@ -96,10 +90,7 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
     if (FootBones[0] == INDEX_NONE || FootBones[1] == INDEX_NONE) return;
     const ASCFirstPersonCharacter* C = Character();
     const auto* Movement = C->GetCharacterMovement();
-    const float ClimbSpeed = LadderStepSpeed;
-    LadderStepSpeed = 0.f;
-    const bool bLadder = SeatClip && ClimbSpeed != 0;
-    const float Speed = bLadder ? FMath::Abs(ClimbSpeed) : Input.Speed;
+    const float Speed = Input.Speed;
     const int32 Logging = CVarFootstepLog.GetValueOnGameThread();
     auto LogPose = [&](int32 I, double LocalZ, double WorldZ)
     {
@@ -110,12 +101,8 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
     {
         for (FSCFootContact& Foot : FootContacts) Foot = {};
     };
-    if (bLastStepOnLadder != bLadder)
-    {
-        ResetContacts();
-        bLastStepOnLadder = bLadder;
-    }
-    if ((!bLadder && (SeatClip || !Movement->IsMovingOnGround())) || C->bNoclip ||
+    // The ladder climb loop has authored hand grabs. Walking foley only tracks grounded locomotion.
+    if (!FSCFootContact::CanTrack(SeatClip != nullptr, Movement->IsMovingOnGround()) || C->bNoclip ||
         FMath::IsNearlyZero(Movement->GetGravityZ()) || Speed < FMath::Max(D.RelativeSpeed, double(FSCPlayerAnimator::MoveThreshold)))
     {
         ResetContacts();
@@ -159,21 +146,14 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
         return;
     }
 
-    const FVector Direction = bLadder ? FVector::YAxisVector * FMath::Sign(ClimbSpeed) :
-        Leader->GetComponentTransform().InverseTransformVectorNoScale(C->GetActorQuat().RotateVector(Input.Velocity)).GetSafeNormal2D();
+    const FVector Direction = Leader->GetComponentTransform()
+        .InverseTransformVectorNoScale(C->GetActorQuat().RotateVector(Input.Velocity)).GetSafeNormal2D();
     for (int32 I = 0; I < UE_ARRAY_COUNT(FootContacts); ++I)
     {
         FSCFootContact& Contact = FootContacts[I];
         const FTransform Local = Leader->GetBoneTransform(FootBones[I], FTransform::Identity);
         const FVector World = Leader->GetComponentTransform().TransformPosition(Local.GetLocation());
-        FTransform ContactPose = Local;
-        if (bLadder)
-        {
-            const FVector Forward = Animator.Forward();
-            const FVector P = Local.GetLocation();
-            ContactPose.SetLocation(FVector(P.Dot(FVector::UpVector.Cross(Forward)), P.Z, -P.Dot(Forward)));
-        }
-        const ESCFootContact Event = Contact.Advance(D, ContactPose, Direction, true);
+        const ESCFootContact Event = Contact.Advance(D, Local, Direction, true);
         if (Logging > 1) LogPose(I, Local.GetLocation().Z, World.Z);
         if (Event == ESCFootContact::None) continue;
 
@@ -183,9 +163,8 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
         {
             if (bProfile) ++FootstepProfile.Traces;
             Contact.Surface = NAME_None;
-            if (!TraceFoot(*C, Kit, World, D.HeightCm, bLadder, Hit)) continue;
-            Contact.Surface = USCFootSurface::FromHit(Hit, bLadder ? NAME_None : D.DefaultSurface);
-            if (bLadder && !D.Surfaces.Contains(Contact.Surface)) Contact.Surface = NAME_None;
+            if (!TraceFoot(*C, Kit, World, D.HeightCm, Hit)) continue;
+            Contact.Surface = USCFootSurface::FromHit(Hit, D.DefaultSurface);
         }
         if (Contact.Surface.IsNone()) continue; // a fresh body has not sampled the floor yet
 

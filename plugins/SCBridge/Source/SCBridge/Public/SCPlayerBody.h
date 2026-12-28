@@ -71,8 +71,6 @@ public:
     const FSCPlayerAnimator& GetAnimator() const { return Animator; }
     const FString& Gender() const { return Data->Gender; }
     void SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees);
-    /** Set by the ladder driver for the next sampled pose, in metres per second. */
-    void SetLadderStepSpeed(float Speed) { LadderStepSpeed = Speed; }
     void PlayJumpLanding(const FHitResult& Hit, float Speed) const;
     FTransform BodyFrame() const;
     FString HUDLine() const;
@@ -185,8 +183,6 @@ private:
     FSCFootContact FootContacts[2];
     int32 FootBones[2] = {INDEX_NONE, INDEX_NONE};
     double FootstepRadiusCm = -1.;
-    float LadderStepSpeed = 0.f;
-    bool bLastStepOnLadder = false;
     const FSCPlayerClip* SeatClip = nullptr;
     float SeatSeconds = 0.f, SeatBlend = 1.f, SeatPitch = 0.f;
     FSCWeaponStateMachine Weapons;

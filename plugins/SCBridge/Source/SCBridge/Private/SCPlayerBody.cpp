@@ -392,8 +392,6 @@ void USCPlayerBodyComponent::Detach()
         FootBones[Foot] = INDEX_NONE;
     }
     FootstepRadiusCm = -1.;
-    LadderStepSpeed = 0.f;
-    bLastStepOnLadder = false;
     SeatClip = nullptr;
     if (Fire) Fire->Reset();
     SetComponentTickEnabled(false);

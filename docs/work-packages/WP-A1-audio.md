@@ -156,8 +156,9 @@ That is 164 distinct triggers. The `_default` and `_emergency` light-state layer
 
 ### 1.5 The player kit
 
-- **Footsteps.** Steps are detected by code from foot motion: locomotion CAFs carry no `footstep` events; the 270
-  that exist are in emotes and ladders. The data:
+- **Footsteps.** Walking contacts are detected from foot motion. Locomotion CAFs carry no `footstep` events.
+  The ladder climb loops use hand-grab audio markers, and the ladder transition clips can carry explicit `footstep`
+  markers (StarCitizen.exe 4.10.201.48085 sub_145af9d40). The walking detector stays off during ladder poses. The data:
   1. Footwear: worn armour `SCItemSuitArmorParams.automaticFootstepDef` (undersuits → `armor_boot_undersuit_default`),
      else `Player.baseFootstepDef` (`barefoot`).
   2. That points to a `FoleyFootstepDefinition` (29 records). It holds:
