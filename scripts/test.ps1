@@ -1,4 +1,4 @@
-# Fast, change-aware Rust tests with cargo-nextest (https://nexte.st; AGENTS.md "Testing: the fast loop").
+# Fast, change-aware Rust tests with cargo-nextest (https://nexte.st; docs/development/testing.md).
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/test.ps1               # the quick profile on the crates a change
 #        since origin/main can affect: their own files, the files outside their src/ they read (fixtures, corpus,
@@ -21,8 +21,8 @@
 # two executables and no library).
 # -Filter <substring> narrows to matching test names; -Pass '<args>' hands further arguments to nextest, split on
 # spaces. CARGO_TARGET_DIR is this checkout's ./target unless already set (scripts/lib/target.ps1); it and the tool
-# variables below are set for the script's cargo calls only and put back afterwards. One cargo build at a time
-# across agents.
+# variables below are set for the script's cargo calls only and put back afterwards. At most two cargo builds
+# at a time across agents (AGENTS.md, "Building").
 #
 # Tools. The scbridge-ffi C-runner test launches python3, Git's bash and rg. The script resolves each to a full path
 # (scripts/lib/tools.ps1: never the Store stub or the WSL launcher under WindowsApps / System32) and hands them to
@@ -49,7 +49,7 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 # What the script's cargo calls run with; the caller's environment is restored after each (scripts/lib/target.ps1).
 $cargoEnv = @{ CARGO_TARGET_DIR = (Get-CargoTargetDir -Root $root) }
 if (-not (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) {
-    throw 'cargo-nextest is not installed: see AGENTS.md "Testing" (prebuilt binary from https://get.nexte.st)'
+    throw 'cargo-nextest is not installed: see docs/development/testing.md (prebuilt binary from https://get.nexte.st)'
 }
 $packages = @($Package -split '[,\s]+' | Where-Object { $_ })
 $tests = @($Test -split '[,\s]+' | Where-Object { $_ })

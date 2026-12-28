@@ -8,7 +8,8 @@
 //! same-fragment clip carrying its close tag) across every rig the clip binds, else the Mannequin `Open`/`Close` pair on
 //! one fragment, then the joint stage (a driven joint present on a bound rig). A door call plays the options
 //! `ASCVehicle::PlayFragmentAt` gathers (`SCVehicle.cpp:408`): fragment and tag, positive weight, binding the rig, the
-//! rig's own clips first, aliases left out, each clip at `F.Speed × SpeedScale` in binary32.
+//! rig's own clips first, else the vehicle's and never another item's ([`Clip::is_for`]), aliases left out, each clip
+//! at `F.Speed × SpeedScale` in binary32.
 //!
 //! This module re-implements those rules over plain data (no archive), and from them gives each door unit its role, its
 //! completion and playback ticks (WP-F8 §3.2's single door rule: `⌈60 × LastFrame ÷ (fps × |rate|)⌉`, exact from the
@@ -83,6 +84,9 @@ pub(crate) struct Clip {
     pub entry: usize,
     pub name: String,
     pub owner: String,
+    /// The items that it is for (`FSCImportedClip::Items`, [`items`](super::motion::items)); none: the vehicle's, for every part.
+    items: Vec<String>,
+    receiver_ports: Vec<String>,
     pub fps: u32,
     pub last_frame: u32,
     pub frags: Vec<Frag>,
@@ -128,6 +132,7 @@ pub(crate) struct Rig {
     pub id: String,
     /// `OwnerEntity`: the child's entity name, a placement's geometry path, the root's name.
     pub owner: String,
+    pub loadout_port: Option<String>,
     pub mesh: String,
     /// The character it is for the ship's controller: its `scope_context` (a landing gear leg), else `Self`.
     pub context: String,
@@ -141,11 +146,32 @@ pub(crate) struct Rig {
     /// cyclic position resolve against it.
     pub bind: Vec<(glam::DQuat, glam::DVec3)>,
 }
-fn own_path(p: &str) -> String {
-    let p = p.replace('\\', "/");
-    match p.get(..5) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("Data/") => p[5..].to_ascii_lowercase(),
-        _ => p.to_ascii_lowercase(),
+/// Whether two owners are one: entity names, or geometry paths with or without `Data/` (`FSCImportedClip::SameOwner`).
+pub(super) fn same_owner(a: &str, b: &str) -> bool {
+    let byte = |c: u8| if c == b'\\' { b'/' } else { c.to_ascii_lowercase() };
+    let same = |a: &str, b: &str| a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(a, b)| byte(a) == byte(b));
+    fn path(p: &str) -> &str {
+        p.get(..5).filter(|start| start.eq_ignore_ascii_case("Data/") || start.eq_ignore_ascii_case("Data\\")).map_or(p, |_| &p[5..])
+    }
+    same(path(a), path(b))
+}
+
+/// The same port key the runtime's clip importer and scene instance use.
+pub(super) fn port_key(path: &J) -> Option<String> {
+    let segments = path.as_array()?;
+    if segments.is_empty() { return None; }
+    let segments: Vec<_> = segments.iter().map(|v| v.as_str().filter(|s| !s.is_empty() && !s.contains('/'))).collect::<Option<_>>()?;
+    Some(segments.join("/").to_ascii_lowercase())
+}
+
+impl Clip {
+    /// Whether the clip is one for the rig, bones aside: a mount's at its ports, an item's on that item, the vehicle's on
+    /// every part (`FSCImportedClip::IsFor`).
+    fn is_for(&self, rig: &Rig) -> bool {
+        if !self.receiver_ports.is_empty() {
+            return rig.loadout_port.as_ref().is_some_and(|port| self.receiver_ports.contains(port));
+        }
+        self.items.is_empty() || self.items.iter().any(|item| same_owner(item, &rig.owner))
     }
 }
 /// The importer's `Validate` of one channel's keys (`SCAnimImporter.cpp:217`): as many key times as values when any,
@@ -208,6 +234,11 @@ impl Catalog {
         let name = entry["name"].as_str().or(entry["id"].as_str()).or(side["name"].as_str())?.to_owned();
         // `Clip.Owner`: the sidecar's `owner_entity`, else the root entity's name (`SCImportJob.cpp`, `FSCAnimImporter::Read`).
         let owner = side["owner_entity"].as_str().filter(|o| !o.is_empty()).unwrap_or(root).to_owned();
+        let items = super::motion::items(side, root);
+        let receiver_ports = match side.get("receiver_port_paths") {
+            Some(paths) => paths.as_array().filter(|paths| !paths.is_empty())?.iter().map(port_key).collect::<Option<_>>()?,
+            None => Vec::new(),
+        };
         let frag_source = if side["fragments"].is_array() { &side["fragments"] } else { &entry["fragments"] };
         let frags = arr(frag_source)
             .iter()
@@ -283,7 +314,7 @@ impl Catalog {
                 });
             }
         }
-        Some(Clip { entry: 0, name, owner, fps, last_frame, frags, channels, cyclic: super::motion::cyclic(side) })
+        Some(Clip { entry: 0, name, owner, items, receiver_ports, fps, last_frame, frags, channels, cyclic: super::motion::cyclic(side) })
     }
     /// The variant of a clip's bucket a receiving node binds: the one `ProvenanceScore` ranks first (the exact node name,
     /// then the rig's mesh path; ties to the smaller `path/name`).
@@ -305,6 +336,7 @@ impl Catalog {
     pub fn binding(&self, clip: usize, rig: &Rig) -> Vec<Track> {
         let c = &self.clips[clip];
         let mut out = vec![];
+        if !c.is_for(rig) { return out; }
         for (i, node) in rig.nodes.iter().enumerate() {
             let Some(best) = Self::selected(c, rig, node).filter(|ch| rig.animate[i] && ch.keyed) else { continue };
             if !best.valid {
@@ -318,6 +350,7 @@ impl Catalog {
     /// valid needs no ranking).
     pub fn binds(&self, clip: usize, rig: &Rig) -> bool {
         let c = &self.clips[clip];
+        if !c.is_for(rig) { return false; }
         let mut any = false;
         for (i, node) in rig.nodes.iter().enumerate().filter(|(i, _)| rig.animate[*i]) {
             let Some(variants) = c.channels.get(&super::motion::bucket(node)) else { continue };
@@ -342,8 +375,7 @@ impl Catalog {
     /// `PlayFragmentAt`'s options for a fragment and tag on a rig, each clip at `F.Speed × scale` in binary32.
     pub fn options(&self, fragment: &str, tag: &str, rig: &Rig, scale: f32) -> Vec<Opt> {
         let matches = |f: &Frag| ci(&f.fragment, fragment) && f.weight > 0. && (tag.is_empty() || f.has_tag(tag)) && f.plays_on(rig);
-        let target = own_path(&rig.owner);
-        let own = |c: &Clip| !target.is_empty() && own_path(&c.owner) == target;
+        let own = |c: &Clip| !rig.owner.is_empty() && same_owner(&c.owner, &rig.owner);
         let candidates = |c: usize| self.binds(c, rig) && self.clips[c].frags.iter().any(|f| matches(f) && !self.alias(&self.clips[c], f));
         let only_own = (0..self.clips.len()).any(|c| candidates(c) && own(&self.clips[c]));
         let mut options: Vec<Opt> = vec![];
@@ -1169,16 +1201,14 @@ pub(crate) enum SeatPlayback {
 /// A rig-timed action (a seat's Retract or Deploy, WP-F8 §3.2): the playback tick of the fragment's options for `tag` on
 /// the rig at speed 1, by the door playback rule, when the seat runtime animates the rig: a clip of its own that binds it
 /// has a fragment `fragment` (`HasSeatAnimation`, `SCSeatRuntime.cpp:104`). Each tag then plays as `PlayFragmentAt` plays
-/// it, including another entity's binding clips when the rig has none of its own for that tag. The options' complete
-/// outcomes must agree on the tick.
+/// it. The options' complete outcomes must agree on the tick.
 pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> Result<SeatPlayback> {
-    let target = own_path(&rig.owner);
-    let animated = !target.is_empty()
+    let animated = !rig.owner.is_empty()
         && cat
             .clips
             .iter()
             .enumerate()
-            .any(|(i, c)| own_path(&c.owner) == target && cat.binds(i, rig) && c.frags.iter().any(|f| ci(&f.fragment, fragment)));
+            .any(|(i, c)| same_owner(&c.owner, &rig.owner) && cat.binds(i, rig) && c.frags.iter().any(|f| ci(&f.fragment, fragment)));
     if !animated {
         return Ok(SeatPlayback::Unanimated);
     }

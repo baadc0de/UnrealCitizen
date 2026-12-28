@@ -159,11 +159,11 @@ struct ClipAperture {
     clips: Vec<usize>,
 }
 enum Riders {
-    /// Every instance without an aperture of its own, bound by node name (the landing gear; a root fragment the runtime
-    /// makes no door of, whose initial row is all F8 uses).
+    /// Every instance without an aperture of its own, bound by node name (a root fragment the runtime makes no door of,
+    /// whose initial row is all F8 uses).
     All { closed: motion::Keys, open: motion::Keys },
-    /// A runtime door: only its qualifying rigs play its door calls, each its own outcome (review round 1, Terra
-    /// finding 1), by instance id: (closed, open).
+    /// The landing gear: each rig its own clips (`AppliesTo`). A runtime door: only its qualifying rigs play its door
+    /// calls, each its own outcome (review round 1, Terra finding 1). By instance id: (closed, open).
     Rigs(BTreeMap<String, (motion::Keys, motion::Keys)>),
 }
 impl ClipAperture {
@@ -189,9 +189,6 @@ struct Builder<'a, F> {
     seat_rest: BTreeMap<String, String>,
     /// A root fragment aperture's unit, by fragment.
     root_units: BTreeMap<String, usize>,
-    /// Instances without door data or a clip of their own that the runtime still makes a door (a rig playing other
-    /// entities' clips by shared bone names): each an aperture of its own (WP-F8 implementation note i12).
-    extra_apertures: BTreeSet<String>,
     /// A vehicle (refusals) rather than an environment (whose doors one row cannot represent are written `other`).
     vehicle: bool,
     /// The nodes [`Mount::carrier`] names: (rig, node index in the rig's mesh).
@@ -367,15 +364,16 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         let open_tag = door["transition_tag"]
             .as_str()
             .or(door["open_tag"].as_str());
+        let port = &record["port_path"];
         let close_tag = door["close_tag"]
             .as_str()
-            .or_else(|| motion::clip(self.clips, owner, "Close").map(|_| "Close"));
+            .or_else(|| motion::clip(self.clips, owner, port, "Close").map(|_| "Close"));
         let clip = if door.is_object() || close_tag.is_some() {
-            motion::clip(self.clips, owner, open_tag.unwrap_or("Open"))
+            motion::clip(self.clips, owner, port, open_tag.unwrap_or("Open"))
         } else {
             None
         };
-        let aperture = if door.is_object() || clip.is_some() || self.extra_apertures.contains(&id) {
+        let aperture = if door.is_object() || clip.is_some() {
             let index = self.pack.apertures.len().try_into()?;
             self.pack.apertures.push(Aperture {
                 id: id.clone(),
@@ -392,7 +390,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         // One reversible clip can carry both Open and Close: the game closes it by playing it backwards to its first frame.
         let close_clip = if door["transition_tag"].is_null() {
             close_tag
-                .and_then(|tag| motion::clip(self.clips, owner, tag))
+                .and_then(|tag| motion::clip(self.clips, owner, port, tag))
                 .filter(|c| !clip.is_some_and(|open| std::ptr::eq(open, *c)))
         } else {
             None
@@ -427,7 +425,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         let mut none = motion::Keys::new();
         if let Some(tag) = rest_tag {
             let binds = |c: &J| {
-                motion::channels(Some(c), &self.files, true)
+                motion::is_for(c, &self.pack.frame, owner, port) && motion::channels(Some(c), &self.files, true)
                     .is_ok_and(|keys| asset.nodes.iter().any(|n| n.animate && keys.contains_key(&motion::bucket(&n.name))))
             };
             for (clip, last) in motion::fragment_play(self.clips, owner, "SeatState", &tag, binds) {
@@ -611,14 +609,6 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         if !arr(&record["seat_access"]["entrances"]).is_empty() && !arr(&record["port_path"]).is_empty() {
             self.model.seat_access_helpers.insert(serde_json::to_string(&record["port_path"])?, instance.helpers.keys().cloned().collect());
         }
-        if let Some(bone) = record.pointer("/seat/attachment/bone").and_then(J::as_str)
-            && let Some(m) = instance.helpers.get(&bone.to_ascii_lowercase())
-        {
-            self.model.seat_frames.insert(format!("{id}/{bone}"), canonical() * m.initial() * (canonical() * cry()).inverse());
-            self.pack
-                .poses
-                .push(pose(format!("{id}/{bone}"), PoseKind::Seat, *m)?);
-        }
         Ok(instance)
     }
 }
@@ -680,9 +670,10 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         let carrying = self.attached_collision(scene, name)?;
         for (id, record, owner) in instances(scene) {
             let door = &record["door"];
+            let port = &record["port_path"];
             let open_tag = door["transition_tag"].as_str().or(door["open_tag"].as_str());
-            let close_tag = door["close_tag"].as_str().or_else(|| motion::clip(self.clips, &owner, "Close").map(|_| "Close"));
-            let clip = (door.is_object() || close_tag.is_some()).then(|| motion::clip(self.clips, &owner, open_tag.unwrap_or("Open"))).flatten();
+            let close_tag = door["close_tag"].as_str().or_else(|| motion::clip(self.clips, &owner, port, "Close").map(|_| "Close"));
+            let clip = (door.is_object() || close_tag.is_some()).then(|| motion::clip(self.clips, &owner, port, open_tag.unwrap_or("Open"))).flatten();
             let aperture = door.is_object() || clip.is_some();
             let mut rig_index = usize::MAX;
             if let Some(path) = record["mesh_asset"].as_str() {
@@ -712,6 +703,7 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                 let rig = doors::Rig {
                     id: id.clone(),
                     owner: owner.clone(),
+                    loadout_port: doors::port_key(port),
                     mesh: path.to_owned(),
                     context: record["scope_context"].as_str().unwrap_or("Self").to_owned(),
                     nodes,
@@ -735,21 +727,7 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         }
         // The runtime's door interactions (`CollectDoors`), which an instance unit falls back on for its fragment.
         let interactions = doors::collect_doors(&self.model.catalog, &rigs);
-        // A rig without door data or a clip of its own that the runtime still makes a door (it plays other entities'
-        // clips by shared bone names) for a fragment that is not one of the root's: its own aperture (note i12).
-        let root_fragments = self.root_fragments(name);
-        let promoted: Vec<String> = own
-            .iter()
-            .filter_map(|(k, (r, _))| k.strip_prefix("\u{0}rig:").map(|id| (id.to_owned(), *r)))
-            .filter(|(id, r)| id != name && interactions.iter().any(|d| d.rig == *r && !root_fragments.iter().any(|f| f.eq_ignore_ascii_case(&d.fragment))))
-            .map(|(id, _)| id)
-            .collect();
-        for id in promoted {
-            let (r, _) = own.remove(&format!("\u{0}rig:{id}")).expect("listed");
-            own.insert(id.clone(), (r, None));
-            self.extra_apertures.insert(id);
-        }
-        // Instance units: the fragment of its own open clip, else (a rig that plays other entities' clips, as the runtime
+        // Instance units: the fragment of its own open clip, else (a rig that plays the vehicle's clips, as the runtime
         // lets a rig without clips of its own) the fragment of its first runtime door interaction; every other interaction
         // is accounted for after the analysis.
         let mut units: Vec<Unit> = vec![];
@@ -991,8 +969,9 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
 fn root_owner(owner: &str, name: &str) -> bool {
     owner.is_empty() || owner.eq_ignore_ascii_case(name) || name.rsplit('.').next().is_some_and(|n| owner.eq_ignore_ascii_case(n))
 }
+/// A clip that only parts bring names those (`receiver_entities`) and is not the root's.
 fn root_owned(c: &J, name: &str) -> bool {
-    c["owner_entity"].as_str().is_none_or(|o| root_owner(o, name))
+    c["receiver_entities"].is_null() && c["owner_entity"].as_str().is_none_or(|o| root_owner(o, name))
 }
 fn assemble<'s, 'a>(
     scene: &'s J,
@@ -1024,7 +1003,6 @@ fn assemble<'s, 'a>(
         clip_apertures: vec![],
         seat_rest: BTreeMap::new(),
         root_units: BTreeMap::new(),
-        extra_apertures: BTreeSet::new(),
         vehicle,
         carriers: vec![],
         carried: BTreeSet::new(),
@@ -1056,20 +1034,25 @@ fn assemble<'s, 'a>(
     b.plan(scene, name, vehicle)?;
     // The landing gear as an aperture (N6b), open as the prep step presents a parked ship (ASCVehicle::RestOnLandingGear):
     // every clip whose Landing_Gear fragment carries Compress, merged by name as the importer merges clips, at its last
-    // keys, layered in order. Closed is the rest pose. A parked ship starts landed.
+    // keys, layered in order, each on the rigs that it binds. Closed is the rest pose. A parked ship starts landed.
     let gear_clips = motion::fragment_names(b.clips, "Landing_Gear", "Compress");
     if !gear_clips.is_empty() {
-        let mut landed = motion::Keys::new();
-        for clip_name in &gear_clips {
-            let mut merged = motion::Channels::new();
-            for clip in b
-                .clips
-                .iter()
-                .filter(|c| motion::name(c) == Some(clip_name.as_str()))
-            {
-                motion::merge(&mut merged, motion::channels(Some(clip), &b.files, true)?);
+        let catalog = &b.model.catalog;
+        let clips: Vec<usize> = (0..catalog.clips.len()).filter(|&k| gear_clips.contains(&catalog.clips[k].name)).collect();
+        let mut rigs = BTreeMap::new();
+        for rig in &b.model.rigs {
+            let bound: Vec<usize> = clips.iter().copied().filter(|&k| catalog.binds(k, rig)).collect();
+            let mut landed = motion::Keys::new();
+            for clip_name in &gear_clips {
+                let mut merged = motion::Channels::new();
+                for clip in bound.iter().map(|&k| &catalog.clips[k]).filter(|c| c.name == *clip_name) {
+                    motion::merge(&mut merged, motion::channels(Some(&b.clips[clip.entry]), &b.files, true)?);
+                }
+                landed.push(merged);
             }
-            landed.push(merged);
+            if !bound.is_empty() {
+                rigs.insert(rig.id.clone(), (motion::Keys::new(), landed));
+            }
         }
         let index = b.pack.apertures.len().try_into()?;
         b.pack.apertures.push(Aperture {
@@ -1079,10 +1062,9 @@ fn assemble<'s, 'a>(
             close_tag: None,
         });
         b.model.aperture_unit.push(None);
-        let clips = b.model.catalog.clips.iter().enumerate().filter(|(_, c)| gear_clips.contains(&c.name)).map(|(i, _)| i).collect();
         b.clip_apertures.push(ClipAperture {
             index,
-            riders: Riders::All { closed: motion::Keys::new(), open: landed },
+            riders: Riders::Rigs(rigs),
             starts_open: true,
             clips,
         });
@@ -1168,25 +1150,41 @@ fn assemble<'s, 'a>(
     }
     for (i, c) in arr(&scene["children"]).iter().enumerate() {
         let path = arr(&c["port_path"]);
-        let parent_path = path
-            .split_last()
-            .map(|(_, parents)| serde_json::to_string(parents))
-            .transpose()?;
+        let owner = match path.split_last() {
+            Some((_, [])) => Some(&root_instance),
+            Some((_, parents)) => ports.get(&serde_json::to_string(parents)?),
+            None => None,
+        };
         let named = c["parent_entity_name"].as_str().unwrap_or_default();
-        let parent = parent_path
-            .and_then(|key| ports.get(&key))
+        let parent = owner.filter(|_| path.len() > 1)
             .or_else(|| entities.get(&named.to_ascii_lowercase()))
             .with_context(|| format!("unresolved parent {named} for child {i}"))?;
         let (parent, helper) = parent.parent(c["parent_node_name"].as_str());
         let entity = string(c, "entity_name")?;
+        let id = format!("child/{i}:{entity}");
         let instance = b.place(
-            format!("child/{i}:{entity}"),
+            id.clone(),
             c,
             parent,
             helper,
             mat(&c["local_transform_sc"])?,
             Layer::Deck,
         )?;
+        let attachment = &c["seat"]["attachment"];
+        let socket_owner = match crate::interior_data::seat_name(&attachment["type"]) {
+            None => Some(&instance),
+            Some(kind) if kind.eq_ignore_ascii_case("Seat") => Some(&instance),
+            Some(kind) if kind.eq_ignore_ascii_case("Host") => owner,
+            _ => None,
+        };
+        if let Some(bone) = attachment["bone"].as_str().filter(|s| !s.is_empty())
+            && let Some(mount) = socket_owner.and_then(|owner| owner.helpers.get(&bone.to_ascii_lowercase()))
+        {
+            let pose_id = format!("{id}/{bone}");
+            let frame = canonical() * mount.initial() * (canonical() * cry()).inverse();
+            b.model.seat_frames.insert(pose_id.clone(), frame);
+            b.pack.poses.push(pose(pose_id, PoseKind::Seat, *mount)?);
+        }
         if let (Some(interior), Some(guid)) = (
             c.pointer("/placement/interior").and_then(J::as_u64),
             c.pointer("/placement/entity_id").and_then(J::as_str),
@@ -1195,11 +1193,11 @@ fn assemble<'s, 'a>(
                 (interior.try_into()?, guid.to_ascii_lowercase()),
                 Rc::new(instance.clone()),
             );
-            b.model.placements.insert((interior.try_into()?, guid.to_ascii_lowercase()), format!("child/{i}:{entity}"));
+            b.model.placements.insert((interior.try_into()?, guid.to_ascii_lowercase()), id.clone());
         }
         if !path.is_empty() {
             ports.insert(serde_json::to_string(path)?, instance.clone());
-            b.model.ports.insert(serde_json::to_string(path)?, format!("child/{i}:{entity}"));
+            b.model.ports.insert(serde_json::to_string(path)?, id);
         }
         entities.insert(entity.to_ascii_lowercase(), instance);
     }

@@ -84,8 +84,9 @@ struct FSCUsableTarget
         return Slots.FindByPredicate([&](const FSCUsableSlot& Slot) { return Slot.FindUse(Point, Interaction) != nullptr; });
     }
 };
-/** WP-I1-4: an operating panel's face whose render has clickable nodes and that is not drawn as a FloorPanel (a door pad,
- *  a lift call panel, a kiosk): where its buttons are on the face, for the game's hover look under the crosshair. */
+/** WP-I1-4: an operating panel's face whose render has clickable nodes and that is not drawn as a FloorPanel (a door pad;
+ *  a lift call panel or a kiosk with hover renders): where its buttons are on the face, for the press of a pad's light
+ *  button and the game's hover look under the crosshair. */
 USTRUCT()
 struct SCBRIDGE_API FSCPanelAim
 {
@@ -95,6 +96,9 @@ struct SCBRIDGE_API FSCPanelAim
     UPROPERTY() FSCScreenFaceGeometry Geometry;     // in the component's frame, its scale applied (FSCScreenFaceGeometry::Scaled)
     UPROPERTY() FVector2D UVBase = FVector2D::ZeroVector; // the integer UV cell the face samples the render in
     UPROPERTY() TArray<FSCUiButton> Buttons;        // RectPx normalized to the render (0..1)
+    UPROPERTY() TArray<FSCUiStateImage> States;     // the state renders with buttons of their own, normalized likewise
+    /** The buttons of the render the face shows (FSCScreenFace::Shown). */
+    const TArray<FSCUiButton>& ButtonsOf(const FString& Shown) const;
     /** The node E acts on when the crosshair is on the face but off every button ("" none): a door pad's door button. */
     UPROPERTY() FString Fallback;
     /** How far it is operated from (cm): its UI's interaction distance (ASCVehicle::PanelReach); 0 without one. */
@@ -272,7 +276,8 @@ struct FSCClipPlayback
     UPROPERTY() bool bPaused = false;
     UPROPERTY() bool bPreview = false; // preview composition takes the whole bone
     UPROPERTY() bool bTransportEdited = false;
-    UPROPERTY() FString ReceiverOwner; // empty: all supported receivers
+    UPROPERTY() TArray<FString> ReceiverOwners; // empty: all supported receivers
+    UPROPERTY() TArray<FString> ReceiverPorts;
 };
 /** WP-A1: a sound of a fragment that was started on a vehicle: waiting for its time, or posted and to be stopped at its end
  *  or when another fragment takes its scopes. */
@@ -280,6 +285,7 @@ struct FSCFragmentSoundPlay
 {
     FSCFragmentSound Sound;
     FString Option; // of the fragment option (OptionId, or its Json)
+    FString Owner; // for an option without a clip
     TArray<int32> Clips; // that the option plays: with the contexts they say which rigs the sound belongs to
     TArray<FName> Scopes, Contexts;
     TWeakObjectPtr<USCRigComponent> TargetRig;
@@ -401,16 +407,24 @@ public:
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
     void FinishSecureOrders();
     void RestoreCargoDoorLocks();
-    UPROPERTY() TArray<FSCFloorPanel> DoorPanelLocks; // saved (WP-O1-4b-1c)
+    /** The door pads with a button beside the door's: the lock control's hit regions (Layout), and the pad's links and
+     *  states for its light buttons. Saved (WP-O1-4b-1c). */
+    UPROPERTY() TArray<FSCFloorPanel> DoorPanelLocks;
     UPROPERTY() TMap<TObjectPtr<USCRigComponent>, FString> DoorPanelLabels;
     void RememberDoorPanelLabel(const USCRigComponent* Rig, const FSCUiBinding& Binding);
     bool AimDoorPanelLock(const USceneComponent* Panel, const FVector& Eye, const FVector& Direction, double Reach, bool bLocked) const;
+    /** E on a door pad's light button (FSCInteractionPick::PadButton): as PressButtonPanel; the door stays as it is. */
+    int32 PressDoorPadButton(int32 Pad, FName Interaction);
+    /** What that button is called, and why it does nothing ("" when it switches lights). */
+    FString DoorPadButtonLabel(int32 Pad, FName Interaction, FString& OutWhy) const;
     // ------------------------------------------------------------------------- WP-I1-4 panel hover (SCPanelScreens.cpp)
     /** Operating-panel faces with clickable nodes that are not FloorPanels (BuildButtonPanels). */
     UPROPERTY() TArray<FSCPanelAim> PanelAims; // saved
     /** The PanelAims face under the view ray within Reach (its front; nothing that collides in front of it) and the button
-     *  node under the crosshair there, else the face's Fallback. False without a face under the ray. */
-    bool AimPanelButton(FVector Eye, FVector Direction, float Reach, const AActor* Ignore, int32& OutAim, FString& OutNode) const;
+     *  node under the crosshair there, else the face's Fallback; OutInteraction the button's (None off every button).
+     *  False without a face under the ray. */
+    bool AimPanelButton(FVector Eye, FVector Direction, float Reach, const AActor* Ignore, int32& OutAim, FString& OutNode,
+                        FName* OutInteraction = nullptr) const;
     /** Show Node hovered on aim Aim's face and nothing hovered on the others (INDEX_NONE: none anywhere). Returns the faces
      *  swapped (RefreshPanelScreens). */
     int32 SetPanelHover(int32 Aim, const FString& Node);
@@ -533,6 +547,8 @@ public:
     /** Whether playback entry P poses Rig (its own rig when targeted, none once that rig is gone; every rig of its contexts
      *  when untargeted). */
     static bool AppliesTo(const FSCClipPlayback& P, const USCRigComponent* Rig);
+    /** Whether this rig has a sound-only option for the order. */
+    bool HasSoundOnlyFragmentAt(FName Fragment, FName Tag, const USCRigComponent* Rig) const;
     /** Whether Contexts (FSCClipFragment::Contexts) has the character that Rig is. */
     static bool PlaysOn(const TArray<FName>& Contexts, const USCRigComponent* Rig);
     // ------------------------------------------------------------------------------------- doors (data state, C2 fixes)
@@ -743,6 +759,7 @@ public:
      *  goes to the light groups the panel drives (DeliverLightGroupTag), and the panel's linked state follows the group
      *  (`linked`). Returns the lights changed (or 1 when only the panel's state changed). */
     int32 PressButtonPanel(int32 Panel, int32 Option);
+    int32 PressPanelInteraction(FSCFloorPanel& Panel, FName Interaction);
     /** A lift panel's floor options: its interactions whose links ask one carriage for a stop (`From Elevator call <N>`),
      *  labelled with the stop's name, from the highest stop down; empty for a call button or a panel reaching two lifts. */
     TArray<FSCFloorPanelOption> FloorPanelOptions(const FLiftPanel& Panel, int32& OutLift, bool* bOutSeveralLifts = nullptr) const;
@@ -780,6 +797,7 @@ public:
      *  a large ship's together stop the picture for a second), and the players see it when the last of them is there; with
      *  bAtOnce in this frame. */
     void EndAssembly(bool bAtOnce);
+    bool IsAssembling() const { return bAssembling; }
     /** Not all of it is drawn yet. */
     bool IsAppearing() const { return bAssembling || !Unseen.IsEmpty(); }
 
@@ -925,7 +943,7 @@ public:
     /** Does Clip drive a channel (bone, rotation / position) that Door's own moves drive on its rig? */
     bool ClipDrivesDoor(int32 Door, int32 Clip) const;
     /** The clips PlayFragmentAt chooses among for Fragment / Tag on Target (weighted options bound to its mesh, its own
-     *  geometry's clips when it has any, no aliases). */
+     *  geometry's clips when it has any, else the vehicle's, no aliases). */
     TArray<int32> EligibleFragmentClips(FName Fragment, FName Tag, const USCRigComponent* Target) const;
     /** sc.Doors.Play's batch: a port link (PlayDoor) does not move a door of the batch away from its own target. */
     TMap<int32, bool> DoorOrderBatch;
@@ -980,12 +998,22 @@ private:
      *  Skipped: how many seconds of it are left out at the start (a door turned around in mid-stroke), with the sounds in
      *  them; the ones at its very start are played all the same. */
     void StartFragmentSounds(const FSCClipFragment& Option, TConstArrayView<int32> Clips, USCRigComponent* Target, float SpeedScale = 1, double Skipped = 0);
-    /** Whether one of the clips, played for these contexts, poses Rig. */
-    bool PlaysClipsOn(TConstArrayView<int32> Clips, const TArray<FName>& Contexts, const USCRigComponent* Rig) const;
+    /** Whether a fragment option, played for these contexts, addresses Rig: one of its clips poses it; without clips, Rig is
+     *  FragmentOwner's or, with no owner, the root's or a part with a scope. */
+    bool PlaysFragmentOn(TConstArrayView<int32> Clips, const TArray<FName>& Contexts, const FString& FragmentOwner, const USCRigComponent* Rig) const;
     void TickFragmentSounds(double DeltaSeconds);
     /** The rig that a fragment's sound is heard from. */
     USCRigComponent* FragmentSoundRig(const FSCFragmentSoundPlay& P) const;
     TArray<FSCFragmentSoundPlay> FragmentSounds;
+    struct FSoundOnlyOrder
+    {
+        FSCFragmentKey Target;
+        bool bTargeted = false;
+        FName Tag;
+        FString Owner;
+        TArray<FName> Scopes, Contexts;
+    };
+    TArray<FSoundOnlyOrder> SoundOnlyOrders;
     void MarkDirty(int32 ClipIndex);
     TSet<USkeletalMesh*> DirtyMeshes;
     // Last tag played per (rig instance, fragment); the nullptr rig is the untargeted toggle. Saved: the doors' state.
@@ -1158,6 +1186,7 @@ public:
     UPROPERTY(BlueprintReadOnly, Category = "SC") FSCSceneManifest Manifest;
     /** Anchors of instances that carry an id (player-kit items), by id. */
     UPROPERTY() TMap<FString, TObjectPtr<USceneComponent>> InstanceAnchors;
+    UPROPERTY() TObjectPtr<USceneComponent> RootItemAnchor;
     /** Helper frames of those instances, by id: port alignment re-parents items at run time (stow <-> hand). */
     UPROPERTY() TMap<FString, FSCInstanceHelpers> InstanceHelpers;
     /** Helper frames of nested-assembly entries (a personal weapon's attachments: optics, magazines), which carry no

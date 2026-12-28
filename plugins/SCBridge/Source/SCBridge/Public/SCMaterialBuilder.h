@@ -12,7 +12,7 @@ class UTexture2D;
 /** One master per shader family group; names match viewer/scripts/create_materials.py. Screen: a DisplayScreen face whose
  *  image is a render target ($RenderToTexture), drawn as dark glass with the bound panel image as emission (opaque;
  *  M_SC_Screen_Translucent when the authored opacity is below 1). */
-enum class ESCMaster : uint8 { Illum, HardSurface, Layered, Glass, MeshDecal, MeshDecalRelief, Translucent, EmissiveUnlit, Fallback, Screen, Ping };
+enum class ESCMaster : uint8 { Illum, HardSurface, Layered, Glass, MeshDecal, MeshDecalRelief, Translucent, EmissiveUnlit, Fallback, Screen, Ping, ProjectedDecal };
 enum class ESCBlend : uint8 { Opaque, Masked, Translucent };
 
 /** Pure description of one material instance: safe to build on a worker, unit-testable without UObjects. */
@@ -27,6 +27,7 @@ struct SCBRIDGE_API FSCMaterialDesc
     bool bHostTinted = false;
     bool bGlowCard = false;
     bool bForward = false;     // CryEngine MTL_FLAG_REQUIRE_FORWARD_RENDERING (MtlFlags & 0x8000)
+    uint8 ProjectedDecalChannels = 0; // DBuffer mask: colour, normal, then reflectance/roughness
     bool bV2 = false;          // described from the sidecar v2 `emissive` / `alpha_config` objects    // forward-flag Illum glow card: additive, alpha-weighted, non-Nanite  // POM mesh decal: colour follows the host surface's palette channel (HostTint)
     /** ESCMaster::Screen: EmissiveStrength once a panel image is bound (the authored Glow by the game's rule, cd/m2).
      *  The unbound description emits nothing: its image is black and an analytic light must not see a glowing face. */
@@ -46,6 +47,8 @@ public:
     /** Maps one sidecar submaterial; Palette is the scene instance's palettes.json record (may be null). */
     /** bUseV2Objects=false forces the v1 attribute path (used to cross-check v2 data). */
     static FSCMaterialDesc Describe(const FSCSubmaterial& Sub, const FSCPalette* Palette, bool bUseV2Objects = true);
+    /** One decal material per distinct blend weight, sharing a pass when channels have the same weight. */
+    static TArray<FSCMaterialDesc> DescribeProjectedDecal(const FSCSubmaterial& Sub, TArray<FString>& Warnings);
     /** Palette-independent D6 decision used by the mesh split (same rule as Describe().bNonNanite). */
     static bool RequiresNonNanite(const FSCSubmaterial& Sub, bool bEngineGlowTarget = false);
     /** controls.engine_glow target: Strength is in UE emissive units (cd/m2; see EngineGlowToEmissive) and drives

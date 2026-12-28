@@ -81,7 +81,7 @@ It is a task for judgement, not for a script: read what upstream did and why bef
 
 - It pushes new branches to our fork only, opens pull requests only in stage 2, and merges none.
 - It changes no other checkout, no settings of the machine, and deletes nothing outside its clone.
-- One cargo build at a time on the machine, none while the nightly run is going.
+- At most two cargo builds at a time on the machine (`AGENTS.md`, "Building"), none while the nightly run is going.
 - It stops and asks when a choice takes something away that we use, when upstream's licence changed, or when it would have to
   publish something whose origin is not clear. New working rules of upstream are no such case: they are followed for work that
   goes there. A question about one part does not stop the others.

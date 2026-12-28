@@ -2,6 +2,7 @@
 // structs: ports, stowed weapons, resolved Mannequin motion states and blend spaces. No UObjects, no game names.
 // A prepared player body saves them field by field (SCPlayerKitData.cpp): a field added here is added there too.
 #pragma once
+#include "SCPlayerFootsteps.h"
 #include "CoreMinimal.h"
 #include "SCPackageSource.h"
 #include "SCWeaponMotion.h"
@@ -133,6 +134,11 @@ struct SCBRIDGE_API FSCPoseRig
     int32 AimLayer = 0;
     TArray<FAimJoint> AimJoints;
     TArray<FTarget> Targets;
+    struct FLimb
+    {
+        FName Handle, Solver, Root, EndEffector;
+    };
+    TArray<FLimb> Limbs;
     TArray<FGrip> Grips;
     /** The joint that carries the weapon and both hands' targets: a weapon's own motion moves it. */
     FString CarrierJoint;
@@ -210,6 +216,7 @@ struct SCBRIDGE_API FSCPlayerKit
     TArray<FSCPlayerWeapon> Weapons;
     /** Personal lights in loadout order; the first is the player's torch. Empty: the loadout has none. */
     TArray<FSCFlashlight> Flashlights;
+    FSCFootstepDefinition Footsteps;
     TArray<FSCMotionState> States;
     TArray<FSCMotionOverlay> Overlays;
     FSCPoseRig PoseRig;

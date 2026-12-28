@@ -79,6 +79,8 @@ class SCBRIDGE_API ASCFirstPersonCharacter : public ACharacter
 public:
     ASCFirstPersonCharacter();
     virtual void Tick(float DeltaSeconds) override;
+    virtual void OnJumped_Implementation() override;
+    virtual void Landed(const FHitResult& Hit) override;
     virtual void SetupPlayerInputComponent(UInputComponent* Input) override;
     virtual void RecalculateBaseEyeHeight() override;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UCameraComponent> Camera;
@@ -153,6 +155,7 @@ public:
     ESCSeatRole GetOccupiedSeatRole() const;
     /** WP-N5b: the seat grant as the seat runtime holds it (SCGrants.h), and the persistent id of the seat under the
      *  crosshair (0: none). */
+    FString DescribeSeatFeet() const;
     FSCSeatGrantState GetSeatGrant() const;
     uint64 GetFocusedSeatId() const;
     /** The seat runtime has the character (entering, seated, leaving, or waiting for a seat grant). */
@@ -193,6 +196,7 @@ public:
     FVector GetInteractionOrigin() const { return InteractionOrigin(); }
     float GetInteractReach() const;
     void Look(FVector2D Pixels);
+    virtual void Jump() override;
     /** Weapon kick on the view (degrees; pitch positive up). */
     void AddViewKick(float PitchDegrees, float YawDegrees);
     /** Absolute view relative to the vehicle (degrees). */
@@ -302,7 +306,9 @@ private:
     void ApplyHeldInput();
     bool TraversalOwnsMovement() const;
     friend class FSCSeatRuntime;
+    friend class USCPlayerBodyComponent;
     friend class FSCLadderRuntime;
+    friend struct FSCLadderTestFixture;
     friend class FSCUsableRuntime;
     TPimplPtr<FSCSeatRuntime> Seats;
     TPimplPtr<FSCLadderRuntime> Ladder;

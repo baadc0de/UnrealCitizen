@@ -1,4 +1,4 @@
-# The prerequisite exits scripts/ue_tests.ps1 knows (AGENTS.md "Testing: the fast loop"): lines an editor log prints
+# The prerequisite exits scripts/ue_tests.ps1 knows (docs/development/testing.md): lines an editor log prints
 # when a test returned early, or left a check out, because something it needs was not supplied ("<TAG> ... skipped",
 # "Supply -<switch>", and the untagged lines scripts/lib/editor.ps1 lists). Such a test passed without checking; the
 # run's verdict names each one with the command that does check it.

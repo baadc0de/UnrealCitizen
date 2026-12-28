@@ -18,6 +18,9 @@
 #include "Components/PointLightComponent.h"
 #include "SCLights.h"
 #include "SCPlayerKitData.h"
+#include "SCSeatFeet.h"
+#include "Engine/SkeletalMesh.h"
+#include "ReferenceSkeleton.h"
 #include "SCTraversalClips.h"
 #include "UObject/Package.h"
 #include <limits>
@@ -175,6 +178,13 @@ bool FSCSavedPanelsTest::RunTest(const FString&)
     Aim.Face = 0;
     Aim.Geometry = Geometry;
     Aim.Buttons.Add({TEXT("Open"), TEXT("Open"), FBox2D(FVector2D(0, 0), FVector2D(0.5, 0.5)), TEXT("Open")});
+    FSCUiStateImage Low;
+    Low.StateType = TEXT("LightState");
+    Low.State = TEXT("LightsLow");
+    Low.States = {TEXT("LightState.LightsLow")};
+    Low.bOwnButtons = true;
+    Low.Buttons.Add({TEXT("Normal"), TEXT("LightsOn"), FBox2D(FVector2D(0, 0.5), FVector2D(0.5, 1)), FString()});
+    Aim.States.Add(Low);
     Aim.Fallback = TEXT("Open");
     Aim.Reach = 1500;
     V->PanelAims.Add(Aim);
@@ -206,7 +216,11 @@ bool FSCSavedPanelsTest::RunTest(const FString&)
     Panel.Sendables.Add({TEXT("Auxiliary"), TEXT("/State/LightGroup/Auxiliary")});
     Panel.bDrawn = true;
     V->FloorPanels.Add(Panel);
-    V->DoorPanelLocks.Add(Panel);
+    FSCFloorPanel DoorPad = Panel; // a door pad's light buttons: its links and the face it shows its state on
+    DoorPad.EntityId = TEXT("pad");
+    DoorPad.Links = {TEXT("chip")};
+    DoorPad.Face = 0;
+    V->DoorPanelLocks.Add(DoorPad);
     V->FloorPanelTargets.Add(Target);
 
     // Saved and loaded (a DuplicateObject copy: components remapped, PostLoad run).
@@ -223,7 +237,14 @@ bool FSCSavedPanelsTest::RunTest(const FString&)
                                         Loaded->PanelAims[0].Buttons.Num() == 1 && Loaded->PanelAims[0].Buttons[0].Interaction == TEXT("Open") &&
                                         Loaded->PanelAims[0].Reach == 1500 && Loaded->PanelAims[0].Geometry.Width == Geometry.Width &&
                                         Loaded->PanelAims[0].Geometry.Positions.Num() == 3);
+    TestTrue(TEXT("and its buttons in another state, hovered or not"), Loaded->PanelAims.Num() == 1 && Loaded->PanelAims[0].ButtonsOf(TEXT("LightState.LightsLow")).Num() == 1 &&
+                 Loaded->PanelAims[0].ButtonsOf(TEXT("LightState.LightsLow|hover:Normal"))[0].Interaction == TEXT("LightsOn") &&
+                 Loaded->PanelAims[0].ButtonsOf(TEXT("LightState.LightsLowest"))[0].Interaction == TEXT("Open") &&
+                 Loaded->PanelAims[0].ButtonsOf(FString())[0].Interaction == TEXT("Open"));
     if (!TestTrue(TEXT("the drawn panels"), Loaded->FloorPanels.Num() == 1 && Loaded->DoorPanelLocks.Num() == 1)) return false;
+    const FSCFloorPanel& L = Loaded->DoorPanelLocks[0];
+    TestTrue(TEXT("the door pad with its links and states"), L.EntityId == TEXT("pad") && L.Interior == 0 && L.Face == 0 && L.Anchor.Get() == LoadedPad &&
+                 L.Links == TArray<FString>{TEXT("chip")} && L.Sendables.Num() == 1 && L.StateTypes.Num() == 1 && L.UiState.FindRef(TEXT("LightState")) == TEXT("LightsAux"));
     const FSCFloorPanel& P = Loaded->FloorPanels[0];
     TestTrue(TEXT("its face, layout, colours and target"),
              P.Kind == ESCPanelKind::Buttons && P.EntityId == TEXT("light-panel") && P.Anchor.Get() == LoadedPad && P.Component.Get() == LoadedScreen &&
@@ -681,6 +702,126 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
     Data->Clips.Reset();
     const USCPlayerKitData* Empty = DuplicateObject(Data, GetTransientPackage());
     TestTrue(TEXT("no data loads as none"), Empty && !Empty->HasData() && !Empty->Kit && !Empty->Clips);
+    return !HasAnyErrors();
+}
+
+// WP-P6-5b: the foot targets of a seat and its dashboard, the pedal curves and rest pose, and the kit's limbs survive a save.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSavedSeatFeetTest, "SCBridge.Prepare.SavedSeatFeet", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSavedSeatFeetTest::RunTest(const FString&)
+{
+    auto MakeRig = [](ASCVehicle* Owner) {
+        auto* Rig = NewObject<USCRigComponent>(Owner);
+        Owner->AddInstanceComponent(Rig);
+        return Rig;
+    };
+    auto SetMesh = [](USCRigComponent& Rig, const FReferenceSkeleton& Ref) {
+        auto* Mesh = NewObject<USkeletalMesh>(GetTransientPackage());
+        Mesh->SetRefSkeleton(Ref);
+        Rig.SetSkeletalMeshAsset(Mesh);
+        Rig.ResetPose();
+    };
+
+    auto* Player = NewObject<ASCVehicle>(GetTransientPackage());
+    auto* Data = NewObject<USCPlayerKitData>(Player);
+    auto Kit = MakeShared<FSCPlayerKit>();
+    Kit->PoseRig.Limbs = {{TEXT("FootLimb"), TEXT("2BIK"), TEXT("Hip"), TEXT("Ankle")}};
+    Data->Kit = Kit;
+    Data->Clips = MakeShared<FSCPlayerClipMap>();
+    Player->PlayerKit = Data;
+    auto* LoadedPlayer = DuplicateObject(Player, GetTransientPackage());
+    if (!TestTrue(TEXT("The prepared player has a loaded kit"), LoadedPlayer->PlayerKit && LoadedPlayer->PlayerKit != Data &&
+        LoadedPlayer->PlayerKit->HasData())) return false;
+    const FSCPoseRig& Definition = LoadedPlayer->PlayerKit->Kit->PoseRig;
+    if (!TestTrue(TEXT("The loaded limb has its handle, solver and joints"), Definition.Limbs.Num() == 1 &&
+        Definition.Limbs[0].Handle == TEXT("FootLimb") && Definition.Limbs[0].Solver == TEXT("2BIK") &&
+        Definition.Limbs[0].Root == TEXT("Hip") && Definition.Limbs[0].EndEffector == TEXT("Ankle"))) return false;
+
+    FReferenceSkeleton BodyRef;
+    {
+        FReferenceSkeletonModifier Edit(BodyRef, nullptr);
+        Edit.Add({TEXT("Root"), TEXT("Root"), INDEX_NONE}, FTransform::Identity);
+        Edit.Add({TEXT("Hip"), TEXT("Hip"), 0}, FTransform(FVector(0, 0, 50)));
+        Edit.Add({TEXT("Knee"), TEXT("Knee"), 1}, FTransform(FVector(20, 0, -20)));
+        Edit.Add({TEXT("Ankle"), TEXT("Ankle"), 2}, FTransform(FVector(-20, 0, -20)));
+    }
+    auto* Body = MakeRig(LoadedPlayer);
+    SetMesh(*Body, BodyRef);
+
+    auto* Vehicle = NewObject<ASCVehicle>(GetTransientPackage());
+    Vehicle->Manifest.Children.SetNum(2);
+    FSCSceneInstance& SeatItem = Vehicle->Manifest.Children[0];
+    SeatItem.Seat.Emplace();
+    SeatItem.SeatActorIKs.Add({TEXT("FootLimb"), TEXT("SeatTarget"), 0.4f, false, true});
+    FSCSceneInstance& Dashboard = Vehicle->Manifest.Children[1];
+    Dashboard.SeatActorIKs.Add({TEXT("FootLimb"), TEXT("PedalTarget"), 0.25f, false, true});
+    const FSCSeatJointControl Rotation{TEXT("Pedal"), TEXT("VehiclePower"), 1, true,
+        -0.75f, 0.75f, 10.f, 40.f, -1.f, 1.f, 0.25f, 0.125f, TEXT("Linear")};
+    const FSCSeatJointControl Translation{TEXT("Pedal"), TEXT("VehiclePower"), 2, false,
+        -1.f, 1.f, 0.01f, 0.03f, -1.f, 1.f, 0.25f, 0.f, TEXT("Linear")};
+    Dashboard.SeatJointControls = {Rotation, Translation};
+    auto* Dash = MakeRig(Vehicle);
+    FReferenceSkeleton DashRef;
+    {
+        FReferenceSkeletonModifier Edit(DashRef, nullptr);
+        Edit.Add({TEXT("Pedal"), TEXT("Pedal"), INDEX_NONE}, FTransform(FVector(10, 0, 0)));
+        Edit.Add({TEXT("PedalTarget"), TEXT("PedalTarget"), 0}, FTransform(FVector(0, 0, 20)));
+    }
+    SetMesh(*Dash, DashRef);
+    Dash->SetSeatControlDefaults(Dashboard.SeatActorIKs, Dashboard.SeatJointControls);
+    Dash->ResetPose();
+    const FTransform Rest = Dash->LocalPose[0];
+    const FTransform& Bind = DashRef.GetRefBonePose()[0];
+    TestTrue(TEXT("The dashboard fixture controls both channels at rest"),
+        !Rest.GetRotation().Equals(Bind.GetRotation()) && !Rest.GetTranslation().Equals(Bind.GetTranslation()));
+
+    auto* LoadedVehicle = DuplicateObject(Vehicle, GetTransientPackage());
+    if (!TestEqual(TEXT("The prepared vehicle keeps its seat and dashboard"), LoadedVehicle->Manifest.Children.Num(), 2)) return false;
+    const FSCSceneInstance& LoadedSeat = LoadedVehicle->Manifest.Children[0];
+    const FSCSceneInstance& LoadedDashboard = LoadedVehicle->Manifest.Children[1];
+    auto CheckTarget = [&](const FSCSceneInstance& Item, FName Bone, float Blend) {
+        return Item.SeatActorIKs.Num() == 1 && Item.SeatActorIKs[0].Limb == TEXT("FootLimb") &&
+            Item.SeatActorIKs[0].Bone == Bone && Item.SeatActorIKs[0].BlendTime == Blend && !Item.SeatActorIKs[0].bAlignEndEffector &&
+            Item.SeatActorIKs[0].bFoot;
+    };
+    TestTrue(TEXT("The seat's foot target survives"), LoadedSeat.Seat.IsSet() && CheckTarget(LoadedSeat, TEXT("SeatTarget"), 0.4f));
+    TestTrue(TEXT("The dashboard's foot target survives"), CheckTarget(LoadedDashboard, TEXT("PedalTarget"), 0.25f));
+    if (TestEqual(TEXT("The dashboard's curve records survive"), LoadedDashboard.SeatJointControls.Num(), 2))
+    {
+        const auto& R = LoadedDashboard.SeatJointControls[0];
+        TestTrue(TEXT("Every curve field survives"), R.Joint == Rotation.Joint && R.Variable == Rotation.Variable &&
+            R.Axis == Rotation.Axis && R.bRotation && R.FromStart == Rotation.FromStart && R.FromEnd == Rotation.FromEnd &&
+            R.ToStart == Rotation.ToStart && R.ToEnd == Rotation.ToEnd && R.Minimum == Rotation.Minimum &&
+            R.Maximum == Rotation.Maximum && R.Default == Rotation.Default && R.Time == Rotation.Time &&
+            R.Interpolation == Rotation.Interpolation);
+        TestFalse(TEXT("The second curve is a translation"), LoadedDashboard.SeatJointControls[1].bRotation);
+    }
+    if (!TestEqual(TEXT("The prepared dashboard has its own rig"), LoadedVehicle->GetInstanceComponents().Num(), 1)) return false;
+    auto* LoadedDash = Cast<USCRigComponent>(LoadedVehicle->GetInstanceComponents()[0]);
+    if (!TestTrue(TEXT("The loaded rig has its mesh"), LoadedDash && LoadedDash != Dash && LoadedDash->GetSkeletalMeshAsset())) return false;
+    TArray<FTransform> Pose = DashRef.GetRefBonePose();
+    LoadedDash->ApplySeatControlPose(Pose);
+    TestTrue(TEXT("The saved rest transform and both channel flags restore the pose"), Pose[0].Equals(Rest));
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    LoadedDash->RegisterComponentWithWorld(World);
+    ON_SCOPE_EXIT { LoadedDash->UnregisterComponent(); };
+    LoadedDash->ResetPose();
+    const FVector RestTarget = LoadedDash->GetSocketLocation(TEXT("PedalTarget"));
+
+    FSCSeatFootMount Mount;
+    Mount.Bind(LoadedDashboard, nullptr, LoadedDash, nullptr);
+    FSCSeatFeet Feet;
+    Feet.Begin(TEXT("PreparedFixture"), {}, Mount);
+    Feet.Apply(*Body, Definition, FVector::ForwardVector, FVector::ZeroVector, true, 0.25f, 0.25f);
+    TestTrue(TEXT("The loaded foot reaches its dashboard target"),
+        Feet.Describe().Contains(TEXT("limb=FootLimb target=PedalTarget weight=1.000 contact_err_cm=0.000")));
+    TestTrue(TEXT("The loaded pedal responds to input"), Feet.HasControls());
+    Body->ResetPose();
+    Feet.Apply(*Body, Definition, FVector::ForwardVector, FVector::ForwardVector, true, 0.25f, 0.25f);
+    TestFalse(TEXT("The loaded pedal moves its target from rest"), LoadedDash->GetSocketLocation(TEXT("PedalTarget")).Equals(RestTarget));
+    TestTrue(TEXT("The loaded foot follows the pedal"),
+        Feet.Describe().Contains(TEXT("limb=FootLimb target=PedalTarget weight=1.000 contact_err_cm=0.000")));
+    Feet.Clear();
     return !HasAnyErrors();
 }
 

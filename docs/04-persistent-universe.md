@@ -346,7 +346,7 @@ and were accepted by the owner on 2026-12-04.
   `RecordFormat` moves". **`StampFormat`** moves when the level writer changes (same section).
 - **`CACHE_FORMAT_VERSION`** (`crates/scviewer-core/src/cache.rs`): moves for what the cache key cannot see (a
   consumer-visible format change, a change in a helper outside `CACHED_BYTES_SOURCES`); the key hashes the sources on
-  that list (`AGENTS.md` "Testing: the fast loop", Prep);
+  that list (`docs/development/prep.md`);
   the constant's comment keeps the history.
 
 **Canonical builds (N2).** The workspace pins Rust 1.100.0 with rustfmt and clippy. The replay gate uses

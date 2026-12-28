@@ -151,17 +151,19 @@ The v2 session ABI appends `create_with_pack` and advertises `UC_CAP_PACK`. Supp
 - DataCore's landing system supplies each spring attachment, offset, orientation and target length. The support point represents its target-length endpoint in the authored helper frame, from the **sanitised** target (WP-F7 §2: the same sanitised spring as the `landing` section's entry; null gear slots skipped, springless gears without a support). Spring compression under load is a separate simulation decision. Seat poses use the seat attachment bone. Pads come from the placed `LandingArea` SOC records of the source hierarchy, including their instance dimensions when exported by the game.
 - Doors and ramps use authored transition or open/close tags, clip ownership and node channels. The pack bakes first/last open keys for a reversible transition, or the final states of separate open and close clips. Frame and seat attachment helpers inherit their controlling aperture. A nested independently driven door uses its parent's initial pose. A missing open endpoint leaves rest collision in use and the probe reports an unresolved aperture. Two fragment names on one vehicle rig share an aperture when each resolves to one reversible clip with identical playback and bound endpoints.
 - Vehicle-wide clip apertures (N6b) are named `<root entity>/<fragment>`. A clip binds every instance's nodes by exact, case-sensitive name, as the game hashes bones. Where a name has several source skeletons, the variant is the one whose path best matches the receiving asset's path (`FSCAnimImporter::ProvenanceScore`). A node keyed by such a clip follows its aperture; an unkeyed node rides its parent. A door instance keeps its own aperture.
-  - **Landing gear** (`<root>/Landing_Gear`): open is every clip whose `Landing_Gear` fragment carries `Compress`, merged by name as the importer merges clips, at its last keys and layered in order. Closed is the rest pose. That is how the prep step presents a parked ship (`ASCVehicle::RestOnLandingGear`), so it starts open.
-  - **The root's own doors and panels** (`<root>/<fragment>`, for example the Golem's entry door and component panels): the root's clips carry no owner in the decomposed scene. For each fragment with an `Open` tag, open is that clip's last keys. Closed is a separate `Close` clip's last keys, or the same clip's first keys when it carries both tags (played backwards). They start closed.
+  - **Landing gear** (`<root>/Landing_Gear`): open is every clip whose `Landing_Gear` fragment carries `Compress`, merged by name as the importer merges clips, at its last keys and layered in order, each clip on the parts that it is for. Closed is the rest pose. That is how the prep step presents a parked ship (`ASCVehicle::RestOnLandingGear`), so it starts open.
+  - **The root's own doors and panels** (`<root>/<fragment>`, for example the Golem's entry door and component panels): the root's clips carry no owner in the decomposed scene, and no `receiver_entities`: a clip that names parts there is for those. For each fragment with an `Open` tag, open is that clip's last keys. Closed is a separate `Close` clip's last keys, or the same clip's first keys when it carries both tags (played backwards). They start closed.
 - A door clip tagged both `Open` and `Close` closes at its first keys, not its last (the Golem's weapon racks).
-- An empty seat rests as the seat runtime presents it (`SCSeatRuntime`): its `SeatState` fragment played to `Deploy` when entry skips only Deploy, left alone when it skips both, and played to `Retract` otherwise. The entrances come from the seat access records, matched by port path. The clips are chosen as `ASCVehicle::PlayFragmentAt` chooses them (`motion::fragment_play`): the `SeatState` fragment only, the tag in its tags or fragment tags, a positive option weight, clips binding the seat, no aliases, and the seat's own clips when it has any. The runtime draws one option by weight from an actor-local stream, which a pack cannot reproduce, so the heaviest option is taken (ties by key). Each clip ends where its speed takes it: the last keys, or the first when played backwards.
+- An empty seat rests as the seat runtime presents it (`SCSeatRuntime`): its `SeatState` fragment played to `Deploy` when entry skips only Deploy, left alone when it skips both, and played to `Retract` otherwise. The entrances come from the seat access records, matched by port path. The clips are chosen as `ASCVehicle::PlayFragmentAt` chooses them (`motion::fragment_play`): the `SeatState` fragment only, the tag in its tags or fragment tags, a positive option weight, clips binding the seat, no aliases, and the seat's own clips when it has any, else the vehicle's, never another item's. The runtime draws one option by weight from an actor-local stream, which a pack cannot reproduce, so the heaviest option is taken (ties by key). Each clip ends where its speed takes it: the last keys, or the first when played backwards.
 
 ### Seat routes
 
 The pack writer and viewer use the seat's port, its attachment, a known driver or crew role (including authored turret
-stations), and a matching enter interaction on a usable access point. The transition attachments must match the seat
-socket. Enter and Exit match the entrance's authored path tags. The first supported gravity route in record order
-supplies the pack's row.
+stations), and a matching enter interaction on a usable access point. The seat's owner supplies its port grants from the
+owner's vehicle XML or DataCore item-port controls. A `Seat` attachment uses the item helper. A `Host` attachment uses
+the owning item's helper, or the vehicle root helper for a top-level seat. Transition attachments must agree with the
+seat's owner and helper. Enter and Exit match the entrance's authored path tags. The first supported gravity route in
+record order supplies the pack's row.
 
 Each transition's `SeatSkipStates` independently skips Deploy, Retract, both or neither
 (`StarCitizen.exe 4.10.201.48085 sub_14604be50`). Enter and Exit still play. The body Deploy action is needed when
@@ -169,6 +171,11 @@ exit deploys the seat. The body Retract action is needed when entry retracts it 
 Deploy. An authored empty Select or Deselect advances in one tick. A route needs a playable body Idle, or a look-only
 Idle with a playable Select whose last pose the viewer holds. A rig phase used by neither transition has zero ticks.
 An entry that skips both rig phases issues no initial rig action.
+
+A seat with animation-based transitions and no transition or control template takes its class-tagged actions from the
+player's master animation database (`StarCitizen.exe` 4.10.201.48085 `sub_146044d30`). Its path tags need only the
+action-state tag. Missing Select and Deselect take one tick each. Deploy and Retract still play the required rig phases
+when they have no body clip. Enter, Exit and a playable seated pose are still required.
 
 A linked gateway must resolve by fragment and open and close tags to a runtime door. Opens may have dependency
 `Never`, `Enter`, `Exit` or `Always` (`StarCitizen.exe 4.10.201.48085 sub_1458c2940`). The viewer waits for the

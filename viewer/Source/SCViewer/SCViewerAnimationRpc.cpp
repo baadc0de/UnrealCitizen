@@ -1,6 +1,7 @@
 // The RPC harness drives the same animation actions as the Slate panel.
 #include "SCViewerAnimationRpc.h"
 #include "SCRpcExtension.h"
+#include "SCRigComponent.h"
 #include "SSCViewerAnimation.h"
 #include "SSCViewerPicker.h"
 
@@ -76,6 +77,42 @@ void Animation(const TSharedPtr<FJsonObject>& Body, ISCRpcHost& Host, const ISCR
                 Clips.Add(MakeShared<FJsonValueObject>(Row));
             }
         Out->SetArrayField(TEXT("clips"), MoveTemp(Clips));
+    }
+    else if (Op == TEXT("pose"))
+    {
+        FString Owner;
+        if (!V || !Body->TryGetStringField(TEXT("owner"), Owner) || Owner.IsEmpty())
+        {
+            Error(TEXT("pose requires an owner filter and a loaded vehicle"));
+            return;
+        }
+        TArray<TSharedPtr<FJsonValue>> Rigs;
+        for (const USCRigComponent* Rig : V->Rigs)
+        {
+            if (!Rig || !Rig->OwnerEntity.Contains(Owner)) continue;
+            const auto Row = MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("owner"), Rig->OwnerEntity);
+            Row->SetStringField(TEXT("port"), Rig->LoadoutPort);
+            const FVector Origin = Rig->GetComponentLocation() / 100.0;
+            Row->SetArrayField(TEXT("origin_m"), {MakeShared<FJsonValueNumber>(Origin.X), MakeShared<FJsonValueNumber>(Origin.Y),
+                MakeShared<FJsonValueNumber>(Origin.Z)});
+            TArray<TSharedPtr<FJsonValue>> Bones;
+            for (int32 I = 0; I < Rig->LocalPose.Num(); ++I)
+            {
+                const FTransform& Pose = Rig->LocalPose[I];
+                const FVector P = Pose.GetTranslation();
+                const FQuat Q = Pose.GetRotation();
+                const auto Bone = MakeShared<FJsonObject>();
+                Bone->SetStringField(TEXT("name"), Rig->GetBoneName(I).ToString());
+                Bone->SetArrayField(TEXT("cm"), {MakeShared<FJsonValueNumber>(P.X), MakeShared<FJsonValueNumber>(P.Y), MakeShared<FJsonValueNumber>(P.Z)});
+                Bone->SetArrayField(TEXT("xyzw"), {MakeShared<FJsonValueNumber>(Q.X), MakeShared<FJsonValueNumber>(Q.Y),
+                    MakeShared<FJsonValueNumber>(Q.Z), MakeShared<FJsonValueNumber>(Q.W)});
+                Bones.Add(MakeShared<FJsonValueObject>(Bone));
+            }
+            Row->SetArrayField(TEXT("bones"), MoveTemp(Bones));
+            Rigs.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Out->SetArrayField(TEXT("rigs"), MoveTemp(Rigs));
     }
     else if (!Op.IsEmpty() && Op != TEXT("state")) { Error(TEXT("unknown animation operation")); return; }
 

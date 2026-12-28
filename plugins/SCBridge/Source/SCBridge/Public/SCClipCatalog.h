@@ -5,6 +5,7 @@
 #include "SCClipCatalog.generated.h"
 class UAnimSequence;
 class USkeletalMesh;
+class USCRigComponent;
 
 /** WP-A1: a sound that a fragment option starts itself (its `Audio` and `PlaySound` procedurals). */
 USTRUCT(BlueprintType)
@@ -30,6 +31,8 @@ struct SCBRIDGE_API FSCClipFragment
     UPROPERTY(BlueprintReadOnly) TArray<FName> Contexts;
     UPROPERTY(BlueprintReadOnly) TArray<FName> AnimationNames;
     UPROPERTY(BlueprintReadOnly) FString OptionId;
+    // A sound-only option's owning item. Empty means the package root's controller.
+    UPROPERTY() FString Owner;
     UPROPERTY(BlueprintReadOnly) float OptionWeight = 1;
     UPROPERTY(BlueprintReadOnly) float Speed = 1;
     UPROPERTY(BlueprintReadOnly) TArray<FSCFragmentSound> Sounds;
@@ -78,6 +81,10 @@ struct SCBRIDGE_API FSCImportedClip
     UPROPERTY(BlueprintReadOnly) FString Name;
     UPROPERTY(BlueprintReadOnly) FString DisplayName;
     UPROPERTY(BlueprintReadOnly) FString Owner;
+    /** The items that the clip is for: its owner, or the parts that share it. Empty: the vehicle's, for every part. */
+    UPROPERTY() TArray<FString> Items;
+    /** The receiving item ports, or empty for a clip shared by geometry. */
+    UPROPERTY() TArray<FString> ReceiverPorts;
     UPROPERTY(BlueprintReadOnly) FString Source;
     UPROPERTY(BlueprintReadOnly) TArray<FString> Contributors;
     UPROPERTY(BlueprintReadOnly) TArray<FSCClipFragment> Fragments;
@@ -90,6 +97,14 @@ struct SCBRIDGE_API FSCImportedClip
 
     /** Entity names and archive paths may differ by case, slashes, or the mount prefix. */
     static bool SameOwner(const FString& A, const FString& B);
+    static bool ContainsOwner(const TArray<FString>& Owners, const USCRigComponent* Rig);
+    /** Whether the clip is one for the rig, bones aside: a mount's at its ports, an item's on that item, the vehicle's on
+     *  every part. The pack writer has the same rule (sim_pack/doors.rs, Clip::is_for). */
+    bool IsFor(const USCRigComponent* Rig) const;
+    /** The same for a part without a rig: its owner entity and its loadout port. */
+    bool IsFor(const FString& PartOwner, const FString& PartPort) const;
+    /** The binding that the clip plays on the rig by: none when it is not one for it. */
+    const FSCClipBinding* BindingFor(const USCRigComponent* Rig) const;
 };
 UCLASS(BlueprintType)
 class SCBRIDGE_API USCClipCatalog : public UDataAsset
@@ -97,6 +112,7 @@ class SCBRIDGE_API USCClipCatalog : public UDataAsset
     GENERATED_BODY()
 public:
     UPROPERTY(BlueprintReadOnly, Category = "SC") TArray<FSCImportedClip> Clips;
+    UPROPERTY() TArray<FSCClipFragment> SoundOnlyFragments;
     /** The vehicle's root rig mesh (the manifest root's, built whether or not it was placed): the skeleton of its clips
      *  without receiving bones (FSCAnimImporter::Finalize); Keep as assets builds them on it. Null without a root rig. */
     UPROPERTY(BlueprintReadOnly, Category = "SC") TObjectPtr<USkeletalMesh> RootMesh;

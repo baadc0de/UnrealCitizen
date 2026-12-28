@@ -147,7 +147,7 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
                 bool bDataDoor = false;
                 for (const USCRigComponent* Rig : Rigs)
                     if (const FSCDoorRecord* R = Rig ? DoorRecords.Find(Rig) : nullptr;
-                        R && R->Door.bValid && Clip.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); }))
+                        R && R->Door.bValid && Clip.BindingFor(Rig))
                     {
                         const bool bSingle = !R->Door.TransitionTag.IsNone();
                         bDataDoor |= HasTag(Fragment, bSingle ? R->Door.TransitionTag : R->Door.OpenTag) && (bSingle || FragmentHasTag(R->Door.CloseTag));
@@ -172,7 +172,7 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
                 for (USCRigComponent* Rig : Rigs)
                 {
                     const auto* Instance = Manifest.Children.FindByPredicate([&](const FSCSceneInstance& I) { return I.EntityName == Rig->OwnerEntity; });
-                    const auto* Binding = Clip.Bindings.FindByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); });
+                    const auto* Binding = Clip.BindingFor(Rig);
                     if (!Binding) continue;
                     TArray<FName> Driven = Joints;
                     if (Driven.IsEmpty())
@@ -389,7 +389,21 @@ int32 ASCVehicle::FindInteraction(FVector Eye, FVector Direction, float Reach, c
                 {
                     Out.Via = TEXT("panel");
                     Out.Reach = PadReach;
-                    Out.bLockControl = AimDoorPanelLock(C, Eye, Direction, PadReach, IsDoorLocked(Index));
+                    int32 Aim = INDEX_NONE;
+                    FString Node;
+                    FName Button;
+                    const bool bAimed = AimPanelButton(Eye, Direction, PadReach, Ignore, Aim, Node, &Button);
+                    // The lock's place is the default picture's: another button that the face shows there counts instead (a
+                    // pad without power is one button all over).
+                    Out.bLockControl = (Button.IsNone() || Button == FName(TEXT("LockDoor")) || Button == FName(TEXT("UnlockDoor"))) &&
+                                       AimDoorPanelLock(C, Eye, Direction, PadReach, IsDoorLocked(Index));
+                    // A light button; every other one is the door's.
+                    if (bAimed && !Out.bLockControl)
+                    {
+                        Out.Pad = DoorPanelLocks.IndexOfByPredicate(
+                            [&](const FSCFloorPanel& P) { return P.Anchor.Get() == C && P.Face == PanelAims[Aim].Face && P.SwitchesLights(Button); });
+                        if (Out.Pad != INDEX_NONE) Out.PadButton = Button;
+                    }
                     return Index;
                 }
             }

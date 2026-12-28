@@ -3,6 +3,7 @@
 // vehicle keeps it (ASCVehicle::Manifest, saved with a prepared level). Split from SCPackageReader.h.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCClipCatalog.h"
 #include "Cargo/SCCargoTypes.h"
 #include "SCInteractionRecords.h"
 #include "SCLadderRecords.h"
@@ -11,6 +12,17 @@
 #include "SCUsableRecords.h"
 #include "SCSceneManifest.generated.h"
 
+/** `ui_bindings[].buttons[]` (cache format 39): a clickable node of the default render, the owner interaction its
+ *  left click sends, and its rectangle in the generated image's pixels. */
+USTRUCT()
+struct FSCUiButton
+{
+    GENERATED_BODY()
+    UPROPERTY() FString Node;
+    UPROPERTY() FName Interaction;
+    UPROPERTY() FBox2D RectPx = FBox2D(ForceInit);
+    UPROPERTY() FString Label; // cache format 43: the button's caption ("Auxiliary"); "" without one
+};
 /** `ui_bindings[].state_images[]` (WP-I1 I1-3): the render of the UI owner in one other state of its interaction state
  *  machine (`StateType` / `State`: the game's names, `DoorOpenState` / `DoorOpened`). */
 USTRUCT()
@@ -23,6 +35,10 @@ struct SCBRIDGE_API FSCUiStateImage
      *  two for a combined one), sorted. */
     UPROPERTY() TArray<FString> States;
     UPROPERTY() FString ImagePath; // normalized package path
+    /** `state_images[].buttons`: the render's own buttons, when they are others than the default render's (a door pad shows
+     *  another light button while the lights are low). Not bOwnButtons: the default render's hold. */
+    UPROPERTY() TArray<FSCUiButton> Buttons;
+    UPROPERTY() bool bOwnButtons = false;
     /** "<StateType>.<State>" for a single-state render (the key a screen face's state images are held by); the sorted
      *  states joined with "+" for a combined one. */
     FString Key() const { return States.Num() > 1 ? FString::Join(States, TEXT("+")) : StateType + TEXT(".") + State; }
@@ -41,17 +57,6 @@ struct SCBRIDGE_API FSCUiHoverImage
     FString StateKey() const { return FString::Join(States, TEXT("+")); }
     /** The key a screen face holds its hover instances by (FSCScreenFace::Hovers). */
     static FString FaceKey(const FString& Node, const FString& StateKey) { return Node + TEXT("|") + StateKey; }
-};
-/** `ui_bindings[].buttons[]` (cache format 39): a clickable node of the default render, the owner interaction its
- *  left click sends, and its rectangle in the generated image's pixels. */
-USTRUCT()
-struct FSCUiButton
-{
-    GENERATED_BODY()
-    UPROPERTY() FString Node;
-    UPROPERTY() FName Interaction;
-    UPROPERTY() FBox2D RectPx = FBox2D(ForceInit);
-    UPROPERTY() FString Label; // cache format 43: the button's caption ("Auxiliary"); "" without one
 };
 /** One transition of a UI state type (FSCUiStateType::Transitions). */
 USTRUCT()
@@ -224,6 +229,8 @@ struct SCBRIDGE_API FSCSceneInstance
     UPROPERTY() TArray<FSCInteractionPoint> InteractionPoints;
     /** Saved (WP-O1-4b-1b-3): a prepared vehicle's seat routes are made from them (FSCSeatRuntime::Setup). */
     UPROPERTY() TOptional<FSCSeatDefinition> Seat;
+    UPROPERTY() TArray<FSCSeatActorIK> SeatActorIKs;
+    UPROPERTY() TArray<FSCSeatJointControl> SeatJointControls;
     TOptional<FSCLadderDefinition> Ladder;
     UPROPERTY() TArray<FSCSeatEntrance> SeatEntrances;
     /** Cache format 39: interactions forwarded to the items of vehicle ports, and the Sendable interactions with tags. */
@@ -266,6 +273,13 @@ struct SCBRIDGE_API FSCProximitySensor
     float ExitDelay = 0;
     TArray<FString> Links; // entity ids of the doors it drives, in the same container
 };
+/** A proved projector cube, in the container's placement frame (CryEngine metres). */
+struct FSCProjectedDecal
+{
+    FMatrix LocalMatrix = FMatrix::Identity;
+    double HalfExtentM = 0;
+    FString MaterialSidecar;
+};
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCInterior
 {
@@ -277,6 +291,7 @@ struct SCBRIDGE_API FSCInterior
     /** WP-A1: `audio_spots[]` / `audio_areas[]` objects verbatim (container-local CryEngine metres); read by FSCAudioScene. */
     TArray<FString> AudioSpotJson, AudioAreaJson;
     UPROPERTY(BlueprintReadOnly) TArray<FSCSceneInstance> Placements;
+    TArray<FSCProjectedDecal> Projectors;
     TArray<FSCProximitySensor> ProximitySensors;
     /** WP-P5: geometry-less interactive entities (`entities[]`) and lift carriages (`lifts[]`). */
     TArray<FSCInteriorEntity> Entities;
@@ -290,6 +305,7 @@ struct SCBRIDGE_API FSCSubmaterial
     UPROPERTY(BlueprintReadOnly) int32 SourceIndex = 0; // Authored material index can be sparse.
     UPROPERTY(BlueprintReadOnly) FString Name;
     UPROPERTY(BlueprintReadOnly) FString ShaderFamily;
+    FName FootSurface;
     UPROPERTY(BlueprintReadOnly) bool bBlended = false;
     // Lossless metadata for WP-U2, including texture roles and authored parameters.
     UPROPERTY(BlueprintReadOnly) FString Json;
@@ -300,9 +316,17 @@ struct SCBRIDGE_API FSCMaterialSet
     GENERATED_BODY()
     UPROPERTY(BlueprintReadOnly) FString Path;
     UPROPERTY(BlueprintReadOnly) TArray<FSCSubmaterial> Submaterials;
+    TArray<FName> CollisionSurfaces; // CryPhysics indices, including materials removed from the render mesh.
+    FName SingleCollisionSurface; // A non-multi-material applies to every authored index.
     UPROPERTY(BlueprintReadOnly) FString ContentHash;
     /** Palette id named by the .mtl's authored `DefaultPalette` attribute; empty when the set authors none. */
     UPROPERTY(BlueprintReadOnly) FString DefaultPaletteId;
+
+    FName CollisionSurface(int32 SourceSlot) const
+    {
+        if (SourceSlot < 0) return NAME_None;
+        return CollisionSurfaces.IsValidIndex(SourceSlot) ? CollisionSurfaces[SourceSlot] : SingleCollisionSurface;
+    }
 };
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCPalette
@@ -378,6 +402,8 @@ struct SCBRIDGE_API FSCSceneManifest
     UPROPERTY(BlueprintReadOnly) TArray<FSCPalette> Palettes;
     UPROPERTY(BlueprintReadOnly) TArray<FSCPaintVariant> Paints;
     UPROPERTY(BlueprintReadOnly) TArray<FSCClipRecord> Clips;
+    // Import staging. The vehicle's clip catalogue keeps these with the prepared level.
+    TArray<FSCClipFragment> SoundOnlyFragments;
     UPROPERTY(BlueprintReadOnly) FSCEngineGlow EngineGlow;
     UPROPERTY() TMap<int32, FSCLightStyleWaveform> LightStyles;
     UPROPERTY(BlueprintReadOnly) FString ContentHash;

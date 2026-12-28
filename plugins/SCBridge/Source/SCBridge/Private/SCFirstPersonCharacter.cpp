@@ -177,7 +177,8 @@ void ASCFirstPersonCharacter::SetVehicleRelativeView(float Yaw, float Pitch)
     const FRotator View = (Base * FRotator(FMath::Clamp(Pitch, -89.f, 89.f), Yaw, 0).Quaternion()).Rotator();
     if (TraversalOwnsMovement())
     {
-        if (Seats) Seats->SetSeatedView(*this, View);
+        if (Ladder && Ladder->OwnsMovement()) Ladder->SetView(*this, View);
+        else if (Seats) Seats->SetSeatedView(*this, View);
         return;
     }
     if (Controller) Controller->SetControlRotation(View);
@@ -621,6 +622,23 @@ FVector ASCFirstPersonCharacter::InteractionOrigin() const
     // Third person: reach from the character's eye (camera joint) along its view, not from the orbit camera.
     return Body && Body->HasBody() && Body->IsThirdPerson() ? Body->HeadLocation() : Camera->GetComponentLocation();
 }
+void ASCFirstPersonCharacter::OnJumped_Implementation()
+{
+    Super::OnJumped_Implementation();
+    if (Body && !bNoclip) Body->PlayJumpTakeoff();
+}
+
+void ASCFirstPersonCharacter::Landed(const FHitResult& Hit)
+{
+    if (Body && JumpCurrentCount > 0 && !bNoclip)
+    {
+        const auto* Movement = GetCharacterMovement();
+        const float Speed = float(GetVelocity().Dot(Movement->GetGravityDirection()) / 100.);
+        Body->PlayJumpLanding(Hit, Speed);
+    }
+    Super::Landed(Hit);
+}
+
 bool ASCFirstPersonCharacter::TraversalOwnsMovement() const
 {
     return (Seats && Seats->OwnsMovement()) || (Ladder && Ladder->OwnsMovement()) || (Usables && Usables->OwnsMovement());
@@ -659,6 +677,7 @@ ESCSeatRole ASCFirstPersonCharacter::GetOccupiedSeatRole() const
 {
     return Seats ? Seats->OccupiedRole() : ESCSeatRole::Unknown;
 }
+FString ASCFirstPersonCharacter::DescribeSeatFeet() const { return Seats ? Seats->DescribeFeet() : FString(); }
 FSCSeatGrantState ASCFirstPersonCharacter::GetSeatGrant() const { return Seats ? Seats->Grant() : FSCSeatGrantState(); }
 uint64 ASCFirstPersonCharacter::GetFocusedSeatId() const { return Seats ? Seats->FocusedSeat(*this) : 0; }
 bool ASCFirstPersonCharacter::IsSeatActive() const { return Seats && Seats->IsActive(); }
@@ -727,6 +746,7 @@ bool ASCFirstPersonCharacter::Interact()
     // The door interaction (a pad, the rig under the crosshair, or the nearest driven joint), logged with how it was found.
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, &Pick);
+    if (!Pick.PadButton.IsNone()) return Vehicle->PressDoorPadButton(Pick.Pad, Pick.PadButton) > 0; // a light button on the door's pad
     // The press resolves its action from the state orders resolve against (strict: one registrar snapshot, which also
     // fences its write; WP-F9 §5 toggles, review r2 finding 4).
     const FString Refusal = Vehicle->ToggleShipDoor(Door, Pick.bLockControl, Vehicle->ShipLinkPlayer(), GetActorLocation());
@@ -898,6 +918,11 @@ void ASCFirstPersonCharacter::SetCrouching(bool bCrouch)
     if (TraversalOwnsMovement()) return;
     if (bCrouch) Crouch(); else UnCrouch();
 }
+void ASCFirstPersonCharacter::Jump()
+{
+    if (Ladder && Ladder->OwnsMovement()) Ladder->Jump(*this);
+    else Super::Jump();
+}
 void ASCFirstPersonCharacter::SetMenuOpen(bool bOpen)
 {
     bOpen = bOpen && SCViewerShell::HasMenu(); // without an application menu (the viewer) F1 opens nothing
@@ -982,8 +1007,20 @@ bool ASCFirstPersonCharacter::HandleAction(ESCFirstPersonAction Action, bool bDo
     // A menu can be opened by its button in a seat, on a ladder and at rest too: there its keys close it as elsewhere.
     const bool bClosesMenu = (bMenuOpen && (Action == A::Menu || Action == A::Close)) || (bTeleportMenuOpen && (Action == A::Teleport || Action == A::Close));
     if (!bClosesMenu && Seats && Seats->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
+    {
+        if (Action <= A::Up)
+        {
+            if (!bDown) Held.Remove(Action);
+            else if (Seats->HasFootControls() && !bMenuOpen && !bTeleportMenuOpen) Held.Add(Action);
+        }
         return true;
-    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back &&
+    }
+    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action == A::Up)
+    {
+        if (bDown && !bMenuOpen && !bTeleportMenuOpen) Jump();
+        return true;
+    }
+    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back && Action != A::Run &&
         Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
     {
         if (!bDown && Held.Remove(Action) && HoldSeconds <= 0) ApplyHeldInput();
@@ -1099,7 +1136,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Ladder && Ladder->OwnsMovement())
     {
         P.Key = TEXT("ladder:active");
-        Add(TEXT("Return to approach"));
+        Add(Ladder->HasStandingApproach() ? TEXT("Return to approach") : TEXT("Let go"));
         P.Hint = TEXT("W / S: Climb");
         return P;
     }
@@ -1180,6 +1217,20 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(Eye, View, InteractReach, this, &Pick);
     if (Door == INDEX_NONE) return P;
+    int32 Aim = INDEX_NONE;
+    FString Node;
+    FVector Button;
+    const bool bButton = Vehicle->AimPanelButton(Eye, View, InteractReach, this, Aim, Node) && Vehicle->PanelButtonWorldPoint(Aim, Node, Button);
+    if (!Pick.PadButton.IsNone())
+    {
+        FString Why;
+        const FString Label = Vehicle->DoorPadButtonLabel(Pick.Pad, Pick.PadButton, Why);
+        P.Key = FString::Printf(TEXT("pad:%d:%s"), Pick.Pad, *Pick.PadButton.ToString());
+        P.Title = TEXT("Lights");
+        Add(Label, Why.IsEmpty(), Why);
+        Pin(bButton ? Button : AimPoint(InteractReach));
+        return P;
+    }
     const bool bOpen = Vehicle->IsDoorOpen(Door), bLocked = Vehicle->IsDoorLocked(Door);
     const ESCShipDoorAction Action = Pick.bLockControl
         ? (bLocked ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
@@ -1189,10 +1240,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     P.Title = Vehicle->ShipDoorLabel(Door); // the Ship Link's name for it (its label, else the door's display name)
     // A pad: the button E presses on its face; else the door's opening (as the Ship Link callouts place it); else where
     // the view meets the door.
-    int32 Aim = INDEX_NONE;
-    FString Node;
-    FVector Button;
-    if (Vehicle->AimPanelButton(Eye, View, InteractReach, this, Aim, Node) && Vehicle->PanelButtonWorldPoint(Aim, Node, Button)) Pin(Button);
+    if (bButton) Pin(Button);
     else if (Vehicle->ShipDoors.IsValidIndex(Door) && Vehicle->ShipDoors[Door].Aperture.IsValid)
         Pin(Vehicle->GetActorTransform().TransformPosition(Vehicle->ShipDoors[Door].Aperture.GetCenter()));
     else Pin(AimPoint(InteractReach));

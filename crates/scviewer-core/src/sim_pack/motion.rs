@@ -1,13 +1,15 @@
 //! Bind a door's authored fragment to its rig and bake the first and last local keys.
 use super::*;
-pub(super) fn clip<'a>(clips: &'a [J], owner: &str, tag: &str) -> Option<&'a J> {
+pub(super) fn clip<'a>(clips: &'a [J], owner: &str, port: &J, tag: &str) -> Option<&'a J> {
+    let port = super::doors::port_key(port);
     clips
         .iter()
         .filter(|c| {
             c["owner_entity"]
                 .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(owner))
+                .is_some_and(|s| super::doors::same_owner(s, owner))
         })
+        .filter(|c| at_port(c, port.as_ref()))
         .filter(|c| {
             arr(&c["fragments"]).iter().any(|f| {
                 arr(&f["frag_tags"])
@@ -17,6 +19,28 @@ pub(super) fn clip<'a>(clips: &'a [J], owner: &str, tag: &str) -> Option<&'a J> 
             })
         })
         .min_by_key(|c| c["name"].as_str())
+}
+/// Whether a clip's receiving ports, when it has any, include `port`.
+fn at_port(c: &J, port: Option<&String>) -> bool {
+    c.get("receiver_port_paths").is_none_or(|paths| {
+        port.is_some_and(|port| arr(paths).iter().any(|path| super::doors::port_key(path).as_ref() == Some(port)))
+    })
+}
+/// Whether a scene entry's clip is one for the instance of `owner` at `port`, bones aside (`doors::Clip::is_for`):
+/// `root` is the scene's root, whose clips play on every part.
+pub(super) fn is_for(c: &J, root: &str, owner: &str, port: &J) -> bool {
+    if c.get("receiver_port_paths").is_some() {
+        return at_port(c, super::doors::port_key(port).as_ref());
+    }
+    let items = items(c, root);
+    items.is_empty() || items.iter().any(|item| super::doors::same_owner(item, owner))
+}
+/// The items that a clip is for: the parts that share it (`receiver_entities`) or its owner; none when it is the vehicle's.
+pub(super) fn items(c: &J, root: &str) -> Vec<String> {
+    if let Some(parts) = c["receiver_entities"].as_array() {
+        return parts.iter().filter_map(|part| part.as_str().map(str::to_owned)).collect();
+    }
+    c["owner_entity"].as_str().filter(|o| !o.is_empty() && !super::doors::same_owner(o, root)).map(str::to_owned).into_iter().collect()
 }
 /// A clip's name (`name`, else `id`).
 pub(super) fn name(c: &J) -> Option<&str> {
@@ -117,6 +141,7 @@ pub(super) fn never_chosen(f: &J) -> bool {
 /// The clips the runtime plays for one fragment and tag on one instance (`ASCVehicle::PlayFragmentAt`): fragments named
 /// `fragment` that carry `tag` (in tags or fragment tags) with a positive option weight, on clips that bind the instance,
 /// never an alias (a fragment naming another existing clip's animation); only the instance's own clips when it has any.
+/// `binds` leaves out another item's clips ([`is_for`]).
 /// The candidates group into options (`guid`, else the fragment itself); of those that share a scope the runtime draws one
 /// by weight from an actor-local stream, which a pack cannot reproduce, so the heaviest option is taken (ties by key, the
 /// runtime's sort order), then the heaviest of those in other scopes. Each clip comes with whether it ends on its last keys (speed >= 0) or its first (played backwards).
@@ -127,14 +152,6 @@ pub(super) fn fragment_play<'a>(
     tag: &str,
     binds: impl Fn(&J) -> bool,
 ) -> Vec<(&'a J, bool)> {
-    let own_path = |p: &str| {
-        let p = p.replace('\\', "/");
-        match p.get(..5) {
-            Some(prefix) if prefix.eq_ignore_ascii_case("Data/") => p[5..].to_ascii_lowercase(),
-            _ => p.to_ascii_lowercase(),
-        }
-    };
-    let target = own_path(owner);
     let names: Vec<&str> = clips.iter().filter_map(name).collect();
     fn animations(f: &J) -> Vec<&str> {
         arr(&f["animations"])
@@ -146,7 +163,7 @@ pub(super) fn fragment_play<'a>(
         let tagged = arr(&f["frag_tags"])
             .iter()
             .chain(arr(&f["tags"]))
-            .any(|v| v.as_str() == Some(tag));
+            .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(tag)));
         let alias = name(c).is_some_and(|n| {
             let anims = animations(f);
             !anims.contains(&n) && anims.iter().any(|a| names.contains(a))
@@ -168,10 +185,7 @@ pub(super) fn fragment_play<'a>(
         })
         .collect();
     let own = |c: &J| {
-        !target.is_empty()
-            && c["owner_entity"]
-                .as_str()
-                .is_some_and(|o| own_path(o) == target)
+        !owner.is_empty() && c["owner_entity"].as_str().is_some_and(|o| super::doors::same_owner(o, owner))
     };
     let only_own = candidates.iter().any(|(c, _)| own(c));
     struct Alternative<'c> {

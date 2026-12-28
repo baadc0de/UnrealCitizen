@@ -1,4 +1,4 @@
-# Reports what each git worktree of this repository holds on disk (AGENTS.md "Building"). Report only: it removes
+# Reports what each git worktree of this repository holds on disk (docs/development/building.md). Report only: it removes
 # nothing; the owner decides what goes.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/worktree_report.ps1             # a table, largest first

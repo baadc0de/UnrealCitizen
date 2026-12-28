@@ -1,4 +1,4 @@
-# The cargo target directory every script of this repository builds into (AGENTS.md "Building"), and the way a
+# The cargo target directory every script of this repository builds into (docs/development/building.md), and the way a
 # script sets environment variables for its own cargo calls.
 #
 #   . "$PSScriptRoot\lib\target.ps1"

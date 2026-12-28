@@ -789,12 +789,13 @@ void FSCPlayerAnimator::PlaceGrip(const FSCAnimatorInput& Input)
         GripNow[I] = Target;
     }
 }
-void FSCPlayerAnimator::SampleAction(const FSCPlayerClip& Clip, float Seconds, float Blend, float PitchDegrees)
+void FSCPlayerAnimator::SampleAction(const FSCPlayerClip& Clip, float Seconds, float Blend, float PitchDegrees, TOptional<FVector> HeadDirection)
 {
     Pose = RefPose;
     Clip.Sample(Seconds, Pose);
     Pose[RootMotion] = RefPose[RootMotion];
     ApplyPitch(PitchDegrees);
+    if (HeadDirection) Layers.TurnHead(*HeadDirection, 1.f, Pose);
     if (ActionBlendPose.Num() == Pose.Num() && Blend < 1.f)
     {
         Scratch = ActionBlendPose;
@@ -812,13 +813,19 @@ FTransform FSCPlayerAnimator::ActionRootDelta(const FSCPlayerClip& Clip, float S
         ParentSpace *= RefPose[Parent];
     return (Start * ParentSpace).Inverse() * (End * ParentSpace);
 }
-FVector FSCPlayerAnimator::ActionLook(const FSCPlayerClip& Clip, float Seconds) const
+FVector FSCPlayerAnimator::ActionLook(const FSCPlayerClip& Clip, float Seconds, float RootRotationReference) const
 {
     const int32 Camera = Kit ? Bone(Kit->CameraBone) : INDEX_NONE;
     if (Camera == INDEX_NONE || !RefPose.IsValidIndex(RootMotion)) return ForwardCS;
     TArray<FTransform> Sampled = RefPose;
     Clip.Sample(Seconds, Sampled);
+    const FQuat Animated = Sampled[RootMotion].GetRotation();
     Sampled[RootMotion] = RefPose[RootMotion];
+    if (RootRotationReference >= 0.f)
+    {
+        const FQuat Neutral = Clip.SampleBone(RootMotion, RootRotationReference, RefPose[RootMotion]).GetRotation();
+        Sampled[RootMotion].SetRotation(Animated * Neutral.Inverse() * RefPose[RootMotion].GetRotation());
+    }
     const FQuat At = FSCPoseLayers::ComponentSpace(Parents, Sampled, Camera).GetRotation(), AtRest = FSCPoseLayers::ComponentSpace(Parents, RefPose, Camera).GetRotation();
     return (At * AtRest.Inverse()).RotateVector(ForwardCS);
 }
