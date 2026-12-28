@@ -1,7 +1,8 @@
-// The seat runtime's choice of a seat's actions for an entrance (WP-P6). The pack writer has the same rule and its own test
-// (crates/scviewer-core/src/interior_data_tests.rs).
+// Seat route admission and collision at the point where walking resumes (WP-P6).
 #include "Misc/AutomationTest.h"
 #include "SCSeatRuntime.h"
+#include "SCFirstPersonCharacter.h"
+#include "SCVehicle.h"
 #include "Components/BoxComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -50,6 +51,28 @@ bool FSCSeatRouteActionsTest::RunTest(const FString&)
     FSCSeatDefinition Elsewhere = Seat(TEXT("Enter"), false);
     Add(Elsewhere, TEXT("Enter"), TEXT("clip")).QueryTags = {TEXT("ship"), TEXT("Enter"), TEXT("ZeroG")};
     TestFalse(TEXT("another entrance's Enter"), FSCSeatRuntime::RouteActions(Elsewhere, Entrance, Actions));
+
+    FSCSeatDefinition Direct = Seat(TEXT("Deploy"), false);
+    Direct.Actions.RemoveAll([](const FSCSeatAction& Action) { return Action.State == TEXT("Retract"); });
+    Entrance.Enter.SkipState = Entrance.Exit.SkipState = TEXT("SkipBoth");
+    TestTrue(TEXT("direct entry and exit need neither rig transition"),
+        FSCSeatRuntime::RouteActions(Direct, Entrance, Actions) && Actions.Num() == 5);
+    Entrance.Exit.SkipState = TEXT("SkipRetract");
+    TestFalse(TEXT("exit still needs Deploy and blocked-exit recovery"), FSCSeatRuntime::RouteActions(Direct, Entrance, Actions));
+    Entrance.Exit.SkipState = TEXT("SkipBoth");
+    Entrance.Enter.SkipState = TEXT("SkipDeploy");
+    TestFalse(TEXT("entry still needs Retract"), FSCSeatRuntime::RouteActions(Direct, Entrance, Actions));
+    Entrance.Enter.SkipState = TEXT("Unrecognized");
+    TestFalse(TEXT("unknown skip state refuses even a seat with all actions"),
+        FSCSeatRuntime::RouteActions(Seat(NAME_None, false), Entrance, Actions));
+
+    Entrance.Enter.SkipState = Entrance.Exit.SkipState = NAME_None;
+    FSCSeatDefinition LookOnly = Seat(TEXT("Idle"), false);
+    LookOnly.bLookOnlyIdle = true;
+    TestTrue(TEXT("an authored look-only Idle can hold Select's body pose"),
+        FSCSeatRuntime::RouteActions(LookOnly, Entrance, Actions) && !Actions.Contains(TEXT("Idle")));
+    LookOnly.Actions.FindByPredicate([](const FSCSeatAction& A) { return A.State == TEXT("Select"); })->Animation = NAME_None;
+    TestFalse(TEXT("a look-only Idle still needs a Select body clip"), FSCSeatRuntime::RouteActions(LookOnly, Entrance, Actions));
     return true;
 }
 
@@ -86,8 +109,8 @@ bool FSCSeatStandingPlaceTest::RunTest(const FString&)
         World->DestroyWorld(false);
     };
     AActor* Owner = World->SpawnActor<AActor>();
-    auto Block = [&](FVector Lo, FVector Hi) {
-        auto* Box = NewObject<UBoxComponent>(Owner);
+    auto Block = [&](FVector Lo, FVector Hi, AActor* Blocker = nullptr) {
+        auto* Box = NewObject<UBoxComponent>(Blocker ? Blocker : Owner);
         Box->SetBoxExtent((Hi - Lo) / 2);
         Box->SetCollisionProfileName(TEXT("BlockAll"));
         Box->SetWorldLocation((Lo + Hi) / 2);
@@ -113,6 +136,97 @@ bool FSCSeatStandingPlaceTest::RunTest(const FString&)
     Ceiling->DestroyComponent();
     Block(FVector(320, -100, 0), FVector(340, 100, 300));
     TestFalse(TEXT("in a wall"), Place(-21, 330).IsSet());
+
+    const FVector Rim(30, 250, 90), Approach(120, 250, 90);
+    Block(FVector(0, 200, 0), FVector(18, 300, 300));
+    auto ExitAtRim = [&] {
+        return FSCSeatRuntime::ExitStandingPlace(*World, Capsule, FCollisionQueryParams::DefaultQueryParam,
+            *Owner, Rim, Approach, 45.f, .7f);
+    };
+    const TOptional<FVector> AtRim = ExitAtRim();
+    TestTrue(TEXT("exit clears a fixed ship rim toward the approach"), AtRim && AtRim->Equals(FVector(64, 250, 90)));
+    Block(FVector(25, 245, 0), FVector(35, 255, 180), World->SpawnActor<AActor>());
+    TestFalse(TEXT("a separate blocking box refuses the exit"), ExitAtRim().IsSet());
+
+    const FVector AtConsole(130, -250, 90), AtDoor(310, -250, 90);
+    Block(FVector(0, -300, 0), FVector(220, -200, 300));
+    auto ExitAtDoor = [&](bool bInteriorGateway) {
+        return FSCSeatRuntime::ExitStandingPlace(*World, Capsule, FCollisionQueryParams::DefaultQueryParam,
+            *Owner, AtConsole, AtDoor, 45.f, .7f, bInteriorGateway);
+    };
+    TestFalse(TEXT("a seat without an interior gateway keeps its local exit"), ExitAtDoor(false).IsSet());
+    const TOptional<FVector> ThroughDoor = ExitAtDoor(true);
+    TestTrue(TEXT("an interior gateway can return to the clear standing approach"), ThroughDoor && ThroughDoor->Equals(AtDoor));
+    Block(FVector(280, -275, 0), FVector(350, -225, 180), World->SpawnActor<AActor>());
+    TestFalse(TEXT("a box at the standing approach refuses the gateway exit"), ExitAtDoor(true).IsSet());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatPointOptionsTest, "SCBridge.Seat.PointOptions", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSeatPointOptionsTest::RunTest(const FString&)
+{
+    FSCSeatRuntime Runtime;
+    USceneComponent* Access = NewObject<USceneComponent>();
+    const FName Pilot(TEXT("Pilot")), Copilot(TEXT("Copilot"));
+    auto Route = [&](USceneComponent* At, int32 Point, FName Interaction) {
+        auto& R = Runtime.Routes.AddDefaulted_GetRef();
+        R.Access = At;
+        R.Point.Index = Point;
+        R.Point.Interactions.AddDefaulted_GetRef().Name = Pilot;
+        R.Point.Interactions.AddDefaulted_GetRef().Name = Copilot;
+        R.Press.Name = Interaction;
+    };
+    Route(Access, 0, Copilot);
+    Route(Access, 1, Pilot);
+    Route(Access, 0, Pilot);
+    Route(NewObject<USceneComponent>(), 0, Pilot);
+    FSCSeatRuntime::FAccessOptions Options = {0, 1, 2, 3};
+    Runtime.KeepPointOptions(0, Options);
+    if (TestEqual(TEXT("only routes on the focused interaction point"), Options.Num(), 2))
+    {
+        TestEqual(TEXT("pilot is the first authored choice"), Options[0], 2);
+        TestEqual(TEXT("copilot is the second authored choice"), Options[1], 0);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatBlockedExitTest, "SCBridge.Seat.ExitBlocked", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSeatBlockedExitTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(false);
+    };
+    ASCVehicle* Ship = World->SpawnActor<ASCVehicle>();
+    ASCFirstPersonCharacter* Character = World->SpawnActor<ASCFirstPersonCharacter>();
+    FSCSeatRuntime Runtime;
+    Runtime.Host = Ship;
+    Runtime.Active = 0;
+    auto& Route = Runtime.Routes.AddDefaulted_GetRef();
+    Route.SeatAnchor = Ship->GetRootComponent();
+    Route.bStaticSocket = true;
+    Route.Entrance.Name = TEXT("fixture");
+    Route.Entrance.Exit.SkipState = TEXT("SkipBoth");
+    Route.Actions.Add(TEXT("Select"));
+
+    // A box moves onto the exit endpoint while the player is leaving.
+    const FVector ExitCentre(250, 0, 100);
+    auto* Box = NewObject<UBoxComponent>(World->SpawnActor<AActor>());
+    Box->SetBoxExtent(FVector(40, 40, 90));
+    Box->SetCollisionProfileName(TEXT("BlockAll"));
+    Box->SetWorldLocation(ExitCentre + FVector(0, 300, 0));
+    Box->RegisterComponentWithWorld(World);
+    TestTrue(TEXT("exit was clear"), FSCSeatRuntime::StandingClear(*Character, ExitCentre));
+    Box->SetWorldLocation(ExitCentre);
+    Character->SetActorLocation(ExitCentre, false, nullptr, ETeleportType::TeleportPhysics);
+    Runtime.Phase = FSCSeatRuntime::EPhase::Exit;
+    AddExpectedMessage(TEXT("SEAT_EXIT_BLOCKED route=fixture"), ELogVerbosity::Display, EAutomationExpectedMessageFlags::Contains, 1);
+    Runtime.FinishExit(*Character, Route);
+    TestTrue(TEXT("the exit returns to Select without a skipped rig transition"), Runtime.Phase == FSCSeatRuntime::EPhase::Select);
+    TestTrue(TEXT("the body returns to the seat socket"), Character->GetActorLocation().Equals(Route.Socket().GetLocation()));
     return true;
 }
 
