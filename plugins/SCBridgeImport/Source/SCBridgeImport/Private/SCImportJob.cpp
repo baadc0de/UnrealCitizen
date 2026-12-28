@@ -839,9 +839,13 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
         // Binding is CPU-only. Static assets with no receiving channels retain the U1/U2 path.
         for (int32 Index = 0; Index < ClipJson.Num(); ++Index)
         {
+            auto& Clip = Vehicle->ClipCatalog->Clips[Index];
+            if (!Clip.ReceiverPort.IsEmpty() && !Manifest.Children.ContainsByPredicate([&](const FSCSceneInstance& Child) {
+                return Child.MeshAsset == Path && SCCargoRecords::PortKey(Child.PortPath) == Clip.ReceiverPort;
+            })) continue;
             FSCClipBinding Binding;
             FString Error;
-            if (!FSCAnimImporter::DeriveBinding(ClipJson[Index], Data, Path, Vehicle->ClipCatalog->Clips[Index], Binding, Error))
+            if (!FSCAnimImporter::DeriveBinding(ClipJson[Index], Data, Path, Clip, Binding, Error))
             {
                 Slot.PrepareWarnings.Emplace(Path, Error);
                 continue;
@@ -1648,6 +1652,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             E.Rig->SetSkeletalMesh(*RigMesh);
             E.Rig->MeshAsset = I.MeshAsset;
             E.Rig->OwnerEntity = I.EntityName;
+            E.Rig->LoadoutPort = SCCargoRecords::PortKey(I.PortPath);
             if (!I.ScopeContext.IsEmpty()) E.Rig->ScopeContext = FName(*I.ScopeContext);
             // C2 fixes: the door data of the instance that carries the rig (its spawn state, fragment tags, port links).
             if (I.Door.bValid || !I.ItemPortLinks.IsEmpty()) V->DoorRecords.Add(E.Rig, {I.Door, I.ItemPortLinks});

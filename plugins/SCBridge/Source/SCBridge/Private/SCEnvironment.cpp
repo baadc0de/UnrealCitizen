@@ -35,7 +35,7 @@ TArray<USCRigComponent*> FSCEnvironment::ClipRigs(const ASCVehicle* Vehicle, int
     if (!Vehicle || !Vehicle->ClipCatalog || !Vehicle->ClipCatalog->Clips.IsValidIndex(ClipIndex)) return Bound;
     const FSCImportedClip& Clip = Vehicle->ClipCatalog->Clips[ClipIndex];
     for (USCRigComponent* Rig : Vehicle->Rigs)
-        if (Rig && Clip.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); }))
+        if (Clip.BindingFor(Rig))
         {
             Bound.Add(Rig);
             if (!Clip.Owner.IsEmpty() && FSCImportedClip::SameOwner(Rig->OwnerEntity, Clip.Owner)) Owned.Add(Rig);

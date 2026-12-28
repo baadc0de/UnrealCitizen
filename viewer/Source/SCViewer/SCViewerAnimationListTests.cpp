@@ -78,6 +78,14 @@ bool FSCViewerAnimationListTest::RunTest(const FString&)
     Model.Filter(ESCAnimationPage::Lights, TEXT("aux"), Rows);
     if (!TestEqual(TEXT("authored light state with heading"), Rows.Num(), 2)) return false;
     TestEqual(TEXT("light state key"), Rows[1]->Tag, FName(TEXT("auxiliary")));
+    Clips[2].ReceiverPort = TEXT("wing/left");
+    Clips[3].ReceiverPort = TEXT("wing/right");
+    Clips[3].Bindings[0].Mesh = Clips[2].Bindings[0].Mesh;
+    Model.Build(Clips, {}, TEXT("ship"));
+    Model.Filter(ESCAnimationPage::Fragments, TEXT("Open Alpha"), Rows);
+    if (TestEqual(TEXT("same mesh at two ports has two fragment rows"), Rows.Num(), 3))
+        TestTrue(TEXT("fragment rows identify the receiving ports"), Rows[1]->Name.EndsWith(TEXT("wing/left")) &&
+            Rows[2]->Name.EndsWith(TEXT("wing/right")));
     Model.Build({}, {}, TEXT("Other ship"));
     Model.Filter(ESCAnimationPage::Clips, TEXT(""), Rows);
     TestTrue(TEXT("replacement clears the model"), Rows.IsEmpty());

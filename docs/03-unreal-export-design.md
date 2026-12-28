@@ -276,7 +276,14 @@ material file it has the game's, `palette/default`). Every other part and the in
 engine glow, which `controls.engine_glow` names on the parts' own material files, is on the same slot of a
 paint's file, and a slot that any paint draws translucent is split from the Nanite mesh. Contract: `decomposed-export-contract.md`, "Material Sidecars".
 
-Child controllers use scoped clip IDs and fragment animation references; raw
+Independent loadout clips carry the receiving item-port path. The importer binds
+the clip to that port's mesh and playback addresses the port's rig instance.
+The catalogue and animation panel display the item's action with its rig and port.
+Shared hull, gear and dashboard actions keep shared IDs. `/animation` with
+`op: "pose"` and an `owner` filter reports the matching rigs' local bone positions
+in centimetres and rotations as XYZW quaternions.
+
+Child controllers use scoped clip IDs and fragment animation references. Raw
 interior geometry can acquire a controller through an unambiguous exact DataCore
 geometry relationship. Animated CGA interior meshes retain their NMC receiving
 hierarchy without pre-baking those transforms; static CGF interiors keep their

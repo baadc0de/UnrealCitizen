@@ -360,6 +360,19 @@ fn live_clip_catalogue_matches_scene_and_persists() {
                     assert_eq!(label, clip.display_name);
                 }
             }
+            if entity == "AEGS_Gladius" {
+                for owner in ["POWR_AEGS_S01_Regulus_SCItem", "JDRV_TARS_S01_Explorer_SCItem"] {
+                    let item = scene["children"].as_array().unwrap().iter()
+                        .find(|child| child["entity_name"] == owner).unwrap();
+                    let clip = fresh.clips.iter()
+                        .find(|clip| clip.owner_entity == owner && clip.id.ends_with("__open")).unwrap();
+                    let entry = exported.iter().find(|entry| entry["name"] == clip.id).unwrap();
+                    assert_eq!(entry["owner_entity"], owner);
+                    assert_eq!(entry["receiver_port_path"], item["port_path"]);
+                    assert_eq!(entry["sources"].as_array().unwrap().len(), 1);
+                }
+                assert!(fresh.clips.iter().any(|clip| clip.id == "landing_gear_extend" && clip.contributors.len() > 1));
+            }
         }
     }
     let no_geometry = session.loaded().unwrap().index.with_dependent(|_, idx| {

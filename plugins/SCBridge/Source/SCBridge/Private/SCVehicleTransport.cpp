@@ -14,6 +14,13 @@ bool FSCImportedClip::SameOwner(const FString& A, const FString& B)
     return A.Equals(B, ESearchCase::IgnoreCase) || ArchivePath(A).Equals(ArchivePath(B), ESearchCase::IgnoreCase);
 }
 
+const FSCClipBinding* FSCImportedClip::BindingFor(const USCRigComponent* Rig) const
+{
+    if (!Rig || (!ReceiverPort.IsEmpty() && ReceiverPort != Rig->LoadoutPort)) return nullptr;
+    const USkeletalMesh* Mesh = Rig->GetSkeletalMeshAsset();
+    return Mesh ? Bindings.FindByPredicate([Mesh](const FSCClipBinding& B) { return B.Mesh == Mesh; }) : nullptr;
+}
+
 namespace
 {
 bool ValidRate(ESCClipLoop Loop, float Speed)

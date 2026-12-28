@@ -9,6 +9,7 @@ namespace
 {
 bool SharesReceiver(const FSCImportedClip& A, const FSCImportedClip& B)
 {
+    if (!A.ReceiverPort.IsEmpty() && !B.ReceiverPort.IsEmpty() && A.ReceiverPort != B.ReceiverPort) return false;
     return A.Bindings.ContainsByPredicate([&](const FSCClipBinding& X) {
         return X.Mesh && B.Bindings.ContainsByPredicate([&](const FSCClipBinding& Y) { return X.Mesh == Y.Mesh; });
     });
@@ -43,7 +44,9 @@ void DistinguishReceivers(TArray<FSCViewerAnimationList::FItem>& Rows, TConstArr
         {
             auto Row = MakeShared<FSCViewerAnimationList::FRow>(*Rows[Items[I]]);
             const FName* Joint = Joints[I].FindByPredicate([&](FName Name) { return Uses.FindRef(Name) == 1; });
-            const FString Receiver = Joint ? Joint->ToString().Replace(TEXT("_"), TEXT(" ")) : FString::Printf(TEXT("#%d"), Row->Index);
+            FString Receiver = Clips[Row->Index].ReceiverPort;
+            if (Receiver.IsEmpty())
+                Receiver = Joint ? Joint->ToString().Replace(TEXT("_"), TEXT(" ")) : FString::Printf(TEXT("#%d"), Row->Index);
             Row->Name += TEXT("  ·  ") + Receiver;
             Row->Search += TEXT(" ") + Receiver;
             Rows[Items[I]] = Row;

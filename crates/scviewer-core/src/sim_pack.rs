@@ -367,11 +367,12 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         let open_tag = door["transition_tag"]
             .as_str()
             .or(door["open_tag"].as_str());
+        let port = &record["port_path"];
         let close_tag = door["close_tag"]
             .as_str()
-            .or_else(|| motion::clip(self.clips, owner, "Close").map(|_| "Close"));
+            .or_else(|| motion::clip(self.clips, owner, port, "Close").map(|_| "Close"));
         let clip = if door.is_object() || close_tag.is_some() {
-            motion::clip(self.clips, owner, open_tag.unwrap_or("Open"))
+            motion::clip(self.clips, owner, port, open_tag.unwrap_or("Open"))
         } else {
             None
         };
@@ -392,7 +393,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         // One reversible clip can carry both Open and Close: the game closes it by playing it backwards to its first frame.
         let close_clip = if door["transition_tag"].is_null() {
             close_tag
-                .and_then(|tag| motion::clip(self.clips, owner, tag))
+                .and_then(|tag| motion::clip(self.clips, owner, port, tag))
                 .filter(|c| !clip.is_some_and(|open| std::ptr::eq(open, *c)))
         } else {
             None
@@ -680,9 +681,10 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         let carrying = self.attached_collision(scene, name)?;
         for (id, record, owner) in instances(scene) {
             let door = &record["door"];
+            let port = &record["port_path"];
             let open_tag = door["transition_tag"].as_str().or(door["open_tag"].as_str());
-            let close_tag = door["close_tag"].as_str().or_else(|| motion::clip(self.clips, &owner, "Close").map(|_| "Close"));
-            let clip = (door.is_object() || close_tag.is_some()).then(|| motion::clip(self.clips, &owner, open_tag.unwrap_or("Open"))).flatten();
+            let close_tag = door["close_tag"].as_str().or_else(|| motion::clip(self.clips, &owner, port, "Close").map(|_| "Close"));
+            let clip = (door.is_object() || close_tag.is_some()).then(|| motion::clip(self.clips, &owner, port, open_tag.unwrap_or("Open"))).flatten();
             let aperture = door.is_object() || clip.is_some();
             let mut rig_index = usize::MAX;
             if let Some(path) = record["mesh_asset"].as_str() {
@@ -712,6 +714,7 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                 let rig = doors::Rig {
                     id: id.clone(),
                     owner: owner.clone(),
+                    loadout_port: doors::port_key(port),
                     mesh: path.to_owned(),
                     context: record["scope_context"].as_str().unwrap_or("Self").to_owned(),
                     nodes,

@@ -83,6 +83,7 @@ pub(crate) struct Clip {
     pub entry: usize,
     pub name: String,
     pub owner: String,
+    receiver_port: Option<String>,
     pub fps: u32,
     pub last_frame: u32,
     pub frags: Vec<Frag>,
@@ -128,6 +129,7 @@ pub(crate) struct Rig {
     pub id: String,
     /// `OwnerEntity`: the child's entity name, a placement's geometry path, the root's name.
     pub owner: String,
+    pub loadout_port: Option<String>,
     pub mesh: String,
     /// The character it is for the ship's controller: its `scope_context` (a landing gear leg), else `Self`.
     pub context: String,
@@ -146,6 +148,20 @@ fn own_path(p: &str) -> String {
     match p.get(..5) {
         Some(prefix) if prefix.eq_ignore_ascii_case("Data/") => p[5..].to_ascii_lowercase(),
         _ => p.to_ascii_lowercase(),
+    }
+}
+
+/// The same port key the runtime's clip importer and scene instance use.
+pub(super) fn port_key(path: &J) -> Option<String> {
+    let segments = path.as_array()?;
+    if segments.is_empty() { return None; }
+    let segments: Vec<_> = segments.iter().map(|v| v.as_str().filter(|s| !s.is_empty() && !s.contains('/'))).collect::<Option<_>>()?;
+    Some(segments.join("/").to_ascii_lowercase())
+}
+
+impl Clip {
+    fn plays_on(&self, rig: &Rig) -> bool {
+        self.receiver_port.as_ref().is_none_or(|port| rig.loadout_port.as_ref() == Some(port))
     }
 }
 /// The importer's `Validate` of one channel's keys (`SCAnimImporter.cpp:217`): as many key times as values when any,
@@ -208,6 +224,10 @@ impl Catalog {
         let name = entry["name"].as_str().or(entry["id"].as_str()).or(side["name"].as_str())?.to_owned();
         // `Clip.Owner`: the sidecar's `owner_entity`, else the root entity's name (`SCImportJob.cpp`, `FSCAnimImporter::Read`).
         let owner = side["owner_entity"].as_str().filter(|o| !o.is_empty()).unwrap_or(root).to_owned();
+        let receiver_port = match side.get("receiver_port_path") {
+            Some(path) => Some(port_key(path)?),
+            None => None,
+        };
         let frag_source = if side["fragments"].is_array() { &side["fragments"] } else { &entry["fragments"] };
         let frags = arr(frag_source)
             .iter()
@@ -283,7 +303,7 @@ impl Catalog {
                 });
             }
         }
-        Some(Clip { entry: 0, name, owner, fps, last_frame, frags, channels, cyclic: super::motion::cyclic(side) })
+        Some(Clip { entry: 0, name, owner, receiver_port, fps, last_frame, frags, channels, cyclic: super::motion::cyclic(side) })
     }
     /// The variant of a clip's bucket a receiving node binds: the one `ProvenanceScore` ranks first (the exact node name,
     /// then the rig's mesh path; ties to the smaller `path/name`).
@@ -305,6 +325,7 @@ impl Catalog {
     pub fn binding(&self, clip: usize, rig: &Rig) -> Vec<Track> {
         let c = &self.clips[clip];
         let mut out = vec![];
+        if !c.plays_on(rig) { return out; }
         for (i, node) in rig.nodes.iter().enumerate() {
             let Some(best) = Self::selected(c, rig, node).filter(|ch| rig.animate[i] && ch.keyed) else { continue };
             if !best.valid {
@@ -318,6 +339,7 @@ impl Catalog {
     /// valid needs no ranking).
     pub fn binds(&self, clip: usize, rig: &Rig) -> bool {
         let c = &self.clips[clip];
+        if !c.plays_on(rig) { return false; }
         let mut any = false;
         for (i, node) in rig.nodes.iter().enumerate().filter(|(i, _)| rig.animate[*i]) {
             let Some(variants) = c.channels.get(&super::motion::bucket(node)) else { continue };
