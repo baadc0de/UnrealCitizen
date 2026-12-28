@@ -181,7 +181,7 @@ follows the resulting pedal pose.
 A seat with fixed footrests keeps their authored positions. Ship and ground-vehicle
 movement are handled separately from the cockpit preview.
 
-Use a freshly exported player kit for the skeleton's limb definitions.
+The player kit carries the skeleton's limb definitions into the prepared player level.
 `sc.Seat.Feet` prints the ankle or heel contact error in centimetres. For pedals
 that rotate about one axis, it also prints the current and authored rest angles
 relative to the rig reference pose.
