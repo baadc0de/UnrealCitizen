@@ -414,6 +414,16 @@ pub(super) fn conflicts(a: &[String], b: &[String]) -> bool {
     a.is_empty() || b.is_empty() || a.iter().any(|s| b.iter().any(|t| ci(s, t)))
 }
 
+/// A recorded door with one clip per action replaces the preceding action on the same scopes.
+fn replaces_door_scope(rig: &Rig, open: Option<&Call>, close: Option<&Call>) -> bool {
+    let (Some(open), Some(close)) = (open, close) else { return false };
+    let ([open], [close]) = (open.options.as_slice(), close.options.as_slice()) else { return false };
+    let contains = |a: &[String], b: &[String]| b.iter().all(|scope| a.iter().any(|s| ci(s, scope)));
+    rig.door.is_some()
+        && open.clips.len() == 1 && close.clips.len() == 1
+        && !open.scopes.is_empty() && contains(&open.scopes, &close.scopes) && contains(&close.scopes, &open.scopes)
+}
+
 /// `⌈60 × last ÷ (fps × |rate|)⌉`, exact from the binary32 rate (WP-F8 §3.2, row F8-1's door rule): 0 for a zero-length
 /// clip at any rate; `None` for a rate of zero or one that is not finite (refused by name before, [`check_rates`]) and
 /// for a duration beyond `u64` (a rate so slow the bound refuses it anyway).
@@ -1048,15 +1058,13 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
             (rigs[p.ri].id.clone(), Bake { open, closed })
         })
         .collect();
-    // Both endpoints key the same channels of the bones that pose the aperture's collision (review round 2, Terra finding
-    // 5; implementation note i18). The runtime holds a finished playback (`EvaluateClips` layers held entries by start
-    // order), so a collision channel one endpoint keys and the other leaves keeps whatever the door's history left there:
-    // after a close and an open it is not the open bake's bind-pose value. One aperture's two endpoints cannot carry that;
-    // refused by name (a reversed, reversible, inert or closeless door bakes both endpoints from the same clips). The bones
-    // are the unit's, which include the chains that carry collision hung on another instance (review round 4, Astra
-    // finding 1).
+    // A replacement on the same scopes samples missing channels from the bind pose. Other pairs can hold a channel
+    // from a previous action, so both calls must key the same collision channels for one aperture to represent them.
     for p in per.iter().filter(|p| p.mode == CloseMode::Forward) {
         let rig = &rigs[p.ri];
+        if replaces_door_scope(rig, p.open.as_ref(), p.close.as_ref()) {
+            continue;
+        }
         let bones = unit.bones.get(&p.ri).cloned().unwrap_or_default();
         let bake = &bakes[&rig.id];
         let keyed = |ends: &[(usize, bool)]| -> BTreeSet<(String, u8)> {
