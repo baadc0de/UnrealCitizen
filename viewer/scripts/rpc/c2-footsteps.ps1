@@ -102,6 +102,7 @@ function WaitLift([int]$Stop, [string]$State = 'Open') {
 [void](C 'sc.Audio.Unfocused 1')
 [void](C 'sc.Audio.Ambience 0')
 [void](C 'sc.Audio.Stop')
+[void](C 'sc.Audio.Log 1')
 [void](C 'sc.Footsteps.Log 2')
 try {
     C 'sc.Audio.Record start 240'
@@ -152,6 +153,7 @@ try {
 
     ToHold
     [void](C 'sc.Footsteps.Log 0')
+    [void](C 'sc.Audio.Log 0')
     Mark 'profile_near'
     [void](C 'sc.Footsteps.Profile start')
     Walk 3
@@ -164,6 +166,7 @@ try {
     C 'sc.Footsteps.Profile stop'
     [void](C 'sc.Footsteps.ListenerDistance -1')
     [void](C 'sc.Footsteps.Log 2')
+    [void](C 'sc.Audio.Log 1')
 
     Mark 'ladder_mount'
     $climbing = MountLadder
@@ -235,6 +238,7 @@ try {
     [void](C 'sc.Footsteps.ActorSpeedOverride -1')
     [void](C 'sc.Footsteps.ListenerDistance -1')
     [void](C 'sc.Footsteps.Log 0')
+    [void](C 'sc.Audio.Log 0')
     C "sc.Audio.Record stop `"$Out/c2-footsteps.wav`""
     $marks | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath "$Out/marks.json"
     $utc | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath "$Out/marks-utc.json"
