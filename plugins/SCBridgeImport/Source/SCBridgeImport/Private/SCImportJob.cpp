@@ -1889,6 +1889,17 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             E.Rig->ResetPose();
             RigSeconds += FPlatformTime::Seconds() - RigStart;
         }
+        // What the part adds to the vehicle's physics grid moves with it (with its joint, when it is a rig).
+        if (E.Mesh && Options.bBuildCollision)
+            for (const FSCDerivedMesh::FGridVolume& Volume : E.Mesh->GridVolumes)
+            {
+                const bool bJoint = E.Rig && E.Mesh->RigNodes.IsValidIndex(Volume.Node);
+                const FMatrix ToJoint = bJoint ? FMatrix(FSCMeshes::Transform(E.Mesh->RigNodes[Volume.Node].World).Inverse()) : FMatrix::Identity;
+                FSCGridVolume& Added = V->GridVolumes.AddDefaulted_GetRef();
+                Added.Part = bJoint ? static_cast<USceneComponent*>(E.Rig) : E.Anchor;
+                if (bJoint) Added.Joint = FSCSkeletonBuilder::BoneName(*E.Mesh, Volume.Node);
+                for (const FVector& P : Volume.Triangles) Added.Bounds += Added.Triangles.Add_GetRef(FVector(ToJoint.TransformPosition(P)));
+            }
         // An asset can carry game colliders without render triangles (collider-only geometry): still assembled.
         if (const auto* Variants = Meshes.Find(I.MeshAsset);
             Variants && E.Mesh && (E.Mesh->bHasGeometry || !GamePhysicsVariants.FindRef(I.MeshAsset).IsEmpty()))
@@ -2073,7 +2084,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                             return NewAnchor(Name + TEXT("_LightAnchor"), E.Anchor, FSCMeshes::Transform(Node.Value));
                 return nullptr;
             },
-            Result.Warnings);
+            Result.Warnings, false, Options.bEnvironment);
         LightSeconds += FPlatformTime::Seconds() - LightStart;
         return E;
     };
@@ -2289,7 +2300,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         }
         const int32 LightsBefore = V->LightStates.Num();
         FSCLightImporter::Build(
-            *Source, Interior.Container, V, Container, [](const FString&) -> USceneComponent* { return nullptr; }, Result.Warnings, bHelper);
+            *Source, Interior.Container, V, Container, [](const FString&) -> USceneComponent* { return nullptr; }, Result.Warnings,
+            bHelper, Options.bEnvironment);
         for (int32 L = LightsBefore; L < V->LightStates.Num(); ++L) V->LightStates[L].Interior = InteriorIndex; // group ids are per container
         PlacingInterior = InteriorIndex; // the interior Place() runs for (button panels keep it)
         ON_SCOPE_EXIT { PlacingInterior = INDEX_NONE; };
@@ -2503,7 +2515,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     Result.ScreenDarkSlots = ScreenDarkSlots; Result.ScreenAmbiguousSlots = ScreenAmbiguousSlots;
     UE_LOG(LogSCImport, Display, TEXT("PAINTS variants=%d slots=%d"), Manifest.Paints.Num(), V->PaintSlots.Num());
     UE_LOG(LogSCImport, Display, TEXT("LIGHTS components=%d"), V->Lights.Num());
-    UE_LOG(LogSCImport, Display, TEXT("PHYSICS_GRID triangles=%d hull_colliders=%d"), V->PhysicsGridTriangles.Num() / 3, V->HullColliders.Num());
+    UE_LOG(LogSCImport, Display, TEXT("PHYSICS_GRID triangles=%d part_volumes=%d hull_colliders=%d"), V->PhysicsGridTriangles.Num() / 3, V->GridVolumes.Num(), V->HullColliders.Num());
     if (FEntity* Ship = Entities.Find(Manifest.Root.EntityName))
         for (const FSCEntrance& Entrance : Manifest.Entrances)
         {

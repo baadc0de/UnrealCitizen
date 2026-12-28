@@ -23,6 +23,24 @@ const FName SlideStop[2] = {TEXT("slide_stop_left"), TEXT("slide_stop_right")};
 const FName LookAround[2] = {TEXT("look_left"), TEXT("look_right")};
 const FName MountJump[2] = {TEXT("mount_jump_left"), TEXT("mount_jump_right")};
 const FName MountFall[2] = {TEXT("mount_fall_left"), TEXT("mount_fall_right")};
+// A middle deck's sides, named from the climber, in the order in which the client tries them.
+const FName MiddleSides[] = {TEXT("Left"), TEXT("Right"), TEXT("Front")};
+const FVector MiddleOutward[] = {FVector(0, 1, 0), FVector(0, -1, 0), FVector(1, 0, 0)}; // in the ladder's frame
+const FName MountMiddle[][2] = {
+    {TEXT("mount_left_left"), TEXT("mount_left_right")},
+    {TEXT("mount_right_left"), TEXT("mount_right_right")},
+    {TEXT("mount_front_left"), TEXT("mount_front_right")}
+};
+const FName DismountMiddle[][2] = {
+    {TEXT("dismount_mid_left_left"), TEXT("dismount_mid_left_right")},
+    {TEXT("dismount_mid_right_left"), TEXT("dismount_mid_right_right")}
+};
+// cm: a record counts a middle deck's height in the client's rungs (pl_ladder.distanceBetweenRungs,
+// StarCitizen.exe 4.10.201.48085 sub_145be1fc0), whatever spacing the mesh has.
+constexpr float RecordRung = 25.f;
+// Middle decks are for a climber on the ladder's +X side.
+constexpr float MiddleFacing = -1.f;
+
 const FName DismountTop[3][2] = {
     {TEXT("dismount_back_left"), TEXT("dismount_back_right")},
     {TEXT("dismount_left_left"), TEXT("dismount_left_right")},
@@ -32,6 +50,20 @@ const FName DismountTop[3][2] = {
 bool Faces(const FVector& A, const FVector& B, float Degrees)
 {
     return Degrees <= 0.f || FVector::DotProduct(A, B) >= FMath::Cos(FMath::DegreesToRadians(Degrees));
+}
+
+bool AtMiddleDeck(FName State)
+{
+    for (const auto& Feet : MountMiddle) if (State == Feet[0] || State == Feet[1]) return true;
+    for (const auto& Feet : DismountMiddle) if (State == Feet[0] || State == Feet[1]) return true;
+    return false;
+}
+
+/** The contact (half a climb cycle apart) at the rung nearest to a height, or at the rung below that one, or above. */
+float ContactAt(float Height, const FSCLadderDefinition& Ladder, float Cycle, bool bAbove = false)
+{
+    const float Rung = Cycle / Ladder.TravelInRungs, Step = Cycle * .5f;
+    return bAbove ? FMath::CeilToFloat((Height - Rung * .5f) / Step) * Step : FMath::FloorToFloat((Height + Rung * .5f) / Step) * Step;
 }
 
 bool RightFoot(float Height, float Cycle)
@@ -77,6 +109,17 @@ FTransform ActionMotion(const ASCFirstPersonCharacter& Character, const FSCPlaye
     const FTransform& BodyOffset)
 {
     return BodyOffset.Inverse() * Character.Body->GetAnimator().ActionRootDelta(Clip, Seconds) * BodyOffset;
+}
+
+/** The body Clock seconds into an action that starts at From and ends at To. PositionAdjust takes up what the clip's own travel leaves. */
+FTransform AlignedAction(const ASCFirstPersonCharacter& Character, const FSCPlayerClip& Clip, const FSCLadderAction& Motion,
+    const FTransform& From, const FTransform& To, const FTransform& BodyOffset, float Clock)
+{
+    const FTransform Align = ActionMotion(Character, Clip, Clip.Duration, BodyOffset).Inverse() * To;
+    const float Adjust = Motion.PositionAdjust > 0.f ? FMath::Min(Clock / Motion.PositionAdjust, 1.f) : 1.f;
+    FTransform Warped;
+    Warped.Blend(From, Align, Adjust);
+    return ActionMotion(Character, Clip, FMath::Min(Clock * Motion.Speed, Clip.Duration), BodyOffset) * Warped;
 }
 }
 
@@ -124,6 +167,7 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
             const double Top = Data.Height * 100.0;
             if (bGround)
             {
+                const double Others = BestDistance;
                 for (const bool bTop : {false, true})
                 {
                     const auto& Params = bTop ? Data.Top : Data.Bottom;
@@ -131,6 +175,14 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
                     Consider(bTop ? EEntry::Top : EEntry::Bottom, Local.X <= 0 ? 1.f : -1.f,
                         FVector(Params.RadiusOffset * 100.f, 0, bTop ? Top : 0), Radius * 100,
                         Params.FacingAngle, Params.ApproachAngle, 0);
+                }
+                if (BestDistance < Others) continue; // an end comes before a middle deck (sub_145bef4d0)
+                const int32 Middle = FindMiddleEntry(Character, Ladder, Local, Frame.InverseTransformVectorNoScale(Forward),
+                    bAutomatic ? Frame.InverseTransformVectorNoScale(Input) : FVector::ZeroVector);
+                if (const double Distance = Local.SizeSquared2D(); Middle != INDEX_NONE && Distance < BestDistance)
+                {
+                    Best = {I, Vehicle, EEntry::Middle, MiddleFacing, 0.f, Middle};
+                    BestDistance = Distance;
                 }
             }
             else if (Local.Z > Data.StopBottom * 100.0 && Local.Z < Top &&
@@ -144,7 +196,31 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
             }
         }
     }
+    if (!bAutomatic && Best.Entry == EEntry::Middle && Character.AimsAtInteraction()) return {};
     return Best;
+}
+
+int32 FSCLadderRuntime::FindMiddleEntry(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder,
+    const FVector& Feet, const FVector& Forward, const FVector& Input) const
+{
+    // StarCitizen.exe 4.10.201.48085 sub_145be1fc0: feet within a rung of the entry point and within its radius, the player
+    // within the approach angle of the entry's outward direction, and the point within the facing angle of his view.
+    const auto& Entries = Ladder.Data.MidEntries;
+    const FVector Look = Forward.GetSafeNormal2D(), Walk = Input.GetSafeNormal2D();
+    for (int32 Side = 0; Side < UE_ARRAY_COUNT(MiddleSides); ++Side)
+        for (int32 I = 0; I < Entries.Num(); ++I)
+        {
+            const FSCLadderMidEntry& Entry = Entries[I];
+            if (Entry.Direction != MiddleSides[Side] || FMath::Abs(Feet.Z - Entry.Rung * RecordRung) > RecordRung) continue;
+            const FVector Away = Feet + MiddleOutward[Side] * (Entry.RadiusOffset * 100.f);
+            const FVector From = Away.GetSafeNormal2D();
+            if (From.IsZero() || Away.Size2D() > Entry.Radius * 100.f || !Faces(From, MiddleOutward[Side], Entry.ApproachAngle) ||
+                !Faces(Look, -From, Entry.FacingAngle) || (!Walk.IsZero() && !Faces(Walk, -From, Entry.FacingAngle))) continue;
+            float At = 0.f;
+            FName Mount;
+            if (FindMiddleContact(Character, Ladder, Entry, At, Mount)) return I;
+        }
+    return INDEX_NONE;
 }
 
 bool FSCLadderRuntime::HaveClips(ASCFirstPersonCharacter& Character, const FSCLadderDefinition& Data)
@@ -216,6 +292,134 @@ bool FSCLadderRuntime::TopPathBlocked(const ASCFirstPersonCharacter& Character, 
         PathBlocked(Character, Ladder, Contact, Mouth, true);
 }
 
+const FSCPlayerClip* FSCLadderRuntime::LoadedClip(const ASCFirstPersonCharacter& Character, const FSCLadderDefinition& Data, FName State) const
+{
+    const FSCLadderAction* Motion = Data.Actions.Find(State);
+    const auto* Clip = Motion && Kit.Get() == Character.Body->GetKit() ? Clips.Find(Motion->Clip) : nullptr;
+    return Clip ? Clip->Get() : nullptr;
+}
+
+float FSCLadderRuntime::ClimbCycle(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder) const
+{
+    if (Ladder.Rungs.Pitch > 0.f) return Ladder.Rungs.Pitch * Ladder.Data.TravelInRungs;
+    const FSCPlayerClip* Loop = LoadedClip(Character, Ladder.Data, Climb);
+    return Loop ? float(ActionMotion(Character, *Loop, Loop->Duration, LadderBodyOffset(Character)).GetLocation().Z) : 0.f;
+}
+
+bool FSCLadderRuntime::ActionBlocked(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder,
+    const FSCLadderAction& Motion, const FTransform& From, const FTransform& To, const FTransform& BodyOffset, double Deck) const
+{
+    const FSCPlayerClip& Clip = *Clips.FindChecked(Motion.Clip);
+    const double Spacing = Character.GetCapsuleComponent()->GetScaledCapsuleRadius() * .5;
+    const int32 Last = FMath::Max(1, FMath::CeilToInt(Clip.Duration * Clip.Fps));
+    FVector At = From.GetLocation();
+    for (int32 Frame = 1; Frame <= Last; ++Frame)
+    {
+        const float Clock = Clip.Duration / Motion.Speed * Frame / Last;
+        const FVector Next = AlignedAction(Character, Clip, Motion, From, To, BodyOffset, Clock).GetLocation();
+        if (Frame < Last && FVector::Dist(At, Next) < Spacing) continue;
+        if (PathBlocked(Character, Ladder, At, Next, true, Deck)) return true;
+        At = Next;
+    }
+    return false;
+}
+
+bool FSCLadderRuntime::FindMiddleContact(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder,
+    const FSCLadderMidEntry& Entry, float& At, FName& Mount) const
+{
+    const auto& Data = Ladder.Data;
+    const FTransform Offset = LadderBodyOffset(Character), From = Character.GetActorTransform();
+    const double Deck = From.GetLocation().Z - Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    const auto& Feet = MountMiddle[MakeArrayView(MiddleSides).Find(Entry.Direction)];
+    const float Loop = ClimbCycle(Character, Ladder);
+    const FSCPlayerClip* Clip = LoadedClip(Character, Data, Feet[0]);
+    if (!Clip || Loop <= 0.f)
+    {
+        // Before the clip arrives the prompt can still check the level part of the way.
+        FVector Over = ClimbingFrame(Ladder, Entry.Rung * RecordRung, MiddleFacing, Offset).GetLocation();
+        Over.Z = From.GetLocation().Z;
+        return Data.Actions.Contains(Feet[0]) && !PathBlocked(Character, Ladder, From.GetLocation(), Over, true, Deck);
+    }
+    // The clip decides how far the body goes down from the deck, and the rungs where it ends. In front a foot still stands on
+    // the deck while PositionAdjust works, and a contact below the clip's end would pull it into the floor. The client counts
+    // whole steps instead (sub_1459d0510): one step (0.5 m) lower in front.
+    At = ContactAt(Entry.Rung * RecordRung + float(ActionMotion(Character, *Clip, Clip->Duration, Offset).GetLocation().Z), Data, Loop,
+        Entry.Direction == MiddleSides[2]);
+    if (At < Data.StopBottom * 100.f || At > Data.Height * 100.f) return false;
+    Mount = Feet[RightFoot(At, Loop)];
+    const FSCLadderAction* Motion = Data.Actions.Find(Mount);
+    if (!Motion || Motion->Speed <= 0.f) return false;
+    const FTransform Contact = ClimbingFrame(Ladder, At, MiddleFacing, Offset);
+    return !PathBlocked(Character, Ladder, Contact.GetLocation(), Contact.GetLocation(), true) &&
+        !ActionBlocked(Character, Ladder, *Motion, From, Contact, Offset, Deck);
+}
+
+TOptional<FSCLadderRuntime::FStepOff> FSCLadderRuntime::FindLanding(const ASCFirstPersonCharacter& Character,
+    const FSCLadderAnchor& Ladder, bool bRight, float At) const
+{
+    if (At < Ladder.Data.StopBottom * 100.f || At > Ladder.Data.Height * 100.f) return {};
+    const FName State = DismountMiddle[bRight][RightFoot(At, Cycle)];
+    const FSCLadderAction* Motion = Ladder.Data.Actions.Find(State);
+    const FSCPlayerClip* Clip = LoadedClip(Character, Ladder.Data, State);
+    if (!Clip || Motion->Speed <= 0.f) return {};
+    const double HalfHeight = Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    const FTransform Contact = OnLadder(Ladder, At);
+    FTransform Target = RootMotion(Character, *Clip, Clip->Duration) * Contact;
+    const TOptional<FVector> Stands = StandingPlace(Character, Target.GetLocation());
+    if (!Stands) return {};
+    Target.SetLocation(*Stands);
+    if (PathBlocked(Character, Ladder, Character.GetActorLocation(), Contact.GetLocation(), true) ||
+        ActionBlocked(Character, Ladder, *Motion, Contact, Target, BodyInActor, Stands->Z - HalfHeight)) return {};
+    return FStepOff{bRight, At, State, Target.GetRelativeTransform(Ladder.Anchor->GetComponentTransform())};
+}
+
+TOptional<FVector> FSCLadderRuntime::StandingPlace(const ASCFirstPersonCharacter& Character, const FVector& Centre) const
+{
+    // ResolveSpawn also asks for a free way of two capsule widths from there, which a deck beside a ladder need not have.
+    const auto* Capsule = Character.GetCapsuleComponent();
+    const auto* Movement = Character.GetCharacterMovement();
+    const FVector Feet = FVector::UpVector * Capsule->GetScaledCapsuleHalfHeight(), Reach = FVector::UpVector * Movement->MaxStepHeight;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(SCLadderLanding), false, &Character);
+    Character.AddGridIgnores(Params, Centre, Feet.Z);
+    const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+    const UWorld& World = *Character.GetWorld();
+    FHitResult Floor;
+    if (!World.LineTraceSingleByChannel(Floor, Centre - Feet + Reach, Centre - Feet - Reach, ECC_Pawn, Params, Responses) ||
+        Floor.ImpactNormal.Z < Movement->GetWalkableFloorZ()) return {};
+    const FVector Stands = Floor.ImpactPoint + Feet + FVector::UpVector * UCharacterMovementComponent::MAX_FLOOR_DIST;
+    if (World.OverlapBlockingTestByChannel(Stands, FQuat::Identity, ECC_Pawn, Capsule->GetCollisionShape(), Params, Responses)) return {};
+    return Stands;
+}
+
+TOptional<FSCLadderRuntime::FStepOff> FSCLadderRuntime::FindStepOff(const ASCFirstPersonCharacter& Character,
+    const FSCLadderAnchor& Ladder) const
+{
+    if ((Phase != EPhase::Climb && Phase != EPhase::Look) || FacingSign != MiddleFacing) return {};
+    const auto& Data = Ladder.Data;
+    const float Rung = Cycle / Data.TravelInRungs;
+    const bool bLooksRight = RelativeView.Yaw > 0;
+    for (const bool bRight : {bLooksRight, !bLooksRight})
+        for (const FSCLadderMidEntry& Entry : Data.MidEntries)
+        {
+            // Within the reach of the get-off below the deck, or a rung above it (sub_1459c22c0).
+            const float Deck = Entry.Rung * RecordRung, Below = Data.StopTop[bRight ? 2 : 1] * 100.f + Rung;
+            if (Entry.Direction != MiddleSides[bRight] || Height < Deck - Below || Height >= Deck + Rung) continue;
+            if (auto Found = FindLanding(Character, Ladder, bRight, ContactAt(Deck, Data, Cycle))) return Found;
+        }
+    return {};
+}
+
+TOptional<float> FSCLadderRuntime::HighestDeck(const FSCLadderAnchor& Ladder) const
+{
+    const auto& Data = Ladder.Data;
+    if (!Data.bEndsAtHighestDeck || Data.TopExits != FIntVector::ZeroValue || FacingSign != MiddleFacing) return {};
+    int32 Rung = 0;
+    for (const FSCLadderMidEntry& Entry : Data.MidEntries)
+        if (Entry.Direction == MiddleSides[0] || Entry.Direction == MiddleSides[1]) Rung = FMath::Max(Rung, Entry.Rung);
+    if (Rung == 0) return {};
+    return ContactAt(Rung * RecordRung, Data, Cycle);
+}
+
 FTransform FSCLadderRuntime::OnLadder(const FSCLadderAnchor& Ladder, float Z) const
 {
     return ClimbingFrame(Ladder, Z, FacingSign, BodyInActor);
@@ -241,6 +445,7 @@ void FSCLadderRuntime::StartAction(const FSCLadderAnchor& Ladder, FName State, E
     Phase = NewPhase;
     Action = State;
     ActionClock = 0;
+    if (NewPhase != EPhase::Climb) StepOff.Reset();
     UE_LOG(LogSCLadder, Display, TEXT("LADDER_STATE id=%s state=%s clip=%s height_cm=%.2f"),
         *Ladder.EntityId, *State.ToString(), *Ladder.Data.Actions.FindChecked(State).Clip.ToString(), Height);
 }
@@ -257,8 +462,9 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     const FSCPlayerClip& Loop = *Clips.FindChecked(Data.Actions.FindChecked(Climb).Clip);
     const float ClipRise = float(RootMotion(Character, Loop, Loop.Duration).GetLocation().Z);
     if (!FMath::IsFinite(ClipRise) || ClipRise <= UE_KINDA_SMALL_NUMBER) return false;
-    Cycle = Ladder.Rungs.Pitch > 0.f ? Ladder.Rungs.Pitch * Data.TravelInRungs : ClipRise;
+    Cycle = ClimbCycle(Character, Ladder);
     const bool bTop = Approach.Entry == EEntry::Top;
+    const bool bMiddle = Approach.Entry == EEntry::Middle;
     const bool bAirCatch = Approach.Entry == EEntry::Jump || Approach.Entry == EEntry::Fall;
     Height = Data.MountBottom * 100.f;
     FName Mount = bTop ? MountTop : MountBottom;
@@ -282,6 +488,7 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
             Mount = Variants[bRight];
         }
     }
+    if (bMiddle && !FindMiddleContact(Character, Ladder, Data.MidEntries[Approach.MidEntry], Height, Mount)) return false;
     const FSCLadderAction* Motion = Data.Actions.Find(Mount);
     if (!Motion || Motion->Speed <= 0.f) return false;
     FacingSign = Approach.FacingSign;
@@ -290,7 +497,7 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
 
     const FTransform StartWorld = Character.GetActorTransform();
     const FTransform Target = OnLadder(Ladder, Height);
-    if ((!bTop || !Data.bIgnoreStaticCollision) &&
+    if (!bMiddle && (!bTop || !Data.bIgnoreStaticCollision) &&
         PathBlocked(Character, Ladder, StartWorld.GetLocation(), Target.GetLocation(), !bAirCatch)) return false;
     const ESCWeaponState Weapon = Character.Body->GetWeaponState();
     if (Weapon == ESCWeaponState::Armed) Character.Body->RequestSlot(INDEX_NONE);
@@ -320,7 +527,7 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     AnchorVelocity = FVector::ZeroVector;
     Velocity = 0.f;
     RelativeView = FRotator::ZeroRotator;
-    bNeedFreshInput = bTop || bAirCatch;
+    bNeedFreshInput = bTop || bAirCatch || bMiddle;
     bSlideHeld = false;
     Airborne = {};
     Character.ClearViewHold();
@@ -339,13 +546,22 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
 }
 
 bool FSCLadderRuntime::PathBlocked(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder,
-    FVector From, FVector To, bool bOnLadder) const
+    FVector From, FVector To, bool bOnLadder, TOptional<double> Deck) const
 {
     const auto* Capsule = Character.GetCapsuleComponent();
     FCollisionQueryParams Params(SCENE_QUERY_STAT(SCLadderPath), false, &Character);
     IgnoreLadderGeometry(Params, Ladder);
+    Character.AddGridIgnores(Params, To, Capsule->GetScaledCapsuleHalfHeight());
     float Radius = Capsule->GetScaledCapsuleRadius();
-    const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+    float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+    if (Deck)
+    {
+        const double Below = *Deck - (FMath::Min(From.Z, To.Z) - HalfHeight);
+        const double Shorter = FMath::Clamp(Below * .5, 0., double(HalfHeight - Radius));
+        From.Z += Shorter;
+        To.Z += Shorter;
+        HalfHeight -= float(Shorter);
+    }
     // The cage may cut into a shoulder of the capsule. Preserve a vertical sweep through the
     // climbing line so that the authored static-collision exception still stops at a hatch.
     if (bOnLadder && Ladder.Data.bIgnoreStaticCollision)
@@ -478,6 +694,7 @@ void FSCLadderRuntime::Restore(ASCFirstPersonCharacter& Character, bool bFalling
 {
     Phase = EPhase::Walk;
     Active = INDEX_NONE;
+    StepOff.Reset();
     Character.Body->SetSeatAction(nullptr, 0.f, 1.f, 0.f);
     Character.bUseControllerRotationYaw = bSavedControllerYaw;
     Character.GetCapsuleComponent()->SetCollisionEnabled(SavedCollision);
@@ -584,12 +801,25 @@ bool FSCLadderRuntime::Interact(ASCFirstPersonCharacter& Character)
 {
     if (OwnsMovement())
     {
-        Recover(Character, true);
+        if (StepOff || (Phase == EPhase::Dismount && AtMiddleDeck(Action))) return true; // already getting off
+        if (Host.IsValid() && Host->LadderAnchors.IsValidIndex(Active) && Host->LadderAnchors[Active].Anchor.IsValid())
+            StepOff = FindStepOff(Character, Host->LadderAnchors[Active]);
+        if (!StepOff) Recover(Character, true);
+        else if (Phase == EPhase::Look) StartAction(Host->LadderAnchors[Active], Climb, EPhase::Climb);
         return true;
     }
     const bool bHandled = TryMount(Character, FindApproach(Character, false));
     bManualPending = bHandled && !OwnsMovement();
     return bHandled;
+}
+
+FString FSCLadderRuntime::ActivePrompt(const ASCFirstPersonCharacter& Character) const
+{
+    if (StepOff || (Phase == EPhase::Dismount && AtMiddleDeck(Action))) return {};
+    if (Host.IsValid() && Host->LadderAnchors.IsValidIndex(Active) && Host->LadderAnchors[Active].Anchor.IsValid())
+        if (const auto Found = FindStepOff(Character, Host->LadderAnchors[Active]))
+            return Found->bRight ? TEXT("Step off to the right") : TEXT("Step off to the left");
+    return ReturnToApproach.IsSet() ? TEXT("Return to approach") : TEXT("Let go");
 }
 
 FString FSCLadderRuntime::State() const
@@ -640,10 +870,13 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     const FTransform Carried = Character.GetActorTransform().GetRelativeTransform(PreviousAnchor) * Anchor;
     const FVector Position = Carried.GetLocation();
     const bool bAcrossDeck = Data.bIgnoreStaticCollision && (Action == MountTop || (Phase == EPhase::Dismount && bTopDismount));
+    TOptional<double> Deck; // the middle deck a clip takes the player off or puts him on
+    if (AtMiddleDeck(Action))
+        Deck = ((Phase == EPhase::Mount ? Start : End) * Anchor).GetLocation().Z - Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
     const FVector Carry = Position - Character.GetActorLocation();
     if (!Carry.IsNearlyZero())
     {
-        if (!bAcrossDeck && PathBlocked(Character, Ladder, Position, Position, true))
+        if (!bAcrossDeck && PathBlocked(Character, Ladder, Position, Position, true, Deck))
         {
             Recover(Character);
             return;
@@ -653,9 +886,25 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     if (Delta > 0) AnchorVelocity = Carry / Delta;
     PreviousAnchor = Anchor;
     ActionClock += Delta;
+    if (StepOff && Height == StepOff->Height)
+    {
+        // At the contact: the way is checked again, because the climb took time.
+        StepOff = FindLanding(Character, Ladder, StepOff->bRight, Height);
+        Velocity = 0.f;
+        bNeedFreshInput = true;
+        if (StepOff)
+        {
+            Start = OnLadder(Ladder, Height).GetRelativeTransform(Anchor);
+            End = StepOff->Landing;
+            Deck = (End * Anchor).GetLocation().Z - Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+            RemountDelay = FMath::Max(Data.Bottom.RemountDelay, Data.Top.RemountDelay);
+            bTopDismount = false;
+            StartAction(Ladder, FName(StepOff->Action), EPhase::Dismount);
+        }
+    }
     if (FMath::IsNearlyZero(Character.Move.X)) bNeedFreshInput = false;
-    const float Input = bNeedFreshInput ? 0.f : Character.Move.X;
-    const bool bSlideInput = Input < 0.f && Character.IsRunning();
+    const float Input = StepOff ? float(FMath::Sign(StepOff->Height - Height)) : bNeedFreshInput ? 0.f : Character.Move.X;
+    const bool bSlideInput = !StepOff && Input < 0.f && Character.IsRunning();
     const bool bStartSlide = bSlideInput && !bSlideHeld && Data.bSlideable && Data.SlideMaxSpeed > 0.f &&
         Data.Actions.Contains(SlideLoop) && Data.Actions.Contains(SlideDismount) &&
         Data.Actions.Contains(SlideEnter[0]) && Data.Actions.Contains(SlideEnter[1]) &&
@@ -699,17 +948,19 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     {
         const FTransform Target = Phase == EPhase::Mount ? OnLadder(Ladder, Height) : End * Anchor;
         const FTransform Source = Start * Anchor;
-        const FTransform Align = RootMotion(Character, *Clip, Clip->Duration).Inverse() * Target;
-        FTransform Warped;
-        const float Adjust = Motion.PositionAdjust > 0.f ? FMath::Min(ActionClock / Motion.PositionAdjust, 1.f) : 1.f;
-        Warped.Blend(Source, Align, Adjust);
-        Frame = RootMotion(Character, *Clip, Sample) * Warped;
+        Frame = AlignedAction(Character, *Clip, Motion, Source, Target, BodyInActor, ActionClock);
         if (Action == MountBottom)
         {
             // The authored entry can dip during alignment. The standing surface still supports the player.
             const FVector Up = Anchor.GetUnitAxis(EAxis::Z);
             const double Rise = FVector::DotProduct(Frame.GetLocation() - Source.GetLocation(), Up);
             Frame.AddToTranslation(Up * FMath::Max(0., -Rise));
+        }
+        if (Phase == EPhase::Dismount && AtMiddleDeck(Action))
+        {
+            // The clip turns the body to the deck, where the head may be turned already. That goes back over the rest of the clip.
+            const float Rest = FMath::Max(Clip->Duration / Motion.Speed - ActionClock, 0.f);
+            if (Delta > 0.f) RelativeView.Yaw *= Rest / (Rest + Delta);
         }
     }
     else if (bSliding)
@@ -736,13 +987,16 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
             Velocity = FMath::FInterpConstantTo(Velocity, Want, Delta,
                 (FMath::IsNearlyZero(Want) ? Data.InertiaDecay : Data.Acceleration) * PerRung);
             Height = FMath::Clamp(Height + Velocity * Delta, Bottom, Data.Height * 100.f);
-            if (Velocity > 0 && (Data.TopExits.X || Data.TopExits.Y || Data.TopExits.Z))
+            if (Velocity > 0 && !StepOff && (Data.TopExits.X || Data.TopExits.Y || Data.TopExits.Z))
             {
                 double Stop = Data.Height;
                 for (int32 Direction = 0; Direction < 3; ++Direction)
                     if (Data.TopExits[Direction]) Stop = FMath::Min(Stop, Data.StopTop[Direction]);
                 Height = FMath::Min(Height, FMath::Max(PreviousHeight, float((Data.Height - Stop) * 100.)));
             }
+            if (const auto Highest = HighestDeck(Ladder); Highest && Velocity > 0.f)
+                Height = FMath::Min(Height, FMath::Max(PreviousHeight, *Highest));
+            if (StepOff && (PreviousHeight < StepOff->Height) != (Height < StepOff->Height)) Height = StepOff->Height;
             if (FMath::IsNearlyZero(Input) && FMath::IsNearlyZero(Velocity) && Data.SettleSpeed > 0.f)
                 Height = FMath::FInterpConstantTo(Height, FootHeight(Height, Cycle, Data), Delta, Data.SettleSpeed * PerRung);
             Sample = ClimbSample(*Clip);
@@ -763,17 +1017,18 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     // The authored top transfers cross the deck edge. Keep the shaft clear
     // throughout the transition, including when a hatch closes after it started.
     const bool bBlocked = bAcrossDeck ? TopPathBlocked(Character, Ladder, Height, FacingSign, BodyInActor)
-                                      : PathBlocked(Character, Ladder, Position, Frame.GetLocation(), true);
+                                      : PathBlocked(Character, Ladder, Position, Frame.GetLocation(), true, Deck);
     if (bBlocked)
     {
         Height = PreviousHeight;
         Velocity = 0.f;
+        StepOff.Reset();
         if (bSliding) StopSlide(Ladder);
         else if (Phase == EPhase::Mount || bAcrossDeck) Recover(Character);
         else if (Phase == EPhase::Dismount || Phase == EPhase::SlideStop)
         {
             const FTransform Contact = OnLadder(Ladder, Height);
-            if (PathBlocked(Character, Ladder, Position, Contact.GetLocation(), true))
+            if (PathBlocked(Character, Ladder, Position, Contact.GetLocation(), true, Deck))
             {
                 Recover(Character);
                 return;
@@ -790,7 +1045,10 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     Character.Body->SetSeatAction(BodyClip, Sample, Blend, 0.f, HeadDirection);
     if (Phase == EPhase::Climb)
     {
-        if (Input > 0.f) TryDismount(Character, Ladder, true);
+        if (StepOff) return;
+        const auto Highest = HighestDeck(Ladder);
+        if (Input > 0.f && Highest && Height >= *Highest) StepOff = FindStepOff(Character, Ladder);
+        else if (Input > 0.f) TryDismount(Character, Ladder, true);
         else if (Input < 0.f && Height <= Bottom) TryDismount(Character, Ladder, false);
         else if (FMath::IsNearlyZero(Input) && FMath::IsNearlyZero(Velocity) &&
             FMath::IsNearlyEqual(FootHeight(Height, Cycle, Data), Height) && Data.LookReturnSpeed > 0.f &&
@@ -807,22 +1065,30 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     if (Phase == EPhase::SlideEnter) StartAction(Ladder, SlideLoop, EPhase::Slide);
     else if (Phase == EPhase::Mount || Phase == EPhase::SlideStop)
     {
+        // What is below the deck did not count on the way over its edge, and a hatch there can have closed since.
+        if (AtMiddleDeck(Action) && PathBlocked(Character, Ladder, Frame.GetLocation(), Frame.GetLocation(), true))
+        {
+            Recover(Character);
+            return;
+        }
         if (Phase == EPhase::SlideStop)
             Height = float(Anchor.InverseTransformPosition((BodyInActor * Frame).GetLocation()).Z - Ladder.Rungs.TopOffset);
         StartAction(Ladder, Climb, EPhase::Climb);
     }
     else if (Phase == EPhase::Dismount)
     {
+        const FVector Feet = Frame.GetLocation() - FVector::UpVector * Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+        TOptional<FVector> Stands;
         FVector Centre;
         bool bCrouched = false;
-        const FVector Feet = Frame.GetLocation() - FVector::UpVector * Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-        if (!Character.ResolveSpawn(Feet, Centre, bCrouched) || bCrouched ||
-            PathBlocked(Character, Ladder, Frame.GetLocation(), Centre, false))
+        if (AtMiddleDeck(Action)) Stands = StandingPlace(Character, Frame.GetLocation());
+        else if (Character.ResolveSpawn(Feet, Centre, bCrouched) && !bCrouched) Stands = Centre;
+        if (!Stands || PathBlocked(Character, Ladder, Frame.GetLocation(), *Stands, false))
         {
             Recover(Character);
             return;
         }
-        Character.SetActorLocation(Centre, false, nullptr, ETeleportType::TeleportPhysics);
+        Character.SetActorLocation(*Stands, false, nullptr, ETeleportType::TeleportPhysics);
         Restore(Character);
     }
 }

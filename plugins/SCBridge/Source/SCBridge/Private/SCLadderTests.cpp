@@ -147,6 +147,31 @@ struct FSCLadderTestFixture
         Action(TEXT("mount_jump_right"), 0);
         Action(TEXT("mount_fall_left"), 0);
         Action(TEXT("mount_fall_right"), 0);
+        // The middle clips travel as the game's do: beside the ladder to the rungs and back, or forward and then down.
+        auto Middle = [&](const TCHAR* Name, std::initializer_list<FVector3f> Travel, float Turn)
+        {
+            for (const TCHAR* Foot : {TEXT("_left"), TEXT("_right")})
+            {
+                const FName State(*(FString(Name) + Foot));
+                auto Clip = Action(State, 0);
+                D.Actions.FindChecked(State).PositionAdjust = .2f;
+                auto& Track = Clip->Tracks[0];
+                Track.Pos.SetNum(1);
+                Track.PosTimes.SetNum(1);
+                for (const FVector3f& At : Travel)
+                {
+                    Track.Pos.Add(At);
+                    Track.PosTimes.Add(15.f * (Track.Pos.Num() - 1) / Travel.size());
+                }
+                Track.Rot = {FQuat4f(Facing), FQuat4f(FRotator(0, Turn, 0).Quaternion() * Facing)};
+                Track.RotTimes = {0, 15};
+            }
+        };
+        Middle(TEXT("mount_left"), {FVector3f(94, -14, 0)}, -90);
+        Middle(TEXT("mount_right"), {FVector3f(94, 14, 0)}, 90);
+        Middle(TEXT("mount_front"), {FVector3f(71, 0, 0), FVector3f(71, 0, -75)}, 0);
+        Middle(TEXT("dismount_mid_left"), {FVector3f(0, 0, 0), FVector3f(-26, -80, 0)}, -90);
+        Middle(TEXT("dismount_mid_right"), {FVector3f(0, 0, 0), FVector3f(-26, 80, 0)}, 90);
         Action(TEXT("slide_enter_left"), 0);
         Action(TEXT("slide_enter_right"), 0);
         Action(TEXT("slide_loop"), 0);
@@ -171,10 +196,57 @@ struct FSCLadderTestFixture
         return true;
     }
 
-    void Place(double X, double FeetZ, EMovementMode Mode)
+    void Place(double X, double FeetZ, EMovementMode Mode, double Y = 0)
     {
-        Player->SetActorLocation(FVector(X, 0, FeetZ + HalfHeight), false, nullptr, ETeleportType::TeleportPhysics);
+        Player->SetActorLocation(FVector(X, Y, FeetZ + HalfHeight), false, nullptr, ETeleportType::TeleportPhysics);
         Player->GetCharacterMovement()->SetMovementMode(Mode);
+    }
+
+    /** A 25 cm ladder with a floor around its shaft at Floor, and entries from each side recorded at Rung. */
+    void BuildMiddleDeck(int32 Rung, double Floor, bool bLeft = true, bool bRight = true, bool bFront = true)
+    {
+        auto& D = Ladder.Data;
+        Ladder.Rungs = {25.f, 0.f};
+        D.MountBottom = D.StopBottom = .5f;
+        D.StopTop = FVector(1.75);
+        D.bIgnoreStaticCollision = false;
+        D.MidEntries.Append({{TEXT("Front"), Rung, 1.25f, 0.f, 35.f, 45.f}, {TEXT("Left"), Rung, 1.15f, 0.f, 55.f, 45.f},
+            {TEXT("Right"), Rung, 1.15f, 0.f, 55.f, 45.f}});
+        // The capsule fits the climbing line at X = 42 with 2 to 4 cm to spare.
+        if (bLeft) Block(FVector(0, 156, Floor - 15), FVector(260, 120, 15));
+        if (bRight) Block(FVector(0, -156, Floor - 15), FVector(260, 120, 15));
+        if (bFront) Block(FVector(170, 0, Floor - 15), FVector(90, 276, 15));
+    }
+
+    /** Stands beside the ladder on a middle deck, turned to it, at an angle and a distance from it. */
+    void StandAt(double Angle, double Distance, double Floor, double Turn = 0)
+    {
+        const FVector From = FRotator(0, Angle, 0).Vector() * Distance;
+        Place(From.X, Floor + 2.5, MOVE_Walking, From.Y);
+        Player->SetVehicleRelativeView(Angle + 180 + Turn, 0);
+    }
+
+    /** The side of the middle entry that is offered here. */
+    FName Offered()
+    {
+        const auto Found = Runtime.FindApproach(*Player, false);
+        return Found.Entry == FSCLadderRuntime::EEntry::Middle ? Ladder.Data.MidEntries[Found.MidEntry].Direction : NAME_None;
+    }
+
+    double Feet() const { return Player->GetActorLocation().Z - HalfHeight; }
+
+    /** From the floor onto the +X side of the ladder and up to a height with W. */
+    bool ClimbTo(double Height)
+    {
+        Place(85, 0, MOVE_Walking);
+        Player->SetVehicleRelativeView(180, 0);
+        if (!Runtime.Interact(*Player)) return false;
+        Step(35);
+        Player->SetMoveInput(FVector(1, 0, 0));
+        for (int32 I = 0; I < 600 && Feet() < Height && Runtime.OwnsMovement(); ++I) Step(1);
+        Player->SetMoveInput(FVector::ZeroVector);
+        Step(20);
+        return Runtime.State().Contains(TEXT("state=climb"));
     }
 
     void Step(int32 Frames)
@@ -380,6 +452,203 @@ bool RunGroundReleaseAfterHostDestruction(FAutomationTestBase& Test)
     return !Test.HasAnyErrors();
 }
 
+// Where each clip starts from: beside the ladder for the sides, before it for the front.
+struct FMiddleSide
+{
+    const TCHAR* Name;
+    double Outward; // degrees in the ladder's frame
+    FVector2D Start;
+    const TCHAR* Mount; // with the foot that is up at the contact
+    double Contact;     // cm, from a deck at rung 13
+    double Approach;    // degrees
+};
+const FMiddleSide Sides[] = {
+    {TEXT("Left"), 90, FVector2D(56, 94), TEXT("state=mount_left_right "), 300, 55},
+    {TEXT("Right"), -90, FVector2D(56, -94), TEXT("state=mount_right_right "), 300, 55},
+    {TEXT("Front"), 0, FVector2D(113, 0), TEXT("state=mount_front_left "), 250, 35}
+};
+// The deck stands 10 cm below the rung that the record names, as the Liberator's lower one does.
+constexpr int32 DeckRung = 13;
+constexpr double DeckFloor = 315;
+
+void StandAtStart(FSCLadderTestFixture& F, const FMiddleSide& Side)
+{
+    F.StandAt(FMath::RadiansToDegrees(FMath::Atan2(Side.Start.Y, Side.Start.X)), Side.Start.Size(), DeckFloor);
+}
+
+bool RunMiddleMount(FAutomationTestBase& Test, const FMiddleSide& Side)
+{
+    for (const bool bAutomatic : {false, true})
+    {
+        FSCLadderTestFixture F;
+        FString Error;
+        if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+        F.BuildMiddleDeck(DeckRung, DeckFloor);
+        F.Ladder.Data.bAutoMount = true;
+        F.Ladder.Data.bIgnoreStaticCollision = bAutomatic;
+        StandAtStart(F, Side);
+        Test.TestEqual(TEXT("the entry of the player's side is offered"), F.Offered(), FName(Side.Name));
+        F.Player->SetMoveInput(FVector(bAutomatic, 0, 0));
+        if (bAutomatic) F.Step(1);
+        else Test.TestTrue(TEXT("E starts it"), F.Runtime.Interact(*F.Player));
+        if (!Test.TestTrue(TEXT("the side's own clip plays, for the foot that ends higher"), F.Runtime.State().Contains(Side.Mount))) return false;
+        // From the side the contact is 15 cm below the floor, and PositionAdjust takes the body there while it still crosses
+        // the edge. From the front the body goes down only after it has crossed.
+        const double Dip = Side.Outward == 0 ? 0 : DeckFloor - Side.Contact;
+        double Lowest = 0;
+        for (int32 I = 0; I < 33; ++I)
+        {
+            F.Step(1);
+            const FVector At = F.Player->GetActorLocation();
+            if (FMath::Abs(At.Y) > 36 || At.X > 80) Lowest = FMath::Min(Lowest, F.Feet() - DeckFloor);
+        }
+        Test.TestTrue(TEXT("the body leaves the deck's height as the clip and the contact ask for, not earlier"), Lowest >= -Dip - .1);
+        Test.TestTrue(TEXT("the clip hands over to climbing"), F.Runtime.State().Contains(TEXT("state=climb")));
+        const FVector At = F.Player->GetActorLocation();
+        Test.TestTrue(TEXT("the body is on the climbing line"), At.Equals(FVector(42, 0, Side.Contact + F.HalfHeight), .1));
+        Test.TestTrue(TEXT("the body faces the rungs"), F.Player->GetActorForwardVector().Equals(FVector(-1, 0, 0), .01));
+        if (bAutomatic) // W is still down
+        {
+            F.Step(20);
+            Test.TestTrue(TEXT("the W that led onto the ladder does not climb"), F.Player->GetActorLocation().Equals(At, .1));
+            F.Player->SetMoveInput(FVector::ZeroVector);
+            F.Step(1);
+            F.Player->SetMoveInput(FVector(1, 0, 0));
+            F.Step(20);
+            Test.TestTrue(TEXT("the next one does"), F.Player->GetActorLocation().Z > At.Z + 10);
+        }
+    }
+    return !Test.HasAnyErrors();
+}
+
+enum class EWay { Wall, OverTheContact, Hatch };
+
+bool RunMiddleMountBlocked(FAutomationTestBase& Test, const FMiddleSide& Side)
+{
+    for (const EWay Way : {EWay::Wall, EWay::OverTheContact, EWay::Hatch})
+    {
+        FSCLadderTestFixture F;
+        FString Error;
+        if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+        F.BuildMiddleDeck(DeckRung, DeckFloor);
+        F.Ladder.Data.bAutoMount = true;
+        // The record's exception for static collision narrows the capsule. It does not open a hatch.
+        F.Ladder.Data.bIgnoreStaticCollision = Way == EWay::Hatch;
+        StandAtStart(F, Side);
+        if (Way == EWay::Wall) F.Block(FVector(Side.Start.X, Side.Start.Y, 0) * .5 + FVector(20, 0, 415), FVector(4, 4, 95));
+        else if (Way == EWay::Hatch) F.Block(FVector(42, 0, 305), FVector(34, 34, 6));
+        // A pipe above the contact: the level part of the clip meets it, a straight line down to the front's contact does not.
+        else F.Block(FVector(24, 0, 475), FVector(6, 30, 12));
+        const FVector Standing = F.Player->GetActorLocation();
+        const FString Case = FString::Printf(TEXT(" (%d)"), int32(Way));
+        Test.TestEqual(TEXT("nothing is offered when the clip's way is blocked") + Case, F.Offered(), FName());
+        Test.TestFalse(TEXT("E does nothing") + Case, F.Runtime.Interact(*F.Player));
+        F.Player->SetMoveInput(FVector(1, 0, 0));
+        F.Step(2);
+        Test.TestTrue(TEXT("walking to the ladder does nothing") + Case,
+            !F.Runtime.OwnsMovement() && F.Player->GetActorLocation().Equals(Standing));
+    }
+    return !Test.HasAnyErrors();
+}
+
+enum class EMiddleExit { Left, Right, OnlyDeck, Narrow, WallBeside, NoDeck, FromBelow, Ends, EndsBlocked, NoEnd, TopExit };
+
+bool RunMiddleDismount(FAutomationTestBase& Test, EMiddleExit Case)
+{
+    using E = EMiddleExit;
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    F.BuildMiddleDeck(DeckRung, DeckFloor, Case != E::NoDeck && Case != E::OnlyDeck && Case != E::Narrow, Case != E::NoDeck);
+    auto StandsBeside = [&](double Side, double Floor)
+    {
+        Test.TestFalse(TEXT("the player walks again"), F.Runtime.OwnsMovement());
+        Test.TestTrue(TEXT("the clip put him on the deck of that side"),
+            F.Player->GetActorLocation().Equals(FVector(68, Side * 80, Floor + 2.5 + F.HalfHeight), .5));
+    };
+    if (Case == E::Ends || Case == E::EndsBlocked || Case == E::NoEnd || Case == E::TopExit)
+    {
+        // The upper deck is at rung 25. A flag for the highest deck says nothing for a ladder with a top exit.
+        constexpr double Upper = 615;
+        const bool bTop = Case == E::TopExit;
+        F.Ladder.Data.bEndsAtHighestDeck = Case != E::NoEnd;
+        if (bTop)
+        {
+            F.BuildTopDeck(false);
+            F.Ladder.Data.TopExits.Y = 1;
+            F.Ladder.Data.bIgnoreStaticCollision = true; // as every top exit's clip needs
+        }
+        else
+        {
+            F.Ladder.Data.Height = 8.25f;
+            F.BuildMiddleDeck(25, Upper);
+        }
+        if (Case == E::EndsBlocked)
+            for (const double Y : {80., -80.}) F.Block(FVector(68, Y, Upper + 90), FVector(20, 20, 60));
+        F.Place(85, 0, MOVE_Walking);
+        F.Player->SetVehicleRelativeView(180, 0);
+        if (!Test.TestTrue(TEXT("on from the floor"), F.Runtime.Interact(*F.Player))) return false;
+        F.Step(35);
+        F.Player->SetMoveInput(FVector(1, 0, 0));
+        bool bLowerExit = false, bTopExit = false;
+        for (int32 I = 0; I < 360; ++I)
+        {
+            F.Step(1);
+            bLowerExit |= F.Feet() < 500 && F.Runtime.State().Contains(TEXT("dismount_mid"));
+            bTopExit |= F.Runtime.State().Contains(TEXT("dismount_left_"));
+        }
+        Test.TestFalse(TEXT("W climbs past the lower deck"), bLowerExit);
+        Test.TestEqual(TEXT("the top exit is taken when there is one"), bTopExit, bTop);
+        if (Case == E::Ends) StandsBeside(1, Upper);
+        else if (Case == E::EndsBlocked)
+            Test.TestTrue(TEXT("the climb stops at the highest deck without room beside it"),
+                F.Runtime.State().Contains(TEXT("state=climb")) && FMath::IsNearlyEqual(F.Feet(), 600, .1));
+        else if (Case == E::NoEnd)
+            Test.TestTrue(TEXT("without the record's flag the climb goes on"), F.Runtime.OwnsMovement() && F.Feet() > 800);
+        else
+            Test.TestTrue(TEXT("the player stands on the top deck"), !F.Runtime.OwnsMovement() && F.Feet() >= 800 && F.Feet() <= 803);
+        return !Test.HasAnyErrors();
+    }
+
+    if (!Test.TestTrue(TEXT("up from the floor"), F.ClimbTo(Case == E::FromBelow ? 140 : 290))) return false;
+    if (Case == E::WallBeside) F.Block(FVector(68, 80, 405), FVector(20, 20, 60));
+    if (Case == E::Narrow) // room to stand where the clip ends, and a wall 8 cm or less behind that on three sides
+    {
+        F.Block(FVector(120, -100, 405), FVector(10, 100, 90));
+        F.Block(FVector(50, -130, 405), FVector(80, 10, 90));
+        F.Block(FVector(-10, -120, 405), FVector(10, 80, 90));
+    }
+    const bool bLooksRight = Case == E::Right;
+    F.Runtime.ApplyLook(*F.Player, FVector2D(bLooksRight ? 300 : -300, 0));
+    F.Step(5);
+    const bool bRight = bLooksRight || Case == E::OnlyDeck || Case == E::Narrow || Case == E::WallBeside;
+    const FString Offer = F.Runtime.ActivePrompt(*F.Player);
+    if (Case == E::NoDeck)
+    {
+        Test.TestEqual(TEXT("without a deck E still returns to the approach"), Offer, TEXT("Return to approach"));
+        F.Runtime.Interact(*F.Player);
+        Test.TestTrue(TEXT("and does"), !F.Runtime.OwnsMovement() && FMath::IsNearlyEqual(F.Player->GetActorLocation().X, 85, .1));
+        return !Test.HasAnyErrors();
+    }
+    Test.TestEqual(TEXT("the prompt names the side with the free deck, the one he looks to first"), Offer,
+        bRight ? TEXT("Step off to the right") : TEXT("Step off to the left"));
+    F.Runtime.Interact(*F.Player);
+    bool bContact = false;
+    for (int32 I = 0; I < 180 && F.Runtime.OwnsMovement(); ++I)
+    {
+        F.Step(1);
+        F.Runtime.Interact(*F.Player); // a second E changes nothing
+        if (!F.Runtime.State().Contains(bRight ? TEXT("state=dismount_mid_right_right ") : TEXT("state=dismount_mid_left_right ")) || bContact) continue;
+        bContact = true;
+        Test.TestTrue(TEXT("the clip starts from its contact with the rungs"), F.Runtime.State().Contains(TEXT("height_cm=300.00")));
+    }
+    Test.TestTrue(TEXT("the side's own clip plays"), bContact);
+    StandsBeside(bRight ? -1 : 1, DeckFloor);
+    Test.TestNearlyEqual(TEXT("he looks on to the deck, not past it by the turn of his head"),
+        FMath::FindDeltaAngleDegrees(F.Player->GetViewRotation().Yaw, bRight ? -90. : 90.), 0., 1.);
+    return !Test.HasAnyErrors();
+}
+
 enum class ECase { Slide, SlideBlocked, Jump, JumpBlocked, Look, LookAtBottom, AirMount, AirMountReverse, MountBlocked, RungProfile, MovingAndFolding };
 
 bool RunMove(FAutomationTestBase& Test, ECase Case)
@@ -551,6 +820,188 @@ bool FSCLadderCatchReleaseInCageTest::RunTest(const FString&) { return RunAirRel
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderCatchReleaseBlockedTest, "SCBridge.Ladder.Moves.CatchReleaseBlocked", Flags)
 bool FSCLadderCatchReleaseBlockedTest::RunTest(const FString&) { return RunAirRelease(*this, EAirRelease::Blocked); }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnLeftTest, "SCBridge.Ladder.Middle.On.Left", Flags)
+bool FSCLadderMiddleOnLeftTest::RunTest(const FString&) { return RunMiddleMount(*this, Sides[0]); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnRightTest, "SCBridge.Ladder.Middle.On.Right", Flags)
+bool FSCLadderMiddleOnRightTest::RunTest(const FString&) { return RunMiddleMount(*this, Sides[1]); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnFrontTest, "SCBridge.Ladder.Middle.On.Front", Flags)
+bool FSCLadderMiddleOnFrontTest::RunTest(const FString&) { return RunMiddleMount(*this, Sides[2]); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnLeftBlockedTest, "SCBridge.Ladder.Middle.On.LeftBlocked", Flags)
+bool FSCLadderMiddleOnLeftBlockedTest::RunTest(const FString&) { return RunMiddleMountBlocked(*this, Sides[0]); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnRightBlockedTest, "SCBridge.Ladder.Middle.On.RightBlocked", Flags)
+bool FSCLadderMiddleOnRightBlockedTest::RunTest(const FString&) { return RunMiddleMountBlocked(*this, Sides[1]); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnFrontBlockedTest, "SCBridge.Ladder.Middle.On.FrontBlocked", Flags)
+bool FSCLadderMiddleOnFrontBlockedTest::RunTest(const FString&) { return RunMiddleMountBlocked(*this, Sides[2]); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleReachTest, "SCBridge.Ladder.Middle.On.Reach", Flags)
+bool FSCLadderMiddleReachTest::RunTest(const FString&)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    F.BuildMiddleDeck(DeckRung, DeckFloor);
+    for (const FMiddleSide& Side : Sides)
+    {
+        const FName Name(Side.Name);
+        const FString Of = FString(TEXT(": ")) + Side.Name;
+        for (const double Edge : {-Side.Approach, Side.Approach})
+        {
+            F.StandAt(Side.Outward + Edge * .98, 100, DeckFloor);
+            TestEqual(TEXT("offered just inside of the approach angle") + Of, F.Offered(), Name);
+            F.StandAt(Side.Outward + Edge * 1.02, 100, DeckFloor);
+            TestTrue(TEXT("not just outside of it") + Of, F.Offered() != Name);
+        }
+        for (const double Turn : {-1., 1.})
+        {
+            F.StandAt(Side.Outward, 100, DeckFloor, Turn * 44);
+            TestEqual(TEXT("offered with the ladder just inside of the facing angle") + Of, F.Offered(), Name);
+            F.StandAt(Side.Outward, 100, DeckFloor, Turn * 46);
+            TestEqual(TEXT("not with it just outside") + Of, F.Offered(), FName());
+        }
+        const FSCLadderMidEntry* Entry = F.Ladder.Data.MidEntries.FindByPredicate([&](const auto& E) { return E.Direction == Name; });
+        F.StandAt(Side.Outward, Entry->Radius * 100 - 1, DeckFloor);
+        TestEqual(TEXT("offered just inside of the radius") + Of, F.Offered(), Name);
+        F.StandAt(Side.Outward, Entry->Radius * 100 + 1, DeckFloor);
+        TestEqual(TEXT("not just outside of it") + Of, F.Offered(), FName());
+        F.StandAt(Side.Outward, 100, DeckRung * 25 + 24 - 2.5);
+        TestEqual(TEXT("offered less than a rung from the recorded one") + Of, F.Offered(), Name);
+        F.StandAt(Side.Outward, 100, DeckRung * 25 + 26 - 2.5);
+        TestEqual(TEXT("not further from it") + Of, F.Offered(), FName());
+
+        const FSCLadderMidEntry Kept = *Entry;
+        F.Ladder.Data.MidEntries.RemoveAll([&](const auto& E) { return E.Direction == Name; });
+        F.StandAt(Side.Outward, 100, DeckFloor);
+        TestEqual(TEXT("nothing is offered from a side that has no entry") + Of, F.Offered(), FName());
+        F.Ladder.Data.MidEntries.Add(Kept);
+    }
+    // From an even rung the front clip ends between two contacts, 25 cm from each. The lower one would pull the feet into the deck.
+    FSCLadderTestFixture Even;
+    if (!TestTrue(TEXT("synthetic body attaches: ") + Error, Even.Setup(Error))) return false;
+    Even.BuildMiddleDeck(12, 300);
+    Even.StandAt(0, 113, 300);
+    TestTrue(TEXT("on from the front of an even rung"), Even.Runtime.Interact(*Even.Player));
+    TestTrue(TEXT("to the upper contact"), Even.Runtime.State().Contains(TEXT("state=mount_front_left ")) &&
+        Even.Runtime.State().Contains(TEXT("height_cm=250.00")));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnAimedTest, "SCBridge.Ladder.Middle.On.AimedInteraction", Flags)
+bool FSCLadderMiddleOnAimedTest::RunTest(const FString&)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    F.BuildMiddleDeck(DeckRung, DeckFloor);
+    F.StandAt(0, 113, DeckFloor, 30);
+    const FName Front(TEXT("Front"));
+    const FVector Eye = F.Player->GetInteractionOrigin(), View = F.Player->GetViewRotation().Vector();
+    auto* Rig = NewObject<USCRigComponent>(F.Ship);
+    Rig->SetupAttachment(F.Ship->GetRootComponent());
+    Rig->SetWorldLocation(Eye - View * 50);
+    Rig->RegisterComponent();
+    auto* Box = NewObject<UBoxComponent>(F.Ship);
+    Box->SetBoxExtent(FVector(4));
+    Box->SetCollisionProfileName(TEXT("BlockAll"));
+    Box->SetupAttachment(Rig);
+    Box->RegisterComponent();
+    const FVector Aimed = Eye + View * 100;
+    Box->SetWorldLocation(Aimed);
+    TestEqual(TEXT("a part without an interaction leaves E to the ladder"), F.Offered(), Front);
+
+    F.Ship->UsableTargets.Add(Box).Points.AddDefaulted();
+    TestEqual(TEXT("a usable under the crosshair comes first"), F.Offered(), FName());
+    TestFalse(TEXT("E is not the ladder's then"), F.Runtime.Interact(*F.Player));
+    F.Ship->UsableTargets.Reset();
+
+    F.Ship->Doors.AddDefaulted_GetRef().Rig = Rig;
+    TestEqual(TEXT("a door under the crosshair comes first"), F.Offered(), FName());
+    Box->SetWorldLocation(Aimed + FVector(0, 0, 60));
+    TestEqual(TEXT("a door that is only near does not"), F.Offered(), Front);
+    F.Ship->Doors.Reset();
+
+    FSCLiftPoint& Call = F.Ship->LiftPoints.AddDefaulted_GetRef();
+    Call.Local = F.Ship->GetActorTransform().InverseTransformPosition(Aimed);
+    Call.RadiusCm = 300;
+    TestEqual(TEXT("nor does a call point that is used without looking at it"), F.Offered(), Front);
+    Call.ViewAngleLimit = 20;
+    TestEqual(TEXT("one that is looked at does"), F.Offered(), FName());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnHatchClosesTest, "SCBridge.Ladder.Middle.On.HatchCloses", Flags)
+bool FSCLadderMiddleOnHatchClosesTest::RunTest(const FString&)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    F.BuildMiddleDeck(DeckRung, DeckFloor);
+    F.Ladder.Data.bIgnoreStaticCollision = true;
+    StandAtStart(F, Sides[2]);
+    const FVector Standing = F.Player->GetActorLocation();
+    TestTrue(TEXT("on from the front"), F.Runtime.Interact(*F.Player));
+    F.Step(5);
+    F.Block(FVector(42, 0, 305), FVector(34, 34, 6)); // below the deck, where the clip's last part goes down
+    F.Step(35);
+    TestFalse(TEXT("a hatch that closed below ends the way"), F.Runtime.OwnsMovement());
+    TestTrue(TEXT("the player is back where he stood"), F.Player->GetActorLocation().Equals(Standing, 3));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnHullTest, "SCBridge.Ladder.Middle.On.HullInGrid", Flags)
+bool FSCLadderMiddleOnHullTest::RunTest(const FString&)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    F.BuildMiddleDeck(DeckRung, DeckFloor);
+    StandAtStart(F, Sides[2]);
+    F.Ship->HullColliders.Add(F.Block(FVector(77, 0, 415), FVector(4, 4, 95)));
+    TestEqual(TEXT("a hull in the way blocks it outside of the physics grid"), F.Offered(), FName());
+    // One face that every body on this way goes through, which counts as being in the grid.
+    F.Ship->PhysicsGridTriangles = {FVector(-900, -900, 380), FVector(900, -900, 380), FVector(0, 900, 380)};
+    F.Ship->PhysicsGridBounds = FBox(FVector(-900, -900, 0), FVector(900));
+    TestEqual(TEXT("in the grid the hull does not count, as when he walks"), F.Offered(), FName(TEXT("Front")));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffLeftTest, "SCBridge.Ladder.Middle.Off.Left", Flags)
+bool FSCLadderMiddleOffLeftTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::Left); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffRightTest, "SCBridge.Ladder.Middle.Off.Right", Flags)
+bool FSCLadderMiddleOffRightTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::Right); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffOnlyDeckTest, "SCBridge.Ladder.Middle.Off.OnlyDeck", Flags)
+bool FSCLadderMiddleOffOnlyDeckTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::OnlyDeck); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffNarrowTest, "SCBridge.Ladder.Middle.Off.Narrow", Flags)
+bool FSCLadderMiddleOffNarrowTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::Narrow); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffWallBesideTest, "SCBridge.Ladder.Middle.Off.WallBeside", Flags)
+bool FSCLadderMiddleOffWallBesideTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::WallBeside); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffNoDeckTest, "SCBridge.Ladder.Middle.Off.NoDeck", Flags)
+bool FSCLadderMiddleOffNoDeckTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::NoDeck); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffFromBelowTest, "SCBridge.Ladder.Middle.Off.FromBelow", Flags)
+bool FSCLadderMiddleOffFromBelowTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::FromBelow); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleEndsTest, "SCBridge.Ladder.Middle.HighestDeck.Ends", Flags)
+bool FSCLadderMiddleEndsTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::Ends); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleEndsBlockedTest, "SCBridge.Ladder.Middle.HighestDeck.Blocked", Flags)
+bool FSCLadderMiddleEndsBlockedTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::EndsBlocked); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleNoEndTest, "SCBridge.Ladder.Middle.HighestDeck.NotRecorded", Flags)
+bool FSCLadderMiddleNoEndTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::NoEnd); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleTopExitTest, "SCBridge.Ladder.Middle.HighestDeck.TopExit", Flags)
+bool FSCLadderMiddleTopExitTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::TopExit); }
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMidEntryDefaultsTest, "SCBridge.Ladder.Records.MidEntryDefaults", Flags)
 bool FSCLadderMidEntryDefaultsTest::RunTest(const FString&)
 {
@@ -558,6 +1009,7 @@ bool FSCLadderMidEntryDefaultsTest::RunTest(const FString&)
         "ladder": {
             "definition": {
                 "height":8,
+                "autoDismountOnHighestMidPointWhenNoTopAvailable":true,
                 "autoMountableRadiusParametersAtTop":{"radiusWhenWalking":1,"radiusWhenRunning":1,"radiusOffset":0},
                 "autoMountableRadiusParametersAtBottom":{"radiusWhenWalking":1,"radiusWhenRunning":1,"radiusOffset":0},
                 "approachAngleAtTop":60,"facingAngleAtTop":45,"remountDelayAtTop":1,
@@ -596,6 +1048,7 @@ bool FSCLadderMidEntryDefaultsTest::RunTest(const FString&)
     if (!TestTrue(TEXT("the reader keeps both enabled entries"), Data.IsSet() && Data->MidEntries.Num() == 2))
         return false;
 
+    TestTrue(TEXT("the reader keeps that a climb ends at the highest deck"), Data->bEndsAtHighestDeck);
     const FSCLadderMidEntry& Entry = Data->MidEntries[0];
     TestEqual(TEXT("zero radius selects one metre"), Entry.Radius, 1.f);
     TestEqual(TEXT("zero approach angle selects 60 degrees"), Entry.ApproachAngle, 60.f);

@@ -731,7 +731,16 @@ reads closed again.
 group it drives receives (the C2's `ControlPanel_Screen_LightControl`) is operated like the lift floor panel (the same
 `FloorPanels` mechanism, `ESCPanelKind::Buttons`): the node under the crosshair is framed, E sends it; the group's lights
 take the state its own interaction names (`LIGHT_GROUP_STATE`), and the face shows the exporter's render of the panel's
-new state (`LIGHT_PANEL_PRESS`). `sc.Lights.Groups [group state]` lists the light groups or sets one. Unsafe teleport/noclip-exit locations are rejected (the refusal
+new state (`LIGHT_PANEL_PRESS`). `sc.Lights.Groups [group state]` lists the light groups or sets one.
+
+A door pad with light buttons on its shelf switches lights in the same way (`DoorPanelLocks`, `PressDoorPadButton`): the
+crosshair on a light button makes the popout and E its own, off the light buttons and the lock E is the door's. The pad's
+face shows the light state beside the door's, and its aimed buttons are those of the render it shows (cache format 70,
+`state_images[].buttons`: while the lights are low the button for normal light is in the other's place). A pad without a
+link to a light group (the outside pad of the C2's front hatch) offers its light buttons greyed: in the game's records too
+nothing connects them to lights.
+
+Unsafe teleport/noclip-exit locations are rejected (the refusal
 stays on the HUD for 3 s); falling recovers to the last spawn and blocked movement
 offers noclip after two seconds. Soft-skinned collision is CPU-skinned and refit by
 `USCRigComponent::RefitCollision` whenever a weighting bone moves (same path with and
@@ -740,8 +749,10 @@ without a GPU).
 **Ladders.** At either end, walk into an auto-mount point or press E within reach. Use W/S to climb,
 Shift+S to slide on ladders that allow it, and Space to jump off. Turn the mouse while stopped to look
 around. Face the ladder within reach to catch it while airborne. E on the ladder returns to the
-approach after a bottom or top mount. After a catch in the air, E lets go. Getting on or off at a
-middle deck is pending.
+approach after a bottom or top mount. After a catch in the air, E lets go. At a deck in the middle, walk to
+the ladder or press E beside it or in front of it, from the sides that the ship's data allows. On the ladder
+near such a deck, E steps off to the side you look to; the prompt names it. A ladder without a top exit
+can end the climb at its highest deck, as the Liberator's do.
 
 The folder harness accepts `-SCPackage=<export-root> -SCExplore` to use the app UI
 and first-person possession without opening Data.p4k. `-SCWalkSeconds=2` adds a
@@ -797,8 +808,9 @@ canvas shows as `ui_bindings[].state_images[]` (door pads: `DoorOpenState` opene
 locked, `PowerState` low / lost, `OverrideableState` can-override). The importer decodes them with the default image and
 makes one instance each per (sidecar, submaterial, image); a face holding state images is an `ASCVehicle::ScreenFaces`
 entry. `RefreshPanelScreens` (from the vehicle tick and when a fragment starts) puts on each door pad's face the state of
-its door (`DoorControls`): opening or closing while the door moves, opened or closed at rest. The viewer does not model
-locks or power, so those states are shown on request: `sc.Screens.States` lists the faces (`SCREEN_STATE`: face, component,
+its door (`DoorControls`): opening or closing while the door moves, opened or closed at rest, locked, and the light state
+its light group is in; of the images whose states all hold, one of two states before one of a single state, the lock before
+the lights before the door. The viewer does not model power, so its states are shown on request: `sc.Screens.States` lists the faces (`SCREEN_STATE`: face, component,
 slot, its states, the state shown, the door and its `sc.FP.Door` index); `sc.Screens.States <face|all> <Type.State>` holds
 a state, `follow` releases it. `SetScreenFaceMaterial` puts any other material on a face (the hook for screen content the
 viewer draws itself). The import logs `SCREEN_STATES faces=<n> state_images=<m> initial_swaps=<k>`; a swap logs

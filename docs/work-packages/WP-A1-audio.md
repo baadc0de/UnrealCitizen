@@ -940,7 +940,7 @@ Silent engine layers keep their timeline and acquire a mixer voice when their dr
 
 The package stores these bindings in `audio.json.engine_audio`. Prepared levels stage that same manifest,
 media and port anchors. The preview drives the Main group, with Maneuver and Retro at idle, and shares the
-power and group input method with future flight presentation. Cache and prepared stamp format 70.
+power and group input method with future flight presentation. Cache and prepared stamp format 74.
 
 LIVE 4.10.2 package measurements count additional encoded Ogg bytes after media-ID deduplication.
 

@@ -14,6 +14,7 @@
 #include "Misc/CommandLine.h"
 #include "SCImporter.h"
 #include "SCImportJob.h"
+#include "SCLightImporter.h"
 #include "SCProjectorCollisionSlots.h"
 #include "SCProcessedCache.h"
 #include "SCInstancing.h"
@@ -29,6 +30,7 @@
 #include "Engine/StaticMesh.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/DecalComponent.h"
+#include "Components/LightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -345,6 +347,50 @@ bool FSCImportProjectedDecal::RunTest(const FString&)
         && NegativeGreen->A.MaskG && Sign && Sign->R == -1.0f);
     TestTrue(TEXT("Z keeps the reconstructed blue component"), Sample && Normal->B.Expression == Sample && Normal->B.MaskB);
 #endif
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCImportLightDistanceFade, "SCBridge.Lights.DistanceFade",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCImportLightDistanceFade::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":3,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture","lights":[
+        {"name":"Fade","semantic_light_kind":"point","transform_basis":"cryengine_z_up","radius_m":3,"intensity_candela_proxy":25,
+         "fade_min_distance_m":0,"fade_max_distance_m":80,"fade_max_fade_m":30},
+        {"name":"Cutoff","semantic_light_kind":"point","transform_basis":"cryengine_z_up","radius_m":6,"intensity_candela_proxy":25,
+         "fade_max_distance_m":50,"fade_max_fade_m":0},
+        {"name":"Unlimited","semantic_light_kind":"point","transform_basis":"cryengine_z_up","radius_m":6,"intensity_candela_proxy":25,
+         "fade_max_distance_m":-1,"fade_max_fade_m":30},
+        {"name":"ZeroEnd","semantic_light_kind":"point","transform_basis":"cryengine_z_up","radius_m":6,"intensity_candela_proxy":25,
+         "fade_max_distance_m":0,"fade_max_fade_m":30},
+        {"name":"Legacy","semantic_light_kind":"point","transform_basis":"cryengine_z_up","radius_m":6,"intensity_candela_proxy":25}
+    ]}})"));
+    FSCSceneManifest Scene;
+    FString Error;
+    if (!TestTrue(TEXT("read fixture package"), FSCPackageReader::Read(Source, Scene, Error))) return false;
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    ON_SCOPE_EXIT { Vehicle->Destroy(); World->DestroyWorld(false); };
+    TArray<FString> Warnings;
+    const auto NoHelper = [](const FString&) -> USceneComponent* { return nullptr; };
+    FSCLightImporter::Build(Source, Scene.Root, Vehicle, Vehicle->GetRootComponent(), NoHelper, Warnings, false, true);
+    if (!TestEqual(TEXT("five light components"), Vehicle->Lights.Num(), 5)) return false;
+    TestEqual(TEXT("far cutoff in centimetres"), Vehicle->Lights[0]->MaxDrawDistance, 8000.f);
+    TestEqual(TEXT("authored width in centimetres"), Vehicle->Lights[0]->MaxDistanceFadeRange, 3000.f);
+    TestEqual(TEXT("zero width still cuts off"), Vehicle->Lights[1]->MaxDrawDistance, 5000.f);
+    TestEqual(TEXT("zero width"), Vehicle->Lights[1]->MaxDistanceFadeRange, 0.f);
+    for (int32 Index : {2, 3, 4})
+    {
+        TestEqual(TEXT("no cutoff"), Vehicle->Lights[Index]->MaxDrawDistance, 0.f);
+        TestEqual(TEXT("no fade range"), Vehicle->Lights[Index]->MaxDistanceFadeRange, 0.f);
+    }
+    auto* Ship = World->SpawnActor<ASCVehicle>();
+    ON_SCOPE_EXIT { Ship->Destroy(); };
+    FSCLightImporter::Build(Source, Scene.Root, Ship, Ship->GetRootComponent(), NoHelper, Warnings);
+    if (!TestEqual(TEXT("five ship light components"), Ship->Lights.Num(), 5)) return false;
+    TestEqual(TEXT("ship light keeps its draw range"), Ship->Lights[0]->MaxDrawDistance, 0.f);
+    TestEqual(TEXT("ship light keeps its fade width"), Ship->Lights[0]->MaxDistanceFadeRange, 0.f);
     return true;
 }
 
@@ -1245,6 +1291,14 @@ bool FSCGamePhysicsFailedCollider::RunTest(const FString&)
     TestFalse(TEXT("incomplete game physics keeps render collision"), FSCMeshes::GamePhysicsReplacesRender(Broken));
     TestTrue(TEXT("damage-only derives"), Derived(TEXT(R"([{"part":1,"kind":"damage_mesh","bytes":8}])"), Damage));
     TestTrue(TEXT("damage-only physics: no collider, as in the game"), Damage.bHasGamePhysics && Damage.PhysicsShapes == 0 && FSCMeshes::GamePhysicsReplacesRender(Damage));
+    // A volume of the physics grid is no obstacle: kept apart, with the node it moves with.
+    FSCDerivedMesh Grid;
+    TestTrue(TEXT("grid volume derives"), Derived(TEXT(R"([{"part":0,"class":"grid_volume","kind":"box","center":[0,0,0],"half_size":[1,1,1],"axes":[[1,0,0],[0,1,0],[0,0,1]]}])"), Grid));
+    TestTrue(TEXT("no collider, one volume of twelve triangles on its node"), Grid.PhysicsShapes == 0 && Grid.PhysicsFilteredShapes == 1 && Grid.PhysicsTriangles.IsEmpty() &&
+             Grid.GridVolumes.Num() == 1 && Grid.GridVolumes[0].Triangles.Num() == 36 && Grid.RigNodes.IsValidIndex(Grid.GridVolumes[0].Node));
+    FBox Extent(ForceInit);
+    if (Grid.GridVolumes.Num() == 1) for (const FVector& P : Grid.GridVolumes[0].Triangles) Extent += P;
+    TestTrue(TEXT("in cm"), Extent.GetSize().Equals(FVector(200), 0.01));
     return true;
 }
 #endif

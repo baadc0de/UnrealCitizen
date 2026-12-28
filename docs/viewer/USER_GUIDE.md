@@ -184,7 +184,7 @@ here** starts you at the spot on the ship you look at in Orbit or Fly.
 | --- | --- |
 | click the view | mouse look (Esc lets the cursor go) |
 | W A S D, Shift, Space, Ctrl | walk, run, jump, crouch |
-| E | use what you look at (doors, lifts, seats, ladders, sofas, beds), and get up again; the mouse wheel picks an option when there are several |
+| E | use what you look at (doors, lights, lifts, seats, ladders, sofas, beds), and get up again; the mouse wheel picks an option when there are several |
 | F | torch |
 | T | teleport menu: the ship's entrances, seats and the hangar |
 | C | third person; then Z circles the camera around you |

@@ -81,6 +81,11 @@ bool FSCSavedDoorStateTest::RunTest(const FString&)
     Source->PhysicsGridTriangles = {FVector(0), FVector(1, 0, 0), FVector(0, 1, 0)};
     Source->PhysicsGridShapeEnds = {3};
     Source->PhysicsGridBounds = FBox(FVector(0), FVector(1));
+    FSCGridVolume& Volume = Source->GridVolumes.AddDefaulted_GetRef(); // what the ramp adds to the grid
+    Volume.Part = Rig;
+    Volume.Joint = TEXT("Ramp_Joint");
+    Volume.Triangles = {FVector(0), FVector(2, 0, 0), FVector(0, 2, 0)};
+    Volume.Bounds = FBox(FVector(0), FVector(2));
     Source->ShipDoors[0].bSecurePending = true;
     // The doors' recorded states (ApplyDoorRestPoses records each door's authored state): a second door, without data,
     // whose open and close tags are one, so its recorded state reads open.
@@ -124,6 +129,9 @@ bool FSCSavedDoorStateTest::RunTest(const FString&)
     TestTrue(TEXT("the port rig and the pad's label"), Loaded->PortRigs.FindRef(TEXT("hardpoint_ramp")).Get() == Rig && Loaded->DoorPanelLabels.FindRef(Rig) == TEXT("Ramp"));
     TestTrue(TEXT("the physics grid"), Loaded->PhysicsGridTriangles.Num() == 3 && Loaded->PhysicsGridShapeEnds == TArray<int32>({3}) &&
                                            Loaded->PhysicsGridBounds.Equals(FBox(FVector(0), FVector(1))));
+    TestTrue(TEXT("the ramp's volume of the grid, on its joint"),
+             Loaded->GridVolumes.Num() == 1 && Loaded->GridVolumes[0].Part == Rig && Loaded->GridVolumes[0].Joint == TEXT("Ramp_Joint") &&
+                 Loaded->GridVolumes[0].Triangles.Num() == 3 && Loaded->GridVolumes[0].Bounds.Equals(FBox(FVector(0), FVector(2))));
     TestTrue(TEXT("the doors' fragment states"), Loaded->IsDoorOpen(1) && !Loaded->IsDoorOpen(0));
     TestTrue(TEXT("the unsettled door keeps its target"), Loaded->IsDoorOpen(1) && !Loaded->IsDoorStateKnown(1));
     TestTrue(TEXT("the lift gate stays the lift's"), Loaded->IsLiftDriven(Gate) && !Loaded->IsLiftDriven(Rig));
@@ -175,6 +183,13 @@ bool FSCSavedPanelsTest::RunTest(const FString&)
     Aim.Face = 0;
     Aim.Geometry = Geometry;
     Aim.Buttons.Add({TEXT("Open"), TEXT("Open"), FBox2D(FVector2D(0, 0), FVector2D(0.5, 0.5)), TEXT("Open")});
+    FSCUiStateImage Low;
+    Low.StateType = TEXT("LightState");
+    Low.State = TEXT("LightsLow");
+    Low.States = {TEXT("LightState.LightsLow")};
+    Low.bOwnButtons = true;
+    Low.Buttons.Add({TEXT("Normal"), TEXT("LightsOn"), FBox2D(FVector2D(0, 0.5), FVector2D(0.5, 1)), FString()});
+    Aim.States.Add(Low);
     Aim.Fallback = TEXT("Open");
     Aim.Reach = 1500;
     V->PanelAims.Add(Aim);
@@ -206,7 +221,11 @@ bool FSCSavedPanelsTest::RunTest(const FString&)
     Panel.Sendables.Add({TEXT("Auxiliary"), TEXT("/State/LightGroup/Auxiliary")});
     Panel.bDrawn = true;
     V->FloorPanels.Add(Panel);
-    V->DoorPanelLocks.Add(Panel);
+    FSCFloorPanel DoorPad = Panel; // a door pad's light buttons: its links and the face it shows its state on
+    DoorPad.EntityId = TEXT("pad");
+    DoorPad.Links = {TEXT("chip")};
+    DoorPad.Face = 0;
+    V->DoorPanelLocks.Add(DoorPad);
     V->FloorPanelTargets.Add(Target);
 
     // Saved and loaded (a DuplicateObject copy: components remapped, PostLoad run).
@@ -223,7 +242,14 @@ bool FSCSavedPanelsTest::RunTest(const FString&)
                                         Loaded->PanelAims[0].Buttons.Num() == 1 && Loaded->PanelAims[0].Buttons[0].Interaction == TEXT("Open") &&
                                         Loaded->PanelAims[0].Reach == 1500 && Loaded->PanelAims[0].Geometry.Width == Geometry.Width &&
                                         Loaded->PanelAims[0].Geometry.Positions.Num() == 3);
+    TestTrue(TEXT("and its buttons in another state, hovered or not"), Loaded->PanelAims.Num() == 1 && Loaded->PanelAims[0].ButtonsOf(TEXT("LightState.LightsLow")).Num() == 1 &&
+                 Loaded->PanelAims[0].ButtonsOf(TEXT("LightState.LightsLow|hover:Normal"))[0].Interaction == TEXT("LightsOn") &&
+                 Loaded->PanelAims[0].ButtonsOf(TEXT("LightState.LightsLowest"))[0].Interaction == TEXT("Open") &&
+                 Loaded->PanelAims[0].ButtonsOf(FString())[0].Interaction == TEXT("Open"));
     if (!TestTrue(TEXT("the drawn panels"), Loaded->FloorPanels.Num() == 1 && Loaded->DoorPanelLocks.Num() == 1)) return false;
+    const FSCFloorPanel& L = Loaded->DoorPanelLocks[0];
+    TestTrue(TEXT("the door pad with its links and states"), L.EntityId == TEXT("pad") && L.Interior == 0 && L.Face == 0 && L.Anchor.Get() == LoadedPad &&
+                 L.Links == TArray<FString>{TEXT("chip")} && L.Sendables.Num() == 1 && L.StateTypes.Num() == 1 && L.UiState.FindRef(TEXT("LightState")) == TEXT("LightsAux"));
     const FSCFloorPanel& P = Loaded->FloorPanels[0];
     TestTrue(TEXT("its face, layout, colours and target"),
              P.Kind == ESCPanelKind::Buttons && P.EntityId == TEXT("light-panel") && P.Anchor.Get() == LoadedPad && P.Component.Get() == LoadedScreen &&
@@ -262,6 +288,8 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     Ladder.Data.Height = 3.5f;
     Ladder.Data.Top.RemountDelay = 0.75f;
     Ladder.Data.TopExits = FIntVector(1, 0, 1);
+    Ladder.Data.bEndsAtHighestDeck = true;
+    Ladder.Data.MidEntries.Add({TEXT("Left"), 17, 1.15f, 0.2f, 55.f, 45.f});
     Ladder.Data.Actions.Add(TEXT("ClimbUp"), {TEXT("ladder_climb_up"), 1.2f, 0.2f, 0.f});
     V->LadderAnchors.Add(Ladder);
     FSCUsableTarget Usable;
@@ -326,6 +354,10 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
              Loaded->LadderAnchors.Num() == 1 && LoadedLadder && Loaded->LadderAnchors[0].Anchor.Get() == LoadedLadder &&
                  Loaded->LadderAnchors[0].Data.Height == 3.5f && Loaded->LadderAnchors[0].Data.Top.RemountDelay == 0.75f &&
                  Loaded->LadderAnchors[0].Data.TopExits == FIntVector(1, 0, 1) && Loaded->LadderAnchors[0].Data.Actions.Contains(TEXT("ClimbUp")));
+    TestTrue(TEXT("the ladder's middle decks, and that a climb ends at the highest"),
+             Loaded->LadderAnchors.Num() == 1 && Loaded->LadderAnchors[0].Data.bEndsAtHighestDeck &&
+                 Loaded->LadderAnchors[0].Data.MidEntries.Num() == 1 && Loaded->LadderAnchors[0].Data.MidEntries[0].Direction == TEXT("Left") &&
+                 Loaded->LadderAnchors[0].Data.MidEntries[0].Rung == 17 && Loaded->LadderAnchors[0].Data.MidEntries[0].ApproachAngle == 55.f);
     const FSCUsableTarget* LoadedUsable = LoadedBed ? Loaded->UsableTargets.Find(LoadedBed) : nullptr;
     TestTrue(TEXT("the usable on the loaded anchor"), LoadedUsable && LoadedUsable->Points.Num() == 1 && LoadedUsable->Points[0].RadiusCm == 120 &&
                                                          LoadedUsable->Points[0].Options.Num() == 1 && LoadedUsable->Points[0].Options[0].bPrimary);
