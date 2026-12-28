@@ -38,6 +38,9 @@ private:
     FApproach FindApproach(const ASCFirstPersonCharacter& Character, bool bAutomatic) const;
     bool TryMount(ASCFirstPersonCharacter& Character, const FApproach& Approach);
     bool HaveClips(ASCFirstPersonCharacter& Character, const FSCLadderDefinition& Data);
+    bool FindTopContact(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder, float& At, float& Sign) const;
+    bool TopPathBlocked(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder,
+        float At, float Sign, const FTransform& BodyOffset) const;
     FTransform OnLadder(const FSCLadderAnchor& Ladder, float Height) const;
     FTransform RootMotion(const ASCFirstPersonCharacter& Character, const FSCPlayerClip& Clip, float Seconds) const;
     float ClimbSample(const FSCPlayerClip& Clip) const;

@@ -123,6 +123,10 @@ struct FSCLadderTestFixture
         auto BottomMount = Action(TEXT("mount_bottom"), 60);
         BottomMount->Tracks[0].Pos.Insert(FVector3f(0, 0, -6.f), 1);
         BottomMount->Tracks[0].PosTimes.Insert(3.f, 1);
+        auto TopMount = Action(TEXT("mount_top"), -180);
+        TopMount->Tracks[0].Pos[1].X = 120.f;
+        TopMount->Tracks[0].Rot = {FQuat4f(Facing), FQuat4f(FRotator(0, 180, 0).Quaternion() * Facing)};
+        TopMount->Tracks[0].RotTimes = {0, 15};
         Action(TEXT("dismount_bottom"), -60);
         Action(TEXT("mount_jump_left"), 0);
         Action(TEXT("mount_jump_right"), 0);
@@ -180,6 +184,19 @@ struct FSCLadderTestFixture
         return Runtime.State().Contains(TEXT("state=climb"));
     }
 
+    void BuildTopDeck(bool bHatch)
+    {
+        Ladder.Data.Top.WalkRunRadius = FVector2D(1.3, 1.3);
+        Ladder.Data.Top.FacingAngle = 50.f;
+        // The hole is open on +X. An underside wall blocks the opposite line.
+        Block(FVector(-147, 0, 782), FVector(103, 250, 18));
+        Block(FVector(171, 0, 782), FVector(77, 250, 18));
+        Block(FVector(25, 162, 782), FVector(69, 88, 18));
+        Block(FVector(25, -162, 782), FVector(69, 88, 18));
+        Block(FVector(-50, 0, 675), FVector(15, 60, 75));
+        if (bHatch) Block(FVector(25, 0, 785), FVector(69, 74, 3));
+    }
+
     double CycleCm() const { return Runtime.Cycle; }
 
     bool PoseFollowsRise() const
@@ -204,6 +221,45 @@ struct FSCLadderTestFixture
 namespace
 {
 constexpr auto Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
+
+bool RunTopMount(FAutomationTestBase& Test, bool bHatch)
+{
+    for (const bool bAutomatic : {false, true})
+    {
+        FSCLadderTestFixture F;
+        FString Error;
+        if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+        F.BuildTopDeck(bHatch);
+        F.Ladder.Data.bAutoMount = true;
+        F.Place(-88, 802.5, MOVE_Walking);
+        if (!bAutomatic)
+        {
+            Test.TestEqual(TEXT("Climb is offered only for an open shaft"), F.Runtime.CanMount(*F.Player), !bHatch);
+            Test.TestEqual(TEXT("manual top entry requires a clear shaft"), F.Runtime.Interact(*F.Player), !bHatch);
+        }
+        else
+        {
+            F.Player->SetMoveInput(FVector(1, 0, 0));
+            F.Step(1);
+            Test.TestEqual(TEXT("automatic top entry requires a clear shaft"), F.Runtime.OwnsMovement(), !bHatch);
+            F.Player->SetMoveInput(FVector::ZeroVector);
+        }
+        if (bHatch)
+        {
+            Test.TestNearlyEqual(TEXT("closed hatch keeps the player on the deck"), F.Player->GetActorLocation().Z, 802.5 + F.HalfHeight);
+            continue;
+        }
+        Test.TestTrue(TEXT("top entry starts its clip"), F.Runtime.State().Contains(TEXT("state=mount_top")));
+        F.Step(35);
+        Test.TestTrue(TEXT("top entry reaches climb below the deck"), F.Runtime.State().Contains(TEXT("state=climb")));
+        Test.TestTrue(TEXT("the turn puts the body on the open face"), F.Player->GetActorLocation().X > 0 && F.Player->GetActorForwardVector().X < 0);
+        const double Before = F.Player->GetActorLocation().Z;
+        F.Player->SetMoveInput(FVector(-1, 0, 0));
+        F.Step(12);
+        Test.TestTrue(TEXT("the player can climb down after attaching"), F.Player->GetActorLocation().Z < Before);
+    }
+    return !Test.HasAnyErrors();
+}
 
 enum class ECase { Slide, SlideBlocked, Jump, JumpBlocked, Look, LookAtBottom, AirMount, AirMountReverse, GroundMount, MountBlocked, RungProfile, MovingAndFolding };
 
@@ -317,6 +373,12 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
     return !Test.HasAnyErrors();
 }
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderTopMountTest, "SCBridge.Ladder.Moves.TopMount", Flags)
+bool FSCLadderTopMountTest::RunTest(const FString&) { return RunTopMount(*this, false); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderTopMountBlockedTest, "SCBridge.Ladder.Moves.TopMountBlocked", Flags)
+bool FSCLadderTopMountBlockedTest::RunTest(const FString&) { return RunTopMount(*this, true); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderSlideTest, "SCBridge.Ladder.Moves.Slide", Flags)
 bool FSCLadderSlideTest::RunTest(const FString&) { return RunMove(*this, ECase::Slide); }
