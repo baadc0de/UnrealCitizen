@@ -148,6 +148,17 @@ struct FSCLiftPanel
     UPROPERTY() FString Label;
     UPROPERTY() TArray<FSCPointInteraction> Choices; // the interaction point's interactions that send a link, in authored order
 };
+/** A place to call a lift from, looked at from as far as its radius: a call button without a mesh (the C2, the Reclaimer and
+ *  the 600i are called from the ground by one under the hull), or one outside on the hull, which is one of LiftPanels too. Saved. */
+USTRUCT()
+struct FSCLiftPoint
+{
+    GENERATED_BODY()
+    UPROPERTY() FSCLiftPanel Panel;
+    UPROPERTY() FVector Local = FVector::ZeroVector; // vehicle cm
+    UPROPERTY() float RadiusCm = 0;
+    UPROPERTY() float ViewAngleLimit = 0; // degrees: used only within half this of the view; 0 (or >= 180): any
+};
 /** The last tag played for a fragment on a rig instance (null: the untargeted orbit-UI toggle): a door's state
  *  (ASCVehicle::IsDoorOpen), saved with a prepared level. */
 USTRUCT()
@@ -504,6 +515,7 @@ public:
     UPROPERTY() FSCInteractionNetwork Interactions;
     using FLiftPanel = FSCLiftPanel;
     UPROPERTY() TMap<TObjectPtr<USceneComponent>, FSCLiftPanel> LiftPanels;
+    UPROPERTY() TArray<FSCLiftPoint> LiftPoints;
     /** Doors a lift opens and closes itself (its gate and landing doors): not toggled by E (FindInteraction / NearestDoor),
      *  as the C2's lift doors offer the player no interaction of their own. sc.FP.Door still drives them. */
     UPROPERTY() TSet<TObjectPtr<USCRigComponent>> LiftDrivenRigs; // saved with the doors (WP-O1-4b-1b-1)
@@ -569,6 +581,11 @@ public:
     void EndLiftControl(int32 LiftIndex, const TCHAR* Why);
     /** The lift panel under the view ray (its anchor owns the hit part), or null. */
     const FLiftPanel* FindLiftPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore) const;
+    /** The call place (LiftPoints) that is used from Eye: within its radius and its angle of the view, nothing in front of it
+     *  but the lift itself or a door that its press opens; of several the one nearest the middle of the view. None inside the
+     *  ship (IsInsideLightArea) or on a lift's carriage, and none while a door's pad, or a door that its press does not open,
+     *  is under the crosshair within Reach. */
+    const FSCLiftPoint* FindLiftPoint(FVector Eye, FVector Direction, float Reach, const AActor* Player, const AActor* PlayerBody = nullptr) const;
     /** WP-P5 section 5 step 3: which door stands in lift LiftIndex's leg From -> To (a sweep of the carriage's collision box);
      *  OutDoor: its index in Doors when the leg is not clear. */
     FSCLiftHost::ELeg SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy, int32* OutDoor = nullptr);

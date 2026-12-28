@@ -510,6 +510,63 @@ FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To
     }
     return Result;
 }
+const FSCLiftPoint* ASCVehicle::FindLiftPoint(FVector Eye, FVector Direction, float Reach, const AActor* Player, const AActor* PlayerBody) const
+{
+    // The places are outside, for whoever stands there: from inside, the closed door that a press opens hides none of them.
+    if (LiftPoints.IsEmpty() || !GetWorld() || IsInsideLightArea(Eye)) return nullptr;
+    const FVector View = Direction.GetSafeNormal();
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(SCLiftPoint), true, Player);
+    if (PlayerBody) Params.AddIgnoredActor(PlayerBody);
+    // The doors a press at the point opens, and the lifts it calls.
+    auto Reaches = [&](const FSCLiftPoint& Point, const USceneComponent* Part) {
+        const int32 Carriage = LiftCarrying(Part);
+        for (const FSCPointInteraction& Choice : Point.Panel.Choices)
+            for (const FSCInteractionNetwork::FDelivery& D : Interactions.Route(Point.Panel.Interior, Point.Panel.EntityId, Choice.Name))
+            {
+                const FSCInteractionNetwork::FEndpoint* T = Interactions.Find(Point.Panel.Interior, D.Target);
+                if (!T) continue;
+                if (Carriage != INDEX_NONE && (T->Lift == Carriage || T->LiftOfNode == Carriage)) return true;
+                bool bOpen = false, bToggle = false;
+                if (!T->DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(D.TargetSlot, bOpen, bToggle) || !bOpen) continue;
+                for (const USceneComponent* C = Part; C; C = C->GetAttachParent())
+                    if (C == T->DoorRig.Get()) return true;
+            }
+        return false;
+    };
+    // Whoever stands on a carriage has its floor buttons.
+    FHitResult Under;
+    if (GetWorld()->LineTraceSingleByChannel(Under, Eye, Eye - GetActorUpVector() * RiddenHeightCm, ECC_Pawn, Params) && LiftCarrying(Under.GetComponent()) != INDEX_NONE)
+        return nullptr;
+    // The points lie in the hull's opening, often a little inside the closed door: the way to one leads through the door that
+    // its press opens and the lift it calls, and through nothing else, before or behind them.
+    auto Hidden = [&](const FSCLiftPoint& Point, const FVector& World) {
+        FCollisionQueryParams Way = Params;
+        for (FHitResult Hit; GetWorld()->LineTraceSingleByChannel(Hit, Eye, World, ECC_Visibility, Way);)
+        {
+            if (!Hit.GetComponent() || !Reaches(Point, Hit.GetComponent())) return true;
+            Way.AddIgnoredComponent(Hit.GetComponent());
+        }
+        return false;
+    };
+    const FSCLiftPoint* Best = nullptr;
+    double BestAim = -2;
+    for (const FSCLiftPoint& Point : LiftPoints)
+    {
+        const FVector World = GetActorTransform().TransformPosition(Point.Local);
+        if (FVector::Dist(Eye, World) > Point.RadiusCm) continue;
+        const double Aim = FVector::DotProduct(View, (World - Eye).GetSafeNormal());
+        if (Aim <= BestAim || (Point.ViewAngleLimit > 0 && Point.ViewAngleLimit < 180 && Aim < FMath::Cos(FMath::DegreesToRadians(Point.ViewAngleLimit / 2)))) continue;
+        if (Hidden(Point, World)) continue;
+        Best = &Point;
+        BestAim = Aim;
+    }
+    if (!Best) return nullptr;
+    // Its radius takes in half the underside of a ship: what the crosshair is on comes first.
+    FSCInteractionPick Pick;
+    const int32 Door = FindInteraction(Eye, Direction, Reach, Player, &Pick);
+    const bool bAimed = Pick.Via == TEXT("panel") || (Pick.Via == TEXT("rig") && Doors.IsValidIndex(Door) && !Reaches(*Best, Doors[Door].Rig));
+    return bAimed ? nullptr : Best;
+}
 int32 ASCVehicle::LiftCarrying(const USceneComponent* C) const
 {
     for (; C; C = C->GetAttachParent())
@@ -708,6 +765,7 @@ int32 ASCVehicle::RestoreLifts()
     {
         // Saved without its lifts: no controller answers their panels and stops, so those are not offered.
         LiftPanels.Reset();
+        LiftPoints.Reset();
         for (FSCInteractionInterior& Interior : Interactions.Interiors)
             for (auto& [Id, Endpoint] : Interior.Entities)
                 Endpoint.Lift = Endpoint.LiftOfNode = Endpoint.Stop = INDEX_NONE;
@@ -723,7 +781,8 @@ int32 ASCVehicle::RestoreLifts()
         Lifts.Add(MoveTemp(Lift));
     }
     if (!Lifts.IsEmpty())
-        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_RESTORE lifts=%d panels=%d driven_doors=%d"), Lifts.Num(), LiftPanels.Num(), LiftDrivenRigs.Num());
+        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_RESTORE lifts=%d panels=%d points=%d driven_doors=%d"), Lifts.Num(), LiftPanels.Num(), LiftPoints.Num(),
+               LiftDrivenRigs.Num());
     return Lifts.Num();
 }
 TSet<FString> SCVehicleLifts::CarriageIds(const FSCInterior& Interior)
@@ -909,6 +968,37 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
                     for (const FSCPointInteraction& I : Point.Interactions)
                         if (I.Name == L.SourceSlot && !I.DisplayName.IsEmpty()) Lift->Stops[Stop].Name = I.DisplayName;
             }
+        // A place to call from, of an interaction point with a radius.
+        int32 Points = 0;
+        auto AddPoint = [&](const FString& EntityId, const FString& Label, const FSCInteractionPoint& Point, const TArray<FSCInteractionLink>& Links,
+                            const FVector& World) {
+            FSCLiftPoint P;
+            P.Panel.Interior = InteriorIndex;
+            P.Panel.EntityId = EntityId;
+            P.Panel.Label = Label;
+            P.Panel.Choices = Point.Interactions.FilterByPredicate([&](const FSCPointInteraction& I) {
+                return Links.ContainsByPredicate([&](const FSCInteractionLink& L) { return L.SourceSlot == I.Name; });
+            });
+            if (P.Panel.Choices.IsEmpty()) return;
+            P.Local = V->GetActorTransform().InverseTransformPosition(World);
+            P.RadiusCm = Point.Radius * 100.f;
+            P.ViewAngleLimit = Point.ViewAngleLimit.Get(0.f);
+            V->LiftPoints.Add(MoveTemp(P));
+            ++Points;
+        };
+        auto HelperPlace = [&](const FSCInteractionPoint& Point, const FMatrix& Entity) {
+            return Container->GetComponentTransform().TransformPosition(
+                FSCMeshes::InstanceTransform(Point.HelperTransform * Entity, FMatrix::Identity, bHelper, FSCMeshes::InCryFrame(TEXT("cryengine_z_up"), bHelper)).GetOrigin());
+        };
+        auto HasPoints = [&](const FString& EntityId) {
+            return V->LiftPoints.ContainsByPredicate([&](const FSCLiftPoint& P) { return P.Panel.Interior == InteriorIndex && P.Panel.EntityId == EntityId; });
+        };
+        // Outside, on the hull: a button that calls the lift to a stop without a landing door.
+        auto IsOutside = [&](const TArray<FSCInteractionLink>& Links) {
+            return Lift->Stops.ContainsByPredicate([&](const FSCLiftStop& S) {
+                return S.LandingDoors.IsEmpty() && Links.ContainsByPredicate([&](const FSCInteractionLink& L) { return L.TargetEntityId == S.NodeId; });
+            });
+        };
         // The press path: a placed panel whose links reach this lift, with the choices its interaction point offers.
         int32 Panels = 0;
         for (const FSCSceneInstance& P : Interior.Placements)
@@ -927,6 +1017,31 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
             if (Panel.Choices.IsEmpty()) continue;
             V->LiftPanels.Add(Part->Anchor, MoveTemp(Panel));
             ++Panels;
+            // The points of an outside one are places as well: the Starlancer's mesh is a mark of 4 cm half a metre inside, and
+            // the button that is drawn belongs to the hull.
+            if (!IsOutside(P.InteractionLinks) || HasPoints(P.EntityId)) continue;
+            for (const FSCInteractionPoint& Point : P.InteractionPoints)
+                if (Point.Radius > 0)
+                    AddPoint(P.EntityId, P.SocEntityName, Point, P.InteractionLinks,
+                             Point.bHasHelperTransform ? HelperPlace(Point, P.LocalMatrix) : Part->Anchor->GetComponentLocation());
+        }
+        // A call button without a mesh has only its points: a place each, with a radius, in the ship's frame. All that ships have
+        // are outside (4.10.2); one at a landing would be offered to nobody who stands there, and is reported instead.
+        for (const FSCInteriorEntity& Entity : Interior.Entities)
+        {
+            if (Record.Riders.Contains(Entity.EntityId) ||
+                !Entity.InteractionLinks.ContainsByPredicate([&](const FSCInteractionLink& L) { return LiftIds.Contains(L.TargetEntityId); }) ||
+                HasPoints(Entity.EntityId))
+                continue;
+            if (!IsOutside(Entity.InteractionLinks))
+            {
+                UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_BUILD lift=%d button %s (%s) has no mesh and calls to a landing: not offered"), Lift->Id,
+                       *Entity.EntityId, *Entity.EntityName);
+                continue;
+            }
+            for (const FSCInteractionPoint& Point : Entity.InteractionPoints)
+                if (Point.bHasHelperTransform && Point.Radius > 0)
+                    AddPoint(Entity.EntityId, Entity.EntityName, Point, Entity.InteractionLinks, HelperPlace(Point, Entity.LocalMatrix));
         }
         for (const FSCLiftDoor& D : Lift->Gate) V->LiftDrivenRigs.Add(const_cast<USCRigComponent*>(D.Rig.Get()));
         for (const FSCLiftStop& S : Lift->Stops)
@@ -941,9 +1056,9 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
         Lift->CarriageAnchor = Carriage->Anchor;
         SCVehicleLifts::BindLift(V, *Lift);
         UE_LOG(LogSCLiftLinks, Display,
-               TEXT("LIFT_BUILD lift=%d entity=%s class=%s stops=%d rest=%d riders=%d moved=%d lights=%d gate=%d gateways=%d panels=%d"), Lift->Id,
+               TEXT("LIFT_BUILD lift=%d entity=%s class=%s stops=%d rest=%d riders=%d moved=%d lights=%d gate=%d gateways=%d panels=%d points=%d"), Lift->Id,
                *Record.EntityId, *Record.EntityClass, Lift->Stops.Num(), Lift->RestStop, Record.Riders.Num(), Moved, LightsMoved, Lift->Gate.Num(),
-               Lift->GatewayDoors.Num(), Panels);
+               Lift->GatewayDoors.Num(), Panels, Points);
         V->Lifts.Add(MoveTemp(Lift));
     }
     if (!Interior.Lifts.IsEmpty()) V->UpdateTickEnabled();
