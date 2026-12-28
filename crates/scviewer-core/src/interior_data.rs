@@ -302,7 +302,7 @@ impl PlayerClips {
         bail!("{what}: player clip {name} was not exported ({})", self.missing.get(&key).map_or("not listed", String::as_str))
     }
 }
-fn seat_name(v: &J) -> Option<&str> {
+pub(crate) fn seat_name(v: &J) -> Option<&str> {
     v.as_str().filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("None"))
 }
 
@@ -332,10 +332,16 @@ impl SeatSkip {
 }
 
 /// Read the route shape shared with FSCSeatRuntime. The pack carries one gravity route per seat.
-fn usable_entrance(model: &Model, access: &J, e: &J, bone: &str) -> Option<(SeatSkip, SeatSkip)> {
+fn usable_entrance(model: &Model, access: &J, e: &J, attachment: &J) -> Option<(SeatSkip, SeatSkip)> {
     let enter = SeatSkip::read(&e["enter"]["skip_state"])?;
     let exit = SeatSkip::read(&e["exit"]["skip_state"])?;
-    let attached = |k: &str| seat_name(&e[k]["attachment"]["bone"]).is_none_or(|b| b.eq_ignore_ascii_case(bone));
+    let bone = seat_name(&attachment["bone"])?;
+    let owner = seat_name(&attachment["type"]).unwrap_or("Seat");
+    let attached = |k: &str| {
+        let step = &e[k]["attachment"];
+        seat_name(&step["bone"]).is_none_or(|b| b.eq_ignore_ascii_case(bone))
+            && seat_name(&step["type"]).is_none_or(|t| t.eq_ignore_ascii_case(owner))
+    };
     let interaction = seat_name(&e["enter"]["interaction"])?;
     seat_name(&e["exit"]["interaction"])?;
     let helpers = model.seat_access_helpers.get(&serde_json::to_string(&access["port_path"]).ok()?)?;
@@ -1124,16 +1130,21 @@ impl<'m> Parts<'m> {
                 continue;
             }
 
-            let bone = seat["attachment"]["bone"].as_str().unwrap_or_default();
+            let template_free = seat["animation_based_transition"] == true
+                && seat["transition_template"].as_str().is_none_or(str::is_empty)
+                && seat["control_template"].as_str().is_none_or(str::is_empty);
+            let body_fragments = |state: &'static str| arr(&seat["user_fragments"]).iter().filter(move |f| {
+                f["look_layer"] != true && seat_name(&f["state"]).is_some_and(|s| s.eq_ignore_ascii_case(state))
+            });
             let candidates = children.iter().flat_map(|x| arr(&x["seat_access"]["entrances"]).iter().map(move |e| (x, e)))
                 .filter(|(_, e)| e["seat_port_path"] == c["port_path"]);
             let mut reason = "no seat access entrance for its port with a supported gravity route".to_owned();
             'route: for (access, entrance) in candidates {
-                let Some((enter, exit)) = usable_entrance(m, access, entrance, bone) else { continue };
+                let Some((enter, exit)) = usable_entrance(m, access, entrance, &seat["attachment"]) else { continue };
                 let tags = |k: &str| -> Vec<String> { entrance[k]["fragment_tags"].as_str().unwrap_or_default().split('+').filter(|t| !t.is_empty()).map(str::to_owned).collect() };
                 let (enter_tags, exit_tags) = (tags("enter"), tags("exit"));
-                let action = |state: &str| -> Option<(String, f32)> {
-                    arr(&seat["user_fragments"]).iter().filter(|f| f["look_layer"] != true && seat_name(&f["state"]).is_some_and(|s| s.eq_ignore_ascii_case(state))).find_map(|f| {
+                let action = |state: &'static str| -> Option<(String, f32)> {
+                    body_fragments(state).find_map(|f| {
                         let query: Vec<&str> = arr(&f["query_frag_tags"]).iter().filter_map(|t| t.as_str()).collect();
                         let path = match state {
                             "Enter" => Some(&enter_tags),
@@ -1141,7 +1152,8 @@ impl<'m> Parts<'m> {
                             _ => None,
                         };
                         if let Some(p) = path
-                            && (query.len() != p.len() + 2 || !p.iter().all(|t| query.iter().any(|q| q.eq_ignore_ascii_case(t))))
+                            && (query.len() != p.len() + if template_free { 1 } else { 2 }
+                                || !p.iter().all(|t| query.iter().any(|q| q.eq_ignore_ascii_case(t))))
                         {
                             return None;
                         }
@@ -1151,16 +1163,13 @@ impl<'m> Parts<'m> {
                         (speed.is_finite() && speed > 0.).then(|| (animation.to_owned(), speed))
                     })
                 };
-                // Select and Deselect take the body from one pose to another, and a seat whose clips need no such step has an
-                // authored fragment that plays nothing (the Gladius's `ctrl_Gladius+Select`: an empty layer; its Enter clip,
-                // `…_enter_combat_…`, by its name ends in the pose to fly in). It ends as soon as a phase can: the shortest time
-                // that the pack admits, as in the runtime (`FSCSeatAction::PlaysNothing`). No fragment at all is still no route.
-                let plays_nothing = |state: &str| -> bool {
-                    matches!(state, "Select" | "Deselect")
-                        && arr(&seat["user_fragments"]).iter().filter(|f| f["look_layer"] != true && seat_name(&f["state"]).is_some_and(|s| s.eq_ignore_ascii_case(state))).any(|f| {
-                            let clip = arr(&f["layers"]).iter().find(|l| l["layer"].as_f64() == Some(0.)).and_then(|l| l["animation"].as_str());
-                            clip.is_none_or(|a| a.is_empty() || a.eq_ignore_ascii_case("None"))
-                        })
+                // Template-free seats can keep the body still during all four intermediate phases.
+                let plays_nothing = |state: &'static str| -> bool {
+                    let mut fragments = body_fragments(state).peekable();
+                    (template_free && fragments.peek().is_none()) || fragments.any(|f| {
+                        let clip = arr(&f["layers"]).iter().find(|l| l["layer"].as_f64() == Some(0.)).and_then(|l| l["animation"].as_str());
+                        clip.is_none_or(|a| a.is_empty() || a.eq_ignore_ascii_case("None"))
+                    })
                 };
                 let is_idle = |f: &&J| seat_name(&f["state"]).is_some_and(|s| s.eq_ignore_ascii_case("Idle"));
                 let mut idles = arr(&seat["user_fragments"]).iter().filter(is_idle);
@@ -1170,14 +1179,14 @@ impl<'m> Parts<'m> {
                 let retract_action = !enter.retract || deploy_action; // Also undoes Deploy after a blocked exit.
                 let needs_idle = !(look_only_idle && action("Select").is_some());
                 for (state, needed) in [("Retract", retract_action), ("Idle", needs_idle), ("Deploy", deploy_action)] {
-                    if needed && action(state).is_none() {
+                    if needed && action(state).is_none() && (state == "Idle" || !template_free || !plays_nothing(state)) {
                         reason = format!("no {state} action with a positive speed");
                         continue 'route;
                     }
                 }
                 let mut body = BTreeMap::new();
                 for state in ["Enter", "Select", "Deselect", "Exit"] {
-                    if action(state).is_none() && plays_nothing(state) {
+                    if action(state).is_none() && matches!(state, "Select" | "Deselect") && plays_nothing(state) {
                         let still = (V::ZERO, Q::IDENTITY);
                         body.insert(state, (uc_pack::interior::bounds::PLAYED_TICKS.0, "nothing".to_owned(), PlayerClip { duration: 0., start: still, end: still }));
                         continue;

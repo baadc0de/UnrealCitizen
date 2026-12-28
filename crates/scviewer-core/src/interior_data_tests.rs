@@ -377,6 +377,38 @@ fn seat_scene(states: &[&str], borrowed_deploy: bool) -> (Mini, PlayerClips) {
 const SEVEN: [&str; 7] = ["Enter", "Retract", "Select", "Idle", "Deselect", "Deploy", "Exit"];
 
 #[test]
+fn a_template_free_seat_uses_the_hosts_attachment_and_plays_its_rig() {
+    let (mut m, player) = seat_scene(&["Enter", "Idle", "Exit"], true);
+    let seat = &mut m.children[0]["seat"];
+    seat["animation_based_transition"] = json!(true);
+    seat["attachment"]["type"] = json!("Host");
+    for action in [0, 2] {
+        seat["user_fragments"][action]["query_frag_tags"] = json!(["path", "state"]);
+    }
+    let entrance = &mut m.children[1]["seat_access"]["entrances"][0];
+    entrance["seat_port_path"] = json!(["module", "seat"]);
+    for step in ["enter", "exit"] {
+        entrance[step]["fragment_tags"] = json!("path");
+        entrance[step]["attachment"] = json!({ "type": "Host", "bone": "ATT" });
+    }
+    m.children[0]["port_path"] = json!(["module", "seat"]);
+    m.files.insert("host.glb".into(), gltf(json!([{ "name": "att", "translation": [0.002, 0, 0] }])));
+    m.children.insert(0, json!({ "entity_name": "module", "port_path": ["module"], "mesh_asset": "host.glb" }));
+
+    let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.clone())).unwrap();
+    assert_eq!(seats.len(), 1, "{report:?}");
+    let seat = &seats[0];
+    assert_eq!((seat.retract_ticks, seat.select_ticks, seat.deselect_ticks, seat.deploy_ticks), (60, 1, 1, 90));
+    assert!(seat.exit_position_um.iter().any(|v| v.abs() == 2000), "{:?}", seat.exit_position_um);
+
+    m.children[2]["seat_access"]["entrances"][0]["exit"]["attachment"]["type"] = json!("Seat");
+    assert_eq!(m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap().0, 0);
+    m.children[2]["seat_access"]["entrances"][0]["exit"]["attachment"]["type"] = json!("Host");
+    m.children[0]["mesh_asset"] = json!("box.glb");
+    assert_eq!(m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap().0, 0);
+}
+
+#[test]
 fn the_synthetic_seat() {
     // §10: Deselect 30, Deploy 90, Exit 45 ticks. Astra finding 9: the seat rig owns a SeatState clip, so it animates
     // (`HasSeatAnimation`), and its Deploy plays the only clip that binds it, another entity's (`PlayFragmentAt`'s own-clip

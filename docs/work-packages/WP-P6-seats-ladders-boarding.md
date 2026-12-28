@@ -94,6 +94,26 @@ share one interaction point, the prompt lists their authored choices in order an
 An occupied seat is recovered through Select if its exit skipped Deploy. A blocked exit that deployed the seat first
 retracts it again. The viewer reports an unsupported gateway sequence by entrance and gateway.
 
+A vehicle seat port with a usable controller and no user controller is also Crew, as on the Dragonfly.
+The seat grant carries no flight control.
+
+Each vehicle or detachable module supplies the controls for its own ports. The Drake command module grants its pilot
+flight control, its co-pilot flight observation, and its tractor-beam station tractor-beam control. A port without an
+XML grant can carry the same controller definitions in DataCore, as on the Paladin. Its pilot has a flight grant and
+its co-pilot and remote turret stations have crew grants.
+
+A seat attaches to a helper on its item (`Seat`) or on its host (`Host`), as the Nox does
+(`StarCitizen.exe` 4.10.201.48085, `sub_146031b50`). A host helper can follow its rig.
+The viewer requires entry, occupied and exit poses to use the same attachment.
+
+Mannequin can refer to a CAF by its filename stem through a rig's declared wildcard, even when an explicit
+event aliases the same CAF. The Hawk uses this for both directions of its canopy and seat animations.
+
+The client applies transition and control template tags only when present (`StarCitizen.exe` 4.10.201.48085,
+`sub_146044d30`). A seat without either template can supply Enter, Exit and Idle from the player ADB's
+class-tagged options. Intermediate states can run the seat rig while the body holds its pose.
+The Cyclone turret and 300i bed author this combination.
+
 When the exit's capsule clips the ship's rim, the viewer can move the endpoint up to one capsule diameter toward the
 standing approach. The line from the exit centre to that spot must be clear. A separate blocking object still keeps
 the player seated. An interior gateway can also use its original standing approach when a shared exit clip puts
