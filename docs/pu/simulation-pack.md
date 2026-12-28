@@ -159,9 +159,11 @@ The v2 session ABI appends `create_with_pack` and advertises `UC_CAP_PACK`. Supp
 ### Seat routes
 
 The pack writer and viewer use the seat's port, its attachment, a known driver or crew role (including authored turret
-stations), and a matching enter interaction on a usable access point. The transition attachments must match the seat
-socket. Enter and Exit match the entrance's authored path tags. The first supported gravity route in record order
-supplies the pack's row.
+stations), and a matching enter interaction on a usable access point. The seat's owner supplies its port grants from the
+owner's vehicle XML or DataCore item-port controls. A `Seat` attachment uses the item helper. A `Host` attachment uses
+the owning item's helper, or the vehicle root helper for a top-level seat. Transition attachments must agree with the
+seat's owner and helper. Enter and Exit match the entrance's authored path tags. The first supported gravity route in
+record order supplies the pack's row.
 
 Each transition's `SeatSkipStates` independently skips Deploy, Retract, both or neither
 (`StarCitizen.exe 4.10.201.48085 sub_14604be50`). Enter and Exit still play. The body Deploy action is needed when
@@ -169,6 +171,11 @@ exit deploys the seat. The body Retract action is needed when entry retracts it 
 Deploy. An authored empty Select or Deselect advances in one tick. A route needs a playable body Idle, or a look-only
 Idle with a playable Select whose last pose the viewer holds. A rig phase used by neither transition has zero ticks.
 An entry that skips both rig phases issues no initial rig action.
+
+A seat with animation-based transitions and no transition or control template takes its class-tagged actions from the
+player's master animation database (`StarCitizen.exe` 4.10.201.48085 `sub_146044d30`). Its path tags need only the
+action-state tag. Missing Select and Deselect take one tick each. Deploy and Retract still play the required rig phases
+when they have no body clip. Enter, Exit and a playable seated pose are still required.
 
 A linked gateway must resolve by fragment and open and close tags to a runtime door. Opens may have dependency
 `Never`, `Enter`, `Exit` or `Always` (`StarCitizen.exe 4.10.201.48085 sub_1458c2940`). The viewer waits for the

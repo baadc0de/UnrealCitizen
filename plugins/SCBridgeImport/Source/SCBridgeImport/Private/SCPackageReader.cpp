@@ -435,9 +435,14 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         Seat.ClassTag = String(*Data, TEXT("class_tag"));
         Seat.TransitionTemplate = String(*Data, TEXT("transition_template"));
         Seat.ControlTemplate = String(*Data, TEXT("control_template"));
+        (*Data)->TryGetBoolField(TEXT("animation_based_transition"), Seat.bAnimationBasedTransition);
         Seat.MinYaw = Limit(TEXT("min_yaw")); Seat.MaxYaw = Limit(TEXT("max_yaw"));
         Seat.MinPitch = Limit(TEXT("min_pitch")); Seat.MaxPitch = Limit(TEXT("max_pitch"));
-        if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("attachment"), Sub)) Seat.Attachment = Name(*Sub, TEXT("bone"));
+        if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("attachment"), Sub))
+        {
+            Seat.Attachment = Name(*Sub, TEXT("bone"));
+            Seat.AttachmentType = Name(*Sub, TEXT("type"));
+        }
         if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("dashboard"), Sub)) Seat.DashboardPort = String(*Sub, TEXT("port"));
         if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("usable"), Sub))
         {
@@ -473,7 +478,10 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         Result.SkipState = FName(*String(*Step, TEXT("skip_state")));
         (*Step)->TryGetBoolField(TEXT("interior"), Result.bInterior);
         if (const FReaderObject* Attachment; (*Step)->TryGetObjectField(TEXT("attachment"), Attachment))
+        {
             Result.Attachment = FName(*String(*Attachment, TEXT("bone")));
+            Result.AttachmentType = FName(*String(*Attachment, TEXT("type")));
+        }
     };
     auto Conditions = [](const FReaderObject& Object) {
         TMap<FName, FName> Out;
