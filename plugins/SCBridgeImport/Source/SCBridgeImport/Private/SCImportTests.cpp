@@ -246,6 +246,27 @@ bool FSCReaderSeats::RunTest(const FString&)
         TestEqual(TEXT("Missing pilot capability leaves role unknown"), int32(Scene.Children[2].Seat->Role), int32(ESCSeatRole::Unknown));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderTurretSeats, "SCBridge.Seat.TurretRole",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderTurretSeats::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture"},
+        "children":[
+          {"entity_name":"RotatingMount","source_transform_basis":"gltf_y_up","item_type":"TurretBase","seat":{"attachment":{"bone":"fixture"}}},
+          {"entity_name":"WorkMount","source_transform_basis":"gltf_y_up","item_type":"UtilityTurret","seat":{"attachment":{"bone":"fixture"}}},
+          {"entity_name":"OtherMount","source_transform_basis":"gltf_y_up","item_type":"TurretBase"}
+        ]})"));
+    FString Error;
+    FSCSceneManifest Scene;
+    if (!TestTrue(TEXT("read the scene"), FSCPackageReader::Read(Source, Scene, Error)) ||
+        !TestEqual(TEXT("three mount records"), Scene.Children.Num(), 3)) return false;
+    for (int32 Index = 0; Index < 2; ++Index)
+        if (TestTrue(TEXT("mount has an authored seat"), Scene.Children[Index].Seat.IsSet()))
+            TestTrue(TEXT("the turret operator occupies a crew seat"), Scene.Children[Index].Seat->Role == ESCSeatRole::Crew);
+    TestFalse(TEXT("a mount needs an authored seat"), Scene.Children[2].Seat.IsSet());
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSeatGateway, "SCBridge.Seat.GatewayDependencies",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderSeatGateway::RunTest(const FString&)

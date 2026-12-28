@@ -430,6 +430,8 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         };
         bool bDriver = false;
         if ((*Data)->TryGetBoolField(TEXT("can_drive"), bDriver)) Seat.Role = bDriver ? ESCSeatRole::Driver : ESCSeatRole::Crew;
+        else if (Instance.ItemType == TEXT("TurretBase") || Instance.ItemType == TEXT("UtilityTurret"))
+            Seat.Role = ESCSeatRole::Crew;
         Seat.ClassTag = String(*Data, TEXT("class_tag"));
         Seat.TransitionTemplate = String(*Data, TEXT("transition_template"));
         Seat.ControlTemplate = String(*Data, TEXT("control_template"));

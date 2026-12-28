@@ -102,6 +102,9 @@ When Idle is authored only for the look layer, the viewer holds the final body p
 the Super Hornet Mk II's distinct pilot and co-pilot fragments and to seats sharing the turret control animation set.
 A route still needs a playable seated body pose (a body Idle or, for a look-only Idle, a playable Select).
 
+An item of type `TurretBase` or `UtilityTurret` with an authored seat and no flight capability is a Crew seat.
+It boards and leaves through its seat access and attachment. The seat grant carries no flight control.
+
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
 starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.
