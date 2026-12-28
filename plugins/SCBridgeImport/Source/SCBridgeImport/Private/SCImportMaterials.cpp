@@ -49,6 +49,23 @@ void FSCImportMaterials::Describe(const FSCSceneManifest& Manifest)
             Out.Descs.Add(MoveTemp(Desc)); Out.EngineGlow.Add(bGlow);
         }
     }
+    for (const FSCInterior& Interior : Manifest.Interiors)
+        for (const FSCProjectedDecal& Projector : Interior.Projectors)
+        {
+            const FString& Sidecar = Projector.MaterialSidecar;
+            if (ProjectorSets.Contains(Sidecar)) continue;
+            ProjectorSets.Add(Sidecar, Sets.Num());
+            FSet& Out = Sets.AddDefaulted_GetRef();
+            Out.Sidecar = Sidecar;
+            TArray<FString> Warnings;
+            const FSCMaterialSet* Set = Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Sidecar; });
+            if (Set && Set->Submaterials.Num() == 1) Out.Descs = FSCMaterialBuilder::DescribeProjectedDecal(Set->Submaterials[0], Warnings);
+            else Warnings.Add(TEXT("Projected decal requires one unambiguous submaterial"));
+            for (const FString& Warning : Warnings) ProjectorWarnings.Add(Sidecar + TEXT(": ") + Warning);
+            Out.EngineGlow.Init(false, Out.Descs.Num());
+            for (const FSCMaterialDesc& Desc : Out.Descs)
+                for (const auto& Tex : Desc.Textures) { Unique.Add(Tex.Value); SampledKeys.Add(Tex.Value); }
+        }
     // WP-I1: the operating panels' images (door, lift and light panels, kiosks), decoded once each with the material
     // textures; display-item bindings (MFDs, HUDs, signage) stay unbound (owner decision: the viewer's own UI). Which
     // face shows which image is decided per slot at assembly (FSCSceneInstance::ScreenSlotImage).
@@ -104,6 +121,7 @@ void FSCImportMaterials::Decode(const FSCPackageSource& Source, const FSCTexture
 bool FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warnings, double Deadline)
 {
     check(IsInGameThread());
+    Warnings.Append(MoveTemp(ProjectorWarnings));
     double Start = FPlatformTime::Seconds();
     auto OutOfTime = [Deadline, bFirst = true]() mutable { // one object at least in every call, however late it is
         const bool bStop = !bFirst && Deadline > 0 && FPlatformTime::Seconds() >= Deadline;
@@ -162,6 +180,12 @@ int32 FSCImportMaterials::SetIndex(const FString& Sidecar, const FString& Palett
     const auto* Palettes = SetBySidecarAndPalette.Find(Sidecar);
     const int32* Index = Palettes ? Palettes->Find(PaletteId) : nullptr;
     return Index ? *Index : INDEX_NONE;
+}
+
+TConstArrayView<UMaterialInterface*> FSCImportMaterials::Projector(const FString& Sidecar) const
+{
+    const int32* Index = ProjectorSets.Find(Sidecar);
+    return Index ? TConstArrayView<UMaterialInterface*>(Sets[*Index].Instances) : TConstArrayView<UMaterialInterface*>();
 }
 
 UMaterialInterface* FSCImportMaterials::Find(const FString& Sidecar, const FString& PaletteId, int32 Ordinal, const FString& HostChannel)
