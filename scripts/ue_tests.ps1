@@ -1,4 +1,4 @@
-# Unreal automation tests (AGENTS.md "Testing: the fast loop"), -nullrhi, one editor process per project.
+# Unreal automation tests (docs/development/testing.md), -nullrhi, one editor process per project.
 # From the repository root.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/ue_tests.ps1 -Full     # THE GATE: rebuild everything, run every test
@@ -14,9 +14,10 @@
 #   & scripts/ue_tests.ps1 -Filter SCBridge.Materials.PackageRules -RequireWitness -ExtraArgs @('-SCPackage=C:\export')
 #                                                    # A DEDICATED GATE: fails if a selected test exits early again
 #
-# The gate (-Full) is what a PR's verification runs, once per push, after the last change: every library rebuilt (header
+# The gate (-Full) is what the nightly run does (scripts/nightly.ps1), not a PR: every library rebuilt (header
 # drift checked first), every automation test of the game project and of the viewer project (about 10 minutes).
-# Selection exists to iterate faster and is not a gate: it can miss a test.
+# Selection exists to iterate faster and is not a gate: it can miss a test, and it leaves the slow ones ($nightlyTests) to
+# the nightly run.
 #
 # Iteration selection. Modules are the *.Build.cs under plugins/, game/Source/, viewer/Source/; a module depends on
 # another its rules name (and SCBridge on SCBridgeImport, whose archive provider its viewer opens at run time). A changed
@@ -32,7 +33,7 @@
 # an editor still running after -TimeoutMin (killed), and on a prerequisite exit the table does not know.
 # Prerequisite exits ("<TAG> skipped", "Supply -<switch>") are judged against scripts/lib/prerequisite_exits.psd1:
 # such a test passed without checking, the verdict counts them and prints the dedicated gate of each
-# (scripts/contact_gate.ps1, ...), which is the PR's to run; a new one must be added to the table with its gate.
+# (scripts/contact_gate.ps1, ...), which the nightly run runs; a new one must be added to the table with its gate.
 # Tests no run here can reach (NonNullRHI under -nullrhi; a module the run projects do not load) are listed as
 # outstanding gates. Logs: out/ue-tests/<stamp>-<project>/editor.log.
 # -RequireWitness is for the dedicated gates the table prints: the run names its tests (-Filter) and what they need
@@ -133,6 +134,11 @@ foreach ($m in $names) {
 
 $selectedTests = @()
 $everything = $false
+$left = @()
+# What a run that selects by the change leaves to the nightly one, unless the change is in the test's own file: these export from the archive (cold after every
+# change of the exporter) or play whole sessions, and take longer than all the others together.
+$nightlyTests = 'SCBridge.FirstPerson.SkeletalCollision', 'SCBridge.Player.BlendWeights', 'SCBridge.Player.KitRigAndWeapons', 'SCBridge.Rpc.Server',
+    'UnrealCitizen.Grants.PIE', 'UnrealCitizen.Sim.PIE', 'UnrealCitizen.Prepare.DeepRefusals'
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {
@@ -185,6 +191,12 @@ if ($Full) {
         Write-Host "modules: $((@($selected.Keys) | Sort-Object) -join ', ')"
     }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
+    $left = @($selectedTests | Where-Object { $t = $_; $a.Files -notcontains $t.File -and ($nightlyTests | Where-Object { $t.Name -eq $_ -or $t.Name.StartsWith("$_.") }) })
+    if ($left) {
+        $selectedTests = @($selectedTests | Where-Object { $left -notcontains $_ })
+        $everything = $false # (the project's top-level names would take them along)
+        Write-Host "left to the nightly run: $($left.Count) slow tests (name what the change is about with -Filter): $(($left | ForEach-Object { $_.Name.Split('.')[0..2] -join '.' } | Sort-Object -Unique) -join ', ')"
+    }
     if (-not $selectedTests.Count) {
         Write-Host "no change since $Base ($($a.MergeBase)) reaches an automation test: nothing to run (use -Filter)"
         exit 0
@@ -261,7 +273,9 @@ $plans = foreach ($proj in $projects) {
     # as `^name$`, and one that is a group as `^name.`, the prefix ending at the dot; a name that is both, as both.
     $prefixes = @(foreach ($k in $prefixes) {
         if ($runnable | Where-Object { $_.Name -eq $k }) { "^$k`$" }
-        if ($runnable | Where-Object { $_.Name.StartsWith("$k.") }) { "^$k." }
+        $under = @($runnable | Where-Object { $_.Name.StartsWith("$k.") })
+        # (A group with a test in it that is left to the nightly run is named test by test.)
+        if ($left | Where-Object { $_.Name.StartsWith("$k.") }) { $under | ForEach-Object { "^$($_.Name)`$" } } elseif ($under) { "^$k." }
     })
     $uproject = if ($proj -eq 'game') { "$root\game\UnrealCitizen.uproject" } else { "$root\viewer\SCViewer.uproject" }
     $outDir = Join-Path $root "out\ue-tests\$stamp-$proj"
@@ -312,7 +326,7 @@ foreach ($plan in $plans) {
     # Every selected runnable test must have run (a complex test reports its cases as "<name> <case>" or "<name>.<case>").
     $notRun = @($plan.Runnable | Where-Object { $n = $_.Name; -not ($tests | Where-Object { $_.Test -eq $n -or $_.Test.StartsWith("$n.") -or $_.Test.StartsWith("$n ") }) } | ForEach-Object Name)
     # Early exits for a missing prerequisite, judged against the checked-in table (scripts/lib/prerequisite_exits.psd1):
-    # a known one is counted and named with its dedicated gate, which is the PR's to run; an unknown one fails the run
+    # a known one is counted and named with its dedicated gate, which the nightly run runs; an unknown one fails the run
     # (a new early exit joins the table, with its gate, in the PR that adds it).
     $pre = Get-PrerequisiteExits $text -Engine $Engine
     Write-Host "== $($plan.Project)"
