@@ -256,6 +256,7 @@ struct FSCClipPlayback
     UPROPERTY() bool bTargeted = false;  // started for one rig (TargetRig): once that rig is gone the entry poses nothing
     UPROPERTY() int32 OpeningGangway = INDEX_NONE;
     UPROPERTY() ESCClipLoop Loop = ESCClipLoop::Once;
+    UPROPERTY() bool bReturnLeg = false; // Ping-pong has reversed the layer's start direction.
     UPROPERTY() bool bPaused = false;
     UPROPERTY() bool bPreview = false; // preview composition takes the whole bone
     UPROPERTY() bool bTransportEdited = false;

@@ -141,6 +141,11 @@ bool ASCVehicle::SeekPreviewClip(int32 Index, int32 Frame, ESCClipLoop Loop, flo
         P->bPaused = true;
         P->bTransportEdited = true;
         P->Frame = Frame;
+        if (P->bReturnLeg)
+        {
+            P->Speed = -P->Speed;
+            P->bReturnLeg = false;
+        }
         SilenceEditedLayer(*P);
     }
     MarkDirty(Index);
@@ -189,12 +194,19 @@ bool ASCVehicle::SetPreviewClipRate(int32 Index, ESCClipLoop Loop, float Speed)
         if (P.Clip == Index && (!P.bTargeted || P.TargetRig.IsValid()))
         {
             bFound = true;
-            const float SignedSpeed = P.Speed < 0 ? -Speed : Speed;
+            const bool bRestoreDirection = P.bReturnLeg && Loop != ESCClipLoop::PingPong;
+            const float Direction = bRestoreDirection ? -P.Speed : P.Speed;
+            const float SignedSpeed = Direction < 0 ? -Speed : Speed;
             if (P.Speed == SignedSpeed && P.Loop == Loop) continue;
             const bool bModeChanged = P.Loop != Loop;
             SilenceEditedLayer(P);
             P.Speed = SignedSpeed;
             P.Loop = Loop;
+            if (bRestoreDirection)
+            {
+                P.bReturnLeg = false;
+                MarkDirty(Index); // shorter tracks use the clip's direction to choose their keys
+            }
             if (Loop != ESCClipLoop::Once)
             {
                 P.OpeningGangway = INDEX_NONE;
@@ -202,6 +214,7 @@ bool ASCVehicle::SetPreviewClipRate(int32 Index, ESCClipLoop Loop, float Speed)
             }
             if (bModeChanged) ReconcilePreviewDoorPose(P);
         }
+    EvaluateClips();
     UpdateTickEnabled();
     return bFound;
 }
@@ -235,7 +248,11 @@ bool ASCVehicle::AdvanceClip(FSCClipPlayback& P, double Frames)
         }
         Advance(End);
         Frames -= Distance;
-        if (P.Loop == ESCClipLoop::PingPong) P.Speed = -P.Speed;
+        if (P.Loop == ESCClipLoop::PingPong)
+        {
+            P.Speed = -P.Speed;
+            P.bReturnLeg = !P.bReturnLeg;
+        }
         else P.Frame = P.Speed > 0 ? 0. : Last;
         P.bAudioFresh = true;
     }

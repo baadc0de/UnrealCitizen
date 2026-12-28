@@ -108,6 +108,43 @@ bool FSCRigTransport::RunTest(const FString&)
     Vehicle->Tick(1);
     TestEqual(TEXT("stopped pose"), X(), 20.);
 
+    for (ESCClipLoop Mode : {ESCClipLoop::Loop, ESCClipLoop::Once})
+    {
+        Start(ESCClipLoop::PingPong);
+        Vehicle->Tick(2.5f);
+        TestTrue(TEXT("ping-pong has reached its return leg"), Vehicle->FindClipPlayback(0)->Speed < 0);
+        Vehicle->PausePreviewClip(0, true);
+        Vehicle->SetPreviewClipRate(0, ESCClipLoop::PingPong, .5f);
+        TestEqual(TEXT("changing speed within ping-pong keeps the return leg"), Vehicle->FindClipPlayback(0)->Speed, -.5f);
+        Vehicle->PausePreviewClip(0, false);
+        TestTrue(TEXT("choose a mode on the return leg"), Vehicle->SetPreviewClipRate(0, Mode, 1));
+        TestEqual(TEXT("leaving ping-pong restores forward playback"), Vehicle->FindClipPlayback(0)->Speed, 1.f);
+        Vehicle->Tick(.25f);
+        TestEqual(TEXT("advance forward from the mode change"), Frame(), 7.);
+
+        Start(ESCClipLoop::PingPong);
+        Vehicle->Tick(2.5f);
+        Vehicle->SeekPreviewClip(0, 0);
+        TestEqual(TEXT("seek restarts the outward leg"), Vehicle->FindClipPlayback(0)->Speed, 1.f);
+        TestTrue(TEXT("choose a mode from the seeked first frame"), Vehicle->SetPreviewClipRate(0, Mode, 1));
+        Vehicle->PausePreviewClip(0, false);
+        Vehicle->Tick(.25f);
+        TestEqual(TEXT("advance forward from the first frame"), Frame(), 1.);
+    }
+    Vehicle->ResetPreviewPose();
+    TestTrue(TEXT("play a genuinely reversed layer"), Vehicle->PlayClipAt(0, Vehicle->Rigs[0], -1));
+    Vehicle->SetPreviewClipRate(0, ESCClipLoop::PingPong, 1);
+    Vehicle->Tick(2.5f);
+    TestTrue(TEXT("the reversed layer returns forward"), Vehicle->FindClipPlayback(0)->Speed > 0);
+    Vehicle->SetPreviewClipRate(0, ESCClipLoop::Loop, .5f);
+    TestEqual(TEXT("leaving ping-pong restores an authored reverse direction"), Vehicle->FindClipPlayback(0)->Speed, -.5f);
+    Vehicle->SeekPreviewClip(0, 6);
+    Vehicle->PausePreviewClip(0, false);
+    Vehicle->Tick(.5f);
+    TestEqual(TEXT("the authored reverse layer advances backwards"), Frame(), 5.);
+    Vehicle->ResetPreviewPose();
+    Vehicle->SeekPreviewClip(0, 2);
+
     Vehicle->PlayPreviewClip(1, ESCClipLoop::Once, 1);
     Vehicle->SeekPreviewClip(1, 4);
     TestEqual(TEXT("newer clip owns the whole bone"), X(), 0.);
