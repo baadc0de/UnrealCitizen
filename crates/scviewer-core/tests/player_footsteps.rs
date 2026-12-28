@@ -8,12 +8,14 @@ use std::collections::BTreeMap;
 #[ignore = "requires the installed archive and exports the player kit"]
 fn player_footstep_package() {
     let session = Session::open(None, None).unwrap();
-    let armour = check_kit(&session, None);
-    let undersuit = check_kit(&session, Some("Data/Scripts/Loadouts/Player/DefaultLoadouts/undersuit_default.xml"));
+    let armour = check_kit(&session, None, true);
+    let undersuit = check_kit(&session, Some("Data/Scripts/Loadouts/Player/DefaultLoadouts/ArenaCommander_Default.xml"), true);
+    let barefoot = check_kit(&session, Some("Data/Scripts/Loadouts/Player/DefaultLoadouts/undersuit_default.xml"), false);
     assert_ne!(armour, undersuit, "changing the kit changes its equipped footstep definition");
+    assert_ne!(undersuit, barefoot, "an equipped undersuit is distinct from the player's base definition");
 }
 
-fn check_kit(session: &Session, loadout: Option<&str>) -> String {
+fn check_kit(session: &Session, loadout: Option<&str>, equipped: bool) -> String {
     let bytes = session
         .export_player(&PlayerRequest { loadout: loadout.map(str::to_owned), weapons: Some(vec![]), ..Default::default() }, None)
         .unwrap();
@@ -37,6 +39,7 @@ fn check_kit(session: &Session, loadout: Option<&str>) -> String {
 
     let steps = &scene["player"]["footsteps"];
     assert!(steps["definition"].as_str().is_some_and(|s| !s.is_empty()), "{steps}");
+    assert_eq!(steps["item"].as_str().is_some(), equipped, "{}", steps["definition"]);
     assert!(steps["footMovementThreshold"].as_f64().unwrap() > 0.0);
     assert!(steps["footRotationThreshold"].as_f64().unwrap() > 0.0);
     assert!(steps["heightThreshold"].as_f64().unwrap() > 0.0);

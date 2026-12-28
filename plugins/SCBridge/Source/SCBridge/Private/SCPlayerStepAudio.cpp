@@ -158,6 +158,9 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
         Place.Parameters = D.Parameters;
         if (!D.SpeedParameter.IsEmpty())
             Place.Parameters.Add(D.SpeedParameter, FMath::Clamp(Speed, D.SpeedMin, D.SpeedMax));
+        // The walking banks also use the actor's normalized locomotion speed. Their zero-speed gain is silence.
+        if (Scene->Manifest.RtpcDefaults.Contains(TEXT("Actor_Speed")) && D.SpeedMax > D.SpeedMin)
+            Place.Parameters.Add(TEXT("Actor_Speed"), FMath::Clamp((Speed - D.SpeedMin) / (D.SpeedMax - D.SpeedMin), 0.f, 1.f));
 
         const FString& Footwear = bPlant ? D.Footwear.Down : D.Footwear.Up;
         const FSCFootstepTriggers* Surface = D.Surfaces.Find(Contact.Surface);
@@ -184,6 +187,8 @@ void USCPlayerBodyComponent::PlayJumpLanding(const FHitResult& Hit, float Speed)
     FSCAudioPlace Place;
     Place.World = Hit.ImpactPoint;
     Place.Label = TEXT("jump landing");
+    if (Scene->Manifest.RtpcDefaults.Contains(TEXT("Actor_Landing_Speed")))
+        Place.Parameters.Add(TEXT("Actor_Landing_Speed"), Speed);
     if (Leader->DoesSocketExist(Sound.Bone))
     {
         Place.Attach = Leader;

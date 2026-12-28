@@ -14,10 +14,12 @@ function C([string]$Command) {
 }
 
 $marks = [ordered]@{}
+$utc = [ordered]@{}
 $clock = [Diagnostics.Stopwatch]::StartNew()
 function Mark([string]$Name) {
     $marks[$Name] = $clock.Elapsed.TotalSeconds
-    "$Name at $($marks[$Name]) s"
+    $utc[$Name] = [DateTime]::UtcNow.ToString('o')
+    "$Name at $($marks[$Name]) s ($($utc[$Name]))"
     C 'sc.FP.Where'
 }
 
@@ -57,8 +59,8 @@ try {
     Start-Sleep 2
 
     C 'sc.Ladder.List'
-    C 'sc.FP.Teleport 325 -700 -887'
-    [void](C 'sc.FP.Look 180 0')
+    C 'sc.FP.Teleport 175 -700 -887'
+    [void](C 'sc.FP.Look 0 0')
     Mark 'ladder'
     C 'sc.FP.Interact'
     Start-Sleep 5
@@ -74,6 +76,7 @@ try {
     Mark 'top_deck_crouched'
     Walk 2
     [void](C 'sc.FP.Crouch 0')
+    Start-Sleep -Milliseconds 400
     Mark 'jump_landing'
     [void](C 'sc.FP.Jump')
     Start-Sleep 2
@@ -88,4 +91,5 @@ try {
     [void](C 'sc.Footsteps.Log 0')
     C "sc.Audio.Record stop `"$Out/c2-footsteps.wav`""
     $marks | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath "$Out/marks.json"
+    $utc | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath "$Out/marks-utc.json"
 }
