@@ -292,7 +292,8 @@ public:
     /** Things in a doorway the doors wait for: actors with this tag and a box root (UnrealCitizen: cargo boxes). */
     static const FName DoorwayBlockerTag;
     /** Why something holds door Index as it is ("" = nothing): an application's systems register one (UnrealCitizen:
-     *  a cargo job using an access door). Closing is refused with the reason, and a cargo relock waits for it. */
+     *  a cargo job using an access door), and a lift on its way through one does. Closing is refused with the reason, and a
+     *  cargo relock waits for it. */
     using FDoorUseQuery = TFunction<FString(const ASCVehicle& Ship, int32 Door)>;
     static void AddDoorUseQuery(FName Name, FDoorUseQuery Query);
     static void RemoveDoorUseQuery(FName Name);
@@ -656,8 +657,8 @@ public:
      *  has one, and its floors, from the highest down (the wheel chooses, as for a usable's actions); one with a face
      *  nothing: a floor is chosen there. */
     TArray<FSCPointInteraction> LiftPanelOffers(const FLiftPanel& Panel) const;
-    /** Why a lift standing at a stop will not go where a panel's Interaction sends it: a closed door in the way that the
-     *  same press does not open ("<door> is closed"). Empty: nothing known against it. */
+    /** Why a lift will not go where a panel's Interaction sends it: a closed door in the way from where it stands or is now
+     *  that the same press does not open ("<door> is closed"). Empty: nothing known against it. */
     FString LiftOfferRefusal(int32 Interior, const FString& EntityId, FName Interaction);
     /** The floor panel face under the view ray within Reach (its front, nothing that collides in front of it) and the
      *  option under the crosshair there (INDEX_NONE off every row). False: no panel face under the ray. */

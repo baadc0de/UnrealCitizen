@@ -468,8 +468,8 @@ FString ASCVehicle::LiftOfferRefusal(int32 Interior, const FString& EntityId, FN
         const FSCLift& Lift = *Lifts[Index];
         FString By;
         int32 Door = INDEX_NONE;
-        if (Stop == Lift.CurrentStop || !Lift.Stops.IsValidIndex(Lift.CurrentStop) ||
-            SweepLiftLeg(Index, Lift.CurrentStop, Stop, By, &Door) != FSCLiftHost::ELeg::Blocked || !Doors.IsValidIndex(Door))
+        const int32 At = Lift.State == ESCLiftState::Moving ? Lift.TargetStop : Lift.CurrentStop; // the sweep starts where the carriage is
+        if (Stop == At || !Lift.Stops.IsValidIndex(At) || SweepLiftLeg(Index, At, Stop, By, &Door) != FSCLiftHost::ELeg::Blocked || !Doors.IsValidIndex(Door))
             continue;
         const bool bOpens = Deliveries.ContainsByPredicate([&](const FSCInteractionNetwork::FDelivery& O) {
             const FSCInteractionNetwork::FEndpoint* Gate = Interactions.Find(Interior, O.Target);
@@ -691,9 +691,10 @@ int32 ASCVehicle::PressFloorPanel(int32 Panel, int32 Option)
     if (FloorPanels[Panel].Kind == ESCPanelKind::Buttons) return PressButtonPanel(Panel, Option); // a game panel (SCLightControl.cpp)
     const FSCFloorPanel& P = FloorPanels[Panel];
     const FSCFloorPanelOption& O = P.Layout.Options[Option];
-    const int32 Handled = SendInteractionIn(P.Interior, P.EntityId, O.Interaction);
-    UE_LOG(LogSCFloorPanel, Display, TEXT("FLOOR_PANEL_PRESS panel=%d entity=%s option=%d stop=%d label=\"%s\" interaction=\"%s\" handled=%d"), Panel,
-           *P.EntityId, Option, O.Stop, *O.Label, *O.Interaction.ToString(), Handled);
+    const FString Refusal = LiftOfferRefusal(P.Interior, P.EntityId, O.Interaction); // greyed in the prompt
+    const int32 Handled = Refusal.IsEmpty() ? SendInteractionIn(P.Interior, P.EntityId, O.Interaction) : 0;
+    UE_LOG(LogSCFloorPanel, Display, TEXT("FLOOR_PANEL_PRESS panel=%d entity=%s option=%d stop=%d label=\"%s\" interaction=\"%s\" handled=%d refused=\"%s\""), Panel,
+           *P.EntityId, Option, O.Stop, *O.Label, *O.Interaction.ToString(), Handled, *Refusal);
     RefreshFloorPanels();
     return Handled;
 }

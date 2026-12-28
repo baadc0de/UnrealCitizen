@@ -1138,10 +1138,11 @@ About 20 door classes link to vehicle ports this way. Switches do it too, but in
   4 cm, half a metre inside the hull, and the button one sees, a yellow "OPEN", belongs to the hull. A player there was
   offered the hull's door only, and it opened without calling the lift.
 - **The rider and the hull's own doors.** The Corsair's belly door, open, leaves an edge in the shaft that caught the rider.
-  Such a door and what hangs on it now belong to what the leg passes through (`LiftPathObstacles`).
+  Such a door and what hangs on it now belong to what the leg passes through (`LiftPathObstacles`), and while the lift
+  moves nobody can close a door it opens ("The lift is moving", `DoorInUse`).
 - **A floor that can't be reached** because a closed door is in the way, and the button does not open it, is shown greyed
   with the reason, "<door> is closed" (`LiftOfferRefusal`). That is the Reclaimer's "Exit Ship": in the game's data it opens
-  nothing, while its "Cargo Hold" and the RAFT's "Exit Ship" do open the door in their way.
+  nothing, while its "Cargo Hold" and the RAFT's "Exit Ship" do open the door in their way. A greyed floor can't be pressed.
 
 ### The popout in first person
 
@@ -1178,3 +1179,5 @@ state never did: the popout, the cargo callouts, mobiGlas's bars and its cargo g
 - The lifts start and stop faster than the game's (question 1 of section 10): the rules move the canonical carriage by the
   same profile, so both change together, in a card of their own.
 - A call button's light when the carriage arrives (`ElevatorArrived`).
+- The simulation packs (`uc-pack`) know a lift's doors by their placements only, so a pack of one of these five ships would
+  have the lift without its shaft's door. No scenario packs one of them; a card of its own.

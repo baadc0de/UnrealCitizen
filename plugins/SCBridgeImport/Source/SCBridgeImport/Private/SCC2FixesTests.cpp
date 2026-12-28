@@ -732,12 +732,23 @@ bool FSCLiftHullDoorTest::RunTest(const FString&)
     TestTrue(TEXT("opening: waited for"), V->SweepLiftLeg(0, 1, 0, By, &Door) == FSCLiftHost::ELeg::Wait);
     for (int32 I = 0; I < 120 && Lift.State != ESCLiftState::Moving; ++I) V->Tick(1.f / 60);
     TestEqual(TEXT("then the lift leaves"), Lift.State, ESCLiftState::Moving);
+    TestEqual(TEXT("nobody closes the door while it passes"), V->DoorOrderRefusal(BellyDoor, ESCShipDoorAction::Close, NAME_None), FString(TEXT("The lift is moving")));
+    TestEqual(TEXT("another door can be"), V->DoorInUse(V->DoorForRig(Rail)), FString());
     const TArray<TWeakObjectPtr<UPrimitiveComponent>>& Passed = V->LiftPathObstacles(0);
     TestTrue(TEXT("a rider passes what the open door leaves in the shaft"), Passed.Contains(Cast<UPrimitiveComponent>(Belly->GetChildComponent(0))));
     TestTrue(TEXT("and the rail at its edge"), Passed.Contains(Cast<UPrimitiveComponent>(Rail->GetChildComponent(0))));
     for (int32 I = 0; I < 1200 && Lift.State == ESCLiftState::Moving; ++I) V->Tick(1.f / 60);
     TestEqual(TEXT("and arrives below"), Lift.CurrentStop, 0);
+    TestEqual(TEXT("then it can be closed"), V->DoorInUse(BellyDoor), FString());
     TestTrue(TEXT("a part between the rails, over a rider's head, is not in the way back up"), V->SweepLiftLeg(0, 0, 1, By) == FSCLiftHost::ELeg::Clear);
+    // Under way to the upper stop with the belly door closed behind it: what it will not do is said there too.
+    V->Lifts[0]->RequestStop(1, TEXT("panel"), TEXT("Up"));
+    for (int32 I = 0; I < 2400 && !(Lift.State == ESCLiftState::Moving && Lift.S > 7); ++I) V->Tick(1.f / 60); // the door is at 5 m
+    V->PlayDoorRig(Belly, false, 1);
+    for (int32 I = 0; I < 60 && V->IsRigPlaying(Belly); ++I) V->Tick(1.f / 60);
+    TestEqual(TEXT("still under way"), Lift.State, ESCLiftState::Moving);
+    TestEqual(TEXT("moving: the floor behind the closed door is refused"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Drop")), V->ShipDoorLabel(BellyDoor) + TEXT(" is closed"));
+    TestEqual(TEXT("not by the press that opens it"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")), FString());
     return !HasAnyErrors();
 }
 

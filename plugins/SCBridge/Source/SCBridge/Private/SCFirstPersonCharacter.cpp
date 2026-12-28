@@ -694,9 +694,10 @@ bool ASCFirstPersonCharacter::Interact()
             return false;
         }
         const FName Interaction = Offers[Prompt.Selected].Name;
-        const int32 Handled = Vehicle->SendInteractionIn(Panel.Interior, Panel.EntityId, Interaction);
-        UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s label=\"%s\" interaction=\"%s\" handled=%d"), *Panel.EntityId, *Panel.Label,
-               *Interaction.ToString(), Handled);
+        const FString Refusal = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Interaction); // greyed in the prompt
+        const int32 Handled = Refusal.IsEmpty() ? Vehicle->SendInteractionIn(Panel.Interior, Panel.EntityId, Interaction) : 0;
+        UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s label=\"%s\" interaction=\"%s\" handled=%d refused=\"%s\""), *Panel.EntityId, *Panel.Label,
+               *Interaction.ToString(), Handled, *Refusal);
         return Handled > 0;
     };
     if (const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this)) return Press(*Panel);
