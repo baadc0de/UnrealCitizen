@@ -38,13 +38,10 @@ int32 ASCVehicle::RefreshPanelScreens()
             if (!Rig) Key = FString(); // a panel without a door shows its default (a released pin included)
             else
             {
-                // Moving: a clip plays on the rig, targeted at it or untargeted (PlayFragment) and binding its mesh.
-                const bool bMoving = IsRigPlaying(Rig) || (ClipCatalog && Playback.ContainsByPredicate([&](const FSCClipPlayback& P) {
-                    return !P.bTargeted && ClipCatalog->Clips.IsValidIndex(P.Clip) &&
-                           ClipCatalog->Clips[P.Clip].Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); });
-                }));
+                const int32 Door = DoorForRig(Rig);
+                const bool bMoving = Playback.ContainsByPredicate([&](const FSCClipPlayback& P) { return IsLayerMovingOnRig(P, Rig, Door); });
                 Key = DoorOpenStateKey(IsRigOpen(Rig), bMoving);
-                if (IsDoorLocked(DoorForRig(Rig)))
+                if (IsDoorLocked(Door))
                 {
                     const FString Lock = TEXT("DoorLockState.DoorLocked");
                     const FString Combined = Lock + TEXT("+") + Key;
