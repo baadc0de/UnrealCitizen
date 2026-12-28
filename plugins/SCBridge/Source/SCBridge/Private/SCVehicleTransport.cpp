@@ -21,9 +21,13 @@ bool FSCImportedClip::ContainsOwner(const TArray<FString>& Owners, const USCRigC
 
 bool FSCImportedClip::IsFor(const USCRigComponent* Rig) const
 {
-    if (!Rig) return false;
-    if (!ReceiverPorts.IsEmpty()) return ReceiverPorts.Contains(Rig->LoadoutPort);
-    return Items.IsEmpty() || ContainsOwner(Items, Rig);
+    return Rig && IsFor(Rig->OwnerEntity, Rig->LoadoutPort);
+}
+
+bool FSCImportedClip::IsFor(const FString& PartOwner, const FString& PartPort) const
+{
+    if (!ReceiverPorts.IsEmpty()) return ReceiverPorts.Contains(PartPort);
+    return Items.IsEmpty() || Items.ContainsByPredicate([&](const FString& Item) { return SameOwner(Item, PartOwner); });
 }
 
 const FSCClipBinding* FSCImportedClip::BindingFor(const USCRigComponent* Rig) const

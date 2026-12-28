@@ -156,13 +156,13 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
             if (Door.Rig != Rig || !Vehicle->IsDoorOpen(D)) continue;
             const FName Tag = Door.bReverseClose ? Door.OpenTag : Door.CloseTag;
             const int32 Closing = Clips.IndexOfByPredicate([&](const FSCImportedClip& C) {
-                return C.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Mesh; }) &&
+                return C.BindingFor(Rig) &&
                        C.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == Door.Fragment && (F.FragmentTags.Contains(Tag) || F.Tags.Contains(Tag)); });
             });
             if (Closing == INDEX_NONE) continue;
             const FSCImportedClip& C = Clips[Closing];
             const double ClosedFrame = Door.bReverseClose ? 0.0 : double(C.LastFrame);
-            for (const FSCBoneTrack& T : C.Bindings.FindByPredicate([&](const FSCClipBinding& X) { return X.Mesh == Mesh; })->Tracks)
+            for (const FSCBoneTrack& T : C.BindingFor(Rig)->Tracks)
             {
                 if (!Current.IsValidIndex(T.Bone)) continue;
                 const FTransform Sample = FSCClipSampling::Sample(T, FSCClipSampling::TrackFrame(C, T, ClosedFrame, false));

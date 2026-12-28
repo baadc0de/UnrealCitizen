@@ -101,6 +101,8 @@ struct SCBRIDGE_API FSCImportedClip
     /** Whether the clip is one for the rig, bones aside: a mount's at its ports, an item's on that item, the vehicle's on
      *  every part. The pack writer has the same rule (sim_pack/doors.rs, Clip::is_for). */
     bool IsFor(const USCRigComponent* Rig) const;
+    /** The same for a part without a rig: its owner entity and its loadout port. */
+    bool IsFor(const FString& PartOwner, const FString& PartPort) const;
     /** The binding that the clip plays on the rig by: none when it is not one for it. */
     const FSCClipBinding* BindingFor(const USCRigComponent* Rig) const;
 };

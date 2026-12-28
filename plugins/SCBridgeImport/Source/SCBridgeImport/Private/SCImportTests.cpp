@@ -17,6 +17,8 @@
 #include "SCProjectorCollisionSlots.h"
 #include "SCProcessedCache.h"
 #include "SCInstancing.h"
+#include "SCClipCatalog.h"
+#include "SCRigComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "SCVehicle.h"
@@ -432,6 +434,57 @@ bool FSCReaderItemClip::RunTest(const FString&)
     TestTrue(TEXT("The nested receiver is kept"), Clip.ReceiverPorts == TArray<FString>{TEXT("wing/left")});
     if (TestEqual(TEXT("The item's fragment is kept"), Clip.Fragments.Num(), 1))
         TestEqual(TEXT("The namespaced id finds its authored speed"), Clip.Fragments[0].Speed, -0.5f);
+
+    // One that only two parts bring has no owner and names those.
+    Source.Add(TEXT("left.json"), TEXT(R"({"receiver_entities":["Bench","Objects/Stool.cga"],"fps":30,"frame_count":30,"bones":{}})"));
+    FSCImportedClip Shared;
+    if (!TestTrue(TEXT("Read a shared clip"), FSCAnimImporter::Read(Source, Scene.Clips[0], TEXT("Fixture"), Shared, Json, Error))) return false;
+    TestEqual(TEXT("The vehicle orders it"), Shared.Owner, FString(TEXT("Fixture")));
+    TestTrue(TEXT("It is for the two parts"), Shared.Items == TArray<FString>{TEXT("Bench"), TEXT("Objects/Stool.cga")});
+    return true;
+}
+// Five parts whose meshes have the same node name: a clip makes a rig of the parts that it is for only.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCImportItemClipRigs, "SCBridge.Import.ItemClipRigs",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCImportItemClipRigs::RunTest(const FString&)
+{
+    FMemorySource Source = Triangle();
+    const TArray<uint8> Mesh = Source.Files[TEXT("triangle.glb")];
+    FString Children, Clips;
+    for (const TCHAR* Part : {TEXT("Rack"), TEXT("Bench"), TEXT("Mount"), TEXT("Shelf")})
+    {
+        Source.Files.Add(FString(Part) + TEXT(".glb"), Mesh);
+        Children += FString::Printf(TEXT(R"(%s{"entity_name":"%s","parent_entity_name":"Fixture","mesh_asset":"%s.glb","port_path":["%s"],"source_transform_basis":"gltf_y_up"})"),
+            Children.IsEmpty() ? TEXT("") : TEXT(","), Part, Part, Part);
+    }
+    Source.Files.Add(TEXT("box.glb"), Mesh);
+    const TPair<const TCHAR*, const TCHAR*> For[] = {
+        {TEXT("rack"), TEXT(R"("owner_entity":"Rack")")},
+        {TEXT("bench"), TEXT(R"("receiver_entities":["Bench"])")},
+        {TEXT("mount"), TEXT(R"("owner_entity":"Mount","receiver_port_paths":[["Mount"]])")},
+        {TEXT("box"), TEXT(R"("owner_entity":"objects/box.cga")")}};
+    for (const auto& [Name, Whose] : For)
+    {
+        Source.Add(FString(Name) + TEXT(".json"), FString::Printf(TEXT(R"({%s,"fps":30,"frame_count":1,"bones":{"0x%X":[{"source_node_name":"Synthetic",
+            "has_position":true,"position":[[0,0,0],[0,1,0]]}]}})"), Whose, FSCClipSampling::BoneHash(TEXT("Synthetic"))));
+        Clips += FString::Printf(TEXT(R"(%s{"name":"%s","sidecar":"%s.json"})"), Clips.IsEmpty() ? TEXT("") : TEXT(","), Name, Name);
+    }
+    Source.Add(TEXT("scene.json"), FString::Printf(TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture","animations":[%s]},"children":[%s],
+        "interiors":[{"name":"deck","placements":[{"cgf_path":"Data/Objects/Box.cga","mesh_asset":"box.glb"}]}]})"), *Clips, *Children));
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { FSCImporter::Unload(World); World->DestroyWorld(false); };
+    FSCImportOptions Options;
+    Options.World = World;
+    Options.bBuildCollision = false;
+    FSCImportResult Result;
+    if (!TestTrue(TEXT("import package"), FSCImporter::Import(Source, Options, Result)) || !Result.Vehicle.IsValid()) return false;
+    TArray<FString> Rigs;
+    for (const USCRigComponent* Rig : Result.Vehicle->Rigs) Rigs.Add(Rig->OwnerEntity);
+    Rigs.Sort();
+    TestEqual(TEXT("the parts with a clip of their own are rigs"), FString::Join(Rigs, TEXT(" ")), FString(TEXT("Bench Data/Objects/Box.cga Mount Rack")));
+    if (TestEqual(TEXT("four clips"), Result.Vehicle->ClipCatalog->Clips.Num(), 4))
+        for (const FSCImportedClip& Clip : Result.Vehicle->ClipCatalog->Clips)
+            TestEqual(Clip.Name + TEXT(" binds its own part"), Clip.Bindings.Num(), 1);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSoundOnlyFragment, "SCBridge.Reader.SoundOnlyFragment",
