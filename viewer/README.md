@@ -740,7 +740,7 @@ without a GPU).
 **Ladders.** Walk into an auto-mount point or press E within reach. Use W/S to climb, Shift+S
 to slide on ladders that allow it, and Space to jump off. Turn the mouse while stopped to look
 around. Face the ladder within reach to catch its middle while airborne. E on the ladder returns
-to the approach.
+to the approach after a grounded mount. After a catch in the air, E lets go.
 
 The folder harness accepts `-SCPackage=<export-root> -SCExplore` to use the app UI
 and first-person possession without opening Data.p4k. `-SCWalkSeconds=2` adds a
