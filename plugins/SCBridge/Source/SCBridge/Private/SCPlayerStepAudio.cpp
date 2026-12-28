@@ -1,0 +1,190 @@
+// The sampled body pose drives foot sounds after movement, against the floor the capsule can walk on.
+#include "SCPlayerBody.h"
+#include "SCFirstPersonCharacter.h"
+#include "SCFootSurface.h"
+#include "SCRigComponent.h"
+#include "SCAudioSystem.h"
+#include "SCVehicle.h"
+#include "Components/CapsuleComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "HAL/IConsoleManager.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogSCFootsteps, Log, All);
+
+namespace
+{
+TAutoConsoleVariable<int32> CVarFootstepLog(TEXT("sc.Footsteps.Log"), 0,
+    TEXT("1 logs footstep contacts. 2 also logs the sampled pose."));
+
+double AudibleRadiusCm(const FSCAudioManifest& Manifest, const FSCFootstepDefinition& Definition)
+{
+    double Radius = 0;
+    auto Include = [&](const FSCFootstepTriggers& Triggers)
+    {
+        for (const FString* Key : {&Triggers.Down, &Triggers.Up})
+            if (const FSCAudioTrigger* Trigger = Manifest.Triggers.Find(*Key); Trigger && Trigger->IsPlayable())
+                Radius = FMath::Max(Radius, 100. * Trigger->RadiusMax);
+    };
+    Include(Definition.Footwear);
+    for (const auto& Pair : Definition.Surfaces) Include(Pair.Value);
+    return Radius;
+}
+
+bool TraceFoot(const ASCFirstPersonCharacter& Character, const ASCVehicle* Kit, const FVector& Position,
+               double HeightCm, bool bLadder, FHitResult& Hit)
+{
+    const UCapsuleComponent* Capsule = Character.GetCapsuleComponent();
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(SCFootstep), true, &Character);
+    Params.bReturnPhysicalMaterial = true;
+    Params.AddIgnoredActor(Kit);
+    for (const UPrimitiveComponent* Ignored : Capsule->GetMoveIgnoreComponents()) Params.AddIgnoredComponent(Ignored);
+    for (const AActor* Ignored : Capsule->GetMoveIgnoreActors()) Params.AddIgnoredActor(Ignored);
+    if (bLadder)
+    {
+        // The traversal capsule does not block the rungs. Sample their drawn material along the foot's approach.
+        const FVector Reach = Character.GetActorForwardVector() * HeightCm;
+        return Character.GetWorld()->LineTraceSingleByChannel(Hit, Position - Reach, Position + Reach, ECC_Visibility, Params);
+    }
+    const auto* Movement = Character.GetCharacterMovement();
+    const FVector Offset = -Movement->GetGravityDirection() * HeightCm;
+    const FCollisionResponseParams Response(Capsule->GetCollisionResponseToChannels());
+    return Character.GetWorld()->LineTraceSingleByChannel(Hit, Position + Offset, Position - Offset,
+        Capsule->GetCollisionObjectType(), Params, Response) && Movement->IsWalkable(Hit);
+}
+}
+
+void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
+{
+    const FSCFootstepDefinition& D = Data->Footsteps;
+    if (FootBones[0] == INDEX_NONE || FootBones[1] == INDEX_NONE) return;
+    const ASCFirstPersonCharacter* C = Character();
+    const auto* Movement = C->GetCharacterMovement();
+    const bool bLadder = SeatClip && LadderStepSpeed > 0;
+    const float Speed = bLadder ? LadderStepSpeed : Input.Speed;
+    LadderStepSpeed = 0.f;
+    const int32 Logging = CVarFootstepLog.GetValueOnGameThread();
+    auto LogPose = [&](int32 I, double LocalZ, double WorldZ)
+    {
+        UE_LOGF(LogSCFootsteps, Display, "FOOT_POSE t=%.4f foot=%ls z_cm=%.2f world_z_cm=%.2f speed_mps=%.3f",
+                GetWorld()->GetTimeSeconds(), *D.Bones[I].ToString(), LocalZ, WorldZ, Speed);
+    };
+    auto ResetContacts = [this]
+    {
+        for (FSCFootContact& Foot : FootContacts) Foot = {};
+    };
+    if (bLastStepOnLadder != bLadder)
+    {
+        ResetContacts();
+        bLastStepOnLadder = bLadder;
+    }
+    if ((!bLadder && (SeatClip || !Movement->IsMovingOnGround())) || C->bNoclip ||
+        FMath::IsNearlyZero(Movement->GetGravityZ()) || Speed < FMath::Max(D.RelativeSpeed, double(FSCPlayerAnimator::MoveThreshold)))
+    {
+        ResetContacts();
+        if (Logging > 1)
+            for (int32 I = 0; I < UE_ARRAY_COUNT(FootContacts); ++I)
+            {
+                const FVector Local = Leader->GetBoneTransform(FootBones[I], FTransform::Identity).GetLocation();
+                LogPose(I, Local.Z, Leader->GetComponentTransform().TransformPosition(Local).Z);
+            }
+        return;
+    }
+
+    USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this);
+    const bool bListenerBody = C->IsPlayerControlled() && C->IsLocallyControlled();
+    auto OutOfRange = [&]
+    {
+        return !bListenerBody && FootstepRadiusCm >= 0 &&
+               FVector::DistSquared(Audio->ListenerPos, C->GetActorLocation()) > FMath::Square(FootstepRadiusCm);
+    };
+    if (!Audio || Audio->bMuted || OutOfRange())
+    {
+        ResetContacts();
+        return;
+    }
+    const TSharedPtr<FSCAudioScene> Scene = Audio->SceneOf(Kit);
+    if (!Scene)
+    {
+        ResetContacts();
+        return;
+    }
+    if (FootstepRadiusCm < 0) FootstepRadiusCm = AudibleRadiusCm(Scene->Manifest, D);
+    if (OutOfRange())
+    {
+        ResetContacts();
+        return;
+    }
+
+    for (int32 I = 0; I < UE_ARRAY_COUNT(FootContacts); ++I)
+    {
+        FSCFootContact& Contact = FootContacts[I];
+        const FTransform Local = Leader->GetBoneTransform(FootBones[I], FTransform::Identity);
+        const FVector World = Leader->GetComponentTransform().TransformPosition(Local.GetLocation());
+        FTransform ContactPose = Local;
+        if (bLadder)
+        {
+            const FVector Forward = Animator.Forward();
+            const FVector P = Local.GetLocation();
+            ContactPose.SetLocation(FVector(P.Dot(FVector::UpVector.Cross(Forward)), P.Z, -P.Dot(Forward)));
+        }
+        const ESCFootContact Event = Contact.Advance(D, ContactPose, true);
+        if (Logging > 1) LogPose(I, Local.GetLocation().Z, World.Z);
+        if (Event == ESCFootContact::None) continue;
+
+        const bool bPlant = Event == ESCFootContact::Plant;
+        FHitResult Hit;
+        if (bPlant)
+        {
+            Contact.Surface = NAME_None;
+            if (!TraceFoot(*C, Kit, World, D.HeightCm, bLadder, Hit)) continue;
+            Contact.Surface = USCFootSurface::FromHit(Hit, bLadder ? NAME_None : D.DefaultSurface);
+            if (bLadder && !D.Surfaces.Contains(Contact.Surface)) Contact.Surface = NAME_None;
+        }
+        if (Contact.Surface.IsNone()) continue; // a fresh body has not sampled the floor yet
+
+        FSCAudioPlace Place;
+        Place.Label = TEXT("footstep");
+        Place.Emitter = FString::Printf(TEXT("footstep/%u/%d"), C->GetUniqueID(), I);
+        Place.World = bPlant ? Hit.ImpactPoint : World;
+        if (bPlant)
+            if (UPrimitiveComponent* Floor = Hit.GetComponent())
+            {
+                Place.Attach = Floor;
+                Place.Offset = Floor->GetComponentTransform().InverseTransformPosition(Place.World);
+            }
+        Place.Parameters = D.Parameters;
+        if (!D.SpeedParameter.IsEmpty())
+            Place.Parameters.Add(D.SpeedParameter, FMath::Clamp(Speed, D.SpeedMin, D.SpeedMax));
+
+        const FString& Footwear = bPlant ? D.Footwear.Down : D.Footwear.Up;
+        const FSCFootstepTriggers* Surface = D.Surfaces.Find(Contact.Surface);
+        const FString SurfaceTrigger = Surface ? (bPlant ? Surface->Down : Surface->Up) : FString();
+        const int32 FootwearPost = Footwear.IsEmpty() ? INDEX_NONE : Audio->Post(*Scene, Footwear, Place);
+        const int32 SurfacePost = SurfaceTrigger.IsEmpty() || SurfaceTrigger == Footwear ? INDEX_NONE : Audio->Post(*Scene, SurfaceTrigger, Place);
+        if (Logging && (!SurfaceTrigger.IsEmpty() || !Footwear.IsEmpty()))
+            UE_LOGF(LogSCFootsteps, Display, "FOOTSTEP t=%.4f foot=%ls kind=%ls surface=%ls trigger=%ls footwear=%ls posted=%d z_cm=%.2f world_z_cm=%.2f",
+                    GetWorld()->GetTimeSeconds(), *D.Bones[I].ToString(), bPlant ? TEXT("land") : TEXT("lift"), *Contact.Surface.ToString(),
+                    *SurfaceTrigger, *Footwear, int32(FootwearPost != INDEX_NONE || SurfacePost != INDEX_NONE), Local.GetLocation().Z, World.Z);
+    }
+}
+
+void USCPlayerBodyComponent::PlayJumpLanding(const FHitResult& Hit, float Speed) const
+{
+    if (!Data || !Kit || !Leader || SeatClip) return;
+    const auto* Landing = Data->Footsteps.JumpLandings.FindByPredicate([Speed](const auto& Row) { return Speed >= Row.MinSpeed; });
+    if (!Landing) return;
+    const auto& Sound = bThirdPerson ? Landing->ThirdPerson : Landing->FirstPerson;
+    if (Sound.Trigger.IsEmpty()) return;
+    USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this);
+    const TSharedPtr<FSCAudioScene> Scene = Audio ? Audio->SceneOf(Kit) : nullptr;
+    if (!Scene || Audio->bMuted) return;
+    FSCAudioPlace Place;
+    Place.World = Hit.ImpactPoint;
+    Place.Label = TEXT("jump landing");
+    if (Leader->DoesSocketExist(Sound.Bone))
+    {
+        Place.Attach = Leader;
+        Place.Socket = Sound.Bone;
+    }
+    Audio->Post(*Scene, Sound.Trigger, Place);
+}

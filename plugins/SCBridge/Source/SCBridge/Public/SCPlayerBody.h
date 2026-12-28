@@ -71,6 +71,9 @@ public:
     const FSCPlayerAnimator& GetAnimator() const { return Animator; }
     const FString& Gender() const { return Data->Gender; }
     void SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees);
+    /** Set by the ladder driver for the next sampled pose, in metres per second. */
+    void SetLadderStepSpeed(float Speed) { LadderStepSpeed = Speed; }
+    void PlayJumpLanding(const FHitResult& Hit, float Speed) const;
     FTransform BodyFrame() const;
     FString HUDLine() const;
     FString Describe() const;
@@ -144,6 +147,7 @@ private:
     /** Every submaterial of the rig's part is in the HairPBR family (hair cards, scalp cap, brows, lashes). */
     bool IsHairOnly(const USCRigComponent* Rig) const;
     FSCAnimatorInput MakeInput(float DeltaSeconds) const;
+    void StepSounds(const FSCAnimatorInput& Input);
     /** Leader pose -> leader-pose followers and pose-copy followers (after the aim correction). */
     void PropagatePose();
     /** Moves the weapon on its way to the eye or back. */
@@ -178,6 +182,11 @@ private:
     TSharedPtr<const FSCPlayerKit> Data;
     TSharedPtr<const FSCPlayerClipMap> ClipStore;
     FSCPlayerAnimator Animator;
+    FSCFootContact FootContacts[2];
+    int32 FootBones[2] = {INDEX_NONE, INDEX_NONE};
+    double FootstepRadiusCm = -1.;
+    float LadderStepSpeed = 0.f;
+    bool bLastStepOnLadder = false;
     const FSCPlayerClip* SeatClip = nullptr;
     float SeatSeconds = 0.f, SeatBlend = 1.f, SeatPitch = 0.f;
     FSCWeaponStateMachine Weapons;

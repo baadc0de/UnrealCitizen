@@ -167,8 +167,8 @@ That is 164 distinct triggers. The `_default` and `_emergency` light-state layer
      - `surfaceMap.audioSurfaces[]`: 36 surface types, each `surfaceType` → `heelLandAudioTrigger` /
        `footLiftAudioTrigger` (for example `carpet` → `Play_CMFS_HM_Material_Carpet_Down/_Up`).
   3. The surface type comes from the ground's material; `SurfaceAudioPropertiesDefinition` maps each surface type to
-     the switch `SurfaceType:<name>`. The viewer does not carry material surface types to the runtime yet (WP-K4
-     notes the same gap).
+     the switch `SurfaceType:<name>`. The parent material's authored type applies to the collider. An empty type
+     uses the default row in `SurfaceTypes.xml` (StarCitizen.exe 4.10.201.48085 sub_146e750e0).
 - **Flashlight.** `SCItemFlashlightParams.Light_On_SFX` / `Light_Off_SFX`: helmets use
   `Play_CGHL_Spacesuit_Helmet_Light_On/Off`; the weapon attachment uses `Play_WPFA_Attachments_Flashlight_On/Off/Loop`.
 - **Weapon** `behr_rifle_ballistic_01`:
@@ -333,7 +333,8 @@ showcase then ships decoded game audio, the same status as its meshes and textur
 | Lift start, travel loop, stop | route B: trigger tags `Elevators/{Start,RampUp,FullSpeed,RampDown,Stop,PowerUp,PowerDown}`, state tag `Elevators/InTransit` | `FSCLift::OnPhase` (`SCLift.h:136`) already broadcasts exactly those names (`Phase("Start")`, `Phase(PhaseName(P))`, `Phase("Stop")`, `PowerUp`/`PowerDown`). Map a phase to the trigger effect with the same tag name. Hold `InTransit` from `Start` to `Stop` (`LIFT_DEPARTED` → `LIFT_ARRIVED`). The emitter is attached to the carriage anchor |
 | Lift gate, belly hatch | none (no events) / `Play_Silence` | nothing plays, as in the game |
 | Panel press | route B trigger tag `Interactions/Activate` on the pressed entity | the top-level `ASCVehicle::SendInteraction(SourceEntityId, …)` call (`SCVehicleLifts.cpp:40`, `SendDepth == 0`) from the panel press (`SCFloorPanel`, call buttons, DOORS-1 pads) fires the source entity's `Activate` effect at its bone |
-| Footsteps | `FoleyFootstepDefinition` surface map, steps detected from foot motion | `SCPlayerAnimator` / `SCPlayerBody`: heel-plant detection on `LeftFoot`/`RightFoot` with the definition's thresholds; surface type from the hit component's material (needs `surface_type` in the package, a later slice); `Footstep_Speed` from the character speed |
+| Footsteps | `FoleyFootstepDefinition` surface map, steps detected from foot motion | The player body samples the definition's foot joints after posing. A plant queries the collision material at the foot. The lift uses the last contact's surface. The footwear and surface sounds (StarCitizen.exe 4.10.201.48085 sub_145b2a080) use the definition's RTPCs and the player's speed. |
+| Jump landing | The default jump's landing rows in `jumpFallLandConfig` and their sound fragments | On landing from a jump, select the authored speed band and play its primary cue for the current view. |
 | Flashlight | `SCItemFlashlightParams.Light_On_SFX/Off_SFX` of the kit's flashlight item | the F toggle in `ASCFirstPersonCharacter` (`Flashlight->SetVisibility`) |
 | Weapon draw / holster | route D `playerSounds.adb` `select`/`deselect` with the weapon tag | the stash/unstash fragment play (WP-P2), at the fragment's procedural-clip time |
 | Aim, fire | `SCItemWeaponComponentParams.aimAction`, `fireActions[]` | the aim toggle; `FSCPlayerFire` (`SCPlayerFire.cpp`): single shot → `fireAudioTrigger`; rapid start/stop → `startFire`/`stopFire`; empty → dry fire; report tail by environment later |
@@ -380,6 +381,13 @@ Each clip `sources[]` entry gets `audio_events[]`:
 - `{ "time": 0.0001, "dir": "forward|reverse|both", "trigger": "…", "bone": "…" }`.
 
 Layer-1 `CACHE_FORMAT_VERSION` bumps.
+
+The player kit's `player.footsteps` holds the active DataCore definition, the equipped item's name (null for
+the player fallback), resolved foot joint names and the archive's default surface. Its footwear, surface and jump landing
+triggers are resolved with the other player sounds. The export log names unresolved triggers and counts new
+Ogg payload bytes. Collision surfaces use their original indices through to the collision mesh, including
+submaterials removed from the render mesh. Prepared materials carry the surface name as a physical material,
+and the prepared player kit carries the parsed definition.
 
 ## 6. Recommended first slice: A1-1 "the C2 sounds like the C2"
 

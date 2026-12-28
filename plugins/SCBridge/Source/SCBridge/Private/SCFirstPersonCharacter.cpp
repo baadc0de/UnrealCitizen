@@ -621,6 +621,17 @@ FVector ASCFirstPersonCharacter::InteractionOrigin() const
     // Third person: reach from the character's eye (camera joint) along its view, not from the orbit camera.
     return Body && Body->HasBody() && Body->IsThirdPerson() ? Body->HeadLocation() : Camera->GetComponentLocation();
 }
+void ASCFirstPersonCharacter::Landed(const FHitResult& Hit)
+{
+    if (Body && JumpCurrentCount > 0 && !bNoclip)
+    {
+        const auto* Movement = GetCharacterMovement();
+        const float Speed = float(GetVelocity().Dot(Movement->GetGravityDirection()) / 100.);
+        Body->PlayJumpLanding(Hit, Speed);
+    }
+    Super::Landed(Hit);
+}
+
 bool ASCFirstPersonCharacter::TraversalOwnsMovement() const
 {
     return (Seats && Seats->OwnsMovement()) || (Ladder && Ladder->OwnsMovement()) || (Usables && Usables->OwnsMovement());

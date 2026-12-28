@@ -79,6 +79,7 @@ class SCBRIDGE_API ASCFirstPersonCharacter : public ACharacter
 public:
     ASCFirstPersonCharacter();
     virtual void Tick(float DeltaSeconds) override;
+    virtual void Landed(const FHitResult& Hit) override;
     virtual void SetupPlayerInputComponent(UInputComponent* Input) override;
     virtual void RecalculateBaseEyeHeight() override;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UCameraComponent> Camera;

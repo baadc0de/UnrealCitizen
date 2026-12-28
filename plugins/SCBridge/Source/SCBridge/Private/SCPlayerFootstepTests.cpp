@@ -1,0 +1,179 @@
+#if WITH_DEV_AUTOMATION_TESTS
+#include "SCPlayerFootsteps.h"
+#include "SCFootSurface.h"
+#include "SCMeshes.h"
+#include "SCPlayerKitData.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/Level.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "HAL/FileManager.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceConstantBuildData.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterfaceEngineData.h"
+#include "MaterialDomain.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
+#include "UObject/LinkerLoad.h"
+#include "UObject/Package.h"
+#include "UObject/SavePackage.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerFootstepSurfaces, "SCBridge.Audio.StepSurfaces",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCPlayerFootstepSurfaces::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("world"), World)) return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    AActor* Floor = World->SpawnActor<AActor>();
+    auto* Component = NewObject<UStaticMeshComponent>(Floor);
+    Floor->SetRootComponent(Component);
+    Floor->AddInstanceComponent(Component);
+
+    FSCDerivedMesh Source;
+    Source.PhysicsPositions = {{-90, -100, 0}, {-90, 100, 0}, {-1, -100, 0},
+                               {1, -100, 0}, {1, 100, 0}, {90, -100, 0}};
+    Source.PhysicsTriangles = {{0, 1, 2}, {3, 4, 5}};
+    Source.PhysicsTriangleNodes = {0, 0};
+    Source.PhysicsMaterialSlots = {{4, NAME_None}, {9, NAME_None}}; // sparse source slots, in the same body
+    Source.PhysicsTriangleMaterials = {0, 1};
+    FSCDerivedMesh Mesh = FSCMeshes::SelectPhysics(Source, 0);
+    if (!TestEqual(TEXT("one dense collision slot per source material"), Mesh.PhysicsMaterialSlots.Num(), 2)) return false;
+    TestEqual(TEXT("first source slot"), Mesh.PhysicsMaterialSlots[0].SourceSlot, 4);
+    TestEqual(TEXT("second source slot"), Mesh.PhysicsMaterialSlots[1].SourceSlot, 9);
+    FString Error;
+    if (!TestTrue(TEXT("derive exact collision: ") + Error, FSCMeshes::DeriveCollision(Mesh, Error))) return false;
+    FSCMeshBuildStats Stats;
+    UStaticMesh* Asset = FSCMeshes::Instantiate(Mesh, Floor, NAME_None, true, nullptr, Stats, Error);
+    if (!TestNotNull(TEXT("instantiate collision: ") + Error, Asset)) return false;
+    Component->SetStaticMesh(Asset);
+    Component->SetCollisionProfileName(TEXT("BlockAll"));
+
+    const FName Types[2] = {TEXT("synthetic_left"), TEXT("synthetic_right")};
+    for (int32 I = 0; I < UE_ARRAY_COUNT(Types); ++I)
+    {
+        auto* Physical = NewObject<USCFootSurface>(Floor);
+        Physical->Surface = Types[I];
+        auto* Material = UMaterialInstanceDynamic::Create(UMaterial::GetDefaultMaterial(MD_Surface), Floor);
+        USCFootSurface::Bind(*Material, Physical);
+        Component->SetMaterial(I, Material);
+    }
+    Component->RegisterComponent();
+    const TArray<UPhysicalMaterial*> Bound = Component->GetBodyInstance()->GetComplexPhysicalMaterials();
+    if (!TestEqual(TEXT("collision uses two physical materials"), Bound.Num(), 2)) return false;
+    for (int32 I = 0; I < Bound.Num(); ++I)
+    {
+        const auto* Material = Cast<USCFootSurface>(Bound[I]);
+        if (!TestNotNull(TEXT("mesh material slot has an authored physical material"), Material)) return false;
+        TestEqual(TEXT("material assignment is in source slot order"), Material->Surface, Types[I]);
+    }
+    World->Tick(LEVELTICK_All, 1.f / 60.f); // publish the newly created materials to Chaos scene queries
+
+    FSCFootstepDefinition D;
+    D.MovementCm = 2.; D.RotationRadians = 0.1; D.HeightCm = 20.;
+    D.Bones = {TEXT("a"), TEXT("b")};
+    D.DefaultSurface = TEXT("synthetic_default");
+    D.Surfaces.Add(Types[0], {TEXT("left_down"), TEXT("left_up")});
+    D.Surfaces.Add(Types[1], {TEXT("right_down"), TEXT("right_up")});
+
+    const double Height[] = {5., 5., 8., 13., 11., 6., 5., 5., 5., 5.};
+    const double Advance[] = {0., 0., 4., 8., 12., 16., 20., 21., 21., 21.};
+    FSCFootContact Feet[2];
+    TArray<FString> Posted;
+    int32 Traces = 0;
+    auto Cycle = [&](bool bWalking)
+    {
+        for (int32 Frame = 0; Frame < UE_ARRAY_COUNT(Height); ++Frame)
+            for (int32 Foot = 0; Foot < UE_ARRAY_COUNT(Feet); ++Foot)
+            {
+                const FVector At(Foot == 0 ? -70. : 20., -50. + Advance[Frame], Height[Frame]);
+                if (Feet[Foot].Advance(D, FTransform(At), bWalking) != ESCFootContact::Plant) continue;
+                ++Traces;
+                FCollisionQueryParams Query(SCENE_QUERY_STAT(SCFootstepTest), true);
+                Query.bReturnPhysicalMaterial = true;
+                FHitResult Hit;
+                const FVector Ray(0, 0, D.HeightCm);
+                if (!TestTrue(TEXT("foot hits the exact collider"), World->LineTraceSingleByChannel(Hit, At + Ray, At - Ray, ECC_Pawn, Query)))
+                    continue;
+                const FName Surface = USCFootSurface::FromHit(Hit, D.DefaultSurface);
+                TestEqual(FString::Printf(TEXT("face returns its own surface (physical material %s)"), *GetNameSafe(Hit.PhysMaterial.Get())), Surface, Types[Foot]);
+                if (const auto* Trigger = D.Surfaces.Find(Surface)) Posted.Add(Trigger->Down);
+            }
+    };
+    Cycle(true);
+    Cycle(false); // moving pose but no ground travel, as when turning in place
+    TestEqual(TEXT("one trace per contact"), Traces, 2);
+    TestEqual(TEXT("one heel sound per foot from the right surface"), Posted, TArray<FString>({TEXT("left_down"), TEXT("right_down")}));
+    TestEqual(TEXT("untyped hit uses the exported default"), USCFootSurface::FromHit(FHitResult(), D.DefaultSurface), D.DefaultSurface);
+
+    FSCPlayerKit Kit;
+    Kit.Footsteps = D;
+    TArray<uint8> Bytes;
+    USCPlayerKitData::WritePayload(Kit, {}, Bytes);
+    TSharedPtr<const FSCPlayerKit> Read;
+    TSharedPtr<const FSCPlayerClipMap> Clips;
+    if (TestTrue(TEXT("prepared kit round trip"), USCPlayerKitData::ReadPayload(USCPlayerKitData::Version, Bytes, Read, Clips)))
+        TestEqual(TEXT("prepared kit keeps the surface trigger"), Read->Footsteps.Surfaces.FindChecked(Types[1]).Down, FString(TEXT("right_down")));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPreparedFootstepSurfaces, "SCBridge.Audio.PreparedStepSurfaces",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCPreparedFootstepSurfaces::RunTest(const FString&)
+{
+    const FString Name = TEXT("StepSurfaces_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    const FString LongName = TEXT("/Game/SCTests/") + Name;
+    const FString File = FPackageName::LongPackageNameToFilename(LongName, FPackageName::GetMapPackageExtension());
+    UPackage* Package = CreatePackage(*LongName);
+    UPackage* Loaded = nullptr;
+    UWorld* World = UWorld::CreateWorld(EWorldType::Editor, false, FName(*Name), Package);
+    if (!TestNotNull(TEXT("create test level"), World)) return false;
+    World->SetFlags(RF_Public | RF_Standalone);
+    ON_SCOPE_EXIT
+    {
+        World->DestroyWorld(false);
+        ResetLoaders(Package);
+        if (Loaded) ResetLoaders(Loaded);
+        IFileManager::Get().Delete(*File, false, true, true);
+    };
+
+    AActor* Floor = World->SpawnActor<AActor>();
+    auto* Component = NewObject<UStaticMeshComponent>(Floor, TEXT("TestFootFloor"));
+    Floor->SetRootComponent(Component);
+    Floor->AddInstanceComponent(Component);
+    auto* Surface = NewObject<USCFootSurface>(Package, TEXT("FloorSurface"), RF_Public | RF_Standalone);
+    Surface->Surface = TEXT("synthetic_felt");
+    auto* Material = NewObject<UMaterialInstanceConstant>(Package, TEXT("FloorMaterial"), RF_Public | RF_Standalone);
+    Material->GetPartial<FMaterialInstanceConstantBuildData>().SetParentEditorOnly(UMaterial::GetDefaultMaterial(MD_Surface));
+    USCFootSurface::Bind(*Material, Surface);
+    Component->SetMaterial(0, Material);
+    FSavePackageArgs Args;
+    Args.TopLevelFlags = RF_Public | RF_Standalone;
+    if (!TestTrue(TEXT("save level with its surface material"), UPackage::SavePackage(Package, World, *File, Args))) return false;
+    ResetLoaders(Package);
+    Package->Rename(*FString::Printf(TEXT("/Temp/%s_Original"), *Name), nullptr, REN_DontCreateRedirectors | REN_NonTransactional);
+
+    Loaded = LoadPackage(nullptr, *LongName, LOAD_None);
+    if (!TestNotNull(TEXT("reload test level"), Loaded)) return false;
+    UWorld* ReadWorld = UWorld::FindWorldInPackage(Loaded);
+    if (!TestNotNull(TEXT("loaded world"), ReadWorld)) return false;
+    for (AActor* Actor : ReadWorld->PersistentLevel->Actors)
+        if (const auto* Read = Actor ? Cast<UStaticMeshComponent>(Actor->GetRootComponent()) : nullptr;
+            Read && Read->GetFName() == TEXT("TestFootFloor"))
+        {
+            const auto* SavedMaterial = Cast<UMaterialInstanceConstant>(Read->GetMaterial(0));
+            if (!TestNotNull(TEXT("cooked material in the reloaded slot"), SavedMaterial)) return false;
+            const auto* SavedSurface = Cast<USCFootSurface>(SavedMaterial->GetPartial<FMaterialInterfaceEngineData>().GetPhysicalMaterial());
+            if (!TestNotNull(TEXT("reloaded physical material"), SavedSurface)) return false;
+            TestTrue(TEXT("physical material came from disk"), SavedSurface != Surface);
+            return TestEqual(TEXT("level kept the surface name"), SavedSurface->Surface, Surface->Surface);
+        }
+    AddError(TEXT("floor component not found in the reloaded level"));
+    return false;
+}
+#endif

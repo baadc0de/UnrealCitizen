@@ -295,6 +295,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     float Sample = FMath::Min(ActionClock * Motion.Speed, Clip->Duration);
     const float Blend = Motion.Blend > 0.f ? FMath::Min(ActionClock / Motion.Blend, 1.f) : 1.f;
     const FTransform Anchor = Ladder.Anchor->GetComponentTransform();
+    float ClimbSpeed = 0.f;
     if (Phase == EPhase::Climb)
     {
         if (FMath::IsNearlyZero(Character.Move.X)) bNeedFreshInput = false;
@@ -318,6 +319,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
         }
         Frame = OnLadder(Ladder, Height);
         Sample = (FMath::Fmod(Height, Cycle) / Cycle) * Clip->Duration;
+        if (Delta > 0) ClimbSpeed = FMath::Abs(Height - PreviousHeight) / (100.f * Delta);
     }
     else
     {
@@ -342,6 +344,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     }
     ApplyLook(Character, FVector2D::ZeroVector);
     Character.Body->SetSeatAction(Clip, Sample, Blend, float(RelativeView.Pitch));
+    Character.Body->SetLadderStepSpeed(ClimbSpeed);
     if (Sample < Clip->Duration || Phase == EPhase::Climb) return;
     if (Phase == EPhase::Mount) StartAction(Ladder, Climb, EPhase::Climb);
     else

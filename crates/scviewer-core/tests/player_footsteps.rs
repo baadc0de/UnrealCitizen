@@ -64,5 +64,10 @@ fn check_kit(session: &Session, loadout: Option<&str>) -> String {
         }
     }
     assert!(steps["default_surface"].as_str().is_some_and(|s| !s.is_empty()));
+    let landing = steps["jump_landings"].as_array().unwrap().iter().find(|row| row["min_speed"] == 0.0).unwrap();
+    for view in ["first_person", "third_person"] {
+        let trigger = landing[view]["trigger"].as_str().unwrap();
+        assert_eq!(audio["triggers"][trigger]["status"], "playable", "{trigger}");
+    }
     steps["definition"].as_str().unwrap().to_owned()
 }

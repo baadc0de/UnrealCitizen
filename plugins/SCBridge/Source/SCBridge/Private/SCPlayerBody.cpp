@@ -155,6 +155,9 @@ bool USCPlayerBodyComponent::Attach(ASCVehicle* InKit, TSharedPtr<const FSCPlaye
     Kit = InKit;
     Leader = Root;
     CameraBone = Animator.Bone(Data->CameraBone);
+    for (int32 Foot = 0; Foot < UE_ARRAY_COUNT(FootBones); ++Foot)
+        if (Data->Footsteps.Bones.IsValidIndex(Foot))
+            FootBones[Foot] = Animator.Bone(Data->Footsteps.Bones[Foot].ToString());
     // Followers: every other rig on the body skeleton (it carries the camera and root-motion joints) renders with
     // the leader's bone buffer, matched by joint name (leader pose: no per-part evaluation); weapon and item rigs
     // keep their own bind pose.
@@ -383,6 +386,14 @@ void USCPlayerBodyComponent::ApplyTorchLight(bool bGame)
 }
 void USCPlayerBodyComponent::Detach()
 {
+    for (int32 Foot = 0; Foot < UE_ARRAY_COUNT(FootBones); ++Foot)
+    {
+        FootContacts[Foot] = {};
+        FootBones[Foot] = INDEX_NONE;
+    }
+    FootstepRadiusCm = -1.;
+    LadderStepSpeed = 0.f;
+    bLastStepOnLadder = false;
     SeatClip = nullptr;
     if (Fire) Fire->Reset();
     SetComponentTickEnabled(false);
@@ -607,6 +618,7 @@ void USCPlayerBodyComponent::Step(float DeltaSeconds)
     Leader->RefreshBoneTransforms();
     // Crouching shrinks the capsule about its bottom: keep the feet on the floor.
     Kit->GetRootComponent()->SetRelativeLocation(FVector(0, 0, -C->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+    StepSounds(Input);
     ApplyView();
     PropagatePose();
     // Fire after the pose: the launch helper rides the drawn weapon where the hands hold it this frame.
