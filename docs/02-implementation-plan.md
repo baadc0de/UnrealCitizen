@@ -118,8 +118,8 @@ on the boards (`AGENTS.md` "Process") and in the PU-1 row above.
   `approvals_reviewer = user`); Opus 5.5 via the `Agent` tool (`model: "opus"`). The
   dispatcher adds only the current commit, the branch name and anything learned since
   the brief was written.
-- **Two build locks.** Rust: one `CARGO_TARGET_DIR=./target`, one cargo build at a
-  time. Unreal: one UBT/editor build at a time. The two may overlap. Read-only
+- **Two build locks.** Rust: one `CARGO_TARGET_DIR=./target` per checkout, at most two cargo builds
+  at a time (`AGENTS.md`, "Building"). Unreal: one UBT/editor build at a time. The two may overlap. Read-only
   research is always parallel-safe.
 - **One writer per file set.** Rust WPs, importer (`plugins/SCBridgeImport`), UI
   (`UI/` in `plugins/SCBridge`), materials (`plugins/SCBridge/Content/Materials`), gameplay (`SCPlayer*`, `SCFirstPerson*`
