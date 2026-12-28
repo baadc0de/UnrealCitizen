@@ -616,5 +616,5 @@ private:
     TWeakObjectPtr<ASCViewerPawn> InspectionPawn;
     ESCCameraMode CameraMode = ESCCameraMode::Orbit;
     TWeakObjectPtr<USceneComponent> Isolated, Focused;
-    TMap<TWeakObjectPtr<UPrimitiveComponent>, bool> IsolationRestore;
+    TMap<TWeakObjectPtr<USceneComponent>, bool> IsolationRestore;
 };

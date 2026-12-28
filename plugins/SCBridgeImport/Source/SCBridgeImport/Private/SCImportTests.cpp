@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "HAL/IConsoleManager.h"
 #include "SCMeshes.h"
 #include "SCPackageSource.h"
 #include "SCPackageReader.h"
@@ -193,7 +194,25 @@ bool FSCImportProjectedDecal::RunTest(const FString&)
     Vehicle->GetComponents(Decals);
     if (!TestEqual(TEXT("only the proved projector becomes a decal"), Decals.Num(), 1)) return false;
     if (!TestEqual(TEXT("interior anchor count"), Vehicle->InteriorAnchors.Num(), 1)) return false;
-    const UDecalComponent* Decal = Decals[0];
+    UDecalComponent* Decal = Decals[0];
+    const auto ShowInterior = [World](const TCHAR* Command)
+    {
+        IConsoleManager::Get().ProcessUserConsoleInput(Command, *GLog, World);
+    };
+    ShowInterior(TEXT("sc.Interior.Show * 0"));
+    TestFalse(TEXT("hiding the interior hides its projector"), Decal->GetVisibleFlag());
+    ShowInterior(TEXT("sc.Interior.Show * 1"));
+    TestTrue(TEXT("showing the interior restores its projector"), Decal->GetVisibleFlag());
+    auto* Assembly = World->SpawnActor<ASCVehicle>();
+    if (!TestNotNull(TEXT("assembly fixture"), Assembly)) return false;
+    Assembly->BeginAssembly();
+    auto* PlainDecal = NewObject<UDecalComponent>(Assembly);
+    Assembly->AddInstanceComponent(PlainDecal);
+    PlainDecal->SetupAttachment(Assembly->GetRootComponent());
+    PlainDecal->SetDecalMaterial(UMaterial::GetDefaultMaterial(MD_DeferredDecal));
+    PlainDecal->RegisterComponent();
+    Assembly->EndAssembly(false);
+    TestTrue(TEXT("the reveal schedules a plain decal even when there are no meshes"), Assembly->IsAppearing());
     TestEqual(TEXT("directly attached to the interior"), Decal->GetAttachParent(), Vehicle->InteriorAnchors[0].Get());
     TestTrue(TEXT("both translation frames in centimetres"), Decal->GetComponentLocation().Equals(FVector(2500, 1300, 3700)));
     TestTrue(TEXT("cube half extents in centimetres"), Decal->DecalSize.Equals(FVector(75)));

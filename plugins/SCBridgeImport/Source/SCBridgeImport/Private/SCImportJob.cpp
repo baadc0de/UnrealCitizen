@@ -45,12 +45,6 @@
 #include "Components/StaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
-#if WITH_EDITOR
-#include "MaterialShared.h"
-#include "Materials/MaterialUpdateContext.h"
-#include "SceneProxies/DecalSceneProxy.h"
-#endif
-#include "Misc/App.h"
 #include "Misc/Paths.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/CommandLine.h"
@@ -2027,9 +2021,6 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     // In the converted UE basis (Cry Y, X, Z), this rotation also preserves the texture's handedness.
     const FMatrix ProjectorAxes(FPlane(0, 0, -1, 0), FPlane(-1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
     int32 ProjectorOrder = 0, ProjectorCount = 0, ProjectorPassCount = 0;
-#if WITH_EDITOR
-    TSet<UMaterial*> ReadyProjectorMasters;
-#endif
     for (int32 InteriorIndex = 0; InteriorIndex < Manifest.Interiors.Num(); ++InteriorIndex)
     {
         co_await FPause();
@@ -2056,27 +2047,6 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             for (UMaterialInterface* Material : Passes)
             {
                 if (!Material) continue;
-#if WITH_EDITOR
-                UMaterial* Master = Material->GetMaterial();
-                if (FApp::CanEverRender() && !ReadyProjectorMasters.Contains(Master))
-                {
-                    Master->EnsureIsComplete();
-                    const auto* Resource = Master->GetMaterialResource(GMaxRHIShaderPlatform);
-                    const auto* Map = Resource ? Resource->GetGameThreadShaderMap() : nullptr;
-                    const auto* BoxShaders = Map ? Map->GetMeshShaderMap(FDecalSceneProxy::GetBoxVertexFactoryType()) : nullptr;
-                    // A complete map can predate the projected shaders. The late rebuild refreshes primitive components
-                    // but decal components also need the updated map before their first registration.
-                    if (!BoxShaders || !BoxShaders->GetShader(FHashedName(TEXT("FProjectedDecalVS")))
-                        || !BoxShaders->GetShader(FHashedName(TEXT("FProjectedDecalPS"))))
-                    {
-                        FMaterialUpdateContext Update;
-                        Update.AddMaterial(Master);
-                        Master->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
-                        Master->EnsureIsComplete();
-                    }
-                    ReadyProjectorMasters.Add(Master);
-                }
-#endif
                 auto* Decal = NewObject<UDecalComponent>(V, NAME_None, RF_Transient);
                 V->AddInstanceComponent(Decal);
                 Decal->SetMobility(EComponentMobility::Movable);
