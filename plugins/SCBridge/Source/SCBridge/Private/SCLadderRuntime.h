@@ -53,6 +53,7 @@ private:
     void SetRelativeView(ASCFirstPersonCharacter& Character, FRotator View);
     void StartAction(const FSCLadderAnchor& Ladder, FName State, EPhase NewPhase);
     void Restore(ASCFirstPersonCharacter& Character, bool bFalling = false);
+    bool ReleaseAirCatch(ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder);
     void Recover(ASCFirstPersonCharacter& Character);
 
     EPhase Phase = EPhase::Walk;

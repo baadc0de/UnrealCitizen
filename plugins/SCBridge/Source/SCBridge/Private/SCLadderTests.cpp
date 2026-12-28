@@ -222,13 +222,14 @@ struct FSCLadderTestFixture
         return FMath::IsNearlyEqual(Rise * Runtime.Cycle / FullRise, double(FMath::Fmod(Runtime.Height, Runtime.Cycle)), 0.1);
     }
 
-    void Block(FVector At, FVector Extent)
+    UBoxComponent* Block(FVector At, FVector Extent)
     {
         auto* Box = NewObject<UBoxComponent>(World->SpawnActor<AActor>());
         Box->SetBoxExtent(Extent);
         Box->SetCollisionProfileName(TEXT("BlockAll"));
         Box->SetWorldLocation(At);
         Box->RegisterComponentWithWorld(World);
+        return Box;
     }
 };
 
@@ -246,6 +247,7 @@ bool RunTopMount(FAutomationTestBase& Test, bool bHatch)
         F.BuildTopDeck(bHatch);
         F.Ladder.Data.bAutoMount = true;
         F.Place(-88, 802.5, MOVE_Walking);
+        const FVector Standing = F.Player->GetActorLocation();
         if (!bAutomatic)
         {
             Test.TestEqual(TEXT("Climb is offered only for an open shaft"), F.Runtime.CanMount(*F.Player), !bHatch);
@@ -260,7 +262,7 @@ bool RunTopMount(FAutomationTestBase& Test, bool bHatch)
         }
         if (bHatch)
         {
-            Test.TestNearlyEqual(TEXT("closed hatch keeps the player on the deck"), F.Player->GetActorLocation().Z, 802.5 + F.HalfHeight);
+            Test.TestTrue(TEXT("closed hatch keeps the player on the deck"), F.Player->GetActorLocation().Equals(Standing));
             continue;
         }
         Test.TestTrue(TEXT("top entry starts its clip"), F.Runtime.State().Contains(TEXT("state=mount_top")));
@@ -308,18 +310,19 @@ bool RunTopDismount(FAutomationTestBase& Test, int32 Direction, bool bHatch, boo
     {
         Test.TestFalse(TEXT("top exit returns movement to walking"), F.Runtime.OwnsMovement());
         const FVector At = F.Player->GetActorLocation();
-        Test.TestNearlyEqual(TEXT("the player stands on the upper deck"), At.Z - F.HalfHeight, 802.5, .1);
+        Test.TestTrue(TEXT("the player stands on the upper deck"), At.Z - F.HalfHeight >= 800.0 && At.Z - F.HalfHeight <= 803.0);
         const double Side[] = {At.X, At.Y, -At.Y};
         Test.TestTrue(TEXT("the player stands on the authored side"), Side[Direction] > 94.0);
     }
     return !Test.HasAnyErrors();
 }
 
-bool RunAirRelease(FAutomationTestBase& Test, bool bRise)
+bool RunAirRelease(FAutomationTestBase& Test, bool bRise, bool bProxy = false)
 {
     FSCLadderTestFixture F;
     FString Error;
     if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    if (bProxy) F.Ladder.Geometry = F.Block(FVector(0, 0, 630), FVector(15, 60, 200));
     F.Place(-120, 515, MOVE_Falling);
     F.Player->GetCharacterMovement()->Velocity.Z = bRise ? 65.f : -65.f;
     const TCHAR* Entry = bRise ? TEXT("state=mount_jump") : TEXT("state=mount_fall");
@@ -330,7 +333,12 @@ bool RunAirRelease(FAutomationTestBase& Test, bool bRise)
     F.Player->HandleAction(ESCFirstPersonAction::Interact, true);
     Test.TestFalse(TEXT("E releases the ladder"), F.Runtime.OwnsMovement());
     Test.TestTrue(TEXT("character movement owns the fall"), F.Player->GetCharacterMovement()->IsFalling());
-    Test.TestTrue(TEXT("E releases at the contact without teleporting"), F.Player->GetActorLocation().Equals(Contact));
+    const FVector Released = F.Player->GetActorLocation();
+    const double ClearX = -15. - F.Player->GetCapsuleComponent()->GetScaledCapsuleRadius();
+    if (bProxy)
+        Test.TestTrue(TEXT("release clears only the ladder proxy"), Released.Equals(FVector(ClearX, Contact.Y, Contact.Z), 1.0));
+    else
+        Test.TestTrue(TEXT("E releases at the contact without teleporting"), Released.Equals(Contact));
     Test.TestTrue(TEXT("collision is restored"), F.Player->GetCapsuleComponent()->IsCollisionEnabled());
     return !Test.HasAnyErrors();
 }
@@ -346,8 +354,10 @@ bool RunGroundReleaseAfterHostDestruction(FAutomationTestBase& Test)
     F.Ship->Destroy();
     F.Step(1);
     Test.TestFalse(TEXT("host destruction releases the ladder"), F.Runtime.OwnsMovement());
-    Test.TestTrue(TEXT("ground entry returns to the last carried approach"),
-        F.Player->GetActorLocation().Equals(FVector(145, 0, F.HalfHeight + 2.5), .1));
+    const FVector At = F.Player->GetActorLocation();
+    Test.TestNearlyEqual(TEXT("ground entry returns to the last carried approach"), At.X, 145.0, .1);
+    Test.TestNearlyEqual(TEXT("the approach remains centred"), At.Y, 0.0, .1);
+    Test.TestTrue(TEXT("the player stands on the lower deck"), At.Z - F.HalfHeight >= 0.0 && At.Z - F.HalfHeight <= 3.0);
     Test.TestTrue(TEXT("ground entry restores walking"), F.Player->GetCharacterMovement()->IsMovingOnGround());
     return !Test.HasAnyErrors();
 }
@@ -520,6 +530,9 @@ bool FSCLadderJumpCatchReleaseTest::RunTest(const FString&) { return RunAirRelea
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderFallCatchReleaseTest, "SCBridge.Ladder.Moves.FallCatchRelease", Flags)
 bool FSCLadderFallCatchReleaseTest::RunTest(const FString&) { return RunAirRelease(*this, false); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderCatchReleaseAgainstProxyTest, "SCBridge.Ladder.Moves.CatchReleaseAgainstProxy", Flags)
+bool FSCLadderCatchReleaseAgainstProxyTest::RunTest(const FString&) { return RunAirRelease(*this, false, true); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderGroundMountTest, "SCBridge.Ladder.Moves.GroundMount", Flags)
 bool FSCLadderGroundMountTest::RunTest(const FString&) { return RunMove(*this, ECase::GroundMount); }

@@ -49,6 +49,18 @@ float FootHeight(float Height, float Cycle, const FSCLadderDefinition& Ladder)
     return FMath::Clamp(FMath::GridSnap(Height, Cycle * .5f), Ladder.StopBottom * 100.f, Ladder.Height * 100.f);
 }
 
+void IgnoreLadderGeometry(FCollisionQueryParams& Params, const FSCLadderAnchor& Ladder)
+{
+    if (USceneComponent* Geometry = Ladder.Geometry.Get())
+    {
+        TArray<USceneComponent*> Parts;
+        Geometry->GetChildrenComponents(true, Parts);
+        Parts.Add(Geometry);
+        for (USceneComponent* Part : Parts)
+            if (auto* Primitive = Cast<UPrimitiveComponent>(Part)) Params.AddIgnoredComponent(Primitive);
+    }
+}
+
 FTransform LadderBodyOffset(const ASCFirstPersonCharacter& Character)
 {
     FTransform Offset = Character.Body->BodyFrame().GetRelativeTransform(Character.GetActorTransform());
@@ -350,14 +362,7 @@ bool FSCLadderRuntime::PathBlocked(const ASCFirstPersonCharacter& Character, con
 {
     const auto* Capsule = Character.GetCapsuleComponent();
     FCollisionQueryParams Params(SCENE_QUERY_STAT(SCLadderPath), false, &Character);
-    if (USceneComponent* Geometry = Ladder.Geometry.Get())
-    {
-        TArray<USceneComponent*> Parts;
-        Geometry->GetChildrenComponents(true, Parts);
-        Parts.Add(Geometry);
-        for (USceneComponent* Part : Parts)
-            if (auto* Primitive = Cast<UPrimitiveComponent>(Part)) Params.AddIgnoredComponent(Primitive);
-    }
+    IgnoreLadderGeometry(Params, Ladder);
     float Radius = Capsule->GetScaledCapsuleRadius();
     const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
     // The cage may cut into a shoulder of the capsule. Preserve a vertical sweep through the
@@ -501,6 +506,42 @@ void FSCLadderRuntime::Restore(ASCFirstPersonCharacter& Character, bool bFalling
     UE_LOG(LogSCLadder, Display, TEXT("LADDER_STATE state=%s"), bFalling ? TEXT("falling") : TEXT("walking"));
 }
 
+bool FSCLadderRuntime::ReleaseAirCatch(ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder)
+{
+    const auto* Capsule = Character.GetCapsuleComponent();
+    const FVector Centre = Character.GetActorLocation();
+    const FCollisionShape Shape = Capsule->GetCollisionShape();
+    const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(SCLadderRelease), false, &Character);
+    Character.AddGridIgnores(Params, Centre, Capsule->GetScaledCapsuleHalfHeight());
+    UWorld& World = *Character.GetWorld();
+    auto Blocked = [&](const FVector& At) {
+        return World.OverlapBlockingTestByChannel(At, FQuat::Identity, ECC_Pawn, Shape, Params, Responses);
+    };
+    if (Blocked(Centre))
+    {
+        // The climbing pose can leave the standing capsule slightly inside the ladder's collision proxy.
+        // Find the closest clear centre on the climbing side before restoring movement.
+        const FVector Away = -FacingSign * PreviousAnchor.GetUnitAxis(EAxis::X).GetSafeNormal2D();
+        FVector Outside = Centre + Away * Capsule->GetScaledCapsuleRadius();
+        FCollisionQueryParams Shaft = Params;
+        IgnoreLadderGeometry(Shaft, Ladder);
+        FHitResult Hit;
+        if (World.SweepSingleByChannel(Hit, Centre, Outside, FQuat::Identity, ECC_Pawn, Shape, Shaft, Responses))
+        {
+            if (Hit.bStartPenetrating) return false;
+            Outside = Hit.Location;
+        }
+        if (Blocked(Outside) ||
+            !World.SweepSingleByChannel(Hit, Outside, Centre, FQuat::Identity, ECC_Pawn, Shape, Params, Responses) ||
+            Blocked(Hit.Location)) return false;
+        Character.SetActorLocation(Hit.Location, false, nullptr, ETeleportType::TeleportPhysics);
+    }
+    Restore(Character, true);
+    Character.GetCharacterMovement()->Velocity = AnchorVelocity;
+    return true;
+}
+
 void FSCLadderRuntime::Recover(ASCFirstPersonCharacter& Character)
 {
     if (!OwnsMovement()) return;
@@ -510,25 +551,9 @@ void FSCLadderRuntime::Recover(ASCFirstPersonCharacter& Character)
         return;
     }
     const bool bHostAlive = Host.IsValid() && !Host->IsActorBeingDestroyed();
-    RemountDelay = bHostAlive && Host->LadderAnchors.IsValidIndex(Active)
-        ? FMath::Max(Host->LadderAnchors[Active].Data.Bottom.RemountDelay, Host->LadderAnchors[Active].Data.Top.RemountDelay)
-        : 0.f;
-    if (!ReturnToApproach && bHostAlive)
-    {
-        const auto* Capsule = Character.GetCapsuleComponent();
-        const FVector Centre = Character.GetActorLocation();
-        FCollisionQueryParams Params(SCENE_QUERY_STAT(SCLadderRelease), false, &Character);
-        Character.AddGridIgnores(Params, Centre, Capsule->GetScaledCapsuleHalfHeight());
-        const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
-        // Restoring walking collision also restores contact with the ladder's own geometry.
-        if (!Character.GetWorld()->OverlapBlockingTestByChannel(Centre, FQuat::Identity, ECC_Pawn,
-                Capsule->GetCollisionShape(), Params, Responses))
-        {
-            Restore(Character, true);
-            Character.GetCharacterMovement()->Velocity = AnchorVelocity;
-            return;
-        }
-    }
+    const FSCLadderAnchor* Ladder = bHostAlive && Host->LadderAnchors.IsValidIndex(Active) ? &Host->LadderAnchors[Active] : nullptr;
+    RemountDelay = Ladder ? FMath::Max(Ladder->Data.Bottom.RemountDelay, Ladder->Data.Top.RemountDelay) : 0.f;
+    if (!ReturnToApproach && Ladder && ReleaseAirCatch(Character, *Ladder)) return;
 
     TOptional<FTransform> Safe;
     if (ReturnToApproach) Safe = *ReturnToApproach * (bHostAlive ? Host->GetActorTransform() : LastHostFrame);
