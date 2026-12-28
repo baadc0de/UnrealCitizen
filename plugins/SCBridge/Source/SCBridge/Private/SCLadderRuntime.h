@@ -26,7 +26,7 @@ public:
 private:
     friend struct FSCLadderTestFixture;
     enum class EPhase : uint8 { Walk, Mount, Climb, Look, SlideEnter, Slide, SlideStop, Dismount };
-    enum class EEntry : uint8 { Bottom, Top, Front, Left, Right, Jump, Fall };
+    enum class EEntry : uint8 { Bottom, Top, Jump, Fall };
     struct FApproach
     {
         int32 Index = INDEX_NONE;

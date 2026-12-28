@@ -21,13 +21,8 @@ const FName SlideLoop(TEXT("slide_loop")), SlideDismount(TEXT("slide_dismount"))
 const FName SlideEnter[2] = {TEXT("slide_enter_left"), TEXT("slide_enter_right")};
 const FName SlideStop[2] = {TEXT("slide_stop_left"), TEXT("slide_stop_right")};
 const FName LookAround[2] = {TEXT("look_left"), TEXT("look_right")};
-const FName MountMiddle[5][2] = {
-    {TEXT("mount_front_left"), TEXT("mount_front_right")},
-    {TEXT("mount_left_left"), TEXT("mount_left_right")},
-    {TEXT("mount_right_left"), TEXT("mount_right_right")},
-    {TEXT("mount_jump_left"), TEXT("mount_jump_right")},
-    {TEXT("mount_fall_left"), TEXT("mount_fall_right")}
-};
+const FName MountJump[2] = {TEXT("mount_jump_left"), TEXT("mount_jump_right")};
+const FName MountFall[2] = {TEXT("mount_fall_left"), TEXT("mount_fall_right")};
 const FName DismountTop[3][2] = {
     {TEXT("dismount_back_left"), TEXT("dismount_back_right")},
     {TEXT("dismount_left_left"), TEXT("dismount_left_right")},
@@ -83,15 +78,6 @@ FTransform ActionMotion(const ASCFirstPersonCharacter& Character, const FSCPlaye
 {
     return BodyOffset.Inverse() * Character.Body->GetAnimator().ActionRootDelta(Clip, Seconds) * BodyOffset;
 }
-
-FTransform WarpAction(const FTransform& Root, const FTransform& Source, const FTransform& Aligned,
-    float Clock, float PositionAdjust)
-{
-    FTransform Warped;
-    const float Adjust = PositionAdjust > 0.f ? FMath::Min(Clock / PositionAdjust, 1.f) : 1.f;
-    Warped.Blend(Source, Aligned, Adjust);
-    return Root * Warped;
-}
 }
 
 bool FSCLadderRuntime::OwnsMovement() const { return Phase != EPhase::Walk; }
@@ -145,24 +131,6 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
                     Consider(bTop ? EEntry::Top : EEntry::Bottom, Local.X <= 0 ? 1.f : -1.f,
                         FVector(Params.RadiusOffset * 100.f, 0, bTop ? Top : 0), Radius * 100,
                         Params.FacingAngle, Params.ApproachAngle, 0);
-                }
-                // The authored climbing side (entity +Y) is local +X in Unreal.
-                if (Local.X <= 0.0) continue;
-                float Pitch = Ladder.Rungs.Pitch;
-                if (Pitch <= 0.f && Kit.Get() == Character.Body->GetKit())
-                    if (const auto* Loop = Data.Actions.Find(Climb))
-                        if (const auto Clip = Clips.FindRef(Loop->Clip))
-                            Pitch = float(Character.Body->GetAnimator().ActionRootDelta(*Clip, Clip->Duration).GetLocation().Z) / Data.TravelInRungs;
-                for (const FSCLadderMidEntry& Mid : Data.MidEntries)
-                {
-                    const float At = Pitch > 0 ? Pitch * Mid.Rung : float(Local.Z);
-                    if (At <= Data.StopBottom * 100.f || At >= Top) continue;
-                    const bool bFront = Mid.Direction == TEXT("Front");
-                    const bool bLeft = Mid.Direction == TEXT("Left");
-                    const FVector Lateral = bFront ? -FVector::ForwardVector : (bLeft ? -FVector::RightVector : FVector::RightVector);
-                    Consider(bFront ? EEntry::Front : (bLeft ? EEntry::Left : EEntry::Right), -1.f,
-                        FVector(0, 0, At) + Lateral * Mid.RadiusOffset * 100, Mid.Radius * 100,
-                        Mid.FacingAngle, Mid.ApproachAngle, At);
                 }
             }
             else if (Local.Z > Data.StopBottom * 100.0 && Local.Z < Top &&
@@ -291,14 +259,14 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     if (!FMath::IsFinite(ClipRise) || ClipRise <= UE_KINDA_SMALL_NUMBER) return false;
     Cycle = Ladder.Rungs.Pitch > 0.f ? Ladder.Rungs.Pitch * Data.TravelInRungs : ClipRise;
     const bool bTop = Approach.Entry == EEntry::Top;
-    const bool bMiddle = Approach.Entry >= EEntry::Front;
+    const bool bAirCatch = Approach.Entry == EEntry::Jump || Approach.Entry == EEntry::Fall;
     Height = Data.MountBottom * 100.f;
     FName Mount = bTop ? MountTop : MountBottom;
-    if (bMiddle)
+    if (bAirCatch)
     {
         double BestAdjust = TNumericLimits<double>::Max();
         Mount = NAME_None;
-        const auto& Variants = MountMiddle[int32(Approach.Entry) - int32(EEntry::Front)];
+        const auto& Variants = Approach.Entry == EEntry::Jump ? MountJump : MountFall;
         for (const bool bRight : {false, true})
         {
             const FSCLadderAction* Entry = Data.Actions.Find(Variants[bRight]);
@@ -322,26 +290,8 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
 
     const FTransform StartWorld = Character.GetActorTransform();
     const FTransform Target = OnLadder(Ladder, Height);
-    const bool bGroundMiddle = bMiddle && Approach.Entry < EEntry::Jump;
-    if (bGroundMiddle)
-    {
-        // The entry can step off the deck before dropping. Check the path that playback follows.
-        const FSCPlayerClip& Clip = *Clips.FindChecked(Motion->Clip);
-        const FTransform Aligned = RootMotion(Character, Clip, Clip.Duration).Inverse() * Target;
-        FVector Previous = StartWorld.GetLocation();
-        const int32 Frames = FMath::Max(1, FMath::CeilToInt(Clip.Duration * Clip.Fps));
-        for (int32 Frame = 1; Frame <= Frames; ++Frame)
-        {
-            const float Sample = Clip.Duration * Frame / Frames;
-            const FVector Next = WarpAction(RootMotion(Character, Clip, Sample), StartWorld, Aligned,
-                Sample / Motion->Speed, Motion->PositionAdjust).GetLocation();
-            if (PathBlocked(Character, Ladder, Previous, Next, false)) return false;
-            Previous = Next;
-        }
-        if (PathBlocked(Character, Ladder, Previous, Target.GetLocation(), false)) return false;
-    }
-    else if ((!bTop || !Data.bIgnoreStaticCollision) &&
-        PathBlocked(Character, Ladder, StartWorld.GetLocation(), Target.GetLocation(), !bMiddle)) return false;
+    if ((!bTop || !Data.bIgnoreStaticCollision) &&
+        PathBlocked(Character, Ladder, StartWorld.GetLocation(), Target.GetLocation(), !bAirCatch)) return false;
     const ESCWeaponState Weapon = Character.Body->GetWeaponState();
     if (Weapon == ESCWeaponState::Armed) Character.Body->RequestSlot(INDEX_NONE);
     if (Weapon != ESCWeaponState::Unarmed) return true;
@@ -363,14 +313,14 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     Start = StartWorld.GetRelativeTransform(PreviousAnchor);
     LastHostFrame = Host->GetActorTransform();
     ReturnToApproach.Reset();
-    if (Approach.Entry == EEntry::Jump || Approach.Entry == EEntry::Fall)
+    if (bAirCatch)
         AirApproachInAnchor = Start.GetLocation();
     else
         ReturnToApproach = StartWorld.GetRelativeTransform(LastHostFrame);
     AnchorVelocity = FVector::ZeroVector;
     Velocity = 0.f;
     RelativeView = FRotator::ZeroRotator;
-    bNeedFreshInput = bTop || bMiddle;
+    bNeedFreshInput = bTop || bAirCatch;
     bSlideHeld = false;
     Airborne = {};
     Character.ClearViewHold();
@@ -750,7 +700,10 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
         const FTransform Target = Phase == EPhase::Mount ? OnLadder(Ladder, Height) : End * Anchor;
         const FTransform Source = Start * Anchor;
         const FTransform Align = RootMotion(Character, *Clip, Clip->Duration).Inverse() * Target;
-        Frame = WarpAction(RootMotion(Character, *Clip, Sample), Source, Align, ActionClock, Motion.PositionAdjust);
+        FTransform Warped;
+        const float Adjust = Motion.PositionAdjust > 0.f ? FMath::Min(ActionClock / Motion.PositionAdjust, 1.f) : 1.f;
+        Warped.Blend(Source, Align, Adjust);
+        Frame = RootMotion(Character, *Clip, Sample) * Warped;
         if (Action == MountBottom)
         {
             // The authored entry can dip during alignment. The standing surface still supports the player.
