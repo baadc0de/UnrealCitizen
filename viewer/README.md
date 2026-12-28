@@ -441,6 +441,7 @@ Space toggles play and pause. Left and Right step one authored frame. Home and E
 These shortcuts work while the panel has focus outside the filter field. The Fragments tab plays authored Mannequin
 options by tag, and Light States applies the authored states of individual lights. The clip list follows motion started
 by the player's interactions. When previews share a bone, the later layer owns it and both rows show a conflict.
+An in-world door order can take over from a paused or repeating preview from the pose shown.
 **Skeleton** draws the posed rigs over the vehicle and highlights the primary clip's authored joints in blue. A vehicle
 change clears the panel's filter, selection, transport settings and skeleton overlay.
 

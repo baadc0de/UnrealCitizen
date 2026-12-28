@@ -379,7 +379,7 @@ bool ASCVehicle::IsRigOpen(const USCRigComponent* Rig) const
 }
 bool ASCVehicle::IsRigPlaying(const USCRigComponent* Rig) const
 {
-    return Rig && Playback.ContainsByPredicate([&](const FSCClipPlayback& P) { return P.TargetRig.Get() == Rig; });
+    return Rig && Playback.ContainsByPredicate([&](const FSCClipPlayback& P) { return !P.bPaused && P.TargetRig.Get() == Rig; });
 }
 const ASCVehicle::FLiftPanel* ASCVehicle::FindLiftPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore) const
 {

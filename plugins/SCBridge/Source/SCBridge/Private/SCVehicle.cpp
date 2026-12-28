@@ -383,9 +383,12 @@ void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target,
             return !F || F->Speed >= 0;
         };
         const bool bOpenAtLast = bOpenClip ? Forward(D.OpenTag) : !Forward(D.CloseTag);
-        if (bOpenClip || bCloseClip) FragmentTargets.Add(Key, (bOpenAtLast == bEndsAtLast) ? D.OpenTag : D.CloseTag);
+        // A running one-shot can report its destination. A mid-travel pose or a repeating clip has no door state.
+        const bool bHasTarget = (bOpenClip || bCloseClip) && (bSettled || (Layer && Layer->bPlaying &&
+            !Layer->bPaused && Layer->Loop == ESCClipLoop::Once));
+        if (bHasTarget) FragmentTargets.Add(Key, (bOpenAtLast == bEndsAtLast) ? D.OpenTag : D.CloseTag);
         else FragmentTargets.Remove(Key);
-        if (bSettled) UnsettledTargets.Remove(Key);
+        if (bSettled || !bHasTarget) UnsettledTargets.Remove(Key);
         else UnsettledTargets.Add(Key);
         // WP-A1: a raw clip on the door's channels takes the door over: its move (and rest) stops. Door effects belong to
         // the door's own state changes (orders, PlayDoor), as the game's door component plays them; a clip plays its own
@@ -393,7 +396,7 @@ void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target,
         CancelDoorMotion(DoorIndex);
         bChanged = true;
         UE_LOG(LogTemp, Display, TEXT("DOOR_STATE_RAW_CLIP owner=%s fragment=%s clip=%s ends_at_last=%d state=%s"), *Rig->OwnerEntity, *D.Fragment.ToString(),
-               *Clip.Id.ToString(), bEndsAtLast, bOpenClip || bCloseClip ? *FragmentTargets[Key].ToString() : TEXT("unknown"));
+               *Clip.Id.ToString(), bEndsAtLast, bHasTarget ? *FragmentTargets[Key].ToString() : TEXT("unknown"));
     }
     if (bChanged && !ScreenFaces.IsEmpty()) RefreshPanelScreens();
 }

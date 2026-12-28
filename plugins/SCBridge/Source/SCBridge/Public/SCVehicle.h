@@ -871,6 +871,8 @@ private:
                    double StartFrame = -1, const TArray<FName>& Contexts = {}, const FSCClipPlayback* Preview = nullptr);
     bool StartPreviewLayer(int32 Index, ESCClipLoop Loop, float Speed, int32 PausedFrame = INDEX_NONE);
     void SilenceEditedLayer(FSCClipPlayback& Layer);
+    void ReconcilePreviewDoorPose(const FSCClipPlayback& Layer);
+    bool IsLayerMovingOnRig(const FSCClipPlayback& Layer, const USCRigComponent* Rig, int32 Door) const;
     bool AdvanceClip(FSCClipPlayback& Layer, double Frames);
     void ResetPoseInternal(bool bDoorRestPoses);
     /** Whether later layers on Rig (Playback or HeldPlayback, targeted at Rig or untargeted) drive every channel Entry drives

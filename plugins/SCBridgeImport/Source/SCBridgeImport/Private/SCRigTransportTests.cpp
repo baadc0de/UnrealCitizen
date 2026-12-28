@@ -169,6 +169,67 @@ bool FSCRigTransport::RunTest(const FString&)
     TestEqual(TEXT("resumes from paused frame"), X(), 20.);
 
     Vehicle->ResetPreviewPose();
+    Clips[0].Owner = Clips[2].Owner = Vehicle->Manifest.Root.EntityName;
+    FSCClipFragment& Close = Clips[2].Fragments.AddDefaulted_GetRef();
+    Close.Fragment = TEXT("Hinge");
+    Close.FragmentTags.Add(TEXT("Close"));
+    for (int32 Key = 0; Key <= Clips[2].LastFrame; ++Key)
+        Clips[2].Bindings[0].Tracks[0].Keys[Key].SetTranslation(FVector(80 - 10 * Key, 0, 0));
+    for (USCRigComponent* Receiver : Vehicle->Rigs)
+    {
+        FSCDoorInteraction& Door = Vehicle->Doors.AddDefaulted_GetRef();
+        Door.Rig = Receiver;
+        Door.Fragment = TEXT("Hinge");
+        Door.Joint = TEXT("Joint");
+    }
+    for (int32 Scenario = 0; Scenario < 4; ++Scenario)
+    {
+        const bool bLoop = Scenario == 3;
+        if (Scenario < 2)
+            Vehicle->SeekPreviewClip(Scenario == 0 ? 0 : 2, 4); // both open and close, scrubbed mid-travel
+        else
+        {
+            Start(bLoop ? ESCClipLoop::Loop : ESCClipLoop::Once);
+            Vehicle->Tick(1);
+            if (!bLoop) Vehicle->PausePreviewClip(0, true);
+        }
+        TestEqual(TEXT("the preview puts the door halfway open"), X(), 40.);
+        TestFalse(TEXT("mid-travel preview leaves the open state unknown"), Vehicle->IsDoorOpen(0));
+        TestEqual(TEXT("only the unpaused preview counts as moving"), Vehicle->IsDoorPlaying(0), bLoop);
+        TestTrue(TEXT("a gateway orders its door open"), Vehicle->OrderShipDoor(0, ESCShipDoorAction::Open, NAME_None).IsEmpty());
+        TestEqual(TEXT("the order starts from the preview's pose"), X(), 40.);
+        Vehicle->Tick(2);
+        TestTrue(TEXT("the ordered door arrives open"), Vehicle->IsDoorOpen(0));
+        TestTrue(TEXT("the ordered endpoint is known"), Vehicle->IsDoorStateKnown(0));
+        TestFalse(TEXT("the old preview cannot keep the gateway busy"), Vehicle->IsDoorPlaying(0));
+        TestEqual(TEXT("the door stays at the open endpoint"), X(), 80.);
+        TestEqual(TEXT("the old preview keeps running on the other receiver only"), Vehicle->IsDoorPlaying(1), bLoop);
+        Vehicle->ResetPreviewPose();
+    }
+    Vehicle->SeekPreviewClip(0, 8);
+    TestTrue(TEXT("the paused endpoint is known open"), Vehicle->IsDoorStateKnown(0) && Vehicle->IsDoorOpen(0));
+    Vehicle->SetPreviewClipRate(0, ESCClipLoop::Loop, 1);
+    TestTrue(TEXT("editing a paused endpoint leaves the known pose"), Vehicle->IsDoorStateKnown(0) && Vehicle->IsDoorOpen(0));
+    Vehicle->PausePreviewClip(0, false);
+    Vehicle->Tick(1);
+    TestFalse(TEXT("starting the loop makes its door state unknown"), Vehicle->IsDoorStateKnown(0));
+    TestTrue(TEXT("a local close is accepted from the unknown pose"), Vehicle->OrderShipDoor(0, ESCShipDoorAction::Close, NAME_None).IsEmpty());
+    Vehicle->Tick(2);
+    TestTrue(TEXT("a local close moves an unknown pose to the known closed endpoint"),
+        Vehicle->IsDoorStateKnown(0) && !Vehicle->IsDoorOpen(0) && !Vehicle->IsDoorPlaying(0) && X() == 0.);
+    Vehicle->ResetPreviewPose();
+    Vehicle->Doors[0].PortLinks.Add({TEXT("Close"), TEXT("linked_hinge"), TEXT("Close")});
+    USCRigComponent* LinkedRig = Vehicle->Rigs[1];
+    Vehicle->PortRigs.Add(TEXT("linked_hinge"), LinkedRig);
+    Vehicle->SeekPreviewClip(0, 4);
+    TestTrue(TEXT("the source close reaches its linked door"), Vehicle->PlayDoor(0, false));
+    Vehicle->Tick(2);
+    TestTrue(TEXT("a linked close finishes from an unknown preview pose"), Vehicle->IsDoorStateKnown(1) &&
+        !Vehicle->IsDoorOpen(1) && LinkedRig->GetSocketTransform(TEXT("Joint"), RTS_Component).GetLocation().X == 0.);
+    Vehicle->ResetPreviewPose();
+    Vehicle->Doors.Reset();
+
+    Vehicle->ResetPreviewPose();
     Clips[0].LastFrame = 0;
     Clips[0].Bindings[0].Tracks[0].Keys.SetNum(1);
     TestTrue(TEXT("scrub a single-frame clip"), Vehicle->SeekPreviewClip(0, 0));

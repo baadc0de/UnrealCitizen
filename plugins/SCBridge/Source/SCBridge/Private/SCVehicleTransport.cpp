@@ -58,15 +58,22 @@ bool ASCVehicle::StartPreviewLayer(int32 Index, ESCClipLoop Loop, float Speed, i
         SilenceEditedLayer(Started);
         UpdateTickEnabled();
     }
-    const bool bEndpoint = Started.Frame == 0 || Started.Frame == Clip.LastFrame;
-    ReconcileDoorStates(Index, nullptr, !Started.bPaused || Started.Frame == Clip.LastFrame, &Started,
-                        Clip.LastFrame == 0 || (Started.bPaused && bEndpoint));
+    ReconcilePreviewDoorPose(Started);
     return true;
 }
 
 bool ASCVehicle::PlayPreviewClip(int32 Index, ESCClipLoop Loop, float Speed)
 {
     return StartPreviewLayer(Index, Loop, Speed);
+}
+
+void ASCVehicle::ReconcilePreviewDoorPose(const FSCClipPlayback& Layer)
+{
+    const int32 Last = ClipCatalog->Clips[Layer.Clip].LastFrame;
+    const bool bHeld = !Layer.bPlaying || Layer.bPaused;
+    const bool bAtLast = Layer.Frame == Last;
+    ReconcileDoorStates(Layer.Clip, nullptr, bHeld ? bAtLast : Layer.Speed > 0, &Layer,
+                        bHeld && (Layer.Frame == 0 || bAtLast));
 }
 
 void ASCVehicle::SilenceEditedLayer(FSCClipPlayback& Layer)
@@ -98,8 +105,8 @@ bool ASCVehicle::PausePreviewClip(int32 Index, bool bPause)
             {
                 SilenceEditedLayer(P);
                 P.bTransportEdited = true;
-                ReconcileDoorStates(Index, nullptr, P.Speed > 0, &P, false);
             }
+            ReconcilePreviewDoorPose(P);
         }
     UpdateTickEnabled();
     return bFound;
@@ -139,7 +146,7 @@ bool ASCVehicle::SeekPreviewClip(int32 Index, int32 Frame, ESCClipLoop Loop, flo
     MarkDirty(Index);
     EvaluateClips();
     for (const FSCClipPlayback* P : Posed)
-        ReconcileDoorStates(Index, nullptr, Frame == Clip.LastFrame, P, Frame == 0 || Frame == Clip.LastFrame);
+        ReconcilePreviewDoorPose(*P);
     UpdateTickEnabled();
     return true;
 }
@@ -158,15 +165,14 @@ bool ASCVehicle::StepPreviewClip(int32 Index, int32 Direction, ESCClipLoop Loop,
 bool ASCVehicle::StopPreviewClip(int32 Index)
 {
     if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index)) return false;
-    const int32 Last = ClipCatalog->Clips[Index].LastFrame;
     bool bFound = false;
     for (int32 I = Playback.Num() - 1; I >= 0; --I)
     {
         FSCClipPlayback& P = Playback[I];
         if (P.Clip != Index) continue;
         SilenceEditedLayer(P);
-        ReconcileDoorStates(Index, nullptr, P.Frame == Last, &P, P.Frame == 0 || P.Frame == Last);
         P.bPlaying = P.bPaused = false;
+        ReconcilePreviewDoorPose(P);
         HeldPlayback.Add(MoveTemp(P));
         Playback.RemoveAt(I);
         bFound = true;
@@ -185,6 +191,7 @@ bool ASCVehicle::SetPreviewClipRate(int32 Index, ESCClipLoop Loop, float Speed)
             bFound = true;
             const float SignedSpeed = P.Speed < 0 ? -Speed : Speed;
             if (P.Speed == SignedSpeed && P.Loop == Loop) continue;
+            const bool bModeChanged = P.Loop != Loop;
             SilenceEditedLayer(P);
             P.Speed = SignedSpeed;
             P.Loop = Loop;
@@ -192,8 +199,8 @@ bool ASCVehicle::SetPreviewClipRate(int32 Index, ESCClipLoop Loop, float Speed)
             {
                 P.OpeningGangway = INDEX_NONE;
                 P.bTransportEdited = true;
-                ReconcileDoorStates(Index, nullptr, P.Speed > 0, &P, false);
             }
+            if (bModeChanged) ReconcilePreviewDoorPose(P);
         }
     UpdateTickEnabled();
     return bFound;

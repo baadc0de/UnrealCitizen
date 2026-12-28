@@ -582,7 +582,7 @@ bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FR
         {
             // Shared, every gateway order goes to the arbiter (resolved against the registrar, a no-op included); the
             // local door decides only with the immediate arbiter, as before N5b.
-            if (SCGrants::For(Host.Get()).IsShared() || Host->IsDoorOpen(Door) != bOpen)
+            if (SCGrants::For(Host.Get()).IsShared() || !Host->IsDoorStateKnown(Door) || Host->IsDoorOpen(Door) != bOpen)
             {
                 // WP-N5b: the gateway's door grant; a refusal or a lost grant arrives here (inside the call with the
                 // immediate arbiter) and is acted on below.
@@ -604,7 +604,8 @@ bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FR
             else ReturnToSeat(Character, Route);
             return false;
         }
-        bReady &= GatewayIssued[Index] && !Host->IsDoorGrantPending(Door) && (!bOpen || (Host->IsDoorOpen(Door) && !Host->IsDoorPlaying(Door)));
+        bReady &= GatewayIssued[Index] && !Host->IsDoorGrantPending(Door) &&
+            (!bOpen || (Host->IsDoorStateKnown(Door) && Host->IsDoorOpen(Door) && !Host->IsDoorPlaying(Door)));
     }
     return bReady;
 }
