@@ -264,8 +264,14 @@ Where the viewer still differs:
   those rays at the lens.
 - **Planar lights** have no cone (`fov_deg`, `plane_softness`: a soft round one, measured from the panel's nearest point) and UE integrates
   the panel exactly where the game takes five points: near a long strip the game is darker (0.36 to 0.98 of UE at 1 m).
-- **Fog** has its own rule (a bulb of at least 0.4 m, `fogMultiplier`, `affectsFog`), and clip boxes (`clipBoxParams`), distance fades and
-  ambient lights are not drawn.
+- **Fog** has its own rule (a bulb of at least 0.4 m, `fogMultiplier`, `affectsFog`). Clip boxes (`clipBoxParams`) and ambient
+  lights are not drawn.
+- **Camera distance.** StarCitizen.exe 4.10.201.48085 `sub_14292aa30` treats zero and negative `maxDistance` as unlimited.
+  `sub_146dde690` applies a smoothstep over the last `maxFade` metres before that cutoff. A nonpositive width gives a hard
+  cutoff. `minDistance` and `minFade` describe a separate near ramp. `sub_146e13240` applies radius and
+  `e_ViewDistRatioLights` to a separate view-distance term. The importer saves the far cutoff and width on local environment
+  lights. UE uses a linear ramp from the light bounds and can scale its distances with shadow quality. Ship lights keep
+  their prior draw range so cockpit and exterior lighting do not cut out early. The near ramp has no native UE light setting.
 - **A SoftOmni's shadow has a hard edge.** None of the 487 SoftOmni lights of the two ships and the hangar casts a shadow in the
   game; the look (D15) lets every light cast, and this one now from a point instead of its bulb. No such edge shows in the
   pictures below.

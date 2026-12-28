@@ -115,8 +115,9 @@ use std::{
 // 70: `ui_bindings[].state_images[].buttons`: a state's own buttons (the light shelf of a door pad); the canvases around a
 //     component's instance override the component's own look in UI renders. WP-I1.
 // 71: `sc_physics` class `grid_volume` comes from the node's flag, not from its name (WP-P3).
-// 72: `ladder.motion.actions` includes stepping off at a middle deck (WP-P6).
-pub const CACHE_FORMAT_VERSION: u32 = 72;
+// 72: no change of an exported file; in step with the level stamp (the camera fade of a place's lights). WP-L3.
+// 73: `ladder.motion.actions` includes stepping off at a middle deck (WP-P6).
+pub const CACHE_FORMAT_VERSION: u32 = 73;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.
