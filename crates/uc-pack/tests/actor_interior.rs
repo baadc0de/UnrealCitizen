@@ -684,6 +684,9 @@ fn lift_bounds_hold_at_their_edges() {
         });
         if ok { accepted(b) } else { refused(b, "MaxSpeed") }
     }
+    accepted(with(|i| i.lifts[0].open_wait_ticks = 720));
+    accepted(with(|i| i.lifts[0].open_wait_ticks = 7_200));
+    refused(with(|i| i.lifts[0].open_wait_ticks = 7_201), "OpenWaitTime");
     for (w, ok) in [(600, true), (601, false)] {
         let b = with(|i| i.lifts[0].queue_wait_ticks = w);
         if ok { accepted(b) } else { refused(b, "QueueWaitTime") }

@@ -37,7 +37,9 @@ pub mod bounds {
     pub const LIFT_SPEED: (u32, u32) = (500_000, 10_000_000);
     /// Lift acceleration `MaxSpeed² ÷ (2 EasingDistance)`, µm/s².
     pub const LIFT_ACCEL: (u64, u64) = (100_000, 5_000_000);
-    /// `OpenWaitTime`, `QueueWaitTime`, ticks; a remount delay likewise (`IdlingPeriod` has its own bound below).
+    /// `OpenWaitTime`, ticks. The doors-open dwell has the same two-minute budget as door playback.
+    pub const LIFT_OPEN_WAIT_TICKS: u32 = 7_200;
+    /// `QueueWaitTime` and ladder remount delay, ticks.
     pub const WAIT_TICKS: u32 = 600;
     /// `IdlingPeriod`, ticks (carried, unused: 10 minutes; the C2's is 120 s, WP-F8 implementation note i9).
     pub const IDLING_TICKS: u32 = 36_000;
@@ -521,9 +523,8 @@ impl Interior {
                  (EasingDistance must be at least ⌈v² ÷ 10⁷⌉ = {} µm; WP-F8 §3.4)",
                 v2.div_ceil(10_000_000)
             );
-            for (field, v) in [("OpenWaitTime", lift.open_wait_ticks), ("QueueWaitTime", lift.queue_wait_ticks)] {
-                at_most(&format!("lift {name}: {field} (ticks)"), v, WAIT_TICKS)?;
-            }
+            at_most(&format!("lift {name}: OpenWaitTime (ticks)"), lift.open_wait_ticks, LIFT_OPEN_WAIT_TICKS)?;
+            at_most(&format!("lift {name}: QueueWaitTime (ticks)"), lift.queue_wait_ticks, WAIT_TICKS)?;
             at_most(&format!("lift {name}: IdlingPeriod (ticks)"), lift.idling_ticks, IDLING_TICKS)?;
             for axis in 0..3 {
                 ensure!(

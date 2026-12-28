@@ -465,7 +465,7 @@ integer keeps its record path (as F3's `Interpreted` values do).
     Stand, Crouch and Ladder; `hc > r + h`; `airControl`, `airResistance` 0;
   - grid gravity ≤ 2³⁰ µm/s² per component (F5's bound);
   - per vehicle: ≤ 1,024 apertures (the C2 has 46); ≤ 16 lifts, stops strictly monotone along exactly one pack axis
-    (no bends, Declared), `OpenWaitTime`, `QueueWaitTime` ≤ 600 ticks, `IdlingPeriod` ≤ 36,000 ticks (carried, unused; the C2's 120 s, implementation note i9), every leg's plan `N ≤ 2²⁰`
+    (no bends, Declared), `OpenWaitTime` ≤ 7,200 ticks and `QueueWaitTime` ≤ 600 ticks, `IdlingPeriod` ≤ 36,000 ticks (carried, unused; the C2's 120 s, implementation note i9), every leg's plan `N ≤ 2²⁰`
     ticks (§6.3), carriage objects valid and disjoint between lifts, an aperture bound to at most one lift; **within one
     lift the gate apertures, the landing doors of all its stops and its gateways are pairwise disjoint sets** (finding
     r7-12; the refusal names the lift, the stop and the aperture); a lift-bound aperture has the `door` role (§3.2) and both `playable` bits, and a sensor binds only doors with both (finding r34-k4); per lift at most 64 call sources, strictly ordered by (entity id, interaction) (finding r35-a6), each requesting one of its stops with at most 8 door verbs, all on its gateways (finding r34-k3);
