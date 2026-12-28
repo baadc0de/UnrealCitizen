@@ -299,5 +299,32 @@ FString FSCSeatFeet::Describe() const
             Out += FString::Printf(TEXT("SEAT_FOOT route=%s limb=%s target=%s weight=%.3f contact_err_cm=%.3f world=%s\n"),
                 *Route, *Foot.Target.Authored.Limb.ToString(), *Foot.Target.Authored.Bone.ToString(), Foot.Weight, Foot.Error,
                 *Foot.Goal.ToCompactString());
+    for (const FControl& Control : Controls)
+    {
+        const USCRigComponent* Rig = Mounts[Control.Mount].Rig.Get();
+        if (!Rig || !Rig->GetSkeletalMeshAsset() || !Rig->LocalPose.IsValidIndex(Control.Joint)) continue;
+        const FCurve* Rotation = Control.Curves.FindByPredicate([](const FCurve& C) { return C.Authored.bRotation; });
+        if (!Rotation) continue;
+        const int32 Axis = Rotation->Authored.Axis;
+        if (Control.Curves.ContainsByPredicate([Axis](const FCurve& C) { return C.Authored.bRotation && C.Authored.Axis != Axis; }))
+            continue;
+        const FReferenceSkeleton& Ref = Rig->GetSkeletalMeshAsset()->GetRefSkeleton();
+        const FTransform& Reference = Ref.GetRefBonePose()[Control.Joint];
+        FSeatJointOffset Rest;
+        for (const FCurve& C : Control.Curves)
+            Rest.Add(C.Authored, FMath::Clamp(C.Authored.Default, C.Authored.Minimum, C.Authored.Maximum));
+        FVector NativeAxis = FVector::ZeroVector;
+        NativeAxis[Axis] = 1.;
+        const FVector JointAxis = FSCWeaponMotion::ToJoint(FTransform(FQuat(NativeAxis, 1.))).GetRotation().GetRotationAxis();
+        const FQuat Current = Rig->LocalPose[Control.Joint].GetRotation();
+        const FQuat RestRotation = Rest.At(Reference).GetRotation();
+        const FQuat InverseReference = Reference.GetRotation().Inverse();
+        auto Angle = [&](const FQuat& Q) {
+            return FMath::UnwindDegrees(FMath::RadiansToDegrees((InverseReference * Q).GetNormalized().GetTwistAngle(JointAxis)));
+        };
+        Out += FString::Printf(TEXT("SEAT_PEDAL route=%s owner=%s joint=%s axis=%d angle_deg=%.3f rest_angle_deg=%.3f rest_err_deg=%.3f\n"),
+            *Route, *Rig->OwnerEntity, *Ref.GetBoneName(Control.Joint).ToString(), Axis,
+            Angle(Current), Angle(RestRotation), FMath::RadiansToDegrees(Current.AngularDistance(RestRotation)));
+    }
     return Out;
 }

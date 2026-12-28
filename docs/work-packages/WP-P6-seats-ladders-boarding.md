@@ -162,7 +162,9 @@ A seat with fixed footrests keeps their authored positions. Ship and ground-vehi
 movement are handled separately from the cockpit preview.
 
 Use a freshly exported player kit for the skeleton's limb definitions.
-`sc.Seat.Feet` prints the ankle or heel contact error in centimetres.
+`sc.Seat.Feet` prints the ankle or heel contact error in centimetres. For pedals
+that rotate about one axis, it also prints the current and authored rest angles
+relative to the rig reference pose.
 Add `-FootIKWitness -Shots` to `viewer/scripts/rpc/seat-roundtrip.ps1`
 for measurements and side pictures with IK off and on. Add `-PedalKey` with a
 key that moves that seat's pedal to also check contact while it moves.

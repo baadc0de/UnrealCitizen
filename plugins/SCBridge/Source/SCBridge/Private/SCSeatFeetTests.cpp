@@ -126,8 +126,12 @@ bool FSCSeatFeetTest::RunTest(const FString&)
     Input(FVector::ZeroVector);
     TestTrue(TEXT("The dashboard takes precedence for the same leg"), Seat.Describe().Contains(TEXT("target=PedalContact")));
     TestTrue(TEXT("The pedal applies the authored default angle"), Dash->LocalPose[0].Equals(Rest));
+    TestTrue(TEXT("The witness measures the pedal at its authored rest angle"),
+        Seat.Describe().Contains(TEXT("angle_deg=30.000 rest_angle_deg=30.000 rest_err_deg=0.000")));
     Input(FVector::ForwardVector);
     TestTrue(TEXT("Full input applies the authored zero angle"), Dash->LocalPose[0].Equals(PedalBind));
+    TestTrue(TEXT("The witness measures the pedal departing from its rest angle"),
+        Seat.Describe().Contains(TEXT("rest_angle_deg=30.000 rest_err_deg=30.000")));
     Rebuilt[0] = Rest;
     Dash->ApplySeatControlPose(Rebuilt);
     TestTrue(TEXT("Rebuilding a seated rig keeps the held input"), Rebuilt[0].Equals(PedalBind));
