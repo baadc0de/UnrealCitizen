@@ -266,7 +266,7 @@ void FSCViewerAutomation::RegisterFirstPersonCommands()
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SEAT_OCCUPANCY role=%s"),
             Role == ESCSeatRole::Driver ? TEXT("driver") : Role == ESCSeatRole::Crew ? TEXT("crew") : TEXT("none"));
     });
-    Add(TEXT("sc.Seat.Feet"), TEXT("sc.Seat.Feet: log seated sole-to-target distances"), [Weak](const TArray<FString>&) {
+    Add(TEXT("sc.Seat.Feet"), TEXT("sc.Seat.Feet: log seated heel or ankle contact distances"), [Weak](const TArray<FString>&) {
         const ASCFirstPersonCharacter* Character = Weak.IsValid() ? Weak->GetFirstPerson() : nullptr;
         TArray<FString> Lines;
         if (Character) Character->DescribeSeatFeet().ParseIntoArrayLines(Lines);

@@ -256,7 +256,7 @@ FString FSCSeatFeet::Describe() const
     FString Out;
     for (const FFoot& Foot : Feet)
         if (Foot.Error >= 0.f)
-            Out += FString::Printf(TEXT("SEAT_FOOT route=%s limb=%s target=%s weight=%.3f sole_err_cm=%.3f world=%s\n"),
+            Out += FString::Printf(TEXT("SEAT_FOOT route=%s limb=%s target=%s weight=%.3f contact_err_cm=%.3f world=%s\n"),
                 *Route, *Foot.Target.Authored.Limb.ToString(), *Foot.Target.Authored.Bone.ToString(), Foot.Weight, Foot.Error,
                 *Foot.Goal.ToCompactString());
     return Out;

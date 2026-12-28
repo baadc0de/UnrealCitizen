@@ -145,7 +145,7 @@ if ($FootIKWitness) {
                 $moving | ForEach-Object { "pedal $_" }
                 Shot 'feet-after-pedal'
                 if ($moving.Count -ne $after.Count -or
-                        ($moving -notmatch 'weight=1\.000 sole_err_cm=(?:0\.[0-9]+|1\.0+) ')) {
+                        ($moving -notmatch 'weight=1\.000 contact_err_cm=(?:0\.[0-9]+|1\.0+) ')) {
                     $witnessError = "$Route lost foot contact with the moving pedal"
                 } elseif (!(Compare-Object $after $moving -Property { ($_ -split 'world=', 2)[1] })) {
                     $witnessError = "$Route did not move its pedal target"
@@ -153,8 +153,8 @@ if ($FootIKWitness) {
             } finally { [void](C "sc.FP.Key $PedalKey 0") }
         }
         if (!$witnessError -and ($after.Count -ne $before.Count -or
-                ($after -notmatch 'weight=1\.000 sole_err_cm=(?:0\.[0-9]+|1\.0+) '))) {
-            $witnessError = "$Route did not place every sole within 1 cm of its target"
+                ($after -notmatch 'weight=1\.000 contact_err_cm=(?:0\.[0-9]+|1\.0+) '))) {
+            $witnessError = "$Route did not place every heel or ankle contact within 1 cm of its target"
         }
     } finally {
         [void](C 'sc.Seat.FootIK 1')
