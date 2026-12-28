@@ -733,6 +733,21 @@ bool FSCLiftTransportDoorsTest::RunTest(const FString&)
             TestTrue(TEXT("a parked lift can hold a paused door pose"), Lift->IsIdle());
         if (Case == 1 || Case == 4)
             TestFalse(TEXT("moving preview doors keep a parked lift busy"), Lift->IsIdle());
+        if (Case == 0)
+        {
+            Lift->RequestStop(0, TEXT("call"), NAME_None);
+            for (int32 I = 0; I < 30; ++I) V->Tick(.02f);
+            TestEqual(TEXT("a call at the open stop reopens its scrubbed doors"), BoneX(Gate) + BoneX(Landing), 80.);
+        }
+        if (Case == 2)
+        {
+            Lift->ReceiveNode(0, TEXT("DoorClose"), TEXT("button"), NAME_None);
+            for (int32 I = 0; I < 30; ++I) V->Tick(.02f);
+            TestTrue(TEXT("a Close input at the idle stop closes its scrubbed doors"), V->IsDoorStateKnown(0) &&
+                V->IsDoorStateKnown(1) && BoneX(Gate) == 0. && BoneX(Landing) == 0.);
+        }
+        if (Case == 0 || Case == 2)
+            for (const int32 Index : {0, 2}) V->SeekPreviewClip(Index, 2);
         if (Case == 3) bHatchWaiting = false;
         else if (Case != 5) Lift->RequestStop(1, TEXT("call"), NAME_None);
 

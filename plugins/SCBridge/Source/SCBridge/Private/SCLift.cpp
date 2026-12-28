@@ -319,10 +319,10 @@ bool FSCLift::OpenDoors()
 {
     // Nothing opens between stops, nor while the doors close: a door clip started anew plays from its far end (the
     // closing door would jump open). A request at this stop waits in the queue and is served once they have closed.
-    if (!Stops.IsValidIndex(CurrentStop) || State == ESCLiftState::Opening || State == ESCLiftState::Open || State == ESCLiftState::Moving ||
+    if (!Stops.IsValidIndex(CurrentStop) || State == ESCLiftState::Opening || State == ESCLiftState::Moving ||
         State == ESCLiftState::WaitingForGateway || State == ESCLiftState::Closing)
         return false;
-    DoorsAt(CurrentStop, true);
+    if (!DoorsAt(CurrentStop, true) && State == ESCLiftState::Open) return false;
     SetState(ESCLiftState::Opening);
     OnDoors.Broadcast(CurrentStop, ESCLiftDoorState::Opening);
     if (Host.Emit)
@@ -340,8 +340,9 @@ void FSCLift::ReopenDoorsAfterReset()
 }
 bool FSCLift::CloseDoors()
 {
-    if (!Stops.IsValidIndex(CurrentStop) || (State != ESCLiftState::Open && State != ESCLiftState::Opening)) return false;
-    DoorsAt(CurrentStop, false);
+    const bool bParkedClosed = State == ESCLiftState::Idle || State == ESCLiftState::PoweredDown;
+    if (!Stops.IsValidIndex(CurrentStop) || (State != ESCLiftState::Open && State != ESCLiftState::Opening && !bParkedClosed)) return false;
+    if (!DoorsAt(CurrentStop, false) && bParkedClosed) return false;
     SetState(ESCLiftState::Closing);
     OnDoors.Broadcast(CurrentStop, ESCLiftDoorState::Closing);
     if (Host.Emit)
@@ -434,7 +435,7 @@ void FSCLift::Tick(double DeltaSeconds)
         {
             // Called where it stands: only the doors open (cleared at once when they already are).
             CancelStop(CurrentStop);
-            if (State != ESCLiftState::Open) OpenDoors();
+            OpenDoors();
             break;
         }
         if (Queue.IsEmpty())

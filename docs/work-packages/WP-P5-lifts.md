@@ -817,6 +817,7 @@ Terra (gpt-6.1-terra, xhigh) and Astra (gpt-6.2-astra, high) on `out/lifts/revie
 - **Leaving with a door open** (Astra, high): before a leg the gate and the stop's landing door must be closed (closed
   if needed); a door that stays open blocks it (`reason=door_did_not_close`). A scrubbed or repeating
   gate or landing door needs a Close order before departure, including while waiting for the hatch.
+  Calls and door inputs at the current stop restore its doors to the requested endpoint.
   A shaft hatch in one-shot motion is waited for. A hatch in an unknown pose that will not settle can
   be opened by the request's links. A parked lift can hold a paused pose and still be idle.
 - **A door without a clip strands the lift** (both, high): such a door is not waited for (`played=0`); one stuck open
