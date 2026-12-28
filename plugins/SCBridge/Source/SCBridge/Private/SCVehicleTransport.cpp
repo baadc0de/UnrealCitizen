@@ -14,9 +14,21 @@ bool FSCImportedClip::SameOwner(const FString& A, const FString& B)
     return A.Equals(B, ESearchCase::IgnoreCase) || ArchivePath(A).Equals(ArchivePath(B), ESearchCase::IgnoreCase);
 }
 
+bool FSCImportedClip::ContainsOwner(const TArray<FString>& Owners, const USCRigComponent* Rig)
+{
+    return Rig && Owners.ContainsByPredicate([Rig](const FString& Owner) { return SameOwner(Owner, Rig->OwnerEntity); });
+}
+
+bool FSCImportedClip::IsFor(const USCRigComponent* Rig) const
+{
+    if (!Rig) return false;
+    if (!ReceiverPorts.IsEmpty()) return ReceiverPorts.Contains(Rig->LoadoutPort);
+    return Items.IsEmpty() || ContainsOwner(Items, Rig);
+}
+
 const FSCClipBinding* FSCImportedClip::BindingFor(const USCRigComponent* Rig) const
 {
-    if (!Rig || (!ReceiverPorts.IsEmpty() && !ReceiverPorts.Contains(Rig->LoadoutPort))) return nullptr;
+    if (!IsFor(Rig)) return nullptr;
     const USkeletalMesh* Mesh = Rig->GetSkeletalMeshAsset();
     return Mesh ? Bindings.FindByPredicate([Mesh](const FSCClipBinding& B) { return B.Mesh == Mesh; }) : nullptr;
 }
@@ -51,12 +63,6 @@ bool ASCVehicle::StartPreviewLayer(int32 Index, ESCClipLoop Loop, float Speed, i
     Layer.Loop = Loop;
     Layer.bPaused = PausedFrame != INDEX_NONE && Clip.LastFrame > 0;
     Layer.bAudioFresh = PausedFrame == INDEX_NONE;
-    const bool bChild = !Clip.Owner.IsEmpty() && !FSCImportedClip::SameOwner(Clip.Owner, Manifest.Root.EntityName);
-    if (Clip.ReceiverPorts.IsEmpty() && bChild && Rigs.ContainsByPredicate([&](const USCRigComponent* Rig) {
-        return Rig && FSCImportedClip::SameOwner(Clip.Owner, Rig->OwnerEntity) &&
-            Clip.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); });
-    }))
-        Layer.ReceiverOwner = Clip.Owner;
 
     if (!StartClip(Index, Speed, false, false, {}, nullptr, PausedFrame, {}, &Layer)) return false;
     FSCClipPlayback& Started = Clip.LastFrame > 0 ? Playback.Last() : HeldPlayback.Last();

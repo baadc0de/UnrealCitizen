@@ -206,6 +206,7 @@ bool FSCReaderItemClip::RunTest(const FString&)
     if (!TestTrue(TEXT("Read the sidecar"), FSCAnimImporter::Read(Source, Scene.Clips[0], TEXT("Fixture"), Clip, Json, Error))) return false;
     TestEqual(TEXT("The clip keeps its own animation id"), Clip.Id, FName(TEXT("item_left__release")));
     TestEqual(TEXT("The rack owns the clip"), Clip.Owner, FString(TEXT("Rack")));
+    TestTrue(TEXT("... and is an item"), Clip.Items == TArray<FString>{TEXT("Rack")});
     TestTrue(TEXT("The nested receiver is kept"), Clip.ReceiverPorts == TArray<FString>{TEXT("wing/left")});
     if (TestEqual(TEXT("The item's fragment is kept"), Clip.Fragments.Num(), 1))
         TestEqual(TEXT("The namespaced id finds its authored speed"), Clip.Fragments[0].Speed, -0.5f);

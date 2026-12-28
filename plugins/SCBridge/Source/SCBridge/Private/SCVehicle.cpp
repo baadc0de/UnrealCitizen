@@ -104,7 +104,7 @@ bool ASCVehicle::AppliesTo(const FSCClipPlayback& P, const USCRigComponent* Rig)
     // the characters it plays on.
     return P.bTargeted ? (Rig && P.TargetRig.Get() == Rig)
                       : PlaysOn(P.Contexts, Rig) && (P.ReceiverPorts.IsEmpty() || (Rig && P.ReceiverPorts.Contains(Rig->LoadoutPort))) &&
-                        (P.ReceiverOwner.IsEmpty() || (Rig && FSCImportedClip::SameOwner(P.ReceiverOwner, Rig->OwnerEntity)));
+                        (P.ReceiverOwners.IsEmpty() || FSCImportedClip::ContainsOwner(P.ReceiverOwners, Rig));
 }
 bool ASCVehicle::PlaysOn(const TArray<FName>& Contexts, const USCRigComponent* Rig)
 {
@@ -169,6 +169,7 @@ bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, con
         }
         if (Target && (!Clip.BindingFor(Target) || !PlaysOn(Contexts, Target))) return false;
     }
+    else if (Target && !Clip.IsFor(Target)) return false;
     // The same clip on the same target is replaced (on other characters it stays: a hull and its gear legs may play one clip
     // in opposite directions); targeted entries whose rig is gone are dropped.
     auto Covers = [&](const FSCClipPlayback& P) {
@@ -190,6 +191,7 @@ bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, con
     P.Order = ++NextOrder;
     P.Scopes = Scopes;
     P.ReceiverPorts = Clip.ReceiverPorts;
+    if (!Target && Clip.ReceiverPorts.IsEmpty()) P.ReceiverOwners = Clip.Items;
     if (!Target) P.Contexts = Contexts;
     (P.bPlaying ? Playback : HeldPlayback).Add(MoveTemp(P));
     MarkDirty(Index);
@@ -299,20 +301,17 @@ void ASCVehicle::UpdateDoorMotions(const TSet<uint64>& Ended, const TSet<uint64>
 TArray<int32> ASCVehicle::EligibleFragmentClips(FName Fragment, FName Tag, const USCRigComponent* Target) const
 {
     // PlayFragmentAt's choice of clips: options of the fragment and tag with weight, bound to the target's mesh, its own
-    // geometry's clips when it has any, aliases (metadata for a canonical animation) left out.
+    // geometry's clips when it has any, else the vehicle's and never another item's (BindingFor), aliases (metadata for a
+    // canonical animation) left out.
     TArray<int32> Out;
     if (!ClipCatalog) return Out;
     auto Matches = [&](const FSCClipFragment& F) {
         return F.Fragment == Fragment && F.OptionWeight > 0 && (Tag.IsNone() || F.Tags.Contains(Tag) || F.FragmentTags.Contains(Tag)) &&
                PlaysOn(F.Contexts, Target);
     };
-    auto OwnPath = [](FString Path) {
-        Path.ReplaceInline(TEXT("\\"), TEXT("/"));
-        Path.RemoveFromStart(TEXT("Data/"), ESearchCase::IgnoreCase);
-        return Path;
+    auto OwnClip = [&](const FSCImportedClip& C) {
+        return Target && !Target->OwnerEntity.IsEmpty() && FSCImportedClip::SameOwner(C.Owner, Target->OwnerEntity);
     };
-    const FString TargetOwner = Target ? OwnPath(Target->OwnerEntity) : FString();
-    auto OwnClip = [&](const FSCImportedClip& C) { return !TargetOwner.IsEmpty() && OwnPath(C.Owner).Equals(TargetOwner, ESearchCase::IgnoreCase); };
     auto Binds = [&](const FSCImportedClip& C) {
         return Target ? C.BindingFor(Target) != nullptr : !C.Bindings.IsEmpty();
     };
@@ -490,7 +489,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
         return Option;
     };
     // Geometries that share bone names bind each other's clips (the C2's hold and top lift doors): a rig plays the clips
-    // authored for its own geometry (the clip's owner) when it has any, never another geometry's at random.
+    // authored for its own geometry (the clip's owner) when it has any, else the vehicle's, never another item's (BindingFor).
     auto OwnClip = [&](const FSCImportedClip& C) {
         return Target && !Target->OwnerEntity.IsEmpty() && FSCImportedClip::SameOwner(C.Owner, Target->OwnerEntity);
     };

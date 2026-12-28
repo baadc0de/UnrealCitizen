@@ -148,13 +148,13 @@ fn each_clip_binds_its_own_variant_before_layering() {
     assert_eq!(two, r2);
 }
 
-/// A rig R (node `leaf`, no door record, no clips of its own) that plays clips of `x.cgf` for fragments F1 and F2, each
-/// with an Open and a Close clip keying `leaf`.
+/// A rig R (node `leaf`, no door record) with clips of its own for fragments F1 and F2, each with an Open and a Close clip
+/// keying `leaf`.
 fn two_fragments() -> Scene {
     let mut s = Scene::default();
     for f in ["F1", "F2"] {
-        s.clip(&format!("{f}_open"), "x.cgf", f, "Open", &format!("{f}o"), &[("leaf", &[("x.cga", R1)])]);
-        s.clip(&format!("{f}_close"), "x.cgf", f, "Close", &format!("{f}c"), &[("leaf", &[("x.cga", REST)])]);
+        s.clip(&format!("{f}_open"), "r.cgf", f, "Open", &format!("{f}o"), &[("leaf", &[("r.cga", R1)])]);
+        s.clip(&format!("{f}_close"), "r.cgf", f, "Close", &format!("{f}c"), &[("leaf", &[("r.cga", REST)])]);
     }
     s.place("R", "r.cgf", "r.glb", "leaf", 0., false);
     s
@@ -350,6 +350,26 @@ fn a_seat_option_weight_is_the_runtimes_binary32() {
     let clips = [json!({ "name": "d", "owner_entity": "seat", "sidecar": "d.json",
         "fragments": [{ "fragment": "SeatState", "frag_tags": ["Deploy"], "option_weight": 1e-50, "animations": [{ "name": "d" }] }] })];
     assert!(motion::fragment_play(&clips, "seat", "SeatState", "Deploy", |_| true).is_empty());
+}
+
+#[test]
+fn a_seat_rests_by_its_own_clips_else_the_vehicles_and_never_another_items() {
+    let clip = |name: &str, owner: J| {
+        json!({ "name": name, "owner_entity": owner, "fragments": [{ "fragment": "SeatState", "frag_tags": ["deploy"], "guid": name, "animations": [{ "name": name }] }] })
+    };
+    let clips = [clip("other", "bench".into()), clip("own", "seat".into()), clip("ship", J::Null)];
+    let rest = |clips: &[J], owner: &str, port: J| -> Vec<String> {
+        let binds = |c: &J| motion::is_for(c, "vehicle", owner, &port);
+        motion::fragment_play(clips, owner, "SeatState", "Deploy", binds).iter().map(|(c, _)| c["name"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(rest(&clips, "seat", J::Null), ["own"]);
+    assert_eq!(rest(&clips, "stool", J::Null), ["ship"]);
+    assert!(rest(&clips[..2], "stool", J::Null).is_empty());
+    // A mount's clip is for its ports only, whatever its owner's name.
+    let mut mounted = clip("mounted", "seat".into());
+    mounted["receiver_port_paths"] = json!([["left"]]);
+    assert_eq!(rest(std::slice::from_ref(&mounted), "seat", json!(["left"])), ["mounted"]);
+    assert!(rest(&[mounted], "seat", json!(["right"])).is_empty());
 }
 
 #[test]

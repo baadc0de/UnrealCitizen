@@ -189,9 +189,6 @@ struct Builder<'a, F> {
     seat_rest: BTreeMap<String, String>,
     /// A root fragment aperture's unit, by fragment.
     root_units: BTreeMap<String, usize>,
-    /// Instances without door data or a clip of their own that the runtime still makes a door (a rig playing other
-    /// entities' clips by shared bone names): each an aperture of its own (WP-F8 implementation note i12).
-    extra_apertures: BTreeSet<String>,
     /// A vehicle (refusals) rather than an environment (whose doors one row cannot represent are written `other`).
     vehicle: bool,
     /// The nodes [`Mount::carrier`] names: (rig, node index in the rig's mesh).
@@ -376,7 +373,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         } else {
             None
         };
-        let aperture = if door.is_object() || clip.is_some() || self.extra_apertures.contains(&id) {
+        let aperture = if door.is_object() || clip.is_some() {
             let index = self.pack.apertures.len().try_into()?;
             self.pack.apertures.push(Aperture {
                 id: id.clone(),
@@ -428,7 +425,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         let mut none = motion::Keys::new();
         if let Some(tag) = rest_tag {
             let binds = |c: &J| {
-                motion::channels(Some(c), &self.files, true)
+                motion::is_for(c, &self.pack.frame, owner, port) && motion::channels(Some(c), &self.files, true)
                     .is_ok_and(|keys| asset.nodes.iter().any(|n| n.animate && keys.contains_key(&motion::bucket(&n.name))))
             };
             for (clip, last) in motion::fragment_play(self.clips, owner, "SeatState", &tag, binds) {
@@ -730,21 +727,7 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         }
         // The runtime's door interactions (`CollectDoors`), which an instance unit falls back on for its fragment.
         let interactions = doors::collect_doors(&self.model.catalog, &rigs);
-        // A rig without door data or a clip of its own that the runtime still makes a door (it plays other entities'
-        // clips by shared bone names) for a fragment that is not one of the root's: its own aperture (note i12).
-        let root_fragments = self.root_fragments(name);
-        let promoted: Vec<String> = own
-            .iter()
-            .filter_map(|(k, (r, _))| k.strip_prefix("\u{0}rig:").map(|id| (id.to_owned(), *r)))
-            .filter(|(id, r)| id != name && interactions.iter().any(|d| d.rig == *r && !root_fragments.iter().any(|f| f.eq_ignore_ascii_case(&d.fragment))))
-            .map(|(id, _)| id)
-            .collect();
-        for id in promoted {
-            let (r, _) = own.remove(&format!("\u{0}rig:{id}")).expect("listed");
-            own.insert(id.clone(), (r, None));
-            self.extra_apertures.insert(id);
-        }
-        // Instance units: the fragment of its own open clip, else (a rig that plays other entities' clips, as the runtime
+        // Instance units: the fragment of its own open clip, else (a rig that plays the vehicle's clips, as the runtime
         // lets a rig without clips of its own) the fragment of its first runtime door interaction; every other interaction
         // is accounted for after the analysis.
         let mut units: Vec<Unit> = vec![];
@@ -1019,7 +1002,6 @@ fn assemble<'s, 'a>(
         clip_apertures: vec![],
         seat_rest: BTreeMap::new(),
         root_units: BTreeMap::new(),
-        extra_apertures: BTreeSet::new(),
         vehicle,
         carriers: vec![],
         carried: BTreeSet::new(),

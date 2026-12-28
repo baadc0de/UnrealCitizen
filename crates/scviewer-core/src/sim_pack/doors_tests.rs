@@ -34,12 +34,14 @@ fn frag(fragment: &str, tags: &[&str], scopes: &[&str], speed: f32, key: &str, c
         joints: vec![],
     }
 }
-/// A clip of `last` frames at `fps` keying `bones` from UP to TURNED (`last_value` overrides the end value).
+/// A clip of `last` frames at `fps` keying `bones` from UP to TURNED (`last_value` overrides the end value), of the
+/// vehicle `ship` or of one of its items.
 fn clip(name: &str, owner: &str, fps: u32, last: u32, frags: Vec<Frag>, bones: &[(&str, u32)]) -> Clip {
     Clip {
         entry: 0,
         name: name.into(),
         owner: owner.into(),
+        items: if owner == "ship" { vec![] } else { vec![owner.into()] },
         receiver_ports: vec![],
         fps,
         last_frame: last,
@@ -82,6 +84,46 @@ fn a_clip_at_one_port_does_not_bind_an_identical_rig_at_another_port() {
     assert!(cat.binding(0, &right).is_empty());
     cat.clips[0].receiver_ports.push("bay/right".into());
     assert!(cat.binds(0, &right));
+}
+#[test]
+fn a_rig_plays_its_own_clips_else_the_vehicles_and_never_another_items() {
+    // Three parts with the same node names, as a docking connector, a locker and a hatch without a clip of its own.
+    let pair = |owner: &str| {
+        ["Open", "Close"].map(|tag| clip(&format!("{owner}_{tag}"), owner, 30, 30, vec![frag("F", &[tag], &["S"], 1., &format!("{owner}{tag}"), &format!("{owner}_{tag}"))], &[("leaf", 30)]))
+    };
+    let rigs = [rig("connector", "Data/Objects/Connector.cga", &["leaf"], None), rig("locker", "locker", &["leaf"], None), rig("hatch", "hatch", &["leaf"], None)];
+    let played = |cat: &Catalog, rig: usize| -> Vec<String> {
+        cat.options("F", "Open", &rigs[rig], 1.).iter().flat_map(|o| o.clips.keys().map(|c| cat.clips[*c].name.clone())).collect()
+    };
+    let items = [pair("objects\\connector.cga"), pair("locker")].concat();
+    let cat = Catalog { clips: items.clone() };
+    assert_eq!(played(&cat, 0), ["objects\\connector.cga_Open"]);
+    assert_eq!(played(&cat, 1), ["locker_Open"]);
+    assert!(played(&cat, 2).is_empty());
+    assert_eq!(collect_doors(&cat, &rigs).iter().map(|d| d.rig).collect::<Vec<_>>(), [0, 1], "the hatch is no door");
+    // The vehicle's own clips are for every part; a part with its own keeps those.
+    let cat = Catalog { clips: [items, pair("ship").to_vec()].concat() };
+    assert_eq!(played(&cat, 1), ["locker_Open"]);
+    assert_eq!(played(&cat, 2), ["ship_Open"]);
+    assert_eq!(collect_doors(&cat, &rigs).len(), 3);
+    // One that the vehicle orders but only two parts bring is for those.
+    let mut shared = pair("ship");
+    for clip in &mut shared {
+        clip.items = vec!["connector".into(), "hatch".into()];
+    }
+    let cat = Catalog { clips: shared.to_vec() };
+    assert_eq!([0, 1, 2].map(|rig| played(&cat, rig).len()), [0, 0, 1]);
+}
+#[test]
+fn a_clip_is_the_vehicles_or_the_items_that_its_sidecar_names() {
+    let of = |field: &str, value: J| {
+        let clip = Catalog::clip(&serde_json::json!({ "name": "c" }), &serde_json::json!({ "fps": 30, "frame_count": 1, field: value }), "ship").unwrap();
+        (clip.owner, clip.items)
+    };
+    assert_eq!(of("owner_entity", J::Null), ("ship".into(), vec![]));
+    assert_eq!(of("owner_entity", "Ship".into()), ("Ship".into(), vec![]));
+    assert_eq!(of("owner_entity", "locker".into()), ("locker".into(), vec!["locker".into()]));
+    assert_eq!(of("receiver_entities", serde_json::json!(["pilot", "copilot"])), ("ship".into(), vec!["pilot".into(), "copilot".into()]));
 }
 fn unit(fragment: &str, rigs: Vec<usize>, bones: &[&str]) -> Unit {
     let set: BTreeSet<String> = bones.iter().map(|s| s.to_string()).collect();

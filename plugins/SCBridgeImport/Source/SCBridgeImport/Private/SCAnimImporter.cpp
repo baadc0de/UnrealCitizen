@@ -145,6 +145,10 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
     if (Clip.DisplayName.IsEmpty()) Clip.DisplayName = Clip.Name;
     Clip.Owner = Owner;
     Json->TryGetStringField(TEXT("owner_entity"), Clip.Owner);
+    const TArray<TSharedPtr<FJsonValue>>* Parts;
+    if (Json->TryGetArrayField(TEXT("receiver_entities"), Parts))
+        for (const TSharedPtr<FJsonValue>& Part : *Parts) Clip.Items.Add(Part->AsString());
+    else if (!Clip.Owner.IsEmpty() && !FSCImportedClip::SameOwner(Clip.Owner, Owner)) Clip.Items.Add(Clip.Owner);
     if (Json->HasField(TEXT("receiver_port_paths")))
     {
         const auto& Paths = Arr(Json, TEXT("receiver_port_paths"));
