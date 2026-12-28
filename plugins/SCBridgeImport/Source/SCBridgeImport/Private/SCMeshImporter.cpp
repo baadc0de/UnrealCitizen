@@ -103,8 +103,26 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
                 return false;
             }
             if (Kind == TEXT("damage_mesh") || Kind == TEXT("sdf")) continue; // damage physics, not a collider
-            // Every part collides (`part` is a per-node index), except node-name classes that are no obstacle for an actor.
-            if (!FSCMeshes::PhysicsBlocksActor(Shape)) { ++Out.PhysicsFilteredShapes; continue; }
+            // Every part collides (`part` is a per-node index), except the classes that are no obstacle for an actor.
+            if (!FSCMeshes::PhysicsBlocksActor(Shape))
+            {
+                ++Out.PhysicsFilteredShapes;
+                if (!FSCMeshes::PhysicsExtendsGrid(Shape)) continue;
+                // A volume of the vehicle's physics grid is no obstacle, but where it stands counts.
+                FSCDerivedMesh::FGridVolume Volume;
+                Volume.Node = RigIndex;
+                TArray<FVector> Tris;
+                FString ShapeError = TEXT("degenerate node");
+                if (bDegenerate || !FSCMeshes::PhysicsShapeTriangles(Shape, Tris, MeshTriangles, ShapeError))
+                {
+                    Out.Warnings.Add(NodeName + TEXT(": grid volume skipped: ") + ShapeError);
+                    continue;
+                }
+                for (const FVector& P : Tris) Volume.Triangles.Add(FSCMeshes::Position(World.TransformPosition(P)));
+                if (Volume.Triangles.ContainsByPredicate([](const FVector& P) { return P.ContainsNaN(); })) { Error = TEXT("Non-finite collider on ") + NodeName; return false; }
+                Out.GridVolumes.Add(MoveTemp(Volume));
+                continue;
+            }
             if (bDegenerate) { Out.Warnings.Add(TEXT("Degenerate node: collider skipped: ") + NodeName); ++Out.PhysicsFailedShapes; continue; }
             TArray<FVector> Tris;
             FString ShapeError;

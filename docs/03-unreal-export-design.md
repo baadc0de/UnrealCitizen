@@ -233,10 +233,11 @@ Viewer map is the only other collider.
 WP-P3 (game collision): when a mesh asset carries the game's CryPhysics colliders (`extras.sc_physics`, see the
 StarBreaker decomposed-export contract), the pawn walks on those instead of render triangles. Each rig owner gets a
 hidden collision-only component blocking `ECC_Pawn` only; render components keep Visibility/Camera traces and
-ignore the pawn. Every collider blocks except the node-name classes `interaction`, `tires_only`, `grid_volume`.
+ignore the pawn. Every collider blocks except the classes `interaction`, `tires_only`, `grid_volume`, `no_surface`.
 The vehicle's physics-grid volume (`root_entity.physics_grid`) is kept on `ASCVehicle`; while the capsule's axis
 (feet to head) touches it, the root entity's own colliders (tag `SCHullCollision`, the exterior hull) are ignored
-by movement, spawn and noclip-exit checks, as the game's grid does. Assets without colliders (`.skin`) keep
+by movement, spawn and noclip-exit checks, as the game's grid does. The `grid_volume` colliders of its parts (a lift's
+cabin, a cargo bay, a ramp) extend it in their current pose (`ASCVehicle::GridVolumes`). Assets without colliders (`.skin`) keep
 render-mesh collision. Debug: `sc.FP.ShowCollision 0|1`, `sc.FP.Blocker [cm]`; logs `GAME_COLLISION`,
 `PHYSICS_GRID`, `FP_GRID`.
 

@@ -760,10 +760,11 @@ public:
     UPROPERTY() TArray<FVector> PhysicsGridTriangles;
     UPROPERTY() TArray<int32> PhysicsGridShapeEnds; // per shape, end (exclusive) in PhysicsGridTriangles; empty: one shape
     UPROPERTY() FBox PhysicsGridBounds = FBox(ForceInit);
+    UPROPERTY() TArray<FSCGridVolume> GridVolumes; // what its moving parts add to it, in their current pose
     UPROPERTY() TArray<TObjectPtr<UPrimitiveComponent>> HullColliders;
-    /** World point inside the physics-grid volume (ray parity); false without a volume. */
+    /** World point inside the physics-grid volume or one of GridVolumes (ray parity); false without a volume. */
     bool IsInPhysicsGrid(const FVector& World) const;
-    /** World segment touching the volume: Bottom inside, or the segment crossing its surface. An actor is in the grid
+    /** World segment touching one of the volumes: Bottom inside, or the segment crossing its surface. An actor is in the grid
      *  when its upright axis (feet to head) touches it, so a head under a hull overhang already is. */
     bool IsInPhysicsGrid(const FVector& Bottom, const FVector& Top) const;
     UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool PlayClip(FName Clip);

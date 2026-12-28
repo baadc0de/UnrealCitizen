@@ -51,7 +51,7 @@ struct SCBRIDGE_API FSCDerivedMesh
     bool bHasTangents = true;
     bool bHasSkins = false;
     /** The game's own collision (WP-P3): the GLB carries the source's CryPhysics geometry (glTF node
-     *  `extras.sc_physics`). Then first-person movement collides with those colliders, except the node-name classes
+     *  `extras.sc_physics`). Then first-person movement collides with those colliders, except the classes
      *  that are no obstacle for an actor (`class` interaction / tires_only / grid_volume / no_surface), never with render triangles. Triangles in UE space like Description's; one rig node per triangle. */
     bool bHasGamePhysics = false;
     TArray<FVector3f> PhysicsPositions;
@@ -59,6 +59,10 @@ struct SCBRIDGE_API FSCDerivedMesh
     TArray<int32> PhysicsTriangleNodes;
     int32 PhysicsShapes = 0, PhysicsFilteredShapes = 0; // colliders used / non-obstacle classes left out
     int32 PhysicsFailedShapes = 0; // blocking colliders that could not be built (malformed record, degenerate node)
+    /** The colliders of class `grid_volume`: each extends the vehicle's physics grid (ASCVehicle::GridVolumes) and moves
+     *  with its rig node. A closed triangle soup in UE space like PhysicsPositions. */
+    struct FGridVolume { int32 Node = INDEX_NONE; TArray<FVector> Triangles; };
+    TArray<FGridVolume> GridVolumes;
 };
 struct SCBRIDGE_API FSCMeshBuildStats
 {
@@ -78,10 +82,12 @@ public:
      *  primitives; false with Error for a malformed record. Trimeshes resolve their glTF mesh through MeshTriangles. */
     static bool PhysicsShapeTriangles(const TSharedPtr<class FJsonObject>& Shape, TArray<FVector>& Out,
         TFunctionRef<bool(int32 Mesh, TArray<FVector>& Out)> MeshTriangles, FString& Error);
-    /** Whether an `extras.sc_physics` record blocks an actor: every part does, except node-name classes that are no
+    /** Whether an `extras.sc_physics` record blocks an actor: every part does, except the classes that are no
      *  physical obstacle (`class` interaction, tires_only, grid_volume; see the StarBreaker `physics_class` table) and a collider's caps
      *  over its openings (`no_surface`, WP-P4: what fills the opening blocks with its own colliders, in its pose). */
     static bool PhysicsBlocksActor(const TSharedPtr<class FJsonObject>& Shape);
+    /** Whether an `extras.sc_physics` record is a volume of the vehicle's physics grid (`class` grid_volume). */
+    static bool PhysicsExtendsGrid(const TSharedPtr<class FJsonObject>& Shape);
     /** The game's colliders stand in for the render mesh's movement collision only when every blocking collider was
      *  built; otherwise the render mesh keeps blocking the pawn (a failed collider must not open a hole). */
     static bool GamePhysicsReplacesRender(const FSCDerivedMesh& Data) { return Data.bHasGamePhysics && Data.PhysicsFailedShapes == 0; }

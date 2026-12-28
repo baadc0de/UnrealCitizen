@@ -1191,6 +1191,14 @@ bool FSCGamePhysicsFailedCollider::RunTest(const FString&)
     TestFalse(TEXT("incomplete game physics keeps render collision"), FSCMeshes::GamePhysicsReplacesRender(Broken));
     TestTrue(TEXT("damage-only derives"), Derived(TEXT(R"([{"part":1,"kind":"damage_mesh","bytes":8}])"), Damage));
     TestTrue(TEXT("damage-only physics: no collider, as in the game"), Damage.bHasGamePhysics && Damage.PhysicsShapes == 0 && FSCMeshes::GamePhysicsReplacesRender(Damage));
+    // A volume of the physics grid is no obstacle: kept apart, with the node it moves with.
+    FSCDerivedMesh Grid;
+    TestTrue(TEXT("grid volume derives"), Derived(TEXT(R"([{"part":0,"class":"grid_volume","kind":"box","center":[0,0,0],"half_size":[1,1,1],"axes":[[1,0,0],[0,1,0],[0,0,1]]}])"), Grid));
+    TestTrue(TEXT("no collider, one volume of twelve triangles on its node"), Grid.PhysicsShapes == 0 && Grid.PhysicsFilteredShapes == 1 && Grid.PhysicsTriangles.IsEmpty() &&
+             Grid.GridVolumes.Num() == 1 && Grid.GridVolumes[0].Triangles.Num() == 36 && Grid.RigNodes.IsValidIndex(Grid.GridVolumes[0].Node));
+    FBox Extent(ForceInit);
+    if (Grid.GridVolumes.Num() == 1) for (const FVector& P : Grid.GridVolumes[0].Triangles) Extent += P;
+    TestTrue(TEXT("in cm"), Extent.GetSize().Equals(FVector(200), 0.01));
     return true;
 }
 #endif

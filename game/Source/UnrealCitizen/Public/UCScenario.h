@@ -196,8 +196,9 @@ struct UNREALCITIZEN_API FUCPrepared
      *  64: WP-P6 saved seats and dashboards retain limb targets, joint input curves and pedal rest poses.
      *  65: WP-P6 saved ladder moves, contact settings and geometry.
      *  66: WP-R3 saved clips keep the item port of an independent loadout rig.
-     *  67: WP-L4 prepared levels save native interior projector decals. */
-    static constexpr int32 StampFormat = 67;
+     *  67: WP-L4 prepared levels save native interior projector decals.
+     *  68: WP-P3 a vehicle saves the volumes that its moving parts add to its physics grid; they are no colliders any more. */
+    static constexpr int32 StampFormat = 68;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,
