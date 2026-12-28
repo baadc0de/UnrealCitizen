@@ -222,7 +222,7 @@ void FSCSeatFeet::Apply(USCRigComponent& Body, const FSCPoseRig& Definition, con
     if (IsEmpty()) return;
     if (!bBound) BindBody(Body, Definition);
     UpdateControls(Input, DeltaSeconds);
-    const bool bApply = CVarSeatFootIK.GetValueOnGameThread();
+    const bool bApply = CVarSeatFootIK.GetValueOnGameThread() != 0;
     for (FFoot& Foot : Feet)
     {
         Foot.bSolved = false;
