@@ -74,9 +74,13 @@ try {
     Mark 'top_deck_crouched'
     Walk 2
     [void](C 'sc.FP.Crouch 0')
+    Mark 'jump_landing'
+    [void](C 'sc.FP.Jump')
+    Start-Sleep 2
 
     C 'sc.FP.Spawn hangar:0'
     [void](C 'sc.FP.Look 0 0')
+    [void](C 'sc.Player.View tp')
     Mark 'hangar_run'
     Walk 3 1
     Mark 'end'

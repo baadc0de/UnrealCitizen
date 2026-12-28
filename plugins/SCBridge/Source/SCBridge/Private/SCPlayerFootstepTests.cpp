@@ -86,8 +86,8 @@ bool FSCPlayerFootstepSurfaces::RunTest(const FString&)
     D.Surfaces.Add(Types[0], {TEXT("left_down"), TEXT("left_up")});
     D.Surfaces.Add(Types[1], {TEXT("right_down"), TEXT("right_up")});
 
-    const double Height[] = {5., 5., 8., 13., 11., 6., 5., 5., 5., 5.};
-    const double Advance[] = {0., 0., 4., 8., 12., 16., 20., 21., 21., 21.};
+    const double Height[] = {5., 5., 8., 13., 11., 14., 13., 6., 5., 5., 5.};
+    const double Advance[] = {0., 0., 4., 8., 12., 16., 20., 22., 19., 16., 14.};
     FSCFootContact Feet[2];
     TArray<FString> Posted;
     int32 Traces = 0;
@@ -97,8 +97,9 @@ bool FSCPlayerFootstepSurfaces::RunTest(const FString&)
             for (int32 Foot = 0; Foot < UE_ARRAY_COUNT(Feet); ++Foot)
             {
                 const FVector At(Foot == 0 ? -70. : 20., -50. + Advance[Frame], Height[Frame]);
-                if (Feet[Foot].Advance(D, FTransform(At), bWalking) != ESCFootContact::Plant) continue;
+                if (Feet[Foot].Advance(D, FTransform(At), FVector::YAxisVector, bWalking) != ESCFootContact::Plant) continue;
                 ++Traces;
+                TestEqual(TEXT("plant comes after the forward swing"), Frame, 8);
                 FCollisionQueryParams Query(SCENE_QUERY_STAT(SCFootstepTest), true);
                 Query.bReturnPhysicalMaterial = true;
                 FHitResult Hit;

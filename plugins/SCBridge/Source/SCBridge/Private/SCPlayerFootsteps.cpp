@@ -107,42 +107,45 @@ FArchive& operator<<(FArchive& Ar, FSCFootstepDefinition& Definition)
               << Definition.Parameters << Definition.JumpLandings;
 }
 
-ESCFootContact FSCFootContact::Advance(const FSCFootstepDefinition& D, const FTransform& Foot, bool bWalking)
+ESCFootContact FSCFootContact::Advance(const FSCFootstepDefinition& D, const FTransform& Foot, const FVector& Direction, bool bWalking)
 {
-    const double Height = Foot.GetLocation().Z;
+    const FVector Position = Foot.GetLocation();
+    const double Height = Position.Z;
     if (!bWalking || !bSampled)
     {
         bSampled = bWalking;
         bSwing = false;
         Surface = NAME_None;
         Low = Foot;
-        PreviousHeight = PeakHeight = Height;
         return ESCFootContact::None;
     }
 
-    ESCFootContact Event = ESCFootContact::None;
     if (!bSwing)
     {
-        if (Height < Low.GetLocation().Z) Low = Foot;
-        const FVector Travel = Foot.GetLocation() - Low.GetLocation();
-        const bool bRotated = Foot.GetRotation().AngularDistance(Low.GetRotation()) >= D.RotationRadians;
-        if (Travel.Z >= D.MovementCm && (Travel.Size2D() >= D.MovementCm || bRotated))
+        const FVector Displacement = Position - Low.GetLocation();
+        const double Advance = Displacement.Dot(Direction);
+        if (Displacement.Z < 0 || (Advance < 0 && Displacement.Z <= D.MovementCm)) Low = Foot;
+        if (Displacement.Z >= D.MovementCm && Advance > 0 && (Advance >= D.MovementCm ||
+            Foot.GetRotation().AngularDistance(Low.GetRotation()) >= D.RotationRadians))
         {
             bSwing = true;
             PeakHeight = Height;
-            Event = ESCFootContact::Lift;
+            Front = Position;
+            return ESCFootContact::Lift;
         }
     }
     else
     {
-        PeakHeight = FMath::Max(PeakHeight, Height);
-        if (Height >= PreviousHeight && PeakHeight - PreviousHeight >= D.MovementCm && PreviousHeight <= D.HeightCm)
+        // The planted foot starts moving against the body. An ankle bob during its forward swing is not contact.
+        const double Retreat = (Front - Position).Dot(Direction);
+        if (PeakHeight - Height >= D.MovementCm && Height <= D.HeightCm && Retreat >= D.MovementCm)
         {
             bSwing = false;
             Low = Foot;
-            Event = ESCFootContact::Plant;
+            return ESCFootContact::Plant;
         }
+        PeakHeight = FMath::Max(PeakHeight, Height);
+        if (Retreat < 0) Front = Position;
     }
-    PreviousHeight = Height;
-    return Event;
+    return ESCFootContact::None;
 }

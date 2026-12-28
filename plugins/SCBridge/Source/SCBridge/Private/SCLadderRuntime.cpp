@@ -319,7 +319,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
         }
         Frame = OnLadder(Ladder, Height);
         Sample = (FMath::Fmod(Height, Cycle) / Cycle) * Clip->Duration;
-        if (Delta > 0) ClimbSpeed = FMath::Abs(Height - PreviousHeight) / (100.f * Delta);
+        if (Delta > 0) ClimbSpeed = (Height - PreviousHeight) / (100.f * Delta);
     }
     else
     {

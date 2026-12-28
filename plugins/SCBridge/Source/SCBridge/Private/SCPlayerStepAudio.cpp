@@ -59,9 +59,10 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
     if (FootBones[0] == INDEX_NONE || FootBones[1] == INDEX_NONE) return;
     const ASCFirstPersonCharacter* C = Character();
     const auto* Movement = C->GetCharacterMovement();
-    const bool bLadder = SeatClip && LadderStepSpeed > 0;
-    const float Speed = bLadder ? LadderStepSpeed : Input.Speed;
+    const float ClimbSpeed = LadderStepSpeed;
     LadderStepSpeed = 0.f;
+    const bool bLadder = SeatClip && ClimbSpeed != 0;
+    const float Speed = bLadder ? FMath::Abs(ClimbSpeed) : Input.Speed;
     const int32 Logging = CVarFootstepLog.GetValueOnGameThread();
     auto LogPose = [&](int32 I, double LocalZ, double WorldZ)
     {
@@ -115,6 +116,8 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
         return;
     }
 
+    const FVector Direction = bLadder ? FVector::YAxisVector * FMath::Sign(ClimbSpeed) :
+        Leader->GetComponentTransform().InverseTransformVectorNoScale(C->GetActorQuat().RotateVector(Input.Velocity)).GetSafeNormal2D();
     for (int32 I = 0; I < UE_ARRAY_COUNT(FootContacts); ++I)
     {
         FSCFootContact& Contact = FootContacts[I];
@@ -127,7 +130,7 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
             const FVector P = Local.GetLocation();
             ContactPose.SetLocation(FVector(P.Dot(FVector::UpVector.Cross(Forward)), P.Z, -P.Dot(Forward)));
         }
-        const ESCFootContact Event = Contact.Advance(D, ContactPose, true);
+        const ESCFootContact Event = Contact.Advance(D, ContactPose, Direction, true);
         if (Logging > 1) LogPose(I, Local.GetLocation().Z, World.Z);
         if (Event == ESCFootContact::None) continue;
 
@@ -186,5 +189,8 @@ void USCPlayerBodyComponent::PlayJumpLanding(const FHitResult& Hit, float Speed)
         Place.Attach = Leader;
         Place.Socket = Sound.Bone;
     }
-    Audio->Post(*Scene, Sound.Trigger, Place);
+    const int32 Posted = Audio->Post(*Scene, Sound.Trigger, Place);
+    if (CVarFootstepLog.GetValueOnGameThread())
+        UE_LOGF(LogSCFootsteps, Display, "JUMP_LAND t=%.4f speed_mps=%.3f trigger=%ls posted=%d",
+                GetWorld()->GetTimeSeconds(), Speed, *Sound.Trigger, int32(Posted != INDEX_NONE));
 }

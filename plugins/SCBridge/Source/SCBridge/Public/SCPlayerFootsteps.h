@@ -36,12 +36,13 @@ enum class ESCFootContact : uint8 { None, Lift, Plant };
 
 struct SCBRIDGE_API FSCFootContact
 {
-    ESCFootContact Advance(const FSCFootstepDefinition& Definition, const FTransform& Foot, bool bWalking);
+    ESCFootContact Advance(const FSCFootstepDefinition& Definition, const FTransform& Foot, const FVector& TravelDirection, bool bWalking);
     FName Surface; // the surface of the current plant, reused on lift
 
 private:
     FTransform Low = FTransform::Identity;
-    double PreviousHeight = 0, PeakHeight = 0;
+    FVector Front = FVector::ZeroVector;
+    double PeakHeight = 0;
     bool bSampled = false, bSwing = false;
 };
 
