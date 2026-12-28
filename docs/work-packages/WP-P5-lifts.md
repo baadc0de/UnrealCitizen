@@ -166,12 +166,7 @@ Both rows with a travel figure are eased curves on one bone.
 - Instance overrides change timing: the medfrnt ship elevator has `DoorAnimationSpeed 1.2`.
 
 The viewer already plays these clips: WP-K1e's `FSCEnvironmentAccess::OpenGrid` and `FSCEnvironment::SetState`.
-What is missing:
-
-- the manager linkage: what moves together, the gate before the pad, the lights in transit;
-- the per-instance animation speed;
-- a verified ride: the pad is a rigid `.cga` part under a bone component, so `CharacterMovement` based movement should
-  carry the player.
+The manager linkage, the lights in transit and a verified ride came with P5-3 (section 5, "Hangar elevators").
 
 The kiosk is a UI and belongs to WP-K1 / WP-I1. Cooked hangars bake rigs static (WP-C1), so nothing moves there until
 the cooked rigs can be animated.
@@ -330,13 +325,22 @@ the lift unchanged.
 
 ### Hangar elevators
 
-`LoadingPlatform` stays a door-clip rig (no `FSCLift`). The manager linkage groups pad, gate and light group:
+`LoadingPlatform` stays a door-clip rig (no `FSCLift`). The exporter resolves the manager's references to entities of the
+exported interiors (`interiors[].loading_platforms[]`), and `ASCVehicle::LoadingPlatforms` groups the platform, its gates and
+its light group. A platform has a loading gate (the roof over a ship elevator's shaft), a front gate (a freight elevator's),
+both or neither. An order on any of these doors is one for all of them (`FSCPlatformStep`):
 
-1. Open: gate first, then the pad.
-2. Close: pad, then gate. This order is the manager's reading (Q6).
-3. The light group takes `Emergency` while in transit, from the sequence's `LightState` keys.
+1. Open: the loading gate opens, the platform rises, the front gate opens.
+2. Close: the front gate closes, the platform goes down, the loading gate closes.
+3. The other order on the way turns them round from where they are.
+4. The light group takes the manager's in-transit state (`Emergency`) from the first move until all rest, then its idle state.
 
-The pad's riding uses the same based movement (rigid parts under a bone component). The personnel gateway gets its
+The order and the light's moments are the client's (`StarCitizen.exe` 4.10.201.48085, `sub_1451629b0`, `sub_145162440`,
+`sub_1451616d0`, `sub_1452355b0`). To the registrar a loading platform is one door, its platform's. When a reference to a door
+cannot be resolved, the import says so and the platform's doors stay single doors.
+
+The pad's riding is the engine's own based movement (rigid parts under a bone component): steady, no rule of ours. The
+manager's VFX sequences and its obstruction check are not carried over. The personnel gateway gets its
 door and panel. Its call is logged (`LIFT_GATEWAY id= no_carriage`), and the door stays shut until a carriage can be
 sourced (section 8, P5-4).
 
@@ -491,11 +495,8 @@ typed calls), `OnCalled` (now `OnRequested`), `OnArrived`, `OnDeparted` and the 
 
 - **P5-2 the other ships' lifts.** Done, see "Result (P5-2)": the 600i, Reclaimer, Corsair, RAFT and Starlancer. The 890
   Jump's carriages belong to the transit system (P5-4).
-- **P5-3 hangar platforms.**
-  - `LoadingPlatformManager` linkage (gate/pad order, light state in transit);
-  - per-instance `DoorAnimationSpeed`;
-  - riding the freight pad and the ship elevator (`LIFT_RIDE` on the pad bone);
-  - a route that stands on the xl freight pad while K1e opens it.
+- **P5-3 hangar platforms.** Done (section 5, "Hangar elevators"): `viewer/scripts/rpc/hangar-platforms.ps1` rides every
+  loading platform of the loaded hangar down and up.
 - **P5-4 transit carriages.**
   - **Ship-internal:** the `TransitCarriage_*` / `TransportCarriage_VehicleElevators_*` lines in ship containers
     (`TransitManager` + `TransitNavSpline` + `TransitCarriageParams` `CarriageState` fragments).

@@ -7,6 +7,7 @@
 #include "Cargo/SCCargoTypes.h"
 #include "SCInteractionRecords.h"
 #include "SCLadderRecords.h"
+#include "SCLoadingPlatform.h"
 #include "SCSeatRecords.h"
 #include "SCThrusterPreview.h"
 #include "SCUsableRecords.h"
