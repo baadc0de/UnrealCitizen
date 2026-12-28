@@ -429,6 +429,25 @@ opens by itself at start when the command line asks for no scene. The command li
 `-SCEnvironment=<container path> -SCLoad=<entity> -SCSkin=<index|default|name part>`. The viewer always imports from
 the archive through the local cache; it does not cook or stream cooked levels.
 
+### Animation
+
+With a vehicle loaded, open **F1 → Animation**. The panel leaves the viewport open for orbit, pan and zoom.
+Filter the clips by name or tag. Click a clip to select it, or use the checkboxes to select several. Play, Pause, Stop,
+loop mode and speed apply to the selection. The scrub bar, First and Last control the primary clip, shown above the bar.
+Stop holds the current pose. Reset Pose clears the layers and returns the rig to bind pose.
+Source badges come from the archive catalogue. The sidecar format appears when that catalogue is unavailable.
+
+Space toggles play and pause. Left and Right step one authored frame. Home and End pose the first and last frame.
+These shortcuts work while the panel has focus outside the filter field. The Fragments tab plays authored Mannequin
+options by tag, and Light States applies the authored states of individual lights. The clip list follows motion started
+by the player's interactions. When previews share a bone, the later layer owns it and both rows show a conflict.
+An in-world door order can take over from a paused or repeating preview from the pose shown.
+**Skeleton** draws the posed rigs over the vehicle and highlights the primary clip's authored joints in blue. A vehicle
+change clears the panel's filter, selection, transport settings and skeleton overlay.
+
+Scrubbing and stepping are silent. Pausing, stopping and scrubbing cancel the affected fragment cues and door-motion
+loops. Animation one-shots already playing ring out, and normal playback posts new events as the playhead crosses them.
+
 ## WP-V1 viewer app (load pipeline, cameras)
 
 The game mode `ASCViewerGameMode` (set in `DefaultEngine.ini`) shows the in-game

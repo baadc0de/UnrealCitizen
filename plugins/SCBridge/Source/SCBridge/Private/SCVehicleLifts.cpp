@@ -24,6 +24,7 @@ namespace
 {
 constexpr int32 MaxLinkDepth = 8; // a link chain longer than this is a cycle in the data (logged, not followed)
 const FName LiftTag(TEXT("SCLift"));
+const TCHAR* const PortEndpointPrefix = TEXT("item-port/");
 constexpr double RiddenHeightCm = 220; // what a rider takes up over the bottom of a carriage: its floor, a standing player
 
 /** The box of the carriage's own colliders (its placement and the riders attached below it) in the vehicle frame Frame:
@@ -282,6 +283,11 @@ void ASCVehicle::ReleaseIdleLifts()
 
 int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction)
 {
+    return SendInteractionIn(Interior, SourceEntityId, Interaction, {});
+}
+
+int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction, const TOptional<FVector>& PlayerUse)
+{
     // WP-N5b: a press that reaches a lift (its carriage or a stop) acts under that lift's grant: replayed once granted. A
     // lift's own consequences (EmittingLift) are not presses: they are delivered as they are.
     if (SendDepth == 0 && !bLiftGrantedSend && EmittingLift == INDEX_NONE && SCGrants::For(this).IsShared())
@@ -296,11 +302,11 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
         }
         if (Reached != INDEX_NONE)
         {
-            LiftInput(Reached, [Weak = TWeakObjectPtr<ASCVehicle>(this), Interior, SourceEntityId, Interaction] {
+            LiftInput(Reached, [Weak = TWeakObjectPtr<ASCVehicle>(this), Interior, SourceEntityId, Interaction, PlayerUse] {
                 ASCVehicle* Self = Weak.Get();
                 if (!Self) return false;
                 TGuardValue<bool> Granted(Self->bLiftGrantedSend, true);
-                return Self->SendInteractionIn(Interior, SourceEntityId, Interaction) > 0;
+                return Self->SendInteractionIn(Interior, SourceEntityId, Interaction, PlayerUse) > 0;
             }, TEXT("press"));
             return Deliveries; // handled under the lift's grant (now, or when it is granted)
         }
@@ -348,10 +354,18 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                 // consequence (its arrival closing the hatch) is that only where this instance operates the lift; elsewhere it
                 // is presentation (the holder's write reaches this instance through the watch).
                 const bool bPresentOnly = EmittingLift != INDEX_NONE && !OperatesLift(EmittingLift);
-                bHandled = !bPresentOnly && !IsLiftDriven(Rig) && DoorIndex != INDEX_NONE && SCGrants::For(this).IsShared()
-                    ? FencedDoorPlay(DoorIndex, bOpen, NAME_None, false, Target->DoorSpeed)
-                    : IsRigOpen(Rig) == bOpen || PlayDoorRig(Rig, bOpen, Target->DoorSpeed);
+                if (PlayerUse.IsSet() && D.Target.StartsWith(PortEndpointPrefix))
+                    bHandled = OrderShipDoor(DoorIndex, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close, ShipLinkPlayer(), PlayerUse).IsEmpty();
+                else
+                    bHandled = !bPresentOnly && !IsLiftDriven(Rig) && DoorIndex != INDEX_NONE && SCGrants::For(this).IsShared()
+                        ? FencedDoorPlay(DoorIndex, bOpen, NAME_None, false, Target->DoorSpeed)
+                        : (IsDoorStateKnown(DoorIndex) && IsDoorOpen(DoorIndex) == bOpen) || PlayDoorRig(Rig, bOpen, Target->DoorSpeed);
             }
+        }
+        else if (Target && Target->bForwardsPortLinks)
+        {
+            Kind = TEXT("port relay");
+            bHandled = SendInteractionIn(Interior, D.Target, D.TargetSlot, PlayerUse) > 0;
         }
         UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_DELIVER source=%s slot=\"%s\" target=%s (%s) target_slot=\"%s\" kind=%s handled=%d depth=%d"),
                *D.Source, *D.SourceSlot.ToString(), *D.Target, Target ? *Target->Name : TEXT("-"), *D.TargetSlot.ToString(), Kind, bHandled, Depth);
@@ -379,7 +393,7 @@ bool ASCVehicle::IsRigOpen(const USCRigComponent* Rig) const
 }
 bool ASCVehicle::IsRigPlaying(const USCRigComponent* Rig) const
 {
-    return Rig && Playback.ContainsByPredicate([&](const FSCClipPlayback& P) { return P.TargetRig.Get() == Rig; });
+    return Rig && Playback.ContainsByPredicate([&](const FSCClipPlayback& P) { return !P.bPaused && P.TargetRig.Get() == Rig; });
 }
 const ASCVehicle::FLiftPanel* ASCVehicle::FindLiftPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore) const
 {
@@ -437,8 +451,8 @@ int32 ASCVehicle::RedeliverDoorLinks(int32 Interior, const FString& SourceEntity
         bool bOpen = false, bToggle = false;
         if (!Target || !Target->DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(D.TargetSlot, bOpen, bToggle) || !bOpen) continue;
         USCRigComponent* Rig = Target->DoorRig.Get();
-        if (IsRigOpen(Rig) || IsRigPlaying(Rig)) continue;
         const int32 DoorIndex = DoorForRig(Rig);
+        if ((IsDoorStateKnown(DoorIndex) && IsDoorOpen(DoorIndex)) || IsDoorPlaying(DoorIndex, /*bOnceOnly=*/true)) continue;
         const bool bFenced = bShared && bOperator && DoorIndex != INDEX_NONE && !IsLiftDriven(Rig);
         TGuardValue<int32> Emitting(EmittingLift, LiftIndex); // the lift's own consequence (dropped with its control)
         if (bFenced ? FencedDoorPlay(DoorIndex, true, NAME_None, false, Target->DoorSpeed) : PlayDoorRig(Rig, true, Target->DoorSpeed))
@@ -498,8 +512,9 @@ FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To
         if (!Rig || Seen.Contains(Rig) || IsLiftDriven(Rig) || LiftCarrying(Rig) == LiftIndex) continue;
         Seen.Add(Rig);
         const int32 Door = DoorForRig(Rig);
-        const bool bMoving = IsRigPlaying(Rig) || IsDoorGrantPending(Door);
-        if (!bMoving && IsRigOpen(Rig)) continue;
+        // A preview loop cannot clear the path by itself. A one-shot or a pending open can still finish.
+        const bool bMoving = IsDoorPlaying(Door, /*bOnceOnly=*/true) || IsDoorGrantPending(Door);
+        if (!bMoving && IsDoorStateKnown(Door) && IsDoorOpen(Door)) continue;
         const FVector Origin = Frame.InverseTransformPosition(Rig->GetComponentLocation());
         if (!(Path.IsInside(Origin) && !Here.IsInside(Origin)) && !(Meets(Rig, PathMiddle) && !Meets(Rig, HereMiddle))) continue;
         // Moving, or its fenced open still waiting for the grant (WP-N5b: the gateway's open is a door write): waited for.
@@ -512,8 +527,9 @@ FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To
 }
 const FSCLiftPoint* ASCVehicle::FindLiftPoint(FVector Eye, FVector Direction, float Reach, const AActor* Player, const AActor* PlayerBody) const
 {
-    // The places are outside, for whoever stands there: from inside, the closed door that a press opens hides none of them.
-    if (LiftPoints.IsEmpty() || !GetWorld() || IsInsideLightArea(Eye)) return nullptr;
+    if (LiftPoints.IsEmpty() || !GetWorld()) return nullptr;
+    const bool bInside = IsInsideLightArea(Eye);
+    if (bInside && !LiftPoints.ContainsByPredicate([](const FSCLiftPoint& P) { return P.Panel.bPortSwitch; })) return nullptr;
     const FVector View = Direction.GetSafeNormal();
     FCollisionQueryParams Params(SCENE_QUERY_STAT(SCLiftPoint), true, Player);
     if (PlayerBody) Params.AddIgnoredActor(PlayerBody);
@@ -535,8 +551,8 @@ const FSCLiftPoint* ASCVehicle::FindLiftPoint(FVector Eye, FVector Direction, fl
     };
     // Whoever stands on a carriage has its floor buttons.
     FHitResult Under;
-    if (GetWorld()->LineTraceSingleByChannel(Under, Eye, Eye - GetActorUpVector() * RiddenHeightCm, ECC_Pawn, Params) && LiftCarrying(Under.GetComponent()) != INDEX_NONE)
-        return nullptr;
+    const bool bRiding = GetWorld()->LineTraceSingleByChannel(Under, Eye, Eye - GetActorUpVector() * RiddenHeightCm, ECC_Pawn, Params)
+        && LiftCarrying(Under.GetComponent()) != INDEX_NONE;
     // The points lie in the hull's opening, often a little inside the closed door: the way to one leads through the door that
     // its press opens and the lift it calls, and through nothing else, before or behind them.
     auto Hidden = [&](const FSCLiftPoint& Point, const FVector& World) {
@@ -552,6 +568,7 @@ const FSCLiftPoint* ASCVehicle::FindLiftPoint(FVector Eye, FVector Direction, fl
     double BestAim = -2;
     for (const FSCLiftPoint& Point : LiftPoints)
     {
+        if ((bInside || bRiding) && !Point.Panel.bPortSwitch) continue;
         const FVector World = GetActorTransform().TransformPosition(Point.Local);
         if (FVector::Dist(Eye, World) > Point.RadiusCm) continue;
         const double Aim = FVector::DotProduct(View, (World - Eye).GetSafeNormal());
@@ -704,9 +721,16 @@ void SCVehicleLifts::BindLift(ASCVehicle* V, FSCLift& Lift)
     TWeakObjectPtr<ASCVehicle> Weak = V;
     Lift.Host.PlayDoor = [Weak](USCRigComponent* Rig, bool bOpen, float Speed) { return Weak.IsValid() && Weak->PlayDoorRig(Rig, bOpen, Speed); };
     Lift.Host.IsDoorOpen = [Weak](const USCRigComponent* Rig) { return Weak.IsValid() && Weak->IsRigOpen(Rig); };
-    // A door whose fenced write is still waiting for its grant counts as moving (WP-N5b): the lift waits for it.
+    Lift.Host.IsDoorKnown = [Weak](const USCRigComponent* Rig) {
+        if (!Weak.IsValid()) return true;
+        const int32 Door = Weak->DoorForRig(Rig);
+        return Door == INDEX_NONE || Weak->IsDoorStateKnown(Door);
+    };
+    // A door whose fenced write is still waiting for its grant counts as moving (WP-N5b).
     Lift.Host.IsDoorMoving = [Weak](const USCRigComponent* Rig) {
-        return Weak.IsValid() && (Weak->IsRigPlaying(Rig) || Weak->IsDoorGrantPending(Weak->DoorForRig(Rig)));
+        if (!Weak.IsValid()) return false;
+        const int32 Door = Weak->DoorForRig(Rig);
+        return Weak->IsDoorPlaying(Door) || Weak->IsDoorGrantPending(Door);
     };
     const int32 LinkInterior = Lift.Interior;
     const int32 LiftId = Lift.Id;
@@ -764,8 +788,9 @@ int32 ASCVehicle::RestoreLifts()
     if (bLiftsOmitted)
     {
         // Saved without its lifts: no controller answers their panels and stops, so those are not offered.
-        LiftPanels.Reset();
-        LiftPoints.Reset();
+        for (auto It = LiftPanels.CreateIterator(); It; ++It)
+            if (!It.Value().bPortSwitch) It.RemoveCurrent();
+        LiftPoints.RemoveAll([](const FSCLiftPoint& Point) { return !Point.Panel.bPortSwitch; });
         for (FSCInteractionInterior& Interior : Interactions.Interiors)
             for (auto& [Id, Endpoint] : Interior.Entities)
                 Endpoint.Lift = Endpoint.LiftOfNode = Endpoint.Stop = INDEX_NONE;
@@ -819,13 +844,94 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
         for (const FSCItemPortLink& L : Entity.ItemPortLinks)
         {
             bool bOpen, bToggle;
-            if (E.DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(L.TargetSlot, bOpen, bToggle) || !bOpen) continue;
+            if (!Entity.IsDoor() || E.DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(L.TargetSlot, bOpen, bToggle) || !bOpen) continue;
             E.DoorRig = V->PortRigs.FindRef(L.TargetPort);
             E.DoorSpeed = 0.f; // the hull door's own
             UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_SHAFT_DOOR entity=%s (%s) port=%s door=%s"), *Entity.EntityId, *Entity.EntityName, *L.TargetPort,
                    E.DoorRig.IsValid() ? *E.DoorRig->OwnerEntity : TEXT("- (no door there)"));
         }
     }
+    // Resolve hull item ports once, where the placed rig and the interior's existing endpoints are both available.
+    // The synthetic destination ids cannot collide with the native SOC entity GUIDs.
+    auto BindPorts = [&](const FString& Id, const TArray<FSCItemPortLink>& Links) {
+        TSet<FName> BoundSlots;
+        for (const FSCItemPortLink& L : Links)
+        {
+            bool bOpen, bToggle;
+            USCRigComponent* Rig = V->PortRigs.FindRef(L.TargetPort).Get();
+            if (!Rig || L.SourceSlot.IsNone() || !FSCInteractionNetwork::DoorVerb(L.TargetSlot, bOpen, bToggle))
+            {
+                UE_LOG(LogSCLiftLinks, Warning, TEXT("SWITCH_PORT source=%s slot=%s port=%s target_slot=%s unresolved=%s"),
+                       *Id, *L.SourceSlot.ToString(), *L.TargetPort, *L.TargetSlot.ToString(),
+                       Rig ? TEXT("interaction") : TEXT("port rig"));
+                continue;
+            }
+
+            const FString TargetId = FString(PortEndpointPrefix) + L.TargetPort;
+            FSCInteractionNetwork::FEndpoint& Target = V->Interactions.At(InteriorIndex, TargetId);
+            Target.DoorRig = Rig;
+            Target.DoorSpeed = 0.f;
+            Target.Name = Rig->OwnerEntity;
+            FSCInteractionNetwork::FEndpoint& Source = V->Interactions.At(InteriorIndex, Id);
+            if (!Source.Links.ContainsByPredicate([&](const FSCInteractionLink& Existing) {
+                if (Existing.SourceSlot != L.SourceSlot) return false;
+                const FSCInteractionNetwork::FEndpoint* End = V->Interactions.Find(InteriorIndex, Existing.TargetEntityId);
+                bool bExistingOpen, bExistingToggle;
+                return End && End->DoorRig.Get() == Rig &&
+                    FSCInteractionNetwork::DoorVerb(Existing.TargetSlot, bExistingOpen, bExistingToggle) &&
+                    bExistingToggle == bToggle && (bToggle || bExistingOpen == bOpen);
+            }))
+                Source.Links.Add({L.SourceSlot, TargetId, L.TargetSlot});
+            Source.bForwardsPortLinks = true;
+            BoundSlots.Add(L.SourceSlot);
+        }
+        return BoundSlots;
+    };
+    auto PortSwitch = [&](const FString& Id, const FString& Label) {
+        ASCVehicle::FLiftPanel Panel;
+        Panel.EntityId = Id;
+        Panel.Interior = InteriorIndex;
+        Panel.Label = Label;
+        Panel.bPortSwitch = true;
+        return Panel;
+    };
+    for (const FSCSceneInstance& P : Interior.Placements)
+    {
+        if (P.EntityId.IsEmpty() || P.Door.bValid || P.ItemPortLinks.IsEmpty()) continue;
+        const TSet<FName> Slots = BindPorts(P.EntityId, P.ItemPortLinks);
+        if (Slots.IsEmpty()) continue;
+        const FSCLiftBuildPart* Part = Parts.Find(P.EntityId);
+        if (!Part || !Part->Anchor || V->DoorControls.Contains(Part->Anchor)) continue;
+        ASCVehicle::FLiftPanel Panel = PortSwitch(P.EntityId, P.SocEntityName);
+        for (const FSCInteractionPoint& Point : P.InteractionPoints)
+            for (const FSCPointInteraction& Choice : Point.Interactions)
+                if (Slots.Contains(Choice.Name) && !Panel.Choices.ContainsByPredicate([&](const FSCPointInteraction& C) { return C.Name == Choice.Name; }))
+                    Panel.Choices.Add(Choice);
+        if (!Panel.Choices.IsEmpty()) V->LiftPanels.Add(Part->Anchor, MoveTemp(Panel));
+    }
+    auto HelperPlace = [&](const FSCInteractionPoint& Point, const FMatrix& Entity) {
+        return Container->GetComponentTransform().TransformPosition(
+            FSCMeshes::InstanceTransform(Point.HelperTransform * Entity, FMatrix::Identity, bHelper, FSCMeshes::InCryFrame(TEXT("cryengine_z_up"), bHelper)).GetOrigin());
+    };
+    for (const FSCInteriorEntity& Entity : Interior.Entities)
+    {
+        if (Entity.IsDoor() || Entity.ItemPortLinks.IsEmpty()) continue;
+        const TSet<FName> Slots = BindPorts(Entity.EntityId, Entity.ItemPortLinks);
+        if (Slots.IsEmpty()) continue;
+        for (const FSCInteractionPoint& Point : Entity.InteractionPoints)
+        {
+            if (!(Point.Radius > 0) || (!Point.bHasHelperTransform && !Point.HelperName.IsEmpty())) continue;
+            FSCLiftPoint P;
+            P.Panel = PortSwitch(Entity.EntityId, Entity.EntityName);
+            P.Panel.Choices = Point.Interactions.FilterByPredicate([&](const FSCPointInteraction& C) { return Slots.Contains(C.Name); });
+            if (P.Panel.Choices.IsEmpty()) continue;
+            P.Local = V->GetActorTransform().InverseTransformPosition(HelperPlace(Point, Entity.LocalMatrix));
+            P.RadiusCm = Point.Radius * 100.f;
+            P.ViewAngleLimit = Point.ViewAngleLimit.Get(0.f);
+            V->LiftPoints.Add(MoveTemp(P));
+        }
+    }
+
     auto PlacementOf = [&](const FString& Id) { return Interior.Placements.FindByPredicate([&](const FSCSceneInstance& P) { return P.EntityId == Id; }); };
     auto Door = [&](const FString& Id) -> TOptional<FSCLiftDoor> {
         const FSCSceneInstance* P = PlacementOf(Id);
@@ -986,10 +1092,6 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
             V->LiftPoints.Add(MoveTemp(P));
             ++Points;
         };
-        auto HelperPlace = [&](const FSCInteractionPoint& Point, const FMatrix& Entity) {
-            return Container->GetComponentTransform().TransformPosition(
-                FSCMeshes::InstanceTransform(Point.HelperTransform * Entity, FMatrix::Identity, bHelper, FSCMeshes::InCryFrame(TEXT("cryengine_z_up"), bHelper)).GetOrigin());
-        };
         auto HasPoints = [&](const FString& EntityId) {
             return V->LiftPoints.ContainsByPredicate([&](const FSCLiftPoint& P) { return P.Panel.Interior == InteriorIndex && P.Panel.EntityId == EntityId; });
         };
@@ -1015,6 +1117,13 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
                 for (const FSCPointInteraction& I : Point.Interactions)
                     if (P.InteractionLinks.ContainsByPredicate([&](const FSCInteractionLink& L) { return L.SourceSlot == I.Name; })) Panel.Choices.Add(I);
             if (Panel.Choices.IsEmpty()) continue;
+            if (const ASCVehicle::FLiftPanel* Switch = V->LiftPanels.Find(Part->Anchor); Switch && Switch->bPortSwitch)
+            {
+                Panel.bPortSwitch = true;
+                for (const FSCPointInteraction& Choice : Switch->Choices)
+                    if (!Panel.Choices.ContainsByPredicate([&](const FSCPointInteraction& C) { return C.Name == Choice.Name; }))
+                        Panel.Choices.Add(Choice);
+            }
             V->LiftPanels.Add(Part->Anchor, MoveTemp(Panel));
             ++Panels;
             // The points of an outside one are places as well: the Starlancer's mesh is a mark of 4 cm half a metre inside, and

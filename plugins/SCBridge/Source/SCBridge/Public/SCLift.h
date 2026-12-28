@@ -145,6 +145,8 @@ struct FSCLiftHost
     TFunction<bool(USCRigComponent*, bool bOpen, float Speed)> PlayDoor;
     /** The door's last played state is Open. */
     TFunction<bool(const USCRigComponent*)> IsDoorOpen;
+    /** The door has a known endpoint or an authored order toward it. Unset means known. */
+    TFunction<bool(const USCRigComponent*)> IsDoorKnown;
     /** The door's clip is still playing. */
     TFunction<bool(const USCRigComponent*)> IsDoorMoving;
     /** Fire an interaction of an entity: its exported interaction links are followed. */
@@ -254,7 +256,8 @@ private:
     void BeginLeg(int32 To);
     void Arrive();
     void MoveTo(double Metres);
-    bool DoorsAt(int32 Stop, bool bOpen); // start the gate and the stop's landing doors
+    bool DoorKnown(const USCRigComponent* Rig) const;
+    bool DoorsAt(int32 Stop, bool bOpen, bool bRetry = false);
     bool DoorsSettled(int32 Stop, bool bOpen) const;
     bool DoorsOpenAt(int32 Stop, FString& OutStuck) const;
     int32 GatewayRetry = INDEX_NONE; // the target whose requests' gateway links were delivered again
@@ -270,6 +273,7 @@ struct SCBRIDGE_API FSCInteractionEndpoint
     UPROPERTY() TArray<FSCInteractionLink> Links;
     UPROPERTY() TWeakObjectPtr<USCRigComponent> DoorRig;
     UPROPERTY() float DoorSpeed = 1.f;
+    UPROPERTY() bool bForwardsPortLinks = false;
     UPROPERTY() int32 Lift = INDEX_NONE; // carriage of lift
     UPROPERTY() int32 LiftOfNode = INDEX_NONE;
     UPROPERTY() int32 Stop = INDEX_NONE;
