@@ -510,9 +510,12 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         for (const auto& Link : ReaderArray(O, TEXT("linked_gateways")))
         {
             const FReaderObject L = Link && Link->Type == EJson::Object ? Link->AsObject() : nullptr;
-            const FSCSeatGateway* Definition = L ? Gateways.Find(FName(*String(L, TEXT("gateway")))) : nullptr;
+            const FName GatewayName(*String(L, TEXT("gateway")));
+            const FSCSeatGateway* Definition = Gateways.Find(GatewayName);
             if (!Definition || Definition->OpenTag.IsNone() || Definition->CloseTag.IsNone())
             {
+                UE_LOG(LogTemp, Display, TEXT("SEAT_GATEWAY_SEQUENCE_UNSUPPORTED entrance=\"%s\" gateway=%s reason=missing_definition_or_tags"),
+                    *Entrance.Name, *GatewayName.ToString());
                 Entrance.bUnsupportedSequence = true;
                 break;
             }
@@ -520,10 +523,17 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
             bool bSync = false, bOneWay = false;
             L->TryGetBoolField(TEXT("sync_to_entrance"), bSync);
             L->TryGetBoolField(TEXT("one_way"), bOneWay);
-            if (bSync || bOneWay || !L->TryGetObjectField(TEXT("open"), Open) || !L->TryGetObjectField(TEXT("close"), Close) ||
-                !String(*Open, TEXT("dependency")).Equals(TEXT("Never"), ESearchCase::IgnoreCase) ||
-                !String(*Close, TEXT("dependency")).Equals(TEXT("Never"), ESearchCase::IgnoreCase))
+            L->TryGetObjectField(TEXT("open"), Open);
+            L->TryGetObjectField(TEXT("close"), Close);
+            const FName OpenDependency(*String(Open ? *Open : nullptr, TEXT("dependency")));
+            const FName CloseDependency(*String(Close ? *Close : nullptr, TEXT("dependency")));
+            // The viewer already waits for every opening gateway before traversing it, in either direction.
+            const bool bOpenDependency = OpenDependency == TEXT("Never") || OpenDependency == TEXT("Enter") ||
+                OpenDependency == TEXT("Exit") || OpenDependency == TEXT("Always");
+            if (bSync || bOneWay || !bOpenDependency || CloseDependency != TEXT("Never"))
             {
+                UE_LOG(LogTemp, Display, TEXT("SEAT_GATEWAY_SEQUENCE_UNSUPPORTED entrance=\"%s\" gateway=%s sync_to_entrance=%d one_way=%d open_dependency=%s close_dependency=%s"),
+                    *Entrance.Name, *GatewayName.ToString(), bSync, bOneWay, *OpenDependency.ToString(), *CloseDependency.ToString());
                 Entrance.bUnsupportedSequence = true;
                 break;
             }

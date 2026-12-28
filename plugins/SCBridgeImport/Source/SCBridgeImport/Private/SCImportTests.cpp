@@ -244,6 +244,41 @@ bool FSCReaderSeats::RunTest(const FString&)
         TestEqual(TEXT("Missing pilot capability leaves role unknown"), int32(Scene.Children[2].Seat->Role), int32(ESCSeatRole::Unknown));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSeatGateway, "SCBridge.Seat.GatewayDependencies",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderSeatGateway::RunTest(const FString&)
+{
+    auto Check = [&](const TCHAR* Open, const TCHAR* Close, bool bSync, bool bOneWay, bool bSupported) {
+        FMemorySource Source;
+        Source.Add(TEXT("scene.json"), *FString::Printf(TEXT(R"({"version":1,"export_kind":"Decomposed",
+            "root_entity":{"entity_name":"Fixture"},"children":[
+            {"entity_name":"Access","source_transform_basis":"gltf_y_up",
+            "seat_access":{"gateways":[{"name":"gate","open":{"fragment_tags":"Open"},"close":{"fragment_tags":"Close"}}],
+            "entrances":[{"name":"boarding","linked_gateways":[{"gateway":"gate","sync_to_entrance":%s,"one_way":%s,
+                "open":{"dependency":"%s","enter_delay":0.25,"exit_delay":0.75},"close":{"dependency":"%s"}}]}]}}]})"),
+            bSync ? TEXT("true") : TEXT("false"), bOneWay ? TEXT("true") : TEXT("false"), Open, Close));
+        FString Error;
+        FSCSceneManifest Scene;
+        if (!TestTrue(TEXT("read the scene"), FSCPackageReader::Read(Source, Scene, Error)) ||
+            !TestEqual(TEXT("one child"), Scene.Children.Num(), 1) ||
+            !TestEqual(TEXT("one entrance"), Scene.Children[0].SeatEntrances.Num(), 1)) return;
+        const FSCSeatEntrance& Entrance = Scene.Children[0].SeatEntrances[0];
+        TestEqual(FString::Printf(TEXT("gateway support: %s/%s sync=%d one-way=%d"), Open, Close, bSync, bOneWay),
+            !Entrance.bUnsupportedSequence, bSupported);
+        if (bSupported && TestEqual(TEXT("one linked gate retained"), Entrance.Gateways.Num(), 1))
+        {
+            TestEqual(TEXT("entry delay"), Entrance.Gateways[0].OpenEnter, 0.25f);
+            TestEqual(TEXT("exit delay"), Entrance.Gateways[0].OpenExit, 0.75f);
+        }
+    };
+    for (const TCHAR* Open : {TEXT("Never"), TEXT("Enter"), TEXT("Exit"), TEXT("Always")})
+        Check(Open, TEXT("Never"), false, false, true);
+    Check(TEXT("Unknown"), TEXT("Never"), false, false, false);
+    Check(TEXT("Never"), TEXT("Always"), false, false, false);
+    Check(TEXT("Never"), TEXT("Never"), true, false, false);
+    Check(TEXT("Never"), TEXT("Never"), false, true, false);
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSparse, "SCBridge.Package.SparseAuthoredMaterialIndices", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderSparse::RunTest(const FString&)
 {

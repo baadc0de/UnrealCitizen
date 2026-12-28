@@ -92,6 +92,12 @@ Each direction's `SeatSkipStates` value independently skips Deploy, Retract, bot
 a `SkipBoth` transition. An occupied seat is recovered through Select if its exit skipped Deploy. A blocked exit that
 deployed the seat first retracts it again.
 
+A linked gateway's opening dependency marks which direction makes its open task an entrance prerequisite:
+`Enter`, `Exit` or `Always` (`StarCitizen.exe` 4.10.201.48085, `sub_1458c2940`). The viewer waits for the
+authored opening delays and open animations before traversal in either direction, including for `Never`. It closes
+behind the player according to the authored close delays and ignore-close flags. Synchronized gateways, one-way
+sequencers and non-`Never` closing dependencies are refused with the entrance, gateway and sequence fields in the log.
+
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
 starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.
