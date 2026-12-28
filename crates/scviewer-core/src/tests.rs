@@ -372,6 +372,9 @@ fn live_clip_catalogue_matches_scene_and_persists() {
                     assert_eq!(entry["sources"].as_array().unwrap().len(), 1);
                 }
                 assert!(fresh.clips.iter().any(|clip| clip.id == "landing_gear_extend" && clip.contributors.len() > 1));
+                assert!(fresh.clips.iter().any(|clip| clip.id == "spin" &&
+                    clip.contributors.iter().any(|owner| owner == "GATS_BallisticGatling_Barrel_S3")),
+                    "the barrel's ItemPort scope keeps it in the attach host's shared clip set");
             }
         }
     }
