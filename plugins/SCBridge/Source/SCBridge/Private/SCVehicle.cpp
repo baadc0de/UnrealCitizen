@@ -521,6 +521,16 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
     for (const FSCClipFragment& F : ClipCatalog->SoundOnlyFragments)
         if (MatchesFragmentOrder(F, Fragment, Tag) && (!Target || PlaysFragmentOn({}, F.Contexts, F.Owner, Target)))
             OptionOf(F, true);
+    int32 OppositeDoorClip = INDEX_NONE;
+    const FSCDoorRecord* DoorRecord = Target ? DoorRecords.Find(Target) : nullptr;
+    if (DoorRecord && DoorRecord->Door.bValid && Options.Num() == 1 && Options[0].Clips.Num() == 1 && !Options[0].Scopes.IsEmpty())
+        if (const FSCDoorInteraction* Door = Doors.FindByPredicate([&](const FSCDoorInteraction& D) {
+                return D.Rig.Get() == Target && D.Fragment == Fragment && !D.bReverseClose && (D.OpenTag == Tag || D.CloseTag == Tag);
+            }))
+        {
+            const TArray<int32> Opposite = EligibleFragmentClips(Fragment, Tag == Door->OpenTag ? Door->CloseTag : Door->OpenTag, Target);
+            if (Opposite.Num() == 1) OppositeDoorClip = Opposite[0];
+        }
     // Weighted alternatives compete for scopes; disjoint scope groups can run together.
     // A reproducible actor-local random stream makes option selection testable.
     bool Found = false;
@@ -630,6 +640,17 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
             Count(Spans.Add(Index, Span));
             // Held at the start or the end of play: a fragment that plays its clip backwards (speed < 0) ends at frame 0.
             Found |= StartClip(Index, Speed, bHold, (Start == ESCFragmentStart::HoldLast) == (Speed >= 0), Selected.Scopes, Target, From, Selected.Contexts);
+        }
+        // A door action replacing the same scopes leaves missing channels at bind, as the client's full animation
+        // sampler does (StarCitizen.exe 4.10.201.48085 sub_146b190b0). Keep the old pose until CurrentPose has sampled it.
+        if (Found && OppositeDoorClip != INDEX_NONE && HeldPlayback.RemoveAll([&](const FSCClipPlayback& P) {
+                return P.Order <= OrderBefore && P.Clip == OppositeDoorClip && P.TargetRig.Get() == Target && !P.bPreview &&
+                       !P.Scopes.ContainsByPredicate([&](FName S) { return !Selected.Scopes.Contains(S); }) &&
+                       !Selected.Scopes.ContainsByPredicate([&](FName S) { return !P.Scopes.Contains(S); });
+            }))
+        {
+            MarkDirty(OppositeDoorClip);
+            EvaluateClips();
         }
         // An order repeated (a door sensor's) goes on with the sounds that it has, and one for the pose it shows already has none.
         const bool bSoundOnly = Indices.IsEmpty();
