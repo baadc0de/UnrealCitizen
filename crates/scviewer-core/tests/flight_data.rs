@@ -3,7 +3,7 @@
 //! (`quantumFuelRequirement`, the consumption delta, `jumpRange`). Per port, an independent reimplementation of N3's
 //! Appendix A join (vehicle XML thruster ports → default loadout → `SCItemThrusterParams`) must give the section's
 //! thrusters port for port. Vectors are checked in the pack frame (record `(x, y, z)` stored as `(y, x, z)`).
-use scviewer_core::flight_data::flight;
+use scviewer_core::flight_data::{flight, join};
 use std::collections::BTreeMap;
 use uc_pack::flight::{Direction, Flight};
 
@@ -351,6 +351,20 @@ fn variants_have_their_own_mass_and_thrusters() {
     let f = flight(&session, "MISC_Freelancer_MAX").unwrap();
     assert_eq!(f.mass_g as u64, grams(root.attribute("mass").unwrap()));
     per_port(&f, &appendix_a(&session, "MISC_Freelancer_MAX", Some(&format!("{folder}/{patch}"))));
+}
+
+/// Every vehicle of the viewer's catalogue joins to its items, whatever else their records hold (the Corsair's own record
+/// and the Idris's turret cover cannot be read whole), also one whose loadout names an item that the game does not have
+/// (the Javelin).
+#[test]
+#[ignore = "reads the installed LIVE archive"]
+fn every_vehicle_of_the_catalogue_joins() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/f2");
+    let session = scviewer_core::Session::open(None, Some(&out.join("cache"))).unwrap();
+    let vehicles = session.viewer_catalog().unwrap().vehicles;
+    let failed: Vec<String> = vehicles.iter().filter_map(|v| join(&session, &v.id).err().map(|e| format!("{e:#}"))).collect();
+    assert!(vehicles.len() > 200, "{} vehicles", vehicles.len());
+    assert!(failed.is_empty(), "{} of {}:\n{}", failed.len(), vehicles.len(), failed.join("\n"));
 }
 
 #[test]
