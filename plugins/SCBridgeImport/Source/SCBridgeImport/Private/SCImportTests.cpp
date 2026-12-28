@@ -1,16 +1,20 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "HAL/IConsoleManager.h"
 #include "SCMeshes.h"
 #include "SCPackageSource.h"
 #include "SCPackageReader.h"
 #include "SCMeshImporter.h"
 #include "SCAnimImporter.h"
 #include "StaticMeshAttributes.h"
+#include "UObject/Package.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Base64.h"
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
 #include "SCImporter.h"
 #include "SCImportJob.h"
+#include "SCProjectorCollisionSlots.h"
 #include "SCProcessedCache.h"
 #include "SCInstancing.h"
 #include "Engine/Engine.h"
@@ -22,10 +26,23 @@
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/DecalComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "MaterialShared.h"
+#include "RenderingThread.h"
+#include "RHI.h"
+#if WITH_EDITOR
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionAppendVector.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionSubstrate.h"
+#include "Materials/MaterialExpressionSubstrateEngineTypes.h"
+#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#endif
 #include "StaticMeshResources.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -123,7 +140,212 @@ FMemorySource MixedMaterials()
     return Source;
 }
 
+FMemorySource ProjectedDecalPackage()
+{
+    auto Source = Triangle();
+    Source.Add(TEXT("scene.json"), TEXT(R"({
+        "version":2,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture","mesh_asset":"triangle.glb"},
+        "interiors":[{"name":"Room","container_transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[1,2,3,1]],
+        "projectors":[
+            {"authored":{"position":[2,3,4],"rotation_xyzw":[0,0,0.7071067811865475,0.7071067811865475]},
+             "source_to_container_transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[10,20,30,1]],
+             "projection_box":{"half_extent":0.75,"evidence":"authoring_frame"},"material_sidecar":"projected.json"},
+            {"authored":{"position":[2,3,4],"rotation_xyzw":[0,0,0,1]},"projection_box":null,"material_sidecar":"unused.json"}
+        ]}]})"));
+    Source.Add(TEXT("projected.json"), TEXT(R"({"version":2,"submaterials":[{
+        "submaterial_name":"Fixture","shader_family":"Decal","shader":"Decal",
+        "decoded_feature_flags":{"tokens":["NORMAL_MAP"]},
+        "authored_attributes":[{"name":"Diffuse","value":"1,1,1"},{"name":"Opacity","value":"0.88999999"},
+                               {"name":"Shininess","value":"255"},{"name":"StringGenMask","value":"%NORMAL_MAP"}],
+        "public_params":{"AlphaFalloff":2,"AngleFadeThreshold":0.55000001,"ColorBlendFactor":1,
+                         "NormalBlendFactor":1,"GlossySpecularBlendFactor":1},
+        "declared_param_defaults":{"AlbedoBlendMode":[0],"NormalBlendMode":[0],"SpecGlossBlendMode":[0],
+                                   "ObjectTypeCullMask":[0],"IndoorCull":[0]},
+        "texture_slots":[{"role":"base_color","export_path":"pixel.png"},
+                         {"role":"normal_gloss","source_path":"normal.dds","export_path":"pixel.png"}],
+        "derived_textures":[{"role":"roughness","source_path":"normal.dds","export_path":"pixel.png"}]
+    }]})"));
+    FBase64::Decode(TEXT("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="),
+        Source.Files.Add(TEXT("pixel.png")));
+    return Source;
 }
+
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderProjectedDecal, "SCBridge.Reader.ProjectedDecal",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderProjectedDecal::RunTest(const FString&)
+{
+    const auto Source = ProjectedDecalPackage();
+    FSCSceneManifest Scene;
+    FString Error;
+    if (!TestTrue(TEXT("read package"), FSCPackageReader::Read(Source, Scene, Error))) return false;
+    TestEqual(TEXT("the proved projector supplies a material dependency"), Scene.Materials.Num(), 1);
+    if (Scene.Materials.Num() == 1) TestEqual(TEXT("projector sidecar"), Scene.Materials[0].Path, FString(TEXT("projected.json")));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCImportProjectorCollisionSlot, "SCBridge.Import.ProjectorCollisionSlot",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCImportProjectorCollisionSlot::RunTest(const FString&)
+{
+    FSCDerivedMesh Data;
+    Data.MaterialNames = {TEXT("Glass"), TEXT("Metal")};
+    Data.bHasGeometry = true;
+    Data.bEnableNanite = false;
+    Data.bHasTangents = true;
+    auto& Mesh = Data.Description;
+    FStaticMeshAttributes Attributes(Mesh);
+    Attributes.Register();
+    Attributes.GetVertexInstanceUVs().SetNumChannels(1);
+    const FPolygonGroupID Groups[] = {Mesh.CreatePolygonGroup(), Mesh.CreatePolygonGroup()};
+    for (int32 Face = 0; Face < 4; ++Face)
+    {
+        TArray<FVertexInstanceID> Corners;
+        for (const FVector3f Offset : {FVector3f(0, -50, -50), FVector3f(0, 0, 50), FVector3f(0, 50, -50)})
+        {
+            const FVertexID Vertex = Mesh.CreateVertex();
+            Attributes.GetVertexPositions()[Vertex] = Offset + FVector3f(0, Face * 200.f, 0);
+            const auto Corner = Mesh.CreateVertexInstance(Vertex);
+            Corners.Add(Corner);
+            Attributes.GetVertexInstanceNormals()[Corner] = FVector3f(-1, 0, 0);
+            Attributes.GetVertexInstanceTangents()[Corner] = FVector3f(0, 1, 0);
+            Attributes.GetVertexInstanceBinormalSigns()[Corner] = 1.f;
+        }
+        Mesh.CreateTriangle(Groups[Face % 2], Corners);
+    }
+    FString Error;
+    if (!TestTrue(*Error, FSCMeshes::DeriveCollision(Data, Error))) return false;
+    FSCDerivedMesh Glass;
+    FSCMeshes::SplitTranslucent(Data, {0}, Glass);
+    TestEqual(TEXT("only two triangles are displayed"), Mesh.Triangles().Num(), 2);
+    FSCMeshBuildStats Stats;
+    UStaticMesh* Display = FSCMeshes::Instantiate(Data, GetTransientPackage(), NAME_None, true, nullptr, Stats, Error, true);
+    if (!TestNotNull(*Error, Display)) return false;
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Owner = World->SpawnActor<AActor>();
+    auto* Surface = NewObject<UInstancedStaticMeshComponent>(Owner);
+    Owner->AddInstanceComponent(Surface);
+    Owner->SetRootComponent(Surface);
+    Surface->SetStaticMesh(Display);
+    Surface->SetCollisionProfileName(TEXT("BlockAll"));
+    UMaterialInterface* Metal = UMaterialInstanceDynamic::Create(UMaterial::GetDefaultMaterial(MD_Surface), Owner);
+    Surface->SetMaterial(1, Metal);
+    Surface->AddInstance(FTransform::Identity);
+    Surface->RegisterComponent();
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(SCProjectorCollisionSlotTest), true);
+    Query.bReturnFaceIndex = true;
+    FHitResult Hit;
+    if (!TestTrue(TEXT("the projector centre hits the second metal triangle"),
+        World->LineTraceSingleByChannel(Hit, FVector(-100, 600, 0), FVector(100, 600, 0), ECC_Visibility, Query))) return false;
+    TestEqual(TEXT("the hit carries the source face ID"), Hit.FaceIndex, 3);
+    int32 Section = INDEX_NONE;
+    TestTrue(TEXT("the old render-section lookup misses this collision face"),
+        Surface->GetMaterialFromCollisionFaceIndex(Hit.FaceIndex, Section) != Metal);
+    FSCProjectorCollisionSlots Slots;
+    TestEqual(TEXT("the collision material selects the instance's metal slot"), Slots.FindMaterial(Hit), Metal);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCImportProjectedDecal, "SCBridge.Import.ProjectedDecal",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCImportProjectedDecal::RunTest(const FString&)
+{
+    auto Source = ProjectedDecalPackage();
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { FSCImporter::Unload(World); World->DestroyWorld(false); };
+    FSCImportOptions Options;
+    Options.World = World;
+    Options.bBuildCollision = false;
+    FSCImportResult Result;
+    if (!TestTrue(TEXT("import package"), FSCImporter::Import(Source, Options, Result)) || !Result.Vehicle.IsValid()) return false;
+    ASCVehicle* Vehicle = Result.Vehicle.Get();
+    TArray<UDecalComponent*> Decals;
+    Vehicle->GetComponents(Decals);
+    if (!TestEqual(TEXT("only the proved projector becomes a decal"), Decals.Num(), 1)) return false;
+    if (!TestEqual(TEXT("interior anchor count"), Vehicle->InteriorAnchors.Num(), 1)) return false;
+    UDecalComponent* Decal = Decals[0];
+    UMaterialInterface* Material = Decal->GetDecalMaterial();
+    if (!TestNotNull(TEXT("decal material"), Material)) return false;
+    const auto ShowInterior = [World](const TCHAR* Command)
+    {
+        IConsoleManager::Get().ProcessUserConsoleInput(Command, *GLog, World);
+    };
+    ShowInterior(TEXT("sc.Interior.Show * 0"));
+    TestFalse(TEXT("hiding the interior hides its projector"), Decal->GetVisibleFlag());
+    ShowInterior(TEXT("sc.Interior.Show * 1"));
+    TestTrue(TEXT("showing the interior restores its projector"), Decal->GetVisibleFlag());
+    auto* Assembly = World->SpawnActor<ASCVehicle>();
+    if (!TestNotNull(TEXT("assembly fixture"), Assembly)) return false;
+    Assembly->BeginAssembly();
+    Assembly->InteriorAnchors.Add(Assembly->GetRootComponent());
+    ShowInterior(TEXT("sc.Interior.Show * 0"));
+    TestTrue(TEXT("a matching assembly refuses the command before any interior is hidden"), Decal->GetVisibleFlag());
+    TArray<UDecalComponent*> RevealControls;
+    UMaterialInterface* ControlMaterials[] = {Material, UMaterial::GetDefaultMaterial(MD_DeferredDecal)};
+    for (UMaterialInterface* ControlMaterial : ControlMaterials)
+    {
+        auto* Control = NewObject<UDecalComponent>(Assembly);
+        Assembly->AddInstanceComponent(Control);
+        Control->SetupAttachment(Assembly->GetRootComponent());
+        Control->SetDecalMaterial(ControlMaterial);
+        Control->RegisterComponent();
+        TestFalse(TEXT("a decal registered under a hidden actor cannot render"), Control->ShouldRender());
+        RevealControls.Add(Control);
+    }
+    Assembly->EndAssembly(false);
+    TestTrue(TEXT("the reveal schedules decals even when there are no meshes"), Assembly->IsAppearing());
+    if (!GUsingNullRHI)
+    {
+        Assembly->Tick(0.f);
+        World->SendAllEndOfFrameUpdates();
+        FlushRenderingCommands();
+        TestNotNull(TEXT("the projected material's decal enters the scene after reveal"), RevealControls[0]->GetSceneData().SceneProxy);
+        TestNotNull(TEXT("the engine material's decal enters the scene after reveal"), RevealControls[1]->GetSceneData().SceneProxy);
+        AddInfo(TEXT("Checked the projected and default decal proxies with an active renderer"));
+    }
+    TestEqual(TEXT("directly attached to the interior"), Decal->GetAttachParent(), Vehicle->InteriorAnchors[0].Get());
+    TestTrue(TEXT("both translation frames in centimetres"), Decal->GetComponentLocation().Equals(FVector(2500, 1300, 3700)));
+    TestTrue(TEXT("cube half extents in centimetres"), Decal->DecalSize.Equals(FVector(75)));
+    TestTrue(TEXT("SC +Z is opposite decal X"), Decal->GetForwardVector().Equals(-FVector::UpVector));
+    TestTrue(TEXT("U follows rotated SC +X"), Decal->GetUpVector().Equals(FVector::ForwardVector));
+    TestTrue(TEXT("V follows rotated SC -Y"), Decal->GetRightVector().Equals(FVector::RightVector));
+    TestEqual(TEXT("first projected decal's sort order"), Decal->SortOrder, 1);
+    Vehicle->InteriorAnchors[0]->AddLocalOffset(FVector(100, 0, 0));
+    TestTrue(TEXT("projector follows its moving interior"), Decal->GetComponentLocation().Equals(FVector(2600, 1300, 3700)));
+    Vehicle->AddActorWorldOffset(FVector(0, 0, 100));
+    TestTrue(TEXT("projector moves with vehicle"), Decal->GetComponentLocation().Equals(FVector(2600, 1300, 3800)));
+    const UMaterial* Master = Material->GetMaterial();
+    TestEqual(TEXT("oil material uses one colour, normal and gloss pass"), Master->GetFName(), FName(TEXT("M_SC_ProjectedDecal_7")));
+    TestEqual(TEXT("decal uses a deferred master"), int32(Master->MaterialDomain), int32(MD_DeferredDecal));
+    float Opacity = 0;
+    TestTrue(TEXT("the oil material retains its authored opacity"),
+        Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Opacity")), Opacity) && FMath::IsNearlyEqual(Opacity, 0.88999999f));
+#if WITH_EDITOR
+    const auto* Front = Cast<UMaterialExpressionSubstrateConvertToDecal>(Master->GetEditorOnlyData()->FrontMaterial.Expression);
+    if (!TestNotNull(TEXT("the gloss master outputs a Substrate decal"), Front)) return false;
+    const auto* Correction = Cast<UMaterialExpressionSubstrateMetallicCorrection>(Front->DecalMaterial.Expression);
+    if (!TestNotNull(TEXT("the decal preserves its metallic through Substrate conversion"), Correction)) return false;
+    const auto* Shading = Cast<UMaterialExpressionSubstrateShadingModels>(Correction->A.Expression);
+    if (!TestNotNull(TEXT("the decal uses legacy DBuffer channels"), Shading)) return false;
+    TestTrue(TEXT("shading and correction use the same receiver metallic input"),
+        Shading->Metallic.IsConnected() && Shading->Metallic.Expression == Correction->Metallic.Expression);
+    const auto* Normal = Cast<UMaterialExpressionAppendVector>(Shading->Normal.Expression);
+    if (!TestNotNull(TEXT("projected normal is assembled from DDNA channels"), Normal)) return false;
+    const auto* UV = Cast<UMaterialExpressionAppendVector>(Normal->A.Expression);
+    if (!TestNotNull(TEXT("projected normal assembles U and V"), UV)) return false;
+    const auto* NegativeGreen = Cast<UMaterialExpressionMultiply>(UV->A.Expression);
+    if (!TestNotNull(TEXT("U undoes the upload's green inversion"), NegativeGreen)) return false;
+    const auto* Sample = Cast<UMaterialExpressionTextureSampleParameter2D>(UV->B.Expression);
+    const auto* Sign = Cast<UMaterialExpressionConstant>(NegativeGreen->B.Expression);
+    TestTrue(TEXT("V reads red from the DDNA sampler"), Sample && Sample->ParameterName == TEXT("NormalGlossMap") && UV->B.MaskR);
+    TestTrue(TEXT("U reads negative green from the same sampler"), Sample && NegativeGreen->A.Expression == Sample
+        && NegativeGreen->A.MaskG && Sign && Sign->R == -1.0f);
+    TestTrue(TEXT("Z keeps the reconstructed blue component"), Sample && Normal->B.Expression == Sample && Normal->B.MaskB);
+#endif
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderLightStyleFormats, "SCBridge.Reader.LightStyleFormats",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderLightStyleFormats::RunTest(const FString&)
@@ -187,6 +409,30 @@ bool FSCReaderFragmentCharacters::RunTest(const FString&)
     TestTrue(TEXT("A fragment without scopes stays, for every rig"), Clip.Fragments[2].Scopes.IsEmpty() && Clip.Fragments[2].Contexts.IsEmpty());
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderItemClip, "SCBridge.Rig.ItemClipReceiver",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderItemClip::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture","animations":[
+        {"name":"item_left__release","sidecar":"left.json"}]}})"));
+    Source.Add(TEXT("left.json"), TEXT(R"({"name":"item_left__release","owner_entity":"Rack","display_name":"Rack - Release [left]",
+        "receiver_port_paths":[["wing","left"]],"fps":30,"frame_count":30,"bones":{},"fragments":[
+        {"fragment":"Rack","animations":[{"name":"item_left__release","speed":-0.5}]}]})"));
+    FSCSceneManifest Scene;
+    FString Error;
+    if (!TestTrue(TEXT("Read the scene"), FSCPackageReader::Read(Source, Scene, Error)) ||
+        !TestEqual(TEXT("One clip"), Scene.Clips.Num(), 1)) return false;
+    FSCImportedClip Clip;
+    TSharedPtr<FJsonObject> Json;
+    if (!TestTrue(TEXT("Read the sidecar"), FSCAnimImporter::Read(Source, Scene.Clips[0], TEXT("Fixture"), Clip, Json, Error))) return false;
+    TestEqual(TEXT("The clip keeps its own animation id"), Clip.Id, FName(TEXT("item_left__release")));
+    TestEqual(TEXT("The rack owns the clip"), Clip.Owner, FString(TEXT("Rack")));
+    TestTrue(TEXT("The nested receiver is kept"), Clip.ReceiverPorts == TArray<FString>{TEXT("wing/left")});
+    if (TestEqual(TEXT("The item's fragment is kept"), Clip.Fragments.Num(), 1))
+        TestEqual(TEXT("The namespaced id finds its authored speed"), Clip.Fragments[0].Speed, -0.5f);
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSoundOnlyFragment, "SCBridge.Reader.SoundOnlyFragment",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderSoundOnlyFragment::RunTest(const FString&)
@@ -232,6 +478,7 @@ bool FSCReaderSeats::RunTest(const FString&)
           {"entity_name":"FixtureSeat","source_transform_basis":"gltf_y_up","port_path":["owner","seat"],
            "seat":{"attachment":{"type":"Host","bone":"sitting"},"can_drive":false,"min_yaw":-30.0,
                    "dashboard":{"port":"panel"},"usable":{"validate_exit":true},
+                   "actor_iks":[{"limb":"TestLeg","bone":"floor_socket"},{"limb":"Invalid"}],
                    "user_fragments":[{"state":"Select","look_layer":false,"query_frag_tags":["control","Select"],
                      "layers":[{"layer":0,"animation":"fixture_clip","speed":1.0}],
                      "procedurals":[{"type":"PositionAdjust","blend":0.4}]},
@@ -247,12 +494,17 @@ bool FSCReaderSeats::RunTest(const FString&)
                "open":{"dependency":"Never","enter_delay":0.25},"close":{"dependency":"Never"}}],
              "enter":{"interaction":"press","fragment_tags":"Back","skip_state":"SkipDeploy"},
              "exit":{"interior":true,"attachment":{"type":"Host","bone":"sitting"}}}]}},
-          {"entity_name":"Unknown","source_transform_basis":"gltf_y_up","seat":{"attachment":{"bone":"unknown"}}}
+          {"entity_name":"Unknown","source_transform_basis":"gltf_y_up","seat":{"attachment":{"bone":"unknown"}}},
+          {"entity_name":"FixtureDash","source_transform_basis":"gltf_y_up","port_path":["owner","panel"],
+           "actor_iks":[{"limb":"TestLeg","bone":"pedal_socket","blend_time":0.25,"align_end_effector":false,"is_foot":true}],
+           "seat_joint_controls":[{"joint":"pedal","variable":"VehiclePower","axis":0,"rotation":true,
+             "from_start":0,"from_end":1,"to_start":0,"to_end":-30,"minimum":-1,"maximum":1,
+             "default":0,"interpolation":"Linear","time":0.5}]}
         ]})"));
     FSCSceneManifest Scene;
     FString Error;
     if (!TestTrue(TEXT("Read seat manifest"), FSCPackageReader::Read(Source, Scene, Error)) ||
-        !TestEqual(TEXT("All fixtures are kept"), Scene.Children.Num(), 3)) return false;
+        !TestEqual(TEXT("All fixtures are kept"), Scene.Children.Num(), 4)) return false;
     const auto& Seat = Scene.Children[0].Seat;
     if (!TestTrue(TEXT("Seat metadata is present"), Seat.IsSet())) return false;
     TestEqual(TEXT("A flight-observer seat is Crew"), int32(Seat->Role), int32(ESCSeatRole::Crew));
@@ -266,6 +518,26 @@ bool FSCReaderSeats::RunTest(const FString&)
         TestFalse(TEXT("The one with a clip plays it"), Seat->Actions[0].PlaysNothing());
         TestEqual(TEXT("Action clip"), Seat->Actions[0].Animation, FName(TEXT("fixture_clip")));
         TestEqual(TEXT("PositionAdjust blend"), Seat->Actions[0].PositionAdjust, 0.4f);
+    }
+    const auto& SeatIK = Scene.Children[0].SeatActorIKs;
+    if (TestEqual(TEXT("The old seat exports one complete binding"), SeatIK.Num(), 1))
+    {
+        TestEqual(TEXT("Legacy seat target"), SeatIK[0].Bone, FName(TEXT("floor_socket")));
+        TestTrue(TEXT("Legacy target aligns the end effector"), SeatIK[0].bAlignEndEffector);
+        TestFalse(TEXT("Legacy target has no foot classification"), SeatIK[0].bFoot);
+    }
+    const auto& Dash = Scene.Children[3];
+    if (TestEqual(TEXT("The dashboard owns a binding"), Dash.SeatActorIKs.Num(), 1))
+    {
+        TestEqual(TEXT("Dashboard target"), Dash.SeatActorIKs[0].Bone, FName(TEXT("pedal_socket")));
+        TestEqual(TEXT("Authored blend time"), Dash.SeatActorIKs[0].BlendTime, 0.25f);
+        TestFalse(TEXT("Position-only target"), Dash.SeatActorIKs[0].bAlignEndEffector);
+        TestTrue(TEXT("The dashboard target is a foot"), Dash.SeatActorIKs[0].bFoot);
+    }
+    if (TestEqual(TEXT("The dashboard owns a pedal curve"), Dash.SeatJointControls.Num(), 1))
+    {
+        TestEqual(TEXT("Input variable"), Dash.SeatJointControls[0].Variable, FName(TEXT("VehiclePower")));
+        TestEqual(TEXT("Authored rotation"), Dash.SeatJointControls[0].ToEnd, -30.f);
     }
     const auto& Access = Scene.Children[1];
     if (TestEqual(TEXT("One seat access path"), Access.SeatEntrances.Num(), 1))

@@ -59,6 +59,51 @@ bool Vector3(const FReaderObject& O, const TCHAR* Field, FVector& Out)
     return true;
 }
 
+bool ReadProjector(const FReaderObject& O, FSCProjectedDecal& Out, FString& Error)
+{
+    const FReaderObject* Box;
+    const FReaderObject* Authored;
+    if (!O || !O->TryGetObjectField(TEXT("projection_box"), Box) ||
+        !(*Box)->TryGetNumberField(TEXT("half_extent"), Out.HalfExtentM) ||
+        !FMath::IsFinite(Out.HalfExtentM * 100.0) || Out.HalfExtentM <= 0.0 ||
+        !O->TryGetObjectField(TEXT("authored"), Authored))
+    {
+        Error = TEXT("Projector has no proved box");
+        return false;
+    }
+    if (!FSCPackageSource::Normalize(String(O, TEXT("material_sidecar")), Out.MaterialSidecar))
+    {
+        Error = TEXT("Projector has no safe material sidecar");
+        return false;
+    }
+    FVector Position;
+    const auto& Q = ReaderArray(*Authored, TEXT("rotation_xyzw"));
+    FQuat Rotation;
+    if (!Vector3(*Authored, TEXT("position"), Position) || Q.Num() != 4 ||
+        !Q[0]->TryGetNumber(Rotation.X) || !Q[1]->TryGetNumber(Rotation.Y) ||
+        !Q[2]->TryGetNumber(Rotation.Z) || !Q[3]->TryGetNumber(Rotation.W) ||
+        !FMath::IsFinite(Rotation.SizeSquared()) || Rotation.SizeSquared() < UE_SMALL_NUMBER)
+    {
+        Error = TEXT("Invalid projector pose");
+        return false;
+    }
+    FMatrix Delta;
+    if (!O->HasField(TEXT("source_to_container_transform")) ||
+        !Matrix(O, TEXT("source_to_container_transform"), Delta, Error))
+    {
+        if (Error.IsEmpty()) Error = TEXT("Missing projector placement frame");
+        return false;
+    }
+    Rotation.Normalize();
+    Out.LocalMatrix = FTransform(Rotation, Position).ToMatrixNoScale() * Delta;
+    if (Out.LocalMatrix.ContainsNaN() || FMath::IsNearlyZero(Out.LocalMatrix.Determinant()))
+    {
+        Error = TEXT("Invalid projector placement frame");
+        return false;
+    }
+    return true;
+}
+
 void ReadThrusters(const FReaderObject& O, FSCSceneInstance& Instance)
 {
     const FReaderObject* Data;
@@ -418,12 +463,57 @@ TArray<FSCUsableSlot> UsableSlots(const FReaderObject& O)
     }
     return Out;
 }
+void ReadSeatActorIKs(const FReaderObject& Object, FSCSceneInstance& Instance)
+{
+    for (const auto& Value : ReaderArray(Object, TEXT("actor_iks")))
+    {
+        const FReaderObject IK = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+        if (!IK) continue;
+        FSCSeatActorIK Target;
+        Target.Limb = FName(*String(IK, TEXT("limb")));
+        Target.Bone = FName(*String(IK, TEXT("bone")));
+        if (Target.Limb.IsNone() || Target.Bone.IsNone()) continue;
+        if (float Seconds; IK->TryGetNumberField(TEXT("blend_time"), Seconds) && FMath::IsFinite(Seconds))
+            Target.BlendTime = FMath::Max(0.f, Seconds);
+        IK->TryGetBoolField(TEXT("align_end_effector"), Target.bAlignEndEffector);
+        IK->TryGetBoolField(TEXT("is_foot"), Target.bFoot);
+        Instance.SeatActorIKs.Add(Target);
+    }
+}
+
+void ReadSeatJointControls(const FReaderObject& Object, FSCSceneInstance& Instance)
+{
+    for (const auto& Value : ReaderArray(Object, TEXT("seat_joint_controls")))
+    {
+        const FReaderObject Curve = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+        if (!Curve) continue;
+
+        FSCSeatJointControl Control;
+        Control.Joint = FName(*String(Curve, TEXT("joint")));
+        Control.Variable = FName(*String(Curve, TEXT("variable")));
+        Control.Interpolation = FName(*String(Curve, TEXT("interpolation")));
+        auto Read = [&](const TCHAR* Key, float& Out) { return Curve->TryGetNumberField(Key, Out) && FMath::IsFinite(Out); };
+        if (Control.Joint.IsNone() || Control.Variable.IsNone() || !Curve->TryGetNumberField(TEXT("axis"), Control.Axis) ||
+            Control.Axis < 0 || Control.Axis > 2 || !Curve->TryGetBoolField(TEXT("rotation"), Control.bRotation) ||
+            !Read(TEXT("from_start"), Control.FromStart) || !Read(TEXT("from_end"), Control.FromEnd) ||
+            !Read(TEXT("to_start"), Control.ToStart) || !Read(TEXT("to_end"), Control.ToEnd) ||
+            !Read(TEXT("minimum"), Control.Minimum) || !Read(TEXT("maximum"), Control.Maximum) ||
+            !Read(TEXT("default"), Control.Default) || Control.Maximum < Control.Minimum)
+            continue;
+        Read(TEXT("time"), Control.Time);
+        Instance.SeatJointControls.Add(Control);
+    }
+}
+
 void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
 {
+    ReadSeatActorIKs(Object, Instance);
+    ReadSeatJointControls(Object, Instance);
     const FReaderObject* Data = nullptr;
     if (Object && Object->TryGetObjectField(TEXT("seat"), Data))
     {
         FSCSeatDefinition Seat;
+        ReadSeatActorIKs(*Data, Instance);
         auto Name = [](const FReaderObject& Obj, const TCHAR* Field) { return FName(*String(Obj, Field)); };
         auto Limit = [Data](const TCHAR* Field) -> TOptional<double> {
             double Value = 0;
@@ -885,6 +975,13 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         for (const auto& R : ReaderArray(O, TEXT("room_volumes"))) if (R->Type == EJson::Object) I.RoomVolumeJson.Add(Json(R->AsObject()));
         for (const auto& R : ReaderArray(O, TEXT("audio_spots"))) if (R->Type == EJson::Object) I.AudioSpotJson.Add(Json(R->AsObject()));
         for (const auto& R : ReaderArray(O, TEXT("audio_areas"))) if (R->Type == EJson::Object) I.AudioAreaJson.Add(Json(R->AsObject()));
+        for (const auto& P : ReaderArray(O, TEXT("projectors")))
+        {
+            FSCProjectedDecal Projector;
+            FString Error;
+            if (ReadProjector(Object(P), Projector, Error)) I.Projectors.Add(MoveTemp(Projector));
+            else Warn(I.Container.EntityName, Error);
+        }
         for (const auto& P : ReaderArray(O, TEXT("placements")))
         {
             FSCSceneInstance Placement;
@@ -974,7 +1071,11 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
     TSet<FString> Sidecars;
     auto Collect = [&](const FSCSceneInstance& I) { if (!I.MaterialSidecar.IsEmpty()) Sidecars.Add(I.MaterialSidecar); };
     Collect(Out.Root); for (const auto& I : Out.Children) Collect(I);
-    for (const auto& I : Out.Interiors) for (const auto& P : I.Placements) Collect(P);
+    for (const auto& I : Out.Interiors)
+    {
+        for (const auto& P : I.Placements) Collect(P);
+        for (const FSCProjectedDecal& P : I.Projectors) Sidecars.Add(P.MaterialSidecar);
+    }
     for (const auto& Paint : Out.Paints) if (!Paint.ExteriorSidecar.IsEmpty()) Sidecars.Add(Paint.ExteriorSidecar);
     for (const auto& I : Out.Children) for (const FSCPaintLook& Look : I.PaintLooks) Sidecars.Add(Look.MaterialSidecar);
     TArray<FString> Sorted = Sidecars.Array(); Sorted.Sort();

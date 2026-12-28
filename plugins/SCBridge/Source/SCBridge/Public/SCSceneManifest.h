@@ -225,6 +225,8 @@ struct SCBRIDGE_API FSCSceneInstance
     UPROPERTY() TArray<FSCInteractionPoint> InteractionPoints;
     /** Saved (WP-O1-4b-1b-3): a prepared vehicle's seat routes are made from them (FSCSeatRuntime::Setup). */
     UPROPERTY() TOptional<FSCSeatDefinition> Seat;
+    UPROPERTY() TArray<FSCSeatActorIK> SeatActorIKs;
+    UPROPERTY() TArray<FSCSeatJointControl> SeatJointControls;
     TOptional<FSCLadderDefinition> Ladder;
     UPROPERTY() TArray<FSCSeatEntrance> SeatEntrances;
     /** Cache format 39: interactions forwarded to the items of vehicle ports, and the Sendable interactions with tags. */
@@ -267,6 +269,13 @@ struct SCBRIDGE_API FSCProximitySensor
     float ExitDelay = 0;
     TArray<FString> Links; // entity ids of the doors it drives, in the same container
 };
+/** A proved projector cube, in the container's placement frame (CryEngine metres). */
+struct FSCProjectedDecal
+{
+    FMatrix LocalMatrix = FMatrix::Identity;
+    double HalfExtentM = 0;
+    FString MaterialSidecar;
+};
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCInterior
 {
@@ -278,6 +287,7 @@ struct SCBRIDGE_API FSCInterior
     /** WP-A1: `audio_spots[]` / `audio_areas[]` objects verbatim (container-local CryEngine metres); read by FSCAudioScene. */
     TArray<FString> AudioSpotJson, AudioAreaJson;
     UPROPERTY(BlueprintReadOnly) TArray<FSCSceneInstance> Placements;
+    TArray<FSCProjectedDecal> Projectors;
     TArray<FSCProximitySensor> ProximitySensors;
     /** WP-P5: geometry-less interactive entities (`entities[]`) and lift carriages (`lifts[]`). */
     TArray<FSCInteriorEntity> Entities;

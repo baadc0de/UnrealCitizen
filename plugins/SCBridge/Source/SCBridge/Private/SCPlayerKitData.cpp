@@ -86,13 +86,17 @@ FArchive& operator<<(FArchive& Ar, FSCPoseRig::FTarget& T)
 {
     return Ar << T.Solver << T.Root << T.EndEffector << T.Target << T.Weight;
 }
+FArchive& operator<<(FArchive& Ar, FSCPoseRig::FLimb& L)
+{
+    return Ar << L.Handle << L.Solver << L.Root << L.EndEffector;
+}
 FArchive& operator<<(FArchive& Ar, FSCPoseRig::FGrip& G)
 {
     return Ar << G.WeaponJoint << G.Helpers << G.Targets;
 }
 FArchive& operator<<(FArchive& Ar, FSCPoseRig& R)
 {
-    return Ar << R.DirectionJoint << R.HeadJoints << R.AimLayer << R.AimJoints << R.Targets << R.Grips << R.CarrierJoint;
+    return Ar << R.DirectionJoint << R.HeadJoints << R.AimLayer << R.AimJoints << R.Targets << R.Grips << R.CarrierJoint << R.Limbs;
 }
 FArchive& operator<<(FArchive& Ar, FSCMotionState& S)
 {

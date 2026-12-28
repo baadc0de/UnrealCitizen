@@ -3,6 +3,9 @@
 // prepare incl. collision BVH, game-thread UObject build) -> Materials (worker decode overlapped with meshes,
 // game-thread textures/MIDs) -> Assembling (components, lights, publish).
 #include "SCImportJob.h"
+#include "SCProjectorCollisionSlots.h"
+#include "Chaos/TriangleMeshImplicitObject.h"
+#include "StaticMeshAttributes.h"
 #include "SCSlicedStep.h"
 #include "SCMeshImporter.h"
 #include "SCMeshes.h"
@@ -54,9 +57,43 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "Misc/ScopeExit.h"
 #include "Engine/Texture2D.h"
+#include "Components/DecalComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Animation/AnimSequence.h"
 #include <atomic>
+
+UMaterialInterface* FSCProjectorCollisionSlots::FindMaterial(const FHitResult& Hit)
+{
+    const UPrimitiveComponent* Surface = Hit.GetComponent();
+    if (!Surface) return nullptr;
+    if (Hit.FaceIndex >= 0)
+    {
+        // Static, instanced and per-poly rig receivers share one source trimesh per body.
+        const UBodySetup* Body = Surface->GetPhysicsBodySetup();
+        if (Body && Body->TriMeshGeometries.Num() == 1 && Body->TriMeshGeometries[0])
+        {
+            const auto* Mesh = Body->TriMeshGeometries[0].GetReference();
+            const auto* Slots = SlotsByMesh.Find(Mesh);
+            if (!Slots)
+            {
+                auto& NewSlots = SlotsByMesh.Add(Mesh);
+                const int32 Count = Mesh->Elements().GetNumTriangles();
+                NewSlots.Reserve(Count);
+                for (int32 Face = 0; Face < Count; ++Face)
+                {
+                    // A trace reports the external face ID. Chaos keeps slots in internal BVH order.
+                    const int32 External = Mesh->GetExternalFaceIndexFromInternal(Face);
+                    if (External != INDEX_NONE) NewSlots.Add(External, Mesh->GetMaterialIndex(Face));
+                }
+                Slots = &NewSlots;
+            }
+            // Splits preserve source slots and instancing copies the shared mesh's overrides.
+            if (const uint16* Slot = Slots->Find(Hit.FaceIndex); Slot && *Slot < Surface->GetNumMaterials())
+                if (auto* Material = Surface->GetMaterial(*Slot)) return Material;
+        }
+    }
+    return Surface->GetNumMaterials() == 1 ? Surface->GetMaterial(0) : nullptr;
+}
 
 ISCImporting& SCImportingInstance();
 namespace
@@ -88,6 +125,46 @@ int32 DeriveLookAhead() { return FMath::Clamp(FTaskGraphInterface::Get().GetNumW
 // Fractions of the whole import assigned to each stage, for the progress bar only.
 constexpr float ReadShare = 0.05f, MeshShare = 0.80f, MaterialShare = 0.05f;
 
+// DBuffer C shares coverage across metallic, roughness and specular. Resolve a uniform receiver at the box centre.
+struct FProjectorReceiver
+{
+    float Metallic = -1.f;
+    FLinearColor F0 = FLinearColor::Black;
+
+    bool operator==(const FProjectorReceiver&) const = default;
+    friend uint32 GetTypeHash(const FProjectorReceiver& Receiver)
+    {
+        return HashCombine(GetTypeHash(Receiver.Metallic), GetTypeHash(FVector3f(Receiver.F0.R, Receiver.F0.G, Receiver.F0.B)));
+    }
+};
+
+FProjectorReceiver ProjectorReceiver(const UDecalComponent& Decal, const FCollisionQueryParams& Query, FSCProjectorCollisionSlots& Slots)
+{
+    FProjectorReceiver Receiver;
+    const FTransform& World = Decal.GetComponentTransform();
+    const FVector Axis(Decal.DecalSize.X, 0, 0);
+    FHitResult Hit;
+    if (!Decal.GetWorld()->LineTraceSingleByChannel(Hit, World.TransformPosition(-Axis), World.TransformPosition(Axis), ECC_Visibility, Query))
+        return Receiver;
+    const UPrimitiveComponent* Surface = Hit.GetComponent();
+    if (!Surface || Surface->GetOwner() != Decal.GetOwner() || !Surface->bReceivesDecals ||
+        FVector::DotProduct(Hit.ImpactNormal, Decal.GetForwardVector()) >= 0)
+        return Receiver;
+    const UMaterialInterface* Material = Slots.FindMaterial(Hit);
+    if (!Material) return Receiver;
+    float Metallic;
+    if (Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Metallic")), Metallic))
+    {
+        Receiver.Metallic = FMath::Clamp(Metallic, 0.f, 1.f);
+        return Receiver;
+    }
+    UTexture* SpecularMap = nullptr;
+    // The Illum and Fallback graphs multiply the record tint by a white default map.
+    if (!Material->GetTextureParameterValue(FMaterialParameterInfo(TEXT("SpecularMap")), SpecularMap, true))
+        Material->GetVectorParameterValue(FMaterialParameterInfo(TEXT("SpecularColor")), Receiver.F0);
+    return Receiver;
+}
+
 FString SafeName(FString Name)
 {
     for (TCHAR& C : Name)
@@ -102,6 +179,71 @@ FString AssetPackage(const FString& Session, const FString& Path)
         Part = SafeName(Part);
     return Session / FString::Join(Parts, TEXT("/"));
 }
+// A cross-section through the centre of the climb leaves each horizontal bar as a short
+// band. Repeated bands distinguish the rungs from the rail, plate and end geometry.
+FSCLadderRungs LadderRungs(const FMeshDescription& Mesh, double HalfDepth)
+{
+    constexpr double WeldCm = .25;
+    const auto Positions = FStaticMeshConstAttributes(Mesh).GetVertexPositions();
+    TArray<FBox2D> Cuts;
+    for (const FTriangleID Triangle : Mesh.Triangles().GetElementIDs())
+    {
+        const auto Vertices = Mesh.GetTriangleVertices(Triangle);
+        FBox2D Cut(ForceInit);
+        int32 Crossings = 0;
+        for (int32 Edge = 0; Edge < 3; ++Edge)
+        {
+            const FVector A(Positions[Vertices[Edge]]), B(Positions[Vertices[(Edge + 1) % 3]]);
+            if (A.Y * B.Y > 0 || A.Y == B.Y) continue;
+            const FVector At = FMath::Lerp(A, B, A.Y / (A.Y - B.Y));
+            Cut += FVector2D(At.X, At.Z);
+            ++Crossings;
+        }
+        if (Crossings >= 2 && Cut.Min.X >= -HalfDepth && Cut.Max.X <= HalfDepth) Cuts.Add(Cut);
+    }
+    Cuts.Sort([](const FBox2D& A, const FBox2D& B) { return A.Min.Y < B.Min.Y; });
+    TArray<FBox2D> Bands;
+    for (const FBox2D& Cut : Cuts)
+    {
+        if (Bands.IsEmpty() || Cut.Min.Y > Bands.Last().Max.Y + WeldCm) Bands.Add(Cut);
+        else Bands.Last() += Cut;
+    }
+    struct FInterval { double Pitch, Top; };
+    TArray<FInterval> Intervals;
+    for (int32 I = 0; I + 1 < Bands.Num(); ++I)
+    {
+        const FBox2D& A = Bands[I];
+        for (int32 J = I + 1; J < Bands.Num(); ++J)
+        {
+            const FBox2D& B = Bands[J];
+            if (FMath::Abs(A.Min.X - B.Min.X) > WeldCm || FMath::Abs(A.Max.X - B.Max.X) > WeldCm ||
+                FMath::Abs(A.GetSize().Y - B.GetSize().Y) > WeldCm) continue;
+            Intervals.Add({B.Max.Y - A.Max.Y, A.Max.Y});
+            break;
+        }
+    }
+    FSCLadderRungs Result;
+    int32 BestCount = 2;
+    for (const auto& Ref : Intervals)
+    {
+        int32 Count = 0;
+        double Pitch = 0;
+        for (const auto& Candidate : Intervals)
+        {
+            const double Gap = Candidate.Top - Ref.Top;
+            if (FMath::Abs(Candidate.Pitch - Ref.Pitch) > WeldCm ||
+                FMath::Abs(Gap - FMath::GridSnap(Gap, Ref.Pitch)) > WeldCm) continue;
+            ++Count;
+            Pitch += Candidate.Pitch;
+        }
+        if (Count <= BestCount) continue;
+        BestCount = Count;
+        Result.Pitch = float(Pitch / Count);
+        Result.TopOffset = float(Ref.Top);
+    }
+    return Result;
+}
+
 struct FEntity
 {
     USceneComponent* Anchor = nullptr;
@@ -209,12 +351,15 @@ struct FSCImportJob::FState
 
     TArray<FMeshSlot> Slots;
     int32 Current = 0;
+    TMap<FString, double> LadderMeshDepths;
+    TMap<FString, FSCLadderRungs> MeshRungs;
     TMultiMap<FString, FString> Sidecars, PaintSidecars; // by mesh: its parts' own material files, those that paints put on them
     TMap<FString, TArray<bool>> PaintSplit; // by such a paint's file: the submaterials that Nanite cannot draw
     TMap<FString, TUniquePtr<FSCDerivedMesh>> Derived;
     TMap<FString, TArray<UStaticMesh*>> Meshes;
     TMap<FString, TArray<int32>> SocketNodes;
     TMap<FString, USkeletalMesh*> RigMeshes;
+    TMap<FString, TSet<FName>> SeatControlJoints;
     TMap<FString, TSet<int32>> MeshTranslucentSlots;
     TMap<FString, TSet<int32>> GamePhysicsVariants; // per mesh asset: variants holding the game's colliders (WP-P3)
     TMap<const UStaticMesh*, TArray<FSCPhysicsMaterialSlot>> GamePhysicsMaterialSlots;
@@ -708,10 +853,22 @@ void FSCImportJob::FState::Begin()
     };
     CollectSidecar(Manifest.Root);
     for (const auto& I : Manifest.Children)
+    {
         CollectSidecar(I);
+        for (const FSCSeatJointControl& Curve : I.SeatJointControls)
+            SeatControlJoints.FindOrAdd(I.MeshAsset).Add(Curve.Joint);
+    }
     for (const auto& Interior : Manifest.Interiors)
         for (const auto& I : Interior.Placements)
+        {
             CollectSidecar(I);
+            if (I.Ladder.IsSet())
+            {
+                const FString& Mesh = Manifest.Children.IsValidIndex(I.PromotedChild) ? Manifest.Children[I.PromotedChild].MeshAsset : I.MeshAsset;
+                double& Depth = LadderMeshDepths.FindOrAdd(Mesh);
+                Depth = FMath::Max(Depth, I.Ladder->HorizontalOffset * 50.);
+            }
+        }
     for (const auto& [Path, Sidecar] : PaintSidecars) PaintSplit.FindOrAdd(Sidecar);
     for (auto& [Sidecar, Split] : PaintSplit)
         if (const auto* Set = Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Sidecar; }))
@@ -858,17 +1015,26 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
         // Binding is CPU-only. Static assets with no receiving channels retain the U1/U2 path.
         for (int32 Index = 0; Index < ClipJson.Num(); ++Index)
         {
+            auto& Clip = Vehicle->ClipCatalog->Clips[Index];
+            if (!Clip.ReceiverPorts.IsEmpty() && !Manifest.Children.ContainsByPredicate([&](const FSCSceneInstance& Child) {
+                return Child.MeshAsset == Path && Clip.ReceiverPorts.Contains(SCCargoRecords::PortKey(Child.PortPath));
+            })) continue;
             FSCClipBinding Binding;
             FString Error;
-            if (!FSCAnimImporter::DeriveBinding(ClipJson[Index], Data, Path, Vehicle->ClipCatalog->Clips[Index], Binding, Error))
+            if (!FSCAnimImporter::DeriveBinding(ClipJson[Index], Data, Path, Clip, Binding, Error))
             {
                 Slot.PrepareWarnings.Emplace(Path, Error);
                 continue;
             }
             if (!Binding.Tracks.IsEmpty()) Slot.Bindings.Add(Index, MoveTemp(Binding));
         }
+        // A pedal can have a procedural input curve and no animation clip.
+        const TSet<FName>* Controls = SeatControlJoints.Find(Path);
+        const bool bSeatControls = Controls && Data.RigNodes.ContainsByPredicate([&](const FSCRigNode& Node) {
+            return Controls->Contains(FName(*Node.SourceName));
+        });
         // A procedural can attach to this rig's bones even when no animation drives them.
-        Slot.bAnimated = Slot.bFragmentEmitter || !Slot.Bindings.IsEmpty() || (Options.bRigSkinnedMeshes && !Data.SkinWeights.IsEmpty());
+        Slot.bAnimated = bSeatControls || Slot.bFragmentEmitter || !Slot.Bindings.IsEmpty() || (Options.bRigSkinnedMeshes && !Data.SkinWeights.IsEmpty());
         TArray<FTriangleID> Soft;
         TMap<int32, TArray<FTriangleID>> Rigid;
         for (auto T : Data.Description.Triangles().GetElementIDs())
@@ -1243,6 +1409,8 @@ void FSCImportJob::FState::FinishBuild(FMeshSlot& Slot)
     Slot.Data->PhysicsMaterialSlots.Empty();
     MeshTranslucentSlots.Add(Path, MoveTemp(Slot.TranslucentSlots));
     // Assembly needs helper matrices only. Release CPU geometry and serialized BVH now.
+    if (const double* Depth = LadderMeshDepths.Find(Path))
+        MeshRungs.Add(Path, LadderRungs(Slot.Data->Description, *Depth));
     Slot.Data->Description = FMeshDescription();
     Slot.Data->CollisionBytes.Empty();
     // TODO(WP-C1): bound source-description lifetime retained internally by UStaticMesh;
@@ -1617,7 +1785,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         }
         E.Anchor = NewAnchor(I.EntityName, Parent, bRoot ? FMatrix::Identity : Relative);
         if (!I.Id.IsEmpty()) V->InstanceAnchors.Add(I.Id, E.Anchor);
-        else if (E.Mesh && (!I.ParentId.IsEmpty() || I.Seat.IsSet() || !I.SeatEntrances.IsEmpty() ||
+        else if (E.Mesh && (!I.ParentId.IsEmpty() || I.Seat.IsSet() || !I.SeatEntrances.IsEmpty() || !I.SeatActorIKs.IsEmpty() ||
             ((bRoot || !I.PortPath.IsEmpty()) && SeatHosts.Contains(SCCargoRecords::PortKey(I.PortPath)))))
             AddHelpers(V->AttachmentHelpers.FindOrAdd(E.Anchor));
         V->AddItemSpawn(I, E.Anchor);
@@ -1684,6 +1852,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             E.Rig->SetSkeletalMesh(*RigMesh);
             E.Rig->MeshAsset = I.MeshAsset;
             E.Rig->OwnerEntity = I.EntityName;
+            E.Rig->LoadoutPort = SCCargoRecords::PortKey(I.PortPath);
             if (!I.ScopeContext.IsEmpty()) E.Rig->ScopeContext = FName(*I.ScopeContext);
             // C2 fixes: the door data of the instance that carries the rig (its spawn state, fragment tags, port links).
             if (I.Door.bValid || !I.ItemPortLinks.IsEmpty()) V->DoorRecords.Add(E.Rig, {I.Door, I.ItemPortLinks});
@@ -1712,6 +1881,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                         if (!Screen) RecordPaint(I, E.Rig, Slot, *E.Mesh, Paints); // a panel's image does not follow the paint
                     }
             const double RigStart = FPlatformTime::Seconds();
+            E.Rig->SetSeatControlDefaults(I.SeatActorIKs, I.SeatJointControls);
             E.Rig->RegisterComponent();
             E.Rig->ResetPose();
             RigSeconds += FPlatformTime::Seconds() - RigStart;
@@ -2066,6 +2236,11 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     const TArray<FSCWaypointCandidate> WaypointCandidates = Options.bEnvironment ? SCHangarWaypoints::Select(Manifest) : TArray<FSCWaypointCandidate>();
     TArray<FSCWaypointSource> WaypointSources;
     WaypointSources.SetNum(WaypointCandidates.Num());
+    // UE reads U from decal Z, V from Y and projects along X. Cry uses +X, -Y and -Z respectively.
+    // In the converted UE basis (Cry Y, X, Z), this rotation also preserves the texture's handedness.
+    const FMatrix ProjectorAxes(FPlane(0, 0, -1, 0), FPlane(-1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
+    int32 ProjectorOrder = 0, ProjectorCount = 0, ProjectorPassCount = 0;
+    TArray<UDecalComponent*> GlossProjectors;
     for (int32 InteriorIndex = 0; InteriorIndex < Manifest.Interiors.Num(); ++InteriorIndex)
     {
         co_await FPause();
@@ -2080,6 +2255,35 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         V->InteriorAnchors.Add(Container);
         V->InteriorHelperFrames.Add(bHelper);
         V->InteriorSceneIndex.Add(InteriorIndex);
+        for (const FSCProjectedDecal& Projector : Interior.Projectors)
+        {
+            const int32 SortOrder = ++ProjectorOrder; // WOR-1078 compatibility rule: source order and instance opacity 1.
+            const auto Passes = Materials.Projector(Projector.MaterialSidecar);
+            if (Passes.IsEmpty()) continue;
+            co_await FPause();
+            const FTransform Relative(ProjectorAxes * ContainerFrame(Projector.LocalMatrix, bHelper));
+            const double HalfExtentCm = Projector.HalfExtentM * 100.0;
+            bool bPlaced = false;
+            for (UMaterialInterface* Material : Passes)
+            {
+                if (!Material) continue;
+                auto* Decal = NewObject<UDecalComponent>(V, NAME_None, RF_Transient);
+                V->AddInstanceComponent(Decal);
+                Decal->SetMobility(EComponentMobility::Movable);
+                Decal->SetupAttachment(Container);
+                Decal->SetRelativeTransform(Relative);
+                Decal->DecalSize = FVector(HalfExtentCm);
+                Decal->SortOrder = SortOrder;
+                Decal->SetDecalMaterial(Material);
+                Decal->RegisterComponent();
+                float Unused;
+                if (Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("ReceiverMetallic")), Unused))
+                    GlossProjectors.Add(Decal);
+                ++ProjectorPassCount;
+                bPlaced = true;
+            }
+            ProjectorCount += bPlaced;
+        }
         const int32 LightsBefore = V->LightStates.Num();
         FSCLightImporter::Build(
             *Source, Interior.Container, V, Container, [](const FString&) -> USceneComponent* { return nullptr; }, Result.Warnings, bHelper);
@@ -2095,29 +2299,50 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         for (int32 PlacementIndex = 0; PlacementIndex < Interior.Placements.Num(); ++PlacementIndex)
         {
             co_await FPause();
+            auto AddLadder = [&](const FSCSceneInstance& P, USceneComponent* Geometry, const FString& MeshPath)
+            {
+                if (!P.Ladder.IsSet()) return;
+                USceneComponent* Ladder = NewAnchor(TEXT("LadderFrame"), Container, ContainerFrame(P.LocalMatrix, bHelper));
+                Ladder->AttachToComponent(Geometry, FAttachmentTransformRules::KeepWorldTransform);
+                FSCLadderAnchor& Entry = V->LadderAnchors.Add_GetRef({Ladder, P.EntityId, P.Ladder.GetValue(), Geometry, {}});
+                if (const auto* Rungs = MeshRungs.Find(MeshPath); Rungs && Rungs->Pitch > 0.f)
+                {
+                    const FTransform MeshToLadder = Geometry->GetComponentTransform().GetRelativeTransform(Ladder->GetComponentTransform());
+                    const FVector Rise = MeshToLadder.TransformVector(FVector::UpVector * Rungs->Pitch);
+                    if (Rise.Z > 0 && FVector2D(Rise.X, Rise.Y).IsNearlyZero())
+                    {
+                        Entry.Rungs.Pitch = float(Rise.Z);
+                        const double Top = MeshToLadder.TransformPosition(FVector::UpVector * Rungs->TopOffset).Z;
+                        Entry.Rungs.TopOffset = float(Top - FMath::GridSnap(Top, Rise.Z));
+                    }
+                }
+            };
             if (const auto& P = Interior.Placements[PlacementIndex]; P.PromotedChild != INDEX_NONE)
             {
                 // WP-A1: a promoted placement (a hangar door) is its child, placed above: the container's entity by id.
                 if (!ChildEntities.IsValidIndex(P.PromotedChild) || !ChildEntities[P.PromotedChild].Anchor) continue;
                 if (!P.EntityId.IsEmpty()) ById.Add(P.EntityId, ChildEntities[P.PromotedChild]);
                 ByPlacement.Add(PlacementIndex, ChildEntities[P.PromotedChild]);
-                if (P.Ladder.IsSet()) // its frame in the container, as a placed ladder's
-                {
-                    USceneComponent* Ladder = NewAnchor(TEXT("LadderFrame"), Container, ContainerFrame(P.LocalMatrix, bHelper));
-                    V->LadderAnchors.Add({Ladder, P.EntityId, P.Ladder.GetValue()});
-                }
+                AddLadder(P, ChildEntities[P.PromotedChild].Anchor, Manifest.Children[P.PromotedChild].MeshAsset);
             }
             else if (CanPlace(P))
             {
                 FEntity Placed = Place(P, Container, bHelper, false);
                 if (!P.EntityId.IsEmpty()) ById.Add(P.EntityId, Placed);
                 ByPlacement.Add(PlacementIndex, Placed);
-                if (P.Ladder.IsSet() && Placed.Anchor)
-                {
-                    USceneComponent* Ladder = NewAnchor(TEXT("LadderFrame"), Container, ContainerFrame(P.LocalMatrix, bHelper));
-                    V->LadderAnchors.Add({Ladder, P.EntityId, P.Ladder.GetValue()});
-                }
+                if (Placed.Anchor) AddLadder(P, Placed.Anchor, P.MeshAsset);
             }
+        }
+        for (const FSCSceneInstance& P : Interior.Placements)
+        {
+            if (!P.Ladder.IsSet() || P.Parent.ParentEntityId.IsEmpty()) continue;
+            FEntity* Rider = ById.Find(P.EntityId);
+            FEntity* Carrier = ById.Find(P.Parent.ParentEntityId);
+            if (!Rider || !Rider->Anchor || !Carrier || Rider == Carrier) continue;
+            bool bAtHelper = false;
+            USceneComponent* Frame = ResolveHelper(Carrier, P.EntityId, P.Parent.ParentEntityId, P.Parent.AttachmentTarget, bAtHelper);
+            if (Frame && Frame != Rider->Anchor && !Frame->IsAttachedTo(Rider->Anchor))
+                Rider->Anchor->AttachToComponent(Frame, FAttachmentTransformRules::KeepWorldTransform);
         }
         co_await FPause();
         // Waypoints of this interior: a transit gateway at its entity frame (an anchor of its own: the entity has no
@@ -2259,6 +2484,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     UE_LOG(LogSCImport, Display, TEXT("SCREEN_STATES faces=%d state_images=%d hover_images=%d initial_swaps=%d usables=%d"), V->ScreenFaces.Num(),
            ScreenStateImagesBound.Num(), ScreenHoverImagesBound.Num(), InitialSwaps, V->UsableTargets.Num());
     // WP-P5 floor panel: lift panels draw their stops on a blank face (appended to ScreenFaces after the counts above).
+    if (ProjectorOrder > 0)
+        UE_LOGF(LogSCImport, Display, "PROJECTED_DECALS records=%d drawn=%d passes=%d", ProjectorOrder, ProjectorCount, ProjectorPassCount);
     V->BuildFloorPanels(BlankFaces, [&](const FString& Path) { return Materials.Texture(Path); });
     V->BuildButtonPanels(ButtonFaces, [&](const FString& Path) { return Materials.Texture(Path); });
     if (PanelsWithoutReachField)
@@ -2307,6 +2534,34 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         Component->RegisterComponent();
         RegisterSeconds += FPlatformTime::Seconds() - RegisterStart;
         co_await FPause();
+    }
+    if (!GlossProjectors.IsEmpty())
+    {
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(SCProjectorReceiver), true);
+        Query.bReturnFaceIndex = true;
+        for (const UActorComponent* Component : V->GetComponents())
+            if (const auto* Surface = Cast<UPrimitiveComponent>(Component); Surface &&
+                (!Surface->bReceivesDecals || !Surface->GetVisibleFlag() || Surface->bHiddenInGame))
+                Query.AddIgnoredComponent(Surface);
+        FSCProjectorCollisionSlots CollisionSlots;
+        TMap<UMaterialInstanceDynamic*, TMap<FProjectorReceiver, UMaterialInstanceDynamic*>> Variants;
+        for (UDecalComponent* Decal : GlossProjectors)
+        {
+            co_await FPause();
+            const FProjectorReceiver Receiver = ProjectorReceiver(*Decal, Query, CollisionSlots);
+            if (Receiver.Metallic <= 0.f && Receiver.F0 == FLinearColor::Black) continue;
+            auto* Original = CastChecked<UMaterialInstanceDynamic>(Decal->GetDecalMaterial());
+            auto*& Variant = Variants.FindOrAdd(Original).FindOrAdd(Receiver);
+            if (!Variant)
+            {
+                Variant = UMaterialInstanceDynamic::Create(Original->GetMaterial(), V);
+                Variant->CopyParameterOverrides(Original);
+                Variant->SetScalarParameterValue(TEXT("ReceiverMetallic"), Receiver.Metallic);
+                Variant->SetVectorParameterValue(TEXT("ReceiverF0"), Receiver.F0);
+                V->Materials.Add(Variant);
+            }
+            Decal->SetDecalMaterial(Variant);
+        }
     }
     if (Options.bInstanceRepeatedParts)
         UE_LOG(LogSCImport, Display, TEXT("INSTANCING components=%d consolidated=%d instanced_components=%d before_registration=%d registered_individually=%d"),

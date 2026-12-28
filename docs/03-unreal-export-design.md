@@ -148,6 +148,29 @@ from the component's `affectsObjects` flag. Numeric importance and boolean GI
 spellings remain supported. Missing importance is null; standalone SOC parsing
 without DataCore keeps the name with a null index until interior assembly.
 
+### Interior projectors (WP-L4)
+
+`interiors[].projectors[]` supplies the proved cube and the projected material sidecar.
+The importer applies the authored pose, source-to-container transform and interior attachment in that order.
+The interior's parent and helper carry the decal when they move. The projector record has no link to an individual receiving part.
+The live import reveals decals with the vehicle's other scene components.
+Prepared levels save the decal components with constant material instances.
+
+The DBuffer draws Over with the record's depth and receiver-normal angle falloff. The path tracer uses depth
+falloff because the decal callable cannot read the receiving normal. A lip or back face inside the box can pick up the
+stain in that view, as the diagonal trim below the C2 hose does. Channels with equal blend weights share a pass. Unreal also applies its screen-size and box-edge fades. WOR-1078 supplies instance opacity 1 and
+source order for overlaps. The importer refuses unsupported material permutations and outdoor-only or static-excluding
+receiver filters. A receiver inside the cube is eligible
+when it writes opaque depth and accepts Unreal decals. The package carries no vis-area membership and the interior
+import has no terrain receiver. DBuffer reflectance uses Unreal's dielectric specular range. Roughness, specular and
+metallic share one coverage. The receiver's per-pixel metallic is unavailable to the decal in both renderers. Import
+samples the receiving material along the box centreline, keeping its uniform metallic or estimating it from an
+untextured specular tint using Unreal's legacy conversion. This value is saved with the decal and an explicit
+Substrate metallic correction carries it into the DBuffer. Mixed, textured, uncollidable and moving receivers can
+differ from the estimate. Unresolved receivers use dielectric metallic.
+Projected DDNA maps green to the projector's U axis and red to V in Unreal's reversed V basis.
+The normal sampler sees green negated by the texture upload, so the projected master reads `(-G, R, B)` from the sample.
+
 ## Nanite / Lumen rules
 
 - Opaque and Masked → Nanite static meshes. Translucent (Glass) and MeshDecal →
@@ -276,11 +299,21 @@ material file it has the game's, `palette/default`). Every other part and the in
 engine glow, which `controls.engine_glow` names on the parts' own material files, is on the same slot of a
 paint's file, and a slot that any paint draws translucent is split from the Nanite mesh. Contract: `decomposed-export-contract.md`, "Material Sidecars".
 
+Independent loadout clips carry their receiving item-port paths. The importer binds
+the clip to those ports' meshes and playback addresses their rig instances. Parts
+registered in the same attach host's `ItemPort` scopes can share a clip.
+Clips played by vehicle-driven states of directly attached items retain shared
+IDs, including the Zeus wings and Hermes nacelles.
+The catalogue and animation panel display the item's action with its rig and port.
+Shared hull, gear and dashboard actions keep shared IDs. `/animation` with
+`op: "pose"` and an `owner` filter reports the matching rigs' local bone positions
+in centimetres and rotations as XYZW quaternions.
+
 The package also carries sound-only options in `root_entity.fragments`. The importer keeps them in the clip
 catalogue so a Mannequin order can select them alongside animated options on other scopes. Each has an explicit
 empty `animations` array and, for an item controller, its `owner_entity`.
 
-Child controllers use scoped clip IDs and fragment animation references; raw
+Child controllers use scoped clip IDs and fragment animation references. Raw
 interior geometry can acquire a controller through an unambiguous exact DataCore
 geometry relationship. Animated CGA interior meshes retain their NMC receiving
 hierarchy without pre-baking those transforms; static CGF interiors keep their

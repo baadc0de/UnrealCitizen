@@ -25,6 +25,8 @@ public:
     /** Material for a mesh slot of an instance, or null to keep the mesh's placeholder. Host-tinted decals
      *  get one instance per host palette channel (created on first use). */
     UMaterialInterface* Find(const FString& Sidecar, const FString& PaletteId, int32 Ordinal, const FString& HostChannel = FString());
+    /** DBuffer passes for a projected decal. A missing or refused sidecar has no passes. */
+    TConstArrayView<UMaterialInterface*> Projector(const FString& Sidecar) const;
     /** Dominant host paint channel of a mesh slot set, weighted by triangles (add-on rule; priority order on ties). */
     FString HostChannel(const FSCMaterialSet* Set, const TArray<FString>& SourceNames, const TArray<int32>& SlotTriangles);
     /** WP-I1: the instance for a screen slot (M_SC_Screen) showing `Image` (a package path from the instance's
@@ -83,6 +85,8 @@ private:
     TMap<TTuple<FString, int32, FString>, UMaterialInterface*> ScreenInstances; // (sidecar, submaterial, image)
     TArray<FSet> Sets;
     TMap<FString, TMap<FString, int32>> SetBySidecarAndPalette;
+    TMap<FString, int32> ProjectorSets;
+    TArray<FString> ProjectorWarnings;
     TArray<FSCTextureKey> Keys;
     TSet<FSCTextureKey> SampledKeys, MeanKeys; // bound to a material / read for its mean colour (may be both)
     TSet<FSCTextureKey> LabelKeys; // label masks, drawn by their size in pixels (FSCLiftStopLabel::EmPx)
