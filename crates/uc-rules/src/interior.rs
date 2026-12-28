@@ -10,7 +10,7 @@
 //!   id, of the declared kind; its aperture count the contact section's; every carriage object in range and disjoint
 //!   between lifts; every `door` aperture on a carriage object one of that lift's gates (finding r22-5); each carriage
 //!   AABB recomputed over both endpoints and equal to the stored one; seat rows naming `Seat` poses one to one, the
-//!   `Seat` pose ids distinct (finding r14-2), each exit end within 5 m of its seat; ladder and seat rotations canonical;
+//!   `Seat` pose ids distinct (finding r14-2), ladder and seat rotations canonical;
 //! - **the actor's rules** (§3.4): the slope rule `r_g · sin θ · tan θ ≤ g ÷ 2` for every stance and the stance
 //!   clearance rule `(g + r) · cos θ ≥ r + 2 mm` for Stand and Crouch, at `θ = maxClimbAngle`, each once in binary64
 //!   with `libm` (so both targets decide alike); and the bundle's **cross-section rule**: `V_sup ÷ 60` and every lift's
@@ -33,8 +33,6 @@ pub const CLEARANCE_UM: f64 = uc_pack::actor::bounds::CLEARANCE_UM;
 /// The vehicle budget covers full interiors such as the Corsair (703,745 triangles in LIVE 4.10.2).
 pub const VEHICLE_TRIANGLES: usize = 1 << 20;
 pub const ENVIRONMENT_TRIANGLES: usize = 1 << 24;
-/// A seat's exit end within 5 m of its seat per axis, µm.
-pub const SEAT_EXIT_REACH_UM: i64 = 5_000_000;
 
 /// The `GridRule` of a grid given as the world pack's extractor returns it (WP-F3 §5.3; WP-F8 §3.4, finding r10-5): the
 /// one conversion both a world frame's grid and an environment's `interior` grid go through.
@@ -352,12 +350,6 @@ fn interior(i: &Interior, owner: Owner, pack: &Pack) -> Result<(), String> {
         }
         if !rows.insert(s.pose) {
             return Err(format!("two seat rows name the Seat pose {} ({})", s.pose, pose.id));
-        }
-        for k in 0..3 {
-            let d = i64::from(s.exit_position_um[k]) - i64::from(pose.initial.origin[k]) * 1_000;
-            if d.abs() > SEAT_EXIT_REACH_UM {
-                return Err(format!("seat {}: its exit end is {d} µm from the seat on axis {k}, beyond 5 m", pose.id));
-            }
         }
     }
     if let Some((k, p)) = pack.poses.iter().enumerate().find(|(k, p)| p.kind == PoseKind::Seat && !rows.contains(&(*k as u32))) {

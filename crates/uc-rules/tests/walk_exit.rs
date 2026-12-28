@@ -8,11 +8,13 @@
 mod sim;
 use sim::Sim;
 use std::sync::Arc;
-use uc_pack::interior::{Grid, Interior, Owner, Seat};
-use uc_pack::{Actor, Body, Bundle, Layer, Object, Pack, Point, Pose, PoseKind, Section, Transform, Triangle};
+use uc_pack::interior::{ApertureRow, Grid, Interior, Owner, Seat, playable, role};
+use uc_pack::{Actor, Aperture, Body, Bundle, Layer, Object, Pack, Point, Pose, PoseKind, Section, Transform, Triangle};
 use uc_protocol::PersistId;
+use uc_rules::command::DoorAction;
+use uc_rules::walk::start::{ExitRefusal, seated_start};
 use uc_rules::world::{SeatExit, SeatExitRefused};
-use uc_rules::{Code, Content, Create, Kind, Op, Requirements, World};
+use uc_rules::{Code, Content, Create, Incarnation, Kind, Op, Requirements, World};
 
 const HANGAR: u32 = 1;
 const SHIP: u64 = 40;
@@ -99,6 +101,9 @@ fn content() -> Arc<Content> {
 /// The same ship over a hangar of `objects` under `g` µm/s² toward −Z.
 fn content_with(objects: Vec<Object>, g: i64) -> Arc<Content> {
     let (pack, interior) = ship();
+    with_vehicle(pack, interior, objects, g)
+}
+fn with_vehicle(pack: Pack, interior: Interior, objects: Vec<Object>, g: i64) -> Arc<Content> {
     let hangar = Pack {
         frame: "hangar".into(),
         objects,
@@ -165,6 +170,39 @@ fn exit_and_run(sim: &mut Sim, pose: u32, mid: u64, ticks: u64, mut each: impl F
     }
     assert!(twin.is_some(), "restored mid-run");
     exit
+}
+
+#[test]
+fn a_fixed_fighter_seat_can_release_through_an_open_gateway() {
+    let (mut pack, mut interior) = ship();
+    let seat_id = "fighter/pilot";
+    pack.poses[0].id = seat_id.into();
+    interior.seats[0].select_ticks = 24;
+    pack.apertures.push(Aperture { id: "canopy".into(), initial_open: Some(false), open_tag: Some("Open".into()), close_tag: Some("Close".into()) });
+    let shell = cuboid([2_800, -500, 300], [3_200, 500, 1_300]);
+    let open = shell.iter().map(|tri| tri.map(|[x, y, z]| [x, y + 3_000, z])).collect();
+    pack.objects.push(Object { id: "canopy".into(), layer: Layer::Deck, triangles: shell, aperture: Some(0), open_triangles: Some(open) });
+    let playback = 12;
+    interior.apertures.push(ApertureRow {
+        role: role::DOOR, open_ticks: playback, close_ticks: playback, open_play_ticks: playback, close_play_ticks: playback,
+        playable: playable::BOTH, initial_locked: false, origin_mm: [3_000, 0, 800],
+    });
+    interior.provenance = interior.provenance_rows().into_iter().map(|row| format!("test:{row}")).collect();
+
+    let pose = seated_start(&pack, &interior, seat_id).unwrap();
+    let content = with_vehicle(pack, interior, vec![], 0);
+    let mut sim = sim_on(content, HANGAR, [0; 3], [0; 3]);
+    assert!(!sim.w.entities().contains_key(&PersistId(WALKER)));
+    assert!(matches!(sim.w.seat_exit(PersistId(SHIP), pose, 0, sim.tick + 1), Err(SeatExitRefused::Exit(ExitRefusal::Blocked(_)))));
+    let order = Op::DoorOrder {
+        ship: Incarnation { entity: PersistId(SHIP), generation: sim.fence(SHIP).generation },
+        actor: WALKER, aperture: 0, action: DoorAction::Open, access: 0,
+    };
+    assert_eq!(sim.step(&[order]), vec![Code::Applied]);
+    sim.run(u64::from(playback));
+    let exit = sim.w.seat_exit(PersistId(SHIP), pose, 0, sim.tick + 1).unwrap();
+    assert_eq!(exit_now(&mut sim, pose, &exit), Code::Applied);
+    assert_eq!((sim.e(WALKER).frame, exit.feet_mm), (HANGAR, [3_000, 0, 0]));
 }
 
 /// The Golem landed on the pad (its origin on the pad's top): the pilot's exit lies outside the ship's grid, so the walker
