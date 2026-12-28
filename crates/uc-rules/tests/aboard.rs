@@ -6,7 +6,7 @@
 mod sim;
 use sim::Sim;
 use std::sync::Arc;
-use uc_pack::interior::{ApertureRow, Grid, Interior, Lift, Owner, Sensor, Stop, playable, role};
+use uc_pack::interior::{ApertureRow, CallSource, DoorVerb, Gateway, Grid, Interior, Lift, Owner, Sensor, Stop, playable, role};
 use uc_pack::{Actor, Aperture, Body, Bundle, Layer, Object, Pack, Section, Triangle};
 use uc_protocol::PersistId;
 use uc_rules::aboard::phase;
@@ -114,6 +114,9 @@ fn ship() -> (Pack, Interior) {
 }
 fn content() -> Arc<Content> {
     let (pack, interior) = ship();
+    content_with(pack, interior)
+}
+fn content_with(pack: Pack, interior: Interior) -> Arc<Content> {
     let hangar = Pack {
         frame: "hangar".into(),
         objects: vec![object("floor", Layer::Deck, quad([-50_000, -50_000, 0], [50_000, -50_000, 0], [50_000, 50_000, 0], [-50_000, 50_000, 0]), None, None)],
@@ -140,7 +143,10 @@ fn sim_with_ship() -> Sim {
     sim_with_ship_at([0, 0, 10_000])
 }
 fn sim_with_ship_at(pos_mm: [i64; 3]) -> Sim {
-    let mut sim: Sim = Sim::on(content());
+    sim_with_content_at(content(), pos_mm)
+}
+fn sim_with_content_at(content: Arc<Content>, pos_mm: [i64; 3]) -> Sim {
+    let mut sim: Sim = Sim::on(content);
     let create = Op::Create(Create {
         id: Some(PersistId(SHIP)),
         kind: Kind::Ship,
@@ -338,6 +344,84 @@ fn a_lift_call_runs_a_leg() {
         twin.run(1);
     }
     assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+}
+
+/// A shaft gateway can block by its closed collision even when its origin misses the sweep or is already inside.
+fn shaft_gateway(origin: [i32; 3], z: i32, roof: bool) -> (Sim, u32) {
+    let (mut pack, mut interior) = ship();
+    let panel = quad([2_800, -400, z], [3_200, -400, z], [3_200, 400, z], [2_800, 400, z]);
+    let open = panel.iter().map(|t| t.map(|[x, y, z]| [x, y + 3_000, z])).collect();
+    pack.objects[4] = object("shaft-panel", Layer::Deck, panel, Some(1), Some(open));
+    interior.apertures[1] = door(origin);
+    interior.apertures[1].open_ticks = 20;
+    interior.sensors.clear();
+    let lift = &mut interior.lifts[0];
+    let dest = if roof {
+        // Tall rails raise the full box over the panel while the rider's space ends below it.
+        lift.carriage_hi_mm[2] = 4_000;
+        let gate = &mut pack.objects[3];
+        for t in gate.triangles.iter_mut().chain(gate.open_triangles.iter_mut().flatten()) {
+            for v in t {
+                v[2] *= 2;
+            }
+        }
+        lift.stops.push(Stop { position_mm: [0, 0, 6_000], landing_doors: vec![] });
+        2
+    } else {
+        0
+    };
+    lift.gateways = vec![Gateway { aperture: 1, arrived: 1 << dest }];
+    lift.sources = vec![CallSource {
+        entity: "shaft-button".into(),
+        interaction: "RequestFloor".into(),
+        stop: dest,
+        verbs: vec![DoorVerb { aperture: 1, verb: 1 }],
+    }];
+    interior.provenance = interior.provenance_rows().into_iter().map(|r| format!("test:{r}")).collect();
+    (sim_with_content_at(content_with(pack, interior), [0, 0, 10_000]), dest)
+}
+
+fn wait_for_shaft_gateway(mut sim: Sim, dest: u32) {
+    assert_eq!(sim.step(&[call(&sim, dest)]), vec![Code::Applied]);
+    sim.run(1);
+    assert_eq!(views(&sim).0[0].row.phase, phase::IDLE, "a bare request is blocked by the closed panel");
+
+    let press = Op::LiftCall { ship: ship_inc(&sim), actor: 1, lift: 0, stop: dest, close: false, source: 1 };
+    assert_eq!(sim.step(&[press]), vec![Code::Applied]);
+    let opening = sim.tick;
+    sim.run(10);
+    assert_eq!(views(&sim).0[0].row.phase, phase::WAITING);
+    let mut twin = restored(&sim);
+    while sim.tick < opening + 30 {
+        assert_eq!(views(&sim).0[0].row.phase, phase::WAITING, "tick {}", sim.tick);
+        let door = door_view(&sim, 1).unwrap();
+        assert!(!door.row.settled);
+        assert_eq!(door.collision_open, sim.tick >= opening + 20);
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+    let door = door_view(&sim, 1).unwrap();
+    assert!(door.row.target_open && door.row.settled);
+    let lift = &views(&sim).0[0].row;
+    assert_eq!((lift.phase, lift.start), (phase::MOVING, opening + 30));
+    sim.run(u64::from(lift.n));
+    assert_eq!(views(&sim).0[0].row.at, dest);
+    let door = door_view(&sim, 1).unwrap();
+    assert!(!door.row.target_open, "the authored arrival closes the shaft gateway");
+    assert_eq!(door.row.since, sim.tick);
+}
+
+#[test]
+fn a_gate_with_its_origin_beside_the_shaft_blocks_and_delays_the_lift() {
+    let (sim, dest) = shaft_gateway([3_000, 1_500, -3_000], -3_000, false);
+    wait_for_shaft_gateway(sim, dest);
+}
+
+#[test]
+fn a_roof_panel_above_the_rider_blocks_and_delays_a_tall_carriage() {
+    let (sim, dest) = shaft_gateway([3_000, 0, 3_000], 3_000, true);
+    wait_for_shaft_gateway(sim, dest);
 }
 
 /// The stationary close (§6.3, finding r32-1): from Open, action 1 for the current stop closes the doors (Closing), the

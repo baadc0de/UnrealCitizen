@@ -49,7 +49,7 @@ TSet<FString> Tokens(FString Path)
     Path.ParseIntoArrayWS(Parts);
     return TSet<FString>(Parts);
 }
-bool ReadFragment(const FObj& O, const FString& ClipName, FSCClipFragment& F)
+bool ReadFragment(const FObj& O, FName ClipId, FSCClipFragment& F)
 {
     const TArray<TSharedPtr<FJsonValue>>* Scopes = nullptr;
     if (O->TryGetArrayField(TEXT("scopes"), Scopes) && Scopes->IsEmpty()) return false; // no scope of the controller chooses this option
@@ -70,8 +70,9 @@ bool ReadFragment(const FObj& O, const FString& ClipName, FSCClipFragment& F)
         if (A->Type == EJson::Object)
         {
             const FString Animation = Str(A->AsObject(), TEXT("name"));
-            F.AnimationNames.Add(FName(*Animation));
-            if (Animation == ClipName)
+            const FName AnimationId(*Animation);
+            F.AnimationNames.Add(AnimationId);
+            if (AnimationId == ClipId)
             {
                 double Speed;
                 if (A->AsObject()->TryGetNumberField(TEXT("speed"), Speed) && FMath::IsFinite(Speed)) F.Speed = Speed;
@@ -111,7 +112,7 @@ bool FSCAnimImporter::ReadSoundOnlyFragment(const FObj& Record, FSCClipFragment&
 {
     const TArray<TSharedPtr<FJsonValue>>* Animations = nullptr;
     if (!Record || !Record->TryGetArrayField(TEXT("animations"), Animations) || !Animations->IsEmpty() ||
-        !ReadFragment(Record, FString(), Fragment) || Fragment.Fragment.IsNone()) return false;
+        !ReadFragment(Record, NAME_None, Fragment) || Fragment.Fragment.IsNone()) return false;
     Fragment.Owner = Str(Record, TEXT("owner_entity"));
     return Arr(Record, TEXT("procedurals")).ContainsByPredicate([](const auto& P) {
         if (P->Type != EJson::Object) return false;
@@ -149,7 +150,7 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
     for (const auto& V : Arr(Json, TEXT("fragments")))
     {
         FSCClipFragment F;
-        if (V->Type == EJson::Object && ReadFragment(V->AsObject(), Clip.Name, F))
+        if (V->Type == EJson::Object && ReadFragment(V->AsObject(), Clip.Id, F))
             Clip.Fragments.Add(MoveTemp(F));
     }
     // Cyclic clips return all moving channels to their first sample. Do not infer from names.

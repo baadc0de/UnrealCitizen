@@ -190,8 +190,10 @@ struct UNREALCITIZEN_API FUCPrepared
      *  58: WP-P6 saved seats distinguish an authored look-only Idle.
      *  59: WP-P6 authored turret seats without a flight capability are saved as Crew.
      *  60: WP-P6 saved seat transitions retain the authored interior entrance flag.
-     *  61: WP-A1 saved clip catalogues carry sound-only Mannequin options. */
-    static constexpr int32 StampFormat = 61;
+     *  61: WP-I1 placed switches and their links to hull doors are saved in the interaction network.
+     *  62: WP-P6 saved seats retain Host attachments and template-free body actions. Controller clips resolve wildcard names.
+     *  63: WP-A1 saved clip catalogues carry sound-only Mannequin options. */
+    static constexpr int32 StampFormat = 63;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,

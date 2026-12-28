@@ -46,14 +46,15 @@ bool DescendsFrom(const USceneComponent* Component, const USceneComponent* Ances
 
 bool FSCSeatRuntime::FRoute::IsValid() const
 {
-    return Access.IsValid() && SeatAnchor.IsValid() && (bStaticSocket || SeatRig.IsValid()) &&
+    return Access.IsValid() && SeatAnchor.IsValid() && (bStaticSocket ? SocketAnchor.IsValid() : SocketRig.IsValid()) &&
+        (!bAnimateSeat || SeatRig.IsValid()) &&
         (!bAnimateDash || DashRig.IsValid());
 }
 
 FTransform FSCSeatRuntime::FRoute::Socket() const
 {
-    FTransform World = bStaticSocket ? StaticSocket * SeatAnchor->GetComponentTransform()
-        : SeatRig->GetSocketTransform(Definition.Attachment);
+    FTransform World = bStaticSocket ? StaticSocket * SocketAnchor->GetComponentTransform()
+        : SocketRig->GetSocketTransform(Definition.Attachment);
     World.SetScale3D(FVector::OneVector);
     return World;
 }
@@ -97,21 +98,64 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
             USceneComponent* SeatAnchor = Vehicle.PortAnchors.FindRef(Key);
             USCRigComponent* Rig = Vehicle.PortRigs.FindRef(Key).Get();
             NoSeat += !Child || !SeatAnchor;
-            if (!Child || !SeatAnchor || Child->Seat->Attachment.IsNone() ||
-                (!Entrance.Enter.Attachment.IsNone() && Child->Seat->Attachment != Entrance.Enter.Attachment) ||
-                (!Entrance.Exit.Attachment.IsNone() && Child->Seat->Attachment != Entrance.Exit.Attachment))
+            if (!Child || !SeatAnchor) continue;
+            const FName SocketName = Child->Seat->Attachment;
+            const FName SocketType = Child->Seat->AttachmentType.IsNone() ? FName(TEXT("Seat")) : Child->Seat->AttachmentType;
+            auto MatchesSocket = [&](const FSCSeatTransition& Step) {
+                return (Step.Attachment.IsNone() || Step.Attachment == SocketName) &&
+                    (Step.AttachmentType.IsNone() || Step.AttachmentType == SocketType);
+            };
+            if (SocketName.IsNone() || (SocketType != TEXT("Host") && SocketType != TEXT("Seat")) ||
+                !MatchesSocket(Entrance.Enter) || !MatchesSocket(Entrance.Exit))
+            {
+                UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=unsupported_attachment"), *Entrance.Name);
                 continue;
+            }
 
             FRoute Route;
             Route.Access = Anchor;
             Route.SeatAnchor = SeatAnchor;
             Route.SeatRig = Rig;
-            if (!Rig || !Rig->DoesSocketExist(Child->Seat->Attachment))
+            // StarCitizen.exe 4.10.201.48085 sub_146031b50 resolves Host on the seat's owner.
+            USceneComponent* SocketAnchor = SeatAnchor;
+            USCRigComponent* SocketRig = Rig;
+            FString SocketItemId = Child->Id;
+            if (SocketType == TEXT("Host"))
             {
-                const FSCInstanceHelpers* Helpers = Child->Id.IsEmpty() ? Vehicle.AttachmentHelpers.Find(SeatAnchor)
-                    : Vehicle.InstanceHelpers.Find(Child->Id);
-                const FTransform* Socket = Helpers ? Helpers->Frames.Find(Child->Seat->Attachment.ToString()) : nullptr;
-                if (!Socket) continue;
+                TArray<FString> OwnerPort = Entrance.SeatPortPath;
+                OwnerPort.Pop();
+                if (OwnerPort.IsEmpty())
+                {
+                    SocketAnchor = Vehicle.RootItemAnchor;
+                    SocketRig = nullptr;
+                    if (SocketAnchor)
+                        if (const auto* RootRig = Vehicle.Rigs.FindByPredicate([&](const USCRigComponent* R) {
+                            return R && R->GetAttachParent() == SocketAnchor;
+                        })) SocketRig = *RootRig;
+                    SocketItemId = Vehicle.Manifest.Root.Id;
+                }
+                else
+                {
+                    const FString OwnerKey = SCCargoRecords::PortKey(OwnerPort);
+                    SocketAnchor = Vehicle.PortAnchors.FindRef(OwnerKey);
+                    SocketRig = Vehicle.PortRigs.FindRef(OwnerKey).Get();
+                    const auto* Owner = Vehicle.Manifest.Children.FindByPredicate([&](const FSCSceneInstance& I) { return I.PortPath == OwnerPort; });
+                    SocketItemId = Owner ? Owner->Id : FString();
+                }
+            }
+            Route.SocketRig = SocketRig;
+            Route.SocketAnchor = SocketAnchor;
+            if (!SocketRig || !SocketRig->DoesSocketExist(SocketName))
+            {
+                const FSCInstanceHelpers* Helpers = SocketItemId.IsEmpty() ? Vehicle.AttachmentHelpers.Find(SocketAnchor)
+                    : Vehicle.InstanceHelpers.Find(SocketItemId);
+                const FTransform* Socket = Helpers ? Helpers->Frames.Find(SocketName.ToString()) : nullptr;
+                if (!SocketAnchor || !Socket)
+                {
+                    UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=missing_socket type=%s socket=%s"),
+                        *Entrance.Name, *SocketType.ToString(), *SocketName.ToString());
+                    continue;
+                }
                 Route.StaticSocket = *Socket;
                 Route.bStaticSocket = true;
             }
@@ -158,11 +202,18 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                 UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=missing_rig_or_role"), *Entrance.Name);
                 continue;
             }
-            if (!RouteActions(Route.Definition, Entrance, Route.Actions)) continue;
+            if (!RouteActions(Route.Definition, Entrance, Route.Actions))
+            {
+                UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=missing_actions transition=%s control=%s"),
+                    *Entrance.Name, *Route.Definition.TransitionTemplate, *Route.Definition.ControlTemplate);
+                continue;
+            }
+            bool bHasPoint = false;
             for (const FSCInteractionPoint& Point : Access.InteractionPoints)
             {
                 const auto* Press = Point.Interactions.FindByPredicate([&](const FSCPointInteraction& I) { return I.Name == Entrance.Enter.Interaction; });
                 if (!Press || !Point.bHasHelperTransform || Point.Radius <= 0) continue;
+                bHasPoint = true;
                 Route.Point = Point;
                 Route.Press = *Press;
                 const FSCInstanceHelpers* Helpers = Access.Id.IsEmpty() ? Vehicle.AttachmentHelpers.Find(Anchor)
@@ -186,6 +237,9 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                 }
                 break;
             }
+            if (!bHasPoint)
+                UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=missing_interaction_point interaction=%s"),
+                    *Entrance.Name, *Entrance.Enter.Interaction.ToString());
         }
     }
     UE_LOG(LogSCSeat, Display, TEXT("SEAT_ROUTES ready=%d seats=%d accesses=%d entrances=%d unsupported=%d no_seat_or_anchor=%d"), Routes.Num(), Seats,
@@ -203,6 +257,7 @@ bool FSCSeatRuntime::RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEn
 {
     Out.Reset();
     if (!KnownSkipState(Entrance.Enter.SkipState) || !KnownSkipState(Entrance.Exit.SkipState)) return false;
+    const bool bTemplateFree = Seat.bAnimationBasedTransition && Seat.TransitionTemplate.IsEmpty() && Seat.ControlTemplate.IsEmpty();
     const bool bDeploy = !SkipsDeploy(Entrance.Exit.SkipState);
     const bool bRetract = !SkipsRetract(Entrance.Enter.SkipState) || bDeploy; // also used to undo a blocked exit's Deploy
     for (const FSCSeatAction& Action : Seat.Actions)
@@ -213,14 +268,22 @@ bool FSCSeatRuntime::RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEn
         {
             TArray<FString> Tags;
             Path->ParseIntoArray(Tags, TEXT("+"), true);
-            if (Action.QueryTags.Num() != Tags.Num() + 2 ||
+            if (Action.QueryTags.Num() != Tags.Num() + (bTemplateFree ? 1 : 2) ||
                 Tags.ContainsByPredicate([&](const FString& Tag) { return !Action.QueryTags.Contains(FName(*Tag)); }))
                 continue;
         }
-        if (Action.PlaysNothing() ? Action.State != Select && Action.State != Deselect : !FMath::IsFinite(Action.Speed) || Action.Speed <= 0.f) continue;
+        const bool bMayBeEmpty = Action.State == Select || Action.State == Deselect ||
+            (bTemplateFree && (Action.State == Deploy || Action.State == Retract));
+        if (Action.PlaysNothing() ? !bMayBeEmpty : !FMath::IsFinite(Action.Speed) || Action.Speed <= 0.f) continue;
         const FSCSeatAction* Have = Out.Find(Action.State);
         if (!Have || (Have->PlaysNothing() && !Action.PlaysNothing())) Out.Add(Action.State, Action);
     }
+    // A template-free seat can author just Enter, Idle and Exit. Deploy and Retract still move its rig.
+    if (bTemplateFree)
+        for (const FName State : {Select, Deselect, Deploy, Retract})
+            if ((State != Deploy || bDeploy) && (State != Retract || bRetract) &&
+                !Seat.Actions.ContainsByPredicate([&](const FSCSeatAction& Action) { return Action.State == State; }))
+                Out.FindOrAdd(State).State = State;
     for (const FName State : {Enter, Select, Deselect, Exit})
         if (!Out.Contains(State)) return false;
     if ((bDeploy && !Out.Contains(Deploy)) || (bRetract && !Out.Contains(Retract))) return false;
@@ -1031,7 +1094,7 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
     default: break;
     }
     const FSCSeatAction& Action = Route.Actions.FindChecked(ActionState);
-    // Without a clip (Select or Deselect only) the body keeps its pose and the phase is over.
+    // Without a body clip the phase keeps its pose and waits only for any rig motion.
     const FSCPlayerClip* Clip = Action.PlaysNothing() ? nullptr : Clips.FindChecked(Action.Animation).Get();
     const float Seconds = ActionClock * Action.Speed;
     // A look-only Idle has no body clip. Keep the final authored Select pose under the camera.

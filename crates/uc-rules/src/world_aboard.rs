@@ -456,32 +456,8 @@ impl<M: FlightModel> World<M> {
 
     /// §6.3 step 3b: the shaft doors' one aggregate result (`SweepLiftLeg`).
     fn shaft(&self, si: &ShipInterior, doors: &BTreeMap<u32, crate::aboard::DoorRow>, l: u32, row: &crate::aboard::LiftRow, k: u64) -> Shaft {
-        let ld = &si.lifts[l as usize];
-        let bounded_by_lift = |a: u32| {
-            si.interior.lifts.iter().any(|x| x.gates.contains(&a) || x.stops.iter().any(|s| s.landing_doors.contains(&a)))
-        };
-        let box_at = |offset: i64| {
-            let mut lo = ld.lo_mm.map(|v| i128::from(v) * position::PER_MM);
-            let mut hi = ld.hi_mm.map(|v| i128::from(v) * position::PER_MM);
-            lo[ld.axis] += i128::from(offset);
-            hi[ld.axis] += i128::from(offset);
-            (lo, hi)
-        };
-        let (a_lo, a_hi) = box_at(row.at_offset);
-        let (b_lo, b_hi) = box_at(ld.offsets[row.dest as usize]);
-        let path_lo: [i128; 3] = std::array::from_fn(|i| a_lo[i].min(b_lo[i]));
-        let path_hi: [i128; 3] = std::array::from_fn(|i| a_hi[i].max(b_hi[i]));
         let mut result = Shaft::Clear;
-        for (a, r) in si.interior.apertures.iter().enumerate() {
-            let a = a as u32;
-            if r.role != uc_pack::interior::role::DOOR || bounded_by_lift(a) || si.carried_by[a as usize] == Some(l) {
-                continue;
-            }
-            let o = r.origin_mm.map(|v| i128::from(v) * position::PER_MM);
-            let inside = |lo: [i128; 3], hi: [i128; 3]| (0..3).all(|i| lo[i] <= o[i] && o[i] <= hi[i]);
-            if !inside(path_lo, path_hi) || inside(a_lo, a_hi) {
-                continue;
-            }
+        for a in si.shaft_doors(l, row.at_offset, row.dest) {
             let d = si.door(doors, a);
             if !d.target_open && si.settled_at(a, &d, k) {
                 return Shaft::Blocked;
