@@ -147,6 +147,7 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
         if (!Mesh) continue;
         const FReferenceSkeleton& Ref = Mesh->GetRefSkeleton();
         TArray<FTransform> Current = Rig->LocalPose.Num() == Ref.GetNum() ? Rig->LocalPose : Ref.GetRefBonePose();
+        const TArray<FTransform> CurrentSpace = ComponentSpace(Ref, Current); // where the parts are now, before an open door is closed below
         // A door already open (its pad, a sensor) clears the corridors only while it stays open: it is scored from its closed
         // pose (a single-procedural door's transition start, an open/close door's close fragment end), so the request depends
         // on it as on a door it opens, and the hold reads Closed once it is closed again.
@@ -156,13 +157,13 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
             if (Door.Rig != Rig || !Vehicle->IsDoorOpen(D)) continue;
             const FName Tag = Door.bReverseClose ? Door.OpenTag : Door.CloseTag;
             const int32 Closing = Clips.IndexOfByPredicate([&](const FSCImportedClip& C) {
-                return C.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Mesh; }) &&
+                return C.BindingFor(Rig) &&
                        C.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == Door.Fragment && (F.FragmentTags.Contains(Tag) || F.Tags.Contains(Tag)); });
             });
             if (Closing == INDEX_NONE) continue;
             const FSCImportedClip& C = Clips[Closing];
             const double ClosedFrame = Door.bReverseClose ? 0.0 : double(C.LastFrame);
-            for (const FSCBoneTrack& T : C.Bindings.FindByPredicate([&](const FSCClipBinding& X) { return X.Mesh == Mesh; })->Tracks)
+            for (const FSCBoneTrack& T : C.BindingFor(Rig)->Tracks)
             {
                 if (!Current.IsValidIndex(T.Bone)) continue;
                 const FTransform Sample = FSCClipSampling::Sample(T, FSCClipSampling::TrackFrame(C, T, ClosedFrame, false));
@@ -195,7 +196,6 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
         const TArray<FPart> Parts = CollidableParts(Rig);
         if (Parts.IsEmpty()) continue;
         ++Result.RigsTested;
-        const TArray<FTransform> CurrentSpace = ComponentSpace(Ref, Current);
         const FScore Before = Score(Rig, Parts, CurrentSpace, Current, Frame, R.Volume, R.Reach, R.Tolerance, R.Band);
         FScore Best = Before;
         int32 BestClip = INDEX_NONE;

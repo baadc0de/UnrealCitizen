@@ -891,8 +891,8 @@ instancing), keeping their world transforms. The carriage stands at its rest nod
   the item port they reach is not exported.
 - **Doors** play their own Open/Close fragment at the door's `DoorAnimationSpeed` (a door whose data has no usable speed
   plays at the clip's own rate, with a `LIFT_BUILD` warning); a door rig plays the clips authored for its own geometry
-  when it has any (the C2's hold and top lift doors share bone names). The doors a lift drives (gate, landing doors) are
-  not toggled by E nor by proximity sensors; `sc.FP.Door` still does. Riders hang on their own parent (the carriage or
+  when it has any (the C2's hold and top lift doors share bone names), else the vehicle's, never another item's. The
+  doors a lift drives (gate, landing doors) are not toggled by E nor by proximity sensors; `sc.FP.Door` still does. Riders hang on their own parent (the carriage or
   another rider, at its socket when the parent is a rig), and lights whose entity rides the carriage
   (`parent_entity_id`) move with it.
 - **Riding** is UE based movement on the carriage's own colliders; the character ticks after the vehicle and its
