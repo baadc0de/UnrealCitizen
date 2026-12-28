@@ -684,8 +684,7 @@ bool FSCSavedPlayerKitTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
-// WP-O1-4b-2b: the traversal clips a prepared scenario keeps: every seat and ladder action its records name, and the clips
-// read for them saved and loaded.
+// WP-P6-5b: the foot targets of a seat and its dashboard, the pedal curves and rest pose, and the kit's limbs survive a save.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSavedSeatFeetTest, "SCBridge.Prepare.SavedSeatFeet", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCSavedSeatFeetTest::RunTest(const FString&)
 {
@@ -805,6 +804,8 @@ bool FSCSavedSeatFeetTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+// WP-O1-4b-2b: the traversal clips a prepared scenario keeps: every seat and ladder action its records name, and the clips
+// read for them saved and loaded.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSavedTraversalClipsTest, "SCBridge.Prepare.SavedTraversalClips", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCSavedTraversalClipsTest::RunTest(const FString&)
 {
