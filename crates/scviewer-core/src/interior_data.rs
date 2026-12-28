@@ -531,6 +531,29 @@ impl<'m> Parts<'m> {
         }
         self.model.instance_aperture.get(id).copied()
     }
+    /// A lift link to a meshless shaft door reaches the hull door fitted at the forwarded port.
+    fn lift_link_door(&self, interior: usize, entity: &str, what: &str) -> Result<Option<u32>> {
+        if self.placement_record(interior, entity).is_some() {
+            return Ok(self.door_aperture(interior, entity));
+        }
+        let Some(shaft) = arr(&self.scene["interiors"][interior]["entities"]).iter().find(|e| {
+            e["kind"] == "door" && e["entity_id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(entity))
+        }) else { return Ok(None) };
+        let rig = arr(&shaft["item_port_links"]).iter()
+            .filter(|link| link["target_slot"].as_str().and_then(door_verb) == Some(1))
+            .filter_map(|link| self.port_instance(link["target_port"].as_str()?))
+            .find_map(|id| self.model.rigs.iter().position(|r| r.id == id));
+        let Some(rig) = rig else { return Ok(None) };
+        let what = format!("{what}: shaft door {entity}");
+        let aperture = self.aperture_for_rig(rig, &what)?
+            .with_context(|| format!("{what}: its hull rig {} has no door aperture", self.model.rigs[rig].id))?;
+        Ok(Some(aperture))
+    }
+    fn port_instance(&self, port: &str) -> Option<&'m str> {
+        self.model.ports.iter()
+            .find(|(k, _)| serde_json::from_str::<Vec<String>>(k).is_ok_and(|p| p.join("/").eq_ignore_ascii_case(port)))
+            .map(|(_, v)| v.as_str())
+    }
     /// The door a sensor's linked entity opens (`UpdateDoorSensors`, `SCExploration.cpp:441`): its rig's door interaction
     /// (`DoorForRig`), with or without door data (review round 3, Astra finding 5; the lift path keeps
     /// [`Parts::door_aperture`]). A rig two door apertures qualify on is refused by name, as a link to it is (finding
@@ -539,6 +562,11 @@ impl<'m> Parts<'m> {
         let m = self.model;
         let Some(id) = m.placements.get(&(interior, entity.to_ascii_lowercase())) else { return Ok(None) };
         let Some(r) = m.rigs.iter().position(|x| &x.id == id) else { return Ok(None) };
+        self.aperture_for_rig(r, what)
+    }
+    fn aperture_for_rig(&self, r: usize, what: &str) -> Result<Option<u32>> {
+        let m = self.model;
+        let id = &m.rigs[r].id;
         let doors: Vec<u32> = m
             .aperture_unit
             .iter()
@@ -629,7 +657,7 @@ impl<'m> Parts<'m> {
                         if door_verb(&l.target_slot).is_none() {
                             continue;
                         }
-                        if let Some(a) = self.door_aperture(i, &l.target)
+                        if let Some(a) = self.lift_link_door(i, &l.target, &name)?
                             && !driven.contains(&a)
                         {
                             gateway_set.insert(a);
@@ -643,7 +671,7 @@ impl<'m> Parts<'m> {
                     let mut arrived = 0u8;
                     for l in &carriage_links {
                         let Some(n) = l.source_slot.strip_prefix("Arrived at ").and_then(|n| n.parse::<u32>().ok()) else { continue };
-                        if self.door_aperture(i, &l.target) == Some(a) {
+                        if self.lift_link_door(i, &l.target, &name)? == Some(a) {
                             ensure!(door_verb(&l.target_slot) == Some(2), "{name}: `{}` tells gateway {a} `{}`; only a close on arrival is carried", l.source_slot, l.target_slot);
                             ensure!(n < 8, "{name}: `{}` names stop {n}, beyond the 8 a lift has", l.source_slot);
                             arrived |= 1 << n;
@@ -680,7 +708,7 @@ impl<'m> Parts<'m> {
                         let mut verbs = vec![];
                         for l in links.iter().filter(|l| l.source_slot == interaction) {
                             let Some(verb) = door_verb(&l.target_slot) else { continue };
-                            let Some(a) = self.door_aperture(i, &l.target) else { continue };
+                            let Some(a) = self.lift_link_door(i, &l.target, &name)? else { continue };
                             ensure!(
                                 gateway_set.contains(&a),
                                 "{name}: call source ({id}, {interaction}) tells door {a} `{}`, which is not one of the lift's gateways (WP-F8 §3.2, a Phase 1 contract)",
@@ -846,16 +874,11 @@ impl<'m> Parts<'m> {
                     // The runtime keys a child by its slash-joined port path (`SCCargoRecords::PortKey`) and looks the target
                     // port up as written, an FString key (case-insensitive): a nested port `bay/hatch` included (review round 3,
                     // Astra finding 6).
-                    let item = m
-                        .ports
-                        .iter()
-                        .find(|(k, _)| serde_json::from_str::<Vec<String>>(k).is_ok_and(|p| p.join("/").eq_ignore_ascii_case(port)))
-                        .map(|(_, v)| v);
-                    let Some(item) = item else {
+                    let Some(item) = self.port_instance(port) else {
                         self.report.push(format!("{what}: dropped (no item on that port)"));
                         continue;
                     };
-                    let Some(target_rig) = m.rigs.iter().position(|x| &x.id == item) else {
+                    let Some(target_rig) = m.rigs.iter().position(|x| x.id == item) else {
                         self.report.push(format!("{what}: dropped (the item {item} has no rig)"));
                         continue;
                     };

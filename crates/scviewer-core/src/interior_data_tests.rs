@@ -108,6 +108,32 @@ fn a_lift_with_its_doors_and_call_source_and_a_free_doors_sensor() {
 }
 
 #[test]
+fn a_meshless_shaft_door_routes_lift_calls_and_arrivals_to_the_hull_door() {
+    let mut f = fixture(&["G"], "H");
+    let mut hatch = f.scene["interiors"][0]["placements"].as_array_mut().unwrap().remove(3);
+    hatch["parent_entity_name"] = "ship".into();
+    hatch["port_path"] = json!(["shaft_port"]);
+    f.scene["children"].as_array_mut().unwrap().push(hatch);
+    f.scene["interiors"][0]["entities"].as_array_mut().unwrap().push(json!({
+        "entity_id": "H", "kind": "door", "item_port_links": [
+            { "source_slot": "OpenTrigger", "target_port": "SHAFT_PORT", "target_slot": "Open" },
+            { "source_slot": "CloseTrigger", "target_port": "SHAFT_PORT", "target_slot": "Close" }
+        ]
+    }));
+    let (pack, model) = crate::sim_pack::model_from_files(&f.scene, |p| Ok(&f.files[p]), true).unwrap();
+    let mut report = vec![];
+    let mut parts = Parts::new(&model, &f.scene, &pack, true, &mut report).unwrap();
+    parts.lifts().unwrap();
+
+    let lift = &parts.lifts[0];
+    assert_eq!(lift.gateways.len(), 1);
+    let gateway = &lift.gateways[0];
+    assert_eq!(pack.apertures[gateway.aperture as usize].id, "child/0:H");
+    assert_eq!(gateway.arrived, 0b10);
+    assert_eq!(lift.sources[0].verbs, vec![DoorVerb { aperture: gateway.aperture, verb: 1 }]);
+}
+
+#[test]
 fn a_carriage_owned_sensor_opening_a_free_door_is_refused_by_name() {
     let e = parts(&fixture(&["G", "S"], "H")).unwrap_err().to_string();
     assert!(e.contains("sensor S") && e.contains("rides lift L") && e.contains("finding r22-5"), "{e}");

@@ -1115,8 +1115,8 @@ the vehicle platform of its exploration module, and no lift's: no panel or carri
 - **Exporter** (contract "Interaction wiring, entities and lifts"): `interaction_graph::traversal_links` reads a class's tree;
   a door's links that go vehicle → port become `item_port_links`; a door without a mesh that some interaction reaches is an
   `entities[]` record of kind `door`.
-- **Viewer:** such an entity stands for the hull's door at its port (`LIFT_SHAFT_DOOR`): it is a gateway door of the lift, its
-  `Open` opens the hull's door, and the lift waits for it.
+- The viewer binds the entity to the hull's door at its port (`LIFT_SHAFT_DOOR`). The pack writer uses the same
+  aperture for the lift's gateway, call verbs and close-on-arrival links.
 
 About 20 door classes link to vehicle ports this way. Switches do it too, but in the placed entity and not in the class
 (Caterpillar, Cutlass and others): a card of its own.
