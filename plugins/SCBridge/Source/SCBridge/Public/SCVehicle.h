@@ -773,8 +773,11 @@ public:
     /** Preview transport uses catalogue indices. Live layers retain their order, target and playback direction. */
     UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool PlayPreviewClip(int32 Index, ESCClipLoop Loop, float Speed);
     UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool PausePreviewClip(int32 Index, bool bPause);
-    UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool SeekPreviewClip(int32 Index, int32 Frame);
-    UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool StepPreviewClip(int32 Index, int32 Direction);
+    /** A live layer keeps its rate. Loop and Speed configure a clip posed from rest. */
+    UFUNCTION(BlueprintCallable, Category = "SC|Animation")
+    bool SeekPreviewClip(int32 Index, int32 Frame, ESCClipLoop Loop = ESCClipLoop::Once, float Speed = 1.f);
+    UFUNCTION(BlueprintCallable, Category = "SC|Animation")
+    bool StepPreviewClip(int32 Index, int32 Direction, ESCClipLoop Loop = ESCClipLoop::Once, float Speed = 1.f);
     UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool StopPreviewClip(int32 Index);
     UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool SetPreviewClipRate(int32 Index, ESCClipLoop Loop, float Speed);
     UFUNCTION(BlueprintCallable, Category = "SC|Animation") void ResetPreviewPose();

@@ -177,12 +177,14 @@ bool SSCViewerAnimation::Transport(EAction Action, double Value)
     const FSCImportedClip* Clip = PrimaryClip();
     if (!Clip || !FMath::IsFinite(Value)) return false;
     const int32 Index = PrimaryIndex();
+    const FRate PoseRate = Rate(Index);
+    auto Seek = [&](int32 Frame) { return V->SeekPreviewClip(Index, Frame, PoseRate.Loop, PoseRate.Speed); };
     switch (Action)
     {
-    case EAction::Seek: return V->SeekPreviewClip(Index, FMath::RoundToInt32(FMath::Clamp(Value, 0., double(Clip->LastFrame))));
-    case EAction::Step: return Value == -1 || Value == 1 ? V->StepPreviewClip(Index, int32(Value)) : false;
-    case EAction::First: return V->SeekPreviewClip(Index, 0);
-    case EAction::Last: return V->SeekPreviewClip(Index, Clip->LastFrame);
+    case EAction::Seek: return Seek(FMath::RoundToInt32(FMath::Clamp(Value, 0., double(Clip->LastFrame))));
+    case EAction::Step: return (Value == -1 || Value == 1) && V->StepPreviewClip(Index, int32(Value), PoseRate.Loop, PoseRate.Speed);
+    case EAction::First: return Seek(0);
+    case EAction::Last: return Seek(Clip->LastFrame);
     case EAction::Toggle: Action = IsPlaying() ? EAction::Pause : EAction::Play; break;
     default: break;
     }

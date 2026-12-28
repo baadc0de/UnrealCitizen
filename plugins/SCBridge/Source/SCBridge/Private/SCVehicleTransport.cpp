@@ -100,20 +100,22 @@ bool ASCVehicle::PausePreviewClip(int32 Index, bool bPause)
     return bFound;
 }
 
-bool ASCVehicle::SeekPreviewClip(int32 Index, int32 Frame)
+bool ASCVehicle::SeekPreviewClip(int32 Index, int32 Frame, ESCClipLoop Loop, float Speed)
 {
     if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index)) return false;
     const FSCImportedClip& Clip = ClipCatalog->Clips[Index];
     Frame = FMath::Clamp(Frame, 0, Clip.LastFrame);
     const FSCClipPlayback* Previous = FindClipPlayback(Index);
-    if (!Previous) return StartPreviewLayer(Index, ESCClipLoop::Once, 1, Frame);
+    if (!Previous) return StartPreviewLayer(Index, Loop, Speed, Frame);
     if (!Previous->bPlaying)
     {
+        if (!ValidRate(Loop, Speed)) return false;
         if (Clip.LastFrame == 0) return true;
         FSCClipPlayback Layer = *Previous;
         HeldPlayback.RemoveAll([&](const FSCClipPlayback& P) { return P.Order == Layer.Order; });
         Layer.bPlaying = true;
-        if (Layer.Speed == 0) Layer.Speed = 1;
+        Layer.Loop = Loop;
+        Layer.Speed = Speed;
         Playback.Add(MoveTemp(Layer));
     }
     for (FSCClipPlayback& P : Playback)
@@ -131,7 +133,7 @@ bool ASCVehicle::SeekPreviewClip(int32 Index, int32 Frame)
     return true;
 }
 
-bool ASCVehicle::StepPreviewClip(int32 Index, int32 Direction)
+bool ASCVehicle::StepPreviewClip(int32 Index, int32 Direction, ESCClipLoop Loop, float Speed)
 {
     if (Direction != -1 && Direction != 1) return false;
     const FSCClipPlayback* P = FindClipPlayback(Index);
@@ -139,7 +141,7 @@ bool ASCVehicle::StepPreviewClip(int32 Index, int32 Direction)
     // Step to the next integer in the requested direction, even between keys.
     const double Next = Direction > 0 ? FMath::FloorToDouble(Frame) + 1 : FMath::CeilToDouble(Frame) - 1;
     if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index)) return false;
-    return SeekPreviewClip(Index, int32(FMath::Clamp(Next, 0., double(ClipCatalog->Clips[Index].LastFrame))));
+    return SeekPreviewClip(Index, int32(FMath::Clamp(Next, 0., double(ClipCatalog->Clips[Index].LastFrame))), Loop, Speed);
 }
 
 bool ASCVehicle::StopPreviewClip(int32 Index)
