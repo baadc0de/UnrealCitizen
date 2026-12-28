@@ -1,9 +1,12 @@
 // FSCImportMaterials: material phase of FSCImporter (describe -> decode textures -> textures + MIDs).
 #include "SCImportMaterials.h"
+#include "SCFootSurface.h"
 #include "SCVehicle.h"
 #include "Async/ParallelFor.h"
 #include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/Material.h"
+#include "MaterialDomain.h"
 #include "Misc/Paths.h"
 
 const FSCSubmaterial* FSCImportMaterials::Resolve(const FSCMaterialSet* Set, const TArray<FString>& SourceNames, int32 Slot)
@@ -47,6 +50,7 @@ void FSCImportMaterials::Describe(const FSCSceneManifest& Manifest)
             for (const auto& Tex : Desc.Textures) { Unique.Add(Tex.Value); SampledKeys.Add(Tex.Value); }
             for (const auto& Mean : Desc.VectorMeans) { Unique.Add(Mean.Value); MeanKeys.Add(Mean.Value); }
             Out.Descs.Add(MoveTemp(Desc)); Out.EngineGlow.Add(bGlow);
+            Out.FootSurfaces.Add(Sub.FootSurface);
         }
     }
     for (const FSCInterior& Interior : Manifest.Interiors)
@@ -63,6 +67,7 @@ void FSCImportMaterials::Describe(const FSCSceneManifest& Manifest)
             else Warnings.Add(TEXT("Projected decal requires one unambiguous submaterial"));
             for (const FString& Warning : Warnings) ProjectorWarnings.Add(Sidecar + TEXT(": ") + Warning);
             Out.EngineGlow.Init(false, Out.Descs.Num());
+            Out.FootSurfaces.Init(NAME_None, Out.Descs.Num());
             for (const FSCMaterialDesc& Desc : Out.Descs)
                 for (const auto& Tex : Desc.Textures) { Unique.Add(Tex.Value); SampledKeys.Add(Tex.Value); }
         }
@@ -168,6 +173,7 @@ bool FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warni
             UMaterialInstanceDynamic* MID = FSCMaterialBuilder::Create(Desc, Textures, Vehicle, Warnings);
             Set.Instances.Add(MID);
             if (!MID) continue;
+            BindSurface(MID, Set.FootSurfaces[I]);
             Vehicle->Materials.Add(MID); ++MaterialCount; ++MasterCounts.FindOrAdd(Desc.Master);
             if (Set.EngineGlow[I]) { Vehicle->EngineGlowMaterials.Add(MID); ++EngineGlowCount; }
         }
@@ -200,7 +206,7 @@ UMaterialInterface* FSCImportMaterials::Find(const FString& Sidecar, const FStri
     Desc.Name += TEXT("__host_") + HostChannel; Desc.Vectors.Add(TEXT("HostTint"), Host);
     TArray<FString> Ignored; // texture warnings were reported for the base instance
     UMaterialInstanceDynamic* MID = FSCMaterialBuilder::Create(Desc, Textures, Owner, Ignored);
-    if (MID) { Owner->Materials.Add(MID); ++MaterialCount; }
+    if (MID) { BindSurface(MID, Set->FootSurfaces[Ordinal]); Owner->Materials.Add(MID); ++MaterialCount; }
     Set->HostVariants.Add({Ordinal, HostChannel}, MID);
     return MID ? MID : Set->Instances[Ordinal];
 }
@@ -223,7 +229,7 @@ UMaterialInterface* FSCImportMaterials::FindScreen(const FString& Sidecar, const
         Desc.Scalars.Add(TEXT("EmissiveStrength"), Desc.ScreenGlow); // the authored glow lights the bound image only
         TArray<FString> Ignored; // description warnings were reported for the base instance
         MID = FSCMaterialBuilder::Create(Desc, Textures, Owner, Ignored);
-        if (MID) { Owner->Materials.Add(MID); ++MaterialCount; }
+        if (MID) { BindSurface(MID, Set->FootSurfaces[Ordinal]); Owner->Materials.Add(MID); ++MaterialCount; }
     }
     ScreenInstances.Add(CacheKey, MID);
     return MID;
@@ -240,6 +246,7 @@ UMaterialInstanceDynamic* FSCImportMaterials::CreateScreen(const FString& Sideca
     TArray<FString> Ignored; // description warnings were reported for the base instance
     UMaterialInstanceDynamic* MID = FSCMaterialBuilder::Create(Desc, Textures, Owner, Ignored);
     if (!MID) return nullptr;
+    BindSurface(MID, Set->FootSurfaces[Ordinal]);
     MID->SetTextureParameterValue(FSCMaterialBuilder::ScreenImageParam, Image);
     ++MaterialCount;
     return MID; // the caller owns it (an actor's own image: not in Owner->Materials, which retained imports share)
@@ -250,6 +257,31 @@ bool FSCImportMaterials::IsScreen(const FString& Sidecar, const FString& Palette
     const int32 Index = SetIndex(Sidecar, PaletteId);
     const FSet* Set = Index != INDEX_NONE ? &Sets[Index] : nullptr;
     return Set && Set->Descs.IsValidIndex(Ordinal) && Set->Descs[Ordinal].Master == ESCMaster::Screen;
+}
+
+void FSCImportMaterials::BindSurface(UMaterialInstanceDynamic* Material, FName Surface)
+{
+    if (Surface.IsNone()) return;
+    auto& Cached = FootSurfaces.FindOrAdd(Surface);
+    if (!Cached.IsValid())
+    {
+        USCFootSurface* Value = NewObject<USCFootSurface>(Owner);
+        Value->Surface = Surface;
+        Cached = Value;
+    }
+    USCFootSurface::Bind(*Material, Cached.Get());
+}
+
+UMaterialInterface* FSCImportMaterials::SurfaceOnly(FName Surface)
+{
+    if (Surface.IsNone() || !Owner) return nullptr;
+    auto& Cached = SurfaceMaterials.FindOrAdd(Surface);
+    if (UMaterialInstanceDynamic* Existing = Cached.Get()) return Existing;
+    auto* Material = UMaterialInstanceDynamic::Create(UMaterial::GetDefaultMaterial(MD_Surface), Owner);
+    BindSurface(Material, Surface);
+    Owner->Materials.Add(Material);
+    Cached = Material;
+    return Material;
 }
 
 UMaterialInterface* FSCImportMaterials::Invisible()
