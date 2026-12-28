@@ -32,6 +32,14 @@ FString FSCGaragePolicy::StoreRefusal(bool bOwned, bool bAboard, bool bTransfer)
     return {};
 }
 
+bool FSCGaragePolicy::IsAboard(const ASCVehicle& Ship, const UPrimitiveComponent* Floor, const FVector& Feet, const FVector& Head)
+{
+    // Who stands on a ship or on the hangar's floor is aboard that one, whatever volume he reaches into (a lowered lift's).
+    // On anything else (a box), in the air or in a seat, the volumes decide.
+    if (const ASCVehicle* On = Floor ? Cast<ASCVehicle>(Floor->GetOwner()) : nullptr) return On == &Ship;
+    return Ship.IsInPhysicsGrid(Feet, Head) || Ship.IsInsideLightArea((Feet + Head) / 2) || Ship.LiftRiddenBy(Feet, Floor) != INDEX_NONE;
+}
+
 FString FSCGaragePolicy::BayRefusal(bool bOwned, bool bConfirmed, bool& bNeedsConfirmation)
 {
     bNeedsConfirmation = bOwned && !bConfirmed;
@@ -794,10 +802,8 @@ FString USCGarageSubsystem::StoreGranted(int32 Id, bool bDryRun)
     {
         const FVector At = Player->GetActorLocation();
         const UCapsuleComponent* Capsule = Player->GetCapsuleComponent();
-        const FVector Feet = Capsule ? At - FVector(0, 0, Capsule->GetScaledCapsuleHalfHeight()) : At;
-        const UPrimitiveComponent* Base = Cast<UPrimitiveComponent>(Player->GetMovementBaseObject());
-        bAboard = (Base && Base->GetOwner() == Ship) || Ship->IsInPhysicsGrid(At) || Ship->IsInsideLightArea(At) ||
-            Ship->LiftRiddenBy(Feet, Base) != INDEX_NONE;
+        const FVector Half(0, 0, Capsule ? Capsule->GetScaledCapsuleHalfHeight() : 0);
+        bAboard = FSCGaragePolicy::IsAboard(*Ship, Cast<UPrimitiveComponent>(Player->GetMovementBaseObject()), At - Half, At + Half);
     }
     const USCCargoSubsystem* Cargo = USCCargoSubsystem::Get(this);
     const FString Refusal = FSCGaragePolicy::StoreRefusal(bOwned, bAboard, Cargo && Cargo->IsVehicleTransferActive(Ship));

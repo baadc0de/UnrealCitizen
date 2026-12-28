@@ -112,3 +112,14 @@ struct FSCDoorSensor
     UPROPERTY() float ExitDelay = 0;
     UPROPERTY() TArray<TWeakObjectPtr<USCRigComponent>> Doors;
 };
+/** A volume that a part adds to its vehicle's physics grid (a `grid_volume` collider: a lift's cabin, a cargo bay, a ramp):
+ *  closed, in the frame of the part it moves with. */
+USTRUCT()
+struct FSCGridVolume
+{
+    GENERATED_BODY()
+    UPROPERTY() TObjectPtr<USceneComponent> Part;
+    UPROPERTY() FName Joint; // the joint of Part it moves with; none: Part's own frame
+    UPROPERTY() TArray<FVector> Triangles; // cm
+    UPROPERTY() FBox Bounds = FBox(ForceInit);
+};

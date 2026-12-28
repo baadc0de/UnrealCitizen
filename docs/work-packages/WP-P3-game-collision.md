@@ -69,11 +69,12 @@ decomposed mesh-asset GLB carries the CryPhysics geometry of its source file:
 
 ## Importer (UE)
 
-First-person movement (Pawn channel) collides with the game's colliders of every part, except the node-name
-classes that are no obstacle for an actor (`interaction`, `tires_only`, `grid_volume`): all shapes tessellated into
+First-person movement (Pawn channel) collides with the game's colliders of every part, except the
+classes that are no obstacle for an actor (`interaction`, `tires_only`, `grid_volume`, `no_surface`): all shapes tessellated into
 hidden collision-only components (complex collision), one per rig owner. Render meshes keep visibility /
 interaction traces but stop blocking the pawn. Inside the vehicle's physics-grid volume the root entity's own
-colliders are ignored. Assets without any `StatObjPhysics` geometry (`.skin`) keep render-mesh collision.
+colliders are ignored; the `grid_volume` colliders of its parts extend that volume ("Grid extensions" below). Assets
+without any `StatObjPhysics` geometry (`.skin`) keep render-mesh collision.
 
 ## Status 2026-11-11 (not committed)
 
@@ -133,8 +134,8 @@ or collide with everything.
 
 **Decision 2026-11-11 (owner): use the engine's node-naming convention.** `physics_class.rs` is the single table
 (`class` on each record; contract updated). Importer: every part collides except `interaction` / `tires_only` /
-`grid_volume`. Grid extensions (`grid_volume`) do not yet extend the grid volume itself (they ride moving lifts and
-ramps); recorded as a gap. Cache v22. Verified:
+`grid_volume`. (Grid extensions are marked by a node flag, not by a name, and extend the grid: "Grid extensions" below.)
+Cache v22. Verified:
 - Rust: `starbreaker-3d` lib 909 passed (17 physics), `scviewer-core` / `scbridge-ffi` green, header check OK.
 - UE headless: importer units 35/35 (new `FSCGamePhysicsClasses`, `FSCGamePhysicsGrid`); importer with the
   Cutlass package 37/37; first-person and rig suites pass on Cutlass, Gladius, Scorpius.
@@ -142,6 +143,55 @@ ramps); recorded as a gap. Cache v22. Verified:
   cockpit stop X 886 behind the pilot seat base); Scorpius `scorpius-smoke` hull spawn and hull walk restored
   (X 58, Z 310; baseline X 37, Z 303), its cockpit seats refuse a standing capsule now that the cockpit colliders
   count; Gladius `gladius-hull-seat` unchanged.
+
+## Grid extensions (2026-12-28)
+
+A vehicle's physics grid is more than the static volume of `root_entity.physics_grid`: lifts, ramps, cargo bays and
+docking collars carry volumes of their own, and the grid reaches as far as they do, in the pose of the part.
+
+**What marks them is a flag, not a name.** The game reads bit `0x40` of a node's compiled flags (u32 at +184 of its NMC
+entry; `StarCitizen.exe` 4.10.201.48085 `sub_146f52f80`, `sub_146f4d620`): the node's box, sphere, cylinder, capsule or
+distance field becomes part of the local grid, follows the part and stops nobody. Where the file has a trimesh beside the
+distance field, we use the trimesh. The text `allow_no_collide` does not
+occur in the client. `physics_class.rs` gives the class `grid_volume` by that flag. Survey of all ship and vehicle geometry
+of 4.10.2: 165 colliders on flagged nodes (78 boxes, 4 capsules, 83 trimeshes; 79 of the trimeshes have no surface on any
+triangle). The earlier rule went by the names `physicsgrid_allow_no_collide*` / `localgrid_allow_no_collide*` and missed 90
+of them in 52 files (`localgrid`, `localgrid_bay02`, `SDF_allow_no_collide_*`, `Lift_Collision_HACK`, ...). Those were
+exported without a class: solid, invisible boxes that fill a lift's cabin or a cargo bay. The other way round, a few nodes
+are named `allow_no_collide` and have no flag (Idris stairwells, Carrack and Hull C rear, one Vanduul gear): `no_surface`,
+no obstacle and no part of the grid.
+
+**In Unreal.** The importer keeps each `grid_volume` collider with the rig joint (or the anchor) of its part, in that
+frame: `ASCVehicle::GridVolumes`, saved with a prepared level, nothing computed at load. `ASCVehicle::IsInPhysicsGrid` asks
+the static volume and every one of these in its current pose, so walking, the spawn checks, the cargo's routes and the
+garage's "aboard" agree. A volume whose part is gone, or whose joint has no pose or no size, does not count. In the garage the
+ship (or hangar floor) that the player stands on decides first, the volumes only when he stands on neither. Log: `PHYSICS_GRID triangles= part_volumes= hull_colliders=`.
+
+**What it changed** (first person in the viewer, ship coordinates in cm, the same steps on both builds):
+
+| Case | Before | Now |
+|---|---|---|
+| Constellation Andromeda (GS), elevator down | stopped beside the platform at Y 136 and Y -134 by `SDF_allow_no_collide_localgrid` | walks on, rides both ways, walks off; in the grid from Y 100 to Y -103 |
+| the same, hold lift down | from the front stopped at X 105, from the platform at X -59 by `localgrid_bay02` | walks through; in the grid from X 69 to X -1016 |
+| the same, ride on the hold lift | the grid membership changes 43 times between Z -171 and -48 | in the grid for the whole ride |
+| Caterpillar, front elevator down, walking out of the bow | the hull (`Nose_Tip`) catches the player at X 4915, Z -345: only back | walks out over the platform |
+| Caterpillar, main elevator | outside the grid below Z -497 | in the grid for the whole ride |
+| Hammerhead (GS), side lifts | the raised lift cannot be entered from the deck (stopped at Y 721); a rider who comes up cannot leave it (Y 789) | walks on from the deck, rides both ways, walks off; in the grid for the whole ride |
+| Nomad, cargo bed (now only) | - | stands on the bed's own colliders, rides both ways, walks on and off; no fall through the hull |
+
+These lifts are Door items, not container carriages (`Lifts`), so `LiftRiddenBy` does not see their riders: the volume is
+the only thing that says a rider is in the ship.
+
+**The simulation pack does not have them yet.** `sim_pack` drops `grid_volume` colliders and writes the static volume as
+`Layer::Grid` objects; `uc_rules::contact::in_grid` takes no poses, and the broad phase treats the grid as fixed. A moving
+volume needs its object bound to an aperture (as a door's colliders are), the door states in `in_grid` and its callers, and
+a version of its own for the pack and the rules. Until then the rules count a rider on such a lift as outside, where the
+contact gate would show Unreal and the rules apart; the vehicles that it runs on (C2, Golem) have no such volume. The solid
+boxes are gone from the packs too, because the class is the exporter's.
+
+**Limits.** A flagged node that has only a distance field (the bridge lift of the Hammerhead, one small cargo lift, one
+turret) gives no volume: distance fields are not decoded. A collider without a surface on any triangle and without flag or
+name stays an ordinary collider.
 
 ## Cross-review (Codex, 2026-11-12) and outcomes
 

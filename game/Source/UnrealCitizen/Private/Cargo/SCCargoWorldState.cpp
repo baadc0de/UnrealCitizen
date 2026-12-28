@@ -115,7 +115,7 @@ TSharedRef<FSCCargoHullRule> USCCargoSubsystem::DroneHullRule(const FCollisionQu
 uint32 USCCargoSubsystem::WorldHash() const
 {
     // The collision world a route is planned in, apart from the cargo: which vehicles there are, where they and the
-    // environment stand, and the pose of every rig (a ramp, a door, a plate: whoever moved it). Per frame.
+    // environment stand, the pose of every rig (a ramp, a door, a plate: whoever moved it) and every lift's place. Per frame.
     if (State->WorldHashFrame == GFrameCounter) return State->WorldHashValue;
     const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetWorld());
     uint32 Hash = Viewer ? GetTypeHash(Viewer->GetVehiclesRevision()) : 0;
@@ -135,6 +135,8 @@ uint32 USCCargoSubsystem::WorldHash() const
             Hash = HashCombineFast(Hash, GetTypeHash(Rig->GetUniqueID()) + Rig->GetCollisionRefits());
             for (const FTransform& Bone : Rig->LocalPose) Transform(Bone);
         }
+        for (const TSharedPtr<FSCLift>& Lift : V->Lifts)
+            if (Lift) Mix(Lift->S);
     };
     if (Viewer)
     {
