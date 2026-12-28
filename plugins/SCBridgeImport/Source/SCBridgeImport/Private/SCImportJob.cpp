@@ -214,6 +214,7 @@ struct FSCImportJob::FState
     TMap<FString, TArray<UStaticMesh*>> Meshes;
     TMap<FString, TArray<int32>> SocketNodes;
     TMap<FString, USkeletalMesh*> RigMeshes;
+    TMap<FString, TSet<FName>> SeatControlJoints;
     TMap<FString, TSet<int32>> MeshTranslucentSlots;
     TMap<FString, TSet<int32>> GamePhysicsVariants; // per mesh asset: variants holding the game's colliders (WP-P3)
     TSet<FString> GamePhysicsReplacesRender; // mesh assets whose every blocking collider was built: render ignores the pawn
@@ -703,7 +704,11 @@ void FSCImportJob::FState::Begin()
     };
     CollectSidecar(Manifest.Root);
     for (const auto& I : Manifest.Children)
+    {
         CollectSidecar(I);
+        for (const FSCSeatJointControl& Curve : I.SeatJointControls)
+            SeatControlJoints.FindOrAdd(I.MeshAsset).Add(Curve.Joint);
+    }
     for (const auto& Interior : Manifest.Interiors)
         for (const auto& I : Interior.Placements)
             CollectSidecar(I);
@@ -848,7 +853,12 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
             }
             if (!Binding.Tracks.IsEmpty()) Slot.Bindings.Add(Index, MoveTemp(Binding));
         }
-        Slot.bAnimated = !Slot.Bindings.IsEmpty() || (Options.bRigSkinnedMeshes && !Data.SkinWeights.IsEmpty());
+        // A pedal can have a procedural input curve and no animation clip.
+        const TSet<FName>* Controls = SeatControlJoints.Find(Path);
+        const bool bSeatControls = Controls && Data.RigNodes.ContainsByPredicate([&](const FSCRigNode& Node) {
+            return Controls->Contains(FName(*Node.SourceName));
+        });
+        Slot.bAnimated = bSeatControls || !Slot.Bindings.IsEmpty() || (Options.bRigSkinnedMeshes && !Data.SkinWeights.IsEmpty());
         TArray<FTriangleID> Soft;
         TMap<int32, TArray<FTriangleID>> Rigid;
         for (auto T : Data.Description.Triangles().GetElementIDs())
@@ -1582,7 +1592,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         }
         E.Anchor = NewAnchor(I.EntityName, Parent, bRoot ? FMatrix::Identity : Relative);
         if (!I.Id.IsEmpty()) V->InstanceAnchors.Add(I.Id, E.Anchor);
-        else if (E.Mesh && (!I.ParentId.IsEmpty() || I.Seat.IsSet() || !I.SeatEntrances.IsEmpty()))
+        else if (E.Mesh && (!I.ParentId.IsEmpty() || I.Seat.IsSet() || !I.SeatEntrances.IsEmpty() || !I.SeatActorIKs.IsEmpty()))
             AddHelpers(V->AttachmentHelpers.FindOrAdd(E.Anchor));
         V->AddItemSpawn(I, E.Anchor);
         // WP-I1-4: a placed usable offers, at its points, the interactions that start a use (a bed: Sit, LieDown, Sleep).

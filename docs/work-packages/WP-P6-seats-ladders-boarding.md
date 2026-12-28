@@ -167,7 +167,8 @@ segment lengths and the animated knee's bend direction. Both cameras and the wor
 meshes use the same pose.
 
 The viewer's seated control preview maps directional keys to the recorded input curves
-on joints that carry a foot target. The target follows the resulting pedal pose.
+on joints that carry a foot target. An imported pedal can have a rig driven
+only by its input curves. The target follows the resulting pedal pose.
 A seat with fixed footrests keeps their authored positions. Ship and ground-vehicle
 movement are handled separately from the cockpit preview.
 

@@ -58,7 +58,7 @@ public:
     FName WeaponParentBone(int32 Slot) const;
 
     // View
-    void SetThirdPerson(bool bOn, float OrbitYawDegrees = 0, float OrbitDistance = -1, float FocusHeight = 0);
+    void SetThirdPerson(bool bOn, float OrbitYawDegrees = 0, float OrbitDistance = -1, float FocusHeight = 0, float FocusAhead = 0);
     /** Third person: turn the camera around the player (degrees; pitch positive up), the player keeps facing. */
     void AddOrbit(float YawDegrees, float PitchDegrees);
     /** Third person: the camera behind the player again. */
@@ -185,7 +185,7 @@ private:
     TMap<int32, FName> WeaponAttach; // weapon index -> port joint/helper it sits on now
     FString ProfileWeapon = TEXT("<none>");
     bool bThirdPerson = false;
-    float OrbitFocusHeight = 0;
+    float OrbitFocusHeight = 0, OrbitFocusAhead = 0;
     float OrbitYaw = 0, OrbitPitch = 0, OrbitDistance = 250; // third-person presentation (cm), not game data
     TPimplPtr<FSCPlayerFire> Fire;
     FVector Eye = FVector::ZeroVector; // capsule space

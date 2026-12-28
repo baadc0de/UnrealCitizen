@@ -119,7 +119,7 @@ $witnessError = $null
 if ($FootIKWitness) {
     try {
         [void](C 'ShowFlag.Lighting 0')
-        [void](C 'sc.Player.View tp 100 85 -75')
+        [void](C 'sc.Player.View tp 90 85 -80 55')
         [void](C 'sc.Seat.FootIK 0')
         $deadline = (Get-Date).AddSeconds(10)
         do {

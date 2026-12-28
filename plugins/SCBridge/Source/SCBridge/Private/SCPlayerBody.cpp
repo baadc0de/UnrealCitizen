@@ -670,7 +670,7 @@ void USCPlayerBodyComponent::ApplyView()
     UpdateFirstPersonScale(FVector::ZeroVector, -1); // third person: world-space body, scale 1
     // Third person: orbit the camera joint at a presentation distance, pulled in by the level's camera channel.
     const FRotator View = C->GetViewRotation() + FRotator(-OrbitPitch, OrbitYaw, 0);
-    const FVector Focus = HeadWorld + Capsule.GetUnitAxis(EAxis::Z) * OrbitFocusHeight;
+    const FVector Focus = HeadWorld + Capsule.GetUnitAxis(EAxis::Z) * OrbitFocusHeight + Capsule.GetUnitAxis(EAxis::X) * OrbitFocusAhead;
     const FVector Desired = Focus - View.Vector() * OrbitDistance;
     FHitResult Hit;
     FCollisionQueryParams Params(SCENE_QUERY_STAT(SCThirdPerson), false, C);
@@ -926,13 +926,14 @@ int32 USCPlayerBodyComponent::GetShots() const
 {
     return Fire ? Fire->GetShots() : 0;
 }
-void USCPlayerBodyComponent::SetThirdPerson(bool bOn, float InOrbitYaw, float InOrbitDistance, float FocusHeight)
+void USCPlayerBodyComponent::SetThirdPerson(bool bOn, float InOrbitYaw, float InOrbitDistance, float FocusHeight, float FocusAhead)
 {
     bThirdPerson = bOn;
     OrbitYaw = InOrbitYaw;
     OrbitPitch = 0;
     if (InOrbitDistance > 0) OrbitDistance = InOrbitDistance;
     OrbitFocusHeight = FocusHeight;
+    OrbitFocusAhead = FocusAhead;
     UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_VIEW mode=%s orbit_yaw=%.0f distance=%.0f"), bOn ? TEXT("tp") : TEXT("fp"), OrbitYaw, OrbitDistance);
     if (Kit) ApplyView();
 }
