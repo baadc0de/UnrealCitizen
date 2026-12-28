@@ -105,7 +105,7 @@ JSON objects with `ok` (HTTP 200) or `ok: false` and `error` (HTTP 400; 403, 405
 | `/console` | `cmd` | Runs a console command; `lines`: what it logged (verification hooks: `sc.Cargo.LoseDrone busy`, `sc.Cargo.Interrupt [job]`) |
 | `/load`, `/unload` | `entity` | Loads / unloads the main vehicle (instance 0) |
 | `/environment` | `folder` | Sets the hangar (object container path) |
-| `/ship/spawn` | `entity` (`loaded`), `x_m`, `y_m`, [`z_m`], [`yaw`]; or none of them: free floor beside the ship; `wait` | `id`; with `wait`, answers when the instance is ready |
+| `/ship/spawn` | `entity` (`loaded`), `x_m`, `y_m`, [`z_m`], [`yaw`]; or none of them: free floor beside the ship; `wait` | `id`; with `wait`, answers when the instance is ready or returns its refusal, such as a vehicle or solid geometry overlapping the requested pose |
 | `/ship/state` | — | `ship.pairings`, `ship.doors`, `ship.lights`; also present in `/state` and the state log |
 | `/ship/door` | `ship` (instance id, default 0), `door` id or `group` name, `action` (open/close/lock/unlock), optional `as` actor and `local` | Per-door `pending` / refusal. `local: true` uses the actual first-person location for owner egress. In UnrealCitizen an order waits one round trip for its door grant (WP-N5b): `pending` covers that wait, and `/ship/state` doors carry `grant_pending`. |
 | `/ship/secure` | `ship`, optional `as` actor | Close exterior doors and lock after playback. Per-door outcomes. |

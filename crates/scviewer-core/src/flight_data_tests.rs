@@ -1,6 +1,6 @@
 //! WP-F5 §8 "Malformed input at extraction", on synthetic records (always on): flight schema 2's writer reads the
 //! fixture's leaves back from record JSON built from them, and refuses a missing leaf, a non-finite source float, an
-//! unknown enumeration value, a nonzero `modifiers` reference, a non-empty `gimbalInteractionStateOverrides`, a curve of
+//! unknown enumeration value, a nonzero `modifiers` reference, a curve of
 //! 64 points and an unresolved reference; the inventory walk refuses an unclassified leaf in a synthetic schema.
 use super::*;
 use crate::flight_inventory::{self, Class};
@@ -100,6 +100,23 @@ fn complete(t: &flight_inventory::RecordType, record: &mut J) {
 }
 
 #[test]
+fn thruster_fuel_micro_units_are_converted_to_standard_units() {
+    let mut expected = fixture();
+    let (ifcs, mut thrusters, table) = records(&expected);
+    thrusters[0]["fuelBurnRatePer10KNewtonRN"] = json!({
+        "__type": "SMicroResourceUnit", "microResourceUnits": 7,
+    });
+    expected.thrusters.0[0].fuel_burn_rate_per_10k_newton_rn = uc_pack::flight::ext::NonNeg(0.000007f32.to_bits());
+    assert_eq!(extract(&ifcs, &thrusters, &table).unwrap(), expected);
+
+    for malformed in [J::Null, json!(-1), json!(2_147_483_648i64)] {
+        thrusters[0]["fuelBurnRatePer10KNewtonRN"]["microResourceUnits"] = malformed;
+        let err = extract(&ifcs, &thrusters, &table).unwrap_err();
+        assert!(format!("{err:#}").contains("thruster 0: fuelBurnRatePer10KNewtonRN.microResourceUnits"), "{err:#}");
+    }
+}
+
+#[test]
 fn a_polymorphic_member_of_another_type_is_refused_at_extraction() {
     let (ifcs, mut thrusters, table) = records(&fixture());
     thrusters[2]["fuelBurnRatePer10KNewtonRN"]["__type"] = json!("SPowerResourceUnit");
@@ -141,6 +158,21 @@ fn the_writer_reads_every_leaf_back() {
 }
 
 #[test]
+fn interaction_state_gimbal_overrides_leave_base_flight_data_intact() {
+    let ext = fixture();
+    let (ifcs, mut thrusters, table) = records(&ext);
+    let mut gimbal = thrusters[0]["gimbal"].clone();
+    gimbal["pitchAxis"]["angleMax"] = json!(40.0);
+    thrusters[0]["gimbalInteractionStateOverrides"] = json!([{
+        "__type": "ThrusterGimbalState",
+        "interactionState": { "__type": "SInteractionState", "StateName": "Deployed" },
+        "gimbalParams": gimbal,
+    }]);
+
+    assert_eq!(extract(&ifcs, &thrusters, &table).unwrap(), ext);
+}
+
+#[test]
 fn malformed_records_are_refused_at_extraction() {
     let ext = fixture();
     let (ifcs, thrusters, table) = records(&ext);
@@ -177,10 +209,6 @@ fn malformed_records_are_refused_at_extraction() {
         z[field] = json!("f381647d-1e21-4dd2-b63b-567f012deeda");
         refused(&z, &thrusters, &table, &format!("{field} is f381647d-1e21-4dd2-b63b-567f012deeda, not the zero reference"));
     }
-    // A non-empty gimbalInteractionStateOverrides.
-    let mut overrides = thrusters.clone();
-    overrides[1]["gimbalInteractionStateOverrides"] = json!([{ "__type": "ThrusterGimbalState" }]);
-    refused(&ifcs, &overrides, &table, "thruster 1: gimbalInteractionStateOverrides holds 1 elements");
     // A curve of 64 points (63 are admitted).
     let mut long = ifcs.clone();
     let point = |i: usize| json!({ "x": i as f32, "y": 0.0f32 });
@@ -291,10 +319,6 @@ fn instances_hold_the_layouts_and_constraints_their_rows_name() {
     assert!(flight_inventory::check_instance(&t, &other).contains(
         &"SCItemThrusterParams: fuelBurnRatePer10KNewtonRN holds a SPowerResourceUnit, not the SStandardResourceUnit its row expands".to_owned()
     ));
-    let mut full = record;
-    full["gimbalInteractionStateOverrides"] = json!([{}, {}]);
-    assert!(flight_inventory::check_instance(&t, &full)
-        .contains(&"SCItemThrusterParams: gimbalInteractionStateOverrides holds 2 elements, not none".to_owned()));
 }
 
 #[test]

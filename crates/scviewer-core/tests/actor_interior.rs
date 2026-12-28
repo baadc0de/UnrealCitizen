@@ -663,3 +663,48 @@ fn the_oracle_agrees(src: &str, s: &scviewer_core::Session, lines: &[String]) {
     println!("{src}: {} runtime doors (oracle {})", writer.len(), oracle.len());
     assert!(missed.is_empty() && extra.is_empty(), "{src}: the writer misses {missed:?} and adds {extra:?}");
 }
+
+#[test]
+#[ignore = "exports fighter packs from the LIVE P4k"]
+fn fighter_pilot_seats_admit_and_release_into_the_reference_world() {
+    use std::sync::Arc;
+    use uc_protocol::{PersistId, Tick, UniverseSeed};
+    use uc_rules::{Code, Content, Create, Kind, Op, Requirements, World, walk::start::seated_start};
+
+    let s = session();
+    let actor = actor_data::export_pack(&s, "Player").unwrap();
+    for hull in ["ANVL_Hornet_F7C", "ANVL_Lightning_F8C", "CRUS_Starfighter_Inferno"] {
+        let (vehicle, omitted) = scviewer_core::sim_pack::export_pack_with_notices(&s, hull).unwrap_or_else(|e| panic!("{hull}: {e:#}"));
+        let bundle = Bundle::merge([vehicle, actor.clone()]).unwrap();
+        let (bundle, digest) = Bundle::decode(&bundle.encode().unwrap()).unwrap();
+        let pack = bundle.sections.iter().find_map(|s| match &s.body {
+            Body::Vehicle(pack) => Some(pack),
+            _ => None,
+        }).unwrap();
+        let interior = bundle.sections.iter().find_map(|s| match &s.body {
+            Body::Interior(interior) => Some(interior),
+            _ => None,
+        }).unwrap();
+        assert_eq!(interior.seats.len(), 1, "{hull}: {omitted:?}");
+        let seat = &interior.seats[0];
+        let id = &pack.poses[seat.pose as usize].id;
+        let pose = seated_start(pack, interior, id).unwrap_or_else(|e| panic!("{hull}: {e}"));
+        println!("{hull}: {id}, {seat:?}");
+        let content = Content::new(bundle, digest.into(), &Requirements::rules()).unwrap_or_else(|e| panic!("{hull}: {e}"));
+        let mut world: World = World::new(Arc::new(content), UniverseSeed([5; 32])).unwrap_or_else(|e| panic!("{hull}: {e}"));
+        let ship = PersistId(1);
+        let walker = PersistId(2);
+        let spawn = Op::Create(Create {
+            id: Some(ship), kind: Kind::Ship, frame: uc_rules::registry::ROOT, content: 0,
+            pos_mm: [0; 3], vel_mm_s: [0; 3], orientation: [0; 4],
+        });
+        assert_eq!(world.apply(&spawn, Tick(1)).code, Code::Applied, "{hull}");
+        world.advance(Tick(1));
+        assert!(!world.entities().contains_key(&walker), "{hull}: a seated start creates no walker");
+        let (code, exit) = world.exit_seat(walker, ship, pose, 0, 2);
+        assert_eq!(code, Code::Applied, "{hull}: {exit:?}");
+        let exit = exit.unwrap();
+        assert_eq!(world.entities()[&walker].frame, exit.frame, "{hull}");
+        println!("{hull}: walker exit {exit:?}");
+    }
+}

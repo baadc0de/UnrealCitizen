@@ -684,6 +684,9 @@ fn lift_bounds_hold_at_their_edges() {
         });
         if ok { accepted(b) } else { refused(b, "MaxSpeed") }
     }
+    accepted(with(|i| i.lifts[0].open_wait_ticks = 720));
+    accepted(with(|i| i.lifts[0].open_wait_ticks = 7_200));
+    refused(with(|i| i.lifts[0].open_wait_ticks = 7_201), "OpenWaitTime");
     for (w, ok) in [(600, true), (601, false)] {
         let b = with(|i| i.lifts[0].queue_wait_ticks = w);
         if ok { accepted(b) } else { refused(b, "QueueWaitTime") }
@@ -857,8 +860,18 @@ fn ladder_bounds_hold_at_their_edges() {
     accepted(l(|x| x.stop_climb_from_top_right_um = 7_000_000));
     refused(l(|x| x.stop_climb_from_top_left_um = 7_000_000), "an empty climb interval");
     refused(l(|x| x.mount_climb_from_bottom_um = 299_999), "mountClimbDistanceFromBottom 299999");
-    refused(l(|x| x.clips[1].displacement_um[2] = -1_099_999), "the top mount lands");
-    accepted(l(|x| x.clips[1].displacement_um[2] = -1_100_000));
+    // A top mount can finish above a top dismount threshold, within the physical ladder.
+    accepted(l(|x| x.clips[1].displacement_um[2] = -1_099_999));
+    accepted(l(|x| x.clips[1].displacement_um[2] = 0));
+    refused(l(|x| x.clips[1].displacement_um[2] = 1), "the top mount lands");
+    accepted(l(|x| {
+        x.height_um = 5_000_000;
+        x.clips[1].displacement_um[2] = -5_000_000;
+    }));
+    refused(l(|x| {
+        x.height_um = 4_999_999;
+        x.clips[1].displacement_um[2] = -5_000_000;
+    }), "the top mount lands");
     refused(l(|x| x.travel_ppm = 0), "animationTravelDistance");
     for (t, ok) in [(100_000, true), (99_999, false), (100_000_000, true), (100_000_001, false)] {
         let b = with(move |i| {

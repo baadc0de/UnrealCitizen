@@ -489,6 +489,12 @@ pub(crate) struct Interaction {
     pub fragment: String,
     pub joint: String,
 }
+impl Interaction {
+    pub(crate) fn matches_gateway(&self, rig: &Rig, fragment: &str, open: &str, close: &str) -> bool {
+        let tags = tags(rig);
+        ci(&self.fragment, fragment) && ci(&tags.open, open) && tags.close.is_some_and(|tag| ci(&tag, close))
+    }
+}
 /// `ASCVehicle::CollectDoors`, over every clip and fragment of the catalog and every rig (both tag branches, the data
 /// predicate across every bound rig, then the joint stage).
 pub(crate) fn collect_doors(cat: &Catalog, rigs: &[Rig]) -> Vec<Interaction> {
@@ -1154,13 +1160,18 @@ pub(crate) fn shared_rigs(cat: &Catalog, rigs: &[Rig], units: &[(&Unit, &Door)],
     }
 }
 
+pub(crate) enum SeatPlayback {
+    Unanimated,
+    MissingOption,
+    Played { ticks: u64, clips: String },
+}
+
 /// A rig-timed action (a seat's Retract or Deploy, WP-F8 §3.2): the playback tick of the fragment's options for `tag` on
 /// the rig at speed 1, by the door playback rule, when the seat runtime animates the rig: a clip of its own that binds it
 /// has a fragment `fragment` (`HasSeatAnimation`, `SCSeatRuntime.cpp:104`). Each tag then plays as `PlayFragmentAt` plays
-/// it, another entity's binding clips included when the rig has none of its own for that tag (review round 3, Astra
-/// finding 9); an animated rig with no option for `tag` drops the route in the runtime (`SCSeatRuntime.cpp:170`, `:507`)
-/// and is refused by name. The options' complete outcomes must agree on the tick.
-pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> Result<Option<(u64, String)>> {
+/// it, including another entity's binding clips when the rig has none of its own for that tag. The options' complete
+/// outcomes must agree on the tick.
+pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> Result<SeatPlayback> {
     let target = own_path(&rig.owner);
     let animated = !target.is_empty()
         && cat
@@ -1169,18 +1180,39 @@ pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> R
             .enumerate()
             .any(|(i, c)| own_path(&c.owner) == target && cat.binds(i, rig) && c.frags.iter().any(|f| ci(&f.fragment, fragment)));
     if !animated {
-        return Ok(None);
+        return Ok(SeatPlayback::Unanimated);
     }
     let options = cat.options(fragment, tag, rig, 1.);
-    ensure!(
-        !options.is_empty(),
-        "rig {}: the seat runtime animates it (it owns {fragment} clips), but no option of {fragment} plays {tag} on it; the runtime drops the route (WP-F8 §3.2, implementation note i20)",
-        rig.id
-    );
+    if options.is_empty() {
+        return Ok(SeatPlayback::MissingOption);
+    }
     let unit = Unit { id: format!("{} {fragment}/{tag}", rig.id), fragment: fragment.to_owned(), rigs: vec![0], bones: BTreeMap::new() };
     let c = call(cat, rig, &unit, 0, tag, options, false)?;
     let clips = c.ends.iter().map(|(x, _)| cat.clips[*x].name.clone()).collect::<Vec<_>>().join(",");
-    Ok(Some((c.playback, clips)))
+    Ok(SeatPlayback::Played { ticks: c.playback, clips })
+}
+
+/// A single reversible call can have two fragment names when the item and hull publish the same motion.
+pub(crate) fn same_reversible_call(cat: &Catalog, rig: &Rig, a: &str, b: &str) -> bool {
+    let tags = tags(rig);
+    if !tags.reverse {
+        return false;
+    }
+    let one_clip = |fragment| {
+        let options = cat.options(fragment, &tags.open, rig, tags.speed);
+        let [option] = options.as_slice() else { return None };
+        let (&clip, &rate) = option.clips.first_key_value()?;
+        (option.clips.len() == 1).then_some((clip, rate))
+    };
+    let (Some((a, rate_a)), Some((b, rate_b))) = (one_clip(a), one_clip(b)) else { return false };
+    let (clip_a, clip_b) = (&cat.clips[a], &cat.clips[b]);
+    let (tracks_a, tracks_b) = (cat.binding(a, rig), cat.binding(b, rig));
+    rate_a == rate_b && clip_a.fps == clip_b.fps && clip_a.last_frame == clip_b.last_frame && clip_a.cyclic == clip_b.cyclic
+        && tracks_a.len() == tracks_b.len()
+        && tracks_a.iter().zip(&tracks_b).all(|(a, b)| {
+            a.bone == b.bone && a.channel.rotation == b.channel.rotation && a.channel.position == b.channel.position
+                && a.channel.anchor == b.channel.anchor && a.channel.own_last == b.channel.own_last && a.channel.own_fps == b.channel.own_fps
+        })
 }
 
 /// The clips a rig's door calls for `fragment` select (`PlayFragmentAt`'s options: the open tag, and the close tag unless

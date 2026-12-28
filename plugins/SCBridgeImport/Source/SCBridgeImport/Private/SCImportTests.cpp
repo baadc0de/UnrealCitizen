@@ -16,6 +16,10 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "SCVehicle.h"
+#include "SCVehicleInstances.h"
+#include "SCViewerSubsystem.h"
+#include "SCViewOptions.h"
+#include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -783,6 +787,58 @@ bool FSCSlicedAssemblyTest::RunTest(const FString&)
     ASCVehicle* Vehicle = Last.GetResult().Vehicle.Get();
     if (TestNotNull(TEXT("an actor from the same assets after the cancelled ones"), Vehicle)) TestEqual(TEXT("it is the same"), Describe(Vehicle), Expected);
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSharedPlacementTest, "SCBridge.Import.SharedPlacement",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSharedPlacementTest::RunTest(const FString&)
+{
+    FMemorySource Source = Triangle();
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"PlacementTriangle","mesh_asset":"triangle.glb"}})"));
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("headless viewer"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    Viewer->SetEnvironment(TEXT("none"));
+    FSCImportOptions Options;
+    Options.World = Viewer->GetGameInstance()->GetWorld();
+    Options.bRetainAssets = true;
+    ASCVehicle* Primary = nullptr;
+    TSharedPtr<FSCImportedAssets> Assets;
+    {
+        FSCImportJob Job(Source, Options);
+        Job.Tick(true);
+        Primary = Job.GetResult().Vehicle.Get();
+        Assets = Job.GetRetainedAssets();
+    }
+    if (!TestNotNull(TEXT("imported primary"), Primary)) return false;
+    if (!TestTrue(TEXT("primary assets are retained"), Assets.IsValid())) return false;
+    Viewer->AdoptPackageVehicle(Primary);
+    FSCVehicleInstances* Set = Viewer->GetVehicleInstanceSet();
+    const FString Key = FString::Printf(TEXT("%u|%s|%s"), uint32(Viewer->GetArchiveGeneration()),
+        *Viewer->GetLoadedEntity().ToLower(), *Viewer->GetOptions()->GetHash());
+    Set->SetPrimary(Primary, Assets, Key);
+    const int32 Duplicate = Viewer->SpawnVehicleInstance(TEXT("loaded"), FTransform::Identity, false);
+    const int32 Crossing = Viewer->SpawnVehicleInstance(TEXT("loaded"), FTransform(FRotator(0, 90, 0), FVector(100, 50, 0)), false);
+    // Both triangles occupy the same plane and their bounds overlap, but the second is beyond the first's diagonal.
+    const int32 Clear = Viewer->SpawnVehicleInstance(TEXT("loaded"), FTransform(FVector(0, 150, 225)), false);
+    const double Deadline = FPlatformTime::Seconds() + 10;
+    while (Set->IsSpawning() && FPlatformTime::Seconds() < Deadline)
+    {
+        Set->Tick();
+        FPlatformProcess::SleepNoStats(0.001f);
+    }
+    TestFalse(TEXT("all shared requests completed"), Set->IsSpawning());
+    const TArray<FSCVehicleInstanceInfo> Infos = Set->GetInstances();
+    auto Find = [&](int32 Id) { return Infos.FindByPredicate([Id](const FSCVehicleInstanceInfo& I) { return I.Id == Id; }); };
+    for (const int32 Id : {Duplicate, Crossing})
+    {
+        const FSCVehicleInstanceInfo* Refused = Find(Id);
+        TestTrue(FString::Printf(TEXT("overlapping collision triangles refuse the retained copy %d"), Id),
+            Refused && Refused->bShared && Refused->State == ESCVehicleInstanceState::Failed && Refused->Error.Contains(TEXT("vehicle 0")));
+    }
+    const FSCVehicleInstanceInfo* Ready = Find(Clear);
+    TestTrue(TEXT("nonintersecting triangles with overlapping bounds fit"), Ready && Ready->bShared && Ready->State == ESCVehicleInstanceState::Ready);
+    return !HasAnyErrors();
 }
 
 // (SCBridge.Package.FolderTarImport, a folder export against the tar of the same package, is retired: the archive
