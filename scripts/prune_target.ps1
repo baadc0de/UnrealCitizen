@@ -1,4 +1,4 @@
-# Bounds a cargo target directory by removing stale build variants (AGENTS.md "Building").
+# Bounds a cargo target directory by removing stale build variants (docs/development/building.md).
 #
 # cargo 1.100 keeps every unit of a package under <target>/<profile>/build/<package>/<hash>/ (fingerprint + out);
 # `cargo sweep --maxsize` does not know that layout and cleans nothing. A package collects one <hash> directory per
@@ -21,7 +21,7 @@
 # cargo's unit fingerprints. Any other directory in a package directory is reported and left alone, and directories
 # without a fingerprint (build scripts' OUT_DIRs) are kept. rustc's incremental caches (`<profile>\incremental`;
 # incremental compilation is off in the dev profile) are only reported, with their size: delete one by hand
-# (AGENTS.md "Building"). Uplifted artifacts (<profile>/*.exe, *.dll, examples) stay.
+# (docs/development/building.md). Uplifted artifacts (<profile>/*.exe, *.dll, examples) stay.
 # Removing a variant can only cost a rebuild: cargo checks fingerprints before it uses anything.
 #
 # The target itself must be a real directory: a `target` that is a junction to another checkout's is refused.
@@ -149,7 +149,7 @@ foreach ($profileDir in $profiles) {
             Write-Host "BUSY $rel : its cargo lock could not be taken (a build holds it, or it is gone); skipped"
             continue
         }
-        # rustc's incremental caches are reported, never removed here (delete by hand: AGENTS.md "Building").
+        # rustc's incremental caches are reported, never removed here (delete by hand: docs/development/building.md).
         $incremental = Join-Path $profileDir 'incremental'
         if (Test-Path -LiteralPath $incremental -PathType Container) {
             $s = Get-DirStat $incremental

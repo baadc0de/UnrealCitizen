@@ -3,10 +3,14 @@
 #include "SCMeshes.h"
 #include "SCPackageReader.h"
 #include "SCPackageSource.h"
+#include "SCRigComponent.h"
+#include "SCSkeletonBuilder.h"
 #include "SCVehicle.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/World.h"
 #include "UObject/Package.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -99,6 +103,73 @@ bool FSCGamePhysicsGrid::RunTest(const FString&)
     Vehicle->PhysicsGridTriangles.Reset();
     Vehicle->PhysicsGridShapeEnds.Reset();
     TestFalse(TEXT("No volume, never inside"), Vehicle->IsInPhysicsGrid(FVector(100, 100, 100)));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGamePhysicsGridVolumes, "SCBridge.GamePhysics.GridVolumes", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCGamePhysicsGridVolumes::RunTest(const FString&)
+{
+    // A ship with a lift: the cabin's volume (2 m cube, from the platform's joint up) moves with the joint and extends the grid.
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ASCVehicle* Ship = World->SpawnActor<ASCVehicle>();
+    Ship->SetActorLocationAndRotation(FVector(5000, 3000, 1000), FRotator(0, 90, 0)); // the volumes are the ship's, not the world's
+    FSCDerivedMesh Data;
+    Data.RigNodes.AddDefaulted_GetRef().SourceName = TEXT("Lift");
+    FSCRigNode& Platform = Data.RigNodes.AddDefaulted_GetRef();
+    Platform.SourceName = TEXT("Platform");
+    Platform.Parent = 0;
+    USkeleton* Skeleton = nullptr;
+    USkeletalMesh* Mesh = FSCSkeletonBuilder::Build(Data, Ship, Skeleton);
+    FString Error;
+    if (!TestTrue(TEXT("The rig builds: ") + Error, Mesh && FSCSkeletalMeshImporter::Build(Data, Mesh, Error))) return false;
+    auto* Rig = NewObject<USCRigComponent>(Ship);
+    Rig->SetupAttachment(Ship->GetRootComponent());
+    Rig->SetSkeletalMesh(Mesh);
+    Rig->RegisterComponent();
+    Rig->ResetPose();
+
+    TArray<FVector> Box;
+    TestTrue(TEXT("The box tessellates"), FSCMeshes::PhysicsShapeTriangles(
+        Parse(TEXT(R"({"kind":"box","center":[0,0,100],"half_size":[100,100,100],"axes":[[1,0,0],[0,1,0],[0,0,1]]})")), Box, [](int32, TArray<FVector>&) { return false; }, Error));
+    FSCGridVolume& Volume = Ship->GridVolumes.AddDefaulted_GetRef();
+    Volume.Part = Rig;
+    Volume.Joint = FSCSkeletonBuilder::BoneName(Data, 1);
+    for (const FVector& P : Box) Volume.Bounds += Volume.Triangles.Add_GetRef(P);
+    // An upright capsule axis of 1.8 m, feet at a ship-relative point.
+    const auto Inside = [Ship](const FVector& Feet) {
+        const FTransform& T = Ship->GetActorTransform();
+        return Ship->IsInPhysicsGrid(T.TransformPosition(Feet), T.TransformPosition(Feet + FVector(0, 0, 180)));
+    };
+    TestTrue(TEXT("Raised: a player on the platform is in the grid"), Inside(FVector(50, -30, 1)));
+    TestFalse(TEXT("Raised: one beside it is not"), Inside(FVector(150, -30, 1)));
+    TestFalse(TEXT("Raised: one on the ground below is not"), Inside(FVector(50, -30, -400)));
+    Rig->LocalPose.Last().SetTranslation(FVector(0, 0, -400)); // the platform on the ground
+    Rig->RefreshBoneTransforms();
+    TestTrue(TEXT("Lowered: a player on the platform is in the grid"), Inside(FVector(50, -30, -399)));
+    TestFalse(TEXT("Lowered: one beside it is not"), Inside(FVector(150, -30, -399)));
+    TestFalse(TEXT("Lowered: the shaft it left is not"), Inside(FVector(50, -30, 1)));
+    // It adds to the ship's own volume, which stays where it is.
+    Ship->PhysicsGridTriangles = Box;
+    for (const FVector& P : Box) Ship->PhysicsGridBounds += P;
+    TestTrue(TEXT("Lowered, with the ship's own volume: in the shaft"), Inside(FVector(50, -30, 1)));
+    TestTrue(TEXT("Lowered, with the ship's own volume: on the platform"), Inside(FVector(50, -30, -399)));
+    TestFalse(TEXT("Between the two"), Ship->IsInPhysicsGrid(Ship->GetActorTransform().TransformPosition(FVector(50, -30, -100))));
+    // A volume whose place cannot be told does not count, wherever the player is.
+    Ship->PhysicsGridTriangles.Reset();
+    const auto Nowhere = [&Inside] { return !Inside(FVector(50, -30, -399)) && !Inside(FVector(50, -30, 1)) && !Inside(FVector(0, 0, -400)); };
+    const FName Joint = Volume.Joint;
+    Volume.Joint = TEXT("NoSuchJoint");
+    TestTrue(TEXT("A joint that the rig does not have"), Nowhere());
+    Volume.Joint = Joint;
+    Rig->LocalPose.Last().SetScale3D(FVector::ZeroVector);
+    Rig->RefreshBoneTransforms();
+    TestTrue(TEXT("A joint scaled to nothing"), Nowhere());
+    Rig->LocalPose.Last().SetScale3D(FVector::OneVector);
+    Rig->RefreshBoneTransforms();
+    TestTrue(TEXT("The joint back in place"), Inside(FVector(50, -30, -399)));
+    Rig->DestroyComponent();
+    TestTrue(TEXT("A part that is gone"), Nowhere());
+    World->DestroyWorld(false);
     return true;
 }
 #endif

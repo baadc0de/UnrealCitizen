@@ -52,6 +52,10 @@ struct FSCInteractionPick
     double Distance = -1;       // to that hit, cm
     double Reach = 0;           // the reach that applied, cm
     bool bLockControl = false;  // the pad's authored LockDoor / UnlockDoor hit region
+    /** A light button of the pad (FSCFloorPanel::SwitchesLights), which E presses instead of the door:
+     *  its interaction, and the pad (ASCVehicle::DoorPanelLocks). None: E is for the door. */
+    FName PadButton;
+    int32 Pad = INDEX_NONE;
 };
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCDoorInteraction
@@ -107,4 +111,15 @@ struct FSCDoorSensor
     UPROPERTY() FBox Box = FBox(ForceInit);             // anchor-local cm
     UPROPERTY() float ExitDelay = 0;
     UPROPERTY() TArray<TWeakObjectPtr<USCRigComponent>> Doors;
+};
+/** A volume that a part adds to its vehicle's physics grid (a `grid_volume` collider: a lift's cabin, a cargo bay, a ramp):
+ *  closed, in the frame of the part it moves with. */
+USTRUCT()
+struct FSCGridVolume
+{
+    GENERATED_BODY()
+    UPROPERTY() TObjectPtr<USceneComponent> Part;
+    UPROPERTY() FName Joint; // the joint of Part it moves with; none: Part's own frame
+    UPROPERTY() TArray<FVector> Triangles; // cm
+    UPROPERTY() FBox Bounds = FBox(ForceInit);
 };

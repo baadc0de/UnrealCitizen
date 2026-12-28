@@ -105,7 +105,7 @@ bool ASCVehicle::AppliesTo(const FSCClipPlayback& P, const USCRigComponent* Rig)
     // the characters it plays on.
     return P.bTargeted ? (Rig && P.TargetRig.Get() == Rig)
                       : PlaysOn(P.Contexts, Rig) && (P.ReceiverPorts.IsEmpty() || (Rig && P.ReceiverPorts.Contains(Rig->LoadoutPort))) &&
-                        (P.ReceiverOwner.IsEmpty() || (Rig && FSCImportedClip::SameOwner(P.ReceiverOwner, Rig->OwnerEntity)));
+                        (P.ReceiverOwners.IsEmpty() || FSCImportedClip::ContainsOwner(P.ReceiverOwners, Rig));
 }
 bool ASCVehicle::PlaysOn(const TArray<FName>& Contexts, const USCRigComponent* Rig)
 {
@@ -170,6 +170,7 @@ bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, con
         }
         if (Target && (!Clip.BindingFor(Target) || !PlaysOn(Contexts, Target))) return false;
     }
+    else if (Target && !Clip.IsFor(Target)) return false;
     // The same clip on the same target is replaced (on other characters it stays: a hull and its gear legs may play one clip
     // in opposite directions); targeted entries whose rig is gone are dropped.
     auto Covers = [&](const FSCClipPlayback& P) {
@@ -191,6 +192,7 @@ bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, con
     P.Order = ++NextOrder;
     P.Scopes = Scopes;
     P.ReceiverPorts = Clip.ReceiverPorts;
+    if (!Target && Clip.ReceiverPorts.IsEmpty()) P.ReceiverOwners = Clip.Items;
     if (!Target) P.Contexts = Contexts;
     (P.bPlaying ? Playback : HeldPlayback).Add(MoveTemp(P));
     MarkDirty(Index);
@@ -300,20 +302,17 @@ void ASCVehicle::UpdateDoorMotions(const TSet<uint64>& Ended, const TSet<uint64>
 TArray<int32> ASCVehicle::EligibleFragmentClips(FName Fragment, FName Tag, const USCRigComponent* Target) const
 {
     // PlayFragmentAt's choice of clips: options of the fragment and tag with weight, bound to the target's mesh, its own
-    // geometry's clips when it has any, aliases (metadata for a canonical animation) left out.
+    // geometry's clips when it has any, else the vehicle's and never another item's (BindingFor), aliases (metadata for a
+    // canonical animation) left out.
     TArray<int32> Out;
     if (!ClipCatalog) return Out;
     auto Matches = [&](const FSCClipFragment& F) {
         return F.Fragment == Fragment && F.OptionWeight > 0 && (Tag.IsNone() || F.Tags.Contains(Tag) || F.FragmentTags.Contains(Tag)) &&
                PlaysOn(F.Contexts, Target);
     };
-    auto OwnPath = [](FString Path) {
-        Path.ReplaceInline(TEXT("\\"), TEXT("/"));
-        Path.RemoveFromStart(TEXT("Data/"), ESearchCase::IgnoreCase);
-        return Path;
+    auto OwnClip = [&](const FSCImportedClip& C) {
+        return Target && !Target->OwnerEntity.IsEmpty() && FSCImportedClip::SameOwner(C.Owner, Target->OwnerEntity);
     };
-    const FString TargetOwner = Target ? OwnPath(Target->OwnerEntity) : FString();
-    auto OwnClip = [&](const FSCImportedClip& C) { return !TargetOwner.IsEmpty() && OwnPath(C.Owner).Equals(TargetOwner, ESearchCase::IgnoreCase); };
     auto Binds = [&](const FSCImportedClip& C) {
         return Target ? C.BindingFor(Target) != nullptr : !C.Bindings.IsEmpty();
     };
@@ -491,7 +490,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
         return Option;
     };
     // Geometries that share bone names bind each other's clips (the C2's hold and top lift doors): a rig plays the clips
-    // authored for its own geometry (the clip's owner) when it has any, never another geometry's at random.
+    // authored for its own geometry (the clip's owner) when it has any, else the vehicle's, never another item's (BindingFor).
     auto OwnClip = [&](const FSCImportedClip& C) {
         return Target && !Target->OwnerEntity.IsEmpty() && FSCImportedClip::SameOwner(C.Owner, Target->OwnerEntity);
     };
@@ -1129,24 +1128,25 @@ int32 ASCVehicle::LightChannelAt(const FVector& World) const
     const int32* Channel = LightRoomChannels.Find(Room);
     return Channel ? *Channel : 1; // before FSCLightAreas::Apply: the WP-U3b inside channel
 }
-bool ASCVehicle::IsInPhysicsGrid(const FVector& World) const
+namespace
 {
-    if (PhysicsGridTriangles.Num() < 3) return false;
-    const FVector P = GetActorTransform().InverseTransformPosition(World);
-    if (!PhysicsGridBounds.IsInside(P)) return false;
+/** Point P inside a volume, all in the volume's frame. ShapeEnds: per shape, end (exclusive) in Triangles; empty: one shape. */
+bool IsInVolume(const TArray<FVector>& Triangles, const TArray<int32>& ShapeEnds, const FBox& Bounds, const FVector& P)
+{
+    if (Triangles.Num() < 3 || !Bounds.IsInside(P)) return false;
     // Parity of crossings along a ray off every axis and diagonal (no grazing of axis-aligned edges); the ray ends
     // past the bounds, so every crossing is counted. Each shape is its own closed volume (overlapping shapes: inside
     // any), and hits at the same distance are one crossing (a ray through an edge shared by two triangles).
-    const FVector End = P + FVector(1, 0.0013, 0.0007).GetSafeNormal() * (PhysicsGridBounds.GetSize().Size() * 2 + 100);
+    const FVector End = P + FVector(1, 0.0013, 0.0007).GetSafeNormal() * (Bounds.GetSize().Size() * 2 + 100);
     int32 Begin = 0;
     TArray<double> Hits;
-    for (const int32 ShapeEnd : PhysicsGridShapeEnds.IsEmpty() ? TArray<int32>{PhysicsGridTriangles.Num()} : PhysicsGridShapeEnds)
+    for (const int32 ShapeEnd : ShapeEnds.IsEmpty() ? TArray<int32>{Triangles.Num()} : ShapeEnds)
     {
         Hits.Reset();
-        for (int32 T = Begin; T + 2 < FMath::Min(ShapeEnd, PhysicsGridTriangles.Num()); T += 3)
+        for (int32 T = Begin; T + 2 < FMath::Min(ShapeEnd, Triangles.Num()); T += 3)
         {
             FVector Hit, Normal;
-            if (FMath::SegmentTriangleIntersection(P, End, PhysicsGridTriangles[T], PhysicsGridTriangles[T + 1], PhysicsGridTriangles[T + 2], Hit, Normal))
+            if (FMath::SegmentTriangleIntersection(P, End, Triangles[T], Triangles[T + 1], Triangles[T + 2], Hit, Normal))
                 Hits.Add(FVector::Dist(P, Hit));
         }
         Begin = ShapeEnd;
@@ -1158,19 +1158,48 @@ bool ASCVehicle::IsInPhysicsGrid(const FVector& World) const
     }
     return false;
 }
-bool ASCVehicle::IsInPhysicsGrid(const FVector& Bottom, const FVector& Top) const
+/** Segment A-B crossing the volume's surface, all in the volume's frame. */
+bool CrossesVolume(const TArray<FVector>& Triangles, const FBox& Bounds, const FVector& A, const FVector& B)
 {
-    if (PhysicsGridTriangles.Num() < 3) return false;
-    if (IsInPhysicsGrid(Bottom)) return true;
-    const FTransform& Actor = GetActorTransform();
-    const FVector A = Actor.InverseTransformPosition(Bottom), B = Actor.InverseTransformPosition(Top);
-    if (!PhysicsGridBounds.Intersect(FBox(FVector::Min(A, B), FVector::Max(A, B)))) return false;
-    for (int32 T = 0; T + 2 < PhysicsGridTriangles.Num(); T += 3)
+    if (Triangles.Num() < 3 || !Bounds.Intersect(FBox(FVector::Min(A, B), FVector::Max(A, B)))) return false;
+    for (int32 T = 0; T + 2 < Triangles.Num(); T += 3)
     {
         FVector Hit, Normal;
-        if (FMath::SegmentTriangleIntersection(A, B, PhysicsGridTriangles[T], PhysicsGridTriangles[T + 1], PhysicsGridTriangles[T + 2], Hit, Normal))
-            return true;
+        if (FMath::SegmentTriangleIntersection(A, B, Triangles[T], Triangles[T + 1], Triangles[T + 2], Hit, Normal)) return true;
     }
+    return false;
+}
+/** Where a part's volume stands now. False when that cannot be told: the part is gone, its joint has no pose, or it is scaled to nothing. */
+bool VolumeFrame(const FSCGridVolume& Volume, FTransform& Out)
+{
+    const USceneComponent* Part = Volume.Part;
+    if (!IsValid(Part)) return false;
+    if (!Volume.Joint.IsNone())
+    {
+        const auto* Skinned = Cast<USkinnedMeshComponent>(Part);
+        if (!Skinned || !Skinned->GetComponentSpaceTransforms().IsValidIndex(Skinned->GetBoneIndex(Volume.Joint))) return false;
+    }
+    Out = Part->GetSocketTransform(Volume.Joint);
+    return Out.GetScale3D().GetAbsMin() > UE_KINDA_SMALL_NUMBER;
+}
+}
+bool ASCVehicle::IsInPhysicsGrid(const FVector& World) const
+{
+    if (IsInVolume(PhysicsGridTriangles, PhysicsGridShapeEnds, PhysicsGridBounds, GetActorTransform().InverseTransformPosition(World))) return true;
+    FTransform Part;
+    for (const FSCGridVolume& Volume : GridVolumes)
+        if (VolumeFrame(Volume, Part) && IsInVolume(Volume.Triangles, {}, Volume.Bounds, Part.InverseTransformPosition(World))) return true;
+    return false;
+}
+bool ASCVehicle::IsInPhysicsGrid(const FVector& Bottom, const FVector& Top) const
+{
+    if (IsInPhysicsGrid(Bottom)) return true;
+    const FTransform& Actor = GetActorTransform();
+    if (CrossesVolume(PhysicsGridTriangles, PhysicsGridBounds, Actor.InverseTransformPosition(Bottom), Actor.InverseTransformPosition(Top))) return true;
+    FTransform Part;
+    for (const FSCGridVolume& Volume : GridVolumes)
+        if (VolumeFrame(Volume, Part) && CrossesVolume(Volume.Triangles, Volume.Bounds, Part.InverseTransformPosition(Bottom), Part.InverseTransformPosition(Top)))
+            return true;
     return false;
 }
 

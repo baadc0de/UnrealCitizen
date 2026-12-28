@@ -1,5 +1,5 @@
-# Which workspace crates a change can affect (dot-sourced by scripts/test.ps1 and scripts/ue_tests.ps1; AGENTS.md
-# "Testing"). Conservative by construction: anything it cannot attribute selects every crate.
+# Which workspace crates a change can affect (dot-sourced by scripts/test.ps1 and scripts/ue_tests.ps1;
+# docs/development/testing.md). Conservative by construction: anything it cannot attribute selects every crate.
 #
 #   . "$PSScriptRoot\lib\affected.ps1"
 #   $a = Get-AffectedCrates -Root $root -Base origin/main

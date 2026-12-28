@@ -354,6 +354,7 @@ struct FSCImportJob::FState
     TMap<FString, double> LadderMeshDepths;
     TMap<FString, FSCLadderRungs> MeshRungs;
     TMultiMap<FString, FString> Sidecars, PaintSidecars; // by mesh: its parts' own material files, those that paints put on them
+    TMultiMap<FString, TPair<FString, FString>> MeshParts; // by mesh: the owner entity and the loadout port of its parts
     TMap<FString, TArray<bool>> PaintSplit; // by such a paint's file: the submaterials that Nanite cannot draw
     TMap<FString, TUniquePtr<FSCDerivedMesh>> Derived;
     TMap<FString, TArray<UStaticMesh*>> Meshes;
@@ -847,6 +848,7 @@ void FSCImportJob::FState::Begin()
     auto CollectSidecar = [&](const FSCSceneInstance& I)
     {
         Sidecars.AddUnique(I.MeshAsset, I.MaterialSidecar);
+        MeshParts.AddUnique(I.MeshAsset, TPair<FString, FString>(I.EntityName, SCCargoRecords::PortKey(I.PortPath)));
         FString Sidecar, Palette;
         for (int32 Paint = 0; Paint < Manifest.Paints.Num(); ++Paint)
             if (Manifest.PaintTarget(I, Paint, Sidecar, Palette) && Sidecar != I.MaterialSidecar) PaintSidecars.AddUnique(I.MeshAsset, Sidecar);
@@ -1012,13 +1014,14 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
             const int32 Group = Data.Description.GetTrianglePolygonGroup(T).GetValue();
             if (Slot.SlotTriangles.IsValidIndex(Group)) ++Slot.SlotTriangles[Group];
         }
-        // Binding is CPU-only. Static assets with no receiving channels retain the U1/U2 path.
+        // Binding is CPU-only. Static assets with no receiving channels, or only those of clips for other parts, retain the
+        // U1/U2 path.
+        TArray<TPair<FString, FString>> Parts;
+        MeshParts.MultiFind(Path, Parts);
         for (int32 Index = 0; Index < ClipJson.Num(); ++Index)
         {
             auto& Clip = Vehicle->ClipCatalog->Clips[Index];
-            if (!Clip.ReceiverPorts.IsEmpty() && !Manifest.Children.ContainsByPredicate([&](const FSCSceneInstance& Child) {
-                return Child.MeshAsset == Path && Clip.ReceiverPorts.Contains(SCCargoRecords::PortKey(Child.PortPath));
-            })) continue;
+            if (!Parts.ContainsByPredicate([&](const auto& Part) { return Clip.IsFor(Part.Key, Part.Value); })) continue;
             FSCClipBinding Binding;
             FString Error;
             if (!FSCAnimImporter::DeriveBinding(ClipJson[Index], Data, Path, Clip, Binding, Error))
@@ -1886,6 +1889,17 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             E.Rig->ResetPose();
             RigSeconds += FPlatformTime::Seconds() - RigStart;
         }
+        // What the part adds to the vehicle's physics grid moves with it (with its joint, when it is a rig).
+        if (E.Mesh && Options.bBuildCollision)
+            for (const FSCDerivedMesh::FGridVolume& Volume : E.Mesh->GridVolumes)
+            {
+                const bool bJoint = E.Rig && E.Mesh->RigNodes.IsValidIndex(Volume.Node);
+                const FMatrix ToJoint = bJoint ? FMatrix(FSCMeshes::Transform(E.Mesh->RigNodes[Volume.Node].World).Inverse()) : FMatrix::Identity;
+                FSCGridVolume& Added = V->GridVolumes.AddDefaulted_GetRef();
+                Added.Part = bJoint ? static_cast<USceneComponent*>(E.Rig) : E.Anchor;
+                if (bJoint) Added.Joint = FSCSkeletonBuilder::BoneName(*E.Mesh, Volume.Node);
+                for (const FVector& P : Volume.Triangles) Added.Bounds += Added.Triangles.Add_GetRef(FVector(ToJoint.TransformPosition(P)));
+            }
         // An asset can carry game colliders without render triangles (collider-only geometry): still assembled.
         if (const auto* Variants = Meshes.Find(I.MeshAsset);
             Variants && E.Mesh && (E.Mesh->bHasGeometry || !GamePhysicsVariants.FindRef(I.MeshAsset).IsEmpty()))
@@ -2500,7 +2514,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     Result.ScreenDarkSlots = ScreenDarkSlots; Result.ScreenAmbiguousSlots = ScreenAmbiguousSlots;
     UE_LOG(LogSCImport, Display, TEXT("PAINTS variants=%d slots=%d"), Manifest.Paints.Num(), V->PaintSlots.Num());
     UE_LOG(LogSCImport, Display, TEXT("LIGHTS components=%d"), V->Lights.Num());
-    UE_LOG(LogSCImport, Display, TEXT("PHYSICS_GRID triangles=%d hull_colliders=%d"), V->PhysicsGridTriangles.Num() / 3, V->HullColliders.Num());
+    UE_LOG(LogSCImport, Display, TEXT("PHYSICS_GRID triangles=%d part_volumes=%d hull_colliders=%d"), V->PhysicsGridTriangles.Num() / 3, V->GridVolumes.Num(), V->HullColliders.Num());
     if (FEntity* Ship = Entities.Find(Manifest.Root.EntityName))
         for (const FSCEntrance& Entrance : Manifest.Entrances)
         {
