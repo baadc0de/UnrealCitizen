@@ -896,11 +896,7 @@ def projected_decal_master(channels):
     if channels & 1:
         g.out(*g.mul((color, "RGB"), g.vector("DiffuseColor", (1, 1, 1))), MP.MP_BASE_COLOR)
     if channels & 2:
-        # Package DDNA stores Cry's channels. The uploader negates green, and the decal basis already reverses V.
-        sampled = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
-        normal = g.custom("return float3(-Normal.y, Normal.x, Normal.z);",
-                          unreal.CustomMaterialOutputType.CMOT_FLOAT3, Normal=sampled)
-        g.out(*normal, MP.MP_NORMAL)
+        g.out(g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB", MP.MP_NORMAL)
     if channels & 4:
         smoothness = g.mul(g.map_smoothness("SmoothnessMap", uv), g.scalar("GlossMult", 1.0))
         g.out(*g.gloss_to_roughness(smoothness), MP.MP_ROUGHNESS)

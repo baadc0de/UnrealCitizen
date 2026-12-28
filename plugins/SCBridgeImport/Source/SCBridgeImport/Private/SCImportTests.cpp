@@ -23,11 +23,6 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
-#if WITH_EDITOR
-#include "Materials/MaterialEditorOnlyData.h"
-#include "Materials/MaterialExpressionCustom.h"
-#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
-#endif
 #include "MaterialShared.h"
 #include "StaticMeshResources.h"
 #include "Dom/JsonObject.h"
@@ -207,17 +202,6 @@ bool FSCImportProjectedDecal::RunTest(const FString&)
     float Opacity = 0;
     TestTrue(TEXT("the oil material retains its authored opacity"),
         Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Opacity")), Opacity) && FMath::IsNearlyEqual(Opacity, 0.88999999f));
-#if WITH_EDITOR
-    // Cry's Decal pass uses green for U and red for V. The upload already negated green.
-    const auto* Normal = Cast<UMaterialExpressionCustom>(Master->GetEditorOnlyData()->Normal.Expression);
-    if (TestNotNull(TEXT("projected DDNA is remapped before Unreal's tangent transform"), Normal))
-    {
-        TestTrue(TEXT("U is the original green, V is the original red"), Normal->Code.Contains(TEXT("float3(-Normal.y, Normal.x, Normal.z)")));
-        const auto* Texture = Normal->Inputs.Num() == 1
-            ? Cast<UMaterialExpressionTextureSampleParameter2D>(Normal->Inputs[0].Input.Expression) : nullptr;
-        TestTrue(TEXT("remap reads the normal-gloss texture"), Texture && Texture->ParameterName == TEXT("NormalGlossMap"));
-    }
-#endif
     return true;
 }
 

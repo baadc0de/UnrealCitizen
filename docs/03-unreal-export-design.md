@@ -155,8 +155,7 @@ The importer applies the authored pose, source-to-container transform and interi
 The interior's parent and helper carry the decal when they move. The projector record has no link to an individual receiving part.
 Prepared levels save the decal components with constant material instances.
 
-The DBuffer draws Over with the record's depth and receiver-normal angle falloff. Projected DDNA reads the original
-green channel along U and the original red channel along the already reversed V axis. Channels with equal blend weights
+The DBuffer draws Over with the record's depth and receiver-normal angle falloff. Channels with equal blend weights
 share a pass. Unreal also applies its screen-size and box-edge fades. WOR-1078 supplies instance opacity 1 and
 source order for overlaps. The importer refuses unsupported material permutations and outdoor-only or static-excluding
 receiver filters. A receiver inside the cube is eligible
