@@ -128,7 +128,7 @@ FArchive& operator<<(FArchive& Ar, FSCPlayerKit::FPart& P)
 }
 FArchive& operator<<(FArchive& Ar, FSCPlayerKit& K)
 {
-    return Ar << K.Gender << K.Loadout << K.Skeleton << K.CameraBone << K.RootMotionBone << K.HandPorts << K.Weapons << K.Flashlights << K.States
+    return Ar << K.Gender << K.Loadout << K.Skeleton << K.CameraBone << K.RootMotionBone << K.HandPorts << K.Weapons << K.Flashlights << K.Footsteps << K.States
               << K.Overlays << K.PoseRig << K.Breathing << K.BlendSpaces << K.ClipSidecars << K.RootPort << K.Parts << K.Diagnostics;
 }
 FArchive& operator<<(FArchive& Ar, FSCPlayerClip::FTrack& T)

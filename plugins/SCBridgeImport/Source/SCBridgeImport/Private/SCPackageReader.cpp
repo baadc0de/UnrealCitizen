@@ -1099,6 +1099,9 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         double SidecarVersion = 1;
         if (O->TryGetNumberField(TEXT("version"), SidecarVersion) && SidecarVersion != 1 && SidecarVersion != 2)
             Warn(Path, FString::Printf(TEXT("Unknown material sidecar version %g; reading v2 fields"), SidecarVersion));
+        Set.SingleCollisionSurface = FName(*String(O, TEXT("collision_surfaces")));
+        for (const auto& Value : ReaderArray(O, TEXT("collision_surfaces")))
+            Set.CollisionSurfaces.Add(FName(*Value->AsString()));
         for (const auto& V : ReaderArray(O, TEXT("submaterials")))
         {
             const auto Sub = Object(V);
@@ -1107,6 +1110,7 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
             double Index;
             if (Sub->TryGetNumberField(TEXT("index"), Index)) M.SourceIndex = int32(Index);
             M.Name = String(Sub, TEXT("submaterial_name")); M.ShaderFamily = String(Sub, TEXT("shader_family")); M.Json = Json(Sub);
+            M.FootSurface = FName(*String(Sub, TEXT("surface_type")));
             const FReaderObject* Alpha;
             if (Sub->TryGetObjectField(TEXT("alpha_config"), Alpha))
             {
