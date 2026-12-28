@@ -832,16 +832,16 @@ before the riders move). At import the carriage and every entity riding it (`par
 panel) are re-parented under a moving anchor `Lift_<entity_id>` (tag `SCLift`, left out of instancing and emissive
 instancing), keeping their world transforms. The carriage stands at its rest node with its doors closed.
 
-- **Motion.** One leg is a speed profile from `MaxSpeed` and `EasingDistance`. The reading (WP-P5 Q1, not yet compared with
-  the game, logged once as `LIFT_PROFILE`): constant acceleration a = MaxSpeed² / (2 · EasingDistance) over the ramp,
-  cruise, the mirror ramp down; a leg shorter than two ramps is a triangle. C2: hold ↔ top 4.956 s, ground ↔ hold 4.750 s,
-  ground ↔ top 6.957 s.
+- **Motion.** The carriage varies its speed with distance from the endpoints and cruises at `MaxSpeed`. For a
+  short segment with overlapping ramps, the departure ramp runs first. The profile uses `MaxSpeed` and
+  `EasingDistance` and is logged as `LIFT_PROFILE`. C2 authored legs take 10.33 s hold ↔ top, 10.13 s ground ↔ hold,
+  and 12.74 s ground ↔ top. See [WP-P5 §10](../docs/work-packages/WP-P5-lifts.md#10-open-questions).
 - **Ground stop.** A leg downward ends on the first blocking surface under the carriage when that lies above the stop: the
   box of the carriage's colliders is swept from where it stands toward the stop against world collision (what blocks the
-  player; the vehicle itself, pawns and anything the box already overlaps are not ground). The leg's profile is made for the
-  shortened distance, so the carriage ramps down onto the surface, and the arrival is the stop's (doors, `Arrived at <N>`,
-  logs); the next leg starts from there. `LIFT_GROUND_CONTACT lift stop authored_z contact_z authored_dist_m dist_m
-  authored_s predicted_s by` (z: container frame, cm). Nothing hit: the authored stop. A reading, not game data
+  player; the vehicle itself, pawns and anything the box already overlaps are not ground). The profile uses the shortened
+  distance. A single-segment leg no longer than its effective easing distance reaches the surface without braking. The
+  arrival uses the stop's doors, `Arrived at <N>` and logs. The next leg starts from the contact.
+  `LIFT_GROUND_CONTACT lift stop authored_z contact_z authored_dist_m dist_m authored_s predicted_s by` (z: container frame, cm). Nothing hit: the authored stop. A reading, not game data
   (`SCItemElevatorParams.Collision` is null on every lift class; WP-P5 "Ground stop"): the C2's ground stop (z −14.65 m)
   lies 0.6 m below the hangar pad in the viewer's landed pose.
 - **Logic** (`PoweredDown`, `Idle`, `Closing`, `WaitingForGateway`, `Moving`, `Opening`, `Open`): a request where the

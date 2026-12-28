@@ -37,7 +37,9 @@ pub mod bounds {
     pub const LIFT_SPEED: (u32, u32) = (500_000, 10_000_000);
     /// Lift acceleration `MaxSpeed² ÷ (2 EasingDistance)`, µm/s².
     pub const LIFT_ACCEL: (u64, u64) = (100_000, 5_000_000);
-    /// `OpenWaitTime`, `QueueWaitTime`, ticks; a remount delay likewise (`IdlingPeriod` has its own bound below).
+    /// `OpenWaitTime`, ticks. The doors-open dwell has the same two-minute budget as door playback.
+    pub const LIFT_OPEN_WAIT_TICKS: u32 = 7_200;
+    /// `QueueWaitTime` and ladder remount delay, ticks.
     pub const WAIT_TICKS: u32 = 600;
     /// `IdlingPeriod`, ticks (carried, unused: 10 minutes; the C2's is 120 s, WP-F8 implementation note i9).
     pub const IDLING_TICKS: u32 = 36_000;
@@ -521,9 +523,8 @@ impl Interior {
                  (EasingDistance must be at least ⌈v² ÷ 10⁷⌉ = {} µm; WP-F8 §3.4)",
                 v2.div_ceil(10_000_000)
             );
-            for (field, v) in [("OpenWaitTime", lift.open_wait_ticks), ("QueueWaitTime", lift.queue_wait_ticks)] {
-                at_most(&format!("lift {name}: {field} (ticks)"), v, WAIT_TICKS)?;
-            }
+            at_most(&format!("lift {name}: OpenWaitTime (ticks)"), lift.open_wait_ticks, LIFT_OPEN_WAIT_TICKS)?;
+            at_most(&format!("lift {name}: QueueWaitTime (ticks)"), lift.queue_wait_ticks, WAIT_TICKS)?;
             at_most(&format!("lift {name}: IdlingPeriod (ticks)"), lift.idling_ticks, IDLING_TICKS)?;
             for axis in 0..3 {
                 ensure!(
@@ -769,22 +770,23 @@ impl Interior {
             }
             within(&format!("ladder {name}: clip {clip} duration (ticks)"), c.duration_ticks, PLAYED_TICKS)?;
         }
-        // A nonempty climb interval and legal mount heights: the interval [stopBottom, height − max(stopTop over the
-        // allowed exits)], nonempty (strict); the bottom mount height and the top mount's landing height inside it.
+        // Dismount thresholds bound the climb interval and the bottom mount.
         let tops = [(l.exit_back, l.stop_climb_from_top_back_um), (l.exit_left, l.stop_climb_from_top_left_um), (l.exit_right, l.stop_climb_from_top_right_um)];
         let top_stop = tops.iter().filter(|(on, _)| *on).map(|(_, v)| i64::from(*v)).max().unwrap_or(0);
         let lo = i64::from(l.stop_climb_from_bottom_um);
-        let hi = i64::from(l.height_um) - top_stop;
+        let height = i64::from(l.height_um);
+        let hi = height - top_stop;
         ensure!(lo < hi, "ladder {name}: an empty climb interval [{lo}, {hi}] µm (stopClimbDistanceFromBottom ≥ height − stopClimbDistanceFromTop)");
         let mount_bottom = i64::from(l.mount_climb_from_bottom_um);
         ensure!(
             (lo..=hi).contains(&mount_bottom),
             "ladder {name}: mountClimbDistanceFromBottom {mount_bottom} µm is outside the climb interval [{lo}, {hi}] µm"
         );
-        let mount_top = i64::from(l.height_um) + i64::from(l.clips[1].displacement_um[2]);
+        // FSCLadderRuntime::TryMount checks the top clip's landing height against the full ladder.
+        let mount_top = height + i64::from(l.clips[1].displacement_um[2]);
         ensure!(
-            (lo..=hi).contains(&mount_top),
-            "ladder {name}: the top mount lands at {mount_top} µm, outside the climb interval [{lo}, {hi}] µm"
+            (0..=height).contains(&mount_top),
+            "ladder {name}: the top mount lands at {mount_top} µm, outside the ladder [0, {height}] µm"
         );
         Ok(())
     }

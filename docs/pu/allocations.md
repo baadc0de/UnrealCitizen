@@ -265,11 +265,11 @@ slots 2–20 below follow from the declaration order and the asserted total, and
 | Item | Value | Defined in | Owner, PR | Status |
 |---|---|---|---|---|
 | Registry encoding | 5 (`VERSION`) | `crates/uc-rules/src/encoding.rs` | WP-F8 PR 2, #107 | Merged |
-| Checkpoint magic | `UCN1CP07` (v7) | `crates/ucsim/src/checkpoint.rs` | WP-F8 PR 2, #107 | Merged |
+| Checkpoint magic | `UCN1CP08` (v8) | `crates/ucsim/src/checkpoint.rs` | WP-P5, #162 | Merged |
 | `RULES_VERSION` | 5 | `crates/uc-rules/src/lib.rs` | WP-F8 PR 2, #107 | Merged |
 | `UC_CHECKPOINT_MAX_BYTES` | 405,289,256 | `crates/ucsim/src/records.rs` | WP-F8 PR 2, #107 | Merged; recomputed by WP-F7 PR 2 |
-| Earlier, superseded | checkpoint v1 and `RULES_VERSION` 1 (WP-N1, #76; the two-body fixture); encoding 1, checkpoint v3 and `RULES_VERSION` 2 (WP-F1, #92); encoding 2, checkpoint v4 and `RULES_VERSION` 3 (WP-F4 PR 1, #94); encoding 3 and checkpoint v5, `RULES_VERSION` unchanged (WP-F3 PR 1, #96); encoding 4, checkpoint v6 and `RULES_VERSION` 4 (WP-F6 PR 2, #103) | the constants' history (`git log -G`) | — | never reused |
-| Next: encoding 6, checkpoint `UCN1CP08` (v8), `RULES_VERSION` 6 | — | — | WP-F7 PR 2 | Planned (WP-F7 §9) |
+| Earlier, superseded | checkpoint v1 and `RULES_VERSION` 1 (WP-N1, #76; the two-body fixture); encoding 1, checkpoint v3 and `RULES_VERSION` 2 (WP-F1, #92); encoding 2, checkpoint v4 and `RULES_VERSION` 3 (WP-F4 PR 1, #94); encoding 3 and checkpoint v5, `RULES_VERSION` unchanged (WP-F3 PR 1, #96); encoding 4, checkpoint v6 and `RULES_VERSION` 4 (WP-F6 PR 2, #103); checkpoint v7 (WP-F8 PR 2, #107) | the constants' history (`git log -G`) | — | never reused |
+| Next: encoding 6, checkpoint `UCN1CP09` (v9), `RULES_VERSION` 6 | — | — | WP-F7 PR 2 | Planned (WP-F7 §9) |
 | WP-F8 PR 3's walker tags (ladder, remount, transition, seat) | an extension of encoding 5 if every PR 2 checkpoint restores unchanged; else the next free encoding and checkpoint numbers | — | WP-F8 PR 3 | Planned, unnumbered (open item 2) |
 | Flight model tags | `REF` version 2 `0x52454602`, `SUB` version 2 `0x53554202` | `crates/uc-rules/src/flight/reference.rs`, `substitute.rs` | WP-F5 PR 2, #101 | Merged |
 | Rules identity derive key | `"UnrealCitizen rules identity v1"` | `crates/uc-rules/src/lib.rs` | WP-F4 PR 1, #94 | Merged |
@@ -336,9 +336,9 @@ Unreal Engine 6 (2026-12-24, #120). **The next free id is D25.**
 
    Whichever PR merges second must recompute from the whole table in §5, and say whether `UC_SEATING` and
    `UC_PAD_LEASE` events fall inside or outside the `3 × UC_QUEUE_CAPACITY` term.
-2. **The encoding and checkpoint numbers of WP-F8 PR 3**, if it cannot extend encoding 5: under rule 2 it takes the
-   next free numbers at its merge (6 and v8 if WP-F7 PR 2 has not merged, else 7 and v9), and the later of the two PRs
-   renumbers.
+2. **The encoding, checkpoint and rules version of WP-F8 PR 3**, if it cannot extend encoding 5. Under rule 2 it takes
+   checkpoint v9 if WP-F7 PR 2 has not merged, else v10. The encoding and `RULES_VERSION` both take 6 or 7 respectively.
+   The later of the two PRs renumbers.
 3. **Capability bit 20** is held for WP-F7 without a name or a use. Releasing it is WP-F7's or the coordinator's call;
    until then it is not free.
 4. **The slot of WP-F8 PR 3's sample-read call** against WP-F9's slots: first merge decides (WP-F9 "Numbering").

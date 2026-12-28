@@ -18,8 +18,8 @@ const SPRINT: u32 = 5;
 /// 10° about +X, as `UC_CREATE` carries an orientation (`[x, y, z, w]`, 2³⁰ units).
 const ROLL_10: [i32; 4] = [93_582_766, 0, 0, 1_069_655_912];
 /// `walk-jump-rising`: the call back up after the ride down has arrived, and the jump while the carriage rises.
-const RISE_CALL: u64 = 300;
-const RISE_JUMP: u64 = 680;
+const RISE_CALL: u64 = 610;
+const RISE_JUMP: u64 = 980;
 
 fn walker(frame: FrameRef, pos: [i64; 3]) -> Action {
     Action::Create { kind: UC_KIND_WALKER, frame, content: 0, pos, vel: STILL, orientation: [0; 4] }
@@ -147,7 +147,7 @@ pub fn scripts() -> Vec<Script> {
     out.push(s);
 
     // A rider on the carriage called down 6 m: the leg's plan, the arrival, the doors.
-    let mut s = Script::on_walk("walk-lift", 420, Some(150));
+    let mut s = Script::on_walk("walk-lift", 730, Some(150));
     s.at(1, SHIP, ship(HANGAR, [0, -30_000, 10_000], STILL));
     s.at(3, WALKER, walker(FrameRef::ShipOf(SHIP), [3_000, 0, 0]));
     s.at(10, SHIP, Action::LiftCall(WALKER, 0, 0, UC_LIFT_CALL_STOP, 0));
@@ -163,7 +163,7 @@ pub fn scripts() -> Vec<Script> {
 
     // §9.3's jump from a rising carriage (Astra r4 of PR #107, finding 11): the rider rides down 6 m, calls the carriage
     // back up (it leaves after its open wait), and jumps while it rises.
-    let mut s = Script::on_walk("walk-jump-rising", 900, Some(640));
+    let mut s = Script::on_walk("walk-jump-rising", 1_200, Some(940));
     s.at(1, SHIP, ship(HANGAR, [0, -30_000, 10_000], STILL));
     s.at(3, WALKER, walker(FrameRef::ShipOf(SHIP), [3_000, 0, 0]));
     s.at(10, SHIP, Action::LiftCall(WALKER, 0, 0, UC_LIFT_CALL_STOP, 0));
