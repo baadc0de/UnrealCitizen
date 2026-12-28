@@ -2045,28 +2045,27 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         for (int32 PlacementIndex = 0; PlacementIndex < Interior.Placements.Num(); ++PlacementIndex)
         {
             co_await FPause();
+            auto AddLadder = [&](const FSCSceneInstance& P, USceneComponent* Geometry)
+            {
+                if (!P.Ladder.IsSet()) return;
+                USceneComponent* Ladder = NewAnchor(TEXT("LadderFrame"), Container, ContainerFrame(P.LocalMatrix, bHelper));
+                Ladder->AttachToComponent(Geometry, FAttachmentTransformRules::KeepWorldTransform);
+                V->LadderAnchors.Add({Ladder, P.EntityId, P.Ladder.GetValue(), Geometry});
+            };
             if (const auto& P = Interior.Placements[PlacementIndex]; P.PromotedChild != INDEX_NONE)
             {
                 // WP-A1: a promoted placement (a hangar door) is its child, placed above: the container's entity by id.
                 if (!ChildEntities.IsValidIndex(P.PromotedChild) || !ChildEntities[P.PromotedChild].Anchor) continue;
                 if (!P.EntityId.IsEmpty()) ById.Add(P.EntityId, ChildEntities[P.PromotedChild]);
                 ByPlacement.Add(PlacementIndex, ChildEntities[P.PromotedChild]);
-                if (P.Ladder.IsSet()) // its frame in the container, as a placed ladder's
-                {
-                    USceneComponent* Ladder = NewAnchor(TEXT("LadderFrame"), Container, ContainerFrame(P.LocalMatrix, bHelper));
-                    V->LadderAnchors.Add({Ladder, P.EntityId, P.Ladder.GetValue()});
-                }
+                AddLadder(P, ChildEntities[P.PromotedChild].Anchor);
             }
             else if (CanPlace(P))
             {
                 FEntity Placed = Place(P, Container, bHelper, false);
                 if (!P.EntityId.IsEmpty()) ById.Add(P.EntityId, Placed);
                 ByPlacement.Add(PlacementIndex, Placed);
-                if (P.Ladder.IsSet() && Placed.Anchor)
-                {
-                    USceneComponent* Ladder = NewAnchor(TEXT("LadderFrame"), Container, ContainerFrame(P.LocalMatrix, bHelper));
-                    V->LadderAnchors.Add({Ladder, P.EntityId, P.Ladder.GetValue()});
-                }
+                if (Placed.Anchor) AddLadder(P, Placed.Anchor);
             }
         }
         co_await FPause();

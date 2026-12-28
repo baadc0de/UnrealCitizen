@@ -177,7 +177,8 @@ void ASCFirstPersonCharacter::SetVehicleRelativeView(float Yaw, float Pitch)
     const FRotator View = (Base * FRotator(FMath::Clamp(Pitch, -89.f, 89.f), Yaw, 0).Quaternion()).Rotator();
     if (TraversalOwnsMovement())
     {
-        if (Seats) Seats->SetSeatedView(*this, View);
+        if (Ladder && Ladder->OwnsMovement()) Ladder->SetView(*this, View);
+        else if (Seats) Seats->SetSeatedView(*this, View);
         return;
     }
     if (Controller) Controller->SetControlRotation(View);
@@ -976,7 +977,12 @@ bool ASCFirstPersonCharacter::HandleAction(ESCFirstPersonAction Action, bool bDo
     const bool bClosesMenu = (bMenuOpen && (Action == A::Menu || Action == A::Close)) || (bTeleportMenuOpen && (Action == A::Teleport || Action == A::Close));
     if (!bClosesMenu && Seats && Seats->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
         return true;
-    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back &&
+    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action == A::Up)
+    {
+        if (bDown && !bMenuOpen && !bTeleportMenuOpen) Ladder->Jump(*this);
+        return true;
+    }
+    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back && Action != A::Run &&
         Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
     {
         if (!bDown && Held.Remove(Action) && HoldSeconds <= 0) ApplyHeldInput();

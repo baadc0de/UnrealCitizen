@@ -16,17 +16,23 @@ public:
     /** Whether E would mount a ladder now (the approach Interact takes, without its side effects): WP-I1-4's prompt. */
     bool CanMount(const ASCFirstPersonCharacter& Character) const { return FindApproach(Character, false).Index != INDEX_NONE; }
     bool ApplyLook(ASCFirstPersonCharacter& Character, FVector2D Pixels);
+    void SetView(ASCFirstPersonCharacter& Character, const FRotator& WorldView);
+    void Jump(ASCFirstPersonCharacter& Character);
     bool OwnsMovement() const;
     void Stop(ASCFirstPersonCharacter& Character);
     FString State() const;
 
 private:
-    enum class EPhase : uint8 { Walk, Mount, Climb, Dismount };
+    friend struct FSCLadderTestFixture;
+    enum class EPhase : uint8 { Walk, Mount, Climb, Look, SlideEnter, Slide, SlideStop, Dismount };
+    enum class EEntry : uint8 { Bottom, Top, Front, Left, Right, Jump, Fall };
     struct FApproach
     {
         int32 Index = INDEX_NONE;
-        bool bTop = false;
+        ASCVehicle* Vehicle = nullptr;
+        EEntry Entry = EEntry::Bottom;
         float FacingSign = 1.f;
+        float Height = 0.f;
     };
 
     FApproach FindApproach(const ASCFirstPersonCharacter& Character, bool bAutomatic) const;
@@ -34,23 +40,31 @@ private:
     bool HaveClips(ASCFirstPersonCharacter& Character, const FSCLadderDefinition& Data);
     FTransform OnLadder(const FSCLadderAnchor& Ladder, float Height) const;
     FTransform RootMotion(const ASCFirstPersonCharacter& Character, const FSCPlayerClip& Clip, float Seconds) const;
-    bool TryDismount(ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder, bool bTop);
+    float ClimbSample(const FSCPlayerClip& Clip) const;
+    bool TryDismount(ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder, bool bTop, bool bSlide = false);
+    bool PathBlocked(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder,
+        FVector From, FVector To, bool bOnLadder) const;
+    void StopSlide(const FSCLadderAnchor& Ladder);
+    void SetRelativeView(ASCFirstPersonCharacter& Character, FRotator View);
     void StartAction(const FSCLadderAnchor& Ladder, FName State, EPhase NewPhase);
-    void Restore(ASCFirstPersonCharacter& Character);
+    void Restore(ASCFirstPersonCharacter& Character, bool bFalling = false);
     void Recover(ASCFirstPersonCharacter& Character);
 
     EPhase Phase = EPhase::Walk;
     FName Action;
     FSCTraversalClips Request;
     FSCPlayerClipMap Clips;
+    TArray<float> ClimbHeights;
     TWeakObjectPtr<ASCVehicle> Host, Kit;
     int32 Active = INDEX_NONE;
     bool bLoading = false, bClipLoadFailed = false, bManualPending = false;
-    bool bSavedControllerYaw = false, bNeedFreshInput = false;
+    bool bSavedControllerYaw = false, bNeedFreshInput = false, bSlideHeld = false;
     ECollisionEnabled::Type SavedCollision = ECollisionEnabled::QueryAndPhysics;
     float FacingSign = 1.f, Height = 0.f, Velocity = 0.f, ActionClock = 0.f, Cycle = 0.f;
     float RemountDelay = 0.f;
+    FVector AnchorVelocity = FVector::ZeroVector;
     FRotator RelativeView = FRotator::ZeroRotator;
     FTransform BodyInActor = FTransform::Identity;
     FTransform Start = FTransform::Identity, End = FTransform::Identity, ReturnToApproach = FTransform::Identity;
+    FTransform PreviousAnchor = FTransform::Identity, AnchorInHost = FTransform::Identity;
 };

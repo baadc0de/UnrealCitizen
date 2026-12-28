@@ -123,9 +123,27 @@ use the third-person view.
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
 starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.
-The loop pose follows physical height in both directions. Top dismount chooses only enabled sides and hands
+The loop pose follows the clip's root rise in both directions. Top dismount chooses only enabled sides and hands
 off to walking at a checked standing position. E returns to the approach if the player needs to
 leave the ladder early.
+
+On a slideable ladder, Shift+S enters a slide through the foot-specific `LadderSlideV2` clip. Descent starts
+at `SlideEnterFinished`, then turns into the loop. Releasing either key plays the stop clip. A clear bottom
+uses the slide dismount and a blocked path stops at the last clear height. The cap is in rungs per second
+and friction acts on gravity-driven acceleration (StarCitizen.exe 4.10.201.48085 sub_1459c2b30).
+Space gives the character an outward and upward launch within the record's speed and angle ranges. Character
+movement owns the fall. The player can turn the view while stationary using the corresponding foot's
+`LadderLookAroundV2` pose. W or S brings the view back toward the climbing direction.
+
+A grounded middle approach uses a placement's authored access point and side. An airborne player facing
+the ladder can catch it within the configured front reach. The mount selects the rising or falling clip
+and settles on its foot phase. E offers the same checked reach as a manual mount. The viewer holsters a drawn
+weapon before entering an unarmed fragment. The client chooses a middle mount and quantizes its height to
+the foot phase (StarCitizen.exe 4.10.201.48085 sub_1459d0510).
+
+The climbable volume comes from `LadderComponentParams`. On the Buccaneer and Gladius the boarding ladders
+are seat-access gateways. Their player climb is baked into the seat transition. The records inspected for
+those gateways supply the seat route and deployment animation, with no free-climb volume.
 
 The C2 package exported the ladder's 7.25 m instance height and right-only top exit. In the live C2
 fixture, pressing forward while approaching each end triggered the bottom and top mount clips. Ascent
@@ -475,8 +493,8 @@ The data agrees with itself:
 4. **Get-off**: climbing up past `height − stopClimbDistanceFromTop{Back|Left|Right}` plays the dismount toward an
    allowed top exit (C2: right only), with the foot tag from the loop's phase. Climbing down to
    `stopClimbDistanceFromBottom` plays the bottom dismount.
-5. **Interrupts**: none during get-on; get-off can be cut after its `ActionEvent Yield`. Jump-off (`jumpParams`) and slide
-   (`slideable`) come later. Leaving needs input (`inputExit`): moving or taking damage does not drop the player.
+5. **Interrupts**: none during get-on; get-off can be cut after its `ActionEvent Yield`. Space jumps off using
+   `jumpParams`. Shift+S slides on a `slideable` placement. Leaving needs input (`inputExit`).
    `remountDelay` is 1 s.
 
 ## 4. Data versus engine code

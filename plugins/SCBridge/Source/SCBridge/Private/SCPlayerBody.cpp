@@ -553,13 +553,14 @@ void USCPlayerBodyComponent::TickComponent(float DeltaTime, ELevelTick TickType,
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
     Step(DeltaTime);
 }
-void USCPlayerBodyComponent::SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees)
+void USCPlayerBodyComponent::SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees, float RootRotationReference)
 {
     if (Clip != SeatClip || (Clip && Seconds == 0.f && SeatSeconds != 0.f)) Animator.BeginActionBlend();
     SeatClip = Clip;
     SeatSeconds = Seconds;
     SeatBlend = Blend;
     SeatPitch = PitchDegrees;
+    SeatRootRotationReference = RootRotationReference;
 }
 FTransform USCPlayerBodyComponent::BodyFrame() const
 {
@@ -598,7 +599,7 @@ void USCPlayerBodyComponent::Step(float DeltaSeconds)
     LookRate = DeltaSeconds > 0 ? FVector2f(FMath::DegreesToRadians(-Turned.Yaw), FMath::DegreesToRadians(Turned.Pitch)) / DeltaSeconds : FVector2f::ZeroVector;
     const FSCAnimatorInput Input = MakeInput(DeltaSeconds);
     LastTravelAngle = FMath::UnwindRadians(Input.TravelAngle);
-    if (SeatClip) Animator.SampleAction(*SeatClip, SeatSeconds, SeatBlend, SeatPitch);
+    if (SeatClip) Animator.SampleAction(*SeatClip, SeatSeconds, SeatBlend, SeatPitch, SeatRootRotationReference);
     else Animator.Tick(Input);
     // Capsule speed follows the same run decision as the animation (no sprint speed while strafing on the slow space).
     if (!C->bNoclip && C->GetProfile().RunSpeed > 0)

@@ -150,8 +150,8 @@ public:
     bool Init(const FSCPlayerKit& Kit, const FReferenceSkeleton& Ref, FSCPlayerClipMap Clips, FString& Error);
     bool IsReady() const { return !Pose.IsEmpty(); }
     void Tick(const FSCAnimatorInput& Input);
-    /** Replace locomotion with an authored body action, keeping the root pinned as in locomotion. */
-    void SampleAction(const FSCPlayerClip& Clip, float Seconds, float Blend, float PitchDegrees);
+    /** Replace locomotion with a body action. Pin its root, optionally retaining rotation relative to a neutral pose. */
+    void SampleAction(const FSCPlayerClip& Clip, float Seconds, float Blend, float PitchDegrees, float RootRotationReference = -1.f);
     void BeginActionBlend() { ActionBlendPose = Pose; }
     /** World-joint motion in leader component space, with the action's first sample as the origin. */
     FTransform ActionRootDelta(const FSCPlayerClip& Clip, float Seconds) const;

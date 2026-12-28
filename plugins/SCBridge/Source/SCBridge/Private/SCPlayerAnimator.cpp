@@ -789,11 +789,17 @@ void FSCPlayerAnimator::PlaceGrip(const FSCAnimatorInput& Input)
         GripNow[I] = Target;
     }
 }
-void FSCPlayerAnimator::SampleAction(const FSCPlayerClip& Clip, float Seconds, float Blend, float PitchDegrees)
+void FSCPlayerAnimator::SampleAction(const FSCPlayerClip& Clip, float Seconds, float Blend, float PitchDegrees, float RootRotationReference)
 {
     Pose = RefPose;
     Clip.Sample(Seconds, Pose);
+    const FQuat Animated = Pose[RootMotion].GetRotation();
     Pose[RootMotion] = RefPose[RootMotion];
+    if (RootRotationReference >= 0.f)
+    {
+        const FQuat Neutral = Clip.SampleBone(RootMotion, RootRotationReference, RefPose[RootMotion]).GetRotation();
+        Pose[RootMotion].SetRotation(Animated * Neutral.Inverse() * RefPose[RootMotion].GetRotation());
+    }
     ApplyPitch(PitchDegrees);
     if (ActionBlendPose.Num() == Pose.Num() && Blend < 1.f)
     {

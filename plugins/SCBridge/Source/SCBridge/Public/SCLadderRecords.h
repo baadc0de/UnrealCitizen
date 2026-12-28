@@ -26,6 +26,19 @@ struct FSCLadderAction
     UPROPERTY() float Speed = 0;
     UPROPERTY() float Blend = 0;
     UPROPERTY() float PositionAdjust = 0;
+    UPROPERTY() float SlideEnterFinished = 0;
+};
+
+USTRUCT()
+struct FSCLadderMidEntry
+{
+    GENERATED_BODY()
+    UPROPERTY() FName Direction;
+    UPROPERTY() int32 Rung = 0;
+    UPROPERTY() float Radius = 0;
+    UPROPERTY() float RadiusOffset = 0;
+    UPROPERTY() float ApproachAngle = 0;
+    UPROPERTY() float FacingAngle = 0;
 };
 
 /** Saved with a prepared level (ASCVehicle::LadderAnchors, WP-O1-4b-1b-3). */
@@ -44,11 +57,25 @@ struct SCBRIDGE_API FSCLadderDefinition
     UPROPERTY() float InertiaDecay = 0;
     UPROPERTY() float HorizontalView = 0;
     UPROPERTY() float UpView = 0;
+    UPROPERTY() float DownView = 0;
+    UPROPERTY() float LookReturnAngle = 0;
+    UPROPERTY() float LookReturnSpeed = 0;
+    UPROPERTY() float SettleSpeed = 0;
+    UPROPERTY() float SlideFriction = 0;
+    UPROPERTY() float SlideMinGravity = 0;
+    UPROPERTY() float SlideMaxSpeed = 0;
+    UPROPERTY() FVector2D JumpForward = FVector2D::ZeroVector;
+    UPROPERTY() FVector2D JumpUp = FVector2D::ZeroVector;
+    UPROPERTY() float JumpPitchCutoff = 0;
+    UPROPERTY() float JumpYawCutoff = 0;
+    UPROPERTY() float MiddleForward = 0;
     UPROPERTY() FSCLadderEnd Bottom;
     UPROPERTY() FSCLadderEnd Top;
     UPROPERTY() bool bAutoMount = false;
+    UPROPERTY() bool bSlideable = false;
     UPROPERTY() bool bIgnoreStaticCollision = false;
     UPROPERTY() FIntVector TopExits = FIntVector::ZeroValue; // back, left, right
+    UPROPERTY() TArray<FSCLadderMidEntry> MidEntries;
     UPROPERTY() TMap<FName, FSCLadderAction> Actions;
 
     static TOptional<FSCLadderDefinition> Read(const FJsonObject& Placement);
@@ -61,4 +88,5 @@ struct FSCLadderAnchor
     UPROPERTY() TWeakObjectPtr<USceneComponent> Anchor;
     UPROPERTY() FString EntityId;
     UPROPERTY() FSCLadderDefinition Data;
+    UPROPERTY() TWeakObjectPtr<USceneComponent> Geometry;
 };

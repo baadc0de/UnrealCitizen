@@ -716,6 +716,11 @@ offers noclip after two seconds. Soft-skinned collision is CPU-skinned and refit
 `USCRigComponent::RefitCollision` whenever a weighting bone moves (same path with and
 without a GPU).
 
+**Ladders.** Walk into an auto-mount point or press E within reach. Use W/S to climb, Shift+S
+to slide on ladders that allow it, and Space to jump off. Turn the mouse while stopped to look
+around. Face the ladder within reach to catch its middle while airborne. E on the ladder returns
+to the approach.
+
 The folder harness accepts `-SCPackage=<export-root> -SCExplore` to use the app UI
 and first-person possession without opening Data.p4k. `-SCWalkSeconds=2` adds a
 scripted forward walk, a mode/unload/reload cycle and a quit while in first person,

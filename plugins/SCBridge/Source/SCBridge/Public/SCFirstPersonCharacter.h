@@ -298,6 +298,7 @@ private:
     bool TraversalOwnsMovement() const;
     friend class FSCSeatRuntime;
     friend class FSCLadderRuntime;
+    friend struct FSCLadderTestFixture;
     friend class FSCUsableRuntime;
     TPimplPtr<FSCSeatRuntime> Seats;
     TPimplPtr<FSCLadderRuntime> Ladder;
