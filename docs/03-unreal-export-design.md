@@ -279,6 +279,8 @@ paint's file, and a slot that any paint draws translucent is split from the Nani
 Independent loadout clips carry their receiving item-port paths. The importer binds
 the clip to those ports' meshes and playback addresses their rig instances. Parts
 registered in the same attach host's `ItemPort` scopes can share a clip.
+Clips played by vehicle-driven states of directly attached items retain shared
+IDs, including the Zeus wings and Hermes nacelles.
 The catalogue and animation panel display the item's action with its rig and port.
 Shared hull, gear and dashboard actions keep shared IDs. `/animation` with
 `op: "pose"` and an `owner` filter reports the matching rigs' local bone positions
