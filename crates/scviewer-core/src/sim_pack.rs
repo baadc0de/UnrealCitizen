@@ -11,7 +11,7 @@ mod metadata;
 mod motion;
 #[cfg(test)]
 mod plan_tests;
-pub(crate) use doors::{CloseMode, Door, Unit};
+pub(crate) use doors::{CloseMode, Door, SeatPlayback, Unit};
 use crate::{DecomposedOptions, Materials, Session};
 use anyhow::{Context, Result, bail, ensure};
 use geometry::{Asset, bake};
@@ -222,8 +222,6 @@ pub(crate) struct Model {
     pub object_instance: Vec<String>,
     /// (interior, lower-case entity id) → instance id.
     pub placements: BTreeMap<(usize, String), String>,
-    /// Instance id → its aperture.
-    pub instance_aperture: BTreeMap<String, u32>,
     /// Per interior container: its frame in the pack basis (container-local CryEngine metres → pack millimetres ÷ 1000).
     pub containers: Vec<M>,
     /// Instance id → its pack-basis transform (CryEngine-local metres of the instance → pack metres).
@@ -251,7 +249,7 @@ pub(crate) fn instance_records(scene: &J) -> BTreeMap<String, &J> {
 }
 /// A seat's rig-timed action (WP-F8 §3.2's seats row): the playback ticks of the `SeatState` fragment's options for
 /// `tag` on a rig at speed 1 (`PlayRigs`, `SCSeatRuntime.cpp:519`), when the rig has such clips of its own.
-pub(crate) fn seat_rig_playback(model: &Model, rig: usize, tag: &str) -> Result<Option<(u64, String)>> {
+pub(crate) fn seat_rig_playback(model: &Model, rig: usize, tag: &str) -> Result<SeatPlayback> {
     doors::playback(&model.catalog, &model.rigs[rig], "SeatState", tag)
 }
 impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
@@ -376,7 +374,6 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                 close_tag: close_tag.map(str::to_owned),
             });
             self.model.aperture_unit.push(self.model.instance_unit.get(&id).copied());
-            self.model.instance_aperture.insert(id.clone(), index);
             Some(index)
         } else {
             None
@@ -1024,7 +1021,6 @@ fn assemble<'s, 'a>(
             origins: BTreeMap::new(),
             object_instance: vec![],
             placements: BTreeMap::new(),
-            instance_aperture: BTreeMap::new(),
             containers: vec![],
             frames: BTreeMap::new(),
             ports: BTreeMap::new(),
@@ -1351,8 +1347,13 @@ pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> 
 /// (WP-F8 §3.2, `crate::interior_data`), all under the same id; for an environment, its `environment` and `interior`
 /// sections.
 pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
-    let exported = export_model(session, source)?;
-    let interior = crate::interior_data::interior(session, source, &exported)?;
+    Ok(export_pack_with_notices(session, source)?.0)
+}
+
+/// Export a simulation pack and return the omitted-seat notices separately from the bundle.
+pub fn export_pack_with_notices(session: &Session, source: &str) -> Result<(uc_pack::Bundle, Vec<String>)> {
+    let mut exported = export_model(session, source)?;
+    let (interior, omitted_seats) = crate::interior_data::interior(session, source, &mut exported)?;
     let contact = exported.section;
     let mut sections = Vec::new();
     if matches!(contact.body, uc_pack::Body::Vehicle(_)) {
@@ -1372,7 +1373,7 @@ pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
         sections.push(contact.clone());
     }
     sections.push(uc_pack::Section::new(contact.id, uc_pack::Body::Interior(interior)));
-    Ok(uc_pack::Bundle { sections })
+    Ok((uc_pack::Bundle { sections }, omitted_seats))
 }
 
 /// WP-F7 §17 PR 1's archive test: a ship's support points with the helper frame each was derived in (bone, then the

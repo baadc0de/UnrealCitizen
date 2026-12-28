@@ -3,7 +3,7 @@
 //! single-section checks are the codec's (`uc_pack::actor`, `uc_pack::interior`, run first by `check_sections`); here:
 //!
 //! - **contact sections**: each vehicle and environment within its extent (every triangle vertex, both aperture
-//!   endpoints, poses and supports within ±2¹⁸ mm or ±2²⁵ mm of the section origin) and under its triangle count (2¹⁸ or
+//!   endpoints, poses and supports within ±2¹⁸ mm or ±2²⁵ mm of the section origin) and under its triangle count (2²⁰ or
 //!   2²⁴, both endpoints counted), every vehicle `Grid` object closed (each undirected edge used by an even number of its
 //!   triangles), and no vehicle and environment sharing an id;
 //! - **the `interior` section's owner** (finding r12-7, r13-8): resolved to a vehicle or environment section of the same
@@ -30,7 +30,8 @@ pub const V_SUP_UM_S: u64 = 10_000_000;
 /// The stance clearance rule's margin: two skins (WP-F8 §3.4, finding r11-2), µm (the codec's, which checks the rule).
 pub const CLEARANCE_UM: f64 = uc_pack::actor::bounds::CLEARANCE_UM;
 /// Contact triangles per section, both aperture endpoints counted (WP-F8 §3.4).
-pub const VEHICLE_TRIANGLES: usize = 1 << 18;
+/// The vehicle budget covers full interiors such as the Corsair (703,745 triangles in LIVE 4.10.2).
+pub const VEHICLE_TRIANGLES: usize = 1 << 20;
 pub const ENVIRONMENT_TRIANGLES: usize = 1 << 24;
 /// A seat's exit end within 5 m of its seat per axis, µm.
 pub const SEAT_EXIT_REACH_UM: i64 = 5_000_000;

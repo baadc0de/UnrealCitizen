@@ -529,7 +529,7 @@ fn the_cross_section_rule_sets_the_leg_gap_floor() {
 }
 
 /// §3.4's extents and triangle counts: a vehicle point at ±2¹⁸ mm accepted and at 2¹⁸ + 1 refused, an environment point
-/// at ±2²⁵ mm accepted and 2²⁵ + 1 refused; the counts at 2¹⁸ (a real vehicle pack) and 2²⁴ and one more; an open grid
+/// at ±2²⁵ mm accepted and 2²⁵ + 1 refused; the counts at 2²⁰ (a real vehicle pack) and 2²⁴ and one more; an open grid
 /// object refused naming the section, the object and an edge.
 #[test]
 fn contact_extents_counts_and_closed_grids() {
@@ -554,9 +554,9 @@ fn contact_extents_counts_and_closed_grids() {
     };
     admit(env_far([e, 0, -e])).unwrap();
     refused(env_far([e + 1, 0, 0]), &["environment section hangar: object far has a point", "±33554432 mm"]);
-    // The counts.
-    assert!(check_triangle_count(Owner::Vehicle, 1 << 18).is_ok());
-    assert!(check_triangle_count(Owner::Vehicle, (1 << 18) + 1).unwrap_err().contains("262145 contact triangles exceed the vehicle bound 262144"));
+    // The counts. The vehicle budget also holds full interiors with animated collision.
+    assert!(check_triangle_count(Owner::Vehicle, 1 << 20).is_ok());
+    assert!(check_triangle_count(Owner::Vehicle, (1 << 20) + 1).unwrap_err().contains("1048577 contact triangles exceed the vehicle bound 1048576"));
     assert!(check_triangle_count(Owner::Environment, 1 << 24).is_ok());
     assert!(check_triangle_count(Owner::Environment, (1 << 24) + 1).is_err());
     // A real pack at the vehicle bound (both endpoints counted), and one triangle more.
@@ -568,8 +568,8 @@ fn contact_extents_counts_and_closed_grids() {
         v.extend(env_sections("hangar", Some(env_interior())));
         v
     };
-    admit(count(1 << 18)).unwrap();
-    refused(count((1 << 18) + 1), &["vehicle section ship: 262145 contact triangles exceed the vehicle bound 262144"]);
+    admit(count(1 << 20)).unwrap();
+    refused(count((1 << 20) + 1), &["vehicle section ship: 1048577 contact triangles exceed the vehicle bound 1048576"]);
     // A vehicle grid object with one face missing is not closed (§5.2, finding r27-7).
     let mut open = ship_pack();
     open.objects[1].triangles.pop();

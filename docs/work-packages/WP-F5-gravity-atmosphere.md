@@ -875,7 +875,7 @@ The `rotating` case's update for the new link rule stays in PR 1 (§8).
 - **Unused fields:** C leaves round-trip bit for bit, including −0.0 and a subnormal. Changing one C leaf changes the
   section digest but no rules outcome: the reference model's corpus is unchanged under it.
 - **Malformed input at extraction:** a missing leaf; an unclassified leaf in a synthetic schema; a non-finite source
-  float; an unknown enumeration value; a nonzero `modifiers` reference; a non-empty `gimbalInteractionStateOverrides`;
+  float; an unknown enumeration value; a nonzero `modifiers` reference;
   a curve of 64 points; an unresolved reference.
 - **Malformed input at decode:** NaN and infinity bits; a negative `NonNeg` value; a flag of 2; an enumeration code at
   the table's length; a curve count of 64; a truncated extension; invalid UTF-8.
@@ -1826,14 +1826,14 @@ the record schema both ways.
 | `minHealthThrustMultiplier`, `noFuelThresholdRatio` | C | `Scalar(NN)` | multiplier; ratio |
 | `thrusterStrengthSmoothing` | C | `Scalar(NN)` | s (inferred) |
 | `fuelBurnRatePer10KNewton` | C | `Scalar(NN)` | as authored (unit not established) |
-| `fuelBurnRatePer10KNewtonRN.standardResourceUnits` | C | `Scalar(NN)` | standard resource units per 10 kN |
+| `fuelBurnRatePer10KNewtonRN.standardResourceUnits` | C | `Scalar(NN)` | standard resource units per 10 kN. An `SMicroResourceUnit` integer is divided by one million and rounded to `f32` |
 | `onlyActiveInVTOL` | C | `Flag` | — |
 | `shipIntegrityLossModifierCurve` | C | `Curve` | as authored |
 | `gimbal.isFlex` | C | `Flag` | — |
 | `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `angleMin`, `angleMax` | C | `Scalar(Signed)` | deg, about the axis the field names (its frame not established) |
 | `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `speed`, `accel` | C | `Scalar(NN)` | deg/s; deg/s² |
 | `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `jointName`, `animation` | X | — | geometry joint and animation names; the pack has no joints, and the gimbal's frame is not established |
-| `gimbalInteractionStateOverrides` | Z | — | must be empty (all three ships' thrusters); its element type is not classified, so a non-empty one is an extraction error until it is. Terminal: the declared type checked is `[ThrusterGimbalState]` (settled by PR 2 from the record schema: its members are `interactionState`, a weak pointer to `SInteractionState`, and `gimbalParams`, a `ThrusterGimbal`); the element type is not walked |
+| `gimbalInteractionStateOverrides` | X | — | `[ThrusterGimbalState]` entries pair a vehicle interaction state with a gimbal profile. The reference model uses the authored port axes and does not model these state transitions |
 | `thrusterAnimDriver`, `nozzleAnimation` | X | — | presentation |
 | `automateBackwashSize`, `toggleThrusterBackwash`, `thrusterBackwashAfterburnerMultiplier`, `thrusterBackwashMaxDensity`, `thrusterBackwashMaxResistance`, `thrusterBackwashMaxSpeed`, `thrusterBackwashSize` | X | — | the exhaust's effect on the surroundings, not the ship's motion |
 | `signatureEmitterParams.activeSignature`, `.fullDecayTime` | X | — | detection signatures, not motion |
@@ -1849,7 +1849,8 @@ the record schema both ways.
 What PR 2 found in the data (LIVE 4.10.201.48085) and how it read the brief where the code had to choose:
 - **The three open items.**
   - `gimbalInteractionStateOverrides` is declared `[ThrusterGimbalState]` (Appendix A updated); it is empty on every
-    fitted thruster of the three ships, so it stays Z.
+    fitted thruster of the three ships, so PR 2 left it Z; WP-F2 moved it to X for ships whose thrusters fill it
+    (Appendix A).
   - **The C2's and the Gladius's curves** are the Golem's, point for point, and pass §5.3's admission
     (`scviewer-core/tests/aero_live.rs`). Three segments rely on `b² ≤ a c`, not two: `invertedPitchLift`'s first and
     third and `yawLift`'s first. All their coefficients equal the Golem's (§5.2's table).
