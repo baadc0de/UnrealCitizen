@@ -6,6 +6,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/Level.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
@@ -45,6 +46,7 @@ bool FSCPlayerFootstepSurfaces::RunTest(const FString&)
                                {1, -100, 0}, {1, 100, 0}, {90, -100, 0}};
     Source.PhysicsTriangles = {{0, 1, 2}, {3, 4, 5}};
     Source.PhysicsTriangleNodes = {0, 0};
+    FSCDerivedMesh Untyped = FSCMeshes::SelectPhysics(Source, 0);
     Source.PhysicsMaterialSlots = {{4, NAME_None}, {9, NAME_None}}; // sparse source slots, in the same body
     Source.PhysicsTriangleMaterials = {0, 1};
     FSCDerivedMesh Mesh = FSCMeshes::SelectPhysics(Source, 0);
@@ -53,6 +55,10 @@ bool FSCPlayerFootstepSurfaces::RunTest(const FString&)
     TestEqual(TEXT("second source slot"), Mesh.PhysicsMaterialSlots[1].SourceSlot, 9);
     FString Error;
     if (!TestTrue(TEXT("derive exact collision: ") + Error, FSCMeshes::DeriveCollision(Mesh, Error))) return false;
+    if (!TestTrue(TEXT("derive untyped collision: ") + Error, FSCMeshes::DeriveCollision(Untyped, Error))) return false;
+    TestEqual(TEXT("surface slots add no bytes to the serialized triangle BVH"), Mesh.CollisionBytes.Num(), Untyped.CollisionBytes.Num());
+    AddInfo(FString::Printf(TEXT("Collision BVH uses %d bytes with either one or two materials. Each extra static slot is %d bytes before allocation overhead."),
+        Mesh.CollisionBytes.Num(), int32(sizeof(FStaticMaterial))));
     FSCMeshBuildStats Stats;
     UStaticMesh* Asset = FSCMeshes::Instantiate(Mesh, Floor, NAME_None, true, nullptr, Stats, Error);
     if (!TestNotNull(TEXT("instantiate collision: ") + Error, Asset)) return false;
