@@ -77,7 +77,7 @@ average to middle grey, within 8 of 255 [verified]; moss, scrap metal and city g
 |---|---|---|
 | Ground layer | `_diff`, `_ddna`, `_displ` | One tile is 2.67 m at the equator to 5.33 m at a pole (24 repeats per terrain UV unit of 64–128 m); repetition is hidden by random triangle tiles. Fades out from 50 m over 250 m |
 | Displacement | `_displ` | 0.2 m from lowest to highest |
-| Medium normal | layer ÷ 2 → `mediumLayers`, at most the 15th | One tile is 64–128 m |
+| Medium normal | layer ÷ 2 → `mediumLayers`; layers 28 to 31 all take the 15th, no layer the 16th | One tile is 64–128 m |
 | Colour | near table; another set of tables from 80 m (`MidLUTDist`) and 1,200 m (`FarLUTDist`) | One texel is one climate cell |
 
 The tile sizes are calculated from the shader's UV formula and Hurston's radius; the UVs are a stereographic projection
@@ -137,8 +137,8 @@ humidities. By the planet's coarse climate map it covers about 0.7 % of the surf
 | 13 | `soil_rough_04` | 125 | `soil_rough_03` |
 
 A set is 11.3 MiB with mips: colour 2048² BC1 (2.7), normal 2048² BC5 (5.3), smoothness 2048² BC4 (2.7), height 1024²
-BC4 (0.7). A medium normal is 1024² BC5 (1.3). The biome's ground needs **36.7 MiB**; 32 layers with 16 medium normals, the
-most that a planet has, would need 384 MiB.
+BC4 (0.7). A medium normal is 1024² BC5 (1.3). The biome's ground needs **36.7 MiB**; 32 layers with the 15 medium normals that
+they reach, the most that a planet can use, would need 383 MiB.
 
 **Plants and rocks.** Seven presets: four of the ground, one for river banks, two with creatures only.
 
@@ -182,7 +182,7 @@ followed. All others are `eV4` like Hurston [verified].
 |---|---|---|
 | Ground layer and colour | Temperature and humidity, 0–255, at two scales: a broad map, and local variation of ±0.15. Or a biome directly, with a random number for the layer and the place in the gradient | The brushes, and tables painted from them. At most 32 layers |
 | Bedrock | Normal of the ground without the small detail; humidity | Cutoff |
-| Medium normal | Nothing more | 15 normal maps, one for two neighbouring layers: the order of the layers matters |
+| Medium normal | Nothing more | 15 normal maps: one for two neighbouring layers, the last for layers 28 to 31. So the order of the layers matters |
 | Texture coordinates | A projection fixed to the body, 3–5 m to a tile | – |
 | Objects | Height above the water, slope and normal, spawn mask, bedrock or not, local climate (scale); random numbers fixed to the place | Spawn points about 31.5 m apart |
 | Ground cover | The same, for cells of 3.75 m near the camera, and the evenness of the ground across a mesh | – |
@@ -203,15 +203,16 @@ What is missing is three master materials (WP-U2); the meshes, textures and auth
 | Kit | State | Missing |
 |---|---|---|
 | Ground | The textures have the same form as every other: colour in sRGB, normal (BC5) and smoothness (BC4) apart, height | A terrain material: colour from a table texture or the generator, one texture set over it as neutral detail, bedrock by slope, a second normal at 64–128 m |
-| Plants (`Vegetation`) | The export translates the shader for 112 of the 120 materials it met | The master has no colour table: `SCMaterialDescribe.cpp` draws the table as a picture, so the colours are wrong today |
-| Rocks (`Organic`) | Normal map, blend mask and the three layer materials are in the package. The shader is not translated for any of the 8 materials: it has `PLANET_DRIVEN_SHADING`, which reads the planet's images | A master for the family (it falls back to `M_SC_Fallback`), with the ground's colour and surface group from the generator |
+| Plants (`Vegetation`) | The export translates the shader of 35 of the 37 `Vegetation` materials. The other two are the leaves and one billboard of `corylus_02_sick`: the shader computes a value per vertex that the graph has no input for | The master has no colour table: `SCMaterialDescribe.cpp` draws the table as a picture, so the colours are wrong today |
+| Rocks (`Organic`) | Normal map, blend mask and the three layer materials are in the package. The shader is not translated for any of the 8 `Organic` materials: it has `PLANET_DRIVEN_SHADING`, which reads the planet's images | A master for the family (it falls back to `M_SC_Fallback`), with the ground's colour and surface group from the generator |
 
 ## Reproduce
 
 In Git Bash, from the repository root. `list` without a name lists the biomes of a body, with one the biome's layers,
 presets and meshes. `export` writes a decomposed package like that of a place: the meshes side by side as one scene.
 `biome.json` beside its `scene.json` holds every rule of the table above with readable names, the package's file
-for each texture and the size of each mesh. Nothing is written into git; `out/` is ignored.
+for each texture and the size of each mesh. Without `--dds` the textures are PNG files, and the smoothness becomes a
+roughness map; `biome.json` names the file by what it holds. Nothing is written into git; `out/` is ignored.
 
 ```bash
 body=ObjectContainers/PU/system/stanton/stanton1.socpak
