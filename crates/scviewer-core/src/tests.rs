@@ -184,8 +184,8 @@ fn live_clip_catalogue_matches_scene_and_persists() {
     ][..];
     let hermes_nacelles = &["RSI_Hermes_Nacelles"][..];
     for (entity, shared_actions) in [
-        ("RSI_Zeus_CL", &[("wings_deploy", zeus_wings)][..]),
-        ("RSI_Hermes", &[("antenna_deploy", hermes_nacelles), ("antenna_retract", hermes_nacelles)][..]),
+        ("RSI_Zeus_CL", &[("wings_deploy", zeus_wings, 4)][..]),
+        ("RSI_Hermes", &[("antenna_deploy", hermes_nacelles, 2), ("antenna_retract", hermes_nacelles, 2)][..]),
         ("AEGS_Gladius", &[][..]),
         ("RSI_Scorpius", &[][..]),
         ("DRAK_Cutlass_Black", &[][..]),
@@ -199,7 +199,7 @@ fn live_clip_catalogue_matches_scene_and_persists() {
         );
         assert_eq!(catalogue.cache_status, CacheStatus::Miss);
         assert!(catalogue.value.clips.len() >= 10);
-        for &(name, owners) in shared_actions {
+        for &(name, owners, _) in shared_actions {
             let suffix = format!("__{name}");
             let matches: Vec<_> = catalogue.value.clips.iter()
                 .filter(|clip| clip.id == name || clip.id.ends_with(&suffix))
@@ -367,10 +367,10 @@ fn live_clip_catalogue_matches_scene_and_persists() {
                 lights.lights.len()
             );
             let exported = scene["root_entity"]["animations"].as_array().unwrap();
-            for &(name, owners) in shared_actions {
+            for &(name, _, sources) in shared_actions {
                 let clip = exported.iter().find(|clip| clip["name"] == name).unwrap();
                 assert!(clip.get("receiver_port_paths").is_none());
-                assert_eq!(clip["sources"].as_array().unwrap().len(), owners.len());
+                assert_eq!(clip["sources"].as_array().unwrap().len(), sources, "{entity}: {name}");
             }
             let names: BTreeSet<_> = exported
                 .iter()
