@@ -208,8 +208,9 @@ fn check(f: &Flight, s: &Ship) {
 
 /// N3's Appendix A, reimplemented apart from the writer: for each `Part` whose `ItemPort/Types/Type/@type` contains
 /// `Thruster`, its top-level default loadout entry and that item's `SCItemThrusterParams`. Rows: port, item record name,
-/// group, thrustCapacity, thrustCapacityNew, raw flags; sorted by port.
-fn appendix_a(session: &scviewer_core::Session, hull: &str) -> Vec<(String, String, String, f64, f64, String)> {
+/// group, thrustCapacity, thrustCapacityNew, raw flags; sorted by port. `parts`: the file that has the hull's parts, when
+/// it is not its `vehicleDefinition`.
+fn appendix_a(session: &scviewer_core::Session, hull: &str, parts: Option<&str>) -> Vec<(String, String, String, f64, f64, String)> {
     let comp = |r: &serde_json::Value, t: &str| -> serde_json::Value {
         r["Components"]
             .as_array()
@@ -220,10 +221,8 @@ fn appendix_a(session: &scviewer_core::Session, hull: &str) -> Vec<(String, Stri
             .unwrap_or_else(|| panic!("{hull}: no {t}"))
     };
     let record = session.datacore_record(&format!("EntityClassDefinition.{hull}")).unwrap();
-    let definition = comp(&record, "VehicleComponentParams")["vehicleDefinition"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let vehicle = comp(&record, "VehicleComponentParams");
+    let definition = parts.unwrap_or_else(|| vehicle["vehicleDefinition"].as_str().unwrap());
     let xml = session.p4k_read_xml(&format!("Data/{definition}")).unwrap();
     let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')).unwrap();
     let entries = comp(&record, "SEntityComponentDefaultLoadoutParams")["loadout"]["entries"].clone();
@@ -322,6 +321,38 @@ fn assignment(f: &Flight) -> (BTreeMap<Direction, f64>, Vec<String>) {
     (sum, lines)
 }
 
+/// Ships that share a vehicle file have the mass and the thruster ports of their own modification of it, read here apart
+/// from the writer: the Titan and the Hoplite set the mass by a line of the shared file (the archive also has a patch file
+/// with the Hoplite's name, which its modification does not name), the Freelancer MAX brings its own parts in a patch file.
+#[test]
+#[ignore = "reads the installed LIVE archive"]
+fn variants_have_their_own_mass_and_thrusters() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/f2");
+    let session = scviewer_core::Session::open(None, Some(&out.join("cache"))).unwrap();
+    let folder = "Scripts/Entities/Vehicles/Implementations/Xml";
+    let read = |file: &str| session.p4k_read_xml(&format!("Data/{folder}/{file}")).unwrap();
+    let grams = |text: &str| (text.parse::<f64>().unwrap() * 1e3).round() as u64;
+    for (hull, base, file, modification) in [
+        ("AEGS_Avenger_Titan", "AEGS_Avenger_Stalker", "AEGS_Avenger.xml", "Titan"),
+        ("AEGS_Vanguard_Hoplite", "AEGS_Vanguard", "AEGS_Vanguard.xml", "Hoplite"),
+    ] {
+        let xml = read(file);
+        let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')).unwrap();
+        let lines = doc.descendants().find(|n| n.has_tag_name("Modification") && n.attribute("name") == Some(modification)).unwrap();
+        let mass = lines.descendants().find(|n| n.has_tag_name("Elem") && n.attribute("name") == Some("mass")).unwrap();
+        let f = flight(&session, hull).unwrap();
+        assert_eq!(f.mass_g as u64, grams(mass.attribute("value").unwrap()), "{hull}");
+        assert_ne!(f.mass_g, flight(&session, base).unwrap().mass_g, "{hull} is not {base}");
+    }
+    let patch = "Modifications/MISC_Freelancer_MAX.xml";
+    let xml = read(patch);
+    let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')).unwrap();
+    let root = doc.descendants().find(|n| n.has_tag_name("Part")).unwrap();
+    let f = flight(&session, "MISC_Freelancer_MAX").unwrap();
+    assert_eq!(f.mass_g as u64, grams(root.attribute("mass").unwrap()));
+    per_port(&f, &appendix_a(&session, "MISC_Freelancer_MAX", Some(&format!("{folder}/{patch}"))));
+}
+
 #[test]
 #[ignore = "reads the installed LIVE archive"]
 fn flight_sections_reproduce_n3() {
@@ -330,7 +361,7 @@ fn flight_sections_reproduce_n3() {
     for ship in &SHIPS {
         let f = flight(&session, ship.hull).unwrap();
         check(&f, ship);
-        per_port(&f, &appendix_a(&session, ship.hull));
+        per_port(&f, &appendix_a(&session, ship.hull, None));
         // The R5 reference (SCM, thrustCapacity, root mass, capped by linearMaxAcceleration): every pack direction must
         // be reachable under the declared assignment, as the brief expects.
         let (sum, lines) = assignment(&f);
