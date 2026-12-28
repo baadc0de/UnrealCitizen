@@ -1,4 +1,5 @@
 #include "SCPackageReader.h"
+#include "SCAnimImporter.h"
 #include "SCImportMaterials.h"
 #include "SCMeshes.h"
 #include "Cargo/SCCargoRecords.h"
@@ -55,6 +56,51 @@ bool Vector3(const FReaderObject& O, const TCHAR* Field, FVector& Out)
     if (Values.Num() != 3) return false;
     for (int32 I = 0; I < 3; ++I)
         if (!Values[I]->TryGetNumber(Out[I]) || !FMath::IsFinite(Out[I])) return false;
+    return true;
+}
+
+bool ReadProjector(const FReaderObject& O, FSCProjectedDecal& Out, FString& Error)
+{
+    const FReaderObject* Box;
+    const FReaderObject* Authored;
+    if (!O || !O->TryGetObjectField(TEXT("projection_box"), Box) ||
+        !(*Box)->TryGetNumberField(TEXT("half_extent"), Out.HalfExtentM) ||
+        !FMath::IsFinite(Out.HalfExtentM * 100.0) || Out.HalfExtentM <= 0.0 ||
+        !O->TryGetObjectField(TEXT("authored"), Authored))
+    {
+        Error = TEXT("Projector has no proved box");
+        return false;
+    }
+    if (!FSCPackageSource::Normalize(String(O, TEXT("material_sidecar")), Out.MaterialSidecar))
+    {
+        Error = TEXT("Projector has no safe material sidecar");
+        return false;
+    }
+    FVector Position;
+    const auto& Q = ReaderArray(*Authored, TEXT("rotation_xyzw"));
+    FQuat Rotation;
+    if (!Vector3(*Authored, TEXT("position"), Position) || Q.Num() != 4 ||
+        !Q[0]->TryGetNumber(Rotation.X) || !Q[1]->TryGetNumber(Rotation.Y) ||
+        !Q[2]->TryGetNumber(Rotation.Z) || !Q[3]->TryGetNumber(Rotation.W) ||
+        !FMath::IsFinite(Rotation.SizeSquared()) || Rotation.SizeSquared() < UE_SMALL_NUMBER)
+    {
+        Error = TEXT("Invalid projector pose");
+        return false;
+    }
+    FMatrix Delta;
+    if (!O->HasField(TEXT("source_to_container_transform")) ||
+        !Matrix(O, TEXT("source_to_container_transform"), Delta, Error))
+    {
+        if (Error.IsEmpty()) Error = TEXT("Missing projector placement frame");
+        return false;
+    }
+    Rotation.Normalize();
+    Out.LocalMatrix = FTransform(Rotation, Position).ToMatrixNoScale() * Delta;
+    if (Out.LocalMatrix.ContainsNaN() || FMath::IsNearlyZero(Out.LocalMatrix.Determinant()))
+    {
+        Error = TEXT("Invalid projector placement frame");
+        return false;
+    }
     return true;
 }
 
@@ -423,12 +469,57 @@ TArray<FSCUsableSlot> UsableSlots(const FReaderObject& O)
     }
     return Out;
 }
+void ReadSeatActorIKs(const FReaderObject& Object, FSCSceneInstance& Instance)
+{
+    for (const auto& Value : ReaderArray(Object, TEXT("actor_iks")))
+    {
+        const FReaderObject IK = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+        if (!IK) continue;
+        FSCSeatActorIK Target;
+        Target.Limb = FName(*String(IK, TEXT("limb")));
+        Target.Bone = FName(*String(IK, TEXT("bone")));
+        if (Target.Limb.IsNone() || Target.Bone.IsNone()) continue;
+        if (float Seconds; IK->TryGetNumberField(TEXT("blend_time"), Seconds) && FMath::IsFinite(Seconds))
+            Target.BlendTime = FMath::Max(0.f, Seconds);
+        IK->TryGetBoolField(TEXT("align_end_effector"), Target.bAlignEndEffector);
+        IK->TryGetBoolField(TEXT("is_foot"), Target.bFoot);
+        Instance.SeatActorIKs.Add(Target);
+    }
+}
+
+void ReadSeatJointControls(const FReaderObject& Object, FSCSceneInstance& Instance)
+{
+    for (const auto& Value : ReaderArray(Object, TEXT("seat_joint_controls")))
+    {
+        const FReaderObject Curve = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+        if (!Curve) continue;
+
+        FSCSeatJointControl Control;
+        Control.Joint = FName(*String(Curve, TEXT("joint")));
+        Control.Variable = FName(*String(Curve, TEXT("variable")));
+        Control.Interpolation = FName(*String(Curve, TEXT("interpolation")));
+        auto Read = [&](const TCHAR* Key, float& Out) { return Curve->TryGetNumberField(Key, Out) && FMath::IsFinite(Out); };
+        if (Control.Joint.IsNone() || Control.Variable.IsNone() || !Curve->TryGetNumberField(TEXT("axis"), Control.Axis) ||
+            Control.Axis < 0 || Control.Axis > 2 || !Curve->TryGetBoolField(TEXT("rotation"), Control.bRotation) ||
+            !Read(TEXT("from_start"), Control.FromStart) || !Read(TEXT("from_end"), Control.FromEnd) ||
+            !Read(TEXT("to_start"), Control.ToStart) || !Read(TEXT("to_end"), Control.ToEnd) ||
+            !Read(TEXT("minimum"), Control.Minimum) || !Read(TEXT("maximum"), Control.Maximum) ||
+            !Read(TEXT("default"), Control.Default) || Control.Maximum < Control.Minimum)
+            continue;
+        Read(TEXT("time"), Control.Time);
+        Instance.SeatJointControls.Add(Control);
+    }
+}
+
 void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
 {
+    ReadSeatActorIKs(Object, Instance);
+    ReadSeatJointControls(Object, Instance);
     const FReaderObject* Data = nullptr;
     if (Object && Object->TryGetObjectField(TEXT("seat"), Data))
     {
         FSCSeatDefinition Seat;
+        ReadSeatActorIKs(*Data, Instance);
         auto Name = [](const FReaderObject& Obj, const TCHAR* Field) { return FName(*String(Obj, Field)); };
         auto Limit = [Data](const TCHAR* Field) -> TOptional<double> {
             double Value = 0;
@@ -441,9 +532,14 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         Seat.ClassTag = String(*Data, TEXT("class_tag"));
         Seat.TransitionTemplate = String(*Data, TEXT("transition_template"));
         Seat.ControlTemplate = String(*Data, TEXT("control_template"));
+        (*Data)->TryGetBoolField(TEXT("animation_based_transition"), Seat.bAnimationBasedTransition);
         Seat.MinYaw = Limit(TEXT("min_yaw")); Seat.MaxYaw = Limit(TEXT("max_yaw"));
         Seat.MinPitch = Limit(TEXT("min_pitch")); Seat.MaxPitch = Limit(TEXT("max_pitch"));
-        if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("attachment"), Sub)) Seat.Attachment = Name(*Sub, TEXT("bone"));
+        if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("attachment"), Sub))
+        {
+            Seat.Attachment = Name(*Sub, TEXT("bone"));
+            Seat.AttachmentType = Name(*Sub, TEXT("type"));
+        }
         if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("dashboard"), Sub)) Seat.DashboardPort = String(*Sub, TEXT("port"));
         if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("usable"), Sub))
         {
@@ -479,7 +575,10 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         Result.SkipState = FName(*String(*Step, TEXT("skip_state")));
         (*Step)->TryGetBoolField(TEXT("interior"), Result.bInterior);
         if (const FReaderObject* Attachment; (*Step)->TryGetObjectField(TEXT("attachment"), Attachment))
+        {
             Result.Attachment = FName(*String(*Attachment, TEXT("bone")));
+            Result.AttachmentType = FName(*String(*Attachment, TEXT("type")));
+        }
     };
     auto Conditions = [](const FReaderObject& Object) {
         TMap<FName, FName> Out;
@@ -882,6 +981,13 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         for (const auto& R : ReaderArray(O, TEXT("room_volumes"))) if (R->Type == EJson::Object) I.RoomVolumeJson.Add(Json(R->AsObject()));
         for (const auto& R : ReaderArray(O, TEXT("audio_spots"))) if (R->Type == EJson::Object) I.AudioSpotJson.Add(Json(R->AsObject()));
         for (const auto& R : ReaderArray(O, TEXT("audio_areas"))) if (R->Type == EJson::Object) I.AudioAreaJson.Add(Json(R->AsObject()));
+        for (const auto& P : ReaderArray(O, TEXT("projectors")))
+        {
+            FSCProjectedDecal Projector;
+            FString Error;
+            if (ReadProjector(Object(P), Projector, Error)) I.Projectors.Add(MoveTemp(Projector));
+            else Warn(I.Container.EntityName, Error);
+        }
         for (const auto& P : ReaderArray(O, TEXT("placements")))
         {
             FSCSceneInstance Placement;
@@ -971,7 +1077,11 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
     TSet<FString> Sidecars;
     auto Collect = [&](const FSCSceneInstance& I) { if (!I.MaterialSidecar.IsEmpty()) Sidecars.Add(I.MaterialSidecar); };
     Collect(Out.Root); for (const auto& I : Out.Children) Collect(I);
-    for (const auto& I : Out.Interiors) for (const auto& P : I.Placements) Collect(P);
+    for (const auto& I : Out.Interiors)
+    {
+        for (const auto& P : I.Placements) Collect(P);
+        for (const FSCProjectedDecal& P : I.Projectors) Sidecars.Add(P.MaterialSidecar);
+    }
     for (const auto& Paint : Out.Paints) if (!Paint.ExteriorSidecar.IsEmpty()) Sidecars.Add(Paint.ExteriorSidecar);
     for (const auto& I : Out.Children) for (const FSCPaintLook& Look : I.PaintLooks) Sidecars.Add(Look.MaterialSidecar);
     TArray<FString> Sorted = Sidecars.Array(); Sorted.Sort();
@@ -995,6 +1105,9 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         double SidecarVersion = 1;
         if (O->TryGetNumberField(TEXT("version"), SidecarVersion) && SidecarVersion != 1 && SidecarVersion != 2)
             Warn(Path, FString::Printf(TEXT("Unknown material sidecar version %g; reading v2 fields"), SidecarVersion));
+        Set.SingleCollisionSurface = FName(*String(O, TEXT("collision_surfaces")));
+        for (const auto& Value : ReaderArray(O, TEXT("collision_surfaces")))
+            Set.CollisionSurfaces.Add(FName(*Value->AsString()));
         for (const auto& V : ReaderArray(O, TEXT("submaterials")))
         {
             const auto Sub = Object(V);
@@ -1003,6 +1116,7 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
             double Index;
             if (Sub->TryGetNumberField(TEXT("index"), Index)) M.SourceIndex = int32(Index);
             M.Name = String(Sub, TEXT("submaterial_name")); M.ShaderFamily = String(Sub, TEXT("shader_family")); M.Json = Json(Sub);
+            M.FootSurface = FName(*String(Sub, TEXT("surface_type")));
             const FReaderObject* Alpha;
             if (Sub->TryGetObjectField(TEXT("alpha_config"), Alpha))
             {
@@ -1086,6 +1200,12 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         const FString Path = String(V->AsObject(), TEXT("sidecar"));
         if (!Path.IsEmpty() && !FSCPackageSource::Normalize(Directory / Path, Clip.Sidecar)) { Warn(Out.ScenePath, TEXT("Unsafe clip sidecar")); continue; }
         Out.Clips.Add(MoveTemp(Clip));
+    }
+    for (const auto& V : ReaderArray(*Root, TEXT("fragments")))
+    {
+        FSCClipFragment Fragment;
+        if (FSCAnimImporter::ReadSoundOnlyFragment(Object(V), Fragment))
+            Out.SoundOnlyFragments.Add(MoveTemp(Fragment));
     }
     const FReaderObject* Controls; const FReaderObject* Glow;
     if (Scene->TryGetObjectField(TEXT("controls"), Controls) && (*Controls)->TryGetObjectField(TEXT("engine_glow"), Glow))

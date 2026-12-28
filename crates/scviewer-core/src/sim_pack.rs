@@ -367,11 +367,12 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         let open_tag = door["transition_tag"]
             .as_str()
             .or(door["open_tag"].as_str());
+        let port = &record["port_path"];
         let close_tag = door["close_tag"]
             .as_str()
-            .or_else(|| motion::clip(self.clips, owner, "Close").map(|_| "Close"));
+            .or_else(|| motion::clip(self.clips, owner, port, "Close").map(|_| "Close"));
         let clip = if door.is_object() || close_tag.is_some() {
-            motion::clip(self.clips, owner, open_tag.unwrap_or("Open"))
+            motion::clip(self.clips, owner, port, open_tag.unwrap_or("Open"))
         } else {
             None
         };
@@ -392,7 +393,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         // One reversible clip can carry both Open and Close: the game closes it by playing it backwards to its first frame.
         let close_clip = if door["transition_tag"].is_null() {
             close_tag
-                .and_then(|tag| motion::clip(self.clips, owner, tag))
+                .and_then(|tag| motion::clip(self.clips, owner, port, tag))
                 .filter(|c| !clip.is_some_and(|open| std::ptr::eq(open, *c)))
         } else {
             None
@@ -611,14 +612,6 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         if !arr(&record["seat_access"]["entrances"]).is_empty() && !arr(&record["port_path"]).is_empty() {
             self.model.seat_access_helpers.insert(serde_json::to_string(&record["port_path"])?, instance.helpers.keys().cloned().collect());
         }
-        if let Some(bone) = record.pointer("/seat/attachment/bone").and_then(J::as_str)
-            && let Some(m) = instance.helpers.get(&bone.to_ascii_lowercase())
-        {
-            self.model.seat_frames.insert(format!("{id}/{bone}"), canonical() * m.initial() * (canonical() * cry()).inverse());
-            self.pack
-                .poses
-                .push(pose(format!("{id}/{bone}"), PoseKind::Seat, *m)?);
-        }
         Ok(instance)
     }
 }
@@ -680,9 +673,10 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         let carrying = self.attached_collision(scene, name)?;
         for (id, record, owner) in instances(scene) {
             let door = &record["door"];
+            let port = &record["port_path"];
             let open_tag = door["transition_tag"].as_str().or(door["open_tag"].as_str());
-            let close_tag = door["close_tag"].as_str().or_else(|| motion::clip(self.clips, &owner, "Close").map(|_| "Close"));
-            let clip = (door.is_object() || close_tag.is_some()).then(|| motion::clip(self.clips, &owner, open_tag.unwrap_or("Open"))).flatten();
+            let close_tag = door["close_tag"].as_str().or_else(|| motion::clip(self.clips, &owner, port, "Close").map(|_| "Close"));
+            let clip = (door.is_object() || close_tag.is_some()).then(|| motion::clip(self.clips, &owner, port, open_tag.unwrap_or("Open"))).flatten();
             let aperture = door.is_object() || clip.is_some();
             let mut rig_index = usize::MAX;
             if let Some(path) = record["mesh_asset"].as_str() {
@@ -712,6 +706,7 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                 let rig = doors::Rig {
                     id: id.clone(),
                     owner: owner.clone(),
+                    loadout_port: doors::port_key(port),
                     mesh: path.to_owned(),
                     context: record["scope_context"].as_str().unwrap_or("Self").to_owned(),
                     nodes,
@@ -1168,25 +1163,41 @@ fn assemble<'s, 'a>(
     }
     for (i, c) in arr(&scene["children"]).iter().enumerate() {
         let path = arr(&c["port_path"]);
-        let parent_path = path
-            .split_last()
-            .map(|(_, parents)| serde_json::to_string(parents))
-            .transpose()?;
+        let owner = match path.split_last() {
+            Some((_, [])) => Some(&root_instance),
+            Some((_, parents)) => ports.get(&serde_json::to_string(parents)?),
+            None => None,
+        };
         let named = c["parent_entity_name"].as_str().unwrap_or_default();
-        let parent = parent_path
-            .and_then(|key| ports.get(&key))
+        let parent = owner.filter(|_| path.len() > 1)
             .or_else(|| entities.get(&named.to_ascii_lowercase()))
             .with_context(|| format!("unresolved parent {named} for child {i}"))?;
         let (parent, helper) = parent.parent(c["parent_node_name"].as_str());
         let entity = string(c, "entity_name")?;
+        let id = format!("child/{i}:{entity}");
         let instance = b.place(
-            format!("child/{i}:{entity}"),
+            id.clone(),
             c,
             parent,
             helper,
             mat(&c["local_transform_sc"])?,
             Layer::Deck,
         )?;
+        let attachment = &c["seat"]["attachment"];
+        let socket_owner = match crate::interior_data::seat_name(&attachment["type"]) {
+            None => Some(&instance),
+            Some(kind) if kind.eq_ignore_ascii_case("Seat") => Some(&instance),
+            Some(kind) if kind.eq_ignore_ascii_case("Host") => owner,
+            _ => None,
+        };
+        if let Some(bone) = attachment["bone"].as_str().filter(|s| !s.is_empty())
+            && let Some(mount) = socket_owner.and_then(|owner| owner.helpers.get(&bone.to_ascii_lowercase()))
+        {
+            let pose_id = format!("{id}/{bone}");
+            let frame = canonical() * mount.initial() * (canonical() * cry()).inverse();
+            b.model.seat_frames.insert(pose_id.clone(), frame);
+            b.pack.poses.push(pose(pose_id, PoseKind::Seat, *mount)?);
+        }
         if let (Some(interior), Some(guid)) = (
             c.pointer("/placement/interior").and_then(J::as_u64),
             c.pointer("/placement/entity_id").and_then(J::as_str),
@@ -1195,11 +1206,11 @@ fn assemble<'s, 'a>(
                 (interior.try_into()?, guid.to_ascii_lowercase()),
                 Rc::new(instance.clone()),
             );
-            b.model.placements.insert((interior.try_into()?, guid.to_ascii_lowercase()), format!("child/{i}:{entity}"));
+            b.model.placements.insert((interior.try_into()?, guid.to_ascii_lowercase()), id.clone());
         }
         if !path.is_empty() {
             ports.insert(serde_json::to_string(path)?, instance.clone());
-            b.model.ports.insert(serde_json::to_string(path)?, format!("child/{i}:{entity}"));
+            b.model.ports.insert(serde_json::to_string(path)?, id);
         }
         entities.insert(entity.to_ascii_lowercase(), instance);
     }

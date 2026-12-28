@@ -1,6 +1,7 @@
 //! Bind a door's authored fragment to its rig and bake the first and last local keys.
 use super::*;
-pub(super) fn clip<'a>(clips: &'a [J], owner: &str, tag: &str) -> Option<&'a J> {
+pub(super) fn clip<'a>(clips: &'a [J], owner: &str, port: &J, tag: &str) -> Option<&'a J> {
+    let port = super::doors::port_key(port);
     clips
         .iter()
         .filter(|c| {
@@ -8,6 +9,9 @@ pub(super) fn clip<'a>(clips: &'a [J], owner: &str, tag: &str) -> Option<&'a J> 
                 .as_str()
                 .is_some_and(|s| s.eq_ignore_ascii_case(owner))
         })
+        .filter(|c| c.get("receiver_port_paths").is_none_or(|paths| port.as_ref().is_some_and(|port| {
+            arr(paths).iter().any(|path| super::doors::port_key(path).as_ref() == Some(port))
+        })))
         .filter(|c| {
             arr(&c["fragments"]).iter().any(|f| {
                 arr(&f["frag_tags"])

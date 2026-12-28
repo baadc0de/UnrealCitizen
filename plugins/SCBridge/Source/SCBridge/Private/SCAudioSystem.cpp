@@ -1353,6 +1353,10 @@ double USCAudioSubsystem::StartVoice(FInstance& I, FSCAudioScene& S, const TArra
     // curves on the area-fade and listener-relative RTPCs change while playing.
     FSCAudioGain Gain;
     const FVector Here = PlacePosition(I);
+    static const IConsoleVariable* FootstepLog = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Footsteps.Log"));
+    const bool bLogStep = FootstepLog && FootstepLog->GetInt() > 0 && I.Place.Label == TEXT("footstep");
+    const float ActorSpeed = bLogStep ? RtpcValue(S, I, TEXT("Actor_Speed"), Here) : 0.f;
+    float SpeedGain = 0.f;
     auto IsDynamic = [&](const FString& R) {
         return R == kAzimuth || R == kListenerCone || (!I.Place.AreaFadeRtpc.IsEmpty() && R == I.Place.AreaFadeRtpc) || (RtpcBank && RtpcBank->Driven().Contains(R));
     };
@@ -1360,6 +1364,11 @@ double USCAudioSubsystem::StartVoice(FInstance& I, FSCAudioScene& S, const TArra
         FSCAudioProps Static = P;
         Static.Rtpc.RemoveAll([&](const FSCAudioRtpcCurve& C) { return IsDynamic(C.Rtpc); });
         Gain.Add(Static, [&](const FString& R) { return RtpcValue(S, I, R, Here); }, &I.Random);
+        if (bLogStep)
+            for (const FSCAudioRtpcCurve& C : Static.Rtpc)
+                if (C.Type == 0 && C.Rtpc == TEXT("Actor_Speed") &&
+                    (FSCAudioBus::IsVoiceGain(C.Param) || FSCAudioBus::IsOutputGain(C.Param)))
+                    SpeedGain += C.Curve.EvalDb(ActorSpeed);
         for (const FSCAudioRtpcCurve& C : P.Rtpc)
             if (IsDynamic(C.Rtpc) && C.Type == 0) V.Dynamic.Add(&C);
     };
@@ -1393,6 +1402,9 @@ double USCAudioSubsystem::StartVoice(FInstance& I, FSCAudioScene& S, const TArra
         const bool bEpoch = Leaf.LoopCount == 0 && I.Place.EpochClock >= 0.0;
         Wave->ScheduledClock = (bEpoch ? I.Place.EpochClock : I.PostAudioClock) + (T0 - I.PostTime);
         Wave->bSeek = bEpoch;
+        if (bLogStep)
+            UE_LOGF(LogSCAudio, Display, "AUDIO_STEP_VOICE t=%.4f clock=%.6f trigger=%ls media=%u actor_speed=%.4f speed_gain_db=%.2f static_db=%.2f",
+                T0, Wave->ScheduledClock, *I.Trigger, Leaf.Media, ActorSpeed, SpeedGain, V.StaticDb);
     }
     // The scheduled end (container timing, fades): all passes over the loop region at the voice's pitch. The voice
     // itself plays until its audio has (UpdateInstance).
@@ -2433,15 +2445,15 @@ int32 USCAudioSubsystem::PlayItemAction(ASCVehicle* Kit, const FString& ItemEnti
 int32 USCAudioSubsystem::PlayClipEvent(ASCVehicle* Vehicle, USCRigComponent* Rig, const FString& Trigger, const FString& Bone, const FVector& OffsetCry)
 {
     const TSharedPtr<FSCAudioScene> S = SceneOf(Vehicle);
-    if (!S || !Rig) return INDEX_NONE;
+    if (!S || !Vehicle) return INDEX_NONE;
     FSCAudioPlace P;
-    P.Attach = Rig;
-    if (!Bone.IsEmpty() && Rig->GetBoneIndex(FName(*Bone)) != INDEX_NONE) P.Socket = FName(*Bone);
+    P.Attach = Rig ? static_cast<USceneComponent*>(Rig) : Vehicle->GetRootComponent();
+    if (Rig && !Bone.IsEmpty() && Rig->GetBoneIndex(FName(*Bone)) != INDEX_NONE) P.Socket = FName(*Bone);
     P.Offset = FSCLights::ContainerBasis(OffsetCry, false) * 100;
-    P.Label = Rig->OwnerEntity + TEXT(":") + Bone;
+    P.Label = (Rig ? Rig->OwnerEntity : Vehicle->Manifest.Root.EntityName) + TEXT(":") + Bone;
     // The rig's audio entity, if it has one (a door's): the same game object as its door events and tag effects.
     FString Key;
-    if (DoorEntity(*S, Rig, Key)) P.Emitter = EntityEmitter(Key);
+    if (Rig && DoorEntity(*S, Rig, Key)) P.Emitter = EntityEmitter(Key);
     return Post(*S, Trigger, P);
 }
 
@@ -2617,7 +2629,11 @@ FAutoConsoleCommandWithWorldAndArgs GAudioRecord(TEXT("sc.Audio.Record"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         if (!World || Args.IsEmpty()) return;
         if (Args[0] == TEXT("start"))
+        {
             UAudioMixerBlueprintLibrary::StartRecordingOutput(World, Args.Num() > 1 ? FCString::Atof(*Args[1]) : 60.f);
+            if (FAudioDeviceHandle Device = World->GetAudioDevice())
+                UE_LOGF(LogSCAudio, Display, "AUDIO_RECORD start t=%.4f clock=%.6f", World->GetTimeSeconds(), Device->GetAudioTime());
+        }
         else if (Args[0] == TEXT("stop") && Args.Num() > 1)
         {
             const FString File = Args[1];

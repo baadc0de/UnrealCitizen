@@ -147,7 +147,7 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
                 bool bDataDoor = false;
                 for (const USCRigComponent* Rig : Rigs)
                     if (const FSCDoorRecord* R = Rig ? DoorRecords.Find(Rig) : nullptr;
-                        R && R->Door.bValid && Clip.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); }))
+                        R && R->Door.bValid && Clip.BindingFor(Rig))
                     {
                         const bool bSingle = !R->Door.TransitionTag.IsNone();
                         bDataDoor |= HasTag(Fragment, bSingle ? R->Door.TransitionTag : R->Door.OpenTag) && (bSingle || FragmentHasTag(R->Door.CloseTag));
@@ -172,7 +172,7 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
                 for (USCRigComponent* Rig : Rigs)
                 {
                     const auto* Instance = Manifest.Children.FindByPredicate([&](const FSCSceneInstance& I) { return I.EntityName == Rig->OwnerEntity; });
-                    const auto* Binding = Clip.Bindings.FindByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); });
+                    const auto* Binding = Clip.BindingFor(Rig);
                     if (!Binding) continue;
                     TArray<FName> Driven = Joints;
                     if (Driven.IsEmpty())

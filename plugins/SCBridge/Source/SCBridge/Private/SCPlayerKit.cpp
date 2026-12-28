@@ -122,6 +122,10 @@ FSCPoseRig ParsePoseRig(const FObj& Rig)
     for (const auto& V : Arr(Rig, TEXT("ik_targets")))
         if (const FObj T = V->Type == EJson::Object ? V->AsObject() : FObj())
             Out.Targets.Add({Str(T, TEXT("solver")), Str(T, TEXT("root")), Str(T, TEXT("end_effector")), Str(T, TEXT("target")), Str(T, TEXT("weight"))});
+    for (const auto& V : Arr(Rig, TEXT("limbs")))
+        if (const FObj L = V->Type == EJson::Object ? V->AsObject() : FObj())
+            Out.Limbs.Add({FName(*Str(L, TEXT("handle"))), FName(*Str(L, TEXT("solver"))),
+                FName(*Str(L, TEXT("root"))), FName(*Str(L, TEXT("end_effector")))});
     for (const auto& V : Arr(Rig, TEXT("grips")))
         if (const FObj G = V->Type == EJson::Object ? V->AsObject() : FObj())
             Out.Grips.Add({Str(G, TEXT("weapon_joint")), Strings(G, TEXT("helpers")), Strings(G, TEXT("targets"))});
@@ -251,6 +255,12 @@ bool FSCPlayerKit::Parse(const FString& SceneJson, const FString& PackageDir, FS
     }
     Out.Gender = Str(Player, TEXT("gender"));
     Out.Loadout = Str(Player, TEXT("loadout"));
+    const TSharedPtr<FJsonObject>* Footsteps;
+    if (Player->TryGetObjectField(TEXT("footsteps"), Footsteps) && !FSCFootstepDefinition::Parse(*Footsteps, Out.Footsteps))
+    {
+        Error = TEXT("Invalid player footstep definition");
+        return false;
+    }
     Out.Skeleton = Str(Player, TEXT("skeleton"));
     Out.CameraBone = Str(Player, TEXT("camera_bone"));
     Out.RootMotionBone = Str(Player, TEXT("root_motion_bone"));

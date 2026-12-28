@@ -66,6 +66,27 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
     // WP-P3: the node's CryPhysics colliders, through the render vertices' transform. Default colliders (part >= 1)
     // become collision triangles; part 0 (filtered / raycast-only in the game) and the damage-physics kinds do not.
     TMap<FVector3f, int32> PhysicsVertices;
+    TArray<int32> TriangleMaterials;
+    TMap<int32, int32> ShapeMaterialSlots;
+    int32 ShapeMaterial = INDEX_NONE;
+    const TArray<TSharedPtr<FJsonValue>>* AttachmentSurfaces = nullptr;
+    FString AttachmentSurface;
+    bool bAttachmentMaterial = false;
+    auto MaterialSlot = [&](int32 SourceSlot)
+    {
+        if (const int32* Found = ShapeMaterialSlots.Find(SourceSlot)) return *Found;
+        FSCPhysicsMaterialSlot Slot{SourceSlot, NAME_None};
+        if (bAttachmentMaterial)
+        {
+            Slot.SourceSlot = INDEX_NONE;
+            if (SourceSlot >= 0)
+                Slot.AttachmentSurface = FName(AttachmentSurfaces && AttachmentSurfaces->IsValidIndex(SourceSlot)
+                    ? *(*AttachmentSurfaces)[SourceSlot]->AsString() : *AttachmentSurface);
+        }
+        const int32 Index = Out.PhysicsMaterialSlots.AddUnique(Slot);
+        ShapeMaterialSlots.Add(SourceSlot, Index);
+        return Index;
+    };
     auto MeshTriangles = [&](int32 MeshIndex, TArray<FVector>& Tris) {
         const auto Mesh = ObjectAt(G.Json, TEXT("meshes"), MeshIndex);
         if (!Mesh) return false;
@@ -78,6 +99,17 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
                 !G.Accessor(Int(*Attributes, TEXT("POSITION"), -1), P) || P.Components != 3 || !G.Accessor(Int(Primitive, TEXT("indices"), -1), I) ||
                 I.Components != 1 || I.Count % 3)
                 return false;
+            const FObject* Extras;
+            FAccessor Slots;
+            const bool bHasSlots = Primitive->TryGetObjectField(TEXT("extras"), Extras) && (*Extras)->HasField(TEXT("sc_material_slots"));
+            if (bHasSlots && (!G.Accessor(Int(*Extras, TEXT("sc_material_slots"), -1), Slots) ||
+                              Slots.Count != I.Count / 3 || Slots.Type != 5121 || Slots.Components != 1 || Slots.Normalized))
+                return false;
+            for (int32 K = 0; K < I.Count / 3; ++K)
+            {
+                const int32 Authored = bHasSlots ? int32(Slots.Get(K, 0)) : 255;
+                TriangleMaterials.Add(MaterialSlot(Authored == 255 ? ShapeMaterial : Authored));
+            }
             for (int32 K = 0; K < I.Count; ++K)
             {
                 const double Raw = I.Get(K, 0);
@@ -108,6 +140,14 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
             if (bDegenerate) { Out.Warnings.Add(TEXT("Degenerate node: collider skipped: ") + NodeName); ++Out.PhysicsFailedShapes; continue; }
             TArray<FVector> Tris;
             FString ShapeError;
+            ShapeMaterial = Int(Shape, TEXT("material_slot"), INDEX_NONE);
+            ShapeMaterialSlots.Reset();
+            AttachmentSurfaces = nullptr;
+            AttachmentSurface.Reset();
+            bAttachmentMaterial = Shape->TryGetArrayField(TEXT("attachment_surfaces"), AttachmentSurfaces) ||
+                                  Shape->TryGetStringField(TEXT("attachment_surfaces"), AttachmentSurface);
+            const int32 DefaultSlot = MaterialSlot(ShapeMaterial);
+            TriangleMaterials.Reset();
             if (!FSCMeshes::PhysicsShapeTriangles(Shape, Tris, MeshTriangles, ShapeError))
             {
                 Out.Warnings.Add(NodeName + TEXT(": collider skipped: ") + ShapeError);
@@ -130,6 +170,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
                 }
                 Out.PhysicsTriangles.Add(FIntVector(V[0], V[1], V[2]));
                 Out.PhysicsTriangleNodes.Add(RigIndex);
+                Out.PhysicsTriangleMaterials.Add(TriangleMaterials.IsValidIndex(T / 3) ? TriangleMaterials[T / 3] : DefaultSlot);
             }
         }
         return true;

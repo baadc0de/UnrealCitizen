@@ -12,6 +12,7 @@ public:
                                  const FString& SourcePath);
     static bool Read(const FSCPackageSource& Source, const FSCClipRecord& Record, const FString& Owner, FSCImportedClip& Clip,
                      TSharedPtr<FJsonObject>& Json, FString& Error);
+    static bool ReadSoundOnlyFragment(const TSharedPtr<FJsonObject>& Record, FSCClipFragment& Fragment);
     static bool DeriveBinding(const TSharedPtr<FJsonObject>& Json, const FSCDerivedMesh& Rig, const FString& Path, FSCImportedClip& Clip,
                               FSCClipBinding& Binding, FString& Error);
     static void AttachBinding(USkeletalMesh* Mesh, UObject* Outer, FSCImportedClip& Clip, FSCClipBinding Binding);

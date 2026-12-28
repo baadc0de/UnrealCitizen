@@ -70,9 +70,9 @@ bool USCImportLibrary::VerifyRig(ASCVehicle* Vehicle, const FString& PoseReferen
         {
             TMap<int32, FTransform> Expected;
             for (const auto& Play : Layers)
-                for (const auto& B : Vehicle->ClipCatalog->Clips[Play.Clip].Bindings)
-                    if (B.Mesh == Rig->GetSkeletalMeshAsset())
-                        for (const auto& T : B.Tracks)
+                if (ASCVehicle::AppliesTo(Play, Rig))
+                    if (const auto* B = Vehicle->ClipCatalog->Clips[Play.Clip].BindingFor(Rig))
+                        for (const auto& T : B->Tracks)
                         {
                             FTransform* X = Expected.Find(T.Bone);
                             if (!X) X = &Expected.Add(T.Bone, Rig->GetSkeletalMeshAsset()->GetRefSkeleton().GetRefBonePose()[T.Bone]);
@@ -105,9 +105,8 @@ bool USCImportLibrary::VerifyRig(ASCVehicle* Vehicle, const FString& PoseReferen
         double MaxDegrees = 0, MaxAuthoredDegrees = 0, MaxCentimetres = 0;
         int32 Compared = 0, Authored = 0, UnauthoredDifferences = 0;
         for (USCRigComponent* Rig : Vehicle->Rigs)
-            for (const auto& B : Clip->Bindings)
-                if (B.Mesh == Rig->GetSkeletalMeshAsset())
-                    for (const auto& T : B.Tracks)
+                if (const auto* B = Clip->BindingFor(Rig))
+                    for (const auto& T : B->Tracks)
                     {
                         const FString Bone = Rig->GetSkeletalMeshAsset()->GetRefSkeleton().GetBoneName(T.Bone).ToString();
                         const auto* Ref =

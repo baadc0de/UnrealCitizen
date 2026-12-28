@@ -265,6 +265,7 @@ struct FSCClipPlayback
     UPROPERTY() bool bPreview = false; // preview composition takes the whole bone
     UPROPERTY() bool bTransportEdited = false;
     UPROPERTY() FString ReceiverOwner; // empty: all supported receivers
+    UPROPERTY() TArray<FString> ReceiverPorts;
 };
 /** WP-A1: a sound of a fragment that was started on a vehicle: waiting for its time, or posted and to be stopped at its end
  *  or when another fragment takes its scopes. */
@@ -272,6 +273,7 @@ struct FSCFragmentSoundPlay
 {
     FSCFragmentSound Sound;
     FString Option; // of the fragment option (OptionId, or its Json)
+    FString Owner; // for an option without a clip
     TArray<int32> Clips; // that the option plays: with the contexts they say which rigs the sound belongs to
     TArray<FName> Scopes, Contexts;
     TWeakObjectPtr<USCRigComponent> TargetRig;
@@ -488,6 +490,8 @@ public:
     /** Whether playback entry P poses Rig (its own rig when targeted, none once that rig is gone; every rig of its contexts
      *  when untargeted). */
     static bool AppliesTo(const FSCClipPlayback& P, const USCRigComponent* Rig);
+    /** Whether this rig has a sound-only option for the order. */
+    bool HasSoundOnlyFragmentAt(FName Fragment, FName Tag, const USCRigComponent* Rig) const;
     /** Whether Contexts (FSCClipFragment::Contexts) has the character that Rig is. */
     static bool PlaysOn(const TArray<FName>& Contexts, const USCRigComponent* Rig);
     // ------------------------------------------------------------------------------------- doors (data state, C2 fixes)
@@ -709,6 +713,7 @@ public:
      *  a large ship's together stop the picture for a second), and the players see it when the last of them is there; with
      *  bAtOnce in this frame. */
     void EndAssembly(bool bAtOnce);
+    bool IsAssembling() const { return bAssembling; }
     /** Not all of it is drawn yet. */
     bool IsAppearing() const { return bAssembling || !Unseen.IsEmpty(); }
 
@@ -907,12 +912,22 @@ private:
      *  Skipped: how many seconds of it are left out at the start (a door turned around in mid-stroke), with the sounds in
      *  them; the ones at its very start are played all the same. */
     void StartFragmentSounds(const FSCClipFragment& Option, TConstArrayView<int32> Clips, USCRigComponent* Target, float SpeedScale = 1, double Skipped = 0);
-    /** Whether one of the clips, played for these contexts, poses Rig. */
-    bool PlaysClipsOn(TConstArrayView<int32> Clips, const TArray<FName>& Contexts, const USCRigComponent* Rig) const;
+    /** Whether a fragment option, played for these contexts, addresses Rig: one of its clips poses it; without clips, Rig is
+     *  FragmentOwner's or, with no owner, the root's or a part with a scope. */
+    bool PlaysFragmentOn(TConstArrayView<int32> Clips, const TArray<FName>& Contexts, const FString& FragmentOwner, const USCRigComponent* Rig) const;
     void TickFragmentSounds(double DeltaSeconds);
     /** The rig that a fragment's sound is heard from. */
     USCRigComponent* FragmentSoundRig(const FSCFragmentSoundPlay& P) const;
     TArray<FSCFragmentSoundPlay> FragmentSounds;
+    struct FSoundOnlyOrder
+    {
+        FSCFragmentKey Target;
+        bool bTargeted = false;
+        FName Tag;
+        FString Owner;
+        TArray<FName> Scopes, Contexts;
+    };
+    TArray<FSoundOnlyOrder> SoundOnlyOrders;
     void MarkDirty(int32 ClipIndex);
     TSet<USkeletalMesh*> DirtyMeshes;
     // Last tag played per (rig instance, fragment); the nullptr rig is the untargeted toggle. Saved: the doors' state.
@@ -1020,6 +1035,7 @@ public:
     UPROPERTY(BlueprintReadOnly, Category = "SC") FSCSceneManifest Manifest;
     /** Anchors of instances that carry an id (player-kit items), by id. */
     UPROPERTY() TMap<FString, TObjectPtr<USceneComponent>> InstanceAnchors;
+    UPROPERTY() TObjectPtr<USceneComponent> RootItemAnchor;
     /** Helper frames of those instances, by id: port alignment re-parents items at run time (stow <-> hand). */
     UPROPERTY() TMap<FString, FSCInstanceHelpers> InstanceHelpers;
     /** Helper frames of nested-assembly entries (a personal weapon's attachments: optics, magazines), which carry no

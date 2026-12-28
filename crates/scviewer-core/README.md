@@ -185,11 +185,12 @@ geometry fallback, namespace rules and clip merger. Broken rig geometry or
 animation data produces a warning and is skipped; healthy rigs still contribute.
 Unknown position encodings use the full decoder's zero-value fallback without
 removing a DBA block; CAF FPS zero uses the missing-AnimInfo default of 30.
-Repeated names merge across rigs; `owner_entity` is the first contributing owner
-in export discovery order (root, landing gear, loadout children); landing-gear
+Repeated names merge across shared rigs. Independent vehicle loadout rigs use a
+port-scoped ID and a label with the rig, action and port. `owner_entity` is the first
+owner in export discovery order (root, landing gear, loadout children); landing-gear
 owners preserve the exporter's filename including its extension. `contributors`
-lists every contributing owner and resolved rig node name, without changing the
-merged clip ID. It defaults to empty when deserializing older JSON. `bone_count`
+lists every contributing owner and resolved rig node name. It defaults to empty when
+deserializing older JSON. `bone_count`
 counts merged source-rig/bone channel variants. Frame count is the final key time
 rounded up, matching the index record, and duration is `frame_count / fps`.
 Boomerang means all available position/rotation endpoints agree (quaternion sign

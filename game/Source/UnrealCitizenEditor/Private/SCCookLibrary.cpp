@@ -2,6 +2,7 @@
 #include "SCCookLibrary.h"
 #include "SCImporter.h"
 #include "SCLights.h"
+#include "Components/DecalComponent.h"
 #include "SCRigAssets.h"
 #include "SCLift.h"
 #include "SCRigComponent.h"
@@ -16,6 +17,7 @@
 #include "SCInstancing.h"
 #include "SCMaterialBuilder.h"
 #include "SCVehicle.h"
+#include "SCFootSurface.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -28,6 +30,7 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterfaceEngineData.h"
 #include "Misc/PackageName.h"
 #include "Misc/SecureHash.h"
 #include "Engine/StaticMeshSourceData.h"
@@ -174,6 +177,10 @@ struct FCooker
         auto* MIC = NewObject<UMaterialInstanceConstant>(Package, *Name, RF_Public | RF_Standalone);
         FMaterialInstanceConstantBuildData& Edit = MIC->GetPartial<FMaterialInstanceConstantBuildData>();
         Edit.SetParentEditorOnly(Constant(MID->Parent));
+        if (auto* Surface = Cast<USCFootSurface>(MID->GetPartial<FMaterialInterfaceEngineData>().GetPhysicalMaterial()))
+        {
+            USCFootSurface::Bind(*MIC, CastChecked<USCFootSurface>(Pool(Surface, Surface->Surface.ToString(), TEXT("Surfaces"))));
+        }
         // The glass refraction switch is never baked: a cooked glass keeps the master default (on, the viewer's look since
         // 2026-11-19; the session diagnostic sc.Look.GlassRefraction 0 reaches it through a dynamic instance at load).
         for (const FScalarParameterValue& P : MID->ScalarParameterValues)
@@ -393,6 +400,10 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
     Environment->GetComponents(Lights);
     for (ULightComponent* L : Lights)
         if (L->LightFunctionMaterial) L->SetLightFunctionMaterial(Cook.Constant(L->LightFunctionMaterial));
+    TArray<UDecalComponent*> Decals;
+    Environment->GetComponents(Decals);
+    for (UDecalComponent* Decal : Decals)
+        if (UMaterialInterface* Material = Decal->GetDecalMaterial()) Decal->SetDecalMaterial(Cook.Constant(Material));
     // The actor and its components persist with the level. Runtime-only objects the actor owns (clip animations of the
     // baked rigs, skeletal meshes, dynamic materials now replaced by constants) stay transient and are unreferenced, so
     // they are not saved (a saved clip without its skeleton fails to load).
