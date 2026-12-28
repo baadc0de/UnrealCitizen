@@ -11,7 +11,7 @@ use uc_protocol::PersistId;
 use uc_rules::aboard::phase;
 use uc_rules::{Code, Content, Create, Incarnation, Kind, Op, Requirements};
 
-fn press(sim: &mut Sim, stop: u32, source: u32) {
+fn lift_call(sim: &mut Sim, stop: u32, source: u32, close: bool) {
     let (lifts, _) = sim.w.interior_views(sim.tick);
     let ship = Incarnation {
         entity: lifts[0].ship,
@@ -22,17 +22,28 @@ fn press(sim: &mut Sim, stop: u32, source: u32) {
         actor: 1,
         lift: 0,
         stop,
-        close: false,
+        close,
         source,
     };
     assert_eq!(sim.step(&[press]), vec![Code::Applied]);
+}
+
+fn wait_at(sim: &mut Sim, stop: u32, phase: u32) {
+    for _ in 0..20_000 {
+        let row = &sim.w.interior_views(sim.tick).0[0].row;
+        if (row.at, row.phase) == (stop, phase) {
+            return;
+        }
+        sim.run(1);
+    }
+    panic!("the lift did not reach phase {phase} at stop {stop}");
 }
 
 /// A leg through the given gateway. Its opening and the departure's first tick are witnessed independently.
 fn ride(sim: &mut Sim, leg: (u32, u32), source: u32, gateway: u32, already_open: Option<(u64, u64)>) -> (u64, u64) {
     let (from, to) = leg;
     assert_eq!(sim.w.interior_views(sim.tick).0[0].row.at, from);
-    press(sim, to, source);
+    lift_call(sim, to, source, false);
     let call = sim.tick;
     let mut collision_open = already_open.map(|ticks| ticks.0);
     let mut open = already_open.map(|ticks| ticks.1);
@@ -59,7 +70,9 @@ fn ride(sim: &mut Sim, leg: (u32, u32), source: u32, gateway: u32, already_open:
         }
         if lift.at == to && lift.phase == phase::OPENING {
             let (open, collision_open, left) = (open.unwrap(), collision_open.unwrap(), left.unwrap());
-            assert!(open <= left);
+            if already_open.is_none() {
+                assert_eq!(open, left, "the shaft gateway decides when the lift can leave");
+            }
             println!(
                 "  {from}->{to}: call {call}, gateway {gateway} collision open {collision_open}, settled open {open}, departure {left}, arrival {}",
                 sim.tick
@@ -144,20 +157,11 @@ fn witness(ship: &str, pack: Bundle, to: u32, interaction: &str, stop_one: Optio
     });
     assert_eq!(sim.step(&[create]), vec![Code::Applied]);
     if rest != 1 {
-        press(&mut sim, 1, stop_one.expect("a setup call to stop 1"));
-        for _ in 0..20_000 {
-            let row = &sim.w.interior_views(sim.tick).0[0].row;
-            if row.at == 1 && row.phase == phase::OPEN {
-                break;
-            }
-            sim.run(1);
-        }
-        let row = &sim.w.interior_views(sim.tick).0[0].row;
-        assert_eq!(
-            (row.at, row.phase),
-            (1, phase::OPEN),
-            "{ship}: reached stop 1 to begin the witness"
-        );
+        lift_call(&mut sim, 1, stop_one.expect("a setup call to stop 1"), false);
+        wait_at(&mut sim, 1, phase::OPEN);
+        // Close the carriage and landing doors before measuring the shaft gateway's wait.
+        lift_call(&mut sim, 1, 0, true);
+        wait_at(&mut sim, 1, phase::IDLE);
     }
     let open = ride(&mut sim, (1, to), source, gateway, None);
     if let Some(source) = stop_one {
