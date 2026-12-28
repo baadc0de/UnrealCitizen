@@ -271,8 +271,10 @@ A ship's attached parts (2026-12-28): the part's own record says whether it wear
 palette, and the ship's material file where the ship's record names one, and `follows_root_look`; any
 other part has its own palette or none, which leaves its material file's `DefaultPalette`. A paint
 (`FSCSceneManifest::PaintTarget`) changes the ship, the parts with `follows_root_look`, and a part whose
-own record has a look for that paint (`paint_looks[]`, which wins). Every other part and the interiors
-keep their look. Contract: `decomposed-export-contract.md`, "Material Sidecars".
+own record has a look for that paint (`paint_looks[]`, which wins; without a palette of its own or of its
+material file it has the game's, `palette/default`). Every other part and the interiors keep their look. The
+engine glow, which `controls.engine_glow` names on the parts' own material files, is on the same slot of a
+paint's file, and a slot that any paint draws translucent is split from the Nanite mesh. Contract: `decomposed-export-contract.md`, "Material Sidecars".
 
 Child controllers use scoped clip IDs and fragment animation references; raw
 interior geometry can acquire a controller through an unambiguous exact DataCore

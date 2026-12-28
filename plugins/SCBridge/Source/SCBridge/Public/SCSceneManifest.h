@@ -153,7 +153,7 @@ struct FSCPaintLook
     /** The paint it is for: FSCPaintVariant::SubgeometryTag. */
     FString Tag;
     FString MaterialSidecar;
-    /** Resolved by the reader: the look's own, else its material file's DefaultPalette. */
+    /** Resolved by the reader: the look's own, else its material file's DefaultPalette, else the game's palette `default`. */
     FString PaletteId;
 };
 USTRUCT(BlueprintType)

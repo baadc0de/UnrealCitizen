@@ -208,7 +208,8 @@ struct FSCImportJob::FState
 
     TArray<FMeshSlot> Slots;
     int32 Current = 0;
-    TMultiMap<FString, FString> Sidecars;
+    TMultiMap<FString, FString> Sidecars, PaintSidecars; // by mesh: its parts' own material files, those that paints put on them
+    TMap<FString, TArray<bool>> PaintSplit; // by such a paint's file: the submaterials that Nanite cannot draw
     TMap<FString, TUniquePtr<FSCDerivedMesh>> Derived;
     TMap<FString, TArray<UStaticMesh*>> Meshes;
     TMap<FString, TArray<int32>> SocketNodes;
@@ -693,13 +694,31 @@ void FSCImportJob::FState::Begin()
             Materials.Decode(*Source, &Cache);
         });
     }
-    auto CollectSidecar = [&](const FSCSceneInstance& I) { Sidecars.AddUnique(I.MeshAsset, I.MaterialSidecar); };
+    auto CollectSidecar = [&](const FSCSceneInstance& I)
+    {
+        Sidecars.AddUnique(I.MeshAsset, I.MaterialSidecar);
+        FString Sidecar, Palette;
+        for (int32 Paint = 0; Paint < Manifest.Paints.Num(); ++Paint)
+            if (Manifest.PaintTarget(I, Paint, Sidecar, Palette) && Sidecar != I.MaterialSidecar) PaintSidecars.AddUnique(I.MeshAsset, Sidecar);
+    };
     CollectSidecar(Manifest.Root);
     for (const auto& I : Manifest.Children)
         CollectSidecar(I);
     for (const auto& Interior : Manifest.Interiors)
         for (const auto& I : Interior.Placements)
             CollectSidecar(I);
+    for (const auto& [Path, Sidecar] : PaintSidecars) PaintSplit.FindOrAdd(Sidecar);
+    for (auto& [Sidecar, Split] : PaintSplit)
+        if (const auto* Set = Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Sidecar; }))
+        {
+            Split.SetNumZeroed(Set->Submaterials.Num());
+            ParallelFor(Split.Num(), [&](int32 S) {
+                const FSCSubmaterial& Sub = Set->Submaterials[S];
+                Split[S] = FSCMaterialBuilder::RequiresNonNanite(Sub, Manifest.EngineGlow.Targets.ContainsByPredicate([&](const FSCEngineGlowTarget& T) {
+                    return T.MaterialSidecar == Set->Path && T.SourceMaterialIndex == Sub.SourceIndex;
+                }));
+            });
+        }
     for (const FString& Path : Manifest.MeshAssets())
         Slots.AddDefaulted_GetRef().Path = Path;
     Stage = ESCImportStage::Meshes;
@@ -794,6 +813,18 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
                     if (FSCMaterialBuilder::RequiresNonNanite(*Sub, bGlowTarget)) { TranslucentSlots.Add(MaterialSlot); DescribedSplit.Add(MaterialSlot); } // D6
                 }
         }
+        // A paint only swaps the materials: a slot that one of them draws translucent is split as well.
+        Paths.Reset();
+        PaintSidecars.MultiFind(Path, Paths);
+        for (const auto& Sidecar : Paths)
+            if (const auto* Set = Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Sidecar; }))
+                for (int32 MaterialSlot = 0; MaterialSlot < Data.MaterialNames.Num(); ++MaterialSlot)
+                    if (const FSCSubmaterial* Sub = FSCImportMaterials::Resolve(Set, Data.MaterialSourceNames, MaterialSlot);
+                        Sub && PaintSplit[Sidecar][Sub - Set->Submaterials.GetData()])
+                    {
+                        TranslucentSlots.Add(MaterialSlot);
+                        DescribedSplit.Add(MaterialSlot);
+                    }
         // A screen's coverage is its description's (M_SC_Screen opaque, or _Translucent for authored partial opacity): a
         // GLB-only BLEND on a screen slot whose sidecar describes it opaque must not put an opaque screen in the split.
         for (int32 Screen : ScreenSlots)
@@ -1797,6 +1828,10 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             Thruster.Glow = I.ThrusterGlow;
             Thruster.bHasGlow = I.bHasThrusterGlow;
             Thruster.bManeuvering = I.ItemType.Equals(TEXT("ManneuverThruster"), ESearchCase::IgnoreCase);
+            if (Paints) // the nozzle's glow under each paint too
+                for (const auto& [Slot, Variants] : *Paints)
+                    for (const TWeakObjectPtr<UMaterialInterface>& Material : Variants.Materials)
+                        if (auto* MID = Cast<UMaterialInstanceDynamic>(Material.Get()); MID && V->EngineGlowMaterials.Contains(MID)) Thruster.Materials.AddUnique(MID);
             V->Thrusters.Add(MoveTemp(Thruster));
         }
         const double LightStart = FPlatformTime::Seconds();

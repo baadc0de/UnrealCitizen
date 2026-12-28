@@ -1,4 +1,5 @@
 #include "SCPackageReader.h"
+#include "SCImportMaterials.h"
 #include "SCMeshes.h"
 #include "Cargo/SCCargoRecords.h"
 #include "Dom/JsonObject.h"
@@ -1027,7 +1028,8 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
     // placement's container's, the material set's authored DefaultPalette, then the palette of the entity the
     // instance is attached to. An id the package carries no palette for does not resolve; with no resolvable
     // candidate the authored id is kept. A part that follows the ship's look has the ship's palette as its own (the
-    // exporter's choice), so the ship's comes before the DefaultPalette there. A part's look under a paint goes the same way.
+    // exporter's choice), so the ship's comes before the DefaultPalette there. A part's look under a paint has its own or its
+    // material file's; with neither the game draws it with its palette `default`, which every package carries.
     auto Known = [&](const FString& Id) { return !Id.IsEmpty() && Out.Palettes.ContainsByPredicate([&](const FSCPalette& P) { return P.Id == Id; }); };
     auto Resolve = [&](FString& Palette, const FString& Sidecar, const FString& Container, const FString& Host)
     {
@@ -1038,7 +1040,7 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
     auto ResolvePalette = [&](FSCSceneInstance& I, const FString& Container, const FString& Host)
     {
         Resolve(I.PaletteId, I.MaterialSidecar, Container, Host);
-        for (FSCPaintLook& Look : I.PaintLooks) Resolve(Look.PaletteId, Look.MaterialSidecar, FString(), Host);
+        for (FSCPaintLook& Look : I.PaintLooks) Resolve(Look.PaletteId, Look.MaterialSidecar, FString(), TEXT("palette/default"));
     };
     Out.Root.bFollowsRootLook = true;
     ResolvePalette(Out.Root, FString(), FString());
@@ -1072,6 +1074,41 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
             if (!O || !FSCPackageSource::Normalize(String(O, TEXT("material_sidecar")), Target.MaterialSidecar) || !O->TryGetNumberField(TEXT("source_material_index"), V))
             { Warn(Out.ScenePath, TEXT("Invalid engine_glow target")); continue; }
             Target.SourceMaterialIndex = int32(V); Out.EngineGlow.Targets.Add(MoveTemp(Target));
+        }
+        // The targets name the material files of the ship's own look. A paint that puts another file on a part draws the
+        // same slots with it, the glow's too.
+        const TArray<FSCEngineGlowTarget> Own = Out.EngineGlow.Targets;
+        TSet<TPair<FString, FString>> Done;
+        auto PaintedGlow = [&](const FSCSceneInstance& I)
+        {
+            FString Sidecar, Palette;
+            for (int32 Paint = 0; Paint < Out.Paints.Num(); ++Paint)
+            {
+                if (!Out.PaintTarget(I, Paint, Sidecar, Palette) || Sidecar == I.MaterialSidecar) continue;
+                bool bDone = false;
+                Done.Add({I.MaterialSidecar, Sidecar}, &bDone);
+                if (bDone) continue;
+                auto SetOf = [&](const FString& Path) { return Out.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Path; }); };
+                const FSCMaterialSet* From = SetOf(I.MaterialSidecar);
+                const FSCMaterialSet* To = SetOf(Sidecar);
+                if (!From || !To) continue;
+                TArray<FString> Names;
+                for (const FSCSubmaterial& Sub : From->Submaterials) Names.Add(Sub.Name);
+                for (int32 Slot = 0; Slot < Names.Num(); ++Slot)
+                    if (Own.ContainsByPredicate([&](const FSCEngineGlowTarget& T) { return T.MaterialSidecar == From->Path && T.SourceMaterialIndex == From->Submaterials[Slot].SourceIndex; }))
+                        if (const FSCSubmaterial* Sub = FSCImportMaterials::Resolve(To, Names, Slot))
+                        {
+                            FSCEngineGlowTarget Target;
+                            Target.MaterialSidecar = To->Path;
+                            Target.SourceMaterialIndex = Sub->SourceIndex;
+                            Out.EngineGlow.Targets.Add(MoveTemp(Target));
+                        }
+            }
+        };
+        if (!Own.IsEmpty())
+        {
+            PaintedGlow(Out.Root);
+            for (const FSCSceneInstance& I : Out.Children) PaintedGlow(I);
         }
     }
     // Mesh existence/format failures are recovered per asset by FSCImporter.

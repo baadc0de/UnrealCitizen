@@ -275,7 +275,8 @@ bool FSCReaderPalette::RunTest(const FString&)
           {"entity_name":"Looks","parent_entity_name":"Host","material_sidecar":"Data/plain.materials.json","source_transform_basis":"gltf_y_up","paint_looks":[
             {"subgeometry_tag":"Paint_A","palette_id":"palette/own","material_sidecar":"Data/plain.materials.json"},
             {"subgeometry_tag":"Paint_B","palette_id":null,"material_sidecar":"Data/look.materials.json"},
-            {"subgeometry_tag":"Paint_C","palette_id":"palette/own","material_sidecar":"Data/not_there.materials.json"}]},
+            {"subgeometry_tag":"Paint_C","palette_id":"palette/own","material_sidecar":"Data/not_there.materials.json"},
+            {"subgeometry_tag":"Paint_D","palette_id":null,"material_sidecar":"Data/plain.materials.json"}]},
           {"entity_name":"Assembly","id":"assembly-1","parent_entity_name":"Host","material_sidecar":"Data/plain.materials.json","palette_id":"palette/own","source_transform_basis":"gltf_y_up",
            "children":[{"entity_name":"Accessory","parent_entity_name":"Assembly","material_sidecar":"Data/plain.materials.json","source_transform_basis":"gltf_y_up"}]}],
         "interiors":[
@@ -284,12 +285,14 @@ bool FSCReaderPalette::RunTest(const FString&)
             {"cgf_path":"b.cgf","material_sidecar":"Data/plain.materials.json","palette_id":"palette/set_default"}]},
           {"name":"Untinted","placements":[
             {"cgf_path":"c.cgf","material_sidecar":"Data/plain.materials.json"},
-            {"cgf_path":"d.cgf","material_sidecar":"Data/default.materials.json"}]}]})"));
-    Source.Add(TEXT("palettes.json"), TEXT(R"({"palettes":[{"id":"palette/host"},{"id":"palette/own"},{"id":"palette/set_default"}]})"));
+            {"cgf_path":"d.cgf","material_sidecar":"Data/default.materials.json"}]}],
+        "controls":{"engine_glow":{"targets":[{"material_sidecar":"Data/plain.materials.json","source_material_index":0}]}}})"));
+    Source.Add(TEXT("palettes.json"), TEXT(R"({"palettes":[{"id":"palette/host"},{"id":"palette/own"},{"id":"palette/set_default"},{"id":"palette/default"}]})"));
     Source.Add(TEXT("Data/plain.materials.json"), TEXT(R"({"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
     Source.Add(TEXT("Data/default.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"DefaultPalette","value":"Libs\\Synthetic\\TintPalettes/Set_Default"}]},"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
     Source.Add(TEXT("Data/default_file.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"DefaultPalette","value":"Libs/Synthetic/TintPalettes/Set_Default.XML"}]},"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
-    Source.Add(TEXT("Data/look.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"DefaultPalette","value":"Libs/Synthetic/TintPalettes/set_default"}]},"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
+    Source.Add(TEXT("Data/look.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"DefaultPalette","value":"Libs/Synthetic/TintPalettes/set_default"}]},"submaterials":[{"index":4,"submaterial_name":"B"},{"index":7,"submaterial_name":"A"}]})"));
+    Source.Add(TEXT("paints.json"), TEXT(R"({"paint_variants":[{"subgeometry_tag":"Paint_B","palette_id":"palette/own"}]})"));
     Source.Add(TEXT("Data/absent.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"defaultpalette","value":"Libs/Synthetic/TintPalettes/not_exported"}]},"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
     FSCSceneManifest Scene; FString Error;
     TestTrue(*Error, FSCPackageReader::Read(Source, Scene, Error));
@@ -308,12 +311,19 @@ bool FSCReaderPalette::RunTest(const FString&)
     const auto* Follower = Scene.Children.FindByPredicate([](const FSCSceneInstance& C) { return C.EntityName == TEXT("Follower"); });
     const auto* Looks = Scene.Children.FindByPredicate([](const FSCSceneInstance& C) { return C.EntityName == TEXT("Looks"); });
     TestTrue(TEXT("the root and the follower follow"), Scene.Root.bFollowsRootLook && Follower && Follower->bFollowsRootLook);
-    if (TestTrue(TEXT("a part without the field does not"), Looks && !Looks->bFollowsRootLook) && TestEqual(TEXT("looks"), Looks->PaintLooks.Num(), 2))
+    if (TestTrue(TEXT("a part without the field does not"), Looks && !Looks->bFollowsRootLook) && TestEqual(TEXT("looks"), Looks->PaintLooks.Num(), 3))
     {
         TestEqual(TEXT("a look's own palette"), Looks->PaintLooks[0].PaletteId, FString(TEXT("palette/own")));
         TestEqual(TEXT("a look without one: its material file's"), Looks->PaintLooks[1].PaletteId, FString(TEXT("palette/set_default")));
+        TestEqual(TEXT("a look without any: the game's default, not the ship's"), Looks->PaintLooks[2].PaletteId, FString(TEXT("palette/default")));
         TestTrue(TEXT("a look's material file is loaded"), Scene.Materials.ContainsByPredicate([](const FSCMaterialSet& Set) { return Set.Path == TEXT("Data/look.materials.json"); }));
     }
+    // The engine glow is named on the parts' own material files; on a paint's file it is the submaterial that the slot draws.
+    auto Glows = [&](const TCHAR* Sidecar, int32 Index) {
+        return Scene.EngineGlow.Targets.ContainsByPredicate([&](const FSCEngineGlowTarget& T) { return T.MaterialSidecar == Sidecar && T.SourceMaterialIndex == Index; });
+    };
+    TestEqual(TEXT("glow targets"), Scene.EngineGlow.Targets.Num(), 2);
+    TestTrue(TEXT("the ship's own glow, and the paint's by its name"), Glows(TEXT("Data/plain.materials.json"), 0) && Glows(TEXT("Data/look.materials.json"), 7));
     if (TestEqual(TEXT("interiors"), Scene.Interiors.Num(), 2) && TestEqual(TEXT("placements"), Scene.Interiors[0].Placements.Num() + Scene.Interiors[1].Placements.Num(), 4))
     {
         TestEqual(TEXT("placement takes its container's palette"), Scene.Interiors[0].Placements[0].PaletteId, FString(TEXT("palette/own")));
