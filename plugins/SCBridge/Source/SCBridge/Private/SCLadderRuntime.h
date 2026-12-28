@@ -45,6 +45,7 @@ private:
     bool PathBlocked(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder,
         FVector From, FVector To, bool bOnLadder) const;
     void StopSlide(const FSCLadderAnchor& Ladder);
+    void UpdateAirbornePose(ASCFirstPersonCharacter& Character, float Delta);
     void SetRelativeView(ASCFirstPersonCharacter& Character, FRotator View);
     void StartAction(const FSCLadderAnchor& Ladder, FName State, EPhase NewPhase);
     void Restore(ASCFirstPersonCharacter& Character, bool bFalling = false);
@@ -52,6 +53,7 @@ private:
 
     EPhase Phase = EPhase::Walk;
     FName Action;
+    FSCLadderAction Airborne, FallLoop;
     FSCTraversalClips Request;
     FSCPlayerClipMap Clips;
     TArray<float> ClimbHeights;

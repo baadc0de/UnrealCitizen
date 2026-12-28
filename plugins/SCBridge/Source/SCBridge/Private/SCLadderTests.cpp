@@ -132,6 +132,9 @@ struct FSCLadderTestFixture
         Action(TEXT("slide_dismount"), -60);
         Action(TEXT("look_left"), 0);
         Action(TEXT("look_right"), 0);
+        Action(TEXT("jump_launch"), 0);
+        Action(TEXT("jump_fall"), 0);
+        D.Actions.FindChecked(TEXT("jump_fall")).bLoop = true;
         if (!Player->Body->Attach(Kit, Data, Clips, Error)) return false;
         Runtime.Kit = Kit;
         Runtime.Clips = *Clips;
@@ -236,7 +239,14 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
         F.Player->HandleAction(ESCFirstPersonAction::Up, true);
         auto* Move = F.Player->GetCharacterMovement();
         Test.TestEqual(TEXT("jump only releases onto a clear path"), Move->IsFalling(), !bBlocked);
-        if (!bBlocked) Test.TestTrue(TEXT("movement owns an outward, upward launch"), Move->Velocity.X < 0 && Move->Velocity.Z > 0);
+        if (!bBlocked)
+        {
+            Test.TestTrue(TEXT("movement owns an outward, upward launch"), Move->Velocity.X < 0 && Move->Velocity.Z > 0);
+            Test.TestTrue(TEXT("authored launch pose"), F.Runtime.State().Contains(TEXT("airborne_clip=jump_launch")));
+            F.Step(35);
+            Test.TestTrue(TEXT("fall loop plays with movement released"), !F.Runtime.OwnsMovement() &&
+                F.Runtime.State().Contains(TEXT("airborne_clip=jump_fall")));
+        }
     }
     else if (Case == ECase::Look)
     {

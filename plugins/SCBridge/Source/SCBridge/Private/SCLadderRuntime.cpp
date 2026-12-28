@@ -16,6 +16,7 @@ namespace
 {
 const FName MountBottom(TEXT("mount_bottom")), MountTop(TEXT("mount_top")), Climb(TEXT("climb"));
 const FName DismountBottom(TEXT("dismount_bottom"));
+const FName JumpLaunch(TEXT("jump_launch")), JumpFall(TEXT("jump_fall"));
 const FName SlideLoop(TEXT("slide_loop")), SlideDismount(TEXT("slide_dismount"));
 const FName SlideEnter[2] = {TEXT("slide_enter_left"), TEXT("slide_enter_right")};
 const FName SlideStop[2] = {TEXT("slide_stop_left"), TEXT("slide_stop_right")};
@@ -268,6 +269,7 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     RelativeView = FRotator::ZeroRotator;
     bNeedFreshInput = bTop || bMiddle;
     bSlideHeld = false;
+    Airborne = {};
     Character.ClearViewHold();
     Character.Body->SetAiming(false);
     Character.Body->SetTrigger(false);
@@ -388,6 +390,34 @@ void FSCLadderRuntime::Jump(ASCFirstPersonCharacter& Character)
     RemountDelay = FMath::Max(Data.Bottom.RemountDelay, Data.Top.RemountDelay);
     Restore(Character, true);
     Move->Velocity = Launch + AnchorVelocity;
+    Airborne = Data.Actions.FindRef(JumpLaunch);
+    FallLoop = Data.Actions.FindRef(JumpFall);
+    if (Airborne.Clip.IsNone()) Airborne = FallLoop;
+    ActionClock = 0.f;
+    UpdateAirbornePose(Character, 0.f);
+}
+
+void FSCLadderRuntime::UpdateAirbornePose(ASCFirstPersonCharacter& Character, float Delta)
+{
+    if (Airborne.Clip.IsNone()) return;
+    if (Kit.Get() != Character.Body->GetKit() || !Character.GetCharacterMovement()->IsFalling())
+    {
+        Character.Body->SetSeatAction(nullptr, 0.f, 1.f, 0.f);
+        Airborne = {};
+        return;
+    }
+    const FSCPlayerClip* Clip = Clips.FindChecked(Airborne.Clip).Get();
+    ActionClock += Delta;
+    if (!Airborne.bLoop && ActionClock * Airborne.Speed >= Clip->Duration && !FallLoop.Clip.IsNone())
+    {
+        Airborne = FallLoop;
+        ActionClock = 0.f;
+        Clip = Clips.FindChecked(Airborne.Clip).Get();
+    }
+    const float Time = ActionClock * Airborne.Speed;
+    const float Sample = Airborne.bLoop && Clip->Duration > 0.f ? FMath::Fmod(Time, Clip->Duration) : FMath::Min(Time, Clip->Duration);
+    const float Blend = Airborne.Blend > 0.f ? FMath::Min(ActionClock / Airborne.Blend, 1.f) : 1.f;
+    Character.Body->SetSeatAction(Clip, Sample, Blend, 0.f);
 }
 
 void FSCLadderRuntime::Restore(ASCFirstPersonCharacter& Character, bool bFalling)
@@ -426,6 +456,8 @@ void FSCLadderRuntime::Recover(ASCFirstPersonCharacter& Character)
 void FSCLadderRuntime::Stop(ASCFirstPersonCharacter& Character)
 {
     Recover(Character);
+    if (!Airborne.Clip.IsNone()) Character.Body->SetSeatAction(nullptr, 0.f, 1.f, 0.f);
+    Airborne = {};
     Request.Cancel();
     bLoading = bClipLoadFailed = bManualPending = false;
     Clips.Reset();
@@ -446,8 +478,8 @@ bool FSCLadderRuntime::Interact(ASCFirstPersonCharacter& Character)
 
 FString FSCLadderRuntime::State() const
 {
-    return FString::Printf(TEXT("LADDER_STATUS state=%s index=%d height_cm=%.2f speed_cm_s=%.2f yaw=%.2f loading=%d"),
-        !OwnsMovement() ? TEXT("walking") : *Action.ToString(), Active, Height, Velocity, RelativeView.Yaw, bLoading);
+    return FString::Printf(TEXT("LADDER_STATUS state=%s index=%d height_cm=%.2f speed_cm_s=%.2f yaw=%.2f loading=%d airborne_clip=%s"),
+        !OwnsMovement() ? TEXT("walking") : *Action.ToString(), Active, Height, Velocity, RelativeView.Yaw, bLoading, *Airborne.Clip.ToString());
 }
 
 void FSCLadderRuntime::StopSlide(const FSCLadderAnchor& Ladder)
@@ -464,6 +496,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
 {
     if (!OwnsMovement())
     {
+        UpdateAirbornePose(Character, Delta);
         RemountDelay = FMath::Max(RemountDelay - Delta, 0.f);
         if (!TryMount(Character, FindApproach(Character, !bManualPending))) bManualPending = false;
         return;

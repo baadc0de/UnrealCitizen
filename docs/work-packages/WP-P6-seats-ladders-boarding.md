@@ -131,8 +131,9 @@ On a slideable ladder, Shift+S enters a slide through the foot-specific `LadderS
 at `SlideEnterFinished`, then turns into the loop. Releasing either key plays the stop clip. A clear bottom
 uses the slide dismount and a blocked path stops at the last clear height. The cap is in rungs per second
 and friction acts on gravity-driven acceleration (StarCitizen.exe 4.10.201.48085 sub_1459c2b30).
-Space gives the character an outward and upward launch within the record's speed and angle ranges. Character
-movement owns the fall. The player can turn the view while stationary using the corresponding foot's
+Space gives the character an outward and upward launch within the record's speed and angle ranges. The unarmed
+back hop and fall loop come from `MotionJumpV2` and `MotionFallV2`. Character movement owns the fall.
+The player can turn the view while stationary using the corresponding foot's
 `LadderLookAroundV2` pose. W or S brings the view back toward the climbing direction.
 
 A grounded middle approach uses a placement's authored access point and side. An airborne player facing

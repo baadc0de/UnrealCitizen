@@ -95,6 +95,7 @@ void ReadActions(const FJsonObject& Motion, TMap<FName, FSCLadderAction>& Out)
             !Number(*Layer, TEXT("speed"), Action.Speed) || !Number(*Layer, TEXT("blend_in"), Action.Blend))
             continue;
         Action.Clip = FName(*Name);
+        Layer->TryGetBoolField(TEXT("loop"), Action.bLoop);
         const TArray<TSharedPtr<FJsonValue>>* Procedures = nullptr;
         if (Row->TryGetArrayField(TEXT("procedurals"), Procedures))
             for (const auto& Procedure : *Procedures)

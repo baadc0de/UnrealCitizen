@@ -27,6 +27,7 @@ struct FSCLadderAction
     UPROPERTY() float Blend = 0;
     UPROPERTY() float PositionAdjust = 0;
     UPROPERTY() float SlideEnterFinished = 0;
+    UPROPERTY() bool bLoop = false;
 };
 
 USTRUCT()
