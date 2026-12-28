@@ -154,7 +154,32 @@ The v2 session ABI appends `create_with_pack` and advertises `UC_CAP_PACK`. Supp
   - **Landing gear** (`<root>/Landing_Gear`): open is every clip whose `Landing_Gear` fragment carries `Compress`, merged by name as the importer merges clips, at its last keys and layered in order. Closed is the rest pose. That is how the prep step presents a parked ship (`ASCVehicle::RestOnLandingGear`), so it starts open.
   - **The root's own doors and panels** (`<root>/<fragment>`, for example the Golem's entry door and component panels): the root's clips carry no owner in the decomposed scene. For each fragment with an `Open` tag, open is that clip's last keys. Closed is a separate `Close` clip's last keys, or the same clip's first keys when it carries both tags (played backwards). They start closed.
 - A door clip tagged both `Open` and `Close` closes at its first keys, not its last (the Golem's weapon racks).
-- An empty seat rests as the seat runtime presents it (`SCSeatRuntime`): its `SeatState` fragment played to `Deploy` when its entrance's `enter.skip_state` is `SkipDeploy`, else to `Retract`. The entrances come from the seat access records, matched by port path. The clips are chosen as `ASCVehicle::PlayFragmentAt` chooses them (`motion::fragment_play`): the `SeatState` fragment only, the tag in its tags or fragment tags, a positive option weight, clips binding the seat, no aliases, and the seat's own clips when it has any. The runtime draws one option by weight from an actor-local stream, which a pack cannot reproduce, so the heaviest option is taken (ties by key). Each clip ends where its speed takes it: the last keys, or the first when played backwards.
+- An empty seat rests as the seat runtime presents it (`SCSeatRuntime`): its `SeatState` fragment played to `Deploy` when entry skips only Deploy, left alone when it skips both, and played to `Retract` otherwise. The entrances come from the seat access records, matched by port path. The clips are chosen as `ASCVehicle::PlayFragmentAt` chooses them (`motion::fragment_play`): the `SeatState` fragment only, the tag in its tags or fragment tags, a positive option weight, clips binding the seat, no aliases, and the seat's own clips when it has any. The runtime draws one option by weight from an actor-local stream, which a pack cannot reproduce, so the heaviest option is taken (ties by key). Each clip ends where its speed takes it: the last keys, or the first when played backwards.
+
+### Seat routes
+
+The pack writer and viewer use the seat's port, its attachment, a known driver or crew role (including authored turret
+stations), and a matching enter interaction on a usable access point. The transition attachments must match the seat
+socket. Enter and Exit match the entrance's authored path tags. The first supported gravity route in record order
+supplies the pack's row.
+
+Each transition's `SeatSkipStates` independently skips Deploy, Retract, both or neither
+(`StarCitizen.exe 4.10.201.48085 sub_14604be50`). Enter and Exit still play. The body Deploy action is needed when
+exit deploys the seat. The body Retract action is needed when entry retracts it or when a blocked exit may have to undo
+Deploy. An authored empty Select or Deselect advances in one tick. A route needs a playable body Idle, or a look-only
+Idle with a playable Select whose last pose the viewer holds. A rig phase used by neither transition has zero ticks.
+An entry that skips both rig phases issues no initial rig action.
+
+A linked gateway must resolve by fragment and open and close tags to a runtime door. Opens may have dependency
+`Never`, `Enter`, `Exit` or `Always` (`StarCitizen.exe 4.10.201.48085 sub_1458c2940`). The viewer waits for the
+authored opening delay and playback in either direction, including for `Never`. It applies the authored close delays
+and keep-open flags after traversal. Synchronized gateways, one-way gateways and closing dependencies other than
+`Never` are unsupported.
+
+Schema 1 carries the attachment frame, the individual action clocks, the exit endpoint and the gateway doors as
+ordinary apertures. The reference rules resolve a seated start by pose id and sample the exit against the doors'
+current collision. Callers can open these apertures with the door command before releasing a walker. Body animation
+samples, gateway delays and automatic seat sequencing belong to presentation and WP-F8 Part B.
 
 ## LIVE 4.10.2 Windows witnesses
 

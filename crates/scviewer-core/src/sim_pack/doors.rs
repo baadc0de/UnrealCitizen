@@ -489,6 +489,12 @@ pub(crate) struct Interaction {
     pub fragment: String,
     pub joint: String,
 }
+impl Interaction {
+    pub(crate) fn matches_gateway(&self, rig: &Rig, fragment: &str, open: &str, close: &str) -> bool {
+        let tags = tags(rig);
+        ci(&self.fragment, fragment) && ci(&tags.open, open) && tags.close.is_some_and(|tag| ci(&tag, close))
+    }
+}
 /// `ASCVehicle::CollectDoors`, over every clip and fragment of the catalog and every rig (both tag branches, the data
 /// predicate across every bound rig, then the joint stage).
 pub(crate) fn collect_doors(cat: &Catalog, rigs: &[Rig]) -> Vec<Interaction> {

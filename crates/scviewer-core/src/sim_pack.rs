@@ -242,6 +242,8 @@ pub(crate) struct Model {
     /// Per `Seat` pose id: its initial attachment frame before quantisation (the pose's `initial` matrix in metres, pack
     /// basis), for the seat's exit end, composed and rounded once (review round 3, Astra finding 7).
     pub seat_frames: BTreeMap<String, M>,
+    /// Mesh helpers on seat access instances, keyed by port path.
+    pub seat_access_helpers: BTreeMap<String, BTreeSet<String>>,
 }
 /// Every instance's record by the id `place` gives it.
 pub(crate) fn instance_records(scene: &J) -> BTreeMap<String, &J> {
@@ -407,8 +409,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         // Without a door of its own, an instance's nodes follow the vehicle-wide clip apertures (the landing gear, the
         // root's own doors and panels) that key them, node by node; an unkeyed node rides its parent.
         let clip_apertures = std::mem::take(&mut self.clip_apertures);
-        // An empty seat rests as the seat runtime presents it (SCSeatRuntime: its SeatState fragment played to Deploy when
-        // the entrance skips deploying, else to Retract), at that clip's last keys.
+        // The empty seat holds the endpoint of its setup action, if any (see simulation-pack.md, Seat routes).
         // The clips are chosen as the runtime chooses them (`motion::fragment_play`: the SeatState fragment only, the seat's
         // own clips first, one option, each at the end its speed reaches).
         let rest_tag = serde_json::to_string(&record["port_path"])
@@ -598,6 +599,9 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                     self.model.unrepresentable.push(format!("{}: {message}", self.model.units[u].id));
                 }
             }
+        }
+        if !arr(&record["seat_access"]["entrances"]).is_empty() && !arr(&record["port_path"]).is_empty() {
+            self.model.seat_access_helpers.insert(serde_json::to_string(&record["port_path"])?, instance.helpers.keys().cloned().collect());
         }
         if let Some(bone) = record.pointer("/seat/attachment/bone").and_then(J::as_str)
             && let Some(m) = instance.helpers.get(&bone.to_ascii_lowercase())
@@ -1029,6 +1033,7 @@ fn assemble<'s, 'a>(
             unrepresentable: vec![],
             gear_frames: vec![],
             seat_frames: BTreeMap::new(),
+            seat_access_helpers: BTreeMap::new(),
         },
     };
     b.plan(scene, name, vehicle)?;
@@ -1139,14 +1144,9 @@ fn assemble<'s, 'a>(
     // The seats' empty poses, from the seat access entrances that name them by port path.
     for c in arr(&scene["children"]) {
         for e in arr(&c["seat_access"]["entrances"]) {
-            let skip = e.pointer("/enter/skip_state").and_then(J::as_str);
-            let tag = if skip == Some("SkipDeploy") {
-                "Deploy"
-            } else {
-                "Retract"
-            };
-            b.seat_rest
-                .insert(serde_json::to_string(&e["seat_port_path"])?, tag.to_owned());
+            if let Some(tag) = crate::interior_data::SeatSkip::read(&e["enter"]["skip_state"]).and_then(|s| s.rest_tag()) {
+                b.seat_rest.insert(serde_json::to_string(&e["seat_port_path"])?, tag.to_owned());
+            }
         }
     }
     for (i, c) in arr(&scene["children"]).iter().enumerate() {
