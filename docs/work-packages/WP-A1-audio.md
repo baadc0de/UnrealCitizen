@@ -863,9 +863,13 @@ gear of the Gladius, for example, has no animation events; its fragment `Landing
   legs share one). It is played once. And some ships name one sound both in an animation event of the clip and in the fragment
   (doors of the Ursa, the Reliant and the Starfarer, the Prospector's hatch, the canopy of the Hornet F7C-M): it is played
   twice, as the data says; whether the game does is open.
-- **Left out.** Options with sounds and no animation: the exporter lists fragments with the clips they play, so
-  these have no place yet. Among ships: the gear of the Idris and the MPUV, the cockpit of the Sabres, the Stinger's gunner
-  seat. The player's own (`playerSounds.adb`) and the voices of the landing control are of this kind too.
+- **Options with no animation.** `root_entity.fragments` carries authored sound-only options, including the gear of the
+  Idris and MPUV and the Sabres' cockpit consoles. The Stinger's gunner-seat database also has this shape. Its animation
+  names are blank, and the catalogue Stinger's loadout has the pilot seat and a turret cap. The same order can choose
+  clip-backed and sound-only options on disjoint scopes. Both use the procedural's authored joint and timing. A held sound-only option
+  takes its scopes silently, and a repeated current-pose order starts no new sound.
+- **Left out.** The player's general `playerSounds.adb` scope and landing-control voices need their own controller
+  sources and action dispatch. Weapon draw and holster keep their existing player-kit route.
 
 ## Proof decode (research)
 

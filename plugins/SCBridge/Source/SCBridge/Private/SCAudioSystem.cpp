@@ -2445,15 +2445,15 @@ int32 USCAudioSubsystem::PlayItemAction(ASCVehicle* Kit, const FString& ItemEnti
 int32 USCAudioSubsystem::PlayClipEvent(ASCVehicle* Vehicle, USCRigComponent* Rig, const FString& Trigger, const FString& Bone, const FVector& OffsetCry)
 {
     const TSharedPtr<FSCAudioScene> S = SceneOf(Vehicle);
-    if (!S || !Rig) return INDEX_NONE;
+    if (!S || !Vehicle) return INDEX_NONE;
     FSCAudioPlace P;
-    P.Attach = Rig;
-    if (!Bone.IsEmpty() && Rig->GetBoneIndex(FName(*Bone)) != INDEX_NONE) P.Socket = FName(*Bone);
+    P.Attach = Rig ? static_cast<USceneComponent*>(Rig) : Vehicle->GetRootComponent();
+    if (Rig && !Bone.IsEmpty() && Rig->GetBoneIndex(FName(*Bone)) != INDEX_NONE) P.Socket = FName(*Bone);
     P.Offset = FSCLights::ContainerBasis(OffsetCry, false) * 100;
-    P.Label = Rig->OwnerEntity + TEXT(":") + Bone;
+    P.Label = (Rig ? Rig->OwnerEntity : Vehicle->Manifest.Root.EntityName) + TEXT(":") + Bone;
     // The rig's audio entity, if it has one (a door's): the same game object as its door events and tag effects.
     FString Key;
-    if (DoorEntity(*S, Rig, Key)) P.Emitter = EntityEmitter(Key);
+    if (Rig && DoorEntity(*S, Rig, Key)) P.Emitter = EntityEmitter(Key);
     return Post(*S, Trigger, P);
 }
 
