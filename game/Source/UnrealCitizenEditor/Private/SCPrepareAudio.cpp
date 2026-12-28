@@ -165,16 +165,15 @@ USoundWave* SCPrepareAudio::SaveWave(const TSharedPtr<const TArray<uint8>, ESPMo
         Error = FString::Printf(TEXT("%s: %s"), *What, E.IsEmpty() ? TEXT("does not decode") : *E);
         return nullptr;
     }
-    // A surround wave needs UE's per-channel source layout (USoundFactory's); no prepared media has more than two.
-    if (Stream.Channels > 2)
+    if (!CanFillSoundWave(Stream.Channels))
     {
-        Error = FString::Printf(TEXT("%s: %d channels (a prepared media is mono or stereo)"), *What, Stream.Channels);
+        Error = FString::Printf(TEXT("%s: %d channels (a sound asset has 1, 2, 4, 6 or 8)"), *What, Stream.Channels);
         return nullptr;
     }
     // One pass: the whole media, in blocks (the length the media states is not trusted for the allocation). The
-    // samples, padded, and their 16-bit bytes must fit UE's 32-bit array counts.
+    // samples, padded, and their 16-bit bytes with the wave headers must fit UE's 32-bit array counts.
     const int32 Ch = Stream.Channels, Block = 4096;
-    constexpr int64 MaxSamples = (int64(MAX_int32) - 1024) / 2;
+    constexpr int64 MaxSamples = (int64(MAX_int32) - 4096) / 2;
     Decoded.Reset();
     int64 Frames = 0;
     for (;;)
