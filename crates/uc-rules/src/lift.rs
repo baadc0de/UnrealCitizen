@@ -8,6 +8,8 @@
 //!   rationals compared by cross-multiplication in [`I384`]. A start overlap (flush included) is never counted; a hit
 //!   counts only with `n̂ · d̂ ≤ −0.1`, decided exactly (`a · d < 0` and `100 (a · e_k)² ≥ |a|²`).
 
+pub(crate) mod shaft;
+
 use crate::position::{PER_MM, PER_UM};
 use uc_core::executor::TICK_HZ;
 
