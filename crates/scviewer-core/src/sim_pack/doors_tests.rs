@@ -40,6 +40,7 @@ fn clip(name: &str, owner: &str, fps: u32, last: u32, frags: Vec<Frag>, bones: &
         entry: 0,
         name: name.into(),
         owner: owner.into(),
+        receiver_ports: vec![],
         fps,
         last_frame: last,
         frags,
@@ -51,6 +52,7 @@ fn rig(id: &str, owner: &str, nodes: &[&str], door: Option<DoorRecord>) -> Rig {
     Rig {
         id: id.into(),
         owner: owner.into(),
+        loadout_port: None,
         mesh: format!("{owner}.glb"),
         context: "Self".into(),
         nodes: nodes.iter().map(|s| s.to_string()).collect(),
@@ -62,6 +64,24 @@ fn rig(id: &str, owner: &str, nodes: &[&str], door: Option<DoorRecord>) -> Rig {
 }
 fn record(transition: Option<&str>, speed: Option<f32>) -> DoorRecord {
     DoorRecord { speed, transition_tag: transition.map(str::to_owned), open_tag: None, close_tag: None, is_opened: Some(false), is_locked: Some(false) }
+}
+
+#[test]
+fn a_clip_at_one_port_does_not_bind_an_identical_rig_at_another_port() {
+    let mut left = rig("left", "door", &["leaf"], None);
+    left.loadout_port = Some("bay/left".into());
+    let mut right = left.clone();
+    right.loadout_port = Some("bay/right".into());
+    let name = "item_left__open";
+    let mut open = clip(name, "door", 30, 30, vec![], &[("leaf", 30)]);
+    open.receiver_ports = vec!["bay/left".into()];
+    let mut cat = Catalog { clips: vec![open] };
+    assert!(cat.binds(0, &left));
+    assert_eq!(cat.binding(0, &left).len(), 1);
+    assert!(!cat.binds(0, &right));
+    assert!(cat.binding(0, &right).is_empty());
+    cat.clips[0].receiver_ports.push("bay/right".into());
+    assert!(cat.binds(0, &right));
 }
 fn unit(fragment: &str, rigs: Vec<usize>, bones: &[&str]) -> Unit {
     let set: BTreeSet<String> = bones.iter().map(|s| s.to_string()).collect();

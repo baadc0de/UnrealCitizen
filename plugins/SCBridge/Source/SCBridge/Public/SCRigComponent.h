@@ -27,6 +27,7 @@ public:
     UPROPERTY() TArray<FTransform> LocalPose;
     UPROPERTY(BlueprintReadOnly, Category = "SC") FString MeshAsset;
     UPROPERTY(BlueprintReadOnly, Category = "SC") FString OwnerEntity;
+    UPROPERTY() FString LoadoutPort;
     /** The character this rig is for its vehicle's animation controller (a landing gear leg, `children[].scope_context`);
      *  None for the vehicle itself and every other item. */
     UPROPERTY(BlueprintReadOnly, Category = "SC") FName ScopeContext;

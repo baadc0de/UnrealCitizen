@@ -529,6 +529,31 @@ bool FSCRigClipOwner::RunTest(const FString&)
         }
     TestEqual(TEXT("the hold door plays its own clip"), Own[0], 16);
     TestEqual(TEXT("the top door plays its own clip"), Own[1], 16);
+
+    // Two loadout instances can share the same mesh and still receive separate clips.
+    auto* Left = Vehicle->Rigs[0].Get();
+    auto* Right = Vehicle->Rigs[1].Get();
+    Right->SetSkeletalMesh(Left->GetSkeletalMeshAsset());
+    Right->OwnerEntity = Left->OwnerEntity;
+    Left->LoadoutPort = TEXT("wing/left");
+    Right->LoadoutPort = TEXT("wing/right");
+    Vehicle->PortRigs.Add(Left->LoadoutPort, Left);
+    Vehicle->PortRigs.Add(Right->LoadoutPort, Right);
+    Vehicle->ClipCatalog->Clips[0].ReceiverPorts = {Left->LoadoutPort};
+    Vehicle->ClipCatalog->Clips[1].ReceiverPorts = {Right->LoadoutPort};
+    Vehicle->ResetPose();
+    TestFalse(TEXT("an explicit target cannot play the other mount's clip"), Vehicle->PlayClipAt(0, Right, 1.f));
+    TestTrue(TEXT("raw id finds the left mount"), Vehicle->SnapClip(TEXT("hold_open"), true));
+    TestEqual(TEXT("the receiver moved"), Left->LocalPose[1].GetTranslation(), FVector(0, -100, 0));
+    TestEqual(TEXT("the identical mesh at a different port did not move"), Right->LocalPose[1].GetTranslation(), FVector::ZeroVector);
+    TestTrue(TEXT("the right mount finds its own fragment"), Vehicle->PlayFragmentAt(TEXT("SCItemDoor"), TEXT("Open"), Right));
+    if (TestEqual(TEXT("one right mount action"), Vehicle->Playback.Num(), 1))
+        TestEqual(TEXT("the right clip plays"), Vehicle->Playback[0].Clip, 1);
+    Vehicle->ResetPose();
+    Vehicle->ClipCatalog->Clips[0].ReceiverPorts.Add(Right->LoadoutPort);
+    TestTrue(TEXT("one scoped clip can address two parts together"), Vehicle->SnapClip(TEXT("hold_open"), true));
+    TestTrue(TEXT("both of the host's receivers moved"),
+        Left->LocalPose[1].GetTranslation() == FVector(0, -100, 0) && Right->LocalPose[1].GetTranslation() == FVector(0, -100, 0));
     Vehicle->Destroy();
     World->DestroyWorld(false);
     return true;

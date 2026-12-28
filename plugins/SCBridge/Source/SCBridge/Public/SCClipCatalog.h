@@ -5,6 +5,7 @@
 #include "SCClipCatalog.generated.h"
 class UAnimSequence;
 class USkeletalMesh;
+class USCRigComponent;
 
 /** WP-A1: a sound that a fragment option starts itself (its `Audio` and `PlaySound` procedurals). */
 USTRUCT(BlueprintType)
@@ -80,6 +81,8 @@ struct SCBRIDGE_API FSCImportedClip
     UPROPERTY(BlueprintReadOnly) FString Name;
     UPROPERTY(BlueprintReadOnly) FString DisplayName;
     UPROPERTY(BlueprintReadOnly) FString Owner;
+    /** The receiving item ports, or empty for a clip shared by geometry. */
+    UPROPERTY() TArray<FString> ReceiverPorts;
     UPROPERTY(BlueprintReadOnly) FString Source;
     UPROPERTY(BlueprintReadOnly) TArray<FString> Contributors;
     UPROPERTY(BlueprintReadOnly) TArray<FSCClipFragment> Fragments;
@@ -92,6 +95,7 @@ struct SCBRIDGE_API FSCImportedClip
 
     /** Entity names and archive paths may differ by case, slashes, or the mount prefix. */
     static bool SameOwner(const FString& A, const FString& B);
+    const FSCClipBinding* BindingFor(const USCRigComponent* Rig) const;
 };
 UCLASS(BlueprintType)
 class SCBRIDGE_API USCClipCatalog : public UDataAsset

@@ -178,7 +178,18 @@ fn live_clip_catalogue_matches_scene_and_persists() {
     fs::create_dir_all(&cache_root).unwrap();
     let cache_dir = tempfile::tempdir_in(cache_root).unwrap();
     let session = Session::open(Some(&found.path), Some(cache_dir.path())).unwrap();
-    for entity in ["AEGS_Gladius", "RSI_Scorpius", "DRAK_Cutlass_Black"] {
+    let zeus_wings = &[
+        "RSI_Zeus_Wing_Top_Left", "RSI_Zeus_Wing_Top_Right",
+        "RSI_Zeus_Wing_Bottom_Left", "RSI_Zeus_Wing_Bottom_Right",
+    ][..];
+    let hermes_nacelles = &["RSI_Hermes_Nacelles"][..];
+    for (entity, shared_actions) in [
+        ("RSI_Zeus_CL", &[("wings_deploy", zeus_wings, 4)][..]),
+        ("RSI_Hermes", &[("antenna_deploy", hermes_nacelles, 2), ("antenna_retract", hermes_nacelles, 2)][..]),
+        ("AEGS_Gladius", &[][..]),
+        ("RSI_Scorpius", &[][..]),
+        ("DRAK_Cutlass_Black", &[][..]),
+    ] {
         let start = Instant::now();
         let catalogue = session.clip_catalogue_cached(entity).unwrap();
         eprintln!(
@@ -188,6 +199,17 @@ fn live_clip_catalogue_matches_scene_and_persists() {
         );
         assert_eq!(catalogue.cache_status, CacheStatus::Miss);
         assert!(catalogue.value.clips.len() >= 10);
+        for &(name, owners, _) in shared_actions {
+            let suffix = format!("__{name}");
+            let matches: Vec<_> = catalogue.value.clips.iter()
+                .filter(|clip| clip.id == name || clip.id.ends_with(&suffix))
+                .collect();
+            assert_eq!(matches.len(), 1, "{entity}: one shared clip for {name}");
+            assert_eq!(matches[0].id, name);
+            for &owner in owners {
+                assert!(matches[0].contributors.iter().any(|c| c == owner), "{entity}: {name} is missing {owner}");
+            }
+        }
         assert!(
             catalogue
                 .value
@@ -345,6 +367,11 @@ fn live_clip_catalogue_matches_scene_and_persists() {
                 lights.lights.len()
             );
             let exported = scene["root_entity"]["animations"].as_array().unwrap();
+            for &(name, _, sources) in shared_actions {
+                let clip = exported.iter().find(|clip| clip["name"] == name).unwrap();
+                assert!(clip.get("receiver_port_paths").is_none());
+                assert_eq!(clip["sources"].as_array().unwrap().len(), sources, "{entity}: {name}");
+            }
             let names: BTreeSet<_> = exported
                 .iter()
                 .map(|c| c["name"].as_str().unwrap())
@@ -360,8 +387,24 @@ fn live_clip_catalogue_matches_scene_and_persists() {
                     assert_eq!(label, clip.display_name);
                 }
             }
+            if entity == "AEGS_Gladius" {
+                for owner in ["POWR_AEGS_S01_Regulus_SCItem", "JDRV_TARS_S01_Explorer_SCItem"] {
+                    let item = scene["children"].as_array().unwrap().iter()
+                        .find(|child| child["entity_name"] == owner).unwrap();
+                    let clip = fresh.clips.iter()
+                        .find(|clip| clip.owner_entity == owner && clip.id.ends_with("__open")).unwrap();
+                    let entry = exported.iter().find(|entry| entry["name"] == clip.id).unwrap();
+                    assert_eq!(entry["owner_entity"], owner);
+                    assert_eq!(entry["receiver_port_paths"], serde_json::json!([item["port_path"]]));
+                    assert_eq!(entry["sources"].as_array().unwrap().len(), 1);
+                }
+                assert!(fresh.clips.iter().any(|clip| clip.id == "landing_gear_extend" && clip.contributors.len() > 1));
+            }
         }
     }
+    let redeemer = session.clip_catalogue("AEGS_Redeemer").unwrap();
+    assert!(redeemer.clips.iter().filter(|clip| clip.id.ends_with("__spin") &&
+        clip.contributors.iter().any(|owner| owner == "BEHR_BallisticGatling_Barrel_S4")).count() >= 2);
     let no_geometry = session.loaded().unwrap().index.with_dependent(|_, idx| {
         use starbreaker_datacore::{QueryResultExt, query::value::Value};
         let query = idx

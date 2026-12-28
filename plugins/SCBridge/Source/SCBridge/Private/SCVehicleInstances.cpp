@@ -1017,8 +1017,17 @@ int32 FindClip(const ASCVehicle* V, const FString& Part)
     if (!V || !V->ClipCatalog) return INDEX_NONE;
     const TArray<FSCImportedClip>& Clips = V->ClipCatalog->Clips;
     const int32 Exact = Clips.IndexOfByPredicate([&](const FSCImportedClip& C) { return !C.Bindings.IsEmpty() && C.Id.ToString().Equals(Part, ESearchCase::IgnoreCase); });
-    return Exact != INDEX_NONE ? Exact
-                               : Clips.IndexOfByPredicate([&](const FSCImportedClip& C) { return !C.Bindings.IsEmpty() && C.Id.ToString().Contains(Part); });
+    if (Exact != INDEX_NONE) return Exact;
+    int32 Match = INDEX_NONE;
+    for (int32 Index = 0; Index < Clips.Num(); ++Index)
+    {
+        const auto& Clip = Clips[Index];
+        if (Clip.Bindings.IsEmpty() || (!Clip.Id.ToString().Contains(Part) &&
+            (Clip.ReceiverPorts.IsEmpty() || !Clip.DisplayName.Contains(Part)))) continue;
+        if (Match == INDEX_NONE) Match = Index;
+        else if (!Clip.ReceiverPorts.IsEmpty() || !Clips[Match].ReceiverPorts.IsEmpty()) return INDEX_NONE;
+    }
+    return Match;
 }
 
 FAutoConsoleCommandWithWorldAndArgs GSCVehicleSpawn(
@@ -1078,7 +1087,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCVehicleClips(
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCVehicleClip(
     TEXT("sc.Vehicle.Clip"),
-    TEXT("sc.Vehicle.Clip <index> <clip id|id part> [speed]: play a clip on one vehicle instance (every rig it binds; speed < 0 plays it back)"),
+    TEXT("sc.Vehicle.Clip <index> <clip id|id part|item label> [speed]: play a clip on its receiving rigs (speed < 0 plays it back)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         USCViewerSubsystem* Viewer;
         FSCVehicleInstances* Set = InstanceSet(World, Viewer);
