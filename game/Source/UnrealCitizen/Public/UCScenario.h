@@ -202,8 +202,9 @@ struct UNREALCITIZEN_API FUCPrepared
      *  70: WP-I1 door pads keep the links, states and state renders' buttons of their light buttons (DoorPanelLocks,
      *      FSCPanelAim::States).
      *  71: WP-P3 a vehicle saves the volumes that its moving parts add to its physics grid; they are no colliders any more.
-     *  72: WP-L3 prepared environments save the authored far camera fade on local lights. */
-    static constexpr int32 StampFormat = 72;
+     *  72: WP-L3 prepared environments save the authored far camera fade on local lights.
+     *  73: WP-P6 saved ladders step off at a middle deck and end a climb at the highest one. */
+    static constexpr int32 StampFormat = 73;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,

@@ -288,6 +288,8 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     Ladder.Data.Height = 3.5f;
     Ladder.Data.Top.RemountDelay = 0.75f;
     Ladder.Data.TopExits = FIntVector(1, 0, 1);
+    Ladder.Data.bEndsAtHighestDeck = true;
+    Ladder.Data.MidEntries.Add({TEXT("Left"), 17, 1.15f, 0.2f, 55.f, 45.f});
     Ladder.Data.Actions.Add(TEXT("ClimbUp"), {TEXT("ladder_climb_up"), 1.2f, 0.2f, 0.f});
     V->LadderAnchors.Add(Ladder);
     FSCUsableTarget Usable;
@@ -352,6 +354,10 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
              Loaded->LadderAnchors.Num() == 1 && LoadedLadder && Loaded->LadderAnchors[0].Anchor.Get() == LoadedLadder &&
                  Loaded->LadderAnchors[0].Data.Height == 3.5f && Loaded->LadderAnchors[0].Data.Top.RemountDelay == 0.75f &&
                  Loaded->LadderAnchors[0].Data.TopExits == FIntVector(1, 0, 1) && Loaded->LadderAnchors[0].Data.Actions.Contains(TEXT("ClimbUp")));
+    TestTrue(TEXT("the ladder's middle decks, and that a climb ends at the highest"),
+             Loaded->LadderAnchors.Num() == 1 && Loaded->LadderAnchors[0].Data.bEndsAtHighestDeck &&
+                 Loaded->LadderAnchors[0].Data.MidEntries.Num() == 1 && Loaded->LadderAnchors[0].Data.MidEntries[0].Direction == TEXT("Left") &&
+                 Loaded->LadderAnchors[0].Data.MidEntries[0].Rung == 17 && Loaded->LadderAnchors[0].Data.MidEntries[0].ApproachAngle == 55.f);
     const FSCUsableTarget* LoadedUsable = LoadedBed ? Loaded->UsableTargets.Find(LoadedBed) : nullptr;
     TestTrue(TEXT("the usable on the loaded anchor"), LoadedUsable && LoadedUsable->Points.Num() == 1 && LoadedUsable->Points[0].RadiusCm == 120 &&
                                                          LoadedUsable->Points[0].Options.Num() == 1 && LoadedUsable->Points[0].Options[0].bPrimary);

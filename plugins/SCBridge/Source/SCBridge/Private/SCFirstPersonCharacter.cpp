@@ -1129,7 +1129,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Ladder && Ladder->OwnsMovement())
     {
         P.Key = TEXT("ladder:active");
-        Add(Ladder->HasStandingApproach() ? TEXT("Return to approach") : TEXT("Let go"));
+        if (const FString Offer = Ladder->ActivePrompt(*this); !Offer.IsEmpty()) Add(Offer);
         P.Hint = TEXT("W / S: Climb");
         return P;
     }
@@ -1276,6 +1276,15 @@ const FSCUsableTarget* ASCFirstPersonCharacter::AimedUsable(int32* OutPoint, con
 const FSCLiftPoint* ASCFirstPersonCharacter::AimedLiftPoint() const
 {
     return Vehicle ? Vehicle->FindLiftPoint(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, Body ? Body->GetKit() : nullptr) : nullptr;
+}
+bool ASCFirstPersonCharacter::AimsAtInteraction() const
+{
+    if (AimedUsable()) return true;
+    const FSCLiftPoint* Call = AimedLiftPoint();
+    if (Call && Call->ViewAngleLimit > 0 && Call->ViewAngleLimit < 180) return true;
+    FSCInteractionPick Pick;
+    return Vehicle && Vehicle->FindInteraction(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, &Pick) != INDEX_NONE &&
+        Pick.Via != TEXT("nearest");
 }
 void ASCFirstPersonCharacter::UpdatePanelHover()
 {
