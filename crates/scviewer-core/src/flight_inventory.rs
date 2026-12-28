@@ -428,9 +428,7 @@ pub const THRUSTER: RecordType = RecordType {
         e("gimbal.yawAxis.accel", C, NN, "Single", "deg/s²"),
         e("gimbal.yawAxis.jointName", X, "—", "String", "a geometry joint name; the pack has no joints"),
         e("gimbal.yawAxis.animation", X, "—", "String", "an animation name (presentation)"),
-        // Settled in PR 2 from the record schema (LIVE 4.10.201.48085): an array of ThrusterGimbalState, whose
-        // members (`interactionState` ~SInteractionState, `gimbalParams` ThrusterGimbal) are not walked.
-        e("gimbalInteractionStateOverrides", Z, "—", "[ThrusterGimbalState]", "empty (all three ships' thrusters); not walked"),
+        e("gimbalInteractionStateOverrides", X, "—", "[ThrusterGimbalState]", "each override is keyed to a vehicle interaction state, outside the reference flight model"),
         e("thrusterAnimDriver", X, "—", "enum EThrusterAnimDriver", "presentation"),
         e("nozzleAnimation", X, "—", "String", "presentation"),
         e("automateBackwashSize", X, "—", "Boolean", "the exhaust's effect on the surroundings"),

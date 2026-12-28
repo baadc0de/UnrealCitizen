@@ -875,7 +875,7 @@ The `rotating` case's update for the new link rule stays in PR 1 (§8).
 - **Unused fields:** C leaves round-trip bit for bit, including −0.0 and a subnormal. Changing one C leaf changes the
   section digest but no rules outcome: the reference model's corpus is unchanged under it.
 - **Malformed input at extraction:** a missing leaf; an unclassified leaf in a synthetic schema; a non-finite source
-  float; an unknown enumeration value; a nonzero `modifiers` reference; a non-empty `gimbalInteractionStateOverrides`;
+  float; an unknown enumeration value; a nonzero `modifiers` reference;
   a curve of 64 points; an unresolved reference.
 - **Malformed input at decode:** NaN and infinity bits; a negative `NonNeg` value; a flag of 2; an enumeration code at
   the table's length; a curve count of 64; a truncated extension; invalid UTF-8.
@@ -1833,7 +1833,7 @@ the record schema both ways.
 | `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `angleMin`, `angleMax` | C | `Scalar(Signed)` | deg, about the axis the field names (its frame not established) |
 | `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `speed`, `accel` | C | `Scalar(NN)` | deg/s; deg/s² |
 | `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `jointName`, `animation` | X | — | geometry joint and animation names; the pack has no joints, and the gimbal's frame is not established |
-| `gimbalInteractionStateOverrides` | Z | — | must be empty (all three ships' thrusters); its element type is not classified, so a non-empty one is an extraction error until it is. Terminal: the declared type checked is `[ThrusterGimbalState]` (settled by PR 2 from the record schema: its members are `interactionState`, a weak pointer to `SInteractionState`, and `gimbalParams`, a `ThrusterGimbal`); the element type is not walked |
+| `gimbalInteractionStateOverrides` | X | — | `[ThrusterGimbalState]` entries pair a vehicle interaction state with a gimbal profile. The reference model uses the authored port axes and does not model these state transitions |
 | `thrusterAnimDriver`, `nozzleAnimation` | X | — | presentation |
 | `automateBackwashSize`, `toggleThrusterBackwash`, `thrusterBackwashAfterburnerMultiplier`, `thrusterBackwashMaxDensity`, `thrusterBackwashMaxResistance`, `thrusterBackwashMaxSpeed`, `thrusterBackwashSize` | X | — | the exhaust's effect on the surroundings, not the ship's motion |
 | `signatureEmitterParams.activeSignature`, `.fullDecayTime` | X | — | detection signatures, not motion |

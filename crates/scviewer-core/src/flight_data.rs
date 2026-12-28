@@ -6,9 +6,9 @@
 //!
 //! Flight schema 2 (WP-F5 §5.2): every other leaf the client's flight model reads from the controller, its aero
 //! surfaces, fitted thrusters and afterburner capacitor records, as `f32` bits ([`JsonSource`] under
-//! `uc_pack::flight::ext`'s paths). Thruster fuel burn authored in micro units is converted to standard units. The Z rows are checked here and not stored: `modifiers` and
-//! `modifiersLegacy` must be the zero reference, each thruster's `gimbalInteractionStateOverrides` empty
-//! (`flight_inventory.rs`).
+//! `uc_pack::flight::ext`'s paths). Thruster fuel burn authored in micro units is converted to standard units.
+//! `modifiers` and `modifiersLegacy` must be zero references. Interaction-state gimbal overrides are outside the
+//! reference model, which uses the authored port axes (`flight_inventory.rs`).
 use crate::Session;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value as J;
@@ -124,13 +124,6 @@ fn zero_reference(v: &J, path: &str, ctx: &str) -> Result<()> {
     }
     Ok(())
 }
-fn empty_array(v: &J, path: &str, ctx: &str) -> Result<()> {
-    let a = at(v, path, ctx)?.as_array().with_context(|| format!("{ctx}: {path} is not a list"))?;
-    if !a.is_empty() {
-        bail!("{ctx}: {path} holds {} elements; its element type is not classified (WP-F5 §5.2, Z)", a.len());
-    }
-    Ok(())
-}
 
 /// Flight schema 2's extension from the controller's `IFCSParams`, its aero surfaces in schema 1's order and the fitted
 /// thrusters' `SCItemThrusterParams` in schema 1's order. Exposed for the writer's synthetic tests.
@@ -164,7 +157,6 @@ pub fn extension<R: Records>(records: &R, ifcs: &J, thrusters: &[J], ctx: &str) 
         .enumerate()
         .map(|(i, t)| {
             let tctx = format!("{ctx}: thruster {i}");
-            empty_array(t, "gimbalInteractionStateOverrides", &tctx)?;
             let mut source = JsonSource::new(records, t.clone(), tctx);
             if let Some(fuel) = source.root.get_mut("fuelBurnRatePer10KNewtonRN").filter(|fuel| fuel["__type"] == "SMicroResourceUnit") {
                 let micro = fuel["microResourceUnits"].as_i64()
