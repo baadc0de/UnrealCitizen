@@ -17,6 +17,9 @@ like and is a fine reference for UnrealCitizen's generator. **It is not used dir
 the material and ecosystem chain (the `PlanetTerrain` material, the 16 `.eco` ecosystems, ground layers, object
 presets), so the remaining scope below starts from it.
 
+**Second pass** (2026-12-28): the scope below, answered in [`docs/pu/planet-materials.md`](../pu/planet-materials.md) with
+one biome of Hurston, `savanna_dry_trees_01`; `starbreaker planet list` and `planet export` are its tools.
+
 ## Inputs
 
 - `vendor/StarBreaker/crates/starbreaker-3d/src/socpak.rs`: `PlanetAreaEntity` (`:1417`) is on the non-visual skip list
