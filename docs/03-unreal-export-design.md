@@ -148,6 +148,29 @@ from the component's `affectsObjects` flag. Numeric importance and boolean GI
 spellings remain supported. Missing importance is null; standalone SOC parsing
 without DataCore keeps the name with a null index until interior assembly.
 
+### Interior projectors (WP-L4)
+
+`interiors[].projectors[]` supplies the proved cube and the projected material sidecar.
+The importer applies the authored pose, source-to-container transform and interior attachment in that order.
+The interior's parent and helper carry the decal when they move. The projector record has no link to an individual receiving part.
+The live import reveals decals with the vehicle's other scene components.
+Prepared levels save the decal components with constant material instances.
+
+The DBuffer draws Over with the record's depth and receiver-normal angle falloff. The path tracer uses depth
+falloff because the decal callable cannot read the receiving normal. A lip or back face inside the box can pick up the
+stain in that view, as the diagonal trim below the C2 hose does. Channels with equal blend weights share a pass. Unreal also applies its screen-size and box-edge fades. WOR-1078 supplies instance opacity 1 and
+source order for overlaps. The importer refuses unsupported material permutations and outdoor-only or static-excluding
+receiver filters. A receiver inside the cube is eligible
+when it writes opaque depth and accepts Unreal decals. The package carries no vis-area membership and the interior
+import has no terrain receiver. DBuffer reflectance uses Unreal's dielectric specular range. Roughness, specular and
+metallic share one coverage. The receiver's per-pixel metallic is unavailable to the decal in both renderers. Import
+samples the receiving material along the box centreline, keeping its uniform metallic or estimating it from an
+untextured specular tint using Unreal's legacy conversion. This value is saved with the decal and an explicit
+Substrate metallic correction carries it into the DBuffer. Mixed, textured, uncollidable and moving receivers can
+differ from the estimate. Unresolved receivers use dielectric metallic.
+Projected DDNA maps green to the projector's U axis and red to V in Unreal's reversed V basis.
+The normal sampler sees green negated by the texture upload, so the projected master reads `(-G, R, B)` from the sample.
+
 ## Nanite / Lumen rules
 
 - Opaque and Masked → Nanite static meshes. Translucent (Glass) and MeshDecal →

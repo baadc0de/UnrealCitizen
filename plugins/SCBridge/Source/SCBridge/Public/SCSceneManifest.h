@@ -269,6 +269,13 @@ struct SCBRIDGE_API FSCProximitySensor
     float ExitDelay = 0;
     TArray<FString> Links; // entity ids of the doors it drives, in the same container
 };
+/** A proved projector cube, in the container's placement frame (CryEngine metres). */
+struct FSCProjectedDecal
+{
+    FMatrix LocalMatrix = FMatrix::Identity;
+    double HalfExtentM = 0;
+    FString MaterialSidecar;
+};
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCInterior
 {
@@ -280,6 +287,7 @@ struct SCBRIDGE_API FSCInterior
     /** WP-A1: `audio_spots[]` / `audio_areas[]` objects verbatim (container-local CryEngine metres); read by FSCAudioScene. */
     TArray<FString> AudioSpotJson, AudioAreaJson;
     UPROPERTY(BlueprintReadOnly) TArray<FSCSceneInstance> Placements;
+    TArray<FSCProjectedDecal> Projectors;
     TArray<FSCProximitySensor> ProximitySensors;
     /** WP-P5: geometry-less interactive entities (`entities[]`) and lift carriages (`lifts[]`). */
     TArray<FSCInteriorEntity> Entities;
@@ -293,6 +301,7 @@ struct SCBRIDGE_API FSCSubmaterial
     UPROPERTY(BlueprintReadOnly) int32 SourceIndex = 0; // Authored material index can be sparse.
     UPROPERTY(BlueprintReadOnly) FString Name;
     UPROPERTY(BlueprintReadOnly) FString ShaderFamily;
+    FName FootSurface;
     UPROPERTY(BlueprintReadOnly) bool bBlended = false;
     // Lossless metadata for WP-U2, including texture roles and authored parameters.
     UPROPERTY(BlueprintReadOnly) FString Json;
@@ -303,9 +312,17 @@ struct SCBRIDGE_API FSCMaterialSet
     GENERATED_BODY()
     UPROPERTY(BlueprintReadOnly) FString Path;
     UPROPERTY(BlueprintReadOnly) TArray<FSCSubmaterial> Submaterials;
+    TArray<FName> CollisionSurfaces; // CryPhysics indices, including materials removed from the render mesh.
+    FName SingleCollisionSurface; // A non-multi-material applies to every authored index.
     UPROPERTY(BlueprintReadOnly) FString ContentHash;
     /** Palette id named by the .mtl's authored `DefaultPalette` attribute; empty when the set authors none. */
     UPROPERTY(BlueprintReadOnly) FString DefaultPaletteId;
+
+    FName CollisionSurface(int32 SourceSlot) const
+    {
+        if (SourceSlot < 0) return NAME_None;
+        return CollisionSurfaces.IsValidIndex(SourceSlot) ? CollisionSurfaces[SourceSlot] : SingleCollisionSurface;
+    }
 };
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCPalette
