@@ -180,6 +180,22 @@ bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, con
                 if (!Literal.StartsWith(TEXT("@"))) Binding.DoorLabel = Literal;
             }
         }
+        // Cache format 39: a render's clickable nodes.
+        auto ReadButtons = [](const FReaderObject& Object, TArray<FSCUiButton>& Out) {
+            for (const auto& BV : ReaderArray(Object, TEXT("buttons")))
+            {
+                const FReaderObject BO = BV && BV->Type == EJson::Object ? BV->AsObject() : nullptr;
+                const TArray<TSharedPtr<FJsonValue>>& R = ReaderArray(BO, TEXT("rect_px"));
+                if (!BO || R.Num() != 4) continue;
+                FSCUiButton Button;
+                Button.Node = String(BO, TEXT("node"));
+                Button.Interaction = FName(*String(BO, TEXT("interaction")));
+                Button.Label = String(BO, TEXT("label"));
+                const FVector2D Min(R[0]->AsNumber(), R[1]->AsNumber());
+                Button.RectPx = FBox2D(Min, Min + FVector2D(R[2]->AsNumber(), R[3]->AsNumber()));
+                if (!Button.Interaction.IsNone() && Button.RectPx.GetArea() > 0) Out.Add(MoveTemp(Button));
+            }
+        };
         // WP-I1 I1-3: the owner's other states, each with its render; cache format 39 adds `states[]` (one pin for a
         // single-state render, two for a combined one: a combined render has no state_type / state of its own).
         for (const auto& S : ReaderArray(B, TEXT("state_images")))
@@ -198,6 +214,8 @@ bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, con
             if (Image.States.IsEmpty() || (Image.States.Num() == 1 && (Image.StateType.IsEmpty() || Image.State.IsEmpty())) ||
                 !FSCPackageSource::Normalize(String(SI, TEXT("generated_image_path")), Image.ImagePath) || Image.ImagePath.IsEmpty())
                 continue;
+            Image.bOwnButtons = SI->HasField(TEXT("buttons"));
+            ReadButtons(SI, Image.Buttons);
             Binding.StateImages.Add(MoveTemp(Image));
         }
         // Cache format 43 (WP-I1-4): the renders with the cursor on a button.
@@ -216,22 +234,10 @@ bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, con
                 continue;
             Binding.HoverImages.Add(MoveTemp(Image));
         }
-        // Cache format 39: the render's clickable nodes and the owner's state machine.
+        // Cache format 39: the default render's clickable nodes and the owner's state machine.
         const TArray<TSharedPtr<FJsonValue>>& Size = ReaderArray(B, TEXT("image_size_px"));
         if (Size.Num() == 2) Binding.ImageSizePx = FVector2D(Size[0]->AsNumber(), Size[1]->AsNumber());
-        for (const auto& BV : ReaderArray(B, TEXT("buttons")))
-        {
-            const FReaderObject BO = BV && BV->Type == EJson::Object ? BV->AsObject() : nullptr;
-            const TArray<TSharedPtr<FJsonValue>>& R = ReaderArray(BO, TEXT("rect_px"));
-            if (!BO || R.Num() != 4) continue;
-            FSCUiButton Button;
-            Button.Node = String(BO, TEXT("node"));
-            Button.Interaction = FName(*String(BO, TEXT("interaction")));
-            Button.Label = String(BO, TEXT("label"));
-            const FVector2D Min(R[0]->AsNumber(), R[1]->AsNumber());
-            Button.RectPx = FBox2D(Min, Min + FVector2D(R[2]->AsNumber(), R[3]->AsNumber()));
-            if (!Button.Interaction.IsNone() && Button.RectPx.GetArea() > 0) Binding.Buttons.Add(MoveTemp(Button));
-        }
+        ReadButtons(B, Binding.Buttons);
         for (const auto& TV : ReaderArray(B, TEXT("state_types")))
         {
             const FReaderObject TO = TV && TV->Type == EJson::Object ? TV->AsObject() : nullptr;

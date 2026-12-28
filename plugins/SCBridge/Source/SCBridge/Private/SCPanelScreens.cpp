@@ -1,7 +1,8 @@
 // WP-I1 I1-3: operating-panel screen faces follow their owner's state (ASCVehicle::ScreenFaces).
 // A door pad's face shows the exporter's render of the pad's DoorOpenState for its door (the pad's state machine mirrors
-// the door in the game): opening / closing while the door's fragment plays, opened / closed at rest. States the viewer
-// does not model (lock, power, override) are shown with a pinned state (sc.Screens.States).
+// the door in the game): opening / closing while the door's fragment plays, opened / closed at rest; locked while the door
+// is, and the light state of the group the pad switches (SCLightControl.cpp). States the viewer does not model (power,
+// override) are shown with a pinned state (sc.Screens.States).
 // WP-I1-4: under the crosshair a face shows the exporter's render of that state with the cursor on the button aimed at
 // (`hover_images[]`: the game's hover look); AimPanelButton finds the button, SetPanelHover shows it.
 #include "SCVehicle.h"
@@ -41,11 +42,22 @@ int32 ASCVehicle::RefreshPanelScreens()
                 const int32 Door = DoorForRig(Rig);
                 const bool bMoving = Playback.ContainsByPredicate([&](const FSCClipPlayback& P) { return IsLayerMovingOnRig(P, Rig, Door); });
                 Key = DoorOpenStateKey(IsRigOpen(Rig), bMoving);
-                if (IsDoorLocked(Door))
+                // Its other states now, before the door's: locked, then what its light group set. An image pins one state or
+                // two (FSCUiStateImage): the pair of the first states that has one, else the first state that has one.
+                TArray<FString, TInlineAllocator<4>> Now;
+                if (IsDoorLocked(Door)) Now.Add(TEXT("DoorLockState.DoorLocked"));
+                if (const FSCFloorPanel* Pad = DoorPanelLocks.FindByPredicate([&](const FSCFloorPanel& P) { return P.Face == Index; }))
+                    for (const FSCUiStateType& T : Pad->StateTypes)
+                        if (const FString* S = Pad->UiState.Find(T.Name); S && *S != T.DefaultState) Now.Add(T.Name + TEXT(".") + *S);
+                if (!Now.IsEmpty())
                 {
-                    const FString Lock = TEXT("DoorLockState.DoorLocked");
-                    const FString Combined = Lock + TEXT("+") + Key;
-                    Key = Face.States.Contains(Combined) ? Combined : Lock;
+                    Now.Add(Key);
+                    Key.Reset();
+                    for (int32 A = 0; A < Now.Num() && Key.IsEmpty(); ++A)
+                        for (int32 B = A + 1; B < Now.Num() && Key.IsEmpty(); ++B)
+                            if (const FString Pair = Now[A] < Now[B] ? Now[A] + TEXT("+") + Now[B] : Now[B] + TEXT("+") + Now[A]; Face.States.Contains(Pair)) Key = Pair;
+                    for (int32 A = 0; A < Now.Num() && Key.IsEmpty(); ++A)
+                        if (Face.States.Contains(Now[A])) Key = Now[A];
                 }
             }
         }
@@ -69,10 +81,18 @@ int32 ASCVehicle::RefreshPanelScreens()
     return Swapped;
 }
 
-bool ASCVehicle::AimPanelButton(FVector Eye, FVector Direction, float Reach, const AActor* Ignore, int32& OutAim, FString& OutNode) const
+const TArray<FSCUiButton>& FSCPanelAim::ButtonsOf(const FString& Shown) const
+{
+    for (const FSCUiStateImage& S : States)
+        if (const FString Key = S.Key(); Shown == Key || Shown.StartsWith(Key + TEXT("|"))) return S.Buttons;
+    return Buttons;
+}
+
+bool ASCVehicle::AimPanelButton(FVector Eye, FVector Direction, float Reach, const AActor* Ignore, int32& OutAim, FString& OutNode, FName* OutInteraction) const
 {
     OutAim = INDEX_NONE;
     OutNode.Reset();
+    if (OutInteraction) *OutInteraction = NAME_None;
     const FVector Dir = Direction.GetSafeNormal();
     double Best = UE_BIG_NUMBER;
     FVector BestPoint;
@@ -114,8 +134,10 @@ bool ASCVehicle::AimPanelButton(FVector Eye, FVector Direction, float Reach, con
     }
     const FSCPanelAim& A = PanelAims[OutAim];
     const FVector2D P = FVector2D(BestUV.X, BestUV.Y) - A.UVBase;
-    const FSCUiButton* Under = A.Buttons.FindByPredicate([&](const FSCUiButton& B) { return B.RectPx.IsInsideOrOn(P); });
+    const TArray<FSCUiButton>& Buttons = A.ButtonsOf(ScreenFaces.IsValidIndex(A.Face) ? ScreenFaces[A.Face].Shown : FString());
+    const FSCUiButton* Under = Buttons.FindByPredicate([&](const FSCUiButton& B) { return B.RectPx.IsInsideOrOn(P); });
     OutNode = Under ? Under->Node : A.Fallback;
+    if (OutInteraction && Under) *OutInteraction = Under->Interaction;
     return true;
 }
 
@@ -123,7 +145,8 @@ bool ASCVehicle::PanelButtonWorldPoint(int32 Aim, const FString& Node, FVector& 
 {
     if (!PanelAims.IsValidIndex(Aim)) return false;
     const FSCPanelAim& A = PanelAims[Aim];
-    const FSCUiButton* B = A.Buttons.FindByPredicate([&](const FSCUiButton& X) { return X.Node == Node; });
+    const TArray<FSCUiButton>& Buttons = A.ButtonsOf(ScreenFaces.IsValidIndex(A.Face) ? ScreenFaces[A.Face].Shown : FString());
+    const FSCUiButton* B = Buttons.FindByPredicate([&](const FSCUiButton& X) { return X.Node == Node; });
     if (!B || !A.Component.IsValid()) return false;
     const FVector2D Centre = A.UVBase + B->RectPx.GetCenter();
     Out = A.Frame().TransformPosition(A.Geometry.PointAt(A.Geometry.ContentFromUV(FVector2f(float(Centre.X), float(Centre.Y)))));

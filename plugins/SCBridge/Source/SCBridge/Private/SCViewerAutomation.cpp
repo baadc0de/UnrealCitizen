@@ -388,7 +388,13 @@ void FSCViewerAutomation::RegisterFirstPersonCommands()
                 const FVector Centre = Ship.InverseTransformPosition(T.TransformPosition(A.Geometry.PointAt(FVector2D(0.5, 0.5))));
                 const FVector Normal = Ship.InverseTransformVectorNoScale(T.TransformVectorNoScale(A.Geometry.Normal));
                 TArray<FString> Buttons;
-                for (const FSCUiButton& B : A.Buttons) Buttons.Add(B.Node + TEXT(":") + B.Interaction.ToString());
+                for (const FSCUiButton& B : A.ButtonsOf(V->ScreenFaces.IsValidIndex(A.Face) ? V->ScreenFaces[A.Face].Shown : FString()))
+                {
+                    FVector At = FVector::ZeroVector;
+                    V->PanelButtonWorldPoint(I, B.Node, At);
+                    At = Ship.InverseTransformPosition(At);
+                    Buttons.Add(FString::Printf(TEXT("%s:%s@%.1f/%.1f/%.1f"), *B.Node, *B.Interaction.ToString(), At.X, At.Y, At.Z));
+                }
                 UE_LOG(LogSCViewerAutomation, Display, TEXT("PANEL_AIM index=%d face=%d centre=%s normal=%s reach_cm=%.0f fallback=%s hovered=%s buttons=%s"), I, A.Face,
                        *Centre.ToCompactString(), *Normal.ToCompactString(), A.Reach, A.Fallback.IsEmpty() ? TEXT("-") : *A.Fallback,
                        V->ScreenFaces.IsValidIndex(A.Face) && !V->ScreenFaces[A.Face].Hovered.IsEmpty() ? *V->ScreenFaces[A.Face].Hovered : TEXT("-"),

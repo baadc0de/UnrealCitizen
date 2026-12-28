@@ -380,6 +380,16 @@ int32 ASCVehicle::FindInteraction(FVector Eye, FVector Direction, float Reach, c
                     Out.Via = TEXT("panel");
                     Out.Reach = PadReach;
                     Out.bLockControl = AimDoorPanelLock(C, Eye, Direction, PadReach, IsDoorLocked(Index));
+                    // Another button of the pad's face: neither the door's (its Fallback) nor the lock's.
+                    int32 Aim = INDEX_NONE;
+                    FString Node;
+                    FName Button;
+                    if (!Out.bLockControl && AimPanelButton(Eye, Direction, PadReach, Ignore, Aim, Node, &Button) && !Button.IsNone() &&
+                        Node != PanelAims[Aim].Fallback && Button != FName(TEXT("LockDoor")) && Button != FName(TEXT("UnlockDoor")))
+                    {
+                        Out.Pad = DoorPanelLocks.IndexOfByPredicate([&](const FSCFloorPanel& P) { return P.Anchor.Get() == C && P.Face == PanelAims[Aim].Face; });
+                        if (Out.Pad != INDEX_NONE) Out.PadButton = Button;
+                    }
                     return Index;
                 }
             }

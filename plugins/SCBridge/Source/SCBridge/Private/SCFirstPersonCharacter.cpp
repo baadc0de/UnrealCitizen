@@ -718,6 +718,7 @@ bool ASCFirstPersonCharacter::Interact()
     // The door interaction (a pad, the rig under the crosshair, or the nearest driven joint), logged with how it was found.
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, &Pick);
+    if (!Pick.PadButton.IsNone()) return Vehicle->PressDoorPadButton(Pick.Pad, Pick.PadButton) > 0; // a light button on the door's pad
     const bool bOpen = Vehicle->IsDoorOpen(Door);
     const ESCShipDoorAction Action = Pick.bLockControl
         ? (Vehicle->IsDoorLocked(Door) ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
@@ -1173,6 +1174,20 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(Eye, View, InteractReach, this, &Pick);
     if (Door == INDEX_NONE) return P;
+    int32 Aim = INDEX_NONE;
+    FString Node;
+    FVector Button;
+    const bool bButton = Vehicle->AimPanelButton(Eye, View, InteractReach, this, Aim, Node) && Vehicle->PanelButtonWorldPoint(Aim, Node, Button);
+    if (!Pick.PadButton.IsNone())
+    {
+        FString Why;
+        const FString Label = Vehicle->DoorPadButtonLabel(Pick.Pad, Pick.PadButton, Why);
+        P.Key = FString::Printf(TEXT("pad:%d:%s"), Pick.Pad, *Pick.PadButton.ToString());
+        P.Title = TEXT("Lights");
+        Add(Label, Why.IsEmpty(), Why);
+        Pin(bButton ? Button : AimPoint(InteractReach));
+        return P;
+    }
     const bool bOpen = Vehicle->IsDoorOpen(Door), bLocked = Vehicle->IsDoorLocked(Door);
     const ESCShipDoorAction Action = Pick.bLockControl
         ? (bLocked ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
@@ -1182,10 +1197,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     P.Title = Vehicle->ShipDoorLabel(Door); // the Ship Link's name for it (its label, else the door's display name)
     // A pad: the button E presses on its face; else the door's opening (as the Ship Link callouts place it); else where
     // the view meets the door.
-    int32 Aim = INDEX_NONE;
-    FString Node;
-    FVector Button;
-    if (Vehicle->AimPanelButton(Eye, View, InteractReach, this, Aim, Node) && Vehicle->PanelButtonWorldPoint(Aim, Node, Button)) Pin(Button);
+    if (bButton) Pin(Button);
     else if (Vehicle->ShipDoors.IsValidIndex(Door) && Vehicle->ShipDoors[Door].Aperture.IsValid)
         Pin(Vehicle->GetActorTransform().TransformPosition(Vehicle->ShipDoors[Door].Aperture.GetCenter()));
     else Pin(AimPoint(InteractReach));

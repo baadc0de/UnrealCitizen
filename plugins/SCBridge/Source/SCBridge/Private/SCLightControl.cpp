@@ -1,4 +1,5 @@
-// C2 fixes: light groups and the light-control panels that switch them (ControlPanel_Screen_LightControl).
+// C2 fixes: light groups and the panels that switch them: the light-control panels (ControlPanel_Screen_LightControl) and
+// the light buttons on door pads (WP-I1).
 //
 // Data chain (LIVE 4.10.2, cache format 39): a panel's row (`ui_bindings[].buttons[]`: the canvas node's onLeftClick names
 // the panel interaction, LightsOn / LightsLow / LightsAlarm) -> the panel's Sendable interaction and its LinkingTag
@@ -8,6 +9,9 @@
 // -> that state on every light of the group (`attachment.group_entity_id`; the light record's `<state>State` block).
 // The panel's own state machine takes the interaction (`state_types[].transitions`: LightSwitchState) and follows the
 // group (`state_types[].linked`: LightState from the group's state tag); its face shows the render of that state.
+// A door pad has the same chain: `DoorPanelLocks` keeps its links and states, its face is a screen face
+// (RefreshPanelScreens). A pad with light buttons but without a link to a group switches nothing, in the game too (the
+// outside pad of the C2's front hatch: its links name the hatch only).
 #include "SCVehicle.h"
 #include "SCGrants.h"
 #include "SCViewerSubsystem.h"
@@ -82,20 +86,55 @@ int32 ASCVehicle::DeliverLightGroupTag(int32 Group, const FString& LinkingTag, F
     // (/State/LightGroup/Emergency -> LightState.LightsAlarm). A reading of the tag tree: the group's own state tags are not
     // exported, the panels' `linked` tags are.
     const FString Linked = FString::Printf(TEXT("/State/%s/%s"), *TagFamily(LinkingTag), *I->LightState);
-    for (FSCFloorPanel& P : FloorPanels)
-        if (P.Kind == ESCPanelKind::Buttons && LightGroupsLinkedBy(P.Interior, P.Links).Contains(Group))
-            for (const FSCUiStateType& T : P.StateTypes)
-                for (const FSCUiLinkedState& L : T.Linked)
-                    if (L.Key == Linked) P.UiState.Add(T.Name, L.Value);
+    for (TArray<FSCFloorPanel>* Panels : {&FloorPanels, &DoorPanelLocks})
+        for (FSCFloorPanel& P : *Panels)
+            if (P.Kind == ESCPanelKind::Buttons && LightGroupsLinkedBy(P.Interior, P.Links).Contains(Group))
+                for (const FSCUiStateType& T : P.StateTypes)
+                    for (const FSCUiLinkedState& L : T.Linked)
+                        if (L.Key == Linked) P.UiState.Add(T.Name, L.Value);
     RefreshFloorPanels();
+    RefreshPanelScreens();
     return Changed;
 }
 
 int32 ASCVehicle::PressButtonPanel(int32 Panel, int32 Option)
 {
     if (!FloorPanels.IsValidIndex(Panel) || !FloorPanels[Panel].Layout.Options.IsValidIndex(Option)) return 0;
-    FSCFloorPanel& P = FloorPanels[Panel];
-    const FName Interaction = P.Layout.Options[Option].Interaction;
+    return PressPanelInteraction(FloorPanels[Panel], FloorPanels[Panel].Layout.Options[Option].Interaction);
+}
+
+int32 ASCVehicle::PressDoorPadButton(int32 Pad, FName Interaction)
+{
+    FString Refusal;
+    DoorPadButtonLabel(Pad, Interaction, Refusal); // greyed in the prompt
+    if (Refusal.IsEmpty()) return PressPanelInteraction(DoorPanelLocks[Pad], Interaction);
+    UE_LOG(LogSCLightControl, Display, TEXT("LIGHT_PANEL_PRESS pad=%d interaction=\"%s\" refused=\"%s\""), Pad, *Interaction.ToString(), *Refusal);
+    return 0;
+}
+
+FString ASCVehicle::DoorPadButtonLabel(int32 Pad, FName Interaction, FString& OutWhy) const
+{
+    OutWhy = TEXT("Not connected");
+    if (!DoorPanelLocks.IsValidIndex(Pad)) return Interaction.ToString();
+    const FSCFloorPanel& P = DoorPanelLocks[Pad];
+    FString Label = Interaction.ToString();
+    if (const FSCSendableInteraction* Send = P.Sendables.FindByPredicate([&](const FSCSendableInteraction& S) { return S.Name == Interaction; }); Send && !Send->LinkingTag.IsEmpty())
+        for (const int32 G : LightGroupsLinkedBy(P.Interior, P.Links))
+            if (const FSCLightGroupInteraction* I = LightGroups[G].Interactions.FindByPredicate([&](const FSCLightGroupInteraction& X) { return X.LinkingTag == Send->LinkingTag; }))
+            {
+                OutWhy.Reset();
+                Label = I->LightState;
+                break;
+            }
+    // A pad's light button is a glyph without a caption: the ship's light panels have one for the same interaction.
+    for (const FSCFloorPanel& Panel : FloorPanels)
+        if (Panel.Kind == ESCPanelKind::Buttons)
+            if (const FSCFloorPanelOption* O = Panel.Layout.Options.FindByPredicate([&](const FSCFloorPanelOption& X) { return X.Interaction == Interaction; })) return O->Label;
+    return Label;
+}
+
+int32 ASCVehicle::PressPanelInteraction(FSCFloorPanel& P, FName Interaction)
+{
     // 1. The panel's own state machine takes its interaction (LightsAlarm -> LightSwitchState.LightSwitchAlarm).
     bool bOwnState = false;
     for (const FSCUiStateType& T : P.StateTypes)
@@ -117,9 +156,11 @@ int32 ASCVehicle::PressButtonPanel(int32 Panel, int32 Option)
     for (const auto& [Type, State] : P.UiState) Shown.Add(Type + TEXT(".") + State);
     Shown.Sort();
     RefreshFloorPanels();
-    UE_LOG(LogSCLightControl, Display, TEXT("LIGHT_PANEL_PRESS panel=%d entity=%s option=%d interaction=\"%s\" tag=%s groups=%s group_state=%s lights_changed=%d panel_state=%s image=%s"),
-           Panel, *P.EntityId, Option, *Interaction.ToString(), Tag.IsEmpty() ? TEXT("-") : *Tag, Groups.IsEmpty() ? TEXT("-") : *FString::Join(Groups, TEXT(",")),
-           States.IsEmpty() ? TEXT("-") : *FString::Join(States, TEXT(",")), Changed, *FString::Join(Shown, TEXT(",")), *FPaths::GetBaseFilename(P.ImageForState()));
+    // A pad's face is a screen face: the state it shows.
+    const FString Image = ScreenFaces.IsValidIndex(P.Face) && P.DefaultImage.IsEmpty() ? ScreenFaces[P.Face].Shown : FPaths::GetBaseFilename(P.ImageForState());
+    UE_LOG(LogSCLightControl, Display, TEXT("LIGHT_PANEL_PRESS entity=%s interaction=\"%s\" tag=%s groups=%s group_state=%s lights_changed=%d panel_state=%s image=%s"),
+           *P.EntityId, *Interaction.ToString(), Tag.IsEmpty() ? TEXT("-") : *Tag, Groups.IsEmpty() ? TEXT("-") : *FString::Join(Groups, TEXT(",")),
+           States.IsEmpty() ? TEXT("-") : *FString::Join(States, TEXT(",")), Changed, *FString::Join(Shown, TEXT(",")), *Image);
     return Changed > 0 ? Changed : int32(bOwnState);
 }
 

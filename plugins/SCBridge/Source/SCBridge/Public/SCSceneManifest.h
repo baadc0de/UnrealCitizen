@@ -11,6 +11,17 @@
 #include "SCUsableRecords.h"
 #include "SCSceneManifest.generated.h"
 
+/** `ui_bindings[].buttons[]` (cache format 39): a clickable node of the default render, the owner interaction its
+ *  left click sends, and its rectangle in the generated image's pixels. */
+USTRUCT()
+struct FSCUiButton
+{
+    GENERATED_BODY()
+    UPROPERTY() FString Node;
+    UPROPERTY() FName Interaction;
+    UPROPERTY() FBox2D RectPx = FBox2D(ForceInit);
+    UPROPERTY() FString Label; // cache format 43: the button's caption ("Auxiliary"); "" without one
+};
 /** `ui_bindings[].state_images[]` (WP-I1 I1-3): the render of the UI owner in one other state of its interaction state
  *  machine (`StateType` / `State`: the game's names, `DoorOpenState` / `DoorOpened`). */
 USTRUCT()
@@ -23,6 +34,10 @@ struct SCBRIDGE_API FSCUiStateImage
      *  two for a combined one), sorted. */
     UPROPERTY() TArray<FString> States;
     UPROPERTY() FString ImagePath; // normalized package path
+    /** `state_images[].buttons`: the render's own buttons, when they are others than the default render's (a door pad shows
+     *  another light button while the lights are low). Not bOwnButtons: the default render's hold. */
+    UPROPERTY() TArray<FSCUiButton> Buttons;
+    UPROPERTY() bool bOwnButtons = false;
     /** "<StateType>.<State>" for a single-state render (the key a screen face's state images are held by); the sorted
      *  states joined with "+" for a combined one. */
     FString Key() const { return States.Num() > 1 ? FString::Join(States, TEXT("+")) : StateType + TEXT(".") + State; }
@@ -41,17 +56,6 @@ struct SCBRIDGE_API FSCUiHoverImage
     FString StateKey() const { return FString::Join(States, TEXT("+")); }
     /** The key a screen face holds its hover instances by (FSCScreenFace::Hovers). */
     static FString FaceKey(const FString& Node, const FString& StateKey) { return Node + TEXT("|") + StateKey; }
-};
-/** `ui_bindings[].buttons[]` (cache format 39): a clickable node of the default render, the owner interaction its
- *  left click sends, and its rectangle in the generated image's pixels. */
-USTRUCT()
-struct FSCUiButton
-{
-    GENERATED_BODY()
-    UPROPERTY() FString Node;
-    UPROPERTY() FName Interaction;
-    UPROPERTY() FBox2D RectPx = FBox2D(ForceInit);
-    UPROPERTY() FString Label; // cache format 43: the button's caption ("Auxiliary"); "" without one
 };
 /** One transition of a UI state type (FSCUiStateType::Transitions). */
 USTRUCT()

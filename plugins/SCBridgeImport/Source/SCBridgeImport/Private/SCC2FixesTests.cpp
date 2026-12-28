@@ -11,6 +11,9 @@
 //   node of the render picks it (nothing between nodes, nothing from behind), E switches the panel's light groups to the
 //   state the group's own interaction names, the panel's state machine takes the press and follows the group, and the face
 //   shows the render of that state.
+// - SCBridge.Panels.DoorPadLights: a door pad with a light shelf, pressed by a character: its light button switches the
+//   pad's light group and leaves the door, the door's button and the lock leave the lights, the pad shows the render of both
+//   states and that render's own buttons, and a pad without a link to a group offers its light button greyed.
 // - SCBridge.Lift.RiderPassesPath: a moving carriage carries the capsule on it (LiftRiddenBy), the leg's path obstacles are
 //   what it passes through (not the carriage, not a door, not the surface the leg ends on), and a character standing over
 //   a slab that reaches into the shaft rides the whole leg at a steady height on the carriage.
@@ -118,6 +121,55 @@ TSharedPtr<FJsonObject> ParseJson(const FString& Text)
     TSharedPtr<FJsonObject> O;
     FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), O);
     return O;
+}
+/** A light group "lg" of interior 0 that links "chip": what it receives (its linking tags) and the light state each ends in. */
+FSCLightGroup TestLightGroup()
+{
+    return {0, TEXT("lg"), TEXT("LG_Test"), {TEXT("chip")},
+            {{TEXT("Override Disabled"), FString(), TEXT("DisableOverride")},
+             {TEXT("Default Override"), TEXT("/Interaction/LightGroup/SetDefault"), TEXT("Default")},
+             {TEXT("Auxiliary Override"), TEXT("/Interaction/LightGroup/SetAuxiliary"), TEXT("Auxiliary")},
+             {TEXT("Emergency Override"), TEXT("/Interaction/LightGroup/SetEmergency"), TEXT("Emergency")}},
+            FString()};
+}
+/** A light of Group in interior 0 with the authored states of Json. */
+UPointLightComponent* AddGroupLight(ASCVehicle* V, const TCHAR* Group, const TCHAR* Json)
+{
+    auto* L = NewObject<UPointLightComponent>(V);
+    L->SetupAttachment(V->GetRootComponent());
+    L->RegisterComponent();
+    FSCImportedLightState S;
+    S.Component = L;
+    S.GroupEntityId = Group;
+    S.Interior = 0;
+    S.Json = ParseJson(Json);
+    FSCLights::AuthorStates(S); // as the import does
+    V->LightStates.Add(S);
+    return L;
+}
+/** The panels' light states: LightState follows the group, LightSwitchState the panel's own presses. */
+TArray<FSCUiStateType> TestLightStates()
+{
+    FSCUiStateType Light;
+    Light.Name = TEXT("LightState");
+    Light.DefaultState = TEXT("LightsOn");
+    Light.Linked = {{TEXT("/State/LightGroup/Default"), TEXT("LightsOn")}, {TEXT("/State/LightGroup/Auxiliary"), TEXT("LightsLow")},
+                    {TEXT("/State/LightGroup/Emergency"), TEXT("LightsAlarm")}};
+    FSCUiStateType Switch;
+    Switch.Name = TEXT("LightSwitchState");
+    Switch.DefaultState = TEXT("LightSwitchOn");
+    Switch.Transitions = {{FString(), TEXT("LightsOn"), TEXT("LightSwitchOn")}, {FString(), TEXT("LightsLow"), TEXT("LightSwitchLow")},
+                          {FString(), TEXT("LightsAlarm"), TEXT("LightSwitchAlarm")}};
+    return {Light, Switch};
+}
+FSCUiStateImage TestStateImage(const TCHAR* Path, std::initializer_list<const TCHAR*> Pins)
+{
+    FSCUiStateImage I;
+    I.ImagePath = Path;
+    for (const TCHAR* S : Pins) I.States.Add(S);
+    I.States.Sort();
+    if (I.States.Num() == 1) I.States[0].Split(TEXT("."), &I.StateType, &I.State);
+    return I;
 }
 } // namespace
 
@@ -409,55 +461,19 @@ bool FSCButtonPanelTest::RunTest(const FString&)
     auto Button = [](const TCHAR* Node, const TCHAR* I, double Y) { return FSCUiButton{Node, FName(I), FBox2D(FVector2D(89, Y), FVector2D(630, Y + 313))}; };
     F.Buttons = {Button(TEXT("OnLightsButton"), TEXT("LightsOn"), 117), Button(TEXT("AuxLightsButton"), TEXT("LightsLow"), 484),
                  Button(TEXT("EmergencyLightsButton"), TEXT("LightsAlarm"), 850)};
-    FSCUiStateType Light;
-    Light.Name = TEXT("LightState");
-    Light.DefaultState = TEXT("LightsOn");
-    Light.Linked = {{TEXT("/State/LightGroup/Default"), TEXT("LightsOn")}, {TEXT("/State/LightGroup/Auxiliary"), TEXT("LightsLow")},
-                    {TEXT("/State/LightGroup/Emergency"), TEXT("LightsAlarm")}};
-    FSCUiStateType Switch;
-    Switch.Name = TEXT("LightSwitchState");
-    Switch.DefaultState = TEXT("LightSwitchOn");
-    Switch.Transitions = {{FString(), TEXT("LightsOn"), TEXT("LightSwitchOn")}, {FString(), TEXT("LightsLow"), TEXT("LightSwitchLow")},
-                          {FString(), TEXT("LightsAlarm"), TEXT("LightSwitchAlarm")}};
-    F.StateTypes = {Light, Switch};
-    auto Image = [](const TCHAR* Path, std::initializer_list<const TCHAR*> Pins) {
-        FSCUiStateImage I;
-        I.ImagePath = Path;
-        for (const TCHAR* S : Pins) I.States.Add(S);
-        I.States.Sort();
-        return I;
-    };
-    F.StateImages = {Image(TEXT("alarm.png"), {TEXT("LightState.LightsAlarm")}), Image(TEXT("low.png"), {TEXT("LightSwitchState.LightSwitchLow")}),
-                     Image(TEXT("sw_alarm.png"), {TEXT("LightSwitchState.LightSwitchAlarm")}),
-                     Image(TEXT("emergency.png"), {TEXT("LightState.LightsAlarm"), TEXT("LightSwitchState.LightSwitchAlarm")})};
+    F.StateTypes = TestLightStates();
+    F.StateImages = {TestStateImage(TEXT("alarm.png"), {TEXT("LightState.LightsAlarm")}), TestStateImage(TEXT("low.png"), {TEXT("LightSwitchState.LightSwitchLow")}),
+                     TestStateImage(TEXT("sw_alarm.png"), {TEXT("LightSwitchState.LightSwitchAlarm")}),
+                     TestStateImage(TEXT("emergency.png"), {TEXT("LightState.LightsAlarm"), TEXT("LightSwitchState.LightSwitchAlarm")})};
     F.DefaultImage = TEXT("default.png");
     F.MakeMaterial = [V](UTexture*) -> UMaterialInterface* { return UMaterialInstanceDynamic::Create(UMaterial::GetDefaultMaterial(MD_Surface), V); };
     V->Interactions.At(0, TEXT("panel"));
-    // The group: what it receives (its linking tags and the light state each ends in), and its lights.
-    V->LightGroups.Add({0, TEXT("lg"), TEXT("LG_Test"), {TEXT("chip")},
-                        {{TEXT("Override Disabled"), FString(), TEXT("DisableOverride")},
-                         {TEXT("Default Override"), TEXT("/Interaction/LightGroup/SetDefault"), TEXT("Default")},
-                         {TEXT("Auxiliary Override"), TEXT("/Interaction/LightGroup/SetAuxiliary"), TEXT("Auxiliary")},
-                         {TEXT("Emergency Override"), TEXT("/Interaction/LightGroup/SetEmergency"), TEXT("Emergency")}},
-                        FString()});
-    auto AddLight = [&](const TCHAR* Group, const TCHAR* Json) {
-        auto* L = NewObject<UPointLightComponent>(V);
-        L->SetupAttachment(V->GetRootComponent());
-        L->RegisterComponent();
-        FSCImportedLightState S;
-        S.Component = L;
-        S.GroupEntityId = Group;
-        S.Interior = 0;
-        S.Json = ParseJson(Json);
-        FSCLights::AuthorStates(S); // as the import does
-        V->LightStates.Add(S);
-        return L;
-    };
-    UPointLightComponent* L1 = AddLight(TEXT("lg"), TEXT(R"({"color":[1,1,1],"states":{"defaultState":{"color":[1,1,1],"intensity_candela_proxy":100},
+    V->LightGroups.Add(TestLightGroup());
+    UPointLightComponent* L1 = AddGroupLight(V, TEXT("lg"), TEXT(R"({"color":[1,1,1],"states":{"defaultState":{"color":[1,1,1],"intensity_candela_proxy":100},
         "auxiliaryState":{"color":[1,1,1],"intensity_candela_proxy":40},"emergencyState":{"color":[1,0.1,0.1],"intensity_candela_proxy":25}}})"));
-    UPointLightComponent* L2 = AddLight(TEXT("lg"), TEXT(R"({"color":[1,1,1],"states":{"defaultState":{"color":[1,1,1],"intensity_candela_proxy":80},
+    UPointLightComponent* L2 = AddGroupLight(V, TEXT("lg"), TEXT(R"({"color":[1,1,1],"states":{"defaultState":{"color":[1,1,1],"intensity_candela_proxy":80},
         "emergencyState":{"color":[1,0,0],"intensity_candela_proxy":10}}})"));
-    UPointLightComponent* Other = AddLight(TEXT("other"), TEXT(R"({"states":{"defaultState":{"intensity_candela_proxy":70},"emergencyState":{"intensity_candela_proxy":1}}})"));
+    UPointLightComponent* Other = AddGroupLight(V, TEXT("other"), TEXT(R"({"states":{"defaultState":{"intensity_candela_proxy":70},"emergencyState":{"intensity_candela_proxy":1}}})"));
     for (UPointLightComponent* L : {L1, L2, Other}) L->SetIntensity(50);
     TArray<FSCButtonFace> Faces = {F};
     V->BuildButtonPanels(Faces, [](const FString&) -> UTexture2D* { return nullptr; });
@@ -508,6 +524,162 @@ bool FSCButtonPanelTest::RunTest(const FString&)
     V->DeliverLightGroupTag(0, TEXT("/Interaction/LightGroup/SetEmergency"));
     TestEqual(TEXT("a panel follows its group however it changed"), V->FloorPanels[0].UiState.FindRef(TEXT("LightState")), FString(TEXT("LightsAlarm")));
     TestEqual(TEXT("its own switch state stays"), V->FloorPanels[0].UiState.FindRef(TEXT("LightSwitchState")), FString(TEXT("LightSwitchOn")));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorPadLightsTest, "SCBridge.Panels.DoorPadLights", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCDoorPadLightsTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    World->InitializeActorsForPlay(FURL());
+    World->BeginPlay();
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* V = World->SpawnActor<ASCVehicle>();
+    V->ClipCatalog = NewObject<USCClipCatalog>(V);
+    USCRigComponent* Rig = AddRig(V, TEXT("Hatch"));
+    AddClip(V, Rig, TEXT("hatch_open"), TEXT("Open"), {0, 25, 50});
+    AddClip(V, Rig, TEXT("hatch_close"), TEXT("Close"), {50, 25, 0});
+    FSCDoorRecord R;
+    R.Door.bValid = true;
+    R.Door.OpenTag = TEXT("Open");
+    R.Door.CloseTag = TEXT("Close");
+    V->DoorRecords.Add(Rig, R);
+    V->LightGroups.Add(TestLightGroup());
+    UPointLightComponent* Lamp = AddGroupLight(V, TEXT("lg"), TEXT(R"({"color":[1,1,1],"states":{"defaultState":{"color":[1,1,1],"intensity_candela_proxy":100},
+        "auxiliaryState":{"color":[1,1,1],"intensity_candela_proxy":40},"emergencyState":{"color":[1,0.1,0.1],"intensity_candela_proxy":25}}})"));
+    Lamp->SetIntensity(50); // as imported: no state applied yet
+
+    // Two pads of the door, their faces looking along -X: a door button over a shelf of a lock and two light buttons. While
+    // the lights are low the first light button is another one, which the render of that state lists.
+    auto Button = [](const TCHAR* Node, const TCHAR* I, double X, double Y, double W, double H) { return FSCUiButton{Node, FName(I), FBox2D(FVector2D(X, Y), FVector2D(X + W, Y + H))}; };
+    auto Shelf = [&](const TCHAR* Node, const TCHAR* I) {
+        return TArray<FSCUiButton>{Button(TEXT("DoorButton"), TEXT("OpenDoor"), 0, 0, 720, 900), Button(TEXT("DoorButton"), TEXT("CloseDoor"), 0, 0, 720, 900),
+                                   Button(TEXT("LockButton"), TEXT("LockDoor"), 40, 1000, 200, 200), Button(Node, I, 260, 1000, 200, 200),
+                                   Button(TEXT("LightButton_Emergency"), TEXT("LightsAlarm"), 480, 1000, 200, 200)};
+    };
+    const TArray<FSCUiButton> Rest = Shelf(TEXT("LightButton_Low"), TEXT("LightsLow")), WhileLow = Shelf(TEXT("LightButton_Normal"), TEXT("LightsOn"));
+    TArray<FSCButtonFace> Faces;
+    auto AddPad = [&](const TCHAR* Id, double Y, bool bLinked) {
+        auto* Pad = NewObject<UBoxComponent>(V);
+        V->AddInstanceComponent(Pad);
+        Pad->SetBoxExtent(FVector(2, 20, 35));
+        Pad->SetCollisionProfileName(TEXT("BlockAll"));
+        Pad->SetupAttachment(Rig);
+        Pad->SetRelativeLocation(FVector(0, Y, 400));
+        Pad->RegisterComponent();
+        V->DoorControls.Add(Pad, Rig);
+        auto* Screen = NewObject<UStaticMeshComponent>(V);
+        Screen->SetupAttachment(Pad);
+        Screen->SetRelativeLocation(FVector(-3, 0, 0));
+        Screen->RegisterComponent();
+        FSCButtonFace F;
+        const FVector3f TL(0, -20, 35), TR(0, 20, 35), BL(0, -20, -35), BR(0, 20, -35);
+        F.Geometry.Positions = {TL, BL, TR, TR, BL, BR};
+        F.Geometry.UVs = {FVector2f(0, 0), FVector2f(0, 1), FVector2f(1, 0), FVector2f(1, 0), FVector2f(0, 1), FVector2f(1, 1)};
+        F.Geometry.Fronts = {FVector3f(-3, 0, 0), FVector3f(-3, 0, 0)};
+        F.Geometry.Nodes = {INDEX_NONE, INDEX_NONE};
+        F.Geometry.Soft = {false, false};
+        F.Component = Screen;
+        F.Slot = 0;
+        F.Panel = Pad;
+        F.EntityId = Id;
+        F.Interior = 0;
+        if (bLinked) F.Links = {TEXT("chip")};
+        F.Sendables = {{TEXT("OpenDoor"), TEXT("/Interaction/Door/Open")}, {TEXT("LightsOn"), TEXT("/Interaction/LightGroup/SetDefault")},
+                       {TEXT("LightsLow"), TEXT("/Interaction/LightGroup/SetAuxiliary")}, {TEXT("LightsAlarm"), TEXT("/Interaction/LightGroup/SetEmergency")}};
+        F.ImageSizePx = FVector2D(720, 1280);
+        F.Buttons = Rest;
+        FSCUiStateType Lock;
+        Lock.Name = TEXT("DoorLockState");
+        Lock.DefaultState = TEXT("DoorUnlocked");
+        Lock.Transitions = {{FString(), TEXT("LockDoor"), TEXT("DoorLocked")}, {FString(), TEXT("UnlockDoor"), TEXT("DoorUnlocked")}};
+        F.StateTypes = TestLightStates();
+        F.StateTypes.Add(Lock);
+        F.DefaultImage = TEXT("pad.png");
+        F.StateImages = {TestStateImage(TEXT("open.png"), {TEXT("DoorOpenState.DoorOpened")}), TestStateImage(TEXT("locked.png"), {TEXT("DoorLockState.DoorLocked")}),
+                         TestStateImage(TEXT("low.png"), {TEXT("LightState.LightsLow")}),
+                         TestStateImage(TEXT("open_low.png"), {TEXT("DoorOpenState.DoorOpened"), TEXT("LightState.LightsLow")}),
+                         TestStateImage(TEXT("locked_low.png"), {TEXT("DoorLockState.DoorLocked"), TEXT("LightState.LightsLow")})};
+        FSCScreenFace& Face = V->ScreenFaces.AddDefaulted_GetRef();
+        Face.Component = Screen;
+        Face.Slot = 0;
+        Face.Panel = Pad;
+        Face.Default = UMaterialInstanceDynamic::Create(UMaterial::GetDefaultMaterial(MD_Surface), V);
+        Face.Hovers.Add(FSCUiHoverImage::FaceKey(TEXT("DoorButton"), FString()), Face.Default);
+        for (FSCUiStateImage& I : F.StateImages)
+        {
+            Face.States.Add(I.Key(), UMaterialInstanceDynamic::Create(UMaterial::GetDefaultMaterial(MD_Surface), V));
+            if (!I.States.Contains(TEXT("LightState.LightsLow"))) continue;
+            I.bOwnButtons = true;
+            I.Buttons = WhileLow;
+        }
+        Faces.Add(F);
+    };
+    AddPad(TEXT("pad"), 0, true);
+    AddPad(TEXT("unlinked"), 100, false);
+    V->BuildButtonPanels(Faces, [](const FString&) -> UTexture2D* { return nullptr; });
+    V->BuildExploration();
+    V->bCollisionReady = true;
+    const int32 Door = V->DoorForRig(Rig);
+    if (!TestTrue(TEXT("the door, and its two pads"), Door != INDEX_NONE && V->PanelAims.Num() == 2 && V->DoorPanelLocks.Num() == 2 && V->FloorPanels.IsEmpty())) return false;
+
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto* Player = World->SpawnActor<ASCFirstPersonCharacter>(ASCFirstPersonCharacter::StaticClass(), FTransform(FVector(-150, 0, 400)), Params);
+    Player->Vehicle = V;
+    // The player looks straight at a button of a pad's face; the popout is for it. The action it offers, "-" before a greyed one.
+    auto LookAt = [&](int32 Aim, const TCHAR* Node) -> FString {
+        FVector At;
+        if (!V->PanelButtonWorldPoint(Aim, Node, At)) return FString::Printf(TEXT("no button %s"), Node);
+        Player->SetActorLocation(At - FVector(150, 0, 0) - (Player->GetInteractionOrigin() - Player->GetActorLocation()));
+        Player->UpdatePrompt();
+        const FSCPromptOption* O = Player->GetPrompt().SelectedOption();
+        return O ? (O->bAvailable ? TEXT("") : TEXT("-")) + O->Label : FString();
+    };
+    auto Shown = [&](int32 Face) { return V->ScreenFaces[Face].Shown; };
+
+    // The door's button: the door opens, the lights stay as imported.
+    TestEqual(TEXT("the door's button offers the door"), LookAt(0, TEXT("DoorButton")), FString(TEXT("Open")));
+    TestTrue(TEXT("E opens the door"), Player->Interact() && V->IsDoorOpen(Door));
+    V->Tick(1.f);
+    TestTrue(TEXT("the lights are left alone"), Lamp->Intensity == 50 && V->LightGroups[0].LightState.IsEmpty());
+    TestEqual(TEXT("the pad shows the open door"), Shown(0), FString(TEXT("DoorOpenState.DoorOpened")));
+
+    // The light button: the group's Auxiliary state on its light, the door stays open and still.
+    TestEqual(TEXT("the light button offers its light state"), LookAt(0, TEXT("LightButton_Low")), FString(TEXT("Auxiliary")));
+    TestTrue(TEXT("E switches the lights"), Player->Interact());
+    TestNearlyEqual(TEXT("auxiliary light"), double(Lamp->Intensity), 40.0, 1e-3);
+    TestTrue(TEXT("the door stays as it is"), V->IsDoorOpen(Door) && !V->IsDoorPlaying(Door));
+    TestEqual(TEXT("the pad shows both states"), Shown(0), FString(TEXT("DoorOpenState.DoorOpened+LightState.LightsLow")));
+    TestEqual(TEXT("a pad without a link does not follow the group"), Shown(1), FString(TEXT("DoorOpenState.DoorOpened")));
+
+    // In its place that render has the button back to the default state.
+    TestEqual(TEXT("the button that is gone"), LookAt(0, TEXT("LightButton_Low")), FString(TEXT("no button LightButton_Low")));
+    TestEqual(TEXT("the button in its place"), LookAt(0, TEXT("LightButton_Normal")), FString(TEXT("Default")));
+    TestTrue(TEXT("E switches back"), Player->Interact());
+    TestNearlyEqual(TEXT("default light"), double(Lamp->Intensity), 100.0, 1e-3);
+    TestEqual(TEXT("the pad shows the open door again"), Shown(0), FString(TEXT("DoorOpenState.DoorOpened")));
+
+    // Emergency has no render of its own: the lights change, the pad keeps the door's. The door and the lock leave them.
+    TestEqual(TEXT("the other light button"), LookAt(0, TEXT("LightButton_Emergency")), FString(TEXT("Emergency")));
+    TestTrue(TEXT("E switches to emergency"), Player->Interact() && V->IsDoorOpen(Door));
+    TestNearlyEqual(TEXT("emergency light"), double(Lamp->Intensity), 25.0, 1e-3);
+    TestEqual(TEXT("the pad's render"), Shown(0), FString(TEXT("DoorOpenState.DoorOpened")));
+    TestEqual(TEXT("the door's button closes the door"), LookAt(0, TEXT("DoorButton")), FString(TEXT("Close")));
+    TestTrue(TEXT("E closes it"), Player->Interact() && !V->IsDoorOpen(Door));
+    V->Tick(1.f);
+    TestEqual(TEXT("the lock control is the door's (greyed: this player does not own the ship)"), LookAt(0, TEXT("LockButton")), FString(TEXT("-Lock")));
+    TestTrue(TEXT("locked by its owner"), V->SetDoorLocked(Door, true) && V->IsDoorLocked(Door));
+    TestTrue(TEXT("the lights stay in emergency"), FMath::IsNearlyEqual(Lamp->Intensity, 25.f) && V->LightGroups[0].LightState == TEXT("Emergency"));
+    // Switched from elsewhere (a light panel, the Ship Link): the pad follows, beside the lock.
+    V->DeliverLightGroupTag(0, TEXT("/Interaction/LightGroup/SetAuxiliary"));
+    TestEqual(TEXT("locked, and the lights low"), Shown(0), FString(TEXT("DoorLockState.DoorLocked+LightState.LightsLow")));
+
+    // The unlinked pad's light button is greyed and does nothing, to the door neither.
+    TestEqual(TEXT("not connected"), LookAt(1, TEXT("LightButton_Emergency")), FString(TEXT("-LightsAlarm")));
+    TestTrue(TEXT("with why"), Player->GetPrompt().SelectedOption() && !Player->GetPrompt().SelectedOption()->Note.IsEmpty());
+    TestFalse(TEXT("E does nothing"), Player->Interact());
+    TestTrue(TEXT("neither light nor door"), FMath::IsNearlyEqual(Lamp->Intensity, 40.f) && !V->IsDoorOpen(Door) && !V->IsDoorPlaying(Door) && V->IsDoorLocked(Door));
     return !HasAnyErrors();
 }
 
