@@ -266,6 +266,13 @@ void FSCViewerAutomation::RegisterFirstPersonCommands()
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SEAT_OCCUPANCY role=%s"),
             Role == ESCSeatRole::Driver ? TEXT("driver") : Role == ESCSeatRole::Crew ? TEXT("crew") : TEXT("none"));
     });
+    Add(TEXT("sc.Seat.Feet"), TEXT("sc.Seat.Feet: log seated heel or ankle contact distances"), [Weak](const TArray<FString>&) {
+        const ASCFirstPersonCharacter* Character = Weak.IsValid() ? Weak->GetFirstPerson() : nullptr;
+        TArray<FString> Lines;
+        if (Character) Character->DescribeSeatFeet().ParseIntoArrayLines(Lines);
+        if (Lines.IsEmpty()) UE_LOG(LogSCViewerAutomation, Display, TEXT("SEAT_FEET none"));
+        for (const FString& Line : Lines) UE_LOG(LogSCViewerAutomation, Display, TEXT("%s"), *Line);
+    });
     Add(TEXT("sc.Seat.List"), TEXT("sc.Seat.List: inspect authored seat roles, access paths and action clips in the active vehicle"),
         [Weak](const TArray<FString>&)
         {
@@ -719,12 +726,14 @@ void FSCViewerAutomation::RegisterPlayerCommands()
             const bool OK = Body->RequestSlot(Slot);
             UE_LOG(LogSCViewerAutomation, Display, TEXT("PLAYER_CMD weapon arg=%s ok=%d %s"), *Args[0], OK, *Body->Describe());
         });
-    Add(TEXT("sc.Player.View"), TEXT("sc.Player.View fp|tp [orbit yaw deg] [distance cm]: first / third person body view"),
+    Add(TEXT("sc.Player.View"), TEXT("sc.Player.View fp|tp [orbit yaw deg] [distance cm] [focus height cm] [focus ahead cm]: first / third person body view"),
         [Weak, BodyOf](const TArray<FString>& Args) {
             USCPlayerBodyComponent* Body = BodyOf(Weak);
             if (!Body || Args.IsEmpty()) return;
             Body->SetThirdPerson(Args[0].Equals(TEXT("tp"), ESearchCase::IgnoreCase), Args.IsValidIndex(1) ? FCString::Atof(*Args[1]) : 0.f,
-                                 Args.IsValidIndex(2) ? FCString::Atof(*Args[2]) : -1.f);
+                                 Args.IsValidIndex(2) ? FCString::Atof(*Args[2]) : -1.f,
+                                 Args.IsValidIndex(3) ? FCString::Atof(*Args[3]) : 0.f,
+                                 Args.IsValidIndex(4) ? FCString::Atof(*Args[4]) : 0.f);
         });
     Add(TEXT("sc.Player.Body"), TEXT("sc.Player.Body 0|1: detach (capsule only) / re-attach the player body (frame-time A/B)"),
         [Weak](const TArray<FString>& Args) {

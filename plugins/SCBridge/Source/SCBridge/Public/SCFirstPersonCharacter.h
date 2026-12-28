@@ -153,6 +153,7 @@ public:
     ESCSeatRole GetOccupiedSeatRole() const;
     /** WP-N5b: the seat grant as the seat runtime holds it (SCGrants.h), and the persistent id of the seat under the
      *  crosshair (0: none). */
+    FString DescribeSeatFeet() const;
     FSCSeatGrantState GetSeatGrant() const;
     uint64 GetFocusedSeatId() const;
     /** The seat runtime has the character (entering, seated, leaving, or waiting for a seat grant). */
@@ -297,6 +298,7 @@ private:
     void ApplyHeldInput();
     bool TraversalOwnsMovement() const;
     friend class FSCSeatRuntime;
+    friend class USCPlayerBodyComponent;
     friend class FSCLadderRuntime;
     friend class FSCUsableRuntime;
     TPimplPtr<FSCSeatRuntime> Seats;

@@ -5,6 +5,17 @@
 #include "SCRigComponent.generated.h"
 
 struct FSCDerivedMesh;
+struct FSCSeatActorIK;
+struct FSCSeatJointControl;
+
+USTRUCT()
+struct FSCSeatControlPose
+{
+    GENERATED_BODY()
+    UPROPERTY() FTransform Local = FTransform::Identity;
+    UPROPERTY() bool bRotation = false;
+    UPROPERTY() bool bTranslation = false;
+};
 
 /** Sparse clip composition drives this skeletal component in both game and editor worlds. */
 UCLASS()
@@ -35,6 +46,9 @@ public:
      *  metre above the head, and was culled. */
     virtual FBoxSphereBounds CalcBounds(const FTransform& LocalToWorld) const override;
     void ResetPose();
+    void SetSeatControlDefaults(TConstArrayView<FSCSeatActorIK> Targets, TConstArrayView<FSCSeatJointControl> Curves);
+    bool SetSeatControlPose(int32 Joint, const FTransform* InputPose);
+    void ApplySeatControlPose(TArray<FTransform>& Pose) const;
     bool InitializeCollision(const FSCDerivedMesh& Data);
     /** The collision body from serialized Chaos trimesh bytes (FSCSkeletalMeshImporter::DeriveCollision's, in LOD 0's
      *  render vertex order). An editor host keeps them in SavedCollision, so a saved rig restores its body when it
@@ -78,6 +92,9 @@ protected:
      *  SavedCollision. */
     UPROPERTY(Transient) TObjectPtr<UBodySetup> CollisionBody;
 private:
+    // Sparse joint channels authored by the seat controller. Only the rest pose is saved.
+    UPROPERTY() TMap<int32, FSCSeatControlPose> SeatControlDefaults;
+    TMap<int32, FTransform> SeatControlInputs;
     bool SkinPoseChanged() const;
     void ResetRefitPose(); // RefitPose: CollisionPose, or the bind pose
     UPROPERTY() TArray<int32> SkinBones;  // bones with non-zero influence on the soft vertices (saved: a load does not scan)
