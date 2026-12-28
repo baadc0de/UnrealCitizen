@@ -441,6 +441,8 @@ Space toggles play and pause. Left and Right step one authored frame. Home and E
 These shortcuts work while the panel has focus outside the filter field. The Fragments tab plays authored Mannequin
 options by tag, and Light States applies the authored states of individual lights. The clip list follows motion started
 by the player's interactions. When previews share a bone, the later layer owns it and both rows show a conflict.
+**Skeleton** draws the posed rigs over the vehicle and highlights the primary clip's authored joints in blue. A vehicle
+change clears the panel's filter, selection, transport settings and skeleton overlay.
 
 Scrubbing and stepping are silent. Pausing, stopping and scrubbing cancel the affected fragment cues and door-motion
 loops. Animation one-shots already playing ring out, and normal playback posts new events as the playhead crosses them.

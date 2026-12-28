@@ -30,6 +30,7 @@ void SSCViewerAnimation::RefreshVehicle()
         Rates.Reset();
         Conflicts.Reset();
         ConflictOrders.Reset();
+        bSkeleton = false;
         Page = ESCAnimationPage::Clips;
         SourceTask = {};
         Sources.Reset();
@@ -65,6 +66,13 @@ void SSCViewerAnimation::BuildRows()
     Model.Build(Catalog ? TConstArrayView<FSCImportedClip>(Catalog->Clips) : TConstArrayView<FSCImportedClip>(),
         Current ? TConstArrayView<FSCImportedLightState>(Current->LightStates) : TConstArrayView<FSCImportedLightState>(),
         Current ? Current->Manifest.Root.EntityName : FString(), Sources);
+}
+
+bool SSCViewerAnimation::SetSkeleton(bool bShow)
+{
+    if (bShow && !Vehicle()) return false;
+    bSkeleton = bShow;
+    return true;
 }
 
 void SSCViewerAnimation::Tick(const FGeometry& Geometry, double CurrentTime, float DeltaTime)

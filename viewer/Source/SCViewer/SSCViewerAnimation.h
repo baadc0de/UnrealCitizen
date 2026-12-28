@@ -27,6 +27,10 @@ public:
     bool SelectClip(int32 Index, bool bAdd);
     enum class EAction : uint8 { Play, Pause, Toggle, Stop, Seek, Step, First, Last, Reset, Loop, Speed };
     bool Transport(EAction Action, double Value = 0);
+    bool SetSkeleton(bool bShow);
+    bool HasSkeleton() const { return bSkeleton && Vehicle(); }
+    TSharedRef<SWidget> MakeSkeletonOverlay();
+    int32 PaintSkeleton(const FGeometry& Geometry, FSlateWindowElementList& Out, int32 Layer) const;
     ASCVehicle* Vehicle() const;
     int32 ShownCount() const { return Shown.Num(); }
     FString ClipSource(FName Id) const { return Sources.FindRef(Id); }
@@ -72,6 +76,7 @@ private:
     TArray<uint64> ConflictOrders;
     TSet<int32> Conflicts;
     uint32 ListGeneration = 0;
+    bool bSkeleton = false;
     TSharedPtr<SListView<FItem>> List;
     TSharedPtr<SEditableTextBox> Search;
 };

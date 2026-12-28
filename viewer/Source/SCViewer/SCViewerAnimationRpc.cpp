@@ -29,6 +29,11 @@ void Animation(const TSharedPtr<FJsonObject>& Body, ISCRpcHost& Host, const ISCR
     };
     if (Op == TEXT("open")) Picker->ShowAnimations(true);
     else if (Op == TEXT("back")) Picker->ShowAnimations(false);
+    else if (Op == TEXT("skeleton"))
+    {
+        bool bShow = false;
+        if (!Body->TryGetBoolField(TEXT("show"), bShow) || !Panel->SetSkeleton(bShow)) { Error(TEXT("skeleton requires show and a loaded vehicle")); return; }
+    }
     else if (Op == TEXT("filter"))
     {
         FString Query;
@@ -76,6 +81,7 @@ void Animation(const TSharedPtr<FJsonObject>& Body, ISCRpcHost& Host, const ISCR
 
     Out->SetBoolField(TEXT("ok"), true);
     Out->SetBoolField(TEXT("open"), Picker->ShowsAnimations());
+    Out->SetBoolField(TEXT("skeleton"), Panel->HasSkeleton());
     Out->SetNumberField(TEXT("visible_rows"), Panel->ShownCount());
     TArray<TSharedPtr<FJsonValue>> Selected;
     if (V)

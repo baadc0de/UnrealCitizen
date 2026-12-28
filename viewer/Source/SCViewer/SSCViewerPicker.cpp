@@ -313,18 +313,18 @@ void SSCViewerPicker::Construct(const FArguments& Args)
                 + SHorizontalBox::Slot().FillWidth(0.8f).Padding(Gutter, 0, 0, 0)[PaintColumn]
             ]
         ];
+    SAssignNew(Animations, SSCViewerAnimation).Subsystem(Subsystem.Get())
+        .Back([this] { ShowAnimations(false); }).Close([this] { Close(); });
     ChildSlot
     [
         SNew(SOverlay)
+        + SOverlay::Slot()[Animations->MakeSkeletonOverlay()]
         + SOverlay::Slot()[Lists]
         + SOverlay::Slot().HAlign(HAlign_Right).Padding(Gutter)
         [
             SNew(SBox).WidthOverride(SideWidth + 2 * GridUnit)
             .Visibility_Lambda([this, Weak] { return bAnimationOpen && SCViewerShell::IsMenuOpen(Weak.Get()) ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; })
-            [
-                SAssignNew(Animations, SSCViewerAnimation).Subsystem(Subsystem.Get())
-                .Back([this] { ShowAnimations(false); }).Close([this] { Close(); })
-            ]
+            [Animations.ToSharedRef()]
         ]
     ];
 }

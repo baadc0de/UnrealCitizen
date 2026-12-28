@@ -64,6 +64,16 @@ void SSCViewerAnimation::Construct(const FArguments& Args)
                 }))]
                 + SHorizontalBox::Slot().FillWidth(1)
                 + SHorizontalBox::Slot().AutoWidth()
+                [
+                    Button(TAttribute<FText>::CreateLambda([this] {
+                        return HasSkeleton() ? LOCTEXT("SkeletonOn", "SKELETON ON") : LOCTEXT("SkeletonOff", "SKELETON OFF");
+                    }), FOnClicked::CreateLambda([this] {
+                        SetSkeleton(!HasSkeleton());
+                        return FReply::Handled();
+                    }), TAttribute<bool>::CreateLambda([this] { return Vehicle() != nullptr; }),
+                    TAttribute<bool>::CreateSP(this, &SSCViewerAnimation::HasSkeleton))
+                ]
+                + SHorizontalBox::Slot().AutoWidth()
                 [Button(LOCTEXT("Close", "CLOSE"), FOnClicked::CreateLambda([Close = Args._Close] {
                     if (Close) Close();
                     return FReply::Handled();
