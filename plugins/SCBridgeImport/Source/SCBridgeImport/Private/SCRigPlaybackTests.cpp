@@ -461,7 +461,7 @@ bool FSCRigFragmentSounds::RunTest(const FString&)
 }
 // WP-P5: two door geometries that share bone names (the C2's hold and top lift doors, CRUS_Starlifter_Lift_Doors.cga and
 // _Lift_Doors_Top.cga: the hold clip moves the cage too, 80 frames; the top clip 50) bind both clips to both rigs. A door
-// rig plays the clip authored for its own geometry (the clip's owner), never the other door's at random.
+// rig plays the clip authored for its own geometry (the clip's owner), else the vehicle's, never another item's.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRigClipOwner, "SCBridge.Rig.FragmentPrefersOwnClip",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCRigClipOwner::RunTest(const FString&)
@@ -494,6 +494,7 @@ bool FSCRigClipOwner::RunTest(const FString&)
         FSCImportedClip Clip;
         Clip.Id = I == 0 ? TEXT("hold_open") : TEXT("top_open");
         Clip.Owner = Owners[I];
+        Clip.Items = {Clip.Owner};
         Clip.LastFrame = I == 0 ? 80 : 50;
         Clip.Fps = 30;
         for (USkeletalMesh* Mesh : Vehicle->SkeletalMeshes) // the shared bone binds the clip to both geometries
@@ -530,9 +531,39 @@ bool FSCRigClipOwner::RunTest(const FString&)
     TestEqual(TEXT("the hold door plays its own clip"), Own[0], 16);
     TestEqual(TEXT("the top door plays its own clip"), Own[1], 16);
 
-    // Two loadout instances can share the same mesh and still receive separate clips.
+    // A door without a clip of its own is no door, and an order without a target moves only the clip's own part.
     auto* Left = Vehicle->Rigs[0].Get();
     auto* Right = Vehicle->Rigs[1].Get();
+    const FName Door(TEXT("SCItemDoor")), Open(TEXT("Open"));
+    Vehicle->ResetPose();
+    const FString TopOwner = Right->OwnerEntity;
+    Right->OwnerEntity = TEXT("hatch");
+    TestTrue(TEXT("no clip of another item is eligible"), Vehicle->EligibleFragmentClips(Door, Open, Right).IsEmpty());
+    TestFalse(TEXT("nor does it play"), Vehicle->PlayFragmentAt(Door, Open, Right));
+    TestFalse(TEXT("nor by its index"), Vehicle->PlayClipAt(0, Right, 1.f));
+    TestTrue(TEXT("the raw clip"), Vehicle->SnapClip(TEXT("hold_open"), true));
+    TestEqual(TEXT("moves its own part"), Left->LocalPose[1].GetTranslation(), FVector(0, -100, 0));
+    TestEqual(TEXT("and no other"), Right->LocalPose[1].GetTranslation(), FVector::ZeroVector);
+    Vehicle->ResetPose();
+    FSCImportedClip Shared = Vehicle->ClipCatalog->Clips[1];
+    Shared.Id = TEXT("ship_open");
+    Shared.Owner = TEXT("Ship");
+    Shared.Items.Empty();
+    Shared.Fragments[0].AnimationNames = {Shared.Id};
+    Vehicle->ClipCatalog->Clips.Add(Shared);
+    TestTrue(TEXT("the vehicle's clip plays on a part without its own"), Vehicle->EligibleFragmentClips(Door, Open, Right) == TArray<int32>{2});
+    TestTrue(TEXT("and not on a part that has one"), Vehicle->EligibleFragmentClips(Door, Open, Left) == TArray<int32>{0});
+    TestTrue(TEXT("plays the vehicle's"), Vehicle->PlayFragmentAt(Door, Open, Right));
+    if (TestEqual(TEXT("one layer"), Vehicle->Playback.Num(), 1)) TestEqual(TEXT("of it"), Vehicle->Playback[0].Clip, 2);
+    Vehicle->ClipCatalog->Clips[2].Items = {TEXT("bench"), TEXT("hatch")};
+    TestTrue(TEXT("one that two parts share is for them"), Vehicle->EligibleFragmentClips(Door, Open, Right) == TArray<int32>{2});
+    Vehicle->ClipCatalog->Clips[2].Items.Pop();
+    TestTrue(TEXT("and for no other"), Vehicle->EligibleFragmentClips(Door, Open, Right).IsEmpty());
+    Vehicle->ClipCatalog->Clips.Pop();
+    Right->OwnerEntity = TopOwner;
+    Vehicle->ResetPose();
+
+    // Two loadout instances can share the same mesh and still receive separate clips.
     Right->SetSkeletalMesh(Left->GetSkeletalMeshAsset());
     Right->OwnerEntity = Left->OwnerEntity;
     Left->LoadoutPort = TEXT("wing/left");

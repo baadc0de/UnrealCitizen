@@ -33,10 +33,5 @@ package is the PU-1 row of `docs/02-implementation-plan.md`.
 Common preamble every agent receives:
 
 > You are working in the repository root (or the worktree you were given).
-> Read `AGENTS.md`, `docs/01-starbreaker-analysis.md`, `docs/02-implementation-plan.md`
-> and `vendor/StarBreaker/AGENTS.md` first. Game data: as `AGENTS.md` "Game data" (the installed
-> Star Citizen LIVE 4.10.2 archive, auto-discovered; never set `SC_DATA_P4K`). Only one agent may
-> run a cargo build at a time, tests included; if the orchestrator has not told you the build lock is
-> yours, prepare the change and ask. Write exports to `./out/` (gitignored). Report:
-> what changed, the exact verification commands you ran and their output, open
-> issues as `TODO(WP-xx)` lines.
+> Read `AGENTS.md` first, `vendor/StarBreaker/AGENTS.md` when you change that, and this brief; of the other documents only what
+> the brief names. Write exports to `./out/` (gitignored). Report as `AGENTS.md` "Process" says.

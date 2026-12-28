@@ -1,4 +1,4 @@
-# The cost measurement (AGENTS.md "Testing: the fast loop", wide gates): every cost test of the rules crates, in ONE
+# The cost measurement (docs/development/testing.md, wide gates): every cost test of the rules crates, in ONE
 # release build, one at a time, and one table of what they printed.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/cost.ps1              # build, run, print the table
@@ -29,7 +29,7 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 # Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
 $targetDir = Get-CargoTargetDir -Root $root
 if (-not (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) {
-    throw 'cargo-nextest is not installed: see AGENTS.md "Testing" (prebuilt binary from https://get.nexte.st)'
+    throw 'cargo-nextest is not installed: see docs/development/testing.md (prebuilt binary from https://get.nexte.st)'
 }
 
 # The deterministic crates: workspace members without a path dependency (direct or through another member) into vendor/.

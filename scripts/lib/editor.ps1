@@ -44,7 +44,7 @@ function Invoke-Editor {
         try { $p.Kill() } catch {}
         $null = $p.WaitForExit(30000)
         Write-Host "EDITOR_TIMEOUT after $TimeoutMin min (killed): $Editor $(if ($Log) { "log=$Log" })"
-        Write-Host "EDITOR_TIMEOUT: if UnrealCitizen.Prepare.DeepRefusals or LevelManifest was running, it may have left a prepared pack, map, asset or audio.json, or a game/Config scenario or route file, changed: read git diff -- game/Config and revert only that change, then prepare the scenario again with -Force (AGENTS.md, Testing)."
+        Write-Host "EDITOR_TIMEOUT: if UnrealCitizen.Prepare.DeepRefusals or LevelManifest was running, it may have left a prepared pack, map, asset or audio.json, or a game/Config scenario or route file, changed: read git diff -- game/Config and revert only that change, then prepare the scenario again with -Force (docs/development/testing.md)."
     }
     $text = ''
     if ($Log -and (Test-Path -LiteralPath $Log)) { $text = Get-Content -LiteralPath $Log -Raw; if ($null -eq $text) { $text = '' } }

@@ -148,13 +148,13 @@ fn each_clip_binds_its_own_variant_before_layering() {
     assert_eq!(two, r2);
 }
 
-/// A rig R (node `leaf`, no door record, no clips of its own) that plays clips of `x.cgf` for fragments F1 and F2, each
-/// with an Open and a Close clip keying `leaf`.
+/// A rig R (node `leaf`, no door record) with clips of its own for fragments F1 and F2, each with an Open and a Close clip
+/// keying `leaf`.
 fn two_fragments() -> Scene {
     let mut s = Scene::default();
     for f in ["F1", "F2"] {
-        s.clip(&format!("{f}_open"), "x.cgf", f, "Open", &format!("{f}o"), &[("leaf", &[("x.cga", R1)])]);
-        s.clip(&format!("{f}_close"), "x.cgf", f, "Close", &format!("{f}c"), &[("leaf", &[("x.cga", REST)])]);
+        s.clip(&format!("{f}_open"), "r.cgf", f, "Open", &format!("{f}o"), &[("leaf", &[("r.cga", R1)])]);
+        s.clip(&format!("{f}_close"), "r.cgf", f, "Close", &format!("{f}c"), &[("leaf", &[("r.cga", REST)])]);
     }
     s.place("R", "r.cgf", "r.glb", "leaf", 0., false);
     s
@@ -224,6 +224,17 @@ impl Scene {
         let side = json!({ "fps": 30, "frame_count": frames, "owner_entity": owner, "fragments": fragments, "bones": bones });
         self.files.insert(format!("{name}.json"), side.to_string().into_bytes());
         self.animations.push(json!({ "name": name, "owner_entity": owner, "sidecar": format!("{name}.json"), "fragments": fragments }));
+    }
+    /// Makes the last clip one that only the parts `items` bring: no owner, those parts named (`receiver_entities`).
+    fn brought_by(&mut self, items: &[&str]) {
+        let entry = self.animations.last_mut().unwrap();
+        let side = self.files.get_mut(entry["sidecar"].as_str().unwrap()).unwrap();
+        let mut json: J = serde_json::from_slice(side).unwrap();
+        for clip in [entry, &mut json] {
+            clip.as_object_mut().unwrap().remove("owner_entity");
+            clip["receiver_entities"] = json!(items);
+        }
+        *side = json.to_string().into_bytes();
     }
     /// A placement of the given GLB.
     fn place_glb(&mut self, id: &str, cgf: &str, mesh: &str, glb: Vec<u8>, door: bool) {
@@ -350,6 +361,26 @@ fn a_seat_option_weight_is_the_runtimes_binary32() {
     let clips = [json!({ "name": "d", "owner_entity": "seat", "sidecar": "d.json",
         "fragments": [{ "fragment": "SeatState", "frag_tags": ["Deploy"], "option_weight": 1e-50, "animations": [{ "name": "d" }] }] })];
     assert!(motion::fragment_play(&clips, "seat", "SeatState", "Deploy", |_| true).is_empty());
+}
+
+#[test]
+fn a_seat_rests_by_its_own_clips_else_the_vehicles_and_never_another_items() {
+    let clip = |name: &str, owner: J| {
+        json!({ "name": name, "owner_entity": owner, "fragments": [{ "fragment": "SeatState", "frag_tags": ["deploy"], "guid": name, "animations": [{ "name": name }] }] })
+    };
+    let clips = [clip("other", "bench".into()), clip("own", "seat".into()), clip("ship", J::Null)];
+    let rest = |clips: &[J], owner: &str, port: J| -> Vec<String> {
+        let binds = |c: &J| motion::is_for(c, "vehicle", owner, &port);
+        motion::fragment_play(clips, owner, "SeatState", "Deploy", binds).iter().map(|(c, _)| c["name"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(rest(&clips, "seat", J::Null), ["own"]);
+    assert_eq!(rest(&clips, "stool", J::Null), ["ship"]);
+    assert!(rest(&clips[..2], "stool", J::Null).is_empty());
+    // A mount's clip is for its ports only, whatever its owner's name.
+    let mut mounted = clip("mounted", "seat".into());
+    mounted["receiver_port_paths"] = json!([["left"]]);
+    assert_eq!(rest(std::slice::from_ref(&mounted), "seat", json!(["left"])), ["mounted"]);
+    assert!(rest(&[mounted], "seat", json!(["right"])).is_empty());
 }
 
 #[test]
@@ -737,6 +768,52 @@ fn a_gear_track_the_importer_discards_moves_nothing() {
     let (pack, _) = s.model(true).unwrap();
     let d = pack.apertures.iter().position(|a| a.id == "interior/0:deck0/0:D").map(|a| a as u32);
     assert_eq!(objects(&pack, "interior/0:deck0/0:D")[0].aperture, d);
+}
+
+#[test]
+fn a_parts_gear_clip_moves_that_part_only() {
+    // The vehicle's gear clip turns `leg` on every part; a wing brings one of its own for the same node, by its owner or
+    // as a clip that only parts bring. The wing takes both, the other part the vehicle's alone (`AppliesTo`).
+    let scene = |wing: Option<bool>| {
+        let mut s = Scene::default();
+        s.raw("gear", "ship", "Landing_Gear", "Compress", "G", &[rot("leg", R1)]);
+        if let Some(shared) = wing {
+            s.raw("wing", "wing.cgf", "Landing_Gear", "Compress", "W", &[rot("leg", R2)]);
+            if shared {
+                s.brought_by(&["wing.cgf"]);
+            }
+        }
+        let mesh = || gltf(json!([{ "name": "leg", "translation": [0, 1, 0], "extras": boxed() }]));
+        s.place_glb("A", "a.cgf", "a.glb", mesh(), false);
+        s.place_glb("W", "wing.cgf", "wing.glb", mesh(), false);
+        let (pack, _) = s.model(true).unwrap();
+        ["interior/0:deck0/0:A", "interior/0:deck0/1:W"].map(|id| objects(&pack, id)[0].open_triangles.clone().unwrap())
+    };
+    let [other, wing] = scene(None);
+    for shared in [false, true] {
+        let [other_now, wing_now] = scene(Some(shared));
+        assert_eq!(other_now, other);
+        assert_ne!(wing_now, wing);
+    }
+}
+
+#[test]
+fn a_clip_that_only_parts_bring_is_no_door_clip_of_the_root() {
+    // The root's own clip opens F; a dashboard brings a Close of F for itself. The root's aperture has no Close by it.
+    let mut s = Scene::default();
+    s.raw("open", "ship", "F", "Open", "F", &[rot("leaf", R1)]);
+    s.raw("dash", "dash.cgf", "F", "Close", "F", &[rot("leaf", R2)]);
+    s.brought_by(&["dash.cgf"]);
+    s.place_glb("A", "a.cgf", "a.glb", leaf_and_light(), false);
+    let (pack, _) = s.model(true).unwrap();
+    let door = pack.apertures.iter().position(|a| a.id == "ship/F").unwrap();
+    assert_eq!(pack.apertures[door].close_tag, None);
+    let leaf = objects(&pack, "interior/0:deck0/0:A")[0];
+    assert_eq!(leaf.aperture, Some(door as u32));
+    let mut rest = Scene::default();
+    rest.place_glb("A", "a.cgf", "a.glb", leaf_and_light(), false);
+    let (bare, _) = rest.model(true).unwrap();
+    assert_eq!(leaf.triangles, objects(&bare, "interior/0:deck0/0:A")[0].triangles);
 }
 
 #[test]

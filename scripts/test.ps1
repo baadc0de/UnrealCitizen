@@ -1,4 +1,4 @@
-# Fast, change-aware Rust tests with cargo-nextest (https://nexte.st; AGENTS.md "Testing: the fast loop").
+# Fast, change-aware Rust tests with cargo-nextest (https://nexte.st; docs/development/testing.md).
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/test.ps1               # the quick profile on the crates a change
 #        since origin/main can affect: their own files, the files outside their src/ they read (fixtures, corpus,
@@ -49,7 +49,7 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 # What the script's cargo calls run with; the caller's environment is restored after each (scripts/lib/target.ps1).
 $cargoEnv = @{ CARGO_TARGET_DIR = (Get-CargoTargetDir -Root $root) }
 if (-not (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) {
-    throw 'cargo-nextest is not installed: see AGENTS.md "Testing" (prebuilt binary from https://get.nexte.st)'
+    throw 'cargo-nextest is not installed: see docs/development/testing.md (prebuilt binary from https://get.nexte.st)'
 }
 $packages = @($Package -split '[,\s]+' | Where-Object { $_ })
 $tests = @($Test -split '[,\s]+' | Where-Object { $_ })
