@@ -1584,7 +1584,7 @@ button is the lights' when it sets the pad's own light switch state (linked to `
 item it reaches only its parent, the hatch, whose class receives no interaction with a `/Interaction/LightGroup` tag. The
 export lacked nothing here. The buttons stay on its picture, as in the game; the prompt greys them with "Not connected".
 
-**Export** (cache format 69). `ui_bindings[].state_images[].buttons`, written only where a state shows other buttons or
+**Export** (cache format 70). `ui_bindings[].state_images[].buttons`, written only where a state shows other buttons or
 other places than the default picture: a dimmed room's pad has `LightButton_Normal` where the default has
 `LightButton_Low`. A state that differs by its buttons alone is listed too, with the path of the picture that it shares.
 
@@ -1592,7 +1592,7 @@ other places than the default picture: a dimmed room's pad has `LightButton_Norm
 at the button, E presses it; everywhere else on the pad E is the door's, as before. The label is the light panel's caption
 of the same interaction, or the light state's name on a ship without a light panel. A press goes to the light groups,
 which tell every panel and pad linked to them, so a pad's picture follows a press on another pad. The pads' data is kept
-with a prepared vehicle (`DoorPanelLocks`, `PanelAims`; stamp 69), and nothing is built at load for it. A pad's buttons are
+with a prepared vehicle (`DoorPanelLocks`, `PanelAims`; stamp 70), and nothing is built at load for it. A pad's buttons are
 aimed at whether the package has hover renders of them or not; without them only its hover look is missing.
 
 **In the viewer** (`viewer/scripts/rpc/door-pad-lights.ps1`: the view on the button, the popout, E, a picture of the pad and

@@ -735,7 +735,7 @@ new state (`LIGHT_PANEL_PRESS`). `sc.Lights.Groups [group state]` lists the ligh
 
 A door pad with light buttons on its shelf switches lights in the same way (`DoorPanelLocks`, `PressDoorPadButton`): the
 crosshair on a light button makes the popout and E its own, off the light buttons and the lock E is the door's. The pad's
-face shows the light state beside the door's, and its aimed buttons are those of the render it shows (cache format 69,
+face shows the light state beside the door's, and its aimed buttons are those of the render it shows (cache format 70,
 `state_images[].buttons`: while the lights are low the button for normal light is in the other's place). A pad without a
 link to a light group (the outside pad of the C2's front hatch) offers its light buttons greyed: in the game's records too
 nothing connects them to lights.
