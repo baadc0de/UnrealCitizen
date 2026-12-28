@@ -12,6 +12,7 @@ class ASCFirstPersonCharacter;
 class ASCVehicle;
 class USCRigComponent;
 class USceneComponent;
+struct FSCInteractionPrompt;
 
 class FSCSeatRuntime
 {
@@ -24,7 +25,8 @@ public:
     void Stop(ASCFirstPersonCharacter& Character);
     /** Stand up now (the character or its vehicle going, the session closed); the cleanup handle releases the seat. */
     void Teardown(ASCFirstPersonCharacter& Character);
-    FString Prompt(const ASCFirstPersonCharacter& Character) const;
+    FString Prompt() const;
+    bool BuildAccessPrompt(const ASCFirstPersonCharacter& Character, FSCInteractionPrompt& Out) const;
     ESCSeatRole OccupiedRole() const;
     bool OwnsMovement() const;
     bool IsActive() const { return Phase != EPhase::Walk; }
@@ -52,6 +54,7 @@ public:
 
 private:
     friend class FSCSeatBlockedExitTest;
+    friend class FSCSeatPointOptionsTest;
 
     enum class EPhase : uint8
     {
@@ -75,6 +78,10 @@ private:
         bool IsValid() const;
         FTransform Socket() const;
     };
+    using FAccessOptions = TArray<int32, TInlineAllocator<4>>;
+    FAccessOptions FocusOptions(const ASCFirstPersonCharacter& Character) const;
+    void KeepPointOptions(int32 Best, FAccessOptions& Options) const;
+    static FString AccessPromptKey(const FAccessOptions& Options);
     int32 Focus(const ASCFirstPersonCharacter& Character) const;
     bool RequestClips(ASCFirstPersonCharacter& Character);
     void Begin(ASCFirstPersonCharacter& Character);

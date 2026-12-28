@@ -2,6 +2,7 @@
 #include "SCSeatRuntime.h"
 #include "Cargo/SCCargoRecords.h"
 #include "SCFirstPersonCharacter.h"
+#include "SCInteractionPrompt.h"
 #include "SCPlayerBody.h"
 #include "SCRigComponent.h"
 #include "SCVehicle.h"
@@ -407,12 +408,13 @@ FSCSeatRuntime::EReleased FSCSeatRuntime::ResolveRelease()
     return EReleased::Waiting;
 }
 
-int32 FSCSeatRuntime::Focus(const ASCFirstPersonCharacter& Character) const
+FSCSeatRuntime::FAccessOptions FSCSeatRuntime::FocusOptions(const ASCFirstPersonCharacter& Character) const
 {
+    FAccessOptions Options;
     if (!Host.IsValid() || Character.Vehicle != Host.Get() || !Host->bCollisionReady ||
         !Character.Body->HasBody() || Character.bNoclip || Character.bIsCrouched ||
         !Character.GetCharacterMovement()->IsMovingOnGround() || !Character.GetWorld())
-        return INDEX_NONE;
+        return Options;
     const FVector Eye = Character.InteractionOrigin();
     const FVector View = Character.GetViewRotation().Vector();
     int32 Best = INDEX_NONE;
@@ -444,6 +446,7 @@ int32 FSCSeatRuntime::Focus(const ASCFirstPersonCharacter& Character) const
                 return Host->Doors.IsValidIndex(Index) && DescendsFrom(Hit.GetComponent(), Host->Doors[Index].Rig.Get());
             }))
             continue;
+        Options.Add(Index);
         if (Best == INDEX_NONE || Aim > BestAngle || (FMath::IsNearlyEqual(Aim, BestAngle) && Distance < BestDistance))
         {
             Best = Index;
@@ -451,22 +454,64 @@ int32 FSCSeatRuntime::Focus(const ASCFirstPersonCharacter& Character) const
             BestDistance = Distance;
         }
     }
-    return Best;
+    if (Best != INDEX_NONE) KeepPointOptions(Best, Options);
+    return Options;
 }
 
-FString FSCSeatRuntime::Prompt(const ASCFirstPersonCharacter& Character) const
+void FSCSeatRuntime::KeepPointOptions(int32 Best, FAccessOptions& Options) const
+{
+    const FRoute& Focus = Routes[Best];
+    Options.RemoveAll([&](int32 Index) {
+        const FRoute& Candidate = Routes[Index];
+        return Candidate.Access != Focus.Access || Candidate.Point.Index != Focus.Point.Index;
+    });
+    if (Options.Num() < 2) return;
+    auto Order = [&](int32 Index) {
+        return Focus.Point.Interactions.IndexOfByPredicate([&](const FSCPointInteraction& I) { return I.Name == Routes[Index].Press.Name; });
+    };
+    Options.StableSort([&](int32 A, int32 B) { return Order(A) < Order(B); });
+}
+
+FString FSCSeatRuntime::AccessPromptKey(const FAccessOptions& Options)
+{
+    FString Key(TEXT("seat"));
+    for (int32 Index : Options) Key += FString::Printf(TEXT(":%d"), Index);
+    return Key;
+}
+
+int32 FSCSeatRuntime::Focus(const ASCFirstPersonCharacter& Character) const
+{
+    const FAccessOptions Options = FocusOptions(Character);
+    if (Options.IsEmpty()) return INDEX_NONE;
+    const FSCInteractionPrompt& Prompt = Character.GetPrompt();
+    const int32 Selected = Prompt.Key == AccessPromptKey(Options) ? Prompt.Selected : 0;
+    return Options.IsValidIndex(Selected) ? Options[Selected] : INDEX_NONE;
+}
+
+bool FSCSeatRuntime::BuildAccessPrompt(const ASCFirstPersonCharacter& Character, FSCInteractionPrompt& Out) const
+{
+    const FAccessOptions Options = FocusOptions(Character);
+    if (Options.IsEmpty()) return false;
+    Out.Key = AccessPromptKey(Options);
+    for (int32 Index : Options)
+    {
+        const FRoute& Route = Routes[Index];
+        FString Label = Route.Press.DisplayName.IsEmpty() ? Route.Press.Name.ToString() : Route.Press.DisplayName;
+        // E still asks the arbiter for a taken seat, like an access with just one route.
+        FSCGrantView Grant;
+        const bool bTaken = SCGrants::For(Host.Get()).Read({ESCGrantKind::Seat, Route.SeatId}, Grant) && Grant.Holder && !Grant.bMine;
+        if (bTaken) Label += TEXT(" (Seat occupied)");
+        Out.Options.Add({MoveTemp(Label), !bTaken});
+    }
+    return true;
+}
+
+FString FSCSeatRuntime::Prompt() const
 {
     if (Phase == EPhase::Seated) return TEXT("E: Exit seat");
     if (Phase == EPhase::LoadClips) return TEXT("Loading seat animations…");
     if (Phase == EPhase::Claim) return TEXT("Requesting seat…");
-    if (Phase != EPhase::Walk) return FString();
-    const int32 Index = Focus(Character);
-    if (Index == INDEX_NONE) return FString();
-    // WP-N5b: a seat another actor holds (the arbiter's view) is shown as taken; E still asks (and is denied).
-    if (FSCGrantView Grant; SCGrants::For(Host.Get()).Read({ESCGrantKind::Seat, Routes[Index].SeatId}, Grant) && Grant.Holder && !Grant.bMine)
-        return TEXT("Seat occupied");
-    const FSCPointInteraction& Press = Routes[Index].Press;
-    return FString::Printf(TEXT("E: %s"), Press.DisplayName.IsEmpty() ? *Press.Name.ToString() : *Press.DisplayName);
+    return FString();
 }
 
 ESCSeatRole FSCSeatRuntime::OccupiedRole() const
@@ -876,7 +921,7 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
     }
     if (Phase == EPhase::LoadClips)
     {
-        if (Focus(Character) != Active) { Stop(Character); return; }
+        if (!FocusOptions(Character).Contains(Active)) { Stop(Character); return; }
         auto Result = Request.Take();
         if (!Result.IsSet()) return;
         if (!Result->Error.IsEmpty())
@@ -890,7 +935,7 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
     }
     if (Phase == EPhase::Holster)
     {
-        if (Focus(Character) != Active) { Stop(Character); return; }
+        if (!FocusOptions(Character).Contains(Active)) { Stop(Character); return; }
         const auto Weapon = Character.Body->GetWeaponState();
         if (Weapon == ESCWeaponState::Armed) Character.Body->RequestSlot(INDEX_NONE);
         if (Weapon == ESCWeaponState::Unarmed) RequestSeat(Character); // WP-N5b: the seat grant before entry

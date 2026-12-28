@@ -139,6 +139,34 @@ bool FSCSeatStandingPlaceTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatPointOptionsTest, "SCBridge.Seat.PointOptions", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSeatPointOptionsTest::RunTest(const FString&)
+{
+    FSCSeatRuntime Runtime;
+    USceneComponent* Access = NewObject<USceneComponent>();
+    const FName Pilot(TEXT("Pilot")), Copilot(TEXT("Copilot"));
+    auto Route = [&](USceneComponent* At, int32 Point, FName Interaction) {
+        auto& R = Runtime.Routes.AddDefaulted_GetRef();
+        R.Access = At;
+        R.Point.Index = Point;
+        R.Point.Interactions.AddDefaulted_GetRef().Name = Pilot;
+        R.Point.Interactions.AddDefaulted_GetRef().Name = Copilot;
+        R.Press.Name = Interaction;
+    };
+    Route(Access, 0, Copilot);
+    Route(Access, 1, Pilot);
+    Route(Access, 0, Pilot);
+    Route(NewObject<USceneComponent>(), 0, Pilot);
+    FSCSeatRuntime::FAccessOptions Options = {0, 1, 2, 3};
+    Runtime.KeepPointOptions(0, Options);
+    if (TestEqual(TEXT("only routes on the focused interaction point"), Options.Num(), 2))
+    {
+        TestEqual(TEXT("pilot is the first authored choice"), Options[0], 2);
+        TestEqual(TEXT("copilot is the second authored choice"), Options[1], 0);
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatBlockedExitTest, "SCBridge.Seat.ExitBlocked", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCSeatBlockedExitTest::RunTest(const FString&)
 {

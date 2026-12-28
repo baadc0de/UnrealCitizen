@@ -1086,7 +1086,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Seats && Seats->IsActive())
     {
         P.Key = TEXT("seat:active");
-        AddSeat(Seats->Prompt(*this));
+        AddSeat(Seats->Prompt());
         return P;
     }
     if (Ladder && Ladder->OwnsMovement())
@@ -1135,14 +1135,11 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
         Offer(*Panel, Panel->EntityId, AimPoint(InteractReach));
         return P;
     }
-    if (Seats)
-        if (const FString Line = Seats->Prompt(*this); !Line.IsEmpty())
-        {
-            P.Key = TEXT("seat:") + Line;
-            AddSeat(Line);
-            Pin(AimPoint(InteractReach));
-            return P;
-        }
+    if (Seats && Seats->BuildAccessPrompt(*this, P))
+    {
+        Pin(AimPoint(InteractReach));
+        return P;
+    }
     // A ladder E would mount (a ladder has no prompt of its own in the data; the action is the viewer's word for it).
     if (Ladder && Ladder->CanMount(*this))
     {

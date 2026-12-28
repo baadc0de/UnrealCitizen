@@ -100,6 +100,8 @@ sequencers and non-`Never` closing dependencies are refused with the entrance, g
 
 When Idle is authored only for the look layer, the viewer holds the final body pose of its Select clip. This applies to
 the Super Hornet Mk II's distinct pilot and co-pilot fragments and to seats sharing the turret control animation set.
+Where two routes share one interaction point, the prompt lists their authored choices in order and the wheel selects
+which one E uses.
 A route still needs a playable seated body pose (a body Idle or, for a look-only Idle, a playable Select).
 
 An item of type `TurretBase` or `UtilityTurret` with an authored seat and no flight capability is a Crew seat.
