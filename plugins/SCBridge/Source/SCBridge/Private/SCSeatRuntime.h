@@ -29,6 +29,7 @@ public:
     bool OwnsMovement() const;
     bool IsActive() const { return Phase != EPhase::Walk; }
     bool ApplyLook(ASCFirstPersonCharacter& Character, FVector2D Pixels);
+    void SetSeatedView(ASCFirstPersonCharacter& Character, FRotator WorldView);
     /** WP-N5b: the seat grant held, the pose epoch and flight-control fence it carried, and the last denial. */
     using FGrantInfo = FSCSeatGrantState;
     const FGrantInfo& Grant() const { return GrantInfo; }

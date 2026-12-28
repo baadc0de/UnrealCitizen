@@ -173,9 +173,13 @@ void ASCFirstPersonCharacter::AddViewKick(float PitchDegrees, float YawDegrees)
 }
 void ASCFirstPersonCharacter::SetVehicleRelativeView(float Yaw, float Pitch)
 {
-    if (TraversalOwnsMovement()) return;
     const FQuat Base = Vehicle ? Vehicle->GetActorQuat() : FQuat::Identity;
     const FRotator View = (Base * FRotator(FMath::Clamp(Pitch, -89.f, 89.f), Yaw, 0).Quaternion()).Rotator();
+    if (TraversalOwnsMovement())
+    {
+        if (Seats) Seats->SetSeatedView(*this, View);
+        return;
+    }
     if (Controller) Controller->SetControlRotation(View);
     SetActorRotation(FRotator(0, View.Yaw, 0));
 }

@@ -717,6 +717,13 @@ FTransform FSCSeatRuntime::SeatedTransform(const FRoute& Route) const
     return FTransform(Heading, Socket.GetLocation() - Heading.RotateVector(BodyInActor.GetLocation()));
 }
 
+void FSCSeatRuntime::SetSeatedView(ASCFirstPersonCharacter& Character, FRotator WorldView)
+{
+    if (Phase != EPhase::Seated) return;
+    RelativeView = (Character.GetActorQuat().Inverse() * WorldView.Quaternion()).Rotator();
+    ApplyLook(Character, FVector2D::ZeroVector);
+}
+
 bool FSCSeatRuntime::ApplyLook(ASCFirstPersonCharacter& Character, FVector2D Pixels)
 {
     if (!OwnsMovement()) return false;

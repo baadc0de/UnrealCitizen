@@ -105,6 +105,11 @@ A route still needs a playable seated body pose (a body Idle or, for a look-only
 An item of type `TurretBase` or `UtilityTurret` with an authored seat and no flight capability is a Crew seat.
 It boards and leaves through its seat access and attachment. The seat grant carries no flight control.
 
+For a viewer check, launch with RPC and a named log, then run `viewer/scripts/rpc/seat-roundtrip.ps1 -Log <log>
+-Route <entrance> -Role <driver|crew> -Shots`. The script approaches the exported interaction point, presses E,
+checks the attachment and returns to a standing floor. `sc.FP.Look` sets the seated view within the seat's limits
+for the cockpit capture; the body captures use the third-person view.
+
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
 starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.
