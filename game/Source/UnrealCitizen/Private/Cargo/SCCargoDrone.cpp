@@ -701,12 +701,12 @@ void ASCCargoDrone::Tug(const FSCCargoTug::FStation& Station, const FVector& Rea
     }
 }
 
-void ASCCargoDrone::SetBeam(bool bOn, const FVector& Point, float WidthCm)
+void ASCCargoDrone::SetBeam(bool bOn, const FVector& Point, float WidthCm, const FString& Surface)
 {
     if (!Beam) return;
     // Locking its beam onto a box (its scanning clip).
     bScanning = bOn && State == ESCCargoDroneState::Attaching;
-    if (SetBeamFx(bOn, Point))
+    if (SetBeamFx(bOn, Point, Surface))
     {
         Beam->SetVisibility(false);
         return;
@@ -723,7 +723,7 @@ void ASCCargoDrone::SetBeam(bool bOn, const FVector& Point, float WidthCm)
     Beam->SetWorldTransform(FTransform(Along, Base, Scale));
 }
 
-bool ASCCargoDrone::SetBeamFx(bool bOn, const FVector& Point)
+bool ASCCargoDrone::SetBeamFx(bool bOn, const FVector& Point, const FString& Surface)
 {
     UWorld* World = GetWorld();
     const USCCargoSubsystem* Cargo = World ? World->GetSubsystem<USCCargoSubsystem>() : nullptr;
@@ -753,7 +753,6 @@ bool ASCCargoDrone::SetBeamFx(bool bOn, const FVector& Point)
         C->RegisterComponent();
     };
     Make(BeamFx, BeamSystem);
-    Make(HitFx, Fx->Hit());
     Make(MuzzleFx, Fx->Muzzle());
     if (!bOn)
     {
@@ -790,7 +789,15 @@ bool ASCCargoDrone::SetBeamFx(bool bOn, const FVector& Point)
     SCFxBeam::SetLength(BeamFx, Length);
     SCFxStrength::Set(BeamFx, BeamStrength);
     if (!BeamFx->IsActive()) BeamFx->Activate(true);
-    if (HitFx)
+    // The hit is the box's surface's: another box may be made of something else.
+    UNiagaraSystem* HitSystem = Fx->Hit(Surface);
+    Make(HitFx, HitSystem);
+    if (HitFx && HitFx->GetAsset() != HitSystem)
+    {
+        HitFx->DeactivateImmediate();
+        HitFx->SetAsset(HitSystem);
+    }
+    if (HitFx && HitSystem)
     {
         // The hit on the box, its emit axis back along the beam.
         HitFx->SetWorldLocationAndRotation(Point, FRotationMatrix::MakeFromX((From - Point).GetSafeNormal(1e-6, FVector::UpVector)).ToQuat());

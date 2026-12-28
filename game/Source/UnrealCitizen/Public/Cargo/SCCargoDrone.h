@@ -174,8 +174,8 @@ public:
     FVector BodyEmitter() const;
     /** The direction the beam leaves the emitter (world): the art's beam axis, the stand-in socket's forward. */
     FVector EmitterForward() const;
-    /** Beam from the emitter to Point (world); bOn false hides it. */
-    void SetBeam(bool bOn, const FVector& Point = FVector::ZeroVector, float WidthCm = 30.f);
+    /** Beam from the emitter to Point (world), on a box of surface group Surface (its hit effect); bOn false hides it. */
+    void SetBeam(bool bOn, const FVector& Point = FVector::ZeroVector, float WidthCm = 30.f, const FString& Surface = FString());
     /** The beam takes hold of Box (the subsystem works its spring each tick) / lets go. */
     void Grab(UPrimitiveComponent* Box);
     void Drop();
@@ -221,7 +221,7 @@ private:
     float LightCd = 20.f;
     void SetPower(float Dt);
     /** The beam as the game's effects (beam, hit, muzzle); false when they are not available (the beam mesh then). */
-    bool SetBeamFx(bool bOn, const FVector& Point);
+    bool SetBeamFx(bool bOn, const FVector& Point, const FString& Surface);
     float RotorAngle = 0;
     float LeanScale = 1.f; // the share of its acceleration its attitude leans into (FSCCargoDroneArt::ActorLeanScale with the art)
     FSCCargoAttitude Att;  // its look's dynamics (FSCCargoDroneArt::FMotion), seeded by its id

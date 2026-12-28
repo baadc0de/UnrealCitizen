@@ -311,7 +311,7 @@ void USCCargoSubsystem::TugStep(FSCCargoMove& M, ASCCargoContainer* A, const TAr
         D->BeamLengthM = Length;
         D->BeamForceN = Beam.ForceN(Anchor - Attach[I] / 100.0, (RouteV - Body->GetPhysicsLinearVelocity()) / 100.0, Length, Mass / N, Dt, Share);
         if (Body->IsSimulatingPhysics()) Body->AddForce(D->BeamForceN * 100.0); // N to kg cm / s^2, at the box as a whole
-        D->SetBeam(true, Attach[I], 30.f);
+        D->SetBeam(true, Attach[I], 30.f, State->SurfaceOf(M.Plan.BoxId));
         if (bSample) Sample += FString::Printf(TEXT(" %d:len=%.2f rest=%.2f station=%.2f kN=%.1f"), D->DroneId, Length, D->BeamRestM, Stations[I].LengthM, D->BeamForceN.Size() / 1000.0);
     }
     M.TugRotation = Rotation;

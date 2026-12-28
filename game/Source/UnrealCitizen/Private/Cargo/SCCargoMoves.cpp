@@ -165,7 +165,8 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
             D->SetLoadVelocity(LoadV);
             if (bEnds) D->SetHold(Rotation.RotateVector(M.Ends.Attach(End) - M.Ends.Station(End))); // it faces the box it holds (from its station)
             D->Pose(P, Accel, float(Dt));
-            if (bBeams && A) D->SetBeam(true, A->GetActorLocation() + A->GetActorQuat().RotateVector(bEnds ? M.Ends.Attach(End) : M.Offsets[I] + FVector(0, 0, Size.Z / 2)), Width);
+            if (bBeams && A) D->SetBeam(true, A->GetActorLocation() + A->GetActorQuat().RotateVector(bEnds ? M.Ends.Attach(End) : M.Offsets[I] + FVector(0, 0, Size.Z / 2)), Width,
+                                          State->SurfaceOf(M.Plan.BoxId));
         }
     };
     auto Sample = [&](const FVector& Target) {
@@ -904,7 +905,7 @@ bool USCCargoSubsystem::SwapGrip(FSCCargoMove& M, ASCCargoContainer* A, const TA
         const FVector WayAt = Rot.UnrotateVector(F.Position() - Q); // from where its way is, not where it is (see TugStep)
         D->SetHold(Rot.RotateVector(WayAt.BoundToBox(-Half, Half) - WayAt));
         D->Pose(F.Position() + (D->GetActorLocation() - D->BodyEmitter()), F.Tangent() * F.Accel, float(Dt));
-        D->SetBeam(true, Q + Rot.RotateVector(Hold), 30.f);
+        D->SetBeam(true, Q + Rot.RotateVector(Hold), 30.f, State->SurfaceOf(M.Plan.BoxId));
         bThere &= F.Done() && FVector::Dist(D->BodyEmitter(), F.Points.Last()) <= SCCargoFlightTuning::SwapArriveCm;
     }
     if (!bThere) return false;

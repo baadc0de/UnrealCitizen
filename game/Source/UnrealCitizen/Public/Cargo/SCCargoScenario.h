@@ -1,10 +1,12 @@
 // Cargo scenario (WP-K1, content): ship and environment it is meant for, the stock to put on grids (box entities,
-// counts, commodity), drone docks, and the drone definition (tractor-beam record values with provenance, flight limits).
+// counts, commodity), drone docks, and the drone definition (which tractor-beam record, flight limits).
 // Loaded from game/Config/Cargo/<name>.json via UUCSettings::CargoScenario / -SCCargoScenario=, or a game scenario's
 // prepared copy (UCScenario.h: its "cargo").
 #pragma once
 #include "CoreMinimal.h"
 #include "Cargo/SCCargoTypes.h"
+
+class ISCArchive;
 
 /** Which grid: the vehicle's or the environment's, by index in export order, or the first whose port path / entity
  *  contains Match (case-insensitive). */
@@ -41,22 +43,25 @@ struct UNREALCITIZEN_API FSCCargoDockSpec
     int32 Drones = 0;
 };
 
-/** Lift from a DataCore tractor-beam action: read from the record at run time (sc_datacore_record); the scenario's copy
- *  (with its provenance) is the fallback when the archive or the record is
- *  unavailable. Flight limits are viewer choices (no
- *  drone entity exists in the game data). */
+/** Lift from a DataCore tractor-beam action. The scenario names the record and the action; every value is the record's,
+ *  read at prep (the prepared record keeps it) or from the open archive, and zero until then: there is no copy to fall back
+ *  on. Flight limits are viewer choices (no drone entity exists in the game data). */
 struct UNREALCITIZEN_API FSCCargoDroneDefinition
 {
-    FString TractorRecord, TractorRecordGuid, TractorAction, Provenance;
+    FString TractorRecord, TractorRecordGuid, TractorAction;
+    /** The record as it is asked for: its name, else its GUID. */
+    const FString& TractorRecordName() const { return !TractorRecord.IsEmpty() ? TractorRecord : TractorRecordGuid; }
     double MaxForceN = 0;
     double MinDistanceM = 0, MaxDistanceM = 0, FullStrengthDistanceM = 0;
-    /** maxVolume / volumeForceCoefficient of the action, logged and kept, not applied: their semantics are not
-     *  established (see ApplyTractorRecord). */
+    /** maxVolume: what one beam takes, applied in SCU (the unit the boxes' occupancy volume is authored in): a larger box
+     *  needs more beams together.
+     *  volumeForceCoefficient: read and logged, not applied. In the client it is the share of its force a beam loses,
+     *  linearly, as its target's volume approaches maxVolume (StarCitizen.exe 4.10.201.48085 sub_145ec0670); that volume
+     *  comes from the target's physics (mass over density, sub_145ec8f50), so it reads as cubic metres, not SCU. */
     double MaxVolume = 0, VolumeForceCoefficient = 0;
     /** maxAngle: the cone (degrees off the emitter's aim) the beam holds within (round 5: how far below level a drone's
-     *  hold may point); 90 when the record does not say. */
-    double MaxAngleDeg = 90;
-    FString TractorSource = TEXT("scenario"); // "datacore" once read from the record
+     *  hold may point). */
+    double MaxAngleDeg = 0;
     /** The tractor's effects (WP-K4c), from the same action: its beam (beamGroup.beamEffects[0].particleEffect) and
      *  muzzle (fireEffects[0].firstPerson) particle effect references (`<GUID>|<library>.<effect>`), and its hit effect,
      *  a MaterialEffects custom effect name (beamGroup.hitEffectName). Empty without the record. */
@@ -70,9 +75,12 @@ struct UNREALCITIZEN_API FSCCargoDroneDefinition
         bool bSet = false;
     } Strengths;
     /** Take the tractor values from a DataCore record JSON (sc_datacore_record's shape, `__type`; the CLI's `_Type_`
-     *  also accepted): the SWeaponActionFireTractorBeamParams object named TractorAction. False (values unchanged)
-     *  with Error when the record has no such action or it lacks a force. */
+     *  also accepted): the SWeaponActionFireTractorBeamParams object named TractorAction. False (values unchanged) with
+     *  Error, which names the record, when it has no such action or the action lacks a value the drones work with. */
     bool ApplyTractorRecord(const FString& RecordJson, FString& Error);
+    /** The prep step's read: asks the archive for the record (blocks) and applies it; OutJson is the record as answered.
+     *  False with Error naming the record when it cannot be read or does not apply. */
+    bool ReadTractorRecord(ISCArchive& Client, FString& OutJson, FString& Error);
     float MaxSpeedMS = 0, MaxAccelMS2 = 0, ClearanceMarginM = 0, FormationSpacingM = 0;
     /** Jerk limit (m/s^3), drone mass (kg), the least acceleration a loaded team must keep (m/s^2), and how far a box is
      *  drawn along its grid's normal (beyond its own height) before it flies free (m). Viewer choices. */

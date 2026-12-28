@@ -31,6 +31,11 @@ FSCCargoTransferPreview FSCCargoPlanner::Plan(const FSCCargoPlanInput& In)
         R.Reason = Reason(Why);
         Out.Refusals.Add(MoveTemp(R));
     };
+    if (!In.LiftUnknown.IsEmpty())
+    {
+        Refuse(INDEX_NONE, 0, In.LiftUnknown);
+        return Out;
+    }
     auto GridIndex = [&](int32 Id) { return In.Grids.IndexOfByPredicate([&](const FSCCargoGridModel& G) { return G.GridId == Id; }); };
     TArray<int32> Sources, Targets, BeaconSources;
     for (const int32 Id : In.FromGrids)

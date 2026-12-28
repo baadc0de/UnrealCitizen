@@ -53,7 +53,7 @@ void CargoPackage(const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCR
                    USCCargoSubsystem* Cg = Cargo(World.Get());
                    if (!Cg) return RpcError(TEXT("no cargo subsystem"));
                    FString E;
-                   const int32 State = Cg->RequestBoxPackage(Entity, E);
+                   const int32 State = bSpawn && bLoose ? Cg->RequestLooseBox(Entity, E) : Cg->RequestBoxPackage(Entity, E);
                    if (State < 0) return RpcError(E);
                    if (State == 0) return nullptr;
                    FObj O = RpcOk();

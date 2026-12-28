@@ -1591,10 +1591,13 @@ FString FUCPrepared::Problem(const FUCScenario* Source, TFunctionRef<bool(const 
         for (const auto& [Entity, Level] : ObstacleLevels)
             if (!Cargo.Obstacles.ContainsByPredicate([&](const FSCCargoScenario::FObstacle& O) { return O.Entity == Entity; }))
                 return FString::Printf(TEXT("scenario %s: the record maps an obstacle %s its setup does not name%s"), *Scenario, *Entity, *Fix);
+        // The drones' lift: the tractor record its setup names, which has to apply (its values have no other source).
+        if (!Cargo.Drone.ApplyTractorRecord(TractorRecordJson, CargoError))
+            return FString::Printf(TEXT("scenario %s: %s%s"), *Scenario, *CargoError, *Fix);
     }
-    else if (!CargoLevels.IsEmpty() || !ObstacleLevels.IsEmpty())
+    else if (!CargoLevels.IsEmpty() || !ObstacleLevels.IsEmpty() || !TractorRecordJson.IsEmpty())
     {
-        return FString::Printf(TEXT("scenario %s: the record maps cargo boxes or obstacles without a cargo setup%s"), *Scenario, *Fix);
+        return FString::Printf(TEXT("scenario %s: the record maps cargo boxes or obstacles, or has a tractor record, without a cargo setup%s"), *Scenario, *Fix);
     }
     for (const auto& [Entity, Level] : CargoLevels)
         if (!LevelCurrent(Level))

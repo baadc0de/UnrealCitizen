@@ -100,6 +100,14 @@ except for exporting packages: the cargo logic itself is plain C++.
   per drone from a tractor-beam record named by the drone definition (data, e.g. the multitool cargo mode); a load
   needs `ceil(m·g / F)` drones, which fly in formation. The container hangs from the drones by a physics handle
   (it sways, collides, has its mass); placing it snaps to the slot and locks.
+- **Tractor values.** The setup names the record and the action in it (`drone.tractor_beam`: `record`, `record_guid`,
+  `action`); every number is read from the record, and a setup that still carries one is refused by name. Preparation
+  fails when the record is missing or lacks a value the drones need. A run without an applicable record keeps its docks
+  and boxes and refuses transfers with the reason (`CARGO_TRACTOR failed: …`).
+  - `maxVolume` is read as SCU per beam (the owner's ruling, `viewer/verification/WP-K1.md` P2-8).
+  - `volumeForceCoefficient` is read and logged, **not applied**. In the client it is the share of its force that a beam
+    loses, linearly, as the target's volume approaches `maxVolume` (StarCitizen.exe 4.10.201.48085 sub_145ec0670), with
+    the volume in cubic metres (sub_145ec8f50), so it cannot be applied to a limit read as SCU.
 - **Transfers** `USCCargoSubsystem` (world subsystem, ticked): discovers grids on the vehicle and the environment
   after load, filters "nearby" (distance to the player, data-free radius setting), runs a queue of jobs (states:
   Planned → Deploying grid → Lifting → Transit → Placing → Locked; Cancelled/Failed with reason), assigns drones,

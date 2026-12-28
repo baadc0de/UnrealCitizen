@@ -136,6 +136,12 @@ void SCCargoRecords::ParseOccupancy(const TSharedPtr<FJsonObject>& Root, FSCItem
     Out.ItemType = Str(Root, TEXT("item_type"));
     Out.ItemSubType = Str(Root, TEXT("item_sub_type"));
     Out.DisplayName = Str(Root, TEXT("display_name"));
+    const FObj* Surface;
+    if (Root->TryGetObjectField(TEXT("surface"), Surface))
+    {
+        Out.SurfaceType = Str(*Surface, TEXT("type")).ToLower();
+        Out.SurfaceGroup = Str(*Surface, TEXT("fx_group")).ToLower();
+    }
 }
 
 void SCCargoRecords::AddContainers(const TSharedPtr<FJsonObject>& Owner, int32 Interior, FSCSceneManifest& Out,

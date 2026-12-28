@@ -100,7 +100,7 @@ fn case(tag: &str) -> Case {
     let bundle = Bundle::merge([world, station, hangar, ship, actor]).unwrap();
     let db = write(&content, "SCPacks/a/bundle.ucpack", &bundle);
     let record = serde_json::json!({
-        "format": 35,
+        "format": 36,
         "scenario": "a",
         "environments": [
             { "source": "Env/Station.socpak", "pack": "SCPacks/a/env-0.ucpack", "pack_digest": ds },
@@ -194,7 +194,7 @@ fn a_worldless_record_has_a_bundle_and_no_placements() {
     let mut c = Case {
         dir,
         record: serde_json::json!({
-            "format": 35,
+            "format": 36,
             "scenario": "w",
             "definition": "{ \"environment\": \"Env/Hangar.socpak\", \"vehicle\": \"ship\", \"player\": { \"camera\": \"orbit\" } }",
             "environments": [ { "source": "Env/Hangar.socpak", "pack": "SCPacks/w/env-0.ucpack", "pack_digest": dh } ],

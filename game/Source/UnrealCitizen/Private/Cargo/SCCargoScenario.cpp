@@ -1,5 +1,6 @@
 // FSCCargoScenario: JSON parsing of a cargo scenario file (see SCCargoScenario.h for the schema's meaning).
 #include "Cargo/SCCargoScenario.h"
+#include "SCArchive.h"
 #include "Dom/JsonObject.h"
 #include "Misc/FileHelper.h"
 #include "Serialization/JsonReader.h"
@@ -69,8 +70,13 @@ bool FSCCargoScenario::Load(const FString& File, FSCCargoScenario& Out, FString&
 
 bool FSCCargoDroneDefinition::ApplyTractorRecord(const FString& RecordJson, FString& Error)
 {
+    auto Refused = [&](const FString& Why) {
+        Error = FString::Printf(TEXT("the tractor record %s %s"), *TractorRecordName(), *Why);
+        return false;
+    };
     TSharedPtr<FJsonValue> Root;
-    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(RecordJson), Root) || !Root) { Error = TEXT("invalid record JSON"); return false; }
+    if (RecordJson.IsEmpty()) return Refused(TEXT("is missing"));
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(RecordJson), Root) || !Root) return Refused(TEXT("is not valid JSON"));
     // Depth-first: the first tractor-beam action object carrying the scenario's action name.
     TFunction<FObj(const TSharedPtr<FJsonValue>&)> Find = [&](const TSharedPtr<FJsonValue>& V) -> FObj {
         if (!V) return nullptr;
@@ -90,19 +96,17 @@ bool FSCCargoDroneDefinition::ApplyTractorRecord(const FString& RecordJson, FStr
         return nullptr;
     };
     const FObj Action = Find(Root);
-    if (!Action) { Error = FString::Printf(TEXT("no SWeaponActionFireTractorBeamParams named '%s' in the record"), *TractorAction); return false; }
-    if (Num(Action, TEXT("maxForce")) <= 0 || Num(Action, TEXT("fullStrengthDistance")) <= 0)
-    {
-        Error = TEXT("the tractor action has no maxForce / fullStrengthDistance");
-        return false;
-    }
+    if (!Action) return Refused(FString::Printf(TEXT("has no SWeaponActionFireTractorBeamParams named '%s'"), *TractorAction));
+    // Each of these is worked with (a zero minDistance would be a beam without stiffness, a zero maxVolume one without a limit).
+    for (const TCHAR* Key : {TEXT("maxForce"), TEXT("minDistance"), TEXT("maxDistance"), TEXT("fullStrengthDistance"), TEXT("maxVolume"), TEXT("maxAngle")})
+        if (Num(Action, Key) <= 0) return Refused(FString::Printf(TEXT("has no %s above zero in its action '%s'"), Key, *TractorAction));
     MaxForceN = Num(Action, TEXT("maxForce"));
     MinDistanceM = Num(Action, TEXT("minDistance"));
     MaxDistanceM = Num(Action, TEXT("maxDistance"));
     FullStrengthDistanceM = Num(Action, TEXT("fullStrengthDistance"));
     MaxVolume = Num(Action, TEXT("maxVolume"));
     VolumeForceCoefficient = Num(Action, TEXT("volumeForceCoefficient"));
-    if (const double Angle = Num(Action, TEXT("maxAngle")); Angle > 0) MaxAngleDeg = Angle;
+    MaxAngleDeg = Num(Action, TEXT("maxAngle"));
     // Its effects (WP-K4c): references as the record writes them; absent fields leave them empty.
     auto First = [](const FObj& O, const TCHAR* Key) -> FObj {
         const TArray<TSharedPtr<FJsonValue>>* A;
@@ -122,7 +126,22 @@ bool FSCCargoDroneDefinition::ApplyTractorRecord(const FString& RecordJson, FStr
         Strengths.BlendCoeff = Num(S, TEXT("beamEffectBlendCoeff"));
         Strengths.bSet = true;
     }
-    TractorSource = TEXT("datacore");
+    return true;
+}
+
+bool FSCCargoDroneDefinition::ReadTractorRecord(ISCArchive& Client, FString& OutJson, FString& Error)
+{
+    OutJson.Reset();
+    UE::Tasks::TTask<FSCTextResult> Task = Client.DataCoreRecord(TractorRecordName());
+    Task.Wait();
+    const FSCTextResult& R = Task.GetResult();
+    if (!R.bOK)
+    {
+        Error = FString::Printf(TEXT("the tractor record %s cannot be read: %s"), *TractorRecordName(), *R.Error.ToString());
+        return false;
+    }
+    if (!ApplyTractorRecord(R.Json, Error)) return false;
+    OutJson = R.Json;
     return true;
 }
 
@@ -185,14 +204,19 @@ bool FSCCargoScenario::Parse(const FString& Json, FSCCargoScenario& Out, FString
     D.TractorRecord = Str(Beam, TEXT("record"));
     D.TractorRecordGuid = Str(Beam, TEXT("record_guid"));
     D.TractorAction = Str(Beam, TEXT("action"));
-    D.Provenance = Str(Beam, TEXT("provenance"));
-    D.MaxForceN = Num(Beam, TEXT("max_force"));
-    D.MinDistanceM = Num(Beam, TEXT("min_distance"));
-    D.MaxDistanceM = Num(Beam, TEXT("max_distance"));
-    D.FullStrengthDistanceM = Num(Beam, TEXT("full_strength_distance"));
-    D.MaxVolume = Num(Beam, TEXT("max_volume"));
-    D.VolumeForceCoefficient = Num(Beam, TEXT("volume_force_coefficient"));
-    if (const double Angle = Num(Beam, TEXT("max_angle")); Angle > 0) D.MaxAngleDeg = Angle;
+    if (D.TractorRecordName().IsEmpty() || D.TractorAction.IsEmpty())
+    {
+        Error = TEXT("drone.tractor_beam needs record (or record_guid) and action");
+        return false;
+    }
+    // The beam's numbers are the record's: a copy left in a file would look as if it counted.
+    for (const TCHAR* Key : {TEXT("max_force"), TEXT("min_distance"), TEXT("max_distance"), TEXT("full_strength_distance"), TEXT("max_volume"),
+                             TEXT("volume_force_coefficient"), TEXT("max_angle")})
+        if (Beam->HasField(Key))
+        {
+            Error = FString::Printf(TEXT("drone.tractor_beam.%s is not read (the value is the record's, %s): remove it"), Key, *D.TractorRecordName());
+            return false;
+        }
     D.MaxSpeedMS = float(Num(Flight, TEXT("max_speed_m_s")));
     D.MaxAccelMS2 = float(Num(Flight, TEXT("max_accel_m_s2")));
     D.ClearanceMarginM = float(Num(Flight, TEXT("clearance_margin_m")));
@@ -204,9 +228,9 @@ bool FSCCargoScenario::Parse(const FString& Json, FSCCargoScenario& Out, FString
     D.SwayAmplitudeCm = float(Num(Flight, TEXT("sway_amplitude_cm"), D.SwayAmplitudeCm));
     D.SwayTiltDeg = float(Num(Flight, TEXT("sway_tilt_deg"), D.SwayTiltDeg));
     D.SwayFrequencyHz = float(Num(Flight, TEXT("sway_frequency_hz"), D.SwayFrequencyHz));
-    if (D.MaxForceN <= 0 || D.FullStrengthDistanceM <= 0 || D.MaxSpeedMS <= 0 || D.MaxAccelMS2 <= 0 || D.MaxJerkMS3 <= 0)
+    if (D.MaxSpeedMS <= 0 || D.MaxAccelMS2 <= 0 || D.MaxJerkMS3 <= 0)
     {
-        Error = TEXT("drone needs tractor_beam.max_force, full_strength_distance and flight.max_speed_m_s, max_accel_m_s2, max_jerk_m_s3");
+        Error = TEXT("drone.flight needs max_speed_m_s, max_accel_m_s2 and max_jerk_m_s3");
         return false;
     }
     const TArray<TSharedPtr<FJsonValue>>* List;
