@@ -138,7 +138,7 @@ struct FSCSavedAudioEntity
     /** Helper frames of its door sounds that are mesh nodes (WP-A1; bones are resolved on the rig). */
     UPROPERTY() TMap<FString, TObjectPtr<USceneComponent>> Helpers;
 };
-/** A panel that operates a lift (its links reach a carriage or a stop): the press path until WP-I1 has its own. Saved. */
+/** A panel that sends interaction links to a lift or a hull door. Saved with the vehicle. */
 USTRUCT()
 struct FSCLiftPanel
 {
@@ -146,6 +146,7 @@ struct FSCLiftPanel
     UPROPERTY() int32 Interior = INDEX_NONE;
     UPROPERTY() FString EntityId;
     UPROPERTY() FString Label;
+    UPROPERTY() bool bPortSwitch = false;
     UPROPERTY() TArray<FSCPointInteraction> Choices; // the interaction point's interactions that send a link, in authored order
 };
 /** A place to call a lift from, looked at from as far as its radius: a call button without a mesh (the C2, the Reclaimer and
@@ -535,6 +536,7 @@ public:
      *  target (a lift carriage or stop, or a door). Returns the deliveries handled. The first interior holding the id. */
     int32 SendInteraction(const FString& SourceEntityId, FName Interaction);
     int32 SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction);
+    int32 SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction, const TOptional<FVector>& PlayerUse);
     /** WP-N5b: an input to lift LiftIndex (a press reaching its carriage or a stop, a console order) acts under the lift's
      *  grant: at once while this game instance holds it (with the immediate arbiter: always), else when the claim is granted
      *  (inputs queue meanwhile; a denial drops them: another actor operates the lift). The carriage's doors and its own moves
@@ -1007,6 +1009,7 @@ public:
     UPROPERTY(BlueprintReadOnly, Category = "SC") FSCSceneManifest Manifest;
     /** Anchors of instances that carry an id (player-kit items), by id. */
     UPROPERTY() TMap<FString, TObjectPtr<USceneComponent>> InstanceAnchors;
+    UPROPERTY() TObjectPtr<USceneComponent> RootItemAnchor;
     /** Helper frames of those instances, by id: port alignment re-parents items at run time (stow <-> hand). */
     UPROPERTY() TMap<FString, FSCInstanceHelpers> InstanceHelpers;
     /** Helper frames of nested-assembly entries (a personal weapon's attachments: optics, magazines), which carry no
