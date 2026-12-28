@@ -410,7 +410,7 @@ FString ASCVehicle::ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FNam
     if (Action == ESCShipDoorAction::Lock || Action == ESCShipDoorAction::Unlock)
         return SetDoorLocked(Index, Action == ESCShipDoorAction::Lock) ? FString() : FString(TEXT("Lock unavailable"));
     const bool bOpen = Action == ESCShipDoorAction::Open;
-    if (IsDoorStateKnown(Index) && IsDoorOpen(Index) == bOpen) return {};
+    if (IsDoorOrderMet(Index, bOpen)) return {};
     return PlayDoor(Index, bOpen, 0.f, 0, Actor, LocalUse) ? FString() : FString(TEXT("Door cannot move"));
 }
 
@@ -480,6 +480,8 @@ TOptional<FString> ASCVehicle::EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant)
         for (const TFunction<void(const FString&)>& W : Grant.Waiters) W(TEXT("No such door"));
         return FString(TEXT("No such door"));
     }
+    // A loading platform is one thing to the registrar, its platform's door: a gate's own value would be presented against it.
+    if (!IsLockOrder(Grant)) Index = OrderedDoor(Index);
     // A stable id for the order: its outcome, and its correction's, complete this order and no other.
     Grant.OrderId = ++NextDoorOrderId;
     // Behind a pending one it waits its turn. One for the same action joins the last queued, if it would end the same way
@@ -508,7 +510,7 @@ bool ASCVehicle::PresentDoorValue(int32 Index, int64 Value)
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig || !SCGrants::DecodeDoor(Value, bOpen, bLocked)) return false;
     bool bChanged = false;
     if (IsDoorLocked(Index) != bLocked) bChanged |= SetDoorLocked(Index, bLocked);
-    if (!IsDoorStateKnown(Index) || IsDoorOpen(Index) != bOpen) bChanged |= PlayDoor(Index, bOpen);
+    if (OrderedDoor(Index) == Index && !IsDoorOrderMet(Index, bOpen)) bChanged |= PlayDoor(Index, bOpen);
     if (bChanged)
         UE_LOG(LogTemp, Display, TEXT("DOOR_REMOTE door=%d open=%d locked=%d label=\"%s\""), Index, bOpen, bLocked, *ShipDoorLabel(Index));
     return bChanged;
@@ -603,7 +605,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         }
         const FString Answer = Head.bCheck ? DoorOrderRefusalAt(Index, Head.Action, Head.Actor, Head.LocalUse, Snap.Bits.bLocked) : FString();
         // A local preview between endpoints has no known door state. A close still has to move it.
-        const bool bCanSkipMotion = bShared || IsLockOrder(Head) || IsDoorStateKnown(Index);
+        const bool bCanSkipMotion = bShared || IsLockOrder(Head) || IsDoorOrderMet(Index, DoorGrantTarget(Head, Snap.Bits).bOpen);
         if (Answer.IsEmpty() && !(Snap.bWritten && bCanSkipMotion && DoorGrantSatisfied(Head, Snap.Bits))) break;
         if (Answer.IsEmpty() && IsLockOrder(Head) && ShipDoors.IsValidIndex(Index)) ShipDoors[Index].bSecurePending = false;
         AnswerHead(Answer);

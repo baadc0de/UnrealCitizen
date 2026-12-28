@@ -674,6 +674,40 @@ void ReadInteractions(const FReaderObject& O, FSCSceneInstance& Out)
     // `door`, `item_port_links` and `sendable_interactions` are read by Instance (every instance carries them).
 }
 template <typename FWarn>
+void ReadLoadingPlatforms(const FReaderObject& O, FSCInterior& I, FWarn&& Warn)
+{
+    for (const auto& V : ReaderArray(O, TEXT("loading_platforms")))
+    {
+        const FReaderObject P = V && V->Type == EJson::Object ? V->AsObject() : nullptr;
+        if (!P) continue;
+        FSCLoadingPlatformRecord R;
+        R.EntityId = String(P, TEXT("entity_id"));
+        R.EntityClass = String(P, TEXT("entity_class"));
+        auto Target = [&](const TCHAR* Name, FSCLoadingPlatformRecord::FTarget& Out) {
+            const FReaderObject* T;
+            if (P->TryGetObjectField(Name, T)) Out = {int32(Number(*T, TEXT("interior"), INDEX_NONE)), String(*T, TEXT("entity_id"))};
+        };
+        Target(TEXT("platform"), R.Platform);
+        Target(TEXT("loading_gate"), R.LoadingGate);
+        Target(TEXT("front_gate"), R.FrontGate);
+        Target(TEXT("light_group"), R.LightGroup);
+        const FReaderObject* Lights;
+        if (P->TryGetObjectField(TEXT("light_states"), Lights))
+        {
+            R.IdleClosedLight = String(*Lights, TEXT("idle_closed"));
+            R.InTransitLight = String(*Lights, TEXT("in_transit"));
+            R.IdleOpenLight = String(*Lights, TEXT("idle_open"));
+        }
+        for (const auto& UV : ReaderArray(P, TEXT("unresolved")))
+            if (const FReaderObject U = UV && UV->Type == EJson::Object ? UV->AsObject() : nullptr)
+            {
+                R.Unresolved.Add(FString::Printf(TEXT("%s: %s (%s)"), *String(U, TEXT("reference")), *String(U, TEXT("reason")), *String(U, TEXT("value"))));
+                Warn(TEXT("loading platform"), R.EntityClass + TEXT(" ") + R.EntityId + TEXT(": ") + R.Unresolved.Last());
+            }
+        I.LoadingPlatforms.Add(MoveTemp(R));
+    }
+}
+template <typename FWarn>
 void ReadLiftRecords(const FReaderObject& O, FSCInterior& I, FWarn&& Warn)
 {
     FString Detail;
@@ -1018,6 +1052,7 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
             I.ProximitySensors.Add(MoveTemp(Sensor));
         }
         ReadLiftRecords(O, I, Warn);
+        ReadLoadingPlatforms(O, I, Warn);
         SCCargoRecords::AddContainers(O, Out.Interiors.Num(), Out, Warn);
         Out.Interiors.Add(MoveTemp(I));
     }

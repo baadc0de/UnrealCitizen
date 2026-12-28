@@ -296,6 +296,7 @@ struct SCBRIDGE_API FSCInterior
     /** WP-P5: geometry-less interactive entities (`entities[]`) and lift carriages (`lifts[]`). */
     TArray<FSCInteriorEntity> Entities;
     TArray<FSCLiftRecord> Lifts;
+    TArray<FSCLoadingPlatformRecord> LoadingPlatforms; // WP-P5-3 (`loading_platforms[]`)
 };
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCSubmaterial

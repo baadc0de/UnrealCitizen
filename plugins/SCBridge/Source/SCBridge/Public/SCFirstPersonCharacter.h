@@ -252,6 +252,7 @@ private:
     TWeakObjectPtr<ASCVehicle> HangarListed;
     int32 HangarListedRevision = INDEX_NONE;
     TWeakObjectPtr<ASCVehicle> HangarRecoveryFor; // the hangar whose floors RecoveryZ already lies below
+    void IncludeHangarFloors();
     FString TorchSource;
     TWeakObjectPtr<ASCVehicle> TorchKit;
     FString TorchItem;

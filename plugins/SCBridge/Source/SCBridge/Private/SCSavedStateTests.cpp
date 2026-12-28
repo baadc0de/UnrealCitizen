@@ -315,6 +315,12 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     Lie.Exit.AddDefaulted_GetRef().Animation = TEXT("lie_exit");
     V->UsableTargets.Add(Bed, Usable);
     V->LightGroups.Add({0, TEXT("group-1"), TEXT("Cabin lights"), {TEXT("panel-1")}, {{TEXT("Auxiliary"), TEXT("/State/LightGroup/Auxiliary"), TEXT("auxiliaryState")}}, FString()});
+    USCRigComponent* Pad = NewObject<USCRigComponent>(V, TEXT("Pad"));
+    V->AddInstanceComponent(Pad);
+    FSCLoadingPlatform& Platform = V->LoadingPlatforms.AddDefaulted_GetRef();
+    Platform.Platform = Pad;
+    Platform.LightGroup = 0;
+    Platform.InTransitLight = TEXT("Emergency");
     V->LightRoomChannels.Add(TEXT("room-a"), 2);
     FSCImportedLightState Light;
     Light.Component = Lamp;
@@ -367,6 +373,9 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     TestTrue(TEXT("the light group"), Loaded->LightGroups.Num() == 1 && Loaded->LightGroups[0].Interactions.Num() == 1 &&
                                           Loaded->LightGroups[0].Interactions[0].LightState == TEXT("auxiliaryState") &&
                                           Loaded->LightGroupsLinkedBy(0, {TEXT("group-1")}).Num() == 1);
+    TestTrue(TEXT("the loading platform on the loaded rig"), Loaded->LoadingPlatforms.Num() == 1 && Loaded->LoadingPlatforms[0].Platform &&
+                 Loaded->LoadingPlatforms[0].Platform == FindObject<USCRigComponent>(Loaded, TEXT("Pad")) && !Loaded->LoadingPlatforms[0].FrontGate &&
+                 Loaded->LoadingPlatforms[0].LightGroup == 0 && Loaded->LoadingPlatforms[0].InTransitLight == TEXT("Emergency"));
     TestEqual(TEXT("the room channels"), Loaded->LightRoomChannels.FindRef(TEXT("room-a")), 2);
     const FSCSceneInstance* LoadedSeat = Loaded->Manifest.Children.FindByPredicate([](const FSCSceneInstance& I) { return I.EntityName == TEXT("pilot_seat"); });
     TestTrue(TEXT("the seat records"), LoadedSeat && LoadedSeat->Seat.IsSet() && LoadedSeat->Seat->Role == ESCSeatRole::Driver &&

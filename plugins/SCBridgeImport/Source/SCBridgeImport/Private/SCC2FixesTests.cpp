@@ -25,6 +25,8 @@
 //   angle of the view, through the closed door that its press opens and not through the hull or a deck behind that door, and
 //   after a door's pad or another door under the crosshair, by nobody inside the ship or on the carriage; a press calls the
 //   lift down and opens the door.
+// - SCBridge.Platform.Doors: an order on any door of a loading platform moves its gates and the platform one after another,
+//   with the light group in transit meanwhile; turned round on the way it goes back; a pose reset ends it.
 // - SCBridge.Reader.C2FixesFields: the cache-format-39 fields reach the records (and format 40's interaction_distance).
 // - SCBridge.Doors.ExteriorPanelReach: a door panel high on the outside of a closed door (the C2's ramp and hatch pads,
 //   3.5-4 m from a standing player's eye) resolves to its door from as far as its own UI is operated (PanelReach, the
@@ -1616,6 +1618,84 @@ bool FSCExteriorPanelReachTest::RunTest(const FString&)
 // for the first); ResetPose, a snap, a raw clip, a fragment command and its rig destroyed stop a move (door effects come
 // from door orders); two doors move and arrive on their own; a move stopped short otherwise leaves its state unknown; a lock
 // change is reported.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlatformDoorsTest, "SCBridge.Platform.Doors", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlatformDoorsTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* V = World->SpawnActor<ASCVehicle>();
+    V->ClipCatalog = NewObject<USCClipCatalog>(V);
+    // As a hangar loads: the platform is up, its front gate closed.
+    auto Door = [&](const TCHAR* Name, bool bOpened) {
+        USCRigComponent* Rig = AddRig(V, Name);
+        AddClip(V, Rig, *(FString(Name) + TEXT("_open")), TEXT("Open"), {0, 25, 50});
+        AddClip(V, Rig, *(FString(Name) + TEXT("_close")), TEXT("Close"), {50, 25, 0});
+        FSCDoorRecord R;
+        R.Door.bValid = true;
+        R.Door.OpenTag = TEXT("Open");
+        R.Door.CloseTag = TEXT("Close");
+        R.Door.bIsOpened = bOpened;
+        V->DoorRecords.Add(Rig, R);
+        return Rig;
+    };
+    USCRigComponent* Pad = Door(TEXT("Pad"), true);
+    USCRigComponent* Gate = Door(TEXT("Gate"), false);
+    V->LightGroups.Add(TestLightGroup());
+    FSCLoadingPlatform P;
+    P.Platform = Pad;
+    P.FrontGate = Gate;
+    P.LightGroup = 0;
+    P.InTransitLight = TEXT("Emergency");
+    P.IdleOpenLight = P.IdleClosedLight = TEXT("Default");
+    V->LoadingPlatforms.Add(P);
+    V->BuildExploration();
+    const int32 DPad = V->DoorForRig(Pad), DGate = V->DoorForRig(Gate);
+    if (!TestTrue(TEXT("two doors"), DPad != INDEX_NONE && DGate != INDEX_NONE)) return false;
+    TArray<FString> Events;
+    const FDelegateHandle Handle = ASCVehicle::OnDoorMotion.AddLambda([&](ASCVehicle* Vehicle, int32 Index, bool bOpen, ASCVehicle::EDoorMotion E) {
+        if (Vehicle != V || uint8(E) > 1) return;
+        Events.Add(FString(Index == DPad ? TEXT("pad") : TEXT("gate")) + (bOpen ? TEXT("+") : TEXT("-")) + (uint8(E) ? TEXT("there") : TEXT("moves")));
+    });
+    ON_SCOPE_EXIT { ASCVehicle::OnDoorMotion.Remove(Handle); };
+    auto Expect = [&](const TCHAR* What, const TCHAR* Want) {
+        TestEqual(What, FString::Join(Events, TEXT(" ")), FString(Want));
+        Events.Reset();
+    };
+    const FString& Light = V->LightGroups[0].LightState;
+    TestTrue(TEXT("an open order is met only with the gate open too"), !V->IsDoorOrderMet(DPad, true) && !V->IsDoorOrderMet(DPad, false));
+    TestTrue(TEXT("both are one door to the registrar"), V->OrderedDoor(DGate) == DPad && V->OrderedDoor(DPad) == DPad);
+
+    TestTrue(TEXT("opened by its gate"), V->PlayDoor(DGate, true));
+    V->Tick(1.f);
+    Expect(TEXT("only the gate was missing"), TEXT("gate+moves gate+there"));
+    TestTrue(TEXT("and it is met"), V->IsDoorOrderMet(DPad, true) && V->IsDoorOrderMet(DGate, true));
+
+    TestTrue(TEXT("the pad goes down"), V->PlayDoor(DPad, false));
+    Expect(TEXT("after its gate"), TEXT("gate-moves"));
+    TestTrue(TEXT("the order counts from its start"), !V->IsDoorOpen(DPad) && V->IsDoorPlaying(DPad) && Light == TEXT("Emergency"));
+    V->Tick(1.f);
+    Expect(TEXT("the pad follows in the tick of the gate's arrival"), TEXT("gate-there pad-moves"));
+    TestEqual(TEXT("in transit"), Light, FString(TEXT("Emergency")));
+    V->Tick(1.f);
+    Expect(TEXT("and is down"), TEXT("pad-there"));
+    TestTrue(TEXT("at rest"), !V->IsDoorPlaying(DPad) && Light == TEXT("Default") && FMath::IsNearlyZero(BoneX(Pad), 1e-3));
+
+    TestTrue(TEXT("up"), V->PlayDoor(DPad, true));
+    V->Tick(0.1f);
+    TestTrue(TEXT("and down again on the way"), V->PlayDoor(DGate, false));
+    V->Tick(1.f);
+    Expect(TEXT("the gate stays closed"), TEXT("pad+moves pad-moves pad-there"));
+
+    TestTrue(TEXT("up"), V->PlayDoor(DPad, true));
+    V->Tick(0.1f);
+    V->ResetPose();
+    Events.Reset();
+    V->Tick(1.f);
+    Expect(TEXT("a reset ends the order"), TEXT(""));
+    TestTrue(TEXT("as it was loaded"), V->IsDoorOpen(DPad) && !V->IsDoorOpen(DGate) && !V->IsDoorPlaying(DPad) && Light != TEXT("Emergency"));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorMotionEventsTest, "SCBridge.Doors.MotionEvents", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCDoorMotionEventsTest::RunTest(const FString&)
 {

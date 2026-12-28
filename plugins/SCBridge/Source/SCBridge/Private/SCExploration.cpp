@@ -258,13 +258,15 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
         UE_LOG(LogTemp, Warning, TEXT("DOOR_PORT_LINK depth=%d: link chain too deep, not followed"), Depth);
         return false;
     }
+    if (!bSteppingPlatform)
+        if (const int32 Platform = LoadingPlatformOf(Index); Platform != INDEX_NONE) return OrderLoadingPlatform(Platform, bOpen, SpeedScale);
     const FSCDoorInteraction D = Doors[Index]; // a copy: the deliveries below may touch the array's owner state
     USCRigComponent* Rig = D.Rig;
     const bool bBackward = !bOpen && D.bReverseClose;
     const FName Tag = bOpen || bBackward ? D.OpenTag : D.CloseTag;
     const float Speed = (SpeedScale > 0 ? SpeedScale : D.Speed) * (bBackward ? -1.f : 1.f);
     const uint64 PriorOrder = NextOrder;
-    const bool bWasAtEnd = IsDoorStateKnown(Index) && IsDoorOpen(Index) == bOpen; // before the fragment records its tag
+    const bool bWasAtEnd = IsDoorStateKnown(Index) && IsDoorRecordedOpen(Index) == bOpen; // before the fragment records its tag
     const int32 OuterOrder = OrderingDoor;
     OrderingDoor = Index; // this door's move is reported below, once; other doors its fragment drives stop
     const bool bStarted = PlayFragmentAt(D.Fragment, Tag, Rig, Speed, ESCFragmentStart::CurrentPose);
@@ -437,6 +439,11 @@ int32 ASCVehicle::FindInteraction(FVector Eye, FVector Direction, float Reach, c
 }
 bool ASCVehicle::IsDoorOpen(int32 Index) const
 {
+    const int32 Platform = LoadingPlatformOf(Index);
+    return Platform != INDEX_NONE && LoadingPlatforms[Platform].bMoving ? LoadingPlatforms[Platform].bOpen : IsDoorRecordedOpen(Index);
+}
+bool ASCVehicle::IsDoorRecordedOpen(int32 Index) const
+{
     return Doors.IsValidIndex(Index) && FragmentTargets.FindRef({Doors[Index].Rig.Get(), Doors[Index].Fragment}) == Doors[Index].OpenTag;
 }
 bool ASCVehicle::IsLayerMovingOnRig(const FSCClipPlayback& P, const USCRigComponent* Rig, int32 Door) const
@@ -449,6 +456,7 @@ bool ASCVehicle::IsLayerMovingOnRig(const FSCClipPlayback& P, const USCRigCompon
 bool ASCVehicle::IsDoorPlaying(int32 Index, bool bOnceOnly) const
 {
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig || !ClipCatalog) return false;
+    if (const int32 Platform = LoadingPlatformOf(Index); Platform != INDEX_NONE && LoadingPlatforms[Platform].bMoving) return true;
     const FSCDoorInteraction& D = Doors[Index];
     return Playback.ContainsByPredicate([&](const FSCClipPlayback& P) {
         return (!bOnceOnly || P.Loop == ESCClipLoop::Once) && IsLayerMovingOnRig(P, D.Rig, Index) &&

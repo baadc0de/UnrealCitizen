@@ -9,6 +9,7 @@
 #include "UObject/ObjectKey.h"
 #include "SCExploration.h"
 #include "SCLift.h"
+#include "SCLoadingPlatform.h"
 #include "SCGrants.h"
 #include "SCFloorPanel.h"
 #include "SCShipLinkSubsystem.h"
@@ -330,7 +331,7 @@ public:
     FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
                              TFunction<void(const FString&)> OnOutcome, bool bCheck);
     /** A door order of this vehicle is waiting for its grant. */
-    bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
+    bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index) || DoorGrants.Contains(OrderedDoor(Index)); }
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
     int32 DoorCorrections = 0, DoorCorrectionsDenied = 0;
     /** Tests: receives each corrective door write instead of it being submitted at once (Submit sends it). */
@@ -423,8 +424,10 @@ public:
      *  farther than Reach. Pick (optional) says how the interaction was found. */
     int32 FindInteraction(FVector Eye, FVector Direction, float Reach = 300, const AActor* Ignore = nullptr, FSCInteractionPick* Pick = nullptr) const;
     UFUNCTION(BlueprintCallable, Category = "SC|Exploration") bool ToggleDoor(int32 Index);
+    /** What the door was last ordered to be; a loading platform's door: what its platform was. */
     UFUNCTION(BlueprintPure, Category = "SC|Exploration") bool IsDoorOpen(int32 Index) const;
-    /** A clip is moving this door. Restrict to one-shots when waiting for a transition to finish. */
+    /** A clip is moving this door, or it waits for its turn in its loading platform's order. Restrict to one-shots when
+     *  waiting for a transition to finish. */
     bool IsDoorPlaying(int32 Index, bool bOnceOnly = false) const;
     /** Door control panels (the game's pads): a panel's anchor -> the rig of the door it operates (scene `links`, or
      *  the door whose loadout attached it). FindInteraction resolves a panel under the crosshair to its door. */
@@ -510,6 +513,15 @@ public:
      *  transition at the start (closed) or the end (open); an open/close door opened in the data holds its open fragment's
      *  end; a closed one keeps the bind pose (the start of its open fragment). Also after ResetPose. Returns the doors posed. */
     int32 ApplyDoorRestPoses();
+    // ------------------------------------------------------------------- loading platforms (WP-P5-3, SCLoadingPlatform.h)
+    UPROPERTY() TArray<FSCLoadingPlatform> LoadingPlatforms; // saved
+    /** The loading platform that Door is the platform or a gate of (INDEX_NONE: none). An order on it (PlayDoor) is one for
+     *  all of them, moved one after another. */
+    int32 LoadingPlatformOf(int32 Door) const;
+    /** The door that holds Door's orders at the registrar: a loading platform's platform for its gates, else Door. */
+    int32 OrderedDoor(int32 Door) const;
+    /** An order of Door to bOpen has nothing to do: it is there or on its way, and so are the doors that move with it. */
+    bool IsDoorOrderMet(int32 Door, bool bOpen) const;
     // -------------------------------------------------------------------------------------- light groups (C2 fixes)
     UPROPERTY() TArray<FSCLightGroup> LightGroups; // saved
     /** The light groups an entity of Interior with these EntityLinks drives: a group it links, or one that links an entity
@@ -824,6 +836,14 @@ public:
     };
     TArray<FDoorMotion> DoorMotions;
     int32 OrderingDoor = INDEX_NONE; // the door PlayDoor is playing the fragment of (it reports that move itself)
+    bool bSteppingPlatform = false;  // PlayDoor moves one door of a loading platform (StepLoadingPlatform)
+    FSCPlatformStep NextPlatformStep(const FSCLoadingPlatform& L, bool bOpen) const;
+    bool OrderLoadingPlatform(int32 Index, bool bOpen, float Speed);
+    /** Start the next moves until one is on its way (true), all rest (true) or one cannot move (false: the order ends). */
+    bool StepLoadingPlatform(int32 Index);
+    void TickLoadingPlatforms();
+    void StopLoadingPlatforms();
+    void SetPlatformLight(const FSCLoadingPlatform& L, const FString& LightState);
     /** Door's motion starts with the playback entries of its rig started after AfterOrder (none: nothing moves).
      *  bWasAtEnd: the door's state was known and was the order's end before the order played (a door at rest there that
      *  nothing moves keeps its rest). */
@@ -833,6 +853,8 @@ public:
     /** Motions whose entries ended naturally (Ended) arrive; those stopped by the ground (Grounded) are cancelled keeping
      *  their state; those whose entries vanished otherwise are cancelled and their state is unsettled. */
     void UpdateDoorMotions(const TSet<uint64>& Ended, const TSet<uint64>& Grounded = {});
+    /** Door's own recorded state is its open tag (IsDoorOpen: its loading platform's order comes first). */
+    bool IsDoorRecordedOpen(int32 Door) const;
     /** Door has a recorded state: its open or its close tag (its last move's end; none after a raw clip took it over, and
      *  not a fragment played without a tag), and the door reached it (not unsettled: stopped short of it). */
     bool IsDoorStateKnown(int32 Door) const
