@@ -362,16 +362,30 @@ TOptional<FSCLadderRuntime::FStepOff> FSCLadderRuntime::FindLanding(const ASCFir
     const double HalfHeight = Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
     const FTransform Contact = OnLadder(Ladder, At);
     FTransform Target = RootMotion(Character, *Clip, Clip->Duration) * Contact;
-    FVector Centre;
-    bool bCrouched = false;
-    if (!Character.ResolveSpawn(Target.GetLocation() - FVector::UpVector * HalfHeight, Centre, bCrouched) || bCrouched) return {};
-    // The clip has to put the player on the deck itself: a floor a step away, not the nearest free place or a floor below.
-    if (FVector::Dist2D(Centre, Target.GetLocation()) > Character.GetCapsuleComponent()->GetScaledCapsuleRadius() ||
-        FMath::Abs(Centre.Z - Target.GetLocation().Z) > Character.GetCharacterMovement()->MaxStepHeight) return {};
-    Target.SetLocation(Centre);
+    const TOptional<FVector> Stands = StandingPlace(Character, Target.GetLocation());
+    if (!Stands) return {};
+    Target.SetLocation(*Stands);
     if (PathBlocked(Character, Ladder, Character.GetActorLocation(), Contact.GetLocation(), true) ||
-        ActionBlocked(Character, Ladder, *Motion, Contact, Target, BodyInActor, Centre.Z - HalfHeight)) return {};
+        ActionBlocked(Character, Ladder, *Motion, Contact, Target, BodyInActor, Stands->Z - HalfHeight)) return {};
     return FStepOff{bRight, At, State, Target.GetRelativeTransform(Ladder.Anchor->GetComponentTransform())};
+}
+
+TOptional<FVector> FSCLadderRuntime::StandingPlace(const ASCFirstPersonCharacter& Character, const FVector& Centre) const
+{
+    // ResolveSpawn also asks for a free way of two capsule widths from there, which a deck beside a ladder need not have.
+    const auto* Capsule = Character.GetCapsuleComponent();
+    const auto* Movement = Character.GetCharacterMovement();
+    const FVector Feet = FVector::UpVector * Capsule->GetScaledCapsuleHalfHeight(), Reach = FVector::UpVector * Movement->MaxStepHeight;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(SCLadderLanding), false, &Character);
+    Character.AddGridIgnores(Params, Centre, Feet.Z);
+    const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+    const UWorld& World = *Character.GetWorld();
+    FHitResult Floor;
+    if (!World.LineTraceSingleByChannel(Floor, Centre - Feet + Reach, Centre - Feet - Reach, ECC_Pawn, Params, Responses) ||
+        Floor.ImpactNormal.Z < Movement->GetWalkableFloorZ()) return {};
+    const FVector Stands = Floor.ImpactPoint + Feet + FVector::UpVector * UCharacterMovementComponent::MAX_FLOOR_DIST;
+    if (World.OverlapBlockingTestByChannel(Stands, FQuat::Identity, ECC_Pawn, Capsule->GetCollisionShape(), Params, Responses)) return {};
+    return Stands;
 }
 
 TOptional<FSCLadderRuntime::FStepOff> FSCLadderRuntime::FindStepOff(const ASCFirstPersonCharacter& Character,
@@ -1047,16 +1061,18 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     }
     else if (Phase == EPhase::Dismount)
     {
+        const FVector Feet = Frame.GetLocation() - FVector::UpVector * Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+        TOptional<FVector> Stands;
         FVector Centre;
         bool bCrouched = false;
-        const FVector Feet = Frame.GetLocation() - FVector::UpVector * Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-        if (!Character.ResolveSpawn(Feet, Centre, bCrouched) || bCrouched ||
-            PathBlocked(Character, Ladder, Frame.GetLocation(), Centre, false))
+        if (AtMiddleDeck(Action)) Stands = StandingPlace(Character, Frame.GetLocation());
+        else if (Character.ResolveSpawn(Feet, Centre, bCrouched) && !bCrouched) Stands = Centre;
+        if (!Stands || PathBlocked(Character, Ladder, Frame.GetLocation(), *Stands, false))
         {
             Recover(Character);
             return;
         }
-        Character.SetActorLocation(Centre, false, nullptr, ETeleportType::TeleportPhysics);
+        Character.SetActorLocation(*Stands, false, nullptr, ETeleportType::TeleportPhysics);
         Restore(Character);
     }
 }

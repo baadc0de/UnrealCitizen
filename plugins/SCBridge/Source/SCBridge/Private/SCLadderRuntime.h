@@ -61,6 +61,8 @@ private:
     /** The middle deck within the climber's reach that a clip can put him on: on the side he looks to, else on the other. */
     TOptional<FStepOff> FindStepOff(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder) const;
     TOptional<FStepOff> FindLanding(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder, bool bRight, float At) const;
+    /** The body's centre when it stands at the end of a middle deck's clip: a floor within a step of it, and room for the capsule. */
+    TOptional<FVector> StandingPlace(const ASCFirstPersonCharacter& Character, const FVector& Centre) const;
     /** Where a climb up ends when the record ends it at the highest middle deck. */
     TOptional<float> HighestDeck(const FSCLadderAnchor& Ladder) const;
     bool ActionBlocked(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder, const FSCLadderAction& Motion,

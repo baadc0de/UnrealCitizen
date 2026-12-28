@@ -188,7 +188,9 @@ counts whole steps for the front (sub_1459d0510), which gives 12 for rung 17 and
 
 Getting off exists to the left and to the right (`LadderGetOffV2`), at a side that the record enters from. From 2 m below the deck to a
 rung above it, E climbs to the contact and plays the clip. It takes the side the player looks to, or the other one when that
-has no floor at the end of the clip or no free way. The prompt names the side. Elsewhere on the ladder E is what it was.
+has no floor at the end of the clip or no free way. The end needs a floor within a step and room to stand, not the free way
+onward that a spawn asks for: the Liberator's decks have less than that on the right. The prompt names the side. Elsewhere on
+the ladder E is what it was.
 From further below the client can also use the top's clip here (sub_1459c22c0). That one goes up 2.09 to 2.14 m for a
 deck that is 1.75 m above, so the viewer climbs on and uses the deck's own.
 

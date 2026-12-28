@@ -551,7 +551,7 @@ bool RunMiddleMountBlocked(FAutomationTestBase& Test, const FMiddleSide& Side)
     return !Test.HasAnyErrors();
 }
 
-enum class EMiddleExit { Left, Right, OnlyDeck, WallBeside, NoDeck, FromBelow, Ends, EndsBlocked, NoEnd, TopExit };
+enum class EMiddleExit { Left, Right, OnlyDeck, Narrow, WallBeside, NoDeck, FromBelow, Ends, EndsBlocked, NoEnd, TopExit };
 
 bool RunMiddleDismount(FAutomationTestBase& Test, EMiddleExit Case)
 {
@@ -559,7 +559,7 @@ bool RunMiddleDismount(FAutomationTestBase& Test, EMiddleExit Case)
     FSCLadderTestFixture F;
     FString Error;
     if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
-    F.BuildMiddleDeck(DeckRung, DeckFloor, Case != E::NoDeck && Case != E::OnlyDeck, Case != E::NoDeck);
+    F.BuildMiddleDeck(DeckRung, DeckFloor, Case != E::NoDeck && Case != E::OnlyDeck && Case != E::Narrow, Case != E::NoDeck);
     auto StandsBeside = [&](double Side, double Floor)
     {
         Test.TestFalse(TEXT("the player walks again"), F.Runtime.OwnsMovement());
@@ -612,10 +612,16 @@ bool RunMiddleDismount(FAutomationTestBase& Test, EMiddleExit Case)
 
     if (!Test.TestTrue(TEXT("up from the floor"), F.ClimbTo(Case == E::FromBelow ? 140 : 290))) return false;
     if (Case == E::WallBeside) F.Block(FVector(68, 80, 405), FVector(20, 20, 60));
+    if (Case == E::Narrow) // room to stand where the clip ends, and a wall 8 cm or less behind that on three sides
+    {
+        F.Block(FVector(120, -100, 405), FVector(10, 100, 90));
+        F.Block(FVector(50, -130, 405), FVector(80, 10, 90));
+        F.Block(FVector(-10, -120, 405), FVector(10, 80, 90));
+    }
     const bool bLooksRight = Case == E::Right;
     F.Runtime.ApplyLook(*F.Player, FVector2D(bLooksRight ? 300 : -300, 0));
     F.Step(5);
-    const bool bRight = bLooksRight || Case == E::OnlyDeck || Case == E::WallBeside;
+    const bool bRight = bLooksRight || Case == E::OnlyDeck || Case == E::Narrow || Case == E::WallBeside;
     const FString Offer = F.Runtime.ActivePrompt(*F.Player);
     if (Case == E::NoDeck)
     {
@@ -882,20 +888,38 @@ bool FSCLadderMiddleReachTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
-#define SC_MIDDLE_EXIT_TEST(Class, Name, Case) \
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(Class, "SCBridge.Ladder.Middle." Name, Flags) \
-bool Class::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::Case); }
-SC_MIDDLE_EXIT_TEST(FSCLadderMiddleOffLeftTest, "Off.Left", Left)
-SC_MIDDLE_EXIT_TEST(FSCLadderMiddleOffRightTest, "Off.Right", Right)
-SC_MIDDLE_EXIT_TEST(FSCLadderMiddleOffOnlyDeckTest, "Off.OnlyDeck", OnlyDeck)
-SC_MIDDLE_EXIT_TEST(FSCLadderMiddleOffWallBesideTest, "Off.WallBeside", WallBeside)
-SC_MIDDLE_EXIT_TEST(FSCLadderMiddleOffNoDeckTest, "Off.NoDeck", NoDeck)
-SC_MIDDLE_EXIT_TEST(FSCLadderMiddleOffFromBelowTest, "Off.FromBelow", FromBelow)
-SC_MIDDLE_EXIT_TEST(FSCLadderMiddleEndsTest, "HighestDeck.Ends", Ends)
-SC_MIDDLE_EXIT_TEST(FSCLadderMiddleEndsBlockedTest, "HighestDeck.Blocked", EndsBlocked)
-SC_MIDDLE_EXIT_TEST(FSCLadderMiddleNoEndTest, "HighestDeck.NotRecorded", NoEnd)
-SC_MIDDLE_EXIT_TEST(FSCLadderMiddleTopExitTest, "HighestDeck.TopExit", TopExit)
-#undef SC_MIDDLE_EXIT_TEST
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffLeftTest, "SCBridge.Ladder.Middle.Off.Left", Flags)
+bool FSCLadderMiddleOffLeftTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::Left); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffRightTest, "SCBridge.Ladder.Middle.Off.Right", Flags)
+bool FSCLadderMiddleOffRightTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::Right); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffOnlyDeckTest, "SCBridge.Ladder.Middle.Off.OnlyDeck", Flags)
+bool FSCLadderMiddleOffOnlyDeckTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::OnlyDeck); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffNarrowTest, "SCBridge.Ladder.Middle.Off.Narrow", Flags)
+bool FSCLadderMiddleOffNarrowTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::Narrow); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffWallBesideTest, "SCBridge.Ladder.Middle.Off.WallBeside", Flags)
+bool FSCLadderMiddleOffWallBesideTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::WallBeside); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffNoDeckTest, "SCBridge.Ladder.Middle.Off.NoDeck", Flags)
+bool FSCLadderMiddleOffNoDeckTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::NoDeck); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOffFromBelowTest, "SCBridge.Ladder.Middle.Off.FromBelow", Flags)
+bool FSCLadderMiddleOffFromBelowTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::FromBelow); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleEndsTest, "SCBridge.Ladder.Middle.HighestDeck.Ends", Flags)
+bool FSCLadderMiddleEndsTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::Ends); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleEndsBlockedTest, "SCBridge.Ladder.Middle.HighestDeck.Blocked", Flags)
+bool FSCLadderMiddleEndsBlockedTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::EndsBlocked); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleNoEndTest, "SCBridge.Ladder.Middle.HighestDeck.NotRecorded", Flags)
+bool FSCLadderMiddleNoEndTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::NoEnd); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleTopExitTest, "SCBridge.Ladder.Middle.HighestDeck.TopExit", Flags)
+bool FSCLadderMiddleTopExitTest::RunTest(const FString&) { return RunMiddleDismount(*this, EMiddleExit::TopExit); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMidEntryDefaultsTest, "SCBridge.Ladder.Records.MidEntryDefaults", Flags)
 bool FSCLadderMidEntryDefaultsTest::RunTest(const FString&)
