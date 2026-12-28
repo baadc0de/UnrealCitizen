@@ -657,7 +657,7 @@ impl<'m> Parts<'m> {
                     if *ii != i {
                         continue;
                     }
-                    let mut requested: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+                    let mut requested: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
                     for l in links {
                         let stop = if l.target == entity.to_ascii_lowercase() {
                             stop_slot(&l.target_slot)
@@ -668,10 +668,11 @@ impl<'m> Parts<'m> {
                         };
                         if let Some(s) = stop {
                             ensure!(s < stops.len(), "{name}: ({id}, {}) requests stop {s} of {}", l.source_slot, stops.len());
-                            requested.entry(l.source_slot.as_str()).or_default().push(s as u32);
+                            requested.entry(l.source_slot.as_str()).or_default().insert(s as u32);
                         }
                     }
                     for (interaction, stops_requested) in requested {
+                        // The lift queues a stop once even when the press reaches it through several links.
                         ensure!(
                             stops_requested.len() == 1,
                             "{name}: one press ({id}, {interaction}) requests stops {stops_requested:?}; a call source requests one"
@@ -688,7 +689,7 @@ impl<'m> Parts<'m> {
                             verbs.push(DoorVerb { aperture: a, verb });
                         }
                         let source_id = self.entity_id_as_written(i, id);
-                        sources.push(CallSource { entity: source_id, interaction: interaction.to_owned(), stop: stops_requested[0], verbs });
+                        sources.push(CallSource { entity: source_id, interaction: interaction.to_owned(), stop: *stops_requested.first().unwrap(), verbs });
                     }
                 }
                 sources.sort_by(|a, b| (a.entity.as_bytes(), a.interaction.as_bytes()).cmp(&(b.entity.as_bytes(), b.interaction.as_bytes())));

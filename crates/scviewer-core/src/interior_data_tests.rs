@@ -114,6 +114,22 @@ fn a_carriage_owned_sensor_opening_a_free_door_is_refused_by_name() {
 }
 
 #[test]
+fn a_lift_press_can_request_the_same_stop_through_two_endpoints() {
+    let mut f = fixture(&["G"], "H");
+    let links = f.scene.pointer_mut("/interiors/0/entities/0/interaction_links").unwrap().as_array_mut().unwrap();
+    links.push(json!({ "source_slot": "Press", "target_entity_id": "N0", "target_slot": "AscentRequest" }));
+
+    let (lifts, _, _) = parts(&f).unwrap();
+    assert_eq!(lifts[0].sources.len(), 1);
+    assert_eq!(lifts[0].sources[0].stop, 0);
+    assert_eq!(lifts[0].sources[0].verbs, vec![DoorVerb { aperture: lifts[0].gateways[0].aperture, verb: 1 }]);
+
+    f.scene["interiors"][0]["entities"][0]["interaction_links"][2]["target_entity_id"] = "N1".into();
+    let err = format!("{:#}", parts(&f).unwrap_err());
+    assert!(err.contains("requests stops") && err.contains("a call source requests one"), "{err}");
+}
+
+#[test]
 fn a_call_source_verb_to_a_door_that_is_no_gateway_is_refused() {
     // The press also opens the landing door D1 (a landing door, not a gateway).
     let e = parts(&fixture(&["G"], "D1")).unwrap_err().to_string();
