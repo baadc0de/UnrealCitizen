@@ -439,6 +439,7 @@ TArray<FSCPointInteraction> ASCVehicle::LiftPanelOffers(const FLiftPanel& Panel)
     if (Panel.Choices.IsEmpty() || bSeveral) return {};
     if (Floors.IsEmpty())
     {
+        if (Panel.bPortSwitch) return Panel.Choices;
         const FSCPointInteraction* Primary = Panel.Choices.FindByPredicate([](const FSCPointInteraction& C) { return C.bPrimary; });
         return {Primary ? *Primary : Panel.Choices[0]};
     }
