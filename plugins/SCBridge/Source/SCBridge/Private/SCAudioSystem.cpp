@@ -229,11 +229,22 @@ int32 USCAudioWave::OnGeneratePCMAudio(TArray<uint8>& OutAudio, int32 NumSamples
         Done = N; // already zero
         LeadSilence -= N;
     }
+    const int32 FirstDecoded = Done;
     while (Stream.IsOpen() && !bEnded && Done < Frames)
     {
         const int64 Got = Stream.Read(Out + Done * Ch, Frames - Done);
         if (Got > 0) { Done += int32(Got); continue; }
         bEnded = true;
+    }
+    if (FadeInFrame != INDEX_NONE)
+    {
+        const int32 FadeFrames = FMath::Max(1, Rate / 200); // 5 ms, starting at the first decoded frame
+        for (int32 Frame = FirstDecoded; Frame < Done && FadeInFrame < FadeFrames; ++Frame, ++FadeInFrame)
+        {
+            const float Gain = float(FadeInFrame) / FadeFrames;
+            for (int32 C = 0; C < Ch; ++C) Out[Frame * Ch + C] *= Gain;
+        }
+        if (FadeInFrame == FadeFrames) FadeInFrame = INDEX_NONE;
     }
     // A pull that finds the stream already ended means the mixer has consumed all of its audio: the voice is done.
     if (bWasEnded) Health.bFinished.store(true, std::memory_order_relaxed);
@@ -1790,6 +1801,7 @@ void USCAudioSubsystem::UpdateInstance(FInstance& I, double Now)
                 }
                 // A virtual layer returns at the elapsed position of its original post.
                 V.Wave->bSeek = true;
+                V.Wave->FadeInOnStart();
                 V.bEngineVirtual = false;
             }
         }

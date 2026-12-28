@@ -64,6 +64,8 @@ public:
      *  `bWholeFileLoops` replays the whole media from its start instead (the pre-fix behaviour, kept for A/B
      *  measurement: sc.Audio.Legacy). */
     bool Init(const FSCAudioSourcePtr& Source, int32 Loops, bool bWholeFileLoops = false);
+    /** Fade the first decoded samples of a returning engine layer. Call before playback. */
+    void FadeInOnStart() { FadeInFrame = 0; }
     virtual int32 OnGeneratePCMAudio(TArray<uint8>& OutAudio, int32 NumSamples) override;
     virtual Audio::EAudioMixerStreamDataFormat::Type GetGeneratedPCMDataFormat() const override
     {
@@ -94,6 +96,7 @@ private:
     FSCAudioStream Stream;
     bool bEnded = false;
     bool bAligned = false;     // the first pull placed the stream on the audio clock
+    int32 FadeInFrame = INDEX_NONE;
     int64 LeadSilence = 0;     // frames of silence before the audio (a start scheduled after the first pull)
     int64 PlayFrame = 0;       // the play-time frame of the next frame pulled
 };

@@ -40,24 +40,55 @@ const TCHAR* EngineManifest = TEXT(R"json({
   "rtpcs":{"TestThrust":{"default":0}, "TestShipBoost":{"default":0}}
 })json");
 
-class FSilentDecoder final : public ISCAudioDecoder
+class FConstantDecoder final : public ISCAudioDecoder
 {
 public:
+    explicit FConstantDecoder(float InSample) : Sample(InSample) {}
     virtual bool Seek(uint64) override { return true; }
     virtual int32 Read(float* Out, int32 Frames) override
     {
-        FMemory::Memzero(Out, Frames * sizeof(float));
+        for (int32 Frame = 0; Frame < Frames; ++Frame) Out[Frame] = Sample;
         return Frames;
     }
+
+private:
+    float Sample;
 };
 
-class FSilentSource final : public FSCAudioSource
+class FConstantSource final : public FSCAudioSource
 {
 public:
-    FSilentSource() { Rate = 48000; Channels = 1; Frames = DecodedEnd = LoopEnd = 48000; }
-    virtual TUniquePtr<ISCAudioDecoder> NewDecoder() const override { return MakeUnique<FSilentDecoder>(); }
+    explicit FConstantSource(float InSample = 0.f) : Sample(InSample)
+    {
+        Rate = 48000; Channels = 1; Frames = DecodedEnd = LoopEnd = 48000;
+    }
+    virtual TUniquePtr<ISCAudioDecoder> NewDecoder() const override { return MakeUnique<FConstantDecoder>(Sample); }
     virtual const TCHAR* Kind() const override { return TEXT("synthetic"); }
+
+private:
+    float Sample;
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCEngineResumeFadeTest, "SCBridge.Audio.EngineResumeFade",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCEngineResumeFadeTest::RunTest(const FString&)
+{
+    USCAudioWave* Wave = NewObject<USCAudioWave>();
+    if (!TestTrue(TEXT("opens a looping nonzero signal"), Wave->Init(MakeShared<FConstantSource>(1.f), 0))) return false;
+    Wave->FadeInOnStart();
+    TArray<uint8> Pcm;
+    Wave->OnGeneratePCMAudio(Pcm, 120);
+    const float* Samples = reinterpret_cast<const float*>(Pcm.GetData());
+    TestEqual(TEXT("first sample is zero"), Samples[0], 0.f);
+    const float Last = Samples[119];
+    TestTrue(TEXT("first buffer ramps up"), Last > 0.f && Last < 1.f);
+    Wave->OnGeneratePCMAudio(Pcm, 256);
+    Samples = reinterpret_cast<const float*>(Pcm.GetData());
+    TestTrue(TEXT("the ramp continues across pulls"), Samples[0] > Last && Samples[0] < 1.f);
+    TestEqual(TEXT("the ramp reaches full gain"), Samples[255], 1.f);
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCEngineAudioRuntimeTest, "SCBridge.Audio.EnginePreview",
@@ -85,7 +116,7 @@ bool FSCEngineAudioRuntimeTest::RunTest(const FString&)
         Scene.Vehicle = Vehicle;
         FString Error;
         TestTrue(TEXT("read the authored bindings"), FSCAudioManifest::Parse(EngineManifest, Scene.Manifest, Error));
-        Scene.Sources.Add(1, MakeShared<FSilentSource>());
+        Scene.Sources.Add(1, MakeShared<FConstantSource>());
         return Vehicle;
     };
     const TSharedRef<FSCAudioScene> A = MakeShared<FSCAudioScene>(), B = MakeShared<FSCAudioScene>();
