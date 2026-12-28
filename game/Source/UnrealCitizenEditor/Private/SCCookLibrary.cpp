@@ -16,6 +16,7 @@
 #include "SCInstancing.h"
 #include "SCMaterialBuilder.h"
 #include "SCVehicle.h"
+#include "SCFootSurface.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -28,6 +29,7 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterfaceEngineData.h"
 #include "Misc/PackageName.h"
 #include "Misc/SecureHash.h"
 #include "Engine/StaticMeshSourceData.h"
@@ -174,6 +176,10 @@ struct FCooker
         auto* MIC = NewObject<UMaterialInstanceConstant>(Package, *Name, RF_Public | RF_Standalone);
         FMaterialInstanceConstantBuildData& Edit = MIC->GetPartial<FMaterialInstanceConstantBuildData>();
         Edit.SetParentEditorOnly(Constant(MID->Parent));
+        if (auto* Surface = Cast<USCFootSurface>(MID->GetPartial<FMaterialInterfaceEngineData>().GetPhysicalMaterial()))
+        {
+            USCFootSurface::Bind(*MIC, CastChecked<USCFootSurface>(Pool(Surface, Surface->Surface.ToString(), TEXT("Surfaces"))));
+        }
         // The glass refraction switch is never baked: a cooked glass keeps the master default (on, the viewer's look since
         // 2026-11-19; the session diagnostic sc.Look.GlassRefraction 0 reaches it through a dynamic instance at load).
         for (const FScalarParameterValue& P : MID->ScalarParameterValues)
