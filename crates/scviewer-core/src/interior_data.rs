@@ -302,8 +302,6 @@ impl PlayerClips {
         bail!("{what}: player clip {name} was not exported ({})", self.missing.get(&key).map_or("not listed", String::as_str))
     }
 }
-/// A clip's root displacement and rotation relative to the character root at its start (`ActionRootDelta`,
-/// `SCPlayerAnimator.cpp:715`): `t = q_s⁻¹ (p_e − p_s)`, `r = q_s⁻¹ q_e`, in the clip's native axes.
 fn seat_name(v: &J) -> Option<&str> {
     v.as_str().filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("None"))
 }
@@ -389,6 +387,8 @@ fn usable_entrance(model: &Model, access: &J, e: &J, bone: &str) -> Option<(Seat
     });
     gravity.then_some((enter, exit))
 }
+/// A clip's root displacement and rotation relative to the character root at its start (`ActionRootDelta`,
+/// `SCPlayerAnimator.cpp:715`): `t = q_s⁻¹ (p_e − p_s)`, `r = q_s⁻¹ q_e`, in the clip's native axes.
 fn root_delta(c: &PlayerClip) -> (V, Q) {
     let inv = c.start.1.inverse();
     (inv * (c.end.0 - c.start.0), (inv * c.end.1).normalize())
