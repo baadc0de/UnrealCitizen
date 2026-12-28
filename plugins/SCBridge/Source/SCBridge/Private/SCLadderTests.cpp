@@ -147,8 +147,13 @@ struct FSCLadderTestFixture
         Action(TEXT("mount_jump_right"), 0);
         Action(TEXT("mount_fall_left"), 0);
         Action(TEXT("mount_fall_right"), 0);
-        Action(TEXT("mount_front_left"), 0);
-        Action(TEXT("mount_front_right"), 0);
+        for (const FName Name : {FName(TEXT("mount_front_left")), FName(TEXT("mount_front_right"))})
+        {
+            auto StepOff = Action(Name, -60);
+            StepOff->Tracks[0].Pos[1].X = 66.f;
+            StepOff->Tracks[0].Pos.Insert(FVector3f(66, 0, 0), 1);
+            StepOff->Tracks[0].PosTimes.Insert(7.5f, 1);
+        }
         Action(TEXT("mount_left_left"), 0);
         Action(TEXT("mount_left_right"), 0);
         Action(TEXT("mount_right_left"), 0);
@@ -472,6 +477,9 @@ bool RunGroundMount(FAutomationTestBase& Test, FName Side, double Y, bool bDefau
     Test.TestTrue(TEXT("the mount hands over to climb"), F.Runtime.State().Contains(TEXT("state=climb")));
     Test.TestNearlyEqual(TEXT("the body is on the free face"), F.Player->GetActorLocation().X, 42.0, .1);
     Test.TestTrue(TEXT("the body faces the rungs"), F.Player->GetActorForwardVector().X < 0);
+    if (Side == TEXT("Front"))
+        Test.TestNearlyEqual(TEXT("the step off the deck settles on the lower rung"),
+            F.Player->GetActorLocation().Z - F.HalfHeight, 300.0, .1);
     return !Test.HasAnyErrors();
 }
 

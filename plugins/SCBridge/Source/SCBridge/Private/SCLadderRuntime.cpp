@@ -83,6 +83,15 @@ FTransform ActionMotion(const ASCFirstPersonCharacter& Character, const FSCPlaye
 {
     return BodyOffset.Inverse() * Character.Body->GetAnimator().ActionRootDelta(Clip, Seconds) * BodyOffset;
 }
+
+FTransform WarpAction(const FTransform& Root, const FTransform& Source, const FTransform& Aligned,
+    float Clock, float PositionAdjust)
+{
+    FTransform Warped;
+    const float Adjust = PositionAdjust > 0.f ? FMath::Min(Clock / PositionAdjust, 1.f) : 1.f;
+    Warped.Blend(Source, Aligned, Adjust);
+    return Root * Warped;
+}
 }
 
 bool FSCLadderRuntime::OwnsMovement() const { return Phase != EPhase::Walk; }
@@ -313,7 +322,25 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
 
     const FTransform StartWorld = Character.GetActorTransform();
     const FTransform Target = OnLadder(Ladder, Height);
-    if ((!bTop || !Data.bIgnoreStaticCollision) &&
+    const bool bGroundMiddle = bMiddle && Approach.Entry < EEntry::Jump;
+    if (bGroundMiddle)
+    {
+        // The entry can step off the deck before dropping. Check the path that playback follows.
+        const FSCPlayerClip& Clip = *Clips.FindChecked(Motion->Clip);
+        const FTransform Aligned = RootMotion(Character, Clip, Clip.Duration).Inverse() * Target;
+        FVector Previous = StartWorld.GetLocation();
+        const int32 Frames = FMath::Max(1, FMath::CeilToInt(Clip.Duration * Clip.Fps));
+        for (int32 Frame = 1; Frame <= Frames; ++Frame)
+        {
+            const float Sample = Clip.Duration * Frame / Frames;
+            const FVector Next = WarpAction(RootMotion(Character, Clip, Sample), StartWorld, Aligned,
+                Sample / Motion->Speed, Motion->PositionAdjust).GetLocation();
+            if (PathBlocked(Character, Ladder, Previous, Next, false)) return false;
+            Previous = Next;
+        }
+        if (PathBlocked(Character, Ladder, Previous, Target.GetLocation(), false)) return false;
+    }
+    else if ((!bTop || !Data.bIgnoreStaticCollision) &&
         PathBlocked(Character, Ladder, StartWorld.GetLocation(), Target.GetLocation(), !bMiddle)) return false;
     const ESCWeaponState Weapon = Character.Body->GetWeaponState();
     if (Weapon == ESCWeaponState::Armed) Character.Body->RequestSlot(INDEX_NONE);
@@ -723,10 +750,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
         const FTransform Target = Phase == EPhase::Mount ? OnLadder(Ladder, Height) : End * Anchor;
         const FTransform Source = Start * Anchor;
         const FTransform Align = RootMotion(Character, *Clip, Clip->Duration).Inverse() * Target;
-        FTransform Warped;
-        const float Adjust = Motion.PositionAdjust > 0.f ? FMath::Min(ActionClock / Motion.PositionAdjust, 1.f) : 1.f;
-        Warped.Blend(Source, Align, Adjust);
-        Frame = RootMotion(Character, *Clip, Sample) * Warped;
+        Frame = WarpAction(RootMotion(Character, *Clip, Sample), Source, Align, ActionClock, Motion.PositionAdjust);
         if (Action == MountBottom)
         {
             // The authored entry can dip during alignment. The standing surface still supports the player.
