@@ -156,8 +156,9 @@ The interior's parent and helper carry the decal when they move. The projector r
 Prepared levels save the decal components with constant material instances.
 
 The DBuffer draws Over with the record's depth and receiver-normal angle falloff. Channels with equal blend weights
-share a pass. WOR-1078 supplies instance opacity 1 and source order for overlaps. The importer refuses unsupported
-material permutations and outdoor-only or static-excluding receiver filters. A receiver inside the cube is eligible
+share a pass. Unreal also applies its screen-size and box-edge fades. WOR-1078 supplies instance opacity 1 and
+source order for overlaps. The importer refuses unsupported material permutations and outdoor-only or static-excluding
+receiver filters. A receiver inside the cube is eligible
 when it writes opaque depth and accepts Unreal decals. The package carries no vis-area membership and the interior
 import has no terrain receiver. DBuffer reflectance uses Unreal's dielectric specular range.
 

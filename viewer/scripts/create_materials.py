@@ -877,18 +877,18 @@ def projected_decal_master(channels):
     opacity = (g.texture("OpacityMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv), "R")
     normal = (g.node(unreal.MaterialExpressionSceneTexture,
                      scene_texture_id=unreal.SceneTextureId.PPI_WORLD_NORMAL), "Color")
-    # The decal shader provides the receiver's position in the projected box and the projector basis.
+    # Light Vector in the decal domain carries UV and normalized depth in the projected box.
     # Attenuation follows the game's Decal pass (StarBreaker docs/retirement/projector-composition.md).
     attenuation = g.custom("""
-#if DECAL_PRIMITIVE && !RAY_TRACING_SHADER
-    float4 box = mul(float4(Parameters.SvPosition.xyz, 1.0), ResolvedDecal.SvPositionToDecal);
-    float depth = saturate(abs(box.x / box.w));
+#if DECAL_PRIMITIVE && PIXELSHADER
+    float depth = saturate(abs(2.0 * ClipPosition.z - 1.0));
     float facing = dot(Receiver.xyz, -normalize(ResolvedDecal.DecalToWorld[0].xyz));
     return (1.0 - pow(depth, Falloff)) * smoothstep(Angle, 1.0, facing);
 #else
     return 0.0;
 #endif
-""", unreal.CustomMaterialOutputType.CMOT_FLOAT1, Receiver=normal,
+""", unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+        ClipPosition=(g.node(unreal.MaterialExpressionLightVector), ""), Receiver=normal,
         Falloff=g.scalar("AlphaFalloff", 1.0), Angle=g.scalar("AngleFadeThreshold", 0.0))
     weight = g.mul(g.scalar("Opacity", 0.0), g.scalar("BlendFactor", 1.0))
     coverage = g.saturate(g.mul(g.mul((color, "A"), opacity), g.mul(weight, attenuation)))
