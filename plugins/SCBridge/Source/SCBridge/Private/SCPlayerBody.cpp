@@ -553,14 +553,14 @@ void USCPlayerBodyComponent::TickComponent(float DeltaTime, ELevelTick TickType,
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
     Step(DeltaTime);
 }
-void USCPlayerBodyComponent::SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees, float RootRotationReference)
+void USCPlayerBodyComponent::SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees, TOptional<FVector> HeadDirection)
 {
     if (Clip != SeatClip || (Clip && Seconds == 0.f && SeatSeconds != 0.f)) Animator.BeginActionBlend();
     SeatClip = Clip;
     SeatSeconds = Seconds;
     SeatBlend = Blend;
     SeatPitch = PitchDegrees;
-    SeatRootRotationReference = RootRotationReference;
+    SeatHeadDirection = HeadDirection;
 }
 FTransform USCPlayerBodyComponent::BodyFrame() const
 {
@@ -599,7 +599,7 @@ void USCPlayerBodyComponent::Step(float DeltaSeconds)
     LookRate = DeltaSeconds > 0 ? FVector2f(FMath::DegreesToRadians(-Turned.Yaw), FMath::DegreesToRadians(Turned.Pitch)) / DeltaSeconds : FVector2f::ZeroVector;
     const FSCAnimatorInput Input = MakeInput(DeltaSeconds);
     LastTravelAngle = FMath::UnwindRadians(Input.TravelAngle);
-    if (SeatClip) Animator.SampleAction(*SeatClip, SeatSeconds, SeatBlend, SeatPitch, SeatRootRotationReference);
+    if (SeatClip) Animator.SampleAction(*SeatClip, SeatSeconds, SeatBlend, SeatPitch, SeatHeadDirection);
     else Animator.Tick(Input);
     // Capsule speed follows the same run decision as the animation (no sprint speed while strafing on the slow space).
     if (!C->bNoclip && C->GetProfile().RunSpeed > 0)
@@ -669,11 +669,12 @@ void USCPlayerBodyComponent::ApplyView()
     UpdateFirstPersonScale(FVector::ZeroVector, -1); // third person: world-space body, scale 1
     // Third person: orbit the camera joint at a presentation distance, pulled in by the level's camera channel.
     const FRotator View = C->GetViewRotation() + FRotator(-OrbitPitch, OrbitYaw, 0);
-    const FVector Desired = HeadWorld - View.Vector() * OrbitDistance;
+    const FVector Pivot = HeadWorld - FVector::UpVector * OrbitPivotDrop;
+    const FVector Desired = Pivot - View.Vector() * OrbitDistance;
     FHitResult Hit;
     FCollisionQueryParams Params(SCENE_QUERY_STAT(SCThirdPerson), false, C);
     Params.AddIgnoredActor(Kit);
-    const FVector Location = GetWorld() && GetWorld()->SweepSingleByChannel(Hit, HeadWorld, Desired, FQuat::Identity, ECC_Camera,
+    const FVector Location = GetWorld() && GetWorld()->SweepSingleByChannel(Hit, Pivot, Desired, FQuat::Identity, ECC_Camera,
                                                                             FCollisionShape::MakeSphere(10), Params)
                                  ? Hit.Location
                                  : Desired;
@@ -923,11 +924,12 @@ int32 USCPlayerBodyComponent::GetShots() const
 {
     return Fire ? Fire->GetShots() : 0;
 }
-void USCPlayerBodyComponent::SetThirdPerson(bool bOn, float InOrbitYaw, float InOrbitDistance)
+void USCPlayerBodyComponent::SetThirdPerson(bool bOn, float InOrbitYaw, float InOrbitDistance, float PivotDrop)
 {
     bThirdPerson = bOn;
     OrbitYaw = InOrbitYaw;
     OrbitPitch = 0;
+    OrbitPivotDrop = PivotDrop;
     if (InOrbitDistance > 0) OrbitDistance = InOrbitDistance;
     UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_VIEW mode=%s orbit_yaw=%.0f distance=%.0f"), bOn ? TEXT("tp") : TEXT("fp"), OrbitYaw, OrbitDistance);
     if (Kit) ApplyView();

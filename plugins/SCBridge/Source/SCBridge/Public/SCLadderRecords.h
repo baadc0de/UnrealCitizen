@@ -82,6 +82,16 @@ struct SCBRIDGE_API FSCLadderDefinition
     static TOptional<FSCLadderDefinition> Read(const FJsonObject& Placement);
 };
 
+/** Rung top spacing and contact origin in the ladder frame, in cm. */
+USTRUCT()
+struct FSCLadderRungs
+{
+    GENERATED_BODY()
+
+    UPROPERTY() float Pitch = 0.f;
+    UPROPERTY() FVector Origin = FVector::ZeroVector;
+};
+
 USTRUCT()
 struct FSCLadderAnchor
 {
@@ -90,4 +100,5 @@ struct FSCLadderAnchor
     UPROPERTY() FString EntityId;
     UPROPERTY() FSCLadderDefinition Data;
     UPROPERTY() TWeakObjectPtr<USceneComponent> Geometry;
+    UPROPERTY() FSCLadderRungs Rungs;
 };

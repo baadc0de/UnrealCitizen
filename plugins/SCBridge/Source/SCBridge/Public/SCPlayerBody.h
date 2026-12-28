@@ -58,7 +58,7 @@ public:
     FName WeaponParentBone(int32 Slot) const;
 
     // View
-    void SetThirdPerson(bool bOn, float OrbitYawDegrees = 0, float OrbitDistance = -1);
+    void SetThirdPerson(bool bOn, float OrbitYawDegrees = 0, float OrbitDistance = -1, float PivotDrop = 0);
     /** Third person: turn the camera around the player (degrees; pitch positive up), the player keeps facing. */
     void AddOrbit(float YawDegrees, float PitchDegrees);
     /** Third person: the camera behind the player again. */
@@ -70,7 +70,7 @@ public:
     int32 NumHeadParts() const { return HeadParts.Num(); }
     const FSCPlayerAnimator& GetAnimator() const { return Animator; }
     const FString& Gender() const { return Data->Gender; }
-    void SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees, float RootRotationReference = -1.f);
+    void SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees, TOptional<FVector> HeadDirection = {});
     FTransform BodyFrame() const;
     FString HUDLine() const;
     FString Describe() const;
@@ -179,13 +179,14 @@ private:
     TSharedPtr<const FSCPlayerClipMap> ClipStore;
     FSCPlayerAnimator Animator;
     const FSCPlayerClip* SeatClip = nullptr;
-    float SeatSeconds = 0.f, SeatBlend = 1.f, SeatPitch = 0.f, SeatRootRotationReference = -1.f;
+    float SeatSeconds = 0.f, SeatBlend = 1.f, SeatPitch = 0.f;
+    TOptional<FVector> SeatHeadDirection;
     FSCWeaponStateMachine Weapons;
     TArray<int32> Slots; // indices into Data->Weapons
     TMap<int32, FName> WeaponAttach; // weapon index -> port joint/helper it sits on now
     FString ProfileWeapon = TEXT("<none>");
     bool bThirdPerson = false;
-    float OrbitYaw = 0, OrbitPitch = 0, OrbitDistance = 250; // third-person presentation (cm), not game data
+    float OrbitYaw = 0, OrbitPitch = 0, OrbitDistance = 250, OrbitPivotDrop = 0; // third-person presentation (cm), not game data
     TPimplPtr<FSCPlayerFire> Fire;
     FVector Eye = FVector::ZeroVector; // capsule space
     int32 CameraBone = INDEX_NONE;

@@ -72,11 +72,13 @@ struct FSCLadderTestFixture
         auto* Rig = NewObject<USCRigComponent>(Kit);
         auto* Skeleton = NewObject<USkeleton>(Rig);
         auto* Mesh = NewObject<USkeletalMesh>(Rig);
+        const FQuat Facing = FRotator(-90, 0, 0).Quaternion();
         FReferenceSkeleton Ref;
         {
             FReferenceSkeletonModifier Modify(Ref, Skeleton);
-            Modify.Add(FMeshBoneInfo(TEXT("Root"), TEXT("Root"), INDEX_NONE), FTransform::Identity);
-            Modify.Add(FMeshBoneInfo(TEXT("Eye"), TEXT("Eye"), 0), FTransform(FVector(0, 0, 160)));
+            Modify.Add(FMeshBoneInfo(TEXT("Root"), TEXT("Root"), INDEX_NONE), FTransform(Facing));
+            Modify.Add(FMeshBoneInfo(TEXT("Eye"), TEXT("Eye"), 0), FTransform(Facing.UnrotateVector(FVector(0, 0, 160))));
+            Modify.Add(FMeshBoneInfo(TEXT("Hand"), TEXT("Hand"), 0), FTransform(Facing.UnrotateVector(FVector(38, 17, 138))));
         }
         Mesh->SetRefSkeleton(Ref);
         Mesh->SetSkeleton(Skeleton);
@@ -88,6 +90,8 @@ struct FSCLadderTestFixture
         auto Data = MakeShared<FSCPlayerKit>();
         Data->CameraBone = TEXT("Eye");
         Data->RootMotionBone = TEXT("Root");
+        Data->PoseRig.DirectionJoint = Data->CameraBone;
+        Data->PoseRig.HeadJoints = 1;
         auto Clips = MakeShared<FSCPlayerClipMap>();
         for (const bool bFP : {false, true})
         {
@@ -130,8 +134,15 @@ struct FSCLadderTestFixture
         Action(TEXT("slide_stop_left"), 0);
         Action(TEXT("slide_stop_right"), 0);
         Action(TEXT("slide_dismount"), -60);
-        Action(TEXT("look_left"), 0);
-        Action(TEXT("look_right"), 0);
+        for (const FName Name : {FName(TEXT("look_left")), FName(TEXT("look_right"))})
+        {
+            auto Look = Action(Name, 0);
+            for (int32 Key = 0; Key < 5; ++Key)
+            {
+                Look->Tracks[0].RotTimes.Add(Key * 3.75f);
+                Look->Tracks[0].Rot.Add(FQuat4f(FRotator(0, 180 - Key * 90, 0).Quaternion() * Facing));
+            }
+        }
         Action(TEXT("jump_launch"), 0);
         Action(TEXT("jump_fall"), 0);
         D.Actions.FindChecked(TEXT("jump_fall")).bLoop = true;
@@ -164,12 +175,15 @@ struct FSCLadderTestFixture
         return Runtime.State().Contains(TEXT("state=climb"));
     }
 
+    double CycleCm() const { return Runtime.Cycle; }
+
     bool PoseFollowsRise() const
     {
         const auto& Clip = *Runtime.Clips.FindChecked(TEXT("climb"));
         const double Sample = Runtime.ClimbSample(Clip);
         const double Rise = Runtime.RootMotion(*Player, Clip, float(Sample)).GetLocation().Z;
-        return FMath::IsNearlyEqual(Rise, double(FMath::Fmod(Runtime.Height, Runtime.Cycle)), 0.1);
+        const double FullRise = Runtime.RootMotion(*Player, Clip, Clip.Duration).GetLocation().Z;
+        return FMath::IsNearlyEqual(Rise * Runtime.Cycle / FullRise, double(FMath::Fmod(Runtime.Height, Runtime.Cycle)), 0.1);
     }
 
     void Block(FVector At, FVector Extent)
@@ -186,7 +200,7 @@ namespace
 {
 constexpr auto Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
 
-enum class ECase { Slide, SlideBlocked, Jump, JumpBlocked, Look, AirMount, GroundMount, MountBlocked, MovingAndFolding };
+enum class ECase { Slide, SlideBlocked, Jump, JumpBlocked, Look, AirMount, AirMountReverse, GroundMount, MountBlocked, RungProfile, MovingAndFolding };
 
 bool RunMove(FAutomationTestBase& Test, ECase Case)
 {
@@ -194,7 +208,7 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
     FString Error;
     const bool bReady = F.Setup(Error);
     if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, bReady)) return false;
-    if (Case == ECase::AirMount || Case == ECase::GroundMount || Case == ECase::MountBlocked)
+    if (Case == ECase::AirMount || Case == ECase::AirMountReverse || Case == ECase::GroundMount || Case == ECase::MountBlocked)
     {
         const bool bBlocked = Case == ECase::MountBlocked;
         const bool bGround = Case == ECase::GroundMount;
@@ -203,7 +217,9 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
             F.Ladder.Data.MidEntries.Add({TEXT("Front"), 12, 1.f, .6f, 60.f, 50.f});
             F.Block(FVector(-175, 0, 340), FVector(70, 120, 20));
         }
-        F.Place(bGround ? -120 : -135, bGround ? 360 : 340, bGround ? MOVE_Walking : MOVE_Falling);
+        const bool bReverse = Case == ECase::AirMountReverse;
+        F.Place(bGround ? -120 : (bReverse ? 135 : -135), bGround ? 360 : 340, bGround ? MOVE_Walking : MOVE_Falling);
+        if (bReverse) F.Player->SetVehicleRelativeView(180, 0);
         if (bBlocked) F.Block(FVector(-88, 0, 440), FVector(4, 90, 110));
         Test.TestEqual(TEXT("middle approach accepts only a clear path"), F.Runtime.Interact(*F.Player), !bBlocked);
         if (!bBlocked)
@@ -212,14 +228,25 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
                 F.Runtime.State().Contains(bGround ? TEXT("state=mount_front") : TEXT("state=mount_fall")));
             F.Step(35);
             Test.TestTrue(TEXT("middle mount hands over to climb"), F.Runtime.State().Contains(TEXT("state=climb")));
+            Test.TestEqual(TEXT("middle mount faces the rung from the approach side"), F.Player->GetActorForwardVector().X < 0, bReverse);
         }
         return !Test.HasAnyErrors();
     }
 
+    if (Case == ECase::RungProfile) F.Ladder.Rungs = {29.25f, FVector(-1.5, 0, -4.25)};
     if (!Test.TestTrue(TEXT("climbing from the bottom"), F.MountBottom())) return false;
     Test.TestTrue(TEXT("climb pose follows the clip's root rise"), F.PoseFollowsRise());
     const FVector Before = F.Player->GetActorLocation();
-    if (Case == ECase::Slide || Case == ECase::SlideBlocked)
+    if (Case == ECase::RungProfile)
+    {
+        const double Pitch = F.Ladder.Rungs.Pitch;
+        const double Origin = F.Ladder.Rungs.Origin.Z;
+        Test.TestNearlyEqual(TEXT("the climb advances in the measured rung spacing"), F.CycleCm(), Pitch * F.Ladder.Data.TravelInRungs);
+        Test.TestNearlyEqual(TEXT("the body stands at the rung profile's depth"), Before.X, -43.5, .01);
+        Test.TestNearlyEqual(TEXT("the body settles at the rung profile's height"), Before.Z - F.HalfHeight,
+            FMath::GridSnap(Before.Z - F.HalfHeight - Origin, Pitch * 2) + Origin, .1);
+    }
+    else if (Case == ECase::Slide || Case == ECase::SlideBlocked)
     {
         const bool bBlocked = Case == ECase::SlideBlocked;
         if (bBlocked) F.Block(FVector(-42, 0, Before.Z - F.HalfHeight - 33), FVector(80, 80, 4));
@@ -250,11 +277,22 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
     }
     else if (Case == ECase::Look)
     {
+        F.Player->Body->Step(0);
+        const auto& Animator = F.Player->Body->GetAnimator();
+        const int32 Hand = Animator.Bone(TEXT("Hand"));
+        const int32 Eye = Animator.Bone(TEXT("Eye"));
+        const FTransform Contact = Animator.ComponentSpace(Hand);
+        const FVector Ahead = Animator.ComponentSpace(Eye).GetRotation().RotateVector(FVector::UpVector);
         F.Runtime.ApplyLook(*F.Player, FVector2D(700, 0));
         F.Step(35);
         Test.TestTrue(TEXT("stationary look samples the authored pose"), F.Runtime.State().Contains(TEXT("state=look")));
         Test.TestNearlyEqual(TEXT("look clamps to the record"), F.Player->GetControlRotation().Yaw, 80.0);
         Test.TestTrue(TEXT("look keeps the capsule on the same rung"), F.Player->GetActorLocation().Equals(Before));
+        F.Player->Body->Step(0);
+        Test.TestTrue(TEXT("look retains the climb hand pose"), Animator.ComponentSpace(Hand).Equals(Contact));
+        const FVector Look = Animator.ComponentSpace(Eye).GetRotation().RotateVector(FVector::UpVector);
+        Test.TestTrue(TEXT("the head turns to the side the player is looking"),
+            FVector::CrossProduct(Ahead, Look).Z > FMath::Sin(FMath::DegreesToRadians(60.0)));
         F.Player->SetMoveInput(FVector(1, 0, 0));
         F.Step(80);
         Test.TestTrue(TEXT("climb resumes after looking back"), F.Player->GetActorLocation().Z > Before.Z);
@@ -291,11 +329,17 @@ bool FSCLadderLookTest::RunTest(const FString&) { return RunMove(*this, ECase::L
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderAirMountTest, "SCBridge.Ladder.Moves.AirMount", Flags)
 bool FSCLadderAirMountTest::RunTest(const FString&) { return RunMove(*this, ECase::AirMount); }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderAirMountReverseTest, "SCBridge.Ladder.Moves.AirMountReverse", Flags)
+bool FSCLadderAirMountReverseTest::RunTest(const FString&) { return RunMove(*this, ECase::AirMountReverse); }
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderGroundMountTest, "SCBridge.Ladder.Moves.GroundMount", Flags)
 bool FSCLadderGroundMountTest::RunTest(const FString&) { return RunMove(*this, ECase::GroundMount); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMountBlockedTest, "SCBridge.Ladder.Moves.MountBlocked", Flags)
 bool FSCLadderMountBlockedTest::RunTest(const FString&) { return RunMove(*this, ECase::MountBlocked); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderRungProfileTest, "SCBridge.Ladder.Moves.RungProfile", Flags)
+bool FSCLadderRungProfileTest::RunTest(const FString&) { return RunMove(*this, ECase::RungProfile); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMovingAndFoldingTest, "SCBridge.Ladder.Moves.MovingAndFolding", Flags)
 bool FSCLadderMovingAndFoldingTest::RunTest(const FString&) { return RunMove(*this, ECase::MovingAndFolding); }

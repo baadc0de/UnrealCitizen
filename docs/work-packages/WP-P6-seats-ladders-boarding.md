@@ -123,8 +123,9 @@ use the third-person view.
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
 starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.
-The loop pose follows the clip's root rise in both directions. Top dismount chooses only enabled sides and hands
-off to walking at a checked standing position. E returns to the approach if the player needs to
+The loop pose follows the clip's root rise in both directions. The importer saves the pitch and contact
+origin of repeated rung cross-sections. The clip's rise follows that pitch when the mesh has a regular
+rung profile. Top dismount chooses only enabled sides and hands off to walking at a checked standing position. E returns to the approach if the player needs to
 leave the ladder early.
 
 On a slideable ladder, Shift+S enters a slide through the foot-specific `LadderSlideV2` clip. Descent starts
@@ -133,11 +134,12 @@ uses the slide dismount and a blocked path stops at the last clear height. The c
 and friction acts on gravity-driven acceleration (StarCitizen.exe 4.10.201.48085 sub_1459c2b30).
 Space gives the character an outward and upward launch within the record's speed and angle ranges. The unarmed
 back hop and fall loop come from `MotionJumpV2` and `MotionFallV2`. Character movement owns the fall.
-The player can turn the view while stationary using the corresponding foot's
-`LadderLookAroundV2` pose. W or S brings the view back toward the climbing direction.
+The corresponding foot's `LadderLookAroundV2` clip directs the neck and head while the body holds
+the climbing pose. W or S brings the view back toward the climbing direction.
 
 A grounded middle approach uses a placement's authored access point and side. An airborne player facing
-the ladder can catch it within the configured front reach. The mount selects the rising or falling clip
+the ladder can catch it from either face within the configured front reach and with a clear path.
+The mount selects the rising or falling clip
 and settles on its foot phase. E offers the same checked reach as a manual mount. The viewer holsters a drawn
 weapon before entering an unarmed fragment. The client chooses a middle mount and quantizes its height to
 the foot phase (StarCitizen.exe 4.10.201.48085 sub_1459d0510).

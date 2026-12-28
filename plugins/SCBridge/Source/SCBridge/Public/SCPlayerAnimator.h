@@ -150,13 +150,13 @@ public:
     bool Init(const FSCPlayerKit& Kit, const FReferenceSkeleton& Ref, FSCPlayerClipMap Clips, FString& Error);
     bool IsReady() const { return !Pose.IsEmpty(); }
     void Tick(const FSCAnimatorInput& Input);
-    /** Replace locomotion with a body action. Pin its root, optionally retaining rotation relative to a neutral pose. */
-    void SampleAction(const FSCPlayerClip& Clip, float Seconds, float Blend, float PitchDegrees, float RootRotationReference = -1.f);
+    /** Replace locomotion with a body action at a pinned root. The optional direction turns the head chain. */
+    void SampleAction(const FSCPlayerClip& Clip, float Seconds, float Blend, float PitchDegrees, TOptional<FVector> HeadDirection = {});
     void BeginActionBlend() { ActionBlendPose = Pose; }
     /** World-joint motion in leader component space, with the action's first sample as the origin. */
     FTransform ActionRootDelta(const FSCPlayerClip& Clip, float Seconds) const;
     /** Where the head looks in an action's pose, in leader component space (the camera joint, against its rest). */
-    FVector ActionLook(const FSCPlayerClip& Clip, float Seconds) const;
+    FVector ActionLook(const FSCPlayerClip& Clip, float Seconds, float RootRotationReference = -1.f) const;
     const TArray<FTransform>& GetPose() const { return Pose; }
     /** Component-space transform of Bone in the current pose. */
     FTransform ComponentSpace(int32 Bone) const;

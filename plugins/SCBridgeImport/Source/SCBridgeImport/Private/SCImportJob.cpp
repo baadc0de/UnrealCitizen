@@ -3,6 +3,7 @@
 // prepare incl. collision BVH, game-thread UObject build) -> Materials (worker decode overlapped with meshes,
 // game-thread textures/MIDs) -> Assembling (components, lights, publish).
 #include "SCImportJob.h"
+#include "StaticMeshAttributes.h"
 #include "SCSlicedStep.h"
 #include "SCMeshImporter.h"
 #include "SCMeshes.h"
@@ -102,6 +103,72 @@ FString AssetPackage(const FString& Session, const FString& Path)
         Part = SafeName(Part);
     return Session / FString::Join(Parts, TEXT("/"));
 }
+// A cross-section through the centre of the climb leaves each horizontal bar as a short
+// band. Repeated bands distinguish the rungs from the rail, plate and end geometry.
+FSCLadderRungs LadderRungs(const FMeshDescription& Mesh, double HalfDepth)
+{
+    constexpr double WeldCm = .25;
+    const auto Positions = FStaticMeshConstAttributes(Mesh).GetVertexPositions();
+    TArray<FBox2D> Cuts;
+    for (const FTriangleID Triangle : Mesh.Triangles().GetElementIDs())
+    {
+        const auto Vertices = Mesh.GetTriangleVertices(Triangle);
+        FBox2D Cut(ForceInit);
+        int32 Crossings = 0;
+        for (int32 Edge = 0; Edge < 3; ++Edge)
+        {
+            const FVector A(Positions[Vertices[Edge]]), B(Positions[Vertices[(Edge + 1) % 3]]);
+            if (A.Y * B.Y > 0 || A.Y == B.Y) continue;
+            const FVector At = FMath::Lerp(A, B, A.Y / (A.Y - B.Y));
+            Cut += FVector2D(At.X, At.Z);
+            ++Crossings;
+        }
+        if (Crossings >= 2 && Cut.Min.X >= -HalfDepth && Cut.Max.X <= HalfDepth) Cuts.Add(Cut);
+    }
+    Cuts.Sort([](const FBox2D& A, const FBox2D& B) { return A.Min.Y < B.Min.Y; });
+    TArray<FBox2D> Bands;
+    for (const FBox2D& Cut : Cuts)
+    {
+        if (Bands.IsEmpty() || Cut.Min.Y > Bands.Last().Max.Y + WeldCm) Bands.Add(Cut);
+        else Bands.Last() += Cut;
+    }
+    struct FInterval { double Pitch, Top, Depth; };
+    TArray<FInterval> Intervals;
+    for (int32 I = 0; I + 1 < Bands.Num(); ++I)
+    {
+        const FBox2D& A = Bands[I];
+        for (int32 J = I + 1; J < Bands.Num(); ++J)
+        {
+            const FBox2D& B = Bands[J];
+            if (FMath::Abs(A.Min.X - B.Min.X) > WeldCm || FMath::Abs(A.Max.X - B.Max.X) > WeldCm ||
+                FMath::Abs(A.GetSize().Y - B.GetSize().Y) > WeldCm) continue;
+            Intervals.Add({B.Max.Y - A.Max.Y, A.Max.Y, A.GetCenter().X});
+            break;
+        }
+    }
+    FSCLadderRungs Result;
+    int32 BestCount = 2;
+    for (const auto& Ref : Intervals)
+    {
+        int32 Count = 0;
+        double Pitch = 0, Depth = 0;
+        for (const auto& Candidate : Intervals)
+        {
+            const double Gap = Candidate.Top - Ref.Top;
+            if (FMath::Abs(Candidate.Pitch - Ref.Pitch) > WeldCm ||
+                FMath::Abs(Gap - FMath::GridSnap(Gap, Ref.Pitch)) > WeldCm) continue;
+            ++Count;
+            Pitch += Candidate.Pitch;
+            Depth += Candidate.Depth;
+        }
+        if (Count <= BestCount) continue;
+        BestCount = Count;
+        Result.Pitch = float(Pitch / Count);
+        Result.Origin = FVector(Depth / Count, 0, Ref.Top);
+    }
+    return Result;
+}
+
 struct FEntity
 {
     USceneComponent* Anchor = nullptr;
@@ -208,6 +275,8 @@ struct FSCImportJob::FState
 
     TArray<FMeshSlot> Slots;
     int32 Current = 0;
+    TMap<FString, double> LadderMeshDepths;
+    TMap<FString, FSCLadderRungs> MeshRungs;
     TMultiMap<FString, FString> Sidecars, PaintSidecars; // by mesh: its parts' own material files, those that paints put on them
     TMap<FString, TArray<bool>> PaintSplit; // by such a paint's file: the submaterials that Nanite cannot draw
     TMap<FString, TUniquePtr<FSCDerivedMesh>> Derived;
@@ -706,7 +775,15 @@ void FSCImportJob::FState::Begin()
         CollectSidecar(I);
     for (const auto& Interior : Manifest.Interiors)
         for (const auto& I : Interior.Placements)
+        {
             CollectSidecar(I);
+            if (I.Ladder.IsSet())
+            {
+                const FString& Mesh = Manifest.Children.IsValidIndex(I.PromotedChild) ? Manifest.Children[I.PromotedChild].MeshAsset : I.MeshAsset;
+                double& Depth = LadderMeshDepths.FindOrAdd(Mesh);
+                Depth = FMath::Max(Depth, I.Ladder->HorizontalOffset * 50.);
+            }
+        }
     for (const auto& [Path, Sidecar] : PaintSidecars) PaintSplit.FindOrAdd(Sidecar);
     for (auto& [Sidecar, Split] : PaintSplit)
         if (const auto* Set = Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Sidecar; }))
@@ -1217,6 +1294,8 @@ void FSCImportJob::FState::FinishBuild(FMeshSlot& Slot)
     Slot.Data->PhysicsTriangleNodes.Empty();
     MeshTranslucentSlots.Add(Path, MoveTemp(Slot.TranslucentSlots));
     // Assembly needs helper matrices only. Release CPU geometry and serialized BVH now.
+    if (const double* Depth = LadderMeshDepths.Find(Path))
+        MeshRungs.Add(Path, LadderRungs(Slot.Data->Description, *Depth));
     Slot.Data->Description = FMeshDescription();
     Slot.Data->CollisionBytes.Empty();
     // TODO(WP-C1): bound source-description lifetime retained internally by UStaticMesh;
@@ -2045,12 +2124,23 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         for (int32 PlacementIndex = 0; PlacementIndex < Interior.Placements.Num(); ++PlacementIndex)
         {
             co_await FPause();
-            auto AddLadder = [&](const FSCSceneInstance& P, USceneComponent* Geometry)
+            auto AddLadder = [&](const FSCSceneInstance& P, USceneComponent* Geometry, const FString& MeshPath)
             {
                 if (!P.Ladder.IsSet()) return;
                 USceneComponent* Ladder = NewAnchor(TEXT("LadderFrame"), Container, ContainerFrame(P.LocalMatrix, bHelper));
                 Ladder->AttachToComponent(Geometry, FAttachmentTransformRules::KeepWorldTransform);
-                V->LadderAnchors.Add({Ladder, P.EntityId, P.Ladder.GetValue(), Geometry});
+                FSCLadderAnchor& Entry = V->LadderAnchors.Add_GetRef({Ladder, P.EntityId, P.Ladder.GetValue(), Geometry, {}});
+                if (const auto* Rungs = MeshRungs.Find(MeshPath); Rungs && Rungs->Pitch > 0.f)
+                {
+                    const FTransform MeshToLadder = Geometry->GetComponentTransform().GetRelativeTransform(Ladder->GetComponentTransform());
+                    const FVector Rise = MeshToLadder.TransformVector(FVector::UpVector * Rungs->Pitch);
+                    if (Rise.Z > 0 && FVector2D(Rise.X, Rise.Y).IsNearlyZero())
+                    {
+                        Entry.Rungs.Pitch = float(Rise.Z);
+                        Entry.Rungs.Origin = MeshToLadder.TransformPosition(Rungs->Origin);
+                        Entry.Rungs.Origin.Z -= FMath::GridSnap(Entry.Rungs.Origin.Z, Rise.Z);
+                    }
+                }
             };
             if (const auto& P = Interior.Placements[PlacementIndex]; P.PromotedChild != INDEX_NONE)
             {
@@ -2058,14 +2148,14 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 if (!ChildEntities.IsValidIndex(P.PromotedChild) || !ChildEntities[P.PromotedChild].Anchor) continue;
                 if (!P.EntityId.IsEmpty()) ById.Add(P.EntityId, ChildEntities[P.PromotedChild]);
                 ByPlacement.Add(PlacementIndex, ChildEntities[P.PromotedChild]);
-                AddLadder(P, ChildEntities[P.PromotedChild].Anchor);
+                AddLadder(P, ChildEntities[P.PromotedChild].Anchor, Manifest.Children[P.PromotedChild].MeshAsset);
             }
             else if (CanPlace(P))
             {
                 FEntity Placed = Place(P, Container, bHelper, false);
                 if (!P.EntityId.IsEmpty()) ById.Add(P.EntityId, Placed);
                 ByPlacement.Add(PlacementIndex, Placed);
-                if (Placed.Anchor) AddLadder(P, Placed.Anchor);
+                if (Placed.Anchor) AddLadder(P, Placed.Anchor, P.MeshAsset);
             }
         }
         for (const FSCSceneInstance& P : Interior.Placements)

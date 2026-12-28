@@ -8,6 +8,7 @@
 #include "SCViewerPawn.h"
 #include "SCVehicle.h"
 #include "SCFirstPersonCharacter.h"
+#include "SCRigComponent.h"
 #include "SCPlayerBody.h"
 #include "SCRigComponent.h"
 #include "SCLights.h"
@@ -255,10 +256,11 @@ void FSCViewerAutomation::RegisterFirstPersonCommands()
         if (!Vehicle) return;
         for (const FSCLadderAnchor& Ladder : Vehicle->LadderAnchors)
             if (const USceneComponent* Anchor = Ladder.Anchor.Get())
-                UE_LOG(LogSCViewerAutomation, Display, TEXT("LADDER_LIST id=%s base=%s facing=%s height_cm=%.2f exits=%d,%d,%d"),
+                UE_LOG(LogSCViewerAutomation, Display, TEXT("LADDER_LIST id=%s base=%s facing=%s height_cm=%.2f exits=%d,%d,%d rung_pitch_cm=%.3f rung_origin=%s"),
                     *Ladder.EntityId, *Vehicle->GetActorTransform().InverseTransformPosition(Anchor->GetComponentLocation()).ToCompactString(),
                     *Vehicle->GetActorTransform().InverseTransformVectorNoScale(Anchor->GetForwardVector()).ToCompactString(),
-                    Ladder.Data.Height * 100.f, Ladder.Data.TopExits.X, Ladder.Data.TopExits.Y, Ladder.Data.TopExits.Z);
+                    Ladder.Data.Height * 100.f, Ladder.Data.TopExits.X, Ladder.Data.TopExits.Y, Ladder.Data.TopExits.Z,
+                    Ladder.Rungs.Pitch, *Ladder.Rungs.Origin.ToCompactString());
     });
     Add(TEXT("sc.Seat.State"), TEXT("sc.Seat.State: log the currently occupied cockpit role"), [Weak](const TArray<FString>&) {
         const ASCFirstPersonCharacter* Character = Weak.IsValid() ? Weak->GetFirstPerson() : nullptr;
@@ -719,12 +721,13 @@ void FSCViewerAutomation::RegisterPlayerCommands()
             const bool OK = Body->RequestSlot(Slot);
             UE_LOG(LogSCViewerAutomation, Display, TEXT("PLAYER_CMD weapon arg=%s ok=%d %s"), *Args[0], OK, *Body->Describe());
         });
-    Add(TEXT("sc.Player.View"), TEXT("sc.Player.View fp|tp [orbit yaw deg] [distance cm]: first / third person body view"),
+    Add(TEXT("sc.Player.View"), TEXT("sc.Player.View fp|tp [orbit yaw deg] [distance cm] [pivot drop cm]: first / third person body view"),
         [Weak, BodyOf](const TArray<FString>& Args) {
             USCPlayerBodyComponent* Body = BodyOf(Weak);
             if (!Body || Args.IsEmpty()) return;
             Body->SetThirdPerson(Args[0].Equals(TEXT("tp"), ESearchCase::IgnoreCase), Args.IsValidIndex(1) ? FCString::Atof(*Args[1]) : 0.f,
-                                 Args.IsValidIndex(2) ? FCString::Atof(*Args[2]) : -1.f);
+                                 Args.IsValidIndex(2) ? FCString::Atof(*Args[2]) : -1.f,
+                                 Args.IsValidIndex(3) ? FCString::Atof(*Args[3]) : 0.f);
         });
     Add(TEXT("sc.Player.Body"), TEXT("sc.Player.Body 0|1: detach (capsule only) / re-attach the player body (frame-time A/B)"),
         [Weak](const TArray<FString>& Args) {
@@ -739,6 +742,18 @@ void FSCViewerAutomation::RegisterPlayerCommands()
         if (C) UE_LOG(LogSCViewerAutomation, Display, TEXT("PLAYER_STATE kit=\"%s\" walk=%.0f run=%.0f %s"), *Weak->GetPlayerKitStatus(),
                       C->GetProfile().WalkSpeed, C->GetProfile().RunSpeed, *C->Body->Describe());
     });
+    Add(TEXT("sc.Player.Joints"), TEXT("sc.Player.Joints <bone...>: log live positions in vehicle coordinates (cm)"),
+        [Weak](const TArray<FString>& Args) {
+            const ASCFirstPersonCharacter* C = FirstPerson(Weak);
+            const USCRigComponent* Leader = C ? C->Body->GetLeader() : nullptr;
+            if (!Leader || !C->Vehicle) return;
+            UE_LOG(LogSCViewerAutomation, Display, TEXT("%s"), *C->LadderStatus());
+            const FTransform Frame = C->Vehicle->GetActorTransform();
+            for (const FString& Name : Args)
+                if (const FName Bone(*Name); Leader->DoesSocketExist(Bone))
+                    UE_LOG(LogSCViewerAutomation, Display, TEXT("PLAYER_JOINT name=%s pos=%s"), *Name,
+                        *Frame.InverseTransformPosition(Leader->GetSocketLocation(Bone)).ToCompactString());
+        });
     Add(TEXT("sc.Player.Parts"), TEXT("sc.Player.Parts: log every primitive of the player kit (PLAYER_PART: visibility, bounds, leader, first-person type)"),
         [Weak, BodyOf](const TArray<FString>&) {
             USCPlayerBodyComponent* Body = BodyOf(Weak);

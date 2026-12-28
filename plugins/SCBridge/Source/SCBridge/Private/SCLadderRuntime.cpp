@@ -101,8 +101,8 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
                         FVector(Params.RadiusOffset * 100.f, 0, bTop ? Top : 0), Radius * 100,
                         Params.FacingAngle, Params.ApproachAngle, 0);
                 }
-                float Pitch = 0.f;
-                if (Kit.Get() == Character.Body->GetKit())
+                float Pitch = Ladder.Rungs.Pitch;
+                if (Pitch <= 0.f && Kit.Get() == Character.Body->GetKit())
                     if (const auto* Loop = Data.Actions.Find(Climb))
                         if (const auto Clip = Clips.FindRef(Loop->Clip))
                             Pitch = float(Character.Body->GetAnimator().ActionRootDelta(*Clip, Clip->Duration).GetLocation().Z) / Data.TravelInRungs;
@@ -118,13 +118,14 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
                         Mid.FacingAngle, Mid.ApproachAngle, At);
                 }
             }
-            else if (Local.X < 0 && Local.Z > Data.StopBottom * 100.0 && Local.Z < Top &&
-                FMath::Abs(Local.Y) <= Character.GetCapsuleComponent()->GetScaledCapsuleRadius() && Data.MiddleForward > 0)
+            else if (Local.Z > Data.StopBottom * 100.0 && Local.Z < Top &&
+                FMath::Abs(Local.Y - Ladder.Rungs.Origin.Y) <= Character.GetCapsuleComponent()->GetScaledCapsuleRadius() && Data.MiddleForward > 0)
             {
                 const bool bRising = FVector::DotProduct(Movement->Velocity, Frame.GetUnitAxis(EAxis::Z)) > 0;
-                Consider(bRising ? EEntry::Jump : EEntry::Fall, 1.f,
-                    FVector(-Data.HorizontalOffset * 100, 0, Local.Z), Data.MiddleForward * 100,
-                    Data.Bottom.FacingAngle, Data.Bottom.ApproachAngle, float(Local.Z));
+                const float Sign = Local.X <= 0 ? 1.f : -1.f;
+                Consider(bRising ? EEntry::Jump : EEntry::Fall, Sign,
+                    FVector(Ladder.Rungs.Origin.X - Sign * Data.HorizontalOffset * 100, Ladder.Rungs.Origin.Y, Local.Z),
+                    Data.MiddleForward * 100, Data.Bottom.FacingAngle, Data.Bottom.ApproachAngle, float(Local.Z - Ladder.Rungs.Origin.Z));
             }
         }
     }
@@ -169,7 +170,7 @@ FTransform FSCLadderRuntime::OnLadder(const FSCLadderAnchor& Ladder, float Z) co
     const FVector Forward = Frame.GetUnitAxis(EAxis::X) * FacingSign;
     const FVector Up = Frame.GetUnitAxis(EAxis::Z);
     const FQuat Rotation = FRotationMatrix::MakeFromXZ(Forward, Up).ToQuat();
-    const FVector Root = Frame.TransformPosition(FVector(-FacingSign * Ladder.Data.HorizontalOffset * 100.f, 0, Z));
+    const FVector Root = Frame.TransformPosition(Ladder.Rungs.Origin + FVector(-FacingSign * Ladder.Data.HorizontalOffset * 100.f, 0, Z));
     return FTransform(Rotation, Root - Rotation.RotateVector(BodyInActor.GetLocation()));
 }
 
@@ -208,8 +209,9 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     BodyInActor = Character.Body->BodyFrame().GetRelativeTransform(Character.GetActorTransform());
     BodyInActor.SetScale3D(FVector::OneVector);
     const FSCPlayerClip& Loop = *Clips.FindChecked(Data.Actions.FindChecked(Climb).Clip);
-    Cycle = float(RootMotion(Character, Loop, Loop.Duration).GetLocation().Z);
-    if (!FMath::IsFinite(Cycle) || Cycle <= UE_KINDA_SMALL_NUMBER) return false;
+    const float ClipRise = float(RootMotion(Character, Loop, Loop.Duration).GetLocation().Z);
+    if (!FMath::IsFinite(ClipRise) || ClipRise <= UE_KINDA_SMALL_NUMBER) return false;
+    Cycle = Ladder.Rungs.Pitch > 0.f ? Ladder.Rungs.Pitch * Data.TravelInRungs : ClipRise;
     const bool bTop = Approach.Entry == EEntry::Top;
     const bool bMiddle = Approach.Entry >= EEntry::Front;
     Height = Data.MountBottom * 100.f;
@@ -248,14 +250,14 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     if (Weapon == ESCWeaponState::Armed) Character.Body->RequestSlot(INDEX_NONE);
     if (Weapon != ESCWeaponState::Unarmed) return true;
 
-    // The clip's root does not travel at a constant rate. Invert its sampled rise so the
-    // animation, which has its root pinned, plants the limbs at the capsule's physical height.
+    // Convert clip rise to the mesh's rung spacing. Invert the sampled curve to keep
+    // the climb in phase with the rungs when the pinned root advances at a different rate.
     ClimbHeights.Reset();
     ClimbHeights.Add(0.f);
     for (int32 Frame = 1, Last = FMath::CeilToInt(Loop.Duration * Loop.Fps); Frame <= Last; ++Frame)
     {
         const float Time = FMath::Min(Frame / Loop.Fps, Loop.Duration);
-        const float Rise = float(RootMotion(Character, Loop, Time).GetLocation().Z);
+        const float Rise = float(RootMotion(Character, Loop, Time).GetLocation().Z) * (Cycle / ClipRise);
         ClimbHeights.Add(FMath::Clamp(Rise, ClimbHeights.Last(), Cycle));
     }
     Host = Approach.Vehicle;
@@ -568,6 +570,8 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     const FSCPlayerClip* Clip = Clips.FindChecked(Motion.Clip).Get();
     const float Blend = Motion.Blend > 0.f ? FMath::Min(ActionClock / Motion.Blend, 1.f) : 1.f;
     float Sample = FMath::Min(ActionClock * Motion.Speed, Clip->Duration);
+    const FSCPlayerClip* BodyClip = Clip;
+    TOptional<FVector> HeadDirection;
     FTransform Frame;
     const float PreviousHeight = Height;
     const bool bSliding = Phase == EPhase::Slide || Phase == EPhase::SlideEnter;
@@ -622,8 +626,13 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
         }
         else
         {
-            // The authored root traverses a full turn, with the climbing pose halfway through.
-            Sample = float(.5 + RelativeView.Yaw / 360.0) * Clip->Duration;
+            // The look clip turns clockwise from its midpoint in game axes. Keep the climbing
+            // contacts and send the clip's direction to the neck and head chain.
+            const float Neutral = .5f * Clip->Duration;
+            const float LookTime = Neutral - float(RelativeView.Yaw / 360.0) * Clip->Duration;
+            HeadDirection = Character.Body->GetAnimator().ActionLook(*Clip, LookTime, Neutral);
+            BodyClip = Clips.FindChecked(Data.Actions.FindChecked(Climb).Clip).Get();
+            Sample = ClimbSample(*BodyClip);
         }
         Frame = OnLadder(Ladder, Height);
     }
@@ -651,7 +660,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
 
     Character.SetActorTransform(Frame, false, nullptr, ETeleportType::TeleportPhysics);
     ApplyLook(Character, FVector2D::ZeroVector);
-    Character.Body->SetSeatAction(Clip, Sample, Blend, 0.f, Phase == EPhase::Look ? Clip->Duration * .5f : -1.f);
+    Character.Body->SetSeatAction(BodyClip, Sample, Blend, 0.f, HeadDirection);
     if (Phase == EPhase::Climb)
     {
         if (Input > 0.f) TryDismount(Character, Ladder, true);
@@ -672,7 +681,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     else if (Phase == EPhase::Mount || Phase == EPhase::SlideStop)
     {
         if (Phase == EPhase::SlideStop)
-            Height = float(Anchor.InverseTransformPosition((BodyInActor * Frame).GetLocation()).Z);
+            Height = float(Anchor.InverseTransformPosition((BodyInActor * Frame).GetLocation()).Z - Ladder.Rungs.Origin.Z);
         StartAction(Ladder, Climb, EPhase::Climb);
     }
     else if (Phase == EPhase::Dismount)
