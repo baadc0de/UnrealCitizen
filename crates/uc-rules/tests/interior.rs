@@ -295,7 +295,9 @@ fn the_vehicle_extent_bounds_a_seat_exit() {
     let extent = (uc_pack::interior::bounds::VEHICLE_EXTENT_MM * 1_000) as i32;
     admit(ship_changed(|i, _| i.seats[0].exit_position_um = [8_500_000, -7_000_000, -4_000_000])).unwrap();
     admit(ship_changed(|i, _| i.seats[0].exit_position_um = [extent, 0, -extent])).unwrap();
-    refused(ship_changed(|i, _| i.seats[0].exit_position_um = [extent + 1, 0, 0]), &["seat (pose 1): exit end"]);
+    let mut interior = ship_interior();
+    interior.seats[0].exit_position_um = [extent + 1, 0, 0];
+    refused(ship_sections("ship", ship_pack(), Some(interior)), &["seat (pose 1): exit end", "beyond the section extent"]);
 }
 
 /// Seat rows and poses must resolve uniquely.
