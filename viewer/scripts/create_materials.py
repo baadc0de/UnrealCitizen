@@ -898,27 +898,45 @@ def projected_decal_master(channels):
         Falloff=g.scalar("AlphaFalloff", 1.0), Angle=g.scalar("AngleFadeThreshold", 0.0))
     weight = g.mul(g.scalar("Opacity", 0.0), g.scalar("BlendFactor", 1.0))
     coverage = g.saturate(g.mul(g.mul((color, "A"), opacity), g.mul(weight, attenuation)))
-    g.out(*coverage, MP.MP_OPACITY)
-    if channels & 1:
-        g.out(*g.mul((color, "RGB"), g.vector("DiffuseColor", (1, 1, 1))), MP.MP_BASE_COLOR)
+    base = g.mul((color, "RGB"), g.vector("DiffuseColor", (1, 1, 1))) if channels & 1 else None
+    decal_normal = None
     if channels & 2:
         # Projected DDNA uses green for U and red for V. The upload negates green.
         sample = g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv)
         u = g.mul((sample, "G"), g.const(-1.0))
         uv_normal = g.op(unreal.MaterialExpressionAppendVector, u, (sample, "R"))
-        g.out(*g.op(unreal.MaterialExpressionAppendVector, uv_normal, (sample, "B")), MP.MP_NORMAL)
+        decal_normal = g.op(unreal.MaterialExpressionAppendVector, uv_normal, (sample, "B"))
     if channels & 4:
         smoothness = g.mul(g.map_smoothness("SmoothnessMap", uv), g.scalar("GlossMult", 1.0))
-        g.out(*g.gloss_to_roughness(smoothness), MP.MP_ROUGHNESS)
         f0 = g.mul(g.vector("SpecularColor", (1, 1, 1)), (g.texture("SpecularMap", g.white, ST.SAMPLERTYPE_COLOR, uv), "RGB"))
         # DBuffer C needs a metallic value even for a gloss-only pass.
         metallic = g.custom("return Known >= 0.0 ? Known : F0RGBToMetallic(ReceiverF0);",
                             unreal.CustomMaterialOutputType.CMOT_FLOAT1,
                             Known=g.scalar("ReceiverMetallic", -1.0), ReceiverF0=g.vector("ReceiverF0", (0, 0, 0)))
-        g.out(*metallic, MP.MP_METALLIC)
         # UE's DBuffer stores dielectric Specular, with F0 = 0.08 * Specular.
         specular = g.op(unreal.MaterialExpressionDotProduct, f0, g.const3((0.2126, 0.7152, 0.0722)))
-        g.out(*g.saturate(g.mul(specular, g.const(1.0 / 0.08))), MP.MP_SPECULAR)
+        shading = g.node(unreal.MaterialExpressionSubstrateShadingModels)
+        g.link(*metallic, shading, "Metallic")
+        g.link(*g.gloss_to_roughness(smoothness), shading, "Roughness")
+        g.link(*g.saturate(g.mul(specular, g.const(1.0 / 0.08))), shading, "Specular")
+        if base:
+            g.link_any(*base, shading, ("BaseColor", "Base Color"))
+        if decal_normal:
+            g.link(*decal_normal, shading, "Normal")
+        # Keep the supplied metalness through Substrate's conversion back from F0 to DBuffer C.
+        correction = g.node(unreal.MaterialExpressionSubstrateMetallicCorrection)
+        g.link(shading, "", correction, "A")
+        g.link(*metallic, correction, "Metallic")
+        decal = g.node(unreal.MaterialExpressionSubstrateConvertToDecal)
+        g.link_any(correction, "", decal, ("DecalMaterial", "Decal Material"))
+        g.link(*coverage, decal, "Coverage")
+        g.out(decal, "", MP.MP_FRONT_MATERIAL)
+    else:
+        g.out(*coverage, MP.MP_OPACITY)
+        if base:
+            g.out(*base, MP.MP_BASE_COLOR)
+        if decal_normal:
+            g.out(*decal_normal, MP.MP_NORMAL)
     return g.save()
 
 

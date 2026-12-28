@@ -36,6 +36,8 @@
 #include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionSubstrate.h"
+#include "Materials/MaterialExpressionSubstrateEngineTypes.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #endif
 #include "StaticMeshResources.h"
@@ -251,7 +253,15 @@ bool FSCImportProjectedDecal::RunTest(const FString&)
     TestTrue(TEXT("the oil material retains its authored opacity"),
         Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Opacity")), Opacity) && FMath::IsNearlyEqual(Opacity, 0.88999999f));
 #if WITH_EDITOR
-    const auto* Normal = Cast<UMaterialExpressionAppendVector>(Master->GetEditorOnlyData()->Normal.Expression);
+    const auto* Front = Cast<UMaterialExpressionSubstrateConvertToDecal>(Master->GetEditorOnlyData()->FrontMaterial.Expression);
+    if (!TestNotNull(TEXT("the gloss master outputs a Substrate decal"), Front)) return false;
+    const auto* Correction = Cast<UMaterialExpressionSubstrateMetallicCorrection>(Front->DecalMaterial.Expression);
+    if (!TestNotNull(TEXT("the decal preserves its metallic through Substrate conversion"), Correction)) return false;
+    const auto* Shading = Cast<UMaterialExpressionSubstrateShadingModels>(Correction->A.Expression);
+    if (!TestNotNull(TEXT("the decal uses legacy DBuffer channels"), Shading)) return false;
+    TestTrue(TEXT("shading and correction use the same receiver metallic input"),
+        Shading->Metallic.IsConnected() && Shading->Metallic.Expression == Correction->Metallic.Expression);
+    const auto* Normal = Cast<UMaterialExpressionAppendVector>(Shading->Normal.Expression);
     if (!TestNotNull(TEXT("projected normal is assembled from DDNA channels"), Normal)) return false;
     const auto* UV = Cast<UMaterialExpressionAppendVector>(Normal->A.Expression);
     if (!TestNotNull(TEXT("projected normal assembles U and V"), UV)) return false;

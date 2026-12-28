@@ -164,8 +164,9 @@ when it writes opaque depth and accepts Unreal decals. The package carries no vi
 import has no terrain receiver. DBuffer reflectance uses Unreal's dielectric specular range. Roughness, specular and
 metallic share one coverage. The receiver's per-pixel metallic is unavailable to the decal in both renderers. Import
 samples the receiving material along the box centreline, keeping its uniform metallic or estimating it from an
-untextured specular tint using Unreal's legacy conversion. This one value is saved with the decal. Mixed, textured,
-uncollidable and moving receivers can differ from the estimate. Unresolved receivers use dielectric metallic.
+untextured specular tint using Unreal's legacy conversion. This value is saved with the decal and an explicit
+Substrate metallic correction carries it into the DBuffer. Mixed, textured, uncollidable and moving receivers can
+differ from the estimate. Unresolved receivers use dielectric metallic.
 Projected DDNA maps green to the projector's U axis and red to V in Unreal's reversed V basis.
 The normal sampler sees green negated by the texture upload, so the projected master reads `(-G, R, B)` from the sample.
 
