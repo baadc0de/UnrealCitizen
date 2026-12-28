@@ -540,7 +540,7 @@ tests first; `scviewer-core` mirror; `CACHE_FORMAT_VERSION + 1`):
 2. **`children[].seat`** for an item with `SCItemSeatParams`:
    - `class_tag`, `transition_template`, `control_template`, `seat_type`;
    - `attachment {type, bone, stance}`, `yaw/pitch limits`, `set_limits`, `animation_based_transition`;
-   - `user_scope_context`, `dashboard {adb, scope_context}`, `actor_iks[] {limb, bone}`;
+   - `user_scope_context`, `dashboard {adb, scope_context}`, `actor_iks[] {limb, bone, blend_time, align_end_effector}`;
    - `camera` (first view: `{record, config_type, attachment_name, near_plane, enter_exit_camera, blend_time, fov_scale}`);
    - `usable {archetype, validate_exit}`;
    - **`user_fragments[]`**: the player's `SeatState` fragments for this seat, resolved in Rust by the WP-P2 rule through
