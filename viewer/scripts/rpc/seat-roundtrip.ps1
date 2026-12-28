@@ -8,10 +8,13 @@ param(
     [switch]$Shots,
     [double]$ViewYaw = 0,
     [switch]$FromCurrentPlace,
+    [switch]$FootIKWitness,
+    [ValidateSet("W","A","S","D")][string]$PedalKey,
     [double[]]$ApproachOffset
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PedalKey) { $FootIKWitness = $true }
 Import-Module "$PSScriptRoot/SCRpc.psm1" -Force
 Set-SCRpcPort $Port
 
@@ -114,6 +117,58 @@ $yaw = $ViewYaw.ToString('F3', [cultureinfo]::InvariantCulture)
 [void](C "sc.FP.Look $yaw -12")
 C 'sc.FP.Where'
 C 'sc.Player.State'
+$witnessError = $null
+if ($FootIKWitness) {
+    try {
+        [void](C 'ShowFlag.Lighting 0')
+        [void](C 'sc.Player.View tp 90 85 -80 55')
+        [void](C 'sc.Seat.FootIK 0')
+        $deadline = (Get-Date).AddSeconds(10)
+        do {
+            $before = @(C 'sc.Seat.Feet' | Where-Object { $_ -match 'SEAT_FOOT route=' })
+            if ($before.Count -and !($before -notmatch 'weight=1\.000 ')) { break }
+            Start-Sleep -Milliseconds 150
+        } while ((Get-Date) -lt $deadline)
+        if (!$before.Count -or ($before -notmatch 'weight=1\.000 ')) { $witnessError = "$Route has no fully blended foot target" }
+        $before | ForEach-Object { "before $_" }
+        Shot 'feet-before-side'
+        [void](C 'sc.Seat.FootIK 1')
+        Start-Sleep -Milliseconds 250
+        $after = @(C 'sc.Seat.Feet' | Where-Object { $_ -match 'SEAT_FOOT route=' })
+        $after | ForEach-Object { "after $_" }
+        Shot 'feet-after-side'
+        if (!$witnessError -and $PedalKey -and $after.Count) {
+            try {
+                [void](C "sc.FP.Key $PedalKey 1")
+                Start-Sleep -Milliseconds 1100
+                $moving = @(C 'sc.Seat.Feet' | Where-Object { $_ -match 'SEAT_FOOT route=' })
+                $moving | ForEach-Object { "pedal $_" }
+                Shot 'feet-after-pedal'
+                if ($moving.Count -ne $after.Count -or
+                        ($moving -notmatch 'weight=1\.000 contact_err_cm=(?:0\.[0-9]+|1\.0+) ')) {
+                    $witnessError = "$Route lost foot contact with the moving pedal"
+                } elseif (!(Compare-Object $after $moving -Property { ($_ -split 'world=', 2)[1] })) {
+                    $witnessError = "$Route did not move its pedal target"
+                }
+            } finally { [void](C "sc.FP.Key $PedalKey 0") }
+        }
+        if (!$witnessError -and ($after.Count -ne $before.Count -or
+                ($after -notmatch 'weight=1\.000 contact_err_cm=(?:0\.[0-9]+|1\.0+) '))) {
+            $witnessError = "$Route did not place every heel or ankle contact within 1 cm of its target"
+        }
+    } finally {
+        [void](C 'sc.Seat.FootIK 1')
+        [void](C 'ShowFlag.Lighting 2')
+        [void](C 'sc.Player.View fp')
+    }
+    [void](C "sc.FP.Look $yaw -40")
+    C 'sc.Seat.Feet'
+    try {
+        [void](C 'ShowFlag.Lighting 0')
+        Shot 'feet-after-first-person'
+    } finally { [void](C 'ShowFlag.Lighting 2') }
+    [void](C "sc.FP.Look $yaw -12")
+}
 Shot 'first-person'
 if ($Shots) {
     try {
@@ -148,3 +203,4 @@ if (!$attachment -or [double]::Parse($attachment.Matches[0].Groups[1].Value, [cu
 if (-not ($events -match 'SEAT_STATE state=Walking')) { throw "$Route did not complete the exit" }
 $events | Select-String 'SEAT_ATTACH|SEAT_GATEWAY route=|SEAT_STATE state=Walking'
 Shot 'exit'
+if ($witnessError) { throw $witnessError }

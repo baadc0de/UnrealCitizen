@@ -49,6 +49,53 @@ TSet<FString> Tokens(FString Path)
     Path.ParseIntoArrayWS(Parts);
     return TSet<FString>(Parts);
 }
+bool ReadFragment(const FObj& O, FName ClipId, FSCClipFragment& F)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Scopes = nullptr;
+    if (O->TryGetArrayField(TEXT("scopes"), Scopes) && Scopes->IsEmpty()) return false; // no scope of the controller chooses this option
+    if (!Arr(O, TEXT("when_tags")).IsEmpty()) return false; // chosen only in a state of the running game, and nothing sets one
+    F.Fragment = FName(*Str(O, TEXT("fragment")));
+    auto Names = [&](const TCHAR* Key, TArray<FName>& Dest) {
+        for (const auto& X : Arr(O, Key))
+            if (X->Type == EJson::String) Dest.Add(FName(*X->AsString()));
+    };
+    F.OptionId = Str(O, TEXT("guid"));
+    double Weight = 1;
+    if (O->TryGetNumberField(TEXT("option_weight"), Weight) && FMath::IsFinite(Weight)) F.OptionWeight = FMath::Max(0., Weight);
+    Names(TEXT("tags"), F.Tags);
+    Names(TEXT("frag_tags"), F.FragmentTags);
+    Names(TEXT("scopes"), F.Scopes);
+    Names(TEXT("contexts"), F.Contexts);
+    for (const auto& A : Arr(O, TEXT("animations")))
+        if (A->Type == EJson::Object)
+        {
+            const FString Animation = Str(A->AsObject(), TEXT("name"));
+            const FName AnimationId(*Animation);
+            F.AnimationNames.Add(AnimationId);
+            if (AnimationId == ClipId)
+            {
+                double Speed;
+                if (A->AsObject()->TryGetNumberField(TEXT("speed"), Speed) && FMath::IsFinite(Speed)) F.Speed = Speed;
+            }
+        }
+    for (const auto& P : Arr(O, TEXT("procedurals")))
+    {
+        if (P->Type != EJson::Object) continue;
+        const FString Type = Str(P->AsObject(), TEXT("type"));
+        const FObj* Params;
+        if ((Type != TEXT("Audio") && Type != TEXT("PlaySound")) || !P->AsObject()->TryGetObjectField(TEXT("params"), Params)) continue;
+        FSCFragmentSound Sound;
+        Sound.Trigger = Str(*Params, TEXT("StartTrigger"));
+        Sound.Joint = FName(*Str(*Params, TEXT("AttachmentJoint")));
+        double Time = 0, End = 0;
+        if (P->AsObject()->TryGetNumberField(TEXT("time"), Time) && FMath::IsFinite(Time)) Sound.Time = FMath::Max(0., Time);
+        if (P->AsObject()->TryGetNumberField(TEXT("end"), End) && FMath::IsFinite(End)) Sound.End = FMath::Max(0., End);
+        const bool bOver = Sound.End >= 0 && Sound.End <= Sound.Time; // the next of its layer starts with it
+        if (!Sound.Trigger.IsEmpty() && !bOver) F.Sounds.Add(MoveTemp(Sound));
+    }
+    FJsonSerializer::Serialize(O.ToSharedRef(), TJsonWriterFactory<>::Create(&F.Json));
+    return true;
+}
 } // namespace
 int32 FSCAnimImporter::ProvenanceScore(const FString& ReceiverName, const FString& ReceiverPath, const FString& SourceName,
                                        const FString& SourcePath)
@@ -61,6 +108,19 @@ int32 FSCAnimImporter::ProvenanceScore(const FString& ReceiverName, const FStrin
         if (A.Contains(D) != B.Contains(D)) Score -= 20;
     return Score;
 }
+bool FSCAnimImporter::ReadSoundOnlyFragment(const FObj& Record, FSCClipFragment& Fragment)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Animations = nullptr;
+    if (!Record || !Record->TryGetArrayField(TEXT("animations"), Animations) || !Animations->IsEmpty() ||
+        !ReadFragment(Record, NAME_None, Fragment) || Fragment.Fragment.IsNone()) return false;
+    Fragment.Owner = Str(Record, TEXT("owner_entity"));
+    return Arr(Record, TEXT("procedurals")).ContainsByPredicate([](const auto& P) {
+        if (P->Type != EJson::Object) return false;
+        const FString Type = Str(P->AsObject(), TEXT("type"));
+        return Type == TEXT("Audio") || Type == TEXT("PlaySound");
+    });
+}
+
 bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& Record, const FString& Owner, FSCImportedClip& Clip,
                            FObj& Json, FString& Error)
 {
@@ -89,52 +149,9 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
     Clip.LastFrame = FMath::CeilToInt(Frames);
     for (const auto& V : Arr(Json, TEXT("fragments")))
     {
-        if (V->Type != EJson::Object) continue;
-        const auto O = V->AsObject();
-        const TArray<TSharedPtr<FJsonValue>>* Scopes = nullptr;
-        if (O->TryGetArrayField(TEXT("scopes"), Scopes) && Scopes->IsEmpty()) continue; // no scope of the controller chooses this option
-        if (!Arr(O, TEXT("when_tags")).IsEmpty()) continue; // chosen only in a state of the running game, and nothing sets one
         FSCClipFragment F;
-        F.Fragment = FName(*Str(O, TEXT("fragment")));
-        auto Names = [&](const TCHAR* Key, TArray<FName>& Dest) {
-            for (const auto& X : Arr(O, Key))
-                if (X->Type == EJson::String) Dest.Add(FName(*X->AsString()));
-        };
-        F.OptionId = Str(O, TEXT("guid"));
-        double Weight = 1;
-        if (O->TryGetNumberField(TEXT("option_weight"), Weight) && FMath::IsFinite(Weight)) F.OptionWeight = FMath::Max(0., Weight);
-        Names(TEXT("tags"), F.Tags);
-        Names(TEXT("frag_tags"), F.FragmentTags);
-        Names(TEXT("scopes"), F.Scopes);
-        Names(TEXT("contexts"), F.Contexts);
-        for (const auto& A : Arr(O, TEXT("animations")))
-            if (A->Type == EJson::Object)
-            {
-                const FString Animation = Str(A->AsObject(), TEXT("name"));
-                F.AnimationNames.Add(FName(*Animation));
-                if (Animation == Clip.Name)
-                {
-                    double Speed;
-                    if (A->AsObject()->TryGetNumberField(TEXT("speed"), Speed) && FMath::IsFinite(Speed)) F.Speed = Speed;
-                }
-            }
-        for (const auto& P : Arr(O, TEXT("procedurals")))
-        {
-            if (P->Type != EJson::Object) continue;
-            const FString Type = Str(P->AsObject(), TEXT("type"));
-            const FObj* Params;
-            if ((Type != TEXT("Audio") && Type != TEXT("PlaySound")) || !P->AsObject()->TryGetObjectField(TEXT("params"), Params)) continue;
-            FSCFragmentSound Sound;
-            Sound.Trigger = Str(*Params, TEXT("StartTrigger"));
-            Sound.Joint = FName(*Str(*Params, TEXT("AttachmentJoint")));
-            double Time = 0, End = 0;
-            if (P->AsObject()->TryGetNumberField(TEXT("time"), Time) && FMath::IsFinite(Time)) Sound.Time = FMath::Max(0., Time);
-            if (P->AsObject()->TryGetNumberField(TEXT("end"), End) && FMath::IsFinite(End)) Sound.End = FMath::Max(0., End);
-            const bool bOver = Sound.End >= 0 && Sound.End <= Sound.Time; // the next of its layer starts with it
-            if (!Sound.Trigger.IsEmpty() && !bOver) F.Sounds.Add(MoveTemp(Sound));
-        }
-        FJsonSerializer::Serialize(O.ToSharedRef(), TJsonWriterFactory<>::Create(&F.Json));
-        Clip.Fragments.Add(MoveTemp(F));
+        if (V->Type == EJson::Object && ReadFragment(V->AsObject(), Clip.Id, F))
+            Clip.Fragments.Add(MoveTemp(F));
     }
     // Cyclic clips return all moving channels to their first sample. Do not infer from names.
     Clip.bCyclic = true;

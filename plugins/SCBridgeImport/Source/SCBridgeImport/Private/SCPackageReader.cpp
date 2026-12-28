@@ -1,4 +1,5 @@
 #include "SCPackageReader.h"
+#include "SCAnimImporter.h"
 #include "SCImportMaterials.h"
 #include "SCMeshes.h"
 #include "Cargo/SCCargoRecords.h"
@@ -417,12 +418,57 @@ TArray<FSCUsableSlot> UsableSlots(const FReaderObject& O)
     }
     return Out;
 }
+void ReadSeatActorIKs(const FReaderObject& Object, FSCSceneInstance& Instance)
+{
+    for (const auto& Value : ReaderArray(Object, TEXT("actor_iks")))
+    {
+        const FReaderObject IK = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+        if (!IK) continue;
+        FSCSeatActorIK Target;
+        Target.Limb = FName(*String(IK, TEXT("limb")));
+        Target.Bone = FName(*String(IK, TEXT("bone")));
+        if (Target.Limb.IsNone() || Target.Bone.IsNone()) continue;
+        if (float Seconds; IK->TryGetNumberField(TEXT("blend_time"), Seconds) && FMath::IsFinite(Seconds))
+            Target.BlendTime = FMath::Max(0.f, Seconds);
+        IK->TryGetBoolField(TEXT("align_end_effector"), Target.bAlignEndEffector);
+        IK->TryGetBoolField(TEXT("is_foot"), Target.bFoot);
+        Instance.SeatActorIKs.Add(Target);
+    }
+}
+
+void ReadSeatJointControls(const FReaderObject& Object, FSCSceneInstance& Instance)
+{
+    for (const auto& Value : ReaderArray(Object, TEXT("seat_joint_controls")))
+    {
+        const FReaderObject Curve = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+        if (!Curve) continue;
+
+        FSCSeatJointControl Control;
+        Control.Joint = FName(*String(Curve, TEXT("joint")));
+        Control.Variable = FName(*String(Curve, TEXT("variable")));
+        Control.Interpolation = FName(*String(Curve, TEXT("interpolation")));
+        auto Read = [&](const TCHAR* Key, float& Out) { return Curve->TryGetNumberField(Key, Out) && FMath::IsFinite(Out); };
+        if (Control.Joint.IsNone() || Control.Variable.IsNone() || !Curve->TryGetNumberField(TEXT("axis"), Control.Axis) ||
+            Control.Axis < 0 || Control.Axis > 2 || !Curve->TryGetBoolField(TEXT("rotation"), Control.bRotation) ||
+            !Read(TEXT("from_start"), Control.FromStart) || !Read(TEXT("from_end"), Control.FromEnd) ||
+            !Read(TEXT("to_start"), Control.ToStart) || !Read(TEXT("to_end"), Control.ToEnd) ||
+            !Read(TEXT("minimum"), Control.Minimum) || !Read(TEXT("maximum"), Control.Maximum) ||
+            !Read(TEXT("default"), Control.Default) || Control.Maximum < Control.Minimum)
+            continue;
+        Read(TEXT("time"), Control.Time);
+        Instance.SeatJointControls.Add(Control);
+    }
+}
+
 void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
 {
+    ReadSeatActorIKs(Object, Instance);
+    ReadSeatJointControls(Object, Instance);
     const FReaderObject* Data = nullptr;
     if (Object && Object->TryGetObjectField(TEXT("seat"), Data))
     {
         FSCSeatDefinition Seat;
+        ReadSeatActorIKs(*Data, Instance);
         auto Name = [](const FReaderObject& Obj, const TCHAR* Field) { return FName(*String(Obj, Field)); };
         auto Limit = [Data](const TCHAR* Field) -> TOptional<double> {
             double Value = 0;
@@ -435,9 +481,14 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         Seat.ClassTag = String(*Data, TEXT("class_tag"));
         Seat.TransitionTemplate = String(*Data, TEXT("transition_template"));
         Seat.ControlTemplate = String(*Data, TEXT("control_template"));
+        (*Data)->TryGetBoolField(TEXT("animation_based_transition"), Seat.bAnimationBasedTransition);
         Seat.MinYaw = Limit(TEXT("min_yaw")); Seat.MaxYaw = Limit(TEXT("max_yaw"));
         Seat.MinPitch = Limit(TEXT("min_pitch")); Seat.MaxPitch = Limit(TEXT("max_pitch"));
-        if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("attachment"), Sub)) Seat.Attachment = Name(*Sub, TEXT("bone"));
+        if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("attachment"), Sub))
+        {
+            Seat.Attachment = Name(*Sub, TEXT("bone"));
+            Seat.AttachmentType = Name(*Sub, TEXT("type"));
+        }
         if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("dashboard"), Sub)) Seat.DashboardPort = String(*Sub, TEXT("port"));
         if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("usable"), Sub))
         {
@@ -473,7 +524,10 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         Result.SkipState = FName(*String(*Step, TEXT("skip_state")));
         (*Step)->TryGetBoolField(TEXT("interior"), Result.bInterior);
         if (const FReaderObject* Attachment; (*Step)->TryGetObjectField(TEXT("attachment"), Attachment))
+        {
             Result.Attachment = FName(*String(*Attachment, TEXT("bone")));
+            Result.AttachmentType = FName(*String(*Attachment, TEXT("type")));
+        }
     };
     auto Conditions = [](const FReaderObject& Object) {
         TMap<FName, FName> Out;
@@ -1080,6 +1134,12 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         const FString Path = String(V->AsObject(), TEXT("sidecar"));
         if (!Path.IsEmpty() && !FSCPackageSource::Normalize(Directory / Path, Clip.Sidecar)) { Warn(Out.ScenePath, TEXT("Unsafe clip sidecar")); continue; }
         Out.Clips.Add(MoveTemp(Clip));
+    }
+    for (const auto& V : ReaderArray(*Root, TEXT("fragments")))
+    {
+        FSCClipFragment Fragment;
+        if (FSCAnimImporter::ReadSoundOnlyFragment(Object(V), Fragment))
+            Out.SoundOnlyFragments.Add(MoveTemp(Fragment));
     }
     const FReaderObject* Controls; const FReaderObject* Glow;
     if (Scene->TryGetObjectField(TEXT("controls"), Controls) && (*Controls)->TryGetObjectField(TEXT("engine_glow"), Glow))

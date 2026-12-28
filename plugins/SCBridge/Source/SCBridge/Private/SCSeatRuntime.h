@@ -5,6 +5,7 @@
 #include "SCInteractionRecords.h"
 #include "SCPlayerAnimator.h"
 #include "SCSeatRecords.h"
+#include "SCSeatFeet.h"
 #include "SCGrants.h"
 #include "Engine/EngineTypes.h"
 
@@ -29,6 +30,11 @@ public:
     bool BuildAccessPrompt(const ASCFirstPersonCharacter& Character, FSCInteractionPrompt& Out) const;
     ESCSeatRole OccupiedRole() const;
     bool OwnsMovement() const;
+    bool HasFootControls() const { return Phase == EPhase::Seated && Feet.HasControls(); }
+    void ApplyFeet(const ASCFirstPersonCharacter& Character, USCRigComponent& Body, const FSCPoseRig& Definition,
+        const FVector& Forward, float DeltaSeconds);
+    FString DescribeFeet() const { return Feet.Describe(); }
+    float FootPlantWeight() const { return Feet.PlantWeight(); }
     bool IsActive() const { return Phase != EPhase::Walk; }
     bool ApplyLook(ASCFirstPersonCharacter& Character, FVector2D Pixels);
     void SetSeatedView(ASCFirstPersonCharacter& Character, FRotator WorldView);
@@ -57,6 +63,7 @@ public:
 private:
     friend class FSCSeatBlockedExitTest;
     friend class FSCSeatPointOptionsTest;
+    friend class FSCSeatAttachmentTest;
 
     enum class EPhase : uint8
     {
@@ -65,11 +72,12 @@ private:
     };
     struct FRoute
     {
-        TWeakObjectPtr<USceneComponent> Access, SeatAnchor;
+        TWeakObjectPtr<USceneComponent> Access, SeatAnchor, SocketAnchor;
         FTransform StaticSocket = FTransform::Identity;
         bool bStaticSocket = false, bAnimateSeat = false, bAnimateDash = false;
         TArray<int32> GatewayDoors;
-        TWeakObjectPtr<USCRigComponent> SeatRig, DashRig;
+        TWeakObjectPtr<USCRigComponent> SeatRig, DashRig, SocketRig;
+        FSCSeatFootMount SeatFeet, DashFeet;
         FSCSeatDefinition Definition;
         FSCSeatEntrance Entrance;
         FSCInteractionPoint Point;
@@ -101,6 +109,7 @@ private:
     void ReturnToSeat(ASCFirstPersonCharacter& Character, const FRoute& Route);
     void Restore(ASCFirstPersonCharacter& Character);
     TArray<FRoute> Routes;
+    FSCSeatFeet Feet;
     TWeakObjectPtr<ASCVehicle> Host, PlayerKit;
     FSCTraversalClips Request;
     FSCPlayerClipMap Clips;

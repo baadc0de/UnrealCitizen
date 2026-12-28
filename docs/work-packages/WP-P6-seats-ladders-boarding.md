@@ -94,6 +94,26 @@ share one interaction point, the prompt lists their authored choices in order an
 An occupied seat is recovered through Select if its exit skipped Deploy. A blocked exit that deployed the seat first
 retracts it again. The viewer reports an unsupported gateway sequence by entrance and gateway.
 
+A vehicle seat port with a usable controller and no user controller is also Crew, as on the Dragonfly.
+The seat grant carries no flight control.
+
+Each vehicle or detachable module supplies the controls for its own ports. The Drake command module grants its pilot
+flight control, its co-pilot flight observation, and its tractor-beam station tractor-beam control. A port without an
+XML grant can carry the same controller definitions in DataCore, as on the Paladin. Its pilot has a flight grant and
+its co-pilot and remote turret stations have crew grants.
+
+A seat attaches to a helper on its item (`Seat`) or on its host (`Host`), as the Nox does
+(`StarCitizen.exe` 4.10.201.48085, `sub_146031b50`). A host helper can follow its rig.
+The viewer requires entry, occupied and exit poses to use the same attachment.
+
+Mannequin can refer to a CAF by its filename stem through a rig's declared wildcard, even when an explicit
+event aliases the same CAF. The Hawk uses this for both directions of its canopy and seat animations.
+
+The client applies transition and control template tags only when present (`StarCitizen.exe` 4.10.201.48085,
+`sub_146044d30`). A seat without either template can supply Enter, Exit and Idle from the player ADB's
+class-tagged options. Intermediate states can run the seat rig while the body holds its pose.
+The Cyclone turret and 300i bed author this combination.
+
 When the exit's capsule clips the ship's rim, the viewer can move the endpoint up to one capsule diameter toward the
 standing approach. The line from the exit centre to that spot must be clear. A separate blocking object still keeps
 the player seated. An interior gateway can also use its original standing approach when a shared exit clip puts
@@ -107,10 +127,34 @@ use the third-person view.
 
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
-starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.
-The loop pose follows physical height in both directions. Top dismount chooses only enabled sides and hands
-off to walking at a checked standing position. E returns to the approach if the player needs to
-leave the ladder early.
+at either end starts the corresponding clip once the body and clips are ready. W and S move up and down
+after mounting. The loop pose follows the clip's root rise in both directions. The importer saves the pitch and contact
+origin of repeated rung cross-sections. The clip's rise follows that pitch when the mesh has a regular
+rung profile. At a top approach, the mount's root motion and the clear shaft choose the contact face.
+Ladders with the authored static collision exception check the shaft during top entry and exit so the
+clips can cross the deck edge. Top dismount chooses only enabled sides and hands off to walking at a
+checked standing position. After a bottom or top entry, E returns to the standing approach. After an airborne
+catch, E lets go from the current contact. Where the standing capsule overlaps the ladder proxy, the
+player clears it along a short path on the climbing side. A blocked release keeps the player on the ladder.
+
+On a slideable ladder, Shift+S enters a slide through the foot-specific `LadderSlideV2` clip. Descent starts
+at `SlideEnterFinished`, then turns into the loop. Releasing either key plays the stop clip. A clear bottom
+uses the slide dismount and a blocked path stops at the last clear height. The cap is in rungs per second
+and friction acts on gravity-driven acceleration (StarCitizen.exe 4.10.201.48085 sub_1459c2b30).
+Space gives the character an outward and upward launch within the record's speed and angle ranges. The unarmed
+back hop and fall loop come from `MotionJumpV2` and `MotionFallV2`. Character movement owns the fall.
+The corresponding foot's `LadderLookAroundV2` clip directs the neck and head while the body holds
+the climbing pose. W or S brings the view back toward the climbing direction.
+
+An airborne player facing the ladder can catch it from either face within the configured front reach and
+with a clear path. The mount selects the rising or falling clip and settles on its foot phase. E offers the
+same checked reach as a manual mount. The viewer holsters a drawn weapon before entering an unarmed
+fragment. The client chooses a middle mount and quantizes its height to
+the foot phase (StarCitizen.exe 4.10.201.48085 sub_1459d0510).
+
+The climbable volume comes from `LadderComponentParams`. On the Buccaneer and Gladius the boarding ladders
+are seat-access gateways. Their player climb is baked into the seat transition. The records inspected for
+those gateways supply the seat route and deployment animation, with no free-climb volume.
 
 The C2 package exported the ladder's 7.25 m instance height and right-only top exit. In the live C2
 fixture, pressing forward while approaching each end triggered the bottom and top mount clips. Ascent
@@ -125,8 +169,55 @@ with the same frame counts and source metadata.
 
 The logs and state-polled drivers are local at `out/p6-research/`. Use `sc.Seat.State`,
 `sc.Ladder.List`, `sc.Ladder.State` and `sc.FP.Where` to reproduce the transitions on a loaded ship.
-The live fixture runs used NullRHI. An independent visual check of the player's contact with individual rungs
-remains open.
+The live fixture runs used NullRHI. The contact with the rungs was looked at in pictures and measured afterwards, over a
+whole climbing cycle on the C2's and the Reclaimer's ladder: the nearest finger joints come within 0.3 to 1.7 cm of a rung.
+
+Getting on or off at a middle deck is open, so a player who climbs the Liberator's ladders leaves by E,
+by a jump or at the bottom. The export carries the `ladder.definition.midAccessPoints` read by the viewer
+and the client's `autoDismountOnHighestMidPointWhenNoTopAvailable` flag, which the viewer leaves unused.
+
+## Feet on the seat controls (P6-5b)
+
+`AnimationControlActorIKs` supplies a limb handle, a joint on the controller's
+own item, a blend time and whether to align the end effector. There is no separate offset
+(StarCitizen.exe 4.10.201.48085, `sub_14295c3a0`). The actor resolves and updates limb
+targets during animation and advances their blend as they are attached and removed
+(`sub_145bb1e30`, `sub_145bb7ab0`). Both human skeletons have two-bone ankle handles
+and three-joint heel handles. The heel's offset from the ankle comes from the current body pose.
+
+Across 28 ship and ground-vehicle packages from LIVE 4.10.2, 47 of 50 seat instances have
+foot records. These cover 27 pilot seats, 10 turret stations and 10 other crew seats,
+including co-pilot, passenger and ground stations. Thirteen seats only get their foot
+records from the dashboard. The C2 uses the seat's heel helpers, while the Gladius
+and Cyclone driver use helpers under dashboard pedal joints.
+
+The viewer resolves the seat's and dashboard's targets on their own instance. A resolved
+dashboard target takes precedence for the same leg. IK blends in during Select and out
+from the start of Deselect, using the authored IK blend, the action's blend, or a short
+viewer crossfade. A missing target leaves the animation in control. A target outside the
+leg's reach is reported once per occupancy. The solve rotates the joints and keeps their
+segment lengths and the animated knee's bend direction. Both cameras and the worn
+meshes use the same pose.
+
+The viewer's seated control preview maps directional keys to the recorded input curves
+on joints that carry a foot target. The exporter identifies ankle and heel
+targets from the player skeletons and their limb definitions. Hand controls
+keep the seated clips' reference pose. An imported pedal can have a rig driven
+only by its input curves. The mapped offsets are relative to the reference joint
+(StarCitizen.exe 4.10.201.48085, `sub_1429a02b0`). The clamped input default
+(`sub_142888e00`) gives the rest pose, including when the seat is empty. The rig
+keeps those joint channels when it resets or rebuilds a clip pose. The target
+follows the resulting pedal pose.
+A seat with fixed footrests keeps their authored positions. Ship and ground-vehicle
+movement are handled separately from the cockpit preview.
+
+The player kit carries the skeleton's limb definitions into the prepared player level.
+`sc.Seat.Feet` prints the ankle or heel contact error in centimetres. For pedals
+that rotate about one axis, it also prints the current and authored rest angles
+relative to the rig reference pose.
+Add `-FootIKWitness -Shots` to `viewer/scripts/rpc/seat-roundtrip.ps1`
+for measurements and side pictures with IK off and on. Add `-PedalKey` with a
+key that moves that seat's pedal to also check contact while it moves.
 
 ## Usables: sofas and beds (P6-4)
 
@@ -223,7 +314,7 @@ mounts by walking into it. The climb loop is a clip with speed 0 whose time the 
 | `userAnimationDatabase` | `…/MISC_Freelancer_Seat/misc_freelancer_base_scitem_seat_pilot_humananims.adb` (empty) | `…_copilot_…` (empty) | user scope context `SeatUser` |
 | `dashboardAnimationDatabase` | `…/scitemdashboard/misc_freelancer_dashboard/misc_freelancer_dashboard_anims.adb` | same | scope context `SeatDashboard` |
 | seat's own Mannequin (`SAnimationControllerParams`) | `MISC_Freelancer_Base_SCItem_Seat_Pilot_Anims.adb`, `SCItemSeatControllerDefs.xml` | `…_CoPilot_…` | the seat's clips |
-| `AnimationControlActorIKs` | `LftLeg02 → IK_foot_left_pilot`, `RgtLeg02 → IK_foot_right_pilot` | `…_copilot` | foot IK while seated (later slice) |
+| `AnimationControlActorIKs` | `LftLeg02 → IK_foot_left_pilot`, `RgtLeg02 → IK_foot_right_pilot` | `…_copilot` | foot IK while seated |
 | `views[0]` | `Camera.Default_Cockpit`: `CameraSeatCockpitConfig`, `attachmentName ""`, `enterExitCamera true`, `blendingToTime 1.0`, `nearPlane 0.02` | same | first-person camera stays at the head |
 | `SActorUsableParams` | `UsableArchetype.OperatorSeat`, channel `Operate`, `shouldValidateExitAnimations true` | same | the exit is refused when its end pose does not fit |
 
@@ -460,8 +551,8 @@ The data agrees with itself:
 4. **Get-off**: climbing up past `height − stopClimbDistanceFromTop{Back|Left|Right}` plays the dismount toward an
    allowed top exit (C2: right only), with the foot tag from the loop's phase. Climbing down to
    `stopClimbDistanceFromBottom` plays the bottom dismount.
-5. **Interrupts**: none during get-on; get-off can be cut after its `ActionEvent Yield`. Jump-off (`jumpParams`) and slide
-   (`slideable`) come later. Leaving needs input (`inputExit`): moving or taking damage does not drop the player.
+5. **Interrupts**: none during get-on; get-off can be cut after its `ActionEvent Yield`. Space jumps off using
+   `jumpParams`. Shift+S slides on a `slideable` placement. Leaving needs input (`inputExit`).
    `remountDelay` is 1 s.
 
 ## 4. Data versus engine code
@@ -501,7 +592,7 @@ tests first; `scviewer-core` mirror; `CACHE_FORMAT_VERSION + 1`):
 2. **`children[].seat`** for an item with `SCItemSeatParams`:
    - `class_tag`, `transition_template`, `control_template`, `seat_type`;
    - `attachment {type, bone, stance}`, `yaw/pitch limits`, `set_limits`, `animation_based_transition`;
-   - `user_scope_context`, `dashboard {adb, scope_context}`, `actor_iks[] {limb, bone}`;
+   - `user_scope_context`, `dashboard {adb, scope_context}`, `actor_iks[] {limb, bone, blend_time, align_end_effector, is_foot}`;
    - `camera` (first view: `{record, config_type, attachment_name, near_plane, enter_exit_camera, blend_time, fov_scale}`);
    - `usable {archetype, validate_exit}`;
    - **`user_fragments[]`**: the player's `SeatState` fragments for this seat, resolved in Rust by the WP-P2 rule through
@@ -720,8 +811,8 @@ RPC (WP-H1): `/wait until=seated|walking|climbing`; `seat` and `ladder` records 
     `Exit+Canopy` overrides), turret seats (`trans_turret_*`);
   - ladder-type seat accesses (`DRAK_Vulture_SCItem_SeatAccess_Ladder`, `ORIG_300i_SeatAccess_Ladder`, `MISC_Fortune_…`,
     which use `LadderAccessClimbParams`); side-door entrances (`Entrance_Side_Door_Player`);
-  - seated foot IK (`AnimationControlActorIKs`); ladder slide, jump-off and look-around; mid-ladder mounts (`mid*` frag
-    tags).
+  - ladder slide, jump-off, look-around and airborne catches are done (P6-5c, "Boarding and ladder follow-up").
+    Getting on and off at a middle deck is open.
 
 ## 9. Risks
 
