@@ -398,3 +398,35 @@ fn flight_sections_reproduce_n3() {
         println!("{}", bundle.summary().unwrap());
     }
 }
+
+/// The hull's rear module carries the quantum drive in its own port.
+#[test]
+#[ignore = "reads the installed LIVE archive"]
+fn live_hull_c_uses_the_nested_quantum_drive() {
+    let session = scviewer_core::Session::open(None, None).unwrap();
+    let hull = "MISC_Hull_C";
+    let fitted = join(&session, hull).unwrap();
+    let loadout = fitted.record["Components"].as_array().unwrap().iter()
+        .find(|c| c["__type"] == "SEntityComponentDefaultLoadoutParams").unwrap();
+    let rear = loadout["loadout"]["entries"].as_array().unwrap().iter()
+        .find(|e| e["itemPortName"] == "hardpoint_body_int_rear").unwrap();
+    let drive = rear["loadout"]["entries"].as_array().unwrap().iter()
+        .find(|e| e["itemPortName"] == "hardpoint_rear_quantum_drive").unwrap();
+    let expected = drive["entityClassName"].as_str().unwrap();
+
+    let flight = flight(&session, hull).unwrap();
+    let quantum = scviewer_core::quantum_data::from_join(&fitted, hull).unwrap();
+    assert_eq!(flight.quantum.drive, expected);
+    assert_eq!(quantum.drive, expected);
+}
+
+#[test]
+#[ignore = "reads the installed LIVE archive"]
+fn live_root_tank_keeps_its_role_with_a_nested_auxiliary_tank() {
+    let session = scviewer_core::Session::open(None, None).unwrap();
+    let fitted = join(&session, "DRAK_Cutter_Rambler").unwrap();
+    let root_tank = fitted.by_port.values().find(|item| item["Components"].as_array().unwrap().iter().any(|c| {
+        c["__type"] == "SAttachableComponentParams" && c["AttachDef"]["Type"] == "QuantumFuelTank"
+    })).unwrap();
+    assert_eq!(fitted.tank.as_ref().unwrap(), root_tank);
+}

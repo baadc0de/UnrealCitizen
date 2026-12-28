@@ -5,15 +5,15 @@
 //! record vectors `(x, y, z)` (X right, Y forward, Z up) are stored in the pack frame as `(y, x, z)`.
 //!
 //! Flight schema 2 (WP-F5 §5.2): every other leaf the client's flight model reads from the controller, its aero
-//! surfaces, the fitted thrusters and the capacitor records the afterburner references, as the record's `f32` bits
-//! ([`JsonSource`] under `uc_pack::flight::ext`'s paths). The Z rows are checked here and not stored: `modifiers` and
-//! `modifiersLegacy` must be the zero reference, each thruster's `gimbalInteractionStateOverrides` empty
-//! (`flight_inventory.rs`).
+//! surfaces, fitted thrusters and afterburner capacitor records, as `f32` bits ([`JsonSource`] under
+//! `uc_pack::flight::ext`'s paths). Thruster fuel burn authored in micro units is converted to standard units.
+//! `modifiers` and `modifiersLegacy` must be zero references. Interaction-state gimbal overrides are outside the
+//! reference model, which uses the authored port axes (`flight_inventory.rs`).
 use crate::Session;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value as J;
 use starbreaker_cryxml::Element;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use uc_pack::flight::ext::{FlightExt, IfcsExt, Leaves, List, Source, SurfaceExt, ThrusterExt};
 use uc_pack::flight::{
     Aero, AeroSurface, Afterburner, Direction, Flight, Ifcs, Quantum, QuantumProfile, Thruster,
@@ -124,13 +124,6 @@ fn zero_reference(v: &J, path: &str, ctx: &str) -> Result<()> {
     }
     Ok(())
 }
-fn empty_array(v: &J, path: &str, ctx: &str) -> Result<()> {
-    let a = at(v, path, ctx)?.as_array().with_context(|| format!("{ctx}: {path} is not a list"))?;
-    if !a.is_empty() {
-        bail!("{ctx}: {path} holds {} elements; its element type is not classified (WP-F5 §5.2, Z)", a.len());
-    }
-    Ok(())
-}
 
 /// Flight schema 2's extension from the controller's `IFCSParams`, its aero surfaces in schema 1's order and the fitted
 /// thrusters' `SCItemThrusterParams` in schema 1's order. Exposed for the writer's synthetic tests.
@@ -147,15 +140,6 @@ pub fn extension<R: Records>(records: &R, ifcs: &J, thrusters: &[J], ctx: &str) 
         .enumerate()
         .map(|(i, s)| SurfaceExt::extract(&mut JsonSource::new(records, s.clone(), format!("{ctx}: aeroSurfaces[{i}]")), ""))
         .collect::<Result<Vec<_>>>()?;
-    let thruster_ext = thrusters
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let tctx = format!("{ctx}: thruster {i}");
-            empty_array(t, "gimbalInteractionStateOverrides", &tctx)?;
-            ThrusterExt::extract(&mut JsonSource::new(records, t.clone(), tctx), "")
-        })
-        .collect::<Result<Vec<_>>>()?;
     // Every record is the layout its inventory names (WP-F5 §5.2; code review r1): each container, polymorphic members
     // included, holds the concrete type its row expands, so a member of another type is refused rather than read
     // through a leaf the two types share; and every row is present.
@@ -168,9 +152,26 @@ pub fn extension<R: Records>(records: &R, ifcs: &J, thrusters: &[J], ctx: &str) 
     for (i, s) in surface_records.iter().enumerate() {
         layouts(&AERO_SURFACE, s, &format!("{ctx}: aeroSurfaces[{i}]"))?;
     }
-    for (i, t) in thrusters.iter().enumerate() {
-        layouts(&THRUSTER, t, &format!("{ctx}: thruster {i}"))?;
-    }
+    let thruster_ext = thrusters
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let tctx = format!("{ctx}: thruster {i}");
+            let mut source = JsonSource::new(records, t.clone(), tctx);
+            if let Some(fuel) = source.root.get_mut("fuelBurnRatePer10KNewtonRN").filter(|fuel| fuel["__type"] == "SMicroResourceUnit") {
+                let micro = fuel["microResourceUnits"].as_i64()
+                    .and_then(|n| i32::try_from(n).ok()).filter(|n| *n >= 0)
+                    .with_context(|| format!("{}: fuelBurnRatePer10KNewtonRN.microResourceUnits must be a non-negative Int32", source.ctx))?;
+                // The pack's unit is standard resources. One standard unit is a million micro units
+                // (StarCitizen.exe 4.10.201.48085 sub_1427a7190).
+                let standard = (f64::from(micro) / 1e6) as f32;
+                *fuel = serde_json::json!({ "__type": "SStandardResourceUnit", "standardResourceUnits": f64::from(standard) });
+            }
+            let ext = ThrusterExt::extract(&mut source, "")?;
+            layouts(&THRUSTER, &source.root, &source.ctx)?;
+            Ok(ext)
+        })
+        .collect::<Result<Vec<_>>>()?;
     Ok(FlightExt { ifcs: controller, surfaces: List(surfaces), thrusters: List(thruster_ext) })
 }
 
@@ -313,8 +314,8 @@ fn fitted(session: &Session, entry: &J, ctx: &str) -> Result<Option<J>> {
 }
 
 /// A hull joined to its fitted items as N3 did (`docs/pu/data-inventory.md` §1–2): the hull record, the root part's mass
-/// in its vehicle XML (as its modification changes it), its thruster ports with their authored flags, every fitted item
-/// by port, and the items in the flight roles, found by their authored type (`SAttachableComponentParams.AttachDef.Type`),
+/// in its vehicle XML (as its modification changes it), its thruster ports with their authored flags, the fitted items
+/// at the hull's own ports, and the flight roles found by item type (`SAttachableComponentParams.AttachDef.Type`),
 /// never by name. Hull and items hold only the components that the sections need. The `flight` writer and the `quantum`
 /// writer (WP-F6 §3, `crate::quantum_data`) read the same join.
 #[derive(Clone, Debug)]
@@ -323,7 +324,7 @@ pub struct Join {
     pub mass: f64,
     /// Thruster ports (the vehicle XML types them as thrusters) → their authored `ItemPort/@flags`.
     pub ports: BTreeMap<String, String>,
-    /// The fitted item of every loadout port.
+    /// The fitted items at the hull's own ports.
     pub by_port: BTreeMap<String, J>,
     pub controller: Option<J>,
     pub drive: Option<J>,
@@ -358,7 +359,7 @@ pub fn join(session: &Session, hull: &str) -> Result<Join> {
             ports.insert(name.to_owned(), port.attribute("flags").unwrap_or_default().to_owned());
         }
     }
-    // The default loadout, by port name.
+    // The hull's default loadout and the nested loadouts authored on its fitted entries.
     let loadout = component(&record, "SEntityComponentDefaultLoadoutParams", ctx)?;
     let entries = at(loadout, "loadout.entries", ctx)?
         .as_array()
@@ -368,13 +369,16 @@ pub fn join(session: &Session, hull: &str) -> Result<Join> {
     let mut controller = None;
     let mut drive = None;
     let mut tank = None;
-    for entry in entries {
+    let mut primary_roles = BTreeSet::new();
+    let mut pending: VecDeque<(Option<String>, &J)> = entries.iter().map(|entry| (None, entry)).collect();
+    while let Some((parent, entry)) = pending.pop_front() {
         let port = entry["itemPortName"].as_str().unwrap_or_default();
-        // A port on a part that the vehicle does not have: the game fits nothing there.
-        if file.absent_ports.contains(port) {
+        // A hull port removed by a modification takes its whole subtree with it.
+        if parent.is_none() && file.absent_ports.contains(port) {
             continue;
         }
-        let Some(item) = fitted(session, entry, ctx)? else { continue };
+        let path = parent.as_ref().map_or_else(|| port.to_owned(), |p| format!("{p}/{port}"));
+        let Some(item) = fitted(session, entry, &format!("{ctx}: port {path}"))? else { continue };
         let kind = component(&item, "SAttachableComponentParams", ctx)
             .ok()
             .and_then(|a| a["AttachDef"]["Type"].as_str())
@@ -386,11 +390,22 @@ pub fn join(session: &Session, hull: &str) -> Result<Join> {
             "QuantumFuelTank" => Some((&mut tank, "quantum fuel tank")),
             _ => None,
         };
-        if let Some((slot, what)) = slot {
-            ensure!(slot.is_none(), "{ctx}: several {what}s fitted");
+        // A nested installation only fills a role the hull leaves empty. A primary tank may have auxiliary tanks.
+        if let Some((slot, what)) = slot
+            && (parent.is_none() || !primary_roles.contains(what))
+        {
+            ensure!(slot.is_none(), "{ctx}: several {what}s fitted (including port {path})");
             *slot = Some(item.clone());
+            if parent.is_none() {
+                primary_roles.insert(what);
+            }
         }
-        by_port.insert(port.to_owned(), item);
+        if let Some(children) = entry.pointer("/loadout/entries").and_then(J::as_array) {
+            pending.extend(children.iter().map(|child| (Some(path.clone()), child)));
+        }
+        if parent.is_none() {
+            by_port.insert(port.to_owned(), item);
+        }
     }
     Ok(Join { record, mass, ports, by_port, controller, drive, tank })
 }

@@ -645,13 +645,25 @@ pub(crate) fn main() -> Result<()> {
                 .value,
         )?,
         Command::SimPack { source, out } => {
-            let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
-            let pack = scviewer_core::sim_pack::export_pack(&session, &source)?;
-            let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
-            // One line per section, then "<path> <bytes> bytes <digest> sections=<n> archive=<build>" last: the prep
-            // step reads the last line's digest and the build of the archive this run read (SCPrepareCommandlet
-            // PrepareSimPack; WP-F10 §3, a pack's bytes do not name their archive).
+            use scviewer_core::sim_pack::{
+                self,
+                uc_pack::{Body, interior::Owner},
+            };
+
+            let destination = sim_pack::destination(&out, &cli.cache)?;
+            let (pack, omitted_seats) = sim_pack::export_pack_with_notices(&session, &source)?;
+            let (digest, size) = sim_pack::publish(&destination, &cli.cache, &pack)?;
             println!("{}", pack.summary()?);
+            for notice in omitted_seats {
+                println!("{notice}");
+            }
+            if pack.sections.iter().any(|section| {
+                matches!(&section.body, Body::Interior(interior)
+                    if interior.owner() == Some(Owner::Vehicle) && interior.seats.is_empty())
+            }) {
+                println!("{source}: no usable seats in simulation pack");
+            }
+            // Prep reads the digest and archive build from the last line (WP-F10 §3).
             println!(
                 "{} {size} bytes {digest} sections={} archive={}",
                 destination.display(),
