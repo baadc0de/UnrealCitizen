@@ -730,8 +730,8 @@ bool FSCInteractionNetwork::DoorVerb(FName Slot, bool& bOpen, bool& bToggle)
 {
     const FString S = Slot.ToString();
     bToggle = S == TEXT("Toggle");
-    bOpen = S == TEXT("Open") || S == TEXT("OpenSelf");
-    return bToggle || bOpen || S == TEXT("Close") || S == TEXT("CloseSelf");
+    bOpen = S == TEXT("Open") || S == TEXT("OpenSelf") || S == TEXT("OpenTrigger");
+    return bToggle || bOpen || S == TEXT("Close") || S == TEXT("CloseSelf") || S == TEXT("CloseTrigger");
 }
 int32 FSCInteractionNetwork::CallOf(FName TargetSlot, int32 NodeStop)
 {

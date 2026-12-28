@@ -96,8 +96,9 @@ An effect reference is `<GUID>|<library>.<effect>`, and the library is `Data/Lib
 
 **Box collisions: the effect is the ship's, not the box's.** This was found again once the CryXML fix restored element
 text; the first pass had concluded "audio only".
-- The box records (2183 `carryable_*`) attach no particle effect for collisions, only sounds. Their surface is
-  `metal_dense`, fx group `metal`.
+- The box records (2183 `carryable_*`) attach no particle effect for collisions, only sounds. The surface is that of the
+  box's colliders: the submaterial they name, `metal_dense` (fx group `metal`) for every cargo box in use. Of the 1433
+  records of type Cargo with colliders, 11 are of something else: hand boxes of 0.5 m in plastic, rubber and wood.
 - Every ship has `CollisionMFXEntityParams.customEffect` (`Ships_Collision_Effects_S1…S5`; ground vehicles have
   `Vehicles_Collision_Effects_*`).
 - In `MaterialEffects.xml` that custom effect maps the box's group, `metal`, to `sc_ships_surface_impacts:Metal_Small`
@@ -109,8 +110,9 @@ text; the first pass had concluded "audio only".
   - smoke, 5 × `smoke_wispy_5x5` with flow map, 1.5 s, size 0.6, speed 3;
   - a spark burst whose children throw 15 × `spark_single1` sparks: size 0.02, speed 4, gravity 0.5, 1.4 s.
   - Strength scales most values; the data gives no impulse threshold for the particles.
-- Box on hangar floor and box on box stay audio only: the default surface table's `metal` row plays no particles. That
-  the engine plays a ship's effect for any object hitting it is inferred from the data's structure.
+- Box on hangar floor and box on box stay audio only: the default surface table's `metal` row plays no particles.
+- The client plays a ship's effect for any object hitting it, chosen by the surface of that object's collider
+  (StarCitizen.exe 4.10.201.48085 sub_142566270, sub_142560940).
 
 **Format.** 877 particle libraries, binary CryXML (`CryXmlB`):
 - The legacy CryEngine `ParticleLibrary` format (`ParticleVersion="50"`), with Star Citizen modifier curves such as
@@ -385,7 +387,8 @@ cm, 8460 triangles, `Bay_0/1` (72, 0, 32/93), `BayExit_0/1` (150, 0, z), `BayLig
   - `beamGroup.hitEffectName`;
   - `beamStrengthValues`.
   The hit is resolved through `MaterialEffects.xml` (`CustomEffects/CustomEffect[name]/SurfaceTypeGroup[box group]`,
-  else `default`) and `sc_material_effect`. The chain is `Tractor_Beam_FPS` → `tractor_beam_fps:Default` →
+  else `default`) and `sc_material_effect`. The box group is the fx group of the box's own colliders: the package names it
+  (`root_entity.surface`), and `FSCItemOccupancy::SurfaceGroup` carries it to the runtime. The chain is `Tractor_Beam_FPS` → `tractor_beam_fps:Default` →
   `Gadgets/tractor_beam.fps.impact`.
 - **Box contacts:** a box hitting a ship resolves the ship record's `CollisionMFXEntityParams.customEffect`
   (`Ships_Collision_Effects_S1…S5`) the same way. The data's selection rule is the ship's size class, not the impact:
@@ -419,8 +422,10 @@ only at boxes.
   per box per `contact_min_interval_s` (0.5 s, game time). The numbers are Astra's; its proposed scale range 1–3 is not
   taken, because the data gives `minscale` = `maxscale` = 3.
 - The scenario ship's contact effect is resolved at start, so the first knock plays too.
-- These, and the boxes' surface group `metal`, are viewer stand-ins in `Config/FX/effects.json` `runtime`. The data has
-  no impulse threshold (CryEngine's `mfx_*` thresholds are engine settings), and no box surface reaches the runtime.
+- These are viewer stand-ins in `Config/FX/effects.json` `runtime`: the data has no impulse threshold (CryEngine's
+  `mfx_*` thresholds are engine settings).
+- The entry is the one for the box's surface group. A box whose package names no surface plays nothing, and is named in
+  the log once; there is no stand-in group.
 - `CARGO_FX_CONTACT box ship at dv_cm_s scale`.
 
 **Fallbacks** (each logged once):
@@ -490,10 +495,9 @@ only at boxes.
 - **Size.** Resolved in round 2: scale 1.9 (owner's decision, Astra's pick).
 - **The drone hovers over its cradle** (by design: a legless drone; round 2 brought support blocks to 3–4 cm under it). Astra would seat it 0–1 cm above the pads with a
   ±0.5 cm idle bob. That needs the hull's underside profile, and the idle clips move the body ±1 cm.
-- **The box surface group** is a config stand-in (`metal`). Reading it would take the box package's material
-  `surface_type` (and SurfaceTypes.xml's fxGroup) through to the runtime.
-- **Without the archive** (a cooked showcase on a machine without Star Citizen) the effects resolve to nothing, and the beam mesh is drawn. The scenario's
-  tractor fallback carries no effect references yet.
+- ~~**The box surface group** is a config stand-in (`metal`).~~ Read from the box's colliders since record format 36.
+- **Without the archive** and without a prepared scenario the effects resolve to nothing, and the beam mesh is drawn. A prepared
+  scenario carries the tractor record and the resolved effects (O1-4b-3b).
 - ~~**Cook rule.**~~ Verified by a packaged build (see Packaging); it also fixed `/SCBridge/Cargo` not being cooked.
 - **Bay exits.** The dock's bay-exit probe (a cell-sized sphere at each exit) is unchanged from K1. A sphere at a low exit
   may reach the floor and fail every turn, and the dock then keeps its base turn. This was not examined.
@@ -814,7 +818,8 @@ every so often ... choose only from viable positions when space is scarce."
 The record (`SWeaponActionFireTractorBeamParams`, the multitool) gives a force (`maxForce` 257.5 kN, `minForce`),
 distances (`minDistance` 0.5 m, `fullStrengthDistance` 3 m, `maxDistance` 150 m), a cone (`maxAngle` 40°, now parsed:
 `FSCCargoDroneDefinition::MaxAngleDeg`, `CARGO_TRACTOR … max_angle`), volume rules and its own movement / rotation limits
-(the held object's: `maxAcceleration` 20 m/s², `maxAngularVelocity` 2.5 rad/s). It has **no damping field and no hold
+(the held object's: `maxAcceleration` 20 m/s², `maxAngularVelocity` 2.5 rad/s). The record is the only source of these
+values (see "Tractor values" in WP-K1). It has **no damping field and no hold
 distance**: the hold distance is where the drone puts it (between the two distances); the damping stays the spring's
 critical damping (`FSCCargoBeam`, as before).
 

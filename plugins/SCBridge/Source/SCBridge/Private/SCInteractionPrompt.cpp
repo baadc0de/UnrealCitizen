@@ -33,6 +33,7 @@ FString FSCInteractionPrompt::Describe() const
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "UI/SSCInteractionPrompt.h"
 
 namespace
 {
@@ -85,6 +86,18 @@ bool FSCInteractionPromptSelectionTest::RunTest(const FString&)
     P.Update(FSCInteractionPrompt());
     TestFalse(TEXT("nothing aimed at"), P.IsValid());
     TestFalse(TEXT("no wheel without actions"), P.Cycle(1));
+    return true;
+}
+
+// A game run paints only the widgets that say they changed (Slate.EnableGlobalInvalidation): the popout, which reads the
+// character and the view while it paints, showed an old prompt or none until it was marked as painted every frame.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCInteractionPopoutRepaintTest, "SCBridge.Interaction.PopoutRepaints",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCInteractionPopoutRepaintTest::RunTest(const FString&)
+{
+    const TSharedRef<SSCInteractionPrompt> Popout = SNew(SSCInteractionPrompt).Subsystem(nullptr);
+    Popout->CacheVolatility(); // as Slate does before it decides what to paint
+    TestTrue(TEXT("the popout is painted every frame"), Popout->IsVolatile());
     return true;
 }
 #endif

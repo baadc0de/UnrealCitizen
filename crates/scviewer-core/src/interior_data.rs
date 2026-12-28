@@ -135,7 +135,10 @@ fn build(session: &Session, source: &str, ex: &Exported) -> Result<(Interior, Ve
     let vehicle = !ex.environment;
     let mut report = vec![];
     let grid = if vehicle {
-        let record = session.datacore_record(&format!("EntityClassDefinition.{}", source.trim_start_matches("EntityClassDefinition.")))?;
+        let name = format!("EntityClassDefinition.{}", source.trim_start_matches("EntityClassDefinition."));
+        let record = session
+            .datacore_components(&name, &["VehicleComponentParams"])?
+            .with_context(|| format!("no DataCore record {name}"))?;
         Some(vehicle_grid(&record)?)
     } else {
         environment_grid(session, source)?

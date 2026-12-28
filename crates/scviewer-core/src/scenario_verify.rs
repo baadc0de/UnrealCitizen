@@ -1,4 +1,4 @@
-//! WP-F10 §4: the archive-free pack checks of a prepared scenario record (format 35), run by
+//! WP-F10 §4: the archive-free pack checks of a prepared scenario record (format 36), run by
 //! `scviewer scenario-verify --scenario <id> --record <file>` for the candidate and the published record alike.
 //!
 //! Checked here (the C++ deep check does levels, stamps, the route file and the archive build):
@@ -326,7 +326,7 @@ pub struct Placement {
 }
 
 /// The record format this check reads.
-pub const FORMAT: u32 = 35;
+pub const FORMAT: u32 = 36;
 
 /// The path a pack must have, relative to `Content/`.
 pub fn pack_path(scenario: &str, file: &str) -> String {

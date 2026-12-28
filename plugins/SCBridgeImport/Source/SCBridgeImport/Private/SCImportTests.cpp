@@ -120,6 +120,27 @@ FMemorySource MixedMaterials()
 }
 
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderLightStyleFormats, "SCBridge.Reader.LightStyleFormats",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderLightStyleFormats::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":2,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture"},
+        "light_styles":{"1":{"samples_per_second":8,"samples":[[0.5,0.5,0.5],[1,1,1]]},
+        "2":{"speed":8,"keyframes":[[0.5],[1,1,1]]},"3":{"speed":null,"keyframes":[[0.25,0.5,1.0]]}}})"));
+    FSCSceneManifest Scene;
+    FString Error;
+    if (!TestTrue(TEXT("Read the scene"), FSCPackageReader::Read(Source, Scene, Error))) return false;
+    const FSCLightStyleWaveform* Legacy = Scene.LightStyles.Find(1);
+    const FSCLightStyleWaveform* Current = Scene.LightStyles.Find(2);
+    const FSCLightStyleWaveform* Constant = Scene.LightStyles.Find(3);
+    if (!TestTrue(TEXT("All waveform records read"), Legacy && Current && Constant)) return false;
+    TestEqual(TEXT("Authored speed"), Current->SamplesPerSecond, Legacy->SamplesPerSecond);
+    TestTrue(TEXT("Scalar key expanded to RGB"), Current->Samples == Legacy->Samples);
+    TestTrue(TEXT("Constant RGB key with no speed"), Constant->Samples == TArray<FVector3f>{FVector3f(0.25f, 0.5f, 1.0f)});
+    return true;
+}
+
 // WP-A1-4: a gear leg is a character of its own for the ship's controller, and a clip's fragment options name theirs.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderFragmentCharacters, "SCBridge.Rig.FragmentCharacters",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -175,7 +196,8 @@ bool FSCReaderSeats::RunTest(const FString&)
                    "user_fragments":[{"state":"Select","look_layer":false,"query_frag_tags":["control","Select"],
                      "layers":[{"layer":0,"animation":"fixture_clip","speed":1.0}],
                      "procedurals":[{"type":"PositionAdjust","blend":0.4}]},
-                    {"state":"Deselect","look_layer":false,"query_frag_tags":["control","Deselect"],"layers":[]}]}},
+                    {"state":"Deselect","look_layer":false,"query_frag_tags":["control","Deselect"],"layers":[]},
+                    {"state":"Idle","look_layer":true,"query_frag_tags":["control"],"layers":[{"layer":0,"animation":"look"}]}]}},
           {"entity_name":"FixtureAccess","source_transform_basis":"gltf_y_up",
            "interaction_points":[{"helper_name":"access","radius":1.2,"angle_range":180,"view_angle_limit":90,
                                   "interactions":[{"name":"press","display_name":"Use chair"}]}],
@@ -184,7 +206,8 @@ bool FSCReaderSeats::RunTest(const FString&)
              "entrances":[{"name":"boarding","seat_port_path":["owner","seat"],
              "conditions":{"zero_g":"Either","landed":"True"},"linked_gateways":[{"gateway":"gate",
                "open":{"dependency":"Never","enter_delay":0.25},"close":{"dependency":"Never"}}],
-             "enter":{"interaction":"press","fragment_tags":"Back","skip_state":"SkipDeploy"}}]}},
+             "enter":{"interaction":"press","fragment_tags":"Back","skip_state":"SkipDeploy"},
+             "exit":{"interior":true}}]}},
           {"entity_name":"Unknown","source_transform_basis":"gltf_y_up","seat":{"attachment":{"bone":"unknown"}}}
         ]})"));
     FSCSceneManifest Scene;
@@ -196,6 +219,7 @@ bool FSCReaderSeats::RunTest(const FString&)
     TestEqual(TEXT("A flight-observer seat is Crew"), int32(Seat->Role), int32(ESCSeatRole::Crew));
     TestEqual(TEXT("Attachment"), Seat->Attachment, FName(TEXT("sitting")));
     TestTrue(TEXT("Exit validation preserved"), Seat->ValidateExit.Get(false));
+    TestTrue(TEXT("Idle has an authored look layer and no body layer"), Seat->bLookOnlyIdle);
     if (TestEqual(TEXT("Both authored actions"), Seat->Actions.Num(), 2))
     {
         TestTrue(TEXT("The one without a layer plays nothing"), Seat->Actions[1].State == TEXT("Deselect") && Seat->Actions[1].PlaysNothing());
@@ -208,6 +232,7 @@ bool FSCReaderSeats::RunTest(const FString&)
     {
         TestEqual(TEXT("Nested path preserved"), FString::Join(Access.SeatEntrances[0].SeatPortPath, TEXT("/")), FString(TEXT("owner/seat")));
         TestEqual(TEXT("Resolved interaction"), Access.SeatEntrances[0].Enter.Interaction, FName(TEXT("press")));
+        TestTrue(TEXT("Interior exit"), Access.SeatEntrances[0].Exit.bInterior);
         TestEqual(TEXT("Only specific world conditions are retained"), Access.SeatEntrances[0].Conditions.Num(), 1);
         TestEqual(TEXT("Landed condition"), Access.SeatEntrances[0].Conditions.FindRef(TEXT("landed")), FName(TEXT("True")));
         const auto& Gates = Access.SeatEntrances[0].Gateways;
@@ -221,6 +246,62 @@ bool FSCReaderSeats::RunTest(const FString&)
         TestEqual(TEXT("View angle"), Access.InteractionPoints[0].ViewAngleLimit.Get(0.f), 90.f);
     if (TestTrue(TEXT("Unknown seat definition is kept"), Scene.Children[2].Seat.IsSet()))
         TestEqual(TEXT("Missing pilot capability leaves role unknown"), int32(Scene.Children[2].Seat->Role), int32(ESCSeatRole::Unknown));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderTurretSeats, "SCBridge.Seat.TurretRole",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderTurretSeats::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture"},
+        "children":[
+          {"entity_name":"RotatingMount","source_transform_basis":"gltf_y_up","item_type":"TurretBase","seat":{"attachment":{"bone":"fixture"}}},
+          {"entity_name":"WorkMount","source_transform_basis":"gltf_y_up","item_type":"UtilityTurret","seat":{"attachment":{"bone":"fixture"}}},
+          {"entity_name":"OtherMount","source_transform_basis":"gltf_y_up","item_type":"TurretBase"}
+        ]})"));
+    FString Error;
+    FSCSceneManifest Scene;
+    if (!TestTrue(TEXT("read the scene"), FSCPackageReader::Read(Source, Scene, Error)) ||
+        !TestEqual(TEXT("three mount records"), Scene.Children.Num(), 3)) return false;
+    for (int32 Index = 0; Index < 2; ++Index)
+        if (TestTrue(TEXT("mount has an authored seat"), Scene.Children[Index].Seat.IsSet()))
+            TestTrue(TEXT("the turret operator occupies a crew seat"), Scene.Children[Index].Seat->Role == ESCSeatRole::Crew);
+    TestFalse(TEXT("a mount needs an authored seat"), Scene.Children[2].Seat.IsSet());
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSeatGateway, "SCBridge.Seat.GatewayDependencies",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderSeatGateway::RunTest(const FString&)
+{
+    auto Check = [&](const TCHAR* Open, const TCHAR* Close, bool bSync, bool bOneWay, bool bSupported) {
+        FMemorySource Source;
+        Source.Add(TEXT("scene.json"), *FString::Printf(TEXT(R"({"version":1,"export_kind":"Decomposed",
+            "root_entity":{"entity_name":"Fixture"},"children":[
+            {"entity_name":"Access","source_transform_basis":"gltf_y_up",
+            "seat_access":{"gateways":[{"name":"gate","open":{"fragment_tags":"Open"},"close":{"fragment_tags":"Close"}}],
+            "entrances":[{"name":"boarding","linked_gateways":[{"gateway":"gate","sync_to_entrance":%s,"one_way":%s,
+                "open":{"dependency":"%s","enter_delay":0.25,"exit_delay":0.75},"close":{"dependency":"%s"}}]}]}}]})"),
+            bSync ? TEXT("true") : TEXT("false"), bOneWay ? TEXT("true") : TEXT("false"), Open, Close));
+        FString Error;
+        FSCSceneManifest Scene;
+        if (!TestTrue(TEXT("read the scene"), FSCPackageReader::Read(Source, Scene, Error)) ||
+            !TestEqual(TEXT("one child"), Scene.Children.Num(), 1) ||
+            !TestEqual(TEXT("one entrance"), Scene.Children[0].SeatEntrances.Num(), 1)) return;
+        const FSCSeatEntrance& Entrance = Scene.Children[0].SeatEntrances[0];
+        TestEqual(FString::Printf(TEXT("gateway support: %s/%s sync=%d one-way=%d"), Open, Close, bSync, bOneWay),
+            !Entrance.bUnsupportedSequence, bSupported);
+        if (bSupported && TestEqual(TEXT("one linked gate retained"), Entrance.Gateways.Num(), 1))
+        {
+            TestEqual(TEXT("entry delay"), Entrance.Gateways[0].OpenEnter, 0.25f);
+            TestEqual(TEXT("exit delay"), Entrance.Gateways[0].OpenExit, 0.75f);
+        }
+    };
+    for (const TCHAR* Open : {TEXT("Never"), TEXT("Enter"), TEXT("Exit"), TEXT("Always")})
+        Check(Open, TEXT("Never"), false, false, true);
+    Check(TEXT("Unknown"), TEXT("Never"), false, false, false);
+    Check(TEXT("Never"), TEXT("Always"), false, false, false);
+    Check(TEXT("Never"), TEXT("Never"), true, false, false);
+    Check(TEXT("Never"), TEXT("Never"), false, true, false);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSparse, "SCBridge.Package.SparseAuthoredMaterialIndices", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -247,8 +328,15 @@ bool FSCReaderPalette::RunTest(const FString&)
           {"entity_name":"Own","parent_entity_name":"Host","material_sidecar":"Data/plain.materials.json","palette_id":"palette/own","source_transform_basis":"gltf_y_up"},
           {"entity_name":"Inherits","parent_entity_name":"Host","material_sidecar":"Data/plain.materials.json","source_transform_basis":"gltf_y_up"},
           {"entity_name":"SetDefault","parent_entity_name":"Host","material_sidecar":"Data/default.materials.json","source_transform_basis":"gltf_y_up"},
+          {"entity_name":"SetDefaultFile","parent_entity_name":"Host","material_sidecar":"Data/default_file.materials.json","source_transform_basis":"gltf_y_up"},
           {"entity_name":"SetDefaultAbsent","parent_entity_name":"Host","material_sidecar":"Data/absent.materials.json","source_transform_basis":"gltf_y_up"},
           {"entity_name":"UnknownOwn","parent_entity_name":"Host","material_sidecar":"Data/plain.materials.json","palette_id":"palette/not_exported","source_transform_basis":"gltf_y_up"},
+          {"entity_name":"Follower","parent_entity_name":"Host","material_sidecar":"Data/default.materials.json","palette_id":"palette/host","follows_root_look":true,"source_transform_basis":"gltf_y_up"},
+          {"entity_name":"Looks","parent_entity_name":"Host","material_sidecar":"Data/plain.materials.json","source_transform_basis":"gltf_y_up","paint_looks":[
+            {"subgeometry_tag":"Paint_A","palette_id":"palette/own","material_sidecar":"Data/plain.materials.json"},
+            {"subgeometry_tag":"Paint_B","palette_id":null,"material_sidecar":"Data/look.materials.json"},
+            {"subgeometry_tag":"Paint_C","palette_id":"palette/own","material_sidecar":"Data/not_there.materials.json"},
+            {"subgeometry_tag":"Paint_D","palette_id":null,"material_sidecar":"Data/plain.materials.json"}]},
           {"entity_name":"Assembly","id":"assembly-1","parent_entity_name":"Host","material_sidecar":"Data/plain.materials.json","palette_id":"palette/own","source_transform_basis":"gltf_y_up",
            "children":[{"entity_name":"Accessory","parent_entity_name":"Assembly","material_sidecar":"Data/plain.materials.json","source_transform_basis":"gltf_y_up"}]}],
         "interiors":[
@@ -257,10 +345,14 @@ bool FSCReaderPalette::RunTest(const FString&)
             {"cgf_path":"b.cgf","material_sidecar":"Data/plain.materials.json","palette_id":"palette/set_default"}]},
           {"name":"Untinted","placements":[
             {"cgf_path":"c.cgf","material_sidecar":"Data/plain.materials.json"},
-            {"cgf_path":"d.cgf","material_sidecar":"Data/default.materials.json"}]}]})"));
-    Source.Add(TEXT("palettes.json"), TEXT(R"({"palettes":[{"id":"palette/host"},{"id":"palette/own"},{"id":"palette/set_default"}]})"));
+            {"cgf_path":"d.cgf","material_sidecar":"Data/default.materials.json"}]}],
+        "controls":{"engine_glow":{"targets":[{"material_sidecar":"Data/plain.materials.json","source_material_index":0}]}}})"));
+    Source.Add(TEXT("palettes.json"), TEXT(R"({"palettes":[{"id":"palette/host"},{"id":"palette/own"},{"id":"palette/set_default"},{"id":"palette/default"}]})"));
     Source.Add(TEXT("Data/plain.materials.json"), TEXT(R"({"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
     Source.Add(TEXT("Data/default.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"DefaultPalette","value":"Libs\\Synthetic\\TintPalettes/Set_Default"}]},"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
+    Source.Add(TEXT("Data/default_file.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"DefaultPalette","value":"Libs/Synthetic/TintPalettes/Set_Default.XML"}]},"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
+    Source.Add(TEXT("Data/look.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"DefaultPalette","value":"Libs/Synthetic/TintPalettes/set_default"}]},"submaterials":[{"index":4,"submaterial_name":"B"},{"index":7,"submaterial_name":"A"}]})"));
+    Source.Add(TEXT("paints.json"), TEXT(R"({"paint_variants":[{"subgeometry_tag":"Paint_B","palette_id":"palette/own"}]})"));
     Source.Add(TEXT("Data/absent.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"defaultpalette","value":"Libs/Synthetic/TintPalettes/not_exported"}]},"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
     FSCSceneManifest Scene; FString Error;
     TestTrue(*Error, FSCPackageReader::Read(Source, Scene, Error));
@@ -269,9 +361,29 @@ bool FSCReaderPalette::RunTest(const FString&)
     TestEqual(TEXT("own palette wins"), Child(TEXT("Own")), FString(TEXT("palette/own")));
     TestEqual(TEXT("no palette, no set default: the host's"), Child(TEXT("Inherits")), FString(TEXT("palette/host")));
     TestEqual(TEXT("the material set's DefaultPalette"), Child(TEXT("SetDefault")), FString(TEXT("palette/set_default")));
+    TestEqual(TEXT("a DefaultPalette named as a file"), Child(TEXT("SetDefaultFile")), FString(TEXT("palette/set_default")));
     TestEqual(TEXT("a DefaultPalette the package does not carry: the host's"), Child(TEXT("SetDefaultAbsent")), FString(TEXT("palette/host")));
     TestEqual(TEXT("an own palette the package does not carry: the host's"), Child(TEXT("UnknownOwn")), FString(TEXT("palette/host")));
     TestEqual(TEXT("a nested assembly's entry takes the assembly's palette"), Child(TEXT("Accessory")), FString(TEXT("palette/own")));
+    // A part that follows the ship's look wears its palette before its material file's; what its record names for a paint is read
+    // with the material files only it needs, and a look without its file is dropped.
+    TestEqual(TEXT("a follower: the ship's palette"), Child(TEXT("Follower")), FString(TEXT("palette/host")));
+    const auto* Follower = Scene.Children.FindByPredicate([](const FSCSceneInstance& C) { return C.EntityName == TEXT("Follower"); });
+    const auto* Looks = Scene.Children.FindByPredicate([](const FSCSceneInstance& C) { return C.EntityName == TEXT("Looks"); });
+    TestTrue(TEXT("the root and the follower follow"), Scene.Root.bFollowsRootLook && Follower && Follower->bFollowsRootLook);
+    if (TestTrue(TEXT("a part without the field does not"), Looks && !Looks->bFollowsRootLook) && TestEqual(TEXT("looks"), Looks->PaintLooks.Num(), 3))
+    {
+        TestEqual(TEXT("a look's own palette"), Looks->PaintLooks[0].PaletteId, FString(TEXT("palette/own")));
+        TestEqual(TEXT("a look without one: its material file's"), Looks->PaintLooks[1].PaletteId, FString(TEXT("palette/set_default")));
+        TestEqual(TEXT("a look without any: the game's default, not the ship's"), Looks->PaintLooks[2].PaletteId, FString(TEXT("palette/default")));
+        TestTrue(TEXT("a look's material file is loaded"), Scene.Materials.ContainsByPredicate([](const FSCMaterialSet& Set) { return Set.Path == TEXT("Data/look.materials.json"); }));
+    }
+    // The engine glow is named on the parts' own material files; on a paint's file it is the submaterial that the slot draws.
+    auto Glows = [&](const TCHAR* Sidecar, int32 Index) {
+        return Scene.EngineGlow.Targets.ContainsByPredicate([&](const FSCEngineGlowTarget& T) { return T.MaterialSidecar == Sidecar && T.SourceMaterialIndex == Index; });
+    };
+    TestEqual(TEXT("glow targets"), Scene.EngineGlow.Targets.Num(), 2);
+    TestTrue(TEXT("the ship's own glow, and the paint's by its name"), Glows(TEXT("Data/plain.materials.json"), 0) && Glows(TEXT("Data/look.materials.json"), 7));
     if (TestEqual(TEXT("interiors"), Scene.Interiors.Num(), 2) && TestEqual(TEXT("placements"), Scene.Interiors[0].Placements.Num() + Scene.Interiors[1].Placements.Num(), 4))
     {
         TestEqual(TEXT("placement takes its container's palette"), Scene.Interiors[0].Placements[0].PaletteId, FString(TEXT("palette/own")));

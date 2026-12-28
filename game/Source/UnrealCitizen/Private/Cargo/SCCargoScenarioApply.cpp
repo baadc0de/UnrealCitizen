@@ -73,7 +73,7 @@ void USCCargoSubsystem::DropScenario()
     State->ScenarioVehicleIds.Reset();
     State->ObstacleIds.Reset();
     // Its tractor values and effects too: a fleet loaded later (a live spawn) looks its own up.
-    State->TractorLookup = FSCCargoState::ELookup::None;
+    State->ResetTractor();
     State->Fx.Reset();
     // Its box packages go too, queued, streaming (a prepared box's level) or ready: none was placed yet (the stock waits for
     // the vehicle), and a later live spawn requests its entity anew.
@@ -231,9 +231,9 @@ void USCCargoSubsystem::TryScenario()
             Viewer->SetEnvironment(State->Scenario.Environment);
         }
         const FSCCargoDroneDefinition& D = State->Scenario.Drone;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO loaded=\"%s\" ship=%s environment=%s stock=%d docks=%d tractor=%s/%s max_force=%.0f full_strength_m=%.1f"),
+        UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO loaded=\"%s\" ship=%s environment=%s stock=%d docks=%d tractor=%s/%s"),
                *State->Scenario.Name, *State->Scenario.Ship, *State->Scenario.Environment, State->Scenario.Stock.Num(), State->Scenario.Docks.Num(),
-               *D.TractorRecord, *D.TractorAction, D.MaxForceN, D.FullStrengthDistanceM);
+               *D.TractorRecordName(), *D.TractorAction);
     }
     // No scenario: the default drone fleet once cargo is spawned live (SCCargoSpawnLive.cpp); from here on it is applied as
     // a scenario of docks only.
@@ -265,74 +265,79 @@ void USCCargoSubsystem::TryScenario()
     }
     const FSCCargoScenario& S = State->Scenario;
     if (!S.IsSet()) return;
-    // The tractor values from the game data (the record the scenario names); the scenario's copy without the archive.
-    if (State->TractorLookup == FSCCargoState::ELookup::None && State->bPreparedSetup)
+    // The tractor values from the game data (the record the scenario names): there is no other source for them.
+    using ELookup = FSCCargoState::ELookup;
+    auto LogTractor = [](const TCHAR* From, const FSCCargoDroneDefinition& D) {
+        UE_LOG(LogSCCargo, Display, TEXT("CARGO_TRACTOR source=%s record=%s action=%s max_force=%.0f min_distance_m=%.2f max_distance_m=%.1f full_strength_m=%.1f max_volume=%.1f volume_force_coefficient=%.2f max_angle=%.0f"),
+               From, *D.TractorRecordName(), *D.TractorAction, D.MaxForceN, D.MinDistanceM, D.MaxDistanceM, D.FullStrengthDistanceM, D.MaxVolume,
+               D.VolumeForceCoefficient, D.MaxAngleDeg);
+    };
+    // Boxes and docks go down without them, but nothing is lifted: a transfer is refused with the reason.
+    auto NoLift = [](FSCCargoState& To, const FString& Why) {
+        To.TractorLookup = ELookup::Failed;
+        To.TractorProblem = TEXT("The drones cannot lift: ") + Why;
+        UE_LOG(LogSCCargo, Error, TEXT("CARGO_TRACTOR failed: %s"), *Why);
+    };
+    if (State->TractorLookup == ELookup::None && State->bPreparedSetup)
     {
-        // A prepared scenario (WP-O1-4b-3): the record as DataCore answered at prep, or none kept (none named, or the
-        // archive's did not apply) and the setup's own values; nothing is asked of the archive either way.
-        FSCCargoDroneDefinition& D = State->Scenario.Drone;
+        // A prepared scenario (WP-O1-4b-3): the record as DataCore answered at prep; nothing is asked of the archive.
+        // FUCPrepared::Problem refuses a record without one that applies, so this does not fail after a checked start.
         FString Error;
-        if (!UUCSettings::Get()->ScenarioTractorRecordJson.IsEmpty() && D.ApplyTractorRecord(UUCSettings::Get()->ScenarioTractorRecordJson, Error))
+        if (!State->Scenario.Drone.ApplyTractorRecord(UUCSettings::Get()->ScenarioTractorRecordJson, Error))
         {
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_TRACTOR source=prepared action=%s max_force=%.0f min_distance_m=%.2f max_distance_m=%.1f full_strength_m=%.1f max_volume=%.1f volume_force_coefficient=%.2f max_angle=%.0f"),
-                   *D.TractorAction, D.MaxForceN, D.MinDistanceM, D.MaxDistanceM, D.FullStrengthDistanceM, D.MaxVolume, D.VolumeForceCoefficient, D.MaxAngleDeg);
+            FailScenario(Error + TEXT(": run ") + FUCPrepared::PrepareCommand(UUCSettings::Get()->ResolveScenario()));
+            return;
         }
-        else if (UUCSettings::Get()->ScenarioTractorRecordJson.IsEmpty())
-        {
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_TRACTOR source=scenario reason=\"no record kept at prep\" max_force=%.0f"), D.MaxForceN);
-        }
-        else
-        {
-            UE_LOG(LogSCCargo, Warning, TEXT("CARGO_TRACTOR source=scenario reason=\"the prepared record: %s\" max_force=%.0f"), *Error, D.MaxForceN);
-        }
-        State->TractorLookup = FSCCargoState::ELookup::Done;
+        LogTractor(TEXT("prepared"), S.Drone);
+        State->TractorLookup = ELookup::Done;
     }
-    if (State->TractorLookup == FSCCargoState::ELookup::None)
+    // Opened anew since the lookup failed (it was not open, or another installation's): asked again.
+    if (State->TractorLookup == ELookup::Failed && Viewer->GetArchiveState() == ESCArchiveState::Ready &&
+        Viewer->GetArchiveGeneration() != State->TractorGeneration)
+        State->ResetTractor();
+    if (State->TractorLookup == ELookup::None)
     {
         // The client exists while the archive is still opening (a prepared scenario's ship can be in the scene first): a
-        // query then would answer "no archive" and the scenario's copy would stay for the session, so it waits.
+        // query then would answer "no archive", so it waits.
         if (Viewer->GetArchiveState() == ESCArchiveState::Opening) return;
         const TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client =
             Viewer->GetArchiveState() == ESCArchiveState::Ready ? Viewer->GetClient() : nullptr;
-        const FString Record = !S.Drone.TractorRecord.IsEmpty() ? S.Drone.TractorRecord : S.Drone.TractorRecordGuid;
-        if (!Client || Record.IsEmpty())
+        const FString Record = S.Drone.TractorRecordName();
+        State->TractorGeneration = Client ? Viewer->GetArchiveGeneration() : INDEX_NONE;
+        if (!Client)
         {
-            State->TractorLookup = FSCCargoState::ELookup::Done;
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_TRACTOR source=scenario reason=\"%s\" max_force=%.0f"), Client ? TEXT("no record named") : TEXT("no archive (FFI)"),
-                   S.Drone.MaxForceN);
+            NoLift(*State, FString::Printf(TEXT("the tractor record %s cannot be read: no archive is open"), *Record));
         }
         else
         {
-            State->TractorLookup = FSCCargoState::ELookup::Pending;
+            State->TractorLookup = ELookup::Pending;
             TWeakObjectPtr<USCCargoSubsystem> Weak(this);
-            Client->DataCoreRecord(Record, [Weak, Record](const FSCTextResult& R) {
+            Client->DataCoreRecord(Record, [Weak, Record, LogTractor, NoLift, Serial = State->TractorSerial](const FSCTextResult& R) {
                 USCCargoSubsystem* Self = Weak.Get();
-                if (!Self || !Self->State) return;
+                if (!Self || !Self->State || Self->State->TractorSerial != Serial) return;
                 FSCCargoDroneDefinition& D = Self->State->Scenario.Drone;
-                FString Error = R.Error.ToString();
-                if (R.bOK && D.ApplyTractorRecord(R.Json, Error))
+                FString Error = FString::Printf(TEXT("the tractor record %s cannot be read: %s"), *Record, *R.Error.ToString());
+                if (!R.bOK || !D.ApplyTractorRecord(R.Json, Error))
                 {
-                    UE_LOG(LogSCCargo, Display, TEXT("CARGO_TRACTOR source=datacore record=%s action=%s max_force=%.0f min_distance_m=%.2f max_distance_m=%.1f full_strength_m=%.1f max_volume=%.1f volume_force_coefficient=%.2f max_angle=%.0f"),
-                           *Record, *D.TractorAction, D.MaxForceN, D.MinDistanceM, D.MaxDistanceM, D.FullStrengthDistanceM, D.MaxVolume, D.VolumeForceCoefficient, D.MaxAngleDeg);
+                    NoLift(*Self->State, Error);
+                    return;
                 }
-                else
-                {
-                    UE_LOG(LogSCCargo, Warning, TEXT("CARGO_TRACTOR source=scenario record=%s reason=\"%s\" max_force=%.0f"), *Record, *Error, D.MaxForceN);
-                }
-                Self->State->TractorLookup = FSCCargoState::ELookup::Done;
+                LogTractor(TEXT("datacore"), D);
+                Self->State->TractorLookup = ELookup::Done;
+                Self->State->Fx.Reset(); // started without the record's beam (a lookup that failed before): anew with it
             });
         }
     }
-    if (State->TractorLookup != FSCCargoState::ELookup::Done) return; // stock and drones wait for the lift values
+    // Stock and drones wait for the answer.
+    if (State->TractorLookup != ELookup::Done && State->TractorLookup != ELookup::Failed) return;
     // The effects ask the archive (MaterialEffects, the ships' records) and keep what they got for the session: they start
     // once it is no longer opening (a prepared tractor record needs no archive, so this can come first); the stock and the
     // drones do not wait for them (no effects yet: the beam mesh).
     const bool bNoFx = FParse::Param(FCommandLine::Get(), TEXT("SCNoCargoFx"));
-    // A prepared scenario's effects (WP-O1-4b-3b): resolved at prep for this box surface group; no archive needed.
+    // A prepared scenario's effects (WP-O1-4b-3b): resolved at prep for its boxes' surfaces; no archive needed.
     FSCCargoFxMapping Prepared;
     const bool bPreparedFx = State->bPreparedSetup && !UUCSettings::Get()->ScenarioCargoFxJson.IsEmpty() &&
-                             FSCCargoFxMapping::Parse(UUCSettings::Get()->ScenarioCargoFxJson, Prepared) &&
-                             Prepared.BoxGroup == FSCCargoFx::Runtime().BoxGroup;
+                             FSCCargoFxMapping::Parse(UUCSettings::Get()->ScenarioCargoFxJson, Prepared);
     // Effects started before the archive opened (a prepared mapping needs none) take its client once it is: a ship the mapping
     // does not cover (one brought in later) resolves its contact from it.
     if (State->Fx && !bNoFx && Viewer->GetArchiveState() == ESCArchiveState::Ready) State->Fx->UseClient(Viewer->GetClient());
@@ -351,10 +356,11 @@ void USCCargoSubsystem::TryScenario()
         else
         {
             State->Fx->Start(Viewer->GetClient(), S.Drone);
-            float MinScale, MaxScale;
-            State->Fx->Contact(S.Ship, MinScale, MaxScale); // resolved ahead, so the first knock plays too
+            State->Fx->Expect(S.Ship);
         }
+        State->FxPackages = INDEX_NONE;
     }
+    State->WantBoxEffects();
     // Nothing loaded and no -SCLoad: the scenario's own ship and environment (not under a game scenario: it loads them).
     FString Ignored;
     if (!State->bScenarioLoadRequested && !UUCSettings::Get()->bScenarioOwnsScene && !S.Ship.IsEmpty() && Viewer->GetLoadedEntity().IsEmpty() && Viewer->GetPendingEntity().IsEmpty() &&
@@ -385,7 +391,9 @@ void USCCargoSubsystem::TryScenario()
         return;
     }
     // Loose stock (WP-K2): put down once the rest is placed, at its poses or at free reachable spots from the scenario's seed.
-    if (State->bScenarioPlaced && !State->bLoosePlaced && !Viewer->IsSpawningVehicles())
+    // It is put down once, so all of it is ready first (what a box plays when it hits the ship comes after its package).
+    auto Awaited = [&](const FSCCargoScenario::FLoose& L) { FString Why; return RequestLooseBox(L.Entity, Why) == 0; };
+    if (State->bScenarioPlaced && !State->bLoosePlaced && !Viewer->IsSpawningVehicles() && !S.Loose.ContainsByPredicate(Awaited))
     {
         State->bLoosePlaced = true;
         FRandomStream Rng(S.Seed);

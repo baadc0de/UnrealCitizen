@@ -13,6 +13,7 @@
 #include "SCViewerSubsystem.h"
 #include "UCScenario.h"
 #include "Cargo/SCCargoFxMapping.h"
+#include "Cargo/SCCargoTestArchive.h"
 #include "UCScenarioSubsystem.h"
 #include "UCSettings.h"
 #include "Engine/Engine.h"
@@ -43,8 +44,8 @@ FString Definition(const FString& Extra)
 FString Cargo(const FString& Ship, const FString& Environment, bool bSpace = false)
 {
     // The least drone a cargo setup reads with (FSCCargoScenario::Parse).
-    return FString::Printf(TEXT("{\"name\": \"c\", \"ship\": \"%s\", \"environment\": \"%s\"%s, \"drone\": {\"tractor_beam\": {\"max_force\": 1000, ")
-                           TEXT("\"full_strength_distance\": 3}, \"flight\": {\"max_speed_m_s\": 10, \"max_accel_m_s2\": 12, \"max_jerk_m_s3\": 30}}}"), *Ship, *Environment,
+    return FString::Printf(TEXT("{\"name\": \"c\", \"ship\": \"%s\", \"environment\": \"%s\"%s, \"drone\": {\"tractor_beam\": {\"record\": \"EntityClassDefinition.synthetic_tool\", ")
+                           TEXT("\"action\": \"Beam\"}, \"flight\": {\"max_speed_m_s\": 10, \"max_accel_m_s2\": 12, \"max_jerk_m_s3\": 30}}}"), *Ship, *Environment,
                            bSpace ? TEXT(", \"space\": true") : TEXT(""));
 }
 
@@ -98,6 +99,7 @@ FUCPrepared Complete(const FUCScenario& S, const FString& Id, const TMap<FString
     R.Scenario = Id;
     R.Definition = S.Json;
     R.CargoDefinition = S.CargoJson;
+    if (!S.CargoJson.IsEmpty()) R.TractorRecordJson = SCCargoTestTractorRecord();
     for (int32 I = 0; I < S.Environments.Num(); ++I)
     {
         FUCPrepared::FEnvironmentEntry& E = R.Environments.AddDefaulted_GetRef();
@@ -431,8 +433,7 @@ bool FUCPreparedTest::RunTest(const FString&)
     FUCPrepared R = Complete(Source, TEXT("t"));
     TestEqual(TEXT("the vehicle level"), R.VehicleLevel, FString(TEXT("/Game/SC/Ships/Maps/CRUS_Starlifter_C2")));
     TestEqual(TEXT("the environment level"), R.EnvironmentLevel, USCViewerSubsystem::EnvironmentLevelPath(Hangar));
-    R.TractorRecordJson = TEXT("{\"record\": \"tractor\"}");
-    R.CargoFxJson = TEXT("{\"box_group\": \"metal\"}");
+    R.CargoFxJson = TEXT("{\"groups\": {\"metal\": {}}}");
 
     FUCPrepared Back;
     TestTrue(TEXT("the record round-trips"), FUCPrepared::Parse(R.ToJson(), Back, Error));
@@ -476,6 +477,8 @@ bool FUCPreparedTest::RunTest(const FString&)
         NoSetup.CargoDefinition.Reset();
         NoSetup.Definition = Definition(FString()); // a definition naming no cargo setup either
         TestTrue(TEXT("box levels without a cargo setup"), NoSetup.Problem(nullptr, Every).Contains(TEXT("without a cargo setup")));
+        NoSetup.CargoLevels.Reset();
+        TestTrue(TEXT("... or a tractor record without one"), NoSetup.Problem(nullptr, Every).Contains(TEXT("without a cargo setup")));
         FUCPrepared Unread = Stocked;
         Unread.CargoDefinition.Reset();
         TestTrue(TEXT("a definition copy naming a cargo setup the record does not carry"), Unread.Problem(nullptr, Every).Contains(TEXT("does not read")));
@@ -537,6 +540,16 @@ bool FUCPreparedTest::RunTest(const FString&)
         TestTrue(TEXT("... the music round-trips"), FUCPrepared::Parse(Tuned.ToJson(), TunedBack, Error) &&
                                                         TunedBack.MusicCatalogueJson == Catalogue &&
                                                         TunedBack.MusicWaves.FindRef(TEXT("bank:1")) == Tuned.MusicWaves[TEXT("bank:1")]);
+    }
+    // The drones' lift comes from the kept tractor record alone: one that is missing or does not apply is refused by its name.
+    {
+        auto Every = [](const FString&) { return true; };
+        FUCPrepared NoLift = R;
+        NoLift.TractorRecordJson.Reset();
+        TestTrue(TEXT("no tractor record"), NoLift.Problem(nullptr, Every).Contains(TEXT("EntityClassDefinition.synthetic_tool is missing")));
+        TestTrue(TEXT("... and says what to run"), NoLift.Problem(nullptr, Every).Contains(TEXT("-run=SCPrepare -Scenario=t")));
+        NoLift.TractorRecordJson = R.TractorRecordJson.Replace(TEXT("\"Beam\""), TEXT("\"Other_Beam\""));
+        TestTrue(TEXT("a tractor record without the setup's action"), NoLift.Problem(nullptr, Every).Contains(TEXT("synthetic_tool has no")));
     }
     TestFalse(TEXT("a record without a vehicle level does not read"), FUCPrepared::Parse(TEXT("{\"scenario\": \"t\", \"definition\": \"{}\"}"), Back, Error));
 
@@ -647,15 +660,20 @@ bool FUCCargoFxMappingTest::RunTest(const FString&)
               FString(TEXT("Ship_Hit")));
     // The mapping a record keeps.
     FSCCargoFxMapping M;
-    M.BoxGroup = TEXT("metal");
-    M.Hit = E;
-    M.Contacts.Add(TEXT("CRUS_Starlifter_C2"), E);
-    M.Contacts.Add(TEXT("AsteroidETypeMineableRock"), FSCCargoFxMapping::FEffect());
+    FSCCargoFxMapping::FGroup& Metal = M.Groups.Add(TEXT("metal"));
+    Metal.Hit = E;
+    Metal.Contacts.Add(TEXT("CRUS_Starlifter_C2"), E);
+    Metal.Contacts.Add(TEXT("AsteroidETypeMineableRock"), FSCCargoFxMapping::FEffect());
+    M.Groups.Add(TEXT("plastic"));
     FSCCargoFxMapping Back;
-    TestTrue(TEXT("the mapping round-trips"), FSCCargoFxMapping::Parse(M.ToJson(), Back) && Back.BoxGroup == M.BoxGroup && Back.Hit.Reference == E.Reference &&
-                                                 Back.Hit.MaxScale == 2.f && Back.Contacts.Num() == 2 &&
-                                                 Back.Contacts[TEXT("CRUS_Starlifter_C2")].MinScale == 0.5f &&
-                                                 Back.Contacts[TEXT("AsteroidETypeMineableRock")].Reference.IsEmpty());
+    TestTrue(TEXT("the mapping reads"), FSCCargoFxMapping::Parse(M.ToJson(), Back));
+    const FSCCargoFxMapping::FGroup* Kept = Back.Groups.Find(TEXT("metal"));
+    TestTrue(TEXT("the mapping round-trips"), Back.Groups.Num() == 2 && Kept && Kept->Hit.Reference == E.Reference && Kept->Hit.MaxScale == 2.f &&
+                                                 Kept->Contacts.Num() == 2 && Kept->Contacts[TEXT("CRUS_Starlifter_C2")].MinScale == 0.5f &&
+                                                 Kept->Contacts[TEXT("AsteroidETypeMineableRock")].Reference.IsEmpty());
+    TestTrue(TEXT("... a surface with nothing to play"), Back.Groups.Contains(TEXT("plastic")) && Back.Groups[TEXT("plastic")].Hit.Reference.IsEmpty());
+    TestFalse(TEXT("a mapping without surfaces (record format 35) does not read"),
+              FSCCargoFxMapping::Parse(TEXT("{\"box_group\": \"metal\", \"hit\": {}, \"contacts\": {}}"), Back));
     return !HasAnyErrors();
 }
 

@@ -268,6 +268,7 @@ void USCCargoSubsystem::LoadFleet()
     }
     State->Scenario = MoveTemp(Fleet);
     State->bDefaultFleet = true;
+    State->ResetTractor();
     UE_LOG(LogSCCargo, Display, TEXT("CARGO_FLEET loaded=\"%s\" docks=%d (grids here: %d) drones=%d"), *File, State->Scenario.Docks.Num(), Here, Drones);
 }
 

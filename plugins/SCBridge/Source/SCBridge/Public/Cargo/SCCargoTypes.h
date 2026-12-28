@@ -62,6 +62,10 @@ struct SCBRIDGE_API FSCItemOccupancy
     UPROPERTY(BlueprintReadOnly) FString ItemType;
     UPROPERTY(BlueprintReadOnly) FString ItemSubType;
     UPROPERTY(BlueprintReadOnly) FString DisplayName;
+    /** `surface`: what the item's colliders are made of, as the material effects see it: the surface type and its fx group
+     *  (SurfaceTypes.xml; lower case). Empty when the package names none (no collider, no material). */
+    UPROPERTY(BlueprintReadOnly) FString SurfaceType;
+    UPROPERTY(BlueprintReadOnly) FString SurfaceGroup;
 };
 
 UENUM(BlueprintType)

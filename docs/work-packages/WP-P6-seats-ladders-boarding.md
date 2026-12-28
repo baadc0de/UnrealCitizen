@@ -87,6 +87,39 @@ too high for it. The player then stands on a walkable floor up to one step above
 (`FSCSeatRuntime::StandingPlace`, the span of the rules' `support_at`), and the motion is lifted by that much on its way.
 A Select or Deselect that is authored without a clip (the Gladius's Select) takes one tick.
 
+Each direction's `SeatSkipStates` value independently skips Deploy, Retract, both or neither
+(`StarCitizen.exe` 4.10.201.48085, `sub_14604be50`). The viewer keeps the entrance's body clip and linked gateways in
+a `SkipBoth` transition. An occupied seat is recovered through Select if its exit skipped Deploy. A blocked exit that
+deployed the seat first retracts it again.
+
+A linked gateway's opening dependency marks which direction makes its open task an entrance prerequisite:
+`Enter`, `Exit` or `Always` (`StarCitizen.exe` 4.10.201.48085, `sub_1458c2940`). The viewer waits for the
+authored opening delays and open animations before traversal in either direction, including for `Never`. It closes
+behind the player according to the authored close delays and ignore-close flags. In the client's task graph,
+synchronization limits the opening prerequisite to entry and a one-way sequencer drops the prerequisite that orders
+closing after traversal. The viewer reports those flags and non-`Never` closing dependencies by entrance and gateway
+when it refuses their routes.
+
+When Idle is authored only for the look layer, the viewer holds the final body pose of its Select clip. This applies to
+the Super Hornet Mk II's distinct pilot and co-pilot fragments and to seats sharing the turret control animation set.
+Where two routes share one interaction point, the prompt lists their authored choices in order and the wheel selects
+which one E uses.
+A route still needs a playable seated body pose (a body Idle or, for a look-only Idle, a playable Select).
+
+An item of type `TurretBase` or `UtilityTurret` with an authored seat and no flight capability is a Crew seat.
+It boards and leaves through its seat access and attachment. The seat grant carries no flight control.
+
+When the exit's capsule clips the ship's rim, the viewer can move the endpoint up to one capsule diameter toward the
+standing approach. The line from the exit centre to that spot must be clear. A separate blocking object still keeps
+the player seated. An interior gateway can also use its original standing approach when a shared exit clip puts
+the capsule into the ship and the approach still has room (the Vulture's side door).
+
+For a viewer check, launch with RPC and a named log, then run `viewer/scripts/rpc/seat-roundtrip.ps1 -Log <log>
+-Route <entrance> -Role <driver|crew> -Shots`. The script approaches the exported interaction point, presses E,
+checks the attachment and returns to a standing floor. Use `-FromCurrentPlace` to start on a known standing spot in a
+tight cabin. `sc.FP.Look` sets the seated view within the seat's limits for the cockpit capture. The body captures
+use the third-person view.
+
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
 starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.
@@ -109,6 +142,34 @@ The logs and state-polled drivers are local at `out/p6-research/`. Use `sc.Seat.
 `sc.Ladder.List`, `sc.Ladder.State` and `sc.FP.Where` to reproduce the transitions on a loaded ship.
 The live fixture runs used NullRHI. An independent visual check of the player's contact with individual rungs
 remains open.
+
+## Usables: sofas and beds (P6-4)
+
+What the game does (`StarCitizen.exe` 4.10.201.48085, `sub_1461ea4c0` and `sub_1461b4d10`), and the viewer with it:
+
+- The interaction point chooses the place (an alignment slot, `$anchor_*`), the slot's tags and the interaction's the
+  fragments. Of all options of the enter fragment the one is taken whose clip *starts* nearest to the player, measured in
+  space, with no regard to direction or name. The start is the anchor against the clip's whole motion.
+- A point's `radius` is measured from the eye to the place the view meets (`sub_145accda0`), not to the point: a chair's
+  point lies on the floor under it. The viewer also takes a point that is itself in reach (a bed's, with the view on its
+  middle).
+- `PositionAdjust` pulls the player to that start while the clip begins. From then on the clip's motion carries the body.
+- The C2's sofa has two places with five ways in each, of which three can be reached (it stands in a recess); its two beds
+  each offer Sit (`$anchor_sit_left`) and Lie Down (`$anchor_bed`). Sleep and Sit Up have no fragment of the player.
+
+Readings and decisions of the viewer (`FSCUsableRuntime`; behaviour in `viewer/README.md`):
+
+- The clips' ground lies 0.5 m below the anchor, which is 4 cm under the floor at the sofa and 3.6 cm above it at the bed:
+  the difference wears off on the way in and out.
+- The weapon is holstered as before a cockpit seat; the game refuses a carried rifle or a backpack.
+- A way out needs room to stand at its end. When none has it (the C2's desk chairs: their one way out leads under the desk),
+  the player gets up the way one sits down, that clip played backwards; without room there too, the player is put back where
+  they stood. The game does not test the way out of fixed furniture (`pl_usable.enableExitValidation` 1), and one that it
+  tests and finds blocked ends the use at once.
+- An interaction point that offers a place's way out (a bed's exit points also carry Sit and Sleep) is not offered to a
+  standing player.
+- Not here: Sleep, Sit Up and Log Out, moving along the sofa, changing idle poses, poses that follow the look, and the
+  grant for a place that others use too (persistent universe).
 
 ## Goal
 
@@ -270,11 +331,11 @@ The sofa (`Seat_Chair_Bench_2_CRUS_Starlifter_Sofa`, `0e9001ae-504c-4e37-a5b7-c0
 - `SActorUsableParams` `UsableArchetype.Seat`, alignment slot helper `$anchor_seat`, `fragmentTag standard+backrest+right`
   (`…left` for the second seat), `linkMode FeetLink`, `stance Seated`;
 - interaction points `$IP_enter`, `$IP_exit_left`, `$IP_exit_right` (and `_2`) with `Sit` / `Exit` "Get Up";
-- the player fragment is `usable` in `Animations/Mannequin/ADB/usable/usables.adb`: `standard+backrest+sit+enter` has three
-  options `use_sit050_ntrl_a_enter_{r1,b1,f2}_01` (right, back, front approach), `PositionAdjust` 0.7 s,
+- the player fragment is `usable` in `Animations/Mannequin/ADB/usable/usables.adb`: `standard+backrest+sit+enter` has five
+  options `use_sit050_ntrl_a_enter_{r1,b1,f2,l1,b3}_01` (from the right, behind, before, the left), `PositionAdjust` 0.7 s,
   `ColliderMode Disabled`; `standard+sit+exit` → `use_sit050_ntrl_a_exit_f2_01`.
 
-These come after the cockpit seats (P6-4). The booth and desk tables export no interaction points.
+These came after the cockpit seats (P6-4, "Usables" above). The booth and desk tables export no interaction points.
 
 ## 2. Findings: boarding a single-seat fighter (Drake Buccaneer)
 
@@ -667,10 +728,8 @@ RPC (WP-H1): `/wait until=seated|walking|climbing`; `seat` and `ladder` records 
   - closing after entry; the zero-G entrance listed but disabled (no zero-G in the viewer).
   - Done: from the hangar floor, "Enter Ship" opens the canopy, deploys the ladder, climbs in (3.97 s) and closes both;
     "Exit seat" reverses it and ends on the floor.
-- **P6-4 Usable seats.** The usable system (sofa, beds): `SActorUsableParams` alignment slots (`$anchor_*`,
-  `fragmentTag`, `linkMode`, `stance`), the `usable` fragment family, option choice by approach direction (`r1` / `b1` /
-  `f2`: pick the option whose clip start is nearest to the player; reading). Done: sit on and get up from the C2 sofa from
-  both enter points.
+- **P6-4 Usable seats** (done, see "Usables" above). The usable system (sofa, beds): `SActorUsableParams` alignment slots
+  (`$anchor_*`, `fragmentTag`, `linkMode`, `stance`), the `usable` fragment family, option choice by where the clip starts.
 - **P6-5 Family sweep.**
   - Other cockpit seats (Cutlass, Gladius, Avenger: `Canopy` path tags, `AEGS_Gladius_Seat` per-seat SubADB with
     `Exit+Canopy` overrides), turret seats (`trans_turret_*`);

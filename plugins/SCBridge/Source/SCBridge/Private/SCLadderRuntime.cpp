@@ -229,30 +229,15 @@ void FSCLadderRuntime::Recover(ASCFirstPersonCharacter& Character)
         Restore(Character);
         return;
     }
-    FTransform Safe = Character.LastSpawn;
+    TOptional<FTransform> Safe;
     if (Host.IsValid() && !Host->IsActorBeingDestroyed() && Host->LadderAnchors.IsValidIndex(Active))
         if (const USceneComponent* Anchor = Host->LadderAnchors[Active].Anchor.Get())
             Safe = ReturnToApproach * Anchor->GetComponentTransform();
 
-    auto Standing = [&](FTransform& At) {
-        FVector Centre;
-        bool bCrouched = false;
-        const FVector Feet = At.GetLocation() - FVector::UpVector * Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-        if (!Character.ResolveSpawn(Feet, Centre, bCrouched) || bCrouched) return false;
-        At.SetLocation(Centre);
-        return true;
-    };
-    bool bClear = Standing(Safe);
-    if (!bClear)
-    {
-        Safe = Character.LastSpawn;
-        bClear = Standing(Safe);
-    }
+    const bool bClear = Character.StandAgain(Safe);
     RemountDelay = Host.IsValid() && Host->LadderAnchors.IsValidIndex(Active)
         ? FMath::Max(Host->LadderAnchors[Active].Data.Bottom.RemountDelay, Host->LadderAnchors[Active].Data.Top.RemountDelay)
         : 0.f;
-    Character.SetActorTransform(Safe, false, nullptr, ETeleportType::TeleportPhysics);
-    if (!bClear) Character.SetActorEnableCollision(false);
     Restore(Character);
     if (!bClear) Character.ToggleNoclip();
 }

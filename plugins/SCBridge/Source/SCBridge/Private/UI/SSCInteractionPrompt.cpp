@@ -29,6 +29,9 @@ void SSCInteractionPrompt::Construct(const FArguments& Args)
 {
     Subsystem = Args._Subsystem;
     SetVisibility(EVisibility::HitTestInvisible);
+    // It paints what the character and the view are now. A game run paints only widgets that say they changed
+    // (Slate.EnableGlobalInvalidation, on by default since UE 6): this one is painted every frame.
+    ForceVolatile(true);
 }
 
 void SSCInteractionPrompt::Tick(const FGeometry& Geometry, double Time, float Delta)
@@ -100,6 +103,8 @@ int32 SSCInteractionPrompt::OnPaint(const FPaintArgs&, const FGeometry& G, const
     {
         if (!Projected.IsSet()) return Layer;
         A = Projected.GetValue();
+        if (P.bHoldInView)
+            A = FVector2f(FMath::Clamp(A.X, CalloutScreenInset, ViewSize.X - CalloutScreenInset), FMath::Clamp(A.Y, CalloutScreenInset, ViewSize.Y - CalloutScreenInset));
         if (A.X < 0 || A.Y < 0 || A.X > ViewSize.X || A.Y > ViewSize.Y) return Layer;
     }
     const float Side = A.X + LeaderRise + LeaderShelf + Size.X + CalloutScreenInset > ViewSize.X ? -1.f : 1.f;

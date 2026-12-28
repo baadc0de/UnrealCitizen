@@ -71,6 +71,7 @@ impl sc_options {
             }
         }
         let geometry = GlbOptions {
+            shader_graphs: false,
             lod: self.lod,
             mip: self.mip,
             materials: match self.material_mode {

@@ -290,6 +290,12 @@ int32 USCCargoSubsystem::RequestBoxPackage(const FString& Entity, FString& OutEr
     return E->State == FSCCargoBoxLibrary::EState::Ready ? 1 : 0;
 }
 
+int32 USCCargoSubsystem::RequestLooseBox(const FString& Entity, FString& OutError)
+{
+    const int32 Package = RequestBoxPackage(Entity, OutError);
+    return Package == 1 && State->AwaitsBoxEffects(State->Library.Find(Entity)->Occupancy.SurfaceGroup) ? 0 : Package;
+}
+
 TArray<int32> USCCargoSubsystem::AddBoxes(int32 GridId, const FString& Entity, int32 Count, FName Commodity, const FText& Label, FName Owner, FString& OutError)
 {
     TArray<int32> Ids;

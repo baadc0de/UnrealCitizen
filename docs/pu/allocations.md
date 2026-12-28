@@ -280,13 +280,13 @@ total, and are not asserted one by one.
 
 | Item | Value | Defined in | Owner, PR | Status |
 |---|---|---|---|---|
-| `FUCPrepared::RecordFormat` | 35 | `game/Source/UnrealCitizen/Public/UCScenario.h` | WP-F10 PR 1, #98 | Merged |
-| `FUCPrepared::StampFormat` | 50 | `UCScenario.h` | the level stamp (its history is the constant's comment) | Merged |
-| `CACHE_FORMAT_VERSION` | 55 | `crates/scviewer-core/src/cache.rs` | viewer | Merged |
+| `FUCPrepared::RecordFormat` | 36 | `game/Source/UnrealCitizen/Public/UCScenario.h` | WP-F10 PR 1, #98; 36: WP-K4 | Merged |
+| `FUCPrepared::StampFormat` | 60 | `UCScenario.h` | the level stamp (its history is the constant's comment) | Merged |
+| `CACHE_FORMAT_VERSION` | 60 | `crates/scviewer-core/src/cache.rs` | viewer | Merged |
 | `CATALOGUE_VERSION` | 2 | `crates/scviewer-core/src/catalogue.rs` | viewer | Merged |
 | Contact gate script | `contact-gate-v1` | `crates/uc-conformance/src/gate.rs` | WP-N6b, #85 | Merged |
 
-`RecordFormat` stayed 35 while the record gained `terrain_level` (#99), the actor pack and an always-present bundle
+`RecordFormat` stayed 35 (36 since WP-K4) while the record gained `terrain_level` (#99), the actor pack and an always-present bundle
 (#106) and `player_start` (#107); the rule from here on, accepted by the owner on 2026-12-04, is `WP-F10-scenario.md` §3 "When `RecordFormat`
 moves".
 

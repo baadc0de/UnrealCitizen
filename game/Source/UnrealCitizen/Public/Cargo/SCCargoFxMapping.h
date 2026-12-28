@@ -1,6 +1,7 @@
 // WP-O1-4b-3b: the cargo effects a prepared scenario keeps. The tractor's hit and a box's contact with a ship are
-// MaterialEffects custom effects: MaterialEffects.xml names the FXLib entry for the boxes' surface group, the entry
-// (sc_material_effect) its particle effect and scale range, and a ship's record its custom effect
+// MaterialEffects custom effects: MaterialEffects.xml names the FXLib entry for the box's surface group (what its colliders
+// are made of, FSCItemOccupancy::SurfaceGroup), the entry (sc_material_effect) its particle effect and scale range, and a
+// ship's record its custom effect
 // (CollisionMFXEntityParams.customEffect). The prep step resolves them once from the archive; a run plays them
 // (FSCCargoFx::StartPrepared) without asking it. The pure steps are shared with FSCCargoFx's run-time resolution.
 #pragma once
@@ -18,19 +19,23 @@ struct UNREALCITIZEN_API FSCCargoFxMapping
         FString Reference;
         float MinScale = 1, MaxScale = 1;
     };
-    /** The boxes' surface group it was resolved for (Config/FX/effects.json "runtime"): another one makes it stale. */
-    FString BoxGroup;
-    /** The tractor's hit on a box. */
-    FEffect Hit;
-    /** Ship or obstacle entity -> a box hitting it (Reference empty: it has none). */
-    TMap<FString, FEffect> Contacts;
+    /** What a box of one surface group plays. */
+    struct FGroup
+    {
+        /** The tractor's hit on it. */
+        FEffect Hit;
+        /** Ship or obstacle entity -> the box hitting it (Reference empty: it has none). */
+        TMap<FString, FEffect> Contacts;
+    };
+    /** By surface group: those of the setup's boxes. */
+    TMap<FString, FGroup> Groups;
 
     FString ToJson() const;
     static bool Parse(const FString& Json, FSCCargoFxMapping& Out);
-    /** At prep (a commandlet: blocks, pumping the game thread for the client's answers): the hit of Drone and the contacts
-     *  of Entities. False with Error when MaterialEffects.xml cannot be read. */
-    static bool Resolve(ISCArchive& Client, const FSCCargoDroneDefinition& Drone, const TArray<FString>& Entities, FSCCargoFxMapping& Out,
-                        FString& Error);
+    /** At prep (a commandlet: blocks, pumping the game thread for the client's answers): for each of BoxGroups the hit of
+     *  Drone and the contacts of Entities. False with Error when a read fails. */
+    static bool Resolve(ISCArchive& Client, const FSCCargoDroneDefinition& Drone, const TArray<FString>& Entities, const TArray<FString>& BoxGroups,
+                        FSCCargoFxMapping& Out, FString& Error);
 
     // The pure steps (shared with FSCCargoFx).
     /** MaterialEffects.xml's CustomEffects: custom effect -> surface group -> `<FXLib>:<effect>` (lower-case keys). */

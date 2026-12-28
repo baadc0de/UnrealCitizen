@@ -114,7 +114,7 @@ python3 -I crates/scbridge-ffi/ctest/test_verify.py
 ```
 
 Independent uncached exports are byte-identical, including generated UI
-provenance. Upstream schema-v2 `.export_stamp.json` derives from archive build id,
+provenance. Upstream schema-v2 `.export_stamp.json` sits beside `scene.json` and derives from archive build id,
 exporter source identity/version, entity, options and generated file hashes. The
 C test also loads the extracted package with Blender's actual `PackageBundle`
 reader. No byte-comparison exception or stamp rewrite is used.

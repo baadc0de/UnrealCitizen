@@ -8,6 +8,7 @@
 #include "SCPlayerKit.h"
 #include "SCSeatRuntime.h"
 #include "SCLadderRuntime.h"
+#include "SCUsableRuntime.h"
 #include "SCViewerSubsystem.h"
 #include "SCViewerShell.h"
 #include "Camera/CameraComponent.h"
@@ -153,6 +154,7 @@ void ASCFirstPersonCharacter::Look(FVector2D Pixels)
     }
     if (Seats && Seats->ApplyLook(*this, Pixels)) return;
     if (Ladder && Ladder->ApplyLook(*this, Pixels)) return;
+    if (Usables && Usables->ApplyLook(*this, Pixels)) return;
     if (Controller)
     {
         FRotator View = Controller->GetControlRotation();
@@ -171,9 +173,13 @@ void ASCFirstPersonCharacter::AddViewKick(float PitchDegrees, float YawDegrees)
 }
 void ASCFirstPersonCharacter::SetVehicleRelativeView(float Yaw, float Pitch)
 {
-    if (TraversalOwnsMovement()) return;
     const FQuat Base = Vehicle ? Vehicle->GetActorQuat() : FQuat::Identity;
     const FRotator View = (Base * FRotator(FMath::Clamp(Pitch, -89.f, 89.f), Yaw, 0).Quaternion()).Rotator();
+    if (TraversalOwnsMovement())
+    {
+        if (Seats) Seats->SetSeatedView(*this, View);
+        return;
+    }
     if (Controller) Controller->SetControlRotation(View);
     SetActorRotation(FRotator(0, View.Yaw, 0));
 }
@@ -203,7 +209,8 @@ void ASCFirstPersonCharacter::Tick(float DeltaSeconds)
         HoldSeconds -= DeltaSeconds;
         if (HoldSeconds <= 0) { HoldSeconds = 0; ApplyHeldInput(); }
     }
-    if ((!Seats || !Seats->IsActive()) && Ladder) Ladder->Tick(*this, DeltaSeconds);
+    if (Usables) Usables->Tick(*this, DeltaSeconds);
+    if ((!Seats || !Seats->IsActive()) && (!Usables || !Usables->IsActive()) && Ladder) Ladder->Tick(*this, DeltaSeconds);
     if (!Vehicle || Vehicle->IsActorBeingDestroyed()) { ClearInput(); return; }
     Vehicle->UpdateDoorSensors(GetActorLocation(), GetWorld()->GetTimeSeconds()); // the game's door proximity sensors
     if (!TraversalOwnsMovement())
@@ -575,10 +582,12 @@ bool ASCFirstPersonCharacter::Explore(ASCVehicle* InVehicle)
 {
     if (Seats) Seats->Stop(*this);
     if (Ladder) Ladder->Stop(*this);
+    if (Usables) Usables->Stop(*this);
     Vehicle = InVehicle;
     if (!Vehicle || !Vehicle->bCollisionReady) return false;
     if (!Seats) Seats = MakePimpl<FSCSeatRuntime>();
     if (!Ladder) Ladder = MakePimpl<FSCLadderRuntime>();
+    if (!Usables) Usables = MakePimpl<FSCUsableRuntime>();
     Seats->Setup(*Vehicle);
     // A moving carriage (WP-P5) moves before the character follows its movement base in the same frame, and the movement
     // runs after the character's own tick (C2 fixes: this frame's input and move-ignore list, e.g. what a ridden leg
@@ -614,12 +623,36 @@ FVector ASCFirstPersonCharacter::InteractionOrigin() const
 }
 bool ASCFirstPersonCharacter::TraversalOwnsMovement() const
 {
-    return (Seats && Seats->OwnsMovement()) || (Ladder && Ladder->OwnsMovement());
+    return (Seats && Seats->OwnsMovement()) || (Ladder && Ladder->OwnsMovement()) || (Usables && Usables->OwnsMovement());
 }
 
 FString ASCFirstPersonCharacter::LadderStatus() const
 {
     return Ladder ? Ladder->State() : TEXT("LADDER_STATUS state=walking index=-1");
+}
+FString ASCFirstPersonCharacter::UsableStatus() const { return Usables ? Usables->State() : TEXT("USABLE_STATE state=walking"); }
+bool ASCFirstPersonCharacter::UseUsable(FName Interaction)
+{
+    return Usables && !bMenuOpen && !bTeleportMenuOpen && !(Seats && Seats->IsActive()) && !(Ladder && Ladder->OwnsMovement()) && Usables->Interact(*this, Interaction);
+}
+bool ASCFirstPersonCharacter::StandAgain(const TOptional<FTransform>& Back)
+{
+    const FVector ToFeet = FVector::UpVector * GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    FTransform At = LastSpawn;
+    bool bStands = false;
+    for (const FTransform& Try : {Back.Get(LastSpawn), LastSpawn})
+    {
+        FVector Centre;
+        bool bCrouched = false;
+        if (!ResolveSpawn(Try.GetLocation() - ToFeet, Centre, bCrouched) || bCrouched) continue;
+        At = Try;
+        At.SetLocation(Centre);
+        bStands = true;
+        break;
+    }
+    SetActorTransform(At, false, nullptr, ETeleportType::TeleportPhysics);
+    if (!bStands) SetActorEnableCollision(false);
+    return bStands;
 }
 
 ESCSeatRole ASCFirstPersonCharacter::GetOccupiedSeatRole() const
@@ -646,6 +679,7 @@ bool ASCFirstPersonCharacter::Interact()
     if (bMenuOpen || bTeleportMenuOpen) return false;
     if (Seats && Seats->IsActive()) return Seats->Interact(*this);
     if (Ladder && Ladder->OwnsMovement()) return Ladder->Interact(*this);
+    if (Usables && Usables->IsActive()) return Usables->Interact(*this);
     // The application's kinds first (SCViewerShell; UnrealCitizen: the garage kiosk), then the shared ones.
     for (const TSharedRef<ISCInteractionProvider>& Provider : SCViewerShell::Interactions())
         if (Provider->Interact(*this, InteractionOrigin(), GetViewRotation().Vector(), InteractReach, GetPrompt().Selected)) return true;
@@ -664,31 +698,32 @@ bool ASCFirstPersonCharacter::Interact()
         }
         return Vehicle->PressFloorPanel(AimedFloorPanel, AimedFloorOption) > 0;
     }
-    if (const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this))
-    {
-        const FName Interaction = Vehicle->LiftPanelPressInteraction(*Panel);
-        if (Interaction.IsNone())
+    auto Press = [this](const ASCVehicle::FLiftPanel& Panel) {
+        const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(Panel); // the prompt lists them in this order
+        if (!Offers.IsValidIndex(Prompt.Selected))
         {
             UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s option=none handled=0 (a floor-select panel: the crosshair is off its face's rows)"),
-                   *Panel->EntityId);
+                   *Panel.EntityId);
             return false;
         }
-        const int32 Handled = Vehicle->SendInteractionIn(Panel->Interior, Panel->EntityId, Interaction);
-        UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s label=\"%s\" interaction=\"%s\" handled=%d"), *Panel->EntityId, *Panel->Label,
-               *Interaction.ToString(), Handled);
+        const FName Interaction = Offers[Prompt.Selected].Name;
+        const FString Refusal = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Interaction); // greyed in the prompt
+        const int32 Handled = Refusal.IsEmpty() ? Vehicle->SendInteractionIn(Panel.Interior, Panel.EntityId, Interaction) : 0;
+        UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s label=\"%s\" interaction=\"%s\" handled=%d refused=\"%s\""), *Panel.EntityId, *Panel.Label,
+               *Interaction.ToString(), Handled, *Refusal);
         return Handled > 0;
-    }
+    };
+    if (const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this)) return Press(*Panel);
     if (Seats && Seats->Interact(*this)) return true;
     if (Ladder && Ladder->Interact(*this)) return true;
-    // WP-I1-4: a usable (a bed, a sofa) offers the interactions that start a use; the wheel picked one. The viewer does not
-    // perform uses yet (WP-P6-4): the choice is logged and the popout says so.
-    if (const FSCUsableTarget* Usable = AimedUsable())
+    // WP-I1-4, WP-P6-4: a usable (a bed, a sofa) offers the interactions that start a use; the wheel picked one.
+    int32 Point = INDEX_NONE;
+    if (const FSCUsableTarget* Usable = AimedUsable(&Point))
     {
-        const FSCPromptOption* Chosen = Prompt.Key.StartsWith(TEXT("usable:")) ? Prompt.SelectedOption() : nullptr;
-        UE_LOG(LogTemp, Display, TEXT("FP_USABLE entity=%s label=\"%s\" interaction=\"%s\" performed=0 (usables are WP-P6-4)"), *Usable->EntityId,
-               *Usable->Label, Chosen ? *Chosen->Label : TEXT(""));
-        return false;
+        const TArray<FSCPointInteraction>& Options = Usable->Points[Point].Options; // the prompt lists them in this order
+        return Usables && Options.IsValidIndex(Prompt.Selected) && Usables->Interact(*this, Options[Prompt.Selected].Name);
     }
+    if (const FSCLiftPoint* Call = AimedLiftPoint()) return Press(Call->Panel);
     // The door interaction (a pad, the rig under the crosshair, or the nearest driven joint), logged with how it was found.
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, &Pick);
@@ -712,15 +747,18 @@ bool ASCFirstPersonCharacter::FocusedPanel(FString& EntityId, FName& Choice) con
         return true;
     }
     const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this);
+    if (const FSCLiftPoint* Call = Panel ? nullptr : AimedLiftPoint()) Panel = &Call->Panel;
     if (!Panel || Panel->Choices.IsEmpty()) return false;
     EntityId = Panel->EntityId;
-    Choice = Vehicle->LiftPanelPressInteraction(*Panel);
+    const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(*Panel);
+    Choice = Offers.IsValidIndex(Prompt.Selected) ? Offers[Prompt.Selected].Name : NAME_None;
     return true;
 }
 void ASCFirstPersonCharacter::EndPlay(const EEndPlayReason::Type Reason)
 {
     if (Seats) Seats->Teardown(*this); // WP-N5b: the character goes: it stands up now, the seat is released by its handle
     if (Ladder) Ladder->Stop(*this);
+    if (Usables) Usables->Stop(*this);
     // The highlight lives on the vehicle: leaving first person must not leave a row lit with no crosshair on it.
     if (Vehicle && Vehicle->FloorPanels.IsValidIndex(AimedFloorPanel))
     {
@@ -941,12 +979,20 @@ void ASCFirstPersonCharacter::ApplyHeldInput()
 bool ASCFirstPersonCharacter::HandleAction(ESCFirstPersonAction Action, bool bDown)
 {
     using A = ESCFirstPersonAction;
-    if (Seats && Seats->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
+    // A menu can be opened by its button in a seat, on a ladder and at rest too: there its keys close it as elsewhere.
+    const bool bClosesMenu = (bMenuOpen && (Action == A::Menu || Action == A::Close)) || (bTeleportMenuOpen && (Action == A::Teleport || Action == A::Close));
+    if (!bClosesMenu && Seats && Seats->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
         return true;
-    if (Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back &&
+    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back &&
         Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
     {
         if (!bDown && Held.Remove(Action) && HoldSeconds <= 0) ApplyHeldInput();
+        return true;
+    }
+    if (!bClosesMenu && Usables && Usables->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
+    {
+        const bool bMoves = Action == A::Forward || Action == A::Back || Action == A::Left || Action == A::Right;
+        if (bDown && bMoves && !bMenuOpen && !bTeleportMenuOpen) Usables->Move(*this);
         return true;
     }
     // The open teleport menu takes W / S as Up / Down (a press moves the selection; nothing is held, so closing the menu
@@ -1033,7 +1079,8 @@ void ASCFirstPersonCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
 {
     // What Interact() acts on, in its order: a seat in use, the ladder climbed, the application's kinds (SCViewerShell;
-    // UnrealCitizen: the garage kiosk), a drawn panel's row, a lift panel, a seat access, a usable, a door. Labels are the data's (display names, the door's verb and name).
+    // UnrealCitizen: the garage kiosk), a drawn panel's row, a lift panel, a seat access, a usable, a lift's call
+    // button without a mesh, a door. Labels are the data's (display names, the door's verb and name).
     FSCInteractionPrompt P;
     if (!Vehicle || bMenuOpen || bTeleportMenuOpen) return P;
     auto Add = [&P](const FString& Label, bool bAvailable = true, const FString& Note = FString()) { P.Options.Add({Label, bAvailable, Note}); };
@@ -1046,7 +1093,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Seats && Seats->IsActive())
     {
         P.Key = TEXT("seat:active");
-        AddSeat(Seats->Prompt(*this));
+        AddSeat(Seats->Prompt());
         return P;
     }
     if (Ladder && Ladder->OwnsMovement())
@@ -1054,6 +1101,12 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
         P.Key = TEXT("ladder:active");
         Add(TEXT("Return to approach"));
         P.Hint = TEXT("W / S: Climb");
+        return P;
+    }
+    if (Usables && Usables->IsActive())
+    {
+        P.Key = TEXT("usable:active");
+        if (const FString Leave = Usables->Prompt(); !Leave.IsEmpty()) Add(Leave);
         return P;
     }
     // Pinned in the world from here on (a seat in use and a ladder climbed have no thing to point at): where the view
@@ -1066,29 +1119,34 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
         const FSCFloorPanel& Panel = Vehicle->FloorPanels[AimedFloorPanel];
         if (!Panel.Layout.Options.IsValidIndex(AimedFloorOption)) return P; // on the face, off its rows: E does nothing
         P.Key = FString::Printf(TEXT("panel:%s:%d"), *Panel.EntityId, AimedFloorOption);
-        Add(Panel.Layout.Options[AimedFloorOption].Label);
+        const FSCFloorPanelOption& Option = Panel.Layout.Options[AimedFloorOption];
+        const FString Why = Panel.Kind == ESCPanelKind::Buttons ? FString() : Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Option.Interaction);
+        Add(Option.Label, Why.IsEmpty(), Why);
         FVector Row;
         Pin(Vehicle->FloorPanelWorldPoint(AimedFloorPanel, AimedFloorOption, Row) ? Row : AimPoint(InteractReach));
         return P;
     }
+    auto Offer = [&](const ASCVehicle::FLiftPanel& Panel, const FString& Key, const FVector& Where) {
+        const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(Panel);
+        if (Offers.IsEmpty()) return;
+        P.Key = TEXT("lift:") + Key;
+        for (const FSCPointInteraction& C : Offers)
+        {
+            const FString Why = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, C.Name);
+            Add(C.DisplayName.IsEmpty() ? C.Name.ToString() : C.DisplayName, Why.IsEmpty(), Why);
+        }
+        Pin(Where);
+    };
     if (const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(Eye, View, InteractReach, this))
     {
-        const FName Interaction = Vehicle->LiftPanelPressInteraction(*Panel);
-        const FSCPointInteraction* C = Panel->Choices.FindByPredicate([&](const FSCPointInteraction& X) { return X.Name == Interaction; });
-        if (!C) return P;
-        P.Key = TEXT("lift:") + Panel->EntityId;
-        Add(C->DisplayName.IsEmpty() ? C->Name.ToString() : C->DisplayName);
+        Offer(*Panel, Panel->EntityId, AimPoint(InteractReach));
+        return P;
+    }
+    if (Seats && Seats->BuildAccessPrompt(*this, P))
+    {
         Pin(AimPoint(InteractReach));
         return P;
     }
-    if (Seats)
-        if (const FString Line = Seats->Prompt(*this); !Line.IsEmpty())
-        {
-            P.Key = TEXT("seat:") + Line;
-            AddSeat(Line);
-            Pin(AimPoint(InteractReach));
-            return P;
-        }
     // A ladder E would mount (a ladder has no prompt of its own in the data; the action is the viewer's word for it).
     if (Ladder && Ladder->CanMount(*this))
     {
@@ -1104,7 +1162,19 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
         Pin(Where);
         P.Key = FString::Printf(TEXT("usable:%s:%d"), *Usable->EntityId, Point);
         for (const FSCPointInteraction& I : Usable->Points[Point].Options)
-            Add(I.DisplayName.IsEmpty() ? I.Name.ToString() : I.DisplayName, false, TEXT("not in the viewer yet"));
+        {
+            const FString Why = FSCUsableRuntime::Refusal(*this, *Usable, Point, I.Name);
+            Add(I.DisplayName.IsEmpty() ? I.Name.ToString() : I.DisplayName, Why.IsEmpty(), Why);
+        }
+        return P;
+    }
+    if (const FSCLiftPoint* Call = AimedLiftPoint())
+    {
+        // One button can be at several places (the Reclaimer's at three), each with its own popout; and it is used from where
+        // it is out of view, over the player's head.
+        const int32 Place = int32(Call - Vehicle->LiftPoints.GetData());
+        Offer(Call->Panel, FString::Printf(TEXT("%s:%d"), *Call->Panel.EntityId, Place), Vehicle->GetActorTransform().TransformPosition(Call->Local));
+        P.bHoldInView = true;
         return P;
     }
     FSCInteractionPick Pick;
@@ -1162,6 +1232,10 @@ const FSCUsableTarget* ASCFirstPersonCharacter::AimedUsable(int32* OutPoint, con
         }
     return nullptr;
 }
+const FSCLiftPoint* ASCFirstPersonCharacter::AimedLiftPoint() const
+{
+    return Vehicle ? Vehicle->FindLiftPoint(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, Body ? Body->GetKit() : nullptr) : nullptr;
+}
 void ASCFirstPersonCharacter::UpdatePanelHover()
 {
     // The ship's panels and the hangar's: the one under the crosshair shows its hover render, the others rest.
@@ -1193,6 +1267,7 @@ FString ASCFirstPersonCharacter::HUDText() const
         : Vehicle->bCollisionReady ? TEXT("") : TEXT("Preparing collision…");
     const TCHAR* Mode = Ladder && Ladder->OwnsMovement() ? TEXT("On ladder")
         : Seats && Seats->OwnsMovement() ? (GetOccupiedSeatRole() == ESCSeatRole::Unknown ? TEXT("Seat transition") : TEXT("Seated"))
+        : Usables && Usables->OwnsMovement() ? TEXT("At rest")
         : bNoclip ? TEXT("Noclip") : bIsCrouched ? TEXT("Crouched") : bRunning ? TEXT("Running") : TEXT("Walking");
     const FString Player = Body->HasBody() ? Body->HUDLine() : BodyStatus;
     TArray<FString> Lines;

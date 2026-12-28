@@ -97,7 +97,8 @@ Data/**/*.png                                      # textures the DDS contract c
 | MeshDecal with `%DIFFUSE_MAP` colour sheet (`color_sheet`) | masked/blended colour from the sheet where alpha × `DecalAlphaMultiplier` × `DecalDiffuseOpacity` > 0 |
 | MeshDecal with `%STENCIL_MAP` + `$TintPaletteDecal` (`stencil_palette`) | colour from the palette `decal` red/green/blue channels selected by the stencil texture, `StencilDiffuseColor*`, `StencilOpacity` |
 | HardSurface with `%STENCIL_MAP` (camo liveries) | stencilLib non-sticker tint of the Primary albedo after its primer, before the wear blend: `TexSlot7` (three distance fields) at (`UseUV2ForStencil` ? UV1 : UV0) × `StencilTiling`, anti-aliased by `fwidth`, channel priority R over G over B, × `StencilOpacity`; colours by `StencilTintOverride` = 2 (or `$TintPaletteDecal`): palette decal red/green/blue, = 1: palette primary/secondary/tertiary, else `StencilDiffuseColor*`. The breakup texture (TexSlot8, role `breakup`) is not drawn and is taken as neutral (`viewer/verification/PAINT-1.md`) |
-| Illum with CryEngine forward flag (`MtlFlags & 0x8000`) | diffuse alpha is coverage (masked), from `alpha_config.forward_rendering`; `alpha_config.two_sided` (`MtlFlags & 0x2`) picks the two-sided material |
+| Illum with CryEngine forward flag (`MtlFlags & 0x8000`) | diffuse alpha is coverage (masked), from the authored `MtlFlags` (from `alpha_config.forward_rendering` in exports before cache format 57); `alpha_config.two_sided` (`MtlFlags & 0x2`) picks the two-sided material |
+| A material without an authored `Opacity` | `alpha_config.opacity` is the engine's value, 0. It counts only where the material's pass blends by it, which `alpha_config.pass_opacity` says: an Illum surface is hidden (`invis`), a DisplayScreen, HardSurface or MeshDecal one is drawn |
 | GlassPBR | translucent clear dielectric (F0 = `Specular.r`); colour only as absorption: `Diffuse`, moved to the palette `glass` channel by `GlassTintStrength` under `%USE_TINT_PALETTE`, × vertex colour / tint map; maps at `baseUV × GlassTiling` (v × `GlassVStretch`); `Opacity` unused; `EmissiveOpacity` not mapped (`viewer/verification/WP-U3b.md` §14); `RefractionDist` limits the refraction look (§14.10). `%DECAL` is a sheet on the pane (TexSlot13, `decal_sheet`): the material stays glass, the sheet is not drawn and is reported |
 | Vehicle `MultiLight` port lights (`lights[]` from WP-R5) and `interiors[].lights` | Same authored mapping as above. Always use authored `defaultState`, even intensity 0; only an absent default permits the first positive auxiliary → emergency → cinematic fallback. Preserve all states for the UI. |
 
@@ -261,9 +262,19 @@ Contract and known gaps:
 
 Instance palette (2026-11-10): UE resolves an instance's tint palette as the first id that
 `palettes.json` carries of: the instance's `palette_id`; its interior container's `palette_id`;
-the material sidecar's authored `DefaultPalette` (`palette/<lower-case record file name>`); the
+the material sidecar's authored `DefaultPalette` (`palette/<lower-case record file name>`, without `.xml`); the
 palette of the entity the instance is attached to. With no resolvable candidate the authored id
 is kept and the material is untinted. No package or ABI change (`WP-U3b.md` §14.2).
+
+A ship's attached parts (2026-12-28): the part's own record says whether it wears the ship's look
+(`SGeometryResourceParams.rootOverridePaint`). The exporter applies that: such a part has the ship's
+palette, and the ship's material file where the ship's record names one, and `follows_root_look`; any
+other part has its own palette or none, which leaves its material file's `DefaultPalette`. A paint
+(`FSCSceneManifest::PaintTarget`) changes the ship, the parts with `follows_root_look`, and a part whose
+own record has a look for that paint (`paint_looks[]`, which wins; without a palette of its own or of its
+material file it has the game's, `palette/default`). Every other part and the interiors keep their look. The
+engine glow, which `controls.engine_glow` names on the parts' own material files, is on the same slot of a
+paint's file, and a slot that any paint draws translucent is split from the Nanite mesh. Contract: `decomposed-export-contract.md`, "Material Sidecars".
 
 Child controllers use scoped clip IDs and fragment animation references; raw
 interior geometry can acquire a controller through an unambiguous exact DataCore

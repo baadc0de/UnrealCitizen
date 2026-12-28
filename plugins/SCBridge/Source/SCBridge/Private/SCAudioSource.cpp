@@ -2,6 +2,7 @@
 // scbridge (crates/scbridge-ffi/src/audio.rs) implemented first; both sources decode one pass sequentially and seek.
 #include "SCAudioSource.h"
 #include "Audio.h"
+#include "Audio/AudioSpeakers.h"
 #include "Sound/SoundWave.h"
 PRAGMA_DISABLE_INTERNAL_WARNINGS
 #include "Sound/SoundWaveProxyPlayer.h"
@@ -248,17 +249,58 @@ T* WaveProperty(USoundWave* Wave, const TCHAR* Name)
 
 /** Bink Audio quality of the prepared media: they are already lossy (Vorbis), so a high one. */
 constexpr int32 MediaQuality = 80;
+
+/** The speakers the Channels (more than two) of a surround wave's source are filed under. UE cooks the speakers it finds
+ *  in their own order, so ascending ones keep the media's channel order. Empty for a count that does not work: UE has no
+ *  layout for three and five, and its Bink decoder takes the last stream of an odd count for a pair and asserts. */
+TArray<int32> SourceSpeakers(int32 Channels)
+{
+    if (Channels == 4) return {SPEAKER_FrontLeft, SPEAKER_FrontRight, SPEAKER_LeftSurround, SPEAKER_RightSurround};
+    TArray<int32> Out;
+    if (Channels == 6 || Channels == 8)
+        for (int32 C = 0; C < Channels; ++C) Out.Add(C);
+    return Out;
+}
 } // namespace
+
+bool CanFillSoundWave(int32 Channels)
+{
+    return Channels == 1 || Channels == 2 || !SourceSpeakers(Channels).IsEmpty();
+}
 
 void FillSoundWave(USoundWave* Wave, const float* Decoded, int64 DecodedFrames, int32 Channels, int32 Rate, uint64 Frames, uint64 LoopStart,
                    uint64 LoopEnd)
 {
+    check(CanFillSoundWave(Channels));
     const int64 Padded = DecodedFrames + PadFrames;
-    TArray<int16> Pcm;
-    Pcm.SetNumZeroed(Padded * Channels);
-    for (int64 I = 0; I < DecodedFrames * Channels; ++I) Pcm[I] = int16(FMath::Clamp(FMath::RoundToInt32(Decoded[I] * 32767.f), -32768, 32767));
+    // One wave file of the interleaved channels First .. First + Count - 1.
+    auto WaveFile = [&](int32 First, int32 Count, TArray<uint8>& Out) {
+        TArray<int16> Pcm;
+        Pcm.SetNumZeroed(Padded * Count);
+        for (int64 F = 0; F < DecodedFrames; ++F)
+            for (int32 C = 0; C < Count; ++C)
+                Pcm[F * Count + C] = int16(FMath::Clamp(FMath::RoundToInt32(Decoded[F * Channels + First + C] * 32767.f), -32768, 32767));
+        SerializeWaveFile(Out, reinterpret_cast<const uint8*>(Pcm.GetData()), int32(Pcm.Num() * sizeof(int16)), Count, Rate);
+    };
     TArray<uint8> Wav;
-    SerializeWaveFile(Wav, reinterpret_cast<const uint8*>(Pcm.GetData()), int32(Pcm.Num() * sizeof(int16)), Channels, Rate);
+    Wave->ChannelOffsets.Reset();
+    Wave->ChannelSizes.Reset();
+    if (Channels <= 2) WaveFile(0, Channels, Wav);
+    else
+    {
+        // A surround wave's source is one mono wave file per speaker, one after the other.
+        Wave->ChannelOffsets.SetNumZeroed(SPEAKER_Count);
+        Wave->ChannelSizes.SetNumZeroed(SPEAKER_Count);
+        const TArray<int32> Speakers = SourceSpeakers(Channels);
+        for (int32 C = 0; C < Channels; ++C)
+        {
+            TArray<uint8> Mono;
+            WaveFile(C, 1, Mono);
+            Wave->ChannelOffsets[Speakers[C]] = Wav.Num();
+            Wave->ChannelSizes[Speakers[C]] = Mono.Num();
+            Wav.Append(Mono);
+        }
+    }
     Wave->RawData.UpdatePayload(FSharedBuffer::Clone(Wav.GetData(), Wav.Num()));
     Wave->SetImportedSampleRate(Rate);
     Wave->SetSampleRate(Rate);

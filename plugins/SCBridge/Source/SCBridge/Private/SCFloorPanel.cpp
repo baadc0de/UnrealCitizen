@@ -421,13 +421,64 @@ TArray<FSCFloorPanelOption> ASCVehicle::FloorPanelOptions(const FLiftPanel& Pane
     return Options;
 }
 
-FName ASCVehicle::LiftPanelPressInteraction(const FLiftPanel& Panel) const
+TArray<FSCPointInteraction> ASCVehicle::LiftPanelCalls(const FLiftPanel& Panel) const
+{
+    return Panel.Choices.FilterByPredicate([&](const FSCPointInteraction& C) {
+        return Interactions.Route(Panel.Interior, Panel.EntityId, C.Name).ContainsByPredicate([&](const FSCInteractionNetwork::FDelivery& D) {
+            const FSCInteractionNetwork::FEndpoint* T = Interactions.Find(Panel.Interior, D.Target);
+            return T && Lifts.IsValidIndex(T->LiftOfNode);
+        });
+    });
+}
+
+TArray<FSCPointInteraction> ASCVehicle::LiftPanelOffers(const FLiftPanel& Panel) const
 {
     int32 Lift;
     bool bSeveral = false;
-    if (Panel.Choices.IsEmpty() || !FloorPanelOptions(Panel, Lift, &bSeveral).IsEmpty() || bSeveral) return NAME_None;
-    const FSCPointInteraction* Primary = Panel.Choices.FindByPredicate([](const FSCPointInteraction& C) { return C.bPrimary; });
-    return (Primary ? *Primary : Panel.Choices[0]).Name;
+    const TArray<FSCFloorPanelOption> Floors = FloorPanelOptions(Panel, Lift, &bSeveral);
+    if (Panel.Choices.IsEmpty() || bSeveral) return {};
+    if (Floors.IsEmpty())
+    {
+        const FSCPointInteraction* Primary = Panel.Choices.FindByPredicate([](const FSCPointInteraction& C) { return C.bPrimary; });
+        return {Primary ? *Primary : Panel.Choices[0]};
+    }
+    if (FloorPanels.ContainsByPredicate([&](const FSCFloorPanel& P) { return P.Interior == Panel.Interior && P.EntityId == Panel.EntityId; })) return {};
+    // A call button can send the lift to a floor as well (the Corsair's outer ones, "Use"): the call first, then the floor by
+    // its stop's name.
+    TArray<FSCPointInteraction> Out = LiftPanelCalls(Panel);
+    const bool bCall = !Out.IsEmpty();
+    for (const FSCFloorPanelOption& Floor : Floors)
+    {
+        FSCPointInteraction& Offer = Out.AddDefaulted_GetRef();
+        Offer.Name = Floor.Interaction;
+        Offer.DisplayName = bCall ? Lifts[Lift]->Stops[Floor.Stop].Name : Floor.Label;
+    }
+    return Out;
+}
+
+FString ASCVehicle::LiftOfferRefusal(int32 Interior, const FString& EntityId, FName Interaction)
+{
+    const TArray<FSCInteractionNetwork::FDelivery> Deliveries = Interactions.Route(Interior, EntityId, Interaction);
+    for (const FSCInteractionNetwork::FDelivery& D : Deliveries)
+    {
+        const FSCInteractionNetwork::FEndpoint* T = Interactions.Find(Interior, D.Target);
+        int32 Stop = T ? T->Stop : INDEX_NONE, Direction = 0;
+        const int32 Index = T && Lifts.IsValidIndex(T->Lift) ? T->Lift : T ? T->LiftOfNode : INDEX_NONE;
+        if (!Lifts.IsValidIndex(Index) || (Index == T->Lift && !FSCInteractionNetwork::StopSlot(D.TargetSlot, Stop, Direction))) continue;
+        const FSCLift& Lift = *Lifts[Index];
+        FString By;
+        int32 Door = INDEX_NONE;
+        const int32 At = Lift.State == ESCLiftState::Moving ? Lift.TargetStop : Lift.CurrentStop; // the sweep starts where the carriage is
+        if (Stop == At || !Lift.Stops.IsValidIndex(At) || SweepLiftLeg(Index, At, Stop, By, &Door) != FSCLiftHost::ELeg::Blocked || !Doors.IsValidIndex(Door))
+            continue;
+        const bool bOpens = Deliveries.ContainsByPredicate([&](const FSCInteractionNetwork::FDelivery& O) {
+            const FSCInteractionNetwork::FEndpoint* Gate = Interactions.Find(Interior, O.Target);
+            bool bOpen = false, bToggle = false;
+            return Gate && Gate->DoorRig.Get() == Doors[Door].Rig.Get() && FSCInteractionNetwork::DoorVerb(O.TargetSlot, bOpen, bToggle) && bOpen;
+        });
+        if (!bOpens) return FString::Printf(TEXT("%s is closed"), *ShipDoorLabel(Door));
+    }
+    return {};
 }
 
 FTransform FSCFloorPanel::Frame() const
@@ -445,7 +496,7 @@ void ASCVehicle::BuildFloorPanels(TArray<FSCBlankScreenFace>& Blank, TFunctionRe
         TArray<FSCFloorPanelOption> Options = FloorPanelOptions(Panel, LiftIndex, &bSeveral);
         if (bSeveral)
             UE_LOG(LogSCFloorPanel, Warning, TEXT("FLOOR_PANEL_BUILD panel=%s: options reach more than one lift; not drawn, E sends nothing"), *Panel.EntityId);
-        if (Options.IsEmpty()) continue; // a call button: it calls, it does not pick a floor
+        if (Options.IsEmpty() || !LiftPanelCalls(Panel).IsEmpty()) continue; // a call button, with a floor or without: no rows
         // Its screen face: the largest blank face of the placement.
         FSCBlankScreenFace* Face = nullptr;
         double Area = 0;
@@ -461,7 +512,7 @@ void ASCVehicle::BuildFloorPanels(TArray<FSCBlankScreenFace>& Blank, TFunctionRe
         }
         if (!Face)
         {
-            UE_LOG(LogSCFloorPanel, Warning, TEXT("FLOOR_PANEL_BUILD panel=%s options=%d face=none: the panel has no blank screen face; not drawn, E sends nothing"),
+            UE_LOG(LogSCFloorPanel, Warning, TEXT("FLOOR_PANEL_BUILD panel=%s options=%d face=none: the panel has no blank screen face; not drawn, its floors are chosen by the wheel"),
                    *Panel.EntityId, Options.Num());
             continue;
         }
@@ -640,9 +691,10 @@ int32 ASCVehicle::PressFloorPanel(int32 Panel, int32 Option)
     if (FloorPanels[Panel].Kind == ESCPanelKind::Buttons) return PressButtonPanel(Panel, Option); // a game panel (SCLightControl.cpp)
     const FSCFloorPanel& P = FloorPanels[Panel];
     const FSCFloorPanelOption& O = P.Layout.Options[Option];
-    const int32 Handled = SendInteractionIn(P.Interior, P.EntityId, O.Interaction);
-    UE_LOG(LogSCFloorPanel, Display, TEXT("FLOOR_PANEL_PRESS panel=%d entity=%s option=%d stop=%d label=\"%s\" interaction=\"%s\" handled=%d"), Panel,
-           *P.EntityId, Option, O.Stop, *O.Label, *O.Interaction.ToString(), Handled);
+    const FString Refusal = LiftOfferRefusal(P.Interior, P.EntityId, O.Interaction); // greyed in the prompt
+    const int32 Handled = Refusal.IsEmpty() ? SendInteractionIn(P.Interior, P.EntityId, O.Interaction) : 0;
+    UE_LOG(LogSCFloorPanel, Display, TEXT("FLOOR_PANEL_PRESS panel=%d entity=%s option=%d stop=%d label=\"%s\" interaction=\"%s\" handled=%d refused=\"%s\""), Panel,
+           *P.EntityId, Option, O.Stop, *O.Label, *O.Interaction.ToString(), Handled, *Refusal);
     RefreshFloorPanels();
     return Handled;
 }

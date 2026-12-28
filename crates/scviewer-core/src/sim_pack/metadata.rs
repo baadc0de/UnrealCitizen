@@ -4,7 +4,9 @@ use starbreaker_chunks::ChunkFile;
 use starbreaker_p4k::P4kArchive;
 
 pub(super) fn gear_record(session: &Session, name: &str) -> Result<Option<J>> {
-    let vehicle = session.datacore_record(name)?;
+    let vehicle = session
+        .datacore_components(name, &["VehicleComponentParams"])?
+        .with_context(|| format!("no DataCore record {name}"))?;
     let pointer = arr(&vehicle["Components"])
         .iter()
         .find_map(|c| c["landingSystem"].as_str());

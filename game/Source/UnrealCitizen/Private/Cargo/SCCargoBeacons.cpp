@@ -4,6 +4,7 @@
 // can also be put down directly (AddLooseBoxes: the RPC harness, tests).
 #include "Cargo/SCCargoBeacons.h"
 #include "Cargo/SCCargoSubsystem.h"
+#include "SCCargoFx.h"
 #include "SCCargoState.h"
 #include "Cargo/SCCargoContainer.h"
 #include "Cargo/SCCargoDrone.h"
@@ -319,7 +320,7 @@ TArray<int32> USCCargoSubsystem::AddLooseBoxes(const FString& Entity, int32 Coun
 {
     TArray<int32> Ids;
     FString Error;
-    if (RequestBoxPackage(Entity, Error) != 1) { OutError = Error.IsEmpty() ? TEXT("the package is not ready") : Error; return Ids; }
+    if (RequestLooseBox(Entity, Error) != 1) { OutError = Error.IsEmpty() ? TEXT("the package is not ready") : Error; return Ids; }
     const FSCCargoBoxLibrary::FEntry* Package = State->Library.Find(Entity);
     const FVector SizeM = FSCCargoLattice::FromSC(Package->Occupancy.Dimensions);
     for (int32 I = 0; I < Count; ++I)

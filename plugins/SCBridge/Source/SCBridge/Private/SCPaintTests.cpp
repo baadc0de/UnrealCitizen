@@ -10,23 +10,30 @@ bool FSCPaintTarget::RunTest(const FString&)
     FSCSceneManifest M;
     M.Root.MaterialSidecar = TEXT("Data/ship/hull_TEX0.materials.json");
     M.Root.PaletteId = TEXT("palette/ship");
+    M.Root.bFollowsRootLook = true;
     FSCPaintVariant Livery;
+    Livery.SubgeometryTag = TEXT("Paint_Red");
     Livery.PaletteId = TEXT("palette/ship_red");
     Livery.ExteriorSidecar = TEXT("Data/ship/hull_red_TEX0.materials.json");
     FSCPaintVariant Recolour;
+    Recolour.SubgeometryTag = TEXT("Paint_Blue");
     Recolour.PaletteId = TEXT("palette/ship_blue"); // a palette-only paint keeps every material file
     M.Paints = {Livery, Recolour};
 
     FSCSceneInstance Hull = M.Root;
-    FSCSceneInstance Thruster; // attached item on the ship's palette (resolved from its host)
-    Thruster.MaterialSidecar = TEXT("Data/thruster_TEX0.materials.json");
-    Thruster.PaletteId = TEXT("palette/ship");
-    FSCSceneInstance Seat; // its own palette: no paint touches it
-    Seat.MaterialSidecar = TEXT("Data/seat_TEX0.materials.json");
-    Seat.PaletteId = TEXT("palette/seat");
-    FSCSceneInstance Panel; // the hull's material file under its own palette: file swaps, palette stays
-    Panel.MaterialSidecar = M.Root.MaterialSidecar;
-    Panel.PaletteId = TEXT("palette/panel");
+    FSCSceneInstance Turret; // follows the ship's look, with a material file of its own
+    Turret.MaterialSidecar = TEXT("Data/turret_TEX0.materials.json");
+    Turret.PaletteId = TEXT("palette/ship");
+    Turret.bFollowsRootLook = true;
+    FSCSceneInstance Wing = Turret; // follows, drawn with the hull's material file
+    Wing.MaterialSidecar = M.Root.MaterialSidecar;
+    FSCSceneInstance Nozzle; // does not follow: no paint touches it, though its material file and palette are the ship's
+    Nozzle.MaterialSidecar = M.Root.MaterialSidecar;
+    Nozzle.PaletteId = TEXT("palette/ship");
+    FSCSceneInstance Door = Nozzle; // does not follow, but its record has a look for one of the paints
+    Door.PaintLooks = {{TEXT("paint_red"), TEXT("Data/door_red_TEX0.materials.json"), TEXT("palette/door_red")}};
+    FSCSceneInstance Mount = Turret; // follows, and its record's own look for a paint comes first
+    Mount.PaintLooks = {{TEXT("Paint_Blue"), Mount.MaterialSidecar, TEXT("palette/mount_blue")}};
 
     FString Sidecar, Palette;
     TestTrue(TEXT("hull takes the livery"), M.PaintTarget(Hull, 0, Sidecar, Palette));
@@ -35,13 +42,28 @@ bool FSCPaintTarget::RunTest(const FString&)
     TestTrue(TEXT("hull takes the recolour"), M.PaintTarget(Hull, 1, Sidecar, Palette));
     TestEqual(TEXT("recolour keeps the hull file"), Sidecar, M.Root.MaterialSidecar);
     TestEqual(TEXT("recolour palette"), Palette, Recolour.PaletteId);
-    TestTrue(TEXT("palette follower"), M.PaintTarget(Thruster, 0, Sidecar, Palette));
-    TestEqual(TEXT("follower keeps its file"), Sidecar, Thruster.MaterialSidecar);
+    TestTrue(TEXT("follower"), M.PaintTarget(Turret, 0, Sidecar, Palette));
+    TestEqual(TEXT("follower keeps its file"), Sidecar, Turret.MaterialSidecar);
     TestEqual(TEXT("follower palette"), Palette, Livery.PaletteId);
-    TestFalse(TEXT("own palette untouched"), M.PaintTarget(Seat, 0, Sidecar, Palette));
-    TestTrue(TEXT("hull file, own palette"), M.PaintTarget(Panel, 0, Sidecar, Palette));
-    TestEqual(TEXT("panel file swaps"), Sidecar, Livery.ExteriorSidecar);
-    TestEqual(TEXT("panel palette stays"), Palette, Panel.PaletteId);
+    TestTrue(TEXT("follower on the hull's file"), M.PaintTarget(Wing, 0, Sidecar, Palette));
+    TestEqual(TEXT("its file swaps"), Sidecar, Livery.ExteriorSidecar);
+    TestFalse(TEXT("not a follower"), M.PaintTarget(Nozzle, 0, Sidecar, Palette));
+    TestTrue(TEXT("own look for the paint"), M.PaintTarget(Door, 0, Sidecar, Palette));
+    TestEqual(TEXT("own look: file"), Sidecar, Door.PaintLooks[0].MaterialSidecar);
+    TestEqual(TEXT("own look: palette"), Palette, Door.PaintLooks[0].PaletteId);
+    TestFalse(TEXT("no own look for the other paint"), M.PaintTarget(Door, 1, Sidecar, Palette));
+    TestTrue(TEXT("follower with a look of its own"), M.PaintTarget(Mount, 1, Sidecar, Palette));
+    TestEqual(TEXT("its own look wins"), Palette, Mount.PaintLooks[0].PaletteId);
+    TestTrue(TEXT("and the ship's under the other paint"), M.PaintTarget(Mount, 0, Sidecar, Palette));
+    TestEqual(TEXT("the ship's palette"), Palette, Livery.PaletteId);
+    // A ship without a palette (its material file names none either) still gives its paint's.
+    M.Root.PaletteId.Reset();
+    Hull = M.Root;
+    Turret.PaletteId.Reset();
+    TestTrue(TEXT("hull without a palette takes the recolour"), M.PaintTarget(Hull, 1, Sidecar, Palette));
+    TestEqual(TEXT("its palette"), Palette, Recolour.PaletteId);
+    TestTrue(TEXT("so does its follower"), M.PaintTarget(Turret, 1, Sidecar, Palette));
+    TestEqual(TEXT("the follower's palette"), Palette, Recolour.PaletteId);
     TestFalse(TEXT("no such paint"), M.PaintTarget(Hull, 2, Sidecar, Palette));
     return true;
 }

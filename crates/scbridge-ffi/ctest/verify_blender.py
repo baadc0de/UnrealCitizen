@@ -14,7 +14,7 @@ spec.loader.exec_module(module)
 scene, = root.glob("Packages/**/scene.json")
 bundle = module.PackageBundle.load(scene)
 assert bundle.scene_path == scene
-stamp = json.loads((root / "Data/UI/Generated/.export_stamp.json").read_text())
+stamp = json.loads(scene.with_name(".export_stamp.json").read_text())
 assert stamp["schema_version"] == 2
 assert stamp["archive_build_id"] and stamp["exporter"]["source_sha256"]
 assert not any(key in stamp for key in ("written_at_epoch_s", "binary_built_at_epoch_s", "git_describe"))

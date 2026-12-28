@@ -43,7 +43,11 @@ public:
     SLATE_BEGIN_ARGS(SSCCargoLattice) {}
     SLATE_ARGUMENT(TSharedPtr<FSCMobiGlasModel>, Model)
     SLATE_END_ARGS()
-    void Construct(const FArguments& Args) { Model = Args._Model; }
+    void Construct(const FArguments& Args)
+    {
+        Model = Args._Model;
+        ForceVolatile(true); // painted every frame, as SSCInteractionPrompt: it shows the model as it is
+    }
     virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& Geometry, const FSlateRect& Culling, FSlateWindowElementList& Out, int32 Layer,
                           const FWidgetStyle& Style, bool bParentEnabled) const override;
     virtual FVector2D ComputeDesiredSize(float) const override;

@@ -259,9 +259,12 @@ void FSCCargoBoxLibrary::Adopt(const FString& Entity, ASCVehicle* Template, cons
         return;
     }
     E.State = EState::Ready;
-    UE_LOG(LogSCCargoBoxes, Display, TEXT("CARGO_BOX_PACKAGE entity=%s ok=1 source=%s seconds=%.2f size_m=%s scu=%d mass=%.0f meshes=%d"), *Entity, From,
+    ++Adopted;
+    UE_LOG(LogSCCargoBoxes, Display, TEXT("CARGO_BOX_PACKAGE entity=%s ok=1 source=%s seconds=%.2f size_m=%s scu=%d mass=%.0f surface=%s meshes=%d"), *Entity, From,
            FPlatformTime::Seconds() - E.Started, *E.Occupancy.Dimensions.ToString(), E.Occupancy.StandardCargoUnits, E.Occupancy.Mass,
-           Template->Meshes.Num());
+           *E.Occupancy.SurfaceGroup, Template->Meshes.Num());
+    if (E.Occupancy.SurfaceGroup.IsEmpty())
+        UE_LOG(LogSCCargoBoxes, Warning, TEXT("CARGO_BOX_PACKAGE entity=%s names no surface: beams and knocks on it play no effect"), *Entity);
     if (Entity != Running) return; // a prepared box: the archive export in flight is another entity's
     Running.Reset();
     Source.Reset();

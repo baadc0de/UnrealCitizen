@@ -12,10 +12,12 @@
 #include "SCFirstPersonCharacter.generated.h"
 class ASCVehicle;
 struct FSCUsableTarget;
+struct FSCLiftPoint;
 class USpotLightComponent;
 class USCPlayerBodyComponent;
 class FSCSeatRuntime;
 class FSCLadderRuntime;
+class FSCUsableRuntime;
 
 /** The exploration camera; NearClip > 0 overrides the global near plane (arms and weapon at the eye, WP-P2). */
 UCLASS()
@@ -183,6 +185,8 @@ public:
     /** The usable under the crosshair (the ship's or the hangar's), the point the player uses there and its host; null
      *  without (ASCVehicle::FindUsableTarget). */
     const FSCUsableTarget* AimedUsable(int32* OutPoint = nullptr, const ASCVehicle** OutHost = nullptr, FVector* OutWorld = nullptr) const;
+    /** The ship's call place that E presses from here; null without (ASCVehicle::FindLiftPoint). */
+    const FSCLiftPoint* AimedLiftPoint() const;
     /** Where the view ray first meets something within Reach (else a point 1.5 m along it): a popout anchor. */
     FVector AimPoint(float Reach) const;
     /** The eye the interactions trace from and its reach (interaction providers, SCViewerShell). */
@@ -209,6 +213,9 @@ public:
     bool SetNoclip(bool bOn);
     bool IsRunning() const { return bRunning; }
     FString LadderStatus() const;
+    FString UsableStatus() const;
+    /** WP-P6-4: start Interaction (its name in the data) at the usable under the crosshair, as E does for the chosen one. */
+    bool UseUsable(FName Interaction);
     /** Two Orbit presses closer than this reset the third-person orbit (viewer input constant, s). */
     static constexpr float DoubleTapSeconds = 0.3f;
     /** The torch is the game's personal light: the player kit's first flashlight (FSCFlashlight, an item's
@@ -296,8 +303,13 @@ private:
     bool TraversalOwnsMovement() const;
     friend class FSCSeatRuntime;
     friend class FSCLadderRuntime;
+    friend class FSCUsableRuntime;
     TPimplPtr<FSCSeatRuntime> Seats;
     TPimplPtr<FSCLadderRuntime> Ladder;
+    TPimplPtr<FSCUsableRuntime> Usables;
+    /** Put a body that an animation carried on its feet: at Back when it fits there, else where it last arrived. False: neither
+     *  has room (it is left there without collision, and the caller, done with it, switches to noclip). */
+    bool StandAgain(const TOptional<FTransform>& Back);
     /** bOutside: a place beside the ship, on the ground: never on the ship, and clear of its hull also inside its physics
      *  grid, whose volume reaches past the hull (under the Cutlass's tail booms). */
     bool FindCapsuleSpot(FVector Hint, double HalfHeight, FVector& Centre, const FSCSeatBox* Seat = nullptr, bool bOutside = false) const;

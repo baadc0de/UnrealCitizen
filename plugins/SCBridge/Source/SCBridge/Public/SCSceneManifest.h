@@ -8,6 +8,7 @@
 #include "SCLadderRecords.h"
 #include "SCSeatRecords.h"
 #include "SCThrusterPreview.h"
+#include "SCUsableRecords.h"
 #include "SCSceneManifest.generated.h"
 
 /** `ui_bindings[].state_images[]` (WP-I1 I1-3): the render of the UI owner in one other state of its interaction state
@@ -146,6 +147,15 @@ struct SCBRIDGE_API FSCUiBinding
         return PanelImage().IsEmpty() ? None : HoverImages;
     }
 };
+/** What a part wears under one of the ship's paints when its own record says so (`children[].paint_looks[]`). */
+struct FSCPaintLook
+{
+    /** The paint it is for: FSCPaintVariant::SubgeometryTag. */
+    FString Tag;
+    FString MaterialSidecar;
+    /** Resolved by the reader: the look's own, else its material file's DefaultPalette, else the game's palette `default`. */
+    FString PaletteId;
+};
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCSceneInstance
 {
@@ -154,8 +164,14 @@ struct SCBRIDGE_API FSCSceneInstance
     UPROPERTY(BlueprintReadOnly) FString DisplayName;
     UPROPERTY(BlueprintReadOnly) FString MeshAsset;
     UPROPERTY(BlueprintReadOnly) FString MaterialSidecar;
-    /** Resolved by the reader: own id, container's, the material set's DefaultPalette, then the host's. */
+    /** Resolved by the reader: own id (the ship's, on a part that follows its look), container's, the material set's
+     *  DefaultPalette, then the host's. */
     UPROPERTY(BlueprintReadOnly) FString PaletteId;
+    /** The part wears the ship's look, a paint's included (`follows_root_look`; true for the root itself). Any other part
+     *  keeps its own under a paint, but for its PaintLooks. */
+    bool bFollowsRootLook = false;
+    /** The part's own look under single paints (`paint_looks`); it wins over the ship's. */
+    TArray<FSCPaintLook> PaintLooks;
     UPROPERTY(BlueprintReadOnly) FString ParentEntityName;
     UPROPERTY(BlueprintReadOnly) FString ParentNodeName;
     UPROPERTY(BlueprintReadOnly) FString ItemType;
@@ -216,6 +232,8 @@ struct SCBRIDGE_API FSCSceneInstance
     /** Cache format 43 (placements): the class's interactions that start a use of its usable (`usable_interactions[]`:
      *  a bed's Sit, LieDown, Sleep); empty for an entity that is no usable. */
     TArray<FName> UsableInteractions;
+    /** Cache format 56 (placements): the places of the usable and their clips (`usable.slots[]`). */
+    TArray<FSCUsableSlot> UsableSlots;
     /** `ui_bindings[]`: the UI screens this entity carries (WP-I1). */
     TArray<FSCUiBinding> UiBindings;
     /** Every image a screen face of this instance may show (FSCUiBinding::PanelImage), decoded with the material
@@ -319,7 +337,8 @@ struct SCBRIDGE_API FSCEngineGlow
     UPROPERTY(BlueprintReadOnly) TArray<FSCEngineGlowTarget> Targets;
 };
 /** `paints.json` `paint_variants[]`: a paint the vehicle can wear (the game's tint system): its tint palette and the
- *  exterior material file it puts on the parts that use the vehicle's own exterior material file. */
+ *  exterior material file it puts on the vehicle and on the parts that follow its look and use its own exterior material
+ *  file. */
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCPaintVariant
 {
@@ -372,8 +391,8 @@ struct SCBRIDGE_API FSCSceneManifest
     /** WP-K1: the root item's footprint (`root_entity.inventory_occupancy` & co.); bValid false without one. */
     UPROPERTY(BlueprintReadOnly) FSCItemOccupancy RootOccupancy;
     TArray<FString> MeshAssets() const;
-    /** What paint Variant puts on an instance (resolved palettes): an instance on the vehicle's own exterior material
-     *  file takes the paint's exterior file; one on the vehicle's palette takes the paint's palette. False when the
-     *  paint does not touch the instance. */
+    /** What paint Variant puts on an instance: its own look for that paint when it has one, else, on the vehicle and the
+     *  parts that follow its look, the paint's palette, and the paint's exterior material file in place of the vehicle's.
+     *  False when the paint does not touch the instance. */
     bool PaintTarget(const FSCSceneInstance& I, int32 Variant, FString& OutSidecar, FString& OutPalette) const;
 };

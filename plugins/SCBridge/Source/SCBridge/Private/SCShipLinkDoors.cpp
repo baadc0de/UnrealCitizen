@@ -1038,6 +1038,11 @@ FString ASCVehicle::DoorInUse(int32 Index) const
 {
     for (const auto& [Name, Query] : DoorUseQueries())
         if (FString Why = Query(*this, Index); !Why.IsEmpty()) return Why;
+    // A lift looks at the hull's doors in its way before it leaves, and passes them then.
+    const USCRigComponent* Rig = Doors.IsValidIndex(Index) ? Doors[Index].Rig.Get() : nullptr;
+    for (const TSharedPtr<FSCLift>& Lift : Lifts)
+        if (Rig && Lift && Lift->State == ESCLiftState::Moving && Lift->GatewayDoors.ContainsByPredicate([&](const FSCLiftDoor& D) { return D.Rig.Get() == Rig; }))
+            return TEXT("The lift is moving");
     return FString();
 }
 

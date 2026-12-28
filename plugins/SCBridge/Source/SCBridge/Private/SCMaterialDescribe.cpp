@@ -662,6 +662,8 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     else if (F == TEXT("MeshDecal")) D.Master = ESCMaster::MeshDecal;
     // WP-I1: the display face of a panel or MFD, whose image the game renders at run time into the virtual
     // $RenderToTexture slot, is an opaque deferred surface (alpha_config opacity 1): dark glass, lit by the bound image.
+    // A UIPlane with that slot is not one, monitor effects or not: it adds or blends its image over what is behind it
+    // (a HUD pane, an engineering screen), so without an image it covers nothing.
     else if (F == TEXT("DisplayScreen") && HasVirtualRole(Sub, TEXT("render_to_texture"))) D.Master = ESCMaster::Screen;
     else if (F == TEXT("DisplayScreen") || F == TEXT("UIPlane") || F == TEXT("Monitor") || F == TEXT("UIMesh")
         || F == TEXT("Hologram") || F == TEXT("HologramCIG") || F == TEXT("Shield_Holo")) D.Master = ESCMaster::EmissiveUnlit;
@@ -674,7 +676,10 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     else if (D.Shader == TEXT("Ping")) D.Master = ESCMaster::Ping;
     else if (F != TEXT("NoDraw"))
         D.Warnings.Add(FString::Printf(TEXT("Unknown shader family '%s' (shader '%s'); using M_SC_Fallback"), *F, *D.Shader));
-    D.bHidden = F == TEXT("NoDraw") || Str(Child(Sub, TEXT("activation_state")), TEXT("state")) == TEXT("inactive");
+    // The layers that the game blends over the eyeball (the wet film, the shade of the lids, the corner of the eye) are left
+    // out: drawn solid they would hide the eye.
+    const bool bEyeLayer = F == TEXT("Eye") && (HasToken(Sub, TEXT("EYE_SPECULAR_OVERLAY")) || HasToken(Sub, TEXT("EYE_AO_OVERLAY")) || HasToken(Sub, TEXT("EYE_CARUNCLE_BLEND_OVERLAY")));
+    D.bHidden = F == TEXT("NoDraw") || bEyeLayer || Str(Child(Sub, TEXT("activation_state")), TEXT("state")) == TEXT("inactive");
 
     // mtl.rs alpha_config: NoDraw/decal -> blend; AlphaTest -> mask; Opacity < 1 -> blend. CryEngine's
     // MTL_FLAG_REQUIRE_FORWARD_RENDERING (0x8000) marks glow cards over the hull: their diffuse alpha is masked
@@ -684,7 +689,10 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     const bool bDecal = F == TEXT("MeshDecal") || (HasToken(Sub, TEXT("DECAL")) && F != TEXT("GlassPBR") && F != TEXT("DisplayScreen"));
     // v2 `alpha_config` {alpha_test, opacity, two_sided, forward_rendering} when present; v1: authored attributes.
     const FObj AC = D.bV2 ? Child(Sub, TEXT("alpha_config")) : nullptr;
-    const float Opacity = AC ? float(Num(AC, TEXT("opacity"), 1.0)) : A.Float(TEXT("Opacity"), 1.f);
+    // A material without an authored Opacity has the engine's, 0, which counts only where its pass blends by it
+    // (`pass_opacity`): an Illum one is hidden, a DisplayScreen or MeshDecal one is drawn.
+    const TCHAR* OpacityKey = A.Attr.Contains(TEXT("Opacity")) ? TEXT("opacity") : TEXT("pass_opacity");
+    const float Opacity = AC ? float(Num(AC, OpacityKey, 1.0)) : A.Float(TEXT("Opacity"), 1.f);
     const float AlphaTest = AC ? float(Num(AC, TEXT("alpha_test"), 0.0)) : A.Float(TEXT("AlphaTest"), 0.f);
     bool bForward = IsForward(A);
     if (AC) AC->TryGetBoolField(TEXT("forward_rendering"), bForward);
@@ -814,6 +822,8 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
         D.Master = ESCMaster::EmissiveUnlit; D.Blend = ESCBlend::Translucent; D.bGlowCard = true;
         D.Scalars.Add(TEXT("AlphaWeight"), 1.f);
     }
+    // Without glow and without an authored Opacity its pass blends it away (the Vanguard Sentinel's `screen_1`).
+    else if (bForwardIllum && D.Blend == ESCBlend::Translucent && Opacity <= 0.f && !A.Attr.Contains(TEXT("Opacity"))) D.bHidden = true;
     if (D.Blend == ESCBlend::Masked) D.Scalars.Add(TEXT("AlphaTest"), Cutoff);
     if (D.bHidden)
     {

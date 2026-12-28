@@ -12,6 +12,7 @@
 use crate::Session;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value as J;
+use starbreaker_cryxml::Element;
 use std::collections::BTreeMap;
 use uc_pack::flight::ext::{FlightExt, IfcsExt, Leaves, List, Source, SurfaceExt, ThrusterExt};
 use uc_pack::flight::{
@@ -290,7 +291,14 @@ fn afterburner(a: &J, ctx: &str) -> Result<Afterburner> {
     })
 }
 
-/// The loadout entry's item record: `entityClassName`, or its `entityClassReference` GUID when the name is empty.
+/// The components that the flight and quantum sections read of a hull and of a fitted item.
+const HULL_COMPONENTS: [&str; 2] = ["VehicleComponentParams", "SEntityComponentDefaultLoadoutParams"];
+const ITEM_COMPONENTS: [&str; 5] =
+    ["SAttachableComponentParams", "SCItemThrusterParams", "IFCSParams", "SCItemQuantumDriveParams", "ResourceContainer"];
+
+/// The loadout entry's item (its [`ITEM_COMPONENTS`]): `entityClassName`, or its `entityClassReference` GUID when the name
+/// is empty. `None` when the entry names none, or one the game does not have, which it cannot fit (the Javelin's life
+/// support, 4.10.2).
 fn fitted(session: &Session, entry: &J, ctx: &str) -> Result<Option<J>> {
     let name = entry["entityClassName"].as_str().unwrap_or_default();
     let reference = entry["entityClassReference"].as_str().unwrap_or_default();
@@ -301,83 +309,55 @@ fn fitted(session: &Session, entry: &J, ctx: &str) -> Result<Option<J>> {
     } else {
         return Ok(None);
     };
-    session
-        .datacore_record(&id)
-        .map(Some)
-        .with_context(|| format!("{ctx}: loadout item {id}"))
+    session.datacore_components(&id, &ITEM_COMPONENTS).with_context(|| format!("{ctx}: loadout item {id}"))
 }
 
-/// A hull joined to its fitted items as N3 did (`docs/pu/data-inventory.md` §1–2): the hull record, its vehicle XML's
-/// root part mass, its thruster ports with their authored flags, every fitted item by port, and the items in the
-/// flight roles, found by their authored type (`SAttachableComponentParams.AttachDef.Type`), never by name. The
-/// `flight` writer and the `quantum` writer (WP-F6 §3, `crate::quantum_data`) read the same join.
+/// A hull joined to its fitted items as N3 did (`docs/pu/data-inventory.md` §1–2): the hull record, the root part's mass
+/// in its vehicle XML (as its modification changes it), its thruster ports with their authored flags, every fitted item
+/// by port, and the items in the flight roles, found by their authored type (`SAttachableComponentParams.AttachDef.Type`),
+/// never by name. Hull and items hold only the components that the sections need. The `flight` writer and the `quantum`
+/// writer (WP-F6 §3, `crate::quantum_data`) read the same join.
 #[derive(Clone, Debug)]
 pub struct Join {
     pub record: J,
     pub mass: f64,
     /// Thruster ports (the vehicle XML types them as thrusters) → their authored `ItemPort/@flags`.
     pub ports: BTreeMap<String, String>,
-    /// The fitted item of every loadout port that reads.
+    /// The fitted item of every loadout port.
     pub by_port: BTreeMap<String, J>,
     pub controller: Option<J>,
     pub drive: Option<J>,
     pub tank: Option<J>,
 }
 
+/// The mass of the root part, the first `Part` under `Vehicle/Parts`, as N3 read it. The number at the start of the text
+/// counts, as in the game: the Gladius Valiant's (4.10.2) ends in an invisible formatting character.
+pub(crate) fn root_mass(file: &Element) -> Result<f64> {
+    let root = file.child("Parts").and_then(|p| p.child("Part")).context("no Vehicle/Parts/Part")?;
+    let text = root.attribute("mass").context("the root part has no mass")?.trim_start();
+    let digits = text.find(|c: char| !matches!(c, '0'..='9' | '.' | '-' | '+' | 'e' | 'E')).unwrap_or(text.len());
+    text[..digits].parse().with_context(|| format!("the root part's mass {text:?}"))
+}
+
 /// The join of the ship whose hull record is `EntityClassDefinition.<hull>`.
 pub fn join(session: &Session, hull: &str) -> Result<Join> {
     let ctx = hull;
-    let record = session.datacore_record(&format!("EntityClassDefinition.{hull}"))?;
-    let vehicle = component(&record, "VehicleComponentParams", ctx)?;
-    let definition = text(vehicle, "vehicleDefinition", ctx)?;
-    let xml_path = format!("Data/{definition}");
-    let xml = session
-        .p4k_read_xml(&xml_path)
-        .with_context(|| format!("{ctx}: vehicle XML {xml_path}"))?;
-    let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}'))
-        .with_context(|| format!("{ctx}: parsing {xml_path}"))?;
-    // The root part: the first Part under Vehicle/Parts, as N3 read its mass.
-    let root = doc
-        .root_element()
-        .children()
-        .find(|n| n.has_tag_name("Parts"))
-        .and_then(|p| p.children().find(|n| n.has_tag_name("Part")))
-        .with_context(|| format!("{ctx}: {xml_path} has no Vehicle/Parts/Part"))?;
-    let mass: f64 = root
-        .attribute("mass")
-        .with_context(|| format!("{ctx}: root part has no mass"))?
-        .parse()
-        .with_context(|| format!("{ctx}: root part mass"))?;
-    // Every port's accepted item types, and the ports whose types name a thruster with their authored flags.
-    let mut accepts = BTreeMap::<String, Vec<String>>::new();
+    let record = session
+        .datacore_components(&format!("EntityClassDefinition.{hull}"), &HULL_COMPONENTS)?
+        .with_context(|| format!("no DataCore record EntityClassDefinition.{hull}"))?;
+    let file = session.vehicle_file(hull)?.with_context(|| format!("{ctx}: the record names no vehicle file"))?;
+    let mass = root_mass(&file.root).with_context(|| format!("{ctx}: vehicle file"))?;
+    // The ports whose accepted item types name a thruster, with their authored flags.
     let mut ports = BTreeMap::new();
-    for part in doc.descendants().filter(|n| n.has_tag_name("Part")) {
-        let (Some(port), Some(name)) = (
-            part.children().find(|n| n.has_tag_name("ItemPort")),
-            part.attribute("name"),
-        ) else {
+    for part in file.root.descendants().filter(|n| n.tag == "Part") {
+        let (Some(port), Some(name)) = (part.child("ItemPort"), part.attribute("name")) else {
             continue;
         };
-        let types: Vec<String> = port
-            .descendants()
-            .filter(|n| n.has_tag_name("Type"))
-            .filter_map(|n| n.attribute("type").map(str::to_owned))
-            .collect();
-        if types.iter().any(|t| t.contains("Thruster")) {
+        let mut types = port.descendants().filter(|n| n.tag == "Type").filter_map(|n| n.attribute("type"));
+        if types.any(|t| t.contains("Thruster")) {
             ports.insert(name.to_owned(), port.attribute("flags").unwrap_or_default().to_owned());
         }
-        accepts.insert(name.to_owned(), types);
     }
-    // A port could hold a flight role when the vehicle XML does not declare its types, or declares one of the roles'.
-    let role_port = |port: &str| {
-        accepts.get(port).is_none_or(|types| {
-            types.is_empty()
-                || types.iter().any(|t| {
-                    t.contains("Thruster")
-                        || matches!(t.as_str(), "FlightController" | "QuantumDrive" | "QuantumFuelTank")
-                })
-        })
-    };
     // The default loadout, by port name.
     let loadout = component(&record, "SEntityComponentDefaultLoadoutParams", ctx)?;
     let entries = at(loadout, "loadout.entries", ctx)?
@@ -390,15 +370,11 @@ pub fn join(session: &Session, hull: &str) -> Result<Join> {
     let mut tank = None;
     for entry in entries {
         let port = entry["itemPortName"].as_str().unwrap_or_default();
-        // An item that does not read (the Golem's pilot dashboard exceeds the record reader's size limit) is passed
-        // over only on a port the vehicle XML declares for other item types (`SeatDashboard`); anywhere it could be a
-        // controller, drive, tank or thruster it is an error, so no fitted role goes unseen.
-        let item = match fitted(session, entry, ctx) {
-            Ok(Some(item)) => item,
-            Ok(None) => continue,
-            Err(e) if role_port(port) => return Err(e),
-            Err(_) => continue,
-        };
+        // A port on a part that the vehicle does not have: the game fits nothing there.
+        if file.absent_ports.contains(port) {
+            continue;
+        }
+        let Some(item) = fitted(session, entry, ctx)? else { continue };
         let kind = component(&item, "SAttachableComponentParams", ctx)
             .ok()
             .and_then(|a| a["AttachDef"]["Type"].as_str())

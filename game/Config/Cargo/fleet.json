@@ -6,13 +6,7 @@
       "record": "EntityClassDefinition.grin_multitool_01_default_tractorbeam",
       "record_guid": "dc0b1117-8590-43c7-9c68-7644ed8c89aa",
       "action": "TractorBeam",
-      "max_force": 257500.0,
-      "min_distance": 0.5,
-      "max_distance": 150.0,
-      "full_strength_distance": 3.0,
-      "max_volume": 20.0,
-      "volume_force_coefficient": 0.3,
-      "provenance": "Fallback only, as in the scenarios (c2_hangar.json): with the archive (FFI) the values come from the record at run time (CARGO_TRACTOR source=datacore). LIVE 4.10.2 Data.p4k values (docs/cargo/datamine.md, Drone and tractor references)."
+      "note": "Every value of the beam is this record's: read at preparation (the prepared scenario keeps it) or from the open archive. Without the record the drones do not lift."
     },
     "flight": {
       "max_speed_m_s": 10.0,

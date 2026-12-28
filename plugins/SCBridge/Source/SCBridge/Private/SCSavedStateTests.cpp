@@ -273,6 +273,18 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     Point.bLocated = true;
     Point.RadiusCm = 120;
     Point.Options.Add({TEXT("LieDown"), TEXT("Lie down"), true});
+    Point.Index = 2;
+    FSCUsableSlot& Place = Usable.Slots.AddDefaulted_GetRef();
+    Place.Helper = TEXT("$anchor");
+    Place.Anchor = FTransform(FVector(0, 0, 60));
+    Place.bLocated = true;
+    Place.Points = {2};
+    Place.MaxYaw = 45.0;
+    Place.bExitOnMovement = true;
+    FSCUsableUse& Lie = Place.Uses.AddDefaulted_GetRef();
+    Lie.Interaction = TEXT("LieDown");
+    Lie.Enter.AddDefaulted_GetRef().Animation = TEXT("lie_enter");
+    Lie.Exit.AddDefaulted_GetRef().Animation = TEXT("lie_exit");
     V->UsableTargets.Add(Bed, Usable);
     V->LightGroups.Add({0, TEXT("group-1"), TEXT("Cabin lights"), {TEXT("panel-1")}, {{TEXT("Auxiliary"), TEXT("/State/LightGroup/Auxiliary"), TEXT("auxiliaryState")}}, FString()});
     V->LightRoomChannels.Add(TEXT("room-a"), 2);
@@ -317,6 +329,9 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     const FSCUsableTarget* LoadedUsable = LoadedBed ? Loaded->UsableTargets.Find(LoadedBed) : nullptr;
     TestTrue(TEXT("the usable on the loaded anchor"), LoadedUsable && LoadedUsable->Points.Num() == 1 && LoadedUsable->Points[0].RadiusCm == 120 &&
                                                          LoadedUsable->Points[0].Options.Num() == 1 && LoadedUsable->Points[0].Options[0].bPrimary);
+    const FSCUsableSlot* LoadedPlace = LoadedUsable ? LoadedUsable->FindSlot(LoadedUsable->Points[0].Index, TEXT("LieDown")) : nullptr;
+    TestTrue(TEXT("its place with the clips"), LoadedPlace && LoadedPlace->Anchor.GetLocation().Z == 60 && LoadedPlace->MaxYaw.Get(0) == 45. && !LoadedPlace->MinYaw &&
+                                                   LoadedPlace->bExitOnMovement && LoadedPlace->Uses[0].Enter[0].Animation == TEXT("lie_enter"));
     TestTrue(TEXT("the light group"), Loaded->LightGroups.Num() == 1 && Loaded->LightGroups[0].Interactions.Num() == 1 &&
                                           Loaded->LightGroups[0].Interactions[0].LightState == TEXT("auxiliaryState") &&
                                           Loaded->LightGroupsLinkedBy(0, {TEXT("group-1")}).Num() == 1);
@@ -720,6 +735,9 @@ bool FSCSavedTraversalClipsTest::RunTest(const FString&)
     TestTrue(TEXT("... the archive closed: the missing clip"),
              FSCTraversalClips::ServeFromPrepared(&Clips.Get(), {TEXT("seat_enter")}, false, Served) && Served.Error.Contains(TEXT("seat_enter")) &&
                  Served.Clips.IsEmpty());
+    TestTrue(TEXT("... for options of which one is enough: those that it has"),
+             FSCTraversalClips::ServeFromPrepared(&Clips.Get(), {TEXT("ladder_up"), TEXT("seat_enter")}, false, Served, true) && Served.Error.IsEmpty() &&
+                 Served.Clips.Num() == 1);
     TestTrue(TEXT("a set that does not load, even with the archive open: its error, no fallback"),
              FSCTraversalClips::ServeFromPrepared(nullptr, {TEXT("ladder_up")}, true, Served) && !Served.Error.IsEmpty());
 

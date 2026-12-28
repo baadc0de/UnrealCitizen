@@ -133,12 +133,16 @@ FString FSCCargoFxMapping::ToJson() const
         O->SetNumberField(TEXT("max_scale"), E.MaxScale);
         return O;
     };
-    const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
-    Root->SetStringField(TEXT("box_group"), BoxGroup);
-    Root->SetObjectField(TEXT("hit"), Effect(Hit));
-    const TSharedRef<FJsonObject> Ships = MakeShared<FJsonObject>();
-    for (const auto& [Entity, E] : Contacts) Ships->SetObjectField(Entity, Effect(E));
-    Root->SetObjectField(TEXT("contacts"), Ships);
+    const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>(), All = MakeShared<FJsonObject>();
+    for (const auto& [Name, G] : Groups)
+    {
+        const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>(), Ships = MakeShared<FJsonObject>();
+        O->SetObjectField(TEXT("hit"), Effect(G.Hit));
+        for (const auto& [Entity, E] : G.Contacts) Ships->SetObjectField(Entity, Effect(E));
+        O->SetObjectField(TEXT("contacts"), Ships);
+        All->SetObjectField(Name, O);
+    }
+    Root->SetObjectField(TEXT("groups"), All);
     FString Out;
     FJsonSerializer::Serialize(Root, TJsonWriterFactory<>::Create(&Out));
     return Out;
@@ -147,7 +151,8 @@ bool FSCCargoFxMapping::Parse(const FString& Json, FSCCargoFxMapping& Out)
 {
     Out = FSCCargoFxMapping();
     const FObj Root = ParseObject(Json);
-    if (!Root) return false;
+    const TSharedPtr<FJsonObject>* All = nullptr;
+    if (!Root || !Root->TryGetObjectField(TEXT("groups"), All)) return false;
     auto Effect = [](const FObj& O, FEffect& E) {
         if (!O) return;
         O->TryGetStringField(TEXT("reference"), E.Reference);
@@ -157,20 +162,24 @@ bool FSCCargoFxMapping::Parse(const FString& Json, FSCCargoFxMapping& Out)
         E.MinScale = float(Min);
         E.MaxScale = float(Max);
     };
-    Root->TryGetStringField(TEXT("box_group"), Out.BoxGroup);
-    const TSharedPtr<FJsonObject>* Hit = nullptr;
-    if (Root->TryGetObjectField(TEXT("hit"), Hit)) Effect(*Hit, Out.Hit);
-    const TSharedPtr<FJsonObject>* Ships = nullptr;
-    if (Root->TryGetObjectField(TEXT("contacts"), Ships))
-        for (const auto& [Entity, Value] : (*Ships)->Values)
-            if (Value && Value->Type == EJson::Object) Effect(Value->AsObject(), Out.Contacts.Add(FString(Entity)));
+    for (const auto& [Name, Value] : (*All)->Values)
+    {
+        if (!Value || Value->Type != EJson::Object) return false;
+        FGroup& G = Out.Groups.Add(FString(Name));
+        const FObj O = Value->AsObject();
+        const TSharedPtr<FJsonObject>* Hit = nullptr;
+        if (O->TryGetObjectField(TEXT("hit"), Hit)) Effect(*Hit, G.Hit);
+        const TSharedPtr<FJsonObject>* Ships = nullptr;
+        if (O->TryGetObjectField(TEXT("contacts"), Ships))
+            for (const auto& [Entity, E] : (*Ships)->Values)
+                if (E && E->Type == EJson::Object) Effect(E->AsObject(), G.Contacts.Add(FString(Entity)));
+    }
     return true;
 }
-bool FSCCargoFxMapping::Resolve(ISCArchive& Client, const FSCCargoDroneDefinition& Drone, const TArray<FString>& Entities, FSCCargoFxMapping& Out,
-                                FString& Error)
+bool FSCCargoFxMapping::Resolve(ISCArchive& Client, const FSCCargoDroneDefinition& Drone, const TArray<FString>& Entities, const TArray<FString>& BoxGroups,
+                                FSCCargoFxMapping& Out, FString& Error)
 {
     Out = FSCCargoFxMapping();
-    Out.BoxGroup = FSCCargoFx::Runtime().BoxGroup;
     const FSCTextResult Xml = WaitForAnswer([&](TFunction<void(const FSCTextResult&)> Done) {
         Client.P4kReadXml(TEXT("Data/Libs/MaterialEffects/MaterialEffects.xml"), MoveTemp(Done));
     });
@@ -181,22 +190,27 @@ bool FSCCargoFxMapping::Resolve(ISCArchive& Client, const FSCCargoDroneDefinitio
         return false;
     }
     // A read that fails is an error, not "no effect": kept as none, a prepared run would never look again.
-    auto Resolved = [&](const FString& CustomName, FEffect& Effect) {
-        const FString Entry = EntryFor(Custom, CustomName, Out.BoxGroup);
+    TMap<FString, FEffect> Entries; // each read once
+    auto Resolved = [&](const FString& CustomName, const FString& Group, FEffect& Effect) {
+        const FString Entry = CustomName.IsEmpty() ? FString() : EntryFor(Custom, CustomName, Group);
         if (Entry.IsEmpty()) return true; // the data names none for this surface group
+        if (const FEffect* Known = Entries.Find(Entry)) { Effect = *Known; return true; }
         const FSCTextResult R = WaitForAnswer([&](TFunction<void(const FSCTextResult&)> Done) { Client.MaterialEffect(Entry, MoveTemp(Done)); });
         if (!R.bOK)
         {
             Error = FString::Printf(TEXT("the FXLib entry %s (%s): %s"), *Entry, *CustomName, *R.Error.ToString());
             return false;
         }
-        Effect = ParseEntry(R.Json);
+        Effect = Entries.Add(Entry, ParseEntry(R.Json));
         return true;
     };
-    if (!Drone.HitEffectName.IsEmpty() && !Resolved(Drone.HitEffectName, Out.Hit)) return false;
+    for (const FString& Group : BoxGroups)
+        if (!Resolved(Drone.HitEffectName, Group, Out.Groups.FindOrAdd(Group).Hit)) return false;
+    TSet<FString> Seen;
     for (const FString& Entity : Entities)
     {
-        if (Entity.IsEmpty() || Out.Contacts.Contains(Entity)) continue;
+        bool bSeen = false;
+        if (Entity.IsEmpty() || (Seen.Add(Entity, &bSeen), bSeen)) continue;
         UE::Tasks::TTask<FSCTextResult> Record = Client.DataCoreRecord(EntityRecord(Entity));
         Record.Wait();
         if (!Record.GetResult().bOK)
@@ -204,9 +218,9 @@ bool FSCCargoFxMapping::Resolve(ISCArchive& Client, const FSCCargoDroneDefinitio
             Error = FString::Printf(TEXT("the record of %s: %s"), *Entity, *Record.GetResult().Error.ToString());
             return false;
         }
-        FEffect& Effect = Out.Contacts.Add(Entity);
         const FString CustomName = ContactCustomEffect(Record.GetResult().Json);
-        if (!CustomName.IsEmpty() && !Resolved(CustomName, Effect)) return false;
+        for (auto& [Group, G] : Out.Groups)
+            if (!Resolved(CustomName, Group, G.Contacts.Add(Entity))) return false;
     }
     return true;
 }
@@ -221,14 +235,13 @@ const FSCCargoFx::FRuntime& FSCCargoFx::Runtime()
         const TSharedPtr<FJsonObject>* Run = nullptr;
         if (Root && Root->TryGetObjectField(TEXT("runtime"), Run))
         {
-            (*Run)->TryGetStringField(TEXT("box_surface_group"), Out.BoxGroup);
             (*Run)->TryGetNumberField(TEXT("contact_min_speed_cm_s"), Out.ContactMinSpeedCmS);
             (*Run)->TryGetNumberField(TEXT("contact_full_speed_cm_s"), Out.ContactFullSpeedCmS);
             (*Run)->TryGetNumberField(TEXT("contact_min_interval_s"), Out.ContactMinIntervalS);
             Out.bLoaded = true;
         }
-        UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX runtime=%s box_group=%s contact_min_cm_s=%.0f full_cm_s=%.0f interval_s=%.2f"), Out.bLoaded ? *File : TEXT("(none)"),
-               *Out.BoxGroup, Out.ContactMinSpeedCmS, Out.ContactFullSpeedCmS, Out.ContactMinIntervalS);
+        UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX runtime=%s contact_min_cm_s=%.0f full_cm_s=%.0f interval_s=%.2f"), Out.bLoaded ? *File : TEXT("(none)"),
+               Out.ContactMinSpeedCmS, Out.ContactFullSpeedCmS, Out.ContactMinIntervalS);
         return Out;
     }();
     return R;
@@ -262,6 +275,7 @@ void FSCCargoFx::Start(const TSharedPtr<ISCArchive, ESPMode::ThreadSafe>& InClie
     if (Key == StartedFor && !Key.IsEmpty()) return;
     StartedFor = Key;
     Client = InClient;
+    HitName = Drone.HitEffectName;
     StrengthValues = Drone.Strengths;
     if (Drone.BeamEffect.IsEmpty())
     {
@@ -275,102 +289,143 @@ void FSCCargoFx::Start(const TSharedPtr<ISCArchive, ESPMode::ThreadSafe>& InClie
     UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX tractor beam=%s muzzle=%s hit=%s strengths stable=%.2f unstable=%.2f no_target=%.2f impact=%.2f/%.2f blend=%.2f"),
            *Drone.BeamEffect, *Drone.MuzzleEffect, *Drone.HitEffectName, StrengthValues.Stable, StrengthValues.Unstable, StrengthValues.NoTarget,
            StrengthValues.ImpactControlling, StrengthValues.ImpactInvalid, StrengthValues.BlendCoeff);
-    if (Drone.HitEffectName.IsEmpty()) return;
-    const FString Hit = Drone.HitEffectName;
-    TWeakPtr<FSCCargoFx> Weak = AsShared();
-    WithMaterialEffects([Weak, Hit] {
-        TSharedPtr<FSCCargoFx> Self = Weak.Pin();
-        if (!Self) return;
-        const FString Entry = Self->CustomEntry(Hit);
-        if (Entry.IsEmpty())
-        {
-            UE_LOG(LogSCCargoFx, Warning, TEXT("CARGO_FX hit %s: no MaterialEffects entry for surface group %s"), *Hit, *Runtime().BoxGroup);
-            return;
-        }
-        Self->ResolveEntry(Entry, [Weak, Hit, Entry](const FString& Reference, float, float) {
-            if (TSharedPtr<FSCCargoFx> S = Weak.Pin(); S && !Reference.IsEmpty()) S->HitSystem.Reset(Load(Reference, TEXT("hit")));
-            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX hit custom=%s entry=%s particle=%s"), *Hit, *Entry, *Reference);
-        });
-    });
 }
 
 void FSCCargoFx::StartPrepared(const TSharedPtr<ISCArchive, ESPMode::ThreadSafe>& InClient, const FSCCargoDroneDefinition& Drone,
                                const FSCCargoFxMapping& Mapping)
 {
-    // The beam and the muzzle as Start sets them (the tractor record's references), the hit and the contacts from the mapping;
-    // nothing is asked of the archive. A ship the mapping does not cover asks it later (Contact), when it is open.
-    FSCCargoDroneDefinition NoHit = Drone;
-    NoHit.HitEffectName.Reset();
-    Start(nullptr, NoHit);
-    StartedFor = Drone.BeamEffect + Drone.MuzzleEffect + Drone.HitEffectName;
-    Client = InClient;
-    HitSystem.Reset(Load(Mapping.Hit.Reference, TEXT("hit")));
-    for (const auto& [Entity, E] : Mapping.Contacts)
+    // The beam and the muzzle as Start sets them (the tractor record's references), the hits and the contacts from the
+    // mapping; nothing is asked of the archive. What the mapping does not cover asks it later (Hit, Contact), when it is open.
+    Start(InClient, Drone);
+    auto Played = [](const FSCCargoFxMapping::FEffect& E, const TCHAR* What) {
+        FPlayed P;
+        P.System.Reset(Load(E.Reference, What));
+        P.MinScale = E.MinScale;
+        P.MaxScale = E.MaxScale;
+        return P;
+    };
+    for (const auto& [Group, G] : Mapping.Groups)
     {
-        FContact& C = Contacts.FindOrAdd(Entity);
-        C.bDone = true;
-        C.System.Reset(Load(E.Reference, TEXT("contact")));
-        C.MinScale = E.MinScale;
-        C.MaxScale = E.MaxScale;
+        Hits.Add(Group, Played(G.Hit, TEXT("hit")));
+        for (const auto& [Entity, E] : G.Contacts) Contacts.Add(TPair<FString, FString>(Entity, Group), Played(E, TEXT("contact")));
+        UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX source=prepared surface=%s hit=%s contacts=%d"), *Group,
+               G.Hit.Reference.IsEmpty() ? TEXT("none") : *G.Hit.Reference, G.Contacts.Num());
     }
-    UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX source=prepared hit=%s contacts=%d box_group=%s"), Mapping.Hit.Reference.IsEmpty() ? TEXT("none") : *Mapping.Hit.Reference,
-           Mapping.Contacts.Num(), *Mapping.BoxGroup);
 }
 
-UNiagaraSystem* FSCCargoFx::Contact(const FString& ShipEntity, float& OutMinScale, float& OutMaxScale)
+void FSCCargoFx::Expect(const FString& ShipEntity)
 {
-    if (ShipEntity.IsEmpty()) return nullptr;
-    // Known first: a prepared mapping's contacts answer without the archive.
-    if (FContact* Known = Contacts.Find(ShipEntity))
+    if (!Client || ShipEntity.IsEmpty()) return;
+    WithMaterialEffects([] {});
+    WithShipEffect(ShipEntity, [](FSCCargoFx&, const FString&) {});
+}
+
+void FSCCargoFx::Want(const FString& ShipEntity, const FString& Group)
+{
+    Hit(Group);
+    float MinScale, MaxScale;
+    Contact(ShipEntity, Group, MinScale, MaxScale);
+}
+
+bool FSCCargoFx::IsPending(const FString& ShipEntity, const FString& Group) const
+{
+    const FPlayed* OnBox = Hits.Find(Group);
+    const FPlayed* OnShip = Contacts.Find(TPair<FString, FString>(ShipEntity, Group));
+    return (OnBox && OnBox->bPending) || (OnShip && OnShip->bPending);
+}
+
+UNiagaraSystem* FSCCargoFx::Hit(const FString& Group)
+{
+    if (HitName.IsEmpty() || Group.IsEmpty()) return nullptr;
+    // Known first: a prepared mapping answers without the archive.
+    if (const FPlayed* Known = Hits.Find(Group)) return Known->System.Get();
+    if (!Client) return nullptr;
+    Hits.Add(Group).bPending = true;
+    ResolvePlayed(HitName, Group, TEXT("hit"), [Group](FSCCargoFx& Self, FPlayed&& P) { Self.Hits.Add(Group, MoveTemp(P)); });
+    return nullptr;
+}
+
+UNiagaraSystem* FSCCargoFx::Contact(const FString& ShipEntity, const FString& Group, float& OutMinScale, float& OutMaxScale)
+{
+    if (ShipEntity.IsEmpty() || Group.IsEmpty()) return nullptr;
+    const TPair<FString, FString> Key(ShipEntity, Group);
+    if (const FPlayed* Known = Contacts.Find(Key))
     {
         OutMinScale = Known->MinScale;
         OutMaxScale = Known->MaxScale;
-        return Known->bDone ? Known->System.Get() : nullptr;
+        return Known->System.Get();
     }
     if (!Client) return nullptr;
-    Contacts.Add(ShipEntity);
-    TWeakPtr<FSCCargoFx> Weak = AsShared();
-    const FString Record = EntityRecord(ShipEntity);
-    Client->DataCoreRecord(Record, [Weak, ShipEntity, Record](const FSCTextResult& R) {
-        TSharedPtr<FSCCargoFx> Self = Weak.Pin();
-        if (!Self) return;
-        const FString CustomName = R.bOK ? FSCCargoFxMapping::ContactCustomEffect(R.Json) : FString();
+    Contacts.Add(Key).bPending = true;
+    WithShipEffect(ShipEntity, [Key](FSCCargoFx& Self, const FString& CustomName) {
         if (CustomName.IsEmpty())
         {
-            Self->Contacts.FindOrAdd(ShipEntity).bDone = true;
-            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX contact ship=%s: no CollisionMFXEntityParams.customEffect (%s)"), *ShipEntity, R.bOK ? TEXT("record") : *R.Error.ToString());
+            Self.Contacts.Add(Key, FPlayed()); // the ship plays none
             return;
         }
-        Self->WithMaterialEffects([Weak, ShipEntity, CustomName] {
-            TSharedPtr<FSCCargoFx> S = Weak.Pin();
-            if (!S) return;
-            const FString Entry = S->CustomEntry(CustomName);
-            if (Entry.IsEmpty())
-            {
-                S->Contacts.FindOrAdd(ShipEntity).bDone = true;
-                UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX contact ship=%s custom=%s: no entry for surface group %s"), *ShipEntity, *CustomName, *Runtime().BoxGroup);
-                return;
-            }
-            S->ResolveEntry(Entry, [Weak, ShipEntity, CustomName, Entry](const FString& Reference, float Min, float Max) {
-                TSharedPtr<FSCCargoFx> T = Weak.Pin();
-                if (!T) return;
-                FContact& C = T->Contacts.FindOrAdd(ShipEntity);
-                C.bDone = true;
-                C.System.Reset(Load(Reference, TEXT("contact")));
-                C.MinScale = Min;
-                C.MaxScale = Max;
-                UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX contact ship=%s custom=%s group=%s entry=%s particle=%s scale=%.2f..%.2f"), *ShipEntity, *CustomName,
-                       *Runtime().BoxGroup, *Entry, *Reference, Min, Max);
-            });
-        });
+        Self.ResolvePlayed(CustomName, Key.Value, *(TEXT("contact ship=") + Key.Key), [Key](FSCCargoFx& S, FPlayed&& P) { S.Contacts.Add(Key, MoveTemp(P)); });
     });
     return nullptr;
 }
 
+void FSCCargoFx::WithShipEffect(const FString& ShipEntity, TFunction<void(FSCCargoFx&, const FString&)> Then)
+{
+    FShipEffect& Ship = Ships.FindOrAdd(ShipEntity);
+    if (Ship.bKnown)
+    {
+        const FString CustomName = Ship.CustomName;
+        Then(*this, CustomName);
+        return;
+    }
+    Ship.Waiting.Add(MoveTemp(Then));
+    if (Ship.Waiting.Num() > 1) return; // its record is being read
+    TWeakPtr<FSCCargoFx> Weak = AsShared();
+    Client->DataCoreRecord(EntityRecord(ShipEntity), [Weak, ShipEntity](const FSCTextResult& R) {
+        TSharedPtr<FSCCargoFx> Self = Weak.Pin();
+        if (!Self) return;
+        const FString CustomName = R.bOK ? FSCCargoFxMapping::ContactCustomEffect(R.Json) : FString();
+        if (CustomName.IsEmpty())
+            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX contact ship=%s: no CollisionMFXEntityParams.customEffect (%s)"), *ShipEntity, R.bOK ? TEXT("record") : *R.Error.ToString());
+        FShipEffect& Known = Self->Ships.FindOrAdd(ShipEntity);
+        Known.bKnown = true;
+        Known.CustomName = CustomName;
+        const TArray<TFunction<void(FSCCargoFx&, const FString&)>> Run = MoveTemp(Known.Waiting);
+        for (const TFunction<void(FSCCargoFx&, const FString&)>& F : Run) F(*Self, CustomName);
+    });
+}
+
+void FSCCargoFx::ResolvePlayed(const FString& CustomName, const FString& Group, const TCHAR* What, TFunction<void(FSCCargoFx&, FPlayed&&)> Done)
+{
+    TWeakPtr<FSCCargoFx> Weak = AsShared();
+    WithMaterialEffects([Weak, CustomName, Group, What = FString(What), Done = MoveTemp(Done)] {
+        TSharedPtr<FSCCargoFx> Self = Weak.Pin();
+        if (!Self) return;
+        const FString Entry = FSCCargoFxMapping::EntryFor(Self->Custom, CustomName, Group);
+        if (Entry.IsEmpty())
+        {
+            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX %s custom=%s: no entry for surface group %s"), *What, *CustomName, *Group);
+            Done(*Self, FPlayed());
+            return;
+        }
+        Self->Client->MaterialEffect(Entry, [Weak, CustomName, Group, What, Entry, Done](const FSCTextResult& R) {
+            TSharedPtr<FSCCargoFx> S = Weak.Pin();
+            if (!S) return;
+            if (!R.bOK) UE_LOG(LogSCCargoFx, Warning, TEXT("CARGO_FX entry %s: %s"), *Entry, *R.Error.ToString());
+            const FSCCargoFxMapping::FEffect E = R.bOK ? FSCCargoFxMapping::ParseEntry(R.Json) : FSCCargoFxMapping::FEffect();
+            FPlayed P;
+            P.System.Reset(Load(E.Reference, *What));
+            P.MinScale = E.MinScale;
+            P.MaxScale = E.MaxScale;
+            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX %s custom=%s surface=%s entry=%s particle=%s scale=%.2f..%.2f"), *What, *CustomName, *Group, *Entry,
+                   E.Reference.IsEmpty() ? TEXT("none") : *E.Reference, E.MinScale, E.MaxScale);
+            Done(*S, MoveTemp(P));
+        });
+    });
+}
+
 void FSCCargoFx::WithMaterialEffects(TFunction<void()> Then)
 {
-    if (Xml == EXml::Ready) { Then(); return; }
-    if (Xml == EXml::Failed || !Client) return;
+    if (Xml == EXml::Ready || Xml == EXml::Failed) { Then(); return; }
     AfterXml.Add(MoveTemp(Then));
     if (Xml == EXml::Loading) return;
     Xml = EXml::Loading;
@@ -378,37 +433,39 @@ void FSCCargoFx::WithMaterialEffects(TFunction<void()> Then)
     Client->P4kReadXml(TEXT("Data/Libs/MaterialEffects/MaterialEffects.xml"), [Weak](const FSCTextResult& R) {
         TSharedPtr<FSCCargoFx> Self = Weak.Pin();
         if (!Self) return;
+        const bool bCustoms = R.bOK && FSCCargoFxMapping::ParseCustomEffects(R.Json, Self->Custom);
+        Self->Xml = bCustoms ? EXml::Ready : EXml::Failed;
         if (!R.bOK)
         {
-            Self->Xml = EXml::Failed;
-            Self->AfterXml.Reset();
             UE_LOG(LogSCCargoFx, Warning, TEXT("CARGO_FX MaterialEffects.xml: %s"), *R.Error.ToString());
-            return;
         }
-        const bool bCustoms = FSCCargoFxMapping::ParseCustomEffects(R.Json, Self->Custom);
-        Self->Xml = bCustoms ? EXml::Ready : EXml::Failed;
-        UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX MaterialEffects.xml custom_effects=%d%s"), Self->Custom.Num(), bCustoms ? TEXT("") : TEXT(" (no CustomEffects)"));
+        else
+        {
+            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX MaterialEffects.xml custom_effects=%d%s"), Self->Custom.Num(), bCustoms ? TEXT("") : TEXT(" (no CustomEffects)"));
+        }
         TArray<TFunction<void()>> Run = MoveTemp(Self->AfterXml);
-        if (Self->Xml == EXml::Ready)
-            for (TFunction<void()>& F : Run) F();
-    });
-}
-
-FString FSCCargoFx::CustomEntry(const FString& CustomName) const
-{
-    return FSCCargoFxMapping::EntryFor(Custom, CustomName, Runtime().BoxGroup);
-}
-
-void FSCCargoFx::ResolveEntry(const FString& Entry, TFunction<void(const FString&, float, float)> Done)
-{
-    Client->MaterialEffect(Entry, [Entry, Done = MoveTemp(Done)](const FSCTextResult& R) {
-        if (!R.bOK) UE_LOG(LogSCCargoFx, Warning, TEXT("CARGO_FX entry %s: %s"), *Entry, *R.Error.ToString());
-        const FSCCargoFxMapping::FEffect E = R.bOK ? FSCCargoFxMapping::ParseEntry(R.Json) : FSCCargoFxMapping::FEffect();
-        Done(E.Reference, E.MinScale, E.MaxScale);
+        for (TFunction<void()>& F : Run) F();
     });
 }
 
 // ---------------------------------------------------------------------------------------------------- subsystem hooks
+
+void FSCCargoState::WantBoxEffects()
+{
+    if (!Fx || FxPackages == Library.ReadyCount()) return;
+    FxPackages = Library.ReadyCount();
+    for (const FString& Entity : Library.Entities())
+        if (const FSCCargoBoxLibrary::FEntry* E = Library.Find(Entity); E && E->State == FSCCargoBoxLibrary::EState::Ready)
+            Fx->Want(Scenario.Ship, E->Occupancy.SurfaceGroup);
+    for (const auto& [Id, Box] : Boxes) Fx->Want(Scenario.Ship, Box.Occupancy.SurfaceGroup); // one whose package is gone since
+}
+
+bool FSCCargoState::AwaitsBoxEffects(const FString& SurfaceGroup)
+{
+    if (!Fx) return Scenario.IsSet(); // they start once its tractor record is read and the archive has opened, or neither can
+    Fx->Want(Scenario.Ship, SurfaceGroup);
+    return Fx->IsPending(Scenario.Ship, SurfaceGroup);
+}
 
 FSCCargoFx* USCCargoSubsystem::GetFx() const
 {
@@ -436,7 +493,8 @@ void USCCargoSubsystem::OnBoxContact(ASCCargoContainer* Box, AActor* Other, cons
     for (const FSCVehicleInstanceInfo& I : Viewer->GetVehicleInstances())
         if (I.Id == Instance) Entity = I.Entity;
     float MinScale = 1, MaxScale = 1;
-    UNiagaraSystem* System = Fx->Contact(Entity, MinScale, MaxScale);
+    const FString& Surface = State->SurfaceOf(Box->BoxId);
+    UNiagaraSystem* System = Fx->Contact(Entity, Surface, MinScale, MaxScale);
     if (!System) return;
     State->ContactAt.Add(Box->BoxId, Now);
     // The entry's scale range over the contact's speed change (threshold .. full); the data gives no rule between.
@@ -448,5 +506,5 @@ void USCCargoSubsystem::OnBoxContact(ASCCargoContainer* Box, AActor* Other, cons
     // The scale: the component's (positions and speeds of local-space emitters and, in the built systems, sprite sizes).
     if (UNiagaraComponent* C = UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), System, Hit.ImpactPoint, Out.Rotation(), FVector(Scale), true, false, ENCPoolMethod::AutoRelease))
         C->Activate(true);
-    UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX_CONTACT box=%d ship=%s at=%s dv_cm_s=%.0f scale=%.2f"), Box->BoxId, *Entity, *Hit.ImpactPoint.ToCompactString(), Dv, Scale);
+    UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX_CONTACT box=%d surface=%s ship=%s at=%s dv_cm_s=%.0f scale=%.2f"), Box->BoxId, *Surface, *Entity, *Hit.ImpactPoint.ToCompactString(), Dv, Scale);
 }

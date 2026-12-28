@@ -12,6 +12,7 @@ class ASCFirstPersonCharacter;
 class ASCVehicle;
 class USCRigComponent;
 class USceneComponent;
+struct FSCInteractionPrompt;
 
 class FSCSeatRuntime
 {
@@ -24,7 +25,8 @@ public:
     void Stop(ASCFirstPersonCharacter& Character);
     /** Stand up now (the character or its vehicle going, the session closed); the cleanup handle releases the seat. */
     void Teardown(ASCFirstPersonCharacter& Character);
-    FString Prompt(const ASCFirstPersonCharacter& Character) const;
+    FString Prompt() const;
+    bool BuildAccessPrompt(const ASCFirstPersonCharacter& Character, FSCInteractionPrompt& Out) const;
     ESCSeatRole OccupiedRole() const;
     bool OwnsMovement() const;
     bool IsActive() const { return Phase != EPhase::Walk; }
@@ -34,6 +36,7 @@ public:
         return Ship && Phase != EPhase::Walk && (Host.Get() == Ship || LeaveHost.Get() == Ship || SeatShip.Get() == Ship);
     }
     bool ApplyLook(ASCFirstPersonCharacter& Character, FVector2D Pixels);
+    void SetSeatedView(ASCFirstPersonCharacter& Character, FRotator WorldView);
     /** WP-N5b: the seat grant held, the pose epoch and flight-control fence it carried, and the last denial. */
     using FGrantInfo = FSCSeatGrantState;
     const FGrantInfo& Grant() const { return GrantInfo; }
@@ -41,9 +44,8 @@ public:
     TArray<uint64> SeatIds() const;
     /** The persistent id of the seat the character is focused on (0: none). */
     uint64 FocusedSeat(const ASCFirstPersonCharacter& Character) const;
-    /** The seat's actions for this entrance, by state; false if one of the seven is missing (no route). Select and Deselect
-     *  may play nothing: they only take the body from one pose to another, and end with the next tick then. The pack writer
-     *  has the same rule (crates/scviewer-core/src/interior_data.rs, `seats`). */
+    /** The actions used by this entrance, by state. Select and Deselect may play nothing and end on the next tick.
+     *  Deploy and Retract are only required for routes that use them. A look-only Idle holds the Select body pose. */
     static bool RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEntrance& Entrance, TMap<FName, FSCSeatAction>& Out);
     /** Whether an entrance (or a gateway of it) can be used with the ship as it is. A ship at rest under gravity is landed:
      *  none hovers and none docks yet (WP-F7 brings the landing state). A condition that is not known here does not hold. */
@@ -53,8 +55,14 @@ public:
      *  rules find an exit's floor in the same span: crates/uc-rules/src/walk/start.rs, `support_at`.) */
     static TOptional<FVector> StandingPlace(const UWorld& World, const FCollisionShape& Capsule, const FCollisionQueryParams& Params, FVector Centre, float Step,
         float WalkableZ);
+    static TOptional<FVector> ExitStandingPlace(const UWorld& World, const FCollisionShape& Capsule, const FCollisionQueryParams& Params,
+        const AActor& Ship, FVector Centre, FVector Approach, float Step, float WalkableZ, bool bInteriorGateway = false);
+    static bool StandingClear(const ASCFirstPersonCharacter& Character, FVector Centre);
 
 private:
+    friend class FSCSeatBlockedExitTest;
+    friend class FSCSeatPointOptionsTest;
+
     enum class EPhase : uint8
     {
         Walk, LoadClips, Holster, Claim, OpenForEnter, Enter, CloseOnEnter, Retract, Select, Seated,
@@ -78,6 +86,10 @@ private:
         bool IsValid() const;
         FTransform Socket() const;
     };
+    using FAccessOptions = TArray<int32, TInlineAllocator<4>>;
+    FAccessOptions FocusOptions(const ASCFirstPersonCharacter& Character) const;
+    void KeepPointOptions(int32 Best, FAccessOptions& Options) const;
+    static FString AccessPromptKey(const FAccessOptions& Options);
     int32 Focus(const ASCFirstPersonCharacter& Character) const;
     /** WP-F9 §4.1: the route's seat key: under the ship's registered handle (UC_SHIP_SEAT, (handle << 24) | its pose index)
      *  when the ship is a registered incarnation that has the row, else the legacy seat id. */
@@ -93,8 +105,9 @@ private:
     bool PlayRigs(const FRoute& Route, ASCVehicle& Vehicle, FName Tag, bool bHold = false);
     FTransform Motion(const ASCFirstPersonCharacter& Character, float Seconds) const;
     FTransform SeatedTransform(const FRoute& Route) const;
-    bool ReturnToSeat(ASCFirstPersonCharacter& Character, const FRoute& Route);
-    static bool StandingClear(const ASCFirstPersonCharacter& Character, FVector Centre);
+    void SelectSeat(ASCFirstPersonCharacter& Character, const FRoute& Route, bool bRetract);
+    void OpenForExit(ASCFirstPersonCharacter& Character, const FRoute& Route);
+    void ReturnToSeat(ASCFirstPersonCharacter& Character, const FRoute& Route);
     void Restore(ASCFirstPersonCharacter& Character);
     TArray<FRoute> Routes;
     TWeakObjectPtr<ASCVehicle> Host, PlayerKit;
@@ -102,7 +115,7 @@ private:
     FSCPlayerClipMap Clips;
     FTransform BodyInActor = FTransform::Identity;
     FTransform StartInShip = FTransform::Identity, ExitInShip = FTransform::Identity;
-    double ExitRise = 0; // cm that the exit's end is lifted to stand on its floor, spread over the motion
+    FVector ExitAdjustment = FVector::ZeroVector; // ship-local adjustment spread over the exit motion
     EPhase Phase = EPhase::Walk;
     int32 Active = INDEX_NONE;
     FName ActionState;

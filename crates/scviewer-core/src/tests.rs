@@ -33,6 +33,8 @@ fn live_package_cache_round_trip_and_progress() {
     for child in children {
         let _: ChildItemIdentity = serde_json::from_value(child.clone()).unwrap();
     }
+    // The ship authors an item occupancy too, but no standard cargo units: no surface (WP-K4).
+    assert!(scene["root_entity"].get("surface").is_none());
     let names = package::tests::minimal_ustar_paths(&cold.value);
     let mut archive = tar::Archive::new(cold.value.as_slice());
     let standard: Vec<_> = archive
@@ -62,6 +64,31 @@ fn live_package_cache_round_trip_and_progress() {
     assert_eq!(session.cache_status(), CacheStatus::Hit);
     assert_eq!(session.cache_counts(), (3, 1));
     assert!(session.cache_evict(0).unwrap() >= cold.value.len() as u64);
+}
+/// WP-K4: a cargo box's package names the surface of its colliders, which a `NoDraw` submaterial has that no sidecar
+/// lists; a decomposed export resolves the root's material in every material mode, the pack writer's (none) too.
+#[test]
+fn live_a_cargo_box_names_the_surface_of_its_colliders() {
+    let Ok(found) = starbreaker_common::discover::find_p4k() else {
+        eprintln!("skip: no Data.p4k installed");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::open(Some(&found.path), Some(dir.path())).unwrap();
+    let surface = |materials: Materials| {
+        let mut options = DecomposedOptions::default();
+        options.geometry.materials = materials;
+        let package =
+            session.export_entity_decomposed_mem("Carryable_TBO_FL_8SCU_Commodity_Organic", &options, None).unwrap();
+        let mut archive = tar::Archive::new(package.as_slice());
+        let scene = archive.entries().unwrap().next().unwrap().unwrap();
+        let scene: serde_json::Value = serde_json::from_reader(scene).unwrap();
+        scene["root_entity"].get("surface").cloned()
+    };
+    let metal = serde_json::json!({ "type": "metal_dense", "fx_group": "metal" });
+    for materials in [Materials::Colors, Materials::None] {
+        assert_eq!(surface(materials).as_ref(), Some(&metal), "{materials:?}");
+    }
 }
 #[test]
 fn live_corrupt_index_is_rebuilt_as_a_miss() {

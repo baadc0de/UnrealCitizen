@@ -401,6 +401,8 @@ bool FSCLiftDispatchTest::RunTest(const FString&)
     bool bOpen = false, bToggle = false;
     TestTrue(TEXT("OpenSelf opens"), FSCInteractionNetwork::DoorVerb(TEXT("OpenSelf"), bOpen, bToggle) && bOpen && !bToggle);
     TestTrue(TEXT("Close closes"), FSCInteractionNetwork::DoorVerb(TEXT("Close"), bOpen, bToggle) && !bOpen);
+    TestTrue(TEXT("the door's own OpenTrigger"), FSCInteractionNetwork::DoorVerb(TEXT("OpenTrigger"), bOpen, bToggle) && bOpen);
+    TestTrue(TEXT("and CloseTrigger"), FSCInteractionNetwork::DoorVerb(TEXT("CloseTrigger"), bOpen, bToggle) && !bOpen);
     TestFalse(TEXT("DescentRequest is not a door verb"), FSCInteractionNetwork::DoorVerb(TEXT("DescentRequest"), bOpen, bToggle));
     // A node's DoorOpen with the carriage elsewhere is ignored (the relayed Floor-003 -> Floor-001 DoorOpen).
     FSCSceneManifest M;
@@ -502,10 +504,29 @@ bool FSCFloorPanelOptionsTest::RunTest(const FString&)
     Call.EntityId = TEXT("call-hold");
     Call.Choices = {Choice(TEXT("Descend"), TEXT("Call Elevator"), true)};
     TestTrue(TEXT("a call button picks no floor"), V->FloorPanelOptions(Call, Lift).IsEmpty());
-    // E without a drawn row: a call button sends its primary interaction; a floor-select panel nothing, drawn or not (it
-    // is not in FloorPanels here: no face was built for it).
-    TestEqual(TEXT("call button: its primary"), V->LiftPanelPressInteraction(Call), FName(TEXT("Descend")));
-    TestTrue(TEXT("floor-select panel without a drawn face: nothing"), V->LiftPanelPressInteraction(FloorPanelRecord()).IsNone());
+    // E without a drawn row: a call button offers its primary interaction; a floor-select panel that has no face (it is not
+    // in FloorPanels) its floors, in the rows' order; one with a face nothing, its floors are chosen there.
+    auto Offers = [&](const ASCVehicle::FLiftPanel& Panel) {
+        TArray<FString> Out;
+        for (const FSCPointInteraction& O : V->LiftPanelOffers(Panel)) Out.Add(O.Name.ToString() + TEXT(" ") + O.DisplayName);
+        return Out;
+    };
+    TestEqual(TEXT("call button: its primary"), Offers(Call), TArray<FString>{TEXT("Descend Call Elevator")});
+    TestEqual(TEXT("floor-select panel without a face: its floors"), Offers(FloorPanelRecord()),
+              TArray<FString>{TEXT("RequestFloor1 Top Deck"), TEXT("RequestFloor0 Lower Deck"), TEXT("RequestSurface Exit Ship")});
+    // A call button outside that can also send the lift to a floor: both, the call first, the floor by its stop's name; a
+    // choice without a link does nothing and is not offered.
+    ASCVehicle::FLiftPanel Outer = Call;
+    Outer.EntityId = TEXT("outer");
+    Outer.Choices = {Choice(TEXT("RequestFloor0"), TEXT("Use"), false), Choice(TEXT("Descend"), TEXT("Call Elevator"), false), Choice(TEXT("Spare"), TEXT("Use"), false)};
+    V->Interactions.At(0, TEXT("outer")).Links = {FSCInteractionLink{TEXT("Descend"), TEXT("floor-001"), TEXT("DescentRequest")},
+                                                  FSCInteractionLink{TEXT("RequestFloor0"), TEXT("platform"), TEXT("From Elevator call 1")}};
+    TestEqual(TEXT("a call button with a floor"), Offers(Outer), TArray<FString>{TEXT("Descend Call Elevator"), TEXT("RequestFloor0 Lower Deck")});
+    FSCFloorPanel& Face = V->FloorPanels.AddDefaulted_GetRef();
+    Face.Interior = 0;
+    Face.EntityId = TEXT("panel");
+    TestTrue(TEXT("floor-select panel with a face: nothing"), Offers(FloorPanelRecord()).IsEmpty());
+    V->FloorPanels.Reset();
     // A row is labelled with its own interaction's display name (two panels may name one stop differently).
     ASCVehicle::FLiftPanel Renamed = FloorPanelRecord();
     Renamed.Choices[1].DisplayName = TEXT("Cargo Hold");
@@ -733,6 +754,7 @@ bool FSCSavedLiftsTest::RunTest(const FString&)
     Panel.Label = TEXT("Elevator panel");
     Panel.Choices = {Choice(TEXT("RequestSurface"), TEXT("Exit Ship"), true)};
     V->LiftPanels.Add(PanelAnchor, Panel);
+    V->LiftPoints.Add({Panel, FVector(0, 350, 210), 800, 110}); // a call button without a mesh
     FSCLift& Lift = *V->Lifts[0];
     // Its anchors and gate rig are the vehicle's components (saved with it, remapped to the loaded actor's own).
     Lift.Anchor = NewObject<USceneComponent>(V, TEXT("LiftAnchor"));
@@ -775,6 +797,9 @@ bool FSCSavedLiftsTest::RunTest(const FString&)
     const FSCLiftPanel* SavedPanel = LoadedPanelAnchor ? Loaded->LiftPanels.Find(LoadedPanelAnchor) : nullptr;
     TestTrue(TEXT("the lift panel"), SavedPanel && SavedPanel->EntityId == TEXT("panel") && SavedPanel->Choices.Num() == 1 &&
                                          SavedPanel->Choices[0].DisplayName == TEXT("Exit Ship"));
+    TestTrue(TEXT("the call button without a mesh"), Loaded->LiftPoints.Num() == 1 && Loaded->LiftPoints[0].Local == FVector(0, 350, 210) &&
+                                                         Loaded->LiftPoints[0].RadiusCm == 800 && Loaded->LiftPoints[0].ViewAngleLimit == 110 &&
+                                                         Loaded->LiftPoints[0].Panel.EntityId == TEXT("panel"));
     TestEqual(TEXT("a second restore makes nothing"), Loaded->RestoreLifts(), 0);
 
     // The loaded carriage still rides the lift's anchor and its rider the carriage; driven to the exit stop (doors stubbed,
@@ -833,12 +858,13 @@ bool FSCSavedLiftsTest::RunTest(const FString&)
     ASCVehicle* Busy = MakeC2Vehicle(M);
     ON_SCOPE_EXIT { Busy->RemoveFromRoot(); };
     Busy->LiftPanels.Add(NewObject<USceneComponent>(Busy), Panel);
+    Busy->LiftPoints.AddDefaulted();
     Busy->Playback.AddDefaulted();
     TestFalse(TEXT("not at rest while a clip plays"), Busy->LiftsAtRest());
     Busy->SaveLifts();
     Busy->Lifts.Reset();
     TestTrue(TEXT("its lifts left out, and their controls on load"),
-             Busy->bLiftsOmitted && Busy->SavedLifts.IsEmpty() && Busy->RestoreLifts() == 0 && Busy->LiftPanels.IsEmpty() &&
+             Busy->bLiftsOmitted && Busy->SavedLifts.IsEmpty() && Busy->RestoreLifts() == 0 && Busy->LiftPanels.IsEmpty() && Busy->LiftPoints.IsEmpty() &&
                  Busy->Interactions.Find(0, TEXT("platform"))->Lift == INDEX_NONE);
     return true;
 }

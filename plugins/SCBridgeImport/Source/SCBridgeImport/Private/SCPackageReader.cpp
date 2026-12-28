@@ -1,4 +1,5 @@
 #include "SCPackageReader.h"
+#include "SCImportMaterials.h"
 #include "SCMeshes.h"
 #include "Cargo/SCCargoRecords.h"
 #include "Dom/JsonObject.h"
@@ -91,6 +92,14 @@ void ReadThrusters(const FReaderObject& O, FSCSceneInstance& Instance)
     }
 }
 
+TArray<FSCItemPortLink> ItemPortLinks(const FReaderObject& O)
+{
+    TArray<FSCItemPortLink> Out;
+    for (const auto& V : ReaderArray(O, TEXT("item_port_links")))
+        if (const FReaderObject L = V && V->Type == EJson::Object ? V->AsObject() : nullptr)
+            Out.Add({FName(*String(L, TEXT("source_slot"))), String(L, TEXT("target_port")), FName(*String(L, TEXT("target_slot")))});
+    return Out;
+}
 bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, const TCHAR* MatrixKey = TEXT("local_transform_sc"))
 {
     if (!O) { Error = TEXT("Expected scene instance object"); return false; }
@@ -109,6 +118,17 @@ bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, con
     Out.PortFlags = String(O, TEXT("port_flags"));
     Out.SourceTransformBasis = String(O, TEXT("source_transform_basis"));
     Out.PaletteId = String(O, TEXT("palette_id"));
+    O->TryGetBoolField(TEXT("follows_root_look"), Out.bFollowsRootLook);
+    for (const auto& V : ReaderArray(O, TEXT("paint_looks")))
+    {
+        const FReaderObject L = V && V->Type == EJson::Object ? V->AsObject() : nullptr;
+        FSCPaintLook Look;
+        Look.Tag = String(L, TEXT("subgeometry_tag"));
+        Look.PaletteId = String(L, TEXT("palette_id"));
+        const FString Path = String(L, TEXT("material_sidecar"));
+        if (!Path.IsEmpty() && !FSCPackageSource::Normalize(Path, Look.MaterialSidecar)) { Error = TEXT("Unsafe asset path: ") + Path; return false; }
+        if (!Look.Tag.IsEmpty() && !Look.MaterialSidecar.IsEmpty()) Out.PaintLooks.Add(MoveTemp(Look));
+    }
     Out.bInvisible = String(O, TEXT("port_flags")).Contains(TEXT("invisible"), ESearchCase::IgnoreCase);
     for (auto Pair : {TPair<const TCHAR*, FString*>(TEXT("mesh_asset"), &Out.MeshAsset), {TEXT("material_sidecar"), &Out.MaterialSidecar}})
     {
@@ -249,9 +269,7 @@ bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, con
         Out.Door.OpenTag = Tag(TEXT("open_tag"));
         Out.Door.CloseTag = Tag(TEXT("close_tag"));
     }
-    for (const auto& V : ReaderArray(O, TEXT("item_port_links")))
-        if (const FReaderObject L = V && V->Type == EJson::Object ? V->AsObject() : nullptr)
-            Out.ItemPortLinks.Add({FName(*String(L, TEXT("source_slot"))), String(L, TEXT("target_port")), FName(*String(L, TEXT("target_slot")))});
+    Out.ItemPortLinks = ItemPortLinks(O);
     for (const auto& V : ReaderArray(O, TEXT("sendable_interactions")))
         if (const FReaderObject S = V && V->Type == EJson::Object ? V->AsObject() : nullptr)
             Out.SendableInteractions.Add({FName(*String(S, TEXT("name"))), String(S, TEXT("linking_tag"))});
@@ -308,6 +326,7 @@ TArray<FSCInteractionPoint> InteractionPoints(const FReaderObject& O)
         const FReaderObject P = V && V->Type == EJson::Object ? V->AsObject() : nullptr;
         if (!P) continue;
         FSCInteractionPoint& Point = Out.AddDefaulted_GetRef();
+        Point.Index = int32(Number(P, TEXT("index"), Out.Num() - 1));
         Point.HelperName = String(P, TEXT("helper_name"));
         Point.Radius = float(Number(P, TEXT("radius"), 0));
         double Angle = 0;
@@ -326,6 +345,78 @@ TArray<FSCInteractionPoint> InteractionPoints(const FReaderObject& O)
     }
     return Out;
 }
+/** One fragment of the player's body: its clip on the first layer and how long it is pulled into place. */
+FSCSeatAction BodyAction(const FReaderObject& Fragment)
+{
+    FSCSeatAction Action;
+    Action.State = FName(*String(Fragment, TEXT("state")));
+    for (const auto& Tag : ReaderArray(Fragment, TEXT("query_frag_tags")))
+        if (Tag && Tag->Type == EJson::String) Action.QueryTags.Add(FName(*Tag->AsString()));
+    for (const auto& LayerValue : ReaderArray(Fragment, TEXT("layers")))
+        if (const FReaderObject Layer = LayerValue && LayerValue->Type == EJson::Object ? LayerValue->AsObject() : nullptr;
+            Layer && Number(Layer, TEXT("layer"), -1) == 0)
+        {
+            Action.Animation = FName(*String(Layer, TEXT("animation")));
+            Action.Speed = float(Number(Layer, TEXT("speed"), 1.0));
+            Action.BlendIn = float(Number(Layer, TEXT("blend_in"), 0.0));
+            Layer->TryGetBoolField(TEXT("loop"), Action.bLoop);
+            break;
+        }
+    for (const auto& ProcedureValue : ReaderArray(Fragment, TEXT("procedurals")))
+        if (const FReaderObject Procedure = ProcedureValue && ProcedureValue->Type == EJson::Object ? ProcedureValue->AsObject() : nullptr;
+            Procedure && String(Procedure, TEXT("type")).Equals(TEXT("PositionAdjust"), ESearchCase::IgnoreCase))
+            Action.PositionAdjust = float(Number(Procedure, TEXT("blend"), 0.0));
+    return Action;
+}
+TArray<FSCUsableSlot> UsableSlots(const FReaderObject& O)
+{
+    TArray<FSCUsableSlot> Out;
+    const FReaderObject* Usable = nullptr;
+    if (!O || !O->TryGetObjectField(TEXT("usable"), Usable)) return Out;
+    for (const auto& SlotValue : ReaderArray(*Usable, TEXT("slots")))
+    {
+        const FReaderObject S = SlotValue && SlotValue->Type == EJson::Object ? SlotValue->AsObject() : nullptr;
+        if (!S) continue;
+        FSCUsableSlot Slot;
+        Slot.Helper = String(S, TEXT("helper"));
+        for (const auto& Point : ReaderArray(S, TEXT("points")))
+            if (int32 Index = INDEX_NONE; Point && Point->TryGetNumber(Index)) Slot.Points.Add(Index);
+        if (const FReaderObject* Limits; S->TryGetObjectField(TEXT("view_limits"), Limits))
+        {
+            auto Limit = [Limits](const TCHAR* Field) {
+                double Value = 0;
+                return (*Limits)->TryGetNumberField(Field, Value) && FMath::IsFinite(Value) ? TOptional<double>(Value) : TOptional<double>();
+            };
+            Slot.MinYaw = Limit(TEXT("min_yaw")); Slot.MaxYaw = Limit(TEXT("max_yaw"));
+            Slot.MinPitch = Limit(TEXT("min_pitch")); Slot.MaxPitch = Limit(TEXT("max_pitch"));
+        }
+        if (const FReaderObject* Exit; S->TryGetObjectField(TEXT("exit"), Exit))
+        {
+            Slot.ExitInteraction = FName(*String(*Exit, TEXT("interaction")));
+            (*Exit)->TryGetBoolField(TEXT("on_movement"), Slot.bExitOnMovement);
+        }
+        for (const auto& UseValue : ReaderArray(S, TEXT("uses")))
+        {
+            const FReaderObject U = UseValue && UseValue->Type == EJson::Object ? UseValue->AsObject() : nullptr;
+            if (!U) continue;
+            FSCUsableUse Use;
+            Use.Interaction = FName(*String(U, TEXT("interaction")));
+            Use.Stance = FName(*String(U, TEXT("stance")));
+            for (const auto& ActionValue : ReaderArray(U, TEXT("actions")))
+                if (const FReaderObject A = ActionValue && ActionValue->Type == EJson::Object ? ActionValue->AsObject() : nullptr)
+                {
+                    FSCSeatAction Action = BodyAction(A);
+                    if (Action.PlaysNothing()) continue;
+                    if (Action.State == TEXT("enter")) Use.Enter.Add(MoveTemp(Action));
+                    else if (Action.State == TEXT("idle")) Use.Idle.Add(MoveTemp(Action));
+                    else if (Action.State == TEXT("exit")) Use.Exit.Add(MoveTemp(Action));
+                }
+            if (!Use.Interaction.IsNone() && !Use.Enter.IsEmpty() && !Use.Exit.IsEmpty()) Slot.Uses.Add(MoveTemp(Use));
+        }
+        if (!Slot.Uses.IsEmpty()) Out.Add(MoveTemp(Slot));
+    }
+    return Out;
+}
 void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
 {
     const FReaderObject* Data = nullptr;
@@ -339,6 +430,8 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         };
         bool bDriver = false;
         if ((*Data)->TryGetBoolField(TEXT("can_drive"), bDriver)) Seat.Role = bDriver ? ESCSeatRole::Driver : ESCSeatRole::Crew;
+        else if (Instance.ItemType == TEXT("TurretBase") || Instance.ItemType == TEXT("UtilityTurret"))
+            Seat.Role = ESCSeatRole::Crew;
         Seat.ClassTag = String(*Data, TEXT("class_tag"));
         Seat.TransitionTemplate = String(*Data, TEXT("transition_template"));
         Seat.ControlTemplate = String(*Data, TEXT("control_template"));
@@ -351,34 +444,23 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
             bool bValidate = false;
             if ((*Sub)->TryGetBoolField(TEXT("validate_exit"), bValidate)) Seat.ValidateExit = bValidate;
         }
+        bool bLookIdle = false;
         for (const auto& Value : ReaderArray(*Data, TEXT("user_fragments")))
         {
             const FReaderObject Fragment = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
             if (!Fragment) continue;
             bool bLook = false;
             Fragment->TryGetBoolField(TEXT("look_layer"), bLook);
-            if (bLook) continue;
-            FSCSeatAction Action;
-            Action.State = Name(Fragment, TEXT("state"));
-            for (const auto& Tag : ReaderArray(Fragment, TEXT("query_frag_tags")))
-                if (Tag && Tag->Type == EJson::String) Action.QueryTags.Add(FName(*Tag->AsString()));
-            for (const auto& LayerValue : ReaderArray(Fragment, TEXT("layers")))
-                if (const FReaderObject Layer = LayerValue && LayerValue->Type == EJson::Object ? LayerValue->AsObject() : nullptr;
-                    Layer && Number(Layer, TEXT("layer"), -1) == 0)
-                {
-                    Action.Animation = Name(Layer, TEXT("animation"));
-                    Action.Speed = float(Number(Layer, TEXT("speed"), 1.0));
-                    Action.BlendIn = float(Number(Layer, TEXT("blend_in"), 0.0));
-                    Layer->TryGetBoolField(TEXT("loop"), Action.bLoop);
-                    break;
-                }
-            for (const auto& ProcedureValue : ReaderArray(Fragment, TEXT("procedurals")))
-                if (const FReaderObject Procedure = ProcedureValue && ProcedureValue->Type == EJson::Object ? ProcedureValue->AsObject() : nullptr;
-                    Procedure && String(Procedure, TEXT("type")).Equals(TEXT("PositionAdjust"), ESearchCase::IgnoreCase))
-                    Action.PositionAdjust = float(Number(Procedure, TEXT("blend"), 0.0));
+            if (bLook)
+            {
+                bLookIdle |= Name(Fragment, TEXT("state")) == TEXT("Idle");
+                continue;
+            }
+            FSCSeatAction Action = BodyAction(Fragment);
             // One without a clip plays nothing; which states may do that is the seat runtime's rule (RouteActions).
             if (!Action.State.IsNone()) Seat.Actions.Add(MoveTemp(Action));
         }
+        Seat.bLookOnlyIdle = bLookIdle && !Seat.Actions.ContainsByPredicate([](const FSCSeatAction& Action) { return Action.State == TEXT("Idle"); });
         Instance.Seat = MoveTemp(Seat);
     }
     if (!Object || !Object->TryGetObjectField(TEXT("seat_access"), Data)) return;
@@ -389,6 +471,7 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         Result.Interaction = FName(*String(*Step, TEXT("interaction")));
         Result.FragmentTags = String(*Step, TEXT("fragment_tags"));
         Result.SkipState = FName(*String(*Step, TEXT("skip_state")));
+        (*Step)->TryGetBoolField(TEXT("interior"), Result.bInterior);
         if (const FReaderObject* Attachment; (*Step)->TryGetObjectField(TEXT("attachment"), Attachment))
             Result.Attachment = FName(*String(*Attachment, TEXT("bone")));
     };
@@ -436,9 +519,12 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         for (const auto& Link : ReaderArray(O, TEXT("linked_gateways")))
         {
             const FReaderObject L = Link && Link->Type == EJson::Object ? Link->AsObject() : nullptr;
-            const FSCSeatGateway* Definition = L ? Gateways.Find(FName(*String(L, TEXT("gateway")))) : nullptr;
+            const FName GatewayName(*String(L, TEXT("gateway")));
+            const FSCSeatGateway* Definition = Gateways.Find(GatewayName);
             if (!Definition || Definition->OpenTag.IsNone() || Definition->CloseTag.IsNone())
             {
+                UE_LOG(LogTemp, Display, TEXT("SEAT_GATEWAY_SEQUENCE_UNSUPPORTED entrance=\"%s\" gateway=%s reason=missing_definition_or_tags"),
+                    *Entrance.Name, *GatewayName.ToString());
                 Entrance.bUnsupportedSequence = true;
                 break;
             }
@@ -446,10 +532,17 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
             bool bSync = false, bOneWay = false;
             L->TryGetBoolField(TEXT("sync_to_entrance"), bSync);
             L->TryGetBoolField(TEXT("one_way"), bOneWay);
-            if (bSync || bOneWay || !L->TryGetObjectField(TEXT("open"), Open) || !L->TryGetObjectField(TEXT("close"), Close) ||
-                !String(*Open, TEXT("dependency")).Equals(TEXT("Never"), ESearchCase::IgnoreCase) ||
-                !String(*Close, TEXT("dependency")).Equals(TEXT("Never"), ESearchCase::IgnoreCase))
+            L->TryGetObjectField(TEXT("open"), Open);
+            L->TryGetObjectField(TEXT("close"), Close);
+            const FName OpenDependency(*String(Open ? *Open : nullptr, TEXT("dependency")));
+            const FName CloseDependency(*String(Close ? *Close : nullptr, TEXT("dependency")));
+            // The viewer already waits for every opening gateway before traversing it, in either direction.
+            const bool bOpenDependency = OpenDependency == TEXT("Never") || OpenDependency == TEXT("Enter") ||
+                OpenDependency == TEXT("Exit") || OpenDependency == TEXT("Always");
+            if (bSync || bOneWay || !bOpenDependency || CloseDependency != TEXT("Never"))
             {
+                UE_LOG(LogTemp, Display, TEXT("SEAT_GATEWAY_SEQUENCE_UNSUPPORTED entrance=\"%s\" gateway=%s sync_to_entrance=%d one_way=%d open_dependency=%s close_dependency=%s"),
+                    *Entrance.Name, *GatewayName.ToString(), bSync, bOneWay, *OpenDependency.ToString(), *CloseDependency.ToString());
                 Entrance.bUnsupportedSequence = true;
                 break;
             }
@@ -471,6 +564,7 @@ void ReadInteractions(const FReaderObject& O, FSCSceneInstance& Out)
     Out.InteractionLinks = InteractionLinks(O);
     Out.Parent = ParentAttachment(O);
     Out.InteractionPoints = InteractionPoints(O);
+    Out.UsableSlots = UsableSlots(O);
     // `door`, `item_port_links` and `sendable_interactions` are read by Instance (every instance carries them).
 }
 template <typename FWarn>
@@ -505,6 +599,7 @@ void ReadLiftRecords(const FReaderObject& O, FSCInterior& I, FWarn&& Warn)
         for (const auto& SV : ReaderArray(E, TEXT("sendable_interactions")))
             if (const FReaderObject S = SV && SV->Type == EJson::Object ? SV->AsObject() : nullptr)
                 Entity.SendableInteractions.Add({FName(*String(S, TEXT("name"))), String(S, TEXT("linking_tag"))});
+        Entity.ItemPortLinks = ItemPortLinks(E);
         I.Entities.Add(MoveTemp(Entity));
     }
     for (const auto& V : ReaderArray(O, TEXT("lifts")))
@@ -634,20 +729,24 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         {
             int32 Id;
             const FReaderObject Entry = Object(Value);
-            const TArray<TSharedPtr<FJsonValue>>* Samples;
+            const TArray<TSharedPtr<FJsonValue>>* Samples = nullptr;
+            const bool bKeyframes = Entry && Entry->TryGetArrayField(TEXT("keyframes"), Samples);
             if (!LexTryParseString(Id, *Key) || Id <= 0 || !Entry ||
-                !Entry->TryGetArrayField(TEXT("samples"), Samples) || Samples->IsEmpty())
+                (!bKeyframes && !Entry->TryGetArrayField(TEXT("samples"), Samples)) || Samples->IsEmpty())
             {
                 if (Key != TEXT("0")) Warn(FString(TEXT("light_styles.")) + Key, TEXT("invalid waveform"));
                 continue;
             }
             FSCLightStyleWaveform Style;
-            Entry->TryGetNumberField(TEXT("samples_per_second"), Style.SamplesPerSecond);
+            Entry->TryGetNumberField(bKeyframes ? TEXT("speed") : TEXT("samples_per_second"), Style.SamplesPerSecond);
             for (const auto& Sample : *Samples)
             {
                 const TArray<TSharedPtr<FJsonValue>>* Channels;
                 double R, G, B;
-                if (Sample->TryGetArray(Channels) && Channels->Num() == 3 &&
+                if (bKeyframes && Sample->TryGetArray(Channels) && Channels->Num() == 1 &&
+                    (*Channels)[0]->TryGetNumber(R) && FMath::IsFinite(float(R)) && R >= 0)
+                    Style.Samples.Emplace(float(R), float(R), float(R));
+                else if (Sample->TryGetArray(Channels) && Channels->Num() == 3 &&
                     (*Channels)[0]->TryGetNumber(R) && (*Channels)[1]->TryGetNumber(G) && (*Channels)[2]->TryGetNumber(B) &&
                     FMath::IsFinite(float(R)) && FMath::IsFinite(float(G)) && FMath::IsFinite(float(B)) &&
                     R >= 0 && G >= 0 && B >= 0)
@@ -839,6 +938,7 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         Child.InteractionPoints = Placement.InteractionPoints;
         Child.SendableInteractions = Placement.SendableInteractions;
         Child.UsableInteractions = Placement.UsableInteractions;
+        Child.UsableSlots = Placement.UsableSlots;
         Child.PromotedInterior = int32(Into - Out.Interiors.GetData());
         Into->Placements.Add(MoveTemp(Placement));
     }
@@ -865,20 +965,23 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
     Collect(Out.Root); for (const auto& I : Out.Children) Collect(I);
     for (const auto& I : Out.Interiors) for (const auto& P : I.Placements) Collect(P);
     for (const auto& Paint : Out.Paints) if (!Paint.ExteriorSidecar.IsEmpty()) Sidecars.Add(Paint.ExteriorSidecar);
+    for (const auto& I : Out.Children) for (const FSCPaintLook& Look : I.PaintLooks) Sidecars.Add(Look.MaterialSidecar);
     TArray<FString> Sorted = Sidecars.Array(); Sorted.Sort();
     for (const FString& Path : Sorted)
     {
         FSCMaterialSet Set; Set.Path = Path; FReaderObject O;
         if (!ReadJson(Source, Path, O, Detail, &Set.ContentHash) || !O->HasTypedField<EJson::Array>(TEXT("submaterials")))
         { Warn(Path, Detail.IsEmpty() ? TEXT("Missing submaterials array") : Detail); Detail.Reset(); continue; }
-        // The .mtl's own default tint palette, as the exporter names palette ids: palette/<record name, lowercase>.
+        // The .mtl's own default tint palette, as the exporter names palette ids: palette/<record name, lowercase>. Many .mtl
+        // files name the record as a file, `<record name>.xml`.
         const FReaderObject* Authored;
         if (O->TryGetObjectField(TEXT("authored_material_set"), Authored))
             for (const auto& V : ReaderArray(*Authored, TEXT("attributes")))
                 if (const auto A = Object(V); A && String(A, TEXT("name")).Equals(TEXT("DefaultPalette"), ESearchCase::IgnoreCase))
                 {
-                    const FString Record = FPaths::GetCleanFilename(String(A, TEXT("value")).Replace(TEXT("\\"), TEXT("/")));
-                    if (!Record.IsEmpty()) Set.DefaultPaletteId = TEXT("palette/") + Record.ToLower();
+                    FString Record = FPaths::GetCleanFilename(String(A, TEXT("value")).Replace(TEXT("\\"), TEXT("/"))).ToLower();
+                    Record.RemoveFromEnd(TEXT(".xml"));
+                    if (!Record.IsEmpty()) Set.DefaultPaletteId = TEXT("palette/") + Record;
                     break;
                 }
         double SidecarVersion = 1;
@@ -926,7 +1029,14 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
             if (!Out.Palettes.ContainsByPredicate([&](const FSCPalette& E) { return E.Id == P.Id; })) Out.Palettes.Add(MoveTemp(P));
         }
     }
-    // A paint whose palette or exterior material file the package lacks is dropped (warned): it could not be put on.
+    // A paint whose palette or exterior material file the package lacks is dropped (warned): it could not be put on. So is
+    // a part's look whose material file it lacks.
+    for (FSCSceneInstance& I : Out.Children)
+        I.PaintLooks.RemoveAll([&](const FSCPaintLook& Look) {
+            if (Out.Materials.ContainsByPredicate([&](const FSCMaterialSet& M) { return M.Path == Look.MaterialSidecar; })) return false;
+            Warn(Out.ScenePath, TEXT("Paint look without its material file: ") + I.EntityName + TEXT(" ") + Look.Tag);
+            return true;
+        });
     Out.Paints.RemoveAll([&](const FSCPaintVariant& Paint) {
         const bool bPalette = Paint.PaletteId.IsEmpty() || Out.Palettes.ContainsByPredicate([&](const FSCPalette& P) { return P.Id == Paint.PaletteId; });
         const bool bSidecar = Paint.ExteriorSidecar.IsEmpty() || Out.Materials.ContainsByPredicate([&](const FSCMaterialSet& M) { return M.Path == Paint.ExteriorSidecar; });
@@ -936,14 +1046,22 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
     // Palette resolution, the chain the contract's other consumers apply: the instance's own palette, a
     // placement's container's, the material set's authored DefaultPalette, then the palette of the entity the
     // instance is attached to. An id the package carries no palette for does not resolve; with no resolvable
-    // candidate the authored id is kept.
+    // candidate the authored id is kept. A part that follows the ship's look has the ship's palette as its own (the
+    // exporter's choice), so the ship's comes before the DefaultPalette there. A part's look under a paint has its own or its
+    // material file's; with neither the game draws it with its palette `default`, which every package carries.
     auto Known = [&](const FString& Id) { return !Id.IsEmpty() && Out.Palettes.ContainsByPredicate([&](const FSCPalette& P) { return P.Id == Id; }); };
+    auto Resolve = [&](FString& Palette, const FString& Sidecar, const FString& Container, const FString& Host)
+    {
+        const FSCMaterialSet* Set = Out.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Sidecar; });
+        for (const FString& Id : {Palette, Container, Set ? Set->DefaultPaletteId : FString(), Host})
+            if (Known(Id)) { Palette = Id; return; }
+    };
     auto ResolvePalette = [&](FSCSceneInstance& I, const FString& Container, const FString& Host)
     {
-        const FSCMaterialSet* Set = Out.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == I.MaterialSidecar; });
-        for (const FString& Id : {I.PaletteId, Container, Set ? Set->DefaultPaletteId : FString(), Host})
-            if (Known(Id)) { I.PaletteId = Id; return; }
+        Resolve(I.PaletteId, I.MaterialSidecar, Container, Host);
+        for (FSCPaintLook& Look : I.PaintLooks) Resolve(Look.PaletteId, Look.MaterialSidecar, FString(), TEXT("palette/default"));
     };
+    Out.Root.bFollowsRootLook = true;
     ResolvePalette(Out.Root, FString(), FString());
     for (int32 Index = 0; Index < Out.Children.Num(); ++Index) // depth-first: a nested entry follows its assembly
     {
@@ -975,6 +1093,41 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
             if (!O || !FSCPackageSource::Normalize(String(O, TEXT("material_sidecar")), Target.MaterialSidecar) || !O->TryGetNumberField(TEXT("source_material_index"), V))
             { Warn(Out.ScenePath, TEXT("Invalid engine_glow target")); continue; }
             Target.SourceMaterialIndex = int32(V); Out.EngineGlow.Targets.Add(MoveTemp(Target));
+        }
+        // The targets name the material files of the ship's own look. A paint that puts another file on a part draws the
+        // same slots with it, the glow's too.
+        const TArray<FSCEngineGlowTarget> Own = Out.EngineGlow.Targets;
+        TSet<TPair<FString, FString>> Done;
+        auto PaintedGlow = [&](const FSCSceneInstance& I)
+        {
+            FString Sidecar, Palette;
+            for (int32 Paint = 0; Paint < Out.Paints.Num(); ++Paint)
+            {
+                if (!Out.PaintTarget(I, Paint, Sidecar, Palette) || Sidecar == I.MaterialSidecar) continue;
+                bool bDone = false;
+                Done.Add({I.MaterialSidecar, Sidecar}, &bDone);
+                if (bDone) continue;
+                auto SetOf = [&](const FString& Path) { return Out.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Path; }); };
+                const FSCMaterialSet* From = SetOf(I.MaterialSidecar);
+                const FSCMaterialSet* To = SetOf(Sidecar);
+                if (!From || !To) continue;
+                TArray<FString> Names;
+                for (const FSCSubmaterial& Sub : From->Submaterials) Names.Add(Sub.Name);
+                for (int32 Slot = 0; Slot < Names.Num(); ++Slot)
+                    if (Own.ContainsByPredicate([&](const FSCEngineGlowTarget& T) { return T.MaterialSidecar == From->Path && T.SourceMaterialIndex == From->Submaterials[Slot].SourceIndex; }))
+                        if (const FSCSubmaterial* Sub = FSCImportMaterials::Resolve(To, Names, Slot))
+                        {
+                            FSCEngineGlowTarget Target;
+                            Target.MaterialSidecar = To->Path;
+                            Target.SourceMaterialIndex = Sub->SourceIndex;
+                            Out.EngineGlow.Targets.Add(MoveTemp(Target));
+                        }
+            }
+        };
+        if (!Own.IsEmpty())
+        {
+            PaintedGlow(Out.Root);
+            for (const FSCSceneInstance& I : Out.Children) PaintedGlow(I);
         }
     }
     // Mesh existence/format failures are recovered per asset by FSCImporter.

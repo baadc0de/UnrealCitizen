@@ -3,7 +3,8 @@
 //! objects, references as record GUIDs that resolve by another lookup).
 use crate::Session;
 use anyhow::{Result, anyhow, bail};
-use starbreaker_datacore::query::record_json::{find_records, record_json};
+use starbreaker_datacore::query::record_json::{find_records, record_json, value_to_json};
+use starbreaker_datacore::query::value::Value;
 
 impl Session {
     /// The record `name_or_guid` names — `Type.Name`, a bare record name (exact, case-insensitive) or a GUID — as
@@ -25,6 +26,45 @@ impl Session {
                     ))
                 }
             }
+        })
+    }
+
+    /// The components of the types `kinds` of the entity record `name_or_guid` names, in [`Self::datacore_record`]'s shape
+    /// (`Components`, `__record_name`, `__record_id`); `None` when there is no such record. For ships and their items, whose
+    /// whole records often cannot be read as a tree: the states and transitions of `SInteractionStateMachineParams` point at
+    /// each other, so that a door's record would become millions of values.
+    pub fn datacore_components(&self, name_or_guid: &str, kinds: &[&str]) -> Result<Option<serde_json::Value>> {
+        let loaded = self.loaded()?;
+        loaded.index.with_dependent(|_, idx| -> Result<_> {
+            let db = idx.db;
+            let matches = find_records(db, name_or_guid);
+            let record = match matches.as_slice() {
+                [] => return Ok(None),
+                [record] => record,
+                several => bail!("{name_or_guid:?} names {} DataCore records", several.len()),
+            };
+            let mut components = Vec::new();
+            for kind in kinds {
+                let path = db.compile_path::<Value>(record.struct_id(), &format!("Components[{kind}]"))?;
+                components.extend(db.query_no_references(&path, record)?.iter().map(value_to_json));
+            }
+            Ok(Some(serde_json::json!({
+                "__record_name": db.resolve_string2(record.name_offset),
+                "__record_id": record.id.to_string(),
+                "Components": components,
+            })))
+        })
+    }
+
+    /// The vehicle file of `EntityClassDefinition.<entity>` as the game reads it for this record: its modification applied,
+    /// skipped parts left out. `None` for a record that names no file, an error when the file cannot be read.
+    pub fn vehicle_file(&self, entity: &str) -> Result<Option<starbreaker_3d::VehicleFile>> {
+        let loaded = self.loaded()?;
+        loaded.index.with_dependent(|_, idx| -> Result<_> {
+            let name = format!("EntityClassDefinition.{entity}");
+            let matches = find_records(idx.db, &name);
+            let [record] = matches.as_slice() else { bail!("{} DataCore records are named {name}", matches.len()) };
+            starbreaker_3d::vehicle_file(idx.db, &loaded.p4k, record).map_err(|e| anyhow!("{name}: vehicle file {e}"))
         })
     }
 }

@@ -40,7 +40,18 @@ bool FSCReaderInteractionFeedbackTest::RunTest(const FString&)
                {"node":"","states":[],"generated_image_path":"Data/UI/unnamed.png"}]}]},
           {"cgf_path":"bed.cgf","entity_id":"bed","transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],
            "usable_interactions":["Rest","Perch",""],
-           "interaction_points":[{"helper_name":"$IP_a","radius":1.6,"interactions":[{"name":"Rest","display_name":"Rest","primary":false},
+           "usable":{"archetype":"Bed","slots":[
+             {"helper":"$place","points":[0,4],"view_limits":{"min_yaw":-30,"max_yaw":60},
+              "exit":{"interaction":"Leave","on_input":true,"on_movement":true},
+              "uses":[
+                {"interaction":"Rest","stance":"ProneBack","actions":[
+                  {"state":"enter","layers":[{"layer":0,"animation":"rest_left","speed":1.5,"blend_in":0.2}],"procedurals":[{"type":"PositionAdjust","blend":0.4}]},
+                  {"state":"enter","layers":[{"layer":0,"animation":"rest_right"}]},
+                  {"state":"idle","layers":[{"layer":0,"animation":"rest_idle"}]},
+                  {"state":"exit","layers":[{"layer":0,"animation":"rest_out"}]}]},
+                {"interaction":"Perch","stance":"Seated","actions":[{"state":"enter","layers":[{"layer":0,"animation":"perch_in"}]}]}]},
+             {"helper":"$unused","points":[1],"uses":[]}]},
+           "interaction_points":[{"index":4,"helper_name":"$IP_a","radius":1.6,"interactions":[{"name":"Rest","display_name":"Rest","primary":false},
              {"name":"Leave","display_name":"Leave","primary":false}]}]}]}]})");
     FSCSceneManifest M;
     FString Error;
@@ -62,7 +73,25 @@ bool FSCReaderInteractionFeedbackTest::RunTest(const FString&)
     const FSCSceneInstance& Bed = M.Interiors[0].Placements[1];
     TestTrue(TEXT("usable interactions (an empty name dropped)"),
              Bed.UsableInteractions == TArray<FName>{FName(TEXT("Rest")), FName(TEXT("Perch"))});
-    TestTrue(TEXT("not a usable"), Pad.UsableInteractions.IsEmpty());
+    TestTrue(TEXT("not a usable"), Pad.UsableInteractions.IsEmpty() && Pad.UsableSlots.IsEmpty());
+    // Cache format 56 (WP-P6-4): its places. One without a use, and a use that cannot be left again, are left out.
+    TestTrue(TEXT("the point's number in the entity's list"), Bed.InteractionPoints.Num() == 1 && Bed.InteractionPoints[0].Index == 4);
+    if (TestTrue(TEXT("one place with one use"), Bed.UsableSlots.Num() == 1 && Bed.UsableSlots[0].Uses.Num() == 1))
+    {
+        FSCUsableSlot Slot = Bed.UsableSlots[0];
+        TestTrue(TEXT("place"), Slot.Helper == TEXT("$place") && Slot.Points == TArray<int32>{0, 4} && Slot.ExitInteraction == TEXT("Leave") && Slot.bExitOnMovement);
+        TestTrue(TEXT("limits of the view"), Slot.MinYaw.Get(0) == -30 && Slot.MaxYaw.Get(0) == 60 && !Slot.MinPitch && !Slot.MaxPitch);
+        const FSCUsableUse& Use = Slot.Uses[0];
+        if (TestTrue(TEXT("use"), Use.Interaction == TEXT("Rest") && Use.Stance == TEXT("ProneBack") && Use.Enter.Num() == 2 && Use.Idle.Num() == 1 && Use.Exit.Num() == 1))
+            TestTrue(TEXT("an option's clip"), Use.Enter[0].Animation == TEXT("rest_left") && Use.Enter[0].Speed == 1.5f && Use.Enter[0].BlendIn == .2f &&
+                                                   Use.Enter[0].PositionAdjust == .4f && Use.Enter[1].Speed == 1.f);
+        TArray<FString> Names;
+        Slot.ClipNames(Names);
+        TestTrue(TEXT("clips"), Names == TArray<FString>{TEXT("rest_left"), TEXT("rest_right"), TEXT("rest_idle"), TEXT("rest_out")});
+        TestNull(TEXT("a place whose helper is not in the mesh is not used"), Slot.FindUse(4, TEXT("Rest")));
+        Slot.bLocated = true;
+        TestTrue(TEXT("found by its point and interaction"), Slot.FindUse(4, TEXT("Rest")) && !Slot.FindUse(1, TEXT("Rest")) && !Slot.FindUse(4, TEXT("Perch")));
+    }
     return !HasAnyErrors();
 }
 

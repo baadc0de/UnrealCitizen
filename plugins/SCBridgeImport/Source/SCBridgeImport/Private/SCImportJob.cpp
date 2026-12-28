@@ -26,6 +26,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "SCViewerSettings.h"
 #include "SCRigComponent.h"
+#include "SCPlayerBody.h"
 #include "Cargo/SCCargoRecords.h"
 #include "Cargo/SCCargoPlanner.h"
 #include "SCHangarWaypoints.h"
@@ -207,7 +208,8 @@ struct FSCImportJob::FState
 
     TArray<FMeshSlot> Slots;
     int32 Current = 0;
-    TMultiMap<FString, FString> Sidecars;
+    TMultiMap<FString, FString> Sidecars, PaintSidecars; // by mesh: its parts' own material files, those that paints put on them
+    TMap<FString, TArray<bool>> PaintSplit; // by such a paint's file: the submaterials that Nanite cannot draw
     TMap<FString, TUniquePtr<FSCDerivedMesh>> Derived;
     TMap<FString, TArray<UStaticMesh*>> Meshes;
     TMap<FString, TArray<int32>> SocketNodes;
@@ -692,13 +694,31 @@ void FSCImportJob::FState::Begin()
             Materials.Decode(*Source, &Cache);
         });
     }
-    auto CollectSidecar = [&](const FSCSceneInstance& I) { Sidecars.AddUnique(I.MeshAsset, I.MaterialSidecar); };
+    auto CollectSidecar = [&](const FSCSceneInstance& I)
+    {
+        Sidecars.AddUnique(I.MeshAsset, I.MaterialSidecar);
+        FString Sidecar, Palette;
+        for (int32 Paint = 0; Paint < Manifest.Paints.Num(); ++Paint)
+            if (Manifest.PaintTarget(I, Paint, Sidecar, Palette) && Sidecar != I.MaterialSidecar) PaintSidecars.AddUnique(I.MeshAsset, Sidecar);
+    };
     CollectSidecar(Manifest.Root);
     for (const auto& I : Manifest.Children)
         CollectSidecar(I);
     for (const auto& Interior : Manifest.Interiors)
         for (const auto& I : Interior.Placements)
             CollectSidecar(I);
+    for (const auto& [Path, Sidecar] : PaintSidecars) PaintSplit.FindOrAdd(Sidecar);
+    for (auto& [Sidecar, Split] : PaintSplit)
+        if (const auto* Set = Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Sidecar; }))
+        {
+            Split.SetNumZeroed(Set->Submaterials.Num());
+            ParallelFor(Split.Num(), [&](int32 S) {
+                const FSCSubmaterial& Sub = Set->Submaterials[S];
+                Split[S] = FSCMaterialBuilder::RequiresNonNanite(Sub, Manifest.EngineGlow.Targets.ContainsByPredicate([&](const FSCEngineGlowTarget& T) {
+                    return T.MaterialSidecar == Set->Path && T.SourceMaterialIndex == Sub.SourceIndex;
+                }));
+            });
+        }
     for (const FString& Path : Manifest.MeshAssets())
         Slots.AddDefaulted_GetRef().Path = Path;
     Stage = ESCImportStage::Meshes;
@@ -793,6 +813,18 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
                     if (FSCMaterialBuilder::RequiresNonNanite(*Sub, bGlowTarget)) { TranslucentSlots.Add(MaterialSlot); DescribedSplit.Add(MaterialSlot); } // D6
                 }
         }
+        // A paint only swaps the materials: a slot that one of them draws translucent is split as well.
+        Paths.Reset();
+        PaintSidecars.MultiFind(Path, Paths);
+        for (const auto& Sidecar : Paths)
+            if (const auto* Set = Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Sidecar; }))
+                for (int32 MaterialSlot = 0; MaterialSlot < Data.MaterialNames.Num(); ++MaterialSlot)
+                    if (const FSCSubmaterial* Sub = FSCImportMaterials::Resolve(Set, Data.MaterialSourceNames, MaterialSlot);
+                        Sub && PaintSplit[Sidecar][Sub - Set->Submaterials.GetData()])
+                    {
+                        TranslucentSlots.Add(MaterialSlot);
+                        DescribedSplit.Add(MaterialSlot);
+                    }
         // A screen's coverage is its description's (M_SC_Screen opaque, or _Translucent for authored partial opacity): a
         // GLB-only BLEND on a screen slot whose sidecar describes it opaque must not put an opaque screen in the split.
         for (int32 Screen : ScreenSlots)
@@ -1343,7 +1375,13 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         FSCPaintSource Default;
     };
     using FPaintsBySlot = TMap<int32, FPaintMaterials>;
-    TMap<TTuple<FString, FString, FString>, FPaintsBySlot> PaintVariants;
+    // By mesh, material file, palette and what decides under a paint: whether the part follows the ship, and its own looks.
+    TMap<TTuple<FString, FString, FString, FString>, FPaintsBySlot> PaintVariants;
+    auto PaintKey = [](const FSCSceneInstance& I) {
+        FString Key = I.bFollowsRootLook ? TEXT("ship") : TEXT("own");
+        for (const FSCPaintLook& L : I.PaintLooks) Key += FString::Printf(TEXT("|%s>%s>%s"), *L.Tag, *L.MaterialSidecar, *L.PaletteId);
+        return Key;
+    };
     auto RecordPaint = [&](const FSCSceneInstance& I, UMeshComponent* C, int32 Slot, const FSCDerivedMesh& Mesh, FPaintsBySlot* Slots)
     {
         if (!Slots) return;
@@ -1433,7 +1471,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         if (auto* Data = Derived.Find(I.MeshAsset)) E.Mesh = Data->Get();
         FSCThrusterBinding Thruster;
         FPaintsBySlot* Paints = Options.bEnvironment || (Manifest.Paints.IsEmpty() && I.PaletteId.IsEmpty()) || !E.Mesh ? nullptr
-            : &PaintVariants.FindOrAdd(TTuple<FString, FString, FString>(I.MeshAsset, I.MaterialSidecar, I.PaletteId));
+            : &PaintVariants.FindOrAdd(MakeTuple(I.MeshAsset, I.MaterialSidecar, I.PaletteId, PaintKey(I)));
         bool bScreenBound = false;
         ON_SCOPE_EXIT { ScreenBoundInstances += bScreenBound; };
         const TMap<int32, TArray<int32>>* ScreenOwners = MeshScreenOwners.Find(I.MeshAsset);
@@ -1556,21 +1594,44 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             Usable.Interior = PlacingInterior != INDEX_NONE ? PlacingInterior : I.PromotedInterior; // a promoted placement: its container's
             Usable.EntityId = I.EntityId;
             Usable.Label = I.SocEntityName.IsEmpty() ? I.EntityName : I.SocEntityName;
+            // The helper in the item's frame (as AddHelpers): the mesh keeps the helper nodes, named with or without '$'.
+            const auto Helper = [&E](const FString& Name) {
+                const FMatrix* Node = E.Mesh ? E.Mesh->Nodes.Find(Name) : nullptr;
+                if (!Node && E.Mesh) Node = E.Mesh->Nodes.Find(Name.Replace(TEXT("$"), TEXT("")));
+                return Node ? TOptional<FTransform>(FTransform(FSCMeshes::Transform(*Node))) : TOptional<FTransform>();
+            };
+            // WP-P6-4: its places. A helper's own +Y is where the body looks there (SightAxes).
+            Usable.Slots = I.UsableSlots;
+            for (FSCUsableSlot& Slot : Usable.Slots)
+            {
+                if (const TOptional<FTransform> Place = Helper(Slot.Helper))
+                {
+                    Slot.Anchor = USCPlayerBodyComponent::SightAxes() * *Place;
+                    Slot.Anchor.RemoveScaling();
+                    Slot.bLocated = true;
+                }
+                else Warn(I.EntityName, TEXT("Place of a usable not in the item: ") + Slot.Helper);
+                for (const FSCInteractionPoint& Point : I.InteractionPoints)
+                    for (const FSCPointInteraction& X : Point.Interactions)
+                        if (X.Name == Slot.ExitInteraction && Slot.ExitLabel.IsEmpty()) Slot.ExitLabel = X.DisplayName;
+            }
             for (const FSCInteractionPoint& Point : I.InteractionPoints)
             {
+                // A point that offers the way out is for the one who is in it: a bed offers Sit and Sleep there to who lies.
+                if (Point.Interactions.ContainsByPredicate([&](const FSCPointInteraction& X) {
+                        return Usable.Slots.ContainsByPredicate([&](const FSCUsableSlot& Slot) { return Slot.ExitInteraction == X.Name; });
+                    })) continue;
                 FSCUsablePoint P;
+                P.Index = Point.Index;
                 P.Helper = Point.HelperName;
                 P.RadiusCm = Point.Radius * 100.f;
                 P.ViewAngleLimit = Point.ViewAngleLimit.Get(0.f);
                 for (const FSCPointInteraction& X : Point.Interactions)
                     if (I.UsableInteractions.Contains(X.Name)) P.Options.Add(X);
                 if (P.Options.IsEmpty()) continue;
-                // The helper in the item's frame (as AddHelpers): the mesh keeps the helper nodes, named with or without '$'.
-                const FMatrix* Node = E.Mesh ? E.Mesh->Nodes.Find(Point.HelperName) : nullptr;
-                if (!Node && E.Mesh) Node = E.Mesh->Nodes.Find(Point.HelperName.Replace(TEXT("$"), TEXT("")));
-                if (Node)
+                if (const TOptional<FTransform> Place = Helper(Point.HelperName))
                 {
-                    P.Local = FTransform(FSCMeshes::Transform(*Node)).GetLocation();
+                    P.Local = Place->GetLocation();
                     P.bLocated = true;
                 }
                 Usable.Points.Add(MoveTemp(P));
@@ -1767,6 +1828,10 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             Thruster.Glow = I.ThrusterGlow;
             Thruster.bHasGlow = I.bHasThrusterGlow;
             Thruster.bManeuvering = I.ItemType.Equals(TEXT("ManneuverThruster"), ESearchCase::IgnoreCase);
+            if (Paints) // the nozzle's glow under each paint too
+                for (const auto& [Slot, Variants] : *Paints)
+                    for (const TWeakObjectPtr<UMaterialInterface>& Material : Variants.Materials)
+                        if (auto* MID = Cast<UMaterialInstanceDynamic>(Material.Get()); MID && V->EngineGlowMaterials.Contains(MID)) Thruster.Materials.AddUnique(MID);
             V->Thrusters.Add(MoveTemp(Thruster));
         }
         const double LightStart = FPlatformTime::Seconds();

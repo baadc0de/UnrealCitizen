@@ -80,11 +80,15 @@ private:
 SCBRIDGE_API FSCAudioSourcePtr MakeSoundWaveSource(USoundWave* Wave, FString& Error);
 
 #if WITH_EDITORONLY_DATA
+/** Whether UE can hold and play a media of this many channels: one, two, four, six or eight. */
+SCBRIDGE_API bool CanFillSoundWave(int32 Channels);
+
 /** Make Wave (new) a prepared media: Decoded (DecodedFrames interleaved frames, as the media decoded) as its PCM raw data,
  *  Bink Audio, inline (loaded with its level, so a voice's first decode never waits on a streamed chunk), and its cue
  *  points: the media's loop region [LoopStart, LoopEnd) as given (a media whose decoding ends before LoopEnd loops from
  *  where it ended, one that ends before LoopStart plays once, as FSCAudioStream does with the Ogg) and the exact frame
  *  counts, the media's Frames and DecodedFrames (UE keeps a length only as seconds times rate, which can lose a frame).
+ *  The channels (a count CanFillSoundWave takes) keep their order.
  *  Silence pads the raw data so UE's length never cuts a decoded frame. The caller caches its compressed data and saves. */
 SCBRIDGE_API void FillSoundWave(USoundWave* Wave, const float* Decoded, int64 DecodedFrames, int32 Channels, int32 Rate, uint64 Frames,
                                 uint64 LoopStart, uint64 LoopEnd);

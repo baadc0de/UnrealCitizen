@@ -190,7 +190,8 @@ The game runs prepared assets only. O1-4 lands in three changes:
   the archive at run time becomes prepared too: the player body and its clips,
   the cargo boxes (the stock and live spawns), the tractor record and its effects, the soundtrack, extra instances of the
   ship (a cargo setup with several owners), the Garage's vehicles. Until then a scenario run opens the archive for these
-  (as the game did before); without one they fall back as before (no body, the scenario's tractor values, no music).
+  (as the game did before); without one they fall back as before (no body, the scenario's tractor values, no music; the tractor values have had no
+  such copy since record format 36).
 - **O1-4c**: the packaged game without the `scbridge` library: its audio on UE sound assets and UE's DSP, then the
   runtime importer as its own module, `SCBridgeImport` (FFI client, package reader/source, import job, processed caches,
   `SCBridgeLib`), loaded by the viewer and by the game's editor module, not by the packaged game; the plugin's cargo art
@@ -314,16 +315,17 @@ data when it loads. In stages:
   its own (`/Game/SC/Cargo/Maps/<entity>_<hash of its name>`, `FUCPrepared::CargoLevelPath`, shared by scenarios): the box as the box
   library imports it (no collision, no clips), hidden, its parts not instanced (each box copies them;
   `USCCookLibrary::CookEnvironment(..., bInstanceParts)`). The tractor record the setup names is kept as DataCore answered
-  it (`tractor_record`; one that does not apply is left out and reported). The record names the box levels
+  it (`tractor_record`; since record format 36 one that is missing or does not apply fails the prep by name). The record names the box levels
   (`cargo_levels`), which must cover every box entity of the setup and be current; packaging stages them as maps. A run streams a box's level and takes its actor
   as the template (`FSCCargoBoxLibrary`, state `Streaming`, `CARGO_BOX_PACKAGE source=prepared`) and applies the kept
-  record (`CARGO_TRACTOR source=prepared`; none kept: the setup's own values); nothing is exported or asked. A scenario
+  record (`CARGO_TRACTOR source=prepared`; since record format 36 there is no other source); nothing is exported or asked. A scenario
   that fails releases its boxes with the rest of its scene. Boxes spawned live (console, RPC) of other entities still
   export. Prep format 29.
 - **O1-4b-3b** (cargo effects): the prep step resolves the tractor's hit and the box contacts with the scenario's ship and
   its obstacles as a run would from the archive (MaterialEffects.xml's custom effect for the boxes' surface group, the
   FXLib entry's particle and scale range, the ship's CollisionMFXEntityParams.customEffect) and keeps them in the record
-  (`cargo_fx`, `FSCCargoFxMapping`, with the surface group it was resolved for; a read that fails fails the prep). A run plays them from there
+  (`cargo_fx`, `FSCCargoFxMapping`, by the surface group of the setup's boxes since record format 36, read from the saved
+  box levels; a read that fails fails the prep). A run plays them from there
   (`FSCCargoFx::StartPrepared`, `CARGO_FX source=prepared`; the beam and muzzle come from the kept tractor record), asking
   the archive only for a ship it does not cover. Prep format 30.
 - **O1-4b-3c** (extra instances, music, the Garage's details):
@@ -371,8 +373,9 @@ library of ours. In stages:
   wave's first decode returned silence while its chunk loaded), and as cue points the media's Wwise loop region as given
   and its exact lengths (its own and where its decoding ends: UE keeps a wave's length as seconds times rate, which can
   lose a frame; 64 frames of silence pad the raw data so that never cuts audio). The prep step fails on a media that is
-  missing, does not decode, has more than two channels (a surround wave needs UE's per-channel source layout; none of the
-  game's media has more than two) or whose saved wave does not play. The prepared actor references the waves
+  missing, does not decode, has a channel count UE cannot cook or play (3, 5, 7 or more than 8) or whose saved wave does not play. A
+  media with more than two channels (a rifle's far echoes have four) keeps their order: its raw data is one mono wave per
+  speaker, as UE wants a surround wave's. The prepared actor references the waves
   (`ASCVehicle::CookedAudioMedia`), so cooking takes them; the loose staging keeps audio.json, the impulse responses and
   the interiors' records, no media. A voice plays a source (`SCAudioSource.h`): its passes over the loop region
   (`FSCAudioStream`, the Wwise looping of the Rust stream, now in C++ over any decoder) read through UE's decoder
