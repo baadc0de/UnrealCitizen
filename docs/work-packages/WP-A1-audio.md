@@ -934,8 +934,9 @@ the manufacturer, thruster-size and thruster-class switch groups. The Cutlass al
 on `SC_Local_Perspective`. The same thruster event can provide several layers for different listening conditions.
 The client has separate perspective, pressure-connected containment, same-room and occlusion parameters
 (`StarCitizen.exe 4.10.201.48085 sub_1438194d0` and `sub_140406d80`). The preview sets `PlayerActorContained`
-from the existing room and occupied-seat queries. It uses the bank's pressure and perspective defaults.
-Ship-to-listener propagation is covered by WP-A2.
+from the listener's room volumes. Player-only RTPCs follow the local pilot's ship or the selected preview ship.
+The preview uses the bank's pressure and perspective defaults. Ship-to-listener propagation is covered by WP-A2.
+Silent engine layers keep their timeline and acquire a mixer voice when their dry or wet gain becomes audible.
 
 The package stores these bindings in `audio.json.engine_audio`. Prepared levels stage that same manifest,
 media and port anchors. The preview drives the Main group, with Maneuver and Retro at idle, and shares the

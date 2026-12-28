@@ -162,7 +162,7 @@ struct SCBRIDGE_API FSCAudioScene
     TMap<FString, FSCAudioEntity> Entities; // "<interior>/<entity id>"
     TMap<uint64, FSCAudioContainerState> Containers; // by node index (high word) and emitter (low word; 0 = global)
     TArray<FSCEngineAudioPlayback> Engines;
-    bool bEnginesOn = false, bEngineBoost = false, bEngineListenerInside = false;
+    bool bEnginesOn = false, bEngineBoost = false, bEngineListenerInside = false, bEnginePlayerVehicle = false;
     int32 MediaMissing = 0;
     /** The audio-clock time the scene's placed loops began (all at once, as the game posts a zone's spots on entering
      *  it); < 0 until the subsystem sets it. */
@@ -393,6 +393,7 @@ private:
         uint32 Bus = 0;
         float LastGain = 0, LastDistance = 0, LastSend = 0;
         float AppliedDryLevel = -1.f, AppliedWetLevel = -1.f; // invalidated when playback or its room changes
+        bool bEngineVirtual = false; // a silent engine layer keeps its timeline without a mixer voice
         bool bStopped = false;      // Stop() set End: the voice ends there (after its fade), not at its media's end
         int32 Plays = 0;            // Play() calls (more than one: the engine stopped the component and it restarted)
         double PlayWall = 0;        // FPlatformTime::Seconds of the first Play()

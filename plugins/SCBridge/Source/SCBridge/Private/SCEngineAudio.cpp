@@ -5,6 +5,7 @@
 #include "SCLights.h"
 #include "SCRigComponent.h"
 #include "SCVehicle.h"
+#include "SCViewerSubsystem.h"
 #include "Components/AudioComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
@@ -48,14 +49,20 @@ uint32 WwiseId(const FString& Name)
     return Id;
 }
 
-bool ListenerInside(const FSCAudioScene& Scene, const FVector& Listener)
+bool IsPlayerVehicle(const ASCVehicle& Vehicle)
 {
-    const ASCVehicle* Vehicle = Scene.Vehicle.Get();
-    if (!Vehicle) return false;
-    if (Vehicle->IsInsideLightArea(Listener)) return true;
-    const APlayerController* PC = Vehicle->GetWorld()->GetFirstPlayerController();
-    const ASCFirstPersonCharacter* Player = PC ? Cast<ASCFirstPersonCharacter>(PC->GetPawn()) : nullptr;
-    return Player && Player->Vehicle == Vehicle && Player->IsSeatActive();
+    const UWorld* World = Vehicle.GetWorld();
+    if (!World) return false;
+    bool bLocalDriver = false;
+    for (auto It = World->GetPlayerControllerIterator(); It; ++It)
+        if (const APlayerController* PC = It->Get(); PC && PC->IsLocalController())
+            if (const auto* Player = Cast<ASCFirstPersonCharacter>(PC->GetPawn()); Player && Player->GetOccupiedSeatRole() == ESCSeatRole::Driver)
+            {
+                if (Player->Vehicle == &Vehicle) return true;
+                bLocalDriver = true;
+            }
+    const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(World);
+    return !bLocalDriver && Viewer && Viewer->GetVehicle() == &Vehicle;
 }
 
 bool ResolvePlace(const FSCAudioScene& Scene, const FSCEngineAudioEmitter& E, int32 Index, FSCAudioPlace& Place)
@@ -75,9 +82,11 @@ bool ResolvePlace(const FSCAudioScene& Scene, const FSCEngineAudioEmitter& E, in
         if (!E.Bone.IsNone())
         {
             USCRigComponent* Rig = E.Port.IsEmpty() ? Cast<USCRigComponent>(Vehicle->GetRootComponent()) : Vehicle->PortRigs.FindRef(E.Port).Get();
-            if (!Rig || Rig->GetBoneIndex(E.Bone) == INDEX_NONE) return false;
-            Place.Attach = Rig;
-            Place.Socket = E.Bone;
+            if (Rig && Rig->GetBoneIndex(E.Bone) != INDEX_NONE)
+            {
+                Place.Attach = Rig;
+                Place.Socket = E.Bone;
+            }
         }
         if (!Place.Attach.IsValid()) return false;
         Place.Offset = FSCLights::ContainerBasis(E.Offset, !Place.Socket.IsNone()) * 100;
@@ -126,7 +135,7 @@ void UpdateControls(const FSCAudioScene& Scene, const FSCEngineAudioEmitter& E, 
         if (!BankDefault) continue;
         const TOptional<float> Wanted = Target(P, Live.Input, bOn, Scene.bEngineBoost, Spool);
         if (!Wanted.IsSet()) continue;
-        const float To = P.bPlayerOnly && !bInside ? *BankDefault : Wanted.GetValue();
+        const float To = P.bPlayerOnly && !Scene.bEnginePlayerVehicle ? *BankDefault : Wanted.GetValue();
         const float* Existing = Live.Controls->Values.Find(P.Name);
         const float From = Existing ? *Existing : *BankDefault;
         float Value = To;
@@ -232,9 +241,11 @@ bool USCAudioSubsystem::SetEngineAudio(ASCVehicle* Vehicle, bool bOn, TConstArra
         }
         else ActiveEngines.RemoveAll([&](const auto& Weak) { return Weak.Pin() == Scene; });
     }
-    const bool bInside = ListenerInside(S, ListenerPos);
-    const bool bListenerChanged = bInside != S.bEngineListenerInside;
+    const bool bInside = Vehicle->IsInsideLightArea(ListenerPos);
+    const bool bPlayerVehicle = IsPlayerVehicle(*Vehicle);
+    const bool bContextChanged = bInside != S.bEngineListenerInside || bPlayerVehicle != S.bEnginePlayerVehicle;
     S.bEngineListenerInside = bInside;
+    S.bEnginePlayerVehicle = bPlayerVehicle;
     for (int32 Index = 0; Index < S.Engines.Num(); ++Index)
     {
         const FSCEngineAudioEmitter& E = S.Manifest.EngineEmitters[Index];
@@ -243,7 +254,7 @@ bool USCAudioSubsystem::SetEngineAudio(ASCVehicle* Vehicle, bool bOn, TConstArra
         const float Thrust = bOn && Group && FMath::IsFinite(Group->Thrust) ? FMath::Clamp(Group->Thrust, 0.f, 1.f) : 0.f;
         const bool bBoost = bOn && Group && Group->bBoost;
         const bool bBoostChanged = bBoost != Live.Input.bBoost;
-        if (!bPowerChanged && !bListenerChanged && !bShipBoostChanged && !bBoostChanged && Thrust == Live.Input.Thrust) continue;
+        if (!bPowerChanged && !bContextChanged && !bShipBoostChanged && !bBoostChanged && Thrust == Live.Input.Thrust) continue;
         FSCAudioPlace Place;
         if (!ResolvePlace(S, E, Index, Place)) continue;
         // The retiring loop keeps the values it had at the power edge while its authored release plays.
@@ -313,9 +324,13 @@ void USCAudioSubsystem::UpdateEngineAudio(float DeltaTime)
         const TSharedPtr<FSCAudioScene> Scene = Weak.Pin();
         if (!Scene) continue;
         FSCAudioScene& S = *Scene;
-        const bool bInside = ListenerInside(S, ListenerPos);
-        const bool bListenerChanged = bInside != S.bEngineListenerInside;
+        const ASCVehicle* Vehicle = S.Vehicle.Get();
+        if (!Vehicle) continue;
+        const bool bInside = Vehicle->IsInsideLightArea(ListenerPos);
+        const bool bPlayerVehicle = IsPlayerVehicle(*Vehicle);
+        const bool bContextChanged = bInside != S.bEngineListenerInside || bPlayerVehicle != S.bEnginePlayerVehicle;
         S.bEngineListenerInside = bInside;
+        S.bEnginePlayerVehicle = bPlayerVehicle;
         for (int32 Index = 0; Index < S.Engines.Num(); ++Index)
         {
             FSCEngineAudioPlayback& Live = S.Engines[Index];
@@ -323,7 +338,7 @@ void USCAudioSubsystem::UpdateEngineAudio(float DeltaTime)
             const FSCEngineAudioEmitter& E = S.Manifest.EngineEmitters[Index];
             const bool bSpooling = Live.SpoolElapsed < E.SpoolSeconds;
             if (bSpooling) Live.SpoolElapsed += DeltaTime;
-            if (bSpooling || Live.bDirty || bListenerChanged) UpdateControls(S, E, Live, true, bInside, DeltaTime);
+            if (bSpooling || Live.bDirty || bContextChanged) UpdateControls(S, E, Live, true, bInside, DeltaTime);
             if (bSpooling && Live.SpoolElapsed >= E.SpoolSeconds && Live.Spool != INDEX_NONE)
             {
                 FSCAudioPlace Place;

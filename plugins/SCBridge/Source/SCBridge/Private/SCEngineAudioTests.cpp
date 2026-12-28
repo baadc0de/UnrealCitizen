@@ -19,7 +19,7 @@ namespace
 const TCHAR* EngineManifest = TEXT(R"json({
   "version": 1,
   "engine_audio": {"emitters": [{
-    "group": "Main", "port_path": ["engine"],
+    "group": "Main", "port_path": ["engine"], "bone": "MissingHelper",
     "events": {"start":"Start", "play":"Loop", "shutdown":"Shutdown"},
     "switches": {"TestSize":"Large"},
     "parameters": [{"name":"TestThrust", "source":"FireStrength"}, {"name":"TestShipBoost", "source":"Ship_AfterburnerEnabled"}]
@@ -33,7 +33,7 @@ const TCHAR* EngineManifest = TEXT(R"json({
   "nodes": [
     {"id":10,"kind":"sound","media":1},
     {"id":11,"kind":"sound","media":1,"loop_count":0,
-      "rtpc":[{"rtpc":"TestThrust","param":"volume","points":[[0,-20,4],[1,0,4]]}]},
+      "rtpc":[{"rtpc":"TestThrust","param":"volume","points":[[0,-200,4],[1,0,4]]}]},
     {"id":12,"kind":"sound","media":1,"loop_count":0}
   ],
   "media":{"1":{"seconds":1}},
@@ -104,6 +104,8 @@ bool FSCEngineAudioRuntimeTest::RunTest(const FString&)
     const auto* Loop = Audio->Instances.Find(Idle);
     if (!TestNotNull(TEXT("the idle trigger posted"), Loop)) return false;
     TestEqual(TEXT("the normal loop"), Loop->Trigger, FString(TEXT("Loop")));
+    TestTrue(TEXT("a missing bone keeps the emitter on its port"), Loop->Place.Attach.Get() == Ship->GetRootComponent());
+    TestEqual(TEXT("a silent layer does not request a mixer voice"), Loop->Voices[0].Plays, 0);
     const auto* Start = Audio->Instances.Find(A->Engines[0].Start);
     if (!TestNotNull(TEXT("the startup trigger posted"), Start)) return false;
     TestEqual(TEXT("the startup trigger"), Start->Trigger, FString(TEXT("Start")));
@@ -111,6 +113,15 @@ bool FSCEngineAudioRuntimeTest::RunTest(const FString&)
     Ship->SetThrusterPreview(ESCThrusterPreviewMode::Full);
     TestEqual(TEXT("full updates the same loop"), A->Engines[0].Loop, Idle);
     TestEqual(TEXT("full sets the thrust RTPC"), A->Engines[0].Controls->Values.FindRef(TEXT("TestThrust")), 1.f);
+    auto& Bed = Audio->Instances.FindChecked(Idle);
+    Audio->UpdateInstance(Bed, Audio->Clock);
+    TestEqual(TEXT("the layer starts when it can be heard"), Bed.Voices[0].Plays, 1);
+    auto* FirstWave = Bed.Voices[0].Wave.Get();
+    Ship->SetThrusterPreview(ESCThrusterPreviewMode::Minimum);
+    Audio->UpdateInstance(Bed, Audio->Clock);
+    Ship->SetThrusterPreview(ESCThrusterPreviewMode::Full);
+    Audio->UpdateInstance(Bed, Audio->Clock);
+    TestTrue(TEXT("a returning layer seeks on the same timeline"), Bed.Voices[0].Wave.Get() != FirstWave && Bed.Voices[0].Wave->bSeek);
     TestEqual(TEXT("the other ship still idles"), B->Engines[0].Controls->Values.FindRef(TEXT("TestThrust")), 0.f);
     Ship->SetThrusterPreview(ESCThrusterPreviewMode::Boosted);
     TestEqual(TEXT("boost keeps the normal loop"), A->Engines[0].Loop, Idle);
