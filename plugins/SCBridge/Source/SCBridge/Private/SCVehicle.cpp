@@ -7,6 +7,7 @@
 #include "UObject/ObjectSaveContext.h"
 #include "Misc/App.h"
 #include "Components/SceneComponent.h"
+#include "Components/DecalComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "SCMaterialBuilder.h"
@@ -1001,15 +1002,18 @@ void ASCVehicle::EndAssembly(bool bAtOnce)
     if (!bAssembling) return;
     bAssembling = false;
     SetHidden(false); // the flag only: each component's proxy follows when it is marked
+    TArray<UActorComponent*> Decals;
     TArray<UActorComponent*> Lamps;
     for (UActorComponent* C : GetComponents())
     {
         const USceneComponent* Scene = Cast<USceneComponent>(C);
         if (!Scene || !Scene->IsRegistered() || !Scene->GetVisibleFlag() || Scene->bHiddenInGame) continue; // looks the same with the actor shown
         if (Scene->IsA<ULightComponentBase>()) Lamps.Add(C); // last: no light through a wall that is not there yet
+        else if (Scene->IsA<UDecalComponent>()) Decals.Add(C); // the proxy also captures the actor's hidden flag
         else if (Scene->IsA<UPrimitiveComponent>()) Unseen.Add(C);
     }
-    for (UActorComponent* C : Lamps) Unseen.Add(C);
+    Unseen.Append(Decals);
+    Unseen.Append(Lamps);
     UnseenLamps = Lamps.Num();
     AppearCount = 100;
     LastAppear = 0;

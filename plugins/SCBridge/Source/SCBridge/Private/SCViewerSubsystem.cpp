@@ -13,6 +13,7 @@
 #include "SCEmissiveLights.h"
 #include "Engine/Level.h"
 #include "Engine/LevelStreamingDynamic.h"
+#include "Components/DecalComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
@@ -2359,18 +2360,18 @@ void USCViewerSubsystem::FrameAll()
 void USCViewerSubsystem::IsolateComponent(USceneComponent* Component)
 {
     for (const auto& Pair : IsolationRestore)
-        if (UPrimitiveComponent* P = Pair.Key.Get()) P->SetVisibility(Pair.Value);
+        if (USceneComponent* Part = Pair.Key.Get()) Part->SetVisibility(Pair.Value);
     IsolationRestore.Empty();
     Isolated = nullptr;
     ASCVehicle* V = Vehicle.Get();
     if (!V || !Component || Component->GetOwner() != V) return;
     Isolated = Component;
-    TArray<UPrimitiveComponent*> Primitives;
-    V->GetComponents<UPrimitiveComponent>(Primitives);
-    for (UPrimitiveComponent* P : Primitives)
+    for (UActorComponent* Candidate : V->GetComponents())
     {
-        IsolationRestore.Add(P, P->IsVisible());
-        if (P != Component && !P->IsAttachedTo(Component)) P->SetVisibility(false);
+        auto* Part = Cast<USceneComponent>(Candidate);
+        if (!Part || (!Part->IsA<UPrimitiveComponent>() && !Part->IsA<UDecalComponent>())) continue;
+        IsolationRestore.Add(Part, Part->GetVisibleFlag());
+        if (Part != Component && !Part->IsAttachedTo(Component)) Part->SetVisibility(false);
     }
 }
 

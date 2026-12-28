@@ -108,9 +108,11 @@ use std::{
 //     and player `motion.rig.limbs`. WP-P6-5b.
 // 65: `ladder.motion.actions` includes middle mounts, slides, look poses and jump-off animations (WP-P6).
 // 66: Independent vehicle loadout rigs keep their clips and receiver port paths. WP-R3.
-// 67: a part's clip is found in whichever tracks database stores its CAF, and is no clip of the hull beside it; the owner of an
+// 67: WP-L4 interior projector records carry material sidecars and shader defaults.
+// 68: Player footstep audio and original collision material slots. WP-A1-5.
+// 69: a part's clip is found in whichever tracks database stores its CAF, and is no clip of the hull beside it; the owner of an
 //     interior loadout's clips is its geometry's path; `receiver_entities` of a shared clip that only parts bring. WP-D1.
-pub const CACHE_FORMAT_VERSION: u32 = 67;
+pub const CACHE_FORMAT_VERSION: u32 = 69;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.

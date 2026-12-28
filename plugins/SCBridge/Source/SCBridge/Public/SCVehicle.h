@@ -701,6 +701,7 @@ public:
      *  a large ship's together stop the picture for a second), and the players see it when the last of them is there; with
      *  bAtOnce in this frame. */
     void EndAssembly(bool bAtOnce);
+    bool IsAssembling() const { return bAssembling; }
     /** Not all of it is drawn yet. */
     bool IsAppearing() const { return bAssembling || !Unseen.IsEmpty(); }
 

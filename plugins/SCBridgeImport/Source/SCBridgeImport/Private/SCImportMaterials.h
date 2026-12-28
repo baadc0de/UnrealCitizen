@@ -8,6 +8,7 @@
 
 class ASCVehicle;
 class UMaterialInterface;
+class USCFootSurface;
 class UTexture;
 struct FSCTextureCacheRequest;
 
@@ -24,6 +25,8 @@ public:
     /** Material for a mesh slot of an instance, or null to keep the mesh's placeholder. Host-tinted decals
      *  get one instance per host palette channel (created on first use). */
     UMaterialInterface* Find(const FString& Sidecar, const FString& PaletteId, int32 Ordinal, const FString& HostChannel = FString());
+    /** DBuffer passes for a projected decal. A missing or refused sidecar has no passes. */
+    TConstArrayView<UMaterialInterface*> Projector(const FString& Sidecar) const;
     /** Dominant host paint channel of a mesh slot set, weighted by triangles (add-on rule; priority order on ties). */
     FString HostChannel(const FSCMaterialSet* Set, const TArray<FString>& SourceNames, const TArray<int32>& SlotTriangles);
     /** WP-I1: the instance for a screen slot (M_SC_Screen) showing `Image` (a package path from the instance's
@@ -41,6 +44,8 @@ public:
     bool IsScreen(const FString& Sidecar, const FString& PaletteId, int32 Ordinal) const;
     /** Draws nothing (zero-emission additive); for split sections that have no authored instance. */
     UMaterialInterface* Invisible();
+    /** A slot with collision and no drawn material, such as a CryPhysics proxy. */
+    UMaterialInterface* SurfaceOnly(FName Surface);
     /** Another actor assembled from the same import (FSCImportJob from retained assets): instances created on demand
      *  from now on (host-tinted variants, the invisible material) belong to it. */
     void Rebind(ASCVehicle* NewOwner) { Owner = NewOwner; }
@@ -64,18 +69,24 @@ private:
     {
         FString Sidecar;
         TArray<FSCMaterialDesc> Descs;
+        TArray<FName> FootSurfaces;
         TArray<bool> EngineGlow;
         TArray<UMaterialInterface*> Instances;
         const FSCPalette* Palette = nullptr; // manifest-owned; valid for the import call
         TMap<TPair<int32, FString>, UMaterialInterface*> HostVariants;
     };
     int32 SetIndex(const FString& Sidecar, const FString& PaletteId) const;
+    void BindSurface(UMaterialInstanceDynamic* Material, FName Surface);
     ASCVehicle* Owner = nullptr;
     UMaterialInterface* InvisibleMaterial = nullptr;
+    TMap<FName, TWeakObjectPtr<USCFootSurface>> FootSurfaces;
+    TMap<FName, TWeakObjectPtr<UMaterialInstanceDynamic>> SurfaceMaterials;
     TMap<FSCTextureKey, UTexture2D*> Textures;
     TMap<TTuple<FString, int32, FString>, UMaterialInterface*> ScreenInstances; // (sidecar, submaterial, image)
     TArray<FSet> Sets;
     TMap<FString, TMap<FString, int32>> SetBySidecarAndPalette;
+    TMap<FString, int32> ProjectorSets;
+    TArray<FString> ProjectorWarnings;
     TArray<FSCTextureKey> Keys;
     TSet<FSCTextureKey> SampledKeys, MeanKeys; // bound to a material / read for its mean colour (may be both)
     TSet<FSCTextureKey> LabelKeys; // label masks, drawn by their size in pixels (FSCLiftStopLabel::EmPx)

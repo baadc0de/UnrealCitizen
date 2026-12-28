@@ -3,6 +3,8 @@
 // prepare incl. collision BVH, game-thread UObject build) -> Materials (worker decode overlapped with meshes,
 // game-thread textures/MIDs) -> Assembling (components, lights, publish).
 #include "SCImportJob.h"
+#include "SCProjectorCollisionSlots.h"
+#include "Chaos/TriangleMeshImplicitObject.h"
 #include "StaticMeshAttributes.h"
 #include "SCSlicedStep.h"
 #include "SCMeshImporter.h"
@@ -55,9 +57,43 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "Misc/ScopeExit.h"
 #include "Engine/Texture2D.h"
+#include "Components/DecalComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Animation/AnimSequence.h"
 #include <atomic>
+
+UMaterialInterface* FSCProjectorCollisionSlots::FindMaterial(const FHitResult& Hit)
+{
+    const UPrimitiveComponent* Surface = Hit.GetComponent();
+    if (!Surface) return nullptr;
+    if (Hit.FaceIndex >= 0)
+    {
+        // Static, instanced and per-poly rig receivers share one source trimesh per body.
+        const UBodySetup* Body = Surface->GetPhysicsBodySetup();
+        if (Body && Body->TriMeshGeometries.Num() == 1 && Body->TriMeshGeometries[0])
+        {
+            const auto* Mesh = Body->TriMeshGeometries[0].GetReference();
+            const auto* Slots = SlotsByMesh.Find(Mesh);
+            if (!Slots)
+            {
+                auto& NewSlots = SlotsByMesh.Add(Mesh);
+                const int32 Count = Mesh->Elements().GetNumTriangles();
+                NewSlots.Reserve(Count);
+                for (int32 Face = 0; Face < Count; ++Face)
+                {
+                    // A trace reports the external face ID. Chaos keeps slots in internal BVH order.
+                    const int32 External = Mesh->GetExternalFaceIndexFromInternal(Face);
+                    if (External != INDEX_NONE) NewSlots.Add(External, Mesh->GetMaterialIndex(Face));
+                }
+                Slots = &NewSlots;
+            }
+            // Splits preserve source slots and instancing copies the shared mesh's overrides.
+            if (const uint16* Slot = Slots->Find(Hit.FaceIndex); Slot && *Slot < Surface->GetNumMaterials())
+                if (auto* Material = Surface->GetMaterial(*Slot)) return Material;
+        }
+    }
+    return Surface->GetNumMaterials() == 1 ? Surface->GetMaterial(0) : nullptr;
+}
 
 ISCImporting& SCImportingInstance();
 namespace
@@ -88,6 +124,46 @@ constexpr int32 PerVehicleTriangleBudget = 500000;
 int32 DeriveLookAhead() { return FMath::Clamp(FTaskGraphInterface::Get().GetNumWorkerThreads(), 3, MaxDeriveLookAhead); }
 // Fractions of the whole import assigned to each stage, for the progress bar only.
 constexpr float ReadShare = 0.05f, MeshShare = 0.80f, MaterialShare = 0.05f;
+
+// DBuffer C shares coverage across metallic, roughness and specular. Resolve a uniform receiver at the box centre.
+struct FProjectorReceiver
+{
+    float Metallic = -1.f;
+    FLinearColor F0 = FLinearColor::Black;
+
+    bool operator==(const FProjectorReceiver&) const = default;
+    friend uint32 GetTypeHash(const FProjectorReceiver& Receiver)
+    {
+        return HashCombine(GetTypeHash(Receiver.Metallic), GetTypeHash(FVector3f(Receiver.F0.R, Receiver.F0.G, Receiver.F0.B)));
+    }
+};
+
+FProjectorReceiver ProjectorReceiver(const UDecalComponent& Decal, const FCollisionQueryParams& Query, FSCProjectorCollisionSlots& Slots)
+{
+    FProjectorReceiver Receiver;
+    const FTransform& World = Decal.GetComponentTransform();
+    const FVector Axis(Decal.DecalSize.X, 0, 0);
+    FHitResult Hit;
+    if (!Decal.GetWorld()->LineTraceSingleByChannel(Hit, World.TransformPosition(-Axis), World.TransformPosition(Axis), ECC_Visibility, Query))
+        return Receiver;
+    const UPrimitiveComponent* Surface = Hit.GetComponent();
+    if (!Surface || Surface->GetOwner() != Decal.GetOwner() || !Surface->bReceivesDecals ||
+        FVector::DotProduct(Hit.ImpactNormal, Decal.GetForwardVector()) >= 0)
+        return Receiver;
+    const UMaterialInterface* Material = Slots.FindMaterial(Hit);
+    if (!Material) return Receiver;
+    float Metallic;
+    if (Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Metallic")), Metallic))
+    {
+        Receiver.Metallic = FMath::Clamp(Metallic, 0.f, 1.f);
+        return Receiver;
+    }
+    UTexture* SpecularMap = nullptr;
+    // The Illum and Fallback graphs multiply the record tint by a white default map.
+    if (!Material->GetTextureParameterValue(FMaterialParameterInfo(TEXT("SpecularMap")), SpecularMap, true))
+        Material->GetVectorParameterValue(FMaterialParameterInfo(TEXT("SpecularColor")), Receiver.F0);
+    return Receiver;
+}
 
 FString SafeName(FString Name)
 {
@@ -286,6 +362,7 @@ struct FSCImportJob::FState
     TMap<FString, TSet<FName>> SeatControlJoints;
     TMap<FString, TSet<int32>> MeshTranslucentSlots;
     TMap<FString, TSet<int32>> GamePhysicsVariants; // per mesh asset: variants holding the game's colliders (WP-P3)
+    TMap<const UStaticMesh*, TArray<FSCPhysicsMaterialSlot>> GamePhysicsMaterialSlots;
     TSet<FString> GamePhysicsReplacesRender; // mesh assets whose every blocking collider was built: render ignores the pawn
     TMap<FString, TArray<int32>> MeshSlotTriangles; // host-paint weighting for POM decal tint
     TMap<FString, TMap<int32, FSCScreenFaceGeometry>> MeshScreenGeometry; // WP-P5 floor panel: per mesh asset, screen slot -> triangles
@@ -1266,7 +1343,11 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
     {
         Vehicle->Meshes.Add(Mesh);
         Vehicle->SourcePaths.Add(Mesh, Path + Suffix);
-        if (Part.bGamePhysics) Slot.GamePhysicsVariants.Add(Slot.Variants.Num());
+        if (Part.bGamePhysics)
+        {
+            Slot.GamePhysicsVariants.Add(Slot.Variants.Num());
+            GamePhysicsMaterialSlots.Add(Mesh, MoveTemp(Variant.PhysicsMaterialSlots));
+        }
         else Vehicle->MeshSamples.Add(Mesh, Part.bDeferredGeometry ? MoveTemp(Cached.LightSamples) : FSCLightAreas::Sample(Variant.Description));
         Slot.Variants.Add(Mesh);
         SocketNodes.FindOrAdd(Path).Add(Variant.SocketNode);
@@ -1324,6 +1405,8 @@ void FSCImportJob::FState::FinishBuild(FMeshSlot& Slot)
     Slot.Data->PhysicsPositions.Empty();
     Slot.Data->PhysicsTriangles.Empty();
     Slot.Data->PhysicsTriangleNodes.Empty();
+    Slot.Data->PhysicsTriangleMaterials.Empty();
+    Slot.Data->PhysicsMaterialSlots.Empty();
     MeshTranslucentSlots.Add(Path, MoveTemp(Slot.TranslucentSlots));
     // Assembly needs helper matrices only. Release CPU geometry and serialized BVH now.
     if (const double* Depth = LadderMeshDepths.Find(Path))
@@ -1389,6 +1472,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     }
     UE_LOG(LogSCImport, Display, TEXT("ANIMATIONS imported=%d indexed=%d"), Vehicle->ClipCatalog->Clips.Num(), Manifest.Clips.Num());
     ASCVehicle* V = Vehicle;
+    Materials.Rebind(V);
     TMap<FString, FEntity> Entities, EntitiesById;
     double AnchorSeconds = 0, BindSeconds = 0;
     V->bCollisionReady = Options.bBuildCollision;
@@ -1806,6 +1890,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         if (const auto* Variants = Meshes.Find(I.MeshAsset);
             Variants && E.Mesh && (E.Mesh->bHasGeometry || !GamePhysicsVariants.FindRef(I.MeshAsset).IsEmpty()))
         {
+            const FSCMaterialSet* Set =
+                Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == I.MaterialSidecar; });
             ++Result.InstanceCount;
             for (int32 Variant = 0; Variant < Variants->Num(); ++Variant)
             {
@@ -1837,6 +1923,14 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                         C->bAffectDynamicIndirectLighting = false;
                         C->bVisibleInRayTracing = false;
                         C->ComponentTags.Add(TEXT("SCGameCollision"));
+                        if (const auto* Slots = GamePhysicsMaterialSlots.Find((*Variants)[Variant]))
+                            for (int32 Slot = 0; Slot < Slots->Num(); ++Slot)
+                            {
+                                const FSCPhysicsMaterialSlot& Source = (*Slots)[Slot];
+                                const FName Surface = Set && Source.SourceSlot >= 0 ? Set->CollisionSurface(Source.SourceSlot) : Source.AttachmentSurface;
+                                if (auto* Material = Materials.SurfaceOnly(Surface))
+                                    C->SetMaterial(Slot, Material);
+                            }
                         if (bRoot) // the vehicle's own colliders: not blocking inside its physics grid
                         {
                             C->ComponentTags.Add(TEXT("SCHullCollision"));
@@ -1863,23 +1957,26 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 }
                 const double BindStart = FPlatformTime::Seconds();
                 ON_SCOPE_EXIT { BindSeconds += FPlatformTime::Seconds() - BindStart; };
-                const FSCMaterialSet* Set =
-                    Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == I.MaterialSidecar; });
                 const FString Host = HostFor(I.MaterialSidecar, I.MeshAsset, Set, *E.Mesh); // paint lookup can grow HostChannels
                 TArray<int32> GlowSlots;
                 // Not for a stand-in: its slots are those of the detailed mesh that takes its place.
                 const TBitArray<>* Drawn = Mesh->HasValidNaniteData() && !OpaqueProxies.Contains(Mesh) ? &DrawnBy(Mesh) : nullptr;
                 for (int32 Slot = 0; Set && Slot < E.Mesh->MaterialNames.Num(); ++Slot)
                 {
-                    if (Drawn && Drawn->IsValidIndex(Slot) && !(*Drawn)[Slot]) continue;
-                    // Bind only sections this variant draws; Nanite never receives a translucent instance.
-                    if (bNanite && Translucent.Contains(Slot)) continue;
                     const FSCSubmaterial* Sub = FSCImportMaterials::Resolve(Set, E.Mesh->MaterialSourceNames, Slot);
+                    // The exact BVH includes sections removed from this variant's render mesh.
+                    if ((Drawn && Drawn->IsValidIndex(Slot) && !(*Drawn)[Slot]) || (bNanite && Translucent.Contains(Slot)))
+                    {
+                        if (Sub && bCollides)
+                            if (auto* Material = Materials.SurfaceOnly(Sub->FootSurface)) C->SetMaterial(Slot, Material);
+                        continue;
+                    }
                     UMaterialInterface* Material = Sub ? Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, Host) : nullptr;
                     UMaterialInterface* Screen = Material ? ScreenMaterial(Sub, Slot, Node, StaticSlotTriangles(Mesh, Slot), false, C) : nullptr;
                     if (Screen) Material = Screen;
                     // A split (decal/glass/glow) section without its instance is hidden, never drawn opaque.
                     if (!Material && !bNanite && Translucent.Contains(Slot)) Material = Materials.Invisible();
+                    if (!Material && Sub && bCollides) Material = Materials.SurfaceOnly(Sub->FootSurface);
                     if (Material) C->SetMaterial(Slot, Material);
                     // A panel's image does not follow the paint.
                     if (Material && Material != Materials.Invisible() && !Screen) RecordPaint(I, C, Slot, *E.Mesh, Paints);
@@ -2139,6 +2236,11 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     const TArray<FSCWaypointCandidate> WaypointCandidates = Options.bEnvironment ? SCHangarWaypoints::Select(Manifest) : TArray<FSCWaypointCandidate>();
     TArray<FSCWaypointSource> WaypointSources;
     WaypointSources.SetNum(WaypointCandidates.Num());
+    // UE reads U from decal Z, V from Y and projects along X. Cry uses +X, -Y and -Z respectively.
+    // In the converted UE basis (Cry Y, X, Z), this rotation also preserves the texture's handedness.
+    const FMatrix ProjectorAxes(FPlane(0, 0, -1, 0), FPlane(-1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
+    int32 ProjectorOrder = 0, ProjectorCount = 0, ProjectorPassCount = 0;
+    TArray<UDecalComponent*> GlossProjectors;
     for (int32 InteriorIndex = 0; InteriorIndex < Manifest.Interiors.Num(); ++InteriorIndex)
     {
         co_await FPause();
@@ -2153,6 +2255,35 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         V->InteriorAnchors.Add(Container);
         V->InteriorHelperFrames.Add(bHelper);
         V->InteriorSceneIndex.Add(InteriorIndex);
+        for (const FSCProjectedDecal& Projector : Interior.Projectors)
+        {
+            const int32 SortOrder = ++ProjectorOrder; // WOR-1078 compatibility rule: source order and instance opacity 1.
+            const auto Passes = Materials.Projector(Projector.MaterialSidecar);
+            if (Passes.IsEmpty()) continue;
+            co_await FPause();
+            const FTransform Relative(ProjectorAxes * ContainerFrame(Projector.LocalMatrix, bHelper));
+            const double HalfExtentCm = Projector.HalfExtentM * 100.0;
+            bool bPlaced = false;
+            for (UMaterialInterface* Material : Passes)
+            {
+                if (!Material) continue;
+                auto* Decal = NewObject<UDecalComponent>(V, NAME_None, RF_Transient);
+                V->AddInstanceComponent(Decal);
+                Decal->SetMobility(EComponentMobility::Movable);
+                Decal->SetupAttachment(Container);
+                Decal->SetRelativeTransform(Relative);
+                Decal->DecalSize = FVector(HalfExtentCm);
+                Decal->SortOrder = SortOrder;
+                Decal->SetDecalMaterial(Material);
+                Decal->RegisterComponent();
+                float Unused;
+                if (Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("ReceiverMetallic")), Unused))
+                    GlossProjectors.Add(Decal);
+                ++ProjectorPassCount;
+                bPlaced = true;
+            }
+            ProjectorCount += bPlaced;
+        }
         const int32 LightsBefore = V->LightStates.Num();
         FSCLightImporter::Build(
             *Source, Interior.Container, V, Container, [](const FString&) -> USceneComponent* { return nullptr; }, Result.Warnings, bHelper);
@@ -2353,6 +2484,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     UE_LOG(LogSCImport, Display, TEXT("SCREEN_STATES faces=%d state_images=%d hover_images=%d initial_swaps=%d usables=%d"), V->ScreenFaces.Num(),
            ScreenStateImagesBound.Num(), ScreenHoverImagesBound.Num(), InitialSwaps, V->UsableTargets.Num());
     // WP-P5 floor panel: lift panels draw their stops on a blank face (appended to ScreenFaces after the counts above).
+    if (ProjectorOrder > 0)
+        UE_LOGF(LogSCImport, Display, "PROJECTED_DECALS records=%d drawn=%d passes=%d", ProjectorOrder, ProjectorCount, ProjectorPassCount);
     V->BuildFloorPanels(BlankFaces, [&](const FString& Path) { return Materials.Texture(Path); });
     V->BuildButtonPanels(ButtonFaces, [&](const FString& Path) { return Materials.Texture(Path); });
     if (PanelsWithoutReachField)
@@ -2401,6 +2534,34 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         Component->RegisterComponent();
         RegisterSeconds += FPlatformTime::Seconds() - RegisterStart;
         co_await FPause();
+    }
+    if (!GlossProjectors.IsEmpty())
+    {
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(SCProjectorReceiver), true);
+        Query.bReturnFaceIndex = true;
+        for (const UActorComponent* Component : V->GetComponents())
+            if (const auto* Surface = Cast<UPrimitiveComponent>(Component); Surface &&
+                (!Surface->bReceivesDecals || !Surface->GetVisibleFlag() || Surface->bHiddenInGame))
+                Query.AddIgnoredComponent(Surface);
+        FSCProjectorCollisionSlots CollisionSlots;
+        TMap<UMaterialInstanceDynamic*, TMap<FProjectorReceiver, UMaterialInstanceDynamic*>> Variants;
+        for (UDecalComponent* Decal : GlossProjectors)
+        {
+            co_await FPause();
+            const FProjectorReceiver Receiver = ProjectorReceiver(*Decal, Query, CollisionSlots);
+            if (Receiver.Metallic <= 0.f && Receiver.F0 == FLinearColor::Black) continue;
+            auto* Original = CastChecked<UMaterialInstanceDynamic>(Decal->GetDecalMaterial());
+            auto*& Variant = Variants.FindOrAdd(Original).FindOrAdd(Receiver);
+            if (!Variant)
+            {
+                Variant = UMaterialInstanceDynamic::Create(Original->GetMaterial(), V);
+                Variant->CopyParameterOverrides(Original);
+                Variant->SetScalarParameterValue(TEXT("ReceiverMetallic"), Receiver.Metallic);
+                Variant->SetVectorParameterValue(TEXT("ReceiverF0"), Receiver.F0);
+                V->Materials.Add(Variant);
+            }
+            Decal->SetDecalMaterial(Variant);
+        }
     }
     if (Options.bInstanceRepeatedParts)
         UE_LOG(LogSCImport, Display, TEXT("INSTANCING components=%d consolidated=%d instanced_components=%d before_registration=%d registered_individually=%d"),

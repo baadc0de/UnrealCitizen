@@ -54,6 +54,7 @@ const TCHAR* FSCMaterialBuilder::MasterName(ESCMaster Master)
     case ESCMaster::EmissiveUnlit: return TEXT("SC_Emissive_Unlit");
     case ESCMaster::Screen: return TEXT("SC_Screen");
     case ESCMaster::Ping: return TEXT("SC_Ping");
+    case ESCMaster::ProjectedDecal: return TEXT("SC_ProjectedDecal");
     default: return TEXT("SC_Fallback");
     }
 }
@@ -98,7 +99,17 @@ UMaterialInstanceDynamic* FSCMaterialBuilder::Create(const FSCMaterialDesc& Desc
     UObject* Outer, TArray<FString>& Warnings)
 {
     check(IsInGameThread());
-    const FString Path = ParentPath(Desc.Master, Desc.Blend, Desc.bTwoSided);
+    if (Desc.Master == ESCMaster::ProjectedDecal)
+        for (const auto& Pair : Desc.Textures)
+            if (!Textures.FindRef(Pair.Value))
+            {
+                Warnings.Add(Desc.Name + TEXT(": projected decal texture unavailable: ") + Pair.Value.Path);
+                return nullptr;
+            }
+    const FString Path = Desc.Master == ESCMaster::ProjectedDecal
+        ? FString::Printf(TEXT("/SCBridge/Materials/M_SC_ProjectedDecal_%u.M_SC_ProjectedDecal_%u"),
+              Desc.ProjectedDecalChannels, Desc.ProjectedDecalChannels)
+        : ParentPath(Desc.Master, Desc.Blend, Desc.bTwoSided);
     UMaterialInterface* Parent = LoadMaster(*Path);
     if (!Parent) { Warnings.Add(TEXT("Missing master material ") + Path); return nullptr; }
     FString Name = TEXT("MID_") + Desc.Name;

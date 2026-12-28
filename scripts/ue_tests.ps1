@@ -42,8 +42,8 @@
 # Freshness. Before the run it rebuilds what the change can make stale (all of it under -Full): ucsim.dll and
 # scbridge.dll, each with its C header checked against the Rust ABI and the staged copy (build_ucsim.ps1 / build_ffi.ps1
 # -NoHeaderWrite: drift fails, never repaired here), the pack writer (into <root>/target, where the prep tests look),
-# and each project's editor target (Build.bat -WaitMutex, incremental; it also restages the corpus). One cargo build and
-# one UE build at a time. Each step's seconds and their total are printed (`rebuild_seconds=`): the summary line's
+# and each project's editor target (Build.bat -WaitMutex, incremental; it also restages the corpus). How many
+# builds may run at a time: AGENTS.md, "Building". Each step's seconds and their total are printed (`rebuild_seconds=`): the summary line's
 # `seconds=` is the editor alone.
 param(
     [string]$Base = 'origin/main',
