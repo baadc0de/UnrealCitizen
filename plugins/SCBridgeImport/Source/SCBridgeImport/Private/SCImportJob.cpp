@@ -3,6 +3,8 @@
 // prepare incl. collision BVH, game-thread UObject build) -> Materials (worker decode overlapped with meshes,
 // game-thread textures/MIDs) -> Assembling (components, lights, publish).
 #include "SCImportJob.h"
+#include "SCProjectorCollisionSlots.h"
+#include "Chaos/TriangleMeshImplicitObject.h"
 #include "SCSlicedStep.h"
 #include "SCMeshImporter.h"
 #include "SCMeshes.h"
@@ -59,6 +61,39 @@
 #include "Animation/AnimSequence.h"
 #include <atomic>
 
+UMaterialInterface* FSCProjectorCollisionSlots::FindMaterial(const FHitResult& Hit)
+{
+    const UPrimitiveComponent* Surface = Hit.GetComponent();
+    if (!Surface) return nullptr;
+    if (Hit.FaceIndex >= 0)
+    {
+        // Static, instanced and per-poly rig receivers share one source trimesh per body.
+        const UBodySetup* Body = Surface->GetPhysicsBodySetup();
+        if (Body && Body->TriMeshGeometries.Num() == 1 && Body->TriMeshGeometries[0])
+        {
+            const auto* Mesh = Body->TriMeshGeometries[0].GetReference();
+            const auto* Slots = SlotsByMesh.Find(Mesh);
+            if (!Slots)
+            {
+                auto& NewSlots = SlotsByMesh.Add(Mesh);
+                const int32 Count = Mesh->Elements().GetNumTriangles();
+                NewSlots.Reserve(Count);
+                for (int32 Face = 0; Face < Count; ++Face)
+                {
+                    // A trace reports the external face ID. Chaos keeps slots in internal BVH order.
+                    const int32 External = Mesh->GetExternalFaceIndexFromInternal(Face);
+                    if (External != INDEX_NONE) NewSlots.Add(External, Mesh->GetMaterialIndex(Face));
+                }
+                Slots = &NewSlots;
+            }
+            // Splits preserve source slots and instancing copies the shared mesh's overrides.
+            if (const uint16* Slot = Slots->Find(Hit.FaceIndex); Slot && *Slot < Surface->GetNumMaterials())
+                if (auto* Material = Surface->GetMaterial(*Slot)) return Material;
+        }
+    }
+    return Surface->GetNumMaterials() == 1 ? Surface->GetMaterial(0) : nullptr;
+}
+
 ISCImporting& SCImportingInstance();
 namespace
 {
@@ -102,7 +137,7 @@ struct FProjectorReceiver
     }
 };
 
-FProjectorReceiver ProjectorReceiver(const UDecalComponent& Decal, const FCollisionQueryParams& Query)
+FProjectorReceiver ProjectorReceiver(const UDecalComponent& Decal, const FCollisionQueryParams& Query, FSCProjectorCollisionSlots& Slots)
 {
     FProjectorReceiver Receiver;
     const FTransform& World = Decal.GetComponentTransform();
@@ -114,10 +149,7 @@ FProjectorReceiver ProjectorReceiver(const UDecalComponent& Decal, const FCollis
     if (!Surface || Surface->GetOwner() != Decal.GetOwner() || !Surface->bReceivesDecals ||
         FVector::DotProduct(Hit.ImpactNormal, Decal.GetForwardVector()) >= 0)
         return Receiver;
-    int32 Section = INDEX_NONE;
-    const UMaterialInterface* Material = Hit.FaceIndex >= 0 ? Surface->GetMaterialFromCollisionFaceIndex(Hit.FaceIndex, Section) : nullptr;
-    if (!Material && Surface->GetNumMaterials() == 1)
-        Material = Surface->GetMaterial(0);
+    const UMaterialInterface* Material = Slots.FindMaterial(Hit);
     if (!Material) return Receiver;
     float Metallic;
     if (Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Metallic")), Metallic))
@@ -2375,11 +2407,12 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             if (const auto* Surface = Cast<UPrimitiveComponent>(Component); Surface &&
                 (!Surface->bReceivesDecals || !Surface->GetVisibleFlag() || Surface->bHiddenInGame))
                 Query.AddIgnoredComponent(Surface);
+        FSCProjectorCollisionSlots CollisionSlots;
         TMap<UMaterialInstanceDynamic*, TMap<FProjectorReceiver, UMaterialInstanceDynamic*>> Variants;
         for (UDecalComponent* Decal : GlossProjectors)
         {
             co_await FPause();
-            const FProjectorReceiver Receiver = ProjectorReceiver(*Decal, Query);
+            const FProjectorReceiver Receiver = ProjectorReceiver(*Decal, Query, CollisionSlots);
             if (Receiver.Metallic <= 0.f && Receiver.F0 == FLinearColor::Black) continue;
             auto* Original = CastChecked<UMaterialInstanceDynamic>(Decal->GetDecalMaterial());
             auto*& Variant = Variants.FindOrAdd(Original).FindOrAdd(Receiver);

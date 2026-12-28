@@ -8,6 +8,7 @@
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "SCVehicle.h"
+#include "SCViewerSubsystem.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCInteriors, Log, All);
 
@@ -20,12 +21,29 @@ TMap<TWeakObjectPtr<UDecalComponent>, bool> GDecalVisibility;
 void Apply(UWorld* World, const TArray<FString>& Args, bool bRayTracing)
 {
     if (Args.Num() < 2) { UE_LOG(LogSCInteriors, Warning, TEXT("usage: <name|*> <0|1>")); return; }
+    const auto Matches = [&Args](const USceneComponent* Anchor) {
+        return Anchor && (Args[0] == TEXT("*") || Anchor->GetName().Contains(Args[0]));
+    };
+    if (!bRayTracing)
+    {
+        if (const auto* Viewer = USCViewerSubsystem::Get(World); Viewer && Viewer->IsComponentIsolationActive())
+        {
+            UE_LOG(LogSCInteriors, Display, TEXT("INTERIOR_SHOW refused: component isolation is active"));
+            return;
+        }
+        for (TActorIterator<ASCVehicle> It(World); It; ++It)
+            if (It->IsAssembling() && (Args[0] == TEXT("*") || It->InteriorAnchors.ContainsByPredicate(Matches)))
+            {
+                UE_LOG(LogSCInteriors, Display, TEXT("INTERIOR_SHOW refused: %s is being assembled"), *It->GetName());
+                return;
+            }
+    }
     const bool bOn = FCString::Atoi(*Args[1]) != 0;
     int32 Containers = 0, Primitives = 0, Decals = 0;
     for (TActorIterator<ASCVehicle> It(World); It; ++It)
         for (USceneComponent* Anchor : It->InteriorAnchors)
         {
-            if (!Anchor || (Args[0] != TEXT("*") && !Anchor->GetName().Contains(Args[0]))) continue;
+            if (!Matches(Anchor)) continue;
             ++Containers;
             TArray<USceneComponent*> Children;
             Anchor->GetChildrenComponents(true, Children);

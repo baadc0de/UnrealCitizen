@@ -335,6 +335,7 @@ public:
     /** Restore imported visibility, clear isolation and focus/selection, then frame the whole vehicle (F key). */
     UFUNCTION(BlueprintCallable, Category = "SC|Viewer") void FrameAll();
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") USceneComponent* GetIsolated() const { return Isolated.Get(); }
+    bool IsComponentIsolationActive() const { return Isolated.IsValid() || !IsolationRestore.IsEmpty(); }
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") USceneComponent* GetFocused() const { return Focused.Get(); }
 
     // Editor-host Keep

@@ -7,12 +7,14 @@
 #include "SCMeshImporter.h"
 #include "SCAnimImporter.h"
 #include "StaticMeshAttributes.h"
+#include "UObject/Package.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Base64.h"
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
 #include "SCImporter.h"
 #include "SCImportJob.h"
+#include "SCProjectorCollisionSlots.h"
 #include "SCProcessedCache.h"
 #include "SCInstancing.h"
 #include "Engine/Engine.h"
@@ -28,6 +30,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "MaterialShared.h"
 #include "RenderingThread.h"
 #include "RHI.h"
@@ -181,6 +184,69 @@ bool FSCReaderProjectedDecal::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCImportProjectorCollisionSlot, "SCBridge.Import.ProjectorCollisionSlot",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCImportProjectorCollisionSlot::RunTest(const FString&)
+{
+    FSCDerivedMesh Data;
+    Data.MaterialNames = {TEXT("Glass"), TEXT("Metal")};
+    Data.bHasGeometry = true;
+    Data.bEnableNanite = false;
+    Data.bHasTangents = true;
+    auto& Mesh = Data.Description;
+    FStaticMeshAttributes Attributes(Mesh);
+    Attributes.Register();
+    Attributes.GetVertexInstanceUVs().SetNumChannels(1);
+    const FPolygonGroupID Groups[] = {Mesh.CreatePolygonGroup(), Mesh.CreatePolygonGroup()};
+    for (int32 Face = 0; Face < 4; ++Face)
+    {
+        TArray<FVertexInstanceID> Corners;
+        for (const FVector3f Offset : {FVector3f(0, -50, -50), FVector3f(0, 0, 50), FVector3f(0, 50, -50)})
+        {
+            const FVertexID Vertex = Mesh.CreateVertex();
+            Attributes.GetVertexPositions()[Vertex] = Offset + FVector3f(0, Face * 200.f, 0);
+            const auto Corner = Mesh.CreateVertexInstance(Vertex);
+            Corners.Add(Corner);
+            Attributes.GetVertexInstanceNormals()[Corner] = FVector3f(-1, 0, 0);
+            Attributes.GetVertexInstanceTangents()[Corner] = FVector3f(0, 1, 0);
+            Attributes.GetVertexInstanceBinormalSigns()[Corner] = 1.f;
+        }
+        Mesh.CreateTriangle(Groups[Face % 2], Corners);
+    }
+    FString Error;
+    if (!TestTrue(*Error, FSCMeshes::DeriveCollision(Data, Error))) return false;
+    FSCDerivedMesh Glass;
+    FSCMeshes::SplitTranslucent(Data, {0}, Glass);
+    TestEqual(TEXT("only two triangles are displayed"), Mesh.Triangles().Num(), 2);
+    FSCMeshBuildStats Stats;
+    UStaticMesh* Display = FSCMeshes::Instantiate(Data, GetTransientPackage(), NAME_None, true, nullptr, Stats, Error, true);
+    if (!TestNotNull(*Error, Display)) return false;
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Owner = World->SpawnActor<AActor>();
+    auto* Surface = NewObject<UInstancedStaticMeshComponent>(Owner);
+    Owner->AddInstanceComponent(Surface);
+    Owner->SetRootComponent(Surface);
+    Surface->SetStaticMesh(Display);
+    Surface->SetCollisionProfileName(TEXT("BlockAll"));
+    UMaterialInterface* Metal = UMaterialInstanceDynamic::Create(UMaterial::GetDefaultMaterial(MD_Surface), Owner);
+    Surface->SetMaterial(1, Metal);
+    Surface->AddInstance(FTransform::Identity);
+    Surface->RegisterComponent();
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(SCProjectorCollisionSlotTest), true);
+    Query.bReturnFaceIndex = true;
+    FHitResult Hit;
+    if (!TestTrue(TEXT("the projector centre hits the second metal triangle"),
+        World->LineTraceSingleByChannel(Hit, FVector(-100, 600, 0), FVector(100, 600, 0), ECC_Visibility, Query))) return false;
+    TestEqual(TEXT("the hit carries the source face ID"), Hit.FaceIndex, 3);
+    int32 Section = INDEX_NONE;
+    TestTrue(TEXT("the old render-section lookup misses this collision face"),
+        Surface->GetMaterialFromCollisionFaceIndex(Hit.FaceIndex, Section) != Metal);
+    FSCProjectorCollisionSlots Slots;
+    TestEqual(TEXT("the collision material selects the instance's metal slot"), Slots.FindMaterial(Hit), Metal);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCImportProjectedDecal, "SCBridge.Import.ProjectedDecal",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCImportProjectedDecal::RunTest(const FString&)
@@ -212,6 +278,9 @@ bool FSCImportProjectedDecal::RunTest(const FString&)
     auto* Assembly = World->SpawnActor<ASCVehicle>();
     if (!TestNotNull(TEXT("assembly fixture"), Assembly)) return false;
     Assembly->BeginAssembly();
+    Assembly->InteriorAnchors.Add(Assembly->GetRootComponent());
+    ShowInterior(TEXT("sc.Interior.Show * 0"));
+    TestTrue(TEXT("a matching assembly refuses the command before any interior is hidden"), Decal->GetVisibleFlag());
     TArray<UDecalComponent*> RevealControls;
     UMaterialInterface* ControlMaterials[] = {Material, UMaterial::GetDefaultMaterial(MD_DeferredDecal)};
     for (UMaterialInterface* ControlMaterial : ControlMaterials)

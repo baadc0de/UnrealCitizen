@@ -701,6 +701,7 @@ public:
      *  bAtOnce in this frame. */
     void EndAssembly(bool bAtOnce);
     /** Not all of it is drawn yet. */
+    bool IsAssembling() const { return bAssembling; }
     bool IsAppearing() const { return bAssembling || !Unseen.IsEmpty(); }
 
     virtual void Tick(float DeltaSeconds) override;
