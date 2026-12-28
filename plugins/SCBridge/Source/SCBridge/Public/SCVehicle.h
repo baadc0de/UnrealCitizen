@@ -898,7 +898,8 @@ private:
      *  Skipped: how many seconds of it are left out at the start (a door turned around in mid-stroke), with the sounds in
      *  them; the ones at its very start are played all the same. */
     void StartFragmentSounds(const FSCClipFragment& Option, TConstArrayView<int32> Clips, USCRigComponent* Target, float SpeedScale = 1, double Skipped = 0);
-    /** Whether one of the clips, played for these contexts, poses Rig. */
+    /** Whether a fragment option, played for these contexts, addresses Rig: one of its clips poses it; without clips, Rig is
+     *  FragmentOwner's or, with no owner, the root's or a part with a scope. */
     bool PlaysFragmentOn(TConstArrayView<int32> Clips, const TArray<FName>& Contexts, const FString& FragmentOwner, const USCRigComponent* Rig) const;
     void TickFragmentSounds(double DeltaSeconds);
     /** The rig that a fragment's sound is heard from. */
