@@ -63,6 +63,7 @@ public:
 private:
     friend class FSCSeatBlockedExitTest;
     friend class FSCSeatPointOptionsTest;
+    friend class FSCSeatAttachmentTest;
 
     enum class EPhase : uint8
     {
@@ -71,11 +72,11 @@ private:
     };
     struct FRoute
     {
-        TWeakObjectPtr<USceneComponent> Access, SeatAnchor;
+        TWeakObjectPtr<USceneComponent> Access, SeatAnchor, SocketAnchor;
         FTransform StaticSocket = FTransform::Identity;
         bool bStaticSocket = false, bAnimateSeat = false, bAnimateDash = false;
         TArray<int32> GatewayDoors;
-        TWeakObjectPtr<USCRigComponent> SeatRig, DashRig;
+        TWeakObjectPtr<USCRigComponent> SeatRig, DashRig, SocketRig;
         FSCSeatFootMount SeatFeet, DashFeet;
         FSCSeatDefinition Definition;
         FSCSeatEntrance Entrance;

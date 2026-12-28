@@ -1008,6 +1008,7 @@ public:
     UPROPERTY(BlueprintReadOnly, Category = "SC") FSCSceneManifest Manifest;
     /** Anchors of instances that carry an id (player-kit items), by id. */
     UPROPERTY() TMap<FString, TObjectPtr<USceneComponent>> InstanceAnchors;
+    UPROPERTY() TObjectPtr<USceneComponent> RootItemAnchor;
     /** Helper frames of those instances, by id: port alignment re-parents items at run time (stow <-> hand). */
     UPROPERTY() TMap<FString, FSCInstanceHelpers> InstanceHelpers;
     /** Helper frames of nested-assembly entries (a personal weapon's attachments: optics, magazines), which carry no

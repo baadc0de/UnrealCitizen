@@ -1345,6 +1345,14 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         bHelper = true;
         return Helper;
     };
+    TSet<FString> SeatHosts;
+    for (const FSCSceneInstance& Item : Manifest.Children)
+        if (Item.Seat.IsSet() && Item.Seat->AttachmentType == TEXT("Host") && !Item.PortPath.IsEmpty())
+        {
+            TArray<FString> OwnerPort = Item.PortPath;
+            OwnerPort.Pop();
+            SeatHosts.Add(SCCargoRecords::PortKey(OwnerPort));
+        }
     auto FindParent = [&](const FSCSceneInstance& I, bool& bHelper) -> USceneComponent* {
         bHelper = false;
         if (I.ParentEntityName.IsEmpty() && I.ParentId.IsEmpty()) return V->GetRootComponent();
@@ -1592,7 +1600,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         }
         E.Anchor = NewAnchor(I.EntityName, Parent, bRoot ? FMatrix::Identity : Relative);
         if (!I.Id.IsEmpty()) V->InstanceAnchors.Add(I.Id, E.Anchor);
-        else if (E.Mesh && (!I.ParentId.IsEmpty() || I.Seat.IsSet() || !I.SeatEntrances.IsEmpty() || !I.SeatActorIKs.IsEmpty()))
+        else if (E.Mesh && (!I.ParentId.IsEmpty() || I.Seat.IsSet() || !I.SeatEntrances.IsEmpty() || !I.SeatActorIKs.IsEmpty() ||
+            ((bRoot || !I.PortPath.IsEmpty()) && SeatHosts.Contains(SCCargoRecords::PortKey(I.PortPath)))))
             AddHelpers(V->AttachmentHelpers.FindOrAdd(E.Anchor));
         V->AddItemSpawn(I, E.Anchor);
         // WP-I1-4: a placed usable offers, at its points, the interactions that start a use (a bed: Sit, LieDown, Sleep).
@@ -1904,6 +1913,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     if (CanPlace(Manifest.Root))
     {
         RootEntity = Place(Manifest.Root, V->GetRootComponent(), false, true);
+        V->RootItemAnchor = RootEntity.Anchor;
         Entities.Add(Manifest.Root.EntityName, RootEntity);
     }
     TArray<FEntity> ChildEntities; // by child index: every instance, repeated loadout items included (WP-A1 door audio)

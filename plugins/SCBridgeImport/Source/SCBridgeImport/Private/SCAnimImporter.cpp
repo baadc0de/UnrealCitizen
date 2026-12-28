@@ -111,8 +111,9 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
             if (A->Type == EJson::Object)
             {
                 const FString Animation = Str(A->AsObject(), TEXT("name"));
-                F.AnimationNames.Add(FName(*Animation));
-                if (Animation == Clip.Name)
+                const FName AnimationId(*Animation);
+                F.AnimationNames.Add(AnimationId);
+                if (AnimationId == Clip.Id)
                 {
                     double Speed;
                     if (A->AsObject()->TryGetNumberField(TEXT("speed"), Speed) && FMath::IsFinite(Speed)) F.Speed = Speed;

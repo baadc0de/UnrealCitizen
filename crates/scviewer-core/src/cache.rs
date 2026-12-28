@@ -101,7 +101,9 @@ use std::{
 // 60: `root_entity.surface` of an item with standard cargo units: the surface type of its colliders and the type's effect
 //     group (`type`, `fx_group`). WP-K4.
 // 61: placed switch traversal links use the instance's vehicle ports. WP-I1.
-// 62: seat and dashboard `actor_iks` with `blend_time` and `align_end_effector`, `seat_joint_controls`,
+// 62: seat controls grant a role to the seats of detachable modules and of vehicles whose ports are in DataCore; seats without a
+//     template resolve their clips and body actions, and boarding attachments their owner. WP-P6.
+// 63: seat and dashboard `actor_iks` with `blend_time` and `align_end_effector`, `seat_joint_controls`,
 //     and player `motion.rig.limbs`. WP-P6-5b.
 pub const CACHE_FORMAT_VERSION: u32 = 62;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
