@@ -82,9 +82,9 @@ all keyframes (lazy — the viewer calls this on every selection).
   case is selected from DataCore. Matching is split into scoring, diagnostics,
   extraction and tests rather than remaining one monolithic module.
 
-TODO(WP-R3): Namespace child-rig clips in ship packages upstream as a coordinated
-exporter + importer contract change, needed by M5 to open individual doors.
-The contributors field supplies provenance but does not change playback routing.
+Independent vehicle loadout rigs use port-scoped clip IDs. The scene index and
+sidecar carry the receiving port path. Shared hull, gear and seat-controlled
+dashboard actions keep their shared IDs. See the upstream decomposed export contract.
 
 
 Review verification: 17 workspace tests and 41 upstream animation tests pass,

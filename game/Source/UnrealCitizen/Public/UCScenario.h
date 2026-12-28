@@ -193,8 +193,11 @@ struct UNREALCITIZEN_API FUCPrepared
      *  61: WP-I1 placed switches and their links to hull doors are saved in the interaction network.
      *  62: WP-P6 saved seats retain Host attachments and template-free body actions. Controller clips resolve wildcard names.
      *  63: WP-A1 saved clip catalogues carry sound-only Mannequin options.
-     *  64: WP-L4 prepared levels save native interior projector decals. */
-    static constexpr int32 StampFormat = 64;
+     *  64: WP-P6 saved seats and dashboards retain limb targets, joint input curves and pedal rest poses.
+     *  65: WP-P6 saved ladder moves, contact settings and geometry.
+     *  66: WP-R3 saved clips keep the item port of an independent loadout rig.
+     *  67: WP-L4 prepared levels save native interior projector decals. */
+    static constexpr int32 StampFormat = 67;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,

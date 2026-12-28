@@ -177,7 +177,8 @@ void ASCFirstPersonCharacter::SetVehicleRelativeView(float Yaw, float Pitch)
     const FRotator View = (Base * FRotator(FMath::Clamp(Pitch, -89.f, 89.f), Yaw, 0).Quaternion()).Rotator();
     if (TraversalOwnsMovement())
     {
-        if (Seats) Seats->SetSeatedView(*this, View);
+        if (Ladder && Ladder->OwnsMovement()) Ladder->SetView(*this, View);
+        else if (Seats) Seats->SetSeatedView(*this, View);
         return;
     }
     if (Controller) Controller->SetControlRotation(View);
@@ -659,6 +660,7 @@ ESCSeatRole ASCFirstPersonCharacter::GetOccupiedSeatRole() const
 {
     return Seats ? Seats->OccupiedRole() : ESCSeatRole::Unknown;
 }
+FString ASCFirstPersonCharacter::DescribeSeatFeet() const { return Seats ? Seats->DescribeFeet() : FString(); }
 FSCSeatGrantState ASCFirstPersonCharacter::GetSeatGrant() const { return Seats ? Seats->Grant() : FSCSeatGrantState(); }
 uint64 ASCFirstPersonCharacter::GetFocusedSeatId() const { return Seats ? Seats->FocusedSeat(*this) : 0; }
 bool ASCFirstPersonCharacter::IsSeatActive() const { return Seats && Seats->IsActive(); }
@@ -891,6 +893,11 @@ void ASCFirstPersonCharacter::SetCrouching(bool bCrouch)
     if (TraversalOwnsMovement()) return;
     if (bCrouch) Crouch(); else UnCrouch();
 }
+void ASCFirstPersonCharacter::Jump()
+{
+    if (Ladder && Ladder->OwnsMovement()) Ladder->Jump(*this);
+    else Super::Jump();
+}
 void ASCFirstPersonCharacter::SetMenuOpen(bool bOpen)
 {
     bOpen = bOpen && SCViewerShell::HasMenu(); // without an application menu (the viewer) F1 opens nothing
@@ -975,8 +982,20 @@ bool ASCFirstPersonCharacter::HandleAction(ESCFirstPersonAction Action, bool bDo
     // A menu can be opened by its button in a seat, on a ladder and at rest too: there its keys close it as elsewhere.
     const bool bClosesMenu = (bMenuOpen && (Action == A::Menu || Action == A::Close)) || (bTeleportMenuOpen && (Action == A::Teleport || Action == A::Close));
     if (!bClosesMenu && Seats && Seats->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
+    {
+        if (Action <= A::Up)
+        {
+            if (!bDown) Held.Remove(Action);
+            else if (Seats->HasFootControls() && !bMenuOpen && !bTeleportMenuOpen) Held.Add(Action);
+        }
         return true;
-    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back &&
+    }
+    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action == A::Up)
+    {
+        if (bDown && !bMenuOpen && !bTeleportMenuOpen) Jump();
+        return true;
+    }
+    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back && Action != A::Run &&
         Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
     {
         if (!bDown && Held.Remove(Action) && HoldSeconds <= 0) ApplyHeldInput();
@@ -1092,7 +1111,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Ladder && Ladder->OwnsMovement())
     {
         P.Key = TEXT("ladder:active");
-        Add(TEXT("Return to approach"));
+        Add(Ladder->HasStandingApproach() ? TEXT("Return to approach") : TEXT("Let go"));
         P.Hint = TEXT("W / S: Climb");
         return P;
     }

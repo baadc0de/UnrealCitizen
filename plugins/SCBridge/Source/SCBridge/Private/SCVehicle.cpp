@@ -104,7 +104,8 @@ bool ASCVehicle::AppliesTo(const FSCClipPlayback& P, const USCRigComponent* Rig)
     // A targeted entry poses its own rig only (none once that rig is gone); an untargeted one every rig its clip binds, of
     // the characters it plays on.
     return P.bTargeted ? (Rig && P.TargetRig.Get() == Rig)
-                      : PlaysOn(P.Contexts, Rig) && (P.ReceiverOwner.IsEmpty() || (Rig && FSCImportedClip::SameOwner(P.ReceiverOwner, Rig->OwnerEntity)));
+                      : PlaysOn(P.Contexts, Rig) && (P.ReceiverPorts.IsEmpty() || (Rig && P.ReceiverPorts.Contains(Rig->LoadoutPort))) &&
+                        (P.ReceiverOwner.IsEmpty() || (Rig && FSCImportedClip::SameOwner(P.ReceiverOwner, Rig->OwnerEntity)));
 }
 bool ASCVehicle::PlaysOn(const TArray<FName>& Contexts, const USCRigComponent* Rig)
 {
@@ -160,6 +161,15 @@ bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, con
     if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index) || !FMath::IsFinite(Speed)) return false;
     const auto& Clip = ClipCatalog->Clips[Index];
     if (Clip.Bindings.IsEmpty()) return false;
+    if (!Clip.ReceiverPorts.IsEmpty())
+    {
+        if (!Target && Clip.ReceiverPorts.Num() == 1)
+        {
+            Target = PortRigs.FindRef(Clip.ReceiverPorts[0]).Get();
+            if (!Target) return false;
+        }
+        if (Target && (!Clip.BindingFor(Target) || !PlaysOn(Contexts, Target))) return false;
+    }
     // The same clip on the same target is replaced (on other characters it stays: a hull and its gear legs may play one clip
     // in opposite directions); targeted entries whose rig is gone are dropped.
     auto Covers = [&](const FSCClipPlayback& P) {
@@ -180,6 +190,7 @@ bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, con
     P.bPlaying = !bSnap && Speed != 0 && Clip.LastFrame > 0;
     P.Order = ++NextOrder;
     P.Scopes = Scopes;
+    P.ReceiverPorts = Clip.ReceiverPorts;
     if (!Target) P.Contexts = Contexts;
     (P.bPlaying ? Playback : HeldPlayback).Add(MoveTemp(P));
     MarkDirty(Index);
@@ -304,8 +315,7 @@ TArray<int32> ASCVehicle::EligibleFragmentClips(FName Fragment, FName Tag, const
     const FString TargetOwner = Target ? OwnPath(Target->OwnerEntity) : FString();
     auto OwnClip = [&](const FSCImportedClip& C) { return !TargetOwner.IsEmpty() && OwnPath(C.Owner).Equals(TargetOwner, ESearchCase::IgnoreCase); };
     auto Binds = [&](const FSCImportedClip& C) {
-        return !C.Bindings.IsEmpty() &&
-               (!Target || C.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Target->GetSkeletalMeshAsset(); }));
+        return Target ? C.BindingFor(Target) != nullptr : !C.Bindings.IsEmpty();
     };
     auto Alias = [&](const FSCImportedClip& C, const FSCClipFragment& F) {
         return !F.AnimationNames.Contains(C.Id) && F.AnimationNames.ContainsByPredicate([&](FName Id) {
@@ -328,8 +338,7 @@ bool ASCVehicle::ClipDrivesDoor(int32 Door, int32 Clip) const
 {
     if (!ClipCatalog || !Doors.IsValidIndex(Door) || !Doors[Door].Rig || !ClipCatalog->Clips.IsValidIndex(Clip)) return false;
     const FSCDoorInteraction& D = Doors[Door];
-    const USkeletalMesh* Mesh = D.Rig->GetSkeletalMeshAsset();
-    const FSCClipBinding* Raw = ClipCatalog->Clips[Clip].Bindings.FindByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Mesh; });
+    const FSCClipBinding* Raw = ClipCatalog->Clips[Clip].BindingFor(D.Rig);
     if (!Raw) return false;
     // A channel (bone and rotation / position) the clips the door's own moves play drive (PlayFragmentAt's choice for its
     // rig): its open option, and its close option unless it closes by its transition backwards. Other tags under the same
@@ -338,7 +347,7 @@ bool ASCVehicle::ClipDrivesDoor(int32 Door, int32 Clip) const
     if (!D.bReverseClose) Own.Append(EligibleFragmentClips(D.Fragment, D.CloseTag, D.Rig));
     for (const int32 OwnIndex : Own)
     {
-        const FSCClipBinding* B = ClipCatalog->Clips[OwnIndex].Bindings.FindByPredicate([&](const FSCClipBinding& X) { return X.Mesh == Mesh; });
+        const FSCClipBinding* B = ClipCatalog->Clips[OwnIndex].BindingFor(D.Rig);
         if (B && B->Tracks.ContainsByPredicate([&](const FSCBoneTrack& T) {
                 return Raw->Tracks.ContainsByPredicate([&](const FSCBoneTrack& R) { return R.Bone == T.Bone && ((R.bRotation && T.bRotation) || (R.bPosition && T.bPosition)); });
             }))
@@ -361,9 +370,7 @@ void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target,
         const FSCDoorInteraction& D = Doors[DoorIndex];
         USCRigComponent* Rig = D.Rig;
         if (!Rig || (Target && Rig != Target) || (Layer && (!AppliesTo(*Layer, Rig) || IsCoveredOnRig(*Layer, Rig, DoorIndex)))) continue;
-        const USkeletalMesh* Mesh = Rig->GetSkeletalMeshAsset();
-        const FSCClipBinding* Raw = Clip.Bindings.FindByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Mesh; });
-        if (!Raw) continue;
+        if (!Clip.BindingFor(Rig)) continue;
         // The door's own open / close clip: one PlayFragmentAt would choose for its tag on this rig (not a zero-weight option
         // or another geometry's clip that only shares the tag).
         const bool bOpenClip = EligibleFragmentClips(D.Fragment, D.OpenTag, Rig).Contains(Index);
@@ -489,8 +496,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
         return Target && !Target->OwnerEntity.IsEmpty() && FSCImportedClip::SameOwner(C.Owner, Target->OwnerEntity);
     };
     auto Binds = [&](const FSCImportedClip& C) {
-        return !C.Bindings.IsEmpty() &&
-               (!Target || C.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Target->GetSkeletalMeshAsset(); }));
+        return Target ? C.BindingFor(Target) != nullptr : !C.Bindings.IsEmpty();
     };
     // An alias keeps metadata but plays its canonical animation; only what would play counts for the preference.
     auto Alias = [&](const FSCImportedClip& C, const FSCClipFragment& F) {
@@ -591,8 +597,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
             // (an open/close door's Open under the Close that followed it, or the rest pose's Close under an Open) is a stale
             // playhead: resuming it would snap the door to that clip's end with no frame played (and no sound). A clip whose
             // sources differ in length samples other keys at the same playhead once reversed. Otherwise the nearest frame.
-            const FSCClipBinding* TargetBinding = Target && Target->GetSkeletalMeshAsset() ? ClipCatalog->Clips[Index].Bindings.FindByPredicate(
-                [&](const FSCClipBinding& X) { return X.Mesh == Target->GetSkeletalMeshAsset(); }) : nullptr;
+            const FSCClipBinding* TargetBinding = ClipCatalog->Clips[Index].BindingFor(Target);
             const FSCClipPlayback* Same = nullptr;
             for (const TArray<FSCClipPlayback>* List : {&Playback, &HeldPlayback})
                 for (const FSCClipPlayback& P : *List)
@@ -938,8 +943,7 @@ bool ASCVehicle::PlaysFragmentOn(TConstArrayView<int32> Clips, const TArray<FNam
         return !Rig->ScopeContext.IsNone() || FSCImportedClip::SameOwner(Manifest.Root.EntityName, Rig->OwnerEntity);
     }
     return Algo::AnyOf(Clips, [&](int32 Clip) {
-        return ClipCatalog->Clips.IsValidIndex(Clip) &&
-               ClipCatalog->Clips[Clip].Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); });
+        return ClipCatalog->Clips.IsValidIndex(Clip) && ClipCatalog->Clips[Clip].BindingFor(Rig);
     });
 }
 USCRigComponent* ASCVehicle::FragmentSoundRig(const FSCFragmentSoundPlay& P) const
@@ -1088,6 +1092,8 @@ void ASCVehicle::EvaluateClips()
                         if (T.bRotation) Pose[T.Bone].SetRotation(Sample.GetRotation());
                         if (T.bPosition) Pose[T.Bone].SetTranslation(Sample.GetTranslation());
                     }
+        // Clip layers supply the rig pose. The seat controller owns its authored pedal channels.
+        Rig->ApplySeatControlPose(Pose);
         bool Changed = Pose.Num() != Rig->LocalPose.Num();
         for (int32 I = 0; !Changed && I < Pose.Num(); ++I)
             Changed |= !Pose[I].Equals(Rig->LocalPose[I], 1.e-8);

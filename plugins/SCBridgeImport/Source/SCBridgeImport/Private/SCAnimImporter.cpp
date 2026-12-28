@@ -1,5 +1,6 @@
 // Sidecar decoding, sparse channel routing, and transient animation sequence construction.
 #include "SCAnimImporter.h"
+#include "Cargo/SCCargoRecords.h"
 #include "SCSkeletonBuilder.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -144,6 +145,36 @@ bool FSCAnimImporter::Read(const FSCPackageSource& Source, const FSCClipRecord& 
     if (Clip.DisplayName.IsEmpty()) Clip.DisplayName = Clip.Name;
     Clip.Owner = Owner;
     Json->TryGetStringField(TEXT("owner_entity"), Clip.Owner);
+    if (Json->HasField(TEXT("receiver_port_paths")))
+    {
+        const auto& Paths = Arr(Json, TEXT("receiver_port_paths"));
+        if (Paths.IsEmpty())
+        {
+            Error = TEXT("Clip receiver requires an item port path");
+            return false;
+        }
+        for (const auto& Path : Paths)
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+            if (!Path->TryGetArray(Values) || Values->IsEmpty())
+            {
+                Error = TEXT("Invalid clip receiver port path");
+                return false;
+            }
+            TArray<FString> Segments;
+            for (const auto& Value : *Values)
+            {
+                FString Segment;
+                if (!Value->TryGetString(Segment) || Segment.IsEmpty() || Segment.Contains(TEXT("/")))
+                {
+                    Error = TEXT("Invalid clip receiver port segment");
+                    return false;
+                }
+                Segments.Add(MoveTemp(Segment));
+            }
+            Clip.ReceiverPorts.AddUnique(SCCargoRecords::PortKey(Segments));
+        }
+    }
     Clip.Source = Record.Sidecar;
     Clip.Fps = Fps;
     Clip.LastFrame = FMath::CeilToInt(Frames);
