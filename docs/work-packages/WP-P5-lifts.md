@@ -1187,8 +1187,7 @@ state never did: the popout, the cargo callouts, mobiGlas's bars and its cargo g
 
 ### Not covered
 
-- The lifts start and stop faster than the game's (question 1 of section 10): the rules move the canonical carriage by the
-  same profile, so both change together, in a card of their own.
 - A call button's light when the carriage arrives (`ElevatorArrived`).
-- The simulation packs (`uc-pack`) know a lift's doors by their placements only, so a pack of the Corsair, the Reclaimer or the
-  Starlancer would have the lift without its shaft's door. No scenario packs one of them; a card of its own.
+- The rules look for a door in a leg's way by the door's origin only (WP-F8 section 6.3 (b), `World::shaft`), the viewer also by
+  its collision in the middle of the path. In the rules the Starlancer MAX's lift therefore does not wait for the gate below
+  stop 1, nor the Corsair's for the roof door between stops 1 and 2. No scenario packs one of them; a card of its own.

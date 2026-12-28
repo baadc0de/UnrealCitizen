@@ -1849,7 +1849,8 @@ the record schema both ways.
 What PR 2 found in the data (LIVE 4.10.201.48085) and how it read the brief where the code had to choose:
 - **The three open items.**
   - `gimbalInteractionStateOverrides` is declared `[ThrusterGimbalState]` (Appendix A updated); it is empty on every
-    fitted thruster of the three ships, so it stays Z.
+    fitted thruster of the three ships, so PR 2 left it Z; WP-F2 moved it to X for ships whose thrusters fill it
+    (Appendix A).
   - **The C2's and the Gladius's curves** are the Golem's, point for point, and pass §5.3's admission
     (`scviewer-core/tests/aero_live.rs`). Three segments rely on `b² ≤ a c`, not two: `invertedPitchLift`'s first and
     third and `yawLift`'s first. All their coefficients equal the Golem's (§5.2's table).
