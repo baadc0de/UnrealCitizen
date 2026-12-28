@@ -1545,9 +1545,9 @@ the view. A seat in use and a ladder climbed have no anchor: the popout sits by 
 
 ## Switches wired to hull item ports
 
-An interior switch can name its target through a traversal tree on its class. The placed instance can
-change the port at an indexed node of that tree. The exporter resolves the resulting path against the
-ship's loadout and reports missing ports. A press goes through the shared interaction network, which
+An interior switch can name its target through a traversal tree or an item-port link on its class. A placed
+instance can set the port at an indexed tree node or item-port link entry. The exporter resolves the path
+against the ship's loadout and reports missing ports. A press goes through the shared interaction network, which
 sends the authored command to the hull door on that port. The same links and controls are saved with a
 prepared vehicle.
 
