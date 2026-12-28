@@ -94,7 +94,11 @@ use std::{
 //     by upstream's rules, material variants, outfits. WP-D1.
 // 58: `entities[]` of `kind` `door` (a lift shaft's door without a mesh) with `door` and `item_port_links`; a door's
 //     `item_port_links` carry what its traversal tree links to the vehicle's ports. WP-P5-2.
-pub const CACHE_FORMAT_VERSION: u32 = 58;
+// 59: `paints.json` lists the paints that the ship's paint port accepts, those of `materialVariants` too, each with its
+//     palette (`palette_source`); `palettes.json` has the materials' default palettes and the no-palette record; an
+//     entity's own material; the material of each interior placement; `children[]` have `follows_root_look` and
+//     `paint_looks[]`, and a part that follows has the ship's palette and material file. WP-D1.
+pub const CACHE_FORMAT_VERSION: u32 = 59;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.
