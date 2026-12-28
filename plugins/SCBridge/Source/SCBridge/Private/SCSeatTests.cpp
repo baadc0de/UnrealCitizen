@@ -68,15 +68,15 @@ bool FSCSeatRouteActionsTest::RunTest(const FString&)
 
     Entrance.Enter.SkipState = Entrance.Exit.SkipState = NAME_None;
     FSCSeatDefinition Local = Seat(NAME_None, false);
-    Local.bBodyFromSeatAdb = true;
+    Local.bAnimationBasedTransition = true;
     Local.Actions.RemoveAll([](const FSCSeatAction& Action) {
         return Action.State != TEXT("Enter") && Action.State != TEXT("Idle") && Action.State != TEXT("Exit");
     });
     for (FSCSeatAction& Action : Local.Actions) Action.QueryTags.RemoveAt(0);
-    TestTrue(TEXT("local ADB can author traversal and idle with no other body clips"),
+    TestTrue(TEXT("a template-free seat can author traversal and idle only"),
         FSCSeatRuntime::RouteActions(Local, Entrance, Actions) && Actions.Num() == 7 && Actions.FindChecked(TEXT("Deploy")).PlaysNothing());
     Local.Actions.RemoveAll([](const FSCSeatAction& Action) { return Action.State == TEXT("Idle"); });
-    TestFalse(TEXT("local ADB still needs an authored occupied body pose"), FSCSeatRuntime::RouteActions(Local, Entrance, Actions));
+    TestFalse(TEXT("a template-free seat still needs an authored occupied body pose"), FSCSeatRuntime::RouteActions(Local, Entrance, Actions));
 
     FSCSeatDefinition LookOnly = Seat(TEXT("Idle"), false);
     LookOnly.bLookOnlyIdle = true;

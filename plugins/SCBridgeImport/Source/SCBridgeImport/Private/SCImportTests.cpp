@@ -151,7 +151,7 @@ bool FSCReaderFragmentCharacters::RunTest(const FString&)
         {"entity_name":"Leg","source_transform_basis":"gltf_y_up","scope_context":"GearLeft"},
         {"entity_name":"Chair","source_transform_basis":"gltf_y_up","scope_context":null}]})"));
     Source.Add(TEXT("gear.json"), TEXT(R"({"name":"gear","fps":30,"frame_count":30,"bones":{},"fragments":[
-        {"fragment":"Gear","frag_tags":["Deploy"],"scopes":["Hull"],"contexts":["Self"],"animations":[{"name":"gear","speed":-1.0}],"procedurals":[
+        {"fragment":"Gear","frag_tags":["Deploy"],"scopes":["Hull"],"contexts":["Self"],"animations":[{"name":"GEAR","speed":-1.0}],"procedurals":[
             {"type":"Audio","time":1.5,"params":{"StartTrigger":"Play_Door","StopTrigger":"","AttachmentJoint":"door_left"}},
             {"type":"PlaySound","time":0.0,"params":{"StartTrigger":"Play_Lock","AttachmentJoint":""}},
             {"type":"Audio","time":0.0,"params":{"StartTrigger":""}},{"type":"ParticleEffect","time":0.0,"params":{"StartTrigger":"Not_A_Sound"}}]},

@@ -257,6 +257,7 @@ bool FSCSeatRuntime::RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEn
 {
     Out.Reset();
     if (!KnownSkipState(Entrance.Enter.SkipState) || !KnownSkipState(Entrance.Exit.SkipState)) return false;
+    const bool bTemplateFree = Seat.bAnimationBasedTransition && Seat.TransitionTemplate.IsEmpty() && Seat.ControlTemplate.IsEmpty();
     const bool bDeploy = !SkipsDeploy(Entrance.Exit.SkipState);
     const bool bRetract = !SkipsRetract(Entrance.Enter.SkipState) || bDeploy; // also used to undo a blocked exit's Deploy
     for (const FSCSeatAction& Action : Seat.Actions)
@@ -267,18 +268,18 @@ bool FSCSeatRuntime::RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEn
         {
             TArray<FString> Tags;
             Path->ParseIntoArray(Tags, TEXT("+"), true);
-            if (Action.QueryTags.Num() != Tags.Num() + (Seat.bBodyFromSeatAdb ? 1 : 2) ||
+            if (Action.QueryTags.Num() != Tags.Num() + (bTemplateFree ? 1 : 2) ||
                 Tags.ContainsByPredicate([&](const FString& Tag) { return !Action.QueryTags.Contains(FName(*Tag)); }))
                 continue;
         }
         const bool bMayBeEmpty = Action.State == Select || Action.State == Deselect ||
-            (Seat.bBodyFromSeatAdb && (Action.State == Deploy || Action.State == Retract));
+            (bTemplateFree && (Action.State == Deploy || Action.State == Retract));
         if (Action.PlaysNothing() ? !bMayBeEmpty : !FMath::IsFinite(Action.Speed) || Action.Speed <= 0.f) continue;
         const FSCSeatAction* Have = Out.Find(Action.State);
         if (!Have || (Have->PlaysNothing() && !Action.PlaysNothing())) Out.Add(Action.State, Action);
     }
-    // A seat-local ADB can author just Enter, Idle and Exit. Deploy and Retract still move its rig.
-    if (Seat.bBodyFromSeatAdb)
+    // A template-free seat can author just Enter, Idle and Exit. Deploy and Retract still move its rig.
+    if (bTemplateFree)
         for (const FName State : {Select, Deselect, Deploy, Retract})
             if ((State != Deploy || bDeploy) && (State != Retract || bRetract) &&
                 !Seat.Actions.ContainsByPredicate([&](const FSCSeatAction& Action) { return Action.State == State; }))

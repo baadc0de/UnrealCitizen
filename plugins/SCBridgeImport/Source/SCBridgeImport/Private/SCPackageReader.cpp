@@ -435,7 +435,7 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
         Seat.ClassTag = String(*Data, TEXT("class_tag"));
         Seat.TransitionTemplate = String(*Data, TEXT("transition_template"));
         Seat.ControlTemplate = String(*Data, TEXT("control_template"));
-        (*Data)->TryGetBoolField(TEXT("body_from_seat_adb"), Seat.bBodyFromSeatAdb);
+        (*Data)->TryGetBoolField(TEXT("animation_based_transition"), Seat.bAnimationBasedTransition);
         Seat.MinYaw = Limit(TEXT("min_yaw")); Seat.MaxYaw = Limit(TEXT("max_yaw"));
         Seat.MinPitch = Limit(TEXT("min_pitch")); Seat.MaxPitch = Limit(TEXT("max_pitch"));
         if (const FReaderObject* Sub; (*Data)->TryGetObjectField(TEXT("attachment"), Sub))

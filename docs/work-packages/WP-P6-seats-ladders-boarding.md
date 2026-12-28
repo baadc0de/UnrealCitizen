@@ -118,10 +118,9 @@ Mannequin can refer to a CAF by its filename stem through a rig's declared wildc
 event aliases the same CAF. The Hawk uses this for both directions of its canopy and seat animations.
 
 The client applies transition and control template tags only when present (`StarCitizen.exe` 4.10.201.48085,
-`sub_146044d30`). A seat without either template can supply Enter, Exit and Idle from its own user ADB,
-with the seat class and entrance tags. Intermediate states can run the seat rig while the body holds its pose.
-The Cyclone turret authors this combination. A user ADB whose class tag does not match the seat still supplies
-no playable route.
+`sub_146044d30`). A seat without either template can supply Enter, Exit and Idle from the player ADB's
+class-tagged options. Intermediate states can run the seat rig while the body holds its pose.
+The Cyclone turret and 300i bed author this combination.
 
 When the exit's capsule clips the ship's rim, the viewer can move the endpoint up to one capsule diameter toward the
 standing approach. The line from the exit centre to that spot must be clear. A separate blocking object still keeps
