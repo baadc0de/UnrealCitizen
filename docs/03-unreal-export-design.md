@@ -298,6 +298,10 @@ material file it has the game's, `palette/default`). Every other part and the in
 engine glow, which `controls.engine_glow` names on the parts' own material files, is on the same slot of a
 paint's file, and a slot that any paint draws translucent is split from the Nanite mesh. Contract: `decomposed-export-contract.md`, "Material Sidecars".
 
+The package also carries sound-only options in `root_entity.fragments`. The importer keeps them in the clip
+catalogue so a Mannequin order can select them alongside animated options on other scopes. Each has an explicit
+empty `animations` array and, for an item controller, its `owner_entity`.
+
 Child controllers use scoped clip IDs and fragment animation references; raw
 interior geometry can acquire a controller through an unambiguous exact DataCore
 geometry relationship. Animated CGA interior meshes retain their NMC receiving
