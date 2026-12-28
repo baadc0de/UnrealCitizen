@@ -84,8 +84,9 @@ struct FSCUsableTarget
         return Slots.FindByPredicate([&](const FSCUsableSlot& Slot) { return Slot.FindUse(Point, Interaction) != nullptr; });
     }
 };
-/** WP-I1-4: an operating panel's face whose render has clickable nodes and that is not drawn as a FloorPanel (a door pad,
- *  a lift call panel, a kiosk): where its buttons are on the face, for the game's hover look under the crosshair. */
+/** WP-I1-4: an operating panel's face whose render has clickable nodes and that is not drawn as a FloorPanel (a door pad;
+ *  a lift call panel or a kiosk with hover renders): where its buttons are on the face, for the press of a pad's light
+ *  button and the game's hover look under the crosshair. */
 USTRUCT()
 struct SCBRIDGE_API FSCPanelAim
 {
@@ -95,6 +96,9 @@ struct SCBRIDGE_API FSCPanelAim
     UPROPERTY() FSCScreenFaceGeometry Geometry;     // in the component's frame, its scale applied (FSCScreenFaceGeometry::Scaled)
     UPROPERTY() FVector2D UVBase = FVector2D::ZeroVector; // the integer UV cell the face samples the render in
     UPROPERTY() TArray<FSCUiButton> Buttons;        // RectPx normalized to the render (0..1)
+    UPROPERTY() TArray<FSCUiStateImage> States;     // the state renders with buttons of their own, normalized likewise
+    /** The buttons of the render the face shows (FSCScreenFace::Shown). */
+    const TArray<FSCUiButton>& ButtonsOf(const FString& Shown) const;
     /** The node E acts on when the crosshair is on the face but off every button ("" none): a door pad's door button. */
     UPROPERTY() FString Fallback;
     /** How far it is operated from (cm): its UI's interaction distance (ASCVehicle::PanelReach); 0 without one. */
@@ -347,16 +351,24 @@ public:
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
     void FinishSecureOrders();
     void RestoreCargoDoorLocks();
-    UPROPERTY() TArray<FSCFloorPanel> DoorPanelLocks; // saved (WP-O1-4b-1c)
+    /** The door pads with a button beside the door's: the lock control's hit regions (Layout), and the pad's links and
+     *  states for its light buttons. Saved (WP-O1-4b-1c). */
+    UPROPERTY() TArray<FSCFloorPanel> DoorPanelLocks;
     UPROPERTY() TMap<TObjectPtr<USCRigComponent>, FString> DoorPanelLabels;
     void RememberDoorPanelLabel(const USCRigComponent* Rig, const FSCUiBinding& Binding);
     bool AimDoorPanelLock(const USceneComponent* Panel, const FVector& Eye, const FVector& Direction, double Reach, bool bLocked) const;
+    /** E on a door pad's light button (FSCInteractionPick::PadButton): as PressButtonPanel; the door stays as it is. */
+    int32 PressDoorPadButton(int32 Pad, FName Interaction);
+    /** What that button is called, and why it does nothing ("" when it switches lights). */
+    FString DoorPadButtonLabel(int32 Pad, FName Interaction, FString& OutWhy) const;
     // ------------------------------------------------------------------------- WP-I1-4 panel hover (SCPanelScreens.cpp)
     /** Operating-panel faces with clickable nodes that are not FloorPanels (BuildButtonPanels). */
     UPROPERTY() TArray<FSCPanelAim> PanelAims; // saved
     /** The PanelAims face under the view ray within Reach (its front; nothing that collides in front of it) and the button
-     *  node under the crosshair there, else the face's Fallback. False without a face under the ray. */
-    bool AimPanelButton(FVector Eye, FVector Direction, float Reach, const AActor* Ignore, int32& OutAim, FString& OutNode) const;
+     *  node under the crosshair there, else the face's Fallback; OutInteraction the button's (None off every button).
+     *  False without a face under the ray. */
+    bool AimPanelButton(FVector Eye, FVector Direction, float Reach, const AActor* Ignore, int32& OutAim, FString& OutNode,
+                        FName* OutInteraction = nullptr) const;
     /** Show Node hovered on aim Aim's face and nothing hovered on the others (INDEX_NONE: none anywhere). Returns the faces
      *  swapped (RefreshPanelScreens). */
     int32 SetPanelHover(int32 Aim, const FString& Node);
@@ -664,6 +676,7 @@ public:
      *  goes to the light groups the panel drives (DeliverLightGroupTag), and the panel's linked state follows the group
      *  (`linked`). Returns the lights changed (or 1 when only the panel's state changed). */
     int32 PressButtonPanel(int32 Panel, int32 Option);
+    int32 PressPanelInteraction(FSCFloorPanel& Panel, FName Interaction);
     /** A lift panel's floor options: its interactions whose links ask one carriage for a stop (`From Elevator call <N>`),
      *  labelled with the stop's name, from the highest stop down; empty for a call button or a panel reaching two lifts. */
     TArray<FSCFloorPanelOption> FloorPanelOptions(const FLiftPanel& Panel, int32& OutLift, bool* bOutSeveralLifts = nullptr) const;
