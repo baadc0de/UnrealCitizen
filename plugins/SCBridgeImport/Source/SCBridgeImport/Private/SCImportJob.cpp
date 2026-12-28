@@ -45,6 +45,11 @@
 #include "Components/StaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
+#if WITH_EDITOR
+#include "MaterialShared.h"
+#include "Materials/MaterialUpdateContext.h"
+#include "SceneProxies/DecalSceneProxy.h"
+#endif
 #include "Misc/App.h"
 #include "Misc/Paths.h"
 #if WITH_DEV_AUTOMATION_TESTS
@@ -2055,8 +2060,20 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 UMaterial* Master = Material->GetMaterial();
                 if (FApp::CanEverRender() && !ReadyProjectorMasters.Contains(Master))
                 {
-                    // The first decal draw needs the projected shaders before its mesh command is cached.
                     Master->EnsureIsComplete();
+                    const auto* Resource = Master->GetMaterialResource(GMaxRHIShaderPlatform);
+                    const auto* Map = Resource ? Resource->GetGameThreadShaderMap() : nullptr;
+                    const auto* BoxShaders = Map ? Map->GetMeshShaderMap(FDecalSceneProxy::GetBoxVertexFactoryType()) : nullptr;
+                    // A complete map can predate the projected shaders. The late rebuild refreshes primitive components
+                    // but decal components also need the updated map before their first registration.
+                    if (!BoxShaders || !BoxShaders->GetShader(FHashedName(TEXT("FProjectedDecalVS")))
+                        || !BoxShaders->GetShader(FHashedName(TEXT("FProjectedDecalPS"))))
+                    {
+                        FMaterialUpdateContext Update;
+                        Update.AddMaterial(Master);
+                        Master->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
+                        Master->EnsureIsComplete();
+                    }
                     ReadyProjectorMasters.Add(Master);
                 }
 #endif

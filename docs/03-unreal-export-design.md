@@ -153,7 +153,7 @@ without DataCore keeps the name with a null index until interior assembly.
 `interiors[].projectors[]` supplies the proved cube and the projected material sidecar.
 The importer applies the authored pose, source-to-container transform and interior attachment in that order.
 The interior's parent and helper carry the decal when they move. The projector record has no link to an individual receiving part.
-Live editor imports finish compiling each projected master before registering its first decal.
+Live editor imports make the projected shaders ready before registering a decal, refreshing any master map that lacks them.
 Prepared levels save the decal components with constant material instances.
 
 The DBuffer draws Over with the record's depth and receiver-normal angle falloff. Channels with equal blend weights
