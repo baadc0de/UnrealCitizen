@@ -409,8 +409,8 @@ public:
     int32 FindInteraction(FVector Eye, FVector Direction, float Reach = 300, const AActor* Ignore = nullptr, FSCInteractionPick* Pick = nullptr) const;
     UFUNCTION(BlueprintCallable, Category = "SC|Exploration") bool ToggleDoor(int32 Index);
     UFUNCTION(BlueprintPure, Category = "SC|Exploration") bool IsDoorOpen(int32 Index) const;
-    /** A clip of door Index's own fragment plays on its rig (another door on the same rig moving does not count). */
-    bool IsDoorPlaying(int32 Index) const;
+    /** A clip is moving this door. Restrict to one-shots when waiting for a transition to finish. */
+    bool IsDoorPlaying(int32 Index, bool bOnceOnly = false) const;
     /** Door control panels (the game's pads): a panel's anchor -> the rig of the door it operates (scene `links`, or
      *  the door whose loadout attached it). FindInteraction resolves a panel under the crosshair to its door. */
     UPROPERTY() TMap<TObjectPtr<USceneComponent>, TObjectPtr<USCRigComponent>> DoorControls;

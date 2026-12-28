@@ -637,6 +637,122 @@ bool FSCLiftRiderTest::RunTest(const FString&)
     Ride(1, Min, Max);
     TestTrue(*FString::Printf(TEXT("up: rider kept on the carriage (feet over the carriage %.2f .. %.2f cm)"), Min, Max), Max - Min < 4.0 && Min > -3.0);
     TestNearlyEqual(TEXT("at the top with the carriage"), Character->GetActorLocation().Z - Half, 0.0, 4.0);
+
+    // The leg sweep sees the hatch's actual rig in the shaft.
+    V->ClipCatalog = NewObject<USCClipCatalog>(V);
+    USCRigComponent* Hatch = AddRig(V, TEXT("Hatch"));
+    Hatch->SetWorldLocation(V->GetActorTransform().TransformPosition(FVector(0, 0, -500)));
+    AddClip(V, Hatch, TEXT("hatch_open"), TEXT("Open"), {0, 10, 20, 30, 40});
+    AddClip(V, Hatch, TEXT("hatch_close"), TEXT("Close"), {40, 30, 20, 10, 0});
+    FSCDoorInteraction& Door = V->Doors.AddDefaulted_GetRef();
+    Door.Rig = Hatch;
+    Door.Fragment = TEXT("SCItemDoor");
+    Door.Joint = TEXT("Bone");
+    FString By;
+    auto Sweep = [&] { return V->SweepLiftLeg(0, 1, 0, By); };
+    V->SeekPreviewClip(0, 2);
+    TestTrue(TEXT("a scrubbed hatch obstructs the leg"), Sweep() == FSCLiftHost::ELeg::Blocked);
+    V->PlayPreviewClip(0, ESCClipLoop::Loop, 1.f);
+    TestTrue(TEXT("a looping hatch needs a new Open order"), Sweep() == FSCLiftHost::ELeg::Blocked);
+    V->Interactions.At(0, TEXT("call")).Links = {{TEXT("Descend"), TEXT("hatch"), TEXT("Open")}};
+    V->Interactions.At(0, TEXT("hatch")).DoorRig = Hatch;
+    TestEqual(TEXT("the call's link opens the looping hatch"), V->RedeliverDoorLinks(0, TEXT("call"), TEXT("Descend")), 1);
+    TestTrue(TEXT("the lift waits for the authored Open"), Sweep() == FSCLiftHost::ELeg::Wait);
+    V->Tick(.5f);
+    TestTrue(TEXT("the fully open hatch clears the leg"), Sweep() == FSCLiftHost::ELeg::Clear);
+    V->PlayPreviewClip(1, ESCClipLoop::Once, 1.f);
+    TestTrue(TEXT("the lift waits for an untargeted one-shot Close"), Sweep() == FSCLiftHost::ELeg::Wait);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLiftTransportDoorsTest, "SCBridge.Lift.TransportDoors", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLiftTransportDoorsTest::RunTest(const FString&)
+{
+    const TCHAR* Cases[] = {TEXT("scrub while open"), TEXT("loop while open"), TEXT("scrub while idle"),
+                            TEXT("scrub while waiting for the hatch"), TEXT("untargeted Close while open"),
+                            TEXT("scrub during Closing")};
+    for (int32 Case = 0; Case < UE_ARRAY_COUNT(Cases); ++Case)
+    {
+        UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+        ON_SCOPE_EXIT { World->DestroyWorld(false); };
+        auto* V = World->SpawnActor<ASCVehicle>();
+        V->ClipCatalog = NewObject<USCClipCatalog>(V);
+        auto Lift = MakeShared<FSCLift>();
+        Lift->Id = Lift->Interior = 0;
+        Lift->MaxSpeed = 3.f;
+        Lift->EasingDistance = 1.f;
+        Lift->Stops.SetNum(2);
+        Lift->Stops[0].Index = 0;
+        Lift->Stops[1].Index = 1;
+        Lift->Stops[1].Local.Z = Lift->Stops[1].ZCm = 400.;
+        Lift->Stops[1].S = 4.;
+        USCRigComponent* Gate = AddRig(V, TEXT("Gate"));
+        USCRigComponent* Landing = AddRig(V, TEXT("Landing"));
+        Lift->Gate.Add({TEXT("gate"), Gate, 1.f});
+        Lift->Stops[0].LandingDoors.Add({TEXT("landing"), Landing, 1.f});
+        for (USCRigComponent* Rig : {Gate, Landing})
+        {
+            AddClip(V, Rig, *(Rig->OwnerEntity + TEXT("_open")), TEXT("Open"), {0, 10, 20, 30, 40});
+            AddClip(V, Rig, *(Rig->OwnerEntity + TEXT("_close")), TEXT("Close"), {40, 30, 20, 10, 0});
+            FSCDoorInteraction& Door = V->Doors.AddDefaulted_GetRef();
+            Door.Rig = Rig;
+            Door.Fragment = TEXT("SCItemDoor");
+            Door.Joint = TEXT("Bone");
+            V->LiftDrivenRigs.Add(Rig);
+        }
+        V->Lifts.Add(Lift);
+        SCVehicleLifts::BindLift(V, *Lift);
+        V->ResetPreviewPose();
+        TestTrue(TEXT("reset keeps an idle lift at rest"), Lift->IsIdle() && V->LiftsAtRest());
+        const bool bOpen = Case != 2 && Case != 3;
+        if (bOpen)
+        {
+            Lift->RequestStop(0, TEXT("call"), NAME_None);
+            for (int32 I = 0; I < 60 && Lift->State != ESCLiftState::Open; ++I) V->Tick(.02f);
+            TestEqual(TEXT("both doors open at the stop"), BoneX(Gate) + BoneX(Landing), 80.);
+        }
+        bool bHatchWaiting = Case == 3;
+        Lift->Host.SweepLeg = [&](int32, int32, FString&) { return bHatchWaiting ? FSCLiftHost::ELeg::Wait : FSCLiftHost::ELeg::Clear; };
+        if (Case == 3 || Case == 5)
+        {
+            Lift->RequestStop(1, TEXT("call"), NAME_None);
+            V->Tick(.02f);
+            V->Tick(.02f);
+            TestEqual(TEXT("the next leg is held before the edit"), Lift->State,
+                Case == 3 ? ESCLiftState::WaitingForGateway : ESCLiftState::Closing);
+        }
+        for (const int32 Index : {0, 2})
+        {
+            if (Case == 1) V->PlayPreviewClip(Index, ESCClipLoop::Loop, 1.f);
+            else if (Case == 4) V->PlayPreviewClip(Index + 1, ESCClipLoop::Once, 1.f);
+            else V->SeekPreviewClip(Index + (Case == 5 ? 1 : 0), 2);
+        }
+        if (Case == 1 || Case == 4) V->Tick(.2f);
+        TestEqual(TEXT("the preview put both doors at mid-travel"), BoneX(Gate) + BoneX(Landing), 40.);
+        if (Case == 0 || Case == 2)
+            TestTrue(TEXT("a parked lift can hold a paused door pose"), Lift->IsIdle());
+        if (Case == 1 || Case == 4)
+            TestFalse(TEXT("moving preview doors keep a parked lift busy"), Lift->IsIdle());
+        if (Case == 3) bHatchWaiting = false;
+        else if (Case != 5) Lift->RequestStop(1, TEXT("call"), NAME_None);
+
+        bool bDeparted = false;
+        Lift->OnDeparted.AddLambda([&](int32) {
+            bDeparted = true;
+            TestTrue(FString(Cases[Case]) + TEXT(": the gate and landing door are closed at departure"),
+                V->IsDoorStateKnown(0) && V->IsDoorStateKnown(1) && BoneX(Gate) == 0. && BoneX(Landing) == 0. &&
+                !V->IsDoorPlaying(0) && !V->IsDoorPlaying(1));
+        });
+        for (int32 I = 0; I < 100 && !bDeparted; ++I) V->Tick(.02f);
+        TestTrue(FString(Cases[Case]) + TEXT(": the lift departed"), bDeparted);
+
+        V->SeekPreviewClip(2, 2);
+        V->Interactions.At(0, TEXT("button")).Links = {{TEXT("Close"), TEXT("landing"), TEXT("Close")}};
+        V->Interactions.At(0, TEXT("landing")).DoorRig = Landing;
+        TestEqual(TEXT("an explicit Close link is handled"), V->SendInteractionIn(0, TEXT("button"), TEXT("Close")), 1);
+        V->Tick(.5f);
+        TestTrue(TEXT("the Close link moves a scrubbed landing door to its end"), V->IsDoorStateKnown(1) && BoneX(Landing) == 0.);
+    }
     return !HasAnyErrors();
 }
 

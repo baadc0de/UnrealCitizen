@@ -432,12 +432,12 @@ bool ASCVehicle::IsLayerMovingOnRig(const FSCClipPlayback& P, const USCRigCompon
         (!(P.bPreview || P.bTransportEdited) || !IsCoveredOnRig(P, Rig, Door));
 }
 
-bool ASCVehicle::IsDoorPlaying(int32 Index) const
+bool ASCVehicle::IsDoorPlaying(int32 Index, bool bOnceOnly) const
 {
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig || !ClipCatalog) return false;
     const FSCDoorInteraction& D = Doors[Index];
     return Playback.ContainsByPredicate([&](const FSCClipPlayback& P) {
-        return IsLayerMovingOnRig(P, D.Rig, Index) &&
+        return (!bOnceOnly || P.Loop == ESCClipLoop::Once) && IsLayerMovingOnRig(P, D.Rig, Index) &&
                (ClipCatalog->Clips[P.Clip].Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == D.Fragment; }) ||
                 (P.bPreview && ClipDrivesDoor(Index, P.Clip)));
     });

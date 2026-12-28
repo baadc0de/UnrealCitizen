@@ -815,7 +815,10 @@ Terra (gpt-6.1-terra, xhigh) and Astra (gpt-6.2-astra, high) on `out/lifts/revie
   door deliveries of the queued requests' own links (`LINK_REDELIVER`, `LIFT_GATEWAY`); checked in the game (ground call
   during hold → top: the hatch reopened at the top and the carriage went down, `t_leg` 6.958 s vs 6.957 s).
 - **Leaving with a door open** (Astra, high): before a leg the gate and the stop's landing door must be closed (closed
-  if needed); a door that stays open blocks it (`reason=door_did_not_close`).
+  if needed); a door that stays open blocks it (`reason=door_did_not_close`). A scrubbed or repeating
+  gate or landing door needs a Close order before departure, including while waiting for the hatch.
+  A shaft hatch in one-shot motion is waited for. A hatch in an unknown pose that will not settle can
+  be opened by the request's links. A parked lift can hold a paused pose and still be idle.
 - **A door without a clip strands the lift** (both, high): such a door is not waited for (`played=0`); one stuck open
   blocks the leg and the lift stands open. Test `SCBridge.Lift.Faults`. A landing door without a placed rig is reported
   at build.
