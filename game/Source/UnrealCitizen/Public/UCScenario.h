@@ -185,8 +185,9 @@ struct UNREALCITIZEN_API FUCPrepared
      *  54: WP-D1 the paints that fit the ship, each with its palette, the materials' own default palettes, and which attached
      *      parts wear the ship's look.
      *  55: WP-K4 a cargo box knows what its colliders are made of (FSCItemOccupancy::SurfaceGroup).
-     *  56: WP-D1 a ship that shares its vehicle file has the ports and parts of its own modification of it. */
-    static constexpr int32 StampFormat = 56;
+     *  56: WP-D1 a ship that shares its vehicle file has the ports and parts of its own modification of it.
+     *  57: WP-L4 interior projectors persist as decal components with constant materials. */
+    static constexpr int32 StampFormat = 57;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,

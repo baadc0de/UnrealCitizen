@@ -849,6 +849,123 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     return D;
 }
 
+TArray<FSCMaterialDesc> FSCMaterialBuilder::DescribeProjectedDecal(const FSCSubmaterial& Material, TArray<FString>& Warnings)
+{
+    const FObj Sub = Parse(Material.Json);
+    const FAuthored Attr = Authored(Sub);
+    auto Warn = [&](const FString& Reason) { Warnings.Add(TEXT("Projected decal: ") + Reason); };
+    if (Str(Sub, TEXT("shader")) != TEXT("Decal"))
+    {
+        Warn(TEXT("unsupported shader family"));
+        return {};
+    }
+    for (const TCHAR* Flag : {TEXT("BIPLANAR_PROJECTION"), TEXT("SPRITE_ANIMATION"),
+                               TEXT("PARALLAX_OCCLUSION_MAPPING"), TEXT("PLANET_DRIVEN_SHADING")})
+        if (HasToken(Sub, Flag))
+        {
+            Warn(FString(TEXT("unsupported permutation ")) + Flag);
+            return {};
+        }
+
+    const FObj Public = Child(Sub, TEXT("public_params"));
+    const FObj Defaults = Child(Sub, TEXT("declared_param_defaults"));
+    auto Parameter = [&](const TCHAR* Name) -> TOptional<float>
+    {
+        double Value = 0;
+        // public_params contains the authored values, coerced to JSON numbers when possible.
+        const auto& Lanes = Arr(Defaults, Name);
+        const bool bFound = Public && Public->HasField(Name)
+            ? Public->TryGetNumberField(Name, Value)
+            : Lanes.Num() == 1 && Lanes[0]->TryGetNumber(Value);
+        if (bFound && FMath::IsFinite(float(Value))) return float(Value);
+        Warn(FString(TEXT("missing or invalid parameter ")) + Name);
+        return {};
+    };
+    const auto CullMask = Parameter(TEXT("ObjectTypeCullMask"));
+    const auto Indoor = Parameter(TEXT("IndoorCull"));
+    if (!CullMask || !Indoor) return {};
+    // Bit 0 excludes terrain, which is outside an imported interior. Bit 1 excludes static receivers.
+    // IndoorCull needs the game's vis-area data.
+    if ((*CullMask != 0 && *CullMask != 1) || *Indoor != 0)
+    {
+        Warn(TEXT("receiver filters exclude interior geometry"));
+        return {};
+    }
+
+    const auto Falloff = Parameter(TEXT("AlphaFalloff"));
+    const auto Angle = Parameter(TEXT("AngleFadeThreshold"));
+    const auto Opacity = OptionalAttr(Attr, TEXT("Opacity"));
+    if (!Falloff || !Angle || !Opacity || *Falloff <= 0 || *Angle < -1 || *Angle >= 1 ||
+        !FMath::IsFinite(*Opacity) || *Opacity < 0)
+    {
+        Warn(TEXT("invalid attenuation or opacity"));
+        return {};
+    }
+    auto GetSlot = [&](const TCHAR* Role, const TCHAR* Flag) -> FObj
+    {
+        if (Flag && !HasToken(Sub, Flag)) return nullptr;
+        const FObj Texture = Slot(Sub, Role);
+        if (Texture && !Child(Texture, TEXT("texture_transform"))) return Texture;
+        Warn(FString(TEXT("missing or unsupported texture slot ")) + Role);
+        return nullptr;
+    };
+    const FObj Color = GetSlot(TEXT("base_color"), nullptr);
+    const FObj OpacityMap = GetSlot(TEXT("opacity"), TEXT("OPACITY_MAP"));
+    if (!Color || (HasToken(Sub, TEXT("OPACITY_MAP")) && !OpacityMap)) return {};
+
+    const FObj Normal = GetSlot(TEXT("normal_gloss"), TEXT("NORMAL_MAP"));
+    const FObj Specular = GetSlot(TEXT("specular_support"), TEXT("SPECULAR_MAP"));
+    const FString Smoothness = DerivedSmoothness(Sub, Normal);
+    const auto Shininess = OptionalAttr(Attr, TEXT("Shininess"));
+    const bool bGloss = !Smoothness.IsEmpty() && Shininess.IsSet() &&
+        (!HasToken(Sub, TEXT("SPECULAR_MAP")) || Specular.IsValid());
+    if (Normal && !bGloss) Warn(TEXT("gloss/reflectance channel has no complete inputs"));
+
+    FSCMaterialDesc Base;
+    Base.Name = Material.Name;
+    Base.Master = ESCMaster::ProjectedDecal;
+    Base.Scalars.Add(TEXT("Opacity"), *Opacity);
+    Base.Scalars.Add(TEXT("AlphaFalloff"), *Falloff);
+    Base.Scalars.Add(TEXT("AngleFadeThreshold"), *Angle);
+    Tex(Base, TEXT("DiffuseMap"), Str(Color, TEXT("export_path")), ESCTextureRole::Color);
+    Tex(Base, TEXT("OpacityMap"), Str(OpacityMap, TEXT("export_path")), ESCTextureRole::Linear);
+
+    struct FChannel { bool bReads; const TCHAR* Weight; const TCHAR* Mode; };
+    const FChannel Channels[] = {
+        {true, TEXT("ColorBlendFactor"), TEXT("AlbedoBlendMode")},
+        {Normal.IsValid(), TEXT("NormalBlendFactor"), TEXT("NormalBlendMode")},
+        {bGloss, TEXT("GlossySpecularBlendFactor"), TEXT("SpecGlossBlendMode")}
+    };
+    TMap<float, uint8> Passes;
+    for (int32 I = 0; I < UE_ARRAY_COUNT(Channels); ++I)
+    {
+        if (!Channels[I].bReads) continue;
+        const auto Weight = Parameter(Channels[I].Weight);
+        if (!Weight || *Weight <= 0) continue;
+        const auto Mode = Parameter(Channels[I].Mode);
+        if (Mode && *Mode == 0) Passes.FindOrAdd(*Weight) |= 1 << I; // Over is the DBuffer's alpha blend.
+        else if (Mode) Warn(FString(TEXT("unsupported blend mode ")) + Channels[I].Mode);
+    }
+
+    TArray<FSCMaterialDesc> Result;
+    for (const auto& [Weight, Mask] : Passes)
+    {
+        FSCMaterialDesc& Pass = Result.Add_GetRef(Base);
+        Pass.ProjectedDecalChannels = Mask;
+        Pass.Scalars.Add(TEXT("BlendFactor"), Weight);
+        if (Mask & 1) Pass.Vectors.Add(TEXT("DiffuseColor"), Attr.Color(TEXT("Diffuse"), FLinearColor::White));
+        if (Mask & 2) Tex(Pass, TEXT("NormalGlossMap"), Str(Normal, TEXT("export_path")), ESCTextureRole::Normal);
+        if (Mask & 4)
+        {
+            Pass.Vectors.Add(TEXT("SpecularColor"), Attr.Color(TEXT("Specular"), FLinearColor::White));
+            Pass.Scalars.Add(TEXT("GlossMult"), *Shininess / 255.f);
+            Tex(Pass, TEXT("SmoothnessMap"), Smoothness, SmoothnessRole(Smoothness));
+            Tex(Pass, TEXT("SpecularMap"), Str(Specular, TEXT("export_path")), ESCTextureRole::Color);
+        }
+    }
+    return Result;
+}
+
 bool FSCMaterialBuilder::RequiresNonNanite(const FSCSubmaterial& Sub, bool bEngineGlowTarget)
 {
     FSCMaterialDesc D = Describe(Sub, nullptr);

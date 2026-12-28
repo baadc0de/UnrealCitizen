@@ -7,6 +7,7 @@
 #include "SCAnimImporter.h"
 #include "StaticMeshAttributes.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Base64.h"
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
 #include "SCImporter.h"
@@ -18,6 +19,7 @@
 #include "SCVehicle.h"
 #include "Engine/StaticMesh.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/DecalComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -119,7 +121,78 @@ FMemorySource MixedMaterials()
     return Source;
 }
 
+FMemorySource ProjectedDecalPackage()
+{
+    auto Source = Triangle();
+    Source.Add(TEXT("scene.json"), TEXT(R"({
+        "version":2,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture","mesh_asset":"triangle.glb"},
+        "interiors":[{"name":"Room","container_transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[1,2,3,1]],
+        "projectors":[
+            {"authored":{"position":[2,3,4],"rotation_xyzw":[0,0,0.7071067811865475,0.7071067811865475]},
+             "source_to_container_transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[10,20,30,1]],
+             "projection_box":{"half_extent":0.75,"evidence":"authoring_frame"},"material_sidecar":"projected.json"},
+            {"authored":{"position":[2,3,4],"rotation_xyzw":[0,0,0,1]},"projection_box":null,"material_sidecar":"unused.json"}
+        ]}]})"));
+    Source.Add(TEXT("projected.json"), TEXT(R"({"version":2,"submaterials":[{
+        "submaterial_name":"Fixture","shader_family":"Decal","shader":"Decal",
+        "authored_attributes":[{"name":"Diffuse","value":"0.2,0.3,0.4"},{"name":"Opacity","value":"0.8"}],
+        "public_params":{"AlphaFalloff":2,"AngleFadeThreshold":0.55,"ColorBlendFactor":0.7},
+        "declared_param_defaults":{"AlbedoBlendMode":[0],"ObjectTypeCullMask":[0],"IndoorCull":[0]},
+        "texture_slots":[{"role":"base_color","export_path":"pixel.png"}]
+    }]})"));
+    FBase64::Decode(TEXT("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="),
+        Source.Files.Add(TEXT("pixel.png")));
+    return Source;
 }
+
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderProjectedDecal, "SCBridge.Reader.ProjectedDecal",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderProjectedDecal::RunTest(const FString&)
+{
+    const auto Source = ProjectedDecalPackage();
+    FSCSceneManifest Scene;
+    FString Error;
+    if (!TestTrue(TEXT("read package"), FSCPackageReader::Read(Source, Scene, Error))) return false;
+    TestEqual(TEXT("the proved projector supplies a material dependency"), Scene.Materials.Num(), 1);
+    if (Scene.Materials.Num() == 1) TestEqual(TEXT("projector sidecar"), Scene.Materials[0].Path, FString(TEXT("projected.json")));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCImportProjectedDecal, "SCBridge.Import.ProjectedDecal",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCImportProjectedDecal::RunTest(const FString&)
+{
+    auto Source = ProjectedDecalPackage();
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { FSCImporter::Unload(World); World->DestroyWorld(false); };
+    FSCImportOptions Options;
+    Options.World = World;
+    Options.bBuildCollision = false;
+    FSCImportResult Result;
+    if (!TestTrue(TEXT("import package"), FSCImporter::Import(Source, Options, Result)) || !Result.Vehicle.IsValid()) return false;
+    ASCVehicle* Vehicle = Result.Vehicle.Get();
+    TArray<UDecalComponent*> Decals;
+    Vehicle->GetComponents(Decals);
+    if (!TestEqual(TEXT("only the proved projector becomes a decal"), Decals.Num(), 1)) return false;
+    if (!TestEqual(TEXT("interior anchor count"), Vehicle->InteriorAnchors.Num(), 1)) return false;
+    const UDecalComponent* Decal = Decals[0];
+    TestEqual(TEXT("directly attached to the interior"), Decal->GetAttachParent(), Vehicle->InteriorAnchors[0].Get());
+    TestTrue(TEXT("both translation frames in centimetres"), Decal->GetComponentLocation().Equals(FVector(2500, 1300, 3700)));
+    TestTrue(TEXT("cube half extents in centimetres"), Decal->DecalSize.Equals(FVector(75)));
+    TestTrue(TEXT("SC +Z is opposite decal X"), Decal->GetForwardVector().Equals(-FVector::UpVector));
+    TestTrue(TEXT("U follows rotated SC +X"), Decal->GetUpVector().Equals(FVector::ForwardVector));
+    TestTrue(TEXT("V follows rotated SC -Y"), Decal->GetRightVector().Equals(FVector::RightVector));
+    TestEqual(TEXT("first projected decal's sort order"), Decal->SortOrder, 1);
+    Vehicle->InteriorAnchors[0]->AddLocalOffset(FVector(100, 0, 0));
+    TestTrue(TEXT("projector follows its moving interior"), Decal->GetComponentLocation().Equals(FVector(2600, 1300, 3700)));
+    Vehicle->AddActorWorldOffset(FVector(0, 0, 100));
+    TestTrue(TEXT("projector moves with vehicle"), Decal->GetComponentLocation().Equals(FVector(2600, 1300, 3800)));
+    UMaterialInterface* Material = Decal->GetDecalMaterial();
+    TestTrue(TEXT("decal uses a deferred master"), Material && Material->GetMaterial()->MaterialDomain == MD_DeferredDecal);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderLightStyleFormats, "SCBridge.Reader.LightStyleFormats",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderLightStyleFormats::RunTest(const FString&)

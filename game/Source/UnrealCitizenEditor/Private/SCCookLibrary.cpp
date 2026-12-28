@@ -2,6 +2,7 @@
 #include "SCCookLibrary.h"
 #include "SCImporter.h"
 #include "SCLights.h"
+#include "Components/DecalComponent.h"
 #include "SCRigAssets.h"
 #include "SCLift.h"
 #include "SCRigComponent.h"
@@ -393,6 +394,10 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
     Environment->GetComponents(Lights);
     for (ULightComponent* L : Lights)
         if (L->LightFunctionMaterial) L->SetLightFunctionMaterial(Cook.Constant(L->LightFunctionMaterial));
+    TArray<UDecalComponent*> Decals;
+    Environment->GetComponents(Decals);
+    for (UDecalComponent* Decal : Decals)
+        if (UMaterialInterface* Material = Decal->GetDecalMaterial()) Decal->SetDecalMaterial(Cook.Constant(Material));
     // The actor and its components persist with the level. Runtime-only objects the actor owns (clip animations of the
     // baked rigs, skeletal meshes, dynamic materials now replaced by constants) stay transient and are unreferenced, so
     // they are not saved (a saved clip without its skeleton fails to load).

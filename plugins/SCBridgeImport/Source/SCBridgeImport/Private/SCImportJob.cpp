@@ -54,6 +54,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "Misc/ScopeExit.h"
 #include "Engine/Texture2D.h"
+#include "Components/DecalComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Animation/AnimSequence.h"
 #include <atomic>
@@ -2016,6 +2017,10 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     const TArray<FSCWaypointCandidate> WaypointCandidates = Options.bEnvironment ? SCHangarWaypoints::Select(Manifest) : TArray<FSCWaypointCandidate>();
     TArray<FSCWaypointSource> WaypointSources;
     WaypointSources.SetNum(WaypointCandidates.Num());
+    // UE reads U from decal Z, V from Y and projects along X. Cry uses +X, -Y and -Z respectively.
+    // In the converted UE basis (Cry Y, X, Z), this rotation also preserves the texture's handedness.
+    const FMatrix ProjectorAxes(FPlane(0, 0, -1, 0), FPlane(-1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
+    int32 ProjectorOrder = 0, ProjectorCount = 0, ProjectorPassCount = 0;
     for (int32 InteriorIndex = 0; InteriorIndex < Manifest.Interiors.Num(); ++InteriorIndex)
     {
         co_await FPause();
@@ -2030,6 +2035,32 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         V->InteriorAnchors.Add(Container);
         V->InteriorHelperFrames.Add(bHelper);
         V->InteriorSceneIndex.Add(InteriorIndex);
+        for (const FSCProjectedDecal& Projector : Interior.Projectors)
+        {
+            const int32 SortOrder = ++ProjectorOrder; // WOR-1078 compatibility rule: source order and instance opacity 1.
+            const auto Passes = Materials.Projector(Projector.MaterialSidecar);
+            if (Passes.IsEmpty()) continue;
+            co_await FPause();
+            const FTransform Relative(ProjectorAxes * ContainerFrame(Projector.LocalMatrix, bHelper));
+            const double HalfExtentCm = Projector.HalfExtentM * 100.0;
+            bool bPlaced = false;
+            for (UMaterialInterface* Material : Passes)
+            {
+                if (!Material) continue;
+                auto* Decal = NewObject<UDecalComponent>(V, NAME_None, RF_Transient);
+                V->AddInstanceComponent(Decal);
+                Decal->SetMobility(EComponentMobility::Movable);
+                Decal->SetupAttachment(Container);
+                Decal->SetRelativeTransform(Relative);
+                Decal->DecalSize = FVector(HalfExtentCm);
+                Decal->SortOrder = SortOrder;
+                Decal->SetDecalMaterial(Material);
+                Decal->RegisterComponent();
+                ++ProjectorPassCount;
+                bPlaced = true;
+            }
+            ProjectorCount += bPlaced;
+        }
         const int32 LightsBefore = V->LightStates.Num();
         FSCLightImporter::Build(
             *Source, Interior.Container, V, Container, [](const FString&) -> USceneComponent* { return nullptr; }, Result.Warnings, bHelper);
@@ -2209,6 +2240,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     UE_LOG(LogSCImport, Display, TEXT("SCREEN_STATES faces=%d state_images=%d hover_images=%d initial_swaps=%d usables=%d"), V->ScreenFaces.Num(),
            ScreenStateImagesBound.Num(), ScreenHoverImagesBound.Num(), InitialSwaps, V->UsableTargets.Num());
     // WP-P5 floor panel: lift panels draw their stops on a blank face (appended to ScreenFaces after the counts above).
+    if (ProjectorOrder > 0)
+        UE_LOGF(LogSCImport, Display, "PROJECTED_DECALS records=%d drawn=%d passes=%d", ProjectorOrder, ProjectorCount, ProjectorPassCount);
     V->BuildFloorPanels(BlankFaces, [&](const FString& Path) { return Materials.Texture(Path); });
     V->BuildButtonPanels(ButtonFaces, [&](const FString& Path) { return Materials.Texture(Path); });
     if (PanelsWithoutReachField)

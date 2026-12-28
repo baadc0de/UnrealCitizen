@@ -127,7 +127,8 @@ sync").
 
 - **Upstream's changes with us:** the pin holds all of upstream's `main` at `1ce32d1b` (0.4.0, 2026-12-20) since 2026-12-27.
   What it brings that the viewer does not use yet: shader graphs translated from the game's shaders (an export option, off
-  here: a quarter more time for a Gladius and 1.5 % more data), light probes, fog, decal projectors.
+  here: a quarter more time for a Gladius and 1.5 % more data), light probes and fog. The viewer imports interior decal
+  projectors using Unreal's DBuffer. StarBreaker exports their shader-declared material defaults with graph translation off.
 - **Our changes upstream:**
 
 | Pull request | Subject | State |

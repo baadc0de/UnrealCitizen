@@ -868,6 +868,45 @@ def decal_master(name, colour):
     return g.save()
 
 
+def projected_decal_master(channels):
+    """Projected Decal uses one DBuffer pass for channels that share a blend factor."""
+    g = Graph(f"M_SC_ProjectedDecal_{channels}", unreal.BlendMode.BLEND_TRANSLUCENT)
+    g.m.set_editor_property("material_domain", unreal.MaterialDomain.MD_DEFERRED_DECAL)
+    uv = (g.node(unreal.MaterialExpressionTextureCoordinate), "")
+    color = g.texture("DiffuseMap", g.white, ST.SAMPLERTYPE_COLOR, uv)
+    opacity = (g.texture("OpacityMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv), "R")
+    normal = (g.node(unreal.MaterialExpressionSceneTexture,
+                     scene_texture_id=unreal.SceneTextureId.PPI_WORLD_NORMAL), "Color")
+    # The decal shader provides the receiver's position in the projected box and the projector basis.
+    # Attenuation follows the game's Decal pass (StarBreaker docs/retirement/projector-composition.md).
+    attenuation = g.custom("""
+#if DECAL_PRIMITIVE && !RAY_TRACING_SHADER
+    float4 box = mul(float4(Parameters.SvPosition.xyz, 1.0), ResolvedDecal.SvPositionToDecal);
+    float depth = saturate(abs(box.x / box.w));
+    float facing = dot(Receiver.xyz, -normalize(ResolvedDecal.DecalToWorld[0].xyz));
+    return (1.0 - pow(depth, Falloff)) * smoothstep(Angle, 1.0, facing);
+#else
+    return 0.0;
+#endif
+""", unreal.CustomMaterialOutputType.CMOT_FLOAT1, Receiver=normal,
+        Falloff=g.scalar("AlphaFalloff", 1.0), Angle=g.scalar("AngleFadeThreshold", 0.0))
+    weight = g.mul(g.scalar("Opacity", 0.0), g.scalar("BlendFactor", 1.0))
+    coverage = g.saturate(g.mul(g.mul((color, "A"), opacity), g.mul(weight, attenuation)))
+    g.out(*coverage, MP.MP_OPACITY)
+    if channels & 1:
+        g.out(*g.mul((color, "RGB"), g.vector("DiffuseColor", (1, 1, 1))), MP.MP_BASE_COLOR)
+    if channels & 2:
+        g.out(g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB", MP.MP_NORMAL)
+    if channels & 4:
+        smoothness = g.mul(g.map_smoothness("SmoothnessMap", uv), g.scalar("GlossMult", 1.0))
+        g.out(*g.gloss_to_roughness(smoothness), MP.MP_ROUGHNESS)
+        f0 = g.mul(g.vector("SpecularColor", (1, 1, 1)), (g.texture("SpecularMap", g.white, ST.SAMPLERTYPE_COLOR, uv), "RGB"))
+        # UE's DBuffer stores dielectric Specular, with F0 = 0.08 * Specular.
+        specular = g.op(unreal.MaterialExpressionDotProduct, f0, g.const3((0.2126, 0.7152, 0.0722)))
+        g.out(*g.saturate(g.mul(specular, g.const(1.0 / 0.08))), MP.MP_SPECULAR)
+    return g.save()
+
+
 def translucent_master():
     """M_SC_Translucent: lit translucent surface for faded / blended Illum (Opacity < 1, alpha_config blend):
     coverage = diffuse alpha x Opacity through a Substrate weight, glow = colour x emissive x strength."""
@@ -1205,6 +1244,8 @@ screen_master()
 screen_master(translucent=True)
 for sided in (decal_master("M_SC_MeshDecal", True), decal_master("M_SC_MeshDecal_Relief", False), translucent_master()):
     variants(sided, (("_TwoSided", False, True),))  # is_double_sided decals keep reverse-facing triangles
+for channels in range(1, 8):
+    projected_decal_master(channels)
 unlit_master()
 ping_master()
 particle_master("M_SC_Particle_Additive", unreal.BlendMode.BLEND_ADDITIVE)
