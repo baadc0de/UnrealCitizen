@@ -1,4 +1,4 @@
-# The gates of AGENTS.md ("Testing"), each once, one after the other, and a report of them. From the repository root:
+# The gates of docs/development/testing.md, each once, one after the other, and a report of them. From the repository root:
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/nightly.ps1 -Here [-Only game-editor,ue]
 #       the gates in this checkout as it stands: all, or those named and nothing that they need, so name the build too. Work on nothing here meanwhile.
@@ -8,7 +8,7 @@
 # out/nightly/<time>/report.md says how it went, with a log for each gate beside it. The exit code is 1 when a gate failed or did not run.
 #
 # -Night runs only in that clone, which is the night's alone: it throws away all that is not committed there, brings the clone to origin/main, runs the gates, and writes the
-# report on the card "Nightly gates" of the board "Engine and Tooling"; the exit code is 1 when that could not be written, too. It runs while the user is logged on (the
+# report on the card "Nightly gates" of the board "Engine and Tooling", after a failure with a triage at its head (Get-Triage); the exit code is 1 when that could not be written, too. It runs while the user is logged on (the
 # tests need the desktop's GPU), does not wake the computer, and does not make up for a night on which that was off. Leave the engine checkout alone while it runs: its
 # commit has to be the pin's, at the first gate and at the last.
 # When main has a version of this file that does not run: repair it, then -Register again.
@@ -107,6 +107,22 @@ function Set-Card([string]$Title, [string]$Body) {
         return $true
     }
     catch { Write-Host "NIGHTLY the card was not written: $_"; return $false }
+}
+
+# What the failures mean and which commit they came with, by an agent that only reads (scripts/nightly_triage.md). The report stands without it: what goes wrong here is a line in it.
+function Get-Triage([string]$Out, [string]$Passed) {
+    try {
+        $codex = "$((Get-AppxPackage OpenAI.Codex | Select-Object -Last 1).InstallLocation)\app\resources\codex.exe"
+        if (-not (Test-Path -LiteralPath $codex)) { throw 'Codex is not installed' }
+        $brief = [IO.File]::ReadAllText("$root\scripts\nightly_triage.md") + "`nThe night's folder: $Out`nThe commit on which every gate last passed: $(if ($Passed) { $Passed } else { 'not known' })`n"
+        [IO.File]::WriteAllText("$Out\triage.prompt", $brief)
+        $process = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -PassThru -WindowStyle Hidden -WorkingDirectory $root -ArgumentList "/d /c `"`"$codex`" exec -m gpt-6.1-terra --effort high -s read-only -o `"$Out\triage.md`" - < `"$Out\triage.prompt`" > `"$Out\triage.log`" 2>&1`""
+        $null = $process.Handle
+        if (-not $process.WaitForExit(1800000)) { $null = & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $process.Id; throw 'no answer after 30 minutes' }
+        if ($process.ExitCode -ne 0) { throw "Codex ended with $($process.ExitCode), see triage.log" }
+        return [IO.File]::ReadAllText("$Out\triage.md").Trim()
+    }
+    catch { return "No triage: $_" }
 }
 
 # One gate in a PowerShell of its own. Returns its exit code, or why it has none. (In the night's clone, variables that lead to another checkout's files do not count.)
@@ -234,7 +250,7 @@ try {
         $end = Invoke-Gates $out @()
         $report = [IO.File]::ReadAllText("$out\report.md")
         if ($passed -and $passed -ne $main) { $report += "`n### On main since every gate passed`n`n$((Invoke-Git $root 'log', '-50', '--format=- %h %s', "$passed..$main") -join "`n")`n" }
-        if ($end.Good) { [IO.File]::WriteAllText("$nightly\passed", $main) }
+        if ($end.Good) { [IO.File]::WriteAllText("$nightly\passed", $main) } else { $report = "$(Get-Triage $out $passed)`n`n---`n$report" }
         $exit = [int](-not ((Set-Card "Nightly gates: $($end.Verdict) on $day ($($main.Substring(0, 8)))" $report) -and $end.Good))
     }
 }

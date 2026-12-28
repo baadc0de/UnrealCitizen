@@ -33,7 +33,7 @@ threads-required = "num-test-threads"
 slow-timeout = { period = "60s", terminate-after = 120 }
 
 [[profile.default.overrides]]
-# The rules crates' other long tests, single-threaded, about 25 s each (figures: AGENTS.md "Testing").
+# The rules crates' other long tests, single-threaded, about 25 s each (figures: docs/development/testing.md).
 #   ucsim quantum_tests::every_tick_of_the_clamped_cooldown_restores
 #   uc-conformance replay::restoring_at_every_boundary_matches_uninterrupted_play
 filter = 'test(/(^|::)(every_tick_of_the_clamped_cooldown_restores|restoring_at_every_boundary_matches_uninterrupted_play)$/)'

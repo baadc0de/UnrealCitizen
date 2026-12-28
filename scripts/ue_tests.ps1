@@ -1,4 +1,4 @@
-# Unreal automation tests (AGENTS.md "Testing: the fast loop"), -nullrhi, one editor process per project.
+# Unreal automation tests (docs/development/testing.md), -nullrhi, one editor process per project.
 # From the repository root.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/ue_tests.ps1 -Full     # THE GATE: rebuild everything, run every test
@@ -14,9 +14,10 @@
 #   & scripts/ue_tests.ps1 -Filter SCBridge.Materials.PackageRules -RequireWitness -ExtraArgs @('-SCPackage=C:\export')
 #                                                    # A DEDICATED GATE: fails if a selected test exits early again
 #
-# The gate (-Full) is what a PR's verification runs, once per push, after the last change: every library rebuilt (header
+# The gate (-Full) is what the nightly run does (scripts/nightly.ps1), not a PR: every library rebuilt (header
 # drift checked first), every automation test of the game project and of the viewer project (about 10 minutes).
-# Selection exists to iterate faster and is not a gate: it can miss a test.
+# Selection exists to iterate faster and is not a gate: it can miss a test, and it leaves the slow ones ($nightlyTests) to
+# the nightly run.
 #
 # Iteration selection. Modules are the *.Build.cs under plugins/, game/Source/, viewer/Source/; a module depends on
 # another its rules name (and SCBridge on SCBridgeImport, whose archive provider its viewer opens at run time). A changed
@@ -133,6 +134,10 @@ foreach ($m in $names) {
 
 $selectedTests = @()
 $everything = $false
+# What a run that selects by the change leaves to the nightly one, unless the change is in the test's own file: these export from the archive (cold after every
+# change of the exporter) or play whole sessions, and take longer than all the others together.
+$nightlyTests = 'SCBridge.FirstPerson.SkeletalCollision', 'SCBridge.Player.BlendWeights', 'SCBridge.Player.KitRigAndWeapons', 'SCBridge.Rpc.Server',
+    'UnrealCitizen.Grants.PIE', 'UnrealCitizen.Sim.PIE', 'UnrealCitizen.Prepare.DeepRefusals'
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {
@@ -185,6 +190,12 @@ if ($Full) {
         Write-Host "modules: $((@($selected.Keys) | Sort-Object) -join ', ')"
     }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
+    $left = @($selectedTests | Where-Object { $t = $_; $a.Files -notcontains $t.File -and ($nightlyTests | Where-Object { $t.Name -eq $_ -or $t.Name.StartsWith("$_.") }) })
+    if ($left) {
+        $selectedTests = @($selectedTests | Where-Object { $left -notcontains $_ })
+        $everything = $false # (the project's top-level names would take them along)
+        Write-Host "left to the nightly run: $($left.Count) slow tests (name what the change is about with -Filter): $(($left | ForEach-Object { $_.Name.Split('.')[0..2] -join '.' } | Sort-Object -Unique) -join ', ')"
+    }
     if (-not $selectedTests.Count) {
         Write-Host "no change since $Base ($($a.MergeBase)) reaches an automation test: nothing to run (use -Filter)"
         exit 0
