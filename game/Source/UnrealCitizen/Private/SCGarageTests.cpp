@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "SCGarageSubsystem.h"
 #include "SCSceneManifest.h"
+#include "SCVehicle.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "SCVehicleInstances.h"
@@ -22,6 +23,30 @@ bool FSCGarageStorePolicyTest::RunTest(const FString&)
     TestFalse(TEXT("someone else's ship"), FSCGaragePolicy::StoreRefusal(false, false, false).IsEmpty());
     TestFalse(TEXT("player still aboard"), FSCGaragePolicy::StoreRefusal(true, true, false).IsEmpty());
     TestFalse(TEXT("a transfer uses the ship's grids"), FSCGaragePolicy::StoreRefusal(true, false, true).IsEmpty());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGarageAboardTest, "SCBridge.Garage.Aboard", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCGarageAboardTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    ASCVehicle* Ship = World->SpawnActor<ASCVehicle>();
+    ASCVehicle* Hangar = World->SpawnActor<ASCVehicle>(); // the environment is one too
+    AActor* Crate = World->SpawnActor<AActor>();
+    const UPrimitiveComponent* Deck = NewObject<UBoxComponent>(Ship);
+    const UPrimitiveComponent* Floor = NewObject<UBoxComponent>(Hangar);
+    const UPrimitiveComponent* Box = NewObject<UBoxComponent>(Crate);
+    // The ship's volume: a tetrahedron from the floor, about knee-high where the player stands.
+    const FVector A(0, 0, 0), B(300, 0, 0), C(0, 300, 0), D(0, 0, 100);
+    Ship->PhysicsGridTriangles = {A, C, B, A, B, D, A, D, C, B, C, D};
+    for (const FVector& P : Ship->PhysicsGridTriangles) Ship->PhysicsGridBounds += P;
+    const FVector Feet(80, 80, 2), Head(80, 80, 178), Away(1000, 0, 0);
+    TestTrue(TEXT("in the air or in a seat, only the feet in the volume"), FSCGaragePolicy::IsAboard(*Ship, nullptr, Feet, Head));
+    TestTrue(TEXT("on a box in the volume"), FSCGaragePolicy::IsAboard(*Ship, Box, Feet, Head));
+    TestFalse(TEXT("on a box outside"), FSCGaragePolicy::IsAboard(*Ship, Box, Feet + Away, Head + Away));
+    TestFalse(TEXT("on the hangar's floor, in a lowered volume"), FSCGaragePolicy::IsAboard(*Ship, Floor, Feet, Head));
+    TestTrue(TEXT("on the ship itself, outside its volume"), FSCGaragePolicy::IsAboard(*Ship, Deck, Feet + Away, Head + Away));
     return true;
 }
 
