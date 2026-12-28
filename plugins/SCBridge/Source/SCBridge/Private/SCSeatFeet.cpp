@@ -90,10 +90,12 @@ void FSCSeatFeet::Clear()
     bBound = false;
 }
 
-bool FSCSeatFeet::IsPlanting() const
+float FSCSeatFeet::PlantWeight() const
 {
-    return CVarSeatFootIK.GetValueOnGameThread() &&
-        Feet.ContainsByPredicate([](const FFoot& Foot) { return Foot.Weight > 0.f && Foot.Error >= 0.f; });
+    float Weight = 0.f;
+    for (const FFoot& Foot : Feet)
+        if (Foot.bSolved) Weight = FMath::Max(Weight, Foot.Weight);
+    return Weight;
 }
 
 float FSCSeatFeet::AdvanceWeight(float Weight, bool bPlant, float DeltaSeconds, float Duration)
@@ -223,6 +225,7 @@ void FSCSeatFeet::Apply(USCRigComponent& Body, const FSCPoseRig& Definition, con
     const bool bApply = CVarSeatFootIK.GetValueOnGameThread();
     for (FFoot& Foot : Feet)
     {
+        Foot.bSolved = false;
         if (!bPlant && Foot.Weight <= 0.f) continue;
         Foot.Weight = AdvanceWeight(Foot.Weight, bPlant, DeltaSeconds,
             Foot.Target.Authored.BlendTime > 0.f ? Foot.Target.Authored.BlendTime : Blend);
@@ -235,8 +238,9 @@ void FSCSeatFeet::Apply(USCRigComponent& Body, const FSCPoseRig& Definition, con
         else continue;
         const FTransform Goal = Target.GetRelativeTransform(Body.GetComponentTransform());
         Foot.Goal = Target.GetLocation();
-        if (bApply && !Foot.Leg.Solve(Parents, Goal, Foot.Target.Authored.bAlignEndEffector, Foot.Weight, Forward, Body.LocalPose) &&
-            !Foot.bReported)
+        const bool bAttempt = bApply && Foot.Weight > 0.f;
+        Foot.bSolved = bAttempt && Foot.Leg.Solve(Parents, Goal, Foot.Target.Authored.bAlignEndEffector, Foot.Weight, Forward, Body.LocalPose);
+        if (bPlant && bAttempt && !Foot.bSolved && !Foot.bReported)
         {
             Foot.bReported = true;
             UE_LOG(LogSCSeatFeet, Warning, TEXT("SEAT_FOOT_UNREACHABLE route=%s limb=%s target=%s"),

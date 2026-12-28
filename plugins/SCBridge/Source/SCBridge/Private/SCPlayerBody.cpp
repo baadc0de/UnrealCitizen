@@ -663,8 +663,7 @@ void USCPlayerBodyComponent::ApplyView()
         C->Flashlight->SetRelativeLocationAndRotation(FVector(ASCFirstPersonCharacter::TorchAhead, 0, 0), FRotator::ZeroRotator); // ahead of the eye camera
         const FVector EyeWorld = Capsule.TransformPosition(Eye);
         if (bBlocked && AimAlpha > 0) ShiftArms((EyeWorld - Wanted) * AimAlpha);
-        // Camera-relative scale would move planted feet off world-space pedals.
-        UpdateFirstPersonScale(EyeWorld, SeatClip && C->Seats && C->Seats->HasPlantedFeet() ? -1.f : LastDelta);
+        UpdateFirstPersonScale(EyeWorld, LastDelta, SeatClip && C->Seats ? C->Seats->FootPlantWeight() : 0.f);
         UpdateDepthOfField(EyeWorld, HeadWorld, LastDelta);
         return;
     }
@@ -862,12 +861,12 @@ void USCPlayerBodyComponent::SetFirstPersonPrimitives(bool bOn)
         }
     UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_FP_PRIMITIVES on=%d parts=%d scale=%.3f"), bOn, ViewParts.Num(), FirstPersonScale);
 }
-void USCPlayerBodyComponent::UpdateFirstPersonScale(const FVector& EyeWorld, float DeltaSeconds)
+void USCPlayerBodyComponent::UpdateFirstPersonScale(const FVector& EyeWorld, float DeltaSeconds, float FootPlantWeight)
 {
     ASCFirstPersonCharacter* C = Character();
     if (!C || !C->Camera) return;
     float Target = 1;
-    if (DeltaSeconds >= 0 && !bThirdPerson && GetWorld())
+    if (DeltaSeconds >= 0 && !bThirdPerson && FootPlantWeight < 1.f && GetWorld())
     {
         // Probes: the held weapon's box corners (all of its primitives) and the hand port joints.
         TArray<FVector, TInlineAllocator<12>> Probes;
@@ -890,7 +889,8 @@ void USCPlayerBodyComponent::UpdateFirstPersonScale(const FVector& EyeWorld, flo
             Distance.Add(float(FVector::Dist(EyeWorld, Probe)));
             Hit.Add(GetWorld()->LineTraceSingleByChannel(Result, EyeWorld, Probe, ECC_Camera, Params) ? float(Result.Distance) : -1.f);
         }
-        Target = FirstPersonScaleFor(Distance, Hit, WallMargin, MinFirstPersonScale);
+        // Camera-relative scaling recedes with foot IK so the soles meet the world-space contacts.
+        Target = FMath::Lerp(FirstPersonScaleFor(Distance, Hit, WallMargin, MinFirstPersonScale), 1.f, FootPlantWeight);
     }
     // Down at once (never intersect), back up over ~0.3 s (lighting of the scaled body changes smoothly).
     FirstPersonScale = Target <= FirstPersonScale ? Target : FMath::FInterpConstantTo(FirstPersonScale, Target, FMath::Max(DeltaSeconds, 0.f), 3.f);

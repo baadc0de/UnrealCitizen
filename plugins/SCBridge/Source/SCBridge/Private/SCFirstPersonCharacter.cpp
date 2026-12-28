@@ -977,10 +977,10 @@ bool ASCFirstPersonCharacter::HandleAction(ESCFirstPersonAction Action, bool bDo
     const bool bClosesMenu = (bMenuOpen && (Action == A::Menu || Action == A::Close)) || (bTeleportMenuOpen && (Action == A::Teleport || Action == A::Close));
     if (!bClosesMenu && Seats && Seats->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
     {
-        if (Action <= A::Up && Seats->HasFootControls())
+        if (Action <= A::Up)
         {
             if (!bDown) Held.Remove(Action);
-            else if (!bMenuOpen && !bTeleportMenuOpen) Held.Add(Action);
+            else if (Seats->HasFootControls() && !bMenuOpen && !bTeleportMenuOpen) Held.Add(Action);
         }
         return true;
     }

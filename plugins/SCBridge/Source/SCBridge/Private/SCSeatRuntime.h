@@ -34,7 +34,7 @@ public:
     void ApplyFeet(const ASCFirstPersonCharacter& Character, USCRigComponent& Body, const FSCPoseRig& Definition,
         const FVector& Forward, float DeltaSeconds);
     FString DescribeFeet() const { return Feet.Describe(); }
-    bool HasPlantedFeet() const { return Feet.IsPlanting(); }
+    float FootPlantWeight() const { return Feet.PlantWeight(); }
     bool IsActive() const { return Phase != EPhase::Walk; }
     bool ApplyLook(ASCFirstPersonCharacter& Character, FVector2D Pixels);
     void SetSeatedView(ASCFirstPersonCharacter& Character, FRotator WorldView);

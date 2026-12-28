@@ -139,7 +139,7 @@ private:
     void ApplyView();
     /** First person: probe from the eye to the held weapon's box corners and the hand joints, scale the body toward
      *  the camera when a probe reaches into the world (engine first-person rendering). */
-    void UpdateFirstPersonScale(const FVector& EyeWorld, float DeltaSeconds);
+    void UpdateFirstPersonScale(const FVector& EyeWorld, float DeltaSeconds, float FootPlantWeight = 0.f);
     void SetFirstPersonPrimitives(bool bOn);
     /** Every submaterial of the rig's part is in the HairPBR family (hair cards, scalp cap, brows, lashes). */
     bool IsHairOnly(const USCRigComponent* Rig) const;

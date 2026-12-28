@@ -40,7 +40,7 @@ public:
     void Clear();
     bool IsEmpty() const { return Mounts.IsEmpty(); }
     bool HasControls() const { return !Controls.IsEmpty(); }
-    bool IsPlanting() const;
+    float PlantWeight() const;
     void Apply(USCRigComponent& Body, const FSCPoseRig& Definition, const FVector& Forward, const FVector& Input,
         bool bPlant, float Blend, float DeltaSeconds);
     FString Describe() const;
@@ -54,7 +54,7 @@ private:
         int32 Mount;
         float Weight = 0.f;
         float Error = -1.f;
-        bool bReported = false;
+        bool bReported = false, bSolved = false;
         FVector Goal = FVector::ZeroVector;
     };
     struct FCurve
