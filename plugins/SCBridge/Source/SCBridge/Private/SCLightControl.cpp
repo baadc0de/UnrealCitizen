@@ -47,7 +47,12 @@ FString TagFamily(const FString& Tag)
 bool FSCFloorPanel::SwitchesLights(FName Interaction) const
 {
     const FSCSendableInteraction* Send = Sendables.FindByPredicate([&](const FSCSendableInteraction& S) { return S.Name == Interaction; });
-    return Send && TagFamily(Send->LinkingTag) == TEXT("LightGroup");
+    if (Send) return TagFamily(Send->LinkingTag) == TEXT("LightGroup");
+    // Not listed for a loadout item (the pad outside a hatch): there the button is known by the state of the pad's own that it sets.
+    return StateTypes.ContainsByPredicate([&](const FSCUiStateType& T) {
+        const FString* State = T.Next(Interaction, T.DefaultState);
+        return State && T.Linked.ContainsByPredicate([&](const FSCUiLinkedState& L) { return L.Value == *State && TagFamily(L.Key) == TEXT("LightSwitch"); });
+    });
 }
 
 TArray<int32> ASCVehicle::LightGroupsLinkedBy(int32 Interior, const TArray<FString>& Links) const

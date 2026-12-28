@@ -160,6 +160,8 @@ TArray<FSCUiStateType> TestLightStates()
     Switch.DefaultState = TEXT("LightSwitchOn");
     Switch.Transitions = {{FString(), TEXT("LightsOn"), TEXT("LightSwitchOn")}, {FString(), TEXT("LightsLow"), TEXT("LightSwitchLow")},
                           {FString(), TEXT("LightsAlarm"), TEXT("LightSwitchAlarm")}};
+    Switch.Linked = {{TEXT("/State/LightSwitch/Default"), TEXT("LightSwitchOn")}, {TEXT("/State/LightSwitch/Auxiliary"), TEXT("LightSwitchLow")},
+                     {TEXT("/State/LightSwitch/Emergency"), TEXT("LightSwitchAlarm")}};
     return {Light, Switch};
 }
 FSCUiStateImage TestStateImage(const TCHAR* Path, std::initializer_list<const TCHAR*> Pins)
@@ -585,9 +587,13 @@ bool FSCDoorPadLightsTest::RunTest(const FString&)
         F.Panel = Pad;
         F.EntityId = Id;
         F.Interior = 0;
-        if (bLinked) F.Links = {TEXT("chip")};
-        F.Sendables = {{TEXT("OpenDoor"), TEXT("/Interaction/Door/Open")}, {TEXT("LightsOn"), TEXT("/Interaction/LightGroup/SetDefault")},
-                       {TEXT("LightsLow"), TEXT("/Interaction/LightGroup/SetAuxiliary")}, {TEXT("LightsAlarm"), TEXT("/Interaction/LightGroup/SetEmergency")}};
+        // The unlinked one is a loadout item, of which the package lists neither links nor what it sends.
+        if (bLinked)
+        {
+            F.Links = {TEXT("chip")};
+            F.Sendables = {{TEXT("OpenDoor"), TEXT("/Interaction/Door/Open")}, {TEXT("LightsOn"), TEXT("/Interaction/LightGroup/SetDefault")},
+                           {TEXT("LightsLow"), TEXT("/Interaction/LightGroup/SetAuxiliary")}, {TEXT("LightsAlarm"), TEXT("/Interaction/LightGroup/SetEmergency")}};
+        }
         F.ImageSizePx = FVector2D(720, 1280);
         F.Buttons = Shelf(false, false);
         if (!bLightsAtRest) F.Buttons.SetNum(2); // the door's
@@ -595,8 +601,12 @@ bool FSCDoorPadLightsTest::RunTest(const FString&)
         Lock.Name = TEXT("DoorLockState");
         Lock.DefaultState = TEXT("DoorUnlocked");
         Lock.Transitions = {{FString(), TEXT("LockDoor"), TEXT("DoorLocked")}, {FString(), TEXT("UnlockDoor"), TEXT("DoorUnlocked")}};
+        FSCUiStateType Override;
+        Override.Name = TEXT("OverrideableState");
+        Override.DefaultState = TEXT("CannotOverride");
+        Override.Transitions = {{FString(), TEXT("Override"), TEXT("CannotOverride")}};
         F.StateTypes = TestLightStates();
-        F.StateTypes.Add(Lock);
+        F.StateTypes.Append({Lock, Override});
         F.DefaultImage = TEXT("pad.png");
         F.StateImages = {TestStateImage(TEXT("open.png"), {TEXT("DoorOpenState.DoorOpened")}), TestStateImage(TEXT("locked.png"), {TEXT("DoorLockState.DoorLocked")}),
                          TestStateImage(TEXT("low.png"), {TEXT("LightState.LightsLow")}),

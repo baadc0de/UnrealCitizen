@@ -2,14 +2,14 @@
 #   Import-Module ./viewer/scripts/rpc/SCRpc.psm1
 #   $p = Start-SCViewer -Port 8772 -ShotDir <dir> -Extra '-SCLoad=CRUS_Starlifter_C2 -SCCamera=first'
 #   Invoke-SC /wait @{ until = 'idle'; timeout_s = 1800 }
-#   viewer/scripts/rpc/door-pad-lights.ps1 -Port $p.SCRpcPort -ShotDir <dir> [-Pad <PANEL_AIM index>] [-Room 4]
+#   viewer/scripts/rpc/door-pad-lights.ps1 -Port $p.SCRpcPort [-Pad <PANEL_AIM index>] [-Room 4]
 # The pad (default: the first with a light button; on the C2 that is the front door's outside pad, which reaches no lights,
 # and 7 is the bridge's) from sc.Panels.Hover, which gives its buttons where its face shows them
 # now (vehicle-relative cm). For each press the view is held on the button, the popout logged, E pressed; then the pad
 # (...-pad) and the room behind the player (...-room, from -Room metres before the pad) are shot. FP_CMD gives the door's
 # state after each press (open=): only the door's own button may change it, and that press leaves the lights. A door with a
 # sensor opens again by itself while the player stands there.
-param([int]$Port = 8772, [string]$ShotDir = '', [int]$Pad = -1, [double]$Room = 0.7, [double]$RoomPitch = -8, [string]$Tag = 'pad')
+param([int]$Port = 8772, [int]$Pad = -1, [double]$Room = 0.7, [double]$RoomPitch = -8, [string]$Tag = 'pad')
 Import-Module "$PSScriptRoot\SCRpc.psm1" -Force
 Set-SCRpcPort $Port
 function C([string]$Cmd) { (Invoke-SC /console @{ cmd = $Cmd }).lines }

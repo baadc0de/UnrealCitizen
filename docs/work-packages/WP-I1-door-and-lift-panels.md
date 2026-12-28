@@ -1560,6 +1560,16 @@ are the light panel's interactions and take its chain (section 3 of the C2 fixes
 `LinkingTag`, the light groups its EntityLinks reach. There is no way back from the alarm but Low and then Normal; that is
 the data's.
 
+A button is the lights' when the tag that the pad sends for it is of the family `/Interaction/LightGroup`
+(`FSCFloorPanel::SwitchesLights`). A package does not list what a loadout item sends (the pad outside a hatch); there the
+button is the lights' when it sets the pad's own light switch state (linked to `/State/LightSwitch/…`). `LockDoor` and
+`UnlockDoor` are the lock's, every other button is the door's. Which buttons there are is the shown state's matter:
+
+- **locked:** the shelf shows `UnlockButton` in the place of `LockButton`. It is authored inactive, and
+  `state.doorlockstate.doorlocked`, which the render pins, shows it.
+- **without power:** the whole pad is one button (`power_low_base`, `Override`), on every pad of the C2, with light buttons
+  or not. The viewer models no power, so E there is the door's, over the lock's old place too.
+
 **Which pads** (packages of seven ships and two hangars, 4.10.2):
 
 | Package | Pads with light buttons | Links |
@@ -1576,13 +1586,14 @@ export lacked nothing here. The buttons stay on its picture, as in the game; the
 
 **Export** (cache format 69). `ui_bindings[].state_images[].buttons`, written only where a state shows other buttons or
 other places than the default picture: a dimmed room's pad has `LightButton_Normal` where the default has
-`LightButton_Low`.
+`LightButton_Low`. A state that differs by its buttons alone is listed too, with the path of the picture that it shares.
 
 **Viewer.** Nothing new to learn for the player: the aimed button is outlined, the popout names it ("Lights: Auxiliary")
 at the button, E presses it; everywhere else on the pad E is the door's, as before. The label is the light panel's caption
 of the same interaction, or the light state's name on a ship without a light panel. A press goes to the light groups,
 which tell every panel and pad linked to them, so a pad's picture follows a press on another pad. The pads' data is kept
-with a prepared vehicle (`DoorPanelLocks`, `PanelAims`; stamp 69), and nothing is built at load for it.
+with a prepared vehicle (`DoorPanelLocks`, `PanelAims`; stamp 69), and nothing is built at load for it. A pad's buttons are
+aimed at whether the package has hover renders of them or not; without them only its hover look is missing.
 
 **In the viewer** (`viewer/scripts/rpc/door-pad-lights.ps1`: the view on the button, the popout, E, a picture of the pad and
 of the room; off screen, 2026-12-28):
@@ -1597,8 +1608,8 @@ of the room; off screen, 2026-12-28):
 
 The MOLE's panels were not drawn at all before: its first texture is stored as `Data/ui/...`, the package folds the
 spelling of a folder to the first one, and the renders went where `generated_image_path` did not point. The exporter now
-fixes that folder's spelling first. Editor tests: `SCBridge.Panels.DoorPadLights` (C2 package), `SCBridge.Prepare.SavedPanels`
-(what a prepared level keeps).
+fixes that folder's spelling first. Editor tests: `SCBridge.Panels.DoorPadLights` (synthetic: a door, three pads and a lamp
+made in the test, with the shelf's buttons in each state), `SCBridge.Prepare.SavedPanels` (what a prepared level keeps).
 
 ### The light panel's icon: a canvas's styles stand over the kit's
 
@@ -1616,13 +1627,18 @@ The canvas's look then showed three faults that the kit had covered, all of the 
   no look. They are applied late, as a brand's are.
 - An `Ancestor` condition with `breakConditions` asks only the first ancestor that meets the breaks (`sub_1422f9160`);
   starbreaker-ui took any match on the way there.
-- A role colour that waits for the palette lost its alpha (`Selected` at 0.5 was drawn at 1).
+- A role colour that waits for the palette lost its alpha (`Selected` at 0.5 was drawn at 1), and one already resolved kept
+  its old alpha when a later entry gave the same role another.
+
+An entry that waits for a state keeps its place in its canvas's lists: it runs late, with the palettes of that canvas,
+and leaves alone the fields that an entry behind it has set. It overwrote them.
 
 The light panel now looks as `LightControl_Component` writes it: rows in `Background` with a `Bright` glyph and caption, the
 selected one in `Selected` at 0.5 with a dark caption, the aimed one in `Bright` at 0.1. No in-game picture of it exists here.
 
-**Other panels** (every default, state and hover render of seven packages, 553 pictures of 119 panels, before and after; all
-that differ were looked at):
+**Other panels** (119 panels of seven packages, before and after: the default render and the states and hovers that the
+packages listed before the change, 553 pictures; all that differ were looked at. The MOLE's light shelf and lock have 28
+hover pictures more since; without the change those buttons looked the same with the cursor on them):
 
 | Panel | Change |
 |---|---|
@@ -1632,6 +1648,8 @@ that differ were looked at):
 | 300i `Screen_Support_Left`; Reclaimer `Screen_Right_Bottom`; Titan `MFD` | the power button's outline or shade |
 | Reclaimer `Screen_Right_Top` and nine screens with the same page; Titan `Support_L` | the range bar's rest is dimmer |
 | MOLE door pads | the light and lock buttons' fill is translucent |
+| Locked pads with a lock control (C2: 3, MOLE: 1) | `UnlockButton` in the shelf; the light buttons keep their places |
+| MOLE, Reclaimer and Titan annunciators | the label of a lamp without power has the font and size of the others |
 | MOLE `HUD_left`, `HUD_right` | active indicators (CPLD, ESP) are filled, inactive ones clear, as `argo_hc_hud_mole_lind` says; it was the other way round. The label of an active one stays hidden behind a black box (as before) |
 | Hangar vehicle terminal, 38 of 41 pictures | buttons light with dark captions; they were dark on dark |
 | Hangar freight terminal, 7 of 8 | the fill behind "Press to open" is fainter; an edge |
