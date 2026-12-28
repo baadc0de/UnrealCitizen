@@ -1103,7 +1103,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Ladder && Ladder->OwnsMovement())
     {
         P.Key = TEXT("ladder:active");
-        Add(TEXT("Return to approach"));
+        Add(Ladder->HasStandingApproach() ? TEXT("Return to approach") : TEXT("Let go"));
         P.Hint = TEXT("W / S: Climb");
         return P;
     }

@@ -320,7 +320,10 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     PreviousAnchor = Ladder.Anchor->GetComponentTransform();
     AnchorInHost = PreviousAnchor.GetRelativeTransform(Host->GetActorTransform());
     Start = StartWorld.GetRelativeTransform(PreviousAnchor);
-    ReturnToApproach = StartWorld.GetRelativeTransform(Host->GetActorTransform());
+    LastHostFrame = Host->GetActorTransform();
+    ReturnToApproach.Reset();
+    if (Approach.Entry != EEntry::Jump && Approach.Entry != EEntry::Fall)
+        ReturnToApproach = StartWorld.GetRelativeTransform(LastHostFrame);
     AnchorVelocity = FVector::ZeroVector;
     Velocity = 0.f;
     RelativeView = FRotator::ZeroRotator;
@@ -506,14 +509,30 @@ void FSCLadderRuntime::Recover(ASCFirstPersonCharacter& Character)
         Restore(Character);
         return;
     }
-    TOptional<FTransform> Safe;
-    if (Host.IsValid() && !Host->IsActorBeingDestroyed())
-        Safe = ReturnToApproach * Host->GetActorTransform();
-
-    const bool bClear = Character.StandAgain(Safe);
-    RemountDelay = Host.IsValid() && Host->LadderAnchors.IsValidIndex(Active)
+    const bool bHostAlive = Host.IsValid() && !Host->IsActorBeingDestroyed();
+    RemountDelay = bHostAlive && Host->LadderAnchors.IsValidIndex(Active)
         ? FMath::Max(Host->LadderAnchors[Active].Data.Bottom.RemountDelay, Host->LadderAnchors[Active].Data.Top.RemountDelay)
         : 0.f;
+    if (!ReturnToApproach && bHostAlive)
+    {
+        const auto* Capsule = Character.GetCapsuleComponent();
+        const FVector Centre = Character.GetActorLocation();
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(SCLadderRelease), false, &Character);
+        Character.AddGridIgnores(Params, Centre, Capsule->GetScaledCapsuleHalfHeight());
+        const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+        // Restoring walking collision also restores contact with the ladder's own geometry.
+        if (!Character.GetWorld()->OverlapBlockingTestByChannel(Centre, FQuat::Identity, ECC_Pawn,
+                Capsule->GetCollisionShape(), Params, Responses))
+        {
+            Restore(Character, true);
+            Character.GetCharacterMovement()->Velocity = AnchorVelocity;
+            return;
+        }
+    }
+
+    TOptional<FTransform> Safe;
+    if (ReturnToApproach) Safe = *ReturnToApproach * (bHostAlive ? Host->GetActorTransform() : LastHostFrame);
+    const bool bClear = Character.StandAgain(Safe);
     Restore(Character);
     if (!bClear) Character.ToggleNoclip();
 }
@@ -573,6 +592,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
         Stop(Character);
         return;
     }
+    LastHostFrame = Host->GetActorTransform();
     const FSCLadderAnchor& Ladder = Host->LadderAnchors[Active];
     const USceneComponent* Component = Ladder.Anchor.Get();
     if (!Component || !Component->IsRegistered() ||

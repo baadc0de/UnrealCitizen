@@ -113,7 +113,8 @@ origin of repeated rung cross-sections. The clip's rise follows that pitch when 
 rung profile. At a top approach, the mount's root motion and the clear shaft choose the contact face.
 Ladders with the authored static collision exception check the shaft during top entry and exit so the
 clips can cross the deck edge. Top dismount chooses only enabled sides and hands off to walking at a
-checked standing position. E returns to the approach if the player needs to leave the ladder early.
+checked standing position. After a grounded entry, E returns to the standing approach. After an airborne
+catch, E lets go and the character falls from the current contact if the capsule is clear.
 
 On a slideable ladder, Shift+S enters a slide through the foot-specific `LadderSlideV2` clip. Descent starts
 at `SlideEnterFinished`, then turns into the loop. Releasing either key plays the stop clip. A clear bottom

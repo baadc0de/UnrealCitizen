@@ -19,6 +19,7 @@ public:
     void SetView(ASCFirstPersonCharacter& Character, const FRotator& WorldView);
     void Jump(ASCFirstPersonCharacter& Character);
     bool OwnsMovement() const;
+    bool HasStandingApproach() const { return ReturnToApproach.IsSet(); }
     void Stop(ASCFirstPersonCharacter& Character);
     FString State() const;
 
@@ -70,6 +71,8 @@ private:
     FVector AnchorVelocity = FVector::ZeroVector;
     FRotator RelativeView = FRotator::ZeroRotator;
     FTransform BodyInActor = FTransform::Identity;
-    FTransform Start = FTransform::Identity, End = FTransform::Identity, ReturnToApproach = FTransform::Identity;
+    FTransform Start = FTransform::Identity, End = FTransform::Identity;
+    TOptional<FTransform> ReturnToApproach;
+    FTransform LastHostFrame = FTransform::Identity;
     FTransform PreviousAnchor = FTransform::Identity, AnchorInHost = FTransform::Identity;
 };

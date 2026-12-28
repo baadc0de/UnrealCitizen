@@ -315,6 +315,43 @@ bool RunTopDismount(FAutomationTestBase& Test, int32 Direction, bool bHatch, boo
     return !Test.HasAnyErrors();
 }
 
+bool RunAirRelease(FAutomationTestBase& Test, bool bRise)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    F.Place(-120, 515, MOVE_Falling);
+    F.Player->GetCharacterMovement()->Velocity.Z = bRise ? 65.f : -65.f;
+    const TCHAR* Entry = bRise ? TEXT("state=mount_jump") : TEXT("state=mount_fall");
+    if (!Test.TestTrue(TEXT("airborne entry starts"), F.Runtime.Interact(*F.Player) && F.Runtime.State().Contains(Entry))) return false;
+    F.Step(35);
+    if (!Test.TestTrue(TEXT("airborne entry settles on the ladder"), F.Runtime.State().Contains(TEXT("state=climb")))) return false;
+    const FVector Contact = F.Player->GetActorLocation();
+    F.Player->HandleAction(ESCFirstPersonAction::Interact, true);
+    Test.TestFalse(TEXT("E releases the ladder"), F.Runtime.OwnsMovement());
+    Test.TestTrue(TEXT("character movement owns the fall"), F.Player->GetCharacterMovement()->IsFalling());
+    Test.TestTrue(TEXT("E releases at the contact without teleporting"), F.Player->GetActorLocation().Equals(Contact));
+    Test.TestTrue(TEXT("collision is restored"), F.Player->GetCapsuleComponent()->IsCollisionEnabled());
+    return !Test.HasAnyErrors();
+}
+
+bool RunGroundReleaseAfterHostDestruction(FAutomationTestBase& Test)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    if (!Test.TestTrue(TEXT("ground entry settles on the ladder"), F.MountBottom())) return false;
+    F.Ship->AddActorWorldOffset(FVector(220, 0, 0));
+    F.Step(1);
+    F.Ship->Destroy();
+    F.Step(1);
+    Test.TestFalse(TEXT("host destruction releases the ladder"), F.Runtime.OwnsMovement());
+    Test.TestTrue(TEXT("ground entry returns to the last carried approach"),
+        F.Player->GetActorLocation().Equals(FVector(145, 0, F.HalfHeight + 2.5), .1));
+    Test.TestTrue(TEXT("ground entry restores walking"), F.Player->GetCharacterMovement()->IsMovingOnGround());
+    return !Test.HasAnyErrors();
+}
+
 enum class ECase { Slide, SlideBlocked, Jump, JumpBlocked, Look, LookAtBottom, AirMount, AirMountReverse, GroundMount, MountBlocked, RungProfile, MovingAndFolding };
 
 bool RunMove(FAutomationTestBase& Test, ECase Case)
@@ -423,6 +460,8 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
         F.Step(1);
         Test.TestFalse(TEXT("folding ladder releases movement"), F.Runtime.OwnsMovement());
         Test.TestTrue(TEXT("folding ladder restores capsule collision"), F.Player->GetCapsuleComponent()->IsCollisionEnabled());
+        Test.TestNearlyEqual(TEXT("folding returns a ground mount to the carried approach"), F.Player->GetActorLocation().X, 75., .1);
+        Test.TestTrue(TEXT("ground mount recovery stands"), F.Player->GetCharacterMovement()->IsMovingOnGround());
     }
     return !Test.HasAnyErrors();
 }
@@ -449,6 +488,9 @@ bool FSCLadderTopExitBlockedTest::RunTest(const FString&) { return RunTopDismoun
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderTopExitHatchClosesTest, "SCBridge.Ladder.Moves.TopExit.HatchCloses", Flags)
 bool FSCLadderTopExitHatchClosesTest::RunTest(const FString&) { return RunTopDismount(*this, 2, false, true); }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderGroundReleaseAfterHostDestructionTest, "SCBridge.Ladder.Moves.GroundReleaseAfterHostDestruction", Flags)
+bool FSCLadderGroundReleaseAfterHostDestructionTest::RunTest(const FString&) { return RunGroundReleaseAfterHostDestruction(*this); }
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderSlideTest, "SCBridge.Ladder.Moves.Slide", Flags)
 bool FSCLadderSlideTest::RunTest(const FString&) { return RunMove(*this, ECase::Slide); }
 
@@ -472,6 +514,12 @@ bool FSCLadderAirMountTest::RunTest(const FString&) { return RunMove(*this, ECas
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderAirMountReverseTest, "SCBridge.Ladder.Moves.AirMountReverse", Flags)
 bool FSCLadderAirMountReverseTest::RunTest(const FString&) { return RunMove(*this, ECase::AirMountReverse); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderJumpCatchReleaseTest, "SCBridge.Ladder.Moves.JumpCatchRelease", Flags)
+bool FSCLadderJumpCatchReleaseTest::RunTest(const FString&) { return RunAirRelease(*this, true); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderFallCatchReleaseTest, "SCBridge.Ladder.Moves.FallCatchRelease", Flags)
+bool FSCLadderFallCatchReleaseTest::RunTest(const FString&) { return RunAirRelease(*this, false); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderGroundMountTest, "SCBridge.Ladder.Moves.GroundMount", Flags)
 bool FSCLadderGroundMountTest::RunTest(const FString&) { return RunMove(*this, ECase::GroundMount); }
