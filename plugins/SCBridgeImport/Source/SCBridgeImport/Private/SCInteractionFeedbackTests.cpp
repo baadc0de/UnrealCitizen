@@ -71,7 +71,7 @@ bool FSCReaderInteractionFeedbackTest::RunTest(const FString&)
             TestEqual(TEXT("as the state image's key"), H[1].StateKey(), Pad.UiBindings[0].StateImages[0].Key());
             TestEqual(TEXT("face key"), FSCUiHoverImage::FaceKey(H[1].Node, H[1].StateKey()), FString(TEXT("DoorButton|DoorOpenState.DoorOpened")));
         }
-        // Cache format 62: a state's own buttons. None listed: the default render's hold; an empty list: the state has none.
+        // Cache format 69: a state's own buttons. None listed: the default render's hold; an empty list: the state has none.
         const TArray<FSCUiStateImage>& S = Pad.UiBindings[0].StateImages;
         if (TestEqual(TEXT("state images"), S.Num(), 3))
         {
