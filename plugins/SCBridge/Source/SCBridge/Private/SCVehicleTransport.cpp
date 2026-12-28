@@ -1,0 +1,250 @@
+// Frame transport for the vehicle's ordered clip layers.
+#include "SCVehicle.h"
+#include "Engine/SkeletalMesh.h"
+#include "SCAudioSystem.h"
+#include "SCRigComponent.h"
+
+bool FSCImportedClip::SameOwner(const FString& A, const FString& B)
+{
+    auto ArchivePath = [](FString Path) {
+        Path.ReplaceInline(TEXT("\\"), TEXT("/"));
+        Path.RemoveFromStart(TEXT("Data/"), ESearchCase::IgnoreCase);
+        return Path;
+    };
+    return A.Equals(B, ESearchCase::IgnoreCase) || ArchivePath(A).Equals(ArchivePath(B), ESearchCase::IgnoreCase);
+}
+
+namespace
+{
+bool ValidRate(ESCClipLoop Loop, float Speed)
+{
+    return Loop <= ESCClipLoop::PingPong && FMath::IsFinite(Speed) && Speed >= .25f && Speed <= 2.f;
+}
+}
+
+const FSCClipPlayback* ASCVehicle::FindClipPlayback(int32 Index) const
+{
+    for (const TArray<FSCClipPlayback>* List : {&Playback, &HeldPlayback})
+    {
+        const FSCClipPlayback* Latest = nullptr;
+        for (const FSCClipPlayback& P : *List)
+            if (P.Clip == Index && (!P.bTargeted || P.TargetRig.IsValid()) && (!Latest || P.Order > Latest->Order))
+                Latest = &P;
+        if (Latest) return Latest;
+    }
+    return nullptr;
+}
+
+bool ASCVehicle::StartPreviewLayer(int32 Index, ESCClipLoop Loop, float Speed, int32 PausedFrame)
+{
+    if (!ValidRate(Loop, Speed) || !ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index)) return false;
+    const FSCImportedClip& Clip = ClipCatalog->Clips[Index];
+    FSCClipPlayback Layer;
+    Layer.bPreview = true;
+    Layer.Loop = Loop;
+    Layer.bPaused = PausedFrame != INDEX_NONE && Clip.LastFrame > 0;
+    Layer.bAudioFresh = PausedFrame == INDEX_NONE;
+    const bool bChild = !Clip.Owner.IsEmpty() && !FSCImportedClip::SameOwner(Clip.Owner, Manifest.Root.EntityName);
+    if (bChild && Rigs.ContainsByPredicate([&](const USCRigComponent* Rig) {
+        return Rig && FSCImportedClip::SameOwner(Clip.Owner, Rig->OwnerEntity) &&
+            Clip.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); });
+    }))
+        Layer.ReceiverOwner = Clip.Owner;
+
+    if (!StartClip(Index, Speed, false, false, {}, nullptr, PausedFrame, {}, &Layer)) return false;
+    const FSCClipPlayback& Started = Clip.LastFrame > 0 ? Playback.Last() : HeldPlayback.Last();
+    const bool bEndpoint = Started.Frame == 0 || Started.Frame == Clip.LastFrame;
+    ReconcileDoorStates(Index, nullptr, !Started.bPaused || Started.Frame == Clip.LastFrame, &Started,
+                        Clip.LastFrame == 0 || (Started.bPaused && bEndpoint));
+    return true;
+}
+
+bool ASCVehicle::PlayPreviewClip(int32 Index, ESCClipLoop Loop, float Speed)
+{
+    return StartPreviewLayer(Index, Loop, Speed);
+}
+
+void ASCVehicle::SilenceEditedLayer(FSCClipPlayback& Layer)
+{
+    Layer.bAudioFresh = false;
+    USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this);
+    FragmentSounds.RemoveAll([&](const FSCFragmentSoundPlay& Sound) {
+        if (!Sound.Clips.Contains(Layer.Clip)) return false;
+        if (!Layer.Scopes.IsEmpty() && !Sound.Scopes.IsEmpty() &&
+            !Layer.Scopes.ContainsByPredicate([&](FName Scope) { return Sound.Scopes.Contains(Scope); })) return false;
+        if (Sound.bTargeted && !AppliesTo(Layer, Sound.TargetRig.Get())) return false;
+        if (Layer.bTargeted && !PlaysOn(Sound.Contexts, Layer.TargetRig.Get())) return false;
+        if (Audio) Audio->Stop(Sound.Post, .05f);
+        return true;
+    });
+}
+
+bool ASCVehicle::PausePreviewClip(int32 Index, bool bPause)
+{
+    if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index)) return false;
+    bool bFound = false;
+    for (FSCClipPlayback& P : Playback)
+        if (P.Clip == Index && (!P.bTargeted || P.TargetRig.IsValid()))
+        {
+            bFound = true;
+            if (P.bPaused == bPause) continue;
+            P.bPaused = bPause;
+            if (bPause)
+            {
+                SilenceEditedLayer(P);
+                P.bTransportEdited = true;
+                ReconcileDoorStates(Index, nullptr, P.Speed > 0, &P, false);
+            }
+        }
+    UpdateTickEnabled();
+    return bFound;
+}
+
+bool ASCVehicle::SeekPreviewClip(int32 Index, int32 Frame)
+{
+    if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index)) return false;
+    const FSCImportedClip& Clip = ClipCatalog->Clips[Index];
+    Frame = FMath::Clamp(Frame, 0, Clip.LastFrame);
+    const FSCClipPlayback* Previous = FindClipPlayback(Index);
+    if (!Previous) return StartPreviewLayer(Index, ESCClipLoop::Once, 1, Frame);
+    if (!Previous->bPlaying)
+    {
+        if (Clip.LastFrame == 0) return true;
+        FSCClipPlayback Layer = *Previous;
+        HeldPlayback.RemoveAll([&](const FSCClipPlayback& P) { return P.Order == Layer.Order; });
+        Layer.bPlaying = true;
+        if (Layer.Speed == 0) Layer.Speed = 1;
+        Playback.Add(MoveTemp(Layer));
+    }
+    for (FSCClipPlayback& P : Playback)
+        if (P.Clip == Index && (!P.bTargeted || P.TargetRig.IsValid()))
+        {
+            P.bPaused = true;
+            P.bTransportEdited = true;
+            P.Frame = Frame;
+            SilenceEditedLayer(P);
+            ReconcileDoorStates(Index, nullptr, Frame == Clip.LastFrame, &P, Frame == 0 || Frame == Clip.LastFrame);
+        }
+    MarkDirty(Index);
+    EvaluateClips();
+    UpdateTickEnabled();
+    return true;
+}
+
+bool ASCVehicle::StepPreviewClip(int32 Index, int32 Direction)
+{
+    if (Direction != -1 && Direction != 1) return false;
+    const FSCClipPlayback* P = FindClipPlayback(Index);
+    const double Frame = P ? P->Frame : 0.;
+    // Step to the next integer in the requested direction, even between keys.
+    const double Next = Direction > 0 ? FMath::FloorToDouble(Frame) + 1 : FMath::CeilToDouble(Frame) - 1;
+    if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index)) return false;
+    return SeekPreviewClip(Index, int32(FMath::Clamp(Next, 0., double(ClipCatalog->Clips[Index].LastFrame))));
+}
+
+bool ASCVehicle::StopPreviewClip(int32 Index)
+{
+    if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index)) return false;
+    const int32 Last = ClipCatalog->Clips[Index].LastFrame;
+    bool bFound = false;
+    for (int32 I = Playback.Num() - 1; I >= 0; --I)
+    {
+        FSCClipPlayback& P = Playback[I];
+        if (P.Clip != Index) continue;
+        SilenceEditedLayer(P);
+        ReconcileDoorStates(Index, nullptr, P.Frame == Last, &P, P.Frame == 0 || P.Frame == Last);
+        P.bPlaying = P.bPaused = false;
+        HeldPlayback.Add(MoveTemp(P));
+        Playback.RemoveAt(I);
+        bFound = true;
+    }
+    UpdateTickEnabled();
+    return bFound;
+}
+
+bool ASCVehicle::SetPreviewClipRate(int32 Index, ESCClipLoop Loop, float Speed)
+{
+    if (!ValidRate(Loop, Speed) || !ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index)) return false;
+    bool bFound = false;
+    for (FSCClipPlayback& P : Playback)
+        if (P.Clip == Index && (!P.bTargeted || P.TargetRig.IsValid()))
+        {
+            bFound = true;
+            const float SignedSpeed = P.Speed < 0 ? -Speed : Speed;
+            if (P.Speed == SignedSpeed && P.Loop == Loop) continue;
+            SilenceEditedLayer(P);
+            P.Speed = SignedSpeed;
+            P.Loop = Loop;
+            if (Loop != ESCClipLoop::Once)
+            {
+                P.OpeningGangway = INDEX_NONE;
+                P.bTransportEdited = true;
+                ReconcileDoorStates(Index, nullptr, P.Speed > 0, &P, false);
+            }
+        }
+    UpdateTickEnabled();
+    return bFound;
+}
+
+bool ASCVehicle::AdvanceClip(FSCClipPlayback& P, double Frames)
+{
+    const double Last = ClipCatalog->Clips[P.Clip].LastFrame;
+    auto Advance = [&](double To) {
+        const double Previous = P.Frame;
+        P.Frame = To;
+        FireClipAudio(P, Previous);
+    };
+    if (P.Loop == ESCClipLoop::Once || Last <= 0)
+    {
+        const double End = P.Speed > 0 ? Last : 0.;
+        Advance(FMath::Clamp(P.Frame + (P.Speed > 0 ? Frames : -Frames), 0., Last));
+        return P.Frame == End;
+    }
+
+    // A long hitch keeps the final playhead but posts at most one full period of cues plus the remainder.
+    const double Period = P.Loop == ESCClipLoop::Loop ? Last : 2 * Last;
+    if (Frames > Period) Frames = Period + FMath::Fmod(Frames, Period);
+    while (Frames > 0.)
+    {
+        const double End = P.Speed > 0 ? Last : 0.;
+        const double Distance = FMath::Abs(End - P.Frame);
+        if (Frames <= Distance)
+        {
+            Advance(Frames == Distance ? End : P.Frame + (P.Speed > 0 ? Frames : -Frames));
+            break;
+        }
+        Advance(End);
+        Frames -= Distance;
+        if (P.Loop == ESCClipLoop::PingPong) P.Speed = -P.Speed;
+        else P.Frame = P.Speed > 0 ? 0. : Last;
+        P.bAudioFresh = true;
+    }
+    return false;
+}
+
+void ASCVehicle::GetClipConflicts(TSet<int32>& Out) const
+{
+    Out.Reset();
+    if (!ClipCatalog || Playback.Num() + HeldPlayback.Num() < 2) return;
+    TMap<int32, int32> FirstClip;
+    for (const USCRigComponent* Rig : Rigs)
+    {
+        if (!Rig || !Rig->GetSkeletalMeshAsset()) continue;
+        FirstClip.Reset();
+        for (const TArray<FSCClipPlayback>* List : {&Playback, &HeldPlayback})
+            for (const FSCClipPlayback& P : *List)
+            {
+                if (!ClipCatalog->Clips.IsValidIndex(P.Clip) || !AppliesTo(P, Rig)) continue;
+                for (const FSCClipBinding& B : ClipCatalog->Clips[P.Clip].Bindings)
+                    if (B.Mesh == Rig->GetSkeletalMeshAsset())
+                        for (const FSCBoneTrack& T : B.Tracks)
+                        {
+                            if (!T.bPosition && !T.bRotation) continue;
+                            const int32 Other = FirstClip.FindOrAdd(T.Bone, P.Clip);
+                            if (Other == P.Clip) continue;
+                            Out.Add(Other);
+                            Out.Add(P.Clip);
+                        }
+            }
+    }
+}

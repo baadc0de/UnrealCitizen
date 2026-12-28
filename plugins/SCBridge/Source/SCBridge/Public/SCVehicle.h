@@ -235,6 +235,9 @@ struct FSCLightGroup
     UPROPERTY() TArray<FSCLightGroupInteraction> Interactions;
     UPROPERTY() FString LightState; // the light state the group was last set to ("" = as imported)
 };
+UENUM(BlueprintType)
+enum class ESCClipLoop : uint8 { Once, Loop, PingPong };
+
 /** A clip layer on the vehicle's rigs. A USTRUCT so the held layers (the poses clips left, e.g. landing gear deployed)
  *  are saved with a prepared level (WP-O1-4b): a clip played after a load composes with them as it would live. */
 USTRUCT()
@@ -252,6 +255,11 @@ struct FSCClipPlayback
     UPROPERTY() bool bAudioFresh = true; // WP-A1: the first advance plays the start-of-play events (they sit at t = 0.0001 / 0.9999)
     UPROPERTY() bool bTargeted = false;  // started for one rig (TargetRig): once that rig is gone the entry poses nothing
     UPROPERTY() int32 OpeningGangway = INDEX_NONE;
+    UPROPERTY() ESCClipLoop Loop = ESCClipLoop::Once;
+    UPROPERTY() bool bPaused = false;
+    UPROPERTY() bool bPreview = false; // preview composition takes the whole bone
+    UPROPERTY() bool bTransportEdited = false;
+    UPROPERTY() FString ReceiverOwner; // empty: all supported receivers
 };
 /** WP-A1: a sound of a fragment that was started on a vehicle: waiting for its time, or posted and to be stopped at its end
  *  or when another fragment takes its scopes. */
@@ -762,8 +770,18 @@ public:
     UFUNCTION(BlueprintCallable, Category = "SC|Animation")
     bool ToggleClip(FName Fragment, FName OpenTag = "Open", FName CloseTag = "Close");
     UFUNCTION(BlueprintCallable, Category = "SC|Animation") void ResetPose();
+    /** Preview transport uses catalogue indices. Live layers retain their order, target and playback direction. */
+    UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool PlayPreviewClip(int32 Index, ESCClipLoop Loop, float Speed);
+    UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool PausePreviewClip(int32 Index, bool bPause);
+    UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool SeekPreviewClip(int32 Index, int32 Frame);
+    UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool StepPreviewClip(int32 Index, int32 Direction);
+    UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool StopPreviewClip(int32 Index);
+    UFUNCTION(BlueprintCallable, Category = "SC|Animation") bool SetPreviewClipRate(int32 Index, ESCClipLoop Loop, float Speed);
+    UFUNCTION(BlueprintCallable, Category = "SC|Animation") void ResetPreviewPose();
+    const FSCClipPlayback* FindClipPlayback(int32 Index) const; // newest live layer, otherwise newest held pose
+    void GetClipConflicts(TSet<int32>& Out) const;
     void EvaluateClips();
-    UPROPERTY(Transient) TArray<FSCClipPlayback> Playback; // active entries only
+    UPROPERTY(Transient) TArray<FSCClipPlayback> Playback; // running and paused entries
     /** WP-A1 door effects: a door's motion and lock events, for listeners (the audio system plays the door's own effects).
      *  Moved: a door starts to open (bOpen) or close (an order, or a raw play of one of its own clips); Arrived: the
      *  playback that move started ended at its end; Cancelled: it stopped otherwise (reset, snap, another clip on its
@@ -847,7 +865,11 @@ private:
     /** Leave the actor out of the local players' views, or not any more. */
     void HideFromPlayers(bool bHide);
     bool StartClip(int32 Index, float Speed, bool bSnap, bool bLast, const TArray<FName>& Scopes = {}, USCRigComponent* Target = nullptr,
-                   double StartFrame = -1, const TArray<FName>& Contexts = {});
+                   double StartFrame = -1, const TArray<FName>& Contexts = {}, const FSCClipPlayback* Preview = nullptr);
+    bool StartPreviewLayer(int32 Index, ESCClipLoop Loop, float Speed, int32 PausedFrame = INDEX_NONE);
+    void SilenceEditedLayer(FSCClipPlayback& Layer);
+    bool AdvanceClip(FSCClipPlayback& Layer, double Frames);
+    void ResetPoseInternal(bool bDoorRestPoses);
     /** Whether later layers on Rig (Playback or HeldPlayback, targeted at Rig or untargeted) drive every channel Entry drives
      *  there, so Entry shows nothing on Rig (its audio events are not Rig's). */
     bool IsCoveredOnRig(const FSCClipPlayback& Entry, const USCRigComponent* Rig, int32 OnlyDoor = INDEX_NONE) const;
@@ -856,7 +878,8 @@ private:
     /** A clip started outside a door interaction (PlayClip / SnapClip / PlayClipAt / SnapClipAt) on a door's channels: the
      *  door's recorded state becomes what the clip ends in when it is the door's own open or close fragment, else unknown.
      *  The door's move (WP-A1 door effects) stops: the clip takes it over. */
-    void ReconcileDoorStates(int32 Index, const USCRigComponent* Target, bool bEndsAtLast);
+    void ReconcileDoorStates(int32 Index, const USCRigComponent* Target, bool bEndsAtLast,
+                             const FSCClipPlayback* Layer = nullptr, bool bSettled = true);
     /** WP-A1: play the audio events of P's clip bindings crossed between Previous and P.Frame. */
     void FireClipAudio(FSCClipPlayback& P, double Previous);
     /** WP-A1: a fragment option that plays Clips takes its scopes on Target (null: untargeted): the sounds of what held them
