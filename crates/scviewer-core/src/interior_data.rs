@@ -118,17 +118,17 @@ pub fn played_ticks(d: f32, s: f32, what: &str) -> Result<u32> {
 }
 
 /// The `interior` section of an exported source.
-pub(crate) fn interior(session: &Session, source: &str, ex: &Exported) -> Result<Interior> {
+pub(crate) fn interior(session: &Session, source: &str, ex: &mut Exported) -> Result<Interior> {
     Ok(build(session, source, ex)?.0)
 }
 /// The `interior` section of a source with the archive test's report lines (WP-F8 §3.5).
 pub fn interior_report(session: &Session, source: &str) -> Result<(Interior, Vec<String>)> {
-    let ex = crate::sim_pack::export_model(session, source)?;
-    build(session, source, &ex)
+    let mut ex = crate::sim_pack::export_model(session, source)?;
+    build(session, source, &mut ex)
 }
 
-fn build(session: &Session, source: &str, ex: &Exported) -> Result<(Interior, Vec<String>)> {
-    let pack = match &ex.section.body {
+fn build(session: &Session, source: &str, ex: &mut Exported) -> Result<(Interior, Vec<String>)> {
+    let pack = match &mut ex.section.body {
         uc_pack::Body::Vehicle(p) | uc_pack::Body::Environment(p) => p,
         _ => bail!("{source}: not a contact section"),
     };
@@ -177,9 +177,33 @@ fn build(session: &Session, source: &str, ex: &Exported) -> Result<(Interior, Ve
         interior.provenance.len(),
         interior.provenance_rows().len()
     );
+    if vehicle {
+        retain_usable_seat_poses(pack, &mut interior.seats);
+    }
     interior.validate().with_context(|| format!("{source}: its interior section"))?;
     report.push(format!("summary {}", interior.summary()));
     Ok((interior, report))
+}
+
+/// Seat rows are in contact pose order. Keep the corresponding poses and update their ordinals.
+fn retain_usable_seat_poses(pack: &mut uc_pack::Pack, seats: &mut [Seat]) {
+    let mut before = 0;
+    let mut after = 0;
+    let mut rows = seats.iter_mut().peekable();
+    pack.poses.retain(|pose| {
+        let keep = if pose.kind != uc_pack::PoseKind::Seat {
+            true
+        } else if rows.peek().is_some_and(|seat| seat.pose == before) {
+            rows.next().unwrap().pose = after;
+            true
+        } else {
+            false
+        };
+        before += 1;
+        after += u32::from(keep);
+        keep
+    });
+    debug_assert!(rows.next().is_none());
 }
 
 /// A link of an interaction endpoint (`FSCInteractionLink`).
@@ -994,7 +1018,7 @@ impl<'m> Parts<'m> {
     fn seats(&mut self, player: &PlayerClips) -> Result<()> {
         let m = self.model;
         let children = arr(&self.scene["children"]);
-        for (pose_index, pose) in self.pack.poses.iter().enumerate() {
+        'seat: for (pose_index, pose) in self.pack.poses.iter().enumerate() {
             if pose.kind != uc_pack::PoseKind::Seat {
                 continue;
             }
@@ -1003,21 +1027,20 @@ impl<'m> Parts<'m> {
             let child: usize = pose.id.strip_prefix("child/").and_then(|r| r.split(':').next()).and_then(|i| i.parse().ok()).with_context(|| format!("{what}: not a child seat"))?;
             let c = &children[child];
             let seat = &c["seat"];
-            let port = serde_json::to_string(&c["port_path"])?;
             // The entrance: the first the runtime keeps whose conditions do not require zero g (Declared: the gravity route).
             let bone = seat["attachment"]["bone"].as_str().unwrap_or_default();
-            let entrance = children
+            let Some((_, entrance)) = children
                 .iter()
                 .flat_map(|x| arr(&x["seat_access"]["entrances"]).iter().map(move |e| (x, e)))
                 .find(|(x, e)| {
-                    serde_json::to_string(&e["seat_port_path"]).ok().as_deref() == Some(port.as_str())
+                    e["seat_port_path"] == c["port_path"]
                         && e["conditions"]["zero_g"].as_str() != Some("True")
                         && usable_entrance(&x["seat_access"], e, bone)
                 })
-                .map(|(_, e)| e)
-                .with_context(|| {
-                    format!("{what}: no seat access entrance names its port that has gravity and that the runtime keeps (an enter and an exit interaction, skip states it plays, a supported gateway sequence, the seat's attachment)")
-                })?;
+            else {
+                self.report.push(format!("{what}: omitted (no seat access entrance for its port with a supported gravity route)"));
+                continue;
+            };
             let tags = |k: &str| -> Vec<String> { entrance[k]["fragment_tags"].as_str().unwrap_or_default().split('+').filter(|t| !t.is_empty()).map(str::to_owned).collect() };
             let (enter_tags, exit_tags) = (tags("enter"), tags("exit"));
             let action = |state: &str| -> Option<(String, f32)> {
@@ -1054,7 +1077,10 @@ impl<'m> Parts<'m> {
             // The runtime keeps a route only with all seven actions (`FSCSeatRuntime::RouteActions`), Retract, Idle and Deploy
             // included although their durations are the rigs' or none (review round 3, Astra finding 8).
             for state in ["Retract", "Idle", "Deploy"] {
-                action(state).with_context(|| format!("{what}: no {state} action with a positive speed; the runtime has no route there"))?;
+                if action(state).is_none() {
+                    self.report.push(format!("{what}: omitted (no {state} action with a positive speed)"));
+                    continue 'seat;
+                }
             }
             let mut body = BTreeMap::new();
             for state in ["Enter", "Select", "Deselect", "Exit"] {
@@ -1063,7 +1089,10 @@ impl<'m> Parts<'m> {
                     body.insert(state, (uc_pack::interior::bounds::PLAYED_TICKS.0, "nothing".to_owned(), PlayerClip { duration: 0., start: still, end: still }));
                     continue;
                 }
-                let (name, speed) = action(state).with_context(|| format!("{what}: no {state} action with a positive speed"))?;
+                let Some((name, speed)) = action(state) else {
+                    self.report.push(format!("{what}: omitted (no {state} action with a positive speed)"));
+                    continue 'seat;
+                };
                 let clip = player.get(&name, &format!("{what}: {state}"))?;
                 body.insert(state, (played_ticks(clip.duration, speed, &format!("{what}: {state} ({name})"))?, name, clip.clone()));
             }

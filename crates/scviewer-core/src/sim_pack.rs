@@ -1351,8 +1351,8 @@ pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> 
 /// (WP-F8 §3.2, `crate::interior_data`), all under the same id; for an environment, its `environment` and `interior`
 /// sections.
 pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
-    let exported = export_model(session, source)?;
-    let interior = crate::interior_data::interior(session, source, &exported)?;
+    let mut exported = export_model(session, source)?;
+    let interior = crate::interior_data::interior(session, source, &mut exported)?;
     let contact = exported.section;
     let mut sections = Vec::new();
     if matches!(contact.body, uc_pack::Body::Vehicle(_)) {

@@ -301,17 +301,48 @@ fn the_synthetic_seat() {
     let s = &seats[0];
     assert_eq!((s.enter_ticks, s.retract_ticks, s.select_ticks, s.deselect_ticks, s.deploy_ticks, s.exit_ticks), (60, 60, 15, 30, 90, 45), "{report:#?}");
     assert!(s.exit_position_um.iter().any(|v| v.abs() == 400), "{:?}", s.exit_position_um);
-    // Astra finding 8: a route without Idle (or Retract, or Deploy) is no route in the runtime: refused by name.
+    // Astra finding 8: The runtime drops a route without Idle, Retract or Deploy.
     for missing in ["Idle", "Retract", "Deploy"] {
         let states: Vec<&str> = SEVEN.iter().copied().filter(|s| *s != missing).collect();
         let (m, player) = seat_scene(&states, true);
-        let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
-        assert!(e.contains(&format!("no {missing} action")), "{e}");
+        let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+        assert_eq!(seats, 0);
+        assert!(report.iter().any(|line| line.contains(&format!("no {missing} action"))), "{report:?}");
     }
     // An animated seat rig whose Deploy no clip plays: the runtime stops the route; refused by name.
     let (m, player) = seat_scene(&SEVEN, false);
     let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
     assert!(e.contains("Deploy"), "{e}");
+}
+
+#[test]
+fn omitting_a_seat_preserves_other_poses_and_renumbers_seat_rows() {
+    let (mut m, player) = seat_scene(&SEVEN, true);
+    let mut second = m.children[0].clone();
+    second["entity_name"] = "second".into();
+    second["port_path"] = json!(["second"]);
+    m.children.push(second);
+
+    let mut entrance = m.children[1]["seat_access"]["entrances"][0].clone();
+    entrance["seat_port_path"] = json!(["second"]);
+    m.children[1]["seat_access"]["entrances"].as_array_mut().unwrap().push(entrance);
+    m.children[0]["seat"]["user_fragments"].as_array_mut().unwrap().retain(|f| f["state"] != "Idle");
+
+    let scene = m.scene();
+    let (mut pack, model) = crate::sim_pack::model_from_files(&scene, |p| Ok(&m.files[p]), true).unwrap();
+    let mut report = vec![];
+    let mut parts = Parts::new(&model, &scene, &pack, true, &mut report).unwrap();
+    parts.seats(&player).unwrap();
+    let mut rows = parts.seats;
+    assert_eq!(rows.len(), 1);
+    let before = rows[0].pose as usize;
+    assert_eq!(pack.poses[before].id, "child/2:second/att");
+    assert_eq!(pack.poses[before - 1].id, "child/0:seat/att");
+    let mut kept = pack.poses.clone();
+    kept.remove(before - 1);
+    retain_usable_seat_poses(&mut pack, &mut rows);
+    assert_eq!(pack.poses, kept);
+    assert_eq!(rows[0].pose as usize, before - 1);
 }
 
 #[test]
@@ -325,25 +356,28 @@ fn a_seat_action_that_plays_nothing_takes_one_tick() {
                 f["layers"] = layers.clone();
             }
         }
-        m.parts(|p| p.seats(&player).map(|_| p.seats.clone())).map(|(seats, _)| seats[0].clone())
+        m.parts(|p| p.seats(&player).map(|_| p.seats.first().cloned()))
     };
     for nothing in [json!([]), json!([{ "layer": 0, "animation": "", "speed": 1.0 }]), json!([{ "layer": 1, "animation": "exit", "speed": 1.0 }])] {
-        let s = edit("Select", nothing.clone()).unwrap();
+        let s = edit("Select", nothing.clone()).unwrap().0.unwrap();
         assert_eq!((s.enter_ticks, s.retract_ticks, s.select_ticks, s.deselect_ticks, s.deploy_ticks, s.exit_ticks), (60, 60, 1, 30, 90, 45), "{nothing}");
-        assert_eq!(edit("Deselect", nothing.clone()).unwrap().deselect_ticks, 1, "{nothing}");
-        // The others carry the body or hold its pose: refused.
+        assert_eq!(edit("Deselect", nothing.clone()).unwrap().0.unwrap().deselect_ticks, 1, "{nothing}");
+        // The others carry the body or hold its pose.
         for state in ["Enter", "Retract", "Idle", "Deploy", "Exit"] {
-            let e = format!("{:#}", edit(state, nothing.clone()).unwrap_err());
-            assert!(e.contains(&format!("no {state} action")), "{nothing}: {e}");
+            let (seat, report) = edit(state, nothing.clone()).unwrap();
+            assert!(seat.is_none());
+            assert!(report.iter().any(|line| line.contains(&format!("no {state} action"))), "{nothing}: {report:?}");
         }
     }
     // A clip that does not run is not an action that plays nothing, and no fragment at all is no action.
-    let e = format!("{:#}", edit("Select", json!([{ "layer": 0, "animation": "select", "speed": 0.0 }])).unwrap_err());
-    assert!(e.contains("no Select action"), "{e}");
+    let (seat, report) = edit("Select", json!([{ "layer": 0, "animation": "select", "speed": 0.0 }])).unwrap();
+    assert!(seat.is_none());
+    assert!(report.iter().any(|line| line.contains("no Select action")), "{report:?}");
     let states: Vec<&str> = SEVEN.iter().copied().filter(|s| *s != "Select").collect();
     let (m, player) = seat_scene(&states, true);
-    let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
-    assert!(e.contains("no Select action"), "{e}");
+    let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+    assert_eq!(seats, 0);
+    assert!(report.iter().any(|line| line.contains("no Select action")), "{report:?}");
 }
 
 // ---- Review round 4 (Astra) ----
@@ -353,7 +387,7 @@ fn a_seat_route_needs_an_entrance_and_actions_the_runtime_keeps() {
     // Astra finding 7: `FSCSeatRuntime::Setup` (`SCSeatRuntime.cpp:63`) skips an entrance without an exit interaction (or
     // an enter one, an unsupported gateway sequence, a skip state it cannot play, an attachment other than the seat's), and
     // `RouteActions` a seat whose Enter, Retract, Idle, Deploy or Exit plays nothing. The positive fixture is a usable
-    // route; each of these is refused by name.
+    // route; each incomplete route is omitted and reported by name.
     let (m, player) = seat_scene(&SEVEN, true);
     assert_eq!(m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap().0, 1);
     // The data writes no skip state as `None`, the `FName` none (the Golem's pilot entrance): still a route.
@@ -382,14 +416,16 @@ fn a_seat_route_needs_an_entrance_and_actions_the_runtime_keeps() {
     for (edit, want) in edits {
         let (mut m, player) = seat_scene(&SEVEN, true);
         edit(&mut m);
-        let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
-        assert!(e.contains(want), "{want}: {e}");
+        let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+        assert_eq!(seats, 0);
+        assert!(report.iter().any(|line| line.contains(want)), "{want}: {report:?}");
     }
     // An unsupported gateway sequence: a linked gateway the access does not define.
     let (mut m, player) = seat_scene(&SEVEN, true);
     m.children[1]["seat_access"]["entrances"][0]["linked_gateways"] = json!([{ "gateway": "missing" }]);
-    let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
-    assert!(e.contains("no seat access entrance"), "{e}");
+    let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+    assert_eq!(seats, 0);
+    assert!(report.iter().any(|line| line.contains("no seat access entrance")), "{report:?}");
 }
 
 #[test]
