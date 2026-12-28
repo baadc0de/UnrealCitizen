@@ -7,6 +7,7 @@
 #include "SCAudioSystem.h"
 #include "HAL/IConsoleManager.h"
 #include "SCFirstPersonCharacter.h"
+#include "SCSeatRuntime.h"
 #include "SCRigComponent.h"
 #include "SCVehicle.h"
 #include "SCLights.h"
@@ -604,10 +605,11 @@ void USCPlayerBodyComponent::Step(float DeltaSeconds)
     // Capsule speed follows the same run decision as the animation (no sprint speed while strafing on the slow space).
     if (!C->bNoclip && C->GetProfile().RunSpeed > 0)
         C->GetCharacterMovement()->MaxWalkSpeed = Input.bFast ? C->GetProfile().RunSpeed : C->GetProfile().WalkSpeed;
-    Leader->LocalPose = Animator.GetPose();
-    Leader->RefreshBoneTransforms();
     // Crouching shrinks the capsule about its bottom: keep the feet on the floor.
     Kit->GetRootComponent()->SetRelativeLocation(FVector(0, 0, -C->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+    Leader->LocalPose = Animator.GetPose();
+    if (SeatClip && C->Seats) C->Seats->ApplyFeet(*C, *Leader, Data->PoseRig, Animator.Forward(), DeltaSeconds);
+    Leader->RefreshBoneTransforms();
     ApplyView();
     PropagatePose();
     // Fire after the pose: the launch helper rides the drawn weapon where the hands hold it this frame.
@@ -662,19 +664,19 @@ void USCPlayerBodyComponent::ApplyView()
         C->Flashlight->SetRelativeLocationAndRotation(FVector(ASCFirstPersonCharacter::TorchAhead, 0, 0), FRotator::ZeroRotator); // ahead of the eye camera
         const FVector EyeWorld = Capsule.TransformPosition(Eye);
         if (bBlocked && AimAlpha > 0) ShiftArms((EyeWorld - Wanted) * AimAlpha);
-        UpdateFirstPersonScale(EyeWorld, LastDelta);
+        UpdateFirstPersonScale(EyeWorld, LastDelta, SeatClip && C->Seats ? C->Seats->FootPlantWeight() : 0.f);
         UpdateDepthOfField(EyeWorld, HeadWorld, LastDelta);
         return;
     }
     UpdateFirstPersonScale(FVector::ZeroVector, -1); // third person: world-space body, scale 1
     // Third person: orbit the camera joint at a presentation distance, pulled in by the level's camera channel.
     const FRotator View = C->GetViewRotation() + FRotator(-OrbitPitch, OrbitYaw, 0);
-    const FVector Pivot = HeadWorld - FVector::UpVector * OrbitPivotDrop;
-    const FVector Desired = Pivot - View.Vector() * OrbitDistance;
+    const FVector Focus = HeadWorld + Capsule.GetUnitAxis(EAxis::Z) * OrbitFocusHeight + Capsule.GetUnitAxis(EAxis::X) * OrbitFocusAhead;
+    const FVector Desired = Focus - View.Vector() * OrbitDistance;
     FHitResult Hit;
     FCollisionQueryParams Params(SCENE_QUERY_STAT(SCThirdPerson), false, C);
     Params.AddIgnoredActor(Kit);
-    const FVector Location = GetWorld() && GetWorld()->SweepSingleByChannel(Hit, Pivot, Desired, FQuat::Identity, ECC_Camera,
+    const FVector Location = GetWorld() && GetWorld()->SweepSingleByChannel(Hit, Focus, Desired, FQuat::Identity, ECC_Camera,
                                                                             FCollisionShape::MakeSphere(10), Params)
                                  ? Hit.Location
                                  : Desired;
@@ -860,12 +862,12 @@ void USCPlayerBodyComponent::SetFirstPersonPrimitives(bool bOn)
         }
     UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_FP_PRIMITIVES on=%d parts=%d scale=%.3f"), bOn, ViewParts.Num(), FirstPersonScale);
 }
-void USCPlayerBodyComponent::UpdateFirstPersonScale(const FVector& EyeWorld, float DeltaSeconds)
+void USCPlayerBodyComponent::UpdateFirstPersonScale(const FVector& EyeWorld, float DeltaSeconds, float FootPlantWeight)
 {
     ASCFirstPersonCharacter* C = Character();
     if (!C || !C->Camera) return;
     float Target = 1;
-    if (DeltaSeconds >= 0 && !bThirdPerson && GetWorld())
+    if (DeltaSeconds >= 0 && !bThirdPerson && FootPlantWeight < 1.f && GetWorld())
     {
         // Probes: the held weapon's box corners (all of its primitives) and the hand port joints.
         TArray<FVector, TInlineAllocator<12>> Probes;
@@ -888,7 +890,8 @@ void USCPlayerBodyComponent::UpdateFirstPersonScale(const FVector& EyeWorld, flo
             Distance.Add(float(FVector::Dist(EyeWorld, Probe)));
             Hit.Add(GetWorld()->LineTraceSingleByChannel(Result, EyeWorld, Probe, ECC_Camera, Params) ? float(Result.Distance) : -1.f);
         }
-        Target = FirstPersonScaleFor(Distance, Hit, WallMargin, MinFirstPersonScale);
+        // Camera-relative scaling recedes with foot IK so the soles meet the world-space contacts.
+        Target = FMath::Lerp(FirstPersonScaleFor(Distance, Hit, WallMargin, MinFirstPersonScale), 1.f, FootPlantWeight);
     }
     // Down at once (never intersect), back up over ~0.3 s (lighting of the scaled body changes smoothly).
     FirstPersonScale = Target <= FirstPersonScale ? Target : FMath::FInterpConstantTo(FirstPersonScale, Target, FMath::Max(DeltaSeconds, 0.f), 3.f);
@@ -924,13 +927,14 @@ int32 USCPlayerBodyComponent::GetShots() const
 {
     return Fire ? Fire->GetShots() : 0;
 }
-void USCPlayerBodyComponent::SetThirdPerson(bool bOn, float InOrbitYaw, float InOrbitDistance, float PivotDrop)
+void USCPlayerBodyComponent::SetThirdPerson(bool bOn, float InOrbitYaw, float InOrbitDistance, float FocusHeight, float FocusAhead)
 {
     bThirdPerson = bOn;
     OrbitYaw = InOrbitYaw;
     OrbitPitch = 0;
-    OrbitPivotDrop = PivotDrop;
     if (InOrbitDistance > 0) OrbitDistance = InOrbitDistance;
+    OrbitFocusHeight = FocusHeight;
+    OrbitFocusAhead = FocusAhead;
     UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_VIEW mode=%s orbit_yaw=%.0f distance=%.0f"), bOn ? TEXT("tp") : TEXT("fp"), OrbitYaw, OrbitDistance);
     if (Kit) ApplyView();
 }

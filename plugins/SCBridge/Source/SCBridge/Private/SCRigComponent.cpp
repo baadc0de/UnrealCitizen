@@ -22,7 +22,39 @@ bool USCRigComponent::ShouldCreateRenderState() const { return Super::ShouldCrea
 void USCRigComponent::ResetPose()
 {
     if (GetSkeletalMeshAsset()) LocalPose = GetSkeletalMeshAsset()->GetRefSkeleton().GetRefBonePose();
+    ApplySeatControlPose(LocalPose);
     RefreshBoneTransforms();
+}
+
+namespace
+{
+void ApplyControlledChannels(FTransform& Pose, const FTransform& Control, const FSCSeatControlPose& Channels)
+{
+    if (Channels.bRotation) Pose.SetRotation(Control.GetRotation());
+    if (Channels.bTranslation) Pose.SetTranslation(Control.GetTranslation());
+}
+}
+
+bool USCRigComponent::SetSeatControlPose(int32 Joint, const FTransform* InputPose)
+{
+    const FSCSeatControlPose* Rest = SeatControlDefaults.Find(Joint);
+    if (!Rest || !LocalPose.IsValidIndex(Joint)) return false;
+    if (InputPose && !InputPose->Equals(Rest->Local, 1.e-8)) SeatControlInputs.Add(Joint, *InputPose);
+    else SeatControlInputs.Remove(Joint);
+    FTransform& Local = LocalPose[Joint];
+    const FTransform Before = Local;
+    ApplyControlledChannels(Local, InputPose ? *InputPose : Rest->Local, *Rest);
+    return !Local.Equals(Before, 1.e-8);
+}
+
+void USCRigComponent::ApplySeatControlPose(TArray<FTransform>& Pose) const
+{
+    for (const auto& [Joint, Rest] : SeatControlDefaults)
+        if (Pose.IsValidIndex(Joint))
+        {
+            const FTransform* InputPose = SeatControlInputs.Find(Joint);
+            ApplyControlledChannels(Pose[Joint], InputPose ? *InputPose : Rest.Local, Rest);
+        }
 }
 bool USCRigComponent::ComposeLocalPose(TArray<FTransform>& Out) const
 {
@@ -43,7 +75,11 @@ void USCRigComponent::RefreshBoneTransforms(FActorComponentTickFunction*)
     const USkeletalMesh* Mesh = GetSkeletalMeshAsset();
     if (!Mesh) return;
     const auto& Ref = Mesh->GetRefSkeleton();
-    if (LocalPose.Num() != Ref.GetNum()) LocalPose = Ref.GetRefBonePose();
+    if (LocalPose.Num() != Ref.GetNum())
+    {
+        LocalPose = Ref.GetRefBonePose();
+        ApplySeatControlPose(LocalPose);
+    }
     auto& Space = GetEditableComponentSpaceTransforms();
     if (Space.Num() != Ref.GetNum() || Space.IsEmpty()) return;
     for (int32 I = 0; I < Space.Num(); ++I)

@@ -660,6 +660,7 @@ ESCSeatRole ASCFirstPersonCharacter::GetOccupiedSeatRole() const
 {
     return Seats ? Seats->OccupiedRole() : ESCSeatRole::Unknown;
 }
+FString ASCFirstPersonCharacter::DescribeSeatFeet() const { return Seats ? Seats->DescribeFeet() : FString(); }
 FSCSeatGrantState ASCFirstPersonCharacter::GetSeatGrant() const { return Seats ? Seats->Grant() : FSCSeatGrantState(); }
 uint64 ASCFirstPersonCharacter::GetFocusedSeatId() const { return Seats ? Seats->FocusedSeat(*this) : 0; }
 bool ASCFirstPersonCharacter::IsSeatActive() const { return Seats && Seats->IsActive(); }
@@ -981,7 +982,14 @@ bool ASCFirstPersonCharacter::HandleAction(ESCFirstPersonAction Action, bool bDo
     // A menu can be opened by its button in a seat, on a ladder and at rest too: there its keys close it as elsewhere.
     const bool bClosesMenu = (bMenuOpen && (Action == A::Menu || Action == A::Close)) || (bTeleportMenuOpen && (Action == A::Teleport || Action == A::Close));
     if (!bClosesMenu && Seats && Seats->OwnsMovement() && Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
+    {
+        if (Action <= A::Up)
+        {
+            if (!bDown) Held.Remove(Action);
+            else if (Seats->HasFootControls() && !bMenuOpen && !bTeleportMenuOpen) Held.Add(Action);
+        }
         return true;
+    }
     if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action == A::Up)
     {
         if (bDown && !bMenuOpen && !bTeleportMenuOpen) Jump();

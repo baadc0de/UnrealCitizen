@@ -175,6 +175,49 @@ The logs and state-polled drivers are local at `out/p6-research/`. Use `sc.Seat.
 The live fixture runs used NullRHI. An independent visual check of the player's contact with individual rungs
 remains open.
 
+## Feet on the seat controls (P6-5b)
+
+`AnimationControlActorIKs` supplies a limb handle, a joint on the controller's
+own item, a blend time and whether to align the end effector. There is no separate offset
+(StarCitizen.exe 4.10.201.48085, `sub_14295c3a0`). The actor resolves and updates limb
+targets during animation and advances their blend as they are attached and removed
+(`sub_145bb1e30`, `sub_145bb7ab0`). Both human skeletons have two-bone ankle handles
+and three-joint heel handles. The heel's offset from the ankle comes from the current body pose.
+
+Across 28 ship and ground-vehicle packages from LIVE 4.10.2, 47 of 50 seat instances have
+foot records. These cover 27 pilot seats, 10 turret stations and 10 other crew seats,
+including co-pilot, passenger and ground stations. Thirteen seats only get their foot
+records from the dashboard. The C2 uses the seat's heel helpers, while the Gladius
+and Cyclone driver use helpers under dashboard pedal joints.
+
+The viewer resolves the seat's and dashboard's targets on their own instance. A resolved
+dashboard target takes precedence for the same leg. IK blends in during Select and out
+from the start of Deselect, using the authored IK blend, the action's blend, or a short
+viewer crossfade. A missing target leaves the animation in control. A target outside the
+leg's reach is reported once per occupancy. The solve rotates the joints and keeps their
+segment lengths and the animated knee's bend direction. Both cameras and the worn
+meshes use the same pose.
+
+The viewer's seated control preview maps directional keys to the recorded input curves
+on joints that carry a foot target. The exporter identifies ankle and heel
+targets from the player skeletons and their limb definitions. Hand controls
+keep the seated clips' reference pose. An imported pedal can have a rig driven
+only by its input curves. The mapped offsets are relative to the reference joint
+(StarCitizen.exe 4.10.201.48085, `sub_1429a02b0`). The clamped input default
+(`sub_142888e00`) gives the rest pose, including when the seat is empty. The rig
+keeps those joint channels when it resets or rebuilds a clip pose. The target
+follows the resulting pedal pose.
+A seat with fixed footrests keeps their authored positions. Ship and ground-vehicle
+movement are handled separately from the cockpit preview.
+
+The player kit carries the skeleton's limb definitions into the prepared player level.
+`sc.Seat.Feet` prints the ankle or heel contact error in centimetres. For pedals
+that rotate about one axis, it also prints the current and authored rest angles
+relative to the rig reference pose.
+Add `-FootIKWitness -Shots` to `viewer/scripts/rpc/seat-roundtrip.ps1`
+for measurements and side pictures with IK off and on. Add `-PedalKey` with a
+key that moves that seat's pedal to also check contact while it moves.
+
 ## Usables: sofas and beds (P6-4)
 
 What the game does (`StarCitizen.exe` 4.10.201.48085, `sub_1461ea4c0` and `sub_1461b4d10`), and the viewer with it:
@@ -270,7 +313,7 @@ mounts by walking into it. The climb loop is a clip with speed 0 whose time the 
 | `userAnimationDatabase` | `…/MISC_Freelancer_Seat/misc_freelancer_base_scitem_seat_pilot_humananims.adb` (empty) | `…_copilot_…` (empty) | user scope context `SeatUser` |
 | `dashboardAnimationDatabase` | `…/scitemdashboard/misc_freelancer_dashboard/misc_freelancer_dashboard_anims.adb` | same | scope context `SeatDashboard` |
 | seat's own Mannequin (`SAnimationControllerParams`) | `MISC_Freelancer_Base_SCItem_Seat_Pilot_Anims.adb`, `SCItemSeatControllerDefs.xml` | `…_CoPilot_…` | the seat's clips |
-| `AnimationControlActorIKs` | `LftLeg02 → IK_foot_left_pilot`, `RgtLeg02 → IK_foot_right_pilot` | `…_copilot` | foot IK while seated (later slice) |
+| `AnimationControlActorIKs` | `LftLeg02 → IK_foot_left_pilot`, `RgtLeg02 → IK_foot_right_pilot` | `…_copilot` | foot IK while seated |
 | `views[0]` | `Camera.Default_Cockpit`: `CameraSeatCockpitConfig`, `attachmentName ""`, `enterExitCamera true`, `blendingToTime 1.0`, `nearPlane 0.02` | same | first-person camera stays at the head |
 | `SActorUsableParams` | `UsableArchetype.OperatorSeat`, channel `Operate`, `shouldValidateExitAnimations true` | same | the exit is refused when its end pose does not fit |
 
@@ -548,7 +591,7 @@ tests first; `scviewer-core` mirror; `CACHE_FORMAT_VERSION + 1`):
 2. **`children[].seat`** for an item with `SCItemSeatParams`:
    - `class_tag`, `transition_template`, `control_template`, `seat_type`;
    - `attachment {type, bone, stance}`, `yaw/pitch limits`, `set_limits`, `animation_based_transition`;
-   - `user_scope_context`, `dashboard {adb, scope_context}`, `actor_iks[] {limb, bone}`;
+   - `user_scope_context`, `dashboard {adb, scope_context}`, `actor_iks[] {limb, bone, blend_time, align_end_effector, is_foot}`;
    - `camera` (first view: `{record, config_type, attachment_name, near_plane, enter_exit_camera, blend_time, fov_scale}`);
    - `usable {archetype, validate_exit}`;
    - **`user_fragments[]`**: the player's `SeatState` fragments for this seat, resolved in Rust by the WP-P2 rule through
@@ -767,7 +810,7 @@ RPC (WP-H1): `/wait until=seated|walking|climbing`; `seat` and `ladder` records 
     `Exit+Canopy` overrides), turret seats (`trans_turret_*`);
   - ladder-type seat accesses (`DRAK_Vulture_SCItem_SeatAccess_Ladder`, `ORIG_300i_SeatAccess_Ladder`, `MISC_Fortune_…`,
     which use `LadderAccessClimbParams`); side-door entrances (`Entrance_Side_Door_Player`);
-  - seated foot IK (`AnimationControlActorIKs`); ladder slide, jump-off and look-around; mid-ladder mounts (`mid*` frag
+  - ladder slide, jump-off and look-around; mid-ladder mounts (`mid*` frag
     tags).
 
 ## 9. Risks

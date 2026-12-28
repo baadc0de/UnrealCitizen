@@ -3,6 +3,7 @@
 // vehicle keeps it (ASCVehicle::Manifest, saved with a prepared level). Split from SCPackageReader.h.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCClipCatalog.h"
 #include "Cargo/SCCargoTypes.h"
 #include "SCInteractionRecords.h"
 #include "SCLadderRecords.h"
@@ -224,6 +225,8 @@ struct SCBRIDGE_API FSCSceneInstance
     UPROPERTY() TArray<FSCInteractionPoint> InteractionPoints;
     /** Saved (WP-O1-4b-1b-3): a prepared vehicle's seat routes are made from them (FSCSeatRuntime::Setup). */
     UPROPERTY() TOptional<FSCSeatDefinition> Seat;
+    UPROPERTY() TArray<FSCSeatActorIK> SeatActorIKs;
+    UPROPERTY() TArray<FSCSeatJointControl> SeatJointControls;
     TOptional<FSCLadderDefinition> Ladder;
     UPROPERTY() TArray<FSCSeatEntrance> SeatEntrances;
     /** Cache format 39: interactions forwarded to the items of vehicle ports, and the Sendable interactions with tags. */
@@ -378,6 +381,8 @@ struct SCBRIDGE_API FSCSceneManifest
     UPROPERTY(BlueprintReadOnly) TArray<FSCPalette> Palettes;
     UPROPERTY(BlueprintReadOnly) TArray<FSCPaintVariant> Paints;
     UPROPERTY(BlueprintReadOnly) TArray<FSCClipRecord> Clips;
+    // Import staging. The vehicle's clip catalogue keeps these with the prepared level.
+    TArray<FSCClipFragment> SoundOnlyFragments;
     UPROPERTY(BlueprintReadOnly) FSCEngineGlow EngineGlow;
     UPROPERTY() TMap<int32, FSCLightStyleWaveform> LightStyles;
     UPROPERTY(BlueprintReadOnly) FString ContentHash;

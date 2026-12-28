@@ -215,6 +215,7 @@ struct FMeshSlot
     TMap<int32, FSCScreenFaceGeometry> ScreenGeometry; // WP-P5 floor panel: screen slot -> its triangles (the build drops the description)
     TMap<int32, FSCClipBinding> Bindings;
     bool bAnimated = false;
+    bool bFragmentEmitter = false;
     FSCDerivedMesh Soft;
     int32 SoftTriangles = 0, RigidGroups = 0;
     TArray<FPart> Parts;
@@ -282,6 +283,7 @@ struct FSCImportJob::FState
     TMap<FString, TArray<UStaticMesh*>> Meshes;
     TMap<FString, TArray<int32>> SocketNodes;
     TMap<FString, USkeletalMesh*> RigMeshes;
+    TMap<FString, TSet<FName>> SeatControlJoints;
     TMap<FString, TSet<int32>> MeshTranslucentSlots;
     TMap<FString, TSet<int32>> GamePhysicsVariants; // per mesh asset: variants holding the game's colliders (WP-P3)
     TSet<FString> GamePhysicsReplacesRender; // mesh assets whose every blocking collider was built: render ignores the pawn
@@ -382,6 +384,7 @@ public:
         if (V->ClipCatalog)
         {
             Catalog->Clips = V->ClipCatalog->Clips;
+            Catalog->SoundOnlyFragments = V->ClipCatalog->SoundOnlyFragments;
             Catalog->RootMesh = V->ClipCatalog->RootMesh;
         }
     }
@@ -400,6 +403,7 @@ public:
         if (Catalog)
         {
             V->ClipCatalog->Clips = Catalog->Clips;
+            V->ClipCatalog->SoundOnlyFragments = Catalog->SoundOnlyFragments;
             V->ClipCatalog->RootMesh = Catalog->RootMesh;
         }
     }
@@ -739,7 +743,6 @@ void FSCImportJob::FState::Begin()
         return;
     }
     Spawned = Vehicle;
-    Vehicle->Manifest = Manifest;
     Vehicle->SessionPath = Session;
     Vehicle->ClipCatalog = NewObject<USCClipCatalog>(Vehicle);
     for (const FString& Warning : ReadWarnings)
@@ -750,6 +753,8 @@ void FSCImportJob::FState::Begin()
     for (const auto& W : ClipWarnings)
         Warn(W.Key, W.Value);
     Vehicle->ClipCatalog->Clips = MoveTemp(ReadClips);
+    if (Options.bImportClips) Vehicle->ClipCatalog->SoundOnlyFragments = MoveTemp(Manifest.SoundOnlyFragments);
+    Vehicle->Manifest = Manifest;
     // Material preparation (describe + texture decode) runs on a worker while meshes are derived and built;
     // textures and MIDs are created on the game thread once it is done, before components are placed.
     MaterialStart = FPlatformTime::Seconds();
@@ -771,7 +776,11 @@ void FSCImportJob::FState::Begin()
     };
     CollectSidecar(Manifest.Root);
     for (const auto& I : Manifest.Children)
+    {
         CollectSidecar(I);
+        for (const FSCSeatJointControl& Curve : I.SeatJointControls)
+            SeatControlJoints.FindOrAdd(I.MeshAsset).Add(Curve.Joint);
+    }
     for (const auto& Interior : Manifest.Interiors)
         for (const auto& I : Interior.Placements)
         {
@@ -795,8 +804,22 @@ void FSCImportJob::FState::Begin()
                 }));
             });
         }
+    TSet<FString> FragmentEmitterMeshes;
+    for (const FSCClipFragment& F : Vehicle->ClipCatalog->SoundOnlyFragments)
+    {
+        if (F.Sounds.IsEmpty() || F.OptionWeight <= 0) continue;
+        if (F.Owner.IsEmpty()) FragmentEmitterMeshes.Add(Manifest.Root.MeshAsset);
+        for (const FSCSceneInstance& Item : Manifest.Children)
+            if (F.Owner.IsEmpty() ? !Item.ScopeContext.IsEmpty() && F.Contexts.Contains(FName(*Item.ScopeContext))
+                                  : FSCImportedClip::SameOwner(F.Owner, Item.EntityName))
+                FragmentEmitterMeshes.Add(Item.MeshAsset);
+    }
     for (const FString& Path : Manifest.MeshAssets())
-        Slots.AddDefaulted_GetRef().Path = Path;
+    {
+        FMeshSlot& Slot = Slots.AddDefaulted_GetRef();
+        Slot.Path = Path;
+        Slot.bFragmentEmitter = FragmentEmitterMeshes.Contains(Path);
+    }
     Stage = ESCImportStage::Meshes;
     LaunchDerives();
 }
@@ -924,7 +947,13 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
             }
             if (!Binding.Tracks.IsEmpty()) Slot.Bindings.Add(Index, MoveTemp(Binding));
         }
-        Slot.bAnimated = !Slot.Bindings.IsEmpty() || (Options.bRigSkinnedMeshes && !Data.SkinWeights.IsEmpty());
+        // A pedal can have a procedural input curve and no animation clip.
+        const TSet<FName>* Controls = SeatControlJoints.Find(Path);
+        const bool bSeatControls = Controls && Data.RigNodes.ContainsByPredicate([&](const FSCRigNode& Node) {
+            return Controls->Contains(FName(*Node.SourceName));
+        });
+        // A procedural can attach to this rig's bones even when no animation drives them.
+        Slot.bAnimated = bSeatControls || Slot.bFragmentEmitter || !Slot.Bindings.IsEmpty() || (Options.bRigSkinnedMeshes && !Data.SkinWeights.IsEmpty());
         TArray<FTriangleID> Soft;
         TMap<int32, TArray<FTriangleID>> Rigid;
         for (auto T : Data.Description.Triangles().GetElementIDs())
@@ -1668,7 +1697,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         }
         E.Anchor = NewAnchor(I.EntityName, Parent, bRoot ? FMatrix::Identity : Relative);
         if (!I.Id.IsEmpty()) V->InstanceAnchors.Add(I.Id, E.Anchor);
-        else if (E.Mesh && (!I.ParentId.IsEmpty() || I.Seat.IsSet() || !I.SeatEntrances.IsEmpty() ||
+        else if (E.Mesh && (!I.ParentId.IsEmpty() || I.Seat.IsSet() || !I.SeatEntrances.IsEmpty() || !I.SeatActorIKs.IsEmpty() ||
             ((bRoot || !I.PortPath.IsEmpty()) && SeatHosts.Contains(SCCargoRecords::PortKey(I.PortPath)))))
             AddHelpers(V->AttachmentHelpers.FindOrAdd(E.Anchor));
         V->AddItemSpawn(I, E.Anchor);
@@ -1763,6 +1792,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                         if (!Screen) RecordPaint(I, E.Rig, Slot, *E.Mesh, Paints); // a panel's image does not follow the paint
                     }
             const double RigStart = FPlatformTime::Seconds();
+            E.Rig->SetSeatControlDefaults(I.SeatActorIKs, I.SeatJointControls);
             E.Rig->RegisterComponent();
             E.Rig->ResetPose();
             RigSeconds += FPlatformTime::Seconds() - RigStart;

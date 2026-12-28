@@ -133,6 +133,11 @@ struct SCBRIDGE_API FSCPoseRig
     int32 AimLayer = 0;
     TArray<FAimJoint> AimJoints;
     TArray<FTarget> Targets;
+    struct FLimb
+    {
+        FName Handle, Solver, Root, EndEffector;
+    };
+    TArray<FLimb> Limbs;
     TArray<FGrip> Grips;
     /** The joint that carries the weapon and both hands' targets: a weapon's own motion moves it. */
     FString CarrierJoint;

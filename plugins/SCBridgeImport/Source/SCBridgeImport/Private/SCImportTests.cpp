@@ -187,6 +187,41 @@ bool FSCReaderFragmentCharacters::RunTest(const FString&)
     TestTrue(TEXT("A fragment without scopes stays, for every rig"), Clip.Fragments[2].Scopes.IsEmpty() && Clip.Fragments[2].Contexts.IsEmpty());
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSoundOnlyFragment, "SCBridge.Reader.SoundOnlyFragment",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCReaderSoundOnlyFragment::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture",
+        "animations":[{"name":"missing","sidecar":"missing.json"}],
+        "fragments":[
+            {"fragment":"Gear","guid":"option","owner_entity":"Leg","frag_tags":["Deploy"],"scopes":["Motor"],
+             "contexts":["Left"],"option_weight":0.5,"animations":[],"procedurals":[
+                {"type":"PlaySound","time":0.5,"end":1.75,"params":{"StartTrigger":"fixture_gear","AttachmentJoint":"leg"}}]},
+            {"fragment":"Gear","animations":[{"name":"missing"}],"procedurals":[{"type":"Audio","params":{"StartTrigger":"fixture_missing"}}]},
+            {"fragment":"Gear","procedurals":[{"type":"Audio","params":{"StartTrigger":"fixture_missing"}}]},
+            {"fragment":"Gear","animations":[],"scopes":[],"procedurals":[{"type":"Audio","params":{"StartTrigger":"fixture_inactive"}}]},
+            {"fragment":"Gear","animations":[],"scopes":["Motor"],"when_tags":["Power"],"procedurals":[{"type":"Audio","params":{"StartTrigger":"fixture_inactive"}}]}
+        ]}})"));
+    FSCSceneManifest Scene;
+    FString Error;
+    if (!TestTrue(TEXT("read the scene"), FSCPackageReader::Read(Source, Scene, Error)) ||
+        !TestEqual(TEXT("one authored sound-only option"), Scene.SoundOnlyFragments.Num(), 1)) return false;
+    TestEqual(TEXT("the missing clip is still indexed"), Scene.Clips.Num(), 1);
+    const FSCClipFragment& F = Scene.SoundOnlyFragments[0];
+    TestTrue(TEXT("the whole option"), F.Fragment == TEXT("Gear") && F.OptionId == TEXT("option") &&
+        F.Owner == TEXT("Leg") && F.OptionWeight == 0.5f && F.FragmentTags == TArray<FName>{TEXT("Deploy")} &&
+        F.Scopes == TArray<FName>{TEXT("Motor")} && F.Contexts == TArray<FName>{TEXT("Left")} && F.AnimationNames.IsEmpty());
+    if (TestEqual(TEXT("one sound"), F.Sounds.Num(), 1))
+        TestTrue(TEXT("trigger, joint and timing"), F.Sounds[0].Trigger == TEXT("fixture_gear") &&
+            F.Sounds[0].Joint == TEXT("leg") && F.Sounds[0].Time == 0.5f && F.Sounds[0].End == 1.75f);
+
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Legacy"}})"));
+    TestTrue(TEXT("old scene still reads"), FSCPackageReader::Read(Source, Scene, Error));
+    TestTrue(TEXT("old scene has no independent options"), Scene.SoundOnlyFragments.IsEmpty());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderSeats, "SCBridge.Seat.PackageMetadata",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderSeats::RunTest(const FString&)
@@ -197,6 +232,7 @@ bool FSCReaderSeats::RunTest(const FString&)
           {"entity_name":"FixtureSeat","source_transform_basis":"gltf_y_up","port_path":["owner","seat"],
            "seat":{"attachment":{"type":"Host","bone":"sitting"},"can_drive":false,"min_yaw":-30.0,
                    "dashboard":{"port":"panel"},"usable":{"validate_exit":true},
+                   "actor_iks":[{"limb":"TestLeg","bone":"floor_socket"},{"limb":"Invalid"}],
                    "user_fragments":[{"state":"Select","look_layer":false,"query_frag_tags":["control","Select"],
                      "layers":[{"layer":0,"animation":"fixture_clip","speed":1.0}],
                      "procedurals":[{"type":"PositionAdjust","blend":0.4}]},
@@ -212,12 +248,17 @@ bool FSCReaderSeats::RunTest(const FString&)
                "open":{"dependency":"Never","enter_delay":0.25},"close":{"dependency":"Never"}}],
              "enter":{"interaction":"press","fragment_tags":"Back","skip_state":"SkipDeploy"},
              "exit":{"interior":true,"attachment":{"type":"Host","bone":"sitting"}}}]}},
-          {"entity_name":"Unknown","source_transform_basis":"gltf_y_up","seat":{"attachment":{"bone":"unknown"}}}
+          {"entity_name":"Unknown","source_transform_basis":"gltf_y_up","seat":{"attachment":{"bone":"unknown"}}},
+          {"entity_name":"FixtureDash","source_transform_basis":"gltf_y_up","port_path":["owner","panel"],
+           "actor_iks":[{"limb":"TestLeg","bone":"pedal_socket","blend_time":0.25,"align_end_effector":false,"is_foot":true}],
+           "seat_joint_controls":[{"joint":"pedal","variable":"VehiclePower","axis":0,"rotation":true,
+             "from_start":0,"from_end":1,"to_start":0,"to_end":-30,"minimum":-1,"maximum":1,
+             "default":0,"interpolation":"Linear","time":0.5}]}
         ]})"));
     FSCSceneManifest Scene;
     FString Error;
     if (!TestTrue(TEXT("Read seat manifest"), FSCPackageReader::Read(Source, Scene, Error)) ||
-        !TestEqual(TEXT("All fixtures are kept"), Scene.Children.Num(), 3)) return false;
+        !TestEqual(TEXT("All fixtures are kept"), Scene.Children.Num(), 4)) return false;
     const auto& Seat = Scene.Children[0].Seat;
     if (!TestTrue(TEXT("Seat metadata is present"), Seat.IsSet())) return false;
     TestEqual(TEXT("A flight-observer seat is Crew"), int32(Seat->Role), int32(ESCSeatRole::Crew));
@@ -231,6 +272,26 @@ bool FSCReaderSeats::RunTest(const FString&)
         TestFalse(TEXT("The one with a clip plays it"), Seat->Actions[0].PlaysNothing());
         TestEqual(TEXT("Action clip"), Seat->Actions[0].Animation, FName(TEXT("fixture_clip")));
         TestEqual(TEXT("PositionAdjust blend"), Seat->Actions[0].PositionAdjust, 0.4f);
+    }
+    const auto& SeatIK = Scene.Children[0].SeatActorIKs;
+    if (TestEqual(TEXT("The old seat exports one complete binding"), SeatIK.Num(), 1))
+    {
+        TestEqual(TEXT("Legacy seat target"), SeatIK[0].Bone, FName(TEXT("floor_socket")));
+        TestTrue(TEXT("Legacy target aligns the end effector"), SeatIK[0].bAlignEndEffector);
+        TestFalse(TEXT("Legacy target has no foot classification"), SeatIK[0].bFoot);
+    }
+    const auto& Dash = Scene.Children[3];
+    if (TestEqual(TEXT("The dashboard owns a binding"), Dash.SeatActorIKs.Num(), 1))
+    {
+        TestEqual(TEXT("Dashboard target"), Dash.SeatActorIKs[0].Bone, FName(TEXT("pedal_socket")));
+        TestEqual(TEXT("Authored blend time"), Dash.SeatActorIKs[0].BlendTime, 0.25f);
+        TestFalse(TEXT("Position-only target"), Dash.SeatActorIKs[0].bAlignEndEffector);
+        TestTrue(TEXT("The dashboard target is a foot"), Dash.SeatActorIKs[0].bFoot);
+    }
+    if (TestEqual(TEXT("The dashboard owns a pedal curve"), Dash.SeatJointControls.Num(), 1))
+    {
+        TestEqual(TEXT("Input variable"), Dash.SeatJointControls[0].Variable, FName(TEXT("VehiclePower")));
+        TestEqual(TEXT("Authored rotation"), Dash.SeatJointControls[0].ToEnd, -30.f);
     }
     const auto& Access = Scene.Children[1];
     if (TestEqual(TEXT("One seat access path"), Access.SeatEntrances.Num(), 1))
