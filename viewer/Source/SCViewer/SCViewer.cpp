@@ -4,6 +4,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Modules/ModuleManager.h"
+#include "SCViewerAnimationRpc.h"
 #include "SCViewerShell.h"
 #include "SSCViewerPicker.h"
 
@@ -29,12 +30,14 @@ class FSCViewerModule final : public FDefaultGameModuleImpl
         SCViewerShell::SetAppName(LOCTEXT("AppName", "SC Viewer"));
         SCViewerShell::SetCookedLevels(false);
         SCViewerShell::SetMenu(LOCTEXT("Menu", "Menu"));
+        RegisterViewerAnimationRpc();
         SCViewerShell::AddOverlay(TEXT("Picker"), [](const FSCViewOverlayArgs& Args) -> TSharedRef<SWidget> {
             return SNew(SSCViewerPicker).Subsystem(Args.Subsystem).FocusView(Args.FocusView);
         });
     }
     void ShutdownModule() override
     {
+        UnregisterViewerAnimationRpc();
         SCViewerShell::RemoveOverlay(TEXT("Picker"));
         SCViewerShell::ClearMenu();
         FDefaultGameModuleImpl::ShutdownModule();

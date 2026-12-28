@@ -302,39 +302,93 @@ impl PlayerClips {
         bail!("{what}: player clip {name} was not exported ({})", self.missing.get(&key).map_or("not listed", String::as_str))
     }
 }
+fn seat_name(v: &J) -> Option<&str> {
+    v.as_str().filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("None"))
+}
+
+/// The independent Deploy and Retract flags of one transition (see simulation-pack.md, Seat routes).
+#[derive(Clone, Copy)]
+pub(crate) struct SeatSkip {
+    pub deploy: bool,
+    pub retract: bool,
+}
+
+impl SeatSkip {
+    pub(crate) fn read(value: &J) -> Option<Self> {
+        let skip = seat_name(value).unwrap_or_default();
+        let both = skip.eq_ignore_ascii_case("SkipBoth");
+        let deploy = both || skip.eq_ignore_ascii_case("SkipDeploy");
+        let retract = both || skip.eq_ignore_ascii_case("SkipRetract");
+        (skip.is_empty() || deploy || retract).then_some(Self { deploy, retract })
+    }
+
+    pub(crate) fn rest_tag(self) -> Option<&'static str> {
+        match (self.deploy, self.retract) {
+            (true, true) => None,
+            (true, false) => Some("Deploy"),
+            _ => Some("Retract"),
+        }
+    }
+}
+
+/// Read the route shape shared with FSCSeatRuntime. The pack carries one gravity route per seat.
+fn usable_entrance(model: &Model, access: &J, e: &J, bone: &str) -> Option<(SeatSkip, SeatSkip)> {
+    let enter = SeatSkip::read(&e["enter"]["skip_state"])?;
+    let exit = SeatSkip::read(&e["exit"]["skip_state"])?;
+    let attached = |k: &str| seat_name(&e[k]["attachment"]["bone"]).is_none_or(|b| b.eq_ignore_ascii_case(bone));
+    let interaction = seat_name(&e["enter"]["interaction"])?;
+    seat_name(&e["exit"]["interaction"])?;
+    let helpers = model.seat_access_helpers.get(&serde_json::to_string(&access["port_path"]).ok()?)?;
+    let point = arr(&access["interaction_points"]).iter().any(|point| {
+        point["radius"].as_f64().is_some_and(|r| r > 0.)
+            && seat_name(&point["helper_name"]).is_some_and(|name| helpers.contains(&name.to_ascii_lowercase()))
+            && point["helper_transform"].is_array()
+            && mat(&point["helper_transform"]).is_ok()
+            && arr(&point["interactions"]).iter().any(|i| seat_name(&i["name"]).is_some_and(|n| n.eq_ignore_ascii_case(interaction)))
+    });
+    if !point || !attached("enter") || !attached("exit") {
+        return None;
+    }
+    let gates = arr(&access["seat_access"]["gateways"]);
+    let mut conditions = vec![&e["conditions"]];
+    for link in arr(&e["linked_gateways"]) {
+        let name = seat_name(&link["gateway"])?;
+        // A later definition of a name replaces the earlier one.
+        let gate = gates.iter().rev().find(|d| seat_name(&d["name"]).is_some_and(|n| n.eq_ignore_ascii_case(name)))?;
+        let open = seat_name(&gate["open"]["fragment_tags"])?;
+        let close = seat_name(&gate["close"]["fragment_tags"])?;
+        let fragment = seat_name(&gate["vehicle_fragment"]).unwrap_or(name);
+        let dependency = |key: &str, values: &[&str]| {
+            seat_name(&link[key]["dependency"]).is_some_and(|d| values.iter().any(|v| d.eq_ignore_ascii_case(v)))
+        };
+        let door = model.interactions.iter().find(|i| {
+            i.matches_gateway(&model.rigs[i.rig], fragment, open, close)
+        })?;
+        let represented = model.door_unit(door).is_some_and(|u| {
+            model.aperture_unit.contains(&Some(u)) && model.doors[u].as_ref().is_some_and(|d| d.qualifying.contains(&door.rig))
+        });
+        if !represented || link["sync_to_entrance"] == true || link["one_way"] == true
+            || !dependency("open", &["Never", "Enter", "Exit", "Always"]) || !dependency("close", &["Never"])
+        {
+            return None;
+        }
+        conditions.push(&gate["conditions"]);
+    }
+    let gravity = [true, false].into_iter().any(|idle| {
+        conditions.iter().all(|c| c.as_object().into_iter().flatten().all(|(key, value)| {
+            let Some(expected) = seat_name(value).filter(|n| !n.eq_ignore_ascii_case("Either")) else { return true };
+            let actual = match key.to_ascii_lowercase().as_str() {
+                "idle" | "landed" => idle,
+                "zero_g" | "in_quantum" | "docked" => false,
+                _ => return false,
+            };
+            expected.eq_ignore_ascii_case(if actual { "True" } else { "False" })
+        }))
+    });
+    gravity.then_some((enter, exit))
+}
 /// A clip's root displacement and rotation relative to the character root at its start (`ActionRootDelta`,
 /// `SCPlayerAnimator.cpp:715`): `t = q_s⁻¹ (p_e − p_s)`, `r = q_s⁻¹ q_e`, in the clip's native axes.
-/// Whether the seat runtime keeps a seat access entrance (`FSCSeatRuntime::Setup`, `SCSeatRuntime.cpp:63`; review round
-/// 4, Astra finding 7): an enter and an exit interaction, an enter skip state of none or `SkipDeploy` and an exit one of
-/// none or `SkipRetract`, transition attachments that are the seat's `bone`, and a supported gateway sequence (the package
-/// reader's `bUnsupportedSequence`, `SCPackageReader.cpp:432`: each linked gateway defined by the access with open and
-/// close tags, neither synchronised nor one-way, both dependencies `Never`). Names compare as `FName`s, and an empty
-/// string or `None` is the none name (`FName(TEXT("None")).IsNone()`: the data writes `skip_state: "None"`).
-fn usable_entrance(access: &J, e: &J, bone: &str) -> bool {
-    fn name(v: &J) -> Option<&str> {
-        v.as_str().filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("None"))
-    }
-    let skip = |k: &str, ok: &str| name(&e[k]["skip_state"]).is_none_or(|s| s.eq_ignore_ascii_case(ok));
-    let attached = |k: &str| name(&e[k]["attachment"]["bone"]).is_none_or(|b| b.eq_ignore_ascii_case(bone));
-    let gateways = arr(&access["gateways"]);
-    let supported = arr(&e["linked_gateways"]).iter().all(|l| {
-        // A later definition of one name replaces an earlier one (`TMap::Add`).
-        let defined = name(&l["gateway"]).and_then(|g| gateways.iter().rev().find(|d| name(&d["name"]).is_some_and(|n| n.eq_ignore_ascii_case(g))));
-        let never = |k: &str| l[k].is_object() && l[k]["dependency"].as_str().is_some_and(|d| d.eq_ignore_ascii_case("Never"));
-        defined.is_some_and(|d| name(&d["open"]["fragment_tags"]).is_some() && name(&d["close"]["fragment_tags"]).is_some())
-            && l["sync_to_entrance"] != true
-            && l["one_way"] != true
-            && never("open")
-            && never("close")
-    });
-    name(&e["enter"]["interaction"]).is_some()
-        && name(&e["exit"]["interaction"]).is_some()
-        && skip("enter", "SkipDeploy")
-        && skip("exit", "SkipRetract")
-        && attached("enter")
-        && attached("exit")
-        && supported
-}
 fn root_delta(c: &PlayerClip) -> (V, Q) {
     let inv = c.start.1.inverse();
     (inv * (c.end.0 - c.start.0), (inv * c.end.1).normalize())
@@ -514,7 +568,7 @@ impl<'m> Parts<'m> {
         // The runtime's doors against the rows (the role sweep, WP-F8 §3.5): each interaction's rig and fragment.
         for i in &m.interactions {
             let rig = &m.rigs[i.rig];
-            let unit = m.units.iter().position(|u| u.rigs.contains(&i.rig) && u.fragment.eq_ignore_ascii_case(&i.fragment));
+            let unit = m.door_unit(i);
             let row = unit.and_then(|u| m.aperture_unit.iter().position(|x| *x == Some(u)));
             self.report.push(format!(
                 "runtime door rig={} fragment={} joint={} aperture={}",
@@ -1062,146 +1116,155 @@ impl<'m> Parts<'m> {
             let child: usize = pose.id.strip_prefix("child/").and_then(|r| r.split(':').next()).and_then(|i| i.parse().ok()).with_context(|| format!("{what}: not a child seat"))?;
             let c = &children[child];
             let seat = &c["seat"];
-            // The entrance: the first the runtime keeps whose conditions do not require zero g (Declared: the gravity route).
-            let bone = seat["attachment"]["bone"].as_str().unwrap_or_default();
-            let Some((_, entrance)) = children
-                .iter()
-                .flat_map(|x| arr(&x["seat_access"]["entrances"]).iter().map(move |e| (x, e)))
-                .find(|(x, e)| {
-                    e["seat_port_path"] == c["port_path"]
-                        && e["conditions"]["zero_g"].as_str() != Some("True")
-                        && usable_entrance(&x["seat_access"], e, bone)
-                })
-            else {
-                omitted.push(format!("{what}: omitted (no seat access entrance for its port with a supported gravity route)"));
-                continue;
-            };
-            let tags = |k: &str| -> Vec<String> { entrance[k]["fragment_tags"].as_str().unwrap_or_default().split('+').filter(|t| !t.is_empty()).map(str::to_owned).collect() };
-            let (enter_tags, exit_tags) = (tags("enter"), tags("exit"));
-            let action = |state: &str| -> Option<(String, f32)> {
-                arr(&seat["user_fragments"]).iter().filter(|f| f["look_layer"] != true && f["state"].as_str() == Some(state)).find_map(|f| {
-                    let query: Vec<&str> = arr(&f["query_frag_tags"]).iter().filter_map(|t| t.as_str()).collect();
-                    let path = match state {
-                        "Enter" => Some(&enter_tags),
-                        "Exit" => Some(&exit_tags),
-                        _ => None,
-                    };
-                    if let Some(p) = path
-                        && (query.len() != p.len() + 2 || !p.iter().all(|t| query.contains(&t.as_str())))
-                    {
-                        return None;
-                    }
-                    let layer = arr(&f["layers"]).iter().find(|l| l["layer"].as_f64() == Some(0.))?;
-                    // Without an animation the action plays nothing (review round 4, Astra finding 7; `plays_nothing`).
-                    let animation = layer["animation"].as_str().filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case("None"))?;
-                    let speed = layer["speed"].as_f64().unwrap_or(1.) as f32;
-                    (speed.is_finite() && speed > 0.).then(|| (animation.to_owned(), speed))
-                })
-            };
-            // Select and Deselect take the body from one pose to another, and a seat whose clips need no such step has an
-            // authored fragment that plays nothing (the Gladius's `ctrl_Gladius+Select`: an empty layer; its Enter clip,
-            // `…_enter_combat_…`, by its name ends in the pose to fly in). It ends as soon as a phase can: the shortest time
-            // that the pack admits, as in the runtime (`FSCSeatAction::PlaysNothing`). No fragment at all is still no route.
-            let plays_nothing = |state: &str| -> bool {
-                matches!(state, "Select" | "Deselect")
-                    && arr(&seat["user_fragments"]).iter().filter(|f| f["look_layer"] != true && f["state"].as_str() == Some(state)).any(|f| {
-                        let clip = arr(&f["layers"]).iter().find(|l| l["layer"].as_f64() == Some(0.)).and_then(|l| l["animation"].as_str());
-                        clip.is_none_or(|a| a.is_empty() || a.eq_ignore_ascii_case("None"))
-                    })
-            };
-            // The runtime keeps a route only with all seven actions (`FSCSeatRuntime::RouteActions`), Retract, Idle and Deploy
-            // included although their durations are the rigs' or none (review round 3, Astra finding 8).
-            for state in ["Retract", "Idle", "Deploy"] {
-                if action(state).is_none() {
-                    omitted.push(format!("{what}: omitted (no {state} action with a positive speed)"));
-                    continue 'seat;
-                }
-            }
-            let mut body = BTreeMap::new();
-            for state in ["Enter", "Select", "Deselect", "Exit"] {
-                if action(state).is_none() && plays_nothing(state) {
-                    let still = (V::ZERO, Q::IDENTITY);
-                    body.insert(state, (uc_pack::interior::bounds::PLAYED_TICKS.0, "nothing".to_owned(), PlayerClip { duration: 0., start: still, end: still }));
-                    continue;
-                }
-                let Some((name, speed)) = action(state) else {
-                    omitted.push(format!("{what}: omitted (no {state} action with a positive speed)"));
-                    continue 'seat;
-                };
-                let clip = player.get(&name, &format!("{what}: {state}"))?;
-                body.insert(state, (played_ticks(clip.duration, speed, &format!("{what}: {state} ({name})"))?, name, clip.clone()));
-            }
-            // Rig-timed: the SeatState fragment's Retract and Deploy on the seat and dashboard rigs at speed 1.
-            let seat_rig = m.rigs.iter().position(|r| r.id.starts_with(&format!("child/{child}:")));
-            let dash_port = entrance["dashboard_port"].as_str().or(seat["dashboard"]["port"].as_str());
-            let dash_rig = dash_port.and_then(|d| {
-                let mut path: Vec<J> = arr(&c["port_path"]).to_vec();
-                path.pop();
-                path.push(J::from(d));
-                m.ports.get(&serde_json::to_string(&path).ok()?).and_then(|id| m.rigs.iter().position(|r| &r.id == id))
+            let known_role = seat["can_drive"].is_boolean() || c["item_type"].as_str().is_some_and(|kind| {
+                ["TurretBase", "UtilityTurret"].iter().any(|ty| kind.eq_ignore_ascii_case(ty))
             });
-            let mut rig_ticks = |tag: &str| -> Result<Option<(u32, String)>> {
-                let mut ticks = 0u64;
-                let mut from = vec![];
-                for r in [seat_rig, dash_rig].into_iter().flatten() {
-                    match crate::sim_pack::seat_rig_playback(m, r, tag)? {
-                        SeatPlayback::Unanimated => {}
-                        SeatPlayback::MissingOption => {
-                            omitted.push(format!("{what}: omitted (no SeatState option plays {tag} on rig {})", m.rigs[r].id));
-                            return Ok(None);
+            if !known_role {
+                omitted.push(format!("{what}: omitted (no driver or crew role)"));
+                continue;
+            }
+
+            let bone = seat["attachment"]["bone"].as_str().unwrap_or_default();
+            let candidates = children.iter().flat_map(|x| arr(&x["seat_access"]["entrances"]).iter().map(move |e| (x, e)))
+                .filter(|(_, e)| e["seat_port_path"] == c["port_path"]);
+            let mut reason = "no seat access entrance for its port with a supported gravity route".to_owned();
+            'route: for (access, entrance) in candidates {
+                let Some((enter, exit)) = usable_entrance(m, access, entrance, bone) else { continue };
+                let tags = |k: &str| -> Vec<String> { entrance[k]["fragment_tags"].as_str().unwrap_or_default().split('+').filter(|t| !t.is_empty()).map(str::to_owned).collect() };
+                let (enter_tags, exit_tags) = (tags("enter"), tags("exit"));
+                let action = |state: &str| -> Option<(String, f32)> {
+                    arr(&seat["user_fragments"]).iter().filter(|f| f["look_layer"] != true && seat_name(&f["state"]).is_some_and(|s| s.eq_ignore_ascii_case(state))).find_map(|f| {
+                        let query: Vec<&str> = arr(&f["query_frag_tags"]).iter().filter_map(|t| t.as_str()).collect();
+                        let path = match state {
+                            "Enter" => Some(&enter_tags),
+                            "Exit" => Some(&exit_tags),
+                            _ => None,
+                        };
+                        if let Some(p) = path
+                            && (query.len() != p.len() + 2 || !p.iter().all(|t| query.iter().any(|q| q.eq_ignore_ascii_case(t))))
+                        {
+                            return None;
                         }
-                        SeatPlayback::Played { ticks: played, clips } => {
-                            ticks = ticks.max(played);
-                            from.push(format!("{} [{clips}]", m.rigs[r].id));
-                        }
+                        let layer = arr(&f["layers"]).iter().find(|l| l["layer"].as_f64() == Some(0.))?;
+                        let animation = layer["animation"].as_str().filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case("None"))?;
+                        let speed = layer["speed"].as_f64().unwrap_or(1.) as f32;
+                        (speed.is_finite() && speed > 0.).then(|| (animation.to_owned(), speed))
+                    })
+                };
+                // Select and Deselect take the body from one pose to another, and a seat whose clips need no such step has an
+                // authored fragment that plays nothing (the Gladius's `ctrl_Gladius+Select`: an empty layer; its Enter clip,
+                // `…_enter_combat_…`, by its name ends in the pose to fly in). It ends as soon as a phase can: the shortest time
+                // that the pack admits, as in the runtime (`FSCSeatAction::PlaysNothing`). No fragment at all is still no route.
+                let plays_nothing = |state: &str| -> bool {
+                    matches!(state, "Select" | "Deselect")
+                        && arr(&seat["user_fragments"]).iter().filter(|f| f["look_layer"] != true && seat_name(&f["state"]).is_some_and(|s| s.eq_ignore_ascii_case(state))).any(|f| {
+                            let clip = arr(&f["layers"]).iter().find(|l| l["layer"].as_f64() == Some(0.)).and_then(|l| l["animation"].as_str());
+                            clip.is_none_or(|a| a.is_empty() || a.eq_ignore_ascii_case("None"))
+                        })
+                };
+                let is_idle = |f: &&J| seat_name(&f["state"]).is_some_and(|s| s.eq_ignore_ascii_case("Idle"));
+                let mut idles = arr(&seat["user_fragments"]).iter().filter(is_idle);
+                let look_only_idle = idles.clone().any(|f| f["look_layer"] == true)
+                    && !idles.any(|f| f["look_layer"] != true);
+                let deploy_action = !exit.deploy;
+                let retract_action = !enter.retract || deploy_action; // Also undoes Deploy after a blocked exit.
+                let needs_idle = !(look_only_idle && action("Select").is_some());
+                for (state, needed) in [("Retract", retract_action), ("Idle", needs_idle), ("Deploy", deploy_action)] {
+                    if needed && action(state).is_none() {
+                        reason = format!("no {state} action with a positive speed");
+                        continue 'route;
                     }
                 }
-                ensure!(
-                    ticks <= u64::from(uc_pack::interior::bounds::DOOR_TICKS),
-                    "{what}: {tag} plays {ticks} ticks, beyond the {} a seat's rig-timed action admits (WP-F8 §3.4, implementation note i8)",
-                    uc_pack::interior::bounds::DOOR_TICKS
-                );
-                Ok(Some((ticks as u32, from.join(", "))))
-            };
-            let Some((retract_ticks, retract_from)) = rig_ticks("Retract")? else { continue };
-            let Some((deploy_ticks, deploy_from)) = rig_ticks("Deploy")? else { continue };
-            // The exit end at the attachment's initial state: the seat's frame, unquantised, composed with the exit clip's root
-            // delta and rounded once (review round 3, Astra finding 7: the pose's stored origin is whole millimetres).
-            let (t, r) = root_delta(&body["Exit"].2);
-            let frame = m.seat_frames.get(&pose.id).copied().with_context(|| format!("{what}: no attachment frame"))?;
-            let basis = DMat3::from_mat4(frame);
-            let d = to_pack_vec(t);
-            let end = frame.transform_point3(V::ZERO) + basis * d;
-            let rotation = Q::from_mat3(&ortho(basis)) * to_pack_rot(r);
-            let exit_position_um = [um(end.x, &what)?, um(end.y, &what)?, um(end.z, &what)?];
-            let row = Seat {
-                pose: pose_index as u32,
-                enter_ticks: body["Enter"].0,
-                retract_ticks,
-                select_ticks: body["Select"].0,
-                deselect_ticks: body["Deselect"].0,
-                deploy_ticks,
-                exit_ticks: body["Exit"].0,
-                exit_position_um,
-                exit_rotation: quat(rotation, &what)?,
-            };
-            self.report.push(format!(
-                "{what}: entrance {} enter {} ({}) retract {} ({retract_from}) select {} ({}) deselect {} ({}) deploy {} ({deploy_from}) exit {} ({}); exit end {:?} µm",
-                entrance["name"].as_str().unwrap_or_default(),
-                row.enter_ticks,
-                body["Enter"].1,
-                row.retract_ticks,
-                row.select_ticks,
-                body["Select"].1,
-                row.deselect_ticks,
-                body["Deselect"].1,
-                row.deploy_ticks,
-                row.exit_ticks,
-                body["Exit"].1,
-                row.exit_position_um
-            ));
-            self.seats.push(row);
-            self.provenance.push(format!("children[{child}].seat, seat_access {}", entrance["name"].as_str().unwrap_or_default()));
+                let mut body = BTreeMap::new();
+                for state in ["Enter", "Select", "Deselect", "Exit"] {
+                    if action(state).is_none() && plays_nothing(state) {
+                        let still = (V::ZERO, Q::IDENTITY);
+                        body.insert(state, (uc_pack::interior::bounds::PLAYED_TICKS.0, "nothing".to_owned(), PlayerClip { duration: 0., start: still, end: still }));
+                        continue;
+                    }
+                    let Some((name, speed)) = action(state) else {
+                        reason = format!("no {state} action with a positive speed");
+                        continue 'route;
+                    };
+                    let clip = player.get(&name, &format!("{what}: {state}"))?;
+                    body.insert(state, (played_ticks(clip.duration, speed, &format!("{what}: {state} ({name})"))?, name, clip.clone()));
+                }
+                // Rig-timed: the SeatState fragment's Retract and Deploy on the seat and dashboard rigs at speed 1.
+                let seat_rig = m.rigs.iter().position(|r| r.id.starts_with(&format!("child/{child}:")));
+                let dash_port = entrance["dashboard_port"].as_str().filter(|d| !d.is_empty()).or(seat["dashboard"]["port"].as_str());
+                let dash_rig = dash_port.and_then(|d| {
+                    let mut path: Vec<J> = arr(&c["port_path"]).to_vec();
+                    path.pop();
+                    path.push(J::from(d));
+                    m.ports.get(&serde_json::to_string(&path).ok()?).and_then(|id| m.rigs.iter().position(|r| &r.id == id))
+                });
+                let mut rig_ticks = |tag: &str, plays: bool| -> Result<Option<(u32, String)>> {
+                    if !plays && enter.rest_tag() != Some(tag) {
+                        return Ok(Some((0, String::new())));
+                    }
+                    let mut ticks = 0u64;
+                    let mut from = vec![];
+                    for r in [seat_rig, dash_rig].into_iter().flatten() {
+                        match crate::sim_pack::seat_rig_playback(m, r, tag)? {
+                            SeatPlayback::Unanimated => {}
+                            SeatPlayback::MissingOption => {
+                                reason = format!("no SeatState option plays {tag} on rig {}", m.rigs[r].id);
+                                return Ok(None);
+                            }
+                            SeatPlayback::Played { ticks: played, clips } => {
+                                ticks = ticks.max(played);
+                                from.push(format!("{} [{clips}]", m.rigs[r].id));
+                            }
+                        }
+                    }
+                    ensure!(
+                        ticks <= u64::from(uc_pack::interior::bounds::DOOR_TICKS),
+                        "{what}: {tag} plays {ticks} ticks, beyond the {} a seat's rig-timed action admits (WP-F8 §3.4, implementation note i8)",
+                        uc_pack::interior::bounds::DOOR_TICKS
+                    );
+                    Ok(Some(if plays { (ticks as u32, from.join(", ")) } else { (0, String::new()) }))
+                };
+                let Some((retract_ticks, retract_from)) = rig_ticks("Retract", retract_action || !exit.retract)? else { continue 'route };
+                let Some((deploy_ticks, deploy_from)) = rig_ticks("Deploy", !enter.deploy || deploy_action)? else { continue 'route };
+                // Compose the exit at the initial attachment before rounding to micrometres.
+                let (t, r) = root_delta(&body["Exit"].2);
+                let frame = m.seat_frames.get(&pose.id).copied().with_context(|| format!("{what}: no attachment frame"))?;
+                let basis = DMat3::from_mat4(frame);
+                let d = to_pack_vec(t);
+                let end = frame.transform_point3(V::ZERO) + basis * d;
+                let rotation = Q::from_mat3(&ortho(basis)) * to_pack_rot(r);
+                let exit_position_um = [um(end.x, &what)?, um(end.y, &what)?, um(end.z, &what)?];
+                let row = Seat {
+                    pose: pose_index as u32,
+                    enter_ticks: body["Enter"].0,
+                    retract_ticks,
+                    select_ticks: body["Select"].0,
+                    deselect_ticks: body["Deselect"].0,
+                    deploy_ticks,
+                    exit_ticks: body["Exit"].0,
+                    exit_position_um,
+                    exit_rotation: quat(rotation, &what)?,
+                };
+                self.report.push(format!(
+                    "{what}: entrance {} enter {} ({}) retract {} ({retract_from}) select {} ({}) deselect {} ({}) deploy {} ({deploy_from}) exit {} ({}); exit end {:?} µm",
+                    entrance["name"].as_str().unwrap_or_default(),
+                    row.enter_ticks,
+                    body["Enter"].1,
+                    row.retract_ticks,
+                    row.select_ticks,
+                    body["Select"].1,
+                    row.deselect_ticks,
+                    body["Deselect"].1,
+                    row.deploy_ticks,
+                    row.exit_ticks,
+                    body["Exit"].1,
+                    row.exit_position_um
+                ));
+                self.seats.push(row);
+                self.provenance.push(format!("children[{child}].seat, seat_access {}", entrance["name"].as_str().unwrap_or_default()));
+                continue 'seat;
+            }
+            omitted.push(format!("{what}: omitted ({reason})"));
         }
         let _ = CloseMode::None;
         self.report.extend(omitted.iter().cloned());

@@ -102,7 +102,8 @@ bool ASCVehicle::AppliesTo(const FSCClipPlayback& P, const USCRigComponent* Rig)
 {
     // A targeted entry poses its own rig only (none once that rig is gone); an untargeted one every rig its clip binds, of
     // the characters it plays on.
-    return P.bTargeted ? (Rig && P.TargetRig.Get() == Rig) : PlaysOn(P.Contexts, Rig);
+    return P.bTargeted ? (Rig && P.TargetRig.Get() == Rig)
+                      : PlaysOn(P.Contexts, Rig) && (P.ReceiverOwner.IsEmpty() || (Rig && FSCImportedClip::SameOwner(P.ReceiverOwner, Rig->OwnerEntity)));
 }
 bool ASCVehicle::PlaysOn(const TArray<FName>& Contexts, const USCRigComponent* Rig)
 {
@@ -120,14 +121,17 @@ bool ASCVehicle::IsCoveredOnRig(const FSCClipPlayback& Entry, const USCRigCompon
     };
     const FSCClipBinding* Own = BindingOf(Entry.Clip);
     if (!Own) return false;
-    TArray<const FSCClipBinding*> Later;
+    struct FLaterBinding { const FSCClipBinding* Binding; bool bWholeBone; };
+    TArray<FLaterBinding> Later;
     for (const TArray<FSCClipPlayback>* List : {&Playback, &HeldPlayback})
         for (const FSCClipPlayback& Other : *List)
             if (Other.Order > Entry.Order && AppliesTo(Other, Rig))
-                if (const FSCClipBinding* B = BindingOf(Other.Clip)) Later.Add(B);
+                if (const FSCClipBinding* B = BindingOf(Other.Clip)) Later.Add({B, Entry.bPreview || Other.bPreview});
     auto Covered = [&](int32 Bone, bool bRotation) {
-        return Later.ContainsByPredicate([&](const FSCClipBinding* B) {
-            return B->Tracks.ContainsByPredicate([&](const FSCBoneTrack& T) { return T.Bone == Bone && (bRotation ? T.bRotation : T.bPosition); });
+        return Later.ContainsByPredicate([&](const FLaterBinding& Layer) {
+            return Layer.Binding->Tracks.ContainsByPredicate([&](const FSCBoneTrack& T) {
+                return T.Bone == Bone && (Layer.bWholeBone ? T.bRotation || T.bPosition : bRotation ? T.bRotation : T.bPosition);
+            });
         });
     };
     // OnlyDoor: the channels that door's own open / close clips drive (ClipDrivesDoor's); the entry's others do not count.
@@ -150,7 +154,7 @@ bool ASCVehicle::IsCoveredOnRig(const FSCClipPlayback& Entry, const USCRigCompon
     return true;
 }
 bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, const TArray<FName>& Scopes, USCRigComponent* Target, double StartFrame,
-                           const TArray<FName>& Contexts)
+                           const TArray<FName>& Contexts, const FSCClipPlayback* Preview)
 {
     if (!ClipCatalog || !ClipCatalog->Clips.IsValidIndex(Index) || !FMath::IsFinite(Speed)) return false;
     const auto& Clip = ClipCatalog->Clips[Index];
@@ -166,7 +170,7 @@ bool ASCVehicle::StartClip(int32 Index, float Speed, bool bSnap, bool bLast, con
     };
     Playback.RemoveAll(Replaced);
     HeldPlayback.RemoveAll(Replaced);
-    FSCClipPlayback P;
+    FSCClipPlayback P = Preview ? *Preview : FSCClipPlayback{};
     P.Clip = Index;
     P.TargetRig = Target;
     P.bTargeted = Target != nullptr;
@@ -342,7 +346,7 @@ bool ASCVehicle::ClipDrivesDoor(int32 Door, int32 Clip) const
     return false;
 }
 
-void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target, bool bEndsAtLast)
+void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target, bool bEndsAtLast, const FSCClipPlayback* Layer, bool bSettled)
 {
     // A clip started outside a door interaction (sc.Vehicle.Clip, a harness, an environment state) on a door's channels: the
     // door's recorded state is what that clip ends in when it is one of the door's own fragments (an open fragment's end is
@@ -355,7 +359,7 @@ void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target,
     {
         const FSCDoorInteraction& D = Doors[DoorIndex];
         USCRigComponent* Rig = D.Rig;
-        if (!Rig || (Target && Rig != Target)) continue;
+        if (!Rig || (Target && Rig != Target) || (Layer && (!AppliesTo(*Layer, Rig) || IsCoveredOnRig(*Layer, Rig, DoorIndex)))) continue;
         const USkeletalMesh* Mesh = Rig->GetSkeletalMeshAsset();
         const FSCClipBinding* Raw = Clip.Bindings.FindByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Mesh; });
         if (!Raw) continue;
@@ -379,16 +383,20 @@ void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target,
             return !F || F->Speed >= 0;
         };
         const bool bOpenAtLast = bOpenClip ? Forward(D.OpenTag) : !Forward(D.CloseTag);
-        if (bOpenClip || bCloseClip) FragmentTargets.Add(Key, (bOpenAtLast == bEndsAtLast) ? D.OpenTag : D.CloseTag);
+        // A running one-shot can report its destination. A mid-travel pose or a repeating clip has no door state.
+        const bool bHasTarget = (bOpenClip || bCloseClip) && (bSettled || (Layer && Layer->bPlaying &&
+            !Layer->bPaused && Layer->Loop == ESCClipLoop::Once));
+        if (bHasTarget) FragmentTargets.Add(Key, (bOpenAtLast == bEndsAtLast) ? D.OpenTag : D.CloseTag);
         else FragmentTargets.Remove(Key);
-        UnsettledTargets.Remove(Key);
+        if (bSettled || !bHasTarget) UnsettledTargets.Remove(Key);
+        else UnsettledTargets.Add(Key);
         // WP-A1: a raw clip on the door's channels takes the door over: its move (and rest) stops. Door effects belong to
         // the door's own state changes (orders, PlayDoor), as the game's door component plays them; a clip plays its own
         // animation events.
         CancelDoorMotion(DoorIndex);
         bChanged = true;
         UE_LOG(LogTemp, Display, TEXT("DOOR_STATE_RAW_CLIP owner=%s fragment=%s clip=%s ends_at_last=%d state=%s"), *Rig->OwnerEntity, *D.Fragment.ToString(),
-               *Clip.Id.ToString(), bEndsAtLast, bOpenClip || bCloseClip ? *FragmentTargets[Key].ToString() : TEXT("unknown"));
+               *Clip.Id.ToString(), bEndsAtLast, bHasTarget ? *FragmentTargets[Key].ToString() : TEXT("unknown"));
     }
     if (bChanged && !ScreenFaces.IsEmpty()) RefreshPanelScreens();
 }
@@ -452,13 +460,9 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
     };
     // Geometries that share bone names bind each other's clips (the C2's hold and top lift doors): a rig plays the clips
     // authored for its own geometry (the clip's owner) when it has any, never another geometry's at random.
-    auto OwnPath = [](FString Path) {
-        Path.ReplaceInline(TEXT("\\"), TEXT("/"));
-        Path.RemoveFromStart(TEXT("Data/"), ESearchCase::IgnoreCase);
-        return Path;
+    auto OwnClip = [&](const FSCImportedClip& C) {
+        return Target && !Target->OwnerEntity.IsEmpty() && FSCImportedClip::SameOwner(C.Owner, Target->OwnerEntity);
     };
-    const FString TargetOwner = Target ? OwnPath(Target->OwnerEntity) : FString();
-    auto OwnClip = [&](const FSCImportedClip& C) { return !TargetOwner.IsEmpty() && OwnPath(C.Owner).Equals(TargetOwner, ESearchCase::IgnoreCase); };
     auto Binds = [&](const FSCImportedClip& C) {
         return !C.Bindings.IsEmpty() &&
                (!Target || C.Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Target->GetSkeletalMeshAsset(); }));
@@ -525,7 +529,8 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
         }
         const FOption Selected = Options[Choice];
         for (int32 I = Playback.Num() - 1; I >= 0; --I)
-            if (Playback[I].bTargeted == (Target != nullptr) && Playback[I].TargetRig.Get() == Target && Conflicts(Selected.Scopes, Playback[I].Scopes))
+            if (!Playback[I].bPreview && Playback[I].bTargeted == (Target != nullptr) && Playback[I].TargetRig.Get() == Target &&
+                Conflicts(Selected.Scopes, Playback[I].Scopes))
             {
                 // WP-A1: an unfinished clip frozen here leaves the doors whose channels it drives short of the target it
                 // recorded (a door order's or a raw clip's): unsettled until a new target is recorded for them. (A clip later
@@ -658,6 +663,14 @@ bool ASCVehicle::ToggleClip(FName Fragment, FName OpenTag, FName CloseTag)
 }
 void ASCVehicle::ResetPose()
 {
+    ResetPoseInternal(true);
+}
+void ASCVehicle::ResetPreviewPose()
+{
+    ResetPoseInternal(false);
+}
+void ASCVehicle::ResetPoseInternal(bool bDoorRestPoses)
+{
     for (int32 D = 0; D < Doors.Num(); ++D) CancelDoorMotion(D); // every move and rest hold stops (WP-A1)
     Playback.Reset();
     HeldPlayback.Reset();
@@ -671,7 +684,7 @@ void ASCVehicle::ResetPose()
     UpdateTickEnabled();
     for (USCRigComponent* Rig : Rigs)
         Rig->ResetPose();
-    ApplyDoorRestPoses(); // every door back at its authored spawn state (C2 fixes)
+    if (bDoorRestPoses) ApplyDoorRestPoses();
     ++PoseGeneration; // WP-N5b: the granted door states are presented again (the arbiter's door watch)
     // A lift whose doors were opening or open has them at rest now: it drives them open again (else it waits for them forever).
     for (const TSharedPtr<FSCLift>& Lift : Lifts) Lift->ReopenDoorsAfterReset();
@@ -722,14 +735,14 @@ void ASCVehicle::Tick(float DeltaSeconds)
     for (int32 I = Playback.Num() - 1; I >= 0; --I)
     {
         auto& P = Playback[I];
+        if (P.bPaused) continue;
         const auto& C = ClipCatalog->Clips[P.Clip];
         const double Previous = P.Frame;
         const double* GroundStop = GroundStops.Find(P.OpeningGangway);
-        P.Frame = FMath::Clamp(P.Frame + DeltaSeconds * C.Fps * P.Speed * (GroundStop ? *GroundStop : 1.), 0., double(C.LastFrame));
-        if (P.Frame != Previous) MarkDirty(P.Clip);
-        FireClipAudio(P, Previous); // WP-A1: route C, the clip's animation events crossed this frame
-        // A forward clip at frame zero has not finished; reverse playback ends at zero.
-        const bool bEnded = GroundStop || (P.Speed > 0 && P.Frame >= C.LastFrame) || (P.Speed < 0 && P.Frame <= 0);
+        const float PreviousSpeed = P.Speed;
+        const bool bAtEnd = AdvanceClip(P, DeltaSeconds * C.Fps * FMath::Abs(P.Speed) * (GroundStop ? *GroundStop : 1.));
+        if (P.Frame != Previous || P.Speed != PreviousSpeed) MarkDirty(P.Clip);
+        const bool bEnded = GroundStop || bAtEnd;
         if (Traced && P.TargetRig.Get() == Traced)
             TraceLines.Add(FString::Printf(TEXT("clip=%s from=%.2f frame=%.2f last=%d speed=%.2f ended=%d"), *C.Id.ToString(), Previous, P.Frame, C.LastFrame, P.Speed, bEnded));
         if (bEnded)
@@ -743,6 +756,9 @@ void ASCVehicle::Tick(float DeltaSeconds)
         }
     }
     EvaluateClips();
+    for (const FSCClipPlayback& P : HeldPlayback)
+        if ((P.bPreview || P.bTransportEdited) && Ended.Contains(P.Order))
+            ReconcileDoorStates(P.Clip, nullptr, P.Speed > 0, &P);
     UpdateDoorMotions(Ended, Grounded); // after the final pose: an arrival effect on a door bone starts where the bone ended
     for (const auto& Pair : GroundStops) RememberGangwayStop(Pair.Key);
     for (const FString& Line : TraceLines)
@@ -975,7 +991,8 @@ void ASCVehicle::UpdateTickEnabled()
     SetTickableWhenPaused(!Unseen.IsEmpty()); // a ship loaded in a paused world is shown too
     bool bLifts = false;
     for (const TSharedPtr<FSCLift>& Lift : Lifts) bLifts |= Lift->NeedsTick();
-    SetActorTickEnabled(ShipDoors.ContainsByPredicate([](const FShipDoor& Door) { return Door.bCargoRelock || Door.bSecurePending; }) || !Playback.IsEmpty() || bLifts || !LiftGrants.IsEmpty() ||
+    SetActorTickEnabled(ShipDoors.ContainsByPredicate([](const FShipDoor& Door) { return Door.bCargoRelock || Door.bSecurePending; }) ||
+                        Playback.ContainsByPredicate([](const FSCClipPlayback& P) { return !P.bPaused; }) || bLifts || !LiftGrants.IsEmpty() ||
                         !LoopingLights.IsEmpty() || !DoorMotions.IsEmpty() || !Unseen.IsEmpty() ||
                         FragmentSounds.ContainsByPredicate([](const FSCFragmentSoundPlay& P) { return !P.bPosted || P.Left >= 0; }));
 }
@@ -988,13 +1005,29 @@ void ASCVehicle::EvaluateClips()
     // Only affected rigs are rebuilt. Held layers preserve the last authored pose and overlap order.
     for (USCRigComponent* Rig : Rigs)
     {
+        if (!Rig) continue;
         if (!DirtyMeshes.Contains(Rig->GetSkeletalMeshAsset())) continue;
-        TArray<FTransform> Pose = Rig->GetSkeletalMeshAsset()->GetRefSkeleton().GetRefBonePose();
+        const auto& Bind = Rig->GetSkeletalMeshAsset()->GetRefSkeleton().GetRefBonePose();
+        TArray<FTransform> Pose = Bind;
+        // Gameplay layers normally compose individual channels. A preview layer claims the whole bone for arbitration.
+        TMap<int32, uint64> PreviewBones;
+        for (const auto& P : ClipLayers)
+            if (P.bPreview && AppliesTo(P, Rig))
+                for (const auto& B : ClipCatalog->Clips[P.Clip].Bindings)
+                    if (B.Mesh == Rig->GetSkeletalMeshAsset())
+                        for (const auto& T : B.Tracks)
+                            if (T.bRotation || T.bPosition) PreviewBones.Add(T.Bone, 0);
         for (const auto& P : ClipLayers)
             for (const auto& B : ClipCatalog->Clips[P.Clip].Bindings)
                 if (AppliesTo(P, Rig) && B.Mesh == Rig->GetSkeletalMeshAsset())
                     for (const auto& T : B.Tracks)
                     {
+                        if (!Pose.IsValidIndex(T.Bone) || (!T.bRotation && !T.bPosition)) continue;
+                        if (uint64* Previous = PreviewBones.Find(T.Bone); Previous && *Previous != P.Order)
+                        {
+                            Pose[T.Bone] = Bind[T.Bone];
+                            *Previous = P.Order;
+                        }
                         const FTransform Sample =
                             FSCClipSampling::Sample(T, FSCClipSampling::TrackFrame(ClipCatalog->Clips[P.Clip], T, P.Frame, P.Speed < 0));
                         if (T.bRotation) Pose[T.Bone].SetRotation(Sample.GetRotation());

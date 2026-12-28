@@ -26,6 +26,7 @@
 #include "SCViewerSettings.h"
 #include "SCPackageSource.h"
 #include "SCVehicle.h"
+#include "SCVehiclePlacementCollision.h"
 #include "Dom/JsonValue.h"
 #include "Serialization/JsonSerializer.h"
 #include "HAL/IConsoleManager.h"
@@ -63,6 +64,17 @@ namespace
 // The Viewer map's floor top (viewer/scripts/create_viewer.py FLOOR_TOP): a loaded model rests on it by its lowest visible
 // point (landing gear), and an environment's ship floor is moved to it.
 constexpr double ViewerFloorZ = -5.0;
+
+FString PlaceGaragePrimary(ASCVehicle& Ship, const USCViewerSubsystem& Viewer)
+{
+    FBox Bay;
+    FVector Floor(0, 0, ViewerFloorZ);
+    if (FSCEnvironment::FindShipBay(Viewer.GetEnvironment(), Bay))
+        Floor = FVector(Bay.GetCenter().X, Bay.GetCenter().Y, Bay.Max.Z);
+    FTransform Requested = Ship.GetActorTransform();
+    Requested.SetLocation(Floor);
+    return SCVehiclePlacementCollision::PlaceAt(Ship, Viewer, Requested, true);
+}
 // Progress-bar shares of the pipeline phases (export dominates cold loads, import dominates cache hits).
 constexpr float ExportShare = 0.45f, ParseShare = 0.05f;
 TAutoConsoleVariable<int32> CVarCountUnloaded(TEXT("sc.Viewer.CountUnloaded"), 0,
@@ -1169,7 +1181,9 @@ bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOpti
     {
         UnloadInternal(true, bGarageLoad);
         bool bOK = false;
-        ShipLevel = ULevelStreamingDynamic::LoadLevelInstance(GetViewerWorld(), Cooked, FVector::ZeroVector, FRotator::ZeroRotator, bOK);
+        const FTransform Transform = bGarageLoad ? SCVehiclePlacementCollision::Stage(FTransform::Identity) : FTransform::Identity;
+        const ULevelStreamingDynamic::FLoadLevelInstanceParams Params(GetViewerWorld(), Cooked, Transform);
+        ShipLevel = ULevelStreamingDynamic::LoadLevelInstance(Params, bOK);
         if (!bOK || !ShipLevel)
         {
             ShipLevel = nullptr;
@@ -1486,6 +1500,7 @@ void USCViewerSubsystem::StepLoad(bool bBlocking)
         UnloadInternal(true, bGarageLoad, /*bForPendingLoad=*/true);
         FSCImportOptions ImportOptions;
         ImportOptions.World = GetViewerWorld();
+        if (bGarageLoad) ImportOptions.ActorTransform = SCVehiclePlacementCollision::Stage(FTransform::Identity);
         ImportOptions.bBuildCollision = LoadOptions->bCollision;
         ImportOptions.bRetainAssets = FSCVehicleInstances::ShareAssets(); // extra instances of it are assembled from them
         ConfigureProcessedImport(ImportOptions);
@@ -1521,9 +1536,23 @@ void USCViewerSubsystem::StepLoad(bool bBlocking)
         const FString Error = Result.Error;
         if (Stage == ESCImportStage::Succeeded)
         {
+            if (bGarageLoad)
+            {
+                ASCVehicle* Ship = Result.Vehicle.Get();
+                const FString PlacementError = Ship ? PlaceGaragePrimary(*Ship, *this) : FString(TEXT("the import produced no actor"));
+                if (!PlacementError.IsEmpty())
+                {
+                    if (Ship) ForgetGeometry(Ship);
+                    if (ISCImporting* Importer = ISCImporting::Get()) Importer->Unload(GetViewerWorld());
+                    Job.Reset();
+                    CollectLater();
+                    FinishLoad(ESCLoadPhase::Failed, PlacementError);
+                    return;
+                }
+            }
             Vehicle = Result.Vehicle;
             StampLoadShipIdentity(Vehicle.Get()); // WP-N5b: the load request's identity, consumed by its actor
-            USCPlacementLibrary::RestOnFloor(Vehicle.Get(), ViewerFloorZ);
+            if (!bGarageLoad) USCPlacementLibrary::RestOnFloor(Vehicle.Get(), ViewerFloorZ);
             LoadedEntity = PendingEntity;
             LoadedShipLevel = PendingShipLevel;
             LoadedKey = PendingKey;
@@ -1641,6 +1670,15 @@ void USCViewerSubsystem::StepCookedShip()
         FinishLoad(ESCLoadPhase::Failed, FString::Printf(TEXT("the cooked ship level holds %s, not %s"), Held.IsEmpty() ? TEXT("no named entity") : *Held, *Wanted));
         return;
     }
+    if (bGarageLoad)
+        if (const FString Error = PlaceGaragePrimary(*Cooked, *this); !Error.IsEmpty())
+        {
+            Cooked->SetActorHiddenInGame(true);
+            Cooked->SetActorEnableCollision(false);
+            UnloadShipLevel();
+            FinishLoad(ESCLoadPhase::Failed, Error);
+            return;
+        }
     // Runtime-only state the cook does not keep (as for a cooked environment): the light shadow policy, dirt parameters.
     Vehicle = Cooked;
     StampLoadShipIdentity(Cooked); // WP-N5b: the load request's identity, consumed by its actor
@@ -1690,6 +1728,11 @@ void USCViewerSubsystem::UnloadInternal(bool bCollect, bool bKeepExtras, bool bF
     if (ShipLevel)
     {
         // A cooked ship leaves with its level (its assets are packages, not an import session).
+        if (bKeepExtras && IsValid(Previous) && ViewerWorld && !ViewerWorld->bIsTearingDown)
+        {
+            Previous->SetActorHiddenInGame(true);
+            Previous->SetActorEnableCollision(false);
+        }
         UnloadShipLevel();
         Previous = nullptr;
     }

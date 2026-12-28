@@ -265,14 +265,22 @@ bool FSCLift::CancelStop(int32 Stop)
     }
     return Removed > 0;
 }
-bool FSCLift::DoorsAt(int32 Stop, bool bOpen)
+bool FSCLift::DoorKnown(const USCRigComponent* Rig) const
+{
+    return !Host.IsDoorKnown || Host.IsDoorKnown(Rig);
+}
+bool FSCLift::DoorsAt(int32 Stop, bool bOpen, bool bRetry)
 {
     if (!Stops.IsValidIndex(Stop)) return false;
     bool bAny = false;
     auto Drive = [&](const FSCLiftDoor& Door, const TCHAR* Role) {
         USCRigComponent* Rig = Door.Rig.Get();
         if (!Rig) return;
-        if (Host.IsDoorOpen && Host.IsDoorOpen(Rig) == bOpen && !(Host.IsDoorMoving && Host.IsDoorMoving(Rig))) return;
+        const bool bKnown = DoorKnown(Rig);
+        const bool bMoving = Host.IsDoorMoving && Host.IsDoorMoving(Rig);
+        // Retry an interrupted order without restarting a door that is already moving to an endpoint.
+        if (bRetry && (Inert.Contains(Rig) || (bKnown && (bMoving || !Host.IsDoorOpen)))) return;
+        if (bKnown && !bMoving && Host.IsDoorOpen && Host.IsDoorOpen(Rig) == bOpen) return;
         const bool bPlayed = Host.PlayDoor && Host.PlayDoor(Rig, bOpen, Door.Speed);
         bAny |= bPlayed;
         if (bPlayed) Inert.Remove(Rig); else Inert.Add(Rig);
@@ -311,10 +319,10 @@ bool FSCLift::OpenDoors()
 {
     // Nothing opens between stops, nor while the doors close: a door clip started anew plays from its far end (the
     // closing door would jump open). A request at this stop waits in the queue and is served once they have closed.
-    if (!Stops.IsValidIndex(CurrentStop) || State == ESCLiftState::Opening || State == ESCLiftState::Open || State == ESCLiftState::Moving ||
+    if (!Stops.IsValidIndex(CurrentStop) || State == ESCLiftState::Opening || State == ESCLiftState::Moving ||
         State == ESCLiftState::WaitingForGateway || State == ESCLiftState::Closing)
         return false;
-    DoorsAt(CurrentStop, true);
+    if (!DoorsAt(CurrentStop, true) && State == ESCLiftState::Open) return false;
     SetState(ESCLiftState::Opening);
     OnDoors.Broadcast(CurrentStop, ESCLiftDoorState::Opening);
     if (Host.Emit)
@@ -332,8 +340,9 @@ void FSCLift::ReopenDoorsAfterReset()
 }
 bool FSCLift::CloseDoors()
 {
-    if (!Stops.IsValidIndex(CurrentStop) || (State != ESCLiftState::Open && State != ESCLiftState::Opening)) return false;
-    DoorsAt(CurrentStop, false);
+    const bool bParkedClosed = State == ESCLiftState::Idle || State == ESCLiftState::PoweredDown;
+    if (!Stops.IsValidIndex(CurrentStop) || (State != ESCLiftState::Open && State != ESCLiftState::Opening && !bParkedClosed)) return false;
+    if (!DoorsAt(CurrentStop, false) && bParkedClosed) return false;
     SetState(ESCLiftState::Closing);
     OnDoors.Broadcast(CurrentStop, ESCLiftDoorState::Closing);
     if (Host.Emit)
@@ -426,7 +435,7 @@ void FSCLift::Tick(double DeltaSeconds)
         {
             // Called where it stands: only the doors open (cleared at once when they already are).
             CancelStop(CurrentStop);
-            if (State != ESCLiftState::Open) OpenDoors();
+            OpenDoors();
             break;
         }
         if (Queue.IsEmpty())
@@ -453,11 +462,11 @@ void FSCLift::Tick(double DeltaSeconds)
     }
     case ESCLiftState::Closing:
     {
-        if (!DoorsSettled(CurrentStop, false)) break;
+        if (DoorsAt(CurrentStop, false, /*bRetry=*/true) || !DoorsSettled(CurrentStop, false)) break;
         // Never leave with a door open: one that stayed open (no Close clip) blocks the leg, and the lift stands open.
         FString StuckOpen;
         auto Check = [&](const FSCLiftDoor& Door) {
-            if (const USCRigComponent* Rig = Door.Rig.Get(); Rig && Host.IsDoorOpen && Host.IsDoorOpen(Rig)) StuckOpen = Door.EntityId;
+            if (const USCRigComponent* Rig = Door.Rig.Get(); Rig && DoorKnown(Rig) && Host.IsDoorOpen && Host.IsDoorOpen(Rig)) StuckOpen = Door.EntityId;
         };
         for (const FSCLiftDoor& Door : Gate) Check(Door);
         for (const FSCLiftDoor& Door : Stops[CurrentStop].LandingDoors) Check(Door);
@@ -491,7 +500,7 @@ void FSCLift::Tick(double DeltaSeconds)
         if (DoorsOpenAt(CurrentStop, StuckOpen))
         {
             if (!StuckOpen.IsEmpty()) { Block(StuckOpen, TEXT("door_did_not_close")); break; }
-            if (StateTime <= DeltaSeconds + UE_SMALL_NUMBER) DoorsAt(CurrentStop, false);
+            DoorsAt(CurrentStop, false, /*bRetry=*/StateTime > DeltaSeconds + UE_SMALL_NUMBER);
             break;
         }
         // What stands in the leg: the carriage's collision swept along it (the host), else the gateway doors in its span
@@ -510,7 +519,7 @@ void FSCLift::Tick(double DeltaSeconds)
                 const USCRigComponent* Rig = Door.Rig.Get();
                 if (!Rig || Door.ZCm <= Lo || Door.ZCm >= Hi) continue;
                 if (Host.IsDoorMoving && Host.IsDoorMoving(Rig)) { Way = FSCLiftHost::ELeg::Wait; continue; }
-                if (Host.IsDoorOpen && !Host.IsDoorOpen(Rig)) { Way = FSCLiftHost::ELeg::Blocked; By = Door.EntityId; break; }
+                if (!DoorKnown(Rig) || (Host.IsDoorOpen && !Host.IsDoorOpen(Rig))) { Way = FSCLiftHost::ELeg::Blocked; By = Door.EntityId; break; }
             }
         }
         if (Way == FSCLiftHost::ELeg::Wait) break;
@@ -555,7 +564,7 @@ void FSCLift::Tick(double DeltaSeconds)
         break;
     }
     case ESCLiftState::Opening:
-        if (!DoorsSettled(CurrentStop, true)) break;
+        if (DoorsAt(CurrentStop, true, /*bRetry=*/true) || !DoorsSettled(CurrentStop, true)) break;
         UE_LOG(LogSCLift, Display, TEXT("LIFT_DOOR lift=%d stop=%d open done=1 t=%.3f"), Id, CurrentStop, Clock);
         OnDoors.Broadcast(CurrentStop, ESCLiftDoorState::Open);
         if (Host.Emit && !OpenInnerDoorFinished.IsNone()) Host.Emit(EntityId, OpenInnerDoorFinished);
@@ -568,14 +577,18 @@ void FSCLift::Tick(double DeltaSeconds)
 bool FSCLift::IsIdle() const
 {
     const bool bRest = State == ESCLiftState::Idle || State == ESCLiftState::Open || State == ESCLiftState::PoweredDown;
-    // Its gateway doors too: the C2's hatch closes for 6.67 s after the carriage arrived at the hold.
-    for (const FSCLiftDoor& Door : GatewayDoors)
-        if (const USCRigComponent* Rig = Door.Rig.Get(); Rig && Host.IsDoorMoving && Host.IsDoorMoving(Rig)) return false;
-    return bRest && Queue.IsEmpty() && (!Stops.IsValidIndex(CurrentStop) || DoorsSettled(CurrentStop, State == ESCLiftState::Open));
+    if (!bRest || !Queue.IsEmpty()) return false;
+    // At rest the doors may hold a preview pose. Movement, including that of a gateway, still keeps the lift busy.
+    auto Moving = [&](const FSCLiftDoor& Door) {
+        const USCRigComponent* Rig = Door.Rig.Get();
+        return Rig && Host.IsDoorMoving && Host.IsDoorMoving(Rig);
+    };
+    return !Gate.ContainsByPredicate(Moving) && !GatewayDoors.ContainsByPredicate(Moving) &&
+        (!Stops.IsValidIndex(CurrentStop) || !Stops[CurrentStop].LandingDoors.ContainsByPredicate(Moving));
 }
 bool FSCLift::DoorsOpenAt(int32 Stop, FString& OutStuck) const
 {
-    // True while the gate or the stop's landing door is open or moving; OutStuck names an open one that cannot close.
+    // Departure needs closed doors. A door without a playable order can only block when known open.
     OutStuck.Reset();
     bool bAny = false;
     auto Check = [&](const FSCLiftDoor& Door) {
@@ -583,9 +596,10 @@ bool FSCLift::DoorsOpenAt(int32 Stop, FString& OutStuck) const
         if (!Rig) return;
         const bool bMoving = Host.IsDoorMoving && Host.IsDoorMoving(Rig);
         const bool bOpen = Host.IsDoorOpen && Host.IsDoorOpen(Rig);
-        if (!bMoving && !bOpen) return;
-        bAny = true;
-        if (bOpen && !bMoving && Inert.Contains(Rig)) OutStuck = Door.EntityId;
+        const bool bKnown = DoorKnown(Rig);
+        const bool bInert = Inert.Contains(Rig);
+        bAny |= bKnown ? bMoving || bOpen : !bInert;
+        if (bKnown && bOpen && !bMoving && bInert) OutStuck = Door.EntityId;
     };
     if (!Stops.IsValidIndex(Stop)) return false;
     for (const FSCLiftDoor& Door : Gate) Check(Door);
