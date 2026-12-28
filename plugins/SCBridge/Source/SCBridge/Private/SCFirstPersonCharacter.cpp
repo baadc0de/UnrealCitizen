@@ -177,7 +177,8 @@ void ASCFirstPersonCharacter::SetVehicleRelativeView(float Yaw, float Pitch)
     const FRotator View = (Base * FRotator(FMath::Clamp(Pitch, -89.f, 89.f), Yaw, 0).Quaternion()).Rotator();
     if (TraversalOwnsMovement())
     {
-        if (Seats) Seats->SetSeatedView(*this, View);
+        if (Ladder && Ladder->OwnsMovement()) Ladder->SetView(*this, View);
+        else if (Seats) Seats->SetSeatedView(*this, View);
         return;
     }
     if (Controller) Controller->SetControlRotation(View);
@@ -892,6 +893,11 @@ void ASCFirstPersonCharacter::SetCrouching(bool bCrouch)
     if (TraversalOwnsMovement()) return;
     if (bCrouch) Crouch(); else UnCrouch();
 }
+void ASCFirstPersonCharacter::Jump()
+{
+    if (Ladder && Ladder->OwnsMovement()) Ladder->Jump(*this);
+    else Super::Jump();
+}
 void ASCFirstPersonCharacter::SetMenuOpen(bool bOpen)
 {
     bOpen = bOpen && SCViewerShell::HasMenu(); // without an application menu (the viewer) F1 opens nothing
@@ -984,7 +990,12 @@ bool ASCFirstPersonCharacter::HandleAction(ESCFirstPersonAction Action, bool bDo
         }
         return true;
     }
-    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back &&
+    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action == A::Up)
+    {
+        if (bDown && !bMenuOpen && !bTeleportMenuOpen) Jump();
+        return true;
+    }
+    if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back && Action != A::Run &&
         Action != A::Interact && Action != A::Torch && Action != A::View && Action != A::Orbit)
     {
         if (!bDown && Held.Remove(Action) && HoldSeconds <= 0) ApplyHeldInput();
@@ -1100,7 +1111,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Ladder && Ladder->OwnsMovement())
     {
         P.Key = TEXT("ladder:active");
-        Add(TEXT("Return to approach"));
+        Add(Ladder->HasStandingApproach() ? TEXT("Return to approach") : TEXT("Let go"));
         P.Hint = TEXT("W / S: Climb");
         return P;
     }

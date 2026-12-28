@@ -189,6 +189,7 @@ public:
     FVector GetInteractionOrigin() const { return InteractionOrigin(); }
     float GetInteractReach() const;
     void Look(FVector2D Pixels);
+    virtual void Jump() override;
     /** Weapon kick on the view (degrees; pitch positive up). */
     void AddViewKick(float PitchDegrees, float YawDegrees);
     /** Absolute view relative to the vehicle (degrees). */
@@ -300,6 +301,7 @@ private:
     friend class FSCSeatRuntime;
     friend class USCPlayerBodyComponent;
     friend class FSCLadderRuntime;
+    friend struct FSCLadderTestFixture;
     friend class FSCUsableRuntime;
     TPimplPtr<FSCSeatRuntime> Seats;
     TPimplPtr<FSCLadderRuntime> Ladder;

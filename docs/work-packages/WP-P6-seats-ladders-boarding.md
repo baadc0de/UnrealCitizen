@@ -127,10 +127,34 @@ use the third-person view.
 
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
-starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.
-The loop pose follows physical height in both directions. Top dismount chooses only enabled sides and hands
-off to walking at a checked standing position. E returns to the approach if the player needs to
-leave the ladder early.
+at either end starts the corresponding clip once the body and clips are ready. W and S move up and down
+after mounting. The loop pose follows the clip's root rise in both directions. The importer saves the pitch and contact
+origin of repeated rung cross-sections. The clip's rise follows that pitch when the mesh has a regular
+rung profile. At a top approach, the mount's root motion and the clear shaft choose the contact face.
+Ladders with the authored static collision exception check the shaft during top entry and exit so the
+clips can cross the deck edge. Top dismount chooses only enabled sides and hands off to walking at a
+checked standing position. After a bottom or top entry, E returns to the standing approach. After an airborne
+catch, E lets go from the current contact. Where the standing capsule overlaps the ladder proxy, the
+player clears it along a short path on the climbing side. A blocked release keeps the player on the ladder.
+
+On a slideable ladder, Shift+S enters a slide through the foot-specific `LadderSlideV2` clip. Descent starts
+at `SlideEnterFinished`, then turns into the loop. Releasing either key plays the stop clip. A clear bottom
+uses the slide dismount and a blocked path stops at the last clear height. The cap is in rungs per second
+and friction acts on gravity-driven acceleration (StarCitizen.exe 4.10.201.48085 sub_1459c2b30).
+Space gives the character an outward and upward launch within the record's speed and angle ranges. The unarmed
+back hop and fall loop come from `MotionJumpV2` and `MotionFallV2`. Character movement owns the fall.
+The corresponding foot's `LadderLookAroundV2` clip directs the neck and head while the body holds
+the climbing pose. W or S brings the view back toward the climbing direction.
+
+An airborne player facing the ladder can catch it from either face within the configured front reach and
+with a clear path. The mount selects the rising or falling clip and settles on its foot phase. E offers the
+same checked reach as a manual mount. The viewer holsters a drawn weapon before entering an unarmed
+fragment. The client chooses a middle mount and quantizes its height to
+the foot phase (StarCitizen.exe 4.10.201.48085 sub_1459d0510).
+
+The climbable volume comes from `LadderComponentParams`. On the Buccaneer and Gladius the boarding ladders
+are seat-access gateways. Their player climb is baked into the seat transition. The records inspected for
+those gateways supply the seat route and deployment animation, with no free-climb volume.
 
 The C2 package exported the ladder's 7.25 m instance height and right-only top exit. In the live C2
 fixture, pressing forward while approaching each end triggered the bottom and top mount clips. Ascent
@@ -145,8 +169,12 @@ with the same frame counts and source metadata.
 
 The logs and state-polled drivers are local at `out/p6-research/`. Use `sc.Seat.State`,
 `sc.Ladder.List`, `sc.Ladder.State` and `sc.FP.Where` to reproduce the transitions on a loaded ship.
-The live fixture runs used NullRHI. An independent visual check of the player's contact with individual rungs
-remains open.
+The live fixture runs used NullRHI. The contact with the rungs was looked at in pictures and measured afterwards, over a
+whole climbing cycle on the C2's and the Reclaimer's ladder: the nearest finger joints come within 0.3 to 1.7 cm of a rung.
+
+Getting on or off at a middle deck is open, so a player who climbs the Liberator's ladders leaves by E,
+by a jump or at the bottom. The export carries the `ladder.definition.midAccessPoints` read by the viewer
+and the client's `autoDismountOnHighestMidPointWhenNoTopAvailable` flag, which the viewer leaves unused.
 
 ## Feet on the seat controls (P6-5b)
 
@@ -523,8 +551,8 @@ The data agrees with itself:
 4. **Get-off**: climbing up past `height − stopClimbDistanceFromTop{Back|Left|Right}` plays the dismount toward an
    allowed top exit (C2: right only), with the foot tag from the loop's phase. Climbing down to
    `stopClimbDistanceFromBottom` plays the bottom dismount.
-5. **Interrupts**: none during get-on; get-off can be cut after its `ActionEvent Yield`. Jump-off (`jumpParams`) and slide
-   (`slideable`) come later. Leaving needs input (`inputExit`): moving or taking damage does not drop the player.
+5. **Interrupts**: none during get-on; get-off can be cut after its `ActionEvent Yield`. Space jumps off using
+   `jumpParams`. Shift+S slides on a `slideable` placement. Leaving needs input (`inputExit`).
    `remountDelay` is 1 s.
 
 ## 4. Data versus engine code
@@ -783,8 +811,8 @@ RPC (WP-H1): `/wait until=seated|walking|climbing`; `seat` and `ladder` records 
     `Exit+Canopy` overrides), turret seats (`trans_turret_*`);
   - ladder-type seat accesses (`DRAK_Vulture_SCItem_SeatAccess_Ladder`, `ORIG_300i_SeatAccess_Ladder`, `MISC_Fortune_…`,
     which use `LadderAccessClimbParams`); side-door entrances (`Entrance_Side_Door_Player`);
-  - ladder slide, jump-off and look-around; mid-ladder mounts (`mid*` frag
-    tags).
+  - ladder slide, jump-off, look-around and airborne catches are done (P6-5c, "Boarding and ladder follow-up").
+    Getting on and off at a middle deck is open.
 
 ## 9. Risks
 

@@ -70,7 +70,7 @@ public:
     int32 NumHeadParts() const { return HeadParts.Num(); }
     const FSCPlayerAnimator& GetAnimator() const { return Animator; }
     const FString& Gender() const { return Data->Gender; }
-    void SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees);
+    void SetSeatAction(const FSCPlayerClip* Clip, float Seconds, float Blend, float PitchDegrees, TOptional<FVector> HeadDirection = {});
     FTransform BodyFrame() const;
     FString HUDLine() const;
     FString Describe() const;
@@ -180,6 +180,7 @@ private:
     FSCPlayerAnimator Animator;
     const FSCPlayerClip* SeatClip = nullptr;
     float SeatSeconds = 0.f, SeatBlend = 1.f, SeatPitch = 0.f;
+    TOptional<FVector> SeatHeadDirection;
     FSCWeaponStateMachine Weapons;
     TArray<int32> Slots; // indices into Data->Weapons
     TMap<int32, FName> WeaponAttach; // weapon index -> port joint/helper it sits on now
