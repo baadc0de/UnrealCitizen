@@ -731,9 +731,9 @@ bool FSCSavedSeatFeetTest::RunTest(const FString&)
     Vehicle->Manifest.Children.SetNum(2);
     FSCSceneInstance& SeatItem = Vehicle->Manifest.Children[0];
     SeatItem.Seat.Emplace();
-    SeatItem.SeatActorIKs.Add({TEXT("FootLimb"), TEXT("SeatTarget"), 0.4f, false});
+    SeatItem.SeatActorIKs.Add({TEXT("FootLimb"), TEXT("SeatTarget"), 0.4f, false, true});
     FSCSceneInstance& Dashboard = Vehicle->Manifest.Children[1];
-    Dashboard.SeatActorIKs.Add({TEXT("FootLimb"), TEXT("PedalTarget"), 0.25f, false});
+    Dashboard.SeatActorIKs.Add({TEXT("FootLimb"), TEXT("PedalTarget"), 0.25f, false, true});
     const FSCSeatJointControl Rotation{TEXT("Pedal"), TEXT("VehiclePower"), 1, true,
         -0.75f, 0.75f, 10.f, 40.f, -1.f, 1.f, 0.25f, 0.125f, TEXT("Linear")};
     const FSCSeatJointControl Translation{TEXT("Pedal"), TEXT("VehiclePower"), 2, false,
@@ -760,7 +760,8 @@ bool FSCSavedSeatFeetTest::RunTest(const FString&)
     const FSCSceneInstance& LoadedDashboard = LoadedVehicle->Manifest.Children[1];
     auto CheckTarget = [&](const FSCSceneInstance& Item, FName Bone, float Blend) {
         return Item.SeatActorIKs.Num() == 1 && Item.SeatActorIKs[0].Limb == TEXT("FootLimb") &&
-            Item.SeatActorIKs[0].Bone == Bone && Item.SeatActorIKs[0].BlendTime == Blend && !Item.SeatActorIKs[0].bAlignEndEffector;
+            Item.SeatActorIKs[0].Bone == Bone && Item.SeatActorIKs[0].BlendTime == Blend && !Item.SeatActorIKs[0].bAlignEndEffector &&
+            Item.SeatActorIKs[0].bFoot;
     };
     TestTrue(TEXT("The seat's foot target survives"), LoadedSeat.Seat.IsSet() && CheckTarget(LoadedSeat, TEXT("SeatTarget"), 0.4f));
     TestTrue(TEXT("The dashboard's foot target survives"), CheckTarget(LoadedDashboard, TEXT("PedalTarget"), 0.25f));

@@ -59,6 +59,8 @@ struct FSCSeatActorIK
     UPROPERTY() FName Bone;
     UPROPERTY() float BlendTime = 0.f;
     UPROPERTY() bool bAlignEndEffector = true;
+    /** The player skeleton identifies this limb as an ankle or heel chain. */
+    UPROPERTY() bool bFoot = false;
 };
 
 /** One local joint axis driven by a player's control variable, in native game axes and units. */

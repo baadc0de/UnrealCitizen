@@ -172,7 +172,9 @@ segment lengths and the animated knee's bend direction. Both cameras and the wor
 meshes use the same pose.
 
 The viewer's seated control preview maps directional keys to the recorded input curves
-on joints that carry a foot target. An imported pedal can have a rig driven
+on joints that carry a foot target. The exporter identifies ankle and heel
+targets from the player skeletons and their limb definitions. Hand controls
+keep the seated clips' reference pose. An imported pedal can have a rig driven
 only by its input curves. The mapped offsets are relative to the reference joint
 (StarCitizen.exe 4.10.201.48085, `sub_1429a02b0`). The clamped input default
 (`sub_142888e00`) gives the rest pose, including when the seat is empty. The rig
@@ -562,7 +564,7 @@ tests first; `scviewer-core` mirror; `CACHE_FORMAT_VERSION + 1`):
 2. **`children[].seat`** for an item with `SCItemSeatParams`:
    - `class_tag`, `transition_template`, `control_template`, `seat_type`;
    - `attachment {type, bone, stance}`, `yaw/pitch limits`, `set_limits`, `animation_based_transition`;
-   - `user_scope_context`, `dashboard {adb, scope_context}`, `actor_iks[] {limb, bone, blend_time, align_end_effector}`;
+   - `user_scope_context`, `dashboard {adb, scope_context}`, `actor_iks[] {limb, bone, blend_time, align_end_effector, is_foot}`;
    - `camera` (first view: `{record, config_type, attachment_name, near_plane, enter_exit_camera, blend_time, fov_scale}`);
    - `usable {archetype, validate_exit}`;
    - **`user_fragments[]`**: the player's `SeatState` fragments for this seat, resolved in Rust by the WP-P2 rule through

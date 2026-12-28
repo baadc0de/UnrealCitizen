@@ -430,6 +430,7 @@ void ReadSeatActorIKs(const FReaderObject& Object, FSCSceneInstance& Instance)
         if (float Seconds; IK->TryGetNumberField(TEXT("blend_time"), Seconds) && FMath::IsFinite(Seconds))
             Target.BlendTime = FMath::Max(0.f, Seconds);
         IK->TryGetBoolField(TEXT("align_end_effector"), Target.bAlignEndEffector);
+        IK->TryGetBoolField(TEXT("is_foot"), Target.bFoot);
         Instance.SeatActorIKs.Add(Target);
     }
 }

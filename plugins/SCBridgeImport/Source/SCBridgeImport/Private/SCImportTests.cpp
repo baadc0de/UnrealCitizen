@@ -215,7 +215,7 @@ bool FSCReaderSeats::RunTest(const FString&)
              "exit":{"interior":true,"attachment":{"type":"Host","bone":"sitting"}}}]}},
           {"entity_name":"Unknown","source_transform_basis":"gltf_y_up","seat":{"attachment":{"bone":"unknown"}}},
           {"entity_name":"FixtureDash","source_transform_basis":"gltf_y_up","port_path":["owner","panel"],
-           "actor_iks":[{"limb":"TestLeg","bone":"pedal_socket","blend_time":0.25,"align_end_effector":false}],
+           "actor_iks":[{"limb":"TestLeg","bone":"pedal_socket","blend_time":0.25,"align_end_effector":false,"is_foot":true}],
            "seat_joint_controls":[{"joint":"pedal","variable":"VehiclePower","axis":0,"rotation":true,
              "from_start":0,"from_end":1,"to_start":0,"to_end":-30,"minimum":-1,"maximum":1,
              "default":0,"interpolation":"Linear","time":0.5}]}
@@ -243,6 +243,7 @@ bool FSCReaderSeats::RunTest(const FString&)
     {
         TestEqual(TEXT("Legacy seat target"), SeatIK[0].Bone, FName(TEXT("floor_socket")));
         TestTrue(TEXT("Legacy target aligns the end effector"), SeatIK[0].bAlignEndEffector);
+        TestFalse(TEXT("Legacy target has no foot classification"), SeatIK[0].bFoot);
     }
     const auto& Dash = Scene.Children[3];
     if (TestEqual(TEXT("The dashboard owns a binding"), Dash.SeatActorIKs.Num(), 1))
@@ -250,6 +251,7 @@ bool FSCReaderSeats::RunTest(const FString&)
         TestEqual(TEXT("Dashboard target"), Dash.SeatActorIKs[0].Bone, FName(TEXT("pedal_socket")));
         TestEqual(TEXT("Authored blend time"), Dash.SeatActorIKs[0].BlendTime, 0.25f);
         TestFalse(TEXT("Position-only target"), Dash.SeatActorIKs[0].bAlignEndEffector);
+        TestTrue(TEXT("The dashboard target is a foot"), Dash.SeatActorIKs[0].bFoot);
     }
     if (TestEqual(TEXT("The dashboard owns a pedal curve"), Dash.SeatJointControls.Num(), 1))
     {

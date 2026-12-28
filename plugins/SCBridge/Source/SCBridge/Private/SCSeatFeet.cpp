@@ -212,8 +212,11 @@ void USCRigComponent::SetSeatControlDefaults(TConstArrayView<FSCSeatActorIK> Tar
     const FReferenceSkeleton& Ref = GetSkeletalMeshAsset()->GetRefSkeleton();
     TSet<int32> TargetChain;
     for (const FSCSeatActorIK& Target : Targets)
+    {
+        if (!Target.bFoot) continue;
         for (int32 Joint = Ref.FindBoneIndex(Target.Bone); Joint != INDEX_NONE; Joint = Ref.GetParentIndex(Joint))
             TargetChain.Add(Joint);
+    }
     TMap<int32, FSeatJointOffset> Offsets;
     for (const FSCSeatJointControl& Curve : Curves)
         if (const int32 Joint = Ref.FindBoneIndex(Curve.Joint); TargetChain.Contains(Joint))

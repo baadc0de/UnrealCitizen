@@ -90,34 +90,44 @@ bool FSCSeatFeetTest::RunTest(const FString&)
     auto* DashMesh = NewObject<USkeletalMesh>(Dash);
     FReferenceSkeleton DashRef;
     const FTransform PedalBind(FQuat(FVector::UpVector, 0.25), FVector(30, 0, 0));
+    const FTransform LeverBind(FQuat(FVector::UpVector, 0.4), FVector(20, 10, 0));
+    constexpr int32 Pedal = 1, Lever = 3;
     {
         FReferenceSkeletonModifier Edit(DashRef, nullptr);
-        Edit.Add({TEXT("Pedal"), TEXT("Pedal"), INDEX_NONE}, PedalBind);
-        Edit.Add({TEXT("PedalContact"), TEXT("PedalContact"), 0}, FTransform(FVector(0, 0, 10)));
+        Edit.Add({TEXT("Dashboard"), TEXT("Dashboard"), INDEX_NONE}, FTransform::Identity);
+        Edit.Add({TEXT("Pedal"), TEXT("Pedal"), 0}, PedalBind);
+        Edit.Add({TEXT("PedalContact"), TEXT("PedalContact"), Pedal}, FTransform(FVector(0, 0, 10)));
+        Edit.Add({TEXT("Lever"), TEXT("Lever"), 0}, LeverBind);
+        Edit.Add({TEXT("HandContact"), TEXT("HandContact"), Lever}, FTransform(FVector(0, 0, 10)));
     }
     DashMesh->SetRefSkeleton(DashRef);
     Dash->SetSkeletalMeshAsset(DashMesh);
     FSCSceneInstance DashItem;
-    DashItem.SeatActorIKs.Add({TEXT("TestHeel"), TEXT("PedalContact"), 0.2f, true});
+    DashItem.SeatActorIKs.Add({TEXT("TestHeel"), TEXT("PedalContact"), 0.2f, true, true});
+    DashItem.SeatActorIKs.Add({TEXT("TestArm"), TEXT("HandContact"), 0.2f, true});
     FSCSeatJointControl& Curve = DashItem.SeatJointControls.AddDefaulted_GetRef();
     Curve.Joint = TEXT("Pedal");
     Curve.Variable = TEXT("VehiclePower");
     Curve.bRotation = true;
     Curve.FromStart = Curve.Maximum = 1.f;
     Curve.ToEnd = 30.f;
+    FSCSeatJointControl LeverCurve = Curve;
+    LeverCurve.Joint = TEXT("Lever");
+    DashItem.SeatJointControls.Add(LeverCurve);
     FSCSeatFootMount DashMount;
     DashMount.Bind(DashItem, nullptr, Dash, nullptr);
     const FTransform Rest = FSCWeaponMotion::ToJoint(FTransform(FQuat(FVector::ForwardVector, UE_PI / 6.))) * PedalBind;
     Dash->SetSeatControlDefaults(DashItem.SeatActorIKs, DashItem.SeatJointControls);
     Dash->ResetPose();
-    TestTrue(TEXT("The unoccupied rig begins at the authored pedal angle"), Dash->LocalPose[0].Equals(Rest));
+    TestTrue(TEXT("The unoccupied rig begins at the authored pedal angle"), Dash->LocalPose[Pedal].Equals(Rest));
+    TestTrue(TEXT("The hand lever keeps the clip's reference pose"), Dash->LocalPose[Lever].Equals(LeverBind));
     TArray<FTransform> Rebuilt = DashRef.GetRefBonePose();
     Dash->ApplySeatControlPose(Rebuilt);
-    TestTrue(TEXT("Rebuilding an unoccupied rig keeps the authored pedal angle"), Rebuilt[0].Equals(Rest));
+    TestTrue(TEXT("Rebuilding an unoccupied rig keeps the authored pedal angle"), Rebuilt[Pedal].Equals(Rest));
     const FVector ClipPosition(35, 0, 3);
-    Rebuilt[0].SetTranslation(ClipPosition);
+    Rebuilt[Pedal].SetTranslation(ClipPosition);
     Dash->ApplySeatControlPose(Rebuilt);
-    TestTrue(TEXT("The rotation curve preserves translation supplied by a clip"), Rebuilt[0].GetTranslation().Equals(ClipPosition));
+    TestTrue(TEXT("The rotation curve preserves translation supplied by a clip"), Rebuilt[Pedal].GetTranslation().Equals(ClipPosition));
     auto Input = [&](FVector Axis) {
         Body->LocalPose = Animated;
         Seat.Apply(*Body, Definition, FVector::ForwardVector, Axis, true, 0.2f, 0.2f);
@@ -125,21 +135,22 @@ bool FSCSeatFeetTest::RunTest(const FString&)
     Seat.Begin(TEXT("Fixture"), Mount, DashMount);
     Input(FVector::ZeroVector);
     TestTrue(TEXT("The dashboard takes precedence for the same leg"), Seat.Describe().Contains(TEXT("target=PedalContact")));
-    TestTrue(TEXT("The pedal applies the authored default angle"), Dash->LocalPose[0].Equals(Rest));
+    TestTrue(TEXT("The pedal applies the authored default angle"), Dash->LocalPose[Pedal].Equals(Rest));
     TestTrue(TEXT("The witness measures the pedal at its authored rest angle"),
         Seat.Describe().Contains(TEXT("angle_deg=30.000 rest_angle_deg=30.000 rest_err_deg=0.000")));
     Input(FVector::ForwardVector);
-    TestTrue(TEXT("Full input applies the authored zero angle"), Dash->LocalPose[0].Equals(PedalBind));
+    TestTrue(TEXT("Full input applies the authored zero angle"), Dash->LocalPose[Pedal].Equals(PedalBind));
+    TestTrue(TEXT("Pedal input leaves the hand lever at reference"), Dash->LocalPose[Lever].Equals(LeverBind));
     TestTrue(TEXT("The witness measures the pedal departing from its rest angle"),
         Seat.Describe().Contains(TEXT("rest_angle_deg=30.000 rest_err_deg=30.000")));
-    Rebuilt[0] = Rest;
+    Rebuilt[Pedal] = Rest;
     Dash->ApplySeatControlPose(Rebuilt);
-    TestTrue(TEXT("Rebuilding a seated rig keeps the held input"), Rebuilt[0].Equals(PedalBind));
+    TestTrue(TEXT("Rebuilding a seated rig keeps the held input"), Rebuilt[Pedal].Equals(PedalBind));
     Seat.Clear();
-    TestTrue(TEXT("Clearing the seat returns the pedal to its authored rest angle"), Dash->LocalPose[0].Equals(Rest));
+    TestTrue(TEXT("Clearing the seat returns the pedal to its authored rest angle"), Dash->LocalPose[Pedal].Equals(Rest));
     Seat.Begin(TEXT("Fixture"), Mount, DashMount);
     Input(FVector::ZeroVector);
-    TestTrue(TEXT("A second occupancy uses the same reference pose"), Dash->LocalPose[0].Equals(Rest));
+    TestTrue(TEXT("A second occupancy uses the same reference pose"), Dash->LocalPose[Pedal].Equals(Rest));
     Seat.Clear();
     return true;
 }
