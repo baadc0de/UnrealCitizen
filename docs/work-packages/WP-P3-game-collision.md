@@ -151,7 +151,8 @@ docking collars carry volumes of their own, and the grid reaches as far as they 
 
 **What marks them is a flag, not a name.** The game reads bit `0x40` of a node's compiled flags (u32 at +184 of its NMC
 entry; `StarCitizen.exe` 4.10.201.48085 `sub_146f52f80`, `sub_146f4d620`): the node's box, sphere, cylinder, capsule or
-distance field becomes part of the local grid, follows the part and stops nobody. The text `allow_no_collide` does not
+distance field becomes part of the local grid, follows the part and stops nobody. Where the file has a trimesh beside the
+distance field, we use the trimesh. The text `allow_no_collide` does not
 occur in the client. `physics_class.rs` gives the class `grid_volume` by that flag. Survey of all ship and vehicle geometry
 of 4.10.2: 165 colliders on flagged nodes (78 boxes, 4 capsules, 83 trimeshes; 79 of the trimeshes have no surface on any
 triangle). The earlier rule went by the names `physicsgrid_allow_no_collide*` / `localgrid_allow_no_collide*` and missed 90
@@ -163,7 +164,8 @@ no obstacle and no part of the grid.
 **In Unreal.** The importer keeps each `grid_volume` collider with the rig joint (or the anchor) of its part, in that
 frame: `ASCVehicle::GridVolumes`, saved with a prepared level, nothing computed at load. `ASCVehicle::IsInPhysicsGrid` asks
 the static volume and every one of these in its current pose, so walking, the spawn checks, the cargo's routes and the
-garage's "aboard" agree. Log: `PHYSICS_GRID triangles= part_volumes= hull_colliders=`.
+garage's "aboard" agree. A volume whose part is gone, or whose joint has no pose or no size, does not count. In the garage the
+ship (or hangar floor) that the player stands on decides first, the volumes only when he stands on neither. Log: `PHYSICS_GRID triangles= part_volumes= hull_colliders=`.
 
 **What it changed** (first person in the viewer, ship coordinates in cm, the same steps on both builds):
 

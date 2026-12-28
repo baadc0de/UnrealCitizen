@@ -154,6 +154,21 @@ bool FSCGamePhysicsGridVolumes::RunTest(const FString&)
     TestTrue(TEXT("Lowered, with the ship's own volume: in the shaft"), Inside(FVector(50, -30, 1)));
     TestTrue(TEXT("Lowered, with the ship's own volume: on the platform"), Inside(FVector(50, -30, -399)));
     TestFalse(TEXT("Between the two"), Ship->IsInPhysicsGrid(Ship->GetActorTransform().TransformPosition(FVector(50, -30, -100))));
+    // A volume whose place cannot be told does not count, wherever the player is.
+    Ship->PhysicsGridTriangles.Reset();
+    const auto Nowhere = [&Inside] { return !Inside(FVector(50, -30, -399)) && !Inside(FVector(50, -30, 1)) && !Inside(FVector(0, 0, -400)); };
+    const FName Joint = Volume.Joint;
+    Volume.Joint = TEXT("NoSuchJoint");
+    TestTrue(TEXT("A joint that the rig does not have"), Nowhere());
+    Volume.Joint = Joint;
+    Rig->LocalPose.Last().SetScale3D(FVector::ZeroVector);
+    Rig->RefreshBoneTransforms();
+    TestTrue(TEXT("A joint scaled to nothing"), Nowhere());
+    Rig->LocalPose.Last().SetScale3D(FVector::OneVector);
+    Rig->RefreshBoneTransforms();
+    TestTrue(TEXT("The joint back in place"), Inside(FVector(50, -30, -399)));
+    Rig->DestroyComponent();
+    TestTrue(TEXT("A part that is gone"), Nowhere());
     World->DestroyWorld(false);
     return true;
 }

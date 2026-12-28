@@ -1170,13 +1170,26 @@ bool CrossesVolume(const TArray<FVector>& Triangles, const FBox& Bounds, const F
     }
     return false;
 }
+/** Where a part's volume stands now. False when that cannot be told: the part is gone, its joint has no pose, or it is scaled to nothing. */
+bool VolumeFrame(const FSCGridVolume& Volume, FTransform& Out)
+{
+    const USceneComponent* Part = Volume.Part;
+    if (!IsValid(Part)) return false;
+    if (!Volume.Joint.IsNone())
+    {
+        const auto* Skinned = Cast<USkinnedMeshComponent>(Part);
+        if (!Skinned || !Skinned->GetComponentSpaceTransforms().IsValidIndex(Skinned->GetBoneIndex(Volume.Joint))) return false;
+    }
+    Out = Part->GetSocketTransform(Volume.Joint);
+    return Out.GetScale3D().GetAbsMin() > UE_KINDA_SMALL_NUMBER;
+}
 }
 bool ASCVehicle::IsInPhysicsGrid(const FVector& World) const
 {
     if (IsInVolume(PhysicsGridTriangles, PhysicsGridShapeEnds, PhysicsGridBounds, GetActorTransform().InverseTransformPosition(World))) return true;
+    FTransform Part;
     for (const FSCGridVolume& Volume : GridVolumes)
-        if (Volume.Part && IsInVolume(Volume.Triangles, {}, Volume.Bounds, Volume.Part->GetSocketTransform(Volume.Joint).InverseTransformPosition(World)))
-            return true;
+        if (VolumeFrame(Volume, Part) && IsInVolume(Volume.Triangles, {}, Volume.Bounds, Part.InverseTransformPosition(World))) return true;
     return false;
 }
 bool ASCVehicle::IsInPhysicsGrid(const FVector& Bottom, const FVector& Top) const
@@ -1184,12 +1197,10 @@ bool ASCVehicle::IsInPhysicsGrid(const FVector& Bottom, const FVector& Top) cons
     if (IsInPhysicsGrid(Bottom)) return true;
     const FTransform& Actor = GetActorTransform();
     if (CrossesVolume(PhysicsGridTriangles, PhysicsGridBounds, Actor.InverseTransformPosition(Bottom), Actor.InverseTransformPosition(Top))) return true;
+    FTransform Part;
     for (const FSCGridVolume& Volume : GridVolumes)
-    {
-        const FTransform Part = Volume.Part ? Volume.Part->GetSocketTransform(Volume.Joint) : FTransform::Identity;
-        if (Volume.Part && CrossesVolume(Volume.Triangles, Volume.Bounds, Part.InverseTransformPosition(Bottom), Part.InverseTransformPosition(Top)))
+        if (VolumeFrame(Volume, Part) && CrossesVolume(Volume.Triangles, Volume.Bounds, Part.InverseTransformPosition(Bottom), Part.InverseTransformPosition(Top)))
             return true;
-    }
     return false;
 }
 
