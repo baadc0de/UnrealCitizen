@@ -109,8 +109,8 @@ bool FSCSeatStandingPlaceTest::RunTest(const FString&)
         World->DestroyWorld(false);
     };
     AActor* Owner = World->SpawnActor<AActor>();
-    auto Block = [&](FVector Lo, FVector Hi) {
-        auto* Box = NewObject<UBoxComponent>(Owner);
+    auto Block = [&](FVector Lo, FVector Hi, AActor* Blocker = nullptr) {
+        auto* Box = NewObject<UBoxComponent>(Blocker ? Blocker : Owner);
         Box->SetBoxExtent((Hi - Lo) / 2);
         Box->SetCollisionProfileName(TEXT("BlockAll"));
         Box->SetWorldLocation((Lo + Hi) / 2);
@@ -136,6 +136,17 @@ bool FSCSeatStandingPlaceTest::RunTest(const FString&)
     Ceiling->DestroyComponent();
     Block(FVector(320, -100, 0), FVector(340, 100, 300));
     TestFalse(TEXT("in a wall"), Place(-21, 330).IsSet());
+
+    const FVector Rim(30, 250, 90), Approach(120, 250, 90);
+    Block(FVector(0, 200, 0), FVector(18, 300, 300));
+    auto ExitAtRim = [&] {
+        return FSCSeatRuntime::ExitStandingPlace(*World, Capsule, FCollisionQueryParams::DefaultQueryParam,
+            *Owner, Rim, Approach, 45.f, .7f);
+    };
+    const TOptional<FVector> AtRim = ExitAtRim();
+    TestTrue(TEXT("exit clears a fixed ship rim toward the approach"), AtRim && AtRim->Equals(FVector(64, 250, 90)));
+    Block(FVector(25, 245, 0), FVector(35, 255, 180), World->SpawnActor<AActor>());
+    TestFalse(TEXT("a separate blocking box refuses the exit"), ExitAtRim().IsSet());
     return true;
 }
 

@@ -50,6 +50,8 @@ public:
      *  rules find an exit's floor in the same span: crates/uc-rules/src/walk/start.rs, `support_at`.) */
     static TOptional<FVector> StandingPlace(const UWorld& World, const FCollisionShape& Capsule, const FCollisionQueryParams& Params, FVector Centre, float Step,
         float WalkableZ);
+    static TOptional<FVector> ExitStandingPlace(const UWorld& World, const FCollisionShape& Capsule, const FCollisionQueryParams& Params,
+        const AActor& Ship, FVector Centre, FVector Approach, float Step, float WalkableZ);
     static bool StandingClear(const ASCFirstPersonCharacter& Character, FVector Centre);
 
 private:
@@ -104,7 +106,7 @@ private:
     FSCPlayerClipMap Clips;
     FTransform BodyInActor = FTransform::Identity;
     FTransform StartInShip = FTransform::Identity, ExitInShip = FTransform::Identity;
-    double ExitRise = 0; // cm that the exit's end is lifted to stand on its floor, spread over the motion
+    FVector ExitAdjustment = FVector::ZeroVector; // ship-local adjustment spread over the exit motion
     EPhase Phase = EPhase::Walk;
     int32 Active = INDEX_NONE;
     FName ActionState;

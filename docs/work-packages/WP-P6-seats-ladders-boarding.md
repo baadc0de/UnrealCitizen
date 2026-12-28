@@ -107,6 +107,10 @@ A route still needs a playable seated body pose (a body Idle or, for a look-only
 An item of type `TurretBase` or `UtilityTurret` with an authored seat and no flight capability is a Crew seat.
 It boards and leaves through its seat access and attachment. The seat grant carries no flight control.
 
+When the exit's capsule clips the ship's rim, the viewer can move the endpoint up to one capsule diameter toward the
+standing approach. The line from the exit centre to that spot must be clear. A separate blocking object still keeps
+the player seated.
+
 For a viewer check, launch with RPC and a named log, then run `viewer/scripts/rpc/seat-roundtrip.ps1 -Log <log>
 -Route <entrance> -Role <driver|crew> -Shots`. The script approaches the exported interaction point, presses E,
 checks the attachment and returns to a standing floor. `sc.FP.Look` sets the seated view within the seat's limits

@@ -8,6 +8,7 @@
 #include "SCVehicle.h"
 #include "SCViewerSubsystem.h"
 #include "Components/CapsuleComponent.h"
+#include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Controller.h"
@@ -692,10 +693,17 @@ void FSCSeatRuntime::StartExit(ASCFirstPersonCharacter& Character, const FRoute&
     const UCapsuleComponent* Capsule = Character.GetCapsuleComponent();
     FCollisionQueryParams Params(SCENE_QUERY_STAT(SCSeatExit), false, &Character);
     Character.AddGridIgnores(Params, End, Capsule->GetScaledCapsuleHalfHeight());
-    const TOptional<FVector> Place = StandingPlace(*Character.GetWorld(), Capsule->GetCollisionShape(), Params, End,
-        Character.GetCharacterMovement()->MaxStepHeight, Character.GetCharacterMovement()->GetWalkableFloorZ());
-    ExitRise = Place ? Place->Z - End.Z : 0;
-    if (!Place) ReturnToSeat(Character, Route);
+    const FTransform Ship = Host->GetActorTransform();
+    const TOptional<FVector> Place = ExitStandingPlace(*Character.GetWorld(), Capsule->GetCollisionShape(), Params, *Host,
+        End, Ship.TransformPosition(StartInShip.GetLocation()), Character.GetCharacterMovement()->MaxStepHeight,
+        Character.GetCharacterMovement()->GetWalkableFloorZ());
+    ExitAdjustment = Place ? Ship.InverseTransformVector(*Place - End) : FVector::ZeroVector;
+    if (!Place)
+    {
+        UE_LOG(LogSCSeat, Display, TEXT("SEAT_EXIT_ENDPOINT route=%s relative=%s"),
+            *Route.Entrance.Name, *Ship.InverseTransformPosition(End).ToCompactString());
+        ReturnToSeat(Character, Route);
+    }
 }
 
 TOptional<FVector> FSCSeatRuntime::StandingPlace(const UWorld& World, const FCollisionShape& Capsule, const FCollisionQueryParams& Params, FVector Centre,
@@ -713,6 +721,32 @@ TOptional<FVector> FSCSeatRuntime::StandingPlace(const UWorld& World, const FCol
         return {};
     const FVector Place = Floor.Location + ToEnd + FVector(0, 0, UCharacterMovementComponent::MIN_FLOOR_DIST);
     return Clear(Place) ? TOptional<FVector>(Place) : TOptional<FVector>();
+}
+
+TOptional<FVector> FSCSeatRuntime::ExitStandingPlace(const UWorld& World, const FCollisionShape& Capsule,
+    const FCollisionQueryParams& Params, const AActor& Ship, FVector Centre, FVector Approach, float Step, float WalkableZ)
+{
+    if (const TOptional<FVector> Place = StandingPlace(World, Capsule, Params, Centre, Step, WalkableZ)) return Place;
+    // The animation's end can be beside a ship rim with room for the body, but not the walking capsule.
+    // Use the entry side when the capsule only overlaps this ship. A blocking object of its own still refuses the exit.
+    TArray<FOverlapResult> Overlaps;
+    if (!World.OverlapMultiByChannel(Overlaps, Centre, FQuat::Identity, ECC_Pawn, Capsule, Params) ||
+        Overlaps.ContainsByPredicate([&](const FOverlapResult& Overlap) {
+            return Overlap.bBlockingHit && Overlap.GetActor() != &Ship;
+        }))
+        return {};
+
+    const FVector Towards = (Approach - Centre).GetSafeNormal2D();
+    const double Distance = FVector::Dist2D(Approach, Centre), Radius = Capsule.GetCapsuleRadius();
+    for (double Offset : {Radius, 2.0 * Radius})
+    {
+        const FVector Candidate = Centre + Towards * FMath::Min(Offset, Distance);
+        FHitResult Hit;
+        if (!World.LineTraceSingleByChannel(Hit, Centre, Candidate, ECC_Pawn, Params))
+            if (const TOptional<FVector> Place = StandingPlace(World, Capsule, Params, Candidate, Step, WalkableZ))
+                return Place;
+    }
+    return {};
 }
 
 void FSCSeatRuntime::FinishExit(ASCFirstPersonCharacter& Character, const FRoute& Route)
@@ -1010,7 +1044,7 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
     if (Phase == EPhase::Exit)
     {
         Frame = Motion(Character, Sample) * ExitInShip * Host->GetActorTransform();
-        Frame.AddToTranslation(FVector(0, 0, ExitRise * Sample / Clip->Duration));
+        Frame.AddToTranslation(Host->GetActorTransform().TransformVector(ExitAdjustment) * (Sample / Clip->Duration));
     }
     Character.SetActorTransform(Frame, false, nullptr, ETeleportType::TeleportPhysics);
     ApplyLook(Character, FVector2D::ZeroVector);
