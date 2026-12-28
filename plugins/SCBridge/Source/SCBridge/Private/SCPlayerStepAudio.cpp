@@ -25,19 +25,19 @@ TAutoConsoleVariable<float> CVarFootstepListenerDistance(TEXT("sc.Footsteps.List
 struct FFootstepProfile
 {
     bool bActive = false;
-    int32 Frames = 0, Culled = 0, Traces = 0;
+    int32 MovingFrames = 0, Culled = 0, Traces = 0;
     uint64 Cycles = 0;
 };
 FFootstepProfile FootstepProfile;
-FAutoConsoleCommandWithArgs GFootstepProfile(TEXT("sc.Footsteps.Profile"), TEXT("Measure StepSounds on the game thread. start | stop"),
-    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) {
+FAutoConsoleCommandWithWorldAndArgs GFootstepProfile(TEXT("sc.Footsteps.Profile"), TEXT("Measure StepSounds on the game thread. start | stop"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld*) {
         if (Args.Contains(TEXT("start"))) FootstepProfile = {true};
         else if (Args.Contains(TEXT("stop")) && FootstepProfile.bActive)
         {
             const auto& P = FootstepProfile;
             const double Us = 1.e6 * FPlatformTime::ToSeconds64(P.Cycles);
             UE_LOGF(LogSCFootsteps, Display, "FOOTSTEP_PROFILE frames=%d culled=%d traces=%d total_us=%.2f mean_us=%.3f",
-                P.Frames, P.Culled, P.Traces, Us, Us / FMath::Max(1, P.Frames));
+                P.MovingFrames, P.Culled, P.Traces, Us, Us / FMath::Max(1, P.MovingFrames));
             FootstepProfile.bActive = false;
         }
     }));
@@ -83,12 +83,13 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
 {
     const bool bProfile = FootstepProfile.bActive;
     const uint64 Start = bProfile ? FPlatformTime::Cycles64() : 0;
+    bool bMoving = false;
     ON_SCOPE_EXIT
     {
-        if (bProfile)
+        if (bProfile && bMoving)
         {
             FootstepProfile.Cycles += FPlatformTime::Cycles64() - Start;
-            ++FootstepProfile.Frames;
+            ++FootstepProfile.MovingFrames;
         }
     };
     const FSCFootstepDefinition& D = Data->Footsteps;
@@ -126,6 +127,7 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
             }
         return;
     }
+    bMoving = true;
 
     USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this);
     const float DistanceOverride = CVarFootstepListenerDistance.GetValueOnGameThread();
