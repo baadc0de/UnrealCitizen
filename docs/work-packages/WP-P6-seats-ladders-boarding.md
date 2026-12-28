@@ -95,8 +95,10 @@ deployed the seat first retracts it again.
 A linked gateway's opening dependency marks which direction makes its open task an entrance prerequisite:
 `Enter`, `Exit` or `Always` (`StarCitizen.exe` 4.10.201.48085, `sub_1458c2940`). The viewer waits for the
 authored opening delays and open animations before traversal in either direction, including for `Never`. It closes
-behind the player according to the authored close delays and ignore-close flags. Synchronized gateways, one-way
-sequencers and non-`Never` closing dependencies are refused with the entrance, gateway and sequence fields in the log.
+behind the player according to the authored close delays and ignore-close flags. In the client's task graph,
+synchronization limits the opening prerequisite to entry and a one-way sequencer drops the prerequisite that orders
+closing after traversal. The viewer reports those flags and non-`Never` closing dependencies by entrance and gateway
+when it refuses their routes.
 
 When Idle is authored only for the look layer, the viewer holds the final body pose of its Select clip. This applies to
 the Super Hornet Mk II's distinct pilot and co-pilot fragments and to seats sharing the turret control animation set.
@@ -114,8 +116,9 @@ the capsule into the ship and the approach still has room (the Vulture's side do
 
 For a viewer check, launch with RPC and a named log, then run `viewer/scripts/rpc/seat-roundtrip.ps1 -Log <log>
 -Route <entrance> -Role <driver|crew> -Shots`. The script approaches the exported interaction point, presses E,
-checks the attachment and returns to a standing floor. `sc.FP.Look` sets the seated view within the seat's limits
-for the cockpit capture; the body captures use the third-person view.
+checks the attachment and returns to a standing floor. Use `-FromCurrentPlace` to start on a known standing spot in a
+tight cabin. `sc.FP.Look` sets the seated view within the seat's limits for the cockpit capture. The body captures
+use the third-person view.
 
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point

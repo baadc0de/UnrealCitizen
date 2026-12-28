@@ -7,6 +7,7 @@ param(
     [int]$Port = 8785,
     [switch]$Shots,
     [double]$ViewYaw = 0,
+    [switch]$FromCurrentPlace,
     [double[]]$ApproachOffset
 )
 
@@ -37,10 +38,20 @@ function Shot([string]$Name) {
 }
 
 $pattern = 'SEAT_POINT route=' + [regex]::Escape($Route) + ' port=.* relative=V\((?<position>[^)]*)\) label="(?<label>.*)"'
-$seatPoints = @(Select-String -LiteralPath $Log -Pattern 'SEAT_POINT ')
-$row = $seatPoints.Line | Select-String -Pattern $pattern | Select-Object -Last 1
-if (!$row) { throw "No ready route $Route in $Log" }
-$match = $row.Matches[0]
+$summary = Select-String -LiteralPath $Log -Pattern 'SEAT_ROUTES ready=(\d+)' | Select-Object -Last 1
+if (!$summary) { throw "No seat routes in $Log" }
+$seatPoints = @(Select-String -LiteralPath $Log -Pattern 'SEAT_POINT ' | Where-Object { $_.LineNumber -lt $summary.LineNumber } |
+    Select-Object -Last ([int]$summary.Matches[0].Groups[1].Value))
+$routeIndex = -1
+for ($i = 0; $i -lt $seatPoints.Count; $i++) {
+    $candidate = [regex]::Match($seatPoints[$i].Line, $pattern)
+    if ($candidate.Success) {
+        $routeIndex = $i
+        $match = $candidate
+        break
+    }
+}
+if ($routeIndex -lt 0) { throw "No ready route $Route in $Log" }
 $point = @(0.0, 0.0, 0.0)
 foreach ($coord in [regex]::Matches($match.Groups['position'].Value, '([XYZ])=([-0-9.]+)')) {
     $point['XYZ'.IndexOf($coord.Groups[1].Value)] = [double]::Parse($coord.Groups[2].Value, [cultureinfo]::InvariantCulture)
@@ -49,12 +60,14 @@ $label = $match.Groups['label'].Value
 if (!$label) { throw "No display label for $Route" }
 
 $approaches = @()
-if ($ApproachOffset) {
+if ($FromCurrentPlace) {
+    $approaches += ,@(0, 0, 0)
+} elseif ($ApproachOffset) {
     if ($ApproachOffset.Count -ne 3) { throw 'ApproachOffset must be X, Y, Z in cm' }
     $approaches += ,$ApproachOffset
 } else {
-    foreach ($height in -75, -15) {
-        foreach ($distance in 100, 65, 135) {
+    foreach ($height in -75, -15, -145) {
+        foreach ($distance in 100, 65, 135, 40) {
             for ($i = 0; $i -lt 8; $i++) {
                 $heading = $i * [math]::PI / 4
                 $approaches += ,@(($distance * [math]::Cos($heading)), ($distance * [math]::Sin($heading)), $height)
@@ -67,10 +80,12 @@ $aim = Triplet $point
 $ready = $false
 foreach ($offset in $approaches) {
     $position = Triplet @(($point[0] + $offset[0]), ($point[1] + $offset[1]), ($point[2] + $offset[2]))
-    if (-not ((C "sc.FP.Teleport $position") -match 'FP_CMD teleport ok=1')) { continue }
+    if (!$FromCurrentPlace -and -not ((C "sc.FP.Teleport $position") -match 'FP_CMD teleport ok=1')) { continue }
     [void](C "sc.FP.AimAt $aim")
     Start-Sleep -Milliseconds 160
     $prompt = C 'sc.FP.Prompt'
+    $offered = [regex]::Match(($prompt -join ' '), 'key="seat:([0-9:]+)"')
+    if ($routeIndex.ToString() -notin ($offered.Groups[1].Value -split ':')) { continue }
     $escaped = [regex]::Escape($label)
     if (-not ($prompt -match ('FP_PROMPT_NOW.*' + $escaped))) { continue }
     $selected = 'FP_PROMPT_NOW.*>' + $escaped + '(?:, |\])'
@@ -80,13 +95,17 @@ foreach ($offset in $approaches) {
         $prompt = C 'sc.FP.Prompt'
     }
     if ($prompt -match $selected) {
-        "$Route approach $position"
         $prompt
         $ready = $true
         break
     }
 }
 if (!$ready) { throw "No approach reaches $label at $aim" }
+$approach = C 'sc.FP.Where'
+$standing = [regex]::Match(($approach -join ' '), 'floor=1 crouched=0 noclip=0 stuck=0 recover=(\d+)')
+if (!$standing.Success) { throw "$Route needs a clear standing approach" }
+$recoveries = $standing.Groups[1].Value
+$approach
 
 $logStart = @(Get-Content -LiteralPath $Log).Count
 C 'sc.FP.Interact'
@@ -118,7 +137,9 @@ do {
     Start-Sleep -Milliseconds 250
 } while ((Get-Date) -lt $deadline)
 $where
-if (-not ($where -match 'floor=1.*noclip=0 stuck=0 recover=0')) { throw "$Route did not return to a standing floor" }
+if (-not ($where -match "floor=1 crouched=0 noclip=0 stuck=0 recover=$recoveries$")) {
+    throw "$Route did not return to a standing floor without a recovery"
+}
 $events = Get-Content -LiteralPath $Log | Select-Object -Skip $logStart
 $attachment = $events | Select-String ('SEAT_ATTACH route=' + [regex]::Escape($Route) + ' err_cm=([0-9.]+)') | Select-Object -Last 1
 if (!$attachment -or [double]::Parse($attachment.Matches[0].Groups[1].Value, [cultureinfo]::InvariantCulture) -ge 2) {
