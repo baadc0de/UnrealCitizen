@@ -266,6 +266,8 @@ bool FSCPreparedFootstepSurfaces::RunTest(const FString&)
         World->DestroyWorld(false);
         ResetLoaders(Package);
         if (Loaded) ResetLoaders(Loaded);
+        // The editor starts a loaded level's subsystems: stop them here, not in the next garbage collection of another test.
+        if (UWorld* Read = Loaded ? UWorld::FindWorldInPackage(Loaded) : nullptr; Read && Read->IsInitialized()) Read->CleanupWorld();
         IFileManager::Get().Delete(*File, false, true, true);
     };
 
