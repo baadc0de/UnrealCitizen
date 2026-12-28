@@ -2072,10 +2072,10 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         {
             if (!P.Ladder.IsSet() || P.Parent.ParentEntityId.IsEmpty()) continue;
             FEntity* Rider = ById.Find(P.EntityId);
-            FEntity* Parent = ById.Find(P.Parent.ParentEntityId);
-            if (!Rider || !Rider->Anchor || !Parent || Rider == Parent) continue;
+            FEntity* Carrier = ById.Find(P.Parent.ParentEntityId);
+            if (!Rider || !Rider->Anchor || !Carrier || Rider == Carrier) continue;
             bool bAtHelper = false;
-            USceneComponent* Frame = ResolveHelper(Parent, P.EntityId, P.Parent.ParentEntityId, P.Parent.AttachmentTarget, bAtHelper);
+            USceneComponent* Frame = ResolveHelper(Carrier, P.EntityId, P.Parent.ParentEntityId, P.Parent.AttachmentTarget, bAtHelper);
             if (Frame && Frame != Rider->Anchor && !Frame->IsAttachedTo(Rider->Anchor))
                 Rider->Anchor->AttachToComponent(Frame, FAttachmentTransformRules::KeepWorldTransform);
         }
