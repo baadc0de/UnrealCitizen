@@ -685,20 +685,22 @@ bool ASCFirstPersonCharacter::Interact()
         }
         return Vehicle->PressFloorPanel(AimedFloorPanel, AimedFloorOption) > 0;
     }
-    if (const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this))
-    {
-        const FName Interaction = Vehicle->LiftPanelPressInteraction(*Panel);
-        if (Interaction.IsNone())
+    auto Press = [this](const ASCVehicle::FLiftPanel& Panel) {
+        const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(Panel); // the prompt lists them in this order
+        if (!Offers.IsValidIndex(Prompt.Selected))
         {
             UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s option=none handled=0 (a floor-select panel: the crosshair is off its face's rows)"),
-                   *Panel->EntityId);
+                   *Panel.EntityId);
             return false;
         }
-        const int32 Handled = Vehicle->SendInteractionIn(Panel->Interior, Panel->EntityId, Interaction);
-        UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s label=\"%s\" interaction=\"%s\" handled=%d"), *Panel->EntityId, *Panel->Label,
-               *Interaction.ToString(), Handled);
+        const FName Interaction = Offers[Prompt.Selected].Name;
+        const FString Refusal = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Interaction); // greyed in the prompt
+        const int32 Handled = Refusal.IsEmpty() ? Vehicle->SendInteractionIn(Panel.Interior, Panel.EntityId, Interaction) : 0;
+        UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s label=\"%s\" interaction=\"%s\" handled=%d refused=\"%s\""), *Panel.EntityId, *Panel.Label,
+               *Interaction.ToString(), Handled, *Refusal);
         return Handled > 0;
-    }
+    };
+    if (const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this)) return Press(*Panel);
     if (Seats && Seats->Interact(*this)) return true;
     if (Ladder && Ladder->Interact(*this)) return true;
     // WP-I1-4, WP-P6-4: a usable (a bed, a sofa) offers the interactions that start a use; the wheel picked one.
@@ -735,7 +737,8 @@ bool ASCFirstPersonCharacter::FocusedPanel(FString& EntityId, FName& Choice) con
     const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this);
     if (!Panel || Panel->Choices.IsEmpty()) return false;
     EntityId = Panel->EntityId;
-    Choice = Vehicle->LiftPanelPressInteraction(*Panel);
+    const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(*Panel);
+    Choice = Offers.IsValidIndex(Prompt.Selected) ? Offers[Prompt.Selected].Name : NAME_None;
     return true;
 }
 void ASCFirstPersonCharacter::EndPlay(const EEndPlayReason::Type Reason)
@@ -1102,19 +1105,27 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
         const FSCFloorPanel& Panel = Vehicle->FloorPanels[AimedFloorPanel];
         if (!Panel.Layout.Options.IsValidIndex(AimedFloorOption)) return P; // on the face, off its rows: E does nothing
         P.Key = FString::Printf(TEXT("panel:%s:%d"), *Panel.EntityId, AimedFloorOption);
-        Add(Panel.Layout.Options[AimedFloorOption].Label);
+        const FSCFloorPanelOption& Option = Panel.Layout.Options[AimedFloorOption];
+        const FString Why = Panel.Kind == ESCPanelKind::Buttons ? FString() : Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Option.Interaction);
+        Add(Option.Label, Why.IsEmpty(), Why);
         FVector Row;
         Pin(Vehicle->FloorPanelWorldPoint(AimedFloorPanel, AimedFloorOption, Row) ? Row : AimPoint(InteractReach));
         return P;
     }
+    auto Offer = [&](const ASCVehicle::FLiftPanel& Panel, const FString& Key, const FVector& Where) {
+        const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(Panel);
+        if (Offers.IsEmpty()) return;
+        P.Key = TEXT("lift:") + Key;
+        for (const FSCPointInteraction& C : Offers)
+        {
+            const FString Why = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, C.Name);
+            Add(C.DisplayName.IsEmpty() ? C.Name.ToString() : C.DisplayName, Why.IsEmpty(), Why);
+        }
+        Pin(Where);
+    };
     if (const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(Eye, View, InteractReach, this))
     {
-        const FName Interaction = Vehicle->LiftPanelPressInteraction(*Panel);
-        const FSCPointInteraction* C = Panel->Choices.FindByPredicate([&](const FSCPointInteraction& X) { return X.Name == Interaction; });
-        if (!C) return P;
-        P.Key = TEXT("lift:") + Panel->EntityId;
-        Add(C->DisplayName.IsEmpty() ? C->Name.ToString() : C->DisplayName);
-        Pin(AimPoint(InteractReach));
+        Offer(*Panel, Panel->EntityId, AimPoint(InteractReach));
         return P;
     }
     if (Seats)

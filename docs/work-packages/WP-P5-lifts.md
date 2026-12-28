@@ -499,9 +499,8 @@ typed calls), `OnCalled` (now `OnRequested`), `OnArrived`, `OnDeparted` and the 
 
 ## 8. Later slices
 
-- **P5-2 family sweep.** The 600i and 890J (`ORIG_890J_Lift_Platform_1`), Reclaimer and Corsair with the same code.
-  Waypoint and teleport nodes (`Elevator_Waypoint`, `ElevatorBase_TeleportNode`, `TeleportTimeScale`).
-  `Request descent from N`. Landing door `Open` → `ElevatorArrived`.
+- **P5-2 the other ships' lifts.** Done, see "Result (P5-2)": the 600i, Reclaimer, Corsair, RAFT and Starlancer. The 890
+  Jump's carriages belong to the transit system (P5-4).
 - **P5-3 hangar platforms.**
   - `LoadingPlatformManager` linkage (gate/pad order, light state in transit);
   - per-instance `DoorAnimationSpeed`;
@@ -536,8 +535,12 @@ typed calls), `OnCalled` (now `OnRequested`), `OnArrived`, `OnDeparted` and the 
 
 ## 10. Open questions
 
-1. **Speed profile.** Constant acceleration over `EasingDistance`, or a smooth ease? Needs a timed in-game capture of
-   the C2 hold → top ride (prediction: 4.96 s door-closed to arrival).
+1. **Speed profile.** Answered (`StarCitizen.exe` 4.10.201.48085, sub_143e5cfa0, sub_143e68b30, sub_143e76860): the speed
+   follows the way, not the time. With e = max(`EasingDistance`, 0.1 m) limited to the leg, the carriage moves at
+   0.01 + min(way / e, 1) · (`MaxSpeed` − 0.01) (as fractions of the leg per second) and the same mirrored before the last
+   stop; nodes in between are passed at full speed. The start is therefore slower than our constant acceleration: the
+   Reclaimer's 13.26 m take about 10.7 s in the game and 6.7 s here. Ours is not changed yet: the rules (`uc-rules`,
+   `lift.rs`) move the canonical carriage by the same profile, so the change has its own card.
 2. **Handshake and dwell.** Do the C2 doors close on their own after `OpenWaitTime`, or stay open until the next
    request? What do `QueueWaitTime` and `IdlingPeriod` do exactly? Needs a capture.
 3. **`timingInTransit` / `accessibleTimingInTransit` 0.5:** seconds or a fraction of the leg? When does the game open
@@ -847,11 +850,9 @@ Lows (open):
 
 ### Not covered
 
-- Hangar platforms, transit gateways (exported, not used by the viewer), the P5-2 lifts (600i, 890J, waypoint and
-  teleport nodes, `Request descent from N`, `ElevatorArrived`), audio and effect tags (`OnPhase` fires, nothing listens).
-- The Q1–Q3 readings (profile shape, dwell and batching, `timingInTransit`) are unverified against the game.
-- The ground call button has no geometry: it is pressed with `sc.Lift.Send` until WP-I1 makes helper-only panels
-  pressable (its `helper_transform` is exported).
+- Hangar platforms, transit gateways (exported, not used by the viewer), a call button's lit state (`ElevatorArrived`).
+- The Q2 and Q3 readings (dwell and batching, `timingInTransit`) are unverified against the game.
+- The ground call button has no geometry: it was pressed with `sc.Lift.Send` only, and still is after P5-2 ("Not covered").
 - A request made during a leg is served after the leg: the carriage does not stop at a requested stop it passes.
 - Cooked builds (R7): the ship cook bakes rigs and clears the clip catalogue, and the lift is runtime state, so a cooked
   C2 has a static lift (review, not fixed).
@@ -1083,3 +1084,95 @@ lists the slab, not the ground the leg ends on, a wall outside the path or the c
 
 Open: the carriage's physics grid volume itself is not loaded (the box of its colliders stands in); walking on the carriage
 during a leg near an ignored collider can put the capsule into it (it is pushed out when the leg ends).
+
+
+## Result (P5-2)
+
+Branch `wp/P5-2-lift-family`, StarBreaker `scviewer/shaft-doors`, cache format 58. The lifts of the other ships can be
+called and ridden: those of the Corsair, the
+Reclaimer, the 600i (two), the RAFT and the Starlancer. The six ships (with the C2) are all that place this kind of lift
+(`SCItemElevatorPathNode` in a container below `ObjectContainers/Ships`, 4.10.2); the 890 Jump, Polaris and others move
+people with the transit system (P5-4). No container places a way point or a teleport node; the viewer warns should one come.
+
+### What was missing: the shaft's door
+
+Where a lift leaves the hull, the container has a door entity with collision proxies and no mesh, which the exporter
+dropped as invisible. The panels send it `Open`, the carriage's `Arrived at <N>` sends `Close`, and its **class** passes both
+on to a door of the hull: `SEntityTraversingTreeParams` goes from the vehicle to an item port and links `OpenTrigger` →
+`Open`, `CloseTrigger` → `Close`. Without it the lift stood before a closed hull door for good.
+
+| Ship | Shaft door → port of the hull's door |
+|---|---|
+| Corsair | `…_Elevator_Shaft_Int` → `hardpoint_elevator_door_ext_lower`; `…_Shaft_Int_Roof` → `hardpoint_elevator_door_ext_upper` |
+| Reclaimer | → `hardpoint_door_cargo` |
+| Starlancer | → `hardpoint_door_elevator` |
+
+The C2's, the 600i's and the RAFT's lifts have none: their hull doors are placed in the container, with a mesh, and the
+panels open them directly. No door with a mesh that a lift's links open passes it on to another one, in any of the six
+ships. (The 600i's `Door_Ship_Exterior_ORIG_600i_Droplift` does, to `hardpoint_droplift_door`, but it is an item of the hull,
+the vehicle platform of its exploration module, and no lift's: no panel or carriage of the two lifts names it.)
+
+- **Exporter** (contract "Interaction wiring, entities and lifts"): `interaction_graph::traversal_links` reads a class's tree;
+  a door's links that go vehicle → port become `item_port_links`; a door without a mesh that some interaction reaches is an
+  `entities[]` record of kind `door`.
+- **Viewer:** such an entity stands for the hull's door at its port (`LIFT_SHAFT_DOOR`): it is a gateway door of the lift, its
+  `Open` opens the hull's door, and the lift waits for it.
+
+About 20 door classes link to vehicle ports this way. Switches do it too, but in the placed entity and not in the class
+(Caterpillar, Cutlass and others): a card of its own.
+
+### Rules that changed
+
+- **A door in the way** (`SweepLiftLeg`) was one whose origin lies in the path. The Reclaimer's cargo door has the ship's
+  origin, so a door also counts when a part of it lies in the middle of the path: half the carriage's width and depth, from
+  its bottom as high as a rider stands. (Not the height of the carriage: the Corsair's rails are 3 m high, and the closed
+  roof door's railing hangs between them.)
+- **Floor buttons without a screen** (the Corsair's levers, the Reclaimer's buttons) offered nothing: a floor was chosen on a
+  drawn face only. They now list their floors, the highest first, and the wheel chooses, as for the actions of a seat
+  (`LiftPanelOffers`).
+- **A call button that can also send the lift to a floor** (the Corsair's outer ones) offered nothing either. It now offers
+  the call first, then the floor by its stop's name.
+- **The rider and the hull's own doors.** The Corsair's belly door, open, leaves an edge in the shaft that caught the rider.
+  Such a door and what hangs on it now belong to what the leg passes through (`LiftPathObstacles`), and while the lift
+  moves nobody can close a door it opens ("The lift is moving", `DoorInUse`).
+- **A floor that can't be reached** because a closed door is in the way, and the button does not open it, is shown greyed
+  with the reason, "<door> is closed" (`LiftOfferRefusal`). That is the Reclaimer's "Exit Ship": in the game's data it opens
+  nothing, while its "Cargo Hold" and the RAFT's "Exit Ship" do open the door in their way. A greyed floor can't be pressed.
+
+### The popout in first person
+
+Since the move to Unreal Engine 6 the popout ("E Call Elevator") was missing or showed an earlier prompt. A game now runs with
+`Slate.EnableGlobalInvalidation` on, which repaints a widget only when it says that it changed; ours that paint from changing
+state never did: the popout, the cargo callouts, mobiGlas's bars and its cargo grid. They are volatile now
+(`ForceVolatile`); `SCBridge.Interaction.PopoutRepaints` holds it for the popout.
+
+### Checks
+
+- `cargo test -p starbreaker-3d --lib -- lifts:: interior_interactions interaction_graph`: 23 passed, with the Corsair's and the
+  Reclaimer's shaft doors from the installed game (`a_shaft_door_without_a_mesh_opens_the_hulls_door`).
+- Editor tests: new `SCBridge.Lift.HullDoor` and `SCBridge.Interaction.PopoutRepaints`; `SCBridge.FloorPanel.OptionsAndLayout`, `SCBridge.Reader.C2FixesFields` and the
+  network test extended.
+- **`viewer/scripts/rpc/ship-lifts.ps1`** (new, for any ship): calls every lift from every floor and rides to every floor, with
+  the buttons that the ship's data has, and counts failures. A viewer per ship, in first person:
+
+| Ship | Lifts | Calls | Rides |
+|---|---|---|---|
+| Corsair | 1, three floors | 3 of 3 | 3 of 3 |
+| Reclaimer | 1, six floors | 6 of 6 | 6 of 6 |
+| 600i | 2, two and three floors | 5 of 5 | 5 of 5 |
+| C2 | 1, three floors | 3 of 3 | 3 of 3 |
+| RAFT | 1, three floors | 3 of 3 | 3 of 3 |
+| Starlancer | 1, three floors | 3 of 3 | 3 of 3 |
+
+  The rider slips 0.0 cm on the carriage in every ride but one (1.0 cm, the C2's lower deck). The script sends
+  what a button sends; a player pressed the outer buttons of the Corsair (the belly's and the roof's) and of the RAFT.
+
+### Not covered
+
+- **Calling from the ground where no button can be aimed at**: the C2, the Reclaimer and the 600i have an entity there with
+  interaction points only, and the Starlancer's button is a mark of 4 cm inside the hull. A pull request of its own.
+- The lifts start and stop faster than the game's (question 1 of section 10): the rules move the canonical carriage by the
+  same profile, so both change together, in a card of their own.
+- A call button's light when the carriage arrives (`ElevatorArrived`).
+- The simulation packs (`uc-pack`) know a lift's doors by their placements only, so a pack of the Corsair, the Reclaimer or the
+  Starlancer would have the lift without its shaft's door. No scenario packs one of them; a card of its own.

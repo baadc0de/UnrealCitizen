@@ -29,6 +29,7 @@ void SSCCalloutLayer::Construct(const FArguments& Args)
 {
     Model = Args._Model;
     SetVisibility(EVisibility::HitTestInvisible);
+    ForceVolatile(true); // painted every frame, as SSCInteractionPrompt: it follows the view and the model
 }
 
 void SSCCalloutLayer::Tick(const FGeometry& Geometry, double Time, float Delta)

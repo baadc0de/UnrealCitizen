@@ -14,6 +14,10 @@
 // - SCBridge.Lift.RiderPassesPath: a moving carriage carries the capsule on it (LiftRiddenBy), the leg's path obstacles are
 //   what it passes through (not the carriage, not a door, not the surface the leg ends on), and a character standing over
 //   a slab that reaches into the shaft rides the whole leg at a steady height on the carriage.
+// - SCBridge.Lift.HullDoor: a lift shaft's door without a mesh stands for the hull's door at the port it opens (a gateway door
+//   of the lift); that door, closed, blocks the leg although its origin is elsewhere, a press that opens it is offered and
+//   opens it, one that does not is refused with the door's name, and an open door, a rail beside the shaft or a part that
+//   hangs between the carriage's high rails over a rider's head is no obstacle, and a rider is carried past them.
 // - SCBridge.Reader.C2FixesFields: the cache-format-39 fields reach the records (and format 40's interaction_distance).
 // - SCBridge.Doors.ExteriorPanelReach: a door panel high on the outside of a closed door (the C2's ramp and hatch pads,
 //   3.5-4 m from a standing player's eye) resolves to its door from as far as its own UI is operated (PanelReach, the
@@ -28,6 +32,7 @@
 #include "SCAudioSource.h"
 #include "SCLights.h"
 #include "SCLift.h"
+#include "SCVehicleLifts.h"
 #include "SCRigComponent.h"
 #include "SCClipCatalog.h"
 #include "SCSkeletonBuilder.h"
@@ -631,6 +636,119 @@ bool FSCLiftRiderTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLiftHullDoorTest, "SCBridge.Lift.HullDoor", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLiftHullDoorTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* V = World->SpawnActor<ASCVehicle>();
+    V->ClipCatalog = NewObject<USCClipCatalog>(V);
+    auto Component = [&](USceneComponent* Parent) {
+        auto* C = NewObject<USceneComponent>(V);
+        C->SetupAttachment(Parent);
+        C->RegisterComponent();
+        return C;
+    };
+    auto Block = [&](USceneComponent* Parent, const FVector& Centre, const FVector& Extent) {
+        auto* Box = NewObject<UBoxComponent>(V);
+        Box->SetBoxExtent(Extent);
+        Box->SetCollisionProfileName(TEXT("BlockAll"));
+        Box->SetupAttachment(Parent);
+        Box->SetRelativeLocation(Centre);
+        Box->RegisterComponent();
+    };
+    // Two doors of the hull, closed, their origins 20 m from the shaft: the belly door's leaf lies across the shaft 5 m under
+    // the upper stop, the other has a rail along the shaft's edge.
+    auto HullDoor = [&](const TCHAR* Name, const FVector& Part, const FVector& Extent) {
+        USCRigComponent* Rig = AddRig(V, Name);
+        Rig->SetWorldLocation(FVector(2000, 0, 0));
+        AddClip(V, Rig, *FString::Printf(TEXT("%s_open"), Name), TEXT("Open"), {0, 10, 20});
+        FSCDoorRecord Record;
+        Record.Door.bValid = true;
+        Record.Door.TransitionTag = TEXT("Open");
+        V->DoorRecords.Add(Rig, Record);
+        Block(Rig, Part - FVector(2000, 0, 0), Extent);
+        return Rig;
+    };
+    USCRigComponent* Belly = HullDoor(TEXT("Belly_Door"), FVector(0, 0, -500), FVector(200, 200, 5));
+    USCRigComponent* Rail = HullDoor(TEXT("Rail_Door"), FVector(140, 0, -500), FVector(10, 200, 300));
+    HullDoor(TEXT("Roof_Door"), FVector(0, 0, 250), FVector(100, 20, 10)); // hangs into the shaft over the upper stop
+    V->PortRigs.Add(TEXT("hardpoint_belly"), Belly);
+    V->BuildExploration();
+    const int32 BellyDoor = V->DoorForRig(Belly);
+    if (!TestTrue(TEXT("two doors, closed"), BellyDoor != INDEX_NONE && V->DoorForRig(Rail) != INDEX_NONE && !V->IsDoorOpen(BellyDoor))) return false;
+
+    // The interior as exported: a lift of two stops 10 m apart, resting at the upper one; the shaft's door, which only passes
+    // its opening on; a panel whose Exit asks for the lower stop and opens the shaft's door, and whose Drop only asks.
+    FSCInterior Interior;
+    auto Links = [](std::initializer_list<FSCInteractionLink> L) { return TArray<FSCInteractionLink>(L); };
+    FSCSceneInstance& Platform = Interior.Placements.AddDefaulted_GetRef();
+    Platform.EntityId = TEXT("platform");
+    FSCSceneInstance& Panel = Interior.Placements.AddDefaulted_GetRef();
+    Panel.EntityId = TEXT("panel");
+    Panel.InteractionLinks = Links({{TEXT("Exit"), TEXT("platform"), TEXT("From Elevator call 0")}, {TEXT("Exit"), TEXT("shaft"), TEXT("Open")},
+                                    {TEXT("Drop"), TEXT("platform"), TEXT("From Elevator call 0")}});
+    FSCInteriorEntity& Shaft = Interior.Entities.AddDefaulted_GetRef();
+    Shaft.EntityId = TEXT("shaft");
+    Shaft.Kind = TEXT("door");
+    Shaft.LocalMatrix.SetOrigin(FVector(0, 0, -5));
+    Shaft.ItemPortLinks = {{TEXT("CloseTrigger"), TEXT("hardpoint_belly"), TEXT("Close")}, {TEXT("OpenTrigger"), TEXT("hardpoint_belly"), TEXT("Open")}};
+    FSCLiftRecord& Record = Interior.Lifts.AddDefaulted_GetRef();
+    Record.EntityId = TEXT("platform");
+    Record.RestNodeId = TEXT("upper");
+    Record.MaxSpeed = 3.5f;
+    Record.EasingDistance = 2.f;
+    for (const TCHAR* Node : {TEXT("lower"), TEXT("upper")})
+    {
+        FSCLiftStopRecord& Stop = Record.Stops.AddDefaulted_GetRef();
+        Stop.Index = Record.Stops.Num() - 1;
+        Stop.NodeEntityId = Node;
+        Stop.Kind = TEXT("stop");
+        Stop.Position = FVector(0, 0, Stop.Index ? 0 : -10);
+    }
+    USceneComponent* Container = Component(V->GetRootComponent());
+    TMap<FString, FSCLiftBuildPart> Parts;
+    Parts.Add(TEXT("platform"), {Component(Container), nullptr});
+    Parts.Add(TEXT("panel"), {Component(Container), nullptr});
+    Block(Parts[TEXT("platform")].Anchor, FVector(0, 0, -10), FVector(150, 150, 10));
+    for (const double Side : {-140.0, 140.0}) Block(Parts[TEXT("platform")].Anchor, FVector(Side, 0, 150), FVector(5, 150, 150)); // 3 m rails
+    SCVehicleLifts::BuildInteriorLifts(V, 0, Interior, Container, false, Parts);
+    if (!TestEqual(TEXT("the lift"), V->Lifts.Num(), 1)) return false;
+    const FSCLift& Lift = *V->Lifts[0];
+    TestTrue(TEXT("the shaft's door stands for the hull's"), Lift.GatewayDoors.Num() == 1 && Lift.GatewayDoors[0].Rig.Get() == Belly);
+
+    FString By;
+    int32 Door = INDEX_NONE;
+    TestTrue(TEXT("closed: in the way"), V->SweepLiftLeg(0, 1, 0, By, &Door) == FSCLiftHost::ELeg::Blocked);
+    TestEqual(TEXT("the belly door, not the rail"), Door, BellyDoor);
+    TestEqual(TEXT("a press that opens it is not refused"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")), FString());
+    TestEqual(TEXT("one that does not is, by the door's name"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Drop")),
+              V->ShipDoorLabel(BellyDoor) + TEXT(" is closed"));
+    TestEqual(TEXT("Exit reaches the lift and the door"), V->SendInteractionIn(0, TEXT("panel"), TEXT("Exit")), 2);
+    TestTrue(TEXT("the belly door opens"), V->IsDoorOpen(BellyDoor));
+    TestTrue(TEXT("opening: waited for"), V->SweepLiftLeg(0, 1, 0, By, &Door) == FSCLiftHost::ELeg::Wait);
+    for (int32 I = 0; I < 120 && Lift.State != ESCLiftState::Moving; ++I) V->Tick(1.f / 60);
+    TestEqual(TEXT("then the lift leaves"), Lift.State, ESCLiftState::Moving);
+    TestEqual(TEXT("nobody closes the door while it passes"), V->DoorOrderRefusal(BellyDoor, ESCShipDoorAction::Close, NAME_None), FString(TEXT("The lift is moving")));
+    TestEqual(TEXT("another door can be"), V->DoorInUse(V->DoorForRig(Rail)), FString());
+    const TArray<TWeakObjectPtr<UPrimitiveComponent>>& Passed = V->LiftPathObstacles(0);
+    TestTrue(TEXT("a rider passes what the open door leaves in the shaft"), Passed.Contains(Cast<UPrimitiveComponent>(Belly->GetChildComponent(0))));
+    TestTrue(TEXT("and the rail at its edge"), Passed.Contains(Cast<UPrimitiveComponent>(Rail->GetChildComponent(0))));
+    for (int32 I = 0; I < 1200 && Lift.State == ESCLiftState::Moving; ++I) V->Tick(1.f / 60);
+    TestEqual(TEXT("and arrives below"), Lift.CurrentStop, 0);
+    TestEqual(TEXT("then it can be closed"), V->DoorInUse(BellyDoor), FString());
+    TestTrue(TEXT("a part between the rails, over a rider's head, is not in the way back up"), V->SweepLiftLeg(0, 0, 1, By) == FSCLiftHost::ELeg::Clear);
+    // Under way to the upper stop with the belly door closed behind it: what it will not do is said there too.
+    V->Lifts[0]->RequestStop(1, TEXT("panel"), TEXT("Up"));
+    for (int32 I = 0; I < 2400 && !(Lift.State == ESCLiftState::Moving && Lift.S > 7); ++I) V->Tick(1.f / 60); // the door is at 5 m
+    V->PlayDoorRig(Belly, false, 1);
+    for (int32 I = 0; I < 60 && V->IsRigPlaying(Belly); ++I) V->Tick(1.f / 60);
+    TestEqual(TEXT("still under way"), Lift.State, ESCLiftState::Moving);
+    TestEqual(TEXT("moving: the floor behind the closed door is refused"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Drop")), V->ShipDoorLabel(BellyDoor) + TEXT(" is closed"));
+    TestEqual(TEXT("not by the press that opens it"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")), FString());
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderC2FixesTest, "SCBridge.Reader.C2FixesFields", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderC2FixesTest::RunTest(const FString&)
 {
@@ -669,7 +787,9 @@ bool FSCReaderC2FixesTest::RunTest(const FString&)
             "state_images":[{"state_type":"LightState","state":"LightsAlarm","generated_image_path":"Data/UI/b.png"},
               {"states":[{"state_type":"LightSwitchState","state":"LightSwitchAlarm"},{"state_type":"LightState","state":"LightsAlarm"}],"generated_image_path":"Data/UI/c.png"}]}]}],
         "entities":[{"entity_id":"lg","entity_name":"LG_Hold","entity_class":"LightGroup","kind":"light_group","transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],
-          "links":["chip"],"light_group":{"interactions":[{"name":"Emergency Override","linking_tag":"/Interaction/LightGroup/SetEmergency","light_state":"Emergency"}]}}]}]})");
+          "links":["chip"],"light_group":{"interactions":[{"name":"Emergency Override","linking_tag":"/Interaction/LightGroup/SetEmergency","light_state":"Emergency"}]}},
+          {"entity_id":"shaft","entity_name":"Shaft","entity_class":"ShaftDoor","kind":"door","transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,-5,1]],"links":[],
+           "door":{"is_opened":false},"item_port_links":[{"source_slot":"OpenTrigger","target_port":"hardpoint_belly","target_slot":"Open"}]}]}]})");
     FSCSceneManifest M;
     FString Error;
     if (!TestTrue(TEXT("reads: ") + Error, FSCPackageReader::Read(Source, M, Error))) return false;
@@ -727,6 +847,10 @@ bool FSCReaderC2FixesTest::RunTest(const FString&)
         }
     }
     const FSCInteriorEntity* G = M.Interiors[0].Entities.FindByPredicate([](const FSCInteriorEntity& E) { return E.Kind == TEXT("light_group"); });
+    const FSCInteriorEntity* Shaft = M.Interiors[0].Entities.FindByPredicate([](const FSCInteriorEntity& E) { return E.Kind == TEXT("door"); });
+    TestTrue(TEXT("a door without a mesh and the port it opens"), Shaft && Shaft->ItemPortLinks.Num() == 1 &&
+                                                                       Shaft->ItemPortLinks[0].TargetPort == TEXT("hardpoint_belly") &&
+                                                                       Shaft->ItemPortLinks[0].TargetSlot == FName(TEXT("Open")));
     TestTrue(TEXT("light group"), G && G->LightGroupInteractions.Num() == 1 && G->LightGroupInteractions[0].LightState == TEXT("Emergency") && G->Links.Num() == 1);
     return !HasAnyErrors();
 }

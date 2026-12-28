@@ -92,7 +92,9 @@ use std::{
 // 56: the placements' `usable`; a body's own clip databases (`use.dba`) are found. WP-P6-4.
 // 57: StarBreaker 0.4.0: light probes, fog and light styles in its form, projector textures as EXR, UI renders and screens
 //     by upstream's rules, material variants, outfits. WP-D1.
-pub const CACHE_FORMAT_VERSION: u32 = 57;
+// 58: `entities[]` of `kind` `door` (a lift shaft's door without a mesh) with `door` and `item_port_links`; a door's
+//     `item_port_links` carry what its traversal tree links to the vehicle's ports. WP-P5-2.
+pub const CACHE_FORMAT_VERSION: u32 = 58;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.

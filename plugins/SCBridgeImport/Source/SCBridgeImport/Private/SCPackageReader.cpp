@@ -91,6 +91,14 @@ void ReadThrusters(const FReaderObject& O, FSCSceneInstance& Instance)
     }
 }
 
+TArray<FSCItemPortLink> ItemPortLinks(const FReaderObject& O)
+{
+    TArray<FSCItemPortLink> Out;
+    for (const auto& V : ReaderArray(O, TEXT("item_port_links")))
+        if (const FReaderObject L = V && V->Type == EJson::Object ? V->AsObject() : nullptr)
+            Out.Add({FName(*String(L, TEXT("source_slot"))), String(L, TEXT("target_port")), FName(*String(L, TEXT("target_slot")))});
+    return Out;
+}
 bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, const TCHAR* MatrixKey = TEXT("local_transform_sc"))
 {
     if (!O) { Error = TEXT("Expected scene instance object"); return false; }
@@ -249,9 +257,7 @@ bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, con
         Out.Door.OpenTag = Tag(TEXT("open_tag"));
         Out.Door.CloseTag = Tag(TEXT("close_tag"));
     }
-    for (const auto& V : ReaderArray(O, TEXT("item_port_links")))
-        if (const FReaderObject L = V && V->Type == EJson::Object ? V->AsObject() : nullptr)
-            Out.ItemPortLinks.Add({FName(*String(L, TEXT("source_slot"))), String(L, TEXT("target_port")), FName(*String(L, TEXT("target_slot")))});
+    Out.ItemPortLinks = ItemPortLinks(O);
     for (const auto& V : ReaderArray(O, TEXT("sendable_interactions")))
         if (const FReaderObject S = V && V->Type == EJson::Object ? V->AsObject() : nullptr)
             Out.SendableInteractions.Add({FName(*String(S, TEXT("name"))), String(S, TEXT("linking_tag"))});
@@ -562,6 +568,7 @@ void ReadLiftRecords(const FReaderObject& O, FSCInterior& I, FWarn&& Warn)
         for (const auto& SV : ReaderArray(E, TEXT("sendable_interactions")))
             if (const FReaderObject S = SV && SV->Type == EJson::Object ? SV->AsObject() : nullptr)
                 Entity.SendableInteractions.Add({FName(*String(S, TEXT("name"))), String(S, TEXT("linking_tag"))});
+        Entity.ItemPortLinks = ItemPortLinks(E);
         I.Entities.Add(MoveTemp(Entity));
     }
     for (const auto& V : ReaderArray(O, TEXT("lifts")))

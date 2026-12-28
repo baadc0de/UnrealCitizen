@@ -44,7 +44,8 @@ struct SCBRIDGE_API FSCDoorTiming
     UPROPERTY() FName CloseTag;
 };
 /** `item_port_links[]` (cache format 39): when the entity's interaction SourceSlot fires, TargetSlot is delivered to the
- *  item in the vehicle's port TargetPort (`SInteractionLinkParams.vehicleItemPortInteractionLinks`). */
+ *  item in the vehicle's port TargetPort (`SInteractionLinkParams.vehicleItemPortInteractionLinks`; from cache format 58
+ *  also what a door's traversal tree links there). */
 USTRUCT()
 struct SCBRIDGE_API FSCItemPortLink
 {
@@ -101,7 +102,8 @@ struct FSCTraversalLink
     FString ItemPortName;        // what the tree reaches: a vehicle item port, not resolved by the exporter
     FName LinkedInteraction;     // delivered there (OpenSelf, Close)
 };
-/** `interiors[].entities[]`: a geometry-less interactive entity (path node, transit gateway, helper-only button). */
+/** `interiors[].entities[]`: a geometry-less interactive entity (path node, transit gateway, helper-only button, a lift
+ *  shaft's door that has collision proxies only). */
 struct FSCInteriorEntity
 {
     FString EntityId, EntityName, EntityClass, Kind;
@@ -115,6 +117,7 @@ struct FSCInteriorEntity
     /** Cache format 39: `kind == "light_group"` entities carry what they receive; `logic` entities what they send. */
     TArray<FSCLightGroupInteraction> LightGroupInteractions;
     TArray<FSCSendableInteraction> SendableInteractions;
+    TArray<FSCItemPortLink> ItemPortLinks; // cache format 58: a shaft door opens the hull's door at this port
 };
 /** `lifts[].stops[]`. */
 struct FSCLiftStopRecord

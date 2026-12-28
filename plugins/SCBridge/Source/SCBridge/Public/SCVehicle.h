@@ -281,7 +281,8 @@ public:
     /** Things in a doorway the doors wait for: actors with this tag and a box root (UnrealCitizen: cargo boxes). */
     static const FName DoorwayBlockerTag;
     /** Why something holds door Index as it is ("" = nothing): an application's systems register one (UnrealCitizen:
-     *  a cargo job using an access door). Closing is refused with the reason, and a cargo relock waits for it. */
+     *  a cargo job using an access door), and a lift on its way through one does. Closing is refused with the reason, and a
+     *  cargo relock waits for it. */
     using FDoorUseQuery = TFunction<FString(const ASCVehicle& Ship, int32 Door)>;
     static void AddDoorUseQuery(FName Name, FDoorUseQuery Query);
     static void RemoveDoorUseQuery(FName Name);
@@ -568,8 +569,9 @@ public:
     void EndLiftControl(int32 LiftIndex, const TCHAR* Why);
     /** The lift panel under the view ray (its anchor owns the hit part), or null. */
     const FLiftPanel* FindLiftPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore) const;
-    /** WP-P5 section 5 step 3: which door stands in lift LiftIndex's leg From -> To (a sweep of the carriage's collision box). */
-    FSCLiftHost::ELeg SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy);
+    /** WP-P5 section 5 step 3: which door stands in lift LiftIndex's leg From -> To (a sweep of the carriage's collision box);
+     *  OutDoor: its index in Doors when the leg is not clear. */
+    FSCLiftHost::ELeg SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy, int32* OutDoor = nullptr);
     /** Deliver again the opening door deliveries of a source's interaction (a queued request's gateway); returns the doors started. */
     int32 RedeliverDoorLinks(int32 Interior, const FString& SourceEntityId, FName Interaction, int32 LiftIndex = INDEX_NONE);
     /** WP-N5b: this instance operates lift LiftIndex under its grant (always with the immediate arbiter). A lift it does not
@@ -591,8 +593,8 @@ public:
      *  without. The stand-in for membership of the carriage's own physics grid. */
     int32 LiftRiddenBy(const FVector& Bottom, const UPrimitiveComponent* Base = nullptr, double FootReach = 50.0) const;
     /** What lift Lift's current leg passes through: the colliders that block the player inside the box of the carriage's
-     *  colliders swept from where it stands to the leg's stop, other than the carriage and its riders, door rigs (the leg
-     *  check decides on doors) and pawns. Its riders are carried through them (the game carries the members of the
+     *  colliders swept from where it stands to the leg's stop, other than the carriage and its riders, the lift's own
+     *  doors and pawns. Its riders are carried through them (the game carries the members of the
      *  carriage's grid). Computed once per leg. */
     const TArray<TWeakObjectPtr<UPrimitiveComponent>>& LiftPathObstacles(int32 Lift);
     struct FLiftPath
@@ -633,9 +635,16 @@ public:
     /** A lift panel's floor options: its interactions whose links ask one carriage for a stop (`From Elevator call <N>`),
      *  labelled with the stop's name, from the highest stop down; empty for a call button or a panel reaching two lifts. */
     TArray<FSCFloorPanelOption> FloorPanelOptions(const FLiftPanel& Panel, int32& OutLift, bool* bOutSeveralLifts = nullptr) const;
-    /** What E on a lift panel sends without aiming at a drawn row: a call button its primary interaction (its first when
-     *  none is marked); a floor-select panel (FloorPanelOptions) nothing, drawn or not: a floor is chosen on its face. */
-    FName LiftPanelPressInteraction(const FLiftPanel& Panel) const;
+    /** The panel's interactions that call a lift: their links reach one of its stops, not the carriage. */
+    TArray<FSCPointInteraction> LiftPanelCalls(const FLiftPanel& Panel) const;
+    /** What E offers on a lift panel without a drawn row under the crosshair: a call button its primary interaction (its
+     *  first when none is marked); a panel that asks for floors (FloorPanelOptions) and has no screen face its call, if it
+     *  has one, and its floors, from the highest down (the wheel chooses, as for a usable's actions); one with a face
+     *  nothing: a floor is chosen there. */
+    TArray<FSCPointInteraction> LiftPanelOffers(const FLiftPanel& Panel) const;
+    /** Why a lift will not go where a panel's Interaction sends it: a closed door in the way from where it stands or is now
+     *  that the same press does not open ("<door> is closed"). Empty: nothing known against it. */
+    FString LiftOfferRefusal(int32 Interior, const FString& EntityId, FName Interaction);
     /** The floor panel face under the view ray within Reach (its front, nothing that collides in front of it) and the
      *  option under the crosshair there (INDEX_NONE off every row). False: no panel face under the ray. */
     bool AimFloorPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore, int32& OutPanel, int32& OutOption,

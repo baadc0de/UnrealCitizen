@@ -29,6 +29,9 @@ void SSCInteractionPrompt::Construct(const FArguments& Args)
 {
     Subsystem = Args._Subsystem;
     SetVisibility(EVisibility::HitTestInvisible);
+    // It paints what the character and the view are now. A game run paints only widgets that say they changed
+    // (Slate.EnableGlobalInvalidation, on by default since UE 6): this one is painted every frame.
+    ForceVolatile(true);
 }
 
 void SSCInteractionPrompt::Tick(const FGeometry& Geometry, double Time, float Delta)

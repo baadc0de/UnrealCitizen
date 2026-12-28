@@ -24,6 +24,7 @@ namespace
 {
 constexpr int32 MaxLinkDepth = 8; // a link chain longer than this is a cycle in the data (logged, not followed)
 const FName LiftTag(TEXT("SCLift"));
+constexpr double RiddenHeightCm = 220; // what a rider takes up over the bottom of a carriage: its floor, a standing player
 
 /** The box of the carriage's own colliders (its placement and the riders attached below it) in the vehicle frame Frame:
  *  the components that block the player. */
@@ -449,14 +450,17 @@ int32 ASCVehicle::RedeliverDoorLinks(int32 Interior, const FString& SourceEntity
     }
     return Started;
 }
-FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy)
+FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy, int32* OutDoor)
 {
     // The doors in the leg's path: the box of the carriage's own colliders (its placement: platform, rails, pedestal) at the
     // start and at the end of the leg spans the path; a door of the vehicle whose entity origin lies in that path, and not
     // already inside the carriage's box where it stands, is in the way. Closed: the leg is blocked; its clip playing: waited
     // for; open: clear. The lift's own gate and landing doors stop with it and are not obstacles. A reading of the brief's
     // sweep: the box is larger than the carriage and its colliders are trimeshes (no shape sweep), and a door rig's
-    // colliders include its fixed parts (the C2 hatch's guide rails run up the shaft), so door origins decide.
+    // colliders include its fixed parts (the C2 hatch's guide rails run up the shaft), so door origins decide. A door whose
+    // origin is elsewhere (the Reclaimer's cargo door has the ship's) is in the way when a part of it lies in the middle of
+    // the path, half the carriage's width and depth, where no rail runs, as high as a rider stands: the carriage's own rails
+    // can be higher (3 m on the Corsair) with nothing between them.
     const FSCLift* Lift = Lifts.IsValidIndex(LiftIndex) ? Lifts[LiftIndex].Get() : nullptr;
     const USceneComponent* Anchor = Lift ? Lift->Anchor.Get() : nullptr;
     const USceneComponent* Carriage = Lift ? Lift->CarriageAnchor.Get() : nullptr;
@@ -469,8 +473,23 @@ FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To
     // From where the carriage stands (its stop, or short of it on a surface its last leg met).
     const FVector End = Start + Container->GetComponentTransform().TransformVector(Lift->Stops[To].Local - Lift->LocalAt(Lift->S));
     const FBox Here = Local;
-    const FBox There = Local.ShiftBy(Frame.InverseTransformVector(End - Start));
-    const FBox Path = Here + There;
+    const FVector Leg = Frame.InverseTransformVector(End - Start);
+    const FBox Path = Here + Local.ShiftBy(Leg);
+    FBox HereMiddle = FBox::BuildAABB(Local.GetCenter(), Local.GetExtent() * FVector(0.5, 0.5, 1.0));
+    HereMiddle.Max.Z = FMath::Min(HereMiddle.Max.Z, HereMiddle.Min.Z + RiddenHeightCm);
+    const FBox PathMiddle = HereMiddle + HereMiddle.ShiftBy(Leg);
+    auto Meets = [&Frame](const USCRigComponent* Rig, const FBox& Box) {
+        TArray<USceneComponent*> Parts;
+        Rig->GetChildrenComponents(true, Parts);
+        for (USceneComponent* Part : Parts)
+            if (auto* P = Cast<UPrimitiveComponent>(Part);
+                P && P->IsRegistered() && P->IsCollisionEnabled() && P->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block &&
+                P->CalcBounds(P->GetComponentTransform().GetRelativeTransform(Frame)).GetBox().Intersect(Box) &&
+                P->OverlapComponent(Frame.TransformPosition(Box.GetCenter()), Frame.GetRotation(),
+                                    FCollisionShape::MakeBox(FVector3f(Box.GetExtent() * Frame.GetScale3D().GetAbs()))))
+                return true;
+        return false;
+    };
     FSCLiftHost::ELeg Result = FSCLiftHost::ELeg::Clear;
     TSet<const USCRigComponent*> Seen;
     for (const FSCDoorInteraction& D : Doors)
@@ -478,12 +497,15 @@ FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To
         const USCRigComponent* Rig = D.Rig;
         if (!Rig || Seen.Contains(Rig) || IsLiftDriven(Rig) || LiftCarrying(Rig) == LiftIndex) continue;
         Seen.Add(Rig);
+        const int32 Door = DoorForRig(Rig);
+        const bool bMoving = IsRigPlaying(Rig) || IsDoorGrantPending(Door);
+        if (!bMoving && IsRigOpen(Rig)) continue;
         const FVector Origin = Frame.InverseTransformPosition(Rig->GetComponentLocation());
-        if (!Path.IsInside(Origin) || Here.IsInside(Origin)) continue;
+        if (!(Path.IsInside(Origin) && !Here.IsInside(Origin)) && !(Meets(Rig, PathMiddle) && !Meets(Rig, HereMiddle))) continue;
         // Moving, or its fenced open still waiting for the grant (WP-N5b: the gateway's open is a door write): waited for.
-        if (IsRigPlaying(Rig) || IsDoorGrantPending(DoorForRig(Rig))) { Result = FSCLiftHost::ELeg::Wait; OutBy = Rig->OwnerEntity; continue; }
-        if (IsRigOpen(Rig)) continue;
-        OutBy = FString::Printf(TEXT("%s (closed) at %s"), *Rig->OwnerEntity, *Origin.ToCompactString());
+        if (OutDoor) *OutDoor = Door;
+        if (bMoving) { Result = FSCLiftHost::ELeg::Wait; OutBy = Rig->OwnerEntity; continue; }
+        OutBy = FString::Printf(TEXT("%s door=%d (closed) at %s"), *Rig->OwnerEntity, Door, *Origin.ToCompactString());
         return FSCLiftHost::ELeg::Blocked;
     }
     return Result;
@@ -560,10 +582,11 @@ const TArray<TWeakObjectPtr<UPrimitiveComponent>>& ASCVehicle::LiftPathObstacles
         UPrimitiveComponent* C = O.GetComponent();
         const AActor* Holder = C ? C->GetOwner() : nullptr;
         if (!C || (Holder && Holder->IsA<APawn>()) || C->GetCollisionResponseToChannel(ECC_Pawn) != ECR_Block || LiftCarrying(C) == LiftIndex) continue;
-        bool bDoor = false; // doors stay what they are: the leg check waits for them or is blocked by them
-        for (const USceneComponent* P = C; P && !bDoor; P = P->GetAttachParent())
-            if (const auto* Rig = Cast<USCRigComponent>(P)) bDoor = DoorForRig(Rig) != INDEX_NONE || IsLiftDriven(Rig);
-        if (bDoor || Path.Obstacles.Contains(C)) continue;
+        // The lift's own doors keep a rider in. A door of the hull that the leg check let the carriage pass (open, with an edge
+        // of its leaf still in the shaft as the Corsair's belly door has, or closed beside the path's middle) is passed too.
+        bool bOwnDoor = false;
+        for (const USceneComponent* P = C; P && !bOwnDoor; P = P->GetAttachParent()) bOwnDoor = IsLiftDriven(Cast<USCRigComponent>(P));
+        if (bOwnDoor || Path.Obstacles.Contains(C)) continue;
         Path.Obstacles.Add(C);
         Names.Add(C->ComponentTags.IsEmpty() ? C->GetName() : FPaths::GetBaseFilename(C->ComponentTags[0].ToString()));
     }
@@ -732,11 +755,32 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
         FSCInteractionNetwork::FEndpoint& E = V->Interactions.At(InteriorIndex, Entity.EntityId);
         E.Links = Entity.InteractionLinks;
         E.Name = Entity.EntityName;
+        // A door without a mesh is what it passes on: a lift shaft's door (collision proxies only) opens a door of the hull
+        // (the Corsair's belly and roof, the Reclaimer's cargo door), so it stands for that one.
+        for (const FSCItemPortLink& L : Entity.ItemPortLinks)
+        {
+            bool bOpen, bToggle;
+            if (E.DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(L.TargetSlot, bOpen, bToggle) || !bOpen) continue;
+            E.DoorRig = V->PortRigs.FindRef(L.TargetPort);
+            E.DoorSpeed = 0.f; // the hull door's own
+            UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_SHAFT_DOOR entity=%s (%s) port=%s door=%s"), *Entity.EntityId, *Entity.EntityName, *L.TargetPort,
+                   E.DoorRig.IsValid() ? *E.DoorRig->OwnerEntity : TEXT("- (no door there)"));
+        }
     }
     auto PlacementOf = [&](const FString& Id) { return Interior.Placements.FindByPredicate([&](const FSCSceneInstance& P) { return P.EntityId == Id; }); };
     auto Door = [&](const FString& Id) -> TOptional<FSCLiftDoor> {
         const FSCSceneInstance* P = PlacementOf(Id);
         const FSCLiftBuildPart* Part = Parts.Find(Id);
+        if (const FSCInteriorEntity* Shaft = P ? nullptr : Interior.Entities.FindByPredicate([&](const FSCInteriorEntity& E) { return E.EntityId == Id; }))
+            if (const FSCInteractionNetwork::FEndpoint* E = V->Interactions.Find(InteriorIndex, Id); E && E->DoorRig.IsValid())
+            {
+                FSCLiftDoor D;
+                D.EntityId = Id;
+                D.Rig = E->DoorRig;
+                D.Speed = E->DoorSpeed;
+                D.ZCm = Shaft->LocalMatrix.M[3][2] * 100.0;
+                return D;
+            }
         if (!P || !Part || !Part->Rig || !P->Door.bValid) return {};
         if (!P->Door.bSpeedKnown || P->Door.AnimationSpeed <= 0)
             UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_BUILD door=%s (%s): no usable DoorAnimationSpeed in the data; its clips play at their own rate"),
@@ -767,6 +811,11 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
             M.M[3][0] = Metres.X; M.M[3][1] = Metres.Y; M.M[3][2] = Metres.Z;
             return FSCMeshes::InstanceTransform(M, FMatrix::Identity, bHelper, FSCMeshes::InCryFrame(TEXT("cryengine_z_up"), bHelper)).GetOrigin();
         });
+        // Nodes of another kind (a way point passed at full speed, a pair of teleport nodes) are in no container of the game
+        // (4.10.2): the lift would stop at one.
+        for (const FSCLiftStopRecord& S : Record.Stops)
+            if (S.Kind != TEXT("stop"))
+                UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_BUILD lift=%d stop=%d: a node of kind %s is treated as a stop"), Lift->Id, S.Index, *S.Kind);
         // The moving anchor: identity under the container; the carriage and its riders keep their world transforms below it.
         USceneComponent* Anchor = NewObject<USceneComponent>(
             V, MakeUniqueObjectName(V, USceneComponent::StaticClass(), FName(*FString::Printf(TEXT("Lift_%s"), *Record.EntityId))), RF_Transient);
