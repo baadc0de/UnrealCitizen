@@ -120,17 +120,9 @@ belly hatch is not resolved (Q4). The panel's `RequestFloor2..4` exist on the cl
   | inner gate | 15 | 0.5 |
   | belly hatch | 200 | 6.67 |
 
-- **Travel time** under the trapezoid reading (acceleration a = MaxSpeed² / (2 · EasingDistance) = 1.20 m/s²). This
-  reading is not verified against the game (Q1).
-
-  | Leg | Distance | Time | Peak speed |
-  |---|---|---|---|
-  | hold ↔ top | 7.375 m | 4.96 s | 2.98 m/s |
-  | ground ↔ hold | 6.775 m | 4.75 s | 2.85 m/s |
-  | ground ↔ top | 14.15 m | 6.96 s | 3.5 m/s |
-
-  From the hold, the carriage reaches the hatch plane (1.875 m down) after 1.77 s, but the hatch takes 6.67 s to
-  open. So the carriage must wait for the gateway.
+- **Travel time** follows the distance-based profile in §10. In LIVE 4.10.2 the C2's hold ↔ top is 7.375 m,
+  ground ↔ hold is 6.775 m and ground ↔ top is 14.15 m. The hatch takes 6.67 s to open. The carriage waits for it
+  before departing, so the hatch is clear even when the carriage starts above it.
 
 ### Same family
 
@@ -291,11 +283,8 @@ tests first):
   riding a carriage keeps its room membership (nothing on the C2 needs more).
 - **Path:** the stops' positions, a polyline in the container frame; position s (metres along the path) and
   velocity v.
-- **Motion:** a three-phase profile from `MaxSpeed` and `EasingDistance`: accelerate over `EasingDistance`, cruise,
-  decelerate over `EasingDistance`. Constant acceleration a = MaxSpeed² / (2 · EasingDistance) gives a triangle when
-  the leg is shorter than 2 · `EasingDistance`. `SlowDownAtBends` stops at no intermediate node. The phase changes
-  emit `Start`, `RampUp`, `FullSpeed`, `RampDown` and `Stop`. The profile shape is a reading (section 3, Q1), kept in
-  one function with its source fields.
+- **Motion:** the distance-based ramps and cruise in §10. On straight paths the carriage cruises past intermediate
+  nodes. The phase changes emit `Start`, `RampUp`, `FullSpeed`, `RampDown` and `Stop`.
 - **Doors:**
   - landing doors per stop (the node's EntityLinks targets that are door rigs);
   - the carriage gate (riders that are door rigs);
@@ -481,7 +470,8 @@ typed calls), `OnCalled` (now `OnRequested`), `OnArrived`, `OnDeparted` and the 
 2. In first person, in the hold: E on the hold call button (the real button, by crosshair) finds the carriage already
    there, so it only opens the gate and the hold door (`LIFT_DOOR … open`). Walk in. E on the floor panel, "Top Deck":
    - gate (0.5 s) and hold door (2.67 s) close, the carriage climbs, and the gate and top door open;
-   - `LIFT_ARRIVED stop=2 dist_m=7.375 t_leg=` within 0.1 s of the profile (4.96 s under the stated reading);
+   - `LIFT_ARRIVED stop=2 dist_m=7.375 t_leg=` within 0.1 s of the distance-based profile in §10. The authored C2 legs
+     take 10.33 s hold ↔ top, 10.13 s ground ↔ hold and 12.74 s ground ↔ top.
    - the player's Z rises 737.5 cm with `LIFT_RIDE base=<carriage>` throughout, no `stuck`, no `recover`;
    - the player walks out onto the top deck.
 3. On the top deck: send the empty carriage down with `sc.Lift.Request 0 1`. Then E on the top call button brings it
@@ -514,9 +504,6 @@ typed calls), `OnCalled` (now `OnRequested`), `OnArrived`, `OnDeparted` and the 
 
 ## 9. Risks
 
-- **R1 profile shape.** The data gives `MaxSpeed` and `EasingDistance`; the curve is code. A constant-acceleration
-  ramp and a smooth (eased) ramp differ by up to about 20 % in leg time. Mitigation: one function, named reading,
-  game capture (Q1).
 - **R2 handshake order.** Gate, landing door, hatch and dwell order are read from interaction names, not from the
   executable. A wrong order shows as doors closing on the rider or a carriage moving with doors open: the sweep in
   `WaitingForGateway` and the "doors closed before moving" rule guard the second.
@@ -535,12 +522,29 @@ typed calls), `OnCalled` (now `OnRequested`), `OnArrived`, `OnDeparted` and the 
 
 ## 10. Open questions
 
-1. **Speed profile.** Answered (`StarCitizen.exe` 4.10.201.48085, sub_143e5cfa0, sub_143e68b30, sub_143e76860): the speed
-   follows the way, not the time. With e = max(`EasingDistance`, 0.1 m) limited to the leg, the carriage moves at
-   0.01 + min(way / e, 1) · (`MaxSpeed` − 0.01) (as fractions of the leg per second) and the same mirrored before the last
-   stop; nodes in between are passed at full speed. The start is therefore slower than our constant acceleration: the
-   Reclaimer's 13.26 m take about 10.7 s in the game and 6.7 s here. Ours is not changed yet: the rules (`uc-rules`,
-   `lift.rs`) move the canonical carriage by the same profile, so the change has its own card.
+1. **Speed profile.** `StarCitizen.exe` 4.10.201.48085, `sub_143e5cfa0`, `sub_143e68b30` and `sub_143e76860`.
+   For each endpoint, let `D` be the length of its adjacent path segment in metres, `e = min(D, max(EasingDistance, 0.1 m))`,
+   `b = 0.01 × D` m/s and `k = (MaxSpeed − b) / e`. Within a ramp the speed is `b + kx`, where `x` is distance from
+   that endpoint. Start with the first ramp, cruise at `MaxSpeed` through intermediate nodes, and finish with the
+   last ramp. On a single short segment the start ramp takes precedence and the end ramp uses the remaining
+   distance. An endpoint shortened by ground contact defines a new adjacent segment.
+
+   The viewer and rules integrate each ramp in closed form. The time to travel `x` from the ramp's endpoint is
+   `log1p(kx/b)/k`, and the distance in time `t` is `b × expm1(kt)/k`. At `k = 0` these become `x/b` and `bt`.
+   The final ramp is evaluated backward from the arrival time. The rules sample at 60 Hz with portable `libm` and
+   floor to s-units. The stop is reached exactly at the first tick at or after the duration. Both implementations
+   queue calls received during a leg and serve them after the committed stop. These are continuous phase times
+   from the client law. The client itself advances by frame and can reverse a segment in place (`sub_143de7840`).
+
+   | LIVE 4.10.2 leg | Distance | Seconds | Arrival tick |
+   |---|---:|---:|---:|
+   | C2 hold ↔ top | 7.375 m | 10.327629 | 620 |
+   | C2 ground ↔ hold | 6.775 m | 10.126118 | 608 |
+   | C2 ground ↔ top | 14.15 m | 12.735413 | 765 |
+   | Reclaimer exit ↔ cargo hold | 13.258 m | 10.651450 | 640 |
+
+   The test inputs use the pack's millimetre positions. `MaxSpeed` is 3.5 m/s for both lifts. `EasingDistance` is
+   5.1 m for the C2 and 5.0 m for the Reclaimer.
 2. **Handshake and dwell.** Do the C2 doors close on their own after `OpenWaitTime`, or stay open until the next
    request? What do `QueueWaitTime` and `IdlingPeriod` do exactly? Needs a capture.
 3. **`timingInTransit` / `accessibleTimingInTransit` 0.5:** seconds or a fraction of the leg? When does the game open
@@ -728,20 +732,20 @@ not data. The intersection test the executable names is the likely mechanism, bu
   - It ignores the vehicle itself (hull, gear, carriage), pawns (the riders), actors attached to the vehicle, anything the
     box already overlaps, and hits whose normal does not oppose the motion.
 - The first hit above the stop ends the leg there.
-- The profile is made for the shortened distance, so it ramps down onto the surface.
+- The profile uses the shortened distance. A single-segment leg no longer than its effective easing distance reaches
+  the surface without braking.
 - The arrival is the stop's own: `Arrived at <N>`, gate, events and `LIFT_ARRIVED … contact=1`.
 - The next leg starts from the contact.
 - When nothing is hit, the authored stop is used.
 - Log: `LIFT_GROUND_CONTACT lift stop authored_z contact_z authored_dist_m dist_m authored_s predicted_s by` (with
   `carriage_bottom_z_cm`, vehicle frame).
 
-Hold ↔ top is unchanged: no surface lies under an upward leg, and the ship is not ground. The test is
-`SCBridge.Lift.GroundStop`:
+The hold → top leg uses its authored endpoints. `SCBridge.Lift.GroundStop` checks both the contact and authored legs:
 
 - the rule alone: a contact above the stop gives the contact and the recomputed time; unset, at the stop, beyond it or
   negative gives the authored stop;
 - the lift with a stub surface: hold → ground arrives on it (doors, `Arrived at 0`), ground → hold takes the shortened leg,
-  hold → top is still 4.956 s.
+  hold → top takes the 10.33 s authored leg.
 
 **Run** (`P5_ground_run2.log`, `viewer/scripts/rpc/c2-lift.ps1`, shots and `driver.txt` in `out/lifts/ground`).
 `c2-lift.ps1` now stands the player in the middle of the carriage (`OnCarriage`) before "Exit Ship" and before the ride up

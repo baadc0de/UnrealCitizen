@@ -206,7 +206,7 @@ versions) is allocated in [`docs/pu/allocations.md`](pu/allocations.md), which a
     tier.
 - **Resync** delivers a full baseline: the client replaces its view and retires what is absent.
 
-**Registry encoding (the state hash; checkpoint v7, magic `UCN1CP07`, WP-F8 §2.4; v6 was WP-F6 §8.2's).**
+**Registry encoding (the state hash; checkpoint v8, magic `UCN1CP08`, WP-P5).**
 - **Format.** Little-endian. A `u32` encoding version (5, WP-F8; 4 was WP-F6's, 3 WP-F3's), then four parts in this order, each prefixed by its
   byte length (`u64`). Rows are in ascending id order.
   1. **Counters:** the mint cursor (`u64`) and the frame allocator (`u32`).
@@ -323,8 +323,8 @@ and were accepted by the owner on 2026-12-04.
   number; that PR states which. From WP-F6 on, the PR that moves the encoding adds the projection to the previous one
   (`project_v3`, `project_v4`) and freezes the previous run as a corpus baseline (WP-F6 §12).
 - **Checkpoint magic** (`UCN1CP<nn>`): moves whenever the encoding moves, and when the checkpoint's own framing or
-  what its validator accepts changes. It has moved with the encoding every time (v3 with WP-F1 to v7 with WP-F8
-  PR 2). An older checkpoint is refused by its magic; there is no migration.
+  what its validator accepts changes. It moved with the encoding from v3 (WP-F1) through v7 (WP-F8 PR 2). WP-P5 takes
+  v8 for the lift restore validation change. An older checkpoint is refused by its magic; there is no migration.
 - **`RULES_VERSION`** (`RulesetId::version`, `UcConfig.rules_version`) — *accepted (owner, 2026-12-04):* it names the state grammar, and
   moves in the PR that moves the registry encoding, as it did with WP-F1 (2), WP-F4 (3), WP-F6 (4) and WP-F8 PR 2
   (5). (WP-F3 PR 1 moved the encoding to 3 and left it at 3: the one exception, before the rule.) It is not a
@@ -332,7 +332,8 @@ and were accepted by the owner on 2026-12-04.
   admission) leaves it alone: any change to the canonical sources changes the **rules digest** (BLAKE3 over the
   canonical sources and the flight model's tag), a session and a checkpoint are refused on either the version or the
   digest, and such a PR classifies its corpus changes instead (the `NEW_*` and `CHANGED_*` lists of
-  `uc-conformance/src/rebaseline.rs`).
+  `uc-conformance/src/rebaseline.rs`). Regenerate the Windows witnesses with `UC_REBASELINE=1` and
+  `scripts/test.ps1 -Package uc-conformance -Lib -Filter corpus_files`.
 - **Read tier ("v3.n")**: the extension rule above. **`UC_ABI_VERSION`** moves only for a change no published size
   can express (a command that needs more than the 96-byte payload, a frozen record).
 - **Pack `(kind, schema)`**: a new layout of a kind is a new schema of that kind; the container magic moves only with
@@ -541,7 +542,7 @@ and the status. A package adds its rows beside its own earlier rows. A literal `
 | Walker relocation, frames and gravity (WP-F8 PR 2) | point velocity, `angular` 0, facing re-derived, support cleared, one checked increment; automatic crossings refused while the destination capsule fails the commit check; a ship frame's own grid gravity (amends WP-F5 §3.1), skipped past a refused exit; `Place` a relocation with a discontinuity | WP-F8 §4.10, §5, `world_walk.rs` | ship ↔ hangar crossings, `Place` and its fences (`tests/walk.rs`, `tests/aboard.rs`), the `walk-frame-switch` and `walk-place` cases | **declared** (WP-F8 §11) |
 | Walker range and speed (WP-F8 PR 2) | position within ±2²² mm (4.2 km) of its frame's origin per axis (`walk::POSITION_MAX_MM`); velocity within ±100 m/s per axis (6 × 10⁹ v-units, `walk::input::VEL_MAX`); a create beyond either bound is `DENIED`; a `Place` gives no velocity (it sets it to zero) and is `DENIED` when its target feet are beyond the position bound | WP-F8 §3.4, §7.1, §9.2, `uc-rules/src/walk/{mod,input,motor}.rs` | the Golem's pad on Green Glade's exterior is 1,106 m from its origin, every other pad within 160 m (WP-F8 §3.4) | **declared**; adopt for Phase 1 (WP-F8 §11 "Admission bounds: extents and speed") |
 | Walk input (WP-F8 PR 2) | `UC_WALK`'s hold 1 to 60 ticks, an elapsed timer; fenced by frame, membership and pose epoch; the move survives a crossing, the facing does not | WP-F8 §4.2, §7.2, `ucsim/src/host.rs` (admission), `uc-rules/src/walk/input.rs` | holds 0 and 61 refused at admission (`walk_admission_checks_every_range`) | **declared**; adopt (WP-F8 §11 "Walk input and commands") |
-| Doors, sensors and lifts as rules (WP-F8 PR 2) | `UC_DOOR_ORDER` (24) and `UC_LIFT_CALL` (25) on the ship's lane; one recorded end per door, two clocks, deferred closes, sensors' occupancy and windows; the runtime's one-arm lift machine with the exact plan (F8-13) and the `I384` ground-contact box cast (F8-17) against an environment or a parent ship; restore checks each row and the lift's doors by phase | WP-F8 §6, `aboard.rs`, `lift.rs`, `world_aboard.rs`, `world_f8_restore.rs` | `tests/aboard.rs` (strokes, deferral, sensor window, legs, the malformed-checkpoint set), the `walk-door`, `walk-sensor`, `walk-lift`, `walk-ground-contact` cases | **declared** (WP-F8 §11) |
+| Doors, sensors and lifts as rules (WP-F8 PR 2) | `UC_DOOR_ORDER` (24) and `UC_LIFT_CALL` (25) on the ship's lane; one recorded end per door, two clocks, deferred closes, sensors' occupancy and windows; the runtime's one-arm lift machine with binary64 ramps evaluated using the pinned `libm` and rounded to the lattice, exact cruise steps and stops (F8-13, WP-P5 §10), and the `I384` ground-contact box cast (F8-17) against an environment or a parent ship; restore checks each row and the lift's doors by phase | WP-F8 §6, `aboard.rs`, `lift.rs`, `world_aboard.rs`, `world_f8_restore.rs` | `tests/aboard.rs` (strokes, deferral, sensor window, legs, the malformed-checkpoint set), the `walk-door`, `walk-sensor`, `walk-lift`, `walk-ground-contact` cases | **declared** (WP-F8 §11) |
 | Lift queue (WP-F8 PR 2) | at most 5 queued stops per lift (`aboard::QUEUE_MAX`, the runtime's `FSCLift` queue), in insertion order with source and enqueue tick; a sixth is refused; a longer queue in a checkpoint is refused | WP-F8 §6.3, `uc-rules/src/aboard.rs`, `encoding.rs` | `tests/aboard.rs`; the `walk-lift` case | **declared** (WP-F8 §11 "Lift phase machine and plan") |
 | ABI v3.4, encoding 5, checkpoint v7 (WP-F8 PR 2) | commands 22, 24, 25 (23 reserved); `UcWalker` 176 B, `UcLiftState` 80 B, `UcAperture` 48 B, `UcStatus` 104 B; `UC_CAP_WALK` = 131,072, `UC_CAP_WALK_GRANTS` = 262,144 reserved; sparse ship rows; 65,536 apertures and 4,096 lifts reserved | WP-F8 §2.4, §7, `ucsim/src/{records,host}.rs` | layout asserts in Rust and `ucsim.h`, the golden bytes, the frozen corpus through `project_v4` | **declared** (WP-F8 §11) |
 | Walker index (WP-F8 PR 2) | median-split BVHs per section, grid and carriage, 4–8 per leaf, at most `20 N + 32 T` bytes, outcome-neutral; the build digest a cross-target witness | WP-F8 §4.5, `uc-rules/src/broad.rs` | trees against brute force; `walk bvh` lines in `check_determinism.ps1` | **declared** (WP-F8 §11) |
