@@ -844,7 +844,7 @@ void ASCVehicle::RestoreCargoDoorLocks()
         FShipDoor& Door = ShipDoors[Id];
         // WP-N5b: the cargo close and relock are the door's fenced writes; one waiting for its grant is not asked again.
         if (!Door.bCargoRelock || !DoorInUse(Id).IsEmpty() || IsDoorGrantPending(Id)) continue;
-        if (IsDoorOpen(Id))
+        if (!IsDoorStateKnown(Id) || IsDoorOpen(Id))
         {
             if (!DoorwayOccupied(Id)) FencedDoorPlay(Id, false);
             continue;

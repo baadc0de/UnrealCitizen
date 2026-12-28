@@ -795,6 +795,42 @@ bool FSCDoorSensorPreviewTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorCargoRelockPreviewTest, "SCBridge.Doors.CargoRelockPreview", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCDoorCargoRelockPreviewTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* V = World->SpawnActor<ASCVehicle>();
+    V->ClipCatalog = NewObject<USCClipCatalog>(V);
+    USCRigComponent* Rig = AddRig(V, TEXT("Door"));
+    AddClip(V, Rig, TEXT("open"), TEXT("Open"), {0, 10, 20, 30, 40});
+    AddClip(V, Rig, TEXT("close"), TEXT("Close"), {40, 30, 20, 10, 0});
+    FSCDoorInteraction& Door = V->Doors.AddDefaulted_GetRef();
+    Door.Rig = Rig;
+    Door.Fragment = TEXT("SCItemDoor");
+    Door.Joint = TEXT("Bone");
+    V->ShipDoors.SetNum(1);
+    for (const ESCClipLoop Mode : {ESCClipLoop::Once, ESCClipLoop::Loop, ESCClipLoop::PingPong})
+    {
+        V->ResetPreviewPose();
+        V->SetDoorLocked(0, false);
+        if (Mode == ESCClipLoop::PingPong) V->SeekPreviewClip(0, 2);
+        else
+        {
+            V->PlayPreviewClip(Mode == ESCClipLoop::Once ? 1 : 0, Mode, 1.f);
+            V->Tick(.2f);
+        }
+        V->ShipDoors[0].bCargoRelock = true;
+        V->RestoreCargoDoorLocks();
+        TestFalse(TEXT("cargo does not lock a mid-travel door"), V->IsDoorLocked(0));
+        TestNotNull(TEXT("cargo issues its own Close before locking"), Playing(V, Rig));
+        for (int32 I = 0; I < 30; ++I) V->Tick(.02f);
+        TestTrue(TEXT("cargo closes and relocks the door"), V->IsDoorLocked(0) && BoneX(Rig) == 0. && !V->IsDoorPlaying(0));
+        V->ShipDoors[0].bCargoRelock = false;
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLiftHullDoorTest, "SCBridge.Lift.HullDoor", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCLiftHullDoorTest::RunTest(const FString&)
 {
