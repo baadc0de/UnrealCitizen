@@ -67,7 +67,8 @@ UTexture2D* FSCLightImporter::LoadGobo(const FSCPackageSource& Source, ASCVehicl
     return Texture;
 }
 void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInstance& Instance, ASCVehicle* Vehicle, USceneComponent* Parent,
-                             TFunction<USceneComponent*(const FString&)> Helper, TArray<FString>& Warnings, bool bHelperFrame)
+                             TFunction<USceneComponent*(const FString&)> Helper, TArray<FString>& Warnings, bool bHelperFrame,
+                             bool bEnvironment)
 {
     auto Basis = [bHelperFrame](FVector V) { return FSCLights::ContainerBasis(V, bHelperFrame); };
     Vehicle->bMegaLightsActive = MegaLightsActive();
@@ -204,6 +205,17 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
             Local->SetIntensityUnits(ELightUnits::Candelas);
             const double Radius = FMath::Max(0., LightNumber(J, TEXT("radius_m")));
             Local->SetAttenuationRadius(Radius * 100);
+            // StarCitizen.exe 4.10.201.48085 sub_14292aa30 and sub_146dde690:
+            // the far ramp ends at maxDistance and spans maxFade metres. A nonpositive end is unlimited.
+            // UE measures from the light bounds and can shorten the range at lower quality.
+            // Apply this to places so those differences cannot cut out cockpit or hull lights early.
+            const double FarEndCm = LightNumber(J, TEXT("fade_max_distance_m")) * 100;
+            if (bEnvironment && FarEndCm > 0 && FarEndCm <= MAX_flt)
+            {
+                const double FarWidthCm = FMath::Clamp(LightNumber(J, TEXT("fade_max_fade_m")) * 100, 0., double(MAX_flt));
+                Local->SetMaxDrawDistance(float(FarEndCm));
+                Local->SetMaxDistanceFadeRange(float(FarWidthCm));
+            }
             // The look (D15): every light, while MegaLights traces the shadows; else the authored casters (FSCLights::CastsShadow).
             Local->SetCastShadows(FSCLights::CastsShadow(State.bFallbackShadow, FSCLights::EveryLightCastsNow(Vehicle->bMegaLightsActive)));
             // GetLightForcedDistanceFade: every light fades over the last forcedFalloffFraction of its radius (the fixture), in
