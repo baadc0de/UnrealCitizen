@@ -886,8 +886,8 @@ binding-resolved `IsActive` on a widget-standard instance now stands against lat
 
 - **Which buttons.** `IC_DoorButtonShelf`: Lock (`!HideLock && !locked`), Unlock, Light normal / low (`!HideLight`, by
   `lightslow`), Emergency light (`!HideEmergencyLight`); the shelf shows when any is enabled. C2 `top_deck` instances
-  hide all four (no row: the WC, wide and square references); loadout pads keep the class defaults (light low +
-  emergency: the two-button row of the portrait references). Our pads now show the same rows in the same place.
+  hide all four (no row: the WC, wide and square references); the ship's other door pads keep the class defaults (light
+  low + emergency: the two-button row of the portrait references). Our pads now show the same rows in the same place.
 - **Glyphs: missing (open).** Each button's glyph is an authored `base_Icon` (`icon_common_light_low.svg`,
   `…_light_emergency.svg`, `…_lock_action.svg`). The CRUS brand block of the shelf canvas hides `base_Icon`
   (`Hide_Base_Icon`) and instead sets the component's `ParamInput1` (`ShowSecondaryButtonIcon`, on nodes tagged
@@ -996,7 +996,7 @@ emergency `icon_common_light_emergency.svg` (an exclamation in a broken ring), l
 |---|---|---|---|
 | secondary template `embeddedStyles` `RootPosTop` / `RootIconPosVertical` (`icon-pos-top`) | `FlexDirection Column`; `EnableMaxHeight true` | the column applied; size bounds were not implemented at all | authored and styled bounds (`sizing.min/max*` + `enable*`, `MinSize*` / `MaxSize*` / `Enable*` / `Min/Max*Behavior`) clamp every resolved size, flex items included |
 | kit `RootIcon` | `SizeX/Y 1` Percent, `MaxSize 35`, `MinSize 18` | full-row-height icon | door shelf: the icon is capped at 35 units, ×2 by the shelf's scale: about half the button height, centred |
-| `LightControl_Component` `defaultStyles` (its runtime look, no brand container) | `IconWidgetInstance SizeY 0.55`, `EnableMaxHeight false` | — | the light rows show the glyph centred above the label inside each row (Astra: PASS). The kit's `RootIcon SizeY 1` still overrides the canvas's 0.55 (kit sheets apply after the canvas cascade: upstream tier order, ledger 106), so the glyph box is the row minus the label; open |
+| `LightControl_Component` `defaultStyles` (its runtime look, no brand container) | `IconWidgetInstance SizeY 0.55`, `EnableMaxHeight false` | — | the light rows show the glyph centred above the label inside each row (Astra: PASS). The canvas's 0.55 stands over the kit's `RootIcon SizeY 1` since "The light panel's icon" (below) |
 
 ### 3. Brightness residual: not established from the data
 
@@ -1118,7 +1118,7 @@ Not fixed, with the reason:
 - Screen colour: the ~0.3 brightness residual (§3, runtime RTT exposure state); the footer buttons' fill and the label's
   cyan in the references (no data reached: the CRUS secondary kit's `RootFilled` colours are what we draw).
 - ~~DBA below the exposure clamp: the proposed engine feature (§3).~~ Done: WP-E1 E1-9 (below).
-- Light panel glyph box: the canvas's `SizeY 0.55` under the kit's `SizeY 1` (tier order).
+- ~~Light panel glyph box: the canvas's `SizeY 0.55` under the kit's `SizeY 1` (tier order).~~ Done: "The light panel's icon" (below).
 - Hangar call panel: the pale default-kit fill without a location brand.
 - The wide pad's field proportion (M2 wide reference); the M2 side strip (§6).
 - Owner-set completeness flag; Lumen card capture of the screen emission (fix pass review).
@@ -1281,7 +1281,8 @@ Not fixed, with the reason:
 
 ### Open
 
-- Door pads' light shelves (`LightsLow` / `LightsAlarm` on loadout pads) are not operated: the pad's E is its door.
+- ~~Door pads' light shelves (`LightsLow` / `LightsAlarm`) are not operated: the pad's E is its door.~~ Done: "Result
+  (light buttons on door pads)" below.
 - Light styles (`light_style`, the emergency waveform) and emissive surfaces do not follow the light state.
 - The hold panel's `LightState` follows the group by a reading of the tag tree (`/State/<family>/<state>`); the group's
   own state tags are not exported.
@@ -1550,6 +1551,93 @@ instance can set the port at an indexed tree node or item-port link entry. The e
 against the ship's loadout and reports missing ports. A press goes through the shared interaction network, which
 sends the authored command to the hull door on that port. The same links and controls are saved with a
 prepared vehicle.
+
+## Result (light buttons on door pads)
+
+A door pad's shelf (`IC_DoorButtonShelf`) shows `LightButton_Low` (`LightsLow`), in its place `LightButton_Normal`
+(`LightsOn`) while the pad's `LightState` is `lightslow`, and always `LightButton_Emergency_Toggle` (`LightsAlarm`). They
+are the light panel's interactions and take its chain (section 3 of the C2 fixes): the pad's Sendable interaction, its
+`LinkingTag`, the light groups its EntityLinks reach. There is no way back from the alarm but Low and then Normal; that is
+the data's.
+
+**Which pads** (packages of seven ships and two hangars, 4.10.2):
+
+| Package | Pads with light buttons | Links |
+|---|---|---|
+| C2 | 7 inside | all to a light group |
+| C2 | the front door's outside pad (`…DoorControl_Starlifter_Exterior_Button`, a loadout item of the hatch) | none |
+| MOLE | 4 inside | all to a light group; the ship has no light panel |
+| Avenger Titan, Gladius, 300i, Golem, Reclaimer | none | |
+| Large hangar (`hangar_lrgtop_001`, and `_newbab`) | none | |
+
+**The front door's outside pad switches no light in the game either.** Its placement has no EntityLinks, and as a loadout
+item it reaches only its parent, the hatch, whose class receives no interaction with a `/Interaction/LightGroup` tag. The
+export lacked nothing here. The buttons stay on its picture, as in the game; the prompt greys them with "Not connected".
+
+**Export** (cache format 62). `ui_bindings[].state_images[].buttons`, written only where a state shows other buttons or
+other places than the default picture: a dimmed room's pad has `LightButton_Normal` where the default has
+`LightButton_Low`.
+
+**Viewer.** Nothing new to learn for the player: the aimed button is outlined, the popout names it ("Lights: Auxiliary")
+at the button, E presses it; everywhere else on the pad E is the door's, as before. The label is the light panel's caption
+of the same interaction, or the light state's name on a ship without a light panel. A press goes to the light groups,
+which tell every panel and pad linked to them, so a pad's picture follows a press on another pad. The pads' data is kept
+with a prepared vehicle (`DoorPanelLocks`, `PanelAims`; stamp 62), and nothing is built at load for it.
+
+**In the viewer** (`viewer/scripts/rpc/door-pad-lights.ps1`: the view on the button, the popout, E, a picture of the pad and
+of the room; off screen, 2026-12-28):
+
+| Pad | Group | Low / normal / alarm | Door |
+|---|---|---|---|
+| C2, bridge | `LG_Bridge_C2`, 24 lights | 4,452 / 26,993 / 26,821 cd (red and green) | stays; its own button moves it and leaves the lights |
+| C2, habitation | `LG_Hab_C2`, `LG_Modular_C2`, 92 lights | each changes the room | stays |
+| C2, escape pods | `LG_Escape_Pods_C2`, 30 lights | each changes the room | stays |
+| C2, front door outside | none | greyed "Auxiliary: Not connected", nothing pressed | opens with its own button |
+| MOLE, processing | `LightGroup_Mole_Processing`, 30 lights | 4,411 / 141,538 / 73,921 cd | stays; its own button opens it |
+
+The MOLE's panels were not drawn at all before: its first texture is stored as `Data/ui/...`, the package folds the
+spelling of a folder to the first one, and the renders went where `generated_image_path` did not point. The exporter now
+fixes that folder's spelling first. Editor tests: `SCBridge.Panels.DoorPadLights` (C2 package), `SCBridge.Prepare.SavedPanels`
+(what a prepared level keeps).
+
+### The light panel's icon: a canvas's styles stand over the kit's
+
+The client lists the style sheets of a node in one order, and a later sheet overwrites an earlier one
+(`StarCitizen.exe 4.10.201.48085 sub_1422f1fb0`, and `sub_1422939c0` for its precomputed lists): the canvas's `style`
+record; then the node's own canvas and each hosting canvas outwards, of each its `embeddedStyles` and its brand container
+(or its `defaultStyles` when no container matches), the sheets the container shares first. A button standard's
+kit sheet belongs to the standard's own canvas, so the canvas that places the button overrides it: 0.55 over the kit's 1.
+starbreaker-ui ran the kit sheets last. Now a kit sheet does not touch a field that a host canvas's sheet has set
+(`FieldRank`, `docs/ui-cascade-passes.md` in the submodule); it still overrides the `style` record's.
+
+The canvas's look then showed three faults that the kit had covered, all of the category, all corrected:
+
+- Entries of `defaultStyles` that wait for a state were dropped where no brand matches: the light panel's selected row had
+  no look. They are applied late, as a brand's are.
+- An `Ancestor` condition with `breakConditions` asks only the first ancestor that meets the breaks (`sub_1422f9160`);
+  starbreaker-ui took any match on the way there.
+- A role colour that waits for the palette lost its alpha (`Selected` at 0.5 was drawn at 1).
+
+The light panel now looks as `LightControl_Component` writes it: rows in `Background` with a `Bright` glyph and caption, the
+selected one in `Selected` at 0.5 with a dark caption, the aimed one in `Bright` at 0.1. No in-game picture of it exists here.
+
+**Other panels** (every default, state and hover render of seven packages, 553 pictures of 119 panels, before and after; all
+that differ were looked at):
+
+| Panel | Change |
+|---|---|
+| C2 power screen (`screen_left`, `screen_top_left`) | powered and unpowered pips differ and the selector arrow shows; all pips were filled. The system buttons are translucent, as authored |
+| All seven C2 screens (`screen_*`) | page buttons dark with an outline (were filled); on the diagnostics page the repair row translucent |
+| 300i `UI_TV_Screen` | the system buttons show their icons, the range bar its part; both were solid |
+| 300i `Screen_Support_Left`; Reclaimer `Screen_Right_Bottom`; Titan `MFD` | the power button's outline or shade |
+| Reclaimer `Screen_Right_Top` and nine screens with the same page; Titan `Support_L` | the range bar's rest is dimmer |
+| MOLE door pads | the light and lock buttons' fill is translucent |
+| MOLE `HUD_left`, `HUD_right` | active indicators (CPLD, ESP) are filled, inactive ones clear, as `argo_hc_hud_mole_lind` says; it was the other way round. The label of an active one stays hidden behind a black box (as before) |
+| Hangar vehicle terminal, 38 of 41 pictures | buttons light with dark captions; they were dark on dark |
+| Hangar freight terminal, 7 of 8 | the fill behind "Press to open" is fainter; an edge |
+| Golem alert screens; resource terminals of C2, MOLE, Reclaimer; 300i `Screen_MFD_Left` | a line or less |
+
+Unchanged: 83 panels, all door pads of the C2 among them.
 
 ## 7. Out of scope: HUDs and MFDs (replaced by our own UI)
 
