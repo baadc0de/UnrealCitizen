@@ -185,6 +185,8 @@ public:
     const FSCUsableTarget* AimedUsable(int32* OutPoint = nullptr, const ASCVehicle** OutHost = nullptr, FVector* OutWorld = nullptr) const;
     /** The ship's call place that E presses from here; null without (ASCVehicle::FindLiftPoint). */
     const FSCLiftPoint* AimedLiftPoint() const;
+    /** Whether a usable, a door, its pad or a lift's call place is looked at, not only near: E at a middle deck of a ladder is for that. */
+    bool AimsAtInteraction() const;
     /** Where the view ray first meets something within Reach (else a point 1.5 m along it): a popout anchor. */
     FVector AimPoint(float Reach) const;
     /** The eye the interactions trace from and its reach (interaction providers, SCViewerShell). */

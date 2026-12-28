@@ -59,11 +59,11 @@ bool AtMiddleDeck(FName State)
     return false;
 }
 
-/** The contact (half a climb cycle apart) at the rung nearest to a height, or at the rung below that one. */
-float ContactAt(float Height, const FSCLadderDefinition& Ladder, float Cycle)
+/** The contact (half a climb cycle apart) at the rung nearest to a height, or at the rung below that one, or above. */
+float ContactAt(float Height, const FSCLadderDefinition& Ladder, float Cycle, bool bAbove = false)
 {
     const float Rung = Cycle / Ladder.TravelInRungs, Step = Cycle * .5f;
-    return FMath::FloorToFloat((Height + Rung * .5f) / Step) * Step;
+    return bAbove ? FMath::CeilToFloat((Height - Rung * .5f) / Step) * Step : FMath::FloorToFloat((Height + Rung * .5f) / Step) * Step;
 }
 
 bool RightFoot(float Height, float Cycle)
@@ -196,6 +196,7 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
             }
         }
     }
+    if (!bAutomatic && Best.Entry == EEntry::Middle && Character.AimsAtInteraction()) return {};
     return Best;
 }
 
@@ -339,9 +340,11 @@ bool FSCLadderRuntime::FindMiddleContact(const ASCFirstPersonCharacter& Characte
         Over.Z = From.GetLocation().Z;
         return Data.Actions.Contains(Feet[0]) && !PathBlocked(Character, Ladder, From.GetLocation(), Over, true, Deck);
     }
-    // The clip decides how far the body goes down from the deck, and the rungs where it ends. The client counts whole
-    // steps instead (sub_1459d0510); from an odd rung in front that is one step (0.5 m) lower than the clip goes.
-    At = ContactAt(Entry.Rung * RecordRung + float(ActionMotion(Character, *Clip, Clip->Duration, Offset).GetLocation().Z), Data, Loop);
+    // The clip decides how far the body goes down from the deck, and the rungs where it ends. In front a foot still stands on
+    // the deck while PositionAdjust works, and a contact below the clip's end would pull it into the floor. The client counts
+    // whole steps instead (sub_1459d0510): one step (0.5 m) lower in front.
+    At = ContactAt(Entry.Rung * RecordRung + float(ActionMotion(Character, *Clip, Clip->Duration, Offset).GetLocation().Z), Data, Loop,
+        Entry.Direction == MiddleSides[2]);
     if (At < Data.StopBottom * 100.f || At > Data.Height * 100.f) return false;
     Mount = Feet[RightFoot(At, Loop)];
     const FSCLadderAction* Motion = Data.Actions.Find(Mount);
@@ -548,6 +551,7 @@ bool FSCLadderRuntime::PathBlocked(const ASCFirstPersonCharacter& Character, con
     const auto* Capsule = Character.GetCapsuleComponent();
     FCollisionQueryParams Params(SCENE_QUERY_STAT(SCLadderPath), false, &Character);
     IgnoreLadderGeometry(Params, Ladder);
+    Character.AddGridIgnores(Params, To, Capsule->GetScaledCapsuleHalfHeight());
     float Radius = Capsule->GetScaledCapsuleRadius();
     float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
     if (Deck)
@@ -1061,6 +1065,12 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     if (Phase == EPhase::SlideEnter) StartAction(Ladder, SlideLoop, EPhase::Slide);
     else if (Phase == EPhase::Mount || Phase == EPhase::SlideStop)
     {
+        // What is below the deck did not count on the way over its edge, and a hatch there can have closed since.
+        if (AtMiddleDeck(Action) && PathBlocked(Character, Ladder, Frame.GetLocation(), Frame.GetLocation(), true))
+        {
+            Recover(Character);
+            return;
+        }
         if (Phase == EPhase::SlideStop)
             Height = float(Anchor.InverseTransformPosition((BodyInActor * Frame).GetLocation()).Z - Ladder.Rungs.TopOffset);
         StartAction(Ladder, Climb, EPhase::Climb);

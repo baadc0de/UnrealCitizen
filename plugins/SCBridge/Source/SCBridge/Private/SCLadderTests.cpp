@@ -879,14 +879,93 @@ bool FSCLadderMiddleReachTest::RunTest(const FString&)
         TestEqual(TEXT("nothing is offered from a side that has no entry") + Of, F.Offered(), FName());
         F.Ladder.Data.MidEntries.Add(Kept);
     }
-    // From an even rung the front clip ends between two contacts, 25 cm from each. It takes the lower one, as the client does.
+    // From an even rung the front clip ends between two contacts, 25 cm from each. The lower one would pull the feet into the deck.
     FSCLadderTestFixture Even;
     if (!TestTrue(TEXT("synthetic body attaches: ") + Error, Even.Setup(Error))) return false;
     Even.BuildMiddleDeck(12, 300);
     Even.StandAt(0, 113, 300);
     TestTrue(TEXT("on from the front of an even rung"), Even.Runtime.Interact(*Even.Player));
-    TestTrue(TEXT("to the lower contact"), Even.Runtime.State().Contains(TEXT("state=mount_front_right ")) &&
-        Even.Runtime.State().Contains(TEXT("height_cm=200.00")));
+    TestTrue(TEXT("to the upper contact"), Even.Runtime.State().Contains(TEXT("state=mount_front_left ")) &&
+        Even.Runtime.State().Contains(TEXT("height_cm=250.00")));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnAimedTest, "SCBridge.Ladder.Middle.On.AimedInteraction", Flags)
+bool FSCLadderMiddleOnAimedTest::RunTest(const FString&)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    F.BuildMiddleDeck(DeckRung, DeckFloor);
+    F.StandAt(0, 113, DeckFloor, 30);
+    const FName Front(TEXT("Front"));
+    const FVector Eye = F.Player->GetInteractionOrigin(), View = F.Player->GetViewRotation().Vector();
+    auto* Rig = NewObject<USCRigComponent>(F.Ship);
+    Rig->SetupAttachment(F.Ship->GetRootComponent());
+    Rig->SetWorldLocation(Eye - View * 50);
+    Rig->RegisterComponent();
+    auto* Box = NewObject<UBoxComponent>(F.Ship);
+    Box->SetBoxExtent(FVector(4));
+    Box->SetCollisionProfileName(TEXT("BlockAll"));
+    Box->SetupAttachment(Rig);
+    Box->RegisterComponent();
+    const FVector Aimed = Eye + View * 100;
+    Box->SetWorldLocation(Aimed);
+    TestEqual(TEXT("a part without an interaction leaves E to the ladder"), F.Offered(), Front);
+
+    F.Ship->UsableTargets.Add(Box).Points.AddDefaulted();
+    TestEqual(TEXT("a usable under the crosshair comes first"), F.Offered(), FName());
+    TestFalse(TEXT("E is not the ladder's then"), F.Runtime.Interact(*F.Player));
+    F.Ship->UsableTargets.Reset();
+
+    F.Ship->Doors.AddDefaulted_GetRef().Rig = Rig;
+    TestEqual(TEXT("a door under the crosshair comes first"), F.Offered(), FName());
+    Box->SetWorldLocation(Aimed + FVector(0, 0, 60));
+    TestEqual(TEXT("a door that is only near does not"), F.Offered(), Front);
+    F.Ship->Doors.Reset();
+
+    FSCLiftPoint& Call = F.Ship->LiftPoints.AddDefaulted_GetRef();
+    Call.Local = F.Ship->GetActorTransform().InverseTransformPosition(Aimed);
+    Call.RadiusCm = 300;
+    TestEqual(TEXT("nor does a call point that is used without looking at it"), F.Offered(), Front);
+    Call.ViewAngleLimit = 20;
+    TestEqual(TEXT("one that is looked at does"), F.Offered(), FName());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnHatchClosesTest, "SCBridge.Ladder.Middle.On.HatchCloses", Flags)
+bool FSCLadderMiddleOnHatchClosesTest::RunTest(const FString&)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    F.BuildMiddleDeck(DeckRung, DeckFloor);
+    F.Ladder.Data.bIgnoreStaticCollision = true;
+    StandAtStart(F, Sides[2]);
+    const FVector Standing = F.Player->GetActorLocation();
+    TestTrue(TEXT("on from the front"), F.Runtime.Interact(*F.Player));
+    F.Step(5);
+    F.Block(FVector(42, 0, 305), FVector(34, 34, 6)); // below the deck, where the clip's last part goes down
+    F.Step(35);
+    TestFalse(TEXT("a hatch that closed below ends the way"), F.Runtime.OwnsMovement());
+    TestTrue(TEXT("the player is back where he stood"), F.Player->GetActorLocation().Equals(Standing, 3));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMiddleOnHullTest, "SCBridge.Ladder.Middle.On.HullInGrid", Flags)
+bool FSCLadderMiddleOnHullTest::RunTest(const FString&)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    F.BuildMiddleDeck(DeckRung, DeckFloor);
+    StandAtStart(F, Sides[2]);
+    F.Ship->HullColliders.Add(F.Block(FVector(77, 0, 415), FVector(4, 4, 95)));
+    TestEqual(TEXT("a hull in the way blocks it outside of the physics grid"), F.Offered(), FName());
+    // One face that every body on this way goes through, which counts as being in the grid.
+    F.Ship->PhysicsGridTriangles = {FVector(-900, -900, 380), FVector(900, -900, 380), FVector(0, 900, 380)};
+    F.Ship->PhysicsGridBounds = FBox(FVector(-900, -900, 0), FVector(900));
+    TestEqual(TEXT("in the grid the hull does not count, as when he walks"), F.Offered(), FName(TEXT("Front")));
     return !HasAnyErrors();
 }
 

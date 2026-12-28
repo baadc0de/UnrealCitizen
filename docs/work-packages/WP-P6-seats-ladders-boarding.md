@@ -178,12 +178,14 @@ which are the climber's left and right. An entry is offered while the feet are w
 within its radius and within its approach angle of the outward direction, and he looks at it within its facing angle
 (StarCitizen.exe 4.10.201.48085 sub_145be1fc0). The ends come first. Each side has its own clip, `LadderGetOnV2` with
 `midleft`, `midright` or `midfront`. The body is swept along that clip's path, and only a free way is offered, by E and by
-walking. The floor he stands on does not block the way over its own edge.
+walking. The floor he stands on does not block the way over its own edge. A usable, a door, its pad or a
+lift's call place that the player looks at gets E before the ladder does.
 
 The clips start and end on rungs two apart, with one foot up or the other. A side clip stays level, so the contact is the
 recorded rung, or the one below it when that is odd. The front clip goes down 0.75 m after it has crossed the edge. The contact
-is again the rung there or the one below: rung 14 for the Liberator's lower deck (rung 17), 46 for the upper (50). The client
-counts whole steps for the front (sub_1459d0510), which gives 12 for rung 17 and pulls the feet 0.4 m into the deck.
+is the rung there, or the one above it when that is odd: rung 14 for the Liberator's lower deck (rung 17), 48 for the upper (50).
+The client counts whole steps for the front (sub_1459d0510), which gives 12 and 46 and pulls the foot that still stands on the
+deck up to 0.4 m into it.
 `PositionAdjust` takes up the rest. From the side that is under 2 cm at the Liberator's upper deck and 14 cm at the lower one,
 whose floor is at 4.13 m, half way between two rungs: there the last foot is that far off its rung for up to 0.3 s when he
 steps off, and as deep in the floor when he gets on.
