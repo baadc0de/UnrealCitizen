@@ -207,6 +207,8 @@ pub(crate) struct Model {
     pub catalog: doors::Catalog,
     pub rigs: Vec<doors::Rig>,
     pub interactions: Vec<doors::Interaction>,
+    /// Extra fragment names for the same reversible motion, keyed by rig and lower-case fragment.
+    door_aliases: BTreeMap<(usize, String), usize>,
     pub units: Vec<Unit>,
     /// Per unit: its door, or `None` when no rig qualifies (`other`).
     pub doors: Vec<Option<Door>>,
@@ -244,6 +246,12 @@ pub(crate) struct Model {
     pub seat_frames: BTreeMap<String, M>,
     /// Mesh helpers on seat access instances, keyed by port path.
     pub seat_access_helpers: BTreeMap<String, BTreeSet<String>>,
+}
+impl Model {
+    pub(crate) fn door_unit(&self, door: &doors::Interaction) -> Option<usize> {
+        self.units.iter().position(|u| u.rigs.contains(&door.rig) && u.fragment.eq_ignore_ascii_case(&door.fragment))
+            .or_else(|| self.door_aliases.get(&(door.rig, door.fragment.to_ascii_lowercase())).copied())
+    }
 }
 /// Every instance's record by the id `place` gives it.
 pub(crate) fn instance_records(scene: &J) -> BTreeMap<String, &J> {
@@ -812,13 +820,21 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
             }
         }
         // Every runtime door interaction is a unit's (review round 1, Terra finding 4; implementation note i16): a unit
-        // holds an interaction when the rig is among its rigs and the fragment is its own. An instance is one aperture
+        // holds an interaction when the rig is among its rigs and the fragment is its own or an equivalent alias. An instance is one aperture
         // with one fragment, so a rig the runtime makes a door of for a second fragment (shared bone names, a root
         // fragment on an instance with an aperture of its own) has motion no row carries: refused on a vehicle; in an
         // environment, whose doors are fixed in Phase 1 (note i15), its doors are written `other` and listed.
         let mut lost: BTreeSet<usize> = BTreeSet::new();
         for i in &interactions {
             if units.iter().any(|u| u.rigs.contains(&i.rig) && u.fragment.eq_ignore_ascii_case(&i.fragment)) {
+                continue;
+            }
+            let aliases = units.iter().enumerate().filter(|(index, u)| {
+                vehicle && found[*index].as_ref().is_some_and(|d| d.qualifying.contains(&i.rig))
+                    && doors::same_reversible_call(&self.model.catalog, &rigs[i.rig], &u.fragment, &i.fragment)
+            }).map(|(index, _)| index).collect::<Vec<_>>();
+            if let [unit] = aliases.as_slice() {
+                self.model.door_aliases.insert((i.rig, i.fragment.to_ascii_lowercase()), *unit);
                 continue;
             }
             let held: Vec<String> = units.iter().filter(|u| u.rigs.contains(&i.rig)).map(|u| format!("{} (fragment {})", u.id, u.fragment)).collect();
@@ -1017,6 +1033,7 @@ fn assemble<'s, 'a>(
             catalog,
             rigs: vec![],
             interactions: vec![],
+            door_aliases: BTreeMap::new(),
             units: vec![],
             doors: vec![],
             shared: vec![],

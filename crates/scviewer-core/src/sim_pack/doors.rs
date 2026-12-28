@@ -1192,6 +1192,29 @@ pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> R
     Ok(SeatPlayback::Played { ticks: c.playback, clips })
 }
 
+/// A single reversible call can have two fragment names when the item and hull publish the same motion.
+pub(crate) fn same_reversible_call(cat: &Catalog, rig: &Rig, a: &str, b: &str) -> bool {
+    let tags = tags(rig);
+    if !tags.reverse {
+        return false;
+    }
+    let one_clip = |fragment| {
+        let options = cat.options(fragment, &tags.open, rig, tags.speed);
+        let [option] = options.as_slice() else { return None };
+        let (&clip, &rate) = option.clips.first_key_value()?;
+        (option.clips.len() == 1).then_some((clip, rate))
+    };
+    let (Some((a, rate_a)), Some((b, rate_b))) = (one_clip(a), one_clip(b)) else { return false };
+    let (clip_a, clip_b) = (&cat.clips[a], &cat.clips[b]);
+    let (tracks_a, tracks_b) = (cat.binding(a, rig), cat.binding(b, rig));
+    rate_a == rate_b && clip_a.fps == clip_b.fps && clip_a.last_frame == clip_b.last_frame && clip_a.cyclic == clip_b.cyclic
+        && tracks_a.len() == tracks_b.len()
+        && tracks_a.iter().zip(&tracks_b).all(|(a, b)| {
+            a.bone == b.bone && a.channel.rotation == b.channel.rotation && a.channel.position == b.channel.position
+                && a.channel.anchor == b.channel.anchor && a.channel.own_last == b.channel.own_last && a.channel.own_fps == b.channel.own_fps
+        })
+}
+
 /// The clips a rig's door calls for `fragment` select (`PlayFragmentAt`'s options: the open tag, and the close tag unless
 /// the door closes by its transition backwards), each bound to the rig: the clips whose channels pose its collision
 /// (review round 3, Astra finding 1 and Kimi finding 1).

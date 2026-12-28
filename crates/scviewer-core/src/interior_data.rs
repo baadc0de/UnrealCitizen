@@ -366,9 +366,8 @@ fn usable_entrance(model: &Model, access: &J, e: &J, bone: &str) -> Option<(Seat
         let door = model.interactions.iter().find(|i| {
             i.matches_gateway(&model.rigs[i.rig], fragment, open, close)
         })?;
-        let represented = model.aperture_unit.iter().flatten().any(|&u| {
-            model.units[u].fragment.eq_ignore_ascii_case(fragment)
-                && model.doors[u].as_ref().is_some_and(|d| d.qualifying.contains(&door.rig))
+        let represented = model.door_unit(door).is_some_and(|u| {
+            model.aperture_unit.contains(&Some(u)) && model.doors[u].as_ref().is_some_and(|d| d.qualifying.contains(&door.rig))
         });
         if !represented || link["sync_to_entrance"] == true || link["one_way"] == true
             || !dependency("open", &["Never", "Enter", "Exit", "Always"]) || !dependency("close", &["Never"])
@@ -569,7 +568,7 @@ impl<'m> Parts<'m> {
         // The runtime's doors against the rows (the role sweep, WP-F8 §3.5): each interaction's rig and fragment.
         for i in &m.interactions {
             let rig = &m.rigs[i.rig];
-            let unit = m.units.iter().position(|u| u.rigs.contains(&i.rig) && u.fragment.eq_ignore_ascii_case(&i.fragment));
+            let unit = m.door_unit(i);
             let row = unit.and_then(|u| m.aperture_unit.iter().position(|x| *x == Some(u)));
             self.report.push(format!(
                 "runtime door rig={} fragment={} joint={} aperture={}",

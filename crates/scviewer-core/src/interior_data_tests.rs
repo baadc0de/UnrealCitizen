@@ -280,6 +280,30 @@ fn a_sensor_opens_a_door_without_a_record() {
     assert_eq!(sensors[0].apertures.len(), 1);
 }
 
+#[test]
+fn an_equivalent_reversible_door_fragment_uses_the_same_aperture() {
+    for frames in [30, 31] {
+        let mut m = Mini::new();
+        m.clip("item_open", "rack", "Item", "Open", 30, "deck");
+        m.clip("hull_open", "ship", "Panel", "Open", frames, "deck");
+        m.clip("hull_close", "ship", "Panel", "Close", 30, "deck");
+        m.children.push(json!({ "entity_name": "rack", "parent_entity_name": "ship", "port_path": ["rack"], "mesh_asset": "box.glb",
+            "door": { "transition_tag": "Open", "animation_speed": 1.0, "is_opened": false, "is_locked": false } }));
+        let built = m.parts(|p| {
+            let item = p.model.interactions.iter().find(|i| i.fragment == "Item").unwrap();
+            let panel = p.model.interactions.iter().find(|i| i.fragment == "Panel").unwrap();
+            assert!(p.model.door_unit(item).is_some());
+            assert_eq!(p.model.door_unit(item), p.model.door_unit(panel));
+            Ok(())
+        });
+        if frames == 30 {
+            built.unwrap();
+        } else {
+            assert!(format!("{:#}", built.unwrap_err()).contains("has no aperture row"));
+        }
+    }
+}
+
 /// A source door `src` whose item-port links name `targets`, a door `hatch` at the nested port `bay/hatch`, and (with
 /// `rack`) a rig at port `rack` that two root doors qualify on.
 fn links_scene(targets: &[(&str, &str, &str)], rack: bool) -> Mini {
