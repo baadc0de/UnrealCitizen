@@ -162,11 +162,11 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
         if (bPlant)
         {
             if (bProfile) ++FootstepProfile.Traces;
-            Contact.Surface = NAME_None;
+            Contact.Surface.Reset();
             if (!TraceFoot(*C, Kit, World, D.HeightCm, Hit)) continue;
-            Contact.Surface = USCFootSurface::FromHit(Hit, D.DefaultSurface);
+            Contact.Surface = USCFootSurface::FromHit(Hit, NAME_None);
         }
-        if (Contact.Surface.IsNone()) continue; // a fresh body has not sampled the floor yet
+        if (!Contact.Surface.IsSet()) continue; // the foot has not sampled the floor yet
 
         FSCAudioPlace Place;
         Place.Label = TEXT("footstep");
@@ -190,15 +190,18 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
         }
 
         const FString& Footwear = bPlant ? D.Footwear.Down : D.Footwear.Up;
-        const FSCFootstepTriggers* Surface = D.Surfaces.Find(Contact.Surface);
+        const FName FloorType = Contact.Surface.GetValue();
+        const FName SoundType = D.ResolveSurface(FloorType);
+        const FSCFootstepTriggers* Surface = D.Surfaces.Find(SoundType);
         const FString SurfaceTrigger = Surface ? (bPlant ? Surface->Down : Surface->Up) : FString();
         const int32 FootwearPost = Footwear.IsEmpty() ? INDEX_NONE : Audio->Post(*Scene, Footwear, Place);
         const int32 SurfacePost = SurfaceTrigger.IsEmpty() || SurfaceTrigger == Footwear ? INDEX_NONE : Audio->Post(*Scene, SurfaceTrigger, Place);
         if (Logging && (!SurfaceTrigger.IsEmpty() || !Footwear.IsEmpty()))
-            UE_LOGF(LogSCFootsteps, Display, "FOOTSTEP t=%.4f foot=%ls kind=%ls surface=%ls trigger=%ls footwear=%ls posted=%d z_cm=%.2f world_z_cm=%.2f actor_speed=%.4f emitter_error_cm=%.2f",
-                    GetWorld()->GetTimeSeconds(), *D.Bones[I].ToString(), bPlant ? TEXT("land") : TEXT("lift"), *Contact.Surface.ToString(),
+            UE_LOGF(LogSCFootsteps, Display, "FOOTSTEP t=%.4f foot=%ls kind=%ls surface=%ls trigger=%ls footwear=%ls posted=%d z_cm=%.2f world_z_cm=%.2f actor_speed=%.4f emitter_error_cm=%.2f source_surface=%ls fallback=%d",
+                    GetWorld()->GetTimeSeconds(), *D.Bones[I].ToString(), bPlant ? TEXT("land") : TEXT("lift"), *SoundType.ToString(),
                     *SurfaceTrigger, *Footwear, int32(FootwearPost != INDEX_NONE || SurfacePost != INDEX_NONE), Local.GetLocation().Z, World.Z,
-                    Place.Parameters.FindRef(TEXT("Actor_Speed")), FVector::Distance(World, Place.World));
+                    Place.Parameters.FindRef(TEXT("Actor_Speed")), FVector::Distance(World, Place.World),
+                    *FloorType.ToString(), int32(FloorType != SoundType));
     }
 }
 

@@ -66,7 +66,11 @@ fn check_kit(session: &Session, loadout: Option<&str>, equipped: bool) -> String
             assert!(row["error"].is_string(), "a missing payload has a reason");
         }
     }
-    assert!(steps["default_surface"].as_str().is_some_and(|s| !s.is_empty()));
+    let fallback = &steps["default_surface"];
+    assert_eq!(fallback, "metal_dense");
+    let fallback_row = surfaces.iter().find(|row| row["surfaceType"] == *fallback).unwrap();
+    let fallback_heel = fallback_row["heelLandAudioTrigger"].as_str().unwrap();
+    assert_eq!(audio["triggers"][fallback_heel]["status"], "playable");
     let landing = steps["jump_landings"].as_array().unwrap().iter().find(|row| row["min_speed"] == 0.0).unwrap();
     for view in ["first_person", "third_person"] {
         let trigger = landing[view]["trigger"].as_str().unwrap();

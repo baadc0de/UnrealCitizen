@@ -168,8 +168,10 @@ That is 164 distinct triggers. The `_default` and `_emergency` light-state layer
      - `surfaceMap.audioSurfaces[]`: 36 surface types, each `surfaceType` → `heelLandAudioTrigger` /
        `footLiftAudioTrigger` (for example `carpet` → `Play_CMFS_HM_Material_Carpet_Down/_Up`).
   3. The surface type comes from the ground's material; `SurfaceAudioPropertiesDefinition` maps each surface type to
-     the switch `SurfaceType:<name>`. The parent material's authored type applies to the collider. An empty type
-     uses the default row in `SurfaceTypes.xml` (StarCitizen.exe 4.10.201.48085 sub_146e750e0).
+     the switch `SurfaceType:<name>`. The parent material's authored type applies to the collider. Material
+     lookup uses `mat_default` for an empty type (StarCitizen.exe 4.10.201.48085 sub_146e750e0). Footstep foley
+     uses the definition's `metal_dense` row for an untyped hit or a type with no matching foley row
+     (sub_145afcd70, sub_145b2a080).
 - **Flashlight.** `SCItemFlashlightParams.Light_On_SFX` / `Light_Off_SFX`: helmets use
   `Play_CGHL_Spacesuit_Helmet_Light_On/Off`; the weapon attachment uses `Play_WPFA_Attachments_Flashlight_On/Off/Loop`.
 - **Weapon** `behr_rifle_ballistic_01`:

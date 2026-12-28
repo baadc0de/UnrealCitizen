@@ -3,6 +3,7 @@
 #include "SCFootSurface.h"
 #include "SCMeshes.h"
 #include "SCPlayerKitData.h"
+#include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/Level.h"
@@ -121,7 +122,39 @@ bool FSCPlayerFootstepSurfaces::RunTest(const FString&)
     Cycle(false); // moving pose but no ground travel, as when turning in place
     TestEqual(TEXT("one trace per contact"), Traces, 2);
     TestEqual(TEXT("one heel sound per foot from the right surface"), Posted, TArray<FString>({TEXT("left_down"), TEXT("right_down")}));
-    TestEqual(TEXT("untyped hit uses the exported default"), USCFootSurface::FromHit(FHitResult(), D.DefaultSurface), D.DefaultSurface);
+    AActor* Crate = World->SpawnActor<AActor>();
+    auto* Box = NewObject<UBoxComponent>(Crate);
+    Crate->SetRootComponent(Box);
+    Box->SetBoxExtent(FVector(40, 40, 5));
+    Box->SetCollisionProfileName(TEXT("BlockAll"));
+    Box->RegisterComponent();
+    Crate->SetActorLocation(FVector(150, -50, -5));
+    World->Tick(LEVELTICK_All, 1.f / 60.f);
+
+    D.Surfaces.Add(D.DefaultSurface, {TEXT("default_down"), TEXT("default_up")});
+    const FName Unmapped = TEXT("synthetic_unmapped");
+    const auto CheckFallback = [&](double X, FName ExpectedType)
+    {
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(SCFootstepTest), true);
+        Query.bReturnPhysicalMaterial = true;
+        FHitResult Hit;
+        if (!TestTrue(TEXT("hit a real fallback collider"), World->LineTraceSingleByChannel(
+            Hit, FVector(X, -50, 20), FVector(X, -50, -20), ECC_Pawn, Query))) return;
+        const FName Detected = USCFootSurface::FromHit(Hit, NAME_None);
+        TestEqual(TEXT("raw floor surface"), Detected, ExpectedType);
+        const FName Surface = D.ResolveSurface(Detected);
+        TestEqual(TEXT("floor uses the foley fallback row"), Surface, D.DefaultSurface);
+        const auto* Cues = D.Surfaces.Find(Surface);
+        if (TestNotNull(TEXT("fallback row has a cue pair"), Cues))
+        {
+            TestEqual(TEXT("fallback heel sound"), Cues->Down, FString(TEXT("default_down")));
+            TestEqual(TEXT("fallback lift sound"), Cues->Up, FString(TEXT("default_up")));
+        }
+    };
+    CheckFallback(150, NAME_None);
+    CastChecked<USCFootSurface>(Bound[1])->Surface = Unmapped;
+    CheckFallback(20, Unmapped);
+    CastChecked<USCFootSurface>(Bound[1])->Surface = Types[1];
 
     FSCPlayerKit Kit;
     Kit.Footsteps = D;

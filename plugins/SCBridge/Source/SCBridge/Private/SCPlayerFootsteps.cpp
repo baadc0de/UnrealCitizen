@@ -115,7 +115,7 @@ ESCFootContact FSCFootContact::Advance(const FSCFootstepDefinition& D, const FTr
     {
         bSampled = bWalking;
         bSwing = false;
-        Surface = NAME_None;
+        Surface.Reset();
         Low = Foot;
         return ESCFootContact::None;
     }

@@ -29,6 +29,7 @@ struct SCBRIDGE_API FSCFootstepDefinition
     TMap<FString, float> Parameters;
     TArray<FSCJumpLandingSound> JumpLandings;
 
+    FName ResolveSurface(FName Surface) const { return Surfaces.Contains(Surface) ? Surface : DefaultSurface; }
     static bool Parse(const TSharedPtr<class FJsonObject>& Object, FSCFootstepDefinition& Out);
 };
 
@@ -38,7 +39,7 @@ struct SCBRIDGE_API FSCFootContact
 {
     static bool CanTrack(bool bActionPose, bool bOnGround) { return !bActionPose && bOnGround; }
     ESCFootContact Advance(const FSCFootstepDefinition& Definition, const FTransform& Foot, const FVector& TravelDirection, bool bWalking);
-    FName Surface; // the surface of the current plant, reused on lift
+    TOptional<FName> Surface; // the raw surface of the current plant, reused on lift
 
 private:
     FTransform Low = FTransform::Identity;
