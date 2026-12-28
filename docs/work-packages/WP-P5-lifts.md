@@ -1133,8 +1133,9 @@ port of its class traversal tree. WP-I1 resolves these switches through the vehi
 
 - **A door in the way** (`SweepLiftLeg`) was one whose origin lies in the path. The Reclaimer's cargo door has the ship's
   origin, so a door also counts when a part of it lies in the middle of the path: half the carriage's width and depth, from
-  its bottom as high as a rider stands. (Not the height of the carriage: the Corsair's rails are 3 m high, and the closed
-  roof door's railing hangs between them.)
+  its bottom as high as a rider stands. The Corsair's closed roof door railing hangs between the carriage's 3 m rails.
+  WP-F8 §6.3(b) also checks the pack's closed door collision in the middle of the path. The rules wait for the Starlancer
+  MAX's hull gate and the Corsair's roof door using their authored gateway links.
 - **Floor buttons without a screen** (the Corsair's levers, the Reclaimer's buttons) offered nothing: a floor was chosen on a
   drawn face only. They now list their floors, the highest first, and the wheel chooses, as for the actions of a seat
   (`LiftPanelOffers`).
@@ -1192,6 +1193,3 @@ state never did: the popout, the cargo callouts, mobiGlas's bars and its cargo g
 ### Not covered
 
 - A call button's light when the carriage arrives (`ElevatorArrived`).
-- The rules look for a door in a leg's way by the door's origin only (WP-F8 section 6.3 (b), `World::shaft`), the viewer also by
-  its collision in the middle of the path. In the rules the Starlancer MAX's lift therefore does not wait for the gate below
-  stop 1, nor the Corsair's for the roof door between stops 1 and 2. No scenario packs one of them; a card of its own.

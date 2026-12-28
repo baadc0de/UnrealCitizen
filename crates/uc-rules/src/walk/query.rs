@@ -504,7 +504,7 @@ mod tests {
         let d = 50 * PER_MM as i64;
         for (axis_b, offset_b, swept) in [(2, d, true), (0, -d, true), (0, d, false), (1, 0, true)] {
             for support_offset in [d, 0] {
-                let lift = |axis: usize| LiftData { axis, offsets: vec![0, d], lo_mm: [-1_000; 3], hi_mm: [1_000; 3] };
+                let lift = |axis: usize| LiftData { axis, offsets: vec![0, d], lo_mm: [-1_000; 3], hi_mm: [1_000; 3], shaft: vec![] };
                 let si = ShipInterior {
                     interior: Interior::inert(Owner::Vehicle, 0),
                     initial_open: vec![],
