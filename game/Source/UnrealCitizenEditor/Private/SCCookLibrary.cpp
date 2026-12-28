@@ -235,6 +235,7 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
         Environment->Lifts.Reset();
         Environment->SavedLifts.Reset();
         Environment->LiftPanels.Reset();
+        Environment->LiftPoints.Reset();
     }
     else
     {

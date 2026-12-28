@@ -18,6 +18,10 @@
 //   of the lift); that door, closed, blocks the leg although its origin is elsewhere, a press that opens it is offered and
 //   opens it, one that does not is refused with the door's name, and an open door, a rail beside the shaft or a part that
 //   hangs between the carriage's high rails over a rider's head is no obstacle, and a rider is carried past them.
+// - SCBridge.Lift.CallPoint: a call button without a mesh is used from the ground under the ship: within its radius and its
+//   angle of the view, through the closed door that its press opens and not through the hull or a deck behind that door, and
+//   after a door's pad or another door under the crosshair, by nobody inside the ship or on the carriage; a press calls the
+//   lift down and opens the door.
 // - SCBridge.Reader.C2FixesFields: the cache-format-39 fields reach the records (and format 40's interaction_distance).
 // - SCBridge.Doors.ExteriorPanelReach: a door panel high on the outside of a closed door (the C2's ramp and hatch pads,
 //   3.5-4 m from a standing player's eye) resolves to its door from as far as its own UI is operated (PanelReach, the
@@ -746,6 +750,178 @@ bool FSCLiftHullDoorTest::RunTest(const FString&)
     TestEqual(TEXT("still under way"), Lift.State, ESCLiftState::Moving);
     TestEqual(TEXT("moving: the floor behind the closed door is refused"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Drop")), V->ShipDoorLabel(BellyDoor) + TEXT(" is closed"));
     TestEqual(TEXT("not by the press that opens it"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")), FString());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLiftCallPointTest, "SCBridge.Lift.CallPoint", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLiftCallPointTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* V = World->SpawnActor<ASCVehicle>();
+    V->SetActorLocation(FVector(5000, 0, 0)); // the points are kept in the ship's frame
+    V->ClipCatalog = NewObject<USCClipCatalog>(V);
+    auto Component = [&](USceneComponent* Parent, const FVector& At) {
+        auto* C = NewObject<USceneComponent>(V);
+        C->SetupAttachment(Parent);
+        C->SetRelativeLocation(At);
+        C->RegisterComponent();
+        return C;
+    };
+    auto Block = [&](USceneComponent* Parent, const FVector& Centre, const FVector& Extent) {
+        auto* Box = NewObject<UBoxComponent>(V);
+        Box->SetBoxExtent(Extent);
+        Box->SetCollisionProfileName(TEXT("BlockAll"));
+        Box->SetupAttachment(Parent);
+        Box->SetRelativeLocation(Centre);
+        Box->RegisterComponent();
+        return Box;
+    };
+    // The hull's underside 5 m over the ground with the shaft's opening in it, closed by the belly door; beside it another
+    // door that the button has nothing to do with, and a pad of that door.
+    auto HullDoor = [&](const TCHAR* Name, const FVector& At, const FVector& Extent) {
+        USCRigComponent* Rig = AddRig(V, Name);
+        Rig->AttachToComponent(V->GetRootComponent(), FAttachmentTransformRules::KeepRelativeTransform);
+        Rig->SetRelativeLocation(At);
+        AddClip(V, Rig, *FString::Printf(TEXT("%s_open"), Name), TEXT("Open"), {0, 10, 20});
+        FSCDoorRecord Record;
+        Record.Door.bValid = true;
+        Record.Door.TransitionTag = TEXT("Open");
+        V->DoorRecords.Add(Rig, Record);
+        Block(Rig, FVector::ZeroVector, Extent);
+        return Rig;
+    };
+    USCRigComponent* Belly = HullDoor(TEXT("Belly_Door"), FVector(0, 0, 500), FVector(200, 200, 5));
+    USCRigComponent* Other = HullDoor(TEXT("Other_Door"), FVector(250, 0, 250), FVector(5, 100, 100));
+    USceneComponent* Pad = Component(V->GetRootComponent(), FVector(0, 250, 250));
+    Block(Pad, FVector::ZeroVector, FVector(20, 5, 20));
+    V->PortRigs.Add(TEXT("hardpoint_belly"), Belly);
+    V->BuildExploration();
+    V->DoorControls.Add(Pad, Other);
+    const int32 BellyDoor = V->DoorForRig(Belly);
+
+    // The interior as exported: a lift of two stops resting at the upper one; the shaft's door, which passes its opening on to
+    // the belly door; the button: an entity without a mesh, 10 cm over that door, that asks the lower stop for the lift.
+    FSCInterior Interior;
+    Interior.Placements.AddDefaulted_GetRef().EntityId = TEXT("platform");
+    FSCInteriorEntity Shaft;
+    Shaft.EntityId = TEXT("shaft");
+    Shaft.Kind = TEXT("door");
+    Shaft.ItemPortLinks = {{TEXT("OpenTrigger"), TEXT("hardpoint_belly"), TEXT("Open")}};
+    Interior.Entities.Add(Shaft);
+    FSCInteriorEntity Button;
+    Button.EntityId = TEXT("button");
+    Button.Kind = TEXT("interaction");
+    Button.LocalMatrix.SetOrigin(FVector(0, 0, 5));
+    Button.InteractionLinks = {{TEXT("Descend"), TEXT("lower"), TEXT("DescentRequest")}, {TEXT("Descend"), TEXT("shaft"), TEXT("Open")}};
+    FSCInteractionPoint Point;
+    Point.Radius = 6;
+    Point.ViewAngleLimit = 110.f;
+    Point.bHasHelperTransform = true;
+    Point.HelperTransform.SetOrigin(FVector(0, 0, 0.1));
+    FSCPointInteraction Call;
+    Call.Name = TEXT("Descend");
+    Call.DisplayName = TEXT("Call Elevator");
+    FSCPointInteraction Spare; // sends nothing
+    Spare.Name = TEXT("Spare");
+    Point.Interactions = {Spare, Call};
+    Button.InteractionPoints = {Point};
+    Interior.Entities.Add(Button);
+    // Buttons with a mesh and a point of no helper of its own: an outside one (the Starlancer's), and one that asks
+    // the upper stop, which has a landing door.
+    auto Placed = [&](const TCHAR* Id, const TCHAR* Stop) {
+        FSCSceneInstance& P = Interior.Placements.AddDefaulted_GetRef();
+        P.EntityId = Id;
+        P.InteractionLinks = {{TEXT("Descend"), Stop, TEXT("AscentRequest")}};
+        FSCInteractionPoint& At = P.InteractionPoints.Add_GetRef(Point);
+        At.Radius = 1.6f;
+        At.bHasHelperTransform = false;
+    };
+    Placed(TEXT("outside"), TEXT("lower"));
+    Placed(TEXT("landing"), TEXT("upper"));
+    FSCSceneInstance& Landing = Interior.Placements.AddDefaulted_GetRef();
+    Landing.EntityId = TEXT("landing_door");
+    Landing.Door.bValid = Landing.Door.bSpeedKnown = true;
+    Landing.Door.AnimationSpeed = 1;
+    Landing.Door.TransitionTag = TEXT("Open");
+    FSCLiftRecord& Record = Interior.Lifts.AddDefaulted_GetRef();
+    Record.EntityId = TEXT("platform");
+    Record.RestNodeId = TEXT("upper");
+    Record.MaxSpeed = 3.5f;
+    Record.EasingDistance = 2.f;
+    for (const TCHAR* Node : {TEXT("lower"), TEXT("upper")})
+    {
+        FSCLiftStopRecord& Stop = Record.Stops.AddDefaulted_GetRef();
+        Stop.Index = Record.Stops.Num() - 1;
+        Stop.NodeEntityId = Node;
+        Stop.Kind = TEXT("stop");
+        Stop.Position = FVector(0, 0, Stop.Index ? 10 : 0);
+        if (Stop.Index) Stop.LandingDoorIds.Add(TEXT("landing_door"));
+    }
+    USceneComponent* Container = Component(V->GetRootComponent(), FVector::ZeroVector);
+    TMap<FString, FSCLiftBuildPart> Parts;
+    Parts.Add(TEXT("platform"), {Component(Container, FVector(0, 0, 1000)), nullptr});
+    Block(Parts[TEXT("platform")].Anchor, FVector(0, 0, -10), FVector(150, 150, 10));
+    USCRigComponent* LandingDoor = AddRig(V, TEXT("Landing_Door"));
+    AddClip(V, LandingDoor, TEXT("landing_open"), TEXT("Open"), {0, 10, 20});
+    LandingDoor->AttachToComponent(Container, FAttachmentTransformRules::KeepRelativeTransform);
+    Parts.Add(TEXT("landing_door"), {LandingDoor, LandingDoor});
+    Parts.Add(TEXT("outside"), {Component(Container, FVector(0, -600, 150)), nullptr});
+    Parts.Add(TEXT("landing"), {Component(Container, FVector(0, 600, 1150)), nullptr});
+    SCVehicleLifts::BuildInteriorLifts(V, 0, Interior, Container, false, Parts);
+    if (!TestTrue(TEXT("the lift and its button"), V->Lifts.Num() == 1 && V->LiftPanels.Num() == 2 && V->LiftPoints.Num() == 2)) return false;
+    const FSCLiftPoint *Outside = &V->LiftPoints[0], &P = V->LiftPoints[1];
+    TestTrue(TEXT("the outside button is a place too, that of the landing is not"),
+             Outside->Panel.EntityId == TEXT("outside") && Outside->Local.Equals(FVector(0, -600, 150), 0.1) && Outside->RadiusCm == 160);
+    TestTrue(TEXT("where it is"), P.Local.Equals(FVector(0, 0, 510), 0.1) && P.RadiusCm == 600 && P.ViewAngleLimit == 110);
+    TestTrue(TEXT("what it offers"), V->LiftPanelOffers(P.Panel).Num() == 1 && V->LiftPanelOffers(P.Panel)[0].Name == TEXT("Descend"));
+
+    const FVector Ship = V->GetActorLocation(), Eye = Ship + FVector(0, 0, 170), Up = FVector::UpVector;
+    auto Found = [&](const FVector& From, const FVector& View) { return V->FindLiftPoint(From, View, 300, nullptr) == &P; };
+    auto Tilted = [](double Degrees) { return FVector(-FMath::Sin(FMath::DegreesToRadians(Degrees)), 0, FMath::Cos(FMath::DegreesToRadians(Degrees))); };
+    TestTrue(TEXT("from the ground, through the door it opens"), Found(Eye, Up));
+    TestTrue(TEXT("within half its angle of the view"), Found(Eye, Tilted(50)));
+    TestFalse(TEXT("not beyond"), Found(Eye, Tilted(60)));
+    TestFalse(TEXT("nor beyond its radius"), Found(Eye - FVector(0, 0, 300), Up));
+    const FVector ByDoor = Ship + FVector(400, 0, 300), ByPad = Ship + FVector(0, 400, 250), ButtonAt = Ship + P.Local;
+    TestFalse(TEXT("another door under the crosshair comes first"), Found(ByDoor, FVector(-1, 0, 0.1)));
+    TestTrue(TEXT("over that door: the button"), Found(ByDoor, ButtonAt - ByDoor));
+    TestFalse(TEXT("so does a pad"), Found(ByPad, FVector(0, -1, 0.1)));
+    TestTrue(TEXT("over the pad: the button"), Found(ByPad, ButtonAt - ByPad));
+    UBoxComponent* Hull = Block(V->GetRootComponent(), FVector(0, 0, 400), FVector(300, 300, 5));
+    TestFalse(TEXT("not through the hull"), Found(Eye, Up));
+    Hull->SetRelativeLocation(FVector(0, 0, 507.5));
+    Hull->SetBoxExtent(FVector(300, 300, 1));
+    TestFalse(TEXT("nor through a deck behind the door it opens"), Found(Eye, Up));
+    Hull->DestroyComponent();
+    // In the shaft, over the closed door: seen from there, and offered only as long as the ship has no room there.
+    const FVector InShaft = Ship + FVector(0, -180, 700);
+    TestTrue(TEXT("a place in no room"), Found(InShaft, ButtonAt - InShaft));
+    FSCLightArea& Rooms = V->LightAreas.AddDefaulted_GetRef();
+    Rooms.Anchor = V->GetRootComponent();
+    Rooms.AnchorToContainer = FMatrix(FPlane(0.01, 0, 0, 0), FPlane(0, 0.01, 0, 0), FPlane(0, 0, 0.01, 0), FPlane(0, 0, 0, 1));
+    FSCRoomVolume& Room = Rooms.Volumes.AddDefaulted_GetRef(); // from the closed door up, metres
+    Room.Min = FVector(-2, -2, 5.05);
+    Room.Max = FVector(2, 2, 12);
+    TestFalse(TEXT("not to somebody inside the ship"), Found(InShaft, ButtonAt - InShaft));
+    TestTrue(TEXT("still from the ground"), Found(Eye, Up));
+
+    // The outside button, looked at from 1.3 m and 30 cm over it.
+    const FVector Before = Ship + FVector(0, -730, 180);
+    auto Seen = [&](const FVector& View) { return V->FindLiftPoint(Before, View, 300, nullptr) == Outside; };
+    TestTrue(TEXT("the outside button's place"), Seen(FVector::YAxisVector));
+    TestFalse(TEXT("looking away it is not"), Seen(-FVector::YAxisVector));
+    Block(V->GetRootComponent(), FVector(0, -650, 150), FVector(100, 5, 100));
+    TestFalse(TEXT("nor through the hull"), Seen(FVector::YAxisVector));
+
+    TestEqual(TEXT("a press reaches the lift and the door"), V->SendInteractionIn(P.Panel.Interior, P.Panel.EntityId, TEXT("Descend")), 2);
+    TestTrue(TEXT("the door opens"), V->IsDoorOpen(BellyDoor));
+    const FSCLift& Lift = *V->Lifts[0];
+    for (int32 I = 0; I < 2400 && Lift.CurrentStop != 0; ++I) V->Tick(1.f / 60);
+    TestEqual(TEXT("the lift comes down"), Lift.CurrentStop, 0);
+    const FVector Beside = Ship + FVector(0, -250, 170);
+    TestTrue(TEXT("beside the lift on the ground"), Found(Beside, ButtonAt - Beside));
+    TestFalse(TEXT("not on it: its rider has the floor buttons"), Found(Eye, Up));
     return !HasAnyErrors();
 }
 

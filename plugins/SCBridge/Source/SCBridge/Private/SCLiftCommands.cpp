@@ -69,6 +69,12 @@ void FSCViewerAutomation::RegisterLiftCommands()
         };
         for (const auto& [Anchor, Panel] : V->LiftPanels)
             if (Anchor) Describe(Panel, V->LiftCarrying(Anchor), V->GetActorTransform().InverseTransformPosition(Anchor->GetComponentLocation()));
+        for (const FSCLiftPoint& Point : V->LiftPoints)
+        {
+            bool bPanel = false; // an outside button with a mesh is among them already
+            for (const auto& [Anchor, Panel] : V->LiftPanels) bPanel |= Panel.Interior == Point.Panel.Interior && Panel.EntityId == Point.Panel.EntityId;
+            if (!bPanel) Describe(Point.Panel, INDEX_NONE, Point.Local);
+        }
     });
     Add(TEXT("sc.Lift.Call"), TEXT("sc.Lift.Call <lift> <stop>: as a call button at that stop (Ascent/DescentRequest on its node)"),
         [](ASCVehicle* V, const TArray<FString>& Args) {
