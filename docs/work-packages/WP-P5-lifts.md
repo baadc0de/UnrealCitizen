@@ -1106,7 +1106,11 @@ on to a door of the hull: `SEntityTraversingTreeParams` goes from the vehicle to
 | Corsair | `…_Elevator_Shaft_Int` → `hardpoint_elevator_door_ext_lower`; `…_Shaft_Int_Roof` → `hardpoint_elevator_door_ext_upper` |
 | Reclaimer | → `hardpoint_door_cargo` |
 | Starlancer | → `hardpoint_door_elevator` |
-| 600i | `Door_Ship_Exterior_ORIG_600i_Droplift` (has a mesh) → `hardpoint_droplift_door` |
+
+The C2's, the 600i's and the RAFT's lifts have none: their hull doors are placed in the container, with a mesh, and the
+panels open them directly. No door with a mesh that a lift's links open passes it on to another one, in any of the six
+ships. (The 600i's `Door_Ship_Exterior_ORIG_600i_Droplift` does, to `hardpoint_droplift_door`, but it is an item of the hull,
+the vehicle platform of its exploration module, and no lift's: no panel or carriage of the two lifts names it.)
 
 - **Exporter** (contract "Interaction wiring, entities and lifts"): `interaction_graph::traversal_links` reads a class's tree;
   a door's links that go vehicle → port become `item_port_links`; a door without a mesh that some interaction reaches is an
@@ -1179,5 +1183,5 @@ state never did: the popout, the cargo callouts, mobiGlas's bars and its cargo g
 - The lifts start and stop faster than the game's (question 1 of section 10): the rules move the canonical carriage by the
   same profile, so both change together, in a card of their own.
 - A call button's light when the carriage arrives (`ElevatorArrived`).
-- The simulation packs (`uc-pack`) know a lift's doors by their placements only, so a pack of one of these five ships would
-  have the lift without its shaft's door. No scenario packs one of them; a card of its own.
+- The simulation packs (`uc-pack`) know a lift's doors by their placements only, so a pack of the Corsair, the Reclaimer or the
+  Starlancer would have the lift without its shaft's door. No scenario packs one of them; a card of its own.
