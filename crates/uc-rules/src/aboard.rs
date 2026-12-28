@@ -7,9 +7,9 @@
 //!   already behind it (`credit`, `ccredit`); every comparison is an elapsed `k − since` against `duration − credit`,
 //!   never a sum, so a forged row near `u64::MAX` cannot overflow.
 //! - **[`ShipInterior`]**: one vehicle's derived interior (the aperture rows, which lift binds which aperture, the
-//!   sensors bound to each free aperture, the door links by source and verb, each lift's axis and authored offsets),
+//!   sensors bound to each free aperture, the door links by source and verb, each lift's stops and shaft doors),
 //!   built once per vehicle ordinal when the session is created; never state.
-use crate::position::PER_MM;
+use crate::{lift::shaft, position::PER_MM};
 use std::collections::BTreeMap;
 use uc_pack::interior::{ApertureRow, Interior, role};
 
@@ -129,6 +129,8 @@ pub struct LiftData {
     /// The carriage's integer AABB at the rest stop, mm.
     pub lo_mm: [i32; 3],
     pub hi_mm: [i32; 3],
+    /// Origin and closed-collision spans of each possible shaft door, in aperture order.
+    pub(crate) shaft: Vec<shaft::Door>,
 }
 
 /// One vehicle's derived interior (never state).
@@ -196,10 +198,17 @@ impl ShipInterior {
                 }
             }
         }
+        let mut lift_doors = vec![false; n];
+        for lift in &interior.lifts {
+            for &a in lift.gates.iter().chain(lift.stops.iter().flat_map(|s| &s.landing_doors)) {
+                lift_doors[a as usize] = true;
+            }
+        }
         let lifts: Vec<LiftData> = interior
             .lifts
             .iter()
-            .map(|lift| {
+            .enumerate()
+            .map(|(l, lift)| {
                 let first = lift.stops[0].position_mm;
                 let axis = (0..3).find(|&k| lift.stops.iter().any(|s| s.position_mm[k] != first[k])).unwrap_or(2);
                 let rest = i64::from(lift.stops[lift.rest as usize].position_mm[axis]);
@@ -208,7 +217,13 @@ impl ShipInterior {
                     .iter()
                     .map(|s| ((i64::from(s.position_mm[axis]) - rest) as i128 * PER_MM) as i64)
                     .collect();
-                LiftData { axis, offsets, lo_mm: lift.carriage_lo_mm, hi_mm: lift.carriage_hi_mm }
+                let mut data = LiftData { axis, offsets, lo_mm: lift.carriage_lo_mm, hi_mm: lift.carriage_hi_mm, shaft: Vec::new() };
+                let doors = interior.apertures.iter().enumerate().filter_map(|(a, row)| {
+                    (row.role == role::DOOR && !lift_doors[a] && carried_by[a] != Some(l as u32))
+                        .then(|| (a as u32, row.origin_mm, objects_of[a].iter().map(|&o| &pack.objects[o as usize])))
+                });
+                data.shaft = shaft::index(&data, doors);
+                data
             })
             .collect();
         let (contact_reach, sensor_reach) = reaches(pack, interior, &carriage_of, &lifts);
@@ -228,6 +243,12 @@ impl ShipInterior {
 
     pub fn row(&self, a: u32) -> &ApertureRow {
         &self.interior.apertures[a as usize]
+    }
+    /// The doors geometrically in the way from a parked offset to a destination, in aperture order (§6.3(b)).
+    pub fn shaft_doors(&self, lift: u32, from: i64, dest: u32) -> impl Iterator<Item = u32> + '_ {
+        let data = &self.lifts[lift as usize];
+        let to = data.offsets[dest as usize];
+        data.shaft.iter().filter_map(move |door| door.entering(from, to))
     }
     /// A free door: role `door` and bound to no lift.
     pub fn free_door(&self, a: u32) -> bool {

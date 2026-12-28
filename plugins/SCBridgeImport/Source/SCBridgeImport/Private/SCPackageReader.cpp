@@ -644,6 +644,8 @@ void ReadLiftRecords(const FReaderObject& O, FSCInterior& I, FWarn&& Warn)
         for (const auto& SV : ReaderArray(E, TEXT("sendable_interactions")))
             if (const FReaderObject S = SV && SV->Type == EJson::Object ? SV->AsObject() : nullptr)
                 Entity.SendableInteractions.Add({FName(*String(S, TEXT("name"))), String(S, TEXT("linking_tag"))});
+        const FReaderObject* Door;
+        Entity.bDoor = E->TryGetObjectField(TEXT("door"), Door);
         Entity.ItemPortLinks = ItemPortLinks(E);
         I.Entities.Add(MoveTemp(Entity));
     }

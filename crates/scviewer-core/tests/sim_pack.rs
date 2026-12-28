@@ -218,6 +218,12 @@ fn seat_top(scene: &[u8]) -> i32 {
         .unwrap()
 }
 #[test]
+fn an_entry_that_skips_both_keeps_the_seat_at_bind() {
+    let mut scene: serde_json::Value = serde_json::from_slice(include_bytes!("fixtures/seat.json")).unwrap();
+    scene["children"][1]["seat_access"]["entrances"][0]["enter"]["skip_state"] = "SkipBoth".into();
+    assert_eq!(seat_top(&serde_json::to_vec(&scene).unwrap()), 5250);
+}
+#[test]
 fn an_empty_seat_plays_only_its_seatstate_fragment() {
     // Review r2: the seat runtime asks for the SeatState fragment. A clip of another fragment with the same tag (first
     // by name) and a SeatState option of weight zero are never the empty pose.
