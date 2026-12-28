@@ -420,6 +420,11 @@ on every horizontal side; 4 in this hangar). `VEHICLE_PLACE idx=1 found=1 tested
 Gear rest: `USCImportLibrary::RestOnFloor` (`VIEWER_REST gear_clips=2`). Environment change: `VEHICLE_REPLACE
 environment=SCVehicle_4 placed=2` (run 3, same spots in the re-imported hangar).
 
+Explicit placement (`sc.Vehicle.SpawnAt`, cargo scenarios with a pose, and the Garage bay) checks collision at the
+requested pose after gear rest, when requested. A ship may touch its support and park within the automatic search's
+walkway distance. The spawn completes in the queue only if the solid parts fit. `VEHICLE_SPAWN` reports the reason
+for a refusal, and the failed instance keeps it for callers.
+
 **Independent animation.** `sc.Vehicle.Clip 1 cargo_deploy` (`misc_hull_a_cargo_deploy`, 544 frames) extends instance 1's
 hull while 0 and 2 stay retracted (`plates-instance1-extended*.png`), `-1` plays it back (`plates-instance1-retracted.png`).
 
@@ -441,8 +446,7 @@ between, nothing intersecting), `plates-*`, `after-destroy`, `explicit-and-fresh
 - Cooked ships (web build) have no retained import: extra instances of a cooked ship need another level instance.
 - First person, orbit focus/isolate, paint and the hierarchy act on the loaded vehicle (id 0) only; engine-glow MIDs
   are shared, so `SetEngineGlow` on one instance changes all of its entity.
-- Explicit transforms (`SpawnAt`) are not checked for overlaps; auto-placed instances standing on a moving floor (the
-  ship elevator in another state) are not re-placed when it moves.
+- Auto-placed instances standing on a moving floor (the ship elevator in another state) are not re-placed when it moves.
 
 ## K1c: mobiGlas Cargo app and world-space callouts (Win64, UE 5.9, RTX, 2026-11-15)
 
