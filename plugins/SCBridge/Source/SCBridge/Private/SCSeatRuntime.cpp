@@ -603,8 +603,13 @@ void FSCSeatRuntime::StartAction(EPhase NewPhase, FName State)
 bool FSCSeatRuntime::PlayRigs(const FRoute& Route, ASCVehicle& Vehicle, FName Tag, bool bHold)
 {
     const auto Start = bHold ? ESCFragmentStart::HoldLast : ESCFragmentStart::Begin;
-    const bool bSeat = !Route.bAnimateSeat || Vehicle.PlayFragmentAt(SeatState, Tag, Route.SeatRig.Get(), 1.f, Start);
-    const bool bDash = !Route.bAnimateDash || Vehicle.PlayFragmentAt(SeatState, Tag, Route.DashRig.Get(), 1.f, Start);
+    auto Play = [&](USCRigComponent* Rig, bool bAnimate) {
+        if (bAnimate) return Vehicle.PlayFragmentAt(SeatState, Tag, Rig, 1.f, Start);
+        if (Vehicle.HasSoundOnlyFragmentAt(SeatState, Tag, Rig)) Vehicle.PlayFragmentAt(SeatState, Tag, Rig, 1.f, Start);
+        return true;
+    };
+    const bool bSeat = Play(Route.SeatRig.Get(), Route.bAnimateSeat);
+    const bool bDash = Play(Route.DashRig.Get(), Route.bAnimateDash);
     UE_LOG(LogSCSeat, Display, TEXT("SEAT_RIG route=%s state=%s seat=%d dashboard=%d hold=%d"),
         *Route.Entrance.Name, *Tag.ToString(), bSeat, bDash, bHold);
     return bSeat && bDash;
