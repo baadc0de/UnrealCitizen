@@ -109,10 +109,10 @@ fn a_rig_plays_its_own_clips_else_the_vehicles_and_never_another_items() {
     // One that the vehicle orders but only two parts bring is for those.
     let mut shared = pair("ship");
     for clip in &mut shared {
-        clip.items = vec!["connector".into(), "hatch".into()];
+        clip.items = vec!["objects\\connector.cga".into(), "hatch".into()];
     }
     let cat = Catalog { clips: shared.to_vec() };
-    assert_eq!([0, 1, 2].map(|rig| played(&cat, rig).len()), [0, 0, 1]);
+    assert_eq!([0, 1, 2].map(|rig| played(&cat, rig).len()), [1, 0, 1]);
 }
 #[test]
 fn a_clip_is_the_vehicles_or_the_items_that_its_sidecar_names() {

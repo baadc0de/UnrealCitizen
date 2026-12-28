@@ -159,11 +159,11 @@ struct ClipAperture {
     clips: Vec<usize>,
 }
 enum Riders {
-    /// Every instance without an aperture of its own, bound by node name (the landing gear; a root fragment the runtime
-    /// makes no door of, whose initial row is all F8 uses).
+    /// Every instance without an aperture of its own, bound by node name (a root fragment the runtime makes no door of,
+    /// whose initial row is all F8 uses).
     All { closed: motion::Keys, open: motion::Keys },
-    /// A runtime door: only its qualifying rigs play its door calls, each its own outcome (review round 1, Terra
-    /// finding 1), by instance id: (closed, open).
+    /// The landing gear: each rig its own clips (`AppliesTo`). A runtime door: only its qualifying rigs play its door
+    /// calls, each its own outcome (review round 1, Terra finding 1). By instance id: (closed, open).
     Rigs(BTreeMap<String, (motion::Keys, motion::Keys)>),
 }
 impl ClipAperture {
@@ -969,8 +969,9 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
 fn root_owner(owner: &str, name: &str) -> bool {
     owner.is_empty() || owner.eq_ignore_ascii_case(name) || name.rsplit('.').next().is_some_and(|n| owner.eq_ignore_ascii_case(n))
 }
+/// A clip that only parts bring names those (`receiver_entities`) and is not the root's.
 fn root_owned(c: &J, name: &str) -> bool {
-    c["owner_entity"].as_str().is_none_or(|o| root_owner(o, name))
+    c["receiver_entities"].is_null() && c["owner_entity"].as_str().is_none_or(|o| root_owner(o, name))
 }
 fn assemble<'s, 'a>(
     scene: &'s J,
@@ -1033,20 +1034,25 @@ fn assemble<'s, 'a>(
     b.plan(scene, name, vehicle)?;
     // The landing gear as an aperture (N6b), open as the prep step presents a parked ship (ASCVehicle::RestOnLandingGear):
     // every clip whose Landing_Gear fragment carries Compress, merged by name as the importer merges clips, at its last
-    // keys, layered in order. Closed is the rest pose. A parked ship starts landed.
+    // keys, layered in order, each on the rigs that it binds. Closed is the rest pose. A parked ship starts landed.
     let gear_clips = motion::fragment_names(b.clips, "Landing_Gear", "Compress");
     if !gear_clips.is_empty() {
-        let mut landed = motion::Keys::new();
-        for clip_name in &gear_clips {
-            let mut merged = motion::Channels::new();
-            for clip in b
-                .clips
-                .iter()
-                .filter(|c| motion::name(c) == Some(clip_name.as_str()))
-            {
-                motion::merge(&mut merged, motion::channels(Some(clip), &b.files, true)?);
+        let catalog = &b.model.catalog;
+        let clips: Vec<usize> = (0..catalog.clips.len()).filter(|&k| gear_clips.contains(&catalog.clips[k].name)).collect();
+        let mut rigs = BTreeMap::new();
+        for rig in &b.model.rigs {
+            let bound: Vec<usize> = clips.iter().copied().filter(|&k| catalog.binds(k, rig)).collect();
+            let mut landed = motion::Keys::new();
+            for clip_name in &gear_clips {
+                let mut merged = motion::Channels::new();
+                for clip in bound.iter().map(|&k| &catalog.clips[k]).filter(|c| c.name == *clip_name) {
+                    motion::merge(&mut merged, motion::channels(Some(&b.clips[clip.entry]), &b.files, true)?);
+                }
+                landed.push(merged);
             }
-            landed.push(merged);
+            if !bound.is_empty() {
+                rigs.insert(rig.id.clone(), (motion::Keys::new(), landed));
+            }
         }
         let index = b.pack.apertures.len().try_into()?;
         b.pack.apertures.push(Aperture {
@@ -1056,10 +1062,9 @@ fn assemble<'s, 'a>(
             close_tag: None,
         });
         b.model.aperture_unit.push(None);
-        let clips = b.model.catalog.clips.iter().enumerate().filter(|(_, c)| gear_clips.contains(&c.name)).map(|(i, _)| i).collect();
         b.clip_apertures.push(ClipAperture {
             index,
-            riders: Riders::All { closed: motion::Keys::new(), open: landed },
+            riders: Riders::Rigs(rigs),
             starts_open: true,
             clips,
         });
