@@ -14,6 +14,8 @@ already carried this: `paints.json` (each variant's display name, palette id, ex
 
 - Reader: `paints.json` -> `FSCSceneManifest::Paints`; every variant's exterior material file is loaded with the
   scene's; a paint without its palette or file in the package is dropped (warned).
+- **Since 2026-12-28 the part's record decides** (`follows_root_look`, `paint_looks`; `docs/03-unreal-export-design.md`, "A
+  ship's attached parts"), in place of the comparison of ids that the next point describes.
 - Rule (`FSCSceneManifest::PaintTarget`, resolved palettes): an instance on the vehicle's own exterior material file
   takes the paint's file; an instance whose resolved palette is the vehicle's takes the paint's palette (attached
   items and interior placements that inherit it, by the reader's chain: own, container, material default, host).

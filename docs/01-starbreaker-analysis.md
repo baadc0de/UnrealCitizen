@@ -143,5 +143,21 @@ sync").
 | [#88](https://github.com/diogotr7/StarBreaker/pull/88) | Filters with `**` find every file they describe | open since 2026-12-27 |
 | [#89](https://github.com/diogotr7/StarBreaker/pull/89) | Panel layout applies the size limits of styles and of the other axis | open since 2026-12-27 |
 
+- **Other people's fixes, in our fork** (since 2026-12-28, `scviewer/community-fixes`): from their open pull requests, which
+  upstream has not answered, and from upstream's unmerged `feature/shaders`. Taken over or rewritten; the commits name the
+  sources:
+
+| From | What it corrects |
+| --- | --- |
+| [#63](https://github.com/diogotr7/StarBreaker/pull/63) | A ship's paints: those given as `materialVariants` (the 300i had none), only the ones its paint port accepts, each with its own palette; hull parts wear the equipped paint; ports of large records |
+| [#67](https://github.com/diogotr7/StarBreaker/pull/67) | A paint that names only a palette draws with its own geometry's material |
+| [#69](https://github.com/diogotr7/StarBreaker/pull/69) | An entity's own material and palette (`SGeometryResourceParams.Material`), a worn backpack's for one |
+| [#64](https://github.com/diogotr7/StarBreaker/pull/64) | `p4k list --crc` |
+| [#75](https://github.com/diogotr7/StarBreaker/pull/75) | References of the converted XML whose index has more than 16 bits |
+| [#80](https://github.com/diogotr7/StarBreaker/pull/80) | The shader cache in an archive of version 2 |
+| `feature/shaders` | Interior parts that share a geometry and not a material; ports read without the records they refer to; parts placed by a character definition |
+| the fork of fleetyards | A mesh's second block of materials; texture coordinates that are not numbers |
+| our own, on top of these | An attached part's look: the ship's where the part's record says so (`follows_root_look`), its own under single paints (`paint_looks`); interior parts that share a mesh with other material slots |
+
 What we have beyond upstream (about 24,000 lines) goes there by subject: archive and loadout corrections; material slots,
 attachment frames and lights; interiors and their interactions; Mannequin and player kits; sound; the screens of panels.

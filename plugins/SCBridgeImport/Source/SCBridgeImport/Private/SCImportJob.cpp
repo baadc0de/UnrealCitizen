@@ -1344,7 +1344,13 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         FSCPaintSource Default;
     };
     using FPaintsBySlot = TMap<int32, FPaintMaterials>;
-    TMap<TTuple<FString, FString, FString>, FPaintsBySlot> PaintVariants;
+    // By mesh, material file, palette and what decides under a paint: whether the part follows the ship, and its own looks.
+    TMap<TTuple<FString, FString, FString, FString>, FPaintsBySlot> PaintVariants;
+    auto PaintKey = [](const FSCSceneInstance& I) {
+        FString Key = I.bFollowsRootLook ? TEXT("ship") : TEXT("own");
+        for (const FSCPaintLook& L : I.PaintLooks) Key += FString::Printf(TEXT("|%s>%s>%s"), *L.Tag, *L.MaterialSidecar, *L.PaletteId);
+        return Key;
+    };
     auto RecordPaint = [&](const FSCSceneInstance& I, UMeshComponent* C, int32 Slot, const FSCDerivedMesh& Mesh, FPaintsBySlot* Slots)
     {
         if (!Slots) return;
@@ -1434,7 +1440,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         if (auto* Data = Derived.Find(I.MeshAsset)) E.Mesh = Data->Get();
         FSCThrusterBinding Thruster;
         FPaintsBySlot* Paints = Options.bEnvironment || (Manifest.Paints.IsEmpty() && I.PaletteId.IsEmpty()) || !E.Mesh ? nullptr
-            : &PaintVariants.FindOrAdd(TTuple<FString, FString, FString>(I.MeshAsset, I.MaterialSidecar, I.PaletteId));
+            : &PaintVariants.FindOrAdd(MakeTuple(I.MeshAsset, I.MaterialSidecar, I.PaletteId, PaintKey(I)));
         bool bScreenBound = false;
         ON_SCOPE_EXIT { ScreenBoundInstances += bScreenBound; };
         const TMap<int32, TArray<int32>>* ScreenOwners = MeshScreenOwners.Find(I.MeshAsset);

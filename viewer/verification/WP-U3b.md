@@ -1160,7 +1160,9 @@ none. With no resolvable candidate the authored id is kept (and the material is 
 Gladius: the refuelling-port cover (`component_master_01`) names no exported palette and its material set's
 `DefaultPalette` is `gen_glossy_dark_a`, which the exporter does not write into this package's
 `palettes.json`; step 4 gives it `palette/aegs_gladius`. The game would use step 3's palette here — see
-§14.7.
+§14.7. (2026-12-28: this was the exporter's error, not the palette chain's. The cover's record is drawn with the
+ship's own material and palette, and follows its paints: `AEGS_Gladius` and `palette/aegs_gladius` in the package
+since cache format 59; `docs/03-unreal-export-design.md`, "A ship's attached parts".)
 
 ### 14.3 Seat start
 
@@ -1271,7 +1273,8 @@ have their slot), so those fixes change no pixel there.
 - **Palettes the exporter does not write.** A material set's `DefaultPalette` that no entity of the package
   references is missing from `palettes.json` (Gladius `gen_glossy_dark_a`), so step 3 of §14.2 cannot
   resolve and the instance takes its host's palette. Exporter fix (vendored submodule): write every
-  palette a sidecar names.
+  palette a sidecar names. (Done 2026-12-28, cache format 59: a Gladius package names no default palette that
+  its `palettes.json` lacks.)
 - **Seated state.** No seat of the Gladius or the Scorpius accepts a capsule; the pilot's eye point needs the
   seat's idle clip and the rig's camera joint with collision off while seated (`WP-P1.md` follow-ups).
 - **Open / Close clips ended in each other's pose** on the Gladius canopy and several panels — fixed

@@ -4,8 +4,15 @@ bool FSCSceneManifest::PaintTarget(const FSCSceneInstance& I, int32 Variant, FSt
 {
     if (!Paints.IsValidIndex(Variant)) return false;
     const FSCPaintVariant& Paint = Paints[Variant];
+    if (const FSCPaintLook* Look = I.PaintLooks.FindByPredicate([&](const FSCPaintLook& L) { return L.Tag.Equals(Paint.SubgeometryTag, ESearchCase::IgnoreCase); }))
+    {
+        OutSidecar = Look->MaterialSidecar;
+        OutPalette = Look->PaletteId;
+        return true;
+    }
+    if (!I.bFollowsRootLook) return false;
     const bool bExterior = !Root.MaterialSidecar.IsEmpty() && I.MaterialSidecar == Root.MaterialSidecar && !Paint.ExteriorSidecar.IsEmpty();
-    const bool bPalette = !Root.PaletteId.IsEmpty() && I.PaletteId == Root.PaletteId && !Paint.PaletteId.IsEmpty();
+    const bool bPalette = !Paint.PaletteId.IsEmpty(); // whether or not the ship has a palette of its own
     if (!bExterior && !bPalette) return false;
     OutSidecar = bExterior ? Paint.ExteriorSidecar : I.MaterialSidecar;
     OutPalette = bPalette ? Paint.PaletteId : I.PaletteId;
