@@ -89,12 +89,12 @@ bool ResolvePlace(const FSCAudioScene& Scene, const FSCEngineAudioEmitter& E, in
     return true;
 }
 
-TOptional<float> Target(const FSCEngineAudioParameter& P, const FSCEngineAudioInput& Input, bool bOn, float Spool)
+TOptional<float> Target(const FSCEngineAudioParameter& P, const FSCEngineAudioInput& Input, bool bOn, bool bShipBoost, float Spool)
 {
     if (P.Source == TEXT("FireStrength") || P.Source == TEXT("FireStrengthSmoothed")) return Input.Thrust;
-    if (P.Source == TEXT("AfterburnerEnabled") || P.Source == TEXT("Ship_AfterburnerEnabled") ||
-        P.Source == TEXT("Ship_AfterburnerCommanded") || P.Source == TEXT("Ship_AfterburnerRampUpRatio"))
-        return Input.bBoost ? 1.f : 0.f;
+    if (P.Source == TEXT("AfterburnerEnabled")) return Input.bBoost ? 1.f : 0.f;
+    if (P.Source == TEXT("Ship_AfterburnerEnabled") || P.Source == TEXT("Ship_AfterburnerCommanded") ||
+        P.Source == TEXT("Ship_AfterburnerRampUpRatio")) return bShipBoost ? 1.f : 0.f;
     if (P.Source == TEXT("EnginePower") || P.Source == TEXT("ShipPower") || P.Source == TEXT("PowerRatio")) return bOn ? 1.f : 0.f;
     if (P.Source == TEXT("Spool")) return Spool;
     return P.Default;
@@ -124,7 +124,7 @@ void UpdateControls(const FSCAudioScene& Scene, const FSCEngineAudioEmitter& E, 
     {
         const float* BankDefault = Scene.Manifest.RtpcDefaults.Find(P.Name);
         if (!BankDefault) continue;
-        const TOptional<float> Wanted = Target(P, Live.Input, bOn, Spool);
+        const TOptional<float> Wanted = Target(P, Live.Input, bOn, Scene.bEngineBoost, Spool);
         if (!Wanted.IsSet()) continue;
         const float To = P.bPlayerOnly && !bInside ? *BankDefault : Wanted.GetValue();
         const float* Existing = Live.Controls->Values.Find(P.Name);
@@ -173,6 +173,8 @@ void FSCEngineAudioEmitter::Parse(const FObject& Root, TArray<FSCEngineAudioEmit
         E.Bone = FName(*String(*Obj, TEXT("bone")));
         E.Offset = Vector(*Obj, TEXT("offset"));
         E.SpoolSeconds = Number(*Obj, TEXT("spool_seconds")).Get(0.f);
+        E.TimeSinceBoostOn = String(*Obj, TEXT("time_since_boost_on_rtpc"));
+        E.TimeSinceBoostOff = String(*Obj, TEXT("time_since_boost_off_rtpc"));
         (*Obj)->TryGetBoolField(TEXT("inactive"), E.bInactive);
         TArray<FString> Ports;
         for (const auto& Port : Array(*Obj, TEXT("port_path"))) Ports.Add(Port->AsString());
@@ -218,6 +220,9 @@ bool USCAudioSubsystem::SetEngineAudio(ASCVehicle* Vehicle, bool bOn, TConstArra
     if (!bOn && !S.bEnginesOn) return true;
     const bool bPowerChanged = bOn != S.bEnginesOn;
     S.bEnginesOn = bOn;
+    const bool bShipBoost = bOn && Groups.ContainsByPredicate([](const FSCEngineAudioInput& Group) { return Group.bBoost; });
+    const bool bShipBoostChanged = bShipBoost != S.bEngineBoost;
+    S.bEngineBoost = bShipBoost;
     if (bPowerChanged)
     {
         if (bOn)
@@ -238,7 +243,7 @@ bool USCAudioSubsystem::SetEngineAudio(ASCVehicle* Vehicle, bool bOn, TConstArra
         const float Thrust = bOn && Group && FMath::IsFinite(Group->Thrust) ? FMath::Clamp(Group->Thrust, 0.f, 1.f) : 0.f;
         const bool bBoost = bOn && Group && Group->bBoost;
         const bool bBoostChanged = bBoost != Live.Input.bBoost;
-        if (!bPowerChanged && !bListenerChanged && !bBoostChanged && Thrust == Live.Input.Thrust) continue;
+        if (!bPowerChanged && !bListenerChanged && !bShipBoostChanged && !bBoostChanged && Thrust == Live.Input.Thrust) continue;
         FSCAudioPlace Place;
         if (!ResolvePlace(S, E, Index, Place)) continue;
         // The retiring loop keeps the values it had at the power edge while its authored release plays.
@@ -263,11 +268,17 @@ bool USCAudioSubsystem::SetEngineAudio(ASCVehicle* Vehicle, bool bOn, TConstArra
             if (bBoost)
             {
                 for (int32 Handle : {Live.Boost, Live.BoostLoop, Live.BoostEnd, Live.BoostStop}) ReleaseEnginePost(Handle, false);
+                if (!E.TimeSinceBoostOn.IsEmpty() && Live.LastBoostOn >= 0.0)
+                    Place.Parameters.Add(E.TimeSinceBoostOn, float(Clock - Live.LastBoostOn));
+                Live.LastBoostOn = Clock;
                 Live.Boost = PostEvent(*this, S, E, Place, TEXT("boost_on"));
                 Live.BoostLoop = PostEvent(*this, S, E, Place, TEXT("boost_play"));
             }
             else
             {
+                if (!E.TimeSinceBoostOff.IsEmpty() && Live.LastBoostOff >= 0.0)
+                    Place.Parameters.Add(E.TimeSinceBoostOff, float(Clock - Live.LastBoostOff));
+                Live.LastBoostOff = Clock;
                 Live.BoostStop = PostEvent(*this, S, E, Place, TEXT("boost_stop"), true);
                 Live.BoostEnd = PostEvent(*this, S, E, Place, TEXT("boost_off"), true);
                 ReleaseEnginePost(Live.Boost, true);
@@ -375,5 +386,6 @@ void USCAudioSubsystem::ClearEngineAudio(FSCAudioScene& Scene)
 {
     Scene.Engines.Reset();
     Scene.bEnginesOn = false;
+    Scene.bEngineBoost = false;
     ActiveEngines.RemoveAll([&](const auto& Weak) { return Weak.Pin().Get() == &Scene || !Weak.IsValid(); });
 }

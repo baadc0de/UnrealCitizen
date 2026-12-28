@@ -911,6 +911,10 @@ velocity, acceleration and afterburner state. `Ship_Translation_Speed` has an AT
 `Ship_Engine_Power` and `Ship_System_Power` are declared in the ship records. The sampled primary beds use
 spool, boost and thrust/usage curves. The Gladius and Cutlass also use a cooling bed whose shutdown event
 stops that bed after 60 seconds with a five-second fade.
+The Gladius's boost bed reads `GP_Thrusters_Afterburner_On` from the ship's controller. The preview
+binds those authored ship boost outputs on the local engine emitters alongside their item parameters.
+Boost events receive elapsed seconds since the previous edge where the record names a timing RTPC.
+The Gladius's time-since-boost-start curve reaches its final value at four seconds.
 
 The controller also names build quality, driver, spool, ship and thruster health, temperature, overheat,
 misfire, degradation, tech level, the civilian/industrial/military/racing/stealth categories, collision damage

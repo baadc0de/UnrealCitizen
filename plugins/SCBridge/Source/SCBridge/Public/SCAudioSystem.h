@@ -162,7 +162,7 @@ struct SCBRIDGE_API FSCAudioScene
     TMap<FString, FSCAudioEntity> Entities; // "<interior>/<entity id>"
     TMap<uint64, FSCAudioContainerState> Containers; // by node index (high word) and emitter (low word; 0 = global)
     TArray<FSCEngineAudioPlayback> Engines;
-    bool bEnginesOn = false, bEngineListenerInside = false;
+    bool bEnginesOn = false, bEngineBoost = false, bEngineListenerInside = false;
     int32 MediaMissing = 0;
     /** The audio-clock time the scene's placed loops began (all at once, as the game posts a zone's spots on entering
      *  it); < 0 until the subsystem sets it. */

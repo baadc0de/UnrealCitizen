@@ -1,5 +1,6 @@
 #include "SCAudioSystem.h"
 #include "SCVehicle.h"
+#include "Engine/Engine.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
@@ -21,7 +22,7 @@ const TCHAR* EngineManifest = TEXT(R"json({
     "group": "Main", "port_path": ["engine"],
     "events": {"start":"Start", "play":"Loop", "shutdown":"Shutdown"},
     "switches": {"TestSize":"Large"},
-    "parameters": [{"name":"TestThrust", "source":"FireStrength"}]
+    "parameters": [{"name":"TestThrust", "source":"FireStrength"}, {"name":"TestShipBoost", "source":"Ship_AfterburnerEnabled"}]
   }]},
   "triggers": {
     "Start":{"status":"playable","play":[{"root":0}]},
@@ -36,7 +37,7 @@ const TCHAR* EngineManifest = TEXT(R"json({
     {"id":12,"kind":"sound","media":1,"loop_count":0}
   ],
   "media":{"1":{"seconds":1}},
-  "rtpcs":{"TestThrust":{"default":0}}
+  "rtpcs":{"TestThrust":{"default":0}, "TestShipBoost":{"default":0}}
 })json");
 
 class FSilentDecoder final : public ISCAudioDecoder
@@ -66,13 +67,20 @@ bool FSCEngineAudioRuntimeTest::RunTest(const FString&)
 {
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     if (!TestNotNull(TEXT("create test world"), World)) return false;
-    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    World->InitializeActorsForPlay(FURL());
+    World->BeginPlay();
     USCAudioSubsystem* Audio = USCAudioSubsystem::Get(World);
     if (!TestNotNull(TEXT("world audio"), Audio)) return false;
 
     auto MakeShip = [&](FSCAudioScene& Scene) -> ASCVehicle* {
         ASCVehicle* Vehicle = World->SpawnActor<ASCVehicle>();
-        Vehicle->DispatchBeginPlay();
+        if (!Vehicle->HasActorBegunPlay()) Vehicle->DispatchBeginPlay();
         Vehicle->PortAnchors.Add(TEXT("engine"), Vehicle->GetRootComponent());
         Scene.Vehicle = Vehicle;
         FString Error;
@@ -104,6 +112,10 @@ bool FSCEngineAudioRuntimeTest::RunTest(const FString&)
     TestEqual(TEXT("full updates the same loop"), A->Engines[0].Loop, Idle);
     TestEqual(TEXT("full sets the thrust RTPC"), A->Engines[0].Controls->Values.FindRef(TEXT("TestThrust")), 1.f);
     TestEqual(TEXT("the other ship still idles"), B->Engines[0].Controls->Values.FindRef(TEXT("TestThrust")), 0.f);
+    Ship->SetThrusterPreview(ESCThrusterPreviewMode::Boosted);
+    TestEqual(TEXT("boost keeps the normal loop"), A->Engines[0].Loop, Idle);
+    TestEqual(TEXT("the emitter receives ship boost"), A->Engines[0].Controls->Values.FindRef(TEXT("TestShipBoost")), 1.f);
+    TestEqual(TEXT("the other ship does not boost"), B->Engines[0].Controls->Values.FindRef(TEXT("TestShipBoost")), 0.f);
 
     Ship->SetThrusterPreview(ESCThrusterPreviewMode::Off);
     TestTrue(TEXT("a loop without a stop trigger is still released"), Audio->Instances.FindChecked(Idle).bStopping);
@@ -121,7 +133,7 @@ bool FSCEngineAudioRuntimeTest::RunTest(const FString&)
     if (const auto* Tail = Audio->Instances.Find(Shutdown))
         TestTrue(TEXT("restart cancels the cooling tail"), Tail->StopAt <= Audio->Clock);
     const int32 Restarted = A->Engines[0].Loop;
-    Ship->Destroy();
+    TestTrue(TEXT("destroy the live ship"), Ship->Destroy());
     TestNull(TEXT("destroying an idling ship removes its scene"), Audio->SceneOf(Ship).Get());
     TestFalse(TEXT("destroying a ship removes its loop"), Audio->IsPlaying(Restarted));
     TestTrue(TEXT("the second ship still plays"), Audio->HasStarted(OtherIdle));
@@ -186,7 +198,8 @@ bool FSCPreparedEngineAudioTest::RunTest(const FString&)
             TestEqual(TEXT("the emitter still binds to that port"), E.Port, FString(TEXT("engine")));
             TestEqual(TEXT("the engine loop is the same"), E.Events.FindRef(TEXT("play")), FString(TEXT("Loop")));
             TestEqual(TEXT("the authored switch survived"), E.Switches.Num(), 1);
-            return TestTrue(TEXT("the authored RTPC survived"), E.Parameters.Num() == 1 && E.Parameters[0].Name == TEXT("TestThrust"));
+            return TestTrue(TEXT("the authored RTPCs survived"), E.Parameters.Num() == 2 && E.Parameters[0].Name == TEXT("TestThrust") &&
+                E.Parameters[1].Name == TEXT("TestShipBoost"));
         }
     AddError(TEXT("saved ship not found in the reloaded level"));
     return false;

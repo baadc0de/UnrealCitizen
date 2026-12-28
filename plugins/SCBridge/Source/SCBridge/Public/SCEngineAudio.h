@@ -25,6 +25,7 @@ struct FSCEngineAudioEmitter
 {
     FName Group, Bone;
     FString Port, Point, Room;
+    FString TimeSinceBoostOn, TimeSinceBoostOff;
     int32 Interior = INDEX_NONE;
     FVector Position = FVector::ZeroVector, Offset = FVector::ZeroVector;
     float SpoolSeconds = 0.f;
@@ -50,5 +51,6 @@ struct FSCEngineAudioPlayback
     int32 Loop = INDEX_NONE, Start = INDEX_NONE, Spool = INDEX_NONE, Boost = INDEX_NONE, BoostLoop = INDEX_NONE;
     int32 Stop = INDEX_NONE, Shutdown = INDEX_NONE, BoostEnd = INDEX_NONE, BoostStop = INDEX_NONE;
     float SpoolElapsed = 0.f;
+    double LastBoostOn = -1.0, LastBoostOff = -1.0;
     bool bDirty = true;
 };
