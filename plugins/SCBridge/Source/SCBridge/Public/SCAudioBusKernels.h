@@ -60,8 +60,9 @@ public:
         float GainMinDb = 0.f; // the lowest gain applied in the buffer (0 when nothing was reduced)
         float InPeakDb = -240.f, OutPeakDb = -240.f;
     };
-    /** Parameters as the effect's (look-ahead 0..1 s, ratio >= 1); invalid ones make a limiter that passes its input. */
-    FSCBusLimiter(float Rate, int32 Channels, float ThresholdDb, float Ratio, float LookAheadS, float ReleaseS, float OutputDb, bool bLink, int32 Lfe);
+    /** Invalid parameters pass the input. A positive OutputCeiling bounds the delayed output. */
+    FSCBusLimiter(float Rate, int32 Channels, float ThresholdDb, float Ratio, float LookAheadS, float ReleaseS, float OutputDb, bool bLink, int32 Lfe,
+        float OutputCeiling = 0.f);
     ~FSCBusLimiter();
     void Process(float* Data, int32 Frames, FStats& Stats);
     /** Its latency in frames (the look-ahead less one: the gain ramp spans the look-ahead and ends on the peak). */
@@ -85,11 +86,16 @@ private:
         double BoxSum = 0.0;
         int32 BoxAt = 0;
     };
-    double Target(double X) const { return X <= Threshold ? 1.0 : FMath::Pow(Threshold / X, Slope); }
+    double Target(double X) const
+    {
+        const double AuthoredGain = X <= Threshold ? 1.0 : FMath::Pow(Threshold / X, Slope);
+        const double Peak = X * Output;
+        return Ceiling > 0.0 && Peak > Ceiling ? FMath::Min(AuthoredGain, Ceiling / Peak) : AuthoredGain;
+    }
     double Step(FPath& P, double T);
     bool bValid = false, bLink = true;
     int32 Channels = 0, Lfe = INDEX_NONE, Look = 1;
-    double Threshold = 1.0, Slope = 0.0, ReleaseCoeff = 1.0, Output = 1.0;
+    double Threshold = 1.0, Slope = 0.0, ReleaseCoeff = 1.0, Output = 1.0, Ceiling = 0.0;
     TArray<FPath> Paths;
     TArray<float> Delay; // look-ahead - 1 frames (interleaved ring)
     int32 DelayAt = 0;

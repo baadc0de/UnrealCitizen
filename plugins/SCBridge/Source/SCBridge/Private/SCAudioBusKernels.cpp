@@ -77,7 +77,8 @@ double FSCBusLimiter::FWindowMin::Push(uint64 Index, double V)
 }
 
 FSCBusLimiter::FSCBusLimiter(float Rate, int32 InChannels, float ThresholdDb, float Ratio, float LookAheadS, float ReleaseS, float OutputDb, bool bInLink,
-                             int32 InLfe)
+                             int32 InLfe, float OutputCeiling)
+    : Ceiling(OutputCeiling)
 {
     const bool bFinite = FMath::IsFinite(ThresholdDb) && FMath::IsFinite(Ratio) && FMath::IsFinite(LookAheadS) && FMath::IsFinite(ReleaseS) && FMath::IsFinite(OutputDb);
     bValid = bFinite && Rate >= 8000.f && Rate <= 384000.f && InChannels >= 1 && InChannels <= 64 && Ratio >= 1.f && LookAheadS >= 0.f && LookAheadS <= 1.f &&

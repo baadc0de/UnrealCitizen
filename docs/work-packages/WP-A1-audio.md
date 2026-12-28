@@ -648,7 +648,7 @@ threshold, `out/audio/limiter3`). Now scbridge `sc_limiter` (`crates/scbridge-ff
 target gain (the ratio above the threshold) held at its minimum over the look-ahead, released with the release time
 constant, averaged over the look-ahead, the audio delayed by look-ahead − 1 frames — the gain has reached each peak's
 target when the peak leaves the delay, so the output never exceeds `threshold · (peak / threshold)^(1/ratio)`, whatever
-the buffer size. It runs at its slot in the bus's own chain (`SCAudioBusFx`). Tests: Rust (a +20 dB step, one-sample
+the buffer size. At the device-bound bus the same look-ahead caps the output at full scale. It runs at its slot in the bus's own chain (`SCAudioBusFx`). Tests: Rust (a +20 dB step, one-sample
 click trains over a loud bed at 64 / 480 / 1024-frame blocks, unchanged passage below the threshold, release, linked /
 unlinked channels, an LFE channel left out, invalid parameters refused); UE `Audio.BusEffects`, `Audio.BusFxInstance`.
 In the game mix it no longer engages: the walk's master input peaks at −11.4 dBFS (limiter gain 0 dB, 0 ratio-bound
