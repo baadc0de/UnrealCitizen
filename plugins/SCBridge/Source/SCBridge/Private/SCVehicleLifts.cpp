@@ -281,6 +281,11 @@ void ASCVehicle::ReleaseIdleLifts()
     }
 }
 
+int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction)
+{
+    return SendInteractionIn(Interior, SourceEntityId, Interaction, {});
+}
+
 int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction, const TOptional<FVector>& PlayerUse)
 {
     // WP-N5b: a press that reaches a lift (its carriage or a stop) acts under that lift's grant: replayed once granted. A

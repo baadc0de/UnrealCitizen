@@ -525,7 +525,8 @@ public:
     /** WP-P5 §6: follow SourceEntityId's exported links whose source slot is Interaction and deliver each target slot to its
      *  target (a lift carriage or stop, or a door). Returns the deliveries handled. The first interior holding the id. */
     int32 SendInteraction(const FString& SourceEntityId, FName Interaction);
-    int32 SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction, const TOptional<FVector>& PlayerUse = {});
+    int32 SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction);
+    int32 SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction, const TOptional<FVector>& PlayerUse);
     /** WP-N5b: an input to lift LiftIndex (a press reaching its carriage or a stop, a console order) acts under the lift's
      *  grant: at once while this game instance holds it (with the immediate arbiter: always), else when the claim is granted
      *  (inputs queue meanwhile; a denial drops them: another actor operates the lift). The carriage's doors and its own moves
