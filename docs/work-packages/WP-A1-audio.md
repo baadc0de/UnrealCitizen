@@ -887,10 +887,13 @@ gear of the Gladius, for example, has no animation events; its fragment `Landing
 ## Result (A1-6, engine preview)
 
 In LIVE 4.10.2 all 206 non-ground entries in the viewer catalogue have `ShipAudioComponentParams`,
-including 11 hover bikes. The full primary-record census found 1,055 ship audio classes and 1,474
+including 11 hover bikes. Of these, 144 select the legacy player model and 119 author a ship-wide
+motion or cockpit loop. The full primary-record census found 1,055 ship audio classes and 1,474
 thruster audio classes. Of 3,406 distinct nonempty trigger names across those components and the
-`VehicleAudioPoint` class, the bank resolver found media for 2,082. The point class leaves its trigger
-fields blank. A placed point supplies them through its container's entity overrides.
+`VehicleAudioPoint` class, the bank resolver found media for 2,082. A scan of 539 directly referenced
+container paths found placed `VehicleAudioPoint` markers for 28 catalogue entries. Two containers could
+not be read. The point class leaves its trigger fields blank. A placed point supplies them through its
+container's entity overrides.
 
 | Record | Sources and fields |
 |---|---|
@@ -918,19 +921,29 @@ The Gladius's time-since-boost-start curve reaches its final value at four secon
 
 The controller also names build quality, driver, spool, ship and thruster health, temperature, overheat,
 misfire, degradation, tech level, the civilian/industrial/military/racing/stealth categories, collision damage
-and gas density RTPCs. The IFCS lists can carry an authored default, time-based slew, interpolation or rolling
-average. The client writes engine and system power as 0 or 1 (`StarCitizen.exe 4.10.201.48085 sub_1447dbcb0`)
-and advances the per-item spool ratio by elapsed time over the configured duration (`sub_1448236d0`).
+and gas density RTPCs. `shipBuildQualityRtpcValue` supplies the ship's build-quality value. The IFCS lists
+carry `ifcsOutput`, `RTPCs`, `defaultValue`, `calculateOnlyOnPlayerVehicle` and `sendToChildEmitters`.
+Their RTPC rows can specify time-based slew, interpolation or a rolling average. `useDeprecatedIfcsOutputsToRtpcs`
+selects the old list. `expectedCombinedThrusterSize` is an aggregate thruster input, and the `vibrationModifier*`
+fields tune drag, lift, rotation and translation feedback. The client writes engine and system power as 0 or 1
+(`StarCitizen.exe 4.10.201.48085 sub_1447dbcb0`) and advances the per-item spool ratio by elapsed time over the
+configured duration (`sub_1448236d0`).
 
 The C2, Gladius and Cutlass ship-size values are Large, Small and Medium. The Gladius and Cutlass banks use
 the manufacturer, thruster-size and thruster-class switch groups. The Cutlass also has gain and low-pass curves
 on `SC_Local_Perspective`. The same thruster event can provide several layers for different listening conditions.
-The preview supplies containment where a bank reads it, using the existing room and occupied-seat queries.
-It uses the bank's pressure and perspective defaults. Ship-to-listener propagation is covered by WP-A2.
+The client has separate perspective, pressure-connected containment, same-room and occlusion parameters
+(`StarCitizen.exe 4.10.201.48085 sub_1438194d0` and `sub_140406d80`). The preview sets `PlayerActorContained`
+from the existing room and occupied-seat queries. It uses the bank's pressure and perspective defaults.
+Ship-to-listener propagation is covered by WP-A2.
 
 The package stores these bindings in `audio.json.engine_audio`. Prepared levels stage that same manifest,
 media and port anchors. The preview drives the Main group, with Maneuver and Retro at idle, and shares the
 power and group input method with future flight presentation. Cache and prepared stamp format 69.
+
+`viewer/scripts/rpc/engine-audio.ps1` exercises Off, Minimum, Full, Boosted and shutdown from the orbit camera
+and an authored interior spawn. It writes the main-submix recordings and state times and checks that engine
+voices clear after shutdown.
 
 ## Proof decode (research)
 
