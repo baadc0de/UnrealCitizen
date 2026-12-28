@@ -201,6 +201,9 @@ struct SCBRIDGE_API FSCFloorPanel
     /** The owner's Sendable interactions with their linking tags, and its EntityLinks. */
     UPROPERTY() TArray<FSCSendableInteraction> Sendables;
     UPROPERTY() TArray<FString> Links;
+    /** Whether Interaction is for light groups, linked to one or not: the tag the owner sends for it is of their family
+     *  (`/Interaction/LightGroup/…`), or, of an owner whose sends the package does not list, it sets the owner's light switch. */
+    bool SwitchesLights(FName Interaction) const;
     UPROPERTY() FLinearColor HighlightColour = FLinearColor::White;
     /** Options live in content coordinates (FloorSelect) or image coordinates (Buttons): the point of each from a hit on
      *  the face (its content point and UV), and the content point of an option point. */

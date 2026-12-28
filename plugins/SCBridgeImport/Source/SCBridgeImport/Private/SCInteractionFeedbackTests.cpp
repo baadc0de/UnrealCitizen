@@ -34,7 +34,9 @@ bool FSCReaderInteractionFeedbackTest::RunTest(const FString&)
           {"cgf_path":"pad.cgf","entity_id":"pad","transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],
            "ui_bindings":[{"binding_kind":"physical","generated_image_path":"Data/UI/pad.png","image_size_px":[100,100],
              "buttons":[{"node":"DoorButton","interaction":"OpenDoor","rect_px":[0,0,100,70]}],
-             "state_images":[{"state_type":"DoorOpenState","state":"DoorOpened","generated_image_path":"Data/UI/pad_open.png"}],
+             "state_images":[{"state_type":"DoorOpenState","state":"DoorOpened","generated_image_path":"Data/UI/pad_open.png"},
+               {"state_type":"LightState","state":"LightsLow","generated_image_path":"Data/UI/pad_low.png","buttons":[{"node":"Shelf","interaction":"LightsOn","rect_px":[0,80,50,20]}]},
+               {"state_type":"PowerState","state":"PowerLost","generated_image_path":"Data/UI/pad_dead.png","buttons":[]}],
              "hover_images":[{"node":"DoorButton","states":[],"generated_image_path":"Data/UI/pad__hover_doorbutton.png"},
                {"node":"DoorButton","states":[{"state_type":"DoorOpenState","state":"DoorOpened"}],"generated_image_path":"Data/UI/pad_open__hover_doorbutton.png"},
                {"node":"","states":[],"generated_image_path":"Data/UI/unnamed.png"}]}]},
@@ -68,6 +70,15 @@ bool FSCReaderInteractionFeedbackTest::RunTest(const FString&)
             TestEqual(TEXT("a state's hover: its state key"), H[1].StateKey(), FString(TEXT("DoorOpenState.DoorOpened")));
             TestEqual(TEXT("as the state image's key"), H[1].StateKey(), Pad.UiBindings[0].StateImages[0].Key());
             TestEqual(TEXT("face key"), FSCUiHoverImage::FaceKey(H[1].Node, H[1].StateKey()), FString(TEXT("DoorButton|DoorOpenState.DoorOpened")));
+        }
+        // Cache format 69: a state's own buttons. None listed: the default render's hold; an empty list: the state has none.
+        const TArray<FSCUiStateImage>& S = Pad.UiBindings[0].StateImages;
+        if (TestEqual(TEXT("state images"), S.Num(), 3))
+        {
+            TestTrue(TEXT("a state with the default's buttons"), !S[0].bOwnButtons && S[0].Buttons.IsEmpty());
+            TestTrue(TEXT("a state with its own"), S[1].bOwnButtons && S[1].Buttons.Num() == 1 && S[1].Buttons[0].Interaction == TEXT("LightsOn") &&
+                                                       S[1].Buttons[0].RectPx.Max.Equals(FVector2D(50, 100)));
+            TestTrue(TEXT("a state without buttons"), S[2].bOwnButtons && S[2].Buttons.IsEmpty());
         }
     }
     const FSCSceneInstance& Bed = M.Interiors[0].Placements[1];

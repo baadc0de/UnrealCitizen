@@ -354,6 +354,7 @@ struct FSCImportJob::FState
     TMap<FString, double> LadderMeshDepths;
     TMap<FString, FSCLadderRungs> MeshRungs;
     TMultiMap<FString, FString> Sidecars, PaintSidecars; // by mesh: its parts' own material files, those that paints put on them
+    TMultiMap<FString, TPair<FString, FString>> MeshParts; // by mesh: the owner entity and the loadout port of its parts
     TMap<FString, TArray<bool>> PaintSplit; // by such a paint's file: the submaterials that Nanite cannot draw
     TMap<FString, TUniquePtr<FSCDerivedMesh>> Derived;
     TMap<FString, TArray<UStaticMesh*>> Meshes;
@@ -847,6 +848,7 @@ void FSCImportJob::FState::Begin()
     auto CollectSidecar = [&](const FSCSceneInstance& I)
     {
         Sidecars.AddUnique(I.MeshAsset, I.MaterialSidecar);
+        MeshParts.AddUnique(I.MeshAsset, TPair<FString, FString>(I.EntityName, SCCargoRecords::PortKey(I.PortPath)));
         FString Sidecar, Palette;
         for (int32 Paint = 0; Paint < Manifest.Paints.Num(); ++Paint)
             if (Manifest.PaintTarget(I, Paint, Sidecar, Palette) && Sidecar != I.MaterialSidecar) PaintSidecars.AddUnique(I.MeshAsset, Sidecar);
@@ -1012,13 +1014,14 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
             const int32 Group = Data.Description.GetTrianglePolygonGroup(T).GetValue();
             if (Slot.SlotTriangles.IsValidIndex(Group)) ++Slot.SlotTriangles[Group];
         }
-        // Binding is CPU-only. Static assets with no receiving channels retain the U1/U2 path.
+        // Binding is CPU-only. Static assets with no receiving channels, or only those of clips for other parts, retain the
+        // U1/U2 path.
+        TArray<TPair<FString, FString>> Parts;
+        MeshParts.MultiFind(Path, Parts);
         for (int32 Index = 0; Index < ClipJson.Num(); ++Index)
         {
             auto& Clip = Vehicle->ClipCatalog->Clips[Index];
-            if (!Clip.ReceiverPorts.IsEmpty() && !Manifest.Children.ContainsByPredicate([&](const FSCSceneInstance& Child) {
-                return Child.MeshAsset == Path && Clip.ReceiverPorts.Contains(SCCargoRecords::PortKey(Child.PortPath));
-            })) continue;
+            if (!Parts.ContainsByPredicate([&](const auto& Part) { return Clip.IsFor(Part.Key, Part.Value); })) continue;
             FSCClipBinding Binding;
             FString Error;
             if (!FSCAnimImporter::DeriveBinding(ClipJson[Index], Data, Path, Clip, Binding, Error))
