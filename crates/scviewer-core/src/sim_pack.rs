@@ -222,8 +222,6 @@ pub(crate) struct Model {
     pub object_instance: Vec<String>,
     /// (interior, lower-case entity id) → instance id.
     pub placements: BTreeMap<(usize, String), String>,
-    /// Instance id → its aperture.
-    pub instance_aperture: BTreeMap<String, u32>,
     /// Per interior container: its frame in the pack basis (container-local CryEngine metres → pack millimetres ÷ 1000).
     pub containers: Vec<M>,
     /// Instance id → its pack-basis transform (CryEngine-local metres of the instance → pack metres).
@@ -376,7 +374,6 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                 close_tag: close_tag.map(str::to_owned),
             });
             self.model.aperture_unit.push(self.model.instance_unit.get(&id).copied());
-            self.model.instance_aperture.insert(id.clone(), index);
             Some(index)
         } else {
             None
@@ -1024,7 +1021,6 @@ fn assemble<'s, 'a>(
             origins: BTreeMap::new(),
             object_instance: vec![],
             placements: BTreeMap::new(),
-            instance_aperture: BTreeMap::new(),
             containers: vec![],
             frames: BTreeMap::new(),
             ports: BTreeMap::new(),

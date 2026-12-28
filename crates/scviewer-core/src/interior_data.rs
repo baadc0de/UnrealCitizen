@@ -522,19 +522,18 @@ impl<'m> Parts<'m> {
         }
         Ok(())
     }
-    /// The aperture of a placement's door (`Door()` in `BuildInteriorLifts`: a placement with door data and a rig).
-    fn door_aperture(&self, interior: usize, entity: &str) -> Option<u32> {
-        let id = self.model.placements.get(&(interior, entity.to_ascii_lowercase()))?;
-        let record = self.placement_record(interior, entity)?;
-        if !record["door"].is_object() || !self.model.rigs.iter().any(|r| &r.id == id) {
-            return None;
+    /// A placed lift door needs door data and the runtime interaction that drives its rig.
+    fn placed_lift_door(&self, interior: usize, entity: &str, what: &str) -> Result<Option<u32>> {
+        if self.placement_record(interior, entity).is_some_and(|p| p["door"].is_object()) {
+            self.rig_door(interior, entity, what)
+        } else {
+            Ok(None)
         }
-        self.model.instance_aperture.get(id).copied()
     }
     /// A lift link to a meshless shaft door reaches the hull door fitted at the forwarded port.
     fn lift_link_door(&self, interior: usize, entity: &str, what: &str) -> Result<Option<u32>> {
         if self.placement_record(interior, entity).is_some() {
-            return Ok(self.door_aperture(interior, entity));
+            return self.placed_lift_door(interior, entity, what);
         }
         let Some(shaft) = arr(&self.scene["interiors"][interior]["entities"]).iter().find(|e| {
             e["kind"] == "door" && e["entity_id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(entity))
@@ -555,9 +554,7 @@ impl<'m> Parts<'m> {
             .map(|(_, v)| v.as_str())
     }
     /// The door a sensor's linked entity opens (`UpdateDoorSensors`, `SCExploration.cpp:441`): its rig's door interaction
-    /// (`DoorForRig`), with or without door data (review round 3, Astra finding 5; the lift path keeps
-    /// [`Parts::door_aperture`]). A rig two door apertures qualify on is refused by name, as a link to it is (finding
-    /// r33-5).
+    /// (`DoorForRig`), with or without door data. A rig with more than one door aperture is refused by name.
     fn rig_door(&self, interior: usize, entity: &str, what: &str) -> Result<Option<u32>> {
         let m = self.model;
         let Some(id) = m.placements.get(&(interior, entity.to_ascii_lowercase())) else { return Ok(None) };
@@ -619,24 +616,27 @@ impl<'m> Parts<'m> {
                         self.carried.insert(a, entity.clone());
                     }
                 }
-                let gates: Vec<u32> = riders.iter().filter_map(|r| self.door_aperture(i, r)).collect::<BTreeSet<_>>().into_iter().collect();
+                let mut gates = BTreeSet::new();
+                for rider in &riders {
+                    if let Some(aperture) = self.placed_lift_door(i, rider, &name)? {
+                        gates.insert(aperture);
+                    }
+                }
+                let gates: Vec<u32> = gates.into_iter().collect();
                 // Stops in chain order; positions container-local metres into the pack.
                 let frame = m.containers.get(i).copied().with_context(|| format!("{name}: no container frame"))?;
                 let mut stops = vec![];
                 let mut nodes = vec![];
                 for (s, stop) in arr(&record["stops"]).iter().enumerate() {
                     let p: [f64; 3] = serde_json::from_value(stop["position"].clone()).with_context(|| format!("{name}: stop {s} position"))?;
-                    let landing_doors: Vec<u32> = arr(&stop["landing_door_ids"])
-                        .iter()
-                        .filter_map(|d| d.as_str())
-                        .filter_map(|d| {
-                            let a = self.door_aperture(i, d);
-                            if a.is_none() {
-                                self.report.push(format!("{name}: stop {s} landing door {d} has no placed door rig (the stop opens without it)"));
-                            }
-                            a
-                        })
-                        .collect();
+                    let mut landing_doors = Vec::new();
+                    for door in arr(&stop["landing_door_ids"]).iter().filter_map(J::as_str) {
+                        if let Some(aperture) = self.placed_lift_door(i, door, &name)? {
+                            landing_doors.push(aperture);
+                        } else {
+                            self.report.push(format!("{name}: stop {s} landing door {door} has no runtime door interaction"));
+                        }
+                    }
                     stops.push(Stop { position_mm: mm(frame.transform_point3(V::from_array(p)), &format!("{name}: stop {s}"))?, landing_doors });
                     nodes.push(stop["node_entity_id"].as_str().unwrap_or_default().to_ascii_lowercase());
                 }

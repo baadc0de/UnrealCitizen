@@ -108,6 +108,26 @@ fn a_lift_with_its_doors_and_call_source_and_a_free_doors_sensor() {
 }
 
 #[test]
+fn an_inert_authored_gate_or_landing_door_is_not_a_lift_binding() {
+    let mut f = fixture(&["G"], "H");
+    // Their rigs play an unrelated fragment, with no playable door interaction.
+    for index in [1, 2] {
+        f.scene["interiors"][0]["placements"][index]["mesh_asset"] = "floor.glb".into();
+    }
+    let mut incidental = Mini::new();
+    incidental.clip("trim_idle", "trim.cgf", "Decoration", "Idle", 30, "floor");
+    f.files.extend(incidental.files);
+    f.scene["root_entity"]["animations"].as_array_mut().unwrap().extend(incidental.animations);
+
+    let (lifts, _, report) = parts(&f).unwrap();
+    let lift = &lifts[0];
+    assert!(lift.gates.is_empty(), "{report:#?}");
+    assert!(lift.stops[1].landing_doors.is_empty(), "{report:#?}");
+    assert_eq!(lift.carriage.len(), 2, "carriage and inert gate collision still ride together");
+    assert_eq!(lift.sources[0].verbs, vec![DoorVerb { aperture: lift.gateways[0].aperture, verb: 1 }]);
+}
+
+#[test]
 fn a_meshless_shaft_door_routes_lift_calls_and_arrivals_to_the_hull_door() {
     let mut f = fixture(&["G"], "H");
     let mut hatch = f.scene["interiors"][0]["placements"].as_array_mut().unwrap().remove(3);
