@@ -2084,7 +2084,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                             return NewAnchor(Name + TEXT("_LightAnchor"), E.Anchor, FSCMeshes::Transform(Node.Value));
                 return nullptr;
             },
-            Result.Warnings);
+            Result.Warnings, false, Options.bEnvironment);
         LightSeconds += FPlatformTime::Seconds() - LightStart;
         return E;
     };
@@ -2300,7 +2300,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         }
         const int32 LightsBefore = V->LightStates.Num();
         FSCLightImporter::Build(
-            *Source, Interior.Container, V, Container, [](const FString&) -> USceneComponent* { return nullptr; }, Result.Warnings, bHelper);
+            *Source, Interior.Container, V, Container, [](const FString&) -> USceneComponent* { return nullptr; }, Result.Warnings,
+            bHelper, Options.bEnvironment);
         for (int32 L = LightsBefore; L < V->LightStates.Num(); ++L) V->LightStates[L].Interior = InteriorIndex; // group ids are per container
         PlacingInterior = InteriorIndex; // the interior Place() runs for (button panels keep it)
         ON_SCOPE_EXIT { PlacingInterior = INDEX_NONE; };
