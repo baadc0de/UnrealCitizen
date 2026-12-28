@@ -36,6 +36,7 @@ function ToHold {
 }
 
 function Offsets([double]$Seconds) {
+    $start = (Invoke-SC /state).vehicles[0].pos -join ','
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $cm = 0
     while ($timer.Elapsed.TotalSeconds -lt $Seconds) {
@@ -43,7 +44,8 @@ function Offsets([double]$Seconds) {
         $cm += 4
         Start-Sleep -Milliseconds 40
     }
-    "Ship offset applied along Y: $cm cm"
+    $finish = (Invoke-SC /state).vehicles[0].pos -join ','
+    "Ship position in metres: [$start] to [$finish], requested Y offset $cm cm"
     C 'sc.FP.Where'
 }
 
