@@ -119,13 +119,13 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
                 }
             }
             else if (Local.Z > Data.StopBottom * 100.0 && Local.Z < Top &&
-                FMath::Abs(Local.Y - Ladder.Rungs.Origin.Y) <= Character.GetCapsuleComponent()->GetScaledCapsuleRadius() && Data.MiddleForward > 0)
+                FMath::Abs(Local.Y) <= Character.GetCapsuleComponent()->GetScaledCapsuleRadius() && Data.MiddleForward > 0)
             {
                 const bool bRising = FVector::DotProduct(Movement->Velocity, Frame.GetUnitAxis(EAxis::Z)) > 0;
                 const float Sign = Local.X <= 0 ? 1.f : -1.f;
                 Consider(bRising ? EEntry::Jump : EEntry::Fall, Sign,
-                    FVector(Ladder.Rungs.Origin.X - Sign * Data.HorizontalOffset * 100, Ladder.Rungs.Origin.Y, Local.Z),
-                    Data.MiddleForward * 100, Data.Bottom.FacingAngle, Data.Bottom.ApproachAngle, float(Local.Z - Ladder.Rungs.Origin.Z));
+                    FVector(-Sign * Data.HorizontalOffset * 100, 0, Local.Z), Data.MiddleForward * 100,
+                    Data.Bottom.FacingAngle, Data.Bottom.ApproachAngle, float(Local.Z - Ladder.Rungs.TopOffset));
             }
         }
     }
@@ -170,7 +170,7 @@ FTransform FSCLadderRuntime::OnLadder(const FSCLadderAnchor& Ladder, float Z) co
     const FVector Forward = Frame.GetUnitAxis(EAxis::X) * FacingSign;
     const FVector Up = Frame.GetUnitAxis(EAxis::Z);
     const FQuat Rotation = FRotationMatrix::MakeFromXZ(Forward, Up).ToQuat();
-    const FVector Root = Frame.TransformPosition(Ladder.Rungs.Origin + FVector(-FacingSign * Ladder.Data.HorizontalOffset * 100.f, 0, Z));
+    const FVector Root = Frame.TransformPosition(FVector(-FacingSign * Ladder.Data.HorizontalOffset * 100.f, 0, Z + Ladder.Rungs.TopOffset));
     return FTransform(Rotation, Root - Rotation.RotateVector(BodyInActor.GetLocation()));
 }
 
@@ -312,7 +312,10 @@ bool FSCLadderRuntime::PathBlocked(const ASCFirstPersonCharacter& Character, con
     if (From.Equals(To))
         return World.OverlapBlockingTestByChannel(To, FQuat::Identity, ECC_Pawn, Shape, Params, Responses);
     FHitResult Hit;
-    return World.SweepSingleByChannel(Hit, From, To, FQuat::Identity, ECC_Pawn, Shape, Params, Responses);
+    const bool bBlocked = World.SweepSingleByChannel(Hit, From, To, FQuat::Identity, ECC_Pawn, Shape, Params, Responses);
+    UE_CLOG(bBlocked && Phase == EPhase::Mount, LogSCLadder, Verbose, TEXT("LADDER_MOUNT_BLOCKED part=%s normal=%s penetrating=%d"),
+        *GetNameSafe(Hit.GetComponent()), *Hit.ImpactNormal.ToCompactString(), Hit.bStartPenetrating);
+    return bBlocked;
 }
 
 bool FSCLadderRuntime::TryDismount(ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder, bool bTop, bool bSlide)
@@ -588,6 +591,13 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
         const float Adjust = Motion.PositionAdjust > 0.f ? FMath::Min(ActionClock / Motion.PositionAdjust, 1.f) : 1.f;
         Warped.Blend(Source, Align, Adjust);
         Frame = RootMotion(Character, *Clip, Sample) * Warped;
+        if (Action == MountBottom)
+        {
+            // The authored entry can dip during alignment. The standing surface still supports the player.
+            const FVector Up = Anchor.GetUnitAxis(EAxis::Z);
+            const double Rise = FVector::DotProduct(Frame.GetLocation() - Source.GetLocation(), Up);
+            Frame.AddToTranslation(Up * FMath::Max(0., -Rise));
+        }
     }
     else if (bSliding)
     {
@@ -681,7 +691,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     else if (Phase == EPhase::Mount || Phase == EPhase::SlideStop)
     {
         if (Phase == EPhase::SlideStop)
-            Height = float(Anchor.InverseTransformPosition((BodyInActor * Frame).GetLocation()).Z - Ladder.Rungs.Origin.Z);
+            Height = float(Anchor.InverseTransformPosition((BodyInActor * Frame).GetLocation()).Z - Ladder.Rungs.TopOffset);
         StartAction(Ladder, Climb, EPhase::Climb);
     }
     else if (Phase == EPhase::Dismount)

@@ -132,7 +132,7 @@ FSCLadderRungs LadderRungs(const FMeshDescription& Mesh, double HalfDepth)
         if (Bands.IsEmpty() || Cut.Min.Y > Bands.Last().Max.Y + WeldCm) Bands.Add(Cut);
         else Bands.Last() += Cut;
     }
-    struct FInterval { double Pitch, Top, Depth; };
+    struct FInterval { double Pitch, Top; };
     TArray<FInterval> Intervals;
     for (int32 I = 0; I + 1 < Bands.Num(); ++I)
     {
@@ -142,7 +142,7 @@ FSCLadderRungs LadderRungs(const FMeshDescription& Mesh, double HalfDepth)
             const FBox2D& B = Bands[J];
             if (FMath::Abs(A.Min.X - B.Min.X) > WeldCm || FMath::Abs(A.Max.X - B.Max.X) > WeldCm ||
                 FMath::Abs(A.GetSize().Y - B.GetSize().Y) > WeldCm) continue;
-            Intervals.Add({B.Max.Y - A.Max.Y, A.Max.Y, A.GetCenter().X});
+            Intervals.Add({B.Max.Y - A.Max.Y, A.Max.Y});
             break;
         }
     }
@@ -151,7 +151,7 @@ FSCLadderRungs LadderRungs(const FMeshDescription& Mesh, double HalfDepth)
     for (const auto& Ref : Intervals)
     {
         int32 Count = 0;
-        double Pitch = 0, Depth = 0;
+        double Pitch = 0;
         for (const auto& Candidate : Intervals)
         {
             const double Gap = Candidate.Top - Ref.Top;
@@ -159,12 +159,11 @@ FSCLadderRungs LadderRungs(const FMeshDescription& Mesh, double HalfDepth)
                 FMath::Abs(Gap - FMath::GridSnap(Gap, Ref.Pitch)) > WeldCm) continue;
             ++Count;
             Pitch += Candidate.Pitch;
-            Depth += Candidate.Depth;
         }
         if (Count <= BestCount) continue;
         BestCount = Count;
         Result.Pitch = float(Pitch / Count);
-        Result.Origin = FVector(Depth / Count, 0, Ref.Top);
+        Result.TopOffset = float(Ref.Top);
     }
     return Result;
 }
@@ -2137,8 +2136,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                     if (Rise.Z > 0 && FVector2D(Rise.X, Rise.Y).IsNearlyZero())
                     {
                         Entry.Rungs.Pitch = float(Rise.Z);
-                        Entry.Rungs.Origin = MeshToLadder.TransformPosition(Rungs->Origin);
-                        Entry.Rungs.Origin.Z -= FMath::GridSnap(Entry.Rungs.Origin.Z, Rise.Z);
+                        const double Top = MeshToLadder.TransformPosition(FVector::UpVector * Rungs->TopOffset).Z;
+                        Entry.Rungs.TopOffset = float(Top - FMath::GridSnap(Top, Rise.Z));
                     }
                 }
             };

@@ -120,7 +120,9 @@ struct FSCLadderTestFixture
         auto Climb = Action(TEXT("climb"), 120, 0);
         Climb->Tracks[0].Pos.Insert(FVector3f(0, 0, 20), 1);
         Climb->Tracks[0].PosTimes.Insert(7.5f, 1);
-        Action(TEXT("mount_bottom"), 60);
+        auto BottomMount = Action(TEXT("mount_bottom"), 60);
+        BottomMount->Tracks[0].Pos.Insert(FVector3f(0, 0, -6.f), 1);
+        BottomMount->Tracks[0].PosTimes.Insert(3.f, 1);
         Action(TEXT("dismount_bottom"), -60);
         Action(TEXT("mount_jump_left"), 0);
         Action(TEXT("mount_jump_right"), 0);
@@ -233,16 +235,16 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
         return !Test.HasAnyErrors();
     }
 
-    if (Case == ECase::RungProfile) F.Ladder.Rungs = {29.25f, FVector(-1.5, 0, -4.25)};
+    if (Case == ECase::RungProfile) F.Ladder.Rungs = {29.25f, -4.25f};
     if (!Test.TestTrue(TEXT("climbing from the bottom"), F.MountBottom())) return false;
     Test.TestTrue(TEXT("climb pose follows the clip's root rise"), F.PoseFollowsRise());
     const FVector Before = F.Player->GetActorLocation();
     if (Case == ECase::RungProfile)
     {
         const double Pitch = F.Ladder.Rungs.Pitch;
-        const double Origin = F.Ladder.Rungs.Origin.Z;
+        const double Origin = F.Ladder.Rungs.TopOffset;
         Test.TestNearlyEqual(TEXT("the climb advances in the measured rung spacing"), F.CycleCm(), Pitch * F.Ladder.Data.TravelInRungs);
-        Test.TestNearlyEqual(TEXT("the body stands at the rung profile's depth"), Before.X, -43.5, .01);
+        Test.TestNearlyEqual(TEXT("the body keeps the authored horizontal offset"), Before.X, -42., .01);
         Test.TestNearlyEqual(TEXT("the body settles at the rung profile's height"), Before.Z - F.HalfHeight,
             FMath::GridSnap(Before.Z - F.HalfHeight - Origin, Pitch * 2) + Origin, .1);
     }
