@@ -8,6 +8,8 @@
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
+#include "Misc/ScopeExit.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCFootsteps, Log, All);
 
@@ -15,6 +17,30 @@ namespace
 {
 TAutoConsoleVariable<int32> CVarFootstepLog(TEXT("sc.Footsteps.Log"), 0,
     TEXT("1 logs footstep contacts. 2 also logs the sampled pose."));
+TAutoConsoleVariable<float> CVarFootstepSpeedOverride(TEXT("sc.Footsteps.ActorSpeedOverride"), -1.f,
+    TEXT("Set Actor_Speed for an audio comparison. A negative value uses locomotion speed."));
+TAutoConsoleVariable<float> CVarFootstepListenerDistance(TEXT("sc.Footsteps.ListenerDistance"), -1.f,
+    TEXT("Treat the body as remote at this listener distance in metres. A negative value uses the real listener."));
+
+struct FFootstepProfile
+{
+    bool bActive = false;
+    int32 Frames = 0, Culled = 0, Traces = 0;
+    uint64 Cycles = 0;
+};
+FFootstepProfile FootstepProfile;
+FAutoConsoleCommandWithArgs GFootstepProfile(TEXT("sc.Footsteps.Profile"), TEXT("Measure StepSounds on the game thread. start | stop"),
+    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) {
+        if (Args.Contains(TEXT("start"))) FootstepProfile = {true};
+        else if (Args.Contains(TEXT("stop")) && FootstepProfile.bActive)
+        {
+            const auto& P = FootstepProfile;
+            const double Us = 1.e6 * FPlatformTime::ToSeconds64(P.Cycles);
+            UE_LOGF(LogSCFootsteps, Display, "FOOTSTEP_PROFILE frames=%d culled=%d traces=%d total_us=%.2f mean_us=%.3f",
+                P.Frames, P.Culled, P.Traces, Us, Us / FMath::Max(1, P.Frames));
+            FootstepProfile.bActive = false;
+        }
+    }));
 
 double AudibleRadiusCm(const FSCAudioManifest& Manifest, const FSCFootstepDefinition& Definition)
 {
@@ -55,6 +81,16 @@ bool TraceFoot(const ASCFirstPersonCharacter& Character, const ASCVehicle* Kit, 
 
 void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
 {
+    const bool bProfile = FootstepProfile.bActive;
+    const uint64 Start = bProfile ? FPlatformTime::Cycles64() : 0;
+    ON_SCOPE_EXIT
+    {
+        if (bProfile)
+        {
+            FootstepProfile.Cycles += FPlatformTime::Cycles64() - Start;
+            ++FootstepProfile.Frames;
+        }
+    };
     const FSCFootstepDefinition& D = Data->Footsteps;
     if (FootBones[0] == INDEX_NONE || FootBones[1] == INDEX_NONE) return;
     const ASCFirstPersonCharacter* C = Character();
@@ -92,11 +128,16 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
     }
 
     USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this);
-    const bool bListenerBody = C->IsPlayerControlled() && C->IsLocallyControlled();
+    const float DistanceOverride = CVarFootstepListenerDistance.GetValueOnGameThread();
+    const bool bListenerBody = DistanceOverride < 0 && C->IsPlayerControlled() && C->IsLocallyControlled();
     auto OutOfRange = [&]
     {
-        return !bListenerBody && FootstepRadiusCm >= 0 &&
-               FVector::DistSquared(Audio->ListenerPos, C->GetActorLocation()) > FMath::Square(FootstepRadiusCm);
+        if (bListenerBody || FootstepRadiusCm < 0) return false;
+        const double DistanceSquared = DistanceOverride >= 0 ? FMath::Square(double(DistanceOverride) * 100.) :
+            FVector::DistSquared(Audio->ListenerPos, C->GetActorLocation());
+        const bool bCulled = DistanceSquared > FMath::Square(FootstepRadiusCm);
+        if (bProfile && bCulled) ++FootstepProfile.Culled;
+        return bCulled;
     };
     if (!Audio || Audio->bMuted || OutOfRange())
     {
@@ -138,6 +179,7 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
         FHitResult Hit;
         if (bPlant)
         {
+            if (bProfile) ++FootstepProfile.Traces;
             Contact.Surface = NAME_None;
             if (!TraceFoot(*C, Kit, World, D.HeightCm, bLadder, Hit)) continue;
             Contact.Surface = USCFootSurface::FromHit(Hit, bLadder ? NAME_None : D.DefaultSurface);
@@ -160,7 +202,11 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
             Place.Parameters.Add(D.SpeedParameter, FMath::Clamp(Speed, D.SpeedMin, D.SpeedMax));
         // The walking banks also use the actor's normalized locomotion speed. Their zero-speed gain is silence.
         if (Scene->Manifest.RtpcDefaults.Contains(TEXT("Actor_Speed")) && D.SpeedMax > D.SpeedMin)
-            Place.Parameters.Add(TEXT("Actor_Speed"), FMath::Clamp((Speed - D.SpeedMin) / (D.SpeedMax - D.SpeedMin), 0.f, 1.f));
+        {
+            const float Override = CVarFootstepSpeedOverride.GetValueOnGameThread();
+            const float ActorSpeed = Override >= 0 ? Override : FMath::Clamp((Speed - D.SpeedMin) / (D.SpeedMax - D.SpeedMin), 0.f, 1.f);
+            Place.Parameters.Add(TEXT("Actor_Speed"), ActorSpeed);
+        }
 
         const FString& Footwear = bPlant ? D.Footwear.Down : D.Footwear.Up;
         const FSCFootstepTriggers* Surface = D.Surfaces.Find(Contact.Surface);
@@ -168,9 +214,10 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
         const int32 FootwearPost = Footwear.IsEmpty() ? INDEX_NONE : Audio->Post(*Scene, Footwear, Place);
         const int32 SurfacePost = SurfaceTrigger.IsEmpty() || SurfaceTrigger == Footwear ? INDEX_NONE : Audio->Post(*Scene, SurfaceTrigger, Place);
         if (Logging && (!SurfaceTrigger.IsEmpty() || !Footwear.IsEmpty()))
-            UE_LOGF(LogSCFootsteps, Display, "FOOTSTEP t=%.4f foot=%ls kind=%ls surface=%ls trigger=%ls footwear=%ls posted=%d z_cm=%.2f world_z_cm=%.2f",
+            UE_LOGF(LogSCFootsteps, Display, "FOOTSTEP t=%.4f foot=%ls kind=%ls surface=%ls trigger=%ls footwear=%ls posted=%d z_cm=%.2f world_z_cm=%.2f actor_speed=%.4f emitter_error_cm=%.2f",
                     GetWorld()->GetTimeSeconds(), *D.Bones[I].ToString(), bPlant ? TEXT("land") : TEXT("lift"), *Contact.Surface.ToString(),
-                    *SurfaceTrigger, *Footwear, int32(FootwearPost != INDEX_NONE || SurfacePost != INDEX_NONE), Local.GetLocation().Z, World.Z);
+                    *SurfaceTrigger, *Footwear, int32(FootwearPost != INDEX_NONE || SurfacePost != INDEX_NONE), Local.GetLocation().Z, World.Z,
+                    Place.Parameters.FindRef(TEXT("Actor_Speed")), FVector::Distance(World, Place.World));
     }
 }
 

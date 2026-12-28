@@ -560,6 +560,14 @@ void FSCViewerAutomation::RegisterFirstPersonCommands()
     Add(TEXT("sc.FP.Where"), TEXT("sc.FP.Where: log mode, vehicle-relative position and movement state"), [Weak](const TArray<FString>&) {
         if (Weak.IsValid()) UE_LOG(LogSCViewerAutomation, Display, TEXT("FP_WHERE %s"), *Where(*Weak.Get()));
     });
+    Add(TEXT("sc.FP.ShipOffset"), TEXT("sc.FP.ShipOffset <x> <y> <z>: shift the boarded ship by a world offset in cm"),
+        [Weak](const TArray<FString>& Args) {
+            if (auto* C = FirstPerson(Weak); C && C->Vehicle && Args.Num() == 3)
+            {
+                const FVector Offset(FCString::Atod(*Args[0]), FCString::Atod(*Args[1]), FCString::Atod(*Args[2]));
+                if (!Offset.ContainsNaN()) C->Vehicle->AddActorWorldOffset(Offset);
+            }
+        });
     Add(TEXT("sc.FP.Pads"), TEXT("sc.FP.Pads [negative]: aim at every door panel from 80 cm in front (four sides); a pad passes when the view ray's ")
         TEXT("first hit is the pad itself and E then resolves to its door. negative: the same with each pad's collision off (must all fail)"),
         [Weak](const TArray<FString>& Args) {
