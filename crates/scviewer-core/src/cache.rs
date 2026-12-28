@@ -105,7 +105,9 @@ use std::{
 //     template resolve their clips and body actions, and boarding attachments their owner. WP-P6.
 // 63: WP-A1 sound-only Mannequin options in `root_entity.fragments`, with their triggers in `audio.json`.
 // 64: Independent vehicle loadout rigs keep their clips and receiver port paths. WP-R3.
-pub const CACHE_FORMAT_VERSION: u32 = 64;
+// 65: a part's clip is found in whichever tracks database stores its CAF, and is no clip of the hull beside it; the owner of an
+//     interior loadout's clips is its geometry's path; `receiver_entities` of a shared clip that only parts bring. WP-D1.
+pub const CACHE_FORMAT_VERSION: u32 = 65;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.

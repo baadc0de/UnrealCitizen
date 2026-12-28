@@ -244,9 +244,9 @@ layer or the wear tints, the Primary layer's `TexSlot8` blend map and glTF
 
 Clip pairing (2026-11-10): an exported clip holds the keys of the CAF its `.chrparams`
 event names — the `$TracksDatabase` entry of that resolved path (metadata entry `i` owns
-key block `i`), else the loose `.caf`; `#filepath` is a running, case-insensitive
-directive. No name or bone heuristic takes part, and an event whose CAF is stored nowhere
-has no clip. A clip merged by name across rigs has the longest contributor's
+key block `i`), else the loose `.caf`, else the entry in the database that the game's index
+of stored CAFs names; `#filepath` is a running, case-insensitive directive. No name or
+bone heuristic takes part, and an event whose CAF is stored nowhere has no clip. A clip merged by name across rigs has the longest contributor's
 `frame_count` and lists every contributing animation in `sources` (rate, length, start
 pose); each channel names its own by `source`. UE times and anchors a track by its
 source: played forward the animations start together, played backwards (a fragment with
