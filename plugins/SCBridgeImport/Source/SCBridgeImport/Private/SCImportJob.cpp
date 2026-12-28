@@ -45,6 +45,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
+#include "Misc/App.h"
 #include "Misc/Paths.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/CommandLine.h"
@@ -2021,6 +2022,9 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     // In the converted UE basis (Cry Y, X, Z), this rotation also preserves the texture's handedness.
     const FMatrix ProjectorAxes(FPlane(0, 0, -1, 0), FPlane(-1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
     int32 ProjectorOrder = 0, ProjectorCount = 0, ProjectorPassCount = 0;
+#if WITH_EDITOR
+    TSet<UMaterial*> ReadyProjectorMasters;
+#endif
     for (int32 InteriorIndex = 0; InteriorIndex < Manifest.Interiors.Num(); ++InteriorIndex)
     {
         co_await FPause();
@@ -2047,6 +2051,15 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             for (UMaterialInterface* Material : Passes)
             {
                 if (!Material) continue;
+#if WITH_EDITOR
+                UMaterial* Master = Material->GetMaterial();
+                if (FApp::CanEverRender() && !ReadyProjectorMasters.Contains(Master))
+                {
+                    // The first decal draw needs the projected shaders before its mesh command is cached.
+                    Master->EnsureIsComplete();
+                    ReadyProjectorMasters.Add(Master);
+                }
+#endif
                 auto* Decal = NewObject<UDecalComponent>(V, NAME_None, RF_Transient);
                 V->AddInstanceComponent(Decal);
                 Decal->SetMobility(EComponentMobility::Movable);
