@@ -1655,7 +1655,7 @@ hover pictures more since; without the change those buttons looked the same with
 | Hangar freight terminal, 7 of 8 | the fill behind "Press to open" is fainter; an edge |
 | Golem alert screens; resource terminals of C2, MOLE, Reclaimer; 300i `Screen_MFD_Left` | a line or less |
 
-Unchanged: 83 panels, all door pads of the C2 among them.
+Unchanged: 76 panels, the other door pads of the C2 among them.
 
 ## 7. Out of scope: HUDs and MFDs (replaced by our own UI)
 
