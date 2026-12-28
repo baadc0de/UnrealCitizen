@@ -473,13 +473,14 @@ void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
             FSensorDoorState& State = SensorDoorStates.FindOrAdd(Door);
             State.LastInside = Now;
             State.ExitDelay = FMath::Max(State.ExitDelay, Sensor.ExitDelay);
-            if (!IsDoorOpen(Door) && OrderShipDoor(Door, ESCShipDoorAction::Open, ShipLinkPlayer(), PlayerWorld).IsEmpty()) State.bOpenedBySensor = true;
+            if ((!IsDoorStateKnown(Door) || !IsDoorOpen(Door)) &&
+                OrderShipDoor(Door, ESCShipDoorAction::Open, ShipLinkPlayer(), PlayerWorld).IsEmpty()) State.bOpenedBySensor = true;
         }
     }
     for (auto& [Door, State] : SensorDoorStates)
         if (State.bOpenedBySensor && State.LastInside < Now && Now - State.LastInside > State.ExitDelay)
         {
-            if (IsDoorOpen(Door)) ToggleDoor(Door);
+            if (!IsDoorStateKnown(Door) || IsDoorOpen(Door)) OrderShipDoor(Door, ESCShipDoorAction::Close, ShipLinkPlayer());
             State.bOpenedBySensor = false;
         }
 }

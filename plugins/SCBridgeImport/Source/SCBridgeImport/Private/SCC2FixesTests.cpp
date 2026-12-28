@@ -756,6 +756,45 @@ bool FSCLiftTransportDoorsTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorSensorPreviewTest, "SCBridge.Doors.SensorPreview", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCDoorSensorPreviewTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* V = World->SpawnActor<ASCVehicle>();
+    V->ClipCatalog = NewObject<USCClipCatalog>(V);
+    USCRigComponent* Rig = AddRig(V, TEXT("Door"));
+    AddClip(V, Rig, TEXT("open"), TEXT("Open"), {0, 10, 20, 30, 40});
+    AddClip(V, Rig, TEXT("close"), TEXT("Close"), {40, 30, 20, 10, 0});
+    FSCDoorInteraction& Door = V->Doors.AddDefaulted_GetRef();
+    Door.Rig = Rig;
+    Door.Fragment = TEXT("SCItemDoor");
+    Door.Joint = TEXT("Bone");
+    FSCDoorSensor& Sensor = V->DoorSensors.AddDefaulted_GetRef();
+    Sensor.Anchor = V->GetRootComponent();
+    Sensor.Box = FBox(FVector(-100), FVector(100));
+    Sensor.ExitDelay = .5f;
+    Sensor.Doors.Add(Rig);
+    for (int32 Case = 0; Case < 3; ++Case)
+    {
+        V->ResetPreviewPose();
+        V->UpdateDoorSensors(V->GetActorLocation(), 1.);
+        V->Tick(.5f);
+        TestEqual(TEXT("the sensor opened the door"), BoneX(Rig), 40.);
+        if (Case == 0) V->SeekPreviewClip(0, 2);
+        else
+        {
+            V->PlayPreviewClip(Case == 1 ? 0 : 1, Case == 1 ? ESCClipLoop::Loop : ESCClipLoop::Once, 1.f);
+            V->Tick(.2f);
+        }
+        V->UpdateDoorSensors(V->GetActorLocation() + FVector(1000), 2.);
+        TestNotNull(TEXT("the door sensor issues its own Close on exit"), Playing(V, Rig));
+        V->Tick(.5f);
+        TestTrue(TEXT("the sensor leaves the door closed"), V->IsDoorStateKnown(0) && BoneX(Rig) == 0. && !V->IsDoorPlaying(0));
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLiftHullDoorTest, "SCBridge.Lift.HullDoor", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCLiftHullDoorTest::RunTest(const FString&)
 {
