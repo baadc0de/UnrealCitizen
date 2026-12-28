@@ -2422,13 +2422,25 @@ behaviour is kept: the cold first press at the hold opens the doors; the ground 
      (b) **The shaft doors, one aggregate result** (findings r35-a3, r35-k5; `SweepLiftLeg`, `SCVehicleLifts.cpp:452`,
      whose scan returns `Blocked` at the first closed door and remembers `Wait` for a moving one, `:484–487`): over
      every aperture of the ship with the `door` role that is not a gate or a landing door of any lift and is not carried
-     by this lift — free doors and gateways — whose `origin` (§3.2) lies in the leg's path box (the union of the
-     carriage's AABB at `at_offset` and at `dest`'s authored offset) and not inside the carriage's AABB where it stands
-     (exact `i128` box tests on integer points; every such `origin` fixed in the ship frame by §3.2's carried-door and
-     multi-rig rules, findings r22-5, r23-4; one aperture per rig on a vehicle with a lift, §3.2's one-rig rule, so this
-     per-aperture scan is the runtime's per-rig one, finding r36-k5): **Blocked** if any is closed (`target` closed and
-     settled), else **Wait** if any is moving (§6.2: deferred or not settled), else **Clear** — whatever the apertures'
-     order.
+     by this lift. A free door or gateway is in the way if either test holds:
+     - Its `origin` (§3.2) lies in the leg's path box and outside the carriage's AABB where it stands, with the same
+       inclusive bounds as the integer origin test. The path box is the enclosing AABB at `at_offset` and at `dest`'s
+       authored offset.
+     - Its closed collision triangles meet the path of the carriage's middle box and none meet that box where it
+       stands. The middle box takes half the width and depth about the horizontal centre, and extends from the bottom
+       to 2.2 m above it or the carriage top, whichever is lower. The narrower width clears the guide rails and the
+       height covers a standing rider, including when the carriage's own rails are taller.
+
+     The vehicle's immutable index records the offsets where each aperture meets the full box by origin or the middle
+     box by collision, separately. A triangle gives one interval by exact integer separating-axis inequalities in
+     quarter millimetres. Intervals are clipped to the admitted travel and merged per aperture. There are at most
+     `L × N` triangle interval tests and 16-byte spans before merging (`L ≤ 16` lifts, `N ≤ 2²⁰` closed vehicle
+     triangles), with sorting once at construction. Each departure test uses only an origin span and a binary search of the
+     collision spans per indexed aperture. It uses the actual `at_offset`, including a ground-shortened arrival, and
+     uses the same pack-derived index after restore.
+
+     **Blocked** if any door in the way is closed (`target` closed and settled), else **Wait** if any is moving
+     (§6.2: deferred or not settled), else **Clear**, independent of aperture order.
      Blocked: if `retry_stop ≠ dest + 1`, the opening verbs of the queued request for `dest` are applied again — its
      source's door verbs that open, each only to an aperture neither open nor moving (`RedeliverDoorLinks`,
      `SCVehicleLifts.cpp:425`); **in either case `retry_stop ← dest + 1`** (`SCLift.cpp:500–503`); one started: wait.
