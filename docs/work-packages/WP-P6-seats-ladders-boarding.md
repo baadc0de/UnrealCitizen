@@ -87,26 +87,13 @@ too high for it. The player then stands on a walkable floor up to one step above
 (`FSCSeatRuntime::StandingPlace`, the span of the rules' `support_at`), and the motion is lifted by that much on its way.
 A Select or Deselect that is authored without a clip (the Gladius's Select) takes one tick.
 
-Each direction's `SeatSkipStates` value independently skips Deploy, Retract, both or neither
-(`StarCitizen.exe` 4.10.201.48085, `sub_14604be50`). The viewer keeps the entrance's body clip and linked gateways in
-a `SkipBoth` transition. An occupied seat is recovered through Select if its exit skipped Deploy. A blocked exit that
-deployed the seat first retracts it again.
+The viewer and the pack writer use the shared [seat route rules](../pu/simulation-pack.md#seat-routes). The Super Hornet
+Mk II's pilot and co-pilot fragments and the shared turret control animation set have look-only Idle. Where two routes
+share one interaction point, the prompt lists their authored choices in order and the wheel selects which one E uses.
 
-A linked gateway's opening dependency marks which direction makes its open task an entrance prerequisite:
-`Enter`, `Exit` or `Always` (`StarCitizen.exe` 4.10.201.48085, `sub_1458c2940`). The viewer waits for the
-authored opening delays and open animations before traversal in either direction, including for `Never`. It closes
-behind the player according to the authored close delays and ignore-close flags. In the client's task graph,
-synchronization limits the opening prerequisite to entry and a one-way sequencer drops the prerequisite that orders
-closing after traversal. The viewer reports those flags and non-`Never` closing dependencies by entrance and gateway
-when it refuses their routes.
+An occupied seat is recovered through Select if its exit skipped Deploy. A blocked exit that deployed the seat first
+retracts it again. The viewer reports an unsupported gateway sequence by entrance and gateway.
 
-When Idle is authored only for the look layer, the viewer holds the final body pose of its Select clip. This applies to
-the Super Hornet Mk II's distinct pilot and co-pilot fragments and to seats sharing the turret control animation set.
-Where two routes share one interaction point, the prompt lists their authored choices in order and the wheel selects
-which one E uses.
-A route still needs a playable seated body pose (a body Idle or, for a look-only Idle, a playable Select).
-
-An item of type `TurretBase` or `UtilityTurret` with an authored seat and no flight capability is a Crew seat.
 A vehicle seat port with a usable controller and no user controller is also Crew, as on the Dragonfly.
 The seat grant carries no flight control.
 

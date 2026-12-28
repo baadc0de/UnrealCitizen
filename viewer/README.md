@@ -467,7 +467,9 @@ shared meshes, rigs, textures and materials; no export, derivation or build), ea
 collision, lights and exploration data. Auto placement: the vehicle's envelope (solid bounds at every clip's last
 frame) plus a 3 m walkway on flat floor at the loaded vehicle's floor height, nearest its footprint first, clear of
 geometry and of the environment's inventory-container access lanes (lattice + the largest permitted item edge);
-re-placed when the environment changes. They unload with the loaded vehicle. API: `USCViewerSubsystem::
+re-placed when the environment changes. Explicit placement checks the vehicle's collision in its final pose, with
+shallow support contact allowed when resting on a floor. A refusal is reported in `VEHICLE_SPAWN` and the instance's
+error. They unload with the loaded vehicle. API: `USCViewerSubsystem::
 SpawnVehicleInstance / DestroyVehicleInstance / GetVehicles / GetVehicleInstances / OnVehiclesChanged`.
 
 **Cargo by drones** (WP-K1, [brief](../docs/work-packages/WP-K1-cargo-drones.md),

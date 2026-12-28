@@ -33,7 +33,8 @@ pairing.** This replaces WP-M1's stand-in "pair at placement" for the player's o
 
 1. **Retrieve** places the ship on the hangar's ship bay (`FindShipBay`, its pad's top centre, landing gear rested)
    through the existing vehicle-instance path (`SpawnVehicleInstance(Entity, World)`; the loaded vehicle when none is
-   out), and pairs it to the player as `Owner` (WP-M1 store). Progress shows in the row from the import job.
+   out), and pairs it to the player as `Owner` (WP-M1 store). Progress shows in the row from the import job. If another
+   vehicle or solid geometry overlaps the ship at the bay pose, retrieval fails and the row shows the reason.
 2. **The bay holds one ship.** Retrieving while another of the player's ships stands on it asks to store that one first
    (one confirm, then both steps); a bay occupied by someone else's ship refuses with the reason. A second ship can be
    retrieved to free hangar floor (`FSCVehiclePlacement`) when the bay is taken, as `sc.Vehicle.Spawn` already does.
