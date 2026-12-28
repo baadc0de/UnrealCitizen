@@ -107,7 +107,21 @@ which one E uses.
 A route still needs a playable seated body pose (a body Idle or, for a look-only Idle, a playable Select).
 
 An item of type `TurretBase` or `UtilityTurret` with an authored seat and no flight capability is a Crew seat.
-It boards and leaves through its seat access and attachment. The seat grant carries no flight control.
+A vehicle seat port with a usable controller and no user controller is also Crew, as on the Dragonfly.
+The seat grant carries no flight control.
+
+A seat attaches to a helper on its item (`Seat`) or on its host (`Host`), as the Nox does
+(`StarCitizen.exe` 4.10.201.48085, `sub_146031b50`). A host helper can follow its rig.
+The viewer requires entry, occupied and exit poses to use the same attachment.
+
+Mannequin can refer to a CAF by its filename stem through a rig's declared wildcard, even when an explicit
+event aliases the same CAF. The Hawk uses this for both directions of its canopy and seat animations.
+
+The client applies transition and control template tags only when present (`StarCitizen.exe` 4.10.201.48085,
+`sub_146044d30`). A seat without either template can supply Enter, Exit and Idle from its own user ADB,
+with the seat class and entrance tags. Intermediate states can run the seat rig while the body holds its pose.
+The Cyclone turret authors this combination. A user ADB whose class tag does not match the seat still supplies
+no playable route.
 
 When the exit's capsule clips the ship's rim, the viewer can move the endpoint up to one capsule diameter toward the
 standing approach. The line from the exit centre to that spot must be clear. A separate blocking object still keeps

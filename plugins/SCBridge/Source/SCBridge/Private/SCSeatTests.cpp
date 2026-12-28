@@ -67,6 +67,17 @@ bool FSCSeatRouteActionsTest::RunTest(const FString&)
         FSCSeatRuntime::RouteActions(Seat(NAME_None, false), Entrance, Actions));
 
     Entrance.Enter.SkipState = Entrance.Exit.SkipState = NAME_None;
+    FSCSeatDefinition Local = Seat(NAME_None, false);
+    Local.bBodyFromSeatAdb = true;
+    Local.Actions.RemoveAll([](const FSCSeatAction& Action) {
+        return Action.State != TEXT("Enter") && Action.State != TEXT("Idle") && Action.State != TEXT("Exit");
+    });
+    for (FSCSeatAction& Action : Local.Actions) Action.QueryTags.RemoveAt(0);
+    TestTrue(TEXT("local ADB can author traversal and idle with no other body clips"),
+        FSCSeatRuntime::RouteActions(Local, Entrance, Actions) && Actions.Num() == 7 && Actions.FindChecked(TEXT("Deploy")).PlaysNothing());
+    Local.Actions.RemoveAll([](const FSCSeatAction& Action) { return Action.State == TEXT("Idle"); });
+    TestFalse(TEXT("local ADB still needs an authored occupied body pose"), FSCSeatRuntime::RouteActions(Local, Entrance, Actions));
+
     FSCSeatDefinition LookOnly = Seat(TEXT("Idle"), false);
     LookOnly.bLookOnlyIdle = true;
     TestTrue(TEXT("an authored look-only Idle can hold Select's body pose"),
@@ -162,6 +173,79 @@ bool FSCSeatStandingPlaceTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatAttachmentTest, "SCBridge.Seat.AttachmentOwner", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSeatAttachmentTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(false);
+    };
+    ASCVehicle* Ship = World->SpawnActor<ASCVehicle>();
+    auto Anchor = [&](FVector Location) {
+        auto* Component = NewObject<USceneComponent>(Ship);
+        Component->SetupAttachment(Ship->GetRootComponent());
+        Component->SetRelativeLocation(Location);
+        Component->RegisterComponent();
+        return Component;
+    };
+    USceneComponent* Hull = Anchor(FVector(100, 0, 0));
+    USceneComponent* Chair = Anchor(FVector(200, 0, 0));
+    USceneComponent* Access = Anchor(FVector(300, 0, 0));
+    Ship->RootItemAnchor = Hull;
+    Ship->PortAnchors.Add(TEXT("chair"), Chair);
+    Ship->PortAnchors.Add(TEXT("access"), Access);
+    Ship->AttachmentHelpers.FindOrAdd(Chair).Frames.Add(TEXT("anchor"), FTransform(FVector(1, 0, 0)));
+    Ship->AttachmentHelpers.FindOrAdd(Hull).Frames.Add(TEXT("anchor"), FTransform(FVector(2, 0, 0)));
+    Ship->AttachmentHelpers.FindOrAdd(Access).Frames.Add(TEXT("point"), FTransform::Identity);
+    Ship->Manifest.Children.SetNum(2);
+    FSCSceneInstance& SeatItem = Ship->Manifest.Children[0];
+    SeatItem.PortPath = {TEXT("chair")};
+    SeatItem.Seat.Emplace();
+    FSCSeatDefinition& Seat = SeatItem.Seat.GetValue();
+    Seat.Role = ESCSeatRole::Driver;
+    Seat.Attachment = TEXT("anchor");
+    for (FName State : {FName(TEXT("Enter")), FName(TEXT("Select")), FName(TEXT("Idle")), FName(TEXT("Deselect")), FName(TEXT("Exit"))})
+    {
+        auto& Action = Seat.Actions.AddDefaulted_GetRef();
+        Action.State = State;
+        Action.Animation = TEXT("clip");
+        Action.QueryTags = {TEXT("template"), State};
+    }
+    FSCSceneInstance& AccessItem = Ship->Manifest.Children[1];
+    AccessItem.PortPath = {TEXT("access")};
+    FSCSeatEntrance& Entrance = AccessItem.SeatEntrances.AddDefaulted_GetRef();
+    Entrance.SeatPortPath = SeatItem.PortPath;
+    Entrance.Enter.Interaction = TEXT("enter");
+    Entrance.Exit.Interaction = TEXT("exit");
+    Entrance.Enter.SkipState = Entrance.Exit.SkipState = TEXT("SkipBoth");
+    FSCInteractionPoint& Point = AccessItem.InteractionPoints.AddDefaulted_GetRef();
+    Point.bHasHelperTransform = true;
+    Point.HelperName = TEXT("point");
+    Point.Radius = 1.f;
+    Point.Interactions.AddDefaulted_GetRef().Name = Entrance.Enter.Interaction;
+
+    FSCSeatRuntime Runtime;
+    auto ExpectSocket = [&](const TCHAR* Description, double X) {
+        Runtime.Setup(*Ship);
+        if (TestEqual(Description, Runtime.Routes.Num(), 1))
+            TestEqual(Description, Runtime.Routes[0].Socket().GetLocation().X, X);
+    };
+    ExpectSocket(TEXT("legacy package attaches to the seat item"), 201.);
+    Seat.AttachmentType = Entrance.Enter.AttachmentType = Entrance.Exit.AttachmentType = TEXT("Host");
+    ExpectSocket(TEXT("Host selects the hull even when the seat has a helper with the same name"), 102.);
+    Entrance.Exit.AttachmentType = TEXT("Seat");
+    Runtime.Setup(*Ship);
+    TestTrue(TEXT("different attachment owners require a transition between owners"), Runtime.Routes.IsEmpty());
+    Entrance.Exit.AttachmentType = TEXT("Host");
+    Ship->AttachmentHelpers.Remove(Hull);
+    Runtime.Setup(*Ship);
+    TestTrue(TEXT("absent host helper does not use a same-name seat helper"), Runtime.Routes.IsEmpty());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatPointOptionsTest, "SCBridge.Seat.PointOptions", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCSeatPointOptionsTest::RunTest(const FString&)
 {
@@ -206,7 +290,7 @@ bool FSCSeatBlockedExitTest::RunTest(const FString&)
     Runtime.Host = Ship;
     Runtime.Active = 0;
     auto& Route = Runtime.Routes.AddDefaulted_GetRef();
-    Route.SeatAnchor = Ship->GetRootComponent();
+    Route.SeatAnchor = Route.SocketAnchor = Ship->GetRootComponent();
     Route.bStaticSocket = true;
     Route.Entrance.Name = TEXT("fixture");
     Route.Entrance.Exit.SkipState = TEXT("SkipBoth");

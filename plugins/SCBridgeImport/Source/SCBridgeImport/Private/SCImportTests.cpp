@@ -191,7 +191,7 @@ bool FSCReaderSeats::RunTest(const FString&)
     Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture"},
         "children":[
           {"entity_name":"FixtureSeat","source_transform_basis":"gltf_y_up","port_path":["owner","seat"],
-           "seat":{"attachment":{"bone":"sitting"},"can_drive":false,"min_yaw":-30.0,
+           "seat":{"attachment":{"type":"Host","bone":"sitting"},"can_drive":false,"min_yaw":-30.0,
                    "dashboard":{"port":"panel"},"usable":{"validate_exit":true},
                    "user_fragments":[{"state":"Select","look_layer":false,"query_frag_tags":["control","Select"],
                      "layers":[{"layer":0,"animation":"fixture_clip","speed":1.0}],
@@ -207,7 +207,7 @@ bool FSCReaderSeats::RunTest(const FString&)
              "conditions":{"zero_g":"Either","landed":"True"},"linked_gateways":[{"gateway":"gate",
                "open":{"dependency":"Never","enter_delay":0.25},"close":{"dependency":"Never"}}],
              "enter":{"interaction":"press","fragment_tags":"Back","skip_state":"SkipDeploy"},
-             "exit":{"interior":true}}]}},
+             "exit":{"interior":true,"attachment":{"type":"Host","bone":"sitting"}}}]}},
           {"entity_name":"Unknown","source_transform_basis":"gltf_y_up","seat":{"attachment":{"bone":"unknown"}}}
         ]})"));
     FSCSceneManifest Scene;
@@ -218,6 +218,7 @@ bool FSCReaderSeats::RunTest(const FString&)
     if (!TestTrue(TEXT("Seat metadata is present"), Seat.IsSet())) return false;
     TestEqual(TEXT("A flight-observer seat is Crew"), int32(Seat->Role), int32(ESCSeatRole::Crew));
     TestEqual(TEXT("Attachment"), Seat->Attachment, FName(TEXT("sitting")));
+    TestEqual(TEXT("Seat attachment owner"), Seat->AttachmentType, FName(TEXT("Host")));
     TestTrue(TEXT("Exit validation preserved"), Seat->ValidateExit.Get(false));
     TestTrue(TEXT("Idle has an authored look layer and no body layer"), Seat->bLookOnlyIdle);
     if (TestEqual(TEXT("Both authored actions"), Seat->Actions.Num(), 2))
@@ -232,6 +233,7 @@ bool FSCReaderSeats::RunTest(const FString&)
     {
         TestEqual(TEXT("Nested path preserved"), FString::Join(Access.SeatEntrances[0].SeatPortPath, TEXT("/")), FString(TEXT("owner/seat")));
         TestEqual(TEXT("Resolved interaction"), Access.SeatEntrances[0].Enter.Interaction, FName(TEXT("press")));
+        TestEqual(TEXT("Exit attachment owner"), Access.SeatEntrances[0].Exit.AttachmentType, FName(TEXT("Host")));
         TestTrue(TEXT("Interior exit"), Access.SeatEntrances[0].Exit.bInterior);
         TestEqual(TEXT("Only specific world conditions are retained"), Access.SeatEntrances[0].Conditions.Num(), 1);
         TestEqual(TEXT("Landed condition"), Access.SeatEntrances[0].Conditions.FindRef(TEXT("landed")), FName(TEXT("True")));

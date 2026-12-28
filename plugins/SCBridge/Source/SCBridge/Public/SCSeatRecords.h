@@ -34,6 +34,7 @@ struct FSCSeatDefinition
     GENERATED_BODY()
     UPROPERTY() ESCSeatRole Role = ESCSeatRole::Unknown;
     UPROPERTY() FName Attachment;
+    UPROPERTY() FName AttachmentType; // Host or Seat. Older packages used the seat item.
     UPROPERTY() FString ClassTag;
     UPROPERTY() FString TransitionTemplate;
     UPROPERTY() FString ControlTemplate;
@@ -43,6 +44,7 @@ struct FSCSeatDefinition
     UPROPERTY() TOptional<double> MinPitch;
     UPROPERTY() TOptional<double> MaxPitch;
     UPROPERTY() TOptional<bool> ValidateExit;
+    UPROPERTY() bool bBodyFromSeatAdb = false;
     /** The idle fragment drives only the look layer. The seated body holds the end of Select. */
     UPROPERTY() bool bLookOnlyIdle = false;
     UPROPERTY() TArray<FSCSeatAction> Actions;
@@ -55,6 +57,7 @@ struct FSCSeatTransition
     UPROPERTY() FName Interaction;
     UPROPERTY() FName SkipState;
     UPROPERTY() FName Attachment;
+    UPROPERTY() FName AttachmentType;
     UPROPERTY() FString FragmentTags;
     UPROPERTY() bool bInterior = false;
 };
