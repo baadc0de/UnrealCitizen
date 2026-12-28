@@ -173,9 +173,13 @@ void ASCFirstPersonCharacter::AddViewKick(float PitchDegrees, float YawDegrees)
 }
 void ASCFirstPersonCharacter::SetVehicleRelativeView(float Yaw, float Pitch)
 {
-    if (TraversalOwnsMovement()) return;
     const FQuat Base = Vehicle ? Vehicle->GetActorQuat() : FQuat::Identity;
     const FRotator View = (Base * FRotator(FMath::Clamp(Pitch, -89.f, 89.f), Yaw, 0).Quaternion()).Rotator();
+    if (TraversalOwnsMovement())
+    {
+        if (Seats) Seats->SetSeatedView(*this, View);
+        return;
+    }
     if (Controller) Controller->SetControlRotation(View);
     SetActorRotation(FRotator(0, View.Yaw, 0));
 }
@@ -1082,7 +1086,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Seats && Seats->IsActive())
     {
         P.Key = TEXT("seat:active");
-        AddSeat(Seats->Prompt(*this));
+        AddSeat(Seats->Prompt());
         return P;
     }
     if (Ladder && Ladder->OwnsMovement())
@@ -1131,14 +1135,11 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
         Offer(*Panel, Panel->EntityId, AimPoint(InteractReach));
         return P;
     }
-    if (Seats)
-        if (const FString Line = Seats->Prompt(*this); !Line.IsEmpty())
-        {
-            P.Key = TEXT("seat:") + Line;
-            AddSeat(Line);
-            Pin(AimPoint(InteractReach));
-            return P;
-        }
+    if (Seats && Seats->BuildAccessPrompt(*this, P))
+    {
+        Pin(AimPoint(InteractReach));
+        return P;
+    }
     // A ladder E would mount (a ladder has no prompt of its own in the data; the action is the viewer's word for it).
     if (Ladder && Ladder->CanMount(*this))
     {
