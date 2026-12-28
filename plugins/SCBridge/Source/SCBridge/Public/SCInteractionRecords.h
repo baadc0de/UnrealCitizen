@@ -117,7 +117,9 @@ struct FSCInteriorEntity
     /** Cache format 39: `kind == "light_group"` entities carry what they receive; `logic` entities what they send. */
     TArray<FSCLightGroupInteraction> LightGroupInteractions;
     TArray<FSCSendableInteraction> SendableInteractions;
-    TArray<FSCItemPortLink> ItemPortLinks; // cache format 58: a shaft door opens the hull's door at this port
+    bool bDoor = false;
+    bool IsDoor() const { return bDoor || Kind == TEXT("door"); }
+    TArray<FSCItemPortLink> ItemPortLinks;
 };
 /** `lifts[].stops[]`. */
 struct FSCLiftStopRecord

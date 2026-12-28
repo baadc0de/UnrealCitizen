@@ -1543,6 +1543,14 @@ the view. A seat in use and a ladder climbed have no anchor: the popout sits by 
 - Performing uses (sit, lie down) is WP-P6-4 (done); the Buccaneer ground point's five interactions (P6-3) would use the same
   popout and wheel.
 
+## Switches wired to hull item ports
+
+An interior switch can name its target through a traversal tree or an item-port link on its class. A placed
+instance can set the port at an indexed tree node or item-port link entry. The exporter resolves the path
+against the ship's loadout and reports missing ports. A press goes through the shared interaction network, which
+sends the authored command to the hull door on that port. The same links and controls are saved with a
+prepared vehicle.
+
 ## 7. Out of scope: HUDs and MFDs (replaced by our own UI)
 
 Facts for the replacement work:
