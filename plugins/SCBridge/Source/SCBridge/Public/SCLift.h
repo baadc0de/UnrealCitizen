@@ -258,6 +258,7 @@ struct SCBRIDGE_API FSCInteractionEndpoint
     UPROPERTY() TArray<FSCInteractionLink> Links;
     UPROPERTY() TWeakObjectPtr<USCRigComponent> DoorRig;
     UPROPERTY() float DoorSpeed = 1.f;
+    UPROPERTY() bool bForwardsPortLinks = false;
     UPROPERTY() int32 Lift = INDEX_NONE; // carriage of lift
     UPROPERTY() int32 LiftOfNode = INDEX_NONE;
     UPROPERTY() int32 Stop = INDEX_NONE;

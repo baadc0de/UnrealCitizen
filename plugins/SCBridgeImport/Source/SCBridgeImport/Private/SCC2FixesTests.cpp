@@ -925,6 +925,53 @@ bool FSCLiftCallPointTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlacedDoorSwitchTest, "SCBridge.Panels.PlacedDoorSwitch", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlacedDoorSwitchTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    ASCVehicle* V = World->SpawnActor<ASCVehicle>();
+    V->ClipCatalog = NewObject<USCClipCatalog>(V);
+    USCRigComponent* DoorRig = AddRig(V, TEXT("Hatch"));
+    AddClip(V, DoorRig, TEXT("hatch_open"), TEXT("Open"), {0, 25, 50});
+    AddClip(V, DoorRig, TEXT("hatch_close"), TEXT("Close"), {50, 25, 0});
+    V->PortRigs.Add(TEXT("port_hatch"), DoorRig);
+
+    USceneComponent* Switch = NewObject<USceneComponent>(V);
+    Switch->SetupAttachment(V->GetRootComponent());
+    Switch->RegisterComponent();
+    FSCInterior Interior;
+    FSCSceneInstance& Placement = Interior.Placements.AddDefaulted_GetRef();
+    Placement.EntityId = TEXT("switch");
+    Placement.SocEntityName = TEXT("Hatch switch");
+    Placement.ItemPortLinks = {{TEXT("Raise"), TEXT("port_hatch"), TEXT("Open")},
+                               {TEXT("Raise"), TEXT("port_hatch"), TEXT("OpenSelf")},
+                               {TEXT("Lower"), TEXT("port_hatch"), TEXT("Close")}};
+    Placement.InteractionPoints.AddDefaulted_GetRef().Interactions = {
+        {TEXT("Raise"), TEXT("Raise hatch"), true}, {TEXT("Lower"), TEXT("Lower hatch"), false},
+        {TEXT("Other"), TEXT("Other"), false}};
+    TMap<FString, FSCLiftBuildPart> Parts;
+    Parts.Add(Placement.EntityId, {Switch, nullptr});
+    SCVehicleLifts::BuildInteriorLifts(V, 0, Interior, V->GetRootComponent(), false, Parts);
+    V->BuildExploration();
+
+    if (!TestTrue(TEXT("switch is registered without a lift"), V->LiftPanels.Contains(Switch))) return false;
+    const auto Offers = V->LiftPanelOffers(V->LiftPanels.FindChecked(Switch));
+    if (TestEqual(TEXT("both linked choices are offered"), Offers.Num(), 2))
+    {
+        TestEqual(TEXT("first authored command"), Offers[0].Name, FName(TEXT("Raise")));
+        TestEqual(TEXT("second authored command"), Offers[1].Name, FName(TEXT("Lower")));
+    }
+    const int32 Door = V->DoorForRig(DoorRig);
+    if (!TestTrue(TEXT("hull port has a door"), Door != INDEX_NONE)) return false;
+    TestEqual(TEXT("raise is delivered once"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Raise")), 1);
+    TestTrue(TEXT("raised door target"), V->IsDoorOpen(Door));
+    TestEqual(TEXT("unlinked choice delivers nothing"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Other")), 0);
+    TestEqual(TEXT("lower is delivered once"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Lower")), 1);
+    TestFalse(TEXT("lowered door target"), V->IsDoorOpen(Door));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderC2FixesTest, "SCBridge.Reader.C2FixesFields", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderC2FixesTest::RunTest(const FString&)
 {
@@ -955,6 +1002,7 @@ bool FSCReaderC2FixesTest::RunTest(const FString&)
            "door":{"is_opened":false,"open_tag":"Open","close_tag":"Close"},"transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[2,3,4,1]]}}],
       "interiors":[{"name":"hold","container_transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],
         "placements":[{"cgf_path":"screen.cgf","entity_id":"p","transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],"links":["lg"],
+          "item_port_links":[{"source_slot":"Raise","target_port":"port_hatch","target_slot":"Open"}],
           "sendable_interactions":[{"name":"LightsAlarm","linking_tag":"/Interaction/LightGroup/SetEmergency"}],
           "ui_bindings":[{"binding_kind":"physical","generated_image_path":"Data/UI/a.png","image_size_px":[720,1280],"interaction_distance":15.0,
             "buttons":[{"node":"EmergencyLightsButton","interaction":"LightsAlarm","rect_px":[89,850,541,313]}],
@@ -1002,6 +1050,13 @@ bool FSCReaderC2FixesTest::RunTest(const FString&)
         TestFalse(TEXT("an entrance offered in flight only"), M.Entrances[2].bGrounded);
     }
     TestTrue(TEXT("item port link"), M.Children[0].ItemPortLinks.Num() == 1 && M.Children[0].ItemPortLinks[0].TargetPort == TEXT("hardpoint_front_ramp"));
+    const auto& SwitchLinks = M.Interiors[0].Placements[0].ItemPortLinks;
+    if (TestEqual(TEXT("placed switch link count"), SwitchLinks.Num(), 1))
+    {
+        TestEqual(TEXT("placed switch source slot"), SwitchLinks[0].SourceSlot, FName(TEXT("Raise")));
+        TestEqual(TEXT("placed switch target port"), SwitchLinks[0].TargetPort, FString(TEXT("port_hatch")));
+        TestEqual(TEXT("placed switch target slot"), SwitchLinks[0].TargetSlot, FName(TEXT("Open")));
+    }
     const FSCSceneInstance& P = M.Interiors[0].Placements[0];
     TestTrue(TEXT("sendable"), P.SendableInteractions.Num() == 1 && P.SendableInteractions[0].LinkingTag == TEXT("/Interaction/LightGroup/SetEmergency"));
     if (TestEqual(TEXT("binding"), P.UiBindings.Num(), 1))
@@ -1024,7 +1079,7 @@ bool FSCReaderC2FixesTest::RunTest(const FString&)
     }
     const FSCInteriorEntity* G = M.Interiors[0].Entities.FindByPredicate([](const FSCInteriorEntity& E) { return E.Kind == TEXT("light_group"); });
     const FSCInteriorEntity* Shaft = M.Interiors[0].Entities.FindByPredicate([](const FSCInteriorEntity& E) { return E.Kind == TEXT("door"); });
-    TestTrue(TEXT("a door without a mesh and the port it opens"), Shaft && Shaft->ItemPortLinks.Num() == 1 &&
+    TestTrue(TEXT("a door without a mesh and the port it opens"), Shaft && Shaft->IsDoor() && Shaft->ItemPortLinks.Num() == 1 &&
                                                                        Shaft->ItemPortLinks[0].TargetPort == TEXT("hardpoint_belly") &&
                                                                        Shaft->ItemPortLinks[0].TargetSlot == FName(TEXT("Open")));
     TestTrue(TEXT("light group"), G && G->LightGroupInteractions.Num() == 1 && G->LightGroupInteractions[0].LightState == TEXT("Emergency") && G->Links.Num() == 1);

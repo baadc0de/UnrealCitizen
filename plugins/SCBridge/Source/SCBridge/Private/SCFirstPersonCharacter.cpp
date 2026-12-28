@@ -695,7 +695,7 @@ bool ASCFirstPersonCharacter::Interact()
         }
         const FName Interaction = Offers[Prompt.Selected].Name;
         const FString Refusal = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Interaction); // greyed in the prompt
-        const int32 Handled = Refusal.IsEmpty() ? Vehicle->SendInteractionIn(Panel.Interior, Panel.EntityId, Interaction) : 0;
+        const int32 Handled = Refusal.IsEmpty() ? Vehicle->SendInteractionIn(Panel.Interior, Panel.EntityId, Interaction, TOptional<FVector>(GetActorLocation())) : 0;
         UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s label=\"%s\" interaction=\"%s\" handled=%d refused=\"%s\""), *Panel.EntityId, *Panel.Label,
                *Interaction.ToString(), Handled, *Refusal);
         return Handled > 0;
