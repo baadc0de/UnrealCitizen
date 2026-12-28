@@ -147,6 +147,7 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
         if (!Mesh) continue;
         const FReferenceSkeleton& Ref = Mesh->GetRefSkeleton();
         TArray<FTransform> Current = Rig->LocalPose.Num() == Ref.GetNum() ? Rig->LocalPose : Ref.GetRefBonePose();
+        const TArray<FTransform> CurrentSpace = ComponentSpace(Ref, Current); // where the parts are now, before an open door is closed below
         // A door already open (its pad, a sensor) clears the corridors only while it stays open: it is scored from its closed
         // pose (a single-procedural door's transition start, an open/close door's close fragment end), so the request depends
         // on it as on a door it opens, and the hold reads Closed once it is closed again.
@@ -195,7 +196,6 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
         const TArray<FPart> Parts = CollidableParts(Rig);
         if (Parts.IsEmpty()) continue;
         ++Result.RigsTested;
-        const TArray<FTransform> CurrentSpace = ComponentSpace(Ref, Current);
         const FScore Before = Score(Rig, Parts, CurrentSpace, Current, Frame, R.Volume, R.Reach, R.Tolerance, R.Band);
         FScore Best = Before;
         int32 BestClip = INDEX_NONE;
