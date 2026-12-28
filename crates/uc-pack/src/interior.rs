@@ -770,22 +770,23 @@ impl Interior {
             }
             within(&format!("ladder {name}: clip {clip} duration (ticks)"), c.duration_ticks, PLAYED_TICKS)?;
         }
-        // A nonempty climb interval and legal mount heights: the interval [stopBottom, height − max(stopTop over the
-        // allowed exits)], nonempty (strict); the bottom mount height and the top mount's landing height inside it.
+        // Dismount thresholds bound the climb interval and the bottom mount.
         let tops = [(l.exit_back, l.stop_climb_from_top_back_um), (l.exit_left, l.stop_climb_from_top_left_um), (l.exit_right, l.stop_climb_from_top_right_um)];
         let top_stop = tops.iter().filter(|(on, _)| *on).map(|(_, v)| i64::from(*v)).max().unwrap_or(0);
         let lo = i64::from(l.stop_climb_from_bottom_um);
-        let hi = i64::from(l.height_um) - top_stop;
+        let height = i64::from(l.height_um);
+        let hi = height - top_stop;
         ensure!(lo < hi, "ladder {name}: an empty climb interval [{lo}, {hi}] µm (stopClimbDistanceFromBottom ≥ height − stopClimbDistanceFromTop)");
         let mount_bottom = i64::from(l.mount_climb_from_bottom_um);
         ensure!(
             (lo..=hi).contains(&mount_bottom),
             "ladder {name}: mountClimbDistanceFromBottom {mount_bottom} µm is outside the climb interval [{lo}, {hi}] µm"
         );
-        let mount_top = i64::from(l.height_um) + i64::from(l.clips[1].displacement_um[2]);
+        // FSCLadderRuntime::TryMount checks the top clip's landing height against the full ladder.
+        let mount_top = height + i64::from(l.clips[1].displacement_um[2]);
         ensure!(
-            (lo..=hi).contains(&mount_top),
-            "ladder {name}: the top mount lands at {mount_top} µm, outside the climb interval [{lo}, {hi}] µm"
+            (0..=height).contains(&mount_top),
+            "ladder {name}: the top mount lands at {mount_top} µm, outside the ladder [0, {height}] µm"
         );
         Ok(())
     }

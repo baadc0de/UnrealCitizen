@@ -476,8 +476,10 @@ integer keeps its record path (as F3's `Interpreted` values do).
     `(0, 100]` rungs/s with climb targets ≤ 10 m/s, `movementAcceleration` and `movementInertiaDecayRate` in
     `(0, 100]` rungs/s², sprint scales in `[0, 2]`; `playerHorizontalOffset`, the radii, `radiusOffset` and every clip
     root displacement ≤ 5 m; remount delays ≤ 600 ticks; played clip durations 1 to 2¹⁶; a nonempty climb interval and
-    legal mount heights (as before: `stopClimbDistanceFromBottom < height − max(stopClimbDistanceFromTop over the allowed
-    exits)`, `mountClimbDistanceFromBottom` and `height + mount_top`'s rise inside it);
+    legal mount heights. The bottom mount lands in the climb interval
+    `[stopClimbDistanceFromBottom, height − max(stopClimbDistanceFromTop over the allowed exits)]`.
+    The top mount lands at `height + mount_top`'s vertical displacement within `[0, height]` (the runtime's mount
+    check, `FSCLadderRuntime::TryMount`);
   - seats: body-timed durations 1 to 2¹⁶, rig-timed (Retract, Deploy) 0 to 7,200 like door playback ticks (finding r36-a5); exit ends within 5 m of the seat per axis;
   - per contact section: the triangle counts above (the broad phase's memory bound, §4.5).
 
