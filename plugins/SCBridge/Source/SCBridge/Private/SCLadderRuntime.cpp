@@ -137,6 +137,8 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
                         FVector(Params.RadiusOffset * 100.f, 0, bTop ? Top : 0), Radius * 100,
                         Params.FacingAngle, Params.ApproachAngle, 0);
                 }
+                // The authored climbing side (entity +Y) is local +X in Unreal.
+                if (Local.X <= 0.0) continue;
                 float Pitch = Ladder.Rungs.Pitch;
                 if (Pitch <= 0.f && Kit.Get() == Character.Body->GetKit())
                     if (const auto* Loop = Data.Actions.Find(Climb))
@@ -149,7 +151,7 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
                     const bool bFront = Mid.Direction == TEXT("Front");
                     const bool bLeft = Mid.Direction == TEXT("Left");
                     const FVector Lateral = bFront ? -FVector::ForwardVector : (bLeft ? -FVector::RightVector : FVector::RightVector);
-                    Consider(bFront ? EEntry::Front : (bLeft ? EEntry::Left : EEntry::Right), 1.f,
+                    Consider(bFront ? EEntry::Front : (bLeft ? EEntry::Left : EEntry::Right), -1.f,
                         FVector(0, 0, At) + Lateral * Mid.RadiusOffset * 100, Mid.Radius * 100,
                         Mid.FacingAngle, Mid.ApproachAngle, At);
                 }

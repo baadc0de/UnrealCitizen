@@ -146,8 +146,9 @@ back hop and fall loop come from `MotionJumpV2` and `MotionFallV2`. Character mo
 The corresponding foot's `LadderLookAroundV2` clip directs the neck and head while the body holds
 the climbing pose. W or S brings the view back toward the climbing direction.
 
-A grounded middle approach uses a placement's authored access point and side. An airborne player facing
-the ladder can catch it from either face within the configured front reach and with a clear path.
+A grounded middle approach uses a placement's authored access point on entity +Y, which becomes local +X
+in Unreal. The climber faces local -X. An airborne player facing the ladder can catch it from either face
+within the configured front reach and with a clear path.
 The mount selects the rising or falling clip
 and settles on its foot phase. E offers the same checked reach as a manual mount. The viewer holsters a drawn
 weapon before entering an unarmed fragment. The client chooses a middle mount and quantizes its height to

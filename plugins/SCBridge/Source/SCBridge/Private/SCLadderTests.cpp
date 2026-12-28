@@ -14,6 +14,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Misc/AutomationTest.h"
 #include "ReferenceSkeleton.h"
+#include "Serialization/JsonSerializer.h"
 
 struct FSCLadderTestFixture
 {
@@ -148,6 +149,10 @@ struct FSCLadderTestFixture
         Action(TEXT("mount_fall_right"), 0);
         Action(TEXT("mount_front_left"), 0);
         Action(TEXT("mount_front_right"), 0);
+        Action(TEXT("mount_left_left"), 0);
+        Action(TEXT("mount_left_right"), 0);
+        Action(TEXT("mount_right_left"), 0);
+        Action(TEXT("mount_right_right"), 0);
         Action(TEXT("slide_enter_left"), 0);
         Action(TEXT("slide_enter_right"), 0);
         Action(TEXT("slide_loop"), 0);
@@ -172,9 +177,9 @@ struct FSCLadderTestFixture
         return true;
     }
 
-    void Place(double X, double FeetZ, EMovementMode Mode)
+    void Place(double X, double FeetZ, EMovementMode Mode, double Y = 0)
     {
-        Player->SetActorLocation(FVector(X, 0, FeetZ + HalfHeight), false, nullptr, ETeleportType::TeleportPhysics);
+        Player->SetActorLocation(FVector(X, Y, FeetZ + HalfHeight), false, nullptr, ETeleportType::TeleportPhysics);
         Player->GetCharacterMovement()->SetMovementMode(Mode);
     }
 
@@ -381,7 +386,96 @@ bool RunGroundReleaseAfterHostDestruction(FAutomationTestBase& Test)
     return !Test.HasAnyErrors();
 }
 
-enum class ECase { Slide, SlideBlocked, Jump, JumpBlocked, Look, LookAtBottom, AirMount, AirMountReverse, GroundMount, MountBlocked, RungProfile, MovingAndFolding };
+bool ReadDefaultMidEntry(FAutomationTestBase& Test, FSCLadderMidEntry& Entry)
+{
+    const FString Json = TEXT(R"({
+        "ladder": {
+            "definition": {
+                "height":8,
+                "autoMountableRadiusParametersAtTop":{"radiusWhenWalking":1,"radiusWhenRunning":1,"radiusOffset":0},
+                "autoMountableRadiusParametersAtBottom":{"radiusWhenWalking":1,"radiusWhenRunning":1,"radiusOffset":0},
+                "approachAngleAtTop":60,"facingAngleAtTop":45,"remountDelayAtTop":1,
+                "approachAngleAtBottom":60,"facingAngleAtBottom":45,"remountDelayAtBottom":1,
+                "midAccessPoints":[{
+                    "rungNumber":12,
+                    "directionIncludesFront":true,
+                    "frontEntryParams":{"autoMountRadius":0,"autoMountRadiusOffset":0,"approachAngle":0,"facingAngle":0},
+                    "directionIncludesRight":true,
+                    "rightEntryParams":{"autoMountRadius":1.5,"autoMountRadiusOffset":0.2,"approachAngle":25,"facingAngle":30}
+                }]
+            },
+            "motion": {
+                "config":{
+                    "horizontalViewLimit":80,"verticalUpViewLimit":70,
+                    "animationParams":{"playerHorizontalOffset":0.42,"animationOffsets":[{
+                        "animationTravelDistance":4,"mountClimbDistanceFromBottom":0.6,"stopClimbDistanceFromBottom":0.6,
+                        "stopClimbDistanceFromTopBack":2,"stopClimbDistanceFromTopLeft":2,"stopClimbDistanceFromTopRight":2
+                    }]},
+                    "movementParams":{"movementSpeedUpwards":8,"movementSpeedDownwards":8,
+                        "movementAcceleration":120,"movementInertiaDecayRate":120}
+                },
+                "actions":[
+                    {"state":"mount_bottom","layers":[{"animation":"mount_bottom","speed":1,"blend_in":0}]},
+                    {"state":"mount_top","layers":[{"animation":"mount_top","speed":1,"blend_in":0}]},
+                    {"state":"climb","layers":[{"animation":"climb","speed":0,"blend_in":0}]},
+                    {"state":"dismount_bottom","layers":[{"animation":"dismount_bottom","speed":1,"blend_in":0}]}
+                ]
+            }
+        }
+    })");
+    TSharedPtr<FJsonObject> Placement;
+    if (!Test.TestTrue(TEXT("middle-access fixture parses"), FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Placement)))
+        return false;
+    const auto Data = FSCLadderDefinition::Read(*Placement);
+    if (!Test.TestTrue(TEXT("the reader keeps both enabled entries"), Data.IsSet() && Data->MidEntries.Num() == 2))
+        return false;
+
+    Entry = Data->MidEntries[0];
+    Test.TestEqual(TEXT("zero radius selects one metre"), Entry.Radius, 1.f);
+    Test.TestEqual(TEXT("zero approach angle selects 60 degrees"), Entry.ApproachAngle, 60.f);
+    Test.TestEqual(TEXT("zero facing angle selects 45 degrees"), Entry.FacingAngle, 45.f);
+    Test.TestEqual(TEXT("zero offset stays zero"), Entry.RadiusOffset, 0.f);
+    const FSCLadderMidEntry& Right = Data->MidEntries[1];
+    Test.TestEqual(TEXT("authored radius stays set"), Right.Radius, 1.5f);
+    Test.TestEqual(TEXT("authored approach angle stays set"), Right.ApproachAngle, 25.f);
+    Test.TestEqual(TEXT("authored facing angle stays set"), Right.FacingAngle, 30.f);
+    return !Test.HasAnyErrors();
+}
+
+bool RunGroundMount(FAutomationTestBase& Test, FName Side, double Y, bool bDefaults = false)
+{
+    FSCLadderTestFixture F;
+    FString Error;
+    if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+    FSCLadderMidEntry Entry{Side, 12, 1.25f, Y == 0 ? .25f : .43f, 60.f, 45.f};
+    if (bDefaults && !ReadDefaultMidEntry(Test, Entry)) return false;
+    F.Ladder.Data.MidEntries.Add(Entry);
+    F.Ladder.Data.bAutoMount = true;
+
+    F.Block(FVector(150, 0, 340), FVector(70, 120, 20));
+    F.Block(FVector(-150, 0, 340), FVector(70, 120, 20));
+    F.Block(FVector(-42, 0, 440), FVector(8, 120, 125));
+    if (Side == TEXT("Front"))
+    {
+        F.Place(-88, 360, MOVE_Walking);
+        Test.TestFalse(TEXT("the approach behind the ladder is refused"), F.Runtime.CanMount(*F.Player));
+    }
+
+    F.Place(88, 360, MOVE_Walking, Y);
+    F.Player->SetVehicleRelativeView(FVector(-88, -Y, 0).Rotation().Yaw, 0);
+    F.Player->SetMoveInput(FVector(1, 0, 0));
+    F.Step(1);
+    F.Player->SetMoveInput(FVector::ZeroVector);
+    const FString Action = TEXT("state=mount_") + Side.ToString().ToLower() + TEXT("_");
+    if (!Test.TestTrue(TEXT("walking starts the authored middle-entry clip"), F.Runtime.State().Contains(Action))) return false;
+    F.Step(35);
+    Test.TestTrue(TEXT("the mount hands over to climb"), F.Runtime.State().Contains(TEXT("state=climb")));
+    Test.TestNearlyEqual(TEXT("the body is on the free face"), F.Player->GetActorLocation().X, 42.0, .1);
+    Test.TestTrue(TEXT("the body faces the rungs"), F.Player->GetActorForwardVector().X < 0);
+    return !Test.HasAnyErrors();
+}
+
+enum class ECase { Slide, SlideBlocked, Jump, JumpBlocked, Look, LookAtBottom, AirMount, AirMountReverse, MountBlocked, RungProfile, MovingAndFolding };
 
 bool RunMove(FAutomationTestBase& Test, ECase Case)
 {
@@ -389,24 +483,17 @@ bool RunMove(FAutomationTestBase& Test, ECase Case)
     FString Error;
     const bool bReady = F.Setup(Error);
     if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, bReady)) return false;
-    if (Case == ECase::AirMount || Case == ECase::AirMountReverse || Case == ECase::GroundMount || Case == ECase::MountBlocked)
+    if (Case == ECase::AirMount || Case == ECase::AirMountReverse || Case == ECase::MountBlocked)
     {
         const bool bBlocked = Case == ECase::MountBlocked;
-        const bool bGround = Case == ECase::GroundMount;
-        if (bGround)
-        {
-            F.Ladder.Data.MidEntries.Add({TEXT("Front"), 12, 1.f, .6f, 60.f, 50.f});
-            F.Block(FVector(-175, 0, 340), FVector(70, 120, 20));
-        }
         const bool bReverse = Case == ECase::AirMountReverse;
-        F.Place(bGround ? -120 : (bReverse ? 135 : -135), bGround ? 360 : 340, bGround ? MOVE_Walking : MOVE_Falling);
+        F.Place(bReverse ? 135 : -135, 340, MOVE_Falling);
         if (bReverse) F.Player->SetVehicleRelativeView(180, 0);
         if (bBlocked) F.Block(FVector(-88, 0, 440), FVector(4, 90, 110));
         Test.TestEqual(TEXT("middle approach accepts only a clear path"), F.Runtime.Interact(*F.Player), !bBlocked);
         if (!bBlocked)
         {
-            Test.TestTrue(TEXT("middle get-on fragment"),
-                F.Runtime.State().Contains(bGround ? TEXT("state=mount_front") : TEXT("state=mount_fall")));
+            Test.TestTrue(TEXT("middle get-on fragment"), F.Runtime.State().Contains(TEXT("state=mount_fall")));
             F.Step(35);
             Test.TestTrue(TEXT("middle mount hands over to climb"), F.Runtime.State().Contains(TEXT("state=climb")));
             Test.TestEqual(TEXT("middle mount faces the rung from the approach side"), F.Player->GetActorForwardVector().X < 0, bReverse);
@@ -560,7 +647,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderCatchReleaseBlockedTest, "SCBridge.Lad
 bool FSCLadderCatchReleaseBlockedTest::RunTest(const FString&) { return RunAirRelease(*this, EAirRelease::Blocked); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderGroundMountTest, "SCBridge.Ladder.Moves.GroundMount", Flags)
-bool FSCLadderGroundMountTest::RunTest(const FString&) { return RunMove(*this, ECase::GroundMount); }
+bool FSCLadderGroundMountTest::RunTest(const FString&) { return RunGroundMount(*this, TEXT("Front"), 0); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderGroundMountLeftTest, "SCBridge.Ladder.Moves.GroundMountLeft", Flags)
+bool FSCLadderGroundMountLeftTest::RunTest(const FString&) { return RunGroundMount(*this, TEXT("Left"), -43); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderGroundMountRightTest, "SCBridge.Ladder.Moves.GroundMountRight", Flags)
+bool FSCLadderGroundMountRightTest::RunTest(const FString&) { return RunGroundMount(*this, TEXT("Right"), 43); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderGroundMountDefaultsTest, "SCBridge.Ladder.Moves.GroundMountDefaults", Flags)
+bool FSCLadderGroundMountDefaultsTest::RunTest(const FString&) { return RunGroundMount(*this, TEXT("Front"), 0, true); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMountBlockedTest, "SCBridge.Ladder.Moves.MountBlocked", Flags)
 bool FSCLadderMountBlockedTest::RunTest(const FString&) { return RunMove(*this, ECase::MountBlocked); }

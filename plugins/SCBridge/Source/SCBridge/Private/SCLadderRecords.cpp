@@ -49,10 +49,14 @@ void ReadMidEntries(const FJsonObject& Definition, TArray<FSCLadderMidEntry>& Ou
             if (!Point->TryGetBoolField(TEXT("directionIncludes") + Side, bEnabled) || !bEnabled) continue;
             const FJsonObject* Params = Object(*Point, *(Side.ToLower() + TEXT("EntryParams")));
             FSCLadderMidEntry Entry;
-            if (!Params || !Number(*Params, TEXT("autoMountRadius"), Entry.Radius) || Entry.Radius <= 0.f ||
+            if (!Params || !Number(*Params, TEXT("autoMountRadius"), Entry.Radius) ||
                 !Number(*Params, TEXT("autoMountRadiusOffset"), Entry.RadiusOffset, true) ||
                 !Number(*Params, TEXT("approachAngle"), Entry.ApproachAngle) ||
                 !Number(*Params, TEXT("facingAngle"), Entry.FacingAngle)) continue;
+            // StarCitizen.exe 4.10.201.48085 sub_145be1fc0 uses these defaults for authored zeros.
+            if (Entry.Radius == 0.f) Entry.Radius = 1.f;
+            if (Entry.ApproachAngle == 0.f) Entry.ApproachAngle = 60.f;
+            if (Entry.FacingAngle == 0.f) Entry.FacingAngle = 45.f;
             Entry.Rung = Rung;
             Entry.Direction = FName(Side);
             Out.Add(Entry);
