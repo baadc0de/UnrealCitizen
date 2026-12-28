@@ -184,7 +184,9 @@ The clips start and end on rungs two apart, with one foot up or the other. A sid
 recorded rung, or the one below it when that is odd. The front clip goes down 0.75 m after it has crossed the edge. The contact
 is again the rung there or the one below: rung 14 for the Liberator's lower deck (rung 17), 46 for the upper (50). The client
 counts whole steps for the front (sub_1459d0510), which gives 12 for rung 17 and pulls the feet 0.4 m into the deck.
-`PositionAdjust` takes up the rest.
+`PositionAdjust` takes up the rest. From the side that is under 2 cm at the Liberator's upper deck and 14 cm at the lower one,
+whose floor is at 4.13 m, half way between two rungs: there the last foot is that far off its rung for up to 0.3 s when he
+steps off, and as deep in the floor when he gets on.
 
 Getting off exists to the left and to the right (`LadderGetOffV2`), at a side that the record enters from. From 2 m below the deck to a
 rung above it, E climbs to the contact and plays the clip. It takes the side the player looks to, or the other one when that
