@@ -89,6 +89,49 @@ int32 DeriveLookAhead() { return FMath::Clamp(FTaskGraphInterface::Get().GetNumW
 // Fractions of the whole import assigned to each stage, for the progress bar only.
 constexpr float ReadShare = 0.05f, MeshShare = 0.80f, MaterialShare = 0.05f;
 
+// DBuffer C shares coverage across metallic, roughness and specular. Resolve a uniform receiver at the box centre.
+struct FProjectorReceiver
+{
+    float Metallic = -1.f;
+    FLinearColor F0 = FLinearColor::Black;
+
+    bool operator==(const FProjectorReceiver&) const = default;
+    friend uint32 GetTypeHash(const FProjectorReceiver& Receiver)
+    {
+        return HashCombine(GetTypeHash(Receiver.Metallic), GetTypeHash(FVector3f(Receiver.F0.R, Receiver.F0.G, Receiver.F0.B)));
+    }
+};
+
+FProjectorReceiver ProjectorReceiver(const UDecalComponent& Decal, const FCollisionQueryParams& Query)
+{
+    FProjectorReceiver Receiver;
+    const FTransform& World = Decal.GetComponentTransform();
+    const FVector Axis(Decal.DecalSize.X, 0, 0);
+    FHitResult Hit;
+    if (!Decal.GetWorld()->LineTraceSingleByChannel(Hit, World.TransformPosition(-Axis), World.TransformPosition(Axis), ECC_Visibility, Query))
+        return Receiver;
+    const UPrimitiveComponent* Surface = Hit.GetComponent();
+    if (!Surface || Surface->GetOwner() != Decal.GetOwner() || !Surface->bReceivesDecals ||
+        FVector::DotProduct(Hit.ImpactNormal, Decal.GetForwardVector()) >= 0)
+        return Receiver;
+    int32 Section = INDEX_NONE;
+    const UMaterialInterface* Material = Hit.FaceIndex >= 0 ? Surface->GetMaterialFromCollisionFaceIndex(Hit.FaceIndex, Section) : nullptr;
+    if (!Material && Surface->GetNumMaterials() == 1)
+        Material = Surface->GetMaterial(0);
+    if (!Material) return Receiver;
+    float Metallic;
+    if (Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Metallic")), Metallic))
+    {
+        Receiver.Metallic = FMath::Clamp(Metallic, 0.f, 1.f);
+        return Receiver;
+    }
+    UTexture* SpecularMap = nullptr;
+    // The Illum and Fallback graphs multiply the record tint by a white default map.
+    if (!Material->GetTextureParameterValue(FMaterialParameterInfo(TEXT("SpecularMap")), SpecularMap, true))
+        Material->GetVectorParameterValue(FMaterialParameterInfo(TEXT("SpecularColor")), Receiver.F0);
+    return Receiver;
+}
+
 FString SafeName(FString Name)
 {
     for (TCHAR& C : Name)
@@ -2021,6 +2064,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     // In the converted UE basis (Cry Y, X, Z), this rotation also preserves the texture's handedness.
     const FMatrix ProjectorAxes(FPlane(0, 0, -1, 0), FPlane(-1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
     int32 ProjectorOrder = 0, ProjectorCount = 0, ProjectorPassCount = 0;
+    TArray<UDecalComponent*> GlossProjectors;
     for (int32 InteriorIndex = 0; InteriorIndex < Manifest.Interiors.Num(); ++InteriorIndex)
     {
         co_await FPause();
@@ -2056,6 +2100,9 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 Decal->SortOrder = SortOrder;
                 Decal->SetDecalMaterial(Material);
                 Decal->RegisterComponent();
+                float Unused;
+                if (Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("ReceiverMetallic")), Unused))
+                    GlossProjectors.Add(Decal);
                 ++ProjectorPassCount;
                 bPlaced = true;
             }
@@ -2290,6 +2337,33 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         Component->RegisterComponent();
         RegisterSeconds += FPlatformTime::Seconds() - RegisterStart;
         co_await FPause();
+    }
+    if (!GlossProjectors.IsEmpty())
+    {
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(SCProjectorReceiver), true);
+        Query.bReturnFaceIndex = true;
+        for (const UActorComponent* Component : V->GetComponents())
+            if (const auto* Surface = Cast<UPrimitiveComponent>(Component); Surface &&
+                (!Surface->bReceivesDecals || !Surface->GetVisibleFlag() || Surface->bHiddenInGame))
+                Query.AddIgnoredComponent(Surface);
+        TMap<UMaterialInstanceDynamic*, TMap<FProjectorReceiver, UMaterialInstanceDynamic*>> Variants;
+        for (UDecalComponent* Decal : GlossProjectors)
+        {
+            co_await FPause();
+            const FProjectorReceiver Receiver = ProjectorReceiver(*Decal, Query);
+            if (Receiver.Metallic <= 0.f && Receiver.F0 == FLinearColor::Black) continue;
+            auto* Original = CastChecked<UMaterialInstanceDynamic>(Decal->GetDecalMaterial());
+            auto*& Variant = Variants.FindOrAdd(Original).FindOrAdd(Receiver);
+            if (!Variant)
+            {
+                Variant = UMaterialInstanceDynamic::Create(Original->GetMaterial(), V);
+                Variant->CopyParameterOverrides(Original);
+                Variant->SetScalarParameterValue(TEXT("ReceiverMetallic"), Receiver.Metallic);
+                Variant->SetVectorParameterValue(TEXT("ReceiverF0"), Receiver.F0);
+                V->Materials.Add(Variant);
+            }
+            Decal->SetDecalMaterial(Variant);
+        }
     }
     if (Options.bInstanceRepeatedParts)
         UE_LOG(LogSCImport, Display, TEXT("INSTANCING components=%d consolidated=%d instanced_components=%d before_registration=%d registered_individually=%d"),

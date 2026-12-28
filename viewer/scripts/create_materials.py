@@ -882,10 +882,14 @@ def projected_decal_master(channels):
     # Light Vector in the decal domain carries UV and normalized depth in the projected box.
     # Attenuation follows the game's Decal pass (StarBreaker docs/retirement/projector-composition.md).
     attenuation = g.custom("""
-#if DECAL_PRIMITIVE && PIXELSHADER
+#if DECAL_PRIMITIVE && (PIXELSHADER || RAYCALLABLESHADER)
     float depth = saturate(abs(2.0 * ClipPosition.z - 1.0));
-    float facing = dot(Receiver.xyz, -normalize(ResolvedDecal.DecalToWorld[0].xyz));
-    return (1.0 - pow(depth, Falloff)) * smoothstep(Angle, 1.0, facing);
+    float attenuation = 1.0 - pow(depth, Falloff);
+    #if PIXELSHADER
+        float facing = dot(Receiver.xyz, -normalize(ResolvedDecal.DecalToWorld[0].xyz));
+        attenuation *= smoothstep(Angle, 1.0, facing);
+    #endif
+    return attenuation;
 #else
     return 0.0;
 #endif
@@ -907,6 +911,11 @@ def projected_decal_master(channels):
         smoothness = g.mul(g.map_smoothness("SmoothnessMap", uv), g.scalar("GlossMult", 1.0))
         g.out(*g.gloss_to_roughness(smoothness), MP.MP_ROUGHNESS)
         f0 = g.mul(g.vector("SpecularColor", (1, 1, 1)), (g.texture("SpecularMap", g.white, ST.SAMPLERTYPE_COLOR, uv), "RGB"))
+        # DBuffer C needs a metallic value even for a gloss-only pass.
+        metallic = g.custom("return Known >= 0.0 ? Known : F0RGBToMetallic(ReceiverF0);",
+                            unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                            Known=g.scalar("ReceiverMetallic", -1.0), ReceiverF0=g.vector("ReceiverF0", (0, 0, 0)))
+        g.out(*metallic, MP.MP_METALLIC)
         # UE's DBuffer stores dielectric Specular, with F0 = 0.08 * Specular.
         specular = g.op(unreal.MaterialExpressionDotProduct, f0, g.const3((0.2126, 0.7152, 0.0722)))
         g.out(*g.saturate(g.mul(specular, g.const(1.0 / 0.08))), MP.MP_SPECULAR)
