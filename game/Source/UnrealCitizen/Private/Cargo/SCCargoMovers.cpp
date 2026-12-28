@@ -105,7 +105,7 @@ TArray<FSCCargoMover> SCCargoFindMovers(const ASCVehicle* Vehicle, const USceneC
         for (int32 Index = 0; Index < Clips.Num(); ++Index)
         {
             const FSCImportedClip& Clip = Clips[Index];
-            const FSCClipBinding* Binding = Clip.Bindings.FindByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Mesh; });
+            const FSCClipBinding* Binding = Clip.BindingFor(Rig);
             if (Clip.LastFrame <= 0 || !Binding || !Binding->Tracks.ContainsByPredicate([&](const FSCBoneTrack& T) { return Chain.Contains(T.Bone); }))
                 continue;
             FSCCargoMover M;

@@ -32,6 +32,7 @@
 #include "Misc/ScopeExit.h"
 #include "SCVehicle.h"
 #include "SCEnvironment.h"
+#include "SCEnvironmentAccess.h"
 #include "SCAudioSystem.h"
 #include "SCAudioSource.h"
 #include "SCLights.h"
@@ -843,6 +844,42 @@ bool FSCDoorCargoRelockPreviewTest::RunTest(const FString&)
         TestTrue(TEXT("cargo closes and relocks the door"), V->IsDoorLocked(0) && BoneX(Rig) == 0. && !V->IsDoorPlaying(0));
         V->ShipDoors[0].bCargoRelock = false;
     }
+    return !HasAnyErrors();
+}
+
+// An open door is in the way by its own closed pose, not by the one of another item with the same mesh.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorAccessOwnClipTest, "SCBridge.Doors.AccessByOwnClip", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCDoorAccessOwnClipTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* V = World->SpawnActor<ASCVehicle>();
+    V->ClipCatalog = NewObject<USCClipCatalog>(V);
+    USCRigComponent* Rig = AddRig(V, TEXT("Door"));
+    AddClip(V, Rig, TEXT("other_close"), TEXT("Close"), {0, 200});
+    AddClip(V, Rig, TEXT("open"), TEXT("Open"), {0, 200});
+    AddClip(V, Rig, TEXT("close"), TEXT("Close"), {200, 0});
+    V->ClipCatalog->Clips[0].Items = {TEXT("Other")};
+    FSCDoorInteraction& Door = V->Doors.AddDefaulted_GetRef();
+    Door.Rig = Rig;
+    Door.Fragment = TEXT("SCItemDoor");
+    Door.Joint = TEXT("Bone");
+    V->ShipDoors.SetNum(1);
+    // The leaf stands beside the container while the door is closed.
+    auto* Leaf = NewObject<UBoxComponent>(V);
+    Leaf->SetBoxExtent(FVector(10, 40, 40));
+    Leaf->SetCollisionProfileName(TEXT("BlockAll"));
+    Leaf->SetupAttachment(Rig, TEXT("Bone"));
+    Leaf->SetRelativeLocation(FVector(150, 50, 50));
+    Leaf->RegisterComponent();
+    TestTrue(TEXT("the door opens"), V->PlayDoor(0, true));
+    V->Tick(1);
+    TestTrue(TEXT("it is open"), V->IsDoorOpen(0) && BoneX(Rig) == 200.);
+    const FSCAccessResult Access = FSCEnvironmentAccess::Open(V, TEXT("container"), FTransform::Identity, FBox(FVector::ZeroVector, FVector(100)), 100, 1, 1);
+    FSCEnvironmentAccess::Release(V, TEXT("container"));
+    TestEqual(TEXT("the leaf is considered"), Access.RigsTested, 1);
+    if (TestEqual(TEXT("the container depends on the open door"), Access.Moves.Num(), 1))
+        TestTrue(TEXT("by the leaf's closed pose"), Access.Moves[0].Door == 0 && Access.Moves[0].BlockedBefore > 0 && Access.Moves[0].BlockedAfter == 0);
     return !HasAnyErrors();
 }
 

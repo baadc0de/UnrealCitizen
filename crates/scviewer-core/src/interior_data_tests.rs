@@ -341,10 +341,10 @@ fn item_port_links_resolve_nested_ports_and_drop_what_the_runtime_skips() {
 }
 
 /// §10's synthetic seat: a seat rig (`seat.glb`: `base` with collision, the attachment helper `att` 0.4 mm along x) whose
-/// own SeatState clip plays Retract in 30 frames and whose Deploy only another entity's clip plays (45 frames); the
+/// own SeatState clip plays Retract in 30 frames and whose Deploy only the vehicle's clip plays (45 frames); the
 /// player's Enter 1 s, Select 0.25 s, Deselect 0.5 s and Exit 0.75 s, each without root motion; `states` the seat's
 /// actions.
-fn seat_scene(states: &[&str], borrowed_deploy: bool) -> (Mini, PlayerClips) {
+fn seat_scene(states: &[&str], vehicle_deploy: bool) -> (Mini, PlayerClips) {
     let mut m = Mini::new();
     m.files.insert("seat.glb".into(), gltf(json!([{ "name": "base", "extras": boxed() }, { "name": "att", "translation": [0.0004, 0, 0] }])));
     let mut fragments = vec![];
@@ -363,8 +363,8 @@ fn seat_scene(states: &[&str], borrowed_deploy: bool) -> (Mini, PlayerClips) {
         "seat_access": { "entrances": [{ "name": "front", "seat_port_path": ["seat"], "conditions": {},
             "enter": { "fragment_tags": "", "interaction": "Enter" }, "exit": { "fragment_tags": "", "interaction": "Exit" } }] } }));
     m.clip("seat_retract", "seat", "SeatState", "Retract", 30, "base");
-    if borrowed_deploy {
-        m.clip("other_deploy", "x.cgf", "SeatState", "Deploy", 45, "base");
+    if vehicle_deploy {
+        m.clip("ship_deploy", "ship", "SeatState", "Deploy", 45, "base");
     }
     let still = (V::ZERO, Q::IDENTITY);
     let clip = |d: f32| PlayerClip { duration: d, start: still, end: still };
@@ -411,7 +411,7 @@ fn a_template_free_seat_uses_the_hosts_attachment_and_plays_its_rig() {
 #[test]
 fn the_synthetic_seat() {
     // §10: Deselect 30, Deploy 90, Exit 45 ticks. Astra finding 9: the seat rig owns a SeatState clip, so it animates
-    // (`HasSeatAnimation`), and its Deploy plays the only clip that binds it, another entity's (`PlayFragmentAt`'s own-clip
+    // (`HasSeatAnimation`), and its Deploy plays the only clip that binds it, the vehicle's (`PlayFragmentAt`'s own-clip
     // preference falls back): 90 ticks. Astra finding 7: the attachment is 0.4 mm off the seat's origin and the exit
     // clip has no root motion: the exit end keeps the 400 µm.
     let (m, player) = seat_scene(&SEVEN, true);
@@ -435,6 +435,7 @@ fn an_animated_seat_without_a_rig_option_is_omitted() {
         let (mut m, player) = seat_scene(&SEVEN, false);
         m.animations.clear();
         m.clip("seat_state", "seat", "SeatState", authored, 30, "base");
+        m.clip("other_state", "x.cgf", "SeatState", missing, 45, "base"); // another item's: never the seat's
 
         let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
         assert_eq!(seats, 0);
