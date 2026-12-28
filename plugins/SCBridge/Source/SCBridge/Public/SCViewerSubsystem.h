@@ -430,11 +430,11 @@ public:
     /** Id of a vehicle of the set (0 = the loaded one), INDEX_NONE for any other actor. */
     int32 GetVehicleInstanceId(const ASCVehicle* InVehicle) const;
     /** WP-N5b: the persistent ship id a placer (the Garage) gives the vehicle instance Id it has just requested (the loaded
-     *  ship's identity goes with its load request instead: LoadGarageVehicle, LoadPreparedEntity). It is given to the
-     *  instance's actor when the actor is assigned (StampPlacementShipId) and dropped if the instance fails. */
+     *  ship's identity goes with LoadGarageVehicle or LoadPreparedEntity). The actor receives the id after placement
+     *  succeeds and before it becomes ready. A failed placement drops the id. */
     void SetPlacementShipId(int32 Id, uint64 ShipId) { if (ShipId) PlacementShipIds.Add(Id, ShipId); else PlacementShipIds.Remove(Id); }
     uint64 GetPlacementShipId(int32 Id) const { return PlacementShipIds.FindRef(Id); }
-    /** Give slot Id's pending placement identity to Actor (now assigned to it) and consume it. */
+    /** Give the placed actor its pending ship identity and consume it. */
     void StampPlacementShipId(int32 Id, ASCVehicle* Actor);
     void ClearPlacementShipId(int32 Id) { PlacementShipIds.Remove(Id); }
     /** The running load request's ship identity (0: none, or no load running). */
