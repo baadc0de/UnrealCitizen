@@ -529,7 +529,7 @@ fn the_cross_section_rule_sets_the_leg_gap_floor() {
 }
 
 /// §3.4's extents and triangle counts: a vehicle point at ±2¹⁸ mm accepted and at 2¹⁸ + 1 refused, an environment point
-/// at ±2²⁵ mm accepted and 2²⁵ + 1 refused; the counts at 2¹⁸ (a real vehicle pack) and 2²⁴ and one more; an open grid
+/// at ±2²⁵ mm accepted and 2²⁵ + 1 refused; the counts at 2²⁰ (a real vehicle pack) and 2²⁴ and one more; an open grid
 /// object refused naming the section, the object and an edge.
 #[test]
 fn contact_extents_counts_and_closed_grids() {
