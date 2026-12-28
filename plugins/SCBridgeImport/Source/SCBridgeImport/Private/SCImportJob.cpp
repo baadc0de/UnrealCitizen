@@ -1686,6 +1686,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                         if (!Screen) RecordPaint(I, E.Rig, Slot, *E.Mesh, Paints); // a panel's image does not follow the paint
                     }
             const double RigStart = FPlatformTime::Seconds();
+            E.Rig->SetSeatControlDefaults(I.SeatActorIKs, I.SeatJointControls);
             E.Rig->RegisterComponent();
             E.Rig->ResetPose();
             RigSeconds += FPlatformTime::Seconds() - RigStart;

@@ -146,7 +146,7 @@ void FSCSeatFeet::BindBody(const USCRigComponent& Body, const FSCPoseRig& Defini
                 })) continue;
             FControl* Control = Controls.FindByPredicate([&](const FControl& C) { return C.Mount == I && C.Joint == Joint; });
             if (!Control) Control = &Controls.Add_GetRef({I, Joint});
-            Control->Curves.Add({Curve, Curve.Default});
+            Control->Curves.Add({Curve, FMath::Clamp(Curve.Default, Curve.Minimum, Curve.Maximum)});
         }
     }
 }
@@ -156,13 +156,14 @@ namespace
 float ControlInput(const FSCSeatJointControl& Curve, const FVector& Input)
 {
     const FName Name = Curve.Variable;
-    if (Name == TEXT("VehiclePower") || Name == TEXT("power")) return float(Input.X);
-    if (Name == TEXT("Throttle")) return FMath::Max(0.f, float(Input.X));
-    if (Name == TEXT("Brake")) return FMath::Max(0.f, -float(Input.X));
-    if (Name == TEXT("StrafeLeftRight") || Name == TEXT("roll") || Name == TEXT("VehicleYaw") || Name == TEXT("yaw"))
-        return float(Input.Y);
-    if (Name == TEXT("StrafeUpDown") || Name == TEXT("pitch")) return float(Input.Z);
-    return Curve.Default;
+    float Value = 0.f;
+    if (Name == TEXT("VehiclePower") || Name == TEXT("power")) Value = float(Input.X);
+    else if (Name == TEXT("Throttle")) Value = FMath::Max(0.f, float(Input.X));
+    else if (Name == TEXT("Brake")) Value = FMath::Max(0.f, -float(Input.X));
+    else if (Name == TEXT("StrafeLeftRight") || Name == TEXT("roll") || Name == TEXT("VehicleYaw") || Name == TEXT("yaw"))
+        Value = float(Input.Y);
+    else if (Name == TEXT("StrafeUpDown") || Name == TEXT("pitch")) Value = float(Input.Z);
+    return Value == 0.f ? Curve.Default : Value;
 }
 
 float CurveValue(const FSCSeatJointControl& Curve, float Value)
@@ -171,6 +172,59 @@ float CurveValue(const FSCSeatJointControl& Curve, float Value)
     const float Fraction = FMath::Clamp((Value - Curve.FromStart) / (Curve.FromEnd - Curve.FromStart), 0.f, 1.f);
     return FMath::Lerp(Curve.ToStart, Curve.ToEnd, Fraction);
 }
+
+// Animation joint curves give absolute offsets from the reference joint, including their value at rest.
+struct FSeatJointOffset
+{
+    FQuat Rotation = FQuat::Identity;
+    FVector Translation = FVector::ZeroVector;
+    bool bRotation = false, bTranslation = false;
+
+    void Add(const FSCSeatJointControl& Curve, float Input)
+    {
+        const float Value = CurveValue(Curve, Input);
+        if (Curve.bRotation)
+        {
+            FVector Axis = FVector::ZeroVector;
+            Axis[Curve.Axis] = 1.;
+            Rotation = Rotation * FQuat(Axis, FMath::DegreesToRadians(Value));
+            bRotation = true;
+        }
+        else
+        {
+            Translation[Curve.Axis] = Value;
+            bTranslation = true;
+        }
+    }
+
+    FTransform At(const FTransform& Reference) const
+    {
+        return FSCWeaponMotion::ToJoint(FTransform(Rotation, Translation)) * Reference;
+    }
+};
+}
+
+void USCRigComponent::SetSeatControlDefaults(TConstArrayView<FSCSeatActorIK> Targets, TConstArrayView<FSCSeatJointControl> Curves)
+{
+    SeatControlDefaults.Reset();
+    SeatControlInputs.Reset();
+    if (Targets.IsEmpty() || Curves.IsEmpty() || !GetSkeletalMeshAsset()) return;
+    const FReferenceSkeleton& Ref = GetSkeletalMeshAsset()->GetRefSkeleton();
+    TSet<int32> TargetChain;
+    for (const FSCSeatActorIK& Target : Targets)
+        for (int32 Joint = Ref.FindBoneIndex(Target.Bone); Joint != INDEX_NONE; Joint = Ref.GetParentIndex(Joint))
+            TargetChain.Add(Joint);
+    TMap<int32, FSeatJointOffset> Offsets;
+    for (const FSCSeatJointControl& Curve : Curves)
+        if (const int32 Joint = Ref.FindBoneIndex(Curve.Joint); TargetChain.Contains(Joint))
+            Offsets.FindOrAdd(Joint).Add(Curve, FMath::Clamp(Curve.Default, Curve.Minimum, Curve.Maximum));
+    for (const auto& [Joint, Offset] : Offsets)
+    {
+        FSCSeatControlPose& Rest = SeatControlDefaults.Add(Joint);
+        Rest.Local = Offset.At(Ref.GetRefBonePose()[Joint]);
+        Rest.bRotation = Offset.bRotation;
+        Rest.bTranslation = Offset.bTranslation;
+    }
 }
 
 void FSCSeatFeet::UpdateControls(const FVector& Input, float DeltaSeconds, bool bRestore)
@@ -179,39 +233,25 @@ void FSCSeatFeet::UpdateControls(const FVector& Input, float DeltaSeconds, bool 
     for (FControl& Control : Controls)
     {
         USCRigComponent* Rig = Mounts[Control.Mount].Rig.Get();
-        if (!Rig || !Rig->LocalPose.IsValidIndex(Control.Joint)) continue;
-        FTransform& Local = Rig->LocalPose[Control.Joint];
-        // A clip may have supplied a new base pose since the last frame.
-        if (!Control.bApplied || !Local.Equals(Control.Applied, 1.e-8)) Control.Base = Local;
-        FTransform Next = Control.Base;
-        if (!bRestore)
+        if (!Rig || !Rig->GetSkeletalMeshAsset()) continue;
+        if (bRestore)
         {
-            FQuat Rotation = FQuat::Identity;
-            FVector Translation = FVector::ZeroVector;
-            for (FCurve& C : Control.Curves)
-            {
-                const FSCSeatJointControl& Curve = C.Authored;
-                const float Desired = FMath::Clamp(ControlInput(Curve, Input), Curve.Minimum, Curve.Maximum);
-                C.Value = Curve.Time > 0.f && Curve.Interpolation == TEXT("Linear")
-                    ? FMath::FInterpConstantTo(C.Value, Desired, DeltaSeconds, (Curve.Maximum - Curve.Minimum) / Curve.Time) : Desired;
-                const float Value = CurveValue(Curve, C.Value) - CurveValue(Curve, Curve.Default);
-                if (Curve.bRotation)
-                {
-                    FVector Axis = FVector::ZeroVector;
-                    Axis[Curve.Axis] = 1.;
-                    Rotation = Rotation * FQuat(Axis, FMath::DegreesToRadians(Value));
-                }
-                else Translation[Curve.Axis] = Value;
-            }
-            Next = FSCWeaponMotion::ToJoint(FTransform(Rotation, Translation)) * Control.Base;
+            if (Rig->SetSeatControlPose(Control.Joint, nullptr)) Dirty.AddUnique(Rig);
+            continue;
         }
-        if (!Local.Equals(Next, 1.e-8))
+        FSeatJointOffset Offset;
+        for (FCurve& C : Control.Curves)
         {
-            Local = Next;
-            Dirty.AddUnique(Rig);
+            const FSCSeatJointControl& Curve = C.Authored;
+            const float Desired = FMath::Clamp(ControlInput(Curve, Input), Curve.Minimum, Curve.Maximum);
+            C.Value = Curve.Time > 0.f && Curve.Interpolation == TEXT("Linear")
+                ? FMath::FInterpConstantTo(C.Value, Desired, DeltaSeconds, (Curve.Maximum - Curve.Minimum) / Curve.Time) : Desired;
+            Offset.Add(Curve, C.Value);
         }
-        Control.Applied = Next;
-        Control.bApplied = !bRestore;
+        const auto& RefPose = Rig->GetSkeletalMeshAsset()->GetRefSkeleton().GetRefBonePose();
+        if (!RefPose.IsValidIndex(Control.Joint)) continue;
+        const FTransform Next = Offset.At(RefPose[Control.Joint]);
+        if (Rig->SetSeatControlPose(Control.Joint, &Next)) Dirty.AddUnique(Rig);
     }
     for (USCRigComponent* Rig : Dirty) Rig->RefreshBoneTransforms();
 }

@@ -66,8 +66,6 @@ private:
     {
         int32 Mount, Joint;
         TArray<FCurve> Curves;
-        FTransform Base = FTransform::Identity, Applied = FTransform::Identity;
-        bool bApplied = false;
     };
     void BindBody(const USCRigComponent& Body, const FSCPoseRig& Definition);
     void UpdateControls(const FVector& Input, float DeltaSeconds, bool bRestore = false);

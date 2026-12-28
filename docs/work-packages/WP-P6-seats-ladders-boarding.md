@@ -153,7 +153,11 @@ meshes use the same pose.
 
 The viewer's seated control preview maps directional keys to the recorded input curves
 on joints that carry a foot target. An imported pedal can have a rig driven
-only by its input curves. The target follows the resulting pedal pose.
+only by its input curves. The mapped offsets are relative to the reference joint
+(StarCitizen.exe 4.10.201.48085, `sub_1429a02b0`). The clamped input default
+(`sub_142888e00`) gives the rest pose, including when the seat is empty. The rig
+keeps those joint channels when it resets or rebuilds a clip pose. The target
+follows the resulting pedal pose.
 A seat with fixed footrests keeps their authored positions. Ship and ground-vehicle
 movement are handled separately from the cockpit preview.
 
