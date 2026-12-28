@@ -81,6 +81,11 @@ bool FSCSavedDoorStateTest::RunTest(const FString&)
     Source->PhysicsGridTriangles = {FVector(0), FVector(1, 0, 0), FVector(0, 1, 0)};
     Source->PhysicsGridShapeEnds = {3};
     Source->PhysicsGridBounds = FBox(FVector(0), FVector(1));
+    FSCGridVolume& Volume = Source->GridVolumes.AddDefaulted_GetRef(); // what the ramp adds to the grid
+    Volume.Part = Rig;
+    Volume.Joint = TEXT("Ramp_Joint");
+    Volume.Triangles = {FVector(0), FVector(2, 0, 0), FVector(0, 2, 0)};
+    Volume.Bounds = FBox(FVector(0), FVector(2));
     Source->ShipDoors[0].bSecurePending = true;
     // The doors' recorded states (ApplyDoorRestPoses records each door's authored state): a second door, without data,
     // whose open and close tags are one, so its recorded state reads open.
@@ -124,6 +129,9 @@ bool FSCSavedDoorStateTest::RunTest(const FString&)
     TestTrue(TEXT("the port rig and the pad's label"), Loaded->PortRigs.FindRef(TEXT("hardpoint_ramp")).Get() == Rig && Loaded->DoorPanelLabels.FindRef(Rig) == TEXT("Ramp"));
     TestTrue(TEXT("the physics grid"), Loaded->PhysicsGridTriangles.Num() == 3 && Loaded->PhysicsGridShapeEnds == TArray<int32>({3}) &&
                                            Loaded->PhysicsGridBounds.Equals(FBox(FVector(0), FVector(1))));
+    TestTrue(TEXT("the ramp's volume of the grid, on its joint"),
+             Loaded->GridVolumes.Num() == 1 && Loaded->GridVolumes[0].Part == Rig && Loaded->GridVolumes[0].Joint == TEXT("Ramp_Joint") &&
+                 Loaded->GridVolumes[0].Triangles.Num() == 3 && Loaded->GridVolumes[0].Bounds.Equals(FBox(FVector(0), FVector(2))));
     TestTrue(TEXT("the doors' fragment states"), Loaded->IsDoorOpen(1) && !Loaded->IsDoorOpen(0));
     TestTrue(TEXT("the unsettled door keeps its target"), Loaded->IsDoorOpen(1) && !Loaded->IsDoorStateKnown(1));
     TestTrue(TEXT("the lift gate stays the lift's"), Loaded->IsLiftDriven(Gate) && !Loaded->IsLiftDriven(Rig));

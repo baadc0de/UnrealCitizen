@@ -19,8 +19,8 @@ door or ramp is open, the same for the walking player, spawn / noclip checks and
    ramp opening 1 to 2 m *outside* the physics-grid volume (`CRUS_Starlifter_no_collide.cgf`), as `sc.Cargo.Section`
    measured in the app. Anything shorter than that gap is stopped between the two.
 3. **No grid extensions here.** Of 2 396 collider records in the C2 package none has class `grid_volume`
-   (96 `interaction`, 2 `tires_only`, 2 `no_terrain`). The gap WP-P3 recorded (extensions that ride lifts and ramps)
-   is real for other ships but is not what blocks the C2.
+   (96 `interaction`, 2 `tires_only`, 2 `no_terrain`). Extensions that ride lifts and ramps (WP-P3 "Grid extensions")
+   exist on other ships and are not what blocks the C2.
 4. **The data marks the opening.** A CryPhysics trimesh carries one sub-material index per triangle (decoded since
    WP-P3, never exported). On the C2 `Body` 2 932 triangles have index 0 and 136 have **255** (CryPhysics `char` −1:
    no surface). Clustered by shared vertices, those 136 are exactly the faces over the hull's openings:
@@ -38,7 +38,8 @@ door or ramp is open, the same for the walking player, spawn / noclip checks and
    indices are ordinary sub-material slots (0…86) plus 255 on 32 278 triangles. 697 trimeshes in 275 files mix both,
    nearly all of them a ship's exterior hull `.cga` (Gladius, Cutlass Black / Blue / Red, Hull A, Carrack, Idris, …).
    87 trimeshes have no surface on any triangle: almost all 12-triangle boxes on lifts, elevators, ramps, docking
-   collars and cargo racks (helper volumes, the kind the node-name class `grid_volume` already filters).
+   collars and cargo racks: volumes of the local physics grid, 79 of them marked so by their node's flag (class
+   `grid_volume`, WP-P3 "Grid extensions").
 
 So the hull collider is authored closed, and the faces that close it over an opening carry no surface. What fills the
 opening (ramp, door, gear door, thruster, interior) is another part with its own colliders in its own pose.
@@ -52,8 +53,8 @@ Ideas from Codex Astra (read-only consultation; its ranking was 1, 2, 4, 3, 5, 6
 1. *Colliders follow their animated owner.* Already true for the ramp's own colliders (evidence 1); the blocker is
    the stationary `Body`. Moving `Body` would be wrong. Rejected as the fix, kept as the state of affairs.
 2. *Union the grid with animated `grid_volume` extensions.* The C2 has none (evidence 3), so it cannot fix the case
-   at hand, and extensions grant admission where a lift stands, not where a door is open. Still the right follow-up
-   for lifts (WP-P3 gap, unchanged).
+   at hand, and extensions grant admission where a lift stands, not where a door is open. Done for lifts and ramps in
+   WP-P3 ("Grid extensions").
 3. *Reconstruct native grid transitions and collision classes.* Highest fidelity, but the semantics live in the
    protected executable; `portalExclusiveMode` / `gridPartsOnly` are false on every vehicle. Research, not a fix.
 4. *Pose-resolved entrance corridors from portal / room data.* Needs door-to-portal association and invents a
@@ -71,9 +72,8 @@ by a margin (a game value we would invent).
 
 **A collider's triangles without a surface are not obstacles when the rest of the collider has one.** The exporter
 splits them off into their own record (class `no_surface`); the importer builds no collision for that class, exactly
-as for `interaction`, `tires_only` and `grid_volume`. A trimesh with no surface on any triangle (the 87 helper boxes
-of evidence 5) is left an ordinary collider: nothing in it marks a cap, and what those boxes are was not established.
-Nothing else changes:
+as for `interaction`, `tires_only` and `grid_volume`. A trimesh with no surface on any triangle marks no cap: its node's
+flag or name decides (nearly all of those boxes are volumes of the physics grid, evidence 5). Nothing else changes:
 
 - "Open" is the pose: a shut ramp blocks with the ramp's own colliders, which ride its rig bones; an open one is out
   of the way. No toggles, no door or ship names, no per-opening state.

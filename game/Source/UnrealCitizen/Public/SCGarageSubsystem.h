@@ -10,6 +10,7 @@
 #include "SCGarageSubsystem.generated.h"
 
 class ASCVehicle;
+class UPrimitiveComponent;
 class USCViewerSubsystem;
 struct FSCUiBinding;
 
@@ -52,6 +53,8 @@ struct FSCGarageOrder
 struct FSCGaragePolicy
 {
     static FString StoreRefusal(bool bOwned, bool bAboard, bool bTransfer);
+    /** The player (feet and head of his capsule, the component he stands on or null) is aboard this ship. */
+    static bool IsAboard(const ASCVehicle& Ship, const UPrimitiveComponent* Floor, const FVector& Feet, const FVector& Head);
     static FString BayRefusal(bool bOwned, bool bConfirmed, bool& bNeedsConfirmation);
     /** GAME-3: Retrieve and Store are refused ("The hangar is still loading") while a scenario's scene is loading or
      *  starting (UUCScenarioSubsystem::IsSceneLoading); empty otherwise. Checked before any grant is asked for. */
