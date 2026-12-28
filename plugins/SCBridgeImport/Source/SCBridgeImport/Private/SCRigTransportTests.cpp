@@ -124,6 +124,34 @@ bool FSCRigTransport::RunTest(const FString&)
     TestEqual(TEXT("reset returns to bind"), X(), 0.);
     TestTrue(TEXT("reset releases held and paused layers"), Vehicle->Playback.IsEmpty() && Vehicle->HeldPlayback.IsEmpty());
 
+    for (bool bHeld : {true, false})
+    {
+        if (bHeld)
+        {
+            Start();
+            Vehicle->Tick(2);
+            Vehicle->PlayPreviewClip(2, ESCClipLoop::Once, 1);
+            Vehicle->Tick(2);
+            TestTrue(TEXT("both clips are held"), Vehicle->Playback.IsEmpty());
+        }
+        else
+        {
+            Vehicle->SeekPreviewClip(0, 4);
+            Vehicle->SeekPreviewClip(2, 4);
+        }
+        const uint64 Previous = Vehicle->FindClipPlayback(0)->Order;
+        TestTrue(TEXT("pose a clip hidden by a later layer"), Vehicle->SeekPreviewClip(0, 3));
+        TestEqual(TEXT("the most recently scrubbed layer wins the bone"), X(), 30.);
+        TestTrue(TEXT("the seek gives the covered layer priority"), Vehicle->FindClipPlayback(0)->Order > Previous);
+        const uint64 NewOrder = Vehicle->FindClipPlayback(0)->Order;
+        Vehicle->SeekPreviewClip(0, 4);
+        TestEqual(TEXT("scrubbing the top layer keeps its priority"), Vehicle->FindClipPlayback(0)->Order, NewOrder);
+        Vehicle->PausePreviewClip(0, false);
+        Vehicle->Tick(.25f);
+        TestEqual(TEXT("play continues visibly from the scrubbed pose"), X(), 50.);
+        Vehicle->ResetPreviewPose();
+    }
+
     FSCClipFragment& Fragment = Clips[0].Fragments.AddDefaulted_GetRef();
     Fragment.Fragment = TEXT("Hinge");
     Fragment.FragmentTags.Add(TEXT("Open"));

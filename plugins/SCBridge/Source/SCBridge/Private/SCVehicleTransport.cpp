@@ -52,7 +52,12 @@ bool ASCVehicle::StartPreviewLayer(int32 Index, ESCClipLoop Loop, float Speed, i
         Layer.ReceiverOwner = Clip.Owner;
 
     if (!StartClip(Index, Speed, false, false, {}, nullptr, PausedFrame, {}, &Layer)) return false;
-    const FSCClipPlayback& Started = Clip.LastFrame > 0 ? Playback.Last() : HeldPlayback.Last();
+    FSCClipPlayback& Started = Clip.LastFrame > 0 ? Playback.Last() : HeldPlayback.Last();
+    if (PausedFrame != INDEX_NONE)
+    {
+        SilenceEditedLayer(Started);
+        UpdateTickEnabled();
+    }
     const bool bEndpoint = Started.Frame == 0 || Started.Frame == Clip.LastFrame;
     ReconcileDoorStates(Index, nullptr, !Started.bPaused || Started.Frame == Clip.LastFrame, &Started,
                         Clip.LastFrame == 0 || (Started.bPaused && bEndpoint));
@@ -106,29 +111,35 @@ bool ASCVehicle::SeekPreviewClip(int32 Index, int32 Frame, ESCClipLoop Loop, flo
     const FSCImportedClip& Clip = ClipCatalog->Clips[Index];
     Frame = FMath::Clamp(Frame, 0, Clip.LastFrame);
     const FSCClipPlayback* Previous = FindClipPlayback(Index);
-    if (!Previous) return StartPreviewLayer(Index, Loop, Speed, Frame);
-    if (!Previous->bPlaying)
-    {
-        if (!ValidRate(Loop, Speed)) return false;
-        if (Clip.LastFrame == 0) return true;
-        FSCClipPlayback Layer = *Previous;
-        HeldPlayback.RemoveAll([&](const FSCClipPlayback& P) { return P.Order == Layer.Order; });
-        Layer.bPlaying = true;
-        Layer.Loop = Loop;
-        Layer.Speed = Speed;
-        Playback.Add(MoveTemp(Layer));
-    }
+    if (!Previous || !Previous->bPlaying) return StartPreviewLayer(Index, Loop, Speed, Frame);
+
+    TArray<FSCClipPlayback*> Posed;
+    uint64 LatestOther = 0;
     for (FSCClipPlayback& P : Playback)
+    {
         if (P.Clip == Index && (!P.bTargeted || P.TargetRig.IsValid()))
-        {
-            P.bPaused = true;
-            P.bTransportEdited = true;
-            P.Frame = Frame;
-            SilenceEditedLayer(P);
-            ReconcileDoorStates(Index, nullptr, Frame == Clip.LastFrame, &P, Frame == 0 || Frame == Clip.LastFrame);
-        }
+            Posed.Add(&P);
+        else
+            LatestOther = FMath::Max(LatestOther, P.Order);
+    }
+    for (const FSCClipPlayback& P : HeldPlayback)
+        LatestOther = FMath::Max(LatestOther, P.Order);
+
+    // Posing a live clip takes priority and keeps its receivers in their existing order.
+    Posed.Sort([](const FSCClipPlayback& A, const FSCClipPlayback& B) { return A.Order < B.Order; });
+    const bool bRaise = Posed[0]->Order < LatestOther;
+    for (FSCClipPlayback* P : Posed)
+    {
+        if (bRaise) P->Order = ++NextOrder;
+        P->bPaused = true;
+        P->bTransportEdited = true;
+        P->Frame = Frame;
+        SilenceEditedLayer(*P);
+    }
     MarkDirty(Index);
     EvaluateClips();
+    for (const FSCClipPlayback* P : Posed)
+        ReconcileDoorStates(Index, nullptr, Frame == Clip.LastFrame, P, Frame == 0 || Frame == Clip.LastFrame);
     UpdateTickEnabled();
     return true;
 }
