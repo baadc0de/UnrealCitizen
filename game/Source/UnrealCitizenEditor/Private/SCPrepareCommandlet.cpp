@@ -579,61 +579,60 @@ public:
             Error = Entity + TEXT(": the package's root is not a standard cargo unit item");
             return false;
         }
+        if (Occupancy.SurfaceGroup.IsEmpty())
+        {
+            Error = Entity + TEXT(": the package names no surface for the box (root_entity.surface: what its colliders are made of)");
+            return false;
+        }
         Box->SetActorHiddenInGame(true);
         Box->SetActorEnableCollision(false);
         Box->SetActorLabel(TEXT("Box ") + Name);
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE box %s scu=%d size_m=%s mass=%.0f"), *Entity, Occupancy.StandardCargoUnits,
-               *Occupancy.Dimensions.ToString(), Occupancy.Mass);
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE box %s scu=%d size_m=%s mass=%.0f surface=%s/%s"), *Entity, Occupancy.StandardCargoUnits,
+               *Occupancy.Dimensions.ToString(), Occupancy.Mass, *Occupancy.SurfaceType, *Occupancy.SurfaceGroup);
         return Finish(Box, Level, TEXT("/Game/SC/Cargo/") + Name, TEXT("/Game/SC/Cargo/Shared"), MoveTemp(Source), Scene, Error, /*bInstanceParts*/ false);
     }
 
     /** The tractor record the cargo setup names, as DataCore answers it (WP-O1-4b-3): a run applies it instead of asking.
-     *  Empty when the setup names none; a record that does not apply is reported and left out (the run then asks the
-     *  archive, or keeps the setup's copy of the values). */
-    bool PrepareTractor(const FSCCargoScenario& Cargo, FString& OutJson, FSCCargoDroneDefinition& OutDrone, FString& Error)
+     *  Its values have no other source, so a record that cannot be read or does not apply fails the prep. */
+    bool PrepareTractor(FSCCargoDroneDefinition& Drone, FString& OutJson, FString& Error)
     {
-        OutJson.Reset();
-        OutDrone = Cargo.Drone;
-        const FString Record = !Cargo.Drone.TractorRecord.IsEmpty() ? Cargo.Drone.TractorRecord : Cargo.Drone.TractorRecordGuid;
-        if (Record.IsEmpty()) return true;
-        if (!OpenArchive(Error)) return false;
-        UE::Tasks::TTask<FSCTextResult> Task = Viewer->GetClient()->DataCoreRecord(Record);
-        Task.Wait();
-        const FSCTextResult& R = Task.GetResult();
-        FSCCargoDroneDefinition Check = Cargo.Drone;
-        FString Why = R.Error.ToString();
-        if (!R.bOK || !Check.ApplyTractorRecord(R.Json, Why))
-        {
-            UE_LOG(LogSCPrepare, Warning, TEXT("SC_PREPARE tractor record %s left out: %s"), *Record, *Why);
-            return true;
-        }
-        OutJson = R.Json;
-        OutDrone = Check;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE tractor record=%s bytes=%d max_force=%.0f"), *Record, OutJson.Len(), Check.MaxForceN);
+        if (!OpenArchive(Error) || !Drone.ReadTractorRecord(*Viewer->GetClient(), OutJson, Error)) return false;
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE tractor record=%s bytes=%d max_force=%.0f"), *Drone.TractorRecordName(), OutJson.Len(), Drone.MaxForceN);
         return true;
     }
 
     /** The cargo effects (WP-O1-4b-3b): the tractor's hit and the box contacts with the scenario's ship and its obstacles,
-     *  resolved as the run would from the archive (FSCCargoFxMapping). A read that fails fails the prep (kept as "none", a
-     *  prepared run would never look again). */
-    bool PrepareFx(const FSCCargoScenario& Cargo, const FSCCargoDroneDefinition& Drone, const FString& Vehicle, FString& OutJson, FString& Error)
+     *  for each surface its prepared boxes (BoxLevels) have, resolved as the run would from the archive (FSCCargoFxMapping).
+     *  A read that fails fails the prep (kept as "none", a prepared run would never look again). */
+    bool PrepareFx(const FSCCargoScenario& Cargo, const TMap<FString, FString>& BoxLevels, const FString& Vehicle, FString& OutJson, FString& Error)
     {
+        TArray<FString> Surfaces;
+        for (const auto& [Entity, Level] : BoxLevels)
+        {
+            FString Surface;
+            if (!SCPrepareDeep::ReadBoxSurface(Level, Surface, Error)) return false;
+            Surfaces.AddUnique(Surface);
+        }
+        Surfaces.Sort();
         OutJson.Reset();
         if (!OpenArchive(Error)) return false;
         TArray<FString> Entities = {Cargo.Ship.IsEmpty() ? Vehicle : Cargo.Ship};
         for (const FSCCargoScenario::FObstacle& O : Cargo.Obstacles) Entities.AddUnique(O.Entity);
         FSCCargoFxMapping Mapping;
         FString Why;
-        if (!FSCCargoFxMapping::Resolve(*Viewer->GetClient(), Drone, Entities, Mapping, Why))
+        if (!FSCCargoFxMapping::Resolve(*Viewer->GetClient(), Cargo.Drone, Entities, Surfaces, Mapping, Why))
         {
             Error = TEXT("the cargo effects: ") + Why;
             return false;
         }
         OutJson = Mapping.ToJson();
-        int32 Contacts = 0;
-        for (const auto& [Entity, E] : Mapping.Contacts) Contacts += !E.Reference.IsEmpty();
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE cargo effects box_group=%s hit=%s contacts=%d/%d"), *Mapping.BoxGroup,
-               Mapping.Hit.Reference.IsEmpty() ? TEXT("none") : *Mapping.Hit.Reference, Contacts, Mapping.Contacts.Num());
+        for (const auto& [Surface, G] : Mapping.Groups)
+        {
+            int32 Contacts = 0;
+            for (const auto& [Entity, E] : G.Contacts) Contacts += !E.Reference.IsEmpty();
+            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE cargo effects surface=%s hit=%s contacts=%d/%d"), *Surface,
+                   G.Hit.Reference.IsEmpty() ? TEXT("none") : *G.Hit.Reference, Contacts, G.Contacts.Num());
+        }
         return true;
     }
 
@@ -1092,6 +1091,13 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     Record.ProvenanceArchive = Prepare.ArchiveBuild;
     Record.ProvenanceWriter = WriterDigest;
     Record.ProvenanceStampFormat = FUCPrepared::StampFormat;
+    // The cargo setup, and the tractor record it names: one read, so a missing one fails before the exports.
+    FSCCargoScenario Cargo;
+    if (!Scenario.Cargo.IsEmpty())
+    {
+        if (!FSCCargoScenario::Parse(Scenario.CargoJson, Cargo, Error) || !Prepare.PrepareTractor(Cargo.Drone, Record.TractorRecordJson, Error))
+            return Failed(Id, TEXT("cargo setup ") + Scenario.Cargo + TEXT(": ") + Error);
+    }
     // 1. Each environment, in list order: its level (presentation unchanged: rigs open, PlaceOnFloor).
     for (int32 I = 0; I < Scenario.Environments.Num(); ++I)
     {
@@ -1133,11 +1139,9 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     // The player body: one level per body (its definition's "player"), shared by the scenarios that name the same one.
     Record.PlayerLevel = Scenario.PlayerLevel();
     if (!Prepare.Kept(Record.PlayerLevel) && !Prepare.PreparePlayer(Scenario, Record.PlayerLevel, Error)) return Failed(Id, Error);
-    // The cargo setup's boxes (a level per box entity, shared by scenarios) and its tractor record (WP-O1-4b-3).
+    // The cargo setup's boxes (a level per box entity, shared by scenarios) and the effects on them (WP-O1-4b-3).
     if (!Scenario.Cargo.IsEmpty())
     {
-        FSCCargoScenario Cargo;
-        if (!FSCCargoScenario::Parse(Scenario.CargoJson, Cargo, Error)) return Failed(Id, TEXT("cargo setup ") + Scenario.Cargo + TEXT(": ") + Error);
         for (const FString& Entity : Cargo.Entities())
         {
             const FString Level = FUCPrepared::CargoLevelPath(Entity);
@@ -1161,9 +1165,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
             }
             Record.ObstacleLevels.Add(O.Entity, Level);
         }
-        FSCCargoDroneDefinition Drone;
-        if (!Prepare.PrepareTractor(Cargo, Record.TractorRecordJson, Drone, Error)) return Failed(Id, Error);
-        if (!Prepare.PrepareFx(Cargo, Drone, Scenario.Vehicle, Record.CargoFxJson, Error)) return Failed(Id, Error);
+        if (!Prepare.PrepareFx(Cargo, Record.CargoLevels, Scenario.Vehicle, Record.CargoFxJson, Error)) return Failed(Id, Error);
     }
     // The Garage's details of its prepared ships (WP-O1-4b-3c): the vehicle and the obstacles, in the shared table.
     {

@@ -30,6 +30,8 @@ bool LevelDigest(const FString& Level, FString& OutDigest, FString& Error);
  *  scale asserted; the translation returned) and the ship bay part FindShipBay returns on that loaded actor (empty: none).
  *  Loads the level as the editor world. */
 bool ReadPresentation(const FString& Level, FVector& OutTranslationCm, FString& OutShipBay, FString& Error);
+/** The surface group a prepared cargo box's level has saved (FSCItemOccupancy::SurfaceGroup). Loads the level. */
+bool ReadBoxSurface(const FString& Level, FString& OutGroup, FString& Error);
 
 /** The pack writer: -SimPackCli=<exe> when given, else the repository's scviewer built once (`cargo build -p
  *  scviewer-cli`, CARGO_TARGET_DIR=<root>/target) and that executable. */

@@ -40,6 +40,7 @@ bool SaveBoxLevel(const FString& PackageName, int32 SCU)
         Box->Manifest.RootOccupancy.bValid = SCU > 0;
         Box->Manifest.RootOccupancy.StandardCargoUnits = SCU;
         Box->Manifest.RootOccupancy.Dimensions = FVector(1, 1, 1);
+        Box->Manifest.RootOccupancy.SurfaceGroup = FString::Printf(TEXT("surface_%d"), SCU);
     }
     FSavePackageArgs Args;
     Args.TopLevelFlags = RF_Public | RF_Standalone;
@@ -119,6 +120,7 @@ bool FSCCargoBoxLibraryParallelTest::RunTest(const FString&)
         if (E && E->State == EState::Ready)
         {
             TestEqual(FString(Entity) + TEXT(": its own occupancy"), E->Occupancy.StandardCargoUnits, SCU);
+            TestEqual(FString(Entity) + TEXT(": ... with what it is made of, as saved"), E->Occupancy.SurfaceGroup, FString::Printf(TEXT("surface_%d"), SCU));
             TestTrue(FString(Entity) + TEXT(": the template is hidden"), E->Template->IsHidden());
         }
         SCU *= 2;

@@ -388,6 +388,13 @@ struct FSCCargoState
     TMap<FName, FText> OwnerLabels;
     TMap<FName, double> SharedServedAt; // owner -> when a move of theirs last took shared drones
     TMap<int32, FSCCargoBox> Boxes;
+    /** The surface group of a box: the effects on it go by it (empty: not known, it plays none). */
+    const FString& SurfaceOf(int32 BoxId) const
+    {
+        static const FString Unknown;
+        const FSCCargoBox* B = Boxes.Find(BoxId);
+        return B ? B->Occupancy.SurfaceGroup : Unknown;
+    }
     TArray<FSCCargoDock> Docks;
     TMap<int32, FSCCargoBeacon> Beacons; // loose cargo (WP-K2), by location id
     TArray<TWeakObjectPtr<ASCCargoDrone>> Drones;
@@ -401,8 +408,8 @@ struct FSCCargoState
      *  what waits for it (a -SCScript route) runs; only the cargo is gone. */
     FString ShipOfFailedSetup;
 
-    /** The cargo setup is a prepared scenario's (WP-O1-4b-3): its tractor record is the one kept at prep (none kept: the
-     *  setup's own values). Not the default fleet a live spawn loads under a scenario without a setup. */
+    /** The cargo setup is a prepared scenario's (WP-O1-4b-3): its tractor record is the one kept at prep. Not the default
+     *  fleet a live spawn loads under a scenario without a setup. */
     bool bPreparedSetup = false;
     uint8 AppliedKinds = 0; // bit per ESCCargoGridKind whose scenario stock and docks are placed
     bool bScenarioPlaced = false; // both kinds placed once (later re-placement after a ship is lost is not waited on)
@@ -424,8 +431,21 @@ struct FSCCargoState
     bool bFleetRequested = false, bFleetTried = false, bDefaultFleet = false;
     FSCCargoBoxLibrary Library;
     bool bDebug = false;
-    enum class ELookup : uint8 { None, Pending, Done };
-    ELookup TractorLookup = ELookup::None; // the tractor record read from the archive (or given up on)
+    enum class ELookup : uint8 { None, Pending, Done, Failed };
+    /** The tractor record of the setup. Failed: the drones have no lift, TractorProblem says why (each transfer is refused
+     *  with it), and it is asked for again when the archive is opened anew (TractorGeneration: the one that failed). */
+    ELookup TractorLookup = ELookup::None;
+    FString TractorProblem;
+    int32 TractorGeneration = INDEX_NONE;
+    uint32 TractorSerial = 0; // which setup's lookup an answer belongs to: one asked for a setup dropped since is ignored
+    /** Another setup: its record is looked up anew. */
+    void ResetTractor()
+    {
+        TractorLookup = ELookup::None;
+        TractorProblem.Reset();
+        TractorGeneration = INDEX_NONE;
+        ++TractorSerial;
+    }
     TSharedPtr<class FSCCargoFx> Fx;       // the game's effects, resolved once the tractor is read (WP-K4c)
     TMap<int32, double> ContactAt;         // box id -> when it last played a contact effect
     // Route searches of all moves share SearchBudgetSeconds of search time each frame (SearchSpent: what they took so

@@ -191,6 +191,15 @@ bool FSCCargoTransferTest::RunTest(const FString&)
     TestFalse(TEXT("no digging when free boxes make the amount"), P.Moves.ContainsByPredicate([](const FSCCargoMovePlan& M) { return M.Kind != ESCCargoMoveKind::Carry; }));
     TestTrue(TEXT("the heavy box needs more drones"), Refused(6) && Refused(6)->Reason.ToString().Contains(TEXT("5 drones, 2 available")));
     TestNull(TEXT("another commodity is not part of the plan"), Refused(4));
+    {
+        FSCCargoPlanInput NoLift = In;
+        NoLift.LiftForceN = 0;
+        NoLift.LiftUnknown = TEXT("no tractor record");
+        const FSCCargoTransferPreview N = FSCCargoPlanner::Plan(NoLift);
+        TestTrue(TEXT("a lift that is not known refuses the request as a whole, with the reason"),
+                 !N.bValid && N.Moves.IsEmpty() && N.Refusals.Num() == 1 && N.Refusals[0].BoxId == INDEX_NONE &&
+                     N.Refusals[0].Reason.ToString() == NoLift.LiftUnknown);
+    }
     In.AmountSCU = 4;
     P = FSCCargoPlanner::Plan(In);
     TestTrue(TEXT("4 SCU digs out the covered box: hold its cover, then carry it"),

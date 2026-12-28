@@ -382,6 +382,7 @@ FSCCargoPlanInput USCCargoSubsystem::PlanInput(const FSCCargoTransferRequest& Re
     In.Commodity = Request.Commodity;
     In.AmountSCU = Request.AmountSCU;
     In.LiftForceN = State->Scenario.Drone.MaxForceN;
+    In.LiftUnknown = State->TractorProblem;
     In.DroneMassKg = State->Scenario.Drone.DroneMassKg;
     In.MinLoadAccelMS2 = State->Scenario.Drone.MinLoadAccelMS2;
     In.GravityMS2 = Gravity();

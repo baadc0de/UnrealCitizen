@@ -232,6 +232,9 @@ embedded `scenario` must equal the requested id (`FUCPrepared::Load(Id)` today a
 before any path is checked, and `scenario-verify` takes the expected id explicitly (`--scenario <id>`), so a whole
 record copied from another scenario with an identical definition is refused too.
 
+**Format 36** (WP-K4): a cargo setup's `tractor_record` is required, and `cargo_fx` is by the surface group of the
+setup's boxes. The rest of this section is as written for format 35.
+
 **Amended by WP-F8 PR 1 and PR 2 (#106, #107) and WP-F10 PR 2 (#99): fields the record gained at format 35.**
 - `terrain_level` (#99), as above.
 - `actor { pack, pack_digest }` (`SCPacks/<id>/actor.ucpack`) and a `bundle` in **every** record, worldless ones
@@ -259,7 +262,7 @@ format ("was prepared with format n, the game reads m") before any content check
 bundle digest already covers (a new required section in a pack) does not move it. Until the next such PR, a
 format-35 record written before #106 or #107 is refused by the first content check that fails (no `actor`, no
 `bundle`, no `player_start`), not by its format; that PR moves the format to 36 and lists 35's later additions in the
-constant's comment. `StampFormat` moves when the level writer changes ("Currency and provenance" below).
+constant's comment. (WP-K4 was that PR: format 36.) `StampFormat` moves when the level writer changes ("Currency and provenance" below).
 
 **Archive.** Prep resolves the archive once: the path the Rust session actually opened (`Session::p4k_path()`,
 `crates/scviewer-core/src/lib.rs:139`), returned through a new FFI call, so auto-discovery (an empty `ArchivePath` in

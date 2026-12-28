@@ -183,12 +183,16 @@ struct UNREALCITIZEN_API FUCPrepared
      *  52: WP-P5-2 a lift's gateway doors include the hull's doors that a shaft's door opens (FSCSavedLift).
      *  53: WP-P5-2 the places to call a lift from outside are kept (ASCVehicle::LiftPoints).
      *  54: WP-D1 the paints that fit the ship, each with its palette, the materials' own default palettes, and which attached
-     *      parts wear the ship's look. */
-    static constexpr int32 StampFormat = 54;
+     *      parts wear the ship's look.
+     *  55: WP-K4 a cargo box knows what its colliders are made of (FSCItemOccupancy::SurfaceGroup). */
+    static constexpr int32 StampFormat = 55;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
-     *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance). */
-    static constexpr int32 RecordFormat = 35;
+     *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,
+     *  terrain_level (#99), the actor pack and an always-present bundle (#106) and player_start (#107). 36: WP-K4 a cargo
+     *  setup's tractor record is always there (the drones' values have no other source), its effects are by the boxes'
+     *  surface. */
+    static constexpr int32 RecordFormat = 36;
 
     int32 Format = 0;
     FString Scenario;        // the scenario's id
@@ -199,11 +203,11 @@ struct UNREALCITIZEN_API FUCPrepared
     FString PlayerLevel;      // long package name of the player body's level (WP-O1-4b-2; shared by scenarios with the same body)
     FString TraversalClips;   // package of the seat and ladder clips read for that body (WP-O1-4b-2b, TraversalClipsPath)
     /** WP-O1-4b-3: the cargo setup's box entities and their prepared levels (CargoLevelPath; shared by scenarios), and the
-     *  tractor record the setup names as DataCore answered at prep (empty: none named, or the archive had none). */
+     *  tractor record the setup names as DataCore answered at prep (empty only without a setup). */
     TMap<FString, FString> CargoLevels;
     FString TractorRecordJson;
-    /** WP-O1-4b-3b: the tractor's hit and the box contacts with the scenario's ship and obstacles, resolved at prep
-     *  (FSCCargoFxMapping as JSON; empty: none resolved). */
+    /** WP-O1-4b-3b: the tractor's hit and the box contacts with the scenario's ship and obstacles, resolved at prep for the
+     *  surfaces of its boxes (FSCCargoFxMapping as JSON; empty: none resolved). */
     FString CargoFxJson;
     /** WP-O1-4b-3c: the cargo setup's obstacle entities and their prepared levels (the default-paint ship level,
      *  USCViewerSubsystem::ShipLevelPath; an extra instance streams it). Extra instances of the scenario's own ship stream

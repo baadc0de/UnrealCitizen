@@ -91,6 +91,8 @@ struct SCBRIDGE_API FSCCargoPlanInput
     int32 AmountSCU = 0;
     /** Lift per drone (N), gravity (m/s^2) and the drones the destination's docks hold; DronesAvailable 0 = no drones. */
     double LiftForceN = 0;
+    /** Why the lift is not known (the tractor record could not be read): the plan is refused with it. Empty: it is. */
+    FString LiftUnknown;
     /** Drone mass (kg) and the least acceleration a loaded team must keep (m/s^2): with them, a team is the smallest N
      *  with (N F - m g) / (N m_drone + m) >= MinLoadAccel. Zero MinLoadAccel: N F >= m g. */
     double DroneMassKg = 0, MinLoadAccelMS2 = 0;

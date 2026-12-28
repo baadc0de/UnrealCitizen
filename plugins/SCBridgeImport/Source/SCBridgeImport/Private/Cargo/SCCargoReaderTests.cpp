@@ -31,7 +31,7 @@ public:
 };
 const TCHAR* SyntheticScene = TEXT(R"({"version":3,"export_kind":"Decomposed",
   "root_entity":{"entity_name":"SyntheticBox","item_type":"Cargo","item_sub_type":"Synthetic","display_name":"Synthetic crate",
-    "inventory_occupancy":{"dimensions":[1.5,3,1.5],"volume":7,"volume_unit":"SyntheticUnit","local_bounds_min":[-0.75,-1.5,0],"local_bounds_max":[0.75,1.5,1.5]},"standard_cargo_units":7,"mass":1234},
+    "inventory_occupancy":{"dimensions":[1.5,3,1.5],"volume":7,"volume_unit":"SyntheticUnit","local_bounds_min":[-0.75,-1.5,0],"local_bounds_max":[0.75,1.5,1.5]},"standard_cargo_units":7,"mass":1234,"surface":{"type":"Synthetic_Dense","fx_group":"Synthetic"}},
   "children":[
     {"entity_name":"SyntheticPlate","parent_entity_name":"SyntheticBox","parent_node_name":"hp_plate_a","port_path":["hp_plate_a"],"source_transform_basis":"gltf_y_up"},
     {"entity_name":"SyntheticPlate","parent_entity_name":"SyntheticBox","parent_node_name":"hp_plate_b","port_path":["hp_plate_b"],"source_transform_basis":"gltf_y_up"}],
@@ -88,6 +88,8 @@ bool FSCCargoReaderTest::RunTest(const FString&)
     TestEqual(TEXT("volume"), M.RootOccupancy.Volume, 7.0);
     TestEqual(TEXT("local bounds"), M.RootOccupancy.LocalBoundsMax, FVector(0.75, 1.5, 1.5));
     TestEqual(TEXT("display name"), M.RootOccupancy.DisplayName, FString(TEXT("Synthetic crate")));
+    TestTrue(TEXT("what its colliders are made of, in lower case"), M.RootOccupancy.SurfaceType.Equals(TEXT("synthetic_dense"), ESearchCase::CaseSensitive) &&
+                                                                        M.RootOccupancy.SurfaceGroup.Equals(TEXT("synthetic"), ESearchCase::CaseSensitive));
     return true;
 }
 #endif

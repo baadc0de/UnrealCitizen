@@ -179,13 +179,14 @@ bool SCPrepareDeep::LevelDigest(const FString& Level, FString& OutDigest, FStrin
     return true;
 }
 
-bool SCPrepareDeep::ReadPresentation(const FString& Level, FVector& OutTranslationCm, FString& OutShipBay, FString& Error)
+/** Loads a prepared level and finds its one root actor. */
+static ASCVehicle* LoadRoot(const FString& Level, FString& Error)
 {
     ULevelEditorSubsystem* Levels = GEditor ? GEditor->GetEditorSubsystem<ULevelEditorSubsystem>() : nullptr;
     if (!Levels || !Levels->LoadLevel(Level))
     {
         Error = TEXT("cannot load ") + Level;
-        return false;
+        return nullptr;
     }
     UWorld* World = GEditor->GetEditorWorldContext().World();
     TArray<ASCVehicle*> Roots;
@@ -194,11 +195,27 @@ bool SCPrepareDeep::ReadPresentation(const FString& Level, FVector& OutTranslati
             if (ASCVehicle* Vehicle = Cast<ASCVehicle>(Actor); Vehicle && !Vehicle->GetAttachParentActor()) Roots.Add(Vehicle);
     if (Roots.Num() != 1)
     {
-        Error = FString::Printf(TEXT("%s holds %d root environment actors, not one"), *Level, Roots.Num());
-        return false;
+        Error = FString::Printf(TEXT("%s holds %d root actors, not one"), *Level, Roots.Num());
+        return nullptr;
     }
+    return Roots[0];
+}
+
+bool SCPrepareDeep::ReadBoxSurface(const FString& Level, FString& OutGroup, FString& Error)
+{
+    const ASCVehicle* Root = LoadRoot(Level, Error);
+    if (!Root) return false;
+    OutGroup = Root->Manifest.RootOccupancy.SurfaceGroup;
+    if (OutGroup.IsEmpty()) Error = Level + TEXT(": the box names no surface");
+    return !OutGroup.IsEmpty();
+}
+
+bool SCPrepareDeep::ReadPresentation(const FString& Level, FVector& OutTranslationCm, FString& OutShipBay, FString& Error)
+{
+    ASCVehicle* Root = LoadRoot(Level, Error);
+    if (!Root) return false;
     // The import places the actor at the identity and PlaceOnFloor adds a world translation only (WP-F10 §6 step 1).
-    const FTransform Transform = Roots[0]->GetActorTransform();
+    const FTransform Transform = Root->GetActorTransform();
     if (!Transform.GetRotation().Equals(FQuat::Identity, 1.0e-9) || !Transform.GetScale3D().Equals(FVector::OneVector, 1.0e-9))
     {
         Error = FString::Printf(TEXT("%s: the environment actor is rotated or scaled (%s), not only translated"), *Level, *Transform.ToHumanReadableString());
@@ -207,7 +224,7 @@ bool SCPrepareDeep::ReadPresentation(const FString& Level, FVector& OutTranslati
     OutTranslationCm = Transform.GetTranslation();
     FBox Bay;
     FString Name;
-    OutShipBay = FSCEnvironment::FindShipBay(Roots[0], Bay, &Name) ? Name : FString();
+    OutShipBay = FSCEnvironment::FindShipBay(Root, Bay, &Name) ? Name : FString();
     return true;
 }
 
