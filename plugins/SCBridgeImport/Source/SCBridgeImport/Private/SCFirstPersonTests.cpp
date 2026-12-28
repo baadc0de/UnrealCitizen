@@ -93,6 +93,15 @@ bool ProbeSurface(USCRigComponent* Rig, const FSkinSample& S, const FVector& Off
     const FVector C = S.Centre + Offset;
     return Rig->LineTraceComponent(Hit, C + S.Normal*2, C - S.Normal*2, Params);
 }
+// The same probe through the world's search structure, which knows a body by its bounds only (walking, aiming, touching).
+bool ProbeSurfaceInWorld(USCRigComponent* Rig, const FSkinSample& S, const FVector& Offset)
+{
+    TArray<FHitResult> Hits;
+    const FVector C = S.Centre + Offset;
+    Rig->GetWorld()->LineTraceMultiByObjectType(Hits, C + S.Normal*2, C - S.Normal*2, FCollisionObjectQueryParams::AllObjects,
+        FCollisionQueryParams(SCENE_QUERY_STAT(SCP1WorldProbe), false));
+    return Hits.ContainsByPredicate([Rig](const FHitResult& Hit) { return Hit.GetComponent() == Rig; });
+}
 void StepCharacter(ASCFirstPersonCharacter* Character, int32 Steps)
 {
     for (int32 I=0; I<Steps; ++I)
@@ -151,15 +160,17 @@ bool FSCFirstPersonCollision::RunTest(const FString&)
             Rig->RefreshBoneTransforms();
             const FVector WorldShift = Rig->GetComponentTransform().TransformVector(Shift);
             const double Error = RefitError(Rig);
-            int32 NewHits = 0, OldMisses = 0;
+            int32 NewHits = 0, OldMisses = 0, WorldHits = 0;
             for (const FSkinSample& S : Before)
             {
                 NewHits += ProbeSurface(Rig, S, WorldShift);
+                WorldHits += ProbeSurfaceInWorld(Rig, S, WorldShift);
                 OldMisses += !ProbeSurface(Rig, S, FVector::ZeroVector);
             }
             TestTrue(TEXT("pose change refits the body"), Rig->GetCollisionRefits() > RefitsBefore);
             TestTrue(FString::Printf(TEXT("refit particles follow the CPU skin (error %.3f cm)"), Error), Error < 0.05);
             TestTrue(FString::Printf(TEXT("moved surface is hit (%d/%d)"), NewHits, Before.Num()), !Before.IsEmpty() && NewHits >= Before.Num()*9/10);
+            TestTrue(FString::Printf(TEXT("moved surface is hit by a world trace (%d/%d)"), WorldHits, Before.Num()), WorldHits >= Before.Num()*9/10);
             TestTrue(FString::Printf(TEXT("vacated surface is missed (%d/%d)"), OldMisses, Before.Num()), OldMisses >= Before.Num()*9/10);
             Rig->ResetPose();
             TestTrue(TEXT("reset pose refits back to bind"), RefitError(Rig) < 0.05);
