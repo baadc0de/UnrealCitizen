@@ -776,13 +776,14 @@ void ASCVehicle::BuildButtonPanels(TArray<FSCButtonFace>& Faces, TFunctionRef<UT
     {
         UMeshComponent* Component = F.Component.Get();
         if (!Component || F.ImageSizePx.X <= 0 || F.ImageSizePx.Y <= 0 || F.Buttons.IsEmpty()) continue;
-        // WP-I1-4: a face whose hover renders are swapped on it (a door pad, a call panel, a kiosk: not drawn as a panel)
-        // is aimed at by its buttons. Off every button, a door pad's door button is what E presses: the button whose
+        // WP-I1-4: a face that is not drawn as a panel is aimed at by its buttons: a door pad's, whose light buttons are
+        // pressed, and any other whose hover renders are swapped on it (a call panel, a kiosk).
+        // Off every button, a door pad's door button is what E presses: the button whose
         // interaction sets none of the pad's own states (its open/close acts on the door, whose state comes back by
         // link; the lock and light buttons set the pad's lock and light states). A face with one node: that node.
         auto AddAim = [&](bool bDoorPad) {
             const int32 Face = ScreenFaces.IndexOfByPredicate([&](const FSCScreenFace& S) { return S.Component.Get() == Component && S.Slot == F.Slot; });
-            if (Face == INDEX_NONE || ScreenFaces[Face].Hovers.IsEmpty()) return;
+            if (!bDoorPad && (Face == INDEX_NONE || ScreenFaces[Face].Hovers.IsEmpty())) return;
             FSCPanelAim Aim;
             Aim.Component = Component;
             Aim.Face = Face;
@@ -829,20 +830,20 @@ void ASCVehicle::BuildButtonPanels(TArray<FSCButtonFace>& Faces, TFunctionRef<UT
             FVector2D Mean = FVector2D::ZeroVector;
             for (const FVector2f& UV : LockFace.Geometry.UVs) Mean += FVector2D(UV.X, UV.Y) / LockFace.Geometry.UVs.Num();
             LockFace.UVBase = FVector2D(FMath::FloorToDouble(Mean.X), FMath::FloorToDouble(Mean.Y));
-            bool bOther = false; // a button that is neither the door's nor the lock's (a light button)
-            const FString DoorNode = FSCPanelAim::DoorButtonOf(F.Buttons, F.StateTypes);
             for (const FSCUiButton& B : F.Buttons)
-                if (B.Interaction != FName(TEXT("LockDoor")) && B.Interaction != FName(TEXT("UnlockDoor"))) bOther |= B.Node != DoorNode;
-                else if (!F.bHideDoorLockControl)
+                if (!F.bHideDoorLockControl && (B.Interaction == FName(TEXT("LockDoor")) || B.Interaction == FName(TEXT("UnlockDoor"))))
                     LockFace.Layout.Options.Add({INDEX_NONE, B.Interaction, B.Interaction.ToString(), FBox2D(B.RectPx.Min / F.ImageSizePx, B.RectPx.Max / F.ImageSizePx)});
-            if (bOther)
+            // Light buttons, in any of its states.
+            auto HasLights = [&](const TArray<FSCUiButton>& Buttons) { return Buttons.ContainsByPredicate([&](const FSCUiButton& B) { return LockFace.SwitchesLights(B.Interaction); }); };
+            const bool bLights = HasLights(F.Buttons) || F.StateImages.ContainsByPredicate([&](const FSCUiStateImage& S) { return HasLights(S.Buttons); });
+            if (bLights)
             {
                 TArray<FString> Groups;
                 for (const int32 G : LightGroupsLinkedBy(LockFace.Interior, LockFace.Links)) Groups.Add(LightGroups[G].Name);
                 UE_LOG(LogSCFloorPanel, Display, TEXT("DOOR_PAD_BUILD pad=%d entity=%s interior=%d face=%d groups=%s"), DoorPanelLocks.Num(), *LockFace.EntityId,
                        LockFace.Interior, LockFace.Face, Groups.IsEmpty() ? TEXT("-") : *FString::Join(Groups, TEXT(",")));
             }
-            if (bOther || !LockFace.Layout.Options.IsEmpty()) DoorPanelLocks.Add(MoveTemp(LockFace));
+            if (bLights || !LockFace.Layout.Options.IsEmpty()) DoorPanelLocks.Add(MoveTemp(LockFace));
             continue;
         }
         // Operated only where every node's press does what the game does: it sends a tag a light group the owner drives

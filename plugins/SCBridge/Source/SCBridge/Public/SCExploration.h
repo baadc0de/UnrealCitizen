@@ -52,7 +52,7 @@ struct FSCInteractionPick
     double Distance = -1;       // to that hit, cm
     double Reach = 0;           // the reach that applied, cm
     bool bLockControl = false;  // the pad's authored LockDoor / UnlockDoor hit region
-    /** Another button of the pad that is not its door's (a light button), which E presses instead of the door:
+    /** A light button of the pad (FSCFloorPanel::SwitchesLights), which E presses instead of the door:
      *  its interaction, and the pad (ASCVehicle::DoorPanelLocks). None: E is for the door. */
     FName PadButton;
     int32 Pad = INDEX_NONE;

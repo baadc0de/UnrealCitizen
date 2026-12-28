@@ -379,15 +379,19 @@ int32 ASCVehicle::FindInteraction(FVector Eye, FVector Direction, float Reach, c
                 {
                     Out.Via = TEXT("panel");
                     Out.Reach = PadReach;
-                    Out.bLockControl = AimDoorPanelLock(C, Eye, Direction, PadReach, IsDoorLocked(Index));
-                    // Another button of the pad's face: neither the door's (its Fallback) nor the lock's.
                     int32 Aim = INDEX_NONE;
                     FString Node;
                     FName Button;
-                    if (!Out.bLockControl && AimPanelButton(Eye, Direction, PadReach, Ignore, Aim, Node, &Button) && !Button.IsNone() &&
-                        Node != PanelAims[Aim].Fallback && Button != FName(TEXT("LockDoor")) && Button != FName(TEXT("UnlockDoor")))
+                    const bool bAimed = AimPanelButton(Eye, Direction, PadReach, Ignore, Aim, Node, &Button);
+                    // The lock's place is the default picture's: another button that the face shows there counts instead (a
+                    // pad without power is one button all over).
+                    Out.bLockControl = (Button.IsNone() || Button == FName(TEXT("LockDoor")) || Button == FName(TEXT("UnlockDoor"))) &&
+                                       AimDoorPanelLock(C, Eye, Direction, PadReach, IsDoorLocked(Index));
+                    // A light button; every other one is the door's.
+                    if (bAimed && !Out.bLockControl)
                     {
-                        Out.Pad = DoorPanelLocks.IndexOfByPredicate([&](const FSCFloorPanel& P) { return P.Anchor.Get() == C && P.Face == PanelAims[Aim].Face; });
+                        Out.Pad = DoorPanelLocks.IndexOfByPredicate(
+                            [&](const FSCFloorPanel& P) { return P.Anchor.Get() == C && P.Face == PanelAims[Aim].Face && P.SwitchesLights(Button); });
                         if (Out.Pad != INDEX_NONE) Out.PadButton = Button;
                     }
                     return Index;

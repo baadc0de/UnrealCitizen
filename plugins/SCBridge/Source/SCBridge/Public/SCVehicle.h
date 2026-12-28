@@ -84,8 +84,9 @@ struct FSCUsableTarget
         return Slots.FindByPredicate([&](const FSCUsableSlot& Slot) { return Slot.FindUse(Point, Interaction) != nullptr; });
     }
 };
-/** WP-I1-4: an operating panel's face whose render has clickable nodes and that is not drawn as a FloorPanel (a door pad,
- *  a lift call panel, a kiosk): where its buttons are on the face, for the game's hover look under the crosshair. */
+/** WP-I1-4: an operating panel's face whose render has clickable nodes and that is not drawn as a FloorPanel (a door pad;
+ *  a lift call panel or a kiosk with hover renders): where its buttons are on the face, for the press of a pad's light
+ *  button and the game's hover look under the crosshair. */
 USTRUCT()
 struct SCBRIDGE_API FSCPanelAim
 {

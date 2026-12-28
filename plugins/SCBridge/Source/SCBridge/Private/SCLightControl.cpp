@@ -44,6 +44,12 @@ FString TagFamily(const FString& Tag)
 }
 }
 
+bool FSCFloorPanel::SwitchesLights(FName Interaction) const
+{
+    const FSCSendableInteraction* Send = Sendables.FindByPredicate([&](const FSCSendableInteraction& S) { return S.Name == Interaction; });
+    return Send && TagFamily(Send->LinkingTag) == TEXT("LightGroup");
+}
+
 TArray<int32> ASCVehicle::LightGroupsLinkedBy(int32 Interior, const TArray<FString>& Links) const
 {
     TArray<int32> Out;

@@ -549,17 +549,18 @@ bool FSCDoorPadLightsTest::RunTest(const FString&)
         "auxiliaryState":{"color":[1,1,1],"intensity_candela_proxy":40},"emergencyState":{"color":[1,0.1,0.1],"intensity_candela_proxy":25}}})"));
     Lamp->SetIntensity(50); // as imported: no state applied yet
 
-    // Two pads of the door, their faces looking along -X: a door button over a shelf of a lock and two light buttons. While
-    // the lights are low the first light button is another one, which the render of that state lists.
+    // Pads of the door, their faces looking along -X: a door button over a shelf of a lock and two light buttons. While the
+    // lights are low the first light button is another one, which the render of that state lists; so are the lock's button of a
+    // locked door and the one button of a pad without power. No render of a hovered button: a package may have none.
     auto Button = [](const TCHAR* Node, const TCHAR* I, double X, double Y, double W, double H) { return FSCUiButton{Node, FName(I), FBox2D(FVector2D(X, Y), FVector2D(X + W, Y + H))}; };
-    auto Shelf = [&](const TCHAR* Node, const TCHAR* I) {
+    auto Shelf = [&](bool bLocked, bool bLow) {
         return TArray<FSCUiButton>{Button(TEXT("DoorButton"), TEXT("OpenDoor"), 0, 0, 720, 900), Button(TEXT("DoorButton"), TEXT("CloseDoor"), 0, 0, 720, 900),
-                                   Button(TEXT("LockButton"), TEXT("LockDoor"), 40, 1000, 200, 200), Button(Node, I, 260, 1000, 200, 200),
+                                   Button(bLocked ? TEXT("UnlockButton") : TEXT("LockButton"), bLocked ? TEXT("UnlockDoor") : TEXT("LockDoor"), 40, 1000, 200, 200),
+                                   Button(bLow ? TEXT("LightButton_Normal") : TEXT("LightButton_Low"), bLow ? TEXT("LightsOn") : TEXT("LightsLow"), 260, 1000, 200, 200),
                                    Button(TEXT("LightButton_Emergency"), TEXT("LightsAlarm"), 480, 1000, 200, 200)};
     };
-    const TArray<FSCUiButton> Rest = Shelf(TEXT("LightButton_Low"), TEXT("LightsLow")), WhileLow = Shelf(TEXT("LightButton_Normal"), TEXT("LightsOn"));
     TArray<FSCButtonFace> Faces;
-    auto AddPad = [&](const TCHAR* Id, double Y, bool bLinked) {
+    auto AddPad = [&](const TCHAR* Id, double Y, bool bLinked, bool bLightsAtRest = true) {
         auto* Pad = NewObject<UBoxComponent>(V);
         V->AddInstanceComponent(Pad);
         Pad->SetBoxExtent(FVector(2, 20, 35));
@@ -588,7 +589,8 @@ bool FSCDoorPadLightsTest::RunTest(const FString&)
         F.Sendables = {{TEXT("OpenDoor"), TEXT("/Interaction/Door/Open")}, {TEXT("LightsOn"), TEXT("/Interaction/LightGroup/SetDefault")},
                        {TEXT("LightsLow"), TEXT("/Interaction/LightGroup/SetAuxiliary")}, {TEXT("LightsAlarm"), TEXT("/Interaction/LightGroup/SetEmergency")}};
         F.ImageSizePx = FVector2D(720, 1280);
-        F.Buttons = Rest;
+        F.Buttons = Shelf(false, false);
+        if (!bLightsAtRest) F.Buttons.SetNum(2); // the door's
         FSCUiStateType Lock;
         Lock.Name = TEXT("DoorLockState");
         Lock.DefaultState = TEXT("DoorUnlocked");
@@ -599,29 +601,32 @@ bool FSCDoorPadLightsTest::RunTest(const FString&)
         F.StateImages = {TestStateImage(TEXT("open.png"), {TEXT("DoorOpenState.DoorOpened")}), TestStateImage(TEXT("locked.png"), {TEXT("DoorLockState.DoorLocked")}),
                          TestStateImage(TEXT("low.png"), {TEXT("LightState.LightsLow")}),
                          TestStateImage(TEXT("open_low.png"), {TEXT("DoorOpenState.DoorOpened"), TEXT("LightState.LightsLow")}),
-                         TestStateImage(TEXT("locked_low.png"), {TEXT("DoorLockState.DoorLocked"), TEXT("LightState.LightsLow")})};
+                         TestStateImage(TEXT("locked_low.png"), {TEXT("DoorLockState.DoorLocked"), TEXT("LightState.LightsLow")}),
+                         TestStateImage(TEXT("no_power.png"), {TEXT("PowerState.PowerLost")})};
         FSCScreenFace& Face = V->ScreenFaces.AddDefaulted_GetRef();
         Face.Component = Screen;
         Face.Slot = 0;
         Face.Panel = Pad;
         Face.Default = UMaterialInstanceDynamic::Create(UMaterial::GetDefaultMaterial(MD_Surface), V);
-        Face.Hovers.Add(FSCUiHoverImage::FaceKey(TEXT("DoorButton"), FString()), Face.Default);
         for (FSCUiStateImage& I : F.StateImages)
         {
             Face.States.Add(I.Key(), UMaterialInstanceDynamic::Create(UMaterial::GetDefaultMaterial(MD_Surface), V));
-            if (!I.States.Contains(TEXT("LightState.LightsLow"))) continue;
-            I.bOwnButtons = true;
-            I.Buttons = WhileLow;
+            const bool bLocked = I.States.Contains(TEXT("DoorLockState.DoorLocked")), bLow = I.States.Contains(TEXT("LightState.LightsLow"));
+            const bool bPowerLost = I.States.Contains(TEXT("PowerState.PowerLost"));
+            I.bOwnButtons = bLocked || bLow || bPowerLost;
+            if (bPowerLost) I.Buttons = {Button(TEXT("power_low_base"), TEXT("Override"), 18, 93, 684, 1094)};
+            else if (I.bOwnButtons) I.Buttons = Shelf(bLocked, bLow);
         }
         Faces.Add(F);
     };
     AddPad(TEXT("pad"), 0, true);
     AddPad(TEXT("unlinked"), 100, false);
+    AddPad(TEXT("lights_only_while_low"), 200, true, false);
     V->BuildButtonPanels(Faces, [](const FString&) -> UTexture2D* { return nullptr; });
     V->BuildExploration();
     V->bCollisionReady = true;
     const int32 Door = V->DoorForRig(Rig);
-    if (!TestTrue(TEXT("the door, and its two pads"), Door != INDEX_NONE && V->PanelAims.Num() == 2 && V->DoorPanelLocks.Num() == 2 && V->FloorPanels.IsEmpty())) return false;
+    if (!TestTrue(TEXT("the door, and its pads"), Door != INDEX_NONE && V->PanelAims.Num() == 3 && V->DoorPanelLocks.Num() == 3 && V->FloorPanels.IsEmpty())) return false;
 
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -675,11 +680,28 @@ bool FSCDoorPadLightsTest::RunTest(const FString&)
     V->DeliverLightGroupTag(0, TEXT("/Interaction/LightGroup/SetAuxiliary"));
     TestEqual(TEXT("locked, and the lights low"), Shown(0), FString(TEXT("DoorLockState.DoorLocked+LightState.LightsLow")));
 
+    // On the locked pad each button is its own: the lights', and the door's lock control in its place.
+    TestEqual(TEXT("a light button of the locked pad"), LookAt(0, TEXT("LightButton_Normal")), FString(TEXT("Default")));
+    TestEqual(TEXT("its lock control"), LookAt(0, TEXT("UnlockButton")), FString(TEXT("-Unlock")));
+
     // The unlinked pad's light button is greyed and does nothing, to the door neither.
     TestEqual(TEXT("not connected"), LookAt(1, TEXT("LightButton_Emergency")), FString(TEXT("-LightsAlarm")));
     TestTrue(TEXT("with why"), Player->GetPrompt().SelectedOption() && !Player->GetPrompt().SelectedOption()->Note.IsEmpty());
     TestFalse(TEXT("E does nothing"), Player->Interact());
     TestTrue(TEXT("neither light nor door"), FMath::IsNearlyEqual(Lamp->Intensity, 40.f) && !V->IsDoorOpen(Door) && !V->IsDoorPlaying(Door) && V->IsDoorLocked(Door));
+
+    // Without power the pad is one button, no light's: E is the door's all over it, where the lock's button was too.
+    TestTrue(TEXT("unlocked"), V->SetDoorLocked(Door, false));
+    V->ScreenFaces[0].Pinned = TEXT("PowerState.PowerLost");
+    V->RefreshPanelScreens();
+    TestEqual(TEXT("the pad without power"), Shown(0), FString(TEXT("PowerState.PowerLost")));
+    TestEqual(TEXT("its button is the door's"), LookAt(0, TEXT("power_low_base")), FString(TEXT("Open")));
+    const FSCPanelAim& Aim = V->PanelAims[0];
+    Player->SetActorLocation(Player->GetActorLocation() + Aim.Frame().TransformPosition(Aim.Geometry.PointAt(Aim.Geometry.ContentFromUV(FVector2f(140.f / 720, 1100.f / 1280)))) -
+                             Aim.Frame().TransformPosition(Aim.Geometry.PointAt(Aim.Geometry.ContentFromUV(FVector2f(360.f / 720, 640.f / 1280)))));
+    Player->UpdatePrompt();
+    TestTrue(TEXT("and so is the lock's place"), Player->GetPrompt().SelectedOption() && Player->GetPrompt().SelectedOption()->Label == TEXT("Open"));
+    TestTrue(TEXT("E opens the door and leaves the lights"), Player->Interact() && V->IsDoorOpen(Door) && FMath::IsNearlyEqual(Lamp->Intensity, 40.f));
     return !HasAnyErrors();
 }
 
