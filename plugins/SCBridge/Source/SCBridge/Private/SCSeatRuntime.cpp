@@ -185,9 +185,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                 if (!Target || !Vehicle.ClipCatalog) return false;
                 return Vehicle.ClipCatalog->Clips.ContainsByPredicate([&](const FSCImportedClip& Clip) {
                     return Clip.Owner.Equals(Target->OwnerEntity, ESearchCase::IgnoreCase) &&
-                        Clip.Bindings.ContainsByPredicate([&](const FSCClipBinding& Binding) {
-                            return Binding.Mesh == Target->GetSkeletalMeshAsset();
-                        }) &&
+                        Clip.BindingFor(Target) &&
                         Clip.Fragments.ContainsByPredicate([](const FSCClipFragment& Fragment) {
                             return Fragment.Fragment == SeatState;
                         });

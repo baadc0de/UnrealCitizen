@@ -262,6 +262,7 @@ struct FSCClipPlayback
     UPROPERTY() bool bPreview = false; // preview composition takes the whole bone
     UPROPERTY() bool bTransportEdited = false;
     UPROPERTY() FString ReceiverOwner; // empty: all supported receivers
+    UPROPERTY() TArray<FString> ReceiverPorts;
 };
 /** WP-A1: a sound of a fragment that was started on a vehicle: waiting for its time, or posted and to be stopped at its end
  *  or when another fragment takes its scopes. */

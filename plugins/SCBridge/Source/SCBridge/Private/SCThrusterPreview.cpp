@@ -124,9 +124,10 @@ bool ASCVehicle::SetThrusterPreview(ESCThrusterPreviewMode Mode)
         {
             const FString Animation = FPaths::GetBaseFilename(Thruster.NozzleAnimation);
             const int32 ClipIndex = ClipCatalog->Clips.IndexOfByPredicate([&](const FSCImportedClip& Clip) {
-                if (!Clip.Bindings.ContainsByPredicate([&](const FSCClipBinding& Binding) {
-                    return Binding.Mesh == Thruster.Rig->GetSkeletalMeshAsset();
-                })) return false;
+                if (!Clip.BindingFor(Thruster.Rig)) return false;
+                FString LocalName;
+                if (!Clip.ReceiverPorts.IsEmpty() && Clip.Name.Split(TEXT("__"), nullptr, &LocalName) &&
+                    LocalName.Equals(Animation, ESearchCase::IgnoreCase)) return true;
                 return Clip.Name.Equals(Animation, ESearchCase::IgnoreCase) ||
                     Clip.Fragments.ContainsByPredicate([&](const FSCClipFragment& Fragment) {
                         const FName Name(*Animation);
