@@ -274,8 +274,9 @@ impl<M: FlightModel> World<M> {
         if l == 0 {
             return row.at_offset;
         }
-        let plan = Plan::new(l.abs(), data.max_speed_um_s, data.easing_distance_um);
-        let j = i128::from(k.saturating_sub(row.start));
+        let stops = &si.lifts[lift as usize].offsets;
+        let plan = Plan::new(row.at_offset, row.to_offset, stops, data.max_speed_um_s, data.easing_distance_um);
+        let j = k.saturating_sub(row.start);
         (i128::from(row.at_offset) + l.signum() * plan.s(j)) as i64
     }
 
@@ -424,13 +425,10 @@ impl<M: FlightModel> World<M> {
                 row.to_offset = self.ground_contact(id, si, l, row.at_offset, target).unwrap_or(target);
                 row.dir = if target > row.at_offset { 1 } else { -1 };
                 row.retry_stop = 0;
-                let len = (i128::from(row.to_offset) - i128::from(row.at_offset)).unsigned_abs();
                 begin(row, phase::MOVING);
-                row.n = if len == 0 {
-                    0
-                } else {
-                    Plan::new(len as i128, data.max_speed_um_s, data.easing_distance_um).ticks() as u32
-                };
+                if row.to_offset != row.at_offset {
+                    row.n = Plan::new(row.at_offset, row.to_offset, offsets, data.max_speed_um_s, data.easing_distance_um).ticks();
+                }
             }
             phase::MOVING => {
                 if k.saturating_sub(row.start) < u64::from(row.n) {

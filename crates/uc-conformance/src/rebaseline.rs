@@ -112,6 +112,8 @@ pub const NEW_IN_F8: [&str; 15] = [
 /// Earlier cases WP-F8 PR 2 changes on purpose, each with its reason: none (the fixtures' `interior` sections and digests
 /// are PR 1's, and their vehicle grids carry no gravity).
 pub const CHANGED_BY_F8: [&str; 0] = [];
+/// WP-P5's distance-based lift profile changes the ground-contact leg, jumps from the moving carriage and the full ride.
+pub const CHANGED_BY_P5: [&str; 4] = ["walk-ground-contact", "walk-jump-carriage", "walk-jump-rising", "walk-lift"];
 /// Cases PR 1 changed (§8 PR 1: the rotating link's new bound) or added: not compared with the run before WP-F5.
 pub const CHANGED_OR_ADDED_IN_PR1: [&str; 6] = ["body-spin", "crossing", "grid-crossing", "hover-body", "hover-grid", "rotating"];
 

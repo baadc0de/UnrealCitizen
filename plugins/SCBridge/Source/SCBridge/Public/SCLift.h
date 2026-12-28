@@ -26,31 +26,43 @@ SCBRIDGE_API const TCHAR* LexToString(ESCLiftState State);
 SCBRIDGE_API const TCHAR* LexToString(ESCLiftSpeedPhase Phase);
 SCBRIDGE_API const TCHAR* LexToString(ESCLiftDoorState State);
 
-/** One leg's motion. Reading (WP-P5 Q1, not verified against the game): constant acceleration over EasingDistance up to
- *  MaxSpeed, cruise, the mirror deceleration; a = MaxSpeed^2 / (2 EasingDistance). A leg shorter than 2 EasingDistance is a
- *  triangle that peaks below MaxSpeed. Units: metres, seconds. */
+/** Distance-based ramps and cruise, evaluated at elapsed time (WP-P5 Q1). Units: metres, seconds. */
 struct SCBRIDGE_API FSCLiftProfile
 {
-    double Distance = 0, MaxSpeed = 0, Accel = 0;
-    double RampTime = 0, CruiseTime = 0, PeakSpeed = 0;
-    static FSCLiftProfile Make(double Distance, double MaxSpeed, double EasingDistance);
-    double Duration() const { return 2 * RampTime + CruiseTime; }
+    double Distance = 0, PeakSpeed = 0;
+    static FSCLiftProfile Make(double Distance, double MaxSpeed, double EasingDistance,
+                               double FirstSegment = 0, double LastSegment = 0);
+    double Duration() const { return CruiseEnd + Down.Time; }
     double PositionAt(double T) const;
     double VelocityAt(double T) const;
     ESCLiftSpeedPhase PhaseAt(double T) const;
+
+private:
+    struct FRamp
+    {
+        double Base = 0, Slope = 0, Travel = 0, Time = 0;
+        static FRamp Make(double Segment, double Speed, double Ease, double Available);
+        double PositionAt(double T) const;
+        double VelocityAt(double T) const;
+    };
+    FRamp Up, Down;
+    double CruiseSpeed = 0, CruiseEnd = 0;
 };
+
+struct FSCLiftStop;
 
 /** Where one leg ends and how it moves. Rule (WP-P5 ground stop): a leg toward a stop ends early where the carriage first
  *  meets a blocking surface on its way (ContactTravel: metres along the leg from StartS), and the profile is made for that
- *  shortened distance, so the carriage still ramps down to rest on the surface. Without a contact inside the leg (unset,
- *  negative, or at or beyond the stop) the authored stop ends it. The game's data names no ground stop (SCItemElevatorParams
+ *  shortened distance. A single-segment leg no longer than its effective easing distance reaches the surface without
+ *  braking. Without a contact inside the leg (unset, negative, or at or beyond the stop) the authored stop ends it. The game's data names no ground stop (SCItemElevatorParams
  *  `Collision` is null on every lift class of LIVE 4.10.2): this is the viewer's reading, see WP-P5 "Ground stop". */
 struct SCBRIDGE_API FSCLiftLegPlan
 {
     double StartS = 0, EndS = 0, AuthoredDistance = 0, Distance = 0;
     bool bContact = false;
     FSCLiftProfile Profile;
-    static FSCLiftLegPlan Make(double StartS, double StopS, TOptional<double> ContactTravel, double MaxSpeed, double EasingDistance);
+    static FSCLiftLegPlan Make(double StartS, double StopS, TOptional<double> ContactTravel, double MaxSpeed, double EasingDistance,
+                             TConstArrayView<FSCLiftStop> Stops = {});
 };
 
 /** A door the lift drives: its rig and the clip rate (door timing `animation_speed`). */
