@@ -149,6 +149,7 @@ TArray<FSCItemPortLink> ItemPortLinks(const FReaderObject& O)
 bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, const TCHAR* MatrixKey = TEXT("local_transform_sc"))
 {
     if (!O) { Error = TEXT("Expected scene instance object"); return false; }
+    // Keep the entire light record, including the optional camera fade distances and widths.
     for (const auto& V : ReaderArray(O, TEXT("lights"))) if (V->Type == EJson::Object) Out.LightJson.Add(Json(V->AsObject()));
     ReadThrusters(O, Out);
     Out.EntityName = String(O, TEXT("entity_name"));
