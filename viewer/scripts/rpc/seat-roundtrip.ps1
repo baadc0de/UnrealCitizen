@@ -9,10 +9,12 @@ param(
     [double]$ViewYaw = 0,
     [switch]$FromCurrentPlace,
     [switch]$FootIKWitness,
+    [ValidateSet("W","A","S","D")][string]$PedalKey,
     [double[]]$ApproachOffset
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PedalKey) { $FootIKWitness = $true }
 Import-Module "$PSScriptRoot/SCRpc.psm1" -Force
 Set-SCRpcPort $Port
 
@@ -135,6 +137,21 @@ if ($FootIKWitness) {
         $after = @(C 'sc.Seat.Feet' | Where-Object { $_ -match 'SEAT_FOOT route=' })
         $after | ForEach-Object { "after $_" }
         Shot 'feet-after-side'
+        if (!$witnessError -and $PedalKey -and $after.Count) {
+            try {
+                [void](C "sc.FP.Key $PedalKey 1")
+                Start-Sleep -Milliseconds 1100
+                $moving = @(C 'sc.Seat.Feet' | Where-Object { $_ -match 'SEAT_FOOT route=' })
+                $moving | ForEach-Object { "pedal $_" }
+                Shot 'feet-after-pedal'
+                if ($moving.Count -ne $after.Count -or
+                        ($moving -notmatch 'weight=1\.000 sole_err_cm=(?:0\.[0-9]+|1\.0+) ')) {
+                    $witnessError = "$Route lost foot contact with the moving pedal"
+                } elseif (!(Compare-Object $after $moving -Property { ($_ -split 'world=', 2)[1] })) {
+                    $witnessError = "$Route did not move its pedal target"
+                }
+            } finally { [void](C "sc.FP.Key $PedalKey 0") }
+        }
         if (!$witnessError -and ($after.Count -ne $before.Count -or
                 ($after -notmatch 'weight=1\.000 sole_err_cm=(?:0\.[0-9]+|1\.0+) '))) {
             $witnessError = "$Route did not place every sole within 1 cm of its target"
@@ -146,7 +163,10 @@ if ($FootIKWitness) {
     }
     [void](C "sc.FP.Look $yaw -40")
     C 'sc.Seat.Feet'
-    Shot 'feet-after-first-person'
+    try {
+        [void](C 'ShowFlag.Lighting 0')
+        Shot 'feet-after-first-person'
+    } finally { [void](C 'ShowFlag.Lighting 2') }
     [void](C "sc.FP.Look $yaw -12")
 }
 Shot 'first-person'

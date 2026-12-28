@@ -175,7 +175,8 @@ movement are handled separately from the cockpit preview.
 Use a freshly exported player kit for the skeleton's limb definitions.
 `sc.Seat.Feet` prints the ankle or heel contact error in centimetres.
 Add `-FootIKWitness -Shots` to `viewer/scripts/rpc/seat-roundtrip.ps1`
-for measurements and side pictures with IK off and on.
+for measurements and side pictures with IK off and on. Add `-PedalKey` with a
+key that moves that seat's pedal to also check contact while it moves.
 
 ## Usables: sofas and beds (P6-4)
 
