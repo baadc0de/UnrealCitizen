@@ -149,6 +149,7 @@ struct FMeshSlot
     TMap<int32, FSCScreenFaceGeometry> ScreenGeometry; // WP-P5 floor panel: screen slot -> its triangles (the build drops the description)
     TMap<int32, FSCClipBinding> Bindings;
     bool bAnimated = false;
+    bool bFragmentEmitter = false;
     FSCDerivedMesh Soft;
     int32 SoftTriangles = 0, RigidGroups = 0;
     TArray<FPart> Parts;
@@ -314,6 +315,7 @@ public:
         if (V->ClipCatalog)
         {
             Catalog->Clips = V->ClipCatalog->Clips;
+            Catalog->SoundOnlyFragments = V->ClipCatalog->SoundOnlyFragments;
             Catalog->RootMesh = V->ClipCatalog->RootMesh;
         }
     }
@@ -332,6 +334,7 @@ public:
         if (Catalog)
         {
             V->ClipCatalog->Clips = Catalog->Clips;
+            V->ClipCatalog->SoundOnlyFragments = Catalog->SoundOnlyFragments;
             V->ClipCatalog->RootMesh = Catalog->RootMesh;
         }
     }
@@ -671,7 +674,6 @@ void FSCImportJob::FState::Begin()
         return;
     }
     Spawned = Vehicle;
-    Vehicle->Manifest = Manifest;
     Vehicle->SessionPath = Session;
     Vehicle->ClipCatalog = NewObject<USCClipCatalog>(Vehicle);
     for (const FString& Warning : ReadWarnings)
@@ -682,6 +684,8 @@ void FSCImportJob::FState::Begin()
     for (const auto& W : ClipWarnings)
         Warn(W.Key, W.Value);
     Vehicle->ClipCatalog->Clips = MoveTemp(ReadClips);
+    if (Options.bImportClips) Vehicle->ClipCatalog->SoundOnlyFragments = MoveTemp(Manifest.SoundOnlyFragments);
+    Vehicle->Manifest = Manifest;
     // Material preparation (describe + texture decode) runs on a worker while meshes are derived and built;
     // textures and MIDs are created on the game thread once it is done, before components are placed.
     MaterialStart = FPlatformTime::Seconds();
@@ -719,8 +723,22 @@ void FSCImportJob::FState::Begin()
                 }));
             });
         }
+    TSet<FString> FragmentEmitterMeshes;
+    for (const FSCClipFragment& F : Vehicle->ClipCatalog->SoundOnlyFragments)
+    {
+        if (F.Sounds.IsEmpty() || F.OptionWeight <= 0) continue;
+        if (F.Owner.IsEmpty()) FragmentEmitterMeshes.Add(Manifest.Root.MeshAsset);
+        for (const FSCSceneInstance& Item : Manifest.Children)
+            if (F.Owner.IsEmpty() ? !Item.ScopeContext.IsEmpty() && F.Contexts.Contains(FName(*Item.ScopeContext))
+                                  : FSCImportedClip::SameOwner(F.Owner, Item.EntityName))
+                FragmentEmitterMeshes.Add(Item.MeshAsset);
+    }
     for (const FString& Path : Manifest.MeshAssets())
-        Slots.AddDefaulted_GetRef().Path = Path;
+    {
+        FMeshSlot& Slot = Slots.AddDefaulted_GetRef();
+        Slot.Path = Path;
+        Slot.bFragmentEmitter = FragmentEmitterMeshes.Contains(Path);
+    }
     Stage = ESCImportStage::Meshes;
     LaunchDerives();
 }
@@ -848,7 +866,8 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
             }
             if (!Binding.Tracks.IsEmpty()) Slot.Bindings.Add(Index, MoveTemp(Binding));
         }
-        Slot.bAnimated = !Slot.Bindings.IsEmpty() || (Options.bRigSkinnedMeshes && !Data.SkinWeights.IsEmpty());
+        // A procedural can attach to this rig's bones even when no animation drives them.
+        Slot.bAnimated = Slot.bFragmentEmitter || !Slot.Bindings.IsEmpty() || (Options.bRigSkinnedMeshes && !Data.SkinWeights.IsEmpty());
         TArray<FTriangleID> Soft;
         TMap<int32, TArray<FTriangleID>> Rigid;
         for (auto T : Data.Description.Triangles().GetElementIDs())

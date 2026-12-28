@@ -1,4 +1,5 @@
 #include "SCPackageReader.h"
+#include "SCAnimImporter.h"
 #include "SCImportMaterials.h"
 #include "SCMeshes.h"
 #include "Cargo/SCCargoRecords.h"
@@ -1088,6 +1089,12 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         const FString Path = String(V->AsObject(), TEXT("sidecar"));
         if (!Path.IsEmpty() && !FSCPackageSource::Normalize(Directory / Path, Clip.Sidecar)) { Warn(Out.ScenePath, TEXT("Unsafe clip sidecar")); continue; }
         Out.Clips.Add(MoveTemp(Clip));
+    }
+    for (const auto& V : ReaderArray(*Root, TEXT("fragments")))
+    {
+        FSCClipFragment Fragment;
+        if (FSCAnimImporter::ReadSoundOnlyFragment(Object(V), Fragment))
+            Out.SoundOnlyFragments.Add(MoveTemp(Fragment));
     }
     const FReaderObject* Controls; const FReaderObject* Glow;
     if (Scene->TryGetObjectField(TEXT("controls"), Controls) && (*Controls)->TryGetObjectField(TEXT("engine_glow"), Glow))
