@@ -7,6 +7,7 @@
 #include "SCLook.h"
 #include "SCPackageSource.h"
 #include "SCVehicle.h"
+#include "SCVehiclePlacementCollision.h"
 #include "SCViewOptions.h"
 #include "SCViewerPawn.h"
 #include "SCViewerSubsystem.h"
@@ -33,7 +34,7 @@ namespace
 constexpr double ImportBudgetSeconds = 0.030;
 // Where an instance is built that finds its own place afterwards: away from everything, because its colliders are there before
 // it is placed, and the origin is inside the loaded ship.
-const FTransform Yard(FVector(2e6, 0, 0));
+const FTransform Yard = SCVehiclePlacementCollision::Stage(FTransform::Identity);
 // The geometry test starts this far above the floor: floor trims, markings and lips are not obstacles.
 constexpr double FloorLiftCm = 50.0;
 // Vertical reach of the floor traces below the reference floor.
@@ -559,7 +560,7 @@ void FSCVehicleInstances::Tick()
     }
     if (Running != INDEX_NONE)
     {
-        StepRunning();
+        if (!Viewer.IsBusy()) StepRunning();
         return;
     }
     if (Viewer.IsBusy()) return;
@@ -630,12 +631,11 @@ void FSCVehicleInstances::Start(FInstance& I)
     }
     FSCImportOptions Options;
     Options.World = World;
-    Options.ActorTransform = I.Info.bAutoPlaced ? Yard : I.Requested;
+    Options.ActorTransform = I.Info.bAutoPlaced ? Yard : SCVehiclePlacementCollision::Stage(I.Requested);
     Options.bPublish = false; // not the world's current import: the viewer's vehicle slot stays the loaded one
     Options.bReplacePrevious = false;
     if (const TSharedPtr<FSCImportedAssets>* Set = AssetSets.Find(I.Key); Set && *Set && ShareAssets() && ISCImporting::Get())
     {
-        // TODO(WP-K1): the assembly is one game-thread step (~5 s for a Hull A); split FSCImportJob's Assemble into budgeted steps.
         I.Info.bShared = true;
         I.Info.State = ESCVehicleInstanceState::Importing;
         Job = ISCImporting::Get()->NewJob(Set->ToSharedRef(), Options);
@@ -716,7 +716,6 @@ void FSCVehicleInstances::StepStreaming(FInstance& I)
     // Runtime-only state the prepared level does not keep (as for the loaded vehicle's): shadows, dirt.
     Actor->RefreshLightShadowPolicy();
     FSCDirt::Push(Actor->GetWorld());
-    if (!I.Info.bAutoPlaced) Actor->SetActorTransform(I.Requested, false, nullptr, ETeleportType::TeleportPhysics);
     // The level was saved resting on the floor (gear deployed, RestOnFloor at prep): one that does not rest (in space) takes
     // its authored pose, as an imported one has.
     if (!I.Info.bAutoPlaced && !I.bRest)
@@ -771,7 +770,7 @@ void FSCVehicleInstances::StepRunning()
         }
         FSCImportOptions Options;
         Options.World = Viewer.GetGameInstance()->GetWorld();
-        Options.ActorTransform = I->Info.bAutoPlaced ? Yard : I->Requested;
+        Options.ActorTransform = I->Info.bAutoPlaced ? Yard : SCVehiclePlacementCollision::Stage(I->Requested);
         Options.bBuildCollision = !Viewer.GetOptions() || Viewer.GetOptions()->bCollision;
         Options.bPublish = false;
         Options.bReplacePrevious = false;
@@ -787,8 +786,7 @@ void FSCVehicleInstances::StepRunning()
         I->Info.State = ESCVehicleInstanceState::Importing;
         return;
     }
-    // Not beside a hangar's import: a place is searched when this one ends, on a floor that has to be there.
-    if (!Job || Viewer.IsBusy() || !Job->Tick(false, ImportBudgetSeconds)) return;
+    if (!Job || !Job->Tick(false, ImportBudgetSeconds)) return;
     const FSCImportTimings T = Job->GetTimings();
     I->ImportSeconds = FPlatformTime::Seconds() - I->Started - I->ExportSeconds;
     if (Job->GetStage() != ESCImportStage::Succeeded)
@@ -799,16 +797,12 @@ void FSCVehicleInstances::StepRunning()
         return;
     }
     ASCVehicle* Actor = Job->GetResult().Vehicle.Get();
-    if (const TSharedPtr<FSCImportedAssets> Set = Job->GetRetainedAssets(); Set && Actor && !AssetSets.Contains(I->Key))
-    {
-        AssetSets.Add(I->Key, Set);
-        SetSessions.Add(I->Key, Actor->SessionPath);
-    }
+    const TSharedPtr<FSCImportedAssets> Assets = Job->GetRetainedAssets();
     UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_IMPORT idx=%d shared=%d import_s=%.2f derive_s=%.2f build_s=%.2f materials_s=%.2f assemble_s=%.2f warnings=%d"),
            I->Info.Id, I->Info.bShared, I->ImportSeconds, T.Derive, T.Build, T.Materials, T.Assemble, Job->GetResult().Warnings.Num());
     Job.Reset();
     Running = INDEX_NONE;
-    Finish(*I, Actor);
+    Finish(*I, Actor, Assets);
 }
 
 void FSCVehicleInstances::Fail(FInstance& I, const FString& Error)
@@ -829,9 +823,8 @@ bool FSCVehicleInstances::Place(FInstance& I, const TArray<const AActor*>& Other
     const bool bFresh = I.Info.State != ESCVehicleInstanceState::Ready;
     if (!I.Info.bAutoPlaced)
     {
-        // TODO(WP-K1): an explicit transform is taken as given: no overlap check against geometry or other vehicles.
-        if (bFresh && I.bRest) USCPlacementLibrary::RestOnFloor(V, I.Requested.GetLocation().Z);
-        return true;
+        OutError = SCVehiclePlacementCollision::PlaceAt(*V, Viewer, I.Requested, I.bRest);
+        return OutError.IsEmpty();
     }
     double EnvelopeSeconds = 0;
     const FBox* Cached = Envelopes.Find(I.Key);
@@ -903,7 +896,7 @@ bool FSCVehicleInstances::Place(FInstance& I, const TArray<const AActor*>& Other
     return true;
 }
 
-void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor)
+void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor, const TSharedPtr<FSCImportedAssets>& Assets)
 {
     if (!Actor)
     {
@@ -911,29 +904,11 @@ void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor)
         return;
     }
     I.Info.Actor = Actor;
-    Viewer.StampPlacementShipId(I.Info.Id, Actor); // WP-N5b: the placement's identity, consumed by its actor
+    const double PlaceStart = FPlatformTime::Seconds();
     // Never drawn before it is placed. (An imported one shows itself from the next frames on: EndAssembly.)
     const bool bHide = !Actor->IsAppearing();
     if (bHide) Actor->SetActorHiddenInGame(true);
-    const double PlaceStart = FPlatformTime::Seconds();
-    FString Error;
-    if (!Place(I, {}, Error))
-    {
-        if (!I.Level.IsValid()) Actor->Destroy(); // a prepared one goes with its level (Fail)
-        I.Info.Actor = nullptr;
-        Fail(I, Error);
-        return;
-    }
-    if (!I.Info.bPrepared) Actor->BuildExploration(); // a prepared level keeps its own (built at prep, actor-relative)
-    if (bHide) Actor->SetActorHiddenInGame(false);
-    PlacedIn = Viewer.GetEnvironment();
-    SCLook::UpdateShortRangeAO(Actor->GetWorld());
-    SCLook::RefreshGlassRefraction(Actor->GetWorld());
-    if (I.Info.bPrepared)
-    {
-        // A streamed copy, placed: its audio, and its collision back, before anyone hears it is ready. Components
-        // registered while it was off may have skipped their bodies (an instanced part creates none then): made now.
-        Actor->StartCookedAudio();
+    auto EnableStreamedCollision = [&] {
         Actor->SetActorEnableCollision(I.bStreamedCollision);
         int32 Remade = 0;
         TArray<UPrimitiveComponent*> Primitives;
@@ -945,6 +920,45 @@ void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor)
                 ++Remade;
             }
         UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_PREPARED idx=%d collision=%d bodies_made=%d"), I.Info.Id, I.bStreamedCollision, Remade);
+    };
+    if (I.Info.bPrepared && !I.Info.bAutoPlaced)
+    {
+        // Make its bodies at the staging position. Placement queries them before moving the actor out of staging.
+        Actor->SetActorTransform(SCVehiclePlacementCollision::Stage(I.Requested), false, nullptr, ETeleportType::TeleportPhysics);
+        EnableStreamedCollision();
+    }
+    // Imported doors take their rest pose during exploration setup. Check that pose at a named position.
+    if (!I.Info.bPrepared && !I.Info.bAutoPlaced) Actor->BuildExploration();
+    FString Error;
+    if (!Place(I, {}, Error))
+    {
+        if (!I.Level.IsValid())
+        {
+            Viewer.ForgetGeometry(Actor);
+            Actor->Destroy();
+            USCViewerSubsystem::CollectLater();
+        }
+        I.Info.Actor = nullptr;
+        Fail(I, Error);
+        return;
+    }
+    if (Assets && !AssetSets.Contains(I.Key))
+    {
+        AssetSets.Add(I.Key, Assets);
+        SetSessions.Add(I.Key, Actor->SessionPath);
+    }
+    Viewer.StampPlacementShipId(I.Info.Id, Actor);
+    if (!I.Info.bPrepared && I.Info.bAutoPlaced) Actor->BuildExploration();
+    if (bHide) Actor->SetActorHiddenInGame(false);
+    PlacedIn = Viewer.GetEnvironment();
+    SCLook::UpdateShortRangeAO(Actor->GetWorld());
+    SCLook::RefreshGlassRefraction(Actor->GetWorld());
+    if (I.Info.bPrepared)
+    {
+        // A streamed copy, placed: its audio, and its collision back, before anyone hears it is ready. Components
+        // registered while it was off may have skipped their bodies (an instanced part creates none then): made now.
+        Actor->StartCookedAudio();
+        if (I.Info.bAutoPlaced) EnableStreamedCollision();
     }
     I.Info.State = ESCVehicleInstanceState::Ready;
     I.Info.Seconds = FPlatformTime::Seconds() - I.Started;

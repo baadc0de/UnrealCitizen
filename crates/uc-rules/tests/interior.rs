@@ -289,8 +289,18 @@ fn the_owner_kind_is_the_resolved_sections() {
     refused(v, &["1 seats; they are vehicle-only"]);
 }
 
-/// Seats resolve uniquely (findings r13-8, r14-2): a seat row naming a `Frame` pose, two rows naming one `Seat` pose,
-/// a `Seat` pose with no row, two `Seat` poses sharing an id — each refused; an exit end beyond 5 m of its seat refused.
+#[test]
+fn the_vehicle_extent_bounds_a_seat_exit() {
+    // A long ground exit still resolves to its exact endpoint inside the vehicle's coordinate domain.
+    let extent = (uc_pack::interior::bounds::VEHICLE_EXTENT_MM * 1_000) as i32;
+    admit(ship_changed(|i, _| i.seats[0].exit_position_um = [8_500_000, -7_000_000, -4_000_000])).unwrap();
+    admit(ship_changed(|i, _| i.seats[0].exit_position_um = [extent, 0, -extent])).unwrap();
+    let mut interior = ship_interior();
+    interior.seats[0].exit_position_um = [extent + 1, 0, 0];
+    refused(ship_sections("ship", ship_pack(), Some(interior)), &["seat (pose 1): exit end", "beyond the section extent"]);
+}
+
+/// Seat rows and poses must resolve uniquely.
 #[test]
 fn seat_rows_and_seat_poses_correspond_one_to_one() {
     refused(ship_changed(|i, _| i.seats[0].pose = 0), &["seat row names pose 0 (ship), a Frame pose, not a Seat"]);
@@ -303,8 +313,6 @@ fn seat_rows_and_seat_poses_correspond_one_to_one() {
         }),
         &["two Seat poses share the id seat/pilot"],
     );
-    refused(ship_changed(|i, _| i.seats[0].exit_position_um = [7_000_001, 0, 0]), &["seat seat/pilot: its exit end is 5000001 µm from the seat on axis 0"]);
-    admit(ship_changed(|i, _| i.seats[0].exit_position_um = [7_000_000, 0, 500_000 - 5_000_000])).unwrap();
     // A non-canonical exit rotation: refused by the codec since review round 3 (Astra finding 11), so by admission too.
     let mut i = ship_interior();
     i.seats[0].exit_rotation = [0, 0, 0, -(1 << 30)];
