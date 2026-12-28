@@ -157,7 +157,8 @@ The live import reveals decals with the vehicle's other scene components.
 Prepared levels save the decal components with constant material instances.
 
 The DBuffer draws Over with the record's depth and receiver-normal angle falloff. The path tracer uses depth
-falloff because the decal callable cannot read the receiving normal. Channels with equal blend weights share a pass. Unreal also applies its screen-size and box-edge fades. WOR-1078 supplies instance opacity 1 and
+falloff because the decal callable cannot read the receiving normal. A lip or back face inside the box can pick up the
+stain in that view, as the diagonal trim below the C2 hose does. Channels with equal blend weights share a pass. Unreal also applies its screen-size and box-edge fades. WOR-1078 supplies instance opacity 1 and
 source order for overlaps. The importer refuses unsupported material permutations and outdoor-only or static-excluding
 receiver filters. A receiver inside the cube is eligible
 when it writes opaque depth and accepts Unreal decals. The package carries no vis-area membership and the interior
