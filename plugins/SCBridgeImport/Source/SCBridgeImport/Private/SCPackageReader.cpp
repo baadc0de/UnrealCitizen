@@ -442,17 +442,23 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
             bool bValidate = false;
             if ((*Sub)->TryGetBoolField(TEXT("validate_exit"), bValidate)) Seat.ValidateExit = bValidate;
         }
+        bool bLookIdle = false;
         for (const auto& Value : ReaderArray(*Data, TEXT("user_fragments")))
         {
             const FReaderObject Fragment = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
             if (!Fragment) continue;
             bool bLook = false;
             Fragment->TryGetBoolField(TEXT("look_layer"), bLook);
-            if (bLook) continue;
+            if (bLook)
+            {
+                bLookIdle |= Name(Fragment, TEXT("state")) == TEXT("Idle");
+                continue;
+            }
             FSCSeatAction Action = BodyAction(Fragment);
             // One without a clip plays nothing; which states may do that is the seat runtime's rule (RouteActions).
             if (!Action.State.IsNone()) Seat.Actions.Add(MoveTemp(Action));
         }
+        Seat.bLookOnlyIdle = bLookIdle && !Seat.Actions.ContainsByPredicate([](const FSCSeatAction& Action) { return Action.State == TEXT("Idle"); });
         Instance.Seat = MoveTemp(Seat);
     }
     if (!Object || !Object->TryGetObjectField(TEXT("seat_access"), Data)) return;

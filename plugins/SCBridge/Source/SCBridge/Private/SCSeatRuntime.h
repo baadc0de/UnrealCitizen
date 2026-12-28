@@ -37,7 +37,7 @@ public:
     /** The persistent id of the seat the character is focused on (0: none). */
     uint64 FocusedSeat(const ASCFirstPersonCharacter& Character) const;
     /** The actions used by this entrance, by state. Select and Deselect may play nothing and end on the next tick.
-     *  Deploy and Retract are only required for routes that use them. */
+     *  Deploy and Retract are only required for routes that use them. A look-only Idle holds the Select body pose. */
     static bool RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEntrance& Entrance, TMap<FName, FSCSeatAction>& Out);
     /** Whether an entrance (or a gateway of it) can be used with the ship as it is. A ship at rest under gravity is landed:
      *  none hovers and none docks yet (WP-F7 brings the landing state). A condition that is not known here does not hold. */

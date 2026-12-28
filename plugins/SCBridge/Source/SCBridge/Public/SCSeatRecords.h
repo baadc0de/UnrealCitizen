@@ -43,6 +43,8 @@ struct FSCSeatDefinition
     UPROPERTY() TOptional<double> MinPitch;
     UPROPERTY() TOptional<double> MaxPitch;
     UPROPERTY() TOptional<bool> ValidateExit;
+    /** The idle fragment drives only the look layer. The seated body holds the end of Select. */
+    UPROPERTY() bool bLookOnlyIdle = false;
     UPROPERTY() TArray<FSCSeatAction> Actions;
 };
 

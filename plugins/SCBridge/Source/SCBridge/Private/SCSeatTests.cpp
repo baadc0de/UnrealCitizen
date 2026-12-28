@@ -1,5 +1,4 @@
-// The seat runtime's choice of a seat's actions for an entrance (WP-P6). The pack writer has the same rule and its own test
-// (crates/scviewer-core/src/interior_data_tests.rs).
+// Seat route admission and collision at the point where walking resumes (WP-P6).
 #include "Misc/AutomationTest.h"
 #include "SCSeatRuntime.h"
 #include "SCFirstPersonCharacter.h"
@@ -66,6 +65,14 @@ bool FSCSeatRouteActionsTest::RunTest(const FString&)
     Entrance.Enter.SkipState = TEXT("Unrecognized");
     TestFalse(TEXT("unknown skip state refuses even a seat with all actions"),
         FSCSeatRuntime::RouteActions(Seat(NAME_None, false), Entrance, Actions));
+
+    Entrance.Enter.SkipState = Entrance.Exit.SkipState = NAME_None;
+    FSCSeatDefinition LookOnly = Seat(TEXT("Idle"), false);
+    LookOnly.bLookOnlyIdle = true;
+    TestTrue(TEXT("an authored look-only Idle can hold Select's body pose"),
+        FSCSeatRuntime::RouteActions(LookOnly, Entrance, Actions) && !Actions.Contains(TEXT("Idle")));
+    LookOnly.Actions.FindByPredicate([](const FSCSeatAction& A) { return A.State == TEXT("Select"); })->Animation = NAME_None;
+    TestFalse(TEXT("a look-only Idle still needs a Select body clip"), FSCSeatRuntime::RouteActions(LookOnly, Entrance, Actions));
     return true;
 }
 

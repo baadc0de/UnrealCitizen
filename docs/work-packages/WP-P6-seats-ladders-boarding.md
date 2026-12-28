@@ -98,6 +98,10 @@ authored opening delays and open animations before traversal in either direction
 behind the player according to the authored close delays and ignore-close flags. Synchronized gateways, one-way
 sequencers and non-`Never` closing dependencies are refused with the entrance, gateway and sequence fields in the log.
 
+When Idle is authored only for the look layer, the viewer holds the final body pose of its Select clip. This applies to
+the Super Hornet Mk II's distinct pilot and co-pilot fragments and to seats sharing the turret control animation set.
+A route still needs a playable seated body pose (a body Idle or, for a look-only Idle, a playable Select).
+
 The ladder exporter follows the player actor's LadderConfig V2 and resolves the unarmed Mannequin fragments.
 A placement can override the type's scalar settings. At runtime, walking toward an authored auto-mount point
 starts the corresponding clip once the body and clips are ready. W and S move up and down after mounting.

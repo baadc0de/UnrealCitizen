@@ -219,10 +219,10 @@ bool FSCSeatRuntime::RouteActions(const FSCSeatDefinition& Seat, const FSCSeatEn
         const FSCSeatAction* Have = Out.Find(Action.State);
         if (!Have || (Have->PlaysNothing() && !Action.PlaysNothing())) Out.Add(Action.State, Action);
     }
-    for (const FName State : {Enter, Select, Idle, Deselect, Exit})
+    for (const FName State : {Enter, Select, Deselect, Exit})
         if (!Out.Contains(State)) return false;
     if ((bDeploy && !Out.Contains(Deploy)) || (bRetract && !Out.Contains(Retract))) return false;
-    return true;
+    return Out.Contains(Idle) || (Seat.bLookOnlyIdle && !Out.FindChecked(Select).PlaysNothing());
 }
 
 TArray<uint64> FSCSeatRuntime::SeatIds() const
@@ -550,7 +550,8 @@ void FSCSeatRuntime::StartAction(EPhase NewPhase, FName State)
     ActionState = State;
     ActionClock = 0.f;
     UE_LOG(LogSCSeat, Display, TEXT("SEAT_STATE name=\"%s\" state=%s action=%s"),
-        *Routes[Active].Entrance.Name, *State.ToString(), *Routes[Active].Actions.FindChecked(State).Animation.ToString());
+        *Routes[Active].Entrance.Name, *(NewPhase == EPhase::Seated ? Idle : State).ToString(),
+        *Routes[Active].Actions.FindChecked(State).Animation.ToString());
 }
 
 bool FSCSeatRuntime::PlayRigs(const FRoute& Route, ASCVehicle& Vehicle, FName Tag, bool bHold)
@@ -940,8 +941,11 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
     // Without a clip (Select or Deselect only) the body keeps its pose and the phase is over.
     const FSCPlayerClip* Clip = Action.PlaysNothing() ? nullptr : Clips.FindChecked(Action.Animation).Get();
     const float Seconds = ActionClock * Action.Speed;
-    const float Sample = !Clip ? 0.f : Action.bLoop ? FMath::Fmod(Seconds, Clip->Duration) : FMath::Min(Seconds, Clip->Duration);
-    const float Blend = Action.BlendIn > 0.f ? FMath::Clamp(ActionClock / Action.BlendIn, 0.f, 1.f) : 1.f;
+    // A look-only Idle has no body clip. Keep the final authored Select pose under the camera.
+    const bool bHoldSelectedPose = Phase == EPhase::Seated && ActionState == Select;
+    const float Sample = !Clip ? 0.f : bHoldSelectedPose ? Clip->Duration :
+        Action.bLoop ? FMath::Fmod(Seconds, Clip->Duration) : FMath::Min(Seconds, Clip->Duration);
+    const float Blend = !bHoldSelectedPose && Action.BlendIn > 0.f ? FMath::Clamp(ActionClock / Action.BlendIn, 0.f, 1.f) : 1.f;
     FTransform Frame = SeatedTransform(Route);
     if (Phase == EPhase::Enter)
     {
@@ -976,7 +980,7 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
         if (bRigsDone) StartAction(EPhase::Select, Select);
         break;
     case EPhase::Select:
-        if (bBodyDone) StartAction(EPhase::Seated, Idle);
+        if (bBodyDone) StartAction(EPhase::Seated, Route.Actions.Contains(Idle) ? Idle : Select);
         break;
     case EPhase::Deselect:
         if (bBodyDone)
