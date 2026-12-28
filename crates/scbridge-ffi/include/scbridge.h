@@ -346,9 +346,8 @@ enum sc_status sc_search_environments(struct sc_handle *h,
 
 /*
  Export a game environment (object container, a path from sc_search_environments) as a decomposed package tar,
- cached like entity packages. Same ownership and failure rules as sc_export_decomposed_mem. Progress is reported
- at the start, before the export and at publication only, and a cancellation requested during the export takes
- effect when the export has finished (minutes for a large environment).
+ cached like entity packages. Same ownership and failure rules as sc_export_decomposed_mem.
+ The progress callback can stop the container walk, interior assembly or package writing before publication.
  */
 enum sc_status sc_export_environment_mem(struct sc_handle *h,
                                          const char *socpak,

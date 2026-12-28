@@ -1,6 +1,8 @@
 //! Cancellation and animation-switch regressions, with optional live archive checks.
 use super::*;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 fn scratch(name: &str) -> tempfile::TempDir {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -73,6 +75,45 @@ fn live_cancelled_exports_publish_nothing_and_session_remains_usable() {
         assert_eq!(fs::read(out.path().join("existing.txt")).unwrap(), b"keep");
         eprintln!("cancelled at {phase}: no new cache entry or output files");
     }
+
+    let hangar = session
+        .search_environments("hangar_xltop_001.socpak", 1)
+        .pop()
+        .expect("XL hangar in the archive");
+    let token = CancelToken::default();
+    let control = token.clone();
+    let start = Instant::now();
+    let timing = Arc::new(Mutex::new((start, Duration::ZERO, 0.0)));
+    let observed = timing.clone();
+    session.set_progress_callback(Some(Arc::new(move |fraction, _| {
+        let mut timing = observed.lock().unwrap();
+        let now = Instant::now();
+        timing.1 = timing.1.max(now - timing.0);
+        assert!(fraction >= timing.2, "{} after {}", fraction, timing.2);
+        timing.0 = now;
+        timing.2 = fraction;
+    })));
+    let cancel_at = start + Duration::from_secs(3);
+    let cancel_worker = std::thread::spawn(move || {
+        std::thread::sleep(cancel_at.saturating_duration_since(Instant::now()));
+        control.cancel();
+        Instant::now()
+    });
+    let error = session
+        .export_environment_decomposed_mem_cached(&hangar, &DecomposedOptions::default(), Some(&token))
+        .unwrap_err();
+    let finished = Instant::now();
+    let requested = cancel_worker.join().unwrap();
+    let latency = finished.saturating_duration_since(requested);
+    let (last, gap, progress) = *timing.lock().unwrap();
+    let longest = gap.max(finished - last);
+    eprintln!("hangar cancelled after {latency:.2?}; longest checkpoint gap {longest:.2?}");
+    assert!(matches!(error.downcast_ref::<Error>(), Some(Error::Cancelled)), "{error}");
+    assert!(progress > 0.05 && progress <= 0.94, "cancelled at {progress}");
+    assert!(latency < Duration::from_secs(5), "hangar cancellation took {latency:.2?}");
+    let after = session.cache_stats().unwrap();
+    assert_eq!((before.entries, before.bytes), (after.entries, after.bytes));
+
     session.set_progress_callback(None);
     let token = CancelToken::default();
     token.cancel();
