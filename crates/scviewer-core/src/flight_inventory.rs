@@ -408,7 +408,7 @@ pub const THRUSTER: RecordType = RecordType {
         e("noFuelThresholdRatio", C, NN, "Single", "ratio"),
         e("thrusterStrengthSmoothing", C, NN, "Single", "s (inferred)"),
         e("fuelBurnRatePer10KNewton", C, NN, "Single", "as authored (unit not established)"),
-        e("fuelBurnRatePer10KNewtonRN", Container, "SStandardResourceUnit", "*SBaseResourceUnit", "a polymorphic member"),
+        e("fuelBurnRatePer10KNewtonRN", Container, "SStandardResourceUnit", "*SBaseResourceUnit", "the writer converts SMicroResourceUnit before checking this layout"),
         e("fuelBurnRatePer10KNewtonRN.standardResourceUnits", C, NN, "Single", "standard resource units per 10 kN"),
         e("onlyActiveInVTOL", C, FLAG, "Boolean", "—"),
         e("shipIntegrityLossModifierCurve", C, CURVE, "BezierCurve", "as authored"),
@@ -428,9 +428,7 @@ pub const THRUSTER: RecordType = RecordType {
         e("gimbal.yawAxis.accel", C, NN, "Single", "deg/s²"),
         e("gimbal.yawAxis.jointName", X, "—", "String", "a geometry joint name; the pack has no joints"),
         e("gimbal.yawAxis.animation", X, "—", "String", "an animation name (presentation)"),
-        // Settled in PR 2 from the record schema (LIVE 4.10.201.48085): an array of ThrusterGimbalState, whose
-        // members (`interactionState` ~SInteractionState, `gimbalParams` ThrusterGimbal) are not walked.
-        e("gimbalInteractionStateOverrides", Z, "—", "[ThrusterGimbalState]", "empty (all three ships' thrusters); not walked"),
+        e("gimbalInteractionStateOverrides", X, "—", "[ThrusterGimbalState]", "each override is keyed to a vehicle interaction state, outside the reference flight model"),
         e("thrusterAnimDriver", X, "—", "enum EThrusterAnimDriver", "presentation"),
         e("nozzleAnimation", X, "—", "String", "presentation"),
         e("automateBackwashSize", X, "—", "Boolean", "the exhaust's effect on the surroundings"),

@@ -108,9 +108,71 @@ fn a_lift_with_its_doors_and_call_source_and_a_free_doors_sensor() {
 }
 
 #[test]
+fn an_inert_authored_gate_or_landing_door_is_not_a_lift_binding() {
+    let mut f = fixture(&["G"], "H");
+    // Their rigs play an unrelated fragment, with no playable door interaction.
+    for index in [1, 2] {
+        f.scene["interiors"][0]["placements"][index]["mesh_asset"] = "floor.glb".into();
+    }
+    let mut incidental = Mini::new();
+    incidental.clip("trim_idle", "trim.cgf", "Decoration", "Idle", 30, "floor");
+    f.files.extend(incidental.files);
+    f.scene["root_entity"]["animations"].as_array_mut().unwrap().extend(incidental.animations);
+
+    let (lifts, _, report) = parts(&f).unwrap();
+    let lift = &lifts[0];
+    assert!(lift.gates.is_empty(), "{report:#?}");
+    assert!(lift.stops[1].landing_doors.is_empty(), "{report:#?}");
+    assert_eq!(lift.carriage.len(), 2, "carriage and inert gate collision still ride together");
+    assert_eq!(lift.sources[0].verbs, vec![DoorVerb { aperture: lift.gateways[0].aperture, verb: 1 }]);
+}
+
+#[test]
+fn a_meshless_shaft_door_routes_lift_calls_and_arrivals_to_the_hull_door() {
+    let mut f = fixture(&["G"], "H");
+    let mut hatch = f.scene["interiors"][0]["placements"].as_array_mut().unwrap().remove(3);
+    hatch["parent_entity_name"] = "ship".into();
+    hatch["port_path"] = json!(["shaft_port"]);
+    f.scene["children"].as_array_mut().unwrap().push(hatch);
+    f.scene["interiors"][0]["entities"].as_array_mut().unwrap().push(json!({
+        "entity_id": "H", "kind": "door", "item_port_links": [
+            { "source_slot": "OpenTrigger", "target_port": "SHAFT_PORT", "target_slot": "Open" },
+            { "source_slot": "CloseTrigger", "target_port": "SHAFT_PORT", "target_slot": "Close" }
+        ]
+    }));
+    let (pack, model) = crate::sim_pack::model_from_files(&f.scene, |p| Ok(&f.files[p]), true).unwrap();
+    let mut report = vec![];
+    let mut parts = Parts::new(&model, &f.scene, &pack, true, &mut report).unwrap();
+    parts.lifts().unwrap();
+
+    let lift = &parts.lifts[0];
+    assert_eq!(lift.gateways.len(), 1);
+    let gateway = &lift.gateways[0];
+    assert_eq!(pack.apertures[gateway.aperture as usize].id, "child/0:H");
+    assert_eq!(gateway.arrived, 0b10);
+    assert_eq!(lift.sources[0].verbs, vec![DoorVerb { aperture: gateway.aperture, verb: 1 }]);
+}
+
+#[test]
 fn a_carriage_owned_sensor_opening_a_free_door_is_refused_by_name() {
     let e = parts(&fixture(&["G", "S"], "H")).unwrap_err().to_string();
     assert!(e.contains("sensor S") && e.contains("rides lift L") && e.contains("finding r22-5"), "{e}");
+}
+
+#[test]
+fn a_lift_press_can_request_the_same_stop_through_two_endpoints() {
+    let mut f = fixture(&["G"], "H");
+    let links = f.scene.pointer_mut("/interiors/0/entities/0/interaction_links").unwrap().as_array_mut().unwrap();
+    links.push(json!({ "source_slot": "Press", "target_entity_id": "N0", "target_slot": "AscentRequest" }));
+
+    let (lifts, _, _) = parts(&f).unwrap();
+    assert_eq!(lifts[0].sources.len(), 1);
+    assert_eq!(lifts[0].sources[0].stop, 0);
+    assert_eq!(lifts[0].sources[0].verbs, vec![DoorVerb { aperture: lifts[0].gateways[0].aperture, verb: 1 }]);
+
+    f.scene["interiors"][0]["entities"][0]["interaction_links"][2]["target_entity_id"] = "N1".into();
+    let err = format!("{:#}", parts(&f).unwrap_err());
+    assert!(err.contains("requests stops") && err.contains("a call source requests one"), "{err}");
 }
 
 #[test]
@@ -218,6 +280,30 @@ fn a_sensor_opens_a_door_without_a_record() {
     assert_eq!(sensors[0].apertures.len(), 1);
 }
 
+#[test]
+fn an_equivalent_reversible_door_fragment_uses_the_same_aperture() {
+    for frames in [30, 31] {
+        let mut m = Mini::new();
+        m.clip("item_open", "rack", "Item", "Open", 30, "deck");
+        m.clip("hull_open", "ship", "Panel", "Open", frames, "deck");
+        m.clip("hull_close", "ship", "Panel", "Close", 30, "deck");
+        m.children.push(json!({ "entity_name": "rack", "parent_entity_name": "ship", "port_path": ["rack"], "mesh_asset": "box.glb",
+            "door": { "transition_tag": "Open", "animation_speed": 1.0, "is_opened": false, "is_locked": false } }));
+        let built = m.parts(|p| {
+            let item = p.model.interactions.iter().find(|i| i.fragment == "Item").unwrap();
+            let panel = p.model.interactions.iter().find(|i| i.fragment == "Panel").unwrap();
+            assert!(p.model.door_unit(item).is_some());
+            assert_eq!(p.model.door_unit(item), p.model.door_unit(panel));
+            Ok(())
+        });
+        if frames == 30 {
+            built.unwrap();
+        } else {
+            assert!(format!("{:#}", built.unwrap_err()).contains("has no aperture row"));
+        }
+    }
+}
+
 /// A source door `src` whose item-port links name `targets`, a door `hatch` at the nested port `bay/hatch`, and (with
 /// `rack`) a rig at port `rack` that two root doors qualify on.
 fn links_scene(targets: &[(&str, &str, &str)], rack: bool) -> Mini {
@@ -301,17 +387,58 @@ fn the_synthetic_seat() {
     let s = &seats[0];
     assert_eq!((s.enter_ticks, s.retract_ticks, s.select_ticks, s.deselect_ticks, s.deploy_ticks, s.exit_ticks), (60, 60, 15, 30, 90, 45), "{report:#?}");
     assert!(s.exit_position_um.iter().any(|v| v.abs() == 400), "{:?}", s.exit_position_um);
-    // Astra finding 8: a route without Idle (or Retract, or Deploy) is no route in the runtime: refused by name.
+    // Astra finding 8: The runtime drops a route without Idle, Retract or Deploy.
     for missing in ["Idle", "Retract", "Deploy"] {
         let states: Vec<&str> = SEVEN.iter().copied().filter(|s| *s != missing).collect();
         let (m, player) = seat_scene(&states, true);
-        let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
-        assert!(e.contains(&format!("no {missing} action")), "{e}");
+        let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+        assert_eq!(seats, 0);
+        assert!(report.iter().any(|line| line.contains(&format!("no {missing} action"))), "{report:?}");
     }
-    // An animated seat rig whose Deploy no clip plays: the runtime stops the route; refused by name.
-    let (m, player) = seat_scene(&SEVEN, false);
-    let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
-    assert!(e.contains("Deploy"), "{e}");
+}
+
+#[test]
+fn an_animated_seat_without_a_rig_option_is_omitted() {
+    for (authored, missing) in [("Retract", "Deploy"), ("Deploy", "Retract")] {
+        let (mut m, player) = seat_scene(&SEVEN, false);
+        m.animations.clear();
+        m.clip("seat_state", "seat", "SeatState", authored, 30, "base");
+
+        let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+        assert_eq!(seats, 0);
+        assert!(report.iter().any(|line| line.contains(&format!("no SeatState option plays {missing}"))), "{report:?}");
+    }
+}
+
+#[test]
+fn omitting_a_seat_preserves_other_poses_and_renumbers_seat_rows() {
+    let (mut m, player) = seat_scene(&SEVEN, true);
+    let mut second = m.children[0].clone();
+    second["entity_name"] = "second".into();
+    second["port_path"] = json!(["second"]);
+    m.children.push(second);
+
+    let mut entrance = m.children[1]["seat_access"]["entrances"][0].clone();
+    entrance["seat_port_path"] = json!(["second"]);
+    m.children[1]["seat_access"]["entrances"].as_array_mut().unwrap().push(entrance);
+    m.children[0]["seat"]["user_fragments"].as_array_mut().unwrap().retain(|f| f["state"] != "Idle");
+
+    let scene = m.scene();
+    let (mut pack, model) = crate::sim_pack::model_from_files(&scene, |p| Ok(&m.files[p]), true).unwrap();
+    let mut report = vec![];
+    let mut parts = Parts::new(&model, &scene, &pack, true, &mut report).unwrap();
+    let omitted = parts.seats(&player).unwrap();
+    assert_eq!(omitted, ["seat child/0:seat/att: omitted (no Idle action with a positive speed)"]);
+    let mut rows = parts.seats;
+    assert_eq!(rows.len(), 1);
+    let before = rows[0].pose as usize;
+    assert_eq!(pack.poses[before].id, "child/2:second/att");
+    assert_eq!(pack.poses[before - 1].id, "child/0:seat/att");
+    let mut kept = pack.poses.clone();
+    kept.remove(before - 1);
+    retain_usable_seat_poses(&mut pack, &mut rows);
+    assert_eq!(pack.poses, kept);
+    assert_eq!(rows[0].pose as usize, before - 1);
 }
 
 #[test]
@@ -325,25 +452,115 @@ fn a_seat_action_that_plays_nothing_takes_one_tick() {
                 f["layers"] = layers.clone();
             }
         }
-        m.parts(|p| p.seats(&player).map(|_| p.seats.clone())).map(|(seats, _)| seats[0].clone())
+        m.parts(|p| p.seats(&player).map(|_| p.seats.first().cloned()))
     };
     for nothing in [json!([]), json!([{ "layer": 0, "animation": "", "speed": 1.0 }]), json!([{ "layer": 1, "animation": "exit", "speed": 1.0 }])] {
-        let s = edit("Select", nothing.clone()).unwrap();
+        let s = edit("Select", nothing.clone()).unwrap().0.unwrap();
         assert_eq!((s.enter_ticks, s.retract_ticks, s.select_ticks, s.deselect_ticks, s.deploy_ticks, s.exit_ticks), (60, 60, 1, 30, 90, 45), "{nothing}");
-        assert_eq!(edit("Deselect", nothing.clone()).unwrap().deselect_ticks, 1, "{nothing}");
-        // The others carry the body or hold its pose: refused.
+        assert_eq!(edit("Deselect", nothing.clone()).unwrap().0.unwrap().deselect_ticks, 1, "{nothing}");
+        // The others carry the body or hold its pose.
         for state in ["Enter", "Retract", "Idle", "Deploy", "Exit"] {
-            let e = format!("{:#}", edit(state, nothing.clone()).unwrap_err());
-            assert!(e.contains(&format!("no {state} action")), "{nothing}: {e}");
+            let (seat, report) = edit(state, nothing.clone()).unwrap();
+            assert!(seat.is_none());
+            assert!(report.iter().any(|line| line.contains(&format!("no {state} action"))), "{nothing}: {report:?}");
         }
     }
     // A clip that does not run is not an action that plays nothing, and no fragment at all is no action.
-    let e = format!("{:#}", edit("Select", json!([{ "layer": 0, "animation": "select", "speed": 0.0 }])).unwrap_err());
-    assert!(e.contains("no Select action"), "{e}");
+    let (seat, report) = edit("Select", json!([{ "layer": 0, "animation": "select", "speed": 0.0 }])).unwrap();
+    assert!(seat.is_none());
+    assert!(report.iter().any(|line| line.contains("no Select action")), "{report:?}");
     let states: Vec<&str> = SEVEN.iter().copied().filter(|s| *s != "Select").collect();
     let (m, player) = seat_scene(&states, true);
-    let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
-    assert!(e.contains("no Select action"), "{e}");
+    let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+    assert_eq!(seats, 0);
+    assert!(report.iter().any(|line| line.contains("no Select action")), "{report:?}");
+}
+
+#[test]
+fn skip_both_keeps_the_body_route_without_rig_actions_or_clips() {
+    let (mut m, player) = seat_scene(&["Enter", "Select", "Idle", "Deselect", "Exit"], false);
+    let entrance = &mut m.children[1]["seat_access"]["entrances"][0];
+    entrance["enter"]["skip_state"] = "SkipBoth".into();
+    entrance["exit"]["skip_state"] = "skipboth".into();
+    let (rows, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.clone())).unwrap();
+    let s = &rows[0];
+    assert_eq!((s.enter_ticks, s.retract_ticks, s.select_ticks, s.deselect_ticks, s.deploy_ticks, s.exit_ticks), (60, 0, 15, 30, 0, 45), "{report:#?}");
+}
+
+#[test]
+fn the_two_transitions_skip_their_rig_phases_independently() {
+    let states = ["Enter", "Select", "Idle", "Deselect", "Exit"];
+    for (enter, exit, expected) in [("SkipBoth", "SkipDeploy", (60, 0)), ("SkipRetract", "SkipBoth", (0, 90))] {
+        let (mut m, player) = seat_scene(&states, true);
+        let entrance = &mut m.children[1]["seat_access"]["entrances"][0];
+        entrance["enter"]["skip_state"] = enter.into();
+        entrance["exit"]["skip_state"] = exit.into();
+        let (rows, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.clone())).unwrap();
+        assert_eq!(rows.len(), 1, "{report:#?}");
+        assert_eq!((rows[0].retract_ticks, rows[0].deploy_ticks), expected, "{enter}/{exit}");
+    }
+}
+
+#[test]
+fn a_turret_station_can_supply_a_crew_seat() {
+    let (mut m, player) = seat_scene(&SEVEN, true);
+    m.children[0]["seat"].as_object_mut().unwrap().remove("can_drive");
+    for kind in ["TurretBase", "UtilityTurret", "Unknown"] {
+        m.children[0]["item_type"] = kind.into();
+        let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+        assert_eq!(seats, usize::from(kind != "Unknown"), "{kind}: {report:?}");
+    }
+}
+
+#[test]
+fn an_unplayable_entrance_does_not_hide_the_next_route() {
+    let (mut m, player) = seat_scene(&SEVEN, true);
+    let access = &mut m.children[1]["seat_access"];
+    let mut broken = access["entrances"][0].clone();
+    broken["enter"]["fragment_tags"] = "other_side".into();
+    access["entrances"].as_array_mut().unwrap().insert(0, broken);
+    let (rows, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+    assert_eq!(rows, 1, "{report:#?}");
+    assert!(report.iter().any(|line| line.contains("entrance front enter")), "{report:#?}");
+}
+
+#[test]
+fn a_look_only_idle_needs_a_playable_select_to_hold() {
+    let (mut m, player) = seat_scene(&SEVEN, true);
+    let fragments = m.children[0]["seat"]["user_fragments"].as_array_mut().unwrap();
+    fragments.iter_mut().find(|f| f["state"] == "Idle").unwrap()["look_layer"] = true.into();
+    let (rows, _) = m.parts(|p| p.seats(&player).map(|_| p.seats.clone())).unwrap();
+    assert_eq!(rows[0].select_ticks, 15);
+
+    let fragments = m.children[0]["seat"]["user_fragments"].as_array_mut().unwrap();
+    fragments.iter_mut().find(|f| f["state"] == "Select").unwrap()["layers"] = json!([]);
+    let (rows, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+    assert_eq!(rows, 0);
+    assert!(report.iter().any(|line| line.contains("Idle")), "{report:?}");
+}
+
+#[test]
+fn an_opening_dependency_keeps_the_gateway_route() {
+    for dependency in ["Never", "Enter", "Exit", "Always", "Unknown"] {
+        let (mut m, player) = seat_scene(&SEVEN, true);
+        m.clip("canopy_open", "ship", "Canopy", "Open", 15, "deck");
+        m.clip("canopy_close", "ship", "Canopy", "Close", 30, "deck");
+        let access = &mut m.children[1]["seat_access"];
+        access["gateways"] = json!([{ "name": "Canopy", "open": { "fragment_tags": "Open" },
+            "close": { "fragment_tags": "Close" } }]);
+        access["entrances"][0]["linked_gateways"] = json!([{ "gateway": "canopy",
+            "open": { "dependency": dependency, "enter_delay": 0.25 }, "close": { "dependency": "Never" } }]);
+        let (rows, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+        assert_eq!(rows, usize::from(dependency != "Unknown"), "{dependency}: {report:?}");
+    }
+    let (mut m, player) = seat_scene(&SEVEN, true);
+    let access = &mut m.children[1]["seat_access"];
+    access["gateways"] = json!([{ "name": "Canopy", "open": { "fragment_tags": "Open" },
+        "close": { "fragment_tags": "Close" } }]);
+    access["entrances"][0]["linked_gateways"] = json!([{ "gateway": "Canopy",
+        "open": { "dependency": "Never" }, "close": { "dependency": "Never" } }]);
+    let (rows, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+    assert_eq!(rows, 0, "a definition without a door cannot open: {report:?}");
 }
 
 // ---- Review round 4 (Astra) ----
@@ -353,7 +570,7 @@ fn a_seat_route_needs_an_entrance_and_actions_the_runtime_keeps() {
     // Astra finding 7: `FSCSeatRuntime::Setup` (`SCSeatRuntime.cpp:63`) skips an entrance without an exit interaction (or
     // an enter one, an unsupported gateway sequence, a skip state it cannot play, an attachment other than the seat's), and
     // `RouteActions` a seat whose Enter, Retract, Idle, Deploy or Exit plays nothing. The positive fixture is a usable
-    // route; each of these is refused by name.
+    // route; each incomplete route is omitted and reported by name.
     let (m, player) = seat_scene(&SEVEN, true);
     assert_eq!(m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap().0, 1);
     // The data writes no skip state as `None`, the `FName` none (the Golem's pilot entrance): still a route.
@@ -366,7 +583,7 @@ fn a_seat_route_needs_an_entrance_and_actions_the_runtime_keeps() {
     let edits: [(Edit, &str); 5] = [
         (|m| drop(m.children[1]["seat_access"]["entrances"][0]["exit"].as_object_mut().unwrap().remove("interaction")), "no seat access entrance"),
         (|m| m.children[1]["seat_access"]["entrances"][0]["enter"]["interaction"] = "".into(), "no seat access entrance"),
-        (|m| m.children[1]["seat_access"]["entrances"][0]["exit"]["skip_state"] = "SkipDeploy".into(), "no seat access entrance"),
+        (|m| m.children[1]["seat_access"]["entrances"][0]["exit"]["skip_state"] = "Unknown".into(), "no seat access entrance"),
         (|m| m.children[1]["seat_access"]["entrances"][0]["enter"]["attachment"] = json!({ "bone": "elsewhere" }), "no seat access entrance"),
         (
             |m| {
@@ -382,14 +599,16 @@ fn a_seat_route_needs_an_entrance_and_actions_the_runtime_keeps() {
     for (edit, want) in edits {
         let (mut m, player) = seat_scene(&SEVEN, true);
         edit(&mut m);
-        let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
-        assert!(e.contains(want), "{want}: {e}");
+        let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+        assert_eq!(seats, 0);
+        assert!(report.iter().any(|line| line.contains(want)), "{want}: {report:?}");
     }
     // An unsupported gateway sequence: a linked gateway the access does not define.
     let (mut m, player) = seat_scene(&SEVEN, true);
     m.children[1]["seat_access"]["entrances"][0]["linked_gateways"] = json!([{ "gateway": "missing" }]);
-    let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
-    assert!(e.contains("no seat access entrance"), "{e}");
+    let (seats, report) = m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap();
+    assert_eq!(seats, 0);
+    assert!(report.iter().any(|line| line.contains("no seat access entrance")), "{report:?}");
 }
 
 #[test]

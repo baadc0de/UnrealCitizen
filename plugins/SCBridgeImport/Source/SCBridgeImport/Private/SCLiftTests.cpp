@@ -1,4 +1,4 @@
-// SCBridge.Lift.* (WP-P5): the C2 Hercules lift's motion profile under the constant-acceleration reading, its request queue
+// SCBridge.Lift.* (WP-P5): the C2 Hercules and Reclaimer lift profiles, its request queue
 // and door handshake against stub doors, the stop order read from a package, and the link dispatcher on the C2's links.
 // SCBridge.FloorPanel.* (WP-P5 floor panel): the options from the panel's links and the stops, the layout, the aim (a ray
 // on the face -> UV -> row; nothing off the face), E dispatching the option's request, the view and the colour roles.
@@ -102,13 +102,17 @@ void Run(FSCLift& Lift, double Seconds, double Step = 1.0 / 60)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLiftProfileTest, "SCBridge.Lift.Profile", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCLiftProfileTest::RunTest(const FString&)
 {
-    // The brief's figures under the reading a = MaxSpeed^2 / (2 EasingDistance) = 1.201 m/s^2.
-    struct FLeg { double Distance, Seconds, Peak; };
-    for (const FLeg& L : {FLeg{7.375, 4.956, 2.976}, FLeg{6.775, 4.750, 2.853}, FLeg{14.15, 6.957, 3.5}})
+    // LIVE 4.10.2 records. Stop positions rounded to the pack's millimetres.
+    struct FLeg { double Distance, Easing, Seconds, First, Last, AfterOneSecond; int64 Ticks; };
+    for (const FLeg& L : {FLeg{7.375, 5.1, 10.327629387, 7.375, 7.375, 0.105143196853, 620},
+                         FLeg{6.775, 5.1, 10.126117751, 6.775, 6.775, 0.096652331718, 608},
+                         FLeg{14.15, 5.1, 12.735412624, 6.775, 7.375, 0.096652331718, 765},
+                         FLeg{13.258, 5.0, 10.651450388, 13.258, 13.258, 0.189190890243, 640}})
     {
-        const FSCLiftProfile P = FSCLiftProfile::Make(L.Distance, C2MaxSpeed, C2Easing);
-        TestNearlyEqual(*FString::Printf(TEXT("%.3f m leg time"), L.Distance), P.Duration(), L.Seconds, 0.005);
-        TestNearlyEqual(*FString::Printf(TEXT("%.3f m peak"), L.Distance), P.PeakSpeed, L.Peak, 0.005);
+        const FSCLiftProfile P = FSCLiftProfile::Make(L.Distance, C2MaxSpeed, L.Easing, L.First, L.Last);
+        TestNearlyEqual(TEXT("position after one second"), P.PositionAt(1), L.AfterOneSecond, 1e-9);
+        TestNearlyEqual(*FString::Printf(TEXT("%.3f m leg time"), L.Distance), P.Duration(), L.Seconds, 1e-8);
+        TestEqual(TEXT("arrival tick at 60 Hz"), FMath::CeilToInt(P.Duration() * 60), L.Ticks);
         double Last = -1;
         bool bMonotonic = true, bBounded = true;
         for (double T = 0; T <= P.Duration() + 1e-9; T += 0.01)
@@ -120,12 +124,47 @@ bool FSCLiftProfileTest::RunTest(const FString&)
         }
         TestTrue(TEXT("monotonic s"), bMonotonic);
         TestTrue(TEXT("v <= MaxSpeed"), bBounded);
-        TestNearlyEqual(TEXT("ends at the stop"), P.PositionAt(P.Duration()), L.Distance, 1e-6);
+        TestEqual(TEXT("ends exactly at the stop"), P.PositionAt(P.Duration()), L.Distance);
         TestEqual(TEXT("ramps up first"), P.PhaseAt(0.1), ESCLiftSpeedPhase::RampUp);
         TestEqual(TEXT("ramps down last"), P.PhaseAt(P.Duration() - 0.1), ESCLiftSpeedPhase::RampDown);
     }
-    TestEqual(TEXT("a triangle never cruises"), FSCLiftProfile::Make(7.375, C2MaxSpeed, C2Easing).PhaseAt(2.6), ESCLiftSpeedPhase::RampDown);
-    TestEqual(TEXT("the long leg cruises"), FSCLiftProfile::Make(14.15, C2MaxSpeed, C2Easing).PhaseAt(3.4), ESCLiftSpeedPhase::FullSpeed);
+    const FSCLiftProfile Short = FSCLiftProfile::Make(7.375, C2MaxSpeed, C2Easing);
+    TestEqual(TEXT("overlapping ramps switch to braking"), Short.PhaseAt(5.75), ESCLiftSpeedPhase::RampDown);
+    const FSCLiftProfile Long = FSCLiftProfile::Make(14.15, C2MaxSpeed, C2Easing, 6.775, 7.375);
+    TestEqual(TEXT("the long leg cruises past the middle node"), Long.PhaseAt(6.35), ESCLiftSpeedPhase::FullSpeed);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLiftReturnCallTest, "SCBridge.Lift.ReturnCall", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLiftReturnCallTest::RunTest(const FString&)
+{
+    FSCSceneManifest M;
+    if (!ReadC2(*this, M)) return false;
+    const FSCLiftRecord& Record = M.Interiors[0].Lifts[0];
+    const auto StopLocal = [](const FVector& P) { return StopCm(P); };
+    FSCLift Lift, Control;
+    Lift.Init(Record, StopLocal);
+    Control.Init(Record, StopLocal);
+    Lift.RequestStop(2, TEXT("panel"), NAME_None);
+    Control.RequestStop(2, TEXT("panel"), NAME_None);
+    Run(Lift, 2);
+    Run(Control, 2);
+    TestEqual(TEXT("outbound leg in progress"), Lift.State, ESCLiftState::Moving);
+    const double AtCall = Lift.S;
+    TestTrue(TEXT("call back to the hold queues"), Lift.RequestStop(1, TEXT("panel"), NAME_None));
+    TestEqual(TEXT("the call leaves the carriage where it is"), Lift.S, AtCall);
+    bool bSameLeg = true;
+    for (int32 I = 0; I < 620 && Lift.CurrentStop != 2; ++I)
+    {
+        Lift.Tick(1.0 / 60);
+        Control.Tick(1.0 / 60);
+        bSameLeg &= Lift.S == Control.S;
+    }
+    TestTrue(TEXT("the carriage completes its outbound leg on the same curve"), bSameLeg);
+    TestEqual(TEXT("arrives exactly at the top"), Lift.S, Lift.Stops[2].S);
+    for (int32 I = 0; I < 620 && Lift.State != ESCLiftState::Moving; ++I) Lift.Tick(1.0 / 60);
+    TestEqual(TEXT("return leg goes back to the hold"), Lift.TargetStop, 1);
+    TestEqual(TEXT("return leg starts at the top"), Lift.S, Lift.Stops[2].S);
     return true;
 }
 
@@ -201,7 +240,7 @@ bool FSCLiftQueueTest::RunTest(const FString&)
         TestTrue(TEXT("then opens at the top"), Doors.Log[2].EndsWith(TEXT("gate open")) && Doors.Log[3].EndsWith(TEXT("top open")));
     }
     TestTrue(TEXT("doors close after the queue wait"), Closed - Pressed >= 5.0 + 80.0 / 30 - 0.05);
-    TestNearlyEqual(TEXT("leg time (7.375 m)"), Arrived - Departed, 4.956, 0.05);
+    TestNearlyEqual(TEXT("leg time (7.375 m)"), Arrived - Departed, 620.0 / 60, 1e-8);
     TestTrue(TEXT("Arrived at 2 is emitted"), Emitted.Contains(TEXT("platform:Arrived at 2")));
     TestNearlyEqual(TEXT("carriage at the top"), Lift.ZAt(Lift.S), -50.0, 0.01);
 
@@ -363,7 +402,7 @@ bool FSCLiftGroundStopTest::RunTest(const FString&)
     TestNearlyEqual(TEXT("hold height"), Lift.ZAt(Lift.S), -787.5, 0.01);
     TestNearlyEqual(TEXT("up from the surface: the shortened distance"), Up, FSCLiftProfile::Make(HoldS - Surface, C2MaxSpeed, C2Easing).Duration(), 0.04);
     const double Top = Ride(2);
-    TestNearlyEqual(TEXT("hold -> top unchanged"), Top, 4.956, 0.04);
+    TestNearlyEqual(TEXT("hold -> top uses the authored leg"), Top, 620.0 / 60, 1e-8);
     TestNearlyEqual(TEXT("top height"), Lift.ZAt(Lift.S), -50.0, 0.01);
     return true;
 }

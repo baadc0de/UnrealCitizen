@@ -502,7 +502,7 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                 if (bRefused) UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_DOOR_REFUSED door=%d: the registrar's state is unavailable"), DoorIndex);
                 bHandled = bRefused ? false
                     : bFenced    ? FencedDoorPlay(DoorIndex, bOpen, NAME_None, false, Target->DoorSpeed, {}, Fence)
-                                 : IsRigOpen(Rig) == bOpen || PlayDoorRig(Rig, bOpen, Target->DoorSpeed);
+                                 : (IsDoorStateKnown(DoorIndex) && IsDoorOpen(DoorIndex) == bOpen) || PlayDoorRig(Rig, bOpen, Target->DoorSpeed);
             }
         }
         UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_DELIVER source=%s slot=\"%s\" target=%s (%s) target_slot=\"%s\" kind=%s handled=%d depth=%d"),
@@ -531,7 +531,7 @@ bool ASCVehicle::IsRigOpen(const USCRigComponent* Rig) const
 }
 bool ASCVehicle::IsRigPlaying(const USCRigComponent* Rig) const
 {
-    return Rig && Playback.ContainsByPredicate([&](const FSCClipPlayback& P) { return P.TargetRig.Get() == Rig; });
+    return Rig && Playback.ContainsByPredicate([&](const FSCClipPlayback& P) { return !P.bPaused && P.TargetRig.Get() == Rig; });
 }
 const ASCVehicle::FLiftPanel* ASCVehicle::FindLiftPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore) const
 {
@@ -590,9 +590,9 @@ int32 ASCVehicle::RedeliverDoorLinks(int32 Interior, const FString& SourceEntity
         bool bOpen = false, bToggle = false;
         if (!Target || !Target->DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(D.TargetSlot, bOpen, bToggle) || !bOpen) continue;
         USCRigComponent* Rig = Target->DoorRig.Get();
-        if (IsRigOpen(Rig) || IsRigPlaying(Rig)) continue;
-        ++LiftDoorRedeliveries;
         const int32 DoorIndex = DoorForRig(Rig);
+        if ((IsDoorStateKnown(DoorIndex) && IsDoorOpen(DoorIndex)) || IsDoorPlaying(DoorIndex, /*bOnceOnly=*/true)) continue;
+        ++LiftDoorRedeliveries;
         const bool bFenced = bShared && bOperator && DoorIndex != INDEX_NONE && !IsLiftDriven(Rig);
         TGuardValue<int32> Emitting(EmittingLift, LiftIndex); // the lift's own consequence (dropped with its control)
         if (bFenced ? FencedDoorPlay(DoorIndex, true, NAME_None, false, Target->DoorSpeed) : PlayDoorRig(Rig, true, Target->DoorSpeed))
@@ -652,8 +652,9 @@ FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To
         if (!Rig || Seen.Contains(Rig) || IsLiftDriven(Rig) || LiftCarrying(Rig) == LiftIndex) continue;
         Seen.Add(Rig);
         const int32 Door = DoorForRig(Rig);
-        const bool bMoving = IsRigPlaying(Rig) || IsDoorGrantPending(Door);
-        if (!bMoving && IsRigOpen(Rig)) continue;
+        // A preview loop cannot clear the path by itself. A one-shot or a pending open can still finish.
+        const bool bMoving = IsDoorPlaying(Door, /*bOnceOnly=*/true) || IsDoorGrantPending(Door);
+        if (!bMoving && IsDoorStateKnown(Door) && IsDoorOpen(Door)) continue;
         const FVector Origin = Frame.InverseTransformPosition(Rig->GetComponentLocation());
         if (!(Path.IsInside(Origin) && !Here.IsInside(Origin)) && !(Meets(Rig, PathMiddle) && !Meets(Rig, HereMiddle))) continue;
         // Moving, or its fenced open still waiting for the grant (WP-N5b: the gateway's open is a door write): waited for.
@@ -858,9 +859,16 @@ void SCVehicleLifts::BindLift(ASCVehicle* V, FSCLift& Lift)
     TWeakObjectPtr<ASCVehicle> Weak = V;
     Lift.Host.PlayDoor = [Weak](USCRigComponent* Rig, bool bOpen, float Speed) { return Weak.IsValid() && Weak->PlayDoorRig(Rig, bOpen, Speed); };
     Lift.Host.IsDoorOpen = [Weak](const USCRigComponent* Rig) { return Weak.IsValid() && Weak->IsRigOpen(Rig); };
-    // A door whose fenced write is still waiting for its grant counts as moving (WP-N5b): the lift waits for it.
+    Lift.Host.IsDoorKnown = [Weak](const USCRigComponent* Rig) {
+        if (!Weak.IsValid()) return true;
+        const int32 Door = Weak->DoorForRig(Rig);
+        return Door == INDEX_NONE || Weak->IsDoorStateKnown(Door);
+    };
+    // A door whose fenced write is still waiting for its grant counts as moving (WP-N5b).
     Lift.Host.IsDoorMoving = [Weak](const USCRigComponent* Rig) {
-        return Weak.IsValid() && (Weak->IsRigPlaying(Rig) || Weak->IsDoorGrantPending(Weak->DoorForRig(Rig)));
+        if (!Weak.IsValid()) return false;
+        const int32 Door = Weak->DoorForRig(Rig);
+        return Weak->IsDoorPlaying(Door) || Weak->IsDoorGrantPending(Door);
     };
     const int32 LinkInterior = Lift.Interior;
     const int32 LiftId = Lift.Id;

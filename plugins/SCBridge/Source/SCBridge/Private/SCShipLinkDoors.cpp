@@ -410,7 +410,7 @@ FString ASCVehicle::ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FNam
     if (Action == ESCShipDoorAction::Lock || Action == ESCShipDoorAction::Unlock)
         return SetDoorLocked(Index, Action == ESCShipDoorAction::Lock) ? FString() : FString(TEXT("Lock unavailable"));
     const bool bOpen = Action == ESCShipDoorAction::Open;
-    if (IsDoorOpen(Index) == bOpen) return {};
+    if (IsDoorStateKnown(Index) && IsDoorOpen(Index) == bOpen) return {};
     return PlayDoor(Index, bOpen, 0.f, 0, Actor, LocalUse) ? FString() : FString(TEXT("Door cannot move"));
 }
 
@@ -711,7 +711,9 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         const FString Answer = Head.bCheck ? DoorOrderRefusalAt(Index, Head.Action, Head.Actor, Head.LocalUse, Snap.Bits.bLocked) : FString();
         Queue = DoorQueue(Index, Serial);
         if (!Queue || Queue->IsEmpty() || (*Queue)[0].OrderId != Head.OrderId) continue; // moved under the check: resolved again
-        if (Answer.IsEmpty() && !(Snap.bWritten && DoorGrantSatisfied(Head, Snap.Bits))) break;
+        // A local preview between endpoints has no known door state. A close still has to move it.
+        const bool bCanSkipMotion = bShared || IsLockOrder(Head) || IsDoorStateKnown(Index);
+        if (Answer.IsEmpty() && !(Snap.bWritten && bCanSkipMotion && DoorGrantSatisfied(Head, Snap.Bits))) break;
         if (Answer.IsEmpty() && IsLockOrder(Head))
             if (FArbiterSession* X = Grants(Serial)) X->Secure.Remove(Index);
         // Review r2 finding 5: an order the snapshot already satisfies goes on as one granted at that snapshot's epoch (a
@@ -977,7 +979,7 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
             Result.bPending = Result.Refusal.IsEmpty(); // review r9 #18: queued work only
             continue;
         }
-        if (IsDoorOpen(Id) && DoorwayOccupied(Id))
+        if ((!IsDoorStateKnown(Id) || IsDoorOpen(Id)) && DoorwayOccupied(Id))
         {
             Result.Refusal = TEXT("Doorway occupied");
             continue;
@@ -996,7 +998,7 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
             GrantsForNew().Secure.Add(Id, SecureId); // its session's (S2), settled when that session ends
             Result.bPending = true;
         }
-        else RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false);
+        else if (IsDoorStateKnown(Id) && !IsDoorOpen(Id)) RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false);
     }
     return Results;
 }
@@ -1014,7 +1016,7 @@ void ASCVehicle::FinishSecureOrders()
         if (!X || !X->Secure.Contains(Index) || IsDoorPlaying(Index) || IsDoorGrantPending(Index)) continue;
         X->Secure.Remove(Index);
         // The lock after the close is the same door's fenced write (WP-N5b).
-        if (!IsDoorOpen(Index)) RequestDoorGrant(Index, ESCShipDoorAction::Lock, ShipLinkPlayer(), {}, {}, false);
+        if (IsDoorStateKnown(Index) && !IsDoorOpen(Index)) RequestDoorGrant(Index, ESCShipDoorAction::Lock, ShipLinkPlayer(), {}, {}, false);
     }
 }
 
@@ -1277,7 +1279,7 @@ void ASCVehicle::RestoreCargoDoorLocks()
                 }, /*bOnlyAfterOwnWrite=*/true);
             continue;
         }
-        if (IsDoorOpen(Id))
+        if (!IsDoorStateKnown(Id) || IsDoorOpen(Id))
         {
             if (!DoorwayOccupied(Id)) FencedDoorPlay(Id, false);
             continue;

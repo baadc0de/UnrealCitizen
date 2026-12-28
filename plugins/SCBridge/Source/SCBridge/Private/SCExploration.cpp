@@ -316,7 +316,7 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
             if (const bool* Wanted = DoorOrderBatch.Find(TargetDoor); Wanted && *Wanted != bTargetOpen) continue;
             // A strict linked door is presentation here: the cargo access (its unlock and relock) is not forwarded to it
             // (review r4 #10); its registrar state is its own orders'.
-            bHandled = IsDoorOpen(TargetDoor) == bTargetOpen ||
+            bHandled = (IsDoorStateKnown(TargetDoor) && IsDoorOpen(TargetDoor) == bTargetOpen) ||
                        PlayDoor(TargetDoor, bTargetOpen, 0.f, Depth + 1, AsActor, LocalUse, bCargoAccess && !IsStrictDoor(TargetDoor));
         }
         UE_LOG(LogTemp, Display, TEXT("DOOR_PORT_LINK source=%s slot=%s port=%s target=%s target_slot=%s handled=%d depth=%d"), *Rig->OwnerEntity,
@@ -435,14 +435,21 @@ bool ASCVehicle::IsDoorOpen(int32 Index) const
 {
     return Doors.IsValidIndex(Index) && FragmentTargets.FindRef({Doors[Index].Rig.Get(), Doors[Index].Fragment}) == Doors[Index].OpenTag;
 }
-bool ASCVehicle::IsDoorPlaying(int32 Index) const
+bool ASCVehicle::IsLayerMovingOnRig(const FSCClipPlayback& P, const USCRigComponent* Rig, int32 Door) const
+{
+    return Rig && !P.bPaused && AppliesTo(P, Rig) && ClipCatalog && ClipCatalog->Clips.IsValidIndex(P.Clip) &&
+        ClipCatalog->Clips[P.Clip].Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); }) &&
+        (!(P.bPreview || P.bTransportEdited) || !IsCoveredOnRig(P, Rig, Door));
+}
+
+bool ASCVehicle::IsDoorPlaying(int32 Index, bool bOnceOnly) const
 {
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig || !ClipCatalog) return false;
     const FSCDoorInteraction& D = Doors[Index];
     return Playback.ContainsByPredicate([&](const FSCClipPlayback& P) {
-        return AppliesTo(P, D.Rig) && ClipCatalog->Clips.IsValidIndex(P.Clip) &&
-               ClipCatalog->Clips[P.Clip].Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == D.Rig->GetSkeletalMeshAsset(); }) &&
-               ClipCatalog->Clips[P.Clip].Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == D.Fragment; });
+        return (!bOnceOnly || P.Loop == ESCClipLoop::Once) && IsLayerMovingOnRig(P, D.Rig, Index) &&
+               (ClipCatalog->Clips[P.Clip].Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == D.Fragment; }) ||
+                (P.bPreview && ClipDrivesDoor(Index, P.Clip)));
     });
 }
 bool ASCVehicle::ToggleDoor(int32 Index)
@@ -491,7 +498,7 @@ void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
             FSensorDoorState& State = SensorDoorStates.FindOrAdd(Door);
             State.LastInside = Now;
             State.ExitDelay = FMath::Max(State.ExitDelay, Sensor.ExitDelay);
-            if (IsDoorOpen(Door)) continue;
+            if (IsDoorStateKnown(Door) && IsDoorOpen(Door)) continue;
             // Review r9 #7, r10 #14 (I2): the sensor's open counts only once its own write is accepted (never an open another actor
             // made, which the snapshot already shows), in the session it was made in.
             const uint64 Serial = GrantsForNew().Serial;
@@ -511,7 +518,7 @@ void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
         if (FArbiterSession* S = Grants()) S->SensorOpened.Remove(Door);
         // Review r9 #7: an explicit close (never a toggle, which resolves against the registrar and would open a door the
         // registrar already shows closed).
-        if (IsDoorOpen(Door)) OrderShipDoor(Door, ESCShipDoorAction::Close, ShipLinkPlayer());
+        if (!IsDoorStateKnown(Door) || IsDoorOpen(Door)) OrderShipDoor(Door, ESCShipDoorAction::Close, ShipLinkPlayer());
     }
 }
 

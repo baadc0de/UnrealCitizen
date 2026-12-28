@@ -429,6 +429,25 @@ opens by itself at start when the command line asks for no scene. The command li
 `-SCEnvironment=<container path> -SCLoad=<entity> -SCSkin=<index|default|name part>`. The viewer always imports from
 the archive through the local cache; it does not cook or stream cooked levels.
 
+### Animation
+
+With a vehicle loaded, open **F1 → Animation**. The panel leaves the viewport open for orbit, pan and zoom.
+Filter the clips by name or tag. Click a clip to select it, or use the checkboxes to select several. Play, Pause, Stop,
+loop mode and speed apply to the selection. The scrub bar, First and Last control the primary clip, shown above the bar.
+Stop holds the current pose. Reset Pose clears the layers and returns the rig to bind pose.
+Source badges come from the archive catalogue. The sidecar format appears when that catalogue is unavailable.
+
+Space toggles play and pause. Left and Right step one authored frame. Home and End pose the first and last frame.
+These shortcuts work while the panel has focus outside the filter field. The Fragments tab plays authored Mannequin
+options by tag, and Light States applies the authored states of individual lights. The clip list follows motion started
+by the player's interactions. When previews share a bone, the later layer owns it and both rows show a conflict.
+An in-world door order can take over from a paused or repeating preview from the pose shown.
+**Skeleton** draws the posed rigs over the vehicle and highlights the primary clip's authored joints in blue. A vehicle
+change clears the panel's filter, selection, transport settings and skeleton overlay.
+
+Scrubbing and stepping are silent. Pausing, stopping and scrubbing cancel the affected fragment cues and door-motion
+loops. Animation one-shots already playing ring out, and normal playback posts new events as the playhead crosses them.
+
 ## WP-V1 viewer app (load pipeline, cameras)
 
 The game mode `ASCViewerGameMode` (set in `DefaultEngine.ini`) shows the in-game
@@ -467,7 +486,9 @@ shared meshes, rigs, textures and materials; no export, derivation or build), ea
 collision, lights and exploration data. Auto placement: the vehicle's envelope (solid bounds at every clip's last
 frame) plus a 3 m walkway on flat floor at the loaded vehicle's floor height, nearest its footprint first, clear of
 geometry and of the environment's inventory-container access lanes (lattice + the largest permitted item edge);
-re-placed when the environment changes. They unload with the loaded vehicle. API: `USCViewerSubsystem::
+re-placed when the environment changes. Explicit placement checks the vehicle's collision in its final pose, with
+shallow support contact allowed when resting on a floor. A refusal is reported in `VEHICLE_SPAWN` and the instance's
+error. They unload with the loaded vehicle. API: `USCViewerSubsystem::
 SpawnVehicleInstance / DestroyVehicleInstance / GetVehicles / GetVehicleInstances / OnVehiclesChanged`.
 
 **Cargo by drones** (WP-K1, [brief](../docs/work-packages/WP-K1-cargo-drones.md),
@@ -827,16 +848,16 @@ before the riders move). At import the carriage and every entity riding it (`par
 panel) are re-parented under a moving anchor `Lift_<entity_id>` (tag `SCLift`, left out of instancing and emissive
 instancing), keeping their world transforms. The carriage stands at its rest node with its doors closed.
 
-- **Motion.** One leg is a speed profile from `MaxSpeed` and `EasingDistance`. The reading (WP-P5 Q1, not yet compared with
-  the game, logged once as `LIFT_PROFILE`): constant acceleration a = MaxSpeed² / (2 · EasingDistance) over the ramp,
-  cruise, the mirror ramp down; a leg shorter than two ramps is a triangle. C2: hold ↔ top 4.956 s, ground ↔ hold 4.750 s,
-  ground ↔ top 6.957 s.
+- **Motion.** The carriage varies its speed with distance from the endpoints and cruises at `MaxSpeed`. For a
+  short segment with overlapping ramps, the departure ramp runs first. The profile uses `MaxSpeed` and
+  `EasingDistance` and is logged as `LIFT_PROFILE`. C2 authored legs take 10.33 s hold ↔ top, 10.13 s ground ↔ hold,
+  and 12.74 s ground ↔ top. See [WP-P5 §10](../docs/work-packages/WP-P5-lifts.md#10-open-questions).
 - **Ground stop.** A leg downward ends on the first blocking surface under the carriage when that lies above the stop: the
   box of the carriage's colliders is swept from where it stands toward the stop against world collision (what blocks the
-  player; the vehicle itself, pawns and anything the box already overlaps are not ground). The leg's profile is made for the
-  shortened distance, so the carriage ramps down onto the surface, and the arrival is the stop's (doors, `Arrived at <N>`,
-  logs); the next leg starts from there. `LIFT_GROUND_CONTACT lift stop authored_z contact_z authored_dist_m dist_m
-  authored_s predicted_s by` (z: container frame, cm). Nothing hit: the authored stop. A reading, not game data
+  player; the vehicle itself, pawns and anything the box already overlaps are not ground). The profile uses the shortened
+  distance. A single-segment leg no longer than its effective easing distance reaches the surface without braking. The
+  arrival uses the stop's doors, `Arrived at <N>` and logs. The next leg starts from the contact.
+  `LIFT_GROUND_CONTACT lift stop authored_z contact_z authored_dist_m dist_m authored_s predicted_s by` (z: container frame, cm). Nothing hit: the authored stop. A reading, not game data
   (`SCItemElevatorParams.Collision` is null on every lift class; WP-P5 "Ground stop"): the C2's ground stop (z −14.65 m)
   lies 0.6 m below the hangar pad in the viewer's landed pose.
 - **Logic** (`PoweredDown`, `Idle`, `Closing`, `WaitingForGateway`, `Moving`, `Opening`, `Open`): a request where the
