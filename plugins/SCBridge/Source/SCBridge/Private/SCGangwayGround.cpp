@@ -66,7 +66,7 @@ void ASCVehicle::GangwayStops(float Seconds, TMap<int32, double>& OutFractions) 
 {
     TSet<int32> Opening;
     for (const FSCClipPlayback& Layer : Playback)
-        if (Layer.OpeningGangway != INDEX_NONE) Opening.Add(Layer.OpeningGangway);
+        if (!Layer.bPaused && Layer.OpeningGangway != INDEX_NONE) Opening.Add(Layer.OpeningGangway);
     for (const int32 Index : Opening)
     {
         if (!ShipDoors.IsValidIndex(Index) || !Doors.IsValidIndex(Index)) continue;
@@ -79,7 +79,7 @@ void ASCVehicle::GangwayStops(float Seconds, TMap<int32, double>& OutFractions) 
         TArray<FLayer> OpeningLayers;
         double Span = 0.;
         for (const FSCClipPlayback& Play : Playback)
-            if (Play.OpeningGangway == Index)
+            if (!Play.bPaused && Play.OpeningGangway == Index)
             {
                 const auto& Clip = ClipCatalog->Clips[Play.Clip];
                 for (const auto& Binding : Clip.Bindings)

@@ -87,6 +87,9 @@ struct SCBRIDGE_API FSCImportedClip
     UPROPERTY(BlueprintReadOnly) int32 LastFrame = 0;
     UPROPERTY(BlueprintReadOnly) TObjectPtr<UAnimSequence> Sequence; // primary rig, or empty metadata-only sequence if no receiver
     UPROPERTY(BlueprintReadOnly) TArray<FSCClipBinding> Bindings;
+
+    /** Entity names and archive paths may differ by case, slashes, or the mount prefix. */
+    static bool SameOwner(const FString& A, const FString& B);
 };
 UCLASS(BlueprintType)
 class SCBRIDGE_API USCClipCatalog : public UDataAsset

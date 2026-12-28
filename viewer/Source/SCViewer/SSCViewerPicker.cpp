@@ -1,5 +1,6 @@
 // SSCViewerPicker: the environment, vehicle and paint lists of the viewer's menu, in the shared HUD look (SCHudStyle).
 #include "SSCViewerPicker.h"
+#include "SSCViewerAnimation.h"
 #include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "SCViewerShell.h"
@@ -145,8 +146,32 @@ FAutoConsoleCommand ShowShipCommand(TEXT("sc.Menu.ShowShip"), TEXT("sc.Menu.Show
 
 void SSCViewerPicker::ShowShip(bool bOn)
 {
+    if (bOn && bAnimationOpen) ShowAnimations(false);
     bPaintOnly = bOn;
     if (bOn && Subsystem.IsValid()) SCViewerShell::SetMenuOpen(Subsystem.Get(), true);
+}
+
+TSharedPtr<SSCViewerPicker> SSCViewerPicker::FindForWorld(const UWorld* World)
+{
+    TSharedPtr<SSCViewerPicker> Picker = LastPicker.Pin();
+    return World && Picker && Picker->Subsystem.IsValid() && Picker->Subsystem->GetWorld() == World ? Picker : nullptr;
+}
+
+void SSCViewerPicker::ShowAnimations(bool bOn)
+{
+    if (bOn == bAnimationOpen) return;
+    bAnimationOpen = bOn;
+    if (bOn)
+    {
+        bPaintOnly = false;
+        if (Subsystem.IsValid()) SCViewerShell::SetMenuOpen(Subsystem.Get(), true);
+        Animations->RefreshVehicle();
+    }
+    if (FSlateApplication::IsInitialized())
+    {
+        const TSharedRef<SWidget> Focus = bOn ? StaticCastSharedRef<SWidget>(Animations.ToSharedRef()) : AsShared();
+        FSlateApplication::Get().SetAllUserFocus(Focus, EFocusCause::SetDirectly);
+    }
 }
 
 void SSCViewerPicker::Construct(const FArguments& Args)
@@ -238,12 +263,10 @@ void SSCViewerPicker::Construct(const FArguments& Args)
         + SVerticalBox::Slot().FillHeight(1)[PaintList]
         + SVerticalBox::Slot().AutoHeight().Padding(0, Gutter, 0, 0)[ColorPanel];
 
-    ChildSlot
-    [
-        SNew(SBorder).BorderImage(White()).Padding(SafeMargin)
+    const TSharedRef<SWidget> Lists = SNew(SBorder).BorderImage(White()).Padding(SafeMargin)
         .BorderBackgroundColor_Lambda([this] { return bPaintOnly ? FLinearColor::Transparent : ScrimOpen(); })
         .Visibility_Lambda([this, Weak] {
-            if (!SCViewerShell::IsMenuOpen(Weak.Get())) return EVisibility::Collapsed;
+            if (bAnimationOpen || !SCViewerShell::IsMenuOpen(Weak.Get())) return EVisibility::Collapsed;
             return bPaintOnly ? EVisibility::SelfHitTestInvisible : EVisibility::Visible;
         })
         [
@@ -256,6 +279,13 @@ void SSCViewerPicker::Construct(const FArguments& Args)
                 [Txt(TAttribute<FText>::CreateLambda([] { return Caps(SCViewerShell::AppName()); }), Display(), OnScrim())]
                 + SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center).Padding(Gutter, 0)
                 [Txt(TAttribute<FText>::CreateSP(this, &SSCViewerPicker::StatusText), Label(), OnScrim())]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+                [
+                    SNew(SButton).ButtonStyle(&FlatButton())
+                    .Visibility_Lambda([this] { return Subsystem.IsValid() && Subsystem->GetVehicle() ? EVisibility::Visible : EVisibility::Collapsed; })
+                    .OnClicked_Lambda([this] { ShowAnimations(true); return FReply::Handled(); })
+                    [Txt(LOCTEXT("Animation", "ANIMATION"), Label(), Accent())]
+                ]
                 + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
                 [
                     SNew(SButton).ButtonStyle(&FlatButton())
@@ -282,6 +312,19 @@ void SSCViewerPicker::Construct(const FArguments& Args)
                 [SNew(SSpacer).Visibility_Lambda([this] { return bPaintOnly ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })]
                 + SHorizontalBox::Slot().FillWidth(0.8f).Padding(Gutter, 0, 0, 0)[PaintColumn]
             ]
+        ];
+    SAssignNew(Animations, SSCViewerAnimation).Subsystem(Subsystem.Get())
+        .Back([this] { ShowAnimations(false); }).Close([this] { Close(); });
+    ChildSlot
+    [
+        SNew(SOverlay)
+        + SOverlay::Slot()[Animations->MakeSkeletonOverlay()]
+        + SOverlay::Slot()[Lists]
+        + SOverlay::Slot().HAlign(HAlign_Right).Padding(Gutter)
+        [
+            SNew(SBox).WidthOverride(SideWidth + 2 * GridUnit)
+            .Visibility_Lambda([this, Weak] { return bAnimationOpen && SCViewerShell::IsMenuOpen(Weak.Get()) ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; })
+            [Animations.ToSharedRef()]
         ]
     ];
 }
@@ -559,7 +602,8 @@ void SSCViewerPicker::Tick(const FGeometry& Geometry, double CurrentTime, float 
         if (FSlateApplication::IsInitialized())
         {
             FSlateApplication::Get().ReleaseAllPointerCapture(); // free the cursor (orbit drags, first-person look)
-            FSlateApplication::Get().SetAllUserFocus(SharedThis(this), EFocusCause::SetDirectly); // Esc / F1 reach the menu
+            const TSharedRef<SWidget> Focus = bAnimationOpen ? StaticCastSharedRef<SWidget>(Animations.ToSharedRef()) : AsShared();
+            FSlateApplication::Get().SetAllUserFocus(Focus, EFocusCause::SetDirectly); // Esc / F1 reach the menu
         }
         // The engine's on-screen diagnostics draw over all UI, across the menu's header: off while it is open, when
         // they were on, back on when it closes if still off.
@@ -569,13 +613,14 @@ void SSCViewerPicker::Tick(const FGeometry& Geometry, double CurrentTime, float 
     if (!bOpen && bWasOpen)
     {
         bPaintOnly = false;
+        bAnimationOpen = false;
         RestoreScreenMessages();
         if (FocusView) FocusView(); // however it closed (F1, Esc, the button, RPC /ui): keys go back to the view
     }
     bWasOpen = bOpen;
     // The view keeps its mouse while the paint-only menu is up (derived every frame: it follows the menu however it opens
     // or closes).
-    SCViewerShell::SetMenuPassesView(bOpen && bPaintOnly);
+    SCViewerShell::SetMenuPassesView(bOpen && (bPaintOnly || bAnimationOpen));
 
     const FSCViewerCatalog& Catalog = S->GetCatalog();
     if (Catalog.Revision != CatalogRevision || Catalog.bReady != bCatalogReady)
