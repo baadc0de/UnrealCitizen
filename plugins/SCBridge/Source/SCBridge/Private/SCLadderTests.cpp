@@ -317,25 +317,44 @@ bool RunTopDismount(FAutomationTestBase& Test, int32 Direction, bool bHatch, boo
     return !Test.HasAnyErrors();
 }
 
-bool RunAirRelease(FAutomationTestBase& Test, bool bRise, bool bProxy = false)
+enum class EAirRelease { Rise, Fall, Proxy, Cage, Blocked };
+
+bool RunAirRelease(FAutomationTestBase& Test, EAirRelease Case)
 {
+    const bool bRise = Case == EAirRelease::Rise;
+    const bool bCage = Case == EAirRelease::Cage;
+    const bool bProxy = bCage || Case == EAirRelease::Proxy;
     FSCLadderTestFixture F;
     FString Error;
     if (!Test.TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
-    if (bProxy) F.Ladder.Geometry = F.Block(FVector(0, 0, 630), FVector(15, 60, 200));
-    F.Place(-120, 515, MOVE_Falling);
+    const double ProxyWidth = bCage ? 22. : 15.;
+    if (bProxy) F.Ladder.Geometry = F.Block(FVector(0, 0, 630), FVector(ProxyWidth, 60, 200));
+    F.Place(bCage ? -98 : -120, 515, MOVE_Falling);
     F.Player->GetCharacterMovement()->Velocity.Z = bRise ? 65.f : -65.f;
     const TCHAR* Entry = bRise ? TEXT("state=mount_jump") : TEXT("state=mount_fall");
     if (!Test.TestTrue(TEXT("airborne entry starts"), F.Runtime.Interact(*F.Player) && F.Runtime.State().Contains(Entry))) return false;
     F.Step(35);
     if (!Test.TestTrue(TEXT("airborne entry settles on the ladder"), F.Runtime.State().Contains(TEXT("state=climb")))) return false;
     const FVector Contact = F.Player->GetActorLocation();
+    if (bCage) F.Block(FVector(-78, 0, 717), FVector(8, 60, 5));
+    if (Case == EAirRelease::Blocked) F.Block(FVector(-64, 0, 620), FVector(4, 90, 110));
     F.Player->HandleAction(ESCFirstPersonAction::Interact, true);
+    if (Case == EAirRelease::Blocked)
+    {
+        Test.TestTrue(TEXT("E keeps the player on the ladder when there is no clear release"), F.Runtime.OwnsMovement());
+        Test.TestTrue(TEXT("E does not move the player into the wall or to spawn"), F.Player->GetActorLocation().Equals(Contact));
+        return !Test.HasAnyErrors();
+    }
     Test.TestFalse(TEXT("E releases the ladder"), F.Runtime.OwnsMovement());
     Test.TestTrue(TEXT("character movement owns the fall"), F.Player->GetCharacterMovement()->IsFalling());
     const FVector Released = F.Player->GetActorLocation();
-    const double ClearX = -15. - F.Player->GetCapsuleComponent()->GetScaledCapsuleRadius();
-    if (bProxy)
+    const double ClearX = -ProxyWidth - F.Player->GetCapsuleComponent()->GetScaledCapsuleRadius();
+    if (bCage)
+    {
+        Test.TestNearlyEqual(TEXT("release clears the proxy along the incoming path"), Released.X, ClearX, 1.0);
+        Test.TestTrue(TEXT("release uses the nearby opening below the cage"), Released.Z < Contact.Z && Released.Z > Contact.Z - 25.0);
+    }
+    else if (bProxy)
         Test.TestTrue(TEXT("release clears only the ladder proxy"), Released.Equals(FVector(ClearX, Contact.Y, Contact.Z), 1.0));
     else
         Test.TestTrue(TEXT("E releases at the contact without teleporting"), Released.Equals(Contact));
@@ -526,13 +545,19 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderAirMountReverseTest, "SCBridge.Ladder.
 bool FSCLadderAirMountReverseTest::RunTest(const FString&) { return RunMove(*this, ECase::AirMountReverse); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderJumpCatchReleaseTest, "SCBridge.Ladder.Moves.JumpCatchRelease", Flags)
-bool FSCLadderJumpCatchReleaseTest::RunTest(const FString&) { return RunAirRelease(*this, true); }
+bool FSCLadderJumpCatchReleaseTest::RunTest(const FString&) { return RunAirRelease(*this, EAirRelease::Rise); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderFallCatchReleaseTest, "SCBridge.Ladder.Moves.FallCatchRelease", Flags)
-bool FSCLadderFallCatchReleaseTest::RunTest(const FString&) { return RunAirRelease(*this, false); }
+bool FSCLadderFallCatchReleaseTest::RunTest(const FString&) { return RunAirRelease(*this, EAirRelease::Fall); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderCatchReleaseAgainstProxyTest, "SCBridge.Ladder.Moves.CatchReleaseAgainstProxy", Flags)
-bool FSCLadderCatchReleaseAgainstProxyTest::RunTest(const FString&) { return RunAirRelease(*this, false, true); }
+bool FSCLadderCatchReleaseAgainstProxyTest::RunTest(const FString&) { return RunAirRelease(*this, EAirRelease::Proxy); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderCatchReleaseInCageTest, "SCBridge.Ladder.Moves.CatchReleaseInCage", Flags)
+bool FSCLadderCatchReleaseInCageTest::RunTest(const FString&) { return RunAirRelease(*this, EAirRelease::Cage); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderCatchReleaseBlockedTest, "SCBridge.Ladder.Moves.CatchReleaseBlocked", Flags)
+bool FSCLadderCatchReleaseBlockedTest::RunTest(const FString&) { return RunAirRelease(*this, EAirRelease::Blocked); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderGroundMountTest, "SCBridge.Ladder.Moves.GroundMount", Flags)
 bool FSCLadderGroundMountTest::RunTest(const FString&) { return RunMove(*this, ECase::GroundMount); }

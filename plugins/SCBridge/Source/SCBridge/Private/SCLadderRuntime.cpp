@@ -334,7 +334,9 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     Start = StartWorld.GetRelativeTransform(PreviousAnchor);
     LastHostFrame = Host->GetActorTransform();
     ReturnToApproach.Reset();
-    if (Approach.Entry != EEntry::Jump && Approach.Entry != EEntry::Fall)
+    if (Approach.Entry == EEntry::Jump || Approach.Entry == EEntry::Fall)
+        AirApproachInAnchor = Start.GetLocation();
+    else
         ReturnToApproach = StartWorld.GetRelativeTransform(LastHostFrame);
     AnchorVelocity = FVector::ZeroVector;
     Velocity = 0.f;
@@ -520,29 +522,47 @@ bool FSCLadderRuntime::ReleaseAirCatch(ASCFirstPersonCharacter& Character, const
     };
     if (Blocked(Centre))
     {
-        // The climbing pose can leave the standing capsule slightly inside the ladder's collision proxy.
-        // Find the closest clear centre on the climbing side before restoring movement.
-        const FVector Away = -FacingSign * PreviousAnchor.GetUnitAxis(EAxis::X).GetSafeNormal2D();
-        FVector Outside = Centre + Away * Capsule->GetScaledCapsuleRadius();
         FCollisionQueryParams Shaft = Params;
         IgnoreLadderGeometry(Shaft, Ladder);
-        FHitResult Hit;
-        if (World.SweepSingleByChannel(Hit, Centre, Outside, FQuat::Identity, ECC_Pawn, Shape, Shaft, Responses))
-        {
-            if (Hit.bStartPenetrating) return false;
-            Outside = Hit.Location;
-        }
-        if (Blocked(Outside) ||
-            !World.SweepSingleByChannel(Hit, Outside, Centre, FQuat::Identity, ECC_Pawn, Shape, Params, Responses) ||
-            Blocked(Hit.Location)) return false;
-        Character.SetActorLocation(Hit.Location, false, nullptr, ETeleportType::TeleportPhysics);
+        auto FindClear = [&](FVector Outside) -> TOptional<FVector> {
+            FHitResult Hit;
+            if (World.SweepSingleByChannel(Hit, Centre, Outside, FQuat::Identity, ECC_Pawn, Shape, Shaft, Responses))
+            {
+                if (Hit.bStartPenetrating) return {};
+                Outside = Hit.Location;
+            }
+            if (Blocked(Outside) ||
+                !World.SweepSingleByChannel(Hit, Outside, Centre, FQuat::Identity, ECC_Pawn, Shape, Params, Responses)) return {};
+            if (!Blocked(Hit.Location)) return Hit.Location;
+
+            // Sweep contact can itself overlap. Close the gap from the known clear side.
+            FVector Contact = Hit.Location;
+            for (int32 Step = 0; Step < 8; ++Step)
+            {
+                const FVector Between = (Outside + Contact) * .5;
+                if (Blocked(Between)) Contact = Between;
+                else Outside = Between;
+            }
+            return Outside;
+        };
+
+        // A ladder cage can leave less room directly behind the player than along the way in.
+        const double Radius = Capsule->GetScaledCapsuleRadius();
+        const FVector Away = -FacingSign * PreviousAnchor.GetUnitAxis(EAxis::X).GetSafeNormal2D();
+        TOptional<FVector> Clear = FindClear(Centre + Away * Radius);
+        const FVector Approach = PreviousAnchor.TransformPosition(AirApproachInAnchor);
+        if (!Clear && FVector::DistSquared2D(Approach, Centre) <= FMath::Square(2. * Radius) &&
+            FMath::Abs(Approach.Z - Centre.Z) <= Capsule->GetScaledCapsuleHalfHeight())
+            Clear = FindClear(Approach);
+        if (!Clear) return false;
+        Character.SetActorLocation(*Clear, false, nullptr, ETeleportType::TeleportPhysics);
     }
     Restore(Character, true);
     Character.GetCharacterMovement()->Velocity = AnchorVelocity;
     return true;
 }
 
-void FSCLadderRuntime::Recover(ASCFirstPersonCharacter& Character)
+void FSCLadderRuntime::Recover(ASCFirstPersonCharacter& Character, bool bVoluntary)
 {
     if (!OwnsMovement()) return;
     if (Character.IsActorBeingDestroyed() || !Character.GetWorld())
@@ -553,7 +573,15 @@ void FSCLadderRuntime::Recover(ASCFirstPersonCharacter& Character)
     const bool bHostAlive = Host.IsValid() && !Host->IsActorBeingDestroyed();
     const FSCLadderAnchor* Ladder = bHostAlive && Host->LadderAnchors.IsValidIndex(Active) ? &Host->LadderAnchors[Active] : nullptr;
     RemountDelay = Ladder ? FMath::Max(Ladder->Data.Bottom.RemountDelay, Ladder->Data.Top.RemountDelay) : 0.f;
-    if (!ReturnToApproach && Ladder && ReleaseAirCatch(Character, *Ladder)) return;
+    if (!ReturnToApproach && Ladder)
+    {
+        if (ReleaseAirCatch(Character, *Ladder)) return;
+        if (bVoluntary)
+        {
+            UE_LOG(LogSCLadder, Verbose, TEXT("LADDER_RELEASE_BLOCKED id=%s height_cm=%.2f"), *Ladder->EntityId, Height);
+            return;
+        }
+    }
 
     TOptional<FTransform> Safe;
     if (ReturnToApproach) Safe = *ReturnToApproach * (bHostAlive ? Host->GetActorTransform() : LastHostFrame);
@@ -577,7 +605,7 @@ bool FSCLadderRuntime::Interact(ASCFirstPersonCharacter& Character)
 {
     if (OwnsMovement())
     {
-        Recover(Character);
+        Recover(Character, true);
         return true;
     }
     const bool bHandled = TryMount(Character, FindApproach(Character, false));

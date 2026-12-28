@@ -54,7 +54,7 @@ private:
     void StartAction(const FSCLadderAnchor& Ladder, FName State, EPhase NewPhase);
     void Restore(ASCFirstPersonCharacter& Character, bool bFalling = false);
     bool ReleaseAirCatch(ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder);
-    void Recover(ASCFirstPersonCharacter& Character);
+    void Recover(ASCFirstPersonCharacter& Character, bool bVoluntary = false);
 
     EPhase Phase = EPhase::Walk;
     FName Action;
@@ -70,6 +70,7 @@ private:
     float FacingSign = 1.f, Height = 0.f, Velocity = 0.f, ActionClock = 0.f, Cycle = 0.f;
     float RemountDelay = 0.f;
     FVector AnchorVelocity = FVector::ZeroVector;
+    FVector AirApproachInAnchor = FVector::ZeroVector;
     FRotator RelativeView = FRotator::ZeroRotator;
     FTransform BodyInActor = FTransform::Identity;
     FTransform Start = FTransform::Identity, End = FTransform::Identity;
