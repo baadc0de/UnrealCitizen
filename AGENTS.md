@@ -71,9 +71,10 @@ inherit for all Rust that touches the vendored crates).
   (a workspace crate's fingerprint carries its path) and leaves a set of stale variants per checkout. The one
   exception: the editor's prep tests open `<root>/target/debug/scviewer.exe`, so `ue_tests.ps1` builds the writer there.
   **At most two cargo builds at once across all agents** (the owner, 2026-12-28), each in a checkout of its own, the second
-  only with memory to spare (an editor with a ship loaded takes up to 17 GB of the machine's 47). UE builds are a
-  second lock (one UBT/editor build at a time); cargo and UE builds may overlap. Times measured beside another build count
-  for nothing, and a test that fails on time alone is run again by itself.
+  only with memory to spare (an editor with a ship loaded takes up to 17 GB of the machine's 47). UE builds have a
+  lock of their own (one UBT/editor build at a time); cargo and UE builds may overlap. **No build, editor or export of
+  anybody else runs while the nightly run or a cost measurement (`scripts/cost.ps1`) is going.** Times measured beside
+  another build count for nothing, and a test that fails on time alone is run again by itself.
 - Use `cargo build` (debug; opt-level 1 like upstream). Release only for shipping and `scripts/cost.ps1`.
 - Windows tools the scripts and tests call, on the user PATH: `uv` and Python 3 (`python`, `python3`; `uv run python`
   for project Python), `rg` (ripgrep; the scbridge-ffi C-runner test's shell script) in `%USERPROFILE%\.local\bin`;
