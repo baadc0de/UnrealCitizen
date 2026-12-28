@@ -77,6 +77,7 @@ struct SCBRIDGE_API FSCLadderDefinition
     UPROPERTY() bool bIgnoreStaticCollision = false;
     UPROPERTY() FIntVector TopExits = FIntVector::ZeroValue; // back, left, right
     UPROPERTY() TArray<FSCLadderMidEntry> MidEntries;
+    UPROPERTY() bool bEndsAtHighestDeck = false; // a climb up, on a ladder without a top exit
     UPROPERTY() TMap<FName, FSCLadderAction> Actions;
 
     static TOptional<FSCLadderDefinition> Read(const FJsonObject& Placement);

@@ -188,6 +188,7 @@ TOptional<FSCLadderDefinition> FSCLadderDefinition::Read(const FJsonObject& Plac
     Definition->TryGetBoolField(TEXT("directionAtTopIncludesRight"), bRight);
     L.TopExits = FIntVector(bBack, bLeft, bRight);
     ReadMidEntries(*Definition, L.MidEntries);
+    Definition->TryGetBoolField(TEXT("autoDismountOnHighestMidPointWhenNoTopAvailable"), L.bEndsAtHighestDeck);
     ReadActions(*Motion, L.Actions);
     for (const FName State : {FName(TEXT("mount_bottom")), FName(TEXT("mount_top")), FName(TEXT("climb")), FName(TEXT("dismount_bottom"))})
         if (!L.Actions.Contains(State)) return {};

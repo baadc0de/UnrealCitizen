@@ -172,9 +172,28 @@ The logs and state-polled drivers are local at `out/p6-research/`. Use `sc.Seat.
 The live fixture runs used NullRHI. The contact with the rungs was looked at in pictures and measured afterwards, over a
 whole climbing cycle on the C2's and the Reclaimer's ladder: the nearest finger joints come within 0.3 to 1.7 cm of a rung.
 
-Getting on or off at a middle deck is open, so a player who climbs the Liberator's ladders leaves by E,
-by a jump or at the bottom. The export carries the `ladder.definition.midAccessPoints` read by the viewer
-and the client's `autoDismountOnHighestMidPointWhenNoTopAvailable` flag, which the viewer leaves unused.
+**Middle decks.** `ladder.definition.midAccessPoints` names a rung (they count 0.25 m each) and the sides from which a player
+gets on there. In the ladder's Unreal frame the climber stands at +X: outward is +X for Front, +Y for Left and -Y for Right,
+which are the climber's left and right. An entry is offered while the feet are within a rung of its height, the player is
+within its radius and within its approach angle of the outward direction, and he looks at it within its facing angle
+(StarCitizen.exe 4.10.201.48085 sub_145be1fc0). The ends come first. Each side has its own clip, `LadderGetOnV2` with
+`midleft`, `midright` or `midfront`. The body is swept along that clip's path, and only a free way is offered, by E and by
+walking. The floor he stands on does not block the way over its own edge.
+
+The clips start and end on rungs two apart, with one foot up or the other. A side clip stays level, so the contact is the
+recorded rung, or the one below it when that is odd. The front clip goes down 0.75 m after it has crossed the edge. The contact
+is again the rung there or the one below: rung 14 for the Liberator's lower deck (rung 17), 46 for the upper (50). The client
+counts whole steps for the front (sub_1459d0510), which gives 12 for rung 17 and pulls the feet 0.4 m into the deck.
+`PositionAdjust` takes up the rest.
+
+Getting off exists to the left and to the right (`LadderGetOffV2`), at a side that the record enters from. From 2 m below the deck to a
+rung above it, E climbs to the contact and plays the clip. It takes the side the player looks to, or the other one when that
+has no floor at the end of the clip or no free way. The prompt names the side. Elsewhere on the ladder E is what it was.
+From further below the client can also use the top's clip here (sub_1459c22c0). That one goes up 2.09 to 2.14 m for a
+deck that is 1.75 m above, so the viewer climbs on and uses the deck's own.
+
+`autoDismountOnHighestMidPointWhenNoTopAvailable` ends a climb up at the highest middle deck of a ladder without a top exit,
+as on the Liberator. The climb stops there when neither side is free. On other ladders W goes past every middle deck.
 
 ## Feet on the seat controls (P6-5b)
 
@@ -811,8 +830,8 @@ RPC (WP-H1): `/wait until=seated|walking|climbing`; `seat` and `ladder` records 
     `Exit+Canopy` overrides), turret seats (`trans_turret_*`);
   - ladder-type seat accesses (`DRAK_Vulture_SCItem_SeatAccess_Ladder`, `ORIG_300i_SeatAccess_Ladder`, `MISC_Fortune_…`,
     which use `LadderAccessClimbParams`); side-door entrances (`Entrance_Side_Door_Player`);
-  - ladder slide, jump-off, look-around and airborne catches are done (P6-5c, "Boarding and ladder follow-up").
-    Getting on and off at a middle deck is open.
+  - ladder slide, jump-off, look-around and airborne catches are done (P6-5c), and getting on and off at a middle deck
+    (P6-5d, "Boarding and ladder follow-up").
 
 ## 9. Risks
 
