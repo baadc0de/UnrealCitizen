@@ -100,6 +100,23 @@ fn complete(t: &flight_inventory::RecordType, record: &mut J) {
 }
 
 #[test]
+fn thruster_fuel_micro_units_are_converted_to_standard_units() {
+    let mut expected = fixture();
+    let (ifcs, mut thrusters, table) = records(&expected);
+    thrusters[0]["fuelBurnRatePer10KNewtonRN"] = json!({
+        "__type": "SMicroResourceUnit", "microResourceUnits": 7,
+    });
+    expected.thrusters.0[0].fuel_burn_rate_per_10k_newton_rn = uc_pack::flight::ext::NonNeg(0.000007f32.to_bits());
+    assert_eq!(extract(&ifcs, &thrusters, &table).unwrap(), expected);
+
+    for malformed in [J::Null, json!(-1), json!(2_147_483_648i64)] {
+        thrusters[0]["fuelBurnRatePer10KNewtonRN"]["microResourceUnits"] = malformed;
+        let err = extract(&ifcs, &thrusters, &table).unwrap_err();
+        assert!(format!("{err:#}").contains("thruster 0: fuelBurnRatePer10KNewtonRN.microResourceUnits"), "{err:#}");
+    }
+}
+
+#[test]
 fn a_polymorphic_member_of_another_type_is_refused_at_extraction() {
     let (ifcs, mut thrusters, table) = records(&fixture());
     thrusters[2]["fuelBurnRatePer10KNewtonRN"]["__type"] = json!("SPowerResourceUnit");

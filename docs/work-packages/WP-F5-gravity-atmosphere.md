@@ -1826,7 +1826,7 @@ the record schema both ways.
 | `minHealthThrustMultiplier`, `noFuelThresholdRatio` | C | `Scalar(NN)` | multiplier; ratio |
 | `thrusterStrengthSmoothing` | C | `Scalar(NN)` | s (inferred) |
 | `fuelBurnRatePer10KNewton` | C | `Scalar(NN)` | as authored (unit not established) |
-| `fuelBurnRatePer10KNewtonRN.standardResourceUnits` | C | `Scalar(NN)` | standard resource units per 10 kN |
+| `fuelBurnRatePer10KNewtonRN.standardResourceUnits` | C | `Scalar(NN)` | standard resource units per 10 kN. An `SMicroResourceUnit` integer is divided by one million and rounded to `f32` |
 | `onlyActiveInVTOL` | C | `Flag` | — |
 | `shipIntegrityLossModifierCurve` | C | `Curve` | as authored |
 | `gimbal.isFlex` | C | `Flag` | — |

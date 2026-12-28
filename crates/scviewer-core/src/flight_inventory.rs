@@ -408,7 +408,7 @@ pub const THRUSTER: RecordType = RecordType {
         e("noFuelThresholdRatio", C, NN, "Single", "ratio"),
         e("thrusterStrengthSmoothing", C, NN, "Single", "s (inferred)"),
         e("fuelBurnRatePer10KNewton", C, NN, "Single", "as authored (unit not established)"),
-        e("fuelBurnRatePer10KNewtonRN", Container, "SStandardResourceUnit", "*SBaseResourceUnit", "a polymorphic member"),
+        e("fuelBurnRatePer10KNewtonRN", Container, "SStandardResourceUnit", "*SBaseResourceUnit", "the writer converts SMicroResourceUnit before checking this layout"),
         e("fuelBurnRatePer10KNewtonRN.standardResourceUnits", C, NN, "Single", "standard resource units per 10 kN"),
         e("onlyActiveInVTOL", C, FLAG, "Boolean", "—"),
         e("shipIntegrityLossModifierCurve", C, CURVE, "BezierCurve", "as authored"),

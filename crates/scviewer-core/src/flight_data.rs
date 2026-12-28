@@ -5,8 +5,8 @@
 //! record vectors `(x, y, z)` (X right, Y forward, Z up) are stored in the pack frame as `(y, x, z)`.
 //!
 //! Flight schema 2 (WP-F5 §5.2): every other leaf the client's flight model reads from the controller, its aero
-//! surfaces, the fitted thrusters and the capacitor records the afterburner references, as the record's `f32` bits
-//! ([`JsonSource`] under `uc_pack::flight::ext`'s paths). The Z rows are checked here and not stored: `modifiers` and
+//! surfaces, fitted thrusters and afterburner capacitor records, as `f32` bits ([`JsonSource`] under
+//! `uc_pack::flight::ext`'s paths). Thruster fuel burn authored in micro units is converted to standard units. The Z rows are checked here and not stored: `modifiers` and
 //! `modifiersLegacy` must be the zero reference, each thruster's `gimbalInteractionStateOverrides` empty
 //! (`flight_inventory.rs`).
 use crate::Session;
@@ -147,15 +147,6 @@ pub fn extension<R: Records>(records: &R, ifcs: &J, thrusters: &[J], ctx: &str) 
         .enumerate()
         .map(|(i, s)| SurfaceExt::extract(&mut JsonSource::new(records, s.clone(), format!("{ctx}: aeroSurfaces[{i}]")), ""))
         .collect::<Result<Vec<_>>>()?;
-    let thruster_ext = thrusters
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let tctx = format!("{ctx}: thruster {i}");
-            empty_array(t, "gimbalInteractionStateOverrides", &tctx)?;
-            ThrusterExt::extract(&mut JsonSource::new(records, t.clone(), tctx), "")
-        })
-        .collect::<Result<Vec<_>>>()?;
     // Every record is the layout its inventory names (WP-F5 §5.2; code review r1): each container, polymorphic members
     // included, holds the concrete type its row expands, so a member of another type is refused rather than read
     // through a leaf the two types share; and every row is present.
@@ -168,9 +159,27 @@ pub fn extension<R: Records>(records: &R, ifcs: &J, thrusters: &[J], ctx: &str) 
     for (i, s) in surface_records.iter().enumerate() {
         layouts(&AERO_SURFACE, s, &format!("{ctx}: aeroSurfaces[{i}]"))?;
     }
-    for (i, t) in thrusters.iter().enumerate() {
-        layouts(&THRUSTER, t, &format!("{ctx}: thruster {i}"))?;
-    }
+    let thruster_ext = thrusters
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let tctx = format!("{ctx}: thruster {i}");
+            empty_array(t, "gimbalInteractionStateOverrides", &tctx)?;
+            let mut source = JsonSource::new(records, t.clone(), tctx);
+            if let Some(fuel) = source.root.get_mut("fuelBurnRatePer10KNewtonRN").filter(|fuel| fuel["__type"] == "SMicroResourceUnit") {
+                let micro = fuel["microResourceUnits"].as_i64()
+                    .and_then(|n| i32::try_from(n).ok()).filter(|n| *n >= 0)
+                    .with_context(|| format!("{}: fuelBurnRatePer10KNewtonRN.microResourceUnits must be a non-negative Int32", source.ctx))?;
+                // The pack's unit is standard resources. One standard unit is a million micro units
+                // (StarCitizen.exe 4.10.201.48085 sub_1427a7190).
+                let standard = (f64::from(micro) / 1e6) as f32;
+                *fuel = serde_json::json!({ "__type": "SStandardResourceUnit", "standardResourceUnits": f64::from(standard) });
+            }
+            let ext = ThrusterExt::extract(&mut source, "")?;
+            layouts(&THRUSTER, &source.root, &source.ctx)?;
+            Ok(ext)
+        })
+        .collect::<Result<Vec<_>>>()?;
     Ok(FlightExt { ifcs: controller, surfaces: List(surfaces), thrusters: List(thruster_ext) })
 }
 
