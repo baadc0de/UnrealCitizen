@@ -38,6 +38,7 @@ bool FSCRigTransport::RunTest(const FString&)
         FSCImportedClip& Clip = Clips.AddDefaulted_GetRef();
         Clip.Id = FName(*FString::Printf(TEXT("clip%d"), Index));
         Clip.Owner = Index == 1 ? TEXT("Hull") : TEXT("parts/hinge.cga");
+        if (Index != 1) Clip.Items.Add(Clip.Owner);
         Clip.Fps = 4;
         Clip.LastFrame = 8;
         FSCClipBinding& Binding = Clip.Bindings.AddDefaulted_GetRef();
@@ -207,6 +208,8 @@ bool FSCRigTransport::RunTest(const FString&)
 
     Vehicle->ResetPreviewPose();
     Clips[0].Owner = Clips[2].Owner = Vehicle->Manifest.Root.EntityName;
+    Clips[0].Items.Empty();
+    Clips[2].Items.Empty();
     FSCClipFragment& Close = Clips[2].Fragments.AddDefaulted_GetRef();
     Close.Fragment = TEXT("Hinge");
     Close.FragmentTags.Add(TEXT("Close"));
