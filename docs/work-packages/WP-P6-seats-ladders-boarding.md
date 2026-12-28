@@ -97,6 +97,11 @@ retracts it again. The viewer reports an unsupported gateway sequence by entranc
 A vehicle seat port with a usable controller and no user controller is also Crew, as on the Dragonfly.
 The seat grant carries no flight control.
 
+Each vehicle or detachable module supplies the controls for its own ports. The Drake command module grants its pilot
+flight control, its co-pilot flight observation, and its tractor-beam station tractor-beam control. A port without an
+XML grant can carry the same controller definitions in DataCore, as on the Paladin. Its pilot has a flight grant and
+its co-pilot and remote turret stations have crew grants.
+
 A seat attaches to a helper on its item (`Seat`) or on its host (`Host`), as the Nox does
 (`StarCitizen.exe` 4.10.201.48085, `sub_146031b50`). A host helper can follow its rig.
 The viewer requires entry, occupied and exit poses to use the same attachment.
