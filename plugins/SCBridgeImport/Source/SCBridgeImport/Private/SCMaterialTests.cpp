@@ -597,6 +597,62 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     return true;
 }
 
+// The engine's glow lights the thruster's mesh, not the hull that draws the same material (the C2's ramp and nose doors).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsEngineGlowMesh, "SCBridge.Materials.EngineGlowOnItsMesh", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCMaterialsEngineGlowMesh::RunTest(const FString&)
+{
+    FSCSubmaterial Panel; Panel.Name = TEXT("panel"); Panel.ShaderFamily = TEXT("Illum"); Panel.Index = 0; Panel.SourceIndex = 13;
+    const FString Json = TEXT(R"({"index":13,"submaterial_name":"panel","shader_family":"Illum","shader":"Illum",
+        "authored_attributes":[{"name":"Diffuse","value":"1,1,1"},{"name":"Emissive","value":"0,0,0"}],
+        "public_params":{"DecalDiffuseOpacity":1.0,"PomDisplacement":0.04,"AlphaGlowCutoff":0.99},
+        "alpha_config":{"alpha_test":0.0,"forward_rendering":true,"opacity":1.0,"two_sided":false},
+        "emissive":{"alpha_glow_cutoff":0.99,"color":[1.0,1.0,1.0],"emittance_texture":null,"forward_rendering":true,"glow":0.0,"strength":0.0,"uses_base_texture":true},
+        "decoded_feature_flags":{"tokens":["DECAL","PARALLAX_OCCLUSION_MAPPING"]},
+        "texture_slots":[{"slot":"TexSlot1","role":"base_color","is_virtual":false,"export_path":"tex/1.png"}],"derived_textures":[],"layer_manifest":[],
+        "palette_routing":{"layer_channels":[],"material_channel":null},"activation_state":{"state":"active","reason":"synthetic"}})");
+    Panel.Json = Json;
+    const FSCMaterialDesc Relief = FSCMaterialBuilder::Describe(Panel, nullptr);
+    TestEqual(TEXT("unlit panel relief is a decal, not a glow card"), int32(Relief.Master), int32(ESCMaster::MeshDecal));
+    TestTrue(TEXT("and gives no light"), Relief.Scalars.FindRef(TEXT("EmissiveStrength")) == 0.f && !Relief.bGlowCard);
+    FSCSubmaterial Other = Panel; Other.Json = Json.Replace(TEXT("\"DecalDiffuseOpacity\":1.0"), TEXT("\"DecalDiffuseOpacity\":0.0"));
+    TestTrue(TEXT("without a diffuse it stays a card"), FSCMaterialBuilder::Describe(Other, nullptr).bGlowCard);
+    Other.Json = Json.Replace(TEXT(",\"PARALLAX_OCCLUSION_MAPPING\""), TEXT(""));
+    TestTrue(TEXT("without relief it stays a card"), FSCMaterialBuilder::Describe(Other, nullptr).bGlowCard);
+    Other.Json = Json.Replace(TEXT("\"strength\":0.0"), TEXT("\"strength\":1.0"));
+    TestTrue(TEXT("a lit one stays a card"), FSCMaterialBuilder::Describe(Other, nullptr).bGlowCard);
+
+    FSCSceneManifest M;
+    M.Root.MeshAsset = TEXT("hull.glb"); M.Root.MaterialSidecar = TEXT("ship.materials.json");
+    FSCSceneInstance& Engine = M.Children.AddDefaulted_GetRef(); Engine.MeshAsset = TEXT("engine.glb"); Engine.MaterialSidecar = M.Root.MaterialSidecar;
+    FSCMaterialSet& Set = M.Materials.AddDefaulted_GetRef(); Set.Path = M.Root.MaterialSidecar; Set.Submaterials.Add(Panel);
+    M.EngineGlow.MinStrength = 50.f; M.EngineGlow.MaxStrength = 100.f; M.EngineGlow.DefaultStrength = 50.f;
+    FSCEngineGlowTarget& Target = M.EngineGlow.Targets.AddDefaulted_GetRef();
+    Target.MaterialSidecar = Set.Path; Target.SourceMaterialIndex = 13; Target.MeshAsset = Engine.MeshAsset;
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto Strength = [](UMaterialInterface* Material) { float V = -1.f; if (Material) Material->GetScalarParameterValue(FName(TEXT("EmissiveStrength")), V); return V; };
+    auto Import = [&](ASCVehicle* V, UMaterialInterface*& Hull, UMaterialInterface*& Thruster)
+    {
+        V->Manifest = M;
+        FSCImportMaterials Phase; TArray<FString> Warnings;
+        Phase.Describe(M); Phase.Instantiate(V, Warnings, 0);
+        Hull = Phase.Find(Set.Path, FString(), 0, TEXT("hull.glb")); Thruster = Phase.Find(Set.Path, FString(), 0, TEXT("engine.glb"));
+    };
+    UMaterialInterface *Hull = nullptr, *Thruster = nullptr;
+    auto* V = World->SpawnActor<ASCVehicle>();
+    Import(V, Hull, Thruster);
+    if (!TestTrue(TEXT("both have a material"), Hull && Thruster)) return false;
+    TestTrue(TEXT("the thruster's is its own"), Hull != Thruster);
+    TestEqual(TEXT("the thruster glows"), Strength(Thruster), 50.f);
+    TestTrue(TEXT("the hull does not"), Strength(Hull) <= 0.f);
+    V->SetEngineGlow(100.f);
+    TestTrue(TEXT("the control drives the thruster alone"), Strength(Thruster) == 100.f && Strength(Hull) <= 0.f && V->EngineGlowMaterials.Num() == 1);
+    M.EngineGlow.Targets[0].MeshAsset.Reset(); // an export that names no mesh
+    Import(World->SpawnActor<ASCVehicle>(), Hull, Thruster);
+    TestTrue(TEXT("no mesh named: every mesh with the material"), Hull == Thruster && Strength(Hull) == 50.f);
+    return true;
+}
+
 // What a texture is drawn as follows from the role its shader and slot give it (texture_roles.rs of the exporter).
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsTextureRoles, "SCBridge.Materials.TextureRoles", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCMaterialsTextureRoles::RunTest(const FString&)

@@ -122,7 +122,8 @@ use std::{
 // 76: material files: `default_palette_id`, and `specular_gloss` with the game's 0 for an absent Specular and Shininess (the
 //     layer snapshots too); `palettes.json` has every palette they name. WP-R5.
 // 77: no change of an exported file; in step with the level stamp (a door that closes by its open clip). WP-F2.
-pub const CACHE_FORMAT_VERSION: u32 = 77;
+// 78: no change of an exported file; in step with the level stamp (the engine's glow on the thrusters only). WP-R5.
+pub const CACHE_FORMAT_VERSION: u32 = 78;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.

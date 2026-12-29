@@ -23,8 +23,9 @@ public:
      *  0: all of them), then false: the next call goes on. What it creates in a frame, that frame uploads. */
     bool Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warnings, double Deadline);
     /** Material for a mesh slot of an instance, or null to keep the mesh's placeholder. Host-tinted decals
-     *  get one instance per host palette channel (created on first use). */
-    UMaterialInterface* Find(const FString& Sidecar, const FString& PaletteId, int32 Ordinal, const FString& HostChannel = FString());
+     *  get one instance per host palette channel (created on first use). On a mesh that controls.engine_glow names, the
+     *  glow's own instance: other meshes with the material do not light up with the engine. */
+    UMaterialInterface* Find(const FString& Sidecar, const FString& PaletteId, int32 Ordinal, const FString& MeshAsset, const FString& HostChannel = FString());
     /** DBuffer passes for a projected decal. A missing or refused sidecar has no passes. */
     TConstArrayView<UMaterialInterface*> Projector(const FString& Sidecar) const;
     /** Dominant host paint channel of a mesh slot set, weighted by triangles (add-on rule; priority order on ties). */
@@ -70,7 +71,8 @@ private:
         FString Sidecar;
         TArray<FSCMaterialDesc> Descs;
         TArray<FName> FootSurfaces;
-        TArray<bool> EngineGlow;
+        struct FGlow { FSCMaterialDesc Desc; TSet<FString> Meshes; UMaterialInterface* Instance = nullptr; };
+        TMap<int32, FGlow> EngineGlow; // by ordinal: the engine's look of a submaterial and the meshes that wear it
         TArray<UMaterialInterface*> Instances;
         const FSCPalette* Palette = nullptr; // manifest-owned; valid for the import call
         TMap<TPair<int32, FString>, UMaterialInterface*> HostVariants;
