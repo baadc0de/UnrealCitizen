@@ -154,7 +154,9 @@ bool FUCCargoSharedAccessTest::RunTest(const FString&)
     Arbiter.Answer({});
     ++Arbiter.View.Epoch;
     Arbiter.View.Value = SCGrants::DoorValue(false, false);
+    Ship->Doors[0].bReverseClose = true;
     Ship->ApplyGrantedDoorState(0, false, false);
+    Ship->Tick(1); // it stands shut; one that still plays is waited for
     Grid->bAccessOpened = false;
     const int32 Before = Arbiter.Writes;
     auto Frames = [&] {
