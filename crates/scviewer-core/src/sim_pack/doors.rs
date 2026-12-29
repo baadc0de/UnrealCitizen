@@ -71,7 +71,7 @@ pub(crate) struct Frag {
     pub manual: bool,
 }
 /// Whether the game sets the time of a fragment's layer itself (its `LayerManualUpdate` procedural), forth and back.
-pub(super) fn manual(f: &J) -> bool {
+fn manual(f: &J) -> bool {
     arr(&f["procedurals"]).iter().any(|p| p["type"].as_str().is_some_and(|t| ci(t, "LayerManualUpdate")))
 }
 impl Frag {
@@ -1276,6 +1276,13 @@ pub(crate) fn call_clips(cat: &Catalog, rig: &Rig, fragment: &str) -> BTreeSet<u
         options.extend(cat.options(fragment, &t.close, rig, t.speed));
     }
     options.iter().flat_map(|o| o.clips.keys().copied()).collect()
+}
+
+/// The scene entry of the clip that the call `tag` plays on a rig, the first by name.
+pub(crate) fn call_entry(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> Option<usize> {
+    let options = cat.options(fragment, tag, rig, 1.);
+    let clips = options.iter().flat_map(|o| o.clips.keys()).map(|&c| &cat.clips[c]);
+    clips.min_by_key(|c| c.name.as_str()).map(|c| c.entry)
 }
 
 #[cfg(test)]

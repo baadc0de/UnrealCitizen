@@ -424,8 +424,9 @@ fn runtime_doors(s: &scviewer_core::Session, src: &str) -> std::collections::BTr
 /// items that `FSCAnimImporter::Read` gives a clip); a rig per instance some clip binds; each fragment of each clip a door
 /// when a bound rig's door record matches it (its transition tag alone, or its open tag on a rig that closes) or else by
 /// the Mannequin `Open` tag on a rig that closes, and then by the joint stage. A rig closes when a clip that is for it has
-/// the fragment's close tag, or when the game sets the time of its open clip's layer itself. The set of
-/// `(rig id, fragment)` with the fragment lower-cased (an FName).
+/// the fragment's close tag, or when the game sets the time of its open clip's layer itself (of the rules that choose the
+/// open clip only the weight is here, not the contexts, the aliases or a part's own clips before the vehicle's). The set
+/// of `(rig id, fragment)` with the fragment lower-cased (an FName).
 fn oracle_doors<'f>(scene: &J, file: &dyn Fn(&str) -> Option<&'f [u8]>) -> std::collections::BTreeSet<(String, String)> {
     use std::collections::BTreeSet;
     let crc = |name: &str| {
@@ -486,7 +487,9 @@ fn oracle_doors<'f>(scene: &J, file: &dyn Fn(&str) -> Option<&'f [u8]>) -> std::
             },
         };
         let fragments = if side["fragments"].is_array() { arr(&side["fragments"]) } else { arr(&c["fragments"]) };
-        clips.push(Clip { fragments: fragments.into_iter().filter(J::is_object).collect(), side, ports, items });
+        // An option that no scope of its controller chooses, or only in a state of the running game, is not imported.
+        let chosen = |f: &J| f.is_object() && f["scopes"].as_array().is_none_or(|s| !s.is_empty()) && arr(&f["when_tags"]).is_empty();
+        clips.push(Clip { fragments: fragments.into_iter().filter(chosen).collect(), side, ports, items });
     }
     let is_for = |c: &Clip, owner: &str, port: &Option<String>| {
         if !c.ports.is_empty() {
@@ -614,7 +617,8 @@ fn oracle_doors<'f>(scene: &J, file: &dyn Fn(&str) -> Option<&'f [u8]>) -> std::
         c.fragments.iter().any(|f| {
             f["fragment"].as_str().is_some_and(|x| ci(x, fragment))
                 && has_tag(f, tag)
-                && (!timed || arr(&f["procedurals"]).iter().any(|p| p["type"] == "LayerManualUpdate"))
+                && (!timed || f["option_weight"].as_f64().is_none_or(|w| w as f32 > 0.))
+                && (!timed || arr(&f["procedurals"]).iter().any(|p| p["type"].as_str().is_some_and(|t| ci(t, "LayerManualUpdate"))))
         })
     };
     let closes = |r: &Rig, fragment: &str, open: &str, close: &str| {
@@ -657,7 +661,8 @@ fn oracle_doors<'f>(scene: &J, file: &dyn Fn(&str) -> Option<&'f [u8]>) -> std::
 ///
 /// Whom a clip is for: fragment `other`'s pair is part Q's, `shared`'s one that parts P and Q bring, `ports`'s one at P's
 /// port. A clip whose port has no name is not imported. An Open without a Close is a door when the game sets the time of its
-/// layer (`timed`), and not by the Close of another part (`plain`).
+/// layer (`timed`), and not by the Close of another part (`plain`) or with a weight of zero (`unweighted`). An option that
+/// no scope chooses (`unchosen`) is none.
 #[test]
 fn the_oracle_discards_the_bindings_the_importer_discards() {
     use std::collections::BTreeMap;
@@ -689,8 +694,13 @@ fn the_oracle_discards_the_bindings_the_importer_discards() {
     let mut animations = vec![];
     let mut add = |name: &str, fragment: &str, tag: &str, bones: J, extra: Option<(&str, J)>| {
         let mut fragments = serde_json::json!([{ "fragment": fragment, "frag_tags": [tag], "animations": [{ "name": name }] }]);
-        if fragment == "timed" {
-            fragments[0]["procedurals"] = serde_json::json!([{ "type": "LayerManualUpdate", "params": { "ParamName": "time" } }]);
+        if matches!(fragment, "timed" | "unweighted") {
+            fragments[0]["procedurals"] = serde_json::json!([{ "type": "layermanualupdate", "params": { "ParamName": "time" } }]);
+        }
+        match fragment {
+            "unweighted" => fragments[0]["option_weight"] = 0.into(),
+            "unchosen" => fragments[0]["scopes"] = serde_json::json!([]),
+            _ => {}
         }
         let mut side = serde_json::json!({ "fps": 30, "frame_count": 30, "fragments": fragments, "bones": bones });
         if let Some((field, value)) = extra {
@@ -713,8 +723,10 @@ fn the_oracle_discards_the_bindings_the_importer_discards() {
         add(&format!("shared_{tag}"), "shared", tag, leaf(), Some(("receiver_entities", serde_json::json!(["P", "Q.cgf"]))));
         add(&format!("ports_{tag}"), "ports", tag, leaf(), Some(("receiver_port_paths", serde_json::json!([["Bay", "Lid"]]))));
         add(&format!("unnamed_{tag}"), "unnamed", tag, leaf(), Some(("receiver_port_paths", serde_json::json!([[""]]))));
+        add(&format!("unchosen_{tag}"), "unchosen", tag, leaf(), None);
     }
     add("timed_open", "timed", "Open", leaf(), Some(("owner_entity", "r.cgf".into())));
+    add("unweighted_open", "unweighted", "Open", leaf(), Some(("owner_entity", "r.cgf".into())));
     add("plain_open", "plain", "Open", leaf(), Some(("owner_entity", "r.cgf".into())));
     add("plain_close", "plain", "Close", leaf(), Some(("owner_entity", "q.cgf".into())));
     let scene = serde_json::json!({ "version": 2, "export_kind": "Decomposed", "root_entity": { "entity_name": "ship", "animations": animations },

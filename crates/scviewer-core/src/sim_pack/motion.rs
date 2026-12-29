@@ -1,10 +1,6 @@
 //! Bind a door's authored fragment to its rig and bake the first and last local keys.
 use super::*;
 pub(super) fn clip<'a>(clips: &'a [J], owner: &str, port: &J, tag: &str) -> Option<&'a J> {
-    clip_with(clips, owner, port, |f| has_tag(f, tag))
-}
-/// The instance's own clip, first by name, with a fragment that `chosen` accepts.
-pub(super) fn clip_with<'a>(clips: &'a [J], owner: &str, port: &J, chosen: impl Fn(&J) -> bool) -> Option<&'a J> {
     let port = super::doors::port_key(port);
     clips
         .iter()
@@ -14,7 +10,14 @@ pub(super) fn clip_with<'a>(clips: &'a [J], owner: &str, port: &J, chosen: impl 
                 .is_some_and(|s| super::doors::same_owner(s, owner))
         })
         .filter(|c| at_port(c, port.as_ref()))
-        .filter(|c| arr(&c["fragments"]).iter().any(&chosen))
+        .filter(|c| {
+            arr(&c["fragments"]).iter().any(|f| {
+                arr(&f["frag_tags"])
+                    .iter()
+                    .chain(arr(&f["tags"]))
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(tag)))
+            })
+        })
         .min_by_key(|c| c["name"].as_str())
 }
 /// Whether a clip's receiving ports, when it has any, include `port`.

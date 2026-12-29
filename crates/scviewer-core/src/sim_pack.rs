@@ -361,36 +361,50 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
             .or(record["entity_name"].as_str())
             .unwrap_or_default();
         let (door, port) = (&record["door"], &record["port_path"]);
-        let OwnDoor { open_tag, close_tag, clip, is_aperture } = OwnDoor::of(self.clips, record, owner);
-        let aperture = if is_aperture {
+        // `plan` decided which instances have an aperture. Its tags, and the clips that pose it where its unit is no
+        // runtime door: a record's by its tags, the instance's own; otherwise the ones that the door's calls play.
+        let unit = self.model.instance_unit.get(&id).copied();
+        let clips = self.clips;
+        let (open_tag, close_tag, clip, close_clip) = match unit {
+            None => (None, None, None, None),
+            Some(_) if door.is_object() => {
+                let own = |tag: &str| motion::clip(clips, owner, port, tag);
+                let transition = door["transition_tag"].as_str();
+                let open_tag = transition.or(door["open_tag"].as_str());
+                let clip = own(open_tag.unwrap_or("Open"));
+                let close_tag = door["close_tag"].as_str().or_else(|| own("Close").map(|_| "Close"));
+                let close_clip = close_tag.filter(|_| door["transition_tag"].is_null()).and_then(own);
+                (open_tag.or(clip.map(|_| "Open")), close_tag, clip, close_clip)
+            }
+            Some(u) => {
+                let Unit { fragment, rigs, .. } = &self.model.units[u];
+                let called = |tag: &str| doors::call_entry(&self.model.catalog, &self.model.rigs[rigs[0]], fragment, tag).map(|entry| &clips[entry]);
+                let close_clip = called("Close");
+                (Some("Open"), close_clip.map(|_| "Close"), called("Open"), close_clip)
+            }
+        };
+        // One reversible clip can carry both Open and Close: the game closes it by playing it backwards to its first frame.
+        let close_clip = close_clip.filter(|c| !clip.is_some_and(|open| std::ptr::eq(open, *c)));
+        let aperture = if unit.is_some() {
             let index = self.pack.apertures.len().try_into()?;
             self.pack.apertures.push(Aperture {
                 id: id.clone(),
                 initial_open: door["is_opened"].as_bool(),
-                open_tag: open_tag.or(clip.map(|_| "Open")).map(str::to_owned),
+                open_tag: open_tag.map(str::to_owned),
                 close_tag: close_tag.map(str::to_owned),
             });
-            self.model.aperture_unit.push(self.model.instance_unit.get(&id).copied());
+            self.model.aperture_unit.push(unit);
             Some(index)
         } else {
             None
         };
         let open = motion::Keys::of(motion::channels(clip, &self.files, true)?);
-        // One reversible clip can carry both Open and Close: the game closes it by playing it backwards to its first frame.
-        let close_clip = if door["transition_tag"].is_null() {
-            close_tag
-                .and_then(|tag| motion::clip(self.clips, owner, port, tag))
-                .filter(|c| !clip.is_some_and(|open| std::ptr::eq(open, *c)))
-        } else {
-            None
-        };
         let closed = motion::Keys::of(motion::channels(close_clip.or(clip), &self.files, close_clip.is_some())?);
         // A runtime door (WP-F8 §3.2) bakes its endpoints by the signed playback of its agreeing complete outcome on
         // this instance's rig; an aperture the runtime does not treat as a door keeps the bake above (its initial row is
         // all F8 uses of it).
-        let plan = aperture
-            .and(self.model.instance_unit.get(&id))
-            .and_then(|u| self.model.doors[*u].as_ref())
+        let plan = unit
+            .and_then(|u| self.model.doors[u].as_ref())
             .and_then(|d| d.bakes.get(&id))
             .cloned();
         let (open, closed) = match plan {
@@ -644,29 +658,6 @@ fn instances(scene: &J) -> Vec<(String, &J, String)> {
     }
     out
 }
-/// The door that an instance brings itself: its record's tags and its own clips.
-struct OwnDoor<'s> {
-    open_tag: Option<&'s str>,
-    close_tag: Option<&'s str>,
-    /// The clip that opens it.
-    clip: Option<&'s J>,
-    /// It has a record or that clip.
-    is_aperture: bool,
-}
-impl<'s> OwnDoor<'s> {
-    fn of(clips: &'s [J], record: &'s J, owner: &str) -> Self {
-        let (door, port) = (&record["door"], &record["port_path"]);
-        let open_tag = door["transition_tag"].as_str().or(door["open_tag"].as_str());
-        let close_tag = door["close_tag"].as_str().or_else(|| motion::clip(clips, owner, port, "Close").map(|_| "Close"));
-        let clip = if door.is_object() || close_tag.is_some() {
-            motion::clip(clips, owner, port, open_tag.unwrap_or("Open"))
-        } else {
-            // An open clip alone makes a door when it closes by it (`Catalog::closes_in_reverse`).
-            motion::clip_with(clips, owner, port, |f| has_tag(f, "Open") && doors::manual(f))
-        };
-        OwnDoor { open_tag, close_tag, clip, is_aperture: door.is_object() || clip.is_some() }
-    }
-}
 fn has_tag(f: &J, tag: &str) -> bool {
     arr(&f["frag_tags"]).iter().chain(arr(&f["tags"])).any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(tag)))
 }
@@ -677,13 +668,13 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         self.model.has_lift = vehicle && arr(&scene["interiors"]).iter().any(|i| !arr(&i["lifts"]).is_empty());
         let mut rigs = vec![];
         let mut own: BTreeMap<String, (usize, Option<String>)> = BTreeMap::new(); // instance → (rig or MAX, fragment)
+        let mut free: BTreeMap<String, usize> = BTreeMap::new(); // instance without an aperture of its own → rig
         let mut shapes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         // The helpers that carry another instance's collision, resolved before any door is analysed: they pose the
         // collision of a door that moves them (confirmation round, Astra finding 3).
         let carrying = self.attached_collision(scene, name)?;
         for (id, record, owner) in instances(scene) {
             let (door, port) = (&record["door"], &record["port_path"]);
-            let OwnDoor { open_tag, clip, is_aperture, .. } = OwnDoor::of(self.clips, record, &owner);
             let mut rig_index = usize::MAX;
             if let Some(path) = record["mesh_asset"].as_str() {
                 let asset = self.asset(path)?;
@@ -726,24 +717,32 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                     rigs.push(rig);
                 }
             }
-            if is_aperture {
-                let tag = open_tag.unwrap_or("Open");
-                let fragment = clip.and_then(|c| arr(&c["fragments"]).iter().find(|f| has_tag(f, tag))).and_then(|f| f["fragment"].as_str()).map(str::to_owned);
+            if door.is_object() {
+                let tag = door["transition_tag"].as_str().or(door["open_tag"].as_str()).unwrap_or("Open");
+                let fragment = motion::clip(self.clips, &owner, port, tag)
+                    .and_then(|c| arr(&c["fragments"]).iter().find(|f| has_tag(f, tag)))
+                    .and_then(|f| f["fragment"].as_str())
+                    .map(str::to_owned);
                 own.insert(id, (rig_index, fragment));
             } else if rig_index != usize::MAX {
-                own.entry(format!("\u{0}rig:{id}")).or_insert((rig_index, None));
+                free.insert(id, rig_index);
             }
         }
-        // The runtime's door interactions (`CollectDoors`), which an instance unit falls back on for its fragment.
+        // The runtime's door interactions (`CollectDoors`). They alone decide which instance without a door record is a
+        // door, whoever's clips it plays: it has an aperture of its own for the first one that no root fragment holds.
         let interactions = doors::collect_doors(&self.model.catalog, &rigs);
-        // Instance units: the fragment of its own open clip, else (a rig that plays the vehicle's clips, as the runtime
-        // lets a rig without clips of its own) the fragment of its first runtime door interaction; every other interaction
-        // is accounted for after the analysis.
+        let root_fragments = self.root_fragments(name);
+        free.retain(|id, rig| {
+            let its_own = |d: &&doors::Interaction| d.rig == *rig && !root_fragments.iter().any(|f| f.eq_ignore_ascii_case(&d.fragment));
+            let Some(door) = interactions.iter().find(its_own) else { return true };
+            own.insert(id.clone(), (*rig, Some(door.fragment.clone())));
+            false
+        });
+        // Instance units. With a record: the fragment of its own open clip, else (a rig that plays the vehicle's clips, as
+        // the runtime lets a rig without clips of its own) the fragment of its first runtime door interaction. Every other
+        // interaction is accounted for after the analysis.
         let mut units: Vec<Unit> = vec![];
         for (id, (rig, fragment)) in &own {
-            if id.starts_with('\u{0}') {
-                continue;
-            }
             let mut bones = BTreeMap::new();
             let mut unit_rigs = vec![];
             if *rig != usize::MAX {
@@ -760,11 +759,10 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         // aperture's collision: the shape nodes the clips its door calls select move (a node they key, or a keyed
         // ancestor's descendant) and their ancestors (review round 3, Astra finding 1 and Kimi finding 1: not every bone
         // the root's clips key, which counted a light without collision and missed a rig's own clips).
-        let free: Vec<usize> = own.iter().filter(|(k, _)| k.starts_with('\u{0}')).map(|(_, (r, _))| *r).collect();
-        for fragment in self.root_fragments(name) {
+        for fragment in root_fragments {
             let mut unit_rigs = vec![];
             let mut bones = BTreeMap::new();
-            for &r in &free {
+            for &r in free.values() {
                 if !interactions.iter().any(|d| d.rig == r && d.fragment.eq_ignore_ascii_case(&fragment)) {
                     continue;
                 }

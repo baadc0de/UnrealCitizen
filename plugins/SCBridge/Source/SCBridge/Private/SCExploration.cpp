@@ -240,18 +240,15 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
 }
 int32 ASCVehicle::ApplyDoorRestPoses()
 {
-    // The authored spawn state (SCItemDoorParams.IsOpened; DoorOpenState's default is DoorClosed): a single-procedural door
-    // is its transition's time (closed at the start, open at the end), so it holds that frame; an open/close door opened in
-    // the data holds its open fragment's end; a closed one keeps the bind pose, which is its open fragment's start.
+    // The authored spawn state (SCItemDoorParams.IsOpened; DoorOpenState's default is DoorClosed): a door opened in the data
+    // holds the end of its open fragment. A closed one that closes in reverse, with door data or without, holds the start of
+    // that fragment; any other holds the end of its close fragment with door data and keeps its bind pose without.
     int32 Posed = 0;
     TSet<TPair<const USCRigComponent*, FName>> Done;
     for (const FSCDoorInteraction& D : Doors)
     {
         if (!D.Rig || Done.Contains({D.Rig.Get(), D.Fragment})) continue;
         Done.Add({D.Rig.Get(), D.Fragment});
-        // The authored end pose of the state: open = the end of the open fragment; closed = the start of the clip that a door
-        // closes by in reverse, or the end of an open/close door's close fragment. A door without door data keeps its bind
-        // pose closed (the Mannequin pair only).
         const FSCDoorRecord* Record = DoorRecords.Find(D.Rig.Get());
         const bool bData = Record && Record->Door.bValid;
         bool bPosed = false;
