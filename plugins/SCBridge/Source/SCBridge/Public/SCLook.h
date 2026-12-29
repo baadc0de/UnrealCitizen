@@ -37,13 +37,31 @@ void UpdateShortRangeAO(UWorld* World);
  *  once the game's own settings are (the subsystem's first tick with a world); logs the effective values. The levels are
  *  for this run only (not saved to GameUserSettings.ini). Without hardware ray tracing it changes nothing (see below). */
 void ApplyMaxQuality();
-/** What a picture gets and play cannot afford, held while it is taken: reflections lit at the ray's hit
- *  (r.Lumen.HardwareRayTracing.LightingMode 2, about 4 ms a frame: Lumen's World Cache shows no lamp in a pane of glass) and
- *  MegaLights at full resolution (r.MegaLights.DownsampleMode 0, which Epic shadows have already). Counted, as pictures may
- *  overlap; the release puts the session's values back. Returns true when something changed, so that the caller waits for the
- *  frames to settle. Without ray tracing nothing happens. */
-bool HoldPictureQuality(bool bRayTracing);
-void ReleasePictureQuality();
+/** What a picture gets and play cannot afford, while this lives: reflections lit at the ray's hit
+ *  (r.Lumen.HardwareRayTracing.LightingMode 2, about 4 ms a frame: Lumen's World Cache shows no lamp in a pane of glass; High
+ *  global illumination does not allow it otherwise) and MegaLights at full resolution (r.MegaLights.DownsampleMode 0, which
+ *  Epic shadows have already). Its end puts the session's values back, except one that was set meanwhile. Without ray tracing
+ *  nothing happens. One at a time. */
+class FPictureQuality
+{
+public:
+    explicit FPictureQuality(bool bRayTracing);
+    ~FPictureQuality();
+    FPictureQuality(const FPictureQuality&) = delete;
+    FPictureQuality& operator=(const FPictureQuality&) = delete;
+    /** Something changed: the caller waits for the frames to settle. */
+    bool IsRaised() const { return Held.Num() > 0; }
+
+private:
+    struct FHeld
+    {
+        IConsoleVariable* Var;
+        int32 Session;
+        FDelegateHandle Changed;
+        bool bSetMeanwhile = false;
+    };
+    TArray<FHeld> Held;
+};
 /** Without hardware ray tracing, global illumination and reflection quality are held at Epic (3) at most for this run:
  *  started at Cinematic (4) without ray tracing, the GPU hangs in DeferredLightPixelMain on the first frame (D3D12 device
  *  hung, 2026-11-26). The levels the game saves stay the user's (temporary scalability levels). Called when the viewer

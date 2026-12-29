@@ -165,6 +165,8 @@ public:
         TickHandle.Reset();
         for (FPending& P : Pending) P.Done(Reply(EHttpServerResponseCodes::ServerError, Error(TEXT("shutting down"))));
         Pending.Reset();
+        if (bTakingPicture) EndPicture(); // what a picture or a recording holds is the process's, not this session's
+        if (bRecordingHold) EndRecordingHold();
         FCoreDelegates::TSOnConfigSectionsChanged().Remove(SectionsHandle);
         SectionsHandle.Reset();
         StopHttp();
@@ -1073,8 +1075,26 @@ private:
         if (GEngine && DynamicResolutionHolds > 0 && --DynamicResolutionHolds == 0) GEngine->ResumeDynamicResolution();
     }
 
+    void EndRecordingHold()
+    {
+        bRecordingHold = false;
+        ReleaseDynamicResolution();
+    }
+
+    // One picture at a time: the engine keeps one request, and a second picture would share the first one's quality.
+    bool bTakingPicture = false;
+    TOptional<SCLook::FPictureQuality> PictureQuality;
+    void EndPicture()
+    {
+        PictureQuality.Reset();
+        ReleaseDynamicResolution();
+        bTakingPicture = false;
+    }
+
     void Screenshot(const TSharedPtr<FJsonObject>& B, const FHttpResultCallback& Done)
     {
+        if (bTakingPicture) return Respond(Done, Error(TEXT("another picture is being taken")));
+        bTakingPicture = true;
         FString Path = Str(B, TEXT("path"));
         if (Path.IsEmpty())
         {
@@ -1090,18 +1110,18 @@ private:
         // At picture quality, unless the picture is to show the session as it runs (a comparison of settings, a moment of a
         // movement, which the wait for the frames to settle would miss).
         const bool bPicture = Str(B, TEXT("quality"), TEXT("picture")) != TEXT("session");
-        if (bPicture && SCLook::HoldPictureQuality(IsRayTracingEnabled())) *Settle = FMath::Max(*Settle, int32(Num(B, TEXT("settle_frames"), 64)));
+        if (bPicture) PictureQuality.Emplace(IsRayTracingEnabled());
+        if (PictureQuality && PictureQuality->IsRaised()) *Settle = FMath::Max(*Settle, int32(Num(B, TEXT("settle_frames"), 64)));
         if (*Settle == 0) FScreenshotRequest::RequestScreenshot(Path, bUI, /*bAddFilenameSuffix=*/false);
         // Done when the file is written and its size holds still for a frame.
         TSharedRef<int64> Last = MakeShared<int64>(-1);
-        Defer(TEXT("/screenshot"), Num(B, TEXT("timeout_s"), 30), false, Done, [this, Path, Last, Settle, bUI, bPicture](bool bTimeout) -> TSharedPtr<FJsonObject> {
-            auto Release = [this, bPicture] { ReleaseDynamicResolution(); if (bPicture) SCLook::ReleasePictureQuality(); };
+        Defer(TEXT("/screenshot"), Num(B, TEXT("timeout_s"), 30), false, Done, [this, Path, Last, Settle, bUI](bool bTimeout) -> TSharedPtr<FJsonObject> {
             if (*Settle > 0 && --*Settle == 0) FScreenshotRequest::RequestScreenshot(Path, bUI, /*bAddFilenameSuffix=*/false);
-            if (bTimeout) Release();
+            if (bTimeout) EndPicture();
             if (*Settle > 0) return nullptr;
             const int64 Size = IFileManager::Get().FileSize(*Path);
             if (Size <= 0 || Size != *Last) { *Last = Size; return nullptr; }
-            if (!bTimeout) Release();
+            if (!bTimeout) EndPicture();
             FObj O = Ok();
             O->SetStringField(TEXT("path"), Path);
             O->SetNumberField(TEXT("bytes"), double(Size));
@@ -1137,11 +1157,7 @@ private:
             if (!Video.IsBusy() && !Video.IsFinished()) return Respond(Done, Error(TEXT("not recording")));
             Video.Stop();
             Defer(TEXT("/record"), Num(B, TEXT("timeout_s"), 600), false, Done, [this](bool bTimeout) -> TSharedPtr<FJsonObject> {
-                if ((Video.IsFinished() || bTimeout) && bRecordingHold)
-                {
-                    bRecordingHold = false;
-                    ReleaseDynamicResolution();
-                }
+                if ((Video.IsFinished() || bTimeout) && bRecordingHold) EndRecordingHold();
                 return Video.IsFinished() ? TSharedPtr<FJsonObject>(Video.Describe()) : nullptr;
             });
             return;

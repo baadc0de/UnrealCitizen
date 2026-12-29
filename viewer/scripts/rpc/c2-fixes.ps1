@@ -16,7 +16,7 @@ Set-SCRpcPort $Port
 Add-Type -AssemblyName System.Drawing
 $LogPath = (Resolve-Path "$PSScriptRoot\..\..\Saved\Logs").Path + "\$Log"
 function C([string]$Cmd) { (Invoke-SC /console @{ cmd = $Cmd }).lines }
-function Shot([string]$Name, [switch]$Ui) { [void](Invoke-SC /screenshot @{ name = $Name; ui = [bool]$Ui }); $Name }
+function Shot([string]$Name, [switch]$Ui, [switch]$Moving) { [void](Invoke-SC /screenshot @{ name = $Name; ui = [bool]$Ui; quality = $(if ($Moving) { 'session' } else { 'picture' }) }); $Name }
 $script:N = 0
 function Step([string]$Text) { $script:N++; $run = $script:N -ge $From; if ($run) { Write-Host "== $($script:N) $Text" }; $run }
 function DoorIndex([string]$Label) {
@@ -35,7 +35,7 @@ function Trace([int]$Door, [double]$Seconds, [string]$Tag, [double[]]$ShotAt) {
         $v = [double[]]@($m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value)
         if ($prev) { $steps += [math]::Sqrt(($v[0]-$prev[0])*($v[0]-$prev[0]) + ($v[1]-$prev[1])*($v[1]-$prev[1]) + ($v[2]-$prev[2])*($v[2]-$prev[2])) }
         $prev = $v; $lines += ("{0,6:N2}s {1}" -f $t, $p)
-        if ($i -lt $ShotAt.Count -and $t -ge $ShotAt[$i]) { [void](Shot "$Tag-$('{0:N1}' -f $ShotAt[$i])s"); $i++ }
+        if ($i -lt $ShotAt.Count -and $t -ge $ShotAt[$i]) { [void](Shot "$Tag-$('{0:N1}' -f $ShotAt[$i])s" -Moving); $i++ }
         Start-Sleep -Milliseconds 100
     }
     $sorted = $steps | Sort-Object; $median = if ($sorted.Count) { $sorted[[int]($sorted.Count / 2)] } else { 0 }
@@ -132,7 +132,7 @@ if (Step 'lift: top deck -> Exit Ship and lower deck -> Exit Ship from where the
         $t0 = Get-Date; $shot = 0
         while (((Get-Date) - $t0).TotalSeconds -lt 40) {
             $s = (C 'sc.Lift.Where') -join ' '
-            if ($s -match 'state=Moving' -and $shot -eq 0 -and $s -match ' z_cm=(-[89]\d\d)\.') { [void](Shot "$Tag-1-passing-hold"); $shot++ }
+            if ($s -match 'state=Moving' -and $shot -eq 0 -and $s -match ' z_cm=(-[89]\d\d)\.') { [void](Shot "$Tag-1-passing-hold" -Moving); $shot++ }
             if ($s -match 'state=Open' -and $s -match ' at=0 ') { break }
             Start-Sleep -Milliseconds 100
         }

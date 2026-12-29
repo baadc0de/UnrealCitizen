@@ -123,39 +123,50 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPictureQuality, "SCBridge.Look.PictureQualit
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCPictureQuality::RunTest(const FString&)
 {
-    IConsoleVariable* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.HardwareRayTracing.LightingMode"));
-    IConsoleVariable* Half = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MegaLights.DownsampleMode"));
-    if (!TestNotNull(TEXT("the engine's settings"), Mode) || !TestNotNull(TEXT("the engine's settings"), Half)) return false;
-    const int32 ModeBefore = Mode->GetInt(), HalfBefore = Half->GetInt();
-    auto Set = [](IConsoleVariable* Var, int32 Value) { Var->SetWithCurrentPriority(Value, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); };
-    auto Session = [&](int32 M, int32 H) { Set(Mode, M); Set(Half, H); };
-    auto Is = [&](const TCHAR* What, int32 M, int32 H) { TestEqual(What, Mode->GetInt(), M); TestEqual(What, Half->GetInt(), H); };
+    IConsoleVariable* Vars[] = {IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.HardwareRayTracing.LightingMode")),
+                                IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.HardwareRayTracing.HitLighting.Allowed")),
+                                IConsoleManager::Get().FindConsoleVariable(TEXT("r.MegaLights.DownsampleMode"))};
+    for (IConsoleVariable* Var : Vars)
+        if (!TestNotNull(TEXT("the engine's settings"), Var)) return false;
+    auto Set = [&](int32 I, int32 Value) { Vars[I]->SetWithCurrentPriority(Value, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); };
+    auto Session = [&](int32 Mode, int32 Allowed, int32 Half) { Set(0, Mode); Set(1, Allowed); Set(2, Half); };
+    auto Is = [&](const TCHAR* What, int32 Mode, int32 Allowed, int32 Half) {
+        TestEqual(What, Vars[0]->GetInt(), Mode);
+        TestEqual(What, Vars[1]->GetInt(), Allowed);
+        TestEqual(What, Vars[2]->GetInt(), Half);
+    };
+    const int32 Before[] = {Vars[0]->GetInt(), Vars[1]->GetInt(), Vars[2]->GetInt()};
 
-    Session(0, 2);
-    TestTrue(TEXT("the picture waits for the new settings"), SCLook::HoldPictureQuality(true));
-    Is(TEXT("held"), 2, 0);
-    TestFalse(TEXT("a second picture changes nothing"), SCLook::HoldPictureQuality(true));
-    SCLook::ReleasePictureQuality();
-    Is(TEXT("one picture still runs"), 2, 0);
-    SCLook::ReleasePictureQuality();
-    Is(TEXT("the session's values are back"), 0, 2);
+    Session(0, 0, 2);
+    {
+        SCLook::FPictureQuality Picture(true);
+        TestTrue(TEXT("the picture waits for the new settings"), Picture.IsRaised());
+        Is(TEXT("held"), 2, 1, 0);
+    }
+    Is(TEXT("the session's values are back"), 0, 0, 2);
 
-    Session(1, 0);
-    TestFalse(TEXT("a session at that quality needs no wait"), SCLook::HoldPictureQuality(true));
-    SCLook::ReleasePictureQuality();
-    Is(TEXT("and keeps its values"), 1, 0);
+    Session(1, 1, 0);
+    {
+        SCLook::FPictureQuality Picture(true);
+        TestFalse(TEXT("a session at that quality needs no wait"), Picture.IsRaised());
+    }
+    Is(TEXT("and keeps its values"), 1, 1, 0);
 
-    Session(0, 2);
-    SCLook::HoldPictureQuality(true);
-    Set(Mode, 1);
-    SCLook::ReleasePictureQuality();
-    Is(TEXT("a value that the session chose meanwhile stays"), 1, 2);
+    Session(0, 0, 2);
+    {
+        SCLook::FPictureQuality Picture(true);
+        Set(0, 1);
+        Set(2, 0); // the value that is held already
+    }
+    Is(TEXT("a value that the session chose meanwhile stays"), 1, 0, 0);
 
-    Session(0, 2);
-    TestFalse(TEXT("no ray tracing"), SCLook::HoldPictureQuality(false));
-    Is(TEXT("nothing without ray tracing"), 0, 2);
-    SCLook::ReleasePictureQuality();
-    Session(ModeBefore, HalfBefore);
+    Session(0, 0, 2);
+    {
+        SCLook::FPictureQuality Picture(false);
+        TestFalse(TEXT("no ray tracing"), Picture.IsRaised());
+        Is(TEXT("nothing without ray tracing"), 0, 0, 2);
+    }
+    Session(Before[0], Before[1], Before[2]);
     return true;
 }
 #endif

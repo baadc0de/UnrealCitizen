@@ -468,42 +468,38 @@ namespace
 struct FPictureSetting
 {
     const TCHAR* Name;
-    int32 Picture;                             // the value for a picture
-    bool (*Lower)(int32 Value);                // the session's value is less than that
-    TOptional<int32> Session;                  // the session's value while it is held
+    int32 Picture;             // the value for a picture
+    bool (*Lower)(int32 Value); // the session's value is less than that
 };
-FPictureSetting GPictureSettings[] = {
+constexpr FPictureSetting PictureSettings[] = {
     {TEXT("r.Lumen.HardwareRayTracing.LightingMode"), 2, [](int32 V) { return V == 0; }}, // 1: hits are lit for GI too
+    {TEXT("r.Lumen.HardwareRayTracing.HitLighting.Allowed"), 1, [](int32 V) { return V == 0; }},
     {TEXT("r.MegaLights.DownsampleMode"), 0, [](int32 V) { return V > 0; }},
 };
-int32 GPictureHolds = 0;
 // At the priority that the value has (the console's stays the console's), a scalability setting's at least.
 void SetAsBefore(IConsoleVariable& Var, int32 Value) { Var.SetWithCurrentPriority(Value, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); }
 } // namespace
 
-bool SCLook::HoldPictureQuality(bool bRayTracing)
+SCLook::FPictureQuality::FPictureQuality(bool bRayTracing)
 {
-    if (GPictureHolds++ > 0 || !bRayTracing) return false;
-    bool bChanged = false;
-    for (FPictureSetting& S : GPictureSettings)
+    if (!bRayTracing) return;
+    for (const FPictureSetting& S : PictureSettings)
         if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(S.Name); Var && S.Lower(Var->GetInt()))
         {
-            S.Session = Var->GetInt();
+            Held.Add({Var, Var->GetInt()});
             SetAsBefore(*Var, S.Picture);
-            bChanged = true;
         }
-    return bChanged;
+    // Any later write is the session's choice, one of the same value too (the shadows raised to Epic during the wait).
+    for (int32 I = 0; I < Held.Num(); ++I)
+        Held[I].Changed = Held[I].Var->OnChangedDelegate().AddLambda([this, I](IConsoleVariable*) { Held[I].bSetMeanwhile = true; });
 }
 
-void SCLook::ReleasePictureQuality()
+SCLook::FPictureQuality::~FPictureQuality()
 {
-    if (GPictureHolds == 0 || --GPictureHolds > 0) return;
-    for (FPictureSetting& S : GPictureSettings)
+    for (const FHeld& H : Held)
     {
-        // Only what the hold set: a value that the session chose meanwhile stays.
-        if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(S.Name); Var && S.Session && Var->GetInt() == S.Picture)
-            SetAsBefore(*Var, *S.Session);
-        S.Session.Reset();
+        H.Var->OnChangedDelegate().Remove(H.Changed);
+        if (!H.bSetMeanwhile) SetAsBefore(*H.Var, H.Session);
     }
 }
 

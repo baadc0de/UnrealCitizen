@@ -36,8 +36,8 @@ function Wait-Seat([string]$Expected) {
 function Triplet([double[]]$Value) {
     ($Value | ForEach-Object { $_.ToString('F3', [cultureinfo]::InvariantCulture) }) -join ' '
 }
-function Shot([string]$Name) {
-    if ($Shots) { Call /screenshot @{ name = "$Route-$Name"; ui = $false } }
+function Shot([string]$Name, [switch]$Moving) {
+    if ($Shots) { Call /screenshot @{ name = "$Route-$Name"; ui = $false; quality = $(if ($Moving) { 'session' } else { 'picture' }) } }
 }
 
 $pattern = 'SEAT_POINT route=' + [regex]::Escape($Route) + ' port=.* relative=V\((?<position>[^)]*)\) label="(?<label>.*)"'
@@ -143,7 +143,7 @@ if ($FootIKWitness) {
                 Start-Sleep -Milliseconds 1100
                 $moving = @(C 'sc.Seat.Feet' | Where-Object { $_ -match 'SEAT_FOOT route=' })
                 $moving | ForEach-Object { "pedal $_" }
-                Shot 'feet-after-pedal'
+                Shot 'feet-after-pedal' -Moving
                 if ($moving.Count -ne $after.Count -or
                         ($moving -notmatch 'weight=1\.000 contact_err_cm=(?:0\.[0-9]+|1\.0+) ')) {
                     $witnessError = "$Route lost foot contact with the moving pedal"
