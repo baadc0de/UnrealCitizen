@@ -1,6 +1,7 @@
 // WP-N4 (spike): the fixture (UCWalkSpike.h). TEST FIXTURE: the station, the terrain, the sun, the motion and the walker's
 // script are generated here for the spike; none of it is game content or derived from the game's data.
 #include "UCWalkSpike.h"
+#include "UCFrameCapture.h"
 #include "SCFirstPersonCharacter.h"
 #include "SCPlayerBody.h"
 #include "SCVehicle.h"
@@ -13,7 +14,6 @@
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
-#include "DynamicRHI.h"
 #include "Engine/Engine.h"
 #include "Engine/Light.h"
 #include "Engine/StaticMesh.h"
@@ -30,7 +30,6 @@
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
-#include "RenderTimer.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "UnrealClient.h"
@@ -53,8 +52,6 @@ constexpr double WaypointTimeoutS = 30;
 constexpr double TeleportCm = 100;          // a pose jump beyond this in one tick is a teleport (60 m/s at 60 Hz)
 constexpr float SunLux = 2500;              // a sunlit terrain the hold's exposure still reads (8000 lux clipped white)
 constexpr double TurnDegS = 180;           // the scripted walker turns at most this fast (a person, not a snap)
-
-double Ms(uint64 Cycles) { return FPlatformTime::ToMilliseconds64(Cycles); }
 
 TSharedRef<FJsonObject> Stats(const TArray<double>& V)
 {
@@ -292,7 +289,7 @@ bool AUCWalkSpikeFixture::Begin(const FUCWalkSpikeRun& InRun, FString& Error)
     if (GEngine) { GEngine->PauseDynamicResolution(); bDynResPaused = true; }
 
     TicksCsv = TEXT("tick,t,ship_x_cm,ship_y_cm,ship_z_cm,yaw_deg,frame,epoch,on_floor,move_mode,gen,err_a_mm,err_b_mm,err_h_mm,near_teleport\n");
-    FramesCsv = TEXT("tick,wall_ms,game_ms,render_ms,gpu_ms,root_us,stream_us,settling,motion_t\n");
+    FramesCsv = FUCFrameTimes::CsvHeader;
     TickIndex = -1;
     SettleTicks = 30;
     SimT = 0;
@@ -618,8 +615,7 @@ void AUCWalkSpikeFixture::Tick(float DeltaSeconds)
     if (!bRunning) return;
     if (bFinishPending) { Finish(TEXT("done")); return; }
     const double NowWall = FPlatformTime::Seconds();
-    WallMs = LastWall > 0 ? (NowWall - LastWall) * 1000 : 0;
-    LastWall = NowWall;
+    WallMs = FUCFrameTimes::WallInterval(NowWall, LastWall);
     if (!Ship.IsValid() || !Walker.IsValid()) { Finish(TEXT("ship or walker gone")); return; }
     if (SettleTicks > 0)
     {
@@ -643,8 +639,8 @@ void AUCWalkSpikeFixture::Tick(float DeltaSeconds)
     if (Run.Mode == FUCWalkSpikeRun::EMode::Terrain) PlaceStationFor(P.GetLocation().X);
     if (Terrain) StreamTerrain(P.GetLocation().X);
     const uint64 C2 = FPlatformTime::Cycles64();
-    RootUs = Ms(C1 - C0) * 1000;
-    StreamUs = Ms(C2 - C1) * 1000;
+    RootUs = FPlatformTime::ToMilliseconds64(C1 - C0) * 1000;
+    StreamUs = FPlatformTime::ToMilliseconds64(C2 - C1) * 1000;
     Steer();
     Shoot();
 }
@@ -729,7 +725,7 @@ void AUCWalkSpikeFixture::PostPhysicsTick(float DeltaSeconds)
     if (EH >= 0 && !bTpH && bSampleH) ErrHSamples.Add(EH);
     if (EB >= 0 && !bTpB) ErrB.Add(EB);
 
-    const double GameMs = Ms(GGameThreadTime), RenderMs = Ms(GRenderThreadTime), GpuMs = Ms(RHIGetGPUFrameCycles(0));
+    const FUCFrameTimes Timing = FUCFrameTimes::Read(WallMs);
     // Frames just after a frozen view jumped to its next pose rebuild their caches: marked, left out of the comparison.
     const bool bSettling = TickIndex - PoseJumpTick < 60;
     if (TickIndex > 0)
@@ -737,15 +733,14 @@ void AUCWalkSpikeFixture::PostPhysicsTick(float DeltaSeconds)
         Root.Add(RootUs);
         Stream.Add(StreamUs);
         Wall.Add(WallMs);
-        Game.Add(GameMs);
-        Render.Add(RenderMs);
-        Gpu.Add(GpuMs);
+        Game.Add(Timing.GameMs);
+        Render.Add(Timing.RenderMs);
+        Gpu.Add(Timing.GpuMs);
     }
     TicksCsv += FString::Printf(TEXT("%lld,%.5f,%.6f,%.6f,%.6f,%.4f,%d,%u,%d,%d,%u,%.3f,%.3f,%.3f,%d\n"), TickIndex, SimT, ShipLocal.X, ShipLocal.Y,
                                 ShipLocal.Z, FRotator::NormalizeAxis(float(C->GetVehicleRelativeView().Yaw)), int32(Frames.Current), Frames.Epoch, bOnFloor,
                                 int32(Move->MovementMode.GetValue()), Gen, EA, EB, EH, int32(bTpA || bTpH));
-    FramesCsv += FString::Printf(TEXT("%lld,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%d,%.4f\n"), TickIndex, WallMs, GameMs, RenderMs, GpuMs, RootUs, StreamUs,
-                                 int32(bSettling), ShownMotionT);
+    Timing.Append(FramesCsv, TickIndex, RootUs, StreamUs, bSettling, ShownMotionT);
     if (SimT >= Run.Seconds) bFinishPending = true; // finished at the next tick, outside this tick function
 }
 
