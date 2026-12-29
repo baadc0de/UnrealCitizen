@@ -293,6 +293,11 @@ vacant pilot keeps its epoch.
   expires or hands off `FlightControl` for a ship of this session, never on a renewal. It goes into the log like any command, so replay
   sees the same authority changes at the same ticks.
 - An unbound session (offline, toy, corpus) accepts `UC_PILOT` from its caller.
+- **Amended by WP-F9 PR 1 (§4.2), strict sessions:** a session opened by `uc_create_strict_with_pack` reads only the
+  handles it registered: for each live ship it registered, `lease(ShipFlight(h))`, queueing `UC_PILOT` when that epoch
+  exceeds the ship's stored pilot epoch; no pilot floor; pending transitions coalesced by `(ship, generation)`, so an
+  older generation's queued transition executes `STALE`; a ship it has not registered gets no transition at all.
+  Legacy sessions (every `uc_create` / `uc_create_with_pack` session) are unchanged.
 - Destroying or re-creating the ship clears it (a new incarnation has no pilot).
 
 **Demand (`UC_DEMAND`).** Its subject is the ship.
