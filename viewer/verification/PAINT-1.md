@@ -39,6 +39,10 @@ Camo paints (e.g. Cutlass Mistwalker) put a HardSurface `%STENCIL_MAP` layer on 
 - `M_SC_HardSurface` (`STENCIL_TINT`): alphas = saturate((d − 0.5 + w/2) / w), w = fwidth(d) (0 where there are no
   derivatives, i.e. ray tracing: a hard step); R over G over B; × opacity; albedo = albedo × (1 − Σα) + Σ colourᵢ αᵢ,
   on the Primary layer after its primer and before the wear blend; the glow colour follows the albedo as in game.
+- `M_SC_MeshDecal` (`STENCIL_DECAL`, 2026-12-29): prints of the MeshDecal family (`%STENCIL_MAP`, `$TintPaletteDecal`) take the same
+  alphas, as `MeshDecal.cfx` `GetDecalAttribs_StencilOnly` does; their sum × opacity is the coverage. Before, the distances
+  themselves were the coverage and every print had a soft halo (the Ursa's MEDIVAC). Not drawn: a stencil over a decal with a
+  diffuse of its own as a tint of it.
 - Assumption: the stencil breakup texture (`StencilBreakup`, TexSlot8: diffuse overlay R, wear alpha B) is not in
   the sidecars, so it is taken as neutral: no diffuse overlay, wear alpha 1 (`CalcStencilWearAlpha` is then 1 at
   any wear). `%STENCIL_AS_STICKER` (specular, gloss, edge wear) is not drawn.

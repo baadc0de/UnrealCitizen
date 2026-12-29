@@ -444,12 +444,18 @@ return saturate((WearAlpha - startWear) * (1 / (1 - startWear)));"""
 # StencilOpacity; albedo = albedo x (1 - total) + sum(colour_i x alpha_i). The breakup texture is neutral (see
 # FSCMaterialBuilder HardSurfaceStencil): CalcStencilWearAlpha = 1 and no diffuse overlay. fwidth is 0 where the
 # hardware has no derivatives (ray tracing; the game zeroes it under subpixel shading too): a hard step there.
-STENCIL_TINT = """float3 w = max(fwidth(Dist), 1e-5);
+STENCIL_ALPHAS = """float3 w = max(fwidth(Dist), 1e-5);
 float3 a = saturate((Dist - 0.5 + 0.5 * w) / w);
 a.y *= 1.0 - a.x;
 a.z *= 1.0 - (a.x + a.y);
-a *= Opacity;
+"""
+STENCIL_TINT = STENCIL_ALPHAS + """a *= Opacity;
 return Albedo * (1.0 - (a.x + a.y + a.z)) + C1 * a.x + C2 * a.y + C3 * a.z;
+"""
+# MeshDecal.cfx GetDecalAttribs_StencilOnly: the same distance fields and alphas as a decal of its own. rgb = colour,
+# a = coverage. TODO(WP-R5): with a diffuse of its own (GetDecalAttribs) the game tints that decal with the stencil.
+STENCIL_DECAL = STENCIL_ALPHAS + """float total = a.x + a.y + a.z;
+return float4((C1 * a.x + C2 * a.y + C3 * a.z) / max(total, 1e-5), total * Opacity);
 """
 STENCIL_PORTED = {
     "CalcStencilWearAlpha": "c8522957b2f7e32643e453e0c9fd7b85f7682444879144d71dbbf8a1d8eb8f80",
@@ -832,14 +838,16 @@ def decal_master(name, colour):
     uv, diffuse, normal, coverage = decal_surface(g)
     if colour:
         base = g.mul(g.mul((diffuse, "RGB"), g.vector("DiffuseColor", (1, 1, 1))), g.vector("HostTint", (1, 1, 1)))
-        # Stencil decals ($TintPaletteDecal): palettes.json decal red/green/blue chosen by the stencil channels,
-        # each x StencilDiffuseColor{,2,3}; coverage = channel sum x StencilOpacity.
+        # Stencil decals (%STENCIL_MAP, $TintPaletteDecal; STENCIL_DECAL): palettes.json decal red/green/blue chosen by the
+        # stencil's distance fields, each x StencilDiffuseColor{,2,3}; coverage = the fields' alphas x StencilOpacity.
+        check_ported(STENCIL_PORTED)
         stencil = g.texture("StencilMap", g.black_linear, ST.SAMPLERTYPE_MASKS, uv)
-        st_colour = None
-        for c, (pal, tint) in zip("RGB", (("DecalRed", "StencilTint1"), ("DecalGreen", "StencilTint2"), ("DecalBlue", "StencilTint3"))):
-            term = g.mul(g.mul((stencil, c), g.vector(pal, (1, 1, 1))), g.vector(tint, (1, 1, 1)))
-            st_colour = term if st_colour is None else g.add(st_colour, term)
-        st_cover = g.mul(g.saturate(g.add(g.add((stencil, "R"), (stencil, "G")), (stencil, "B"))), g.scalar("StencilOpacity", 1.0))
+        c1, c2, c3 = (g.mul(g.vector(pal, (1, 1, 1)), g.vector(tint, (1, 1, 1)))
+                      for pal, tint in (("DecalRed", "StencilTint1"), ("DecalGreen", "StencilTint2"), ("DecalBlue", "StencilTint3")))
+        cut = g.custom(STENCIL_DECAL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, Dist=(stencil, "RGB"), Opacity=g.scalar("StencilOpacity", 1.0),
+                       C1=c1, C2=c2, C3=c3)
+        st_colour = g.op(unreal.MaterialExpressionComponentMask, cut, names=("",), r=True, g=True, b=True, a=False)
+        st_cover = g.op(unreal.MaterialExpressionComponentMask, cut, names=("",), r=False, g=False, b=False, a=True)
         use = g.scalar("UseStencil", 0.0)
         base = g.lerp(base, st_colour, use)
         coverage = g.lerp(coverage, st_cover, use)
