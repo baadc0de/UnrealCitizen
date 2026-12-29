@@ -743,7 +743,12 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     // A forward-flag Illum with %DECAL is a glow-only overlay (CryEngine: drawn over the host, its diffuse scaled
     // by DecalDiffuseOpacity): the family stays Illum and it takes the glow-card path below, never the DBuffer
     // decal master, and decal opacity parameters never touch its emission or coverage.
-    const bool bForwardIllum = F == TEXT("Illum") && bForward;
+    // One with %PARALLAX_OCCLUSION_MAPPING and a diffuse is relief on the surface (panel lines, grips), not a glow: unlit it
+    // is an ordinary decal.
+    const FObj Emits = D.bV2 ? Child(Sub, TEXT("emissive")) : nullptr;
+    const bool bRelief = bDecal && HasToken(Sub, TEXT("PARALLAX_OCCLUSION_MAPPING")) && A.Param(TEXT("DecalDiffuseOpacity"), 1.f) > 0.f
+        && Emits && Num(Emits, TEXT("strength"), 0.0) <= 0.;
+    const bool bForwardIllum = F == TEXT("Illum") && bForward && !bRelief;
     if (bDecal && !bForwardIllum) D.Master = ESCMaster::MeshDecal;
     else if (D.Blend == ESCBlend::Translucent && bOpaqueFamily && !bForwardIllum) D.Master = ESCMaster::Translucent;
 
@@ -835,7 +840,7 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     // (soft gradients survive, no clip), split into the non-Nanite mesh like glass. Non-emitting forward
     // materials (glass trims, runtime-driven engine glow) keep the masked opaque path.
     // A %DECAL overlay card is a card even at strength 0 (runtime-driven engine glow); its non-emissive colour
-    // (Diffuse x DecalDiffuseOpacity) is not drawn by the additive master. TODO(WP-U2): DecalDiffuseOpacity > 0.
+    // (Diffuse x DecalDiffuseOpacity) is not drawn by the additive master. TODO(WP-U2): DecalDiffuseOpacity > 0 without relief.
     if (bForwardIllum && !D.bHidden && (D.Scalars.FindRef(TEXT("EmissiveStrength")) > 0.f || bDecal))
     {
         D.Master = ESCMaster::EmissiveUnlit; D.Blend = ESCBlend::Translucent; D.bGlowCard = true;
@@ -1020,6 +1025,7 @@ void FSCMaterialBuilder::ApplyEngineGlow(FSCMaterialDesc& D, float Strength)
     if (D.bForward && D.Family == TEXT("Illum") && !D.bHidden && !D.bGlowCard)
     {
         D.Master = ESCMaster::EmissiveUnlit; D.Blend = ESCBlend::Translucent; D.bGlowCard = true; D.bNonNanite = true;
+        D.bHostTinted = false; D.Scalars.Remove(TEXT("Opacity")); // an unlit relief decal's: a card is covered by its texture alone
         D.Scalars.Add(TEXT("AlphaWeight"), 1.f);
     }
 }

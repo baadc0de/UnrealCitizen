@@ -758,7 +758,7 @@ bool FSCReaderPalette::RunTest(const FString&)
           {"name":"Untinted","placements":[
             {"cgf_path":"c.cgf","material_sidecar":"Data/plain.materials.json"},
             {"cgf_path":"d.cgf","material_sidecar":"Data/default.materials.json"}]}],
-        "controls":{"engine_glow":{"targets":[{"material_sidecar":"Data/plain.materials.json","source_material_index":0}]}}})"));
+        "controls":{"engine_glow":{"targets":[{"material_sidecar":"Data/plain.materials.json","source_material_index":0,"mesh_asset":"Data\\engine.glb"}]}}})"));
     Source.Add(TEXT("palettes.json"), TEXT(R"({"palettes":[{"id":"palette/host"},{"id":"palette/own"},{"id":"palette/set_default"},{"id":"palette/default"}]})"));
     Source.Add(TEXT("Data/plain.materials.json"), TEXT(R"({"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
     Source.Add(TEXT("Data/default.materials.json"), TEXT(R"({"default_palette_id":"palette/set_default","submaterials":[{"index":0,"submaterial_name":"A"}]})"));
@@ -790,7 +790,8 @@ bool FSCReaderPalette::RunTest(const FString&)
     }
     // The engine glow is named on the parts' own material files; on a paint's file it is the submaterial that the slot draws.
     auto Glows = [&](const TCHAR* Sidecar, int32 Index) {
-        return Scene.EngineGlow.Targets.ContainsByPredicate([&](const FSCEngineGlowTarget& T) { return T.MaterialSidecar == Sidecar && T.SourceMaterialIndex == Index; });
+        return Scene.EngineGlow.Targets.ContainsByPredicate([&](const FSCEngineGlowTarget& T)
+            { return T.MaterialSidecar == Sidecar && T.SourceMaterialIndex == Index && T.MeshAsset == TEXT("Data/engine.glb"); });
     };
     TestEqual(TEXT("glow targets"), Scene.EngineGlow.Targets.Num(), 2);
     TestTrue(TEXT("the ship's own glow, and the paint's by its name"), Glows(TEXT("Data/plain.materials.json"), 0) && Glows(TEXT("Data/look.materials.json"), 7));
