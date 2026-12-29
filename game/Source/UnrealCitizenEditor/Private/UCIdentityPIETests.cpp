@@ -1201,6 +1201,8 @@ bool FUCIdentityPIELiftControlsTest::RunTest(const FString&)
         TestTrue(TEXT("its lift is a ship lift under the handle"), Key.Kind == ESCGrantKind::ShipLift && (Key.Id >> 24) == P(R, TEXT("c2"))->Handle);
         R->Values.Add(TEXT("lift"), Key.Id);
         R->Values.Add(TEXT("from"), uint64(A->Lifts[0]->CurrentStop));
+        // At its authored speed a leg lasts 10.1 s, longer than one lease (10 s); below, a leg, the doors and a rest share one.
+        A->Lifts[0]->MaxSpeed *= 4;
         // The press calls stop 0: the carriage starts at its other stop (the prepared C2's rest).
         TestEqual(TEXT("the carriage at its upper stop"), A->Lifts[0]->CurrentStop, 1);
         const int32 To = 0;
@@ -5570,7 +5572,8 @@ bool FUCIdentityPIETerminalCloseSettlesTest::RunTest(const FString&)
     Do([R] {
         USCViewerSubsystem* V = USCViewerSubsystem::Get(R->W.Get());
         const FString Entity = V->GetLoadedEntity();
-        const int32 Id = V->SpawnVehicleInstance(Entity, FTransform(FVector(0, 6000, 0)), true, USCViewerSubsystem::CookedShipLevel(Entity));
+        // Clear of the first C2 and of the hangar: the viewer refuses a place that overlaps either.
+        const int32 Id = V->SpawnVehicleInstance(Entity, FTransform(FVector(0, 40000, 20000)), true, USCViewerSubsystem::CookedShipLevel(Entity));
         // A placer's persistent identity, as the Garage gives one (an ad-hoc spawn is local: never on the shared arbiter).
         V->SetPlacementShipId(Id, SCGrants::Id(TEXT("ship"), TEXT("test:terminal-close-second-c2")));
         R->Values.Add(TEXT("instance"), uint64(int64(Id)));
