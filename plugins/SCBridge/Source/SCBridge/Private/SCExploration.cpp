@@ -283,7 +283,7 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
     }
     // Review r9 #4 (I2, S2): a legacy owner's cargo open arms its relock in the session state current when this playback
     // starts, never in one a notification below (the door's motion, its unlock) may have swapped in.
-    const uint64 RelockSerial = bOwnerCargoOpen && !IsStrictDoor(Index) ? GrantsForNew().Serial : 0;
+    const uint64 RelockSerial = bOwnerCargoOpen && !IsStrictDoor(Index) ? GrantsForNew() : 0;
     // The playback-driven unlock and relock are legacy only (review r4 #10): a strict door's relock is armed by its accepted
     // cargo transition alone (IssueDoorGrant), never from the rendered lock after a playback. Review r8 #6, r9 #4 (I2): the
     // relock goes into the session state the playback started in, found again by its serial after the unlock's delegates: a
@@ -531,7 +531,11 @@ void ASCVehicle::MarkOpenedBySensorForTests(int32 Door, float ExitDelay)
     FSensorDoorState& State = SensorDoorStates.FindOrAdd(Door);
     State.LastInside = 0;
     State.ExitDelay = ExitDelay;
-    GrantsForNew().SensorOpened.Add(Door);
+    // As if the sensor's own open had been accepted at the epoch the registrar shows now.
+    FDoorSnapshot Snap;
+    if (IsStrictDoor(Door)) ReadDoorSnapshot(Door, SCGrants::DoorKey(*this, Door), Snap);
+    const uint64 Serial = GrantsForNew();
+    if (FArbiterSession* S = Grants(Serial)) S->SensorOpened.Add(Door, Snap.Epoch);
 }
 
 void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
@@ -548,16 +552,20 @@ void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
             FSensorDoorState& State = SensorDoorStates.FindOrAdd(Door);
             State.LastInside = Now;
             State.ExitDelay = FMath::Max(State.ExitDelay, Sensor.ExitDelay);
-            if (IsDoorStateKnown(Door) && IsDoorOpen(Door)) continue;
+            // An order of this instance still waits for its grant: asked again after it (these orders join none).
+            if ((IsDoorStateKnown(Door) && IsDoorOpen(Door)) || IsDoorGrantPending(Door)) continue;
             // Review r9 #7, r10 #14 (I2): the sensor's open counts only once its own write is accepted (never an open another actor
-            // made, which the snapshot already shows), in the session it was made in.
-            const uint64 Serial = GrantsForNew().Serial;
-            RequestDoorGrant(Door, ESCShipDoorAction::Open, ShipLinkPlayer(), PlayerWorld, {}, true, {},
-                             [Weak = TWeakObjectPtr<ASCVehicle>(this), Door, Serial](uint64) {
-                                 if (ASCVehicle* Self = Weak.Get())
-                                     if (FArbiterSession* S = Self->Grants(Serial)) S->SensorOpened.Add(Door);
+            // made, which the snapshot already shows), in the session it was made in. Strict, the registrar holds it open from
+            // then on, whether or not the door took it here; elsewhere a door that did not take it was not opened.
+            const uint64 Serial = GrantsForNew();
+            const TSharedRef<TOptional<uint64>> Accepted = MakeShared<TOptional<uint64>>();
+            RequestDoorGrant(Door, ESCShipDoorAction::Open, ShipLinkPlayer(), PlayerWorld,
+                             [Weak = TWeakObjectPtr<ASCVehicle>(this), Door, Serial, Accepted](const FString& Why) {
+                                 ASCVehicle* Self = Weak.Get();
+                                 if (!Self || !Accepted->IsSet() || !(Why.IsEmpty() || Self->IsStrictDoor(Door))) return;
+                                 if (FArbiterSession* S = Self->Grants(Serial)) S->SensorOpened.Add(Door, Accepted->GetValue());
                              },
-                             /*bOnlyAfterOwnWrite=*/true);
+                             true, {}, [Accepted](uint64 Epoch) { *Accepted = Epoch; }, /*bOnlyAfterOwnWrite=*/true);
         }
     }
     TArray<int32> Left;
@@ -565,10 +573,13 @@ void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
         if (IsDoorOpenedBySensor(Door) && State.LastInside < Now && Now - State.LastInside > State.ExitDelay) Left.Add(Door);
     for (const int32 Door : Left)
     {
-        if (FArbiterSession* S = Grants()) S->SensorOpened.Remove(Door);
+        uint64 Opened = 0;
+        if (FArbiterSession* S = Grants(); !S || !S->SensorOpened.RemoveAndCopyValue(Door, Opened)) continue;
         // Review r9 #7: an explicit close (never a toggle, which resolves against the registrar and would open a door the
-        // registrar already shows closed).
-        if (!IsDoorStateKnown(Door) || IsDoorOpen(Door)) OrderShipDoor(Door, ESCShipDoorAction::Close, ShipLinkPlayer());
+        // registrar already shows closed). Strict, it follows the sensor's own open: fenced on that write's epoch, so a write
+        // of another actor since then keeps the door as it left it, and never decided from the rendered door.
+        if (IsStrictDoor(Door)) RequestDoorGrant(Door, ESCShipDoorAction::Close, ShipLinkPlayer(), {}, {}, true, Opened);
+        else if (!IsDoorStateKnown(Door) || IsDoorOpen(Door)) OrderShipDoor(Door, ESCShipDoorAction::Close, ShipLinkPlayer());
     }
 }
 

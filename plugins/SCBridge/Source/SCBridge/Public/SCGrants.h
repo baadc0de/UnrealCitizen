@@ -61,6 +61,13 @@ struct FSCGrantOutcome
     /** Review r10 #7: the submission was rejected before admission (the code the registrar's submit returned, or its
      *  admission's): nothing was decided, there is no registrar terminal. */
     uint32 AdmissionCode = 0;
+    /** The decision stands, but its session is failing: nothing new starts on it (no motion, no follow-up, no seat). */
+    bool bSessionFailing = false;
+    /** The registrar decided this request. Otherwise (none will come, rejected before admission, refused here) nothing in the
+     *  outcome is its word: no holder, no pose, no denial. */
+    bool IsDecided() const { return !bUnknown && !AdmissionCode && !bRefusedLocally; }
+    /** What the one who asked is told when nothing was decided. */
+    const TCHAR* UndecidedReason() const { return bRefusedLocally ? TEXT("Ship not accepting orders") : TEXT("Grant service unavailable"); }
     /** The requesting actor's pose after the decision (seat requests): seated or walking, and its epoch. */
     bool bSeated = false;
     /** The request (0 inside the call), the resource epoch it was decided at and the effective tick. */
@@ -187,6 +194,8 @@ SCBRIDGE_API ISCArbiter& ForNew(const ASCVehicle& Ship, ESCGrantKind Kind);
 SCBRIDGE_API bool IsBundleWorld(const UObject* WorldContext);
 SCBRIDGE_API void SetStrictQuery(TFunction<bool(const UObject* WorldContext)> Query);
 SCBRIDGE_API void ClearStrictQuery();
+/** The query now (tests put one in front of it and restore it). */
+SCBRIDGE_API TFunction<bool(const UObject* WorldContext)> GetStrictQuery();
 /** Review r8 (I5): the application's one admission predicate for a registered ship's resources (its placement under Handle
  *  takes new work: claims, writes, uses). RefusesNew, and with it ForNew and every actor entry (seats, door and lift
  *  buttons, presses), asks it for a ship with a handle; the arbiter asks the same predicate at its enqueue and before a
@@ -304,4 +313,6 @@ struct FSCSeatGrantState
     bool bHeld = false, bPilot = false;
     FString Denied;
     int32 Claims = 0, Denials = 0, Losses = 0, Abandoned = 0, ReleaseRetries = 0, ReleaseBaselines = 0;
+    /** Claims nobody decided (FSCGrantOutcome::IsDecided): no denial, and no holder is known. */
+    int32 Refusals = 0;
 };

@@ -314,4 +314,121 @@ bool FSCSeatBlockedExitTest::RunTest(const FString&)
     return true;
 }
 
+namespace
+{
+/** An arbiter that answers every claim and release with Answer and shows View. */
+class FAnsweringArbiter final : public ISCArbiter
+{
+public:
+    FSCGrantOutcome Answer;
+    FSCGrantView View;
+    int32 Releases = 0;
+    bool IsShared() const override { return true; }
+    uint64 Actor() const override { return 7; }
+    uint64 Claim(const FSCGrantKey&, FSCGrantDone Done, FSCGrantLost) override { return Say(Done); }
+    uint64 Release(const FSCGrantKey&, FSCGrantDone Done) override { ++Releases; return Say(Done); }
+    uint64 Use(const FSCGrantKey&, int64, FSCGrantDone Done) override { return Say(Done); }
+    uint64 Write(const FSCGrantKey&, int64, FSCGrantDone Done) override { return Say(Done); }
+    uint64 WriteAt(const FSCGrantKey&, int64, uint64, FSCGrantDone Done) override { return Say(Done); }
+    bool Holds(const FSCGrantKey&) const override { return false; }
+    bool Verify(const FSCGrantKey&) const override { return false; }
+    bool IsPending(const FSCGrantKey&) const override { return false; }
+    void Abandon(uint64) override {}
+    FSCGrantReleaser Releaser() override { return [this](const FSCGrantKey& Key, FSCGrantDone Done) { return Release(Key, MoveTemp(Done)); }; }
+    bool Read(const FSCGrantKey&, FSCGrantView& Out) const override { Out = View; return true; }
+    void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
+
+private:
+    uint64 Say(const FSCGrantDone& Done) const
+    {
+        if (Done) Done(Answer);
+        return 0;
+    }
+};
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatUndecidedTest, "SCBridge.Seat.UndecidedGrant", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSeatUndecidedTest::RunTest(const FString&)
+{
+    // A claim or a release that nobody decided is no denial and no pose: only the registrar's word is.
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    FAnsweringArbiter Arbiter;
+    const TFunction<ISCArbiter*(const UObject*)> Saved = SCGrants::GetProvider();
+    SCGrants::SetProvider([&Arbiter, World, Saved](const UObject* Context) -> ISCArbiter* {
+        if (Context && Context->GetWorld() == World) return &Arbiter;
+        return Saved ? Saved(Context) : nullptr;
+    });
+    ON_SCOPE_EXIT
+    {
+        SCGrants::SetProvider(Saved);
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(false);
+    };
+    ASCVehicle* Ship = World->SpawnActor<ASCVehicle>();
+    Ship->GrantShipId = SCGrants::Id(TEXT("ship"), TEXT("test:seat"));
+    Ship->bGrantLocal = false;
+    ASCFirstPersonCharacter* Character = World->SpawnActor<ASCFirstPersonCharacter>();
+    FSCGrantOutcome Unknown, Rejected, Local, Denied;
+    Unknown.bUnknown = true;
+    Rejected.AdmissionCode = 5;
+    Local.bRefusedLocally = true;
+    Denied.Holder = 9;
+
+    auto Claim = [&](const FSCGrantOutcome& O) {
+        Arbiter.Answer = O;
+        FSCSeatRuntime Runtime;
+        Runtime.Host = Ship;
+        Runtime.Active = 0;
+        Runtime.Routes.AddDefaulted_GetRef().SeatId = 11;
+        Runtime.RequestSeat(*Character);
+        TestTrue(TEXT("the claim is over"), Runtime.Phase == FSCSeatRuntime::EPhase::Walk && !Runtime.GrantInfo.bHeld);
+        return Runtime.GrantInfo;
+    };
+    for (const FSCGrantOutcome& O : {Unknown, Rejected, Local})
+    {
+        const FSCSeatGrantState G = Claim(O);
+        TestTrue(TEXT("undecided: refused, not denied"), G.Refusals == 1 && G.Denials == 0);
+        TestEqual(TEXT("with its reason, and no holder"), G.Denied, FString(O.UndecidedReason()));
+    }
+    const FSCSeatGrantState Held = Claim(Denied);
+    TestTrue(TEXT("decided: a denial by its holder"), Held.Denials == 1 && Held.Refusals == 0 && Held.Denied.Contains(TEXT("holder 9")));
+    FSCGrantOutcome Failing;
+    Failing.bGranted = Failing.bSessionFailing = true;
+    TestEqual(TEXT("granted by a failing session: nobody sits down"), Claim(Failing).Refusals, 1);
+
+    // A release rejected before admission carries no pose (bSeated is unset): the registrar's own view decides.
+    auto Release = [&](const FSCGrantOutcome& O, bool bSeated, FSCSeatRuntime& Runtime) {
+        Arbiter.Answer = O;
+        Arbiter.View = FSCGrantView();
+        Arbiter.View.bPoseKnown = true;
+        Arbiter.View.bSeated = bSeated;
+        Arbiter.View.Holder = bSeated ? Arbiter.Actor() : 0;
+        Arbiter.View.PoseEpoch = 21;
+        Runtime.SeatShip = Ship;
+        Runtime.GrantInfo.bHeld = true;
+        Runtime.GrantInfo.Seat = 11;
+        Runtime.Cleanup = Arbiter.Releaser();
+        Runtime.SubmitRelease();
+        return Runtime.ResolveRelease();
+    };
+    using EReleased = FSCSeatRuntime::EReleased;
+    AddExpectedMessage(TEXT("SEAT_RELEASE_DENIED"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+    AddExpectedMessage(TEXT("SEAT_RELEASE_BASELINE"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
+    for (const FSCGrantOutcome& O : {Rejected, Local})
+    {
+        FSCSeatRuntime Seated, Walking;
+        TestTrue(TEXT("still seated there: the seat is kept and the release goes again"),
+                 Release(O, true, Seated) == EReleased::Waiting && Seated.GrantInfo.bHeld && Seated.GrantInfo.ReleaseRetries == 1);
+        const int32 Before = Arbiter.Releases;
+        Seated.RetryAt = 0;
+        Arbiter.Answer = FSCGrantOutcome();
+        Arbiter.Answer.bGranted = true;
+        TestTrue(TEXT("and is confirmed"), Seated.ResolveRelease() == EReleased::Walking && Arbiter.Releases == Before + 1 && !Seated.GrantInfo.bHeld);
+        TestTrue(TEXT("walking there: a baseline"), Release(O, false, Walking) == EReleased::Walking && Walking.GrantInfo.ReleaseBaselines == 1 &&
+                                                         Walking.GrantInfo.PoseEpoch == 21);
+    }
+    return !HasAnyErrors();
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

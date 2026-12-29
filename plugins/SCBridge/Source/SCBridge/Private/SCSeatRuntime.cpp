@@ -339,6 +339,7 @@ void FSCSeatRuntime::RequestSeat(ASCFirstPersonCharacter& Character)
     const TWeakPtr<FPendingGrant> Weak = SeatGrant;
     const FRoute& Route = Routes[Active];
     const FSCGrantKey Key = KeyOf(Route);
+    SeatGrant->Key = Key;
     UE_LOG(LogSCSeat, Display, TEXT("SEAT_CLAIM route=%s %s=%016llx pilot=%d"), *Route.Entrance.Name, SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id,
            Route.Definition.Role == ESCSeatRole::Driver);
     // The ship's arbiter: its world's, or the immediate one for a local ship (no persistent identity); the denying one while
@@ -371,22 +372,31 @@ bool FSCSeatRuntime::ConsumeClaim(ASCFirstPersonCharacter& Character)
     if (Phase != EPhase::Claim || !SeatGrant || !SeatGrant->bDone) return false;
     const FRoute& Route = Routes[Active];
     const FSCGrantOutcome& O = SeatGrant->Outcome;
+    const FSCGrantKey Key = SeatGrant->Key;
+    if (!O.IsDecided() || O.bSessionFailing)
+    {
+        // I4: nobody decided (or on a failing session): no denial, and no holder is known.
+        ++GrantInfo.Refusals;
+        GrantInfo.Denied = O.UndecidedReason();
+        UE_LOG(LogSCSeat, Display, TEXT("SEAT_REFUSED route=%s %s=%016llx: %s (unknown=%d admission=%u local=%d failing=%d)"), *Route.Entrance.Name,
+               SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, *GrantInfo.Denied, O.bUnknown, O.AdmissionCode, O.bRefusedLocally, O.bSessionFailing);
+        Stop(Character); // (with the claim's key: whatever this actor still holds of the seat goes back)
+        return true;
+    }
     if (!SeatGrant->bGranted)
     {
         ++GrantInfo.Denials;
-        const FSCGrantKey Key = KeyOf(Route);
         GrantInfo.Denied = FString::Printf(TEXT("%s %016llx held (holder %llu)"), SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, (unsigned long long)O.Holder);
-        UE_LOG(LogSCSeat, Display, TEXT("SEAT_DENIED route=%s %s=%016llx holder=%llu epoch=%llu tick=%llu unknown=%d"), *Route.Entrance.Name, SCGrants::KindName(Key.Kind),
-               (unsigned long long)Key.Id, (unsigned long long)O.Holder, (unsigned long long)O.Epoch, (unsigned long long)O.Tick, O.bUnknown);
-        SeatGrant.Reset();
+        UE_LOG(LogSCSeat, Display, TEXT("SEAT_DENIED route=%s %s=%016llx holder=%llu epoch=%llu tick=%llu"), *Route.Entrance.Name, SCGrants::KindName(Key.Kind),
+               (unsigned long long)Key.Id, (unsigned long long)O.Holder, (unsigned long long)O.Epoch, (unsigned long long)O.Tick);
         Stop(Character);
         return true;
     }
     // Membership, seated mode and the new pose epoch were installed together at the grant's tick; the character takes
     // its movement from CMC in this frame (Begin).
     GrantInfo.bHeld = true;
-    GrantInfo.Seat = KeyOf(Route).Id;
-    GrantInfo.SeatKind = KeyOf(Route).Kind;
+    GrantInfo.Seat = Key.Id;
+    GrantInfo.SeatKind = Key.Kind;
     GrantInfo.bPilot = Route.Definition.Role == ESCSeatRole::Driver;
     GrantInfo.PoseEpoch = O.PoseEpoch;
     GrantInfo.FlightShip = O.FlightShip;
@@ -406,7 +416,7 @@ void FSCSeatRuntime::ReleaseOnTeardown()
     // Teardown (the vehicle or the character going, the session closed): released (or a claim in flight abandoned)
     // through the cleanup handle, whose arbiter keeps the fence through the terminal; nobody waits for it.
     const FSCGrantKey Seat = GrantInfo.bHeld ? FSCGrantKey{GrantInfo.SeatKind, GrantInfo.Seat}
-        : Phase == EPhase::Claim && Routes.IsValidIndex(Active) ? KeyOf(Routes[Active]) : FSCGrantKey{ESCGrantKind::Seat, 0};
+        : Phase == EPhase::Claim && SeatGrant ? SeatGrant->Key : FSCGrantKey{ESCGrantKind::Seat, 0};
     if (Seat.Id && Cleanup)
     {
         if (!GrantInfo.bHeld && SeatGrant && !SeatGrant->bDone) ++GrantInfo.Abandoned;
@@ -445,6 +455,26 @@ void FSCSeatRuntime::SubmitRelease()
     });
 }
 
+bool FSCSeatRuntime::AdoptWalkingBaseline()
+{
+    ISCArbiter& Arbiter = SCGrants::For(SeatShip.Get());
+    FSCGrantView View;
+    if (!SeatShip.IsValid() || !Arbiter.IsShared() || !Arbiter.Read({GrantInfo.SeatKind, GrantInfo.Seat}, View) || !View.bPoseKnown ||
+        View.Holder == Arbiter.Actor() || View.bSeated)
+        return false;
+    UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_BASELINE seat=%016llx holder=%llu pose_epoch=%llu: walking (the release itself was not decided)"),
+           (unsigned long long)GrantInfo.Seat, (unsigned long long)View.Holder, (unsigned long long)View.PoseEpoch);
+    ++GrantInfo.ReleaseBaselines;
+    // The old release is retired: never sent if it is still queued, and its callback never runs if it is decided late,
+    // so it can never act on a later claim of this seat (the arbiter never retries a refused release either).
+    if (ReleaseRequest) Arbiter.Abandon(ReleaseRequest);
+    ReleaseRequest = 0;
+    SeatGrant.Reset();
+    GrantInfo.bHeld = false;
+    GrantInfo.PoseEpoch = View.PoseEpoch;
+    return true;
+}
+
 FSCSeatRuntime::EReleased FSCSeatRuntime::ResolveRelease()
 {
     if (!SeatGrant)
@@ -460,22 +490,7 @@ FSCSeatRuntime::EReleased FSCSeatRuntime::ResolveRelease()
         const double Now = FPlatformTime::Seconds();
         if (Now - ReleaseSubmittedAt < 2.0 || Now < NextBaselineCheck) return EReleased::Waiting;
         NextBaselineCheck = Now + 0.5;
-        ISCArbiter& Arbiter = SCGrants::For(SeatShip.Get());
-        FSCGrantView View;
-        if (!SeatShip.IsValid() || !Arbiter.IsShared() || !Arbiter.Read({GrantInfo.SeatKind, GrantInfo.Seat}, View) || !View.bPoseKnown ||
-            View.Holder == Arbiter.Actor() || View.bSeated)
-            return EReleased::Waiting;
-        UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_BASELINE seat=%016llx holder=%llu pose_epoch=%llu: walking (the release is still undecided)"),
-               (unsigned long long)GrantInfo.Seat, (unsigned long long)View.Holder, (unsigned long long)View.PoseEpoch);
-        ++GrantInfo.ReleaseBaselines;
-        // The old release is retired: never sent if it is still queued, and its callback never runs if it is decided late,
-        // so it can never act on a later claim of this seat (the arbiter never retries a refused release either).
-        if (ReleaseRequest) Arbiter.Abandon(ReleaseRequest);
-        ReleaseRequest = 0;
-        SeatGrant.Reset();
-        GrantInfo.bHeld = false;
-        GrantInfo.PoseEpoch = View.PoseEpoch;
-        return EReleased::Walking;
+        return AdoptWalkingBaseline() ? EReleased::Walking : EReleased::Waiting;
     }
     const FSCGrantOutcome O = SeatGrant->Outcome;
     SeatGrant.Reset();
@@ -486,15 +501,22 @@ FSCSeatRuntime::EReleased FSCSeatRuntime::ResolveRelease()
         GrantInfo.bHeld = false;
         return EReleased::Teardown;
     }
+    // I4: rejected before admission, or refused here: its pose is no word of the registrar's. A read of it decides, or the
+    // release goes again below.
+    if (!O.IsDecided())
+    {
+        ReleaseRequest = 0;
+        if (AdoptWalkingBaseline()) return EReleased::Walking;
+    }
     // A confirmed release, or a refused one whose authoritative pose is already walking (the lease had gone: expiry
     // installs walking): walking resumes on that baseline.
-    if (O.bGranted || !O.bSeated)
+    else if (O.bGranted || !O.bSeated)
     {
         GrantInfo.bHeld = false;
         GrantInfo.PoseEpoch = O.PoseEpoch;
         return EReleased::Walking;
     }
-    // Still seated under the registrar (a release under an outdated fence): the seated pose is kept and the release goes
+    // Still seated under the registrar (a release under an outdated fence, or none decided): the seated pose is kept and the release goes
     // again through the arbiter, which releases under the registrar's fence while this actor holds the seat. The lease
     // runs out at worst, and expiry is a walking baseline.
     ++GrantInfo.ReleaseRetries;

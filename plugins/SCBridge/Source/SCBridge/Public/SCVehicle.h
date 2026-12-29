@@ -939,6 +939,9 @@ public:
     bool StepLoadingPlatform(int32 Index);
     void TickLoadingPlatforms();
     void StopLoadingPlatforms();
+    void StopLoadingPlatform(FSCLoadingPlatform& L);
+    /** On its way under an order whose grant session still lives (or that had none). */
+    bool IsPlatformOrdered(const FSCLoadingPlatform& L) const;
     void SetPlatformLight(const FSCLoadingPlatform& L, const FString& LightState);
     /** Door's motion starts with the playback entries of its rig started after AfterOrder (none: nothing moves).
      *  bWasAtEnd: the door's state was known and was the order's end before the order played (a door at rest there that
@@ -1118,8 +1121,8 @@ private:
             uint64 Id = 0, Epoch = 0;
         };
         TMap<int32, FRelock> Relocks;
-        /** Doors a sensor's accepted open opened (#7): closed by the sensor's exit. */
-        TSet<int32> SensorOpened;
+        /** Doors a sensor's accepted open opened (#7), with that write's epoch: closed by the sensor's exit. */
+        TMap<int32, uint64> SensorOpened;
         /** Lift claims and held lifts with their queued inputs (#8), and a follower's view of another holder's lift. */
         TMap<int32, FLiftGrant> LiftGrants;
         TMap<int32, FLiftFollow> LiftFollows;
@@ -1133,11 +1136,13 @@ private:
     uint64 ArbiterGeneration() const;
     FArbiterSession* Grants(uint64 Serial = 0);
     const FArbiterSession* Grants(uint64 Serial = 0) const;
-    /** New work: the current session's struct, swapped first (the stale one settled, its answers delivered) when the
-     *  arbiter's session changed. */
-    FArbiterSession& GrantsForNew();
+    /** New work: the serial of the current session's struct, swapped first (the stale one settled, its answers delivered) when
+     *  the arbiter's session changed. Reached with Grants(Serial): null when those answers ended it again. */
+    uint64 GrantsForNew();
     /** The door's queue in the struct Serial names (null: none, or the struct was swapped). */
     TArray<FDoorGrant>* DoorQueue(int32 Index, uint64 Serial);
+    /** Take the order OrderId out of the head of the door's queue (unset: it is not the head any more). */
+    TOptional<FDoorGrant> TakeDoorHead(int32 Index, uint64 Serial, uint64 OrderId);
     /** A lift's grant in the struct Serial names. */
     FLiftGrant* LiftGrantIn(int32 LiftIndex, uint64 Serial);
     /** Swap the per-session state for one of Generation (bEnd: the actor goes; local orders settled too, nothing carried):

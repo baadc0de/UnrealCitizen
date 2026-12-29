@@ -67,6 +67,7 @@ public:
 
 private:
     friend class FSCSeatBlockedExitTest;
+    friend class FSCSeatUndecidedTest;
     friend class FSCSeatPointOptionsTest;
     friend class FSCSeatAttachmentTest;
 
@@ -135,6 +136,7 @@ private:
     // arbiter, at the world's latch with a shared one) and acted on in Tick.
     struct FPendingGrant
     {
+        FSCGrantKey Key; // the seat asked for: kept, never derived again (the ship's registration may change meanwhile)
         bool bDone = false, bGranted = false, bLost = false;
         FSCGrantOutcome Outcome;
     };
@@ -149,6 +151,8 @@ private:
      *  or still waiting (in flight, or a denied release while still seated, retried). */
     enum class EReleased : uint8 { Waiting, Walking, Teardown };
     EReleased ResolveRelease();
+    /** The registrar read now shows the seat no longer this actor's and the actor walking: taken as the release's end. */
+    bool AdoptWalkingBaseline();
     void ReleaseOnTeardown();
     void BeginLeave(ASCFirstPersonCharacter& Character);
     void TickLeave(ASCFirstPersonCharacter& Character);

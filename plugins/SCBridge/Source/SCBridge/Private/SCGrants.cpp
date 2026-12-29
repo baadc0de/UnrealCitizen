@@ -151,6 +151,7 @@ TFunction<bool(const UObject*)>& StrictQuery()
 bool IsBundleWorld(const UObject* WorldContext) { return StrictQuery() && WorldContext && StrictQuery()(WorldContext); }
 void SetStrictQuery(TFunction<bool(const UObject*)> Query) { StrictQuery() = MoveTemp(Query); }
 void ClearStrictQuery() { StrictQuery() = nullptr; }
+TFunction<bool(const UObject*)> GetStrictQuery() { return StrictQuery(); }
 TFunction<bool(const UObject*, uint64)>& AdmissionQuery()
 {
     static TFunction<bool(const UObject*, uint64)> Query;

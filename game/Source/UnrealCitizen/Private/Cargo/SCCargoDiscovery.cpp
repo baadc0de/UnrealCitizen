@@ -260,7 +260,7 @@ bool USCCargoSubsystem::RequestAccess(USCCargoGridComponent* Grid, bool bOpen, d
     const auto* ShipLink = USCShipLinkSubsystem::Get(this);
     if (bOpen && Grid->Kind == ESCCargoGridKind::Vehicle && Vehicle && Grid->AccessDoors.ContainsByPredicate([&](int32 Door) {
         return Vehicle->ShipDoors.IsValidIndex(Door) &&
-            (Vehicle->ShipDoors[Door].bLocked || Vehicle->ShipDoors[Door].bCargoRelock);
+            (Vehicle->ShipDoors[Door].bLocked || Vehicle->HasCargoRelock(Door));
     }) && (!ShipLink || ShipLink->RoleOf(Requester, Vehicle) != ESCShipRole::Owner))
     {
         if (OutRefusal) *OutRefusal = TEXT("Hold locked by owner");
@@ -311,7 +311,7 @@ bool USCCargoSubsystem::IsAccessDoorBusy(const ASCVehicle* Ship, int32 Door) con
     for (const auto& Pair : State->Grids)
         if (const USCCargoGridComponent* Grid = Pair.Value.Get();
             Grid && Grid->OwnerVehicle.Get() == Ship && Grid->bAccessRule &&
-            (Grid->AccessDoors.Contains(Door) || (Ship->ShipDoors.IsValidIndex(Door) && Ship->ShipDoors[Door].bCargoRelock)) &&
+            (Grid->AccessDoors.Contains(Door) || Ship->HasCargoRelock(Door)) &&
             State->Jobs.ContainsByPredicate([&](const FSCCargoJob& Job) {
                 return Job.IsActive() && Job.Moves.ContainsByPredicate([&](const FSCCargoMove& Move) {
                     return Move.Plan.FromGrid == Grid->GridId || Move.Plan.ToGrid == Grid->GridId;

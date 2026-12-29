@@ -62,4 +62,5 @@ struct FSCLoadingPlatform
     bool bOpen = false;
     float Speed = 0.f;
     uint8 Played = 0; // the moves it made, one bit per part and direction: none is made twice
+    uint64 Serial = 0; // the grant session's state it was ordered in (ASCVehicle::Grants), and ends with; 0: no session
 };
