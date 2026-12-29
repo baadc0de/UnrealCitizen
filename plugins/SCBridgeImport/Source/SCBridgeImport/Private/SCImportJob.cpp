@@ -24,10 +24,8 @@
 #include "SCLightAreas.h"
 #include "SCAudioSystem.h"
 #include "SCDirt.h"
-#include "SCEmissiveLights.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
-#include "SCViewerSettings.h"
 #include "SCRigComponent.h"
 #include "SCPlayerBody.h"
 #include "Cargo/SCCargoRecords.h"
@@ -2570,7 +2568,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     co_await FPause();
     FSCDirt::MarkExterior(V); // exterior = outside every room, from the channels just set
     FSCDirt::Push(V->GetWorld());
-    // After light areas and dirt set channels / custom data, before emissive proxies attach.
+    // After light areas and dirt set channels / custom data.
     co_await FPause();
     const FSCInstancingStats Instancing = Options.bInstanceRepeatedParts ? FSCInstancing::Consolidate(V, DeferredRegistration) : FSCInstancingStats();
     const int32 Placed = DeferredRegistration.Num();
@@ -2614,11 +2612,6 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         UE_LOG(LogSCImport, Display, TEXT("INSTANCING components=%d consolidated=%d instanced_components=%d before_registration=%d registered_individually=%d"),
                Instancing.Components, Instancing.Consolidated, Instancing.Instanced, Placed - DeferredRegistration.Num(), DeferredRegistration.Num());
     co_await FPause();
-    if (!V->Lights.IsEmpty()) // ships and environments, not the player kit
-    {
-        FSCSlicedStep Glow = FSCEmissive::SetLumenSliced(V, USCViewerSettings::Get()->bEmissiveInLumen);
-        while (!Glow.Resume(co_await FSCSlicedStep::FDeadline())) co_await FPause();
-    }
     if (EffectOnlySkipped) UE_LOG(LogSCImport, Display, TEXT("EFFECT_ONLY_PLACEMENTS skipped=%d"), EffectOnlySkipped);
     while (CacheFlush.IsValid() && !CacheFlush.IsReady() && co_await FSCSlicedStep::FDeadline() > 0) co_await FSCSlicedStep::FNextFrame();
     bLastSlice = true;

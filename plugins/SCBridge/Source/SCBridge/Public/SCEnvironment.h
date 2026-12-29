@@ -39,7 +39,7 @@ constexpr double MaxClearanceCm = 50000.0;
 // stands (front doors) or there is none.
 SCBRIDGE_API bool IsTopLoading(const ASCVehicle* Environment, const FBox& Bay);
 // World bounds of what a ship occupies: visible, shadow-casting primitives (not glass-free glow cards, light beams,
-// hidden Lumen proxies or game-collision helpers).
+// or game-collision helpers).
 SCBRIDGE_API FBox SolidBounds(const ASCVehicle* Ship);
 /** WP-N5b: SolidBounds with what is attached to the ship too (a prepared ship streams its parts as attached level actors): what
  *  the ship takes up on a bay. */

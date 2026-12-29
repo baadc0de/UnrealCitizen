@@ -36,9 +36,6 @@ public:
 
     /** Viewer dirt on exterior surfaces (WP-U2b, FSCDirt): 0 = clean (the game's state for an unflown ship), 1 = full. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float DirtAmount = 0.3f;
-    /** Look (2026-11-12, GI on): glowing surfaces Lumen cannot see (glow cards, split meshes) still light the scene
-     *  through hidden opaque copies (sc.Emissive.Lumen). Not the game's GI-off renderer. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") bool bEmissiveInLumen = true;
     /** The environment the ship stands in: an archive object container (a game hangar, exported and cached like
      *  ships), or "none" for the map's procedural hangar. A viewer choice (LOOK-3); -SCDefaults uses "none" unless
      *  -SCEnvironment is given. */

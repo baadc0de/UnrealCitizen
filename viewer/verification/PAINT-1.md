@@ -59,4 +59,4 @@ Camo paints (e.g. Cutlass Mistwalker) put a HardSurface `%STENCIL_MAP` layer on 
 ## Open
 
 - Paints that swap geometry through their `SubGeometry` tag are not handled (none seen on the Galaxy or Cutlass).
-- Lumen emissive proxies keep the default paint's glow colours until the next load.
+- Lumen emissive proxies kept the default paint's glow colours until the next load (the proxies were removed on 2026-12-29).
