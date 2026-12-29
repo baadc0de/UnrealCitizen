@@ -345,13 +345,16 @@ struct SCBRIDGE_API FSCClipRecord
     UPROPERTY(BlueprintReadOnly) FString Sidecar;
     UPROPERTY(BlueprintReadOnly) FString Json;
 };
-/** controls.engine_glow target: main-thruster glow submaterial by sidecar + authored material index. */
+/** controls.engine_glow target: main-thruster glow submaterial by sidecar + authored material index, on the thruster's own
+ *  mesh. The game's effect addresses that geometry; the hull may draw the same material file (the C2's ramp and doors). */
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCEngineGlowTarget
 {
     GENERATED_BODY()
     UPROPERTY(BlueprintReadOnly) FString MaterialSidecar;
     UPROPERTY(BlueprintReadOnly) int32 SourceMaterialIndex = -1;
+    /** Empty in an export that does not name it: every mesh with the material. */
+    UPROPERTY(BlueprintReadOnly) FString MeshAsset;
 };
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCEngineGlow

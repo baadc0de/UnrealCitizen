@@ -44,12 +44,18 @@ void FSCImportMaterials::Describe(const FSCSceneManifest& Manifest)
         for (const FSCSubmaterial& Sub : Set->Submaterials)
         {
             FSCMaterialDesc Desc = FSCMaterialBuilder::Describe(Sub, Palette);
-            const bool bGlow = Manifest.EngineGlow.Targets.ContainsByPredicate([&](const FSCEngineGlowTarget& T)
-                { return T.MaterialSidecar == Pair.Key && T.SourceMaterialIndex == Sub.SourceIndex; });
-            if (bGlow) FSCMaterialBuilder::ApplyEngineGlow(Desc, FSCMaterialBuilder::EngineGlowToEmissive(Manifest.EngineGlow, Manifest.EngineGlow.DefaultStrength));
+            TSet<FString> GlowMeshes;
+            for (const FSCEngineGlowTarget& T : Manifest.EngineGlow.Targets)
+                if (T.MaterialSidecar == Pair.Key && T.SourceMaterialIndex == Sub.SourceIndex) GlowMeshes.Add(T.MeshAsset);
+            if (!GlowMeshes.IsEmpty())
+            {
+                FSet::FGlow& Glow = Out.EngineGlow.Add(Out.Descs.Num(), {Desc, MoveTemp(GlowMeshes)});
+                Glow.Desc.Name += TEXT("__engine");
+                FSCMaterialBuilder::ApplyEngineGlow(Glow.Desc, FSCMaterialBuilder::EngineGlowToEmissive(Manifest.EngineGlow, Manifest.EngineGlow.DefaultStrength));
+            }
             for (const auto& Tex : Desc.Textures) { Unique.Add(Tex.Value); SampledKeys.Add(Tex.Value); }
             for (const auto& Mean : Desc.VectorMeans) { Unique.Add(Mean.Value); MeanKeys.Add(Mean.Value); }
-            Out.Descs.Add(MoveTemp(Desc)); Out.EngineGlow.Add(bGlow);
+            Out.Descs.Add(MoveTemp(Desc));
             Out.FootSurfaces.Add(Sub.FootSurface);
         }
     }
@@ -66,7 +72,6 @@ void FSCImportMaterials::Describe(const FSCSceneManifest& Manifest)
             if (Set && Set->Submaterials.Num() == 1) Out.Descs = FSCMaterialBuilder::DescribeProjectedDecal(Set->Submaterials[0], Warnings);
             else Warnings.Add(TEXT("Projected decal requires one unambiguous submaterial"));
             for (const FString& Warning : Warnings) ProjectorWarnings.Add(Sidecar + TEXT(": ") + Warning);
-            Out.EngineGlow.Init(false, Out.Descs.Num());
             Out.FootSurfaces.Init(NAME_None, Out.Descs.Num());
             for (const FSCMaterialDesc& Desc : Out.Descs)
                 for (const auto& Tex : Desc.Textures) { Unique.Add(Tex.Value); SampledKeys.Add(Tex.Value); }
@@ -119,7 +124,11 @@ void FSCImportMaterials::Decode(const FSCPackageSource& Source, const FSCTexture
     });
     TMap<FSCTextureKey, FLinearColor> Means;
     for (int32 I = 0; I < Decoded.Num(); ++I) if (HasMean[I]) Means.Add(Decoded[I].Key, Mean[I]);
-    for (FSet& Set : Sets) for (FSCMaterialDesc& Desc : Set.Descs) FSCMaterialBuilder::ApplyTextureMeans(Desc, Means);
+    for (FSet& Set : Sets)
+    {
+        for (FSCMaterialDesc& Desc : Set.Descs) FSCMaterialBuilder::ApplyTextureMeans(Desc, Means);
+        for (auto& [Ordinal, Glow] : Set.EngineGlow) FSCMaterialBuilder::ApplyTextureMeans(Glow.Desc, Means);
+    }
     TextureStats.DecodeSeconds = FPlatformTime::Seconds() - Start;
 }
 
@@ -175,7 +184,16 @@ bool FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warni
             if (!MID) continue;
             BindSurface(MID, Set.FootSurfaces[I]);
             Vehicle->Materials.Add(MID); ++MaterialCount; ++MasterCounts.FindOrAdd(Desc.Master);
-            if (Set.EngineGlow[I]) { Vehicle->EngineGlowMaterials.Add(MID); ++EngineGlowCount; }
+            if (FSet::FGlow* Glow = Set.EngineGlow.Find(I))
+            {
+                TArray<FString> Ignored; // reported for the base instance
+                UMaterialInstanceDynamic* Lit = FSCMaterialBuilder::Create(Glow->Desc, Textures, Vehicle, Ignored);
+                Glow->Instance = Lit;
+                if (!Lit) continue;
+                BindSurface(Lit, Set.FootSurfaces[I]);
+                Vehicle->Materials.Add(Lit); ++MaterialCount;
+                Vehicle->EngineGlowMaterials.Add(Lit); ++EngineGlowCount;
+            }
         }
     MaterialSeconds += FPlatformTime::Seconds() - Start;
     return true;
@@ -194,11 +212,12 @@ TConstArrayView<UMaterialInterface*> FSCImportMaterials::Projector(const FString
     return Index ? TConstArrayView<UMaterialInterface*>(Sets[*Index].Instances) : TConstArrayView<UMaterialInterface*>();
 }
 
-UMaterialInterface* FSCImportMaterials::Find(const FString& Sidecar, const FString& PaletteId, int32 Ordinal, const FString& HostChannel)
+UMaterialInterface* FSCImportMaterials::Find(const FString& Sidecar, const FString& PaletteId, int32 Ordinal, const FString& MeshAsset, const FString& HostChannel)
 {
     const int32 Index = SetIndex(Sidecar, PaletteId);
     if (Index == INDEX_NONE || !Sets[Index].Instances.IsValidIndex(Ordinal)) return nullptr;
     FSet* Set = &Sets[Index];
+    if (const FSet::FGlow* Glow = Set->EngineGlow.Find(Ordinal); Glow && Glow->Instance && (Glow->Meshes.Contains(MeshAsset) || Glow->Meshes.Contains(FString()))) return Glow->Instance;
     FLinearColor Host;
     if (!Set->Descs[Ordinal].bHostTinted || !FSCMaterialBuilder::PaletteColor(Set->Palette, HostChannel, Host) || !Owner) return Set->Instances[Ordinal];
     if (UMaterialInterface** Existing = Set->HostVariants.Find({Ordinal, HostChannel})) return *Existing;

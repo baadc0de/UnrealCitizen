@@ -22,7 +22,7 @@ Import-Module "$PSScriptRoot\SCRpc.psm1" -Force
 Set-SCRpcPort $Port
 $LogPath = (Resolve-Path "$PSScriptRoot\..\..\Saved\Logs").Path + "\$Log"
 function C([string]$Cmd) { (Invoke-SC /console @{ cmd = $Cmd }).lines }
-function Shot([string]$Name) { [void](Invoke-SC /screenshot @{ name = $Name }); $Name }
+function Shot([string]$Name) { [void](Invoke-SC /screenshot @{ name = $Name; quality = 'session' }); $Name }
 # The ship's door (sc.Doors.Pose <door> ship): an environment with doors (the hangar) has its own door of the same index.
 function Pose([int]$Door) { "$(C "sc.Doors.Pose $Door ship" | Select-String 'DOOR_POSE' | Select-Object -First 1)" -replace '.*DOOR_POSE ', '' }
 function Field([string]$Line, [string]$Name) { [regex]::Match($Line, "(?:^| )$Name=(\S+)").Groups[1].Value }

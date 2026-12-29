@@ -463,6 +463,46 @@ void SCLook::ApplyMaxQuality()
     ReportQuality(Report);
 }
 
+namespace
+{
+struct FPictureSetting
+{
+    const TCHAR* Name;
+    int32 Picture;             // the value for a picture
+    bool (*Lower)(int32 Value); // the session's value is less than that
+};
+constexpr FPictureSetting PictureSettings[] = {
+    {TEXT("r.Lumen.HardwareRayTracing.LightingMode"), 2, [](int32 V) { return V == 0; }}, // 1: hits are lit for GI too
+    {TEXT("r.Lumen.HardwareRayTracing.HitLighting.Allowed"), 1, [](int32 V) { return V == 0; }},
+    {TEXT("r.MegaLights.DownsampleMode"), 0, [](int32 V) { return V > 0; }},
+};
+// At the priority that the value has (the console's stays the console's), a scalability setting's at least.
+void SetAsBefore(IConsoleVariable& Var, int32 Value) { Var.SetWithCurrentPriority(Value, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); }
+} // namespace
+
+SCLook::FPictureQuality::FPictureQuality(bool bRayTracing)
+{
+    if (!bRayTracing) return;
+    for (const FPictureSetting& S : PictureSettings)
+        if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(S.Name); Var && S.Lower(Var->GetInt()))
+        {
+            Held.Add({Var, Var->GetInt()});
+            SetAsBefore(*Var, S.Picture);
+        }
+    // Any later write is the session's choice, one of the same value too (the shadows raised to Epic during the wait).
+    for (int32 I = 0; I < Held.Num(); ++I)
+        Held[I].Changed = Held[I].Var->OnChangedDelegate().AddLambda([this, I](IConsoleVariable*) { Held[I].bSetMeanwhile = true; });
+}
+
+SCLook::FPictureQuality::~FPictureQuality()
+{
+    for (const FHeld& H : Held)
+    {
+        H.Var->OnChangedDelegate().Remove(H.Changed);
+        if (!H.bSetMeanwhile) SetAsBefore(*H.Var, H.Session);
+    }
+}
+
 void SCLook::CapQualityWithoutRayTracing()
 {
     if (IsRayTracingEnabled()) return;

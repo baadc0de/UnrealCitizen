@@ -74,7 +74,7 @@ Call '/ship/door' @{ ship = $Ship; door = $id; action = 'open'; as = $owner } | 
 if ($Screenshots) {
     $pending = Get-Door (Call '/ship/state').ship $id
     if ($pending.moving) {
-        Call '/screenshot' @{ name = 'ship-link-opening'; ui = $true } | Select-Object path
+        Call '/screenshot' @{ name = 'ship-link-opening'; ui = $true; quality = 'session' } | Select-Object path
     }
 }
 Wait-State { param($s) $d = Get-Door $s $id; $d -and $d.open -and -not $d.moving } 'opened door' | Out-Null
