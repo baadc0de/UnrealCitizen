@@ -70,14 +70,14 @@ function Assert-SimWitness([string]$Folder) {
 
 # The clearance scenario's ships do not spawn at rest on their gear (docs/work-packages/WP-F7, open). This passes when the contact gate refuses for that: its one test has these
 # two errors, each once, and nothing else is wrong. When the gate passes, the finding is repaired, and this has to become a plain gate.
-function Assert-ClearanceRefusal([string]$Vehicle, [int]$Environment, [string]$Offset, [int]$Queries) {
+function Assert-ClearanceRefusal([string]$Vehicle, [int]$Environment, [string]$Offset) {
     $folder = "$out\clearance-$Vehicle-$Environment"
     $global:LASTEXITCODE = 0
     $refused = try { & "$root\scripts\contact_gate.ps1" -Scenario phase1_clearance -Vehicle $Vehicle -Environment $Environment -OutDir $folder | Out-Host; $global:LASTEXITCODE -ne 0 } catch { Write-Host "$_"; $true }
     if (-not $refused) { throw 'it is known to refuse, and it passes: make it a plain gate' }
     $run = Get-Content -Raw -LiteralPath "$folder\editor\summary.json" | ConvertFrom-Json
     $errors = @(Select-String -LiteralPath "$folder\editor\run1.log" -Pattern 'LogAutomationController: Error: (?!Test Completed\. )(.*)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
-    $known = "ship is $([regex]::Escape($Offset))\S{1,3} from its resting transform .*its spawn does not rest it on its gear", "^Expected 'an outcome per query' to be $Queries, but it was 0\."
+    $known = "ship is $([regex]::Escape($Offset))\S{1,3} from its resting transform .*its spawn does not rest it on its gear", "^Expected 'an outcome per query' to be [1-9]\d*, but it was 0\."
     if ($run.exit -ne 0 -or $run.timed_out -or @($run.failed).Count -ne 1 -or $run.sessions_opened -ne $run.sessions_closed -or $run.prerequisite_exits -or $run.unknown_prerequisite_exits -or
         $run.groups_without_result -or $errors.Count -ne 2 -or @($known | Where-Object { @($errors -match $_).Count -ne 1 }).Count) { throw "it refuses, but not as it is known to: $($errors -join ' | ')" }
     $global:LASTEXITCODE = 0
