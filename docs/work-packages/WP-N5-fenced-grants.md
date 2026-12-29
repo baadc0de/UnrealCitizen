@@ -347,6 +347,16 @@ at expiry, as N5a specifies. A grant read after it expired is superseded and nev
 - **Presenting other actors' avatars and ships.** There is no entity replication in Phase 0. Agreement is on the
   grant state, the doors, the lifts and the UI (seat prompt, Garage row).
 
+### Amendments from WP-F9 PR 1
+
+- **Strict attachments** (§4.3): opened only by `uc_create_strict_with_pack` (a scenario's bundle; a bound
+  `uc_create_with_pack` stays legacy). A strict actor may not use `UC_SEAT`, `UC_LIFT` or `UC_POSE` (`UC_INVALID` at
+  admission); its ship resources are `UC_SHIP_SEAT` 9, `UC_SHIP_DOOR` 10, `UC_SHIP_LIFT` 11 under handles
+  `uc_registrar_register` allocates per incarnation (ids `(h << 24) | index`, only the exact registered rows). The strict
+  attach first releases the actor's own legacy seats and lifts. `uc_registrar_retire` and detach release and remove
+  everything under a handle; an exact retry keeps its original admission and terminal, a fresh request on a retired
+  handle is denied, each view with the actor's current pose. `uc_stop` returns `UC_POISONED` for a poisoned registrar.
+
 ## Verification
 
 - **Authority gate:** two PIE clients race for one seat, one pad and one Garage retrieval: exactly one winning grant per
