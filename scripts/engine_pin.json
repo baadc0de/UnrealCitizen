@@ -1,8 +1,8 @@
 {
     "branch":  "scviewer/6.x",
-    "commit":  "dc551c98e92f7d276e063d4f0d0884d65822f279",
+    "commit":  "f3a44774e01c1061f94d34f3e2469a855d812f1c",
     "upstream":  "ue6-main",
     "upstream_commit":  "58f55edab81d91ad6ac5bb898ebe00a9e1911c9c",
     "upstream_date":  "2026-12-26",
-    "promoted":  "2026-12-26"
+    "promoted":  "2026-12-29"
 }

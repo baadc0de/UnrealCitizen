@@ -93,6 +93,15 @@ bool ProbeSurface(USCRigComponent* Rig, const FSkinSample& S, const FVector& Off
     const FVector C = S.Centre + Offset;
     return Rig->LineTraceComponent(Hit, C + S.Normal*2, C - S.Normal*2, Params);
 }
+// The same probe through the world's search structure, which knows a body by its bounds only (walking, aiming, touching).
+bool ProbeSurfaceInWorld(USCRigComponent* Rig, const FSkinSample& S, const FVector& Offset)
+{
+    TArray<FHitResult> Hits;
+    const FVector C = S.Centre + Offset;
+    Rig->GetWorld()->LineTraceMultiByObjectType(Hits, C + S.Normal*2, C - S.Normal*2, FCollisionObjectQueryParams::AllObjects,
+        FCollisionQueryParams(SCENE_QUERY_STAT(SCP1WorldProbe), false));
+    return Hits.ContainsByPredicate([Rig](const FHitResult& Hit) { return Hit.GetComponent() == Rig; });
+}
 void StepCharacter(ASCFirstPersonCharacter* Character, int32 Steps)
 {
     for (int32 I=0; I<Steps; ++I)
@@ -106,12 +115,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFirstPersonCollision, "SCBridge.FirstPerson.
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCFirstPersonCollision::RunTest(const FString&)
 {
-    // -SCPackage=<exported folder>, else a ship with skinned (soft) geometry, seats and doors exported from the archive.
+    // -SCPackage=<exported folder>, else a ship with skinned (soft) geometry (its landing gear), seats and doors exported from the archive.
     FString Package, PackageError;
     TSharedPtr<FSCPackageSource> Exported;
     if (!FParse::Value(FCommandLine::Get(), TEXT("SCPackage="), Package))
     {
-        Exported = SCTestPackages::Vehicle(TEXT("DRAK_Golem"), PackageError);
+        Exported = SCTestPackages::Vehicle(TEXT("AEGS_Gladius"), PackageError);
         if (!TestTrue(TEXT("package (-SCPackage, else exported): ") + PackageError, Exported.IsValid())) return false;
     }
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
@@ -151,15 +160,17 @@ bool FSCFirstPersonCollision::RunTest(const FString&)
             Rig->RefreshBoneTransforms();
             const FVector WorldShift = Rig->GetComponentTransform().TransformVector(Shift);
             const double Error = RefitError(Rig);
-            int32 NewHits = 0, OldMisses = 0;
+            int32 NewHits = 0, OldMisses = 0, WorldHits = 0;
             for (const FSkinSample& S : Before)
             {
                 NewHits += ProbeSurface(Rig, S, WorldShift);
+                WorldHits += ProbeSurfaceInWorld(Rig, S, WorldShift);
                 OldMisses += !ProbeSurface(Rig, S, FVector::ZeroVector);
             }
             TestTrue(TEXT("pose change refits the body"), Rig->GetCollisionRefits() > RefitsBefore);
             TestTrue(FString::Printf(TEXT("refit particles follow the CPU skin (error %.3f cm)"), Error), Error < 0.05);
             TestTrue(FString::Printf(TEXT("moved surface is hit (%d/%d)"), NewHits, Before.Num()), !Before.IsEmpty() && NewHits >= Before.Num()*9/10);
+            TestTrue(FString::Printf(TEXT("moved surface is hit by a world trace (%d/%d)"), WorldHits, Before.Num()), WorldHits >= Before.Num()*9/10);
             TestTrue(FString::Printf(TEXT("vacated surface is missed (%d/%d)"), OldMisses, Before.Num()), OldMisses >= Before.Num()*9/10);
             Rig->ResetPose();
             TestTrue(TEXT("reset pose refits back to bind"), RefitError(Rig) < 0.05);
@@ -169,6 +180,7 @@ bool FSCFirstPersonCollision::RunTest(const FString&)
     TInlineComponentArray<UStaticMeshComponent*> Static(V);
     for (const auto* C : Static)
         if (Cast<USCRigComponent>(C->GetAttachParent()) && C->IsCollisionEnabled()) ++AttachedBodies;
+    TestTrue(TEXT("the ship has a rig with soft geometry that was moved"), Refitted > 0);
     TestTrue(TEXT("animated geometry has query bodies"), Soft + AttachedBodies > 0);
     TestTrue(TEXT("legacy-compatible hull spawn"), V->SpawnPoints.ContainsByPredicate([](const FSCSpawnPoint& P) { return P.Kind == TEXT("Hull"); }));
     const int32 ExpectedSeats = V->Manifest.Children.FilterByPredicate([](const FSCSceneInstance& I) { return I.ItemType == TEXT("Seat"); }).Num();
