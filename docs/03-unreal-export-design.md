@@ -286,17 +286,16 @@ Contract and known gaps:
 
 Instance palette (2026-11-10): UE resolves an instance's tint palette as the first id that
 `palettes.json` carries of: the instance's `palette_id`; its interior container's `palette_id`;
-the material sidecar's authored `DefaultPalette` (`palette/<lower-case record file name>`, without `.xml`); the
-palette of the entity the instance is attached to. With no resolvable candidate the authored id
-is kept and the material is untinted. No package or ABI change (`WP-U3b.md` §14.2).
+the material sidecar's `default_palette_id` (its `DefaultPalette`); the game's `palette/default`. The entity that a
+part is attached to lends it none, as in the game (`WP-U3b.md` §14.2). With no resolvable candidate the authored id
+is kept and the material is untinted.
 
 A ship's attached parts (2026-12-28): the part's own record says whether it wears the ship's look
 (`SGeometryResourceParams.rootOverridePaint`). The exporter applies that: such a part has the ship's
 palette, and the ship's material file where the ship's record names one, and `follows_root_look`; any
 other part has its own palette or none, which leaves its material file's `DefaultPalette`. A paint
 (`FSCSceneManifest::PaintTarget`) changes the ship, the parts with `follows_root_look`, and a part whose
-own record has a look for that paint (`paint_looks[]`, which wins; without a palette of its own or of its
-material file it has the game's, `palette/default`). Every other part and the interiors keep their look. The
+own record has a look for that paint (`paint_looks[]`, which wins). Every other part and the interiors keep their look. The
 engine glow, which `controls.engine_glow` names on the parts' own material files, is on the same slot of a
 paint's file, and a slot that any paint draws translucent is split from the Nanite mesh. Contract: `decomposed-export-contract.md`, "Material Sidecars".
 

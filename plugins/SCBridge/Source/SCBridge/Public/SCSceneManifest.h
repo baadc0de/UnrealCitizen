@@ -7,6 +7,7 @@
 #include "Cargo/SCCargoTypes.h"
 #include "SCInteractionRecords.h"
 #include "SCLadderRecords.h"
+#include "SCLoadingPlatform.h"
 #include "SCSeatRecords.h"
 #include "SCThrusterPreview.h"
 #include "SCUsableRecords.h"
@@ -170,7 +171,7 @@ struct SCBRIDGE_API FSCSceneInstance
     UPROPERTY(BlueprintReadOnly) FString MeshAsset;
     UPROPERTY(BlueprintReadOnly) FString MaterialSidecar;
     /** Resolved by the reader: own id (the ship's, on a part that follows its look), container's, the material set's
-     *  DefaultPalette, then the host's. */
+     *  DefaultPalette, then the game's palette `default`. */
     UPROPERTY(BlueprintReadOnly) FString PaletteId;
     /** The part wears the ship's look, a paint's included (`follows_root_look`; true for the root itself). Any other part
      *  keeps its own under a paint, but for its PaintLooks. */
@@ -296,6 +297,7 @@ struct SCBRIDGE_API FSCInterior
     /** WP-P5: geometry-less interactive entities (`entities[]`) and lift carriages (`lifts[]`). */
     TArray<FSCInteriorEntity> Entities;
     TArray<FSCLiftRecord> Lifts;
+    TArray<FSCLoadingPlatformRecord> LoadingPlatforms; // WP-P5-3 (`loading_platforms[]`)
 };
 USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCSubmaterial
@@ -319,7 +321,7 @@ struct SCBRIDGE_API FSCMaterialSet
     TArray<FName> CollisionSurfaces; // CryPhysics indices, including materials removed from the render mesh.
     FName SingleCollisionSurface; // A non-multi-material applies to every authored index.
     UPROPERTY(BlueprintReadOnly) FString ContentHash;
-    /** Palette id named by the .mtl's authored `DefaultPalette` attribute; empty when the set authors none. */
+    /** The palette of the .mtl's `DefaultPalette` (sidecar `default_palette_id`); empty when the set names none. */
     UPROPERTY(BlueprintReadOnly) FString DefaultPaletteId;
 
     FName CollisionSurface(int32 SourceSlot) const
