@@ -1,0 +1,12 @@
+{
+  "seed": 1,
+  "body": "data/fixture/body.socpak",
+  "geology": 0,
+  "soil": 0,
+  "region": 0,
+  "height_mm": 100000,
+  "temperature_mc": 18000,
+  "rain_mm": 900,
+  "soil_mm": 1400,
+  "season_ppm": 500000
+}

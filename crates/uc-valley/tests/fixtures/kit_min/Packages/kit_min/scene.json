@@ -1,0 +1,134 @@
+{
+  "version": 2,
+  "export_kind": "Decomposed",
+  "root_entity": {
+    "entity_name": "kit_min"
+  },
+  "children": [],
+  "interiors": [
+    {
+      "name": "kit_min",
+      "container_transform": [
+        [
+          1,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          1
+        ]
+      ],
+      "placements": [
+        {
+          "cgf_path": "data/fixture/grass.cgf",
+          "mesh_asset": "Data/Fixture/grass.glb",
+          "material_sidecar": "Data/Fixture/grass.materials.json",
+          "transform": [
+            [
+              1,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              1,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              1
+            ]
+          ]
+        },
+        {
+          "cgf_path": "data/fixture/rock.cgf",
+          "mesh_asset": "Data/Fixture/rock.glb",
+          "material_sidecar": "Data/Fixture/rock.materials.json",
+          "transform": [
+            [
+              1,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              1,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              1
+            ]
+          ]
+        },
+        {
+          "cgf_path": "data/fixture/tree.cgf",
+          "mesh_asset": "Data/Fixture/tree.glb",
+          "material_sidecar": "Data/Fixture/tree.materials.json",
+          "transform": [
+            [
+              1,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              1,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}
