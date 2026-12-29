@@ -216,6 +216,7 @@ bool FSCScreenFamily::RunTest(const FString&)
         // An inactive screen stays hidden.
         const FSCMaterialDesc D = FSCMaterialBuilder::Describe(ScreenSub(TEXT("off"), TEXT("DisplayScreen"), true, false, TEXT("inactive")), nullptr);
         TestTrue(TEXT("inactive screen: hidden"), D.bHidden && D.bNonNanite);
+        TestFalse(TEXT("inactive screen cannot bind a live image"), D.bLiveScreen);
         TestEqual(TEXT("inactive screen: dark"), D.Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
     }
     // The masters: opaque Nanite / lit translucent surfaces with the image, gloss and look parameters the builder sets.

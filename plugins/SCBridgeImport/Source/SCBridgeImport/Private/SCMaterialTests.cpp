@@ -734,6 +734,13 @@ bool FSCMaterialsTextureRoles::RunTest(const FString&)
         }
         else AddError(TEXT("Missing parent ") + ParentPath);
     }
+    const FSCMaterialDesc Lens = Describe(TEXT("DisplayScreen"), TEXT("EMISSIVE_MAP PER_VERTEX_TINT TINT_MAP HEIGHT_MAP"),
+        TEXT("4 tint,8 height,9 emissive"), nullptr, TEXT(R"({"GlassTiling":"15","GlassVStretch":"0.5"})"));
+    TestTrue(TEXT("file-lit lens uses vertex and map tint"),
+        Lens.Scalars.FindRef(TEXT("UseVertexTint")) == 1.f && Path(Lens, TEXT("TintMap")) == TEXT("tex/4.png"));
+    TestTrue(TEXT("file-lit lens tiles the glass maps and clips by height"),
+        Lens.Scalars.FindRef(TEXT("GlassTiling")) == 15.f && Lens.Scalars.FindRef(TEXT("GlassVStretch")) == 0.5f &&
+        Path(Lens, TEXT("HeightMap")) == TEXT("tex/8.png") && Lens.Blend == ESCBlend::Masked);
     const FSCMaterialDesc Live = Describe(TEXT("DisplayScreen"), TEXT("EMISSIVE_MAP DBA_GLOBAL EMISSIVE_SECOND_UVS"),
         TEXT("9 render_to_texture,14 emissive"));
     TestTrue(TEXT("live screen accepts image binding"), Live.bLiveScreen);

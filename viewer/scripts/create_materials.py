@@ -817,6 +817,30 @@ def glass_refraction(g, normal):
                     SceneZ=scene_z, PixelZ=pixel_z)
 
 
+def glass_uv(g, base_uv=None):
+    tiling = g.scalar("GlassTiling", 1.0)
+    tiled = g.uv(tiling) if base_uv is None else g.mul(base_uv, tiling)
+    return g.mul(tiled, g.op(unreal.MaterialExpressionAppendVector, g.const(1.0), g.scalar("GlassVStretch", 1.0)))
+
+
+def glass_optics(g, uv):
+    """GlassShared's height, absorption at normal incidence, and inputs to the height clip."""
+    vertex = (g.node(unreal.MaterialExpressionVertexColor), "")
+    height_map = (g.texture("HeightMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv), "R")
+    use_height_map = g.scalar("UseHeightMap", 0.0)
+    height = g.custom(
+        "return lerp(1.0, saturate((Blue - Bias) * Scale), UseVertex) * lerp(1.0, Map, UseMap);",
+        unreal.CustomMaterialOutputType.CMOT_FLOAT1, Blue=(vertex[0], "B"), Bias=g.scalar("GlassVertexHeightBias", 0.0),
+        Scale=g.scalar("GlassVertexHeightScale", 1.0), UseVertex=g.scalar("UseVertexHeight", 0.0),
+        Map=height_map, UseMap=use_height_map)
+    transmittance = g.custom(
+        GLASS_TRANSMITTANCE, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Colour=g.vector("GlassColor", (1, 1, 1)), Vertex=vertex,
+        UseVertexTint=g.scalar("UseVertexTint", 0.0), TintMap=(g.texture("TintMap", g.white, ST.SAMPLERTYPE_COLOR, uv), "RGB"),
+        UseTintMap=g.scalar("UseTintMap", 0.0), Height=height, Floor=g.scalar("GlassColorFloor", 1.0),
+        DensityScale=g.scalar("GlassDensityScale", 0.0))
+    return height, transmittance, height_map, use_height_map
+
+
 def glass_master():
     """M_SC_Glass, the game's GlassPBR (viewer/verification/WP-U3b.md §14): a clear dielectric slab, albedo 0, F0 =
     SpecularColor, whose only colour is absorption through its height. The slab is a Substrate *simple volume*: UE
@@ -831,24 +855,11 @@ def glass_master():
     check_ported(GLASS_PORTED)
     g = Graph("M_SC_Glass", unreal.BlendMode.BLEND_TRANSLUCENT_COLORED_TRANSMITTANCE,
               unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
-    uv = g.mul(g.uv(g.scalar("GlassTiling", 1.0)),
-               g.op(unreal.MaterialExpressionAppendVector, g.const(1.0), g.scalar("GlassVStretch", 1.0)))
+    uv = glass_uv(g)
     g.last_uv = uv
     normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
-    vertex = (g.node(unreal.MaterialExpressionVertexColor), "")
-    height_map = (g.texture("HeightMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv), "R")
-    use_height_map = g.scalar("UseHeightMap", 0.0)
     f1, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
-    height = g.custom(
-        "return lerp(1.0, saturate((Blue - Bias) * Scale), UseVertex) * lerp(1.0, Map, UseMap);",
-        f1, Blue=(vertex[0], "B"), Bias=g.scalar("GlassVertexHeightBias", 0.0),
-        Scale=g.scalar("GlassVertexHeightScale", 1.0), UseVertex=g.scalar("UseVertexHeight", 0.0),
-        Map=height_map, UseMap=use_height_map)
-    transmittance = g.custom(
-        GLASS_TRANSMITTANCE, f3, Colour=g.vector("GlassColor", (1, 1, 1)), Vertex=vertex,
-        UseVertexTint=g.scalar("UseVertexTint", 0.0), TintMap=(g.texture("TintMap", g.white, ST.SAMPLERTYPE_COLOR, uv), "RGB"),
-        UseTintMap=g.scalar("UseTintMap", 0.0), Height=height, Floor=g.scalar("GlassColorFloor", 1.0),
-        DensityScale=g.scalar("GlassDensityScale", 0.0))
+    height, transmittance, height_map, use_height_map = glass_optics(g, uv)
     # Fresnel: the game's lerp(Reflectance, 1, Schlick) (F0 = SpecularColor, F90 = 1); under %THIN_FILM (UseThinFilm)
     # UE's thin-film node instead. The node is not an identity at zero thickness: it always adds the film's own
     # dielectric interface (IOR 1.44) and so raises a clear glass's F0 several-fold, which drew a milky reflection over
@@ -1062,7 +1073,8 @@ def screen_master(translucent=False):
     MonitorEffects_ApplyViewingAngle (SCREEN_VIEWING_ANGLE) x the image's alpha x EmissiveStrength (the builder's glow
     rule; GlassShared scales by the scalar glow, not the material's emissive colour)
     x the %DBA_GLOBAL display-brightness multiplier (SCREEN_DBA, from the fork's unclamped exposure,
-    EyeAdaptationUnclamped) x ScreenTransmittance.
+    EyeAdaptationUnclamped) x transmittance. File images use GlassShared's per-pixel glass inputs, with a masked
+    instance for height clipping. Render targets use ScreenTransmittance.
     ScreenImage is bound per panel instance (ui_bindings); the black default leaves an unbound screen (MFDs, lift
     buttons) as clean dark glass. The image is sampled at UV0 untiled through ScreenUVTransformX / Y (identity: the
     render target covers the face; a viewer-drawn target maps the face's UV window onto itself).
@@ -1076,7 +1088,15 @@ def screen_master(translucent=False):
     else:
         g = Graph("M_SC_Screen", unreal.BlendMode.BLEND_OPAQUE, nanite=True)
     uv = g.uv(g.const(1.0))
-    normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
+    surface_uv = uv
+    if not translucent:
+        static_image = g.scalar("ScreenStaticImage", 0.0)
+        surface_uv = g.lerp(uv, glass_uv(g, pane_base_uv(g, uv)), static_image)
+        height, transmittance, height_map, use_height_map = glass_optics(g, surface_uv)
+        mask = g.custom(GLASS_COVERAGE, unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                        HeightMap=height_map, UseHeightMap=use_height_map, Clip=g.scalar("GlassHeightClip", 0.0))
+        g.out(*mask, MP.MP_OPACITY_MASK)
+    normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, surface_uv), "RGB")
     raw_f0 = g.vector("SpecularColor", (0.04, 0.04, 0.04))
     f0 = g.custom(SCREEN_REFLECTANCE_LOOK, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
                   F0=raw_f0, Scale=g.scalar("GlassReflectanceScale", 1.0),
@@ -1085,10 +1105,17 @@ def screen_master(translucent=False):
     colour, print_alpha, print_f0, print_smoothness = pane_print(g, uv)
     normal = g.lerp(normal, g.const3((0, 0, 1)), print_alpha)
     surface_f0 = g.lerp(f0, print_f0, print_alpha)
-    smoothness = g.lerp(g.smoothness("", uv), print_smoothness, print_alpha)
-    front, back, _, _, path = pane_image(g, uv, normal, raw_f0, g.lerp(raw_f0, print_f0, print_alpha), g.const(1.0))
-    transmission = g.custom("return lerp(T, pow(T, Path), StaticImage);", unreal.CustomMaterialOutputType.CMOT_FLOAT3,
-                            T=g.vector("ScreenTransmittance", (1, 1, 1)), Path=path, StaticImage=g.scalar("ScreenStaticImage", 0.0))
+    smoothness = g.lerp(g.smoothness("", surface_uv), print_smoothness, print_alpha)
+    front, back, _, _, path = pane_image(g, uv, normal, raw_f0, g.lerp(raw_f0, print_f0, print_alpha),
+                                        g.const(1.0) if translucent else height)
+    live_transmission = g.vector("ScreenTransmittance", (1, 1, 1))
+    if translucent:
+        transmission = g.custom("return lerp(T, pow(T, Path), StaticImage);", unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                                T=live_transmission, Path=path, StaticImage=g.scalar("ScreenStaticImage", 0.0))
+    else:
+        through_glass = g.custom("return pow(T, Path);", unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                                 T=transmittance, Path=path)
+        transmission = g.lerp(live_transmission, through_glass, static_image)
     # DisplayScreenPS blends BackColour against GlassShared's premultiplied print and masks emission by print opacity.
     base = g.lerp(base, g.mul(colour, print_alpha), print_alpha)
     emissive = g.mul(g.mul(g.add(front, back), g.one_minus(print_alpha)), transmission)
@@ -1364,7 +1391,7 @@ for opaque in (surface_master("M_SC_Illum"), hardsurface_master(),
                layered_master("M_SC_Layered", LAYERS), surface_master("M_SC_Fallback")):
     variants(opaque)
 glass_master()
-screen_master()
+variants(screen_master(), (("_Masked", True, False),))
 screen_master(translucent=True)
 for sided in (decal_master("M_SC_MeshDecal", True), decal_master("M_SC_MeshDecal_Relief", False), translucent_master()):
     variants(sided, (("_TwoSided", False, True),))  # is_double_sided decals keep reverse-facing triangles

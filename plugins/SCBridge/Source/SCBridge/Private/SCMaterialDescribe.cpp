@@ -409,7 +409,6 @@ void PanePrint(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
     }
     const FSCStarEngine& Game = FSCStarEngine::Get();
     Tex(D, TEXT("DecalSheet"), Str(Sheet, TEXT("export_path")), ESCTextureRole::Color);
-    D.Scalars.Add(TEXT("UseDecalSheet"), 1.f);
     D.Scalars.Add(TEXT("DecalUV2"), HasToken(Sub, TEXT("SECOND_UVS")) ? 1.f : 0.f);
     D.Scalars.Add(TEXT("DecalTiling"), A.Param(TEXT("DecalTiling"), float(Game.DecalTilingDefault)));
     D.Scalars.Add(TEXT("DecalReflectance"), A.Param(TEXT("DecalReflectance"), float(Game.DecalReflectanceDefault)));
@@ -469,6 +468,35 @@ void PaneMaps(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
     if (D.Textures.Contains(TEXT("DecalSheet")) || D.Textures.Contains(TEXT("ScreenImage")))
         PaneUVTransform(D, SlotAt(Sub, 1), TEXT("PaneUVTransformX"), TEXT("PaneUVTransformY"), true);
 }
+/** GlassShared samples the tint and height with the same UVs as the pane's normal and gloss. */
+void GlassOptics(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FLinearColor& Colour)
+{
+    const FSCStarEngine& Game = FSCStarEngine::Get();
+    D.Scalars.Add(TEXT("GlassTiling"), A.Param(TEXT("GlassTiling"), float(Game.GlassTilingDefault)));
+    D.Scalars.Add(TEXT("GlassVStretch"), A.Param(TEXT("GlassVStretch"), float(Game.GlassVStretchDefault)));
+    D.Vectors.Add(TEXT("GlassColor"), FLinearColor(Colour.R, Colour.G, Colour.B));
+    D.Scalars.Add(TEXT("GlassDensityScale"), float(Game.GlassDensityScale));
+    D.Scalars.Add(TEXT("GlassColorFloor"), float(Game.GlassColourFloor));
+    D.Scalars.Add(TEXT("GlassVertexHeightBias"), float(Game.GlassVertexHeightBias));
+    D.Scalars.Add(TEXT("GlassVertexHeightScale"), float(Game.GlassVertexHeightScale));
+    D.Scalars.Add(TEXT("GlassHeightClip"), float(Game.GlassHeightClip));
+    const bool bVertexTint = HasToken(Sub, TEXT("PER_VERTEX_TINT"));
+    D.Scalars.Add(TEXT("UseVertexTint"), bVertexTint ? 1.f : 0.f);
+    D.Scalars.Add(TEXT("UseVertexHeight"), !bVertexTint && HasToken(Sub, TEXT("PER_VERTEX_CURVATURE")) ? 1.f : 0.f);
+    auto Map = [&D, &Sub](const TCHAR* Token, int32 Index, const TCHAR* Name, ESCTextureRole Role)
+    {
+        if (!HasToken(Sub, Token)) return false;
+        if (const FObj Slot = SlotAt(Sub, Index))
+        {
+            Tex(D, Name, Str(Slot, TEXT("export_path")), Role);
+            return true;
+        }
+        D.Warnings.Add(FString::Printf(TEXT("%s %%%s without an exported TexSlot%d: the map is not applied"), *D.Family, Token, Index));
+        return false;
+    };
+    D.Scalars.Add(TEXT("UseHeightMap"), Map(TEXT("HEIGHT_MAP"), 8, TEXT("HeightMap"), ESCTextureRole::Linear) ? 1.f : 0.f);
+    D.Scalars.Add(TEXT("UseTintMap"), Map(TEXT("TINT_MAP"), 4, TEXT("TintMap"), ESCTextureRole::Color) ? 1.f : 0.f);
+}
 /** DisplayScreen with a file or render-to-texture face (WP-I1, M_SC_Screen): the game draws it as an opaque surface whose
  *  emission is the run-time image x the authored glow. Here:
  *    base colour = the authored BackColour (public param; the colour of the unlit panel);
@@ -478,7 +506,7 @@ void PaneMaps(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
  *    EmissiveColor tint, EmissiveStrength = the game's MaterialGlowToLinearGlow of Glow).
  *  The emission follows DisplayScreenPS (WP-I1 fix pass): the image through MonitorEffects_ApplyViewingAngle (authored
  *  EmissiveContrast / EmissiveSaturation / ViewingAngle / ViewAngleMode), x the glow, x %DBA_GLOBAL's
- *  GetGlobalDBAMultiplier_HDR (ScreenDBA and its EV bounds), x the glass transmittance of the authored Diffuse.
+ *  GetGlobalDBAMultiplier_HDR (ScreenDBA and its EV bounds), x GlassShared transmittance.
  *  Not applied: the pixel grid (its map is not exported), interference, dirt, cracks and condensation. */
 void Screen(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
 {
@@ -490,13 +518,17 @@ void Screen(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
     if (D.bTwoSided) D.Warnings.Add(TEXT("two-sided DisplayScreen: M_SC_Screen is single-sided"));
     SurfaceGloss(D, Sub, A);
     PaneMaps(D, Sub, A);
-    // DisplayScreenPS (WP-I1 fix pass; viewer/verification and WP-I1 "Fix pass"): emission = (front + back emission) x
-    // (1 - glass opacity 0) x transmittance, the back emission = MonitorEffects_ApplyViewingAngle(image, N.V) x the glow
-    // x, under %DBA_GLOBAL, GetGlobalDBAMultiplier_HDR. The master evaluates the viewing-angle grade and the DBA
-    // multiplier per pixel from these constants; the transmittance is the GlassShared absorption of the authored
-    // Diffuse at normal incidence (path 1 x the layer height 1).
-    const FSCStarEngine& Game = FSCStarEngine::Get();
     const FLinearColor Diffuse = A.Color(TEXT("Diffuse"), FLinearColor::White);
+    if (D.Textures.Contains(TEXT("ScreenImage")))
+    {
+        GlassOptics(D, Sub, A, Diffuse);
+        if (HasToken(Sub, TEXT("NORMAL_MAP")) && !D.Textures.Contains(TEXT("NormalGlossMap")))
+            D.Warnings.Add(TEXT("DisplayScreen %NORMAL_MAP without an exported TexSlot2: the map is not applied"));
+        if (D.Textures.Contains(TEXT("HeightMap"))) D.Blend = ESCBlend::Masked;
+        return;
+    }
+    // Keep the live panel approximation of GlassShared at normal incidence and unit height.
+    const FSCStarEngine& Game = FSCStarEngine::Get();
     auto Transmit = [&Game](float C) { return float(FMath::Exp(-(1.0 / FMath::Max(double(C), Game.GlassColourFloor) - 1.0) * Game.GlassDensityScale)); };
     D.Vectors.Add(TEXT("ScreenTransmittance"), FLinearColor(Transmit(Diffuse.R), Transmit(Diffuse.G), Transmit(Diffuse.B)));
 }
@@ -519,8 +551,6 @@ void Glass(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPal
     SurfaceGloss(D, Sub, A);
     const FLinearColor Specular = *SpecularGloss(Sub, A).Specular;
     D.Vectors.Add(TEXT("SpecularColor"), FLinearColor(Specular.R, Specular.R, Specular.R));
-    D.Scalars.Add(TEXT("GlassTiling"), A.Param(TEXT("GlassTiling"), float(Game.GlassTilingDefault)));
-    D.Scalars.Add(TEXT("GlassVStretch"), A.Param(TEXT("GlassVStretch"), float(Game.GlassVStretchDefault)));
     // How far behind the glass its background is taken to be, in metres: the limit of the look's bend (GLASS_REFRACTION_OFFSET).
     D.Scalars.Add(TEXT("GlassRefractionDistance"), A.Param(TEXT("RefractionDist"), float(Game.GlassRefractionDistDefault)));
     FLinearColor Colour = A.Color(TEXT("Diffuse"), FLinearColor::White);
@@ -530,27 +560,7 @@ void Glass(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPal
         const FLinearColor Entry = PaletteTint(Palette, Str(Child(Child(Sub, TEXT("palette_routing")), TEXT("material_channel")), TEXT("name")), bPalette);
         if (bPalette) Colour = FMath::Lerp(Colour, Entry, A.Param(TEXT("GlassTintStrength"), float(Game.GlassTintStrengthDefault)));
     }
-    D.Vectors.Add(TEXT("GlassColor"), FLinearColor(Colour.R, Colour.G, Colour.B));
-    D.Scalars.Add(TEXT("GlassDensityScale"), float(Game.GlassDensityScale));
-    D.Scalars.Add(TEXT("GlassColorFloor"), float(Game.GlassColourFloor));
-    D.Scalars.Add(TEXT("GlassVertexHeightBias"), float(Game.GlassVertexHeightBias));
-    D.Scalars.Add(TEXT("GlassVertexHeightScale"), float(Game.GlassVertexHeightScale));
-    D.Scalars.Add(TEXT("GlassHeightClip"), float(Game.GlassHeightClip));
-    const bool bVertexTint = HasToken(Sub, TEXT("PER_VERTEX_TINT"));
-    D.Scalars.Add(TEXT("UseVertexTint"), bVertexTint ? 1.f : 0.f);
-    D.Scalars.Add(TEXT("UseVertexHeight"), !bVertexTint && HasToken(Sub, TEXT("PER_VERTEX_CURVATURE")) ? 1.f : 0.f);
-    // A map the export does not carry leaves its factor at 1 and is reported: the feature the shader compiles in
-    // (thickness and clip, or the tint) is then missing from the picture.
-    auto Map = [&D, &Sub](const TCHAR* Token, int32 Index, const TCHAR* Name, ESCTextureRole Role)
-    {
-        if (!HasToken(Sub, Token)) return false;
-        if (const FObj Slot = SlotAt(Sub, Index)) Tex(D, Name, Str(Slot, TEXT("export_path")), Role);
-        if (D.Textures.Contains(Name)) return true;
-        D.Warnings.Add(FString::Printf(TEXT("GlassPBR %%%s without an exported TexSlot%d: the map is not applied"), Token, Index));
-        return false;
-    };
-    D.Scalars.Add(TEXT("UseHeightMap"), Map(TEXT("HEIGHT_MAP"), 8, TEXT("HeightMap"), ESCTextureRole::Linear) ? 1.f : 0.f);
-    D.Scalars.Add(TEXT("UseTintMap"), Map(TEXT("TINT_MAP"), 4, TEXT("TintMap"), ESCTextureRole::Color) ? 1.f : 0.f);
+    GlassOptics(D, Sub, A, Colour);
     // The film exists only under %THIN_FILM (ApplyIridescenceIsotropic); without it the Fresnel is the plain dielectric
     // lerp(Reflectance, 1, Schlick), so the master bypasses UE's thin-film node (not an identity at zero thickness).
     const bool bThinFilm = HasToken(Sub, TEXT("THIN_FILM"));
@@ -816,9 +826,8 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
             (In.bBlended || (Opacity < 1.f && AlphaTest <= 0.f));
         D.Blend = bPartial ? ESCBlend::Translucent : ESCBlend::Opaque;
         if (bPartial) D.Scalars.Add(TEXT("Opacity"), Opacity);
-        // TODO(WP-I1): an alpha-tested render-to-texture screen has no masked screen master (what the game tests is the
-        // run-time image's alpha); none of the C2, hangar or Ironclad screens is alpha-tested. Drawn opaque, reported.
-        if (AlphaTest > 0.f) D.Warnings.Add(TEXT("alpha-tested DisplayScreen drawn without its mask (no masked screen master)"));
+        // The height mask does not implement the authored AlphaTest of the screen image.
+        if (AlphaTest > 0.f) D.Warnings.Add(TEXT("DisplayScreen image AlphaTest is not applied"));
     }
     const bool bOpaqueFamily = D.Master == ESCMaster::Illum || D.Master == ESCMaster::HardSurface || D.Master == ESCMaster::Layered || D.Master == ESCMaster::Fallback;
     // Decal surfaces (MeshDecal, %DECAL sheets) modify the host through the DBuffer; other blended surfaces of
@@ -932,10 +941,11 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     }
     // Without glow and without an authored Opacity its pass blends it away (the Vanguard Sentinel's `screen_1`).
     else if (bForwardIllum && D.Blend == ESCBlend::Translucent && Opacity <= 0.f && !A.Attr.Contains(TEXT("Opacity"))) D.bHidden = true;
-    if (D.Blend == ESCBlend::Masked) D.Scalars.Add(TEXT("AlphaTest"), Cutoff);
+    if (D.Blend == ESCBlend::Masked && D.Master != ESCMaster::Screen) D.Scalars.Add(TEXT("AlphaTest"), Cutoff);
     if (D.bHidden)
     {
         D.Master = ESCMaster::EmissiveUnlit; D.Blend = ESCBlend::Translucent;
+        D.bLiveScreen = false;
         D.Scalars.Add(TEXT("EmissiveStrength"), 0.f);
     }
     // Illum.cfx %VERTCOLORS (WP-U2c): albedo x vertex rgb (mode 1); x vertex blue = AO under %USE_DAMAGE_MAP (mode 2);
