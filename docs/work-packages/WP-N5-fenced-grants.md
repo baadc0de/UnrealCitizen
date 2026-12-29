@@ -355,7 +355,7 @@ at expiry, as N5a specifies. A grant read after it expired is superseded and nev
   `uc_registrar_register` allocates per incarnation (ids `(h << 24) | index`, only the exact registered rows). The strict
   attach first releases the actor's own legacy seats and lifts. `uc_registrar_retire` and detach release and remove
   everything under a handle; an exact retry keeps its original admission and terminal, a fresh request on a retired
-  handle is denied, each view with the actor's current pose. `uc_stop` returns `UC_POISONED` for a poisoned registrar.
+  handle is denied, each view with the actor's current pose. `uc_stop` and `uc_destroy` return `UC_POISONED` for a poisoned registrar.
 
 ## Verification
 
