@@ -1317,8 +1317,8 @@ Terra / Astra (`out/screen-exposure/review/terra-review.md`, `astra-code-review.
 ### E1-10 The fence of a readback
 `AddEnqueueCopyPass` tagged its passes `FRDGAsyncTask`: in a graph that executes in parallel, `FRHIGPUFence::Clear` could run in a task
 after `Execute` had returned, while the render thread polls the same readback (`GPUMessage::FSystem::PollMessages`). The poll then took the
-previous copy's fence for the new one, or read a fence that was being cleared: the editor crashed twice while a hangar loaded. The passes
-(texture and buffer) run on the render thread now. Test: the engine's `System.RenderCore.RDG.ReadbackReuse`, which needs a GPU and fails
+previous copy's fence for the new one, or read a fence that was being cleared: the editor crashed twice while a hangar loaded. `Execute`
+waits for both passes (texture and buffer) now. Test: the engine's `System.RenderCore.RDG.ReadbackReuse`, which needs a GPU and fails
 without the change.
 
 ### E1-11 The bounds of a refit triangle mesh
@@ -1349,8 +1349,8 @@ of the new vertices now. Test: `SCBridge.FirstPerson.SkeletalCollision` traces t
 | E1-7 | `6f5b30b63` (supersedes `b65d09ad1`, `9cad77abb`); review fixes `500fca6c0`; review fixes 4 `0fa9c692a` | fixture (+`DeriveSpecularOcclusion`), `FSCStarEngine` SSDO values, `FSCSSDOSettings`, `bStarEngineSSDO` (on, owner 2026-11-19), `sc.Look.SSDO`, tests `SCBridge.ViewerExposure.SSDO.*`; `ue/EnginePatches`, `engine_patches.py`, `r.GeneralPurposeTweak` removed (routes, docs, AGENTS, READMEs) | engine + project build, 141/145 `SCBridge` (the 4 known), medfrnt old patch vs new feature off / on, SR-AO interplay, deferred-light run, GPU cost, Astra (Result (E1-7)); review fixes (partial replacement, short-range GI, deferred SSAO, DFAO, orthographic, game arc cosines, toon fallback; project null world, integral quality, shipped-default test): 148/152, pre / post interplay and GI runs, old vs new at noise, Astra pass (E1-7 review fixes); review fixes 4 (GI only where written, HWRT fallback, per-view AO downsample, GI resolution, bEnabled, ties-to-even): 150/154, post pairs unchanged, downsample-2 / irradiance-field / HWRT + RDG validation runs (Review fixes 4) |
 | E1-8 | `848efefd8` | `DefaultEngine.ini` (`r.Refraction.Dispersion=1`, `r.Refraction.Blur=0`, `r.Refraction.OffsetQuality=1`), `M_SC_Glass` on the distortion pass with the spread (`create_materials.py`), profiles with dispersion (`SCLook.h`), tests `SCBridge.Materials.*` | engine + project build, 159/163 `SCBridge` (the 4 known), C2 runs with fringing at the owner's values, cvar 0 vs pre-E1-8 at noise, GPU cost, Astra, Terra / Astra review (Result (E1-8); viewer/verification/WP-U3b.md §14.10) |
 | E1-9 | `01596d9c0`, review fixes `43b8d033b` | `M_SC_Screen` / `_Translucent` DBA from `EyeAdaptationUnclamped` (`create_materials.py`, regenerated), `FSCStarEngine::ScreenDBA`, compensation curve over the meter's reach (`FSCExposureSettings`), `sc.Look.ExposureLog unclamped=`, tests `SCBridge.Materials.ScreenDBA`, `.ScreenExposureNode`, `.ViewerExposure.Settings` | engine + project build, tests first, 198/202 `SCBridge` (the 4 known), C2 runs: lane = two-stage state, 56 pads constant, 6 pads below the clamp at the game's ratio, PSNR at noise, Astra CLOSER; Terra / Astra review (Result (E1-9), E1-9 review fixes) |
-| E1-10 | `a6970b439` | none | `System.RenderCore.RDG` 13 of 13; `ReadbackReuse` fails without the change |
-| E1-11 | `2f958a8c5` | `SCFirstPersonTests.cpp` | `SCBridge.FirstPerson.SkeletalCollision` fails on the engine before it |
+| E1-10 | `9a29f1891` | none | `System.RenderCore.RDG` 13 of 13; `ReadbackReuse` fails without the change |
+| E1-11 | `f3a44774e` | `SCFirstPersonTests.cpp` | `SCBridge.FirstPerson.SkeletalCollision` fails on the engine before it |
 
 ## Owner decisions (2026-11-20)
 
