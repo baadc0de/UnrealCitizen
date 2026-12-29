@@ -801,10 +801,10 @@ bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FR
             const ISCArbiter& Arbiter = SCGrants::For(Host.Get());
             const bool bShared = Arbiter.IsShared();
             const uint64 Session = Arbiter.SessionGeneration();
-            // The close of a door that this seat opened is fenced on that open: one that somebody opened again since stays
-            // open, and so does one whose open went with its session.
+            // The close follows this seat's open, whether that wrote or found the door open, and is fenced on its epoch: a
+            // shared door that somebody opened again since stays open, and so does one whose open went with its session.
             const FGatewayOpen Own = !bOpen && GatewayOpens->IsValidIndex(Index) ? (*GatewayOpens)[Index] : FGatewayOpen();
-            if (Own.Epoch.IsSet() && Own.Session != Session) GatewayIssued[Index] = true;
+            if (!bOpen && (Own.Epoch.IsSet() ? Own.Session != Session : bShared)) GatewayIssued[Index] = true;
             else if (bShared || !Host->IsDoorStateKnown(Door) || Host->IsDoorOpen(Door) != bOpen)
             {
                 // WP-N5b: the gateway's door grant; a refusal or a lost grant arrives here (inside the call with the
@@ -818,7 +818,7 @@ bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FR
                 const FString Error = Host->RequestDoorGrant(Door, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close,
                     Host->ShipLinkPlayer(), Character.GetActorLocation(), [Errors, Index](const FString& Result) {
                         if (const TSharedPtr<TArray<FString>> E = Errors.Pin(); E && E->IsValidIndex(Index)) (*E)[Index] = Result;
-                    }, true, Own.Epoch, MoveTemp(Opened), /*bOnlyAfterOwnWrite=*/true);
+                    }, true, Own.Epoch, MoveTemp(Opened));
                 UE_LOG(LogSCSeat, Display, TEXT("SEAT_GATEWAY route=%s fragment=%s open=%d result=%s pending=%d"),
                     *Route.Entrance.Name, *Gate.Fragment.ToString(), bOpen, *Error, Host->IsDoorGrantPending(Door));
             }

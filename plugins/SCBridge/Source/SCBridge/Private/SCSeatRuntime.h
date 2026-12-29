@@ -133,7 +133,7 @@ private:
     float ActionClock = 0.f;
     TBitArray<> GatewayIssued;
     TSharedPtr<TArray<FString>> GatewayErrors = MakeShared<TArray<FString>>();
-    /** The shared gateway doors that this seat's own order opened: its write's epoch and the session of it. */
+    /** The shared gateway doors as this seat's own open left or found them: the epoch of that state and its session. */
     struct FGatewayOpen
     {
         uint64 Session = 0;

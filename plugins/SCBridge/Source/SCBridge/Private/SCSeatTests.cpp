@@ -437,6 +437,21 @@ bool FSCSeatGatewayFenceTest::RunTest(const FString&)
     Registrar(true, 5);
     Runtime.StartGateways(EPhase::CloseOnEnter);
     TestTrue(TEXT("in the next session no close follows it"), Runtime.UpdateGateways(*W.Character, Route, true, false) && W.Arbiter.Fences.Num() == 1);
+
+    // Found open: nothing is written, and the close is fenced on the state that was found.
+    for (const uint64 Since : {9, 7}) // opened again by somebody else in between, or as it was
+    {
+        Registrar(true, 7);
+        W.Arbiter.Fences.Reset();
+        W.Arbiter.Answer = FSCGrantOutcome();
+        W.Arbiter.Answer.bGranted = Since == 7;
+        Runtime.StartGateways(EPhase::OpenForEnter);
+        TestTrue(TEXT("found open"), Runtime.UpdateGateways(*W.Character, Route, true, true) && Ship->IsDoorOpen(0) && W.Arbiter.Fences.IsEmpty());
+        Registrar(true, Since);
+        Runtime.StartGateways(EPhase::CloseOnEnter);
+        Runtime.UpdateGateways(*W.Character, Route, true, false);
+        TestTrue(TEXT("closed at the epoch it was found at"), W.Arbiter.Fences == TArray<uint64>({7}) && Ship->IsDoorOpen(0) == (Since != 7));
+    }
     return !HasAnyErrors();
 }
 
