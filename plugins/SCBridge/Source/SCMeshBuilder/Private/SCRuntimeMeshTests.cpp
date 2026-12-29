@@ -1,6 +1,7 @@
 // SCBridge.RuntimeMesh.*: run in a Development game (-ExecCmds="Automation RunTests SCBridge.RuntimeMesh"); the editor has no such module.
 #include "SCRuntimeMesh.h"
 #include "Engine/StaticMesh.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
 #include "Tasks/Task.h"
 #include "UObject/Package.h"
@@ -88,6 +89,11 @@ bool FSCRuntimeMeshInstallTest::RunTest(const FString&)
     if (!TestNotNull(*Error, Built.Get())) return false;
 
     const uint32 Before = SCRuntimeMesh::UsedPages();
+    auto* Grow = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite.Streaming.DynamicallyGrowAllocations"));
+    if (!TestNotNull(TEXT("the engine's setting"), Grow)) return false;
+    Grow->SetWithCurrentPriority(0);
+    TestNull(TEXT("refused while the pool may not grow"), SCRuntimeMesh::Install(*Built, nullptr, {nullptr, nullptr}, Error));
+    Grow->SetWithCurrentPriority(1);
     UStaticMesh* Mesh = SCRuntimeMesh::Install(*Built, nullptr, {nullptr, nullptr}, Error);
     if (!TestNotNull(*Error, Mesh)) return false;
     const auto Density = [Mesh](int32 Slot) { return Mesh->GetStaticMaterials()[Slot].UVChannelData.LocalUVDensities[0]; };

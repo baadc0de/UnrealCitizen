@@ -46,12 +46,14 @@ bool GRefusing = false; // said in the log already
 
 // How many root pages the engine's streaming manager takes before it ends the game. 0 where there is no Nanite: a mesh
 // takes none then.
-uint32 PagePool()
+uint32 PagePool() { return Nanite::GStreamingManager.GetMaxRootPages(); }
+
+// The engine's default. Switched off, the game ends at r.Nanite.Streaming.NumInitialRootPages (2,048), which the cooked
+// meshes alone can fill: nobody can say then how many are left for ours.
+bool PoolGrows()
 {
-    const uint32 Pool = Nanite::GStreamingManager.GetMaxRootPages();
     static const auto* Grow = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite.Streaming.DynamicallyGrowAllocations"));
-    static const auto* Initial = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite.Streaming.NumInitialRootPages"));
-    return Grow && Initial && Grow->GetInt() == 0 ? FMath::Min(Pool, uint32(FMath::Max(1, Initial->GetInt()))) : Pool;
+    return !Grow || Grow->GetInt() != 0;
 }
 
 // One step of Launch, and then the next, each in a task of its own. Nanite's builder leaves helper tasks behind that hold
@@ -421,6 +423,11 @@ UStaticMesh* SCRuntimeMesh::Install(FSCRuntimeMeshData& Data, UObject* Outer, TC
     check(IsInGameThread() && Data.Render);
     double Clock = FPlatformTime::Seconds();
     const uint32 Pages = Data.Render->NaniteData->Resources.NumRootPages, Pool = PagePool();
+    if (!PoolGrows())
+    {
+        Error = TEXT("run-time meshes need r.Nanite.Streaming.DynamicallyGrowAllocations 1");
+        return nullptr;
+    }
     if (Pool > 0 && !FitsPageBudget(GUsedPages, Pages, Pool))
     {
         Error = FString::Printf(TEXT("no room for its %u Nanite pages: the living run-time meshes hold %u of the %u that they may have, half of the engine's %u root pages"),
