@@ -248,9 +248,12 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
 {
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig) return false;
     const USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(this);
-    const bool bOwnerCargoOpen = bOpen && bCargoAccess && Link &&
-        Link->RoleOf(AsActor, this) == ESCShipRole::Owner && !IsLiftDriven(Doors[Index].Rig.Get()) &&
-        !(ShipDoors.IsValidIndex(Index) && ShipDoors[Index].bSecurePending);
+    const bool bOwnerCargoOpen = IsOwnerCargoOpen(Index, bOpen, bCargoAccess, AsActor);
+    auto UnlockForCargo = [&] {
+        if (!bOwnerCargoOpen || !IsDoorLocked(Index)) return;
+        SetDoorLocked(Index, false);
+        ShipDoors[OrderedDoor(Index)].bCargoRelock = true;
+    };
     if (!AsActor.IsNone() && !bOwnerCargoOpen &&
         !DoorOrderRefusal(Index, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close, AsActor, LocalUse).IsEmpty()) return false;
     if (Depth > 8) // a cycle of item-port links in the data
@@ -258,8 +261,13 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
         UE_LOG(LogTemp, Warning, TEXT("DOOR_PORT_LINK depth=%d: link chain too deep, not followed"), Depth);
         return false;
     }
-    if (!bSteppingPlatform)
-        if (const int32 Platform = LoadingPlatformOf(Index); Platform != INDEX_NONE) return OrderLoadingPlatform(Platform, bOpen, SpeedScale);
+    // An order on a door of a loading platform is one for all of them; a lift moves the door that it drives itself.
+    if (const int32 Platform = LoadingPlatformOf(Index); Platform != INDEX_NONE && !bSteppingPlatform && !IsLiftDriven(Doors[Index].Rig.Get()))
+    {
+        if (!OrderLoadingPlatform(Platform, bOpen, SpeedScale)) return false;
+        UnlockForCargo();
+        return true;
+    }
     const FSCDoorInteraction D = Doors[Index]; // a copy: the deliveries below may touch the array's owner state
     USCRigComponent* Rig = D.Rig;
     const bool bBackward = !bOpen && D.bReverseClose;
@@ -286,11 +294,7 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
             State.Group == ESCShipDoorGroup::Exterior && LocalUse.IsSet() && IsInsideLightArea(LocalUse.GetValue());
         State.bActorOpenedWithoutAccess = bOpen && !AsActor.IsNone() && IsDoorLocked(Index) && !bOwnerCargoOpen && !bOwnerEgress;
     }
-    if (bOwnerCargoOpen && IsDoorLocked(Index))
-    {
-        SetDoorLocked(Index, false);
-        ShipDoors[Index].bCargoRelock = true;
-    }
+    UnlockForCargo();
     FragmentTargets.Add({Rig, D.Fragment}, bOpen ? D.OpenTag : D.CloseTag);
     UnsettledTargets.Remove({Rig, D.Fragment});    if (!ScreenFaces.IsEmpty()) RefreshPanelScreens();
     UpdateTickEnabled();

@@ -331,13 +331,14 @@ public:
     FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
                              TFunction<void(const FString&)> OnOutcome, bool bCheck);
     /** A door order of this vehicle is waiting for its grant. */
-    bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index) || DoorGrants.Contains(OrderedDoor(Index)); }
+    bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(OrderedDoor(Index)); }
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
     int32 DoorCorrections = 0, DoorCorrectionsDenied = 0;
     /** Tests: receives each corrective door write instead of it being submitted at once (Submit sends it). */
     static TFunction<void(TFunction<void()> Submit)> DoorCorrectionTestHook;
-    /** Present a door state another actor was granted (no refusal, no grant): play it open or closed, lock or unlock. */
-    bool ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked);
+    /** Present the registrar's value of every written door that shows anything else (no refusal, no grant): play it open or
+     *  closed, lock or unlock. Not a door whose own order waits: its outcome does that. Returns the doors that changed. */
+    int32 PresentGrantedDoors(uint64 ShipId = 0);
     /** WP-N5b: PlayDoor under the door's fence (a cargo access open or close, a door an interaction delivers): queued with the
      *  door's orders, played when its target is granted. With the immediate arbiter it plays inside the call (the result is
      *  PlayDoor's); with a shared one true means pending. */
@@ -518,8 +519,15 @@ public:
     /** The loading platform that Door is the platform or a gate of (INDEX_NONE: none). An order on it (PlayDoor) is one for
      *  all of them, moved one after another. */
     int32 LoadingPlatformOf(int32 Door) const;
-    /** The door that holds Door's orders at the registrar: a loading platform's platform for its gates, else Door. */
+    /** The door that stands for Door in orders, locks and at the registrar: a loading platform's platform for its gates, else
+     *  Door. Its FShipDoor has the lock, the pending secure and the cargo relock of them all. */
     int32 OrderedDoor(int32 Door) const;
+    /** Door and those that move with it (the platform and its gates): what refuses an order for one refuses it for all. */
+    TArray<int32, TInlineAllocator<4>> DoorsTogether(int32 Door) const;
+    /** A lift drives Door or one that moves with it. */
+    bool IsLiftControlled(int32 Door) const;
+    /** Something stands in the doorway of Door or of one that moves with it. */
+    bool IsAnyDoorwayOccupied(int32 Door) const;
     /** An order of Door to bOpen has nothing to do: it is there or on its way, and so are the doors that move with it. */
     bool IsDoorOrderMet(int32 Door, bool bOpen) const;
     // -------------------------------------------------------------------------------------- light groups (C2 fixes)
@@ -986,10 +994,12 @@ private:
         TArray<TFunction<void(const FString&)>> Waiters;
     };
     TMap<int32, TArray<FDoorGrant>> DoorGrants;
-    /** A door's two bits (open, locked) and a registrar snapshot of them: the bits and the epoch from one read. */
+    /** A door's two bits (open, locked) and a registrar snapshot of them: the bits and the epoch from one read. bAtRest: a
+     *  loading platform nobody ordered up or down yet (SCGrants::DoorRestValue): its doors stay as they loaded. */
     struct FDoorBits
     {
-        bool bOpen = false, bLocked = false;
+        bool bOpen = false, bLocked = false, bAtRest = false;
+        int64 Value() const;
     };
     struct FDoorSnapshot
     {
@@ -1011,8 +1021,8 @@ private:
     FString DoorOrderRefusalAt(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bLocked) const;
     /** Write the target of the door's first queued order; the result when it was decided inside the call. */
     TOptional<FString> IssueDoorGrant(int32 Index);
-    /** Present a granted door value (decoded), whatever is queued locally. */
-    bool PresentDoorValue(int32 Index, int64 Value);
+    /** Present a granted door state, whatever is queued locally. */
+    bool PresentDoorBits(int32 Index, const FDoorBits& Bits);
     /** Present the registrar's value of the door now (presentation only). False: unavailable or never written. */
     bool SyncDoorFromRegistrar(int32 Index, const FSCGrantKey& Key);
     /** Queue a door grant behind the door's pending ones (joining the last when it is the same), or issue it now. */

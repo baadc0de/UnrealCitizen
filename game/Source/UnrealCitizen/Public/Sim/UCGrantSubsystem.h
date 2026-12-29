@@ -9,7 +9,7 @@
 //   Walking samples: the local first person's frame-local X (mm) at 20 Hz while walking, fenced on its pose epoch; a
 //   sample queued under an older epoch is dropped before submission, one in flight is denied by the registrar.
 //   Doors: every door of the world's vehicles is read at 10 Hz; an epoch another actor produced is presented
-//   (ASCVehicle::ApplyGrantedDoorState).
+//   (ASCVehicle::PresentGrantedDoors).
 // RPC: /grants/* (UCGrantRpc.cpp, WP-H1). Tests: the drop-acknowledgement and old-epoch injections below.
 #pragma once
 #include "CoreMinimal.h"

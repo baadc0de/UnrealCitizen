@@ -56,6 +56,25 @@ int32 ASCVehicle::OrderedDoor(int32 Door) const
     return Carrier == INDEX_NONE ? Door : Carrier;
 }
 
+TArray<int32, TInlineAllocator<4>> ASCVehicle::DoorsTogether(int32 Door) const
+{
+    TArray<int32, TInlineAllocator<4>> Out = {Door};
+    if (const int32 Platform = LoadingPlatformOf(Door); Platform != INDEX_NONE)
+        for (const ESCPlatformPart Part : {ESCPlatformPart::Platform, ESCPlatformPart::LoadingGate, ESCPlatformPart::FrontGate})
+            if (const int32 Other = DoorForRig(RigOf(LoadingPlatforms[Platform], Part)); Other != INDEX_NONE) Out.AddUnique(Other);
+    return Out;
+}
+
+bool ASCVehicle::IsLiftControlled(int32 Door) const
+{
+    return DoorsTogether(Door).ContainsByPredicate([&](int32 D) { return Doors.IsValidIndex(D) && IsLiftDriven(Doors[D].Rig.Get()); });
+}
+
+bool ASCVehicle::IsAnyDoorwayOccupied(int32 Door) const
+{
+    return DoorsTogether(Door).ContainsByPredicate([&](int32 D) { return DoorwayOccupied(D); });
+}
+
 FSCPlatformStep ASCVehicle::NextPlatformStep(const FSCLoadingPlatform& L, bool bOpen) const
 {
     auto State = [&](ESCPlatformPart Part) {
@@ -88,6 +107,7 @@ void ASCVehicle::SetPlatformLight(const FSCLoadingPlatform& L, const FString& Li
 bool ASCVehicle::OrderLoadingPlatform(int32 Index, bool bOpen, float Speed)
 {
     FSCLoadingPlatform& L = LoadingPlatforms[Index];
+    if (IsLiftControlled(DoorForRig(L.Platform))) return false; // the lift moves its door itself
     if (L.bMoving && L.bOpen == bOpen) return true;
     if (!L.bMoving && NextPlatformStep(L, bOpen).Kind == FSCPlatformStep::EKind::Done) return true;
     L.bMoving = true;

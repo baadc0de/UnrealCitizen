@@ -168,8 +168,8 @@ Both rows with a travel figure are eased curves on one bone.
 The viewer already plays these clips: WP-K1e's `FSCEnvironmentAccess::OpenGrid` and `FSCEnvironment::SetState`.
 The manager linkage, the lights in transit and a verified ride came with P5-3 (section 5, "Hangar elevators").
 
-The kiosk is a UI and belongs to WP-K1 / WP-I1. Cooked hangars bake rigs static (WP-C1), so nothing moves there until
-the cooked rigs can be animated.
+The kiosk is a UI and belongs to WP-K1 / WP-I1. A prepared hangar keeps its rigs and its loading platforms, so they move
+there too.
 
 ### Personnel elevator: a transit gateway without a carriage
 
@@ -336,8 +336,10 @@ both or neither. An order on any of these doors is one for all of them (`FSCPlat
 4. The light group takes the manager's in-transit state (`Emergency`) from the first move until all rest, then its idle state.
 
 The order and the light's moments are the client's (`StarCitizen.exe` 4.10.201.48085, `sub_1451629b0`, `sub_145162440`,
-`sub_1451616d0`, `sub_1452355b0`). To the registrar a loading platform is one door, its platform's. When a reference to a door
-cannot be resolved, the import says so and the platform's doors stay single doors.
+`sub_1451616d0`, `sub_1452355b0`). In orders, locks and at the registrar a loading platform is one door, its platform's: what
+refuses one of its doors (a lock, a cargo job, a lift) refuses all. A lock written before anybody ordered it up or down leaves
+its doors as they loaded. When a reference to a door cannot be resolved, the import says so and the platform's doors stay
+single doors.
 
 The pad's riding is the engine's own based movement (rigid parts under a bone component): steady, no rule of ours. The
 manager's VFX sequences and its obstruction check are not carried over. The personnel gateway gets its
