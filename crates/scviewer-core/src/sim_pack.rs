@@ -353,7 +353,6 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
             anchor,
             helpers: BTreeMap::new(),
         };
-        let door = &record["door"];
         // SOC placements identify a shared clip owner by source geometry. Loadout and
         // promoted children identify their controller by entity class.
         let owner = record["cgf_path"]
@@ -361,19 +360,9 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
             .map(|p| p.strip_prefix("Data/").unwrap_or(p))
             .or(record["entity_name"].as_str())
             .unwrap_or_default();
-        let open_tag = door["transition_tag"]
-            .as_str()
-            .or(door["open_tag"].as_str());
-        let port = &record["port_path"];
-        let close_tag = door["close_tag"]
-            .as_str()
-            .or_else(|| motion::clip(self.clips, owner, port, "Close").map(|_| "Close"));
-        let clip = if door.is_object() || close_tag.is_some() {
-            motion::clip(self.clips, owner, port, open_tag.unwrap_or("Open"))
-        } else {
-            None
-        };
-        let aperture = if door.is_object() || clip.is_some() {
+        let (door, port) = (&record["door"], &record["port_path"]);
+        let OwnDoor { open_tag, close_tag, clip, is_aperture } = OwnDoor::of(self.clips, record, owner);
+        let aperture = if is_aperture {
             let index = self.pack.apertures.len().try_into()?;
             self.pack.apertures.push(Aperture {
                 id: id.clone(),
@@ -560,9 +549,10 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                 if let (Some(a), Some(c)) = (object_aperture.filter(|a| is_moving(*a)), mount.carrier) {
                     self.carried.insert((a, c));
                 }
+                // A door that closes in reverse is posed at its first frame (`ApplyDoorRestPoses`), with a record or without.
                 if let Some(a) = object_aperture
                     && let Some(Some(u)) = self.model.aperture_unit.get(a as usize)
-                    && self.model.doors[*u].as_ref().is_some_and(|d| !d.has_record)
+                    && self.model.doors[*u].as_ref().is_some_and(|d| !d.has_record && d.close_mode != CloseMode::Reversed)
                 {
                     let bind = bake(faces, canonical() * bind_m)?;
                     let deviation = bind
@@ -654,6 +644,29 @@ fn instances(scene: &J) -> Vec<(String, &J, String)> {
     }
     out
 }
+/// The door that an instance brings itself: its record's tags and its own clips.
+struct OwnDoor<'s> {
+    open_tag: Option<&'s str>,
+    close_tag: Option<&'s str>,
+    /// The clip that opens it.
+    clip: Option<&'s J>,
+    /// It has a record or that clip.
+    is_aperture: bool,
+}
+impl<'s> OwnDoor<'s> {
+    fn of(clips: &'s [J], record: &'s J, owner: &str) -> Self {
+        let (door, port) = (&record["door"], &record["port_path"]);
+        let open_tag = door["transition_tag"].as_str().or(door["open_tag"].as_str());
+        let close_tag = door["close_tag"].as_str().or_else(|| motion::clip(clips, owner, port, "Close").map(|_| "Close"));
+        let clip = if door.is_object() || close_tag.is_some() {
+            motion::clip(clips, owner, port, open_tag.unwrap_or("Open"))
+        } else {
+            // An open clip alone makes a door when it closes by it (`Catalog::closes_in_reverse`).
+            motion::clip_with(clips, owner, port, |f| has_tag(f, "Open") && doors::manual(f))
+        };
+        OwnDoor { open_tag, close_tag, clip, is_aperture: door.is_object() || clip.is_some() }
+    }
+}
 fn has_tag(f: &J, tag: &str) -> bool {
     arr(&f["frag_tags"]).iter().chain(arr(&f["tags"])).any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(tag)))
 }
@@ -669,12 +682,8 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         // collision of a door that moves them (confirmation round, Astra finding 3).
         let carrying = self.attached_collision(scene, name)?;
         for (id, record, owner) in instances(scene) {
-            let door = &record["door"];
-            let port = &record["port_path"];
-            let open_tag = door["transition_tag"].as_str().or(door["open_tag"].as_str());
-            let close_tag = door["close_tag"].as_str().or_else(|| motion::clip(self.clips, &owner, port, "Close").map(|_| "Close"));
-            let clip = (door.is_object() || close_tag.is_some()).then(|| motion::clip(self.clips, &owner, port, open_tag.unwrap_or("Open"))).flatten();
-            let aperture = door.is_object() || clip.is_some();
+            let (door, port) = (&record["door"], &record["port_path"]);
+            let OwnDoor { open_tag, clip, is_aperture, .. } = OwnDoor::of(self.clips, record, &owner);
             let mut rig_index = usize::MAX;
             if let Some(path) = record["mesh_asset"].as_str() {
                 let asset = self.asset(path)?;
@@ -717,7 +726,7 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                     rigs.push(rig);
                 }
             }
-            if aperture {
+            if is_aperture {
                 let tag = open_tag.unwrap_or("Open");
                 let fragment = clip.and_then(|c| arr(&c["fragments"]).iter().find(|f| has_tag(f, tag))).and_then(|f| f["fragment"].as_str()).map(str::to_owned);
                 own.insert(id, (rig_index, fragment));

@@ -130,50 +130,76 @@ void ASCVehicle::BuildDoorInteractions()
     BuildShipDoors();
     UE_LOG(LogTemp, Display, TEXT("ENVIRONMENT_DOORS doors=%d door_rest_poses=%d"), Doors.Num(), Posed);
 }
+namespace
+{
+/** The procedurals of a fragment, as the game lists them. */
+TArray<TSharedPtr<FJsonObject>> Procedurals(const FSCClipFragment& Fragment)
+{
+    TArray<TSharedPtr<FJsonObject>> Out;
+    TSharedPtr<FJsonObject> Json;
+    const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+    if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Fragment.Json), Json) && Json && Json->TryGetArrayField(TEXT("procedurals"), List))
+        for (const auto& P : *List)
+            if (const TSharedPtr<FJsonObject>* Object = nullptr; P->TryGetObject(Object)) Out.Add(*Object);
+    return Out;
+}
+} // namespace
 void ASCVehicle::CollectDoors(bool bSpawnPoints)
 {
+    auto HasTag = [](const FSCClipFragment& F, FName Tag) { return !Tag.IsNone() && (F.FragmentTags.Contains(Tag) || F.Tags.Contains(Tag)); };
+    // A door that opens and has no close of its own (nor one of the vehicle's that is for it), whose layer's time the game sets
+    // itself (LayerManualUpdate): the time runs back, so it closes by its open clip in reverse, as a transition does.
+    auto ClosesInReverse = [&](FName Fragment, FName OpenTag, FName CloseTag, const USCRigComponent* Rig) {
+        return EligibleFragmentClips(Fragment, CloseTag, Rig).IsEmpty() &&
+               EligibleFragmentClips(Fragment, OpenTag, Rig).ContainsByPredicate([&](int32 Clip) {
+                   return ClipCatalog->Clips[Clip].Fragments.ContainsByPredicate([&](const FSCClipFragment& F) {
+                       return F.Fragment == Fragment && HasTag(F, OpenTag) && Procedurals(F).ContainsByPredicate([](const TSharedPtr<FJsonObject>& P) {
+                           FString Type;
+                           return P->TryGetStringField(TEXT("type"), Type) && Type == TEXT("LayerManualUpdate");
+                       });
+                   });
+               });
+    };
     if (ClipCatalog)
         for (const auto& Clip : ClipCatalog->Clips)
             for (const auto& Fragment : Clip.Fragments)
             {
-                auto HasTag = [](const FSCClipFragment& F, FName Tag) { return !Tag.IsNone() && (F.FragmentTags.Contains(Tag) || F.Tags.Contains(Tag)); };
-                auto FragmentHasTag = [&](FName Tag) {
-                    return ClipCatalog->Clips.ContainsByPredicate([&](const FSCImportedClip& Other) {
-                        return Other.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == Fragment.Fragment && HasTag(F, Tag); });
+                // Whether the rig closes: a clip that is for it has the fragment's close tag (another item's says nothing about it),
+                // or it closes by its open clip.
+                auto Closes = [&](const USCRigComponent* Rig, FName OpenTag, FName CloseTag) {
+                    const bool bClip = ClipCatalog->Clips.ContainsByPredicate([&](const FSCImportedClip& Other) {
+                        return Other.IsFor(Rig) && Other.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) {
+                            return F.Fragment == Fragment.Fragment && HasTag(F, CloseTag);
+                        });
                     });
+                    return bClip || ClosesInReverse(Fragment.Fragment, OpenTag, CloseTag, Rig);
                 };
                 // A door by its own data (C2 fixes): a rig the clip binds whose door record's open tag (a single-procedural door's
-                // transition) is this fragment's, with its close tag on the fragment for an open/close door.
+                // transition) is this fragment's; an open/close door must close too.
                 bool bDataDoor = false;
                 for (const USCRigComponent* Rig : Rigs)
                     if (const FSCDoorRecord* R = Rig ? DoorRecords.Find(Rig) : nullptr;
                         R && R->Door.bValid && Clip.BindingFor(Rig))
                     {
                         const bool bSingle = !R->Door.TransitionTag.IsNone();
-                        bDataDoor |= HasTag(Fragment, bSingle ? R->Door.TransitionTag : R->Door.OpenTag) && (bSingle || FragmentHasTag(R->Door.CloseTag));
+                        bDataDoor |= HasTag(Fragment, bSingle ? R->Door.TransitionTag : R->Door.OpenTag) &&
+                                     (bSingle || Closes(Rig, R->Door.OpenTag, R->Door.CloseTag));
                     }
                 // Else the category is the Mannequin Open/Close tag pair on a rig the clip binds; no fragment or entity vocabulary.
-                if (!bDataDoor && (!HasTag(Fragment, TEXT("Open")) || !FragmentHasTag(TEXT("Close")))) continue;
+                if (!bDataDoor && !HasTag(Fragment, TEXT("Open"))) continue;
                 TArray<FName> Joints;
-                TSharedPtr<FJsonObject> Json;
-                if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Fragment.Json), Json) && Json)
+                for (const TSharedPtr<FJsonObject>& P : Procedurals(Fragment))
                 {
-                    const TArray<TSharedPtr<FJsonValue>>* Procedures;
-                    if (Json->TryGetArrayField(TEXT("procedurals"), Procedures))
-                        for (const auto& P : *Procedures)
-                        {
-                            const TSharedPtr<FJsonObject>* Params;
-                            FString Joint;
-                            if (P->AsObject() && P->AsObject()->TryGetObjectField(TEXT("params"), Params) &&
-                                (*Params)->TryGetStringField(TEXT("AttachmentJoint"), Joint) && !Joint.IsEmpty())
-                                Joints.AddUnique(FName(*Joint));
-                        }
+                    const TSharedPtr<FJsonObject>* Params;
+                    FString Joint;
+                    if (P->TryGetObjectField(TEXT("params"), Params) && (*Params)->TryGetStringField(TEXT("AttachmentJoint"), Joint) && !Joint.IsEmpty())
+                        Joints.AddUnique(FName(*Joint));
                 }
                 for (USCRigComponent* Rig : Rigs)
                 {
                     const auto* Instance = Manifest.Children.FindByPredicate([&](const FSCSceneInstance& I) { return I.EntityName == Rig->OwnerEntity; });
                     const auto* Binding = Clip.BindingFor(Rig);
-                    if (!Binding) continue;
+                    if (!Binding || (!bDataDoor && !Closes(Rig, TEXT("Open"), TEXT("Close")))) continue;
                     TArray<FName> Driven = Joints;
                     if (Driven.IsEmpty())
                         for (const auto& Track : Binding->Tracks)
@@ -198,6 +224,7 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
                             Door.Speed = D.bSpeedKnown && D.AnimationSpeed > 0 ? D.AnimationSpeed : 1.f;
                             Door.PortLinks = Record->PortLinks;
                         }
+                        Door.bReverseClose = Door.bReverseClose || ClosesInReverse(Door.Fragment, Door.OpenTag, Door.CloseTag, Rig);
                         const FString Label = Instance ? Instance->EntityName :
                             Clip.Owner.Contains(TEXT("/")) ? FPaths::GetBaseFilename(Clip.Owner) : Joint.ToString();
                         Door.DisplayName = Label.Replace(TEXT("_"), TEXT(" "));
@@ -222,9 +249,9 @@ int32 ASCVehicle::ApplyDoorRestPoses()
     {
         if (!D.Rig || Done.Contains({D.Rig.Get(), D.Fragment})) continue;
         Done.Add({D.Rig.Get(), D.Fragment});
-        // The authored end pose of the state: open = the end of the open fragment; closed = the start of a single-procedural
-        // door's transition, or the end of an open/close door's close fragment. A door without door data keeps its bind pose
-        // closed (the Mannequin pair only).
+        // The authored end pose of the state: open = the end of the open fragment; closed = the start of the clip that a door
+        // closes by in reverse, or the end of an open/close door's close fragment. A door without door data keeps its bind
+        // pose closed (the Mannequin pair only).
         const FSCDoorRecord* Record = DoorRecords.Find(D.Rig.Get());
         const bool bData = Record && Record->Door.bValid;
         bool bPosed = false;

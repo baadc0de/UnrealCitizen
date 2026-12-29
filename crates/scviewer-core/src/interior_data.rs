@@ -368,7 +368,7 @@ fn usable_entrance(model: &Model, access: &J, e: &J, attachment: &J) -> Option<(
             seat_name(&link[key]["dependency"]).is_some_and(|d| values.iter().any(|v| d.eq_ignore_ascii_case(v)))
         };
         let door = model.interactions.iter().find(|i| {
-            i.matches_gateway(&model.rigs[i.rig], fragment, open, close)
+            i.matches_gateway(&model.catalog, &model.rigs[i.rig], fragment, open, close)
         })?;
         let represented = model.door_unit(door).is_some_and(|u| {
             model.aperture_unit.contains(&Some(u)) && model.doors[u].as_ref().is_some_and(|d| d.qualifying.contains(&door.rig))

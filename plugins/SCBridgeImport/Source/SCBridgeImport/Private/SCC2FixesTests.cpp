@@ -2,6 +2,8 @@
 // - SCBridge.Doors.RestStateAndToggle: a door spawns in its data state (closed: a single-procedural door holds its transition's
 //   start; opened: an open/close door holds its open end), toggling plays from the current pose (no snap, also mid-stroke),
 //   a single-procedural door closes by its transition backwards, item-port links move the port's door, ResetPose restores.
+// - SCBridge.Doors.OpenAloneClosesInReverse: a part with an Open clip that the game times itself and no Close for it closes by
+//   that clip backwards, at rest on its first frame, whether or not another item closes in the same fragment.
 // - SCBridge.Doors.ReopenPlaysClip: a sensor door, a pad door and a single-procedural ramp, three cycles each: every stroke
 //   plays its clip from the start of play with no jump, crosses its sound exactly once and ends with state and pose agreeing
 //   (an open/close door used to resume the other fragment's stale held playhead: a snap, no sound); a door turned around
@@ -276,6 +278,64 @@ bool FSCDoorRestStateTest::RunTest(const FString&)
     TestNearlyEqual(TEXT("A closed again"), BoneX(A), 0.0, 1e-6);
     TestTrue(TEXT("B open again"), V->IsDoorOpen(DB) && FMath::IsNearlyEqual(BoneX(B), 50.0, 1e-6));
     TestFalse(TEXT("C closed again"), V->IsDoorOpen(DC));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorOpenAloneTest, "SCBridge.Doors.OpenAloneClosesInReverse", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCDoorOpenAloneTest::RunTest(const FString&)
+{
+    for (const bool bOtherCloses : {false, true})
+    {
+        UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+        ON_SCOPE_EXIT { World->DestroyWorld(false); };
+        auto* V = World->SpawnActor<ASCVehicle>();
+        V->ClipCatalog = NewObject<USCClipCatalog>(V);
+        // A part's own clip, for that part only; bManual: the game sets the time of its layer.
+        auto Own = [&](USCRigComponent* Rig, const TCHAR* Id, FName Tag, bool bManual, std::initializer_list<double> Xs) {
+            AddClip(V, Rig, Id, Tag, Xs);
+            FSCImportedClip& Clip = V->ClipCatalog->Clips.Last();
+            Clip.Owner = Rig->OwnerEntity;
+            Clip.Items = {Rig->OwnerEntity};
+            if (bManual) Clip.Fragments[0].Json = TEXT(R"({"procedurals":[{"type":"LayerManualUpdate","params":{"ParamName":"time"}}]})");
+        };
+        USCRigComponent* Port = AddRig(V, TEXT("FuelPort"));
+        Own(Port, TEXT("port_open"), TEXT("Open"), true, {5, 15, 25, 35, 45, 55, 65, 75, 85, 95, 105});
+        USCRigComponent* Plain = AddRig(V, TEXT("Plain"));
+        Own(Plain, TEXT("plain_open"), TEXT("Open"), false, {0, 10});
+        USCRigComponent* Pair = AddRig(V, TEXT("Pair"));
+        Own(Pair, TEXT("pair_open"), TEXT("Open"), true, {0, 10});
+        if (bOtherCloses) Own(Pair, TEXT("pair_close"), TEXT("Close"), true, {10, 0});
+        V->BuildExploration();
+        const int32 D = V->DoorForRig(Port), DPair = V->DoorForRig(Pair);
+        if (!TestTrue(TEXT("the port is a door that closes in reverse"), D != INDEX_NONE && V->Doors[D].bReverseClose)) return false;
+        TestEqual(TEXT("an Open that the game does not time is no door"), V->DoorForRig(Plain), int32(INDEX_NONE));
+        TestTrue(TEXT("a pair closes by its close clip"), DPair != INDEX_NONE && V->Doors[DPair].bReverseClose == !bOtherCloses);
+        TestFalse(TEXT("closed at spawn"), V->IsDoorOpen(D));
+        TestNearlyEqual(TEXT("at the first frame"), BoneX(Port), 5.0, 1e-6);
+
+        TestTrue(TEXT("opens"), V->ToggleDoor(D));
+        V->Tick(2.f);
+        TestTrue(TEXT("open"), V->IsDoorOpen(D));
+        TestNearlyEqual(TEXT("at the last frame"), BoneX(Port), 105.0, 1e-3);
+        TestTrue(TEXT("closes"), V->ToggleDoor(D));
+        const FSCClipPlayback* P = Playing(V, Port);
+        TestTrue(TEXT("by its open clip backwards"), P && P->Speed < 0 && V->ClipCatalog->Clips[P->Clip].Id == FName(TEXT("port_open")));
+        V->Tick(2.f);
+        TestFalse(TEXT("closed"), V->IsDoorOpen(D));
+        TestNearlyEqual(TEXT("back at the first frame"), BoneX(Port), 5.0, 1e-3);
+
+        // Ordered again while it moves, it turns around where it stands.
+        TestTrue(TEXT("opens again"), V->ToggleDoor(D));
+        V->Tick(0.35f);
+        TestNearlyEqual(TEXT("under way"), BoneX(Port), 40.0, 1e-3);
+        TestTrue(TEXT("turned around"), V->ToggleDoor(D));
+        P = Playing(V, Port);
+        TestTrue(TEXT("backwards from the frame it shows"), P && P->Speed < 0 && FMath::IsNearlyEqual(P->Frame, 3.5, 1e-6));
+        TestNearlyEqual(TEXT("without a snap"), BoneX(Port), 40.0, 1e-3);
+        V->Tick(1.f);
+        TestFalse(TEXT("closed after the turn"), V->IsDoorOpen(D));
+        TestNearlyEqual(TEXT("at the first frame after the turn"), BoneX(Port), 5.0, 1e-3);
+    }
     return !HasAnyErrors();
 }
 
