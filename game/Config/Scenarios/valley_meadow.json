@@ -1,0 +1,18 @@
+{
+  "name": "Crusader C2 Hercules on the meadow of a generated valley",
+  "valley": {
+    "seed": 1,
+    "body": "Data/ObjectContainers/PU/system/nyx/nyx1.socpak",
+    "geology": 2,
+    "soil": 3,
+    "region": 1,
+    "height_mm": 1899000,
+    "temperature_mc": 10400,
+    "rain_mm": 1187,
+    "soil_mm": 2000,
+    "season_ppm": 500000
+  },
+  "vehicle": "CRUS_Starlifter_C2",
+  "skin": "default",
+  "player": { "camera": "first", "start_seat": "child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos" }
+}
