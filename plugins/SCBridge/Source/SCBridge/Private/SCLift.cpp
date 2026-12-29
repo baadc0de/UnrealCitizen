@@ -230,10 +230,10 @@ void FSCLift::Enqueue(int32 Stop, const FString& Source, FName Interaction)
 {
     UE_LOG(LogSCLift, Display, TEXT("LIFT_REQUESTED lift=%d stop=%d name=\"%s\" source=%s interaction=\"%s\" state=%s at=%d t=%.3f"), Id, Stop,
            *Stops[Stop].Name, *Source, *Interaction.ToString(), LexToString(State), CurrentStop, Clock);
-    OnRequested.Broadcast(Stop, Source, Interaction);
     if (!Queue.ContainsByPredicate([&](const FSCLiftRequest& R) { return R.Stop == Stop; }))
         Queue.Add({Stop, Source, Interaction, Clock});
     IdleSince = Clock;
+    OnRequested.Broadcast(Stop, Source, Interaction); // last: a listener may end the session, and the stop with it
 }
 bool FSCLift::RequestStop(int32 Stop, const FString& Source, FName Interaction)
 {

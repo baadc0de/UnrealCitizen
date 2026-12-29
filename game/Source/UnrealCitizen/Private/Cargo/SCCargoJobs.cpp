@@ -10,6 +10,7 @@
 #include "Cargo/SCCargoDrone.h"
 #include "Cargo/SCCargoGridComponent.h"
 #include "Components/BoxComponent.h"
+#include "SCEnvironmentAccess.h"
 #include "SCVehicle.h"
 #include "UCSettings.h"
 #include "SCViewerSubsystem.h"
@@ -387,6 +388,7 @@ void USCCargoSubsystem::TickJobs(float DeltaSeconds)
         }
         if (J.State == ESCCargoJobState::Planned)
         {
+            for (const int32 Id : Involved(J)) FSCEnvironmentAccess::TakeRefusal(FindGrid(Id)); // an earlier request's
             for (const int32 Id : Involved(J))
                 if (USCCargoGridComponent* G = FindGrid(Id); G && !G->Movers.IsEmpty() && G->Access != ESCCargoGridAccess::Open)
                 {

@@ -3,6 +3,8 @@
 #include "SCSeatRuntime.h"
 #include "SCFirstPersonCharacter.h"
 #include "SCVehicle.h"
+#include "SCClipCatalog.h"
+#include "SCRigComponent.h"
 #include "Components/BoxComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -323,13 +325,16 @@ public:
     FSCGrantOutcome Answer;
     FSCGrantView View;
     int32 Releases = 0;
+    uint64 Generation = 0;
+    TArray<uint64> Fences; // of every write
     bool IsShared() const override { return true; }
     uint64 Actor() const override { return 7; }
+    uint64 SessionGeneration() const override { return Generation; }
     uint64 Claim(const FSCGrantKey&, FSCGrantDone Done, FSCGrantLost) override { return Say(Done); }
     uint64 Release(const FSCGrantKey&, FSCGrantDone Done) override { ++Releases; return Say(Done); }
     uint64 Use(const FSCGrantKey&, int64, FSCGrantDone Done) override { return Say(Done); }
     uint64 Write(const FSCGrantKey&, int64, FSCGrantDone Done) override { return Say(Done); }
-    uint64 WriteAt(const FSCGrantKey&, int64, uint64, FSCGrantDone Done) override { return Say(Done); }
+    uint64 WriteAt(const FSCGrantKey&, int64, uint64 Expected, FSCGrantDone Done) override { Fences.Add(Expected); return Say(Done); }
     bool Holds(const FSCGrantKey&) const override { return false; }
     bool Verify(const FSCGrantKey&) const override { return false; }
     bool IsPending(const FSCGrantKey&) const override { return false; }
@@ -345,30 +350,104 @@ private:
         return 0;
     }
 };
+/** A world on an answering arbiter, with a ship that shares its doors and seats, and a character. */
+struct FAnsweringWorld
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    FAnsweringArbiter Arbiter;
+    ASCVehicle* Ship = nullptr;
+    ASCFirstPersonCharacter* Character = nullptr;
+
+    FAnsweringWorld()
+    {
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+        SCGrants::SetProvider([this](const UObject* Context) -> ISCArbiter* {
+            if (Context && Context->GetWorld() == World) return &Arbiter;
+            return Saved ? Saved(Context) : nullptr;
+        });
+        Ship = World->SpawnActor<ASCVehicle>();
+        Ship->GrantShipId = SCGrants::Id(TEXT("ship"), TEXT("test:seat"));
+        Ship->bGrantLocal = false;
+        Character = World->SpawnActor<ASCFirstPersonCharacter>();
+    }
+    ~FAnsweringWorld()
+    {
+        SCGrants::SetProvider(Saved);
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(false);
+    }
+
+private:
+    const TFunction<ISCArbiter*(const UObject*)> Saved = SCGrants::GetProvider();
+};
 } // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatGatewayFenceTest, "SCBridge.Seat.GatewayFence", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSeatGatewayFenceTest::RunTest(const FString&)
+{
+    // The seat closes the shared door that it opened, and not one that somebody opened again since.
+    FAnsweringWorld W;
+    ASCVehicle* Ship = W.Ship;
+    Ship->ClipCatalog = NewObject<USCClipCatalog>(Ship);
+    USCRigComponent* Rig = NewObject<USCRigComponent>(Ship);
+    Rig->SetupAttachment(Ship->GetRootComponent());
+    Rig->RegisterComponent();
+    FSCDoorInteraction& Door = Ship->Doors.AddDefaulted_GetRef();
+    Door.Rig = Rig;
+    Door.Fragment = TEXT("SCItemDoor");
+    for (const FName Tag : {Door.OpenTag, Door.CloseTag}) // a door that is only heard: it moves at once
+    {
+        FSCClipFragment& F = Ship->ClipCatalog->SoundOnlyFragments.AddDefaulted_GetRef();
+        F.Fragment = Door.Fragment;
+        F.FragmentTags = {Tag};
+        F.OptionId = Tag.ToString();
+        F.OptionWeight = 1;
+    }
+    Ship->BuildShipDoors();
+    FSCSeatRuntime Runtime;
+    Runtime.Host = Ship;
+    Runtime.Active = 0;
+    FSCSeatRuntime::FRoute& Route = Runtime.Routes.AddDefaulted_GetRef();
+    Route.GatewayDoors = {0};
+    Route.Entrance.Gateways.AddDefaulted();
+    using EPhase = FSCSeatRuntime::EPhase;
+    auto Registrar = [&](bool bOpen, uint64 Epoch) {
+        W.Arbiter.View.Value = SCGrants::DoorValue(bOpen, false);
+        W.Arbiter.View.Epoch = Epoch;
+    };
+    auto Open = [&] {
+        Registrar(false, 4);
+        W.Arbiter.Fences.Reset();
+        W.Arbiter.Answer = FSCGrantOutcome();
+        W.Arbiter.Answer.bGranted = true;
+        W.Arbiter.Answer.Epoch = 5;
+        Runtime.StartGateways(EPhase::OpenForEnter);
+        return Runtime.UpdateGateways(*W.Character, Route, true, true) && Ship->IsDoorOpen(0) && W.Arbiter.Fences == TArray<uint64>({4});
+    };
+    W.Arbiter.Generation = 1;
+    TestTrue(TEXT("the seat opens its way in"), Open());
+    Registrar(true, 9); // closed and opened by somebody else
+    W.Arbiter.Answer = FSCGrantOutcome();
+    Runtime.StartGateways(EPhase::CloseOnEnter);
+    TestTrue(TEXT("the way in is done with"), Runtime.UpdateGateways(*W.Character, Route, true, false));
+    TestTrue(TEXT("closed at the epoch of the seat's own open"), W.Arbiter.Fences == TArray<uint64>({4, 5}) && Ship->IsDoorOpen(0));
+
+    TestTrue(TEXT("opened again"), Open());
+    W.Arbiter.Generation = 2;
+    Registrar(true, 5);
+    Runtime.StartGateways(EPhase::CloseOnEnter);
+    TestTrue(TEXT("in the next session no close follows it"), Runtime.UpdateGateways(*W.Character, Route, true, false) && W.Arbiter.Fences.Num() == 1);
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeatUndecidedTest, "SCBridge.Seat.UndecidedGrant", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCSeatUndecidedTest::RunTest(const FString&)
 {
     // A claim or a release that nobody decided is no denial and no pose: only the registrar's word is.
-    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
-    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
-    FAnsweringArbiter Arbiter;
-    const TFunction<ISCArbiter*(const UObject*)> Saved = SCGrants::GetProvider();
-    SCGrants::SetProvider([&Arbiter, World, Saved](const UObject* Context) -> ISCArbiter* {
-        if (Context && Context->GetWorld() == World) return &Arbiter;
-        return Saved ? Saved(Context) : nullptr;
-    });
-    ON_SCOPE_EXIT
-    {
-        SCGrants::SetProvider(Saved);
-        GEngine->DestroyWorldContext(World);
-        World->DestroyWorld(false);
-    };
-    ASCVehicle* Ship = World->SpawnActor<ASCVehicle>();
-    Ship->GrantShipId = SCGrants::Id(TEXT("ship"), TEXT("test:seat"));
-    Ship->bGrantLocal = false;
-    ASCFirstPersonCharacter* Character = World->SpawnActor<ASCFirstPersonCharacter>();
+    FAnsweringWorld W;
+    FAnsweringArbiter& Arbiter = W.Arbiter;
+    ASCVehicle* Ship = W.Ship;
+    ASCFirstPersonCharacter* Character = W.Character;
     FSCGrantOutcome Unknown, Rejected, Local, Denied;
     Unknown.bUnknown = true;
     Rejected.AdmissionCode = 5;

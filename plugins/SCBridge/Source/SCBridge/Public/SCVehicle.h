@@ -335,7 +335,8 @@ public:
      *  the call and the result is the order's; with a shared one the call answers "" (pending) and OnOutcome gets the
      *  result one round trip later. A write that lost to another actor's is resolved again against the newest value: ""
      *  when that satisfies the order, else "Door in use". Orders for one door are decided in order: one for the action
-     *  last queued joins it, another waits behind it. */
+     *  last queued joins it, another waits behind it. Without OnOutcome nobody acts on a later result: a press or a link
+     *  (the door shows what came of it), a sensor's close, and what is asked again from the state (a lift's, a relock). */
     FString OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse = {},
                           TFunction<void(const FString& Result)> OnOutcome = {});
     /** OrderShipDoor without its refusal (bCheck false: a secure-ship lock, a cargo relock) or with it. */
@@ -344,7 +345,8 @@ public:
                              TFunction<void(uint64 TerminalEpoch)> OnGrantedEpoch = {}, bool bOnlyAfterOwnWrite = false);
     /** WP-F9 §5 (toggles), review r2 finding 4: a toggle press on door Index (open/close, or lock/unlock with bLockControl).
      *  Strict: decided and fenced on one registrar snapshot (a competing write since fails the order's fence) and refused
-     *  when that snapshot is unavailable, never decided from the rendered rig. Otherwise the rendered state, as before.
+     *  when that snapshot is unavailable, never decided from the rendered rig. Otherwise the rendered open; a shared lock is
+     *  the registrar's there too.
      *  Returns OrderShipDoor's result ("" when pending or done). */
     FString ToggleShipDoor(int32 Index, bool bLockControl, FName Actor, const TOptional<FVector>& LocalUse = {});
     /** WP-F9 §5: the vehicle's doors are written strictly (a bundle world's shared door: a registered ship's, an
@@ -1115,7 +1117,7 @@ private:
         /** Pending secure locks: door -> the secure operation's identity (its waiters clear only their own, #5). */
         TMap<int32, uint64> Secure;
         /** Cargo relocks: door -> the relock, with its identity (review r10 #4) and the registrar epoch it is bound to (strict,
-         *  review r4 #9; 0 on a legacy door). */
+         *  review r4 #9; elsewhere for its close; 0 on a local door). */
         struct FRelock
         {
             uint64 Id = 0, Epoch = 0;

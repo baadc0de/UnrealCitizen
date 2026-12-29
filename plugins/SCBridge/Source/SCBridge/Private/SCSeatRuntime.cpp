@@ -780,6 +780,9 @@ void FSCSeatRuntime::StartGateways(EPhase NewPhase)
     // A new array: an outcome of an earlier phase's order cannot land in this one.
     GatewayErrors = MakeShared<TArray<FString>>();
     GatewayErrors->SetNum(Routes[Active].GatewayDoors.Num());
+    if (NewPhase != EPhase::OpenForEnter && NewPhase != EPhase::OpenForExit) return; // a close follows the opens before it
+    GatewayOpens = MakeShared<TArray<FGatewayOpen>>();
+    GatewayOpens->SetNum(Routes[Active].GatewayDoors.Num());
 }
 
 bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FRoute& Route, bool bEnter, bool bOpen)
@@ -795,15 +798,27 @@ bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FR
         {
             // Shared, every gateway order goes to the arbiter (resolved against the registrar, a no-op included); the
             // local door decides only with the immediate arbiter, as before N5b.
-            if (SCGrants::For(Host.Get()).IsShared() || !Host->IsDoorStateKnown(Door) || Host->IsDoorOpen(Door) != bOpen)
+            const ISCArbiter& Arbiter = SCGrants::For(Host.Get());
+            const bool bShared = Arbiter.IsShared();
+            const uint64 Session = Arbiter.SessionGeneration();
+            // The close of a door that this seat opened is fenced on that open: one that somebody opened again since stays
+            // open, and so does one whose open went with its session.
+            const FGatewayOpen Own = !bOpen && GatewayOpens->IsValidIndex(Index) ? (*GatewayOpens)[Index] : FGatewayOpen();
+            if (Own.Epoch.IsSet() && Own.Session != Session) GatewayIssued[Index] = true;
+            else if (bShared || !Host->IsDoorStateKnown(Door) || Host->IsDoorOpen(Door) != bOpen)
             {
                 // WP-N5b: the gateway's door grant; a refusal or a lost grant arrives here (inside the call with the
                 // immediate arbiter) and is acted on below.
                 const TWeakPtr<TArray<FString>> Errors = GatewayErrors;
-                const FString Error = Host->OrderShipDoor(Door, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close,
+                TFunction<void(uint64)> Opened;
+                if (bOpen && bShared)
+                    Opened = [Opens = GatewayOpens.ToWeakPtr(), Index, Session](uint64 Epoch) {
+                        if (const TSharedPtr<TArray<FGatewayOpen>> O = Opens.Pin(); O && O->IsValidIndex(Index)) (*O)[Index] = {Session, Epoch};
+                    };
+                const FString Error = Host->RequestDoorGrant(Door, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close,
                     Host->ShipLinkPlayer(), Character.GetActorLocation(), [Errors, Index](const FString& Result) {
                         if (const TSharedPtr<TArray<FString>> E = Errors.Pin(); E && E->IsValidIndex(Index)) (*E)[Index] = Result;
-                    });
+                    }, true, Own.Epoch, MoveTemp(Opened), /*bOnlyAfterOwnWrite=*/true);
                 UE_LOG(LogSCSeat, Display, TEXT("SEAT_GATEWAY route=%s fragment=%s open=%d result=%s pending=%d"),
                     *Route.Entrance.Name, *Gate.Fragment.ToString(), bOpen, *Error, Host->IsDoorGrantPending(Door));
             }

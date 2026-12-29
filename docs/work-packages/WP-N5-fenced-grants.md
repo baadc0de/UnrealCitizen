@@ -255,6 +255,14 @@ ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
     (`DoorOrderRefusalAt`).
   - **Orders** are not refused before the read: their refusal is checked at the head of the queue and again when
     granted (with the granted lock). Seat gateways always order in a shared game, whatever the local door shows.
+    A decision made before an order (a secure, a lock toggle, a linked door, a cargo request) reads the registrar's lock too
+    (`RegistrarDoorLock`), never the one that is drawn.
+  - **A close after an own open** (a sensor's, a seat gateway's, a cargo relock's) is fenced on that open's epoch in every
+    shared session: a door somebody opened again since stays open, and a relock ends there.
+  - **Outcomes.** Whoever goes on from an order takes its outcome. An access door that a cargo grid's request ordered may be
+    refused after the request returned; the next request is told (`FSCEnvironmentAccess::TakeRefusal`), and the transfer
+    ends with that reason. Nobody waits for the result of a press or a sensor's close (the door shows it), nor of what is
+    asked again from the state (a lift's door, a relock's close).
   - **A satisfied lock order** still cancels a pending secure (an unlock accepted while a secure close plays), as on
     `main`.
   - **Plays** are cargo and environment-access opens and closes, cargo relocks, doors an interaction delivers, and

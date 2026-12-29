@@ -161,6 +161,7 @@ protected:
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FUCCargoSharedAccessTest;
     friend class FSCCargoEnvironmentAccessTest;
 #endif
     TSharedPtr<struct FSCCargoState> State;
@@ -217,6 +218,9 @@ private:
     bool FleetPending() const;
     void SpawnDock(class USCCargoGridComponent* Grid, int32 Drones);
     void UpdateAccess(class USCCargoGridComponent* Grid, double Now);
+    /** Takes the access rule's answer for a grid (FSCEnvironmentAccess::OpenGrid) and records the doors and clips it waits for.
+     *  Refused (a required door did not open): nothing is recorded, the grid stays closed and the next request asks again. */
+    bool OpenAccess(class USCCargoGridComponent* Grid, const struct FSCAccessResult& Opened, double Now, FString& OutRefusal);
     bool RequestAccess(class USCCargoGridComponent* Grid, bool bOpen, double Now, FName Requester = NAME_None, FString* OutRefusal = nullptr);
     /** Whether Grid's mechanism may retract now (nothing on the grids it carries, no transfer using them). */
     bool CanClose(const class USCCargoGridComponent* Grid, FText* OutWhy = nullptr, int32 IgnoreJob = INDEX_NONE) const;

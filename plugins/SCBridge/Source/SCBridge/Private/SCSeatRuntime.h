@@ -68,6 +68,7 @@ public:
 private:
     friend class FSCSeatBlockedExitTest;
     friend class FSCSeatUndecidedTest;
+    friend class FSCSeatGatewayFenceTest;
     friend class FSCSeatPointOptionsTest;
     friend class FSCSeatAttachmentTest;
 
@@ -132,6 +133,13 @@ private:
     float ActionClock = 0.f;
     TBitArray<> GatewayIssued;
     TSharedPtr<TArray<FString>> GatewayErrors = MakeShared<TArray<FString>>();
+    /** The shared gateway doors that this seat's own order opened: its write's epoch and the session of it. */
+    struct FGatewayOpen
+    {
+        uint64 Session = 0;
+        TOptional<uint64> Epoch;
+    };
+    TSharedPtr<TArray<FGatewayOpen>> GatewayOpens = MakeShared<TArray<FGatewayOpen>>();
     // WP-N5b: the seat claim / release outcome, written by the arbiter's callback (inside the call with the immediate
     // arbiter, at the world's latch with a shared one) and acted on in Tick.
     struct FPendingGrant

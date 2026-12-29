@@ -381,7 +381,9 @@ FName ASCVehicle::ShipLinkPlayer() const
 
 FString ASCVehicle::DoorOrderRefusal(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse) const
 {
-    return DoorOrderRefusalAt(Index, Action, Actor, LocalUse, IsDoorLocked(Index));
+    bool bLocked = false;
+    if (!RegistrarDoorLock(Index, bLocked)) return TEXT("Grant service unavailable");
+    return DoorOrderRefusalAt(Index, Action, Actor, LocalUse, bLocked);
 }
 
 FString ASCVehicle::DoorOrderRefusalAt(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bLocked) const
@@ -438,7 +440,9 @@ FString ASCVehicle::ToggleShipDoor(int32 Index, bool bLockControl, FName Actor, 
 {
     if (!IsStrictDoor(Index))
     {
-        const ESCShipDoorAction Action = bLockControl ? (IsDoorLocked(Index) ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
+        bool bLocked = false; // a shared door's: the registrar's
+        if (bLockControl && !RegistrarDoorLock(Index, bLocked)) return TEXT("Grant service unavailable");
+        const ESCShipDoorAction Action = bLockControl ? (bLocked ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
                                                       : (IsDoorOpen(Index) ? ESCShipDoorAction::Close : ESCShipDoorAction::Open);
         return OrderShipDoor(Index, Action, Actor, LocalUse);
     }
@@ -756,7 +760,8 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         AnswerHead(Head.OrderId, Answer);
         // Review r2 finding 5: an order the snapshot already satisfies goes on as one granted at that snapshot's epoch (a
         // secure close queued behind another close: its lock, fenced on the epoch that shows the door closed).
-        if (bMet && Head.OnGrantedEpoch && !Head.bOnlyAfterOwnWrite) Head.OnGrantedEpoch(Snap.Epoch);
+        // Not after its session: a waiter above may have ended it.
+        if (bMet && Head.OnGrantedEpoch && !Head.bOnlyAfterOwnWrite && Grants(Serial)) Head.OnGrantedEpoch(Snap.Epoch);
     }
     if (!Issued) return First;
     // The target: the order's bit, the other from the snapshot (an open keeps the registrar's lock, a lock keeps its open),
@@ -865,6 +870,9 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             Result = Head.bPlay
                 ? (Self->PlayDoor(Index, Head.bPlayOpen, Head.Speed, 0, Head.Actor, {}, Head.bCargoAccess) ? FString() : FString(TEXT("Door cannot move")))
                 : Self->ExecuteDoorOrder(Index, Head.Action, Head.Actor, Head.LocalUse, Head.bCheck, Target.bLocked);
+            // The relock that the playback armed is bound to this write too.
+            if (FArbiterSession* X = Head.bCargoUnlock && !O.bImmediate ? Self->Grants(Serial) : nullptr)
+                if (FArbiterSession::FRelock* Relock = X->Relocks.Find(Index)) Relock->Epoch = O.Epoch;
             // What the door took: its open as it shows it; the lock as written, or (the cargo open) as the play left it.
             Taken.bOpen = Self->IsDoorOpen(Index);
             Taken.bAtRest = Base.bAtRest && !Result.IsEmpty();
@@ -982,12 +990,13 @@ bool ASCVehicle::ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked, bo
 TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
 {
     TArray<FSCShipDoorResult> Results;
+    const uint64 Serial = GrantsForNew(); // the whole secure is this session's
     for (int32 Id = 0; Id < ShipDoors.Num(); ++Id)
     {
         if (ShipDoors[Id].Group != ESCShipDoorGroup::Exterior || IsLiftDriven(Doors[Id].Rig.Get())) continue;
         FSCShipDoorResult& Result = Results.AddDefaulted_GetRef();
         Result.Door = Id;
-        Result.Refusal = DoorOrderRefusal(Id, ESCShipDoorAction::Lock, Actor);
+        Result.Refusal = Grants(Serial) ? DoorOrderRefusal(Id, ESCShipDoorAction::Lock, Actor) : FString(TEXT("Grant session ended"));
         if (!Result.Refusal.IsEmpty()) continue;
         if (IsStrictDoor(Id))
         {
@@ -1041,10 +1050,11 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
             if (X && X->Secure.FindRef(Ordered) == SecureId) X->Secure.Remove(Ordered);
         });
         if (!Result.Refusal.IsEmpty()) continue;
-        if (IsDoorPlaying(Id) || IsDoorGrantPending(Id))
+        const bool bWaits = IsDoorPlaying(Id) || IsDoorGrantPending(Id);
+        if (FArbiterSession* X = Grants(Serial); !X) Result.Refusal = TEXT("Grant session ended"); // by a listener of the close: no lock is left
+        else if (bWaits)
         {
-            const uint64 Serial = GrantsForNew();
-            if (FArbiterSession* X = Grants(Serial)) X->Secure.Add(Ordered, SecureId); // its session's (S2), settled when that ends
+            X->Secure.Add(Ordered, SecureId); // its session's (S2), settled when that ends
             Result.bPending = true;
         }
         else if (IsDoorStateKnown(Id) && !IsDoorOpen(Id)) RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false);
@@ -1196,8 +1206,11 @@ void ASCVehicle::SetCargoRelockForTests(int32 Door, bool bOn)
 {
     Door = OrderedDoor(Door);
     const uint64 Serial = GrantsForNew();
+    // As if the cargo's own open had been accepted at the epoch the registrar shows now.
+    FDoorSnapshot Snap;
+    if (bOn && SCGrants::For(*this, ESCGrantKind::Door).IsShared()) ReadDoorSnapshot(Door, SCGrants::DoorKey(*this, Door), Snap);
     FArbiterSession* S = Grants(Serial);
-    if (S && bOn) S->Relocks.Add(Door, {++NextRelockId, 0});
+    if (S && bOn) S->Relocks.Add(Door, {++NextRelockId, Snap.Epoch});
     else if (S) S->Relocks.Remove(Door);
 }
 
@@ -1308,16 +1321,17 @@ void ASCVehicle::RestoreCargoDoorLocks()
             if (ASCVehicle* Self = Weak.Get(); Self && Why.IsEmpty())
                 if (FArbiterSession* S = Self->Grants(Serial); S && S->Relocks.Contains(Id) && S->Relocks[Id].Id == Bound.Id) S->Relocks.Remove(Id);
         };
-        if (IsStrictDoor(Id))
+        FDoorSnapshot Snap;
+        TOptional<uint64> Fence;
+        if (SCGrants::For(*this, ESCGrantKind::Door).IsShared())
         {
-            // WP-F9 §5 (cargo close and relock): as the secure order, from the registrar snapshot; in use and occupied stay
-            // local vetoes, retried on a later frame.
-            FDoorSnapshot Snap;
             if (!ReadDoorSnapshot(Id, SCGrants::DoorKey(*this, Id), Snap)) continue;
+            Fence = Snap.Epoch;
             if (const FArbiterSession* After = Grants(Serial); !After || !After->Relocks.Contains(Id) || After->Relocks[Id].Id != Bound.Id) continue;
             // Review r4 #9: a write since the relock's own (another actor reopening or closing the door) supersedes it: the
-            // relock is consumed and the door stays as that write left it (WP-F9 §5, §9: the competing reopen wins).
-            if (Snap.Epoch != Bound.Epoch)
+            // relock is consumed and the door stays as that write left it (WP-F9 §5, §9: the competing reopen wins). Outside a
+            // bundle world only a reopening does: a door somebody closed is still locked again.
+            if (Snap.Epoch != Bound.Epoch && (IsStrictDoor(Id) || Snap.Bits.bOpen))
             {
                 UE_LOG(LogTemp, Display, TEXT("DOOR_RELOCK door=%d id=%016llx consumed: epoch %llu superseded its %llu (open=%d locked=%d)"), Id,
                        (unsigned long long)SCGrants::DoorKey(*this, Id).Id, (unsigned long long)Snap.Epoch, (unsigned long long)Bound.Epoch, Snap.Bits.bOpen,
@@ -1325,6 +1339,11 @@ void ASCVehicle::RestoreCargoDoorLocks()
                 Consume();
                 continue;
             }
+        }
+        if (IsStrictDoor(Id))
+        {
+            // WP-F9 §5 (cargo close and relock): as the secure order, from the registrar snapshot; in use and occupied stay
+            // local vetoes, retried on a later frame.
             if (!Snap.Bits.bOpen && Snap.Bits.bLocked) Consume();
             else if (!Snap.Bits.bOpen) RequestDoorGrant(Id, ESCShipDoorAction::Lock, ShipLinkPlayer(), {}, Relocked, false, Snap.Epoch);
             else if (!IsAnyDoorwayOccupied(Id))
@@ -1345,7 +1364,7 @@ void ASCVehicle::RestoreCargoDoorLocks()
         }
         if (!IsDoorStateKnown(Id) || IsDoorOpen(Id))
         {
-            if (!IsAnyDoorwayOccupied(Id)) FencedDoorPlay(Id, false);
+            if (!IsAnyDoorwayOccupied(Id)) FencedDoorPlay(Id, false, NAME_None, false, 0.f, {}, Fence);
             continue;
         }
         if (IsDoorPlaying(Id)) continue;

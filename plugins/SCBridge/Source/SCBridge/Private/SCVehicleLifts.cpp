@@ -304,9 +304,9 @@ bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
     // Review r9 #2 (I3): the follow entry is a copy while the lift's requests run (each notifies OnRequested, outside code that
     // may end this session's state), written back by its index in the same struct afterwards.
     const uint64 Serial = GrantsForNew();
-    const FArbiterSession* State = Grants(Serial);
+    FArbiterSession* State = Grants(Serial);
     if (!State) return false;
-    FLiftFollow F = State->LiftFollows.FindRef(LiftIndex);
+    FLiftFollow F = State->LiftFollows.FindOrAdd(LiftIndex); // there before the first request: the session's end finds its stops
     auto Store = [this, LiftIndex, Serial, &F] {
         if (FArbiterSession* S = Grants(Serial)) S->LiftFollows.Add(LiftIndex, F);
     };
@@ -326,6 +326,7 @@ bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
         for (int32 Stop : Want)
         {
             if (L.TargetStop == Stop || L.Queue.ContainsByPredicate([&](const FSCLiftRequest& R) { return R.Stop == Stop; })) continue;
+            if (!Grants(Serial)) return false; // ended by a listener: these stops are not the next session's
             const bool bOk = L.RequestStop(Stop, TEXT("remote"), NAME_None);
             bAll &= bOk;
             bRequested |= bOk;
@@ -339,6 +340,7 @@ bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
                LiftIndex, (unsigned long long)View.Holder, (unsigned long long)View.Epoch, Auth.Revision, Auth.At, Auth.Target, Auth.Queue.Num(),
                Auth.bDoorsOpen, Auth.Final(), bAll, bRequested);
     }
+    if (!Grants(Serial)) return false;
     // State-driven, at every watch (not only for a new revision): a follower at rest at the published stop presents the
     // published door state (a stationary close it received while still travelling, or doors its own arrival opened).
     if (Auth.Target == INDEX_NONE && Auth.Queue.IsEmpty() && L.CurrentStop == Auth.At && L.TargetStop == INDEX_NONE && L.Queue.IsEmpty() &&
@@ -356,7 +358,7 @@ bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
     // the holder went mid-trip) goes there again, at most every two seconds.
     const int32 Final = Auth.Final();
     const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-    if (F.bApplied && L.IsIdle() && L.Stops.IsValidIndex(Final) && L.CurrentStop != Final && Now >= F.RecoverAt)
+    if (F.bApplied && Grants(Serial) && L.IsIdle() && L.Stops.IsValidIndex(Final) && L.CurrentStop != Final && Now >= F.RecoverAt)
     {
         F.RecoverAt = Now + 2.0;
         Store();
@@ -485,9 +487,11 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
         return 0;
     }
     int32 Handled = 0;
+    const uint64 Session = ArbiterGeneration();
     const TArray<FSCInteractionNetwork::FDelivery> Deliveries = Interactions.Route(Interior, SourceEntityId, Interaction);
     for (const FSCInteractionNetwork::FDelivery& D : Deliveries)
     {
+        if (ArbiterGeneration() != Session) break; // ended by a delivery's listener: the rest of the press is not the next session's
         const FSCInteractionNetwork::FEndpoint* Target = Interactions.Find(Interior, D.Target);
         bool bHandled = false;
         const TCHAR* Kind = TEXT("unknown");

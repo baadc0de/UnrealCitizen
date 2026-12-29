@@ -274,8 +274,11 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
     if (PlayDoorRefuseTestHook && PlayDoorRefuseTestHook(*this, Index)) return false;
     const USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(this);
     const bool bOwnerCargoOpen = IsOwnerCargoOpen(Index, bOpen, bCargoAccess, AsActor);
+    // The door that was ordered shows the lock its order was accepted with (IssueDoorGrant); a linked one's is asked for.
+    const ESCShipDoorAction Action = bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close;
     if (!AsActor.IsNone() && !bOwnerCargoOpen &&
-        !DoorOrderRefusal(Index, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close, AsActor, LocalUse).IsEmpty()) return false;
+        !(Depth ? DoorOrderRefusal(Index, Action, AsActor, LocalUse) : DoorOrderRefusalAt(Index, Action, AsActor, LocalUse, IsDoorLocked(Index))).IsEmpty())
+        return false;
     if (Depth > 8) // a cycle of item-port links in the data
     {
         UE_LOG(LogTemp, Warning, TEXT("DOOR_PORT_LINK depth=%d: link chain too deep, not followed"), Depth);
@@ -291,7 +294,10 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
     auto UnlockForCargo = [&] {
         if (!bOwnerCargoOpen || !IsDoorLocked(Index) || IsStrictDoor(Index)) return;
         SetDoorLocked(Index, false);
-        if (FArbiterSession* X = Grants(RelockSerial)) X->Relocks.Add(OrderedDoor(Index), {++NextRelockId, 0});
+        // Bound to the state it undoes: a linked door's is the registrar's now, the ordered one's its accepted write (IssueDoorGrant).
+        FDoorSnapshot Snap;
+        if (SCGrants::For(*this, ESCGrantKind::Door).IsShared()) ReadDoorSnapshot(Index, SCGrants::DoorKey(*this, Index), Snap);
+        if (FArbiterSession* X = Grants(RelockSerial)) X->Relocks.Add(OrderedDoor(Index), {++NextRelockId, Snap.Epoch});
     };
     // An order on a door of a loading platform is one for all of them; a lift moves the door that it drives itself.
     if (const int32 Platform = LoadingPlatformOf(Index); Platform != INDEX_NONE && !bSteppingPlatform && !IsLiftDriven(Doors[Index].Rig.Get()))
@@ -533,7 +539,7 @@ void ASCVehicle::MarkOpenedBySensorForTests(int32 Door, float ExitDelay)
     State.ExitDelay = ExitDelay;
     // As if the sensor's own open had been accepted at the epoch the registrar shows now.
     FDoorSnapshot Snap;
-    if (IsStrictDoor(Door)) ReadDoorSnapshot(Door, SCGrants::DoorKey(*this, Door), Snap);
+    if (SCGrants::For(*this, ESCGrantKind::Door).IsShared()) ReadDoorSnapshot(Door, SCGrants::DoorKey(*this, Door), Snap);
     const uint64 Serial = GrantsForNew();
     if (FArbiterSession* S = Grants(Serial)) S->SensorOpened.Add(Door, Snap.Epoch);
 }
@@ -576,9 +582,9 @@ void ASCVehicle::UpdateDoorSensors(const FVector& PlayerWorld, double Now)
         uint64 Opened = 0;
         if (FArbiterSession* S = Grants(); !S || !S->SensorOpened.RemoveAndCopyValue(Door, Opened)) continue;
         // Review r9 #7: an explicit close (never a toggle, which resolves against the registrar and would open a door the
-        // registrar already shows closed). Strict, it follows the sensor's own open: fenced on that write's epoch, so a write
+        // registrar already shows closed). Shared, it follows the sensor's own open: fenced on that write's epoch, so a write
         // of another actor since then keeps the door as it left it, and never decided from the rendered door.
-        if (IsStrictDoor(Door)) RequestDoorGrant(Door, ESCShipDoorAction::Close, ShipLinkPlayer(), {}, {}, true, Opened);
+        if (SCGrants::For(*this, ESCGrantKind::Door).IsShared()) RequestDoorGrant(Door, ESCShipDoorAction::Close, ShipLinkPlayer(), {}, {}, true, Opened);
         else if (!IsDoorStateKnown(Door) || IsDoorOpen(Door)) OrderShipDoor(Door, ESCShipDoorAction::Close, ShipLinkPlayer());
     }
 }
