@@ -53,6 +53,8 @@ pub mod pad_floor;
 pub mod pad_set;
 pub mod world_pack;
 mod archive;
+mod climate_library;
+pub mod kit_export;
 pub mod particle_params;
 mod particles;
 mod thrusters;
