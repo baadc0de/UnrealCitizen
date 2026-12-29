@@ -25,6 +25,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
+#include "MeshElementRemappings.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Rendering/NaniteResourceData.h"
@@ -119,6 +120,21 @@ USkeletalMesh* BuildTree(UPackage& Package, FSCDerivedMesh& Derived, const SCTre
         Attr.GetBoneNames().Set(Id, Reference.GetBoneName(I));
         Attr.GetBoneParentIndices().Set(Id, Reference.GetParentIndex(I));
         Attr.GetBonePoses().Set(Id, Reference.GetRefBonePose()[I]);
+    }
+
+    // The skeletal smoothing pass indexes faces by triangle ID. Cutting and splitting leave sparse IDs.
+    FElementIDRemappings Remappings;
+    Description.Compact(Remappings);
+    Description.ResetIndexers();
+    Description.BuildIndexers();
+    int32 PolygonTriangles = 0;
+    for (const FPolygonID Polygon : Description.Polygons().GetElementIDs())
+        PolygonTriangles += Description.GetPolygonTriangles(Polygon).Num();
+    if (PolygonTriangles != Description.Triangles().Num())
+    {
+        Error = FString::Printf(TEXT("skeletal source has %d triangles but %d polygon references"),
+            Description.Triangles().Num(), PolygonTriangles);
+        return nullptr;
     }
 
     Mesh->GetImportedModel()->LODModels.Add(new FSkeletalMeshLODModel());
@@ -256,7 +272,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     Actor->AddInstanceComponent(Still);
     Actor->AddInstanceComponent(Moving);
     Still->SetStaticMesh((*Original)->GetStaticMesh());
-    Moving->SetSkinnedAsset(Skinned);
+    Moving->SetSkinnedAssetAndUpdate(Skinned);
     Moving->SetTransformProvider(NewObject<UDynamicWindData>(Actor));
     Still->SetEvaluateWorldPositionOffset(false);
     Moving->SetEvaluateWorldPositionOffset(false);

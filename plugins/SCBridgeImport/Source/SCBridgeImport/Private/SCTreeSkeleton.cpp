@@ -276,30 +276,39 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
             Candidates.Add({P, K * Step, P == Trunk ? TNumericLimits<double>::Max() : Piece.HangingArea / (K + 1)});
     }
     Candidates.StableSort([](const FCandidate& A, const FCandidate& B) { return A.Priority > B.Priority; });
-    Candidates.SetNum(FMath::Min(Budget - 1, Candidates.Num()));
-    TArray<TArray<double>> Segments;
-    Segments.SetNum(Pieces.Num());
-    for (const auto& C : Candidates) Segments[C.Part].Add(C.Along);
-
-    Out.Bones.Add({Out.Parts[Trunk].Foot, Out.Parts[Trunk].Axis, INDEX_NONE, EWindGroup::Trunk});
-    for (int32 P : Order)
+    int32 Selected = FMath::Min(Budget - 1, Candidates.Num());
+    for (;;)
     {
-        FPart& Part = Out.Parts[P];
-        if (Part.Parent != INDEX_NONE)
+        TArray<TArray<double>> Segments;
+        Segments.SetNum(Pieces.Num());
+        for (int32 I = 0; I < Selected; ++I) Segments[Candidates[I].Part].Add(Candidates[I].Along);
+
+        Out.Bones.Reset();
+        Out.Bones.Add({Out.Parts[Trunk].Foot, Out.Parts[Trunk].Axis, INDEX_NONE, EWindGroup::Trunk});
+        for (int32 P : Order)
         {
-            const FWeights Parent = Out.Weigh(Part.Parent, Part.Foot);
-            Part.Anchor = Parent.FirstWeight >= .5f ? Parent.First : Parent.Second;
+            FPart& Part = Out.Parts[P];
+            Part.Bones.Reset();
+            if (Part.Parent != INDEX_NONE)
+            {
+                const FWeights Parent = Out.Weigh(Part.Parent, Part.Foot);
+                Part.Anchor = Parent.FirstWeight >= .5f ? Parent.First : Parent.Second;
+            }
+            int32 Parent = Part.Anchor;
+            Segments[P].Sort();
+            for (double Along : Segments[P])
+            {
+                if (Out.Bones.Num() == Budget) break;
+                const FVector3d Pivot = Part.Foot + Part.Axis * Along;
+                if (FVector3d::DistSquared(Pivot, Out.Bones[Parent].Pivot) < 1.) continue;
+                const EWindGroup Group = P == Trunk ? EWindGroup::Trunk : Part.bCard || Pieces[P].Depth > 1 ? EWindGroup::Twig : EWindGroup::Limb;
+                Parent = Out.Bones.Add({Pivot, Part.Axis, Parent, Group});
+                Part.Bones.Add(Parent);
+            }
         }
-        int32 Parent = Part.Anchor;
-        Segments[P].Sort();
-        for (double Along : Segments[P])
-        {
-            const FVector3d Pivot = Part.Foot + Part.Axis * Along;
-            if (FVector3d::DistSquared(Pivot, Out.Bones[Parent].Pivot) < 1.) continue;
-            const EWindGroup Group = P == Trunk ? EWindGroup::Trunk : Part.bCard || Pieces[P].Depth > 1 ? EWindGroup::Twig : EWindGroup::Limb;
-            Parent = Out.Bones.Add({Pivot, Part.Axis, Parent, Group});
-            Part.Bones.Add(Parent);
-        }
+        if (Out.Bones.Num() == Budget || Selected == Candidates.Num()) break;
+        // Fill slots freed by coincident pivots. Rebind descendants to the final set of bones.
+        Selected = FMath::Min(Candidates.Num(), Selected + Budget - Out.Bones.Num());
     }
     return true;
 }

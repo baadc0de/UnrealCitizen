@@ -42,6 +42,9 @@ bool FSCTreeSkeletonTest::RunTest(const FString&)
     }
     for (int32 I = 1; I < Tree.Bones.Num(); ++I)
         TestTrue(TEXT("parents precede children"), Tree.Bones[I].Parent >= 0 && Tree.Bones[I].Parent < I);
+    FTree Small;
+    TestTrue(TEXT("the tree also builds under a smaller budget"), Build(Corners, Triangles, 8, Small));
+    TestEqual(TEXT("eligible pivots fill the budget"), Small.Bones.Num(), 8);
     return true;
 }
 #endif
