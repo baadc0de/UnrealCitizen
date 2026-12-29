@@ -114,6 +114,7 @@ private:
     bool bHidScreenMessages = false; // the menu turned GAreScreenMessagesEnabled off when it opened
     /** Show ship: only the paint column, over the view (the rest of the screen stays the view's: orbit while painting). */
     bool bPaintOnly = false;
+    bool bAboutOpen = false;
     bool bAnimationOpen = false;
     TSharedPtr<SSCViewerAnimation> Animations;
     // The latest choice the running load could not take yet (applied from Tick), and the archive session it was made in

@@ -41,12 +41,22 @@ constexpr float SystemSampleSeconds = 1.f;
 void SSCViewerRoot::Construct(const FArguments& Args)
 {
     Subsystem = Args._Subsystem;
+    const FText EngineNotice = SCViewerShell::EngineNotice();
     SampleSystem(0, 0);
     RegisterActiveTimer(SystemSampleSeconds, FWidgetActiveTimerDelegate::CreateSP(this, &SSCViewerRoot::SampleSystem));
     ChildSlot
     [
         SNew(SVerticalBox)
         + SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility_Lambda([this] { return ChromeVisibility(); })[MakeTopBar()]]
+        + SVerticalBox::Slot().AutoHeight()
+        [
+            SNew(SBorder).BorderImage(Fill()).BorderBackgroundColor(Bar()).Padding(FMargin(12, 4, 12, 6))
+            .Visibility_Lambda([this, EngineNotice] {
+                return EngineNotice.IsEmpty() || (Subsystem.IsValid() && Subsystem->GetVehicle())
+                    ? EVisibility::Collapsed : ChromeVisibility();
+            })
+            [SNew(STextBlock).Tag(TEXT("EngineNoticeStart")).Font(Font(11)).ColorAndOpacity(Text()).AutoWrapText(true).Text(EngineNotice)]
+        ]
         + SVerticalBox::Slot().FillHeight(1.f)
         [
             SNew(SHorizontalBox)
