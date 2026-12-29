@@ -140,8 +140,10 @@ know neither the grids nor flat ground.
    `v·effect·light`. Rocks in either slot use `share·chance·factors`.
 5. One random number against the best chance. Choose the species by chance × dominance, then the variant by weight ×
    its own chance from rule 4.
-6. Start with full light and multiply by 1 − shade (interpolated at s) for each kept plant of a larger cell whose
-   crown covers the point. Cover does not shade. Evaluate the light limit on the light that is left.
+6. Start with full light and multiply by 1 − shade for each kept plant in a larger cell. Interpolate the authored
+   shade by growth stage and taper it to zero at the authored canopy radius. Evaluate living plants' light limits
+   on the light left. Untagged cover and untagged non-upright sub-assets are litter. Their chance follows the
+   strongest nearby canopy of a litter-bearing plant, independent of light.
 7. A blocker falls when a higher-ranked one (cell, rock, hash), kept or not, lies within both stem radii and a gap.
 
 ### S4 In the engine: C, E, F, G, H

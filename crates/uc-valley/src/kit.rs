@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use uc_pack::Point;
+use uc_pack::{Point, interior::bounds::ENVIRONMENT_EXTENT_MM};
 
 use crate::integer::ONE;
 
@@ -96,6 +96,9 @@ pub(crate) struct Variant {
     pub weight: u32,
     pub stages: [u32; 2],
     pub cover: bool,
+    pub canopy_mm: Option<i32>,
+    #[serde(default)]
+    pub litter: bool,
     pub scale_ppm: [i32; 2],
     pub z_mm: [i32; 2],
     pub turn_min_mdeg: Point,
@@ -142,7 +145,7 @@ pub(crate) fn read(key: &[u8], kit: &[u8]) -> Result<(Key, Kit)> {
         "too many kit meshes"
     );
     for mesh in &kit.meshes {
-        let bound = uc_pack::interior::bounds::ENVIRONMENT_EXTENT_MM;
+        let bound = ENVIRONMENT_EXTENT_MM;
         ensure!(
             [mesh.stem_mm, mesh.crown_mm]
                 .into_iter()
@@ -174,6 +177,9 @@ pub(crate) fn read(key: &[u8], kit: &[u8]) -> Result<(Key, Kit)> {
         );
         ensure!(
             variant.size_mm > 0
+                && variant
+                    .canopy_mm
+                    .is_none_or(|r| { (0..=ENVIRONMENT_EXTENT_MM).contains(&i64::from(r)) })
                 && last >= first
                 && min >= 50
                 && max >= min

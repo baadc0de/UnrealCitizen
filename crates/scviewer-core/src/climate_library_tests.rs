@@ -35,6 +35,7 @@ fn synthetic_kit(with_peers: bool) -> Result<(Key, Kit)> {
     let plant = json!({
         "geomPath": "Objects/Example.CGF", "matPath": "", "assetSize": 1.1255, "VariantProportion": 3,
         "nGrowthStageBucket": [0, 0], "bGroundCover": false, "vRandomScale": [0.5, 1.5],
+        "biomeTag": 128, "vWidthFromBaseToTopMultiplier": [0.8, 1.2],
         "fRandomZOffsetMin": -0.1255, "fRandomZOffsetMax": 0.1255, "fSlopeAlignmentAmount": 0.5,
         "vRandomRotationMin": [-5, -10, -20], "vRandomRotationMax": [6, 11, 21],
         "vRandomRotationQuantization": [1, 2, 3], "ePromotionType": "eNone"
@@ -151,7 +152,7 @@ fn kit_from_library() -> Result<()> {
             "shade_ppm": [300000], "growth": {"weight_ppm": [[0,100000,200000],[300000,400000,500000],[0,0,0]],
                 "mode": ["dependency", "exclude", "midgrey"]},
             "variants": [{"mesh": 1, "size_mm": 1126, "weight": 3, "stages": [0,0],
-                "cover": false, "scale_ppm": [500000,1500000], "z_mm": [-126,126],
+                "cover": false, "canopy_mm": 675, "scale_ppm": [500000,1500000], "z_mm": [-126,126],
                 "turn_min_mdeg": [-11000,-6000,-21000], "turn_max_mdeg": [10000,5000,20000],
                 "turn_step_mdeg": [2000,1000,3000], "slope_align_ppm": 500000}]
         })

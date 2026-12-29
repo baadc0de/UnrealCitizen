@@ -39,6 +39,7 @@ pub(crate) struct Fields {
     pub rock_ppm: i64,
     pub slope_mdeg: i64,
     pub light_ppm: i64,
+    pub canopy_ppm: i64,
 }
 
 impl Limits {
@@ -59,6 +60,16 @@ impl Limits {
                 mul(v, limit.as_ref().map_or(ONE, |l| l.factor(value)))
             }
         })
+    }
+}
+
+impl Variant {
+    pub fn crown_mm(&self, mesh: &crate::kit::Mesh) -> i32 {
+        if self.cover || self.litter {
+            0
+        } else {
+            self.canopy_mm.unwrap_or(mesh.crown_mm)
+        }
     }
 }
 
@@ -106,6 +117,7 @@ struct RatedVariant<'a> {
 struct Plant<'a> {
     species: &'a Species,
     variants: [Vec<RatedVariant<'a>>; 2],
+    has_litter: bool,
 }
 
 pub(crate) struct Scatter<'a> {
@@ -123,6 +135,7 @@ pub(crate) struct Pick<'a> {
     pub season: i64,
     pub rock: bool,
     pub cover: bool,
+    pub canopy: bool,
 }
 
 impl<'a> Scatter<'a> {
@@ -147,7 +160,11 @@ impl<'a> Scatter<'a> {
                         variants[usize::from(variant.cover)].push(RatedVariant { variant, share });
                     }
                 }
-                (!variants.iter().all(Vec::is_empty)).then_some(Plant { species, variants })
+                (!variants.iter().all(Vec::is_empty)).then_some(Plant {
+                    species,
+                    variants,
+                    has_litter: species.variants.iter().any(|variant| variant.litter),
+                })
             })
             .collect();
         let mut rocks = [Vec::new(), Vec::new()];
@@ -188,11 +205,7 @@ impl<'a> Scatter<'a> {
             } else {
                 radius(mesh.stem_mm)
             };
-            let shading = if variant.cover {
-                0
-            } else {
-                radius(mesh.crown_mm)
-            };
+            let shading = radius(variant.crown_mm(mesh));
             [stem.max(blocking), crown.max(shading)]
         })
     }
@@ -214,12 +227,11 @@ impl<'a> Scatter<'a> {
                 .light_ppm
                 .as_ref()
                 .map_or(ONE, |l| l.factor(fields.light_ppm));
-            if light == 0
-                || plant
-                    .variants
-                    .iter()
-                    .zip(&rocks)
-                    .all(|(variants, rock)| variants.is_empty() || rock.is_some())
+            if plant
+                .variants
+                .iter()
+                .zip(&rocks)
+                .all(|(variants, rock)| variants.is_empty() || rock.is_some())
             {
                 continue;
             }
@@ -270,7 +282,12 @@ impl<'a> Scatter<'a> {
                         ramp(first - ONE, first, stage),
                         ramp(last + 2 * ONE, last + ONE, stage),
                     );
-                    let vitality = mul(mul(health, effect), light);
+                    let exposure = if rated.variant.litter {
+                        fields.canopy_ppm
+                    } else {
+                        light
+                    };
+                    let vitality = mul(mul(health, effect), exposure);
                     let chance = if cover {
                         ramp(0, 10_000, vitality)
                     } else {
@@ -304,7 +321,8 @@ impl<'a> Scatter<'a> {
                                 variant: rated.variant,
                                 health,
                                 season,
-                                shade: if cover {
+                                canopy: plant.has_litter,
+                                shade: if cover || rated.variant.litter {
                                     0
                                 } else {
                                     shade_at(&species.shade_ppm, stage)
@@ -340,6 +358,7 @@ impl<'a> Scatter<'a> {
                         season: self.season,
                         rock: true,
                         cover,
+                        canopy: false,
                     },
                 );
             }
@@ -404,7 +423,37 @@ mod tests {
             rock_ppm: 0,
             slope_mdeg: 0,
             light_ppm: ONE,
+            canopy_ppm: 0,
         }
+    }
+
+    #[test]
+    fn litter_follows_canopy_even_in_full_shade() {
+        let mut kit = kit();
+        kit.species.retain(|species| species.variants[0].cover);
+        kit.rocks.clear();
+        let species = &mut kit.species[0];
+        species.limits.light_ppm = Some(Limit {
+            min: 500_000,
+            max: 1_000_000,
+            low_ppm: Some(0),
+            high_ppm: Some(0),
+        });
+        species.variants[0].size_mm = 1_000;
+        species.variants[0].litter = true;
+        let scatter = Scatter::new(&kit, 1_000, [1_000, 16_000]);
+        let cell = Cell {
+            level: 0,
+            ix: 0,
+            iy: 0,
+        };
+        let mut site = fields(&kit);
+        assert!(scatter.pick(cell, [0; 2], site)[1].is_none());
+        site.light_ppm = 0;
+        site.canopy_ppm = ONE;
+        assert!(scatter.pick(cell, [0; 2], site)[1].is_some());
+        kit.species[0].variants[0].litter = false;
+        assert!(Scatter::new(&kit, 1_000, [1_000, 16_000]).pick(cell, [0; 2], site)[1].is_none());
     }
 
     #[test]

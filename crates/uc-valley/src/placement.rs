@@ -125,6 +125,7 @@ struct Candidate {
     stem: i64,
     crown: i64,
     shade: i64,
+    canopy: bool,
 }
 
 impl Candidate {
@@ -211,7 +212,7 @@ impl<'a> Placement<'a> {
         let point = [xy[0] + ox, xy[1] + oy];
         let (height, gradient) = self.terrain.sample(grid, point);
         let mut fields = self.terrain.fields(point, height, gradient);
-        fields.light_ppm = self.light(cell.level, point)?;
+        (fields.light_ppm, fields.canopy_ppm) = self.canopy(cell.level, point)?;
         let mut picked = [None; 2];
         for (i, pick) in self.scatter[slot][cell.level as usize]
             .pick(cell, point, fields)
@@ -247,8 +248,13 @@ impl<'a> Placement<'a> {
                 ),
                 instance,
                 stem,
-                crown: if pick.cover { 0 } else { radius(mesh.crown_mm) },
+                crown: if pick.canopy || pick.shade > 0 {
+                    radius(pick.variant.crown_mm(mesh))
+                } else {
+                    0
+                },
                 shade: pick.shade,
+                canopy: pick.canopy,
             });
         }
         self.raw.insert(cell, picked);
@@ -271,8 +277,9 @@ impl<'a> Placement<'a> {
         y.flat_map(move |iy| x.clone().map(move |ix| Cell { level, ix, iy }))
     }
 
-    fn light(&mut self, level: u32, point: [i32; 2]) -> Result<i64> {
+    fn canopy(&mut self, level: u32, point: [i32; 2]) -> Result<(i64, i64)> {
         let mut light = ONE;
+        let mut canopy = 0;
         for higher in (level + 1..EDGES.len() as u32).rev() {
             let reach = self.radii[higher as usize][1];
             if reach == 0 {
@@ -280,13 +287,17 @@ impl<'a> Placement<'a> {
             }
             for other in self.neighbours(higher, point, reach) {
                 for c in self.kept(other)?.into_iter().flatten() {
-                    if c.shade > 0 && within(delta(point, c.horizontal()), c.crown) {
-                        light = mul(light, ONE - c.shade);
+                    if c.crown > 0 {
+                        let cover = crown_cover(delta(point, c.horizontal()), c.crown);
+                        light = mul(light, ONE - mul(c.shade, cover));
+                        if c.canopy {
+                            canopy = canopy.max(cover);
+                        }
                     }
                 }
             }
         }
-        Ok(light)
+        Ok((light, canopy))
     }
 
     fn kept(&mut self, cell: Cell) -> Result<Candidates> {
@@ -332,4 +343,27 @@ fn delta(a: [i32; 2], b: [i32; 2]) -> [i64; 2] {
         i64::from(a[0]) - i64::from(b[0]),
         i64::from(a[1]) - i64::from(b[1]),
     ]
+}
+
+fn crown_cover([x, y]: [i64; 2], radius: i64) -> i64 {
+    let distance = x * x + y * y;
+    let edge = radius * radius;
+    if distance >= edge {
+        return 0;
+    }
+    let remaining = i128::from(edge - distance) * i128::from(ONE);
+    ((remaining + i128::from(edge / 2)) / i128::from(edge)) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shade_tapers_from_the_authored_density_to_the_crown_edge() {
+        let density = 800_000;
+        assert_eq!(mul(density, crown_cover([0, 0], 5_000)), density);
+        assert_eq!(mul(density, crown_cover([3_000, 0], 5_000)), 512_000);
+        assert_eq!(crown_cover([3_000, 4_000], 5_000), 0);
+    }
 }

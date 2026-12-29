@@ -259,6 +259,7 @@ impl<'a> Terrain<'a> {
             rock_ppm: (slope * 9 + exposed + rock).clamp(0, ONE),
             slope_mdeg: slope,
             light_ppm: ONE,
+            canopy_ppm: 0,
         }
     }
 

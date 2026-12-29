@@ -101,6 +101,10 @@ struct Variant {
     weight: u32,
     stages: [u32; 2],
     cover: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canopy_mm: Option<i32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    litter: bool,
     scale_ppm: [i32; 2],
     z_mm: [i32; 2],
     turn_min_mdeg: [i32; 3],
@@ -334,6 +338,16 @@ impl Variant {
             let [x, y]: [f64; 2] = r.get("size")?;
             x.max(y)
         };
+        let cover = r.get("bGroundCover")?;
+        // Untagged cover and untagged fallen sub-assets supply litter in this valley.
+        let litter = plant
+            && r.value["biomeTag"].as_u64() == Some(0)
+            && (cover || r.value["bGravityAligned"].as_bool() == Some(false));
+        // StarCitizen.exe 5.0.205.51942 sub_1406f00f0 reads the two shade width multipliers.
+        let canopy_mm = (plant && !cover && !litter)
+            .then(|| r.get::<[f64; 2]>("vWidthFromBaseToTopMultiplier"))
+            .flatten()
+            .map(|[_, top]| scaled(size * top / 2., MM));
         Some(Self {
             mesh: 0,
             mesh_id: asset_path(&geom),
@@ -348,7 +362,9 @@ impl Variant {
             } else {
                 [0, 0]
             },
-            cover: r.get("bGroundCover")?,
+            cover,
+            canopy_mm,
+            litter,
             scale_ppm: r.get::<[f64; 2]>("vRandomScale")?.map(|v| scaled(v, PPM)),
             z_mm: r
                 .range("fRandomZOffsetMin", "fRandomZOffsetMax")?
