@@ -30,6 +30,12 @@ pub(crate) struct Kit {
     species: Vec<Species>,
     rocks: Vec<Rock>,
     pub ground: Vec<Ground>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground_tint_srgb: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_tint_srgb: Option<[u8; 3]>,
+    #[serde(skip)]
+    pub cover_luts: BTreeSet<String>,
     pub missing: Vec<Missing>,
     #[serde(skip)]
     pub mesh_sources: BTreeMap<String, MeshSource>,
@@ -76,6 +82,8 @@ struct Species {
     shade_ppm: Vec<i32>,
     growth: Growth,
     variants: Vec<Variant>,
+    #[serde(skip)]
+    cover_lut: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -466,6 +474,10 @@ fn species(guid: String, r: &mut Fields<'_>, key: &Key) -> Option<Species> {
             ],
         },
         variants,
+        cover_lut: r.value["farLUTPathGroundCover"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .map(asset_path),
     })
 }
 
@@ -685,6 +697,10 @@ impl Library {
         {
             variant.mesh = mesh_indices[&variant.mesh_id];
         }
+        let cover_luts = species_list
+            .iter()
+            .filter_map(|s| s.cover_lut.clone())
+            .collect();
         Ok(Kit {
             version: 1,
             archive: archive.to_owned(),
@@ -694,6 +710,9 @@ impl Library {
             species: species_list,
             rocks,
             ground,
+            ground_tint_srgb: None,
+            cover_tint_srgb: None,
+            cover_luts,
             missing: missing_fields,
             mesh_sources,
         })
@@ -788,7 +807,27 @@ fn parse_json(bytes: &[u8], source: &str) -> Result<Value> {
     serde_json::from_slice(bytes).with_context(|| format!("reading JSON from {source}"))
 }
 
-pub(crate) fn read_body(p4k: &MappedP4k, body: &str) -> Result<Value> {
+fn ground_tint(data: &Value, key: &Key) -> Option<[u8; 3]> {
+    let index = |field: &str, value: f64, cells: usize| {
+        let [lo, hi]: [f64; 2] = serde_json::from_value(data["General"][field].clone()).ok()?;
+        (hi > lo && cells > 0).then(|| {
+            (((value - lo) / (hi - lo)).clamp(0., 1.) * (cells - 1) as f64).round() as usize
+        })
+    };
+    let table = data.pointer("/nearColorGlossLUT/mip0")?.as_array()?;
+    let t = index(
+        "vTemperatureRange",
+        f64::from(key.temperature_mc) / MM,
+        table.len(),
+    )?;
+    let row = table.get(t)?.as_array()?;
+    let h = index("vAnnualRainfallRange", f64::from(key.rain_mm), row.len())?;
+    let [r, g, b, _]: [u8; 4] = serde_json::from_value(row.get(h)?.clone()).ok()?;
+    Some([r, g, b])
+}
+
+pub(crate) fn read_body(p4k: &MappedP4k, key: &Key) -> Result<(Value, Option<[u8; 3]>)> {
+    let body = &key.body;
     let bytes = Archive::read(p4k, body)?;
     let zip = starbreaker_p4k::P4kArchive::from_bytes(&bytes)?;
     let body_path = body.replace('\\', "/");
@@ -809,6 +848,7 @@ pub(crate) fn read_body(p4k: &MappedP4k, body: &str) -> Result<Value> {
         anyhow::bail!("{wanted} is not a CrCh chunk file");
     };
     let mut general = None;
+    let mut tint = None;
     for chunk in chunks.chunks() {
         let data = chunks.chunk_data(chunk);
         let data = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data);
@@ -817,10 +857,16 @@ pub(crate) fn read_body(p4k: &MappedP4k, body: &str) -> Result<Value> {
             let end = data.iter().rposition(|b| *b != 0).unwrap_or(0);
             let value = parse_json(&data[..=end], &wanted)?;
             ensure!(general.is_none(), "{wanted} has several JSON chunks");
-            general = value.pointer("/data/General").cloned();
+            if let Some(data) = value.get("data") {
+                tint = ground_tint(data, key);
+                general = data.get("General").cloned();
+            }
         }
     }
-    general.with_context(|| format!("{wanted} has no data.General"))
+    Ok((
+        general.with_context(|| format!("{wanted} has no data.General"))?,
+        tint,
+    ))
 }
 
 #[cfg(test)]

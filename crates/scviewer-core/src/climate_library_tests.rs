@@ -18,6 +18,23 @@ fn null_limit_sides_do_not_gate_or_fall_off() {
     assert_eq!(rock.factor(2001), 0.);
 }
 
+#[test]
+fn kit_ground_tint_samples_the_body_lut_in_temperature_rows() -> Result<()> {
+    let (mut key, _) = synthetic_kit(false)?;
+    key.temperature_mc = 20_000;
+    key.rain_mm = 250;
+    let body = json!({
+        "General": {"vTemperatureRange": [0, 20], "vAnnualRainfallRange": [0, 1000]},
+        "nearColorGlossLUT": {"mip0": [
+            [[10, 20, 30, 40], [50, 60, 70, 80]],
+            [[90, 100, 110, 120], [130, 140, 150, 160]]
+        ]}
+    });
+    assert_eq!(ground_tint(&body, &key), Some([90, 100, 110]));
+    assert_eq!(ground_tint(&json!({}), &key), None);
+    Ok(())
+}
+
 fn synthetic_kit(with_peers: bool) -> Result<(Key, Kit)> {
     let key: Key = serde_json::from_value(json!({
         "seed": 2, "body": "sample.socpak", "geology": 0, "soil": 0, "region": 0,

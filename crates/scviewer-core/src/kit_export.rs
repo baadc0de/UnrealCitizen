@@ -1,4 +1,5 @@
 //! Export a climate kit as a decomposed GLB/DDS package with an S2 manifest.
+use crate::archive::Archive;
 use crate::climate_library::{Kit, Library, missing, read_body};
 use crate::{DecomposedOptions, Session};
 use anyhow::{Context, Result, ensure};
@@ -7,6 +8,7 @@ use serde_json::Value;
 use starbreaker_3d::{
     ExportKind, GlossFile, LooseTextures, PlacedMesh, placed_meshes_to_decomposed,
 };
+use starbreaker_dds::DdsFile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Component, Path};
@@ -41,8 +43,9 @@ impl Session {
     pub fn export_kit(&self, key: Key, directory: &Path) -> Result<WrittenKit> {
         let loaded = self.loaded()?;
         let p4k = &loaded.p4k;
-        let body = read_body(p4k, &key.body)?;
+        let (body, ground_tint) = read_body(p4k, &key)?;
         let mut kit = Library::from_archive(p4k)?.select(key, self.build_id(), &body)?;
+        kit.ground_tint_srgb = ground_tint;
         let actor = crate::actor_data::actor(self, "Player")?;
         let placed: Vec<_> = kit
             .mesh_sources
@@ -57,6 +60,28 @@ impl Session {
         let options = DecomposedOptions::default()
             .geometry
             .upstream(ExportKind::Decomposed);
+        if !kit.cover_luts.is_empty() {
+            let mut sum = [0u64; 3];
+            let mut pixels = 0u64;
+            for path in &kit.cover_luts {
+                let source = Path::new(path).with_extension("dds");
+                let rgba = Archive::read(p4k, &source.to_string_lossy())
+                    .ok()
+                    .and_then(|bytes| cover_lookup_pixels(&bytes));
+                let Some(rgba) = rgba else {
+                    missing(&mut kit.missing, path, "farLUTPathGroundCover");
+                    continue;
+                };
+                for pixel in rgba.chunks_exact(4) {
+                    for (total, &v) in sum.iter_mut().zip(pixel) {
+                        *total += u64::from(v);
+                    }
+                    pixels += 1;
+                }
+            }
+            kit.cover_tint_srgb =
+                (pixels > 0).then(|| sum.map(|v| ((v + pixels / 2) / pixels) as u8));
+        }
         let mut package = loaded.index.with_dependent(|_, idx| {
             placed_meshes_to_decomposed(idx.db, p4k, &placed, "kit", &options, true)
         })?;
@@ -126,6 +151,36 @@ impl Session {
             meshes: kit.meshes.len(),
         })
     }
+}
+
+// Distant lookups include legacy uncompressed XRGB DDS files.
+fn cover_lookup_pixels(bytes: &[u8]) -> Option<Vec<u8>> {
+    let dds = DdsFile::from_bytes(bytes).ok()?;
+    dds.decode_rgba(dds.mip_count().checked_sub(1)?).ok()
+}
+
+#[cfg(test)]
+#[test]
+fn kit_cover_lookup_accepts_legacy_xrgb() {
+    let mut dds = [0; 132];
+    dds[..4].copy_from_slice(b"DDS ");
+    for (offset, value) in [
+        (4, 124u32),
+        (8, 0x1007),
+        (12, 1),
+        (16, 1),
+        (28, 1),
+        (76, 32),
+        (80, 0x40),
+        (88, 32),
+        (92, 0xff0000),
+        (96, 0xff00),
+        (100, 0xff),
+    ] {
+        dds[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    dds[128..].copy_from_slice(&[31, 47, 53, 0]);
+    assert_eq!(cover_lookup_pixels(&dds), Some(vec![53, 47, 31, 255]));
 }
 
 pub(crate) fn complete_meshes(

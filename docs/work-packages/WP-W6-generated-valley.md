@@ -55,12 +55,12 @@ D's values: a place on Nyx 1; `geology`, `soil`, `region` index the body's lists
 bytes <digest> meshes=<n> archive=<build>`. `meshes` go by `id`, the rest by GUID, then file order.
 
 ```text
-{version:1,archive,key,gravity_um_s2,meshes[],species[],rocks[],ground[],missing[]{source,field}}
+{version:1,archive,key,gravity_um_s2,meshes[],species[],rocks[],ground[],ground_tint_srgb?,cover_tint_srgb?,missing[]{source,field}}
 meshes[]    {id,glb,kind,surface,min_mm,max_mm,stem_mm,crown_mm,points_mm,triangles}
 species[]   {guid,limits,no_soils,no_regions,dominance_ppm,sparsity_ppm,season_ppm,shade_ppm[],
              growth{weight_ppm[3][3],mode[3]},variants[]}
 rocks[]     {guid,limits,chance_ppm,variants[1]}
-variants[]  {mesh,size_mm,weight,stages[2],cover,scale_ppm[2],z_mm[2],
+variants[]  {mesh,size_mm,weight,stages[2],cover,canopy_mm?,litter?,scale_ppm[2],z_mm[2],
              turn_min_mdeg[3],turn_max_mdeg[3],turn_step_mdeg[3],slope_align_ppm}
 ground[]    {layer,use,surface,color,normal,smoothness,height,tile_mm}
 limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_ppm}{min,max,low_ppm,high_ppm}
@@ -78,6 +78,8 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
   such a layer with 4 m a tile.
 - `ground[].color` holds codes, not a colour: G is a lightness laid over the ground's colour, B the share of stones
   that take the bedrock's colour (`docs/pu/planet-materials.md`).
+- `ground_tint_srgb` samples the body's near-colour lookup at the kit's temperature and rainfall.
+  `cover_tint_srgb` averages the selected plants' authored distant ground-cover lookups.
 - A limit's factor is the product of its two sides. A null side is not tested at all, even outside `min..max`.
   A present side gives 0 beyond its bound. Inside the bound, an impact of 0 gives 1 and a positive impact raises
   the smoothstep from that bound to the middle to the given power. Slope uses 0 on both sides. For `soil_mm`,
@@ -185,6 +187,9 @@ Packed: `Organic` with `ORGANIC_WIND_BENDING`; `Vegetation` with `PackedVertexDa
   transmission), `M_SC_Organic`, `M_SC_Ground`. One wind function, the game's parameter names; leaves two-sided;
   `used_with_voxels` and instancing on. Ground: `Color1`–`4`, `Normal1`–`4`, `Smoothness1`–`4`, `Height1`–`4`,
   `TileM1`–`4`, bound from `valley.json`'s `ground` in place of C's Illum master with layer 1.
+  The ground gives texture patches random quarter-turns. From 50 to 300 m it fades fine detail into two coarser
+  scales of colour variation. The smallest scatter cells thin over the last 100–150 m of the core as the ground
+  takes the distant cover tint.
 
 ### S5 The level: C
 
