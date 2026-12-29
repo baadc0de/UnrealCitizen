@@ -15,6 +15,7 @@ use crate::{
 pub enum Grid {
     Core,
     Ring,
+    Far,
 }
 
 impl Grid {
@@ -24,6 +25,7 @@ impl Grid {
         match self {
             Self::Core => "core",
             Self::Ring => "ring",
+            Self::Far => "far",
         }
     }
 
@@ -31,6 +33,7 @@ impl Grid {
         match self {
             Self::Core => 0,
             Self::Ring => 1,
+            Self::Far => 2,
         }
     }
 }
@@ -100,13 +103,13 @@ pub(crate) fn clearing_regrowth([x, y]: [i32; 2]) -> i64 {
 
 pub(crate) struct Terrain<'a> {
     pub key: &'a Key,
-    specs: [Spec; 2],
-    heights: [Option<Vec<i32>>; 2],
+    specs: [Spec; 3],
+    heights: [Option<Vec<i32>>; 3],
     pub ground: Vec<(usize, GroundUse)>,
 }
 
 impl<'a> Terrain<'a> {
-    pub fn new(key: &'a Key, kit: &Kit, specs: [Spec; 2]) -> Self {
+    pub fn new(key: &'a Key, kit: &Kit, [core, ring]: [Spec; 2]) -> Self {
         let mut ground = Vec::new();
         for usage in [GroundUse::Soil, GroundUse::Scree, GroundUse::Bedrock] {
             if let Some((index, _)) = kit
@@ -126,10 +129,16 @@ impl<'a> Terrain<'a> {
         {
             ground.push((index, layer.usage));
         }
+        let far_step = ring.step_mm * 4;
+        let far = Spec {
+            posts: 8 * ring.half() / far_step + 1,
+            step_mm: far_step,
+            tile_quads: ring.half() / far_step,
+        };
         Self {
             key,
-            specs,
-            heights: [None, None],
+            specs: [core, ring, far],
+            heights: [None, None, None],
             ground,
         }
     }
@@ -146,10 +155,11 @@ impl<'a> Terrain<'a> {
         }
         let centre = spec.tile_edge() / 2;
         grid == Grid::Core
-            || self.grid_at([
-                spec.coord(ix * spec.tile_quads) + centre,
-                spec.coord(iy * spec.tile_quads) + centre,
-            ]) == Some(Grid::Ring)
+            || grid == Grid::Ring
+                && self.grid_at([
+                    spec.coord(ix * spec.tile_quads) + centre,
+                    spec.coord(iy * spec.tile_quads) + centre,
+                ]) == Some(Grid::Ring)
     }
 
     pub fn grid_at(&self, p: [i32; 2]) -> Option<Grid> {
@@ -160,7 +170,7 @@ impl<'a> Terrain<'a> {
     }
 
     pub fn cache_heights(&mut self) {
-        for grid in Grid::ALL {
+        for grid in [Grid::Core, Grid::Ring, Grid::Far] {
             let n = self.spec(grid).posts;
             self.heights[grid.index()] = Some(
                 (0..n)
@@ -181,26 +191,29 @@ impl<'a> Terrain<'a> {
     fn uncached(&self, grid: Grid, ix: i32, iy: i32) -> i32 {
         let spec = self.spec(grid);
         let [x, y] = [spec.coord(ix), spec.coord(iy)];
-        let half = self.spec(Grid::Core).half();
-        let on_core_border = x.abs().max(y.abs()) == half;
-        if grid == Grid::Ring || !on_core_border {
-            let height = self.relief([x, y]);
-            return if on_core_border {
-                (round(i64::from(height), 8) * 8) as i32
-            } else {
-                height
-            };
+        let edge = x.abs().max(y.abs());
+        let index = grid.index();
+        if index > 0 && edge == self.specs[index - 1].half() {
+            return self.seam_post([x, y], spec.step_mm / self.specs[index - 1].step_mm);
         }
-        let coarse = |p| (round(i64::from(self.relief(p)), 8) * 8) as i32;
-        let step = self.spec(Grid::Ring).step_mm;
-        let [axis, v] = if x.abs() == half { [1, y] } else { [0, x] };
+        if edge != spec.half() || grid == Grid::Far {
+            return self.relief([x, y]);
+        }
+        let step = self.specs[index + 1].step_mm;
+        let stride = step / spec.step_mm;
+        let [axis, v] = if x.abs() == edge { [1, y] } else { [0, x] };
         let offset = v.rem_euclid(step);
         let mut p = [x, y];
         p[axis as usize] -= offset;
-        let a = coarse(p);
+        let a = self.seam_post(p, stride);
         p[axis as usize] += step;
-        let b = coarse(p);
-        a + (b - a) * (offset / spec.step_mm) / (step / spec.step_mm)
+        let b = self.seam_post(p, stride);
+        a + (b - a) * (offset / spec.step_mm) / stride
+    }
+
+    fn seam_post(&self, p: [i32; 2], ratio: i32) -> i32 {
+        let ratio = i64::from(ratio);
+        (round(i64::from(self.relief(p)), ratio) * ratio) as i32
     }
 
     fn relief(&self, p: [i32; 2]) -> i32 {
@@ -311,5 +324,38 @@ impl<'a> Terrain<'a> {
             cumulative += v;
             (round(cumulative * 255, total) - start) as u8
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distant_ground_continues_the_relief_at_the_playable_ring() {
+        let (key, kit) = crate::kit::read(
+            include_bytes!("../tests/fixtures/key.json"),
+            include_bytes!("../tests/fixtures/kit_min/kit.json"),
+        )
+        .unwrap();
+        let terrain = Terrain::new(&key, &kit, FULL);
+        let ring = terrain.spec(Grid::Ring);
+        let far = terrain.spec(Grid::Far);
+        let seam = far.half() / far.step_mm + ring.half() / far.step_mm;
+        let cut = (far.half() - ring.half()) / far.step_mm;
+        let stride = far.step_mm / ring.step_mm;
+        for x in 0..ring.posts {
+            let first = terrain.height(Grid::Far, cut + x / stride, seam);
+            let next = terrain.height(Grid::Far, cut + x / stride + 1, seam);
+            assert_eq!(
+                terrain.height(Grid::Ring, x, ring.posts - 1),
+                first + (next - first) * (x % stride) / stride,
+            );
+        }
+        assert_ne!(
+            terrain.height(Grid::Far, cut, seam + 1),
+            terrain.height(Grid::Far, cut, seam)
+        );
+        assert_eq!(terrain.grid_at([ring.half() + 1, 0]), None);
     }
 }

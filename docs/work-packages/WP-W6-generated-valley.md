@@ -101,9 +101,11 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
 `scviewer valley --kit <kit.json> --key <key.json> --id <scenario id> <dir>/env.ucpack` writes all files; last line in
 `WritePack`'s form.
 
-- `valley.json`: `{version:1,kit,core,ring,ground[],tiles[]{grid,ix,iy,first,count},files{name:digest}}`; `kit`: digest;
-  `core`, `ring`: `{posts,step_mm,tile_quads}`; `ground`: up to 4 kit indexes
-- `height_{core,ring}.bin`: `i32` mm per post; `ground_{core,ring}.bin`: `u8`×4 layer weights, sum 255
+- `valley.json`: `{version:1,kit,core,ring,far,ground[],tiles[]{grid,ix,iy,first,count},files{name:digest}}`; `kit`: digest;
+  `core`, `ring`, `far`: `{posts,step_mm,tile_quads}`; `ground`: up to 4 kit indexes
+- `height_{core,ring,far}.bin`: `i32` mm per post; `ground_{core,ring,far}.bin`: `u8`×4 layer weights, sum 255.
+  The far grid draws the same relief out to 4,096 m from centre at 32 m spacing. Its inner edge joins the playable
+  ring. It contributes no tile rows, plants or contact.
 - `contact.bin`, the pack's triangles for C++: per tile `u32` count, then per triangle `i32`×9 mm and `u32`: 0 ground,
   else 1 + `meshes` index
 - `instances.bin`, 32 bytes each:

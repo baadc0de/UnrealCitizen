@@ -41,6 +41,7 @@ struct Manifest {
     kit: String,
     core: Spec,
     ring: Spec,
+    far: Spec,
     ground: Vec<usize>,
     tiles: Vec<TileRow>,
     files: BTreeMap<&'static str, String>,
@@ -176,6 +177,7 @@ impl Valley {
         for (grid, height_name, ground_name) in [
             (Grid::Core, "height_core.bin", "ground_core.bin"),
             (Grid::Ring, "height_ring.bin", "ground_ring.bin"),
+            (Grid::Far, "height_far.bin", "ground_far.bin"),
         ] {
             let posts = terrain.spec(grid).posts;
             let mut height = Vec::with_capacity((4 * posts * posts) as usize);
@@ -244,6 +246,7 @@ impl Valley {
             kit: self.kit_digest.to_hex().to_string(),
             core: specs[0],
             ring: specs[1],
+            far: placement.terrain.spec(Grid::Far),
             ground,
             tiles,
             files: digests,
@@ -310,9 +313,10 @@ pub fn witness() -> Result<String> {
     let out = bake_witness()?;
     let digest = |file| blake3::hash(&out.files[file]).to_hex();
     Ok(format!(
-        "valley core={} ring={} instances={} pack={}",
+        "valley core={} ring={} far={} instances={} pack={}",
         digest("height_core.bin"),
         digest("height_ring.bin"),
+        digest("height_far.bin"),
         digest("instances.bin"),
         out.pack_digest
     ))

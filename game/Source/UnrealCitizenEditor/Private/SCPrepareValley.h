@@ -75,7 +75,7 @@ struct FValley
     TArray<FKitMesh> Meshes;
     TArray<FString> Surfaces; // of the ground's layers in use, one to four
     FSCMaterialDesc Ground;   // what draws them
-    FGrid Core, Ring;
+    FGrid Core, Ring, Far;
     TArray<FTile> Tiles;
     TArray<TArray<FTriangle>> Contact; // per tile
     TArray<FInstance> Instances;
