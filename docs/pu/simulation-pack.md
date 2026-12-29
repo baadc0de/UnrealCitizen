@@ -19,6 +19,13 @@ The writer accepts the existing global `--p4k`, `--cache` and `--no-cache` optio
 
 `cargo run --locked -p scviewer-cli --bin scviewer -- sim-pack-merge out/n6/c2_scenario.ucpack out/n6/c2.ucpack out/n6/c2_hangar.ucpack` concatenates packs in argument order (no archive needed). The same `(kind, id)` twice is refused. `uc-bot --landing` and `--contact-gate` take a pack's one vehicle section and one environment section, so a merged pack can be passed for both arguments; a pack with several sections of the wanted kind is refused rather than one being picked. `sim-pack-merge` then runs the rules' whole admission (`uc_rules::Content::new`, as a session does) on every merged pack and refuses the merge if a section the rules require is missing or, with a `world` section (WP-F3 §6), if a named environment is missing or bound twice, or a landing area's pad is not exactly one `Pad` pose of its frame's environment.
 
+### Generated valley (WP-W6)
+
+`scviewer valley --kit <kit.json> --key <key.json> --id <scenario> <dir>/env.ucpack` uses the manifest alone.
+It writes `environment` and `interior` sections under `<scenario>.valley` and publishes `valley.json` last.
+The manifest hashes the kit, the pack file and the terrain, instance and contact files beside it. The CLI's last
+line carries the pack's trailer digest. The rules read the usual deck and hull triangles from the pack.
+
 ### World pack (WP-F3)
 
 ```powershell

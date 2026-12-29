@@ -38,6 +38,7 @@ $gates = @(
     @{ Name = 'prep-phase1_route'; Needs = 'prep-golem_showcase', 'prep-phase1_clearance'; Hours = 4; Do = 'Invoke-Prep phase1_route' }
     @{ Name = 'documents'; Do = '. scripts/lib/tools.ps1; & (Resolve-Tool python3) scripts/check_docs.py' }
     @{ Name = 'rust'; Needs = 'engine'; Hours = 3; Do = '& scripts/test.ps1 -Full' }
+    @{ Name = 'valley'; Do = "& scripts/test.ps1 -Profile archive -Package uc-valley -Test valley -Pass '--run-ignored only'" }
     @{ Name = 'determinism'; Needs = 'prep-phase1_route', 'prep-c2_hangar', 'prep-phase1_clearance'; Hours = 3
        Do = '$at = "game/Content/SCPrepared"; & scripts/check_determinism.ps1 -QuantumRoute "$at/phase1_route.json" -WalkC2 "$at/c2_hangar.json" -Landing "$at/phase1_route.json", "$at/phase1_clearance.json"' }
     @{ Name = 'cost'; Needs = 'prep-c2_hangar'; Do = 'Invoke-Checked { & scripts/cost.ps1 -Out "$out\cost.txt" }; Assert-WalkerCost' }
@@ -174,9 +175,11 @@ function Invoke-Gates([string]$Out, [string[]]$Chosen) {
 }
 
 # Builds and editors, also what an earlier night has left running. Waits for them for an hour.
+# One that has ended but that Windows cannot clear away does not count (a cook of 2026-12-29 stayed in the list for hours).
 function Wait-ForQuiet {
     $until = (Get-Date).AddHours(1)
-    while ($busy = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(UnrealEditor.*|cargo|cargo-nextest|rustc|cl|link|ShaderCompileWorker|UnrealCitizen.*|SCViewer.*)\.exe$' -or $_.CommandLine -match 'UnrealBuildTool\.dll' } | ForEach-Object Name | Sort-Object -Unique)) {
+    while ($busy = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(UnrealEditor.*|cargo|cargo-nextest|rustc|cl|link|ShaderCompileWorker|UnrealCitizen.*|SCViewer.*)\.exe$' -or $_.CommandLine -match 'UnrealBuildTool\.dll' } |
+            Where-Object { -not (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).HasExited } | ForEach-Object Name | Sort-Object -Unique)) {
         if ((Get-Date) -gt $until) { throw "still running after an hour: $($busy -join ', ')" }
         Start-Sleep 20
     }

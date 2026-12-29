@@ -5,6 +5,7 @@
 #include "Cargo/SCCargoScenario.h"
 #include "SCSceneManifest.h"
 #include "SCViewerSubsystem.h"
+#include "Algo/Find.h"
 #include "Dom/JsonObject.h"
 #include "Hash/Blake3.h"
 #include "Misc/FileHelper.h"
@@ -42,6 +43,67 @@ bool WholeIndex(const TSharedPtr<FJsonValue>& Value, int32& Out)
     Out = int32(D);
     return true;
 }
+/** The whole numbers of a definition's "valley", in the key's order, with their limits (the same as in scenario_verify.rs):
+ *  soils and regions are bits of a species' 64-bit masks. */
+struct FValleyNumber
+{
+    const TCHAR* Key;
+    int32 FUCScenario::FValley::*Value;
+    int32 Min, Max;
+};
+const FValleyNumber ValleyNumbers[] = {
+    {TEXT("seed"), &FUCScenario::FValley::Seed, 0, MAX_int32},
+    {TEXT("geology"), &FUCScenario::FValley::Geology, 0, MAX_int32},
+    {TEXT("soil"), &FUCScenario::FValley::Soil, 0, 63},
+    {TEXT("region"), &FUCScenario::FValley::Region, 0, 63},
+    {TEXT("height_mm"), &FUCScenario::FValley::HeightMm, MIN_int32, MAX_int32},
+    {TEXT("temperature_mc"), &FUCScenario::FValley::TemperatureMc, MIN_int32, MAX_int32},
+    {TEXT("rain_mm"), &FUCScenario::FValley::RainMm, 0, MAX_int32},
+    {TEXT("soil_mm"), &FUCScenario::FValley::SoilMm, 0, MAX_int32},
+    {TEXT("season_ppm"), &FUCScenario::FValley::SeasonPpm, 0, 1000000},
+};
+/** A definition's "valley": every value there and in its limits, no other key. */
+bool ReadValley(const TSharedPtr<FJsonValue>& Value, FUCScenario::FValley& Out, FString& Error)
+{
+    if (Value->Type != EJson::Object)
+    {
+        Error = TEXT("\"valley\" is no object");
+        return false;
+    }
+    int32 Read = 0;
+    for (const auto& [SharedKey, Field] : Value->AsObject()->Values)
+    {
+        const FString Key(SharedKey);
+        ++Read;
+        if (Key.Equals(TEXT("body"), ESearchCase::CaseSensitive))
+        {
+            Out.Body = Field && Field->Type == EJson::String ? NormalPath(Field->AsString()) : FString();
+            if (Out.Body.EndsWith(TEXT(".socpak"), ESearchCase::IgnoreCase)) continue;
+            Error = TEXT("\"valley.body\" is no object container path (*.socpak)");
+            return false;
+        }
+        const FValleyNumber* Number =
+            Algo::FindByPredicate(ValleyNumbers, [&Key](const FValleyNumber& N) { return Key.Equals(N.Key, ESearchCase::CaseSensitive); });
+        if (!Number)
+        {
+            Error = FString::Printf(TEXT("\"valley\" has the unknown key \"%s\""), *Key);
+            return false;
+        }
+        const double D = Field && Field->Type == EJson::Number ? Field->AsNumber() : 0.5;
+        if (D != FMath::FloorToDouble(D) || D < Number->Min || D > Number->Max)
+        {
+            Error = FString::Printf(TEXT("\"valley.%s\" is no whole number from %d to %d"), Number->Key, Number->Min, Number->Max);
+            return false;
+        }
+        Out.*Number->Value = int32(D);
+    }
+    if (Read != UE_ARRAY_COUNT(ValleyNumbers) + 1)
+    {
+        Error = TEXT("\"valley\" names body, seed, geology, soil, region, height_mm, temperature_mc, rain_mm, soil_mm and season_ppm: one is missing");
+        return false;
+    }
+    return true;
+}
 /** A BLAKE3 digest as the record writes it: 64 lowercase hex digits. */
 bool IsDigest(const FString& Text)
 {
@@ -62,6 +124,21 @@ FString ContainerKey(const FString& Path)
 bool FUCScenario::SameContainer(const FString& A, const FString& B)
 {
     return ContainerKey(A).Equals(ContainerKey(B), ESearchCase::CaseSensitive);
+}
+
+FString FUCScenario::FValley::KeyJson() const
+{
+    FString Out;
+    const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out);
+    Writer->WriteObjectStart();
+    for (const FValleyNumber& N : ValleyNumbers)
+    {
+        Writer->WriteValue(N.Key, this->*N.Value);
+        if (N.Value == &FValley::Seed) Writer->WriteValue(TEXT("body"), Body);
+    }
+    Writer->WriteObjectEnd();
+    Writer->Close();
+    return Out;
 }
 
 FString FUCScenario::FrameJson(const TArray<FFrameSegment>& Frame)
@@ -458,6 +535,20 @@ bool FUCScenario::Parse(const FString& Id, const FString& Json, const FString& C
             }
             Out.Environments.Add(Path);
         }
+    }
+    // WP-W6: the valley is the scenario's one environment, named after the scenario (nothing of it is in the archive).
+    if (const TSharedPtr<FJsonValue> ValleyValue = Root->TryGetField(TEXT("valley")))
+    {
+        for (const TCHAR* Other : {TEXT("environment"), TEXT("environments"), TEXT("world")})
+            if (Root->HasField(Other))
+            {
+                Error = FString::Printf(TEXT("\"valley\" and \"%s\" together (the valley is the scenario's place)"), Other);
+                return false;
+            }
+        FValley Valley;
+        if (!ReadValley(ValleyValue, Valley, Error)) return false;
+        Out.Valley = Valley;
+        Out.Environments.Add(Id + TEXT(".valley"));
     }
     if (const TSharedPtr<FJsonValue> StartValue = Root->TryGetField(TEXT("start_environment")))
     {

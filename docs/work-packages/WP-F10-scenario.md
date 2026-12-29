@@ -83,7 +83,7 @@ A definition keeps every field it has. New fields:
 ```
 
 **Version.** There is no version field. A definition is version 2 when it uses any new field (`environments`,
-`start_environment`, `world`, `terrain_mesh`, `placements`); otherwise it is read exactly as today. Existing
+`start_environment`, `world`, `terrain_mesh`, `placements`, `valley`); otherwise it is read exactly as today. Existing
 definitions are unversioned and keep their meaning (tests parse both existing files to today's values).
 
 **Types and absence.** Strict JSON types. Top-level unknown fields stay tolerated as today (`FUCScenario::Parse`
@@ -109,6 +109,21 @@ unknown key is refused.
   meaningful in the start environment: the pilot's landing area must be in `environments[start_environment]`.
 - **`cargo`.** A cargo setup must match the **loaded** environment, `environments[start_environment]` (as today with
   the one).
+
+**Amended by WP-W6 (its S1 and S5): a generated valley.** **`valley`** (object): the scenario's one environment, made
+at prep instead of read from an object container. It excludes `environment`, `environments` and `world` (and so
+`placements` and `terrain_mesh`). All ten values are required, and an unknown key is refused: `body` (string, the
+`.socpak` of the body whose soils, plants and rocks are used); whole numbers: `seed` and `geology` from 0; `soil` and
+`region` 0 to 63; `height_mm` and `temperature_mc` (0.001 °C); `rain_mm` and `soil_mm` from 0; `season_ppm` 0 to
+1,000,000. The numbers fit 32 bits with a sign.
+- The record's `environments` is one entry with the source `<scenario id>.valley`, which is also the id of its pack's
+  sections; its level is `EnvironmentLevelPath` of that source. `scenario-verify` requires exactly this entry.
+- Prep runs `scviewer kit` (the only one of the two that reads the archive) and `scviewer valley` on every run, into
+  `out/valley/<scenario id>/`; the pack that `valley` writes takes the place of the environment's `sim-pack`. The level
+  is made again when its stamp differs. The stamp has four more lines: `key=`, `kit=`, `writer=` (the BLAKE3 of
+  `key.json`, `kit.json` and the writer) and `pack=` (the pack's digest).
+- The deep check compares them with the definition's `valley`, the record's pack and `provenance.writer`, and the writer
+  that would run now with `provenance.writer`, as for the terrain level (§4).
 
 **Amended by WP-F8 PR 2 (#107; WP-F8 §8): the player's start.** Three fields of the definition's `player` object
 (`FUCScenario::Parse`, `game/Source/UnrealCitizen/Private/UCScenario.cpp`):
