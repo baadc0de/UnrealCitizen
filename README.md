@@ -11,6 +11,8 @@ the game files already on your PC.
 **[⬇ Download for Windows](https://github.com/baadc0de/UnrealCitizen/releases/latest)** (the `SCViewer-…-win64.zip`
 under Assets) · **[User guide](docs/viewer/USER_GUIDE.md)** · **[Report a problem](https://github.com/baadc0de/UnrealCitizen/issues)**
 
+SC Viewer runs on an independently maintained fork of Unreal Engine. It is not an official Epic Games release.
+
 1. Download the zip and unzip it into a folder such as `C:\Games` (not `Program Files`).
 2. Double-click `SCViewer\SCViewer.exe`. It finds Star Citizen by itself, or asks where `Data.p4k` is.
 3. Pick a hangar, a ship and a paint in the menu (F1). To change a paint's colours beside the ship, click **SHOW SHIP**.
