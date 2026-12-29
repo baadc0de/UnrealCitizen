@@ -131,8 +131,8 @@ An outcome is `bGranted` only when it is granted and still current when it is re
   rejected before admission (`AdmissionCode`) or refused by this instance (`bRefusedLocally`) was not decided either:
   `IsDecided()` is false for all three, and nothing else in the outcome (holder, pose) is then the registrar's word. A
   door order and a lift input are told so, and a seat claim counts as a refusal, never as a denial.
-- **Failing session.** `bSessionFailing`: the decision stands, and nothing new starts on it: no motion, no follow-up
-  order, no seat taken.
+  An answer of a failing session is one of these (`bUnknown`), also when the registrar had decided: no motion, no
+  follow-up order, no seat taken.
 
 `SCGrants::For(world context)` returns:
 - the application's arbiter for that world;
