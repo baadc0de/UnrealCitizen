@@ -10,7 +10,7 @@ use crate::{
     kit::{Kit, Mesh},
     rotation::{Rotation, quaternion},
     scatter::{Cell, Pick, STEM_GAP_MM, Scatter, within},
-    terrain::{CLEARANCE_MM, Grid, Terrain},
+    terrain::{CLEARANCE_MM, Grid, Terrain, clearing_regrowth},
 };
 
 const EDGES: [i32; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
@@ -213,6 +213,7 @@ impl<'a> Placement<'a> {
         let (height, gradient) = self.terrain.sample(grid, point);
         let mut fields = self.terrain.fields(point, height, gradient);
         (fields.light_ppm, fields.canopy_ppm) = self.canopy(cell.level, point)?;
+        fields.regrowth_ppm = clearing_regrowth(point);
         let mut picked = [None; 2];
         for (i, pick) in self.scatter[slot][cell.level as usize]
             .pick(cell, point, fields)

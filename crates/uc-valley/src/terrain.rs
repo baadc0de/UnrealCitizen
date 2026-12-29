@@ -87,6 +87,17 @@ pub(crate) const SMALL: [Spec; 2] = [
 const PAD_MM: i64 = 72_000;
 pub(crate) const CLEARANCE_MM: i64 = 60_000;
 
+pub(crate) fn clearing_regrowth([x, y]: [i32; 2]) -> i64 {
+    let [x, y] = [x, y].map(i64::from);
+    let distance = x * x + y * y;
+    let outer = CLEARANCE_MM + 32_000;
+    if (CLEARANCE_MM * CLEARANCE_MM..outer * outer).contains(&distance) {
+        mul(3 * ONE / 4, ramp(outer, CLEARANCE_MM, distance.isqrt()))
+    } else {
+        0
+    }
+}
+
 pub(crate) struct Terrain<'a> {
     pub key: &'a Key,
     specs: [Spec; 2],
@@ -260,6 +271,7 @@ impl<'a> Terrain<'a> {
             slope_mdeg: slope,
             light_ppm: ONE,
             canopy_ppm: 0,
+            regrowth_ppm: 0,
         }
     }
 

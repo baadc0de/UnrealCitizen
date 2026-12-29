@@ -40,6 +40,7 @@ pub(crate) struct Fields {
     pub slope_mdeg: i64,
     pub light_ppm: i64,
     pub canopy_ppm: i64,
+    pub regrowth_ppm: i64,
 }
 
 impl Limits {
@@ -259,6 +260,9 @@ impl<'a> Scatter<'a> {
             }
             let stages = species.shade_ppm.len().max(1) as i64;
             let stage = health * stages;
+            let regrowth = fields.regrowth_ppm > draw(cell.bits(self.seed, 22), ONE)
+                && species.shade_ppm.iter().any(|&shade| shade > 0);
+            let young_stage = stage / 2 + draw(cell.bits(self.seed, 23), stage / 4);
             let season_span = i64::from(species.season_ppm);
             let season = (self.season
                 + mul(
@@ -276,7 +280,15 @@ impl<'a> Scatter<'a> {
                 if rocks[slot].is_some() {
                     continue;
                 }
+                let growth_stage = |variant: &Variant| {
+                    if regrowth && !cover && !variant.litter {
+                        young_stage
+                    } else {
+                        stage
+                    }
+                };
                 let value = |rated: &RatedVariant| {
+                    let stage = growth_stage(rated.variant);
                     let [first, last] = rated.variant.stages.map(|s| i64::from(s) * ONE);
                     let effect = mul(
                         ramp(first - ONE, first, stage),
@@ -325,7 +337,7 @@ impl<'a> Scatter<'a> {
                                 shade: if cover || rated.variant.litter {
                                     0
                                 } else {
-                                    shade_at(&species.shade_ppm, stage)
+                                    shade_at(&species.shade_ppm, growth_stage(rated.variant))
                                 },
                                 rock: false,
                                 cover,
@@ -424,6 +436,7 @@ mod tests {
             slope_mdeg: 0,
             light_ppm: ONE,
             canopy_ppm: 0,
+            regrowth_ppm: 0,
         }
     }
 
@@ -454,6 +467,39 @@ mod tests {
         assert!(scatter.pick(cell, [0; 2], site)[1].is_some());
         kit.species[0].variants[0].litter = false;
         assert!(Scatter::new(&kit, 1_000, [1_000, 16_000]).pick(cell, [0; 2], site)[1].is_none());
+    }
+
+    #[test]
+    fn clearing_edge_selects_both_younger_and_mature_stages() {
+        let mut kit = kit();
+        kit.species.retain(|species| !species.variants[0].cover);
+        kit.rocks.clear();
+        let species = &mut kit.species[0];
+        species.shade_ppm = vec![0, 0, 0, 0, 100_000, 200_000, 400_000, 800_000];
+        species.sparsity_ppm = ONE as i32;
+        species.variants[0].stages = [6, 7];
+        let mature = species.variants[0].mesh;
+        let mut young = self::kit().species.remove(1).variants.remove(0);
+        young.stages = [2, 5];
+        young.mesh = 0;
+        species.variants.push(young);
+        let edge = species.variants[0].size_mm;
+        species.variants[1].size_mm = edge;
+        let scatter = Scatter::new(&kit, edge, [1_000, 16_000]);
+        let mut site = fields(&kit);
+        let cells = (0..64).map(|ix| Cell {
+            level: 2,
+            ix,
+            iy: 0,
+        });
+        assert!(cells.clone().all(|cell| {
+            scatter.pick(cell, [0; 2], site)[0].is_some_and(|p| p.variant.mesh == mature)
+        }));
+        site.regrowth_ppm = ONE / 2;
+        let seen: Vec<_> = cells
+            .filter_map(|cell| scatter.pick(cell, [0; 2], site)[0].map(|p| p.variant.mesh))
+            .collect();
+        assert!(seen.contains(&mature) && seen.contains(&0));
     }
 
     #[test]
