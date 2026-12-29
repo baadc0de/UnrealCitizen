@@ -88,17 +88,17 @@ organizations, and players with enough resources can pool them and found their o
   the system never has to be sent over the network. The universe seed already in the D20 register (§4: a 32-byte
   universe seed) is the anchor.
 - **Canonical vs presentation layers.** Anything that decides outcomes is canonical and computed in Rust: orbits, frames,
-  body radii, gravity and atmosphere, terrain heights and collision where ships land, resource fields, sites, and
-  adversary placement. What only changes the look can be generated in Unreal from the same seed: surface detail,
-  vegetation, clouds and sky.
+  body radii, gravity and atmosphere, terrain heights and collision, the trees and rocks that block, resource fields,
+  sites, and adversary placement. All plants and rocks block but the small ones (owner, 2026-12-29). What only changes
+  the look can be generated in Unreal from the same seed: surface detail, small plants, clouds and sky.
 - **Contents.** Stars (including binaries), planets, moons, belts, gas giants, anomalies, alien biomes, derelicts,
   robotic installations and artifact sites.
 - **Variety with bounds.** Every system can be survived for one episode, but each puts the pressure somewhere else (for
   example a dense belt with no good landing sites, a dead system full of ruins, a radiation-storm binary, a life-rich
   garden world). Archetypes and their bounds are design data, reviewed like the D20 register.
 - **No Star Citizen locations.** Stanton, Pyro and Nyx and their bodies, stations and landing zones are not reproduced.
-  Whether Star Citizen's planet materials and ground-cover kits may feed the generator as assets is an open question
-  (§11).
+  Star Citizen's plants, rocks and ground materials feed the generator as assets, imported from the installed game like
+  its ships (owner, 2026-12-29). The first use is a single valley (WP-W6).
 
 ## 6. Adversaries
 
@@ -178,8 +178,7 @@ open (§11).
 - Shards and fleets: one fleet per shard, or several fleets sharing a system.
 - The faction list and each faction's bible (§7 is a draft).
 - Players and factions: whether players choose a faction, are born into one, or can change.
-- Whether Star Citizen planet materials and ground-cover kits (studied by WP-N7) may be used under the generator, and whether ships stay
-  Star Citizen assets long term.
+- Whether ships stay Star Citizen assets long term.
 - Adversary designs: the alien life and the robotic presence get their own design documents before any build work.
 
 ## 12. Next steps (proposed, not yet briefed)
@@ -191,3 +190,4 @@ open (§11).
 | W3 Faction bible | The faction list and one document per faction, from §7 |
 | W4 Court rules | The NPC court's petitions, shops and contracts; assessment, allocation and adjudication as core commands and fenced grants; the game master's pacing tools |
 | W5 Adversary design | Alien life and robotic presence: design documents, then canonical behaviour rules |
+| W6 Generated valley | One valley from a seed with Star Citizen's plants and rocks, and the load test of its forest; briefed: `docs/work-packages/WP-W6-generated-valley.md` |
