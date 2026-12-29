@@ -674,13 +674,14 @@ def pane_image(g, uv, normal, raw_f0, surface_f0, height):
     base_uv = g.custom(SCREEN_IMAGE_UV, f2, UV=g.lerp(uv, image_uv, static_image),
                        TX=g.vector("ScreenUVTransformX", (1, 0, 0)), TY=g.vector("ScreenUVTransformY", (0, 1, 0)))
     ray = g.custom(PANE_IMAGE_RAY, f3, NormalTS=normal,
-                   F0=g.op(unreal.MaterialExpressionComponentMask, raw_f0, names=("",), r=True))
-    slope = g.op(unreal.MaterialExpressionComponentMask, ray, names=("",), r=True, g=True)
-    path = g.op(unreal.MaterialExpressionComponentMask, ray, names=("",), b=True)
+                   F0=g.op(unreal.MaterialExpressionComponentMask, raw_f0, names=("",), r=True, g=False, b=False, a=False))
+    slope = g.op(unreal.MaterialExpressionComponentMask, ray, names=("",), r=True, g=True, b=False, a=False)
+    # The editor starts masks with R and G selected. Absorption takes one path length for all three colours.
+    path = g.op(unreal.MaterialExpressionComponentMask, ray, names=("",), r=False, g=False, b=True, a=False)
     offset = g.mul(slope, g.mul(height, g.scalar("ScreenImageThickness", 0.0)))
     reflection = g.scalar("ScreenImageReflection", 0.0)
     fresnel = g.custom(PANE_FRESNEL, f1,
-                      F0=g.op(unreal.MaterialExpressionComponentMask, surface_f0, names=("",), r=True))
+                      F0=g.op(unreal.MaterialExpressionComponentMask, surface_f0, names=("",), r=True, g=False, b=False, a=False))
 
     gain = g.mul(g.scalar("EmissiveStrength", 0.0),
                  g.custom(SCREEN_DBA, f1, Unclamped=(g.node(unreal.MaterialExpressionEyeAdaptationUnclamped), ""),

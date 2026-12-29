@@ -26,6 +26,7 @@
 #include "StaticMeshResources.h"
 #if WITH_EDITOR
 #include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionEyeAdaptation.h"
 #include "Materials/MaterialExpressionEyeAdaptationInverse.h"
@@ -390,6 +391,30 @@ bool FSCScreenExposureNode::RunTest(const FString&)
     TestFalse(TEXT("EyeAdaptation: no unclamped lookup"), WithEyeAdaptation.Contains(Unclamped));
     const FString WithNode = TranslatedMaterialSource(EmissiveOf(UMaterialExpressionEyeAdaptationUnclamped::StaticClass()));
     TestTrue(TEXT("EyeAdaptationUnclamped: the fork's lookup"), WithNode.Contains(Unclamped));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPaneOpticalPath, "SCBridge.Materials.PaneOpticalPath", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPaneOpticalPath::RunTest(const FString&)
+{
+    const FString GlassMaster = FSCMaterialBuilder::ParentPath(ESCMaster::Glass, ESCBlend::Translucent, false);
+    for (const FString& Path : {ScreenMaster, TranslucentScreenMaster, GlassMaster})
+    {
+        UMaterial* Master = LoadObject<UMaterial>(nullptr, *Path);
+        if (!TestNotNull(Path, Master)) continue;
+        bool bFound = false;
+        for (const UMaterialExpression* Expression : Master->GetPartial<FMaterialBuildData>().GetExpressions())
+        {
+            const auto* Custom = Cast<UMaterialExpressionCustom>(Expression);
+            if (!Custom) continue;
+            const auto* Input = Custom->Inputs.FindByPredicate([](const FCustomInput& I) { return I.InputName == TEXT("Path"); });
+            if (!Input) continue;
+            bFound = true;
+            const auto* Mask = Cast<UMaterialExpressionComponentMask>(Input->Input.Expression);
+            TestTrue(Path + TEXT(": absorption uses only the ray length"),
+                Mask && Mask->B && !Mask->R && !Mask->G && !Mask->A);
+        }
+        TestTrue(Path + TEXT(": has a ray length input"), bFound);
+    }
     return true;
 }
 #endif // WITH_EDITOR
