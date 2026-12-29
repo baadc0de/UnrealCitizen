@@ -63,7 +63,7 @@ For looking up. The rules that everybody needs are in `AGENTS.md`, "Building".
   The launcher (binary) engine, the Web / Wasm build, the NVIDIA RTX-fork (UE 5.8) build and the shader text patches of
   D14 (`ue/EnginePatches`, `engine_patches.py`) are gone: WP-E1 carries them as engine features (the SSDO is E1-7,
   `r.SSDO*` and the `SSDO*` post-process settings; `sc.Look.SSDO`). The Lumen World Cache is
-  off for now (D13). The deliverable is a standalone game-mode app (plan D2/D3): user-facing code goes in the Runtime
+  on (D13). The deliverable is a standalone game-mode app (plan D2/D3): user-facing code goes in the Runtime
   module; editor-only dependencies stay behind `WITH_EDITOR` with a runtime path kept working.
   A feature that changes the picture or the sound may not exist only behind `WITH_EDITOR`: either prep persists its
   result or the feature is off in every build. Runtime-only state rebuilt when a prepared level loads is listed, with
