@@ -161,6 +161,7 @@ protected:
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FUCCargoSharedAccessTest;
     friend class FSCCargoEnvironmentAccessTest;
 #endif
     TSharedPtr<struct FSCCargoState> State;

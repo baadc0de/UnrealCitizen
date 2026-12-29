@@ -36,6 +36,11 @@ public:
     FString DescribeFeet() const { return Feet.Describe(); }
     float FootPlantWeight() const { return Feet.PlantWeight(); }
     bool IsActive() const { return Phase != EPhase::Walk; }
+    /** WP-F9 review r2: a seat on Ship is in use, wanted (clips, holster, a claim in flight) or being released. */
+    bool Involves(const ASCVehicle* Ship) const
+    {
+        return Ship && Phase != EPhase::Walk && (Host.Get() == Ship || LeaveHost.Get() == Ship || SeatShip.Get() == Ship);
+    }
     bool ApplyLook(ASCFirstPersonCharacter& Character, FVector2D Pixels);
     void SetSeatedView(ASCFirstPersonCharacter& Character, FRotator WorldView);
     /** WP-N5b: the seat grant held, the pose epoch and flight-control fence it carried, and the last denial. */
@@ -62,6 +67,8 @@ public:
 
 private:
     friend class FSCSeatBlockedExitTest;
+    friend class FSCSeatUndecidedTest;
+    friend class FSCSeatGatewayFenceTest;
     friend class FSCSeatPointOptionsTest;
     friend class FSCSeatAttachmentTest;
 
@@ -85,6 +92,7 @@ private:
         FTransform PointFrame = FTransform::Identity;
         TMap<FName, FSCSeatAction> Actions;
         uint64 SeatId = 0; // persistent (SCGrants::SeatId)
+        FString PoseId;    // WP-F9 §4.1: the seat's full pose id (SCGrants::SeatPoseId)
         bool IsValid() const;
         FTransform Socket() const;
     };
@@ -93,6 +101,9 @@ private:
     void KeepPointOptions(int32 Best, FAccessOptions& Options) const;
     static FString AccessPromptKey(const FAccessOptions& Options);
     int32 Focus(const ASCFirstPersonCharacter& Character) const;
+    /** WP-F9 §4.1: the route's seat key: under the ship's registered handle (UC_SHIP_SEAT, (handle << 24) | its pose index)
+     *  when the ship is a registered incarnation that has the row, else the legacy seat id. */
+    FSCGrantKey KeyOf(const FRoute& Route) const;
     bool RequestClips(ASCFirstPersonCharacter& Character);
     void Begin(ASCFirstPersonCharacter& Character);
     void StartAction(EPhase NewPhase, FName State);
@@ -122,10 +133,18 @@ private:
     float ActionClock = 0.f;
     TBitArray<> GatewayIssued;
     TSharedPtr<TArray<FString>> GatewayErrors = MakeShared<TArray<FString>>();
+    /** The shared gateway doors as this seat's own open left or found them: the epoch of that state and its session. */
+    struct FGatewayOpen
+    {
+        uint64 Session = 0;
+        TOptional<uint64> Epoch;
+    };
+    TSharedPtr<TArray<FGatewayOpen>> GatewayOpens = MakeShared<TArray<FGatewayOpen>>();
     // WP-N5b: the seat claim / release outcome, written by the arbiter's callback (inside the call with the immediate
     // arbiter, at the world's latch with a shared one) and acted on in Tick.
     struct FPendingGrant
     {
+        FSCGrantKey Key; // the seat asked for: kept, never derived again (the ship's registration may change meanwhile)
         bool bDone = false, bGranted = false, bLost = false;
         FSCGrantOutcome Outcome;
     };
@@ -140,6 +159,8 @@ private:
      *  or still waiting (in flight, or a denied release while still seated, retried). */
     enum class EReleased : uint8 { Waiting, Walking, Teardown };
     EReleased ResolveRelease();
+    /** The registrar read now shows the seat no longer this actor's and the actor walking: taken as the release's end. */
+    bool AdoptWalkingBaseline();
     void ReleaseOnTeardown();
     void BeginLeave(ASCFirstPersonCharacter& Character);
     void TickLeave(ASCFirstPersonCharacter& Character);
