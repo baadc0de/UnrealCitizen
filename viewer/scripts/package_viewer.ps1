@@ -22,6 +22,7 @@ $Project = Join-Path $Root 'viewer\SCViewer.uproject'
 if ($Release) {
     if (-not $Version) { throw '-Release needs -Version (for example 0.1.0).' }
     $Config = 'Shipping'
+    $BuildYear = (Get-Date).Year
 }
 if (-not $Out) { $Out = Join-Path $Root "out\win64\viewer-$($Config.ToLower())" }
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
@@ -46,7 +47,8 @@ New-Item -ItemType Directory -Force $Stage | Out-Null
 $From = if (Test-Path (Join-Path $Out 'Windows\SCViewer.exe')) { Join-Path $Out 'Windows' } else { $Out }
 robocopy $From $Stage /E /NFL /NDL /NJH /NJS /XD cache Saved /XF *.pdb Manifest_*.txt | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
-Copy-Item (Join-Path $Root 'viewer\release\README.txt') (Join-Path $Stage 'README.txt')
+$Readme = Get-Content -Raw (Join-Path $Root 'viewer\release\README.txt')
+Set-Content -LiteralPath (Join-Path $Stage 'README.txt') -Value ($Readme.Replace('@BUILD_YEAR@', "$BuildYear")) -NoNewline -Encoding Ascii
 Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $Stage 'LICENSE.txt')
 $Zip = Join-Path $Root "out\release\SCViewer-$Version-win64.zip"
 if (Test-Path $Zip) { Remove-Item -Force $Zip }

@@ -177,8 +177,19 @@ void SSCViewerPicker::ShowAnimations(bool bOn)
 void SSCViewerPicker::Construct(const FArguments& Args)
 {
     LastPicker = StaticCastSharedRef<SSCViewerPicker>(AsShared());
+#if WITH_DEV_AUTOMATION_TESTS
+    static FAutoConsoleCommand AboutCommand(TEXT("sc.Menu.About"), TEXT("Toggle About in the open viewer menu"),
+        FConsoleCommandDelegate::CreateLambda([] {
+            if (const TSharedPtr<SSCViewerPicker> Picker = LastPicker.Pin()) Picker->bAboutOpen = !Picker->bAboutOpen;
+        }));
+#endif
     Subsystem = Args._Subsystem;
     FocusView = Args._FocusView;
+    const FText EngineNotice = SCViewerShell::EngineNotice();
+    const FText AboutText = FText::Format(LOCTEXT("AboutText", "{0}\n"
+        "Unreal® is a trademark or registered trademark of Epic Games, Inc. in the United States of America and elsewhere.\n"
+        "Unreal® Engine, Copyright 1998 - {1}, Epic Games, Inc. All rights reserved."),
+        EngineNotice, FText::FromString(FString(ANSI_TO_TCHAR(__DATE__)).Right(4)));
     TWeakObjectPtr<USCViewerSubsystem> Weak = Subsystem;
     // The picker itself keeps ticking (a collapsed widget does not: the start check, queued choices and the lists'
     // refresh run in Tick); its content shows while the menu is open.
@@ -281,6 +292,13 @@ void SSCViewerPicker::Construct(const FArguments& Args)
                 [Txt(TAttribute<FText>::CreateSP(this, &SSCViewerPicker::StatusText), Label(), OnScrim())]
                 + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
                 [
+                    SNew(SButton).Tag(TEXT("EngineNoticeAbout")).ButtonStyle(&FlatButton())
+                    .Visibility(EngineNotice.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible)
+                    .OnClicked_Lambda([this] { bAboutOpen = !bAboutOpen; return FReply::Handled(); })
+                    [Txt(LOCTEXT("About", "ABOUT"), Label(), Accent())]
+                ]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+                [
                     SNew(SButton).ButtonStyle(&FlatButton())
                     .Visibility_Lambda([this] { return Subsystem.IsValid() && Subsystem->GetVehicle() ? EVisibility::Visible : EVisibility::Collapsed; })
                     .OnClicked_Lambda([this] { ShowAnimations(true); return FReply::Handled(); })
@@ -299,6 +317,14 @@ void SSCViewerPicker::Construct(const FArguments& Args)
                     SNew(SButton).ButtonStyle(&FlatButton()).OnClicked_Lambda([this] { Close(); return FReply::Handled(); })
                     [Txt(LOCTEXT("Close", "F1  CLOSE"), Label(), Ink())]
                 ]
+            ]
+            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 0, 0, Gutter)
+            [
+                SNew(SBorder).BorderImage(White()).BorderBackgroundColor(Paper()).Padding(FMargin(12, 10))
+                .Visibility_Lambda([this, EngineNotice] {
+                    return bAboutOpen && !bPaintOnly && !EngineNotice.IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                })
+                [SNew(STextBlock).Tag(TEXT("EngineNoticeHelp")).Font(Body()).ColorAndOpacity(Ink()).AutoWrapText(true).Text(AboutText)]
             ]
             + SVerticalBox::Slot().FillHeight(1)
             [
@@ -613,6 +639,7 @@ void SSCViewerPicker::Tick(const FGeometry& Geometry, double CurrentTime, float 
     if (!bOpen && bWasOpen)
     {
         bPaintOnly = false;
+        bAboutOpen = false;
         bAnimationOpen = false;
         RestoreScreenMessages();
         if (FocusView) FocusView(); // however it closed (F1, Esc, the button, RPC /ui): keys go back to the view
