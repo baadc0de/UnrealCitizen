@@ -7,23 +7,25 @@
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
-#include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "HAL/FileManager.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialInstanceConstant.h"
-#include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "Materials/MaterialInterfaceEngineData.h"
 #include "MaterialDomain.h"
 #include "Misc/AutomationTest.h"
-#include "Misc/PackageName.h"
 #include "Misc/ScopeExit.h"
+#if WITH_EDITOR // for the test that saves a level
+#include "Engine/Level.h"
+#include "HAL/FileManager.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceConstantBuildData.h"
+#include "Materials/MaterialInterfaceEngineData.h"
+#include "Misc/PackageName.h"
 #include "UObject/LinkerLoad.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerFootstepSurfaces, "SCBridge.Audio.StepSurfaces",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -248,6 +250,7 @@ bool FSCPlayerLadderFootsteps::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+#if WITH_EDITOR // only the editor can give a material constant its parent and save it
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPreparedFootstepSurfaces, "SCBridge.Audio.PreparedStepSurfaces",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -305,4 +308,5 @@ bool FSCPreparedFootstepSurfaces::RunTest(const FString&)
     AddError(TEXT("floor component not found in the reloaded level"));
     return false;
 }
-#endif
+#endif // WITH_EDITOR
+#endif // WITH_DEV_AUTOMATION_TESTS
