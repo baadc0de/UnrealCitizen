@@ -174,9 +174,11 @@ function Invoke-Gates([string]$Out, [string[]]$Chosen) {
 }
 
 # Builds and editors, also what an earlier night has left running. Waits for them for an hour.
+# One that has ended but that Windows cannot clear away does not count (a cook of 2026-12-29 stayed in the list for hours).
 function Wait-ForQuiet {
     $until = (Get-Date).AddHours(1)
-    while ($busy = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(UnrealEditor.*|cargo|cargo-nextest|rustc|cl|link|ShaderCompileWorker|UnrealCitizen.*|SCViewer.*)\.exe$' -or $_.CommandLine -match 'UnrealBuildTool\.dll' } | ForEach-Object Name | Sort-Object -Unique)) {
+    while ($busy = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(UnrealEditor.*|cargo|cargo-nextest|rustc|cl|link|ShaderCompileWorker|UnrealCitizen.*|SCViewer.*)\.exe$' -or $_.CommandLine -match 'UnrealBuildTool\.dll' } |
+            Where-Object { -not (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).HasExited } | ForEach-Object Name | Sort-Object -Unique)) {
         if ((Get-Date) -gt $until) { throw "still running after an hour: $($busy -join ', ')" }
         Start-Sleep 20
     }
