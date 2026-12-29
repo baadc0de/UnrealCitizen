@@ -144,8 +144,8 @@ public:
         int32 Materials = 1;
     };
 
-    FTest(UWorld& InWorld, FString InTitle, UMaterialInterface* InMaterial, double InBudgetMs, int32 InWorkers, const FSCRuntimeMeshOptions& InOptions)
-        : World(&InWorld), Title(MoveTemp(InTitle)), Material(InMaterial), BudgetMs(InBudgetMs), Workers(InWorkers), Options(InOptions) {}
+    FTest(UWorld& InWorld, FString InTitle, UMaterialInterface* InMaterial, double InBudgetMs, int32 InWorkers, int32 InFramesBefore, const FSCRuntimeMeshOptions& InOptions)
+        : World(&InWorld), Title(MoveTemp(InTitle)), Material(InMaterial), BudgetMs(InBudgetMs), Workers(InWorkers), FramesBefore(InFramesBefore), Options(InOptions) {}
 
     void Start(TArray<FJob>&& InJobs)
     {
@@ -173,7 +173,7 @@ private:
         if (!bLaunched)
         {
             Before.Sample();
-            if (Before.Frame.Num() < 120) return true;
+            if (Before.Frame.Num() < FramesBefore) return true;
             Launch();
             return true;
         }
@@ -309,7 +309,7 @@ private:
     TStrongObjectPtr<UMaterialInterface> Material;
     TArray<TStrongObjectPtr<UMaterialInterface>> Tinted;
     double BudgetMs;
-    int32 Workers;
+    int32 Workers, FramesBefore;
     std::atomic<int32> NextJob = 0;
     FSCRuntimeMeshOptions Options;
     TArray<FJob> Jobs;
@@ -327,11 +327,10 @@ private:
     bool bLaunched = false;
 };
 
-// A sun, a sky and its light, for a level that has none.
+// A sun, a sky and its light, for a level that has none. `clear` leaves them.
 void AddSun(UWorld& World, float Lux)
 {
     auto* Actor = World.SpawnActor<AActor>();
-    Actor->Tags.Add(TestTag);
     const auto Add = [Actor](USceneComponent* Component) {
         Component->SetMobility(EComponentMobility::Movable);
         Actor->GetRootComponent() ? Component->SetupAttachment(Actor->GetRootComponent()) : (void)Actor->SetRootComponent(Component);
@@ -352,7 +351,7 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
 {
     const FString Line = FString::Join(Args, TEXT(" "));
     const FString Kind = Args.IsEmpty() ? FString() : Args[0];
-    int32 Count = Kind == TEXT("tiles") ? 500 : 1, Sections = 6, Workers = 1000;
+    int32 Count = Kind == TEXT("tiles") ? 500 : 1, Sections = 6, Workers = 1000, FramesBefore = 120;
     float BudgetMs = 2.0f, Lux = 2500.0f;
     FString MaterialPath = TintedMaterial;
     FSCRuntimeMeshOptions Options;
@@ -360,13 +359,14 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
     FParse::Value(*Line, TEXT("sections="), Sections);
     FParse::Value(*Line, TEXT("budget_ms="), BudgetMs);
     FParse::Value(*Line, TEXT("workers="), Workers);
+    FParse::Value(*Line, TEXT("before="), FramesBefore);
     FParse::Value(*Line, TEXT("lux="), Lux);
     FParse::Value(*Line, TEXT("fallback="), Options.FallbackPercent);
     FParse::Value(*Line, TEXT("field="), Options.DistanceFieldVoxels);
     FParse::Value(*Line, TEXT("material="), MaterialPath);
     if (!World || (Kind != TEXT("tile") && Kind != TEXT("tiles") && Kind != TEXT("ring") && Kind != TEXT("sun") && Kind != TEXT("clear")))
     {
-        UE_LOG(LogSCRuntimeMesh, Display, TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [lux=] [fallback=0..1] [field=0..126] [material=]"));
+        UE_LOG(LogSCRuntimeMesh, Display, TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] [field=0..126] [material=]"));
         return;
     }
     if (Kind == TEXT("clear"))
@@ -401,11 +401,11 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
             Jobs.Add({[X, Y] { return TerrainTile(X, Y); }, FTransform(FVector(X * TileCm, Y * TileCm, AboveTheLevel)), 1});
         }
     }
-    MakeShared<FTest>(*World, Kind, Material, BudgetMs, Workers, Options)->Start(MoveTemp(Jobs));
+    MakeShared<FTest>(*World, Kind, Material, BudgetMs, Workers, FramesBefore, Options)->Start(MoveTemp(Jobs));
 }
 
 FAutoConsoleCommandWithWorldAndArgs GRuntimeMeshTest(TEXT("sc.RuntimeMesh.Test"),
-    TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [lux=] [fallback=0..1] [field=0..126] [material=]: builds Nanite meshes in the running game and logs their cost (WP-U7)."),
+    TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] [field=0..126] [material=]: builds Nanite meshes in the running game and logs their cost (WP-U7)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunTest));
 } // namespace
 #endif
