@@ -801,8 +801,8 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             if (!*bReturned) *Inline = Result;
             for (const TFunction<void(const FString&)>& W : Done->Waiters) W(Result);
         }
-        // A failing session starts nothing: the orders behind are settled when it ends.
-        if (!O.bSessionFailing && Self->DoorQueue(Index, Serial)) Self->IssueDoorGrant(Index);
+        // On a failing session the registrar does not read any more: the orders behind are refused, nothing is written.
+        if (Self->DoorQueue(Index, Serial)) Self->IssueDoorGrant(Index);
     };
     // A write made from an observed snapshot is fenced on that snapshot's epoch (WP-F9 §5): a competing write since makes
     // it fail its fence, and the door stays as that write left it.
@@ -814,12 +814,6 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         if (!O.IsDecided())
         {
             Finish(O.UndecidedReason(), O); // review r10 (I4): never told as another actor's write
-            return;
-        }
-        if (O.bSessionFailing)
-        {
-            // The order is answered by its decision; the door does not move for it and nothing follows it.
-            Finish(O.bGranted ? FString() : FString(O.bSuperseded ? TEXT("Door order superseded") : TEXT("Door in use")), O);
             return;
         }
         if (!O.bGranted)

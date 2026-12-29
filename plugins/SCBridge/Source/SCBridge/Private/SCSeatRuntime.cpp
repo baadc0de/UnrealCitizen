@@ -373,13 +373,13 @@ bool FSCSeatRuntime::ConsumeClaim(ASCFirstPersonCharacter& Character)
     const FRoute& Route = Routes[Active];
     const FSCGrantOutcome& O = SeatGrant->Outcome;
     const FSCGrantKey Key = SeatGrant->Key;
-    if (!O.IsDecided() || O.bSessionFailing)
+    if (!O.IsDecided())
     {
-        // I4: nobody decided (or on a failing session): no denial, and no holder is known.
+        // I4: nobody decided: no denial, and no holder is known.
         ++GrantInfo.Refusals;
         GrantInfo.Denied = O.UndecidedReason();
-        UE_LOG(LogSCSeat, Display, TEXT("SEAT_REFUSED route=%s %s=%016llx: %s (unknown=%d admission=%u local=%d failing=%d)"), *Route.Entrance.Name,
-               SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, *GrantInfo.Denied, O.bUnknown, O.AdmissionCode, O.bRefusedLocally, O.bSessionFailing);
+        UE_LOG(LogSCSeat, Display, TEXT("SEAT_REFUSED route=%s %s=%016llx: %s (unknown=%d admission=%u local=%d)"), *Route.Entrance.Name,
+               SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, *GrantInfo.Denied, O.bUnknown, O.AdmissionCode, O.bRefusedLocally);
         Stop(Character); // (with the claim's key: whatever this actor still holds of the seat goes back)
         return true;
     }
