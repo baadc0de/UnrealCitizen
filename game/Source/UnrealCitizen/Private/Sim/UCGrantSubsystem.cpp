@@ -905,16 +905,7 @@ void UUCGrantSubsystem::WatchDoors(UWorld& World)
         // State-driven: every written door presents the registrar's latest value whenever the door shows anything else (a
         // pose reset, a refused presentation, a presentation-only event such as a following lift's arrival playing the
         // hatch), not only once per epoch. While this client's own order for the door waits, its outcome does that.
-        for (int32 I = 0; I < V->Doors.Num(); ++I)
-        {
-            const uint64 Id = SCGrants::DoorId(*V, I, Ship);
-            if (!Id || V->IsDoorGrantPending(I)) continue;
-            UcGrantView View;
-            bool bOpen = false, bLocked = false;
-            if (ReadView(UC_DOOR, Id, 0, View) != UC_OK || View.epoch == 0 || View.holder != 0 || !SCGrants::DecodeDoor(View.value, bOpen, bLocked)) continue;
-            if (V->IsDoorStateKnown(I) && V->IsDoorOpen(I) == bOpen && V->IsDoorLocked(I) == bLocked) continue;
-            if (V->ApplyGrantedDoorState(I, bOpen, bLocked)) ++Count.RemoteDoors;
-        }
+        Count.RemoteDoors += V->PresentGrantedDoors(Ship);
         // Lifts: another actor's authoritative lift state (its target, queued stops and stop) is reconciled locally; the
         // vehicle acknowledges a revision only once it applied it, and recovers a follower that diverged (ReconcileLift).
         for (int32 L = 0; L < V->Lifts.Num(); ++L)

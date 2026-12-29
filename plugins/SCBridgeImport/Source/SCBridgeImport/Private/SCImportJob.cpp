@@ -2254,6 +2254,9 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     // In the converted UE basis (Cry Y, X, Z), this rotation also preserves the texture's handedness.
     const FMatrix ProjectorAxes(FPlane(0, 0, -1, 0), FPlane(-1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
     int32 ProjectorOrder = 0, ProjectorCount = 0, ProjectorPassCount = 0;
+    // Rigs by interior (SourceIndex) and entity id, for the loading platforms: their managers name doors of other interiors.
+    const bool bLoadingPlatforms = Manifest.Interiors.ContainsByPredicate([](const FSCInterior& I) { return !I.LoadingPlatforms.IsEmpty(); });
+    TMap<TPair<int32, FString>, USCRigComponent*> PlacedRigs;
     TArray<UDecalComponent*> GlossProjectors;
     for (int32 InteriorIndex = 0; InteriorIndex < Manifest.Interiors.Num(); ++InteriorIndex)
     {
@@ -2426,6 +2429,9 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             for (const auto& [Id, Placed] : ById) Parts.Add(Id, {Placed.Anchor, Placed.Rig});
             SCVehicleLifts::BuildInteriorLifts(V, InteriorIndex, Interior, Container, bHelper, Parts);
         }
+        if (bLoadingPlatforms)
+            for (const auto& [Id, Placed] : ById)
+                if (Placed.Rig) PlacedRigs.Add({Interior.SourceIndex, Id}, Placed.Rig);
         // C2 fixes: the interior's light groups (what each receives; its lights carry its id).
         for (const FSCInteriorEntity& Entity : Interior.Entities)
             if (Entity.Kind == TEXT("light_group"))
@@ -2473,6 +2479,32 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         if (V->LightAreas.Num() > AreasBefore && V->LightAreas.Last().LargestRoomFloor(RoomFloor))
             V->AddSpawnPoint(TEXT("Interior"), Interior.Container.EntityName, FTransform(RoomFloor));
     }
+    // WP-P5-3: the loading platforms, whose doors and lights are in other interiors than their managers.
+    for (const FSCInterior& Interior : Manifest.Interiors)
+        for (const FSCLoadingPlatformRecord& R : Interior.LoadingPlatforms)
+        {
+            auto Rig = [&](const FSCLoadingPlatformRecord::FTarget& T) { return T.IsSet() ? PlacedRigs.FindRef({T.Interior, T.EntityId}) : nullptr; };
+            FSCLoadingPlatform P;
+            P.EntityId = R.EntityId;
+            P.Platform = Rig(R.Platform);
+            P.LoadingGate = Rig(R.LoadingGate);
+            P.FrontGate = Rig(R.FrontGate);
+            P.LightGroup = V->LightGroups.IndexOfByPredicate([&](const FSCLightGroup& G) {
+                return R.LightGroup.IsSet() && G.EntityId == R.LightGroup.EntityId && Manifest.Interiors.IsValidIndex(G.Interior) &&
+                       Manifest.Interiors[G.Interior].SourceIndex == R.LightGroup.Interior;
+            });
+            P.IdleClosedLight = R.IdleClosedLight;
+            P.InTransitLight = R.InTransitLight;
+            P.IdleOpenLight = R.IdleOpenLight;
+            // With a door missing the order would run through an open shaft or a closed gate: its doors stay single doors.
+            const bool bWhole = P.Platform && !P.LoadingGate == !R.LoadingGate.IsSet() && !P.FrontGate == !R.FrontGate.IsSet() &&
+                                !R.Unresolved.ContainsByPredicate([](const FString& U) { return !U.StartsWith(TEXT("light_group")); });
+            UE_LOG(LogSCImport, Display, TEXT("LOADING_PLATFORM manager=%s class=%s platform=%s loading_gate=%s front_gate=%s light_group=%d in_transit=%s whole=%d"),
+                   *R.EntityId, *R.EntityClass, P.Platform ? *P.Platform->OwnerEntity : TEXT("-"), P.LoadingGate ? *P.LoadingGate->OwnerEntity : TEXT("-"),
+                   P.FrontGate ? *P.FrontGate->OwnerEntity : TEXT("-"), P.LightGroup, *P.InTransitLight, bWhole);
+            if (bWhole) V->LoadingPlatforms.Add(MoveTemp(P));
+            else Warn(Manifest.ScenePath, FString::Printf(TEXT("loading platform %s: a door of it is missing; its doors move one by one"), *R.EntityId));
+        }
     // Inventory waypoints stand on the container's floor centre: the container entity sits at the centre of its lattice
     // floor, grid_pos_offset adds to it (USCCargoGridComponent::LatticeToWorld).
     for (int32 WaypointIndex = 0; WaypointIndex < WaypointCandidates.Num(); ++WaypointIndex)

@@ -159,15 +159,17 @@ SCBRIDGE_API uint64 ShipId(const ASCVehicle& Ship);
 SCBRIDGE_API uint64 SeatId(uint64 Ship, const FString& SeatPortKey);
 /** A door by its rig's port path (else its owner entity), fragment and joint on its ship; where several rigs share those,
  *  also the rig's order among them in the ship's doors. ShipIdHint: the ship's id when the caller has it (0:
- *  SCGrants::ShipId). */
+ *  SCGrants::ShipId). A loading platform is one door here, its platform's: its gates have that door's id. */
 SCBRIDGE_API uint64 DoorId(const ASCVehicle& Ship, int32 Door, uint64 ShipIdHint = 0);
 /** A lift carriage by its entity id on its ship. */
 SCBRIDGE_API uint64 LiftId(const ASCVehicle& Ship, int32 Lift, uint64 ShipIdHint = 0);
 SCBRIDGE_API uint64 PadId(const FString& Environment, const FString& Bay);
 /** A fleet ship's Garage retrieval grant: its owner and entity. */
 SCBRIDGE_API uint64 FleetId(FName Owner, const FString& Entity);
-/** A door's granted state as a lease value (never zero once written) and back. */
+/** A door's granted state as a lease value (never zero once written) and back. A loading platform that nobody ordered up or
+ *  down yet is neither open nor closed (it can load raised with its front gate shut): a lock written then is a DoorRestValue. */
 inline int64 DoorValue(bool bOpen, bool bLocked) { return 1 + (bOpen ? 1 : 0) + (bLocked ? 2 : 0); }
+inline int64 DoorRestValue(bool bLocked) { return bLocked ? 6 : 5; }
 inline bool DecodeDoor(int64 Value, bool& bOpen, bool& bLocked)
 {
     if (Value < 1 || Value > 4) return false;

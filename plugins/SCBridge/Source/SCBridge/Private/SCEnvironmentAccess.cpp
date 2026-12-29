@@ -150,11 +150,12 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
         const TArray<FTransform> CurrentSpace = ComponentSpace(Ref, Current); // where the parts are now, before an open door is closed below
         // A door already open (its pad, a sensor) clears the corridors only while it stays open: it is scored from its closed
         // pose (a single-procedural door's transition start, an open/close door's close fragment end), so the request depends
-        // on it as on a door it opens, and the hold reads Closed once it is closed again.
+        // on it as on a door it opens, and the hold reads Closed once it is closed again. So is one on its way closed, or a
+        // loading platform's that waits to go: it still stands open, and only an order turns it round.
         for (int32 D = 0; D < Vehicle->Doors.Num(); ++D)
         {
             const FSCDoorInteraction& Door = Vehicle->Doors[D];
-            if (Door.Rig != Rig || !Vehicle->IsDoorOpen(D)) continue;
+            if (Door.Rig != Rig || !(Vehicle->IsDoorOpen(D) || Vehicle->IsDoorPlaying(D, /*bOnceOnly=*/true))) continue;
             const FName Tag = Door.bReverseClose ? Door.OpenTag : Door.CloseTag;
             const int32 Closing = Clips.IndexOfByPredicate([&](const FSCImportedClip& C) {
                 return C.BindingFor(Rig) &&
@@ -232,7 +233,7 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
         {
             if (Door == INDEX_NONE) continue;
             if (!R.Requester.IsNone() && (Vehicle->IsDoorLocked(Door) ||
-                (Vehicle->ShipDoors.IsValidIndex(Door) && Vehicle->ShipDoors[Door].bCargoRelock)))
+                (Vehicle->ShipDoors.IsValidIndex(Vehicle->OrderedDoor(Door)) && Vehicle->ShipDoors[Vehicle->OrderedDoor(Door)].bCargoRelock)))
             {
                 const auto* Link = USCShipLinkSubsystem::Get(Vehicle);
                 if (!Link || Link->RoleOf(R.Requester, Vehicle) != ESCShipRole::Owner)
