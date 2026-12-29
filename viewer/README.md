@@ -272,7 +272,9 @@ rendering test; WP-U3 must validate our soft-skinned import before enabling it b
 ## Packaged viewer (the public download)
 
 `viewer/scripts/package_viewer.ps1 -Release` makes a Windows Shipping build of the SCViewer game target. The viewer
-builds meshes at run time. Once WP-U7 lands, the package can include the mesh builder for runtime Nanite.
+builds meshes at run time, without Nanite, mesh distance fields or Lumen cards (`SCMeshBuild`:
+`disabled:non_editor_host`); the editor host (`SCViewerEditor -game`) has all three. Once WP-U7 lands, the package can
+include the mesh builder for run-time Nanite.
 
 SC Viewer runs on an independently maintained fork of Unreal Engine. It is not an official Epic Games release.
 
