@@ -25,7 +25,7 @@ first commit. Unreal builds queue: C, E, G, F. Codex Sol suits A, B, E, H; Claud
 - **F Leaf cutter,** after E: new `SCLeafOutline.*`; `SCMeshImporter.*`, `SCImportJob.cpp`, `SCMeshBuild.cpp`.
 - **G Masters,** after C: `create_materials.py`, `SCMaterialBuilder.*`, `SCMaterialDescribe.cpp`, the masters; the
   ground's material in `SCPrepareValley.*`.
-- **H1 Load test tool,** after C, E: new `ValleyLoad/` in the game module, `game/scripts/rpc/valley-load.ps1`.
+- **H1 Load test tool,** after C: new `ValleyLoad/` in the game module, `game/scripts/rpc/valley-load.ps1`.
 - **H2 Measurement,** after D, F, G, H1: a record in `viewer/verification/`.
 - **I Mesh Terrain trial,** after A, C; merged only if it passes.
 
@@ -184,8 +184,13 @@ key, kit, pack, writer. `RecordFormat` stays.
 ### S6 Load test routes: H1
 
 Gate `uc.Valley.Enable`. `/valley/load` `{plants}`, `/valley/run` `{leg,variant}`, `/valley/stop`, `/valley/status`.
-Output: the walk spike's frames CSV and `result.json`:
-`{p50,p95,p99,max,video_memory,late_tiles,warnings,area,components,primitives,blocking,other_plants,cover,rocks}`.
+Launch the prepared map with `valley-load.ps1 -Map <level> -ValleyDir <generated files>`. Its load request passes the
+files as `dir`, which defaults to `out/valley/<scenario>` when the game was started with `-Scenario`. Use the
+corresponding prepared map for the foliage-off and masked asset variants.
+Each measured leg writes the walk spike's `frames.csv` and `result.json` with frame percentiles in ms, sampled peak local video
+memory in bytes, core area in m², component and rendered instance counts, actual placement counts, warnings and late
+tiles. Each flight tile records game-thread build time and time from request to first renderer visibility, both in ms.
+Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
 
 ## Load test
 
@@ -200,7 +205,7 @@ Output: the walk spike's frames CSV and `result.json`:
   plants and `Organic` by relative error 1, not 100 %; cut leaves, `r.MegaLights.HardwareRayTracing.EvaluateMaterialMode`
   0 (masked, 1); `WorldPositionOffsetDisableDistance` 100 m, before voxels start (50, 200, no wind);
   `r.RayTracing.Nanite.Mode` 0 (2); `r.RayTracing.Culling.Radius` 30000 (60000); `r.Nanite.Streaming.StreamingPoolSize`
-  1024 (512, 2048); Lumen, sun, upscaler as today (World Cache off; moving sun, shadows High; TSR).
+  1024 (512, 2048); Lumen World Cache on, sun moving every frame (sun at rest), shadows and upscaler as today (High; TSR).
 - **Pass** (H2, base): p95 at most 16.7 ms on every leg, no overflow warning, every tile drawn within 1 s of its request;
   a hangar and a ship look as before the switch.
 
