@@ -73,6 +73,10 @@ pub(crate) struct Host<M: FlightModel = Reference> {
     /// Per ship id, the registrar's FlightControl epoch read at the tick its last incarnation was destroyed: a later
     /// incarnation adopts only newer transitions, never the lease its predecessor held (bound sessions).
     pub pilot_floor: BTreeMap<u64, u64>,
+    /// WP-F9 §4.2: a strict session's registered incarnations, `(ship, generation) → handle`, live handles only.
+    pub handles: BTreeMap<(u64, u64), u64>,
+    /// WP-F9 §5: caller commands admitted (`UC_ACCEPTED`) in this session, counted at admission.
+    pub admitted: u64,
 }
 
 fn word(lo: u32, hi: u32) -> u64 {
@@ -298,6 +302,8 @@ impl<M: FlightModel> Host<M> {
             history: VecDeque::new(),
             system: 0,
             pilot_floor: BTreeMap::new(),
+            handles: BTreeMap::new(),
+            admitted: 0,
         }
     }
     pub fn latest(&self) -> &Arc<Publication> {
@@ -339,6 +345,7 @@ impl<M: FlightModel> Host<M> {
             lane.seq = command.header.source_seq;
             lane.request = command.header.request_id;
             self.pending.push(command);
+            self.admitted += 1;
         }
         UcAdmission {
             entity: command.header.entity,
@@ -351,9 +358,13 @@ impl<M: FlightModel> Host<M> {
     }
     /// Queue a registrar pilot transition for the next tick (WP-F4 §3 "Trusted input"): `(actor or zero, epoch)` for
     /// ship `entity`'s incarnation `generation`, after every command admitted so far. One per ship: a newer one
-    /// replaces a queued older one and takes its own place in the order.
-    pub fn submit_pilot(&mut self, entity: u64, generation: u64, actor: u64, epoch: u64) {
-        if let Some(i) = self.pending.iter().position(|c| is_system(c) && c.header.entity == entity) {
+    /// replaces a queued older one and takes its own place in the order. WP-F9 §4.2: a strict session coalesces by
+    /// `(ship, generation)` (`by_generation`), so an older generation's queued transition stays and executes `STALE`.
+    pub fn submit_pilot(&mut self, entity: u64, generation: u64, actor: u64, epoch: u64, by_generation: bool) {
+        if let Some(i) = self.pending.iter().position(|c| {
+            is_system(c) && c.header.entity == entity && (!by_generation || c.header.generation == generation)
+        }) {
+
             if self.pending[i].payload.words()[1] >= epoch {
                 return;
             }

@@ -73,6 +73,15 @@ fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anyt
             let pack = toy::route_encoded();
             let corpus = UcCorpusCommand { admit_after: 3, command: create(3, 1, 4) };
             let grant = UcGrantCommand { request_id: 1, operation: UC_CLAIM, kind: UC_SEAT, resource: 17, ..Default::default() };
+            // WP-F9 §7: the seven slots, each with sentinel outputs.
+            let live = UcConfig { mode: UC_LIVE, registrar: token, actor: 5, ..config };
+            let row = UcShipResource { kind: UC_SHIP_SEAT, index: 1, pilot: 1, ..Default::default() };
+            let mut handle = 77u64;
+            let (mut commands, mut grants) = (77u64, 77u64);
+            let mut count = 77u32;
+            let mut item = UcContentItem { index: 77, ..Default::default() };
+            let mut id_bytes = [77u8; 8];
+            let mut id_required = 77u32;
             let calls: Vec<(&str, u32)> = vec![
                 ("uc_create", uc_create(&config, &mut out_session)),
                 ("uc_create_with_pack", uc_create_with_pack(&config, pack.as_ptr(), pack.len() as u32, &mut out_session)),
@@ -91,6 +100,16 @@ fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anyt
                 ("uc_registrar_seats", uc_registrar_seats(token, &seat, 1)),
                 ("uc_grant_submit", uc_grant_submit(s, &grant, &mut grant_admission)),
                 ("uc_grant_read", uc_grant_read(s, UC_SEAT, 17, 1, 0, &mut view)),
+                (
+                    "uc_create_strict_with_pack",
+                    uc_create_strict_with_pack(&live, pack.as_ptr(), pack.len() as u32, &mut out_session),
+                ),
+                ("uc_registrar_register", uc_registrar_register(s, 1, 1, &row, 1, &mut handle)),
+                ("uc_registrar_retire", uc_registrar_retire(s, 1, 1)),
+                ("uc_admitted_counts", uc_admitted_counts(s, &mut commands, &mut grants)),
+                ("uc_content_count", uc_content_count(s, UC_CONTENT_VEHICLE, &mut count)),
+                ("uc_content_item", uc_content_item(s, UC_CONTENT_VEHICLE, 0, &mut item)),
+                ("uc_content_id", uc_content_id(s, UC_CONTENT_VEHICLE, 0, id_bytes.as_mut_ptr(), 8, &mut id_required)),
                 ("uc_stop", uc_stop(s)),
                 ("uc_registrar_destroy", uc_registrar_destroy(token)),
                 ("uc_destroy", uc_destroy(s)),
@@ -102,9 +121,12 @@ fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anyt
                 "no output written"
             );
             assert_eq!((receipt.tick, out_token, grant_admission.code, view.tick), (77, 77, 77, 77), "no output written");
+            assert_eq!((handle, commands, grants, count, item.index, id_required), (77, 77, 77, 77, 77, 77), "no output written");
+            assert_eq!(id_bytes, [77; 8], "no output written");
             calls
         };
-        assert_eq!(refused.len(), 20, "every export of ucsim.h but uc_get_api");
+        assert_eq!(refused.len(), 27, "every export of ucsim.h but uc_get_api");
+
         for (what, code) in &refused {
             assert_eq!(*code, UC_BAD_FP_MODE, "{what}");
         }
@@ -172,7 +194,7 @@ fn debug_builds_assert_the_live_workers_mode_at_start() {
         let config = UcConfig { mode: UC_LIVE, ..route_config() };
         let s = {
             let _fake = fake::Scope::new(FTZ_DAZ);
-            Box::into_raw(create_session(config, None).ok().expect("a live session"))
+            Box::into_raw(create_session(config, None, false).ok().expect("a live session"))
         };
         let until = Instant::now() + Duration::from_secs(5);
         let st = loop {

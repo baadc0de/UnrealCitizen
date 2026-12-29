@@ -165,6 +165,14 @@ fn run() -> Result<(), String> {
                 println!("{name} {tick} {state} {receipts}");
             }
         }
+        // WP-F9 §9: the incarnation cases on the privately stepped strict fixture, compared across targets.
+        for (name, rows) in uc_conformance::incarnation::verify()? {
+            count += 1;
+            total += rows.len();
+            for (tick, state, receipts) in rows {
+                println!("{name} {tick} {state} {receipts}");
+            }
+        }
     }
     println!("PASS {count} cases {total} ticks");
     Ok(())
