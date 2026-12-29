@@ -1,0 +1,16 @@
+{
+  "materials": [
+    {
+      "name": "rock",
+      "index": 0,
+      "original_index": 0,
+      "shader": "Illum",
+      "diffuse": [
+        0.43,
+        0.36,
+        0.31,
+        1
+      ]
+    }
+  ]
+}
