@@ -48,9 +48,10 @@ SCBRIDGE_API FSCAccessResult Open(ASCVehicle* Vehicle, FName Key, const FTransfo
  *  not played). Key "grid:<GridId>". */
 SCBRIDGE_API FSCAccessResult OpenGrid(const USCCargoGridComponent* Grid, FName Requester = NAME_None);
 SCBRIDGE_API FName GridKey(const USCCargoGridComponent* Grid);
-/** Why a door that Grid's last request ordered was refused, once ("": none): a shared door is decided after OpenGrid returned.
- *  Whoever does not ask (the environment's own access, a pose reset, the console) sees the door stay shut. */
-SCBRIDGE_API FString TakeRefusal(const USCCargoGridComponent* Grid);
+/** Where Grid's last request tells why a door that it ordered was refused after OpenGrid returned ("": not): a shared door is
+ *  decided later. Kept by whoever waits for that request; another request has its own. Whoever keeps none (a press, the
+ *  environment's own access, a pose reset, the console) sees the door stay shut. */
+SCBRIDGE_API TSharedPtr<const FString> LateRefusal(const USCCargoGridComponent* Grid);
 /** Forget a request (poses stay as they are; nothing closes). */
 SCBRIDGE_API void Release(ASCVehicle* Vehicle, FName Key);
 /** Re-run every registered request of Vehicle (after its pose was reset); returns the rigs moved. */

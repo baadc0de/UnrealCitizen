@@ -27,7 +27,7 @@ struct FRequest
     double Reach = 0, Tolerance = 0, Band = 0;
     FName Requester;
     double MinGain = 1e-3; // m3: the least corridor volume a pose must clear to be played (one lattice cell for grids)
-    /** Why a door it ordered was refused; a shared one is decided after the request returned (TakeRefusal). */
+    /** Why a door it ordered was refused; a shared one is decided after the request returned (LateRefusal). */
     TSharedRef<FString> Refused = MakeShared<FString>();
 };
 TMap<TWeakObjectPtr<ASCVehicle>, TMap<FName, FRequest>>& Requests()
@@ -316,13 +316,11 @@ FSCAccessResult FSCEnvironmentAccess::OpenGrid(const USCCargoGridComponent* Grid
                 Grid->Record.Container.GridCellSize * 100.0, L.CellM.Z * 100.0, L.CellM.X * L.CellM.Y * L.CellM.Z, Requester);
 }
 
-FString FSCEnvironmentAccess::TakeRefusal(const USCCargoGridComponent* Grid)
+TSharedPtr<const FString> FSCEnvironmentAccess::LateRefusal(const USCCargoGridComponent* Grid)
 {
     const TMap<FName, FRequest>* Map = Grid ? Requests().Find(Grid->OwnerVehicle) : nullptr;
     const FRequest* R = Map ? Map->Find(GridKey(Grid)) : nullptr;
-    FString Why;
-    if (R) Swap(Why, *R->Refused);
-    return Why;
+    return R ? TSharedPtr<const FString>(R->Refused) : nullptr;
 }
 
 void FSCEnvironmentAccess::Release(ASCVehicle* Vehicle, FName Key)

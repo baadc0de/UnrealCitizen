@@ -1555,7 +1555,7 @@ bool FSCDoorAccessOwnClipTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorAccessLateRefusalTest, "SCBridge.Doors.AccessLateRefusal", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCDoorAccessLateRefusalTest::RunTest(const FString&)
 {
-    // A shared access door is decided after the request returned: its refusal is kept for whoever asked, once.
+    // A shared access door is decided after the request returned: its refusal is that request's.
     int32 Door = INDEX_NONE;
     FRegistrarWorld W(false);
     ASCVehicle* V = W.Ship(Door);
@@ -1577,14 +1577,16 @@ bool FSCDoorAccessLateRefusalTest::RunTest(const FString&)
     W.Registrar.bHold = true;
     const FSCAccessResult Asked = FSCEnvironmentAccess::OpenGrid(Grid);
     if (!TestTrue(TEXT("the door is ordered"), Asked.Refusal.IsEmpty() && Asked.Moves.Num() == 1 && W.Registrar.Waiting.Num() == 1)) return false;
-    TestEqual(TEXT("nothing decided, nothing refused"), FSCEnvironmentAccess::TakeRefusal(Grid), FString());
+    const TSharedPtr<const FString> First = FSCEnvironmentAccess::LateRefusal(Grid);
+    TestTrue(TEXT("nothing decided, nothing refused"), First && First->IsEmpty());
     State.Epoch = 2; // somebody else was first
     W.Registrar.Decide();
-    TestEqual(TEXT("refused later, with its reason"), FSCEnvironmentAccess::TakeRefusal(Grid), FString(TEXT("Door in use")));
-    TestEqual(TEXT("once"), FSCEnvironmentAccess::TakeRefusal(Grid), FString());
+    TestEqual(TEXT("refused later, with its reason"), First ? *First : FString(), FString(TEXT("Door in use")));
     W.Registrar.bHold = false;
     FSCEnvironmentAccess::OpenGrid(Grid);
-    TestTrue(TEXT("the next one opens the door"), V->IsDoorOpen(Door) && FSCEnvironmentAccess::TakeRefusal(Grid).IsEmpty());
+    const TSharedPtr<const FString> Next = FSCEnvironmentAccess::LateRefusal(Grid);
+    TestTrue(TEXT("the next one opens the door"), V->IsDoorOpen(Door) && Next && Next->IsEmpty());
+    TestTrue(TEXT("and leaves the first one its answer"), First && *First == TEXT("Door in use"));
     FSCEnvironmentAccess::Release(V, FSCEnvironmentAccess::GridKey(Grid));
     return !HasAnyErrors();
 }

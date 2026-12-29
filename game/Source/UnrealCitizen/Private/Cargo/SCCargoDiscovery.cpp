@@ -271,14 +271,6 @@ bool USCCargoSubsystem::RequestAccess(USCCargoGridComponent* Grid, bool bOpen, d
     // A grid of the access rule is opened on request: whatever poses clear its corridors (a ship's doors through their own
     // interaction, FSCEnvironmentAccess), again whenever a door it opened was closed since (UpdateAccess). It does not close
     // (the rule has no closing pose); a mechanism of its own (Movers) is driven below either way.
-    // A door of the last request was refused after that request returned (a shared door is decided later): told now, once, and
-    // the next request orders it again.
-    if (const FString Late = bOpen ? FSCEnvironmentAccess::TakeRefusal(Grid) : FString(); !Late.IsEmpty())
-    {
-        Grid->bAccessOpened = false;
-        if (OutRefusal) *OutRefusal = Late;
-        return false;
-    }
     if (Grid->Kind == ESCCargoGridKind::Vehicle && Requester.IsNone()) Requester = State->Player;
     ASCVehicle* Vehicle = Grid->OwnerVehicle.Get();
     const auto* ShipLink = USCShipLinkSubsystem::Get(this);
@@ -391,7 +383,6 @@ bool USCCargoSubsystem::RequestGridAccess(int32 GridId, bool bOpen, FText& OutEr
     if (Grid->bAccessRule && bOpen)
     {
         // The way in is opened (a ship's hold: its doors), with the grid's own mechanism if it has one.
-        FSCEnvironmentAccess::TakeRefusal(Grid); // an earlier request's
         FString Refusal;
         RequestAccess(Grid, true, GetWorld()->GetTimeSeconds(), NAME_None, &Refusal);
         OutError = FText::FromString(Refusal);
