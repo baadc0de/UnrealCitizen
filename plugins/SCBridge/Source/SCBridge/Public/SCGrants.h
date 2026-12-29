@@ -61,8 +61,6 @@ struct FSCGrantOutcome
     /** Review r10 #7: the submission was rejected before admission (the code the registrar's submit returned, or its
      *  admission's): nothing was decided, there is no registrar terminal. */
     uint32 AdmissionCode = 0;
-    /** The decision stands, but its session is failing: nothing new starts on it (no motion, no follow-up, no seat). */
-    bool bSessionFailing = false;
     /** The registrar decided this request. Otherwise (none will come, rejected before admission, refused here) nothing in the
      *  outcome is its word: no holder, no pose, no denial. */
     bool IsDecided() const { return !bUnknown && !AdmissionCode && !bRefusedLocally; }

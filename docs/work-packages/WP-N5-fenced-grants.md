@@ -131,8 +131,8 @@ An outcome is `bGranted` only when it is granted and still current when it is re
   rejected before admission (`AdmissionCode`) or refused by this instance (`bRefusedLocally`) was not decided either:
   `IsDecided()` is false for all three, and nothing else in the outcome (holder, pose) is then the registrar's word. A
   door order and a lift input are told so, and a seat claim counts as a refusal, never as a denial.
-- **Failing session.** `bSessionFailing`: the decision stands, and nothing new starts on it: no motion, no follow-up
-  order, no seat taken.
+  An answer of a failing session is one of these (`bUnknown`), also when the registrar had decided: no motion, no
+  follow-up order, no seat taken.
 
 `SCGrants::For(world context)` returns:
 - the application's arbiter for that world;
@@ -184,7 +184,8 @@ applies.
   - Closing the session hands every undecided request's caller `bUnknown`.
 - **Terminal session errors.** `UC_PANIC`, `UC_POISONED`, `UC_STOPPED`, `UC_INCOMPATIBLE` and `UC_UNSUPPORTED`, from
   any read or submit, are handled once, centrally (`FailSession`).
-  - Decisions already read in that latch are delivered as decided.
+  - A decision already read in that latch is delivered once, without authority: `bUnknown`, with the receipt of what the
+    registrar decided. Nobody moves a door, takes a seat or starts a follow-up on it.
   - The session closes, and every queued, in-flight or deferred caller is answered once with `bUnknown`. An ordinary
     close does the same.
   - The instance fails closed (the denying arbiter), and then every held grant's loss handler runs (a seated pilot
@@ -365,6 +366,14 @@ at expiry, as N5a specifies. A grant read after it expired is superseded and nev
 
 ### Amendments from WP-F9 PR 1
 
+- **The registrar belongs to the process** (§2.1): created once on first need (`UCSim::ProcessRegistrar`), destroyed only
+  at module shutdown; request ids per actor live as long as it does. No game instance destroys it.
+- **One session per game instance** (§2.2): the instance's `UUCSimSubsystem` session, bound to the registrar for its
+  actor; `UUCGrantSubsystem` submits and reads grants through it and opens none of its own. `-UCNoGrants`: one unbound
+  session, every grant the immediate arbiter's. A grant session failure (N5b's `FailSession`) closes the one session.
+  Before a session closes (a restart, a bundle's start or end, the end of the game instance) the arbiter releases what its actor
+  holds through it and waits for the registrar's decision (at most 0.5 s): the seat is free at once. The leases of a session
+  that failed run out, as N5a specifies.
 - **Strict attachments** (§4.3): opened only by `uc_create_strict_with_pack` (a scenario's bundle; a bound
   `uc_create_with_pack` stays legacy). A strict actor may not use `UC_SEAT`, `UC_LIFT` or `UC_POSE` (`UC_INVALID` at
   admission); its ship resources are `UC_SHIP_SEAT` 9, `UC_SHIP_DOOR` 10, `UC_SHIP_LIFT` 11 under handles
@@ -372,6 +381,16 @@ at expiry, as N5a specifies. A grant read after it expired is superseded and nev
   attach first releases the actor's own legacy seats and lifts. `uc_registrar_retire` and detach release and remove
   everything under a handle; an exact retry keeps its original admission and terminal, a fresh request on a retired
   handle is denied, each view with the actor's current pose. `uc_stop` and `uc_destroy` return `UC_POISONED` for a poisoned registrar.
+- **No presentation write-back** for strict attachments (§5): the door correction write is legacy only (a strict door
+  that does not take its target reports `DOOR_PRESENTATION_FAILED` and re-presents the registrar's value), toggles take
+  their target from the registrar snapshot, lift playback consequences are presentation only, `PublishHeldLifts` and
+  `ReleaseIdleLifts` are legacy only, the environment-access lock bit is the snapshot's, the pose producer is off.
+- **Per-resource arbiter** (`SCGrants::For(Ship, Kind)`): in a bundle world an environment's lift is local and its door
+  shared; Unreal-placed ships are local (§3.7, until F9 PR 2); pads and Garage records shared.
+- **The admission audit** (§5): the arbiter keeps a set of request ids filled on the first `UC_ACCEPTED` return (before
+  acknowledgement handling); its size equals the registrar's first-admission count (`uc_admitted_counts`).
+- **Gates:** the two-client scenario gate runs on `c2_hangar` with `-UCSessionMode=Legacy`; the PIE teardown gates
+  assert zero registrar users, zero sessions and joined workers with the registrar token still live.
 
 ## Verification
 

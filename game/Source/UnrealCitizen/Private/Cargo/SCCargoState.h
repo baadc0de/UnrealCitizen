@@ -416,6 +416,7 @@ struct FSCCargoState
     bool bLoosePlaced = false;   // the scenario's loose stock is down (WP-K2)
     TArray<int32> ObstacleIds;   // vehicle instances the scenario placed as obstacles (WP-K3)
     double LastScenarioWait = -1000;
+    double NextScenarioAccess = 0; // a grid the scenario needs refused to open: asked again from here, not every frame
     // Live spawning (SCCargoSpawnLive.cpp): the box records (read on demand), the spawns after their confirm, and the
     // default drone fleet a session without a scenario takes on with its first spawn (Scenario then holds the fleet).
     bool bCatalogWanted = false;
