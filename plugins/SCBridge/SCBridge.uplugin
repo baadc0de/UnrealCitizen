@@ -16,6 +16,10 @@
       ],
       "TargetAllowList": [
         "Game"
+      ],
+      "TargetConfigurationDenyList": [
+        "Test",
+        "Shipping"
       ]
     },
     {
