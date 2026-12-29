@@ -19,6 +19,20 @@ Later additions record their own source in `extracted_from.additions`: the WP-E1
 the incident clamp factors, `incidentMiddleGray` and three function hashes) come from the installed 4.10.0 build, change `13165946`,
 which the whole fixture was validated against on 2026-11-18 (87/87).
 
+### Game 5.0 (`5.0.205.51942`, change `13486822`, 2026-12-29)
+
+The whole fixture was validated against this build (102/102 checks). Seven entries moved, the rest is unchanged:
+
+- The exposure compensation curve: EV0 -4.5 → -4, EV4 -3.7 → -3, EV12 0.5 → -0.5, EV16 2 → 0.5 (EV8 stays). `CalculateEVCompensation`,
+  which reads it, is the same. Dark scenes come out brighter than in 4.10, sunlit ones darker, by up to 1.5 EV.
+- `ToSRGB` gained overloads for `float` and `float4`; the `float3` one, which the engine port follows, is the same.
+- `GlassShared`: the layer of running water ends at the water line, and the emission's alpha is clamped to 1 before use. Neither is
+  part of `M_SC_Glass` (no water layer; the alpha of our screen images is within 0 to 1), everything that is ported reads the same.
+- `ParallelReduce_Range` has one more memory barrier.
+
+The shader sources of 5.0 carry the cache version `0x00CC82FA`: three keywords were inserted into the game's list, so all later token
+ids moved. The validator translates them back to 4.10's ids before it compares, and refuses a version whose list it does not know.
+
 Inputs, both part of the installed game (untrusted data, never checked in):
 
 - `LIVE/Bin64/StarCitizen.exe` — the cvar defaults.
@@ -127,6 +141,7 @@ Functions and what was taken from each:
 | `SpatialDenoisePS` | the encoding taken (normalised bent normal, w = 1 − AO); its 2 × 2 blur is replaced by the per-frame noise rotation that MegaLights' and TSR's temporal filters average (`r.SSDO.TemporalNoise`) |
 | `PlanarLightDiffuse_LightSpace`, `DiffuseLambert` | `PlanarCandela` and the Lambert π folded into the light colour |
 | `GlassShared` | **ported** to `M_SC_Glass` (`create_materials.py` `glass_master`, which refuses to build when this hash or `ReflectanceToIOR`'s differs from the one its graph was written from): glass UV, clear base layer, absorption, vertex / map modifiers, height clip |
+| `GlassShared` (WP-R5) | `glassLib.cfib` declares the print defaults (`DecalTiling`, `DecalReflectance`, `DecalSmoothness`) and the depth and opacity defaults of the slot 9 picture (`Thickness`, `ThicknessUV2Multiplier`, `EmissiveDepth`, `EmissiveOpacity`). The glass and screen masters share its slot 9 sampling and gain. |
 | `GlassPBR_PS` | call site: what the glass pass hands to `GlassShared` |
 | `LayerAttribs_ApplyGlassTint` | palette glass colour moved in by `GlassTintStrength` (`FSCMaterialBuilder` `Glass`) |
 | `ReflectanceToIOR` | refraction index from F0; UE's Substrate slab derives the same quantity from F0 |

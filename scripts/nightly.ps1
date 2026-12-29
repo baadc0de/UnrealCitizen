@@ -27,6 +27,7 @@ $board = @('4', '--owner', 'baadc0de')
 # scripts/lib/nightly.ps1 loaded. Hours: after so many the night ends it (2 unless said).
 $gates = @(
     @{ Name = 'engine'; Do = 'Assert-EngineAtPin; Assert-Dlss' }
+    @{ Name = 'game'; Do = 'Assert-GameAtPin' } # (nothing waits for it: what a new version of the game breaks shows in the others)
     @{ Name = 'build'; Needs = 'engine'; Hours = 6; Do = 'Build-Engine' }
     @{ Name = 'game-editor'; Needs = 'build'; Do = "Build-Target UnrealCitizenEditor 'game\UnrealCitizen.uproject'" }
     @{ Name = 'engine-tests'; Needs = 'game-editor'; Do = "Invoke-Tests engine-tests 'game\UnrealCitizen.uproject' 'System.Renderer.SCViewer' '-nullrhi'" }

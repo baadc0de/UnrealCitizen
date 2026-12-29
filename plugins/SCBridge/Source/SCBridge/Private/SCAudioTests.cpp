@@ -11,6 +11,8 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Dom/JsonObject.h"
+#include "EffectConvolutionReverb.h"
+#include "SubmixEffects/SubmixEffectConvolutionReverb.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -261,6 +263,91 @@ bool FSCAudioReverbMappingTest::RunTest(const FString&)
     TestEqual(TEXT("IR frames"), E.IrFrames, 4800);
     TestEqual(TEXT("T30"), E.T30, 2.f);
     TestEqual(TEXT("an unknown room has none"), M.RoomEnvironment(TEXT("nowhere")), FString());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCAudioAmbisonicReverbTest, "SCBridge.Audio.AmbisonicReverb", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCAudioAmbisonicReverbTest::RunTest(const FString&)
+{
+    // UE convolves impulse response channel i into output channel i, so sound-field components must not reach it.
+    FString Json(Manifest);
+    TestEqual(TEXT("the layout is added"), Json.ReplaceInline(TEXT("\"channels\": 2, \"rate\": 48000, \"frames\": 4800"),
+              TEXT("\"channels\": 4, \"layout\": \"ambisonic\", \"rate\": 48000, \"frames\": 4800")), 1);
+    FSCAudioManifest M;
+    FString Error;
+    if (!TestTrue(TEXT("parses"), FSCAudioManifest::Parse(Json, M, Error))) return false;
+    FSCAudioEnvironment E = M.Environments[TEXT("VERB_Synthetic")];
+    TestTrue(TEXT("ambisonic"), E.bIrAmbisonic && E.IrChannels == 4);
+    TArray<float> Samples = {1.f, 0.f, 9.f, 9.f, 1.f, 1.f, 9.f, 9.f, 0.f, -1.f, 9.f, 9.f};
+    SCDecodeImpulseResponse(E, Samples);
+    TestTrue(TEXT("stereo"), E.IrChannels == 2 && !E.bIrAmbisonic);
+    TestTrue(TEXT("omni on both, left on the left"), Samples == TArray<float>({0.5f, 0.5f, 1.f, 0.f, -0.5f, 0.5f}));
+    FSCAudioEnvironment Stereo = Parsed(*this).Environments[TEXT("VERB_Synthetic")];
+    TArray<float> Speakers = {1.f, 2.f, 3.f, 4.f};
+    SCDecodeImpulseResponse(Stereo, Speakers);
+    TestTrue(TEXT("speaker channels stay"), Stereo.IrChannels == 2 && Speakers == TArray<float>({1.f, 2.f, 3.f, 4.f}));
+    return true;
+}
+
+namespace
+{
+/** The level each side of a stereo output has when only the left input plays an impulse, through the engine's own effect. */
+FVector2f LeftImpulseThrough(UAudioImpulseResponse* IR)
+{
+    USubmixEffectConvolutionReverbPreset* Preset = NewObject<USubmixEffectConvolutionReverbPreset>(GetTransientPackage());
+    Preset->bEnableHardwareAcceleration = false;
+    FSubmixEffectConvolutionReverbSettings Settings = Preset->Settings;
+    Settings.WetVolumeDb = 0.f;
+    Settings.DryVolumeDb = -96.f;
+    Settings.NormalizationVolumeDb = 0.f;
+    Preset->SetSettings(Settings);
+    Preset->SetImpulseResponse(IR);
+    FSubmixEffectConvolutionReverb Effect(Preset);
+    FSoundEffectSubmixInitData Init;
+    Init.SampleRate = IR->SampleRate;
+    Effect.Init(Init);
+    const int32 Frames = 4096;
+    Audio::FAlignedFloatBuffer In, Out;
+    In.SetNumZeroed(Frames * 2);
+    Out.SetNumZeroed(Frames * 2);
+    In[0] = 1.f;
+    FSoundEffectSubmixInputData Input;
+    Input.NumFrames = Frames;
+    Input.NumChannels = 2;
+    Input.AudioBuffer = &In;
+    FSoundEffectSubmixOutputData Output;
+    Output.AudioBuffer = &Out;
+    Output.NumChannels = 2;
+    Effect.OnProcessAudio(Input, Output);
+    FVector2f Peak = FVector2f::ZeroVector;
+    for (int32 I = 0; I < Out.Num(); ++I) Peak[I % 2] = FMath::Max(Peak[I % 2], FMath::Abs(Out[I]));
+    return Peak;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCAudioReverbSidesTest, "SCBridge.Audio.ReverbSides", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCAudioReverbSidesTest::RunTest(const FString&)
+{
+    FSCAudioEnvironment Field;
+    Field.IrChannels = 4;
+    Field.IrRate = 48000;
+    Field.bIrAmbisonic = true;
+    TArray<float> Samples = {1.f, 0.f, 0.f, 0.f}; // the omnidirectional component alone: the same on both sides
+    SCDecodeImpulseResponse(Field, Samples);
+    UAudioImpulseResponse* Room = SCMakeImpulseResponse(Field, Samples, 1.f, 2, GetTransientPackage());
+    TestEqual(TEXT("the pre-delay is silence in front"), Room->ImpulseResponse.Num(), 2 * 48 + 2);
+    const FVector2f Both = LeftImpulseThrough(Room);
+    TestTrue(FString::Printf(TEXT("a sound on the left is heard in the room on both sides (%.3f, %.3f)"), Both.X, Both.Y), Both.X > 0.1f && FMath::IsNearlyEqual(Both.X, Both.Y, 1e-3f));
+
+    // One output channel: the omnidirectional component, not the left microphone (silent for a sound from the right).
+    const UAudioImpulseResponse* Mono = SCMakeImpulseResponse(Field, {0.f, 1.f}, 0.f, 1, GetTransientPackage());
+    TestTrue(TEXT("mono output hears the whole room"), Mono->NumChannels == 1 && !Mono->bTrueStereo && Mono->ImpulseResponse == TArray<float>({1.f}));
+
+    FSCAudioEnvironment Speakers;
+    Speakers.IrChannels = 2;
+    Speakers.IrRate = 48000;
+    const FVector2f Own = LeftImpulseThrough(SCMakeImpulseResponse(Speakers, {1.f, 1.f}, 0.f, 2, GetTransientPackage()));
+    TestTrue(FString::Printf(TEXT("speaker channels answer their own input (%.3f, %.3f)"), Own.X, Own.Y), Own.X > 0.5f && Own.Y < 1e-3f);
     return true;
 }
 

@@ -6,7 +6,8 @@
 //! - The crossing band (§2.5) and the rotating-link product predicate (§2.4).
 //! - [`Environment`]'s canonical codec: it is `Rules::CoreInput`, derived from state and content and never logged.
 //!
-//! - The density law (§4.2 steps 3–5, row F5-10): `p₀ exp(−h ÷ H)` atmospheres to the top, as mg/m³.
+//! - The density law (§4.2 steps 3–5, row F5-10): `p₀ (e + (p₀ lin − e) t)` atmospheres to the top, as mg/m³, with
+//!   `e = exp(−h ÷ H)` and `lin = 1 − h ÷ top`.
 //!
 //! The walk, the sample and the crossings that use these live in `world.rs`.
 //! Client laws are cited as `StarCitizen.exe 4.10.201.48085 sub_<addr>`; the implementation is our own.
@@ -38,6 +39,8 @@ pub const TOP_PRESSURE_ATM: f64 = 1e-4;
 pub const PA_PER_ATM: f64 = 101_325.0;
 /// The specific gas constant, J/(kg·K) (`StarCitizen.exe 4.10.201.48085 sub_143e71390`).
 pub const GAS_CONSTANT: f64 = 287.058;
+/// The largest density a body's air may have (§4.2 admission, **declared**), mg/m³: what the aerodynamics take.
+const DENSITY_MAX_MG: f64 = (1u64 << 40) as f64;
 
 /// `max |Ωᵢ| · max |dᵢ| ≤ 2⁹²`, one exact `u128` product (§2.4): what `cross_term`'s arithmetic needs. Equality is
 /// admitted; a product beyond `u128` is refused.
@@ -51,7 +54,7 @@ pub fn max_abs<const N: usize>(v: [i128; N]) -> u128 {
 }
 
 /// A body's atmosphere at admission (§4.2's table, §4.5): the template's raw pressure and temperature, the falloff
-/// interpolation (admitted only at 0), and the binary64 scale height and surface density computed once (row F5-10),
+/// interpolation, and the binary64 scale height and surface density computed once (row F5-10),
 /// kept as their bits so the rule stays `Eq`. The density law ([`BodyRule::density_mg`]) reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Atmosphere {
@@ -59,7 +62,8 @@ pub struct Atmosphere {
     pub p0_bits: u32,
     /// The base temperature's `F32` bits, kelvin.
     pub t_base_bits: u32,
-    pub falloff_ppm: i64,
+    /// `t`'s `F32` bits, within `[0, 1]`: 0 is the exponential law, 1 the linear one.
+    pub falloff_bits: u32,
     /// `H` in metres, binary64 bits.
     pub scale_height_bits: u64,
     /// `ρ₀` in kg/m³, binary64 bits.
@@ -215,8 +219,9 @@ impl BodyRule {
     }
 
     /// §4.2's admission table: an airless body (surface pressure raw exactly zero), or an atmosphere on `Atmospheres`
-    /// `F32` within `10⁻⁴ < p₀ ≤ 1,000` atm, `Kelvin` `F32` within `1 ≤ T ≤ 10,000` K, a decimal height, and `t` exactly
-    /// 0; then `H` and `ρ₀` in binary64, in the brief's order (row F5-10), finite and positive.
+    /// `F32` within `10⁻⁴ < p₀ ≤ 1,000` atm, `Kelvin` `F32` within `1 ≤ T ≤ 10,000` K, a decimal height, and `t` within
+    /// `[0, 1]`; then `H` and `ρ₀` in binary64, in the brief's order (row F5-10), finite and positive. The density is
+    /// greatest at the datum, `ρ₀ (1 + (p₀ − 1) t)`, and stays below [`DENSITY_MAX_MG`].
     fn atmosphere(
         b: &Body,
         height: uc_pack::world::Interpreted,
@@ -243,12 +248,12 @@ impl BodyRule {
         if !matches!((height.model, height.raw), (Model::Kilometres, Some(Raw::Decimal { .. }))) {
             return Err("its atmosphere height must be Kilometres on a decimal".into());
         }
-        match (falloff.model, falloff.raw) {
-            (Model::Fraction, Some(Raw::F32 { bits })) if bits & 0x7fff_ffff == 0 => {}
-            (Model::Fraction, Some(Raw::F32 { .. })) => {
-                return Err("its PressureLinearFalloffInterpolation is not 0 (only t = 0 is admitted)".into());
-            }
+        let t = match (falloff.model, falloff.raw) {
+            (Model::Fraction, Some(Raw::F32 { bits })) => (bits, f32_value(Some(Raw::F32 { bits })).unwrap()),
             _ => return Err("its pressure falloff must be a Fraction on an f32".into()),
+        };
+        if !(0.0..=1.0).contains(&t.1) {
+            return Err(format!("its PressureLinearFalloffInterpolation {} is outside [0, 1]", t.1));
         }
         // Row F5-10, once per body: top in metres, H = top ÷ ln(p₀ ÷ 10⁻⁴), ρ₀ = (p₀ × 101,325) ÷ (287.058 × T).
         let top_m = height.si as f64 / 1_000_000.0;
@@ -257,10 +262,13 @@ impl BodyRule {
         if !(h.is_finite() && h > 0.0 && rho0.is_finite() && rho0 > 0.0) {
             return Err("its scale height or surface density is not finite and positive".into());
         }
+        if rho0 * (1.0 + (p0.1 - 1.0) * t.1) * 1_000_000.0 > DENSITY_MAX_MG {
+            return Err("its density at the datum exceeds 2⁴⁰ mg/m³".into());
+        }
         Ok(Some(Atmosphere {
             p0_bits: p0.0,
             t_base_bits: t_base.0,
-            falloff_ppm: falloff.si,
+            falloff_bits: t.0,
             scale_height_bits: h.to_bits(),
             surface_density_bits: rho0.to_bits(),
         }))
@@ -322,16 +330,23 @@ impl BodyRule {
     /// found inside the atmosphere's sphere ([`Self::beyond_atmosphere`] false) of a body with an atmosphere:
     /// - the radius from the exact s-unit norm, rounded once to µm (rows F5-1, F5-2) and capped at `R_out`;
     /// - the altitude `h = max(0, r̂ − R)` in integer µm (the client's offset declared 0);
-    /// - in binary64, `h_m = h ÷ 10⁶` and `ρ = (ρ₀ × exp(−(h_m ÷ H))) × 10⁶`, rounded half away once.
+    /// - in binary64, `h_m = h ÷ 10⁶`, `e = exp(−(h_m ÷ H))`, `lin = max(0, 1 − h_m ÷ top)`, the client's factor
+    ///   `f = e + (p₀ × lin − e) × t` (`StarCitizen.exe 5.0.205.51942 sub_1429d0900`) and `ρ = (ρ₀ × f) × 10⁶`, rounded half away
+    ///   once. With `t` = 0 the factor is `e`, bit for bit. (The client's own form: with `t` > 0 the pressure at the
+    ///   datum is `p₀ (1 + (p₀ − 1) t)`, not `p₀`.)
     ///
-    /// At most `ρ₀` (`exp` of a value in `[−ln(p₀ ÷ 10⁻⁴), 0]`), so below 2⁴⁰ by admission. Zero for an airless body.
+    /// Both laws fall with altitude, so it is greatest at the datum, below 2⁴⁰ by admission. Zero for an airless body.
     pub fn density_mg(&self, s: Exact) -> i64 {
         let Some(air) = self.atmosphere else { return 0 };
         let sq: i128 = s.iter().map(|c| c * c).sum();
         let r_hat = (((sq as u128).isqrt() as i128 + 1_800) / 3_600).min(i128::from(self.r_out_um));
         let h_um = (r_hat - i128::from(self.terrain_radius_um)).max(0) as i64;
         let h_m = h_um as f64 / 1_000_000.0;
-        libm::round((air.surface_density() * libm::exp(-(h_m / air.scale_height_m()))) * 1_000_000.0) as i64
+        let e = libm::exp(-(h_m / air.scale_height_m()));
+        let lin = (1.0 - h_m / (self.atmosphere_height_um as f64 / 1_000_000.0)).max(0.0);
+        let (p0, t) = (f64::from(f32::from_bits(air.p0_bits)), f64::from(f32::from_bits(air.falloff_bits)));
+        let factor = e + (p0 * lin - e) * t;
+        libm::round((air.surface_density() * factor) * 1_000_000.0) as i64
     }
 
     /// The grid sphere's radius in s-units.

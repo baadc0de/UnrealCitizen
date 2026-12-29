@@ -48,6 +48,10 @@ pub struct Fall {
     pub rho0: Fixed,
     /// m.
     pub h_scale: Fixed,
+    /// The linear part of the pressure law (WP-F5 §4.2): `t`, `t · p₀`, and the top, m.
+    pub t: Fixed,
+    pub t_p0: Fixed,
+    pub top: Fixed,
     /// The lift coefficient times the lift multiplier ÷ mass, per Pa (m/s² per Pa).
     pub lift_per_q: Fixed,
     /// The drag coefficient ÷ mass, per Pa.
@@ -63,6 +67,7 @@ impl Fall {
         let air = rule.atmosphere.expect("an atmosphere");
         let p0 = Fixed::from_f64(f64::from(f32::from_bits(air.p0_bits)));
         let t = Fixed::from_f64(f64::from(f32::from_bits(air.t_base_bits)));
+        let falloff = Fixed::from_f64(f64::from(f32::from_bits(air.falloff_bits)));
         let rho0 = p0.mul(&Fixed::int(101_325)).div(&Fixed::ratio(287_058, 1_000).mul(&t));
         let top = Fixed::ratio(rule.atmosphere_height_um.into(), 1_000_000);
         let h_scale = top.div(&p0.div(&Fixed::ratio(1, 10_000)).ln());
@@ -79,12 +84,17 @@ impl Fall {
             g: Fixed::ratio(rule.surface_gravity_um_s2.into(), 1_000_000),
             rho0,
             h_scale,
+            t_p0: falloff.mul(&p0),
+            t: falloff,
+            top,
             lift_per_q: clm.div(&mass),
             drag_per_q: bracket.mul(&ppm(k.drag_mult)).div(&mass),
         }
     }
     pub fn rho(&self, h: &Fixed) -> Fixed {
-        self.rho0.mul(&h.div(&self.h_scale).neg().exp())
+        let e = h.div(&self.h_scale).neg().exp();
+        let lin = Fixed::int(1).sub(&h.div(&self.top));
+        self.rho0.mul(&Fixed::int(1).sub(&self.t).mul(&e).add(&self.t_p0.mul(&lin)))
     }
     /// The vertical acceleration at altitude `h` and vertical velocity `v` (negative falling), m/s².
     pub fn accel(&self, h: &Fixed, v: &Fixed) -> Fixed {

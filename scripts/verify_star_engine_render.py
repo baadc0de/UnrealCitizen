@@ -48,10 +48,24 @@ for _i, _n in enumerate("x y z w r g b a".split()):
     KEYWORDS[424 + _i] = _n
 for _i in range(25):
     KEYWORDS[432 + _i] = str(_i)
+# The ids are positions in the game's keyword list, so a keyword that a build inserts moves all later ones. The header's
+# cache version (u32 at 4) says which list a source was written with; the ids above, and the `<k...>` names inside the
+# fixture's function hashes, are those of 4.10. Per version: the ids of the keywords inserted since, ascending
+# (vendor/StarBreaker/crates/starbreaker-shadercache/grammar/README.md). An unknown version would decode into plausible
+# wrong numbers, so it is refused.
+INSERTED = {0x00B222BE: (), 0x00CC82FA: (346, 372, 418)}  # 4.10, 5.0
+
+
+def keyword_id(token, version):
+    """The 4.10 id of a built-in token, or its own (negative) one for a keyword that 4.10 does not have."""
+    inserted = INSERTED[version]
+    return -token if token in inserted else token - sum(at < token for at in inserted)
 
 
 def shader_tokens(blob):
     assert blob[:4] == b"FXB1", "not an FXB1 shader source"
+    version = struct.unpack_from("<I", blob, 4)[0]
+    assert version in INSERTED, f"shader cache version {version:#010x} has no keyword list here (known: {', '.join(f'{v:#010x}' for v in INSERTED)})"
     table = struct.unpack_from("<I", blob, 12)[0]
     names, at = {}, table
     while at < len(blob):
@@ -60,6 +74,8 @@ def shader_tokens(blob):
         at = end + 1
     out = []
     for tok in struct.unpack_from(f"<{(table - 28) // 4}I", blob, 28):
+        if tok < 4096 and tok not in names:
+            tok = keyword_id(tok, version)
         out.append(names.get(tok) or PUNCT.get(tok) or PRE.get(tok) or KEYWORDS.get(tok) or f"<k{tok}>")
     return out
 

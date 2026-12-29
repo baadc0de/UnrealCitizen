@@ -80,7 +80,8 @@ FString FSCMaterialBuilder::ParentPath(ESCMaster Master, ESCBlend Blend, bool bT
     if (Master == ESCMaster::Screen && Blend == ESCBlend::Translucent) return TEXT("/SCBridge/Materials/M_SC_Screen_Translucent.M_SC_Screen_Translucent");
     const bool bOpaque = Master == ESCMaster::Illum || Master == ESCMaster::HardSurface || Master == ESCMaster::Layered || Master == ESCMaster::Fallback;
     const bool bSided = Master == ESCMaster::MeshDecal || Master == ESCMaster::MeshDecalRelief || Master == ESCMaster::Translucent;
-    const bool bMasked = bOpaque && Blend == ESCBlend::Masked, bTwo = (bOpaque || bSided) && bTwoSided;
+    const bool bMasked = (bOpaque || Master == ESCMaster::Screen) && Blend == ESCBlend::Masked;
+    const bool bTwo = (bOpaque || bSided) && bTwoSided;
     FString Name = (bMasked || bTwo ? FString(TEXT("MI_")) : FString(TEXT("M_"))) + MasterName(Master);
     if (bMasked) Name += TEXT("_Masked");
     if (bTwo) Name += TEXT("_TwoSided");
@@ -125,7 +126,11 @@ UMaterialInstanceDynamic* FSCMaterialBuilder::Create(const FSCMaterialDesc& Desc
     if (IsGlassMaster(MID)) SCLook::ApplyGlassProfile(MID, SCLook::SelectGlassProfile(MID, false));
     for (const auto& Pair : Desc.Textures)
     {
-        if (UTexture2D* const* Texture = Textures.Find(Pair.Value); Texture && *Texture) MID->SetTextureParameterValue(Pair.Key, *Texture);
+        if (UTexture2D* const* Texture = Textures.Find(Pair.Value); Texture && *Texture)
+        {
+            MID->SetTextureParameterValue(Pair.Key, *Texture);
+            if (Pair.Key == TEXT("DecalSheet")) MID->SetScalarParameterValue(TEXT("UseDecalSheet"), 1.f);
+        }
         else Warnings.Add(FString::Printf(TEXT("%s: texture %s unavailable for %s; neutral default kept"), *Desc.Name, *Pair.Value.Path, *Pair.Key.ToString()));
     }
     return MID;

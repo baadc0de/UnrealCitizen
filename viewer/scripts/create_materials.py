@@ -580,9 +580,8 @@ def hardsurface_master():
 # the master defaults are inert (no absorption). This is the transmittance at normal incidence (path = Height).
 GLASS_TRANSMITTANCE = """
 float3 colour = Colour * lerp(float3(1, 1, 1), Vertex.rgb, UseVertexTint) * lerp(float3(1, 1, 1), TintMap, UseTintMap);
-float height = lerp(1.0, saturate((Vertex.b - HeightBias) * HeightScale), UseVertexHeight) * lerp(1.0, HeightMap, UseHeightMap);
 float3 density = (1.0 / max(colour, Floor) - 1.0) * DensityScale;
-return exp(-density * height);
+return exp(-density * Height);
 """
 # Viewer look (not the game's; WP-U3b.md section 14.9): F0 x Scale, at least Floor where the authored F0 is not zero
 # (a glass authored not to reflect keeps 0), clamped to 1. Scale 1, Floor 0 is the game's F0.
@@ -634,6 +633,79 @@ float adapted = Unclamped > 0.0 ? ExposureGrey / Unclamped : MaxNits;
 return lerp(1.0, clamp(adapted, MinNits, MaxNits) / NitsPerUnit, UseDBA);
 """
 GLASS_COVERAGE ="return lerp(1.0, HeightMap < Clip ? 0.0 : 1.0, UseHeightMap);"
+
+
+def pane_base_uv(g, uv):
+    return g.custom(SCREEN_IMAGE_UV, unreal.CustomMaterialOutputType.CMOT_FLOAT2, UV=uv,
+                    TX=g.vector("PaneUVTransformX", (1, 0, 0)), TY=g.vector("PaneUVTransformY", (0, 1, 0)))
+
+
+def pane_print(g, uv):
+    """GlassShared blends slot 13 as a lit layer over the clear slab."""
+    uv2 = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=1), "")
+    sheet_uv = g.mul(g.lerp(pane_base_uv(g, uv), uv2, g.scalar("DecalUV2", 0.0)), g.scalar("DecalTiling", 1.0))
+    sheet = g.texture("DecalSheet", g.black, ST.SAMPLERTYPE_COLOR, sheet_uv)
+    alpha = g.mul((sheet, "A"), g.scalar("UseDecalSheet", 0.0))
+    return (sheet, "RGB"), alpha, g.scalar("DecalReflectance", 0.0), g.scalar("DecalSmoothness", 0.0)
+
+
+PANE_IMAGE_RAY = """
+float3 V = normalize(mul((float3x3)Parameters.TangentToWorld, Parameters.CameraVector));
+float rootF0 = sqrt(clamp(F0, 0.0, 0.999));
+float eta = (1.0 - rootF0) / (1.0 + rootF0);
+float3 ray = -refract(-V, normalize(NormalTS), eta);
+float2 slope = -ray.xy / max(ray.z, 1e-4);
+return float3(slope, length(float3(slope, 1.0)));
+"""
+PANE_IMAGE_MASK = "return all(UV >= 0.0) && all(UV <= 1.0) ? 1.0 : (1.0 - StaticImage);"
+PANE_FRESNEL = """
+float NoV = saturate(dot(normalize(Parameters.TangentToWorld[2]), Parameters.CameraVector));
+return lerp(F0, 1.0, pow(1.0 - NoV, 5.0));
+"""
+
+
+def pane_image(g, uv, normal, raw_f0, surface_f0, height):
+    """GlassShared image coordinates and the WP-I1 gain, shared by glass and both screens."""
+    f1, f2, f3 = (unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+                  unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    static_image = g.scalar("ScreenStaticImage", 0.0)
+    uv2 = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=1), "")
+    image_uv = g.lerp(pane_base_uv(g, uv), uv2, g.scalar("ScreenImageUV2", 0.0))
+    base_uv = g.custom(SCREEN_IMAGE_UV, f2, UV=g.lerp(uv, image_uv, static_image),
+                       TX=g.vector("ScreenUVTransformX", (1, 0, 0)), TY=g.vector("ScreenUVTransformY", (0, 1, 0)))
+    ray = g.custom(PANE_IMAGE_RAY, f3, NormalTS=normal,
+                   F0=g.op(unreal.MaterialExpressionComponentMask, raw_f0, names=("",), r=True, g=False, b=False, a=False))
+    slope = g.op(unreal.MaterialExpressionComponentMask, ray, names=("",), r=True, g=True, b=False, a=False)
+    # The editor starts masks with R and G selected. Absorption takes one path length for all three colours.
+    path = g.op(unreal.MaterialExpressionComponentMask, ray, names=("",), r=False, g=False, b=True, a=False)
+    offset = g.mul(slope, g.mul(height, g.scalar("ScreenImageThickness", 0.0)))
+    reflection = g.scalar("ScreenImageReflection", 0.0)
+    fresnel = g.custom(PANE_FRESNEL, f1,
+                      F0=g.op(unreal.MaterialExpressionComponentMask, surface_f0, names=("",), r=True, g=False, b=False, a=False))
+
+    gain = g.mul(g.scalar("EmissiveStrength", 0.0),
+                 g.custom(SCREEN_DBA, f1, Unclamped=(g.node(unreal.MaterialExpressionEyeAdaptationUnclamped), ""),
+                          UseDBA=g.scalar("ScreenDBA", 0.0), ExposureGrey=g.scalar("DBAExposureGrey", 0.18),
+                          MinNits=g.scalar("DBAMinNits", 0.0), MaxNits=g.scalar("DBAMaxNits", 0.0),
+                          NitsPerUnit=g.scalar("DBANitsPerUnit", 1.0)))
+    viewing_angle = g.scalar("ViewingAngle", 180.0)
+    mode = g.scalar("ViewAngleMode", 0.0)
+    contrast = g.scalar("EmissiveContrast", 1.0)
+    saturation = g.scalar("EmissiveSaturation", 1.0)
+
+    def sample(uv):
+        image = g.texture("ScreenImage", g.black, ST.SAMPLERTYPE_COLOR, uv)
+        mask = g.custom(PANE_IMAGE_MASK, f1, UV=uv, StaticImage=static_image)
+        alpha = g.mul((image, "A"), mask)
+        graded = g.custom(SCREEN_VIEWING_ANGLE, f3, Col=(image, "RGB"), ViewingAngle=viewing_angle,
+                          Mode=mode, Contrast=contrast, Saturation=saturation)
+        return g.mul(g.mul(graded, alpha), gain), (image, "A")
+
+    back, alpha = sample(g.add(base_uv, offset))
+    front, _ = sample(g.add(base_uv, g.mul(offset, g.scalar("ScreenImageDepth", 0.0))))
+    return g.mul(front, reflection), g.mul(back, g.lerp(g.const3((1, 1, 1)), fresnel, reflection)), alpha, fresnel, path
+
+
 # Viewer look, not the game's (D15; WP-U3b.md section 14.10): the glass refracts the scene behind it through UE's distortion
 # pass (RefractionMethod 2D offset). The pass moves the scene colour itself under every glass pixel before the translucency is
 # composited, so whatever is drawn between (glass behind glass, emissive and translucent surfaces) stays itself, unrefracted;
@@ -709,7 +781,7 @@ return float3(O.x / k, -O.y / k, 0.0);
 # scripts/verify_star_engine_render.py re-checks them against the installed game; the master is not built from a
 # fixture that no longer carries the hashes the port was written against.
 GLASS_PORTED = {
-    "GlassShared": "c9e71e7cb2bf0a6c75d5ae829f849a7763d8508210d41bbec4a6ddb432281ad4",
+    "GlassShared": "5b3dc3209d6f87c914b6f6caddf65b65084b6ac693e1ef83f529a33282751f0f",
     "ReflectanceToIOR": "96a922e87560903c7cd13017ebded86cdaca5bc81e1957ce83c9671b8da33634",
 }
 
@@ -746,6 +818,30 @@ def glass_refraction(g, normal):
                     SceneZ=scene_z, PixelZ=pixel_z)
 
 
+def glass_uv(g, base_uv=None):
+    tiling = g.scalar("GlassTiling", 1.0)
+    tiled = g.uv(tiling) if base_uv is None else g.mul(base_uv, tiling)
+    return g.mul(tiled, g.op(unreal.MaterialExpressionAppendVector, g.const(1.0), g.scalar("GlassVStretch", 1.0)))
+
+
+def glass_optics(g, uv):
+    """GlassShared's height, absorption at normal incidence, and inputs to the height clip."""
+    vertex = (g.node(unreal.MaterialExpressionVertexColor), "")
+    height_map = (g.texture("HeightMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv), "R")
+    use_height_map = g.scalar("UseHeightMap", 0.0)
+    height = g.custom(
+        "return lerp(1.0, saturate((Blue - Bias) * Scale), UseVertex) * lerp(1.0, Map, UseMap);",
+        unreal.CustomMaterialOutputType.CMOT_FLOAT1, Blue=(vertex[0], "B"), Bias=g.scalar("GlassVertexHeightBias", 0.0),
+        Scale=g.scalar("GlassVertexHeightScale", 1.0), UseVertex=g.scalar("UseVertexHeight", 0.0),
+        Map=height_map, UseMap=use_height_map)
+    transmittance = g.custom(
+        GLASS_TRANSMITTANCE, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Colour=g.vector("GlassColor", (1, 1, 1)), Vertex=vertex,
+        UseVertexTint=g.scalar("UseVertexTint", 0.0), TintMap=(g.texture("TintMap", g.white, ST.SAMPLERTYPE_COLOR, uv), "RGB"),
+        UseTintMap=g.scalar("UseTintMap", 0.0), Height=height, Floor=g.scalar("GlassColorFloor", 1.0),
+        DensityScale=g.scalar("GlassDensityScale", 0.0))
+    return height, transmittance, height_map, use_height_map
+
+
 def glass_master():
     """M_SC_Glass, the game's GlassPBR (viewer/verification/WP-U3b.md §14): a clear dielectric slab, albedo 0, F0 =
     SpecularColor, whose only colour is absorption through its height. The slab is a Substrate *simple volume*: UE
@@ -760,21 +856,11 @@ def glass_master():
     check_ported(GLASS_PORTED)
     g = Graph("M_SC_Glass", unreal.BlendMode.BLEND_TRANSLUCENT_COLORED_TRANSMITTANCE,
               unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
-    uv = g.mul(g.uv(g.scalar("GlassTiling", 1.0)),
-               g.op(unreal.MaterialExpressionAppendVector, g.const(1.0), g.scalar("GlassVStretch", 1.0)))
+    uv = glass_uv(g)
     g.last_uv = uv
     normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
-    vertex = (g.node(unreal.MaterialExpressionVertexColor), "")
-    height_map = (g.texture("HeightMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv), "R")
-    use_height_map = g.scalar("UseHeightMap", 0.0)
     f1, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
-    transmittance = g.custom(
-        GLASS_TRANSMITTANCE, f3, Colour=g.vector("GlassColor", (1, 1, 1)), Vertex=vertex,
-        UseVertexTint=g.scalar("UseVertexTint", 0.0), TintMap=(g.texture("TintMap", g.white, ST.SAMPLERTYPE_COLOR, uv), "RGB"),
-        UseTintMap=g.scalar("UseTintMap", 0.0), HeightBias=g.scalar("GlassVertexHeightBias", 0.0),
-        HeightScale=g.scalar("GlassVertexHeightScale", 1.0), UseVertexHeight=g.scalar("UseVertexHeight", 0.0),
-        HeightMap=height_map, UseHeightMap=use_height_map, Floor=g.scalar("GlassColorFloor", 1.0),
-        DensityScale=g.scalar("GlassDensityScale", 0.0))
+    height, transmittance, height_map, use_height_map = glass_optics(g, uv)
     # Fresnel: the game's lerp(Reflectance, 1, Schlick) (F0 = SpecularColor, F90 = 1); under %THIN_FILM (UseThinFilm)
     # UE's thin-film node instead. The node is not an identity at zero thickness: it always adds the film's own
     # dielectric interface (IOR 1.44) and so raises a clear glass's F0 several-fold, which drew a milky reflection over
@@ -783,8 +869,9 @@ def glass_master():
     # F0 x scale, raised to the floor where the material reflects at all, clamped to 1, before the film selection; F90
     # stays 1. The master defaults (1, 0) are the game's reflectance; the builder sets the look's values
     # (USCViewerSettings) on every glass instance.
+    raw_f0 = g.vector("SpecularColor", (0.04, 0.04, 0.04))
     f0 = g.custom(GLASS_REFLECTANCE_LOOK, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
-                  F0=g.vector("SpecularColor", (0.04, 0.04, 0.04)), Scale=g.scalar("GlassReflectanceScale", 1.0),
+                  F0=raw_f0, Scale=g.scalar("GlassReflectanceScale", 1.0),
                   Floor=g.scalar("GlassReflectanceFloor", 0.0))
     f90 = g.const3((1, 1, 1))
     film = g.node(unreal.MaterialExpressionSubstrateThinFilm)
@@ -793,21 +880,33 @@ def glass_master():
     g.link(*f90, film, "F90")
     g.link(*g.scalar("ThinFilmThickness", 0.0), film, "Thickness")
     use_film = g.scalar("UseThinFilm", 0.0)
+    surface_f0 = g.lerp(f0, (film, "Specular Color"), use_film)
+    base_uv = g.uv(g.const(1.0))
+    front, back, image_alpha, fresnel, path = pane_image(g, base_uv, normal, raw_f0, raw_f0, height)
+    transmission = g.custom("return pow(T, Path);", f3, T=transmittance, Path=path)
+    emissive = g.add(front, g.mul(back, g.mul(transmission, g.one_minus(fresnel))))
+    # EmissiveOpacity covers the background behind the glass. Convert the remaining fraction to normal incidence.
+    remaining = g.one_minus(g.saturate(g.mul(image_alpha, g.scalar("ScreenImageOpacity", 0.0))))
+    attenuation = g.custom("return pow(Remaining, rcp(Path));", f1, Remaining=remaining, Path=path)
     mfp = g.node(unreal.MaterialExpressionSubstrateTransmittanceToMFP)
-    g.link(*transmittance, mfp, "TransmittanceColor")
-    slab = g.slab(g.const3((0, 0, 0)), g.lerp(f0, (film, "Specular Color"), use_film),
-                  g.lerp(f90, (film, "Edge Specular Color"), use_film), g.roughness("", uv), normal, None, (mfp, "MFP"),
+    g.link(*g.mul(transmittance, attenuation), mfp, "TransmittanceColor")
+    slab = g.slab(g.const3((0, 0, 0)), surface_f0,
+                  g.lerp(f90, (film, "Edge Specular Color"), use_film), g.roughness("", uv), normal, emissive, (mfp, "MFP"),
                   front=False)
     slab.set_editor_property("sub_surface_type", unreal.MaterialSubSurfaceType.MSS_SIMPLE_VOLUME)
+    colour, print_alpha, print_f0, print_smoothness = pane_print(g, base_uv)
+    print_slab = g.slab(colour, print_f0, roughness=g.gloss_to_roughness(print_smoothness), emissive=front, front=False)
+    layered = g.op(unreal.MaterialExpressionSubstrateHorizontalMixing, (slab, ""), (print_slab, ""), print_alpha,
+                   names=("Background", "Foreground", "Mix"))
     coverage = g.custom(GLASS_COVERAGE, f1, HeightMap=height_map, UseHeightMap=use_height_map, Clip=g.scalar("GlassHeightClip", 0.0))
-    g.weight(slab, coverage)
+    g.weight(layered[0], coverage)
     # The refraction look: UE's distortion pass with the material's own 2D offset (GLASS_REFRACTION_OFFSET; WP-U3b.md section
     # 14.10), x the coverage (the pass writes the offset wherever the mesh is drawn, a clipped hole in the glass too). The glass
     # surface (After-DOF translucency) is composited after the distortion; a pane UE moves into standard translucency while depth
     # of field is on (behind the focus distance) is drawn into the scene colour first, so the distortion moves its own surface too
     # (WP-U3b.md section 14.10, limits).
     g.m.set_editor_property("refraction_method", unreal.RefractionMode.RM_2D_OFFSET)
-    g.out(*g.mul(glass_refraction(g, normal), coverage), MP.MP_REFRACTION)
+    g.out(*g.mul(glass_refraction(g, normal), g.mul(coverage, g.one_minus(print_alpha))), MP.MP_REFRACTION)
     return g.save()
 
 
@@ -967,7 +1066,7 @@ def translucent_master():
 
 
 def screen_master(translucent=False):
-    """M_SC_Screen: the game's DisplayScreen face whose image is a render target ($RenderToTexture, WP-I1): an opaque
+    """M_SC_Screen: the game's DisplayScreen face with a file or render target ($RenderToTexture, WP-I1): an opaque
     deferred surface in the game (alpha_config opacity 1), drawn as dark glass. Base colour = ScreenBackColor (the
     authored BackColour), F0 = SpecularColor with the look's glass reflectance (GlassReflectanceScale /
     GlassReflectanceFloor, as M_SC_Glass; here the floor applies to every screen: the face is the display's glass cover),
@@ -975,12 +1074,12 @@ def screen_master(translucent=False):
     MonitorEffects_ApplyViewingAngle (SCREEN_VIEWING_ANGLE) x the image's alpha x EmissiveStrength (the builder's glow
     rule; GlassShared scales by the scalar glow, not the material's emissive colour)
     x the %DBA_GLOBAL display-brightness multiplier (SCREEN_DBA, from the fork's unclamped exposure,
-    EyeAdaptationUnclamped) x ScreenTransmittance.
+    EyeAdaptationUnclamped) x transmittance. File images use GlassShared's per-pixel glass inputs, with a masked
+    instance for height clipping. Render targets use ScreenTransmittance.
     ScreenImage is bound per panel instance (ui_bindings); the black default leaves an unbound screen (MFDs, lift
     buttons) as clean dark glass. The image is sampled at UV0 untiled through ScreenUVTransformX / Y (identity: the
     render target covers the face; a viewer-drawn target maps the face's UV window onto itself).
-    Not ported: the pixel grid (PixelGridMap is not exported; the game fades it to 1 once a cell is under ~2/3 px),
-    interference (InterferenceAmount 0 on the C2) and the %EMISSIVE_REFLECTION front layer.
+    The pixel grid and interference are omitted.
     With `translucent`: M_SC_Screen_Translucent, the same screen for a face whose data asks for partial coverage
     (authored Opacity < 1 or a blended alpha mode, e.g. a 0.6 `Flash` overlay): lit translucent, coverage = Opacity
     through a Substrate weight (as M_SC_Translucent), non-Nanite (the builder splits it into the conventional mesh)."""
@@ -990,28 +1089,39 @@ def screen_master(translucent=False):
     else:
         g = Graph("M_SC_Screen", unreal.BlendMode.BLEND_OPAQUE, nanite=True)
     uv = g.uv(g.const(1.0))
-    image_uv = g.custom(SCREEN_IMAGE_UV, unreal.CustomMaterialOutputType.CMOT_FLOAT2, UV=uv,
-                        TX=g.vector("ScreenUVTransformX", (1, 0, 0)), TY=g.vector("ScreenUVTransformY", (0, 1, 0)))
-    image_sample = g.texture("ScreenImage", g.black, ST.SAMPLERTYPE_COLOR, image_uv)
-    image = (image_sample, "RGB")
-    normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
+    surface_uv = uv
+    if not translucent:
+        static_image = g.scalar("ScreenStaticImage", 0.0)
+        surface_uv = g.lerp(uv, glass_uv(g, pane_base_uv(g, uv)), static_image)
+        height, transmittance, height_map, use_height_map = glass_optics(g, surface_uv)
+        mask = g.custom(GLASS_COVERAGE, unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                        HeightMap=height_map, UseHeightMap=use_height_map, Clip=g.scalar("GlassHeightClip", 0.0))
+        g.out(*mask, MP.MP_OPACITY_MASK)
+    normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, surface_uv), "RGB")
+    raw_f0 = g.vector("SpecularColor", (0.04, 0.04, 0.04))
     f0 = g.custom(SCREEN_REFLECTANCE_LOOK, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
-                  F0=g.vector("SpecularColor", (0.04, 0.04, 0.04)), Scale=g.scalar("GlassReflectanceScale", 1.0),
+                  F0=raw_f0, Scale=g.scalar("GlassReflectanceScale", 1.0),
                   Floor=g.scalar("GlassReflectanceFloor", 0.0))
     base = g.vector("ScreenBackColor", (0, 0, 0))
-    f1, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
-    graded = g.custom(SCREEN_VIEWING_ANGLE, f3, Col=image,
-                      ViewingAngle=g.scalar("ViewingAngle", 180.0), Mode=g.scalar("ViewAngleMode", 0.0),
-                      Contrast=g.scalar("EmissiveContrast", 1.0), Saturation=g.scalar("EmissiveSaturation", 1.0))
-    # The exposure scale before the brightness bounds clamp it (engine fork, WP-E1 E1-9): the game's unclampedExposure.
-    unclamped = g.node(unreal.MaterialExpressionEyeAdaptationUnclamped)
-    dba = g.custom(SCREEN_DBA, f1, Unclamped=(unclamped, ""), UseDBA=g.scalar("ScreenDBA", 0.0),
-                   ExposureGrey=g.scalar("DBAExposureGrey", 0.18), MinNits=g.scalar("DBAMinNits", 0.0),
-                   MaxNits=g.scalar("DBAMaxNits", 0.0), NitsPerUnit=g.scalar("DBANitsPerUnit", 1.0))
-    # GlassShared: emissiveBack *= the scalar glow (MatEmissiveColor.a, not its colour) and the render target's alpha.
-    emissive = g.mul(g.mul(g.mul(g.mul(graded, (image_sample, "A")), g.scalar("EmissiveStrength", 0.0)), dba),
-                     g.vector("ScreenTransmittance", (1, 1, 1)))
-    slab = g.slab(g.conserve(base, f0), f0, None, g.roughness("", uv), normal, emissive, front=not translucent)
+    colour, print_alpha, print_f0, print_smoothness = pane_print(g, uv)
+    normal = g.lerp(normal, g.const3((0, 0, 1)), print_alpha)
+    surface_f0 = g.lerp(f0, print_f0, print_alpha)
+    smoothness = g.lerp(g.smoothness("", surface_uv), print_smoothness, print_alpha)
+    front, back, _, _, path = pane_image(g, uv, normal, raw_f0, g.lerp(raw_f0, print_f0, print_alpha),
+                                        g.const(1.0) if translucent else height)
+    live_transmission = g.vector("ScreenTransmittance", (1, 1, 1))
+    if translucent:
+        transmission = g.custom("return lerp(T, pow(T, Path), StaticImage);", unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                                T=live_transmission, Path=path, StaticImage=g.scalar("ScreenStaticImage", 0.0))
+    else:
+        through_glass = g.custom("return pow(T, Path);", unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                                 T=transmittance, Path=path)
+        transmission = g.lerp(live_transmission, through_glass, static_image)
+    # DisplayScreenPS blends BackColour against GlassShared's premultiplied print and masks emission by print opacity.
+    base = g.lerp(base, g.mul(colour, print_alpha), print_alpha)
+    emissive = g.mul(g.mul(g.add(front, back), g.one_minus(print_alpha)), transmission)
+    slab = g.slab(g.conserve(base, surface_f0), surface_f0, None, g.gloss_to_roughness(smoothness),
+                  normal, emissive, front=not translucent)
     if translucent:
         g.weight(slab, g.saturate(g.scalar("Opacity", 1.0)))
     return g.save()
@@ -1282,7 +1392,7 @@ for opaque in (surface_master("M_SC_Illum"), hardsurface_master(),
                layered_master("M_SC_Layered", LAYERS), surface_master("M_SC_Fallback")):
     variants(opaque)
 glass_master()
-screen_master()
+variants(screen_master(), (("_Masked", True, False),))
 screen_master(translucent=True)
 for sided in (decal_master("M_SC_MeshDecal", True), decal_master("M_SC_MeshDecal_Relief", False), translucent_master()):
     variants(sided, (("_TwoSided", False, True),))  # is_double_sided decals keep reverse-facing triangles

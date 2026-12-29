@@ -208,8 +208,10 @@ struct UNREALCITIZEN_API FUCPrepared
      *  75: WP-P5-3 a place saves its loading platforms: the doors that move together and their light group.
      *  76: WP-R5 materials: a file without Specular or Shininess has 0; a part without a palette has the game's default.
      *  77: WP-F2 a saved door without a close clip closes by its open clip in reverse.
-     *  78: WP-R5 the engine's glow is on the thrusters' meshes only; unlit relief decals of the forward pass are drawn. */
-    static constexpr int32 StampFormat = 78;
+     *  78: WP-R5 the engine's glow is on the thrusters' meshes only; unlit relief decals of the forward pass are drawn.
+     *  79: WP-R5 pane prints and authored screen glow textures are saved with their materials.
+     *  80: PIPE-8 (game 5.0) the staged audio of a vehicle or a place says how its reverbs' channels are laid out. */
+    static constexpr int32 StampFormat = 80;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,

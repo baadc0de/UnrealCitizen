@@ -26,6 +26,7 @@
 #include "StaticMeshResources.h"
 #if WITH_EDITOR
 #include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionEyeAdaptation.h"
 #include "Materials/MaterialExpressionEyeAdaptationInverse.h"
@@ -216,6 +217,7 @@ bool FSCScreenFamily::RunTest(const FString&)
         // An inactive screen stays hidden.
         const FSCMaterialDesc D = FSCMaterialBuilder::Describe(ScreenSub(TEXT("off"), TEXT("DisplayScreen"), true, false, TEXT("inactive")), nullptr);
         TestTrue(TEXT("inactive screen: hidden"), D.bHidden && D.bNonNanite);
+        TestFalse(TEXT("inactive screen cannot bind a live image"), D.bLiveScreen);
         TestEqual(TEXT("inactive screen: dark"), D.Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
     }
     // The masters: opaque Nanite / lit translucent surfaces with the image, gloss and look parameters the builder sets.
@@ -349,7 +351,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCScreenExposureNode, "SCBridge.Materials.Scre
 bool FSCScreenExposureNode::RunTest(const FString&)
 {
     const TCHAR* Unclamped = TEXT("EyeAdaptationUnclampedLookup()");
-    for (const FString& Path : {ScreenMaster, TranslucentScreenMaster})
+    const FString GlassMaster = FSCMaterialBuilder::ParentPath(ESCMaster::Glass, ESCBlend::Translucent, false);
+    for (const FString& Path : {ScreenMaster, TranslucentScreenMaster, GlassMaster})
     {
         UMaterial* Master = LoadObject<UMaterial>(nullptr, *Path);
         if (!TestNotNull(Path, Master)) continue;
@@ -373,7 +376,7 @@ bool FSCScreenExposureNode::RunTest(const FString&)
         }
         TestTrue(Path + TEXT(": the generated HLSL reads the unclamped lookup"), TranslatedMaterialSource(Master).Contains(Unclamped));
     }
-    for (ESCMaster Family : {ESCMaster::Illum, ESCMaster::HardSurface, ESCMaster::Layered, ESCMaster::Glass, ESCMaster::MeshDecal,
+    for (ESCMaster Family : {ESCMaster::Illum, ESCMaster::HardSurface, ESCMaster::Layered, ESCMaster::MeshDecal,
                              ESCMaster::Translucent, ESCMaster::EmissiveUnlit, ESCMaster::Fallback})
     {
         UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *FSCMaterialBuilder::ParentPath(Family, ESCBlend::Opaque, false));
@@ -388,6 +391,30 @@ bool FSCScreenExposureNode::RunTest(const FString&)
     TestFalse(TEXT("EyeAdaptation: no unclamped lookup"), WithEyeAdaptation.Contains(Unclamped));
     const FString WithNode = TranslatedMaterialSource(EmissiveOf(UMaterialExpressionEyeAdaptationUnclamped::StaticClass()));
     TestTrue(TEXT("EyeAdaptationUnclamped: the fork's lookup"), WithNode.Contains(Unclamped));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPaneOpticalPath, "SCBridge.Materials.PaneOpticalPath", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPaneOpticalPath::RunTest(const FString&)
+{
+    const FString GlassMaster = FSCMaterialBuilder::ParentPath(ESCMaster::Glass, ESCBlend::Translucent, false);
+    for (const FString& Path : {ScreenMaster, TranslucentScreenMaster, GlassMaster})
+    {
+        UMaterial* Master = LoadObject<UMaterial>(nullptr, *Path);
+        if (!TestNotNull(Path, Master)) continue;
+        bool bFound = false;
+        for (const UMaterialExpression* Expression : Master->GetPartial<FMaterialBuildData>().GetExpressions())
+        {
+            const auto* Custom = Cast<UMaterialExpressionCustom>(Expression);
+            if (!Custom) continue;
+            const auto* Input = Custom->Inputs.FindByPredicate([](const FCustomInput& I) { return I.InputName == TEXT("Path"); });
+            if (!Input) continue;
+            bFound = true;
+            const auto* Mask = Cast<UMaterialExpressionComponentMask>(Input->Input.Expression);
+            TestTrue(Path + TEXT(": absorption uses only the ray length"),
+                Mask && Mask->B && !Mask->R && !Mask->G && !Mask->A);
+        }
+        TestTrue(Path + TEXT(": has a ray length input"), bFound);
+    }
     return true;
 }
 #endif // WITH_EDITOR

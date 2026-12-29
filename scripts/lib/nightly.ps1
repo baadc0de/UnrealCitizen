@@ -32,6 +32,15 @@ function Assert-EngineAtPin {
     "engine $pin"
 }
 
+# The installed game has to be the version that this repository names: with another one, what the tests of its data say is about the game and not about our commits.
+function Assert-GameAtPin {
+    $archive = [string](Invoke-Checked { & cargo run -q --locked -p scbridge-ffi --example discover } | Select-Object -Last 1)
+    $found = (Get-Content -Raw -LiteralPath (Join-Path (Split-Path $archive) 'build_manifest.id') | ConvertFrom-Json).Data
+    $pin = (Get-Content -Raw -LiteralPath "$root\scripts\game_pin.json" | ConvertFrom-Json).version
+    if ($found.Version -ne $pin) { throw "the installed game is $($found.Version) ($($found.Branch)), scripts/game_pin.json names $pin`: docs/development/game-update.md" }
+    "game $pin"
+}
+
 # NVIDIA's plugins, which are in no repository, as this commit names them.
 function Assert-Dlss {
     . "$root\scripts\lib\dlss.ps1"

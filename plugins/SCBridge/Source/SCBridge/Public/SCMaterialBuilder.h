@@ -29,6 +29,7 @@ struct SCBRIDGE_API FSCMaterialDesc
     bool bForward = false;     // CryEngine MTL_FLAG_REQUIRE_FORWARD_RENDERING (MtlFlags & 0x8000)
     uint8 ProjectedDecalChannels = 0; // DBuffer mask: colour, normal, then reflectance/roughness
     bool bV2 = false;          // described from the sidecar v2 `emissive` / `alpha_config` objects    // forward-flag Illum glow card: additive, alpha-weighted, non-Nanite  // POM mesh decal: colour follows the host surface's palette channel (HostTint)
+    bool bLiveScreen = false;  // the image is supplied by the panel binder
     /** ESCMaster::Screen: EmissiveStrength once a panel image is bound (the authored Glow by the game's rule, cd/m2).
      *  The unbound description emits nothing: its image is black and an analytic light must not see a glowing face. */
     float ScreenGlow = 0.f;

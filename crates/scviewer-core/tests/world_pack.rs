@@ -166,7 +166,8 @@ fn live_phase1_world() {
     let t_base = b.base_temperature.unwrap();
     assert_eq!((t_base.si, t_base.raw, t_base.provenance), (323_150, Some(uc_pack::world::Raw::F32 { bits: 323.15f32.to_bits() }), Sourced));
     let t = b.pressure_linear_falloff.unwrap();
-    assert_eq!((t.si, t.raw), (0, Some(uc_pack::world::Raw::F32 { bits: 0 })));
+    // (0 in game 4.10)
+    assert_eq!((t.si, t.raw), (500_000, Some(uc_pack::world::Raw::F32 { bits: 0.5f32.to_bits() })));
     let source = &w.notes[t.note as usize];
     assert!(source.starts_with("EntityClassDefinition.ProceduralEntity (091a3431-4336-4724-b520-ea422ddb3382)"), "{source}");
     println!("WP-F5 PressureLinearFalloffInterpolation = {} ppm from: {source}", t.si);
@@ -419,10 +420,11 @@ fn live_hurston_terrain_reproduces_n7() {
     let (n1, r1, rms1) = stats(&springs);
     let (n2, r2, rms2) = stats(&places);
     println!("springs n={n1} r={r1:.6} RMS={rms1:.4} m; placements n={n2} r={r2:.6} RMS={rms2:.4} m");
-    // N7 (docs/pu/planet-data.md): 19 springs, r 0.9631, RMS 219.09 m; 173 placements, r 0.9793, RMS 145.91 m.
-    assert_eq!((n1, n2), (19, 173));
-    assert_eq!(((r1 * 1e4).round(), (r2 * 1e4).round()), (9631.0, 9793.0));
-    assert_eq!(((rms1 * 100.0).round(), (rms2 * 100.0).round()), (21909.0, 14591.0));
+    // N7 (docs/pu/planet-data.md): 19 springs, r 0.9631, RMS 219.09 m; 173 placements, r 0.9793, RMS 145.91 m. Game 5.0 has five
+    // placements more: 178, r 0.9789, RMS 148.49 m.
+    assert_eq!((n1, n2), (19, 178));
+    assert_eq!(((r1 * 1e4).round(), (r2 * 1e4).round()), (9631.0, 9789.0));
+    assert_eq!(((rms1 * 100.0).round(), (rms2 * 100.0).round()), (21909.0, 14849.0));
     // Lorville's pivot selects N7's centre texel, sample 30,245 (866.34 m).
     let lorville = [-328_989.165_269, -752_434.615_701, 572_120.273_853];
     let (col, row) = uc_rules::terrain::texel(t.width, t.height, [lorville[1], lorville[0], lorville[2]]).unwrap();

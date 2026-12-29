@@ -597,9 +597,9 @@ impl Extractor<'_> {
         ));
         let (falloff_raw, falloff_source) = pressure_falloff(self.src, &pivot, &format!("{st}/pivot.entxml"))?;
         let falloff_note = self.notes.add(format!(
-            "{falloff_source}: the value is DataCore's; that the client's pressure factor reads this field is inferred \
-             from its offset in the planet's parameters ({CLIENT} sub_142674580, class_1483bd990__vf254), declared \
-             (WP-F5 §4.2–4.3)"
+            "{falloff_source}: the value is DataCore's; the client's pressure factor reads this field \
+             (StarCitizen.exe 5.0.205.51942 sub_1429d0900, named by the setting that overrides it, sub_142a7e210; \
+             WP-F5 §4.2–4.3)"
         ));
         let mut atmosphere = Vec::new();
         atmosphere.push(Recorded {
