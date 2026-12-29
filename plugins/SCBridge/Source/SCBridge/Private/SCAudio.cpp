@@ -614,18 +614,22 @@ void SCDecodeImpulseResponse(FSCAudioEnvironment& Env, TArray<float>& Samples)
     Env.bIrOneSource = true;
 }
 
-UAudioImpulseResponse* SCMakeImpulseResponse(const FSCAudioEnvironment& Env, const TArray<float>& Samples, float PreDelayMs, UObject* Outer)
+UAudioImpulseResponse* SCMakeImpulseResponse(const FSCAudioEnvironment& Env, const TArray<float>& Samples, float PreDelayMs, int32 OutChannels, UObject* Outer)
 {
     UAudioImpulseResponse* IR = NewObject<UAudioImpulseResponse>(Outer);
-    const int32 Lead = FMath::RoundToInt(FMath::Max(0.f, PreDelayMs) * 0.001f * Env.IrRate) * FMath::Max(1, Env.IrChannels);
+    const bool bPair = Env.bIrOneSource && Env.IrChannels == 2, bSum = bPair && OutChannels == 1;
+    const int32 Channels = bSum ? 1 : Env.IrChannels;
+    const int32 Lead = FMath::RoundToInt(FMath::Max(0.f, PreDelayMs) * 0.001f * Env.IrRate) * FMath::Max(1, Channels);
     IR->ImpulseResponse.Reset(Lead + Samples.Num());
     IR->ImpulseResponse.AddZeroed(Lead);
-    IR->ImpulseResponse.Append(Samples);
-    IR->NumChannels = Env.IrChannels;
+    if (bSum)
+        for (int32 I = 0; I + 1 < Samples.Num(); I += 2) IR->ImpulseResponse.Add(Samples[I] + Samples[I + 1]);
+    else IR->ImpulseResponse.Append(Samples);
+    IR->NumChannels = Channels;
     IR->SampleRate = Env.IrRate;
     IR->NormalizationVolumeDb = 0.f;
     // With two channels UE's "true stereo" is one input, mixed down from all, into a left and a right response.
-    IR->bTrueStereo = Env.bIrOneSource && Env.IrChannels == 2;
+    IR->bTrueStereo = bPair && !bSum;
     return IR;
 }
 

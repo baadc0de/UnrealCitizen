@@ -212,8 +212,9 @@ SCBRIDGE_API void SCDecodeImpulseResponse(FSCAudioEnvironment& Env, TArray<float
 
 /** The engine's impulse response of an environment: the samples behind `PreDelayMs` of silence (UE's convolution reverb
  *  has no pre-delay of its own). Speaker channels answer the input channel of the same index; a stereo pair of one
- *  source answers the sum of all input channels, so a sound on the left is heard in the room on both sides. */
-SCBRIDGE_API class UAudioImpulseResponse* SCMakeImpulseResponse(const FSCAudioEnvironment& Env, const TArray<float>& Samples, float PreDelayMs, UObject* Outer);
+ *  source answers the sum of all input channels, so a sound on the left is heard in the room on both sides. Mono output
+ *  (`OutChannels` 1) gets the pair's sum, the omnidirectional component: UE would play the left response alone. */
+SCBRIDGE_API class UAudioImpulseResponse* SCMakeImpulseResponse(const FSCAudioEnvironment& Env, const TArray<float>& Samples, float PreDelayMs, int32 OutChannels, UObject* Outer);
 
 struct SCBRIDGE_API FSCAudioRoom
 {

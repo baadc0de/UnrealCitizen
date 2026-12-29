@@ -9,6 +9,7 @@
 #include "AudioDevice.h"
 #include "AudioThread.h"
 #include "AudioMixerBlueprintLibrary.h"
+#include "AudioMixerDevice.h"
 #include "Components/AudioComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
@@ -1013,7 +1014,9 @@ USoundSubmix* USCAudioSubsystem::BusSubmix(FSCAudioScene& S, uint32 Bus)
         {
             const TArray<float>* Samples = S.Ir.Find(Name);
             if (Env.AuxBus != Bus || !Samples) continue;
-            UAudioImpulseResponse* IR = SCMakeImpulseResponse(Env, *Samples, B->PreDelayMs, this);
+            const FAudioDeviceHandle Device = GetWorld() ? GetWorld()->GetAudioDevice() : FAudioDeviceHandle();
+            const int32 OutChannels = Device ? static_cast<const Audio::FMixerDevice*>(Device.GetAudioDevice())->GetNumDeviceChannels() : 2;
+            UAudioImpulseResponse* IR = SCMakeImpulseResponse(Env, *Samples, B->PreDelayMs, OutChannels, this);
             USubmixEffectConvolutionReverbPreset* Preset = NewObject<USubmixEffectConvolutionReverbPreset>(this);
             FSubmixEffectConvolutionReverbSettings Settings = Preset->Settings;
             Settings.WetVolumeDb = FMath::Clamp(B->WetDb, -96.f, 0.f);
