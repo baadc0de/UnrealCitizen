@@ -1147,20 +1147,18 @@ An instance's tint palette is the first id of this chain that the package's `pal
 
 1. the instance's own `palette_id`;
 2. for an interior placement, its container's `palette_id`;
-3. the `DefaultPalette` attribute of the instance's material set (`authored_material_set.attributes[]`, name
-   compared without case; id = `palette/<record file name, lower case>`);
-4. the palette of the entity the instance is attached to (a nested child: its assembly's resolved palette;
-   otherwise the root's).
+3. the `DefaultPalette` of the instance's material set (the sidecar's `default_palette_id`);
+4. the game's palette `default` (`palette/default`).
 
-This is the chain of the contract's other consumers (`vendor/StarBreaker` `blender_addon/…/importer/
-orchestration.py`, `starbreaker-3d/src/pipeline/blend_assembly.rs`, `docs/decomposed-export-contract.md`
-"palette resolution"). Before, the reader used step 1 only, so an instance naming an unexported palette got
-none. With no resolvable candidate the authored id is kept (and the material is untinted, as before).
+This is the game's chain (`StarCitizen.exe 4.10.201.48085 sub_146874a30`: the slot's palette, the entity's, the drawn
+material's, `default`; `sub_146e6ffc0`: only the set's `DefaultPalette` counts, and `default` also stands for a name
+without a record). Until 2026-12-29 step 4 was the palette of the entity the instance is attached to, as in
+`vendor/StarBreaker`'s Blender importer; the game has no such step. With no resolvable candidate the authored id is
+kept (and the material is untinted).
 
 Gladius: the refuelling-port cover (`component_master_01`) names no exported palette and its material set's
 `DefaultPalette` is `gen_glossy_dark_a`, which the exporter does not write into this package's
-`palettes.json`; step 4 gives it `palette/aegs_gladius`. The game would use step 3's palette here — see
-§14.7. (2026-12-28: this was the exporter's error, not the palette chain's. The cover's record is drawn with the
+`palettes.json`; step 4 gave it `palette/aegs_gladius`. (2026-12-28: this was the exporter's error, not the palette chain's. The cover's record is drawn with the
 ship's own material and palette, and follows its paints: `AEGS_Gladius` and `palette/aegs_gladius` in the package
 since cache format 59; `docs/03-unreal-export-design.md`, "A ship's attached parts".)
 
@@ -1263,18 +1261,16 @@ have their slot), so those fixes change no pixel there.
   viewer's refraction look of §14.10 is a look, not a port of it), curvature
   and glare, light amplification, emissive glass (`EmissiveOpacity`), cracks, frost, condensation and the
   glass decal layer.
-- **Host values still outside the fixture** (cross-review finding 5): F0 0.04 for a glass material without
-  `Specular` (Substrate's default dielectric, not the engine's unauthored `MatSpecColor`; warned at import),
-  the gloss cap 251/255, the Rec.709 weights in `conserve` and the host `Shininess` default. To be derived
-  or registered as host fallbacks in WP-U2.
+- **Host values still outside the fixture** (cross-review finding 5): the gloss cap 251/255 and the Rec.709
+  weights in `conserve`. To be derived or registered as host fallbacks in WP-U2. (`Specular` and `Shininess` that a
+  material leaves out are the game's 0 since 2026-12-29, `WP-U2.md` "Missing-value policy".)
 - UE blends a simple-volume slab's diffuse towards the volume for very dark glass; not measured against the
   game's result for the same colour.
 - Front-layer Lumen reflections / MegaLights on translucency are off (§14.4).
 - **Palettes the exporter does not write.** A material set's `DefaultPalette` that no entity of the package
   references is missing from `palettes.json` (Gladius `gen_glossy_dark_a`), so step 3 of §14.2 cannot
-  resolve and the instance takes its host's palette. Exporter fix (vendored submodule): write every
-  palette a sidecar names. (Done 2026-12-28, cache format 59: a Gladius package names no default palette that
-  its `palettes.json` lacks.)
+  resolve. Exporter fix (vendored submodule): write every palette a sidecar names. (Done 2026-12-28, cache
+  format 59; names without a record 2026-12-29, format 75, with the contents of the game's `default`.)
 - **Seated state.** No seat of the Gladius or the Scorpius accepts a capsule; the pilot's eye point needs the
   seat's idle clip and the rig's camera joint with collision off while seated (`WP-P1.md` follow-ups).
 - **Open / Close clips ended in each other's pose** on the Gladius canopy and several panels — fixed

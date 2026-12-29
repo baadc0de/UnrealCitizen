@@ -732,8 +732,8 @@ bool FSCReaderSparse::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderPalette, "SCBridge.Package.PaletteResolution", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderPalette::RunTest(const FString&)
 {
-    // Contract: an instance's palette is its own `palette_id`, else (placements) its container's, else the
-    // material set's authored `DefaultPalette`, else the palette of the entity it is attached to. Ids are synthetic.
+    // An instance's palette is its own `palette_id`, else (placements) its container's, else its material set's
+    // `default_palette_id`, else the game's `palette/default`; never the one of the entity it is attached to. Ids are synthetic.
     FMemorySource Source;
     Source.Add(TEXT("scene.json"), TEXT(R"({"version":1,"export_kind":"Decomposed",
         "root_entity":{"entity_name":"Host","material_sidecar":"Data/plain.materials.json","palette_id":"palette/host"},
@@ -741,7 +741,6 @@ bool FSCReaderPalette::RunTest(const FString&)
           {"entity_name":"Own","parent_entity_name":"Host","material_sidecar":"Data/plain.materials.json","palette_id":"palette/own","source_transform_basis":"gltf_y_up"},
           {"entity_name":"Inherits","parent_entity_name":"Host","material_sidecar":"Data/plain.materials.json","source_transform_basis":"gltf_y_up"},
           {"entity_name":"SetDefault","parent_entity_name":"Host","material_sidecar":"Data/default.materials.json","source_transform_basis":"gltf_y_up"},
-          {"entity_name":"SetDefaultFile","parent_entity_name":"Host","material_sidecar":"Data/default_file.materials.json","source_transform_basis":"gltf_y_up"},
           {"entity_name":"SetDefaultAbsent","parent_entity_name":"Host","material_sidecar":"Data/absent.materials.json","source_transform_basis":"gltf_y_up"},
           {"entity_name":"UnknownOwn","parent_entity_name":"Host","material_sidecar":"Data/plain.materials.json","palette_id":"palette/not_exported","source_transform_basis":"gltf_y_up"},
           {"entity_name":"Follower","parent_entity_name":"Host","material_sidecar":"Data/default.materials.json","palette_id":"palette/host","follows_root_look":true,"source_transform_basis":"gltf_y_up"},
@@ -762,22 +761,20 @@ bool FSCReaderPalette::RunTest(const FString&)
         "controls":{"engine_glow":{"targets":[{"material_sidecar":"Data/plain.materials.json","source_material_index":0}]}}})"));
     Source.Add(TEXT("palettes.json"), TEXT(R"({"palettes":[{"id":"palette/host"},{"id":"palette/own"},{"id":"palette/set_default"},{"id":"palette/default"}]})"));
     Source.Add(TEXT("Data/plain.materials.json"), TEXT(R"({"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
-    Source.Add(TEXT("Data/default.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"DefaultPalette","value":"Libs\\Synthetic\\TintPalettes/Set_Default"}]},"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
-    Source.Add(TEXT("Data/default_file.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"DefaultPalette","value":"Libs/Synthetic/TintPalettes/Set_Default.XML"}]},"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
-    Source.Add(TEXT("Data/look.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"DefaultPalette","value":"Libs/Synthetic/TintPalettes/set_default"}]},"submaterials":[{"index":4,"submaterial_name":"B"},{"index":7,"submaterial_name":"A"}]})"));
+    Source.Add(TEXT("Data/default.materials.json"), TEXT(R"({"default_palette_id":"palette/set_default","submaterials":[{"index":0,"submaterial_name":"A"}]})"));
+    Source.Add(TEXT("Data/look.materials.json"), TEXT(R"({"default_palette_id":"palette/set_default","submaterials":[{"index":4,"submaterial_name":"B"},{"index":7,"submaterial_name":"A"}]})"));
     Source.Add(TEXT("paints.json"), TEXT(R"({"paint_variants":[{"subgeometry_tag":"Paint_B","palette_id":"palette/own"}]})"));
-    Source.Add(TEXT("Data/absent.materials.json"), TEXT(R"({"authored_material_set":{"attributes":[{"name":"defaultpalette","value":"Libs/Synthetic/TintPalettes/not_exported"}]},"submaterials":[{"index":0,"submaterial_name":"A"}]})"));
+    Source.Add(TEXT("Data/absent.materials.json"), TEXT(R"({"default_palette_id":"palette/not_exported","submaterials":[{"index":0,"submaterial_name":"A"}]})"));
     FSCSceneManifest Scene; FString Error;
     TestTrue(*Error, FSCPackageReader::Read(Source, Scene, Error));
     auto Child = [&](const TCHAR* Name) { const auto* I = Scene.Children.FindByPredicate([&](const FSCSceneInstance& C) { return C.EntityName == Name; }); return I ? I->PaletteId : FString(TEXT("<missing>")); };
     TestEqual(TEXT("root keeps its palette"), Scene.Root.PaletteId, FString(TEXT("palette/host")));
     TestEqual(TEXT("own palette wins"), Child(TEXT("Own")), FString(TEXT("palette/own")));
-    TestEqual(TEXT("no palette, no set default: the host's"), Child(TEXT("Inherits")), FString(TEXT("palette/host")));
+    TestEqual(TEXT("no palette, no set default: the game's default, not the host's"), Child(TEXT("Inherits")), FString(TEXT("palette/default")));
     TestEqual(TEXT("the material set's DefaultPalette"), Child(TEXT("SetDefault")), FString(TEXT("palette/set_default")));
-    TestEqual(TEXT("a DefaultPalette named as a file"), Child(TEXT("SetDefaultFile")), FString(TEXT("palette/set_default")));
-    TestEqual(TEXT("a DefaultPalette the package does not carry: the host's"), Child(TEXT("SetDefaultAbsent")), FString(TEXT("palette/host")));
-    TestEqual(TEXT("an own palette the package does not carry: the host's"), Child(TEXT("UnknownOwn")), FString(TEXT("palette/host")));
-    TestEqual(TEXT("a nested assembly's entry takes the assembly's palette"), Child(TEXT("Accessory")), FString(TEXT("palette/own")));
+    TestEqual(TEXT("a DefaultPalette the package does not carry: the game's default"), Child(TEXT("SetDefaultAbsent")), FString(TEXT("palette/default")));
+    TestEqual(TEXT("an own palette the package does not carry: the game's default"), Child(TEXT("UnknownOwn")), FString(TEXT("palette/default")));
+    TestEqual(TEXT("a nested assembly's entry: not the assembly's palette"), Child(TEXT("Accessory")), FString(TEXT("palette/default")));
     // A part that follows the ship's look wears its palette before its material file's; what its record names for a paint is read
     // with the material files only it needs, and a look without its file is dropped.
     TestEqual(TEXT("a follower: the ship's palette"), Child(TEXT("Follower")), FString(TEXT("palette/host")));
@@ -801,7 +798,7 @@ bool FSCReaderPalette::RunTest(const FString&)
     {
         TestEqual(TEXT("placement takes its container's palette"), Scene.Interiors[0].Placements[0].PaletteId, FString(TEXT("palette/own")));
         TestEqual(TEXT("placement's own palette overrides the container's"), Scene.Interiors[0].Placements[1].PaletteId, FString(TEXT("palette/set_default")));
-        TestEqual(TEXT("untinted container: the host's"), Scene.Interiors[1].Placements[0].PaletteId, FString(TEXT("palette/host")));
+        TestEqual(TEXT("untinted container: the game's default"), Scene.Interiors[1].Placements[0].PaletteId, FString(TEXT("palette/default")));
         TestEqual(TEXT("untinted container: the set default first"), Scene.Interiors[1].Placements[1].PaletteId, FString(TEXT("palette/set_default")));
     }
     return true;
