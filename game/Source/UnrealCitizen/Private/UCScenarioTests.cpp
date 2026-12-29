@@ -460,6 +460,10 @@ bool FUCScenarioFilesTest::RunTest(const FString&)
     TestTrue(TEXT("... seated in the C2's pilot seat"), S.StartSeat == TEXT("child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos") && S.StartMode == TEXT("seated"));
     TestTrue(TEXT("... the route's world, environments and terrain mesh"), S.World == Route.World && S.Environments == Route.Environments && S.TerrainMesh &&
                                                                              S.TerrainMesh->Frame == Route.TerrainMesh->Frame && S.TerrainMesh->Texels == Route.TerrainMesh->Texels);
+    // WP-W6: the generated valley, its one environment named after it, with the C2 on its meadow and the player in the seat.
+    TestTrue(TEXT("valley_meadow: ") + Error, FUCScenario::Load(TEXT("valley_meadow"), S, Error));
+    TestTrue(TEXT("... its valley, the one environment"), S.Valley && S.Environments.Num() == 1 && S.Environment == TEXT("valley_meadow.valley"));
+    TestTrue(TEXT("... seated in the C2's pilot seat"), S.Vehicle == TEXT("CRUS_Starlifter_C2") && S.StartSeat == C2Seat && S.Camera == TEXT("first"));
     TestFalse(TEXT("a name with a path is refused"), FUCScenario::Load(TEXT("../Cargo/fleet"), S, Error));
     TestFalse(TEXT("a missing scenario"), FUCScenario::Load(TEXT("no_such_scenario"), S, Error));
     return true;

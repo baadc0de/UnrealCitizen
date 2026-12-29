@@ -71,6 +71,8 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
 - `no_soils`, `no_regions`: bit masks. `shade_ppm`: per growth stage. `weight_ppm`: by noise size and band; `mode`: by
   band. `stages`: first, last.
 - `chance_ppm`: the geology's bin for the rock's **own** lowest rock size; cover 1,000,000.
+- `slope_align_ppm`: the record's. It is 1,000,000 when all materials of the mesh carry `CONFORM_TO_TERRAIN`: the
+  client's shader bends such cover to the ground, our rigid instances lie along the slope instead.
 - `use`: `soil`, `scree`, `bedrock`; pictures are package paths; a gloss file of kind roughness counts as missing.
   When the ground record has no authored tile period, write `tile_mm: null` and record it in `missing`.
 - A limit's factor is the product of its two sides. A null side is not tested at all, even outside `min..max`.
