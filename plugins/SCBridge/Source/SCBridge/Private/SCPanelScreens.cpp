@@ -40,7 +40,8 @@ int32 ASCVehicle::RefreshPanelScreens()
             else
             {
                 const int32 Door = DoorForRig(Rig);
-                const bool bMoving = Playback.ContainsByPredicate([&](const FSCClipPlayback& P) { return IsLayerMovingOnRig(P, Rig, Door); });
+                // A loading platform's door that waits for its turn is on its way too (IsDoorPlaying).
+                const bool bMoving = IsDoorPlaying(Door) || Playback.ContainsByPredicate([&](const FSCClipPlayback& P) { return IsLayerMovingOnRig(P, Rig, Door); });
                 Key = DoorOpenStateKey(IsRigOpen(Rig), bMoving);
                 // Its other states now, before the door's: locked, then what its light group set. An image pins one state or
                 // two (FSCUiStateImage): the pair of the first states that has one, else the first state that has one.

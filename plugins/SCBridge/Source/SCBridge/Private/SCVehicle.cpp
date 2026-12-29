@@ -745,6 +745,7 @@ void ASCVehicle::ResetPoseInternal(bool bDoorRestPoses)
     for (USCRigComponent* Rig : Rigs)
         Rig->ResetPose();
     if (bDoorRestPoses) ApplyDoorRestPoses();
+    StopLoadingPlatforms();
     ++PoseGeneration; // WP-N5b: the granted door states are presented again (the arbiter's door watch)
     // A lift whose doors were opening or open has them at rest now: it drives them open again (else it waits for them forever).
     for (const TSharedPtr<FSCLift>& Lift : Lifts) Lift->ReopenDoorsAfterReset();
@@ -783,6 +784,7 @@ void ASCVehicle::Tick(float DeltaSeconds)
     if (!ClipCatalog || Playback.IsEmpty())
     {
         UpdateDoorMotions({}); // moves whose playback is gone (a reset, their rig destroyed) stop
+        TickLoadingPlatforms();
         FinishSecureOrders();
         UpdateTickEnabled();
         return;
@@ -820,6 +822,7 @@ void ASCVehicle::Tick(float DeltaSeconds)
         if ((P.bPreview || P.bTransportEdited) && Ended.Contains(P.Order))
             ReconcileDoorStates(P.Clip, nullptr, P.Speed > 0, &P);
     UpdateDoorMotions(Ended, Grounded); // after the final pose: an arrival effect on a door bone starts where the bone ended
+    TickLoadingPlatforms(); // the next door of a loading platform starts in the tick in which the one before arrives
     for (const auto& Pair : GroundStops) RememberGangwayStop(Pair.Key);
     for (const FString& Line : TraceLines)
     {

@@ -2,11 +2,13 @@
 // and door handshake against stub doors, the stop order read from a package, and the link dispatcher on the C2's links.
 // SCBridge.FloorPanel.* (WP-P5 floor panel): the options from the panel's links and the stops, the layout, the aim (a ray
 // on the face -> UV -> row; nothing off the face), E dispatching the option's request, the view and the colour roles.
+// SCBridge.Platform.* (WP-P5-3): the order of a loading platform and its gates from any state, and its record in a package.
 // Values are the C2's (LIVE 4.10.2: MaxSpeed 3.5, EasingDistance 5.1, OpenWaitTime 4, QueueWaitTime 5; stops z -14.65,
 // -7.875, -0.5; gate 0.5 s, hold door 2.67 s, top door 1.67 s, belly hatch 6.67 s).
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "SCLift.h"
+#include "SCLoadingPlatform.h"
 #include "SCPackageReader.h"
 #include "SCPackageSource.h"
 #include "SCRigComponent.h"
@@ -132,6 +134,80 @@ bool FSCLiftProfileTest::RunTest(const FString&)
     TestEqual(TEXT("overlapping ramps switch to braking"), Short.PhaseAt(5.75), ESCLiftSpeedPhase::RampDown);
     const FSCLiftProfile Long = FSCLiftProfile::Make(14.15, C2MaxSpeed, C2Easing, 6.775, 7.375);
     TestEqual(TEXT("the long leg cruises past the middle node"), Long.PhaseAt(6.35), ESCLiftSpeedPhase::FullSpeed);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlatformOrderTest, "SCBridge.Platform.Order", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlatformOrderTest::RunTest(const FString&)
+{
+    using EState = ESCPlatformPartState;
+    using EKind = FSCPlatformStep::EKind;
+    EState Parts[3]; // loading gate, platform, front gate
+    auto Next = [&](bool bOpen) { return FSCPlatformStep::Next(bOpen, Parts[0], Parts[1], Parts[2]); };
+    // Carry out an order: each move arrives before the next is asked for. "+" opens, "-" closes.
+    auto Run = [&](bool bOpen) {
+        static const TCHAR* Names[] = {TEXT("loading"), TEXT("platform"), TEXT("front")};
+        TArray<FString> Moves;
+        for (int32 I = 0; I < 8; ++I)
+        {
+            const FSCPlatformStep S = Next(bOpen);
+            if (S.Kind == EKind::Done) return FString::Join(Moves, TEXT(" "));
+            EState& Part = Parts[int32(S.Part)];
+            if (S.Kind == EKind::Move)
+            {
+                Moves.Add((S.bOpen ? TEXT("+") : TEXT("-")) + FString(Names[int32(S.Part)]));
+                Part = S.bOpen ? EState::Opening : EState::Closing;
+                TestTrue(TEXT("then it waits for it"), Next(bOpen) == FSCPlatformStep{EKind::Wait, S.Part, S.bOpen});
+            }
+            Part = S.bOpen ? EState::Open : EState::Closed;
+        }
+        return FString(TEXT("no end"));
+    };
+    auto Is = [&](const TCHAR* What, EState Loading, EState Platform, EState Front, bool bOpen, const TCHAR* Want) {
+        Parts[0] = Loading, Parts[1] = Platform, Parts[2] = Front;
+        TestEqual(What, Run(bOpen), FString(Want));
+        TestEqual(TEXT("and is there"), Next(bOpen).Kind, EKind::Done);
+    };
+    Is(TEXT("freight pad down"), EState::Absent, EState::Open, EState::Open, false, TEXT("-front -platform"));
+    Is(TEXT("freight pad up"), EState::Absent, EState::Closed, EState::Closed, true, TEXT("+platform +front"));
+    Is(TEXT("ship elevator down"), EState::Open, EState::Open, EState::Absent, false, TEXT("-platform -loading"));
+    Is(TEXT("ship elevator up"), EState::Closed, EState::Closed, EState::Absent, true, TEXT("+loading +platform"));
+    Is(TEXT("both gates, down"), EState::Open, EState::Open, EState::Open, false, TEXT("-front -platform -loading"));
+    Is(TEXT("both gates, up"), EState::Closed, EState::Closed, EState::Closed, true, TEXT("+loading +platform +front"));
+    Is(TEXT("a hangar as it loads: only the front gate is missing"), EState::Absent, EState::Open, EState::Closed, true, TEXT("+front"));
+    Is(TEXT("nothing to do"), EState::Closed, EState::Closed, EState::Closed, false, TEXT(""));
+    // Turned round on the way.
+    Is(TEXT("up again while it goes down"), EState::Open, EState::Closing, EState::Closed, true, TEXT("+platform +front"));
+    Is(TEXT("down again while the front gate opens"), EState::Open, EState::Open, EState::Opening, false, TEXT("-front -platform -loading"));
+    Is(TEXT("up again while the loading gate closes"), EState::Closing, EState::Closed, EState::Closed, true, TEXT("+loading +platform +front"));
+    // Never through a closed shaft or beside an open gate, wherever the parts were left.
+    Is(TEXT("the loading gate closed over a raised platform"), EState::Closed, EState::Open, EState::Open, false, TEXT("-front +loading -platform -loading"));
+    Is(TEXT("the front gate open beside a lowered platform"), EState::Open, EState::Closed, EState::Open, true, TEXT("-front +platform +front"));
+    Is(TEXT("all between their ends"), EState::Between, EState::Between, EState::Between, true, TEXT("-front +loading +platform +front"));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlatformReaderTest, "SCBridge.Platform.Reader", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlatformReaderTest::RunTest(const FString&)
+{
+    FLiftMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":2,"export_kind":"Decomposed","root_entity":{"entity_name":"Hangar"},"children":[],
+      "interiors":[{"name":"pad","placements":[],"entities":[],"loading_platforms":[
+        {"entity_id":"manager","entity_name":"Manager-001","entity_class":"Manager",
+         "platform":{"interior":2,"entity_id":"pad"},"loading_gate":null,"front_gate":{"interior":0,"entity_id":"gate"},
+         "light_group":null,"light_states":{"idle_closed":"Default","in_transit":"Emergency","idle_open":"Auxiliary","obstructed":"Emergency"},
+         "unresolved":[{"reference":"light_group","value":"a,b","reason":"no such entity"}]}]}]})"));
+    FSCSceneManifest M;
+    FString Error;
+    if (!TestTrue(TEXT("reads: ") + Error, FSCPackageReader::Read(Source, M, Error)) || !TestEqual(TEXT("platforms"), M.Interiors[0].LoadingPlatforms.Num(), 1))
+        return false;
+    const FSCLoadingPlatformRecord& R = M.Interiors[0].LoadingPlatforms[0];
+    TestTrue(TEXT("the manager"), R.EntityId == TEXT("manager") && R.EntityClass == TEXT("Manager"));
+    TestTrue(TEXT("its platform, in another interior"), R.Platform.IsSet() && R.Platform.Interior == 2 && R.Platform.EntityId == TEXT("pad"));
+    TestTrue(TEXT("its front gate, in the first"), R.FrontGate.IsSet() && R.FrontGate.Interior == 0 && R.FrontGate.EntityId == TEXT("gate"));
+    TestTrue(TEXT("no loading gate, no light group"), !R.LoadingGate.IsSet() && !R.LightGroup.IsSet());
+    TestTrue(TEXT("the light states"), R.IdleClosedLight == TEXT("Default") && R.InTransitLight == TEXT("Emergency") && R.IdleOpenLight == TEXT("Auxiliary"));
+    TestEqual(TEXT("what the export did not find"), FString::Join(R.Unresolved, TEXT("|")), FString(TEXT("light_group: no such entity (a,b)")));
     return true;
 }
 

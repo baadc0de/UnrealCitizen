@@ -207,6 +207,7 @@ FString DoorPlace(const ASCVehicle& Ship, int32 Door)
 
 uint64 DoorId(const ASCVehicle& Ship, int32 Door, uint64 ShipIdHint)
 {
+    Door = Ship.OrderedDoor(Door);
     if (!Ship.Doors.IsValidIndex(Door)) return 0;
     const FSCDoorInteraction& D = Ship.Doors[Door];
     const FString Where = DoorPlace(Ship, Door);

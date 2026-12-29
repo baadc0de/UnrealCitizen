@@ -205,8 +205,9 @@ struct UNREALCITIZEN_API FUCPrepared
      *  72: WP-L3 prepared environments save the authored far camera fade on local lights.
      *  73: WP-P6 saved ladders step off at a middle deck and end a climb at the highest one.
      *  74: WP-A1-6 the ship's staged audio carries its engine emitters.
-     *  75: WP-R5 materials: a file without Specular or Shininess has 0; a part without a palette has the game's default. */
-    static constexpr int32 StampFormat = 75;
+     *  75: WP-P5-3 a place saves its loading platforms: the doors that move together and their light group.
+     *  76: WP-R5 materials: a file without Specular or Shininess has 0; a part without a palette has the game's default. */
+    static constexpr int32 StampFormat = 76;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,
