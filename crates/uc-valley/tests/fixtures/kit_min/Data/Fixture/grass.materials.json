@@ -1,15 +1,19 @@
 {
-  "materials": [
+  "version": 2,
+  "submaterials": [
     {
-      "name": "grass",
+      "submaterial_name": "grass",
       "index": 0,
-      "original_index": 0,
-      "shader": "Illum",
-      "diffuse": [
-        0.35,
-        0.65,
-        0.12,
-        1
+      "shader_family": "Illum",
+      "authored_attributes": [
+        {
+          "name": "Shader",
+          "value": "Illum"
+        },
+        {
+          "name": "Diffuse",
+          "value": "0.35,0.65,0.12"
+        }
       ]
     }
   ]

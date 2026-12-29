@@ -1,15 +1,19 @@
 {
-  "materials": [
+  "version": 2,
+  "submaterials": [
     {
-      "name": "tree",
+      "submaterial_name": "tree",
       "index": 0,
-      "original_index": 0,
-      "shader": "Illum",
-      "diffuse": [
-        0.22,
-        0.48,
-        0.15,
-        1
+      "shader_family": "Illum",
+      "authored_attributes": [
+        {
+          "name": "Shader",
+          "value": "Illum"
+        },
+        {
+          "name": "Diffuse",
+          "value": "0.22,0.48,0.15"
+        }
       ]
     }
   ]
