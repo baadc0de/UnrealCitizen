@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 #if SC_WITH_MESH_BUILDER
+#include "Algo/Count.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
@@ -14,7 +15,9 @@
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "DynamicRHI.h"
 #include "PrimitiveSceneProxy.h"
+#include "RenderTimer.h"
 #include "RenderingThread.h"
 #include "SCRuntimeMesh.h"
 #include "Tasks/Task.h"
@@ -103,16 +106,31 @@ FSCRuntimeMeshSource Ring(int32 SectionCount)
     return Out;
 }
 
+// Frame times, and which of the engine's threads worked how long in the slowest frames.
 struct FFrameTimes
 {
-    TArray<double> Ms;
-    void Sample() { Ms.Add(FApp::GetDeltaTime() * 1000.0); }
+    TArray<double> Frame, Game, Render, Rhi, Gpu;
+
+    void Sample()
+    {
+        Frame.Add(FApp::GetDeltaTime() * 1000.0);
+        Game.Add(FPlatformTime::ToMilliseconds(GGameThreadTime));
+        Render.Add(FPlatformTime::ToMilliseconds(GRenderThreadTime));
+        Rhi.Add(FPlatformTime::ToMilliseconds(GRHIThreadTime));
+        Gpu.Add(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles(0)));
+    }
+    static FString Describe(const TCHAR* Name, TArray<double>& Ms)
+    {
+        Ms.Sort();
+        return FString::Printf(TEXT(" %s_ms=%.1f/%.1f/%.1f"), Name, Ms[Ms.Num() / 2], Ms[Ms.Num() * 99 / 100], Ms.Last());
+    }
     FString Describe()
     {
-        if (Ms.IsEmpty()) return TEXT("frames=0");
-        Ms.Sort();
-        return FString::Printf(TEXT("frames=%d median_ms=%.2f p99_ms=%.2f worst_ms=%.2f"), Ms.Num(), Ms[Ms.Num() / 2],
-            Ms[FMath::Min(Ms.Num() - 1, Ms.Num() * 99 / 100)], Ms.Last());
+        const int32 Count = Frame.Num();
+        if (Count == 0) return TEXT("frames=0");
+        const int32 Hitches = Algo::CountIf(Frame, [](double Ms) { return Ms > 33.3; });
+        return FString::Printf(TEXT("frames=%d over_33ms=%d median/p99/worst"), Count, Hitches) + Describe(TEXT("frame"), Frame) +
+               Describe(TEXT("game"), Game) + Describe(TEXT("render"), Render) + Describe(TEXT("rhi"), Rhi) + Describe(TEXT("gpu"), Gpu);
     }
 };
 
@@ -126,8 +144,8 @@ public:
         int32 Materials = 1;
     };
 
-    FTest(UWorld& InWorld, FString InTitle, UMaterialInterface* InMaterial, double InBudgetMs, const FSCRuntimeMeshOptions& InOptions)
-        : World(&InWorld), Title(MoveTemp(InTitle)), Material(InMaterial), BudgetMs(InBudgetMs), Options(InOptions) {}
+    FTest(UWorld& InWorld, FString InTitle, UMaterialInterface* InMaterial, double InBudgetMs, int32 InWorkers, const FSCRuntimeMeshOptions& InOptions)
+        : World(&InWorld), Title(MoveTemp(InTitle)), Material(InMaterial), BudgetMs(InBudgetMs), Workers(InWorkers), Options(InOptions) {}
 
     void Start(TArray<FJob>&& InJobs)
     {
@@ -155,7 +173,7 @@ private:
         if (!bLaunched)
         {
             Before.Sample();
-            if (Before.Ms.Num() < 120) return true;
+            if (Before.Frame.Num() < 120) return true;
             Launch();
             return true;
         }
@@ -175,15 +193,18 @@ private:
     {
         bLaunched = true;
         StartSeconds = FPlatformTime::Seconds();
-        for (int32 I = 0; I < Jobs.Num(); ++I)
-            UE::Tasks::Launch(UE_SOURCE_LOCATION, [Self = AsShared(), I] {
-                auto Source = Self->Jobs[I].Make();
-                auto Built = MakeUnique<FBuilt>();
-                Built->Job = I;
-                Built->Name = Source.Name;
-                Built->Data = SCRuntimeMesh::Build(MoveTemp(Source), Self->Options, Built->Error);
-                Self->WorkersDone = FPlatformTime::Seconds() - Self->StartSeconds;
-                Self->Queue.Enqueue(MoveTemp(Built));
+        for (int32 Worker = 0; Worker < FMath::Min(Workers, Jobs.Num()); ++Worker)
+            UE::Tasks::Launch(UE_SOURCE_LOCATION, [Self = AsShared()] {
+                for (int32 I = Self->NextJob++; I < Self->Jobs.Num(); I = Self->NextJob++)
+                {
+                    auto Source = Self->Jobs[I].Make();
+                    auto Built = MakeUnique<FBuilt>();
+                    Built->Job = I;
+                    Built->Name = Source.Name;
+                    Built->Data = SCRuntimeMesh::Build(MoveTemp(Source), Self->Options, Built->Error);
+                    Self->WorkersDone = FPlatformTime::Seconds() - Self->StartSeconds;
+                    Self->Queue.Enqueue(MoveTemp(Built));
+                }
             }, UE::Tasks::ETaskPriority::BackgroundNormal);
     }
 
@@ -288,6 +309,8 @@ private:
     TStrongObjectPtr<UMaterialInterface> Material;
     TArray<TStrongObjectPtr<UMaterialInterface>> Tinted;
     double BudgetMs;
+    int32 Workers;
+    std::atomic<int32> NextJob = 0;
     FSCRuntimeMeshOptions Options;
     TArray<FJob> Jobs;
     TMpscQueue<TUniquePtr<FBuilt>> Queue;
@@ -305,7 +328,7 @@ private:
 };
 
 // A sun, a sky and its light, for a level that has none.
-void AddSun(UWorld& World)
+void AddSun(UWorld& World, float Lux)
 {
     auto* Actor = World.SpawnActor<AActor>();
     Actor->Tags.Add(TestTag);
@@ -315,7 +338,7 @@ void AddSun(UWorld& World)
         Component->RegisterComponent();
     };
     auto* Sun = NewObject<UDirectionalLightComponent>(Actor);
-    Sun->SetIntensity(8.0f);
+    Sun->SetIntensity(Lux);
     Sun->SetAtmosphereSunLight(true);
     Add(Sun);
     Sun->SetWorldRotation(FRotator(-32.0, 65.0, 0.0));
@@ -329,19 +352,21 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
 {
     const FString Line = FString::Join(Args, TEXT(" "));
     const FString Kind = Args.IsEmpty() ? FString() : Args[0];
-    int32 Count = Kind == TEXT("tiles") ? 500 : 1, Sections = 6;
-    float BudgetMs = 2.0f;
+    int32 Count = Kind == TEXT("tiles") ? 500 : 1, Sections = 6, Workers = 1000;
+    float BudgetMs = 2.0f, Lux = 2500.0f;
     FString MaterialPath = TintedMaterial;
     FSCRuntimeMeshOptions Options;
     FParse::Value(*Line, TEXT("count="), Count);
     FParse::Value(*Line, TEXT("sections="), Sections);
     FParse::Value(*Line, TEXT("budget_ms="), BudgetMs);
+    FParse::Value(*Line, TEXT("workers="), Workers);
+    FParse::Value(*Line, TEXT("lux="), Lux);
     FParse::Value(*Line, TEXT("fallback="), Options.FallbackPercent);
-    FParse::Value(*Line, TEXT("field_level="), Options.DistanceFieldLevel);
+    FParse::Value(*Line, TEXT("field="), Options.DistanceFieldVoxels);
     FParse::Value(*Line, TEXT("material="), MaterialPath);
     if (!World || (Kind != TEXT("tile") && Kind != TEXT("tiles") && Kind != TEXT("ring") && Kind != TEXT("sun") && Kind != TEXT("clear")))
     {
-        UE_LOG(LogSCRuntimeMesh, Display, TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [fallback=0..1] [field_level=0..2] [material=]"));
+        UE_LOG(LogSCRuntimeMesh, Display, TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [lux=] [fallback=0..1] [field=0..126] [material=]"));
         return;
     }
     if (Kind == TEXT("clear"))
@@ -355,11 +380,12 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
     }
     if (Kind == TEXT("sun"))
     {
-        AddSun(*World);
+        AddSun(*World, Lux);
         return;
     }
     UMaterialInterface* Material = MaterialPath.IsEmpty() ? nullptr : LoadObject<UMaterialInterface>(nullptr, *MaterialPath);
 
+    Workers = FMath::Max(1, Workers);
     TArray<FTest::FJob> Jobs;
     if (Kind == TEXT("ring"))
         for (int32 I = 0; I < FMath::Clamp(Count, 1, 1000); ++I)
@@ -375,11 +401,11 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
             Jobs.Add({[X, Y] { return TerrainTile(X, Y); }, FTransform(FVector(X * TileCm, Y * TileCm, AboveTheLevel)), 1});
         }
     }
-    MakeShared<FTest>(*World, Kind, Material, BudgetMs, Options)->Start(MoveTemp(Jobs));
+    MakeShared<FTest>(*World, Kind, Material, BudgetMs, Workers, Options)->Start(MoveTemp(Jobs));
 }
 
 FAutoConsoleCommandWithWorldAndArgs GRuntimeMeshTest(TEXT("sc.RuntimeMesh.Test"),
-    TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [fallback=0..1] [field_level=0..2] [material=]: builds Nanite meshes in the running game and logs their cost (WP-U7)."),
+    TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [lux=] [fallback=0..1] [field=0..126] [material=]: builds Nanite meshes in the running game and logs their cost (WP-U7)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunTest));
 } // namespace
 #endif

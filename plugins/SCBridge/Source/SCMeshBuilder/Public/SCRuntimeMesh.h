@@ -28,14 +28,14 @@ struct FSCRuntimeMeshSource
 
 struct FSCRuntimeMeshOptions
 {
-    bool bDistanceField = true;
     bool bCards = true;
     bool bCollision = true;
     float FallbackPercent = 1.0f; ///< share of the triangles in the fallback mesh, which ray tracing uses
     int32 MaxCards = 12;          ///< the engine's default for a mesh
-    /// Which of the distance field's three levels stays loaded: 0 is the finest, 2 the coarsest. The engine streams the
-    /// finer ones from cooked files; a mesh made at run time has none, so it keeps exactly one.
-    int32 DistanceFieldLevel = 1;
+    /// Voxels along the mesh's longest side in the distance field, 0 for none. The engine's own density is the upper
+    /// limit, and so are 126. A cooked mesh streams its finer levels from files; this one has a single level, always
+    /// loaded. The cost of the build grows with the third power.
+    int32 DistanceFieldVoxels = 63;
 };
 
 struct FSCRuntimeMeshStats

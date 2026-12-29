@@ -3,6 +3,7 @@
 #include "Chaos/TriangleMeshImplicitObject.h"
 #include "DistanceFieldVolumeData.h"
 #include "Engine/StaticMesh.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTLS.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -118,24 +119,28 @@ void FillFallback(FStaticMeshLODResources& LOD, const Nanite::IBuilderModule::FO
     Stats.FallbackBytes = Bytes;
 }
 
-// Keeps one level of the distance field in the slot that is always loaded, and marks the two streamed slots as absent.
-bool KeepOneLevel(FDistanceFieldVolumeData& Field, int32 Level)
+// The engine's density scale that gives the finest level about this many voxels along the longest side.
+float DistanceFieldScale(const FVector3f& Size, int32 Voxels)
+{
+    static const auto* Density = IConsoleManager::Get().FindTConsoleVariableDataFloat(TEXT("r.DistanceFields.DefaultVoxelDensity"));
+    return FMath::Min(1.0f, float(Voxels) / FMath::Max(1.0f, Size.GetMax() * Density->GetValueOnAnyThread()));
+}
+
+// Moves the finest level of the distance field into the slot that is always loaded, and marks the streamed slots as absent.
+bool KeepFinestLevel(FDistanceFieldVolumeData& Field)
 {
     constexpr int32 Resident = DistanceField::NumMips - 1;
-    if (Level != Resident)
+    FSparseDistanceFieldMip Kept = Field.Mips[0];
+    const uint8* Bytes = static_cast<const uint8*>(Field.StreamableMips.LockReadOnly());
+    const bool bValid = Bytes && Kept.BulkSize > 0 && int64(Kept.BulkOffset) + Kept.BulkSize <= Field.StreamableMips.GetBulkDataSize();
+    if (bValid)
     {
-        FSparseDistanceFieldMip Kept = Field.Mips[Level];
-        const uint8* Bytes = static_cast<const uint8*>(Field.StreamableMips.LockReadOnly());
-        const bool bValid = Bytes && int64(Kept.BulkOffset) + Kept.BulkSize <= Field.StreamableMips.GetBulkDataSize();
-        if (bValid)
-        {
-            Field.AlwaysLoadedMip = TArray<uint8>(Bytes + Kept.BulkOffset, int32(Kept.BulkSize));
-            Kept.BulkOffset = Kept.BulkSize = 0;
-            Field.Mips[Resident] = Kept;
-        }
-        Field.StreamableMips.Unlock();
-        if (!bValid) return false;
+        Field.AlwaysLoadedMip = TArray<uint8>(Bytes + Kept.BulkOffset, int32(Kept.BulkSize));
+        Kept.BulkOffset = Kept.BulkSize = 0;
+        Field.Mips[Resident] = Kept;
     }
+    Field.StreamableMips.Unlock();
+    if (!bValid) return false;
     for (int32 I = 0; I < Resident; ++I) Field.Mips[I].BulkOffset = Field.Mips[I].BulkSize = 0;
     Field.StreamableMips.RemoveBulkData();
     return true;
@@ -247,11 +252,11 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
     Mesh.LODModel = nullptr;
     Mesh.SectionData = SectionKinds;
     Mesh.Bounds = FBoxSphereBounds3f(Box);
-    if (Options.bDistanceField)
+    if (Options.DistanceFieldVoxels > 0)
     {
         auto Field = MakeUnique<FDistanceFieldVolumeData>();
-        FSCEngineDistanceField::GenerateSignedDistanceFieldVolumeData(Source.Name, Mesh, 1.0f, false, *Field);
-        if (Field->AlwaysLoadedMip.IsEmpty() || !KeepOneLevel(*Field, FMath::Clamp(Options.DistanceFieldLevel, 0, DistanceField::NumMips - 1)))
+        FSCEngineDistanceField::GenerateSignedDistanceFieldVolumeData(Source.Name, Mesh, DistanceFieldScale(Box.GetSize(), Options.DistanceFieldVoxels), false, *Field);
+        if (!KeepFinestLevel(*Field))
         {
             Error = TEXT("no distance field came out");
             return nullptr;
