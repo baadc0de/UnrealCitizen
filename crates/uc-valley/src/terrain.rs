@@ -83,8 +83,9 @@ pub(crate) const SMALL: [Spec; 2] = [
     },
 ];
 
-const PAD_MM: i64 = 48_000;
-pub(crate) const CLEARANCE_MM: i64 = 32_000;
+// The C2 reaches 52.6 m from its origin. Leave clearance around it on level ground.
+const PAD_MM: i64 = 72_000;
+pub(crate) const CLEARANCE_MM: i64 = 60_000;
 
 pub(crate) struct Terrain<'a> {
     pub key: &'a Key,

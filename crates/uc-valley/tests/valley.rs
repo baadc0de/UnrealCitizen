@@ -2,7 +2,7 @@
 #[path = "../../uc-rules/tests/support/sim.rs"]
 mod sim;
 
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 use uc_pack::{Body, Bundle, Layer, Section};
 use uc_rules::{
     Code, Content, Kind, Op, Requirements,
@@ -122,7 +122,7 @@ fn fixture_contact() {
 }
 
 #[test]
-#[ignore = "generates and admits the full valley for the walker timing"]
+#[ignore = "generates and admits the full valley in the nightly run"]
 fn full_valley() {
     let mut kit: serde_json::Value = serde_json::from_slice(KIT).unwrap();
     for i in 3..80 {
@@ -150,13 +150,7 @@ fn full_valley() {
     }
     let bytes = serde_json::to_vec(&kit).unwrap();
     let valley = Valley::parse(KEY, &bytes).unwrap();
-    let now = Instant::now();
     let output = valley.bake("valley_load").unwrap();
-    println!("full generation {:.3} s", now.elapsed().as_secs_f64());
-    println!("env.ucpack {} bytes", output.pack.len());
-    for (name, data) in &output.files {
-        println!("{name} {} bytes", data.len());
-    }
 
     let single = valley.bake_tile(Grid::Core, 5, 5).unwrap();
     let manifest: serde_json::Value = serde_json::from_slice(&output.files["valley.json"]).unwrap();
@@ -216,16 +210,8 @@ fn full_valley() {
     assert_eq!(pack.objects[hit.object].id, format!("core/5/5/{ordinal}"));
 
     let mut sim = walker(bundle, digest, [0, 0, 0]);
-    let mut samples = Vec::new();
     for _ in 0..600 {
-        let start = Instant::now();
         forward(&mut sim, 0);
-        samples.push(start.elapsed());
     }
-    samples.sort_unstable();
-    println!(
-        "600 walker ticks: p50={:?} p99={:?} max={:?}",
-        samples[299], samples[593], samples[599]
-    );
     assert!(sim.e(7).pos[0] > 30_000 * PER_MM);
 }

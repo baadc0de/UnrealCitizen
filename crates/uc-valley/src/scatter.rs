@@ -23,6 +23,7 @@ impl Cell {
 }
 
 pub(crate) const STEM_GAP_MM: i64 = 150;
+const MAX_COVER_CELL_MM: i32 = 4_000;
 
 pub(crate) fn within(displacement_mm: [i64; 2], radius_mm: i64) -> bool {
     let [x, y] = displacement_mm;
@@ -64,13 +65,8 @@ impl Limits {
 impl crate::kit::Limit {
     fn factor(&self, value: i64) -> i64 {
         let (lo, hi) = (i64::from(self.min), i64::from(self.max));
-        if value < lo || value > hi {
-            return 0;
-        }
-        if lo == hi {
-            return ONE;
-        }
         let side = |distance: i64, impact: Option<i32>| match impact {
+            Some(_) if distance < 0 => 0,
             Some(impact) if impact > 0 && distance * 2 < hi - lo => {
                 let curve = smooth(round(distance * 2 * ONE, hi - lo));
                 (libm::pow(curve as f64 / ONE as f64, f64::from(impact) / ONE as f64) * ONE as f64
@@ -114,7 +110,7 @@ struct Plant<'a> {
 
 pub(crate) struct Scatter<'a> {
     plants: Vec<Plant<'a>>,
-    rocks: Vec<(&'a Limits, i64, &'a Variant)>,
+    rocks: [Vec<(&'a Limits, i64, &'a Variant)>; 2],
     seed: u64,
     season: i64,
 }
@@ -144,25 +140,27 @@ impl<'a> Scatter<'a> {
                 let mut variants = [Vec::new(), Vec::new()];
                 for variant in &species.variants {
                     let share = share(variant.size_mm, edge, size_range);
-                    if share > 0 && variant.weight > 0 && (!variant.cover || edge <= 4_000) {
+                    if share > 0
+                        && variant.weight > 0
+                        && (!variant.cover || edge <= MAX_COVER_CELL_MM)
+                    {
                         variants[usize::from(variant.cover)].push(RatedVariant { variant, share });
                     }
                 }
                 (!variants.iter().all(Vec::is_empty)).then_some(Plant { species, variants })
             })
             .collect();
-        let rocks = kit
-            .rocks
-            .iter()
-            .filter_map(|rock| {
-                let variant = &rock.variants[0];
-                let chance = mul(
-                    share(variant.size_mm, edge, size_range),
-                    i64::from(rock.chance_ppm).clamp(0, ONE),
-                );
-                (chance > 0).then_some((&rock.limits, chance, variant))
-            })
-            .collect();
+        let mut rocks = [Vec::new(), Vec::new()];
+        for rock in &kit.rocks {
+            let variant = &rock.variants[0];
+            let chance = mul(
+                share(variant.size_mm, edge, size_range),
+                i64::from(rock.chance_ppm).clamp(0, ONE),
+            );
+            if chance > 0 && (!variant.cover || edge <= MAX_COVER_CELL_MM) {
+                rocks[usize::from(variant.cover)].push((&rock.limits, chance, variant));
+            }
+        }
         Self {
             plants,
             rocks,
@@ -172,7 +170,7 @@ impl<'a> Scatter<'a> {
     }
 
     pub fn empty(&self) -> bool {
-        self.plants.is_empty() && self.rocks.is_empty()
+        self.plants.is_empty() && self.rocks.iter().all(Vec::is_empty)
     }
 
     pub fn radii(&self, kit: &Kit) -> [i64; 2] {
@@ -180,7 +178,7 @@ impl<'a> Scatter<'a> {
             .plants
             .iter()
             .flat_map(|p| p.variants.iter().flatten().map(|r| r.variant))
-            .chain(self.rocks.iter().map(|&(_, _, v)| v));
+            .chain(self.rocks.iter().flatten().map(|&(_, _, v)| v));
         variants.fold([0, 0], |[stem, crown], variant| {
             let mesh = &kit.meshes[variant.mesh];
             let scale = round(i64::from(variant.scale_ppm[1]), 100);
@@ -201,7 +199,11 @@ impl<'a> Scatter<'a> {
 
     pub fn pick(&self, cell: Cell, point: [i32; 2], fields: Fields) -> [Option<Pick<'a>>; 2] {
         let acceptance = draw(cell.bits(self.seed, 2), ONE);
-        let rock = self.rock(cell, fields, acceptance);
+        let cover_acceptance = draw(cell.bits(self.seed, 8), ONE);
+        let rocks = [
+            self.rock(cell, fields, false, acceptance),
+            self.rock(cell, fields, true, cover_acceptance),
+        ];
         let mut growth_noise = [[None; 3]; 3];
         let mut primary = List::default();
         let mut covers = List::default();
@@ -212,7 +214,13 @@ impl<'a> Scatter<'a> {
                 .light_ppm
                 .as_ref()
                 .map_or(ONE, |l| l.factor(fields.light_ppm));
-            if light == 0 || (rock.is_some() && plant.variants[1].is_empty()) {
+            if light == 0
+                || plant
+                    .variants
+                    .iter()
+                    .zip(&rocks)
+                    .all(|(variants, rock)| variants.is_empty() || rock.is_some())
+            {
                 continue;
             }
             let mut health = species.limits.vitality(fields);
@@ -253,7 +261,7 @@ impl<'a> Scatter<'a> {
                 .enumerate()
             {
                 let cover = slot == 1;
-                if !cover && rock.is_some() {
+                if rocks[slot].is_some() {
                     continue;
                 }
                 let value = |rated: &RatedVariant| {
@@ -271,21 +279,24 @@ impl<'a> Scatter<'a> {
                     mul(rated.share, chance)
                 };
                 let mut best = 0;
-                let mut weights = 0;
-                for rated in variants {
-                    let chance = value(rated);
-                    best = best.max(chance);
-                    if chance > 0 {
-                        weights += i64::from(rated.variant.weight);
-                    }
-                }
-                if weights == 0 {
+                let weight = |rated: &RatedVariant, chance: i64| {
+                    u128::from(rated.variant.weight) * chance as u128
+                };
+                let total: u128 = variants
+                    .iter()
+                    .map(|rated| {
+                        let chance = value(rated);
+                        best = best.max(chance);
+                        weight(rated, chance)
+                    })
+                    .sum();
+                if total == 0 {
                     continue;
                 }
-                let mut ticket = draw(cell.bits(self.seed, 5 + slot as u32), weights);
-                for rated in variants.iter().filter(|v| value(v) > 0) {
-                    ticket -= i64::from(rated.variant.weight);
-                    if ticket < 0 {
+                let mut ticket = (u128::from(cell.bits(self.seed, 5 + slot as u32)) * total) >> 32;
+                for rated in variants {
+                    let weight = weight(rated, value(rated));
+                    if ticket < weight {
                         list.push(
                             best,
                             i64::from(species.dominance_ppm).max(0),
@@ -304,18 +315,19 @@ impl<'a> Scatter<'a> {
                         );
                         break;
                     }
+                    ticket -= weight;
                 }
             }
         }
         [
-            rock.or_else(|| primary.choose(acceptance, cell.bits(self.seed, 3))),
-            covers.choose(draw(cell.bits(self.seed, 8), ONE), cell.bits(self.seed, 4)),
+            rocks[0].or_else(|| primary.choose(acceptance, cell.bits(self.seed, 3))),
+            rocks[1].or_else(|| covers.choose(cover_acceptance, cell.bits(self.seed, 4))),
         ]
     }
 
-    fn rock(&self, cell: Cell, fields: Fields, acceptance: i64) -> Option<Pick<'a>> {
+    fn rock(&self, cell: Cell, fields: Fields, cover: bool, acceptance: i64) -> Option<Pick<'a>> {
         let mut list = List::default();
-        for &(limits, chance, variant) in &self.rocks {
+        for &(limits, chance, variant) in &self.rocks[usize::from(cover)] {
             let chance = mul(chance, limits.vitality(fields));
             if chance > 0 {
                 list.push(
@@ -327,12 +339,12 @@ impl<'a> Scatter<'a> {
                         shade: 0,
                         season: self.season,
                         rock: true,
-                        cover: variant.cover,
+                        cover,
                     },
                 );
             }
         }
-        list.choose(acceptance, cell.bits(self.seed, 9))
+        list.choose(acceptance, cell.bits(self.seed, if cover { 19 } else { 9 }))
     }
 }
 
@@ -371,5 +383,103 @@ impl<'a> List<'a> {
             ticket -= weight;
             (ticket < 0).then_some(pick)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::Limit;
+
+    fn kit() -> Kit {
+        serde_json::from_slice(include_bytes!("../tests/fixtures/kit_min/kit.json")).unwrap()
+    }
+
+    fn fields(kit: &Kit) -> Fields {
+        Fields {
+            height_mm: i64::from(kit.key.height_mm),
+            temperature_mc: i64::from(kit.key.temperature_mc),
+            rain_mm: i64::from(kit.key.rain_mm),
+            soil_mm: i64::from(kit.key.soil_mm),
+            rock_ppm: 0,
+            slope_mdeg: 0,
+            light_ppm: ONE,
+        }
+    }
+
+    #[test]
+    fn null_removes_only_its_side_of_a_limit() {
+        let mut limit = Limit {
+            min: 0,
+            max: 100,
+            low_ppm: Some(1_000_000),
+            high_ppm: None,
+        };
+        assert_eq!(limit.factor(125), ONE);
+        assert_eq!(limit.factor(25), ONE / 2);
+        assert_eq!(limit.factor(-1), 0);
+        limit.high_ppm = Some(0);
+        assert_eq!(limit.factor(125), 0);
+        limit.low_ppm = None;
+        limit.high_ppm = Some(1_000_000);
+        assert_eq!(limit.factor(-25), ONE);
+        assert_eq!(limit.factor(75), ONE / 2);
+        assert_eq!(limit.factor(101), 0);
+        limit.low_ppm = Some(0);
+        assert_eq!(limit.factor(-25), 0);
+    }
+
+    #[test]
+    fn cover_rocks_fit_only_the_cover_slot_of_small_cells() {
+        let mut kit = kit();
+        kit.species.retain(|species| !species.variants[0].cover);
+        kit.species[0].variants[0].size_mm = 4_000;
+        kit.species[0].sparsity_ppm = ONE as i32;
+        kit.rocks[0].chance_ppm = ONE as i32;
+        kit.rocks[0].variants[0].cover = true;
+        let point = [0, 0];
+        for (level, edge) in [(2, 4_000), (3, 8_000), (4, 16_000)] {
+            kit.rocks[0].variants[0].size_mm = edge;
+            let cell = Cell {
+                level,
+                ix: 0,
+                iy: 0,
+            };
+            let [main, cover] =
+                Scatter::new(&kit, edge, [1_000, 16_000]).pick(cell, point, fields(&kit));
+            if level == 2 {
+                assert!(main.is_some_and(|p| !p.cover && !p.rock));
+                assert!(cover.is_some_and(|p| p.cover && p.rock));
+            } else {
+                assert!(main.is_none_or(|p| !p.rock));
+                assert!(cover.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn variant_weight_includes_its_own_chance() {
+        let mut kit = kit();
+        kit.species.retain(|species| !species.variants[0].cover);
+        kit.rocks.clear();
+        let mut other = self::kit().species.remove(1).variants.remove(0);
+        other.size_mm = 7_000;
+        other.mesh = 0;
+        kit.species[0].sparsity_ppm = ONE as i32;
+        kit.species[0].variants[0].size_mm = 7_500;
+        kit.species[0].variants.push(other);
+        let cell = (0..1000)
+            .map(|ix| Cell {
+                level: 2,
+                ix,
+                iy: 0,
+            })
+            .find(|&cell| {
+                draw(cell.bits(kit.key.seed, 2), ONE) < ONE / 4
+                    && (350_000..450_000).contains(&draw(cell.bits(kit.key.seed, 5), ONE))
+            })
+            .expect("a ticket between the weighted and unweighted boundaries");
+        let [main, _] = Scatter::new(&kit, 4_000, [1_000, 16_000]).pick(cell, [0, 0], fields(&kit));
+        assert_eq!(main.unwrap().variant.mesh, 0);
     }
 }

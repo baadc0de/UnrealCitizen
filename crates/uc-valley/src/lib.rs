@@ -289,13 +289,25 @@ fn bundle(id: String, gravity: i64, objects: Vec<Object>) -> Bundle {
     }
 }
 
-/// One archive-free, cross-target witness for the height, scatter and contact writers.
-pub fn witness() -> Result<String> {
+fn bake_witness() -> Result<Output> {
+    let mut kit: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../tests/fixtures/kit_min/kit.json"))?;
+    // Grass exercises the limit exponent, growth noise and a quantized turn.
+    let grass = &mut kit["species"][0];
+    grass["limits"]["temperature_mc"]["high_ppm"] = 500_000.into();
+    grass["growth"]["weight_ppm"][0][0] = 400_000.into();
+    grass["variants"][0]["turn_min_mdeg"] = serde_json::json!([0, 0, 45_000]);
+    grass["variants"][0]["turn_max_mdeg"] = grass["variants"][0]["turn_min_mdeg"].clone();
     let valley = Valley::parse(
         include_bytes!("../tests/fixtures/key.json"),
-        include_bytes!("../tests/fixtures/kit_min/kit.json"),
+        &serde_json::to_vec(&kit)?,
     )?;
-    let out = valley.bake_layout("valley_witness", SMALL)?;
+    valley.bake_layout("valley_witness", SMALL)
+}
+
+/// One archive-free, cross-target witness for the height, scatter and contact writers.
+pub fn witness() -> Result<String> {
+    let out = bake_witness()?;
     let digest = |file| blake3::hash(&out.files[file]).to_hex();
     Ok(format!(
         "valley core={} ring={} instances={} pack={}",
@@ -304,4 +316,46 @@ pub fn witness() -> Result<String> {
         digest("instances.bin"),
         out.pack_digest
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_bake_has_a_clear_pad_and_turns_its_grass() {
+        let out = bake_witness().unwrap();
+        let posts = &out.files["height_core.bin"];
+        let spec = SMALL[0];
+        for (i, z) in posts.chunks_exact(4).enumerate() {
+            let ix = i as i32 % spec.posts;
+            let iy = i as i32 / spec.posts;
+            let [x, y] = [ix, iy].map(|i| i64::from(spec.coord(i)));
+            if x * x + y * y <= 72_000_i64.pow(2) {
+                assert_eq!(i32::from_le_bytes(z.try_into().unwrap()), 0);
+            }
+        }
+        let instances = &out.files["instances.bin"];
+        let mut blockers = 0;
+        let mut grass_health = std::collections::BTreeSet::new();
+        for record in instances.chunks_exact(32) {
+            let mesh = u16::from_le_bytes(record[..2].try_into().unwrap());
+            if mesh == 0 {
+                assert_ne!(record[20..22], [0, 0], "grass yaw");
+                assert!((1..255).contains(&record[26]), "grass health");
+                grass_health.insert(record[26]);
+            }
+            if record[2] & 1 != 0 {
+                let [x, y] = [4, 8].map(|offset| {
+                    i64::from(i32::from_le_bytes(
+                        record[offset..offset + 4].try_into().unwrap(),
+                    ))
+                });
+                assert!(x * x + y * y >= 60_000_i64.pow(2));
+                blockers += 1;
+            }
+        }
+        assert!(grass_health.len() > 1);
+        assert!(blockers > 0);
+    }
 }
