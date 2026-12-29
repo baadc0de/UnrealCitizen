@@ -193,6 +193,7 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, bool bMillion, 
     {
         const int32 X = K % Across, Y = K / Across;
         const FTransform Copy(FQuat::Identity, FVector(X * Span, Y * Span, 0), FVector(X % 2 ? -1 : 1, Y % 2 ? -1 : 1, 1));
+        const bool bFullCopy = FUCValleyData::IsFullCopy(K, Copies, Across, FullCopies);
         for (auto* From : Data.Ground)
         {
             auto& To = NewPart<UStaticMeshComponent>(*this, From->GetRelativeTransform() * Copy);
@@ -205,7 +206,7 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, bool bMillion, 
         for (const auto& Pair : Data.Parts)
         {
             const auto& Part = Pair.Value;
-            const auto& Instances = K < FullCopies ? Part.Full : Part.BlockersAndRocks;
+            const auto& Instances = bFullCopy ? Part.Full : Part.BlockersAndRocks;
             if (Instances.Transforms.IsEmpty()) continue;
             auto& To = NewPart<UInstancedStaticMeshComponent>(*this, Copy);
             CopyDrawing(To, *Part.Source);

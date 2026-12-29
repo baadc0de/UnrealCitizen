@@ -50,4 +50,27 @@ bool FUCValleyCameraPathTest::RunTest(const FString&)
     TestEqual(TEXT("A partial first row still uses its centre line"), FUCValleyData::MiddleRowY(1, 1, 1000), 0.0);
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCValleyFullCopiesTest, "UnrealCitizen.ValleyLoad.FullCopies",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FUCValleyFullCopiesTest::RunTest(const FString&)
+{
+    const auto CountFull = [](int32 Copies, int32 Across, int32 FullCopies) {
+        int32 Count = 0;
+        for (int32 K = 0; K < Copies; ++K)
+            Count += FUCValleyData::IsFullCopy(K, Copies, Across, FullCopies);
+        return Count;
+    };
+
+    const int32 MiddleRow = FMath::RoundToInt(FUCValleyData::MiddleRowY(156, 13, 1));
+    TestTrue(TEXT("The first copy is full"), FUCValleyData::IsFullCopy(0, 156, 13, 47));
+    TestTrue(TEXT("The middle row starts with a full copy"), FUCValleyData::IsFullCopy(MiddleRow * 13, 156, 13, 47));
+    TestEqual(TEXT("The million-plant layout keeps exactly 47 full copies"), CountFull(156, 13, 47), 47);
+
+    TestTrue(TEXT("The partial last row keeps its first copy full"), FUCValleyData::IsFullCopy(12, 14, 4, 12));
+    TestTrue(TEXT("The fourth column starts with a full copy after skipping the missing cell"), FUCValleyData::IsFullCopy(3, 14, 4, 12));
+    TestEqual(TEXT("A partial last row keeps exactly the requested number of full copies"), CountFull(14, 4, 12), 12);
+    return true;
+}
 #endif

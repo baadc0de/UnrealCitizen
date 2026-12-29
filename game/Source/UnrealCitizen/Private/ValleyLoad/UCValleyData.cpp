@@ -249,3 +249,12 @@ double FUCValleyData::MiddleRowY(int32 Copies, int32 Across, double Span)
     // Use a full row so the edge and far views span the whole forest.
     return (Copies / Across / 2) * Span;
 }
+
+bool FUCValleyData::IsFullCopy(int32 Copy, int32 Copies, int32 Across, int32 FullCopies)
+{
+    const int32 Column = Copy % Across;
+    const int32 Row = Copy / Across;
+    // Earlier columns have one copy per complete row, plus any occupied cells in the last row.
+    const int32 EarlierCopies = Column * (Copies / Across) + FMath::Min(Column, Copies % Across);
+    return EarlierCopies + Row < FullCopies;
+}

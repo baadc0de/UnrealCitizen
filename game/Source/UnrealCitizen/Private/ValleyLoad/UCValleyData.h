@@ -42,6 +42,7 @@ struct FUCValleyData
     static void SaltFlightBorder(FSCTerrainTile& Tile, const FGuid& Session, uint32 Pass);
     static FVector2D WalkPoint(const FVector2D& Start, const FVector2D& Middle, double Distance);
     static double MiddleRowY(int32 Copies, int32 Across, double Span);
+    static bool IsFullCopy(int32 Copy, int32 Copies, int32 Across, int32 FullCopies);
 
     static constexpr int32 FlightQuads = 64;
     static constexpr int32 FlightStepMm = 2000;
