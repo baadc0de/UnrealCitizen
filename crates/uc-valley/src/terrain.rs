@@ -106,6 +106,7 @@ pub(crate) struct Terrain<'a> {
     specs: [Spec; 3],
     heights: [Option<Vec<i32>>; 3],
     pub ground: Vec<(usize, GroundUse)>,
+    bedrock_slope_mdeg: i64,
 }
 
 impl<'a> Terrain<'a> {
@@ -140,6 +141,7 @@ impl<'a> Terrain<'a> {
             specs: [core, ring, far],
             heights: [None, None, None],
             ground,
+            bedrock_slope_mdeg: i64::from(kit.bedrock_slope_mdeg.unwrap_or(26_000)),
         }
     }
 
@@ -292,11 +294,10 @@ impl<'a> Terrain<'a> {
         let [x, y, z] = self.post(grid, ix, iy);
         let (_, gradient) = self.sample(grid, [x, y]);
         let f = self.fields([x, y], z, gradient);
-        let stone = ramp(150_000, 680_000, f.rock_ppm);
-        let bedrock = mul(stone, ramp(18_000, 42_000, f.slope_mdeg));
+        let [soil, scree, bedrock] = surface_mix(self.bedrock_slope_mdeg, f.slope_mdeg, f.rock_ppm);
         let weight = |usage| match usage {
-            GroundUse::Soil => ONE - stone,
-            GroundUse::Scree => stone - bedrock,
+            GroundUse::Soil => soil,
+            GroundUse::Scree => scree,
             GroundUse::Bedrock => bedrock,
         };
         let mut values = [0; 4];
@@ -327,9 +328,22 @@ impl<'a> Terrain<'a> {
     }
 }
 
+fn surface_mix(cutoff: i64, slope: i64, aggregate: i64) -> [i64; 3] {
+    let bedrock = ramp(cutoff - 6_000, cutoff + 6_000, slope);
+    let scree = mul(ONE - bedrock, ramp(150_000, 680_000, aggregate));
+    [ONE - scree - bedrock, scree, bedrock]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slope_exposes_bedrock_while_level_ground_retains_its_aggregate() {
+        assert_eq!(surface_mix(26_000, 35_000, 0), [0, 0, ONE]);
+        assert_eq!(surface_mix(26_000, 0, ONE), [0, ONE, 0]);
+        assert_eq!(surface_mix(26_000, 0, 0), [ONE, 0, 0]);
+    }
 
     #[test]
     fn distant_ground_continues_the_relief_at_the_playable_ring() {

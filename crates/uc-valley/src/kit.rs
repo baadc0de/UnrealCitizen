@@ -30,6 +30,7 @@ pub(crate) struct Kit {
     pub species: Vec<Species>,
     pub rocks: Vec<Rock>,
     pub ground: Vec<Ground>,
+    pub bedrock_slope_mdeg: Option<i32>,
 }
 
 #[derive(Deserialize)]

@@ -143,6 +143,7 @@ pub(crate) struct Placement<'a> {
     radii: [[i64; 2]; EDGES.len()],
     raw: HashMap<Cell, Candidates>,
     kept: HashMap<Cell, Candidates>,
+    forecast: bool,
 }
 
 impl<'a> Placement<'a> {
@@ -167,6 +168,7 @@ impl<'a> Placement<'a> {
             radii,
             raw: HashMap::new(),
             kept: HashMap::new(),
+            forecast: false,
         }
     }
 
@@ -197,13 +199,19 @@ impl<'a> Placement<'a> {
         }
         let edge = EDGES[cell.level as usize];
         let xy = [cell.ix * edge, cell.iy * edge];
-        let Some(grid) = self.terrain.grid_at(xy) else {
+        let Some(grid) = self.terrain.grid_at(xy).or_else(|| {
+            (self.forecast
+                && xy
+                    .iter()
+                    .all(|v| v.abs() < self.terrain.spec(Grid::Far).half()))
+            .then_some(Grid::Far)
+        }) else {
             return Ok([None; 2]);
         };
-        if grid == Grid::Ring && cell.level < RING_LEVEL {
+        if grid != Grid::Core && cell.level < RING_LEVEL {
             return Ok([None; 2]);
         }
-        let slot = usize::from(grid == Grid::Ring);
+        let slot = usize::from(grid != Grid::Core);
         if self.scatter[slot][cell.level as usize].empty() {
             return Ok([None; 2]);
         }
@@ -276,7 +284,11 @@ impl<'a> Placement<'a> {
         reach: i64,
     ) -> impl Iterator<Item = Cell> + use<> {
         let edge = EDGES[level as usize];
-        let half = i64::from(self.terrain.spec(Grid::Ring).half());
+        let half = i64::from(
+            self.terrain
+                .spec(if self.forecast { Grid::Far } else { Grid::Ring })
+                .half(),
+        );
         let [x, y] = p.map(|a| {
             let lo = (i64::from(a) - reach).max(-half) as i32;
             let hi = (i64::from(a) + reach).min(half - 1) as i32;
@@ -306,6 +318,86 @@ impl<'a> Placement<'a> {
             }
         }
         Ok((light, canopy))
+    }
+
+    /// Colour of virtual ground cover, sampled on the same lattice on either side of the grid seams.
+    pub fn bake_cover(&mut self) -> Result<[Vec<u8>; 3]> {
+        self.forecast = true;
+        let mut samples = HashMap::new();
+        let mut files = [Vec::new(), Vec::new(), Vec::new()];
+        for (grid, bytes) in [Grid::Core, Grid::Ring, Grid::Far]
+            .into_iter()
+            .zip(&mut files)
+        {
+            let spec = self.terrain.spec(grid);
+            for iy in 0..spec.posts {
+                for ix in 0..spec.posts {
+                    let [x, y] = [spec.coord(ix), spec.coord(iy)];
+                    let base = [x, y].map(|v| v.div_euclid(8_000) * 8_000);
+                    let mut sample = |dx, dy| {
+                        let xy = [base[0] + dx, base[1] + dy];
+                        if let Some(&known) = samples.get(&xy) {
+                            return Ok::<_, anyhow::Error>(known);
+                        }
+                        let value = self.cover_at(xy)?;
+                        samples.insert(xy, value);
+                        Ok(value)
+                    };
+                    let [dx, dy] = [x, y].map(|v| i64::from(v.rem_euclid(8_000)));
+                    let a = sample(0, 0)?;
+                    if dx == 0 && dy == 0 {
+                        bytes.extend(a);
+                        continue;
+                    }
+                    let b = sample(8_000, 0)?;
+                    let c = sample(0, 8_000)?;
+                    let d = sample(8_000, 8_000)?;
+                    bytes.extend(std::array::from_fn::<u8, 2, _>(|i| {
+                        let top = i64::from(a[i]) * (8_000 - dx) + i64::from(b[i]) * dx;
+                        let bottom = i64::from(c[i]) * (8_000 - dx) + i64::from(d[i]) * dx;
+                        round(top * (8_000 - dy) + bottom * dy, 64_000_000) as u8
+                    }));
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    fn cover_at(&mut self, at: [i32; 2]) -> Result<[u8; 2]> {
+        let mut total = [0; 2];
+        for [dx, dy] in [
+            [-2_000, -2_000],
+            [2_000, -2_000],
+            [-2_000, 2_000],
+            [2_000, 2_000],
+        ] {
+            let half = self.terrain.spec(Grid::Far).half();
+            let point = [at[0] + dx, at[1] + dy].map(|v| v.clamp(-half, half - 1));
+            let grid = self.terrain.grid_at(point).unwrap_or(Grid::Far);
+            let (z, grad) = self.terrain.sample(grid, point);
+            let mut fields = self.terrain.fields(point, z, grad);
+            let mut exposed = [ONE; 2];
+            for (level, edge) in EDGES[..RING_LEVEL as usize].iter().copied().enumerate() {
+                (fields.light_ppm, fields.canopy_ppm) = self.canopy(level as u32, point)?;
+                let [ix, iy] = point.map(|v| v.div_euclid(edge));
+                let cell = Cell {
+                    level: level as u32,
+                    ix,
+                    iy,
+                };
+                if let Some(pick) = self.scatter[0][level].pick(cell, point, fields)[1]
+                    && !pick.rock
+                {
+                    let slot = usize::from(pick.variant.litter);
+                    let ratio = (i64::from(pick.variant.size_mm) * ONE / i64::from(edge)).min(ONE);
+                    exposed[slot] = mul(exposed[slot], ONE - mul(ratio, ratio));
+                }
+            }
+            for (sum, bare) in total.iter_mut().zip(exposed) {
+                *sum += ONE - bare;
+            }
+        }
+        Ok(total.map(|v| round(v * 255, 4 * ONE) as u8))
     }
 
     fn kept(&mut self, cell: Cell) -> Result<Candidates> {
@@ -376,6 +468,26 @@ fn edge_density(seed: u64, point: [i32; 2], half: i32) -> i64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn forecast_cover_beyond_the_core_uses_the_same_soil_limits() {
+        let (key, mut kit) = crate::kit::read(
+            include_bytes!("../tests/fixtures/key.json"),
+            include_bytes!("../tests/fixtures/kit_min/kit.json"),
+        )
+        .unwrap();
+        let at = [320_000, 0];
+        let mut placement = Placement::new(Terrain::new(&key, &kit, crate::terrain::FULL), &kit);
+        assert_eq!(placement.terrain.grid_at(at), Some(Grid::Ring));
+        assert!(placement.cover_at(at).unwrap()[0] > 0);
+        kit.species[0].limits.soil_mm = Some(crate::kit::Limit {
+            min: 50_000,
+            max: 100_000,
+            low_ppm: Some(0),
+            high_ppm: None,
+        });
+        let mut placement = Placement::new(Terrain::new(&key, &kit, crate::terrain::FULL), &kit);
+        assert_eq!(placement.cover_at(at).unwrap(), [0; 2]);
+    }
     #[test]
     fn shade_tapers_from_the_authored_density_to_the_crown_edge() {
         let density = 800_000;

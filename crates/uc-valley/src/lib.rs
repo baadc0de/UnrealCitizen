@@ -230,6 +230,12 @@ impl Valley {
                 }
             }
         }
+        for (name, bytes) in ["cover_core.bin", "cover_ring.bin", "cover_far.bin"]
+            .into_iter()
+            .zip(placement.bake_cover()?)
+        {
+            files.insert(name, bytes);
+        }
         files.insert("contact.bin", contact);
         files.insert("instances.bin", instances);
         let id = format!("{scenario_id}.valley");

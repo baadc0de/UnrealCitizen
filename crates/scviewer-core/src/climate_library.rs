@@ -34,8 +34,14 @@ pub(crate) struct Kit {
     pub ground_tint_srgb: Option<[u8; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_tint_srgb: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub litter_tint_srgb: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bedrock_slope_mdeg: Option<i32>,
     #[serde(skip)]
     pub cover_luts: BTreeSet<String>,
+    #[serde(skip)]
+    pub litter_luts: BTreeSet<String>,
     pub missing: Vec<Missing>,
     #[serde(skip)]
     pub mesh_sources: BTreeMap<String, MeshSource>,
@@ -84,6 +90,8 @@ struct Species {
     variants: Vec<Variant>,
     #[serde(skip)]
     cover_lut: Option<String>,
+    #[serde(skip)]
+    litter_lut: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -473,8 +481,15 @@ fn species(guid: String, r: &mut Fields<'_>, key: &Key) -> Option<Species> {
                 growth_mode(r, "historicGrowthModeC")?,
             ],
         },
+        cover_lut: variants
+            .iter()
+            .any(|v| v.cover && !v.litter)
+            .then(|| r.value["farLUTPath"].as_str())
+            .flatten()
+            .filter(|path| !path.is_empty())
+            .map(asset_path),
         variants,
-        cover_lut: r.value["farLUTPathGroundCover"]
+        litter_lut: r.value["farLUTPathGroundCover"]
             .as_str()
             .filter(|path| !path.is_empty())
             .map(asset_path),
@@ -701,6 +716,10 @@ impl Library {
             .iter()
             .filter_map(|s| s.cover_lut.clone())
             .collect();
+        let litter_luts = species_list
+            .iter()
+            .filter_map(|s| s.litter_lut.clone())
+            .collect();
         Ok(Kit {
             version: 1,
             archive: archive.to_owned(),
@@ -712,7 +731,14 @@ impl Library {
             ground,
             ground_tint_srgb: None,
             cover_tint_srgb: None,
+            litter_tint_srgb: None,
+            bedrock_slope_mdeg: body
+                .pointer("/tSphere/fBedrockSlopeCutoff")
+                .and_then(Value::as_f64)
+                .filter(|&v| (0.0..=1.0).contains(&v))
+                .map(|v| scaled((1.0 - v).acos().to_degrees(), MM)),
             cover_luts,
+            litter_luts,
             missing: missing_fields,
             mesh_sources,
         })

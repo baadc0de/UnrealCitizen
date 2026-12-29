@@ -60,16 +60,16 @@ impl Session {
         let options = DecomposedOptions::default()
             .geometry
             .upstream(ExportKind::Decomposed);
-        if !kit.cover_luts.is_empty() {
+        let average = |paths: &BTreeSet<String>, field, missing_fields: &mut Vec<_>| {
             let mut sum = [0u64; 3];
             let mut pixels = 0u64;
-            for path in &kit.cover_luts {
+            for path in paths {
                 let source = Path::new(path).with_extension("dds");
                 let rgba = Archive::read(p4k, &source.to_string_lossy())
                     .ok()
                     .and_then(|bytes| cover_lookup_pixels(&bytes));
                 let Some(rgba) = rgba else {
-                    missing(&mut kit.missing, path, "farLUTPathGroundCover");
+                    missing(missing_fields, path, field);
                     continue;
                 };
                 for pixel in rgba.chunks_exact(4) {
@@ -79,9 +79,10 @@ impl Session {
                     pixels += 1;
                 }
             }
-            kit.cover_tint_srgb =
-                (pixels > 0).then(|| sum.map(|v| ((v + pixels / 2) / pixels) as u8));
-        }
+            (pixels > 0).then(|| sum.map(|v| ((v + pixels / 2) / pixels) as u8))
+        };
+        kit.cover_tint_srgb = average(&kit.cover_luts, "farLUTPath", &mut kit.missing);
+        kit.litter_tint_srgb = average(&kit.litter_luts, "farLUTPathGroundCover", &mut kit.missing);
         let mut package = loaded.index.with_dependent(|_, idx| {
             placed_meshes_to_decomposed(idx.db, p4k, &placed, "kit", &options, true)
         })?;

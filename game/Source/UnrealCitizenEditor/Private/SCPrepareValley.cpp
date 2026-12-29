@@ -366,6 +366,18 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
             return false;
         }
     }
+    if ((**Names).HasField(TEXT("cover_core.bin")))
+    {
+        FGrid* Grids[] = {&Out.Core, &Out.Ring, &Out.Far};
+        const TCHAR* CoverFiles[] = {TEXT("cover_core.bin"), TEXT("cover_ring.bin"), TEXT("cover_far.bin")};
+        for (int32 I = 0; I < UE_ARRAY_COUNT(Grids); ++I)
+        {
+            FGrid& Grid = *Grids[I];
+            const FString File = Files.Folder / CoverFiles[I];
+            if (Grid.Posts && (!Fits(File, Text(**Names, CoverFiles[I])) || !LoadBytes(File, int64(Grid.Posts) * Grid.Posts * 2, Grid.Cover, Error)))
+                return false;
+        }
+    }
 
     TArray<uint8> Bytes;
     if (!LoadBytes(Files.Folder / TEXT("instances.bin"), -1, Bytes, Error)) return false;
@@ -458,6 +470,11 @@ FSCTerrainTile MakeGroundTile(const FGrid& G, int32 TileX, int32 TileY, const FG
                                              : Beyond(G, X, Y));
             Out.Heights.Add(Height);
             Out.Weights.Add(G.Weights[In.Y * G.Posts + In.X]);
+            if (!G.Cover.IsEmpty())
+            {
+                const int32 At = 2 * (In.Y * G.Posts + In.X);
+                Out.Cover.Emplace(G.Cover[At] / 255.f, G.Cover[At + 1] / 255.f);
+            }
             if (bInside)
             {
                 Least = FMath::Min(Least, Height);
@@ -523,7 +540,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
     }
     UMaterialInstanceDynamic* Ground = GroundMaterial(*Place, Package, Valley.Ground, Error);
     if (!Ground) return nullptr;
-    Ground->SetScalarParameterValue(TEXT("CoreHalfM"), float(Valley.Core.Posts - 1) * Valley.Core.StepMm / 2000.f);
+    Ground->SetScalarParameterValue(TEXT("UseCoverWeights"), Valley.Core.Cover.IsEmpty() ? 0.f : 1.f);
 
     const auto AddGround = [&](const FSCTerrainTile& Posts, const FString& Name, const TCHAR* GridName) {
         UStaticMesh* Mesh = SCTerrainTile::Build(Posts, Place, FName(*(TEXT("SM_Ground_") + Name)));

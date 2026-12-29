@@ -47,6 +47,10 @@ bool FUCValleyData::Read(UWorld& World, const FString& Folder, FString& Error)
     const int32 NumPosts = Posts * Posts;
     if (!ReadBytes(Folder, TEXT("height_core.bin"), Bytes, Error, int64(NumPosts) * 4) ||
         !ReadBytes(Folder, TEXT("ground_core.bin"), Weights, Error, int64(NumPosts) * 4)) return false;
+    const TSharedPtr<FJsonObject>* Files = nullptr;
+    Cover.Reset();
+    if (Root->TryGetObjectField(TEXT("files"), Files) && (*Files)->HasField(TEXT("cover_core.bin")) &&
+        !ReadBytes(Folder, TEXT("cover_core.bin"), Cover, Error, int64(NumPosts) * 2)) return false;
     Heights.SetNumUninitialized(NumPosts);
     for (int32 I = 0; I < NumPosts; ++I) Heights[I] = ReadI32(Bytes.GetData() + 4 * I);
     if (!ReadBytes(Folder, TEXT("instances.bin"), Bytes, Error)) return false;
@@ -217,8 +221,10 @@ FSCTerrainTile FUCValleyData::FlightTile(int32 X, int32 Y) const
         {
             const double PX = MirrorPost(X + IX * FlightStepMm), PY = MirrorPost(Y + IY * FlightStepMm);
             Tile.Heights.Add(FMath::RoundToInt(SampleHeight(PX, PY)));
-            const uint8* W = Weights.GetData() + 4 * (FMath::RoundToInt(PY) * Posts + FMath::RoundToInt(PX));
+            const int32 At = FMath::RoundToInt(PY) * Posts + FMath::RoundToInt(PX);
+            const uint8* W = Weights.GetData() + 4 * At;
             Tile.Weights.Emplace(W[0], W[1], W[2], W[3]);
+            if (!Cover.IsEmpty()) Tile.Cover.Emplace(Cover[2 * At] / 255.f, Cover[2 * At + 1] / 255.f);
         }
     return Tile;
 }

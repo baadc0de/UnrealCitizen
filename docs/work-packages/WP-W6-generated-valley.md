@@ -55,7 +55,7 @@ D's values: a place on Nyx 1; `geology`, `soil`, `region` index the body's lists
 bytes <digest> meshes=<n> archive=<build>`. `meshes` go by `id`, the rest by GUID, then file order.
 
 ```text
-{version:1,archive,key,gravity_um_s2,meshes[],species[],rocks[],ground[],ground_tint_srgb?,cover_tint_srgb?,missing[]{source,field}}
+{version:1,archive,key,gravity_um_s2,meshes[],species[],rocks[],ground[],ground_tint_srgb?,cover_tint_srgb?,litter_tint_srgb?,bedrock_slope_mdeg?,missing[]{source,field}}
 meshes[]    {id,glb,kind,surface,min_mm,max_mm,stem_mm,crown_mm,points_mm,triangles}
 species[]   {guid,limits,no_soils,no_regions,dominance_ppm,sparsity_ppm,season_ppm,shade_ppm[],
              growth{weight_ppm[3][3],mode[3]},variants[]}
@@ -79,7 +79,8 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
 - `ground[].color` holds codes, not a colour: G is a lightness laid over the ground's colour, B the share of stones
   that take the bedrock's colour (`docs/pu/planet-materials.md`).
 - `ground_tint_srgb` samples the body's near-colour lookup at the kit's temperature and rainfall.
-  `cover_tint_srgb` averages the selected plants' authored distant ground-cover lookups.
+  Living cover uses its species' far lookup, and litter uses their under-canopy ground-cover lookups.
+  The bedrock slope comes from the body's cutoff in one minus cos(angle).
 - A limit's factor is the product of its two sides. A null side is not tested at all, even outside `min..max`.
   A present side gives 0 beyond its bound. Inside the bound, an impact of 0 gives 1 and a positive impact raises
   the smoothstep from that bound to the middle to the given power. Slope uses 0 on both sides. For `soil_mm`,
@@ -108,6 +109,8 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
 - `height_{core,ring,far}.bin`: `i32` mm per post; `ground_{core,ring,far}.bin`: `u8`×4 layer weights, sum 255.
   The far grid draws the same relief out to 4,096 m from centre at 32 m spacing. Its inner edge joins the playable
   ring. It contributes no tile rows, plants or contact.
+- `cover_{core,ring,far}.bin`: two bytes per post for living cover and litter. Prospective small-cell cover uses
+  the scatter rules and local crown shade beyond the core. Prep puts these weights in UV1.
 - `contact.bin`, the pack's triangles for C++: per tile `u32` count, then per triangle `i32`×9 mm and `u32`: 0 ground,
   else 1 + `meshes` index
 - `instances.bin`, 32 bytes each:
@@ -187,9 +190,9 @@ Packed: `Organic` with `ORGANIC_WIND_BENDING`; `Vegetation` with `PackedVertexDa
   transmission), `M_SC_Organic`, `M_SC_Ground`. One wind function, the game's parameter names; leaves two-sided;
   `used_with_voxels` and instancing on. Ground: `Color1`–`4`, `Normal1`–`4`, `Smoothness1`–`4`, `Height1`–`4`,
   `TileM1`–`4`, bound from `valley.json`'s `ground` in place of C's Illum master with layer 1.
-  The ground gives texture patches random quarter-turns. From 50 to 300 m it fades fine detail into two coarser
-  scales of colour variation. The smallest scatter cells thin over the last 100–150 m of the core as the ground
-  takes the distant cover tint.
+  The ground gives texture patches random quarter-turns. It trades fine detail for coarser repeats with distance,
+  using the same texture samples. Three scales of noise break the soil–rock boundary and fine height resolves
+  the near overlap. The smallest scatter cells thin where the baked forecast carries their colour.
 
 ### S5 The level: C
 
