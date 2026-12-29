@@ -225,16 +225,27 @@ impl Scene {
         self.files.insert(format!("{name}.json"), side.to_string().into_bytes());
         self.animations.push(json!({ "name": name, "owner_entity": owner, "sidecar": format!("{name}.json"), "fragments": fragments }));
     }
-    /// Makes the last clip one that only the parts `items` bring: no owner, those parts named (`receiver_entities`).
-    fn brought_by(&mut self, items: &[&str]) {
+    /// Changes the last clip, its scene entry and its sidecar alike.
+    fn edit_clip(&mut self, edit: impl Fn(&mut J)) {
         let entry = self.animations.last_mut().unwrap();
         let side = self.files.get_mut(entry["sidecar"].as_str().unwrap()).unwrap();
         let mut json: J = serde_json::from_slice(side).unwrap();
-        for clip in [entry, &mut json] {
+        edit(entry);
+        edit(&mut json);
+        *side = json.to_string().into_bytes();
+    }
+    /// Makes the last clip one that only the parts `items` bring: no owner, those parts named (`receiver_entities`).
+    fn brought_by(&mut self, items: &[&str]) {
+        self.edit_clip(|clip| {
             clip.as_object_mut().unwrap().remove("owner_entity");
             clip["receiver_entities"] = json!(items);
-        }
-        *side = json.to_string().into_bytes();
+        });
+    }
+    /// Makes the last clip one whose layer's time the game sets itself.
+    fn timed_by_the_game(&mut self) {
+        self.edit_clip(|clip| {
+            clip["fragments"][0]["procedurals"] = json!([{ "type": "LayerManualUpdate", "params": { "ParamName": "time", "Invert": "false" } }]);
+        });
     }
     /// A placement of the given GLB.
     fn place_glb(&mut self, id: &str, cgf: &str, mesh: &str, glb: Vec<u8>, door: bool) {
@@ -721,6 +732,121 @@ fn a_record_door_without_a_close_option_rests_at_its_bind_pose() {
     assert_ne!(o.open_triangles.as_ref(), Some(&bind));
     let (pack, _) = scene(false, true).model(true).unwrap();
     assert_ne!(objects(&pack, "interior/0:deck0/0:D")[0].triangles, bind, "record-less: the open clip's start");
+}
+
+#[test]
+fn a_part_that_only_opens_closes_by_that_clip_in_reverse() {
+    // Part R brings an Open of F, no Close and no record, and the game sets the time of the clip's layer itself. It is the
+    // door that the same clip as a transition makes: closed at the clip's first frame (R1, not the bind pose), whether or
+    // not part O closes in F.
+    let scene = |timed: bool, other: bool| {
+        let mesh = || gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }]));
+        let mut s = Scene::default();
+        s.raw("open", "r.cgf", "F", "Open", "F", &[json!({ "source_node_name": "leaf", "source_skeleton_path": "door.cga",
+            "has_position": false, "has_rotation": true, "rotation": [R1, R2] })]);
+        if timed {
+            s.timed_by_the_game();
+        }
+        s.place_glb("R", "r.cgf", "r.glb", mesh(), false);
+        if other {
+            s.raw("o_open", "o.cgf", "F", "Open", "F", &[rot("leaf", R1)]);
+            s.raw("o_shut", "o.cgf", "F", "Close", "F", &[rot("leaf", REST)]);
+            s.place_glb("O", "o.cgf", "o.glb", mesh(), false);
+        }
+        s
+    };
+    let r = "interior/0:deck0/0:R";
+    let mut transition = scene(false, false);
+    transition.placements[0]["door"] = json!({ "transition_tag": "Open", "animation_speed": 1.0, "is_locked": false, "is_opened": false });
+    let (pack, _) = transition.model(true).unwrap();
+    let want = objects(&pack, r)[0].clone();
+    assert_ne!(want.open_triangles.as_ref(), Some(&want.triangles));
+    for other in [false, true] {
+        let (pack, model) = scene(true, other).model(true).unwrap_or_else(|e| panic!("another part closes: {other}: {e:#}"));
+        let d = door_of(&pack, &model, r);
+        assert_eq!((d.close_mode, d.playable), (CloseMode::Reversed, uc_pack::interior::playable::BOTH), "{other}");
+        assert_eq!((d.open_ticks, d.close_ticks), (60, 60), "{other}");
+        let o = objects(&pack, r)[0];
+        assert_eq!((&o.triangles, &o.open_triangles), (&want.triangles, &want.open_triangles), "{other}");
+        assert!(!model.bind_deviation.contains_key(&o.aperture.unwrap()), "the runtime rests it at the first frame too");
+        // An Open that the game does not time is no door, whatever O has.
+        let (pack, model) = scene(false, other).model(true).unwrap();
+        assert!(model.interactions.iter().all(|i| model.rigs[i.rig].id != r), "{other}");
+        assert!(pack.apertures.iter().all(|a| a.id != r), "{other}");
+    }
+    // The vehicle's Close is for R too: it closes by that.
+    let mut s = scene(true, false);
+    s.raw("shut", "ship", "F", "Close", "F", &[rot("leaf", REST)]);
+    let (pack, model) = s.model(true).unwrap();
+    assert_eq!(door_of(&pack, &model, r).close_mode, CloseMode::Forward);
+}
+
+#[test]
+fn a_part_without_a_record_is_the_door_that_its_interactions_make() {
+    let mesh = || gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }]));
+    let turn = || json!({ "source_node_name": "leaf", "source_skeleton_path": "door.cga", "has_position": false, "has_rotation": true, "rotation": [R1, R2] });
+    // Each part is a door by an aperture of its own, for `fragment`, and closes by `mode`.
+    let check = |s: &Scene, parts: &[&str], fragment: &str, mode: CloseMode| {
+        let (pack, model) = s.model(true).unwrap_or_else(|e| panic!("{parts:?}: {e:#}"));
+        for part in parts {
+            assert_eq!(door_of(&pack, &model, part).close_mode, mode, "{part}");
+            assert_eq!(model.units[model.instance_unit[*part]].fragment, fragment, "{part}");
+            let a = pack.apertures.iter().position(|a| a.id == *part).unwrap();
+            assert_eq!(pack.apertures[a].open_tag.as_deref(), Some("Open"), "{part}");
+            assert_eq!(pack.apertures[a].close_tag.as_deref(), (mode == CloseMode::Forward).then_some("Close"), "{part}");
+            let o = objects(&pack, part)[0];
+            assert_eq!(o.aperture, Some(a as u32), "{part}");
+            assert_ne!(o.open_triangles.as_ref(), Some(&o.triangles), "{part}");
+        }
+    };
+    let (a, b) = ("interior/0:deck0/0:A", "interior/0:deck0/1:B");
+    // Two parts share an Open that the game times itself; it has no owner.
+    let mut s = Scene::default();
+    s.raw("open", "a.cgf", "F", "Open", "F", &[turn()]);
+    s.timed_by_the_game();
+    s.brought_by(&["a.cgf", "b.cgf"]);
+    s.place_glb("A", "a.cgf", "a.glb", mesh(), false);
+    s.place_glb("B", "b.cgf", "b.glb", mesh(), false);
+    check(&s, &[a, b], "F", CloseMode::Reversed);
+    // A mount's, by the ports of both: its owner is the first part's name.
+    let mut s = Scene::default();
+    s.raw("open", "part_a", "F", "Open", "F", &[turn()]);
+    s.timed_by_the_game();
+    s.edit_clip(|clip| clip["receiver_port_paths"] = json!([["port_a"], ["port_b"]]));
+    s.files.insert("part.glb".into(), mesh());
+    for side in ["a", "b"] {
+        s.children.push(json!({ "entity_name": format!("part_{side}"), "parent_entity_name": "ship", "port_path": [format!("port_{side}")], "mesh_asset": "part.glb" }));
+    }
+    check(&s, &["child/0:part_a", "child/1:part_b"], "F", CloseMode::Reversed);
+    // The part's own Open, not timed by the game, and only the vehicle's Close.
+    let mut s = Scene::default();
+    s.raw("open", "a.cgf", "F", "Open", "F", &[turn()]);
+    s.raw("shut", "ship", "F", "Close", "F", &[rot("leaf", REST)]);
+    s.place_glb("A", "a.cgf", "a.glb", mesh(), false);
+    check(&s, &[a], "F", CloseMode::Forward);
+    // A clip whose first Open is another fragment's, which the game does not time or never chooses.
+    for first in [json!({}), json!({ "scopes": [] }), json!({ "when_tags": ["AI"] })] {
+        let mut s = Scene::default();
+        s.raw("open", "a.cgf", "F", "Open", "F", &[turn()]);
+        s.timed_by_the_game();
+        s.edit_clip(|clip| {
+            let mut other = json!({ "fragment": "Other", "frag_tags": ["Open"], "scopes": ["Other"], "guid": "other", "animations": [{ "name": "open" }], "option_weight": 1 });
+            other.as_object_mut().unwrap().extend(first.as_object().unwrap().clone());
+            clip["fragments"].as_array_mut().unwrap().insert(0, other);
+        });
+        s.place_glb("A", "a.cgf", "a.glb", mesh(), false);
+        check(&s, &[a], "F", CloseMode::Reversed);
+    }
+    // A fragment that the root's own door holds: the part is a rig of that door, whoever's clips it plays.
+    let mut s = Scene::default();
+    for owner in ["ship", "a.cgf"] {
+        s.raw(&format!("{owner}_open"), owner, "F", "Open", "F", &[turn()]);
+        s.raw(&format!("{owner}_shut"), owner, "F", "Close", "F", &[rot("leaf", REST)]);
+    }
+    s.place_glb("A", "a.cgf", "a.glb", mesh(), false);
+    let (pack, model) = s.model(true).unwrap();
+    assert_eq!(pack.apertures.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ship/F"]);
+    assert_eq!(door_of(&pack, &model, "ship/F").bakes.keys().collect::<Vec<_>>(), [a]);
 }
 
 // ---- Confirmation round (Astra) ----

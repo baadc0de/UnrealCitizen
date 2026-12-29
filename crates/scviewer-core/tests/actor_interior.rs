@@ -161,9 +161,9 @@ fn the_environment_grids_equal_the_route_world_frames() {
 /// §3.4's measured table, re-measured on the prepared packs (review round 3, Astra finding 15): every pack the recorded
 /// scenarios name is required, with exactly its sections; per contact section its triangles (both aperture endpoints)
 /// equal to the table (implementation note i12's figures), its largest coordinate and walker-index bytes, admitted
-/// within the extents and counts; and the recorded `phase1_route` bundle's forest bound `20 N + 32 T` (§4.4: `T` the
+/// within the extents and counts; and the recorded bundles' forest bound `20 N + 32 T` (§4.5: `T` the
 /// non-empty trees, per vehicle section the section's, its grid's and one per lift carriage, per environment section
-/// two), at most the 104 MB the brief states.
+/// two), at most the 104.1 MB the brief states.
 #[test]
 #[ignore = "reads the prepared packs under SCPacks/"]
 fn the_prepared_packs_are_within_the_admission_bounds() {
@@ -171,13 +171,13 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
     use uc_pack::Kind;
     // §3.4's table: per contact section id, its triangles with both endpoints.
     let table = [
-        ("CRUS_Starlifter_C2", 70_117),
+        ("CRUS_Starlifter_C2", 71_293),
         ("DRAK_Golem", 12_362),
         ("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_xltop_001.socpak", 364_206),
         ("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_smltop_001.socpak", 112_798),
-        ("Data/ObjectContainers/PU/loc/mod/stanton/station/ser/reststop_ext/rs_ext_hur-l1.socpak", 4_726_803),
-        ("Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_xltop_001_lorville.socpak", 258_176),
-        ("Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_lrgfrnt_001_rest_occu.socpak", 132_156),
+        ("Data/ObjectContainers/PU/loc/mod/stanton/station/ser/reststop_ext/rs_ext_hur-l1.socpak", 4_730_923),
+        ("Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_xltop_001_lorville.socpak", 257_024),
+        ("Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_lrgfrnt_001_rest_occu.socpak", 131_628),
     ];
     let triangles = |p: &uc_pack::Pack| -> usize { p.objects.iter().map(|o| o.triangles.len() + o.open_triangles.as_ref().map_or(0, Vec::len)).sum() };
     let decode = |rel: &str| -> Bundle {
@@ -236,9 +236,9 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
             let forest = 20 * n + 32 * trees;
             println!("{scenario} bundle: N = {n} contact triangles, T = {trees} trees, forest 20 N + 32 T = {forest} bytes ({:.1} MB)", forest as f64 / 1e6);
             // WP-F8 implementation note i29: phase1_route is the Golem's flight (the C2 left for phase1_clearance).
-            let want = if scenario == "phase1_route" { 5_129_497 } else { 5_199_614 };
+            let want = if scenario == "phase1_route" { 5_131_937 } else { 5_203_230 };
             assert_eq!(n, want, "{scenario}: §3.4's bundle total");
-            assert!(forest <= 104_000_000, "{forest} bytes exceed the 104 MB of §4.4");
+            assert!(forest <= 104_100_000, "{forest} bytes exceed the 104.1 MB of §4.5");
             // The index-build gate (§10): the walker forests built as the session builds them, their bytes within the
             // bound and the build time reported.
             let start = std::time::Instant::now();
@@ -420,10 +420,13 @@ fn runtime_doors(s: &scviewer_core::Session, src: &str) -> std::collections::BTr
 /// animated node — an identically named ancestor's alias is not — the sidecar bucket `0x%X` of its name's CRC32, the
 /// variant `ProvenanceScore` ranks first, ties to the smaller `path/name`; a selected variant with neither channel gives
 /// no track, and one whose values, key times or source timing fail discards the whole binding: review round 4, Astra
-/// finding 5 and Kimi finding 3); a rig per instance some clip binds; each fragment of each clip a door when a bound
-/// rig's door record matches it (its transition tag alone, or its open tag with a same-fragment clip carrying its close
-/// tag) or else by the Mannequin `Open`/`Close` pair, and then by the joint stage. The set of `(rig id, fragment)` with
-/// the fragment lower-cased (an FName).
+/// finding 5 and Kimi finding 3), of the clips that are for the part (`FSCImportedClip::IsFor`, with the ports and the
+/// items that `FSCAnimImporter::Read` gives a clip); a rig per instance some clip binds; each fragment of each clip a door
+/// when a bound rig's door record matches it (its transition tag alone, or its open tag on a rig that closes) or else by
+/// the Mannequin `Open` tag on a rig that closes, and then by the joint stage. A rig closes when a clip that is for it has
+/// the fragment's close tag, or when the game sets the time of its open clip's layer itself (of the rules that choose the
+/// open clip only the weight is here, not the contexts, the aliases or a part's own clips before the vehicle's). The set
+/// of `(rig id, fragment)` with the fragment lower-cased (an FName).
 fn oracle_doors<'f>(scene: &J, file: &dyn Fn(&str) -> Option<&'f [u8]>) -> std::collections::BTreeSet<(String, String)> {
     use std::collections::BTreeSet;
     let crc = |name: &str| {
@@ -441,17 +444,59 @@ fn oracle_doors<'f>(scene: &J, file: &dyn Fn(&str) -> Option<&'f [u8]>) -> std::
         let (fps, frames) = (o["fps"].as_f64()?, o["frame_count"].as_f64()?);
         ((1. ..=1000.).contains(&fps) && fps.fract() == 0. && (0. ..=100_000.).contains(&frames)).then_some((fps, frames.ceil()))
     };
-    // The clips: (fragments, sidecar).
-    let mut clips: Vec<(Vec<J>, J)> = vec![];
+    let root = scene["root_entity"]["entity_name"].as_str().unwrap();
+    // `FSCImportedClip::SameOwner`: ignoring case, slashes and a leading `Data/`.
+    let same_owner = |a: &str, b: &str| {
+        let path = |p: &str| {
+            let p = p.replace('\\', "/").to_ascii_lowercase();
+            p.strip_prefix("data/").map(str::to_owned).unwrap_or(p)
+        };
+        path(a) == path(b)
+    };
+    // `SCCargoRecords::PortKey` of a path of named segments; none for any other shape.
+    let port = |path: &J| -> Option<String> {
+        let segments: Vec<&str> = path.as_array()?.iter().map(|s| s.as_str().filter(|s| !s.is_empty() && !s.contains('/'))).collect::<Option<_>>()?;
+        (!segments.is_empty()).then(|| segments.join("/").to_ascii_lowercase())
+    };
+    struct Clip {
+        fragments: Vec<J>,
+        side: J,
+        /// The parts it is for, by port and by owner; both empty: the vehicle's, for every part.
+        ports: Vec<String>,
+        items: Vec<String>,
+    }
+    let mut clips: Vec<Clip> = vec![];
     for c in arr(&scene["root_entity"]["animations"]) {
         let Some(side) = c["sidecar"].as_str().and_then(file) else { continue };
         let side: J = serde_json::from_slice(side).unwrap();
         if timing(&side).is_none() {
             continue;
         }
+        let owner = side["owner_entity"].as_str().unwrap_or(root);
+        let items = match side["receiver_entities"].as_array() {
+            Some(parts) => parts.iter().filter_map(J::as_str).map(str::to_owned).collect(),
+            None if owner.is_empty() || same_owner(owner, root) => vec![],
+            None => vec![owner.to_owned()],
+        };
+        // A clip whose receiving ports cannot be read is not imported.
+        let ports = match side.get("receiver_port_paths") {
+            None => vec![],
+            Some(paths) => match arr(paths).iter().map(port).collect::<Option<Vec<_>>>() {
+                Some(ports) if !ports.is_empty() => ports,
+                _ => continue,
+            },
+        };
         let fragments = if side["fragments"].is_array() { arr(&side["fragments"]) } else { arr(&c["fragments"]) };
-        clips.push((fragments.into_iter().filter(J::is_object).collect(), side));
+        // An option that no scope of its controller chooses, or only in a state of the running game, is not imported.
+        let chosen = |f: &J| f.is_object() && f["scopes"].as_array().is_none_or(|s| !s.is_empty()) && arr(&f["when_tags"]).is_empty();
+        clips.push(Clip { fragments: fragments.into_iter().filter(chosen).collect(), side, ports, items });
     }
+    let is_for = |c: &Clip, owner: &str, port: &Option<String>| {
+        if !c.ports.is_empty() {
+            return port.as_ref().is_some_and(|p| c.ports.contains(p));
+        }
+        c.items.is_empty() || c.items.iter().any(|item| same_owner(item, owner))
+    };
     let tokens = |p: &str| -> BTreeSet<String> {
         p.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).map(str::to_owned).collect()
     };
@@ -521,26 +566,29 @@ fn oracle_doors<'f>(scene: &J, file: &dyn Fn(&str) -> Option<&'f [u8]>) -> std::
         }
         out
     };
-    // The instances, ids as the writer names them (the root, children, each container's placements).
-    let mut instances: Vec<(String, J)> = vec![(scene["root_entity"]["entity_name"].as_str().unwrap().to_owned(), scene["root_entity"].clone())];
+    // The instances, ids as the writer names them (the root, children, each container's placements), each with what its rig
+    // goes by (`USCRigComponent::OwnerEntity`): a placement by its geometry, any other part by its entity.
+    let mut instances: Vec<(String, &str, J)> = vec![(root.to_owned(), "entity_name", scene["root_entity"].clone())];
     for (i, c) in arr(&scene["children"]).into_iter().enumerate() {
-        instances.push((format!("child/{i}:{}", c["entity_name"].as_str().unwrap_or_default()), c));
+        instances.push((format!("child/{i}:{}", c["entity_name"].as_str().unwrap_or_default()), "entity_name", c));
     }
     for (i, k) in arr(&scene["interiors"]).into_iter().enumerate() {
         for (j, p) in arr(&k["placements"]).into_iter().enumerate() {
             let label = p["entity_name"].as_str().or(p["mesh_asset"].as_str()).unwrap_or_default().to_owned();
-            instances.push((format!("interior/{i}:{}/{j}:{label}", k["name"].as_str().unwrap_or_default()), p));
+            instances.push((format!("interior/{i}:{}/{j}:{label}", k["name"].as_str().unwrap_or_default()), "cgf_path", p));
         }
     }
     struct Rig {
         id: String,
         nodes: Vec<String>,
         door: Option<J>,
-        /// Per clip, the nodes its binding keeps tracks for.
+        /// Per clip, the nodes its binding keeps tracks for; none for a clip that is not for the part.
         tracks: Vec<Vec<String>>,
+        /// The clips that are for the part, whatever they bind.
+        own: Vec<bool>,
     }
     let mut rigs: Vec<Rig> = vec![];
-    for (id, record) in instances {
+    for (id, owner, record) in instances {
         let Some(mesh) = record["mesh_asset"].as_str() else { continue };
         let Some(glb) = file(mesh) else { continue };
         let doc = gltf::Gltf::from_slice(glb).unwrap();
@@ -556,30 +604,44 @@ fn oracle_doors<'f>(scene: &J, file: &dyn Fn(&str) -> Option<&'f [u8]>) -> std::
             nodes.push(name);
             stack.extend(n.children().map(|c| (c, below.clone())));
         }
-        let tracks: Vec<Vec<String>> = clips.iter().map(|(_, side)| bound(side, &animated, mesh)).collect();
+        let owner = record[owner].as_str().unwrap_or_default();
+        let own: Vec<bool> = clips.iter().map(|c| is_for(c, owner, &port(&record["port_path"]))).collect();
+        let tracks: Vec<Vec<String>> = clips.iter().zip(&own).map(|(c, own)| if *own { bound(&c.side, &animated, mesh) } else { vec![] }).collect();
         if tracks.iter().any(|t| !t.is_empty()) {
-            rigs.push(Rig { id, nodes, door: record["door"].is_object().then(|| record["door"].clone()), tracks });
+            rigs.push(Rig { id, nodes, door: record["door"].is_object().then(|| record["door"].clone()), tracks, own });
         }
     }
     let ci = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let has_tag = |f: &J, tag: &str| !tag.is_empty() && arr(&f["frag_tags"]).iter().chain(arr(&f["tags"]).iter()).any(|t| t.as_str().is_some_and(|t| ci(t, tag)));
-    let fragment_has_tag = |fragment: &str, tag: &str| clips.iter().any(|(fs, _)| fs.iter().any(|f| f["fragment"].as_str().is_some_and(|x| ci(x, fragment)) && has_tag(f, tag)));
+    let tagged = |c: &Clip, fragment: &str, tag: &str, timed: bool| {
+        c.fragments.iter().any(|f| {
+            f["fragment"].as_str().is_some_and(|x| ci(x, fragment))
+                && has_tag(f, tag)
+                && (!timed || f["option_weight"].as_f64().is_none_or(|w| w as f32 > 0.))
+                && (!timed || arr(&f["procedurals"]).iter().any(|p| p["type"].as_str().is_some_and(|t| ci(t, "LayerManualUpdate"))))
+        })
+    };
+    let closes = |r: &Rig, fragment: &str, open: &str, close: &str| {
+        !close.is_empty()
+            && clips.iter().enumerate().any(|(i, c)| (r.own[i] && tagged(c, fragment, close, false)) || (!r.tracks[i].is_empty() && tagged(c, fragment, open, true)))
+    };
     let mut out = BTreeSet::new();
-    for (index, (fragments, _)) in clips.iter().enumerate() {
-        for f in fragments {
+    for (index, clip) in clips.iter().enumerate() {
+        for f in &clip.fragments {
             let fragment = f["fragment"].as_str().unwrap_or_default();
             let tag = |d: &J, k: &str| d[k].as_str().unwrap_or_default().to_owned();
-            let data = rigs.iter().filter(|r| !r.tracks[index].is_empty()).filter_map(|r| r.door.as_ref()).any(|d| {
-                let transition = tag(d, "transition_tag");
-                if transition.is_empty() { has_tag(f, &tag(d, "open_tag")) && fragment_has_tag(fragment, &tag(d, "close_tag")) } else { has_tag(f, &transition) }
+            let data = rigs.iter().filter(|r| !r.tracks[index].is_empty()).any(|r| {
+                let Some(d) = &r.door else { return false };
+                let (transition, open) = (tag(d, "transition_tag"), tag(d, "open_tag"));
+                if transition.is_empty() { has_tag(f, &open) && closes(r, fragment, &open, &tag(d, "close_tag")) } else { has_tag(f, &transition) }
             });
-            if !data && (!has_tag(f, "Open") || !fragment_has_tag(fragment, "Close")) {
+            if !data && !has_tag(f, "Open") {
                 continue;
             }
             let joints: Vec<String> = arr(&f["procedurals"]).iter().filter_map(|p| p["params"]["AttachmentJoint"].as_str()).filter(|j| !j.is_empty()).map(str::to_owned).collect();
             for r in &rigs {
                 let bound = &r.tracks[index];
-                if bound.is_empty() {
+                if bound.is_empty() || (!data && !closes(r, fragment, "Open", "Close")) {
                     continue;
                 }
                 let driven = if joints.is_empty() { bound.clone() } else { joints.clone() };
@@ -595,7 +657,12 @@ fn oracle_doors<'f>(scene: &J, file: &dyn Fn(&str) -> Option<&'f [u8]>) -> std::
 /// The oracle on a synthetic package (no archive; review round 4, Astra finding 5 and Kimi finding 3): rig R's mesh has
 /// one node `leaf`; fragment `ok` has a valid Open/Close pair; fragment `bare`'s Open clip keys `leaf` only through a
 /// channel-less variant, which the importer's selection prefers (the exact name); fragment `long`'s Open clip names a
-/// 31-frame source in a 30-frame clip, which discards its binding. Only `(R, ok)` is a door.
+/// 31-frame source in a 30-frame clip, which discards its binding. Of these only `ok` is a door, the vehicle's for every part.
+///
+/// Whom a clip is for: fragment `other`'s pair is part Q's, `shared`'s one that parts P and Q bring, `ports`'s one at P's
+/// port. A clip whose port has no name is not imported. An Open without a Close is a door when the game sets the time of its
+/// layer (`timed`), and not by the Close of another part (`plain`) or with a weight of zero (`unweighted`). An option that
+/// no scope chooses (`unchosen`) is none.
 #[test]
 fn the_oracle_discards_the_bindings_the_importer_discards() {
     use std::collections::BTreeMap;
@@ -625,11 +692,19 @@ fn the_oracle_discards_the_bindings_the_importer_discards() {
     };
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::from([("r.glb".to_owned(), glb)]);
     let mut animations = vec![];
-    let mut add = |name: &str, fragment: &str, tag: &str, bones: J, sources: Option<J>| {
-        let fragments = serde_json::json!([{ "fragment": fragment, "frag_tags": [tag], "animations": [{ "name": name }] }]);
+    let mut add = |name: &str, fragment: &str, tag: &str, bones: J, extra: Option<(&str, J)>| {
+        let mut fragments = serde_json::json!([{ "fragment": fragment, "frag_tags": [tag], "animations": [{ "name": name }] }]);
+        if matches!(fragment, "timed" | "unweighted") {
+            fragments[0]["procedurals"] = serde_json::json!([{ "type": "layermanualupdate", "params": { "ParamName": "time" } }]);
+        }
+        match fragment {
+            "unweighted" => fragments[0]["option_weight"] = 0.into(),
+            "unchosen" => fragments[0]["scopes"] = serde_json::json!([]),
+            _ => {}
+        }
         let mut side = serde_json::json!({ "fps": 30, "frame_count": 30, "fragments": fragments, "bones": bones });
-        if let Some(s) = sources {
-            side["sources"] = s;
+        if let Some((field, value)) = extra {
+            side[field] = value;
         }
         files.insert(format!("{name}.json"), side.to_string().into_bytes());
         animations.push(serde_json::json!({ "name": name, "sidecar": format!("{name}.json") }));
@@ -641,11 +716,27 @@ fn the_oracle_discards_the_bindings_the_importer_discards() {
     add("bare_open", "bare", "Open", serde_json::json!({ crc("leaf"): [turn("leaf_LOD0", "r.cga", true), turn("leaf", "x.cga", false)] }), None);
     let mut long = turn("leaf", "r.cga", true);
     long["source"] = 0.into();
-    add("long_open", "long", "Open", serde_json::json!({ crc("leaf"): long }), Some(serde_json::json!([{ "fps": 30, "frame_count": 31 }])));
+    add("long_open", "long", "Open", serde_json::json!({ crc("leaf"): long }), Some(("sources", serde_json::json!([{ "fps": 30, "frame_count": 31 }]))));
+    let leaf = || serde_json::json!({ crc("leaf"): turn("leaf", "r.cga", true) });
+    for tag in ["Open", "Close"] {
+        add(&format!("other_{tag}"), "other", tag, leaf(), Some(("owner_entity", "Data/q.cgf".into())));
+        add(&format!("shared_{tag}"), "shared", tag, leaf(), Some(("receiver_entities", serde_json::json!(["P", "Q.cgf"]))));
+        add(&format!("ports_{tag}"), "ports", tag, leaf(), Some(("receiver_port_paths", serde_json::json!([["Bay", "Lid"]]))));
+        add(&format!("unnamed_{tag}"), "unnamed", tag, leaf(), Some(("receiver_port_paths", serde_json::json!([[""]]))));
+        add(&format!("unchosen_{tag}"), "unchosen", tag, leaf(), None);
+    }
+    add("timed_open", "timed", "Open", leaf(), Some(("owner_entity", "r.cgf".into())));
+    add("unweighted_open", "unweighted", "Open", leaf(), Some(("owner_entity", "r.cgf".into())));
+    add("plain_open", "plain", "Open", leaf(), Some(("owner_entity", "r.cgf".into())));
+    add("plain_close", "plain", "Close", leaf(), Some(("owner_entity", "q.cgf".into())));
     let scene = serde_json::json!({ "version": 2, "export_kind": "Decomposed", "root_entity": { "entity_name": "ship", "animations": animations },
-        "children": [], "interiors": [{ "name": "deck0", "placements": [{ "entity_id": "R", "entity_name": "R", "mesh_asset": "r.glb" }] }] });
+        "children": [{ "entity_name": "P", "port_path": ["bay", "lid"], "mesh_asset": "r.glb" }],
+        "interiors": [{ "name": "deck0", "placements": [
+            { "entity_id": "R", "entity_name": "R", "cgf_path": "Data/r.cgf", "mesh_asset": "r.glb" },
+            { "entity_id": "Q", "entity_name": "Q", "cgf_path": "q.cgf", "mesh_asset": "r.glb" }] }] });
     let doors = oracle_doors(&scene, &|p: &str| files.get(p).map(Vec::as_slice));
-    assert_eq!(doors.into_iter().collect::<Vec<_>>(), [("interior/0:deck0/0:R".to_owned(), "ok".to_owned())]);
+    let doors: Vec<_> = doors.iter().map(|(rig, fragment)| (rig.rsplit(':').next().unwrap(), fragment.as_str())).collect();
+    assert_eq!(doors, [("P", "ok"), ("P", "ports"), ("P", "shared"), ("R", "ok"), ("R", "timed"), ("Q", "ok"), ("Q", "other"), ("Q", "shared")]);
 }
 /// The writer's runtime doors (its report's `runtime door` lines) against the oracle's, in both directions.
 fn the_oracle_agrees(src: &str, s: &scviewer_core::Session, lines: &[String]) {

@@ -32,6 +32,7 @@ fn frag(fragment: &str, tags: &[&str], scopes: &[&str], speed: f32, key: &str, c
         speed,
         animations: vec![clip.into()],
         joints: vec![],
+        manual: false,
     }
 }
 /// A clip of `last` frames at `fps` keying `bones` from UP to TURNED (`last_value` overrides the end value), of the
