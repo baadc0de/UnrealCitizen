@@ -1377,6 +1377,7 @@ dependencies = [
  "starbreaker-cryxml",
  "starbreaker-p4k",
  "tempfile",
+ "uc-valley",
  "zip",
 ]
 
@@ -2046,6 +2047,7 @@ name = "uc-bot"
 version = "0.1.0"
 dependencies = [
  "uc-conformance",
+ "uc-valley",
 ]
 
 [[package]]
@@ -2111,6 +2113,20 @@ dependencies = [
  "uc-core",
  "uc-pack",
  "uc-protocol",
+]
+
+[[package]]
+name = "uc-valley"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "libm",
+ "serde",
+ "serde_json",
+ "uc-pack",
+ "uc-protocol",
+ "uc-rules",
 ]
 
 [[package]]

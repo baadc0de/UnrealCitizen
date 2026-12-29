@@ -450,8 +450,9 @@ detach (§4.5), so **no create is left live and unknown to the game**.
 is an input source, like a player, and the pose is canonical (never an Unreal transform). It is `UC_CREATE` under §3.1's
 id, on the identity path above, and returns the placement reference `{session_epoch, placement}` (`placement` the
 attempt's token, §3.5) beside the id. `/sim/ship/destroy` takes that reference and runs teardown; a reference of another
-session epoch, or whose token's placement is `Gone` or `Failed`, is refused (409) and submits nothing. PR 1's identity
-tests use these routes.
+session epoch, or whose token's placement is `Gone` or `Failed`, is refused (409) and submits nothing. A reference is good
+from the moment it is returned: a destroy that comes before the create's receipt drops a create that is not admitted yet, and
+otherwise tears the ship down when the receipt is in, unpresented and unregistered. PR 1's identity tests use these routes.
 
 ### 3.7 The transitional policy for ships Unreal places (PR 1, until PR 2)
 

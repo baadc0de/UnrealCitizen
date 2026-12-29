@@ -767,8 +767,8 @@ fn a_pivot_override_wins_and_is_named() {
     let (raw, source) = pressure_falloff(&src, &p, "p/pivot.entxml").unwrap();
     assert_eq!(raw, Raw::F32 { bits: 0.25f32.to_bits() });
     assert!(source.starts_with("p/pivot.entxml PropertiesDataCore/ProceduralEntity (ProceduralEntityParams)"), "{source}");
-    // Written by the extractor as an Interpreted ppm value, then refused by the rules with the body's path: only t = 0
-    // is admitted (WP-F5 §4.2).
+    // Written by the extractor as an Interpreted ppm value, which reaches the rules as it is: they admit it, and refuse
+    // one beyond 1 with the body's path (WP-F5 §4.2).
     let t = Interpreted::new(Field::PressureLinearFalloff, raw, Model::Fraction, Provenance::Sourced, 0).unwrap();
     assert_eq!(t.si, 250_000);
     let mut w: World = serde_json::from_str(include_str!("../../uc-pack/fixtures/world.json")).unwrap();
@@ -790,8 +790,8 @@ fn a_pivot_override_wins_and_is_named() {
         ],
     };
     let none = uc_rules::Requirements { ship: vec![], environment: vec![], session: vec![] };
-    let e = uc_rules::Content::new(bundle, [0; 32], &none).unwrap_err();
-    assert!(e.contains("body c6:system@0;c4:star@0;c6:planet@0;") && e.contains("t = 0"), "{e}");
+    let content = uc_rules::Content::new(bundle, [0; 32], &none);
+    assert!(content.is_ok(), "{:?}", content.err());
     // Two ProceduralEntityParams components are an error; a malformed override value too.
     let two = Element::parse(
         r#"<Entity EntityClassGUID="c-proc"><PropertiesDataCore>

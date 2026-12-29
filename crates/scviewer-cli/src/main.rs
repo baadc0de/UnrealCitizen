@@ -1,5 +1,7 @@
 //! Thin verification CLI for the UI-independent viewer core.
+mod kit;
 mod member;
+mod valley;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use scviewer_core::{DecomposedOptions, GlbOptions, Materials, Session};
@@ -19,6 +21,16 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Bake a generated valley from a climate kit without opening the archive.
+    Valley {
+        #[arg(long)]
+        kit: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        id: String,
+        out: PathBuf,
+    },
     Player {
         #[command(subcommand)]
         command: PlayerCommand,
@@ -48,6 +60,8 @@ enum Command {
     P4kMember(member::Options),
     /// Print a native unsigned 16-bit elevation window as CSV around a body-frame position.
     PlanetGrid(member::Grid),
+    /// Export a climate kit of plant, rock and ground assets from a valley key.
+    Kit(kit::Options),
     /// A particle effect with its emitters as JSON: `<GUID>|<library>.<effect>` (GUID optional).
     Effect {
         reference: String,
@@ -414,6 +428,9 @@ pub(crate) fn main() -> Result<()> {
         );
         return Ok(());
     }
+    if let Command::Valley { kit, key, id, out } = &cli.command {
+        return valley::write(kit, key, id, out, &cli.cache);
+    }
     if let Command::Digest { files } = &cli.command {
         for f in files {
             let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
@@ -564,6 +581,7 @@ pub(crate) fn main() -> Result<()> {
             }
         }
         Command::P4kXml { path } => print!("{}", session.p4k_read_xml(&path)?),
+        Command::Kit(options) => return kit::run(&session, options),
         Command::P4kMember(_) | Command::PlanetGrid(_) => unreachable!("archive-only command handled before session creation"),
         Command::Effect { reference } => {
             println!("{}", serde_json::to_string_pretty(&session.particle_effect(&reference)?)?);
@@ -748,7 +766,8 @@ pub(crate) fn main() -> Result<()> {
         | Command::PackJson { .. }
         | Command::TerrainMesh { .. }
         | Command::WorldLink { .. }
-        | Command::Digest { .. } => unreachable!(),
+        | Command::Digest { .. }
+        | Command::Valley { .. } => unreachable!(),
         Command::Validate { .. } => unreachable!(),
     }
     // The last operation's status first (the established "cache: hit|miss (<ms> ms)" line), then every cached

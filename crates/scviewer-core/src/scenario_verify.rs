@@ -14,6 +14,8 @@
 //!   terrain bodies (`--route`, the route file's `terrain` list) when the record's definition has `terrain_mesh`, and
 //!   none otherwise;
 //! - from PR 2, `terrain_level` exactly when the definition has `terrain_mesh`, its `frame` the definition's;
+//! - WP-W6: a definition's `valley` holds its ten values and nothing else, each within its limits, and stands in place of
+//!   `environment`, `environments` and `world`; the record's one environment is `<scenario>.valley`;
 //! - WP-F8 §3.5: **a bundle in every record** and a world exactly when the definition names one; the bundle's inputs
 //!   are [`bundle_inputs`] (`[world] + environments + vehicles + actor`), the one Rust function that orders them;
 //! - the bundle is exactly the concatenation of its inputs' sections in `inputs` order, and passes `check_bundle`;
@@ -285,6 +287,48 @@ pub fn definition_terrain_mesh(definition: &str) -> Result<Option<TerrainMesh>> 
         Some(t) => Ok(Some(serde_json::from_value(t.clone()).context("the definition's terrain_mesh does not read")?)),
     }
 }
+/// A definition's `valley` (WP-W6): what the generator is asked for. Unknown keys refused, every value named.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Valley {
+    pub seed: i32,
+    pub body: String,
+    pub geology: i32,
+    pub soil: i32,
+    pub region: i32,
+    pub height_mm: i32,
+    pub temperature_mc: i32,
+    pub rain_mm: i32,
+    pub soil_mm: i32,
+    pub season_ppm: i32,
+}
+/// The `valley` of a definition's text, within the limits of `FUCScenario::Parse` (UCScenario.cpp), and with nothing else
+/// in the definition that names a place.
+pub fn definition_valley(definition: &str) -> Result<Option<Valley>> {
+    if definition.trim().is_empty() {
+        return Ok(None);
+    }
+    let v: serde_json::Value = serde_json::from_str(definition).context("the record's definition is not JSON")?;
+    let Some(valley) = v.get("valley") else { return Ok(None) };
+    for other in ["environment", "environments", "world"] {
+        ensure!(v.get(other).is_none(), "the definition has \"valley\" and {other:?} together");
+    }
+    let valley: Valley = serde_json::from_value(valley.clone()).context("the definition's valley does not read")?;
+    ensure!(valley.body.trim().to_ascii_lowercase().ends_with(".socpak"), "valley.body {:?} is no object container path", valley.body);
+    // Soils and regions are bits of a species' 64-bit masks.
+    for (key, value, max) in [
+        ("seed", valley.seed, i32::MAX),
+        ("geology", valley.geology, i32::MAX),
+        ("soil", valley.soil, 63),
+        ("region", valley.region, 63),
+        ("rain_mm", valley.rain_mm, i32::MAX),
+        ("soil_mm", valley.soil_mm, i32::MAX),
+        ("season_ppm", valley.season_ppm, 1_000_000),
+    ] {
+        ensure!((0..=max).contains(&value), "valley.{key} is {value}, not from 0 to {max}");
+    }
+    Ok(Some(valley))
+}
 #[derive(Debug, Deserialize)]
 pub struct Environment {
     pub source: String,
@@ -454,6 +498,14 @@ fn verify_inner(
     }
     if terrain_mesh.is_some() && route_terrain.is_none() && r.world.is_some() {
         failures.push("the definition has terrain_mesh, but no route terrain list was given (--route)".into());
+    }
+
+    // WP-W6: a valley is the scenario's one environment.
+    if definition_valley(&r.definition)?.is_some() {
+        let sources: Vec<&str> = r.environments.iter().map(|e| e.source.as_str()).collect();
+        if sources != [format!("{scenario}.valley")] {
+            failures.push(format!("the definition has a valley, but the record's environments are {sources:?}, not {scenario}.valley"));
+        }
     }
 
     // ---- Paths fixed by place ----

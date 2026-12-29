@@ -27,6 +27,7 @@ $board = @('4', '--owner', 'baadc0de')
 # scripts/lib/nightly.ps1 loaded. Hours: after so many the night ends it (2 unless said).
 $gates = @(
     @{ Name = 'engine'; Do = 'Assert-EngineAtPin; Assert-Dlss' }
+    @{ Name = 'game'; Do = 'Assert-GameAtPin' } # (nothing waits for it: what a new version of the game breaks shows in the others)
     @{ Name = 'build'; Needs = 'engine'; Hours = 6; Do = 'Build-Engine' }
     @{ Name = 'game-editor'; Needs = 'build'; Do = "Build-Target UnrealCitizenEditor 'game\UnrealCitizen.uproject'" }
     @{ Name = 'engine-tests'; Needs = 'game-editor'; Do = "Invoke-Tests engine-tests 'game\UnrealCitizen.uproject' 'System.Renderer.SCViewer' '-nullrhi'" }
@@ -37,6 +38,7 @@ $gates = @(
     @{ Name = 'prep-phase1_route'; Needs = 'prep-golem_showcase', 'prep-phase1_clearance'; Hours = 4; Do = 'Invoke-Prep phase1_route' }
     @{ Name = 'documents'; Do = '. scripts/lib/tools.ps1; & (Resolve-Tool python3) scripts/check_docs.py' }
     @{ Name = 'rust'; Needs = 'engine'; Hours = 3; Do = '& scripts/test.ps1 -Full' }
+    @{ Name = 'valley'; Do = "& scripts/test.ps1 -Profile archive -Package uc-valley -Test valley -Pass '--run-ignored only'" }
     @{ Name = 'determinism'; Needs = 'prep-phase1_route', 'prep-c2_hangar', 'prep-phase1_clearance'; Hours = 3
        Do = '$at = "game/Content/SCPrepared"; & scripts/check_determinism.ps1 -QuantumRoute "$at/phase1_route.json" -WalkC2 "$at/c2_hangar.json" -Landing "$at/phase1_route.json", "$at/phase1_clearance.json"' }
     @{ Name = 'cost'; Needs = 'prep-c2_hangar'; Do = 'Invoke-Checked { & scripts/cost.ps1 -Out "$out\cost.txt" }; Assert-WalkerCost' }
@@ -51,7 +53,7 @@ $gates = @(
     @{ Name = 'terrain-basis'; Needs = 'game-editor'; Do = 'Invoke-Checked { & cargo build --locked -q -p scviewer-cli --bin scviewer --target-dir target }; & scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.TerrainBasis -RequireWitness' }
     @{ Name = 'witnesses'; Needs = 'prep-phase1_route'; Do = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.Witnesses -RequireWitness -Extra '-UCWitnessDoor=HangarDoor_LargeFront-005'" }
     @{ Name = 'cleanup'; Needs = 'prep-c2_hangar'; Do = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Scenario.PIE.WorldCleanup -RequireWitness -Extra '-Scenario=c2_hangar'" }
-    @{ Name = 'grants'; Needs = 'prep-c2_hangar', 'prep-golem_showcase'; Do = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar'" }
+    @{ Name = 'grants'; Needs = 'prep-c2_hangar', 'prep-golem_showcase'; Do = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar -UCSessionMode=Legacy'" }
     @{ Name = 'sim-tests'; Needs = 'game-editor'; Do = 'Invoke-Checked { & game/scripts/sim-tests.ps1 -OutDir "$out\sim-tests" }; Assert-SimWitness "$out\sim-tests"' }
     @{ Name = 'package-rules'; Needs = 'game-editor'; Do = 'Use-ExportedShip DRAK_Cutlass_Black { & scripts/ue_tests.ps1 -Filter SCBridge.Materials.PackageRules -RequireWitness -ExtraArgs @("-SCPackage=$package") }' }
     @{ Name = 'gangway'; Needs = 'game-editor'; Do = 'Use-ExportedShip CRUS_Starlifter_C2 { & scripts/ue_tests.ps1 -Filter SCBridge.Gangway.PackageContact -RequireWitness -ExtraArgs @("-SCGangwayPackage=$package") }' }
@@ -173,9 +175,11 @@ function Invoke-Gates([string]$Out, [string[]]$Chosen) {
 }
 
 # Builds and editors, also what an earlier night has left running. Waits for them for an hour.
+# One that has ended but that Windows cannot clear away does not count (a cook of 2026-12-29 stayed in the list for hours).
 function Wait-ForQuiet {
     $until = (Get-Date).AddHours(1)
-    while ($busy = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(UnrealEditor.*|cargo|cargo-nextest|rustc|cl|link|ShaderCompileWorker|UnrealCitizen.*|SCViewer.*)\.exe$' -or $_.CommandLine -match 'UnrealBuildTool\.dll' } | ForEach-Object Name | Sort-Object -Unique)) {
+    while ($busy = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(UnrealEditor.*|cargo|cargo-nextest|rustc|cl|link|ShaderCompileWorker|UnrealCitizen.*|SCViewer.*)\.exe$' -or $_.CommandLine -match 'UnrealBuildTool\.dll' } |
+            Where-Object { -not (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).HasExited } | ForEach-Object Name | Sort-Object -Unique)) {
         if ((Get-Date) -gt $until) { throw "still running after an hour: $($busy -join ', ')" }
         Start-Sleep 20
     }

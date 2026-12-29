@@ -49,13 +49,17 @@ fn pole(h_um: i64) -> Exact {
 
 // ---- Density (§4.2 steps 3–5, row F5-10) ----
 
-/// The independent oracle: `p₀ · 101,325 ÷ (287.058 · T) · exp(−h ÷ H)` in 256-bit fixed point, mg/m³.
-fn density_oracle(h_um: i64) -> f64 {
+/// The independent oracle: `p₀ · 101,325 ÷ (287.058 · T) · ((1 − t) exp(−h ÷ H) + t p₀ (1 − h ÷ top))` in 256-bit
+/// fixed point, mg/m³, for an altitude up to the top.
+fn density_oracle(h_um: i64, falloff: f32) -> f64 {
     let p0 = Fixed::from_f64(f64::from(0.9f32));
     let t = Fixed::from_f64(f64::from(323.15f32));
     let rho0 = p0.mul(&Fixed::int(101_325)).div(&Fixed::ratio(287_058, 1_000).mul(&t));
     let h_scale = Fixed::int(80_000).div(&p0.div(&Fixed::ratio(1, 10_000)).ln());
-    rho0.mul(&Fixed::ratio(h_um.into(), 1_000_000).div(&h_scale).neg().exp()).to_f64() * 1e6
+    let e = Fixed::ratio(h_um.into(), 1_000_000).div(&h_scale).neg().exp();
+    let lin = p0.mul(&Fixed::ratio((80_000_000_000 - h_um).into(), 80_000_000_000));
+    let t = Fixed::from_f64(falloff.into());
+    rho0.mul(&Fixed::int(1).sub(&t).mul(&e).add(&t.mul(&lin))).to_f64() * 1e6
 }
 
 #[test]
@@ -73,7 +77,7 @@ fn the_density_law_in_the_sample() {
     for (h_um, brief, printed) in [(0, 983_070.0, 5.0), (866_000_000, 890_800.0, 5.0), (10_000_000_000, 315_000.0, 5.0), (80_000_000_000, 109.23, 0.005)] {
         let e = at(h_um);
         assert!(e.in_atmosphere);
-        let want = density_oracle(h_um);
+        let want = density_oracle(h_um, 0.0);
         assert!((e.density as f64 - want).abs() <= 0.5 + want * 1e-14, "h {h_um} µm: {} vs {want}", e.density);
         assert!((e.density as f64 - brief).abs() <= printed + 0.5, "h {h_um} µm: {} vs the brief's {brief}", e.density);
     }
@@ -91,6 +95,30 @@ fn the_density_law_in_the_sample() {
     assert!(!above.in_atmosphere && above.density == 0 && above.wind == [0; 3], "{above:?}");
     // A tie-free check of the rounding: the density decreases with altitude, one µm at a time near the top.
     assert!(at(79_999_999_999).density >= 109);
+}
+
+/// The client's law between the exponential and the linear profile (§4.2): game 5.0's planets have `t` = 0.5.
+#[test]
+fn the_density_law_with_a_linear_part() {
+    for t in [0.5f32, 1.0] {
+        let mut w = section(&route());
+        let raw = uc_pack::world::Raw::F32 { bits: t.to_bits() };
+        let falloff = w.bodies[0].pressure_linear_falloff.as_mut().unwrap();
+        (falloff.raw, falloff.si) = (Some(raw), raw.scaled(1_000_000).unwrap());
+        let mut s = Sim::<Reference>::on(content_with(w, flight()).unwrap());
+        s.step(&[body(1, HURSTON, [0; 3])]);
+        let mut at = |h_um: i64| {
+            s.place(1, pole(h_um), [0; 3]);
+            s.env(1)
+        };
+        for h_um in [0, 866_000_000, 10_000_000_000, 40_000_000_000, 79_999_999_999, 80_000_000_000] {
+            let (e, want) = (at(h_um), density_oracle(h_um, t));
+            assert!(e.in_atmosphere && (e.density as f64 - want).abs() <= 0.5 + want * 1e-14, "t {t}, h {h_um} µm: {} vs {want}", e.density);
+        }
+        // At the datum p₀ (1 + (p₀ − 1) t): 0.95 and 0.9 of the exponential law's 983,072 mg/m³.
+        assert_eq!(at(0).density, if t == 0.5 { 933_918 } else { 884_765 });
+        assert!(!at(80_000_000_001).in_atmosphere);
+    }
 }
 
 /// §4.2's admitted extreme (review r10): the datum of a 1,000 atm, 1 K body samples 352,977,447,066 mg/m³.

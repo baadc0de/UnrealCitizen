@@ -32,6 +32,15 @@ function Assert-EngineAtPin {
     "engine $pin"
 }
 
+# The installed game has to be the version that this repository names: with another one, what the tests of its data say is about the game and not about our commits.
+function Assert-GameAtPin {
+    $archive = [string](Invoke-Checked { & cargo run -q --locked -p scbridge-ffi --example discover } | Select-Object -Last 1)
+    $found = (Get-Content -Raw -LiteralPath (Join-Path (Split-Path $archive) 'build_manifest.id') | ConvertFrom-Json).Data
+    $pin = (Get-Content -Raw -LiteralPath "$root\scripts\game_pin.json" | ConvertFrom-Json).version
+    if ($found.Version -ne $pin) { throw "the installed game is $($found.Version) ($($found.Branch)), scripts/game_pin.json names $pin`: docs/development/game-update.md" }
+    "game $pin"
+}
+
 # NVIDIA's plugins, which are in no repository, as this commit names them.
 function Assert-Dlss {
     . "$root\scripts\lib\dlss.ps1"
@@ -63,7 +72,7 @@ function Assert-SimWitness([string]$Folder) {
     $runs = @(Get-Content -Raw -LiteralPath "$Folder\summary.json" | ConvertFrom-Json | ForEach-Object { $_ })
     if ($runs.Count -ne 2) { throw "$($runs.Count) runs instead of 2" }
     foreach ($run in $runs) {
-        $lacks = @($run.groups_without_result) + @($run.prerequisite_exits | Where-Object { $_ -and $_ -ne 'UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar' }) | Where-Object { $_ }
+        $lacks = @($run.groups_without_result) + @($run.prerequisite_exits | Where-Object { $_ -and $_ -ne 'UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy' }) | Where-Object { $_ }
         if ($lacks) { throw "run $($run.run) did not check: $($lacks -join '; ')" }
     }
 }

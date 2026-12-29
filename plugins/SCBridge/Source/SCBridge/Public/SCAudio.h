@@ -199,9 +199,22 @@ struct SCBRIDGE_API FSCAudioEnvironment
     FString Name, Record, IrFile, Error;
     uint32 AuxBus = 0, IrMedia = 0;
     int32 IrChannels = 0, IrRate = 0, IrFrames = 0;
+    bool bIrAmbisonic = false; // the file's channels are sound-field components, not speakers (`layout`)
+    bool bIrOneSource = false; // every channel is the room's answer to the same source, so each hears the whole input
     float IrPeakDb = 0, T20 = 0, T30 = 0;
     FVector2f Size = FVector2f::ZeroVector, Interiority = FVector2f::ZeroVector;
 };
+
+/** An impulse response as speaker channels: an ambisonic one (interleaved, the omnidirectional component first) becomes
+ *  stereo through two virtual cardioid microphones, left and right. The pair together keeps the energy of the
+ *  omnidirectional component in a diffuse field. Env gets the new channel count and `bIrOneSource`. */
+SCBRIDGE_API void SCDecodeImpulseResponse(FSCAudioEnvironment& Env, TArray<float>& Samples);
+
+/** The engine's impulse response of an environment: the samples behind `PreDelayMs` of silence (UE's convolution reverb
+ *  has no pre-delay of its own). Speaker channels answer the input channel of the same index; a stereo pair of one
+ *  source answers the sum of all input channels, so a sound on the left is heard in the room on both sides. Mono output
+ *  (`OutChannels` 1) gets the pair's sum, the omnidirectional component: UE would play the left response alone. */
+SCBRIDGE_API class UAudioImpulseResponse* SCMakeImpulseResponse(const FSCAudioEnvironment& Env, const TArray<float>& Samples, float PreDelayMs, int32 OutChannels, UObject* Outer);
 
 struct SCBRIDGE_API FSCAudioRoom
 {

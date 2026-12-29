@@ -221,6 +221,52 @@ fn a_worldless_record_has_a_bundle_and_no_placements() {
     assert!(f.iter().any(|l| l.contains("1 placements without a world")), "{f:#?}");
 }
 
+/// WP-W6: a valley stands in place of every other place, its values are typed and limited, and the record's one
+/// environment is the scenario's own valley.
+#[test]
+fn a_valley_is_the_scenarios_one_environment() {
+    let dir = std::env::temp_dir().join(format!("scenario-verify-valley-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let content = dir.join("Content");
+    let (place, ship, actor) = (env_pack("w.valley", hangar()), ship(), actor_pack());
+    let de = write(&content, "SCPacks/w/env-0.ucpack", &place);
+    let dv = write(&content, "SCPacks/w/vehicle-0.ucpack", &ship);
+    let da = write(&content, "SCPacks/w/actor.ucpack", &actor);
+    let db = write(&content, "SCPacks/w/bundle.ucpack", &Bundle::merge([place, ship, actor]).unwrap());
+    let definition = serde_json::json!({ "vehicle": "ship", "player": { "camera": "orbit" }, "valley": {
+        "seed": 1, "body": "Data/a/body.socpak", "geology": 2, "soil": 3, "region": 1, "height_mm": 1_899_000,
+        "temperature_mc": -10_400, "rain_mm": 1_187, "soil_mm": 2_000, "season_ppm": 500_000 } });
+    let mut c = Case {
+        dir,
+        record: serde_json::json!({
+            "format": 36, "scenario": "w", "definition": definition.to_string(),
+            "environments": [ { "source": "w.valley", "pack": "SCPacks/w/env-0.ucpack", "pack_digest": de } ],
+            "vehicles": [ { "record": "ship", "pack": "SCPacks/w/vehicle-0.ucpack", "pack_digest": dv } ],
+            "actor": { "pack": "SCPacks/w/actor.ucpack", "pack_digest": da },
+            "bundle": { "pack": "SCPacks/w/bundle.ucpack", "digest": db, "inputs": [de, dv, da] }
+        }),
+    };
+    assert_eq!(c.verify_route("w", None), Vec::<String>::new());
+
+    let mut other = definition.clone();
+    other["environment"] = "w.valley".into();
+    let mut unknown = definition.clone();
+    unknown["valley"]["wind"] = 1.into();
+    let mut missing = definition.clone();
+    missing["valley"].as_object_mut().unwrap().remove("soil_mm");
+    for changed in [other, unknown, missing] {
+        assert!(definition_valley(&changed.to_string()).is_err(), "{changed}");
+    }
+    for (key, value) in [("seed", -1), ("soil", 64), ("region", 64), ("rain_mm", -1), ("season_ppm", 1_000_001)] {
+        let mut changed = definition.clone();
+        changed["valley"][key] = value.into();
+        assert!(definition_valley(&changed.to_string()).is_err(), "{key} {value}");
+    }
+    c.record["environments"][0]["source"] = "x.valley".into();
+    let f = c.verify_route("w", None);
+    assert!(f.iter().any(|l| l.contains("not w.valley")), "{f:#?}");
+}
+
 #[test]
 fn packs_must_exist_decode_and_match_their_digests() {
     let c = case("missing");

@@ -1,6 +1,7 @@
 // WP-A1: audio manifest parsing and the playback rules of SCAudio.h (curves, container selection, gain composition).
 #include "SCAudio.h"
 #include "Dom/JsonObject.h"
+#include "EffectConvolutionReverb.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -494,6 +495,7 @@ bool FSCAudioManifest::Parse(const FString& Json, FSCAudioManifest& Out, FString
                 Env.IrFile = Str(IR, TEXT("file"));
                 Env.IrMedia = IdField(IR, TEXT("media"));
                 Env.IrChannels = int32(Num(IR, TEXT("channels")));
+                Env.bIrAmbisonic = Str(IR, TEXT("layout")) == TEXT("ambisonic");
                 Env.IrRate = int32(Num(IR, TEXT("rate")));
                 Env.IrFrames = int32(Num(IR, TEXT("frames")));
                 Env.IrPeakDb = Num(IR, TEXT("peak_db"));
@@ -590,6 +592,45 @@ TArray<const FSCAudioBus*> FSCAudioManifest::BusChain(uint32 Bus) const
         Id = B->Parent;
     }
     return Chain;
+}
+
+void SCDecodeImpulseResponse(FSCAudioEnvironment& Env, TArray<float>& Samples)
+{
+    // First order and up: component 0 is the omnidirectional one, component 1 is taken as left-right. That is the ACN
+    // order, which the file does not name. The rooms' components are independent noise of about equal level, so another
+    // order would give an equally wide reverb of the same level.
+    const int32 In = Env.IrChannels;
+    if (!Env.bIrAmbisonic || In < 4 || Samples.Num() % In) return;
+    const int32 Frames = Samples.Num() / In;
+    for (int32 F = 0; F < Frames; ++F)
+    {
+        const float Omni = Samples[F * In], Side = Samples[F * In + 1];
+        Samples[F * 2] = 0.5f * (Omni + Side);
+        Samples[F * 2 + 1] = 0.5f * (Omni - Side);
+    }
+    Samples.SetNum(Frames * 2);
+    Env.IrChannels = 2;
+    Env.bIrAmbisonic = false;
+    Env.bIrOneSource = true;
+}
+
+UAudioImpulseResponse* SCMakeImpulseResponse(const FSCAudioEnvironment& Env, const TArray<float>& Samples, float PreDelayMs, int32 OutChannels, UObject* Outer)
+{
+    UAudioImpulseResponse* IR = NewObject<UAudioImpulseResponse>(Outer);
+    const bool bPair = Env.bIrOneSource && Env.IrChannels == 2, bSum = bPair && OutChannels == 1;
+    const int32 Channels = bSum ? 1 : Env.IrChannels;
+    const int32 Lead = FMath::RoundToInt(FMath::Max(0.f, PreDelayMs) * 0.001f * Env.IrRate) * FMath::Max(1, Channels);
+    IR->ImpulseResponse.Reset(Lead + Samples.Num());
+    IR->ImpulseResponse.AddZeroed(Lead);
+    if (bSum)
+        for (int32 I = 0; I + 1 < Samples.Num(); I += 2) IR->ImpulseResponse.Add(Samples[I] + Samples[I + 1]);
+    else IR->ImpulseResponse.Append(Samples);
+    IR->NumChannels = Channels;
+    IR->SampleRate = Env.IrRate;
+    IR->NormalizationVolumeDb = 0.f;
+    // With two channels UE's "true stereo" is one input, mixed down from all, into a left and a right response.
+    IR->bTrueStereo = bPair && !bSum;
+    return IR;
 }
 
 FString FSCAudioManifest::RoomEnvironment(const FString& Room) const

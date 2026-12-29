@@ -257,7 +257,7 @@ public:
     struct FState { int64 Value = 0; uint64 Epoch = 0; };
     TMap<uint64, FState> States;
     uint64 Generation = 1;              // the live session (0: an arbiter without sessions)
-    bool bFailing = false;              // decisions of a session that is failing
+    bool bFailing = false;              // the session is failing: its decisions are told as unknown, and nothing reads
     bool bHold = false;                 // writes and claims wait for Decide
     TOptional<FSCGrantOutcome> Claimed; // the answer to every claim (unset: denied)
     TSet<uint64> Held;                  // what this actor holds
@@ -297,7 +297,11 @@ public:
             if (O.bGranted) S = {Value, S.Epoch + 1};
             O.Epoch = O.CurrentEpoch = S.Epoch;
             O.Value = S.Value;
-            O.bSessionFailing = bFailing;
+            if (bFailing)
+            {
+                O = FSCGrantOutcome();
+                O.bUnknown = true;
+            }
             if (Done) Done(O);
         };
         if (bHold) Waiting.Add(MoveTemp(Decision));
@@ -313,6 +317,7 @@ public:
     {
         if (const TFunction<void()> Outside = OnRead) Outside();
         Out = FSCGrantView();
+        if (bFailing) return false;
         const FState S = States.FindRef(Key.Id);
         Out.Value = S.Value;
         Out.Epoch = S.Epoch;
@@ -438,7 +443,7 @@ bool FSCDoorGrantSessionTest::RunTest(const FString&)
         TestTrue(TEXT("the first wrote nothing and moved nothing"), !V->IsDoorOpen(Door) && W.Registrar.Fences.Num() <= 1 && !V->IsDoorGrantPending(Door));
     }
     {
-        // A decision of a failing session is told; it moves nothing, and nothing follows it.
+        // A failing session's answer is unknown, whatever was decided: it moves nothing, and nothing is written after it.
         FRegistrarWorld W(true);
         ASCVehicle* V = W.Ship(Door);
         TArray<FString> Open, Behind;
@@ -448,13 +453,9 @@ bool FSCDoorGrantSessionTest::RunTest(const FString&)
         V->RequestDoorGrant(Door, EAction::Close, Visitor, {}, Into(Behind), false);
         W.Registrar.bFailing = true;
         W.Registrar.Decide();
-        TestTrue(TEXT("answered by its decision"), Open == TArray<FString>({TEXT("done")}));
-        TestTrue(TEXT("no motion, no follow-up, nothing issued behind it"), !V->IsDoorOpen(Door) && !bFollowed && W.Registrar.Fences.Num() == 1 && Behind.IsEmpty());
-        W.Registrar.Generation = 2;
-        TArray<TFunction<void()>> Answers;
-        V->SettleArbiterSession(Answers);
-        for (const TFunction<void()>& A : Answers) A();
-        TestTrue(TEXT("the one behind is settled with the session"), Behind == TArray<FString>({TEXT("Grant session ended")}));
+        const TArray<FString> Refused = {TEXT("Grant service unavailable")};
+        TestTrue(TEXT("both told once, not as done"), Open == Refused && Behind == Refused);
+        TestTrue(TEXT("no motion, no follow-up, no write behind it"), !V->IsDoorOpen(Door) && !bFollowed && W.Registrar.Fences.Num() == 1 && !V->IsDoorGrantPending(Door));
     }
     {
         // I3: whoever is told of an order may end the session. Nothing of the call goes on in the next one.
@@ -2256,19 +2257,14 @@ bool FSCLiftGrantSessionTest::RunTest(const FString&)
     FSCGrantOutcome Granted;
     Granted.bGranted = true;
     {
-        // What nobody decided, and what a failing session still grants, is no hold: the input is refused.
+        // What nobody decided is no hold: the input is refused.
         FRegistrarWorld W(false);
         ASCVehicle* V = WithLift(W);
-        FSCGrantOutcome Unknown, Failing = Granted;
+        FSCGrantOutcome Unknown;
         Unknown.bUnknown = true;
-        Failing.bSessionFailing = true;
-        for (const FSCGrantOutcome& O : {Unknown, Failing})
-        {
-            W.Registrar.Claimed = O;
-            TestFalse(TEXT("the call is refused"), Call(V, 1));
-            TestTrue(TEXT("nothing asked of the lift, no control of it"), V->Lifts[0]->Queue.IsEmpty() && !V->LiftGrantOf(0));
-            W.Registrar.Held.Reset();
-        }
+        W.Registrar.Claimed = Unknown;
+        TestFalse(TEXT("the call is refused"), Call(V, 1));
+        TestTrue(TEXT("nothing asked of the lift, no control of it"), V->Lifts[0]->Queue.IsEmpty() && !V->LiftGrantOf(0));
     }
     {
         // I2: the stops a lift still has to serve end with the session they were ordered in; a leg under way arrives.

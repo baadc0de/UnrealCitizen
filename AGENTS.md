@@ -13,7 +13,7 @@ testing, prep). A change in `vendor/StarBreaker` keeps the rules of `vendor/Star
   `docs/04-persistent-universe.md`) the deterministic core: `uc-pack` (the simulation pack format), `uc-rules` (the
   rules), `ucsim` (the session and its C ABI), `uc-conformance` (the corpus and the gates' rules side), `uc-bot`,
   `uc-world-walk`, and `uc-core` and `uc-protocol`, copied from Orrery. The numbers these allocate (section kinds,
-  commands, capability bits, versions): `docs/pu/allocations.md`.
+  commands, capability bits, versions): `docs/pu/allocations.md`. `uc-valley` bakes generated terrain, scatter and contact packs.
 - The repository (GitHub `baadc0de/UnrealCitizen`, formerly `SC_UE_ModelViewer`) is split into the
   StarBreaker core, the viewer and the UnrealCitizen game: `docs/work-packages/WP-O1-unrealcitizen-split.md`.
 - `plugins/SCBridge/` — the shared Unreal plugin: Runtime module (ships and places, doors and panels, player, HUD, RPC
@@ -30,6 +30,7 @@ testing, prep). A change in `vendor/StarBreaker` keeps the rules of `vendor/Star
   The ucsim session (WP-N1b): `Source/ThirdParty/UcSimLib` (ucsim.dll, built and staged by `game/scripts/build_ucsim.ps1`;
   replacing it needs an editor restart), `UnrealCitizen/…/Sim/` (one session per game instance, the tick hooks, `/sim` routes).
 - `docs/` — analysis, plan, UE design, persistent universe (`04`), game direction (`05-game-direction.md`, D23),
+  round planets (`06-round-planets.md`, D25),
   game mechanics (`game/`),
   `work-packages/` briefs.
 - `scripts/` — the nightly run (`nightly.ps1`), the gates (`test.ps1`, `ue_tests.ps1`, `check_determinism.ps1`, `contact_gate.ps1`), the builds
@@ -39,7 +40,9 @@ testing, prep). A change in `vendor/StarBreaker` keeps the rules of `vendor/Star
 
 ## Game data
 
-- Star Citizen LIVE `4.10.2`: the installed game's `Data.p4k` (about 162 GB; on the development machine the launcher's
+- Star Citizen LIVE **5.0**, the version that `scripts/game_pin.json` names (the nightly run's gate `game` compares; after an
+  update of the game: `docs/development/game-update.md`). Studies and citations from before 2026-12-29 are about 4.10.2.
+- The installed game's `Data.p4k` (about 154 GB; on the development machine the launcher's
   default place, `LIVE\Data.p4k` under `Roberts Space Industries\StarCitizen` in Program Files). StarBreaker
   auto-discovers it, and nothing in the repository names its path: `cargo run -q --locked -p scbridge-ffi --example
   discover` prints the one found (the `-Full` test gate requires it). **Do not set `SC_DATA_P4K`.**

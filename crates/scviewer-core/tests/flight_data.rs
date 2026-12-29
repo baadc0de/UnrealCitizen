@@ -79,7 +79,7 @@ const SHIPS: [Ship; 3] = [
         hull: "DRAK_Golem",
         controller: "Controller_Flight_DRAK_Golem",
         mass_kg: (69_217., 0),
-        bbox: [15.5, 7., 5.],
+        bbox: [7., 15.5, 5.], // (game 5.0; N3 read 15.5, 7, 5)
         scm: 203.,
         boost: (280., 210.),
         max: 1_010.,
