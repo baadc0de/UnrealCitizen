@@ -19,6 +19,20 @@ Later additions record their own source in `extracted_from.additions`: the WP-E1
 the incident clamp factors, `incidentMiddleGray` and three function hashes) come from the installed 4.10.0 build, change `13165946`,
 which the whole fixture was validated against on 2026-11-18 (87/87).
 
+### Game 5.0 (`5.0.205.51942`, change `13486822`, 2026-12-29)
+
+The whole fixture was validated against this build (102/102 checks). Seven entries moved, the rest is unchanged:
+
+- The exposure compensation curve: EV0 -4.5 → -4, EV4 -3.7 → -3, EV12 0.5 → -0.5, EV16 2 → 0.5 (EV8 stays). `CalculateEVCompensation`,
+  which reads it, is the same. Dark scenes come out brighter than in 4.10, sunlit ones darker, by up to 1.5 EV.
+- `ToSRGB` gained overloads for `float` and `float4`; the `float3` one, which the engine port follows, is the same.
+- `GlassShared`: the layer of running water ends at the water line, and the emission's alpha is clamped to 1 before use. Neither is
+  part of `M_SC_Glass` (no water layer; the alpha of our screen images is within 0 to 1), everything that is ported reads the same.
+- `ParallelReduce_Range` has one more memory barrier.
+
+The shader sources of 5.0 carry the cache version `0x00CC82FA`: three keywords were inserted into the game's list, so all later token
+ids moved. The validator translates them back to 4.10's ids before it compares, and refuses a version whose list it does not know.
+
 Inputs, both part of the installed game (untrusted data, never checked in):
 
 - `LIVE/Bin64/StarCitizen.exe` — the cvar defaults.

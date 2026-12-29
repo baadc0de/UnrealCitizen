@@ -470,7 +470,7 @@ bool FSCViewerExposureDisplayCurve::RunTest(const FString&)
             const TPair<const TCHAR*, const TCHAR*> Ported[] = {
                 {TEXT("HuePreservingShoulder"), TEXT("765ad7fe9ff17ee77f7ff1f13107cf9fe9d4cf8e656393e11debae841dbd345b")},
                 {TEXT("GetLuminance"), TEXT("eab8d913434ab6867181ae9c532ac58f21003e7f8c6b4556281300f07bd6220f")},
-                {TEXT("ToSRGB"), TEXT("8c9a59f93c51fd030960b1cfff84ba735e9faa86b35993a420140f081ccfde59")}};
+                {TEXT("ToSRGB"), TEXT("53bed1ceb3f367655df35d21582089baebeebc744ac75467abb5a76db3ee4e84")}};
             for (const auto& [Name, Hash] : Ported)
             {
                 const TSharedPtr<FJsonObject>* Entry = nullptr;

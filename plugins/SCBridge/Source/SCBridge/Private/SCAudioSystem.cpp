@@ -293,7 +293,7 @@ TSharedPtr<FSCAudioScene> FSCAudioScene::ReadRecords(const FSCPackageSource& Sou
     Scene->Name = FPaths::GetCleanFilename(FPaths::GetPath(ScenePath));
     const FString Text(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num()));
     if (!FSCAudioManifest::Parse(Text, Scene->Manifest, Error)) return nullptr;
-    for (const auto& [Name, Env] : Scene->Manifest.Environments)
+    for (auto& [Name, Env] : Scene->Manifest.Environments)
     {
         TArray<uint8> Raw;
         FString E;
@@ -301,6 +301,7 @@ TSharedPtr<FSCAudioScene> FSCAudioScene::ReadRecords(const FSCPackageSource& Sou
         TArray<float>& Samples = Scene->Ir.Add(Name);
         Samples.SetNumUninitialized(Raw.Num() / 4);
         FMemory::Memcpy(Samples.GetData(), Raw.GetData(), Raw.Num());
+        SCDecodeImpulseResponse(Env, Samples);
     }
     return Scene;
 }

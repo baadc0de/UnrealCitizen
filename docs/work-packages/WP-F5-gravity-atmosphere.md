@@ -533,28 +533,28 @@ Register row.
 - **The scale height** is `H = top ÷ ln(p₀ ÷ 10⁻⁴)`: the pressure falls to 10⁻⁴ atm at the top. Hurston:
   80,000 ÷ ln 9,000 = 8,786.40 m.
 - **The factor** is `e + (p₀ · lin − e) · t`, with `e = exp(−h ÷ H)` and `lin = max(0, 1 − h ÷ top)`.
-- **`t`** is `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (DataCore). The value is data; that
-  the client's factor reads this field is inferred from the field's offset in its parameters, and a console setting can
-  override it. The `EntityClassDefinition.ProceduralEntity` class holds **0.0**. The extractor also reads Hurston's
-  pivot for an instance override of that component, and records which value applies and where it came from (§4.3).
-- **The caller** multiplies an incoming pressure value by this factor. That value's source was not found statically.
+- **`t`** is `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (DataCore). The client's factor reads
+  it; the console setting that overrides it is named after it and is off by default (`StarCitizen.exe 5.0.205.51942
+  sub_142a7e210`). The `EntityClassDefinition.ProceduralEntity` class held 0.0 in game 4.10 and holds **0.5** in game
+  5.0. The extractor also reads Hurston's pivot for an instance override of that component, and records which value
+  applies and where it came from (§4.3).
+- **The caller** multiplies the pressure of the atmosphere container by this factor (`StarCitizen.exe 5.0.205.51942
+  class_148a03bc8__vf5_off72`, `class_1488e0850__vf247`, `sub_1405ee5b0`). That is the state template's `p₀`
+  (`sub_1420c2db0`), the same value from which the planet's own `p₀` and `H` are set (`class_1488e0850__vf234`,
+  `class_148a03bc8__vf1_off72`).
 
-**Admitted only where the client's law is resolved: `t = 0`** (review r1, finding 8). With a nonzero `t` the formula
-is ambiguous: its exponential term lacks `p₀`, so the result depends on the unresolved incoming value. So
-`Content::new` **refuses a body whose `t` is not 0**, until the incoming value is traced. With `t = 0` the factor is
-`e`, and F5 adopts
+So the law, Sourced since game 5.0 (PIPE-8), is
 
 ```
-p(h) = p₀ · exp(−h ÷ H)      (atm), for h ≤ top
+p(h) = p₀ · (e + (p₀ · lin − e) · t)      (atm), for h ≤ top
 ```
 
-- **Declared, narrowly:** the incoming value is the state template's pressure `p₀`. That is the only reading that gives
-  the template's pressure at the surface, and it reaches exactly 10⁻⁴ atm at the top, the level `H` is defined for.
-- **What it would change:** if the incoming value turned out to be another quantity, every density in this brief would
-  scale by its ratio to `p₀`. The register row names this trigger.
-- **The general formula, rejected for now:** `p₀ · ((1 − t) e + t · lin)`, which keeps `p₀` at the surface for any
-  `t`, is a plausible rule but not the client's established one. It is recorded as the candidate if a route body needs
-  a nonzero `t`.
+- **`t = 0`** gives `p₀ · exp(−h ÷ H)`, the only case that was admitted before, bit for bit.
+- **The datum's pressure depends on `t`:** the linear term carries `p₀` twice, so it is `p₀ (1 + (p₀ − 1) t)`: on Hurston
+  0.855 atm with `t` = 0.5, not the template's 0.9. That is the client's own arithmetic, kept as it is.
+- **Admitted:** `t` within `[0, 1]`, and a density at the datum, where it is greatest, of at most 2⁴⁰ mg/m³.
+- **Gas giants:** the 5.0 client takes `t` = 0 for them (`sub_1429d0900`, by a setting that is on by default). No route has
+  one, and the extractor does not tell them apart.
 
 Register row.
 
@@ -573,8 +573,9 @@ there (`R_out`). Register row.
 - The speed of sound, `c = √(1.4 · p_atm · 101,325 ÷ ρ)` m/s with `ρ` in kg/m³, which equals `√(1.4 · 287.058 ·
   T_base)` (`sub_1447e7630`), is not used by the reference model's law (§5.3). It is listed so a later model has it.
   Hurston: 360.4 m/s at every altitude (the atmosphere is isothermal).
-- **Hurston:** 0.98307 kg/m³ at the datum, 0.89080 at Lorville's 866 m, 0.31500 at 10 km, and 1.0923 × 10⁻⁴
-  (109 mg/m³) at the top.
+- **Hurston, `t` = 0 (game 4.10, and the tests' synthetic body):** 0.98307 kg/m³ at the datum, 0.89080 at Lorville's
+  866 m, 0.31500 at 10 km, and 1.0923 × 10⁻⁴ (109 mg/m³) at the top.
+- **Hurston, `t` = 0.5 (game 5.0):** 0.93392 at the datum, 0.88300 at 866 m, 0.54458 at 10 km, 55 mg/m³ at the top.
 
 **Client constants** (engine constants, not game data; each cited, each a register row):
 
@@ -608,8 +609,9 @@ holds).
   3. Only inside it: the radius from the same s-unit norm, rounded once to µm as §3.2 step 2 does (rows F5-1, F5-2),
      then `r̂ = min(r̂, R_out)`.
   4. `h` from the integer µm altitude (`r̂ − R`, floored at 0; the offset is 0), converted exactly. Here `h ≤ top`.
-  5. in binary64, `h_m = h_µm ÷ 1,000,000.0` and `ρ_mg = (ρ₀ × libm::exp(−(h_m ÷ H))) × 1,000,000.0`, rounded half
-     away once (`libm::round`) to mg/m³; `in_atmosphere` true.
+  5. in binary64, `h_m = h_µm ÷ 1,000,000.0`, `e = libm::exp(−(h_m ÷ H))`, `lin = max(0, 1 − h_m ÷ top_m)`,
+     `f = e + (p₀ × lin − e) × t` and `ρ_mg = (ρ₀ × f) × 1,000,000.0`, rounded half away once (`libm::round`) to
+     mg/m³; `in_atmosphere` true.
   6. Only now the air's velocity (§4.4).
 
   The operation order is fixed as written. **Tests:**
@@ -661,7 +663,7 @@ F2's rules. `Body` gains, as `Interpreted` values with their record paths:
 |---|---|---|---|
 | `atmosphere_height` | `Kilometres` (10⁹) → µm | ALE `atmoParams.General.AtmoHeight` (decimal) | Sourced (`sub_142713e00`, `sub_142674580`) |
 | `base_temperature` | `Kelvin` (1,000) → mK | `AtmosphereStateTemplate` state temperature (`F32`) | Sourced (`sub_143e71390`) |
-| `pressure_linear_falloff` | `Fraction` (10⁶) → ppm, 0 ≤ si ≤ 10⁶ (F5's rules admit only 0, §4.2) | `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (`F32`), from the body pivot's component override when it has one, else from its entity class | value Sourced (DataCore); that the client's factor reads this field is inferred, so the note says so and the register row is Declared |
+| `pressure_linear_falloff` | `Fraction` (10⁶) → ppm, 0 ≤ si ≤ 10⁶ | `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (`F32`), from the body pivot's component override when it has one, else from its entity class | Sourced (DataCore; read by the client's factor, §4.2) |
 
 - **The override path.** The note records which source supplied `t`: the pivot entity's override (its `.entxml` path
   and component) or the class (`EntityClassDefinition.ProceduralEntity`, `091a3431-…`). The extractor finds the class
@@ -1599,15 +1601,15 @@ consequence). §12 lists the declared ones again, as the review inventory.
 | Body gravity and decay units | m/s² and m | **Sourced** (the law; previously declared, WP-F3) |
 | Atmosphere membership | the nearest body ancestor's, through grids and interiors; no body ancestor is vacuum; outside `R_out` (per axis first) vacuum | **Declared** |
 | Altitude | `max(0, |p − C| − R − offset)`, offset 0 | formula **Sourced** (`sub_142674580`); offset **Declared** 0 |
-| Pressure profile | `p₀ · exp(−h ÷ H)`, `H = top ÷ ln(p₀ ÷ 10⁻⁴)`; admitted only with `t = 0` | terms **Sourced** (`sub_142674580`, `class_1483bd990__vf4_off72`, `class_1483bd990__vf254`); the incoming value `= p₀` and the `t = 0` restriction **Declared** |
-| `PressureLinearFalloffInterpolation` | the pivot's override, else its class's (0.0 for Hurston) | value **Sourced** (DataCore); that the client reads this field **Declared** (inferred from its offset) |
+| Pressure profile | `p₀ (e + (p₀ lin − e) t)`, `e = exp(−h ÷ H)`, `lin = 1 − h ÷ top`, `H = top ÷ ln(p₀ ÷ 10⁻⁴)`; `t` within `[0, 1]` | **Sourced** (`sub_142674580`, `class_1483bd990__vf4_off72`, `class_1483bd990__vf254`; the incoming value `= p₀`: `StarCitizen.exe 5.0.205.51942 class_1488e0850__vf247`) |
+| `PressureLinearFalloffInterpolation` | the pivot's override, else its class's (Hurston: 0.0 in game 4.10, 0.5 in 5.0) | **Sourced** (DataCore; the client's factor reads it) |
 | Atmosphere boundary and admission | `in_atmosphere` to `top`, vacuum above; airless when the pressure raw is 0; `Atmospheres` on `F32`, `10⁻⁴ < p₀ ≤ 1,000` atm, `1 ≤ T_base ≤ 10,000` K; density ≤ 352,977,447,066 mg/m³ (reached at 1,000 atm, 1 K) | **Declared** |
 | Pressure unit | atmospheres | **Sourced** (`sub_143e71390`; previously declared, WP-F3) |
 | Density | `ρ = p · 101,325 ÷ (287.058 · T_base)`; composition and humidity unused | **Sourced** (`sub_143e71390`) |
 | Speed of sound | `√(1.4 · 287.058 · T_base)` m/s; not used by F5 | **Sourced** (`sub_1447e7630`) |
 | Client constants | 10⁻⁴ atm at the top; 101,325 Pa/atm; 287.058 J/(kg·K); γ 1.4 | client constants, cited (`sub_142674580`, `sub_143e71390`, `sub_1447e7630`) |
 | Air velocity | at rest in the body frame (no wind map); carried down to the entity's parent frame from the stage-1 snapshot; no shielding by carriers | **Declared** |
-| World schema 2 | `atmosphere_height` (km), `base_temperature` (K), `pressure_linear_falloff` (fraction, with its source) | **Sourced** fields (the last one's reading declared) |
+| World schema 2 | `atmosphere_height` (km), `base_temperature` (K), `pressure_linear_falloff` (fraction, with its source) | **Sourced** fields |
 | Aerodynamics law | `q`, `α`, `β`, `C_L`, lift, drag with induced, pitch and yaw terms, from `AerodynamicsParams` | **Sourced** (`sub_1447ebed0`, `sub_1447fc6a0`, `sub_1447e7630`, `sub_1447b2cf0`) |
 | Aerodynamics: whole ship, not surfaces | the reference model reads the controller's law; F2's aero surfaces are carried and unused | **Sourced** law; the scope change amends WP-F0 and WP-F2 (§13) |
 | Aero declared parts | lift along local +Z; the Bézier evaluator and curve admission; the induced-drag guard by cancellation; drag bracket ≥ 0; gear retracted; root mass; `stallSpeedModifier` unused; coefficient bounds | **Declared** (each in §12) |
@@ -1671,8 +1673,7 @@ unless the row says so.
 | Atmosphere height 0 refused | 4.2 | a body with no atmosphere height | refused until a route needs one (the client's law would end its gravity at the surface) |
 | Atmosphere membership through interiors; stations vacuum | 4.1 | an entity in a hangar or station | hangar under a body: that body's air; station interiors: vacuum for flight |
 | Altitude offset 0 | 4.2 | a body whose client flag applies its ±12 km offset | its atmosphere would sit up to 12 km off; the field was not found in data |
-| Incoming pressure `= p₀`; `t = 0` only | 4.2 | the incoming value is something else; a body with nonzero `t` | every density would scale by that value's ratio to `p₀`; a body with nonzero `t` is refused |
-| Inferred `PressureLinearFalloffInterpolation` mapping | 4.3 | the client reads another field | `t` might not be the client's; only `t = 0` is admitted, so a mismatch shows as a refusal or as no difference |
+| A gas giant's `t` | 4.2 | a gas giant on a route | the client takes 0, the pack its class's 0.5: too much air at altitude |
 | Boundary at the top; admission ranges | 4.2 | flight above the top | vacuum, where the client keeps 10⁻⁴ atm and below (109 mg/m³ at Hurston's top) |
 | No wind map; no shielding by carriers | 4.4 | wind in the client; a ship parked in a moving carrier's hold in air | no wind; that ship feels the airflow past the carrier |
 | Air carry refused or unrepresentable → atmospheric vacuum, gravity kept | 4.4 | a carrier beyond the link check, or a wind beyond `i64` | the entity sees no air that tick, but is still held by gravity |

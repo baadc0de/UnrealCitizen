@@ -39,7 +39,9 @@ testing, prep). A change in `vendor/StarBreaker` keeps the rules of `vendor/Star
 
 ## Game data
 
-- Star Citizen LIVE `4.10.2`: the installed game's `Data.p4k` (about 162 GB; on the development machine the launcher's
+- Star Citizen LIVE **5.0**, the version that `scripts/game_pin.json` names (the nightly run's gate `game` compares; after an
+  update of the game: `docs/development/game-update.md`). Studies and citations from before 2026-12-29 are about 4.10.2.
+- The installed game's `Data.p4k` (about 154 GB; on the development machine the launcher's
   default place, `LIVE\Data.p4k` under `Roberts Space Industries\StarCitizen` in Program Files). StarBreaker
   auto-discovers it, and nothing in the repository names its path: `cargo run -q --locked -p scbridge-ffi --example
   discover` prints the one found (the `-Full` test gate requires it). **Do not set `SC_DATA_P4K`.**

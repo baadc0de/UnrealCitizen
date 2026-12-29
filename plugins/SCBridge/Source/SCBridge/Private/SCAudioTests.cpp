@@ -264,6 +264,29 @@ bool FSCAudioReverbMappingTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCAudioAmbisonicReverbTest, "SCBridge.Audio.AmbisonicReverb", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCAudioAmbisonicReverbTest::RunTest(const FString&)
+{
+    // UE convolves impulse response channel i into output channel i, so sound-field components must not reach it.
+    FString Json(Manifest);
+    TestEqual(TEXT("the layout is added"), Json.ReplaceInline(TEXT("\"channels\": 2, \"rate\": 48000, \"frames\": 4800"),
+              TEXT("\"channels\": 4, \"layout\": \"ambisonic\", \"rate\": 48000, \"frames\": 4800")), 1);
+    FSCAudioManifest M;
+    FString Error;
+    if (!TestTrue(TEXT("parses"), FSCAudioManifest::Parse(Json, M, Error))) return false;
+    FSCAudioEnvironment E = M.Environments[TEXT("VERB_Synthetic")];
+    TestTrue(TEXT("ambisonic"), E.bIrAmbisonic && E.IrChannels == 4);
+    TArray<float> Samples = {1.f, 0.f, 9.f, 9.f, 1.f, 1.f, 9.f, 9.f, 0.f, -1.f, 9.f, 9.f};
+    SCDecodeImpulseResponse(E, Samples);
+    TestTrue(TEXT("stereo"), E.IrChannels == 2 && !E.bIrAmbisonic);
+    TestTrue(TEXT("omni on both, left on the left"), Samples == TArray<float>({0.5f, 0.5f, 1.f, 0.f, -0.5f, 0.5f}));
+    FSCAudioEnvironment Stereo = Parsed(*this).Environments[TEXT("VERB_Synthetic")];
+    TArray<float> Speakers = {1.f, 2.f, 3.f, 4.f};
+    SCDecodeImpulseResponse(Stereo, Speakers);
+    TestTrue(TEXT("speaker channels stay"), Stereo.IrChannels == 2 && Speakers == TArray<float>({1.f, 2.f, 3.f, 4.f}));
+    return true;
+}
+
 namespace
 {
 /** Bus effects as A1-2 exports them (synthetic values): a source bus with a Meter writing DM_Synthetic; a target bus

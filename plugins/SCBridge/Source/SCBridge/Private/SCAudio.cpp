@@ -494,6 +494,7 @@ bool FSCAudioManifest::Parse(const FString& Json, FSCAudioManifest& Out, FString
                 Env.IrFile = Str(IR, TEXT("file"));
                 Env.IrMedia = IdField(IR, TEXT("media"));
                 Env.IrChannels = int32(Num(IR, TEXT("channels")));
+                Env.bIrAmbisonic = Str(IR, TEXT("layout")) == TEXT("ambisonic");
                 Env.IrRate = int32(Num(IR, TEXT("rate")));
                 Env.IrFrames = int32(Num(IR, TEXT("frames")));
                 Env.IrPeakDb = Num(IR, TEXT("peak_db"));
@@ -590,6 +591,25 @@ TArray<const FSCAudioBus*> FSCAudioManifest::BusChain(uint32 Bus) const
         Id = B->Parent;
     }
     return Chain;
+}
+
+void SCDecodeImpulseResponse(FSCAudioEnvironment& Env, TArray<float>& Samples)
+{
+    // First order and up: component 0 is the omnidirectional one, component 1 is taken as left-right. That is the ACN
+    // order, which the file does not name. The rooms' components are independent noise of about equal level, so another
+    // order would give an equally wide reverb of the same level.
+    const int32 In = Env.IrChannels;
+    if (!Env.bIrAmbisonic || In < 4 || Samples.Num() % In) return;
+    const int32 Frames = Samples.Num() / In;
+    for (int32 F = 0; F < Frames; ++F)
+    {
+        const float Omni = Samples[F * In], Side = Samples[F * In + 1];
+        Samples[F * 2] = 0.5f * (Omni + Side);
+        Samples[F * 2 + 1] = 0.5f * (Omni - Side);
+    }
+    Samples.SetNum(Frames * 2);
+    Env.IrChannels = 2;
+    Env.bIrAmbisonic = false;
 }
 
 FString FSCAudioManifest::RoomEnvironment(const FString& Room) const

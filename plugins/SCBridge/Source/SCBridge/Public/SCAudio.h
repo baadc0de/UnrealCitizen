@@ -199,9 +199,15 @@ struct SCBRIDGE_API FSCAudioEnvironment
     FString Name, Record, IrFile, Error;
     uint32 AuxBus = 0, IrMedia = 0;
     int32 IrChannels = 0, IrRate = 0, IrFrames = 0;
+    bool bIrAmbisonic = false; // the file's channels are sound-field components, not speakers (`layout`)
     float IrPeakDb = 0, T20 = 0, T30 = 0;
     FVector2f Size = FVector2f::ZeroVector, Interiority = FVector2f::ZeroVector;
 };
+
+/** An impulse response as speaker channels: an ambisonic one (interleaved, the omnidirectional component first) becomes
+ *  stereo through two virtual cardioid microphones, left and right. The pair together keeps the energy of the
+ *  omnidirectional component in a diffuse field. Env gets the new channel count. */
+SCBRIDGE_API void SCDecodeImpulseResponse(FSCAudioEnvironment& Env, TArray<float>& Samples);
 
 struct SCBRIDGE_API FSCAudioRoom
 {

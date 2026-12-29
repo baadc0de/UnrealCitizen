@@ -354,13 +354,20 @@ fn bodies_outside_the_bounds_are_refused_at_session_creation() {
     .unwrap();
     assert_eq!(w.bodies[0].rotation_phase_at_epoch.si, 1);
     assert!(content_with(w, flight()).unwrap_err().contains("phase"));
-    // A nonzero PressureLinearFalloffInterpolation is refused with the body's path (only t = 0 is admitted).
-    let mut w = section(&route());
-    let raw = uc_pack::world::Raw::F32 { bits: 0.25f32.to_bits() };
-    w.bodies[0].pressure_linear_falloff =
-        Some(uc_pack::world::Interpreted { raw: Some(raw), si: 250_000, ..w.bodies[0].pressure_linear_falloff.unwrap() });
-    let e = content_with(w, flight()).unwrap_err();
-    assert!(e.contains("body c6:frame2@0;") && e.contains("t = 0"), "{e}");
+    // A PressureLinearFalloffInterpolation in [0, 1] is admitted; beyond that it is refused with the body's path.
+    let falloff = |t: f32| {
+        let mut w = section(&route());
+        let raw = uc_pack::world::Raw::F32 { bits: t.to_bits() };
+        let si = raw.scaled(1_000_000).unwrap();
+        w.bodies[0].pressure_linear_falloff =
+            Some(uc_pack::world::Interpreted { raw: Some(raw), si, ..w.bodies[0].pressure_linear_falloff.unwrap() });
+        content_with(w, flight())
+    };
+    for t in [f32::from_bits(1), 0.5, 1.0] {
+        assert!(falloff(t).is_ok(), "{t}");
+    }
+    let e = falloff(1.0000001).unwrap_err();
+    assert!(e.contains("body c6:frame2@0;") && e.contains("[0, 1]"), "{e}");
 }
 
 #[test]
@@ -600,8 +607,7 @@ fn atmosphere_admission_follows_its_table() {
     };
     assert!(with(&|b| set_t(b, 1.0)).is_ok());
     assert!(with(&|b| set_t(b, f32::from_bits(1.0f32.to_bits() - 1))).is_err());
-    // t at the smallest positive float (0 ppm) is refused; Bar and Pascals are refused for a body with air.
-    assert!(with(&|b| b.pressure_linear_falloff.as_mut().unwrap().raw = Some(f32raw(1))).is_err());
+    // Bar and Pascals are refused for a body with air.
     for (model, factor) in [(uc_pack::world::Model::Bar, 100_000), (uc_pack::world::Model::Pascals, 1)] {
         assert!(
             with(&|b| {
@@ -619,6 +625,15 @@ fn atmosphere_admission_follows_its_table() {
     .unwrap();
     let rho = c.body(HURSTON).unwrap().atmosphere.unwrap().surface_density();
     assert_eq!(libm::round(rho * 1_000_000.0) as i64, 352_977_447_066);
+    // With t > 0 the client's law multiplies the datum's density by up to p₀: that is refused beyond 2⁴⁰ mg/m³.
+    let dense = with(&|b| {
+        set_p(b, 1_000f32.to_bits());
+        set_t(b, 1.0);
+        let t = b.pressure_linear_falloff.as_mut().unwrap();
+        t.raw = Some(f32raw(0.5f32.to_bits()));
+        t.si = 500_000;
+    });
+    assert!(dense.unwrap_err().contains("2⁴⁰"));
     // Hurston: ρ₀ = 0.98307 kg/m³ and H = 8,786.40 m.
     let hurston = admitted(&route()).body(HURSTON).unwrap().atmosphere.unwrap();
     assert_eq!(libm::round(hurston.surface_density() * 1_000_000.0) as i64, 983_072);
