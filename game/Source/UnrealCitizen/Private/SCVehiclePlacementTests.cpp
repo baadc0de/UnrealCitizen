@@ -14,6 +14,7 @@
 #include "SCVehicleInstances.h"
 #include "SCViewerSubsystem.h"
 #include "UObject/SavePackage.h"
+#include "UObject/UObjectIterator.h"
 
 namespace
 {
@@ -63,7 +64,16 @@ bool FSCVehicleExplicitPlacementTest::RunTest(const FString&)
     if (!TestTrue(TEXT("create the fixture directory"), IFileManager::Get().MakeDirectory(*Directory, true))) return false;
     FPackageName::RegisterMountPoint(Mount, Directory);
     ON_SCOPE_EXIT {
+        // The editor keeps the streamed copies of a map (RF_Standalone), and stops at the next map load when it finds one.
+        auto Copies = [&Mount] {
+            TArray<UWorld*> Out;
+            for (TObjectIterator<UWorld> It; It; ++It)
+                if (It->GetPackage()->GetName().StartsWith(Mount)) Out.Add(*It);
+            return Out;
+        };
+        for (UWorld* Copy : Copies()) Copy->ClearFlags(RF_Public | RF_Standalone);
         CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
+        TestEqual(TEXT("no copy of the test level is left"), Copies().Num(), 0);
         IFileManager::Get().Delete(*File);
         IAssetRegistry::GetChecked().ScanModifiedAssetFiles({File});
         FPackageName::UnRegisterMountPoint(Mount, Directory);
