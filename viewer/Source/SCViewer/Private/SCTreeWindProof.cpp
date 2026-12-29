@@ -7,6 +7,7 @@
 #include "SCVehicle.h"
 
 #include "Animation/Skeleton.h"
+#include "AssetCompilingManager.h"
 #include "BoneWeights.h"
 #include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -45,6 +46,7 @@ struct FProof
     TWeakObjectPtr<UInstancedStaticMeshComponent> Still;
     TWeakObjectPtr<UInstancedSkinnedMeshComponent> Moving;
     FVector Direction = FVector::ForwardVector;
+    float Response = 1.f;
     FString Folder;
 };
 FProof Proof;
@@ -177,13 +179,21 @@ USkeletalMesh* BuildTree(UPackage& Package, FSCDerivedMesh& Derived, const SCTre
         Joint.JointName = Reference.GetBoneName(I);
         Joint.SimulationGroupIndex = int32(Tree.Bones[I].Group);
     }
-    const auto* Wind = DynamicWind::ImportSkeletalData(*Mesh, Input);
+    auto* Wind = DynamicWind::ImportSkeletalData(*Mesh, Input);
     if (!Wind || !Wind->bIsEnabled)
     {
         Error = TEXT("DynamicWind did not create enabled skeletal data");
         return nullptr;
     }
     FSkinnedAssetCompilingManager::Get().FinishCompilation(TArray<USkinnedAsset*>{Mesh});
+    // The provider skips assets whose wind data is still baking, independently of mesh compilation.
+    Wind->RegenerateMeshBoneDataIfNeeded();
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    if (Wind->IsCompiling() || Wind->MeshBoneData.Num() != Tree.Bones.Num())
+    {
+        Error = FString::Printf(TEXT("DynamicWind baked %d of %d bones"), Wind->MeshBoneData.Num(), Tree.Bones.Num());
+        return nullptr;
+    }
     return Mesh;
 }
 
@@ -201,14 +211,20 @@ bool Wind(UWorld& World, float Speed)
     FDynamicWindParameters Parameters;
     Parameters.WindDirection = Proof.Direction;
     Parameters.WindSpeed = Speed;
-    Parameters.WindAmplitude = Speed > 0.f ? 1.f : 0.f;
+    Parameters.WindAmplitude = Speed > 0.f ? Proof.Response : 0.f;
     System->UpdateWindParameters(Parameters);
-    UE_LOGF(LogTemp, Display, "TREEWIND speed=%.1f x=%.5f y=%.5f z=%.5f", Speed, Proof.Direction.X, Proof.Direction.Y, Proof.Direction.Z);
+    UE_LOGF(LogTemp, Display, "TREEWIND speed=%.1f x=%.5f y=%.5f z=%.5f response=%.2f", Speed,
+        Proof.Direction.X, Proof.Direction.Y, Proof.Direction.Z, Parameters.WindAmplitude);
     return true;
 }
 
 bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FString& Error)
 {
+    if (IFileManager::Get().FileExists(*(Folder / TEXT("Tree.uasset"))))
+    {
+        Error = TEXT("use a scratch folder without a previously saved Tree.uasset");
+        return false;
+    }
     FSCFolderPackageSource Source(PackageRoot);
     FSCSceneManifest Manifest;
     if (!FSCPackageReader::Read(Source, Manifest, Error)) return false;
@@ -314,7 +330,13 @@ void Start(const TArray<FString>& Args, UWorld* World)
 
 void Speed(const TArray<FString>& Args, UWorld* World)
 {
-    if (World && Args.Num() == 1) Wind(*World, FCString::Atof(*Args[0]));
+    float MetersPerSecond = 0.f;
+    float Response = Proof.Response;
+    if (!World || Args.IsEmpty() || Args.Num() > 2 || !LexTryParseString(MetersPerSecond, *Args[0]) ||
+        (Args.Num() == 2 && !LexTryParseString(Response, *Args[1])) || !FMath::IsFinite(MetersPerSecond) ||
+        !FMath::IsFinite(Response) || MetersPerSecond < 0.f || Response < 0.f) return;
+    Proof.Response = Response;
+    Wind(*World, MetersPerSecond);
 }
 
 void Frames(const TArray<FString>& Args, UWorld*)
@@ -360,7 +382,7 @@ void Benchmark(const TArray<FString>& Args, UWorld* World)
 }
 
 FAutoConsoleCommandWithWorldAndArgs LoadCommand(TEXT("sc.TreeProof.Load"), TEXT("Load the single-tree wind witness."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Start));
-FAutoConsoleCommandWithWorldAndArgs SpeedCommand(TEXT("sc.TreeProof.Speed"), TEXT("Set the material and skeletal wind speed."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Speed));
+FAutoConsoleCommandWithWorldAndArgs SpeedCommand(TEXT("sc.TreeProof.Speed"), TEXT("Set wind speed in m/s and an optional skeletal response multiplier."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Speed));
 FAutoConsoleCommandWithWorldAndArgs FramesCommand(TEXT("sc.TreeProof.Frames"), TEXT("Capture eight frames at half-second intervals."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Frames));
 FAutoConsoleCommandWithWorldAndArgs BenchmarkCommand(TEXT("sc.TreeProof.Benchmark"), TEXT("Measure 400 copies in the requested wind mode."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Benchmark));
 }
