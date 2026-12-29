@@ -2,8 +2,10 @@
 #include "SCPrepareValley.h"
 #include "SCCookLibrary.h"
 #include "SCFootSurface.h"
+#include "SCFoliageWind.h"
 #include "SCImporter.h"
 #include "SCMaterialBuilder.h"
+#include "SCMeshImporter.h"
 #include "SCMeshes.h"
 #include "SCPackageSource.h"
 #include "SCPlayerKit.h"
@@ -22,6 +24,7 @@
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "LevelEditorSubsystem.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -237,7 +240,21 @@ template <typename T> T* AddComponent(ASCVehicle& Place, const FString& Name)
 
 FString SCPrepareValley::StampLines(const FStamp& S)
 {
-    return FString::Printf(TEXT("key=%s\nkit=%s\npack=%s\nwriter=%s"), *S.Key, *S.Kit, *S.Pack, *S.Writer);
+    return FString::Printf(TEXT("key=%s\nkit=%s\npack=%s\nwriter=%s\nleaves=%s"), *S.Key, *S.Kit, *S.Pack, *S.Writer, *S.Leaves);
+}
+
+FString SCPrepareValley::LeafSettings(TOptional<int32> OutlineVersion)
+{
+    const auto& Vars = IConsoleManager::Get();
+    const auto* Cut = Vars.FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
+    const auto* Error = Vars.FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
+    if (!Cut || !Cut->GetInt() || !Error) return TEXT("uncut");
+
+    const auto* Pixels = Vars.FindConsoleVariable(TEXT("r.Nanite.MaxPixelsPerEdge"));
+    const auto* Foliage = Vars.FindConsoleVariable(TEXT("r.Nanite.Foliage"));
+    const auto* Voxels = Vars.FindConsoleVariable(TEXT("r.Nanite.AllowVoxels"));
+    return FString::Printf(TEXT("wpo1:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
+        Error->GetFloat(), Pixels ? Pixels->GetFloat() : 0.f, Foliage ? Foliage->GetInt() : 0, Voxels ? Voxels->GetInt() : 0);
 }
 
 bool SCPrepareValley::ReadStamp(const FString& Level, FStamp& Out)
@@ -253,8 +270,9 @@ bool SCPrepareValley::ReadStamp(const FString& Level, FStamp& Out)
         else if (Key == TEXT("kit")) Out.Kit = Value;
         else if (Key == TEXT("pack")) Out.Pack = Value;
         else if (Key == TEXT("writer")) Out.Writer = Value;
+        else if (Key == TEXT("leaves")) Out.Leaves = Value;
     }
-    return !Out.Key.IsEmpty() && !Out.Kit.IsEmpty() && !Out.Pack.IsEmpty() && !Out.Writer.IsEmpty();
+    return !Out.Key.IsEmpty() && !Out.Kit.IsEmpty() && !Out.Pack.IsEmpty() && !Out.Writer.IsEmpty() && !Out.Leaves.IsEmpty();
 }
 
 bool SCPrepareValley::Write(const FString& Id, const FUCScenario::FValley& Key, const FString& Writer, const FString& ArchivePath,
@@ -294,6 +312,7 @@ bool SCPrepareValley::Write(const FString& Id, const FUCScenario::FValley& Key, 
         return false;
     }
     UE_LOG(LogSCPrepareValley, Display, TEXT("SC_PREPARE valley kit %s seconds=%.1f"), *Last, Seconds);
+    Out.Stamp.Leaves = LeafSettings();
     return WritePack(FString::Printf(TEXT("valley --kit \"%s\" --key \"%s\" --id \"%s\" \"%s\""), *KitFile, *KeyFile, *Id, *Out.Pack()), Out.Pack(),
                      Out.Stamp.Pack, Error) &&
            SCPrepareDeep::FileDigest(KeyFile, Out.Stamp.Key, Error) && SCPrepareDeep::FileDigest(Writer, Out.Stamp.Writer, Error);
@@ -504,6 +523,17 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
     if (!Ground) return nullptr;
 
     TMap<FString, UMaterialInterface*> SurfaceMaterials;
+    TArray<FVector2d> PlantScales;
+    PlantScales.Init(FVector2d(TNumericLimits<double>::Max(), 0), Valley.Meshes.Num());
+    for (const auto& Instance : Valley.Instances)
+        if (Valley.Meshes[Instance.Mesh].bPlant)
+        {
+            const FVector S = Instance.Transform.GetScale3D().GetAbs();
+            auto& Range = PlantScales[Instance.Mesh];
+            Range.X = FMath::Min(Range.X, S.GetMin());
+            Range.Y = FMath::Max(Range.Y, S.GetMax());
+        }
+    TMap<TPair<int32, const UStaticMesh*>, TOptional<SCFoliageWind::FCutoff>> PlantWind;
     int32 Colliders = 0, Groups = 0;
     for (int32 Index = 0; Index < Valley.Tiles.Num(); ++Index)
     {
@@ -582,7 +612,24 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
                 To->SetCollisionProfileName(TEXT("NoCollision"));
                 To->ComponentTags = {From->ComponentTags[0]};
                 if (Which.Value) To->ComponentTags.Add(TEXT("SCCover"));
-                if (What.bPlant) To->SetWorldPositionOffsetDisableDistance(WindDistance);
+                if (What.bPlant)
+                {
+                    const TPair<int32, const UStaticMesh*> Key(Which.Key, From->GetStaticMesh());
+                    auto* Safe = PlantWind.Find(Key);
+                    if (!Safe)
+                    {
+                        const FVector S = From->GetRelativeScale3D().GetAbs();
+                        const auto Scale = PlantScales[Which.Key];
+                        Safe = &PlantWind.Add(Key, SCFoliageWind::ForMesh(*Key.Value, FVector2d(Scale.X * S.GetMin(), Scale.Y * S.GetMax())));
+                        if (*Safe)
+                            UE_LOG(LogSCPrepareValley, Display, TEXT("SC_PREPARE plant wind mesh=%s voxel_cm=%.6f wpo_cm=%d"),
+                                   *What.Glb, (*Safe)->FinestVoxelCm, (*Safe)->DistanceCm);
+                    }
+                    const int32 Distance = *Safe ? (*Safe)->DistanceCm : WindDistance;
+                    To->SetEvaluateWorldPositionOffset(Distance > 0);
+                    To->SetWorldPositionOffsetDisableDistance(Distance);
+                    if (*Safe) To->ComponentTags.Add(TEXT("SCVoxelWind"));
+                }
                 TArray<FTransform> Transforms;
                 TArray<float> Custom;
                 for (const int32 I : Members)

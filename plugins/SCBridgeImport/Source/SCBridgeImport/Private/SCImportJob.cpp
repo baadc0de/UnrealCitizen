@@ -8,6 +8,7 @@
 #include "StaticMeshAttributes.h"
 #include "SCSlicedStep.h"
 #include "SCMeshImporter.h"
+#include "SCLeafOutline.h"
 #include "SCMeshes.h"
 #include "SCInstancing.h"
 #include "SCVehicleLifts.h"
@@ -348,6 +349,7 @@ struct FSCImportJob::FState
     TFuture<bool> CacheFlush; // the processed cache's index, written while the actor is assembled
 
     TArray<FMeshSlot> Slots;
+    SCLeafOutline::FCache LeafCache;
     int32 Current = 0;
     TMap<FString, double> LadderMeshDepths;
     TMap<FString, FSCLadderRungs> MeshRungs;
@@ -834,9 +836,9 @@ void FSCImportJob::FState::Begin()
     // Material preparation (describe + texture decode) runs on a worker while meshes are derived and built;
     // textures and MIDs are created on the game thread once it is done, before components are placed.
     MaterialStart = FPlatformTime::Seconds();
+    FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper")); // Leaf coverage can also be a PNG.
     if (Options.bImportMaterials)
     {
-        FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
         MaterialPrep = Async(EAsyncExecution::ThreadPool, [this] {
             Materials.Describe(Manifest);
             const FSCTextureCacheRequest Cache{ProcessedCacheOf(Options).Get(), Options.CacheArchiveBuild, Options.bRebuildProcessed};
@@ -911,7 +913,13 @@ void FSCImportJob::FState::LaunchDerives()
         Slot.bDeriveLaunched = true;
         Slot.Derive = Async(EAsyncExecution::ThreadPool, [this, &Slot] {
             const double DeriveStart = FPlatformTime::Seconds();
-            const bool bOK = FSCMeshImporter::Derive(*Source, Slot.Path, *Slot.Data, Slot.DeriveError);
+            TArray<FString> Paths;
+            Sidecars.MultiFind(Slot.Path, Paths);
+            PaintSidecars.MultiFind(Slot.Path, Paths);
+            TArray<const FSCMaterialSet*, TInlineAllocator<2>> Sets;
+            for (const FString& Path : Paths)
+                Sets.AddUnique(Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Path; }));
+            const bool bOK = FSCMeshImporter::Derive(*Source, Slot.Path, *Slot.Data, Slot.DeriveError, Sets, &LeafCache);
             Slot.DeriveSeconds = FPlatformTime::Seconds() - DeriveStart;
             return bOK;
         });
