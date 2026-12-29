@@ -218,14 +218,19 @@ Missing-value policy (engine/Substrate defaults, `MaterialExpressionSubstrate.h`
 
 | Input | Authored source | When absent |
 | --- | --- | --- |
-| roughness constant | `Shininess`/255 → smoothness | Substrate default roughness 0.5 (smoothness 0.5 since 2026-11-10, 0.75 under the earlier sqrt convention); TODO(WP-R5) emit gloss when `Shininess` is absent |
-| roughness map scale | `Shininess`/255 × layer `gloss_mult` | identity (1) |
-| F0 | `Specular` (× `_spec` map), layer snapshot `specular` | Substrate default F0 0.04; TODO(WP-R5) resolve the `Diffuse=Specular=1,1,1` sentinel upstream |
+| roughness constant | `Shininess`/255 → smoothness | 0, the game's (sidecar `specular_gloss`, below) |
+| roughness map scale | `Shininess`/255 × layer `gloss_mult` | 0, the game's |
+| F0 | `Specular` (× `_spec` map), layer snapshot `specular` | 0, the game's |
 | albedo | `Diffuse` × base texture × palette | texture as-is; with neither, Substrate default albedo 0.18 |
 | emission | `Emissive` × strength (cd/m², game glow rule — WP-U3b §13.3) × albedo, alpha-gated by `AlphaGlowCutoff` | none (Glow absent/0 or Emissive 0,0,0 → 0); TODO(WP-R5) confirm Glow>0 with Emissive 0,0,0 (`glows`, `buttons`) |
 | mask cutoff | `AlphaTest` | forward cards: UE default clip (`UMaterial` CDO) |
 | multipliers (`DecalAlphaMultiplier`, `DecalDiffuseOpacity`, `StencilOpacity`, `uv_tiling`) | public params / manifest | identity (1) |
 | glass parameters (`GlassTintStrength`, `GlassTiling`, `GlassVStretch`, `ThinFilmThickness`) | public params | the shader's declared default from `StarEngineRender.json` (since the "Glass" section below) |
+
+`Specular` and `Shininess` (2026-12-29): the game's material starts both at 0 and its writer leaves them out at 0
+(`StarCitizen.exe 4.10.201.48085 sub_1405f8d60`, `sub_146e535c0`), and its shaders multiply the maps with them. So absent is
+0, with a map too, and a white `Specular` is white: over a map its neutral factor (`specular_source` `map`), without one a
+white reflectance. HairPBR reads neither value and Eye no `Shininess`: there an absent one leaves the master's default.
 
 Fallback register additions: `FSCTextureLimits::MaxTextureBytes` 256 MiB per texture and `BudgetBytes`
 2048 MiB per import (decoded BGRA8 incl. mips) — host memory budgets with no data source; sunset when WP-C1's
@@ -782,8 +787,7 @@ Not mapped: see `WP-U3b.md` §14.7 (dirt, wear smoothness, the thin-film LUT and
 refraction offset / curvature / glare, light amplification, `EmissiveOpacity`, cracks / frost / condensation /
 glass decals).
 
-TODO(WP-U2): the 0.04 reflectance for a glass material without `Specular`, the gloss cap 251/255, the
-Rec.709 weights in `conserve` and the host `Shininess` default are host values outside the fixture
+TODO(WP-U2): the gloss cap 251/255 and the Rec.709 weights in `conserve` are host values outside the fixture
 (cross-review finding 5 in `WP-U3b.md` §14.6): derive them or register them as host fallbacks.
 
 ## Full-detail geometry by default (2026-11-10)

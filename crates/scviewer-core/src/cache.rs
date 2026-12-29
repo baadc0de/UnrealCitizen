@@ -119,7 +119,9 @@ use std::{
 // 73: `ladder.motion.actions` includes stepping off at a middle deck (WP-P6).
 // 74: Ship engine audio bindings and media. WP-A1-6.
 // 75: `interiors[].loading_platforms[]`: which platform, gates and light group belong together (WP-P5-3).
-pub const CACHE_FORMAT_VERSION: u32 = 75;
+// 76: material files: `default_palette_id`, and `specular_gloss` with the game's 0 for an absent Specular and Shininess (the
+//     layer snapshots too); `palettes.json` has every palette they name. WP-R5.
+pub const CACHE_FORMAT_VERSION: u32 = 76;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.

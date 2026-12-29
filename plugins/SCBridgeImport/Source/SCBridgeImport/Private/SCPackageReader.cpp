@@ -1126,18 +1126,7 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         FSCMaterialSet Set; Set.Path = Path; FReaderObject O;
         if (!ReadJson(Source, Path, O, Detail, &Set.ContentHash) || !O->HasTypedField<EJson::Array>(TEXT("submaterials")))
         { Warn(Path, Detail.IsEmpty() ? TEXT("Missing submaterials array") : Detail); Detail.Reset(); continue; }
-        // The .mtl's own default tint palette, as the exporter names palette ids: palette/<record name, lowercase>. Many .mtl
-        // files name the record as a file, `<record name>.xml`.
-        const FReaderObject* Authored;
-        if (O->TryGetObjectField(TEXT("authored_material_set"), Authored))
-            for (const auto& V : ReaderArray(*Authored, TEXT("attributes")))
-                if (const auto A = Object(V); A && String(A, TEXT("name")).Equals(TEXT("DefaultPalette"), ESearchCase::IgnoreCase))
-                {
-                    FString Record = FPaths::GetCleanFilename(String(A, TEXT("value")).Replace(TEXT("\\"), TEXT("/"))).ToLower();
-                    Record.RemoveFromEnd(TEXT(".xml"));
-                    if (!Record.IsEmpty()) Set.DefaultPaletteId = TEXT("palette/") + Record;
-                    break;
-                }
+        Set.DefaultPaletteId = String(O, TEXT("default_palette_id"));
         double SidecarVersion = 1;
         if (O->TryGetNumberField(TEXT("version"), SidecarVersion) && SidecarVersion != 1 && SidecarVersion != 2)
             Warn(Path, FString::Printf(TEXT("Unknown material sidecar version %g; reading v2 fields"), SidecarVersion));
@@ -1201,34 +1190,27 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
         if (!bPalette || !bSidecar) Warn(TEXT("paints.json"), TEXT("Paint without its palette or material file: ") + Paint.Label());
         return !bPalette || !bSidecar;
     });
-    // Palette resolution, the chain the contract's other consumers apply: the instance's own palette, a
-    // placement's container's, the material set's authored DefaultPalette, then the palette of the entity the
-    // instance is attached to. An id the package carries no palette for does not resolve; with no resolvable
-    // candidate the authored id is kept. A part that follows the ship's look has the ship's palette as its own (the
-    // exporter's choice), so the ship's comes before the DefaultPalette there. A part's look under a paint has its own or its
-    // material file's; with neither the game draws it with its palette `default`, which every package carries.
+    // Palette resolution, the game's (StarCitizen.exe 4.10.201.48085 sub_146874a30, sub_146e6ffc0): the instance's own
+    // palette, a placement's container's, the DefaultPalette of the material file it draws, then the game's palette
+    // `default`, which every package carries. The entity that a part is attached to lends it none: a part that follows
+    // the ship's look has the ship's palette as its own (the exporter's choice). An id the package carries no palette for does
+    // not resolve; with no resolvable candidate the authored id is kept.
     auto Known = [&](const FString& Id) { return !Id.IsEmpty() && Out.Palettes.ContainsByPredicate([&](const FSCPalette& P) { return P.Id == Id; }); };
-    auto Resolve = [&](FString& Palette, const FString& Sidecar, const FString& Container, const FString& Host)
+    auto Resolve = [&](FString& Palette, const FString& Sidecar, const FString& Container)
     {
         const FSCMaterialSet* Set = Out.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Sidecar; });
-        for (const FString& Id : {Palette, Container, Set ? Set->DefaultPaletteId : FString(), Host})
+        for (const FString& Id : {Palette, Container, Set ? Set->DefaultPaletteId : FString(), FString(TEXT("palette/default"))})
             if (Known(Id)) { Palette = Id; return; }
     };
-    auto ResolvePalette = [&](FSCSceneInstance& I, const FString& Container, const FString& Host)
+    auto ResolvePalette = [&](FSCSceneInstance& I, const FString& Container)
     {
-        Resolve(I.PaletteId, I.MaterialSidecar, Container, Host);
-        for (FSCPaintLook& Look : I.PaintLooks) Resolve(Look.PaletteId, Look.MaterialSidecar, FString(), TEXT("palette/default"));
+        Resolve(I.PaletteId, I.MaterialSidecar, Container);
+        for (FSCPaintLook& Look : I.PaintLooks) Resolve(Look.PaletteId, Look.MaterialSidecar, FString());
     };
     Out.Root.bFollowsRootLook = true;
-    ResolvePalette(Out.Root, FString(), FString());
-    for (int32 Index = 0; Index < Out.Children.Num(); ++Index) // depth-first: a nested entry follows its assembly
-    {
-        FSCSceneInstance& I = Out.Children[Index];
-        const FSCSceneInstance* Assembly = I.ParentId.IsEmpty() ? nullptr
-            : Out.Children.FindByPredicate([&](const FSCSceneInstance& C) { return C.Id == I.ParentId; });
-        ResolvePalette(I, FString(), Assembly ? Assembly->PaletteId : Out.Root.PaletteId);
-    }
-    for (auto& I : Out.Interiors) for (auto& P : I.Placements) ResolvePalette(P, I.Container.PaletteId, Out.Root.PaletteId);
+    ResolvePalette(Out.Root, FString());
+    for (FSCSceneInstance& I : Out.Children) ResolvePalette(I, FString());
+    for (auto& I : Out.Interiors) for (auto& P : I.Placements) ResolvePalette(P, I.Container.PaletteId);
     for (const auto& V : ReaderArray(*Root, TEXT("animations")))
     {
         if (!Object(V)) { Warn(Out.ScenePath, TEXT("Invalid clip record")); continue; }

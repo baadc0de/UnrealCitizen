@@ -138,16 +138,40 @@ void Tex(FSCMaterialDesc& D, const TCHAR* Param, const FString& Path, ESCTexture
 /** Substrate slab default roughness 0.5 (MaterialExpressionSubstrate.h) as the masters' smoothness: r = 1 - s
  *  (game ShadeLib GlossToRoughness: GGX alpha = (1 - gloss)^2 = UE Roughness^2). */
 constexpr float SubstrateDefaultSmoothness = 0.5f;
-/** Smoothness constants: authored Shininess/255 scales the map (or is the constant); a missing value is the
- *  multiplicative identity for the map and the Substrate default roughness for the constant. */
+/** What a material's file says of F0 and gloss (sidecar `specular_gloss`). The game's material starts both at 0 and its
+ *  writer leaves them out at 0 (StarCitizen.exe 4.10.201.48085 sub_1405f8d60, sub_146e535c0), so a value that is absent
+ *  is 0. Unset = the family's shader does not read it, so there is no value of the game's to take: HairPBR.cfx reads
+ *  neither, Eye.cfx no gloss. An authored value is used there all the same, as the Illum master stands in for them. */
+struct FSpecularGloss
+{
+    TOptional<FLinearColor> Specular;
+    TOptional<float> Shininess;
+    /** White over a specular map: the colour is the map's. Without a map a white Specular is a white reflectance. */
+    bool bFromMap = false;
+};
+FSpecularGloss SpecularGloss(const FObj& Sub, const FAuthored& A)
+{
+    const FString Family = Str(Sub, TEXT("shader_family"));
+    const bool bHair = Family == TEXT("HairPBR"), bEye = Family == TEXT("Eye");
+    const FObj Facts = Child(Sub, TEXT("specular_gloss")); // a sidecar without them: the authored attributes, same rule
+    const auto Has = [&](const TCHAR* Source, const TCHAR* Key) { return Facts ? Str(Facts, Source) != TEXT("absent") : A.Attr.Contains(Key); };
+    FSpecularGloss S;
+    if (Has(TEXT("specular_source"), TEXT("Specular")) || !bHair)
+        S.Specular = Facts ? Rgb(Facts, TEXT("specular"), FLinearColor::Black) : A.Color(TEXT("Specular"), FLinearColor::Black);
+    if (Has(TEXT("shininess_source"), TEXT("Shininess")) || !(bHair || bEye))
+        S.Shininess = Facts ? float(Num(Facts, TEXT("shininess"), 0.)) : A.Float(TEXT("Shininess"), 0.f);
+    S.bFromMap = Str(Facts, TEXT("specular_source")) == TEXT("map");
+    return S;
+}
+/** Smoothness constants: Shininess/255 scales the map, or is the smoothness without one. Unset (FSpecularGloss; a layer
+ *  whose material was not found) = 1 for the map and the Substrate default for the constant. */
 void Gloss(FSCMaterialDesc& D, const FString& Prefix, const TOptional<float>& Shininess, float Mult, bool bMap)
 {
-    const float Authored = Shininess.IsSet() ? FMath::Clamp(*Shininess / 255.f, 0.f, 1.f) : 1.f;
+    const float Value = FMath::Clamp(Shininess.Get(255.f) / 255.f, 0.f, 1.f);
     D.Scalars.Add(*(Prefix + TEXT("UseSmoothnessMap")), bMap ? 1.f : 0.f);
-    D.Scalars.Add(*(Prefix + TEXT("GlossMult")), Authored * Mult);
-    // TODO(WP-R5): upstream should emit a scalar gloss/roughness when Shininess is absent.
+    D.Scalars.Add(*(Prefix + TEXT("GlossMult")), Value * Mult);
     // Mult (layer GlossMult x palette gloss) scales the constant either way: paletteLib `Smoothness *= layerGloss * gloss`.
-    D.Scalars.Add(*(Prefix + TEXT("Smoothness")), (Shininess.IsSet() ? Authored : SubstrateDefaultSmoothness) * Mult);
+    D.Scalars.Add(*(Prefix + TEXT("Smoothness")), (Shininess.IsSet() ? Value : SubstrateDefaultSmoothness) * Mult);
 }
 TOptional<float> OptionalAttr(const FAuthored& A, const TCHAR* Key) { return A.Attr.Contains(Key) ? TOptional<float>(A.Float(Key, 0.f)) : TOptional<float>(); }
 /** Normal + derived roughness + smoothness constants for a direct (non-layer) material. */
@@ -157,9 +181,9 @@ void SurfaceGloss(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const
     if (Normal) Tex(D, TEXT("NormalGlossMap"), Str(Normal, TEXT("export_path")), ESCTextureRole::Normal);
     const FString Rough = DerivedSmoothness(Sub, Normal);
     Tex(D, TEXT("SmoothnessMap"), Rough, SmoothnessRole(Rough));
-    Gloss(D, FString(), OptionalAttr(A, TEXT("Shininess")), 1.f, !Rough.IsEmpty()); // authored, no placeholder rule
+    Gloss(D, FString(), SpecularGloss(Sub, A).Shininess, 1.f, !Rough.IsEmpty());
 }
-/** CryEngine MTL_FLAG_REQUIRE_FORWARD_RENDERING. TODO(WP-R5): carry it in the sidecar's alpha_config. */
+/** CryEngine MTL_FLAG_REQUIRE_FORWARD_RENDERING. */
 bool IsForward(const FAuthored& A) { return (FCString::Strtoui64(*A.Attr.FindRef(TEXT("MtlFlags")), nullptr, 10) & 0x8000) != 0; }
 float AuthoredGlow(const FAuthored& A) { return FMath::Max(0.f, A.Float(TEXT("Glow"), A.Float(TEXT("GlowAmount"), 0.f))); }
 /** Emission parameters (D11 final rule, amended; docs/03-unreal-export-design.md): the masters emit
@@ -226,10 +250,12 @@ void Direct(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPa
     const FLinearColor Tint = PaletteTint(Palette, Str(Child(Child(Sub, TEXT("palette_routing")), TEXT("material_channel")), TEXT("name")), bPalette);
     if (bPalette) Diffuse *= Tint;
     D.Vectors.Add(TEXT("DiffuseColor"), Diffuse);
-    // CryEngine spec workflow: F0 is the authored Specular colour (x spec map), used as authored. A missing
-    // Specular keeps the masters' F0 default, which is Substrate's (0.04).
-    // TODO(WP-R5): resolve the Diffuse = Specular = 1,1,1 sentinel (response in textures) in the sidecar.
-    if (A.Attr.Contains(TEXT("Specular"))) D.Vectors.Add(TEXT("SpecularColor"), A.Color(TEXT("Specular"), FLinearColor::Black));
+    // CryEngine spec workflow: F0 is the Specular colour x the spec map. When the colour is the map's and the export has no
+    // map, the colour is unknown: the masters' F0 default (Substrate's 0.04) stands in.
+    const FSpecularGloss Spec = SpecularGloss(Sub, A);
+    if (Spec.bFromMap && !D.Textures.Contains(TEXT("SpecularMap")))
+        D.Warnings.Add(TEXT("the reflectance is in a specular map that the export does not carry; the master's 0.04 is used"));
+    else if (Spec.Specular.IsSet()) D.Vectors.Add(TEXT("SpecularColor"), *Spec.Specular);
     D.Scalars.Add(TEXT("AlphaTest"), A.Float(TEXT("AlphaTest"), 0.f));
     SurfaceGloss(D, Sub, A);
     Emission(D, Sub, A);
@@ -298,7 +324,7 @@ bool Stencil(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCP
     FString Map;
     if (const FObj Slot7 = Slot(Sub, TEXT("stencil"))) Map = Str(Slot7, TEXT("export_path"));
     if (Map.IsEmpty() && HasVirtualRole(Sub, TEXT("tint_palette_decal"))) Map = Str(Decal, TEXT("export_path"));
-    if (Map.IsEmpty()) return false; // TODO(WP-R5): palettes.json decal.export_path is null in r1
+    if (Map.IsEmpty()) return false; // the palette has no decal texture
     Tex(D, TEXT("StencilMap"), Map, ESCTextureRole::Linear);
     const TCHAR* Channels[] = {TEXT("red"), TEXT("green"), TEXT("blue")};
     const TCHAR* Params[] = {TEXT("DecalRed"), TEXT("DecalGreen"), TEXT("DecalBlue")};
@@ -352,7 +378,7 @@ void HardSurfaceStencil(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A,
 /** DisplayScreen with a render-to-texture face (WP-I1, M_SC_Screen): the game draws it as an opaque surface whose
  *  emission is the run-time image x the authored glow. Here:
  *    base colour = the authored BackColour (public param; the colour of the unlit panel);
- *    F0 = the authored Specular (the masters' 0.04 when absent, reported), with the look's glass reflectance;
+ *    F0 = the material's Specular, with the look's glass reflectance;
  *    gloss = Shininess / 255, or the DDNA when the material has one (SurfaceGloss);
  *    emission = ScreenImage (bound per panel instance from ui_bindings; black = none) x the authored rule (Emission:
  *    EmissiveColor tint, EmissiveStrength = the game's MaterialGlowToLinearGlow of Glow).
@@ -366,8 +392,7 @@ void Screen(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
     if (!A.Params.Contains(TEXT("BackColour")) || !ParseRgb(A.Params[TEXT("BackColour")], Back))
         D.Warnings.Add(TEXT("DisplayScreen without BackColour: the unlit face is drawn black"));
     D.Vectors.Add(TEXT("ScreenBackColor"), Back);
-    if (A.Attr.Contains(TEXT("Specular"))) D.Vectors.Add(TEXT("SpecularColor"), A.Color(TEXT("Specular"), FLinearColor::Black));
-    else D.Warnings.Add(TEXT("DisplayScreen without an authored Specular: reflectance falls back to the master's 0.04"));
+    D.Vectors.Add(TEXT("SpecularColor"), *SpecularGloss(Sub, A).Specular);
     if (D.bTwoSided) D.Warnings.Add(TEXT("two-sided DisplayScreen: M_SC_Screen is single-sided"));
     SurfaceGloss(D, Sub, A);
     Emission(D, Sub, A);
@@ -411,11 +436,7 @@ void Glass(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPal
 {
     const FSCStarEngine& Game = FSCStarEngine::Get();
     SurfaceGloss(D, Sub, A);
-    // TODO(WP-U2): the 0.04 dielectric stand-in for a material without Specular is a host value, not the engine's
-    // (the engine's unauthored MatSpecColor is not derived yet), so it is reported where it is used.
-    if (!A.Attr.Contains(TEXT("Specular")))
-        D.Warnings.Add(TEXT("GlassPBR without an authored Specular: reflectance falls back to the host's 0.04"));
-    const FLinearColor Specular = A.Color(TEXT("Specular"), FLinearColor(0.04f, 0.04f, 0.04f));
+    const FLinearColor Specular = *SpecularGloss(Sub, A).Specular;
     D.Vectors.Add(TEXT("SpecularColor"), FLinearColor(Specular.R, Specular.R, Specular.R));
     D.Scalars.Add(TEXT("GlassTiling"), A.Param(TEXT("GlassTiling"), float(Game.GlassTilingDefault)));
     D.Scalars.Add(TEXT("GlassVStretch"), A.Param(TEXT("GlassVStretch"), float(Game.GlassVStretchDefault)));
@@ -536,8 +557,7 @@ void Layer(FSCMaterialDesc& D, const FObj& L, const FString& P, const FSCPalette
     FLinearColor Tint = Rgb(Snap, TEXT("diffuse"), FLinearColor::White) * Rgb(L, TEXT("tint_color"), FLinearColor::White);
     if (bTintDiffuse) Tint *= Channel;
     const FString Rough = Str(L, TEXT("roughness_export_path")); // the layer's DDNA smoothness (DDS) or its PNG fallback
-    double Shininess = 0;
-    const TOptional<float> Shine = Snap && Snap->TryGetNumberField(TEXT("shininess"), Shininess) ? TOptional<float>(float(Shininess)) : TOptional<float>();
+    const TOptional<float> Shine = Snap ? float(Num(Snap, TEXT("shininess"), 0.)) : TOptional<float>();
     Tex(D, *(P + TEXT("DiffuseMap")), Str(L, TEXT("diffuse_export_path")), ESCTextureRole::Color);
     Tex(D, *(P + TEXT("NormalGlossMap")), Str(L, TEXT("normal_export_path")), ESCTextureRole::Normal);
     Tex(D, *(P + TEXT("SmoothnessMap")), Rough, SmoothnessRole(Rough));
@@ -684,7 +704,6 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     // mtl.rs alpha_config: NoDraw/decal -> blend; AlphaTest -> mask; Opacity < 1 -> blend. CryEngine's
     // MTL_FLAG_REQUIRE_FORWARD_RENDERING (0x8000) marks glow cards over the hull: their diffuse alpha is masked
     // coverage (they stay opaque-pass Nanite surfaces, so their emission feeds Lumen).
-    // TODO(WP-R5): carry the forward/coverage decision in the sidecar's alpha_config.
     // On glass and screens %DECAL is a sheet on the pane (GlassShared), not a decal surface.
     const bool bDecal = F == TEXT("MeshDecal") || (HasToken(Sub, TEXT("DECAL")) && F != TEXT("GlassPBR") && F != TEXT("DisplayScreen"));
     // v2 `alpha_config` {alpha_test, opacity, two_sided, forward_rendering} when present; v1: authored attributes.
@@ -916,8 +935,8 @@ TArray<FSCMaterialDesc> FSCMaterialBuilder::DescribeProjectedDecal(const FSCSubm
     const FObj Normal = GetSlot(TEXT("normal_gloss"), TEXT("NORMAL_MAP"));
     const FObj Specular = GetSlot(TEXT("specular_support"), TEXT("SPECULAR_MAP"));
     const FString Smoothness = DerivedSmoothness(Sub, Normal);
-    const auto Shininess = OptionalAttr(Attr, TEXT("Shininess"));
-    const bool bGloss = !Smoothness.IsEmpty() && Shininess.IsSet() &&
+    const FSpecularGloss SpecGloss = SpecularGloss(Sub, Attr);
+    const bool bGloss = !Smoothness.IsEmpty() &&
         (!HasToken(Sub, TEXT("SPECULAR_MAP")) || Specular.IsValid());
     if (Normal && !bGloss) Warn(TEXT("gloss/reflectance channel has no complete inputs"));
 
@@ -957,8 +976,8 @@ TArray<FSCMaterialDesc> FSCMaterialBuilder::DescribeProjectedDecal(const FSCSubm
         if (Mask & 2) Tex(Pass, TEXT("NormalGlossMap"), Str(Normal, TEXT("export_path")), ESCTextureRole::Normal);
         if (Mask & 4)
         {
-            Pass.Vectors.Add(TEXT("SpecularColor"), Attr.Color(TEXT("Specular"), FLinearColor::White));
-            Pass.Scalars.Add(TEXT("GlossMult"), *Shininess / 255.f);
+            Pass.Vectors.Add(TEXT("SpecularColor"), *SpecGloss.Specular);
+            Pass.Scalars.Add(TEXT("GlossMult"), *SpecGloss.Shininess / 255.f);
             Tex(Pass, TEXT("SmoothnessMap"), Smoothness, SmoothnessRole(Smoothness));
             Tex(Pass, TEXT("SpecularMap"), Str(Specular, TEXT("export_path")), ESCTextureRole::Color);
         }
