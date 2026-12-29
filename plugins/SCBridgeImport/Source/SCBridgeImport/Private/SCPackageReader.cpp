@@ -1238,6 +1238,8 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
             FSCEngineGlowTarget Target; const auto O = Object(T);
             if (!O || !FSCPackageSource::Normalize(String(O, TEXT("material_sidecar")), Target.MaterialSidecar) || !O->TryGetNumberField(TEXT("source_material_index"), V))
             { Warn(Out.ScenePath, TEXT("Invalid engine_glow target")); continue; }
+            const FString Mesh = String(O, TEXT("mesh_asset"));
+            if (!Mesh.IsEmpty() && !FSCPackageSource::Normalize(Mesh, Target.MeshAsset)) { Warn(Out.ScenePath, TEXT("Unsafe engine_glow mesh")); continue; }
             Target.SourceMaterialIndex = int32(V); Out.EngineGlow.Targets.Add(MoveTemp(Target));
         }
         // The targets name the material files of the ship's own look. A paint that puts another file on a part draws the
@@ -1260,11 +1262,13 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
                 TArray<FString> Names;
                 for (const FSCSubmaterial& Sub : From->Submaterials) Names.Add(Sub.Name);
                 for (int32 Slot = 0; Slot < Names.Num(); ++Slot)
-                    if (Own.ContainsByPredicate([&](const FSCEngineGlowTarget& T) { return T.MaterialSidecar == From->Path && T.SourceMaterialIndex == From->Submaterials[Slot].SourceIndex; }))
-                        if (const FSCSubmaterial* Sub = FSCImportMaterials::Resolve(To, Names, Slot))
+                    for (const FSCEngineGlowTarget& T : Own)
+                        if (const FSCSubmaterial* Sub = T.MaterialSidecar == From->Path && T.SourceMaterialIndex == From->Submaterials[Slot].SourceIndex
+                                ? FSCImportMaterials::Resolve(To, Names, Slot) : nullptr)
                         {
                             FSCEngineGlowTarget Target;
                             Target.MaterialSidecar = To->Path;
+                            Target.MeshAsset = T.MeshAsset;
                             Target.SourceMaterialIndex = Sub->SourceIndex;
                             Out.EngineGlow.Targets.Add(MoveTemp(Target));
                         }

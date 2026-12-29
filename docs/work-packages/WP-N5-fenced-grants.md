@@ -127,7 +127,12 @@ An outcome is `bGranted` only when it is granted and still current when it is re
 - **Claims.** The requester holds the resource under the terminal fence, not expired. Otherwise the outcome is
   `bSuperseded` (an expired grant another actor took) and is never held.
 - **Writes.** No later write has won. Otherwise the outcome is `bSuperseded`, and the current value is in the outcome.
-- **No decision.** `bUnknown` when no decision will come (the session closed, or grants are unavailable).
+- **No decision.** `bUnknown` when no decision will come (the session closed, or grants are unavailable). A request
+  rejected before admission (`AdmissionCode`) or refused by this instance (`bRefusedLocally`) was not decided either:
+  `IsDecided()` is false for all three, and nothing else in the outcome (holder, pose) is then the registrar's word. A
+  door order and a lift input are told so, and a seat claim counts as a refusal, never as a denial.
+- **Failing session.** `bSessionFailing`: the decision stands, and nothing new starts on it: no motion, no follow-up
+  order, no seat taken.
 
 `SCGrants::For(world context)` returns:
 - the application's arbiter for that world;
@@ -216,9 +221,10 @@ ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
     had expired). A refused release while still seated keeps the seated view and goes again (every 0.5 s) through the
     arbiter, which releases under the registrar's fence while the actor holds the seat; at worst the lease runs out,
     and expiry is a walking baseline. A release still undecided after 2 s (a stalled queue or session) is reconciled
-    against the registrar every 0.5 s: one successful read showing the seat not this actor's and the actor walking is a
-    walking baseline (`SEAT_RELEASE_BASELINE`). The old release is then retired (abandoned: never sent if still queued,
-    its callback never run if decided late), so it cannot act on a later claim of the seat.
+    against the registrar every 0.5 s, and one rejected before admission or refused by this instance at once (else it goes
+    again): one successful read showing the seat not this actor's and the actor walking is a walking baseline
+    (`SEAT_RELEASE_BASELINE`). The old release is then retired (abandoned: never sent if still queued, its callback
+    never run if decided late), so it cannot act on a later claim of the seat.
   - **Stop while seated (`Stop`).** A vehicle or kit change, a new exploration, or an entry or exit that cannot go on,
     with the vehicle and the character alive, waits the same way (phase `Leave`): the character stays seated until the
     release is confirmed or the registrar shows it walking. `Stop` again while waiting (a second exploration) changes
@@ -249,6 +255,14 @@ ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
     (`DoorOrderRefusalAt`).
   - **Orders** are not refused before the read: their refusal is checked at the head of the queue and again when
     granted (with the granted lock). Seat gateways always order in a shared game, whatever the local door shows.
+    A decision made before an order (a secure, a lock toggle, a linked door, a cargo request) reads the registrar's lock too
+    (`RegistrarDoorLock`), never the one that is drawn.
+  - **A close after an own open** (a sensor's, a seat gateway's, a cargo relock's) is fenced on that open's epoch in every
+    shared session: a door somebody opened again since stays open, and a relock ends there. A sensor and a relock follow
+    only an open that they wrote; a seat closes a gateway that it found open too, at the epoch it was found at.
+  - **Outcomes.** Whoever goes on from an order takes its outcome. Nobody waits for the result of a press or a sensor's
+    close (the door shows it), nor of what is asked again from the state (a lift's door, a relock's close, a transfer's way
+    into a hold: refused after the request returned, its door is ordered again and the reason is not told).
   - **A satisfied lock order** still cancels a pending secure (an unlock accepted while a secure close plays), as on
     `main`.
   - **Plays** are cargo and environment-access opens and closes, cargo relocks, doors an interaction delivers, and
@@ -283,6 +297,8 @@ ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
     writes not yet sent are dropped (one in flight abandoned before it goes), its queued values are dropped by the
     arbiter, and the lift is reconciled with the registrar's state at the next watch. A leg still moving finishes as
     presentation.
+  - **Session ended** (WP-F9; an arbiter with sessions). The stops a shared lift still has to serve, its own and a
+    follower's, are cancelled with the session they were ordered in; a leg under way arrives.
   - **Teardown.** The handle kept with each lift grant releases a held lift, or abandons a claim in flight, when the
     vehicle ends play (stored, unloaded): no lease outlives its vehicle.
   - **Lift-driven doors** (the gate and landing doors) move with the lift only: `sc.Doors.Play` refuses them in a shared

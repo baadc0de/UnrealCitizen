@@ -741,6 +741,7 @@ void ASCVehicle::ResetPoseInternal(bool bDoorRestPoses)
     FragmentTargets.Reset();
     UnsettledTargets.Reset();
     SensorDoorStates.Reset(); // a door a sensor opened is back at rest: no pending exit closes it later
+    if (FArbiterSession* S = Grants()) S->SensorOpened.Reset();
     UpdateTickEnabled();
     for (USCRigComponent* Rig : Rigs)
         Rig->ResetPose();
@@ -849,8 +850,24 @@ void ASCVehicle::BeginPlay()
 void ASCVehicle::EndPlay(const EEndPlayReason::Type Reason)
 {
     ReleaseLiftsOnTeardown(); // WP-N5b: no lift lease outlives its vehicle
+    EndArbiterSession();      // review r9 #9: what it owes for its grant session is settled once
     if (USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this)) Audio->RemoveScene(this);
     Super::EndPlay(Reason);
+}
+void ASCVehicle::Destroyed()
+{
+    // Review r9 #9: an actor destroyed without a BeginPlay (no EndPlay) settles too; once (EndPlay may have done it).
+    ReleaseLiftsOnTeardown();
+    EndArbiterSession();
+    Super::Destroyed();
+}
+void ASCVehicle::EndArbiterSession()
+{
+    if (!ArbiterState) return;
+    TArray<TFunction<void()>> Answers;
+    SwapArbiterSession(ArbiterGeneration(), Answers, /*bEnd=*/true);
+    ArbiterState.Reset();
+    DeliverSettled(Answers);
 }
 void ASCVehicle::StartCookedAudio()
 {
@@ -1073,8 +1090,9 @@ void ASCVehicle::UpdateTickEnabled()
     SetTickableWhenPaused(!Unseen.IsEmpty()); // a ship loaded in a paused world is shown too
     bool bLifts = false;
     for (const TSharedPtr<FSCLift>& Lift : Lifts) bLifts |= Lift->NeedsTick();
-    SetActorTickEnabled(ShipDoors.ContainsByPredicate([](const FShipDoor& Door) { return Door.bCargoRelock || Door.bSecurePending; }) ||
-                        Playback.ContainsByPredicate([](const FSCClipPlayback& P) { return !P.bPaused; }) || bLifts || !LiftGrants.IsEmpty() ||
+    const FArbiterSession* S = Grants();
+    const bool bSessionWork = S && (!S->Relocks.IsEmpty() || !S->Secure.IsEmpty() || !S->LiftGrants.IsEmpty());
+    SetActorTickEnabled(bSessionWork || Playback.ContainsByPredicate([](const FSCClipPlayback& P) { return !P.bPaused; }) || bLifts ||
                         !LoopingLights.IsEmpty() || !DoorMotions.IsEmpty() || !Unseen.IsEmpty() ||
                         FragmentSounds.ContainsByPredicate([](const FSCFragmentSoundPlay& P) { return !P.bPosted || P.Left >= 0; }));
 }

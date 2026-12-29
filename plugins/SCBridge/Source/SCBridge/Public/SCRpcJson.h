@@ -63,11 +63,14 @@ inline FString Print(const FObj& O)
     FJsonSerializer::Serialize(O, W);
     return Out;
 }
+/** A request body. Numbers keep their token (WP-F9 review r5 #9: FJsonValueNumberString: TryGetString gives the request's
+ *  digits; AsNumber and TryGetNumber still read them as before), so a route that needs an exact integer checks what was
+ *  sent, not a double it was rounded to. */
 inline TSharedPtr<FJsonObject> Parse(const FString& Text)
 {
     TSharedPtr<FJsonObject> O;
     const TSharedRef<TJsonReader<>> R = TJsonReaderFactory<>::Create(Text);
-    return FJsonSerializer::Deserialize(R, O) ? O : nullptr;
+    return FJsonSerializer::Deserialize(R, O, FJsonSerializer::EFlags::StoreNumbersAsStrings) ? O : nullptr;
 }
 } // namespace SCRpcJson
 
