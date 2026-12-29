@@ -2,7 +2,6 @@
 // §Material Sidecars, mirroring starbreaker-3d mtl.rs ShaderFamily / AlphaConfig / roughness rules).
 #include "SCMaterialBuilder.h"
 #include "SCStarEngine.h"
-#include "HAL/IConsoleManager.h"
 #include "Materials/Material.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
@@ -1077,11 +1076,6 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     // Without glow and without an authored Opacity its pass blends it away (the Vanguard Sentinel's `screen_1`).
     else if (bForwardIllum && D.Blend == ESCBlend::Translucent && Opacity <= 0.f && !A.Attr.Contains(TEXT("Opacity"))) D.bHidden = true;
     if (D.Blend == ESCBlend::Masked && D.Master != ESCMaster::Screen) D.Scalars.Add(TEXT("AlphaTest"), Cutoff);
-    // The importer cuts leaf cards to their outline (sc.Import.CutLeaves, part of the mesh's cache key), and what is left is
-    // solid. It reads the coverage from slot 3, of other families from slot 1, and does not cut without it.
-    if (D.Master == ESCMaster::Vegetation && D.Blend == ESCBlend::Masked && AlphaTest > 0.f && SlotAt(Sub, F == TEXT("Vegetation") ? 3 : 1))
-        if (const IConsoleVariable* Cut = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Import.CutLeaves")); Cut && Cut->GetInt() != 0)
-            D.Blend = ESCBlend::Opaque;
     if (D.bHidden)
     {
         D.Master = ESCMaster::EmissiveUnlit; D.Blend = ESCBlend::Translucent;

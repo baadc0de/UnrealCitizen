@@ -212,21 +212,27 @@ TConstArrayView<UMaterialInterface*> FSCImportMaterials::Projector(const FString
     return Index ? TConstArrayView<UMaterialInterface*>(Sets[*Index].Instances) : TConstArrayView<UMaterialInterface*>();
 }
 
-UMaterialInterface* FSCImportMaterials::Find(const FString& Sidecar, const FString& PaletteId, int32 Ordinal, const FString& MeshAsset, const FString& HostChannel)
+UMaterialInterface* FSCImportMaterials::Find(const FString& Sidecar, const FString& PaletteId, int32 Ordinal, const FString& MeshAsset,
+    const FString& HostChannel, bool bCut)
 {
     const int32 Index = SetIndex(Sidecar, PaletteId);
     if (Index == INDEX_NONE || !Sets[Index].Instances.IsValidIndex(Ordinal)) return nullptr;
     FSet* Set = &Sets[Index];
     if (const FSet::FGlow* Glow = Set->EngineGlow.Find(Ordinal); Glow && Glow->Instance && (Glow->Meshes.Contains(MeshAsset) || Glow->Meshes.Contains(FString()))) return Glow->Instance;
     FLinearColor Host;
-    if (!Set->Descs[Ordinal].bHostTinted || !FSCMaterialBuilder::PaletteColor(Set->Palette, HostChannel, Host) || !Owner) return Set->Instances[Ordinal];
-    if (UMaterialInterface** Existing = Set->HostVariants.Find({Ordinal, HostChannel})) return *Existing;
+    const bool bHost = Set->Descs[Ordinal].bHostTinted && FSCMaterialBuilder::PaletteColor(Set->Palette, HostChannel, Host);
+    const bool bSolid = bCut && Set->Descs[Ordinal].Blend == ESCBlend::Masked;
+    if (!(bHost || bSolid) || !Owner) return Set->Instances[Ordinal];
+    const FString Variant = (bHost ? TEXT("__host_") + HostChannel : FString()) + (bSolid ? TEXT("__cut") : TEXT(""));
+    if (UMaterialInterface** Existing = Set->Variants.Find({Ordinal, Variant})) return *Existing;
     FSCMaterialDesc Desc = Set->Descs[Ordinal];
-    Desc.Name += TEXT("__host_") + HostChannel; Desc.Vectors.Add(TEXT("HostTint"), Host);
+    Desc.Name += Variant;
+    if (bHost) Desc.Vectors.Add(TEXT("HostTint"), Host);
+    if (bSolid) Desc.Blend = ESCBlend::Opaque;
     TArray<FString> Ignored; // texture warnings were reported for the base instance
     UMaterialInstanceDynamic* MID = FSCMaterialBuilder::Create(Desc, Textures, Owner, Ignored);
     if (MID) { BindSurface(MID, Set->FootSurfaces[Ordinal]); Owner->Materials.Add(MID); ++MaterialCount; }
-    Set->HostVariants.Add({Ordinal, HostChannel}, MID);
+    Set->Variants.Add({Ordinal, Variant}, MID);
     return MID ? MID : Set->Instances[Ordinal];
 }
 

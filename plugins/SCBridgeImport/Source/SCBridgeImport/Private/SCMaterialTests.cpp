@@ -17,7 +17,6 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
-#include "HAL/IConsoleManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "MaterialDomain.h"
 #include "MaterialShared.h"
@@ -938,18 +937,6 @@ bool FSCMaterialsPackageRules::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsPlants, "SCBridge.Materials.Plants", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCMaterialsPlants::RunTest(const FString&)
 {
-    // The leaf cutter's switch decides between masked and solid leaves.
-    IConsoleVariable* Cut = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
-    const bool bOwn = !Cut;
-    if (bOwn) Cut = IConsoleManager::Get().RegisterConsoleVariable(TEXT("sc.Import.CutLeaves"), 0, TEXT("Stand-in of the test."));
-    const int32 Saved = Cut->GetInt();
-    ON_SCOPE_EXIT
-    {
-        Cut->SetWithCurrentPriority(Saved);
-        if (bOwn) IConsoleManager::Get().UnregisterConsoleObject(Cut, false);
-    };
-    Cut->SetWithCurrentPriority(0);
-
     FSCFolderPackageSource Source(FixtureDir()); FSCSceneManifest M; FString Error;
     if (!TestTrue(TEXT("plants read: ") + Error, FSCPackageReader::Read(Source, M, Error, TEXT("scene_plants.json")) && M.Materials.Num() == 1)) return false;
     const auto Describe = [&](const TCHAR* Name, ESCMaster Master, ESCBlend Blend, bool bTwoSided, int32 Warnings)
@@ -990,10 +977,26 @@ bool FSCMaterialsPlants::RunTest(const FString&)
         Scalar(D, TEXT("DetailTilingMultiplier"), 20.f); Scalar(D, TEXT("DetailBumpScale"), 0.1f); Scalar(D, TEXT("DetailGlossScale"), 0.5f);
         Scalar(D, TEXT("Wind_AssetFlexibiliy"), 0.6f); Scalar(D, TEXT("Wind_AssetScale2"), 2.25f); Scalar(D, TEXT("Wind_DetailWindResponse"), 1.f);
         TestTrue(TEXT("light through the leaf"), Near(D.Vectors.FindRef(TEXT("TransmittanceColorMultiplier")), FLinearColor(0.4f, 0.5f, 0.6f)));
-        Cut->SetWithCurrentPriority(1);
-        Describe(TEXT("leaf"), ESCMaster::Vegetation, ESCBlend::Opaque, true, 0); // cut to its outline
-        Describe(TEXT("dead_leaf"), ESCMaster::Vegetation, ESCBlend::Masked, true, 0); // no index map to cut it by
-        Cut->SetWithCurrentPriority(0);
+    }
+    {
+        // Only the mesh knows whether the importer cut its leaf cards to their outline. A card that it could not cut keeps its
+        // alpha test, also where another mesh with the same material is cut.
+        UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+        ON_SCOPE_EXIT { World->DestroyWorld(false); };
+        FSCImportMaterials Phase; TArray<FString> Ignored;
+        Phase.Describe(M); Phase.Instantiate(World->SpawnActor<ASCVehicle>(), Ignored, 0);
+        const auto Drawn = [&](const TCHAR* Name, bool bCut)
+        {
+            const int32 Ordinal = M.Materials[0].Submaterials.IndexOfByPredicate([&](const FSCSubmaterial& S) { return S.Name == Name; });
+            return Phase.Find(M.Materials[0].Path, FString(), Ordinal, TEXT("plant.glb"), FString(), bCut);
+        };
+        const UMaterialInterface *Card = Drawn(TEXT("leaf"), false), *Leaf = Drawn(TEXT("leaf"), true), *Stem = Drawn(TEXT("stem"), true);
+        if (!TestTrue(TEXT("a card, a cut leaf and a stem have a material"), Card && Leaf && Stem)) return false;
+        TestEqual(TEXT("a card that is not cut keeps its alpha test"), int32(Card->GetBlendMode()), int32(BLEND_Masked));
+        TestEqual(TEXT("a cut leaf is solid"), int32(Leaf->GetBlendMode()), int32(BLEND_Opaque));
+        TestTrue(TEXT("both have two sides"), Card->IsTwoSided() && Leaf->IsTwoSided());
+        TestTrue(TEXT("cut leaves share their material"), Drawn(TEXT("leaf"), true) == Leaf);
+        TestTrue(TEXT("a solid part has one material"), Drawn(TEXT("stem"), false) == Stem);
     }
     {
         const FSCMaterialDesc D = Describe(TEXT("dead_leaf"), ESCMaster::Vegetation, ESCBlend::Masked, true, 0);

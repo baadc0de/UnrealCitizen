@@ -1610,7 +1610,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 if (Manifest.PaintTarget(I, Paint, Sidecar, Palette))
                 {
                     Source = SourceOf(Sidecar, Palette);
-                    if (Source.IsValid()) Material = Materials.Find(Sidecar, Palette, Source.Ordinal, I.MeshAsset, Source.HostChannel);
+                    if (Source.IsValid()) Material = Materials.Find(Sidecar, Palette, Source.Ordinal, I.MeshAsset, Source.HostChannel, Mesh.CutLeafSlots.Contains(Slot));
                 }
                 ForSlot.Materials.Add(Material);
                 ForSlot.Sources.Add(Material ? Source : FSCPaintSource());
@@ -1873,7 +1873,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             const FString Host = HostFor(I.MaterialSidecar, I.MeshAsset, Set, *E.Mesh); // paint lookup can grow HostChannels
             for (int32 Slot = 0; Set && Slot < E.Mesh->MaterialNames.Num(); ++Slot)
                 if (const auto* Sub = FSCImportMaterials::Resolve(Set, E.Mesh->MaterialSourceNames, Slot))
-                    if (auto* Mat = Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, I.MeshAsset, Host))
+                    if (auto* Mat = Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, I.MeshAsset, Host, E.Mesh->CutLeafSlots.Contains(Slot)))
                     {
                         UMaterialInterface* Screen = ScreenMaterial(Sub, Slot, INDEX_NONE, SkeletalSlotTriangles(*RigMesh, Slot), true, E.Rig);
                         E.Rig->SetMaterial(Slot, Screen ? Screen : Mat);
@@ -1986,7 +1986,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                             if (auto* Material = Materials.SurfaceOnly(Sub->FootSurface)) C->SetMaterial(Slot, Material);
                         continue;
                     }
-                    UMaterialInterface* Material = Sub ? Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, I.MeshAsset, Host) : nullptr;
+                    UMaterialInterface* Material = Sub ? Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, I.MeshAsset, Host, E.Mesh->CutLeafSlots.Contains(Slot)) : nullptr;
                     UMaterialInterface* Screen = Material ? ScreenMaterial(Sub, Slot, Node, StaticSlotTriangles(Mesh, Slot), false, C) : nullptr;
                     if (Screen) Material = Screen;
                     // A split (decal/glass/glow) section without its instance is hidden, never drawn opaque.
