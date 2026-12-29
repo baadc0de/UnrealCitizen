@@ -127,7 +127,12 @@ An outcome is `bGranted` only when it is granted and still current when it is re
 - **Claims.** The requester holds the resource under the terminal fence, not expired. Otherwise the outcome is
   `bSuperseded` (an expired grant another actor took) and is never held.
 - **Writes.** No later write has won. Otherwise the outcome is `bSuperseded`, and the current value is in the outcome.
-- **No decision.** `bUnknown` when no decision will come (the session closed, or grants are unavailable).
+- **No decision.** `bUnknown` when no decision will come (the session closed, or grants are unavailable). A request
+  rejected before admission (`AdmissionCode`) or refused by this instance (`bRefusedLocally`) was not decided either:
+  `IsDecided()` is false for all three, and nothing else in the outcome (holder, pose) is then the registrar's word. A
+  door order and a lift input are told so, and a seat claim counts as a refusal, never as a denial.
+- **Failing session.** `bSessionFailing`: the decision stands, and nothing new starts on it: no motion, no follow-up
+  order, no seat taken.
 
 `SCGrants::For(world context)` returns:
 - the application's arbiter for that world;
@@ -216,9 +221,10 @@ ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
     had expired). A refused release while still seated keeps the seated view and goes again (every 0.5 s) through the
     arbiter, which releases under the registrar's fence while the actor holds the seat; at worst the lease runs out,
     and expiry is a walking baseline. A release still undecided after 2 s (a stalled queue or session) is reconciled
-    against the registrar every 0.5 s: one successful read showing the seat not this actor's and the actor walking is a
-    walking baseline (`SEAT_RELEASE_BASELINE`). The old release is then retired (abandoned: never sent if still queued,
-    its callback never run if decided late), so it cannot act on a later claim of the seat.
+    against the registrar every 0.5 s, and one rejected before admission or refused by this instance at once (else it goes
+    again): one successful read showing the seat not this actor's and the actor walking is a walking baseline
+    (`SEAT_RELEASE_BASELINE`). The old release is then retired (abandoned: never sent if still queued, its callback
+    never run if decided late), so it cannot act on a later claim of the seat.
   - **Stop while seated (`Stop`).** A vehicle or kit change, a new exploration, or an entry or exit that cannot go on,
     with the vehicle and the character alive, waits the same way (phase `Leave`): the character stays seated until the
     release is confirmed or the registrar shows it walking. `Stop` again while waiting (a second exploration) changes
