@@ -72,9 +72,10 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
   band. `stages`: first, last.
 - `chance_ppm`: the geology's bin for the rock's **own** lowest rock size; cover 1,000,000.
 - `use`: `soil`, `scree`, `bedrock`; pictures are package paths; a gloss file of kind roughness counts as missing.
-- A limit's factor: 0 outside, else `smoothstep(min→middle)^low·smoothstep(max→middle)^high`. A null impact drops its
-  side, 0 leaves the bare limit: slope 0, 0; `soil_mm` null `high_ppm` for species, null `low_ppm` for rocks, which have
-  only soil, rock and slope.
+- A limit's factor is the product of its two sides. A null side is not tested at all, even outside `min..max`.
+  A present side gives 0 beyond its bound. Inside the bound, an impact of 0 gives 1 and a positive impact raises
+  the smoothstep from that bound to the middle to the given power. Slope uses 0 on both sides. For `soil_mm`,
+  species use null `high_ppm` and rocks use null `low_ppm`. Rocks have only soil, rock and slope limits.
 - Contact is the mesh's **own** collision shapes: capsule or cylinder as an open 8-sided prism, triangles as they are,
   (b−a)×(c−a) outward. No shape: does not block. Turns about X, Y, Z are −(game y, x, z), limits swapped.
 - **Selection:** species with vitality ≥ 0.4 at the key's climate, rock size 0, level ground; no `eHarvestable`
@@ -106,12 +107,14 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
 **Grids** are centred; post iy·N+ix, from the lowest X and Y. Core: 513 posts of 1 m, tiles of 64 quads. Ring: 257 of
 8 m, tiles of 32, none over the core. Quads split from (ix, iy) to (ix+1, iy+1). On the core's border ring heights are
 multiples of 8 mm, core posts lie on the line between. Order: core, ring, then iy, ix; in a tile large cells first.
+The origin has a flat 72 m radius pad and a 60 m radius clear of blockers to fit the C2.
 
 **Contact** is baked from these rounded values. Bundle: `environment` and `interior`, both with id `<scenario
 id>.valley`; ground `Deck`, one object per tile; blockers `Hull`; the kit's gravity on Z; no apertures.
 
-**Placement:** cells of 16, 8, 4, 2, 1 m (ring: 16, 8), one random point each, large first: a rock, else a plant, and up
-to 4 m a cover. Integer hash; noise of 200, 20, 2 m on every field; only `libm::pow` is float. Hash, noise, limits and
+**Placement:** cells of 16, 8, 4, 2, 1 m (ring: 16, 8), one random point each, large first. Each slot tries a rock, then
+a plant. Cover rocks and plants go in the separate cover slot, available only up to 4 m. Integer hash; noise of
+200, 20, 2 m on every field; only `libm::pow` is float. Hash, noise, limits and
 scatter are to serve round bodies later: they take seed, level, ix, iy, the cell's edge in mm and the field values, and
 know neither the grids nor flat ground.
 
@@ -119,11 +122,12 @@ know neither the grids nor flat ground.
 2. Vitality v: the factors without light, times nine growth noises n (size, band; the same for all species) of weight w,
    clamped to 0–1 each time: `dependency` `lerp(1,n,w)`, `exclude` `lerp(1,1−n,w)`, `midgrey` `2((n−½)w+½)`.
 3. Stage s: v × number of stages. A variant's effect: `smoothstep(first−1→first)·smoothstep(last+2→last+1)`.
-4. Chance: `share·sparsity·v·effect·light`; cover: `share·smoothstep(0→0.01)` of `v·effect·light`; rock:
-   `share·chance·factors`.
-5. One random number against the best chance. Species by chance × dominance, variant by weight among those that fit.
-6. `light`: the factor of 1, times 1 − shade (interpolated at s) for every plant of a larger cell whose crown covers the
-   point; cover does not shade.
+4. Chance for plants: `share·sparsity·v·effect·light`. For cover plants, use `share·smoothstep(0→0.01)` of
+   `v·effect·light`. Rocks in either slot use `share·chance·factors`.
+5. One random number against the best chance. Choose the species by chance × dominance, then the variant by weight ×
+   its own chance from rule 4.
+6. Start with full light and multiply by 1 − shade (interpolated at s) for each kept plant of a larger cell whose
+   crown covers the point. Cover does not shade. Evaluate the light limit on the light that is left.
 7. A blocker falls when a higher-ranked one (cell, rock, hash), kept or not, lies within both stem radii and a gap.
 
 ### S4 In the engine: C, E, F, G, H
@@ -210,7 +214,7 @@ target compiles. **Stop** at the first failure.
 ## Checks: what fails without the change
 
 - **A:** a walker, a ship's box and a `Shape::Ray` stop at the trunk, not at grass; a tile computed alone equals the
-  same tile of the whole; one `uc-bot` witness line. Reports the walker's tick time.
+  same tile of the whole in the nightly run; one `uc-bot` witness line.
 - **B:** a made-up library gives the expected `kit.json`; archive test: S2's counts.
 - **C:** `valley_min` as a level, reloaded: heights and transforms equal the files, no component lacks mesh or material,
   tiles have `bLumenHeightfield`; an `ECC_Visibility` trace and a Pawn sweep stop at ground and trunk, not at grass.

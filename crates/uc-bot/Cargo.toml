@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 uc-conformance = { path = "../uc-conformance" }
+uc-valley = { path = "../uc-valley" }

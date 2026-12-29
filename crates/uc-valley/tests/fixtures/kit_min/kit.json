@@ -1,0 +1,625 @@
+{
+  "version": 1,
+  "archive": "fixture",
+  "key": {
+    "seed": 1,
+    "body": "data/fixture/body.socpak",
+    "geology": 0,
+    "soil": 0,
+    "region": 0,
+    "height_mm": 100000,
+    "temperature_mc": 18000,
+    "rain_mm": 900,
+    "soil_mm": 1400,
+    "season_ppm": 500000
+  },
+  "gravity_um_s2": -9800000,
+  "meshes": [
+    {
+      "id": "data/fixture/grass.cgf",
+      "glb": "Data/Fixture/grass.glb",
+      "kind": "plant",
+      "surface": "grass",
+      "min_mm": [
+        -300,
+        -300,
+        0
+      ],
+      "max_mm": [
+        300,
+        300,
+        550
+      ],
+      "stem_mm": 0,
+      "crown_mm": 0,
+      "points_mm": [],
+      "triangles": []
+    },
+    {
+      "id": "data/fixture/rock.cgf",
+      "glb": "Data/Fixture/rock.glb",
+      "kind": "rock",
+      "surface": "stone",
+      "min_mm": [
+        -700,
+        -550,
+        0
+      ],
+      "max_mm": [
+        700,
+        550,
+        1100
+      ],
+      "stem_mm": 700,
+      "crown_mm": 0,
+      "points_mm": [
+        [
+          -700,
+          -550,
+          0
+        ],
+        [
+          700,
+          -550,
+          0
+        ],
+        [
+          700,
+          550,
+          0
+        ],
+        [
+          -700,
+          550,
+          0
+        ],
+        [
+          0,
+          0,
+          1100
+        ]
+      ],
+      "triangles": [
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          2,
+          0,
+          3
+        ],
+        [
+          0,
+          1,
+          4
+        ],
+        [
+          1,
+          2,
+          4
+        ],
+        [
+          2,
+          3,
+          4
+        ],
+        [
+          3,
+          0,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "data/fixture/tree.cgf",
+      "glb": "Data/Fixture/tree.glb",
+      "kind": "plant",
+      "surface": "wood",
+      "min_mm": [
+        -1500,
+        -1200,
+        0
+      ],
+      "max_mm": [
+        1500,
+        1200,
+        5200
+      ],
+      "stem_mm": 350,
+      "crown_mm": 1500,
+      "points_mm": [
+        [
+          350,
+          0,
+          0
+        ],
+        [
+          247,
+          247,
+          0
+        ],
+        [
+          0,
+          350,
+          0
+        ],
+        [
+          -247,
+          247,
+          0
+        ],
+        [
+          -350,
+          0,
+          0
+        ],
+        [
+          -247,
+          -247,
+          0
+        ],
+        [
+          0,
+          -350,
+          0
+        ],
+        [
+          247,
+          -247,
+          0
+        ],
+        [
+          350,
+          0,
+          3200
+        ],
+        [
+          247,
+          247,
+          3200
+        ],
+        [
+          0,
+          350,
+          3200
+        ],
+        [
+          -247,
+          247,
+          3200
+        ],
+        [
+          -350,
+          0,
+          3200
+        ],
+        [
+          -247,
+          -247,
+          3200
+        ],
+        [
+          0,
+          -350,
+          3200
+        ],
+        [
+          247,
+          -247,
+          3200
+        ]
+      ],
+      "triangles": [
+        [
+          0,
+          1,
+          9
+        ],
+        [
+          0,
+          9,
+          8
+        ],
+        [
+          1,
+          2,
+          10
+        ],
+        [
+          1,
+          10,
+          9
+        ],
+        [
+          2,
+          3,
+          11
+        ],
+        [
+          2,
+          11,
+          10
+        ],
+        [
+          3,
+          4,
+          12
+        ],
+        [
+          3,
+          12,
+          11
+        ],
+        [
+          4,
+          5,
+          13
+        ],
+        [
+          4,
+          13,
+          12
+        ],
+        [
+          5,
+          6,
+          14
+        ],
+        [
+          5,
+          14,
+          13
+        ],
+        [
+          6,
+          7,
+          15
+        ],
+        [
+          6,
+          15,
+          14
+        ],
+        [
+          7,
+          0,
+          8
+        ],
+        [
+          7,
+          8,
+          15
+        ]
+      ]
+    }
+  ],
+  "species": [
+    {
+      "guid": "00000000-0000-0000-0000-000000000001",
+      "limits": {
+        "height_mm": {
+          "min": -100000,
+          "max": 1000000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "temperature_mc": {
+          "min": -20000,
+          "max": 45000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "rain_mm": {
+          "min": 0,
+          "max": 3000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "soil_mm": {
+          "min": 0,
+          "max": 5000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "rock_ppm": {
+          "min": 0,
+          "max": 1000000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "slope_mdeg": {
+          "min": 0,
+          "max": 90000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "light_ppm": {
+          "min": 0,
+          "max": 1000000,
+          "low_ppm": null,
+          "high_ppm": null
+        }
+      },
+      "no_soils": 0,
+      "no_regions": 0,
+      "dominance_ppm": 1000000,
+      "sparsity_ppm": 1000000,
+      "season_ppm": 500000,
+      "shade_ppm": [
+        0
+      ],
+      "growth": {
+        "weight_ppm": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "mode": [
+          "dependency",
+          "dependency",
+          "dependency"
+        ]
+      },
+      "variants": [
+        {
+          "mesh": 0,
+          "size_mm": 1000,
+          "weight": 1,
+          "stages": [
+            0,
+            0
+          ],
+          "cover": true,
+          "scale_ppm": [
+            1000000,
+            1000000
+          ],
+          "z_mm": [
+            0,
+            0
+          ],
+          "turn_min_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "turn_max_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "turn_step_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "slope_align_ppm": 0
+        }
+      ]
+    },
+    {
+      "guid": "00000000-0000-0000-0000-000000000002",
+      "limits": {
+        "height_mm": {
+          "min": -100000,
+          "max": 1000000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "temperature_mc": {
+          "min": -20000,
+          "max": 45000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "rain_mm": {
+          "min": 0,
+          "max": 3000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "soil_mm": {
+          "min": 0,
+          "max": 5000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "rock_ppm": {
+          "min": 0,
+          "max": 1000000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "slope_mdeg": {
+          "min": 0,
+          "max": 90000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "light_ppm": {
+          "min": 0,
+          "max": 1000000,
+          "low_ppm": null,
+          "high_ppm": null
+        }
+      },
+      "no_soils": 0,
+      "no_regions": 0,
+      "dominance_ppm": 1000000,
+      "sparsity_ppm": 650000,
+      "season_ppm": 500000,
+      "shade_ppm": [
+        550000
+      ],
+      "growth": {
+        "weight_ppm": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "mode": [
+          "dependency",
+          "dependency",
+          "dependency"
+        ]
+      },
+      "variants": [
+        {
+          "mesh": 2,
+          "size_mm": 8000,
+          "weight": 1,
+          "stages": [
+            0,
+            0
+          ],
+          "cover": false,
+          "scale_ppm": [
+            1000000,
+            1000000
+          ],
+          "z_mm": [
+            0,
+            0
+          ],
+          "turn_min_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "turn_max_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "turn_step_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "slope_align_ppm": 0
+        }
+      ]
+    }
+  ],
+  "rocks": [
+    {
+      "guid": "00000000-0000-0000-0000-000000000003",
+      "limits": {
+        "soil_mm": {
+          "min": 0,
+          "max": 5000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "rock_ppm": {
+          "min": 0,
+          "max": 1000000,
+          "low_ppm": null,
+          "high_ppm": null
+        },
+        "slope_mdeg": {
+          "min": 0,
+          "max": 90000,
+          "low_ppm": null,
+          "high_ppm": null
+        }
+      },
+      "chance_ppm": 120000,
+      "variants": [
+        {
+          "mesh": 1,
+          "size_mm": 4000,
+          "weight": 1,
+          "stages": [
+            0,
+            0
+          ],
+          "cover": false,
+          "scale_ppm": [
+            1000000,
+            1000000
+          ],
+          "z_mm": [
+            0,
+            0
+          ],
+          "turn_min_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "turn_max_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "turn_step_mdeg": [
+            0,
+            0,
+            0
+          ],
+          "slope_align_ppm": 0
+        }
+      ]
+    }
+  ],
+  "ground": [
+    {
+      "layer": 0,
+      "use": "soil",
+      "surface": "earth",
+      "color": "Data/Fixture/soil_color.png",
+      "normal": "Data/Fixture/soil_normal.png",
+      "smoothness": "Data/Fixture/soil_smoothness.png",
+      "height": "Data/Fixture/soil_height.png",
+      "tile_mm": 2000
+    },
+    {
+      "layer": 1,
+      "use": "scree",
+      "surface": "gravel",
+      "color": "Data/Fixture/scree_color.png",
+      "normal": "Data/Fixture/scree_normal.png",
+      "smoothness": "Data/Fixture/scree_smoothness.png",
+      "height": "Data/Fixture/scree_height.png",
+      "tile_mm": 2000
+    },
+    {
+      "layer": 2,
+      "use": "bedrock",
+      "surface": "stone",
+      "color": "Data/Fixture/bedrock_color.png",
+      "normal": "Data/Fixture/bedrock_normal.png",
+      "smoothness": "Data/Fixture/bedrock_smoothness.png",
+      "height": "Data/Fixture/bedrock_height.png",
+      "tile_mm": 2000
+    }
+  ],
+  "missing": []
+}
