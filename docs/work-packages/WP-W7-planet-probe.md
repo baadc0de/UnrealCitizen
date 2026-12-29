@@ -3,7 +3,7 @@
 **Goal:** step 1 of the architecture (`docs/06-round-planets.md`, §13 row 1; "§" is that document). A new Rust crate,
 `uc-planet`, computes the ground of a round body from a seed: lattice, lazy body maps, `post`, `bound`, `chunk`. No
 Unreal, no archive, no game data. It ends with two numbers (a post at most 1 µs, a chunk at most 0.5 ms), one witness
-line for Windows and Linux, and three pictures for the owner. The rules are exact: two implementers get the same
+line for Windows and Linux, and five pictures for the owner. The rules are exact: two implementers get the same
 bytes. Integers are `i64` and `>>` is arithmetic, except hash values (`z`, `S`, keys): `u64`, their `+` and `*`
 wrap, their `>>` is logical. `ONE = 2^22`.
 
@@ -52,7 +52,7 @@ pub fn step(a: PostAddr, di: i32, dj: i32) -> PostAddr;           // (±1, 0) or
 ## 2. The lattice
 
 - **k** is the smallest `k >= 12` with `1_570_797 * radius_m <= 1_000_000 << k`: 14 at 10 km, 18 at 100 km, 19 at 200
-  and 300 km, 21 at 1,000 km (cells of 0.75 m at the face centre). `N = 2^k`.
+  and 300 km, 21 at 1,000 km. A cell at the face centre is at most 1 m wide, about 0.75 m at 1,000 km. `N = 2^k`.
 - **Faces:** `a = face >> 1`; `s = 1` for an even face, `-1` for an odd one; with unit vectors `e`: `Nv = s*e[a]`,
   `Uv = e[(a+1)%3]`, `Vv = s*e[(a+2)%3]`, so `Uv x Vv = Nv`.
 - **Direction** of line indexes `(i, j)` on a grid of `n` intervals (posts: `n = 2^level`; texels: `n = 2^(k-10)`,
@@ -71,7 +71,7 @@ P[x] = libm::round(d[x] * (radius_m * 1024) as f64) as i64          the place, i
 - **Owner:** the lowest face that holds Q. An edge post has two holders, a corner three; a level has `6*n*n + 2` owners.
 - **Step** along `D` (one of `±Uv`, `±Vv`): `Q' = Q + 2*D`. If `|Q' . D| > n` it crosses: `Q' = Q - 2*Nv`, on the face
   whose normal is `D`. `step` returns the address on the face it lands on, not the owner's. A corner post has three
-  neighbours: its two outward steps give one post.
+  neighbours: its two outward steps give addresses on different faces with the same owner.
 - **Patch frame** (PR 1, for the witness): patch `(pi, pj)` of level 9; rung 0..3 with origins at -6,144, -2,048, 2,048, 6,144 m.
 ```text
 Z = direction(face, 2*pi + 1, 2*pj + 1) on the grid of 1,024;   t = Z[(a+1)%3];   X' = e[(a+1)%3] - t*Z
@@ -184,15 +184,18 @@ height = clamp(base + ((A*acc + 2^21) >> 22), -10,000,000, 10,000,000)
 
 ## 6. Pictures (PR 1)
 
-`cargo run --release -p uc-planet --example view -- <dir>` writes three PNGs, and a line for each (lowest and highest
-post in mm, posts at or above the sea), of face 0 of the model's body: seed 1, `{1, 1,000,000 m, sea 0, relief
-65,536}`. x is i; y is j, upwards. The lines must give the model's figures; its pictures come with the card.
+`cargo run --release -p uc-planet --example view -- <dir>` writes five PNGs of the model's body, seed 1,
+`{1, 1,000,000 m, sea 0, relief 65,536}`. The face views print the lowest and highest post in mm and the number
+of posts at or above the sea. x is i and y is j, upwards. The model's pictures come with the card.
 
 | File | Posts | Every | Centre (i, j) | Detail | Model: lowest, highest, land |
 |---|---|---|---|---|---|
 | `orbit.png` | 1,025 x 1,025 | 2,048 cells: the whole face, 1,571 km | the face's | 10 | -2496816, 3302144, 378,439 |
 | `20km.png` | 769 x 769 | 32 cells: 18 km | (241664, 1679360): coast, plain, mountains | 16 | -122378, 1879304, 446,644 |
 | `2km.png` | 769 x 769 | 4 cells: 2.2 km | (243776, 1685248): foothills | 19 | 439879, 1354533, all |
+
+`60km.png` shows a mountain range across a roughly 60 km crop.
+`ball.png` shows the full disk at 1,500 x 1,500, orthographic with a side sun, a dark night side and no atmosphere.
 
 Shading in floats, not canonical; `a` = metres above the sea. Normal from central differences of `max(h, sea)` over
 the post spacing at the centre; sun from (-1, -1, 1.414). Colour by `a`, linear between (0: 86,122,70), (300:
