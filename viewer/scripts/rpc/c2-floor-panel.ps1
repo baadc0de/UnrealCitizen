@@ -10,7 +10,7 @@ param([int]$Port = 8771, [int]$From = 1)
 Import-Module "$PSScriptRoot\SCRpc.psm1" -Force
 Set-SCRpcPort $Port
 function C([string]$Cmd) { (Invoke-SC /console @{ cmd = $Cmd }).lines }
-function Shot([string]$Name, [switch]$Ui) { [void](Invoke-SC /screenshot @{ name = $Name; ui = [bool]$Ui }) }
+function Shot([string]$Name, [switch]$Ui, [switch]$Moving) { [void](Invoke-SC /screenshot @{ name = $Name; ui = [bool]$Ui; quality = $(if ($Moving) { 'session' } else { 'picture' }) }) }
 $script:N = 0
 function Step([string]$Text) { $script:N++; $run = $script:N -ge $From; if ($run) { Write-Host "== $($script:N) $Text" }; $run }
 function WaitLift([int]$Timeout = 90) {
@@ -42,7 +42,7 @@ function Watch([string]$Tag, [int]$Stop, [double[]]$ShotAtS) {
     while ((Get-Date) -lt $deadline) {
         $l = (Invoke-SC /state).lifts[0]
         if ($l.state -ne $last) { "  $(Get-Date -Format HH:mm:ss.fff) $($l.state) s=$($l.s_m)"; $last = $l.state }
-        if ($l.state -eq 'Moving' -and $i -lt $ShotAtS.Count -and [math]::Abs($l.s_m - $ShotAtS[$i]) -lt 1.2) { Shot "$Tag-$i"; $i++ }
+        if ($l.state -eq 'Moving' -and $i -lt $ShotAtS.Count -and [math]::Abs($l.s_m - $ShotAtS[$i]) -lt 1.2) { Shot "$Tag-$i" -Moving; $i++ }
         if ($l.state -eq 'Open' -and $l.at -eq $Stop) { return }
         Start-Sleep -Milliseconds 80
     }

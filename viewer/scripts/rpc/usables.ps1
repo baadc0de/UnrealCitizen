@@ -16,10 +16,11 @@ function Wait([string]$Pattern, [int]$Seconds = 60) {
     "TIMEOUT waiting for $Pattern, at: $s"
 }
 # The view of the player, and with -Shots also the body from the side.
-function Shot([string]$Name) {
+function Shot([string]$Name, [switch]$Moving) {
     if (-not $Shots) { return }
-    [void](Invoke-SC /screenshot @{ name = $Name; ui = $false })
-    [void](C 'sc.Player.View tp 130 220'); [void](Invoke-SC /screenshot @{ name = "$Name-body"; ui = $false }); [void](C 'sc.Player.View fp')
+    $quality = if ($Moving) { 'session' } else { 'picture' }
+    [void](Invoke-SC /screenshot @{ name = $Name; ui = $false; quality = $quality })
+    [void](C 'sc.Player.View tp 130 220'); [void](Invoke-SC /screenshot @{ name = "$Name-body"; ui = $false; quality = $quality }); [void](C 'sc.Player.View fp')
 }
 
 $n = 0
@@ -39,9 +40,9 @@ foreach ($line in (C 'sc.Panels.Hover' | Select-String 'USABLE_PLACE .*located=1
             [void](C ('sc.FP.AimAt {0} {1} {2}' -f $at.X, $at.Y, $at.Z)); Start-Sleep 1
             $started = "$(C "sc.Usable.Use $interaction" | Select-String 'USABLE_USE' | Select-Object -Last 1)" -replace '.*USABLE_USE ', ''
             if ($started -notmatch 'started=1') { "$($spot[0]): $started $(C 'sc.FP.Prompt' | Select-String 'FP_PROMPT_NOW')"; continue }
-            $in = Wait 'state=enter'; Start-Sleep -Milliseconds 600; Shot "$n-$($spot[0])-in"
+            $in = Wait 'state=enter'; Start-Sleep -Milliseconds 600; Shot "$n-$($spot[0])-in" -Moving
             $use1 = Wait 'state=use'; Start-Sleep 2; Shot "$n-$($spot[0])-use"
-            [void](C 'sc.Usable.Use'); $out = Wait 'state=exit' 5; Start-Sleep -Milliseconds 600; Shot "$n-$($spot[0])-out"
+            [void](C 'sc.Usable.Use'); $out = Wait 'state=exit' 5; Start-Sleep -Milliseconds 600; Shot "$n-$($spot[0])-out" -Moving
             $end = Wait 'state=walking' 15
             "$($spot[0]): in $in | use $use1 | out $out | $end"
             "      $("$(C 'sc.FP.Where' | Select-String 'FP_WHERE|FP_AT|mode=' | Select-Object -First 1)" -replace '^.*?: ', '')"
