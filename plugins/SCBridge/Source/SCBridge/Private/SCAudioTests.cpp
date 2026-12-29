@@ -11,6 +11,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Dom/JsonObject.h"
+#include "EffectConvolutionReverb.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -284,6 +285,58 @@ bool FSCAudioAmbisonicReverbTest::RunTest(const FString&)
     TArray<float> Speakers = {1.f, 2.f, 3.f, 4.f};
     SCDecodeImpulseResponse(Stereo, Speakers);
     TestTrue(TEXT("speaker channels stay"), Stereo.IrChannels == 2 && Speakers == TArray<float>({1.f, 2.f, 3.f, 4.f}));
+    return true;
+}
+
+namespace
+{
+/** The level each side of a stereo output has when only the left input plays an impulse, through the engine's own
+ *  convolution as the submix effect sets it up. */
+FVector2f LeftImpulseThrough(const UAudioImpulseResponse& IR)
+{
+    Audio::FConvolutionReverbInitData Init;
+    Init.Samples = IR.ImpulseResponse;
+    Init.AlgorithmSettings.NumImpulseResponses = IR.NumChannels;
+    Init.AlgorithmSettings.BlockNumSamples = 256;
+    Init.AlgorithmSettings.bEnableHardwareAcceleration = false;
+    Init.ImpulseSampleRate = IR.SampleRate;
+    Init.bIsImpulseTrueStereo = IR.bTrueStereo;
+    Init.NormalizationVolume = 1.f;
+    const TSharedRef<Audio::FEffectConvolutionReverb, ESPMode::ThreadSafe> Reverb = MakeShared<Audio::FEffectConvolutionReverb, ESPMode::ThreadSafe>();
+    Reverb->SetSampleRate(IR.SampleRate);
+    Reverb->SetInitData(Init);
+    Reverb->Init();
+    const int32 Frames = 4096;
+    TArray<float> In, Out;
+    In.SetNumZeroed(Frames * 2);
+    Out.SetNumZeroed(Frames * 2);
+    In[0] = 1.f;
+    Reverb->ProcessAudio(2, In.GetData(), 2, Out.GetData(), Frames);
+    FVector2f Peak = FVector2f::ZeroVector;
+    for (int32 I = 0; I < Out.Num(); ++I) Peak[I % 2] = FMath::Max(Peak[I % 2], FMath::Abs(Out[I]));
+    return Peak;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCAudioReverbSidesTest, "SCBridge.Audio.ReverbSides", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCAudioReverbSidesTest::RunTest(const FString&)
+{
+    FSCAudioEnvironment Field;
+    Field.IrChannels = 4;
+    Field.IrRate = 48000;
+    Field.bIrAmbisonic = true;
+    TArray<float> Samples = {1.f, 0.f, 0.f, 0.f}; // the omnidirectional component alone: the same on both sides
+    SCDecodeImpulseResponse(Field, Samples);
+    const UAudioImpulseResponse* Room = SCMakeImpulseResponse(Field, Samples, 1.f, GetTransientPackage());
+    TestEqual(TEXT("the pre-delay is silence in front"), Room->ImpulseResponse.Num(), 2 * 48 + 2);
+    const FVector2f Both = LeftImpulseThrough(*Room);
+    TestTrue(FString::Printf(TEXT("a sound on the left is heard in the room on both sides (%.3f, %.3f)"), Both.X, Both.Y), Both.X > 0.1f && FMath::IsNearlyEqual(Both.X, Both.Y, 1e-3f));
+
+    FSCAudioEnvironment Speakers;
+    Speakers.IrChannels = 2;
+    Speakers.IrRate = 48000;
+    const FVector2f Own = LeftImpulseThrough(*SCMakeImpulseResponse(Speakers, {1.f, 1.f}, 0.f, GetTransientPackage()));
+    TestTrue(FString::Printf(TEXT("speaker channels answer their own input (%.3f, %.3f)"), Own.X, Own.Y), Own.X > 0.5f && Own.Y < 1e-3f);
     return true;
 }
 

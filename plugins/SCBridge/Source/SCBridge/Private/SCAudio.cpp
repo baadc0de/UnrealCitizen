@@ -1,6 +1,7 @@
 // WP-A1: audio manifest parsing and the playback rules of SCAudio.h (curves, container selection, gain composition).
 #include "SCAudio.h"
 #include "Dom/JsonObject.h"
+#include "EffectConvolutionReverb.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -610,6 +611,22 @@ void SCDecodeImpulseResponse(FSCAudioEnvironment& Env, TArray<float>& Samples)
     Samples.SetNum(Frames * 2);
     Env.IrChannels = 2;
     Env.bIrAmbisonic = false;
+    Env.bIrOneSource = true;
+}
+
+UAudioImpulseResponse* SCMakeImpulseResponse(const FSCAudioEnvironment& Env, const TArray<float>& Samples, float PreDelayMs, UObject* Outer)
+{
+    UAudioImpulseResponse* IR = NewObject<UAudioImpulseResponse>(Outer);
+    const int32 Lead = FMath::RoundToInt(FMath::Max(0.f, PreDelayMs) * 0.001f * Env.IrRate) * FMath::Max(1, Env.IrChannels);
+    IR->ImpulseResponse.Reset(Lead + Samples.Num());
+    IR->ImpulseResponse.AddZeroed(Lead);
+    IR->ImpulseResponse.Append(Samples);
+    IR->NumChannels = Env.IrChannels;
+    IR->SampleRate = Env.IrRate;
+    IR->NormalizationVolumeDb = 0.f;
+    // With two channels UE's "true stereo" is one input, mixed down from all, into a left and a right response.
+    IR->bTrueStereo = Env.bIrOneSource && Env.IrChannels == 2;
+    return IR;
 }
 
 FString FSCAudioManifest::RoomEnvironment(const FString& Room) const

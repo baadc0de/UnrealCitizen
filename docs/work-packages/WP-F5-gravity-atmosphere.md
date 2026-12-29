@@ -637,11 +637,14 @@ outside these is refused, never evaluated:
 | Surface pressure | `Atmospheres` on an `F32` raw only (the client reads atmospheres from the template's float); `Bar` and `Pascals`, which F3 allows, are refused for a body with an atmosphere | `10⁻⁴ < p₀ ≤ 1,000` atm | `ln(p₀ ÷ 10⁻⁴) > 0`; bounds the density |
 | Base temperature | `Kelvin` on an `F32` raw | `1 ≤ T_base ≤ 10,000` K | no division by zero; bounds the density |
 | Atmosphere height | `Kilometres` on a decimal raw | `0 < top`, and `R_out ≤ 2⁴⁸` µm (§3.2) | `H > 0` |
-| `t` | `Fraction` on an `F32` raw | exactly 0 | see above |
+| `t` | `Fraction` on an `F32` raw | `0 ≤ t ≤ 1` | between the exponential and the linear law |
+| Density at the datum | `ρ₀ (1 + (p₀ − 1) t)` | at most 2⁴⁰ mg/m³ | what the aerodynamics take |
 
-- **The density bound.** `ρ ≤ ρ₀ ≤ 1,000 × 101,325 ÷ (287.058 × 1)` = 352,977.447066… kg/m³ (review r10, finding
-  2), which F5-10 gives as 352,977,447,066 mg/m³, below 2⁴⁰ (row F5-10). The bound is reached, and admitted, at the
-  1,000 atm, 1 K surface, and that fixture asserts the value. Hurston uses 983,072 mg/m³.
+- **The density bound.** Both parts of the law fall with altitude, so the density is greatest at the datum:
+  `ρ₀ (1 + (p₀ − 1) t)`. With `t` = 0 that is `ρ₀ ≤ 1,000 × 101,325 ÷ (287.058 × 1)` = 352,977.447066… kg/m³ (review
+  r10, finding 2), which F5-10 gives as 352,977,447,066 mg/m³, below 2⁴⁰ (row F5-10); it is reached, and admitted, at
+  the 1,000 atm, 1 K surface, and that fixture asserts the value. With `t` > 0 and `p₀` > 1 the datum can be denser
+  than `ρ₀`, so the bound of 2⁴⁰ mg/m³ is checked. Hurston uses 933,918 mg/m³ (983,072 with `t` = 0).
 - **Finite intermediates.** `H` is finite and positive by the pressure and height ranges. `exp` of a value in
   `[−top ÷ H, 0]` = `[−ln(p₀ ÷ 10⁻⁴), 0]` lies in `[10⁻⁴ ÷ p₀, 1]`. No `f64` intermediate can be infinite or NaN.
 - **Tests** (review r11, finding 3):
@@ -650,7 +653,7 @@ outside these is refused, never evaluated:
   - **`T_base`** at 1 K admitted, and the float just below refused;
   - **zero atmosphere height with a positive pressure** is **refused** (the admission table's "Refused" row);
   - **zero pressure with a positive height** is an airless body: admitted, and every sample is the vacuum;
-  - **`t`** at the smallest positive float refused; **`Bar` and `Pascals`** on a body with an atmosphere refused;
+  - **`t`** just above 1 refused, 0.5 and 1 admitted; **`Bar` and `Pascals`** on a body with an atmosphere refused;
   - the density bound at the admitted extremes (352,977,447,066 mg/m³ at the datum of a 1,000 atm, 1 K body).
 
 ### 4.3 World schema 2 (kind 4, PR 1)

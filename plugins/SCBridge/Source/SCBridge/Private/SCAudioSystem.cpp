@@ -1013,16 +1013,7 @@ USoundSubmix* USCAudioSubsystem::BusSubmix(FSCAudioScene& S, uint32 Bus)
         {
             const TArray<float>* Samples = S.Ir.Find(Name);
             if (Env.AuxBus != Bus || !Samples) continue;
-            UAudioImpulseResponse* IR = NewObject<UAudioImpulseResponse>(this);
-            // The authored pre-delay as leading silence of the IR (UE's convolution reverb has no pre-delay of its own).
-            const int32 Lead = FMath::RoundToInt(FMath::Max(0.f, B->PreDelayMs) * 0.001f * Env.IrRate) * FMath::Max(1, Env.IrChannels);
-            IR->ImpulseResponse.Reset(Lead + Samples->Num());
-            IR->ImpulseResponse.AddZeroed(Lead);
-            IR->ImpulseResponse.Append(*Samples);
-            IR->NumChannels = Env.IrChannels;
-            IR->SampleRate = Env.IrRate;
-            IR->NormalizationVolumeDb = 0.f;
-            IR->bTrueStereo = false;
+            UAudioImpulseResponse* IR = SCMakeImpulseResponse(Env, *Samples, B->PreDelayMs, this);
             USubmixEffectConvolutionReverbPreset* Preset = NewObject<USubmixEffectConvolutionReverbPreset>(this);
             FSubmixEffectConvolutionReverbSettings Settings = Preset->Settings;
             Settings.WetVolumeDb = FMath::Clamp(B->WetDb, -96.f, 0.f);
