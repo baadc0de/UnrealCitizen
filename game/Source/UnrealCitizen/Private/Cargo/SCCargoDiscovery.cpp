@@ -194,11 +194,8 @@ void USCCargoSubsystem::DiscoverOn(ASCVehicle* Actor, ESCCargoGridKind Kind)
         // in the data (SCItemDoorParams.IsOpened: closed on the C2) until a transfer asks for it (RequestAccess).
         if (G->bAccessRule && Kind == ESCCargoGridKind::Environment)
         {
-            const FSCAccessResult Opened = FSCEnvironmentAccess::OpenGrid(G);
-            G->ReadyAt = GetWorld()->GetTimeSeconds() + Opened.Seconds;
-            G->bAccessOpened = true;
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRID_ENV_ACCESS id=%d rigs_tested=%d rigs_moved=%d seconds=%.1f"), G->GridId, Opened.RigsTested,
-                   Opened.Moves.Num(), Opened.Seconds);
+            FString Refusal;
+            if (!OpenAccess(G, FSCEnvironmentAccess::OpenGrid(G), GetWorld()->GetTimeSeconds(), Refusal)) G->Access = ESCCargoGridAccess::Closed;
         }
         else if (G->bAccessRule) G->Access = ESCCargoGridAccess::Closed;
         const FTransform W = G->LatticeToWorld();
@@ -250,6 +247,25 @@ void USCCargoSubsystem::UpdateAccess(USCCargoGridComponent* Grid, double Now)
     ++Revision;
 }
 
+bool USCCargoSubsystem::OpenAccess(USCCargoGridComponent* Grid, const FSCAccessResult& Opened, double Now, FString& OutRefusal)
+{
+    OutRefusal = Opened.Refusal;
+    if (!OutRefusal.IsEmpty())
+    {
+        UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRID_ENV_ACCESS id=%d refused=\"%s\""), Grid->GridId, *OutRefusal);
+        return false;
+    }
+    Grid->ReadyAt = Now;
+    Grid->AccessDoors.Reset();
+    for (const FSCAccessMove& Move : Opened.Moves)
+        if (Move.bDoor) Grid->AccessDoors.AddUnique(Move.Door);
+        else Grid->ReadyAt = FMath::Max(Grid->ReadyAt, Now + Move.Seconds);
+    Grid->bAccessOpened = true;
+    UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRID_ENV_ACCESS id=%d rigs_tested=%d rigs_moved=%d doors=%d"), Grid->GridId, Opened.RigsTested, Opened.Moves.Num(),
+           Grid->AccessDoors.Num());
+    return true;
+}
+
 bool USCCargoSubsystem::RequestAccess(USCCargoGridComponent* Grid, bool bOpen, double Now, FName Requester, FString* OutRefusal)
 {
     // A grid of the access rule is opened on request: whatever poses clear its corridors (a ship's doors through their own
@@ -273,20 +289,12 @@ bool USCCargoSubsystem::RequestAccess(USCCargoGridComponent* Grid, bool bOpen, d
     }
     if (Grid->bAccessRule && bOpen && !Grid->bAccessOpened)
     {
-        const FSCAccessResult Opened = FSCEnvironmentAccess::OpenGrid(Grid, Requester);
-        if (!Opened.Refusal.IsEmpty())
+        FString Refusal;
+        if (!OpenAccess(Grid, FSCEnvironmentAccess::OpenGrid(Grid, Requester), Now, Refusal))
         {
-            if (OutRefusal) *OutRefusal = Opened.Refusal;
+            if (OutRefusal) *OutRefusal = Refusal;
             return false;
         }
-        Grid->ReadyAt = Now;
-        Grid->AccessDoors.Reset();
-        for (const FSCAccessMove& Move : Opened.Moves)
-            if (Move.bDoor) Grid->AccessDoors.AddUnique(Move.Door);
-            else Grid->ReadyAt = FMath::Max(Grid->ReadyAt, Now + Move.Seconds);
-        Grid->bAccessOpened = true;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRID_ENV_ACCESS id=%d rigs_tested=%d rigs_moved=%d doors=%d on_request=1"), Grid->GridId, Opened.RigsTested,
-               Opened.Moves.Num(), Grid->AccessDoors.Num());
     }
     int32 Played = 0;
     float Seconds = 0;
