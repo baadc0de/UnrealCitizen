@@ -448,14 +448,15 @@ STENCIL_ALPHAS = """float3 w = max(fwidth(Dist), 1e-5);
 float3 a = saturate((Dist - 0.5 + 0.5 * w) / w);
 a.y *= 1.0 - a.x;
 a.z *= 1.0 - (a.x + a.y);
+a *= Opacity;
 """
-STENCIL_TINT = STENCIL_ALPHAS + """a *= Opacity;
-return Albedo * (1.0 - (a.x + a.y + a.z)) + C1 * a.x + C2 * a.y + C3 * a.z;
+STENCIL_TINT = STENCIL_ALPHAS + """return Albedo * (1.0 - (a.x + a.y + a.z)) + C1 * a.x + C2 * a.y + C3 * a.z;
 """
 # MeshDecal.cfx GetDecalAttribs_StencilOnly: the same distance fields and alphas as a decal of its own. rgb = colour,
-# a = coverage. TODO(WP-R5): with a diffuse of its own (GetDecalAttribs) the game tints that decal with the stencil.
-STENCIL_DECAL = STENCIL_ALPHAS + """float total = a.x + a.y + a.z;
-return float4((C1 * a.x + C2 * a.y + C3 * a.z) / max(total, 1e-5), total * Opacity);
+# a = coverage. The colour carries the alphas and the blend applies the coverage again, as in the game (its decals with a
+# diffuse reach the same blend with a colour that does not carry them). TODO(WP-R5): with a diffuse of its own
+# (GetDecalAttribs) the game tints that decal with the stencil.
+STENCIL_DECAL = STENCIL_ALPHAS + """return float4(C1 * a.x + C2 * a.y + C3 * a.z, a.x + a.y + a.z);
 """
 STENCIL_PORTED = {
     "CalcStencilWearAlpha": "c8522957b2f7e32643e453e0c9fd7b85f7682444879144d71dbbf8a1d8eb8f80",
