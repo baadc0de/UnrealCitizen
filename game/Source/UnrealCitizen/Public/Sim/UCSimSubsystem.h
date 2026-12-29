@@ -16,8 +16,8 @@
 // Review r6: callbacks to outside code and lifecycle broadcasts (OnSessionFailed, OnOpenRefused, OnPublication; the
 // arbiter's completions and loss notices) never run inside a lifecycle operation of this instance (its latch or close, the
 // arbiter's latch or close, the ledger's operations): each is queued with the session it belongs to and delivered at one
-// point, DeliverPending (the tick hook, after both latches, with nothing on the stack). A Restart, FailSession, EndBundle
-// or OpenBundle asked for inside an operation is deferred to that point.
+// point, DeliverPending (the tick, after both latches, with nothing on the stack). A failure raised inside an operation is
+// applied there, before the next answer; any other lifecycle request inside one is refused.
 #pragma once
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"

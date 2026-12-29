@@ -13,7 +13,8 @@
 //   Review r6: no callback of outside code (a completion, a loss notice) runs inside this arbiter's operations (its latch,
 //   pump, close, a release, the teardown's releases) or the instance's: each is queued with the session it is owed by and
 //   delivered at the instance's one delivery point (UUCSimSubsystem::DeliverPending), where an answer owed by a session
-//   that has closed since is delivered as "session closed" (bUnknown), never as a success, exactly once.
+//   that has closed or is failing since is delivered as unknown (bUnknown, with the receipt of a decision that was made),
+//   never as a success, exactly once.
 // RPC: /grants/* (UCGrantRpc.cpp, WP-H1). Tests: the drop-acknowledgement and old-epoch injections below.
 #pragma once
 #include "CoreMinimal.h"

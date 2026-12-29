@@ -184,7 +184,8 @@ applies.
   - Closing the session hands every undecided request's caller `bUnknown`.
 - **Terminal session errors.** `UC_PANIC`, `UC_POISONED`, `UC_STOPPED`, `UC_INCOMPATIBLE` and `UC_UNSUPPORTED`, from
   any read or submit, are handled once, centrally (`FailSession`).
-  - Decisions already read in that latch are delivered as decided.
+  - A decision already read in that latch is delivered once, without authority: `bUnknown`, with the receipt of what the
+    registrar decided. Nobody moves a door, takes a seat or starts a follow-up on it.
   - The session closes, and every queued, in-flight or deferred caller is answered once with `bUnknown`. An ordinary
     close does the same.
   - The instance fails closed (the denying arbiter), and then every held grant's loss handler runs (a seated pilot

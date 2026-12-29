@@ -15,7 +15,7 @@
 //   UnrealCitizen.Grants.PIE.SessionFailure     (round three) a terminal session error fails the session closed and answers
 //                                               every outstanding caller once (unknown); the other client goes on.
 //   UnrealCitizen.Grants.PIE.MidScanFailure     (round four) a good outcome read, then a poisoned one: the first is
-//                                               delivered as decided, the second unknown, each once.
+//                                               unknown with the receipt of its grant, the second unknown, each once.
 //   UnrealCitizen.Grants.PIE.AckPendingTeardown (round four) a claim whose acknowledgement was dropped, abandoned by its
 //                                               owner: retried, granted and released at once (not discarded).
 //   UnrealCitizen.Grants.PIE.FailClosed         grant sessions that fail to open refuse every exclusive action (the denying

@@ -3268,10 +3268,10 @@ bool FUCIdentityPIECloseDuringDeliveryTest::RunTest(const FString&)
         TestEqual(TEXT("the first claim answered once"), R->Values.FindRef(TEXT("a.calls")), uint64(1));
         TestEqual(TEXT("the follow-up answered once"), R->Values.FindRef(TEXT("c.calls")), uint64(1));
         TestEqual(TEXT("the second claim answered once"), R->Values.FindRef(TEXT("b.calls")), uint64(1));
-        // Review r6: the failure the follow-up raised is applied at the delivery point after the decisions already read, so
-        // the second claim is delivered as decided (granted) and then lost once with the session; never granted unreported.
-        TestEqual(TEXT("the second claim delivered as decided (granted)"), R->Values.FindRef(TEXT("b.granted")), uint64(1));
-        TestEqual(TEXT("the second claim's holder told of the loss once"), R->Values.FindRef(TEXT("b.lost")), uint64(1));
+        // The failure the follow-up raised is applied before the second answer: unknown, and so nothing to lose later.
+        TestEqual(TEXT("the second claim is no grant to act on"), R->Values.FindRef(TEXT("b.granted")), uint64(0));
+        TestEqual(TEXT("the second claim answered unknown"), R->Values.FindRef(TEXT("b.unknown")), uint64(1));
+        TestEqual(TEXT("no loss of what was never handed over"), R->Values.FindRef(TEXT("b.lost")), uint64(0));
         TestEqual(TEXT("the first claim's holder told of the loss once"), R->Values.FindRef(TEXT("a.lost")), uint64(1));
         TestEqual(TEXT("the follow-up answered unknown (never submitted)"), R->Values.FindRef(TEXT("c.unknown")), uint64(1));
         TestFalse(TEXT("no hold of the closed session left"), R->G()->Holds(KB));
