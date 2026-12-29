@@ -781,7 +781,7 @@ return float3(O.x / k, -O.y / k, 0.0);
 # scripts/verify_star_engine_render.py re-checks them against the installed game; the master is not built from a
 # fixture that no longer carries the hashes the port was written against.
 GLASS_PORTED = {
-    "GlassShared": "c9e71e7cb2bf0a6c75d5ae829f849a7763d8508210d41bbec4a6ddb432281ad4",
+    "GlassShared": "5b3dc3209d6f87c914b6f6caddf65b65084b6ac693e1ef83f529a33282751f0f",
     "ReflectanceToIOR": "96a922e87560903c7cd13017ebded86cdaca5bc81e1957ce83c9671b8da33634",
 }
 

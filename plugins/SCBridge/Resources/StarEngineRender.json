@@ -31,6 +31,14 @@
         "source": "Engine/ShaderCache_Vulkan.pak read in place from the installed LIVE Data.p4k by scripts/verify_star_engine_render.py's Shaders reader on 2026-11-19",
         "entries": ["dbaMiddleGray", "dbaMinAdaptedEV", "dbaMaxAdaptedEV", "monitorViewingAngleDefault", "monitorEmissiveContrastDefault", "monitorEmissiveSaturationDefault", "monitorViewAngleModeDefault", "GetGlobalDBAMultiplier_HDR", "MonitorEffects_ApplyViewingAngle", "DisplayScreenPS"],
         "note": "the DisplayScreen render-to-texture emission (DisplayScreen.cfxb DisplayScreenPS over glassLib GlassShared's %EMISSIVE_MAP path): the image through MonitorEffects_ApplyViewingAngle, x the linear glow, x the %DBA_GLOBAL display-brightness multiplier GetGlobalDBAMultiplier_HDR (OpticsExposure.cfib); ported into M_SC_Screen"
+      },
+      {
+        "work_package": "PIPE-8 (game 5.0)",
+        "source": "the installed LIVE build read by scripts/verify_star_engine_render.py on 2026-12-29 (StarCitizen.exe and Engine/ShaderCache_Vulkan.pak, 3004889885 bytes, crc32 19a817f9)",
+        "version": "5.0.205.51942",
+        "change": 13486822,
+        "entries": ["exe_cvars.r_ExposureCompensationEV0", "exe_cvars.r_ExposureCompensationEV4", "exe_cvars.r_ExposureCompensationEV12", "exe_cvars.r_ExposureCompensationEV16", "ParallelReduce_Range", "ToSRGB", "GlassShared"],
+        "note": "the whole fixture was validated against this build; the entries above are what changed in it (StarEngineRender.notes.md, Game 5.0)"
       }
     ]
   },
@@ -61,11 +69,11 @@
     },
     "r_ExposureCompensationEV0": {
       "kind": "float",
-      "value": -4.5
+      "value": -4.0
     },
     "r_ExposureCompensationEV4": {
       "kind": "float",
-      "value": -3.7
+      "value": -3.0
     },
     "r_ExposureCompensationEV8": {
       "kind": "float",
@@ -73,11 +81,11 @@
     },
     "r_ExposureCompensationEV12": {
       "kind": "float",
-      "value": 0.5
+      "value": -0.5
     },
     "r_ExposureCompensationEV16": {
       "kind": "float",
-      "value": 2.0
+      "value": 0.5
     },
     "r_ExposureMultiplierMin": {
       "kind": "float",
@@ -420,7 +428,7 @@
     },
     "ParallelReduce_Range": {
       "file": "Histogram.cfib",
-      "sha256": "314e064b5d49628eec6808ae137facac2876a0b915675a3d2d14720e0c62be36"
+      "sha256": "a7290f6065eeed49ad1c7eced14abd560144f52ce5f5c908abb2bf4118ac9533"
     },
     "GetLuminance": {
       "file": "common.cfib",
@@ -428,11 +436,11 @@
     },
     "ToSRGB": {
       "file": "common.cfib",
-      "sha256": "8c9a59f93c51fd030960b1cfff84ba735e9faa86b35993a420140f081ccfde59"
+      "sha256": "53bed1ceb3f367655df35d21582089baebeebc744ac75467abb5a76db3ee4e84"
     },
     "GlassShared": {
       "file": "glassLib.cfib",
-      "sha256": "c9e71e7cb2bf0a6c75d5ae829f849a7763d8508210d41bbec4a6ddb432281ad4"
+      "sha256": "5b3dc3209d6f87c914b6f6caddf65b65084b6ac693e1ef83f529a33282751f0f"
     },
     "LayerAttribs_ApplyGlassTint": {
       "file": "paletteLib.cfib",

@@ -9,6 +9,7 @@
 #include "AudioDevice.h"
 #include "AudioThread.h"
 #include "AudioMixerBlueprintLibrary.h"
+#include "AudioMixerDevice.h"
 #include "Components/AudioComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
@@ -293,7 +294,7 @@ TSharedPtr<FSCAudioScene> FSCAudioScene::ReadRecords(const FSCPackageSource& Sou
     Scene->Name = FPaths::GetCleanFilename(FPaths::GetPath(ScenePath));
     const FString Text(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num()));
     if (!FSCAudioManifest::Parse(Text, Scene->Manifest, Error)) return nullptr;
-    for (const auto& [Name, Env] : Scene->Manifest.Environments)
+    for (auto& [Name, Env] : Scene->Manifest.Environments)
     {
         TArray<uint8> Raw;
         FString E;
@@ -301,6 +302,7 @@ TSharedPtr<FSCAudioScene> FSCAudioScene::ReadRecords(const FSCPackageSource& Sou
         TArray<float>& Samples = Scene->Ir.Add(Name);
         Samples.SetNumUninitialized(Raw.Num() / 4);
         FMemory::Memcpy(Samples.GetData(), Raw.GetData(), Raw.Num());
+        SCDecodeImpulseResponse(Env, Samples);
     }
     return Scene;
 }
@@ -1012,16 +1014,9 @@ USoundSubmix* USCAudioSubsystem::BusSubmix(FSCAudioScene& S, uint32 Bus)
         {
             const TArray<float>* Samples = S.Ir.Find(Name);
             if (Env.AuxBus != Bus || !Samples) continue;
-            UAudioImpulseResponse* IR = NewObject<UAudioImpulseResponse>(this);
-            // The authored pre-delay as leading silence of the IR (UE's convolution reverb has no pre-delay of its own).
-            const int32 Lead = FMath::RoundToInt(FMath::Max(0.f, B->PreDelayMs) * 0.001f * Env.IrRate) * FMath::Max(1, Env.IrChannels);
-            IR->ImpulseResponse.Reset(Lead + Samples->Num());
-            IR->ImpulseResponse.AddZeroed(Lead);
-            IR->ImpulseResponse.Append(*Samples);
-            IR->NumChannels = Env.IrChannels;
-            IR->SampleRate = Env.IrRate;
-            IR->NormalizationVolumeDb = 0.f;
-            IR->bTrueStereo = false;
+            const FAudioDeviceHandle Device = GetWorld() ? GetWorld()->GetAudioDevice() : FAudioDeviceHandle();
+            const int32 OutChannels = Device ? static_cast<const Audio::FMixerDevice*>(Device.GetAudioDevice())->GetNumDeviceChannels() : 2;
+            UAudioImpulseResponse* IR = SCMakeImpulseResponse(Env, *Samples, B->PreDelayMs, OutChannels, this);
             USubmixEffectConvolutionReverbPreset* Preset = NewObject<USubmixEffectConvolutionReverbPreset>(this);
             FSubmixEffectConvolutionReverbSettings Settings = Preset->Settings;
             Settings.WetVolumeDb = FMath::Clamp(B->WetDb, -96.f, 0.f);
