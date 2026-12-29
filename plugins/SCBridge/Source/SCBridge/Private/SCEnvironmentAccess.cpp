@@ -27,8 +27,6 @@ struct FRequest
     double Reach = 0, Tolerance = 0, Band = 0;
     FName Requester;
     double MinGain = 1e-3; // m3: the least corridor volume a pose must clear to be played (one lattice cell for grids)
-    /** Why a door it ordered was refused; a shared one is decided after the request returned (LateRefusal). */
-    TSharedRef<FString> Refused = MakeShared<FString>();
 };
 TMap<TWeakObjectPtr<ASCVehicle>, TMap<FName, FRequest>>& Requests()
 {
@@ -256,14 +254,9 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
             // Already open there, it succeeds without a write (resolved against the registrar, not this presentation).
             // Review r10 #12: the open is fenced on the snapshot the role check read (an owner's lock since then makes it fail its
             // fence, never open a locked door); #13: a refused door is the access's refusal, never a grid reported open.
-            // Decided later, a refusal is kept with the request: a newer one for the same volume does not get it.
-            const auto Outcome = [Weak = R.Refused.ToWeakPtr()](const FString& Why) {
-                if (const TSharedPtr<FString> Refused = Weak.Pin(); Refused && Refused->IsEmpty()) *Refused = Why;
-            };
-            if (!Vehicle->FencedDoorPlay(Door, true, R.Requester, !R.Requester.IsNone(), 0.f, Outcome, Fence))
+            if (!Vehicle->FencedDoorPlay(Door, true, R.Requester, !R.Requester.IsNone(), 0.f, {}, Fence))
             {
                 Result.Refusal = TEXT("Access door refused");
-                R.Refused->Reset(); // told now
                 continue;
             }
         }
@@ -314,13 +307,6 @@ FSCAccessResult FSCEnvironmentAccess::OpenGrid(const USCCargoGridComponent* Grid
     const FVector MaxItem = L.MaxItemM.GetMax() > 0 ? L.MaxItemM : L.InteriorM; // a zero limit is no limit: the interior
     return Open(Vehicle, GridKey(Grid), Grid->LatticeToWorld(), FBox(FVector::ZeroVector, L.InteriorM * 100.0), MaxItem.GetMax() * 100.0,
                 Grid->Record.Container.GridCellSize * 100.0, L.CellM.Z * 100.0, L.CellM.X * L.CellM.Y * L.CellM.Z, Requester);
-}
-
-TSharedPtr<const FString> FSCEnvironmentAccess::LateRefusal(const USCCargoGridComponent* Grid)
-{
-    const TMap<FName, FRequest>* Map = Grid ? Requests().Find(Grid->OwnerVehicle) : nullptr;
-    const FRequest* R = Map ? Map->Find(GridKey(Grid)) : nullptr;
-    return R ? TSharedPtr<const FString>(R->Refused) : nullptr;
 }
 
 void FSCEnvironmentAccess::Release(ASCVehicle* Vehicle, FName Key)

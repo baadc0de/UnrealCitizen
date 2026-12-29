@@ -48,7 +48,6 @@
 #include "Engine/GameInstance.h"
 #include "SCEnvironment.h"
 #include "SCEnvironmentAccess.h"
-#include "Cargo/SCCargoGridComponent.h"
 #include "SCGrants.h"
 #include "SCAudioSystem.h"
 #include "SCAudioSource.h"
@@ -1549,45 +1548,6 @@ bool FSCDoorAccessOwnClipTest::RunTest(const FString&)
     TestEqual(TEXT("the leaf is considered"), Access.RigsTested, 1);
     if (TestEqual(TEXT("the container depends on the open door"), Access.Moves.Num(), 1))
         TestTrue(TEXT("by the leaf's closed pose"), Access.Moves[0].Door == 0 && Access.Moves[0].BlockedBefore > 0 && Access.Moves[0].BlockedAfter == 0);
-    return !HasAnyErrors();
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorAccessLateRefusalTest, "SCBridge.Doors.AccessLateRefusal", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FSCDoorAccessLateRefusalTest::RunTest(const FString&)
-{
-    // A shared access door is decided after the request returned: its refusal is that request's.
-    int32 Door = INDEX_NONE;
-    FRegistrarWorld W(false);
-    ASCVehicle* V = W.Ship(Door);
-    FTestRegistrar::FState& State = W.Registrar.States.Add(SCGrants::DoorKey(*V, Door).Id);
-    State = {SCGrants::DoorValue(false, false), 1};
-    auto* Leaf = NewObject<UBoxComponent>(V);
-    Leaf->SetBoxExtent(FVector(10, 40, 40));
-    Leaf->SetCollisionProfileName(TEXT("BlockAll"));
-    Leaf->SetupAttachment(V->Doors[Door].Rig.Get(), TEXT("Bone"));
-    Leaf->SetRelativeLocation(FVector(95, 0, 50)); // half in the grid while closed, out of it with the hatch open
-    Leaf->RegisterComponent();
-    auto* Grid = NewObject<USCCargoGridComponent>(V);
-    Grid->GridId = 5;
-    Grid->OwnerVehicle = V;
-    Grid->Lattice.InteriorM = FVector(2, 1, 1);
-    Grid->Lattice.CellM = FVector(0.1);
-    Grid->Lattice.MaxItemM = FVector(0.01);
-    Grid->Record.Container.GridCellSize = 0;
-    W.Registrar.bHold = true;
-    const FSCAccessResult Asked = FSCEnvironmentAccess::OpenGrid(Grid);
-    if (!TestTrue(TEXT("the door is ordered"), Asked.Refusal.IsEmpty() && Asked.Moves.Num() == 1 && W.Registrar.Waiting.Num() == 1)) return false;
-    const TSharedPtr<const FString> First = FSCEnvironmentAccess::LateRefusal(Grid);
-    TestTrue(TEXT("nothing decided, nothing refused"), First && First->IsEmpty());
-    State.Epoch = 2; // somebody else was first
-    W.Registrar.Decide();
-    TestEqual(TEXT("refused later, with its reason"), First ? *First : FString(), FString(TEXT("Door in use")));
-    W.Registrar.bHold = false;
-    FSCEnvironmentAccess::OpenGrid(Grid);
-    const TSharedPtr<const FString> Next = FSCEnvironmentAccess::LateRefusal(Grid);
-    TestTrue(TEXT("the next one opens the door"), V->IsDoorOpen(Door) && Next && Next->IsEmpty());
-    TestTrue(TEXT("and leaves the first one its answer"), First && *First == TEXT("Door in use"));
-    FSCEnvironmentAccess::Release(V, FSCEnvironmentAccess::GridKey(Grid));
     return !HasAnyErrors();
 }
 

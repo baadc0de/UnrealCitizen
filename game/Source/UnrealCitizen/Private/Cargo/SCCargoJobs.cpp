@@ -10,7 +10,6 @@
 #include "Cargo/SCCargoDrone.h"
 #include "Cargo/SCCargoGridComponent.h"
 #include "Components/BoxComponent.h"
-#include "SCEnvironmentAccess.h"
 #include "SCVehicle.h"
 #include "UCSettings.h"
 #include "SCViewerSubsystem.h"
@@ -404,16 +403,12 @@ void USCCargoSubsystem::TickJobs(float DeltaSeconds)
             // Vehicle grids extend by their mechanism; environment grids are made reachable by the environment (doors, lights).
             bool bOpen = true;
             FString Refusal;
-            // A door that this job ordered may have been refused since; nobody else's request for the grid takes that answer.
-            for (const auto& [Id, Late] : J.AccessRefused)
-                if (Late && Refusal.IsEmpty()) Refusal = *Late;
             for (const int32 Id : Involved(J))
-                if (USCCargoGridComponent* G = Refusal.IsEmpty() ? FindGrid(Id) : nullptr)
+                if (USCCargoGridComponent* G = FindGrid(Id))
                 {
                     const FName Requester = G->Kind == ESCCargoGridKind::Vehicle ? RequesterOf(J.Request) : NAME_None;
-                    const bool bOrders = G->bAccessRule && !G->bAccessOpened;
                     bOpen &= RequestAccess(G, true, Now, Requester, &Refusal);
-                    if (bOrders) J.AccessRefused.Add(Id, FSCEnvironmentAccess::LateRefusal(G));
+                    if (!Refusal.IsEmpty()) break;
                 }
             if (!Refusal.IsEmpty())
             {

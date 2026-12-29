@@ -328,7 +328,6 @@ struct FSCCargoJob
     FSCCargoTransferPreview Preview;
     TArray<FSCCargoMove> Moves;
     TSet<int32> OpenedGrids; // grids this job opened (closed again when it ends)
-    TMap<int32, TSharedPtr<const FString>> AccessRefused; // per grid: what this job's own request is told later (FSCEnvironmentAccess::LateRefusal)
     bool bCancelRequested = false;
     int32 PickFailures = 0;      // consecutive failed picks with nothing picked since
     bool bLiftFailures = false, bRouteFailures = false; // what they were: not liftable / no way to its place

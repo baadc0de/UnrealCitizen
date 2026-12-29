@@ -260,10 +260,9 @@ ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
   - **A close after an own open** (a sensor's, a seat gateway's, a cargo relock's) is fenced on that open's epoch in every
     shared session: a door somebody opened again since stays open, and a relock ends there. A sensor and a relock follow
     only an open that they wrote; a seat closes a gateway that it found open too, at the epoch it was found at.
-  - **Outcomes.** Whoever goes on from an order takes its outcome. An access door that a cargo grid's request ordered may be
-    refused after the request returned: the transfer keeps its own request's answer (`FSCEnvironmentAccess::LateRefusal`)
-    and ends with that reason, whoever else asked for the grid meanwhile. Nobody waits for the result of a press or a
-    sensor's close (the door shows it), nor of what is asked again from the state (a lift's door, a relock's close).
+  - **Outcomes.** Whoever goes on from an order takes its outcome. Nobody waits for the result of a press or a sensor's
+    close (the door shows it), nor of what is asked again from the state (a lift's door, a relock's close, a transfer's way
+    into a hold: refused after the request returned, its door is ordered again and the reason is not told).
   - **A satisfied lock order** still cancels a pending secure (an unlock accepted while a secure close plays), as on
     `main`.
   - **Plays** are cargo and environment-access opens and closes, cargo relocks, doors an interaction delivers, and

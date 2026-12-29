@@ -1,5 +1,5 @@
-// UnrealCitizen.Grants.CargoAccess: what a cargo request makes of a shared access door. Its lock is the registrar's, never the
-// one that is drawn, and a transfer is told of a door that is refused after its request returned, whoever asked meanwhile.
+// UnrealCitizen.Grants.CargoAccess: the lock of a hold's shared access door is the registrar's for a cargo request, never the one
+// that is drawn.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -14,29 +14,21 @@
 #include "SCRigComponent.h"
 #include "SCSkeletonBuilder.h"
 #include "SCVehicle.h"
-#include "../../UnrealCitizen/Private/Cargo/SCCargoState.h" // the transfers, which nothing else reaches
 
 namespace
 {
-/** A registrar of one door: View is what it shows, a write waits for Decide. */
+/** A registrar of one door: View is what it shows; it decides no write. */
 class FOneDoorArbiter final : public ISCArbiter
 {
 public:
     FSCGrantView View;
-    TArray<FSCGrantDone> Writes;
-    void Decide(const FSCGrantOutcome& O)
-    {
-        const TArray<FSCGrantDone> Now = MoveTemp(Writes);
-        Writes.Reset();
-        for (const FSCGrantDone& Done : Now) Done(O);
-    }
     bool IsShared() const override { return true; }
     uint64 Actor() const override { return 7; }
     uint64 Claim(const FSCGrantKey&, FSCGrantDone, FSCGrantLost) override { return 0; }
     uint64 Release(const FSCGrantKey&, FSCGrantDone) override { return 0; }
     uint64 Use(const FSCGrantKey&, int64, FSCGrantDone) override { return 0; }
     uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override { return WriteAt(Key, Value, View.Epoch, MoveTemp(Done)); }
-    uint64 WriteAt(const FSCGrantKey&, int64, uint64, FSCGrantDone Done) override { return Writes.Add(MoveTemp(Done)) + 1; }
+    uint64 WriteAt(const FSCGrantKey&, int64, uint64, FSCGrantDone) override { return 1; }
     bool Holds(const FSCGrantKey&) const override { return false; }
     bool Verify(const FSCGrantKey&) const override { return false; }
     bool IsPending(const FSCGrantKey&) const override { return false; }
@@ -122,41 +114,6 @@ bool FUCCargoSharedAccessTest::RunTest(const FString&)
     Grid->Record.Container.GridCellSize = 0;
     ON_SCOPE_EXIT { FSCEnvironmentAccess::Release(Ship, FSCEnvironmentAccess::GridKey(Grid)); };
 
-    // The door is decided after the request returned: the transfer that ordered it is told, and nobody else.
-    Grid->Kind = ESCCargoGridKind::Environment;
-    TArray<FSCCargoJob>& Jobs = Cargo->State->Jobs;
-    Cargo->State->Grids.Add(Grid->GridId, Grid);
-    auto Plan = [&](double Created) {
-        FSCCargoJob& J = Jobs.AddDefaulted_GetRef();
-        J.Id = Jobs.Num();
-        J.Created = Created;
-        FSCCargoMove& Move = J.Moves.AddDefaulted_GetRef();
-        Move.Plan.FromGrid = Move.Plan.ToGrid = Grid->GridId;
-    };
-    auto Refuse = [&] {
-        ++Arbiter.View.Epoch; // somebody else was first
-        Arbiter.Decide(FSCGrantOutcome());
-        Cargo->UpdateAccess(Grid, 0); // as the tick does, before the transfers
-    };
-    Plan(2);
-    Cargo->TickJobs(0.f);
-    TestTrue(TEXT("the transfer orders the door, and waits"), Jobs[0].State == ESCCargoJobState::OpeningGrids && Grid->bAccessOpened &&
-                                                                  Grid->Access == ESCCargoGridAccess::Opening && Arbiter.Writes.Num() == 1);
-    Refuse();
-    TestFalse(TEXT("the grid does not count as opened"), Grid->bAccessOpened);
-    FText Told;
-    TestTrue(TEXT("the player asks for the grid"), Cargo->RequestGridAccess(Grid->GridId, true, Told) && Told.IsEmpty() && Arbiter.Writes.Num() == 1);
-    Plan(1); // its turn comes first
-    Cargo->TickJobs(0.f);
-    TestTrue(TEXT("the first transfer ends with its refusal"), Jobs[0].State == ESCCargoJobState::ClosingGrids && Jobs[0].Failure.ToString() == TEXT("Door in use"));
-    TestTrue(TEXT("the other one waits"), Jobs[1].State == ESCCargoJobState::OpeningGrids && Jobs[1].Failure.IsEmpty());
-    Refuse(); // the player's
-    Cargo->TickJobs(0.f);
-    TestTrue(TEXT("it orders the door itself"), Jobs[1].State == ESCCargoJobState::OpeningGrids && Arbiter.Writes.Num() == 1);
-    Refuse();
-    Cargo->TickJobs(0.f);
-    TestTrue(TEXT("and ends with its own refusal"), Jobs[1].State == ESCCargoJobState::ClosingGrids && Jobs[1].Failure.ToString() == TEXT("Door in use"));
-    Jobs.Reset();
     FString Refusal;
 
     // A guest and the lock of a ship's hold, whose door an earlier request opened.

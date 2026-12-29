@@ -336,7 +336,8 @@ public:
      *  result one round trip later. A write that lost to another actor's is resolved again against the newest value: ""
      *  when that satisfies the order, else "Door in use". Orders for one door are decided in order: one for the action
      *  last queued joins it, another waits behind it. Without OnOutcome nobody acts on a later result: a press or a link
-     *  (the door shows what came of it), a sensor's close, and what is asked again from the state (a lift's, a relock). */
+     *  (the door shows what came of it), a sensor's close, and what is asked again from the state (a lift's, a relock, a
+     *  transfer's way into a hold). */
     FString OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse = {},
                           TFunction<void(const FString& Result)> OnOutcome = {});
     /** OrderShipDoor without its refusal (bCheck false: a secure-ship lock, a cargo relock) or with it. */
