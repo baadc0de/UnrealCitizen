@@ -1643,8 +1643,16 @@ def ground_master():
             value = g.mul(value, share)
             result[key] = g.add(result[key], value) if key in result else value
     f0 = g.const3((0.04, 0.04, 0.04))  # Substrate's default: a kit names no reflectance of the ground
-    colour = g.lerp(g.vector("GroundColor", (0.13, 0.095, 0.065), "Ground"), g.vector("BedrockColor", (0.19, 0.182, 0.17), "Ground"),
-                    g.saturate(result["stone"]))
+    stone = g.saturate(result["stone"])
+    ground = g.vector("GroundColor", (0.13, 0.095, 0.065), "Ground")
+    cover = g.vector("CoverColor", (0.071, 0.078, 0.045), "Ground")
+    cover_fade = g.custom("""
+        float width = 125 + 25 * sin(dot(UV, float2(0.063, 0.121))) * sin(dot(UV, float2(0.096, -0.035)));
+        float edge = Half - max(abs(UV.x), abs(UV.y));
+        return 1 - smoothstep(0, width, edge);
+        """, unreal.CustomMaterialOutputType.CMOT_FLOAT1, UV=uv, Half=g.scalar("CoreHalfM", 256.0, "Ground"))
+    colour = g.lerp(g.lerp(ground, cover, cover_fade),
+                    g.vector("BedrockColor", (0.19, 0.182, 0.17), "Ground"), stone)
     albedo = g.custom(OVERLAY, unreal.CustomMaterialOutputType.CMOT_FLOAT3, A=result["light"], B=colour)
     # The game adds the picture's roughness to the layer's, both as GGX alpha, the square of ours.
     fine = g.gloss_to_roughness(result["smoothness"])

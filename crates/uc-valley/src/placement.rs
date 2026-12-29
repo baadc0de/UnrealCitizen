@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use uc_pack::{Point, Triangle, interior::bounds::ENVIRONMENT_EXTENT_MM};
 
 use crate::{
-    integer::{ONE, draw, mul, round},
+    integer::{ONE, draw, mul, noise, ramp, round},
     kit::{Kit, Mesh},
     rotation::{Rotation, quaternion},
     scatter::{Cell, Pick, STEM_GAP_MM, Scatter, within},
@@ -210,6 +210,13 @@ impl<'a> Placement<'a> {
         let seed = self.terrain.key.seed;
         let [ox, oy] = cell.offset(seed, edge);
         let point = [xy[0] + ox, xy[1] + oy];
+        if cell.level < RING_LEVEL
+            && draw(cell.bits(seed, 24), ONE)
+                >= edge_density(seed, point, self.terrain.spec(Grid::Core).half())
+        {
+            self.raw.insert(cell, [None; 2]);
+            return Ok([None; 2]);
+        }
         let (height, gradient) = self.terrain.sample(grid, point);
         let mut fields = self.terrain.fields(point, height, gradient);
         (fields.light_ppm, fields.canopy_ppm) = self.canopy(cell.level, point)?;
@@ -356,6 +363,15 @@ fn crown_cover([x, y]: [i64; 2], radius: i64) -> i64 {
     ((remaining + i128::from(edge / 2)) / i128::from(edge)) as i64
 }
 
+fn edge_density(seed: u64, point: [i32; 2], half: i32) -> i64 {
+    let remaining = i64::from(half - point[0].abs().max(point[1].abs()));
+    if remaining >= 150_000 {
+        return ONE;
+    }
+    let width = 100_000 + mul(50_000, noise(seed, 0, point, 32_000, 36));
+    ramp(0, width, remaining)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,5 +382,16 @@ mod tests {
         assert_eq!(mul(density, crown_cover([0, 0], 5_000)), density);
         assert_eq!(mul(density, crown_cover([3_000, 0], 5_000)), 512_000);
         assert_eq!(crown_cover([3_000, 4_000], 5_000), 0);
+    }
+
+    #[test]
+    fn small_cell_density_fades_to_zero_at_the_core_edge() {
+        let half = 256_000;
+        assert_eq!(edge_density(1, [half, 0], half), 0);
+        assert_eq!(edge_density(1, [-half, half], half), 0);
+        assert_eq!(edge_density(1, [half - 150_000, 0], half), ONE);
+        let samples = [-128_000, 0, 128_000].map(|y| edge_density(1, [half - 60_000, y], half));
+        assert!(samples.iter().all(|&chance| (1..ONE).contains(&chance)));
+        assert_ne!(samples[0], samples[1]);
     }
 }
