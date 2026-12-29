@@ -688,10 +688,12 @@ bool USCViewerSubsystem::NoArchive()
 FString USCViewerSubsystem::EnvironmentLevelPath(const FString& Folder)
 {
     const FString Path = Folder.Replace(TEXT("\\"), TEXT("/")).TrimStartAndEnd();
-    if (!Path.EndsWith(TEXT(".socpak"), ESearchCase::IgnoreCase)) return FString();
+    const bool bValley = Path.EndsWith(TEXT(".valley"), ESearchCase::IgnoreCase);
+    if (!bValley && !Path.EndsWith(TEXT(".socpak"), ESearchCase::IgnoreCase)) return FString();
     // Readable from the last two parts, told apart by a hash of the whole path (archive paths ignore case): containers
     // whose last two parts make the same name are other levels.
     const uint32 Hash = FCrc::StrCrc32(*Path.ToLower());
+    if (bValley) return FString::Printf(TEXT("/Game/SC/Hangars/Maps/%s_%08x"), *LevelName(FPaths::GetBaseFilename(Path)), Hash);
     return FString::Printf(TEXT("/Game/SC/Hangars/Maps/%s_%08x"),
                            *LevelName(FPaths::GetCleanFilename(FPaths::GetPath(Path)) + TEXT("_") + FPaths::GetBaseFilename(Path)), Hash);
 }
@@ -990,6 +992,11 @@ void USCViewerSubsystem::StepEnvironment()
             return;
         }
         bEnvironmentPending = false;
+        if (EnvironmentFolder.EndsWith(TEXT(".valley"), ESearchCase::IgnoreCase))
+        {
+            UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: the generated valley %s is not prepared"), *EnvironmentFolder); // it exists only so
+            return;
+        }
         EnvStart = FPlatformTime::Seconds();
         EnvArchiveGeneration = ArchiveGeneration; // a folder is no archive's: this session's
         BeginEnvironmentImport(MakeShared<FSCFolderPackageSource>(EnvironmentFolder));

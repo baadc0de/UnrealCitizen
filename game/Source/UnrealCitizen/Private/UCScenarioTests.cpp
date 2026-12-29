@@ -193,6 +193,49 @@ FString TerrainMesh(const FString& Frame, const FString& Rest = TEXT(", \"texels
 }
 } // namespace
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCScenarioValleyTest, "SCBridge.Scenario.Valley",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FUCScenarioValleyTest::RunTest(const FString&)
+{
+    // WP-W6: "valley" in the definition, the one environment "<id>.valley" of the record.
+    const FString Key = TEXT("{\"seed\":1,\"body\":\"Data/a/body.socpak\",\"geology\":2,\"soil\":3,\"region\":1,\"height_mm\":1899000,")
+                        TEXT("\"temperature_mc\":-10400,\"rain_mm\":1187,\"soil_mm\":2000,\"season_ppm\":500000}");
+    const auto With = [](const FString& Valley, const FString& Extra = FString()) {
+        return Seated(FString::Printf(TEXT("{\"name\": \"T\", \"vehicle\": \"CRUS_Starlifter_C2\", \"valley\": %s%s}"), *Valley, *Extra));
+    };
+    FUCScenario S;
+    FString Error;
+    if (!TestTrue(TEXT("a definition with a valley: ") + Error, FUCScenario::Parse(TEXT("t"), With(Key.Replace(TEXT("Data/a/"), TEXT("Data\\\\a\\\\"))), FString(), S, Error)))
+        return false;
+    TestTrue(TEXT("its one environment, loaded at the start"), S.Environments.Num() == 1 && S.Environments[0] == TEXT("t.valley") && S.Environment == TEXT("t.valley"));
+    TestEqual(TEXT("its key, in the order of the brief"), S.Valley->KeyJson(), Key);
+    const FUCPrepared R = Complete(S, TEXT("t"));
+    TestEqual(TEXT("its record runs"), R.Problem(nullptr, [](const FString&) { return true; }), FString());
+
+    const auto Refused = [&](const FString& What, const FString& Json) {
+        FUCScenario X;
+        TestFalse(What + TEXT(" is refused"), FUCScenario::Parse(TEXT("t"), Json, FString(), X, Error));
+    };
+    Refused(TEXT("a valley beside an environment"), With(Key, FString::Printf(TEXT(", \"environment\": \"%s\""), Hangar)));
+    Refused(TEXT("a valley beside environments"), With(Key, TEXT(", \"environments\": []")));
+    Refused(TEXT("a valley on a route"), With(Key, TEXT(", \"world\": \"World/test-route.json\"")));
+    Refused(TEXT("a valley that is no object"), With(TEXT("[]")));
+    Refused(TEXT("a value missing"), With(Key.Replace(TEXT("\"soil_mm\":2000,"), TEXT(""))));
+    Refused(TEXT("an unknown key"), With(Key.Replace(TEXT("{"), TEXT("{\"wind\":1,"))));
+    Refused(TEXT("a body that is no object container"), With(Key.Replace(TEXT(".socpak"), TEXT(".xml"))));
+    for (const TCHAR* Value : {TEXT("\"seed\":-1"), TEXT("\"soil\":64"), TEXT("\"region\":64"), TEXT("\"rain_mm\":-1"), TEXT("\"soil_mm\":1.5"),
+                               TEXT("\"height_mm\":\"high\""), TEXT("\"season_ppm\":1000001")})
+    {
+        FString Name, Rest;
+        FString(Value).Split(TEXT(":"), &Name, &Rest);
+        const int32 At = Key.Find(Name + TEXT(":"), ESearchCase::CaseSensitive);
+        int32 End = At;
+        while (Key[End] != TEXT(',') && Key[End] != TEXT('}')) ++End;
+        Refused(Value, With(Key.Left(At) + Value + Key.Mid(End)));
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCScenarioTerrainTest, "SCBridge.Scenario.TerrainMesh",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FUCScenarioTerrainTest::RunTest(const FString&)
@@ -693,6 +736,8 @@ bool FUCPreparedLevelsTest::RunTest(const FString&)
     TestNotEqual(TEXT("the same last two parts in another tree"), USCViewerSubsystem::EnvironmentLevelPath(TEXT("Data/x/a/b.socpak")),
                  USCViewerSubsystem::EnvironmentLevelPath(TEXT("Data/y/a/b.socpak")));
     TestEqual(TEXT("no object container"), USCViewerSubsystem::EnvironmentLevelPath(TEXT("out/hangars/x")), FString());
+    const FString Valley = USCViewerSubsystem::EnvironmentLevelPath(TEXT("valley_load.valley"));
+    TestTrue(TEXT("a generated valley: ") + Valley, Valley.StartsWith(TEXT("/Game/SC/Hangars/Maps/valley_load_")) && Valley.Len() == 42);
     // A player body's level: one per body, whatever writes it the same way.
     const FString Body = USCViewerSubsystem::PlayerLevelPath(TEXT("female"), TEXT("Data/Scripts/L.xml"), {TEXT("a"), TEXT("b")}, true);
     TestTrue(TEXT("a player body: ") + Body, Body.StartsWith(TEXT("/Game/SC/Players/Maps/Player_female_")));
