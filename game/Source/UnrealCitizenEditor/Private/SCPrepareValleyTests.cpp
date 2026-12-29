@@ -9,6 +9,7 @@
 #include "SCPrepareDeep.h"
 #include "SCPrepareValley.h"
 #include "SCVehicle.h"
+#include "AssetCompilingManager.h"
 #include "UCScenario.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/DirectionalLightComponent.h"
@@ -249,6 +250,7 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
     const ASCVehicle* Actor = nullptr;
     for (TActorIterator<ASCVehicle> It(World); It; ++It) Actor = *It;
     if (!TestNotNull(TEXT("the actor"), Actor)) return false;
+    FAssetCompilingManager::Get().FinishAllCompilation(); // an editor loads meshes in the background, and a body follows its mesh
 
     // Every component has a saved mesh, and a saved material in every slot.
     int32 Ground = 0, Contact = 0, Instances = 0, Plants = 0, Covers = 0;
@@ -275,7 +277,12 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
             TestTrue(I->GetName() + TEXT(" has its floats"), I->NumCustomDataFloats == 4 && I->PerInstanceSMCustomData.Num() == 4 * I->GetInstanceCount() &&
                                                                  FMath::IsNearlyEqual(I->PerInstanceSMCustomData[0], 1.f) && FMath::IsNearlyEqual(I->PerInstanceSMCustomData[1], 128 / 255.f));
         }
-        else if (bHidden) ++Contact;
+        else if (bHidden)
+        {
+            ++Contact;
+            const FBodyInstance* Body = C->GetBodyInstance();
+            TestTrue(C->GetName() + TEXT(" has a body"), Body && Body->IsValidBodyInstance());
+        }
         else
         {
             ++Ground;
@@ -305,6 +312,7 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
             }
     TestEqual(TEXT("the tree stands where the valley has it"), There, 1);
 
+    World->Tick(LEVELTICK_All, 1.f / 60.f); // the loaded bodies reach the scene's queries
     // What a trace, the camera and a body meet: the ground, the trunk; not the grass.
     for (const ECollisionChannel Channel : {ECC_Visibility, ECC_Camera, ECC_Pawn})
     {
