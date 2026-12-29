@@ -127,6 +127,7 @@ Functions and what was taken from each:
 | `SpatialDenoisePS` | the encoding taken (normalised bent normal, w = 1 − AO); its 2 × 2 blur is replaced by the per-frame noise rotation that MegaLights' and TSR's temporal filters average (`r.SSDO.TemporalNoise`) |
 | `PlanarLightDiffuse_LightSpace`, `DiffuseLambert` | `PlanarCandela` and the Lambert π folded into the light colour |
 | `GlassShared` | **ported** to `M_SC_Glass` (`create_materials.py` `glass_master`, which refuses to build when this hash or `ReflectanceToIOR`'s differs from the one its graph was written from): glass UV, clear base layer, absorption, vertex / map modifiers, height clip |
+| `GlassShared` (WP-R5) | `glassLib.cfib` declares the print defaults (`DecalTiling`, `DecalReflectance`, `DecalSmoothness`) and the depth and opacity defaults of the slot 9 picture (`Thickness`, `ThicknessUV2Multiplier`, `EmissiveDepth`, `EmissiveOpacity`). The glass and screen masters share its slot 9 sampling and gain. |
 | `GlassPBR_PS` | call site: what the glass pass hands to `GlassShared` |
 | `LayerAttribs_ApplyGlassTint` | palette glass colour moved in by `GlassTintStrength` (`FSCMaterialBuilder` `Glass`) |
 | `ReflectanceToIOR` | refraction index from F0; UE's Substrate slab derives the same quantity from F0 |

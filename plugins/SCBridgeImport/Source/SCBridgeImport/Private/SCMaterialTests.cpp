@@ -659,25 +659,31 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsTextureRoles, "SCBridge.Materials.T
 bool FSCMaterialsTextureRoles::RunTest(const FString&)
 {
     // Slots: "<slot number> <role>" separated by commas; the exported file is "tex/<slot number>.png".
-    auto Describe = [](const TCHAR* Family, const TCHAR* Tokens, const TCHAR* Slots, const TCHAR* EmittanceSlot = nullptr)
+    auto Describe = [](const TCHAR* Family, const TCHAR* Tokens, const TCHAR* Slots, const TCHAR* EmittanceSlot = nullptr,
+                       const TCHAR* Params = TEXT("{}"), const TCHAR* GlowTransform = TEXT("{}"))
     {
         TArray<FString> Parts, SlotJson, TokenJson;
         FString(Slots).ParseIntoArray(Parts, TEXT(","));
         for (const FString& Part : Parts)
         {
             FString Number, Role; Part.Split(TEXT(" "), &Number, &Role);
-            SlotJson.Add(FString::Printf(TEXT(R"({"slot":"TexSlot%s","role":"%s","is_virtual":false,"export_path":"tex/%s.png"})"), *Number, *Role, *Number));
+            if (Role == TEXT("render_to_texture"))
+                SlotJson.Add(FString::Printf(TEXT(R"({"slot":"TexSlot%s","role":"render_to_texture","is_virtual":true})"), *Number));
+            else if (Number == TEXT("9") && Role == TEXT("emissive"))
+                SlotJson.Add(FString::Printf(TEXT(R"({"slot":"TexSlot9","role":"emissive","export_path":"tex/9.png","texture_transform":{"attributes":%s}})"), GlowTransform));
+            else
+                SlotJson.Add(FString::Printf(TEXT(R"({"slot":"TexSlot%s","role":"%s","is_virtual":false,"export_path":"tex/%s.png"})"), *Number, *Role, *Number));
         }
         Parts.Reset(); FString(Tokens).ParseIntoArray(Parts, TEXT(" "));
         for (const FString& Token : Parts) TokenJson.Add(TEXT("\"") + Token + TEXT("\""));
         FSCSubmaterial S; S.Name = TEXT("m"); S.ShaderFamily = Family;
         S.Json = FString::Printf(TEXT(R"({"index":0,"submaterial_name":"m","shader_family":"%s","shader":"%s",
             "authored_attributes":[{"name":"Diffuse","value":"0.2,0.4,0.6"},{"name":"Specular","value":"0.04,0.04,0.04"},{"name":"Glow","value":"0.5"}],
-            "public_params":{},"alpha_config":{"alpha_test":0.0,"forward_rendering":false,"opacity":1.0,"two_sided":false},
+            "public_params":%s,"alpha_config":{"alpha_test":0.0,"forward_rendering":false,"opacity":1.0,"two_sided":false},
             "emissive":{"alpha_glow_cutoff":null,"color":[1.0,1.0,1.0],"emittance_texture":%s,"forward_rendering":false,"glow":0.5,"strength":0.5,"uses_base_texture":true},
             "decoded_feature_flags":{"tokens":[%s]},"texture_slots":[%s],"derived_textures":[],"layer_manifest":[],
             "palette_routing":{"layer_channels":[],"material_channel":null},"activation_state":{"state":"active","reason":"synthetic"}})"),
-            Family, Family, EmittanceSlot ? *FString::Printf(TEXT("\"%s\""), EmittanceSlot) : TEXT("null"),
+            Family, Family, Params, EmittanceSlot ? *FString::Printf(TEXT("\"%s\""), EmittanceSlot) : TEXT("null"),
             *FString::Join(TokenJson, TEXT(",")), *FString::Join(SlotJson, TEXT(",")));
         return FSCMaterialBuilder::Describe(S, nullptr);
     };
@@ -685,13 +691,63 @@ bool FSCMaterialsTextureRoles::RunTest(const FString&)
     auto Warned = [](const FSCMaterialDesc& D, const TCHAR* Text)
     { return D.Warnings.ContainsByPredicate([Text](const FString& W) { return W.Contains(Text); }); };
 
-    // Glass with a sheet of stickers on it is glass, and the sheet that is not drawn is reported.
-    const FSCMaterialDesc Sheet = Describe(TEXT("GlassPBR"), TEXT("DECAL NORMAL_MAP"), TEXT("2 normal_gloss,13 decal_sheet"));
+    const TCHAR* PrintParams = TEXT(R"({"DecalTiling":"2.5","DecalSmoothness":"0.75","DecalReflectance":"0.125","GlassTiling":"3"})");
+    const FSCMaterialDesc Sheet = Describe(TEXT("GlassPBR"), TEXT("DECAL NORMAL_MAP SECOND_UVS"),
+        TEXT("2 normal_gloss,13 decal_sheet"), nullptr, PrintParams);
     TestEqual(TEXT("glass with a decal sheet: glass"), int32(Sheet.Master), int32(ESCMaster::Glass));
     TestFalse(TEXT("glass with a decal sheet: visible"), Sheet.bHidden);
     TestFalse(TEXT("glass with a decal sheet: not two-sided like a decal"), Sheet.bTwoSided);
-    TestTrue(TEXT("glass with a decal sheet: the sheet is reported"), Warned(Sheet, TEXT("TexSlot13")));
+    TestEqual(TEXT("glass print uses slot 13"), Path(Sheet, TEXT("DecalSheet")), FString(TEXT("tex/13.png")));
+    TestEqual(TEXT("glass print uses UV1 under SECOND_UVS"), Sheet.Scalars.FindRef(TEXT("DecalUV2")), 1.f);
+    TestEqual(TEXT("print uses its own tiling"), Sheet.Scalars.FindRef(TEXT("DecalTiling")), 2.5f);
+    TestEqual(TEXT("print uses its own smoothness"), Sheet.Scalars.FindRef(TEXT("DecalSmoothness")), 0.75f);
+    TestEqual(TEXT("print uses its own reflectance"), Sheet.Scalars.FindRef(TEXT("DecalReflectance")), 0.125f);
+    TestFalse(TEXT("glass with a decal sheet: no missing sheet warning"), Warned(Sheet, TEXT("TexSlot13")));
     TestFalse(TEXT("glass without a sheet: nothing reported"), Warned(Describe(TEXT("GlassPBR"), TEXT("NORMAL_MAP"), TEXT("2 normal_gloss")), TEXT("TexSlot13")));
+    const FSCMaterialDesc PrintedScreen = Describe(TEXT("DisplayScreen"), TEXT("DECAL"), TEXT("13 decal_sheet"));
+    TestEqual(TEXT("printed DisplayScreen uses the lit screen"), int32(PrintedScreen.Master), int32(ESCMaster::Screen));
+    TestEqual(TEXT("screen print uses the same slot"), Path(PrintedScreen, TEXT("DecalSheet")), FString(TEXT("tex/13.png")));
+    TestTrue(TEXT("screen-space lighting excludes the print"), Path(Describe(TEXT("GlassPBR"),
+        TEXT("DECAL SCREENSPACE_LIGHTING"), TEXT("13 decal_sheet")), TEXT("DecalSheet")).IsEmpty());
+
+    for (const TCHAR* Family : {TEXT("DisplayScreen"), TEXT("GlassPBR")})
+    {
+        const FSCMaterialDesc Picture = Describe(Family, TEXT("EMISSIVE_MAP DBA_GLOBAL EMISSIVE_SECOND_UVS"), TEXT("9 emissive"),
+            nullptr, TEXT("{}"), TEXT(R"({"TileU":2,"TileV":0,"OffsetU":0.25})"));
+        TestEqual(TEXT("pane glow uses slot 9"), Path(Picture, TEXT("ScreenImage")), FString(TEXT("tex/9.png")));
+        TestFalse(TEXT("file picture needs no live image binding"), Picture.bLiveScreen);
+        TestEqual(TEXT("pane glow uses UV1 under EMISSIVE_SECOND_UVS"), Picture.Scalars.FindRef(TEXT("ScreenImageUV2")), 1.f);
+        TestEqual(TEXT("slot 9 transform scales U, and the shader drops its translation"),
+            Picture.Vectors.FindRef(TEXT("ScreenUVTransformX")), FLinearColor(2.f, 0.f, 0.f));
+        TestEqual(TEXT("slot 9 zero tiling means one"), Picture.Vectors.FindRef(TEXT("ScreenUVTransformY")), FLinearColor(0.f, 1.f, 0.f));
+        TestEqual(TEXT("pane glow uses the screen DBA rule"), Picture.Scalars.FindRef(TEXT("ScreenDBA")), 1.f);
+        TestEqual(TEXT("pane glow keeps the authored strength"), Picture.Scalars.FindRef(TEXT("EmissiveStrength")),
+            float(FSCStarEngine::Get().GlowNits(0.5)));
+        const FString ParentPath = FSCMaterialBuilder::ParentPath(Picture.Master, Picture.Blend, Picture.bTwoSided);
+        if (UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *ParentPath))
+        {
+            UTexture* Default = nullptr;
+            TestTrue(ParentPath + TEXT(" has a print texture"), Parent->GetTextureParameterValue(
+                FHashedMaterialParameterInfo(FName(TEXT("DecalSheet"))), Default));
+            TestTrue(ParentPath + TEXT(" has an image texture"), Parent->GetTextureParameterValue(
+                FHashedMaterialParameterInfo(FSCMaterialBuilder::ScreenImageParam), Default));
+        }
+        else AddError(TEXT("Missing parent ") + ParentPath);
+    }
+    const FSCMaterialDesc Lens = Describe(TEXT("DisplayScreen"), TEXT("EMISSIVE_MAP PER_VERTEX_TINT TINT_MAP HEIGHT_MAP"),
+        TEXT("4 tint,8 height,9 emissive"), nullptr, TEXT(R"({"GlassTiling":"15","GlassVStretch":"0.5"})"));
+    TestTrue(TEXT("file-lit lens uses vertex and map tint"),
+        Lens.Scalars.FindRef(TEXT("UseVertexTint")) == 1.f && Path(Lens, TEXT("TintMap")) == TEXT("tex/4.png"));
+    TestTrue(TEXT("file-lit lens tiles the glass maps and clips by height"),
+        Lens.Scalars.FindRef(TEXT("GlassTiling")) == 15.f && Lens.Scalars.FindRef(TEXT("GlassVStretch")) == 0.5f &&
+        Path(Lens, TEXT("HeightMap")) == TEXT("tex/8.png") && Lens.Blend == ESCBlend::Masked);
+    const FSCMaterialDesc Live = Describe(TEXT("DisplayScreen"), TEXT("EMISSIVE_MAP DBA_GLOBAL EMISSIVE_SECOND_UVS"),
+        TEXT("9 render_to_texture,14 emissive"));
+    TestTrue(TEXT("live screen accepts image binding"), Live.bLiveScreen);
+    TestEqual(TEXT("live screen keeps its strength for binding"), Live.ScreenGlow, float(FSCStarEngine::Get().GlowNits(0.5)));
+    TestEqual(TEXT("live screen is dark before binding"), Live.Scalars.FindRef(TEXT("EmissiveStrength")), 0.f);
+    TestFalse(TEXT("live screen leaves the image for the binder"), Live.Textures.Contains(TEXT("ScreenImage")));
+    TestEqual(TEXT("live screen keeps the binder's UV0"), Live.Scalars.FindRef(TEXT("ScreenImageUV2")), 0.f);
     // Cracks have their own normal map: the pane's surface stays smooth.
     TestEqual(TEXT("cracked glass: the crack map is not its normal"), Path(Describe(TEXT("GlassPBR"), TEXT("CRACKS"), TEXT("3 crack_normal_gloss,10 crack_mask")), TEXT("NormalGlossMap")), FString());
     TestEqual(TEXT("cracked glass: its own normal"), Path(Describe(TEXT("GlassPBR"), TEXT("CRACKS NORMAL_MAP"), TEXT("3 crack_normal_gloss,2 normal_gloss")), TEXT("NormalGlossMap")), FString(TEXT("tex/2.png")));
@@ -880,11 +936,15 @@ bool FSCMaterialsMasters::RunTest(const FString&)
                 {
                     // A translucent Substrate slab transmits only as a simple volume: the default diffusion type is
                     // demoted to no sub-surface (Substrate.ush) and the mean free path is then ignored.
-                    int32 Slabs = 0;
+                    int32 Slabs = 0, Volumes = 0;
                     for (const UMaterialExpression* E : Parent->GetMaterial()->GetPartial<FMaterialBuildData>().GetExpressions())
                         if (const auto* Slab = Cast<UMaterialExpressionSubstrateSlabBSDF>(E))
-                        { ++Slabs; TestEqual(Path + TEXT(" slab is a simple volume"), int32(Slab->SubSurfaceType), int32(MSS_SimpleVolume)); }
-                    TestEqual(Path + TEXT(" one glass slab"), Slabs, 1);
+                        {
+                            ++Slabs;
+                            Volumes += Slab->SubSurfaceType == MSS_SimpleVolume;
+                        }
+                    TestEqual(Path + TEXT(" glass and print slabs"), Slabs, 2);
+                    TestEqual(Path + TEXT(" only glass is a simple volume"), Volumes, 1);
                     TestEqual(Path + TEXT(" coloured transmittance"), int32(Parent->GetBlendMode()), int32(BLEND_TranslucentColoredTransmittance));
                     TArray<FMaterialParameterInfo> Infos; TArray<FGuid> Ids;
                     Parent->GetAllScalarParameterInfo(Infos, Ids);
