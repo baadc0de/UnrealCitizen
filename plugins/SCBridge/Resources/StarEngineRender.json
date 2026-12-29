@@ -270,6 +270,41 @@
       "file": "glassLib.cfib",
       "pattern": "float ThinFilmThickness < .*? ; > = (\\S+) ;"
     },
+    "decalTilingDefault": {
+      "value": 1.0,
+      "file": "glassLib.cfib",
+      "pattern": "float DecalTiling < .*? ; > = (\\S+) ;"
+    },
+    "decalReflectanceDefault": {
+      "value": 0.04,
+      "file": "glassLib.cfib",
+      "pattern": "float DecalReflectance < .*? ; > = (\\S+) ;"
+    },
+    "decalSmoothnessDefault": {
+      "value": 1.0,
+      "file": "glassLib.cfib",
+      "pattern": "float DecalSmoothness < .*? ; > = (\\S+) ;"
+    },
+    "glassThicknessDefault": {
+      "value": 0.02,
+      "file": "glassLib.cfib",
+      "pattern": "float Thickness < .*? ; > = (\\S+) ;"
+    },
+    "glassThicknessUV2Default": {
+      "value": 0.02,
+      "file": "glassLib.cfib",
+      "pattern": "float ThicknessUV2Multiplier < .*? ; > = (\\S+) ;"
+    },
+    "glassEmissiveDepthDefault": {
+      "value": 0.1,
+      "file": "glassLib.cfib",
+      "pattern": "float EmissiveDepth < .*? ; > = (\\S+) ;"
+    },
+    "glassEmissiveOpacityDefault": {
+      "value": 0.0,
+      "file": "glassLib.cfib",
+      "pattern": "float EmissiveOpacity < .*? ; > = (\\S+) ;"
+    },
     "forcedFalloffFraction": {
       "value": 0.2,
       "file": "lightbeam.cfxb",
