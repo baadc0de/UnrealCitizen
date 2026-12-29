@@ -1,4 +1,5 @@
 //! Thin verification CLI for the UI-independent viewer core.
+mod kit;
 mod member;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -48,6 +49,8 @@ enum Command {
     P4kMember(member::Options),
     /// Print a native unsigned 16-bit elevation window as CSV around a body-frame position.
     PlanetGrid(member::Grid),
+    /// Export a climate kit of plant, rock and ground assets from a valley key.
+    Kit(kit::Options),
     /// A particle effect with its emitters as JSON: `<GUID>|<library>.<effect>` (GUID optional).
     Effect {
         reference: String,
@@ -564,6 +567,7 @@ pub(crate) fn main() -> Result<()> {
             }
         }
         Command::P4kXml { path } => print!("{}", session.p4k_read_xml(&path)?),
+        Command::Kit(options) => return kit::run(&session, options),
         Command::P4kMember(_) | Command::PlanetGrid(_) => unreachable!("archive-only command handled before session creation"),
         Command::Effect { reference } => {
             println!("{}", serde_json::to_string_pretty(&session.particle_effect(&reference)?)?);
