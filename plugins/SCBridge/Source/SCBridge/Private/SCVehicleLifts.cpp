@@ -270,10 +270,27 @@ void ASCVehicle::EndLiftControl(int32 LiftIndex, const TCHAR* Why)
         State->LiftGrants.Remove(LiftIndex);
         // The registrar's state is applied as a fresh revision at the next watch (ReconcileLift): stops this instance queued
         // under no grant are cancelled, the authoritative ones requested.
-        State->LiftFollows.Remove(LiftIndex);
+        State->LiftFollows.Add(LiftIndex, FLiftFollow());
     }
     DropLiftDoorWrites(LiftIndex); // its consequences not yet sent go too (their waiters are outside code: last)
     UpdateTickEnabled();
+}
+
+void ASCVehicle::CancelSettledLiftStops(int32 LiftIndex, uint64 Serial)
+{
+    if (!Lifts.IsValidIndex(LiftIndex)) return;
+    const TSharedPtr<FSCLift> Lift = Lifts[LiftIndex];
+    TArray<int32, TInlineAllocator<8>> Stops;
+    for (const FSCLiftRequest& R : Lift->Queue) Stops.AddUnique(R.Stop);
+    for (const int32 Stop : Stops)
+    {
+        // Asked before each: the listeners are outside code. Taken in the next session by now, the lift has that one's stops.
+        const FArbiterSession* State = Grants(Serial);
+        const FLiftGrant* G = State ? State->LiftGrants.Find(LiftIndex) : nullptr;
+        if (!State || (G && G->bHeld) || State->LiftFollows.Contains(LiftIndex)) return;
+        Lift->CancelStop(Stop);
+    }
+    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_SESSION_ENDED lift=%d stops_cancelled=%d"), LiftIndex, Stops.Num());
 }
 
 bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)

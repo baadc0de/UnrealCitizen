@@ -239,7 +239,9 @@ public:
     TMap<uint64, FState> States;
     uint64 Generation = 1;              // the live session (0: an arbiter without sessions)
     bool bFailing = false;              // decisions of a session that is failing
-    bool bHold = false;                 // writes wait for Decide
+    bool bHold = false;                 // writes and claims wait for Decide
+    TOptional<FSCGrantOutcome> Claimed; // the answer to every claim (unset: denied)
+    TSet<uint64> Held;                  // what this actor holds
     TArray<TFunction<void()>> Waiting;
     TArray<uint64> Fences;              // of every write submitted
     TFunction<void()> OnRead;           // what the outside does while the registrar is read
@@ -252,7 +254,17 @@ public:
     bool IsShared() const override { return true; }
     uint64 SessionGeneration() const override { return Generation; }
     uint64 Actor() const override { return 7; }
-    uint64 Claim(const FSCGrantKey&, FSCGrantDone Done, FSCGrantLost) override { return Refuse(Done); }
+    uint64 Claim(const FSCGrantKey& Key, FSCGrantDone Done, FSCGrantLost) override
+    {
+        if (!Claimed) return Refuse(Done);
+        TFunction<void()> Decision = [this, Key, O = *Claimed, Done = MoveTemp(Done)] {
+            if (O.bGranted) Held.Add(Key.Id);
+            if (Done) Done(O);
+        };
+        if (bHold) Waiting.Add(MoveTemp(Decision));
+        else Decision();
+        return 1;
+    }
     uint64 Release(const FSCGrantKey&, FSCGrantDone Done) override { return Refuse(Done); }
     uint64 Use(const FSCGrantKey&, int64, FSCGrantDone Done) override { return Refuse(Done); }
     uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override { return WriteAt(Key, Value, States.FindRef(Key.Id).Epoch, MoveTemp(Done)); }
@@ -273,7 +285,7 @@ public:
         else Decision();
         return 1;
     }
-    bool Holds(const FSCGrantKey&) const override { return false; }
+    bool Holds(const FSCGrantKey& Key) const override { return Held.Contains(Key.Id); }
     bool Verify(const FSCGrantKey&) const override { return false; }
     bool IsPending(const FSCGrantKey&) const override { return false; }
     void Abandon(uint64) override {}
@@ -285,6 +297,7 @@ public:
         const FState S = States.FindRef(Key.Id);
         Out.Value = S.Value;
         Out.Epoch = S.Epoch;
+        Out.Holder = Held.Contains(Key.Id) ? Actor() : 0;
         return true;
     }
     void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
@@ -2122,6 +2135,116 @@ bool FSCPlatformRegistrarTest::RunTest(const FString&)
     TestTrue(TEXT("the lift moves its gate"), A.V->PlayDoor(A.DGate, false));
     A.Settle();
     TestTrue(TEXT("alone"), A.Stands(true, false));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLiftGrantSessionTest, "SCBridge.Lift.GrantSession", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLiftGrantSessionTest::RunTest(const FString&)
+{
+    auto WithLift = [](FRegistrarWorld& W) {
+        int32 Door = INDEX_NONE;
+        ASCVehicle* V = W.Ship(Door);
+        FSCLiftRecord Record;
+        Record.EntityId = TEXT("carriage");
+        Record.MaxSpeed = 1.f;
+        Record.EasingDistance = 0.1f;
+        for (int32 I = 0; I < 4; ++I) Record.Stops.AddDefaulted_GetRef().Position = FVector(0, 0, 3 * I);
+        const TSharedRef<FSCLift> Lift = MakeShared<FSCLift>();
+        Lift->Id = 0;
+        Lift->Init(Record, [](const FVector& Metres) { return Metres * 100; });
+        V->Lifts.Add(Lift);
+        return V;
+    };
+    auto Call = [](ASCVehicle* V, int32 Stop) {
+        return V->LiftInput(0, [V, Stop] { return V->Lifts[0]->RequestStop(Stop, TEXT("test"), NAME_None); }, TEXT("test"), Stop);
+    };
+    auto NextSession = [](FRegistrarWorld& W, ASCVehicle* V) {
+        ++W.Registrar.Generation;
+        W.Registrar.Held.Reset();
+        TArray<TFunction<void()>> Answers;
+        V->SettleArbiterSession(Answers);
+        return Answers;
+    };
+    auto Deliver = [](const TArray<TFunction<void()>>& Answers) { for (const TFunction<void()>& A : Answers) A(); };
+    auto Run = [](FSCLift& L) { for (int32 I = 0; I < 600; ++I) L.Tick(0.05); };
+    FSCGrantOutcome Granted;
+    Granted.bGranted = true;
+    {
+        // What nobody decided, and what a failing session still grants, is no hold: the input is refused.
+        FRegistrarWorld W(false);
+        ASCVehicle* V = WithLift(W);
+        FSCGrantOutcome Unknown, Failing = Granted;
+        Unknown.bUnknown = true;
+        Failing.bSessionFailing = true;
+        for (const FSCGrantOutcome& O : {Unknown, Failing})
+        {
+            W.Registrar.Claimed = O;
+            TestFalse(TEXT("the call is refused"), Call(V, 1));
+            TestTrue(TEXT("nothing asked of the lift, no control of it"), V->Lifts[0]->Queue.IsEmpty() && !V->LiftGrantOf(0));
+            W.Registrar.Held.Reset();
+        }
+    }
+    {
+        // I2: the stops a lift still has to serve end with the session they were ordered in; a leg under way arrives.
+        FRegistrarWorld W(false);
+        W.Registrar.Claimed = Granted;
+        ASCVehicle* V = WithLift(W);
+        FSCLift& L = *V->Lifts[0];
+        TestTrue(TEXT("called to two stops"), Call(V, 1) && Call(V, 2) && L.Queue.Num() == 2);
+        for (int32 I = 0; I < 40 && L.State != ESCLiftState::Moving; ++I) L.Tick(0.05);
+        TestTrue(TEXT("on its way to the first"), L.State == ESCLiftState::Moving && L.TargetStop == 1);
+        const TArray<TFunction<void()>> Answers = NextSession(W, V);
+        TestEqual(TEXT("nothing outside is told before the delivery"), L.Queue.Num(), 2);
+        Deliver(Answers);
+        Run(L);
+        TestTrue(TEXT("it arrives, and does not go on to the second"), L.IsIdle() && L.CurrentStop == 1);
+
+        // A follower's stops, taken from another holder's state, likewise.
+        FSCLiftIntent Theirs;
+        Theirs.At = 1;
+        Theirs.Target = 3;
+        FSCGrantView View;
+        View.Holder = 9;
+        View.Epoch = 4;
+        View.Value = SCGrants::LiftValue(Theirs);
+        TestTrue(TEXT("follows the other holder"), V->ReconcileLift(0, View) && L.Queue.Num() == 1);
+        Deliver(NextSession(W, V));
+        Run(L);
+        TestTrue(TEXT("their call ended with the session"), L.IsIdle() && L.CurrentStop == 1);
+
+        // Lost, and not yet reconciled when the session ends.
+        Call(V, 2);
+        V->EndLiftControl(0, TEXT("lost"));
+        Deliver(NextSession(W, V));
+        TestTrue(TEXT("a lost lift's stops too"), L.Queue.IsEmpty());
+
+        // Taken in the next session before the old one's answers are delivered: that session's call stands.
+        Call(V, 2);
+        const TArray<TFunction<void()>> Late = NextSession(W, V);
+        Call(V, 3);
+        Deliver(Late);
+        TestTrue(TEXT("the new session's call stands"), L.Queue.ContainsByPredicate([](const FSCLiftRequest& R) { return R.Stop == 3; }));
+    }
+    {
+        // I3: an input that waited for its claim ends the session: the inputs behind it are dropped with it.
+        FRegistrarWorld W(false);
+        W.Registrar.Claimed = Granted;
+        W.Registrar.bHold = true;
+        ASCVehicle* V = WithLift(W);
+        int32 Applied = 0;
+        V->LiftInput(0, [&] { ++Applied; Deliver(NextSession(W, V)); return true; }, TEXT("test"), 1);
+        V->LiftInput(0, [&] { ++Applied; return true; }, TEXT("test"), 2);
+        W.Registrar.Decide();
+        TestTrue(TEXT("only the first ran"), Applied == 1 && !V->LiftGrantOf(0));
+    }
+    {
+        // The lift of a bundle world's environment is local: no session's end touches it.
+        FRegistrarWorld W(true);
+        ASCVehicle* V = WithLift(W);
+        TestTrue(TEXT("called"), Call(V, 2));
+        Deliver(NextSession(W, V));
+        TestEqual(TEXT("its stop stays"), V->Lifts[0]->Queue.Num(), 1);
+    }
     return !HasAnyErrors();
 }
 

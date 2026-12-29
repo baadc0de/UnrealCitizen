@@ -1123,7 +1123,8 @@ private:
         TMap<int32, FRelock> Relocks;
         /** Doors a sensor's accepted open opened (#7), with that write's epoch: closed by the sensor's exit. */
         TMap<int32, uint64> SensorOpened;
-        /** Lift claims and held lifts with their queued inputs (#8), and a follower's view of another holder's lift. */
+        /** Lift claims and held lifts with their queued inputs (#8), and a follower's view of another holder's lift (an empty
+         *  one from the end of this instance's own control to the first view). */
         TMap<int32, FLiftGrant> LiftGrants;
         TMap<int32, FLiftFollow> LiftFollows;
     };
@@ -1145,6 +1146,8 @@ private:
     TOptional<FDoorGrant> TakeDoorHead(int32 Index, uint64 Serial, uint64 OrderId);
     /** A lift's grant in the struct Serial names. */
     FLiftGrant* LiftGrantIn(int32 LiftIndex, uint64 Serial);
+    /** The stops a lift was given in the session before Serial's end with that session. A leg under way arrives. */
+    void CancelSettledLiftStops(int32 LiftIndex, uint64 Serial);
     /** Swap the per-session state for one of Generation (bEnd: the actor goes; local orders settled too, nothing carried):
      *  stamped items settled (waiters' answers to Out), local orders carried and their exposed heads scheduled (to Out). */
     int32 SwapArbiterSession(uint64 Generation, TArray<TFunction<void()>>& Out, bool bEnd);

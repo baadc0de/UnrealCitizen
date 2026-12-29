@@ -1247,6 +1247,16 @@ int32 ASCVehicle::SwapArbiterSession(uint64 Generation, TArray<TFunction<void()>
         ArbiterState->Secure = MoveTemp(Old->Secure);
         ArbiterState->Relocks = MoveTemp(Old->Relocks);
     }
+    // The stops a shared lift still has to serve were ordered in that session too (as a loading platform's remaining steps).
+    TArray<int32> Shared;
+    if (!bEnd && Old->Generation)
+        for (int32 L = 0; L < Lifts.Num(); ++L)
+            if (!Lifts[L]->Queue.IsEmpty() && (Old->LiftGrants.Contains(L) || Old->LiftFollows.Contains(L))) Shared.Add(L);
+    if (!Shared.IsEmpty())
+        Out.Add([Weak = TWeakObjectPtr<ASCVehicle>(this), Shared = MoveTemp(Shared), Serial = ArbiterState->Serial] {
+            for (const int32 L : Shared)
+                if (ASCVehicle* Self = Weak.Get()) Self->CancelSettledLiftStops(L, Serial);
+        });
     Settled += Old->Secure.Num() + Old->Relocks.Num() + Old->SensorOpened.Num() + Old->LiftGrants.Num() + Old->LiftFollows.Num();
     if (Settled)
     {
