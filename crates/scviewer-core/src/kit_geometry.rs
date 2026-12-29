@@ -192,16 +192,21 @@ pub(super) fn read(
             .round() as i32;
         append_contact(&mut mesh, &faces);
         Contact::Estimated
-    } else if let Some(stem) = measure_stem(&render, mesh.min_mm[2], mesh.max_mm[2]) {
-        if install_stem(&mut mesh, stem) {
-            Contact::Estimated
-        } else {
-            Contact::Thin
-        }
     } else {
-        Contact::Unknown
+        infer_plant_contact(&mut mesh, &render)
     };
     Ok((mesh, contact))
+}
+
+pub(super) fn infer_plant_contact(mesh: &mut Mesh, faces: &[Face]) -> Contact {
+    let Some(stem) = measure_stem(faces, mesh.min_mm[2], mesh.max_mm[2]) else {
+        return Contact::Unknown;
+    };
+    if install_stem(mesh, stem) {
+        Contact::Estimated
+    } else {
+        Contact::Thin
+    }
 }
 
 pub(super) fn peer_stem(mesh: &Mesh, peer: &Mesh) -> Option<Stem> {

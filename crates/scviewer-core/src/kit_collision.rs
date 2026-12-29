@@ -9,7 +9,7 @@ pub(super) const MIN_STEM_MM: i32 = 20;
 const STEM_SLICES: usize = 16;
 
 #[derive(Clone, Copy)]
-pub(super) struct Stem {
+pub(in crate::kit_export) struct Stem {
     pub radius_mm: i32,
     pub bottom_mm: i32,
     pub top_mm: i32,
@@ -263,13 +263,31 @@ mod tests {
 
     #[test]
     fn plant_stem_blocks_but_grass_card_does_not() {
+        use super::super::{Contact, infer_plant_contact};
+        use crate::kit_export::Mesh;
+
+        let plant = |height| Mesh {
+            id: "synthetic".into(),
+            glb: String::new(),
+            kind: "plant",
+            surface: String::new(),
+            min_mm: [-80, -80, 0],
+            max_mm: [80, 80, height],
+            stem_mm: 0,
+            crown_mm: 80,
+            points_mm: Vec::new(),
+            triangles: Vec::new(),
+        };
         let visible = prism_faces(DVec3::Z * 0.5, DVec3::Z, 0.08, 0.5);
-        let stem = measure_stem(&visible, 0, 1000).unwrap();
-        assert!(stem.radius_mm >= MIN_STEM_MM);
-        assert_eq!(stem.top_mm, 1000);
-        assert_eq!(stem_faces(stem).len(), 16);
+        let mut tree = plant(1000);
+        assert!(infer_plant_contact(&mut tree, &visible) == Contact::Estimated);
+        assert!(tree.stem_mm >= MIN_STEM_MM);
+        assert_eq!(tree.points_mm.iter().map(|p| p[2]).max(), Some(1000));
+        assert_eq!(tree.triangles.len(), 16);
         let grass = [[DVec3::ZERO, DVec3::X * 0.08, DVec3::Z * 0.3]];
-        assert!(measure_stem(&grass, 0, 300).is_none());
+        let mut grass_mesh = plant(300);
+        assert!(infer_plant_contact(&mut grass_mesh, &grass) == Contact::Unknown);
+        assert!(grass_mesh.triangles.is_empty());
     }
 
     #[test]
