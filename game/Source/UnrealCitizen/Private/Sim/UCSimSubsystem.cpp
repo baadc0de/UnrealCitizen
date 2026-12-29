@@ -491,14 +491,13 @@ void UUCSimSubsystem::RequestFailSession(uint32 Code, const FString& Why)
     PendingFailCode = Code;
     PendingFailWhy = Why;
     PendingFailEpoch = SimEpoch;
-    PendingFailSeq = NextDeliveryOrder(); // review r7 #7: applied once what was queued before it is delivered
     UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_FAIL_PENDING session_epoch=%llu %s (%s): applied when the current processing returns"), (unsigned long long)SimEpoch,
            *Why, UCSim::CodeName(Code));
 }
 
 bool UUCSimSubsystem::ApplyPendingFail()
 {
-    // Review r6: the delivery point only (no operation on the stack), after the answers queued before it.
+    // The delivery point only (no operation on the stack), before anything queued.
     if (!bFailPending || InLifecycleOperation()) return false;
     bFailPending = false;
     if (PendingFailEpoch != SimEpoch || !Session)
@@ -604,8 +603,8 @@ bool UUCSimSubsystem::DeliverOne()
     switch (D.Kind)
     {
     // Lifecycle notices: delivered once, whatever opened since (the run that depended on that session fails).
-    case FSimDelivery::EKind::Failed: OnSessionFailed.Broadcast(*this); break;
-    case FSimDelivery::EKind::Refused: OnOpenRefused.Broadcast(*this); break;
+    case FSimDelivery::EKind::Failed: SessionFailed.Broadcast(*this); break;
+    case FSimDelivery::EKind::Refused: OpenRefused.Broadcast(*this); break;
     case FSimDelivery::EKind::Call: D.Call(); break; // an answer owed to outside code, whatever opened since
     case FSimDelivery::EKind::RemoveInstance:
         // Whatever session opened since: the placement's ownership ended with its own.
@@ -636,14 +635,6 @@ bool UUCSimSubsystem::DeliverOne()
     return true;
 }
 
-uint64 UUCSimSubsystem::NextLifecycleOrder() const { return bFailPending ? PendingFailSeq : MAX_uint64; }
-
-void UUCSimSubsystem::ApplyNextLifecycle()
-{
-    // Review r8 (I1, I4): the one lifecycle request kept: the pending failure, in its place after the deliveries queued before it.
-    if (!ApplyPendingFail()) bFailPending = false; // never left pending at the delivery point
-}
-
 void UUCSimSubsystem::DeliverPending()
 {
     if (bDelivering || bHoldDeliveries || bShuttingDown) return;
@@ -654,15 +645,14 @@ void UUCSimSubsystem::DeliverPending()
     constexpr int32 Cap = 4096; // a holder that asks again on every answer cannot spin a frame: the rest next frame
     for (int32 N = 0; N < Cap; ++N)
     {
+        // The pending failure before the next answer, whenever it was raised: its session closes first, so an answer decided
+        // under it is told as that session's (unknown, with its receipt) and nobody acts on it.
+        if (ApplyPendingFail()) continue;
         UUCGrantSubsystem* G = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCGrantSubsystem>() : nullptr;
         const uint64 Mine = Deliveries.IsEmpty() ? MAX_uint64 : Deliveries[0].Seq;
         const uint64 Theirs = G ? G->NextDeliveryOrder() : MAX_uint64;
-        const uint64 Life = NextLifecycleOrder();
-        const uint64 First = FMath::Min3(Mine, Theirs, Life);
-        if (First == MAX_uint64) return;
-        // Review r7 #7, #8: one order for answers, broadcasts and lifecycle requests alike.
-        if (First == Life) ApplyNextLifecycle();
-        else if (First == Theirs) G->DeliverOne();
+        if (Mine == MAX_uint64 && Theirs == MAX_uint64) return;
+        if (Theirs < Mine) G->DeliverOne();
         else DeliverOne();
     }
     UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_DELIVERY capped at %d this frame: the rest next frame"), Cap);
@@ -1196,9 +1186,21 @@ bool UUCSimSubsystem::DestroyShip(uint64 InEpoch, uint64 Token, FString& OutErro
     return true;
 }
 
+bool UUCSimSubsystem::ReadAudit(uint64& OutCommands, uint64& OutGrants)
+{
+    if (!Session) return false;
+    const uint32 Injected = InjectedAuditCode; // tests
+    InjectedAuditCode = 0;
+    const uint32 Rc = Injected ? Injected : Session->AdmittedCounts(OutCommands, OutGrants);
+    // UC_UNSUPPORTED is a library without these counts, which a legacy session may run on. Any other terminal code is the
+    // session's stop, whoever reads (a diagnostic route included).
+    if (Rc != UC_UNSUPPORTED && FUCShipIdentity::IsTerminalTransport(Rc)) RequestFailSession(Rc, TEXT("an audit read returned a terminal code"));
+    return Rc == UC_OK;
+}
+
 bool UUCSimSubsystem::CheckAudit(FString& OutWhy)
 {
-    if (!Session || !UCSim::HasIncarnations()) return true;
+    if (!Session) return true;
     // A write whose value was derived from presentation (only the test-only constructor makes one): the audit names its
     // producer; a difference in the counts below is a bypass.
     if (UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>())
@@ -1210,16 +1212,7 @@ bool UUCSimSubsystem::CheckAudit(FString& OutWhy)
                    (unsigned long long)SimEpoch, (unsigned long long)ActorId, *Producer.ToString());
         }
     uint64 Commands = 0, Grants = 0;
-    const uint32 Injected = InjectedAuditCode; // tests
-    InjectedAuditCode = 0;
-    const uint32 Rc = Injected ? Injected : Session->AdmittedCounts(Commands, Grants);
-    if (Rc != UC_OK)
-    {
-        // Review r10 #11 (I4): a terminal read is the session's stop, published now (never a passed audit, never a bypass); a
-        // busy one is read again next frame.
-        if (FUCShipIdentity::IsTerminalTransport(Rc)) RequestFailSession(Rc, TEXT("an audit read returned a terminal code"));
-        return true;
-    }
+    if (!ReadAudit(Commands, Grants)) return true; // no counts to compare with: never a passed audit, never a bypass
     const int64 Queued = LaneQueue.AcceptedCount();
     int64 Arbiter = 0;
     if (const UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>()) Arbiter = G->AuditCount();
@@ -1233,12 +1226,13 @@ TSharedRef<FJsonObject> UUCSimSubsystem::AuditJson()
 {
     TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
     uint64 Commands = 0, Grants = 0;
-    const uint32 Rc = Session ? Session->AdmittedCounts(Commands, Grants) : UC_STOPPED;
-    // Review r10 #11: the diagnostic read classified as the audit's: a terminal code is the session's stop, published now.
-    if (Session && FUCShipIdentity::IsTerminalTransport(Rc)) RequestFailSession(Rc, TEXT("an audit read returned a terminal code"));
-    O->SetStringField(TEXT("code"), UCSim::CodeName(Rc));
-    O->SetNumberField(TEXT("library_commands"), double(Commands));
-    O->SetNumberField(TEXT("library_grants"), double(Grants));
+    const bool bAvailable = ReadAudit(Commands, Grants);
+    O->SetBoolField(TEXT("available"), bAvailable);
+    if (bAvailable)
+    {
+        O->SetNumberField(TEXT("library_commands"), double(Commands));
+        O->SetNumberField(TEXT("library_grants"), double(Grants));
+    }
     O->SetNumberField(TEXT("queue_accepted"), double(LaneQueue.AcceptedCount()));
     const UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>();
     O->SetNumberField(TEXT("arbiter_accepted"), G ? double(G->AuditCount()) : 0.0);
@@ -1356,7 +1350,7 @@ bool UUCSimSubsystem::RestartNow()
     if (Open()) return true;
     // Review r6 #11: the replacement did not open (refused, or the close found the registrar poisoned, which failed the
     // instance closed already): the instance fails closed, and a run that depended on its session is told as for any
-    // failure (OnSessionFailed, at the delivery point).
+    // failure (SessionFailed, at the delivery point).
     if (!bFailed)
     {
         bFailed = true;
@@ -1410,6 +1404,21 @@ int32 UUCSimSubsystem::SubmitOrdered(TArray<UcCommand>& Commands, TArray<UcAdmis
     // target between the target choice and the submit) is retargeted and admitted before any later command of its lane
     // can raise the watermark past it.
     return LaneQueue.SubmitOrdered(Commands, SimEpoch, ProducerDriver, Out, OutCode, Retargeted);
+}
+
+void UUCSimSubsystem::TickLatch(UWorld& World, float DeltaSeconds)
+{
+    UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>();
+    Latch(World, DeltaSeconds);
+    if (G) G->Latch(World); // WP-N5b: outcomes before the seats, doors and lifts move
+    PostLatch();
+    DeliverPending();
+}
+
+void UUCSimSubsystem::TickSample(UWorld& World, float DeltaSeconds)
+{
+    Sample(World, DeltaSeconds);
+    if (UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>()) G->Sample(World);
 }
 
 void UUCSimSubsystem::Latch(UWorld& World, float)

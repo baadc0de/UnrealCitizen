@@ -337,13 +337,13 @@ bool UUCGrantSubsystem::DeliverOne()
     if (Sim) NoEntry.Emplace(Sim->EntryDepth, 0);
     FDelivery D = MoveTemp(Deliveries[0]);
     Deliveries.RemoveAt(0, EAllowShrinking::No);
+    // The one test of authority for every kind of delivery: the session that owes it is still open and not failing.
+    const bool bCurrent = Current(D.Epoch) && !FailurePending();
     if (D.bPresentation)
     {
         // Review r7 #3: the door's and lift's delegates (door motion, lift requests) run here, never inside the latch; a
         // closed session's state is not presented.
-        // Review r10 #10 (I4): and nothing presented while a failure is pending (the decisions read before it are still
-        // settled in their order; the actors do not move for a failing session).
-        if (Current(D.Epoch) && !FailurePending()) D.Apply();
+        if (bCurrent) D.Apply();
         return true;
     }
     if (D.bLoss)
@@ -353,7 +353,6 @@ bool UUCGrantSubsystem::DeliverOne()
         D.Lost();
         return true;
     }
-    const bool bCurrent = Current(D.Epoch);
     if (D.bAbandoned)
     {
         // Abandoned after its decision was read (review r6 #9): its callback never runs, and a hold it installed goes back.
@@ -364,14 +363,19 @@ bool UUCGrantSubsystem::DeliverOne()
     FSCGrantOutcome O = D.Outcome;
     if (!bCurrent)
     {
-        // Owed by a session that has closed since: never a success. Its caller learns the session closed (unknown), once; a
-        // hold the decision installed went with that close and was never this caller's (no loss notice follows).
+        // Owed by a session that has closed or is failing since: never a success. Its caller learns that (unknown), once,
+        // with the receipt of what the registrar decided and nothing to act on (no motion, no follow-up order); a hold the
+        // decision installed goes with that close and was never this caller's (no loss notice follows).
         UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_DECISION_DISCARDED actor=%llu request=%llx owed_by=%llu session_epoch=%llu bound=%d: answered unknown"),
                (unsigned long long)ActorId, (unsigned long long)D.Request, (unsigned long long)D.Epoch, (unsigned long long)SessionEpoch, Session ? 1 : 0);
         if (!D.Outcome.bUnknown) ++Count.Unknown; // review r7 #16: an answer queued as unknown was counted when it was queued
         O = FSCGrantOutcome();
         O.bUnknown = true;
         O.Request = D.Request;
+        O.bAdmitted = D.Outcome.bAdmitted;
+        O.AdmissionTick = D.Outcome.AdmissionTick;
+        O.DueTick = D.Outcome.DueTick;
+        O.RegistrarTerminal = D.Outcome.RegistrarTerminal;
     }
     else if (D.bClaimGrant)
     {
@@ -455,7 +459,7 @@ void UUCGrantSubsystem::NoteTerminal(uint32 Rc, const TCHAR* Where) const
     if (!Session || DeferredFailCode) return;
     // Review r3 #1, r6: a terminal code closes nothing where it is met (inside a ledger operation, a scan, a pump, a read):
     // the arbiter stops using the session now, the instance's lane queue and actor work stop with it (review r6 #5), and
-    // the failure is applied at the delivery point (ApplyDeferredFail), after the answers already queued.
+    // the failure is applied at the delivery point (ApplyDeferredFail), before the answers already queued.
     DeferredFailCode = Rc;
     DeferredFailWhere = Where;
     UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_FAIL_PENDING actor=%llu code=%s at=%s: applied at the delivery point"), (unsigned long long)ActorId, UCSim::CodeName(Rc), Where);
@@ -942,7 +946,7 @@ void UUCGrantSubsystem::Pump()
         C.request_id = R.Id;
         C.epoch = R.Epoch;
         C.value = R.Value;
-        UcGrantAdmission A;
+        UcGrantAdmission A{};
         uint32 Rc = UC_OK;
         if (SubmitCodeCount > 0)
         {
@@ -1193,9 +1197,7 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         if (FailReadsAfter >= 0 && FailReadsAfter-- == 0) Rc = UC_POISONED; // test: a later read of this scan fails
         if (IsTerminalCode(Rc))
         {
-            // Never retried forever: the stop is published now (review r6 #5); the decisions already read are delivered
-            // first, then the failure is applied (the delivery point).
-            Terminal = Rc; // noted once the decisions read before it are queued (review r7 #7: they come first)
+            Terminal = Rc; // never retried forever
             break;
         }
         if (Rc != UC_OK)
@@ -1213,17 +1215,12 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         Decided.Emplace(MoveTemp(R), V);
         InFlight.RemoveAt(I);
     }
-    // Decisions read before a terminal error are delivered as decided (each exactly once); the failure is applied at the
-    // delivery point after them (review r6).
     // Review r8 #3: the stop is published before the decisions are resolved (an abandoned grant's release, or anything a
-    // resolution pumps, submits nothing more), and the failure's place in the delivery order is taken after them.
+    // resolution pumps, submits nothing more). A decision read before the terminal is recorded and answered once, as every
+    // answer of a failing session: with its receipt, without authority.
     if (Terminal) NoteTerminal(Terminal, TEXT("outcome"));
     for (auto& [R, V] : Decided) Resolve(R, V, Epoch);
-    if (Terminal)
-    {
-        if (UUCSimSubsystem* Owner = GetGameInstance()->GetSubsystem<UUCSimSubsystem>()) Owner->OrderPendingFailNow();
-        return;
-    }
+    if (Terminal) return;
     // Releases that found the registrar busy go again, each bound to its occupancy and keeping its handle: one serviced
     // after a later claim of the same key (installed above) can never release that later hold.
     if (!bHoldDeferred)

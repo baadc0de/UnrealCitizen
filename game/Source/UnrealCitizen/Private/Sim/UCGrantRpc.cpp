@@ -46,6 +46,12 @@ bool Kind(const FString& Name, ESCGrantKind& Out)
 bool Id(const TSharedPtr<FJsonObject>& B, uint64& Out) { return UCSimGame::ResourceId(B, Out); }
 } // namespace
 
+/** What /grants/drop_ack reaches of the arbiter's private calls. */
+struct FUCGrantRouteEntry
+{
+    static void DropNextAcks(UUCGrantSubsystem& G, int32 N) { G.DropNextAcks(N); }
+};
+
 /** Ids are 64-bit: sent as 16 hex digits (JSON numbers lose them). */
 bool UCSimGame::ResourceId(const TSharedPtr<FJsonObject>& B, uint64& Out)
 {
@@ -185,17 +191,19 @@ public:
             if (!Request) return Reply(Fail(TEXT("not queued")));
             bool bWait = false;
             if (B) B->TryGetBoolField(TEXT("wait"), bWait);
-            // Review r6, r10 #8: refused at once (no session, the admission gate): its answer comes at the next delivery point,
-            // and the reply waits for it, so the local refusal (or the unknown) is told as such.
-            if (UUCGrantSubsystem::IsAnswerHandle(Request)) bWait = true;
+            // No record of it after the submit: it was answered already (no session, the admission gate, rejected at its
+            // admission), and that answer comes at the next delivery point: the reply waits for it and tells it as it is.
+            if (!G->FindRecord(Request)) bWait = true;
             const TWeakObjectPtr<UUCGrantSubsystem> WeakG = G;
             auto Answer = [WeakG, Request, Settle]() -> TSharedPtr<FJsonObject> {
                 const UUCGrantSubsystem* G = WeakG.Get();
                 if (Settle->bDone && Settle->O.bUnknown)
                 {
-                    FObj E = Fail(TEXT("its session closed before a decision"));
+                    FObj E = Fail(TEXT("its session closed or failed before the answer"));
                     E->SetNumberField(TEXT("status"), 409);
                     E->SetNumberField(TEXT("request_id"), double(Request));
+                    // The registrar may have decided it all the same, too late to act on.
+                    E->SetStringField(TEXT("terminal"), Settle->O.RegistrarTerminal ? FString(UCSim::DispositionName(Settle->O.RegistrarTerminal)) : FString(TEXT("none")));
                     return E;
                 }
                 const FUCGrantRecord* R = G ? G->FindRecord(Request) : nullptr;
@@ -259,7 +267,7 @@ public:
             int64 N = 1;
             FString Error;
             if (!UCSimGame::IntegerField(B, TEXT("count"), 0, MAX_int32, 1, N, Error)) return Reply(Fail(Error));
-            G->DropNextAcks(int32(N));
+            FUCGrantRouteEntry::DropNextAcks(*G, int32(N));
             Reply(Okay(MakeShared<FJsonObject>()));
         });
     }

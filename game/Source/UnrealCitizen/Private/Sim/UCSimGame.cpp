@@ -11,29 +11,23 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogUCSimGame, Log, All);
 
-namespace
-{
-/** Both points of a world go to its game instance's session (each PIE client's world to its own). */
+/** Both points of a world go to its game instance's session (each PIE client's world to its own). The one class beside the
+ *  subsystem itself that ticks it (its friend, so not in the anonymous namespace). */
 class FUCSimTickHook final : public ISCSimTickHook
 {
 public:
     void Latch(UWorld& World, float DeltaSeconds) override
     {
-        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->Latch(World, DeltaSeconds);
-        if (UUCGrantSubsystem* G = UUCGrantSubsystem::Get(&World)) G->Latch(World); // WP-N5b: outcomes before seats, doors and lifts move
-        // Review r7 #4: the actors of proven placements (spawn, rows, registration) after both latches, outside them.
-        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->PostLatch();
-        // Review r6: the one delivery point, with no lifecycle operation on the stack: the callbacks and broadcasts both
-        // latches queued, then the lifecycle requests deferred meanwhile (still before the seats, doors and lifts move).
-        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->DeliverPending();
+        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->TickLatch(World, DeltaSeconds);
     }
     void Sample(UWorld& World, float DeltaSeconds) override
     {
-        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->Sample(World, DeltaSeconds);
-        if (UUCGrantSubsystem* G = UUCGrantSubsystem::Get(&World)) G->Sample(World);
+        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->TickSample(World, DeltaSeconds);
     }
 };
 
+namespace
+{
 FAutoConsoleCommandWithWorldAndArgs GSimDebug(TEXT("uc.Sim.Debug"), TEXT("uc.Sim.Debug [1|0] [scale]: the toy session's bodies in front of the view (WP-N1b)"),
                                              FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
                                                  if (UUCSimSubsystem* S = UUCSimSubsystem::Get(World))

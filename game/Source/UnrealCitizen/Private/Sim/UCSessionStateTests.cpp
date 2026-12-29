@@ -9,17 +9,24 @@
 //   UnrealCitizen.Grants.SensorOwnTransition    (r10 #14) a sensor arms only on its own accepted open.
 //   UnrealCitizen.Grants.CargoAccessRegistrarLock (r10 #12) cargo access reads a discovered access door's lock from the
 //                                                     registrar snapshot, never the rendered bit.
+//   UnrealCitizen.Grants.UnknownMovesNothing    an answer without authority plays no door and starts no follow-up order.
+//   UnrealCitizen.Cargo.AccessRefused           a grid whose way in was refused stays closed and is asked for again.
+//   UnrealCitizen.Sim.AuditUnavailable          an audit read the library does not have fails no session; a terminal one does.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Dom/JsonObject.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Cargo/SCCargoGridComponent.h"
 #include "Cargo/SCCargoSubsystem.h"
+#include "SCEnvironmentAccess.h"
 #include "SCGrants.h"
 #include "SCRigComponent.h"
 #include "SCVehicle.h"
 #include "Sim/UCSimGame.h"
+#include "Sim/UCSimTestAccess.h"
 
 namespace
 {
@@ -287,6 +294,82 @@ bool FUCGrantCargoAccessRegistrarLockTest::RunTest(const FString&)
     Fake.DoorValue = SCGrants::DoorValue(false, false); // the registrar: closed, unlocked
     Cargo->RequestAccess(Grid, true, 0, Guest, &Refusal);
     TestNotEqual(TEXT("no refusal for a lock only the rendering shows"), Refusal, FString(TEXT("Hold locked by owner")));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantUnknownMovesNothingTest, "UnrealCitizen.Grants.UnknownMovesNothing", Flags)
+bool FUCGrantUnknownMovesNothingTest::RunTest(const FString&)
+{
+    // A door write the registrar granted, delivered after its session began to fail: unknown, with the receipt. The order ends
+    // there: its waiter told, the door as it was, no further write (before, a grant here closed it).
+    FHeldArbiter Fake;
+    FFakeWorld W(Fake, true);
+    ASCVehicle* S = W.Ship(1, TEXT("test:unknown"), /*bOpen=*/true);
+    Fake.DoorValue = SCGrants::DoorValue(true, false);
+    Fake.DoorEpoch = 3;
+    const TSharedRef<TArray<FString>> Told = MakeShared<TArray<FString>>();
+    S->RequestDoorGrant(0, ESCShipDoorAction::Close, NAME_None, {}, [Told](const FString& Why) { Told->Add(Why); }, false);
+    if (!TestEqual(TEXT("one write in flight"), Fake.Held.Num(), 1)) return false;
+    FSCGrantOutcome O;
+    O.bUnknown = O.bAdmitted = true;
+    O.RegistrarTerminal = 1; // decided there all the same
+    FSCGrantDone Done = MoveTemp(Fake.Held[0]);
+    Done(O);
+    TestTrue(TEXT("the waiter told once, not as done"), Told->Num() == 1 && !(*Told)[0].IsEmpty());
+    TestFalse(TEXT("nothing pending"), S->IsDoorGrantPending(0));
+    TestTrue(TEXT("the door as it was"), S->IsDoorOpen(0) && !S->IsDoorPlaying(0));
+    TestEqual(TEXT("no further write"), Fake.Writes.Num(), 1);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCCargoAccessRefusedTest, "UnrealCitizen.Cargo.AccessRefused", Flags)
+bool FUCCargoAccessRefusedTest::RunTest(const FString&)
+{
+    // What discovery and a request do with the access rule's answer. Refused: the grid is closed, not opened, so the next
+    // request asks again (before: discovery took a refused environment grid for open). Opened: the door is waited for.
+    FHeldArbiter Fake;
+    FFakeWorld W(Fake, true);
+    USCCargoSubsystem* Cargo = W.World->GetSubsystem<USCCargoSubsystem>();
+    if (!TestNotNull(TEXT("cargo subsystem"), Cargo)) return false;
+    auto* Grid = NewObject<USCCargoGridComponent>(W.Ship(1, TEXT("test:gate")));
+    Grid->OwnerVehicle = Cast<ASCVehicle>(Grid->GetOwner());
+    Grid->Kind = ESCCargoGridKind::Environment;
+    Grid->bAccessRule = true;
+    FSCAccessResult Result;
+    Result.Refusal = TEXT("Access door refused");
+    FString Refusal;
+    TestFalse(TEXT("refused"), Cargo->OpenAccess(Grid, Result, 0, Refusal));
+    TestEqual(TEXT("the reason handed on"), Refusal, Result.Refusal);
+    Cargo->UpdateAccess(Grid, 0);
+    TestTrue(TEXT("closed, and not taken for opened"), !Grid->bAccessOpened && Grid->Access == ESCCargoGridAccess::Closed);
+    Result.Refusal.Reset();
+    FSCAccessMove& Gate = Result.Moves.AddDefaulted_GetRef();
+    Gate.bDoor = true;
+    Gate.Door = 0;
+    TestTrue(TEXT("opened"), Cargo->OpenAccess(Grid, Result, 0, Refusal));
+    TestTrue(TEXT("its door is waited for"), Grid->bAccessOpened && Grid->AccessDoors == TArray<int32>{0});
+    Cargo->UpdateAccess(Grid, 0); // the gate stands closed: shut again since
+    TestTrue(TEXT("closed with its gate"), !Grid->bAccessOpened && Grid->Access == ESCCargoGridAccess::Closed);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimAuditUnavailableTest, "UnrealCitizen.Sim.AuditUnavailable", Flags)
+bool FUCSimAuditUnavailableTest::RunTest(const FString&)
+{
+    // The admission counts came with the incarnation calls, which a legacy session runs without: its diagnostic says so and the
+    // session goes on (before: reading /sim/state failed it closed). A terminal code still stops it, whoever reads.
+    UUCSimSubsystem* Sim = NewObject<UUCSimSubsystem>(NewObject<UGameInstance>(GEngine)); // never initialized: no lifecycle runs
+    const auto Hidden = UCSimTest::Of(Sim);
+    ON_SCOPE_EXIT { Hidden->PutSession(nullptr); };
+    uint32 Code = 0;
+    Hidden->PutSession(FUCSimSession::Create(UC_LIVE, Code));
+    if (!TestTrue(TEXT("a legacy session"), Sim->HasSession() && Code == UC_OK)) return false;
+    TSharedRef<FJsonObject> Audit = Hidden->AuditJson();
+    TestTrue(TEXT("the counts of a library that has them"), Audit->GetBoolField(TEXT("available")) && Audit->HasField(TEXT("library_commands")));
+    Hidden->InjectAuditCodeForTests(UC_UNSUPPORTED);
+    Audit = Hidden->AuditJson();
+    TestTrue(TEXT("unavailable, no counts made up"), !Audit->GetBoolField(TEXT("available")) && !Audit->HasField(TEXT("library_commands")));
+    TestFalse(TEXT("the session goes on"), Sim->IsFailPending());
+    Hidden->InjectAuditCodeForTests(UC_POISONED);
+    Hidden->AuditJson();
+    TestTrue(TEXT("a terminal code is its stop"), Sim->IsFailPending());
     return true;
 }
 #endif

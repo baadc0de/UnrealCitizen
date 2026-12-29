@@ -16,7 +16,7 @@
 // Each records its numbers (AddInfo, UCGRANT_GATE lines) for viewer/verification/WP-N5.md.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
-#include "UCSimTestAccess.h"
+#include "../../UnrealCitizen/Private/Sim/UCSimTestAccess.h"
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -213,8 +213,8 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
         UUCGrantSubsystem* A = S->G(0);
         UUCGrantSubsystem* B = S->G(1);
         if (!A || !B) return;
-        A->SetPoseSamples(false);
-        B->SetPoseSamples(false);
+        Of(A)->SetPoseSamples(false);
+        Of(B)->SetPoseSamples(false);
         S->Token = UUCGrantSubsystem::RegistrarToken();
         TestNotEqual(TEXT("one process registrar"), S->Token, uint64(0));
         TestEqual(TEXT("both clients attached to it"), UUCGrantSubsystem::RegistrarUsers(), 2);
@@ -323,7 +323,7 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
             }
         }
         // A dropped acknowledgement: the claim is retried with the same id and payload.
-        G[0]->DropNextAcks(1);
+        Of(G[0])->DropNextAcks(1);
         const FSCGrantDone Done = S->Into(TEXT("door.A"));
         S->Out[TEXT("door.A")].Request = G[0]->Write(S->Door, SCGrants::DoorValue(true, false), Done);
     });
@@ -367,10 +367,10 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
         const int32 W = S->Winner[0];
         if (W < 0) return;
         UUCGrantSubsystem* Win = S->G(W);
-        Win->HoldQueue(true);
+        Of(Win)->HoldQueue(true);
         S->Out[TEXT("release.W")].Request = Win->Release(S->Seat, S->Into(TEXT("release.W")));
-        Win->QueuePoseSample(2, 222); // in flight with the seated epoch: denied once the release lands first
-        Win->HoldQueue(false);
+        Of(Win)->QueuePoseSample(2, 222); // in flight with the seated epoch: denied once the release lands first
+        Of(Win)->HoldQueue(false);
     });
     Step(this, TEXT("the seat released"), 10, [S] { return S->AllDone({TEXT("release.W")}); });
     Do([this, S] {
@@ -382,9 +382,9 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
         TestEqual(TEXT("walking again at pose epoch 3"), S->Out[TEXT("release.W")].O.PoseEpoch, uint64(3));
         S->Out[TEXT("claim.L")].Request = Lose->Claim(S->Seat, S->Into(TEXT("claim.L")));
         // A sample still queued under the seated epoch is dropped before it is sent.
-        Win->HoldQueue(true);
-        Win->QueuePoseSample(2, 444);
-        Win->HoldQueue(false);
+        Of(Win)->HoldQueue(true);
+        Of(Win)->QueuePoseSample(2, 444);
+        Of(Win)->HoldQueue(false);
     });
     Step(this, TEXT("the loser took the seat"), 10, [S] { return S->AllDone({TEXT("claim.L")}); });
     Do([this, S] {
@@ -396,7 +396,7 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
         S->Out[TEXT("old.release")].Request = Win->Submit(ESCGrantKind::Seat, S->Seat.Id, UC_RELEASE, 1, 0, S->Into(TEXT("old.release")));
         S->Out[TEXT("old.renew")].Request = Win->Submit(ESCGrantKind::Seat, S->Seat.Id, UC_RENEW, 1, 0, S->Into(TEXT("old.renew")));
         S->Out[TEXT("old.use")].Request = Win->Submit(ESCGrantKind::Seat, S->Seat.Id, UC_USE, 1, 5, S->Into(TEXT("old.use")));
-        Win->QueuePoseSample(3, 333); // the current epoch: applied
+        Of(Win)->QueuePoseSample(3, 333); // the current epoch: applied
     });
     Step(this, TEXT("old-epoch commands decided"), 10, [S] { return S->AllDone({TEXT("old.release"), TEXT("old.renew"), TEXT("old.use")}); });
     Wait(0.2); // the current-epoch sample lands
@@ -517,7 +517,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         S->Observer = FUCSimSession::Create(UCSim::ToyConfig(UC_LIVE, S->Token, 99), Code);
         for (int32 I = 0; I < 2; ++I)
         {
-            GrantsOf(S->W[I].Get())->SetPoseSamples(true);
+            Of(GrantsOf(S->W[I].Get()))->SetPoseSamples(true);
             GEngine->Exec(S->W[I].Get(), TEXT("sc.FP.Teleport 3530 0 -162"));
             GEngine->Exec(S->W[I].Get(), TEXT("sc.FP.AimAt 3393 -72 -37"));
         }
@@ -767,7 +767,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         return S->AllDone({TEXT("d.open")}) && Settled(0) && Settled(1) && S->C2Of(0)->IsDoorOpen(Ramp()) && S->C2Of(1)->IsDoorOpen(Ramp());
     });
     Do([S, Order] {
-        S->G(1)->PauseWatch(true);
+        Of(S->G(1))->PauseWatch(true);
         Order(0, ESCShipDoorAction::Close, TEXT("d.close0"));
     });
     Step(this, TEXT("doors: client 0 closed the ramp"), 60, [S, Ramp, Settled] { return S->AllDone({TEXT("d.close0")}) && Settled(0) && !S->C2Of(0)->IsDoorOpen(Ramp()); });
@@ -803,7 +803,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         SCGrants::DecodeDoor(V.value, bOpen, bLocked);
         TestTrue(TEXT("doors: the play wrote open and kept the registrar's lock"), V.epoch == S->EpochBefore + 1 && bOpen && bLocked);
         S->Notes += FString::Printf(TEXT(" kept_lock=%d"), bLocked);
-        S->G(1)->PauseWatch(false);
+        Of(S->G(1))->PauseWatch(false);
         Order(0, ESCShipDoorAction::Unlock, TEXT("d.unlock"));
     });
     Step(this, TEXT("doors: unlocked"), 30, [S] { return S->AllDone({TEXT("d.unlock")}); });
@@ -949,7 +949,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     // releases it; client 1 then reconciles once (its stop requested by the recovery) and that leg is cancelled at once, as
     // a blocked leg is. The next watches send it to the authoritative final stop again.
     Do([S] {
-        S->G(1)->PauseWatch(true);
+        Of(S->G(1))->PauseWatch(true);
         S->LiftStop[0] = S->Lift(0).CurrentStop == 2 ? 1 : 2;
         S->LiftStop[1] = S->Lift(1).CurrentStop;
         ASCVehicle* Ship = S->C2Of(0);
@@ -964,7 +964,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         S->DeniedBefore = S->C2Of(1)->LiftRecoveries;
         S->C2Of(1)->ReconcileLift(0, S->View(UC_LIFT, LiftKey()));
         S->Lift(1).CancelStop(S->LiftStop[0]); // the leg is blocked: its stop cancelled, the lift idle where it is
-        S->G(1)->PauseWatch(false);
+        Of(S->G(1))->PauseWatch(false);
     });
     Step(this, TEXT("lifts: the blocked follower reached the final stop"), 120, [S] { return S->Lift(1).IsIdle() && S->Lift(1).CurrentStop == S->LiftStop[0]; });
     Do([this, S] {
@@ -976,7 +976,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     // 0 takes the lift to the other deck and then closes its doors there (a stationary transition). Client 1 then follows:
     // it travels, its own arrival opens its doors, and the next watches close them to the published state.
     Do([S] {
-        S->G(1)->PauseWatch(true);
+        Of(S->G(1))->PauseWatch(true);
         S->LiftStop[0] = S->Lift(0).CurrentStop == 2 ? 1 : 2;
         ASCVehicle* Ship = S->C2Of(0);
         const int32 To = S->LiftStop[0];
@@ -997,7 +997,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     });
     Do([S] {
         S->DeniedBefore = S->C2Of(1)->LiftDoorFollows;
-        S->G(1)->PauseWatch(false);
+        Of(S->G(1))->PauseWatch(false);
     });
     Step(this, TEXT("lifts: the follower arrived one leg behind, its doors closed"), 120, [S] {
         const FSCLift& L = S->Lift(1);
@@ -1021,13 +1021,13 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     Step(this, TEXT("lifts: client 0 holds the lift and moves (settle case)"), 60, [S, LiftKey] {
         return S->Observe(UC_LIFT, LiftKey()).holder == S->G(0)->Actor() && S->Lift(0).State == ESCLiftState::Moving;
     });
-    Do([S] { S->G(0)->PauseLatch(true); });
+    Do([S] { Of(S->G(0))->PauseLatch(true); });
     Step(this, TEXT("lifts: the carriage idle, its release undecided"), 60, [S] { return S->Lift(0).IsIdle() && !S->C2Of(0)->LiftGrantOf(0); });
     Wait(1.0);
     Do([this, S] {
         TestTrue(TEXT("lifts: idle"), S->Lift(0).IsIdle());
         TestFalse(TEXT("lifts: not settled while the release is undecided"), S->C2Of(0)->IsLiftSettled(0));
-        S->G(0)->PauseLatch(false);
+        Of(S->G(0))->PauseLatch(false);
     });
     Step(this, TEXT("lifts: settled once the release is decided"), 10, [S] { return S->C2Of(0)->IsLiftSettled(0); });
     Do([S, LiftKey] { S->Notes += FString::Printf(TEXT(" settled_after_release=1 lift_holder_after=%llu"), (unsigned long long)S->Observe(UC_LIFT, LiftKey()).holder); });
@@ -1047,8 +1047,8 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         return S->Observe(UC_LIFT, LiftKey()).holder == S->G(0)->Actor() && S->Lift(0).State == ESCLiftState::Moving;
     });
     Do([S] {
-        S->G(0)->HoldQueue(true);
-        S->G(0)->PauseLatch(true);
+        Of(S->G(0))->HoldQueue(true);
+        Of(S->G(0))->PauseLatch(true);
         S->EpochBefore = S->G(0)->LastRequestId(); // client 0's writes from here on are counted
     });
     // Client 0 keeps its carriage moving between the decks while it believes it holds the lift (its cache says so).
@@ -1078,12 +1078,12 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     Do([this, S] {
         S->Renewals0 = S->C2Of(0)->LiftLossesWhileMoving;
         TestTrue(TEXT("lifts: client 0's carriage is moving when it resumes"), S->Lift(0).State == ESCLiftState::Moving);
-        S->G(0)->PauseLatch(false); // its next latch finds the lease gone (its queue still held: nothing goes out yet)
+        Of(S->G(0))->PauseLatch(false); // its next latch finds the lease gone (its queue still held: nothing goes out yet)
     });
     Step(this, TEXT("lifts: client 0's control ended while moving"), 10, [S] { return !S->C2Of(0)->LiftGrantOf(0); });
     Do([this, S] {
         TestEqual(TEXT("lifts: it ended while the carriage moved"), S->C2Of(0)->LiftLossesWhileMoving - S->Renewals0, 1);
-        S->G(0)->HoldQueue(false);
+        Of(S->G(0))->HoldQueue(false);
     });
     Step(this, TEXT("lifts: both at client 1's stop, released"), 180, [S, LiftIdle] {
         return LiftIdle() && S->Lift(0).CurrentStop == S->LiftStop[1] && S->Lift(1).CurrentStop == S->LiftStop[1];
@@ -1118,7 +1118,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     });
     Do([this, S] {
         ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
-        S->G(0)->HoldQueue(true);
+        Of(S->G(0))->HoldQueue(true);
         P->Explore(S->C2Of(0)); // the live change: the runtime stops, under a held seat
         TestTrue(TEXT("seats: still seated while the release is pending"), P->IsSeatActive() && P->GetSeatGrant().bHeld);
         TestEqual(TEXT("seats: the registrar still shows it seated"), S->Observe(UC_SEAT, S->Seat.Id).holder, S->G(0)->Actor());
@@ -1135,7 +1135,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
         TestTrue(TEXT("seats: still seated a second after the second exploration"), P->IsSeatActive());
         TestEqual(TEXT("seats: the registrar still shows it seated"), S->Observe(UC_SEAT, S->Seat.Id).holder, S->G(0)->Actor());
-        S->G(0)->HoldQueue(false);
+        Of(S->G(0))->HoldQueue(false);
     });
     Step(this, TEXT("seats: standing again"), 30, [S] { return !USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->IsSeatActive(); });
     Do([this, S] {
@@ -1159,7 +1159,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     Do([S] {
         ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
         S->Renewals0 = P->GetSeatGrant().ReleaseBaselines;
-        S->G(0)->HoldQueue(true);
+        Of(S->G(0))->HoldQueue(true);
         P->Explore(S->C2Of(0)); // its release is queued and cannot go
     });
     Step(this, TEXT("stalled: the seat's lease expired"), 30, [S] { return S->Observe(UC_SEAT, S->Seat.Id).holder == 0; });
@@ -1173,7 +1173,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     Wait(1.5);
     Do([S] { USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->Interact(); }); // the same seat again, queue still held
     Wait(1.0);
-    Do([S] { S->G(0)->HoldQueue(false); }); // the delayed completion: whatever the old release left goes now
+    Do([S] { Of(S->G(0))->HoldQueue(false); }); // the delayed completion: whatever the old release left goes now
     Step(this, TEXT("stalled: client 0 seated again"), 60, [S] {
         return USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->GetOccupiedSeatRole() == ESCSeatRole::Driver;
     });
@@ -1204,9 +1204,9 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
         S->Renewals0 = P->GetSeatGrant().ReleaseBaselines;
         S->DeniedBefore = S->G(0)->Counts().DeferredAbandoned;
-        S->G(0)->ForgetHeld(S->Seat); // the cache dropped the entry: the release reads the registrar (and no renewal goes)
-        S->G(0)->BusyNextReleaseReads(1);
-        S->G(0)->HoldDeferredReleases(true);
+        Of(S->G(0))->ForgetHeld(S->Seat); // the cache dropped the entry: the release reads the registrar (and no renewal goes)
+        Of(S->G(0))->BusyNextReleaseReads(1);
+        Of(S->G(0))->HoldDeferredReleases(true);
         P->Explore(S->C2Of(0)); // the release: uncached, the registrar busy, deferred
         TestEqual(TEXT("deferred: the release is deferred"), S->G(0)->DeferredReleaseCount(), 1);
     });
@@ -1226,7 +1226,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     });
     Do([S] {
         S->EpochBefore = S->Observe(UC_SEAT, S->Seat.Id).epoch;
-        S->G(0)->HoldDeferredReleases(false); // deferred releases are serviced from now on
+        Of(S->G(0))->HoldDeferredReleases(false); // deferred releases are serviced from now on
     });
     Wait(3.0);
     Do([this, S] {
@@ -1355,8 +1355,8 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     });
     // Totals once nothing of either client is queued or in flight (walking samples keep coming: a moment with none).
     Do([S] {
-        GrantsOf(S->W[0].Get())->SetPoseSamples(false);
-        GrantsOf(S->W[1].Get())->SetPoseSamples(false);
+        Of(GrantsOf(S->W[0].Get()))->SetPoseSamples(false);
+        Of(GrantsOf(S->W[1].Get()))->SetPoseSamples(false);
     });
     Step(this, TEXT("every request of both clients decided"), 20, [S] { return GrantsOf(S->W[0].Get())->Outstanding() == 0 && GrantsOf(S->W[1].Get())->Outstanding() == 0; });
     Do([this, S] {
@@ -1461,7 +1461,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         if (F) S->PoisonKey = {F->GetSeatGrant().SeatKind, F->GetSeatGrant().Seat}; // the pilot's own seat, as its runtime holds it
         S->PoisonPilot = const_cast<ASCFirstPersonCharacter*>(F);
         S->SeatLossesBefore = S->G(P)->LossesDelivered(S->PoisonKey);
-        S->G(P)->InjectReadFailure(UC_POISONED);
+        Of(S->G(P))->InjectReadFailure(UC_POISONED);
     });
     // Read as soon as the session has failed: the client's scenario fails with its session (review r5 #8) and its ship goes
     // with the run's cleanup a moment later, the first person with it.

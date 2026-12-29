@@ -14,6 +14,7 @@
 #include "Sim/UCSimInterp.h"
 #include "Sim/UCSimRequests.h"
 #include "Sim/UCSimSession.h"
+#include "Sim/UCSimTestAccess.h"
 #include "Sim/UCSimGame.h"
 #include "Sim/UCCanon.h"
 #include "SCRpcJson.h"

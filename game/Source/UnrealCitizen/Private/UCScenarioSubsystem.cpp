@@ -106,12 +106,12 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     // Review r3 #8: the session failing closed fails the scenario running on it.
     if (UUCSimSubsystem* SimDep = Collection.InitializeDependency<UUCSimSubsystem>())
     {
-        SimDep->OnSessionFailed.AddWeakLambda(this, [this](UUCSimSubsystem& S) {
+        SimDep->OnSessionFailed().AddWeakLambda(this, [this](UUCSimSubsystem& S) {
             if (bSessionDependent && (State == EState::Loading || State == EState::Starting || State == EState::Running))
                 Fail(FString::Printf(TEXT("its simulation session failed closed: %s"), *S.FailureReason()));
         });
         // Review r4 #2: its bundle open refused — the first, or a restart's replacement (the old session already closed).
-        SimDep->OnOpenRefused.AddWeakLambda(this, [this](UUCSimSubsystem& S) {
+        SimDep->OnOpenRefused().AddWeakLambda(this, [this](UUCSimSubsystem& S) {
             if (bBundleSession && (State == EState::Loading || State == EState::Starting || State == EState::Running))
                 Fail(FString::Printf(TEXT("the bundle session did not open: %s %s"), UCSim::CodeName(S.LastOpenCode()), *S.LastOpenError()));
         });

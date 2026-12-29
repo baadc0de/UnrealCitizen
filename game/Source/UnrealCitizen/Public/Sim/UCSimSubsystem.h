@@ -67,8 +67,11 @@ struct FUCSimView
 
 /** Review r7 #6: the publication's subscribers, delivered one by one with their session checked before each (a subscriber
  *  that restarts the session stops the rest of that publication's delivery). */
-struct FUCPublicationSubscribers
+class FUCPublicationSubscribers
 {
+public:
+    FUCPublicationSubscribers() = default;
+    UE_NONCOPYABLE(FUCPublicationSubscribers);
     using FCallable = TFunction<void(const FUCSimView&)>;
     FDelegateHandle AddLambda(FCallable F)
     {
@@ -78,6 +81,9 @@ struct FUCPublicationSubscribers
     }
     void Remove(FDelegateHandle H) { Subscribers.RemoveAll([H](const TPair<FDelegateHandle, TSharedRef<FCallable>>& S) { return S.Key == H; }); }
     bool IsBound() const { return !Subscribers.IsEmpty(); }
+
+private:
+    friend class UUCSimSubsystem; // the one that delivers to them
     /** Review r8 #12 (I3): each registered callable held by a shared reference: the delivery invokes it (its mutable state
      *  kept between calls) through a reference that outlives its own removal from the list. */
     TArray<TPair<FDelegateHandle, TSharedRef<FCallable>>> Subscribers;
@@ -98,8 +104,6 @@ class UNREALCITIZEN_API UUCSimSubsystem : public UGameInstanceSubsystem
 public:
     static UUCSimSubsystem* Get(const UObject* WorldContext);
     virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
-    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
-    virtual void Deinitialize() override;
 
     bool HasSession() const { return Session.IsValid(); }
     /** Review r10 #1: a read-only view of the session (its content, clock and mode); only the lifecycle mutates it. */
@@ -119,19 +123,6 @@ public:
     uint32 Submit(uint32 Kind, uint64 Entity, int64 DeltaVxMmS, uint64 TargetTick, UcAdmission& OutAdmission, uint64& OutRequest);
     const FUCSimRequest* FindRequest(uint64 Entity, uint64 Request) const { return Requests.Find(FUCSimRequests::FKey(Entity, Request)); }
     int32 RequestCount() const { return Requests.Num(); }
-    /** A waiter holds the record until it has read the outcome (/sim/wait): it is not evicted meanwhile. */
-    bool PinRequest(uint64 Entity, uint64 Request)
-    {
-        FUCSimRequest* Q = Requests.Find(FUCSimRequests::FKey(Entity, Request));
-        return Q ? (++Q->Waiters, true) : false;
-    }
-    void UnpinRequest(uint64 Entity, uint64 Request)
-    {
-        if (FUCSimRequest* Q = Requests.Find(FUCSimRequests::FKey(Entity, Request))) Q->Waiters = FMath::Max(0, Q->Waiters - 1);
-    }
-    /** The tick a command submitted now should target, from the scheduler's own timeline (uc_schedule): its next tick, or
-     *  the one after when that tick's deadline is within the guard. Never from elapsed time: a suspension discards debt. */
-    uint64 NextTargetTick();
     /** The scheduler's deadline of Tick on the session clock (the timeline that covered it), 0 when unknown. */
     uint64 DeadlineOf(uint64 Tick) const;
     /** The session epoch (WP-F9 §2.2: process-wide, one per open, never reused): requests, waits and frame batches
@@ -151,21 +142,10 @@ public:
     const FUCSimClose& LastClose() const { return CloseStatus; }
     bool HasFailed() const { return bFailed; }
     const FString& FailureReason() const { return FailWhy; }
-    /** A terminal error (a broken identity invariant, a terminal session code): close, open nothing (grants fail closed). */
-    void FailSession(uint32 Code, const FString& Why);
     /** Grants run (not -UCNoGrants, -UCNoSim, commandlets): sessions are bound to the process registrar. */
     static bool GrantsEnabled();
-    /** WP-F9 §2.2: N1's toy content and driver (-UCSimToy, or SetToyForTests). */
+    /** WP-F9 §2.2: N1's toy content and driver (-UCSimToy, or a test). */
     static bool ToyContentEnabled();
-    static void SetToyForTests(bool bOn);
-    /** Tests: the next fresh ship ids drawn (§3.1) are these, in order (an id made to collide with a live one). */
-    static void ForceShipIdsForTests(TArray<uint64> Ids);
-    /** Tests (review r4 #2): the next bundle open is refused with Code: at once once the current session has closed (bSync,
-     *  as a configuration failure would be), or on its arrival from the background. */
-    static void RefuseNextOpenForTests(uint32 Code, bool bSync);
-    /** Tests (review r5 #4): the next close of a background-opened session that is never adopted (cancelled, or closed on
-     *  arrival) reports UC_POISONED, as when the registrar panicked while it was attached. */
-    static void PoisonNextCancelledCloseForTests(bool bOn);
     /** -UCSessionMode=Legacy (test fixture): scenario bundles keep the legacy session. */
     static bool LegacyFixture();
     /** WP-F9 §2.3: replace the session by one on the bundle PackFile (its digest as hex), off the game thread; false with
@@ -175,29 +155,12 @@ public:
     /** The last bundle open's code and message (UC_OK when it was adopted). */
     uint32 LastOpenCode() const { return OpenCode; }
     const FString& LastOpenError() const { return OpenError; }
-    /** WP-F9 §5: the audit — the queue's and the arbiter's first-admission sets against the library's counts. */
-    bool CheckAudit(FString& OutWhy);
     int32 AuditFailures() const { return AuditFailureCount; }
     /** The producers the audit named for admitted writes whose value was derived from presentation (this session). */
     const TArray<FName>& AuditPresentedProducers() const { return PresentedProducerNames; }
-    TSharedRef<FJsonObject> AuditJson();
-    /** Tests: skip the latch's reads for Seconds (a forced publication resync). */
-    void SkipReadsFor(double Seconds) { SkipReadsUntil = FPlatformTime::Seconds() + Seconds; }
-    /** Tests: the latch's next read returns Code instead of reading (a terminal host: UC_POISONED, UC_STOPPED). */
-    void InjectReadCode(uint32 Code) { InjectedReadCode = Code; }
-    /** Tests (review r10 #11): the next audit read returns Code instead of reading. */
-    void InjectAuditCodeForTests(uint32 Code) { InjectedAuditCode = Code; }
-    /** The fail-closed path from inside processing (the ledger, a terminal read or submit): recorded now and applied when
-     *  that processing has returned (review r1 findings 1 and 5); the latch stops at once. */
-    void RequestFailSession(uint32 Code, const FString& Why);
     /** Review r5 #1, #6: a failure is pending (requested inside processing, applied when it has returned): nothing more is
      *  submitted (the lane queue, the arbiter) and no actor work runs meanwhile. */
     bool IsFailPending() const { return bFailPending; }
-    /** Review r8 #3: the pending failure's place in the delivery order taken now (after the answers its caller just queued). */
-    void OrderPendingFailNow()
-    {
-        if (bFailPending) PendingFailSeq = NextDeliveryOrder();
-    }
     /** Review r6: a lifecycle operation of this instance is on the stack (its latch or close, the arbiter's latch, sample or
      *  close, one of the ledger's operations): callbacks wait for the delivery point, nested lifecycle requests too. */
     bool InLifecycleOperation() const { return LifecycleDepth > 0 || Ledger.IsBusy(); }
@@ -205,14 +168,6 @@ public:
      *  while it is Live; a handle of no placement of this session is the registrar's to decide. Asked by the arbiter (its
      *  enqueue and a request's first admission) and, through SCGrants::RefusesNew, by every actor entry. */
     bool ShipAdmits(uint64 Handle) const;
-    /** One lifecycle operation on the stack while it lives (the arbiter's operations hold one; tests hold one to make a
-     *  nested request). */
-    struct FLifecycleScope
-    {
-        explicit FLifecycleScope(UUCSimSubsystem& In) : S(In) { ++S.LifecycleDepth; }
-        ~FLifecycleScope() { --S.LifecycleDepth; }
-        UUCSimSubsystem& S;
-    };
     /** Review r9 (I1, S1): a lifecycle entry's permission. The entries (Restart, OpenBundle, EndBundle, FailSession,
      *  PlaceShipTyped, DestroyShip, Shutdown, ShutdownDrain) run only while one of their allowed callers holds this around the
      *  call itself, and only with no lifecycle operation on the stack; each then holds an operation for its whole body, so
@@ -223,7 +178,7 @@ public:
      *  automation), and its caller answered; FailSession is recorded as the pending failure instead (never dropped). */
     /** Review r10 #1: the key an entry is made with. Only its named owners can make one (its constructor is private): this
      *  subsystem (its Deinitialize), the scenario, the arbiter (its Deinitialize, its delivered terminal), the RPC routes
-     *  (FUCSimRouteEntry, defined only in UCSimRpc.cpp) and the editor tests (FUCSimLifecycleTestAccess). */
+     *  (FUCSimRouteEntry, defined only in UCSimRpc.cpp) and the tests (FUCSimTestAccess). */
     class FLifecycleKey
     {
         FLifecycleKey() = default;
@@ -231,7 +186,7 @@ public:
         friend class UUCScenarioSubsystem;
         friend class UUCGrantSubsystem;
         friend struct FUCSimRouteEntry;
-        friend struct FUCSimLifecycleTestAccess;
+        friend struct FUCSimTestAccess;
     };
     struct FLifecycleEntry
     {
@@ -257,26 +212,6 @@ public:
     void PostAnswer(TFunction<void()> Answer);
     /** Review r9 (S1): lifecycle entries refused since the instance started (no allowed caller, or an operation on the stack). */
     int32 LifecycleRefusals() const { return LifecycleRefusalCount; }
-    /** Tests (review r6 #11): the next legacy open fails with Code (no session created), as a refused replacement would. */
-    static void FailNextLegacyOpenForTests(uint32 Code);
-    /** Review r6: the one delivery point (the tick hook calls it after both latches, with no operation on the stack): the
-     *  queued answers and broadcasts of this instance and its arbiter in the order they were queued, then the lifecycle
-     *  requests deferred meanwhile (a pending failure after the answers already queued; a restart, an ended bundle, a
-     *  bundle open). Capped per frame. */
-    void DeliverPending();
-    /** The instance's one order of queued deliveries (this subsystem's and its arbiter's). */
-    static uint64 NextDeliveryOrder();
-    /** Tests (review r7): the delivery point delivers nothing while held (what is queued waits; shutdown still settles it). */
-    void HoldDeliveriesForTests(bool bHold) { bHoldDeliveries = bHold; }
-    /** Tests (review r8 #1): called right after a placement's actor spawn returns, before the spawn is recorded (as a viewer
-     *  that fails the spawn synchronously notifies its subscribers there). */
-    TFunction<void()> DuringSpawnForTests;
-    /** Review r7 #1, #2: the instance's one coordinated shutdown (the first of the two subsystems to deinitialize starts it):
-     *  marked shutting down first (no open, restart or bundle open from here to the end), the session closed, then one
-     *  drain of both queues in the order they were filled, to empty (what a callback queues meanwhile included). */
-    void Shutdown();
-    /** Deliver both queues to empty in their one order, nothing reopened (shutdown only); asserts it empties. */
-    void ShutdownDrain();
     bool IsShuttingDown() const { return bShuttingDown; }
     /** Tests (review r7 #8): the bundle the session runs (its pack file and digest). */
     const FString& BundlePackForTests() const { return BundleFile; }
@@ -303,14 +238,14 @@ public:
      *  epoch's or its token resolves to nothing (the route's 409), or (review r10 #6) when the teardown's first step observed a
      *  terminal error: then bOutHalted is set (the route's 503, "halted"). */
     bool DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError, bool* bOutHalted = nullptr);
-    /** WP-F9 §5: compare the audit at every latch even outside automation (tests, RPC). */
-    void SetAuditEveryFrame(bool bOn) { bAuditEveryFrame = bOn; }
     DECLARE_MULTICAST_DELEGATE_OneParam(FOnSession, UUCSimSubsystem&);
+    /** To listen, never to broadcast: this subsystem alone does, at its delivery point. */
+    using FSessionListeners = TMulticastDelegateRegistration<void(UUCSimSubsystem&)>;
     /** After the instance failed closed (a broken invariant, a terminal code): the scenario fails with it (review r3 #8). */
-    FOnSession OnSessionFailed;
+    FSessionListeners& OnSessionFailed() { return SessionFailed; }
     /** Review r4 #2: a bundle open was refused — on its arrival (a missing or incompatible pack), or at once after the session
      *  it replaced had closed (a configuration failure): the instance has no session; the scenario that owns it fails. */
-    FOnSession OnOpenRefused;
+    FSessionListeners& OnOpenRefused() { return OpenRefused; }
     /** Review r4 #1: the scenario that owns the bundle session has ended (failed): that session closes (its placements'
      *  actors removed, their handles retired by the detach), an open in flight is closed on arrival, and the instance
      *  returns to the legacy session on the built-in content unless it failed closed. A later restart opens the legacy
@@ -320,17 +255,10 @@ public:
     int32 PendingFrameCommands() const { return FrameCommands.Num(); }
     /** Toy content creates (WP-F1) that were not admitted or did not apply; zero in a healthy session. */
     int32 ToyContentFailures() const { return ToyFailures; }
-    /** Tests: the next N frame-batch submissions behave as UC_BUSY; the request history's capacity. */
-    void InjectBusySubmits(int32 N) { InjectedBusy = FMath::Max(0, N); }
-    /** Tests: the next frame batch submits only its first command, then returns Code (UC_BUSY keeps the rest; another code
-     *  discards it); the next N lane-receipt lookups of create recovery return UC_BUSY. */
-    void InjectPartialSubmit(uint32 Code) { InjectedPartial = Code; }
     /** How many partial submits fired (each after exactly one command). */
     int32 PartialSubmitsFired() const { return PartialFired; }
-    void InjectBusyLaneReceipts(int32 N) { InjectedBusyLanes = FMath::Max(0, N); }
     /** Creates whose lost receipt is still being recovered (a busy lookup is asked again next frame). */
     int32 RecoveringCreates() const { return Recovering.Num(); }
-    void SetRequestCapacity(int32 N) { Requests.SetCapacity(N); }
 
     /** The Scheduling gate's input driver: one thrust sample per new target tick for body 1, submitted at the sample hook. */
     /** N1b's scheduling driver (UC_THRUST to the toy's entity each tick): only on the toy session (-UCSimToy, no bundle);
@@ -349,18 +277,103 @@ public:
     /** Destroy and recreate the session (lifetime checks in -game). */
     bool Restart();
 
-    /** The two tick hooks (SCSimTickHooks), for this game instance's world. */
+    FUCPublicationSubscribers OnPublication;
+
+private:
+    // This subsystem owns the order of everything that changes its session, queue, ledger and arbiter. Other classes have the
+    // queries above and the few entries that keep that order themselves; these are the ones that reach further.
+    friend class UUCGrantSubsystem;  // the internal partner: binds to the session, unbinds at its close
+    friend class FUCSimTickHook;     // the tick (UCSimGame.cpp)
+    friend struct FUCSimRouteEntry;  // /sim/wait's pins (UCSimRpc.cpp)
+    friend struct FUCSimTestAccess;  // the tests (UCSimTestAccess.h, not a public header)
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void Deinitialize() override;
+    /** A waiter holds the record until it has read the outcome (/sim/wait): it is not evicted meanwhile. */
+    bool PinRequest(uint64 Entity, uint64 Request)
+    {
+        FUCSimRequest* Q = Requests.Find(FUCSimRequests::FKey(Entity, Request));
+        return Q ? (++Q->Waiters, true) : false;
+    }
+    void UnpinRequest(uint64 Entity, uint64 Request)
+    {
+        if (FUCSimRequest* Q = Requests.Find(FUCSimRequests::FKey(Entity, Request))) Q->Waiters = FMath::Max(0, Q->Waiters - 1);
+    }
+    /** The tick a command submitted now should target, from the scheduler's own timeline (uc_schedule): its next tick, or
+     *  the one after when that tick's deadline is within the guard. Never from elapsed time: a suspension discards debt. */
+    uint64 NextTargetTick();
+    /** A terminal error (a broken identity invariant, a terminal session code): close, open nothing (grants fail closed). */
+    void FailSession(uint32 Code, const FString& Why);
+    /** WP-F9 §5: the audit — the queue's and the arbiter's first-admission sets against the library's counts. */
+    bool CheckAudit(FString& OutWhy);
+    TSharedRef<FJsonObject> AuditJson();
+    /** The library's count of this attachment's first admissions, which both compare with: false when it gives none (a legacy
+     *  session on a library without the incarnation calls, a busy session). A terminal code fails the session. */
+    bool ReadAudit(uint64& OutCommands, uint64& OutGrants);
+    /** The fail-closed path from inside processing (the ledger, a terminal read or submit): recorded now and applied when
+     *  that processing has returned (review r1 findings 1 and 5); the latch stops at once. */
+    void RequestFailSession(uint32 Code, const FString& Why);
+    /** One lifecycle operation on the stack while it lives (the arbiter's operations hold one; tests hold one to make a
+     *  nested request). */
+    struct FLifecycleScope
+    {
+        explicit FLifecycleScope(UUCSimSubsystem& In) : S(In) { ++S.LifecycleDepth; }
+        ~FLifecycleScope() { --S.LifecycleDepth; }
+        UUCSimSubsystem& S;
+    };
+    /** Review r6: the one delivery point (after both latches, with no operation on the stack): a pending failure first, so
+     *  that no answer of a failing session is delivered as authority, then the queued answers and broadcasts of this instance
+     *  and its arbiter in the order they were queued. Capped per frame. */
+    void DeliverPending();
+    /** The instance's one order of queued deliveries (this subsystem's and its arbiter's). */
+    static uint64 NextDeliveryOrder();
+    /** Review r7 #1, #2: the instance's one coordinated shutdown (the first of the two subsystems to deinitialize starts it):
+     *  marked shutting down first (no open, restart or bundle open from here to the end), the session closed, then one
+     *  drain of both queues in the order they were filled, to empty (what a callback queues meanwhile included). */
+    void Shutdown();
+    /** Deliver both queues to empty in their one order, nothing reopened (shutdown only); asserts it empties. */
+    void ShutdownDrain();
+    /** The two tick hooks (SCSimTickHooks), for this game instance's world: this subsystem's step and its arbiter's in their
+     *  one order, then the delivery point. */
+    void TickLatch(UWorld& World, float DeltaSeconds);
+    void TickSample(UWorld& World, float DeltaSeconds);
     void Latch(UWorld& World, float DeltaSeconds);
     /** Review r7 #4: after both latches, outside every operation: the actors presenting proven placements (their spawn, rows
      *  and registration), so the viewer's notifications never run inside the latch. */
     void PostLatch();
     void Sample(UWorld& World, float DeltaSeconds);
-
-    FUCPublicationSubscribers OnPublication;
-
-private:
-    friend class UUCGrantSubsystem;        // the internal partner: binds to the session, unbinds at its close
-    friend struct FUCSimLifecycleTestAccess; // review r10 #1: the editor tests' mutable access (defined only there)
+    /** Tests: N1's toy content and driver on or off. */
+    static void SetToyForTests(bool bOn);
+    /** Tests: the next fresh ship ids drawn (§3.1) are these, in order (an id made to collide with a live one). */
+    static void ForceShipIdsForTests(TArray<uint64> Ids);
+    /** Tests (review r4 #2): the next bundle open is refused with Code: at once once the current session has closed (bSync,
+     *  as a configuration failure would be), or on its arrival from the background. */
+    static void RefuseNextOpenForTests(uint32 Code, bool bSync);
+    /** Tests (review r5 #4): the next close of a background-opened session that is never adopted (cancelled, or closed on
+     *  arrival) reports UC_POISONED, as when the registrar panicked while it was attached. */
+    static void PoisonNextCancelledCloseForTests(bool bOn);
+    /** Tests: skip the latch's reads for Seconds (a forced publication resync). */
+    void SkipReadsFor(double Seconds) { SkipReadsUntil = FPlatformTime::Seconds() + Seconds; }
+    /** Tests: the latch's next read returns Code instead of reading (a terminal host: UC_POISONED, UC_STOPPED). */
+    void InjectReadCode(uint32 Code) { InjectedReadCode = Code; }
+    /** Tests (review r10 #11): the next audit read returns Code instead of reading. */
+    void InjectAuditCodeForTests(uint32 Code) { InjectedAuditCode = Code; }
+    /** Tests (review r6 #11): the next legacy open fails with Code (no session created), as a refused replacement would. */
+    static void FailNextLegacyOpenForTests(uint32 Code);
+    /** Tests (review r7): the delivery point delivers nothing while held (what is queued waits; shutdown still settles it). */
+    void HoldDeliveriesForTests(bool bHold) { bHoldDeliveries = bHold; }
+    /** Tests (review r8 #1): called right after a placement's actor spawn returns, before the spawn is recorded (as a viewer
+     *  that fails the spawn synchronously notifies its subscribers there). */
+    TFunction<void()> DuringSpawnForTests;
+    /** WP-F9 §5: compare the audit at every latch even outside automation (tests). */
+    void SetAuditEveryFrame(bool bOn) { bAuditEveryFrame = bOn; }
+    /** Tests: the next N frame-batch submissions behave as UC_BUSY; the request history's capacity. */
+    void InjectBusySubmits(int32 N) { InjectedBusy = FMath::Max(0, N); }
+    /** Tests: the next frame batch submits only its first command, then returns Code (UC_BUSY keeps the rest; another code
+     *  discards it); the next N lane-receipt lookups of create recovery return UC_BUSY. */
+    void InjectPartialSubmit(uint32 Code) { InjectedPartial = Code; }
+    void InjectBusyLaneReceipts(int32 N) { InjectedBusyLanes = FMath::Max(0, N); }
+    void SetRequestCapacity(int32 N) { Requests.SetCapacity(N); }
+    FOnSession SessionFailed, OpenRefused;
     /** After a session is adopted, and before one is closed: the arbiter binds and answers its requests (review r10 #1: private,
      *  nobody else broadcasts or binds them). */
     FOnSession OnSessionOpened, OnSessionClosing;
@@ -425,13 +438,6 @@ private:
      *  what it carries for the session that ended; their answers are queued. */
     void SettleSurvivingVehicles();
     bool DeliverOne();
-    /** The lifecycle requests deferred while an operation was on the stack (true when one was applied). */
-    /** Review r7 #7, r8: the pending failure's place in the delivery order (applied once what was queued before it is
-     *  delivered); every other lifecycle request inside an operation is refused (I1). */
-    uint64 PendingFailSeq = 0;
-    /** The place of the next lifecycle request in the delivery order (MAX_uint64: none), and applying it. */
-    uint64 NextLifecycleOrder() const;
-    void ApplyNextLifecycle();
     /** The last legacy open's code (review r6 #11: a refused replacement is reported with it). */
     uint32 LegacyOpenCode = UC_OK;
 
@@ -481,7 +487,7 @@ private:
     uint64 PendingFailEpoch = 0;
     /** EndBundle cancelled an open in flight: the legacy session opens once that open has arrived and closed (PollOpen). */
     bool bLegacyAfterOpen = false;
-    /** A bundle open refused after the session it replaced closed: recorded, logged and broadcast (OnOpenRefused). */
+    /** A bundle open refused after the session it replaced closed: recorded, logged and broadcast (OpenRefused). */
     bool RefuseOpen(uint32 Code, const FString& Why, FString& OutError);
     /** The status of any created session's close, and the poisoned registrar's fail-closed state (review r5 #4). */
     void NoteClose(const FUCSimClose& C);

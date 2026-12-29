@@ -72,9 +72,39 @@ class UNREALCITIZEN_API FUCShipIdentity
 {
 public:
     explicit FUCShipIdentity(FUCLaneQueue& InQueue);
+    uint64 SessionEpoch() const { return Epoch; }
+    const FUCPlacement* Find(uint64 Token) const { return Placements.Find(Token); }
+    /** The token holding RequestedId's reservation (0: none). */
+    uint64 Holder(uint64 RequestedId) const { return Reserved.FindRef(RequestedId); }
+    /** The queue's check (§3.5): Token is a live attempt and holds its id's reservation. */
+    bool Resolve(uint64 Token, uint64 Lane) const;
+    int32 Num() const { return Placements.Num(); }
+    TArray<const FUCPlacement*> All() const;
+    TSharedRef<class FJsonObject> Json(const FUCPlacement& P) const;
+    /** A transport code no retry recovers from (review r9 #14; the audit's too, r10 #11). */
+    static bool IsTerminalTransport(uint32 Rc);
+    /** Inside one of the ledger's operations (a callback of it running): an owner that must close the session defers that
+     *  until the operation has returned (review r3 #1), since closing drops the placements the operation still holds. */
+    bool IsBusy() const { return Depth > 0; }
+    /** Review r5 #6: a broken invariant halts the ledger at once — no further receipt, submission, teardown step, placement
+     *  or callback of it — until the owner closes the session (the halt lasts until the next Bind). */
+    bool IsHalted() const { return bHalted; }
+    bool Stopped() const { return bHalted || (FailurePending && FailurePending()); }
+    /** Producer name of the members-leave reframes. */
+    static const FName ProducerLeaving;
+    int32 Invariants() const { return InvariantCount; }
+    /** Tests (review r7 #11): registrar registration calls made (busy ones included), over every session of this ledger. */
+    int32 RegisterCalls() const { return RegistrationCount; }
+    /** WP-F9 §11: a create still Pending this many ticks after its first submission fails its placement. */
+    static constexpr uint64 CreateAdmissionTicks = 600;
+
+private:
+    // The ledger's owner (the sim subsystem) binds it, places and tears down, and installs the callbacks; the tests reach the
+    // rest through UCSimTestAccess.h. Everybody else reads it.
+    friend class UUCSimSubsystem;
+    friend struct FUCSimTestAccess;
     /** A new session: every placement of the previous one is dropped (its handles were retired by its detach). */
     void Bind(FUCSimSession* InSession, uint64 InEpoch);
-    uint64 SessionEpoch() const { return Epoch; }
 
     /** Reserve RequestedId for a new placement and queue its UC_CREATE (Create's payload: kind, frame, content, pose).
      *  Returns the token, or 0 with OutError (the id reserved by another placement, no session). */
@@ -88,22 +118,11 @@ public:
     /** Once per frame after the latch: pending submissions, lost-receipt recovery, retirement retries. */
     void Tick(uint64 SealedTick);
 
-    const FUCPlacement* Find(uint64 Token) const { return Placements.Find(Token); }
-    /** The token holding RequestedId's reservation (0: none). */
-    uint64 Holder(uint64 RequestedId) const { return Reserved.FindRef(RequestedId); }
-    /** The queue's check (§3.5): Token is a live attempt and holds its id's reservation. */
-    bool Resolve(uint64 Token, uint64 Lane) const;
-    int32 Num() const { return Placements.Num(); }
-    TArray<const FUCPlacement*> All() const;
-    TSharedRef<class FJsonObject> Json(const FUCPlacement& P) const;
-
     /** A broken invariant (§3.4): (lane, request, why). The owner closes the session through its fail-closed path. */
     TFunction<void(uint64, uint64, const FString&)> OnFailClosed;
     /** Review r9 #14 (I4): a terminal transport code at one of the ledger's own registrar or session calls (a teardown's
      *  membership read, a registration): (code, why). The owner publishes the stop; the operation leaves at once. */
     TFunction<void(uint32, const FString&)> OnTerminal;
-    /** A transport code no retry recovers from (review r9 #14; the audit's too, r10 #11). */
-    static bool IsTerminalTransport(uint32 Rc);
     /** Stamped and registered (Live), and Gone. */
     TFunction<void(const FUCPlacement&)> OnStamped, OnGone;
     /** Teardown steps 1 and 3 (§3.5): flight input and orders stop, held grants are released (the owner's). Step 2, the
@@ -125,16 +144,9 @@ public:
     /** The presentation failed after a proven APPLIED (an Unreal level or actor): torn down, tombstoned, retired (§3.5). */
     void FailProven(uint64 Token, const FString& Why);
     FUCPlacement* FindMutable(uint64 Token) { return Placements.Find(Token); }
-    /** Inside one of the ledger's operations (a callback of it running): an owner that must close the session defers that
-     *  until the operation has returned (review r3 #1), since closing drops the placements the operation still holds. */
-    bool IsBusy() const { return Depth > 0; }
-    /** Review r5 #6: a broken invariant halts the ledger at once — no further receipt, submission, teardown step, placement
-     *  or callback of it — until the owner closes the session (the halt lasts until the next Bind). */
-    bool IsHalted() const { return bHalted; }
     /** Review r7 #11: the owner's session has a failure pending (a terminal read anywhere): nothing more of this ledger runs
      *  (no placement processed, no registrar call) until the owner applies it. */
     TFunction<bool()> FailurePending;
-    bool Stopped() const { return bHalted || (FailurePending && FailurePending()); }
     /** Review r8 (I3): a placement found again by its token, in the session it was found in (nullptr: no entry, or the ledger
      *  rebound). An entry is kept after Gone (a tombstone), so a caller checks the state it expects as well (review r9 #11);
      *  every write to a placement after a call into its owner goes through it. */
@@ -157,16 +169,7 @@ public:
     /** Tests (review r6 #6): called with a snapshot of a placement as its destroy is about to be submitted (each attempt);
      *  review r7 #5: no placement can be made from inside it (Place refuses), so the ledger's own storage never moves. */
     TFunction<void(const FUCPlacement&)> BeforeDestroyForTests;
-    /** Producer name of the members-leave reframes. */
-    static const FName ProducerLeaving;
-    int32 Invariants() const { return InvariantCount; }
-    /** Tests (review r7 #11): registrar registration calls made (busy ones included), over every session of this ledger. */
-    int32 RegisterCalls() const { return RegistrationCount; }
 
-    /** WP-F9 §11: a create still Pending this many ticks after its first submission fails its placement. */
-    static constexpr uint64 CreateAdmissionTicks = 600;
-
-private:
     void SubmitPending(FUCPlacement& P, uint64 SealedTick);
     void Matched(FUCPlacement& P, const UcReceipt& R, const UcEntityView* Baseline);
     void Register(FUCPlacement& P);

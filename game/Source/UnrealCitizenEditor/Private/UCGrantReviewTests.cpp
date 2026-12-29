@@ -32,6 +32,9 @@
 #include "Sim/UCGrantSubsystem.h"
 #include "Sim/UCSimSubsystem.h"
 #include "Tests/AutomationEditorCommon.h"
+#include "../../UnrealCitizen/Private/Sim/UCSimTestAccess.h"
+
+using namespace UCSimTest; // the arbiter's hooks
 
 namespace
 {
@@ -138,8 +141,8 @@ void Begin(FAutomationTestBase* Test, const TSharedRef<FPair>& S)
         return true;
     });
     Do([Test, S] {
-        S->G(0)->SetPoseSamples(false);
-        S->G(1)->SetPoseSamples(false);
+        Of(S->G(0))->SetPoseSamples(false);
+        Of(S->G(1))->SetPoseSamples(false);
         uint32 Code = 0;
         S->Observer = FUCSimSession::Create(UCSim::ToyConfig(UC_LIVE, UUCGrantSubsystem::RegistrarToken(), 99), Code);
         Test->TestNotNull(TEXT("observer attached"), S->Observer.Get());
@@ -167,7 +170,7 @@ bool FUCGrantDelayedLatchTest::RunTest(const FString&)
         const FSCGrantSeat Spec{Seat.Id, Ship, true};
         S->G(0)->RegisterSeats({Spec});
         // Client A's game thread stalls (its latch reads nothing) right after it asks for the seat.
-        S->G(0)->PauseLatch(true);
+        Of(S->G(0))->PauseLatch(true);
         S->Out.Add(TEXT("A")).Request = 0;
         S->Out[TEXT("A")].Request = S->G(0)->Claim(Seat, S->Into(TEXT("A")), [S] { ++S->Out.FindOrAdd(TEXT("A.lost")).Calls; });
     });
@@ -178,7 +181,7 @@ bool FUCGrantDelayedLatchTest::RunTest(const FString&)
     Step(this, TEXT("A's unread lease expired"), 30, [S, Seat] { return S->Observe(UC_SEAT, Seat.Id).holder == 0; });
     Do([S, Seat] { S->Out[TEXT("B")].Request = S->G(1)->Claim(Seat, S->Into(TEXT("B"))); });
     Step(this, TEXT("B took the seat"), 10, [S] { return S->Out[TEXT("B")].bDone; });
-    Do([S] { S->G(0)->PauseLatch(false); });
+    Do([S] { Of(S->G(0))->PauseLatch(false); });
     Step(this, TEXT("A read its late outcome"), 10, [S] { return S->Out[TEXT("A")].bDone; });
     Do([this, S, Seat] {
         const FPair::FOut& A = S->Out[TEXT("A")];
@@ -211,7 +214,7 @@ bool FUCGrantStalledDoorWriterTest::RunTest(const FString&)
     Begin(this, S);
     Do([S, Door] {
         // A orders the door open and stalls before it reads the outcome.
-        S->G(0)->PauseLatch(true);
+        Of(S->G(0))->PauseLatch(true);
         S->Out.Add(TEXT("A"));
         S->Out[TEXT("A")].Request = S->G(0)->Write(Door, SCGrants::DoorValue(true, false), S->Into(TEXT("A")));
     });
@@ -222,7 +225,7 @@ bool FUCGrantStalledDoorWriterTest::RunTest(const FString&)
     // And a stale write of A's (the epoch it saw before B's): denied.
     Do([S, Door] { S->Out[TEXT("A.stale")].Request = S->G(1)->Submit(ESCGrantKind::Door, Door.Id, UC_SET, 1, SCGrants::DoorValue(true, true), S->Into(TEXT("A.stale"))); });
     Step(this, TEXT("the stale write decided"), 10, [S] { return S->Out[TEXT("A.stale")].bDone; });
-    Do([S] { S->G(0)->PauseLatch(false); });
+    Do([S] { Of(S->G(0))->PauseLatch(false); });
     Step(this, TEXT("A read its late outcome"), 10, [S] { return S->Out[TEXT("A")].bDone; });
     Do([this, S, Door] {
         const FPair::FOut& A = S->Out[TEXT("A")];
@@ -257,7 +260,7 @@ bool FUCGrantAbandonTest::RunTest(const FString&)
     Do([S, Pad] {
         // A asks; before the outcome arrives the asker is gone (a vehicle destroyed, a character torn down): its cleanup
         // handle abandons the claim.
-        S->G(0)->PauseLatch(true);
+        Of(S->G(0))->PauseLatch(true);
         S->Out.Add(TEXT("A"));
         S->Out[TEXT("A")].Request = S->G(0)->Claim(Pad, S->Into(TEXT("A")));
         FSCGrantReleaser Release = S->G(0)->Releaser();
@@ -266,7 +269,7 @@ bool FUCGrantAbandonTest::RunTest(const FString&)
     Step(this, TEXT("the registrar granted the abandoned claim"), 10, [S, Pad] {
         return S->Observe(UC_PAD, Pad.Id, S->G(0)->Actor(), S->Out[TEXT("A")].Request).terminal == UC_GRANTED;
     });
-    Do([S] { S->G(0)->PauseLatch(false); });
+    Do([S] { Of(S->G(0))->PauseLatch(false); });
     Step(this, TEXT("the arbiter released it"), 10, [S, Pad] { return S->Observe(UC_PAD, Pad.Id).holder == 0 && S->Observe(UC_PAD, Pad.Id).epoch == 2; });
     Do([this, S, Pad] {
         TestEqual(TEXT("the abandoned claim's callback never ran"), S->Out[TEXT("A")].Calls, 0);
@@ -278,7 +281,7 @@ bool FUCGrantAbandonTest::RunTest(const FString&)
     // PIE ends while a claim is in flight: its caller learns the outcome is unknown (no callback after the end, none lost).
     Do([S, Lift] {
         bGEndedCalled = false;
-        S->G(1)->PauseLatch(true);
+        Of(S->G(1))->PauseLatch(true);
         S->G(1)->Claim(Lift, [](const FSCGrantOutcome& O) {
             bGEndedCalled = true;
             GEndedOutcome = O;
@@ -377,15 +380,15 @@ bool FUCGrantSessionFailureTest::RunTest(const FString&)
     AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
     Begin(this, S);
     Do([S, Pad] {
-        S->G(0)->PauseLatch(true); // the claim is admitted but its outcome not yet read when the session breaks
+        Of(S->G(0))->PauseLatch(true); // the claim is admitted but its outcome not yet read when the session breaks
         S->Out[TEXT("A")].Request = S->G(0)->Claim(Pad, S->Into(TEXT("A")));
         S->Out[TEXT("A.door")].Request = S->G(0)->Write({ESCGrantKind::Door, SCGrants::Id(TEXT("door"), TEXT("review:poisoned"))},
                                                        SCGrants::DoorValue(true, false), S->Into(TEXT("A.door")));
     });
     Step(this, TEXT("A's requests admitted"), 10, [S] { return S->G(0)->Outstanding() > 0; });
     Do([S] {
-        S->G(0)->InjectReadFailure(UC_POISONED);
-        S->G(0)->PauseLatch(false);
+        Of(S->G(0))->InjectReadFailure(UC_POISONED);
+        Of(S->G(0))->PauseLatch(false);
     });
     Step(this, TEXT("A's callers answered"), 10, [S] { return S->Out[TEXT("A")].bDone && S->Out[TEXT("A.door")].bDone; });
     Do([S, Pad] { S->Out[TEXT("B")].Request = S->G(1)->Claim(Pad, S->Into(TEXT("B"))); });
@@ -416,8 +419,9 @@ bool FUCGrantSessionFailureTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantMidScanFailureTest, "UnrealCitizen.Grants.PIE.MidScanFailure", Flags)
 bool FUCGrantMidScanFailureTest::RunTest(const FString&)
 {
-    // Round four (Astra, 3): a good first outcome read followed by a poisoned second read. The decision already read is
-    // delivered as decided (once); the rest is answered unknown (once); the session fails closed.
+    // Round four (Astra, 3): a good first outcome read followed by a poisoned second read. The session fails closed; the
+    // decision already read is answered once without authority (unknown: nobody moves a door or starts a follow-up on it),
+    // with the receipt of what the registrar decided; the rest is answered unknown (once), without a receipt.
     const TSharedRef<FPair> S = MakeShared<FPair>();
     const FSCGrantKey P1{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("scan-1"))};
     const FSCGrantKey P2{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("scan-2"))};
@@ -427,7 +431,7 @@ bool FUCGrantMidScanFailureTest::RunTest(const FString&)
     AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
     Begin(this, S);
     Do([S, P1, P2] {
-        S->G(0)->PauseLatch(true); // both admitted and decided before A reads either
+        Of(S->G(0))->PauseLatch(true); // both admitted and decided before A reads either
         S->Out[TEXT("first")].Request = S->G(0)->Claim(P1, S->Into(TEXT("first")));
         S->Out[TEXT("second")].Request = S->G(0)->Claim(P2, S->Into(TEXT("second")));
     });
@@ -436,22 +440,23 @@ bool FUCGrantMidScanFailureTest::RunTest(const FString&)
                S->Observe(UC_PAD, P2.Id, S->G(0)->Actor(), S->Out[TEXT("second")].Request).terminal != 0;
     });
     Do([S] {
-        S->G(0)->FailReadAfter(1); // the first outcome read succeeds, the second is poisoned
-        S->G(0)->PauseLatch(false);
+        Of(S->G(0))->FailReadAfter(1); // the first outcome read succeeds, the second is poisoned
+        Of(S->G(0))->PauseLatch(false);
     });
     Step(this, TEXT("both callers answered"), 10, [S] { return S->Out[TEXT("first")].bDone && S->Out[TEXT("second")].bDone; });
     Wait(1.0);
     Do([this, S, P1] {
         const auto& A = S->Out[TEXT("first")];
         const auto& B = S->Out[TEXT("second")];
-        TestTrue(TEXT("the decision read before the failure is delivered as decided (granted), once"), A.Calls == 1 && A.O.bGranted && !A.O.bUnknown);
-        TestTrue(TEXT("the one after it is answered unknown, once"), B.Calls == 1 && B.O.bUnknown && !B.O.bGranted);
+        TestTrue(TEXT("the decision read before the failure is answered once, without authority"), A.Calls == 1 && A.O.bUnknown && !A.O.bGranted);
+        TestTrue(TEXT("its receipt says granted"), A.O.bAdmitted && A.O.RegistrarTerminal == UC_GRANTED);
+        TestTrue(TEXT("the one after it is answered unknown, once, without a receipt"), B.Calls == 1 && B.O.bUnknown && !B.O.bGranted && !B.O.RegistrarTerminal);
         TestTrue(TEXT("the session failed closed"), S->G(0)->HasFailed() && !S->G(0)->IsOpen());
         TestEqual(TEXT("its held grant (the first pad) is lost with the session"), S->G(0)->Counts().Lost, 1);
         int32 Refused = 0;
         SCGrants::For(S->W[0].Get()).Claim(P1, [&Refused](const FSCGrantOutcome& O) { Refused += O.bUnknown && !O.bGranted; });
         TestEqual(TEXT("a later claim is refused by the denying arbiter"), Refused, 1);
-        AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW mid_scan first_granted=%d first_calls=%d second_unknown=%d second_calls=%d lost=%d"), A.O.bGranted, A.Calls,
+        AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW mid_scan first_unknown=%d first_calls=%d second_unknown=%d second_calls=%d lost=%d"), A.O.bUnknown, A.Calls,
                                 B.O.bUnknown, B.Calls, S->G(0)->Counts().Lost));
     });
     End(this, S);
@@ -473,8 +478,8 @@ bool FUCGrantDeferredReleaseTest::RunTest(const FString&)
     Step(this, TEXT("the first occupancy released"), 10, [S] { return S->Out[TEXT("r1")].bDone; });
     Do([this, S, Pad] {
         // A release of that occupancy again, uncached (the cache no longer has it) and with the registrar busy: deferred.
-        S->G(0)->BusyNextReleaseReads(1);
-        S->G(0)->HoldDeferredReleases(true);
+        Of(S->G(0))->BusyNextReleaseReads(1);
+        Of(S->G(0))->HoldDeferredReleases(true);
         S->Out.Add(TEXT("old"));
         S->Out[TEXT("old")].Request = S->G(0)->Release(Pad, S->Into(TEXT("old")));
         TestEqual(TEXT("the release is deferred"), S->G(0)->DeferredReleaseCount(), 1);
@@ -485,7 +490,7 @@ bool FUCGrantDeferredReleaseTest::RunTest(const FString&)
     Do([this, S] {
         TestTrue(TEXT("the second occupancy is held"), S->Out[TEXT("c2")].O.bGranted);
         S->EpochAfterClaim = S->Out[TEXT("c2")].O.Epoch;
-        S->G(0)->HoldDeferredReleases(false); // the deferred release is serviced now
+        Of(S->G(0))->HoldDeferredReleases(false); // the deferred release is serviced now
     });
     Step(this, TEXT("the deferred release answered"), 10, [S] { return S->Out[TEXT("old")].bDone; });
     Wait(1.0);
@@ -495,14 +500,14 @@ bool FUCGrantDeferredReleaseTest::RunTest(const FString&)
         TestTrue(TEXT("the later hold survives (cached)"), S->G(0)->Holds(Pad));
         TestTrue(TEXT("the later hold survives (registrar)"), V.holder == S->G(0)->Actor() && V.epoch == S->EpochAfterClaim);
         // A second deferred release, retired by its handle while it waits: never serviced, its callback never run.
-        S->G(0)->BusyNextReleaseReads(1);
-        S->G(0)->HoldDeferredReleases(true);
-        S->G(0)->ForgetHeld(Pad);
+        Of(S->G(0))->BusyNextReleaseReads(1);
+        Of(S->G(0))->HoldDeferredReleases(true);
+        Of(S->G(0))->ForgetHeld(Pad);
         S->Out.Add(TEXT("retired"));
         const uint64 Handle = S->G(0)->Release(Pad, S->Into(TEXT("retired")));
         S->G(0)->Abandon(Handle);
         TestEqual(TEXT("the retired release is no longer deferred"), S->G(0)->DeferredReleaseCount(), 0);
-        S->G(0)->HoldDeferredReleases(false);
+        Of(S->G(0))->HoldDeferredReleases(false);
         AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW deferred_release old_granted=%d holder_is_a=%d epoch=%llu deferred=%d deferred_abandoned=%d"),
                                 S->Out[TEXT("old")].O.bGranted, V.holder == S->G(0)->Actor(), (unsigned long long)V.epoch, S->G(0)->Counts().DeferredReleases,
                                 S->G(0)->Counts().DeferredAbandoned));
@@ -525,7 +530,7 @@ bool FUCGrantAckPendingTeardownTest::RunTest(const FString&)
     const FSCGrantKey Pad{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("ack-pending"))};
     Begin(this, S);
     Do([S, Pad] {
-        S->G(0)->DropNextAcks(1);
+        Of(S->G(0))->DropNextAcks(1);
         S->Out[TEXT("A")].Request = S->G(0)->Claim(Pad, S->Into(TEXT("A")));
         FSCGrantReleaser Release = S->G(0)->Releaser(); // the owner goes while the acknowledgement is pending
         Release(Pad, {});
@@ -558,7 +563,7 @@ bool FUCGrantFailClosedTest::RunTest(const FString&)
     AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
     ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
     Do([] {
-        UUCGrantSubsystem::FailNextOpens(2); // both clients' grant sessions fail to open
+        FUCSimTestAccess::FailNextGrantOpens(2); // both clients' grant sessions fail to open
         StartPIE(2);
     });
     Step(this, TEXT("two clients"), 180, [S] {

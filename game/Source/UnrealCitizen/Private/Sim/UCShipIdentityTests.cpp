@@ -41,6 +41,7 @@
 #include "Sim/UCLaneQueue.h"
 #include "Sim/UCShipIdentity.h"
 #include "Sim/UCSimSession.h"
+#include "Sim/UCSimTestAccess.h"
 
 namespace
 {
@@ -76,8 +77,10 @@ struct FHarness
 {
     uint64 Token = 0, Actor = 0, Epoch = 0;
     TUniquePtr<FUCSimSession> S;
-    FUCLaneQueue Q;
-    FUCShipIdentity L{Q};
+    FUCLaneQueue Lanes;
+    FUCShipIdentity Ledger{Lanes};
+    FUCSimTestAccess::FLanes Q{Lanes};
+    FUCSimTestAccess::FLedger L{Ledger};
     FUCSimPublication P;
     UcCursor Cursor = UCSim::FreshCursor();
     bool bHave = false;

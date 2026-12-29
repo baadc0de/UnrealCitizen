@@ -529,6 +529,9 @@ void USCCargoSubsystem::TryScenario()
 void USCCargoSubsystem::ApplyScenario()
 {
     const FSCCargoScenario& S = State->Scenario;
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Now < State->NextScenarioAccess) return;
+    FString Refusal;
     for (const ESCCargoGridKind Kind : {ESCCargoGridKind::Vehicle, ESCCargoGridKind::Environment})
     {
         const uint8 Bit = 1u << uint8(Kind);
@@ -544,12 +547,13 @@ void USCCargoSubsystem::ApplyScenario()
         bool bExtended = true;
         for (const FSCCargoStock& St : S.Stock)
             if (USCCargoGridComponent* G = St.Grid.Kind == Kind ? SelectGrid(St.Grid) : nullptr; G && (!G->Movers.IsEmpty() || G->bAccessRule))
-                bExtended &= RequestAccess(G, true, GetWorld()->GetTimeSeconds());
+                bExtended &= RequestAccess(G, true, Now, NAME_None, &Refusal);
         // A dock grid with nothing to extend is usable once it is ready (Opening until then; a ship's hold is opened first):
         // waited for as well.
         for (const FSCCargoDockSpec& D : S.Docks)
             if (USCCargoGridComponent* G = D.Grid.Kind == Kind ? SelectGrid(D.Grid) : nullptr)
-                bExtended &= G->Movers.IsEmpty() && !G->bAccessRule ? G->Access == ESCCargoGridAccess::Open : RequestAccess(G, true, GetWorld()->GetTimeSeconds());
+                bExtended &= G->Movers.IsEmpty() && !G->bAccessRule ? G->Access == ESCCargoGridAccess::Open : RequestAccess(G, true, Now, NAME_None, &Refusal);
+        if (!Refusal.IsEmpty()) State->NextScenarioAccess = Now + 2;
         if (!bExtended) continue;
         State->AppliedKinds |= Bit;
         int32 Boxes = 0, Docks = 0;

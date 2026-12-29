@@ -228,15 +228,3 @@ private:
     uint64 ClockBaseNs = 0;
 };
 
-/** Test-only access to the private submission path (WP-F9 §5): the ABI tests' own sessions and the negative controls
- *  (a raw submit outside the queue, which the audit must report). Production code submits through FUCLaneQueue. */
-struct FUCSimTestAccess
-{
-    static uint32 Submit(FUCSimSession& S, TConstArrayView<UcCommand> Commands, TArray<UcAdmission>& Out) { return S.Submit(Commands, Out); }
-    static int32 SubmitInOrder(FUCSimSession& S, TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, TFunctionRef<uint64()> NextTarget, uint32& OutCode,
-                               int32& OutRetargeted, int32 Retries = 2)
-    {
-        return S.SubmitInOrder(Commands, Out, NextTarget, OutCode, OutRetargeted, Retries);
-    }
-};
-

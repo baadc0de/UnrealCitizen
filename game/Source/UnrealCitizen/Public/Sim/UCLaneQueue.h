@@ -47,18 +47,33 @@ struct FUCQueueRecord
 class UNREALCITIZEN_API FUCLaneQueue
 {
 public:
+    uint64 SessionEpoch() const { return Epoch; }
+    bool IsClosed(uint64 Lane) const;
+    /** The latest admitted target tick on Lane (0: none). */
+    uint64 LatestTarget(uint64 Lane) const;
+    /** The audit (WP-F9 §5): first UC_ACCEPTED admissions since Bind, one per (lane, request). */
+    int64 AcceptedCount() const { return AcceptedFirst; }
+    int32 StaleSessionDrops() const { return StaleSessionDropCount; }
+    int32 StalePlacementDrops() const { return StalePlacementDropCount; }
+    int32 FailPendingDrops() const { return FailPendingDropCount; }
+    int32 UnknownKinds() const { return UnknownKindCount; }
+    TConstArrayView<FUCQueueRecord> Records() const { return Log; }
+
+private:
+    // The queue's owner (the sim subsystem) binds it and submits, the identity ledger submits its placements' steps, the
+    // tests reach the rest through UCSimTestAccess.h. Everybody else reads it.
+    friend class UUCSimSubsystem;
+    friend class FUCShipIdentity;
+    friend struct FUCSimTestAccess;
     /** The session submissions go to and the epoch it was opened under (null: none open; every submit is dropped). */
     void Bind(FUCSimSession* InSession, uint64 InEpoch);
     void Unbind() { Bind(nullptr, Epoch); }
-    FUCSimSession* Session() const { return Bound; }
-    uint64 SessionEpoch() const { return Epoch; }
     /** The next admissible target tick (the subsystem's NextTargetTick). */
     TFunction<uint64()> NextTarget;
     /** Resolves a placement token for its lane (the identity ledger): false drops the request (UCSIM_STALE_PLACEMENT). */
     TFunction<bool(uint64 Token, uint64 Lane)> ResolvePlacement;
     /** Review r5 #1, #6: the owner's failure is pending (applied once the stack unwinds): nothing more is submitted. */
     TFunction<bool()> FailurePending;
-    int32 FailPendingDrops() const { return FailPendingDropCount; }
 
     /** Submit one command made under session epoch InEpoch. Sequence and request ids are the queue's own per lane (an
      *  exclusive request resubmitted after UC_LATE or UC_FULL keeps its ids: pass bKeepIds). Returns the call's code
@@ -75,17 +90,6 @@ public:
     /** A terminal receipt seen in a publication (or recovered): the lane it closed opens again when it is the closing
      *  request's. */
     void OnReceipt(uint64 Lane, uint64 Request);
-    bool IsClosed(uint64 Lane) const;
-    /** The latest admitted target tick on Lane (0: none). */
-    uint64 LatestTarget(uint64 Lane) const;
-
-    /** The audit (WP-F9 §5): first UC_ACCEPTED admissions since Bind, one per (lane, request). */
-    int64 AcceptedCount() const { return AcceptedFirst; }
-    int32 StaleSessionDrops() const { return StaleSessionDropCount; }
-    int32 StalePlacementDrops() const { return StalePlacementDropCount; }
-    int32 UnknownKinds() const { return UnknownKindCount; }
-    TConstArrayView<FUCQueueRecord> Records() const { return Log; }
-
     /** Tests: the next N submissions on Lane are answered Code without calling the library (a full host queue or lane
      *  table, a sealed target). */
     void InjectDisposition(uint64 Lane, uint32 Code, int32 N);
@@ -104,7 +108,6 @@ public:
     /** Tests: a command of the test transport admitted outside the lane rules (an older demand for a later tick). */
     uint32 SubmitRaw(UcCommand& Command, UcAdmission& Out);
 
-private:
     struct FLane
     {
         uint64 Seq = 0, LatestTarget = 0;

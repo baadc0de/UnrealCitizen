@@ -9,6 +9,8 @@
 struct FUCSimRouteEntry
 {
     static UUCSimSubsystem::FLifecycleKey Key() { return UUCSimSubsystem::FLifecycleKey(); }
+    static bool Pin(UUCSimSubsystem& S, uint64 Entity, uint64 Request) { return S.PinRequest(Entity, Request); }
+    static void Unpin(UUCSimSubsystem& S, uint64 Entity, uint64 Request) { S.UnpinRequest(Entity, Request); }
 };
 #include "SCRpcExtension.h"
 #include "Dom/JsonObject.h"
@@ -250,11 +252,11 @@ public:
                 uint64 Entity = 0, Request = 0, Generation = 0;
                 ~FWaitPin()
                 {
-                    if (UUCSimSubsystem* S = Sim.Get(); S && Request && S->Generation() == Generation) S->UnpinRequest(Entity, Request);
+                    if (UUCSimSubsystem* S = Sim.Get(); S && Request && S->Generation() == Generation) FUCSimRouteEntry::Unpin(*S, Entity, Request);
                 }
             };
             const TSharedRef<FWaitPin> Pin = MakeShared<FWaitPin>();
-            if (Request && S->PinRequest(Entity, Request))
+            if (Request && FUCSimRouteEntry::Pin(*S, Entity, Request))
             {
                 Pin->Sim = S;
                 Pin->Entity = Entity;
