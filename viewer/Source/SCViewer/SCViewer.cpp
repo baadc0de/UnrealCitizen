@@ -28,6 +28,8 @@ class FSCViewerModule final : public FDefaultGameModuleImpl
         }
 #endif
         SCViewerShell::SetAppName(LOCTEXT("AppName", "SC Viewer"));
+        SCViewerShell::SetEngineNotice(LOCTEXT("EngineNotice",
+            "SC Viewer runs on an independently maintained fork of Unreal Engine. It is not an official Epic Games release."));
         SCViewerShell::SetCookedLevels(false);
         SCViewerShell::SetMenu(LOCTEXT("Menu", "Menu"));
         RegisterViewerAnimationRpc();
@@ -40,6 +42,7 @@ class FSCViewerModule final : public FDefaultGameModuleImpl
         UnregisterViewerAnimationRpc();
         SCViewerShell::RemoveOverlay(TEXT("Picker"));
         SCViewerShell::ClearMenu();
+        SCViewerShell::SetEngineNotice(FText::GetEmpty());
         FDefaultGameModuleImpl::ShutdownModule();
     }
     // The picker built into the viewer root lives as long as the session.

@@ -271,15 +271,15 @@ rendering test; WP-U3 must validate our soft-skinned import before enabling it b
 
 ## Packaged viewer (the public download)
 
-`viewer/scripts/package_viewer.ps1 -Release` packages the SCViewer game target, which has no editor modules. Meshes are
-built at run time without Nanite, mesh distance fields or Lumen cards (`SCMeshBuild`: `disabled:non_editor_host`). Their
-builders (`NaniteBuilder`, `MeshUtilities`, `MeshBuilder`) are Developer modules. Under the Unreal Engine EULA of
-2026-12-10 a product that includes anything from the engine's Developer or Editor directories is an Engine Product
-(section 7): it may be distributed, but its interface, readme and download page must say that it is an independently
-maintained fork of Unreal Engine, and Epic must be given a Release Form first (section 20). The public download stays
-an ordinary product, a Shipping build without them (`docs/work-packages/WP-U6-ue6-port.md` section 1.4; before that
-agreement such a product could not be a public GitHub release at all). The editor host (`SCViewerEditor -game`) keeps
-all three.
+`viewer/scripts/package_viewer.ps1 -Release` makes a Windows Shipping build of the SCViewer game target. The viewer
+builds meshes at run time, without Nanite, mesh distance fields or Lumen cards (`SCMeshBuild`:
+`disabled:non_editor_host`); the editor host (`SCViewerEditor -game`) has all three. Once WP-U7 lands, the package can
+include the mesh builder for run-time Nanite.
+
+SC Viewer runs on an independently maintained fork of Unreal Engine. It is not an official Epic Games release.
+
+The notice appears at startup, in **F1 → About**, and in the download's readme. Use
+[RELEASE_NOTES.md](release/RELEASE_NOTES.md) for the text on the release download page.
 
 What the download renders:
 - **Hardware ray tracing:**
