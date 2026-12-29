@@ -55,6 +55,13 @@ bool FSCStarEngine::Load(const FString& Path, FSCStarEngine& Out, FString& Error
     Out.GlassVStretchDefault = Value(TEXT("shader_constants"), TEXT("glassVStretchDefault"));
     Out.GlassRefractionDistDefault = Value(TEXT("shader_constants"), TEXT("glassRefractionDistDefault"));
     Out.GlassThinFilmThicknessDefault = Value(TEXT("shader_constants"), TEXT("glassThinFilmThicknessDefault"));
+    Out.DecalTilingDefault = Value(TEXT("shader_constants"), TEXT("decalTilingDefault"));
+    Out.DecalReflectanceDefault = Value(TEXT("shader_constants"), TEXT("decalReflectanceDefault"));
+    Out.DecalSmoothnessDefault = Value(TEXT("shader_constants"), TEXT("decalSmoothnessDefault"));
+    Out.GlassThicknessDefault = Value(TEXT("shader_constants"), TEXT("glassThicknessDefault"));
+    Out.GlassThicknessUV2Default = Value(TEXT("shader_constants"), TEXT("glassThicknessUV2Default"));
+    Out.GlassEmissiveDepthDefault = Value(TEXT("shader_constants"), TEXT("glassEmissiveDepthDefault"));
+    Out.GlassEmissiveOpacityDefault = Value(TEXT("shader_constants"), TEXT("glassEmissiveOpacityDefault"));
     Out.DirtDetailScale = Value(TEXT("shader_constants"), TEXT("detailScale"));
     Out.ForcedFadeFraction = Value(TEXT("shader_constants"), TEXT("forcedFalloffFraction"));
     Out.DBAMiddleGrey = Value(TEXT("shader_constants"), TEXT("dbaMiddleGray"));

@@ -1259,8 +1259,7 @@ have their slot), so those fixes change no pixel there.
   LUT (approximated by `SubstrateThinFilm` under `%THIN_FILM` only, §14.8: the game's `ThinFilmThickness` scales
   a LUT coordinate, it is not a physical thickness, and `ThinFilmStrength` is not mapped), screen-space refraction offset (the
   viewer's refraction look of §14.10 is a look, not a port of it), curvature
-  and glare, light amplification, emissive glass (`EmissiveOpacity`), cracks, frost, condensation and the
-  glass decal layer.
+  and glare, light amplification, cracks, frost and condensation. WP-R5 adds the glass print layer and file-backed emission.
 - **Host values still outside the fixture** (cross-review finding 5): the gloss cap 251/255 and the Rec.709
   weights in `conserve`. To be derived or registered as host fallbacks in WP-U2. (`Specular` and `Shininess` that a
   material leaves out are the game's 0 since 2026-12-29, `WP-U2.md` "Missing-value policy".)

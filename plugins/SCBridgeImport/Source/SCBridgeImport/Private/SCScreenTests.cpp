@@ -349,7 +349,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCScreenExposureNode, "SCBridge.Materials.Scre
 bool FSCScreenExposureNode::RunTest(const FString&)
 {
     const TCHAR* Unclamped = TEXT("EyeAdaptationUnclampedLookup()");
-    for (const FString& Path : {ScreenMaster, TranslucentScreenMaster})
+    const FString GlassMaster = FSCMaterialBuilder::ParentPath(ESCMaster::Glass, ESCBlend::Translucent, false);
+    for (const FString& Path : {ScreenMaster, TranslucentScreenMaster, GlassMaster})
     {
         UMaterial* Master = LoadObject<UMaterial>(nullptr, *Path);
         if (!TestNotNull(Path, Master)) continue;
@@ -373,7 +374,7 @@ bool FSCScreenExposureNode::RunTest(const FString&)
         }
         TestTrue(Path + TEXT(": the generated HLSL reads the unclamped lookup"), TranslatedMaterialSource(Master).Contains(Unclamped));
     }
-    for (ESCMaster Family : {ESCMaster::Illum, ESCMaster::HardSurface, ESCMaster::Layered, ESCMaster::Glass, ESCMaster::MeshDecal,
+    for (ESCMaster Family : {ESCMaster::Illum, ESCMaster::HardSurface, ESCMaster::Layered, ESCMaster::MeshDecal,
                              ESCMaster::Translucent, ESCMaster::EmissiveUnlit, ESCMaster::Fallback})
     {
         UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *FSCMaterialBuilder::ParentPath(Family, ESCBlend::Opaque, false));

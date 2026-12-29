@@ -218,7 +218,7 @@ UMaterialInterface* FSCImportMaterials::FindScreen(const FString& Sidecar, const
     const int32 Index = SetIndex(Sidecar, PaletteId);
     const FSet* Set = Index != INDEX_NONE ? &Sets[Index] : nullptr;
     const FSCTextureKey Key{Image, ESCTextureRole::Color};
-    if (!Set || !Set->Descs.IsValidIndex(Ordinal) || Set->Descs[Ordinal].Master != ESCMaster::Screen || !Owner) return nullptr;
+    if (!Set || !Set->Descs.IsValidIndex(Ordinal) || !Set->Descs[Ordinal].bLiveScreen || !Owner) return nullptr;
     UMaterialInstanceDynamic* MID = nullptr;
     if (Textures.FindRef(Key)) // a panel image that failed to decode leaves the screen dark (reported by Instantiate)
     {
@@ -239,7 +239,7 @@ UMaterialInstanceDynamic* FSCImportMaterials::CreateScreen(const FString& Sideca
 {
     const int32 Index = SetIndex(Sidecar, PaletteId);
     const FSet* Set = Index != INDEX_NONE ? &Sets[Index] : nullptr;
-    if (!Set || !Set->Descs.IsValidIndex(Ordinal) || Set->Descs[Ordinal].Master != ESCMaster::Screen || !Owner) return nullptr;
+    if (!Set || !Set->Descs.IsValidIndex(Ordinal) || !Set->Descs[Ordinal].bLiveScreen || !Owner) return nullptr;
     FSCMaterialDesc Desc = Set->Descs[Ordinal];
     Desc.Name += TEXT("__viewer");
     Desc.Scalars.Add(TEXT("EmissiveStrength"), Desc.ScreenGlow); // the authored glow lights the image (FindScreen's rule)
@@ -256,7 +256,7 @@ bool FSCImportMaterials::IsScreen(const FString& Sidecar, const FString& Palette
 {
     const int32 Index = SetIndex(Sidecar, PaletteId);
     const FSet* Set = Index != INDEX_NONE ? &Sets[Index] : nullptr;
-    return Set && Set->Descs.IsValidIndex(Ordinal) && Set->Descs[Ordinal].Master == ESCMaster::Screen;
+    return Set && Set->Descs.IsValidIndex(Ordinal) && Set->Descs[Ordinal].bLiveScreen;
 }
 
 void FSCImportMaterials::BindSurface(UMaterialInstanceDynamic* Material, FName Surface)

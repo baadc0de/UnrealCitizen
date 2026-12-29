@@ -48,6 +48,10 @@ struct SCBRIDGE_API FSCStarEngine
     double GlassTilingDefault = 0, GlassVStretchDefault = 0;
     double GlassRefractionDistDefault = 0; // RefractionDist: how far behind the glass its background is taken to be (m)
     double GlassThinFilmThicknessDefault = 0;
+    // GlassShared's print and emissive image parameters when absent from the material.
+    double DecalTilingDefault = 0, DecalReflectanceDefault = 0, DecalSmoothnessDefault = 0;
+    double GlassThicknessDefault = 0, GlassThicknessUV2Default = 0;
+    double GlassEmissiveDepthDefault = 0, GlassEmissiveOpacityDefault = 0;
     // LayerBlend_V2 GetAlphaBlendDetailMaps (WP-U2b): the engine's wear/dirt/frost detail map (shader_textures; scviewer-core
     // copies it into packages with a LayerBlend_V2 material under this path) sampled at baseUV * DirtDetailScale.
     FString WearDirtFrostDetailMap;
