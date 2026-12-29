@@ -6,6 +6,7 @@
 //                                       their floats, saved meshes and materials everywhere, and what a trace and a body hit
 #if WITH_DEV_AUTOMATION_TESTS
 #include "SCFootSurface.h"
+#include "SCMeshImporter.h"
 #include "SCPrepareDeep.h"
 #include "SCPrepareValley.h"
 #include "SCVehicle.h"
@@ -24,6 +25,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -189,6 +191,31 @@ bool FSCPrepareValleyFilesTest::RunTest(const FString&)
     FFileHelper::SaveStringToFile(TEXT("80\nb1\nsave\n") + StampLines(Stamp) + TEXT("\n"), *StampFile);
     FStamp Saved;
     TestTrue(TEXT("the stamp reads back"), ReadStamp(Level, Saved) && Saved == Stamp);
+    {
+        const auto& Vars = IConsoleManager::Get();
+        auto* Cut = Vars.FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
+        auto* Texels = Vars.FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
+        if (!TestNotNull(TEXT("leaf switch"), Cut) || !TestNotNull(TEXT("leaf error"), Texels)) return false;
+        const FName Tag(TEXT("UnrealCitizen.Prepare.ValleyFiles"));
+        const IConsoleVariable::FSetContext Override(EConsoleVariableFlags(ECVF_SetByConsole | ECVF_Set_ReplaceExistingTag), Tag);
+        ON_SCOPE_EXIT { Cut->Unset(ECVF_SetByConsole, Tag); Texels->Unset(ECVF_SetByConsole, Tag); };
+        Cut->Set(1, Override);
+        Texels->Set(6.f, Override);
+        FStamp CutStamp = Saved;
+        CutStamp.Leaves = LeafSettings();
+        const int32 Version = FSCMeshImporter::LeafOutlineVersion();
+        TestEqual(TEXT("the default stamp uses the importer cutter version"), CutStamp.Leaves, LeafSettings({Version}));
+        FStamp Changed = CutStamp;
+        Changed.Leaves = LeafSettings({Version + 1});
+        TestTrue(TEXT("another cutter version invalidates the stamp"), Changed != CutStamp);
+        Texels->Set(12.f, Override);
+        Changed.Leaves = LeafSettings();
+        TestTrue(TEXT("another error invalidates the stamp"), Changed != CutStamp);
+        Texels->Set(6.f, Override);
+        Cut->Set(0, Override);
+        Changed.Leaves = LeafSettings();
+        TestTrue(TEXT("turning off leaf cutting invalidates the stamp"), Changed != CutStamp);
+    }
     TestEqual(TEXT("the level is the definition's"), Problem(Record, Scenario, Good), FString());
     TestTrue(TEXT("a rebuilt writer"), Problem(Record, Scenario, Lying).Contains(TEXT("generator changed")));
     Scenario.Valley->Seed = 8;

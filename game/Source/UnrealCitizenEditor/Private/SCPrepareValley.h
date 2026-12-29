@@ -20,7 +20,7 @@ struct FStamp
     bool operator==(const FStamp&) const = default;
 };
 FString StampLines(const FStamp& Stamp);
-FString LeafSettings();
+FString LeafSettings(TOptional<int32> OutlineVersion = {});
 /** The stamp a valley's level carries; false when it has none (or not every value). */
 bool ReadStamp(const FString& Level, FStamp& Out);
 

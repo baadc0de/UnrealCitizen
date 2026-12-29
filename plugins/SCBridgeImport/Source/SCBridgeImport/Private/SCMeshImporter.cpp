@@ -174,6 +174,11 @@ void CutLeaves(const FSCPackageSource& Source, TConstArrayView<const FSCMaterial
 }
 }
 
+int32 FSCMeshImporter::LeafOutlineVersion()
+{
+    return SCLeafOutline::Version;
+}
+
 bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error,
     TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache)
 {

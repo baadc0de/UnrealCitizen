@@ -5,6 +5,7 @@
 #include "SCFoliageWind.h"
 #include "SCImporter.h"
 #include "SCMaterialBuilder.h"
+#include "SCMeshImporter.h"
 #include "SCMeshes.h"
 #include "SCPackageSource.h"
 #include "SCPlayerKit.h"
@@ -242,17 +243,18 @@ FString SCPrepareValley::StampLines(const FStamp& S)
     return FString::Printf(TEXT("key=%s\nkit=%s\npack=%s\nwriter=%s\nleaves=%s"), *S.Key, *S.Kit, *S.Pack, *S.Writer, *S.Leaves);
 }
 
-FString SCPrepareValley::LeafSettings()
+FString SCPrepareValley::LeafSettings(TOptional<int32> OutlineVersion)
 {
     const auto& Vars = IConsoleManager::Get();
     const auto* Cut = Vars.FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
     const auto* Error = Vars.FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
+    if (!Cut || !Cut->GetInt() || !Error) return TEXT("uncut");
+
     const auto* Pixels = Vars.FindConsoleVariable(TEXT("r.Nanite.MaxPixelsPerEdge"));
     const auto* Foliage = Vars.FindConsoleVariable(TEXT("r.Nanite.Foliage"));
     const auto* Voxels = Vars.FindConsoleVariable(TEXT("r.Nanite.AllowVoxels"));
-    return Cut && Cut->GetInt() && Error ? FString::Printf(TEXT("wpo1:%.9g:%.9g:%d:%d"), Error->GetFloat(), Pixels ? Pixels->GetFloat() : 0.f,
-                                                             Foliage ? Foliage->GetInt() : 0, Voxels ? Voxels->GetInt() : 0)
-                                        : FString(TEXT("uncut"));
+    return FString::Printf(TEXT("wpo1:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
+        Error->GetFloat(), Pixels ? Pixels->GetFloat() : 0.f, Foliage ? Foliage->GetInt() : 0, Voxels ? Voxels->GetInt() : 0);
 }
 
 bool SCPrepareValley::ReadStamp(const FString& Level, FStamp& Out)
