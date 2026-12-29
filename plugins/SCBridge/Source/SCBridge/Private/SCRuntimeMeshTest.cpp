@@ -1,0 +1,328 @@
+// sc.RuntimeMesh.Test (WP-U7): builds meshes with Nanite, cards, distance field, ray tracing and collision in a running
+// game, puts them into the level and logs what each cost. Development games only; nothing runs until it is typed.
+#include "CoreMinimal.h"
+
+#if SC_WITH_MESH_BUILDER
+#include "Components/StaticMeshComponent.h"
+#include "Containers/MpscQueue.h"
+#include "Containers/Ticker.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInterface.h"
+#include "PrimitiveSceneProxy.h"
+#include "RenderingThread.h"
+#include "SCRuntimeMesh.h"
+#include "Tasks/Task.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogSCRuntimeMesh, Log, All);
+
+namespace
+{
+constexpr int32 TileQuads = 64;
+constexpr float QuadCm = 100.0f;
+constexpr float TileCm = TileQuads * QuadCm;
+
+// Relief in cm over world position: hills with finer bumps on them.
+float Height(float X, float Y)
+{
+    const auto Noise = [X, Y](float Period) { return FMath::PerlinNoise2D(FVector2D(X + 1234.5f, Y - 987.6f) / Period); };
+    return 1500.0f * Noise(9000.0f) + 350.0f * Noise(1700.0f) + 60.0f * Noise(370.0f);
+}
+
+void AddVertex(FMeshBuildVertexData& Out, const FVector3f& Position, const FVector3f& Along, const FVector3f& Normal, const FVector2f& UV)
+{
+    const FVector3f Tangent = (Along - Normal * (Along | Normal)).GetSafeNormal();
+    Out.Position.Add(Position);
+    Out.TangentX.Add(Tangent);
+    Out.TangentY.Add((Normal ^ Tangent).GetSafeNormal());
+    Out.TangentZ.Add(Normal);
+    Out.UVs[0].Add(UV);
+}
+
+// The two triangles of a quad whose corner indices are A, B (next along the first axis), C (next along the second), D.
+void AddQuad(TArray<uint32>& Out, uint32 A, uint32 B, uint32 C, uint32 D) { Out.Append({A, C, B, B, C, D}); }
+
+FSCRuntimeMeshSource TerrainTile(int32 TileX, int32 TileY)
+{
+    FSCRuntimeMeshSource Out;
+    Out.Name = FString::Printf(TEXT("Tile_%d_%d"), TileX, TileY);
+    Out.Vertices.Empty(FMath::Square(TileQuads + 1), 1);
+    const float BaseX = TileX * TileCm, BaseY = TileY * TileCm;
+    for (int32 J = 0; J <= TileQuads; ++J)
+        for (int32 I = 0; I <= TileQuads; ++I)
+        {
+            const float X = I * QuadCm, Y = J * QuadCm, WX = BaseX + X, WY = BaseY + Y;
+            // From the height function, not from the triangles: neighbouring tiles agree along their edge.
+            const FVector3f AlongX(2 * QuadCm, 0, Height(WX + QuadCm, WY) - Height(WX - QuadCm, WY));
+            const FVector3f AlongY(0, 2 * QuadCm, Height(WX, WY + QuadCm) - Height(WX, WY - QuadCm));
+            AddVertex(Out.Vertices, {X, Y, Height(WX, WY)}, AlongX, (AlongX ^ AlongY).GetSafeNormal(), {WX / 400.0f, WY / 400.0f});
+        }
+    constexpr uint32 Row = TileQuads + 1;
+    for (uint32 J = 0; J < TileQuads; ++J)
+        for (uint32 I = 0; I < TileQuads; ++I) AddQuad(Out.Indices, J * Row + I, J * Row + I + 1, (J + 1) * Row + I, (J + 1) * Row + I + 1);
+    Out.Sections.Add({0, 0, uint32(Out.Indices.Num() / 3), false});
+    return Out;
+}
+
+// A ribbed ring of 320 x 160 quads (102,400 triangles) in `SectionCount` sections.
+FSCRuntimeMeshSource Ring(int32 SectionCount)
+{
+    constexpr int32 Around = 320, Tube = 160;
+    FSCRuntimeMeshSource Out;
+    Out.Name = TEXT("Ring");
+    Out.Vertices.Empty((Around + 1) * (Tube + 1), 1);
+    const auto Point = [](float U, float V) {
+        const float Radius = 130.0f + 14.0f * FMath::Sin(24 * U) * FMath::Cos(3 * V) + 5.0f * FMath::Sin(40 * V);
+        const float Reach = 400.0f + Radius * FMath::Cos(V);
+        return FVector3f(Reach * FMath::Cos(U), Reach * FMath::Sin(U), Radius * FMath::Sin(V));
+    };
+    for (int32 I = 0; I <= Around; ++I)
+        for (int32 J = 0; J <= Tube; ++J)
+        {
+            const float U = UE_TWO_PI * I / Around, V = UE_TWO_PI * J / Tube, Step = 0.002f;
+            const FVector3f AlongU = Point(U + Step, V) - Point(U - Step, V), AlongV = Point(U, V + Step) - Point(U, V - Step);
+            AddVertex(Out.Vertices, Point(U, V), AlongU, (AlongU ^ AlongV).GetSafeNormal(), {24.0f * I / Around, 8.0f * J / Tube});
+        }
+    constexpr uint32 Row = Tube + 1;
+    for (int32 Section = 0; Section < SectionCount; ++Section)
+    {
+        const uint32 First = Out.Indices.Num();
+        for (uint32 I = Around * Section / SectionCount; I < uint32(Around * (Section + 1) / SectionCount); ++I)
+            for (uint32 J = 0; J < Tube; ++J) AddQuad(Out.Indices, I * Row + J, (I + 1) * Row + J, I * Row + J + 1, (I + 1) * Row + J + 1);
+        Out.Sections.Add({Section, First, (Out.Indices.Num() - First) / 3, false});
+    }
+    return Out;
+}
+
+struct FFrameTimes
+{
+    TArray<double> Ms;
+    void Sample() { Ms.Add(FApp::GetDeltaTime() * 1000.0); }
+    FString Describe()
+    {
+        if (Ms.IsEmpty()) return TEXT("frames=0");
+        Ms.Sort();
+        return FString::Printf(TEXT("frames=%d median_ms=%.2f p99_ms=%.2f worst_ms=%.2f"), Ms.Num(), Ms[Ms.Num() / 2],
+            Ms[FMath::Min(Ms.Num() - 1, Ms.Num() * 99 / 100)], Ms.Last());
+    }
+};
+
+class FTest : public TSharedFromThis<FTest>
+{
+public:
+    struct FJob
+    {
+        TFunction<FSCRuntimeMeshSource()> Make;
+        FTransform Place;
+        int32 Materials = 1;
+    };
+
+    FTest(UWorld& InWorld, FString InTitle, UMaterialInterface* InMaterial, double InBudgetMs, const FSCRuntimeMeshOptions& InOptions)
+        : World(&InWorld), Title(MoveTemp(InTitle)), Material(InMaterial), BudgetMs(InBudgetMs), Options(InOptions) {}
+
+    void Start(TArray<FJob>&& InJobs)
+    {
+        Jobs = MoveTemp(InJobs);
+        SCRuntimeMesh::Prepare();
+        FTSTicker::GetCoreTicker().AddTicker(TEXT("SCRuntimeMeshTest"), 0.0f, [Self = AsShared()](float) { return Self->Tick(); });
+    }
+
+private:
+    struct FBuilt
+    {
+        int32 Job = 0;
+        FString Name, Error;
+        TUniquePtr<FSCRuntimeMeshData> Data;
+    };
+    struct FRenderTimes
+    {
+        std::atomic<int64> Microseconds = 0;
+    };
+
+    bool Tick()
+    {
+        if (!World.IsValid()) return false;
+        // The frame rate before the work, to hold the work's frames against.
+        if (!bLaunched)
+        {
+            Before.Sample();
+            if (Before.Ms.Num() < 120) return true;
+            Launch();
+            return true;
+        }
+        During.Sample();
+        const double FrameStart = FPlatformTime::Seconds();
+        TUniquePtr<FBuilt> Built;
+        while ((FPlatformTime::Seconds() - FrameStart) * 1000.0 < BudgetMs && Queue.Dequeue(Built)) Place(*Built);
+        WorstTickMs = FMath::Max(WorstTickMs, (FPlatformTime::Seconds() - FrameStart) * 1000.0);
+        if (Finished < Jobs.Num()) return true;
+        if (DoneSeconds == 0) DoneSeconds = FPlatformTime::Seconds() - StartSeconds;
+        if (++FramesAfter < 60) return true; // the scene proxies exist and the last frames' cost is in
+        Report();
+        return false;
+    }
+
+    void Launch()
+    {
+        bLaunched = true;
+        StartSeconds = FPlatformTime::Seconds();
+        for (int32 I = 0; I < Jobs.Num(); ++I)
+            UE::Tasks::Launch(UE_SOURCE_LOCATION, [Self = AsShared(), I] {
+                auto Source = Self->Jobs[I].Make();
+                auto Built = MakeUnique<FBuilt>();
+                Built->Job = I;
+                Built->Name = Source.Name;
+                Built->Data = SCRuntimeMesh::Build(MoveTemp(Source), Self->Options, Built->Error);
+                Self->WorkersDone = FPlatformTime::Seconds() - Self->StartSeconds;
+                Self->Queue.Enqueue(MoveTemp(Built));
+            }, UE::Tasks::ETaskPriority::BackgroundNormal);
+    }
+
+    void Place(FBuilt& Built)
+    {
+        ++Finished;
+        if (!Built.Data)
+        {
+            ++Failed;
+            UE_LOG(LogSCRuntimeMesh, Error, TEXT("RUNTIME_MESH name=%s failed: %s"), *Built.Name, *Built.Error);
+            return;
+        }
+        if (!Actor.IsValid())
+        {
+            Actor = World->SpawnActor<AActor>();
+            auto* Root = NewObject<USceneComponent>(Actor.Get());
+            Actor->SetRootComponent(Root);
+            Root->RegisterComponent();
+        }
+        const auto Mark = [Times = RenderTimes](int64 Sign) {
+            ENQUEUE_RENDER_COMMAND(SCRuntimeMeshMark)([Times, Sign](FRHICommandListImmediate&) {
+                Times->Microseconds += Sign * int64(FPlatformTime::Seconds() * 1e6);
+            });
+        };
+        TArray<UMaterialInterface*> Materials;
+        Materials.Init(Material.Get(), Jobs[Built.Job].Materials);
+        Mark(-1);
+        UStaticMesh* Mesh = SCRuntimeMesh::Install(*Built.Data, Actor.Get(), Materials);
+        Mark(1);
+        const double PlaceStart = FPlatformTime::Seconds();
+        auto* Component = NewObject<UStaticMeshComponent>(Actor.Get());
+        Component->SetMobility(EComponentMobility::Movable);
+        Component->SetStaticMesh(Mesh);
+        Component->SetWorldTransform(Jobs[Built.Job].Place);
+        Component->SetCollisionProfileName(TEXT("BlockAll"));
+        Component->RegisterComponent();
+        const double PlaceMs = (FPlatformTime::Seconds() - PlaceStart) * 1000.0;
+        Components.Add(Component);
+
+        const auto& S = Built.Data->Stats;
+        Threads.Add(S.BuildThread);
+        const int64 Bytes = S.NaniteBytes + S.DistanceFieldBytes + S.FallbackBytes;
+        UE_LOG(LogSCRuntimeMesh, Display,
+            TEXT("RUNTIME_MESH name=%s triangles=%d fallback_triangles=%d clusters=%d pages=%d cards=%d | nanite_ms=%.2f distance_field_ms=%.2f cards_ms=%.2f ")
+            TEXT("ray_tracing_ms=%.2f collision_ms=%.2f thread=%u game_thread_build=%d | nanite_bytes=%lld distance_field_bytes=%lld fallback_bytes=%lld | ")
+            TEXT("install_ms=%.3f place_ms=%.3f"),
+            *Built.Name, S.Triangles, S.FallbackTriangles, S.Clusters, S.Pages, S.Cards, S.NaniteMs, S.DistanceFieldMs, S.CardsMs, S.FallbackMs,
+            S.CollisionMs, S.BuildThread, S.bBuiltOnGameThread, S.NaniteBytes, S.DistanceFieldBytes, S.FallbackBytes, S.InstallMs, PlaceMs);
+        Sum.Triangles += S.Triangles;
+        Sum.NaniteMs += S.NaniteMs;
+        Sum.DistanceFieldMs += S.DistanceFieldMs;
+        Sum.CardsMs += S.CardsMs;
+        Sum.FallbackMs += S.FallbackMs;
+        Sum.CollisionMs += S.CollisionMs;
+        Sum.InstallMs += S.InstallMs + PlaceMs;
+        Sum.Cards += S.Cards;
+        WorstInstallMs = FMath::Max(WorstInstallMs, S.InstallMs + PlaceMs);
+        TotalBytes += Bytes;
+    }
+
+    void Report()
+    {
+        int32 NaniteProxies = 0, Proxies = 0, Hits = 0;
+        for (const auto& Component : Components)
+        {
+            if (!Component.IsValid()) continue;
+            const FPrimitiveSceneProxy* Proxy = Component->GetSceneProxy();
+            Proxies += Proxy != nullptr;
+            NaniteProxies += Proxy && Proxy->IsNaniteMesh();
+            FHitResult Hit;
+            const FVector Center = Component->Bounds.Origin + FVector(Component->Bounds.BoxExtent.X * 0.83, 0, 0);
+            Hits += Component->LineTraceComponent(Hit, Center + FVector(0, 0, 1e5), Center - FVector(0, 0, 1e5), FCollisionQueryParams(NAME_None, true));
+        }
+        const int32 N = FMath::Max(1, Components.Num());
+        UE_LOG(LogSCRuntimeMesh, Display,
+            TEXT("RUNTIME_MESH_DONE test=%s meshes=%d failed=%d triangles=%d workers=%d worker_wall_s=%.2f all_placed_s=%.2f | mean per mesh: nanite_ms=%.2f ")
+            TEXT("distance_field_ms=%.2f cards_ms=%.2f ray_tracing_ms=%.2f collision_ms=%.2f cards=%.1f bytes=%lld | game thread: mean_ms=%.3f worst_mesh_ms=%.3f ")
+            TEXT("worst_tick_ms=%.2f render_thread_ms=%.3f"),
+            *Title, Components.Num(), Failed, Sum.Triangles, Threads.Num(), WorkersDone.load(), DoneSeconds, Sum.NaniteMs / N, Sum.DistanceFieldMs / N,
+            Sum.CardsMs / N, Sum.FallbackMs / N, Sum.CollisionMs / N, double(Sum.Cards) / N, TotalBytes / N, Sum.InstallMs / N, WorstInstallMs, WorstTickMs,
+            RenderTimes->Microseconds.load() / 1000.0 / N);
+        UE_LOG(LogSCRuntimeMesh, Display, TEXT("RUNTIME_MESH_FRAMES test=%s before: %s | during: %s"), *Title, *Before.Describe(), *During.Describe());
+        UE_LOG(LogSCRuntimeMesh, Display, TEXT("RUNTIME_MESH_DRAWN test=%s scene_proxies=%d nanite_proxies=%d complex_trace_hits=%d/%d"), *Title, Proxies, NaniteProxies,
+            Hits, Components.Num());
+    }
+
+    TWeakObjectPtr<UWorld> World;
+    FString Title;
+    TStrongObjectPtr<UMaterialInterface> Material;
+    double BudgetMs;
+    FSCRuntimeMeshOptions Options;
+    TArray<FJob> Jobs;
+    TMpscQueue<TUniquePtr<FBuilt>> Queue;
+    TWeakObjectPtr<AActor> Actor;
+    TArray<TWeakObjectPtr<UStaticMeshComponent>> Components;
+    TSharedRef<FRenderTimes> RenderTimes = MakeShared<FRenderTimes>();
+    TSet<uint32> Threads;
+    FFrameTimes Before, During;
+    FSCRuntimeMeshStats Sum;
+    std::atomic<double> WorkersDone = 0;
+    double StartSeconds = 0, DoneSeconds = 0, WorstTickMs = 0, WorstInstallMs = 0;
+    int64 TotalBytes = 0;
+    int32 Finished = 0, Failed = 0, FramesAfter = 0;
+    bool bLaunched = false;
+};
+
+void RunTest(const TArray<FString>& Args, UWorld* World)
+{
+    const FString Line = FString::Join(Args, TEXT(" "));
+    const FString Kind = Args.IsEmpty() ? FString() : Args[0];
+    int32 Count = Kind == TEXT("tiles") ? 500 : 1, Sections = 6;
+    float BudgetMs = 2.0f;
+    FString MaterialPath;
+    FSCRuntimeMeshOptions Options;
+    FParse::Value(*Line, TEXT("count="), Count);
+    FParse::Value(*Line, TEXT("sections="), Sections);
+    FParse::Value(*Line, TEXT("budget_ms="), BudgetMs);
+    FParse::Value(*Line, TEXT("fallback="), Options.FallbackPercent);
+    FParse::Value(*Line, TEXT("field_level="), Options.DistanceFieldLevel);
+    FParse::Value(*Line, TEXT("material="), MaterialPath);
+    if (!World || (Kind != TEXT("tile") && Kind != TEXT("tiles") && Kind != TEXT("ring")))
+    {
+        UE_LOG(LogSCRuntimeMesh, Display, TEXT("sc.RuntimeMesh.Test tile|tiles|ring [count=] [sections=] [budget_ms=] [fallback=0..1] [field_level=0..2] [material=]"));
+        return;
+    }
+    UMaterialInterface* Material = MaterialPath.IsEmpty() ? nullptr : LoadObject<UMaterialInterface>(nullptr, *MaterialPath);
+
+    TArray<FTest::FJob> Jobs;
+    if (Kind == TEXT("ring"))
+        for (int32 I = 0; I < FMath::Clamp(Count, 1, 1000); ++I)
+            Jobs.Add({[Sections] { return Ring(FMath::Clamp(Sections, 1, 64)); }, FTransform(FVector(0, I * 1200.0, 900.0)), FMath::Clamp(Sections, 1, 64)});
+    else
+    {
+        // A square patch around the origin.
+        Count = FMath::Clamp(Count, 1, 4096);
+        const int32 Side = FMath::CeilToInt(FMath::Sqrt(float(Count)));
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const int32 X = I % Side - Side / 2, Y = I / Side - Side / 2;
+            Jobs.Add({[X, Y] { return TerrainTile(X, Y); }, FTransform(FVector(X * TileCm, Y * TileCm, 0)), 1});
+        }
+    }
+    MakeShared<FTest>(*World, Kind, Material, BudgetMs, Options)->Start(MoveTemp(Jobs));
+}
+
+FAutoConsoleCommandWithWorldAndArgs GRuntimeMeshTest(TEXT("sc.RuntimeMesh.Test"),
+    TEXT("sc.RuntimeMesh.Test tile|tiles|ring [count=] [sections=] [budget_ms=] [fallback=0..1] [field_level=0..2] [material=]: builds Nanite meshes in the running game and logs their cost (WP-U7)."),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunTest));
+} // namespace
+#endif
