@@ -209,6 +209,17 @@ impl Kit {
         largest
     }
 
+    /// The client's shader bends such a mesh to the ground below it. The valley's instances are rigid:
+    /// lay them along the slope, whatever alignment the record gives.
+    pub(crate) fn lay_on_slope(&mut self, mesh: usize) {
+        self.species
+            .iter_mut()
+            .flat_map(|s| &mut s.variants)
+            .chain(self.rocks.iter_mut().flat_map(|r| &mut r.variants))
+            .filter(|v| v.mesh == mesh)
+            .for_each(|v| v.slope_align_ppm = scaled(1., PPM));
+    }
+
     /// Non-cover variants of the same species can describe the stem of a card mesh.
     pub(crate) fn stem_peers(&self, mesh: usize) -> impl Iterator<Item = usize> + '_ {
         self.species
