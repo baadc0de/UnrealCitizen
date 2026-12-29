@@ -1,6 +1,9 @@
 // SCBridge.RuntimeMesh.*: run in a Development game (-ExecCmds="Automation RunTests SCBridge.RuntimeMesh"); the editor has no such module.
 #include "SCRuntimeMesh.h"
+#include "Engine/StaticMesh.h"
 #include "Misc/AutomationTest.h"
+#include "Tasks/Task.h"
+#include "UObject/Package.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 namespace
@@ -39,7 +42,10 @@ bool FSCRuntimeMeshBuildTest::RunTest(const FString&)
 {
     SCRuntimeMesh::Prepare();
     FString Error;
-    const auto Built = SCRuntimeMesh::Build(Bump(32), {}, Error);
+    FSCRuntimeMeshOptions Options;
+    Options.bCards = true;
+    Options.DistanceFieldVoxels = 63;
+    const auto Built = SCRuntimeMesh::Build(Bump(32), Options, Error);
     if (!TestNotNull(*Error, Built.Get())) return false;
     const auto& S = Built->Stats;
     TestEqual(TEXT("triangles"), S.Triangles, 2048);
@@ -56,6 +62,74 @@ bool FSCRuntimeMeshBuildTest::RunTest(const FString&)
     auto Outside = Bump(4);
     Outside.Indices[0] = 1000;
     TestNull(TEXT("an index out of range is refused"), SCRuntimeMesh::Build(MoveTemp(Outside), {}, Error).Get());
+    return !HasAnyErrors();
+}
+
+// Two bumps side by side, a section each: the first has material 1, and the second, with material 0, repeats its texture 100 times.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRuntimeMeshInstallTest, "SCBridge.RuntimeMesh.DensityAndPages", EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FSCRuntimeMeshInstallTest::RunTest(const FString&)
+{
+    SCRuntimeMesh::Prepare();
+    auto Source = Bump(8);
+    const auto Second = Bump(8);
+    const uint32 Vertices = Source.Vertices.Position.Num(), Indices = Source.Indices.Num();
+    for (uint32 I = 0; I < Vertices; ++I)
+    {
+        Source.Vertices.Position.Add(Second.Vertices.Position[I] + FVector3f(1000, 0, 0));
+        Source.Vertices.UVs[0].Add(Second.Vertices.UVs[0][I] * 100);
+    }
+    Source.Vertices.TangentX.Append(Second.Vertices.TangentX);
+    Source.Vertices.TangentY.Append(Second.Vertices.TangentY);
+    Source.Vertices.TangentZ.Append(Second.Vertices.TangentZ);
+    for (const uint32 Index : Second.Indices) Source.Indices.Add(Index + Vertices);
+    Source.Sections = {{1, 0, Indices / 3, false}, {0, Indices, Indices / 3, false}};
+    FString Error;
+    const auto Built = SCRuntimeMesh::Build(MoveTemp(Source), {}, Error);
+    if (!TestNotNull(*Error, Built.Get())) return false;
+
+    const uint32 Before = SCRuntimeMesh::UsedPages();
+    UStaticMesh* Mesh = SCRuntimeMesh::Install(*Built, nullptr, {nullptr, nullptr}, Error);
+    if (!TestNotNull(*Error, Mesh)) return false;
+    const auto Density = [Mesh](int32 Slot) { return Mesh->GetStaticMaterials()[Slot].UVChannelData.LocalUVDensities[0]; };
+    // 1,000 cm for one repeat, a little more over the bump.
+    TestTrue(FString::Printf(TEXT("the slot of the plain section: %.1f cm per UV unit"), Density(1)), Density(1) > 1000 && Density(1) < 1100);
+    TestNearlyEqual(TEXT("the slot of the section that repeats its texture"), Density(0), Density(1) / 100, 0.01f);
+
+    TestEqual(TEXT("the mesh counts in the page budget"), SCRuntimeMesh::UsedPages(), Before + Built->Stats.Pages);
+    Mesh->MarkAsGarbage();
+    CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+    TestEqual(TEXT("and gives its pages back"), SCRuntimeMesh::UsedPages(), Before);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRuntimeMeshBudgetTest, "SCBridge.RuntimeMesh.PageBudget", EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FSCRuntimeMeshBudgetTest::RunTest(const FString&)
+{
+    constexpr uint32 Pool = 49152;
+    TestTrue(TEXT("a tile in an empty pool"), SCRuntimeMesh::FitsPageBudget(0, 7, Pool));
+    TestTrue(TEXT("up to half of the pool"), SCRuntimeMesh::FitsPageBudget(24569, 7, Pool));
+    TestFalse(TEXT("not a page more"), SCRuntimeMesh::FitsPageBudget(24570, 7, Pool));
+    TestFalse(TEXT("nor one mesh that is too large"), SCRuntimeMesh::FitsPageBudget(0, 24577, Pool));
+    TestFalse(TEXT("nor a sum that does not fit 32 bits"), SCRuntimeMesh::FitsPageBudget(7, MAX_uint32, Pool));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRuntimeMeshCancelTest, "SCBridge.RuntimeMesh.Cancel", EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FSCRuntimeMeshCancelTest::RunTest(const FString&)
+{
+    SCRuntimeMesh::Prepare();
+    FSCRuntimeMeshCancel Cancel;
+    FString Error;
+    std::atomic<bool> bStarted = false;
+    auto Build = UE::Tasks::Launch(UE_SOURCE_LOCATION, [&, Source = Bump(256)]() mutable {
+        bStarted = true;
+        return SCRuntimeMesh::Build(MoveTemp(Source), {}, Error, &Cancel).IsValid();
+    });
+    while (!bStarted) FPlatformProcess::Sleep(0.001f);
+    FPlatformProcess::Sleep(0.02f); // into Nanite's step, which takes several times as long
+    Cancel.Cancel();
+    TestFalse(TEXT("a cancelled build returns data"), Build.GetResult());
+    TestEqual(TEXT("reason"), Error, FString(TEXT("cancelled")));
     return !HasAnyErrors();
 }
 #endif

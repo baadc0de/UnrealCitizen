@@ -1,5 +1,5 @@
-// sc.RuntimeMesh.Test (WP-U7): builds meshes with Nanite, cards, distance field, ray tracing and collision in a running
-// game, puts them into the level and logs what each cost. Development games only; nothing runs until it is typed.
+// sc.RuntimeMesh.Test (WP-U7): builds meshes with Nanite, ray tracing and collision, on request cards and a distance
+// field, in a running game, puts them into the level and logs what each cost. Development games only; nothing runs until it is typed.
 #include "CoreMinimal.h"
 
 #if SC_WITH_MESH_BUILDER
@@ -20,7 +20,6 @@
 #include "RenderTimer.h"
 #include "RenderingThread.h"
 #include "SCRuntimeMesh.h"
-#include "Tasks/Task.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCRuntimeMesh, Log, All);
 
@@ -145,12 +144,20 @@ public:
     };
 
     FTest(UWorld& InWorld, FString InTitle, UMaterialInterface* InMaterial, double InBudgetMs, int32 InWorkers, int32 InFramesBefore, const FSCRuntimeMeshOptions& InOptions)
-        : World(&InWorld), Title(MoveTemp(InTitle)), Material(InMaterial), BudgetMs(InBudgetMs), Workers(InWorkers), FramesBefore(InFramesBefore), Options(InOptions) {}
+        : World(&InWorld), Title(MoveTemp(InTitle)), Material(InMaterial), BudgetMs(InBudgetMs), Workers(InWorkers), FramesBefore(InFramesBefore)
+    {
+        Work->Options = InOptions;
+    }
+    // Dropped by the ticker: at the end, after `clear`, when the world has gone and when the game exits.
+    ~FTest() { Stop(); }
+
+    // The workers end at their next step, and what they have finished goes with the queue.
+    void Stop() { Work->Cancel.Cancel(); }
+    bool IsIn(const UWorld* Other) const { return World == Other; }
 
     void Start(TArray<FJob>&& InJobs)
     {
-        Jobs = MoveTemp(InJobs);
-        SCRuntimeMesh::Prepare();
+        Work->Jobs = MoveTemp(InJobs);
         FTSTicker::GetCoreTicker().AddTicker(TEXT("SCRuntimeMeshTest"), 0.0f, [Self = AsShared()](float) { return Self->Tick(); });
     }
 
@@ -161,6 +168,17 @@ private:
         FString Name, Error;
         TUniquePtr<FSCRuntimeMeshData> Data;
     };
+    // What the workers share with the test, which may go before the last of them: nothing here belongs to the game thread.
+    struct FWork
+    {
+        TArray<FJob> Jobs;
+        FSCRuntimeMeshOptions Options;
+        FSCRuntimeMeshCancel Cancel;
+        TMpscQueue<TUniquePtr<FBuilt>> Queue;
+        double StartSeconds = 0;
+        std::atomic<double> WorkersDone = 0;
+        std::atomic<int32> NextJob = 0;
+    };
     struct FRenderTimes
     {
         std::atomic<int64> Microseconds = 0;
@@ -168,7 +186,7 @@ private:
 
     bool Tick()
     {
-        if (!World.IsValid()) return false;
+        if (!World.IsValid() || World->bIsTearingDown || (Work->Cancel.IsCancelled() && !bRefused)) return false;
         // The frame rate before the work, to hold the work's frames against.
         if (!bLaunched)
         {
@@ -180,10 +198,10 @@ private:
         During.Sample();
         const double FrameStart = FPlatformTime::Seconds();
         TUniquePtr<FBuilt> Built;
-        while ((FPlatformTime::Seconds() - FrameStart) * 1000.0 < BudgetMs && Queue.Dequeue(Built)) Place(*Built);
+        while ((FPlatformTime::Seconds() - FrameStart) * 1000.0 < BudgetMs && !bRefused && Work->Queue.Dequeue(Built)) Place(*Built);
         WorstTickMs = FMath::Max(WorstTickMs, (FPlatformTime::Seconds() - FrameStart) * 1000.0);
-        if (Finished < Jobs.Num()) return true;
-        if (DoneSeconds == 0) DoneSeconds = FPlatformTime::Seconds() - StartSeconds;
+        if (Finished < Work->Jobs.Num() && !bRefused) return true;
+        if (DoneSeconds == 0) DoneSeconds = FPlatformTime::Seconds() - Work->StartSeconds;
         if (++FramesAfter < 60) return true; // the scene proxies exist and the last frames' cost is in
         Report();
         return false;
@@ -192,20 +210,22 @@ private:
     void Launch()
     {
         bLaunched = true;
-        StartSeconds = FPlatformTime::Seconds();
-        for (int32 Worker = 0; Worker < FMath::Min(Workers, Jobs.Num()); ++Worker)
-            UE::Tasks::Launch(UE_SOURCE_LOCATION, [Self = AsShared()] {
-                for (int32 I = Self->NextJob++; I < Self->Jobs.Num(); I = Self->NextJob++)
+        Work->StartSeconds = FPlatformTime::Seconds();
+        for (int32 Worker = 0; Worker < FMath::Min(Workers, Work->Jobs.Num()); ++Worker)
+            SCRuntimeMesh::Launch([Work = Work] {
+                while (!Work->Cancel.IsCancelled())
                 {
-                    auto Source = Self->Jobs[I].Make();
+                    const int32 I = Work->NextJob++;
+                    if (I >= Work->Jobs.Num()) return;
+                    auto Source = Work->Jobs[I].Make();
                     auto Built = MakeUnique<FBuilt>();
                     Built->Job = I;
                     Built->Name = Source.Name;
-                    Built->Data = SCRuntimeMesh::Build(MoveTemp(Source), Self->Options, Built->Error);
-                    Self->WorkersDone = FPlatformTime::Seconds() - Self->StartSeconds;
-                    Self->Queue.Enqueue(MoveTemp(Built));
+                    Built->Data = SCRuntimeMesh::Build(MoveTemp(Source), Work->Options, Built->Error, &Work->Cancel);
+                    Work->WorkersDone = FPlatformTime::Seconds() - Work->StartSeconds;
+                    Work->Queue.Enqueue(MoveTemp(Built));
                 }
-            }, UE::Tasks::ETaskPriority::BackgroundNormal);
+            });
     }
 
     void Place(FBuilt& Built)
@@ -231,15 +251,23 @@ private:
             });
         };
         TArray<UMaterialInterface*> Materials;
-        for (int32 I = 0; I < Jobs[Built.Job].Materials; ++I) Materials.Add(SectionMaterial(I));
+        for (int32 I = 0; I < Work->Jobs[Built.Job].Materials; ++I) Materials.Add(SectionMaterial(I));
         Mark(-1);
-        UStaticMesh* Mesh = SCRuntimeMesh::Install(*Built.Data, Actor.Get(), Materials);
+        UStaticMesh* Mesh = SCRuntimeMesh::Install(*Built.Data, Actor.Get(), Materials, Built.Error);
         Mark(1);
+        if (!Mesh)
+        {
+            // The log has the reason. The rest would be built for nothing.
+            ++Failed;
+            bRefused = true;
+            Stop();
+            return;
+        }
         const double PlaceStart = FPlatformTime::Seconds();
         auto* Component = NewObject<UStaticMeshComponent>(Actor.Get());
         Component->SetMobility(EComponentMobility::Movable);
         Component->SetStaticMesh(Mesh);
-        Component->SetWorldTransform(Jobs[Built.Job].Place);
+        Component->SetWorldTransform(Work->Jobs[Built.Job].Place);
         Component->SetCollisionProfileName(TEXT("BlockAll"));
         Component->RegisterComponent();
         const double PlaceMs = (FPlatformTime::Seconds() - PlaceStart) * 1000.0;
@@ -250,7 +278,7 @@ private:
         const int64 Bytes = S.NaniteBytes + S.DistanceFieldBytes + S.FallbackBytes;
         UE_LOG(LogSCRuntimeMesh, Display,
             TEXT("RUNTIME_MESH name=%s triangles=%d fallback_triangles=%d clusters=%d pages=%d cards=%d | nanite_ms=%.2f distance_field_ms=%.2f cards_ms=%.2f ")
-            TEXT("ray_tracing_ms=%.2f collision_ms=%.2f thread=%u game_thread_build=%d | nanite_bytes=%lld distance_field_bytes=%lld fallback_bytes=%lld | ")
+            TEXT("fallback_ms=%.2f collision_ms=%.2f thread=%u game_thread_build=%d | nanite_bytes=%lld distance_field_bytes=%lld fallback_bytes=%lld | ")
             TEXT("install_ms=%.3f place_ms=%.3f"),
             *Built.Name, S.Triangles, S.FallbackTriangles, S.Clusters, S.Pages, S.Cards, S.NaniteMs, S.DistanceFieldMs, S.CardsMs, S.FallbackMs,
             S.CollisionMs, S.BuildThread, S.bBuiltOnGameThread, S.NaniteBytes, S.DistanceFieldBytes, S.FallbackBytes, S.InstallMs, PlaceMs);
@@ -293,10 +321,10 @@ private:
         }
         const int32 N = FMath::Max(1, Components.Num());
         UE_LOG(LogSCRuntimeMesh, Display,
-            TEXT("RUNTIME_MESH_DONE test=%s meshes=%d failed=%d triangles=%d workers=%d worker_wall_s=%.2f all_placed_s=%.2f | mean per mesh: nanite_ms=%.2f ")
-            TEXT("distance_field_ms=%.2f cards_ms=%.2f ray_tracing_ms=%.2f collision_ms=%.2f cards=%.1f bytes=%lld | game thread: mean_ms=%.3f worst_mesh_ms=%.3f ")
+            TEXT("RUNTIME_MESH_DONE test=%s meshes=%d failed=%d refused=%d pages_in_use=%u triangles=%d workers=%d worker_wall_s=%.2f all_placed_s=%.2f | mean per mesh: nanite_ms=%.2f ")
+            TEXT("distance_field_ms=%.2f cards_ms=%.2f fallback_ms=%.2f collision_ms=%.2f cards=%.1f bytes=%lld | game thread: mean_ms=%.3f worst_mesh_ms=%.3f ")
             TEXT("worst_tick_ms=%.2f render_thread_ms=%.3f"),
-            *Title, Components.Num(), Failed, Sum.Triangles, Threads.Num(), WorkersDone.load(), DoneSeconds, Sum.NaniteMs / N, Sum.DistanceFieldMs / N,
+            *Title, Components.Num(), Failed, bRefused, SCRuntimeMesh::UsedPages(), Sum.Triangles, Threads.Num(), Work->WorkersDone.load(), DoneSeconds, Sum.NaniteMs / N, Sum.DistanceFieldMs / N,
             Sum.CardsMs / N, Sum.FallbackMs / N, Sum.CollisionMs / N, double(Sum.Cards) / N, TotalBytes / N, Sum.InstallMs / N, WorstInstallMs, WorstTickMs,
             RenderTimes->Microseconds.load() / 1000.0 / N);
         UE_LOG(LogSCRuntimeMesh, Display, TEXT("RUNTIME_MESH_FRAMES test=%s before: %s | during: %s"), *Title, *Before.Describe(), *During.Describe());
@@ -310,22 +338,20 @@ private:
     TArray<TStrongObjectPtr<UMaterialInterface>> Tinted;
     double BudgetMs;
     int32 Workers, FramesBefore;
-    std::atomic<int32> NextJob = 0;
-    FSCRuntimeMeshOptions Options;
-    TArray<FJob> Jobs;
-    TMpscQueue<TUniquePtr<FBuilt>> Queue;
+    TSharedRef<FWork> Work = MakeShared<FWork>();
     TWeakObjectPtr<AActor> Actor;
     TArray<TWeakObjectPtr<UStaticMeshComponent>> Components;
     TSharedRef<FRenderTimes> RenderTimes = MakeShared<FRenderTimes>();
     TSet<uint32> Threads;
     FFrameTimes Before, During;
     FSCRuntimeMeshStats Sum;
-    std::atomic<double> WorkersDone = 0;
-    double StartSeconds = 0, DoneSeconds = 0, WorstTickMs = 0, WorstInstallMs = 0;
+    double DoneSeconds = 0, WorstTickMs = 0, WorstInstallMs = 0;
     int64 TotalBytes = 0;
     int32 Finished = 0, Failed = 0, FramesAfter = 0;
-    bool bLaunched = false;
+    bool bLaunched = false, bRefused = false;
 };
+
+TArray<TWeakPtr<FTest>> GTests; // the ones that may still run
 
 // A sun, a sky and its light, for a level that has none. `clear` leaves them.
 void AddSun(UWorld& World, float Lux)
@@ -363,19 +389,27 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
     FParse::Value(*Line, TEXT("lux="), Lux);
     FParse::Value(*Line, TEXT("fallback="), Options.FallbackPercent);
     FParse::Value(*Line, TEXT("field="), Options.DistanceFieldVoxels);
+    FParse::Bool(*Line, TEXT("cards="), Options.bCards);
     FParse::Value(*Line, TEXT("material="), MaterialPath);
     if (!World || (Kind != TEXT("tile") && Kind != TEXT("tiles") && Kind != TEXT("ring") && Kind != TEXT("sun") && Kind != TEXT("clear")))
     {
-        UE_LOG(LogSCRuntimeMesh, Display, TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] [field=0..126] [material=]"));
+        UE_LOG(LogSCRuntimeMesh, Display, TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] [field=0..126] [cards=0|1] [material=]"));
         return;
     }
     if (Kind == TEXT("clear"))
     {
-        int32 Removed = 0;
+        // First the ones that still run: they would place more.
+        int32 Stopped = 0, Removed = 0;
+        for (const auto& Weak : GTests)
+            if (const auto Test = Weak.Pin(); Test && Test->IsIn(World))
+            {
+                Test->Stop();
+                ++Stopped;
+            }
         for (TActorIterator<AActor> It(World); It; ++It)
             if (It->ActorHasTag(TestTag)) Removed += It->Destroy();
         CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
-        UE_LOG(LogSCRuntimeMesh, Display, TEXT("RUNTIME_MESH_CLEARED tests=%d"), Removed);
+        UE_LOG(LogSCRuntimeMesh, Display, TEXT("RUNTIME_MESH_CLEARED tests=%d stopped=%d pages_in_use=%u"), Removed, Stopped, SCRuntimeMesh::UsedPages());
         return;
     }
     if (Kind == TEXT("sun"))
@@ -401,11 +435,14 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
             Jobs.Add({[X, Y] { return TerrainTile(X, Y); }, FTransform(FVector(X * TileCm, Y * TileCm, AboveTheLevel)), 1});
         }
     }
-    MakeShared<FTest>(*World, Kind, Material, BudgetMs, Workers, FramesBefore, Options)->Start(MoveTemp(Jobs));
+    const auto Test = MakeShared<FTest>(*World, Kind, Material, BudgetMs, Workers, FramesBefore, Options);
+    GTests.RemoveAll([](const TWeakPtr<FTest>& Weak) { return !Weak.IsValid(); });
+    GTests.Add(Test);
+    Test->Start(MoveTemp(Jobs));
 }
 
 FAutoConsoleCommandWithWorldAndArgs GRuntimeMeshTest(TEXT("sc.RuntimeMesh.Test"),
-    TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] [field=0..126] [material=]: builds Nanite meshes in the running game and logs their cost (WP-U7)."),
+    TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] [field=0..126] [cards=0|1] [material=]: builds Nanite meshes in the running game and logs their cost (WP-U7)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunTest));
 } // namespace
 #endif

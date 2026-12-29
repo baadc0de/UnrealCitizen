@@ -11,16 +11,49 @@
 #include "NaniteBuilder.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "RenderUtils.h"
+#include "Rendering/NaniteStreamingManager.h"
 #include "SCEngineMeshRepresentation.h"
+#include "SCRuntimeStaticMesh.h"
 #include "StaticMeshEngineData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
+#include "Tasks/Task.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogSCMeshBuilder, Log, All);
 
 FSCRuntimeMeshData::FSCRuntimeMeshData() = default;
 FSCRuntimeMeshData::~FSCRuntimeMeshData() = default;
 
 namespace
 {
+// Set by Prepare, before the first worker starts: no worker asks the module manager, which the exit takes apart.
+Nanite::IBuilderModule* GBuilder = nullptr;
+
+// The builds that the exit waits for. A build adds itself and then looks at GExiting; the exit sets GExiting and then
+// looks at the count: whichever comes second sees the other.
+std::atomic<int32> GRunning = 0;
+std::atomic<bool> GExiting = false;
+
+struct FRunning
+{
+    FRunning() { ++GRunning; }
+    ~FRunning() { --GRunning; }
+};
+
+// The page budget. Game thread.
+uint32 GUsedPages = 0;
+bool GRefusing = false; // said in the log already
+
+// How many root pages the engine's streaming manager takes before it ends the game. 0 where there is no Nanite: a mesh
+// takes none then.
+uint32 PagePool()
+{
+    const uint32 Pool = Nanite::GStreamingManager.GetMaxRootPages();
+    static const auto* Grow = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite.Streaming.DynamicallyGrowAllocations"));
+    static const auto* Initial = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite.Streaming.NumInitialRootPages"));
+    return Grow && Initial && Grow->GetInt() == 0 ? FMath::Min(Pool, uint32(FMath::Max(1, Initial->GetInt()))) : Pool;
+}
+
 double MillisecondsSince(double& Start)
 {
     const double Now = FPlatformTime::Seconds();
@@ -63,20 +96,36 @@ void VertexRange(const TArray<uint32>& Indices, uint32 First, uint32 Triangles, 
     }
 }
 
-// cm per UV unit over the whole mesh: the root of its area in the world over its area in the channel.
-TArray<float> UVDensities(const FMeshBuildVertexData& Vertices, const TArray<uint32>& Indices)
+// By material, over all of its sections: cm per UV unit, the root of the area in the world over the area in the channel.
+TMap<int32, FMeshUVChannelInfo> UVDensities(const FSCRuntimeMeshSource& Source)
 {
-    TArray<float> Out;
-    for (const auto& Channel : Vertices.UVs)
+    struct FAreas
     {
-        double World = 0, Flat = 0;
-        for (int32 I = 0; I < Indices.Num(); I += 3)
+        double World = 0, Flat[MAX_TEXCOORDS] = {};
+    };
+    TMap<int32, FAreas> Areas;
+    const auto& Position = Source.Vertices.Position;
+    const int32 Channels = FMath::Min(Source.Vertices.UVs.Num(), int32(MAX_TEXCOORDS));
+    for (const auto& Section : Source.Sections)
+    {
+        auto& Sum = Areas.FindOrAdd(Section.Material);
+        for (uint32 I = Section.FirstIndex; I < Section.FirstIndex + Section.Triangles * 3; I += 3)
         {
-            const uint32 A = Indices[I], B = Indices[I + 1], C = Indices[I + 2];
-            World += ((Vertices.Position[B] - Vertices.Position[A]) ^ (Vertices.Position[C] - Vertices.Position[A])).Size();
-            Flat += FMath::Abs((Channel[B] - Channel[A]) ^ (Channel[C] - Channel[A]));
+            const uint32 A = Source.Indices[I], B = Source.Indices[I + 1], C = Source.Indices[I + 2];
+            Sum.World += ((Position[B] - Position[A]) ^ (Position[C] - Position[A])).Size();
+            for (int32 Channel = 0; Channel < Channels; ++Channel)
+            {
+                const auto& UV = Source.Vertices.UVs[Channel];
+                Sum.Flat[Channel] += FMath::Abs((UV[B] - UV[A]) ^ (UV[C] - UV[A]));
+            }
         }
-        Out.Add(Flat > 0 ? float(FMath::Sqrt(World / Flat)) : 0.0f);
+    }
+    TMap<int32, FMeshUVChannelInfo> Out;
+    for (const auto& [Material, Sum] : Areas)
+    {
+        auto& Density = Out.Add(Material, FMeshUVChannelInfo(0.0f));
+        for (int32 Channel = 0; Channel < Channels; ++Channel)
+            if (Sum.Flat[Channel] > 0) Density.LocalUVDensities[Channel] = float(FMath::Sqrt(Sum.World / Sum.Flat[Channel]));
     }
     return Out;
 }
@@ -150,11 +199,63 @@ bool KeepFinestLevel(FDistanceFieldVolumeData& Field)
 void SCRuntimeMesh::Prepare()
 {
     check(IsInGameThread());
-    Nanite::IBuilderModule::Get();
+    if (!GBuilder) GBuilder = &Nanite::IBuilderModule::Get();
 }
 
-TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Source, const FSCRuntimeMeshOptions& Options, FString& Error)
+bool FSCRuntimeMeshCancel::IsCancelled() const { return bCancelled || GExiting; }
+
+bool SCRuntimeMesh::Launch(TUniqueFunction<void()>&& Work)
 {
+    if (GExiting) return false;
+    Prepare();
+    ++GRunning; // from now on, not from when a worker is free
+    UE::Tasks::Launch(UE_SOURCE_LOCATION, [Work = MoveTemp(Work)]() mutable {
+        if (!GExiting) Work();
+        Work.Reset(); // what it holds goes before the exit goes on
+        --GRunning;
+    }, UE::Tasks::ETaskPriority::BackgroundNormal);
+    return true;
+}
+
+namespace SCRuntimeMesh
+{
+// Game thread, once the exit has begun (SCMeshBuilderModule.cpp): no build starts any more, and none runs when this returns.
+void EndBuilds()
+{
+    GExiting = true;
+    if (GRunning == 0) return;
+    const double Start = FPlatformTime::Seconds();
+    while (GRunning > 0) FPlatformProcess::Sleep(0.001f);
+    UE_LOG(LogSCMeshBuilder, Display, TEXT("RUNTIME_MESH_EXIT waited %.0f ms for the running builds"), (FPlatformTime::Seconds() - Start) * 1000.0);
+}
+}
+
+bool SCRuntimeMesh::FitsPageBudget(uint32 Used, uint32 Wanted, uint32 Pool)
+{
+    return uint64(Used) + Wanted <= Pool / 2;
+}
+
+uint32 SCRuntimeMesh::UsedPages() { return GUsedPages; }
+
+void USCRuntimeStaticMesh::FinishDestroy()
+{
+    GUsedPages -= RootPages;
+    if (RootPages > 0) GRefusing = false;
+    RootPages = 0;
+    Super::FinishDestroy();
+}
+
+TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Source, const FSCRuntimeMeshOptions& Options, FString& Error,
+    const FSCRuntimeMeshCancel* Cancel)
+{
+    const FRunning Running;
+    const auto Ended = [Cancel, &Error] {
+        if (!(Cancel ? Cancel->IsCancelled() : GExiting.load())) return false;
+        Error = TEXT("cancelled");
+        return true;
+    };
+    if (Ended()) return nullptr;
+    checkf(GBuilder, TEXT("SCRuntimeMesh::Prepare comes before the first Build"));
     Error = Validate(Source);
     if (!Error.IsEmpty()) return nullptr;
 
@@ -196,11 +297,10 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
         SectionKinds.AddDefaulted_GetRef().bTwoSided = From.bTwoSided;
     }
 
-    Result->UVDensities = UVDensities(Source.Vertices, Source.Indices);
+    Result->UVDensities = UVDensities(Source);
 
     double Clock = FPlatformTime::Seconds();
-    auto& Builder = FModuleManager::GetModuleChecked<Nanite::IBuilderModule>("NaniteBuilder");
-    if (!Builder.BuildMaterialIndices(Input.Sections, Stats.Triangles, Input.MaterialIndices, Source.Name))
+    if (!GBuilder->BuildMaterialIndices(Input.Sections, Stats.Triangles, Input.MaterialIndices, Source.Name))
     {
         Error = TEXT("the sections do not fit Nanite");
         return nullptr;
@@ -221,7 +321,8 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
     Settings.FallbackRelativeError = 0.0f;
     Nanite::IBuilderModule::FOutputMeshData Fallback;
     auto& Resources = Render.NaniteData->Resources;
-    if (!Builder.Build(Resources, Input, &Fallback, nullptr, nullptr, Settings) || Resources.NumClusters == 0)
+    if (Ended()) return nullptr;
+    if (!GBuilder->Build(Resources, Input, &Fallback, nullptr, nullptr, Settings) || Resources.NumClusters == 0)
     {
         Error = TEXT("the Nanite builder refused the mesh");
         return nullptr;
@@ -236,6 +337,7 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
     Stats.Pages = Resources.NumRootPages;
     Stats.NaniteBytes = Resources.RootData.Num() + Resources.HierarchyNodes.Num() * int64(sizeof(Resources.HierarchyNodes[0]));
     Stats.NaniteMs = MillisecondsSince(Clock);
+    if (Ended()) return nullptr;
 
     FillFallback(LOD, Fallback, Stats);
     Render.Bounds = FBoxSphereBounds(FBox(Box));
@@ -265,6 +367,7 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
         Stats.DistanceFieldBytes = Field->AlwaysLoadedMip.Num();
         LOD.DistanceFieldData = Field.Release();
         Stats.DistanceFieldMs = MillisecondsSince(Clock);
+        if (Ended()) return nullptr;
     }
     if (Options.bCards)
     {
@@ -278,6 +381,7 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
         Stats.Cards = To.CardBuildData.Num();
         LOD.CardRepresentationData = Cards.Release();
         Stats.CardsMs = MillisecondsSince(Clock);
+        if (Ended()) return nullptr;
     }
     if (Options.bCollision)
     {
@@ -299,22 +403,35 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
         Stats.CollisionTriangles = Result->Collision->Elements().GetNumTriangles();
         Stats.CollisionMs = MillisecondsSince(Clock);
     }
+    if (Ended()) return nullptr;
     return Result;
 }
 
-UStaticMesh* SCRuntimeMesh::Install(FSCRuntimeMeshData& Data, UObject* Outer, TConstArrayView<UMaterialInterface*> Materials)
+UStaticMesh* SCRuntimeMesh::Install(FSCRuntimeMeshData& Data, UObject* Outer, TConstArrayView<UMaterialInterface*> Materials, FString& Error)
 {
     check(IsInGameThread() && Data.Render);
     double Clock = FPlatformTime::Seconds();
-    auto* Mesh = NewObject<UStaticMesh>(Outer ? Outer : GetTransientPackage(), NAME_None, RF_Transient);
+    const uint32 Pages = Data.Render->NaniteData->Resources.NumRootPages, Pool = PagePool();
+    if (Pool > 0 && !FitsPageBudget(GUsedPages, Pages, Pool))
+    {
+        Error = FString::Printf(TEXT("no room for its %u Nanite pages: the living run-time meshes hold %u of the %u that they may have, half of the engine's %u root pages"),
+            Pages, GUsedPages, Pool / 2, Pool);
+        // Once until a mesh goes: the next ones will not fit either, and a caller may try every frame.
+        if (!GRefusing) UE_LOG(LogSCMeshBuilder, Warning, TEXT("RUNTIME_MESH_REFUSED %s"), *Error);
+        GRefusing = true;
+        return nullptr;
+    }
+    auto* Mesh = NewObject<USCRuntimeStaticMesh>(Outer ? Outer : GetTransientPackage(), NAME_None, RF_Transient);
+    Mesh->RootPages = Pages;
+    GUsedPages += Pages;
     Mesh->NeverStream = true;
     Mesh->bSupportRayTracing = true;
-    FMeshUVChannelInfo Density(0.0f); // the editor writes this into an asset; without it the texture streamer complains
-    for (int32 I = 0; I < FMath::Min(Data.UVDensities.Num(), int32(UE_ARRAY_COUNT(Density.LocalUVDensities))); ++I) Density.LocalUVDensities[I] = Data.UVDensities[I];
-    for (UMaterialInterface* Material : Materials)
+    for (int32 I = 0; I < Materials.Num(); ++I)
     {
-        auto& Slot = Mesh->GetStaticMaterials().Add_GetRef(FStaticMaterial(Material ? Material : UMaterial::GetDefaultMaterial(MD_Surface)));
-        Slot.UVChannelData = Density;
+        auto& Slot = Mesh->GetStaticMaterials().Add_GetRef(FStaticMaterial(Materials[I] ? Materials[I] : UMaterial::GetDefaultMaterial(MD_Surface)));
+        // The editor writes this into an asset; without it the texture streamer complains.
+        const FMeshUVChannelInfo* Density = Data.UVDensities.Find(I);
+        Slot.UVChannelData = Density ? *Density : FMeshUVChannelInfo(0.0f);
     }
     if (Data.Collision)
     {
