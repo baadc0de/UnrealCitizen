@@ -342,7 +342,7 @@ int64 SCLook::RayTracingSegments(UWorld* World, int32* OutPrimitives)
         {
             const UPrimitiveComponent* P = *It;
             if (P->GetWorld() != World || !P->IsRegistered() || !P->bVisibleInRayTracing) continue;
-            // Hidden primitives stay in the ray-tracing scene only when they feed indirect lighting (Lumen proxies).
+            // Hidden primitives stay in the ray-tracing scene only when they feed indirect lighting.
             if ((!P->IsVisible() || P->bHiddenInGame) && !P->bAffectIndirectLightingWhileHidden) continue;
             int32 Sections = 0;
             if (const auto* Mesh = Cast<UStaticMeshComponent>(P))

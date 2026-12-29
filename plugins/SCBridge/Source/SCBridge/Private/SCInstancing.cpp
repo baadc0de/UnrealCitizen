@@ -9,7 +9,7 @@
 
 namespace
 {
-// Glowing parts stay individual: the emissive pass (SCEmissiveLights) builds per-component Lumen proxies and lights.
+// Glowing parts stay individual: the emitter tools (SCEmissiveLights: sc.Emissive.Report / Lights) read them per component.
 bool Emissive(const UStaticMeshComponent* C)
 {
     for (int32 I = 0; I < C->GetNumMaterials(); ++I)

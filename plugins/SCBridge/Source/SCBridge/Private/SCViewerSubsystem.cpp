@@ -10,7 +10,6 @@
 #include "SCEnvironment.h"
 #include "Misc/PackageName.h"
 #include "SCDirt.h"
-#include "SCEmissiveLights.h"
 #include "Engine/Level.h"
 #include "Engine/LevelStreamingDynamic.h"
 #include "Components/DecalComponent.h"
@@ -934,11 +933,10 @@ void USCViewerSubsystem::StepEnvironment()
             UnloadEnvironmentLevel();
             return;
         }
-        // Runtime-only state the cook does not keep: emissive Lumen proxies, dirt parameters, the light shadow policy.
+        // Runtime-only state the cook does not keep: dirt parameters, the light shadow policy.
         ShowMapHangar(false);
         Environment->RefreshLightShadowPolicy();
         FSCDirt::Push(GetViewerWorld());
-        if (!Environment->Lights.IsEmpty()) FSCEmissive::SetLumen(Environment.Get(), USCViewerSettings::Get()->bEmissiveInLumen);
         if (ASCViewerPawn* Pawn = GetViewerPawn()) Pawn->SetOrbitObstacle(Environment.Get());
         // A state asked for while the level streamed in (the prep saved its own pose, open): posed now, then placed on the
         // floor in that pose (its bay under the ship, as a live import places it), its waypoints following.

@@ -172,7 +172,7 @@ void CommitSource(UStaticMesh& Mesh)
 #endif
 }
 
-// Instantiate in three steps so that many meshes can build together (InstantiateBatch): configure (game thread), build,
+// Instantiate in three steps, which the coarse and the fine build share: configure (game thread), build,
 // then collision and stats once the render data exists.
 UStaticMesh* ConfigureMesh(const FSCDerivedMesh& Data, UObject* Outer, FName Name, bool bBuildCollision, UMaterialInterface* Material,
                            FSCMeshBuildStats& Stats, bool bCoarseProxy = false, FMeshDescription* DeferredSource = nullptr)
@@ -402,36 +402,6 @@ bool FSCMeshes::FinishFineBuild(UStaticMesh* Mesh, const FSCDerivedMesh& Data, U
     check(IsFineBuildReady(Mesh));
     return FinishMesh(Mesh, Data, bBuildCollision, Stats, Error,
         bBuildCollision ? Proxy->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr);
-}
-
-TArray<UStaticMesh*> FSCMeshes::InstantiateBatch(const TArray<const FSCDerivedMesh*>& Data, UObject* Outer, TArray<FSCMeshBuildStats>& Stats,
-                                                       TArray<FString>& Errors)
-{
-    TArray<UStaticMesh*> Meshes, ToBuild;
-    Stats.SetNum(Data.Num());
-    Errors.SetNum(Data.Num());
-    for (int32 I = 0; I < Data.Num(); ++I)
-    {
-        Meshes.Add(ConfigureMesh(*Data[I], Outer, NAME_None, false, nullptr, Stats[I]));
-        if (Data[I]->Description.Triangles().Num() > 0) ToBuild.Add(Meshes.Last());
-    }
-    const double Start = FPlatformTime::Seconds();
-#if WITH_EDITOR
-    UStaticMesh::BatchBuild(ToBuild, true); // asynchronous: the compiling manager builds them in parallel
-    FStaticMeshCompilingManager::Get().FinishCompilation(ToBuild);
-#else
-    for (int32 I = 0; I < Data.Num(); ++I)
-        if (Data[I]->Description.Triangles().Num() > 0) BuildRuntime(Meshes[I], *Data[I]);
-#endif
-    const double BuildSeconds = FPlatformTime::Seconds() - Start;
-    for (int32 I = 0; I < Data.Num(); ++I)
-    {
-        if (Data[I]->Description.Triangles().Num() == 0) continue;
-        Stats[I].BuildSeconds = BuildSeconds / FMath::Max(1, ToBuild.Num());
-        AwaitRepresentations(Meshes[I], Stats[I]);
-        if (!FinishMesh(Meshes[I], *Data[I], false, Stats[I], Errors[I])) Meshes[I] = nullptr;
-    }
-    return Meshes;
 }
 
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS

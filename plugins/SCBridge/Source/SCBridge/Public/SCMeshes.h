@@ -1,5 +1,5 @@
 // WP-O1-4c-3a: meshes at run time — the derived mesh data (FSCDerivedMesh, rig nodes, skin weights), building static
-// meshes and their collision from it (the import's and the Lumen proxies', SCEmissiveLights), the game colliders'
+// meshes and their collision from it (the import's), the game colliders'
 // selection, and the glTF / CryEngine -> UE space conversions. Split from FSCMeshImporter, which keeps reading a package's
 // meshes (Derive), so the importer can leave the runtime module (SCBridgeImport, O1-4c-3).
 #pragma once
@@ -114,10 +114,6 @@ public:
     static bool IsFineBuildReady(const UStaticMesh* Mesh);
     static bool FinishFineBuild(UStaticMesh* Mesh, const FSCDerivedMesh& Data, UStaticMesh* Proxy,
         bool bBuildCollision, bool bWait, FSCMeshBuildStats& Stats, FString& Error);
-    /** Instantiate for many meshes without collision or material (slots get the default material): every mesh is
-     *  configured first and the editor builds them together. A null entry failed (its Errors entry says why). */
-    static TArray<UStaticMesh*> InstantiateBatch(const TArray<const FSCDerivedMesh*>& Data, UObject* Outer, TArray<FSCMeshBuildStats>& Stats,
-                                                 TArray<FString>& Errors);
     // glTF (right, up, backward), metres -> UE (forward, right, up), centimetres.
     static FVector Position(const FVector& V) { return FVector(-V.Z, V.X, V.Y) * 100.0; }
     static FMatrix Transform(const FMatrix& Gltf);

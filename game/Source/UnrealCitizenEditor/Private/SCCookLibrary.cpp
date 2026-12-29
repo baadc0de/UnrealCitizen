@@ -326,9 +326,6 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
             }
     }
     const FSCInstancingStats Instancing = bInstanceParts ? FSCInstancing::Consolidate(Environment) : FSCInstancingStats(); // pieces freed from the rigs
-    // Runtime-only proxies (emissive Lumen copies with generated meshes) are rebuilt when the level loads.
-    TArray<UActorComponent*> Proxies = Environment->GetComponentsByTag(UPrimitiveComponent::StaticClass(), TEXT("SCEmissiveExperiment"));
-    for (UActorComponent* Proxy : Proxies) Proxy->DestroyComponent();
 
     // An asset without a content id is told apart by the archive build and the cook format at least.
     const FString Fallback = FString::Printf(TEXT("build=%s;format=%d"), *SourceBuild, USCCookLibrary::FormatVersion);

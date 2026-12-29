@@ -6,15 +6,8 @@
 // sc.Emissive.Lights <0|1> [MinNits] [PairCm]: 1 adds one unshadowed rect light per unpaired part, shaped like its rectangle (luminance x area
 //   = candela, the game's emissive and light units are the same scale; sized and facing like the section, on the
 //   section's lighting channels); 0 removes them. Not game data: in the game an emissive surface lights nothing.
-// sc.Emissive.Lumen <0|1> [MinNits]: 1 gives Lumen the glow it cannot see: a hidden copy of every glowing section
-//   that Lumen ignores (translucent / additive glow cards, or a component kept out of Lumen's scene), built with Lumen
-//   mesh cards and drawn with the section's own material as an opaque instance (same parameters, so the same emission),
-//   that affects indirect lighting only (bAffectIndirectLightingWhileHidden); the visible strips are unchanged. Parts are
-//   clustered per 2 m cell of mesh space, built as one batch, and repeated rigid placements are instanced (LOOK-7).
-//   Development (editor-host) builds only: the opaque base per master is a runtime material instance constant.
 // The section's texture (emittance map / albedo, alpha gate) is not sampled: the luminance is the material's nominal
 // one, an upper bound.
-#include "SCEmissiveLights.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "SCVehicle.h"
 #include "Components/RectLightComponent.h"
@@ -23,21 +16,9 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
-#include "MaterialDomain.h"
 #include "Materials/MaterialInterface.h"
-#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/Material.h"
 #include "StaticMeshResources.h"
-#include "SCInstancing.h"
-#include "SCMeshes.h"
-#include "StaticMeshAttributes.h"
-#include "UObject/Package.h"
-#include "UObject/StrongObjectPtr.h"
-#if WITH_EDITOR
-#include "Materials/MaterialInstanceConstant.h"
-#include "Materials/MaterialInstanceConstantBuildData.h"
-#include "Materials/MaterialUpdateContext.h"
-#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCEmissive, Log, All);
 
@@ -55,7 +36,6 @@ struct FEmissiveSection
     FVector Axis = FVector::ZeroVector;
     int32 Triangles = 0;
     FString Material;
-    TArray<int32> SourceTriangles; // triangle indices within the LOD section
     double NearestLightCm = TNumericLimits<double>::Max();
     FString NearestLight;
 };
@@ -169,7 +149,6 @@ void CollectFrom(UStaticMeshComponent* C, const ASCVehicle* Vehicle, double MinN
             E.Height = FMath::Max(1.0, Hi.Y - Lo.Y);  // across it
             E.Centre += E.Axis * (Lo.X + Hi.X) / 2 + Across * (Lo.Y + Hi.Y) / 2; // centre of the fitted rectangle
             E.Triangles = Tris.Num();
-            E.SourceTriangles = Tris;
             E.Material = FString::Printf(TEXT("%s/%s"), *GetNameSafe(Material->GetMaterial()), *StaticEnum<EBlendMode>()->GetNameStringByValue(Material->GetBlendMode()));
             // Paired: an authored light within PairCm of the fitted rectangle (distance measured in its frame).
             for (const ULightComponent* Light : Vehicle->Lights)
@@ -186,17 +165,13 @@ void CollectFrom(UStaticMeshComponent* C, const ASCVehicle* Vehicle, double MinN
         }
     }
 }
-void SortByPower(TArray<FEmissiveSection>& Sections)
-{
-    Sections.Sort([](const FEmissiveSection& A, const FEmissiveSection& B) { return A.Nits * A.AreaM2 > B.Nits * B.AreaM2; });
-}
 TArray<FEmissiveSection> Collect(ASCVehicle* Vehicle, double MinNits)
 {
     TArray<FEmissiveSection> Out;
     TArray<UStaticMeshComponent*> Components;
     Vehicle->GetComponents(Components);
     for (UStaticMeshComponent* C : Components) CollectFrom(C, Vehicle, MinNits, Out);
-    SortByPower(Out);
+    Out.Sort([](const FEmissiveSection& A, const FEmissiveSection& B) { return A.Nits * A.AreaM2 > B.Nits * B.AreaM2; });
     return Out;
 }
 
@@ -262,268 +237,6 @@ void SetLights(UWorld* World, bool bOn, double MinNits, double PairCm)
     UE_LOG(LogSCEmissive, Display, TEXT("EMISSIVE_LIGHTS spawned=%d cd=%.0f min_nits=%.1f pair_cm=%.0f"), GSpawned.Num(), Candela, MinNits, PairCm);
 }
 
-TMap<TWeakObjectPtr<ASCVehicle>, TArray<TWeakObjectPtr<UStaticMeshComponent>>> GLumenProxyMap;
-
-#if WITH_EDITOR
-// A master's opaque permutation, made once per process and kept. Not with PostEditChange(), which makes the render state of
-// every component in the world again (0.6 to 1.2 s with a large ship): nothing draws this instance yet.
-UMaterialInstanceConstant* OpaqueBaseOf(UMaterial* Master)
-{
-    static TMap<TObjectKey<UMaterial>, UMaterialInstanceConstant*> Bases;
-    UMaterialInstanceConstant*& Base = Bases.FindOrAdd(Master);
-    if (!Base)
-    {
-        Base = NewObject<UMaterialInstanceConstant>(GetTransientPackage(), NAME_None, RF_Transient);
-        Base->AddToRoot();
-        Base->GetPartial<FMaterialInstanceConstantBuildData>().SetParentEditorOnly(Master);
-        FMaterialInstanceBasePropertyOverrides Opaque;
-        Opaque.bOverride_BlendMode = true;
-        Opaque.BlendMode = BLEND_Opaque;
-        FMaterialUpdateContext Update(EMaterialUpdateOptions::SkipUpdateStaticDrawLists);
-        Base->UpdateStaticPermutation(FStaticParameterSet(), Opaque, false, &Update); // compiles the opaque permutation
-    }
-    return Base;
-}
-#endif
-// What it makes between two pauses is held by nobody else until a component of the vehicle draws it: Held.
-FSCSlicedStep LumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
-{
-    using FPause = FSCSlicedStep::FPause;
-    if (TArray<TWeakObjectPtr<UStaticMeshComponent>>* Old = GLumenProxyMap.Find(Vehicle))
-        for (const auto& Proxy : *Old)
-            if (Proxy.IsValid()) Proxy->DestroyComponent();
-    GLumenProxyMap.Remove(Vehicle);
-    GLumenProxyMap.Add(Vehicle);
-#if WITH_EDITOR
-    double Mark = FPlatformTime::Seconds();
-    auto Lap = [&Mark] { const double Now = FPlatformTime::Seconds(), Seconds = Now - Mark; Mark = Now; return Seconds; }; // the time in between is other frames'
-    int32 Parts = 0, ClusterCount = 0, Triangles = 0, WithCards = 0, Built = 0, Instanced = 0, NotSurface = 0;
-    double CollectSeconds = 0, DeriveSeconds = 0, BuildSeconds = 0, PlaceSeconds = 0;
-    TArray<TStrongObjectPtr<UObject>> Held;
-    if (bOn && Vehicle)
-    {
-        TMap<UMaterialInterface*, UMaterialInterface*> Opaque;
-        // Proxies are clusters of contiguous parts: Lumen's card builder needs the geometry to cover its own bounds
-        // (scattered thin strips across a large mesh get no card at all), but one mesh per part does not scale (a large
-        // ship has ~16k glowing parts, each a primitive). The parts of one source section inside one ClusterCm cell of
-        // mesh space share a proxy mesh (up to 12 cards each); a cluster is the same in every placement of its mesh, so
-        // its proxy mesh is built once, and the rigid placements of one proxy are drawn as instances.
-        constexpr double ClusterCm = 200.0; // a cell budget (not game data): small enough for cards to cover a cluster
-        struct FCluster { const FEmissiveSection* First = nullptr; TArray<int32> Triangles; };
-        TMap<FString, FCluster> Clusters; // per component, section and mesh-space cell
-        TArray<FEmissiveSection> Sections; // outlives the clusters that point into it
-        TArray<UStaticMeshComponent*> Components;
-        Vehicle->GetComponents(Components);
-        for (UStaticMeshComponent* C : Components)
-        {
-            CollectFrom(C, Vehicle, MinNits, Sections);
-            CollectSeconds += Lap();
-            co_await FPause();
-            Lap();
-        }
-        SortByPower(Sections);
-        for (const FEmissiveSection& E : Sections)
-        {
-            UStaticMeshComponent* C = E.Component;
-            const FStaticMeshSection& Section = C->GetStaticMesh()->GetRenderData()->LODResources[0].Sections[E.Section];
-            const UMaterialInterface* Material = C->GetMaterial(Section.MaterialIndex);
-            const EBlendMode Blend = Material->GetBlendMode();
-            if (C->bAffectDynamicIndirectLighting && (Blend == BLEND_Opaque || Blend == BLEND_Masked)) continue; // Lumen sees it
-            if (E.SourceTriangles.IsEmpty()) continue;
-            // The proxy draws the section's master as an opaque surface. A master of another domain (a deferred decal)
-            // has no opaque form: its instance fails to compile and falls back to the default material, which emits
-            // nothing (VIEW-2: two such compiles in every hangar load). By the material's domain, not its name.
-            if (const UMaterial* Master = Material->GetMaterial(); !Master || Master->MaterialDomain != MD_Surface)
-            {
-                ++NotSurface;
-                continue;
-            }
-            const FVector Local = C->GetComponentTransform().InverseTransformPosition(E.Centre) / ClusterCm;
-            FCluster& Cluster = Clusters.FindOrAdd(FString::Printf(TEXT("%p/%d/%d,%d,%d"), C, E.Section, FMath::FloorToInt32(Local.X),
-                                                                   FMath::FloorToInt32(Local.Y), FMath::FloorToInt32(Local.Z)));
-            if (!Cluster.First) Cluster.First = &E;
-            Cluster.Triangles.Append(E.SourceTriangles);
-            ++Parts;
-        }
-        ClusterCount = Clusters.Num();
-        CollectSeconds += Lap();
-        // Pass 1: one derived mesh per distinct cluster (same mesh, section and triangles in every placement).
-        struct FPlacement { UStaticMeshComponent* Component; UMaterialInterface* Material; int32 Mesh; };
-        TArray<FPlacement> Placements;
-        TArray<FSCDerivedMesh> Derived;
-        TMap<FString, int32> MeshIndex;
-        for (auto& [ClusterKey, Cluster] : Clusters)
-        {
-            DeriveSeconds += Lap();
-            co_await FPause();
-            Lap();
-            const FEmissiveSection& E = *Cluster.First;
-            Cluster.Triangles.Sort();
-            UStaticMeshComponent* C = E.Component;
-            const UStaticMesh* Mesh = C->GetStaticMesh();
-            const FStaticMeshLODResources& LOD = Mesh->GetRenderData()->LODResources[0];
-            const FStaticMeshSection& Section = LOD.Sections[E.Section];
-            UMaterialInterface* Material = C->GetMaterial(Section.MaterialIndex);
-            const FPositionVertexBuffer& Positions = LOD.VertexBuffers.PositionVertexBuffer;
-            const FStaticMeshVertexBuffer& Vertices = LOD.VertexBuffers.StaticMeshVertexBuffer;
-            const FColorVertexBuffer& Colours = LOD.VertexBuffers.ColorVertexBuffer;
-            if (!Vertices.GetTexCoordData()) continue;
-            UMaterialInterface*& ProxyMaterial = Opaque.FindOrAdd(Material);
-            if (!ProxyMaterial)
-            {
-                // The opaque permutation is compiled once per master (a constant instance with the blend override); each
-                // glowing material is a dynamic instance of it with the material's own parameters (no compile).
-                UMaterialInstanceDynamic* Instance = UMaterialInstanceDynamic::Create(OpaqueBaseOf(Material->GetMaterial()), Vehicle);
-                Held.Emplace(Instance);
-                Instance->CopyMaterialUniformParameters(Material);
-                ProxyMaterial = Instance;
-            }
-            const FString MeshKey = FString::Printf(TEXT("%p/%d/%d/%d/%d"), Mesh, E.Section, Cluster.Triangles[0], Cluster.Triangles.Last(),
-                                                    Cluster.Triangles.Num());
-            if (const int32* Existing = MeshIndex.Find(MeshKey))
-            {
-                Placements.Add({C, ProxyMaterial, *Existing});
-                continue;
-            }
-            const bool bColours = Colours.GetNumVertices() == Positions.GetNumVertices() && Colours.GetVertexData();
-            const FIndexArrayView Indices = LOD.IndexBuffer.GetArrayView();
-            FSCDerivedMesh& Data = Derived.AddDefaulted_GetRef();
-            Data.bEnableNanite = true; // Lumen mesh cards (SCMeshBuild: cards with Nanite)
-            Data.bHasTangents = false;
-            Data.MaterialNames = {TEXT("Glow")};
-            Data.MaterialSourceNames = {FString()};
-            Data.MaterialFamilies = {FString()};
-            FStaticMeshAttributes A(Data.Description);
-            A.Register();
-            const int32 UVs = FMath::Min<int32>(Vertices.GetNumTexCoords(), 2);
-            A.GetVertexInstanceUVs().SetNumChannels(FMath::Max(UVs, 1));
-            const FPolygonGroupID PolygonGroup = Data.Description.CreatePolygonGroup();
-            A.GetPolygonGroupMaterialSlotNames()[PolygonGroup] = FName(TEXT("Slot_0"));
-            // Looked up by name: once per mesh, not per corner.
-            const auto VertexPositions = A.GetVertexPositions();
-            const auto Normals = A.GetVertexInstanceNormals();
-            const auto TangentsX = A.GetVertexInstanceTangents();
-            const auto BinormalSigns = A.GetVertexInstanceBinormalSigns();
-            const auto VertexColours = A.GetVertexInstanceColors();
-            const auto TexCoords = A.GetVertexInstanceUVs();
-            for (int32 T : Cluster.Triangles)
-            {
-                TArray<FVertexInstanceID, TInlineAllocator<3>> Corners;
-                for (int32 K = 0; K < 3; ++K)
-                {
-                    const uint32 Index = Indices[Section.FirstIndex + T * 3 + K];
-                    const FVertexID Vertex = Data.Description.CreateVertex();
-                    VertexPositions[Vertex] = Positions.VertexPosition(Index);
-                    const FVertexInstanceID VI = Data.Description.CreateVertexInstance(Vertex);
-                    Normals[VI] = FVector3f(Vertices.VertexTangentZ(Index));
-                    TangentsX[VI] = FVector3f(Vertices.VertexTangentX(Index));
-                    BinormalSigns[VI] = 1;
-                    VertexColours[VI] = bColours ? FVector4f(FLinearColor(Colours.VertexColor(Index))) : FVector4f(1, 1, 1, 1);
-                    for (int32 UV = 0; UV < UVs; ++UV) TexCoords.Set(VI, UV, Vertices.GetVertexUV(Index, UV));
-                    Corners.Add(VI);
-                }
-                Data.Description.CreateTriangle(PolygonGroup, Corners);
-            }
-            Data.bHasGeometry = Data.Description.Triangles().Num() > 0;
-            if (!Data.bHasGeometry) { Derived.Pop(); continue; }
-            MeshIndex.Add(MeshKey, Derived.Num() - 1);
-            Placements.Add({C, ProxyMaterial, Derived.Num() - 1});
-        }
-        DeriveSeconds += Lap();
-        // Pass 2: build the proxy meshes, a batch at a time (the editor compiles those of one batch in parallel).
-        constexpr int32 BatchSize = 128;
-        TArray<UStaticMesh*> ProxyMeshes;
-        for (int32 First = 0; First < Derived.Num(); First += BatchSize)
-        {
-            co_await FPause();
-            Lap();
-            TArray<const FSCDerivedMesh*> ToBuild;
-            for (int32 I = First; I < FMath::Min(First + BatchSize, Derived.Num()); ++I) ToBuild.Add(&Derived[I]);
-            TArray<FSCMeshBuildStats> BuildStats;
-            TArray<FString> Errors;
-            const TArray<UStaticMesh*> Batch = FSCMeshes::InstantiateBatch(ToBuild, GetTransientPackage(), BuildStats, Errors);
-            for (int32 I = 0; I < Batch.Num(); ++I)
-            {
-                ProxyMeshes.Add(Batch[I]);
-                if (!Batch[I]) { UE_LOG(LogSCEmissive, Warning, TEXT("EMISSIVE_LUMEN proxy %d: %s"), First + I, *Errors[I]); continue; }
-                Held.Emplace(Batch[I]);
-                ++Built;
-                Triangles += BuildStats[I].Triangles;
-                WithCards += BuildStats[I].Cards > 0;
-            }
-            BuildSeconds += Lap();
-        }
-        // Pass 3: rigid placements as instances, parts under a rig as components that follow it.
-        struct FGroup { UStaticMesh* Mesh; UMaterialInterface* Material; FLightingChannels Channels; TArray<FTransform> Instances; };
-        TMap<FString, FGroup> Groups;
-        USceneComponent* Root = Vehicle->GetRootComponent();
-        for (const FPlacement& Placement : Placements)
-        {
-            PlaceSeconds += Lap();
-            co_await FPause();
-            Lap();
-            UStaticMesh* ProxyMesh = ProxyMeshes[Placement.Mesh];
-            if (!ProxyMesh) continue;
-            UStaticMeshComponent* C = Placement.Component;
-            if (!FSCInstancing::UnderRig(C))
-            {
-                const FLightingChannels& L = C->LightingChannels;
-                FGroup& Group = Groups.FindOrAdd(FString::Printf(TEXT("%p/%p/%d%d%d"), ProxyMesh, Placement.Material, L.bChannel0, L.bChannel1, L.bChannel2),
-                                                 FGroup{ProxyMesh, Placement.Material, L, {}});
-                Group.Instances.Add(C->GetComponentTransform().GetRelativeTransform(Root->GetComponentTransform()));
-                continue;
-            }
-            auto* Proxy = NewObject<UStaticMeshComponent>(Vehicle, NAME_None, RF_Transient);
-            Proxy->SetMobility(EComponentMobility::Movable);
-            Proxy->SetupAttachment(C);
-            Proxy->SetStaticMesh(ProxyMesh);
-            Proxy->SetMaterial(0, Placement.Material);
-            Proxy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-            Proxy->CastShadow = false;
-            Proxy->bAffectDynamicIndirectLighting = true;
-            Proxy->bAffectDistanceFieldLighting = true;
-            Proxy->bAffectIndirectLightingWhileHidden = true; // in Lumen's scene (indirect rays only), never drawn
-            Proxy->SetHiddenInGame(true);
-            Proxy->LightingChannels = C->LightingChannels;
-            Proxy->ComponentTags.Add(TEXT("SCEmissiveExperiment"));
-            Proxy->RegisterComponent();
-            GLumenProxyMap.FindOrAdd(Vehicle).Add(Proxy);
-        }
-        for (auto& [Key, Group] : Groups)
-        {
-            PlaceSeconds += Lap();
-            co_await FPause();
-            Lap();
-            auto* Proxy = NewObject<UInstancedStaticMeshComponent>(Vehicle, NAME_None, RF_Transient);
-            Proxy->SetMobility(EComponentMobility::Movable); // the actor is moved onto the floor after import
-            Proxy->SetupAttachment(Root);
-            Proxy->SetStaticMesh(Group.Mesh);
-            Proxy->SetMaterial(0, Group.Material);
-            Proxy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-            Proxy->CastShadow = false;
-            Proxy->bAffectDynamicIndirectLighting = true;
-            Proxy->bAffectDistanceFieldLighting = true;
-            Proxy->bAffectIndirectLightingWhileHidden = true;
-            Proxy->SetHiddenInGame(true);
-            Proxy->LightingChannels = Group.Channels;
-            Proxy->ComponentTags.Add(TEXT("SCEmissiveExperiment"));
-            Proxy->RegisterComponent();
-            Proxy->AddInstances(Group.Instances, false, false);
-            GLumenProxyMap.FindOrAdd(Vehicle).Add(Proxy);
-            ++Instanced;
-        }
-        PlaceSeconds += Lap();
-    }
-    UE_LOG(LogSCEmissive, Display, TEXT("EMISSIVE_LUMEN parts=%d clusters=%d meshes=%d with_cards=%d triangles=%d instanced_components=%d components=%d not_surface_parts=%d min_nits=%.1f collect_s=%.2f derive_s=%.2f mesh_build_s=%.2f build_s=%.2f"),
-           Parts, ClusterCount, Built, WithCards, Triangles, Instanced, GLumenProxyMap.FindOrAdd(Vehicle).Num(), NotSurface, MinNits, CollectSeconds, DeriveSeconds,
-           BuildSeconds, CollectSeconds + DeriveSeconds + BuildSeconds + PlaceSeconds);
-#else
-    UE_LOG(LogSCEmissive, Warning, TEXT("EMISSIVE_LUMEN needs a development editor-host build"));
-#endif
-    co_return;
-}
-void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits) { LumenProxies(Vehicle, bOn, MinNits).Resume(0); }
-
 double Arg(const TArray<FString>& Args, int32 I, double Default) { return Args.IsValidIndex(I) ? FCString::Atod(*Args[I]) : Default; }
 
 FAutoConsoleCommandWithWorldAndArgs GSCEmissiveReport(
@@ -531,17 +244,9 @@ FAutoConsoleCommandWithWorldAndArgs GSCEmissiveReport(
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         Report(World, Arg(Args, 0, 1), Arg(Args, 1, 50), Arg(Args, 2, 1) != 0);
     }));
-FAutoConsoleCommandWithWorldAndArgs GSCEmissiveLumen(
-    TEXT("sc.Emissive.Lumen"), TEXT("sc.Emissive.Lumen <0|1> [MinNits=1]: hidden opaque copies of glowing sections Lumen cannot see"),
-    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
-        SetLumenProxies(FindVehicle(World), Arg(Args, 0, 1) != 0, Arg(Args, 1, 1));
-    }));
 FAutoConsoleCommandWithWorldAndArgs GSCEmissiveLights(
     TEXT("sc.Emissive.Lights"), TEXT("sc.Emissive.Lights <0|1> [MinNits=1] [PairCm=50]: experimental rect lights on unpaired glowing sections"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         SetLights(World, Arg(Args, 0, 1) != 0, Arg(Args, 1, 1), Arg(Args, 2, 50));
     }));
 }
-
-void FSCEmissive::SetLumen(ASCVehicle* Vehicle, bool bOn, double MinNits) { SetLumenProxies(Vehicle, bOn, MinNits); }
-FSCSlicedStep FSCEmissive::SetLumenSliced(ASCVehicle* Vehicle, bool bOn, double MinNits) { return LumenProxies(Vehicle, bOn, MinNits); }
