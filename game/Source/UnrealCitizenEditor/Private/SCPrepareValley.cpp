@@ -156,7 +156,7 @@ FSCDerivedMesh ContactMesh(const FValley& Valley, const TArray<FTriangle>& Trian
     for (const FTriangle& T : Triangles)
     {
         if (T.Corners[0] == T.Corners[1] || T.Corners[1] == T.Corners[2] || T.Corners[2] == T.Corners[0]) continue; // no area
-        const FString& Surface = T.Mesh == 0 ? Valley.Ground[0].Surface : Valley.Meshes[T.Mesh - 1].Surface;
+        const FString& Surface = T.Mesh == 0 ? Valley.Surfaces[0] : Valley.Meshes[T.Mesh - 1].Surface;
         int32 Slot = Surfaces.IndexOfByKey(Surface);
         if (Slot == INDEX_NONE)
         {
@@ -171,21 +171,9 @@ FSCDerivedMesh ContactMesh(const FValley& Valley, const TArray<FTriangle>& Trian
     return Out;
 }
 
-/** The first layer over all the ground (the masters for the blend of four are not there yet). Null without its colour. */
-UMaterialInstanceDynamic* GroundMaterial(ASCVehicle& Place, const FSCPackageSource& Package, const FKitGround& Ground, FString& Error)
+/** The ground's layers, blended by the tiles' vertex colours. Null when a picture of theirs does not read. */
+UMaterialInstanceDynamic* GroundMaterial(ASCVehicle& Place, const FSCPackageSource& Package, const FSCMaterialDesc& Desc, FString& Error)
 {
-    FSCMaterialDesc Desc;
-    Desc.Name = TEXT("ValleyGround");
-    Desc.Master = ESCMaster::Illum;
-    Desc.Scalars.Add(TEXT("Tiling"), 1000.f / Ground.TileMm); // the tiles' UVs are metres
-    const auto Map = [&Desc](const TCHAR* Slot, const FString& Path, ESCTextureRole Role) {
-        if (!Path.IsEmpty()) Desc.Textures.Add(Slot, {Path, Role});
-    };
-    Map(TEXT("DiffuseMap"), Ground.Color, ESCTextureRole::Color);
-    Map(TEXT("NormalGlossMap"), Ground.Normal, ESCTextureRole::Normal);
-    Map(TEXT("SmoothnessMap"), Ground.Smoothness,
-        Ground.Smoothness.EndsWith(TEXT(".dds"), ESearchCase::IgnoreCase) ? ESCTextureRole::Linear : ESCTextureRole::DerivedRoughness);
-    Desc.Scalars.Add(TEXT("UseSmoothnessMap"), Ground.Smoothness.IsEmpty() ? 0.f : 1.f);
     TArray<FSCTextureKey> Keys;
     Desc.Textures.GenerateValueArray(Keys);
     TMap<FSCTextureKey, UTexture2D*> Textures;
@@ -204,9 +192,9 @@ UMaterialInstanceDynamic* GroundMaterial(ASCVehicle& Place, const FSCPackageSour
     }
     TArray<FString> Warnings;
     UMaterialInstanceDynamic* Material = FSCMaterialBuilder::Create(Desc, Textures, &Place, Warnings);
-    if (!Material || !Warnings.IsEmpty() || Ground.Color.IsEmpty())
+    if (!Material || !Warnings.IsEmpty())
     {
-        Error = TEXT("the ground's material: ") + (Warnings.IsEmpty() ? TEXT("no colour map") : FString::Join(Warnings, TEXT("; ")));
+        Error = TEXT("the ground's material: ") + FString::Join(Warnings, TEXT("; "));
         return nullptr;
     }
     Place.Materials.Add(Material);
@@ -357,19 +345,12 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
         if (!O) continue;
         Out.Meshes.Add({Text(*O, TEXT("glb")), Text(*O, TEXT("surface")), Text(*O, TEXT("kind")) == TEXT("plant")});
     }
-    for (const TSharedPtr<FJsonValue>& Value : *Layers)
-    {
-        const int32 Index = Value->Type == EJson::Number ? int32(Value->AsNumber()) : INDEX_NONE;
-        const TSharedPtr<FJsonObject> O = Grounds->IsValidIndex(Index) ? (*Grounds)[Index]->AsObject() : nullptr;
-        if (!O)
-        {
-            Error = TEXT("valley.json names a ground layer that the kit has not");
-            return false;
-        }
-        FKitGround G{Text(*O, TEXT("surface")), Text(*O, TEXT("color")), Text(*O, TEXT("normal")), Text(*O, TEXT("smoothness"))};
-        if (int32 Tile = 0; O->TryGetNumberField(TEXT("tile_mm"), Tile) && Tile > 0) G.TileMm = Tile;
-        Out.Ground.Add(G);
-    }
+    FString KitJson, ValleyJson;
+    if (!FFileHelper::LoadFileToString(KitJson, *KitFile) || !FFileHelper::LoadFileToString(ValleyJson, *(Files.Folder / TEXT("valley.json"))) ||
+        !FSCMaterialBuilder::DescribeGround(KitJson, ValleyJson, Out.Ground, Error))
+        return false;
+    for (const FString& Warning : Out.Ground.Warnings) UE_LOG(LogSCPrepareValley, Warning, TEXT("SC_PREPARE valley %s"), *Warning);
+    for (const TSharedPtr<FJsonValue>& Value : *Layers) Out.Surfaces.Add(Text(*(*Grounds)[int32(Value->AsNumber())]->AsObject(), TEXT("surface")));
     if (!ReadGrid(*Root, TEXT("core"), Files.Folder, Out.Core, Error) || !ReadGrid(*Root, TEXT("ring"), Files.Folder, Out.Ring, Error)) return false;
 
     TArray<uint8> Bytes;
@@ -519,7 +500,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
         TArray<const UStaticMeshComponent*>& Of = Parts.FindOrAdd(C->ComponentTags[0]);
         if (Of.IsEmpty() || Of[0]->GetAttachParent() == C->GetAttachParent()) Of.Add(C);
     }
-    UMaterialInstanceDynamic* Ground = GroundMaterial(*Place, Package, Valley.Ground[0], Error);
+    UMaterialInstanceDynamic* Ground = GroundMaterial(*Place, Package, Valley.Ground, Error);
     if (!Ground) return nullptr;
 
     TMap<FString, UMaterialInterface*> SurfaceMaterials;

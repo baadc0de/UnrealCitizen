@@ -11,8 +11,10 @@ class UTexture2D;
 
 /** One master per shader family group; names match viewer/scripts/create_materials.py. Screen: a DisplayScreen face whose
  *  image is a render target ($RenderToTexture), drawn as dark glass with the bound panel image as emission (opaque;
- *  M_SC_Screen_Translucent when the authored opacity is below 1). */
-enum class ESCMaster : uint8 { Illum, HardSurface, Layered, Glass, MeshDecal, MeshDecalRelief, Translucent, EmissiveUnlit, Fallback, Screen, Ping, ProjectedDecal };
+ *  M_SC_Screen_Translucent when the authored opacity is below 1). Vegetation: leaves and grass, and what else bends in the
+ *  wind. Organic: rocks and still bark; OrganicWind: bark that bends. Ground: the generated valley's (DescribeGround). */
+enum class ESCMaster : uint8 { Illum, HardSurface, Layered, Glass, MeshDecal, MeshDecalRelief, Translucent, EmissiveUnlit, Fallback, Screen, Ping, ProjectedDecal,
+    Vegetation, Organic, OrganicWind, Ground };
 enum class ESCBlend : uint8 { Opaque, Masked, Translucent };
 
 /** Pure description of one material instance: safe to build on a worker, unit-testable without UObjects. */
@@ -48,6 +50,9 @@ public:
     /** Maps one sidecar submaterial; Palette is the scene instance's palettes.json record (may be null). */
     /** bUseV2Objects=false forces the v1 attribute path (used to cross-check v2 data). */
     static FSCMaterialDesc Describe(const FSCSubmaterial& Sub, const FSCPalette* Palette, bool bUseV2Objects = true);
+    /** The generated valley's ground, M_SC_Ground (WP-W6 S2 to S4): the kit layers that valley.json's `ground` names, in
+     *  that order, as layers 1 to 4. The textures' paths are the kit package's. False with OutError when the two do not fit. */
+    static bool DescribeGround(const FString& KitJson, const FString& ValleyJson, FSCMaterialDesc& Out, FString& OutError);
     /** One decal material per distinct blend weight, sharing a pass when channels have the same weight. */
     static TArray<FSCMaterialDesc> DescribeProjectedDecal(const FSCSubmaterial& Sub, TArray<FString>& Warnings);
     /** Palette-independent D6 decision used by the mesh split (same rule as Describe().bNonNanite). */
