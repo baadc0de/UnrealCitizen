@@ -6,7 +6,7 @@
 //! playback starts for a reversible call); everything the `interior` writer needs of the placement (aperture units,
 //! instance origins, object owners, container frames, placements by entity id) is kept in a [`Model`].
 mod doors;
-mod geometry;
+pub(crate) mod geometry;
 mod metadata;
 mod motion;
 #[cfg(test)]
