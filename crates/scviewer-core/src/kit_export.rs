@@ -43,6 +43,7 @@ impl Session {
         let p4k = &loaded.p4k;
         let body = read_body(p4k, &key.body)?;
         let mut kit = Library::from_archive(p4k)?.select(key, self.build_id(), &body)?;
+        let actor = crate::actor_data::actor(self, "Player")?;
         let placed: Vec<_> = kit
             .mesh_sources
             .iter()
@@ -64,7 +65,7 @@ impl Session {
             .iter()
             .map(|f| (f.relative_path.to_ascii_lowercase(), f.bytes.as_slice()))
             .collect();
-        complete_meshes(&mut kit, &files)?;
+        complete_meshes(&mut kit, &files, &actor.stances[uc_pack::actor::STAND])?;
 
         let mut textures = LooseTextures::new(p4k, &options);
         for layer in &mut kit.ground {
@@ -127,7 +128,23 @@ impl Session {
     }
 }
 
-pub(crate) fn complete_meshes(kit: &mut Kit, files: &BTreeMap<String, &[u8]>) -> Result<()> {
+pub(crate) fn complete_meshes(
+    kit: &mut Kit,
+    files: &BTreeMap<String, &[u8]>,
+    standing: &uc_pack::actor::Stance,
+) -> Result<()> {
+    let leg_gap_um = standing
+        .leg_gap_um()
+        .context("standing Player stance has no leg gap")?;
+    let limits: Vec<_> = (0..kit.mesh_sources.len())
+        .map(|i| {
+            kit.proxy_scale_ppm(i)
+                .map(|scale_ppm| geometry::ProxyLimits {
+                    scale_ppm,
+                    leg_gap_um,
+                })
+        })
+        .collect();
     let mut scenes = files.iter().filter(|(path, _)| {
         Path::new(path)
             .file_name()
@@ -158,7 +175,7 @@ pub(crate) fn complete_meshes(kit: &mut Kit, files: &BTreeMap<String, &[u8]>) ->
         }
     }
     let mut contacts = Vec::new();
-    for (id, source) in &kit.mesh_sources {
+    for ((id, source), proxy) in kit.mesh_sources.iter().zip(limits.iter().copied()) {
         let placement = placements
             .get(id)
             .with_context(|| format!("{id} did not export"))?;
@@ -181,6 +198,7 @@ pub(crate) fn complete_meshes(kit: &mut Kit, files: &BTreeMap<String, &[u8]>) ->
             source.kind,
             bytes,
             sidecar.as_ref().unwrap_or(&Value::Null),
+            proxy,
         )
         .with_context(|| format!("reading kit geometry {id}"))?;
         if mesh.surface.is_empty() {
@@ -192,16 +210,17 @@ pub(crate) fn complete_meshes(kit: &mut Kit, files: &BTreeMap<String, &[u8]>) ->
     // Card meshes may paint the stem onto their leaf geometry. Match a
     // non-cover variant of the same species with an authored stem collider.
     let height = |m: &Mesh| m.max_mm[2].abs_diff(m.min_mm[2]);
-    for i in 0..contacts.len() {
+    for (i, (contact, proxy)) in contacts.iter().copied().zip(limits).enumerate() {
         let mesh = &kit.meshes[i];
-        let contact = contacts[i];
-        let estimated = if contact == geometry::Contact::Unknown {
+        let estimated = if contact == geometry::Contact::Unknown
+            && let Some(limits) = proxy
+        {
             let stem = kit
                 .stem_peers(i)
                 .filter(|&j| contacts[j] == geometry::Contact::Authored)
                 .min_by_key(|&j| height(mesh).abs_diff(height(&kit.meshes[j])))
                 .and_then(|j| geometry::peer_stem(mesh, &kit.meshes[j]));
-            stem.is_some_and(|stem| geometry::install_stem(&mut kit.meshes[i], stem))
+            stem.is_some_and(|stem| geometry::install_stem(&mut kit.meshes[i], stem, limits))
         } else {
             contact == geometry::Contact::Estimated
         };
