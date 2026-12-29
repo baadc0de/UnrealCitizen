@@ -27,6 +27,7 @@
 // The material graph (expressions, the root node's inputs) and a constant instance's editing are editor data.
 #include "Materials/MaterialEditorBuildData.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionSceneColor.h"
 #include "Materials/MaterialExpressionSubstrateEngineTypes.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
@@ -872,6 +873,9 @@ bool FSCMaterialsMasters::RunTest(const FString&)
                 if (Master == ESCMaster::Glass || Master == ESCMaster::Translucent || Master == ESCMaster::EmissiveUnlit)
                     TestTrue(Path + TEXT(" is translucent"), IsTranslucentBlendMode(Parent->GetBlendMode()));
 #if WITH_EDITOR
+                if (Master == ESCMaster::MeshDecal || Master == ESCMaster::HardSurface) // a stencil map holds distances to the print's edge, not coverage
+                    TestTrue(Path + TEXT(" cuts a stencil at its edge"), Parent->GetMaterial()->GetPartial<FMaterialBuildData>().GetExpressions().ContainsByPredicate(
+                        [](const UMaterialExpression* E) { const auto* Custom = Cast<UMaterialExpressionCustom>(E); return Custom && Custom->Code.Contains(TEXT("fwidth(Dist)")); }));
                 if (Master == ESCMaster::Glass)
                 {
                     // A translucent Substrate slab transmits only as a simple volume: the default diffusion type is
