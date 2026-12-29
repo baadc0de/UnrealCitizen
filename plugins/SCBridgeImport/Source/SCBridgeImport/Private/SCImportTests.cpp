@@ -17,6 +17,7 @@
 #include "SCLightImporter.h"
 #include "SCProjectorCollisionSlots.h"
 #include "SCProcessedCache.h"
+#include "SCProcessedMeshCache.h"
 #include "SCInstancing.h"
 #include "SCClipCatalog.h"
 #include "SCRigComponent.h"
@@ -53,6 +54,7 @@
 #include "Misc/ScopeExit.h"
 #include "HAL/FileManager.h"
 #include "UObject/UObjectGlobals.h"
+#include "Util/ColorConstants.h"
 
 namespace
 {
@@ -69,7 +71,7 @@ public:
     { TArray<FString> R; for (const auto& P : Files) if (Prefix.IsEmpty() || P.Key.StartsWith(Prefix)) R.Add(P.Key); R.Sort(); return R; }
 };
 void Append32(TArray<uint8>& B, uint32 V) { B.Append(reinterpret_cast<uint8*>(&V), 4); }
-FMemorySource Triangle()
+FMemorySource Triangle(FVector4f MiddleColor = FVector4f(0.25f, 0.5f, 0.75f, 1))
 {
     // Entirely synthetic: asymmetric metre-sized triangle, authored tangent, two UVs and colours.
     FMemorySource S; TArray<uint8> Bin;
@@ -79,7 +81,7 @@ FMemorySource Triangle()
         1,0,0,1, 1,0,0,1, 1,0,0,1, // tangent
         0,0, 1,0, 0,1, // UV0
         0.2f,0.3f, 0.4f,0.5f, 0.6f,0.7f, // UV1
-        1,0,0,1, 0.25f,0.5f,0.75f,1, 0,0,1,1 // colors
+        1,0,0,1, MiddleColor.X,MiddleColor.Y,MiddleColor.Z,MiddleColor.W, 0,0,1,1 // colors
     };
     Bin.Append(reinterpret_cast<const uint8*>(Values), sizeof(Values));
     const FString Json = TEXT(R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":216}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36},{"buffer":0,"byteOffset":72,"byteLength":48},{"buffer":0,"byteOffset":120,"byteLength":24},{"buffer":0,"byteOffset":144,"byteLength":24},{"buffer":0,"byteOffset":168,"byteLength":48}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"},{"bufferView":3,"componentType":5126,"count":3,"type":"VEC2"},{"bufferView":4,"componentType":5126,"count":3,"type":"VEC2"},{"bufferView":5,"componentType":5126,"count":3,"type":"VEC4"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TANGENT":2,"TEXCOORD_0":3,"TEXCOORD_1":4,"COLOR_0":5}}]}],"nodes":[{"mesh":0,"name":"Synthetic"}],"scenes":[{"nodes":[0]}],"scene":0})");
@@ -870,6 +872,110 @@ bool FSCBasis::RunTest(const FString&)
     TestFalse(TEXT("truncated header rejected"), FSCMeshImporter::Derive(Source, TEXT("triangle.glb"), D, Error));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlantMeshes, "SCBridge.Mesh.Plants", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlantMeshes::RunTest(const FString&)
+{
+    struct FLayout
+    {
+        const TCHAR* Family;
+        const TCHAR* Wind;
+        int32 PackedVertexData;
+        bool bPlant;
+        bool bPacked;
+    };
+    const FLayout Layouts[] = {
+        {TEXT("Vegetation"), TEXT(""), 0, true, false},
+        {TEXT("Vegetation"), TEXT(""), 1, true, true},
+        {TEXT("Organic"), TEXT("ORGANIC_WIND_BENDING"), 0, true, true},
+        {TEXT("Illum"), TEXT("WIND_BENDING_MAIN"), 0, true, false},
+        {TEXT("Organic"), TEXT(""), 0, false, false},
+    };
+    const FVector4f Raw(99.0f / 255, 178.0f / 255, 218.0f / 255, 182.0f / 255);
+    const auto Fixture = Triangle(Raw);
+    for (const FLayout& Layout : Layouts)
+    {
+        FMemorySource Source;
+        Source.Files.Add(TEXT("triangle.glb"), EditGLB(Fixture.Files[TEXT("triangle.glb")], [&](auto Json)
+        {
+            const auto Extras = MakeShared<FJsonObject>();
+            Extras->SetStringField(TEXT("shader"), Layout.Family);
+            const auto Semantic = MakeShared<FJsonObject>();
+            Extras->SetObjectField(TEXT("semantic"), Semantic);
+            Semantic->SetStringField(TEXT("shader_family"), Layout.Family);
+            const auto Flags = MakeShared<FJsonObject>();
+            Semantic->SetObjectField(TEXT("decoded_string_gen_mask"), Flags);
+            if (*Layout.Wind)
+                Flags->SetArrayField(TEXT("tokens"), {MakeShared<FJsonValueString>(Layout.Wind)});
+            const auto Params = MakeShared<FJsonObject>();
+            Params->SetNumberField(TEXT("PackedVertexData"), Layout.PackedVertexData);
+            Semantic->SetObjectField(TEXT("public_params"), Params);
+            const auto Material = MakeShared<FJsonObject>();
+            Material->SetObjectField(TEXT("extras"), Extras);
+            if (FCString::Strcmp(Layout.Family, TEXT("Vegetation")) == 0)
+                Material->SetStringField(TEXT("alphaMode"), TEXT("MASK"));
+            const auto Unused = MakeShared<FJsonObject>();
+            const auto UnusedExtras = MakeShared<FJsonObject>();
+            UnusedExtras->SetStringField(TEXT("shader"), TEXT("Vegetation"));
+            Unused->SetObjectField(TEXT("extras"), UnusedExtras);
+            Json->SetArrayField(TEXT("materials"), {MakeShared<FJsonValueObject>(Material), MakeShared<FJsonValueObject>(Unused)});
+            const auto Mesh = Json->GetArrayField(TEXT("meshes"))[0]->AsObject();
+            Mesh->GetArrayField(TEXT("primitives"))[0]->AsObject()->SetNumberField(TEXT("material"), 0);
+        }));
+        FSCDerivedMesh Data;
+        FString Error;
+        if (!TestTrue(TEXT("Derive triangle"), FSCMeshImporter::Derive(Source, TEXT("triangle.glb"), Data, Error)))
+        {
+            AddError(Error);
+            return false;
+        }
+        TestEqual(Layout.Family, Data.bPlant, Layout.bPlant);
+        FStaticMeshConstAttributes Attributes(Data.Description);
+        const auto UVs = Attributes.GetVertexInstanceUVs();
+        const FVertexInstanceID Corner(1);
+        if (TestEqual(TEXT("UV channel count"), UVs.GetNumChannels(), Layout.bPlant ? 4 : 2) && Layout.bPlant)
+        {
+            TestTrue(TEXT("Flexibility and phase"), UVs.Get(Corner, 2).Equals(
+                Layout.bPacked ? FVector2f(49.0f / 127, 182.0f / 224) : FVector2f(Raw.X, Raw.Y)));
+            TestTrue(TEXT("Flutter and AO"), UVs.Get(Corner, 3).Equals(
+                Layout.bPacked ? FVector2f(1, 5.0f / 7) : FVector2f(Raw.Z, Raw.W)));
+        }
+        TestTrue(TEXT("Original UV1"), UVs.Get(Corner, 1).Equals(FVector2f(0.4f, 0.5f)));
+        FVector4f Color = Layout.bPlant
+            ? (Layout.bPacked ? FVector4f(6.0f / 15, 9.0f / 15, 1, 1) : FVector4f(1, 1, 1, 1))
+            : Raw;
+        UE::Geometry::LinearColors::SRGBToLinear(Color);
+        TestTrue(TEXT("Vertex colour"), Attributes.GetVertexInstanceColors()[Corner].Equals(Color));
+
+        if (&Layout != &Layouts[0] && Layout.bPlant) continue;
+        const FSCDerivedMesh Part = FSCMeshes::Select(Data, {FTriangleID(0)});
+        FSCMeshBuildStats Stats;
+        const UStaticMesh* Mesh = FSCMeshes::Instantiate(Part, GetTransientPackage(), NAME_None, false, nullptr, Stats, Error);
+        if (!TestNotNull(TEXT("Build triangle"), Mesh)) { AddError(Error); return false; }
+        const auto& Settings = Mesh->GetNaniteSettings();
+        TestTrue(TEXT("Nanite stays enabled with explicit tangents"), Settings.bEnabled && Settings.bExplicitTangents);
+        TestTrue(TEXT("Plant PreserveArea, rock default shape"), Settings.ShapePreservation ==
+            (Layout.bPlant ? ENaniteShapePreservation::PreserveArea : ENaniteShapePreservation::None));
+        TestTrue(TEXT("Plant relative-error fallback, rock full fallback"), Settings.FallbackTarget ==
+            (Layout.bPlant ? ENaniteFallbackTarget::RelativeError : ENaniteFallbackTarget::PercentTriangles));
+        TestEqual(TEXT("Fallback relative error"), Settings.FallbackRelativeError, Layout.bPlant ? 1.0f : 0.0f);
+        TestEqual(TEXT("Fallback percent"), Settings.FallbackPercentTriangles, 1.0f);
+        TestTrue(TEXT("Voxel sampling defaults"), Settings.NumRays == 64 && Settings.bVoxelNDF && !Settings.bVoxelOpacity);
+    }
+
+    IConsoleVariable* CutLeaves = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
+    if (!TestNotNull(TEXT("Leaf cutter switch"), CutLeaves)) return false;
+    const int32 Saved = CutLeaves->GetInt();
+    CutLeaves->SetWithCurrentPriority(0);
+    const FString Uncut = SCProcessedMeshCache::RenderFormat();
+    const IConsoleVariable* Foliage = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite.Foliage"));
+    if (TestNotNull(TEXT("Nanite foliage switch"), Foliage))
+        TestTrue(TEXT("Render format includes the foliage setting"), Uncut.Contains(TEXT("|foliage=") + Foliage->GetString() + TEXT(",")));
+    CutLeaves->SetWithCurrentPriority(1);
+    TestNotEqual(TEXT("Cut leaves change the render cache namespace"), SCProcessedMeshCache::RenderFormat(), Uncut);
+    CutLeaves->SetWithCurrentPriority(Saved);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReviewTar, "SCBridge.Review.TarPaths", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReviewTar::RunTest(const FString&)
 {
