@@ -17,7 +17,7 @@ two Rust libraries the projects link (`scripts/build_ffi.ps1`, `game/scripts/bui
 launcher (binary) engine, the Web / Wasm build and the NVIDIA RTX-fork (UE 5.8) build were removed in WP-E1 (E1-0).
 Editor-hosted -game sessions skip Python startup by default. Pass -EnablePython when a viewer session needs it.
 The game host's command-line flag has priority over the Editor Preferences Python override.
-The Lumen World Cache is off (plan D13; it works on ue6-main, turning it on is a look decision); verification and the World Cache / G-buffer A/B routes:
+The Lumen World Cache is on (plan D13, `docs/work-packages/WP-U6-ue6-port.md` section 7.3); its trial on UE 5.9 and the World Cache / G-buffer A/B routes:
 [verification/WP-U59.md](verification/WP-U59.md). The shader patches of plan D14 (`ue/EnginePatches`, written for the binary
 engine) are gone: WP-E1 replaced them with engine features (light falloff E1-2, projector shape E1-3, the game's SSDO E1-7:
 `SSDO*` post-process settings and `r.SSDO*`, always on in the look since 2026-11-19; `sc.Look.SSDO game|off` switches it for one session, diagnostics only).
