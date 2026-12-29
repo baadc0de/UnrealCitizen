@@ -81,23 +81,28 @@ struct FFakeWorld
 {
     UWorld* World = nullptr;
     TFunction<ISCArbiter*(const UObject*)> SavedProvider;
+    TFunction<bool(const UObject*)> SavedStrict;
     bool bStrictWorld = false;
     explicit FFakeWorld(FHeldArbiter& Fake, bool bStrict) : bStrictWorld(bStrict)
     {
         World = UWorld::CreateWorld(EWorldType::Game, false);
         SavedProvider = SCGrants::GetProvider();
+        SavedStrict = SCGrants::GetStrictQuery();
         UWorld* W = World;
         const TFunction<ISCArbiter*(const UObject*)> Saved = SavedProvider;
         SCGrants::SetProvider([&Fake, W, Saved](const UObject* Context) -> ISCArbiter* {
             if (Context && Context->GetWorld() == W) return &Fake;
             return Saved ? Saved(Context) : nullptr;
         });
-        if (bStrict) SCGrants::SetStrictQuery([W](const UObject* Context) { return Context && Context->GetWorld() == W; });
+        const TFunction<bool(const UObject*)> OtherStrict = SavedStrict;
+        SCGrants::SetStrictQuery([W, bStrict, OtherStrict](const UObject* Context) {
+            return Context && Context->GetWorld() == W ? bStrict : OtherStrict && OtherStrict(Context);
+        });
     }
     ~FFakeWorld()
     {
         SCGrants::SetProvider(SavedProvider);
-        SCGrants::ClearStrictQuery();
+        SCGrants::SetStrictQuery(SavedStrict);
         World->DestroyWorld(false);
     }
     /** A shared ship with Doors doors (rigs without clips: a door that cannot move answers "Door cannot move"); bOpen: each

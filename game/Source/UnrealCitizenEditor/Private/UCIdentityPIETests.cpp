@@ -3035,18 +3035,22 @@ bool FUCIdentityPIEPendingSeatTest::RunTest(const FString&)
         TestTrue(TEXT("still awaiting its registration"), P(R, TEXT("c2"))->bAwaitingRegister);
         R->Values.Add(TEXT("claims"), uint64(MeOf(R)->GetSeatGrant().Claims));
         R->Values.Add(TEXT("denials"), uint64(MeOf(R)->GetSeatGrant().Denials));
+        R->Values.Add(TEXT("refusals"), uint64(MeOf(R)->GetSeatGrant().Refusals));
         MeOf(R)->Interact();
     });
     // The entry claims its seat once its clips are in and the hands are free (FSCSeatRuntime's Holster phase).
     Step(this, TEXT("the seat claim decided"), 30, [R] {
         const FSCSeatGrantState G = MeOf(R)->GetSeatGrant();
-        return uint64(G.Claims) > R->Values[TEXT("claims")] && (G.bHeld || uint64(G.Denials) > R->Values[TEXT("denials")]);
+        return uint64(G.Claims) > R->Values[TEXT("claims")] &&
+               (G.bHeld || uint64(G.Denials) > R->Values[TEXT("denials")] || uint64(G.Refusals) > R->Values[TEXT("refusals")]);
     });
     Do([this, R] {
         const ASCFirstPersonCharacter* Me = MeOf(R);
         TestTrue(TEXT("still awaiting its registration when the claim was decided"), P(R, TEXT("c2"))->bAwaitingRegister);
         TestFalse(TEXT("refused while unregistered: no seat held"), Me->GetSeatGrant().bHeld);
-        TestTrue(TEXT("the claim denied"), uint64(Me->GetSeatGrant().Denials) > R->Values[TEXT("denials")]);
+        // Nobody decided it (the ship has no handle yet): a refusal, not a denial by a holder.
+        TestTrue(TEXT("the claim refused"), uint64(Me->GetSeatGrant().Refusals) > R->Values[TEXT("refusals")]);
+        TestEqual(TEXT("and not denied"), uint64(Me->GetSeatGrant().Denials), R->Values[TEXT("denials")]);
         LedgerOf(R->Sim()).InjectRegisterBusy(0);
     });
     Step(this, TEXT("standing again"), 30, [R] { return !MeOf(R)->IsSeatActive(); });
