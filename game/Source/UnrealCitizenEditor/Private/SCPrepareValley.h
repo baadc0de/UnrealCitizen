@@ -4,6 +4,7 @@
 // out/valley/<scenario id>; the game runs from the level and the pack alone.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCMaterialBuilder.h"
 #include "SCTerrainTile.h"
 #include "UCScenario.h"
 
@@ -45,16 +46,11 @@ struct FKitMesh
     FString Glb, Surface;
     bool bPlant = false;
 };
-struct FKitGround
-{
-    FString Surface, Color, Normal, Smoothness; // the maps by their paths in the package; empty: none
-    int32 TileMm = 1000;
-};
 struct FGrid
 {
     int32 Posts = 0, StepMm = 0, TileQuads = 0;
     TArray<int32> Heights;
-    TArray<FColor> Weights; // the shares of Ground[0] to Ground[3]
+    TArray<FColor> Weights; // the shares of the ground's layers 1 to 4
 };
 struct FTile
 {
@@ -77,7 +73,8 @@ struct FInstance
 struct FValley
 {
     TArray<FKitMesh> Meshes;
-    TArray<FKitGround> Ground; // the layers in use, one to four
+    TArray<FString> Surfaces; // of the ground's layers in use, one to four
+    FSCMaterialDesc Ground;   // what draws them
     FGrid Core, Ring;
     TArray<FTile> Tiles;
     TArray<TArray<FTriangle>> Contact; // per tile

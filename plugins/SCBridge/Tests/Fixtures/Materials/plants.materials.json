@@ -1,0 +1,1215 @@
+{
+ "version": 1,
+ "source_material_path": "synthetic/plants.mtl",
+ "submaterials": [
+  {
+   "index": 1,
+   "submaterial_name": "leaf",
+   "shader_family": "Vegetation",
+   "shader": "Vegetation",
+   "authored_attributes": [
+    {
+     "name": "Shader",
+     "value": "Vegetation"
+    },
+    {
+     "name": "Diffuse",
+     "value": "1,1,1"
+    },
+    {
+     "name": "Specular",
+     "value": "0.02,0.02,0.02"
+    },
+    {
+     "name": "Opacity",
+     "value": "1"
+    },
+    {
+     "name": "Shininess",
+     "value": "204"
+    },
+    {
+     "name": "AlphaTest",
+     "value": "0.45"
+    }
+   ],
+   "decoded_feature_flags": {
+    "tokens": [
+     "WIND_BENDING_VEGETATION",
+     "DETAIL_MAPPING"
+    ]
+   },
+   "texture_slots": [
+    {
+     "slot": "TexSlot1",
+     "role": "color_lookup",
+     "is_virtual": false,
+     "export_path": "tex/leaf_table.dds"
+    },
+    {
+     "slot": "TexSlot2",
+     "role": "normal_gloss",
+     "is_virtual": false,
+     "export_path": "tex/leaf_ddna.dds",
+     "source_path": "src/leaf_ddna.tif"
+    },
+    {
+     "slot": "TexSlot3",
+     "role": "color_index",
+     "is_virtual": false,
+     "export_path": "tex/leaf_index.dds"
+    },
+    {
+     "slot": "TexSlot5",
+     "role": "detail",
+     "is_virtual": false,
+     "export_path": "tex/leaf_detail.dds"
+    },
+    {
+     "slot": "TexSlot6",
+     "role": "subsurface",
+     "is_virtual": false,
+     "export_path": "tex/leaf_mask.dds"
+    }
+   ],
+   "derived_textures": [
+    {
+     "role": "roughness",
+     "export_path": "tex/leaf_ddna_smoothness.dds",
+     "source_path": "src/leaf_ddna.tif"
+    }
+   ],
+   "layer_manifest": [],
+   "palette_routing": {
+    "layer_channels": [],
+    "material_channel": null
+   },
+   "public_params": {
+    "Wind_AssetFlexibiliy": 0.6,
+    "Wind_AssetScale": 8,
+    "Wind_AssetScale2": 2.25,
+    "Wind_AssetInertia": 0.5,
+    "Wind_PivotRotationInfluence": 0.75,
+    "Wind_AssetNoiseFreq": 0.5,
+    "Wind_AssetNoiseIntensity": 0.8,
+    "Wind_DetailWindResponse": 1,
+    "ApplyVertexAO": 1,
+    "VertexAOFadeInDistance": 10,
+    "FlipBackfaceNormals": 1,
+    "PackedVertexData": 1,
+    "TransmittanceColorMultiplier": "0.4,0.5,0.6",
+    "DetailTilingMultiplier": 20,
+    "DetailBumpScale": 0.1
+   },
+   "activation_state": {
+    "state": "active",
+    "reason": "synthetic"
+   },
+   "emissive": {
+    "strength": 0.0,
+    "color": [
+     1,
+     1,
+     1
+    ],
+    "glow": 0.0,
+    "uses_base_texture": true,
+    "emittance_texture": null,
+    "alpha_glow_cutoff": 0.0,
+    "forward_rendering": false
+   },
+   "alpha_config": {
+    "alpha_test": 0.45,
+    "opacity": 1.0,
+    "pass_opacity": 1.0,
+    "two_sided": false,
+    "cull_back": false,
+    "forward_rendering": false
+   }
+  },
+  {
+   "index": 2,
+   "submaterial_name": "dead_leaf",
+   "shader_family": "Vegetation",
+   "shader": "Vegetation",
+   "authored_attributes": [
+    {
+     "name": "Shader",
+     "value": "Vegetation"
+    },
+    {
+     "name": "Diffuse",
+     "value": "1,1,1"
+    },
+    {
+     "name": "Specular",
+     "value": "0.02,0.02,0.02"
+    },
+    {
+     "name": "Opacity",
+     "value": "1"
+    },
+    {
+     "name": "Shininess",
+     "value": "204"
+    },
+    {
+     "name": "AlphaTest",
+     "value": "0.5"
+    }
+   ],
+   "decoded_feature_flags": {
+    "tokens": [
+     "DISABLE_SEASON"
+    ]
+   },
+   "texture_slots": [
+    {
+     "slot": "TexSlot1",
+     "role": "color_lookup",
+     "is_virtual": false,
+     "export_path": "tex/dead_diff.dds"
+    },
+    {
+     "slot": "TexSlot2",
+     "role": "normal_gloss",
+     "is_virtual": false,
+     "export_path": "tex/dead_ddna.dds",
+     "source_path": "src/dead_ddna.tif"
+    }
+   ],
+   "derived_textures": [
+    {
+     "role": "roughness",
+     "export_path": "tex/dead_ddna_smoothness.dds",
+     "source_path": "src/dead_ddna.tif"
+    }
+   ],
+   "layer_manifest": [],
+   "palette_routing": {
+    "layer_channels": [],
+    "material_channel": null
+   },
+   "public_params": {
+    "TransmittanceColorMultiplier": "0,0,0"
+   },
+   "activation_state": {
+    "state": "active",
+    "reason": "synthetic"
+   },
+   "emissive": {
+    "strength": 0.0,
+    "color": [
+     1,
+     1,
+     1
+    ],
+    "glow": 0.0,
+    "uses_base_texture": true,
+    "emittance_texture": null,
+    "alpha_glow_cutoff": 0.0,
+    "forward_rendering": false
+   },
+   "alpha_config": {
+    "alpha_test": 0.5,
+    "opacity": 1.0,
+    "pass_opacity": 1.0,
+    "two_sided": true,
+    "cull_back": false,
+    "forward_rendering": false
+   }
+  },
+  {
+   "index": 3,
+   "submaterial_name": "stem",
+   "shader_family": "Illum",
+   "shader": "Illum",
+   "authored_attributes": [
+    {
+     "name": "Shader",
+     "value": "Illum"
+    },
+    {
+     "name": "Diffuse",
+     "value": "1,1,1"
+    },
+    {
+     "name": "Specular",
+     "value": "0.02,0.02,0.02"
+    },
+    {
+     "name": "Opacity",
+     "value": "1"
+    },
+    {
+     "name": "Shininess",
+     "value": "204"
+    }
+   ],
+   "decoded_feature_flags": {
+    "tokens": [
+     "NORMAL_MAP",
+     "VERTCOLORS",
+     "WIND_BENDING_MAIN"
+    ]
+   },
+   "texture_slots": [
+    {
+     "slot": "TexSlot1",
+     "role": "base_color",
+     "is_virtual": false,
+     "export_path": "tex/stem_diff.dds"
+    },
+    {
+     "slot": "TexSlot2",
+     "role": "normal_gloss",
+     "is_virtual": false,
+     "export_path": "tex/stem_ddna.dds",
+     "source_path": "src/stem_ddna.tif"
+    },
+    {
+     "slot": "TexSlot4",
+     "role": "specular_support",
+     "is_virtual": false,
+     "export_path": "tex/stem_spec.dds"
+    }
+   ],
+   "derived_textures": [
+    {
+     "role": "roughness",
+     "export_path": "tex/stem_ddna_smoothness.dds",
+     "source_path": "src/stem_ddna.tif"
+    }
+   ],
+   "layer_manifest": [],
+   "palette_routing": {
+    "layer_channels": [],
+    "material_channel": null
+   },
+   "public_params": {
+    "Wind_AssetFlexibiliy": 0.6,
+    "Wind_AssetScale": 8,
+    "Wind_AssetScale2": 2.25,
+    "Wind_AssetInertia": 0.5,
+    "Wind_PivotRotationInfluence": 0.75,
+    "Wind_AssetNoiseFreq": 0.5,
+    "Wind_AssetNoiseIntensity": 0.8,
+    "Wind_DetailWindResponse": 1
+   },
+   "activation_state": {
+    "state": "active",
+    "reason": "synthetic"
+   },
+   "emissive": {
+    "strength": 0.0,
+    "color": [
+     1,
+     1,
+     1
+    ],
+    "glow": 0.0,
+    "uses_base_texture": true,
+    "emittance_texture": null,
+    "alpha_glow_cutoff": 0.0,
+    "forward_rendering": false
+   },
+   "alpha_config": {
+    "alpha_test": 0.0,
+    "opacity": 1.0,
+    "pass_opacity": 1.0,
+    "two_sided": false,
+    "cull_back": true,
+    "forward_rendering": false
+   }
+  },
+  {
+   "index": 4,
+   "submaterial_name": "bark",
+   "shader_family": "Organic",
+   "shader": "Organic",
+   "authored_attributes": [
+    {
+     "name": "Shader",
+     "value": "Organic"
+    },
+    {
+     "name": "Diffuse",
+     "value": "1,1,1"
+    },
+    {
+     "name": "Specular",
+     "value": "0.02,0.02,0.02"
+    },
+    {
+     "name": "Opacity",
+     "value": "1"
+    },
+    {
+     "name": "Shininess",
+     "value": "204"
+    }
+   ],
+   "decoded_feature_flags": {
+    "tokens": [
+     "HEIGHT_BLEND",
+     "PLANET_DRIVEN_SHADING",
+     "ORGANIC_WIND_BENDING"
+    ]
+   },
+   "texture_slots": [],
+   "derived_textures": [],
+   "layer_manifest": [
+    {
+     "name": "Layer1",
+     "uv_tiling": 2.0,
+     "tint_color": [
+      0.6,
+      0.6,
+      0.6
+     ],
+     "gloss_mult": 0.5,
+     "height_bias": 0.4,
+     "height_scale": 1.0,
+     "layer_snapshot": {
+      "diffuse": [
+       1,
+       1,
+       1
+      ],
+      "specular": [
+       0.03,
+       0.03,
+       0.03
+      ],
+      "metallic": 0.0,
+      "shininess": 255.0
+     },
+     "palette_channel": null,
+     "diffuse_export_path": "tex/layer1_diff.dds",
+     "normal_export_path": "tex/layer1_ddna.dds",
+     "roughness_export_path": "tex/layer1_ddna_smoothness.dds",
+     "texture_slots": [
+      {
+       "slot": "TexSlot3",
+       "role": "height",
+       "is_virtual": false,
+       "export_path": "tex/layer1_displ.dds"
+      }
+     ],
+     "resolved_material": {
+      "name": "layer",
+      "shader": "Layer",
+      "shader_family": "Layer",
+      "authored_public_params": [
+       {
+        "name": "WearDirtBlendFalloff",
+        "value": "0.5"
+       }
+      ]
+     }
+    },
+    {
+     "name": "Layer2",
+     "uv_tiling": 2.0,
+     "tint_color": [
+      0.2,
+      0.2,
+      0.2
+     ],
+     "gloss_mult": 0.5,
+     "height_bias": 0.3,
+     "height_scale": 0.9,
+     "layer_snapshot": {
+      "diffuse": [
+       1,
+       1,
+       1
+      ],
+      "specular": [
+       0.03,
+       0.03,
+       0.03
+      ],
+      "metallic": 0.0,
+      "shininess": 255.0
+     },
+     "palette_channel": null,
+     "diffuse_export_path": "tex/layer2_diff.dds",
+     "normal_export_path": "tex/layer2_ddna.dds",
+     "roughness_export_path": "tex/layer2_ddna_smoothness.dds",
+     "texture_slots": [
+      {
+       "slot": "TexSlot3",
+       "role": "height",
+       "is_virtual": false,
+       "export_path": "tex/layer2_displ.dds"
+      }
+     ],
+     "resolved_material": {
+      "name": "layer",
+      "shader": "Layer",
+      "shader_family": "Layer",
+      "authored_public_params": [
+       {
+        "name": "WearDirtBlendFalloff",
+        "value": "0.5"
+       }
+      ]
+     }
+    },
+    {
+     "name": "Layer3",
+     "uv_tiling": 2.0,
+     "tint_color": [
+      0.5,
+      0.5,
+      0.5
+     ],
+     "gloss_mult": 0.5,
+     "height_bias": 0.2,
+     "height_scale": 0.8,
+     "layer_snapshot": {
+      "diffuse": [
+       1,
+       1,
+       1
+      ],
+      "specular": [
+       0.03,
+       0.03,
+       0.03
+      ],
+      "metallic": 0.0,
+      "shininess": 255.0
+     },
+     "palette_channel": null,
+     "diffuse_export_path": "tex/layer3_diff.dds",
+     "normal_export_path": "tex/layer3_ddna.dds",
+     "roughness_export_path": "tex/layer3_ddna_smoothness.dds",
+     "texture_slots": [
+      {
+       "slot": "TexSlot3",
+       "role": "height",
+       "is_virtual": false,
+       "export_path": "tex/layer3_displ.dds"
+      }
+     ],
+     "resolved_material": {
+      "name": "layer",
+      "shader": "Layer",
+      "shader_family": "Layer",
+      "authored_public_params": [
+       {
+        "name": "WearDirtBlendFalloff",
+        "value": "0.25"
+       }
+      ]
+     }
+    }
+   ],
+   "palette_routing": {
+    "layer_channels": [],
+    "material_channel": null
+   },
+   "public_params": {
+    "Wind_AssetFlexibiliy": 0.6,
+    "Wind_AssetScale": 8,
+    "Wind_AssetScale2": 2.25,
+    "Wind_AssetInertia": 0.5,
+    "Wind_PivotRotationInfluence": 0.75,
+    "Wind_AssetNoiseFreq": 0.5,
+    "Wind_AssetNoiseIntensity": 0.8,
+    "Wind_DetailWindResponse": 1,
+    "HeightBlendMode": 1,
+    "VertexColorHeightBlend": 1,
+    "MacroTiling": 1,
+    "WorldSpaceLayerTiling": 0
+   },
+   "activation_state": {
+    "state": "active",
+    "reason": "synthetic"
+   },
+   "emissive": {
+    "strength": 0.0,
+    "color": [
+     1,
+     1,
+     1
+    ],
+    "glow": 0.0,
+    "uses_base_texture": true,
+    "emittance_texture": null,
+    "alpha_glow_cutoff": 0.0,
+    "forward_rendering": false
+   },
+   "alpha_config": {
+    "alpha_test": 0.0,
+    "opacity": 1.0,
+    "pass_opacity": 1.0,
+    "two_sided": false,
+    "cull_back": true,
+    "forward_rendering": false
+   }
+  },
+  {
+   "index": 5,
+   "submaterial_name": "rock",
+   "shader_family": "Organic",
+   "shader": "Organic",
+   "authored_attributes": [
+    {
+     "name": "Shader",
+     "value": "Organic"
+    },
+    {
+     "name": "Diffuse",
+     "value": "1,1,1"
+    },
+    {
+     "name": "Specular",
+     "value": "0.02,0.02,0.02"
+    },
+    {
+     "name": "Opacity",
+     "value": "1"
+    },
+    {
+     "name": "Shininess",
+     "value": "204"
+    },
+    {
+     "name": "AlphaTest",
+     "value": "0.5"
+    }
+   ],
+   "decoded_feature_flags": {
+    "tokens": [
+     "MACRO_NORMAL_MAP",
+     "HEIGHT_BLEND",
+     "USE_DETAIL_MAPS",
+     "PLANET_DRIVEN_SHADING",
+     "TRANSMITTANCE_LIGHTING"
+    ]
+   },
+   "texture_slots": [
+    {
+     "slot": "TexSlot1",
+     "role": "blend_mask",
+     "is_virtual": false,
+     "export_path": "tex/rock_mask.dds"
+    },
+    {
+     "slot": "TexSlot2",
+     "role": "normal_gloss",
+     "is_virtual": false,
+     "export_path": "tex/rock_ddna.dds",
+     "source_path": "src/rock_ddna.tif"
+    },
+    {
+     "slot": "TexSlot10",
+     "role": "unknown",
+     "is_virtual": false,
+     "export_path": "tex/rock_cavity.dds"
+    },
+    {
+     "slot": "TexSlot11",
+     "role": "unknown",
+     "is_virtual": false,
+     "export_path": "tex/rock_overlay.dds"
+    }
+   ],
+   "derived_textures": [
+    {
+     "role": "roughness",
+     "export_path": "tex/rock_ddna_smoothness.dds",
+     "source_path": "src/rock_ddna.tif"
+    }
+   ],
+   "layer_manifest": [
+    {
+     "name": "Layer1",
+     "uv_tiling": 8.0,
+     "tint_color": [
+      0.2,
+      0.2,
+      0.2
+     ],
+     "gloss_mult": 0.5,
+     "height_bias": 0.5,
+     "height_scale": 0.1,
+     "layer_snapshot": {
+      "diffuse": [
+       1,
+       1,
+       1
+      ],
+      "specular": [
+       0.03,
+       0.03,
+       0.03
+      ],
+      "metallic": 0.0,
+      "shininess": 255.0
+     },
+     "palette_channel": null,
+     "diffuse_export_path": "tex/layer1_diff.dds",
+     "normal_export_path": "tex/layer1_ddna.dds",
+     "roughness_export_path": "tex/layer1_ddna_smoothness.dds",
+     "texture_slots": [
+      {
+       "slot": "TexSlot3",
+       "role": "height",
+       "is_virtual": false,
+       "export_path": "tex/layer1_displ.dds"
+      },
+      {
+       "slot": "TexSlot7",
+       "role": "detail",
+       "is_virtual": false,
+       "export_path": "tex/detail_a.dds"
+      }
+     ],
+     "resolved_material": {
+      "name": "layer",
+      "shader": "Layer",
+      "shader_family": "Layer",
+      "authored_public_params": [
+       {
+        "name": "WearDirtBlendFalloff",
+        "value": "0.2"
+       },
+       {
+        "name": "DetailTiling",
+        "value": "6"
+       },
+       {
+        "name": "DetailBump",
+        "value": "0.5"
+       },
+       {
+        "name": "DetailDiffuse",
+        "value": "0.25"
+       },
+       {
+        "name": "DetailGloss",
+        "value": "0.75"
+       }
+      ]
+     }
+    },
+    {
+     "name": "Layer2",
+     "uv_tiling": 8.0,
+     "tint_color": [
+      0.5,
+      0.5,
+      0.5
+     ],
+     "gloss_mult": 0.5,
+     "height_bias": -1.0,
+     "height_scale": 1.0,
+     "layer_snapshot": {
+      "diffuse": [
+       1,
+       1,
+       1
+      ],
+      "specular": [
+       0.03,
+       0.03,
+       0.03
+      ],
+      "metallic": 0.0,
+      "shininess": 255.0
+     },
+     "palette_channel": null,
+     "diffuse_export_path": "tex/layer2_diff.dds",
+     "normal_export_path": "tex/layer2_ddna.dds",
+     "roughness_export_path": "tex/layer2_ddna_smoothness.dds",
+     "texture_slots": [
+      {
+       "slot": "TexSlot3",
+       "role": "height",
+       "is_virtual": false,
+       "export_path": "tex/layer2_displ.dds"
+      },
+      {
+       "slot": "TexSlot7",
+       "role": "detail",
+       "is_virtual": false,
+       "export_path": "tex/detail_b.dds"
+      }
+     ],
+     "resolved_material": {
+      "name": "layer",
+      "shader": "Layer",
+      "shader_family": "Layer",
+      "authored_public_params": [
+       {
+        "name": "WearDirtBlendFalloff",
+        "value": "0.01"
+       },
+       {
+        "name": "DetailTiling",
+        "value": "6"
+       },
+       {
+        "name": "DetailBump",
+        "value": "0.5"
+       },
+       {
+        "name": "DetailDiffuse",
+        "value": "0.25"
+       },
+       {
+        "name": "DetailGloss",
+        "value": "0.75"
+       }
+      ]
+     }
+    },
+    {
+     "name": "Layer3",
+     "uv_tiling": 8.0,
+     "tint_color": [
+      0.2,
+      0.2,
+      0.2
+     ],
+     "gloss_mult": 0.5,
+     "height_bias": -0.13,
+     "height_scale": 0.0,
+     "layer_snapshot": {
+      "diffuse": [
+       1,
+       1,
+       1
+      ],
+      "specular": [
+       0.03,
+       0.03,
+       0.03
+      ],
+      "metallic": 0.0,
+      "shininess": 255.0
+     },
+     "palette_channel": null,
+     "diffuse_export_path": "tex/layer3_diff.dds",
+     "normal_export_path": "tex/layer3_ddna.dds",
+     "roughness_export_path": "tex/layer3_ddna_smoothness.dds",
+     "texture_slots": [
+      {
+       "slot": "TexSlot3",
+       "role": "height",
+       "is_virtual": false,
+       "export_path": "tex/layer3_displ.dds"
+      },
+      {
+       "slot": "TexSlot7",
+       "role": "detail",
+       "is_virtual": false,
+       "export_path": "tex/detail_b.dds"
+      }
+     ],
+     "resolved_material": {
+      "name": "layer",
+      "shader": "Layer",
+      "shader_family": "Layer",
+      "authored_public_params": [
+       {
+        "name": "WearDirtBlendFalloff",
+        "value": "0.05"
+       },
+       {
+        "name": "DetailTiling",
+        "value": "6"
+       },
+       {
+        "name": "DetailBump",
+        "value": "0.5"
+       },
+       {
+        "name": "DetailDiffuse",
+        "value": "0.25"
+       },
+       {
+        "name": "DetailGloss",
+        "value": "0.75"
+       }
+      ]
+     }
+    }
+   ],
+   "palette_routing": {
+    "layer_channels": [],
+    "material_channel": null
+   },
+   "public_params": {
+    "HeightBlendMode": 0,
+    "MacroTiling": 2,
+    "WorldSpaceLayerTiling": 1,
+    "Layer1_TerrainBlendAmount": 1,
+    "Layer3_TerrainBlendAmount": 0.6,
+    "Layer3_UseGroundLUT": 1,
+    "Layer2_UseTransmittance": 1
+   },
+   "activation_state": {
+    "state": "active",
+    "reason": "synthetic"
+   },
+   "emissive": {
+    "strength": 0.0,
+    "color": [
+     1,
+     1,
+     1
+    ],
+    "glow": 0.0,
+    "uses_base_texture": true,
+    "emittance_texture": null,
+    "alpha_glow_cutoff": 0.0,
+    "forward_rendering": false
+   },
+   "alpha_config": {
+    "alpha_test": 0.0,
+    "opacity": 1.0,
+    "pass_opacity": 1.0,
+    "two_sided": false,
+    "cull_back": true,
+    "forward_rendering": false
+   }
+  },
+  {
+   "index": 6,
+   "submaterial_name": "moss",
+   "shader_family": "Organic",
+   "shader": "Organic",
+   "authored_attributes": [
+    {
+     "name": "Shader",
+     "value": "Organic"
+    },
+    {
+     "name": "Diffuse",
+     "value": "1,1,1"
+    },
+    {
+     "name": "Specular",
+     "value": "0.02,0.02,0.02"
+    },
+    {
+     "name": "Opacity",
+     "value": "1"
+    },
+    {
+     "name": "Shininess",
+     "value": "204"
+    }
+   ],
+   "decoded_feature_flags": {
+    "tokens": []
+   },
+   "texture_slots": [
+    {
+     "slot": "TexSlot1",
+     "role": "blend_mask",
+     "is_virtual": false,
+     "export_path": "tex/moss_mask.dds"
+    }
+   ],
+   "derived_textures": [],
+   "layer_manifest": [
+    {
+     "name": "Layer1",
+     "uv_tiling": 2.0,
+     "tint_color": [
+      1,
+      1,
+      1
+     ],
+     "gloss_mult": 0.5,
+     "height_bias": 0.0,
+     "height_scale": 1.0,
+     "layer_snapshot": {
+      "diffuse": [
+       1,
+       1,
+       1
+      ],
+      "specular": [
+       0.03,
+       0.03,
+       0.03
+      ],
+      "metallic": 0.0,
+      "shininess": 255.0
+     },
+     "palette_channel": null,
+     "diffuse_export_path": "tex/layer1_diff.dds",
+     "normal_export_path": "tex/layer1_ddna.dds",
+     "roughness_export_path": "tex/layer1_ddna_smoothness.dds",
+     "texture_slots": [
+      {
+       "slot": "TexSlot3",
+       "role": "height",
+       "is_virtual": false,
+       "export_path": "tex/layer1_displ.dds"
+      }
+     ],
+     "resolved_material": {
+      "name": "layer",
+      "shader": "Layer",
+      "shader_family": "Layer",
+      "authored_public_params": [
+       {
+        "name": "WearDirtBlendFalloff",
+        "value": "0.0"
+       }
+      ]
+     }
+    },
+    {
+     "name": "Layer2",
+     "uv_tiling": 2.0,
+     "tint_color": [
+      1,
+      1,
+      1
+     ],
+     "gloss_mult": 0.5,
+     "height_bias": 0.0,
+     "height_scale": 1.0,
+     "layer_snapshot": {
+      "diffuse": [
+       1,
+       1,
+       1
+      ],
+      "specular": [
+       0.03,
+       0.03,
+       0.03
+      ],
+      "metallic": 0.0,
+      "shininess": 255.0
+     },
+     "palette_channel": null,
+     "diffuse_export_path": "tex/layer2_diff.dds",
+     "normal_export_path": "tex/layer2_ddna.dds",
+     "roughness_export_path": "tex/layer2_ddna_smoothness.dds",
+     "texture_slots": [
+      {
+       "slot": "TexSlot3",
+       "role": "height",
+       "is_virtual": false,
+       "export_path": "tex/layer2_displ.dds"
+      }
+     ],
+     "resolved_material": {
+      "name": "layer",
+      "shader": "Layer",
+      "shader_family": "Layer",
+      "authored_public_params": [
+       {
+        "name": "WearDirtBlendFalloff",
+        "value": "0.0"
+       }
+      ]
+     }
+    },
+    {
+     "name": "Layer3",
+     "uv_tiling": 2.0,
+     "tint_color": [
+      1,
+      1,
+      1
+     ],
+     "gloss_mult": 0.5,
+     "height_bias": 0.0,
+     "height_scale": 1.0,
+     "layer_snapshot": {
+      "diffuse": [
+       1,
+       1,
+       1
+      ],
+      "specular": [
+       0.03,
+       0.03,
+       0.03
+      ],
+      "metallic": 0.0,
+      "shininess": 255.0
+     },
+     "palette_channel": null,
+     "diffuse_export_path": "tex/layer3_diff.dds",
+     "normal_export_path": "tex/layer3_ddna.dds",
+     "roughness_export_path": "tex/layer3_ddna_smoothness.dds",
+     "texture_slots": [
+      {
+       "slot": "TexSlot3",
+       "role": "height",
+       "is_virtual": false,
+       "export_path": "tex/layer3_displ.dds"
+      }
+     ],
+     "resolved_material": {
+      "name": "layer",
+      "shader": "Layer",
+      "shader_family": "Layer",
+      "authored_public_params": [
+       {
+        "name": "WearDirtBlendFalloff",
+        "value": "0.0"
+       }
+      ]
+     }
+    },
+    {
+     "name": "Layer4",
+     "uv_tiling": 2.0,
+     "tint_color": [
+      1,
+      1,
+      1
+     ],
+     "gloss_mult": 0.5,
+     "height_bias": 0.0,
+     "height_scale": 1.0,
+     "layer_snapshot": {
+      "diffuse": [
+       1,
+       1,
+       1
+      ],
+      "specular": [
+       0.03,
+       0.03,
+       0.03
+      ],
+      "metallic": 0.0,
+      "shininess": 255.0
+     },
+     "palette_channel": null,
+     "diffuse_export_path": "tex/layer4_diff.dds",
+     "normal_export_path": "tex/layer4_ddna.dds",
+     "roughness_export_path": "tex/layer4_ddna_smoothness.dds",
+     "texture_slots": [
+      {
+       "slot": "TexSlot3",
+       "role": "height",
+       "is_virtual": false,
+       "export_path": "tex/layer4_displ.dds"
+      }
+     ],
+     "resolved_material": {
+      "name": "layer",
+      "shader": "Layer",
+      "shader_family": "Layer",
+      "authored_public_params": [
+       {
+        "name": "WearDirtBlendFalloff",
+        "value": "0.0"
+       }
+      ]
+     }
+    }
+   ],
+   "palette_routing": {
+    "layer_channels": [],
+    "material_channel": null
+   },
+   "public_params": {},
+   "activation_state": {
+    "state": "active",
+    "reason": "synthetic"
+   },
+   "emissive": {
+    "strength": 0.0,
+    "color": [
+     1,
+     1,
+     1
+    ],
+    "glow": 0.0,
+    "uses_base_texture": true,
+    "emittance_texture": null,
+    "alpha_glow_cutoff": 0.0,
+    "forward_rendering": false
+   },
+   "alpha_config": {
+    "alpha_test": 0.0,
+    "opacity": 1.0,
+    "pass_opacity": 1.0,
+    "two_sided": false,
+    "cull_back": true,
+    "forward_rendering": false
+   }
+  },
+  {
+   "index": 7,
+   "submaterial_name": "bare",
+   "shader_family": "Organic",
+   "shader": "Organic",
+   "authored_attributes": [
+    {
+     "name": "Shader",
+     "value": "Organic"
+    },
+    {
+     "name": "Diffuse",
+     "value": "1,1,1"
+    },
+    {
+     "name": "Specular",
+     "value": "0.02,0.02,0.02"
+    },
+    {
+     "name": "Opacity",
+     "value": "1"
+    },
+    {
+     "name": "Shininess",
+     "value": "204"
+    }
+   ],
+   "decoded_feature_flags": {
+    "tokens": []
+   },
+   "texture_slots": [],
+   "derived_textures": [],
+   "layer_manifest": [],
+   "palette_routing": {
+    "layer_channels": [],
+    "material_channel": null
+   },
+   "public_params": {},
+   "activation_state": {
+    "state": "active",
+    "reason": "synthetic"
+   },
+   "emissive": {
+    "strength": 0.0,
+    "color": [
+     1,
+     1,
+     1
+    ],
+    "glow": 0.0,
+    "uses_base_texture": true,
+    "emittance_texture": null,
+    "alpha_glow_cutoff": 0.0,
+    "forward_rendering": false
+   },
+   "alpha_config": {
+    "alpha_test": 0.0,
+    "opacity": 1.0,
+    "pass_opacity": 1.0,
+    "two_sided": false,
+    "cull_back": true,
+    "forward_rendering": false
+   }
+  }
+ ]
+}
