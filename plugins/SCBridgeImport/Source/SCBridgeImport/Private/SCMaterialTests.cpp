@@ -17,6 +17,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
+#include "HAL/IConsoleManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "MaterialDomain.h"
 #include "MaterialShared.h"
@@ -36,6 +37,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
+#include "Misc/ScopeExit.h"
 #include "UObject/Package.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -56,6 +58,27 @@ bool ReadFixture(FAutomationTestBase& Test, FSCSceneManifest& Manifest)
 const FSCMaterialDesc* Find(const TArray<FSCMaterialDesc>& Descs, const TCHAR* Name)
 { return Descs.FindByPredicate([&](const FSCMaterialDesc& D) { return D.Name == Name; }); }
 bool Near(const FLinearColor& A, const FLinearColor& B) { return A.Equals(B, 1e-4f); }
+/** Every parameter of the description must exist in its master: a MID silently drops a name that its graph lacks, so the
+ *  authored value would never reach the shader. Names that are missing are errors, or with bStrict false counted. */
+void CheckParameters(FAutomationTestBase& Test, const FSCMaterialDesc& D, bool bStrict, int32& Checked, int32& Dropped)
+{
+    const FString Path = FSCMaterialBuilder::ParentPath(D.Master, D.Blend, D.bTwoSided);
+    UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *Path);
+    if (!Test.TestNotNull(D.Name + TEXT(" parent ") + Path, Parent)) return;
+    auto Check = [&](const TCHAR* Kind, const auto& Map, auto Getter)
+    {
+        TArray<FMaterialParameterInfo> Infos; TArray<FGuid> Ids; (Parent->*Getter)(Infos, Ids);
+        for (const auto& KV : Map)
+        {
+            if (Infos.ContainsByPredicate([&](const FMaterialParameterInfo& I) { return I.Name == KV.Key; })) ++Checked;
+            else if (bStrict) Test.AddError(FString::Printf(TEXT("%s %s %s is missing from %s"), *D.Name, Kind, *KV.Key.ToString(), *Path));
+            else ++Dropped;
+        }
+    };
+    Check(TEXT("scalar"), D.Scalars, &UMaterialInterface::GetAllScalarParameterInfo);
+    Check(TEXT("vector"), D.Vectors, &UMaterialInterface::GetAllVectorParameterInfo);
+    Check(TEXT("texture"), D.Textures, &UMaterialInterface::GetAllTextureParameterInfo);
+}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsFamilies, "SCBridge.Materials.FamilyMapping", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -821,7 +844,7 @@ bool FSCMaterialsPackageRules::RunTest(const FString&)
     { AddInfo(TEXT("PACKAGE_RULES skipped: no -SCPackage export root")); return true; }
     FSCFolderPackageSource Source(Folder); FSCSceneManifest M; FString Error;
     if (!TestTrue(TEXT("package reads: ") + Error, FSCPackageReader::Read(Source, M, Error))) return false;
-    int32 Decals = 0, Glowing = 0, Silent = 0, Cards = 0, V2 = 0, Disagree = 0;
+    int32 Decals = 0, Glowing = 0, Silent = 0, Cards = 0, V2 = 0, Disagree = 0, Grown = 0, Checked = 0, Dropped = 0;
     for (const FSCMaterialSet& Set : M.Materials)
         for (const FSCSubmaterial& Sub : Set.Submaterials)
         {
@@ -841,6 +864,13 @@ bool FSCMaterialsPackageRules::RunTest(const FString&)
                 if (A.bTwoSided != D.bTwoSided) Diff.Add(FString::Printf(TEXT("two_sided attr=%d v2=%d"), A.bTwoSided, D.bTwoSided));
                 if (A.Blend != D.Blend || A.Master != D.Master) Diff.Add(FString::Printf(TEXT("blend/master attr=%d/%d v2=%d/%d"), int32(A.Blend), int32(A.Master), int32(D.Blend), int32(D.Master)));
                 if (Diff.Num()) { ++Disagree; AddInfo(TEXT("V2_DIFF ") + Where + TEXT(" ") + FString::Join(Diff, TEXT("; "))); }
+            }
+            if (Sub.ShaderFamily == TEXT("Vegetation") || Sub.ShaderFamily == TEXT("Organic"))
+            {
+                ++Grown;
+                TestTrue(Where + TEXT(" does not fall back"), D.Master != ESCMaster::Fallback);
+                CheckParameters(*this, D, !D.bHidden, Checked, Dropped);
+                if (D.Warnings.Num()) AddInfo(Where + TEXT(": ") + FString::Join(D.Warnings, TEXT("; ")));
             }
             if (Sub.ShaderFamily == TEXT("MeshDecal"))
             {
@@ -900,7 +930,153 @@ bool FSCMaterialsPackageRules::RunTest(const FString&)
                 else TestTrue(Where + TEXT(" emitting legacy material has a tint"), Tint.R + Tint.G + Tint.B > 0.f);
             }
         }
-    AddInfo(FString::Printf(TEXT("PACKAGE_RULES decals=%d glow_cards=%d glowing=%d no_glow=%d v2=%d v2_disagree=%d"), Decals, Cards, Glowing, Silent, V2, Disagree));
+    AddInfo(FString::Printf(TEXT("PACKAGE_RULES decals=%d glow_cards=%d glowing=%d no_glow=%d v2=%d v2_disagree=%d plants_and_rocks=%d"), Decals, Cards, Glowing, Silent, V2, Disagree, Grown));
+    return true;
+}
+
+// WP-W6: plants, bark and rocks by the game's slots and parameter names; every value reaches its master.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsPlants, "SCBridge.Materials.Plants", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCMaterialsPlants::RunTest(const FString&)
+{
+    // The leaf cutter's switch decides between masked and solid leaves.
+    IConsoleVariable* Cut = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
+    const bool bOwn = !Cut;
+    if (bOwn) Cut = IConsoleManager::Get().RegisterConsoleVariable(TEXT("sc.Import.CutLeaves"), 0, TEXT("Stand-in of the test."));
+    const int32 Saved = Cut->GetInt();
+    ON_SCOPE_EXIT
+    {
+        Cut->SetWithCurrentPriority(Saved);
+        if (bOwn) IConsoleManager::Get().UnregisterConsoleObject(Cut, false);
+    };
+    Cut->SetWithCurrentPriority(0);
+
+    FSCFolderPackageSource Source(FixtureDir()); FSCSceneManifest M; FString Error;
+    if (!TestTrue(TEXT("plants read: ") + Error, FSCPackageReader::Read(Source, M, Error, TEXT("scene_plants.json")) && M.Materials.Num() == 1)) return false;
+    const auto Describe = [&](const TCHAR* Name, ESCMaster Master, ESCBlend Blend, bool bTwoSided, int32 Warnings)
+    {
+        const FSCSubmaterial* Sub = M.Materials[0].Submaterials.FindByPredicate([&](const FSCSubmaterial& S) { return S.Name == Name; });
+        FSCMaterialDesc D;
+        if (!TestNotNull(Name, Sub)) return D;
+        D = FSCMaterialBuilder::Describe(*Sub, nullptr);
+        TestEqual(FString(Name) + TEXT(" master"), FString(FSCMaterialBuilder::MasterName(D.Master)), FString(FSCMaterialBuilder::MasterName(Master)));
+        TestEqual(FString(Name) + TEXT(" blend"), int32(D.Blend), int32(Blend));
+        TestEqual(FString(Name) + TEXT(" two-sided"), D.bTwoSided, bTwoSided);
+        TestFalse(FString(Name) + TEXT(" is drawn by Nanite"), D.bNonNanite);
+        TestEqual(FString(Name) + TEXT(" warnings: ") + FString::Join(D.Warnings, TEXT(" | ")), D.Warnings.Num(), Warnings);
+        int32 Checked = 0, Dropped = 0;
+        if (Master != ESCMaster::Fallback) CheckParameters(*this, D, true, Checked, Dropped);
+        return D;
+    };
+    const auto Scalar = [&](const FSCMaterialDesc& D, const TCHAR* Name, float Expected)
+    {
+        const float* Value = D.Scalars.Find(Name);
+        if (TestNotNull(D.Name + TEXT(" ") + Name, Value)) TestEqual(D.Name + TEXT(" ") + Name, *Value, Expected);
+    };
+    const auto Texture = [&](const FSCMaterialDesc& D, const TCHAR* Name, const TCHAR* Path, ESCTextureRole Role)
+    {
+        const FSCTextureKey Key = D.Textures.FindRef(Name);
+        TestEqual(D.Name + TEXT(" ") + Name, Key.Path, FString(TEXT("tex/")) + Path);
+        TestEqual(D.Name + TEXT(" ") + Name + TEXT(" role"), int32(Key.Role), int32(Role));
+    };
+    {
+        const FSCMaterialDesc D = Describe(TEXT("leaf"), ESCMaster::Vegetation, ESCBlend::Masked, true, 0);
+        Texture(D, TEXT("DiffuseMap"), TEXT("leaf_table.dds"), ESCTextureRole::Color);
+        Texture(D, TEXT("ColorIndexMap"), TEXT("leaf_index.dds"), ESCTextureRole::Linear);
+        Texture(D, TEXT("SubsurfaceMap"), TEXT("leaf_mask.dds"), ESCTextureRole::Linear);
+        Texture(D, TEXT("DetailMap"), TEXT("leaf_detail.dds"), ESCTextureRole::Linear);
+        Texture(D, TEXT("SmoothnessMap"), TEXT("leaf_ddna_smoothness.dds"), ESCTextureRole::Linear);
+        Scalar(D, TEXT("UseColorLookup"), 1.f); Scalar(D, TEXT("UseTransmission"), 1.f); Scalar(D, TEXT("AlphaTest"), 0.45f);
+        Scalar(D, TEXT("ApplyVertexAO"), 1.f); Scalar(D, TEXT("VertexAOFadeInDistance"), 10.f); Scalar(D, TEXT("FlipBackfaceNormals"), 1.f);
+        Scalar(D, TEXT("DetailTilingMultiplier"), 20.f); Scalar(D, TEXT("DetailBumpScale"), 0.1f); Scalar(D, TEXT("DetailGlossScale"), 0.5f);
+        Scalar(D, TEXT("Wind_AssetFlexibiliy"), 0.6f); Scalar(D, TEXT("Wind_AssetScale2"), 2.25f); Scalar(D, TEXT("Wind_DetailWindResponse"), 1.f);
+        TestTrue(TEXT("light through the leaf"), Near(D.Vectors.FindRef(TEXT("TransmittanceColorMultiplier")), FLinearColor(0.4f, 0.5f, 0.6f)));
+        Cut->SetWithCurrentPriority(1);
+        Describe(TEXT("leaf"), ESCMaster::Vegetation, ESCBlend::Opaque, true, 0); // cut to its outline
+        Describe(TEXT("dead_leaf"), ESCMaster::Vegetation, ESCBlend::Masked, true, 0); // no index map to cut it by
+        Cut->SetWithCurrentPriority(0);
+    }
+    {
+        const FSCMaterialDesc D = Describe(TEXT("dead_leaf"), ESCMaster::Vegetation, ESCBlend::Masked, true, 0);
+        Texture(D, TEXT("DiffuseMap"), TEXT("dead_diff.dds"), ESCTextureRole::Color);
+        Scalar(D, TEXT("UseColorLookup"), 0.f); Scalar(D, TEXT("UseTransmission"), 0.f);
+        Scalar(D, TEXT("Wind_AssetFlexibiliy"), 0.f); Scalar(D, TEXT("Wind_AssetNoiseIntensity"), 0.f); // no wind token
+    }
+    {
+        const FSCMaterialDesc D = Describe(TEXT("stem"), ESCMaster::Vegetation, ESCBlend::Opaque, false, 0);
+        Scalar(D, TEXT("Wind_AssetFlexibiliy"), 0.6f); Scalar(D, TEXT("Wind_AssetNoiseIntensity"), 0.f); // bends, does not flutter
+        Scalar(D, TEXT("ApplyVertexAO"), 1.f);
+        TestFalse(TEXT("a stem has neither table nor transmission"), D.Scalars.Contains(TEXT("UseColorLookup")) || D.Scalars.Contains(TEXT("UseTransmission")));
+        TestEqual(TEXT("a stem's reflectance map goes into its colour"), D.VectorMeans.FindRef(TEXT("SpecularColor")).Path, FString(TEXT("tex/stem_spec.dds")));
+    }
+    {
+        const FSCMaterialDesc D = Describe(TEXT("bark"), ESCMaster::OrganicWind, ESCBlend::Opaque, false, 0);
+        Texture(D, TEXT("Layer2HeightMap"), TEXT("layer2_displ.dds"), ESCTextureRole::Linear);
+        Scalar(D, TEXT("PlanetDriven"), 1.f); Scalar(D, TEXT("UseHeightBlend"), 1.f); Scalar(D, TEXT("VertexColorHeightBlend"), 1.f);
+        Scalar(D, TEXT("UseBlendMask"), 0.f); Scalar(D, TEXT("Wind_AssetScale"), 8.f); Scalar(D, TEXT("Layer1Tiling"), 2.f);
+        TestTrue(TEXT("three layers"), D.Vectors.FindRef(TEXT("LayersUsed")).Equals(FLinearColor(1, 1, 1, 0)));
+        TestTrue(TEXT("height bias"), D.Vectors.FindRef(TEXT("LayerHeightBias")).Equals(FLinearColor(0.4f, 0.3f, 0.2f, 0.f)));
+        TestTrue(TEXT("height scale"), D.Vectors.FindRef(TEXT("LayerHeightScale")).Equals(FLinearColor(1.f, 0.9f, 0.8f, 1.f)));
+        TestTrue(TEXT("falloff"), D.Vectors.FindRef(TEXT("LayerFalloff")).Equals(FLinearColor(0.5f, 0.5f, 0.25f, 0.f)));
+        TestTrue(TEXT("tint"), Near(D.Vectors.FindRef(TEXT("Layer1Tint")), FLinearColor(0.6f, 0.6f, 0.6f)));
+    }
+    {
+        const FSCMaterialDesc D = Describe(TEXT("rock"), ESCMaster::Organic, ESCBlend::Opaque, false, 1); // light through layer 2
+        Texture(D, TEXT("BlendMaskMap"), TEXT("rock_mask.dds"), ESCTextureRole::Linear);
+        Texture(D, TEXT("MacroNormalMap"), TEXT("rock_ddna.dds"), ESCTextureRole::Normal);
+        Texture(D, TEXT("MacroSmoothnessMap"), TEXT("rock_ddna_smoothness.dds"), ESCTextureRole::Linear);
+        Texture(D, TEXT("MacroOverlayMap"), TEXT("rock_overlay.dds"), ESCTextureRole::Color);
+        Texture(D, TEXT("Layer3DetailMap"), TEXT("detail_b.dds"), ESCTextureRole::Linear);
+        Scalar(D, TEXT("Layer1DetailTiling"), 6.f); Scalar(D, TEXT("Layer1DetailBump"), 0.5f); Scalar(D, TEXT("MacroTiling"), 2.f);
+        Scalar(D, TEXT("Layer3_TerrainBlendAmount"), 0.6f); Scalar(D, TEXT("Layer3_UseGroundLUT"), 1.f); Scalar(D, TEXT("Layer2_TerrainBlendAmount"), 0.f);
+        Scalar(D, TEXT("HeightBlendMode"), 0.f); Scalar(D, TEXT("WorldSpaceLayerTiling"), 1.f);
+        TestFalse(TEXT("a rock has no wind"), D.Scalars.Contains(TEXT("Wind_AssetFlexibiliy")));
+    }
+    {
+        const FSCMaterialDesc D = Describe(TEXT("moss"), ESCMaster::Organic, ESCBlend::Opaque, false, 0);
+        Scalar(D, TEXT("UseHeightBlend"), 0.f); Scalar(D, TEXT("PlanetDriven"), 0.f); Scalar(D, TEXT("UseMacroOverlay"), 0.f);
+        TestTrue(TEXT("four layers"), D.Vectors.FindRef(TEXT("LayersUsed")).Equals(FLinearColor(1, 1, 1, 1)));
+    }
+    Describe(TEXT("bare"), ESCMaster::Fallback, ESCBlend::Opaque, false, 1);
+    return true;
+}
+
+// WP-W6: the generated valley's ground from the `ground` of a kit.json and a valley.json (seams S2 and S3).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsValleyGround, "SCBridge.Materials.ValleyGround", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCMaterialsValleyGround::RunTest(const FString&)
+{
+    // The generator's own fixtures: the kit it read and the valley it wrote.
+    const FString Fixtures = IPluginManager::Get().FindPlugin(TEXT("SCBridge"))->GetBaseDir() / TEXT("../../crates/uc-valley/tests/fixtures");
+    FString Kit, Valley, Error;
+    if (!TestTrue(TEXT("kit reads"), FFileHelper::LoadFileToString(Kit, *(Fixtures / TEXT("kit_min/kit.json"))))
+        || !TestTrue(TEXT("valley reads"), FFileHelper::LoadFileToString(Valley, *(Fixtures / TEXT("valley_min/valley.json"))))) return false;
+    FSCMaterialDesc D;
+    if (!TestTrue(TEXT("described: ") + Error, FSCMaterialBuilder::DescribeGround(Kit, Valley, D, Error))) return false;
+    TestEqual(TEXT("master"), int32(D.Master), int32(ESCMaster::Ground));
+    TestEqual(TEXT("asset"), FSCMaterialBuilder::ParentPath(D.Master, D.Blend, D.bTwoSided), FString(TEXT("/SCBridge/Materials/M_SC_Ground.M_SC_Ground")));
+    TestFalse(TEXT("drawn by Nanite"), D.bNonNanite);
+    TestEqual(TEXT("complete"), D.Warnings.Num(), 0);
+    TestEqual(TEXT("three layers of four pictures"), D.Textures.Num(), 12);
+    TestEqual(TEXT("layer 1"), D.Textures.FindRef(TEXT("Color1")).Path, FString(TEXT("Data/Fixture/soil_color.png")));
+    TestEqual(TEXT("layer 3"), D.Textures.FindRef(TEXT("Height3")).Path, FString(TEXT("Data/Fixture/bedrock_height.png")));
+    TestEqual(TEXT("a PNG gloss picture holds roughness"), int32(D.Textures.FindRef(TEXT("Smoothness2")).Role), int32(ESCTextureRole::DerivedRoughness));
+    TestEqual(TEXT("tile in metres"), D.Scalars.FindRef(TEXT("TileM1")), 2.f);
+    TestTrue(TEXT("only bedrock is stone everywhere"), D.Scalars.FindRef(TEXT("Rock1")) == 0.f && D.Scalars.FindRef(TEXT("Rock2")) == 0.f && D.Scalars.FindRef(TEXT("Rock3")) == 1.f);
+    int32 Checked = 0, Dropped = 0;
+    CheckParameters(*this, D, true, Checked, Dropped);
+    TestEqual(TEXT("every parameter reaches the master"), Checked, 18);
+
+    TestTrue(TEXT("the valley's order counts"), FSCMaterialBuilder::DescribeGround(Kit, TEXT("{\"ground\":[2,0]}"), D, Error));
+    TestEqual(TEXT("bedrock first"), D.Textures.FindRef(TEXT("Color1")).Path, FString(TEXT("Data/Fixture/bedrock_color.png")));
+    TestEqual(TEXT("and nothing left of before"), D.Textures.Num(), 8);
+    // A kit from the archive has "tile_mm": null.
+    TestTrue(TEXT("a layer without a tile size"), FSCMaterialBuilder::DescribeGround(TEXT("{\"ground\":[{\"color\":\"a.dds\",\"tile_mm\":null}]}"), TEXT("{\"ground\":[0]}"), D, Error));
+    TestEqual(TEXT("has the client's"), D.Scalars.FindRef(TEXT("TileM1")), 4.f);
+    TestEqual(TEXT("and says which pictures it lacks"), D.Warnings.Num(), 3);
+    for (const TCHAR* Bad : {TEXT("{}"), TEXT("{\"ground\":[]}"), TEXT("{\"ground\":[0,1,2,0,1]}"), TEXT("{\"ground\":[3]}"), TEXT("{\"ground\":[-1]}"), TEXT("{\"ground\":[0.5]}")})
+    {
+        Error.Reset();
+        TestFalse(FString(TEXT("refused: ")) + Bad, FSCMaterialBuilder::DescribeGround(Kit, Bad, D, Error) || Error.IsEmpty());
+    }
     return true;
 }
 
@@ -908,7 +1084,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsMasters, "SCBridge.Materials.Master
 bool FSCMaterialsMasters::RunTest(const FString&)
 {
     for (ESCMaster Master : {ESCMaster::Illum, ESCMaster::HardSurface, ESCMaster::Layered, ESCMaster::Glass, ESCMaster::MeshDecal,
-        ESCMaster::MeshDecalRelief, ESCMaster::Translucent, ESCMaster::EmissiveUnlit, ESCMaster::Fallback, ESCMaster::Screen, ESCMaster::Ping})
+        ESCMaster::MeshDecalRelief, ESCMaster::Translucent, ESCMaster::EmissiveUnlit, ESCMaster::Fallback, ESCMaster::Screen, ESCMaster::Ping,
+        ESCMaster::Vegetation, ESCMaster::Organic, ESCMaster::OrganicWind, ESCMaster::Ground})
         for (ESCBlend Blend : {ESCBlend::Opaque, ESCBlend::Masked})
             for (bool bTwoSided : {false, true})
             {
@@ -916,7 +1093,8 @@ bool FSCMaterialsMasters::RunTest(const FString&)
                 UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *Path);
                 if (!TestNotNull(Path, Parent)) continue;
                 const bool bVariant = Path.Contains(TEXT("/MI_"));
-                const bool bOpaqueFamily = Master == ESCMaster::Illum || Master == ESCMaster::HardSurface || Master == ESCMaster::Layered || Master == ESCMaster::Fallback;
+                const bool bOpaqueFamily = Master == ESCMaster::Illum || Master == ESCMaster::HardSurface || Master == ESCMaster::Layered || Master == ESCMaster::Fallback
+                    || Master == ESCMaster::Vegetation;
                 if (bVariant && bOpaqueFamily) TestEqual(Path + TEXT(" blend override"), int32(Parent->GetBlendMode()), int32(Blend == ESCBlend::Masked ? BLEND_Masked : BLEND_Opaque));
                 if (bVariant && bOpaqueFamily) TestEqual(Path + TEXT(" two-sided override"), Parent->IsTwoSided(), bTwoSided);
                 if (Master == ESCMaster::MeshDecal || Master == ESCMaster::MeshDecalRelief)
@@ -928,7 +1106,16 @@ bool FSCMaterialsMasters::RunTest(const FString&)
                 TestTrue(Path + TEXT(" usable on skeletal meshes"), Parent->GetMaterial()->GetUsageByFlag(MATUSAGE_SkeletalMesh));
                 if (Master == ESCMaster::Glass || Master == ESCMaster::Translucent || Master == ESCMaster::EmissiveUnlit)
                     TestTrue(Path + TEXT(" is translucent"), IsTranslucentBlendMode(Parent->GetBlendMode()));
+                const bool bWind = Master == ESCMaster::Vegetation || Master == ESCMaster::OrganicWind;
+                if (bWind || Master == ESCMaster::Organic || Master == ESCMaster::Ground)
+                    for (EMaterialUsage Usage : {MATUSAGE_Nanite, MATUSAGE_InstancedStaticMeshes})
+                        TestTrue(FString::Printf(TEXT("%s has usage %d"), *Path, int32(Usage)), Parent->GetMaterial()->GetUsageByFlag(Usage));
+                if (bWind || Master == ESCMaster::Organic) TestTrue(Path + TEXT(" can be drawn as voxels"), Parent->GetMaterial()->GetUsageByFlag(MATUSAGE_Voxels));
+                if (bWind || Master == ESCMaster::Organic || Master == ESCMaster::OrganicWind) TestEqual(Path + TEXT(" two-sided"), Parent->IsTwoSided(), bTwoSided);
 #if WITH_EDITOR
+                // Only what bends in the wind moves its vertices, and Nanite's bounds know by how much; it needs no place in the world.
+                TestEqual(Path + TEXT(" moves its vertices"), Parent->GetMaterial()->GetEditorOnlyData()->WorldPositionOffset.IsConnected(), bWind);
+                TestEqual(Path + TEXT(" has a bound for it"), Parent->GetMaterial()->MaxWorldPositionOffsetDisplacement > 0.f, bWind);
                 if (Master == ESCMaster::MeshDecal || Master == ESCMaster::HardSurface) // a stencil map holds distances to the print's edge, not coverage
                     TestTrue(Path + TEXT(" cuts a stencil at its edge"), Parent->GetMaterial()->GetPartial<FMaterialBuildData>().GetExpressions().ContainsByPredicate(
                         [](const UMaterialExpression* E) { const auto* Custom = Cast<UMaterialExpressionCustom>(E); return Custom && Custom->Code.Contains(TEXT("fwidth(Dist)")); }));
@@ -1275,36 +1462,16 @@ bool FSCMaterialsGlassRefractionProfiles::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsMasterParameters, "SCBridge.Materials.MasterParameters", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCMaterialsMasterParameters::RunTest(const FString&)
 {
-    // Every parameter the describe code writes must exist in the chosen master: a MID silently drops a name its
-    // graph lacks, so the authored value would never reach the shader. (Presence only; graph output is GPU-verified.)
+    // Presence only; graph output is GPU-verified.
     FSCSceneManifest M; if (!ReadFixture(*this, M)) return false;
     int32 Checked = 0, Dropped = 0, Layered = 0;
     for (const auto& Sub : M.Materials[0].Submaterials)
     {
         const FSCMaterialDesc D = FSCMaterialBuilder::Describe(Sub, &M.Palettes[0]);
-        const FString Path = FSCMaterialBuilder::ParentPath(D.Master, D.Blend, D.bTwoSided);
-        UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *Path);
-        if (!TestNotNull(D.Name + TEXT(" parent ") + Path, Parent)) continue;
-        auto Names = [&](auto Getter)
-        {
-            TArray<FMaterialParameterInfo> Infos; TArray<FGuid> Ids; (Parent->*Getter)(Infos, Ids);
-            TSet<FName> Out; for (const FMaterialParameterInfo& I : Infos) Out.Add(I.Name); return Out;
-        };
-        const TSet<FName> Scalars = Names(&UMaterialInterface::GetAllScalarParameterInfo);
-        const TSet<FName> Vectors = Names(&UMaterialInterface::GetAllVectorParameterInfo);
-        const TSet<FName> Textures = Names(&UMaterialInterface::GetAllTextureParameterInfo);
         // Strict for the layered family; the other families share describe code that writes a common parameter set,
         // so their drops are only counted (viewer/verification/WP-U2.md, open issues).
         const bool bStrict = D.Master == ESCMaster::HardSurface || D.Master == ESCMaster::Layered;
-        auto Check = [&](const TCHAR* Kind, FName Key, const TSet<FName>& Have)
-        {
-            if (Have.Contains(Key)) { ++Checked; return; }
-            if (bStrict) AddError(FString::Printf(TEXT("%s %s %s is missing from %s"), *D.Name, Kind, *Key.ToString(), *Path));
-            else ++Dropped;
-        };
-        for (const auto& KV : D.Scalars) Check(TEXT("scalar"), KV.Key, Scalars);
-        for (const auto& KV : D.Vectors) Check(TEXT("vector"), KV.Key, Vectors);
-        for (const auto& KV : D.Textures) Check(TEXT("texture"), KV.Key, Textures);
+        CheckParameters(*this, D, bStrict, Checked, Dropped);
         Layered += bStrict;
     }
     AddInfo(FString::Printf(TEXT("MASTER_PARAMETERS present=%d layered_family=%d dropped_other_families=%d"), Checked, Layered, Dropped));

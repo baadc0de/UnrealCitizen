@@ -14,7 +14,7 @@ LIVE `4.10.201.48085`, read on 2026-12-28. **[verified]**: read from the archive
 | Kit | What the archive has [verified] | What selects it | As a kit for a generator |
 |---|---|---|---|
 | Ground textures | 199 sets under `Data/Textures/planets/surface/ground` (sand 47, rock 39, soil 37, snow 26, ice 11, mud 11, city 9, gravel 8, other 11): colour, normal, smoothness, height. 77 normal maps for the medium scale under `medium` | One layer per climate cell, from tables in the planet's file | Plain tiling textures, all but a few without a colour of their own, so any layer can take any colour. The ground material has to be ours: it is one shader, not a material that the exporter writes |
-| Plants, rocks | 1,982 plant and 1,032 rock meshes under `Data/Objects/planets` and `Data/Objects/planet`, nearly all with levels of detail. The presets use 961 meshes | Object presets | Meshes with levels of detail, textures and materials go through the present export. Our Unreal importer lacks two master materials for them ([below](#into-unreal)) |
+| Plants, rocks | 1,982 plant and 1,032 rock meshes under `Data/Objects/planets` and `Data/Objects/planet`, nearly all with levels of detail. The presets use 961 meshes | Object presets | Meshes with levels of detail, textures and materials go through the present export. Our masters draw them ([below](#into-unreal)) |
 | Placement rules | 590 object presets, `Data/Libs/ObjectPresets/**.opr`, plain JSON | Biome and ground layer | Readable in full, independent of any planet |
 | Biomes | 2 to 41 brushes per body in its `.ale`: colours, layers, presets, each with weights. The reader reads 31 of the 32 bodies in LIVE and joins all 398 of their biomes that have climate cells; the other, `stanton2`, is a gas giant without brushes. | Temperature and humidity, 0–255 each | Readable in full. A generator can keep the brushes and make its own climate |
 
@@ -72,6 +72,13 @@ weights. A pixel has one layer; noise of a tenth of a table cell breaks the bord
 look comes from the colour table, which is filtered; the layer's textures are laid over that colour as detail. So a
 layer's diffuse texture gives structure, not the ground's colour. The files agree: 182 of the 199 diffuse textures
 average to middle grey, within 8 of 255 [verified]; moss, scrap metal and city ground are the exceptions.
+
+**Game 5.0** (`5.0.205.51942`) packs the diffuse file anew: it holds no colour [shader: `PlanetTerrainPixelShader_V5`; the
+files of 5 soils, 5 screes and 2 bedrocks agree]. R shifts hue and saturation by a tenth at most, 0.5 (linear) is no shift;
+G is a lightness laid over the ground's colour, sRGB 0.5 changes nothing; B is the share of stones, which take the
+bedrock's colour, and empty in a bedrock layer, which is stone everywhere. The roughness is the texture set's least one
+(`fMinRoughness`, `fScreeMinRoughness`; 0.65 to 0.8) plus that of the smoothness file, both as GGX alpha. The ground
+layers of a texture set name no tile size.
 
 | Scale | Source | Size or range |
 |---|---|---|
@@ -198,13 +205,13 @@ stay in Unreal.
 
 ## Into Unreal
 
-What is missing is three master materials (WP-U2); the meshes, textures and authored values are in the package.
+The masters are WP-W6's (`viewer/scripts/create_materials.py`); the meshes, textures and authored values are in the package.
 
 | Kit | State | Missing |
 |---|---|---|
-| Ground | The textures have the same form as every other: colour in sRGB, normal (BC5) and smoothness (BC4) apart, height | A terrain material: colour from a table texture or the generator, one texture set over it as neutral detail, bedrock by slope, a second normal at 64–128 m |
-| Plants (`Vegetation`) | The export translates the shader of 35 of the 37 `Vegetation` materials. The other two are the leaves and one billboard of `corylus_02_sick`: the shader computes a value per vertex that the graph has no input for | The master has no colour table: `SCMaterialDescribe.cpp` draws the table as a picture, so the colours are wrong today |
-| Rocks (`Organic`) | Normal map, blend mask and the three layer materials are in the package. The shader is not translated for any of the 8 `Organic` materials: it has `PLANET_DRIVEN_SHADING`, which reads the planet's images | A master for the family (it falls back to `M_SC_Fallback`), with the ground's colour and surface group from the generator |
+| Ground (`M_SC_Ground`) | Up to four layers of the generated valley by vertex colour, blended by height; textures as game 5.0 packs them; `GroundColor`, `BedrockColor` and `Roughness` are ours until a planet sets them (`FSCMaterialBuilder::DescribeGround`) | Colour from a table texture or the generator, a second normal at 64–128 m, a hidden repetition |
+| Plants (`Vegetation`) | The export translates the shader of 35 of the 37 `Vegetation` materials. The other two are the leaves and one billboard of `corylus_02_sick`: the shader computes a value per vertex that the graph has no input for. `M_SC_Vegetation` reads the colour table by season and health, lights the leaf from behind and bends it in the wind | The grass's anisotropic light, iridescence, imposters |
+| Rocks and bark (`Organic`) | Normal map, blend mask and the three layer materials are in the package. The shader is not translated for any of the 8 `Organic` materials: it has `PLANET_DRIVEN_SHADING`, which reads the planet's images. `M_SC_Organic` blends the layers by mask and height; `M_SC_Organic_Wind` also bends | The planet's colour (`BedrockColor`, `GroundColor` with `UsePlanetColors` 1) from the generator; the ground's dust on upper sides |
 
 ## Reproduce
 

@@ -1912,6 +1912,9 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 C->SetMobility(EComponentMobility::Movable);
                 C->SetupAttachment(E.Anchor);
                 C->SetStaticMesh((*Variants)[Variant]);
+                // Plants of an imported place stand still: indoors there is no wind, and what moves draws its shadows anew in
+                // every frame. The generated valley makes its own components.
+                C->SetEvaluateWorldPositionOffset(false);
                 const int32 Node = SocketNodes[I.MeshAsset][Variant];
                 if (E.Rig && E.Mesh->RigNodes.IsValidIndex(Node))
                 {
