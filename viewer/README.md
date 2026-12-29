@@ -863,7 +863,7 @@ six sides. A prepared scenario has the clips in its set (`SCTraversal::ClipNames
 A package's `interiors[].lifts[]` record (an `SCItemElevatorParams` carriage: speed, easing, dwell and queue waits, stops in
 chain order with their landing doors, riders) becomes an `FSCLift` owned by the vehicle (`ASCVehicle::Lifts`, ticked
 before the riders move). At import the carriage and every entity riding it (`parent_attachment`: the C2's gate and floor
-panel) are re-parented under a moving anchor `Lift_<entity_id>` (tag `SCLift`, left out of instancing and emissive
+panel) are re-parented under a moving anchor `Lift_<entity_id>` (tag `SCLift`, left out of
 instancing), keeping their world transforms. The carriage stands at its rest node with its doors closed.
 
 - **Motion.** The carriage varies its speed with distance from the endpoints and cruises at `MaxSpeed`. For a

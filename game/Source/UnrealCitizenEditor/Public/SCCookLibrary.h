@@ -21,7 +21,7 @@ public:
     static constexpr int32 FormatVersion = FUCPrepared::StampFormat;
     UFUNCTION(BlueprintCallable, Category = "SC|Cook")
     static int32 CookFormatVersion() { return FormatVersion; }
-    /** Bakes rigs static (presented pose), re-instances, drops runtime-only proxies, keeps meshes/textures in
+    /** Bakes rigs static (presented pose), re-instances, keeps meshes/textures in
      *  SharedRoot (reused when an earlier environment already saved them) and materials as constants under Root, and
      *  makes the actor and its components persistent. The caller saves the level. Returns false on any failed save.
      *  A pooled asset's key is its source path and its content (a mesh's committed source description id and collision
