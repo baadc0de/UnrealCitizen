@@ -157,6 +157,7 @@ pub(crate) fn complete_meshes(kit: &mut Kit, files: &BTreeMap<String, &[u8]>) ->
             );
         }
     }
+    let mut contacts = Vec::new();
     for (id, source) in &kit.mesh_sources {
         let placement = placements
             .get(id)
@@ -174,7 +175,7 @@ pub(crate) fn complete_meshes(kit: &mut Kit, files: &BTreeMap<String, &[u8]>) ->
                 Ok(serde_json::from_slice(bytes)?)
             })
             .transpose()?;
-        let mesh = geometry::read(
+        let (mesh, contact) = geometry::read(
             id,
             glb,
             source.kind,
@@ -185,7 +186,28 @@ pub(crate) fn complete_meshes(kit: &mut Kit, files: &BTreeMap<String, &[u8]>) ->
         if mesh.surface.is_empty() {
             missing(&mut kit.missing, id, "surface");
         }
+        contacts.push(contact);
         kit.meshes.push(mesh);
+    }
+    // Card meshes may paint the stem onto their leaf geometry. Match a
+    // non-cover variant of the same species with an authored stem collider.
+    let height = |m: &Mesh| m.max_mm[2].abs_diff(m.min_mm[2]);
+    for i in 0..contacts.len() {
+        let mesh = &kit.meshes[i];
+        let contact = contacts[i];
+        let estimated = if contact == geometry::Contact::Unknown {
+            let stem = kit
+                .stem_peers(i)
+                .filter(|&j| contacts[j] == geometry::Contact::Authored)
+                .min_by_key(|&j| height(mesh).abs_diff(height(&kit.meshes[j])))
+                .and_then(|j| geometry::peer_stem(mesh, &kit.meshes[j]));
+            stem.is_some_and(|stem| geometry::install_stem(&mut kit.meshes[i], stem))
+        } else {
+            contact == geometry::Contact::Estimated
+        };
+        if estimated {
+            missing(&mut kit.missing, &kit.meshes[i].id, "collision");
+        }
     }
     Ok(())
 }

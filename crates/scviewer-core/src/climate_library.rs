@@ -171,7 +171,7 @@ impl Limit {
     }
 
     fn factor(&self, x: i32) -> f64 {
-        if x < self.min || x > self.max {
+        if (self.low_ppm.is_some() && x < self.min) || (self.high_ppm.is_some() && x > self.max) {
             return 0.;
         }
         let middle = (f64::from(self.min) + f64::from(self.max)) * 0.5;
@@ -188,6 +188,18 @@ impl Limit {
             }
         };
         side(self.min, self.low_ppm) * side(self.max, self.high_ppm)
+    }
+}
+
+impl Kit {
+    /// Non-cover variants of the same species can describe the stem of a card mesh.
+    pub(crate) fn stem_peers(&self, mesh: usize) -> impl Iterator<Item = usize> + '_ {
+        self.species
+            .iter()
+            .filter(move |s| s.variants.iter().any(|v| v.mesh == mesh && !v.cover))
+            .flat_map(|s| s.variants.iter())
+            .filter(move |v| v.mesh != mesh && !v.cover)
+            .map(|v| v.mesh)
     }
 }
 

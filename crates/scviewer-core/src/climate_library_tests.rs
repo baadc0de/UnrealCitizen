@@ -3,6 +3,16 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn null_limit_sides_do_not_gate_or_fall_off() {
+    let soil = Limit::new([0., 2.], MM, Some(0.), None);
+    assert_eq!(soil.factor(3000), 1.);
+    assert_eq!(soil.factor(-1), 0.);
+    let rock = Limit::new([0., 2.], MM, None, Some(0.));
+    assert_eq!(rock.factor(-1), 1.);
+    assert_eq!(rock.factor(2001), 0.);
+}
+
+#[test]
 fn kit_from_library() -> Result<()> {
     let key: Key = serde_json::from_value(json!({
         "seed": 2, "body": "sample.socpak", "geology": 0, "soil": 0, "region": 0,
@@ -130,14 +140,12 @@ fn kit_from_library() -> Result<()> {
             "color": null, "normal": null, "smoothness": null, "height": null
         })
     );
-    assert_eq!(
-        result["meshes"][0],
-        json!({
-            "id": "data/objects/a.cgf", "glb": "Data/Objects/a.glb", "kind": "rock", "surface": "stone",
-            "min_mm": [0,0,0], "max_mm": [0,1000,3000], "stem_mm": 0, "crown_mm": 0,
-            "points_mm": [], "triangles": []
-        })
-    );
+    let rock = &result["meshes"][0];
+    assert_eq!(rock["id"], "data/objects/a.cgf");
+    assert_eq!(rock["surface"], "stone");
+    assert_eq!(rock["min_mm"], json!([0, 0, 0]));
+    assert_eq!(rock["max_mm"], json!([0, 1000, 3000]));
+    assert_eq!(rock["triangles"].as_array().unwrap().len(), 2);
     let mesh = &result["meshes"][1];
     assert_eq!(mesh["surface"], "wood");
     assert_eq!(mesh["stem_mm"], 500);
@@ -156,7 +164,8 @@ fn kit_from_library() -> Result<()> {
         result["missing"],
         json!([
             {"source": "a.climasset", "field": "historicGrowthFactorsSize2"},
-            {"source": "z", "field": "uniqueClimateAssetsGUIDs"}
+            {"source": "z", "field": "uniqueClimateAssetsGUIDs"},
+            {"source": "data/objects/a.cgf", "field": "collision"}
         ])
     );
     assert_eq!(

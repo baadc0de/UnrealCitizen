@@ -1,5 +1,17 @@
 //! Mesh bounds, surface and contact in pack coordinates from the exported GLB.
 use super::Mesh;
+
+#[path = "kit_collision.rs"]
+mod collision;
+use collision::{Face, MIN_STEM_MM, Stem, measure_stem, prism_faces, rock_hull, stem_faces};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Contact {
+    Authored,
+    Estimated,
+    Thin,
+    Unknown,
+}
 use crate::sim_pack::geometry::{mesh as physics_mesh, shape};
 use anyhow::{Context, Result, ensure};
 use glam::{DMat4, DVec3};
@@ -12,7 +24,7 @@ pub(super) fn read(
     kind: &'static str,
     bytes: &[u8],
     sidecar: &Value,
-) -> Result<Mesh> {
+) -> Result<(Mesh, Contact)> {
     let gltf = gltf::Gltf::from_slice_without_validation(bytes)?;
     let blob = gltf.blob.as_deref().context("mesh GLB has no BIN chunk")?;
     let scene = gltf
@@ -31,6 +43,7 @@ pub(super) fn read(
     let mut points_mm = Vec::new();
     let mut indices = BTreeMap::new();
     let mut triangles = Vec::new();
+    let mut render = Vec::new();
     while let Some((node, parent)) = stack.pop() {
         ensure!(visited.insert(node.index()), "GLB has a repeated node");
         let transform = parent
@@ -51,6 +64,10 @@ pub(super) fn read(
                     || (0..positions.len() as u32).collect(),
                     |i| i.into_u32().collect(),
                 );
+                ensure!(
+                    primitive.mode() == gltf::mesh::Mode::Triangles && used.len().is_multiple_of(3),
+                    "kit render geometry is not a triangle list"
+                );
                 let material = primitive.material();
                 let extras = material
                     .extras()
@@ -70,13 +87,18 @@ pub(super) fn read(
                 {
                     *surfaces.entry(surface).or_insert(0) += used.len();
                 }
-                for index in used {
-                    let p = *positions
-                        .get(index as usize)
-                        .context("primitive index outside positions")?;
-                    min = min.min(p);
-                    max = max.max(p);
-                    crown = crown.max(p.x.hypot(p.y));
+                for triangle in used.chunks_exact(3) {
+                    let mut face = [DVec3::ZERO; 3];
+                    for (point, &index) in face.iter_mut().zip(triangle) {
+                        let p = *positions
+                            .get(index as usize)
+                            .context("primitive index outside positions")?;
+                        *point = p;
+                        min = min.min(p);
+                        max = max.max(p);
+                        crown = crown.max(p.x.hypot(p.y));
+                    }
+                    render.push(face);
                 }
             }
         }
@@ -124,17 +146,7 @@ pub(super) fn read(
                         if transform.determinant() > 0. {
                             p.swap(1, 2);
                         }
-                        let mm = p.map(to_mm);
-                        if mm[0] == mm[1] || mm[0] == mm[2] || mm[1] == mm[2] {
-                            continue;
-                        }
-                        triangles.push(mm.map(|point| {
-                            *indices.entry(point).or_insert_with(|| {
-                                let i = points_mm.len() as u32;
-                                points_mm.push(point);
-                                i
-                            })
-                        }));
+                        push_face(&mut points_mm, &mut triangles, &mut indices, p);
                         for p in p {
                             stem = stem.max(p.x.hypot(p.y));
                         }
@@ -151,7 +163,7 @@ pub(super) fn read(
     );
     let surface =
         collision_surface.or_else(|| surfaces.into_iter().max_by_key(|(_, n)| *n).map(|(s, _)| s));
-    Ok(Mesh {
+    let mut mesh = Mesh {
         id: id.into(),
         glb: path.into(),
         kind,
@@ -166,7 +178,85 @@ pub(super) fn read(
         },
         points_mm,
         triangles,
+    };
+    let contact = if !mesh.triangles.is_empty() {
+        Contact::Authored
+    } else if kind == "rock" {
+        let faces = rock_hull(&render)?;
+        mesh.stem_mm = (faces
+            .iter()
+            .flatten()
+            .map(|p| p.x.hypot(p.y))
+            .fold(0., f64::max)
+            * 1000.)
+            .round() as i32;
+        append_contact(&mut mesh, &faces);
+        Contact::Estimated
+    } else if let Some(stem) = measure_stem(&render, mesh.min_mm[2], mesh.max_mm[2]) {
+        if install_stem(&mut mesh, stem) {
+            Contact::Estimated
+        } else {
+            Contact::Thin
+        }
+    } else {
+        Contact::Unknown
+    };
+    Ok((mesh, contact))
+}
+
+pub(super) fn peer_stem(mesh: &Mesh, peer: &Mesh) -> Option<Stem> {
+    let height = f64::from(peer.max_mm[2]) - f64::from(peer.min_mm[2]);
+    let render_height = f64::from(mesh.max_mm[2]) - f64::from(mesh.min_mm[2]);
+    if height <= 0. || render_height <= 0. {
+        return None;
+    }
+    let peak = peer
+        .points_mm
+        .iter()
+        .map(|p| p[2])
+        .max()
+        .unwrap_or(peer.min_mm[2]);
+    let fraction = ((f64::from(peak) - f64::from(peer.min_mm[2])) / height).clamp(0., 1.);
+    Some(Stem {
+        radius_mm: (f64::from(peer.stem_mm) * render_height / height).round() as i32,
+        bottom_mm: mesh.min_mm[2],
+        top_mm: (f64::from(mesh.min_mm[2]) + fraction * render_height).round() as i32,
     })
+}
+
+pub(super) fn install_stem(mesh: &mut Mesh, stem: Stem) -> bool {
+    mesh.stem_mm = stem.radius_mm;
+    if stem.radius_mm < MIN_STEM_MM || stem.bottom_mm >= stem.top_mm {
+        return false;
+    }
+    append_contact(mesh, &stem_faces(stem));
+    true
+}
+
+fn append_contact(mesh: &mut Mesh, faces: &[Face]) {
+    let mut indices = BTreeMap::new();
+    for &face in faces {
+        push_face(&mut mesh.points_mm, &mut mesh.triangles, &mut indices, face);
+    }
+}
+
+fn push_face(
+    points: &mut Vec<[i32; 3]>,
+    faces: &mut Vec<[u32; 3]>,
+    indices: &mut BTreeMap<[i32; 3], u32>,
+    face: Face,
+) {
+    let mm = face.map(to_mm);
+    if mm[0] == mm[1] || mm[0] == mm[2] || mm[1] == mm[2] {
+        return;
+    }
+    faces.push(mm.map(|p| {
+        *indices.entry(p).or_insert_with(|| {
+            let i = points.len() as u32;
+            points.push(p);
+            i
+        })
+    }));
 }
 
 fn to_mm(v: DVec3) -> [i32; 3] {
@@ -189,25 +279,5 @@ fn prism(s: &Value) -> Result<Vec<[DVec3; 3]>> {
         radius > 0. && half_height >= 0.,
         "invalid cylinder dimensions"
     );
-    let direction = if axis.x.abs() < axis.z.abs() {
-        DVec3::X
-    } else {
-        DVec3::Z
-    };
-    let u = direction.cross(axis).normalize();
-    let v = axis.cross(u);
-    let ring: [DVec3; 8] = std::array::from_fn(|i| {
-        let (sin, cos) = (std::f64::consts::TAU * i as f64 / 8.).sin_cos();
-        c + radius * (cos * u + sin * v)
-    });
-    let offset = half_height * axis;
-    Ok((0..8)
-        .flat_map(|i| {
-            let [a, b] = [ring[i], ring[(i + 1) % 8]];
-            [
-                [a - offset, b - offset, b + offset],
-                [a - offset, b + offset, a + offset],
-            ]
-        })
-        .collect())
+    Ok(prism_faces(c, axis, radius, half_height))
 }
