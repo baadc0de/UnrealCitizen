@@ -1,11 +1,13 @@
 #include "UCValleyLoad.h"
 
 #include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
@@ -24,6 +26,9 @@
 #include "SCRpcExtension.h"
 #include "SCRpcJson.h"
 #include "SCTerrainTile.h"
+#include "SCViewerSubsystem.h"
+#include "SceneDefinitions.h"
+#include "SceneView.h"
 #include "Slate/SceneViewport.h"
 #include "UCFrameCapture.h"
 
@@ -35,6 +40,7 @@ const FName SettingsTag(TEXT("UCValleyLoad"));
 constexpr int32 FlightRows = 100, FlightColumns = 5;
 constexpr double WalkCmS = 500, FlightCmS = 30000;
 constexpr double SunDegreesPerSecond = 0.25;
+constexpr int32 BasePlants = 300000, MillionPlants = 1000000;
 const TMap<FString, double> LegSeconds{{TEXT("forest"), 20}, {TEXT("edge"), 20}, {TEXT("walk"), 30}, {TEXT("flight"), 43}, {TEXT("far"), 20}};
 
 const TCHAR* Foliage = TEXT("r.Nanite.Foliage");
@@ -86,6 +92,12 @@ SCRpcJson::FObj ReplyError(const FString& Error)
     O->SetStringField(TEXT("error"), Error);
     return O;
 }
+
+bool HasEnvironment(const UObject* Context)
+{
+    const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(Context);
+    return Viewer && (Viewer->GetEnvironment() || Viewer->IsEnvironmentLoading() || Viewer->IsEnvironmentCancelling());
+}
 }
 
 FPrimitiveSceneProxy* UUCValleyFlightMesh::CreateStaticMeshSceneProxy(Nanite::FMaterialAudit& Materials, bool bNanite)
@@ -116,7 +128,7 @@ AUCValleyLoad* AUCValleyLoad::Find(UWorld* World)
     return nullptr;
 }
 
-bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, FString& Error)
+bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, bool bMillion, FString& Error)
 {
     if (!Data.Read(*GetWorld(), Dir, Error)) return false;
     for (TActorIterator<ADirectionalLight> It(GetWorld()); It; ++It)
@@ -133,10 +145,36 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, FString& Error)
     OriginalSun = Sun->GetActorRotation();
 
     RequestedPlants = PlantsWanted;
+    bMillionPlantLoad = bMillion;
     Copies = int32((int64(PlantsWanted) + Data.Counts.Blocking - 1) / Data.Counts.Blocking);
-    const int32 Across = FMath::CeilToInt(FMath::Sqrt(double(Copies)));
+    FullCopies = bMillion ? (int64(BasePlants) + Data.Counts.Blocking - 1) / Data.Counts.Blocking : Copies;
+    Across = FMath::CeilToInt(FMath::Sqrt(double(Copies)));
     const double Span = Data.SpanCm();
     MaxX = (Across - 0.5) * Span;
+
+    int64 FullInstances = Data.Ground.Num(), SparseInstances = Data.Ground.Num();
+    int64 SparseParts = Data.Ground.Num();
+    for (const auto& Pair : Data.Parts)
+    {
+        FullInstances += Pair.Value.Full.Transforms.Num();
+        SparseInstances += Pair.Value.BlockersAndRocks.Transforms.Num();
+        SparseParts += !Pair.Value.BlockersAndRocks.Transforms.IsEmpty();
+    }
+    const int32 FlightInstances = FlightRows * FlightColumns;
+    const int64 Needed = FullInstances * FullCopies + SparseInstances * (Copies - FullCopies) + FlightInstances;
+    if (Needed >= MAX_INSTANCE_ID)
+    {
+        Error = FString::Printf(TEXT("The load needs %lld GPU Scene instances including flight tiles. The engine limit is %u."),
+                                Needed, MAX_INSTANCE_ID);
+        return false;
+    }
+    const int64 NeededParts = int64(Data.Ground.Num() + Data.Parts.Num()) * FullCopies + SparseParts * (Copies - FullCopies) + FlightInstances;
+    if (NeededParts >= MAX_PRIMITIVE_ID)
+    {
+        Error = FString::Printf(TEXT("The load needs %lld GPU Scene primitives including flight tiles. The engine limit is %u."),
+                                NeededParts, MAX_PRIMITIVE_ID);
+        return false;
+    }
     if (MaxX * 10 + FlightRows * FUCValleyData::FlightTileMm > MAX_int32)
     {
         Error = TEXT("The copies and flight path exceed the tile coordinate range.");
@@ -145,6 +183,12 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, FString& Error)
 
     SetActorTransform(Data.Source->GetActorTransform());
     GroundMaterial = Data.Ground[0]->GetMaterial(0);
+    Source = Data.Source;
+    bSourceHidden = Source->IsHidden();
+    bSourceCollision = Source->GetActorEnableCollision();
+    StartWarnings();
+    Source->SetActorHiddenInGame(true);
+    Source->SetActorEnableCollision(false);
     for (int32 K = 0; K < Copies; ++K)
     {
         const int32 X = K % Across, Y = K / Across;
@@ -161,11 +205,13 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, FString& Error)
         for (const auto& Pair : Data.Parts)
         {
             const auto& Part = Pair.Value;
+            const auto& Instances = K < FullCopies ? Part.Full : Part.BlockersAndRocks;
+            if (Instances.Transforms.IsEmpty()) continue;
             auto& To = NewPart<UInstancedStaticMeshComponent>(*this, Copy);
             CopyDrawing(To, *Part.Source);
             To.SetNumCustomDataFloats(4);
-            To.AddInstances(Part.Transforms, false);
-            if (To.GetInstanceCount() != Part.Transforms.Num() || !To.SetCustomData(0, To.GetInstanceCount() - 1, Part.Custom))
+            To.AddInstances(Instances.Transforms, false);
+            if (To.GetInstanceCount() != Instances.Transforms.Num() || !To.SetCustomData(0, To.GetInstanceCount() - 1, Instances.Custom))
             {
                 Error = TEXT("The renderer did not accept all the copied instances.");
                 return false;
@@ -177,11 +223,6 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, FString& Error)
         }
     }
 
-    Source = Data.Source;
-    bSourceHidden = Source->IsHidden();
-    bSourceCollision = Source->GetActorEnableCollision();
-    Source->SetActorHiddenInGame(true);
-    Source->SetActorEnableCollision(false);
     Data.Source = nullptr;
     Data.Parts.Reset();
     Data.Ground.Reset();
@@ -196,7 +237,7 @@ bool AUCValleyLoad::ApplyVariant(const FString& Name, FString& Error)
         Error = TEXT("Launch with the variant's r.Nanite.Foliage value and its prepared map.");
         return false;
     }
-    if ((Name == TEXT("plants-100k") && RequestedPlants != 100000) || (Name == TEXT("plants-1m") && RequestedPlants != 1000000))
+    if ((Name == TEXT("plants-100k") && RequestedPlants != 100000) || (Name == TEXT("plants-1m")) != bMillionPlantLoad)
     {
         Error = TEXT("Load the variant's plant count first.");
         return false;
@@ -241,8 +282,7 @@ bool AUCValleyLoad::ApplyVariant(const FString& Name, FString& Error)
     WindDistance = WantedWind;
     bPlantsInRayTracing = bWantedRayTracing;
     bMovingSun = Name != TEXT("sun-rest");
-    if (!bMovingSun) Sun->SetActorRotation(OriginalSun);
-    LegSun = Sun->GetActorRotation();
+    Sun->SetActorRotation(OriginalSun);
     return true;
 }
 
@@ -262,6 +302,11 @@ bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seco
         Error = TEXT("The prepared valley and a rendered game viewport must be present.");
         return false;
     }
+    if (HasEnvironment(this))
+    {
+        Error = TEXT("A viewer environment is present or pending. Launch with -SCEnvironment=none -SCNoArchive.");
+        return false;
+    }
     if (!Camera.IsValid())
     {
         Player = GetWorld()->GetFirstPlayerController();
@@ -270,11 +315,15 @@ bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seco
             Error = TEXT("Cannot start the load test camera.");
             return false;
         }
+        Camera->GetCameraComponent()->bConstrainAspectRatio = false;
         OldView = Player->GetViewTarget();
     }
+    StartWarnings();
     if (!ApplyVariant(Setting, Error)) return false;
 
     ClearFlight();
+    if (Name == TEXT("flight")) CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
+    ++Pass;
     Leg = Name;
     Variant = Setting;
     bWarmup = bDiscard;
@@ -283,16 +332,14 @@ bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seco
     End.Reset();
     Frames = FUCFrameTimes::CsvHeader;
     WallSamples.Reset();
-    Warnings.Reset();
-    WarningLog.Messages.Reset();
     VideoMemory = 0;
     bVideoMemoryValid = false;
-    Resolution = GEngine->GameViewport->Viewport->GetSizeXY();
-    PreviousStreamUs = LastWall = EndWall = NextWarningSample = 0;
+    Resolution = FIntRect(0, 0, 0, 0);
+    PreviousStreamUs = LastWall = EndWall = NextWarningSample = StartWall = 0;
     PoseCamera(0);
     Player->SetViewTarget(Camera.Get());
-    if (GLog) GLog->AddOutputDevice(&WarningLog);
-    StartWall = FPlatformTime::Seconds();
+    SettleFrames = 0;
+    SettleUntil = FPlatformTime::Seconds() + 2;
     bRunning = true;
     return true;
 }
@@ -306,9 +353,12 @@ void AUCValleyLoad::PoseCamera(double Elapsed)
     double EyeCm = 170;
     if (Leg == TEXT("walk"))
     {
-        const double Sign = At.X > 0 ? -1 : 1;
-        At.X += Sign * WalkCmS * Elapsed;
-        Rotation.Yaw = Sign < 0 ? 180 : 0;
+        const double Span = Data.SpanCm();
+        const FVector2D Middle((Across - 1) * Span / 2, (Copies / Across - 1) * Span / 2);
+        const FVector2D Point = Data.WalkPoint(FVector2D(At), Middle, WalkCmS * Elapsed);
+        Rotation = FVector(Middle.X - At.X, Middle.Y - At.Y, 0).Rotation();
+        At.X = Point.X;
+        At.Y = Point.Y;
     }
     else if (Leg == TEXT("flight"))
     {
@@ -318,7 +368,7 @@ void AUCValleyLoad::PoseCamera(double Elapsed)
     }
     else if (Leg == TEXT("edge") || Leg == TEXT("far"))
     {
-        At = FVector(-Data.SpanCm() / 2 + 100, 0, 0);
+        At = FVector(-Data.SpanCm() / 2 + 100, Data.MiddleRowY(Copies, Across, Data.SpanCm()), 0);
         Rotation = FRotator::ZeroRotator;
         if (Leg == TEXT("far"))
         {
@@ -349,7 +399,8 @@ double AUCValleyLoad::Stream(double Now, double Elapsed)
     const int32 X = FMath::RoundToInt(MaxX * 10) + (Index / FlightColumns) * FData::FlightTileMm;
     const int32 Y = (Index % FlightColumns - FlightColumns / 2) * FData::FlightTileMm - FData::FlightTileMm / 2;
     const double Start = FPlatformTime::Seconds();
-    const FSCTerrainTile Posts = Data.FlightTile(X, Y);
+    FSCTerrainTile Posts = Data.FlightTile(X, Y);
+    FData::SaltFlightBorder(Posts, Session, Pass);
     UStaticMesh* Mesh = SCTerrainTile::Build(Posts, this, MakeUniqueObjectName(this, UStaticMesh::StaticClass(), TEXT("ValleyFlight")));
     FTile& Record = Tiles[Index];
     Record.BuildMs = (FPlatformTime::Seconds() - Start) * 1000;
@@ -379,6 +430,32 @@ void AUCValleyLoad::CheckDraws(double Now)
     }
 }
 
+FIntRect AUCValleyLoad::DrawnRect() const
+{
+    const ULocalPlayer* Local = Player.IsValid() ? Player->GetLocalPlayer() : nullptr;
+    FSceneViewProjectionData Projection;
+    if (Local && GEngine && GEngine->GameViewport && Local->GetProjectionData(GEngine->GameViewport->Viewport, Projection))
+        return Projection.GetConstrainedViewRect();
+    return FIntRect(0, 0, 0, 0);
+}
+
+void AUCValleyLoad::StartWarnings()
+{
+    if (bCapturingWarnings) return;
+    Warnings.Reset();
+    WarningLog.Messages.Reset();
+    if (GLog) GLog->AddOutputDevice(&WarningLog);
+    bCapturingWarnings = true;
+}
+
+void AUCValleyLoad::StopWarnings()
+{
+    if (!bCapturingWarnings) return;
+    if (GLog) GLog->RemoveOutputDevice(&WarningLog);
+    Warnings.Append(WarningLog.Messages);
+    bCapturingWarnings = false;
+}
+
 void AUCValleyLoad::SampleWarnings()
 {
     FCoreDelegates::FSeverityMessageMap Screen;
@@ -402,7 +479,25 @@ void AUCValleyLoad::Tick(float DeltaSeconds)
         Finish(TEXT("scene unloaded"));
         return;
     }
+    if (HasEnvironment(this))
+    {
+        Finish(TEXT("viewer environment became present or pending"));
+        return;
+    }
     const double Now = FPlatformTime::Seconds();
+    if (StartWall == 0)
+    {
+        ++SettleFrames;
+        if (SettleFrames == 1) SampleWarnings();
+        if (Now < SettleUntil || SettleFrames < 8) return;
+        Resolution = DrawnRect();
+        if (Resolution.Width() <= 0 || Resolution.Height() <= 0)
+        {
+            Finish(TEXT("no drawn viewport"));
+            return;
+        }
+        StartWall = Now;
+    }
     const double Elapsed = FMath::Min(Now - StartWall, Duration);
     CheckDraws(Now);
     if (EndWall > 0)
@@ -428,7 +523,7 @@ void AUCValleyLoad::Tick(float DeltaSeconds)
     }
     if (bMovingSun)
     {
-        FRotator Direction = LegSun;
+        FRotator Direction = OriginalSun;
         Direction.Yaw += Elapsed * SunDegreesPerSecond;
         Sun->SetActorRotation(Direction);
     }
@@ -447,14 +542,15 @@ TSharedRef<FJsonObject> AUCValleyLoad::Status() const
     O->SetStringField(TEXT("variant"), Variant);
     O->SetNumberField(TEXT("requested_plants"), RequestedPlants);
     O->SetNumberField(TEXT("copies"), Copies);
+    O->SetNumberField(TEXT("full_copies"), FullCopies);
     O->SetNumberField(TEXT("area"), FMath::Square(Data.SpanCm() / 100) * Copies);
     int32 FlightComponents = 0;
     for (const FTile& Tile : Tiles) FlightComponents += Tile.Mesh.IsValid();
     O->SetNumberField(TEXT("components"), double(Components + FlightComponents));
     O->SetNumberField(TEXT("primitives"), double(Primitives + FlightComponents));
     O->SetNumberField(TEXT("blocking"), double(Data.Counts.Blocking) * Copies);
-    O->SetNumberField(TEXT("other_plants"), double(Data.Counts.OtherPlants) * Copies);
-    O->SetNumberField(TEXT("cover"), double(Data.Counts.Cover) * Copies);
+    O->SetNumberField(TEXT("other_plants"), double(Data.Counts.OtherPlants) * FullCopies);
+    O->SetNumberField(TEXT("cover"), double(Data.Counts.Cover) * FullCopies);
     O->SetNumberField(TEXT("rocks"), double(Data.Counts.Rocks) * Copies);
     return O;
 }
@@ -463,15 +559,15 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
 {
     if (!bRunning) return true;
     SampleWarnings();
-    if (GLog) GLog->RemoveOutputDevice(&WarningLog);
-    Warnings.Append(WarningLog.Messages);
     bRunning = false;
     End = Reason;
+    if (End == TEXT("done") && DrawnRect() != Resolution) End = TEXT("drawn viewport changed during the leg");
     if (bWarmup)
     {
         ClearFlight();
         return true;
     }
+    StopWarnings();
     auto O = Status();
     WallSamples.Sort();
     const auto Percentile = [&](double P) {
@@ -485,15 +581,17 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
     if (bVideoMemoryValid) O->SetNumberField(TEXT("video_memory"), double(VideoMemory));
     else O->SetField(TEXT("video_memory"), MakeShared<FJsonValueNull>());
     auto Size = MakeShared<FJsonObject>();
-    Size->SetNumberField(TEXT("x"), Resolution.X);
-    Size->SetNumberField(TEXT("y"), Resolution.Y);
+    Size->SetNumberField(TEXT("x"), Resolution.Width());
+    Size->SetNumberField(TEXT("y"), Resolution.Height());
+    Size->SetNumberField(TEXT("min_x"), Resolution.Min.X);
+    Size->SetNumberField(TEXT("min_y"), Resolution.Min.Y);
     O->SetObjectField(TEXT("resolution"), Size);
     auto Settings = MakeShared<FJsonObject>();
     for (const TCHAR* Name : {Foliage, WorldCache, MaterialMode, RtMode, RtRadius, Pool, ShadowQuality, Dlss, TEXT("r.AntiAliasingMethod")})
         if (const auto* CVar = IConsoleManager::Get().FindConsoleVariable(Name)) Settings->SetNumberField(Name, CVar->GetInt());
     Settings->SetNumberField(TEXT("wpo_cm"), WindDistance);
     Settings->SetBoolField(TEXT("plants_ray_traced"), bPlantsInRayTracing);
-    Settings->SetNumberField(TEXT("sun_degrees"), Sun.IsValid() ? FRotator::NormalizeAxis(Sun->GetActorRotation().Yaw - LegSun.Yaw) : 0.0);
+    Settings->SetNumberField(TEXT("sun_degrees"), Sun.IsValid() ? FRotator::NormalizeAxis(Sun->GetActorRotation().Yaw - OriginalSun.Yaw) : 0.0);
     O->SetObjectField(TEXT("settings"), Settings);
 
     int32 Late = 0;
@@ -535,6 +633,7 @@ void AUCValleyLoad::ClearFlight()
 void AUCValleyLoad::EndPlay(EEndPlayReason::Type Reason)
 {
     Finish(TEXT("world ended"));
+    StopWarnings();
     if (Player.IsValid() && Camera.IsValid() && Player->GetViewTarget() == Camera.Get())
     {
         APawn* Pawn = Player->GetPawn();
@@ -572,9 +671,12 @@ public:
                 if (Action == EAction::Load)
                 {
                     if (Scene) return Reply(ReplyError(TEXT("Stop the loaded valley before loading another.")));
-                    const double Wanted = SCRpcArgs::Num(Body, TEXT("plants"), 300000);
+                    const double Wanted = SCRpcArgs::Num(Body, TEXT("plants"), BasePlants);
                     if (!FMath::IsFinite(Wanted) || Wanted < 1 || Wanted > MAX_int32 || FMath::FloorToDouble(Wanted) != Wanted)
                         return Reply(ReplyError(TEXT("plants must be a positive integer.")));
+                    const bool bMillion = SCRpcArgs::Str(Body, TEXT("variant")) == TEXT("plants-1m");
+                    if (bMillion && Wanted != MillionPlants)
+                        return Reply(ReplyError(TEXT("plants-1m requires plants=1000000.")));
                     FString Dir = SCRpcArgs::Str(Body, TEXT("dir"));
                     if (Dir.IsEmpty())
                     {
@@ -585,7 +687,7 @@ public:
                     }
                     Scene = World->SpawnActor<AUCValleyLoad>();
                     if (!Scene) return Reply(ReplyError(TEXT("Cannot spawn the valley load scene.")));
-                    if (!Scene->Load(Dir, int32(Wanted), Error))
+                    if (!Scene->Load(Dir, int32(Wanted), bMillion, Error))
                     {
                         Scene->Destroy();
                         return Reply(ReplyError(Error));

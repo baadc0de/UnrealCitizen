@@ -59,28 +59,51 @@ function Run-Leg([string]$Name, [string]$Setting, [string]$Folder, [double]$Seco
     Get-Content -LiteralPath "$Folder\result.json" -Raw | ConvertFrom-Json
 }
 
+function Assert-ValleyResult($Result, [int]$Width, [int]$Height) {
+    foreach ($warning in $Result.warnings) { Write-Warning $warning }
+    if ($Result.warnings -match '\boverflow(?:ed|s)?\b') { throw 'Renderer overflow in the valley load test.' }
+    if ($Result.frames -lt 2 -or $Result.resolution.x -ne $Width -or $Result.resolution.y -ne $Height) {
+        throw "Expected $Width x $Height and at least two frames. Drew $($Result.resolution.x) x $($Result.resolution.y) with $($Result.frames) frames."
+    }
+}
+
+if ($Witness) {
+    try {
+        Assert-ValleyResult @{ warnings = @('GPU Scene instance buffer overflow'); frames = 2; resolution = @{ x = 1920; y = 1080 } } 1920 1080 3>$null
+        throw 'The driver accepted an overflow.'
+    } catch {
+        if ($_.Exception.Message -ne 'Renderer overflow in the valley load test.') { throw }
+    }
+}
+
 $enableFoliage = [int]($Witness -or $Variant -ne 'foliage-off')
 foreach ($y in $Height) {
     $x = [int]($y * 16 / 9)
     # Foliage is read-only. The comparison map must have the corresponding prepared meshes.
-    $p = Start-SCViewer -Game -Extra "$Map -ForceRes -ini:Engine:[SystemSettings]:r.Nanite.Foliage=$enableFoliage" `
+    $p = Start-SCViewer -Game -Extra "$Map -ForceRes -SCShowcase -SCEnvironment=none -SCNoArchive -ini:Engine:[SystemSettings]:r.Nanite.Foliage=$enableFoliage" `
         -Port $Port -Log "ValleyLoad-$y-$enableFoliage.log" -ResX $x -ResY $y
     try {
         $disabled = Invoke-SC /valley/status
         if ($disabled.ok -or $disabled.error -notmatch 'uc\.Valley\.Enable') { throw 'The valley gate did not refuse the request.' }
         [void](Call /console @{ cmd = 'uc.Valley.Enable 1' })
-        $loaded = Call /valley/load @{ plants = $Plants; dir = $ValleyDir }
+        if ($Witness) {
+            $overLimit = Invoke-SC /valley/load @{ plants = 10000000; dir = $ValleyDir }
+            if ($overLimit.ok -or $overLimit.error -notmatch 'GPU Scene instances.*engine limit is 16777216') {
+                throw "The valley did not refuse the instance overflow. $($overLimit.error)"
+            }
+        }
+        $load = @{ plants = $Plants; dir = $ValleyDir }
+        if (-not $Witness) { $load.variant = $Variant }
+        $loaded = Call /valley/load $load
         if ($loaded.blocking -lt $Plants) { throw "Only $($loaded.blocking) blocking plants were placed." }
         foreach ($setting in $variants) {
             $legs = if ($Witness -and $setting -ne 'base') { @('forest') } else { $Leg }
             foreach ($name in $legs) {
                 $folder = Join-Path $OutDir "${x}x$y\$setting\$name"
-                $seconds = if ($Witness) { if ($name -eq 'flight') { 2 } else { 0.5 } } else { 0 }
-                if (-not $Witness) { Run-Leg $name $setting $folder 0 $true }
+                $seconds = if ($Witness) { if ($name -eq 'flight') { 4 } else { 1 } } else { 0 }
+                Run-Leg $name $setting $folder $seconds $true
                 $result = Run-Leg $name $setting $folder $seconds
-                if ($result.frames -lt 2 -or $result.resolution.x -ne $x -or $result.resolution.y -ne $y) {
-                    throw "$name $setting has incomplete frame capture or the wrong resolution."
-                }
+                Assert-ValleyResult $result $x $y
                 if ($Witness) {
                     $frames = @(Import-Csv -LiteralPath "$folder\frames.csv")
                     if ($frames.Count -lt 2 -or $result.blocking -ne 4 -or $result.cover -ne 6 -or
@@ -92,7 +115,7 @@ foreach ($y in $Height) {
                         $result.tiles[0].build_ms -le 0 -or -not ($result.tiles | Where-Object { $null -ne $_.draw_ms }))) {
                         throw 'Flight did not record both terrain builds and renderer visibility.'
                     }
-                    if (($setting -eq 'sun-rest') -ne ($result.settings.sun_degrees -eq 0) -or
+                    if (($setting -eq 'sun-rest') -ne ([math]::Abs($result.settings.sun_degrees) -lt 1e-6) -or
                         $result.settings.'r.Lumen.WorldCache.Allowed' -ne 1) {
                         throw "$name $setting has incorrect sun or World Cache settings."
                     }

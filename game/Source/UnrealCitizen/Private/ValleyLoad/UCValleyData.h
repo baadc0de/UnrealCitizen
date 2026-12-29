@@ -15,12 +15,17 @@ struct FUCValleyCounts
 
 struct FUCValleyData
 {
+    struct FInstances
+    {
+        TArray<FTransform> Transforms;
+        TArray<float> Custom;
+    };
+
     struct FPart
     {
         const UInstancedStaticMeshComponent* Source = nullptr;
         bool bPlant = false;
-        TArray<FTransform> Transforms;
-        TArray<float> Custom;
+        FInstances Full, BlockersAndRocks;
     };
 
     // The prepared meshes and material overrides are reused by every copy.
@@ -34,6 +39,9 @@ struct FUCValleyData
     double SpanCm() const { return (Posts - 1) * double(StepMm) / 10; }
     double HeightCm(double X, double Y) const;
     FSCTerrainTile FlightTile(int32 X, int32 Y) const;
+    static void SaltFlightBorder(FSCTerrainTile& Tile, const FGuid& Session, uint32 Pass);
+    static FVector2D WalkPoint(const FVector2D& Start, const FVector2D& Middle, double Distance);
+    static double MiddleRowY(int32 Copies, int32 Across, double Span);
 
     static constexpr int32 FlightQuads = 64;
     static constexpr int32 FlightStepMm = 2000;

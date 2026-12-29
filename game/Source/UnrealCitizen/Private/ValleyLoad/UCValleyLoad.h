@@ -46,7 +46,7 @@ class AUCValleyLoad : public AActor
 public:
     AUCValleyLoad();
     static AUCValleyLoad* Find(UWorld* World);
-    bool Load(const FString& Dir, int32 Plants, FString& Error);
+    bool Load(const FString& Dir, int32 Plants, bool bMillionPlants, FString& Error);
     bool Run(const FString& Leg, const FString& Variant, double Seconds, const FString& Out, bool bWarmup, FString& Error);
     bool Finish(const TCHAR* Reason);
     bool IsRunning() const { return bRunning; }
@@ -71,10 +71,10 @@ private:
     TWeakObjectPtr<ADirectionalLight> Sun;
     UPROPERTY() TObjectPtr<UMaterialInterface> GroundMaterial;
     FRotator OriginalSun = FRotator::ZeroRotator;
-    FRotator LegSun = FRotator::ZeroRotator;
     bool bSourceHidden = false, bSourceCollision = true;
-    bool bRunning = false, bMovingSun = true, bWarmup = false;
-    int32 RequestedPlants = 0, Copies = 0;
+    bool bRunning = false, bMovingSun = true, bWarmup = false, bCapturingWarnings = false;
+    bool bMillionPlantLoad = false;
+    int32 RequestedPlants = 0, Copies = 0, Across = 0, FullCopies = 0;
     int64 Components = 0, Primitives = 0;
     double MaxX = 0;
     double PreviousStreamUs = 0;
@@ -84,9 +84,13 @@ private:
 
     FString Leg, Variant, OutDir, End, Frames;
     double Duration = 0, StartWall = 0, LastWall = 0, EndWall = 0, NextWarningSample = 0;
+    double SettleUntil = 0;
+    int32 SettleFrames = 0;
+    FGuid Session = FGuid::NewGuid();
+    uint32 Pass = 0;
     uint64 VideoMemory = 0;
     bool bVideoMemoryValid = false;
-    FIntPoint Resolution = FIntPoint::ZeroValue;
+    FIntRect Resolution = FIntRect(0, 0, 0, 0);
     TArray<double> WallSamples;
     TSet<FString> Warnings;
     FUCValleyWarningLog WarningLog;
@@ -99,6 +103,9 @@ private:
     void PoseCamera(double Elapsed);
     double Stream(double Now, double Elapsed);
     void CheckDraws(double Now);
+    FIntRect DrawnRect() const;
+    void StartWarnings();
+    void StopWarnings();
     void SampleWarnings();
     void ClearFlight();
 };

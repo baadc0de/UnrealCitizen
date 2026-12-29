@@ -110,7 +110,7 @@ bool FUCValleyData::Read(UWorld& World, const FString& Folder, FString& Error)
         }
         Ground.Add(Base);
 
-        TMap<FIntPoint, int32> Groups;
+        TMap<FIntPoint, TBitArray<>> Groups;
         TSet<int32> Rocks;
         for (int32 I = First; I < Next; ++I)
         {
@@ -118,7 +118,7 @@ bool FUCValleyData::Read(UWorld& World, const FString& Folder, FString& Error)
             const int32 Mesh = ReadU16(B);
             const uint16 Flags = ReadU16(B + 2);
             const bool bCover = (Flags & 2) != 0;
-            ++Groups.FindOrAdd({Mesh, int32(bCover)});
+            Groups.FindOrAdd({Mesh, int32(bCover)}).Add((Flags & 5) != 0);
             if (Flags & 4)
             {
                 Rocks.Add(Mesh);
@@ -142,8 +142,8 @@ bool FUCValleyData::Read(UWorld& World, const FString& Folder, FString& Error)
                 const auto* From = Cast<UInstancedStaticMeshComponent>(
                     Components.FindRef(FName(*FString::Printf(TEXT("Kit_%s_%d_%d_%d"), *Name, Key.X, Key.Y, Part))));
                 if (!From) break;
-                if (!From->GetStaticMesh() || From->GetInstanceCount() != Members || From->NumCustomDataFloats != 4 ||
-                    From->PerInstanceSMCustomData.Num() != Members * 4)
+                if (!From->GetStaticMesh() || From->GetInstanceCount() != Members.Num() || From->NumCustomDataFloats != 4 ||
+                    From->PerInstanceSMCustomData.Num() != Members.Num() * 4)
                 {
                     Error = TEXT("Prepared instances do not match the valley files in ") + Name;
                     return false;
@@ -152,13 +152,19 @@ bool FUCValleyData::Read(UWorld& World, const FString& Folder, FString& Error)
                 Draw.Source = From;
                 Draw.bPlant = !Rocks.Contains(Key.X);
                 const FTransform ToCore = From->GetComponentTransform().GetRelativeTransform(Source->GetActorTransform());
-                for (int32 I = 0; I < Members; ++I)
+                for (int32 I = 0; I < Members.Num(); ++I)
                 {
                     FTransform Instance;
                     From->GetInstanceTransform(I, Instance);
-                    Draw.Transforms.Add(Instance * ToCore);
+                    Instance *= ToCore;
+                    Draw.Full.Transforms.Add(Instance);
+                    if (Members[I])
+                    {
+                        Draw.BlockersAndRocks.Transforms.Add(Instance);
+                        Draw.BlockersAndRocks.Custom.Append(From->PerInstanceSMCustomData.GetData() + 4 * I, 4);
+                    }
                 }
-                Draw.Custom.Append(From->PerInstanceSMCustomData);
+                Draw.Full.Custom.Append(From->PerInstanceSMCustomData);
             }
             if (Part == 0)
             {
@@ -215,4 +221,31 @@ FSCTerrainTile FUCValleyData::FlightTile(int32 X, int32 Y) const
             Tile.Weights.Emplace(W[0], W[1], W[2], W[3]);
         }
     return Tile;
+}
+
+void FUCValleyData::SaltFlightBorder(FSCTerrainTile& Tile, const FGuid& Session, uint32 Pass)
+{
+    // The outer posts contribute to normals without moving the drawn vertices.
+    const uint32 Words[] = {Pass, Session.A, Session.B, Session.C, Session.D};
+    const int32 Stride = Tile.Stride();
+    int32 Bit = 0;
+    for (int32 Y = 0; Y < Stride && Bit < 160; ++Y)
+        for (int32 X = 0; X < Stride && Bit < 160; ++X)
+            if ((Y == 0 || Y == Stride - 1) != (X == 0 || X == Stride - 1))
+            {
+                Tile.Heights[Y * Stride + X] += (Words[Bit / 32] & (1u << (Bit % 32))) ? 2 : -2;
+                ++Bit;
+            }
+}
+
+FVector2D FUCValleyData::WalkPoint(const FVector2D& Start, const FVector2D& Middle, double Distance)
+{
+    const FVector2D ToMiddle = Middle - Start;
+    return Distance >= ToMiddle.Size() ? Middle : Start + Distance * ToMiddle.GetSafeNormal();
+}
+
+double FUCValleyData::MiddleRowY(int32 Copies, int32 Across, double Span)
+{
+    // Use a full row so the edge and far views span the whole forest.
+    return (Copies / Across / 2) * Span;
 }
