@@ -131,8 +131,7 @@ What is not carried, because upstream now does it:
 
 - **The Lumen World Cache seeding from adaptive Substrate** (fork commit `393c8a06888e`). Upstream generates the first
   path ray from the G-buffer in a compute pass of its own (`FLumenWorldCacheGeneratePathsCS`). That was the cause D13
-  names; re-tested on this engine, the cache fills (section 7). `r.Lumen.WorldCache.Supported` stays 0 until the owner
-  decides, because it changes the look.
+  names; re-tested on this engine, the cache fills (section 7). It is on since 2026-12-29 (section 7.3).
 - **The Niagara stateless spawn-info limit and the storage for built expressions** (E1-6). Upstream removed the limit
   (spawn infos live in a dynamic buffer) and builds instance-evaluated expressions itself. The fork still adds the
   exported expression types, the extra float expressions, validation before build and the lookup rule while the asset
@@ -525,8 +524,20 @@ procedural scene; this view was not measured there.)
 | GPU, median | 8.15 ms | 8.56 ms | |
 
 It lights what was black (the ceiling structure, the bulkhead's upper half) and leaves lit surfaces about where they
-were, at no cost. This is one view of one ship. Turning it on is a look decision, with the usual views, and not part of
-the port.
+were, at no cost. This is one view of one ship.
+
+**The usual views, 2026-12-29** (`25ebc75c`, D3D12, `r.Lumen.WorldCache.Allowed` 0 / 1 in one session; grey 0 to 255):
+
+| Views | Mean grey, off to on | Pixels at black, off to on |
+| --- | --- | --- |
+| Cutlass, 4 inside | -0.2 to +1.1 | 17.3 to 35.7 % -> 16.1 to 27.2 % |
+| C2, 2 inside, cockpit, outside | +1.1 to +3.4 | 6.7 to 12.1 % -> 6.4 to 9.3 % |
+| XL hangar, 5 | +0.9 to +4.0 | 7.0 to 45.0 % -> 6.4 to 35.1 % |
+
+Two pictures of a view without a change differ by at most 0.06 in the mean and 0.2 points at black. Frame time over all views: 7.8 ms
+off, 7.7 ms on. The gain is largest in shadow next to lit floor (the C2's landing gear, the hangar's service corners). One loss: in the C2's interior the
+bright reflection of a lamp in the glass of two escape pod windows is gone with the cache on. The cause is not known yet.
+The owner decided the same day to turn it on.
 
 ### 7.4 Machine notes
 

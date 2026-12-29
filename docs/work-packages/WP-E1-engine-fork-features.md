@@ -1327,7 +1327,6 @@ the world missed a part of a rig that had moved out of them (31 of 50 probes hit
 of the new vertices now. Test: `SCBridge.FirstPerson.SkeletalCollision` traces the world as well as the body, and fails when no rig was refit.
 
 ### Later / investigations
-- Lumen World Cache with the adaptive Substrate G-buffer (`LumenWorldCacheTracePaths.usf ReadMaterialData`; D13).
 - Native `ProjectorTexture` on spot lights through the rect-light texture atlas (phase two of E1-3).
 - BC4 / BC5 SNORM pixel formats (today re-biased in place).
 - Deferred-decal world→local transform.
