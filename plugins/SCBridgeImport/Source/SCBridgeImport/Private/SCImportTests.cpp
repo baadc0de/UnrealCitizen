@@ -5,6 +5,7 @@
 #include "IImageWrapperModule.h"
 #include "Modules/ModuleManager.h"
 #include "SCMeshes.h"
+#include "SCFoliageWind.h"
 #include "SCPackageSource.h"
 #include "SCPackageReader.h"
 #include "SCMeshImporter.h"
@@ -986,6 +987,16 @@ bool FSCBasis::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlantMeshes, "SCBridge.Mesh.Plants", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCPlantMeshes::RunTest(const FString&)
 {
+    TestEqual(TEXT("Ten-centimetre voxels at 1080p and a 60-degree vertical FOV"),
+        SCFoliageWind::ProjectedDistanceCm(10.0, 1080, 60.0, 1.0), 9353);
+    TestEqual(TEXT("Higher resolution delays the transition"),
+        SCFoliageWind::ProjectedDistanceCm(10.0, 2160, 60.0, 1.0), 18706);
+    TestEqual(TEXT("Coarser edge budget brings the transition closer"),
+        SCFoliageWind::ProjectedDistanceCm(10.0, 1080, 60.0, 2.0), 4676);
+    TestEqual(TEXT("A wider FOV brings the transition closer"),
+        SCFoliageWind::ProjectedDistanceCm(10.0, 1080, 100.0, 1.0), 4531);
+    TestEqual(TEXT("Missing voxel size has no usable transition distance"),
+        SCFoliageWind::ProjectedDistanceCm(0.0, 1080, 60.0, 1.0), 0);
     struct FLayout
     {
         const TCHAR* Family;

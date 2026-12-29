@@ -216,9 +216,12 @@ Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
 - **Base,** in brackets the variants, one change each: `r.Nanite.Foliage` 1 in both projects (0, plants PreserveArea);
   plants Voxelize, `NumRays` 64, `bVoxelNDF`, no `bVoxelOpacity` (100,000; 1,000,000; not in ray tracing); fallback of
   plants and `Organic` by relative error 1, not 100 %; cut leaves, `r.MegaLights.HardwareRayTracing.EvaluateMaterialMode`
-  0 (masked, 1); `WorldPositionOffsetDisableDistance` 100 m, before voxels start (50, 200, no wind);
+  0 (masked, 1); `WorldPositionOffsetDisableDistance` up to 100 m (50, 200, no wind). For voxel meshes, prep caps it
+  before the first projected voxel transition at the shorter test resolution. Without voxel size data, that mesh stands still.
   `r.RayTracing.Nanite.Mode` 0 (2); `r.RayTracing.Culling.Radius` 30000 (60000); `r.Nanite.Streaming.StreamingPoolSize`
   1024 (512, 2048); Lumen World Cache on, sun moving every frame (sun at rest), shadows and upscaler as today (High; TSR).
+- **Leaf comparisons:** prepare with `-LeafErrorTexels=6`, `12`, `24`, or `-UncutLeaves`. The valley stamp includes the
+  leaf settings so each preparation can reuse only a matching level.
 - **Pass** (H2, base): p95 at most 16.7 ms on every leg, no overflow warning, every tile drawn within 1 s of its request;
   a hangar and a ship look as before the switch.
 

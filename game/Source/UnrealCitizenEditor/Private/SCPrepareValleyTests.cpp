@@ -129,7 +129,7 @@ bool FSCPrepareValleyFilesTest::RunTest(const FString&)
     TestTrue(TEXT("the key is the definition's"), FFileHelper::LoadFileToString(KeyText, *(Folder / TEXT("key.json"))) && KeyText == Key.KeyJson());
     FUCPrepared::SimPackDigest(Fixtures() / TEXT("valley_min/env.ucpack"), PackDigest, Error);
     SCPrepareDeep::FileDigest(Good, WriterDigest, Error);
-    TestTrue(TEXT("what the level is stamped with"), Written.Stamp == FStamp{SCPrepareDeep::TextDigest(Key.KeyJson()), KitDigest, PackDigest, WriterDigest});
+    TestTrue(TEXT("what the level is stamped with"), Written.Stamp == FStamp{SCPrepareDeep::TextDigest(Key.KeyJson()), KitDigest, PackDigest, WriterDigest, LeafSettings()});
     FFiles Other;
     const FString Lying = Writer(TEXT("lying.cmd"), KitDigest.Reverse(), TEXT("b1"));
     TestFalse(TEXT("a kit that is not the printed one"), Write(Id, Key, Lying, Archive, TEXT("b1"), Pack(Lying), Other, Error));
@@ -183,7 +183,7 @@ bool FSCPrepareValleyFilesTest::RunTest(const FString&)
     Record.Environments.AddDefaulted();
     Record.Environments[0].Level = Level;
     Record.Environments[0].PackDigest = PackDigest;
-    const FStamp Stamp{SCPrepareDeep::TextDigest(Key.KeyJson()), KitDigest, PackDigest, WriterDigest};
+    const FStamp Stamp{SCPrepareDeep::TextDigest(Key.KeyJson()), KitDigest, PackDigest, WriterDigest, LeafSettings()};
     TestTrue(TEXT("no stamp"), Problem(Record, Scenario, Good).Contains(TEXT("has no valley stamp")));
     Files.MakeDirectory(*FPaths::GetPath(StampFile), true);
     FFileHelper::SaveStringToFile(TEXT("80\nb1\nsave\n") + StampLines(Stamp) + TEXT("\n"), *StampFile);
