@@ -6,6 +6,9 @@
 #include "UObject/StrongObjectPtrTemplates.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include <atomic>
+#if SC_WITH_MESH_BUILDER
+#include "SCRuntimeMesh.h"
+#endif
 
 class ASCVehicle;
 class FSCProcessedCache;
@@ -56,7 +59,20 @@ private:
         FSCDerivedMesh Collision;
         FSCMeshBuildStats Stats;
         TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache;
+#if SC_WITH_MESH_BUILDER
+        TArray<uint8> RuntimeBlob;
+#endif
     };
+#if SC_WITH_MESH_BUILDER
+    struct FRuntimeBuild
+    {
+        FSCRuntimeMeshCancel Cancel;
+        UE::Tasks::FTaskEvent Ready{UE_SOURCE_LOCATION};
+        TUniquePtr<FSCRuntimeMeshData> Data;
+        TArray<uint8> CacheBlob;
+        FString Error;
+    };
+#endif
     struct FFineBuild
     {
         FPending Item;
@@ -65,6 +81,9 @@ private:
         FSCMeshBuildStats Stats;
         double Started = 0;
         bool bSubmitted = false;
+#if SC_WITH_MESH_BUILDER
+        TSharedPtr<FRuntimeBuild> Runtime;
+#endif
     };
 
     void BeginPromotion(int32 Index);
