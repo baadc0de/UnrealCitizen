@@ -371,6 +371,9 @@ at expiry, as N5a specifies. A grant read after it expired is superseded and nev
 - **One session per game instance** (§2.2): the instance's `UUCSimSubsystem` session, bound to the registrar for its
   actor; `UUCGrantSubsystem` submits and reads grants through it and opens none of its own. `-UCNoGrants`: one unbound
   session, every grant the immediate arbiter's. A grant session failure (N5b's `FailSession`) closes the one session.
+  Before a session closes (a restart, a bundle's start or end, the end of the game instance) the arbiter releases what its actor
+  holds through it and waits for the registrar's decision (at most 0.5 s): the seat is free at once. The leases of a session
+  that failed run out, as N5a specifies.
 - **Strict attachments** (§4.3): opened only by `uc_create_strict_with_pack` (a scenario's bundle; a bound
   `uc_create_with_pack` stays legacy). A strict actor may not use `UC_SEAT`, `UC_LIFT` or `UC_POSE` (`UC_INVALID` at
   admission); its ship resources are `UC_SHIP_SEAT` 9, `UC_SHIP_DOOR` 10, `UC_SHIP_LIFT` 11 under handles

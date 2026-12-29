@@ -213,14 +213,87 @@ void UUCGrantSubsystem::Close()
         Drain(false);
         return;
     }
-    // The sim subsystem closes the session after this (stop seals this actor's queued requests as denied; held legacy
-    // leases stay fenced until release or expiry, N5a; a strict attachment's handles are retired by its detach).
+    // The sim subsystem closes the session after this. Its stop seals this actor's queued requests as denied, and its detach
+    // retires a strict attachment's handles only; every other lease stays fenced until its release or expiry (N5a). So what
+    // this actor holds is released first, while the session can still carry it, and only then is the arbiter unbound: the
+    // holders are told of a loss that the registrar knows of too, whatever closes the session.
+    ReleaseBeforeClose();
     Session = nullptr;
     Drain(true);
     // Review r10 #3 (I2, I4): what every vehicle of the world holds for the session that ended is settled here, at the
     // arbiter's own unbind (a terminal close with no replacement included): its door orders' waiters answered once, at the
     // owner's delivery point.
     if (Sim) Sim->SettleSurvivingVehicles();
+}
+
+void UUCGrantSubsystem::ReleaseBeforeClose()
+{
+    // Nothing is sent on a session that is failing or has failed: its leases run out.
+    const UUCSimSubsystem* Sim = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr;
+    if (!Session || bOpenFailed || FailurePending() || (Sim && Sim->HasFailed())) return;
+    // What this actor holds, or can hold by the time the session stops: its grants, the claims the registrar has and has not
+    // answered here yet, and the releases it has not decided (the stop would cancel them). Per resource: those claims, and
+    // the epoch a release was sent under.
+    struct FHold
+    {
+        TArray<uint64> Claims;
+        uint64 Sent = 0;
+    };
+    TMap<FSCGrantKey, FHold> Holds;
+    auto Hold = [&Holds](const FSCGrantKey& Key) -> FHold* {
+        // A registered ship's resources go with their handle, at the detach.
+        const bool bShip = Key.Kind == ESCGrantKind::ShipSeat || Key.Kind == ESCGrantKind::ShipDoor || Key.Kind == ESCGrantKind::ShipLift;
+        return bShip ? nullptr : &Holds.FindOrAdd(Key);
+    };
+    for (const auto& [Key, H] : Held) Hold(Key);
+    for (const FDeferredRelease& D : DeferredReleases) Hold(D.Key);
+    for (const TArray<FUCGrantRecord>* List : {&Queue, &InFlight})
+        for (const FUCGrantRecord& R : *List)
+        {
+            if (R.Operation != UC_RELEASE && (R.Operation != UC_CLAIM || !R.Submits)) continue;
+            FHold* H = Hold(R.Key);
+            if (H && R.Operation == UC_CLAIM) H->Claims.Add(R.Id);
+            else if (H && R.Submits) H->Sent = R.Epoch;
+        }
+    if (Holds.IsEmpty()) return;
+    // The registrar decides a release one delivery (a tick or two) after it was sent, on the session's own threads: waited
+    // for here, within a bound.
+    const int32 Asked = Holds.Num();
+    const double Start = FPlatformTime::Seconds();
+    uint32 Rc = UC_OK;
+    while (!Holds.IsEmpty() && !IsTerminalCode(Rc) && FPlatformTime::Seconds() - Start < CloseReleaseSeconds)
+    {
+        for (auto It = Holds.CreateIterator(); It && !IsTerminalCode(Rc); ++It)
+        {
+            const FSCGrantKey Key = It.Key();
+            FHold& H = It.Value();
+            UcGrantView V = UCSim::Record<UcGrantView>();
+            while (!H.Claims.IsEmpty() && (Rc = Session->GrantRead(uint32(Key.Kind), Key.Id, ActorId, H.Claims.Last(), V)) == UC_OK && V.terminal) H.Claims.Pop();
+            if (!H.Claims.IsEmpty() || (Rc = Session->GrantRead(uint32(Key.Kind), Key.Id, ActorId, 0, V)) != UC_OK) continue;
+            if (V.holder != ActorId)
+            {
+                It.RemoveCurrent();
+                continue;
+            }
+            if (H.Sent == V.epoch) continue;
+            UcGrantCommand C = UCSim::Record<UcGrantCommand>();
+            C.operation = UC_RELEASE;
+            C.kind = uint32(Key.Kind);
+            C.resource = Key.Id;
+            C.request_id = ++Registrar().NextRequest.FindOrAdd(ActorId);
+            C.epoch = V.epoch;
+            UcGrantAdmission A{};
+            Rc = Session->GrantSubmit(C, A);
+            if (Rc != UC_OK || A.code != UC_ACCEPTED) continue; // busy or full: again on the next pass
+            H.Sent = V.epoch;
+            ++Count.Submitted;
+            ++Count.Admitted;
+            ++AuditAccepted;
+        }
+        if (!Holds.IsEmpty()) FPlatformProcess::Sleep(0.001f);
+    }
+    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_RELEASE_AT_CLOSE actor=%llu resources=%d left=%d ms=%.1f%s"), (unsigned long long)ActorId, Asked, Holds.Num(),
+           (FPlatformTime::Seconds() - Start) * 1000.0, Holds.IsEmpty() ? TEXT("") : TEXT(" (what is left runs out with its lease)"));
 }
 
 void UUCGrantSubsystem::Drain(bool bWasBound)

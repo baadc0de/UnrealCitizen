@@ -18,6 +18,9 @@
 //                                               unknown with the receipt of its grant, the second unknown, each once.
 //   UnrealCitizen.Grants.PIE.AckPendingTeardown (round four) a claim whose acknowledgement was dropped, abandoned by its
 //                                               owner: retried, granted and released at once (not discarded).
+//   UnrealCitizen.Grants.PIE.CloseReleases      a session that closes gives back what its actor holds, had claimed or was
+//                                               releasing: after a restart the same actor takes the same seat at once, and
+//                                               after the game instance ends it is free, no lease run out.
 //   UnrealCitizen.Grants.PIE.FailClosed         grant sessions that fail to open refuse every exclusive action (the denying
 //                                               arbiter), never grant locally.
 #if WITH_DEV_AUTOMATION_TESTS
@@ -542,6 +545,63 @@ bool FUCGrantAckPendingTeardownTest::RunTest(const FString&)
         AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW ack_pending_teardown epoch=%llu holder=%llu retried_same=%d callbacks=%d"),
                                 (unsigned long long)S->Observe(UC_PAD, Pad.Id).epoch, (unsigned long long)S->Observe(UC_PAD, Pad.Id).holder,
                                 S->G(0)->Counts().RetriedSame, S->Out[TEXT("A")].Calls));
+    });
+    End(this, S);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantCloseReleasesTest, "UnrealCitizen.Grants.PIE.CloseReleases", Flags)
+bool FUCGrantCloseReleasesTest::RunTest(const FString&)
+{
+    // Review of part 1c: a legacy session's leases outlive its detach. The close releases them through the session first.
+    const TSharedRef<FPair> S = MakeShared<FPair>();
+    const uint64 Ship = SCGrants::Id(TEXT("ship"), TEXT("review:close"));
+    const FSCGrantKey Seat{ESCGrantKind::Seat, SCGrants::SeatId(Ship, TEXT("seat_pilot"))}, Other{ESCGrantKind::Seat, SCGrants::SeatId(Ship, TEXT("seat_copilot"))};
+    auto Restart = [S] {
+        auto Entry = FUCSimTestAccess::Entry(*SimOf(S->W[0].Get()));
+        return SimOf(S->W[0].Get())->Restart();
+    };
+    auto Free = [this, S](const TCHAR* What, const FSCGrantKey& Key) {
+        const UcGrantView V = S->Observe(UC_SEAT, Key.Id, S->G(0)->Actor());
+        TestEqual(FString::Printf(TEXT("%s: no holder in the registrar"), What), V.holder, uint64(0));
+        TestEqual(FString::Printf(TEXT("%s: the actor walks"), What), V.movement, uint32(UC_WALKING));
+    };
+    Begin(this, S);
+    Do([S, Seat, Other, Ship] {
+        S->G(0)->RegisterSeats({FSCGrantSeat{Seat.Id, Ship, true}, FSCGrantSeat{Other.Id, Ship, false}});
+        S->G(0)->Claim(Seat, S->Into(TEXT("seated")), [S] { ++S->Out.FindOrAdd(TEXT("lost")).Calls; });
+    });
+    Step(this, TEXT("seated"), 10, [S] { return S->Out[TEXT("seated")].bDone; });
+    Do([this, S, Seat, Restart, Free] {
+        TestTrue(TEXT("the seat granted"), S->Out[TEXT("seated")].O.bGranted);
+        TestTrue(TEXT("restarted"), Restart());
+        Free(TEXT("restarted while seated"), Seat);
+        S->G(0)->Claim(Seat, S->Into(TEXT("again")));
+    });
+    Step(this, TEXT("the same seat claimed again"), 5, [S] { return S->Out[TEXT("again")].bDone; });
+    Do([this, S, Seat, Other, Restart, Free] {
+        TestTrue(TEXT("the same actor has the same seat at once"), S->Out[TEXT("again")].O.bGranted);
+        TestEqual(TEXT("the holder heard of the loss once"), S->Out[TEXT("lost")].Calls, 1);
+        // A release, then a claim, that the registrar has not decided when the session closes.
+        S->G(0)->Release(Seat);
+        TestTrue(TEXT("restarted"), Restart());
+        Free(TEXT("restarted while leaving"), Seat);
+        S->G(0)->Claim(Other, S->Into(TEXT("claiming")));
+        TestTrue(TEXT("restarted"), Restart());
+        Free(TEXT("restarted while claiming"), Other);
+        S->G(0)->Claim(Other, S->Into(TEXT("other")));
+    });
+    Step(this, TEXT("the other seat claimed"), 5, [S] { return S->Out[TEXT("claiming")].bDone && S->Out[TEXT("other")].bDone; });
+    Do([this, S, Other] {
+        TestTrue(TEXT("the claim of the closed session answered unknown"), S->Out[TEXT("claiming")].O.bUnknown);
+        TestTrue(TEXT("the other seat granted"), S->Out[TEXT("other")].O.bGranted);
+        S->EpochAfterClaim = S->Observe(UC_SEAT, Other.Id).expires; // the lease's end, if nobody gives it back
+        GEditor->RequestEndPlayMap();
+    });
+    Step(this, TEXT("PIE ended"), 60, [] { return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 1; });
+    Do([this, S, Other] {
+        const UcGrantView V = S->Observe(UC_SEAT, Other.Id);
+        TestTrue(TEXT("ended while seated: free before its lease ran out"), V.holder == 0 && V.tick < S->EpochAfterClaim);
     });
     End(this, S);
     return true;

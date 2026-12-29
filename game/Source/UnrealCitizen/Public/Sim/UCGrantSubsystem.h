@@ -1,7 +1,8 @@
 // WP-N5b: the game instance's arbiter for exclusive actions (SCGrants.h), served by ucsim's shared test registrar
 // (docs/work-packages/WP-N5-fenced-grants.md, "N5a registrar contract"). One process registrar is shared by every game
-// instance of the process (each PIE client is one), created with the first and destroyed after the last. Each game
-// instance opens one live session attached to it as its persistent actor (1 + its PIE instance). Requests are submitted
+// instance of the process (each PIE client is one), created on the first need and kept until the module shuts down. Each
+// game instance has one live session, the sim subsystem's, attached to it as its persistent actor (1 + its PIE instance);
+// this arbiter submits and reads through it, and releases what the actor holds before it closes. Requests are submitted
 // in order (a busy or full registrar keeps the rest for the next frame); outcomes are read at the world's latch
 // (TG_PrePhysics, ahead of the seats, doors and lifts that act on them) and handed to their callbacks.
 //   Held leases are renewed when half their TTL is left (UC_RENEW; provisional, docs/04 section 4); a denied renewal or a
@@ -240,6 +241,10 @@ private:
     bool Current(uint64 Epoch) const { return Session && SessionEpoch == Epoch; }
     /** Nothing more is submitted: the arbiter's own deferred failure, or the instance's (review r5 #1, #6). */
     bool FailurePending() const;
+    /** Close's first half, with the session still bound: every lease this actor holds, or a claim in flight still gives it, is
+     *  released and the registrar's decision waited for (at most CloseReleaseSeconds). */
+    void ReleaseBeforeClose();
+    static constexpr double CloseReleaseSeconds = 0.5;
     /** Answer what is left of a session's work (undecided callers unknown, holders told), once; Close's second half. */
     void Drain(bool bWasBound);
     void Renew();
