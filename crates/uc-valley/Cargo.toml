@@ -1,0 +1,16 @@
+[package]
+name = "uc-valley"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+blake3 = "1.8"
+libm = "=0.2.16"
+serde.workspace = true
+serde_json.workspace = true
+uc-pack = { path = "../uc-pack" }
+
+[dev-dependencies]
+uc-protocol = { path = "../uc-protocol" }
+uc-rules = { path = "../uc-rules" }
