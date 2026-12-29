@@ -1,0 +1,19 @@
+//! Deterministic ground of a seeded round body.
+#![forbid(unsafe_code)]
+
+mod r#gen;
+mod hash;
+pub mod lattice;
+mod map;
+mod noise;
+mod planet;
+mod spline;
+
+pub use lattice::{Node, PatchFrame, PostAddr, owner, step};
+pub use planet::{Body, Chunk, Planet, Post, witness};
+
+#[cfg(test)]
+mod tests {
+    //! Shared input for the independent fixed-point vectors.
+    pub(crate) const P0: [i64; 3] = [123456789, -987654321, 555555555];
+}

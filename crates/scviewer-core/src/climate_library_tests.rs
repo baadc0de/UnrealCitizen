@@ -121,7 +121,9 @@ fn kit_from_library() -> Result<()> {
             ),
             (
                 "rock.materials.json".into(),
-                br#"{"submaterials":[{"surface_type":"stone"}]}"#.as_slice(),
+                br#"{"submaterials":[{"surface_type":"stone",
+                    "decoded_feature_flags":{"tokens":["CONFORM_TO_TERRAIN"]}}]}"#
+                    .as_slice(),
             ),
         ]),
         &standing()?,
@@ -160,6 +162,11 @@ fn kit_from_library() -> Result<()> {
             "layer": 0, "use": "soil", "surface": "soil", "tile_mm": 2500,
             "color": null, "normal": null, "smoothness": null, "height": null
         })
+    );
+    // The record says 0.5; the material bends the mesh to the ground.
+    assert_eq!(
+        result["rocks"][0]["variants"][0]["slope_align_ppm"],
+        1_000_000
     );
     let rock = &result["meshes"][0];
     assert_eq!(rock["id"], "data/objects/a.cgf");

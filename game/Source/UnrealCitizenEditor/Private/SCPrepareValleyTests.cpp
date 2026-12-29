@@ -25,6 +25,8 @@
 #include "EngineUtils.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "LevelEditorSubsystem.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Misc/AutomationTest.h"
@@ -228,19 +230,26 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         IAssetRegistry::GetChecked().ScanModifiedAssetFiles(Removed);
     };
     Clean();
-    ON_SCOPE_EXIT { Clean(); };
+    const bool bKeepFixture = FParse::Param(FCommandLine::Get(), TEXT("UCValleyKeepFixture"));
+    ON_SCOPE_EXIT { if (!bKeepFixture || HasAnyErrors()) Clean(); };
 
-    // Flat ground at 0 but for one post of 2.5 m, at (32 m, 36 m).
     SCPrepareValley::FFiles Files;
     FString Error;
-    if (!TestTrue(TEXT("the fixtures"), CopyFiles(Folder, [](int32 X, int32 Y) { return X == 96 && Y == 100 ? 2500 : 0; }, Files)) ||
-        !TestTrue(TEXT("a new level"), Levels->NewLevel(Level, false)) ||
+    if (bKeepFixture)
+    {
+        Files.Folder = Fixtures() / TEXT("valley_min");
+        Files.KitFolder = Fixtures() / TEXT("kit_min");
+    }
+    // The prep checks use one 2.5 m post to distinguish the surface from a flat grid.
+    else if (!TestTrue(TEXT("the fixtures"), CopyFiles(Folder, [](int32 X, int32 Y) { return X == 96 && Y == 100 ? 2500 : 0; }, Files))) return false;
+    if (!TestTrue(TEXT("a new level"), Levels->NewLevel(Level, false)) ||
         !TestTrue(TEXT("the level is filled: ") + Error,
                   SCPrepareValley::Fill(*GEditor->GetEditorWorldContext().World(), Files, TEXT("w6.valley"), Root, Shared, TEXT("b1"), -5.0, Error)))
     {
         AddError(Error);
         return false;
     }
+    if (bKeepFixture) return true;
     TestEqual(TEXT("packages still loaded"), Unload(), 0);
     FVector Translation;
     FString Bay;

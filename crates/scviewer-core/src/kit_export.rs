@@ -175,6 +175,7 @@ pub(crate) fn complete_meshes(
         }
     }
     let mut contacts = Vec::new();
+    let mut conforming = Vec::new();
     for ((id, source), proxy) in kit.mesh_sources.iter().zip(limits.iter().copied()) {
         let placement = placements
             .get(id)
@@ -192,6 +193,9 @@ pub(crate) fn complete_meshes(
                 Ok(serde_json::from_slice(bytes)?)
             })
             .transpose()?;
+        if sidecar.as_ref().is_some_and(conforms_to_terrain) {
+            conforming.push(contacts.len());
+        }
         let (mesh, contact) = geometry::read(
             id,
             glb,
@@ -206,6 +210,9 @@ pub(crate) fn complete_meshes(
         }
         contacts.push(contact);
         kit.meshes.push(mesh);
+    }
+    for mesh in conforming {
+        kit.lay_on_slope(mesh);
     }
     // Card meshes may paint the stem onto their leaf geometry. Match a
     // non-cover variant of the same species with an authored stem collider.
@@ -229,6 +236,18 @@ pub(crate) fn complete_meshes(
         }
     }
     Ok(())
+}
+
+/// Whether every material of the mesh asks the shader to bend it to the terrain.
+fn conforms_to_terrain(sidecar: &Value) -> bool {
+    sidecar["submaterials"].as_array().is_some_and(|subs| {
+        !subs.is_empty()
+            && subs.iter().all(|sub| {
+                sub["decoded_feature_flags"]["tokens"]
+                    .as_array()
+                    .is_some_and(|tokens| tokens.iter().any(|t| t == "CONFORM_TO_TERRAIN"))
+            })
+    })
 }
 
 fn string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {

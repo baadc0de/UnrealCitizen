@@ -2047,6 +2047,7 @@ name = "uc-bot"
 version = "0.1.0"
 dependencies = [
  "uc-conformance",
+ "uc-planet",
  "uc-valley",
 ]
 
@@ -2089,6 +2090,15 @@ dependencies = [
  "libm",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "uc-planet"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libm",
+ "png",
 ]
 
 [[package]]
