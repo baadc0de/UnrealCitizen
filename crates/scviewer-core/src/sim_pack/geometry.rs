@@ -3,7 +3,7 @@ use super::*;
 use anyhow::bail;
 use gltf::{Document, binary::Glb};
 
-pub(super) type Faces = Vec<[V; 3]>;
+pub(crate) type Faces = Vec<[V; 3]>;
 pub(super) struct Node {
     pub gltf_index: usize,
     pub name: String,
@@ -111,7 +111,7 @@ impl Asset {
 fn local(n: &gltf::Node) -> M {
     M::from_cols_array_2d(&n.transform().matrix().map(|col| col.map(f64::from)))
 }
-fn mesh(doc: &Document, blob: &[u8], index: usize) -> Result<Faces> {
+pub(crate) fn mesh(doc: &Document, blob: &[u8], index: usize) -> Result<Faces> {
     let mut faces = vec![];
     for p in doc
         .meshes()
@@ -147,7 +147,7 @@ fn mesh(doc: &Document, blob: &[u8], index: usize) -> Result<Faces> {
     }
     Ok(faces)
 }
-pub(super) fn shape(s: &J, mesh: impl FnOnce(usize) -> Result<Faces>) -> Result<Faces> {
+pub(crate) fn shape(s: &J, mesh: impl FnOnce(usize) -> Result<Faces>) -> Result<Faces> {
     let kind = string(s, "kind")?;
     if kind == "trimesh" {
         if let Some(i) = s["mesh"].as_u64() {

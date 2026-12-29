@@ -23,6 +23,21 @@ struct UNREALCITIZEN_API FUCScenario
     int32 StartEnvironment = 0;
     /** Environments[StartEnvironment], or empty: the environment the game loads (the start-only readers keep reading it). */
     FString Environment;
+    /** "valley" (WP-W6): ground made by a generator, with what grows and lies on it, in place of "environment",
+     *  "environments" and "world". Its one environment is "<Id>.valley", which exists only as a prepared level. Every value
+     *  is named: what the valley is like at its middle, and the seed that everything random in it comes from. */
+    struct UNREALCITIZEN_API FValley
+    {
+        int32 Seed = 0;
+        FString Body;                            // the object container of the body whose plants and rocks it takes
+        int32 Geology = 0, Soil = 0, Region = 0; // indexes into that body's lists
+        int32 HeightMm = 0, TemperatureMc = 0;   // may lie below zero
+        int32 RainMm = 0, SoilMm = 0;
+        int32 SeasonPpm = 0; // 0 to 1,000,000
+        /** The key as the generator's two commands read it: the same text for the same values. */
+        FString KeyJson() const;
+    };
+    TOptional<FValley> Valley;
     /** "world": a route file under Config (e.g. World/phase1-route.json), slashes normalised; empty: none. Its route frames
      *  bind exactly Environments (CheckWorld, at source load and prep, never at runtime). */
     FString World;

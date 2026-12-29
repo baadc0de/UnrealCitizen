@@ -14,6 +14,7 @@
 #include "SCPrepareAudio.h"
 #include "SCPrepareDeep.h"
 #include "SCPrepareTerrain.h"
+#include "SCPrepareValley.h"
 #include "SCRigComponent.h"
 #include "SCVehicle.h"
 #include "SCViewOptions.h"
@@ -439,6 +440,28 @@ public:
                FUCPrepared::StampFormat);
         // Not held while the deep check loads the environment levels.
         GEditor->NewMap(/*bIsPartitionedWorld*/ false);
+        return true;
+    }
+
+    /** The level of a scenario's valley (WP-W6): the kit and the valley written anew, always; their level made from them, or
+     *  kept when its stamp names exactly these. Out: the files, whose pack is the environment's. */
+    bool PrepareValley(const FString& Id, const FUCScenario::FValley& Key, FUCPrepared::FEnvironmentEntry& E, SCPrepareValley::FFiles& Out, FString& Error)
+    {
+        const auto Pack = [this](const FString& Args, const FString& File, FString& Digest, FString& Why) {
+            FString Last;
+            return WritePack(Args, /*bArchive*/ false, File, Digest, Last, Why);
+        };
+        if (!SCPrepareValley::Write(Id, Key, Writer, ArchivePath, ArchiveBuild, Pack, Out, Error)) return false;
+        E.PackDigest = Out.Stamp.Pack;
+        SCPrepareValley::FStamp Saved;
+        if (Kept(E.Level) && SCPrepareValley::ReadStamp(E.Level, Saved) && Saved == Out.Stamp) return true;
+        const FString Root = TEXT("/Game/SC/Hangars/") + FPackageName::GetShortName(E.Level);
+        UWorld* World = NewLevel(E.Level, Root, Error);
+        if (!World || !SCPrepareValley::Fill(*World, Out, E.Source, Root, TEXT("/Game/SC/Hangars/Shared"), ArchiveBuild, FloorZ, Error) ||
+            !WriteStamp(E.Level, ArchiveBuild, SCPrepareValley::StampLines(Out.Stamp), Error))
+            return false;
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved valley level=%s key=%s kit=%s pack=%s format=%d"), *E.Level, *Out.Stamp.Key, *Out.Stamp.Kit,
+               *Out.Stamp.Pack, FUCPrepared::StampFormat);
         return true;
     }
 
@@ -1098,7 +1121,9 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         if (!FSCCargoScenario::Parse(Scenario.CargoJson, Cargo, Error) || !Prepare.PrepareTractor(Cargo.Drone, Record.TractorRecordJson, Error))
             return Failed(Id, TEXT("cargo setup ") + Scenario.Cargo + TEXT(": ") + Error);
     }
-    // 1. Each environment, in list order: its level (presentation unchanged: rigs open, PlaceOnFloor).
+    // 1. Each environment, in list order: its level (presentation unchanged: rigs open, PlaceOnFloor). A valley is its
+    // scenario's only one, and its pack is written with its level.
+    SCPrepareValley::FFiles Valley;
     for (int32 I = 0; I < Scenario.Environments.Num(); ++I)
     {
         FUCPrepared::FEnvironmentEntry E;
@@ -1106,7 +1131,12 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         E.Level = USCViewerSubsystem::EnvironmentLevelPath(E.Source);
         E.Pack = FUCPrepared::EnvironmentPackPath(Id, I);
         E.Rigs = TEXT("open"); // PrepareEnvironment's presentation state
-        if (!Prepare.Kept(E.Level))
+        if (Scenario.Valley)
+        {
+            if (!Prepare.PrepareValley(Id, *Scenario.Valley, E, Valley, Error)) return Failed(Id, TEXT("the valley: ") + Error);
+            UnloadLevel(E.Level);
+        }
+        else if (!Prepare.Kept(E.Level))
         {
             if (!Prepare.PrepareEnvironment(E.Source, E.Level, Error)) return Failed(Id, Error);
             UnloadLevel(E.Level);
@@ -1209,7 +1239,12 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         const FString Section = Route ? RouteEnvironment(*Route, E.Source) : E.Source;
         if (Section.IsEmpty()) return Failed(Id, FString::Printf(TEXT("the route %s binds %s not exactly once"), *Scenario.World, *E.Source));
         const FString File = FPaths::Combine(Temp, FPaths::GetCleanFilename(E.Pack));
-        if (!Prepare.WritePack(FString::Printf(TEXT("sim-pack \"%s\" \"%s\""), *Section, *File), true, File, E.PackDigest, Last, Error)) return Failed(Id, Error);
+        if (Scenario.Valley) // the valley's own folder stays whole
+        {
+            if (IFileManager::Get().Copy(*File, *Valley.Pack()) != COPY_OK) return Failed(Id, TEXT("cannot copy ") + Valley.Pack() + TEXT(" to ") + File);
+        }
+        else if (!Prepare.WritePack(FString::Printf(TEXT("sim-pack \"%s\" \"%s\""), *Section, *File), true, File, E.PackDigest, Last, Error))
+            return Failed(Id, Error);
         SectionSources.Add(Section);
         Moves.Emplace(File, E.Pack);
     }
