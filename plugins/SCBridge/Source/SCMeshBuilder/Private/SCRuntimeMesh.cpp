@@ -54,6 +54,19 @@ uint32 PagePool()
     return Grow && Initial && Grow->GetInt() == 0 ? FMath::Min(Pool, uint32(FMath::Max(1, Initial->GetInt()))) : Pool;
 }
 
+// One step of Launch, and then the next, each in a task of its own. Nanite's builder leaves helper tasks behind that hold
+// one of the process's 1,088 thread-local slots each until they have run. They come before ours, but only when a worker is
+// done with its task: workers that build one mesh after the other in one task use the slots up after about 900 meshes, and
+// the engine ends the game when it finds none left.
+void RunStep(TSharedRef<TUniqueFunction<bool()>> Step)
+{
+    UE::Tasks::Launch(UE_SOURCE_LOCATION, [Step] {
+        if (!GExiting && (*Step)()) return RunStep(Step);
+        Step->Reset(); // what it holds goes before the exit goes on
+        --GRunning;
+    }, UE::Tasks::ETaskPriority::BackgroundNormal);
+}
+
 double MillisecondsSince(double& Start)
 {
     const double Now = FPlatformTime::Seconds();
@@ -204,16 +217,12 @@ void SCRuntimeMesh::Prepare()
 
 bool FSCRuntimeMeshCancel::IsCancelled() const { return bCancelled || GExiting; }
 
-bool SCRuntimeMesh::Launch(TUniqueFunction<void()>&& Work)
+bool SCRuntimeMesh::Launch(TUniqueFunction<bool()>&& Step)
 {
     if (GExiting) return false;
     Prepare();
     ++GRunning; // from now on, not from when a worker is free
-    UE::Tasks::Launch(UE_SOURCE_LOCATION, [Work = MoveTemp(Work)]() mutable {
-        if (!GExiting) Work();
-        Work.Reset(); // what it holds goes before the exit goes on
-        --GRunning;
-    }, UE::Tasks::ETaskPriority::BackgroundNormal);
+    RunStep(MakeShared<TUniqueFunction<bool()>>(MoveTemp(Step)));
     return true;
 }
 

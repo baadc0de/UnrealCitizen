@@ -213,18 +213,16 @@ private:
         Work->StartSeconds = FPlatformTime::Seconds();
         for (int32 Worker = 0; Worker < FMath::Min(Workers, Work->Jobs.Num()); ++Worker)
             SCRuntimeMesh::Launch([Work = Work] {
-                while (!Work->Cancel.IsCancelled())
-                {
-                    const int32 I = Work->NextJob++;
-                    if (I >= Work->Jobs.Num()) return;
-                    auto Source = Work->Jobs[I].Make();
-                    auto Built = MakeUnique<FBuilt>();
-                    Built->Job = I;
-                    Built->Name = Source.Name;
-                    Built->Data = SCRuntimeMesh::Build(MoveTemp(Source), Work->Options, Built->Error, &Work->Cancel);
-                    Work->WorkersDone = FPlatformTime::Seconds() - Work->StartSeconds;
-                    Work->Queue.Enqueue(MoveTemp(Built));
-                }
+                const int32 I = Work->NextJob++;
+                if (I >= Work->Jobs.Num() || Work->Cancel.IsCancelled()) return false;
+                auto Source = Work->Jobs[I].Make();
+                auto Built = MakeUnique<FBuilt>();
+                Built->Job = I;
+                Built->Name = Source.Name;
+                Built->Data = SCRuntimeMesh::Build(MoveTemp(Source), Work->Options, Built->Error, &Work->Cancel);
+                Work->WorkersDone = FPlatformTime::Seconds() - Work->StartSeconds;
+                Work->Queue.Enqueue(MoveTemp(Built));
+                return true;
             });
     }
 

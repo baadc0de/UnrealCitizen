@@ -17,8 +17,8 @@ class UStaticMesh;
 /// the engine ends the game when that pool is full. With this project's settings the pool has 49,152 root pages of 32 KB
 /// (1.5 GB: the 2 GB of a buffer less the 512 MB of r.Nanite.Streaming.StreamingPoolSize; more on AMD). Install lets the
 /// living run-time meshes have half of them, 24,576 pages or 768 MB, and refuses a mesh that would pass that; the other
-/// half is for the cooked meshes. That is about 28 million triangles in tiles of 8,192 (7 pages each), more in larger
-/// meshes; the smallest mesh takes a page.
+/// half is for the cooked meshes. That is 33 million triangles in tiles of 8,192 (6 pages each) and 37 million in meshes of
+/// 102,400 (67 pages); the smallest mesh takes a page.
 struct FSCRuntimeMeshSource
 {
     struct FSection
@@ -91,9 +91,10 @@ namespace SCRuntimeMesh
 /// Loads what Build needs. Game thread, once, before the first Build; Launch does it itself.
 SCMESHBUILDER_API void Prepare();
 
-/// Runs `Work`, which calls Build, on a worker thread. The game's exit waits until it has returned and what it holds is
-/// gone. False when the exit has begun. Game thread.
-SCMESHBUILDER_API bool Launch(TUniqueFunction<void()>&& Work);
+/// Runs `Step` on worker threads again and again until it returns false, with one Build in each call: a loop over many
+/// builds within one task starves the tasks that Nanite's builder leaves behind (SCRuntimeMesh.cpp). The game's exit waits
+/// until the last call has returned and what `Step` holds is gone. False when the exit has begun. Game thread.
+SCMESHBUILDER_API bool Launch(TUniqueFunction<bool()>&& Step);
 
 /// Any thread; several meshes at once are fine. Null, with the reason in `Error`, when the input is not valid, and when
 /// `Cancel` or the game's exit ended it: Build looks between its steps, of which Nanite's is the longest. The exit waits
