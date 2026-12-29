@@ -78,10 +78,13 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
         return false;
     }
 
-    UVs.SetNumChannels(6);
+    UVs.SetNumChannels(8);
     auto Encode = [&](FVertexInstanceID Corner, FWeights W) {
-        UVs.Set(Corner, 4, FVector2f(W.First, W.Second));
-        UVs.Set(Corner, 5, FVector2f(W.FirstWeight, 0));
+        // Every corner in a card carries identical data through the outline interpolation.
+        UVs.Set(Corner, 4, FVector2f(W.Joints[0], W.Joints[1]));
+        UVs.Set(Corner, 5, FVector2f(W.Joints[2], W.Joints[3]));
+        UVs.Set(Corner, 6, FVector2f(W.Values[0], W.Values[1]));
+        UVs.Set(Corner, 7, FVector2f(W.Values[2], W.Values[3]));
     };
     for (int32 I = 0; I < Faces.Num(); ++I)
     {
@@ -167,13 +170,12 @@ void SCTreeBoneGeometry::ReadWeights(FSCDerivedMesh& Mesh)
     {
         const auto Instances = Mesh.Description.GetVertexVertexInstanceIDs(V);
         if (Instances.IsEmpty()) continue;
-        const auto Joints = UVs.Get(Instances[0], 4);
-        const float Weight = FMath::Clamp(UVs.Get(Instances[0], 5).X, 0.f, 1.f);
         FSCVertexWeights W;
-        W.Joints[0] = FMath::RoundToInt(Joints.X);
-        W.Joints[1] = FMath::RoundToInt(Joints.Y);
-        W.Weights[0] = Weight;
-        W.Weights[1] = 1.f - Weight;
+        for (int32 I = 0; I < 4; ++I)
+        {
+            W.Joints[I] = FMath::RoundToInt(UVs.Get(Instances[0], 4 + I / 2)[I % 2]);
+            W.Weights[I] = FMath::Clamp(UVs.Get(Instances[0], 6 + I / 2)[I % 2], 0.f, 1.f);
+        }
         Mesh.SkinWeights.Add(V, W);
     }
     UVs.SetNumChannels(4);

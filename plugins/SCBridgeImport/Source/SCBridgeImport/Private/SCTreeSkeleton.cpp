@@ -29,26 +29,63 @@ struct FCandidate
     double Along;
     double Priority;
 };
+
+FWeights Blend(const FWeights& A, const FWeights& B, float Alpha)
+{
+    TArray<TPair<int32, float>, TInlineAllocator<8>> Parts;
+    auto Append = [&](const FWeights& W, float Scale) {
+        for (int32 I = 0; I < 4; ++I)
+        {
+            const float Value = W.Values[I] * Scale;
+            if (Value <= 0.f) continue;
+            if (auto* Entry = Parts.FindByPredicate([&](const auto& Pair) { return Pair.Key == W.Joints[I]; }))
+                Entry->Value += Value;
+            else Parts.Emplace(W.Joints[I], Value);
+        }
+    };
+    Append(A, 1.f - Alpha);
+    Append(B, Alpha);
+    Parts.Sort([](const auto& L, const auto& R) { return L.Value == R.Value ? L.Key < R.Key : L.Value > R.Value; });
+    const int32 Count = FMath::Min(4, Parts.Num());
+    float Total = 0.f;
+    for (int32 I = 0; I < Count; ++I) Total += Parts[I].Value;
+    FWeights Out;
+    for (int32 I = 0; I < Count; ++I)
+    {
+        Out.Joints[I] = Parts[I].Key;
+        Out.Values[I] = Parts[I].Value / Total;
+    }
+    return Out;
+}
 }
 
 FWeights FTree::Weigh(int32 Index, const FVector3d& Point) const
 {
     const FPart& Part = Parts[Index];
-    if (Part.Bones.IsEmpty()) return {Part.Anchor, Part.Anchor, 1};
-    if (Part.bCard) return {Part.Bones[0], Part.Bones[0], 1};
-
+    if (Part.Bones.IsEmpty()) return Part.Fork;
     const double Along = FVector3d::DotProduct(Point - Part.Foot, Part.Axis);
-    int32 Previous = Part.Anchor;
-    double Start = 0;
+    const auto Project = [&](int32 Bone) { return FVector3d::DotProduct(Bones[Bone].Pivot - Part.Foot, Part.Axis); };
+    int32 Previous = Part.Bones[0];
+    double Start = Project(Previous);
+    const double ForkEnd = Part.Bones.Num() > 1 ? Project(Part.Bones[1]) : Part.Length;
+    FWeights Span;
     for (const int32 Bone : Part.Bones)
     {
-        const double End = FVector3d::DotProduct(Bones[Bone].Pivot - Part.Foot, Part.Axis);
+        const double End = Project(Bone);
         if (Along < End && End > Start)
-            return {Previous, Bone, float(FMath::Clamp((End - Along) / (End - Start), 0., 1.))};
+        {
+            const float T = float(FMath::Clamp((Along - Start) / (End - Start), 0., 1.));
+            Span = {{Previous, Bone}, {1.f - T, T}};
+            break;
+        }
         Previous = Bone;
         Start = End;
+        Span = {{Previous}};
     }
-    return {Previous, Previous, 1};
+    // At a fork the new branch starts in the same skinning pose as the wood it touches.
+    if (ForkEnd > 0. && Along < ForkEnd)
+        return Blend(Part.Fork, Span, float(FMath::Clamp(Along / ForkEnd, 0., 1.)));
+    return Span;
 }
 
 bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangles, int32 Budget, FTree& Out)
@@ -257,6 +294,7 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
         if (Part.Axis.IsNearlyZero()) Part.Axis = FVector3d::UpVector;
         for (int32 C : Piece.Corners)
             Piece.Length = FMath::Max(Piece.Length, FVector3d::DotProduct(Corners[C].Position - Part.Foot, Part.Axis));
+        Part.Length = Piece.Length;
         Piece.HangingArea = Piece.Area;
         Attached[P] = true;
     }
@@ -270,8 +308,9 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
     TArray<FCandidate> Candidates;
     for (int32 P : Order)
     {
+        if (Out.Parts[P].bCard) continue;
         const FPiece& Piece = Pieces[P];
-        const int32 Count = Out.Parts[P].bCard ? 1 : FMath::Clamp(FMath::CeilToInt(Piece.Length / Step), 1, Budget);
+        const int32 Count = FMath::Clamp(FMath::CeilToInt(Piece.Length / Step), 1, Budget);
         for (int32 K = P == Trunk ? 1 : 0; K < Count; ++K)
             Candidates.Add({P, K * Step, P == Trunk ? TNumericLimits<double>::Max() : Piece.HangingArea / (K + 1)});
     }
@@ -289,19 +328,22 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
         {
             FPart& Part = Out.Parts[P];
             Part.Bones.Reset();
-            if (Part.Parent != INDEX_NONE)
-            {
-                const FWeights Parent = Out.Weigh(Part.Parent, Part.Foot);
-                Part.Anchor = Parent.FirstWeight >= .5f ? Parent.First : Parent.Second;
-            }
-            int32 Parent = Part.Anchor;
+            Part.Fork = Part.Parent != INDEX_NONE ? Out.Weigh(Part.Parent, Part.Foot) : FWeights();
+            int32 Parent = 0;
+            float Dominance = 0.f;
+            for (int32 J = 0; J < 4; ++J)
+                if (Part.Fork.Values[J] > Dominance)
+                {
+                    Parent = Part.Fork.Joints[J];
+                    Dominance = Part.Fork.Values[J];
+                }
             Segments[P].Sort();
             for (double Along : Segments[P])
             {
                 if (Out.Bones.Num() == Budget) break;
                 const FVector3d Pivot = Part.Foot + Part.Axis * Along;
                 if (FVector3d::DistSquared(Pivot, Out.Bones[Parent].Pivot) < 1.) continue;
-                const EWindGroup Group = P == Trunk ? EWindGroup::Trunk : Part.bCard || Pieces[P].Depth > 1 ? EWindGroup::Twig : EWindGroup::Limb;
+                const EWindGroup Group = P == Trunk ? EWindGroup::Trunk : Pieces[P].Depth > 1 ? EWindGroup::Twig : EWindGroup::Limb;
                 Parent = Out.Bones.Add({Pivot, Part.Axis, Parent, Group});
                 Part.Bones.Add(Parent);
             }

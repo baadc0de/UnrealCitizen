@@ -37,14 +37,22 @@ bool FSCTreeSkeletonTest::RunTest(const FString&)
         const FPart& Part = Tree.Parts[Card];
         TestEqual(TEXT("card takes the limb it touches"), Part.Parent, Card < 6 ? 2 : 1);
         TestEqual(TEXT("the atlas foot is at the base"), Part.Foot.Y, 1.);
-        TestEqual(TEXT("the card keeps one bone from foot to tip"), Tree.Weigh(Card, Part.Foot).First,
-            Tree.Weigh(Card, Part.Foot + FVector3d(0, 15, 14)).First);
+        const FWeights Foot = Tree.Weigh(Card, Part.Foot);
+        const FWeights Tip = Tree.Weigh(Card, Part.Foot + FVector3d(0, 15, 14));
+        const FWeights Branch = Tree.Weigh(Part.Parent, Part.Foot);
+        for (int32 I = 0; I < 4; ++I)
+        {
+            TestEqual(TEXT("card takes the attachment joint"), Foot.Joints[I], Branch.Joints[I]);
+            TestEqual(TEXT("card takes the attachment weight"), Foot.Values[I], Branch.Values[I]);
+            TestEqual(TEXT("card holds the same joint at its tip"), Tip.Joints[I], Foot.Joints[I]);
+            TestEqual(TEXT("card holds the same weight at its tip"), Tip.Values[I], Foot.Values[I]);
+        }
     }
     for (int32 I = 1; I < Tree.Bones.Num(); ++I)
         TestTrue(TEXT("parents precede children"), Tree.Bones[I].Parent >= 0 && Tree.Bones[I].Parent < I);
     FTree Small;
-    TestTrue(TEXT("the tree also builds under a smaller budget"), Build(Corners, Triangles, 8, Small));
-    TestEqual(TEXT("eligible pivots fill the budget"), Small.Bones.Num(), 8);
+    TestTrue(TEXT("the tree also builds under a smaller budget"), Build(Corners, Triangles, 4, Small));
+    TestEqual(TEXT("eligible pivots fill the budget"), Small.Bones.Num(), 4);
     return true;
 }
 #endif

@@ -4,18 +4,18 @@
 #include "SCMeshImporter.h"
 #include "SCPackageReader.h"
 #include "SCTreeSkeleton.h"
+#include "SCTreeWindFit.h"
 #include "SCVehicle.h"
 
 #include "Animation/Skeleton.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimSequenceTransformProviderBuilder.h"
 #include "AssetCompilingManager.h"
 #include "BoneWeights.h"
 #include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Containers/Ticker.h"
 #include "DynamicRHI.h"
-#include "DynamicWindData.h"
-#include "DynamicWindImportData.h"
-#include "DynamicWindSubsystem.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
@@ -45,8 +45,9 @@ struct FProof
     TWeakObjectPtr<AActor> Actor;
     TWeakObjectPtr<UInstancedStaticMeshComponent> Still;
     TWeakObjectPtr<UInstancedSkinnedMeshComponent> Moving;
+    TWeakObjectPtr<UAnimSequenceTransformProviderDataInstance> WindClips;
+    int32 Track = INDEX_NONE;
     FVector Direction = FVector::ForwardVector;
-    float Response = 1.f;
     FString Folder;
 };
 FProof Proof;
@@ -108,9 +109,9 @@ USkeletalMesh* BuildTree(UPackage& Package, FSCDerivedMesh& Derived, const SCTre
     auto Weights = Attr.GetVertexSkinWeights();
     for (const FVertexID V : Description.Vertices().GetElementIDs())
     {
-        TArray<UE::AnimationCore::FBoneWeight, TInlineAllocator<2>> Influences;
+        TArray<UE::AnimationCore::FBoneWeight, TInlineAllocator<4>> Influences;
         if (const auto* W = Derived.SkinWeights.Find(V))
-            for (int32 I = 0; I < 2; ++I)
+            for (int32 I = 0; I < 4; ++I)
                 if (W->Weights[I] > 0) Influences.Emplace(FBoneIndexType(W->Joints[I]), W->Weights[I]);
         if (Influences.IsEmpty()) Influences.Emplace(FBoneIndexType(0), 1.f);
         Weights.Set(V, UE::AnimationCore::FBoneWeights::Create(Influences));
@@ -143,7 +144,7 @@ USkeletalMesh* BuildTree(UPackage& Package, FSCDerivedMesh& Derived, const SCTre
     Mesh->AddLODInfo();
     auto& LOD = *Mesh->GetLODInfo(0);
     LOD.bAllowCPUAccess = true;
-    LOD.BuildSettings.BoneInfluenceLimit = 2;
+    LOD.BuildSettings.BoneInfluenceLimit = 4;
     LOD.BuildSettings.bOptimizeForInstancing = true;
     LOD.BuildSettings.bUseFullPrecisionUVs = true;
     LOD.BuildSettings.bRecomputeNormals = false;
@@ -169,52 +170,27 @@ USkeletalMesh* BuildTree(UPackage& Package, FSCDerivedMesh& Derived, const SCTre
         return nullptr;
     }
 
-    FDynamicWindSkeletalImportData Input;
-    Input.SimulationGroups.SetNum(3);
-    Input.SimulationGroups[0].bIsTrunkGroup = true;
-    for (auto& Group : Input.SimulationGroups) Group.Influence = 1.f;
-    for (int32 I = 0; I < Tree.Bones.Num(); ++I)
-    {
-        auto& Joint = Input.Joints.AddDefaulted_GetRef();
-        Joint.JointName = Reference.GetBoneName(I);
-        Joint.SimulationGroupIndex = int32(Tree.Bones[I].Group);
-    }
-    auto* Wind = DynamicWind::ImportSkeletalData(*Mesh, Input);
-    if (!Wind || !Wind->bIsEnabled)
-    {
-        Error = TEXT("DynamicWind did not create enabled skeletal data");
-        return nullptr;
-    }
-    FSkinnedAssetCompilingManager::Get().FinishCompilation(TArray<USkinnedAsset*>{Mesh});
-    // The provider skips assets whose wind data is still baking, independently of mesh compilation.
-    Wind->RegenerateMeshBoneDataIfNeeded();
-    FAssetCompilingManager::Get().FinishAllCompilation();
-    if (Wind->IsCompiling() || Wind->MeshBoneData.Num() != Tree.Bones.Num())
-    {
-        Error = FString::Printf(TEXT("DynamicWind baked %d of %d bones"), Wind->MeshBoneData.Num(), Tree.Bones.Num());
-        return nullptr;
-    }
     return Mesh;
 }
 
 bool Wind(UWorld& World, float Speed)
 {
-    auto* System = World.GetSubsystem<UDynamicWindSubsystem>();
     auto* MPC = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/SCBridge/Materials/MPC_SCWind.MPC_SCWind"));
-    if (!System || !MPC) return false;
+    if (!MPC) return false;
     auto* Values = World.GetParameterCollectionInstance(MPC);
     FLinearColor Vector;
     if (!Values->GetVectorParameterValue(TEXT("Wind"), Vector)) return false;
     Proof.Direction = FVector(Vector.R, Vector.G, Vector.B).GetSafeNormal();
     Vector.A = Speed;
     if (!Values->SetVectorParameterValue(TEXT("Wind"), Vector)) return false;
-    FDynamicWindParameters Parameters;
-    Parameters.WindDirection = Proof.Direction;
-    Parameters.WindSpeed = Speed;
-    Parameters.WindAmplitude = Speed > 0.f ? Proof.Response : 0.f;
-    System->UpdateWindParameters(Parameters);
-    UE_LOGF(LogTemp, Display, "TREEWIND speed=%.1f x=%.5f y=%.5f z=%.5f response=%.2f", Speed,
-        Proof.Direction.X, Proof.Direction.Y, Proof.Direction.Z, Parameters.WindAmplitude);
+    if (auto* Clips = Proof.WindClips.Get())
+    {
+        FAnimSequenceTrackAutoPlayData Playback;
+        Playback.SequenceIndex = Speed == 6.f ? 1 : Speed == 10.f ? 2 : 0;
+        Playback.LoopMode = EAnimSequenceTrackLoopMode::Clamp;
+        if (!Clips->SetAutoPlayData(Proof.Track, 0, Playback)) return false;
+    }
+    UE_LOGF(LogTemp, Display, "TREEWIND speed=%.1f x=%.5f y=%.5f z=%.5f", Speed, Proof.Direction.X, Proof.Direction.Y, Proof.Direction.Z);
     return true;
 }
 
@@ -263,7 +239,14 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     });
     if (!Original || !Wind(World, 0.f))
     {
-        Error = TEXT("could not find the static tree or start DynamicWind");
+        Error = TEXT("could not find the static tree or its wind collection");
+        return false;
+    }
+
+    SCTreeWindFit::FFit Fit;
+    if (!SCTreeWindFit::Measure(Derived, Tree, **Original, Proof.Direction, Fit))
+    {
+        Error = TEXT("could not measure the material wind at two independent heights");
         return false;
     }
 
@@ -289,7 +272,29 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     Actor->AddInstanceComponent(Moving);
     Still->SetStaticMesh((*Original)->GetStaticMesh());
     Moving->SetSkinnedAssetAndUpdate(Skinned);
-    Moving->SetTransformProvider(NewObject<UDynamicWindData>(Actor));
+    auto* Builder = UAnimSequenceTransformProviderBuilder::MakeBuilder(Skinned);
+    for (int32 Index = INDEX_NONE; Index < 2; ++Index)
+    {
+        FAnimSequenceTransformProviderSequence Clip;
+        Clip.Sequence = SCTreeWindFit::Sequence(*Skinned, *Moving, Fit, Index);
+        Builder->AddSequence(Clip);
+    }
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    TArray<FText> ClipErrors;
+    auto* WindClips = Builder->Build(Moving, ClipErrors);
+    if (!WindClips)
+    {
+        Error = ClipErrors.IsEmpty() ? TEXT("could not build the shared wind track") : ClipErrors[0].ToString();
+        return false;
+    }
+    Proof.Track = WindClips->AllocateTrack();
+    Proof.WindClips = WindClips;
+    Moving->SetTransformProvider(WindClips);
+    if (!Wind(World, 0.f))
+    {
+        Error = TEXT("could not start the shared wind track");
+        return false;
+    }
     Still->SetEvaluateWorldPositionOffset(false);
     Moving->SetEvaluateWorldPositionOffset(false);
     Still->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -301,7 +306,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
         Moving->SetMaterial(Slot, Material);
     }
     Still->AddInstance(FTransform(Proof.Direction * -700.));
-    Moving->AddInstance(FTransform(Proof.Direction * 700.), 0);
+    Moving->AddInstance(FTransform(Proof.Direction * 700.), Proof.Track);
     Still->RegisterComponent();
     Moving->RegisterComponent();
     // Keep the material instances' imported textures alive, and hide the source placement.
@@ -331,11 +336,8 @@ void Start(const TArray<FString>& Args, UWorld* World)
 void Speed(const TArray<FString>& Args, UWorld* World)
 {
     float MetersPerSecond = 0.f;
-    float Response = Proof.Response;
-    if (!World || Args.IsEmpty() || Args.Num() > 2 || !LexTryParseString(MetersPerSecond, *Args[0]) ||
-        (Args.Num() == 2 && !LexTryParseString(Response, *Args[1])) || !FMath::IsFinite(MetersPerSecond) ||
-        !FMath::IsFinite(Response) || MetersPerSecond < 0.f || Response < 0.f) return;
-    Proof.Response = Response;
+    if (!World || Args.Num() != 1 || !LexTryParseString(MetersPerSecond, *Args[0]) ||
+        (MetersPerSecond != 0.f && MetersPerSecond != 6.f && MetersPerSecond != 10.f)) return;
     Wind(*World, MetersPerSecond);
 }
 
@@ -367,7 +369,7 @@ void Benchmark(const TArray<FString>& Args, UWorld* World)
         {
             const FTransform At(FVector((X - 9.5) * 1200., (Y - 9.5) * 1200., 0.));
             if (bStatic) Proof.Still->AddInstance(At);
-            else Proof.Moving->AddInstance(At, 0);
+            else Proof.Moving->AddInstance(At, Proof.Track);
         }
     FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Mode, Warm = 0, Samples = TArray<double>()](float) mutable {
         if (++Warm <= 160) return true;
@@ -382,7 +384,7 @@ void Benchmark(const TArray<FString>& Args, UWorld* World)
 }
 
 FAutoConsoleCommandWithWorldAndArgs LoadCommand(TEXT("sc.TreeProof.Load"), TEXT("Load the single-tree wind witness."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Start));
-FAutoConsoleCommandWithWorldAndArgs SpeedCommand(TEXT("sc.TreeProof.Speed"), TEXT("Set wind speed in m/s and an optional skeletal response multiplier."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Speed));
+FAutoConsoleCommandWithWorldAndArgs SpeedCommand(TEXT("sc.TreeProof.Speed"), TEXT("Play the material-derived motion at 0, 6 or 10 m/s."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Speed));
 FAutoConsoleCommandWithWorldAndArgs FramesCommand(TEXT("sc.TreeProof.Frames"), TEXT("Capture eight frames at half-second intervals."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Frames));
 FAutoConsoleCommandWithWorldAndArgs BenchmarkCommand(TEXT("sc.TreeProof.Benchmark"), TEXT("Measure 400 copies in the requested wind mode."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Benchmark));
 }

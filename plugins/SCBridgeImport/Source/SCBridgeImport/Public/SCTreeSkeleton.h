@@ -28,20 +28,21 @@ struct FBone
     EWindGroup Group;
 };
 
+struct FWeights
+{
+    int32 Joints[4] = {0, 0, 0, 0};
+    float Values[4] = {1, 0, 0, 0};
+};
+
 struct FPart
 {
     FVector3d Foot = FVector3d::ZeroVector;
     FVector3d Axis = FVector3d::UpVector;
     TArray<int32> Bones;
     int32 Parent = INDEX_NONE;
-    int32 Anchor = 0;
+    double Length = 0;
+    FWeights Fork;
     bool bCard = false;
-};
-
-struct FWeights
-{
-    int32 First, Second;
-    float FirstWeight;
 };
 
 struct SCBRIDGEIMPORT_API FTree
