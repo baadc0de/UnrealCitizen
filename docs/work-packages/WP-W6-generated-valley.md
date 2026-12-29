@@ -77,12 +77,15 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
   A present side gives 0 beyond its bound. Inside the bound, an impact of 0 gives 1 and a positive impact raises
   the smoothstep from that bound to the middle to the given power. Slope uses 0 on both sides. For `soil_mm`,
   species use null `high_ppm` and rocks use null `low_ppm`. Rocks have only soil, rock and slope limits.
-- Use the mesh's authored collision shapes at any height. Represent a capsule or cylinder as an open 8-sided prism
-  and keep triangles as authored, with (b−a)×(c−a) outward. When a rock has no shape, use a convex hull of its
-  visible LOD 0 with at most 64 triangles. For a plant without a shape, measure the basal closed section while it
-  continues up the stem. For cards, use the closest-height non-cover variant of the same species with authored
-  contact, scaled to the card mesh height. A stem of at least 20 mm radius gets an open 8-sided prism up to the
-  end of the stem. Empty points and triangles mean the mesh does not block. List each generated shape in
+- Use the mesh's authored collision shapes at any height. Represent a capsule or cylinder as an open 8-sided
+  prism. The capsule's axial half-extent is its segment half-height plus its radius. Keep authored triangles
+  with (b−a)×(c−a) outward.
+- Generate contact only for non-cover variants. For a rock without a shape, use a convex hull of visible LOD 0
+  with at most 64 triangles. For a plant without a shape, measure the basal closed section up the stem. For
+  cards, scale the closest-height non-cover variant's authored stem contact within the same species to the
+  card mesh height. Generate an open 8-sided prism for a stem of at least 20 mm radius if its top at the
+  largest variant scale reaches the standing walker's leg gap. Below that gap, leave contact empty and set
+  `stem_mm` to 0. Empty points and triangles mean the mesh does not block. List each generated shape in
   `missing` with field `collision`. Turns about X, Y, Z are −(game y, x, z), limits swapped.
 - **Selection:** species with vitality ≥ 0.4 at the key's climate, rock size 0, level ground; no `eHarvestable`
   variants; rocks whose rock limit starts at 0.5 or less. Expected: 6 species, 75 plant and 11 rock meshes.

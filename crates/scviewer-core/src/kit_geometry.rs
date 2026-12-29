@@ -9,7 +9,7 @@ use collision::{Face, MIN_STEM_MM, Stem, measure_stem, prism_faces, rock_hull, s
 pub(super) enum Contact {
     Authored,
     Estimated,
-    Thin,
+    Omitted,
     Unknown,
 }
 use crate::sim_pack::geometry::{mesh as physics_mesh, shape};
@@ -18,12 +18,19 @@ use glam::{DMat4, DVec3};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy)]
+pub(super) struct ProxyLimits {
+    pub scale_ppm: i32,
+    pub leg_gap_um: u32,
+}
+
 pub(super) fn read(
     id: &str,
     path: &str,
     kind: &'static str,
     bytes: &[u8],
     sidecar: &Value,
+    proxy: Option<ProxyLimits>,
 ) -> Result<(Mesh, Contact)> {
     let gltf = gltf::Gltf::from_slice_without_validation(bytes)?;
     let blob = gltf.blob.as_deref().context("mesh GLB has no BIN chunk")?;
@@ -179,33 +186,34 @@ pub(super) fn read(
         points_mm,
         triangles,
     };
-    let contact = if !mesh.triangles.is_empty() {
-        Contact::Authored
-    } else if kind == "rock" {
-        let faces = rock_hull(&render)?;
-        mesh.stem_mm = (faces
-            .iter()
-            .flatten()
-            .map(|p| p.x.hypot(p.y))
-            .fold(0., f64::max)
-            * 1000.)
-            .round() as i32;
-        append_contact(&mut mesh, &faces);
-        Contact::Estimated
-    } else {
-        infer_plant_contact(&mut mesh, &render)
+    let contact = match (mesh.triangles.is_empty(), proxy) {
+        (false, _) => Contact::Authored,
+        (true, None) => Contact::Omitted,
+        (true, Some(_)) if kind == "rock" => {
+            let faces = rock_hull(&render)?;
+            mesh.stem_mm = (faces
+                .iter()
+                .flatten()
+                .map(|p| p.x.hypot(p.y))
+                .fold(0., f64::max)
+                * 1000.)
+                .round() as i32;
+            append_contact(&mut mesh, &faces);
+            Contact::Estimated
+        }
+        (true, Some(limits)) => infer_plant_contact(&mut mesh, &render, limits),
     };
     Ok((mesh, contact))
 }
 
-pub(super) fn infer_plant_contact(mesh: &mut Mesh, faces: &[Face]) -> Contact {
+pub(super) fn infer_plant_contact(mesh: &mut Mesh, faces: &[Face], limits: ProxyLimits) -> Contact {
     let Some(stem) = measure_stem(faces, mesh.min_mm[2], mesh.max_mm[2]) else {
         return Contact::Unknown;
     };
-    if install_stem(mesh, stem) {
+    if install_stem(mesh, stem, limits) {
         Contact::Estimated
     } else {
-        Contact::Thin
+        Contact::Omitted
     }
 }
 
@@ -229,7 +237,12 @@ pub(super) fn peer_stem(mesh: &Mesh, peer: &Mesh) -> Option<Stem> {
     })
 }
 
-pub(super) fn install_stem(mesh: &mut Mesh, stem: Stem) -> bool {
+pub(super) fn install_stem(mesh: &mut Mesh, stem: Stem, limits: ProxyLimits) -> bool {
+    // Compare the scaled top and leg gap without rounding the top to millimetres.
+    if i64::from(stem.top_mm) * i64::from(limits.scale_ppm) < i64::from(limits.leg_gap_um) * 1000 {
+        mesh.stem_mm = 0;
+        return false;
+    }
     mesh.stem_mm = stem.radius_mm;
     if stem.radius_mm < MIN_STEM_MM || stem.bottom_mm >= stem.top_mm {
         return false;
@@ -284,5 +297,10 @@ fn prism(s: &Value) -> Result<Vec<[DVec3; 3]>> {
         radius > 0. && half_height >= 0.,
         "invalid cylinder dimensions"
     );
-    Ok(prism_faces(c, axis, radius, half_height))
+    let extent = if s["kind"] == "capsule" {
+        half_height + radius
+    } else {
+        half_height
+    };
+    Ok(prism_faces(c, axis, radius, extent))
 }

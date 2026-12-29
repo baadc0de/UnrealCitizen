@@ -192,6 +192,23 @@ impl Limit {
 }
 
 impl Kit {
+    /// Mesh contact is shared by its variants, so cover use rules out a proxy.
+    pub(crate) fn proxy_scale_ppm(&self, mesh: usize) -> Option<i32> {
+        let variants = self
+            .species
+            .iter()
+            .flat_map(|s| &s.variants)
+            .chain(self.rocks.iter().flat_map(|r| &r.variants));
+        let mut largest = None;
+        for variant in variants.filter(|v| v.mesh == mesh) {
+            if variant.cover {
+                return None;
+            }
+            largest = largest.max(Some(variant.scale_ppm[1]));
+        }
+        largest
+    }
+
     /// Non-cover variants of the same species can describe the stem of a card mesh.
     pub(crate) fn stem_peers(&self, mesh: usize) -> impl Iterator<Item = usize> + '_ {
         self.species

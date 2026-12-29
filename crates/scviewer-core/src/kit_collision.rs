@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn plant_stem_blocks_but_grass_card_does_not() {
-        use super::super::{Contact, infer_plant_contact};
+        use super::super::{Contact, ProxyLimits, infer_plant_contact};
         use crate::kit_export::Mesh;
 
         let plant = |height| Mesh {
@@ -279,14 +279,20 @@ mod tests {
             triangles: Vec::new(),
         };
         let visible = prism_faces(DVec3::Z * 0.5, DVec3::Z, 0.08, 0.5);
+        let actor: uc_pack::actor::Actor =
+            serde_json::from_str(include_str!("../../uc-pack/fixtures/actor.json")).unwrap();
+        let limits = ProxyLimits {
+            scale_ppm: 1_000_000,
+            leg_gap_um: actor.stances[uc_pack::actor::STAND].leg_gap_um().unwrap(),
+        };
         let mut tree = plant(1000);
-        assert!(infer_plant_contact(&mut tree, &visible) == Contact::Estimated);
+        assert!(infer_plant_contact(&mut tree, &visible, limits) == Contact::Estimated);
         assert!(tree.stem_mm >= MIN_STEM_MM);
         assert_eq!(tree.points_mm.iter().map(|p| p[2]).max(), Some(1000));
         assert_eq!(tree.triangles.len(), 16);
         let grass = [[DVec3::ZERO, DVec3::X * 0.08, DVec3::Z * 0.3]];
         let mut grass_mesh = plant(300);
-        assert!(infer_plant_contact(&mut grass_mesh, &grass) == Contact::Unknown);
+        assert!(infer_plant_contact(&mut grass_mesh, &grass, limits) == Contact::Unknown);
         assert!(grass_mesh.triangles.is_empty());
     }
 

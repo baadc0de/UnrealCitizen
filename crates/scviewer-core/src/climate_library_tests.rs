@@ -2,6 +2,12 @@
 use super::*;
 use serde_json::json;
 
+fn standing() -> Result<uc_pack::actor::Stance> {
+    let actor: uc_pack::actor::Actor =
+        serde_json::from_str(include_str!("../../uc-pack/fixtures/actor.json"))?;
+    Ok(actor.stances[uc_pack::actor::STAND].clone())
+}
+
 #[test]
 fn null_limit_sides_do_not_gate_or_fall_off() {
     let soil = Limit::new([0., 2.], MM, Some(0.), None);
@@ -12,8 +18,7 @@ fn null_limit_sides_do_not_gate_or_fall_off() {
     assert_eq!(rock.factor(2001), 0.);
 }
 
-#[test]
-fn kit_from_library() -> Result<()> {
+fn synthetic_kit(with_peers: bool) -> Result<(Key, Kit)> {
     let key: Key = serde_json::from_value(json!({
         "seed": 2, "body": "sample.socpak", "geology": 0, "soil": 0, "region": 0,
         "height_mm": 5000, "temperature_mc": 10000, "rain_mm": 100,
@@ -37,6 +42,14 @@ fn kit_from_library() -> Result<()> {
     let mut harvestable = plant.clone();
     harvestable["geomPath"] = json!("objects/rejected.cgf");
     harvestable["ePromotionType"] = json!("eHarvestable");
+    let mut sub_assets = vec![plant.clone(), harvestable];
+    if with_peers {
+        for mesh in ["objects/low.cgf", "objects/tall.cgf"] {
+            let mut peer = plant.clone();
+            peer["geomPath"] = json!(mesh);
+            sub_assets.push(peer);
+        }
+    }
     let species = json!({
         "minElevation": 0, "maxElevation": 10, "elevationCurveImpact": 1, "elevationHighCurveImpact": 1,
         "minTemperature": 0, "maxTemperature": 20, "temperatureCurveImpact": 1,
@@ -49,7 +62,7 @@ fn kit_from_library() -> Result<()> {
         "historicGrowthFactorsSize0": [0, 0.1, 0.2], "historicGrowthFactorsSize1": [0.3, 0.4, 0.5],
         "historicGrowthModeA": "eDependency",
         "historicGrowthModeB": "eExclude", "historicGrowthModeC": "eMidGrey",
-        "growthStageBuckets": [{"shadeDensity": 0.3}], "subAssets": [plant, harvestable]
+        "growthStageBuckets": [{"shadeDensity": 0.3}], "subAssets": sub_assets
     });
     let mut masked = species.clone();
     masked["seedExclusionMask"] = json!(1);
@@ -64,6 +77,7 @@ fn kit_from_library() -> Result<()> {
     ] {
         rock[field] = value;
     }
+    rock["bGroundCover"] = json!(with_peers);
     let geology = json!({"scatteredAssets": ["r"], "sizeProbabilities": [0, 0.1, 0.2, 0.3],
         "geologyTextureSetGUID": "gt"});
     let layer = json!({"groundLayers": [{"textureName": "demo_diff.tif", "bIsBedrock": false}]});
@@ -82,13 +96,19 @@ fn kit_from_library() -> Result<()> {
         value["GUID"] = json!(guid);
         library.insert(&path, value)?;
     }
-    let mut kit = library.select(key.clone(), "synthetic", &body)?;
+    let kit = library.select(key.clone(), "synthetic", &body)?;
+    Ok((key, kit))
+}
+
+#[test]
+fn kit_from_library() -> Result<()> {
+    let (key, mut kit) = synthetic_kit(false)?;
     let scene = serde_json::to_vec(&json!({"interiors": [{"placements": [
         {"cgf_path": "Data/Objects/Example.cgf", "mesh_asset": "Data/Objects/example.glb", "material_sidecar": "tree.materials.json"},
         {"cgf_path": "Data/Objects/a.cgf", "mesh_asset": "Data/Objects/a.glb", "material_sidecar": "rock.materials.json"}
     ]}]}))?;
-    let tree = synthetic_glb(true)?;
-    let rock = synthetic_glb(false)?;
+    let tree = synthetic_glb(true, 3.)?;
+    let rock = synthetic_glb(false, 3.)?;
     crate::kit_export::complete_meshes(
         &mut kit,
         &BTreeMap::from([
@@ -104,6 +124,7 @@ fn kit_from_library() -> Result<()> {
                 br#"{"submaterials":[{"surface_type":"stone"}]}"#.as_slice(),
             ),
         ]),
+        &standing()?,
     )?;
     let result: Value = serde_json::from_slice(&serde_json::to_vec(&kit)?)?;
     assert_eq!(result["version"], 1);
@@ -151,6 +172,8 @@ fn kit_from_library() -> Result<()> {
     assert_eq!(mesh["stem_mm"], 500);
     assert_eq!(mesh["crown_mm"], 1000);
     let points: Vec<[i32; 3]> = serde_json::from_value(mesh["points_mm"].clone())?;
+    assert_eq!(points.iter().map(|p| p[2]).min(), Some(-500));
+    assert_eq!(points.iter().map(|p| p[2]).max(), Some(2500));
     let faces: Vec<[usize; 3]> = serde_json::from_value(mesh["triangles"].clone())?;
     assert_eq!((points.len(), faces.len()), (16, 16));
     for face in faces {
@@ -178,7 +201,48 @@ fn kit_from_library() -> Result<()> {
     Ok(())
 }
 
-fn synthetic_glb(collider: bool) -> Result<Vec<u8>> {
+#[test]
+fn a_tall_card_borrows_a_stem_but_a_low_card_and_cover_do_not() -> Result<()> {
+    let (_, mut kit) = synthetic_kit(true)?;
+    let scene = serde_json::to_vec(&json!({"interiors": [{"placements": [
+        {"cgf_path": "data/objects/a.cgf", "mesh_asset": "rock.glb"},
+        {"cgf_path": "data/objects/example.cgf", "mesh_asset": "tree.glb"},
+        {"cgf_path": "data/objects/low.cgf", "mesh_asset": "low.glb"},
+        {"cgf_path": "data/objects/tall.cgf", "mesh_asset": "tall.glb"}
+    ]}]}))?;
+    let tree = synthetic_glb(true, 3.)?;
+    let low = synthetic_glb(false, 0.4)?;
+    let tall = synthetic_glb(false, 0.7)?;
+    crate::kit_export::complete_meshes(
+        &mut kit,
+        &BTreeMap::from([
+            ("packages/kit/scene.json".into(), scene.as_slice()),
+            ("rock.glb".into(), tall.as_slice()),
+            ("tree.glb".into(), tree.as_slice()),
+            ("low.glb".into(), low.as_slice()),
+            ("tall.glb".into(), tall.as_slice()),
+        ]),
+        &standing()?,
+    )?;
+    let json = serde_json::to_value(&kit)?;
+    let meshes = json["meshes"].as_array().unwrap();
+    assert_eq!(meshes[3]["triangles"].as_array().unwrap().len(), 16);
+    for i in [0, 2] {
+        assert_eq!(meshes[i]["stem_mm"], 0);
+        assert_eq!(meshes[i]["triangles"], json!([]));
+    }
+    assert_eq!(
+        kit.missing
+            .iter()
+            .filter(|m| m.field == "collision")
+            .map(|m| m.source.as_str())
+            .collect::<Vec<_>>(),
+        ["data/objects/tall.cgf"]
+    );
+    Ok(())
+}
+
+fn synthetic_glb(collider: bool, height: f32) -> Result<Vec<u8>> {
     use gltf::binary::{Glb, Header};
     let mut document = json!({
         "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes":[0]}],
@@ -192,7 +256,7 @@ fn synthetic_glb(collider: bool) -> Result<Vec<u8>> {
             "kind":"capsule", "axis":[0,1,0], "center":[0,1,0], "radius":0.5, "half_height":1
         }]});
     }
-    let bin = [[0f32, 0., 0.], [1., 0., 0.], [0., 3., 0.]]
+    let bin = [[0f32, 0., 0.], [1., 0., 0.], [0., height, 0.]]
         .into_iter()
         .flatten()
         .flat_map(f32::to_le_bytes)
