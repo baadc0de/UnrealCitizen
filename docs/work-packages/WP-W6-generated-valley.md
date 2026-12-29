@@ -74,7 +74,10 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
 - `slope_align_ppm`: the record's. It is 1,000,000 when all materials of the mesh carry `CONFORM_TO_TERRAIN`: the
   client's shader bends such cover to the ground, our rigid instances lie along the slope instead.
 - `use`: `soil`, `scree`, `bedrock`; pictures are package paths; a gloss file of kind roughness counts as missing.
-  When the ground record has no authored tile period, write `tile_mm: null` and record it in `missing`.
+  When the ground record has no authored tile period, write `tile_mm: null` and record it in `missing`; G draws
+  such a layer with 4 m a tile.
+- `ground[].color` holds codes, not a colour: G is a lightness laid over the ground's colour, B the share of stones
+  that take the bedrock's colour (`docs/pu/planet-materials.md`).
 - A limit's factor is the product of its two sides. A null side is not tested at all, even outside `min..max`.
   A present side gives 0 beyond its bound. Inside the bound, an impact of 0 gives 1 and a positive impact raises
   the smoothstep from that bound to the middle to the given power. Slope uses 0 on both sides. For `soil_mm`,
@@ -169,7 +172,8 @@ Packed: `Organic` with `ORGANIC_WIND_BENDING`; `Vegetation` with `PackedVertexDa
   the Vegetation master with `AlphaTest` > 0 (the limit); coverage: alpha of slot 3, other families slot 1. `Derive` sees
   only the GLB: the job hands it the mesh's material sidecar, which names the exported texture. Decode its first mip up
   to 1,024 texels; its hash and the cutter's version join `ContentHash`. No texture: warn, do not cut.
-  `sc.Import.CutLeaves` is in the mesh key: E adds it at 0, F sets it to 1; G draws these slots opaque at 1, masked at 0.
+  `sc.Import.CutLeaves` is in the mesh key: E adds it at 0, F sets it to 1. The cutter records the slots it cut in
+  `FSCDerivedMesh::CutLeafSlots`; G draws those opaque and every other one masked.
   The default is 6 texels. Closing fills the thinnest gaps first. Weighted by the real cards, the cut covers more area
   than the mask by 46% for tall grass, 43% for grass seeds, 37% for achillea, 6% for birch, 5% for nettle, 2% for hazel,
   and about 3% for poplar.
