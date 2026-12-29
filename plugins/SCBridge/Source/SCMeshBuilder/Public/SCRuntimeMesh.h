@@ -59,6 +59,7 @@ struct SCMESHBUILDER_API FSCRuntimeMeshData
 
     TUniquePtr<FStaticMeshRenderData> Render;
     Chaos::FTriangleMeshImplicitObjectPtr Collision;
+    TArray<float> UVDensities; ///< per UV channel, cm per UV unit: which mip of a texture the streamer loads
     FSCRuntimeMeshStats Stats;
 };
 

@@ -3,13 +3,17 @@
 #include "CoreMinimal.h"
 
 #if SC_WITH_MESH_BUILDER
+#include "Components/DirectionalLightComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Containers/MpscQueue.h"
 #include "Containers/Ticker.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
-#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "PrimitiveSceneProxy.h"
 #include "RenderingThread.h"
 #include "SCRuntimeMesh.h"
@@ -19,9 +23,13 @@ DEFINE_LOG_CATEGORY_STATIC(LogSCRuntimeMesh, Log, All);
 
 namespace
 {
+const FName TestTag(TEXT("SCRuntimeMeshTest"));
 constexpr int32 TileQuads = 64;
 constexpr float QuadCm = 100.0f;
 constexpr float TileCm = TileQuads * QuadCm;
+constexpr double AboveTheLevel = 100000.0; // cm: clear of whatever the level has at its origin
+// Has the usage flag "Nanite" (a cooked material without it is not drawn as Nanite) and a colour.
+const TCHAR* const TintedMaterial = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
 
 // Relief in cm over world position: hills with finer bumps on them.
 float Height(float X, float Y)
@@ -191,6 +199,7 @@ private:
         if (!Actor.IsValid())
         {
             Actor = World->SpawnActor<AActor>();
+            Actor->Tags.Add(TestTag);
             auto* Root = NewObject<USceneComponent>(Actor.Get());
             Actor->SetRootComponent(Root);
             Root->RegisterComponent();
@@ -201,7 +210,7 @@ private:
             });
         };
         TArray<UMaterialInterface*> Materials;
-        Materials.Init(Material.Get(), Jobs[Built.Job].Materials);
+        for (int32 I = 0; I < Jobs[Built.Job].Materials; ++I) Materials.Add(SectionMaterial(I));
         Mark(-1);
         UStaticMesh* Mesh = SCRuntimeMesh::Install(*Built.Data, Actor.Get(), Materials);
         Mark(1);
@@ -236,6 +245,18 @@ private:
         TotalBytes += Bytes;
     }
 
+    // One per section, shared by the test's meshes: a tint each, where the material has a colour to set.
+    UMaterialInterface* SectionMaterial(int32 Section)
+    {
+        while (Material && Tinted.Num() <= Section)
+        {
+            auto* Instance = UMaterialInstanceDynamic::Create(Material.Get(), GetTransientPackage());
+            Instance->SetVectorParameterValue(TEXT("Color"), FLinearColor::MakeFromHSV8(uint8(Tinted.Num() * 43 + 24), 130, 150));
+            Tinted.Emplace(Instance);
+        }
+        return Material ? Tinted[Section].Get() : nullptr;
+    }
+
     void Report()
     {
         int32 NaniteProxies = 0, Proxies = 0, Hits = 0;
@@ -265,6 +286,7 @@ private:
     TWeakObjectPtr<UWorld> World;
     FString Title;
     TStrongObjectPtr<UMaterialInterface> Material;
+    TArray<TStrongObjectPtr<UMaterialInterface>> Tinted;
     double BudgetMs;
     FSCRuntimeMeshOptions Options;
     TArray<FJob> Jobs;
@@ -282,13 +304,34 @@ private:
     bool bLaunched = false;
 };
 
+// A sun, a sky and its light, for a level that has none.
+void AddSun(UWorld& World)
+{
+    auto* Actor = World.SpawnActor<AActor>();
+    Actor->Tags.Add(TestTag);
+    const auto Add = [Actor](USceneComponent* Component) {
+        Component->SetMobility(EComponentMobility::Movable);
+        Actor->GetRootComponent() ? Component->SetupAttachment(Actor->GetRootComponent()) : (void)Actor->SetRootComponent(Component);
+        Component->RegisterComponent();
+    };
+    auto* Sun = NewObject<UDirectionalLightComponent>(Actor);
+    Sun->SetIntensity(8.0f);
+    Sun->SetAtmosphereSunLight(true);
+    Add(Sun);
+    Sun->SetWorldRotation(FRotator(-32.0, 65.0, 0.0));
+    Add(NewObject<USkyAtmosphereComponent>(Actor));
+    auto* Sky = NewObject<USkyLightComponent>(Actor);
+    Sky->bRealTimeCapture = true;
+    Add(Sky);
+}
+
 void RunTest(const TArray<FString>& Args, UWorld* World)
 {
     const FString Line = FString::Join(Args, TEXT(" "));
     const FString Kind = Args.IsEmpty() ? FString() : Args[0];
     int32 Count = Kind == TEXT("tiles") ? 500 : 1, Sections = 6;
     float BudgetMs = 2.0f;
-    FString MaterialPath;
+    FString MaterialPath = TintedMaterial;
     FSCRuntimeMeshOptions Options;
     FParse::Value(*Line, TEXT("count="), Count);
     FParse::Value(*Line, TEXT("sections="), Sections);
@@ -296,9 +339,23 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
     FParse::Value(*Line, TEXT("fallback="), Options.FallbackPercent);
     FParse::Value(*Line, TEXT("field_level="), Options.DistanceFieldLevel);
     FParse::Value(*Line, TEXT("material="), MaterialPath);
-    if (!World || (Kind != TEXT("tile") && Kind != TEXT("tiles") && Kind != TEXT("ring")))
+    if (!World || (Kind != TEXT("tile") && Kind != TEXT("tiles") && Kind != TEXT("ring") && Kind != TEXT("sun") && Kind != TEXT("clear")))
     {
-        UE_LOG(LogSCRuntimeMesh, Display, TEXT("sc.RuntimeMesh.Test tile|tiles|ring [count=] [sections=] [budget_ms=] [fallback=0..1] [field_level=0..2] [material=]"));
+        UE_LOG(LogSCRuntimeMesh, Display, TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [fallback=0..1] [field_level=0..2] [material=]"));
+        return;
+    }
+    if (Kind == TEXT("clear"))
+    {
+        int32 Removed = 0;
+        for (TActorIterator<AActor> It(World); It; ++It)
+            if (It->ActorHasTag(TestTag)) Removed += It->Destroy();
+        CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+        UE_LOG(LogSCRuntimeMesh, Display, TEXT("RUNTIME_MESH_CLEARED tests=%d"), Removed);
+        return;
+    }
+    if (Kind == TEXT("sun"))
+    {
+        AddSun(*World);
         return;
     }
     UMaterialInterface* Material = MaterialPath.IsEmpty() ? nullptr : LoadObject<UMaterialInterface>(nullptr, *MaterialPath);
@@ -306,7 +363,7 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
     TArray<FTest::FJob> Jobs;
     if (Kind == TEXT("ring"))
         for (int32 I = 0; I < FMath::Clamp(Count, 1, 1000); ++I)
-            Jobs.Add({[Sections] { return Ring(FMath::Clamp(Sections, 1, 64)); }, FTransform(FVector(0, I * 1200.0, 900.0)), FMath::Clamp(Sections, 1, 64)});
+            Jobs.Add({[Sections] { return Ring(FMath::Clamp(Sections, 1, 64)); }, FTransform(FVector(0, I * 1200.0, AboveTheLevel + 2500.0)), FMath::Clamp(Sections, 1, 64)});
     else
     {
         // A square patch around the origin.
@@ -315,14 +372,14 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
         for (int32 I = 0; I < Count; ++I)
         {
             const int32 X = I % Side - Side / 2, Y = I / Side - Side / 2;
-            Jobs.Add({[X, Y] { return TerrainTile(X, Y); }, FTransform(FVector(X * TileCm, Y * TileCm, 0)), 1});
+            Jobs.Add({[X, Y] { return TerrainTile(X, Y); }, FTransform(FVector(X * TileCm, Y * TileCm, AboveTheLevel)), 1});
         }
     }
     MakeShared<FTest>(*World, Kind, Material, BudgetMs, Options)->Start(MoveTemp(Jobs));
 }
 
 FAutoConsoleCommandWithWorldAndArgs GRuntimeMeshTest(TEXT("sc.RuntimeMesh.Test"),
-    TEXT("sc.RuntimeMesh.Test tile|tiles|ring [count=] [sections=] [budget_ms=] [fallback=0..1] [field_level=0..2] [material=]: builds Nanite meshes in the running game and logs their cost (WP-U7)."),
+    TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [fallback=0..1] [field_level=0..2] [material=]: builds Nanite meshes in the running game and logs their cost (WP-U7)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunTest));
 } // namespace
 #endif

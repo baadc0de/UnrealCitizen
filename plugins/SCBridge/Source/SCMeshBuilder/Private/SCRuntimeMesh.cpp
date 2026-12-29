@@ -62,6 +62,24 @@ void VertexRange(const TArray<uint32>& Indices, uint32 First, uint32 Triangles, 
     }
 }
 
+// cm per UV unit over the whole mesh: the root of its area in the world over its area in the channel.
+TArray<float> UVDensities(const FMeshBuildVertexData& Vertices, const TArray<uint32>& Indices)
+{
+    TArray<float> Out;
+    for (const auto& Channel : Vertices.UVs)
+    {
+        double World = 0, Flat = 0;
+        for (int32 I = 0; I < Indices.Num(); I += 3)
+        {
+            const uint32 A = Indices[I], B = Indices[I + 1], C = Indices[I + 2];
+            World += ((Vertices.Position[B] - Vertices.Position[A]) ^ (Vertices.Position[C] - Vertices.Position[A])).Size();
+            Flat += FMath::Abs((Channel[B] - Channel[A]) ^ (Channel[C] - Channel[A]));
+        }
+        Out.Add(Flat > 0 ? float(FMath::Sqrt(World / Flat)) : 0.0f);
+    }
+    return Out;
+}
+
 // The fallback mesh as the level of detail 0: what ray tracing, the cards' capture and a machine without Nanite draw.
 void FillFallback(FStaticMeshLODResources& LOD, const Nanite::IBuilderModule::FOutputMeshData& Mesh, FSCRuntimeMeshStats& Stats)
 {
@@ -172,6 +190,8 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
         Section.MaxVertexIndex = To.MaxVertexIndex;
         SectionKinds.AddDefaulted_GetRef().bTwoSided = From.bTwoSided;
     }
+
+    Result->UVDensities = UVDensities(Source.Vertices, Source.Indices);
 
     double Clock = FPlatformTime::Seconds();
     auto& Builder = FModuleManager::GetModuleChecked<Nanite::IBuilderModule>("NaniteBuilder");
@@ -284,8 +304,13 @@ UStaticMesh* SCRuntimeMesh::Install(FSCRuntimeMeshData& Data, UObject* Outer, TC
     auto* Mesh = NewObject<UStaticMesh>(Outer ? Outer : GetTransientPackage(), NAME_None, RF_Transient);
     Mesh->NeverStream = true;
     Mesh->bSupportRayTracing = true;
+    FMeshUVChannelInfo Density(0.0f); // the editor writes this into an asset; without it the texture streamer complains
+    for (int32 I = 0; I < FMath::Min(Data.UVDensities.Num(), int32(UE_ARRAY_COUNT(Density.LocalUVDensities))); ++I) Density.LocalUVDensities[I] = Data.UVDensities[I];
     for (UMaterialInterface* Material : Materials)
-        Mesh->GetStaticMaterials().Add(FStaticMaterial(Material ? Material : UMaterial::GetDefaultMaterial(MD_Surface)));
+    {
+        auto& Slot = Mesh->GetStaticMaterials().Add_GetRef(FStaticMaterial(Material ? Material : UMaterial::GetDefaultMaterial(MD_Surface)));
+        Slot.UVChannelData = Density;
+    }
     if (Data.Collision)
     {
         auto& Engine = Mesh->GetPartial<FStaticMeshEngineData>();
