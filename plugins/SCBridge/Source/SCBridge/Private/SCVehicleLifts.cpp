@@ -124,11 +124,11 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
             const TArray<int32> Stops = MoveTemp(G->InputStops);
             UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_GRANT lift=%d id=%016llx granted=%d superseded=%d holder=%llu inputs=%d"), LiftIndex,
                    (unsigned long long)Key.Id, O.bGranted, O.bSuperseded, (unsigned long long)O.Holder, Inputs.Num());
-            if (!O.IsDecided() || O.bSessionFailing || !O.bGranted)
+            if (!O.IsDecided() || !O.bGranted)
             {
-                // Another actor operates the lift, or nobody decided, or the session is failing: these inputs are dropped, and
-                // the lift follows the registrar's state.
-                Self->EndLiftControl(LiftIndex, !O.IsDecided() ? TEXT("unknown") : O.bSessionFailing ? TEXT("session failing") : O.bSuperseded ? TEXT("superseded") : TEXT("denied"));
+                // Another actor operates the lift, or nobody decided: these inputs are dropped, and the lift follows the
+                // registrar's state.
+                Self->EndLiftControl(LiftIndex, !O.IsDecided() ? TEXT("unknown") : O.bSuperseded ? TEXT("superseded") : TEXT("denied"));
                 return;
             }
             G->bHeld = true;

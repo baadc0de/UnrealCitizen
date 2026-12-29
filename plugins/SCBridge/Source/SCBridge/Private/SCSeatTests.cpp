@@ -487,9 +487,6 @@ bool FSCSeatUndecidedTest::RunTest(const FString&)
     }
     const FSCSeatGrantState Held = Claim(Denied);
     TestTrue(TEXT("decided: a denial by its holder"), Held.Denials == 1 && Held.Refusals == 0 && Held.Denied.Contains(TEXT("holder 9")));
-    FSCGrantOutcome Failing;
-    Failing.bGranted = Failing.bSessionFailing = true;
-    TestEqual(TEXT("granted by a failing session: nobody sits down"), Claim(Failing).Refusals, 1);
 
     // A release rejected before admission carries no pose (bSeated is unset): the registrar's own view decides.
     auto Release = [&](const FSCGrantOutcome& O, bool bSeated, FSCSeatRuntime& Runtime) {

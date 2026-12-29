@@ -23,6 +23,7 @@ void AUCSimOrderProbe::Tick(float DeltaSeconds)
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "../../UnrealCitizen/Private/Sim/UCSimTestAccess.h"
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -41,6 +42,7 @@ void AUCSimOrderProbe::Tick(float DeltaSeconds)
 #include "Serialization/JsonSerializer.h"
 #include "Tests/AutomationEditorCommon.h"
 
+using namespace UCSimTest; // review r10 #1: the tests' access to the ledger, the session and the lane queue
 namespace
 {
 constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
@@ -56,12 +58,21 @@ TArray<UWorld*> PieWorlds()
     return Out;
 }
 UUCSimSubsystem* SimOf(UWorld* W) { return W && W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr; }
+/** Review r9 (S1): the tests' own top level is an allowed caller of a lifecycle entry. */
+bool EntryRestart(UUCSimSubsystem* S)
+{
+    auto Entry = FUCSimTestAccess::Entry(*S);
+    return S->Restart();
+}
 void Threads(int32& Process, int32& Sim) { UCSim::CountThreads(Process, Sim); }
-/** WP-N5b: each game instance holds its toy session and its grant session (attached to the shared registrar). */
+/** WP-F9 §2.2: each game instance holds one session (bound to the process registrar; the toy content in it in these
+ *  tests), and the arbiter submits through it. */
 int32 PerClient() { return 1 + UUCGrantSubsystem::SessionsPerGameInstance(); }
 
 void StartPIE(int32 Clients)
 {
+    // WP-F9 §2.2: N1's toy content runs only under -UCSimToy and in its tests.
+    FUCSimTestAccess::SetToy(true);
     FRequestPlaySessionParams Params;
     Params.WorldType = EPlaySessionWorldType::PlayInEditor;
     Params.SessionDestination = EPlaySessionDestinationType::InProcess;
@@ -222,7 +233,7 @@ bool FUCSimPIELifetimeTest::RunTest(const FString&)
             if (!S) return;
             int32 P = 0, Sim = 0;
             Threads(P, Sim);
-            TestEqual(TEXT("one toy and one grant session"), UCSim::LiveSessions(), PerClient());
+            TestEqual(TEXT("one session per game instance"), UCSim::LiveSessions(), PerClient());
             TestEqual(TEXT("two workers per session"), Sim, *BaseSim + 2 * PerClient());
             TestFalse(TEXT("a new session each PIE"), R->Epochs.Contains(R->Epoch));
             R->Epochs.Add(R->Epoch);
@@ -289,9 +300,9 @@ bool FUCSimPIETwoClientsTest::RunTest(const FString&)
         int32 P = 0, Sim = 0;
         Threads(P, Sim);
         TestNotEqual(TEXT("separate game instances"), St->A->GetGameInstance(), St->B->GetGameInstance());
-        TestNotEqual(TEXT("separate sessions"), A->GetSession()->Handle(), B->GetSession()->Handle());
+        TestNotEqual(TEXT("separate sessions"), SessionOf(A)->Handle(), SessionOf(B)->Handle());
         TestNotEqual(TEXT("separate publication epochs"), A->Epoch(), B->Epoch());
-        TestEqual(TEXT("two sessions per client"), UCSim::LiveSessions(), 2 * PerClient());
+        TestEqual(TEXT("one session per client"), UCSim::LiveSessions(), 2 * PerClient());
         TestEqual(TEXT("a scheduler and a sender per session"), Sim, *BaseSim + 4 * PerClient());
         AddInfo(FString::Printf(TEXT("UCSIM_LIFETIME two_clients epochs=%llu,%llu threads=%d ucsim_threads=%d"), (unsigned long long)A->Epoch(),
                                 (unsigned long long)B->Epoch(), P, Sim));
@@ -346,7 +357,7 @@ bool FUCSimPIERestartAfterBusyTest::RunTest(const FString&)
     });
     Do([St] {
         UUCSimSubsystem* S = SimOf(St->World.Get());
-        S->InjectBusySubmits(1000000);
+        Of(S)->InjectBusySubmits(1000000);
         S->SetDriver(true);
     });
     Step(this, TEXT("a batch kept by busy submits"), 30, [St] {
@@ -359,13 +370,16 @@ bool FUCSimPIERestartAfterBusyTest::RunTest(const FString&)
         const int32 Kept = S->PendingFrameCommands();
         St->Generation = S->Generation();
         TestEqual(TEXT("nothing recorded while busy but the toy content's creates"), S->RequestCount(), 3);
-        TestTrue(TEXT("restart"), S->Restart());
+        TestTrue(TEXT("restart"), EntryRestart(S));
         // The old batch is discarded; the new session opened busy, so its toy content (three creates) waits for the next
         // frame's batch instead of being lost (WP-F1).
         TestEqual(TEXT("only the new session's toy content is kept"), S->PendingFrameCommands(), 3);
         TestEqual(TEXT("a new generation"), S->Generation(), St->Generation + 1);
-        S->InjectBusySubmits(0);
+        Of(S)->InjectBusySubmits(0);
         S->ResetMetrics();
+        // A replacement starts without the driver (WP-F9 review r3 #12): it is started again on the new toy session.
+        TestFalse(TEXT("the replacement starts without the driver"), S->IsDriving());
+        TestTrue(TEXT("the driver started on the new toy session"), S->SetDriver(true));
         AddInfo(FString::Printf(TEXT("UCSIM_RESTART kept=%d generation %llu -> %llu"), Kept, (unsigned long long)St->Generation,
                                 (unsigned long long)S->Generation()));
     });
@@ -426,9 +440,9 @@ bool FUCSimPIEToyContentPartialTest::RunTest(const FString&)
     Do([this, St] {
         UUCSimSubsystem* S = SimOf(St->World.Get());
         if (!S) return;
-        S->InjectBusySubmits(1);         // the open keeps all three creates
-        S->InjectPartialSubmit(UC_BUSY); // the next batch submits the first, then is busy
-        TestTrue(TEXT("restart"), S->Restart());
+        Of(S)->InjectBusySubmits(1);         // the open keeps all three creates
+        Of(S)->InjectPartialSubmit(UC_BUSY); // the next batch submits the first, then is busy
+        TestTrue(TEXT("restart"), EntryRestart(S));
         TestEqual(TEXT("three creates kept"), S->PendingFrameCommands(), 3);
     });
     Step(this, TEXT("all three toy creates resolved"), 30, [St] {
@@ -452,9 +466,9 @@ bool FUCSimPIEToyContentPartialTest::RunTest(const FString&)
                 TestEqual(FString::Printf(TEXT("create %llu applied"), (unsigned long long)Lane), Q->Terminal, uint32(UC_APPLIED));
         }
         TestEqual(TEXT("no failure after a busy partial batch"), S->ToyContentFailures(), 0);
-        S->InjectBusySubmits(1);
-        S->InjectPartialSubmit(UC_STOPPED); // the next batch submits the first, then fails
-        TestTrue(TEXT("restart"), S->Restart());
+        Of(S)->InjectBusySubmits(1);
+        Of(S)->InjectPartialSubmit(UC_STOPPED); // the next batch submits the first, then fails
+        TestTrue(TEXT("restart"), EntryRestart(S));
     });
     Step(this, TEXT("the rest discarded and counted"), 30, [St] {
         const UUCSimSubsystem* S = SimOf(St->World.Get());
@@ -557,9 +571,9 @@ bool FUCSimPIEBusyNearCapacityTest::RunTest(const FString&)
     StartTicking(this, World);
     Do([World] {
         UUCSimSubsystem* S = SimOf(World->Get());
-        S->SetRequestCapacity(6);
+        Of(S)->SetRequestCapacity(6);
         S->ResetMetrics();
-        S->InjectBusySubmits(1000000);
+        Of(S)->InjectBusySubmits(1000000);
         S->SetDriver(true);
     });
     Step(this, TEXT("a second of busy submits"), 10, [World, Start = MakeShared<double>(0)] {
@@ -570,7 +584,7 @@ bool FUCSimPIEBusyNearCapacityTest::RunTest(const FString&)
         UUCSimSubsystem* S = SimOf(World->Get());
         TestTrue(FString::Printf(TEXT("the batch stops at the history's room (%d)"), S->PendingFrameCommands()), S->PendingFrameCommands() <= 6);
         TestTrue(TEXT("refused samples counted as history_full"), Count(S, TEXT("history_full")) > 0);
-        S->InjectBusySubmits(0);
+        Of(S)->InjectBusySubmits(0);
     });
     Step(this, TEXT("the kept batch admitted and resolved"), 10, [World] {
         UUCSimSubsystem* S = SimOf(World->Get());
@@ -581,9 +595,9 @@ bool FUCSimPIEBusyNearCapacityTest::RunTest(const FString&)
         TestEqual(TEXT("no receipt without a record"), Count(S, TEXT("unknown_receipts")), 0);
         TestTrue(TEXT("the history stays within capacity"), S->RequestCount() <= 6);
         // Now a long busy run with room to spare: the batch stops at the admission limit.
-        S->SetRequestCapacity(8192);
+        Of(S)->SetRequestCapacity(8192);
         S->ResetMetrics();
-        S->InjectBusySubmits(1000000);
+        Of(S)->InjectBusySubmits(1000000);
     });
     Step(this, TEXT("the batch reaches the admission limit"), 10, [World] {
         const UUCSimSubsystem* S = SimOf(World->Get());
@@ -597,7 +611,7 @@ bool FUCSimPIEBusyNearCapacityTest::RunTest(const FString&)
         UUCSimSubsystem* S = SimOf(World->Get());
         TestEqual(TEXT("never past UC_QUEUE_CAPACITY"), S->PendingFrameCommands(), int32(UC_QUEUE_CAPACITY));
         TestTrue(TEXT("further samples counted as batch_full"), Count(S, TEXT("batch_full")) > 0);
-        S->InjectBusySubmits(0);
+        Of(S)->InjectBusySubmits(0);
     });
     Step(this, TEXT("the long batch drained"), 10, [World] {
         const UUCSimSubsystem* S = SimOf(World->Get());
@@ -678,7 +692,7 @@ bool FUCSimPIERpcBehindRetainedTest::RunTest(const FString&)
     Do([World] {
         UUCSimSubsystem* S = SimOf(World->Get());
         S->ResetMetrics();
-        S->InjectBusySubmits(1000000);
+        Of(S)->InjectBusySubmits(1000000);
         S->SetDriver(true);
     });
     Step(this, TEXT("a driver sample kept"), 10, [World] {
@@ -694,7 +708,7 @@ bool FUCSimPIERpcBehindRetainedTest::RunTest(const FString&)
         TestEqual(TEXT("no id taken"), Id, uint64(0));
         TestEqual(TEXT("another actor goes ahead"), S->Submit(UC_THRUST, 2, 3, 0, A, Id), uint32(UC_OK));
         TestEqual(TEXT("admitted"), A.code, uint32(UC_ACCEPTED));
-        S->InjectBusySubmits(0);
+        Of(S)->InjectBusySubmits(0);
     });
     Step(this, TEXT("the kept samples admitted"), 10, [World] {
         const UUCSimSubsystem* S = SimOf(World->Get());
@@ -730,7 +744,7 @@ bool FUCSimPIESubmitBeforeFirstLatchTest::RunTest(const FString&)
     StartTicking(this, World);
     Do([this, World, Request] {
         UUCSimSubsystem* S = SimOf(World->Get());
-        TestTrue(TEXT("restart"), S->Restart()); // a fresh session, not yet latched
+        TestTrue(TEXT("restart"), EntryRestart(S)); // a fresh session, not yet latched
         UcAdmission A = UCSim::Record<UcAdmission>();
         TestEqual(TEXT("submit before the first latch"), S->Submit(UC_THRUST, 2, 9, 0, A, *Request), uint32(UC_OK));
         TestEqual(TEXT("admitted"), A.code, uint32(UC_ACCEPTED));
@@ -768,10 +782,10 @@ bool FUCSimPIEPinnedWaitTest::RunTest(const FString&)
     StartTicking(this, World);
     Do([this, World, Request] {
         UUCSimSubsystem* S = SimOf(World->Get());
-        S->SetRequestCapacity(3);
+        Of(S)->SetRequestCapacity(3);
         UcAdmission A = UCSim::Record<UcAdmission>();
         TestEqual(TEXT("submit"), S->Submit(UC_THRUST, 2, 1, 0, A, *Request), uint32(UC_OK));
-        TestTrue(TEXT("a waiter holds it"), S->PinRequest(2, *Request));
+        TestTrue(TEXT("a waiter holds it"), Of(S)->PinRequest(2, *Request));
     });
     Step(this, TEXT("it resolved"), 10, [World, Request] {
         const UUCSimSubsystem* S = SimOf(World->Get());
@@ -797,7 +811,7 @@ bool FUCSimPIEPinnedWaitTest::RunTest(const FString&)
         const FUCSimRequest* Q = S->FindRequest(2, *Request);
         if (TestNotNull(TEXT("the waited request is still there"), Q)) TestEqual(TEXT("with its outcome"), Q->Terminal, uint32(UC_APPLIED));
         TestNull(TEXT("an unpinned older one was evicted"), S->FindRequest(2, *Request + 1));
-        S->UnpinRequest(2, *Request);
+        Of(S)->UnpinRequest(2, *Request);
     });
     Do([] { GEditor->RequestEndPlayMap(); });
     ExpectClean(this, BaseSim, TEXT("pinned wait"));
