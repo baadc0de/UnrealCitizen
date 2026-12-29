@@ -83,8 +83,8 @@ organizations, and players with enough resources can pool them and found their o
 
 ## 5. Generated star systems
 
-- **One seed per episode.** A canonical Rust generator (in the `uc-rules` family) turns the episode seed and the
-  generator version into the system. Every client, server, verifier and bot (D20 §2, §7) derives the same system, so
+- **One seed per episode.** A canonical Rust generator turns the episode seed and the generator version into the
+  system. It stands outside the rules digest, frozen per version (`docs/06-round-planets.md` D3). Every client, server, verifier and bot (D20 §2, §7) derives the same system, so
   the system never has to be sent over the network. The universe seed already in the D20 register (§4: a 32-byte
   universe seed) is the anchor.
 - **Canonical vs presentation layers.** Anything that decides outcomes is canonical and computed in Rust: orbits, frames,
@@ -98,7 +98,8 @@ organizations, and players with enough resources can pool them and found their o
   garden world). Archetypes and their bounds are design data, reviewed like the D20 register.
 - **No Star Citizen locations.** Stanton, Pyro and Nyx and their bodies, stations and landing zones are not reproduced.
   Star Citizen's plants, rocks and ground materials feed the generator as assets, imported from the installed game like
-  its ships (owner, 2026-12-29). The first use is a single valley (WP-W6).
+  its ships (owner, 2026-12-29). The first use is a single valley (WP-W6);
+  round planets follow by `docs/06-round-planets.md`.
 
 ## 6. Adversaries
 
@@ -191,3 +192,4 @@ open (§11).
 | W4 Court rules | The NPC court's petitions, shops and contracts; assessment, allocation and adjudication as core commands and fenced grants; the game master's pacing tools |
 | W5 Adversary design | Alien life and robotic presence: design documents, then canonical behaviour rules |
 | W6 Generated valley | One valley from a seed with Star Citizen's plants and rocks, and the load test of its forest; briefed: `docs/work-packages/WP-W6-generated-valley.md` |
+| W7 Planet probe | Step 1 of round planets (`docs/06-round-planets.md` section 13), Rust only: the lattice, the maps, the ground's posts and chunks, the same on Windows and Linux, and what they cost; briefed: `docs/work-packages/WP-W7-planet-probe.md` |

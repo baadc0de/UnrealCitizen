@@ -1,0 +1,295 @@
+# Round, generated planets: the architecture
+
+Accepted by the owner on 2026-12-29, with the nine decisions of section 15 (plan D25). It is a design: when a step of
+section 13 measures something else, the step's pull request changes this document. Written against project `da3d149b` and
+engine `f3a44774`; nothing was built or run for it.
+**[P]** read in the code; **[C]** calculated; **[A]** assumed, to be measured.
+
+## 1. What it is
+
+A place on a body is an integer address on a cube-sphere lattice with posts 0.4 to 0.9 m apart. The ground there is a pure integer function of (manifest, address), then site stamps, then edits; Unreal draws the same posts.
+
+## 2. Requirements
+
+From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; binary64, pinned libm, no FMA; full replay only at 3 µs per entity-tick, else sampled; walker 25 µs p99.
+
+**One cannot be met to the letter:** "sites hidden until surveyed". A client that computes contact must know a site's ground and walls before it touches them (decision 5).
+
+**One is put off:** driving. There is no wheel rule yet, so ground vehicles come last (step 9, decision 9).
+
+## 3. Decisions that are dear to change
+
+| # | Decision | Reason | Overturned by |
+|---|---|---|---|
+| D1 | Cube sphere; `u = tan(π/4·s)` in binary64 through `libm` 0.2.16; 2^k cells a side; a shared edge belongs to the lower face | The rules already cross both systems with `libm` (`uc-rules/src/terrain.rs:16-17` [P]). A tile is an address prefix. | A witness of 10⁶ addresses differs between the systems |
+| D2 | Ground = posts, one height, one diagonal, `i32` mm; order: generated, stamps, edits | The drawn mesh can equal it; an edit has a definition | The owner wants overhangs everywhere |
+| D3 | Generator outside the rules digest, frozen per version | A tuning edit inside the digest voids every checkpoint (`uc-rules/build.rs:29` [P]) | Bit-equal baking cannot be held |
+| D4 | Patch frames derived from the address: no registry entry, not hashed | Content frames: 65,536, fixed at creation, hashed each tick (`registry.rs:24` [P]); a body needs 1.6 million [C] | A step above 1 cm at a switch |
+| D5 | Blocker shapes frozen in a kit pack, named by digest | Servers have no meshes; a game update must not move the world | Decision 1 |
+| D6 | Secrets: a key per place and tier, a Merkle root in the manifest | A key holder computes alone and checks the key at once | Hand-out too slow; decision 5 |
+| D7 | Edits: operations in one order, stored per edit tile, folded when long | 32 B each, checkable against limits; a raster alone is not | Battles outrun the arbiter |
+| D8 | Unreal world body-fixed; up is a vector; Lumen's World Cache on | Section 5 | Section 5's two measurements |
+| D9 | One quadtree; a tile is a plain mesh first, then its Nanite build | Stands with any Nanite build time | Neither holds the shadow budget |
+
+## 4. Layers, and one post
+
+| # | Layer | Content | Who, when | Canonical |
+|---|---|---|---|---|
+| 0 | Manifest | seed, generator version, bodies (R, spin, sea level, k, climate, relief range), kit and map digests, probe hash, error table, site reach (horizontal H, vertical), key root | operator | digested |
+| 1 | Body maps | per face 2^(k−10) + 1 texels a side, on lattice lines 1,024 cells apart (430 to 920 m [C]), edge rows shared, and a border of two: height, rain, temperature, soil, rock size, ids, lake level, height range; 12 B | everybody, at episode start | bit-equal, checked |
+| 2 | Relief, below a texel | v1: noise shaped by the maps. v2 adds eroded 4 km stamps, 70-270 MB [A]. Both behind `post()` | on demand | bit-equal |
+| 3 | Site stamps | level, hole, exclusion | key holders | bit-equal |
+| 4 | Edits | stamps, removed blockers | arbiter orders, all apply | state |
+| 5 | Fields, placement | slope, soil, light, surface; one candidate per cell | on demand | blockers bit-equal |
+| 6 | Chunk | 16 x 16 cells: triangles and blockers in mm | on demand, cached | derived |
+| 7 | Picture | tile meshes, weights, instances, sky, water | client; disk cache 2 GB | may differ |
+
+**One post.** 16 texels of layer 1 (Catmull-Rom: exact integer weights, one rounding), plus about ten octaves of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out the fine octaves; the manifest gives the greatest sum left out per level.
+
+**Face edges.** The 16 texels never leave the face's own map; the bake fills border texels from the face that holds their direction (a tie: the lower face id). On a texel line the spline reads that line's texels only. An edge is a texel line of both faces, and past a corner it runs on as the third face's diagonal, texel on texel [C]. So both faces compute one height along an edge and at a corner, to the bit: continuous ground.
+
+In a model of 20 rough fields the faces differ by 0, and the largest step over one cell across an edge is 0.65 to 1.19 times the largest inside; with texels at cell centres, 16 to 35 times [C]. A crease stays: about a tenth of the local slope.
+
+A post on a shared edge or corner is still stamped, edited and hashed only under its address on the lowest face; so are its plant candidate and its edit tile.
+
+## 5. Sphere, addresses, frames, the Unreal world
+
+**Lattice.** `k` is the smallest with a cell of at most 1 m at the face centre: 21 at 1,000 km, 19 at 300 km, 18 at 100 km [C]. Direction = (1, u, v) / sqrt(1 + (u² + v²)), with `u` set to exactly ±1 on the edge lines: `libm`'s `tan(π/4)` gives 0.9999999999999999 [P]. Then a shared edge has one direction from either face [C; witness].
+
+| Unit | Cells | 1,000 km | 100 km |
+|---|---|---|---|
+| Cell: post spacing, widest at the face centre [C] | 1 | 0.53-0.75 m | 0.42-0.60 m |
+| Chunk: contact | 16 | 12 m | 9.6 m |
+| Edit tile: one durable list | 256 | 192 m | 153 m |
+| Patch, level 9: walker frame | 2^(k−9) | 3.07 km | 307 m |
+| Key cell: tier *ground* | 4,096 | 3.07 km | 2.46 km |
+| Region: tier *ore* | 16,384 | 12.3 km | 9.8 km |
+
+Address: body 8 bits, face 3, level 5, i and j 24 each: one `u64`.
+
+**Frames.**
+
+| Who | Frame | Why |
+|---|---|---|
+| Ships, ground vehicles | body frame (`i64` µm, spins) [P]; on a pad the site's frame, as in WP-F7 | the ground rests in it |
+| Walkers | patch frame: origin at the patch centre on a height rung, +Z radial | the motor needs ±4,194 m on all three axes and up = +Z (`walk/mod.rs:14`, `walk/motor.rs:210-250` [P]); up is off by at most 0.18° [C] |
+| Sites, bases, wrecks | site frame, made by a durable record | authored floors are flat |
+
+- **Patch frame id:** a `u32`: top bit, body 8, face 3, rung 2, i and j 9 each. Parent and transform are computed; only an entity's frame reference is hashed.
+- **Rungs:** origins at −6,144, −2,048, +2,048 and +6,144 m; a walker changes rung when more than 3,072 m from its origin. They reach ±10.3 km [C]. A seat left above that keeps the walker in the ship's frame [A] (decision 7).
+- **Switch:** in stage 6 [P], when the walker is more than 5/8 of a patch edge from the patch centre, counted in lattice cells in i or j. Each patch so reaches 1/8 of an edge past its border: 384 m, 38 m on the small moon. A trunk there has one identity, its cell address.
+- **Neighbourhood: one rule for walkers, ships, vehicles and rays.** The contact set is the entity's own frame and everything of the same body whose reach box meets its query box in the body frame: ground, site shells and ships; a ship on a pad hangs under the site. Each is seen through a carrier over the nearest common frame, at most two links up and two down. Today a walker sees only ships under its own frame (`world_walk.rs:249-276` [P]). Doors, ramp lifts and seat exits use this set; an exit goes to the frame under the feet.
+- **Site and patch.** A walker enters a site's frame inside its flat radius and leaves it for the patch 10 m beyond. Up differs there by at most 0.14° [C].
+- **Landing on open ground.** WP-F7 leaves it out; its rest is rigid, without tilt (`WP-F7-landing.md:3115`, `:2964` [P]). Here the ship stays in the body frame. At touchdown the rules fit a plane to the ground under the gear points, raise it until no gear or hull point is below ground, and turn the ship onto it. It is Landed if three gear points then bear within the gear's tolerance, the centre of mass is over their triangle and the tilt is within the ship's limit [A: ship data]; else it stays Flying. The latch names the edit tile heads under the ship.
+- **Loose bodies and creatures** have no shape, contact or gravity in the rules today (`lib.rs:216` [P]); walkers do not touch each other [P].
+
+**The Unreal world: body-fixed, up is a vector.** The anchor is the body frame for the whole stay; patch frames are skipped as ship frames are (WP-F9 §16.1 [P]). A moving Z-up anchor would turn 2° every 29 s at 1,200 m/s [C]; each re-anchor moves 600 tiles and a million instances and invalidates their shadow pages (`VirtualShadowMapCacheManager.cpp:2151` [P]; cost [A]).
+
+| Engine feature [P] | On a body |
+|---|---|
+| Kill plane at Z = −10.5 km: destroys actors on 49.5 % of the big body (`WorldSettings.cpp:109, 126`, `Actor.cpp:2418`) | bounds check off; cargo's lost-box test (`SCCargoBeacons.cpp:215-229`) by distance from the body |
+| Sky light: lower hemisphere black, captured at the component (`SkyLightComponent.cpp:280, 502`) | off; carried with the camera |
+| Lumen: with the World Cache no cards, integer cells from a double camera. Without it card origins are single floats, 8 cm steps at 10⁸ cm (`LumenSceneRendering.cpp:2242-2255`, `LumenCardCommon.ush:103`) | World Cache required, both machines |
+| Our 97 `UpVector` uses | `UCPresent::Up(position)` |
+
+**Overturned by** step 2: (1) at 10⁸ cm a standing camera sees 1 mm of jitter, or a lit ship interior differs as a picture from the same at the origin; (2) a full re-pose costs under 4 ms with no flash in shadows or Lumen.
+
+## 6. Contact and queries
+
+```rust
+// Declared in uc-rules, implemented by uc-planet. Heights: i32 mm above the
+// reference sphere. Chunks: i32 mm in the named patch frame.
+pub trait Ground: Send + Sync {
+    fn bound(&self, n: Node, o: &Overlay) -> (i32, i32);
+    fn post(&self, a: PostAddr, level: u8, o: &Overlay) -> Post;
+    fn blockers(&self, n: Node, o: &Overlay) -> Blockers;
+    fn chunk(&self, f: PatchFrame, c: ChunkAddr, o: &Overlay) -> Arc<Chunk>;
+    fn prefetch(&self, f: PatchFrame, at: PostAddr, radius_m: u32);
+    fn water(&self, a: PostAddr) -> Option<i32>;
+}
+```
+
+- `Overlay`: the session's edit tile heads, known stamps and held keys, from step 3 on.
+- `bound` adds edit reach only where the node has edits or a tile whose head the peer lacks, and vertical site reach only where it has known stamps or lacks a key (section 8).
+- A ship or a ray goes down `bound`, then coarse posts ± their level's error, then single posts and `blockers`. Only walkers build chunks.
+- **Who caches:** the implementation, by (world identity, body, kind, patch frame, chunk, heads of the edit tiles it touches, digest of the known site stamps it touches). A key without a site changes no content; authority is asked of the held keys, never of the cache. The rules cache nothing.
+
+| Asker | Path | Gate [A] |
+|---|---|---|
+| Walker | chunks under its box, through today's triangle path | 25 µs p99 with chunks present; a chunk 0.3-0.6 ms |
+| Ship low or landing | hull box and gear against posts, blockers, and the shells and ships of the neighbourhood; a resting ship is latched | 30 µs p99 for a C2 (94 x 70 m [P]) at 300 m/s, 20 m up |
+| Shot; HUD; bots | `ray`, over the same neighbourhood; `height`; bots plan on coarse posts | a 500 m grazing shot ≤ 0.5 ms |
+
+**Shard** [C on A]. 10,000 walkers at 5 m/s need 6,000 chunks a second: 1.8 to 3.6 cores, 3 to 6 µs per walker-tick. That is above the condition for full replay, so walkers are verified by sampling (docs/04 §2.4 [P]). Chunks under a C2 would cost 1 ms a tick at 300 m/s [C]: hence posts for ships.
+
+**Drawn against canonical.** Same posts and diagonal. Gate: 10,000 points within 50 m on the finest level of the built mesh differ by at most 1 cm.
+
+## 7. Plants, rocks and the kit pack
+
+- **One rule** in `uc-planet`: one hashed candidate per quadtree cell (16 cells down to 1), rocks before plants, large before small. A candidate falls if a higher-ranked one stands too near, whether or not that one survives; so any cell is computed alone.
+- **The cut** comes from kit data, never a name, and never from whether the source mesh has a collision shape: three hazels have none. A slot blocks if its class is rock, or plant with a stem of at least 20 mm [A, set in step 4]. Its shape is the source's when there is one, else a capsule from stem radius and height, or a hull of the mesh.
+- **Kit pack**: per slot a trunk capsule or a rock hull of at most 64 triangles in mm, sizes, an asset key; species and geology tables. `scviewer kit` writes `kit.json` from an installation; `uc-planet` compiles the pack.
+- Servers hold only the pack; a client builds it and compares digests. After a game update a mesh more than 5 cm from its shape is drawn as the pack's hull.
+
+## 8. Versions, trust, secrets
+
+| Thing | Rule |
+|---|---|
+| World identity | the digest of the episode bundle (a `world` section and the manifest section). |
+| Generator | `gen::v1`, `gen::v2` as frozen modules. Trusted are outputs: map digests and a probe hash. Corpus: a 10 km body |
+| Fix | same output: any day. One place: an operator-signed edit. Else: the next episode |
+| Checkpoint | names the edit tile heads and keys it needs; `restore` takes that overlay as an input. Today it takes none (`world.rs:1483` [P]) |
+
+**Secret.** `key = BLAKE3(secret seed, body, tier, place)`; the place is a key cell, a site or a region. The manifest holds a Merkle root whose leaves are `BLAKE3(body, tier, place, key)`, so a proof shows no other key. 1.9 million leaves and one per site [C]. The seed is published after the episode.
+
+| Tier | Unlocks | Given |
+|---|---|---|
+| *ground*, per key cell | what contact needs: stamps, exclusion, a site's frame and outer shell | when an entity of the peer is within max(300 m, 10 s at its speed) of the cell grown by H; for good with a survey grant |
+| *site*, per site | contents, what a survey shows; the interior layout | by a fenced survey grant; the interior also when a walker of the peer is within 50 m of a door [A] |
+| *ore*, per region | ore | by a fenced survey grant only |
+
+**Site reach.** A site's stamps, exclusion discs and shell stay within the horizontal reach H of its centre; H is at most half the least key-cell width: 1,085 m on the big body, 868 m on the smallest [C]. So a post needs the *ground* keys of the cells within H of it, at most four, and a peer sees from the manifest alone which it lacks. Lacking one, it takes `bound` with the vertical reach, so a ship in flight never waits, and it holds no authority over an entity whose query box needs that key.
+
+Key receipt is logged with an effective tick, as an edit is. A player's base is public, as an edit is.
+
+**What still leaks:** a site's place and outer shape, to whoever passes within the lead. At 1,200 m/s the swath is 26 km: one modified client covers the big body in 111 hours [C].
+
+**What is not seen:** a site without its key is not drawn (decision 5).
+
+## 9. Changes to the ground
+
+| | |
+|---|---|
+| An edit | `Stamp {address, radius ≤ 64 m, kind: crater, pit, level, ramp, depth}` or `RemoveBlocker {cell}`; 32 B with its effective tick |
+| Limits [A] | within ±32 m of the generated ground; not in a foreign claim or under a site floor; a rate per player |
+| Who decides | the rules check; `persistd` gives the edit one id and an effective tick (its tick plus 20 [A]; delivery is 9 ticks at p95, docs/04 §6 [P]) and appends it to every edit tile it touches in one transaction: at most six on the 100 and 200 km moons, four elsewhere. New: today's grant has one target (`grants.rs:137-146` [P]) |
+| Order | every post applies stamps by (effective tick, edit id), on all tiles alike |
+| At the effective tick | one function puts right every entity that meets the changed ground. A walker, ship or vehicle below the new ground is lifted along its up until clear, and loses its speed into the ground. A resting ship there, or one whose support was lowered, loses its latch: it settles by the landing rule or is Flying. Else they would fall through or hang (`walk/motor.rs:452-460`, `hull.rs:417-445` [P]) |
+| Late peer | without a tile's head at the effective tick a peer has no authority over entities on it; there is no rollback (docs/04:89 [P]) |
+| Stored | a list per edit tile, each record hashing the one before. Over 256 records the rules fold it into an `i16` mm raster (132 KB; ±32 m fits exactly [C]) and a removed-cell list |
+| State hash | per patch a root over (edit tile, edit id, chain hash), for patches with a live entity. A latecomer gets the root, the folds and the tails; a replay finds each edit and key in the log, with its tick |
+
+## 10. Drawing
+
+**Tiles.** 16 levels on the big body, 48 m leaves, each with a double transform, local +Z up and float vertices from its centre. A tile splits when the camera is nearer than K of its own edges. K = 1.5: 410 tiles, to 600 with relief; K = 1.0: 250 [C]. Skirts; a parent stays until all four children are ready.
+
+**Nanite or plain.** WP-U7's run-time builder makes both forms on a worker: the plain level first, then Nanite, swapped in; only the install is on the game thread. `SCMeshBuild::BuildRuntime` is game-thread only (`SCMeshBuild.cpp:180` [P]). Tiles are cached on disk by (world identity, body, kind, tile, edit heads, digest of the known site stamps, builder version). By WP-U7's Nanite build time for 8,700 triangles: up to 50 ms every tile is swapped; up to 200 ms those that have lived 2 s and all of 400 m and larger; above, only the latter.
+
+**Speed rule.** A flight at speed v needs `4(2K+1)·v/e` new tiles a second of edge e and coarser [C]. A machine that builds N a second asks for none finer than `e = 4(2K+1)·v/N`, rounded up to a tile size. Contact is not affected.
+
+| | 1,200 m/s | 300 m/s | Full detail below |
+|---|---|---|---|
+| K = 1.5, N = 30 | 12 m posts | 3 m | 90 m/s |
+| K = 1.0, N = 10 | 24 m posts | 6 m | 40 m/s |
+
+**Plants.** One instanced component per mesh and tile, from Rust arrays. **Far forest:** the same rule writes cover and colour into coarse tiles before the objects end. **Water:** tiles at the canonical sea or lake level.
+
+**Sky.** The renderer draws one atmosphere, the last registered (`SkyAtmosphereRendering.cpp:761, 794-804` [P]). So: one component, on the anchor body, its bottom sphere at that body's lowest ground, with zero density where there is no air. Other bodies' air is a limb shell material.
+
+**Sun.** One directional light points to the pair's centre, with the sum of both colours; its direction turns with the spin, every frame. Never dimmed for night, it is the atmosphere's light, with `bPerPixelAtmosphereTransmittance` (`DirectionalLightComponent.h:184`).
+
+| Wanted | What does it [P] |
+|---|---|
+| Night, terminator, last light on peaks, nothing lit from below | each lit pixel tests its own way to the sun against the bottom sphere and takes the air's colour (`SkyAtmosphereCommon.ush:254-275`, `DeferredLightPixelShaders.usf:174-181`) |
+| Dusk | the sky takes the undimmed light (`DirectionalLightSceneProxy.h:165`, `SkyAtmosphereRendering.cpp:1934`) |
+| A lit moon at night | another body is outside that shadow unless truly eclipsed [A] |
+| Ground above the bottom sphere | the shadow map: the tile material is two-sided, so tiles shadow from below (`NaniteCullRaster.cpp:3183`) |
+| Lumen | the World Cache takes the sun from the packed forward light, undimmed, and tests only a shadow ray into the ray tracing scene (`LumenWorldCacheDirectLighting.usf:70-76`, `LightGridInjection.cpp:1834`, `DirectionalLightSceneProxy.h:183-196`): bounced sunlight at night. **Engine task (a), a few lines:** multiply the sun's sample by `GetAtmosphereTransmittance` at the hit point, as MegaLights does (`MegaLightsShading.ush:36-45`) |
+| Fog, forward translucency | one factor for the whole view, for the world's +Z pole at 500 m, with no test against the ground (`LightGridInjection.cpp:2023-2028`, `SkyAtmosphereCommonData.cpp:168-255`): without air 1 all night, or not a number [C]. **Engine task (b):** compute it at the camera's place, height included, and 0 when the bottom sphere hides the sun. Until then `TransmittanceMinLightElevationAngle` 90 only holds it constant |
+| Two discs | the light's own disc off (`AtmosphereSunDiskColorScale`, `SkyAtmosphereRendering.cpp:603`); two emissive discs, each times the air's transmittance (`MaterialTemplate.ush:2317-2326`) [A] |
+| Eclipse by another body | the light is scaled by the uncovered share of the pair seen from the camera, and the sky dims with it |
+
+- The shadow cache is keyed on the exact light direction, so **the sun's shadows are never cached**: all tiles and trees are drawn into the map each frame (`VirtualShadowMapCacheManager.h:137-145`, `.cpp:362-385` [P]). Steps 2 and 4 measure with `r.Shadow.Virtual.Cache.ForceInvalidateDirectional 1`. If it does not fit: the light turns in steps of 0.1° and the step's spike is measured.
+- The shadow map ends 13 to 39 km out, by internal width (`VirtualShadowMapClipmap.cpp:62-67, 246-252` [P, C]). Bodies set `r.Shadow.Virtual.Clipmap.LastLevel` to 25 (105 to 315 km).
+
+| Budget [A] | RTX 4090, 4K upscaled | RTX 3070 8 GB, 1080p upscaled |
+|---|---|---|
+| Frame | 16.7 ms | 33 ms (decision 2) |
+| Terrain raster; its sun shadows | 2.5; 2.5 ms | 3; 3 ms |
+| Plants with their shadows; sky and water | 3.5; 1.2 ms | 3; 2 ms |
+| A ship in view, whole frame | 8.5-8.95 ms at 1080p, DLAA [P WP-U6 §7.2] | not measured |
+| Upscaling to the output | to 4K: not measured | not measured |
+| Trees; grass | 4 km, 0.75-0.95 M instances [P]; 80 m | 1.6 km, 0.15 M; 30 m |
+| Video memory, planet | 1.64 GB, of it kit textures 1.0 | 1.14 GB, of it kit textures 0.7 |
+| Video memory, all | not the limit | 1.14 + shadow pool 0.51 [C] + Nanite pool 1.0 [A] + ships, Lumen, targets ≤ 4.0 = 6.7 of 8 GB |
+
+The 4090's rows sum to 18.5 ms before upscaling, with a large ship in view [C on A] (decision 8).
+
+**The first content: 1,000 km, with moons of 300, 200 and 100 km.** Body maps 345 MB, mapped from disk [C]. Client disk: tile cache ≤ 2 GB, kits 1-3 GB [A]. Bake: v1 under 1 minute, v2 at most 5 on 8 cores [A]. Edits: 0.15 GB a day (10,000 players, 20 an hour); folds write up to 2.5 GB a day [C].
+
+## 11. Sites, pads, claims, interiors; asteroid fields
+
+- A **site** has two records. From the *ground* key: address, yaw, stamps (flat to the tile's radius, blended to 1.8 times it [P]), exclusion discs, the shell environment. From the *site* key: contents and interior layout seed.
+- Stamps level to the **site frame's plane**. At 500 m the sphere drops 12.5 cm at 1,000 km, 1.25 m at 100 km [C]: the flat radius is capped at min(R/400, H/1.8): 600 m on the big body, 250 m on the smallest [C].
+- **Interiors** are environments that many frames may use, built when needed; today one frame binds one, at creation [P].
+- **Caves:** a hole stamp leaves quads out. **Pads:** WP-F7's pad data. **A base:** a command that makes a site record, a level stamp and a site frame.
+- **Claims:** centre address and range; overlap refused at the grant.
+
+**Asteroid fields: hooks only.** The manifest's body record has a `kind`; a field takes a body id and defines its own cells under the address's body byte. A field frame is a content frame under the system root. Every cache key starts with (world identity, body, kind) (sections 6 and 10); none assumes a sphere.
+
+## 12. Parts and interfaces
+
+| Part | Offers |
+|---|---|
+| `uc-planet`, a new crate | `bake`; `impl Ground`; `tile(node)`; `scatter(node, classes)`; `sites(cell, key)`; kit pack compiler; CLI |
+| `uc-rules`; digest and `RULES_VERSION` move | `Ground`, `height`, `ray`; patch and site frames; the neighbourhood; landing on ground; blockers; edit commands; environment instances |
+| `uc-pack`, `ucsim` | manifest and kit sections; a session on a generated world; checkpoints with an overlay; a planet handle without a session; a capability bit |
+| `uc-conformance`, `uc-bot`; `persistd` | corpus, bots on `Ground`; the edit append, keys, claims |
+| Game module `Planet/`, new | selection, tile factory, instances, sky, sun, water, routes. Needs WP-U7 |
+| `scviewer-core`, `-cli`; `SCBridgeImport` | `kit`; plant and rock meshes, masters: from WP-W6 |
+
+**From the valley (WP-W6):** `uc-valley`'s hash, noise, species limits, scatter and instance record move into `uc-planet`; `uc-valley` stays as a thin flat front end.
+
+**Requests to the valley** (changes to the merged WP-W6 brief, for its card): scatter takes the cell size as a parameter; `FSCTerrainTile` accepts explicit vertex positions; the load test passes with the sun moving; the blocking cut is the kit class, not the collision shape.
+
+**Today's worlds** stay: the `terrain` section for Hurston through Phase 1, the valley until step 4.
+
+## 13. Order of building
+
+| Step | Shows | The number that changes the plan | Waits for |
+|---|---|---|---|
+| 1 Probe | Rust only: lattice with exact edges and the owner rule, lazy per-face maps with borders, `post`, `bound`, `chunk`; Linux build. Tests, each on the maps alone and on the whole generated post, owner rule off: 10⁵ points of the 12 edge lines and the 8 corners are bit-equal from every face; the largest step over one cell across an edge or corner is at most 1.5 times the largest one texel inside, over as many points; a chunk alone equals the same chunk of a larger area | post ≤ 1 µs, chunk ≤ 0.5 ms; over 1 ms: fewer octaves or 24 m chunks. Digests differ between systems: integer mapping | nothing; `scatter`: WP-W6, a fixture until then |
+| 2 Ball | quadtree, tile factory, body, sky, sun, sea; body-fixed anchor. Legs: orbit straight down; 1,200 and 300 m/s at 200 m; stand on the equator and at 45° south; the sun table's rows, among them a ship hovering at night and one sunlit in orbit over the night side, an airless moon, dusk with a lit moon, a 5 km plateau after sunset, Lumen and fog at night; a low sun from 1 and 10 km; two bodies with air; again on a 100 km body, on both machines | terrain with its sun shadows ≤ 5 ms on the 4090, sun moving; game-thread ms per tile; section 5's two measurements | WP-U7; night in Lumen and fog: engine tasks (a) and (b) of section 10 |
+| 3 Stand | Rust: `Ground` with overlay and key state. A walker crosses 10 km of patches and a rung, walks down a ramp, back in, and out of a site's door; a ramp lift touches ground; a ship tries 300 points: flat ones are accepted; no accepted rest has a point below ground or under three gear points bearing. Then the game | section 6's three gates; cores per 10,000 walkers replayed cold; step at a switch ≤ 1 cm | step 1; landing: F7 PR 2; the game: F8 PR 4, F9 |
+| 4 Forest | trunks and boulders block; forest and far forest drawn | 60 fps on the 4090 with 0.75 M trees, sun moving, a ship in view; else 2 km and earlier far cover | WP-W6, steps 2-3 |
+| 5 Causes | bake with erosion, climate, sea, lakes; manifest | the owner's eye beside Nyx 1; over 10 minutes: half-size maps | step 1 |
+| 6 Sites | a site with pad and interior; a claim; on foot from open ground onto the pad, into a parked ship and back; a ship against a building; a site across a key cell's border with one key missing | 1,600 sites in ≤ 1 s | step 3 |
+| 7 Edits | crater, pit, level, felled tree; two stamps over a tile border and a face edge; a walker and a landed ship inside a level stamp; a ship that enters rising ground after the grant; a pit under a landed ship; latecomer; replay; checkpoint | rebuild seen ≤ 0.2 s after the effective tick; append round trip | step 3, `persistd` |
+| 8 Secrets | survey reveals ore and site contents | key lead at 1,200 m/s | step 6 |
+| 9 Drive | a ground vehicle: wheel rays against posts | its own cost gate | step 3; a vehicle rule with its own brief |
+
+## 14. Risks
+
+1. Run-time Nanite is slow.
+2. The sun's shadows are uncached, the frame has no slack with a ship in view, and night in Lumen and fog waits for two small engine tasks.
+3. A post costs more than 1 µs.
+4. Derived frames and the neighbourhood reach deep into registry, walking and encoding.
+5. A Z-up habit in an engine feature not listed here; Chaos at 10⁸ cm was not read.
+6. Noise relief looks bland beside Nyx 1; Nanite Foliage is experimental; 8 GB is tight.
+7. Edits without rollback rest on the effective tick's lead; one `persistd` transaction over several tiles was not checked.
+
+**We give this up** if a post cannot be bit-equal below 5 µs with relief the owner accepts (then servers send ground); if neither tile path reaches 60 fps on the 4090 (then GPU displacement, an engine task); or if derived frames do not fit the replay budget.
+
+## 15. Decisions of the owner, 2026-12-29
+
+Before the architecture: the ground changes only by edits of its surface and by removed trees and rocks, no free tunnels;
+land, walk and drive anywhere; caves only as sites; seas and lakes level, no flowing rivers at first; a player's machine
+may prepare maps at the start of an episode (minutes, a few GB); the first episodes have one big planet and up to three
+moons, 100 to 1,000 km in radius, which spin and do not orbit within an episode; the ground may be known from the seed,
+ore and sites are hidden until surveyed; the smallest machine is about an RTX 3070 with 8 GB at 1080p. Stars may be
+binary for the eye only, so close that they are one far light with one shadow map. Asteroid fields come later, as a
+system of their own.
+
+With the architecture:
+
+| # | Decision | Rests on it |
+|---|---|---|
+| 1 | The shard may send the kit pack (the collision shapes of plants and rocks) to clients, also after a game update | D5 |
+| 2 | 30 fps at 1080p, upscaled, is enough on the smallest machine | every budget in section 10 |
+| 3 | Fast and low the ground is coarser: 12 m posts at 1,200 m/s on an RTX 4090, 24 m on an RTX 3070. No speed limit for it | streaming demand; flight rules |
+| 4 | A generator fix that changes the ground waits for the next episode; operator edits repair single places | the fix rule in section 8 |
+| 5 | A site's place and outer shape become known to a client that comes within 10 s of flight of it; its contents and interior only by survey or at the door. An unsurveyed site is not seen from afar: it appears 1.2 to 6 km away on foot, never from orbit | D6; the overlay; what orbit shows |
+| 6 | If version 1's relief looks bland, eroded stamps come before the first episode | the date of relief v2 |
+| 7 | Relief stays within ±10 km of the reference sphere, and nobody walks or falls freely above that until the EVA package | the rungs; the manifest's range |
+| 8 | With a large ship in view the RTX 4090 keeps 60 fps; tree distance gives way first (4 km to 2 km), then the far shadow levels | step 4's gate |
+| 9 | Driving comes last (step 9), under a vehicle rule with its own brief | the order of steps |
