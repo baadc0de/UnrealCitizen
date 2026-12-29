@@ -289,6 +289,8 @@ ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
     writes not yet sent are dropped (one in flight abandoned before it goes), its queued values are dropped by the
     arbiter, and the lift is reconciled with the registrar's state at the next watch. A leg still moving finishes as
     presentation.
+  - **Session ended** (WP-F9; an arbiter with sessions). The stops a shared lift still has to serve, its own and a
+    follower's, are cancelled with the session they were ordered in; a leg under way arrives.
   - **Teardown.** The handle kept with each lift grant releases a held lift, or abandons a claim in flight, when the
     vehicle ends play (stored, unloaded): no lease outlives its vehicle.
   - **Lift-driven doors** (the gate and landing doors) move with the lift only: `sc.Doors.Play` refuses them in a shared
