@@ -163,6 +163,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FUCCargoSharedAccessTest;
     friend class FSCCargoEnvironmentAccessTest;
+    friend class FUCGrantCargoAccessRegistrarLockTest; // review r10 #12
 #endif
     TSharedPtr<struct FSCCargoState> State;
     void Discover();

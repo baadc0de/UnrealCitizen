@@ -1,8 +1,9 @@
 // WP-N1b: the game's side of the ucsim session ABI (crates/ucsim/include/ucsim.h, staged in ThirdParty/UcSimLib): the
 // negotiated function table, record initialisers, and FUCSimSession, the owner of one session handle. Everything here is
 // plain C++ with Unreal-owned buffers; no Unreal type, allocator, callback or world coordinate crosses the boundary.
-// One caller per session (the game thread): the handle is never shared between threads, so "detach before destroy" holds
-// by construction, and the destructor stops and destroys (joining the session's workers).
+// One caller at a time per session: a bundle's session is created on a pool thread (UUCSimSubsystem::OpenBundle) and handed
+// to the game thread, which alone calls it from then on; the handle is never used by two threads at once, so "detach
+// before destroy" holds by construction, and the destructor stops and destroys (joining the session's workers).
 #pragma once
 #include "CoreMinimal.h"
 
@@ -86,6 +87,22 @@ UNREALCITIZEN_API FString BuildIdentity();
 UNREALCITIZEN_API FString LibraryDir();
 /** Sessions held by FUCSimSession objects in this process now (all game instances, tests and corpus runs). */
 UNREALCITIZEN_API int32 LiveSessions();
+/** WP-F9 §7.5: the library advertises UC_CAP_INCARNATION and UC_CAP_CONTENT and the negotiated table covers their seven
+ *  slots. Without both, bundle scenarios are refused ("library too old") and sessions stay legacy. */
+UNREALCITIZEN_API bool HasIncarnations();
+/** The same verdict for a copied table (tests: an old prefix). */
+UNREALCITIZEN_API bool HasIncarnations(const UcApi& Table);
+/** WP-F9 §2.2: a process-wide session epoch, assigned when an open is started; never reused while the process lives. */
+UNREALCITIZEN_API uint64 NextSessionEpoch();
+/** WP-F9 §2.1: the process registrar, created on first use under one process-wide guard (OutCode: the creation's code)
+ *  and destroyed only at module shutdown (DestroyProcessRegistrar). 0 when it could not be created. */
+UNREALCITIZEN_API uint64 ProcessRegistrar(uint32& OutCode);
+/** The process registrar's token now (0: none). */
+UNREALCITIZEN_API uint64 ProcessRegistrarToken();
+/** Module shutdown: destroy the process registrar (every session must be gone). Returns the destroy's code. */
+UNREALCITIZEN_API uint32 DestroyProcessRegistrar();
+/** Tests: create a separate registrar with the process registrar's delay (several may live, N5b), 0 on failure. */
+UNREALCITIZEN_API uint64 CreateRegistrar(uint32& OutCode);
 /** Threads of this process, and those of them named by ucsim ("ucsim-tick", "ucsim-loopback"). */
 UNREALCITIZEN_API void CountThreads(int32& OutProcess, int32& OutSim);
 } // namespace UCSim
@@ -116,18 +133,34 @@ struct FUCSimPublication
     }
 };
 
-/** The owner of one session handle; every call from one thread. */
+/** WP-F9 §2.2: what a close reported (uc_stop's and uc_destroy's codes); UC_POISONED from stop is a poisoned registrar. */
+struct FUCSimClose
+{
+    uint32 Stop = UC_OK, Destroy = UC_OK;
+    bool Ok() const { return Stop == UC_OK && Destroy == UC_OK; }
+};
+
+/** The owner of one session handle; one calling thread at a time (created on a pool thread for a bundle, then the game
+ *  thread's). Commands go in only through FUCLaneQueue (WP-F9 §5). */
 class UNREALCITIZEN_API FUCSimSession
 {
 public:
     /** A new session (UC_LIVE starts the scheduler and the loopback sender); null with OutCode on failure. */
     static TUniquePtr<FUCSimSession> Create(const UcConfig& Config, uint32& OutCode);
     static TUniquePtr<FUCSimSession> Create(uint32 Mode, uint32& OutCode) { return Create(UCSim::ToyConfig(Mode), OutCode); }
+    /** WP-F9 §2.3: a session on an encoded bundle: strict through uc_create_strict_with_pack (live, bound), else
+     *  uc_create_with_pack (always legacy when bound; unbound under -UCNoGrants). Safe on any thread. */
+    static TUniquePtr<FUCSimSession> CreateWithPack(const UcConfig& Config, TConstArrayView<uint8> Pack, bool bStrict, uint32& OutCode);
     ~FUCSimSession();
     FUCSimSession(const FUCSimSession&) = delete;
     FUCSimSession& operator=(const FUCSimSession&) = delete;
+    /** Stop and destroy now, with their codes (idempotent: a second close reports what the first did). */
+    FUCSimClose Close();
+    bool IsClosed() const { return Session == nullptr; }
+    bool IsStrict() const { return bStrict; }
+    bool IsBound() const { return Registrar != 0; }
+    uint64 Actor() const { return BoundActor; }
 
-    uint32 Submit(TConstArrayView<UcCommand> Commands, TArray<UcAdmission>& Out);
     /** The successor of Since (or the latest baseline for a fresh cursor), copied into Out; buffers grow on UC_TOO_SMALL
      *  and the read is repeated. UC_BUSY is retried BusyRetries times (yielding), then returned. */
     uint32 Read(const UcCursor& Since, FUCSimPublication& Out, int32 BusyRetries = 2);
@@ -142,16 +175,22 @@ public:
     uint32 LaneReceipt(uint64 Lane, UcReceipt& Out);
     uint32 Checkpoint(TArray<uint8>& Out);
     uint32 Restore(TConstArrayView<uint8> Bytes);
-    /** Submit in array order, one command per call, so a later command of an actor is never admitted before an earlier
-     *  one: a late command is retargeted (NextTarget, after the sealed tick it reports) and submitted again, up to Retries
-     *  times, before the next. Returns how many have their admission in Out; stops at the first failing call (OutCode,
-     *  e.g. UC_BUSY), leaving the rest unsubmitted. */
-    int32 SubmitInOrder(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, TFunctionRef<uint64()> NextTarget, uint32& OutCode, int32& OutRetargeted,
-                        int32 Retries = 2);
     uint32 GrantSubmit(const UcGrantCommand& Command, UcGrantAdmission& Out);
     uint32 GrantRead(uint32 Kind, uint64 Resource, uint64 Actor, uint64 Request, UcGrantView& Out);
+    /** WP-F9 §7.1: register a live ship incarnation (strict sessions); UC_BUSY retried a few times. */
+    uint32 Register(uint64 Ship, uint64 Generation, TConstArrayView<UcShipResource> Rows, uint64& OutHandle);
+    /** WP-F9 §7.1: retire its handle; nonblocking (UC_BUSY returned, the caller retries next frame). */
+    uint32 Retire(uint64 Ship, uint64 Generation);
+    /** WP-F9 §5: the library's first-admission counts (commands of this session, grants of its attachment). */
+    uint32 AdmittedCounts(uint64& OutCommands, uint64& OutGrants);
+    /** WP-F9 §7.2: the content queries. The content is immutable: each kind is read once per session (every item and
+     *  id) and served from that cache; any code but UC_OK fails the query (holistic review F9-2) and caches nothing. */
+    uint32 ContentCount(uint32 Kind, uint32& Out) const;
+    uint32 ContentItem(uint32 Kind, uint32 Index, UcContentItem& Out) const;
+    uint32 ContentId(uint32 Kind, uint32 Index, FString& Out) const;
 
-    UcSession* Handle() const { return Session; }
+    /** Review r10 #1: the raw handle only from a mutable session (a read-only view gives no way around the wrapper). */
+    UcSession* Handle() { return Session; }
     uint32 Mode() const { return SessionMode; }
     /** The session clock (monotonic ns since creation) estimated on this thread from the platform clock, calibrated
      *  against uc_status at creation (both read the performance counter). */
@@ -160,9 +199,44 @@ public:
     int32 Grown = 0, BusyReturns = 0;
 
 private:
+    struct FContentKind
+    {
+        TArray<UcContentItem> Items;
+        TArray<FString> Ids;
+    };
+    mutable TMap<uint32, FContentKind> ContentCache;
+    /** The cached items and ids of Kind, read once (UC_OK), else the failing call's code. */
+    uint32 LoadContent(uint32 Kind, const FContentKind*& Out) const;
+    friend class FUCLaneQueue;
+    friend struct FUCSimTestAccess;
+    /** WP-F9 §5: private to the wrapper, called only by FUCLaneQueue (and FUCSimTestAccess for the ABI tests). */
+    uint32 Submit(TConstArrayView<UcCommand> Commands, TArray<UcAdmission>& Out);
+    /** Submit in array order, one command per call, so a later command of an actor is never admitted before an earlier
+     *  one: a late command is retargeted (NextTarget, after the sealed tick it reports) and submitted again, up to Retries
+     *  times, before the next. Returns how many have their admission in Out; stops at the first failing call (OutCode,
+     *  e.g. UC_BUSY), leaving the rest unsubmitted. */
+    int32 SubmitInOrder(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, TFunctionRef<uint64()> NextTarget, uint32& OutCode, int32& OutRetargeted,
+                        int32 Retries = 2);
+    static TUniquePtr<FUCSimSession> Adopt(UcSession* Handle, const UcConfig& Config, bool bInStrict);
     FUCSimSession(UcSession* InSession, uint32 InMode);
     UcSession* Session = nullptr;
     uint32 SessionMode = UC_OFFLINE;
+    bool bStrict = false;
+    uint64 Registrar = 0, BoundActor = 0;
+    FUCSimClose Closed;
     double ClockBaseSeconds = 0;
     uint64 ClockBaseNs = 0;
 };
+
+/** Test-only access to the private submission path (WP-F9 §5): the ABI tests' own sessions and the negative controls
+ *  (a raw submit outside the queue, which the audit must report). Production code submits through FUCLaneQueue. */
+struct FUCSimTestAccess
+{
+    static uint32 Submit(FUCSimSession& S, TConstArrayView<UcCommand> Commands, TArray<UcAdmission>& Out) { return S.Submit(Commands, Out); }
+    static int32 SubmitInOrder(FUCSimSession& S, TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, TFunctionRef<uint64()> NextTarget, uint32& OutCode,
+                               int32& OutRetargeted, int32 Retries = 2)
+    {
+        return S.SubmitInOrder(Commands, Out, NextTarget, OutCode, OutRetargeted, Retries);
+    }
+};
+

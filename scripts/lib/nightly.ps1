@@ -63,7 +63,7 @@ function Assert-SimWitness([string]$Folder) {
     $runs = @(Get-Content -Raw -LiteralPath "$Folder\summary.json" | ConvertFrom-Json | ForEach-Object { $_ })
     if ($runs.Count -ne 2) { throw "$($runs.Count) runs instead of 2" }
     foreach ($run in $runs) {
-        $lacks = @($run.groups_without_result) + @($run.prerequisite_exits | Where-Object { $_ -and $_ -ne 'UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar' }) | Where-Object { $_ }
+        $lacks = @($run.groups_without_result) + @($run.prerequisite_exits | Where-Object { $_ -and $_ -ne 'UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy' }) | Where-Object { $_ }
         if ($lacks) { throw "run $($run.run) did not check: $($lacks -join '; ')" }
     }
 }

@@ -496,7 +496,14 @@ and sequence numbers from the latest publication, as a client would.
   - The placement is usable only after the terminal receipt. `APPLIED` gives the generation, and the placement is
     stamped with `(id, generation)` (a new stamping path; `StampPlacementShipId` consumes an existing identity).
 - **Recovery.**
-  - Each lane has at most one outstanding request across all of the game's producers. The game serializes them.
+  - **Amended by WP-F9 PR 1 (§3.2):** a request's lane is its header's entity; an **exclusive** identity request
+    (`UC_CREATE`, `UC_DESTROY`; `UC_PAD_SPAWN` from F9 Part B) is the last admitted command on its lane, targeted after
+    every earlier one, and alone on the lane from its admission attempt until its terminal is matched; orders (an
+    action-bearing walk included) are reconciled from state; input samples are latched; toy and test commands are
+    ordered and never coalesced. The game's only submission path is its lane queue (`FUCLaneQueue`). The guarantee this
+    section needs — the create's and destroy's outcomes are always recoverable exactly — is kept. The identity items
+    are done for RPC-created ships (`/sim/ship/create`, `/sim/ship/destroy`; WP-F9 §3.6); prepared, Garage and pad
+    ships follow in F9 PR 2.
   - A placement is stamped, or cleaned up, only after its `(lane, request_id)` is matched to an `APPLIED` receipt.
     The receipt comes from the publication or, if it was lost, from `uc_lane_receipt`. A baseline then confirms that
     the returned incarnation `(id, generation)` is still live.
