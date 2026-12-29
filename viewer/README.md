@@ -646,6 +646,10 @@ Invoke-SC /screenshot @{ name = 'after' }
 Stop-SCViewer $p
 ```
 
+A picture that somebody looks at (the owner, a reviewer, the public) is taken with `/screenshot` as it is: at picture quality, with
+reflections lit at the hit and MegaLights at full resolution. A comparison of render settings, or a shot of something that
+moves, asks for `quality = 'session'`.
+
 A port that a process already listens on is refused, with its process id: `-Port` takes another one, for a second viewer beside the first.
 `Invoke-SC` calls the viewer started last; for one that runs already, say so first: `Set-SCRpcPort 8770`.
 

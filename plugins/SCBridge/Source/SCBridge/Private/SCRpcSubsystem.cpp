@@ -19,6 +19,8 @@
 #include "SCVehicleInstances.h"
 #include "SCFirstPersonCharacter.h"
 #include "SCEnvironment.h"
+#include "SCLook.h"
+#include "RenderUtils.h"
 #include "Camera/CameraComponent.h"
 #include "AssetCompilingManager.h"
 #include "ContentStreaming.h"
@@ -1085,16 +1087,21 @@ private:
         // At full resolution: requested once TSR has had frames to settle there when dynamic resolution was running.
         const bool bUI = Flag(B, TEXT("ui"), false);
         TSharedRef<int32> Settle = MakeShared<int32>(HoldDynamicResolution() ? 8 : 0);
+        // At picture quality, unless the picture is to show the session as it runs (a comparison of settings, a moment of a
+        // movement, which the wait for the frames to settle would miss).
+        const bool bPicture = Str(B, TEXT("quality"), TEXT("picture")) != TEXT("session");
+        if (bPicture && SCLook::HoldPictureQuality(IsRayTracingEnabled())) *Settle = FMath::Max(*Settle, int32(Num(B, TEXT("settle_frames"), 64)));
         if (*Settle == 0) FScreenshotRequest::RequestScreenshot(Path, bUI, /*bAddFilenameSuffix=*/false);
         // Done when the file is written and its size holds still for a frame.
         TSharedRef<int64> Last = MakeShared<int64>(-1);
-        Defer(TEXT("/screenshot"), Num(B, TEXT("timeout_s"), 30), false, Done, [this, Path, Last, Settle, bUI](bool bTimeout) -> TSharedPtr<FJsonObject> {
+        Defer(TEXT("/screenshot"), Num(B, TEXT("timeout_s"), 30), false, Done, [this, Path, Last, Settle, bUI, bPicture](bool bTimeout) -> TSharedPtr<FJsonObject> {
+            auto Release = [this, bPicture] { ReleaseDynamicResolution(); if (bPicture) SCLook::ReleasePictureQuality(); };
             if (*Settle > 0 && --*Settle == 0) FScreenshotRequest::RequestScreenshot(Path, bUI, /*bAddFilenameSuffix=*/false);
-            if (bTimeout) ReleaseDynamicResolution();
+            if (bTimeout) Release();
             if (*Settle > 0) return nullptr;
             const int64 Size = IFileManager::Get().FileSize(*Path);
             if (Size <= 0 || Size != *Last) { *Last = Size; return nullptr; }
-            if (!bTimeout) ReleaseDynamicResolution();
+            if (!bTimeout) Release();
             FObj O = Ok();
             O->SetStringField(TEXT("path"), Path);
             O->SetNumberField(TEXT("bytes"), double(Size));

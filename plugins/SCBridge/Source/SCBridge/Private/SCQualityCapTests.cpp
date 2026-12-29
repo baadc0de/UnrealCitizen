@@ -117,4 +117,45 @@ bool FSCQualityCapAtEpic::RunTest(const FString&)
     TestEqual(TEXT("-SCMaxQuality reflections without ray tracing"), Effective(TEXT("sg.ReflectionQuality")), 3);
     return true;
 }
+
+// A picture is taken with reflections lit at the hit and MegaLights at full resolution, and the session's values come back.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPictureQuality, "SCBridge.Look.PictureQuality",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPictureQuality::RunTest(const FString&)
+{
+    IConsoleVariable* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.HardwareRayTracing.LightingMode"));
+    IConsoleVariable* Half = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MegaLights.DownsampleMode"));
+    if (!TestNotNull(TEXT("the engine's settings"), Mode) || !TestNotNull(TEXT("the engine's settings"), Half)) return false;
+    const int32 ModeBefore = Mode->GetInt(), HalfBefore = Half->GetInt();
+    auto Set = [](IConsoleVariable* Var, int32 Value) { Var->SetWithCurrentPriority(Value, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability); };
+    auto Session = [&](int32 M, int32 H) { Set(Mode, M); Set(Half, H); };
+    auto Is = [&](const TCHAR* What, int32 M, int32 H) { TestEqual(What, Mode->GetInt(), M); TestEqual(What, Half->GetInt(), H); };
+
+    Session(0, 2);
+    TestTrue(TEXT("the picture waits for the new settings"), SCLook::HoldPictureQuality(true));
+    Is(TEXT("held"), 2, 0);
+    TestFalse(TEXT("a second picture changes nothing"), SCLook::HoldPictureQuality(true));
+    SCLook::ReleasePictureQuality();
+    Is(TEXT("one picture still runs"), 2, 0);
+    SCLook::ReleasePictureQuality();
+    Is(TEXT("the session's values are back"), 0, 2);
+
+    Session(1, 0);
+    TestFalse(TEXT("a session at that quality needs no wait"), SCLook::HoldPictureQuality(true));
+    SCLook::ReleasePictureQuality();
+    Is(TEXT("and keeps its values"), 1, 0);
+
+    Session(0, 2);
+    SCLook::HoldPictureQuality(true);
+    Set(Mode, 1);
+    SCLook::ReleasePictureQuality();
+    Is(TEXT("a value that the session chose meanwhile stays"), 1, 2);
+
+    Session(0, 2);
+    TestFalse(TEXT("no ray tracing"), SCLook::HoldPictureQuality(false));
+    Is(TEXT("nothing without ray tracing"), 0, 2);
+    SCLook::ReleasePictureQuality();
+    Session(ModeBefore, HalfBefore);
+    return true;
+}
 #endif
