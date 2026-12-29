@@ -18,6 +18,8 @@
 //                                              destroy APPLIED retired, also with the first retirement UC_BUSY
 //   UnrealCitizen.Sim.Identity.BeforeAdmission UC_FULL then admitted; UC_LATE retargeted; a create unadmitted for 600 ticks
 //                                              Failed by name; a destroy refused UC_FULL retried until admitted
+//   UnrealCitizen.Sim.Identity.DestroyRequested a destroy before the create is admitted (never sent) and before its receipt is
+//                                              read (torn down unpresented, unregistered; denied: Gone): accepted, carried out
 //   UnrealCitizen.Sim.Identity.Invariant       a foreign lane receipt: UCSIM_IDENTITY_INVARIANT, fail closed, no destroy;
 //                                              a reserved id refused to a second placement
 //   UnrealCitizen.Sim.Identity.Recreation      seat and door held on (ShipX, 1); teardown, (ShipX, 2) under a larger handle;
@@ -575,6 +577,64 @@ bool FUCIdentityBeforeAdmissionTest::RunTest(const FString&)
     FString Error;
     TestTrue(TEXT("teardown"), H.L.Teardown(Tok, Error));
     TestTrue(TEXT("the destroy retried, admitted, Gone"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Gone); }));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityDestroyRequestedTest, "UnrealCitizen.Sim.Identity.DestroyRequested", Flags)
+bool FUCIdentityDestroyRequestedTest::RunTest(const FString&)
+{
+    FHarness H;
+    if (!H.Open(*this)) return false;
+    TestTrue(TEXT("a cursor first"), H.Until([&] { return H.bHave; }));
+    FString Error;
+    // The create not submitted (the session busy), and refused with its lane closed (UC_FULL): never sent again.
+    H.Q.InjectBusy(1);
+    const uint64 Unsent = H.Place(ShipX);
+    H.Q.InjectDisposition(41, UC_FULL, 1);
+    const uint64 Full = H.Place(41);
+    if (!TestTrue(TEXT("neither create admitted"), H.Find(Unsent) && H.Find(Full) && !H.Find(Unsent)->bAdmitted && !H.Find(Full)->bAdmitted)) return false;
+    TestTrue(TEXT("destroy before the create is submitted"), H.L.Teardown(Unsent, Error));
+    TestTrue(TEXT("destroy of a create refused UC_FULL"), H.L.Teardown(Full, Error));
+    TestTrue(TEXT("both Gone at once"), H.Is(Unsent, EUCPlacementState::Gone) && H.Is(Full, EUCPlacementState::Gone));
+    TestTrue(TEXT("reservations and lanes let go"), !H.L.Holder(ShipX) && !H.L.Holder(41) && !H.Q.IsClosed(ShipX) && !H.Q.IsClosed(41));
+    const uint64 Tick = H.P.Header.tick;
+    TestTrue(TEXT("half a second on"), H.Until([&] { return H.P.Header.tick > Tick + 30; }));
+    TestTrue(TEXT("no ship appeared"), !H.P.Find(ShipX) && !H.P.Find(41));
+    TestFalse(TEXT("an ended reference is refused"), H.L.Teardown(Unsent, Error));
+
+    // Admitted, its receipt not read yet (the ledger ticks, no publication is latched).
+    int32 Presented = 0;
+    H.L.OnBeforeRegister = [&Presented](const FUCPlacement&, FString&) { ++Presented; return true; };
+    auto Admitted = [&](uint64 Tok) {
+        for (int32 I = 0; I < 500 && H.Find(Tok) && !H.Find(Tok)->bAdmitted; ++I)
+        {
+            FPlatformProcess::Sleep(0.002f);
+            H.L.Tick(H.P.Header.tick);
+        }
+        return H.Find(Tok) && H.Find(Tok)->bAdmitted && H.Is(Tok, EUCPlacementState::Requested);
+    };
+    const uint64 Sent = H.Place(ShipX);
+    if (!TestTrue(TEXT("the create admitted, its receipt not latched"), Admitted(Sent))) return false;
+    TestTrue(TEXT("destroy before the receipt"), H.L.Teardown(Sent, Error));
+    TestFalse(TEXT("a second destroy is refused, as for a ship that leaves"), H.L.Teardown(Sent, Error));
+    TestTrue(TEXT("torn down to Gone"), H.Until([&] { return H.Is(Sent, EUCPlacementState::Gone); }));
+    TestTrue(TEXT("never presented or registered, one destroy"), Presented == 0 && H.Find(Sent)->Handle == 0 && H.Find(Sent)->DestroyAttempts == 1);
+    TestTrue(TEXT("the ship is gone, its id free"), !H.P.Find(ShipX) && !H.L.Holder(ShipX));
+    // A create that is denied: nothing was made, and it ends as destroyed (Failed would draw another id for it).
+    const uint64 Denied = H.Place(ShipX, {}, ShipCreate(99));
+    if (!TestTrue(TEXT("the bad create admitted"), Admitted(Denied))) return false;
+    TestTrue(TEXT("destroy before the denial"), H.L.Teardown(Denied, Error));
+    TestTrue(TEXT("Gone, nothing destroyed"), H.Until([&] { return !H.Is(Denied, EUCPlacementState::Leaving); }) && H.Is(Denied, EUCPlacementState::Gone) &&
+                                                 H.Find(Denied)->DestroyAttempts == 0);
+    // The receipt lost over a resync.
+    H.SkipReads();
+    const uint64 Lost = H.Place(ShipX);
+    TestTrue(TEXT("destroy before a receipt that is lost"), Admitted(Lost) && H.L.Teardown(Lost, Error));
+    TestTrue(TEXT("recovered and torn down"), H.Until([&] { return H.Is(Lost, EUCPlacementState::Gone); }) && H.Find(Lost)->Recoveries == 1);
+    // The id is good for the next ship.
+    const uint64 Next = H.Place(ShipX);
+    TestTrue(TEXT("the next placement of the id lives"), H.Until([&] { return H.Is(Next, EUCPlacementState::Live); }) && H.Find(Next)->Handle != 0);
+    TestEqual(TEXT("no invariant"), H.L.Invariants(), 0);
     return true;
 }
 

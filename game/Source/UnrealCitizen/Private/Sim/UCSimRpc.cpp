@@ -203,7 +203,8 @@ public:
             Reply(Okay(O));
         });
         // {session_epoch, placement} (decimal strings): teardown; another epoch's reference, or a token that resolves to
-        // nothing (Gone, Failed), is refused with status 409 and submits nothing.
+        // nothing (Gone, Failed), is refused with status 409 and submits nothing. A placement whose create is still on its way
+        // is accepted: it is destroyed as soon as that is decided.
         Out.Add(TEXT("/sim/ship/destroy"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S) return Reply(Fail(TEXT("no simulation subsystem")));

@@ -154,7 +154,20 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
         OutError = FString::Printf(TEXT("placement %llu resolves to nothing in session epoch %llu"), (unsigned long long)Token, (unsigned long long)Epoch);
         return false;
     }
-    if (P->bAwaitingRows || P->bAwaitingRegister)
+    if (P->State == EUCPlacementState::Requested && !P->Generation)
+    {
+        // Its create is not proven yet: the destroy is carried out all the same.
+        if (P->bAdmitted)
+        {
+            P->State = EUCPlacementState::Leaving; // remembered: the create's receipt goes on from here (Matched)
+            UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s before its create's receipt: destroyed once that is in"),
+                   (unsigned long long)P->Token, *UCSim::IdString(P->Id));
+            return true;
+        }
+        Cancelled(*P, TEXT("destroyed before its create was admitted")); // nothing awaited: the create is not sent any more
+        return true;
+    }
+    if (P->State == EUCPlacementState::Requested)
     {
         P->bAwaitingRows = P->bAwaitingRegister = false;
         P->State = EUCPlacementState::Live;
@@ -256,6 +269,11 @@ void FUCShipIdentity::Matched(FUCPlacement& P, const UcReceipt& R, const UcEntit
     {
         if (R.code == UC_DENIED)
         {
+            if (P.State == EUCPlacementState::Leaving)
+            {
+                Cancelled(P, TEXT("destroyed before its create was denied")); // nor is another id drawn for it
+                return;
+            }
             // The cause is typed from the view the receipt came with (review r4 #14): the id live there is §3.1's collision.
             P.bIdLive = E != nullptr;
             Fail(P, FString::Printf(TEXT("create denied (result %llu, id %s)"), (unsigned long long)R.result, P.bIdLive ? TEXT("live") : TEXT("not live")));
@@ -268,6 +286,14 @@ void FUCShipIdentity::Matched(FUCPlacement& P, const UcReceipt& R, const UcEntit
             return;
         }
         P.Generation = R.generation;
+        if (P.State == EUCPlacementState::Leaving)
+        {
+            // Destroyed while its create was on the way: torn down now, neither presented nor registered.
+            P.State = EUCPlacementState::Live;
+            FString Ignored;
+            Teardown(P.Token, Ignored);
+            return;
+        }
         // The owner may present the ship first (an Unreal actor) and register with its production rows.
         const uint64 Token = P.Token, Bound = Epoch;
         const bool bPresenting = OnProven && OnProven(P);
@@ -455,6 +481,14 @@ void FUCShipIdentity::Fail(FUCPlacement& P, const FString& Why)
         const FUCPlacement Snapshot = P;
         OnGone(Snapshot);
     }
+}
+
+void FUCShipIdentity::Cancelled(FUCPlacement& P, const FString& Why)
+{
+    P.Failure = Why;
+    P.bHasPending = false;
+    Queue.ReleaseLane(P.Id);
+    Gone(P);
 }
 
 void FUCShipIdentity::Gone(FUCPlacement& P)

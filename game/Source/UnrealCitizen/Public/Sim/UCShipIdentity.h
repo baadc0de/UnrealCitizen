@@ -2,6 +2,8 @@
 // counter (never reused in the session) when its requested id is reserved, before its create is queued; the reservation
 // holds that id for exactly one placement across every producer until the placement is Gone.
 //   Requested -> Live -> Leaving -> Destroying -> Retiring -> Gone, or Requested -> Failed -> Gone.
+//   Destroyed while Requested: a create not admitted yet is not sent any more (Gone); an admitted one waits as Leaving for
+//   its receipt, then the ship is torn down unpresented and unregistered (nothing created: Gone).
 // Ownership is proven only by a terminal receipt matched by (lane, request id) — from the publication, or after a resync
 // from uc_lane_receipt — and a baseline that agrees; then the incarnation is stamped and registered (a handle with its
 // rows, §4.1). Recovery per kind follows §3.4's tables; any other combination is a broken invariant: nothing is destroyed
@@ -110,7 +112,7 @@ private:
      *  Returns the token, or 0 with OutError (the id reserved by another placement, no session). */
     uint64 Place(uint64 RequestedId, const UcCreate& Create, TArray<UcShipResource> Rows, FName Producer, FString& OutError);
     /** Tear a placement down (§3.5): Live -> Leaving -> Destroying; false with OutError when the token resolves to
-     *  nothing (Gone, Failed, unknown) or the placement is not live. */
+     *  nothing (Gone, Failed, unknown) or the placement is leaving already. One still Requested is carried out too. */
     bool Teardown(uint64 Token, FString& OutError);
 
     /** Each latched publication, in order (bBaseline: a resync or the first read: receipts before it are lost). */
@@ -178,6 +180,8 @@ private:
     void Retire(FUCPlacement& P);
     void Fail(FUCPlacement& P, const FString& Why);
     void Gone(FUCPlacement& P);
+    /** Destroyed before anything was created for it: its request and lane let go, Gone. */
+    void Cancelled(FUCPlacement& P, const FString& Why);
     void Invariant(FUCPlacement& P, const FString& Why);
     FUCLaneQueue& Queue;
     FUCSimSession* Session = nullptr;
