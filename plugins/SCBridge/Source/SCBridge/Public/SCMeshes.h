@@ -45,6 +45,7 @@ struct SCBRIDGE_API FSCDerivedMesh
     TArray<FString> MaterialSourceNames, MaterialFamilies, Warnings;
     TSet<int32> BlendedSlots;
     bool bEnableNanite = true;
+    bool bPlant = false;
     bool bHasGeometry = false;
     TMap<FString, FMatrix> Nodes; // glTF world matrices, before host conversion
     FMatrix RootMatrix = FMatrix::Identity;
