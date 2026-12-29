@@ -1,5 +1,5 @@
 // UnrealCitizen.Grants.CargoAccess: the lock of a hold's shared access door is the registrar's for a cargo request, never the one
-// that is drawn.
+// that is drawn. A door refused later is ordered again by the next request, one order for each answer.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -17,24 +17,39 @@
 
 namespace
 {
-/** A registrar of one door: View is what it shows; it decides no write. */
+/** A registrar of one door in a live session: View is what it shows; its writes wait for the test's answer. */
 class FOneDoorArbiter final : public ISCArbiter
 {
 public:
     FSCGrantView View;
+    bool bReads = true;
+    int32 Writes = 0;
+    TArray<FSCGrantDone> Waiting;
+    void Answer(const FSCGrantOutcome& O)
+    {
+        const TArray<FSCGrantDone> Now = MoveTemp(Waiting);
+        Waiting.Reset();
+        for (const FSCGrantDone& Done : Now)
+            if (Done) Done(O);
+    }
     bool IsShared() const override { return true; }
+    uint64 SessionGeneration() const override { return 1; }
     uint64 Actor() const override { return 7; }
     uint64 Claim(const FSCGrantKey&, FSCGrantDone, FSCGrantLost) override { return 0; }
     uint64 Release(const FSCGrantKey&, FSCGrantDone) override { return 0; }
     uint64 Use(const FSCGrantKey&, int64, FSCGrantDone) override { return 0; }
     uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override { return WriteAt(Key, Value, View.Epoch, MoveTemp(Done)); }
-    uint64 WriteAt(const FSCGrantKey&, int64, uint64, FSCGrantDone) override { return 1; }
+    uint64 WriteAt(const FSCGrantKey&, int64, uint64, FSCGrantDone Done) override
+    {
+        Waiting.Add(MoveTemp(Done));
+        return ++Writes;
+    }
     bool Holds(const FSCGrantKey&) const override { return false; }
     bool Verify(const FSCGrantKey&) const override { return false; }
     bool IsPending(const FSCGrantKey&) const override { return false; }
     void Abandon(uint64) override {}
     FSCGrantReleaser Releaser() override { return [](const FSCGrantKey&, FSCGrantDone) { return uint64(0); }; }
-    bool Read(const FSCGrantKey&, FSCGrantView& Out) const override { Out = View; return true; }
+    bool Read(const FSCGrantKey&, FSCGrantView& Out) const override { Out = View; return bReads; }
     void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
 };
 } // namespace
@@ -134,6 +149,31 @@ bool FUCCargoSharedAccessTest::RunTest(const FString&)
         TestEqual(TEXT("locked in the registrar"), Ask(true, bOpened), FString(TEXT("Hold locked by owner")));
         TestEqual(TEXT("unlocked in the registrar"), Ask(false, bOpened), FString());
     }
+
+    // The door's order is decided after the request: a transfer asks every frame until the hold is open.
+    Arbiter.Answer({});
+    ++Arbiter.View.Epoch;
+    Arbiter.View.Value = SCGrants::DoorValue(false, false);
+    Ship->ApplyGrantedDoorState(0, false, false);
+    Grid->bAccessOpened = false;
+    const int32 Before = Arbiter.Writes;
+    auto Frames = [&] {
+        Refusal.Reset();
+        for (int32 I = 0; I < 5 && Refusal.IsEmpty(); ++I) Cargo->RequestAccess(Grid, true, 0, Guest, &Refusal);
+        return Arbiter.Writes - Before;
+    };
+    TestEqual(TEXT("ordered once, then waited for"), Frames(), 1);
+    ++Arbiter.View.Epoch; // another actor's write came first
+    Arbiter.Answer({});
+    TestEqual(TEXT("refused later: ordered again, once"), Frames(), 2);
+    TestEqual(TEXT("and no refusal of the transfer"), Refusal, FString());
+    // The session fails: the answer is unknown, and the registrar does not read any more.
+    Arbiter.bReads = false;
+    FSCGrantOutcome Unknown;
+    Unknown.bUnknown = true;
+    Arbiter.Answer(Unknown);
+    TestEqual(TEXT("nothing more is ordered"), Frames(), 2);
+    TestEqual(TEXT("the transfer ends with a reason"), Refusal, FString(TEXT("Grant service unavailable")));
     return !HasAnyErrors();
 }
 #endif // WITH_DEV_AUTOMATION_TESTS
