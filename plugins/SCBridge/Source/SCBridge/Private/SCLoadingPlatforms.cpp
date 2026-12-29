@@ -93,8 +93,10 @@ bool ASCVehicle::IsDoorOrderMet(int32 Door, bool bOpen) const
     const int32 Platform = LoadingPlatformOf(Door);
     if (Platform == INDEX_NONE) return IsDoorStateKnown(Door) && IsDoorOpen(Door) == bOpen;
     const FSCLoadingPlatform& L = LoadingPlatforms[Platform];
-    return L.bMoving ? L.bOpen == bOpen : NextPlatformStep(L, bOpen).Kind == FSCPlatformStep::EKind::Done;
+    return IsPlatformOrdered(L) ? L.bOpen == bOpen : NextPlatformStep(L, bOpen).Kind == FSCPlatformStep::EKind::Done;
 }
+
+bool ASCVehicle::IsPlatformOrdered(const FSCLoadingPlatform& L) const { return L.bMoving && (!L.Serial || Grants(L.Serial)); }
 
 void ASCVehicle::SetPlatformLight(const FSCLoadingPlatform& L, const FString& LightState)
 {
@@ -106,14 +108,21 @@ void ASCVehicle::SetPlatformLight(const FSCLoadingPlatform& L, const FString& Li
 
 bool ASCVehicle::OrderLoadingPlatform(int32 Index, bool bOpen, float Speed)
 {
+    // The moves of a shared order are its session's: they end with it (StepLoadingPlatform).
+    const uint64 Serial = ArbiterGeneration() ? GrantsForNew() : 0;
     FSCLoadingPlatform& L = LoadingPlatforms[Index];
     if (IsLiftControlled(DoorForRig(L.Platform))) return false; // the lift moves its door itself
-    if (L.bMoving && L.bOpen == bOpen) return true;
+    if (L.bMoving && L.bOpen == bOpen)
+    {
+        L.Serial = Serial; // on its way there already: this order's from here
+        return true;
+    }
     if (!L.bMoving && NextPlatformStep(L, bOpen).Kind == FSCPlatformStep::EKind::Done) return true;
     L.bMoving = true;
     L.bOpen = bOpen;
     L.Speed = Speed;
     L.Played = 0;
+    L.Serial = Serial;
     UE_LOG(LogSCPlatform, Display, TEXT("PLATFORM_ORDER index=%d open=%d"), Index, bOpen);
     // The client's group is in transit from the first move until the platform and its gates rest (sub_1452355b0).
     SetPlatformLight(L, L.InTransitLight);
@@ -125,6 +134,13 @@ bool ASCVehicle::StepLoadingPlatform(int32 Index)
     for (;;)
     {
         FSCLoadingPlatform& L = LoadingPlatforms[Index];
+        if (!IsPlatformOrdered(L))
+        {
+            // I2: what is left of a shared order ends with the session that granted it. A part on its way finishes its move.
+            UE_LOG(LogSCPlatform, Display, TEXT("PLATFORM_STOPPED index=%d open=%d: its order's session ended"), Index, L.bOpen);
+            StopLoadingPlatform(L);
+            return false;
+        }
         const FSCPlatformStep Step = NextPlatformStep(L, L.bOpen);
         if (Step.Kind == FSCPlatformStep::EKind::Wait) return true;
         if (Step.Kind == FSCPlatformStep::EKind::Done)
@@ -157,15 +173,17 @@ void ASCVehicle::TickLoadingPlatforms()
         if (LoadingPlatforms[I].bMoving) StepLoadingPlatform(I);
 }
 
+void ASCVehicle::StopLoadingPlatform(FSCLoadingPlatform& L)
+{
+    L.bMoving = false;
+    SetPlatformLight(L, IsDoorRecordedOpen(DoorForRig(L.Platform)) ? L.IdleOpenLight : L.IdleClosedLight); // the light of its place
+}
+
 void ASCVehicle::StopLoadingPlatforms()
 {
-    // The doors were posed anew: nothing is on its way, and the light is that of the platform's place.
+    // The doors were posed anew: nothing is on its way.
     for (FSCLoadingPlatform& L : LoadingPlatforms)
-        if (L.bMoving)
-        {
-            L.bMoving = false;
-            SetPlatformLight(L, IsDoorRecordedOpen(DoorForRig(L.Platform)) ? L.IdleOpenLight : L.IdleClosedLight);
-        }
+        if (L.bMoving) StopLoadingPlatform(L);
 }
 
 namespace

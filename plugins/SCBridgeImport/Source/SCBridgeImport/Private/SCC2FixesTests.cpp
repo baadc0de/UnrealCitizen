@@ -43,6 +43,9 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "SCVehicle.h"
+#include "SCShipLinkSubsystem.h"
+#include "SCViewerSubsystem.h"
+#include "Engine/GameInstance.h"
 #include "SCEnvironment.h"
 #include "SCEnvironmentAccess.h"
 #include "SCGrants.h"
@@ -184,6 +187,20 @@ FSCUiStateImage TestStateImage(const TCHAR* Path, std::initializer_list<const TC
     if (I.States.Num() == 1) I.States[0].Split(TEXT("."), &I.StateType, &I.State);
     return I;
 }
+/** A door that opens and closes by a clip each, its bone at 0 closed and at Travel open; bOpened: how it loads. */
+USCRigComponent* AddOpenCloseDoor(ASCVehicle* V, const TCHAR* Name, double Travel, bool bOpened)
+{
+    USCRigComponent* Rig = AddRig(V, Name);
+    AddClip(V, Rig, *(FString(Name) + TEXT("_open")), TEXT("Open"), {0, Travel / 2, Travel});
+    AddClip(V, Rig, *(FString(Name) + TEXT("_close")), TEXT("Close"), {Travel, Travel / 2, 0});
+    FSCDoorRecord R;
+    R.Door.bValid = true;
+    R.Door.OpenTag = TEXT("Open");
+    R.Door.CloseTag = TEXT("Close");
+    R.Door.bIsOpened = bOpened;
+    V->DoorRecords.Add(Rig, R);
+    return Rig;
+}
 /** A hangar with one loading platform as it loads: the platform up, its front gate closed. Bones at 0 closed, at Travel open. */
 struct FTestPlatform
 {
@@ -196,20 +213,8 @@ struct FTestPlatform
     {
         V = World->SpawnActor<ASCVehicle>();
         V->ClipCatalog = NewObject<USCClipCatalog>(V);
-        auto Door = [&](const TCHAR* Name, bool bOpened) {
-            USCRigComponent* Rig = AddRig(V, Name);
-            AddClip(V, Rig, *(FString(Name) + TEXT("_open")), TEXT("Open"), {0, Travel / 2, Travel});
-            AddClip(V, Rig, *(FString(Name) + TEXT("_close")), TEXT("Close"), {Travel, Travel / 2, 0});
-            FSCDoorRecord R;
-            R.Door.bValid = true;
-            R.Door.OpenTag = TEXT("Open");
-            R.Door.CloseTag = TEXT("Close");
-            R.Door.bIsOpened = bOpened;
-            V->DoorRecords.Add(Rig, R);
-            return Rig;
-        };
-        Pad = Door(TEXT("Pad"), true);
-        Gate = Door(TEXT("Gate"), false);
+        Pad = AddOpenCloseDoor(V, TEXT("Pad"), Travel, true);
+        Gate = AddOpenCloseDoor(V, TEXT("Gate"), Travel, false);
         V->LightGroups.Add(TestLightGroup());
         FSCLoadingPlatform P;
         P.Platform = Pad;
@@ -229,40 +234,89 @@ struct FTestPlatform
         return !V->IsDoorPlaying(DPad) && FMath::IsNearlyEqual(BoneX(Pad), bUp ? Travel : 0., 1e-3) && FMath::IsNearlyEqual(BoneX(Gate), bGateOpen ? Travel : 0., 1e-3);
     }
 };
+/** A switch "switch" of interior 0 whose press goes over Links; Vehicle's exploration is built again. */
+void AddSwitch(ASCVehicle* V, std::initializer_list<FSCItemPortLink> Links)
+{
+    USceneComponent* Switch = NewObject<USceneComponent>(V);
+    Switch->SetupAttachment(V->GetRootComponent());
+    Switch->RegisterComponent();
+    FSCInterior Interior;
+    FSCSceneInstance& Placement = Interior.Placements.AddDefaulted_GetRef();
+    Placement.EntityId = TEXT("switch");
+    Placement.ItemPortLinks = Links;
+    Placement.InteractionPoints.AddDefaulted_GetRef().Interactions = {{TEXT("Press"), TEXT("Press"), true}};
+    TMap<FString, FSCLiftBuildPart> Parts;
+    Parts.Add(Placement.EntityId, {Switch, nullptr});
+    SCVehicleLifts::BuildInteriorLifts(V, 0, Interior, V->GetRootComponent(), false, Parts);
+    V->BuildExploration();
+}
 /** One registrar for every ship of a test world: a value and an epoch per key; a write is granted at the epoch it names. */
 class FTestRegistrar final : public ISCArbiter
 {
 public:
     struct FState { int64 Value = 0; uint64 Epoch = 0; };
     TMap<uint64, FState> States;
+    uint64 Generation = 1;              // the live session (0: an arbiter without sessions)
+    bool bFailing = false;              // decisions of a session that is failing
+    bool bHold = false;                 // writes and claims wait for Decide
+    TOptional<FSCGrantOutcome> Claimed; // the answer to every claim (unset: denied)
+    TSet<uint64> Held;                  // what this actor holds
+    TArray<TFunction<void()>> Waiting;
+    TArray<uint64> Fences;              // of every write submitted
+    TFunction<void()> OnRead;           // what the outside does while the registrar is read
+    void Decide()
+    {
+        const TArray<TFunction<void()>> Now = MoveTemp(Waiting);
+        Waiting.Reset();
+        for (const TFunction<void()>& D : Now) D();
+    }
     bool IsShared() const override { return true; }
+    uint64 SessionGeneration() const override { return Generation; }
     uint64 Actor() const override { return 7; }
-    uint64 Claim(const FSCGrantKey&, FSCGrantDone Done, FSCGrantLost) override { return Refuse(Done); }
+    uint64 Claim(const FSCGrantKey& Key, FSCGrantDone Done, FSCGrantLost) override
+    {
+        if (!Claimed) return Refuse(Done);
+        TFunction<void()> Decision = [this, Key, O = *Claimed, Done = MoveTemp(Done)] {
+            if (O.bGranted) Held.Add(Key.Id);
+            if (Done) Done(O);
+        };
+        if (bHold) Waiting.Add(MoveTemp(Decision));
+        else Decision();
+        return 1;
+    }
     uint64 Release(const FSCGrantKey&, FSCGrantDone Done) override { return Refuse(Done); }
     uint64 Use(const FSCGrantKey&, int64, FSCGrantDone Done) override { return Refuse(Done); }
     uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override { return WriteAt(Key, Value, States.FindRef(Key.Id).Epoch, MoveTemp(Done)); }
     uint64 WriteAt(const FSCGrantKey& Key, int64 Value, uint64 Expected, FSCGrantDone Done) override
     {
-        FState& S = States.FindOrAdd(Key.Id);
-        FSCGrantOutcome O;
-        O.bGranted = S.Epoch == Expected;
-        if (O.bGranted) S = {Value, S.Epoch + 1};
-        O.Epoch = O.CurrentEpoch = S.Epoch;
-        O.Value = S.Value;
-        if (Done) Done(O);
+        Fences.Add(Expected);
+        TFunction<void()> Decision = [this, Key, Value, Expected, Done = MoveTemp(Done)] {
+            FState& S = States.FindOrAdd(Key.Id);
+            FSCGrantOutcome O;
+            O.bGranted = S.Epoch == Expected;
+            if (O.bGranted) S = {Value, S.Epoch + 1};
+            O.Epoch = O.CurrentEpoch = S.Epoch;
+            O.Value = S.Value;
+            O.bSessionFailing = bFailing;
+            if (Done) Done(O);
+        };
+        if (bHold) Waiting.Add(MoveTemp(Decision));
+        else Decision();
         return 1;
     }
-    bool Holds(const FSCGrantKey&) const override { return false; }
+    bool Holds(const FSCGrantKey& Key) const override { return Held.Contains(Key.Id); }
     bool Verify(const FSCGrantKey&) const override { return false; }
     bool IsPending(const FSCGrantKey&) const override { return false; }
     void Abandon(uint64) override {}
     FSCGrantReleaser Releaser() override { return [](const FSCGrantKey&, FSCGrantDone) { return uint64(0); }; }
     bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const override
     {
+        if (const TFunction<void()> Outside = OnRead) Outside();
         Out = FSCGrantView();
         const FState S = States.FindRef(Key.Id);
         Out.Value = S.Value;
         Out.Epoch = S.Epoch;
+        Out.Holder = Held.Contains(Key.Id) ? Actor() : 0;
         return true;
     }
     void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
@@ -274,7 +328,259 @@ private:
         return 0;
     }
 };
+/** A world on a test registrar. bStrict: a bundle world, whose vehicles are its environment (their doors stay shared). */
+struct FRegistrarWorld
+{
+    UWorld* World;
+    FTestRegistrar Registrar;
+
+    /** Of: an existing world, which stays its owner's (default: one of its own). */
+    explicit FRegistrarWorld(bool bStrict, UWorld* Of = nullptr) : World(Of ? Of : UWorld::CreateWorld(EWorldType::Game, false)), bOwn(!Of)
+    {
+        SCGrants::SetProvider([this](const UObject* Context) -> ISCArbiter* {
+            if (Context && Context->GetWorld() == World) return &Registrar;
+            return Provider ? Provider(Context) : nullptr;
+        });
+        SCGrants::SetStrictQuery([this, bStrict](const UObject* Context) {
+            if (Context && Context->GetWorld() == World) return bStrict;
+            return Strict && Strict(Context);
+        });
+        SCGrants::EnvironmentForTests() = [this](const ASCVehicle& V) { return V.GetWorld() == World || (Environment && Environment(V)); };
+    }
+    ~FRegistrarWorld()
+    {
+        if (bOwn) World->DestroyWorld(false);
+        SCGrants::SetProvider(Provider);
+        SCGrants::SetStrictQuery(Strict);
+        SCGrants::EnvironmentForTests() = Environment;
+    }
+    /** The next session; the answers that the old one owes V, not yet delivered. */
+    TArray<TFunction<void()>> NextSession(ASCVehicle* V)
+    {
+        ++Registrar.Generation;
+        Registrar.Held.Reset();
+        TArray<TFunction<void()>> Answers;
+        V->SettleArbiterSession(Answers);
+        return Answers;
+    }
+    void EndSession(ASCVehicle* V)
+    {
+        for (const TFunction<void()>& A : NextSession(V)) A();
+    }
+    static void Identify(ASCVehicle* V)
+    {
+        V->GrantShipId = SCGrants::Id(TEXT("ship"), TEXT("test:registrar"));
+        V->bGrantLocal = false;
+    }
+    /** A vehicle with one closed door. */
+    ASCVehicle* Ship(int32& OutDoor)
+    {
+        ASCVehicle* V = World->SpawnActor<ASCVehicle>();
+        Identify(V);
+        V->ClipCatalog = NewObject<USCClipCatalog>(V);
+        USCRigComponent* Rig = AddOpenCloseDoor(V, TEXT("Hatch"), 50, false);
+        V->PortRigs.Add(TEXT("port_hatch"), Rig);
+        V->BuildExploration();
+        OutDoor = V->DoorForRig(Rig);
+        return V;
+    }
+
+private:
+    const bool bOwn;
+    const TFunction<ISCArbiter*(const UObject*)> Provider = SCGrants::GetProvider();
+    const TFunction<bool(const UObject*)> Strict = SCGrants::GetStrictQuery();
+    const TFunction<bool(const ASCVehicle&)> Environment = SCGrants::EnvironmentForTests();
+};
 } // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorGrantSessionTest, "SCBridge.Doors.GrantSession", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCDoorGrantSessionTest::RunTest(const FString&)
+{
+    const FName Visitor = TEXT("visitor");
+    using EAction = ESCShipDoorAction;
+    int32 Door = INDEX_NONE;
+    auto Into = [](TArray<FString>& Answers) { return [&Answers](const FString& Why) { Answers.Add(Why.IsEmpty() ? FString(TEXT("done")) : Why); }; };
+    {
+        // Outside a bundle world an arbiter may have no sessions (the game's, before WP-F9 gives it one): it takes orders.
+        FRegistrarWorld W(false);
+        W.Registrar.Generation = 0;
+        ASCVehicle* V = W.Ship(Door);
+        TestEqual(TEXT("an arbiter without sessions takes the order"), V->OrderShipDoor(Door, EAction::Open, Visitor), FString());
+        TestTrue(TEXT("and the door opens"), V->IsDoorOpen(Door) && W.Registrar.Fences.Num() == 1);
+        // A second order of this instance behind its first is no competing write.
+        W.Registrar.bHold = true;
+        TArray<FString> Answers;
+        V->OrderShipDoor(Door, EAction::Close, Visitor, {}, Into(Answers));
+        V->FencedDoorPlay(Door, true, NAME_None, false, 0.f, Into(Answers));
+        W.Registrar.Decide();
+        W.Registrar.Decide();
+        TestTrue(TEXT("the one behind is resolved after it"), Answers == TArray<FString>({TEXT("done"), TEXT("done")}) && V->IsDoorOpen(Door));
+    }
+    {
+        FRegistrarWorld W(true);
+        W.Registrar.Generation = 0;
+        ASCVehicle* V = W.Ship(Door);
+        TestEqual(TEXT("a bundle world without a session refuses"), V->OrderShipDoor(Door, EAction::Open, Visitor), FString(TEXT("Grant service unavailable")));
+    }
+    {
+        // I3: while the order's snapshot is read, the session ends and another order is made in the next one.
+        FRegistrarWorld W(true);
+        ASCVehicle* V = W.Ship(Door);
+        TArray<FString> First, Second;
+        W.Registrar.OnRead = [&] {
+            W.Registrar.OnRead = nullptr;
+            W.Registrar.Generation = 2;
+            V->OrderShipDoor(Door, EAction::Lock, NAME_None, {}, Into(Second));
+        };
+        V->RequestDoorGrant(Door, EAction::Open, Visitor, {}, Into(First), false);
+        TestTrue(TEXT("the first is settled once with its session"), First == TArray<FString>({TEXT("Grant session ended")}));
+        TestEqual(TEXT("the second is answered once"), Second.Num(), 1);
+        TestTrue(TEXT("the first wrote nothing and moved nothing"), !V->IsDoorOpen(Door) && W.Registrar.Fences.Num() <= 1 && !V->IsDoorGrantPending(Door));
+    }
+    {
+        // A decision of a failing session is told; it moves nothing, and nothing follows it.
+        FRegistrarWorld W(true);
+        ASCVehicle* V = W.Ship(Door);
+        TArray<FString> Open, Behind;
+        bool bFollowed = false;
+        W.Registrar.bHold = true;
+        V->RequestDoorGrant(Door, EAction::Open, Visitor, {}, Into(Open), false, {}, [&](uint64) { bFollowed = true; });
+        V->RequestDoorGrant(Door, EAction::Close, Visitor, {}, Into(Behind), false);
+        W.Registrar.bFailing = true;
+        W.Registrar.Decide();
+        TestTrue(TEXT("answered by its decision"), Open == TArray<FString>({TEXT("done")}));
+        TestTrue(TEXT("no motion, no follow-up, nothing issued behind it"), !V->IsDoorOpen(Door) && !bFollowed && W.Registrar.Fences.Num() == 1 && Behind.IsEmpty());
+        W.Registrar.Generation = 2;
+        TArray<TFunction<void()>> Answers;
+        V->SettleArbiterSession(Answers);
+        for (const TFunction<void()>& A : Answers) A();
+        TestTrue(TEXT("the one behind is settled with the session"), Behind == TArray<FString>({TEXT("Grant session ended")}));
+    }
+    {
+        // I3: whoever is told of an order may end the session. Nothing of the call goes on in the next one.
+        USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+        if (!TestNotNull(TEXT("headless viewer"), Viewer)) return false;
+        ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+        UWorld* World = Viewer->GetGameInstance()->GetWorld();
+        USCShipLinkSubsystem* Link = World->GetSubsystem<USCShipLinkSubsystem>();
+        FRegistrarWorld W(false, World);
+        ASCVehicle* V = W.Ship(Door);
+        V->Manifest.Root.EntityName = TEXT("TEST_Ship");
+        Link->OnWorldBeginPlay(*World); // binds to the viewer
+        Viewer->AdoptPackageVehicle(V);
+        FRegistrarWorld::Identify(V);
+        W.Registrar.States.Add(SCGrants::DoorKey(*V, Door).Id, {SCGrants::DoorValue(false, false), 1});
+        bool bFollowed = false;
+        V->RequestDoorGrant(Door, EAction::Close, Visitor, {}, [&](const FString&) { W.EndSession(V); }, false, {}, [&](uint64) { bFollowed = true; });
+        TestFalse(TEXT("no follow-up of an order that was met already"), bFollowed);
+
+        bool bEnd = false;
+        const FDelegateHandle Listener = ASCVehicle::OnDoorMotion.AddLambda([&](ASCVehicle* Moved, int32, bool, ASCVehicle::EDoorMotion) {
+            if (Moved == V && bEnd)
+            {
+                bEnd = false;
+                W.EndSession(V);
+            }
+        });
+        ON_SCOPE_EXIT { ASCVehicle::OnDoorMotion.Remove(Listener); };
+        V->ShipDoors[Door].Group = ESCShipDoorGroup::Exterior;
+        V->OrderShipDoor(Door, EAction::Open, Visitor);
+        V->Tick(2.f);
+        bEnd = true;
+        const TArray<FSCShipDoorResult> Secured = V->SecureShip(Link->GetPlayer());
+        TestTrue(TEXT("secured: the lock that would follow the close ends with the session"),
+                 !bEnd && Secured.Num() == 1 && !Secured[0].bPending && !V->IsSecurePending(Door));
+
+        V->Tick(2.f);
+        AddSwitch(V, {{TEXT("Press"), TEXT("port_hatch"), TEXT("Open")}, {TEXT("Press"), TEXT("port_hatch"), TEXT("Close")}});
+        W.Registrar.Fences.Reset();
+        bEnd = true;
+        V->SendInteractionIn(0, TEXT("switch"), TEXT("Press"), V->GetActorLocation());
+        TestTrue(TEXT("a press: its second delivery is not the next session's"), !bEnd && W.Registrar.Fences.Num() == 1 && V->IsDoorOpen(Door));
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorObservedFenceTest, "SCBridge.Doors.ObservedFence", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCDoorObservedFenceTest::RunTest(const FString&)
+{
+    // A write decided from an observed state is fenced on the epoch of that state: another actor's write since then wins.
+    for (const bool bStrict : {true, false})
+    {
+        AddInfo(bStrict ? TEXT("a bundle world") : TEXT("a shared session outside a bundle world"));
+        int32 Door = INDEX_NONE;
+        FRegistrarWorld W(bStrict);
+        ASCVehicle* V = W.Ship(Door);
+        FTestRegistrar::FState& State = W.Registrar.States.Add(SCGrants::DoorKey(*V, Door).Id);
+        State = {SCGrants::DoorValue(false, false), 1};
+        if (bStrict)
+        {
+            // A switch of a vehicle port toggles the hull door for the player.
+            AddSwitch(V, {{TEXT("Press"), TEXT("port_hatch"), TEXT("Toggle")}});
+            int32 Reads = 0;
+            W.Registrar.OnRead = [&] {
+                if (++Reads == 2) State = {SCGrants::DoorValue(false, false), 5}; // after the press was decided, before its write
+            };
+            V->SendInteractionIn(0, TEXT("switch"), TEXT("Press"), V->GetActorLocation());
+            W.Registrar.OnRead = nullptr;
+            TestTrue(TEXT("the press is fenced on the state it was decided from"), W.Registrar.Fences == TArray<uint64>({1}));
+            TestTrue(TEXT("and loses to the write since"), State.Epoch == 5 && !V->IsDoorOpen(Door));
+            V->SendInteractionIn(0, TEXT("switch"), TEXT("Press"), V->GetActorLocation());
+            TestTrue(TEXT("pressed again, it opens"), State.Epoch == 6 && V->IsDoorOpen(Door));
+        }
+        // A sensor: its close follows its own open.
+        State = {SCGrants::DoorValue(false, false), 10};
+        V->PresentGrantedDoors();
+        V->Tick(2.f);
+        FSCDoorSensor Sensor;
+        Sensor.Anchor = V->GetRootComponent();
+        Sensor.Box = FBox(FVector(-100), FVector(100));
+        Sensor.ExitDelay = 0.5f;
+        Sensor.Doors.Add(V->Doors[Door].Rig.Get());
+        V->DoorSensors.Add(Sensor);
+        const FVector Inside(0, 0, 0), Outside(1000, 0, 0);
+        W.Registrar.Fences.Reset();
+        W.Registrar.bHold = true;
+        for (const double Now : {1.0, 1.1, 1.2}) V->UpdateDoorSensors(Inside, Now);
+        TestTrue(TEXT("one order while its grant is awaited"), W.Registrar.Waiting.Num() == 1 && !V->IsDoorOpenedBySensor(Door));
+        W.Registrar.Decide();
+        W.Registrar.Decide();
+        TestTrue(TEXT("one write, and the door is the sensor's"), W.Registrar.Fences.Num() == 1 && V->IsDoorOpenedBySensor(Door) && State.Epoch == 11);
+        W.Registrar.bHold = false;
+        V->UpdateDoorSensors(Outside, 3.0);
+        TestTrue(TEXT("it closes the door it opened, at its open's epoch"), W.Registrar.Fences.Last() == 11 && State.Value == SCGrants::DoorValue(false, false) &&
+                                                                                   !V->IsDoorOpenedBySensor(Door));
+        V->Tick(2.f);
+        V->UpdateDoorSensors(Inside, 4.0);
+        TestTrue(TEXT("opened again"), V->IsDoorOpenedBySensor(Door) && State.Epoch == 13);
+        State.Epoch = 15; // closed and opened again by somebody else
+        V->UpdateDoorSensors(Outside, 6.0);
+        TestTrue(TEXT("a door opened by somebody since stays open"), W.Registrar.Fences.Last() == 13 && State.Epoch == 15 && State.Value == SCGrants::DoorValue(true, false));
+        // The close and lock after a cargo's own open, likewise.
+        V->Tick(2.f);
+        V->SetCargoRelockForTests(Door, true);
+        State.Epoch = 17;
+        W.Registrar.Fences.Reset();
+        V->RestoreCargoDoorLocks();
+        TestTrue(TEXT("a door opened again since the cargo's open is left alone"), W.Registrar.Fences.IsEmpty() && !V->HasCargoRelock(Door));
+        V->SetCargoRelockForTests(Door, true);
+        for (int32 I = 0; I < 4; ++I)
+        {
+            V->RestoreCargoDoorLocks();
+            V->Tick(2.f);
+        }
+        TestTrue(TEXT("else it is closed at the epoch of that open, and locked"), W.Registrar.Fences == TArray<uint64>({17, 18}) &&
+                                                                                     State.Value == SCGrants::DoorValue(false, true) && !V->HasCargoRelock(Door));
+        // A shared door's lock is the registrar's, not the one that is drawn.
+        State = {SCGrants::DoorValue(false, true), 30};
+        V->SetDoorLocked(Door, false);
+        TestEqual(TEXT("locked there"), V->DoorOrderRefusal(Door, ESCShipDoorAction::Open, TEXT("visitor")), FString(TEXT("Locked")));
+        State = {SCGrants::DoorValue(false, false), 31};
+        V->SetDoorLocked(Door, true);
+        TestEqual(TEXT("unlocked there"), V->DoorOrderRefusal(Door, ESCShipDoorAction::Open, TEXT("visitor")), FString());
+    }
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorRestStateTest, "SCBridge.Doors.RestStateAndToggle", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCDoorRestStateTest::RunTest(const FString&)
@@ -1198,13 +1504,13 @@ bool FSCDoorCargoRelockPreviewTest::RunTest(const FString&)
             V->PlayPreviewClip(Mode == ESCClipLoop::Once ? 1 : 0, Mode, 1.f);
             V->Tick(.2f);
         }
-        V->ShipDoors[0].bCargoRelock = true;
+        V->SetCargoRelockForTests(0, true);
         V->RestoreCargoDoorLocks();
         TestFalse(TEXT("cargo does not lock a mid-travel door"), V->IsDoorLocked(0));
         TestNotNull(TEXT("cargo issues its own Close before locking"), Playing(V, Rig));
         for (int32 I = 0; I < 30; ++I) V->Tick(.02f);
         TestTrue(TEXT("cargo closes and relocks the door"), V->IsDoorLocked(0) && BoneX(Rig) == 0. && !V->IsDoorPlaying(0));
-        V->ShipDoors[0].bCargoRelock = false;
+        V->SetCargoRelockForTests(0, false);
     }
     return !HasAnyErrors();
 }
@@ -1921,6 +2227,179 @@ bool FSCPlatformRegistrarTest::RunTest(const FString&)
     TestTrue(TEXT("the lift moves its gate"), A.V->PlayDoor(A.DGate, false));
     A.Settle();
     TestTrue(TEXT("alone"), A.Stands(true, false));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLiftGrantSessionTest, "SCBridge.Lift.GrantSession", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLiftGrantSessionTest::RunTest(const FString&)
+{
+    auto WithLift = [](FRegistrarWorld& W) {
+        int32 Door = INDEX_NONE;
+        ASCVehicle* V = W.Ship(Door);
+        FSCLiftRecord Record;
+        Record.EntityId = TEXT("carriage");
+        Record.MaxSpeed = 1.f;
+        Record.EasingDistance = 0.1f;
+        for (int32 I = 0; I < 4; ++I) Record.Stops.AddDefaulted_GetRef().Position = FVector(0, 0, 3 * I);
+        const TSharedRef<FSCLift> Lift = MakeShared<FSCLift>();
+        Lift->Id = 0;
+        Lift->Init(Record, [](const FVector& Metres) { return Metres * 100; });
+        V->Lifts.Add(Lift);
+        return V;
+    };
+    auto Call = [](ASCVehicle* V, int32 Stop) {
+        return V->LiftInput(0, [V, Stop] { return V->Lifts[0]->RequestStop(Stop, TEXT("test"), NAME_None); }, TEXT("test"), Stop);
+    };
+    auto NextSession = [](FRegistrarWorld& W, ASCVehicle* V) { return W.NextSession(V); };
+    auto Deliver = [](const TArray<TFunction<void()>>& Answers) { for (const TFunction<void()>& A : Answers) A(); };
+    auto Run = [](FSCLift& L) { for (int32 I = 0; I < 600; ++I) L.Tick(0.05); };
+    FSCGrantOutcome Granted;
+    Granted.bGranted = true;
+    {
+        // What nobody decided, and what a failing session still grants, is no hold: the input is refused.
+        FRegistrarWorld W(false);
+        ASCVehicle* V = WithLift(W);
+        FSCGrantOutcome Unknown, Failing = Granted;
+        Unknown.bUnknown = true;
+        Failing.bSessionFailing = true;
+        for (const FSCGrantOutcome& O : {Unknown, Failing})
+        {
+            W.Registrar.Claimed = O;
+            TestFalse(TEXT("the call is refused"), Call(V, 1));
+            TestTrue(TEXT("nothing asked of the lift, no control of it"), V->Lifts[0]->Queue.IsEmpty() && !V->LiftGrantOf(0));
+            W.Registrar.Held.Reset();
+        }
+    }
+    {
+        // I2: the stops a lift still has to serve end with the session they were ordered in; a leg under way arrives.
+        FRegistrarWorld W(false);
+        W.Registrar.Claimed = Granted;
+        ASCVehicle* V = WithLift(W);
+        FSCLift& L = *V->Lifts[0];
+        TestTrue(TEXT("called to two stops"), Call(V, 1) && Call(V, 2) && L.Queue.Num() == 2);
+        for (int32 I = 0; I < 40 && L.State != ESCLiftState::Moving; ++I) L.Tick(0.05);
+        TestTrue(TEXT("on its way to the first"), L.State == ESCLiftState::Moving && L.TargetStop == 1);
+        const TArray<TFunction<void()>> Answers = NextSession(W, V);
+        TestEqual(TEXT("nothing outside is told before the delivery"), L.Queue.Num(), 2);
+        Deliver(Answers);
+        Run(L);
+        TestTrue(TEXT("it arrives, and does not go on to the second"), L.IsIdle() && L.CurrentStop == 1);
+
+        // A follower's stops, taken from another holder's state, likewise.
+        FSCLiftIntent Theirs;
+        Theirs.At = 1;
+        Theirs.Target = 3;
+        FSCGrantView View;
+        View.Holder = 9;
+        View.Epoch = 4;
+        View.Value = SCGrants::LiftValue(Theirs);
+        TestTrue(TEXT("follows the other holder"), V->ReconcileLift(0, View) && L.Queue.Num() == 1);
+        Deliver(NextSession(W, V));
+        Run(L);
+        TestTrue(TEXT("their call ended with the session"), L.IsIdle() && L.CurrentStop == 1);
+
+        // Lost, and not yet reconciled when the session ends.
+        Call(V, 2);
+        V->EndLiftControl(0, TEXT("lost"));
+        Deliver(NextSession(W, V));
+        TestTrue(TEXT("a lost lift's stops too"), L.Queue.IsEmpty());
+
+        // Taken in the next session before the old one's answers are delivered: that session's call stands.
+        Call(V, 2);
+        const TArray<TFunction<void()>> Late = NextSession(W, V);
+        Call(V, 3);
+        Deliver(Late);
+        TestTrue(TEXT("the new session's call stands"), L.Queue.ContainsByPredicate([](const FSCLiftRequest& R) { return R.Stop == 3; }));
+    }
+    {
+        // I3: an input that waited for its claim ends the session: the inputs behind it are dropped with it.
+        FRegistrarWorld W(false);
+        W.Registrar.Claimed = Granted;
+        W.Registrar.bHold = true;
+        ASCVehicle* V = WithLift(W);
+        int32 Applied = 0;
+        V->LiftInput(0, [&] { ++Applied; Deliver(NextSession(W, V)); return true; }, TEXT("test"), 1);
+        V->LiftInput(0, [&] { ++Applied; return true; }, TEXT("test"), 2);
+        W.Registrar.Decide();
+        TestTrue(TEXT("only the first ran"), Applied == 1 && !V->LiftGrantOf(0));
+    }
+    {
+        // I3: whoever is told of a call ends the session: the call ends with it, the actor's own and a follower's first.
+        FRegistrarWorld W(false);
+        W.Registrar.Claimed = Granted;
+        ASCVehicle* V = WithLift(W);
+        FSCLift& L = *V->Lifts[0];
+        bool bEnd = true;
+        L.OnRequested.AddLambda([&](int32, const FString&, FName) {
+            if (bEnd) W.EndSession(V);
+            bEnd = false;
+        });
+        Call(V, 1);
+        TestTrue(TEXT("no stop is left of an own call"), !bEnd && L.Queue.IsEmpty());
+        FSCLiftIntent Theirs;
+        Theirs.At = 0;
+        Theirs.Target = 1;
+        Theirs.Queue = {3};
+        FSCGrantView View;
+        View.Holder = 9;
+        View.Epoch = 4;
+        View.Value = SCGrants::LiftValue(Theirs);
+        bEnd = true;
+        TestFalse(TEXT("the follow ends"), V->ReconcileLift(0, View));
+        TestTrue(TEXT("and leaves no stop"), !bEnd && L.Queue.IsEmpty());
+    }
+    {
+        // The lift of a bundle world's environment is local: no session's end touches it.
+        FRegistrarWorld W(true);
+        ASCVehicle* V = WithLift(W);
+        TestTrue(TEXT("called"), Call(V, 2));
+        Deliver(NextSession(W, V));
+        TestEqual(TEXT("its stop stays"), V->Lifts[0]->Queue.Num(), 1);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlatformSessionTest, "SCBridge.Platform.Session", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlatformSessionTest::RunTest(const FString&)
+{
+    const FName Visitor = TEXT("visitor");
+    FRegistrarWorld W(true);
+    const FTestPlatform P(W.World, 50);
+    FRegistrarWorld::Identify(P.V);
+    const uint64 Id = SCGrants::DoorKey(*P.V, P.DPad).Id;
+    // Loaded raised with its gate shut: a press on either door lowers it, whether nobody ever wrote it or only its lock was.
+    for (const FTestRegistrar::FState& Rest : {FTestRegistrar::FState(), FTestRegistrar::FState{SCGrants::DoorRestValue(false), 3}})
+        for (const int32 Door : {P.DPad, P.DGate})
+        {
+            W.Registrar.States.Add(Id, Rest);
+            ++W.Registrar.Generation;
+            TestEqual(TEXT("pressed"), P.V->ToggleShipDoor(Door, false, Visitor), FString());
+            TestEqual(TEXT("the platform goes down, by either door"), W.Registrar.States[Id].Value, SCGrants::DoorValue(false, false));
+            P.V->ResetPose();
+        }
+
+    // Raised and open; then ordered down: the gate shuts, the platform goes down. The session ends while the gate moves.
+    W.Registrar.States.Reset();
+    TestEqual(TEXT("ordered open"), P.V->OrderShipDoor(P.DPad, ESCShipDoorAction::Open, Visitor), FString());
+    P.Settle();
+    TestTrue(TEXT("open"), P.Stands(true, true));
+    TestEqual(TEXT("ordered down"), P.V->OrderShipDoor(P.DPad, ESCShipDoorAction::Close, Visitor), FString());
+    P.V->Tick(0.05f);
+    ++W.Registrar.Generation;
+    P.Settle();
+    TestTrue(TEXT("the gate has shut and the platform stays: the order ended with its session"), P.Stands(true, false));
+    TestTrue(TEXT("its light rests"), P.V->LightGroups[0].LightState != TEXT("Emergency"));
+    P.V->PresentGrantedDoors();
+    P.Settle();
+    TestTrue(TEXT("the next session presents the registrar's state"), P.Stands(false, false));
+
+    // On its way up when the session ends, and ordered up in the next one before it stopped: it goes on under that order.
+    TestEqual(TEXT("ordered up"), P.V->OrderShipDoor(P.DPad, ESCShipDoorAction::Open, Visitor), FString());
+    P.V->Tick(0.05f);
+    ++W.Registrar.Generation;
+    TestEqual(TEXT("ordered up again"), P.V->OrderShipDoor(P.DGate, ESCShipDoorAction::Open, Visitor), FString());
+    P.Settle();
+    TestTrue(TEXT("up and open"), P.Stands(true, true));
     return !HasAnyErrors();
 }
 
