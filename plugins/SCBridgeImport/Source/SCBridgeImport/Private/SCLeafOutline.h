@@ -12,7 +12,7 @@ struct FSCCoverage
 namespace SCLeafOutline
 {
 inline constexpr int32 Version = 1;
-inline constexpr float ErrorTexels = 24.0f;
+inline constexpr float ErrorTexels = 6.0f;
 inline constexpr float MaxErrorTexels = 64.0f;
 
 // One package shares atlas outlines between the workers that derive its meshes.
