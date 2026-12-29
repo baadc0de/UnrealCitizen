@@ -238,7 +238,8 @@ The 4090's rows sum to 18.5 ms before upscaling, with a large ship in view [C on
 | Game module `Planet/`, new | selection, tile factory, instances, sky, sun, water, routes. Needs WP-U7 |
 | `scviewer-core`, `-cli`; `SCBridgeImport` | `kit`; plant and rock meshes, masters: from WP-W6 |
 
-**From the valley (WP-W6):** `uc-valley`'s hash, noise, species limits, scatter and instance record move into `uc-planet`; `uc-valley` stays as a thin flat front end.
+**From the valley (WP-W6):** species limits, scatter and the instance record move into `uc-planet` in step 4, using the
+planet hash. The valley's hash, noise and fixtures stay in `uc-valley`.
 
 **Requests to the valley** (changes to the merged WP-W6 brief, for its card): scatter takes the cell size as a parameter; `FSCTerrainTile` accepts explicit vertex positions; the load test passes with the sun moving; the blocking cut is the kit class, not the collision shape.
 
@@ -248,7 +249,7 @@ The 4090's rows sum to 18.5 ms before upscaling, with a large ship in view [C on
 
 | Step | Shows | The number that changes the plan | Waits for |
 |---|---|---|---|
-| 1 Probe | Rust only: lattice with exact edges and the owner rule, lazy per-face maps with borders, `post`, `bound`, `chunk`; Linux build. Tests, each on the maps alone and on the whole generated post, owner rule off: 10⁵ points of the 12 edge lines and the 8 corners are bit-equal from every face; the largest step over one cell across an edge or corner is at most 1.5 times the largest one texel inside, over as many points; a chunk alone equals the same chunk of a larger area | post ≤ 1 µs, chunk ≤ 0.5 ms; over 1 ms: fewer octaves or 24 m chunks. Digests differ between systems: integer mapping | nothing; `scatter`: WP-W6, a fixture until then |
+| 1 Probe | Rust only: lattice with exact edges and the owner rule, lazy per-face maps with borders, `post`, `bound`, `chunk`; Linux build. Tests, each on the maps alone and on the whole generated post, owner rule off: 10⁵ points of the 12 edge lines and the 8 corners are bit-equal from every face; the largest step over one cell across an edge or corner is at most 1.5 times the largest one texel inside, over as many points; a chunk alone equals the same chunk of a larger area | post ≤ 1 µs, chunk ≤ 0.5 ms; over 1 ms: fewer octaves or 24 m chunks. Digests differ between systems: integer mapping | nothing; valley fixtures stay, and limits, scatter and the instance record move in step 4 |
 | 2 Ball | quadtree, tile factory, body, sky, sun, sea; body-fixed anchor. Legs: orbit straight down; 1,200 and 300 m/s at 200 m; stand on the equator and at 45° south; the sun table's rows, among them a ship hovering at night and one sunlit in orbit over the night side, an airless moon, dusk with a lit moon, a 5 km plateau after sunset, Lumen and fog at night; a low sun from 1 and 10 km; two bodies with air; again on a 100 km body, on both machines | terrain with its sun shadows ≤ 5 ms on the 4090, sun moving; game-thread ms per tile; section 5's two measurements | WP-U7; night in Lumen and fog: engine tasks (a) and (b) of section 10 |
 | 3 Stand | Rust: `Ground` with overlay and key state. A walker crosses 10 km of patches and a rung, walks down a ramp, back in, and out of a site's door; a ramp lift touches ground; a ship tries 300 points: flat ones are accepted; no accepted rest has a point below ground or under three gear points bearing. Then the game | section 6's three gates; cores per 10,000 walkers replayed cold; step at a switch ≤ 1 cm | step 1; landing: F7 PR 2; the game: F8 PR 4, F9 |
 | 4 Forest | trunks and boulders block; forest and far forest drawn | 60 fps on the 4090 with 0.75 M trees, sun moving, a ship in view; else 2 km and earlier far cover | WP-W6, steps 2-3 |
