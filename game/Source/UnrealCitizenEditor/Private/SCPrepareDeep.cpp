@@ -2,6 +2,7 @@
 #include "SCPrepareDeep.h"
 #include "SCEnvironment.h"
 #include "SCPrepareTerrain.h"
+#include "SCPrepareValley.h"
 #include "SCVehicle.h"
 #include "UCScenario.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -601,6 +602,8 @@ FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Sou
     }
     // The terrain level (PR 2): the writer's identity first (a rebuilt writer is refused before it runs anything).
     if (FString Why = SCPrepareTerrain::WriterProblem(Record, Writer); !Why.IsEmpty()) return Why;
+    // A valley's level: by this writer, for the definition's key, with the record's pack.
+    if (FString Why = SCPrepareValley::Problem(Record, Source, Writer); !Why.IsEmpty()) return Why;
     // The packs, in Rust. With a world, the route file too: its terrain list selects the world pack's terrain sections when
     // the definition has terrain_mesh.
     FString Out, Error;
