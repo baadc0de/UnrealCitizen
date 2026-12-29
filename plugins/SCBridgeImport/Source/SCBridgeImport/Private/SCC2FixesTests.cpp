@@ -236,6 +236,8 @@ public:
     struct FState { int64 Value = 0; uint64 Epoch = 0; };
     TMap<uint64, FState> States;
     bool IsShared() const override { return true; }
+    // A live session (WP-F9 review r8 #7: a shared arbiter without one refuses door orders at enqueue).
+    uint64 SessionGeneration() const override { return 1; }
     uint64 Actor() const override { return 7; }
     uint64 Claim(const FSCGrantKey&, FSCGrantDone Done, FSCGrantLost) override { return Refuse(Done); }
     uint64 Release(const FSCGrantKey&, FSCGrantDone Done) override { return Refuse(Done); }
@@ -1198,13 +1200,13 @@ bool FSCDoorCargoRelockPreviewTest::RunTest(const FString&)
             V->PlayPreviewClip(Mode == ESCClipLoop::Once ? 1 : 0, Mode, 1.f);
             V->Tick(.2f);
         }
-        V->ShipDoors[0].bCargoRelock = true;
+        V->SetCargoRelockForTests(0, true);
         V->RestoreCargoDoorLocks();
         TestFalse(TEXT("cargo does not lock a mid-travel door"), V->IsDoorLocked(0));
         TestNotNull(TEXT("cargo issues its own Close before locking"), Playing(V, Rig));
         for (int32 I = 0; I < 30; ++I) V->Tick(.02f);
         TestTrue(TEXT("cargo closes and relocks the door"), V->IsDoorLocked(0) && BoneX(Rig) == 0. && !V->IsDoorPlaying(0));
-        V->ShipDoors[0].bCargoRelock = false;
+        V->SetCargoRelockForTests(0, false);
     }
     return !HasAnyErrors();
 }
