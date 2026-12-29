@@ -261,9 +261,9 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     if (auto* X = Check(TEXT("blend_palette_fold"), ESCMaster::Layered, ESCBlend::Opaque, false, false))
     {
         // paletteLib ApplyPaletteParams: `Smoothness *= layerGloss * gloss` is unconditional, so the palette gloss
-        // (0.8) and the layer GlossMult (0.5) also scale a layer without an authored Shininess or a gloss map.
+        // (0.8) and the layer GlossMult (0.5) also scale the Shininess of a layer without a gloss map.
         TestEqual(TEXT("no gloss map"), X->Scalars[TEXT("Layer0UseSmoothnessMap")], 0.f);
-        TestEqual(TEXT("no Shininess: default smoothness x layer gloss x palette gloss"), X->Scalars[TEXT("Layer0Smoothness")], 0.5f * 0.5f * 0.8f);
+        TestEqual(TEXT("Shininess x layer gloss x palette gloss"), X->Scalars[TEXT("Layer0Smoothness")], 0.6f * 0.5f * 0.8f);
         // The sampling shader multiplies the spec map (LayerAttribs_ReadSpecular) before ApplyTintsAndPalette picks
         // the palette or the layer specular, so the map scales whichever F0 the palette rule selects: the mean
         // stands in for the sample and folds into the palette specular too.
@@ -342,7 +342,7 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("%THIN_FILM without ThinFilmThickness: the shader default"), X->Scalars[TEXT("ThinFilmThickness")], float(Star.GlassThinFilmThicknessDefault));
         TestTrue(TEXT("%HEIGHT_MAP without an exported TexSlot8 is reported"), Warned(*X, TEXT("TexSlot8")));
         TestTrue(TEXT("%TINT_MAP without an exported TexSlot4 is reported"), Warned(*X, TEXT("TexSlot4")));
-        TestTrue(TEXT("glass without Specular is reported"), Warned(*X, TEXT("Specular")));
+        TestTrue(TEXT("glass without Specular: the game's 0"), Near(X->Vectors[TEXT("SpecularColor")], FLinearColor::Black));
     }
     if (auto* X = Check(TEXT("decal_pom"), ESCMaster::MeshDecalRelief, ESCBlend::Translucent, true, true))
     {
@@ -465,8 +465,6 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     if (auto* X = Check(TEXT("glow_zero"), ESCMaster::Illum, ESCBlend::Opaque, false, false))
     {
         TestEqual(TEXT("Glow = 0 with Emissive = 1,1,1 emits nothing"), X->Scalars[TEXT("EmissiveStrength")], 0.f);
-        // Masters: Roughness = 1 - smoothness (game GlossToRoughness), so the Substrate default roughness 0.5 is smoothness 0.5.
-        TestEqual(TEXT("no Shininess -> Substrate default roughness"), X->Scalars[TEXT("Smoothness")], 0.5f);
     }
     if (auto* X = Check(TEXT("glow_emittance"), ESCMaster::Illum, ESCBlend::Opaque, false, false))
     {
@@ -659,6 +657,45 @@ bool FSCMaterialsTextureRoles::RunTest(const FString&)
     TestTrue(TEXT("plain hologram glows"), Describe(TEXT("HologramCIG"), TEXT(""), TEXT("1 unknown")).Scalars.FindRef(TEXT("EmissiveStrength")) > 0.f);
     TestEqual(TEXT("hologram without its picture is dark"), Describe(TEXT("HologramCIG"), TEXT("USE_DIFFUSE_MAP"), TEXT("")).Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
     TestEqual(TEXT("panel without a picture is dark"), Describe(TEXT("UIPlane"), TEXT(""), TEXT("")).Scalars.FindRef(TEXT("EmissiveStrength"), -1.f), 0.f);
+    return true;
+}
+
+// The game's material starts F0 and gloss at 0, and its file leaves them out at 0: absent is 0, and white is white unless it
+// stands over a map (sidecar `specular_gloss`).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsSpecularGloss, "SCBridge.Materials.SpecularGloss", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCMaterialsSpecularGloss::RunTest(const FString&)
+{
+    const FString None(TEXT(R"("specular_gloss":{"specular":[0,0,0],"specular_source":"absent","shininess":0,"shininess_source":"absent"})"));
+    const auto White = [](const TCHAR* Source)
+    { return FString::Printf(TEXT(R"("specular_gloss":{"specular":[1,1,1],"specular_source":"%s","shininess":204,"shininess_source":"authored"})"), Source); };
+    const auto Describe = [](const TCHAR* Family, const FString& Facts, bool bSpecularMap)
+    {
+        FSCSubmaterial S; S.Name = TEXT("m"); S.ShaderFamily = Family;
+        S.Json = FString::Printf(TEXT(R"({"shader_family":"%s","shader":"%s",%s,"authored_attributes":[{"name":"Diffuse","value":"1,1,1"}],
+            "decoded_feature_flags":{"tokens":["NORMAL_MAP"]},"texture_slots":[%s{"slot":"TexSlot2","role":"normal_gloss","source_path":"n.dds","export_path":"n.dds"}],
+            "derived_textures":[{"role":"roughness","source_path":"n.dds","export_path":"g.dds"}]})"), Family, Family, *Facts,
+            bSpecularMap ? TEXT(R"({"slot":"TexSlot4","role":"specular_support","export_path":"s.dds"},)") : TEXT(""));
+        return FSCMaterialBuilder::Describe(S, nullptr);
+    };
+    const auto Check = [&](const TCHAR* What, const FSCMaterialDesc& D, const FLinearColor* F0, float MapFactor)
+    {
+        const FLinearColor* Got = D.Vectors.Find(TEXT("SpecularColor"));
+        TestTrue(FString(What) + TEXT(": F0"), F0 ? Got && Near(*Got, *F0) : !Got);
+        TestEqual(FString(What) + TEXT(": the gloss map is used"), D.Scalars.FindRef(TEXT("UseSmoothnessMap")), 1.f);
+        TestEqual(FString(What) + TEXT(": gloss"), D.Scalars.FindRef(TEXT("GlossMult"), -1.f), MapFactor);
+    };
+    const FLinearColor Zero = FLinearColor::Black, One = FLinearColor::White;
+    Check(TEXT("nothing in the file"), Describe(TEXT("Illum"), None, true), &Zero, 0.f);
+    Check(TEXT("nothing in the file, glass"), Describe(TEXT("GlassPBR"), None, false), &Zero, 0.f);
+    Check(TEXT("a sidecar without the facts"), Describe(TEXT("Illum"), TEXT(R"("index":0)"), false), &Zero, 0.f);
+    Check(TEXT("a white reflectance"), Describe(TEXT("Illum"), White(TEXT("authored")), false), &One, 0.8f);
+    Check(TEXT("white over a map"), Describe(TEXT("Illum"), White(TEXT("map")), true), &One, 0.8f);
+    const FSCMaterialDesc Lost = Describe(TEXT("Illum"), White(TEXT("map")), false);
+    Check(TEXT("white over a map that is not there"), Lost, nullptr, 0.8f);
+    TestTrue(TEXT("the lost map is reported"), Lost.Warnings.ContainsByPredicate([](const FString& W) { return W.Contains(TEXT("specular map")); }));
+    // The game's hair shader reads neither value and its eye shader no gloss: there is no value of the game's to take.
+    Check(TEXT("hair"), Describe(TEXT("HairPBR"), None, false), nullptr, 1.f);
+    Check(TEXT("eye"), Describe(TEXT("Eye"), None, false), &Zero, 1.f);
     return true;
 }
 

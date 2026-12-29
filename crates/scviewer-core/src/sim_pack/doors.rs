@@ -4,9 +4,9 @@
 //! a clip's `LastFrame` is `⌈frame_count⌉` at its whole `fps`; a fragment's speed defaults to 1), binds a clip to every
 //! rig whose mesh has a node the clip keys (`DeriveBinding`; a rig is an instance whose mesh some clip binds,
 //! `SCImportJob.cpp`), and makes a door interaction for a fragment and a rig by `ASCVehicle::CollectDoors`
-//! (`SCExploration.cpp:120`): the data predicate (a valid door record's transition tag alone, or its open tag with a
-//! same-fragment clip carrying its close tag) across every rig the clip binds, else the Mannequin `Open`/`Close` pair on
-//! one fragment, then the joint stage (a driven joint present on a bound rig). A door call plays the options
+//! (`SCExploration.cpp`): the data predicate (a valid door record's transition tag alone, or its open tag on a rig that
+//! [closes](Catalog::closes)) across every rig the clip binds, else the Mannequin `Open` tag on a rig that closes by
+//! `Close`, then the joint stage (a driven joint present on a bound rig). A door call plays the options
 //! `ASCVehicle::PlayFragmentAt` gathers (`SCVehicle.cpp:408`): fragment and tag, positive weight, binding the rig, the
 //! rig's own clips first, else the vehicle's and never another item's ([`Clip::is_for`]), aliases left out, each clip
 //! at `F.Speed × SpeedScale` in binary32.
@@ -67,6 +67,12 @@ pub(crate) struct Frag {
     pub speed: f32,
     pub animations: Vec<String>,
     pub joints: Vec<String>,
+    /// The game sets the time of its layer itself ([`manual`]).
+    pub manual: bool,
+}
+/// Whether the game sets the time of a fragment's layer itself (its `LayerManualUpdate` procedural), forth and back.
+fn manual(f: &J) -> bool {
+    arr(&f["procedurals"]).iter().any(|p| p["type"].as_str().is_some_and(|t| ci(t, "LayerManualUpdate")))
 }
 impl Frag {
     pub fn has_tag(&self, tag: &str) -> bool {
@@ -267,6 +273,7 @@ impl Catalog {
                     speed,
                     animations,
                     joints,
+                    manual: manual(f),
                 }
             })
             .collect();
@@ -369,8 +376,21 @@ impl Catalog {
     fn alias(&self, clip: &Clip, f: &Frag) -> bool {
         !f.animations.iter().any(|a| ci(a, &clip.name)) && f.animations.iter().any(|a| self.clips.iter().any(|o| ci(&o.name, a)))
     }
-    fn fragment_has_tag(&self, fragment: &str, tag: &str) -> bool {
-        self.clips.iter().any(|c| c.frags.iter().any(|f| ci(&f.fragment, fragment) && f.has_tag(tag)))
+    /// Whether the rig's door closes: a clip that is for the rig has the fragment's close tag (another item's says nothing
+    /// about it), or it [closes by its open clip](Self::closes_in_reverse).
+    fn closes(&self, fragment: &str, open: &str, close: &str, rig: &Rig) -> bool {
+        self.clips.iter().any(|c| c.is_for(rig) && c.frags.iter().any(|f| ci(&f.fragment, fragment) && f.has_tag(close)))
+            || self.closes_in_reverse(fragment, open, close, rig)
+    }
+    /// A door that opens and has no close of its own (nor one of the vehicle's that is for it), whose layer's time the game
+    /// sets itself, closes by its open clip backwards, as by a transition.
+    fn closes_in_reverse(&self, fragment: &str, open: &str, close: &str, rig: &Rig) -> bool {
+        self.options(fragment, close, rig, 1.).is_empty()
+            && self
+                .options(fragment, open, rig, 1.)
+                .iter()
+                .flat_map(|o| o.clips.keys())
+                .any(|&c| self.clips[c].frags.iter().any(|f| ci(&f.fragment, fragment) && f.has_tag(open) && f.manual))
     }
     /// `PlayFragmentAt`'s options for a fragment and tag on a rig, each clip at `F.Speed × scale` in binary32.
     pub fn options(&self, fragment: &str, tag: &str, rig: &Rig, scale: f32) -> Vec<Opt> {
@@ -412,6 +432,16 @@ pub(crate) struct Opt {
 }
 pub(super) fn conflicts(a: &[String], b: &[String]) -> bool {
     a.is_empty() || b.is_empty() || a.iter().any(|s| b.iter().any(|t| ci(s, t)))
+}
+
+/// A recorded door with one clip per action replaces the preceding action on the same scopes.
+fn replaces_door_scope(rig: &Rig, open: Option<&Call>, close: Option<&Call>) -> bool {
+    let (Some(open), Some(close)) = (open, close) else { return false };
+    let ([open], [close]) = (open.options.as_slice(), close.options.as_slice()) else { return false };
+    let contains = |a: &[String], b: &[String]| b.iter().all(|scope| a.iter().any(|s| ci(s, scope)));
+    rig.door.is_some()
+        && open.clips.len() == 1 && close.clips.len() == 1
+        && !open.scopes.is_empty() && contains(&open.scopes, &close.scopes) && contains(&close.scopes, &open.scopes)
 }
 
 /// `⌈60 × last ÷ (fps × |rate|)⌉`, exact from the binary32 rate (WP-F8 §3.2, row F8-1's door rule): 0 for a zero-length
@@ -492,7 +522,7 @@ pub(crate) struct Bake {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CloseMode {
-    /// A single-procedural door: its transition played backward.
+    /// A single-procedural door, or one that closes by its open clip alone: that clip played backward.
     Reversed,
     /// The close-tag options played forward at their own signed rates.
     Forward,
@@ -506,7 +536,7 @@ pub(crate) enum CloseMode {
 impl CloseMode {
     pub fn name(self) -> &'static str {
         match self {
-            CloseMode::Reversed => "reversed transition",
+            CloseMode::Reversed => "reversed open clip",
             CloseMode::Forward => "forward close clip",
             CloseMode::ReversibleShared => "reversible shared clip",
             CloseMode::InertShared => "inert shared clip",
@@ -522,9 +552,9 @@ pub(crate) struct Interaction {
     pub joint: String,
 }
 impl Interaction {
-    pub(crate) fn matches_gateway(&self, rig: &Rig, fragment: &str, open: &str, close: &str) -> bool {
-        let tags = tags(rig);
-        ci(&self.fragment, fragment) && ci(&tags.open, open) && tags.close.is_some_and(|tag| ci(&tag, close))
+    pub(crate) fn matches_gateway(&self, cat: &Catalog, rig: &Rig, fragment: &str, open: &str, close: &str) -> bool {
+        let tags = tags(cat, rig, fragment);
+        ci(&self.fragment, fragment) && ci(&tags.open, open) && ci(&tags.close, close)
     }
 }
 /// `ASCVehicle::CollectDoors`, over every clip and fragment of the catalog and every rig (both tag branches, the data
@@ -538,18 +568,19 @@ pub(crate) fn collect_doors(cat: &Catalog, rigs: &[Rig]) -> Vec<Interaction> {
                 if let Some(d) = &r.door
                     && cat.binds(ci_, r)
                 {
-                    let single = d.transition_tag.is_some();
-                    let tag = if single { d.transition_tag.as_deref() } else { d.open_tag.as_deref() };
-                    data |= tag.is_some_and(|t| f.has_tag(t))
-                        && (single || d.close_tag.as_deref().is_some_and(|t| cat.fragment_has_tag(&f.fragment, t)));
+                    data |= match (&d.transition_tag, &d.open_tag, &d.close_tag) {
+                        (Some(transition), _, _) => f.has_tag(transition),
+                        (None, Some(open), Some(close)) => f.has_tag(open) && cat.closes(&f.fragment, open, close, r),
+                        _ => false,
+                    };
                 }
             }
-            if !data && (!f.has_tag("Open") || !cat.fragment_has_tag(&f.fragment, "Close")) {
+            if !data && !f.has_tag("Open") {
                 continue;
             }
             for (ri, r) in rigs.iter().enumerate() {
                 let tracks = cat.binding(ci_, r);
-                if tracks.is_empty() {
+                if tracks.is_empty() || (!data && !cat.closes(&f.fragment, "Open", "Close", r)) {
                     continue;
                 }
                 let driven: Vec<String> = if f.joints.is_empty() { tracks.iter().map(|t| t.bone.clone()).collect() } else { f.joints.clone() };
@@ -583,23 +614,17 @@ pub(crate) struct Unit {
 /// The tags a rig's door plays (`CollectDoors`' interaction fields).
 struct Tags {
     open: String,
-    close: Option<String>,
+    close: String,
     reverse: bool,
     speed: f32,
 }
-fn tags(r: &Rig) -> Tags {
-    match r.door.as_ref() {
-        Some(d) if d.transition_tag.is_some() => {
-            Tags { open: d.transition_tag.clone().unwrap(), close: d.close_tag.clone().or(Some("Close".into())), reverse: true, speed: d.effective_speed() }
-        }
-        Some(d) => Tags {
-            open: d.open_tag.clone().unwrap_or_else(|| "Open".into()),
-            close: Some(d.close_tag.clone().unwrap_or_else(|| "Close".into())),
-            reverse: false,
-            speed: d.effective_speed(),
-        },
-        None => Tags { open: "Open".into(), close: Some("Close".into()), reverse: false, speed: 1. },
-    }
+fn tags(cat: &Catalog, r: &Rig, fragment: &str) -> Tags {
+    let record = r.door.as_ref();
+    let transition = record.and_then(|d| d.transition_tag.clone());
+    let open = transition.clone().or_else(|| record?.open_tag.clone()).unwrap_or_else(|| "Open".into());
+    let close = record.and_then(|d| d.close_tag.clone()).unwrap_or_else(|| "Close".into());
+    let reverse = transition.is_some() || cat.closes_in_reverse(fragment, &open, &close, r);
+    Tags { open, close, reverse, speed: record.map_or(1., DoorRecord::effective_speed) }
 }
 
 /// The channels (bone, rotation 0 / position 1) a clip drives on a rig.
@@ -926,13 +951,13 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
     let mut per = vec![];
     for &ri in &qualifying {
         let rig = &rigs[ri];
-        let t = tags(rig);
+        let t = tags(cat, rig, &unit.fragment);
         let open_options = cat.options(&unit.fragment, &t.open, rig, t.speed);
         check_rates(cat, rig, unit, "the open call", &open_options)?;
         let (close_options, reverse) = if t.reverse {
             (cat.options(&unit.fragment, &t.open, rig, -t.speed), true)
         } else {
-            (t.close.as_deref().map(|c| cat.options(&unit.fragment, c, rig, t.speed)).unwrap_or_default(), false)
+            (cat.options(&unit.fragment, &t.close, rig, t.speed), false)
         };
         // Before the close is classified by its rates' signs (an inert close is never timed).
         check_rates(cat, rig, unit, "the close call", &close_options)?;
@@ -1048,15 +1073,13 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
             (rigs[p.ri].id.clone(), Bake { open, closed })
         })
         .collect();
-    // Both endpoints key the same channels of the bones that pose the aperture's collision (review round 2, Terra finding
-    // 5; implementation note i18). The runtime holds a finished playback (`EvaluateClips` layers held entries by start
-    // order), so a collision channel one endpoint keys and the other leaves keeps whatever the door's history left there:
-    // after a close and an open it is not the open bake's bind-pose value. One aperture's two endpoints cannot carry that;
-    // refused by name (a reversed, reversible, inert or closeless door bakes both endpoints from the same clips). The bones
-    // are the unit's, which include the chains that carry collision hung on another instance (review round 4, Astra
-    // finding 1).
+    // A replacement on the same scopes samples missing channels from the bind pose. Other pairs can hold a channel
+    // from a previous action, so both calls must key the same collision channels for one aperture to represent them.
     for p in per.iter().filter(|p| p.mode == CloseMode::Forward) {
         let rig = &rigs[p.ri];
+        if replaces_door_scope(rig, p.open.as_ref(), p.close.as_ref()) {
+            continue;
+        }
         let bones = unit.bones.get(&p.ri).cloned().unwrap_or_default();
         let bake = &bakes[&rig.id];
         let keyed = |ends: &[(usize, bool)]| -> BTreeSet<(String, u8)> {
@@ -1140,12 +1163,10 @@ pub(crate) fn shared_rig_conflicts(cat: &Catalog, rigs: &[Rig], units: &[(&Unit,
                         ));
                     }
                     let calls = |u: &Unit| -> Vec<Opt> {
-                        let t = tags(rig);
+                        let t = tags(cat, rig, &u.fragment);
                         let mut v = cat.options(&u.fragment, &t.open, rig, t.speed);
-                        if !t.reverse
-                            && let Some(c) = &t.close
-                        {
-                            v.extend(cat.options(&u.fragment, c, rig, t.speed));
+                        if !t.reverse {
+                            v.extend(cat.options(&u.fragment, &t.close, rig, t.speed));
                         }
                         v
                     };
@@ -1224,11 +1245,11 @@ pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> R
 
 /// A single reversible call can have two fragment names when the item and hull publish the same motion.
 pub(crate) fn same_reversible_call(cat: &Catalog, rig: &Rig, a: &str, b: &str) -> bool {
-    let tags = tags(rig);
-    if !tags.reverse {
-        return false;
-    }
     let one_clip = |fragment| {
+        let tags = tags(cat, rig, fragment);
+        if !tags.reverse {
+            return None;
+        }
         let options = cat.options(fragment, &tags.open, rig, tags.speed);
         let [option] = options.as_slice() else { return None };
         let (&clip, &rate) = option.clips.first_key_value()?;
@@ -1249,14 +1270,19 @@ pub(crate) fn same_reversible_call(cat: &Catalog, rig: &Rig, a: &str, b: &str) -
 /// the door closes by its transition backwards), each bound to the rig: the clips whose channels pose its collision
 /// (review round 3, Astra finding 1 and Kimi finding 1).
 pub(crate) fn call_clips(cat: &Catalog, rig: &Rig, fragment: &str) -> BTreeSet<usize> {
-    let t = tags(rig);
+    let t = tags(cat, rig, fragment);
     let mut options = cat.options(fragment, &t.open, rig, t.speed);
-    if !t.reverse
-        && let Some(c) = &t.close
-    {
-        options.extend(cat.options(fragment, c, rig, t.speed));
+    if !t.reverse {
+        options.extend(cat.options(fragment, &t.close, rig, t.speed));
     }
     options.iter().flat_map(|o| o.clips.keys().copied()).collect()
+}
+
+/// The scene entry of the clip that the call `tag` plays on a rig, the first by name.
+pub(crate) fn call_entry(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> Option<usize> {
+    let options = cat.options(fragment, tag, rig, 1.);
+    let clips = options.iter().flat_map(|o| o.clips.keys()).map(|&c| &cat.clips[c]);
+    clips.min_by_key(|c| c.name.as_str()).map(|c| c.entry)
 }
 
 #[cfg(test)]

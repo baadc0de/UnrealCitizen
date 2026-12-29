@@ -1383,18 +1383,23 @@ void UUCGrantSubsystem::WatchDoors(UWorld& World)
         {
             // WP-F9 §4.1: a registered incarnation's doors are its handle's (UC_SHIP_DOOR); a local ship's never shared.
             if (!SCGrants::For(*V, ESCGrantKind::Door).IsShared()) break;
+            if (V->OrderedDoor(I) != I) continue; // a loading platform's gates are its platform's door
             const FSCGrantKey Key = SCGrants::DoorKey(*V, I);
             const uint64 Id = Key.Id;
             if (!Id || V->IsDoorGrantPending(I)) continue;
             UcGrantView View;
             bool bOpen = false, bLocked = false;
-            if (ReadView(uint32(Key.Kind), Id, 0, View) != UC_OK || View.epoch == 0 || View.holder != 0 || !SCGrants::DecodeDoor(View.value, bOpen, bLocked)) continue;
-            if (V->IsDoorStateKnown(I) && V->IsDoorOpen(I) == bOpen && V->IsDoorLocked(I) == bLocked) continue;
+            if (ReadView(uint32(Key.Kind), Id, 0, View) != UC_OK || View.epoch == 0 || View.holder != 0) continue;
+            // A loading platform nobody ordered yet (SCGrants::DoorRestValue) carries its lock only.
+            const bool bAtRest = View.value == SCGrants::DoorRestValue(false) || View.value == SCGrants::DoorRestValue(true);
+            if (bAtRest) bLocked = View.value == SCGrants::DoorRestValue(true);
+            else if (!SCGrants::DecodeDoor(View.value, bOpen, bLocked)) continue;
+            if (V->IsDoorLocked(I) == bLocked && (bAtRest || V->IsDoorOrderMet(I, bOpen))) continue;
             // Review r7 #3: presented at the delivery point (its delegates outside the latch), the actor held weakly.
             FDelivery D;
             D.bPresentation = true;
-            D.Apply = [this, Weak = TWeakObjectPtr<ASCVehicle>(V), I, bOpen, bLocked] {
-                if (ASCVehicle* X = Weak.Get(); X && X->ApplyGrantedDoorState(I, bOpen, bLocked)) ++Count.RemoteDoors;
+            D.Apply = [this, Weak = TWeakObjectPtr<ASCVehicle>(V), I, bOpen, bLocked, bAtRest] {
+                if (ASCVehicle* X = Weak.Get(); X && X->ApplyGrantedDoorState(I, bOpen, bLocked, bAtRest)) ++Count.RemoteDoors;
             };
             Post(MoveTemp(D));
         }

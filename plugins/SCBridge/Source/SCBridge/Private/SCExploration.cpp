@@ -130,50 +130,76 @@ void ASCVehicle::BuildDoorInteractions()
     BuildShipDoors();
     UE_LOG(LogTemp, Display, TEXT("ENVIRONMENT_DOORS doors=%d door_rest_poses=%d"), Doors.Num(), Posed);
 }
+namespace
+{
+/** The procedurals of a fragment, as the game lists them. */
+TArray<TSharedPtr<FJsonObject>> Procedurals(const FSCClipFragment& Fragment)
+{
+    TArray<TSharedPtr<FJsonObject>> Out;
+    TSharedPtr<FJsonObject> Json;
+    const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+    if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Fragment.Json), Json) && Json && Json->TryGetArrayField(TEXT("procedurals"), List))
+        for (const auto& P : *List)
+            if (const TSharedPtr<FJsonObject>* Object = nullptr; P->TryGetObject(Object)) Out.Add(*Object);
+    return Out;
+}
+} // namespace
 void ASCVehicle::CollectDoors(bool bSpawnPoints)
 {
+    auto HasTag = [](const FSCClipFragment& F, FName Tag) { return !Tag.IsNone() && (F.FragmentTags.Contains(Tag) || F.Tags.Contains(Tag)); };
+    // A door that opens and has no close of its own (nor one of the vehicle's that is for it), whose layer's time the game sets
+    // itself (LayerManualUpdate): the time runs back, so it closes by its open clip in reverse, as a transition does.
+    auto ClosesInReverse = [&](FName Fragment, FName OpenTag, FName CloseTag, const USCRigComponent* Rig) {
+        return EligibleFragmentClips(Fragment, CloseTag, Rig).IsEmpty() &&
+               EligibleFragmentClips(Fragment, OpenTag, Rig).ContainsByPredicate([&](int32 Clip) {
+                   return ClipCatalog->Clips[Clip].Fragments.ContainsByPredicate([&](const FSCClipFragment& F) {
+                       return F.Fragment == Fragment && HasTag(F, OpenTag) && Procedurals(F).ContainsByPredicate([](const TSharedPtr<FJsonObject>& P) {
+                           FString Type;
+                           return P->TryGetStringField(TEXT("type"), Type) && Type == TEXT("LayerManualUpdate");
+                       });
+                   });
+               });
+    };
     if (ClipCatalog)
         for (const auto& Clip : ClipCatalog->Clips)
             for (const auto& Fragment : Clip.Fragments)
             {
-                auto HasTag = [](const FSCClipFragment& F, FName Tag) { return !Tag.IsNone() && (F.FragmentTags.Contains(Tag) || F.Tags.Contains(Tag)); };
-                auto FragmentHasTag = [&](FName Tag) {
-                    return ClipCatalog->Clips.ContainsByPredicate([&](const FSCImportedClip& Other) {
-                        return Other.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == Fragment.Fragment && HasTag(F, Tag); });
+                // Whether the rig closes: a clip that is for it has the fragment's close tag (another item's says nothing about it),
+                // or it closes by its open clip.
+                auto Closes = [&](const USCRigComponent* Rig, FName OpenTag, FName CloseTag) {
+                    const bool bClip = ClipCatalog->Clips.ContainsByPredicate([&](const FSCImportedClip& Other) {
+                        return Other.IsFor(Rig) && Other.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) {
+                            return F.Fragment == Fragment.Fragment && HasTag(F, CloseTag);
+                        });
                     });
+                    return bClip || ClosesInReverse(Fragment.Fragment, OpenTag, CloseTag, Rig);
                 };
                 // A door by its own data (C2 fixes): a rig the clip binds whose door record's open tag (a single-procedural door's
-                // transition) is this fragment's, with its close tag on the fragment for an open/close door.
+                // transition) is this fragment's; an open/close door must close too.
                 bool bDataDoor = false;
                 for (const USCRigComponent* Rig : Rigs)
                     if (const FSCDoorRecord* R = Rig ? DoorRecords.Find(Rig) : nullptr;
                         R && R->Door.bValid && Clip.BindingFor(Rig))
                     {
                         const bool bSingle = !R->Door.TransitionTag.IsNone();
-                        bDataDoor |= HasTag(Fragment, bSingle ? R->Door.TransitionTag : R->Door.OpenTag) && (bSingle || FragmentHasTag(R->Door.CloseTag));
+                        bDataDoor |= HasTag(Fragment, bSingle ? R->Door.TransitionTag : R->Door.OpenTag) &&
+                                     (bSingle || Closes(Rig, R->Door.OpenTag, R->Door.CloseTag));
                     }
                 // Else the category is the Mannequin Open/Close tag pair on a rig the clip binds; no fragment or entity vocabulary.
-                if (!bDataDoor && (!HasTag(Fragment, TEXT("Open")) || !FragmentHasTag(TEXT("Close")))) continue;
+                if (!bDataDoor && !HasTag(Fragment, TEXT("Open"))) continue;
                 TArray<FName> Joints;
-                TSharedPtr<FJsonObject> Json;
-                if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Fragment.Json), Json) && Json)
+                for (const TSharedPtr<FJsonObject>& P : Procedurals(Fragment))
                 {
-                    const TArray<TSharedPtr<FJsonValue>>* Procedures;
-                    if (Json->TryGetArrayField(TEXT("procedurals"), Procedures))
-                        for (const auto& P : *Procedures)
-                        {
-                            const TSharedPtr<FJsonObject>* Params;
-                            FString Joint;
-                            if (P->AsObject() && P->AsObject()->TryGetObjectField(TEXT("params"), Params) &&
-                                (*Params)->TryGetStringField(TEXT("AttachmentJoint"), Joint) && !Joint.IsEmpty())
-                                Joints.AddUnique(FName(*Joint));
-                        }
+                    const TSharedPtr<FJsonObject>* Params;
+                    FString Joint;
+                    if (P->TryGetObjectField(TEXT("params"), Params) && (*Params)->TryGetStringField(TEXT("AttachmentJoint"), Joint) && !Joint.IsEmpty())
+                        Joints.AddUnique(FName(*Joint));
                 }
                 for (USCRigComponent* Rig : Rigs)
                 {
                     const auto* Instance = Manifest.Children.FindByPredicate([&](const FSCSceneInstance& I) { return I.EntityName == Rig->OwnerEntity; });
                     const auto* Binding = Clip.BindingFor(Rig);
-                    if (!Binding) continue;
+                    if (!Binding || (!bDataDoor && !Closes(Rig, TEXT("Open"), TEXT("Close")))) continue;
                     TArray<FName> Driven = Joints;
                     if (Driven.IsEmpty())
                         for (const auto& Track : Binding->Tracks)
@@ -198,6 +224,7 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
                             Door.Speed = D.bSpeedKnown && D.AnimationSpeed > 0 ? D.AnimationSpeed : 1.f;
                             Door.PortLinks = Record->PortLinks;
                         }
+                        Door.bReverseClose = Door.bReverseClose || ClosesInReverse(Door.Fragment, Door.OpenTag, Door.CloseTag, Rig);
                         const FString Label = Instance ? Instance->EntityName :
                             Clip.Owner.Contains(TEXT("/")) ? FPaths::GetBaseFilename(Clip.Owner) : Joint.ToString();
                         Door.DisplayName = Label.Replace(TEXT("_"), TEXT(" "));
@@ -213,18 +240,15 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
 }
 int32 ASCVehicle::ApplyDoorRestPoses()
 {
-    // The authored spawn state (SCItemDoorParams.IsOpened; DoorOpenState's default is DoorClosed): a single-procedural door
-    // is its transition's time (closed at the start, open at the end), so it holds that frame; an open/close door opened in
-    // the data holds its open fragment's end; a closed one keeps the bind pose, which is its open fragment's start.
+    // The authored spawn state (SCItemDoorParams.IsOpened; DoorOpenState's default is DoorClosed): a door opened in the data
+    // holds the end of its open fragment. A closed one that closes in reverse, with door data or without, holds the start of
+    // that fragment; any other holds the end of its close fragment with door data and keeps its bind pose without.
     int32 Posed = 0;
     TSet<TPair<const USCRigComponent*, FName>> Done;
     for (const FSCDoorInteraction& D : Doors)
     {
         if (!D.Rig || Done.Contains({D.Rig.Get(), D.Fragment})) continue;
         Done.Add({D.Rig.Get(), D.Fragment});
-        // The authored end pose of the state: open = the end of the open fragment; closed = the start of a single-procedural
-        // door's transition, or the end of an open/close door's close fragment. A door without door data keeps its bind pose
-        // closed (the Mannequin pair only).
         const FSCDoorRecord* Record = DoorRecords.Find(D.Rig.Get());
         const bool bData = Record && Record->Door.bValid;
         bool bPosed = false;
@@ -249,9 +273,7 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig) return false;
     if (PlayDoorRefuseTestHook && PlayDoorRefuseTestHook(*this, Index)) return false;
     const USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(this);
-    const bool bOwnerCargoOpen = bOpen && bCargoAccess && Link &&
-        Link->RoleOf(AsActor, this) == ESCShipRole::Owner && !IsLiftDriven(Doors[Index].Rig.Get()) &&
-        !IsSecurePending(Index);
+    const bool bOwnerCargoOpen = IsOwnerCargoOpen(Index, bOpen, bCargoAccess, AsActor);
     if (!AsActor.IsNone() && !bOwnerCargoOpen &&
         !DoorOrderRefusal(Index, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close, AsActor, LocalUse).IsEmpty()) return false;
     if (Depth > 8) // a cycle of item-port links in the data
@@ -259,16 +281,32 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
         UE_LOG(LogTemp, Warning, TEXT("DOOR_PORT_LINK depth=%d: link chain too deep, not followed"), Depth);
         return false;
     }
+    // Review r9 #4 (I2, S2): a legacy owner's cargo open arms its relock in the session state current when this playback
+    // starts, never in one a notification below (the door's motion, its unlock) may have swapped in.
+    const uint64 RelockSerial = bOwnerCargoOpen && !IsStrictDoor(Index) ? GrantsForNew().Serial : 0;
+    // The playback-driven unlock and relock are legacy only (review r4 #10): a strict door's relock is armed by its accepted
+    // cargo transition alone (IssueDoorGrant), never from the rendered lock after a playback. Review r8 #6, r9 #4 (I2): the
+    // relock goes into the session state the playback started in, found again by its serial after the unlock's delegates: a
+    // session that ended meanwhile arms nothing, and the replacement's never gets it. A loading platform's is its platform's.
+    auto UnlockForCargo = [&] {
+        if (!bOwnerCargoOpen || !IsDoorLocked(Index) || IsStrictDoor(Index)) return;
+        SetDoorLocked(Index, false);
+        if (FArbiterSession* X = Grants(RelockSerial)) X->Relocks.Add(OrderedDoor(Index), {++NextRelockId, 0});
+    };
+    // An order on a door of a loading platform is one for all of them; a lift moves the door that it drives itself.
+    if (const int32 Platform = LoadingPlatformOf(Index); Platform != INDEX_NONE && !bSteppingPlatform && !IsLiftDriven(Doors[Index].Rig.Get()))
+    {
+        if (!OrderLoadingPlatform(Platform, bOpen, SpeedScale)) return false;
+        UnlockForCargo();
+        return true;
+    }
     const FSCDoorInteraction D = Doors[Index]; // a copy: the deliveries below may touch the array's owner state
     USCRigComponent* Rig = D.Rig;
     const bool bBackward = !bOpen && D.bReverseClose;
     const FName Tag = bOpen || bBackward ? D.OpenTag : D.CloseTag;
     const float Speed = (SpeedScale > 0 ? SpeedScale : D.Speed) * (bBackward ? -1.f : 1.f);
     const uint64 PriorOrder = NextOrder;
-    const bool bWasAtEnd = IsDoorStateKnown(Index) && IsDoorOpen(Index) == bOpen; // before the fragment records its tag
-    // Review r9 #4 (I2, S2): a legacy owner's cargo open arms its relock in the session state current when this playback
-    // starts, never in one a notification below (the door's motion, its unlock) may have swapped in.
-    const uint64 RelockSerial = bOwnerCargoOpen && !IsStrictDoor(Index) ? GrantsForNew().Serial : 0;
+    const bool bWasAtEnd = IsDoorStateKnown(Index) && IsDoorRecordedOpen(Index) == bOpen; // before the fragment records its tag
     const int32 OuterOrder = OrderingDoor;
     OrderingDoor = Index; // this door's move is reported below, once; other doors its fragment drives stop
     const bool bStarted = PlayFragmentAt(D.Fragment, Tag, Rig, Speed, ESCFragmentStart::CurrentPose);
@@ -288,15 +326,7 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
             State.Group == ESCShipDoorGroup::Exterior && LocalUse.IsSet() && IsInsideLightArea(LocalUse.GetValue());
         State.bActorOpenedWithoutAccess = bOpen && !AsActor.IsNone() && IsDoorLocked(Index) && !bOwnerCargoOpen && !bOwnerEgress;
     }
-    // The playback-driven unlock and relock are legacy only (review r4 #10): a strict door's relock is armed by its accepted
-    // cargo transition alone (IssueDoorGrant), never from the rendered lock after a playback.
-    if (bOwnerCargoOpen && IsDoorLocked(Index) && !IsStrictDoor(Index))
-    {
-        // Review r8 #6, r9 #4 (I2): the relock goes into the session state the playback started in, found again by its serial
-        // after the unlock's delegates: a session that ended meanwhile arms nothing, and the replacement's never gets it.
-        SetDoorLocked(Index, false);
-        if (FArbiterSession* X = Grants(RelockSerial)) X->Relocks.Add(Index, {++NextRelockId, 0});
-    }
+    UnlockForCargo();
     FragmentTargets.Add({Rig, D.Fragment}, bOpen ? D.OpenTag : D.CloseTag);
     UnsettledTargets.Remove({Rig, D.Fragment});    if (!ScreenFaces.IsEmpty()) RefreshPanelScreens();
     UpdateTickEnabled();
@@ -447,6 +477,11 @@ int32 ASCVehicle::FindInteraction(FVector Eye, FVector Direction, float Reach, c
 }
 bool ASCVehicle::IsDoorOpen(int32 Index) const
 {
+    const int32 Platform = LoadingPlatformOf(Index);
+    return Platform != INDEX_NONE && LoadingPlatforms[Platform].bMoving ? LoadingPlatforms[Platform].bOpen : IsDoorRecordedOpen(Index);
+}
+bool ASCVehicle::IsDoorRecordedOpen(int32 Index) const
+{
     return Doors.IsValidIndex(Index) && FragmentTargets.FindRef({Doors[Index].Rig.Get(), Doors[Index].Fragment}) == Doors[Index].OpenTag;
 }
 bool ASCVehicle::IsLayerMovingOnRig(const FSCClipPlayback& P, const USCRigComponent* Rig, int32 Door) const
@@ -459,6 +494,7 @@ bool ASCVehicle::IsLayerMovingOnRig(const FSCClipPlayback& P, const USCRigCompon
 bool ASCVehicle::IsDoorPlaying(int32 Index, bool bOnceOnly) const
 {
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig || !ClipCatalog) return false;
+    if (const int32 Platform = LoadingPlatformOf(Index); Platform != INDEX_NONE && LoadingPlatforms[Platform].bMoving) return true;
     const FSCDoorInteraction& D = Doors[Index];
     return Playback.ContainsByPredicate([&](const FSCClipPlayback& P) {
         return (!bOnceOnly || P.Loop == ESCClipLoop::Once) && IsLayerMovingOnRig(P, D.Rig, Index) &&

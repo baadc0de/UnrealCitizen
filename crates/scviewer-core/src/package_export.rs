@@ -138,11 +138,31 @@ impl Session {
         let name = std::path::Path::new(&wanted).file_stem().and_then(|s| s.to_str()).unwrap_or("environment").to_owned();
         let upstream = options.geometry.upstream(ExportKind::Decomposed);
         self.checkpoint(cancel, 0.05, "Exporting environment")?;
-        let mut package = loaded.index.with_dependent(|_, idx| -> Result<_> {
-            Ok(starbreaker_3d::socpaks_to_decomposed_blend_with_progress(
-                idx.db, &loaded.p4k, std::slice::from_ref(&entry.name), &name, &upstream, &mut |_| {},
-            )?)
-        })?;
+        // Parallel export jobs can report out of order. Serialize delivery to the caller.
+        let last = std::sync::Mutex::new(0.05_f32);
+        let callback = &self.progress;
+        let observer = |fraction: f32, phase: &str| {
+            let mut last = last.lock().unwrap();
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return false;
+            }
+            if let Some(callback) = callback {
+                *last = (*last).max(fraction.min(0.94));
+                callback(*last, phase);
+            }
+            !cancel.is_some_and(CancelToken::is_cancelled)
+        };
+        let progress = starbreaker_common::Progress::with_callback(&observer);
+        let export = progress.sub(0.05, 0.94);
+        let result = loaded.index.with_dependent(|_, idx| {
+            starbreaker_3d::socpaks_to_decomposed_blend_checked(
+                idx.db, &loaded.p4k, std::slice::from_ref(&entry.name), &name, &upstream, &export,
+            )
+        });
+        if let Some(token) = cancel {
+            token.checkpoint()?;
+        }
+        let mut package = result?;
         engine_textures::add_to_package(&mut package, &loaded.p4k, options.geometry.mip)?;
         self.checkpoint(cancel, 0.94, "Building tar")?;
         let bytes = package::to_tar(package)?;

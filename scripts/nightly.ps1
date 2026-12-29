@@ -57,9 +57,9 @@ $gates = @(
     @{ Name = 'gangway'; Needs = 'game-editor'; Do = 'Use-ExportedShip CRUS_Starlifter_C2 { & scripts/ue_tests.ps1 -Filter SCBridge.Gangway.PackageContact -RequireWitness -ExtraArgs @("-SCGangwayPackage=$package") }' }
     @{ Name = 'contact'; Needs = 'prep-c2_hangar'; Do = '& scripts/contact_gate.ps1 -Scenario c2_hangar -OutDir "$out\contact"' }
     # The clearance scenario's ships do not spawn at rest on their gear: a finding that is open (docs/work-packages/WP-F7). These pass when the gate refuses for that and nothing else.
-    @{ Name = 'clearance-c2-2-refuses'; Needs = 'prep-phase1_clearance'; Do = 'Assert-ClearanceRefusal CRUS_Starlifter_C2 2 "959.7 mm and 0.000" 3364' }
-    @{ Name = 'clearance-c2-1-refuses'; Needs = 'prep-phase1_clearance'; Do = 'Assert-ClearanceRefusal CRUS_Starlifter_C2 1 "959.2 mm and 0.000" 3364' }
-    @{ Name = 'clearance-golem-0-refuses'; Needs = 'prep-phase1_clearance'; Do = 'Assert-ClearanceRefusal DRAK_Golem 0 "4147015.6 mm and 170.000" 4456' }
+    @{ Name = 'clearance-c2-2-refuses'; Needs = 'prep-phase1_clearance'; Do = 'Assert-ClearanceRefusal CRUS_Starlifter_C2 2 "959.7 mm and 0.000"' }
+    @{ Name = 'clearance-c2-1-refuses'; Needs = 'prep-phase1_clearance'; Do = 'Assert-ClearanceRefusal CRUS_Starlifter_C2 1 "959.2 mm and 0.000"' }
+    @{ Name = 'clearance-golem-0-refuses'; Needs = 'prep-phase1_clearance'; Do = 'Assert-ClearanceRefusal DRAK_Golem 0 "4147015.6 mm and 170.000"' }
     @{ Name = 'terrain-view'; Needs = 'prep-phase1_route'; Do = "Invoke-Tests terrain-view 'game\UnrealCitizen.uproject' '^UnrealCitizen.Prepare.TerrainView$' `"-UCTerrainView=`$out\terrain.png`"; Assert-TerrainViews" }
     @{ Name = 'launch-route'; Needs = 'prep-phase1_route'; Do = '& game/scripts/rpc/scenario-launch.ps1 -Scenario phase1_route' }
     @{ Name = 'launch-c2'; Needs = 'prep-c2_hangar'; Do = '& game/scripts/rpc/scenario-launch.ps1 -Scenario c2_hangar' }

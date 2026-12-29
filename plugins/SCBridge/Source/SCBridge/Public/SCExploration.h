@@ -68,7 +68,8 @@ struct SCBRIDGE_API FSCDoorInteraction
     // Open state is derived from the fragment tag last played on Rig (ASCVehicle::IsDoorOpen).
     /** From the door's `SCItemDoorParams` (FSCDoorTiming; the Mannequin Open / Close pair without door data). OpenTag
      *  opens; a single-procedural door (`transition_tag`) has no close fragment and closes by playing its transition
-     *  backwards (bReverseClose); CloseTag is then only the recorded state. */
+     *  backwards (bReverseClose), and so does a door without a close clip whose layer the game times itself
+     *  (`LayerManualUpdate`); CloseTag is then only the recorded state. */
     UPROPERTY() FName OpenTag = TEXT("Open");
     UPROPERTY() FName CloseTag = TEXT("Close");
     UPROPERTY() bool bReverseClose = false;

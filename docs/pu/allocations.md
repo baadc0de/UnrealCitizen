@@ -281,8 +281,8 @@ total, and are not asserted one by one.
 | Item | Value | Defined in | Owner, PR | Status |
 |---|---|---|---|---|
 | `FUCPrepared::RecordFormat` | 36 | `game/Source/UnrealCitizen/Public/UCScenario.h` | WP-F10 PR 1, #98; 36: WP-K4 | Merged |
-| `FUCPrepared::StampFormat` | 71 | `UCScenario.h` | the level stamp (its history is the constant's comment); 71: WP-P3 | Merged |
-| `CACHE_FORMAT_VERSION` | 71 | `crates/scviewer-core/src/cache.rs` | viewer; 71: WP-P3 | Merged |
+| `FUCPrepared::StampFormat` | 77 | `UCScenario.h` | the level stamp (its history is the constant's comment); 77: WP-F2 | Merged |
+| `CACHE_FORMAT_VERSION` | 77 | `crates/scviewer-core/src/cache.rs` | viewer; 77: WP-F2 | Merged |
 | `CATALOGUE_VERSION` | 2 | `crates/scviewer-core/src/catalogue.rs` | viewer | Merged |
 | Contact gate script | `contact-gate-v1` | `crates/uc-conformance/src/gate.rs` | WP-N6b, #85 | Merged |
 

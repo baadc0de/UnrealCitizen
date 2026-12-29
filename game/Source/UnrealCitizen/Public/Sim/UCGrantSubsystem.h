@@ -9,7 +9,7 @@
 //   Walking samples: the local first person's frame-local X (mm) at 20 Hz while walking, fenced on its pose epoch; a
 //   sample queued under an older epoch is dropped before submission, one in flight is denied by the registrar.
 //   Doors: every door of the world's vehicles is read at 10 Hz; an epoch another actor produced is presented
-//   (ASCVehicle::ApplyGrantedDoorState).
+//   (ASCVehicle::ApplyGrantedDoorState; a loading platform as one door).
 //   Review r6: no callback of outside code (a completion, a loss notice) runs inside this arbiter's operations (its latch,
 //   pump, close, a release, the teardown's releases) or the instance's: each is queued with the session it is owed by and
 //   delivered at the instance's one delivery point (UUCSimSubsystem::DeliverPending), where an answer owed by a session

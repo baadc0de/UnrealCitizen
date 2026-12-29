@@ -133,8 +133,12 @@ TUniquePtr<FSCBusDspState> FSCBusDsp::MakeState(float InRate, int32 InChannels) 
         else if (Fx.Kind == TEXT("parametric_eq"))
             K.Eq = MakeShared<FSCBusEq>(InRate, InChannels, Fx.bEqProcessLfe ? -1 : Lfe);
         else if (Fx.Kind == TEXT("peak_limiter"))
+        {
+            // The authored ratio can exceed full scale. Use the same look-ahead at the device boundary.
+            const float OutputCeiling = BusData.Parent == 0 ? 1.f : 0.f;
             K.Limiter = MakeShared<FSCBusLimiter>(InRate, InChannels, Fx.Limiter.ThresholdDb, Fx.Limiter.Ratio, Fx.Limiter.LookAheadS, Fx.Limiter.ReleaseS,
-                                                  Fx.Limiter.OutputDb, Fx.Limiter.bChannelLink, Fx.Limiter.bProcessLfe ? -1 : Lfe);
+                                                  Fx.Limiter.OutputDb, Fx.Limiter.bChannelLink, Fx.Limiter.bProcessLfe ? -1 : Lfe, OutputCeiling);
+        }
     }
     return St;
 }

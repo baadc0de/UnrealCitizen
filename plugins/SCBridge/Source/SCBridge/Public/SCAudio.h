@@ -10,6 +10,7 @@
 // Nothing here names a trigger, media or asset: every value comes from the manifest.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCEngineAudio.h"
 
 /** A Wwise curve: (x, y, interpolation) points; `Scaling` 2 (dB) stores 10^(dB/20) - 1. */
 struct SCBRIDGE_API FSCAudioCurve
@@ -86,6 +87,8 @@ struct SCBRIDGE_API FSCAudioNode
         TArray<TPair<int32, FSCAudioCurve>> Children;
     };
     TArray<FLayer> Layers;
+    uint32 SwitchGroup = 0;
+    TMap<uint32, TArray<int32>> SwitchBranches;
 };
 
 struct SCBRIDGE_API FSCAudioAction
@@ -255,6 +258,7 @@ struct SCBRIDGE_API FSCAudioManifest
     TMap<uint32, FSCAudioBus> Buses;
     TMap<uint32, FSCAudioMedia> Media;
     TMap<FString, float> RtpcDefaults; // ATL default, else the Wwise game-parameter default (Init.bnk STMG)
+    TArray<FSCEngineAudioEmitter> EngineEmitters;
     TMap<FString, FSCAudioEnvironment> Environments;
     TMap<FString, FSCAudioRoom> Rooms;
     TMap<FString, FSCAudioClass> Classes; // by class GUID (lower case)

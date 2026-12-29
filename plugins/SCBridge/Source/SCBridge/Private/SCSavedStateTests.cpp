@@ -291,6 +291,8 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     Ladder.Data.Height = 3.5f;
     Ladder.Data.Top.RemountDelay = 0.75f;
     Ladder.Data.TopExits = FIntVector(1, 0, 1);
+    Ladder.Data.bEndsAtHighestDeck = true;
+    Ladder.Data.MidEntries.Add({TEXT("Left"), 17, 1.15f, 0.2f, 55.f, 45.f});
     Ladder.Data.Actions.Add(TEXT("ClimbUp"), {TEXT("ladder_climb_up"), 1.2f, 0.2f, 0.f});
     V->LadderAnchors.Add(Ladder);
     FSCUsableTarget Usable;
@@ -316,6 +318,12 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     Lie.Exit.AddDefaulted_GetRef().Animation = TEXT("lie_exit");
     V->UsableTargets.Add(Bed, Usable);
     V->LightGroups.Add({0, TEXT("group-1"), TEXT("Cabin lights"), {TEXT("panel-1")}, {{TEXT("Auxiliary"), TEXT("/State/LightGroup/Auxiliary"), TEXT("auxiliaryState")}}, FString()});
+    USCRigComponent* Pad = NewObject<USCRigComponent>(V, TEXT("Pad"));
+    V->AddInstanceComponent(Pad);
+    FSCLoadingPlatform& Platform = V->LoadingPlatforms.AddDefaulted_GetRef();
+    Platform.Platform = Pad;
+    Platform.LightGroup = 0;
+    Platform.InTransitLight = TEXT("Emergency");
     V->LightRoomChannels.Add(TEXT("room-a"), 2);
     FSCImportedLightState Light;
     Light.Component = Lamp;
@@ -355,6 +363,10 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
              Loaded->LadderAnchors.Num() == 1 && LoadedLadder && Loaded->LadderAnchors[0].Anchor.Get() == LoadedLadder &&
                  Loaded->LadderAnchors[0].Data.Height == 3.5f && Loaded->LadderAnchors[0].Data.Top.RemountDelay == 0.75f &&
                  Loaded->LadderAnchors[0].Data.TopExits == FIntVector(1, 0, 1) && Loaded->LadderAnchors[0].Data.Actions.Contains(TEXT("ClimbUp")));
+    TestTrue(TEXT("the ladder's middle decks, and that a climb ends at the highest"),
+             Loaded->LadderAnchors.Num() == 1 && Loaded->LadderAnchors[0].Data.bEndsAtHighestDeck &&
+                 Loaded->LadderAnchors[0].Data.MidEntries.Num() == 1 && Loaded->LadderAnchors[0].Data.MidEntries[0].Direction == TEXT("Left") &&
+                 Loaded->LadderAnchors[0].Data.MidEntries[0].Rung == 17 && Loaded->LadderAnchors[0].Data.MidEntries[0].ApproachAngle == 55.f);
     const FSCUsableTarget* LoadedUsable = LoadedBed ? Loaded->UsableTargets.Find(LoadedBed) : nullptr;
     TestTrue(TEXT("the usable on the loaded anchor"), LoadedUsable && LoadedUsable->Points.Num() == 1 && LoadedUsable->Points[0].RadiusCm == 120 &&
                                                          LoadedUsable->Points[0].Options.Num() == 1 && LoadedUsable->Points[0].Options[0].bPrimary);
@@ -364,6 +376,9 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     TestTrue(TEXT("the light group"), Loaded->LightGroups.Num() == 1 && Loaded->LightGroups[0].Interactions.Num() == 1 &&
                                           Loaded->LightGroups[0].Interactions[0].LightState == TEXT("auxiliaryState") &&
                                           Loaded->LightGroupsLinkedBy(0, {TEXT("group-1")}).Num() == 1);
+    TestTrue(TEXT("the loading platform on the loaded rig"), Loaded->LoadingPlatforms.Num() == 1 && Loaded->LoadingPlatforms[0].Platform &&
+                 Loaded->LoadingPlatforms[0].Platform == FindObject<USCRigComponent>(Loaded, TEXT("Pad")) && !Loaded->LoadingPlatforms[0].FrontGate &&
+                 Loaded->LoadingPlatforms[0].LightGroup == 0 && Loaded->LoadingPlatforms[0].InTransitLight == TEXT("Emergency"));
     TestEqual(TEXT("the room channels"), Loaded->LightRoomChannels.FindRef(TEXT("room-a")), 2);
     const FSCSceneInstance* LoadedSeat = Loaded->Manifest.Children.FindByPredicate([](const FSCSceneInstance& I) { return I.EntityName == TEXT("pilot_seat"); });
     TestTrue(TEXT("the seat records"), LoadedSeat && LoadedSeat->Seat.IsSet() && LoadedSeat->Seat->Role == ESCSeatRole::Driver &&

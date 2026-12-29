@@ -749,8 +749,10 @@ without a GPU).
 **Ladders.** At either end, walk into an auto-mount point or press E within reach. Use W/S to climb,
 Shift+S to slide on ladders that allow it, and Space to jump off. Turn the mouse while stopped to look
 around. Face the ladder within reach to catch it while airborne. E on the ladder returns to the
-approach after a bottom or top mount. After a catch in the air, E lets go. Getting on or off at a
-middle deck is pending.
+approach after a bottom or top mount. After a catch in the air, E lets go. At a deck in the middle, walk to
+the ladder or press E beside it or in front of it, from the sides that the ship's data allows. On the ladder
+near such a deck, E steps off to the side you look to; the prompt names it. A ladder without a top exit
+can end the climb at its highest deck, as the Liberator's do.
 
 The folder harness accepts `-SCPackage=<export-root> -SCExplore` to use the app UI
 and first-person possession without opening Data.p4k. `-SCWalkSeconds=2` adds a

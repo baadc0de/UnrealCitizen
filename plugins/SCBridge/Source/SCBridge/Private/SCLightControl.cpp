@@ -230,11 +230,11 @@ static FAutoConsoleCommandWithWorldAndArgs GSCDoorsPlay(
         {
             // Skipped when its recorded state is the target (an unknown state, after a raw clip, closes from its pose) or a
             // port link of the batch already ordered it there.
-            const bool bAtTarget = (V->IsDoorStateKnown(D) && V->IsDoorOpen(D) == bOpen) || V->DoorOrderDelivered.Contains(D);
+            const bool bAtTarget = V->IsDoorOrderMet(D, bOpen) || V->DoorOrderDelivered.Contains(D);
             // WP-N5b: in a shared-grants game the debug order is the door's fenced write too (it plays when granted).
             // WP-N5b: a lift's gate and landing doors move with the lift's grant, never as a door order: refused in a shared
             // game (sc.Lift.Doors drives them through the lift).
-            if (SCGrants::For(V).IsShared() && V->IsLiftDriven(V->Doors[D].Rig.Get()))
+            if (SCGrants::For(V).IsShared() && V->IsLiftControlled(D))
             {
                 UE_LOG(LogSCLightControl, Display, TEXT("DOOR_PLAY vehicle=%s door=%d refused=lift_driven (use sc.Lift.Doors)"), *V->GetName(), D);
                 continue;

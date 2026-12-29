@@ -174,6 +174,7 @@ void PostAnswer(const UObject* WorldContext, TFunction<void()> Answer)
 
 FSCGrantKey DoorKey(const ASCVehicle& Ship, int32 Door)
 {
+    Door = Ship.OrderedDoor(Door); // a loading platform is one door, its platform's (as DoorId)
     if (const uint64 H = Ship.RegisteredHandle(); H && Door >= 0) return {ESCGrantKind::ShipDoor, (H << 24) | uint64(uint32(Door))}; // r10 #5
     return {ESCGrantKind::Door, DoorId(Ship, Door)};
 }
@@ -318,6 +319,7 @@ FString DoorPlace(const ASCVehicle& Ship, int32 Door)
 
 uint64 DoorId(const ASCVehicle& Ship, int32 Door, uint64 ShipIdHint)
 {
+    Door = Ship.OrderedDoor(Door);
     if (!Ship.Doors.IsValidIndex(Door)) return 0;
     const FSCDoorInteraction& D = Ship.Doors[Door];
     const FString Where = DoorPlace(Ship, Door);

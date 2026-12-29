@@ -267,6 +267,8 @@ void ASCFirstPersonCharacter::Tick(float DeltaSeconds)
     BlockedSeconds = WantsMove && FVector::DistSquared(LastPosition, GetActorLocation()) < 1 ? BlockedSeconds + DeltaSeconds : 0;
     bStuck = BlockedSeconds >= BlockedOfferSeconds;
     LastPosition = GetActorLocation();
+    // The hangar around the vehicle reaches lower (a platform's shaft): looked at when the player first gets there.
+    if (!bNoclip && GetActorLocation().Z < RecoveryZ) IncludeHangarFloors();
     if (!bNoclip && GetActorLocation().Z < RecoveryZ)
     {
         SetActorTransform(LastSpawn, false, nullptr, ETeleportType::TeleportPhysics);
@@ -507,16 +509,19 @@ bool ASCFirstPersonCharacter::TeleportToHangar(int32 Index)
                *Point.Source.ToString(), *Point.DisplayName, bCrouched ? TEXT("crouched_only") : TEXT("no_clear_capsule"));
         return false;
     }
-    // Falling recovers below everything that collides: the hangar's floors too (a lower deck must not count as a fall).
-    if (HangarRecoveryFor.Get() != Hangar)
-    {
-        HangarRecoveryFor = Hangar;
-        const FBox Bounds = Hangar->ExplorationBounds();
-        if (Bounds.IsValid) RecoveryZ = FMath::Min(RecoveryZ, Bounds.Min.Z - Profile.StandingHalfHeight * 4);
-    }
+    IncludeHangarFloors();
     UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_AT hangar=%d kind=%s source=%s label=\"%s\""), Index, *Point.Kind.ToString(), *Point.Source.ToString(),
            *Point.DisplayName);
     return true;
+}
+void ASCFirstPersonCharacter::IncludeHangarFloors()
+{
+    // Falling recovers below everything that collides: the hangar's floors too (a lower deck must not count as a fall).
+    const ASCVehicle* Hangar = GetHangar();
+    if (!Hangar || HangarRecoveryFor.Get() == Hangar) return;
+    HangarRecoveryFor = GetHangar();
+    const FBox Bounds = Hangar->ExplorationBounds();
+    if (Bounds.IsValid) RecoveryZ = FMath::Min(RecoveryZ, Bounds.Min.Z - Profile.StandingHalfHeight * 4);
 }
 TArray<FSCTeleportRow> ASCFirstPersonCharacter::TeleportRows()
 {
@@ -599,7 +604,7 @@ bool ASCFirstPersonCharacter::Explore(ASCVehicle* InVehicle)
     // computed once, the per-tick check must not walk every component.
     const FBox Bounds = Vehicle->ExplorationBounds();
     RecoveryZ = (Bounds.IsValid ? FMath::Min(0.0, Bounds.Min.Z) : 0.0) - Profile.StandingHalfHeight * 4;
-    HangarRecoveryFor.Reset(); // the hangar's floors are added on the first teleport to one of its places
+    HangarRecoveryFor.Reset(); // the hangar's floors are added when they are needed (IncludeHangarFloors)
     TArray<int32> Listed, Candidates;
     for (int32 I = 0; I < Vehicle->SpawnPoints.Num(); ++I) Listed.Add(I);
     Candidates = Listed;
@@ -1136,7 +1141,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Ladder && Ladder->OwnsMovement())
     {
         P.Key = TEXT("ladder:active");
-        Add(Ladder->HasStandingApproach() ? TEXT("Return to approach") : TEXT("Let go"));
+        if (const FString Offer = Ladder->ActivePrompt(*this); !Offer.IsEmpty()) Add(Offer);
         P.Hint = TEXT("W / S: Climb");
         return P;
     }
@@ -1283,6 +1288,15 @@ const FSCUsableTarget* ASCFirstPersonCharacter::AimedUsable(int32* OutPoint, con
 const FSCLiftPoint* ASCFirstPersonCharacter::AimedLiftPoint() const
 {
     return Vehicle ? Vehicle->FindLiftPoint(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, Body ? Body->GetKit() : nullptr) : nullptr;
+}
+bool ASCFirstPersonCharacter::AimsAtInteraction() const
+{
+    if (AimedUsable()) return true;
+    const FSCLiftPoint* Call = AimedLiftPoint();
+    if (Call && Call->ViewAngleLimit > 0 && Call->ViewAngleLimit < 180) return true;
+    FSCInteractionPick Pick;
+    return Vehicle && Vehicle->FindInteraction(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, &Pick) != INDEX_NONE &&
+        Pick.Via != TEXT("nearest");
 }
 void ASCFirstPersonCharacter::UpdatePanelHover()
 {
