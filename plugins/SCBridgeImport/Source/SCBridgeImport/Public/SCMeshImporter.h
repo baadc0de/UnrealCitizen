@@ -3,10 +3,14 @@
 #include "SCMeshes.h"
 #include "SCPackageSource.h"
 
+struct FSCMaterialSet;
+namespace SCLeafOutline { class FCache; }
+
 /** Reads a package's meshes into FSCDerivedMesh (building them is FSCMeshes). */
 class SCBRIDGEIMPORT_API FSCMeshImporter
 {
 public:
     static constexpr uint32 DerivedFormatVersion = 4;
-    static bool Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error);
+    static bool Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error,
+        TConstArrayView<const FSCMaterialSet*> Sidecars = {}, SCLeafOutline::FCache* LeafCache = nullptr);
 };

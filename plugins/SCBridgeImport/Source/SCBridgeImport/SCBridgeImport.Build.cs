@@ -11,7 +11,7 @@ public class SCBridgeImport : ModuleRules
         // SCBridgeLib is public: SCBridgeClient.h exposes sc_options from scbridge.h.
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "MeshDescription", "SCBridge", "SCBridgeLib" });
         PrivateDependencyModuleNames.AddRange(new[] { "Json", "StaticMeshDescription", "RenderCore", "RHI", "PhysicsCore", "Chaos", "ChaosCore",
-            "GeometryCore", "ImageWrapper", "Projects", "Slate", "SlateCore", "InputCore", "ApplicationCore", "Niagara", "NiagaraShader", "XmlParser",
+            "GeometryCore", "GeometryAlgorithms", "ImageWrapper", "Projects", "Slate", "SlateCore", "InputCore", "ApplicationCore", "Niagara", "NiagaraShader", "XmlParser",
             "AudioMixer", "AudioExtensions", "SignalProcessing", "Synthesis", "AssetRegistry" });
         PrivateDependencyModuleNames.Add("Renderer"); // the spot light proxy SCLightTests checks
         if (Target.bBuildEditor)

@@ -1,6 +1,7 @@
 // FSCTextureImporter: package DDS blocks (prepared by the bridge) or PNG decode + CPU mips on workers, transient
 // UTexture2D creation on the game thread.
 #include "SCTextureImporter.h"
+#include "SCLeafOutline.h"
 #include "SCProcessedCache.h"
 #include "SCProcessedTextureCache.h"
 #include "RHI.h"
@@ -80,11 +81,12 @@ struct FProbe
     bool bSRGB = false;
     bool bDds = false;
     uint8 Format = PF_Unknown;
+    uint32 Dxgi = 0;
     int32 MipCount = 0;
     int64 DataOffset = 0;
     FString CacheKey;
 };
-bool ProbeDds(const FSCTextureKey& Key, const FSCTextureLimits& Limits, FProbe& P, FString& Error)
+bool ProbeDds(const FSCTextureKey& Key, const FSCTextureLimits& Limits, FProbe& P, FString& Error, bool bForUpload)
 {
     P.bDds = true;
     sc_dds_info Info;
@@ -93,9 +95,10 @@ bool ProbeDds(const FSCTextureKey& Key, const FSCTextureLimits& Limits, FProbe& 
     if (sc_dds_prepare(P.Bytes.GetData(), size_t(P.Bytes.Num()), Key.Role == ESCTextureRole::Normal, &Info) != SC_STATUS_OK)
     { Error = FString::Printf(TEXT("Invalid package DDS (%s): %s"), UTF8_TO_TCHAR(sc_last_error(nullptr)), *Key.Path); return false; }
     const EPixelFormat Format = EPixelFormat(FSCTextureImporter::PixelFormatOf(Info.dxgi_format, P.bSRGB));
-    if (Format == PF_Unknown || !GPixelFormats[Format].Supported)
+    if (Format == PF_Unknown || (bForUpload && !GPixelFormats[Format].Supported))
     { Error = FString::Printf(TEXT("DXGI format %u has no supported pixel format: %s"), Info.dxgi_format, *Key.Path); return false; }
     P.Width = Info.width; P.Height = Info.height; P.Format = uint8(Format); P.MipCount = int32(Info.mip_count);
+    P.Dxgi = Info.dxgi_format;
     P.DataOffset = int64(Info.data_offset); P.Upload = int64(Info.data_size);
     const uint32 MaxDim = Limits.MaxDimension ? Limits.MaxDimension : GetMax2DTextureDimension();
     if (P.Width <= 0 || P.Height <= 0 || P.Width > MaxDim || P.Height > MaxDim || P.MipCount <= 0)
@@ -111,10 +114,11 @@ bool ProbeDds(const FSCTextureKey& Key, const FSCTextureLimits& Limits, FProbe& 
     return true;
 }
 bool Probe(const FSCPackageSource& Source, const FSCTextureKey& Key, const FSCTextureLimits& Limits, FProbe& P, FString& Error,
-           const FString& CacheNamespace = FString())
+           const FString& CacheNamespace = FString(), FString* SourceHash = nullptr, bool bForUpload = true)
 {
     if (!Source.ReadBytes(Key.Path, P.Bytes, Error)) return false;
-    if (P.Bytes.Num() >= 4 && !FMemory::Memcmp(P.Bytes.GetData(), "DDS ", 4)) return ProbeDds(Key, Limits, P, Error);
+    if (SourceHash) *SourceHash = FSCProcessedCache::Digest(TConstArrayView64<uint8>(P.Bytes.GetData(), P.Bytes.Num()));
+    if (P.Bytes.Num() >= 4 && !FMemory::Memcmp(P.Bytes.GetData(), "DDS ", 4)) return ProbeDds(Key, Limits, P, Error, bForUpload);
     IImageWrapperModule* Module = FModuleManager::GetModulePtr<IImageWrapperModule>(TEXT("ImageWrapper"));
     if (!Module) { Error = TEXT("ImageWrapper module not loaded"); return false; }
     P.Png = Module->CreateImageWrapper(EImageFormat::PNG);
@@ -216,6 +220,61 @@ bool FSCTextureImporter::Decode(const FSCPackageSource& Source, const FSCTexture
     Out = FSCDecodedTexture(); Out.Key = Key;
     FProbe P;
     return Probe(Source, Key, Limits, P, Out.Error) && Finish(P, Key, Out);
+}
+
+bool SCLeafOutline::ReadCoverage(const FSCPackageSource& Source, const FString& Path, FSCCoverage& Coverage,
+    FSCCoverage& Coarser, FString& Hash, FString& Error)
+{
+    const FSCTextureKey Key{Path, ESCTextureRole::Linear};
+    FSCTextureLimits Limits;
+    Limits.MaxDimension = 16384;
+    FProbe P;
+    if (!Probe(Source, Key, Limits, P, Error, FString(), &Hash, false)) return false;
+    auto ReadAlpha = [](FSCCoverage& Out, int32 W, int32 H, const TArray64<uint8>& Pixels) {
+        Out.Width = W;
+        Out.Height = H;
+        Out.Alpha.SetNumUninitialized(W * H);
+        for (int32 I = 0; I < Out.Alpha.Num(); ++I) Out.Alpha[I] = Pixels[I * 4 + 3];
+    };
+    constexpr int32 MaxSide = 1024;
+    if (P.bDds)
+    {
+        // The texture cook uses the same bridge decoder. Pick the actual stored mip before decompressing.
+        int64 Offset = P.DataOffset;
+        for (int32 Mip = 0; Mip < P.MipCount; ++Mip)
+        {
+            const int32 W = FMath::Max(1, int32(P.Width) >> Mip), H = FMath::Max(1, int32(P.Height) >> Mip);
+            const int64 Size = GPixelFormats[P.Format].Get2DTextureMipSizeInBytes(uint32(P.Width), uint32(P.Height), Mip);
+            if (FMath::Max(W, H) <= MaxSide)
+            {
+                TArray64<uint8> Pixels;
+                Pixels.SetNumUninitialized(int64(W) * H * 4);
+                if (sc_texels_decode_bgra8(P.Bytes.GetData() + Offset, Size, P.Dxgi, W, H, Pixels.GetData(), Pixels.Num()) != SC_STATUS_OK)
+                {
+                    if (!Coverage.Alpha.IsEmpty()) return true;
+                    Error = UTF8_TO_TCHAR(sc_last_error(nullptr));
+                    return false;
+                }
+                ReadAlpha(Coverage.Alpha.IsEmpty() ? Coverage : Coarser, W, H, Pixels);
+                if (!Coarser.Alpha.IsEmpty()) break;
+            }
+            Offset += Size;
+        }
+        if (!Coverage.Alpha.IsEmpty()) return true;
+        Error = TEXT("DDS has no mip at or below 1024 texels");
+        return false;
+    }
+
+    FSCDecodedTexture Png;
+    if (!Finish(P, Key, Png)) { Error = Png.Error; return false; }
+    for (int32 Mip = 0; Mip < Png.Mips.Num(); ++Mip)
+    {
+        const int32 W = FMath::Max(1, Png.Width >> Mip), H = FMath::Max(1, Png.Height >> Mip);
+        if (FMath::Max(W, H) > MaxSide) continue;
+        ReadAlpha(Coverage.Alpha.IsEmpty() ? Coverage : Coarser, W, H, Png.Mips[Mip]);
+        if (!Coarser.Alpha.IsEmpty()) break;
+    }
+    return !Coverage.Alpha.IsEmpty();
 }
 
 bool FSCTextureImporter::MeanColor(const FSCDecodedTexture& T, FLinearColor& Out)

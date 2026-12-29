@@ -8,6 +8,7 @@
 #include "StaticMeshEngineData.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
+#include "RenderUtils.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Rendering/NaniteResources.h"
 #include "UObject/StrongObjectPtrTemplates.h"
@@ -32,6 +33,8 @@ FSCDerivedMesh FSCMeshes::Select(const FSCDerivedMesh& Data, const TArray<FTrian
     Result.bHasTangents = Data.bHasTangents;
     Result.bEnableNanite = Data.bEnableNanite;
     Result.bPlant = Data.bPlant;
+    Result.bVoxelizePlant = Data.bVoxelizePlant;
+    Result.CutLeafSlots = Data.CutLeafSlots;
     Result.SocketNode = Data.SocketNode;
     FMeshDescription& Selected = Result.Description;
     FStaticMeshAttributes Dst(Selected);
@@ -207,8 +210,8 @@ UStaticMesh* ConfigureMesh(const FSCDerivedMesh& Data, UObject* Outer, FName Nam
     if (Data.bPlant && Data.bEnableNanite)
     {
         auto& Nanite = Mesh->GetNaniteSettings();
-        // Leaf cards need their alpha test until the cutter supplies their silhouette.
-        Nanite.ShapePreservation = ENaniteShapePreservation::PreserveArea;
+        Nanite.ShapePreservation = Data.bVoxelizePlant && NaniteVoxelsSupported()
+            ? ENaniteShapePreservation::Voxelize : ENaniteShapePreservation::PreserveArea;
         Nanite.NumRays = 64;
         Nanite.bVoxelNDF = true;
         Nanite.bVoxelOpacity = false;
