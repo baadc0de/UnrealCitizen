@@ -940,7 +940,8 @@ bool FSCReviewScale::RunTest(const FString&)
     }
     return true;
 }
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReviewMaterials, "SCBridge.Review.MaterialSplit", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReviewMaterials, "SCBridge.Review.MaterialSplit",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FSCReviewMaterials::RunTest(const FString&)
 {
     auto Source = MixedMaterials();
@@ -958,13 +959,32 @@ bool FSCReviewMaterials::RunTest(const FString&)
             TestEqual(TEXT("opaque triangle count"), Result.MeshStats[TEXT("triangle.glb")].Triangles, 1);
             TestEqual(TEXT("glass, decal, blended triangle count"), Result.MeshStats[TEXT("triangle.glb_Translucent")].Triangles, 3);
             for (auto Mesh : Result.Vehicle->Meshes) TestEqual(TEXT("original material slot count"), Mesh->GetStaticMaterials().Num(), 4);
+            bool bFoundOpaque = false, bFoundTranslucent = false;
+            Result.Vehicle->ForEachComponent<UStaticMeshComponent>(false, [&](const UStaticMeshComponent* C) {
+                if (C->GetStaticMesh() == Result.Vehicle->Meshes[0])
+                {
+                    bFoundOpaque = true;
+                    TestTrue(TEXT("the opaque half casts shadows"), C->CastShadow);
+                }
+                if (C->GetStaticMesh() == Result.Vehicle->Meshes[1])
+                {
+                    bFoundTranslucent = true;
+                    TestFalse(TEXT("the translucent half casts shadows"), C->CastShadow);
+                }
+            });
+            TestTrue(TEXT("both halves have components"), bFoundOpaque && bFoundTranslucent);
             const auto& Sections = Result.Vehicle->Meshes[1]->GetRenderData()->LODResources[0].Sections;
+#if WITH_EDITOR
             TestEqual(TEXT("all source sections retained"), Sections.Num(), 4);
-            for (int32 I = 0; I < Sections.Num(); ++I)
+#endif
+            uint32 TrianglesBySlot[4] = {};
+            for (const FStaticMeshSection& Section : Sections)
             {
-                TestEqual(TEXT("original translucent slot index"), Sections[I].MaterialIndex, uint32(I));
-                TestEqual(TEXT("opaque slot has no translucent triangles"), Sections[I].NumTriangles, uint32(I == 0 ? 0 : 1));
+                if (TestTrue(TEXT("section uses an original slot"), Section.MaterialIndex >= 0 && Section.MaterialIndex < 4))
+                    TrianglesBySlot[Section.MaterialIndex] += Section.NumTriangles;
             }
+            for (int32 Slot = 0; Slot < 4; ++Slot)
+                TestEqual(TEXT("original translucent triangles by slot"), TrianglesBySlot[Slot], uint32(Slot == 0 ? 0 : 1));
             // WP-U2: no glass/decal/blended section of the split mesh may render with an opaque material.
             for (UActorComponent* Component : Result.Vehicle->GetComponents())
                 if (auto* C = Cast<UStaticMeshComponent>(Component); C && C->GetStaticMesh() == Result.Vehicle->Meshes[1])

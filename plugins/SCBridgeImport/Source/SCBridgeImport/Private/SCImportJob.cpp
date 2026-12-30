@@ -3,6 +3,7 @@
 // prepare incl. collision BVH, game-thread UObject build) -> Materials (worker decode overlapped with meshes,
 // game-thread textures/MIDs) -> Assembling (components, lights, publish).
 #include "SCImportJob.h"
+#include "Algo/AnyOf.h"
 #include "SCProjectorCollisionSlots.h"
 #include "Chaos/TriangleMeshImplicitObject.h"
 #include "StaticMeshAttributes.h"
@@ -1984,7 +1985,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 const TSet<int32>& Translucent = MeshTranslucentSlots.FindRef(I.MeshAsset);
                 // Cooked cache packages strip the editor settings even when their Nanite resources are valid.
                 const bool bNanite = Mesh->HasValidNaniteData() || OpaqueProxies.Contains(Mesh);
-                if (!bNanite && !Translucent.IsEmpty())
+                if (!bNanite && Algo::AnyOf(Translucent, [&](int32 Slot) { return StaticSlotTriangles(Mesh, Slot) > 0; }))
                 {
                     // Glass/decal/screen split: lit by Lumen but not part of its scene (no cards, no DF).
                     C->bAffectDistanceFieldLighting = false;
