@@ -7,6 +7,6 @@
 class SCBRIDGEIMPORT_API FSCMeshImporter
 {
 public:
-    static constexpr uint32 DerivedFormatVersion = 3; // Include engine version/build settings in a processed-cache key.
+    static constexpr uint32 DerivedFormatVersion = 4;
     static bool Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error);
 };
