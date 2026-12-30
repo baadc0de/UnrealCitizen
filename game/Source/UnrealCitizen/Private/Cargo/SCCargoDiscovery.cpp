@@ -92,7 +92,7 @@ void USCCargoSubsystem::ForgetGrids(ESCCargoGridKind Kind, const ASCVehicle* Onl
         {
             LostJobs.Add(J.Id);
             const bool bReturning = AbandonJob(J, NSLOCTEXT("SCCargo", "GridGone", "A grid of the transfer was unloaded"), Now);
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_JOB id=%d grid_gone=1 drones_returning=%d"), J.Id, bReturning);
+            UE_LOGF(LogSCCargo, Display, "CARGO_JOB id=%d grid_gone=1 drones_returning=%d", J.Id, bReturning);
         }
     for (auto It = State->Boxes.CreateIterator(); It; ++It)
         if (Gone.Contains(It->Value.GridId)) // the lost jobs' boxes in the air were let down loose (AbandonJob)
@@ -122,7 +122,7 @@ void USCCargoSubsystem::ForgetGrids(ESCCargoGridKind Kind, const ASCVehicle* Onl
     }
     State->AppliedKinds &= ~(1u << uint8(Kind));
     if (Kind == ESCCargoGridKind::Vehicle) WakeLoose(nullptr); // what loose cargo rested on may be gone: it settles again
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIDS_LOST kind=%s grids=%d"), Kind == ESCCargoGridKind::Vehicle ? TEXT("vehicle") : TEXT("environment"), Gone.Num());
+    UE_LOGF(LogSCCargo, Display, "CARGO_GRIDS_LOST kind=%ls grids=%d", Kind == ESCCargoGridKind::Vehicle ? TEXT("vehicle") : TEXT("environment"), Gone.Num());
     ++Revision;
 }
 
@@ -149,7 +149,7 @@ void USCCargoSubsystem::DiscoverOn(ASCVehicle* Actor, ESCCargoGridKind Kind)
         if (!Anchor || !FSCCargoLattice::FromContainer(R.Container, Lattice, Error))
         {
             // Containers whose inventory type authors no item sizes (closed, capacity-only containers) are not grids.
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRID skipped entity=%s port=%s type=%s reason=\"%s\""), *Name, *SCCargoRecords::PortKey(R.PortPath),
+            UE_LOGF(LogSCCargo, Display, "CARGO_GRID skipped entity=%ls port=%ls type=%ls reason=\"%ls\"", *Name, *SCCargoRecords::PortKey(R.PortPath),
                    *R.Container.InventoryType, Anchor ? *Error : TEXT("no anchor (unresolved parent item or helper)"));
             continue;
         }
@@ -199,15 +199,15 @@ void USCCargoSubsystem::DiscoverOn(ASCVehicle* Actor, ESCCargoGridKind Kind)
         }
         else if (G->bAccessRule) G->Access = ESCCargoGridAccess::Closed;
         const FTransform W = G->LatticeToWorld();
-        UE_LOG(LogSCCargo, Display,
-               TEXT("CARGO_GRID id=%d kind=%s group=\"%s\" label=\"%s\" entity=%s port=%s parent_node=%s cells=%s cell_m=%s max_item_m=%s interior_m=%s "
-                    "offset_m=%s access=%s movers=%d external=%d access_rule=%d entity_world=%s lattice_min_world=%s"),
+        UE_LOGF(LogSCCargo, Display,
+               "CARGO_GRID id=%d kind=%ls group=\"%ls\" label=\"%ls\" entity=%ls port=%ls parent_node=%ls cells=%ls cell_m=%ls max_item_m=%ls interior_m=%ls "
+                    "offset_m=%ls access=%ls movers=%d external=%d access_rule=%d entity_world=%ls lattice_min_world=%ls",
                G->GridId, Kind == ESCCargoGridKind::Vehicle ? TEXT("vehicle") : TEXT("environment"), *G->GroupLabel.ToString(), *G->GridLabel.ToString(), *Name,
                *SCCargoRecords::PortKey(R.PortPath), *R.ParentNodeName, *Lattice.Cells.ToString(), *Lattice.CellM.ToString(), *Lattice.MaxItemM.ToString(),
                *Lattice.InteriorM.ToString(), *R.Container.GridPosOffset.ToString(), G->Access == ESCCargoGridAccess::Closed ? TEXT("closed") : TEXT("open"), G->Movers.Num(), R.Container.bExternalContainer, G->bAccessRule,
                *G->GetComponentLocation().ToString(), *W.GetLocation().ToString());
     }
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIDS kind=%s actor=%s containers=%d grids=%d"), Kind == ESCCargoGridKind::Vehicle ? TEXT("vehicle") : TEXT("environment"),
+    UE_LOGF(LogSCCargo, Display, "CARGO_GRIDS kind=%ls actor=%ls containers=%d grids=%d", Kind == ESCCargoGridKind::Vehicle ? TEXT("vehicle") : TEXT("environment"),
            *Owner, M.InventoryContainers.Num(), Found);
     ++Revision;
 }
@@ -243,7 +243,7 @@ void USCCargoSubsystem::UpdateAccess(USCCargoGridComponent* Grid, double Now)
     }
     if (Access == Grid->Access) return;
     Grid->Access = Access;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRID_ACCESS id=%d access=%s"), Grid->GridId, *StaticEnum<ESCCargoGridAccess>()->GetNameStringByValue(int64(Access)));
+    UE_LOGF(LogSCCargo, Display, "CARGO_GRID_ACCESS id=%d access=%ls", Grid->GridId, *StaticEnum<ESCCargoGridAccess>()->GetNameStringByValue(int64(Access)));
     ++Revision;
 }
 
@@ -252,7 +252,7 @@ bool USCCargoSubsystem::OpenAccess(USCCargoGridComponent* Grid, const FSCAccessR
     OutRefusal = Opened.Refusal;
     if (!OutRefusal.IsEmpty())
     {
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRID_ENV_ACCESS id=%d refused=\"%s\""), Grid->GridId, *OutRefusal);
+        UE_LOGF(LogSCCargo, Display, "CARGO_GRID_ENV_ACCESS id=%d refused=\"%ls\"", Grid->GridId, *OutRefusal);
         return false;
     }
     Grid->ReadyAt = Now;
@@ -261,7 +261,7 @@ bool USCCargoSubsystem::OpenAccess(USCCargoGridComponent* Grid, const FSCAccessR
         if (Move.bDoor) Grid->AccessDoors.AddUnique(Move.Door);
         else Grid->ReadyAt = FMath::Max(Grid->ReadyAt, Now + Move.Seconds);
     Grid->bAccessOpened = true;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRID_ENV_ACCESS id=%d rigs_tested=%d rigs_moved=%d doors=%d"), Grid->GridId, Opened.RigsTested, Opened.Moves.Num(),
+    UE_LOGF(LogSCCargo, Display, "CARGO_GRID_ENV_ACCESS id=%d rigs_tested=%d rigs_moved=%d doors=%d", Grid->GridId, Opened.RigsTested, Opened.Moves.Num(),
            Grid->AccessDoors.Num());
     return true;
 }
@@ -312,7 +312,7 @@ bool USCCargoSubsystem::RequestAccess(USCCargoGridComponent* Grid, bool bOpen, d
         }
     }
     if (Played)
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRID_ACCESS id=%d request=%s clips_played=%d seconds=%.1f"), Grid->GridId, bOpen ? TEXT("extend") : TEXT("retract"),
+        UE_LOGF(LogSCCargo, Display, "CARGO_GRID_ACCESS id=%d request=%ls clips_played=%d seconds=%.1f", Grid->GridId, bOpen ? TEXT("extend") : TEXT("retract"),
                Played, Seconds);
     UpdateAccess(Grid, Now);
     return Grid->Access == (bOpen ? ESCCargoGridAccess::Open : ESCCargoGridAccess::Closed);

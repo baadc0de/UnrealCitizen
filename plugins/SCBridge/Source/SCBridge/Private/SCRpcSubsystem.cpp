@@ -122,7 +122,7 @@ public:
             // second one gets neither. (On another port it would have to share the pin, which is the whole process's, with the first.)
             if (ListeningPort > 0)
             {
-                UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: another session of this process has its server, on port %d"), ListeningPort);
+                UE_LOGF(LogSCRpc, Error, "RPC_SERVER not started: another session of this process has its server, on port %d", ListeningPort);
                 return;
             }
             SectionsHandle = FCoreDelegates::TSOnConfigSectionsChanged().AddSP(this, &FSCRpcServer::OnSectionsChanged);
@@ -142,7 +142,7 @@ public:
             FParse::Value(Cmd, TEXT("SCStateLogHz="), StateHz);
             StateHz = FMath::Clamp(StateHz, 0.1, 30.0);
             bLogOpen = Log.Open();
-            UE_LOG(LogSCRpc, Display, TEXT("RPC_STATE_LOG path=%s ok=%d max_mb=%d files=%d hz=%.1f"), *Log.Path, bLogOpen, MaxMB, Log.Files, StateHz);
+            UE_LOGF(LogSCRpc, Display, "RPC_STATE_LOG path=%ls ok=%d max_mb=%d files=%d hz=%.1f", *Log.Path, bLogOpen, MaxMB, Log.Files, StateHz);
         }
         Capture = MakeUnique<FSCRpcLogCapture>();
         GLog->AddOutputDevice(Capture.Get());
@@ -430,7 +430,7 @@ private:
                 FObj E = Event(TEXT("anomaly"));
                 E->SetStringField(TEXT("key"), K);
                 Write(E);
-                UE_LOG(LogSCRpc, Warning, TEXT("RPC_ANOMALY %s"), *K);
+                UE_LOGF(LogSCRpc, Warning, "RPC_ANOMALY %ls", *K);
             }
         for (const FString& K : Anomalies)
             if (!Found.Contains(K))
@@ -598,7 +598,7 @@ private:
         FConfigBranch* Branch = GConfig ? GConfig->FindBranch(TEXT("Engine"), GEngineIni) : nullptr;
         if (!Branch)
         {
-            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER no engine configuration to pin a listener in"));
+            UE_LOGF(LogSCRpc, Error, "RPC_SERVER no engine configuration to pin a listener in");
             return nullptr;
         }
         FConfigFile& File = Branch->InMemoryFile;
@@ -632,7 +632,7 @@ private:
         GConfig->GetArray(Section, Key, Applied, GEngineIni);
         if (!SCRpcPolicy::IsPinned(Applied, Port, BindAddress))
         {
-            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER the listener of port %d could not be pinned to %s"), Port, BindAddress);
+            UE_LOGF(LogSCRpc, Error, "RPC_SERVER the listener of port %d could not be pinned to %ls", Port, BindAddress);
             return nullptr;
         }
         return FHttpServerModule::Get().StartListener(Port);
@@ -694,7 +694,7 @@ private:
         FHttpServerModule& Http = FHttpServerModule::Get();
         auto NotStarted = [this](const FString& Why) {
             StopHttp();
-            UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER not started: %s"), *Why);
+            UE_LOGF(LogSCRpc, Error, "RPC_SERVER not started: %ls", *Why);
         };
         if (!IsPortFree(Port)) return NotStarted(FString::Printf(TEXT("%s:%d is in use"), BindAddress, Port));
         Router = StartPinned(Port);
@@ -733,7 +733,7 @@ private:
             FObj E = Event(TEXT("mark"));
             E->SetStringField(TEXT("note"), Str(B, TEXT("note")));
             Write(E);
-            UE_LOG(LogSCRpc, Display, TEXT("RPC_MARK %s"), *Str(B, TEXT("note")));
+            UE_LOGF(LogSCRpc, Display, "RPC_MARK %ls", *Str(B, TEXT("note")));
             Respond(Done, Ok());
         });
         Bind(TEXT("/wait"), [this](auto& B, auto& Done) { Wait(B, Done); });
@@ -803,7 +803,7 @@ private:
         }
         bListening = true;
         ListeningPort = Port;
-        UE_LOG(LogSCRpc, Display, TEXT("RPC_SERVER listening http://%s:%d routes=%d bind=pinned get=%s"), BindAddress, Port, Routes.Num(),
+        UE_LOGF(LogSCRpc, Display, "RPC_SERVER listening http://%ls:%d routes=%d bind=pinned get=%ls", BindAddress, Port, Routes.Num(),
                *FString::Join(ReadOnly, TEXT(",")));
     }
     static constexpr const TCHAR* BindAddress = TEXT("127.0.0.1");
@@ -826,7 +826,7 @@ private:
             E->SetNumberField(TEXT("code"), int32(No.Code));
             E->SetStringField(TEXT("error"), No.Error);
             Write(E);
-            UE_LOG(LogSCRpc, Display, TEXT("RPC_REFUSED path=%s code=%d %s"), *Path, int32(No.Code), *No.Error);
+            UE_LOGF(LogSCRpc, Display, "RPC_REFUSED path=%ls code=%d %ls", *Path, int32(No.Code), *No.Error);
             Done(Reply(No.Code, Error(No.Error)));
             return;
         }

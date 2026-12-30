@@ -62,7 +62,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
     auto Enter = [&](EStep Step) {
         M.Step = Step;
         M.StepStart = Now;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_MOVE job=%d move=%d box=%d kind=%s step=%s drones=%d t=%.1f"), Job.Id, M.MoveId, M.Plan.BoxId,
+        UE_LOGF(LogSCCargo, Display, "CARGO_MOVE job=%d move=%d box=%d kind=%ls step=%ls drones=%d t=%.1f", Job.Id, M.MoveId, M.Plan.BoxId,
                *StaticEnum<ESCCargoMoveKind>()->GetNameStringByValue(int64(M.Plan.Kind)), StepName(Step), M.Drones.Num(), Now - Job.Created);
         ++Revision;
     };
@@ -77,7 +77,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
         for (ASCCargoDrone* D : Drones) D->Drop();
         ReleaseMove(M);
         if (bLifted) LetDown(*Box, M.Plan.FromGrid); // under gravity, where it is
-        UE_LOG(LogSCCargo, Warning, TEXT("CARGO_MOVE job=%d move=%d box=%d failed at %s: %s%s"), Job.Id, M.MoveId, M.Plan.BoxId, StepName(M.Step), *Why,
+        UE_LOGF(LogSCCargo, Warning, "CARGO_MOVE job=%d move=%d box=%d failed at %ls: %ls%ls", Job.Id, M.MoveId, M.Plan.BoxId, StepName(M.Step), *Why,
                bLifted ? TEXT(" (let down loose)") : TEXT(""));
         SendHome(M, Now);
     };
@@ -110,7 +110,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
                 if (M.DroneFlights.IsValidIndex(I)) M.DroneFlights.RemoveAt(I);
                 if (M.Offsets.IsValidIndex(I)) M.Offsets.RemoveAt(I);
             }
-        UE_LOG(LogSCCargo, Warning, TEXT("CARGO_TEAM job=%d move=%d box=%d lost_drones team=%d"), Job.Id, M.MoveId, M.Plan.BoxId, Drones.Num());
+        UE_LOGF(LogSCCargo, Warning, "CARGO_TEAM job=%d move=%d box=%d lost_drones team=%d", Job.Id, M.MoveId, M.Plan.BoxId, Drones.Num());
         const bool bLoaded = M.Step != EStep::Waiting && M.Step != EStep::Outbound && M.Step != EStep::Returning;
         if (Drones.IsEmpty() && M.Step != EStep::Returning) { Fail(TEXT("the drone team is gone"), false); return; }
         const int32 ByVolume = Def.MaxVolume > 0 && Box ? FMath::CeilToInt(Box->VolumeSCU() / Def.MaxVolume - 1e-9) : 1;
@@ -172,7 +172,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
     auto Sample = [&](const FVector& Target) {
         if (!A || Now - M.LastSample < 1.0) return;
         M.LastSample = Now;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_CARRY job=%d move=%d box=%d step=%s box_at=%s target=%s lag_cm=%.0f speed_m_s=%.2f accel_m_s2=%.2f s=%.0f/%.0f sim=%d"),
+        UE_LOGF(LogSCCargo, Display, "CARGO_CARRY job=%d move=%d box=%d step=%ls box_at=%ls target=%ls lag_cm=%.0f speed_m_s=%.2f accel_m_s2=%.2f s=%.0f/%.0f sim=%d",
                Job.Id, M.MoveId, M.Plan.BoxId, StepName(M.Step), *A->GetActorLocation().ToCompactString(), *Target.ToCompactString(),
                FVector::Dist(A->GetActorLocation(), Target), M.Carry.Speed / 100, M.Carry.Accel / 100, M.Carry.Dist, M.Carry.Length(), A->Body->IsSimulatingPhysics());
     };
@@ -222,10 +222,10 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
                     if (Path.Num() < 4) Path.Add(F.Points.Last());
                     F.Start(Path, Def.MaxSpeedMS * 100.0, Def.MaxAccelMS2 * 100.0, Def.MaxJerkMS3 * 100.0);
                     M.HoldAt.Last() = F.S[1];
-                    UE_LOG(LogSCCargo, Display, TEXT("CARGO_HOLD_SHORT job=%d move=%d drone=%d in a load's way: aside to %s"), Job.Id, M.MoveId, Drones[I]->DroneId, *Refuge.ToCompactString());
+                    UE_LOGF(LogSCCargo, Display, "CARGO_HOLD_SHORT job=%d move=%d drone=%d in a load's way: aside to %ls", Job.Id, M.MoveId, Drones[I]->DroneId, *Refuge.ToCompactString());
                 }
                 if (const bool bWas = Before.IsValidIndex(I) && Before[I] >= 0; bWas != (M.HoldAt[I] >= 0) || (bWas && FMath::Abs(Before[I] - M.HoldAt[I]) > 10))
-                    UE_LOG(LogSCCargo, Display, TEXT("CARGO_HOLD_SHORT job=%d move=%d drone=%d %s at=%s s=%.0f/%.0f flown=%.0f"), Job.Id, M.MoveId, Drones[I]->DroneId,
+                    UE_LOGF(LogSCCargo, Display, "CARGO_HOLD_SHORT job=%d move=%d drone=%d %ls at=%ls s=%.0f/%.0f flown=%.0f", Job.Id, M.MoveId, Drones[I]->DroneId,
                            M.HoldAt[I] < 0 ? TEXT("goes on to its station") : TEXT("holds short of its station (a load has yet to fly through it, or a drone is in its place)"),
                            *Drones[I]->GetActorLocation().ToCompactString(), M.HoldAt[I], M.DroneFlights[I].Length(), M.DroneFlights[I].Dist);
             }
@@ -266,7 +266,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
                     {
                         // The last snap into the bay is short; a long one is a drone put away from afar (it vanished).
                         const FTransform Bay = Dock->Actor->BayTransform(D->Bay);
-                        UE_LOG(LogSCCargo, Display, TEXT("CARGO_DOCKED job=%d move=%d drone=%d snap_cm=%.0f"), Job.Id, M.MoveId, D->DroneId,
+                        UE_LOGF(LogSCCargo, Display, "CARGO_DOCKED job=%d move=%d drone=%d snap_cm=%.0f", Job.Id, M.MoveId, D->DroneId,
                                FVector::Dist(D->GetActorLocation(), Bay.GetLocation()));
                         D->Place(Bay);
                         D->AttachToActor(Dock->Actor.Get(), FAttachmentTransformRules::KeepWorldTransform);
@@ -349,7 +349,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
                 }
                 if (bNew || !M.bRoutePending)
                 {
-                    UE_LOG(LogSCCargo, Display, TEXT("CARGO_FLIGHT_AGAIN job=%d move=%d drone=%d step=%s at=%s found=%d"), Job.Id, M.MoveId, D->DroneId, StepName(M.Step),
+                    UE_LOGF(LogSCCargo, Display, "CARGO_FLIGHT_AGAIN job=%d move=%d drone=%d step=%ls at=%ls found=%d", Job.Id, M.MoveId, D->DroneId, StepName(M.Step),
                            *D->GetActorLocation().ToCompactString(), bNew);
                     M.FlightAt[I] = 0;
                     M.FlightSince[I] = Now;
@@ -388,7 +388,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
             if (Now >= M.NextRetry)
             {
                 M.NextRetry = Now + 1;
-                UE_LOG(LogSCCargo, Display, TEXT("CARGO_YIELD job=%d move=%d box=%d step=Attaching waits for a load lifting nearby"), Job.Id, M.MoveId, M.Plan.BoxId);
+                UE_LOGF(LogSCCargo, Display, "CARGO_YIELD job=%d move=%d box=%d step=Attaching waits for a load lifting nearby", Job.Id, M.MoveId, M.Plan.BoxId);
             }
             return;
         }
@@ -491,7 +491,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
                 if (!SlotApproach(M, A, Slot, M.ToNormal, A->GetActorQuat(), FMath::Max(Lift, Def.NormalClearanceM * 100.0), M.Goal, M.Approach, &ApproachWhy))
                 {
                     ++M.Replans;
-                    UE_LOG(LogSCCargo, Display, TEXT("CARGO_HOLD job=%d move=%d box=%d put_back_wait=\"%s\""), Job.Id, M.MoveId, Box->Id, *ApproachWhy);
+                    UE_LOGF(LogSCCargo, Display, "CARGO_HOLD job=%d move=%d box=%d put_back_wait=\"%ls\"", Job.Id, M.MoveId, Box->Id, *ApproachWhy);
                     return;
                 }
                 if (Replan(A->GetActorLocation(), TEXT("put_back")))
@@ -542,7 +542,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
                 const int32 Occupant = ToZone >= 0 && ToZone <= SCCargoFlightTuning::ZoneGateCm ? ZoneOccupant(M, A) : INDEX_NONE;
                 const bool bWait = FSCCargoTug::WaitsForZone(ToZone, SCCargoFlightTuning::ZoneGateCm, bInZone, Occupant != INDEX_NONE);
                 if (bWait != M.bWaitZone)
-                    UE_LOG(LogSCCargo, Display, TEXT("CARGO_YIELD job=%d move=%d box=%d %s (drone %d)"), Job.Id, M.MoveId, M.Plan.BoxId,
+                    UE_LOGF(LogSCCargo, Display, "CARGO_YIELD job=%d move=%d box=%d %ls (drone %d)", Job.Id, M.MoveId, M.Plan.BoxId,
                            bWait ? TEXT("waits short of its hold for drones in it") : TEXT("goes on into its hold"), Occupant);
                 M.bWaitZone = bWait;
             }
@@ -577,7 +577,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
                 if (Now >= M.NextRetry)
                 {
                     M.NextRetry = Now + 1;
-                    UE_LOG(LogSCCargo, Display, TEXT("CARGO_YIELD job=%d move=%d box=%d waits for a load ahead"), Job.Id, M.MoveId, M.Plan.BoxId);
+                    UE_LOGF(LogSCCargo, Display, "CARGO_YIELD job=%d move=%d box=%d waits for a load ahead", Job.Id, M.MoveId, M.Plan.BoxId);
                 }
             }
             else if (bBoxBehind && M.Carry.Speed < 1 && Now >= M.NextRetry && A->Body->GetPhysicsLinearVelocity().Size() < 10)
@@ -715,7 +715,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
             M.Piece = 1;
             M.SecondPath.Reset();
             M.TurnStart = -1;
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_MOVE job=%d move=%d box=%d turned at the hold entrance"), Job.Id, M.MoveId, M.Plan.BoxId);
+            UE_LOGF(LogSCCargo, Display, "CARGO_MOVE job=%d move=%d box=%d turned at the hold entrance", Job.Id, M.MoveId, M.Plan.BoxId);
             return;
         }
         if (bOut)
@@ -755,7 +755,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
         {
             if (Now < M.NextRetry) return;
             M.NextRetry = Now + 1;
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_TURN job=%d move=%d box=%d blocked=\"%s\""), Job.Id, M.MoveId, Box->Id, *TurnWhy);
+            UE_LOGF(LogSCCargo, Display, "CARGO_TURN job=%d move=%d box=%d blocked=\"%ls\"", Job.Id, M.MoveId, Box->Id, *TurnWhy);
             if (M.Replans > MaxReplans) { Fail(TEXT("no room to turn and set the box down: ") + TurnWhy); return; }
             FVector NewGoal;
             const double Out = FVector::DotProduct(M.Approach - Slot.GetLocation(), M.ToNormal) + 25;
@@ -842,7 +842,7 @@ void USCCargoSubsystem::TickMove(FSCCargoJob& Job, FSCCargoMove& M, double Now, 
         Box->Slot = SlotOf(M.Plan);
         Box->State = ESCCargoBoxState::Stored;
         Box->JobId = INDEX_NONE;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_MOVE job=%d move=%d box=%d placed grid=%d origin=%s rotated=%d"), Job.Id, M.MoveId, Box->Id, To->GridId,
+        UE_LOGF(LogSCCargo, Display, "CARGO_MOVE job=%d move=%d box=%d placed grid=%d origin=%ls rotated=%d", Job.Id, M.MoveId, Box->Id, To->GridId,
                *M.Plan.Origin.ToString(), M.Plan.bRotated);
         SendHome(M, Now);
         Enter(EStep::Returning);
@@ -885,7 +885,7 @@ bool USCCargoSubsystem::SwapGrip(FSCCargoMove& M, ASCCargoContainer* A, const TA
         FString Where; // each drone where it is and where it goes (the box's frame)
         for (int32 I = 0; I < Drones.Num(); ++I)
             Where += FString::Printf(TEXT(" d%d=%s->%s"), Drones[I]->DroneId, *Rot.UnrotateVector(Drones[I]->BodyEmitter() - Q).ToCompactString(), *GripStation(M, A, I, To).ToCompactString());
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIP_SWAP move=%d box=%d to=%s at=%s rot=%s box_at=%s%s"), M.MoveId, M.Plan.BoxId, To ? TEXT("ends") : TEXT("over"), *Q.ToCompactString(),
+        UE_LOGF(LogSCCargo, Display, "CARGO_GRIP_SWAP move=%d box=%d to=%ls at=%ls rot=%ls box_at=%ls%ls", M.MoveId, M.Plan.BoxId, To ? TEXT("ends") : TEXT("over"), *Q.ToCompactString(),
                *Rot.Rotator().ToCompactString(), *A->GetActorLocation().ToCompactString(), *Where);
     }
     bool bThere = true;
@@ -915,6 +915,6 @@ bool USCCargoSubsystem::SwapGrip(FSCCargoMove& M, ASCCargoContainer* A, const TA
     for (int32 I = 0; I < Drones.Num(); ++I)
         Drones[I]->HeldFace = M.Grip == EGrip::Ends ? M.Ends.AxisDir() * FSCCargoEndGrip::Sign(M.EndOf.IsValidIndex(I) ? M.EndOf[I] : (I & 1)) : FVector::UpVector;
     ResetSpots(M, A, Drones, Rot, Now); // each at its planned place in the new grip
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIP_SWAP move=%d box=%d done grip=%s s=%.1f"), M.MoveId, M.Plan.BoxId, M.Grip == EGrip::Ends ? TEXT("ends") : TEXT("over"), Now - M.SwapStart);
+    UE_LOGF(LogSCCargo, Display, "CARGO_GRIP_SWAP move=%d box=%d done grip=%ls s=%.1f", M.MoveId, M.Plan.BoxId, M.Grip == EGrip::Ends ? TEXT("ends") : TEXT("over"), Now - M.SwapStart);
     return true;
 }

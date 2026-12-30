@@ -37,14 +37,14 @@ void Clear()
             ++Removed;
         }
     GSpawned.Reset();
-    UE_LOG(LogSCFxPreview, Display, TEXT("SC_FX_CLEAR removed=%d"), Removed);
+    UE_LOGF(LogSCFxPreview, Display, "SC_FX_CLEAR removed=%d", Removed);
 }
 
 void Spawn(const TArray<FString>& Args, UWorld* World)
 {
     if (!World || Args.IsEmpty())
     {
-        UE_LOG(LogSCFxPreview, Warning, TEXT("usage: sc.Fx.Spawn <asset path> [x y z] [every=s] [dist=cm] [pitch=|yaw=|roll=deg] [scale=s] [sx=s]"));
+        UE_LOGF(LogSCFxPreview, Warning, "usage: sc.Fx.Spawn <asset path> [x y z] [every=s] [dist=cm] [pitch=|yaw=|roll=deg] [scale=s] [sx=s]");
         return;
     }
     FString Path = Args[0];
@@ -52,7 +52,7 @@ void Spawn(const TArray<FString>& Args, UWorld* World)
     UNiagaraSystem* System = LoadObject<UNiagaraSystem>(nullptr, *Path);
     if (!System)
     {
-        UE_LOG(LogSCFxPreview, Warning, TEXT("SC_FX_SPAWN no Niagara system %s"), *Path);
+        UE_LOGF(LogSCFxPreview, Warning, "SC_FX_SPAWN no Niagara system %ls", *Path);
         return;
     }
     TArray<double> Numbers;
@@ -81,7 +81,7 @@ void Spawn(const TArray<FString>& Args, UWorld* World)
     }
     else
     {
-        UE_LOG(LogSCFxPreview, Warning, TEXT("SC_FX_SPAWN no camera: pass x y z"));
+        UE_LOGF(LogSCFxPreview, Warning, "SC_FX_SPAWN no camera: pass x y z");
         return;
     }
     // rel=1: pitch / yaw / roll relative to the camera (yaw=90 lays a beam's +X across the view, left to right).
@@ -93,7 +93,7 @@ void Spawn(const TArray<FString>& Args, UWorld* World)
                                                                           /*bAutoActivate*/ false, ENCPoolMethod::None, /*bPreCullCheck*/ false);
     if (!C)
     {
-        UE_LOG(LogSCFxPreview, Warning, TEXT("SC_FX_SPAWN %s failed"), *Path);
+        UE_LOGF(LogSCFxPreview, Warning, "SC_FX_SPAWN %ls failed", *Path);
         return;
     }
     if (const double* Strength = Keys.Find(TEXT("strength"))) SCFxStrength::Set(C, float(*Strength));
@@ -116,7 +116,7 @@ void Spawn(const TArray<FString>& Args, UWorld* World)
             return true;
         }), float(Every)));
     }
-    UE_LOG(LogSCFxPreview, Display, TEXT("SC_FX_SPAWN %s at=%s rot=%s scale=%s every=%.2f"), *Path, *At.ToCompactString(), *Rot.ToCompactString(),
+    UE_LOGF(LogSCFxPreview, Display, "SC_FX_SPAWN %ls at=%ls rot=%ls scale=%ls every=%.2f", *Path, *At.ToCompactString(), *Rot.ToCompactString(),
            *Scale.ToCompactString(), Every);
 }
 

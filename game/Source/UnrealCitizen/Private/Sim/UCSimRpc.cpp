@@ -176,7 +176,7 @@ public:
             if (!UCSimGame::EntityId(B, TEXT("id"), 0, Requested, Error)) return Reply(Fail(Error));
             uint64 Id = 0;
             const FString Vehicle = Str(B, TEXT("vehicle"));
-            UE_LOG(LogTemp, Log, TEXT("UCSIM_SHIP_CREATE input=rpc vehicle=%s frame=%lld pos_mm=(%lld,%lld,%lld)"), *Vehicle, (long long)Frame,
+            UE_LOGF(LogTemp, Log, "UCSIM_SHIP_CREATE input=rpc vehicle=%ls frame=%lld pos_mm=(%lld,%lld,%lld)", *Vehicle, (long long)Frame,
                    (long long)Pose->PosMm()[0], (long long)Pose->PosMm()[1], (long long)Pose->PosMm()[2]);
             // Typed provenance (§5): the vehicle and frame from the content queries, the pose from the parser only.
             const TOptional<UCCanon::FCanonContent> V = UCCanon::FContentReader::Vehicle(*S->GetSession(), Vehicle);

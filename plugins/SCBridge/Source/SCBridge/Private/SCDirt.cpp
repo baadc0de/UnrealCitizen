@@ -51,7 +51,7 @@ void FSCDirt::MarkExterior(ASCVehicle* Vehicle)
         Component->SetCustomPrimitiveDataFloat(ExteriorDataIndex, bExterior ? 1.f : 0.f);
         ++(bExterior ? Exterior : Interior);
     }
-    UE_LOG(LogSCImport, Display, TEXT("DIRT_EXTERIOR exterior=%d interior=%d"), Exterior, Interior);
+    UE_LOGF(LogSCImport, Display, "DIRT_EXTERIOR exterior=%d interior=%d", Exterior, Interior);
 }
 
 namespace
@@ -67,7 +67,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCDirtCommand(
                 if (Args[1].Equals(Preset.Name, ESearchCase::IgnoreCase)) Settings->DirtColor = Preset.Colour;
         if (Args.IsValidIndex(2)) Settings->DirtUnderside = FMath::Clamp(FCString::Atof(*Args[2]), 0.f, 1.f);
         FSCDirt::Push(World);
-        UE_LOG(LogSCImport, Display, TEXT("DIRT amount=%.2f underside=%.2f colour=%s"), Settings->DirtAmount, Settings->DirtUnderside,
+        UE_LOGF(LogSCImport, Display, "DIRT amount=%.2f underside=%.2f colour=%ls", Settings->DirtAmount, Settings->DirtUnderside,
                *Settings->DirtColor.ToString());
     }));
 }

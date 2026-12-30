@@ -33,7 +33,7 @@ bool Start(FSCThrusterEmitter& Emitter, float Strength)
         UNiagaraSystem* Asset = Path.IsEmpty() ? nullptr : LoadObject<UNiagaraSystem>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
         if (!Asset)
         {
-            UE_LOG(LogTemp, Warning, TEXT("THRUSTER_FX_MISSING reference=%s path=%s"), *Emitter.Source.Reference, *Path);
+            UE_LOGF(LogTemp, Warning, "THRUSTER_FX_MISSING reference=%ls path=%ls", *Emitter.Source.Reference, *Path);
             return false;
         }
         SCFxContract::Check(Asset);
@@ -145,8 +145,8 @@ bool ASCVehicle::SetThrusterPreview(ESCThrusterPreviewMode Mode)
                 ++Animations;
         }
     }
-    UE_LOG(LogTemp, Display,
-        TEXT("THRUSTER_PREVIEW mode=%s bindings=%d active=%d boosted=%d strength_sum=%g missing=%d nozzle_poses=%d main=%d main_strength=%g maneuver=%d maneuver_strength=%g"),
+    UE_LOGF(LogTemp, Display,
+        "THRUSTER_PREVIEW mode=%ls bindings=%d active=%d boosted=%d strength_sum=%g missing=%d nozzle_poses=%d main=%d main_strength=%g maneuver=%d maneuver_strength=%g",
         ModeName(Mode), Thrusters.Num(), Active, BoostEffects, MainStrength + ManeuverStrength, Missing, Animations,
         MainEmitters, MainStrength, ManeuverEmitters, ManeuverStrength);
     return Missing == 0;

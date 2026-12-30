@@ -40,7 +40,7 @@ void LogCollisionOnce(const AActor* Actor, TSet<const AActor*>& Logged)
         Counts.FindOrAdd(FString::Printf(TEXT("%s/%s%s"), *C->GetCollisionProfileName().ToString(),
                                          *UEnum::GetValueAsString(C->GetCollisionObjectType()), C->ComponentHasTag(TEXT("SCGameCollision")) ? TEXT("/game") : TEXT("")))++;
     });
-    for (const auto& [Key, Count] : Counts) UE_LOG(LogSCCargo, Display, TEXT("CARGO_COLLISION actor=%s profile=%s components=%d"), *Actor->GetName(), *Key, Count);
+    for (const auto& [Key, Count] : Counts) UE_LOGF(LogSCCargo, Display, "CARGO_COLLISION actor=%ls profile=%ls components=%d", *Actor->GetName(), *Key, Count);
 }
 } // namespace
 
@@ -1026,7 +1026,7 @@ bool USCCargoSubsystem::EarlyTurnPoint(FSCCargoMove& M, const ASCCargoContainer*
         Answer = OutPoint = P;
         break;
     }
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_TURN_POINT move=%d box=%d found=%d at=%s from_lift_m=%.1f tried=%d of %d"), M.MoveId, M.Plan.BoxId, Answer.IsSet(),
+    UE_LOGF(LogSCCargo, Display, "CARGO_TURN_POINT move=%d box=%d found=%d at=%ls from_lift_m=%.1f tried=%d of %d", M.MoveId, M.Plan.BoxId, Answer.IsSet(),
            *Answer.Get(Lifted).ToCompactString(), FVector::Dist(Answer.Get(Lifted), Lifted) / 100, Tried, Candidates.Num());
     return Answer.IsSet();
 }

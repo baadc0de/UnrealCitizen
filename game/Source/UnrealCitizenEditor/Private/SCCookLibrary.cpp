@@ -229,8 +229,8 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
         if (!Environment->LiftsAtRest())
         {
             for (const TSharedPtr<FSCLift>& Lift : Environment->Lifts)
-                if (Lift) UE_LOG(LogSCCook, Error, TEXT("COOK_REFUSED lift %d (%s): %s"), Lift->Id, *Lift->EntityName, *Lift->Describe());
-            UE_LOG(LogSCCook, Error, TEXT("COOK_REFUSED the vehicle is not at rest (a lift moving, or a clip playing: %d): lifts are saved idle at a stop"),
+                if (Lift) UE_LOGF(LogSCCook, Error, "COOK_REFUSED lift %d (%ls): %ls", Lift->Id, *Lift->EntityName, *Lift->Describe());
+            UE_LOGF(LogSCCook, Error, "COOK_REFUSED the vehicle is not at rest (a lift moving, or a clip playing: %d): lifts are saved idle at a stop",
                    Environment->Playback.Num());
             return false;
         }
@@ -429,8 +429,8 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
         if (UPackage::SavePackage(Package, Package->FindAssetInPackage(), *File, Args)) ++Saved;
         else Cook.Warnings.Add(TEXT("save failed: ") + Package->GetName());
     }
-    for (const FString& W : Cook.Warnings) UE_LOG(LogSCCook, Warning, TEXT("COOK_WARNING %s"), *W);
-    UE_LOG(LogSCCook, Display, TEXT("COOK root=%s pooled_new=%d pooled_reused=%d packages=%d saved=%d instanced=%d rigs_kept=%d rig_meshes=%d rig_collisions=%d warnings=%d seconds=%.1f"), *Root,
+    for (const FString& W : Cook.Warnings) UE_LOGF(LogSCCook, Warning, "COOK_WARNING %ls", *W);
+    UE_LOGF(LogSCCook, Display, "COOK root=%ls pooled_new=%d pooled_reused=%d packages=%d saved=%d instanced=%d rigs_kept=%d rig_meshes=%d rig_collisions=%d warnings=%d seconds=%.1f", *Root,
            Cook.Created, Cook.Reused, Cook.ToSave.Num(), Saved, Instancing.Instanced, bKeepRigs ? Environment->Rigs.Num() : 0, RigMeshes, RigCollisions,
            Cook.Warnings.Num(), FPlatformTime::Seconds() - Start);
     return Saved == Cook.ToSave.Num() && !Cook.bFailed;
@@ -446,7 +446,7 @@ bool USCCookLibrary::RecordHangarCapacity(ASCVehicle* Environment, const FString
         // No measurement describes this hangar now: an older entry goes (hangar fitting must not use it).
         USCHangarIndex* Index = USCHangarIndex::Load();
         const int32 Removed = Index ? Index->Hangars.RemoveAll([&](const FSCHangarCapacity& H) { return H.Style == Style && H.Name == Name; }) : 0;
-        UE_LOG(LogSCCook, Warning, TEXT("HANGAR_CAPACITY %s/%s: no ship elevator (nothing recorded, %d older entries removed)"), *Style, *Name, Removed);
+        UE_LOGF(LogSCCook, Warning, "HANGAR_CAPACITY %ls/%ls: no ship elevator (nothing recorded, %d older entries removed)", *Style, *Name, Removed);
         if (!Removed) return true;
         Index->GetPackage()->MarkPackageDirty();
         FSavePackageArgs Args;
@@ -471,7 +471,7 @@ bool USCCookLibrary::RecordHangarCapacity(ASCVehicle* Environment, const FString
     Args.TopLevelFlags = RF_Public | RF_Standalone;
     Args.SaveFlags = SAVE_NoError;
     const bool bSaved = UPackage::SavePackage(Package, Index, *FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension()), Args);
-    UE_LOG(LogSCCook, Display, TEXT("HANGAR_CAPACITY %s/%s elevator=%s bay_m=%.1fx%.1f clearance_m=%.1f top_loading=%d saved=%d hangars=%d"), *Style, *Name,
+    UE_LOGF(LogSCCook, Display, "HANGAR_CAPACITY %ls/%ls elevator=%ls bay_m=%.1fx%.1f clearance_m=%.1f top_loading=%d saved=%d hangars=%d", *Style, *Name,
            *Elevator, Entry.BayCm.X / 100, Entry.BayCm.Y / 100, Clearance / 100, Entry.bTopLoading, bSaved, Index->Hangars.Num());
     return bSaved;
 }

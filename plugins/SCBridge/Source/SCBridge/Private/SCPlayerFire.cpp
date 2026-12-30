@@ -184,7 +184,7 @@ void FSCPlayerFire::Attach(ASCVehicle* InKit, const FSCPlayerKit& Data)
                 BestRouted = Routed;
             }
         }
-        UE_LOG(LogSCFire, Display, TEXT("PLAYER_FIRE weapon=%s actions=%d fragments=%d rig=%s clips=%d routed_tracks=%d launch=%s"),
+        UE_LOGF(LogSCFire, Display, "PLAYER_FIRE weapon=%ls actions=%d fragments=%d rig=%ls clips=%d routed_tracks=%d launch=%ls",
                *Weapon.Entity, Weapon.FireActions.Num(), Weapon.FireFragments.Num(), W.Rig.IsValid() ? *W.Rig->GetName() : TEXT("<none>"),
                W.Clips.Num(), BestRouted, W.bLaunch ? *Weapon.FireActions[0].FireHelper : TEXT("<none>"));
     }

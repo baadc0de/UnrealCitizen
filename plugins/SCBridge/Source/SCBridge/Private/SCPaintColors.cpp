@@ -144,7 +144,7 @@ bool ASCVehicle::SetPaintColors(const TMap<FString, FLinearColor>& Overrides)
             TArray<FString> Names;
             for (const auto& [Name, Value] : Change.Vectors) Names.Add(Name.ToString());
             for (const auto& [Name, Value] : Change.Scalars) Names.Add(Name.ToString());
-            UE_LOG(LogSCPaintColors, Verbose, TEXT("PAINT_COLORS_CHANGE %s master=%d params=%s"), *Key, int32(After.Master), *FString::Join(Names, TEXT(",")));
+            UE_LOGF(LogSCPaintColors, Verbose, "PAINT_COLORS_CHANGE %ls master=%d params=%ls", *Key, int32(After.Master), *FString::Join(Names, TEXT(",")));
         }
         return &Change;
     };
@@ -184,6 +184,6 @@ bool ASCVehicle::SetPaintColors(const TMap<FString, FLinearColor>& Overrides)
         C->SetMaterial(Entry.Slot, MID);
         ++Slots;
     }
-    UE_LOG(LogSCPaintColors, Display, TEXT("PAINT_COLORS paint=%d channels=%d slots=%d instances=%d"), ActivePaint, Overrides.Num(), Slots, Instances.Num());
+    UE_LOGF(LogSCPaintColors, Display, "PAINT_COLORS paint=%d channels=%d slots=%d instances=%d", ActivePaint, Overrides.Num(), Slots, Instances.Num());
     return true;
 }

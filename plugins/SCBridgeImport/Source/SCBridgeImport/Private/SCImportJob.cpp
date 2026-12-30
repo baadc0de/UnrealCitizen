@@ -551,13 +551,13 @@ struct FSCImportJob::FState
     void Warn(const FString& Path, const FString& Message)
     {
         Result.Warnings.Add(Path + TEXT(": ") + Message);
-        UE_LOG(LogSCImport, Warning, TEXT("ASSET_WARNING %s: %s"), *Path, *Message);
+        UE_LOGF(LogSCImport, Warning, "ASSET_WARNING %ls: %ls", *Path, *Message);
     }
     void Fail(const FString& Error)
     {
         Result.Error = Error;
         Stage = ESCImportStage::Failed;
-        UE_LOG(LogSCImport, Error, TEXT("IMPORT_FAILED %s"), *Error);
+        UE_LOGF(LogSCImport, Error, "IMPORT_FAILED %ls", *Error);
     }
     void Drain()
     {
@@ -833,7 +833,7 @@ void FSCImportJob::RetainAssets()
             }
         });
 #endif
-    UE_LOG(LogSCImport, Display, TEXT("IMPORT_ASSETS_RETAINED session=%s objects=%d meshes=%d rigs=%d textures=%d materials=%d detached=%d"),
+    UE_LOGF(LogSCImport, Display, "IMPORT_ASSETS_RETAINED session=%ls objects=%d meshes=%d rigs=%d textures=%d materials=%d detached=%d",
            *S->Session, Retained->Count(), Retained->Meshes.Num(), Retained->SkeletalMeshes.Num(), Retained->Textures.Num(),
            Retained->Materials.Num(), Moved);
 }
@@ -910,7 +910,7 @@ bool FSCImportJob::Tick(bool bBlocking, double BudgetSeconds)
             DropPartial();
             S->Result.Error = TEXT("Import cancelled");
             S->Stage = ESCImportStage::Cancelled;
-            UE_LOG(LogSCImport, Display, TEXT("IMPORT_CANCELLED after %.3f s"), FPlatformTime::Seconds() - S->Start);
+            UE_LOGF(LogSCImport, Display, "IMPORT_CANCELLED after %.3f s", FPlatformTime::Seconds() - S->Start);
             break;
         }
         // Null as well once it had been spawned: the collector clears the reference to a destroyed actor.
@@ -962,7 +962,7 @@ bool FSCImportJob::Tick(bool bBlocking, double BudgetSeconds)
         if (!Assets && S->Options.bRetainAssets) RetainAssets();
         else if (Assets && S->Vehicle)
             if (const int32 Added = Assets->Adopt(S->Vehicle))
-                UE_LOG(LogSCImport, Display, TEXT("IMPORT_ASSETS_ADOPTED session=%s objects=%d"), *S->Session, Added);
+                UE_LOGF(LogSCImport, Display, "IMPORT_ASSETS_ADOPTED session=%ls objects=%d", *S->Session, Added);
     }
     return IsFinished();
 }
@@ -1055,7 +1055,7 @@ void FSCImportJob::FState::Begin()
     for (const FString& Warning : ReadWarnings)
     {
         Result.Warnings.Add(Warning);
-        UE_LOG(LogSCImport, Warning, TEXT("ASSET_WARNING %s"), *Warning);
+        UE_LOGF(LogSCImport, Warning, "ASSET_WARNING %ls", *Warning);
     }
     for (const auto& W : ClipWarnings)
         Warn(W.Key, W.Value);
@@ -1518,7 +1518,7 @@ bool FSCImportJob::FState::StepMesh(bool bBlocking)
             Warn(W.Key, W.Value);
         Timings.Collision += Slot.CollisionSeconds;
         if (Options.bBuildCollision)
-            UE_LOG(LogSCImport, Display, TEXT("COLLISION_DERIVE mesh=%s exact_s=%.6f derive_worker_s=%.4f derive_wait_s=%.4f prepare_worker_s=%.4f prepare_wait_s=%.4f deferred_rigid_parts=%d"),
+            UE_LOGF(LogSCImport, Display, "COLLISION_DERIVE mesh=%ls exact_s=%.6f derive_worker_s=%.4f derive_wait_s=%.4f prepare_worker_s=%.4f prepare_wait_s=%.4f deferred_rigid_parts=%d",
                 *Slot.Path, Slot.CollisionSeconds, Slot.DeriveSeconds, Slot.DeriveWaitSeconds, Slot.PrepareSeconds, PrepareWait, Slot.DeferredRigidParts);
     }
     const double BuildStart = FPlatformTime::Seconds(); // game-thread build time only, not the wait for workers
@@ -1564,7 +1564,7 @@ void FSCImportJob::FState::BeginBuild(FMeshSlot& Slot)
     RigMeshes.Add(Path, RigMesh);
     for (auto& Pair : Slot.Bindings)
         FSCAnimImporter::AttachBinding(RigMesh, Vehicle, Vehicle->ClipCatalog->Clips[Pair.Key], MoveTemp(Pair.Value));
-    UE_LOG(LogSCImport, Display, TEXT("RIG path=%s bones=%d soft_triangles=%d rigid_groups=%d"), *Path,
+    UE_LOGF(LogSCImport, Display, "RIG path=%ls bones=%d soft_triangles=%d rigid_groups=%d", *Path,
            RigMesh->GetRefSkeleton().GetNum(), Slot.SoftTriangles, Slot.RigidGroups);
 }
 
@@ -1731,8 +1731,8 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
             GeometryStreamingOf(Options)->Defer(Vehicle, Mesh, MoveTemp(Variant), Path + Suffix, Cached.Deviation,
                 bNeedsCollision, ProcessedCacheOf(Options), Cached.Key);
         }
-        UE_LOG(LogSCImport, Display,
-               TEXT("MESH path=%s%s triangles=%d nanite=%s clusters=%d fallback=%d cards=%d collision=%d build_s=%.4f"), *Path, *Suffix,
+        UE_LOGF(LogSCImport, Display,
+               "MESH path=%ls%ls triangles=%d nanite=%ls clusters=%d fallback=%d cards=%d collision=%d build_s=%.4f", *Path, *Suffix,
                Stats.Triangles, *Stats.NaniteReason, Stats.Clusters, Stats.FallbackTriangles, Stats.Cards, Stats.bCollision,
                Stats.BuildSeconds);
     }
@@ -1771,7 +1771,7 @@ void FSCImportJob::FState::FinishBuild(FMeshSlot& Slot)
         const bool bReplaces = FSCMeshes::GamePhysicsReplacesRender(*Slot.Data) && !Slot.bGamePhysicsFailed;
         if (bReplaces) GamePhysicsReplacesRender.Add(Path);
         else Warn(Path, TEXT("Game collision incomplete: render geometry keeps blocking movement"));
-        UE_LOG(LogSCImport, Display, TEXT("GAME_COLLISION path=%s colliders=%d filtered=%d failed=%d triangles=%d parts=%d replaces_render=%d"), *Path,
+        UE_LOGF(LogSCImport, Display, "GAME_COLLISION path=%ls colliders=%d filtered=%d failed=%d triangles=%d parts=%d replaces_render=%d", *Path,
                Slot.Data->PhysicsShapes, Slot.Data->PhysicsFilteredShapes, Slot.Data->PhysicsFailedShapes + int32(Slot.bGamePhysicsFailed),
                Slot.GamePhysicsTriangles, GamePhysicsVariants[Path].Num(), bReplaces);
     }
@@ -1815,15 +1815,15 @@ bool FSCImportJob::FState::StepMaterials(double Deadline) // 0: blocking
         Result.MaterialSeconds = FPlatformTime::Seconds() - MaterialStart;
         Result.TextureCount = T.Created;
         Result.MaterialCount = Materials.MaterialCount;
-        UE_LOG(LogSCImport, Display, TEXT("TEXTURES requested=%d created=%d failed=%d reduced=%d bytes=%lld decode_s=%.4f create_s=%.4f png_cache_hits=%d"),
+        UE_LOGF(LogSCImport, Display, "TEXTURES requested=%d created=%d failed=%d reduced=%d bytes=%lld decode_s=%.4f create_s=%.4f png_cache_hits=%d",
                T.Requested, T.Created, T.Failed, T.Reduced, T.Bytes, T.DecodeSeconds, T.CreateSeconds, T.Cached);
-        UE_CLOG(T.Failed > 0, LogSCImport, Warning, TEXT("TEXTURES_LEFT_OUT %d of %d; an ASSET_WARNING line above names each and says why"),
+        UE_CLOGF(T.Failed > 0, LogSCImport, Warning, "TEXTURES_LEFT_OUT %d of %d; an ASSET_WARNING line above names each and says why",
                 T.Failed, T.Requested);
         FString Masters;
         for (const auto& Pair : Materials.MasterCounts)
             Masters += FString::Printf(TEXT(" %s=%d"), FSCMaterialBuilder::MasterName(Pair.Key), Pair.Value);
-        UE_LOG(LogSCImport, Display,
-               TEXT("MATERIALS sets=%d instances=%d engine_glow=%d describe_s=%.4f mid_s=%.4f overlapped_s=%.4f wait_s=%.4f masters:%s"),
+        UE_LOGF(LogSCImport, Display,
+               "MATERIALS sets=%d instances=%d engine_glow=%d describe_s=%.4f mid_s=%.4f overlapped_s=%.4f wait_s=%.4f masters:%ls",
                Materials.SetCount, Materials.MaterialCount, Materials.EngineGlowCount, Materials.DescribeSeconds, Materials.MaterialSeconds,
                Result.MaterialSeconds, Timings.MaterialWait, *Masters);
     }
@@ -1847,7 +1847,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         FinalizeSeconds += FPlatformTime::Seconds() - ClipStart;
         co_await FPause();
     }
-    UE_LOG(LogSCImport, Display, TEXT("ANIMATIONS imported=%d indexed=%d"), Vehicle->ClipCatalog->Clips.Num(), Manifest.Clips.Num());
+    UE_LOGF(LogSCImport, Display, "ANIMATIONS imported=%d indexed=%d", Vehicle->ClipCatalog->Clips.Num(), Manifest.Clips.Num());
     ASCVehicle* V = Vehicle;
     Materials.Rebind(V);
     TMap<FString, FEntity> Entities, EntitiesById;
@@ -1894,7 +1894,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         {
             // The exporter falls back to the entity's source root when a port has no node.
             Node = &E->Mesh->AttachmentRootMatrix;
-            UE_LOG(LogSCImport, Display, TEXT("ATTACHMENT_ROOT_FALLBACK entity=%s helper=%s (resolved local transform retained)"),
+            UE_LOGF(LogSCImport, Display, "ATTACHMENT_ROOT_FALLBACK entity=%ls helper=%ls (resolved local transform retained)",
                    *ParentName, *NodeName);
         }
         if (!Node)
@@ -2382,8 +2382,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 RegisterSeconds += FPlatformTime::Seconds() - RegisterStart;
                 ++RenderInstances;
                 for (int32 Slot : GlowSlots) // engine-glow diagnostics: binding, visibility, bounds
-                    UE_LOG(LogSCImport, Display,
-                           TEXT("ENGINE_GLOW_BOUND entity=%s component=%s slot=%d nanite=%d visible=%d bounds_cm=%s material=%s"),
+                    UE_LOGF(LogSCImport, Display,
+                           "ENGINE_GLOW_BOUND entity=%ls component=%ls slot=%d nanite=%d visible=%d bounds_cm=%ls material=%ls",
                            *I.EntityName, *C->GetName(), Slot, bNanite, C->IsVisible(), *C->Bounds.BoxExtent.ToString(),
                            *C->GetMaterial(Slot)->GetName());
             }
@@ -2580,7 +2580,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     FString AudioError;
     TSharedPtr<FSCAudioScene> Audio = FSCAudioScene::Load(*Source, Manifest.ScenePath, AudioError);
     if (Audio) Audio->Vehicle = V;
-    else UE_LOG(LogSCImport, Display, TEXT("AUDIO_NONE %s: %s"), *Manifest.ScenePath, *AudioError);
+    else UE_LOGF(LogSCImport, Display, "AUDIO_NONE %ls: %ls", *Manifest.ScenePath, *AudioError);
     Timings.Sound += FPlatformTime::Seconds() - AudioLoadStart;
     // WP-A1 door effects: a door sound's helper that is a mesh node of the entity (bones resolve on its rig at play) becomes
     // a frame of the audio entity, saved with it.
@@ -2884,7 +2884,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             // With a door missing the order would run through an open shaft or a closed gate: its doors stay single doors.
             const bool bWhole = P.Platform && !P.LoadingGate == !R.LoadingGate.IsSet() && !P.FrontGate == !R.FrontGate.IsSet() &&
                                 !R.Unresolved.ContainsByPredicate([](const FString& U) { return !U.StartsWith(TEXT("light_group")); });
-            UE_LOG(LogSCImport, Display, TEXT("LOADING_PLATFORM manager=%s class=%s platform=%s loading_gate=%s front_gate=%s light_group=%d in_transit=%s whole=%d"),
+            UE_LOGF(LogSCImport, Display, "LOADING_PLATFORM manager=%ls class=%ls platform=%ls loading_gate=%ls front_gate=%ls light_group=%d in_transit=%ls whole=%d",
                    *R.EntityId, *R.EntityClass, P.Platform ? *P.Platform->OwnerEntity : TEXT("-"), P.LoadingGate ? *P.LoadingGate->OwnerEntity : TEXT("-"),
                    P.FrontGate ? *P.FrontGate->OwnerEntity : TEXT("-"), P.LightGroup, *P.InTransitLight, bWhole);
             if (bWhole) V->LoadingPlatforms.Add(MoveTemp(P));
@@ -2904,16 +2904,16 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     for (FSCWaypointSource& WaypointSource : WaypointSources)
         if (WaypointSource.Anchor.IsValid()) V->WaypointSources.Add(MoveTemp(WaypointSource));
     if (Options.bEnvironment)
-        UE_LOG(LogSCImport, Display, TEXT("HANGAR_WAYPOINT_SOURCES chosen=%d anchored=%d"), WaypointCandidates.Num(), V->WaypointSources.Num());
-    UE_LOG(LogSCImport, Display, TEXT("DOOR_LINKS panels=%d sensors=%d panel_reach=%d max_reach_cm=%.0f"), V->DoorControls.Num(), V->DoorSensors.Num(),
+        UE_LOGF(LogSCImport, Display, "HANGAR_WAYPOINT_SOURCES chosen=%d anchored=%d", WaypointCandidates.Num(), V->WaypointSources.Num());
+    UE_LOGF(LogSCImport, Display, "DOOR_LINKS panels=%d sensors=%d panel_reach=%d max_reach_cm=%.0f", V->DoorControls.Num(), V->DoorSensors.Num(),
            V->PanelReach.Num(), V->MaxPanelReach);
-    UE_LOG(LogSCImport, Display,
-           TEXT("SCREEN_BIND instances=%d images=%d panel_images=%d skipped_mfd=%d slots_bound=%d slots_dark=%d ambiguous=%d unclassified=%d"),
+    UE_LOGF(LogSCImport, Display,
+           "SCREEN_BIND instances=%d images=%d panel_images=%d skipped_mfd=%d slots_bound=%d slots_dark=%d ambiguous=%d unclassified=%d",
            ScreenBoundInstances, ScreenImagesBound.Num(), Materials.PanelImages.Num(), Materials.SkippedVehicleScreens, ScreenBoundSlots,
            ScreenDarkSlots, ScreenAmbiguousSlots, Materials.UnclassifiedBindings);
     // I1-3: faces whose image follows their panel's state, and the state images they hold; then the faces' initial state.
     const int32 InitialSwaps = V->RefreshPanelScreens();
-    UE_LOG(LogSCImport, Display, TEXT("SCREEN_STATES faces=%d state_images=%d hover_images=%d initial_swaps=%d usables=%d"), V->ScreenFaces.Num(),
+    UE_LOGF(LogSCImport, Display, "SCREEN_STATES faces=%d state_images=%d hover_images=%d initial_swaps=%d usables=%d", V->ScreenFaces.Num(),
            ScreenStateImagesBound.Num(), ScreenHoverImagesBound.Num(), InitialSwaps, V->UsableTargets.Num());
     // WP-P5 floor panel: lift panels draw their stops on a blank face (appended to ScreenFaces after the counts above).
     if (ProjectorOrder > 0)
@@ -2930,9 +2930,9 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             Materials.UnclassifiedBindings));
     Result.ScreenBoundInstances = ScreenBoundInstances; Result.ScreenBoundSlots = ScreenBoundSlots;
     Result.ScreenDarkSlots = ScreenDarkSlots; Result.ScreenAmbiguousSlots = ScreenAmbiguousSlots;
-    UE_LOG(LogSCImport, Display, TEXT("PAINTS variants=%d slots=%d"), Manifest.Paints.Num(), V->PaintSlots.Num());
-    UE_LOG(LogSCImport, Display, TEXT("LIGHTS components=%d"), V->Lights.Num());
-    UE_LOG(LogSCImport, Display, TEXT("PHYSICS_GRID triangles=%d part_volumes=%d hull_colliders=%d"), V->PhysicsGridTriangles.Num() / 3, V->GridVolumes.Num(), V->HullColliders.Num());
+    UE_LOGF(LogSCImport, Display, "PAINTS variants=%d slots=%d", Manifest.Paints.Num(), V->PaintSlots.Num());
+    UE_LOGF(LogSCImport, Display, "LIGHTS components=%d", V->Lights.Num());
+    UE_LOGF(LogSCImport, Display, "PHYSICS_GRID triangles=%d part_volumes=%d hull_colliders=%d", V->PhysicsGridTriangles.Num() / 3, V->GridVolumes.Num(), V->HullColliders.Num());
     if (FEntity* Ship = Entities.Find(Manifest.Root.EntityName))
         for (const FSCEntrance& Entrance : Manifest.Entrances)
         {
@@ -2942,7 +2942,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             if ((Ship->Rig && Ship->Rig->DoesSocketExist(FName(*Entrance.Joint))) || (Ship->Mesh && Ship->Mesh->Nodes.Contains(Entrance.Joint)))
                 V->AddEntrance(Entrance, ResolveHelper(Ship, Entrance.Name, Manifest.Root.EntityName, Entrance.Joint, bHelper));
             else
-                UE_LOG(LogSCImport, Display, TEXT("ENTRANCE_WITHOUT_JOINT name=\"%s\" joint=%s"), *Entrance.Name, *Entrance.Joint);
+                UE_LOGF(LogSCImport, Display, "ENTRANCE_WITHOUT_JOINT name=\"%ls\" joint=%ls", *Entrance.Name, *Entrance.Joint);
         }
     // Everything that is cached has been written by now. A worker writes the index (0.2 s) while the rest is assembled.
     // It gets a plain pointer: its future is ready before the worker lets go of what the task holds. Options keep the cache.
@@ -2996,10 +2996,10 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         }
     }
     if (Options.bInstanceRepeatedParts)
-        UE_LOG(LogSCImport, Display, TEXT("INSTANCING components=%d consolidated=%d instanced_components=%d before_registration=%d registered_individually=%d"),
+        UE_LOGF(LogSCImport, Display, "INSTANCING components=%d consolidated=%d instanced_components=%d before_registration=%d registered_individually=%d",
                Instancing.Components, Instancing.Consolidated, Instancing.Instanced, Placed - DeferredRegistration.Num(), DeferredRegistration.Num());
     co_await FPause();
-    if (EffectOnlySkipped) UE_LOG(LogSCImport, Display, TEXT("EFFECT_ONLY_PLACEMENTS skipped=%d"), EffectOnlySkipped);
+    if (EffectOnlySkipped) UE_LOGF(LogSCImport, Display, "EFFECT_ONLY_PLACEMENTS skipped=%d", EffectOnlySkipped);
     while (CacheFlush.IsValid() && !CacheFlush.IsReady() && co_await FSCSlicedStep::FDeadline() > 0) co_await FSCSlicedStep::FNextFrame();
     bLastSlice = true;
     co_await FSCSlicedStep::FNextFrame();
@@ -3024,25 +3024,25 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     if (!MeshCacheNamespace.IsEmpty())
     {
         const bool bCommitted = CacheFlush.Get();
-        UE_LOG(LogSCImport, Display, TEXT("PROCESSED_CACHE meshes_hit=%d mesh_builds=%d collision_builds=%d manifest_written=%d nanite_streamable=%d nanite_demand_paged=%d"),
+        UE_LOGF(LogSCImport, Display, "PROCESSED_CACHE meshes_hit=%d mesh_builds=%d collision_builds=%d manifest_written=%d nanite_streamable=%d nanite_demand_paged=%d",
             Result.CachedMeshes, Result.MeshBuilds, Result.CollisionBuilds, bCommitted, CachedNaniteStreamable, CachedNaniteDemandPaged);
     }
     Timings.Assemble += FPlatformTime::Seconds() - AssemblySliceStart;
     Timings.Lights = LightSeconds + RoomSeconds;
     Stage = ESCImportStage::Succeeded;
-    UE_LOG(LogSCImport, Display,
-           TEXT("IMPORT_OK seconds=%.4f assets=%d instances=%d children=%d interiors=%d materials=%d palettes=%d clips=%d game_world=%d "
-                "render_meshes=%d render_instances=%d textures=%d material_instances=%d material_s=%.4f warnings=%d"),
+    UE_LOGF(LogSCImport, Display,
+           "IMPORT_OK seconds=%.4f assets=%d instances=%d children=%d interiors=%d materials=%d palettes=%d clips=%d game_world=%d "
+                "render_meshes=%d render_instances=%d textures=%d material_instances=%d material_s=%.4f warnings=%d",
            Result.TotalSeconds, Result.MeshCount, Result.InstanceCount, Manifest.Children.Num(), Manifest.Interiors.Num(),
            Manifest.Materials.Num(), Manifest.Palettes.Num(), Manifest.Clips.Num(), Options.World->IsGameWorld(), V->Meshes.Num(),
            RenderInstances, Result.TextureCount, Result.MaterialCount, Result.MaterialSeconds, Result.Warnings.Num());
-    UE_LOG(LogSCImport, Display,
-           TEXT("IMPORT_PHASES read_s=%.4f derive_s=%.4f collision_s=%.4f build_s=%.4f materials_s=%.4f assemble_s=%.4f (clips_s=%.4f rigs_s=%.4f register_s=%.4f lights_s=%.4f anchors_s=%.4f bind_s=%.4f room_s=%.4f)"),
+    UE_LOGF(LogSCImport, Display,
+           "IMPORT_PHASES read_s=%.4f derive_s=%.4f collision_s=%.4f build_s=%.4f materials_s=%.4f assemble_s=%.4f (clips_s=%.4f rigs_s=%.4f register_s=%.4f lights_s=%.4f anchors_s=%.4f bind_s=%.4f room_s=%.4f)",
            Timings.Read, Timings.Derive, Timings.Collision, Timings.Build, Timings.Materials, Timings.Assemble, FinalizeSeconds, RigSeconds,
            RegisterSeconds, LightSeconds, AnchorSeconds, BindSeconds, RoomSeconds);
-    UE_LOG(LogSCImport, Display, TEXT("IMPORT_PREPARE derive_worker_s=%.4f derive_wait_s=%.4f prepare_worker_s=%.4f prepare_wait_s=%.4f deferred_rigid_parts=%d"),
+    UE_LOGF(LogSCImport, Display, "IMPORT_PREPARE derive_worker_s=%.4f derive_wait_s=%.4f prepare_worker_s=%.4f prepare_wait_s=%.4f deferred_rigid_parts=%d",
            Timings.Derive, Timings.DeriveWait, Timings.Prepare, Timings.PrepareWait, Timings.DeferredRigidParts);
     const FBox Bounds = V->GetComponentsBoundingBox(true);
-    UE_LOG(LogSCImport, Display, TEXT("BOUNDS_CM min=%s max=%s size=%s"), *Bounds.Min.ToString(), *Bounds.Max.ToString(),
+    UE_LOGF(LogSCImport, Display, "BOUNDS_CM min=%ls max=%ls size=%ls", *Bounds.Min.ToString(), *Bounds.Max.ToString(),
            *Bounds.GetSize().ToString());
 }

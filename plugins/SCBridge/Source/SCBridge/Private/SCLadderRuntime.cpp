@@ -241,7 +241,7 @@ bool FSCLadderRuntime::HaveClips(ASCFirstPersonCharacter& Character, const FSCLa
         bClipLoadFailed = !Result->Error.IsEmpty();
         if (bClipLoadFailed)
         {
-            UE_LOG(LogSCLadder, Warning, TEXT("LADDER_CLIPS %s"), *Result->Error);
+            UE_LOGF(LogSCLadder, Warning, "LADDER_CLIPS %ls", *Result->Error);
             return false;
         }
         for (auto& [Name, Clip] : Result->Clips) Clips.Add(Name, MoveTemp(Clip));
@@ -446,7 +446,7 @@ void FSCLadderRuntime::StartAction(const FSCLadderAnchor& Ladder, FName State, E
     Action = State;
     ActionClock = 0;
     if (NewPhase != EPhase::Climb) StepOff.Reset();
-    UE_LOG(LogSCLadder, Display, TEXT("LADDER_STATE id=%s state=%s clip=%s height_cm=%.2f"),
+    UE_LOGF(LogSCLadder, Display, "LADDER_STATE id=%ls state=%ls clip=%ls height_cm=%.2f",
         *Ladder.EntityId, *State.ToString(), *Ladder.Data.Actions.FindChecked(State).Clip.ToString(), Height);
 }
 
@@ -573,7 +573,7 @@ bool FSCLadderRuntime::PathBlocked(const ASCFirstPersonCharacter& Character, con
         return World.OverlapBlockingTestByChannel(To, FQuat::Identity, ECC_Pawn, Shape, Params, Responses);
     FHitResult Hit;
     const bool bBlocked = World.SweepSingleByChannel(Hit, From, To, FQuat::Identity, ECC_Pawn, Shape, Params, Responses);
-    UE_CLOG(bBlocked && Phase == EPhase::Mount, LogSCLadder, Verbose, TEXT("LADDER_MOUNT_BLOCKED part=%s normal=%s penetrating=%d"),
+    UE_CLOGF(bBlocked && Phase == EPhase::Mount, LogSCLadder, Verbose, "LADDER_MOUNT_BLOCKED part=%ls normal=%ls penetrating=%d",
         *GetNameSafe(Hit.GetComponent()), *Hit.ImpactNormal.ToCompactString(), Hit.bStartPenetrating);
     return bBlocked;
 }
@@ -701,7 +701,7 @@ void FSCLadderRuntime::Restore(ASCFirstPersonCharacter& Character, bool bFalling
     Character.SetActorRotation(FRotator(0, Character.GetActorRotation().Yaw, 0));
     Character.GetCharacterMovement()->SetMovementMode(bFalling ? MOVE_Falling : MOVE_Walking);
     Character.ClearInput();
-    UE_LOG(LogSCLadder, Display, TEXT("LADDER_STATE state=%s"), bFalling ? TEXT("falling") : TEXT("walking"));
+    UE_LOGF(LogSCLadder, Display, "LADDER_STATE state=%ls", bFalling ? TEXT("falling") : TEXT("walking"));
 }
 
 bool FSCLadderRuntime::ReleaseAirCatch(ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder)
@@ -774,7 +774,7 @@ void FSCLadderRuntime::Recover(ASCFirstPersonCharacter& Character, bool bVolunta
         if (ReleaseAirCatch(Character, *Ladder)) return;
         if (bVoluntary)
         {
-            UE_LOG(LogSCLadder, Verbose, TEXT("LADDER_RELEASE_BLOCKED id=%s height_cm=%.2f"), *Ladder->EntityId, Height);
+            UE_LOGF(LogSCLadder, Verbose, "LADDER_RELEASE_BLOCKED id=%ls height_cm=%.2f", *Ladder->EntityId, Height);
             return;
         }
     }

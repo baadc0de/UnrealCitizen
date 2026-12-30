@@ -108,7 +108,7 @@ FAutoConsoleCommandWithWorldAndArgs GUCWalkSpikeStart(TEXT("uc.WalkSpike.Start")
         FUCWalkSpikeRun Run;
         FString Error;
         const bool bOk = ParseRun(Fields, Run, Error) && UCWalkSpike::Start(World, Run, Error);
-        UE_LOG(LogUCWalkSpikeCmd, Display, TEXT("WALK_SPIKE_START ok=%d label=%s %s"), bOk, *Run.Label, *Error);
+        UE_LOGF(LogUCWalkSpikeCmd, Display, "WALK_SPIKE_START ok=%d label=%ls %ls", bOk, *Run.Label, *Error);
     }));
 FAutoConsoleCommandWithWorldAndArgs GUCWalkSpikeStop(TEXT("uc.WalkSpike.Stop"), TEXT("uc.WalkSpike.Stop: end the running spike run (its results are written)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
@@ -120,7 +120,7 @@ FAutoConsoleCommandWithWorldAndArgs GUCWalkSpikeStatus(TEXT("uc.WalkSpike.Status
         FString Out;
         const TSharedRef<TJsonWriter<>> W = TJsonWriterFactory<>::Create(&Out);
         FJsonSerializer::Serialize(O, W);
-        UE_LOG(LogUCWalkSpikeCmd, Display, TEXT("WALK_SPIKE_STATUS %s"), *Out.Replace(TEXT("\n"), TEXT("")).Replace(TEXT("\t"), TEXT("")));
+        UE_LOGF(LogUCWalkSpikeCmd, Display, "WALK_SPIKE_STATUS %ls", *Out.Replace(TEXT("\n"), TEXT("")).Replace(TEXT("\t"), TEXT("")));
     }));
 
 class FWalkSpikeRpc final : public ISCRpcExtension

@@ -112,14 +112,14 @@ TArray<FSCCargoMover> SCCargoFindMovers(const ASCVehicle* Vehicle, const USceneC
             if (!FSCCargoMover::Classify(GridAt(PoseAt(Clip, *Binding, Current, 0)), GridAt(PoseAt(Clip, *Binding, Current, Clip.LastFrame)), Centre,
                                          M.bForwardOpens, M.TravelCm))
             {
-                UE_LOG(LogSCCargo, Display, TEXT("CARGO_MOVER_SKIP rig=%s clip=%s reason=\"does not carry the grid\""), *Rig->OwnerEntity, *Clip.Id.ToString());
+                UE_LOGF(LogSCCargo, Display, "CARGO_MOVER_SKIP rig=%ls clip=%ls reason=\"does not carry the grid\"", *Rig->OwnerEntity, *Clip.Id.ToString());
                 continue;
             }
             M.Rig = Rig;
             M.Clip = Index;
             M.ClipId = Clip.Id;
             M.Seconds = Clip.Fps > 0 ? Clip.LastFrame / Clip.Fps : 0.f;
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_MOVER_CANDIDATE rig=%s clip=%s travel_cm=%.0f alone_open_end=%s seconds=%.1f"), *Rig->OwnerEntity,
+            UE_LOGF(LogSCCargo, Display, "CARGO_MOVER_CANDIDATE rig=%ls clip=%ls travel_cm=%.0f alone_open_end=%ls seconds=%.1f", *Rig->OwnerEntity,
                    *Clip.Id.ToString(), M.TravelCm, M.bForwardOpens ? TEXT("last") : TEXT("first"), M.Seconds);
             // One mechanism per rig: the clip carrying the grid furthest (the first of equals: aliases of one clip).
             if (!Best || M.TravelCm > Best->TravelCm + MinTravelCm)
@@ -141,7 +141,7 @@ TArray<FSCCargoMover> SCCargoFindMovers(const ASCVehicle* Vehicle, const USceneC
     {
         FSCCargoMover& M = Out[I];
         M.bForwardOpens = ((Ends >> I) & 1) != 0;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_MOVER rig=%s socket=%s clip=%s seconds=%.1f travel_cm=%.0f open_end=%s"), M.Rig.IsValid() ? *M.Rig->OwnerEntity : TEXT("?"),
+        UE_LOGF(LogSCCargo, Display, "CARGO_MOVER rig=%ls socket=%ls clip=%ls seconds=%.1f travel_cm=%.0f open_end=%ls", M.Rig.IsValid() ? *M.Rig->OwnerEntity : TEXT("?"),
                *Sockets[I].ToString(), *M.ClipId.ToString(), M.Seconds, M.TravelCm, M.bForwardOpens ? TEXT("last") : TEXT("first"));
     }
     return Out;

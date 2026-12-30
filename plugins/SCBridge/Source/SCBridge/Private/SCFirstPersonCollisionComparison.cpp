@@ -95,7 +95,7 @@ bool SCCompareDoorCollision(ASCVehicle* Vehicle, USCRigComponent* Rig, FName Joi
             ConvexHits += Convex;
             Differences += Exact != Convex || (Exact && Convex && FVector::Dist(ExactHit.ImpactPoint,ConvexHit.ImpactPoint)>1);
         }
-    UE_LOG(LogTemp,Display,TEXT("P1_COLLISION_COMPARE owner=%s joint=%s exact_surface=%d bodies=%d convex_cook_s=%.6f queries_s=%.6f exact_hits=%d convex_hits=%d differences=%d"),
+    UE_LOGF(LogTemp,Display,"P1_COLLISION_COMPARE owner=%ls joint=%ls exact_surface=%d bodies=%d convex_cook_s=%.6f queries_s=%.6f exact_hits=%d convex_hits=%d differences=%d",
         *Rig->OwnerEntity,*Joint.ToString(),ExactSurfaceHit,BoneVertices.Num(),CookSeconds,FPlatformTime::Seconds()-QueryStart,ExactHits,ConvexHits,Differences);
     ConvexRig->DestroyComponent();
     return ExactSurfaceHit;

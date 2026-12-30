@@ -558,7 +558,7 @@ struct FBuilder
         const FString File = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
         if (!UPackage::SavePackage(Package, Asset, *File, Args))
         {
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR saving %s"), *File);
+            UE_LOGF(LogSCFx, Error, "SC_FX_ERROR saving %ls", *File);
             ++Errors;
             return false;
         }
@@ -575,7 +575,7 @@ struct FBuilder
         char* Text = nullptr;
         if (sc_datacore_record(H, TCHAR_TO_UTF8(*Record), &Text) != SC_STATUS_OK)
         {
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR strength record %s: %s"), *Record, UTF8_TO_TCHAR(sc_last_error(H)));
+            UE_LOGF(LogSCFx, Error, "SC_FX_ERROR strength record %ls: %ls", *Record, UTF8_TO_TCHAR(sc_last_error(H)));
             ++Errors;
             return;
         }
@@ -604,7 +604,7 @@ struct FBuilder
         Walk(Value, nullptr);
         if (!Found)
         {
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR strength record %s has no %s"), *Record, *Type);
+            UE_LOGF(LogSCFx, Error, "SC_FX_ERROR strength record %ls has no %ls", *Record, *Type);
             ++Errors;
             return;
         }
@@ -627,7 +627,7 @@ struct FBuilder
         if (Owner && !RangeField.IsEmpty()) BeamRangeM = Num(Owner, RangeField);
         TArray<FString> K;
         for (double V : Knots) K.Add(FString::Printf(TEXT("%g"), V));
-        UE_LOG(LogSCFx, Display, TEXT("SC_FX strength record=%s %s fields=%s knots=%s blend=%g range_m=%g"), *Record, *Type, *Join(Names),
+        UE_LOGF(LogSCFx, Display, "SC_FX strength record=%ls %ls fields=%ls knots=%ls blend=%g range_m=%g", *Record, *Type, *Join(Names),
                *Join(K), Num(Found, TEXT("beamEffectBlendCoeff")), BeamRangeM);
     }
 
@@ -686,7 +686,7 @@ struct FBuilder
         {
             const FString Why = UTF8_TO_TCHAR(sc_last_error(H));
             if (UTexture2D* Plain = UncompressedTexture(ArchivePath, Role)) return Slot = Plain;
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR texture %s: %s"), *ArchivePath, *Why);
+            UE_LOGF(LogSCFx, Error, "SC_FX_ERROR texture %ls: %ls", *ArchivePath, *Why);
             ++Errors;
             return nullptr;
         }
@@ -695,7 +695,7 @@ struct FBuilder
         sc_dds_info Info{};
         if (sc_dds_prepare(Dds.GetData(), size_t(Dds.Num()), false, &Info) != SC_STATUS_OK)
         {
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR texture %s: %s"), *ArchivePath, UTF8_TO_TCHAR(sc_last_error(nullptr)));
+            UE_LOGF(LogSCFx, Error, "SC_FX_ERROR texture %ls: %ls", *ArchivePath, UTF8_TO_TCHAR(sc_last_error(nullptr)));
             ++Errors;
             return nullptr;
         }
@@ -704,7 +704,7 @@ struct FBuilder
         if (sc_texels_decode_bgra8(Dds.GetData() + Info.data_offset, size_t(Dds.Num() - Info.data_offset), Info.dxgi_format, Info.width,
                                    Info.height, Bgra.GetData(), size_t(Bgra.Num())) != SC_STATUS_OK)
         {
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR texture %s decode: %s"), *ArchivePath, UTF8_TO_TCHAR(sc_last_error(nullptr)));
+            UE_LOGF(LogSCFx, Error, "SC_FX_ERROR texture %ls decode: %ls", *ArchivePath, UTF8_TO_TCHAR(sc_last_error(nullptr)));
             ++Errors;
             return nullptr;
         }
@@ -731,7 +731,7 @@ struct FBuilder
         Build.MipGenSettings = TMGS_FromTextureGroup;
         Tex->PostEditChange();
         if (!Save(Tex)) return nullptr;
-        UE_LOG(LogSCFx, Display, TEXT("SC_FX_TEXTURE %s -> %s %dx%d %s srgb=%d"), *ArchivePath, *Tex->GetPathName(), W, Hgt, *Format, bSRGB ? 1 : 0);
+        UE_LOGF(LogSCFx, Display, "SC_FX_TEXTURE %ls -> %ls %dx%d %ls srgb=%d", *ArchivePath, *Tex->GetPathName(), W, Hgt, *Format, bSRGB ? 1 : 0);
         return Tex;
     }
 
@@ -781,7 +781,7 @@ struct FBuilder
         UTexture2D* Normal = M.Normal.IsEmpty() ? nullptr : Texture(M.Normal, ETexRole::Normal);
         if (!Master || (!M.Texture.IsEmpty() && !Tex))
         {
-            if (!Master) UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR missing master %s (run viewer/scripts/create_materials.py)"), MasterPath);
+            if (!Master) UE_LOGF(LogSCFx, Error, "SC_FX_ERROR missing master %ls (run viewer/scripts/create_materials.py)", MasterPath);
             ++Errors;
             return nullptr;
         }
@@ -1641,7 +1641,7 @@ struct FBuilder
         char* Text = nullptr;
         if (sc_particle_effect(H, TCHAR_TO_UTF8(*Reference), &Text) != SC_STATUS_OK)
         {
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR effect %s: %s"), *Reference, UTF8_TO_TCHAR(sc_last_error(H)));
+            UE_LOGF(LogSCFx, Error, "SC_FX_ERROR effect %ls: %ls", *Reference, UTF8_TO_TCHAR(sc_last_error(H)));
             ++Errors;
             return false;
         }
@@ -1649,7 +1649,7 @@ struct FBuilder
         sc_free_string(Text);
         if (!Effect)
         {
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR effect %s: JSON"), *Reference);
+            UE_LOGF(LogSCFx, Error, "SC_FX_ERROR effect %ls: JSON", *Reference);
             ++Errors;
             return false;
         }
@@ -1660,7 +1660,7 @@ struct FBuilder
         UNiagaraSystem* Template = LoadObject<UNiagaraSystem>(nullptr, TemplatePath);
         if (!Template || Template->GetEmitterHandles().IsEmpty() || !Template->GetEmitterHandle(0).GetStatelessEmitter())
         {
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR template %s has no lightweight emitter"), TemplatePath);
+            UE_LOGF(LogSCFx, Error, "SC_FX_ERROR template %ls has no lightweight emitter", TemplatePath);
             ++Errors;
             return false;
         }
@@ -1770,7 +1770,7 @@ struct FBuilder
                     else L.Skipped.AddUnique(TEXT("flare"));
                 }
             }
-            UE_LOG(LogSCFx, Display, TEXT("SC_FX emitter=%s/%s -> %s mapped=%s skipped=%s approx=%s"), *Str(Effect, TEXT("library")), *Path,
+            UE_LOGF(LogSCFx, Display, "SC_FX emitter=%ls/%ls -> %ls mapped=%ls skipped=%ls approx=%ls", *Str(Effect, TEXT("library")), *Path,
                    Out.IsEmpty() ? TEXT("-") : *FString::Join(Out, TEXT("+")), *Join(L.Mapped), *Join(L.Skipped), *Join(L.Approx));
         }
         System->RemoveEmitterHandle(TemplateHandle);
@@ -1816,7 +1816,7 @@ struct FBuilder
         System->MarkPackageDirty();
         if (!Save(System)) return false;
         ++Systems;
-        UE_LOG(LogSCFx, Display, TEXT("SC_FX_SYSTEM %s <- %s emitters=%d state=%s user=%s strength=%s features=%s"), *System->GetPathName(),
+        UE_LOGF(LogSCFx, Display, "SC_FX_SYSTEM %ls <- %ls emitters=%d state=%ls user=%ls strength=%ls features=%ls", *System->GetPathName(),
                *Reference, System->GetEmitterHandles().Num(), System->GetSystemStateModeString(), *Join(Contract),
                bUsesStrength ? TEXT("bound") : TEXT("unused"), *F.ToString());
         return Made > 0;
@@ -1828,7 +1828,7 @@ struct FBuilder
         char* Text = nullptr;
         if (sc_material_effect(H, TCHAR_TO_UTF8(*LibEffect), &Text) != SC_STATUS_OK)
         {
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR material effect %s: %s"), *LibEffect, UTF8_TO_TCHAR(sc_last_error(H)));
+            UE_LOGF(LogSCFx, Error, "SC_FX_ERROR material effect %ls: %ls", *LibEffect, UTF8_TO_TCHAR(sc_last_error(H)));
             ++Errors;
             return;
         }
@@ -1837,13 +1837,13 @@ struct FBuilder
         const TArray<TSharedPtr<FJsonValue>>* Particles = nullptr;
         if (!Entry || !Entry->TryGetArrayField(TEXT("particles"), Particles) || Particles->IsEmpty())
         {
-            UE_LOG(LogSCFx, Warning, TEXT("SC_FX material_effect=%s plays no particles"), *LibEffect);
+            UE_LOGF(LogSCFx, Warning, "SC_FX material_effect=%ls plays no particles", *LibEffect);
             return;
         }
         for (const auto& P : *Particles)
         {
             const FString Reference = Str(P->AsObject(), TEXT("reference"));
-            UE_LOG(LogSCFx, Display, TEXT("SC_FX material_effect=%s particle=%s random_group=%s"), *LibEffect, *Reference,
+            UE_LOGF(LogSCFx, Display, "SC_FX material_effect=%ls particle=%ls random_group=%ls", *LibEffect, *Reference,
                    Has(P->AsObject(), TEXT("random_group")) ? *FString::Printf(TEXT("%g"), Num(P->AsObject(), TEXT("random_group"))) : TEXT("-"));
             BuildEffect(Reference);
         }
@@ -1886,17 +1886,17 @@ static int32 VerifyContract()
         {
             // Review fixes 3 (Astra A9): a system the registry lists but that does not load is not verified: an error, not a skip.
             ++Failed;
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_STALE %s does not load: cannot verify its contract"), *Asset.GetObjectPathString());
+            UE_LOGF(LogSCFx, Error, "SC_FX_STALE %ls does not load: cannot verify its contract", *Asset.GetObjectPathString());
             continue;
         }
         const int32 Version = SCFxContract::Of(*System);
         if (Version < SCFxRules::FxContractVersion)
         {
             ++Stale;
-            UE_LOG(LogSCFx, Error, TEXT("SC_FX_STALE %s contract=%d (current %d): rebuild with -run=SCFxBuild"), *System->GetPathName(), Version, SCFxRules::FxContractVersion);
+            UE_LOGF(LogSCFx, Error, "SC_FX_STALE %ls contract=%d (current %d): rebuild with -run=SCFxBuild", *System->GetPathName(), Version, SCFxRules::FxContractVersion);
         }
     }
-    UE_LOG(LogSCFx, Display, TEXT("SC_FX_CONTRACT systems=%d stale=%d load_failures=%d version=%d"), Systems, Stale, Failed, SCFxRules::FxContractVersion);
+    UE_LOGF(LogSCFx, Display, "SC_FX_CONTRACT systems=%d stale=%d load_failures=%d version=%d", Systems, Stale, Failed, SCFxRules::FxContractVersion);
     return Stale == 0 && Failed == 0 ? 0 : 1;
 }
 
@@ -1910,7 +1910,7 @@ int32 USCFxBuildCommandlet::Main(const FString& Params)
     if (FFileHelper::LoadFileToString(ConfigText, *ConfigPath)) Config = Parse(ConfigText);
     if (!Config)
     {
-        UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR config %s missing or not JSON"), *ConfigPath);
+        UE_LOGF(LogSCFx, Error, "SC_FX_ERROR config %ls missing or not JSON", *ConfigPath);
         return 1;
     }
     TArray<FString> Effects, MaterialEffects;
@@ -1937,15 +1937,15 @@ int32 USCFxBuildCommandlet::Main(const FString& Params)
     B.FlareWorldScale = Num(Config, TEXT("flare_world_scale"), 1.0);
     if (sc_open(nullptr, nullptr, &B.H) != SC_STATUS_OK)
     {
-        UE_LOG(LogSCFx, Error, TEXT("SC_FX_ERROR sc_open: %s"), UTF8_TO_TCHAR(sc_last_error(nullptr)));
+        UE_LOGF(LogSCFx, Error, "SC_FX_ERROR sc_open: %ls", UTF8_TO_TCHAR(sc_last_error(nullptr)));
         return 1;
     }
     B.LoadStrengths(Config);
-    UE_LOG(LogSCFx, Display, TEXT("SC_FX build effects=%d material_effects=%d scene_unit_nits=%g unlit_diffuse_scene_units=%g features=%s spawn_infos=%d loop_capacity=%d"),
+    UE_LOGF(LogSCFx, Display, "SC_FX build effects=%d material_effects=%d scene_unit_nits=%g unlit_diffuse_scene_units=%g features=%ls spawn_infos=%d loop_capacity=%d",
            Effects.Num(), MaterialEffects.Num(), B.SceneUnitNits, B.LitSceneUnits, *B.F.ToString(), SpawnInfoCapacity(), B.LoopCapacity);
     for (const FString& E : Effects) B.BuildEffect(E);
     for (const FString& M : MaterialEffects) B.BuildMaterialEffect(M);
     sc_close(B.H);
-    UE_LOG(LogSCFx, Display, TEXT("SC_FX_DONE systems=%d textures=%d materials=%d errors=%d"), B.Systems, B.Textures.Num(), B.Materials.Num(), B.Errors);
+    UE_LOGF(LogSCFx, Display, "SC_FX_DONE systems=%d textures=%d materials=%d errors=%d", B.Systems, B.Textures.Num(), B.Materials.Num(), B.Errors);
     return B.Errors == 0 ? 0 : 1;
 }
