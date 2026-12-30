@@ -41,6 +41,7 @@ const FName SettingsTag(TEXT("UCValleyLoad"));
 constexpr int32 FlightRows = 100, FlightColumns = 5;
 constexpr double WalkCmS = 500, FlightCmS = 30000;
 constexpr double SunDegreesPerSecond = 0.25;
+constexpr double SunStepDegrees = 0.1;
 constexpr int32 BasePlants = 300000, MillionPlants = 1000000;
 const TMap<FString, double> LegSeconds{{TEXT("forest"), 20}, {TEXT("edge"), 20}, {TEXT("walk"), 30}, {TEXT("flight"), 43}, {TEXT("far"), 20}};
 
@@ -254,6 +255,7 @@ bool AUCValleyLoad::ApplyVariant(const FString& Name, FString& Error)
     }
     const int32 WantedWind = Name == TEXT("wpo-50") ? 5000 : Name == TEXT("wpo-200") ? 20000 : Name == TEXT("no-wind") ? 0 : 10000;
     const bool bWantedRayTracing = Name != TEXT("plants-no-rt");
+    const int32 WantedEnd = Name == TEXT("plants-2km") ? 200000 : Name == TEXT("plants-1km") ? 100000 : Name == TEXT("plants-500m") ? 50000 : 0;
     const TPair<const TCHAR*, int32> Settings[] = {
         {TEXT("t.MaxFPS"), 0}, {TEXT("r.VSync"), 0}, {WorldCache, 1}, {MaterialMode, Name == TEXT("masked") ? 1 : 0},
         {RtMode, Name == TEXT("rt-mode-2") ? 2 : 0}, {RtRadius, Name == TEXT("rt-radius-600") ? 60000 : 30000},
@@ -281,7 +283,7 @@ bool AUCValleyLoad::ApplyVariant(const FString& Name, FString& Error)
     }
 
     // Apply the component switches even on the first leg. A copied mesh can have different prepared defaults.
-    if (Variant.IsEmpty() || WantedWind != WindDistance || bWantedRayTracing != bPlantsInRayTracing)
+    if (Variant.IsEmpty() || WantedWind != WindDistance || bWantedRayTracing != bPlantsInRayTracing || WantedEnd != PlantEnd)
         for (const auto& Plant : Plants)
             if (auto* Component = Plant.Component.Get())
             {
@@ -289,9 +291,11 @@ bool AUCValleyLoad::ApplyVariant(const FString& Name, FString& Error)
                 Component->SetEvaluateWorldPositionOffset(Distance > 0);
                 Component->SetWorldPositionOffsetDisableDistance(Distance);
                 Component->SetVisibleInRayTracing(bWantedRayTracing);
+                Component->SetCullDistances(0, WantedEnd);
             }
     WindDistance = WantedWind;
     bPlantsInRayTracing = bWantedRayTracing;
+    PlantEnd = WantedEnd;
     bMovingSun = Name != TEXT("sun-rest");
     Sun->SetActorRotation(OriginalSun);
     return true;
@@ -301,7 +305,8 @@ bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seco
 {
     static const TSet<FString> Variants{TEXT("base"), TEXT("plants-100k"), TEXT("plants-1m"), TEXT("sun-rest"), TEXT("foliage-off"),
         TEXT("plants-no-rt"), TEXT("masked"), TEXT("wpo-50"), TEXT("wpo-200"), TEXT("no-wind"), TEXT("rt-mode-2"),
-        TEXT("rt-radius-600"), TEXT("pool-512"), TEXT("pool-2048"), TEXT("shadows-high"), TEXT("tsr")};
+        TEXT("rt-radius-600"), TEXT("pool-512"), TEXT("pool-2048"), TEXT("shadows-high"), TEXT("tsr"),
+        TEXT("plants-2km"), TEXT("plants-1km"), TEXT("plants-500m"), TEXT("sun-steps")};
     const double* DefaultSeconds = LegSeconds.Find(Name);
     if (bRunning || !DefaultSeconds || !Variants.Contains(Setting) || !FMath::IsFinite(Seconds) || Seconds < 0 || Seconds > *DefaultSeconds)
     {
@@ -535,7 +540,8 @@ void AUCValleyLoad::Tick(float DeltaSeconds)
     if (bMovingSun)
     {
         FRotator Direction = OriginalSun;
-        Direction.Yaw += Elapsed * SunDegreesPerSecond;
+        const double Turned = Elapsed * SunDegreesPerSecond;
+        Direction.Yaw += Variant == TEXT("sun-steps") ? FMath::FloorToDouble(Turned / SunStepDegrees) * SunStepDegrees : Turned;
         Sun->SetActorRotation(Direction);
     }
     PoseCamera(Elapsed);
@@ -598,10 +604,17 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
     Size->SetNumberField(TEXT("min_y"), Resolution.Min.Y);
     O->SetObjectField(TEXT("resolution"), Size);
     auto Settings = MakeShared<FJsonObject>();
-    for (const TCHAR* Name : {Foliage, WorldCache, MaterialMode, RtMode, RtRadius, Pool, ShadowQuality, Dlss, TEXT("r.AntiAliasingMethod")})
+    for (const TCHAR* Name : {Foliage, WorldCache, MaterialMode, RtMode, RtRadius, Pool, ShadowQuality, Dlss, TEXT("r.AntiAliasingMethod"), TEXT("r.Nanite.MaxNodes"),
+        TEXT("r.Shadow.Virtual.MaxPhysicalPages")})
         if (const auto* CVar = IConsoleManager::Get().FindConsoleVariable(Name)) Settings->SetNumberField(Name, CVar->GetInt());
     Settings->SetNumberField(TEXT("wpo_cm"), WindDistance);
     Settings->SetBoolField(TEXT("plants_ray_traced"), bPlantsInRayTracing);
+    // As the components have it, -1 when they differ.
+    TOptional<int32> CullEnd;
+    for (const auto& Plant : Plants)
+        if (const auto* Component = Plant.Component.Get())
+            CullEnd = !CullEnd || *CullEnd == Component->InstanceEndCullDistance ? Component->InstanceEndCullDistance : -1;
+    Settings->SetNumberField(TEXT("plants_end_cm"), CullEnd.Get(0));
     Settings->SetNumberField(TEXT("sun_degrees"), Sun.IsValid() ? FRotator::NormalizeAxis(Sun->GetActorRotation().Yaw - OriginalSun.Yaw) : 0.0);
     O->SetObjectField(TEXT("settings"), Settings);
 

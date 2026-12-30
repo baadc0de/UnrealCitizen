@@ -184,7 +184,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 
 **Sky.** The renderer draws one atmosphere, the last registered (`SkyAtmosphereRendering.cpp:761, 794-804` [P]). So: one component, on the anchor body, its bottom sphere 200 m under the sea, or at the lowest dry ground where that is deeper (`docs/07-sky-and-weather.md` section 8), with zero density where there is no air. Other bodies' air is a limb shell material.
 
-**Sun.** One directional light points to the pair's centre, with the sum of both colours; its direction turns with the spin, every frame. Never dimmed for night, it is the atmosphere's light, with `bPerPixelAtmosphereTransmittance` (`DirectionalLightComponent.h:184`).
+**Sun.** One directional light points to the pair's centre, with the sum of both colours; its direction turns with the spin, in steps of 0.1° (section 10). Never dimmed for night, it is the atmosphere's light, with `bPerPixelAtmosphereTransmittance` (`DirectionalLightComponent.h:184`).
 
 | Wanted | What does it [P] |
 |---|---|
@@ -197,7 +197,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 | Two discs | the light's own disc off (`AtmosphereSunDiskColorScale`, `SkyAtmosphereRendering.cpp:603`); two emissive discs, each times the air's transmittance (`MaterialTemplate.ush:2317-2326`) [A] |
 | Eclipse by another body | the light is scaled by the uncovered share of the pair seen from the camera, and the sky dims with it |
 
-- The shadow cache is keyed on the exact light direction, so **the sun's shadows are never cached**: all tiles and trees are drawn into the map each frame (`VirtualShadowMapCacheManager.h:137-145`, `.cpp:362-385` [P]). Steps 2 and 4 measure with `r.Shadow.Virtual.Cache.ForceInvalidateDirectional 1`. If it does not fit: the light turns in steps of 0.1° and the step's spike is measured.
+- The shadow cache is keyed on the exact light direction: a sun that turned every frame would never have its shadows cached, and all tiles and trees would be drawn into the map each frame (`VirtualShadowMapCacheManager.h:137-145`, `.cpp:362-385` [P]). That cost 0.9 to 2.2 ms in the valley at 1080p and 2.8 to 4.1 ms at 2160p [M]. So **the light turns in steps of 0.1°**, and the cache holds in between: up to 0.15 ms, and 1.2 to 4 ms more in the four or five frames after a step, at 2160p up to 5.4 ms (`docs/07-sky-and-weather.md` §10). Steps 2 and 4 measure both, the frames after a step with `r.Shadow.Virtual.Cache.ForceInvalidateDirectional 1`.
 - The shadow map ends 13 to 39 km out, by internal width (`VirtualShadowMapClipmap.cpp:62-67, 246-252` [P, C]). Bodies set `r.Shadow.Virtual.Clipmap.LastLevel` to 25 (105 to 315 km).
 
 | Budget [A] | RTX 4090, 4K upscaled | RTX 3070 8 GB, 1080p upscaled |
@@ -261,7 +261,7 @@ planet hash. The valley's hash, noise and fixtures stay in `uc-valley`.
 ## 14. Risks
 
 1. Run-time Nanite is slow.
-2. The sun's shadows are uncached, the frame has no slack with a ship in view, and night in Lumen and fog waits for two small engine tasks.
+2. The frames after a step of the sun draw all its shadows again, the frame has no slack with a ship in view, and night in Lumen and fog waits for two small engine tasks.
 3. A post costs more than 1 µs.
 4. Derived frames and the neighbourhood reach deep into registry, walking and encoding.
 5. A Z-up habit in an engine feature not listed here; Chaos at 10⁸ cm was not read.

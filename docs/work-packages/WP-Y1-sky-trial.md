@@ -6,7 +6,7 @@ Steps 0 and 1 of [`docs/07-sky-and-weather.md`](../07-sky-and-weather.md) (secti
 
 ## 1. The questions
 
-**Step 0:** what does a turning sun cost in the valley? It takes from the same 16.7 ms as every cloud, and the shadow cache never helps it. Nobody has measured it.
+**Step 0:** what does a turning sun cost in the valley? It takes from the same 16.7 ms as every cloud, and the shadow cache never helps it. Measured on 2026-12-30 without bones: docs/07 §10. The sun turns in steps.
 
 **Step 1:** decision S5 of the architecture takes the engine's SkyAtmosphere at all scales and its VolumetricCloud from the ground up to a handover height. Three things can overturn it:
 
@@ -19,7 +19,7 @@ It builds nothing that stays, except the settings it finds.
 ## 2. Step 0: the turning sun, first
 
 - `game/scripts/rpc/valley-load.ps1` on a prepared valley, variants `base` (the sun turns) and `sun-rest`: all five legs at 1080p, twice each; the standing legs once at 2160p. If no valley is prepared on the machine, prepare the one scenario it needs.
-- Then three new variants of that tool that end all plants at 2 km, 1 km and 500 m (`plants-2km`, `plants-1km`, `plants-500m`), sun turning, on the standing legs at 1080p.
+- Then three new variants of that tool that end all plants at 2 km, 1 km and 500 m (`plants-2km`, `plants-1km`, `plants-500m`), sun turning, on the standing legs at 1080p; and `sun-steps`, a sun that turns 0.1° at a time.
 - Report: whole frame and shadow depths, median and p99, turning against at rest, and what each tree distance saves. The plants on `main` have no bones; the same runs are repeated when that branch is merged, by whoever merges it.
 - **Hand this over before step 1 is finished.** More than 1.75 ms extra (all that is left in the forest with boned plants and the sky in rain [C]) goes to the owner at once.
 
@@ -37,7 +37,7 @@ Game project, module `UnrealCitizen`, a new folder `SkyTrial/`, made like `Valle
 | Stand-in map | a texture written by the trial from a fixed seed: a clear band, broken cloud, a closed deck, two towers 600 m apart, and three storm discs of 100 km with tops at the layer's top. It is not the canonical weather and is thrown away in step 6 |
 | A ship | one prepared ship. Outside view: 300 m ahead of the camera on legs B and C, for the cut of cloud against a hull. Inside view: the camera at the pilot's eye, and in a hold with a window or an open door. Use one that is already prepared on the machine; if none is, leave it out and say so |
 
-Settings to start from [P, the engine's defaults and cvars]: `r.VolumetricRenderTarget.Mode` 0; `r.VolumetricCloud.HighQualityAerialPerspective` 1 above 5 km; the aerial perspective depth raised with altitude above 5 km; `r.Shadow.Virtual.Cache.ForceInvalidateDirectional` 1. Inside view: `TracingStartDistanceFromCamera` = the ship's radius; without it cloud fills the cabin [P `VolumetricCloud.usf:681-683`]. One picture with 0 shows the difference.
+Settings to start from [P, the engine's defaults and cvars]: `r.VolumetricRenderTarget.Mode` 0; `r.VolumetricCloud.HighQualityAerialPerspective` 1 above 5 km; the aerial perspective depth raised with altitude above 5 km; `r.Shadow.Virtual.Cache.ForceInvalidateDirectional` 1, which is the dear case, a frame after a step of the sun. Inside view: `TracingStartDistanceFromCamera` = the ship's radius; without it cloud fills the cabin [P `VolumetricCloud.usf:681-683`]. One picture with 0 shows the difference.
 
 ## 4. The legs
 
@@ -89,7 +89,7 @@ Each under a second, in `scripts/ue_tests.ps1 -Project game -Filter`:
 - the tracing distances for altitudes 2 m, 200 m, 40 km and 1,000 km are never shorter than the way to the layer at the horizon [C: sqrt(2Rh + h²)], and the shadow half-width is what section 3 says;
 - the stand-in map from one seed has one hash; a leg's path gives the same pose for the same time, twice;
 - the smear number of two equal frames is 0, and the mean of a frame against black is 1;
-- `/sky/run` with an unknown leg refuses in one line; a tree distance variant of `/valley/run` restores the distance when it ends.
+- `/sky/run` with an unknown leg refuses in one line; after a tree distance variant of `/valley/run` the next variant has its own distance again.
 
 The runs themselves are not tests and do not go on the nightly list.
 
