@@ -217,6 +217,8 @@ struct FSprayWind
 {
     double Weight = 0., Strength = 0., Rate = 0., Tune = 0., Phase = 0.;
     FBox Bounds{ForceInit};
+    FVector Outer = FVector::ZeroVector;
+    double OuterDistanceSq = -1.;
 };
 
 struct FMotionStats
@@ -245,11 +247,27 @@ FTransform Around(FQuat Rotation, FVector Foot)
     return FTransform(Rotation, Foot - Rotation.RotateVector(Foot));
 }
 
-void ConstrainSprays(TConstArrayView<FContact> Pairs, TArray<FTransform>& Pose)
+void ConstrainSprays(TConstArrayView<FContact> Pairs, TArray<FTransform>& Pose,
+    TConstArrayView<SCTreeSkeleton::FBone> Bones = {})
 {
-    // Keep neighbouring sprays together at their nearest points without blending the skin of a card.
-    constexpr double LimitCm = 13.5;
-    for (int32 Iteration = 0; Iteration < 24; ++Iteration)
+    const bool bAdjustRoll = !Bones.IsEmpty();
+    const double LimitCm = bAdjustRoll ? 10. : 13.5;
+    const int32 Passes = bAdjustRoll ? 96 : 24;
+    const TArray<FTransform> Desired = bAdjustRoll ? Pose : TArray<FTransform>{};
+    auto Nudge = [&](int32 Bone, FVector Move, FVector Turn) {
+        FTransform& Current = Pose[Bone];
+        const FTransform& Base = Desired[Bone];
+        const FVector Pivot = Bones[Bone].Pivot;
+        const FVector Foot = Current.TransformPosition(Pivot) + Move;
+        const double Angle = Turn.Length();
+        FQuat Rotation = Angle > UE_SMALL_NUMBER ? FQuat(Turn / Angle, Angle) * Current.GetRotation() : Current.GetRotation();
+        const FQuat Rest = Base.GetRotation();
+        constexpr double MaxCorrection = UE_DOUBLE_PI / 22.5;
+        const double Correction = Rest.AngularDistance(Rotation);
+        if (Correction > MaxCorrection) Rotation = FQuat::Slerp(Rest, Rotation, MaxCorrection / Correction);
+        Current = FTransform(Rotation, Foot - Rotation.RotateVector(Pivot));
+    };
+    for (int32 Iteration = 0; Iteration < Passes; ++Iteration)
     {
         bool bSeparated = false;
         for (const FContact& Pair : Pairs)
@@ -260,9 +278,24 @@ void ConstrainSprays(TConstArrayView<FContact> Pairs, TArray<FTransform>& Pose)
             const FVector Delta = B.TransformPosition(Pair.B) - A.TransformPosition(Pair.A);
             const double Gap = Delta.Length();
             if (Gap <= LimitCm) continue;
-            const FVector Step = Delta * ((Gap - LimitCm) / Gap * .5);
-            A.AddToTranslation(Step);
-            B.AddToTranslation(-Step);
+            if (bAdjustRoll)
+            {
+                // Resolve the overlap around each spray's foot before translating it away from its branch.
+                const FVector Direction = Delta / Gap;
+                const FVector TurnA = FVector::CrossProduct(A.TransformVector(Pair.A - Bones[Pair.BoneA].Pivot), Direction);
+                const FVector TurnB = FVector::CrossProduct(B.TransformVector(Pair.B - Bones[Pair.BoneB].Pivot), Direction);
+                constexpr double TravelWeight = 50. * 50.;
+                const double Force = .65 * (Gap - LimitCm) / (TurnA.SizeSquared() + TurnB.SizeSquared() + 2. * TravelWeight);
+                const FVector Step = Direction * (Force * TravelWeight);
+                Nudge(Pair.BoneA, Step, TurnA * Force);
+                Nudge(Pair.BoneB, -Step, -TurnB * Force);
+            }
+            else
+            {
+                const FVector Step = Delta * ((Gap - LimitCm) / Gap * .5);
+                A.AddToTranslation(Step);
+                B.AddToTranslation(-Step);
+            }
             bSeparated = true;
         }
         if (!bSeparated) break;
@@ -378,7 +411,7 @@ void BakeCanopy(const SCTreeSkeleton::FTree& Tree, TConstArrayView<FVector> Cent
             // A slender limb uses a share of the material's wind reach at its tip.
             const double Amp = FMath::Min(.22, FMath::Min(CanopyMotionGain * BranchReach * BranchGust, Height * .075) / Part.Length);
             const double CrossWave = FMath::Sin(2. * UE_DOUBLE_PI * (ClosedRate(B.Rate * 1.23, Period) * T + Phase + .31));
-            const double RollDegrees = FMath::Clamp(.75 * (Speed - 2.), 0., 6.) * B.RollScale * (TrunkGusts[Delayed] / 1.18);
+            const double RollDegrees = FMath::Clamp(1.5 * (Speed - 2.), 0., 12.) * B.RollScale * (TrunkGusts[Delayed] / 1.18);
             const double RollWave = .82 * FMath::Sin(2. * UE_DOUBLE_PI * (B.RollRate * T + Phase * 1.79 + .17)) + .18 * CrossWave;
             BranchAngles[PartIndex] = {Amp * FMath::Sin(2. * UE_DOUBLE_PI * (B.Rate * T + Phase)),
                 .7 * Amp * CrossWave, FMath::DegreesToRadians(RollDegrees * RollWave)};
@@ -421,7 +454,7 @@ void BakeCanopy(const SCTreeSkeleton::FTree& Tree, TConstArrayView<FVector> Cent
             }
         }
         Final = Desired;
-        ConstrainSprays(Pairs, Final);
+        ConstrainSprays(Pairs, Final, bRollProof ? MakeArrayView(Tree.Bones) : TConstArrayView<SCTreeSkeleton::FBone>{});
         for (int32 I = 0; I < Count; ++I)
             if (Tree.Bones[I].bSpray && Sprays[I].Weight > 0.)
                 Stats[1].Add(Final[I].TransformPosition(Centres[I]) - BranchPose[I].TransformPosition(Centres[I]),
@@ -546,6 +579,17 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
                 Sample.Tune += Area * Material.Detail;
                 Sample.Phase += Area * (.5 * Wind.Y - Material.Inertia * Wind.X / (2. * UE_DOUBLE_PI));
                 Sample.Bounds += P;
+                if (bRollProof)
+                {
+                    const auto& Branch = Tree.Parts[Tree.Bones[Skin->Joints[0]].Part];
+                    const FVector Delta = P - Branch.Foot;
+                    const double RadiusSq = (Delta - Branch.Axis * FVector::DotProduct(Delta, Branch.Axis)).SquaredLength();
+                    if (Branch.Parent != INDEX_NONE && RadiusSq > Sample.OuterDistanceSq)
+                    {
+                        Sample.OuterDistanceSq = RadiusSq;
+                        Sample.Outer = P;
+                    }
+                }
             }
             const double H = (P.Z - Origin.Z) / Height;
             Bands[FMath::Clamp(FMath::FloorToInt(H * 10.), 0, 9)].Add(P, *Skin, Area);
@@ -690,6 +734,29 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
         }
         BakeCanopy(Tree, Centres, Sprays, Pairs, Direction, Height, FrameRate, Speeds[Speed],
             Speed == 1 ? Fit.PeakFrame : INDEX_NONE, Fit.Tracks[Speed], true, bRollProof);
+        if (bRollProof)
+        {
+            double PeakCm = 0., PeakScreenCm = 0.;
+            FMotionStats Motion;
+            const FVector ViewAxis(-Direction.Y, Direction.X, 0.);
+            for (int32 Frame = 0; Frame < FrameCount; ++Frame)
+                for (int32 Bone = 0; Bone < NumBones; ++Bone)
+                {
+                    const auto& Spray = Sprays[Bone];
+                    if (Spray.OuterDistanceSq < 0.) continue;
+                    const int32 Index = Frame * NumBones + Bone;
+                    const FVector Delta = Fit.Tracks[Speed][Index].TransformPosition(Spray.Outer)
+                        - Fit.BeforeRoll[Speed][Index].TransformPosition(Spray.Outer);
+                    Motion.Add(Delta, ViewAxis, 1.);
+                    PeakCm = FMath::Max(PeakCm, Delta.Length());
+                    PeakScreenCm = FMath::Max(PeakScreenCm, (Delta - ViewAxis * FVector::DotProduct(Delta, ViewAxis)).Length());
+                }
+            // The branch comparison is framed at 58 degrees, 15 metres away, in a 3840-pixel view.
+            constexpr double ComparisonFov = 58.;
+            const double PixelScale = 1920. / (1500. * FMath::Tan(FMath::DegreesToRadians(ComparisonFov * .5)));
+            UE_LOGF(LogTemp, Display, "TREE_ROLL_SPRAYS speed=%.0f rms_cm=%.3f rms_px15_4k=%.3f peak_cm=%.3f peak_px15_4k=%.3f",
+                Speeds[Speed], Motion.Rms(), 2. * Motion.Pixels(ComparisonFov, 1500.), PeakCm, PeakScreenCm * PixelScale);
+        }
     }
     return true;
 }
