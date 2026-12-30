@@ -38,10 +38,11 @@ $gates = @(
     @{ Name = 'prep-phase1_route'; Needs = 'prep-golem_showcase', 'prep-phase1_clearance'; Hours = 4; Do = 'Invoke-Prep phase1_route' }
     @{ Name = 'documents'; Do = '. scripts/lib/tools.ps1; & (Resolve-Tool python3) scripts/check_docs.py' }
     @{ Name = 'rust'; Needs = 'engine'; Hours = 3; Do = '& scripts/test.ps1 -Full' }
+    @{ Name = 'planet'; Do = 'Invoke-PlanetGate' }
     @{ Name = 'valley'; Do = "& scripts/test.ps1 -Profile archive -Package uc-valley -Test valley -Pass '--run-ignored all'" }
     @{ Name = 'determinism'; Needs = 'prep-phase1_route', 'prep-c2_hangar', 'prep-phase1_clearance'; Hours = 3
        Do = '$at = "game/Content/SCPrepared"; & scripts/check_determinism.ps1 -QuantumRoute "$at/phase1_route.json" -WalkC2 "$at/c2_hangar.json" -Landing "$at/phase1_route.json", "$at/phase1_clearance.json"' }
-    @{ Name = 'cost'; Needs = 'prep-c2_hangar'; Do = 'Invoke-Checked { & scripts/cost.ps1 -Out "$out\cost.txt" }; Assert-WalkerCost' }
+    @{ Name = 'cost'; Needs = 'prep-c2_hangar', 'planet'; Do = 'Invoke-Checked { & scripts/cost.ps1 -Out "$out\cost.txt" }; Assert-WalkerCost' }
     # The real-pack and archive tests that -Full leaves out: all, but for the measurements, a tool, and the one that deep-route runs. (The rules' own read what quantum_data writes.)
     @{ Name = 'archive'; Needs = 'prep-golem_showcase', 'prep-c2_hangar', 'prep-phase1_clearance', 'prep-phase1_route'; Hours = 4
        Do = "& scripts/test.ps1 -Profile archive -Package scbridge-ffi,scviewer-core -Expr 'not test(=phase1_bundle_with_a_vehicle_section_changed) and not binary(=quantum_data)' -Pass '--run-ignored only'" }

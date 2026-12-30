@@ -125,3 +125,8 @@ tests.) "The gate" below is what the nightly run does.
     -Environment 0` (WP-F8 §8). These three refuse for now: the game does not yet put ships at rest on their pads
     (WP-F8 note i30, open for WP-F7), and the nightly run passes on exactly that refusal. In Arch it only builds and runs the bot. `-RulesOnly` leaves out the Unreal
     half and is not the gate.
+  - **Round ground** runs in the nightly `planet` gate. The gate makes the canonical piece library under
+    `out/planet/pieces` if absent, then runs the ignored `uc-planet` test in `tests/pin.rs`. One big body
+    supplies the pins and the checks for edges, bounds, chunks, the detail error table and mountain pits.
+    For a local cost run, set `UC_PLANET_PIECES` if the canonical library lives elsewhere and select
+    `-Filter planet_cost` in `scripts/cost.ps1`.
