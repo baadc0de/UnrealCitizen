@@ -13,7 +13,7 @@ namespace SCTreeWindFit
 constexpr int32 FrameRate = 60;
 struct FFit
 {
-    TArray<FTransform> Tracks[4]; // frame-major skin transforms in tree space, with and without branch sway
+    TArray<FTransform> Tracks[2]; // frame-major skin transforms in tree space
     int32 PeakFrame = 0;
 };
 

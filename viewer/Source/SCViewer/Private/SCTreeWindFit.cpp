@@ -136,7 +136,7 @@ FVector SkinPoint(FVector Point, const SCTreeSkeleton::FWeights& Weights, TConst
 }
 
 void MeasureContacts(const SCTreeSkeleton::FTree& Tree, const TBitArray<>& VisibleCards,
-                     TConstArrayView<FTransform> Old, TConstArrayView<FTransform> New, TConstArrayView<FTransform> Sway)
+                     TConstArrayView<FTransform> Old, TConstArrayView<FTransform> New)
 {
     using namespace UE::Geometry;
     struct FCard
@@ -158,7 +158,7 @@ void MeasureContacts(const SCTreeSkeleton::FTree& Tree, const TBitArray<>& Visib
     TArray<FCard> Ordered;
     Cards.GenerateValueArray(Ordered);
     Ordered.Sort([](const FCard& A, const FCard& B) { return A.Bounds.Min.X < B.Bounds.Min.X; });
-    TArray<double> Gaps[4];
+    TArray<double> Gaps[3];
     for (int32 I = 0; I < Ordered.Num(); ++I)
     {
         const auto& A = Ordered[I];
@@ -182,12 +182,12 @@ void MeasureContacts(const SCTreeSkeleton::FTree& Tree, const TBitArray<>& Visib
             if (ClosestSq > 100.) continue;
             Gaps[0].Add(FMath::Sqrt(ClosestSq));
             const auto WA = Tree.Parts[A.Part].Fork, WB = Tree.Parts[B.Part].Fork;
-            const TConstArrayView<FTransform> Poses[] = {Old, New, Sway};
-            for (int32 Case = 0; Case < 3; ++Case)
+            const TConstArrayView<FTransform> Poses[] = {Old, New};
+            for (int32 Case = 0; Case < 2; ++Case)
                 Gaps[Case + 1].Add(FVector::Dist(SkinPoint(P, WA, Poses[Case]), SkinPoint(Q, WB, Poses[Case])));
         }
     }
-    for (int32 I = 0; I < 4; ++I)
+    for (int32 I = 0; I < UE_ARRAY_COUNT(Gaps); ++I)
     {
         auto& Values = Gaps[I];
         if (Values.IsEmpty()) continue;
@@ -203,48 +203,6 @@ int32 WoodParent(const SCTreeSkeleton::FTree& Tree, int32 Part)
     return Part;
 }
 
-struct FBranch
-{
-    FVector Foot, Axis;
-    double Length = 0., Area = 0.;
-    double Delay = 0., Turn = 0.;
-};
-
-TArray<FBranch> SwayBranches(const SCTreeSkeleton::FTree& Tree, const TArray<double>& PartAreas,
-                            double Height, FVector Wind, TArray<int32>& BoneBranch)
-{
-    TArray<int32> Primary;
-    Primary.Init(INDEX_NONE, Tree.Parts.Num());
-    TArray<FBranch> Branches;
-    for (int32 P = 0; P < Tree.Parts.Num(); ++P)
-    {
-        const auto& Part = Tree.Parts[P];
-        if (Part.bCard || Part.Parent == INDEX_NONE || Tree.Parts[Part.Parent].Parent != INDEX_NONE || Part.Bones.IsEmpty()) continue;
-        FBranch& B = Branches.AddDefaulted_GetRef();
-        B.Foot = Part.Foot;
-        B.Axis = FVector::CrossProduct(Part.Axis, Wind).GetSafeNormal();
-        B.Length = Part.Length;
-        B.Area = PartAreas[P];
-        Primary[P] = Branches.Num() - 1;
-    }
-    BoneBranch.Init(INDEX_NONE, Tree.Bones.Num());
-    for (int32 P = 0; P < Tree.Parts.Num(); ++P)
-    {
-        int32 Ancestor = P;
-        while (Ancestor != INDEX_NONE && Primary[Ancestor] == INDEX_NONE) Ancestor = Tree.Parts[Ancestor].Parent;
-        if (Ancestor == INDEX_NONE) continue;
-        const int32 Index = Primary[Ancestor];
-        for (int32 Bone : Tree.Parts[P].Bones) BoneBranch[Bone] = Index;
-    }
-    for (auto& B : Branches)
-    {
-        // Wood surface area divided by length is a proxy for the branch's circumference.
-        const double Slenderness = FMath::Square(B.Length) / FMath::Max(1., B.Area);
-        B.Delay = .12 + .45 * B.Length / Height;
-        B.Turn = B.Axis.IsNearlyZero() ? 0. : FMath::DegreesToRadians(2.) * FMath::Clamp(Slenderness * B.Length / Height, 0., 1.);
-    }
-    return Branches;
-}
 }
 bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, const UStaticMeshComponent& Static,
              FVector Direction, FFit& Fit)
@@ -299,8 +257,6 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
     for (auto& Band : Reference) Band.Bones.SetNum(NumBones);
     TArray<FSample> Samples[2];
     TBitArray<> VisibleCards(false, Tree.Parts.Num());
-    TArray<double> PartAreas;
-    PartAreas.Init(0., Tree.Parts.Num());
     for (FTriangleID Id : D.Triangles().GetElementIDs())
     {
         const int32 Slot = D.GetTrianglePolygonGroup(Id).GetValue();
@@ -311,7 +267,6 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
         for (int32 I = 0; I < 3; ++I) Points[I] = FVector(Positions[D.GetVertexInstanceVertex(Corners[I])]);
         const double Area = FVector::CrossProduct(Points[1] - Points[0], Points[2] - Points[0]).Length() / 6.;
         if (Area <= UE_SMALL_NUMBER) continue;
-        PartAreas[*Part] += 3. * Area;
         if (Tree.Parts[*Part].bCard) VisibleCards[*Part] = true;
         for (int32 I = 0; I < 3; ++I)
         {
@@ -361,28 +316,14 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
     const double Det = OldBand[0].X * OldBand[1].Y - OldBand[0].Y * OldBand[1].X;
     if (FMath::Abs(Det) < UE_KINDA_SMALL_NUMBER) return false;
 
-    TArray<int32> BoneBranch;
-    auto Branches = SwayBranches(Tree, PartAreas, Height, Direction, BoneBranch);
     TArray<FTransform> Pose;
     Pose.Init(FTransform::Identity, NumBones);
-    auto Apply = [&](FVector Angle, bool bSway, const TArray<double>& Signal, int32 Frame, double Mean, double Extent) {
+    auto Apply = [&](FVector Angle) {
         const SCTreeBeam::FBeam Beam{Origin, Height, Angle};
         // The common root holds the foot of the tree fixed.
-        for (int32 B = 1; B < NumBones; ++B)
-        {
-            Pose[B] = Beam.At(Centres[B]);
-            if (!bSway || BoneBranch[B] == INDEX_NONE) continue;
-            const FBranch& Branch = Branches[BoneBranch[B]];
-            const FTransform AtFoot = Beam.At(Branch.Foot);
-            const FVector Foot = AtFoot.TransformPosition(Branch.Foot);
-            const int32 Delayed = FMath::Max(0, Frame - FMath::RoundToInt(Branch.Delay * FrameRate));
-            const double Bend = Branch.Turn * (Signal[Delayed] - Mean) / Extent;
-            const FQuat Turn(AtFoot.TransformVectorNoScale(Branch.Axis), Bend);
-            Pose[B] = Pose[B] * FTransform(Turn, Foot - Turn.RotateVector(Foot));
-        }
+        for (int32 B = 1; B < NumBones; ++B) Pose[B] = Beam.At(Centres[B]);
     };
-    const TArray<double> Empty;
-    Apply(Direction * .001, false, Empty, 0, 0., 1.);
+    Apply(Direction * .001);
     const double Elasticity = FVector::DotProduct(Reference[1].Offset(Pose), Direction) / .001;
     if (Elasticity <= UE_SMALL_NUMBER) return false;
 
@@ -390,7 +331,6 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
     for (int32 Speed = 0; Speed < 2; ++Speed)
     {
         TArray<FVector> Target[2];
-        TArray<double> Signal;
         int32 Peak = 0;
         FSeries Expected;
         for (int32 Frame = 0; Frame <= FrameCount; ++Frame)
@@ -402,18 +342,16 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
                 Target[R].Add(Sum / Samples[R].Num());
             }
             const double X = FVector::DotProduct(Target[1].Last(), Direction);
-            Signal.Add(X);
             Expected.Add(X, false);
-            if (X > Signal[Peak]) Peak = Frame;
+            if (X > FVector::DotProduct(Target[1][Peak], Direction)) Peak = Frame;
         }
         if (Speed == 1) Fit.PeakFrame = Peak;
         const double Mean = Expected.Sum / (FrameCount + 1);
-        const double Extent = FMath::Max(1., FMath::Max(Signal[Peak] - Mean, Mean - FMath::Min(Signal)));
-        TArray<FSeries> Stats[3];
+        TArray<FSeries> Stats[2];
         for (auto& Set : Stats) Set.SetNum(Bands.Num());
         TArray<FTransform> OldPose;
         OldPose.Init(FTransform::Identity, NumBones);
-        TArray<FTransform> PeakPose[3];
+        TArray<FTransform> PeakPose[2];
         double MaxTopError = 0.;
         for (int32 Frame = 0; Frame <= FrameCount; ++Frame)
         {
@@ -429,38 +367,35 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
                 if (Frame == Peak) PeakPose[0] = OldPose;
             }
             const FVector TargetXY(V.X, V.Y, 0.);
-            for (int32 Variant = 0; Variant < 2; ++Variant)
+            FVector Angle = TargetXY / Elasticity;
+            for (int32 Iteration = 0; Iteration < 10; ++Iteration)
             {
-                FVector Angle = TargetXY / Elasticity;
-                for (int32 Iteration = 0; Iteration < 10; ++Iteration)
+                Apply(Angle);
+                const FVector Error = TargetXY - Reference[1].Offset(Pose);
+                const FVector Horizontal(Error.X, Error.Y, 0.);
+                if (Horizontal.SizeSquared() < .0001 || Iteration == 9)
                 {
-                    Apply(Angle, Variant != 0, Signal, Frame, Mean, Extent);
-                    const FVector Error = TargetXY - Reference[1].Offset(Pose);
-                    const FVector Horizontal(Error.X, Error.Y, 0.);
-                    if (Horizontal.SizeSquared() < .0001 || Iteration == 9)
-                    {
-                        MaxTopError = FMath::Max(MaxTopError, Horizontal.Length());
-                        break;
-                    }
-                    Angle += Horizontal / Elasticity;
+                    MaxTopError = FMath::Max(MaxTopError, Horizontal.Length());
+                    break;
                 }
-                Fit.Tracks[Speed + Variant * 2].Append(Pose);
-                if (Speed != 1) continue;
-                for (int32 J = 0; J < Bands.Num(); ++J)
-                    Stats[Variant + 1][J].Add(FVector::DotProduct(Bands[J].Offset(Pose), Direction), Frame == Peak);
-                if (Frame == Peak) PeakPose[Variant + 1] = Pose;
+                Angle += Horizontal / Elasticity;
             }
+            Fit.Tracks[Speed].Append(Pose);
+            if (Speed != 1) continue;
+            for (int32 J = 0; J < Bands.Num(); ++J)
+                Stats[1][J].Add(FVector::DotProduct(Bands[J].Offset(Pose), Direction), Frame == Peak);
+            if (Frame == Peak) PeakPose[1] = Pose;
         }
         UE_LOGF(LogTemp, Display, "TREEBEAM speed=%.0f peak_s=%.3f top_mean_m=%.3f top_rms_m=%.3f fit_error_cm=%.3f",
             Speeds[Speed], double(Peak) / FrameRate, Mean * .01, Expected.RMS() * .01, MaxTopError);
         if (Speed != 1) continue;
         for (int32 J = 0; J < Bands.Num(); ++J)
-            UE_LOGF(LogTemp, Display, "TREEBAND band=%d old_m=%.3f %.3f beam_m=%.3f %.3f sway_m=%.3f %.3f area=%.0f",
+            UE_LOGF(LogTemp, Display, "TREEBAND band=%d old_m=%.3f %.3f beam_m=%.3f %.3f area=%.0f",
                 J, Stats[0][J].AtPeak * .01, Stats[0][J].RMS() * .01, Stats[1][J].AtPeak * .01, Stats[1][J].RMS() * .01,
-                Stats[2][J].AtPeak * .01, Stats[2][J].RMS() * .01, Bands[J].Area);
+                Bands[J].Area);
         for (int32 J = 0; J < Longest.Num(); ++J)
             UE_LOGF(LogTemp, Display, "TREEBRANCH index=%d length_m=%.2f", J, Tree.Parts[Longest[J]].Length * .01);
-        MeasureContacts(Tree, VisibleCards, PeakPose[0], PeakPose[1], PeakPose[2]);
+        MeasureContacts(Tree, VisibleCards, PeakPose[0], PeakPose[1]);
     }
     return true;
 }

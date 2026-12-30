@@ -92,7 +92,6 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
 {
     using namespace UE::Geometry;
     Out = {};
-    Out.Budget = Budget;
     if (Corners.IsEmpty() || Triangles.IsEmpty() || Budget < 2) return false;
 
     TMap<TPair<int32, FIntVector>, int32> Welded;

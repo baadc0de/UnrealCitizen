@@ -54,7 +54,6 @@ struct FCardFace
 
 struct SCBRIDGEIMPORT_API FTree
 {
-    int32 Budget = 32;
     TArray<FBone> Bones;
     TArray<FPart> Parts;
     TArray<int32> TriangleParts;

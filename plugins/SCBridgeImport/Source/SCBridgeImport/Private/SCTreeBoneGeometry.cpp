@@ -72,7 +72,7 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
         Triangles.Add(Face);
         Faces.Add(Id);
     }
-    if (!Build(Corners, Triangles, Tree.Budget, Tree))
+    if (!Build(Corners, Triangles, 32, Tree))
     {
         Error = TEXT("could not derive a tree skeleton from the plant geometry");
         return false;

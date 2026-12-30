@@ -40,9 +40,6 @@
 
 namespace
 {
-TAutoConsoleVariable<int32> CVarBranchSway(TEXT("sc.TreeProof.BranchSway"), 0,
-    TEXT("Use the optional delayed branch motion on the next playback."));
-
 struct FProof
 {
     TWeakObjectPtr<AActor> Actor;
@@ -55,12 +52,6 @@ struct FProof
     FString Folder;
 };
 FProof Proof;
-
-int32 WindSequence(float Speed)
-{
-    if (Speed == 0.f) return 0;
-    return (Speed == 6.f ? 1 : 2) + (CVarBranchSway.GetValueOnGameThread() ? 2 : 0);
-}
 
 FName IndexedName(const TCHAR* Prefix, int32 Index)
 {
@@ -196,7 +187,7 @@ bool Wind(UWorld& World, float Speed)
     if (auto* Clips = Proof.WindClips.Get())
     {
         FAnimSequenceTrackAutoPlayData Playback;
-        Playback.SequenceIndex = WindSequence(Speed);
+        Playback.SequenceIndex = Speed == 6.f ? 1 : Speed == 10.f ? 2 : 0;
         Playback.LoopMode = EAnimSequenceTrackLoopMode::Clamp;
         if (!Clips->SetAutoPlayData(Proof.Track, 0, Playback)) return false;
     }
@@ -204,7 +195,7 @@ bool Wind(UWorld& World, float Speed)
     return true;
 }
 
-bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, int32 BoneBudget, FString& Error)
+bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FString& Error)
 {
     if (IFileManager::Get().FileExists(*(Folder / TEXT("Tree.uasset"))))
     {
@@ -223,9 +214,8 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, int3
     const FSCMaterialSet* Sets[] = {Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Placement.MaterialSidecar; })};
     FSCDerivedMesh Derived;
     SCTreeSkeleton::FTree Tree;
-    Tree.Budget = BoneBudget;
     if (!FSCMeshImporter::Derive(Source, Placement.MeshAsset, Derived, Error, Sets, nullptr, &Tree)) return false;
-    if (!Derived.bVoxelizePlant || Tree.Bones.Num() != BoneBudget)
+    if (!Derived.bVoxelizePlant || Tree.Bones.Num() != 32)
     {
         Error = FString::Printf(TEXT("the witness came back with %d bones and voxel eligibility %d"), Tree.Bones.Num(), Derived.bVoxelizePlant);
         return false;
@@ -334,15 +324,13 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, int3
 
 void Start(const TArray<FString>& Args, UWorld* World)
 {
-    int32 Budget = 32;
-    if (!World || Args.Num() < 2 || Args.Num() > 3 || Proof.Actor.IsValid() ||
-        (Args.Num() == 3 && !LexTryParseString(Budget, *Args[2])) || (Budget != 32 && Budget != 64)) return;
+    if (!World || Args.Num() != 2 || Proof.Actor.IsValid()) return;
     const TWeakObjectPtr<UWorld> Weak(World);
     const FString Root = FPaths::ConvertRelativePathToFull(Args[0]);
     const FString Folder = FPaths::ConvertRelativePathToFull(Args[1]);
-    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Root, Folder, Budget](float) {
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Root, Folder](float) {
         FString Error;
-        if (Weak.IsValid() && !Load(*Weak.Get(), Root, Folder, Budget, Error)) UE_LOGF(LogTemp, Error, "TREEPROOF failed %ls", *Error);
+        if (Weak.IsValid() && !Load(*Weak.Get(), Root, Folder, Error)) UE_LOGF(LogTemp, Error, "TREEPROOF failed %ls", *Error);
         return false;
     }));
 }
@@ -352,7 +340,7 @@ void Peak(const TArray<FString>&, UWorld*)
     if (auto* Clips = Proof.WindClips.Get())
     {
         FAnimSequenceTrackManualData Playback;
-        Playback.SequenceIndex = WindSequence(10.f);
+        Playback.SequenceIndex = 2;
         Playback.Position = Proof.PeakTime;
         Playback.LoopMode = EAnimSequenceTrackLoopMode::Clamp;
         Clips->SetManualData(Proof.Track, 0, Playback);
