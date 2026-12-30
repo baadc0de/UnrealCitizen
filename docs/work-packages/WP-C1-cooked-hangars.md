@@ -71,6 +71,7 @@ here; the list is meant to be empty, and each entry names what removes it.
 | Light shadow policy | `ASCVehicle::RefreshLightShadowPolicy` | not measured (a pass over the lights) | same | follows the quality settings at run time: stays |
 | Dirt parameters | `FSCDirt::Push` | not measured | same | follows the look settings at run time: stays |
 | The audio scene | `FSCAudioScene::LoadCooked` at `BeginPlay`; its records are read and parsed on a worker from `PostLoad` (VIEW-4) | game thread 3.3 ms for the C2, 1.7 ms for the hangar (was 68.0 and 24.7); the read itself 165 and 45 ms on a worker (`docs/work-packages/WP-A1-audio.md`, "Cooked audio at load") | same | the manifest as a saved object (not done: it needs a member of `ASCVehicle`) |
+| Outdoors: its ground, sun, sky light and air | `FSCOutdoors::Enter`, once on going there | game thread 9 ms at the start, 21 ms from a hangar; the sky light then captures the sky over about a dozen frames | not measured: no release shows the place yet | nothing, the place has no prepared level: stays. Its clouds and fog join this row |
 
 **The emissive Lumen proxies are gone (VIEW-2, 2026-12-29).** They were hidden opaque copies of glowing sections that
 Lumen cannot see, built at every load of a hangar in the editor (0.55 s in one frame) and never in a packaged build.

@@ -75,6 +75,8 @@ public:
         bool bWorking = false;    // an export, parse or import runs (RequestEnvironment would wait for it)
     };
     static EEnvironmentPick DecideEnvironmentPick(const FString& Id, const FEnvironmentPickState& State);
+    /** The rows above the archive's hangars: the places that are made here. */
+    static TArray<FSCCatalogEntry> OwnPlaces(bool bOutdoors);
     /** A list row's click: Pick with the row's id and the archive session of the list when the row was made (bound by
      *  value now, never read at click time). */
     static TFunction<void()> RowClick(TFunction<void(const FString&, int32)> Pick, const FString& Id, int32 RowSession);
@@ -99,6 +101,8 @@ private:
     /** The lists' current rows (environment, vehicle, paint) scrolled into view. */
     void RevealCurrent();
     void RestoreScreenMessages();
+    /** The sun of the place Outdoors: from noon to sunset, and where it stands. */
+    TSharedRef<SWidget> MakeSunPanel();
 
     TWeakObjectPtr<USCViewerSubsystem> Subsystem;
     TFunction<void()> FocusView;

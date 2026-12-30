@@ -23,6 +23,7 @@ class FSCFolderPackageSource;
 class FSCPackageSource;
 class FSCTarPackageSource;
 class FSCViewerAutomation;
+class FSCOutdoors;
 
 UENUM(BlueprintType)
 enum class ESCCameraMode : uint8
@@ -215,6 +216,10 @@ public:
     /** Space (WP-K3): no environment and the map's own hangar hidden, a sun instead of its lights, and no gravity in the
      *  world (what falls in a hangar floats). Off restores the hangar and the project's gravity. */
     void SetSpace(bool bInSpace);
+    /** The sun of the place Outdoors (USCViewerSettings::SunHeight and SunHeading): set now when the ship stands there, else when it comes
+     *  there. bSave writes the settings; a slider that is being dragged does not. */
+    void SetSun(float Height, float Heading, bool bSave);
+    bool IsOutdoors() const { return Outdoors.IsValid(); }
     bool IsSpace() const { return bSpace; }
     /** The space sun's illuminance (lux; viewer choice, `sc.Space.Sun`, a scenario's `sun_lux`). */
     void SetSpaceSunLux(float Lux);
@@ -255,7 +260,7 @@ public:
     void CancelEnvironmentWork();
     /** The environment in the scene was built in this archive session (an archive opened since keeps the actor, but a
      *  pick from the new archive's lists must load it again). */
-    bool IsEnvironmentOfThisArchive() const { return Environment.IsValid() && EnvArchiveGeneration == ArchiveGeneration; }
+    bool IsEnvironmentOfThisArchive() const { return Outdoors.IsValid() || (Environment.IsValid() && EnvArchiveGeneration == ArchiveGeneration); }
     /** The vehicle in the scene was loaded in this archive session (LoadedKey starts with its generation); an adopted
      *  -SCPackage vehicle has no archive and counts as this session's. */
     bool IsVehicleOfThisArchive() const
@@ -563,6 +568,7 @@ private:
 
     UPROPERTY() TObjectPtr<ASCFirstPersonCharacter> FirstPerson;
     void StepEnvironment();
+    void StepOutdoors();
     void BeginEnvironmentImport(TSharedPtr<FSCPackageSource> Source);
     void PlaceEnvironment();
     int32 EnvPlaceInTicks = 0;
@@ -612,6 +618,9 @@ private:
     void StepCookedShip();
     void UnloadShipLevel();
     TWeakObjectPtr<ASCVehicle> Environment;
+    TSharedPtr<FSCOutdoors> Outdoors; // while the ship stands there; Environment is empty then
+    /** What the orbit camera keeps in front of: the hangar, or the ground outdoors. */
+    AActor* OrbitObstacle() const;
     void StepPlayerKit(bool bBlocking);
     void FailPlayerKit(const FString& Error);
     EPlayerKitState KitState = EPlayerKitState::None;
