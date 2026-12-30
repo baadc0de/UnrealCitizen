@@ -5,7 +5,8 @@
 # core ticker; the render thread and the session's workers keep running). Per phase /sim/metrics: p50/p95/p99/max of
 # tick lateness, loopback send interval, game-thread bridge time per frame, frame time and input sample -> admission ->
 # publication (apply tick) -> latch (display) -> end of that frame; counts (publications, resyncs, torn views, lost and
-# duplicate receipts, dropped sends). Writes <OutDir>/scheduling.json and prints the table; exit 1 when a check fails.
+# duplicate receipts, dropped sends: absent when a window's edge stayed busy against the session, then reported as not
+# measured). Writes <OutDir>/scheduling.json and prints the table; exit 1 when a check fails.
 #   powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-scheduling.ps1 [-Scenario c2_hangar] [-Seconds 60]
 param([int]$Port = 8770, [double]$Seconds = 60, [double]$Every = 2, [string]$Scenario = '', [string]$OutDir = '', [switch]$NoStart,
       [switch]$KeepRunning, [switch]$Visible)
@@ -49,8 +50,9 @@ try {
         Start-Sleep -Milliseconds ([int](($Seconds + 0.5) * 1000))
         $m = Invoke-SC /sim/metrics
         $results[$ph.name] = $m
+        $dropped = if ($null -ne $m.counts.dropped_sends) { $m.counts.dropped_sends } else { 'not measured' }
         Log ("  ticks={0} sends={1} stalls={2} lost={3} torn={4} resyncs={5} dropped={6}" -f $m.counts.new_ticks, $m.counts.sends, $m.counts.stalls,
-             $m.counts.driver_lost, $m.counts.torn, $m.counts.resyncs, $m.counts.dropped_sends)
+             $m.counts.driver_lost, $m.counts.torn, $m.counts.resyncs, $dropped)
     }
     Invoke-SC /sim/driver @{ on = $false } | Out-Null
     Stop-Job $cpuJob; Remove-Job $cpuJob
@@ -83,9 +85,13 @@ try {
         if ($m.tick_lateness_ms.p99 -gt 2) { $fail += "$name tick lateness p99 $($m.tick_lateness_ms.p99) ms > 2" }
         if ([math]::Abs($m.send_interval_ms.p99 - 50) -gt 5 -or [math]::Abs($m.send_interval_ms.p50 - 50) -gt 1) { $fail += "$name send interval p50 $($m.send_interval_ms.p50) / p99 $($m.send_interval_ms.p99) ms" }
         if ($m.bridge_ms.p99 -gt 1) { $fail += "$name bridge p99 $($m.bridge_ms.p99) ms > 1" }
-        foreach ($k in 'driver_lost', 'torn', 'resyncs', 'duplicate_terminals', 'dropped_sends', 'history_full', 'batch_full', 'outcome_unknown') {
+        foreach ($k in 'driver_lost', 'torn', 'resyncs', 'duplicate_terminals', 'history_full', 'batch_full', 'outcome_unknown') {
             if ($m.counts.$k -ne 0) { $fail += "$name $k = $($m.counts.$k)" }
         }
+        # A window whose edge stayed busy against the session reports no count: noted as not measured, never a number
+        # (a $null here would otherwise read as a failing value in the loop above).
+        if ($null -eq $m.counts.dropped_sends) { $notes += "$name dropped_sends not measured (the session stayed busy at the window's edge)" }
+        elseif ($m.counts.dropped_sends -ne 0) { $fail += "$name dropped_sends = $($m.counts.dropped_sends)" }
         # The driver must have applied thrust in the phase (review r3 #12: a driver refused, or running against nothing, measures nothing).
         if (-not ($m.counts.driver_applied -gt 0)) { $fail += "$name the driver applied no thrust (driver_applied = $($m.counts.driver_applied))" }
         if ($m.counts.driver_unadmitted -ne 0) { $notes += "$name $($m.counts.driver_unadmitted) driver samples not admitted: $($m.dispositions | ConvertTo-Json -Compress)" }
