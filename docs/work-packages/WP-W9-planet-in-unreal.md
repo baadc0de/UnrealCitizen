@@ -1,0 +1,229 @@
+# WP-W9: the planet in Unreal
+
+Step 2, "Ball", of [`docs/06-round-planets.md`](../06-round-planets.md) (section 13 row 2, with sections 4, 5, 8, 10, 12 and 14; "§" is that document). Released by the owner on 2026-12-30. Branches `wp/W9-<part>`, board #3. Sky, sun steps and clouds follow [`docs/07-sky-and-weather.md`](../07-sky-and-weather.md) ("docs/07"). Written against project `a6cd9ac7` and engine `f3a44774`; nothing was built or run for it.
+**[M]** measured by the project, source named; **[P]** read in the code; **[C]** calculated; **[A]** assumed, to be measured.
+
+## 1. What it is, and what done means
+
+The ground that `uc-planet` makes from a seed (step 1, WP-W7: #209, #222, #234, #237) is drawn in Unreal, from orbit down to standing on it, with air, sun and sea. The architecture is accepted and is not reopened here. A measured number that overturns a part of it goes to the owner; the worker does not change the design.
+
+**Done means:**
+
+- The big body (1,000 km) and a 100 km moon are drawn from one seed, with the world fixed to the body and its centre at the world origin.
+- The legs of section 7 are flown by a script and filmed; the tables of section 7 are filled from files named in the report.
+- The two views of section 2 have been shown to the owner beside the reference pictures, and the owner has said what is still wrong.
+- Within 50 m, 10,000 points on the finest built mesh differ from `post` by at most 1 cm (§6). Pull requests J (plain form) and L (Nanite form) build this gate.
+- §10 and §13 row 2 of docs/06 carry [M] where this step measured, and every sentence that the code has overtaken is corrected in the pull request that overtakes it.
+
+## 2. The look to aim for
+
+From the owner's reference pictures (not in the repository). It is an interpretation, not a copy; no game value is taken over. Every colour is our own: a table in the repository, read by our own fields. The pictures of the ground layers come from the game's archive at prep, as in the valley; they hold lightness and relief, no colour [P `create_materials.py`].
+
+**From orbit, part of the disc, sun from the side.** A thin blue rim of air, brightest on the sunlit limb, black within a few pixels. Land is warm: reddish ochre and tan, not green from this height. Water is dark, between teal and near black, and lighter and greener in the shallows along a coast. The terminator is a broad soft band where the land passes through orange and brown into black; there is no line. Relief shows as tone, not as shape. The reference has cloud over most of the disc. Cloud is docs/07 step 7, not this step: our disc is barer, so land and sea must carry the picture alone.
+
+**Some hundred metres over hills, a warm sun not far above the horizon.** Green on valley floors, in the hollows and up the shaded flanks to the crests, in broken patches of 20 to 200 m with soft borders. Tan and ochre dry ground on crests, spurs and sun-facing sides. Only ridge lines and the steepest faces are bare grey-brown rock, with lines running down the slope; the gullies between the ribs are greener than the ribs. Colour follows form: no border runs across a slope without a cause in the ground. Blue haze lies in the valleys; each ridge behind is paler and bluer; the far peaks are flat shapes. Long soft shadows. A few dark clumps of trees stand on the floors: they are step 4.
+
+**Where we are.** The crate's own pictures show true mountains from 40 km, and from 300 m over a valley a wall of one beige with no form near the eye (WP-W7 section 10 says so). Their colour rule turns every flank over 22° to rock [P `examples/view/paint.rs`], while the generator's hillsides rest at 27° to 32° [P `erode/landscape.rs`]: that rule is replaced, not carried over. The gap is material and light first, generator second (section 8).
+
+## 3. What exists, what is new, where it goes
+
+| Exists [P] | Used for |
+|---|---|
+| `uc-planet`: `Planet::new`, `post`, `bound`, `chunk`, `left_out_mm`, `map_amplitude`, `step`; queries take `&self` and may run on many threads | the ground. The heights alone of a 67 x 67 tile cost 1.8 to 3.5 ms on one thread [C from 0.393 and 0.786 µs a post, M]; with the fields of 5.1 about three times that |
+| `SCRuntimeMesh` (module `SCMeshBuilder`, WP-U7 #211): `Build` on any thread, `Install` on the game thread, `Launch` for one build a task, `SerializeRenderData`, a page budget of 24,576 root pages | the Nanite form of a tile. Its bare test tile: about 0.2 s on a worker, 0.2 ms on the game thread, 6 pages, 14 to 20 tiles a second on the whole development machine with nothing else running [M, PR #211] |
+| `SCTerrainTile::Describe` with explicit `Positions`, four layer weights in the vertex colour, two values in UV1; `FSCMeshes::BuildRuntimeNanite` and `InstallRuntimeNanite` | a tile on a sphere needs no new vertex path. Nobody calls the three together for a tile today |
+| `M_SC_Ground` from `viewer/scripts/create_materials.py`: four layers, cover, litter, height blending, repeats by distance; the valley's ground instance, made at prep by `GroundMaterial` in `SCPrepareValley.cpp` from `scviewer kit` | the ground master and the way its layers are filled |
+| `UCSky` (`uc_sun`, the stand-in body, the clock); `SCSky` when WP-Y3 is merged | sun direction; sun, sky light and air |
+| `ValleyLoad/`: a gated actor, routes, an own camera, variants, `frames.csv` and `result.json` | the pattern for the run |
+| `game/scripts/package_showcase.ps1`: `BuildCookRun` of the game, Development by default, for a prepared scenario; the nightly gate `runtime-mesh` stages the viewer the same way | the start of the staging script |
+
+| New | Where |
+|---|---|
+| `tile(node)` with fields per post and a measured skirt depth; the surface rule; orbit maps; progress and cancel in the bake; maps saved and loaded; cost rows | crate `uc-planet` |
+| A planet handle without a session, capability bit 25 | `ucsim` (crate, header, `docs/pu/allocations.md`); the library the game already links in every target |
+| A plain mesh built on a worker, in every target | plugin `SCBridge`, Runtime module, outside `SC_WITH_MESH_BUILDER` |
+| Early release of a retired Nanite mesh; the test command's planet tile, rings and plain mode | plugin `SCBridge`, module `SCMeshBuilder` and `SCRuntimeMeshTest.cpp` |
+| Skirt depth, texture coordinates and a third pair of values for a tile; the two-sided ground and its planet inputs; the sea material; a body in `SCSky` | plugin `SCBridge`, Runtime; `viewer/scripts/create_materials.py` |
+| Selection, tile factory, behind an interface that knows no `ucsim` | plugin `SCBridge`, Runtime, folder `Planet/` (question 1) |
+| The source over `ucsim`, the stand-in list of bodies, up as a vector, the run, routes and legs; the prep of the planet's ground | game modules `UnrealCitizen` and `UnrealCitizenEditor`, folder `Planet/` |
+| A stage-only mode for the Development game; the leg script; the still comparison | `game/scripts/` |
+
+**Two hosts.** Nanite's run-time builder is compiled into Win64 game targets only (`SC_WITH_MESH_BUILDER`, `SCBridge.Build.cs` [P]); the game is started every day through the editor with `-game`, where it is 0. So the plain worker build goes into `SCBridge` itself, and **the editor host draws plain tiles only**, built on workers [A: render data filled by hand installs in an editor target; if not, that host takes `FSCMeshes::Instantiate` with `bCoarseProxy = true`, the game-thread build without Nanite, distance field and cards]. Today's full editor build is not used: at 645 ms a tile [M, valley load test] a camera place of 400 tiles would take over four minutes [C]. The editor host serves stills, material and sky work, and M1 and M2, which compare frames within one run. Every other number about tiles and frames comes from a **staged Development game** of `UnrealCitizen`, which nobody has run yet (pull request K). `result.json` names the host.
+
+## 4. First: what could overturn the plan
+
+Three measurements, before any part of section 5 is built on them, each on the smallest scene that can answer. The Rust parts do not wait for them: tiles are local to their own centre in any anchor.
+
+**M1, precision at 10⁸ cm (§5).** No planet. The editor host, space, exposure locked, one light.
+- *Jitter:* a checker card 2 m from the camera, a 20° view (one pixel is 0.37 mm [C]), anti-aliasing off, 100 frames standing and 100 creeping at 1 cm/s. At the origin, and 1,000 km out at the pole, on the equator and at 45° south. Compare the place of the card's edges between frames.
+- *Interior:* one ship with its lights on and the camera fixed to it, one 16-bit still per place through the new pose route, at the same four places; three repeats at the origin, so that Lumen's noise is known. A small new script gives the mean and the 99.9th percentile of the difference per channel for a pair of stills. `viewer/scripts/rpc/render_check.ps1` cannot do this: it flies its own orbit, refuses a standing camera and reports the one worst pixel [P]. Also new: a route that places a ship and a camera by a full rotation. `/ship/spawn` passes yaw only and `/camera` drops roll [P]; a test at the pole alone would hide every +Z habit.
+- **Limit:** edges move less than 1 mm, and each place differs from the origin by at most 1.2 times what two runs at the origin differ. **If it fails:** stop the Unreal parts, report with the pictures. D8 is then open, and the owner decides.
+
+**M2, a full re-pose (§5).** In the editor host, as the valley's sun measurements were: `game/scripts/rpc/valley-load.ps1` gets a leg that turns and moves the one root of its tiles and plants (variant `plants-1m`: a million instances) by 2° every 5 s, sun shadows and Lumen on. Record game, render and GPU ms of that frame and of the next 10, and the frames as pictures. Judged is the difference to the frames between two re-poses in the same run, so the host's own cost falls out.
+- **Limit:** the largest frame, not a mean. **If a re-pose costs under 4 ms more and nothing flashes** in shadows or Lumen, a moving anchor would be affordable: report to the owner before the anchor of section 5 is built. Above 4 ms the body-fixed world stands [A: that is the expected result].
+
+**M3, the cost of a tile.** In the staged Development game of the viewer, which the nightly gate `runtime-mesh` already makes. `sc.RuntimeMesh.Test` cannot answer today: it has no collision switch (collision is on), no moving camera, and its tile is bare: one UV pair, no colours, no skirt, the engine's basic material, all tiles one size in one square [P]. Pull request B adds first: `collision=0`; a planet tile (8,704 triangles, skirt, three UV pairs, colours, the ground master, an optional second section); `rings` (45 tiles a level on eleven levels, each twice as wide, by the component's scale, with `r.Shadow.Virtual.Clipmap.LastLevel` 25); a camera path; and logs of render-thread ms per install, bytes and pages per tile, the worst tick. Then `tiles count=500 workers=N` for N = 1, 2, 4, 8, 16, alone and beside the moving camera. Pull request C adds the plain form and the BLAS ms. Until then the 0.2 s, 6 pages and "340 tiles in 2,048 pages" are numbers of the bare tile.
+
+| Number | Limit | If it fails |
+|---|---|---|
+| One tile to its plain form: `planet_tile` with the record, the description, the plain build (the parts reported apart; the first from D's cost rows) | the sum at most 30 ms on one thread [A]: 5 to 10 ms for the tile [C], at most 10 ms for the build [A] | above 30 ms a second task; above 60 ms the plain form cannot carry the stream: report, D9 is open |
+| Plain tiles a second beside a running game | 30 on the RTX 4090 (§10's speed rule, N = 30) | the speed rule takes the measured N; under 10, report |
+| Nanite tiles a second beside a running game, planet tile | none; 14 to 20 for the bare tile alone [M] | nothing: D9 stands with any rate. The rate sets the Nanite queue (5.4); write it into §10 |
+| Game thread, per installed tile | 0.5 ms; 2 ms a frame | fewer installs a frame; the speed rule follows |
+| `rings`, 495 tiles with their sun shadows, sun in steps, 1080p | 5 ms as Nanite (§13 row 2), and as plain, because fast low flight is drawn mostly plain (5.4) | over 5 ms as Nanite: report at once, this is §14's "neither tile path". Over 5 ms as plain only: report with the share of plain tiles per leg |
+| BLAS build of a tile, 8,704 triangles | no limit known [A] | a smaller fallback share for ray tracing, or far tiles out of the ray tracing scene |
+
+## 5. The parts
+
+### 5.1 `uc-planet`
+
+- **`tile(node)`.** For a node of level T: (64 + 3)² posts at detail T + 6, the border through `step`, so that it crosses face edges; the corner border posts are not asked for (`Describe` reads the four straight neighbours only [P]). Row and column coordinates once, as `chunk` does. Out: the tile's centre in binary64 in the body frame, positions as `f32` from that centre in a frame with +Z radial at the centre, heights in mm with the same bits as `post` (a test compares them), the surface record per post, least and greatest height, the skirt depth. Leaves are T = k − 6: 48 m wide, 16 levels on the big body [C].
+- **Fields at one fixed detail.** The generator has its fields only from some detail on: below detail 12 a height is the bare map without rivers, the wall share exists from detail 15, ledges from 16 [P `gen/v1/mod.rs`]. Read at the tile's own detail, rock, banks and scree would change at every swap. So each post is evaluated more than once, always at the **shifted** place: the height at the tile's own detail, for the mesh; **all fields at detail 16** [A] (height over the river the place drains to, distance to a bed, wall share, the landscape of the chosen piece, relief strength; they exist inside `height()` today and are thrown away [P]); the height at detail 13, and at detail 9, which is the bare map and cheap.
+- **Slope** is that of the detail-16 surface over 24 m. A tile with posts 24 m apart or closer takes it from its own detail-16 heights; a coarser tile needs two more evaluations a post [C]. If the cost rows show coarse tiles over 15 ms, those take the slope over their own spacing and the level test is loosened for them; the report says so. **Cost:** about three evaluations a post, 5 to 10 ms a tile [C], up to five for coarse tiles. This is in section 4's sum.
+- **Skirt depth, measured on the edge.** `left_out_mm` is the error of one post against the full ground [P `ground_tests.rs`]; it does not cover two neighbours of different detail (3 + 5 m can meet where the table says 5), nor the straight line a coarse edge draws between two posts across a ridge (300 m and more on far tiles [C]). So `tile` reads each of its four edges twice more: as the neighbour one level coarser draws it (33 posts, joined by straight lines) and as a neighbour one level finer does (129 posts). Depth = the greatest difference to its own edge, plus the sag of the coarser quad, (edge / 32)² / 8R, plus 2 cm. That is 648 more height posts, 14 % [C].
+- **The surface rule** (module `paint`, picture layer, outside the pins): fields in, an 8-byte record out. One function serves tiles and the orbit maps, so the two cannot disagree. Section 5.5.
+- **Orbit maps.** `map(face, level)` gives the record and a normal, averaged over a texel. First 1,024² a face (texels of 1.5 km), four places a texel [A]: 25 million records of three to five evaluations, about 10 s on 8 threads after the bake [C]. 2,048² costs four times that and is made only if the owner's orbit picture asks for it. They are a phase of their own in the status; until they are in, far tiles show their vertex record.
+- **Bake with progress and cancel.** `Planet::new` is one blocking call of 30 s on 8 threads with a peak of 1.28 GB [M]. An observer with a cancel flag goes through the maps' step loop, the choice of pieces and the parallel helper. Progress is weighted: the five grids are about 3, 7, 14, 25 and 51 % of the work [C]. The flag changes no bit: the pins show it.
+- **Maps on disk.** Texels, tilt and choice of pieces (about 233 MB for the big body [C]) and the orbit maps (about 75 MB at 1,024² [C]), under a key of generator version, seed, body, radius and library digest, with **one digest over everything stored**: `map_digest` does not cover the choice of pieces [P]. The caller names the folder. §10's client disk line changes in that pull request.
+- **Cost rows** in `tests/cost.rs`: a tile at details k, k − 3, k − 6, 12 and 9, heights alone and with the record; `bound` per level; the orbit maps; with pull request G, loading the maps and the bake of a moon.
+- **A test door:** the 10 km corpus body with `Pieces::sample()`, so that a test of the whole chain takes under a second and needs no 100 MB library.
+
+### 5.2 `ucsim`: the planet handle
+
+New `crates/ucsim/src/planet.rs`; `ucsim` gains the dependency on `uc-planet`. The rules digest does not move: its inputs are `uc-pack`, `uc-protocol`, `uc-core` and `uc-rules` [P `uc-rules/build.rs`]. Every pull request here states "rules digest unchanged". Slots go at the end of `UcApi`, numbers taken at the merge, the size assertion and `cbindgen.toml` changed together. `UC_ABI_VERSION` stays.
+
+| Call | Does |
+|---|---|
+| `planet_open(config)` → handle | config: seed, bodies (id, radius, sea, relief), piece folder, cache folder, threads, the corpus flag. Returns at once; bakes on its own threads, one body after another, then the orbit maps. From pull request G it loads stored maps instead |
+| `planet_status` | phase (maps, orbit maps, ready), body, done, total, result code, digests, generator version. Polled; no callback ever runs from Rust into Unreal |
+| `planet_cancel`, `planet_close` | close cancels, then joins. Until pull request G a cancel takes effect between two bodies, and a close may wait for a bake. The handle counts the calls in flight and frees after the last |
+| `planet_body` | k, radius, sea level, level count |
+| `planet_tile` | section 5.1, into the caller's buffers; any thread; as soon as the body's maps are in |
+| `planet_bound`, `planet_height` | least and greatest height of a node; the height under a direction, for the camera's floor and the 1 cm gate |
+| `planet_map` | an orbit map of a face and level |
+
+A bad body, node or detail answers `UC_INVALID`: `uc-planet` panics on them [P], and `UC_PANIC` is no answer to a wrong tile. A cancelled bake answers the free return code 12. The game tests the bit and the table's size, as `HasSky` does, and an older library degrades to "no planet" with one log line. Workers call through `UCSim::Call`: a thread in another floating-point mode gets `UC_BAD_FP_MODE`. `game/scripts/build_ucsim.ps1` names `crates/uc-planet` among its sources. Left open on the handle for docs/07: nodes of a rectangle, storms, sample.
+
+### 5.3 The tile mesh (`SCBridge`, `SCMeshBuilder`, `SCTerrainTile`)
+
+- **Plain on a worker.** `SCRuntimeMesh::Build` always runs Nanite's builder and takes the plain level from its output [P]; the only plain path is game-thread only. New, in `SCBridge` for every target: an entry that fills level 0, bounds, UV densities and the ray tracing representation from the source on any thread, and an install on the game thread. It needs nothing of Nanite's builder.
+- **Early release.** Nanite pages come back only when the garbage collector destroys the mesh, every 61 s by the engine's default [P]. At 20 Nanite tiles a second up to about 7,300 pages would belong to dead tiles [C]. New: a call that gives back the pages and render resources of a retired mesh at once.
+- **Skirt depth as a parameter**; the default stays, the valley uses it. A planet tile passes the depth that `tile` measured. Skirts also hide that neighbours have turned frames, so their Nanite position grids do not coincide; the "Z on a multiple of 1,280 mm" rule holds for flat tiles only.
+- **Texture coordinates from the tile's own centre.** UV0 is metres from the ground's origin as `f32` today: 6 cm steps at 1,000 km [C]. And Nanite keeps every UV with a 14-bit mantissa, with no switch (`NaniteDefinitions.h`, `NANITE_UV_FLOAT_NUM_MANTISSA_BITS` [P]): any coordinate in kilometres steps by centimetres there, while the plain form keeps `f32`, so the texture would jump at the swap. New rule: UV0 is metres from the tile's centre along the face's lattice, so Nanite's step is at most edge / 32,768: 1.5 mm at a leaf, and below a pixel on every tile from where it is drawn [C]. The tile's own offset, taken in whole lattice cells modulo one period P = 9,984 m, goes with the component as custom primitive data and is added in the material [A: custom primitive data on a static Nanite component]. Steep rock projects from three sides with radial height as the third axis, its offset in the same data.
+- **The period.** P is a whole multiple of the master's 13 m cells and of its spans of 16, 96 and 384 m [C]; the macro noise of 235 m and the two sine terms are not periodic in it [P `GROUND_TURN`, `GROUND_MACRO`]. The master gets parameters whose defaults leave the valley's pictures bit for bit: a wrap length (0 = none; the planet: P), the macro length (the planet: 208 m), whole periods for the sines. `CoreHalfM` is 0 in the planet's instance: the master's square of forest floor round UV 0 would repeat every P. P is one named constant, read by the tile code and the material script. At the 12 face edges the pattern jumps: accepted for now, a triage line if it shows.
+- **A third pair** (UV2: moisture, warmth), read by the material. **`SetUp` for planet tiles:** Static mobility with the mesh set before registering, the static shadow cache behaviour, no collision, no Lumen height field (with the World Cache nothing reads cards [P]).
+
+### 5.4 Selection and the factory (plugin, `Planet/`)
+
+- **Selection** is a pure function of (camera place in binary64, speed, body, built set) → wanted tiles. A node splits when the camera is nearer than K = 1.5 of its edges, down to the leaves or to the speed rule's edge `e = 4(2K+1)·v/N` (§10), N being the plain rate measured over the last 2 s. A node whose highest point is under the horizon is dropped. Neighbours in the wanted set differ by at most one level; a node is split to keep that. On a smooth sphere: 500 tiles at 2 m, 404 at 300 m, 212 at 10 km, 108 at 100 km, 24 at 1,000 km [C, counted for this brief]; to 600 with relief (§10). A node's box is its own least and greatest height once built; before that `planet_bound`, asked once and kept, never per frame: it is 1 to 1.5 km wide [M] and walks many texels. **Requests** are ordered coarse first, then along the camera's path. One that is no longer wanted is cancelled.
+- **Threads.** One task asks `planet_tile` and builds the plain form (a second if section 4 says so); more only for the first fill. Nanite builds go through `SCRuntimeMesh::Launch`, **one build per step**, on the worker count that M3 finds best. The 0.2 s a tile does not scale with threads: 500 tiles took 25 to 35 s on 32 [M].
+- **Install** on the game thread from a queue, 2 ms a frame. When the page budget refuses, the parent stays and the request waits a second; it is not tried each frame.
+- **Swap.** A component that has a scene proxy is drawn, and a hidden one gets no proxy [P `PrimitiveComponent.cpp`, `ShouldComponentAddToScene`]: children cannot be prepared unseen. So the four children are registered in one frame, and only after the ground material's pipelines for both forms are warm (the engine delays a proxy until its pipelines are compiled, per component [P `PSOPrecache.cpp`]). The parent goes in the frame in which all four have proxies; at most 3 frames of both drawn are allowed [A], and the test counts them. Four children go in only if no drawn neighbour of their parent is coarser than the parent: drawn neighbours then never differ by more than the one level the skirts are measured for. A Nanite form replaces a plain one the same way, as a second component.
+- **Nanite follows by rate, not by build time.** What limits it is tiles a second: at 1,200 m/s the speed rule asks for 768 m tiles, 25 new ones a second, and at 300 m/s 25 of 192 m that live under 4 s [C], against 14 to 20 Nanite builds a second on a whole idle machine [M]. So the Nanite queue takes a tile only when its expected life (way to its split or drop, by the speed) is longer than the queue's wait at the measured rate plus 2 s [A]; an entry that is no longer wanted is dropped. Fast low flight is therefore drawn mostly plain, and its 5 ms are judged on the plain form.
+- **No disk cache of tiles in this step.** It serves no leg and no limit here; it is a card of its own after pull request N, built if the first fill is too slow, through `SerializeRenderData` (§10's key).
+- **Settings for a body.** `r.Nanite.Streaming.NumInitialRootPages` is read-only after the start [P `NaniteStreamingManager.cpp`]: it (8,192; the engine starts at 2,048 and grows by a copy), `r.Nanite.MaxNodes` and `r.Shadow.Virtual.MaxPhysicalPages` are given at the launch by `-ini`, as `valley-load.ps1` does, and the run reads them back and refuses in one line when they are missing. Only `r.Shadow.Virtual.Clipmap.LastLevel` 25 is set by the run and put back. Engine warnings about an overflow are captured, and a leg with one has failed.
+
+### 5.5 Ground material and the colour rule
+
+The record: shares of four layers (soil, scree, rock, sand), living cover, litter, moisture, warmth. The rule is in whole numbers and gives shares, each taking from what the ones before leave. Every threshold is [A], written with its unit, and **set by eye on the crate's own pictures in pull request E**, before any Unreal material exists.
+
+1. **Sea bed and shore:** sand below the sea and to 6 m above it; river beds are gravel and wet sand with green banks. Beds are dry grooves in the rules, so no water is painted in them.
+2. **Hollow and crest** = what finer detail adds at this place: the height at detail 16 less that at 13 (ribs and gullies, some hundred metres), and at 13 less that at 9 (ridges and valleys, kilometres). Both are the same for every tile level.
+3. **Rock** is not slope alone. Its share is a ramp on the slope whose start moves with hollow and crest and with the wall share: a crest or rib turns to rock from about 30°, a hollow only from about 45°. So hillsides at rest stay covered, and a gully in a steep face stays green. The landscape of the piece shifts the rock's tone. **Scree** lies only at the foot of walls (a wall share above a threshold, a slope under the rock's start), not on every flank.
+4. **Moisture** = rain, plus nearness to a river and low height over it, plus hollow, less sun side, less slope. Rain is by latitude until the climate maps are merged (docs/07 decision 9), then by place.
+5. **Sun side** = the mean daily sun on the post's normal, in closed form from the normal, the latitude and the star's latitude (there are no seasons, docs/07 section 5).
+6. **Cover** takes what rock, scree and sand leave; it grows with moisture and in hollows and falls on crests, on sun sides and with height; **litter** (dry ground) takes its place. **Warmth** = latitude and height; snow below a threshold set by eye, moved by slope and sun side. Not "the mean is below zero": that whitens everything poleward of about 47° [C].
+
+**The material.** `M_SC_Ground` gets a two-sided instance (`bTwoSided` is silently ignored for the ground today [P `SCMaterialBuilder.cpp`], and §10 needs it for the shadow from below), a colour ramp read by moisture and warmth, and a body texture set of six faces from the orbit maps (colour and normal; about 50 MB at 1,024² a face, 200 MB at 2,048², with mips [C]). Near the eye the vertex record decides. It fades into the body textures where a tile's posts become wider apart than a texel: from 150 to 300 km at 1,024², from 75 to 150 km at 2,048² [C]. Nearer than that the posts are finer than the texture, and a fade would blur the far ridges. The face lookup from `normalize(position)` is one material function, and docs/07's node textures will use it too.
+
+**The layers and the ramp.** The four layer slots are filled as the valley's are: its kit fills soil, scree and bedrock [P `uc-valley` `surface_mix`]; sand is a fourth ground picture, chosen through the same `scviewer kit` [A]. A prep step of the game's editor module writes the planet's ground instance and its body textures' material under `game/Content/SC/Planet/` (ignored by git, as all prepared content); the stage script cooks that folder; the run starts with `-SCNoArchive`. The colour ramp is our own table, a file in the repository beside the material script. Pull request I decides the names and writes them into `docs/development/prep.md`. **Not on the mesh:** displacement in the material is at most 1 cm within 50 m, because ships land and shots hit on the canonical ground; the gate measures the built mesh and would not see it.
+
+### 5.6 Sea
+
+One level per body. A tile whose lowest post is under the sea gets a second section: the tile's own grid on the sea's sphere, no posts needed. A tile wholly under the sea by more than a metre draws the sea alone. The material is **opaque and deferred**, coloured by depth (sea level less the post, in the vertex colour): Single Layer Water takes the sun's factor once per view and so has no terminator from orbit [P `BasePassCommon.ush`]. Moving normals; no wind and no rain rings until docs/07. Budget 0.4 and 0.6 ms (§10).
+
+### 5.7 Sky and sun (docs/07 sections 5, 8, 10)
+
+`SCSky` learns a body. It waits for WP-Y3. Until then pull request J sets a directional light and a `SkyAtmosphere` itself, at noon or at a low sun, as `AddSun` in `SCRuntimeMeshTest.cpp` does: the first stills need a low sun to be read at all.
+
+- The body's centre and radius in place of "up and altitude at the origin"; the bottom sphere 200 m under the sea, or at the lowest dry ground where that is deeper. Height, scale heights and colours of the air from the stand-in list of bodies, set by eye. An airless body keeps its sun and an air component of zero density, so that the ground still shadows.
+- The sky light is carried to the camera before the first frame and in every frame: at the centre the engine would normalize a zero vector [P `SkyAtmosphereCommonData.cpp`]. Lower hemisphere not black.
+- The sun: per-pixel air transmittance on, never dimmed, turned in steps of 0.1° (`SCSky::Step`). Its direction is `uc_sun`'s body-frame vector as it is; `UCSky` gets a call that returns it before the valley's compass.
+- `TransmittanceMinLightElevationAngle` 90 from the first day: with the star over the equator the pole sees the sun at 0° all day, and fog, glass and water would have a sunset colour everywhere [C]. Aerial perspective depth by altitude.
+- **Not here:** clouds, shell, moon light, stars, two discs, eclipse, rain, and the mist that pools in valleys (docs/07 steps 4, 6, 7). Each ridge paler and bluer comes from the air alone. Night in Lumen and in fog waits for engine tasks E1 and E3, which have no brief yet; each is a task of its own (WP-E1).
+
+### 5.8 Anchor, up, place
+
+- The body's centre is the world origin for the whole stay. Offset 0, no rebase. WP-F9 section 16.3 rebases at 10 km: docs/06 counts, and a rebase during M1 would falsify it.
+- Poses and tile origins are binary64; vertices are `f32` from the tile's centre. `UCPlanet::Up(p) = normalize(p)`; `UCPresent` is a name in two documents and no code. **The hundred-odd `UpVector` uses are not converted here:** nearly all wait for a walker, cargo or a ship (steps 3 and later).
+- The viewer's hangar, floor, lights and primary ship stand at the origin, which is now the planet's centre. The run hides them and puts them back; it starts with `-SCShowcase -SCEnvironment=none -SCNoArchive`. The world bounds check is off while a body is loaded (the kill plane is at Z = −10.5 km [P]).
+
+### 5.9 Routes and camera
+
+An `ISCRpcExtension` beside the valley's, behind `uc.Planet.Enable`: `/planet/load` (seed, bodies), `/planet/status`, `/planet/pose` (latitude, longitude, altitude over ground, heading, pitch, roll), `/planet/sun` (tick or hour; rest, steps, every frame), `/planet/run` (legs), `/planet/stop`. `Activity` while tiles are wanted, so `/wait settled` holds; the snapshot has tiles per level and form, queue lengths, build and install ms, altitude, sun height and the camera. The camera is the run's own `ACameraActor`. `PoseAt(leg, t)` is a new pure function (the sky trial's branch is not on the remote): place from the centre in binary64, up = `normalize(p)`, heading carried along the great circle, so the poles are no special case. Altitude is over `planet_height`.
+
+## 6. Pull requests
+
+Each at most about 800 lines, with a test that fails without it. "Eyes" = needs a worker who can see pictures.
+
+| PR | Content | Shows | Test that fails without it | Eyes | After |
+|---|---|---|---|---|---|
+| A | The pose route for ship and camera, the card scene, the still comparison, the re-pose leg. M1 and M2, in the editor host | the two numbers of §5 | a pose with roll on the equator comes back with its roll; the comparison of a still with itself is 0; the re-pose variant is known to `/valley/run` | yes | — |
+| B | The test command: `collision=0`, the planet tile, `rings`, a camera path, the missing logs. M3's Nanite rows | section 4's table, Nanite | a planet tile has three UV pairs, colours and a skirt; `rings` makes eleven sizes | no | — |
+| C | `SCBridge`: plain form on a worker in every target, its install; `SCMeshBuilder`: early release; the command's plain mode. M3's plain rows | section 4's table, plain | a plain mesh draws and holds 0 pages; a released mesh returns its pages before a collection | no | B |
+| D | `uc-planet`: `tile`, fields at the fixed detail, the measured skirt, cost rows, the test door | a tile and its cost | tile heights equal `post`; an edge tile's border equals the neighbour face's posts; two neighbours of different level over a mountain edge leave no gap above their skirts; fields, slope and wall share of one place are equal through three levels | no | — |
+| E | `uc-planet`: `paint`, orbit maps; the views "hills" and "orbit" in the `view` example | the colour rule, as pictures for the owner | one place through three levels gives one record within 16 of 255 [A]; a gully in a 40° face keeps cover | yes | D |
+| F | `ucsim`: the handle and its calls, bit 25, allocations | a tile through the C ABI | the corpus body's tile through the ABI equals the crate's; a bad node is `UC_INVALID` | no | E |
+| G | `uc-planet`: progress, cancel, maps and orbit maps on disk | a second start in under a second | a cancelled bake returns within a step; damaged stored maps are refused; pins unchanged | no | E; nothing waits for it |
+| H | `SCTerrainTile`: skirt depth, UV0 from the centre with the offset, UV2, planet set-up | — | a leaf tile 1,000 km out has UV0 within 25 m, so that Nanite's 14-bit step is at most 1.5 mm (computed in the test, the mantissa named with its engine source); two tiles across a multiple of P give one material coordinate at the shared edge; the skirt has the asked depth | no | — |
+| I | The ground master's wrap parameters, the two-sided ground, ramp, body textures; the prep of the planet's ground | the surface in Unreal | the valley's instance is unchanged by the new parameters; the pattern is equal on both sides of a multiple of P; `bTwoSided` gives the two-sided instance | yes | E, H |
+| J | Selection, the source over `ucsim`, `UCPlanet::Up`, pose camera, `/planet/load`, `status`, `pose`; a low sun and air; plain tiles in the editor host. The 1 cm gate, plain form | first stills | selection at five altitudes: at most 600 anywhere, 350 to 600 below 1 km, at most 250 at 10 km and 50 at 1,000 km, no hole, neighbours within one level, no parent with fewer than four children; 10,000 points of the built finest level of the corpus body within 1 cm of `planet_height` | yes | C, F, H |
+| K | Stage-only mode of `package_showcase.ps1` for the Development game: a map without a prepared scenario, the piece library, a check that `ucsim.dll` is staged, the planet's content folder | the staged game starts and answers `/health` | the script refuses in one line when `ucsim.dll` is not in the stage | no | — |
+| L | The factory: threads, queues, install budget, swap, the Nanite queue, speed rule, launch settings. The 1 cm gate, Nanite form | flight without holes in the staged game | with a slow stand-in builder: a parent goes in the frame its four children have proxies, at most 3 frames of both; four children wait while a neighbour is coarser; a refused install is not retried in the next frame; an unwanted Nanite entry is dropped | no | C, J, K |
+| M | Sea; `SCSky` for a body; `/planet/sun` | the two views of section 2 | an airless body keeps its sun; the sky light is at the camera in the first frame | yes | I, J, WP-Y3 |
+| N | The run: legs, `frames.csv`, `result.json`, the pass times, the script; the 100 km body | section 7's tables and films | `PoseAt` gives one pose for one time, twice, and no leg goes under `planet_height`; an unknown leg refuses in one line | yes | L, M |
+
+A, B, D and H start together (two cargo builds, one Unreal build at a time); K fits in at any time, and early is better, because nobody has started that build. D and G are not built side by side: both change `gen/v1/mod.rs` and `planet.rs`. E1 and E3 are briefed and built beside all this, by their own process.
+
+## 7. Budgets, legs, and how they are measured
+
+**Budgets** (§10, §13 row 2; docs/07 section 10). RTX 4090: terrain raster 2.5 ms and its sun shadows 2.5 ms, together at most 5 ms with the sun in steps; sea 0.4 ms; air 0.2 ms; N = 30 tiles a second, K = 1.5. Tile memory at least 0.5 MB a tile without its BLAS, 300 MB for 600 [C: 4,481 vertices of 56 B, 52 KB of indices, 6 pages]; a lower bound until M3 has measured the planet tile.
+
+**How.** Every leg is flown in the staged Development game, alone on the machine, twice. A leg sets every console variable it may set and reads back the ones given at the launch. Whole frames: wall, game thread, render thread, GPU, median and 99th percentile. **Terrain and shadow ms come from a CSV profile with GPU stats** round the leg (the passes of Nanite's raster, the base pass and the shadow depths), parsed by the script; one leg is checked by the difference with tiles hidden. The whole-GPU number of the frame is not the terrain budget. The sun: at rest, in steps, the four or five frames after a step apart, and once with `r.Shadow.Virtual.Cache.ForceInvalidateDirectional 1` as the worst case. Per tile: build ms by form, install ms, request to first drawn frame, late tiles (over 1 s), and the share of plain tiles in each second.
+
+| Leg | Path | Looks for |
+|---|---|---|
+| 1 Orbit down | from 1,000 km straight down with speed = altitude / 15 s (about 10 to 20 new tiles a second [C]), the last 2 km at 300 m/s | every level change; holes; the fade from body textures to vertices |
+| 2, 3 Low | 1,200 and 300 m/s at 200 m over the ground for 60 s along the equator, across a face edge | the speed rule; late tiles; the plain share; game-thread ms per tile |
+| 4, 5 Stand | on the equator and at 45° south, a slow turn | +Z habits: sky light, roll, fog, the kill plane |
+| 6 Low sun | from 1 and 10 km, sun 5° up | long shadows, clipmap end, the step of the sun |
+| 7 Sun table | terminator from orbit; a 5 km plateau after sunset; a ship hovering at night; a ship sunlit in orbit over the night side; the airless moon; dusk with the lit moon as far tiles | §10's table, row by row, as stills |
+| 8 Small body | legs 1, 3 and 4 on the 100 km moon | k = 18; curvature near the eye |
+| 9 After E1, E3 | Lumen at night; fog at night | bounced sun at night; the pole factor |
+
+**Paper only, for the smallest machine.** Nobody has an RTX 3080 at hand (docs/07 decision 4). Its column stays [A]: 3 and 3 ms, N = 10 and 24 m posts at 1,200 m/s, 1.14 GB of video memory for the planet, body textures of 1,024². One card's numbers are not scaled to the other. The same staged build and script run there unchanged when a machine is found; a run with 4 workers on the development machine is reported as a hint for N, no more.
+
+## 8. Not in this step, and when to stop
+
+- **Not:** forest, plants, rocks and far forest (step 4); clouds, shell, mist, rain, moon light, stars (docs/07); walking, landing, `Ground`, patch frames, blockers (step 3); sites and edits (steps 6, 7); ships in the rules on a body, a ship that flies here (static ships only); flying by hand (question 4); lakes and flowing rivers; a manifest section in `uc-pack` (a stand-in list in the game); the viewer; the disk cache of tiles; the builder in a Shipping game; packaging; any engine change; any change of `gen::v1`'s heights.
+- **The climate maps** (docs/07 decision 9) move the ground when they merge. Every key holds the generator version; pictures taken before that merge are marked as such.
+- **Stop and report** when M1 fails or M2 passes; when a number of section 4 is past its "report" line; when the staged game does not start; when a leg overflows an engine limit that the settings of 5.4 do not cure; when a +Z habit turns up that §5 does not list; when the 1 cm gate fails; when a pin of `uc-planet` moves. A finding that is not about this step is a line in the report.
+- **Near walls.** If the owner finds the walls at 300 m too smooth with material and light done, the order is: rock normals and strata by slope and landscape; a normal texture per coarse tile from posts two or four times finer (7 to 52 ms a tile [C]); stones as instances (step 4). Real ribs and blocks need the generator, which is the owner's choice and a task of its own.
+
+## 9. What the owner gets, and when
+
+| When | What |
+|---|---|
+| After A to C | the three measurements, one page; the jitter and re-pose pictures |
+| After E | **the colour rule, from the crate alone:** "hills" (300 m over a fluvial or old landscape with moderate slopes, sun 12° to 18° up) and "orbit", beside the reference pictures. The first judgement of the look, weeks before Unreal can show it; the place of "hills" is kept as the pose for M |
+| After J | first stills in Unreal at a low sun: orbit, 10 km, 300 m over hills, standing. With I merged they carry the colour, else the shape alone |
+| After M | **the two views of section 2**, beside the reference pictures, at picture quality: the point where the look is judged. Also terminator, low sun, shore. Haze pooled in the valleys is not in them: it comes with docs/07 step 6 |
+| After N | films of legs 1 to 3 and 8; the stills of leg 7; the tables |
+| Always | everything in `out/`, not in git, listed in the report |
+
+## 10. Questions for the owner
+
+1. **Whose place is the planet: the game's, the viewer's, or both?** §12 puts it into the game's module; the viewer is the product that ships for certain. *Game only:* nothing more. *Both:* the viewer needs `ucsim.dll` or a planet library of its own (staging, header check), the 100 MB piece library in its package, a bake of 30 s and 1.28 GB at first start, and a place without clouds, which docs/07 decision 8 holds back for "Outdoors" already. *Recommended, and done without an answer:* selection and factory go into the shared plugin behind an interface, which costs the game nothing and lets the factory's test run under the viewer's nightly gate; the source over `ucsim` and all routes stay in the game. The viewer gets no planet in this step. §12's row changes in pull request J.
+2. **The second machine.** §13 row 2 says "on both machines". *Recommended:* the step is done with the RTX 3080's column on paper and a staged build that flies the legs by itself. Staging a Development build for a measurement is done by the worker, as the nightly gate does for the viewer; handing a build to somebody else is packaging and waits for the owner's word.
+3. **The leg "two bodies with air"** needs the limb shell, which docs/07 builds in its step 7. *Recommended:* fly it there. Without an answer it is not flown here and the report says so.
+4. **Flying by hand** on the body, with a vector up in the viewer pawn (roll, speed above 1,000 m/s): about 150 lines and a test. *Recommended:* no; legs and `/planet/pose` are enough to judge, and the pawn changes with step 3's walker anyway.
