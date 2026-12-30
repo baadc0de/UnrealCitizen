@@ -8,21 +8,6 @@
   "CanContainContent": true,
   "Modules": [
     {
-      "Name": "SCMeshBuilder",
-      "Type": "Runtime",
-      "LoadingPhase": "Default",
-      "PlatformAllowList": [
-        "Win64"
-      ],
-      "TargetAllowList": [
-        "Game"
-      ],
-      "TargetConfigurationDenyList": [
-        "Test",
-        "Shipping"
-      ]
-    },
-    {
       "Name": "SCBridge",
       "Type": "Runtime",
       "LoadingPhase": "Default"

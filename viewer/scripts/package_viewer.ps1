@@ -1,8 +1,8 @@
 # Package the viewer (SCViewer game target) for Win64: a standalone directory that opens the viewer on a double click of
 # SCViewer.exe. It imports from the user's own Star Citizen installation at run time (Data.p4k, found in the standard RSI
 # install locations or chosen in the app), through the archive library (scbridge.dll, staged as a runtime dependency of
-# SCBridgeImport). A game target has no editor modules: meshes are built at run time without Nanite, distance fields or
-# Lumen cards (SCMeshBuild: "disabled:non_editor_host"). Its cache is the "cache" folder beside SCViewer.exe.
+# SCBridgeImport). Eligible static meshes are promoted to Nanite at run time. The build receipt stages the mesh
+# builder's Embree and TBB DLLs. Shipping keeps its cache in the user's SCViewer directory.
 # -Release makes the public download (docs/viewer/USER_GUIDE.md): Shipping, no debug symbols, the Visual C++ runtime
 # installer staged, and out/release/SCViewer-<Version>-win64.zip with one SCViewer folder (SCViewer.exe, README.txt).
 # The engine is the SCViewer fork of UE 6 (ue6-main) built from source (plan D24): -Engine, else $env:UE_ENGINE_ROOT, else
@@ -37,6 +37,11 @@ if ($Release) { $Extra += @('-nodebuginfo', '-prereqs') }
 & (Join-Path $Engine 'Engine\Build\BatchFiles\RunUAT.bat') BuildCookRun "-project=$Project" -platform=Win64 "-clientconfig=$Config" `
     -build -cook -stage -pak -iostore -package -archive "-archivedirectory=$Out" -map=/Game/Maps/Viewer -nocompileeditor -unattended -utf8output @Extra
 if ($LASTEXITCODE -ne 0) { throw "BuildCookRun failed ($LASTEXITCODE)" }
+$From = if (Test-Path (Join-Path $Out 'Windows\SCViewer.exe')) { Join-Path $Out 'Windows' } else { $Out }
+foreach ($Dll in @('embree4.dll', 'tbb12.dll', 'tbbmalloc.dll')) {
+    $Path = Join-Path $From "SCViewer\Binaries\Win64\$Dll"
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing mesh builder dependency: $Path" }
+}
 Write-Output "PACKAGED $Out"
 if (-not $Release) { return }
 
@@ -44,7 +49,6 @@ if (-not $Release) { return }
 $Stage = Join-Path $Root "out\release\stage\SCViewer"
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force $Stage | Out-Null
-$From = if (Test-Path (Join-Path $Out 'Windows\SCViewer.exe')) { Join-Path $Out 'Windows' } else { $Out }
 robocopy $From $Stage /E /NFL /NDL /NJH /NJS /XD cache Saved /XF *.pdb Manifest_*.txt | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
 $Readme = Get-Content -Raw (Join-Path $Root 'viewer\release\README.txt')

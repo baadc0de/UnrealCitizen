@@ -16,9 +16,9 @@ If Windows says VCRUNTIME140.dll is missing: run
     Engine\Extras\Redist\en-us\vc_redist.x64.exe
 once, then start the viewer again.
 
-Keep this folder somewhere you can write to (not C:\Program Files): the viewer
-keeps a cache of what it read in the "cache" folder here (up to about 40 GB;
-safe to delete while the viewer is closed).
+Ships and hangars appear while their static meshes are being prepared for Nanite.
+The viewer saves the results in %LOCALAPPDATA%\SCViewer\cache for later loads.
+You can delete this cache while the viewer is closed.
 
 Needs: Windows 10/11 64-bit, a DirectX 12 graphics card with Shader Model 6.6
 (GeForce GTX 1060 / Radeon RX 5000 / Intel Arc or newer), 16 GB RAM.

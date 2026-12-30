@@ -5,4 +5,5 @@ Download `SCViewer-<version>-win64.zip` under **Assets** and run `SCViewer.exe`.
 
 ## Changes
 
-<!-- Replace this comment with the changes in this release. -->
+- The Windows viewer builds Nanite meshes for eligible ship and hangar parts in the background and caches them for later loads.
+- The cache is stored in `%LOCALAPPDATA%\SCViewer\cache`.
