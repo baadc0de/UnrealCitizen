@@ -127,6 +127,8 @@ public:
     virtual const class ISCImporting* GetImporter() const = 0;
     virtual void Forget(ASCVehicle* Owner) = 0;
     virtual void Tick(UWorld* World) = 0;
+    /** A fine build or a cache write is under way: each Tick takes it one step on. */
+    virtual bool IsWorking() const = 0;
     virtual void FlushForCapture(UWorld* World) = 0;
     virtual void FinishWrites(UWorld* World) = 0;
     virtual void PublishWrites() = 0;
