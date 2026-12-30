@@ -1,0 +1,133 @@
+// SCBridge.Sky: FSCSky takes over the sun, the sky light and the air of a world or makes them; FSCOutdoors leaves nothing behind.
+#include "SCSky.h"
+#include "SCOutdoors.h"
+#include "SCViewerSettings.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Components/SkyLightComponent.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/Engine.h"
+#include "Engine/SkyLight.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+namespace
+{
+struct FTestWorld
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("SCSkyTest"));
+    FTestWorld() { GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World); }
+    ~FTestWorld()
+    {
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(false);
+    }
+    template <typename T> int32 Count() const
+    {
+        int32 N = 0;
+        for (TActorIterator<T> It(World); It; ++It) N += IsValid(*It);
+        return N;
+    }
+    /** Suns, sky lights, airs. */
+    FIntVector Skies() const { return {Count<ADirectionalLight>(), Count<ASkyLight>(), Count<ASkyAtmosphere>()}; }
+};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyInstallTest, "SCBridge.Sky.Install", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkyInstallTest::RunTest(const FString&)
+{
+    const FIntVector One(1, 1, 1), None(0, 0, 0);
+    {
+        FTestWorld Empty;
+        FSCSky Sky;
+        Sky.Install(*Empty.World);
+        TestEqual(TEXT("an empty world gets one of each"), Empty.Skies(), One);
+        const ADirectionalLight* Sun = Sky.GetSun();
+        Sky.Install(*Empty.World);
+        TestTrue(TEXT("again changes nothing"), Empty.Skies() == One && Sky.GetSun() == Sun);
+        if (!Sky.GetSun() || !Sky.GetSkyLight() || !Sky.GetAir()) return false;
+
+        FSCSkyState State;
+        State.ToSun = FVector(1, 0, 1);
+        Sky.Apply(State);
+        TestTrue(TEXT("the light comes from the sun"), Sky.GetSun()->GetActorForwardVector().Equals(-State.ToSun.GetSafeNormal(), 1e-6));
+        State.AltitudeM = 100;
+        State.Up = FVector::XAxisVector;
+        Sky.Apply(State);
+        const double RadiusCm = double(Sky.GetAir()->GetComponent()->BottomRadius) * 1e5;
+        TestTrue(TEXT("the body's centre is below, by its radius and the altitude"), Sky.GetAir()->GetActorLocation().Equals(FVector(-RadiusCm - 10000, 0, 0), 1));
+        State.bOn = false;
+        Sky.Apply(State);
+        TestFalse(TEXT("off: no sun"), Sky.GetSun()->GetLightComponent()->IsVisible());
+        Sky.Remove();
+        TestEqual(TEXT("what was made is gone"), Empty.Skies(), None);
+    }
+    {
+        FTestWorld Level;
+        ADirectionalLight* Sun = Level.World->SpawnActor<ADirectionalLight>();
+        ASkyLight* SkyLight = Level.World->SpawnActor<ASkyLight>();
+        ASkyAtmosphere* Air = Level.World->SpawnActor<ASkyAtmosphere>();
+        Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+        Sun->GetLightComponent()->SetIntensity(5000);
+        Sun->SetActorRotation(FRotator(-30, 10, 0));
+        const FRotator Before = Sun->GetActorRotation();
+        FSCSky Sky;
+        Sky.Install(*Level.World);
+        TestTrue(TEXT("a level's own are taken"), Sky.GetSun() == Sun && Sky.GetSkyLight() == SkyLight && Sky.GetAir() == Air);
+        TestEqual(TEXT("and none is added"), Level.Skies(), One);
+        TestEqual(TEXT("the level's sun keeps its strength"), Sun->GetLightComponent()->Intensity, 5000.f);
+        Sky.Apply(FSCSkyState());
+        TestFalse(TEXT("it turns"), Sun->GetActorRotation().Equals(Before, 1));
+        Sky.Remove();
+        TestEqual(TEXT("a level keeps its own"), Level.Skies(), One);
+        TestTrue(TEXT("as they were"), Sun->GetActorRotation().Equals(Before, 1e-3) && !SkyLight->GetLightComponent()->bRealTimeCapture);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyStepTest, "SCBridge.Sky.Step", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkyStepTest::RunTest(const FString&)
+{
+    const FVector From = FSCOutdoors::ToSun(30, 0);
+    TestTrue(TEXT("less than a step: the sun stays"), FSCSky::Step(From, FSCOutdoors::ToSun(30.09f, 0)) == From);
+    TestTrue(TEXT("a step: it goes there"), FSCSky::Step(From, FSCOutdoors::ToSun(30.11f, 0)) == FSCOutdoors::ToSun(30.11f, 0));
+    // Drawn a hundred times over one degree: ten places, not a hundred.
+    FVector Shown = From;
+    int32 Moves = 0;
+    for (int32 I = 1; I <= 100; ++I)
+    {
+        const FVector Next = FSCSky::Step(Shown, FSCOutdoors::ToSun(30 + I * 0.01f, 0));
+        Moves += Next != Shown;
+        Shown = Next;
+    }
+    TestTrue(TEXT("one degree is ten steps"), Moves >= 9 && Moves <= 10);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCOutdoorsTest, "SCBridge.Sky.Outdoors", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCOutdoorsTest::RunTest(const FString&)
+{
+    FTestWorld Test;
+    const int32 Before = Test.Count<AActor>();
+    {
+        FSCOutdoors Place;
+        Place.Enter(*Test.World, -5);
+        TestEqual(TEXT("one of each"), Test.Skies(), FIntVector(1, 1, 1));
+        TestNotNull(TEXT("ground"), Place.GetGround());
+        FHitResult Hit;
+        TestTrue(TEXT("the ground carries"), Test.World->LineTraceSingleByChannel(Hit, FVector(5000, 700, 300), FVector(5000, 700, -300), ECC_Pawn));
+        TestEqual(TEXT("at the floor's height"), Hit.ImpactPoint.Z, -5.0, 0.01);
+    }
+    TestEqual(TEXT("leaving takes all of it along"), Test.Count<AActor>(), Before);
+
+    const FString Saved = FSCOutdoors::Id;
+    TestEqual(TEXT("saved and not listed: the default place"), FSCOutdoors::Restorable(Saved, false), FString(USCViewerSettings::DefaultEnvironment));
+    TestEqual(TEXT("saved and listed: itself"), FSCOutdoors::Restorable(Saved, true), Saved);
+    TestEqual(TEXT("another place is not touched"), FSCOutdoors::Restorable(TEXT("none"), false), FString(TEXT("none")));
+    return true;
+}
+
+#endif

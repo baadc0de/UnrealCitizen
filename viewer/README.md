@@ -437,6 +437,14 @@ opens by itself at start when the command line asks for no scene. The command li
 `-SCEnvironment=<container path> -SCLoad=<entity> -SCSkin=<index|default|name part>`. The viewer always imports from
 the archive through the local cache; it does not cook or stream cooked levels.
 
+**Outdoors** is a place of ours: plain ground to the horizon under a sun that you move (`SCSky.h`, `SCOutdoors.h`). It waits
+for its clouds (`docs/07-sky-and-weather.md` section 12), so the menu lists it only with `-SCOutdoors`;
+`FSCOutdoors::bReleased` is the one switch for all. `-SCEnvironment=outdoors`, `sc.Environment outdoors` and RPC
+`/environment @{ folder = 'outdoors' }` go there always. The menu's Sun panel shows there: the height from noon (55°) to sunset
+(0°) and the heading, clockwise from the ship's nose; both are saved. RPC
+`/sky @{ sun_height = 15; sun_heading = 40 }` sets the same two and answers with them; `save = $false` turns the sun without
+writing the settings. The sun moves in steps of 0.1°, so that shadows are not drawn again in every frame.
+
 ### Animation
 
 With a vehicle loaded, open **F1 → Animation**. The panel leaves the viewport open for orbit, pan and zoom.

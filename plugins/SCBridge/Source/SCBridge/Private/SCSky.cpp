@@ -1,0 +1,153 @@
+// FSCSky: takes over or makes the sun, the sky light and the air of a world, and sets them.
+#include "SCSky.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Components/SkyLightComponent.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/SkyLight.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogSCSky, Log, All);
+
+namespace
+{
+/** The world's actor of a kind, one that is drawn before a hidden one. */
+template <typename T, typename C> T* Find(UWorld& World, C Component)
+{
+    T* Hidden = nullptr;
+    for (TActorIterator<T> It(&World); It; ++It)
+    {
+        if (!IsValid(*It)) continue;
+        if (!It->IsHidden() && Component(*It)->GetVisibleFlag()) return *It;
+        if (!Hidden) Hidden = *It;
+    }
+    return Hidden;
+}
+void Show(AActor* Actor, USceneComponent* Component, bool bShow)
+{
+    if (Actor->IsHidden() == bShow) Actor->SetActorHiddenInGame(!bShow);
+    Component->SetVisibility(bShow);
+}
+}
+
+void FSCSky::Install(UWorld& World)
+{
+    if (Installed.Get() == &World && Sun.IsValid() && SkyLight.IsValid() && Air.IsValid()) return;
+    Remove();
+    Installed = &World;
+    // What is put back for an actor of the level: whether it was drawn and where it stood.
+    auto Keep = [this](AActor* Actor, USceneComponent* Component) {
+        PutBack.Add([A = MakeWeakObjectPtr(Actor), C = MakeWeakObjectPtr(Component), bHidden = Actor->IsHidden(), bVisible = Component->GetVisibleFlag(),
+                     At = Actor->GetActorTransform()] {
+            if (!A.IsValid() || !C.IsValid()) return;
+            A->SetActorTransform(At);
+            A->SetActorHiddenInGame(bHidden);
+            C->SetVisibility(bVisible);
+        });
+    };
+    auto Spawn = [this, &World]<typename T>(TWeakObjectPtr<T>& Out) {
+        FActorSpawnParameters Params;
+        Params.ObjectFlags |= RF_Transient;
+        Params.OverrideLevel = World.PersistentLevel;
+        Out = World.SpawnActor<T>(Params);
+        if (Out.IsValid()) Made.Add(Out.Get());
+    };
+
+    Sun = Find<ADirectionalLight>(World, [](ADirectionalLight* A) { return A->GetLightComponent(); });
+    if (Sun.IsValid()) Keep(Sun.Get(), Sun->GetLightComponent());
+    else
+    {
+        Spawn(Sun);
+        if (Sun.IsValid())
+        {
+            Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+            Sun->GetLightComponent()->SetIntensity(SunLux);
+            Sun->GetLightComponent()->SetCastShadows(true);
+            CastChecked<UDirectionalLightComponent>(Sun->GetLightComponent())->SetAtmosphereSunLight(true);
+        }
+    }
+
+    SkyLight = Find<ASkyLight>(World, [](ASkyLight* A) { return A->GetLightComponent(); });
+    if (SkyLight.IsValid()) Keep(SkyLight.Get(), SkyLight->GetLightComponent());
+    else
+    {
+        Spawn(SkyLight);
+        if (SkyLight.IsValid()) SkyLight->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+    }
+    if (SkyLight.IsValid() && !SkyLight->GetLightComponent()->bRealTimeCapture)
+    {
+        // The engine captures sky and air again when they change, over a dozen frames. The strength it had was for another picture.
+        USkyLightComponent* C = SkyLight->GetLightComponent();
+        PutBack.Add([C = MakeWeakObjectPtr(C), Intensity = C->Intensity] {
+            if (!C.IsValid()) return;
+            C->SetIntensity(Intensity);
+            C->SetRealTimeCapture(false);
+        });
+        C->SetIntensity(1);
+        C->SetRealTimeCapture(true);
+    }
+
+    Air = Find<ASkyAtmosphere>(World, [](ASkyAtmosphere* A) { return A->GetComponent(); });
+    if (Air.IsValid())
+    {
+        Keep(Air.Get(), Air->GetComponent());
+        PutBack.Add([C = MakeWeakObjectPtr(Air->GetComponent()), Mode = Air->GetComponent()->TransformMode] {
+            if (!C.IsValid()) return;
+            C->TransformMode = Mode;
+            C->MarkRenderStateDirty();
+        });
+    }
+    else Spawn(Air);
+    if (Air.IsValid())
+    {
+        Air->GetComponent()->TransformMode = ESkyAtmosphereTransformMode::PlanetCenterAtComponentTransform;
+        Air->GetComponent()->MarkRenderStateDirty();
+    }
+    UE_LOGF(LogSCSky, Display, "SKY installed world=%ls made=%d", *World.GetName(), Made.Num());
+}
+
+FVector FSCSky::Step(const FVector& Shown, const FVector& Wanted)
+{
+    const double Apart = FMath::RadiansToDegrees(FMath::Atan2(FVector::CrossProduct(Shown, Wanted).Length(), FVector::DotProduct(Shown, Wanted)));
+    return Apart < StepDegrees - 1e-6 ? Shown : Wanted;
+}
+
+void FSCSky::Apply(const FSCSkyState& State)
+{
+    if (ADirectionalLight* A = Sun.Get())
+    {
+        Show(A, A->GetLightComponent(), State.bOn);
+        const FVector Wanted = State.ToSun.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+        const FVector Next = ToSun.IsSet() ? Step(*ToSun, Wanted) : Wanted;
+        if (!ToSun.IsSet() || Next != *ToSun) A->SetActorRotation((-Next).Rotation());
+        ToSun = Next;
+    }
+    if (ASkyLight* A = SkyLight.Get()) Show(A, A->GetLightComponent(), State.bOn);
+    if (ASkyAtmosphere* A = Air.Get())
+    {
+        Show(A, A->GetComponent(), State.bOn);
+        const double RadiusCm = double(A->GetComponent()->BottomRadius) * 1e5 + State.AltitudeM * 100;
+        const FVector Centre = State.Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector) * -RadiusCm;
+        if (!A->GetActorLocation().Equals(Centre, 0.01)) A->SetActorLocation(Centre);
+    }
+}
+
+void FSCSky::Remove()
+{
+    const UWorld* World = Installed.Get();
+    // A world that is going takes its actors along.
+    if (World && !World->bIsTearingDown)
+    {
+        for (const TWeakObjectPtr<AActor>& A : Made)
+            if (A.IsValid()) A->Destroy();
+        for (int32 I = PutBack.Num() - 1; I >= 0; --I) PutBack[I]();
+    }
+    Made.Reset();
+    PutBack.Reset();
+    ToSun.Reset();
+    Installed.Reset();
+    Sun.Reset();
+    SkyLight.Reset();
+    Air.Reset();
+}

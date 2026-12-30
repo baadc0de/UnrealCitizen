@@ -1,0 +1,59 @@
+// The sun, the sky light and the air of a world (docs/07-sky-and-weather.md section 9). Knows neither the archive nor the rules:
+// who installs it says where the sun stands.
+#pragma once
+#include "CoreMinimal.h"
+#include "UObject/WeakObjectPtrTemplates.h"
+
+class AActor;
+class ADirectionalLight;
+class ASkyAtmosphere;
+class ASkyLight;
+class UWorld;
+
+struct SCBRIDGE_API FSCSkyState
+{
+    /** Sun, sky light and air; off: none of the three is there. */
+    bool bOn = true;
+    /** From the world's origin to the sun. */
+    FVector ToSun = FVector::UpVector;
+    /** Away from the centre of the body, at the world's origin. */
+    FVector Up = FVector::UpVector;
+    /** The world's origin above the ground of the body, metres. */
+    double AltitudeM = 0;
+};
+
+/** One sun, one sky light and one air: those that the world has (a prepared level's), or new ones. */
+class SCBRIDGE_API FSCSky
+{
+public:
+    /** The sun turns in steps, so that the shadow maps keep what they have drawn between two of them (measured, docs/07 section 10). */
+    static constexpr double StepDegrees = 0.1;
+    /** The sun of the prepared levels: lux above the air on a clear day. */
+    static constexpr float SunLux = 100000.f;
+
+    FSCSky() = default;
+    ~FSCSky() { Remove(); }
+    FSCSky(const FSCSky&) = delete;
+    FSCSky& operator=(const FSCSky&) = delete;
+
+    /** Takes over what the world has and makes what it lacks; again for the same world: nothing. */
+    void Install(UWorld& World);
+    void Apply(const FSCSkyState& State);
+    /** Destroys what Install made and puts back what it changed. */
+    void Remove();
+
+    ADirectionalLight* GetSun() const { return Sun.Get(); }
+    ASkyLight* GetSkyLight() const { return SkyLight.Get(); }
+    ASkyAtmosphere* GetAir() const { return Air.Get(); }
+    /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
+    static FVector Step(const FVector& Shown, const FVector& Wanted);
+
+private:
+    TWeakObjectPtr<UWorld> Installed;
+    TWeakObjectPtr<ADirectionalLight> Sun;
+    TWeakObjectPtr<ASkyLight> SkyLight;
+    TWeakObjectPtr<ASkyAtmosphere> Air;
+    TArray<TWeakObjectPtr<AActor>> Made;
+    TArray<TFunction<void()>> PutBack;
+    TOptional<FVector> ToSun;
+};
