@@ -4,6 +4,7 @@
 #include "SCGlbReader.h"
 #include "SCImportMaterials.h"
 #include "SCLeafOutline.h"
+#include "SCLeafWind.h"
 #include "SCTreeBoneGeometry.h"
 #include "SCTreeSkeleton.h"
 #include "HAL/IConsoleManager.h"
@@ -112,7 +113,8 @@ FLeafMask ReadLeafMask(const FSCSubmaterial& Material)
 }
 
 void CutLeaves(const FSCPackageSource& Source, TConstArrayView<const FSCMaterialSet*> Sidecars,
-    const TSet<int32>& MaskedSlots, FSCDerivedMesh& Out, SCLeafOutline::FCache* LeafCache)
+    const TSet<int32>& MaskedSlots, FSCDerivedMesh& Out, SCLeafOutline::FCache* LeafCache,
+    TConstArrayView<FIntPoint> LeafWindTags, const SCTreeSkeleton::FTree* Tree)
 {
     struct FDecodedMask { FSCCoverage Fine, Coarse; FString Hash, Error; bool bReady = false; };
     TMap<FString, FDecodedMask> Decoded;
@@ -152,13 +154,25 @@ void CutLeaves(const FSCPackageSource& Source, TConstArrayView<const FSCMaterial
             }
             Key += FString::Printf(TEXT("|slot=%d:%d:%s"), Slot, Mask->Limit, *Image->Hash);
             if (!Image->bReady) Problem = Image->Error;
-            else if (SCLeafOutline::Cut(Out.Description, Slot, Image->Fine, Mask->Limit, Error,
-                         &Image->Coarse, Out.TriangleNodes, LeafCache, Image->Hash) == INDEX_NONE)
-                Problem = TEXT("could not trace and triangulate the UV domain");
             else
             {
-                Out.CutLeafSlots.Add(Slot);
-                continue;
+                int32 Cut;
+                if (!Tree || LeafWindTags.IsEmpty())
+                    Cut = SCLeafOutline::Cut(Out.Description, Slot, Image->Fine, Mask->Limit, Error,
+                        &Image->Coarse, Out.TriangleNodes, LeafCache, Image->Hash);
+                else
+                {
+                    const SCLeafWind::FAtlas Atlas = SCLeafWind::Split(Image->Fine, Mask->Limit);
+                    Cut = SCLeafOutline::Cut(Out.Description, Slot, Atlas.Separated, Mask->Limit, .5f,
+                        nullptr, Out.TriangleNodes, nullptr, {});
+                    if (Cut != INDEX_NONE) SCLeafWind::Apply(Out.Description, Group, Atlas, Out.TriangleNodes, LeafWindTags, *Tree);
+                }
+                if (Cut != INDEX_NONE)
+                {
+                    Out.CutLeafSlots.Add(Slot);
+                    continue;
+                }
+                Problem = TEXT("could not trace and triangulate the UV domain");
             }
         }
         Out.Warnings.Add(FString::Printf(TEXT("Leaf slot %d keeps its alpha test (%s)"), Slot, *Problem));
@@ -183,7 +197,7 @@ int32 FSCMeshImporter::LeafOutlineVersion()
 
 bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error,
     TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache, double* ReadSeconds,
-    SCTreeSkeleton::FTree* Tree, int32 TreeBudget, int32 SprayBudget)
+    SCTreeSkeleton::FTree* Tree, int32 TreeBudget, int32 SprayBudget, bool bLeafWindProof)
 {
     Out = FSCDerivedMesh();
     TArray<uint8> Bytes;
@@ -701,7 +715,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         if (Tree)
             for (auto& Pair : Out.TriangleNodes)
                 Pair.Value = Tags.Add({Pair.Value, Tree->RenderParts.FindRef(Pair.Key)});
-        CutLeaves(Source, Sidecars, MaskedSlots, Out, LeafCache);
+        CutLeaves(Source, Sidecars, MaskedSlots, Out, LeafCache, Tags, bLeafWindProof ? Tree : nullptr);
         if (Tree)
         {
             Tree->RenderParts.Reset();

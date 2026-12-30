@@ -23,7 +23,7 @@ static FName IndexedName(const TCHAR* Prefix, int32 Index)
 }
 
 USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree,
-                        const UStaticMeshComponent& Static, FString& Error)
+                        const UStaticMeshComponent& Static, FString& Error, bool bRigidLeaves)
 {
     auto* Skeleton = NewObject<USkeleton>(&Package, FName(*(Name + TEXT("_Skeleton"))), RF_Public | RF_Standalone);
     auto* Mesh = NewObject<USkeletalMesh>(&Package, FName(*Name), RF_Public | RF_Standalone);
@@ -123,14 +123,19 @@ USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, 
     Mesh->SetNegativeBoundsExtension(FVector(BoundAllowance));
     FMeshNaniteSettings Nanite = Static.GetStaticMesh()->GetNaniteSettings();
     Nanite.bEnabled = true;
-    if (Derived.bVoxelizePlant) Nanite.ShapePreservation = ENaniteShapePreservation::Voxelize;
+    if (bRigidLeaves)
+    {
+        Nanite.ShapePreservation = ENaniteShapePreservation::PreserveArea;
+        Nanite.bExplicitTangents = true;
+    }
+    else if (Derived.bVoxelizePlant) Nanite.ShapePreservation = ENaniteShapePreservation::Voxelize;
     Mesh->SetNaniteSettings(Nanite);
     Mesh->CreateMeshDescription(0, MoveTemp(Description));
     Mesh->CommitMeshDescription(0);
     Mesh->Build();
     FSkinnedAssetCompilingManager::Get().FinishCompilation(TArray<USkinnedAsset*>{Mesh});
     const auto* Render = Mesh->GetResourceForRendering();
-    if (!Render || !Render->HasValidNaniteData() || (Derived.bVoxelizePlant && !Render->NaniteResourcesPtr->VoxelMaterialsMask))
+    if (!Render || !Render->HasValidNaniteData() || (Derived.bVoxelizePlant && !bRigidLeaves && !Render->NaniteResourcesPtr->VoxelMaterialsMask))
     {
         Error = TEXT("skeletal mesh build produced no Nanite voxels");
         return nullptr;

@@ -46,9 +46,11 @@ struct FProof
     TWeakObjectPtr<UInstancedStaticMeshComponent> Still;
     TWeakObjectPtr<UInstancedSkinnedMeshComponent> Moving;
     TWeakObjectPtr<UInstancedSkinnedMeshComponent> Near;
+    TWeakObjectPtr<UInstancedSkinnedMeshComponent> Leaf;
     TWeakObjectPtr<UAnimSequenceTransformProviderDataInstance> WindClips;
     int32 Track = INDEX_NONE;
     int32 SlidingTrack = INDEX_NONE;
+    int32 BeforeRollTrack = INDEX_NONE;
     float PeakTime = 0.f;
     FVector Direction = FVector::ForwardVector;
     FString Folder;
@@ -71,12 +73,17 @@ bool Wind(UWorld& World, float Speed)
         Playback.SequenceIndex = Speed == 6.f ? 1 : Speed == 10.f ? 2 : 0;
         Playback.LoopMode = EAnimSequenceTrackLoopMode::Loop;
         if (!Clips->SetAutoPlayData(Proof.Track, 0, Playback)) return false;
+        if (Proof.BeforeRollTrack != INDEX_NONE)
+        {
+            if (Playback.SequenceIndex) Playback.SequenceIndex += 3;
+            if (!Clips->SetAutoPlayData(Proof.BeforeRollTrack, 0, Playback)) return false;
+        }
     }
     UE_LOGF(LogTemp, Display, "TREEWIND speed=%.1f x=%.5f y=%.5f z=%.5f", Speed, Proof.Direction.X, Proof.Direction.Y, Proof.Direction.Z);
     return true;
 }
 
-bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FString& Error)
+bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FString& Error, bool bLeafProof)
 {
     if (IFileManager::Get().FileExists(*(Folder / TEXT("Tree.uasset"))))
     {
@@ -126,7 +133,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     }
 
     SCTreeWindFit::FFit Fit;
-    if (!SCTreeWindFit::Measure(Derived, Tree, **Original, Proof.Direction, Fit))
+    if (!SCTreeWindFit::Measure(Derived, Tree, **Original, Proof.Direction, Fit, bLeafProof))
     {
         Error = TEXT("could not fit the skeletal motion to the measured material wind");
         return false;
@@ -149,6 +156,25 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
         Error = TEXT("the near proof requires a triangle-only Nanite mesh");
         return false;
     }
+    USkeletalMesh* LeafMesh = nullptr;
+    UMaterialInterface* LeafMaster = nullptr;
+    if (bLeafProof)
+    {
+        FSCDerivedMesh LeafGeometry;
+        SCTreeSkeleton::FTree LeafTree;
+        if (!FSCMeshImporter::Derive(Source, Placement.MeshAsset, LeafGeometry, Error, Sets, nullptr, nullptr, &LeafTree, 64, 160, true))
+            return false;
+        LeafMesh = SCTreeWindFit::BuildMesh(*Asset, TEXT("TreeLeafRotation"), LeafGeometry, LeafTree, **Original, Error, true);
+        if (!LeafMesh) return false;
+        LeafMaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Vegetation_LeafProof.M_SC_Vegetation_LeafProof"));
+        if (!LeafMaster)
+        {
+            Error = TEXT("generate the leaf proof material before loading the witness");
+            return false;
+        }
+        for (const int32 Slot : LeafGeometry.CutLeafSlots)
+            LeafMesh->GetMaterials()[Slot].MaterialInterface = LeafMaster;
+    }
     FSavePackageArgs Save;
     Save.TopLevelFlags = RF_Public | RF_Standalone;
     if (!UPackage::SavePackage(Asset, Skinned, *(Folder / TEXT("Tree.uasset")), Save))
@@ -161,6 +187,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     auto* Still = NewObject<UInstancedStaticMeshComponent>(Actor);
     auto* Moving = NewObject<UInstancedSkinnedMeshComponent>(Actor);
     auto* Near = NewObject<UInstancedSkinnedMeshComponent>(Actor);
+    auto* Leaf = bLeafProof ? NewObject<UInstancedSkinnedMeshComponent>(Actor) : nullptr;
     Actor->SetRootComponent(Still);
     Moving->SetupAttachment(Still);
     Near->SetupAttachment(Still);
@@ -170,8 +197,14 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     Still->SetStaticMesh((*Original)->GetStaticMesh());
     Moving->SetSkinnedAssetAndUpdate(Skinned);
     Near->SetSkinnedAssetAndUpdate(Triangles);
+    if (Leaf)
+    {
+        Leaf->SetupAttachment(Still);
+        Actor->AddInstanceComponent(Leaf);
+        Leaf->SetSkinnedAssetAndUpdate(LeafMesh);
+    }
     auto* Builder = UAnimSequenceTransformProviderBuilder::MakeBuilder(Skinned);
-    for (int32 ClipIndex = 0; ClipIndex < UE_ARRAY_COUNT(Fit.Tracks) + 1; ++ClipIndex)
+    for (int32 ClipIndex = 0; ClipIndex < UE_ARRAY_COUNT(Fit.Tracks) + 1 + (bLeafProof ? UE_ARRAY_COUNT(Fit.BeforeRoll) : 0); ++ClipIndex)
     {
         FAnimSequenceTransformProviderSequence Clip;
         Clip.Sequence = SCTreeWindFit::Sequence(*Skinned, *Moving, Fit, ClipIndex - 1);
@@ -187,10 +220,12 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     }
     Proof.Track = WindClips->AllocateTrack();
     Proof.SlidingTrack = WindClips->AllocateTrack();
+    Proof.BeforeRollTrack = bLeafProof ? WindClips->AllocateTrack() : INDEX_NONE;
     Proof.PeakTime = float(Fit.PeakFrame) / SCTreeWindFit::FrameRate;
     Proof.WindClips = WindClips;
     Moving->SetTransformProvider(WindClips);
     Near->SetTransformProvider(WindClips);
+    if (Leaf) Leaf->SetTransformProvider(WindClips);
     if (!Wind(World, 0.f))
     {
         Error = TEXT("could not start the shared wind track");
@@ -216,19 +251,39 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
             Flutter->SetScalarParameterValue(TEXT("Wind_AssetFlexibiliy"), 0.f);
         }
         else Near->SetMaterial(Slot, Material);
+        if (Leaf)
+        {
+            if (LeafMesh->GetMaterials()[Slot].MaterialInterface == LeafMaster)
+            {
+                auto* Instance = Leaf->CreateDynamicMaterialInstance(Slot, LeafMaster);
+                if (auto* SourceMaterial = Cast<UMaterialInstance>(Material))
+                    Instance->CopyInterpParameters(SourceMaterial);
+            }
+            else Leaf->SetMaterial(Slot, Material);
+        }
     }
     Still->AddInstance(FTransform(Proof.Direction * -700.));
     Moving->AddInstance(FTransform(Proof.Direction * 700.), Proof.Track);
-    Near->AddInstance(FTransform(Proof.Direction * 700.), Proof.Track);
+    Near->AddInstance(bLeafProof ? FTransform::Identity : FTransform(Proof.Direction * 700.),
+        bLeafProof ? Proof.BeforeRollTrack : Proof.Track);
     Still->RegisterComponent();
     Moving->RegisterComponent();
     Near->RegisterComponent();
+    if (Leaf)
+    {
+        Leaf->SetEvaluateWorldPositionOffset(true);
+        Leaf->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Leaf->SetVisibility(false);
+        Leaf->AddInstance(FTransform::Identity, Proof.Track);
+        Leaf->RegisterComponent();
+    }
     // Keep the material instances' imported textures alive, and hide the source placement.
     for (auto* C : Components) C->SetVisibility(false);
     Proof.Actor = Actor;
     Proof.Still = Still;
     Proof.Moving = Moving;
     Proof.Near = Near;
+    Proof.Leaf = Leaf;
     Proof.Folder = Folder;
     UE_LOGF(LogTemp, Display, "TREEPROOF ready bones=%d triangles=%d voxel_mask=%llu", Tree.Bones.Num(), Derived.Description.Triangles().Num(),
         Skinned->GetResourceForRendering()->NaniteResourcesPtr->VoxelMaterialsMask);
@@ -239,13 +294,14 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
 
 void Start(const TArray<FString>& Args, UWorld* World)
 {
-    if (!World || Args.Num() != 2 || Proof.Actor.IsValid()) return;
+    if (!World || Args.Num() < 2 || Args.Num() > 3 || Proof.Actor.IsValid()) return;
     const TWeakObjectPtr<UWorld> Weak(World);
     const FString Root = FPaths::ConvertRelativePathToFull(Args[0]);
     const FString Folder = FPaths::ConvertRelativePathToFull(Args[1]);
-    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Root, Folder](float) {
+    const bool bLeafProof = Args.Num() == 3 && Args[2] == TEXT("leaves");
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Root, Folder, bLeafProof](float) {
         FString Error;
-        if (Weak.IsValid() && !Load(*Weak.Get(), Root, Folder, Error)) UE_LOGF(LogTemp, Error, "TREEPROOF failed %ls", *Error);
+        if (Weak.IsValid() && !Load(*Weak.Get(), Root, Folder, Error, bLeafProof)) UE_LOGF(LogTemp, Error, "TREEPROOF failed %ls", *Error);
         return false;
     }));
 }
@@ -274,6 +330,7 @@ void Pose(const TArray<FString>& Args, UWorld*)
         || Frame < 0 || (Clip != 1 && Clip != 2)) return;
     const float Seconds = float(Frame) / SCTreeWindFit::FrameRate;
     SetPose(Proof.Track, Clip, Seconds);
+    if (Proof.BeforeRollTrack != INDEX_NONE) SetPose(Proof.BeforeRollTrack, Clip + 3, Seconds);
     if (Proof.Still.IsValid() && !Proof.Still->IsVisible() && Proof.Moving.IsValid() && Proof.Moving->IsVisible())
         SetPose(Proof.SlidingTrack, 3, Seconds);
 }
@@ -285,6 +342,16 @@ void Near(const TArray<FString>& Args, UWorld*)
     Proof.Still->SetVisibility(!bClose);
     Proof.Moving->SetVisibility(!bClose);
     Proof.Near->SetVisibility(bClose);
+    if (Proof.Leaf.IsValid()) Proof.Leaf->SetVisibility(false);
+}
+
+void Leaves(const TArray<FString>& Args, UWorld*)
+{
+    if (!Proof.Leaf.IsValid() || !Proof.Near.IsValid() || Args.Num() != 1) return;
+    Proof.Still->SetVisibility(false);
+    Proof.Moving->SetVisibility(false);
+    Proof.Near->SetVisibility(Args[0] == TEXT("old"));
+    Proof.Leaf->SetVisibility(Args[0] == TEXT("new"));
 }
 
 void Compare(const TArray<FString>& Args, UWorld*)
@@ -397,6 +464,7 @@ FAutoConsoleCommandWithWorldAndArgs PeakCommand(TEXT("sc.TreeProof.Peak"), TEXT(
 FAutoConsoleCommandWithWorldAndArgs PoseCommand(TEXT("sc.TreeProof.Pose"), TEXT("Set the wind clip and authored frame."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Pose));
 FAutoConsoleCommandWithWorldAndArgs CompareCommand(TEXT("sc.TreeProof.Compare"), TEXT("Show a still or sliding tree on the left."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Compare));
 FAutoConsoleCommandWithWorldAndArgs NearCommand(TEXT("sc.TreeProof.Near"), TEXT("Show the triangle-only tree with material flutter."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Near));
+FAutoConsoleCommandWithWorldAndArgs LeavesCommand(TEXT("sc.TreeProof.Leaves"), TEXT("Show the old or rigid leaf movement."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Leaves));
 FAutoConsoleCommandWithWorldAndArgs MeadowCommand(TEXT("sc.TreeProof.Meadow"), TEXT("Replace the small preview stage with a meadow."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Meadow));
 FAutoConsoleCommandWithWorldAndArgs LensCommand(TEXT("sc.TreeProof.Lens"), TEXT("Set the tree proof's field of view in degrees."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Lens));
 FAutoConsoleCommandWithWorldAndArgs FramesCommand(TEXT("sc.TreeProof.Frames"), TEXT("Capture eight frames at half-second intervals."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Frames));
