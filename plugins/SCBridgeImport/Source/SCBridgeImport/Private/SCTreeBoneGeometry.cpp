@@ -44,7 +44,8 @@ void Bisect(const FPolygon& Input, FVector3d Origin, FVector3d Axis, FPolygon& N
 }
 }
 
-bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSlots, SCTreeSkeleton::FTree& Tree, FString& Error)
+bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSlots, SCTreeSkeleton::FTree& Tree,
+    int32 Budget, int32 SprayBudget, FString& Error)
 {
     using namespace SCTreeSkeleton;
     auto& D = Mesh.Description;
@@ -72,7 +73,7 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
         Triangles.Add(Face);
         Faces.Add(Id);
     }
-    if (!Build(Corners, Triangles, 32, Tree))
+    if (!Build(Corners, Triangles, Budget, Tree, SprayBudget))
     {
         Error = TEXT("could not derive a tree skeleton from the plant geometry");
         return false;
@@ -171,21 +172,107 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
     return true;
 }
 
-void SCTreeBoneGeometry::ReadWeights(FSCDerivedMesh& Mesh)
+void SCTreeBoneGeometry::ReadWeights(FSCDerivedMesh& Mesh, SCTreeSkeleton::FTree& Tree, bool bSeparateSprays)
 {
-    FStaticMeshAttributes Attr(Mesh.Description);
+    auto& D = Mesh.Description;
+    FStaticMeshAttributes Attr(D);
     auto UVs = Attr.GetVertexInstanceUVs();
-    for (const FVertexID V : Mesh.Description.Vertices().GetElementIDs())
-    {
-        const auto Instances = Mesh.Description.GetVertexVertexInstanceIDs(V);
-        if (Instances.IsEmpty()) continue;
+    auto Decode = [&](FVertexInstanceID Corner) {
         FSCVertexWeights W;
         for (int32 I = 0; I < 4; ++I)
         {
-            W.Joints[I] = FMath::RoundToInt(UVs.Get(Instances[0], 4 + I / 2)[I % 2]);
-            W.Weights[I] = FMath::Clamp(UVs.Get(Instances[0], 6 + I / 2)[I % 2], 0.f, 1.f);
+            W.Joints[I] = FMath::RoundToInt(UVs.Get(Corner, 4 + I / 2)[I % 2]);
+            W.Weights[I] = FMath::Clamp(UVs.Get(Corner, 6 + I / 2)[I % 2], 0.f, 1.f);
+            if (FMath::IsNearlyEqual(W.Weights[I], 1.f, UE_KINDA_SMALL_NUMBER)) W.Weights[I] = 1.f;
+            if (FMath::IsNearlyZero(W.Weights[I], UE_KINDA_SMALL_NUMBER)) W.Weights[I] = 0.f;
         }
-        Mesh.SkinWeights.Add(V, W);
+        return W;
+    };
+    for (const FVertexID V : D.Vertices().GetElementIDs())
+    {
+        const auto Instances = D.GetVertexVertexInstanceIDs(V);
+        if (!Instances.IsEmpty()) Mesh.SkinWeights.Add(V, Decode(Instances[0]));
+    }
+    if (bSeparateSprays)
+    {
+        auto SameWeights = [](const FSCVertexWeights& A, const FSCVertexWeights& B) {
+            for (int32 I = 0; I < 4; ++I)
+                if (!FMath::IsNearlyEqual(A.Weights[I], B.Weights[I]) || (A.Weights[I] > 0.f && A.Joints[I] != B.Joints[I]))
+                    return false;
+            return true;
+        };
+        auto Positions = Attr.GetVertexPositions();
+        auto Normals = Attr.GetVertexInstanceNormals();
+        auto Tangents = Attr.GetVertexInstanceTangents();
+        auto Signs = Attr.GetVertexInstanceBinormalSigns();
+        auto Colors = Attr.GetVertexInstanceColors();
+        TArray<FTriangleID> Faces;
+        Faces.Reserve(D.Triangles().Num());
+        for (FTriangleID Face : D.Triangles().GetElementIDs()) Faces.Add(Face);
+        TMap<FVertexID, TArray<FVertexID, TInlineAllocator<2>>> Splits;
+        int32 Replaced = 0;
+        for (FTriangleID Face : Faces)
+        {
+            const int32 PartIndex = Tree.RenderParts.FindChecked(Face);
+            const auto& Part = Tree.Parts[PartIndex];
+            const auto Original = D.GetTriangleVertexInstances(Face);
+            FVertexInstanceID Corners[3] = {Original[0], Original[1], Original[2]};
+            bool bSplit = false;
+            for (FVertexInstanceID& Corner : Corners)
+            {
+                const FVertexID V = D.GetVertexInstanceVertex(Corner);
+                FSCVertexWeights Desired = Part.bCard ? FSCVertexWeights() : Decode(Corner);
+                if (Part.bCard)
+                {
+                    Desired.Joints[0] = Part.Fork.Joints[0];
+                }
+                if (SameWeights(Mesh.SkinWeights.FindChecked(V), Desired)) continue;
+                auto& Variants = Splits.FindOrAdd(V);
+                const FVertexID* Existing = Variants.FindByPredicate([&](FVertexID Other) {
+                    return SameWeights(Mesh.SkinWeights.FindChecked(Other), Desired);
+                });
+                FVertexID Replacement;
+                if (Existing) Replacement = *Existing;
+                else
+                {
+                    const FVector3f Position = Positions[V];
+                    Replacement = D.CreateVertex();
+                    Positions[Replacement] = Position;
+                    Mesh.SkinWeights.Add(Replacement, Desired);
+                    Variants.Add(Replacement);
+                }
+                const FVertexInstanceID Copy = D.CreateVertexInstance(Replacement);
+                Normals[Copy] = Normals[Corner];
+                Tangents[Copy] = Tangents[Corner];
+                Signs[Copy] = Signs[Corner];
+                Colors[Copy] = Colors[Corner];
+                for (int32 U = 0; U < UVs.GetNumChannels(); ++U) UVs.Set(Copy, U, UVs.Get(Corner, U));
+                Corner = Copy;
+                bSplit = true;
+            }
+            if (!bSplit) continue;
+            const int32 Node = Mesh.TriangleNodes.FindRef(Face);
+            const FTriangleID New = D.CreateTriangle(D.GetTrianglePolygonGroup(Face), Corners);
+            Tree.RenderParts.Add(New, PartIndex);
+            Mesh.TriangleNodes.Add(New, Node);
+            Tree.RenderParts.Remove(Face);
+            Mesh.TriangleNodes.Remove(Face);
+            TArray<FEdgeID> Edges;
+            TArray<FVertexInstanceID> Instances;
+            TArray<FVertexID> Vertices;
+            D.DeleteTriangle(Face, &Edges, &Instances);
+            for (const auto V : Instances) D.DeleteVertexInstance(V, &Vertices);
+            for (const auto Edge : Edges) D.DeleteEdge(Edge, &Vertices);
+            for (const auto V : Vertices)
+            {
+                if (!D.IsVertexValid(V)) continue;
+                D.DeleteVertex(V);
+                Mesh.SkinWeights.Remove(V);
+                Splits.Remove(V);
+            }
+            ++Replaced;
+        }
+        UE_LOGF(LogTemp, Display, "TREEFLUTTER split skin at %d triangle seams", Replaced);
     }
     UVs.SetNumChannels(4);
 }

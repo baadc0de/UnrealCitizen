@@ -88,7 +88,7 @@ FWeights FTree::Weigh(int32 Index, const FVector3d& Point) const
     return Span;
 }
 
-bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangles, int32 Budget, FTree& Out)
+bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangles, int32 Budget, FTree& Out, int32 SprayBudget)
 {
     using namespace UE::Geometry;
     Out = {};
@@ -230,6 +230,7 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
             Mean += Corners[C].Position;
         }
         Mean /= Piece.Corners.Num();
+        Part.Centre = Mean;
         const auto Eligible = [&](int32 T) { return Attached[Out.TriangleParts[T]]; };
         if (Piece.Foot == INDEX_NONE)
         {
@@ -295,6 +296,13 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
         for (int32 C : Piece.Corners)
             Piece.Length = FMath::Max(Piece.Length, FVector3d::DotProduct(Corners[C].Position - Part.Foot, Part.Axis));
         Part.Length = Piece.Length;
+        double RadiusSquared = 0.;
+        for (int32 C : Piece.Corners)
+        {
+            const FVector3d Offset = Corners[C].Position - Part.Foot;
+            RadiusSquared += FVector3d::CrossProduct(Offset, Part.Axis).SquaredLength();
+        }
+        Part.Thickness = 2. * FMath::Sqrt(RadiusSquared / Piece.Corners.Num());
         Piece.HangingArea = Piece.Area;
         Attached[P] = true;
     }
@@ -323,7 +331,7 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
         for (int32 I = 0; I < Selected; ++I) Segments[Candidates[I].Part].Add(Candidates[I].Along);
 
         Out.Bones.Reset();
-        Out.Bones.Add({Out.Parts[Trunk].Foot, Out.Parts[Trunk].Axis, INDEX_NONE, EWindGroup::Trunk});
+        Out.Bones.Add({Out.Parts[Trunk].Foot, Out.Parts[Trunk].Axis, INDEX_NONE, EWindGroup::Trunk, Trunk});
         for (int32 P : Order)
         {
             FPart& Part = Out.Parts[P];
@@ -344,13 +352,82 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
                 const FVector3d Pivot = Part.Foot + Part.Axis * Along;
                 if (FVector3d::DistSquared(Pivot, Out.Bones[Parent].Pivot) < 1.) continue;
                 const EWindGroup Group = P == Trunk ? EWindGroup::Trunk : Pieces[P].Depth > 1 ? EWindGroup::Twig : EWindGroup::Limb;
-                Parent = Out.Bones.Add({Pivot, Part.Axis, Parent, Group});
+                Parent = Out.Bones.Add({Pivot, Part.Axis, Parent, Group, P});
                 Part.Bones.Add(Parent);
             }
         }
         if (Out.Bones.Num() == Budget || Selected == Candidates.Num()) break;
         // Fill slots freed by coincident pivots. Rebind descendants to the final set of bones.
         Selected = FMath::Min(Candidates.Num(), Selected + Budget - Out.Bones.Num());
+    }
+    if (SprayBudget <= 0) return true;
+    struct FSpray
+    {
+        int32 Wood;
+        TArray<int32> Cards;
+        FBox Bounds{ForceInit};
+    };
+    TArray<FSpray> Sprays;
+    TMap<int32, int32> ByWood;
+    for (int32 P : Order)
+    {
+        if (!Out.Parts[P].bCard) continue;
+        int32 Wood = Out.Parts[P].Parent;
+        while (Wood != INDEX_NONE && (Out.Parts[Wood].bCard || (Wood != Trunk && Out.Parts[Wood].Bones.IsEmpty())))
+            Wood = Out.Parts[Wood].Parent;
+        if (Wood == INDEX_NONE) Wood = Trunk;
+        const int32 Index = ByWood.FindOrAdd(Wood, Sprays.Num());
+        if (Index == Sprays.Num()) Sprays.Add({Wood});
+        Sprays[Index].Cards.Add(P);
+        Sprays[Index].Bounds += Out.Parts[P].Centre;
+    }
+    // Keep an independent spray on each animated branch. Divide the largest remaining groups in space.
+    while (Sprays.Num() < SprayBudget)
+    {
+        int32 BestSpray = INDEX_NONE;
+        double LargestSpread = 0.;
+        for (int32 I = 0; I < Sprays.Num(); ++I)
+        {
+            const double Spread = Sprays[I].Bounds.GetSize().GetMax() * FMath::Sqrt(double(Sprays[I].Cards.Num()));
+            if (Sprays[I].Cards.Num() > 1 && Spread > LargestSpread)
+            {
+                BestSpray = I;
+                LargestSpread = Spread;
+            }
+        }
+        if (BestSpray == INDEX_NONE) break;
+        FSpray& A = Sprays[BestSpray];
+        const FVector Range = A.Bounds.GetSize();
+        const int32 Axis = Range.X >= Range.Y && Range.X >= Range.Z ? 0 : Range.Y >= Range.Z ? 1 : 2;
+        A.Cards.StableSort([&](int32 Left, int32 Right) { return Out.Parts[Left].Centre[Axis] < Out.Parts[Right].Centre[Axis]; });
+        FSpray B{A.Wood};
+        const int32 Half = A.Cards.Num() / 2;
+        B.Cards.Append(A.Cards.GetData() + Half, A.Cards.Num() - Half);
+        A.Cards.SetNum(Half);
+        A.Bounds = FBox(ForceInit);
+        for (int32 Card : A.Cards) A.Bounds += Out.Parts[Card].Centre;
+        for (int32 Card : B.Cards) B.Bounds += Out.Parts[Card].Centre;
+        Sprays.Add(MoveTemp(B));
+    }
+    for (const FSpray& Spray : Sprays)
+    {
+        const FPart& Wood = Out.Parts[Spray.Wood];
+        FVector Anchor = FVector::ZeroVector, Centre = FVector::ZeroVector;
+        for (int32 Card : Spray.Cards)
+        {
+            Anchor += Out.Parts[Card].Foot;
+            Centre += Out.Parts[Card].Centre;
+        }
+        Anchor /= Spray.Cards.Num();
+        Centre /= Spray.Cards.Num();
+        const FWeights ParentWeights = Out.Weigh(Spray.Wood, Anchor);
+        int32 Strongest = 0;
+        for (int32 I = 1; I < 4; ++I)
+            if (ParentWeights.Values[I] > ParentWeights.Values[Strongest]) Strongest = I;
+        FVector Axis = (Centre - Anchor).GetSafeNormal();
+        if (Axis.IsNearlyZero()) Axis = Wood.Axis;
+        const int32 Bone = Out.Bones.Add({Anchor, Axis, ParentWeights.Joints[Strongest], EWindGroup::Twig, Spray.Wood, true});
+        for (int32 Card : Spray.Cards) Out.Parts[Card].Fork = FWeights{{Bone, 0, 0, 0}, {1, 0, 0, 0}};
     }
     return true;
 }

@@ -53,6 +53,20 @@ bool FSCTreeSkeletonTest::RunTest(const FString&)
     FTree Small;
     TestTrue(TEXT("the tree also builds under a smaller budget"), Build(Corners, Triangles, 4, Small));
     TestEqual(TEXT("eligible pivots fill the budget"), Small.Bones.Num(), 4);
+    FTree Flutter;
+    if (!TestTrue(TEXT("the same tree builds with sprays"), Build(Corners, Triangles, 12, Flutter, 4))) return false;
+    TSet<int32> Sprays;
+    for (int32 Card = 3; Card < 9; ++Card)
+    {
+        const auto& Part = Flutter.Parts[Card];
+        const FWeights Foot = Flutter.Weigh(Card, Part.Foot);
+        const FWeights Tip = Flutter.Weigh(Card, Part.Centre);
+        Sprays.Add(Foot.Joints[0]);
+        const FBone& Twig = Flutter.Bones[Foot.Joints[0]];
+        TestTrue(TEXT("a card is rigid on one twig"), Twig.bSpray && Foot.Values[0] == 1.f && Tip.Joints[0] == Foot.Joints[0]);
+        TestTrue(TEXT("the twig has a wooden parent"), !Flutter.Bones[Twig.Parent].bSpray);
+    }
+    TestEqual(TEXT("nearby cards share the spray budget"), Sprays.Num(), 4);
     return true;
 }
 #endif

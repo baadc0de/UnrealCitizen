@@ -182,7 +182,8 @@ int32 FSCMeshImporter::LeafOutlineVersion()
 }
 
 bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error,
-    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache, SCTreeSkeleton::FTree* Tree)
+    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache, SCTreeSkeleton::FTree* Tree,
+    int32 TreeBudget, int32 SprayBudget)
 {
     Out = FSCDerivedMesh();
     TArray<uint8> Bytes;
@@ -689,7 +690,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         }
         Out.bHasTangents = true;
     }
-    if (Tree && !SCTreeBoneGeometry::Prepare(Out, MaskedSlots, *Tree, Error)) return false;
+    if (Tree && !SCTreeBoneGeometry::Prepare(Out, MaskedSlots, *Tree, TreeBudget, SprayBudget, Error)) return false;
     if (Out.bPlant && CVarCutLeaves.GetValueOnAnyThread() != 0)
     {
         // The cutter copies one tag per face. Carry both the rig node and part through that tag for the proof.
@@ -709,7 +710,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
             }
         }
     }
-    if (Tree) SCTreeBoneGeometry::ReadWeights(Out);
+    if (Tree) SCTreeBoneGeometry::ReadWeights(Out, *Tree, SprayBudget > 0);
     Out.bHasGeometry = Out.Description.Triangles().Num() > 0;
     // Hierarchy-only assets are valid attachments; retain their helper nodes.
     return true;

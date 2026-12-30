@@ -51,6 +51,7 @@ struct FProof
     TWeakObjectPtr<AActor> Actor;
     TWeakObjectPtr<UInstancedStaticMeshComponent> Still;
     TWeakObjectPtr<UInstancedSkinnedMeshComponent> Moving;
+    TWeakObjectPtr<UInstancedSkinnedMeshComponent> Near;
     TWeakObjectPtr<UAnimSequenceTransformProviderDataInstance> WindClips;
     int32 Track = INDEX_NONE;
     int32 SlidingTrack = INDEX_NONE;
@@ -195,7 +196,7 @@ bool Wind(UWorld& World, float Speed)
     {
         FAnimSequenceTrackAutoPlayData Playback;
         Playback.SequenceIndex = Speed == 6.f ? 1 : Speed == 10.f ? 2 : 0;
-        Playback.LoopMode = EAnimSequenceTrackLoopMode::Clamp;
+        Playback.LoopMode = EAnimSequenceTrackLoopMode::Loop;
         if (!Clips->SetAutoPlayData(Proof.Track, 0, Playback)) return false;
     }
     UE_LOGF(LogTemp, Display, "TREEWIND speed=%.1f x=%.5f y=%.5f z=%.5f", Speed, Proof.Direction.X, Proof.Direction.Y, Proof.Direction.Z);
@@ -221,8 +222,8 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     const FSCMaterialSet* Sets[] = {Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Placement.MaterialSidecar; })};
     FSCDerivedMesh Derived;
     SCTreeSkeleton::FTree Tree;
-    if (!FSCMeshImporter::Derive(Source, Placement.MeshAsset, Derived, Error, Sets, nullptr, &Tree)) return false;
-    if (!Derived.bVoxelizePlant || Tree.Bones.Num() != 32)
+    if (!FSCMeshImporter::Derive(Source, Placement.MeshAsset, Derived, Error, Sets, nullptr, &Tree, 64, 160)) return false;
+    if (!Derived.bVoxelizePlant || Tree.Bones.FilterByPredicate([](const auto& Bone) { return Bone.bSpray; }).IsEmpty())
     {
         Error = FString::Printf(TEXT("the witness came back with %d bones and voxel eligibility %d"), Tree.Bones.Num(), Derived.bVoxelizePlant);
         return false;
@@ -263,6 +264,18 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     UPackage* Asset = CreatePackage(TEXT("/TreeProof/Tree"));
     auto* Skinned = BuildTree(*Asset, Derived, Tree, **Original, Error);
     if (!Skinned) return false;
+    auto* Triangles = DuplicateObject<USkeletalMesh>(Skinned, Asset, TEXT("TreeTriangles"));
+    FMeshNaniteSettings TriangleSettings = Skinned->GetNaniteSettings();
+    TriangleSettings.ShapePreservation = ENaniteShapePreservation::PreserveArea;
+    Triangles->SetNaniteSettings(TriangleSettings);
+    Triangles->Build();
+    FSkinnedAssetCompilingManager::Get().FinishCompilation(TArray<USkinnedAsset*>{Triangles});
+    const auto* NearRender = Triangles->GetResourceForRendering();
+    if (!NearRender || !NearRender->HasValidNaniteData() || NearRender->NaniteResourcesPtr->VoxelMaterialsMask)
+    {
+        Error = TEXT("the near proof requires a triangle-only Nanite mesh");
+        return false;
+    }
     FSavePackageArgs Save;
     Save.TopLevelFlags = RF_Public | RF_Standalone;
     if (!UPackage::SavePackage(Asset, Skinned, *(Folder / TEXT("Tree.uasset")), Save))
@@ -274,12 +287,16 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     auto* Actor = World.SpawnActor<AActor>();
     auto* Still = NewObject<UInstancedStaticMeshComponent>(Actor);
     auto* Moving = NewObject<UInstancedSkinnedMeshComponent>(Actor);
+    auto* Near = NewObject<UInstancedSkinnedMeshComponent>(Actor);
     Actor->SetRootComponent(Still);
     Moving->SetupAttachment(Still);
+    Near->SetupAttachment(Still);
     Actor->AddInstanceComponent(Still);
     Actor->AddInstanceComponent(Moving);
+    Actor->AddInstanceComponent(Near);
     Still->SetStaticMesh((*Original)->GetStaticMesh());
     Moving->SetSkinnedAssetAndUpdate(Skinned);
+    Near->SetSkinnedAssetAndUpdate(Triangles);
     auto* Builder = UAnimSequenceTransformProviderBuilder::MakeBuilder(Skinned);
     for (int32 ClipIndex = 0; ClipIndex < UE_ARRAY_COUNT(Fit.Tracks) + 1; ++ClipIndex)
     {
@@ -300,6 +317,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     Proof.PeakTime = float(Fit.PeakFrame) / SCTreeWindFit::FrameRate;
     Proof.WindClips = WindClips;
     Moving->SetTransformProvider(WindClips);
+    Near->SetTransformProvider(WindClips);
     if (!Wind(World, 0.f))
     {
         Error = TEXT("could not start the shared wind track");
@@ -307,26 +325,42 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     }
     Still->SetEvaluateWorldPositionOffset(false);
     Moving->SetEvaluateWorldPositionOffset(false);
+    Near->SetEvaluateWorldPositionOffset(true);
+    Near->SetVisibility(false);
     Still->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Moving->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Near->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     for (int32 Slot = 0; Slot < (*Original)->GetNumMaterials(); ++Slot)
     {
         auto* Material = (*Original)->GetMaterial(Slot);
         Still->SetMaterial(Slot, Material);
         Moving->SetMaterial(Slot, Material);
+        float Flexibility;
+        if (Material && Material->GetScalarParameterValue(FName(TEXT("Wind_AssetFlexibiliy")), Flexibility))
+        {
+            auto* Flutter = Near->CreateDynamicMaterialInstance(Slot, Material);
+            // The material's push vanishes at zero asset flexibility. Flutter uses its own authored channels.
+            Flutter->SetScalarParameterValue(TEXT("Wind_AssetFlexibiliy"), 0.f);
+        }
+        else Near->SetMaterial(Slot, Material);
     }
     Still->AddInstance(FTransform(Proof.Direction * -700.));
     Moving->AddInstance(FTransform(Proof.Direction * 700.), Proof.Track);
+    Near->AddInstance(FTransform(Proof.Direction * 700.), Proof.Track);
     Still->RegisterComponent();
     Moving->RegisterComponent();
+    Near->RegisterComponent();
     // Keep the material instances' imported textures alive, and hide the source placement.
     for (auto* C : Components) C->SetVisibility(false);
     Proof.Actor = Actor;
     Proof.Still = Still;
     Proof.Moving = Moving;
+    Proof.Near = Near;
     Proof.Folder = Folder;
     UE_LOGF(LogTemp, Display, "TREEPROOF ready bones=%d triangles=%d voxel_mask=%llu", Tree.Bones.Num(), Derived.Description.Triangles().Num(),
         Skinned->GetResourceForRendering()->NaniteResourcesPtr->VoxelMaterialsMask);
+    UE_LOGF(LogTemp, Display, "TREEPROOF voxel_bytes=%lld triangle_bytes=%lld",
+        int64(Skinned->GetResourceSizeBytes(EResourceSizeMode::Exclusive)), int64(Triangles->GetResourceSizeBytes(EResourceSizeMode::Exclusive)));
     return true;
 }
 
@@ -367,7 +401,17 @@ void Pose(const TArray<FString>& Args, UWorld*)
         || Frame < 0 || (Clip != 1 && Clip != 2)) return;
     const float Seconds = float(Frame) / SCTreeWindFit::FrameRate;
     SetPose(Proof.Track, Clip, Seconds);
-    if (Proof.Still.IsValid() && !Proof.Still->IsVisible()) SetPose(Proof.SlidingTrack, 3, Seconds);
+    if (Proof.Still.IsValid() && !Proof.Still->IsVisible() && Proof.Moving.IsValid() && Proof.Moving->IsVisible())
+        SetPose(Proof.SlidingTrack, 3, Seconds);
+}
+
+void Near(const TArray<FString>& Args, UWorld*)
+{
+    if (!Proof.Still.IsValid() || !Proof.Moving.IsValid() || !Proof.Near.IsValid() || Args.Num() != 1) return;
+    const bool bClose = Args[0] == TEXT("1");
+    Proof.Still->SetVisibility(!bClose);
+    Proof.Moving->SetVisibility(!bClose);
+    Proof.Near->SetVisibility(bClose);
 }
 
 void Compare(const TArray<FString>& Args, UWorld*)
@@ -444,16 +488,24 @@ void Benchmark(const TArray<FString>& Args, UWorld* World)
     if (!World || !Proof.Still.IsValid() || !Proof.Moving.IsValid() || Args.Num() != 1) return;
     const FString Mode = Args[0];
     const bool bStatic = Mode == TEXT("static");
+    const bool bSingle = Mode == TEXT("one-voxel") || Mode == TEXT("one-triangle");
     Proof.Still->ClearInstances();
     Proof.Moving->ClearInstances();
-    Wind(*World, Mode == TEXT("wind") ? 6.f : 0.f);
-    for (int32 Y = 0; Y < 20; ++Y)
-        for (int32 X = 0; X < 20; ++X)
-        {
-            const FTransform At(FVector((X - 9.5) * 1200., (Y - 9.5) * 1200., 0.));
-            if (bStatic) Proof.Still->AddInstance(At);
-            else Proof.Moving->AddInstance(At, Proof.Track);
-        }
+    Proof.Near->ClearInstances();
+    Proof.Still->SetVisibility(bStatic);
+    Proof.Moving->SetVisibility(!bStatic && Mode != TEXT("one-triangle"));
+    Proof.Near->SetVisibility(Mode == TEXT("one-triangle"));
+    Wind(*World, Mode == TEXT("wind") || bSingle ? 6.f : 0.f);
+    if (bSingle)
+        (Mode == TEXT("one-triangle") ? Proof.Near : Proof.Moving)->AddInstance(FTransform(Proof.Direction * 700.), Proof.Track);
+    else
+        for (int32 Y = 0; Y < 20; ++Y)
+            for (int32 X = 0; X < 20; ++X)
+            {
+                const FTransform At(FVector((X - 9.5) * 1200., (Y - 9.5) * 1200., 0.));
+                if (bStatic) Proof.Still->AddInstance(At);
+                else Proof.Moving->AddInstance(At, Proof.Track);
+            }
     FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Mode, Warm = 0, Samples = TArray<double>()](float) mutable {
         if (++Warm <= 160) return true;
         const uint32 Cycles = RHIGetGPUFrameCycles();
@@ -471,6 +523,7 @@ FAutoConsoleCommandWithWorldAndArgs SpeedCommand(TEXT("sc.TreeProof.Speed"), TEX
 FAutoConsoleCommandWithWorldAndArgs PeakCommand(TEXT("sc.TreeProof.Peak"), TEXT("Hold the strongest 10 m/s pose."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Peak));
 FAutoConsoleCommandWithWorldAndArgs PoseCommand(TEXT("sc.TreeProof.Pose"), TEXT("Set the wind clip and authored frame."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Pose));
 FAutoConsoleCommandWithWorldAndArgs CompareCommand(TEXT("sc.TreeProof.Compare"), TEXT("Show a still or sliding tree on the left."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Compare));
+FAutoConsoleCommandWithWorldAndArgs NearCommand(TEXT("sc.TreeProof.Near"), TEXT("Show the triangle-only tree with material flutter."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Near));
 FAutoConsoleCommandWithWorldAndArgs MeadowCommand(TEXT("sc.TreeProof.Meadow"), TEXT("Replace the small preview stage with a meadow."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Meadow));
 FAutoConsoleCommandWithWorldAndArgs LensCommand(TEXT("sc.TreeProof.Lens"), TEXT("Set the tree proof's field of view in degrees."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Lens));
 FAutoConsoleCommandWithWorldAndArgs FramesCommand(TEXT("sc.TreeProof.Frames"), TEXT("Capture eight frames at half-second intervals."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Frames));

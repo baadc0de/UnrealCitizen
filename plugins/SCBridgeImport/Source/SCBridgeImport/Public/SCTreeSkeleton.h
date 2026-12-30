@@ -27,6 +27,8 @@ struct FBone
     FVector3d Axis;
     int32 Parent;
     EWindGroup Group;
+    int32 Part = INDEX_NONE;
+    bool bSpray = false;
 };
 
 struct FWeights
@@ -42,6 +44,8 @@ struct FPart
     TArray<int32> Bones;
     int32 Parent = INDEX_NONE;
     double Length = 0;
+    double Thickness = 0;
+    FVector3d Centre = FVector3d::ZeroVector;
     FWeights Fork;
     bool bCard = false;
 };
@@ -63,5 +67,6 @@ struct SCBRIDGEIMPORT_API FTree
     FWeights Weigh(int32 Part, const FVector3d& Point) const;
 };
 
-SCBRIDGEIMPORT_API bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangles, int32 Budget, FTree& Out);
+SCBRIDGEIMPORT_API bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangles, int32 Budget, FTree& Out,
+    int32 SprayBudget = 0);
 }
