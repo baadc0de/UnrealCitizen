@@ -45,6 +45,7 @@ const TCHAR* FSCMaterialBuilder::MasterName(ESCMaster Master)
     switch (Master)
     {
     case ESCMaster::Illum: return TEXT("SC_Illum");
+    case ESCMaster::IllumBlend: return TEXT("SC_Illum_Blend");
     case ESCMaster::HardSurface: return TEXT("SC_HardSurface");
     case ESCMaster::Layered: return TEXT("SC_Layered");
     case ESCMaster::Glass: return TEXT("SC_Glass");
@@ -83,13 +84,16 @@ FString FSCMaterialBuilder::ParentPath(ESCMaster Master, ESCBlend Blend, bool bT
     // single-sided by their data. A screen with authored
     // partial opacity has its own translucent master (WP-I1 review).
     if (Master == ESCMaster::Screen && Blend == ESCBlend::Translucent) return TEXT("/SCBridge/Materials/M_SC_Screen_Translucent.M_SC_Screen_Translucent");
-    const bool bOpaque = Master == ESCMaster::Illum || Master == ESCMaster::HardSurface || Master == ESCMaster::Layered || Master == ESCMaster::Fallback
+    const bool bBlendTranslucent = Master == ESCMaster::IllumBlend && Blend == ESCBlend::Translucent;
+    const bool bOpaque = Master == ESCMaster::Illum || (Master == ESCMaster::IllumBlend && !bBlendTranslucent)
+        || Master == ESCMaster::HardSurface || Master == ESCMaster::Layered || Master == ESCMaster::Fallback
         || Master == ESCMaster::Vegetation;
     const bool bSided = Master == ESCMaster::MeshDecal || Master == ESCMaster::MeshDecalRelief || Master == ESCMaster::Translucent
         || Master == ESCMaster::Organic || Master == ESCMaster::OrganicWind;
     const bool bMasked = (bOpaque || Master == ESCMaster::Screen) && Blend == ESCBlend::Masked;
-    const bool bTwo = (bOpaque || bSided) && bTwoSided;
+    const bool bTwo = (bOpaque || bSided || bBlendTranslucent) && bTwoSided;
     FString Name = (bMasked || bTwo ? FString(TEXT("MI_")) : FString(TEXT("M_"))) + MasterName(Master);
+    if (bBlendTranslucent) Name += TEXT("_Translucent");
     if (bMasked) Name += TEXT("_Masked");
     if (bTwo) Name += TEXT("_TwoSided");
     return FString::Printf(TEXT("/SCBridge/Materials/%s.%s"), *Name, *Name);
@@ -137,8 +141,14 @@ UMaterialInstanceDynamic* FSCMaterialBuilder::Create(const FSCMaterialDesc& Desc
         {
             MID->SetTextureParameterValue(Pair.Key, *Texture);
             if (Pair.Key == TEXT("DecalSheet")) MID->SetScalarParameterValue(TEXT("UseDecalSheet"), 1.f);
+            if (Pair.Key == TEXT("HueLUT")) MID->SetScalarParameterValue(TEXT("UseHueLUT"), 1.f);
         }
-        else Warnings.Add(FString::Printf(TEXT("%s: texture %s unavailable for %s; neutral default kept"), *Desc.Name, *Pair.Value.Path, *Pair.Key.ToString()));
+        else if (Pair.Key != TEXT("HueLUT")) // The package decoder reports the shared lookup once.
+        {
+            if (Desc.Master == ESCMaster::IllumBlend && Pair.Key == TEXT("BlendMaskMap"))
+                MID->SetScalarParameterValue(TEXT("UseBlendMask"), 0.f);
+            Warnings.Add(FString::Printf(TEXT("%s: texture %s unavailable for %s; neutral default kept"), *Desc.Name, *Pair.Value.Path, *Pair.Key.ToString()));
+        }
     }
     return MID;
 }

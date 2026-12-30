@@ -340,6 +340,21 @@
       "file": "MonitorEffects.cfib",
       "pattern": "float EmissiveSaturation < .*? ; > = (\\S+) ;"
     },
+    "illumBlendFactorDefault": {
+      "value": 15.0,
+      "file": "Illum.cfxb",
+      "pattern": "float BlendFactor < .*? ; > = (\\S+) ;"
+    },
+    "illumBlendFalloffDefault": {
+      "value": 0.1,
+      "file": "Illum.cfxb",
+      "pattern": "float BlendFalloff < .*? ; > = (\\S+) ;"
+    },
+    "illumBlendGlossDefault": {
+      "value": 10.0,
+      "file": "Illum.cfxb",
+      "pattern": "float BlendLayer2Glossiness < .*? ; > = (\\S+) ;"
+    },
     "monitorViewAngleModeDefault": {
       "value": 0.0,
       "file": "MonitorEffects.cfib",
@@ -347,6 +362,11 @@
     }
   },
   "shader_textures": {
+    "HueLUT": {
+      "value": "Engine/EngineAssets/Textures/layerblendHueLUT.dds",
+      "file": "layerLib.cfib",
+      "pattern": "HueLUT : \\S+ \\( \\S+ , MAT_RESOURCE_SET \\) \\{ \\S+ = ([^;]+?) ;"
+    },
     "WearDirtFrostDetailMap": {
       "value": "Engine/EngineAssets/Textures/wearDirtFrost_mask.dds",
       "file": "LayerBlendParams.cfib",

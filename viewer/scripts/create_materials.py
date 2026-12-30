@@ -358,25 +358,88 @@ class Graph:
         return self.m
 
 
-def surface_master(name):
+def illum_second_layer(g, uv, diffuse, base, f0, normal, smooth):
+    """Illum GetLayerBlendingFactor and GetMaterialAttribs, with the clean blend parameters."""
+    vertex = g.node(unreal.MaterialExpressionVertexColor)
+    mode = g.scalar("VertexColorMode", 0.0, "Vertex")
+    alpha = g.custom("return Mode < 0.5 ? 1 : (Mode > 2.5 ? 0 : Alpha);",
+                     unreal.CustomMaterialOutputType.CMOT_FLOAT1, Alpha=(vertex, "A"), Mode=mode)
+    mask_uv = g.mul(uv, g.scalar("BlendMaskTiling", 1.0, "Second Layer"))
+    mask = (g.texture("BlendMaskMap", g.white_linear, ST.SAMPLERTYPE_MASKS, mask_uv, "Second Layer"), "R")
+    weight = g.custom("return HasMask ? saturate(pow(max(0, Vertex * Mask * (1 + Factor)), Falloff)) : Vertex;",
+                      unreal.CustomMaterialOutputType.CMOT_FLOAT1, Vertex=alpha, Mask=mask,
+                      HasMask=g.scalar("UseBlendMask", 0.0, "Second Layer"),
+                      Factor=g.scalar("BlendFactor", 0.0, "Second Layer"),
+                      Falloff=g.scalar("BlendFalloff", 1.0, "Second Layer"))
+    uv2 = g.mul(uv, g.scalar("BlendTiling", 1.0, "Second Layer"))
+    diffuse2 = g.texture("BlendDiffuseMap", g.white, ST.SAMPLERTYPE_COLOR, uv2, "Second Layer")
+    base2 = g.mul((diffuse2, "RGB"), g.vector("BlendDiffuseColor", (1, 1, 1), "Second Layer"))
+    spec2 = (g.texture("BlendSpecularMap", g.white, ST.SAMPLERTYPE_COLOR, uv2, "Second Layer"), "RGB")
+    f02 = g.mul(spec2, g.vector("BlendSpecularColor", (1, 1, 1), "Second Layer"))
+    normal2 = (g.texture("BlendNormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv2, "Second Layer"), "RGB")
+    return (g.lerp(base, base2, weight), g.lerp(f0, f02, weight), g.reconstruct_z(g.lerp(normal, normal2, weight)),
+            g.lerp(smooth, g.smoothness("Blend", uv2), weight), g.lerp((diffuse, "A"), (diffuse2, "A"), weight), weight)
+
+
+def surface_master(name, second=False, translucent=False):
     """M_SC_Illum / M_SC_Fallback: diffuse x colour, DDNA normal, roughness, F0 = specular colour x spec map, glow."""
-    g = Graph(name, unreal.BlendMode.BLEND_OPAQUE, nanite=True)
-    uv = g.uv(g.scalar("Tiling", 1.0))
-    diffuse = g.texture("DiffuseMap", g.white, ST.SAMPLERTYPE_COLOR, uv)
+    g = (Graph(name, unreal.BlendMode.BLEND_TRANSLUCENT, unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
+         if translucent else Graph(name, unreal.BlendMode.BLEND_OPAQUE, nanite=True))
+    if translucent:
+        uv, diffuse, normal, _ = decal_surface(g, with_coverage=False)
+    else:
+        uv = g.uv(g.scalar("Tiling", 1.0))
+        diffuse = g.texture("DiffuseMap", g.white, ST.SAMPLERTYPE_COLOR, uv)
+        normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
     base = g.mul((diffuse, "RGB"), g.vector("DiffuseColor", (1, 1, 1)))
-    normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
     spec = (g.texture("SpecularMap", g.white, ST.SAMPLERTYPE_COLOR, uv), "RGB")
     f0 = g.mul(g.vector("SpecularColor", (0.04, 0.04, 0.04)), spec)
-    vertex_albedo, vertex_glow, _ = g.vertex_illum()  # opaque: vertex alpha only scales blending opacity
-    emissive = g.mul(g.glow(base, (diffuse, "A")), vertex_glow)
+    smooth = g.smoothness("", uv)
+    alpha = (diffuse, "A")
+    if second:
+        base, f0, normal, smooth, blend_alpha, weight = illum_second_layer(g, uv, diffuse, base, f0, normal, smooth)
+        if translucent:
+            alpha = blend_alpha
+    vertex_albedo, vertex_glow, _ = g.vertex_illum()
+    emissive = g.mul(g.glow(base, alpha, ramp=second), vertex_glow)
+    if second:
+        emissive = g.mul(emissive, g.one_minus(g.mul(weight, g.scalar("BlendLayerMaskGlow", 0.0, "Second Layer"))))
     base = g.mul(base, vertex_albedo)
-    g.slab(g.conserve(base, f0), f0, None, g.roughness("", uv), normal, emissive)
+    slab = g.slab(g.conserve(base, f0), f0, None, g.gloss_to_roughness(smooth), normal, emissive, front=not translucent)
+    if translucent:
+        g.weight(slab, g.saturate(g.mul(alpha, g.scalar("Opacity", 1.0))))
+        return g.save()
     # Coverage = diffuse alpha x a separate opacity map (HairPBR cards: TexSlot1 `opacity`, red channel);
     # the white default leaves every other family's coverage unchanged.
-    coverage = g.mul((diffuse, "A"), (g.texture("OpacityMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv), "R"))
+    coverage = blend_alpha if second else g.mul(alpha, (g.texture("OpacityMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv), "R"))
     mask = g.add(g.sub(coverage, g.scalar("AlphaTest", 0.0)), g.const(0.5))
     g.out(*mask, MP.MP_OPACITY_MASK)
     return g.save()
+
+
+def hue_table(g):
+    # The shared white texture is neutral with the enable parameter at its default of zero.
+    return (g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="HueLUT", texture=g.white_linear,
+                   sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR, group="Hue"), "")
+
+
+# Layer_ApplyComplementWearAndHAL: two 8³ colour grids for opposite shift directions.
+# The atlas stacks their XY slices. Sample each adjacent slice within its texel centres and interpolate in Z.
+HUE_LOOKUP = """[branch] if (Enabled == 0 || Shift == 0) return Colour;
+float3 grid = saturate(Colour) * 7;
+float bank = Shift < 0 ? 8 : 0;
+float slice = floor(grid.z);
+float2 uv = (grid.xy + 0.5) / float2(8, 128);
+float row = uv.y + (bank + slice) / 16;
+float nextRow = uv.y + (bank + min(slice + 1, 7)) / 16;
+float3 a = Texture2DSampleLevel(Table, TableSampler, float2(uv.x, row), 0).rgb;
+float3 b = Texture2DSampleLevel(Table, TableSampler, float2(uv.x, nextRow), 0).rgb;
+return lerp(Colour, lerp(a, b, frac(grid.z)), abs(Shift));"""
+
+
+def hue_shift(g, colour, table, enabled, shift):
+    return g.custom(HUE_LOOKUP, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                    Colour=colour, Table=table, Enabled=enabled, Shift=shift)
 
 
 def layered_master(name, count):
@@ -390,8 +453,7 @@ def layered_master(name, count):
         macro smoothness.
       HalMap at the base UVs (UseHalMap): G = AO over the blend; B = luminance shift, applied to each layer
         before it is accumulated (Layer_ApplyLayerEffects): saturate(colour x (B x 0.4 + 0.8)) on albedo and
-        F0 (LayerBlend_V2: lumShift = B x 2, HAL_LUM_MAX = 0.2). The R hue shift (HueLUT) and RotateLayerUVs
-        are not implemented.
+        F0 (LayerBlend_V2: lumShift = B x 2, HAL_LUM_MAX = 0.2). R then selects the signed hue shift.
     Blended layer normals accumulate XY and rebuild Z (LayerAttribs_BlendNormalize -> ReconstructNormalZ).
     """
     g = Graph(name, unreal.BlendMode.BLEND_OPAQUE, nanite=True)
@@ -400,6 +462,9 @@ def layered_master(name, count):
     use_hal = g.scalar("UseHalMap", 0.0, "Macro")
     ao = g.lerp(g.const(1.0), (hal, "G"), use_hal)
     lum = g.lerp(g.const(1.0), g.add(g.mul((hal, "B"), g.const(0.4)), g.const(0.8)), use_hal)
+    hue = g.sub(g.mul((hal, "R"), g.const(2.0)), g.const(1.0))
+    table = hue_table(g)
+    use_hue = g.mul(use_hal, g.scalar("UseHueLUT", 0.0, "Hue"))
     layers = []
     for i in range(count):
         p = f"Layer{i}"
@@ -408,6 +473,8 @@ def layered_master(name, count):
         colour = g.mul((d, "RGB"), g.vector(p + "Tint", (1, 1, 1), p))
         f0 = g.vector(p + "Specular", (0.04, 0.04, 0.04), p)
         albedo, f0 = g.saturate(g.mul(colour, lum)), g.saturate(g.mul(f0, lum))
+        albedo = hue_shift(g, albedo, table, use_hue, hue)
+        f0 = hue_shift(g, f0, table, use_hue, hue)
         layers.append(dict(
             albedo=albedo, f0=f0,
             normal=(g.texture(p + "NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv, p), "RGB"),
@@ -512,8 +579,7 @@ return 1.0 - blendIn * blendOut;"""
 WEAR_REMAP = """float startWear = Paint * (1.0 - 0.5) + Cloth * (1.0 - 0.75);
 return saturate((WearAlpha - startWear) * (1 / (1 - startWear)));"""
 # Game layerLib.cfi Layer_ApplyLayerEffects, paint branch (PaintPrimerStart 0.5, PaintComplementStart 0.9), on
-# the tinted primary layer; wearAmt = 1 - CalcBlendAlpha. rgb = albedo, a = smoothness. The complement-hue
-# shift (Layer_ApplyComplementWearAndHAL: a 3D HueLUT lookup) between wearAmt 0.9 and 1 is not drawn.
+# the tinted primary layer. The primer colour is calculated from the original albedo before the hue lookup.
 # stencilLib.cfib CalcStencilParams + GetStencilLayer_Premultiplied + ApplyStencilAsTint (non-sticker), applied to
 # the Primary layer after its primer: three distance fields -> anti-aliased channel alphas (x over y over z), x
 # StencilOpacity; albedo = albedo x (1 - total) + sum(colour_i x alpha_i). The breakup texture is neutral (see
@@ -555,7 +621,7 @@ float3 primerAlbedo = pow(blendSat, 2);
 float boostedGloss = 0.75 + (Smoothness * 0.25);
 float loweredGloss = 0 + (Smoothness * 0.75);
 float primerGloss = lerp(boostedGloss, loweredGloss, Smoothness);
-return float4(lerp(Albedo, primerAlbedo, primerAmount), lerp(Smoothness, primerGloss, primerAmount));"""
+return float4(lerp(ShiftedAlbedo, primerAlbedo, primerAmount), lerp(Smoothness, primerGloss, primerAmount));"""
 
 
 def hardsurface_master():
@@ -579,7 +645,7 @@ def hardsurface_master():
       anti-aliased distance-field channels of StencilMap (STENCIL_TINT), before the wear blend.
     Dirt: the viewer's uniform amount and colour (MPC_SCDirt) on exterior components (Graph.dirt), not the game's
       direction-dependent instance dirt.
-    Not drawn: per-instance wear/damage, detail maps, the paint/cloth complement hue (HueLUT),
+    Not drawn: per-instance wear/damage, detail maps,
     retroreflective normals, %SECONDARY_LAYER, the stencil breakup texture and %STENCIL_AS_STICKER, iridescence.
     """
     g = Graph("M_SC_HardSurface", unreal.BlendMode.BLEND_OPAQUE, nanite=True)
@@ -605,10 +671,15 @@ def hardsurface_master():
     wear_alpha = g.custom(WEAR_ALPHA, unreal.CustomMaterialOutputType.CMOT_FLOAT1,
                           BlendMap=blend_map, Amount=wear_amount, Softness=g.scalar("WearFalloff", 0.5, "Wear"))
     paint = g.scalar("WearPaint", 0.0, "Wear")
+    cloth = g.scalar("WearCloth", 0.0, "Wear")
     wear_weight = g.custom(WEAR_REMAP, unreal.CustomMaterialOutputType.CMOT_FLOAT1,
-                           WearAlpha=wear_alpha, Paint=paint, Cloth=g.scalar("WearCloth", 0.0, "Wear"))
+                           WearAlpha=wear_alpha, Paint=paint, Cloth=cloth)
+    primary_wear = g.one_minus(wear_alpha)
+    complement = g.custom("return 0.33 * (Paint * (1 - smoothstep(0.9, 1, Wear)) + Cloth * (1 - smoothstep(0.75, 1, Wear)));",
+                          unreal.CustomMaterialOutputType.CMOT_FLOAT1, Paint=paint, Cloth=cloth, Wear=primary_wear)
+    shifted = hue_shift(g, primary["colour"], hue_table(g), g.scalar("UseHueLUT", 0.0, "Hue"), complement)
     worn = g.custom(WEAR_PRIMER, unreal.CustomMaterialOutputType.CMOT_FLOAT4, Albedo=primary["colour"],
-                    Smoothness=primary["smoothness"], PrimaryWear=g.one_minus(wear_alpha), Paint=paint)
+                    ShiftedAlbedo=shifted, Smoothness=primary["smoothness"], PrimaryWear=primary_wear, Paint=paint)
     worn_colour = g.op(unreal.MaterialExpressionComponentMask, worn, names=("",), r=True, g=True, b=True, a=False)
     worn_smooth = g.op(unreal.MaterialExpressionComponentMask, worn, names=("",), r=False, g=False, b=False, a=True)
     # %STENCIL_MAP (STENCIL_TINT): TexSlot7 at (UseUV2ForStencil ? UV1 : UV0) x StencilTiling; colours resolved by
@@ -985,7 +1056,7 @@ def glass_master():
     return g.save()
 
 
-def decal_surface(g):
+def decal_surface(g, with_coverage=True):
     """Shared decal inputs: POM (bump offset from height) UVs, TexSlot1 sample, coverage = alpha x Opacity."""
     base_uv = g.uv(g.scalar("Tiling", 1.0))
     height = (g.texture("HeightMap", g.black_linear, ST.SAMPLERTYPE_MASKS, base_uv), "R")
@@ -997,7 +1068,7 @@ def decal_surface(g):
     g.last_uv = uv
     diffuse = g.texture("DiffuseMap", g.white, ST.SAMPLERTYPE_COLOR, uv)
     normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
-    coverage = g.saturate(g.mul((diffuse, "A"), g.scalar("Opacity", 1.0)))
+    coverage = g.saturate(g.mul((diffuse, "A"), g.scalar("Opacity", 1.0))) if with_coverage else None
     return uv, diffuse, normal, coverage
 
 
@@ -1822,6 +1893,8 @@ Graph.black = default_texture("T_SC_Black", (0, 0, 0, 255), True, unreal.Texture
 SIDED = (("_TwoSided", False, True),)
 MASTERS = {
     "M_SC_Illum": lambda n: variants(surface_master(n)),
+    "M_SC_Illum_Blend": lambda n: variants(surface_master(n, second=True)),
+    "M_SC_Illum_Blend_Translucent": lambda n: variants(surface_master(n, second=True, translucent=True), SIDED),
     "M_SC_HardSurface": lambda n: variants(hardsurface_master()),
     "M_SC_Layered": lambda n: variants(layered_master(n, LAYERS)),
     "M_SC_Fallback": lambda n: variants(surface_master(n)),

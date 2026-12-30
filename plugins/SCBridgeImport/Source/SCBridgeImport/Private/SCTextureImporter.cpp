@@ -440,6 +440,12 @@ UTexture2D* FSCTextureImporter::Create(FSCDecodedTexture&& D, UObject* Outer)
     T->LODGroup = D.Key.Role == ESCTextureRole::Normal ? TEXTUREGROUP_WorldNormalMap : bData ? TEXTUREGROUP_WorldSpecular : TEXTUREGROUP_World;
     T->Filter = TF_Default;
     T->AddressX = T->AddressY = TA_Wrap;
+    if (D.Key.Role == ESCTextureRole::Lookup)
+    {
+        T->CompressionSettings = TC_VectorDisplacementmap; // Keep the lookup values uncompressed when cooking.
+        T->Filter = TF_Bilinear;
+        T->AddressX = T->AddressY = TA_Clamp;
+    }
     // A preparation (a commandlet) draws with very few of them, and Windows counts a graphics copy as the process's memory:
     // what draws there makes the copy it needs (the floor panels: Drawable, SCFloorPanel.cpp).
     if (!IsRunningCommandlet()) T->UpdateResource();

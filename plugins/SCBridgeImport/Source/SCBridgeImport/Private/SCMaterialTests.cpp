@@ -109,6 +109,21 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("gloss = shininess / 255"), X->Scalars[TEXT("GlossMult")], 0.8f);
         TestEqual(TEXT("no glow"), X->Scalars[TEXT("EmissiveStrength")], 0.f);
     }
+    if (auto* X = Check(TEXT("illum_second_blend"), ESCMaster::IllumBlend, ESCBlend::Opaque, false, false))
+    {
+        TestEqual(TEXT("second diffuse"), X->Textures.FindRef(TEXT("BlendDiffuseMap")).Path, FString(TEXT("tex/second.png")));
+        TestEqual(TEXT("second normal"), X->Textures.FindRef(TEXT("BlendNormalGlossMap")).Path, FString(TEXT("tex/second_ddna.dds")));
+        TestEqual(TEXT("second gloss"), X->Textures.FindRef(TEXT("BlendSmoothnessMap")).Path, FString(TEXT("tex/second_smoothness.dds")));
+        TestEqual(TEXT("second specular"), X->Textures.FindRef(TEXT("BlendSpecularMap")).Path, FString(TEXT("tex/second_spec.png")));
+        TestEqual(TEXT("blend mask"), X->Textures.FindRef(TEXT("BlendMaskMap")).Path, FString(TEXT("tex/second_mask.dds")));
+        TestEqual(TEXT("blend factor"), X->Scalars.FindRef(TEXT("BlendFactor")), 2.f);
+        TestEqual(TEXT("blend falloff"), X->Scalars.FindRef(TEXT("BlendFalloff")), 0.75f);
+        TestEqual(TEXT("second layer tiling"), X->Scalars.FindRef(TEXT("BlendTiling")), 3.f);
+        TestEqual(TEXT("mask tiling"), X->Scalars.FindRef(TEXT("BlendMaskTiling")), 4.f);
+        TestEqual(TEXT("second gloss scale"), X->Scalars.FindRef(TEXT("BlendGlossMult")), 0.8f);
+        TestEqual(TEXT("vertex alpha blends the layer, not opacity"), X->Scalars.FindRef(TEXT("UseVertexAlpha"), -1.f), 0.f);
+        TestTrue(TEXT("second diffuse tint"), Near(X->Vectors.FindRef(TEXT("BlendDiffuseColor")), FLinearColor(0.5f, 0.25f, 1.f)));
+    }
     if (auto* X = Check(TEXT("illum_masked_glow"), ESCMaster::Illum, ESCBlend::Masked, false, false))
     {
         TestEqual(TEXT("alpha test"), X->Scalars[TEXT("AlphaTest")], 0.25f);
@@ -163,7 +178,8 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("blend softness = Primary WearDirtBlendFalloff"), X->Scalars[TEXT("WearFalloff")], 0.25f);
         TestEqual(TEXT("Primary ShadingModel 2 = paint"), X->Scalars[TEXT("WearPaint")], 1.f);
         TestEqual(TEXT("not cloth"), X->Scalars[TEXT("WearCloth")], 0.f);
-        TestTrue(TEXT("complement hue is reported"), X->Warnings.ContainsByPredicate([](const FString& W) { return W.Contains(TEXT("complement hue")); }));
+        TestEqual(TEXT("worn paint binds the hue table"), X->Textures.FindRef(TEXT("HueLUT")).Path, FSCStarEngine::Get().HueLUT);
+        TestFalse(TEXT("paint hue no longer warns"), X->Warnings.ContainsByPredicate([](const FString& W) { return W.Contains(TEXT("complement hue")); }));
         TestEqual(TEXT("wear layer diffuse"), X->Textures[TEXT("WearDiffuseMap")].Path, FString(TEXT("tex/Wear_diff.png")));
         TestEqual(TEXT("wear layer gloss"), X->Textures[TEXT("WearSmoothnessMap")].Path, FString(TEXT("tex/Wear_ddna_smoothness.dds")));
         TestTrue(TEXT("wear layer tint x palette"), Near(X->Vectors[TEXT("WearTint")], FLinearColor(0.5f, 0.5f, 0.25f)));
@@ -237,6 +253,7 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("HAL map"), X->Textures[TEXT("HalMap")].Path, FString(TEXT("tex/blend_hal.png")));
         TestEqual(TEXT("HAL is data, not colour"), int32(X->Textures[TEXT("HalMap")].Role), int32(ESCTextureRole::Linear));
         TestEqual(TEXT("HAL on"), X->Scalars[TEXT("UseHalMap")], 1.f);
+        TestEqual(TEXT("HAL binds the same hue table"), X->Textures.FindRef(TEXT("HueLUT")).Path, FSCStarEngine::Get().HueLUT);
         TestFalse(TEXT("LayerBlend has no macro AO map"), X->Textures.Contains(TEXT("MacroAOMap")));
         // LayerBlend_V2.cfx: WearMap (TexSlot11, R = wear/curvature) is the dirt blend map; %WEAR_DIRT_AO_VERTEX adds
         // vertex wear (R -> dirt) and vertex AO (B) (WP-U2b).
@@ -278,6 +295,7 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestFalse(TEXT("no macro normal"), X->Textures.Contains(TEXT("MacroNormalMap")));
         TestEqual(TEXT("no macro gloss"), X->Scalars[TEXT("UseMacroGloss")], 0.f);
         TestEqual(TEXT("no HAL"), X->Scalars[TEXT("UseHalMap")], 0.f);
+        TestFalse(TEXT("no HAL needs no hue table"), X->Textures.Contains(TEXT("HueLUT")));
         TestFalse(TEXT("no wear map"), X->Textures.Contains(TEXT("WearMap")));
         TestEqual(TEXT("no vertex wear/dirt/AO without the token"), X->Scalars.FindRef(TEXT("UseWearDirtAOVertex"), -1.f), 0.f);
     }
@@ -1483,18 +1501,18 @@ bool FSCMaterialsMasterParameters::RunTest(const FString&)
 {
     // Presence only; graph output is GPU-verified.
     FSCSceneManifest M; if (!ReadFixture(*this, M)) return false;
-    int32 Checked = 0, Dropped = 0, Layered = 0;
+    int32 Checked = 0, Dropped = 0, Strict = 0;
     for (const auto& Sub : M.Materials[0].Submaterials)
     {
         const FSCMaterialDesc D = FSCMaterialBuilder::Describe(Sub, &M.Palettes[0]);
-        // Strict for the layered family; the other families share describe code that writes a common parameter set,
+        // Strict for the layered masters; the other families share describe code that writes a common parameter set,
         // so their drops are only counted (viewer/verification/WP-U2.md, open issues).
-        const bool bStrict = D.Master == ESCMaster::HardSurface || D.Master == ESCMaster::Layered;
+        const bool bStrict = D.Master == ESCMaster::HardSurface || D.Master == ESCMaster::Layered || D.Master == ESCMaster::IllumBlend;
         CheckParameters(*this, D, bStrict, Checked, Dropped);
-        Layered += bStrict;
+        Strict += bStrict;
     }
-    AddInfo(FString::Printf(TEXT("MASTER_PARAMETERS present=%d layered_family=%d dropped_other_families=%d"), Checked, Layered, Dropped));
-    return TestTrue(TEXT("fixture has layered-family materials"), Layered > 0);
+    AddInfo(FString::Printf(TEXT("MASTER_PARAMETERS present=%d strict_materials=%d dropped_other_families=%d"), Checked, Strict, Dropped));
+    return TestTrue(TEXT("fixture has layered materials"), Strict > 0);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsTextures, "SCBridge.Materials.TextureDecode", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
