@@ -1,4 +1,5 @@
 #include "SCGeometryStreaming.h"
+#include "Async/Async.h"
 
 #include "SCImportLog.h"
 #include "SCProcessedCache.h"
@@ -23,6 +24,12 @@ constexpr double CellsAcrossLongestAxis = 64.0;
 constexpr float CompatibleNormalDot = 0.96f;
 constexpr double RoomPrefetchDistance = 800.0; // cm
 constexpr double RelativeScreenError = 0.0015;
+
+bool CachePublishDue(bool bPending, bool bInFlight, bool bWrites, double SecondsSincePublish)
+{
+    return (!bPending && !bInFlight && !bWrites) || SecondsSincePublish >= 10.0;
+}
+
 struct FClusterVertex
 {
     FIntVector Cell;
@@ -231,6 +238,7 @@ FSCGeometryStreaming::~FSCGeometryStreaming()
     if (InFlight.IsSet() && InFlight->Runtime) InFlight->Runtime->Cancel.Cancel();
 #endif
     if (InFlight.IsSet() && InFlight->SourceCommit.IsValid()) InFlight->SourceCommit.Wait();
+    PublishWrites();
 }
 
 void FSCGeometryStreaming::BeginPromotion(int32 Index)
@@ -410,6 +418,7 @@ void FSCGeometryStreaming::WriteOne()
         SCProcessedMeshCache::Store(*Write.Cache, Write.Key, *Mesh, Write.Collision, Write.Stats))
 #endif
     {
+        if (LastFlush == 0) LastFlush = FPlatformTime::Seconds();
         DirtyCaches.Add(Write.Cache);
         ++Written;
     }
@@ -428,7 +437,11 @@ void FSCGeometryStreaming::Tick(UWorld* World)
             PendingTriangles -= InFlight->Stats.Triangles;
             InFlight.Reset();
         }
-        else return;
+        else
+        {
+            PublishIfDue();
+            return;
+        }
     }
     if (!Writes.IsEmpty()) WriteOne();
     for (int32 Index = Pending.Num() - 1; Index >= 0; --Index)
@@ -505,11 +518,24 @@ void FSCGeometryStreaming::Tick(UWorld* World)
     if (Candidate != INDEX_NONE) BeginPromotion(Candidate);
     else if (!Writes.IsEmpty() && FPlatformTime::Seconds() - LastCameraMotion > 0.25) WriteOne();
 #endif
-    if (!DirtyCaches.IsEmpty() && (Writes.IsEmpty() || FPlatformTime::Seconds() - LastFlush > 2.0))
-    {
-        PublishWrites();
-        LastFlush = FPlatformTime::Seconds();
-    }
+    PublishIfDue();
+}
+
+void FSCGeometryStreaming::PublishIfDue()
+{
+    if (!DirtyCaches.IsEmpty() && (!Publishing.IsValid() || Publishing.IsReady()) &&
+        CachePublishDue(!Pending.IsEmpty(), InFlight.IsSet(), !Writes.IsEmpty(), FPlatformTime::Seconds() - LastFlush))
+        StartPublish();
+}
+
+void FSCGeometryStreaming::StartPublish()
+{
+    LastFlush = FPlatformTime::Seconds();
+    Swap(DirtyCaches, PublishingCaches);
+    DirtyCaches.Reset(); // release the completed batch on the game thread
+    Publishing = Async(EAsyncExecution::ThreadPool, [this] {
+        for (const auto& Cache : PublishingCaches) Cache->Flush();
+    });
 }
 
 void FSCGeometryStreaming::FlushForCapture(UWorld* World)
@@ -532,8 +558,14 @@ void FSCGeometryStreaming::FinishWrites(UWorld* World)
 
 void FSCGeometryStreaming::PublishWrites()
 {
-    for (const auto& Cache : DirtyCaches) Cache->Flush();
-    DirtyCaches.Reset();
+    if (Publishing.IsValid()) Publishing.Wait();
+    if (!DirtyCaches.IsEmpty())
+    {
+        StartPublish();
+        Publishing.Wait();
+    }
+    Publishing = {};
+    PublishingCaches.Reset();
 }
 
 void FSCGeometryStreaming::DropWrites()
@@ -551,6 +583,21 @@ void FSCGeometryStreaming::LogStatus(UWorld* World) const
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+
+#if SC_WITH_MESH_BUILDER
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGeometryCachePublishTest, "SCBridge.RuntimeMesh.CachePublishSchedule",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCGeometryCachePublishTest::RunTest(const FString&)
+{
+    TestFalse(TEXT("an empty write queue alone does not publish"), CachePublishDue(true, false, false, 1));
+    TestFalse(TEXT("an in-flight build keeps the batch open"), CachePublishDue(false, true, false, 1));
+    TestFalse(TEXT("queued writes keep the batch open"), CachePublishDue(false, false, true, 1));
+    TestTrue(TEXT("publish when drained"), CachePublishDue(false, false, false, 1));
+    TestTrue(TEXT("publish periodically during builds"), CachePublishDue(true, true, false, 10));
+    return !HasAnyErrors();
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGeometryPriorityTest, "SCBridge.Import.GeometryStreaming.Priority",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

@@ -1,4 +1,5 @@
 #include "SCProcessedCache.h"
+#include "SCImportLog.h"
 
 #include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
@@ -183,7 +184,11 @@ bool FSCProcessedCache::Flush()
         Listed = Entries;
         bDirty = false;
     }
-    if (WriteIndex(Listed)) return true;
+    if (WriteIndex(Listed))
+    {
+        UE_LOGF(LogSCImport, Display, "PROCESSED_CACHE_INDEX entries=%d game_thread=%d", Listed.Num(), IsInGameThread());
+        return true;
+    }
     FScopeLock Guard(&Mutex);
     bDirty = true;
     return false;

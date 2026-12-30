@@ -1,6 +1,7 @@
 // Coarse render meshes and the view-driven queue for their full-detail replacements.
 #pragma once
 #include "CoreMinimal.h"
+#include "Async/Future.h"
 #include "SCImport.h"
 #include "SCMeshes.h"
 #include "UObject/StrongObjectPtrTemplates.h"
@@ -90,10 +91,14 @@ private:
     void SubmitPromotion();
     void FinishPromotion(bool bWait);
     void WriteOne();
+    void PublishIfDue();
+    void StartPublish();
     TArray<FPending> Pending;
     TOptional<FFineBuild> InFlight;
     TArray<FWrite> Writes;
     TSet<TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe>> DirtyCaches;
+    TSet<TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe>> PublishingCaches;
+    TFuture<void> Publishing;
     std::atomic<int32> PendingTriangles{0};
     int32 Promoted = 0, Failed = 0, Written = 0;
     FVector LastEye = FVector::ZeroVector;
