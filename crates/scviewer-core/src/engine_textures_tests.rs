@@ -25,6 +25,26 @@ fn only_packages_with_the_family_need_it() {
 }
 
 #[test]
+fn hue_volume_keeps_slice_order_and_linear_bgr() {
+    let mut raw = vec![0; 128 + 8 * 8 * 16 * 3];
+    raw[..4].copy_from_slice(b"DDS ");
+    for (offset, value) in [
+        (4, 124u32), (8, 0x80100f), (12, 8), (16, 8), (20, 24), (24, 16), (28, 1),
+        (76, 32), (80, 0x40), (88, 24), (92, 0xff0000), (96, 0xff00), (100, 0xff), (112, 0x200000),
+    ] {
+        raw[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let next_slice = 128 + 8 * 8 * 3;
+    raw[next_slice..next_slice + 3].copy_from_slice(&[21, 51, 91]);
+    let atlas = DdsFile::from_bytes(&hue_atlas_dds(&raw).expect("a valid volume")).unwrap();
+    assert_eq!(atlas.dimensions(0), (8, 128));
+    let format = atlas.dxt10_header.unwrap().dxgi_format;
+    assert_eq!(format, 87);
+    assert_eq!(&atlas.mip_data[0][256..260], &[21, 51, 91, 255]);
+    assert!(hue_atlas_dds(&raw[..raw.len() - 1]).is_none());
+}
+
+#[test]
 fn the_detail_map_is_copied_from_the_installed_game() {
     let Ok(found) = starbreaker_common::discover::find_p4k() else {
         eprintln!("skip: no Data.p4k installed");
@@ -35,9 +55,9 @@ fn the_detail_map_is_copied_from_the_installed_game() {
     add_to_package(&mut package, &p4k, 0).unwrap();
     add_to_package(&mut package, &p4k, 0).unwrap(); // idempotent
     let added: Vec<_> = package.files.iter().filter(|f| f.kind == ExportedFileKind::TextureAsset).collect();
-    assert_eq!(added.len(), 1);
-    assert_eq!(&added[0].bytes[..4], b"DDS ");
-    let mut clean = DecomposedExport { files: vec![sidecar("HardSurface")], ..Default::default() };
+    assert_eq!(added.len(), 2);
+    assert!(added.iter().all(|f| f.bytes.starts_with(b"DDS ")));
+    let mut clean = DecomposedExport { files: vec![sidecar("Illum")], ..Default::default() };
     add_to_package(&mut clean, &p4k, 0).unwrap();
     assert_eq!(clean.files.len(), 1, "no LayerBlend_V2 material, no copy");
 }

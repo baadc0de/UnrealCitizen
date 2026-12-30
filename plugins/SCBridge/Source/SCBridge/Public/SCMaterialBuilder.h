@@ -14,7 +14,7 @@ class UTexture2D;
  *  M_SC_Screen_Translucent when the authored opacity is below 1). Vegetation: leaves and grass, and what else bends in the
  *  wind. Organic: rocks and still bark; OrganicWind: bark that bends. Ground: the generated valley's (DescribeGround). */
 enum class ESCMaster : uint8 { Illum, HardSurface, Layered, Glass, MeshDecal, MeshDecalRelief, Translucent, EmissiveUnlit, Fallback, Screen, Ping, ProjectedDecal,
-    Vegetation, Organic, OrganicWind, Ground };
+    Vegetation, Organic, OrganicWind, Ground, IllumBlend };
 enum class ESCBlend : uint8 { Opaque, Masked, Translucent };
 
 /** Pure description of one material instance: safe to build on a worker, unit-testable without UObjects. */
