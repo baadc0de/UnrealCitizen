@@ -326,8 +326,18 @@ struct FMeshSlot : FPreparedMesh
     TSet<int32> GamePhysicsVariants; // indices into Variants
 };
 
-// Each mesh record can be fetched and evicted independently, under the same entity and input identity.
+// Each mesh record can be fetched and evicted independently. Bump when its data or preparation changes.
 constexpr int32 EntityIndexFormat = 1;
+
+#if SC_WITH_MESH_BUILDER
+FString PlantMeshKey(const FSCDerivedMesh& Data)
+{
+    const FMeshNaniteSettings Settings = FSCMeshes::NaniteSettings(Data);
+    return FString::Printf(TEXT("|plant=%d,%d,%d,%d,%d,%.9g,%.9g"), int32(Settings.ShapePreservation),
+        Settings.NumRays, Settings.bVoxelNDF, Settings.bVoxelOpacity, int32(Settings.FallbackTarget),
+        Settings.FallbackPercentTriangles, Settings.FallbackRelativeError);
+}
+#endif
 
 template <typename Element, typename Serialize>
 void SerializeIndexArray(FArchive& Ar, TArray<Element>& Values, Serialize&& Item)
@@ -1016,10 +1026,19 @@ void FSCImportJob::FState::Begin()
     if (bDeferCachedRigidGeometry && !MeshCacheNamespace.IsEmpty() && !PackageContent.IsEmpty())
     {
         const IConsoleVariable* LeafError = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
+        FString PlantSettings;
+#if SC_WITH_MESH_BUILDER
+        FSCDerivedMesh Plant;
+        Plant.bPlant = true;
+        PlantSettings = PlantMeshKey(Plant);
+        Plant.bVoxelizePlant = true;
+        PlantSettings += PlantMeshKey(Plant);
+#endif
         EntityIndexNamespace = FSCProcessedCache::Key(MeshCacheNamespace,
-            FString::Printf(TEXT("entity-index:%d|%s|%s|%s|collision=%d|clips=%d|skin=%d|leaf=%s"),
+            FString::Printf(TEXT("entity-index:%d|%s|%s|%s|collision=%d|clips=%d|skin=%d|leaf=%d:%s%s"),
                 EntityIndexFormat, *PackageContent, *Manifest.ScenePath, *Manifest.Root.EntityName,
-                Options.bBuildCollision, Options.bImportClips, Options.bRigSkinnedMeshes, LeafError ? *LeafError->GetString() : TEXT("")));
+                Options.bBuildCollision, Options.bImportClips, Options.bRigSkinnedMeshes, FSCMeshImporter::LeafOutlineVersion(),
+                LeafError ? *LeafError->GetString() : TEXT(""), *PlantSettings));
     }
     FActorSpawnParameters Spawn;
     Spawn.ObjectFlags |= RF_Transient;
@@ -1355,13 +1374,7 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
             SortedSlots.Sort();
             for (int32 MaterialSlot : SortedSlots) SplitKey += FString::Printf(TEXT(",%d"), MaterialSlot);
 #if SC_WITH_MESH_BUILDER
-            if (Data.bPlant && Data.bEnableNanite)
-            {
-                const FMeshNaniteSettings Settings = FSCMeshes::NaniteSettings(Data);
-                PlantKey = FString::Printf(TEXT("|plant=%d,%d,%d,%d,%d,%.9g,%.9g"), int32(Settings.ShapePreservation),
-                    Settings.NumRays, Settings.bVoxelNDF, Settings.bVoxelOpacity, int32(Settings.FallbackTarget),
-                    Settings.FallbackPercentTriangles, Settings.FallbackRelativeError);
-            }
+            if (Data.bPlant && Data.bEnableNanite) PlantKey = PlantMeshKey(Data);
 #endif
         }
         for (int32 Owner : Owners)
