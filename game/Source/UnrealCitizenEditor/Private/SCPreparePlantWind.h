@@ -7,6 +7,7 @@ class UAnimSequenceTransformProviderDataInstance;
 class UBlendSpace;
 class UAnimSequence;
 class UInstancedSkinnedMeshComponent;
+class UMaterialInterface;
 class USkeletalMesh;
 class UStaticMeshComponent;
 struct FSCMaterialSet;
@@ -17,6 +18,7 @@ struct FAsset
 {
     USkeletalMesh* Mesh = nullptr;
     TSet<int32> RigidLeafSlots;
+    TArray<UMaterialInterface*> MaterialOverrides;
     UAnimSequenceTransformProviderDataInstance* Provider = nullptr;
     TArray<UAnimSequence*> Sequences;
     TArray<UBlendSpace*> Directions;

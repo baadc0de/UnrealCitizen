@@ -373,7 +373,9 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
             IsSaved(C->GetSkinnedAsset()) && IsSaved(C->GetTransformProvider()));
         TestEqual(C->GetName() + TEXT(" does not block"), C->GetCollisionProfileName(), FName(TEXT("NoCollision")));
         for (int32 Slot = 0; Slot < C->GetNumMaterials(); ++Slot)
-            TestTrue(C->GetName() + TEXT(" has saved material"), IsSaved(C->GetMaterial(Slot)) && C->GetMaterial(Slot)->IsA<UMaterialInstanceConstant>());
+            TestTrue(FString::Printf(TEXT("%s has a saved material override in slot %d"), *C->GetName(), Slot),
+                C->OverrideMaterials.IsValidIndex(Slot) && IsSaved(C->OverrideMaterials[Slot]) &&
+                C->OverrideMaterials[Slot]->IsA<UMaterialInstanceConstant>());
         for (int32 K = 0; K < Count; ++K)
         {
             const auto Id = C->GetInstanceId(K);

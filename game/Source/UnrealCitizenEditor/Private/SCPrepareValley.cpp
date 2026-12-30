@@ -240,12 +240,12 @@ FString SCPrepareValley::LeafSettings(TOptional<int32> OutlineVersion)
     const auto& Vars = IConsoleManager::Get();
     const auto* Cut = Vars.FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
     const auto* Error = Vars.FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
-    if (!Cut || !Cut->GetInt() || !Error) return TEXT("wind4:uncut");
+    if (!Cut || !Cut->GetInt() || !Error) return TEXT("wind5:uncut");
 
     const auto* Pixels = Vars.FindConsoleVariable(TEXT("r.Nanite.MaxPixelsPerEdge"));
     const auto* Foliage = Vars.FindConsoleVariable(TEXT("r.Nanite.Foliage"));
     const auto* Voxels = Vars.FindConsoleVariable(TEXT("r.Nanite.AllowVoxels"));
-    return FString::Printf(TEXT("wind4:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
+    return FString::Printf(TEXT("wind5:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
         Error->GetFloat(), Pixels ? Pixels->GetFloat() : 0.f, Foliage ? Foliage->GetInt() : 0, Voxels ? Voxels->GetInt() : 0);
 }
 

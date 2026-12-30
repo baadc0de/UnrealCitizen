@@ -13,8 +13,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
-#include "Materials/MaterialInstanceConstant.h"
-#include "Materials/MaterialInstanceConstantBuildData.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "UObject/Package.h"
@@ -70,32 +69,34 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
     {
         const SCTreeWindFit::FLeafTurn Turn{*Master, Sidecars.IsEmpty() ? nullptr : Sidecars[0], FVector::ForwardVector};
         Mesh = SCTreeWindFit::BuildMesh(*Package, FPackageName::GetShortName(PackagePath), LeafGeometry, LeafTree, Static, Error, &Turn);
-        if (Mesh)
-            for (int32 Slot = 0; Slot < Static.GetNumMaterials(); ++Slot)
-            {
-                auto* Original = Static.GetMaterial(Slot);
-                const bool bTurn = RigidLeafSlots.Contains(Slot);
-                static const FName Flexibility(TEXT("Wind_AssetFlexibiliy"));
-                static const FName Noise(TEXT("Wind_AssetNoiseIntensity"));
-                float Value;
-                if (!bTurn && !(Original && Original->GetScalarParameterValue(Flexibility, Value))) continue;
-                auto* Material = NewObject<UMaterialInstanceConstant>(Package, FName(*FString::Printf(TEXT("Leaf_%d"), Slot)),
-                    RF_Public | RF_Standalone);
-                auto& Edit = Material->GetPartial<FMaterialInstanceConstantBuildData>();
-                Edit.SetParentEditorOnly(bTurn ? Master : Original);
-                if (bTurn)
-                    Edit.CopyMaterialUniformParametersEditorOnly(Original, false);
-                else
-                {
-                    // This component evaluates offsets for turning leaves. The bones already move its other surfaces.
-                    Edit.SetScalarParameterValueEditorOnly(FMaterialParameterInfo(Flexibility), 0.f);
-                    Edit.SetScalarParameterValueEditorOnly(FMaterialParameterInfo(Noise), 0.f);
-                }
-                Material->PostEditChange();
-                Mesh->GetMaterials()[Slot].MaterialInterface = Material;
-            }
     }
     if (!Mesh) return false;
+
+    // The level cook resolves the imported textures when it saves the component's materials.
+    static const FName Flexibility(TEXT("Wind_AssetFlexibiliy"));
+    static const FName Noise(TEXT("Wind_AssetNoiseIntensity"));
+    for (int32 Slot = 0; Slot < Static.GetNumMaterials(); ++Slot)
+    {
+        auto* Original = Static.GetMaterial(Slot);
+        const bool bTurn = RigidLeafSlots.Contains(Slot);
+        float Value;
+        if (Original && (bTurn || (!RigidLeafSlots.IsEmpty() && Original->GetScalarParameterValue(Flexibility, Value))))
+        {
+            const auto* Dynamic = Cast<UMaterialInstanceDynamic>(Original);
+            auto* Parent = bTurn ? Master : Dynamic ? Dynamic->Parent.Get() : Original;
+            auto* Material = UMaterialInstanceDynamic::Create(Parent, Static.GetOwner());
+            Material->CopyMaterialUniformParameters(Original);
+            if (!bTurn)
+            {
+                // The bones already move the wood and the other cards.
+                Material->SetScalarParameterValue(Flexibility, 0.f);
+                Material->SetScalarParameterValue(Noise, 0.f);
+            }
+            MaterialOverrides.Add(Material);
+        }
+        else MaterialOverrides.Add(Original);
+    }
+
     using SCTreeWindFit::FPlantFit;
     UAnimSequence* Rest = SCTreeWindFit::PlantSequence(*Mesh, *Package, TEXT("Rest"), Fit, 0, 0.);
     Sequences.Add(Rest);
@@ -154,6 +155,8 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
 bool SCPreparePlantWind::FAsset::Bind(UInstancedSkinnedMeshComponent& Component, FString& Error)
 {
     Component.SetSkinnedAssetAndUpdate(Mesh);
+    for (int32 Slot = 0; Slot < MaterialOverrides.Num(); ++Slot)
+        if (MaterialOverrides[Slot]) Component.SetMaterial(Slot, MaterialOverrides[Slot]);
     if (!Provider)
     {
         auto* Builder = UAnimSequenceTransformProviderBuilder::MakeBuilder(Mesh);
