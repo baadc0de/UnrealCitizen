@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Output,
     [int]$Port = 9071,
     [string]$Tag = (Get-Date -Format 'yyyyMMdd-HHmmss'),
-    [switch]$Probe
+    [switch]$Probe,
+    [switch]$Resume
 )
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot/SCRpc.psm1" -Force
@@ -31,6 +32,14 @@ function Console([string]$Command) {
 function Encode([string[]]$Arguments) {
     & $ffmpeg -hide_banner -loglevel error -y @Arguments
     if ($LASTEXITCODE) { throw "ffmpeg exited $LASTEXITCODE" }
+}
+function Start-Encoder([string[]]$Arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new($ffmpeg)
+    $start.Arguments = '-hide_banner -loglevel error -y ' + (($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' ')
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    [Diagnostics.Process]::Start($start)
 }
 function Assert-Motion([string]$File, [int]$Count) {
     $rows = & $ffmpeg -hide_banner -loglevel error -i $File -an -f framemd5 -
@@ -79,6 +88,14 @@ try {
         Check-Space
         $dir = Join-Path $work $shot.name
         $frames = if ($Probe) { 12 } else { $shot.seconds * $fps }
+        $source = Join-Path $dir 'png8'
+        $clean = "$work/$($shot.name)-clean.mp4"
+        $captioned = "$work/$($shot.name)-captions.mp4"
+        if ($Resume -and !$Probe -and (Test-Path -LiteralPath $clean) -and (Test-Path -LiteralPath $captioned) -and
+            !(Test-Path -LiteralPath $source)) {
+            "$($shot.name) already encoded"
+            continue
+        }
         $first = $shot.start * $fps
         $clip = if ($shot.speed -eq 6) { 1 } else { 2 }
         $fov = if ($shot.distance -eq 150) { 42 } else { 85 }
@@ -102,48 +119,83 @@ try {
             steps=$steps
         }
         if ($Probe) { $request.warmup_frames = 64 }
-        $job = Start-Job -ArgumentList "$PSScriptRoot/SCRpc.psm1", $Port, $viewer.Id, $request -ScriptBlock {
-            param($Module, $Port, $PidExpected, $Request)
-            Import-Module $Module
-            Set-SCRpcPort $Port
-            if ((Invoke-SC /health).pid -ne $PidExpected) { throw 'The render port is no longer ours' }
-            Invoke-SCRender $Request
-        }
+        $encoders = @()
+        $job = $null
         try {
-            while ($job.State -in @('NotStarted','Running')) {
+            if (!$Probe) {
+                $still = if ($shot.sliding) { 'Before' } elseif (!$shot.close) { 'Still' }
+                $moving = if ($shot.sliding) { 'Now' } elseif ($shot.close) { 'Bending in the wind, 10 m/s' }
+                          else { "Bending in the wind, $($shot.speed) m/s, $($shot.distance) m away" }
+                $filter = 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p'
+                $caption = "fontfile='$font':fontsize=40:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=3:y=h-112"
+                $labels = if ($still) { ",drawtext=${caption}:x=96:text='$still',drawtext=${caption}:x=w/2+96:text='$moving'" }
+                          else { ",drawtext=${caption}:x=96:text='$moving'" }
+                foreach ($segment in @($clean,$captioned)) {
+                    $vf = if ($segment -eq $clean) { $filter } else { $filter + $labels }
+                    $vf += ',setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709'
+                    $encoders += Start-Encoder @('-f','image2pipe','-framerate',"$fps",'-vcodec','png','-i','pipe:0',
+                        '-frames:v',"$frames",'-vf',$vf,'-an','-c:v','libx264','-preset','veryfast','-profile:v','high',
+                        '-level:v','5.2','-crf','15','-maxrate','58M','-bufsize','58M',
+                        '-x264-params','keyint=30:min-keyint=30:scenecut=0:bframes=2:b-adapt=0','-field_order','progressive',
+                        '-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv',
+                        '-movflags','+faststart',$segment)
+                }
+            }
+            $job = Start-Job -ArgumentList "$PSScriptRoot/SCRpc.psm1", $Port, $viewer.Id, $request -ScriptBlock {
+                param($Module, $Port, $PidExpected, $Request)
+                Import-Module $Module
+                Set-SCRpcPort $Port
+                if ((Invoke-SC /health).pid -ne $PidExpected) { throw 'The render port is no longer ours' }
+                Invoke-SCRender $Request
+            }
+            $sent = 0
+            while ($true) {
                 Check-Space
+                if ($encoders.Count -and $sent -lt $frames) {
+                    $path = Join-Path $source ('{0:000000}.png' -f $sent)
+                    $png = $null
+                    # UE closes the file after the entire PNG has been written.
+                    if (Test-Path -LiteralPath $path) {
+                        try { $png = [IO.File]::Open($path, 'Open', 'Read', 'None') }
+                        catch [IO.IOException] { }
+                    }
+                    if ($png) {
+                        try {
+                            foreach ($encoder in $encoders) {
+                                $png.Position = 0
+                                $png.CopyTo($encoder.StandardInput.BaseStream)
+                            }
+                        } finally { $png.Dispose() }
+                        Remove-Item -LiteralPath $path -Force
+                        ++$sent
+                        continue
+                    }
+                }
+                if ($job.State -notin @('NotStarted','Running')) { break }
                 if ($viewer.HasExited) { throw 'Viewer exited during capture' }
-                Start-Sleep -Seconds 2
+                Start-Sleep -Milliseconds 100
             }
             $result = Receive-Job $job
+            if (!$result.ok -or $result.frames -ne $frames) { throw "Render $($shot.name) failed. $($result.error)" }
+            Console 't.MaxFPS 15'
+            "$($shot.name) $frames native frames in $([math]::Round($result.render_s,1)) s"
+            if ($encoders.Count -and $sent -ne $frames) { throw "Sent $sent of $frames frames to the encoders" }
+            foreach ($encoder in $encoders) {
+                $encoder.StandardInput.Close()
+                if (!$encoder.WaitForExit(60000) -or $encoder.ExitCode) { throw 'A shot encoder failed to finish' }
+            }
         } finally {
-            Remove-Job -Job $job -Force
+            if ($job) { Remove-Job -Job $job -Force }
+            foreach ($encoder in $encoders) {
+                if (!$encoder.HasExited) { $encoder.Kill() }
+                $encoder.Dispose()
+            }
         }
-        if (!$result.ok -or $result.frames -ne $frames) { throw "Render $($shot.name) failed. $($result.error)" }
-        Console 't.MaxFPS 15'
-        "$($shot.name) $frames native frames in $([math]::Round($result.render_s,1)) s"
-        $source = Join-Path $dir 'png8'
         if ($Probe) {
             Encode @('-i',"$source/000000.png",'-vf','scale=768:432','-frames:v','1',"$work/$($shot.name)-preview.png")
-            continue
-        }
-
-        $still = if ($shot.sliding) { 'Before' } elseif (!$shot.close) { 'Still' }
-        $moving = if ($shot.sliding) { 'Now' } elseif ($shot.close) { 'Bending in the wind, 10 m/s' }
-                  else { "Bending in the wind, $($shot.speed) m/s, $($shot.distance) m away" }
-        $filter = 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p'
-        $caption = "fontfile='$font':fontsize=40:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=3:y=h-112"
-        $labels = if ($still) { ",drawtext=${caption}:x=96:text='$still',drawtext=${caption}:x=w/2+96:text='$moving'" }
-                  else { ",drawtext=${caption}:x=96:text='$moving'" }
-        foreach ($variant in @('clean','captions')) {
-            $vf = if ($variant -eq 'clean') { $filter } else { $filter + $labels }
-            $segment = "$work/$($shot.name)-$variant.mp4"
-            Encode @('-framerate',"$fps",'-i',"$source/%06d.png",'-frames:v',"$frames",'-vf',$vf,'-an',
-                     '-c:v','libx264','-preset','veryfast','-profile:v','high','-level:v','5.2','-crf','15',
-                     '-maxrate','58M','-bufsize','58M','-x264-params','keyint=30:min-keyint=30:scenecut=0:bframes=2:b-adapt=0',
-                     '-field_order','progressive','-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv',
-                     '-movflags','+faststart',$segment)
-            Assert-Motion $segment $frames
+        } else {
+            Assert-Motion $clean $frames
+            Assert-Motion $captioned $frames
         }
         $resolved = (Resolve-Path -LiteralPath $source).Path
         if ($resolved -ne (Join-Path $work "$($shot.name)\png8")) { throw "Unexpected frame directory $resolved" }
@@ -159,7 +211,10 @@ foreach ($variant in @('clean','captions')) {
     $list = "$work/$variant.txt"
     $shots | ForEach-Object { "file '$($_.name)-$variant.mp4'" } | Set-Content -LiteralPath $list -Encoding ASCII
     $file = if ($variant -eq 'clean') { "$output/tree-wind-4k60-clean.mp4" } else { "$output/tree-wind-4k60.mp4" }
-    Encode @('-f','concat','-safe','1','-i',$list,'-c','copy','-movflags','+faststart',$file)
+    Encode @('-f','concat','-safe','1','-i',$list,'-c','copy',
+             '-bsf:v','h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0',
+             '-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv',
+             '-movflags','+faststart+write_colr',$file)
     $data = & $ffprobe -v error -show_streams -show_format -of json $file | ConvertFrom-Json
     $v = $data.streams[0]
     if ($LASTEXITCODE -or $data.streams.Count -ne 1 -or $v.codec_name -ne 'h264' -or $v.profile -ne 'High' -or
