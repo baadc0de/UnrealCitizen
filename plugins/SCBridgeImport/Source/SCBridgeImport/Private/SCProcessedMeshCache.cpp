@@ -18,6 +18,9 @@
 #include "StaticMeshEngineData.h"
 #include "UObject/Package.h"
 #include "UObject/DevObjectVersion.h"
+#if SC_WITH_MESH_BUILDER
+#include "SCRuntimeMesh.h"
+#endif
 #if WITH_EDITOR
 #include "../SCSpikePackageWriter.h"
 #include "Interfaces/ITargetPlatform.h"
@@ -121,7 +124,7 @@ FString SCProcessedMeshCache::RenderFormat()
     // moves. Nanite's is separate from the mesh's, and the cooked resources carry no version of their own.
     const auto& MeshVersion = FDevSystemGuids::GetSystemGuid(FDevSystemGuids::Get().STATICMESH_DERIVEDDATA_VER);
     const auto& NaniteVersion = FDevSystemGuids::GetSystemGuid(FDevSystemGuids::Get().NANITE_DERIVEDDATA_VER);
-    return FString::Printf(TEXT("mesh:%d|derive:%u|%s|%s|ddc=%s,%s|rhi=%d,%d|render=%d|nanite=%s|df=%s,%s,%s|rt=%s|foliage=%s,%s,%s|cut=%s"),
+    FString Format = FString::Printf(TEXT("mesh:%d|derive:%u|%s|%s|ddc=%s,%s|rhi=%d,%d|render=%d|nanite=%s|df=%s,%s,%s|rt=%s|foliage=%s,%s,%s|cut=%s"),
         RecordVersion, FSCMeshImporter::DerivedFormatVersion, *FEngineVersion::Current().ToString(),
         ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName()), *MeshVersion.ToString(), *NaniteVersion.ToString(), int32(RHIGetInterfaceType()),
         int32(GMaxRHIShaderPlatform), FApp::CanEverRender(),
@@ -129,7 +132,24 @@ FString SCProcessedMeshCache::RenderFormat()
         *Setting(TEXT("r.DistanceFields.DefaultVoxelDensity")), *Setting(TEXT("r.DistanceFields.MaxPerMeshResolution")),
         *Setting(TEXT("r.RayTracing")), *Setting(TEXT("r.Nanite.Foliage")), *Setting(TEXT("r.Nanite.AllowVoxels")),
         *Setting(TEXT("r.Nanite.AllowAssemblies")), *Setting(TEXT("sc.Import.CutLeaves")));
+#if SC_WITH_MESH_BUILDER
+    Format += TEXT("|") + SCRuntimeMesh::CacheVersion();
+#endif
+    return Format;
 }
+
+#if SC_WITH_MESH_BUILDER
+bool SCProcessedMeshCache::EncodeRuntime(FSCRuntimeMeshData& Render, FSCDerivedMesh& Data, TArray<uint8>& Bytes)
+{
+    FMemoryWriter Ar(Bytes);
+    Ar.SetCustomVersions(FCurrentCustomVersions::GetAll());
+    int32 MaterialSlots = Data.MaterialNames.Num();
+    Ar << MaterialSlots;
+    Data.CollisionVersions.Serialize(Ar);
+    Ar << Data.CollisionBytes;
+    return SCRuntimeMesh::SerializeRenderData(Ar, Render);
+}
+#endif
 
 bool SCProcessedMeshCache::Store(FSCProcessedCache& Cache, const FString& Key, UStaticMesh& Mesh, const FSCDerivedMesh& Data,
                                  const FSCMeshBuildStats& Stats)
@@ -150,12 +170,49 @@ bool SCProcessedMeshCache::Store(FSCProcessedCache& Cache, const FString& Key, U
 #endif
 }
 
-UStaticMesh* SCProcessedMeshCache::Load(FSCProcessedCache& Cache, const FSCProcessedCache::FReadPin& Pin, FSCMeshBuildStats& Stats)
+UStaticMesh* SCProcessedMeshCache::Load(FSCProcessedCache& Cache, const FSCProcessedCache::FReadPin& Pin, FSCMeshBuildStats& Stats,
+    FString* RuntimeInstallError)
 {
     const FString& Directory = Pin.Directory;
     bool bUsable = false;
     ON_SCOPE_EXIT { if (!bUsable) Pin.Invalidate(); };
     TArray<uint8> Bytes;
+#if SC_WITH_MESH_BUILDER
+    if (!FFileHelper::LoadFileToArray(Bytes, *(Directory / FSCProcessedCache::PayloadName))) return nullptr;
+    FMemoryReader Ar(Bytes);
+    Ar.SetCustomVersions(FCurrentCustomVersions::GetAll());
+    int32 MaterialSlots = 0;
+    FSCDerivedMesh Collision;
+    Ar << MaterialSlots;
+    Collision.CollisionVersions.Serialize(Ar);
+    Ar << Collision.CollisionBytes;
+    FSCRuntimeMeshData Render;
+    if (MaterialSlots <= 0 || !SCRuntimeMesh::SerializeRenderData(Ar, Render) || !Ar.AtEnd()) return nullptr;
+    if (UStaticMesh* Resident = Cast<UStaticMesh>(Cache.GetLoaded(Directory)))
+    {
+        Stats.Triangles = Render.Stats.Triangles;
+        Stats.Clusters = Render.Stats.Clusters;
+        Stats.FallbackTriangles = Render.Stats.FallbackTriangles;
+        Stats.bNaniteEnabled = true;
+        Stats.NaniteReason = TEXT("accepted:cache");
+        bUsable = true;
+        return Resident;
+    }
+    FString Error;
+    bool bInstallRefused = false;
+    UStaticMesh* Mesh = FSCMeshes::InstallRuntimeNanite(Render, GetTransientPackage(), MaterialSlots, Collision,
+        nullptr, Stats, Error, &bInstallRefused);
+    // Install policy can change when a different set of meshes is resident.
+    bUsable = Mesh || bInstallRefused;
+    if (!Mesh)
+    {
+        if (bInstallRefused && RuntimeInstallError) *RuntimeInstallError = MoveTemp(Error);
+        return nullptr;
+    }
+    Stats.NaniteReason = TEXT("accepted:cache");
+    Cache.KeepLoaded(Directory, Mesh);
+    return Mesh;
+#else
     if (!FFileHelper::LoadFileToArray(Bytes, *(Directory / DataName))) return nullptr;
     FMemoryReader Ar(Bytes, true);
     FRecord Record;
@@ -196,4 +253,5 @@ UStaticMesh* SCProcessedMeshCache::Load(FSCProcessedCache& Cache, const FSCProce
     Cache.KeepLoaded(Directory, Mesh);
     bUsable = true;
     return Mesh;
+#endif
 }
