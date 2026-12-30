@@ -1,6 +1,7 @@
 // Static mesh partitioning, worker-thread Chaos derivation, and game-thread UObject construction.
 #include "SCMeshes.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/MeshNaniteSettings.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 #include "Util/ColorConstants.h"
@@ -167,6 +168,27 @@ bool FSCMeshes::DeriveCollision(FSCDerivedMesh& Data, FString& Error, bool bVert
     }
     return true;
 }
+FMeshNaniteSettings FSCMeshes::NaniteSettings(const FSCDerivedMesh& Data)
+{
+    FMeshNaniteSettings Settings;
+    Settings.bEnabled = Data.bEnableNanite;
+    Settings.bExplicitTangents = true;
+    Settings.FallbackTarget = ENaniteFallbackTarget::PercentTriangles;
+    Settings.FallbackPercentTriangles = 1.0f;
+    Settings.FallbackRelativeError = 0.0f;
+    if (Data.bPlant && Data.bEnableNanite)
+    {
+        Settings.ShapePreservation = Data.bVoxelizePlant && NaniteVoxelsSupported()
+            ? ENaniteShapePreservation::Voxelize : ENaniteShapePreservation::PreserveArea;
+        Settings.NumRays = 64;
+        Settings.bVoxelNDF = true;
+        Settings.bVoxelOpacity = false;
+        Settings.FallbackTarget = ENaniteFallbackTarget::RelativeError;
+        Settings.FallbackRelativeError = 1.0f;
+    }
+    return Settings;
+}
+
 namespace
 {
 void CommitSource(UStaticMesh& Mesh)
@@ -210,22 +232,7 @@ UStaticMesh* ConfigureMesh(const FSCDerivedMesh& Data, UObject* Outer, FName Nam
     }
 #if WITH_EDITOR
     Mesh->bGenerateMeshDistanceField = Data.bEnableNanite;
-    Mesh->GetNaniteSettings().bEnabled = Data.bEnableNanite;
-    Mesh->GetNaniteSettings().bExplicitTangents = true;
-    Mesh->GetNaniteSettings().FallbackTarget = ENaniteFallbackTarget::PercentTriangles;
-    Mesh->GetNaniteSettings().FallbackPercentTriangles = 1.0f;
-    Mesh->GetNaniteSettings().FallbackRelativeError = 0.0f;
-    if (Data.bPlant && Data.bEnableNanite)
-    {
-        auto& Nanite = Mesh->GetNaniteSettings();
-        Nanite.ShapePreservation = Data.bVoxelizePlant && NaniteVoxelsSupported()
-            ? ENaniteShapePreservation::Voxelize : ENaniteShapePreservation::PreserveArea;
-        Nanite.NumRays = 64;
-        Nanite.bVoxelNDF = true;
-        Nanite.bVoxelOpacity = false;
-        Nanite.FallbackTarget = ENaniteFallbackTarget::RelativeError;
-        Nanite.FallbackRelativeError = 1.0f;
-    }
+    Mesh->GetNaniteSettings() = FSCMeshes::NaniteSettings(Data);
     Stats.bNaniteEnabled = Data.bEnableNanite;
     Stats.NaniteReason = Data.bEnableNanite ? TEXT("accepted") : TEXT("skipped:translucent");
     auto& Source = Mesh->GetPartial<FStaticMeshEditorData>();
@@ -486,7 +493,8 @@ TUniquePtr<FSCRuntimeMeshData> FSCMeshes::BuildRuntimeNanite(const FSCDerivedMes
     }
     FSCRuntimeMeshOptions Options;
     Options.bCollision = false; // The importer has the exact, unsplit Chaos geometry.
-    auto Built = SCRuntimeMesh::Build(MoveTemp(Source), Options, Error, Cancel);
+    const FMeshNaniteSettings Settings = NaniteSettings(Data);
+    auto Built = SCRuntimeMesh::Build(MoveTemp(Source), Options, Error, Cancel, &Settings);
     if (Built)
         for (auto& Section : Built->Render->LODResources[0].Sections)
             Section.bEnableCollision = !Data.CollisionBytes.IsEmpty();

@@ -10,8 +10,8 @@
 # The engine is the SCViewer fork of UE 6 (ue6-main) built from source (plan D24): -Engine, else $env:UE_ENGINE_ROOT, else
 # %USERPROFILE%\UnrealEngine-6-src.
 # Every level the record names is cooked (WP-F10: its level_digests' keys: all environments, all vehicles, the player,
-# cargo, obstacles and the terrain level), each stamp checked against StampFormat and the record's provenance.archive; no simulation pack
-# (.ucpack) is staged. -ListOnly prints the levels and their stamp results and stops (no FX check, no -Check, no
+# cargo, obstacles and the terrain level), each stamp checked against StampFormat and the record's provenance.archive.
+# Only this scenario's bundle is staged as a loose pack. -ListOnly prints the bundle and the stamp results (no FX check, no -Check, no
 # packaging); -SimPackCli <exe> is forwarded to the SCPrepare -Check run (a record prepared with an explicit writer) and, for a
 # record with a terrain level, must be the writer provenance.writer names (its BLAKE3; checked also with -ListOnly).
 # Usage: game/scripts/package_showcase.ps1 -Scenario golem_showcase
@@ -30,6 +30,7 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 # Invoke-Editor (waits for the editor alone, not zenserver, and kills one that outlives its time limit;
 # UE_EDITOR_TIMEOUT_MIN overrides every limit below) and Format-EditorArg.
 . (Join-Path $Root 'scripts\lib\editor.ps1')
+. (Join-Path $PSScriptRoot 'lib\scenario_bundle.ps1')
 $Project = Join-Path $Root 'game\UnrealCitizen.uproject'
 if (-not $Out) { $Out = Join-Path $Root "out\win64\$Scenario" }
 # Absolute here: UAT resolves a relative -archivedirectory against the engine root, not this directory.
@@ -57,6 +58,9 @@ if (-not $RecordFormat -or -not $StampFormat) { throw "No RecordFormat or StampF
 $RecordFile = Join-Path $Root "game\Content\SCPrepared\$Scenario.json"
 if (-not (Test-Path $RecordFile)) { throw "Scenario $Scenario is not prepared (no $RecordFile): run $Prepare" }
 $Record = [IO.File]::ReadAllText($RecordFile) | ConvertFrom-Json
+$Content = Join-Path $Root 'game\Content'
+$Bundle = Get-ScenarioBundlePath $Record $Scenario
+if (-not (Test-Path -LiteralPath (Join-Path $Content $Bundle) -PathType Leaf)) { throw "Missing ${Bundle}: run $Prepare" }
 if ([int]$Record.format -ne $RecordFormat) { throw "Scenario $Scenario was prepared with format $($Record.format), current $RecordFormat`: run $Prepare" }
 $Definition = Join-Path $Root "game\Config\Scenarios\$Scenario.json"
 if (-not (Test-Path $Definition)) { throw "No scenario $Definition" }
@@ -137,7 +141,7 @@ if ($Record.terrain_level -and $SimPackCli) {
     Write-Output ("WRITER {0} {1} digest={2} provenance={3}" -f $(if ($WriterDigest -ceq $Want) { 'ok' } else { 'CHANGED' }), $Cli, $WriterDigest, $Want)
     if ($WriterDigest -cne $Want) { throw "The writer changed ($Cli is $WriterDigest, the record's provenance.writer $Want): prepare again: run $Prepare" }
 }
-Write-Output "LISTED scenario=$Scenario levels=$($Levels.Count) assets=$($Assets.Count) stamp_format=$StampFormat build=$Build"
+Write-Output "LISTED scenario=$Scenario levels=$($Levels.Count) assets=$($Assets.Count) stamp_format=$StampFormat build=$Build bundle=$Bundle"
 if ($ListOnly) { return }
 $Maps = '/Game/Maps/Viewer+' + ($Levels -join '+')
 $Extra = ' -SCMaxQuality'
@@ -169,9 +173,10 @@ foreach ($Stale in 'scbridge.dll', 'scbridge.pdb') {
     $Path = Join-Path $ArchiveDir "UnrealCitizen\Binaries\Win64\$Stale"
     if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force; Write-Output "REMOVED_STALE $Path" }
 }
-# No simulation pack is staged (WP-F10 section 3 "Files": SCPacks is not staged until F9).
-$Packs = @(Get-ChildItem -LiteralPath $ArchiveDir -Recurse -Filter '*.ucpack' -ErrorAction SilentlyContinue)
-if ($Packs) { throw "The package stages simulation packs: $($Packs[0].FullName)" }
+# The sim opens the bundle through the filesystem, at its recorded path under Content.
+$PackagedContent = Join-Path $ArchiveDir 'UnrealCitizen\Content'
+Copy-ScenarioBundle $Bundle $Content $PackagedContent
+Assert-ScenarioBundle $Bundle $PackagedContent $ArchiveDir
 # A Windows build does not read the staged command line (UECommandLine.txt): the launcher passes it.
 $Launcher = "@echo off`r`nrem UnrealCitizen showcase: scenario $Scenario ($Config).`r`nstart `"`" `"%~dp0UnrealCitizen.exe`" -Scenario=$Scenario$Extra -SCShowcase %*`r`n"
 [IO.File]::WriteAllText((Join-Path $ArchiveDir 'Play_UnrealCitizen.bat'), $Launcher)

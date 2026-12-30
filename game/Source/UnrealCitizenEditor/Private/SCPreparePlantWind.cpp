@@ -24,7 +24,7 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
     const int32 Budget = SCTreeWindFit::BoneBudget(Static.GetStaticMesh()->GetBoundingBox().GetSize().Z, bCover);
     FSCDerivedMesh Derived;
     SCTreeSkeleton::FTree Tree;
-    if (!FSCMeshImporter::Derive(Source, Glb, Derived, Error, Sidecars, nullptr, &Tree, Budget)) return false;
+    if (!FSCMeshImporter::Derive(Source, Glb, Derived, Error, Sidecars, nullptr, nullptr, &Tree, Budget)) return false;
     SCTreeWindFit::FPlantFit Fit;
     if (!SCTreeWindFit::MeasurePlant(Derived, Tree, Static, ReferenceHeight, Fit))
     {

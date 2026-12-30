@@ -93,7 +93,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     const FSCMaterialSet* Sets[] = {Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Placement.MaterialSidecar; })};
     FSCDerivedMesh Derived;
     SCTreeSkeleton::FTree Tree;
-    if (!FSCMeshImporter::Derive(Source, Placement.MeshAsset, Derived, Error, Sets, nullptr, &Tree, 64, 160)) return false;
+    if (!FSCMeshImporter::Derive(Source, Placement.MeshAsset, Derived, Error, Sets, nullptr, nullptr, &Tree, 64, 160)) return false;
     if (!Derived.bVoxelizePlant || Tree.Bones.FilterByPredicate([](const auto& Bone) { return Bone.bSpray; }).IsEmpty())
     {
         Error = FString::Printf(TEXT("the witness came back with %d bones and voxel eligibility %d"), Tree.Bones.Num(), Derived.bVoxelizePlant);

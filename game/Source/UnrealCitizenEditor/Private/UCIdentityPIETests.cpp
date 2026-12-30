@@ -109,6 +109,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "../../UnrealCitizen/Private/Sim/UCSimTestAccess.h"
+#include "Cargo/SCCargoSubsystem.h"
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -2429,6 +2430,15 @@ bool FUCIdentityPIELinkedCargoTest::RunTest(const FString&)
     if (!NeedsC2(*this, TEXT("linked cargo"))) return true;
     const TSharedRef<FTwo> S = MakeShared<FTwo>();
     BeginTwo(this, S);
+    // Applying the cargo setup issues its own door orders after the scenario reaches Running.
+    Step(this, TEXT("both clients finished setting up cargo"), 120, [S] {
+        for (const TSharedRef<FRun>& Run : S->R)
+        {
+            const USCCargoSubsystem* Cargo = USCCargoSubsystem::Get(Run->W.Get());
+            if (!Cargo || !Cargo->ActivityReasons().IsEmpty()) return false;
+        }
+        return true;
+    });
     auto E0 = [S]() { return S->Env(0); };
     auto Src = [S]() { return int32(int64(S->Values.FindRef(TEXT("src")))); };
     auto Dst = [S]() { return int32(int64(S->Values.FindRef(TEXT("dst")))); };

@@ -46,6 +46,9 @@ public:
 private:
 #if SC_WITH_MESH_BUILDER
     struct FPipelinePrecache;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FSCGeometryPipelineTimeoutTest;
+#endif
 #endif
     struct FPending
     {
@@ -82,6 +85,7 @@ private:
         TUniquePtr<FSCRuntimeMeshData> Data;
         TArray<uint8> CacheBlob;
         FString Error;
+        double CompletedAt = 0;
     };
 #endif
     struct FFineBuild
@@ -99,6 +103,9 @@ private:
 
     void BeginPromotion(int32 Index);
     void SubmitPromotion();
+#if SC_WITH_MESH_BUILDER
+    bool IsPromotionReady(double Now) const;
+#endif
     void FinishPromotion(bool bWait);
     void WriteOne();
     void PublishIfDue();

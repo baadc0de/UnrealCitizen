@@ -57,6 +57,8 @@ param(
     [switch]$DryRun,
     [switch]$Why,
     [switch]$NoRebuild,
+    # A staged Win64 Development SCViewer executable, for the game target's dedicated gates.
+    [string]$GameClient = '',
     [switch]$RequireWitness,
     # With -RequireWitness: a regular expression the editor log of THIS run must match, the line a witness prints
     # when it really ran (a case that is passed by without a message leaves no prerequisite exit to catch).
@@ -70,6 +72,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $Engine = (Resolve-Path -LiteralPath $Engine).ProviderPath # from the caller's place, not from where this script goes; an error when it is not there
 . "$PSScriptRoot\lib\affected.ps1"
+. "$PSScriptRoot\lib\automation_tests.ps1"
 . "$PSScriptRoot\lib\dlss.ps1"
 . "$PSScriptRoot\lib\editor.ps1"
 . "$PSScriptRoot\lib\target.ps1"
@@ -78,7 +81,11 @@ $targetDir = Get-CargoTargetDir -Root $root
 
 function Get-Rel([string]$Full) { $Full.Substring($root.Length + 1).Replace('\', '/') }
 
-$a = Get-AffectedCrates -Root $root -Base $Base
+if ($GameClient -and ($Project -ne 'viewer' -or -not $Filter -or -not $NoRebuild)) {
+    throw '-GameClient takes -Project viewer, -NoRebuild and an explicit -Filter'
+}
+# An explicit test run against an existing build needs no change selection or Cargo.
+$a = if (-not ($Filter -and $NoRebuild)) { Get-AffectedCrates -Root $root -Base $Base }
 $rustModule = [ordered]@{ 'ucsim' = 'UcSimLib'; 'scbridge-ffi' = 'SCBridgeLib'; 'scviewer-cli' = 'UnrealCitizenEditor' }
 $rebuild = @{}
 foreach ($k in $rustModule.Keys) { if ($a.All -or ($a.Packages -contains $k)) { $rebuild[$k] = $true } }
@@ -126,8 +133,8 @@ foreach ($m in $names) {
         if ($null -eq $text) { $text = '' }
         $sources[$rel] = @{ Module = $m; Text = $text; Leaf = $s.Name
             Includes = @([regex]::Matches($text, '#\s*include\s+"([^"]+)"') | ForEach-Object { Split-Path $_.Groups[1].Value -Leaf }) }
-        foreach ($t in [regex]::Matches($text, 'IMPLEMENT_\w*AUTOMATION_TEST\w*\(\s*\w+\s*,\s*"([^"]+)"\s*,([^)]*)\)')) {
-            $modules[$m].Tests += [pscustomobject]@{ Name = $t.Groups[1].Value; Flags = $t.Groups[2].Value; File = $rel; Module = $m }
+        foreach ($t in Get-SourceAutomationTests $text ([bool]$GameClient)) {
+            $modules[$m].Tests += [pscustomobject]@{ Name = $t.Name; Flags = $t.Flags; Available = $t.Available; File = $rel; Module = $m }
         }
     }
 }
@@ -223,13 +230,17 @@ function Get-Loaded([string]$Proj) {
 $runsIn = @{}
 foreach ($t in $selectedTests) {
     foreach ($proj in $projects) {
-        if ($t.Flags -notmatch 'NonNullRHI' -and (Get-Loaded $proj) -contains $t.Module) { if (-not $runsIn[$proj]) { $runsIn[$proj] = @() }; $runsIn[$proj] += $t }
+        if ($t.Available -and ($GameClient -or $t.Flags -notmatch 'NonNullRHI') -and (Get-Loaded $proj) -contains $t.Module) {
+            if (-not $runsIn[$proj]) { $runsIn[$proj] = @() }; $runsIn[$proj] += $t
+        }
     }
 }
 $outstanding = @($selectedTests | Where-Object { $t = $_; -not ($projects | Where-Object { $runsIn[$_] -contains $t }) })
 Write-Host "tests selected: $($selectedTests.Count) (outstanding: $($outstanding.Count))"
 foreach ($o in $outstanding) {
-    $reason = if ($o.Flags -match 'NonNullRHI') { 'needs a GPU session, not -nullrhi' } else { "module $($o.Module) is not loaded by: $($projects -join ', ')" }
+    $reason = if ($o.Flags -match 'NonNullRHI' -and -not $GameClient) { 'needs a GPU session, not -nullrhi' }
+              elseif (-not $o.Available) { 'requires a different automation target' }
+              else { "module $($o.Module) is not loaded by: $($projects -join ', ')" }
     Write-Host "  outstanding: $($o.Name) ($reason)"
 }
 
@@ -252,7 +263,7 @@ if (-not $NoRebuild) {
 }
 foreach ($s in $steps) { Write-Host "rebuild $($s[0]): $($s[1]) $($s[2] -join ' ')" }
 $stamp = Get-Date -Format yyyyMMdd-HHmmss
-$editor = "$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
+$editor = if ($GameClient) { $GameClient } else { "$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" }
 $plans = foreach ($proj in $projects) {
     # (An absent key indexed inside @() is one null element in Windows PowerShell, not an empty array.)
     $runnable = @(if ($runsIn.ContainsKey($proj)) { $runsIn[$proj] })
@@ -281,8 +292,10 @@ $plans = foreach ($proj in $projects) {
     $outDir = Join-Path $root "out\ue-tests\$stamp-$proj"
     $log = Join-Path $outDir 'editor.log'
     # Not -nosound: the audio tests decode BINKA, whose codec factory -nosound leaves unregistered.
-    $argv = @("`"$uproject`"", "-ExecCmds=`"Automation RunTests $($prefixes -join '+')`"", '-TestExit="Automation Test Queue Empty"',
-              '-unattended', '-nullrhi', '-nosplash', '-nopause', "-abslog=`"$log`"")
+    $argv = if ($GameClient) { @('/Game/Maps/Viewer', '-RenderOffScreen', '-windowed', '-resx=1280', '-resy=720', '-SCDefaults', '-SCNoUI', '-SCNoArchive') }
+            else { @("`"$uproject`"", '-nullrhi') }
+    $argv += @("-ExecCmds=`"Automation RunTests $($prefixes -join '+')`"", '-TestExit="Automation Test Queue Empty"',
+               '-unattended', '-nosplash', '-nopause', "-abslog=`"$log`"")
     $extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
     # What is printed here goes into a pull request, and a value can be a password: of the caller's further arguments only the names are said.
     $extraShown = @($extraArgv | ForEach-Object { if ($_ -match '^"?(-[^=\s"]+)(=?)') { "$($Matches[1])$(if ($Matches[2]) { '=...' })" } else { '...' } })

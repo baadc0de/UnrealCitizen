@@ -49,7 +49,7 @@ tests.) "The gate" below is what the nightly run does.
   - **The gate is `-Full`**, once per night: it
     rebuilds `ucsim.dll` and `scbridge.dll`, each with its C header checked against the Rust ABI and the staged copy
     (`-NoHeaderWrite`: drift fails, never repaired there), the writer (into `./target`) and the editor target, and
-    runs every automation test of the game project (the count moves with every merge: `-Full -DryRun` prints it; the
+    runs the editor automation of the game project (the count moves with every merge: `-Full -DryRun` prints it; the
     editor took 3 to 6 minutes, warm to cold derived data, 182–368 s for the 346 tests of 2026-12-04) and of the viewer project
     (195 tests on 2026-12-25, a minute). The rebuild
     steps before the editor starts cost about a minute with nothing to rebuild: each step's seconds and
@@ -67,7 +67,8 @@ tests.) "The gate" below is what the nightly run does.
     dedicated gate command (`scripts/contact_gate.ps1`, ...). **An exit the table does not
     know fails the run**: a test that gains an early exit adds it to the table, with its gate, in the same PR (an
     ordinary log line that says "skipped" is entered as `Kind = 'log'`). Tests no run can reach (`NonNullRHI` under
-    `-nullrhi`, a module the run projects do not load) are listed as outstanding gates. `-Filter 'A+B'` names tests
+    `-nullrhi`, a different build target or an unloaded module) are listed as outstanding gates. The runtime-mesh gate cooks the Viewer map and runs the Development game tests with RHI.
+    -Filter 'A+B'` names tests
     or groups (each must name a test) and runs exactly those: a test goes to the engine as `^name$`, a group as the
     prefix `^name.` (a bare name is a substring there); `-DryRun -Why` shows the selection, the reasons and the rebuilds.
     `game/scripts/sim-tests.ps1` (two fresh-editor runs) is for session-lifetime checks.

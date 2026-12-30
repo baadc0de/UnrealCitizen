@@ -182,12 +182,15 @@ int32 FSCMeshImporter::LeafOutlineVersion()
 }
 
 bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error,
-    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache, SCTreeSkeleton::FTree* Tree,
-    int32 TreeBudget, int32 SprayBudget)
+    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache, double* ReadSeconds,
+    SCTreeSkeleton::FTree* Tree, int32 TreeBudget, int32 SprayBudget)
 {
     Out = FSCDerivedMesh();
     TArray<uint8> Bytes;
-    if (!Source.ReadBytes(Path, Bytes, Error)) return false;
+    const double ReadStart = ReadSeconds ? FPlatformTime::Seconds() : 0.;
+    const bool bRead = Source.ReadBytes(Path, Bytes, Error);
+    if (ReadSeconds) *ReadSeconds = FPlatformTime::Seconds() - ReadStart;
+    if (!bRead) return false;
     Out.ContentHash = FSCPackageReader::Hash(Bytes);
     FGlb G;
     if (!G.Parse(Bytes))
