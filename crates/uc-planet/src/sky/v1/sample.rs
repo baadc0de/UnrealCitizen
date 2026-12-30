@@ -13,8 +13,14 @@ use crate::{
 };
 
 /// The part of the way from the wind at 10 m to the wind at 8 km that is made at a height, metres and 2^16.
-const HEIGHTS: [(i64, i64); 6] =
-    [(10, 0), (100, 6_554), (500, 18_350), (1_500, 30_147), (4_000, 45_875), (8_000, ONE)];
+const HEIGHTS: [(i64, i64); 6] = [
+    (10, 0),
+    (100, 6_554),
+    (500, 18_350),
+    (1_500, 30_147),
+    (4_000, 45_875),
+    (8_000, ONE),
+];
 /// Gusts travel with the wind for this long before they come from a new hash.
 const GUST_LIFE: i64 = 64 * 60;
 /// `ilog2` of the two sizes of gusts in units: 256 and 64 m.
@@ -73,7 +79,10 @@ impl Weather {
         };
         let ((i, s), (j, t)) = (line(u), line(sign * v));
         let face = 2 * axis as u8 + u8::from(sign < 0);
-        Spot { node: PostAddr::new(body, face, level, i, j), share: [s, t] }
+        Spot {
+            node: PostAddr::new(body, face, level, i, j),
+            share: [s, t],
+        }
     }
 
     /// The nodes that a sample at `node` needs from `keyframe` to the next. They serve the whole cell for a minute.
@@ -85,9 +94,15 @@ impl Weather {
             at.copy_from_slice(&row);
         }
         let (body, face, level, i, j) = node.parts();
-        let ground_m = [(0, 0), (1, 0), (0, 1), (1, 1)]
-            .map(|(a, b)| self.climate(PostAddr::new(body, face, level, i + a, j + b)).ground_m);
-        Corners { keyframe, nodes, ground_m }
+        let ground_m = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| {
+            self.climate(PostAddr::new(body, face, level, i + a, j + b))
+                .ground_m
+        });
+        Corners {
+            keyframe,
+            nodes,
+            ground_m,
+        }
     }
 
     /// `place`: 2^-10 m from the body's centre. `tick` lies in the minute of the corners.
@@ -102,20 +117,41 @@ impl Weather {
         let weights = [(1 << 14) - later, later].map(|w| flat.map(|f| f * w));
         // The value of a field at 2^16.
         let field = |get: fn(&Node) -> i64| -> i64 {
-            let sum = |k: usize| (0..4).map(|n| get(&corners.nodes[k][n]) * weights[k][n]).sum::<i64>();
+            let sum = |k: usize| {
+                (0..4)
+                    .map(|n| get(&corners.nodes[k][n]) * weights[k][n])
+                    .sum::<i64>()
+            };
             (sum(0) + sum(1)) >> 30
         };
-        let ground = corners.ground_m.iter().zip(flat).map(|(&g, w)| i64::from(g) * w).sum::<i64>() >> 16;
+        let ground = corners
+            .ground_m
+            .iter()
+            .zip(flat)
+            .map(|(&g, w)| i64::from(g) * w)
+            .sum::<i64>()
+            >> 16;
         let share = |get: fn(&Node) -> i64| (field(get) / 255) as i32;
-        let low = [field(|n| n.wind_low[0].into()), field(|n| n.wind_low[1].into()), field(|n| n.wind_low[2].into())];
-        let high =
-            [field(|n| n.wind_high[0].into()), field(|n| n.wind_high[1].into()), field(|n| n.wind_high[2].into())];
+        let low = [
+            field(|n| n.wind_low[0].into()),
+            field(|n| n.wind_low[1].into()),
+            field(|n| n.wind_low[2].into()),
+        ];
+        let high = [
+            field(|n| n.wind_high[0].into()),
+            field(|n| n.wind_high[1].into()),
+            field(|n| n.wind_high[2].into()),
+        ];
         let storminess = share(|n| i64::from(n.storminess));
         // Height above the climate's ground, metres at 2^16.
         let far = sqrt(place.iter().map(|&c| c * c).sum());
         let up = aloft(((far - sky.ball.radius) << 6) - ground);
         let mean: Vec3 = std::array::from_fn(|x| low[x] + mul(high[x] - low[x], up));
-        let gust = ONE + mul(sky.gust(place, mean, tick), ONE * 3 / 10 + i64::from(storminess) * 3 / 4);
+        let gust = ONE
+            + mul(
+                sky.gust(place, mean, tick),
+                ONE * 3 / 10 + i64::from(storminess) * 3 / 4,
+            );
         Sample {
             wind: mean.map(|c| ((c * 10 >> 16) * gust >> 16) as i32),
             cover_low: share(|n| i64::from(n.cover_low)),

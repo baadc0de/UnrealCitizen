@@ -8,7 +8,9 @@ use crate::{
     lattice::{direction, place},
     sky::{
         Body, KEYFRAME_TICKS, Storm, StormId, StormKind, Strike,
-        fixed::{ONE, TURN, UNIT, Vec3, add, axes, blend, cos, cross, dot, mul, sin, smooth, sqrt, sub},
+        fixed::{
+            ONE, TURN, UNIT, Vec3, add, axes, blend, cos, cross, dot, mul, sin, smooth, sqrt, sub,
+        },
     },
 };
 
@@ -124,7 +126,10 @@ impl Draw {
 
     /// The n-th draw, 0 to 2^32 - 1.
     fn get(self, n: u64) -> i64 {
-        (mix(self.0.wrapping_add((n + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))) >> 32) as i64
+        (mix(self
+            .0
+            .wrapping_add((n + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+            >> 32) as i64
     }
 
     fn between(self, n: u64, [lo, hi]: [i64; 2]) -> i64 {
@@ -164,7 +169,12 @@ pub(super) fn birth_cells(k: u8, body: &Body) -> Vec<BirthCell> {
                 let area = sqrt(dot(normal, normal)) / 2 * ONE / (6_250 * 6_250);
                 let up = middle[2] * UNIT / (i64::from(body.radius_m) << 10);
                 let share = mul(area, thunder(&Belt::at(up)));
-                cells.push(BirthCell { middle, corners, half, share });
+                cells.push(BirthCell {
+                    middle,
+                    corners,
+                    half,
+                    share,
+                });
             }
         }
     }
@@ -192,7 +202,13 @@ impl StormId {
         };
         let slot = ((self.0 >> 20) & ((1 << 34) - 1)) as i64 + FIRST_SLOT;
         let cell = ((self.0 >> 8) & 0xFFF) as usize;
-        Some(((self.0 >> 56) as u8, kind, slot, cell, (self.0 & 0xFF) as i64))
+        Some((
+            (self.0 >> 56) as u8,
+            kind,
+            slot,
+            cell,
+            (self.0 & 0xFF) as i64,
+        ))
     }
 }
 
@@ -210,11 +226,15 @@ impl Birth {
         let age = now - self.born;
         let share = (age << 16) / self.life;
         let grown = match self.kind {
-            StormKind::Low => mul(smooth(share, 0, ONE / 3), smooth(ONE - share, 0, ONE * 2 / 5)),
+            StormKind::Low => mul(
+                smooth(share, 0, ONE / 3),
+                smooth(ONE - share, 0, ONE * 2 / 5),
+            ),
             StormKind::Cell => mul(smooth(share, 0, ONE / 3), smooth(ONE - share, 0, ONE / 2)),
         };
         let across = sqrt(dot(self.x, self.x));
-        let turn = ((i64::from(ball.turn(self.speed, age)) << 30) / across) as u32;
+        // (a small body is gone round more than once, so the turn is cut off after the division)
+        let turn = ((ball.turn(self.speed, age) << 16) / (across >> 14)) as u32;
         let up = add(self.middle, blend(self.x, cos(turn), self.y, sin(turn)));
         let ahead = blend(self.x, -sin(turn), self.y, cos(turn));
         Live {
@@ -249,10 +269,18 @@ impl BodySky {
     fn low(&self, slot: i64, draw: i64, now: i64) -> Option<Birth> {
         let id = StormId::pack(self.body.id, StormKind::Low, slot, 0, draw);
         let d = Draw::new(self.storms, id);
-        if d.get(0) >> 16 >= mul(admitted(LOW_DRAWS, self.body.storm_rate_q8, draw), LOW_SHARE) {
+        if d.get(0) >> 16
+            >= mul(
+                admitted(LOW_DRAWS, self.body.storm_rate_q8, draw),
+                LOW_SHARE,
+            )
+        {
             return None;
         }
-        let (born, life) = (slot * LOW_SLOT + d.between(5, [0, LOW_SLOT]), d.between(6, LOW_LIFE));
+        let (born, life) = (
+            slot * LOW_SLOT + d.between(5, [0, LOW_SLOT]),
+            d.between(6, LOW_LIFE),
+        );
         if now < born || now >= born + life {
             return None;
         }
@@ -285,11 +313,19 @@ impl BodySky {
     /// Where the thunder of a birth cell and an hour stands, when any of it can touch the cap within the reach.
     fn line(&self, hour: i64, cell: usize, within: Option<(Cap, i64)>) -> Option<Line> {
         let from = &self.cells[cell];
-        let d = Draw::new(self.lines, StormId::pack(self.body.id, StormKind::Cell, hour, cell, 0));
+        let d = Draw::new(
+            self.lines,
+            StormId::pack(self.body.id, StormKind::Cell, hour, cell, 0),
+        );
         let [s, t] = [0, 1].map(|n| d.get(n) >> 16);
         let weights = [(ONE - s) * (ONE - t), s * (ONE - t), (ONE - s) * t, s * t].map(|w| w >> 2);
-        let flat: Vec3 =
-            std::array::from_fn(|x| from.corners.iter().zip(weights).map(|(c, w)| (c[x] * w) >> 30).sum());
+        let flat: Vec3 = std::array::from_fn(|x| {
+            from.corners
+                .iter()
+                .zip(weights)
+                .map(|(c, w)| (c[x] * w) >> 30)
+                .sum()
+        });
         if within.is_some_and(|(cap, reach)| !cap.near(flat, reach)) {
             return None;
         }
@@ -308,7 +344,13 @@ impl BodySky {
     fn thick(&self, line: &Line, hour: i64) -> i64 {
         *line.thick.get_or_init(|| {
             let belt = Belt::at((line.middle[2] << 30) / self.ball.radius);
-            let broad = self.fair.broad(&self.ball, line.middle, &belt, hour * HOUR + HOUR / 2, [0; 3]);
+            let broad = self.fair.broad(
+                &self.ball,
+                line.middle,
+                &belt,
+                hour * HOUR + HOUR / 2,
+                [0; 3],
+            );
             smooth(broad, CLUSTER[0], CLUSTER[1])
         })
     }
@@ -323,18 +365,32 @@ impl BodySky {
     ) -> Option<Birth> {
         let (_, _, hour, _, draw) = id.parts()?;
         let d = Draw::new(self.storms, id);
-        let (born, life) = (hour * HOUR + d.between(5, [0, HOUR]), d.between(6, CELL_LIFE));
+        let (born, life) = (
+            hour * HOUR + d.between(5, [0, HOUR]),
+            d.between(6, CELL_LIFE),
+        );
         let lot = d.get(0) >> 16;
-        let share = mul(admitted(CELL_DRAWS, self.body.storm_rate_q8, draw), line.share);
+        let share = mul(
+            admitted(CELL_DRAWS, self.body.storm_rate_q8, draw),
+            line.share,
+        );
         if now < born || now >= born + life || lot >= share {
             return None;
         }
         // Two draws added: denser in the middle.
-        let off = |n: u64, most: i64| (d.between(n, [-most, most]) + d.between(n + 1, [-most, most])) / 2;
-        let step = blend(line.axes[0], off(3, CELL_LINE[0]), line.axes[1], off(11, CELL_LINE[1]));
+        let off =
+            |n: u64, most: i64| (d.between(n, [-most, most]) + d.between(n + 1, [-most, most])) / 2;
+        let step = blend(
+            line.axes[0],
+            off(3, CELL_LINE[0]),
+            line.axes[1],
+            off(11, CELL_LINE[1]),
+        );
         let birth = add(line.middle, step);
         let speed = d.between(9, CELL_SPEED);
-        if within.is_some_and(|(cap, reach)| !cap.near(birth, reach + self.ball.units(speed, now - born))) {
+        if within.is_some_and(|(cap, reach)| {
+            !cap.near(birth, reach + self.ball.units(speed, now - born))
+        }) {
             return None;
         }
         if lot >= mul(share, self.thick(line, hour)) {
@@ -344,7 +400,11 @@ impl BodySky {
         // With the wind between the decks, 40 degrees to either side.
         let belt = Belt::at(up[2]);
         let [east, pole] = axes(up);
-        let back = if belt.east[0] + belt.east[1] < 0 { 1 << 31 } else { 0u32 };
+        let back = if belt.east[0] + belt.east[1] < 0 {
+            1 << 31
+        } else {
+            0u32
+        };
         let course = back.wrapping_add(d.between(10, [-TURN / 9, TURN / 9]) as u32);
         Some(Birth {
             id,
@@ -352,7 +412,8 @@ impl BodySky {
             born,
             life,
             // Most are small.
-            radius_m: CELL_RADIUS[0] + ((d.between(7, [0, CELL_RADIUS[1] - CELL_RADIUS[0]]) * d.get(13)) >> 32),
+            radius_m: CELL_RADIUS[0]
+                + ((d.between(7, [0, CELL_RADIUS[1] - CELL_RADIUS[0]]) * d.get(13)) >> 32),
             peak: d.between(8, [ONE / 2, ONE]),
             speed,
             middle: [0; 3],
@@ -383,7 +444,8 @@ impl BodySky {
         };
         let near = |cell: usize, from_line: Option<(Cap, i64)>| {
             let from = &self.cells[cell];
-            from.share > 0 && from_line.is_none_or(|(cap, reach)| cap.near(from.middle, from.half + reach))
+            from.share > 0
+                && from_line.is_none_or(|(cap, reach)| cap.near(from.middle, from.half + reach))
         };
         let far = from_line(CELL_LIFE[1]);
         let births: Vec<usize> = (0..self.cells.len()).filter(|&n| near(n, far)).collect();
@@ -422,7 +484,12 @@ impl BodySky {
         for n in 0..count as u64 {
             let [when, way, far, strength] = [1, 2, 3, 4].map(|x| d.get(4 * n + x));
             let out_by = sqrt(far << 32) >> 16;
-            let step = blend(storm.axes[0], cos(way as u32), storm.axes[1], sin(way as u32));
+            let step = blend(
+                storm.axes[0],
+                cos(way as u32),
+                storm.axes[1],
+                sin(way as u32),
+            );
             let step = step.map(|c| (c * mul(storm.radius, out_by)) >> 30);
             let place = add(storm.at, step).map(|c| ((c << 30) / self.ball.radius) as i32);
             out.push(Strike {
@@ -443,7 +510,10 @@ const CLUSTER: [i64; 2] = [-6_000, 16_000];
 
 /// How readily a climate makes thunder, at 2^16: warm and wet.
 fn thunder(belt: &Belt) -> i64 {
-    mul(smooth(belt.temperature, 0, 2_300), smooth(belt.moist, ONE / 4, ONE * 3 / 4))
+    mul(
+        smooth(belt.temperature, 0, 2_300),
+        smooth(belt.moist, ONE / 4, ONE * 3 / 4),
+    )
 }
 
 /// A thunder cell as the nodes of one level see it.
@@ -474,7 +544,10 @@ impl CellShape {
     /// The farthest that any cell reaches at a spacing.
     pub(super) fn farthest(spacing: i64) -> i64 {
         let own = CELL_RADIUS[1] * 1024;
-        mul((sqrt(own * own + spacing * spacing * 5 / 8) + 1) * ANVIL, TORN)
+        mul(
+            (sqrt(own * own + spacing * spacing * 5 / 8) + 1) * ANVIL,
+            TORN,
+        )
     }
 
     /// Shares of the core and of the high deck at a place; `torn` pushes the edges in and out.
@@ -490,7 +563,10 @@ impl CellShape {
             let rest = (ONE - q).max(0);
             mul(rest, rest)
         };
-        Some([mul(bump(q), self.strength), mul(bump(q / (ANVIL * ANVIL)), self.strength)])
+        Some([
+            mul(bump(q), self.strength),
+            mul(bump(q / (ANVIL * ANVIL)), self.strength),
+        ])
     }
 }
 

@@ -5,9 +5,11 @@ mod fair;
 mod low;
 mod sample;
 mod storms;
+mod witness;
 
 pub use climate::Climate;
 pub use sample::{Corners, Sample, Spot};
+pub(super) use witness::witness;
 
 use climate::Belt;
 use fair::Fair;
@@ -28,7 +30,6 @@ const BLOCK: u32 = 16;
 
 /// The weather of the bodies of one episode.
 pub struct Weather {
-    seed: u64,
     bodies: Vec<BodySky>,
 }
 
@@ -56,7 +57,10 @@ struct Ball {
 impl Ball {
     fn new(radius_m: u32) -> Self {
         // 2 pi x 1,024 = 6,434.
-        Self { radius: i64::from(radius_m) << 10, per_unit: (1 << 56) / (i64::from(radius_m) * 6_434) }
+        Self {
+            radius: i64::from(radius_m) << 10,
+            per_unit: (1 << 56) / (i64::from(radius_m) * 6_434),
+        }
     }
 
     /// Units of way at a speed in cm/s.
@@ -64,9 +68,9 @@ impl Ball {
         speed * ticks * 128 / 750
     }
 
-    /// The angle of that way round the body.
-    fn turn(&self, speed: i64, ticks: i64) -> u32 {
-        ((self.units(speed, ticks) * self.per_unit) >> 24) as u32
+    /// The angle of that way round the body, a turn at 2^32; more than one turn is not cut off.
+    fn turn(&self, speed: i64, ticks: i64) -> i64 {
+        (self.units(speed, ticks) * self.per_unit) >> 24
     }
 }
 
@@ -83,7 +87,10 @@ impl Weather {
     pub fn new(seed: u64, bodies: &[Body]) -> Result<Self, String> {
         for (n, body) in bodies.iter().enumerate() {
             if !(100_000..=1_300_000).contains(&body.radius_m) || body.storm_rate_q8 > 1_024 {
-                return Err("weather needs radius_m in 100000..=1300000 and storm_rate_q8 at most 1024".into());
+                return Err(
+                    "weather needs radius_m in 100000..=1300000 and storm_rate_q8 at most 1024"
+                        .into(),
+                );
             }
             if bodies[..n].iter().any(|other| other.id == body.id) {
                 return Err(format!("body {} has its weather twice", body.id));
@@ -110,15 +117,14 @@ impl Weather {
                 }
             })
             .collect();
-        Ok(Self { seed, bodies })
-    }
-
-    pub fn seed(&self) -> u64 {
-        self.seed
+        Ok(Self { bodies })
     }
 
     fn body(&self, id: u8) -> &BodySky {
-        self.bodies.iter().find(|sky| sky.body.id == id).expect("a body without weather")
+        self.bodies
+            .iter()
+            .find(|sky| sky.body.id == id)
+            .expect("a body without weather")
     }
 
     /// Lines between two edges of a face on which the finest nodes lie.
@@ -134,28 +140,48 @@ impl Weather {
 
     /// `count` nodes of a level from `first` on along both indexes, row by row; replaces the content of `out`. The same
     /// nodes as asked for one by one, but the storms are found once.
-    pub fn nodes(&self, first: SkyNode, count: [u32; 2], level: u8, keyframe: u32, out: &mut Vec<Node>) {
+    pub fn nodes(
+        &self,
+        first: SkyNode,
+        count: [u32; 2],
+        level: u8,
+        keyframe: u32,
+        out: &mut Vec<Node>,
+    ) {
         let (body, face, line, i0, j0) = first.parts();
         let sky = self.body(body);
-        assert!(line == sky.k - NODE_SHIFT && level <= line, "not a node of this body");
+        assert!(
+            line == sky.k - NODE_SHIFT && level <= line,
+            "not a node of this body"
+        );
         let n = 1u32 << line;
         let lines = |from: u32, count: u32| -> Vec<f64> {
-            assert!(count > 0 && from + ((count - 1) << level) <= n, "nodes beyond the face");
-            (0..count).map(|a| coord(i64::from(from + (a << level)), i64::from(n))).collect()
+            assert!(
+                count > 0 && from + ((count - 1) << level) <= n,
+                "nodes beyond the face"
+            );
+            (0..count)
+                .map(|a| coord(i64::from(from + (a << level)), i64::from(n)))
+                .collect()
         };
         let (us, vs) = (lines(i0, count[0]), lines(j0, count[1]));
         let at = |u: f64, v: f64| place(direction_uv(face, u, v), sky.body.radius_m);
         // Lines of the lattice are great circles, so the cap through the farthest corner holds the whole rectangle.
         let cap = |us: &[f64], vs: &[f64]| {
             let middle = at(us[us.len() / 2], vs[vs.len() / 2]);
-            let radius = [(0, 0), (us.len() - 1, 0), (0, vs.len() - 1), (us.len() - 1, vs.len() - 1)]
-                .map(|(a, b)| {
-                    let d = sub(at(us[a], vs[b]), middle);
-                    sqrt(dot(d, d)) + 1
-                })
-                .into_iter()
-                .max()
-                .unwrap();
+            let radius = [
+                (0, 0),
+                (us.len() - 1, 0),
+                (0, vs.len() - 1),
+                (us.len() - 1, vs.len() - 1),
+            ]
+            .map(|(a, b)| {
+                let d = sub(at(us[a], vs[b]), middle);
+                sqrt(dot(d, d)) + 1
+            })
+            .into_iter()
+            .max()
+            .unwrap();
             Cap { middle, radius }
         };
         let scene = sky.scene(keyframe, level, cap(&us, &vs));
@@ -195,7 +221,11 @@ impl Sky for Weather {
 
     fn strikes(&self, storm: StormId, minute: u32, out: &mut Vec<Strike>) {
         out.clear();
-        if let Some(sky) = self.bodies.iter().find(|sky| sky.body.id == (storm.0 >> 56) as u8) {
+        if let Some(sky) = self
+            .bodies
+            .iter()
+            .find(|sky| sky.body.id == (storm.0 >> 56) as u8)
+        {
             sky.strikes(storm, minute, out);
         }
     }
@@ -203,7 +233,9 @@ impl Sky for Weather {
 
 /// The level of the lattice whose cells are at most 1 m wide.
 fn lattice_level(radius_m: u32) -> u8 {
-    (12..).find(|&k| 1_570_797 * i64::from(radius_m) <= 1_000_000i64 << k).unwrap()
+    (12..)
+        .find(|&k| 1_570_797 * i64::from(radius_m) <= 1_000_000i64 << k)
+        .unwrap()
 }
 
 fn ticks(keyframe: u32) -> i64 {
@@ -220,16 +252,29 @@ impl BodySky {
         let spacing = (self.ball.radius * 1_571 / 1_000) >> (self.k - NODE_SHIFT - level);
         let now = ticks(keyframe);
         let [lows, cells] = self.live(now, Some((cap, CellShape::farthest(spacing))));
-        let cells = cells.iter().map(|storm| CellShape::new(storm, spacing)).collect();
-        Scene { now, level, lows, cells }
+        let cells = cells
+            .iter()
+            .map(|storm| CellShape::new(storm, spacing))
+            .collect();
+        Scene {
+            now,
+            level,
+            lows,
+            cells,
+        }
     }
 
     fn node(&self, p: Vec3, scene: &Scene, lows: &[&Live], cells: &[&CellShape]) -> Node {
         let up = self.up(p);
         let belt = Belt::at(up[2]);
         let near: Vec<Near> = lows.iter().filter_map(|low| Near::new(low, p)).collect();
-        let twist = |over: i64| near.iter().fold([0; 3], |sum, low| add(sum, low.twist(over)));
-        let fields = self.fair.fields(&self.ball, p, &belt, scene.now, scene.level, twist);
+        let twist = |over: i64| {
+            near.iter()
+                .fold([0; 3], |sum, low| add(sum, low.twist(over)))
+        };
+        let fields = self
+            .fair
+            .fields(&self.ball, p, &belt, scene.now, scene.level, twist);
 
         // Wind: the prevailing one, slow eddies in it, the lows.
         let mut winds = belt.winds(up);
@@ -248,13 +293,18 @@ impl BodySky {
             low += part.low;
             high += part.high;
             band = either(band, part.band);
-            storm = either(storm, part.calm * 5 / 8);
+            storm = either(storm, part.depth * 5 / 8);
             for (wind, more) in winds.iter_mut().zip(near.wind()) {
                 *wind = add(*wind, more);
             }
         }
         let low = fields.low + low + DRY[0] + mul(belt.moist, WET[0]) + mul(cold, COLD[0]);
-        let high = fields.broad * 5 / 8 + fields.high + high + DRY[1] + mul(belt.moist, WET[1]) + mul(cold, COLD[1]);
+        let high = fields.broad * 5 / 8
+            + fields.high
+            + high
+            + DRY[1]
+            + mul(belt.moist, WET[1])
+            + mul(cold, COLD[1]);
         let blur = self.fair.left_out(scene.level);
         let edge = |own: i64| sqrt(own * own + blur * blur / 4);
         let mut cover_low = smooth(low, -edge(EDGE[0]), edge(EDGE[0]));
@@ -288,11 +338,19 @@ impl BodySky {
             Fall::Dust | Fall::Ash => 12,
         };
         let calm = ONE - smooth(sqrt(dot(winds[0], winds[0])), 200, 900);
-        let mist = mul(mul(smooth(fields.mist, MIST[0], MIST[1]), calm), smooth(belt.moist, ONE / 5, ONE * 5 / 8));
-        let dim = 55 + mul(belt.moist, 90) + mul(cover_low, 25) + rain * fall * 75 / 256 + mul(mul(mist, mist), 26_000);
+        let mist = mul(
+            mul(smooth(fields.mist, MIST[0], MIST[1]), calm),
+            smooth(belt.moist, ONE / 5, ONE * 5 / 8),
+        );
+        let dim = 55
+            + mul(belt.moist, 90)
+            + mul(cover_low, 25)
+            + rain * fall * 75 / 256
+            + mul(mul(mist, mist), 26_000);
         let sight = sight_code(3_900_000 / dim);
 
-        let temperature = belt.temperature + mul(fields.broad, 300) - mul(band, 400) - mul(storm, 300);
+        let temperature =
+            belt.temperature + mul(fields.broad, 300) - mul(band, 400) - mul(storm, 300);
         let byte = |share: i64| ((share * 255 + ONE / 2) >> 16) as u8;
         let height = |metres: i64| ((metres + 2_048 + 32) >> 6).clamp(0, 255) as u8;
         let speed = |wind: Vec3| wind.map(|c| c.clamp(-32_767, 32_767) as i16);
@@ -324,5 +382,4 @@ const EDGE: [i64; 2] = [15_000, 26_000];
 /// The noise from which on fair cloud rains.
 const SHOWER: i64 = 26_000;
 /// The noise between which mist forms.
-const MIST: [i64; 2] = [14_000, 40_000];
-
+const MIST: [i64; 2] = [17_000, 42_000];

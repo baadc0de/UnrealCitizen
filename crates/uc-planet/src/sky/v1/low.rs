@@ -29,7 +29,8 @@ pub(super) struct Part {
     pub low: i64,
     pub high: i64,
     pub band: i64,
-    pub calm: i64,
+    /// 1 in the middle of the strongest low, level at the edge.
+    pub depth: i64,
 }
 
 impl<'a> Near<'a> {
@@ -38,15 +39,26 @@ impl<'a> Near<'a> {
         if dot(d, d) >= low.radius * low.radius {
             return None;
         }
-        let [x, y] = low.axes.map(|axis| ((dot(d, axis) >> 30) << 16) / low.radius);
+        let [x, y] = low
+            .axes
+            .map(|axis| ((dot(d, axis) >> 30) << 16) / low.radius);
         let q2 = (x * x + y * y) >> 16;
         let rest = (ONE - q2).max(0);
-        Some(Self { low, x, y, q: sqrt(q2 << 16), window: mul(rest, rest) })
+        Some(Self {
+            low,
+            x,
+            y,
+            q: sqrt(q2 << 16),
+            window: mul(rest, rest),
+        })
     }
 
     fn turned(&self, turn: i64) -> [i64; 2] {
         let (s, c) = (sin(turn as u32), cos(turn as u32));
-        [(self.x * c + self.y * s) >> 30, (self.y * c - self.x * s) >> 30]
+        [
+            (self.x * c + self.y * s) >> 30,
+            (self.y * c - self.x * s) >> 30,
+        ]
     }
 
     fn wound(&self) -> i64 {
@@ -58,7 +70,10 @@ impl<'a> Near<'a> {
     pub(super) fn twist(&self, over: i64) -> Vec3 {
         let stirred = mul(mul(mul(STIRRED, self.window), self.low.strength), over);
         let [x, y] = self.turned(self.wound() + stirred);
-        let (dx, dy) = (mul(x - self.x, self.low.radius), mul(y - self.y, self.low.radius));
+        let (dx, dy) = (
+            mul(x - self.x, self.low.radius),
+            mul(y - self.y, self.low.radius),
+        );
         let [east, pole] = self.low.axes;
         std::array::from_fn(|k| (east[k] * dx + pole[k] * dy) >> 30)
     }
@@ -78,7 +93,7 @@ impl<'a> Near<'a> {
             low: share(band.max(head) * 7 / 8 - dry * 5 / 8),
             high: share(band.max(head) * 3 / 4 + smooth(y, -ONE / 8, ONE / 2) / 4 - dry / 2),
             band: share(band.max(head * 3 / 4)),
-            calm: mul(self.window, self.low.strength),
+            depth: mul(self.window, self.low.strength),
         }
     }
 
@@ -88,7 +103,10 @@ impl<'a> Near<'a> {
         [(WIND[0], ONE / 4), (WIND[1], -ONE / 8)].map(|(most, inwards)| {
             // 3.5 q (1 - q^2)^2 peaks at 1.
             let v = mul(mul(most * 7 / 2, self.window), self.low.strength);
-            let (x, y) = (-self.y - mul(self.x, inwards), self.x - mul(self.y, inwards));
+            let (x, y) = (
+                -self.y - mul(self.x, inwards),
+                self.x - mul(self.y, inwards),
+            );
             let (x, y) = (mul(v, x), mul(v, y));
             std::array::from_fn(|k| (east[k] * x + pole[k] * y) >> 30)
         })

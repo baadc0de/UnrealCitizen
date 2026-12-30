@@ -11,7 +11,7 @@ use crate::{
 /// Strength of the three broad octaves (524 to 131 km on the 1,000 km body) at 2^16.
 const BROAD: [i64; 3] = [62_000, 43_000, 30_000];
 /// Strength of the finer octaves, from an eighth of the broadest on (65 km) down to a node's spacing.
-const FINE: [i64; 5] = [22_000, 17_000, 13_000, 10_000, 8_000];
+const FINE: [i64; 4] = [23_000, 18_000, 14_000, 11_000];
 /// The same for the streaks of the high deck.
 const STREAKS: [i64; 4] = [26_000, 18_000, 12_000, 8_000];
 /// The streaks are this much longer along the parallels, at 2^16.
@@ -58,9 +58,10 @@ struct Copy {
     jump: Vec3,
 }
 
-/// The least cell of noise that a level keeps: 4 km at level 0.
+/// The least cell of noise that a level keeps: 8 km at level 0. Cells of 4 km, hardly wider than the 3 km between two
+/// nodes, showed the grid of the nodes.
 fn least(level: u8) -> u32 {
-    22 + u32::from(level)
+    23 + u32::from(level)
 }
 
 impl Fair {
@@ -83,7 +84,7 @@ impl Fair {
             fine: down(100, FINE.len()),
             fine_warp: three(30, top - 3),
             streaks: down(200, STREAKS.len()),
-            mist: [noise(40, (top - 4).max(22)), noise(41, (top - 5).max(22))],
+            mist: [noise(40, (top - 4).max(23)), noise(41, (top - 5).max(23))],
             when: noise(50, top),
             eddies: three(60, top - 1),
         }
@@ -102,7 +103,9 @@ impl Fair {
     }
 
     fn life(&self, broad: bool) -> i64 {
-        let minutes = (FINE_LIFE + 2 * u32::from(broad) + self.top).saturating_sub(29).max(3);
+        let minutes = (FINE_LIFE + 2 * u32::from(broad) + self.top)
+            .saturating_sub(29)
+            .max(3);
         3600 << minutes
     }
 
@@ -151,8 +154,16 @@ impl Fair {
             let finest = self.top - 2 - octaves.len() as u32;
             octaves.len() - (least(level).saturating_sub(finest) as usize).min(octaves.len())
         };
-        let (fine, streaks) = (&self.fine[..kept(&self.fine)], &self.streaks[..kept(&self.streaks)]);
-        let mut fields = Fields { broad, low: broad, high: 0, mist: 0 };
+        let (fine, streaks) = (
+            &self.fine[..kept(&self.fine)],
+            &self.streaks[..kept(&self.streaks)],
+        );
+        let mut fields = Fields {
+            broad,
+            low: broad,
+            high: 0,
+            mist: 0,
+        };
         for copy in self.copies(p, now, false) {
             let q = add(p, twist(copy.over));
             let low = ball.carried_from(q, belt.east[0], belt.north, copy.ticks);
@@ -178,7 +189,11 @@ impl Fair {
 /// A rotation that lays the lattice of the noise aslant to the body's axes: straight edges along the parallels and the
 /// meridians showed near the middles of the faces without it.
 fn askew([x, y, z]: Vec3) -> Vec3 {
-    [(2 * x - y + 2 * z) / 3, (2 * x + 2 * y - z) / 3, (2 * y + 2 * z - x) / 3]
+    [
+        (2 * x - y + 2 * z) / 3,
+        (2 * x + 2 * y - z) / 3,
+        (2 * y + 2 * z - x) / 3,
+    ]
 }
 
 fn sum(octaves: &[Noise], gains: &[i64], p: Vec3) -> i64 {
@@ -196,14 +211,18 @@ fn warp(noise: &Vec3Noise, p: Vec3, m: u32) -> Vec3 {
 impl Ball {
     /// Where the air at `p` was `ticks` ago, under winds over the cosine of the latitude in cm/s.
     fn carried_from(&self, p: Vec3, east: i64, north: i64, ticks: i64) -> Vec3 {
-        let turn = self.turn(east, ticks);
+        let turn = self.turn(east, ticks) as u32;
         let (s, c) = (sin(turn), cos(turn));
         let [x, y, z] = p;
         // The wind to the north points to (-xz, -yz, 1 - z^2) on the unit ball.
         let way = self.units(north, ticks);
         let q = [((x * c + y * s) >> 30), ((y * c - x * s) >> 30), z];
         let lift = (z << 16) / self.radius;
-        let rise = [-mul(q[0], lift), -mul(q[1], lift), self.radius - mul(z, lift)];
+        let rise = [
+            -mul(q[0], lift),
+            -mul(q[1], lift),
+            self.radius - mul(z, lift),
+        ];
         sub(q, rise.map(|r| ((r << 16) / self.radius * way) >> 16))
     }
 }

@@ -139,6 +139,11 @@ pub struct Strike {
     pub strength: u8,
 }
 
+/// One line over nodes, storm lists, strikes and samples of the newest version, equal on every system.
+pub fn witness() -> String {
+    v1::witness()
+}
+
 /// The weather of a set of bodies as a pure function. Level 0 = 3 km nodes, 2 = 12 km.
 pub trait Sky: Send + Sync {
     /// `n` may be named on any face that holds it. A level leaves out what is finer than its spacing.

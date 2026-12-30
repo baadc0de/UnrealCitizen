@@ -114,7 +114,10 @@ mod tests {
         for step in 0..10_007u32 {
             let turn = step.wrapping_mul(429_197);
             let exact = libm::sin(f64::from(turn) / TURN as f64 * std::f64::consts::TAU);
-            assert!((sin(turn) as f64 / UNIT as f64 - exact).abs() < 5e-6, "{turn}");
+            assert!(
+                (sin(turn) as f64 / UNIT as f64 - exact).abs() < 5e-6,
+                "{turn}"
+            );
         }
         assert_eq!([0, 1 << 30, 3 << 30].map(sin), [0, UNIT, -UNIT]);
     }
@@ -123,7 +126,10 @@ mod tests {
     fn sight() {
         for metres in [50, 51, 99, 1000, 4000, 33_333, 100_000] {
             let back = sight_m(sight_code(metres));
-            assert!((back - metres).abs() * 50 <= metres.max(50), "{metres} {back}");
+            assert!(
+                (back - metres).abs() * 50 <= metres.max(50),
+                "{metres} {back}"
+            );
         }
         assert_eq!([50, 100_000].map(sight_code), [0, 255 << 16]);
     }

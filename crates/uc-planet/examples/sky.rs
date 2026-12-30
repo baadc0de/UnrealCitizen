@@ -49,7 +49,9 @@ impl Args {
 
     fn option<T: std::str::FromStr>(&self, name: &str, default: T) -> Result<T> {
         match self.options.iter().find(|(n, _)| n == name) {
-            Some((_, value)) => value.parse().map_err(|_| format!("--{name} {value}\n{USAGE}").into()),
+            Some((_, value)) => value
+                .parse()
+                .map_err(|_| format!("--{name} {value}\n{USAGE}").into()),
             None => Ok(default),
         }
     }
@@ -75,7 +77,12 @@ fn main() -> Result<()> {
             let n = PostAddr::new(body.id, face.parse()?, level, i.parse()?, j.parse()?);
             let node = weather.node(n, args.option("level", 0)?, keyframe);
             println!("{node:?}\n{:?}", weather.climate(n));
-            println!("base {} m, top {} m, sight {} m", node.base_m(), node.top_m(), node.visibility_m());
+            println!(
+                "base {} m, top {} m, sight {} m",
+                node.base_m(),
+                node.top_m(),
+                node.visibility_m()
+            );
         }
         ["storms"] => {
             let mut storms = vec![];
@@ -85,8 +92,21 @@ fn main() -> Result<()> {
             }
             println!("{} storms", storms.len());
         }
-        ["storm", id] => passport(&weather, body.id, StormId(u64::from_str_radix(id, 16)?), keyframe)?,
-        ["belts"] => belts(&weather, body, keyframe, hours * 60, args.option("step", 60)?, args.option("level", 2)?, threads),
+        ["storm", id] => passport(
+            &weather,
+            body.id,
+            StormId(u64::from_str_radix(id, 16)?),
+            keyframe,
+        )?,
+        ["belts"] => belts(
+            &weather,
+            body,
+            keyframe,
+            hours * 60,
+            args.option("step", 60)?,
+            args.option("level", 2)?,
+            threads,
+        ),
         ["cost"] => cost(&weather, body, keyframe),
         ["picture", file] => {
             let screen = Screen::new(&weather, body, args.option("level", 1)?, rate, threads);
@@ -103,7 +123,13 @@ fn main() -> Result<()> {
 
 fn print_storm(s: &Storm) {
     let [x, y, z] = s.place.map(|c| f64::from(c) / f64::from(1 << 30));
-    let speed = s.velocity.iter().map(|&c| f64::from(c).powi(2)).sum::<f64>().sqrt() / 100.0;
+    let speed = s
+        .velocity
+        .iter()
+        .map(|&c| f64::from(c).powi(2))
+        .sum::<f64>()
+        .sqrt()
+        / 100.0;
     println!(
         "{:016x} {:?} born {} life {} min, at {:.1} N {:.1} E, {speed:.1} m/s, radius {:.1} km, strength {}",
         s.id.0,
@@ -134,14 +160,26 @@ fn passport(weather: &Weather, body: u8, id: StormId, keyframe: u32) -> Result<(
         let mut strikes = vec![];
         weather.strikes(id, at, &mut strikes);
         for s in strikes {
-            println!("    flash at {} {:?} strength {}", s.tick, s.place, s.strength);
+            println!(
+                "    flash at {} {:?} strength {}",
+                s.tick, s.place, s.strength
+            );
         }
     }
     Ok(())
 }
 
 /// Mean weather by latitude over a time, weighted by the area of the nodes, and the whole body's cover hour by hour.
-fn belts(weather: &Weather, body: Body, from: u32, keyframes: u32, step: u32, level: u8, threads: usize) {
+/// Bad weather is rain from 0.5 mm/h on or a storminess from an eighth on.
+fn belts(
+    weather: &Weather,
+    body: Body,
+    from: u32,
+    keyframes: u32,
+    step: u32,
+    level: u8,
+    threads: usize,
+) {
     const ROWS: usize = 18;
     let mut sums = [[0.0; 9]; ROWS];
     let side = weather.nodes_a_side(body.id) >> level;
@@ -155,19 +193,30 @@ fn belts(weather: &Weather, body: Body, from: u32, keyframes: u32, step: u32, le
         for (face, nodes) in faces.iter().enumerate() {
             for (at, node) in nodes.iter().enumerate() {
                 let (i, j) = (at % (side as usize + 1), at / (side as usize + 1));
-                let [u, v] = [i, j].map(|x| (FRAC_PI_4 * (2.0 * x as f64 / f64::from(side) - 1.0)).tan());
+                let [u, v] =
+                    [i, j].map(|x| (FRAC_PI_4 * (2.0 * x as f64 / f64::from(side) - 1.0)).tan());
                 let r = (1.0 + u * u + v * v).sqrt();
-                let edge = |x: usize| if x == 0 || x == side as usize { 0.5 } else { 1.0 };
+                let edge = |x: usize| {
+                    if x == 0 || x == side as usize {
+                        0.5
+                    } else {
+                        1.0
+                    }
+                };
                 let area = (1.0 + u * u) * (1.0 + v * v) / r.powi(3) * edge(i) * edge(j);
-                let post = PostAddr::new(body.id, face as u8, side.ilog2() as u8, i as u32, j as u32);
-                let row = ((post.direction()[2].asin().to_degrees() / 10.0 + 9.0) as usize).min(ROWS - 1);
-                let speed = |w: [i16; 3]| w.iter().map(|&c| f64::from(c).powi(2)).sum::<f64>().sqrt() / 100.0;
+                let post =
+                    PostAddr::new(body.id, face as u8, side.ilog2() as u8, i as u32, j as u32);
+                let row =
+                    ((post.direction()[2].asin().to_degrees() / 10.0 + 9.0) as usize).min(ROWS - 1);
+                let speed = |w: [i16; 3]| {
+                    w.iter().map(|&c| f64::from(c).powi(2)).sum::<f64>().sqrt() / 100.0
+                };
                 let values = [
                     1.0,
                     f64::from(node.cover_low) / 255.0,
                     f64::from(node.cover_high) / 255.0,
                     f64::from(node.rain) * 0.25,
-                    f64::from(u8::from(node.rain >= 4)),
+                    f64::from(u8::from(node.rain >= 2 || node.storminess >= 32)),
                     f64::from(u8::from(node.visibility_m() < 1000)),
                     speed(node.wind_low),
                     speed(node.wind_high),
@@ -189,7 +238,7 @@ fn belts(weather: &Weather, body: Body, from: u32, keyframes: u32, step: u32, le
             lives[kind + 2] += (f64::from(s.radius_m) / (2.0 * f64::from(body.radius_m))).powi(2);
         }
     }
-    println!("latitude  low% high% rain mm/d  climate  >1mm/h%  <1km%  wind low high  degC");
+    println!("latitude  low% high% rain mm/d  climate  storm%  <1km%  wind low high  degC");
     for (row, sum) in sums.iter().enumerate().rev() {
         let [area, values @ ..] = sum;
         let [low, high, rain, wet, mist, slow, fast, warm] = values.map(|v| v / area);
@@ -209,9 +258,19 @@ fn belts(weather: &Weather, body: Body, from: u32, keyframes: u32, step: u32, le
     let over = |x: usize| {
         let values = hourly.iter().map(|m| m[x]);
         let mean = values.clone().sum::<f64>() / count;
-        (mean, values.clone().fold(f64::MAX, f64::min), values.fold(f64::MIN, f64::max))
+        (
+            mean,
+            values.clone().fold(f64::MAX, f64::min),
+            values.fold(f64::MIN, f64::max),
+        )
     };
-    println!("low cover {:.3?}\nhigh cover {:.3?}\nrain mm/h {:.3?}\nbad weather {:.3?}", over(1), over(2), over(3), over(4));
+    println!(
+        "low cover {:.3?}\nhigh cover {:.3?}\nrain mm/h {:.3?}\nbad weather {:.3?}",
+        over(1),
+        over(2),
+        over(3),
+        over(4)
+    );
     println!(
         "live lows {:.1}, {:.1} % of the body; cells {:.0}, {:.1} %",
         lives[0] / count,
@@ -226,17 +285,38 @@ fn cost(weather: &Weather, body: Body, keyframe: u32) {
     let side = weather.nodes_a_side(body.id);
     let line = side.ilog2() as u8;
     // (a step that touches every face and latitude in turn)
-    let place = |n: u32| PostAddr::new(body.id, (n % 6) as u8, line, n.wrapping_mul(7919) % side, n.wrapping_mul(104_729) % side);
+    let place = |n: u32| {
+        PostAddr::new(
+            body.id,
+            (n % 6) as u8,
+            line,
+            n.wrapping_mul(7919) % side,
+            n.wrapping_mul(104_729) % side,
+        )
+    };
     let report = |what: &str, mut each: Vec<f64>| {
         each.sort_by(f64::total_cmp);
         let at = |share: f64| each[((each.len() - 1) as f64 * share) as usize];
-        println!("{what}: median {:.3} us, 5 % {:.3}, 95 % {:.3}, worst {:.3}", at(0.5), at(0.05), at(0.95), at(1.0));
+        println!(
+            "{what}: median {:.3} us, 5 % {:.3}, 95 % {:.3}, worst {:.3}",
+            at(0.5),
+            at(0.05),
+            at(0.95),
+            at(1.0)
+        );
     };
     let mut out = vec![];
-    for (what, level, size, count) in [("whole body, level 2", 2, side / 4, 24), ("window of 256 x 256, level 0", 0, 256, 60)] {
+    for (what, level, size, count) in [
+        ("whole body, level 2", 2, side / 4, 24),
+        ("window of 256 x 256, level 0", 0, 256, 60),
+    ] {
         let each = (0..count).map(|n| {
             let (_, face, _, i, j) = place(n).parts();
-            let first = if level == 2 { PostAddr::new(body.id, face, line, 0, 0) } else { PostAddr::new(body.id, face, line, i / 2, j / 2) };
+            let first = if level == 2 {
+                PostAddr::new(body.id, face, line, 0, 0)
+            } else {
+                PostAddr::new(body.id, face, line, i / 2, j / 2)
+            };
             let start = Instant::now();
             weather.nodes(first, [size; 2], level, keyframe + n, &mut out);
             start.elapsed().as_secs_f64() * 1e6 / f64::from(size * size)
@@ -262,13 +342,25 @@ fn cost(weather: &Weather, body: Body, keyframe: u32) {
         let each = (0..2_000).map(|run| {
             let start = Instant::now();
             for (n, (at, spot, corners)) in spots.iter().enumerate() {
-                let spot = if with_spot { weather.spot(body.id, *at) } else { *spot };
-                let tick = u64::from(keyframe) * KEYFRAME_TICKS + (run + n as u64 * 53) % KEYFRAME_TICKS;
+                let spot = if with_spot {
+                    weather.spot(body.id, *at)
+                } else {
+                    *spot
+                };
+                let tick =
+                    u64::from(keyframe) * KEYFRAME_TICKS + (run + n as u64 * 53) % KEYFRAME_TICKS;
                 std::hint::black_box(weather.sample(corners, &spot, *at, tick));
             }
             start.elapsed().as_secs_f64() * 1e6 / spots.len() as f64
         });
-        report(if with_spot { "a sample and its spot" } else { "a sample" }, each.collect());
+        report(
+            if with_spot {
+                "a sample and its spot"
+            } else {
+                "a sample"
+            },
+            each.collect(),
+        );
     }
 }
 
@@ -277,15 +369,31 @@ fn climate_at(weather: &Weather, body: Body, latitude: f64) -> Climate {
     let (sin, cos) = latitude.to_radians().sin_cos();
     let (face, i, j) = project([cos * 0.8, cos * 0.6, sin]);
     let line = |x: f64| (x * f64::from(side)).round() as u32;
-    weather.climate(PostAddr::new(body.id, face, side.ilog2() as u8, line(i), line(j)))
+    weather.climate(PostAddr::new(
+        body.id,
+        face,
+        side.ilog2() as u8,
+        line(i),
+        line(j),
+    ))
 }
 
 /// All nodes of a level: six faces, each with both its edges.
-fn whole(weather: &Weather, body: Body, level: u8, keyframe: u32, threads: usize) -> Vec<Vec<Node>> {
+fn whole(
+    weather: &Weather,
+    body: Body,
+    level: u8,
+    keyframe: u32,
+    threads: usize,
+) -> Vec<Vec<Node>> {
     let lines = weather.nodes_a_side(body.id);
     let side = (lines >> level) + 1;
     let strips: Vec<(u8, u32, u32)> = (0..6u8)
-        .flat_map(|face| (0..side).step_by(32).map(move |j| (face, j, 32.min(side - j))))
+        .flat_map(|face| {
+            (0..side)
+                .step_by(32)
+                .map(move |j| (face, j, 32.min(side - j)))
+        })
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut parts: Vec<(usize, Vec<Node>)> = thread::scope(|scope| {
@@ -295,8 +403,11 @@ fn whole(weather: &Weather, body: Body, level: u8, keyframe: u32, threads: usize
                     let mut done = vec![];
                     loop {
                         let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&(face, j, rows)) = strips.get(at) else { return done };
-                        let first = PostAddr::new(body.id, face, lines.ilog2() as u8, 0, j << level);
+                        let Some(&(face, j, rows)) = strips.get(at) else {
+                            return done;
+                        };
+                        let first =
+                            PostAddr::new(body.id, face, lines.ilog2() as u8, 0, j << level);
                         let mut out = vec![];
                         weather.nodes(first, [side, rows], level, keyframe, &mut out);
                         done.push((at, out));
@@ -304,7 +415,10 @@ fn whole(weather: &Weather, body: Body, level: u8, keyframe: u32, threads: usize
                 })
             })
             .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
     });
     parts.sort_by_key(|(at, _)| *at);
     let mut faces = vec![Vec::with_capacity((side * side) as usize); 6];
@@ -316,7 +430,9 @@ fn whole(weather: &Weather, body: Body, level: u8, keyframe: u32, threads: usize
 
 /// The face of a direction and the place on it, 0 to 1.
 fn project(d: Vec3) -> (u8, f64, f64) {
-    let axis = (0..3).max_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs())).unwrap();
+    let axis = (0..3)
+        .max_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs()))
+        .unwrap();
     let share = |v: f64| (v.atan() / FRAC_PI_4 + 1.0) * 0.5;
     (
         2 * axis as u8 + u8::from(d[axis] < 0.0),
@@ -351,8 +467,13 @@ impl Screen {
         let ground: Vec<[f32; 3]> = (0..=180)
             .map(|d| {
                 let rain = f32::from(climate_at(weather, body, f64::from(d) - 90.0).rain) / 16.0;
-                let dry = ((3.4 - rain) / 3.4).clamp(0.0, 1.0) * if (40..=140).contains(&d) { 1.0 } else { 0.0 };
-                mix([36.0, 74.0, 124.0], [186.0, 142.0, 84.0], dry * dry * (3.0 - 2.0 * dry))
+                let dry = ((3.4 - rain) / 3.4).clamp(0.0, 1.0)
+                    * if (40..=140).contains(&d) { 1.0 } else { 0.0 };
+                mix(
+                    [36.0, 74.0, 124.0],
+                    [186.0, 142.0, 84.0],
+                    dry * dry * (3.0 - 2.0 * dry),
+                )
             })
             .collect();
         let mut pixels = vec![];
@@ -378,7 +499,8 @@ impl Screen {
         // The globe hangs still over 25 degrees north.
         let (radius, middle) = (470.0, [490.0, 540.0]);
         let (up, out) = 25f64.to_radians().sin_cos();
-        let (eye, right, top): (Vec3, Vec3, Vec3) = ([out, 0.0, up], [0.0, 1.0, 0.0], [-up, 0.0, out]);
+        let (eye, right, top): (Vec3, Vec3, Vec3) =
+            ([out, 0.0, up], [0.0, 1.0, 0.0], [-up, 0.0, out]);
         for y in 0..HEIGHT {
             for x in 0..980 {
                 let a = (x as f64 + 0.5 - middle[0]) / radius;
@@ -404,8 +526,23 @@ impl Screen {
         let key = 315 + 450 + 30;
         text(&mut back, 1000, key, 3, "CLOUD", [235, 240, 245]);
         text(&mut back, 1150, key, 3, "RAIN", RAIN.map(|c| c as u8));
-        text(&mut back, 1000, key + 40, 2, "BODY 1000 KM  DAY OF 7 H  1 FRAME = 1 MIN", [130; 3]);
-        Self { body, level, side, rate, threads, pixels, back }
+        text(
+            &mut back,
+            1000,
+            key + 40,
+            2,
+            "BODY 1000 KM  DAY OF 7 H  1 FRAME = 1 MIN",
+            [130; 3],
+        );
+        Self {
+            body,
+            level,
+            side,
+            rate,
+            threads,
+            pixels,
+            back,
+        }
     }
 
     fn frame(&self, weather: &Weather, start: u32, keyframe: u32) -> Vec<u8> {
@@ -417,18 +554,38 @@ impl Screen {
             let workers: Vec<_> = self
                 .pixels
                 .chunks(size)
-                .map(|part| scope.spawn(move || part.iter().map(|p| self.paint(faces, p)).collect::<Vec<_>>()))
+                .map(|part| {
+                    scope.spawn(move || {
+                        part.iter()
+                            .map(|p| self.paint(faces, p))
+                            .collect::<Vec<_>>()
+                    })
+                })
                 .collect();
-            workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+            workers
+                .into_iter()
+                .flat_map(|w| w.join().unwrap())
+                .collect()
         });
         for (pixel, rgb) in self.pixels.iter().zip(painted) {
             image[pixel.at as usize * 3..][..3].copy_from_slice(&rgb);
         }
         let hours = f64::from(keyframe - start) / 60.0;
         let (day, hour) = ((hours / DAY_H) as u32 + 1, hours % DAY_H);
-        let clock = format!("DAY {day}  {:02}:{:02}", hour as u32, ((hour % 1.0) * 60.0).round() as u32 % 60);
+        let clock = format!(
+            "DAY {day}  {:02}:{:02}",
+            hour as u32,
+            ((hour % 1.0) * 60.0).round() as u32 % 60
+        );
         text(&mut image, 1000, 230, 5, &clock, [235, 240, 245]);
-        text(&mut image, 1560, 230, 5, &format!("STORMS X{}", self.rate), [235, 200, 120]);
+        text(
+            &mut image,
+            1560,
+            230,
+            5,
+            &format!("STORMS X{}", self.rate),
+            [235, 200, 120],
+        );
         image
     }
 
@@ -438,8 +595,17 @@ impl Screen {
         let [s, t] = p.share;
         let corners = [at, at + 1, at + self.side + 1, at + self.side + 2].map(|n| &nodes[n]);
         let weights = [(1.0 - s) * (1.0 - t), s * (1.0 - t), (1.0 - s) * t, s * t];
-        let field = |get: fn(&Node) -> u8| -> f32 { corners.iter().zip(weights).map(|(n, w)| f32::from(get(n)) * w).sum() };
-        let (low, high) = (field(|n| n.cover_low) / 255.0, field(|n| n.cover_high) / 255.0);
+        let field = |get: fn(&Node) -> u8| -> f32 {
+            corners
+                .iter()
+                .zip(weights)
+                .map(|(n, w)| f32::from(get(n)) * w)
+                .sum()
+        };
+        let (low, high) = (
+            field(|n| n.cover_low) / 255.0,
+            field(|n| n.cover_high) / 255.0,
+        );
         let rain = field(|n| n.rain) * 0.25;
         let cloud = mix(p.ground, [226.0, 230.0, 236.0], low * 0.92);
         let cloud = mix(cloud, [250.0, 252.0, 255.0], high * 0.7);
@@ -461,8 +627,14 @@ fn film(screen: &Screen, weather: &Weather, start: u32, keyframes: u32, file: &P
     }
     let size = format!("{WIDTH}x{HEIGHT}");
     let mut ffmpeg = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &size, "-r", "30", "-i", "-"])
-        .args(["-c:v", "libx264", "-preset", "slow", "-crf", "20", "-maxrate", "7000k", "-bufsize", "14000k"])
+        .args([
+            "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &size, "-r", "30",
+            "-i", "-",
+        ])
+        .args([
+            "-c:v", "libx264", "-preset", "slow", "-crf", "20", "-maxrate", "7000k", "-bufsize",
+            "14000k",
+        ])
         .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
         .arg(file)
         .stdin(Stdio::piped())
@@ -475,7 +647,12 @@ fn film(screen: &Screen, weather: &Weather, start: u32, keyframes: u32, file: &P
     if !ffmpeg.wait()?.success() {
         return Err("ffmpeg failed".into());
     }
-    println!("{} {} frames, {} bytes", file.display(), keyframes, fs::metadata(file)?.len());
+    println!(
+        "{} {} frames, {} bytes",
+        file.display(),
+        keyframes,
+        fs::metadata(file)?.len()
+    );
     Ok(())
 }
 
@@ -483,7 +660,11 @@ fn write_png(file: &Path, rgb: &[u8]) -> Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
-    let mut encoder = png::Encoder::new(BufWriter::new(fs::File::create(file)?), WIDTH as u32, HEIGHT as u32);
+    let mut encoder = png::Encoder::new(
+        BufWriter::new(fs::File::create(file)?),
+        WIDTH as u32,
+        HEIGHT as u32,
+    );
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(rgb)?;
