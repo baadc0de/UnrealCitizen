@@ -1,6 +1,7 @@
 //! Deterministic ground of a seeded round body.
 #![forbid(unsafe_code)]
 
+pub mod climate;
 pub mod cut;
 mod erode;
 mod r#gen;
