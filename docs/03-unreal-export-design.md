@@ -19,7 +19,7 @@ standalone app. The editor module only adds persistence.
 | --- | --- | --- |
 | Editor PIE / viewer level | `UnrealEditor SCViewer.uproject`, open `Viewer`, Play | development host; map created and verified headlessly |
 | **B: Editor-target `-game`** | `UnrealEditor SCViewer.uproject -game -windowed -resx=1600 -resy=900 -ddc=SCViewerDDC` | **selected**; builds Nanite resources and full-resolution complex collision in a game world; cooked-package reload survives restart and an empty DDC |
-| A: Game target | `viewer/scripts/package_viewer.ps1` (`-Release`: the public download) | built without the mesh builders, which UBT rejected in WP-U0: meshes have no Nanite, distance fields or Lumen cards (`viewer/README.md` "Packaged viewer") |
+| A: Game target | `viewer/scripts/package_viewer.ps1` (`-Release`: the public download) | builds Nanite meshes while it runs; no distance fields or Lumen cards (`viewer/README.md` "Packaged viewer") |
 
 Measurements, exact commands, and errors are in `viewer/README.md` and
 `viewer/verification/WP-U0.md`. The measured geometry is synthetic (100,352 triangles),
