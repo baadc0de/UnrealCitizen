@@ -2,6 +2,7 @@
 
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Components/InstancedSkinnedMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
@@ -82,10 +83,41 @@ void FreezeWind(const TArray<FString>& Args, UWorld* World)
     });
 }
 
+void AuditWind(const TArray<FString>&, UWorld* World)
+{
+    if (!World) return;
+    int32 Woody = 0, Cover = 0, Contact = 0, UnexpectedCollision = 0, MissingTracks = 0;
+    for (TActorIterator<AActor> Actor(World); Actor; ++Actor)
+    {
+        if (!Actor->ActorHasTag(SCPlantWind::Tag)) continue;
+        TInlineComponentArray<UPrimitiveComponent*> Components(*Actor);
+        for (const auto* Component : Components)
+        {
+            if (Component->ComponentHasTag(TEXT("SCGameCollision")))
+            {
+                ++Contact;
+                UnexpectedCollision += Component->GetCollisionProfileName() != TEXT("BlockAll");
+                continue;
+            }
+            UnexpectedCollision += Component->GetCollisionEnabled() != ECollisionEnabled::NoCollision;
+            if (const auto* Skinned = Cast<UInstancedSkinnedMeshComponent>(Component))
+            {
+                if (Skinned->ComponentHasTag(TEXT("SCCover"))) Cover += Skinned->GetInstanceCount();
+                else Woody += Skinned->GetInstanceCount();
+                if (!Skinned->GetTransformProvider() || !Skinned->GetSkinnedAsset()) ++MissingTracks;
+            }
+        }
+    }
+    UE_LOGF(LogTemp, Display, "SC_PLANT_AUDIT woody=%d skinned_cover=%d contact=%d collision_errors=%d missing_tracks=%d",
+        Woody, Cover, Contact, UnexpectedCollision, MissingTracks);
+}
+
 FAutoConsoleCommandWithWorldAndArgs WindCommand(TEXT("sc.PlantWind"), TEXT("Set plant wind in m/s, optionally with a heading in degrees."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&SetWind));
 FAutoConsoleCommandWithWorldAndArgs FreezeCommand(TEXT("sc.PlantWind.Freeze"), TEXT("Freeze (1) or resume (0) plant bones."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FreezeWind));
+FAutoConsoleCommandWithWorldAndArgs AuditCommand(TEXT("sc.PlantWind.Audit"), TEXT("Count prepared plant instances and contact holders."),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&AuditWind));
 }
 
 FLinearColor SCPlantWind::Read(UWorld& World)

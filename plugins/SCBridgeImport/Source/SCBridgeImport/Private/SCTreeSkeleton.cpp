@@ -158,8 +158,19 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
         if (Out.Parts[A].bCard != Out.Parts[B].bCard) return !Out.Parts[A].bCard;
         return Pieces[A].Area > Pieces[B].Area;
     });
-    const int32 Trunk = Order[0];
-    if (Out.Parts[Trunk].bCard) return false;
+    int32 Trunk = Order[0];
+    const bool bCardOnly = Out.Parts[Trunk].bCard;
+    if (bCardOnly)
+    {
+        if (SprayBudget <= 0) return false;
+        // A plant made of cards has a support axis for the sprays even without drawn wood.
+        Trunk = Pieces.Num();
+        Order.Insert(Trunk, 0);
+        FPiece& Support = Pieces.AddDefaulted_GetRef();
+        for (int32 I = 0; I < Corners.Num(); ++I)
+            if (Used[I]) Support.Corners.Add(I);
+        Out.Parts.Emplace();
+    }
 
     FDynamicMeshAABBTree3 Tree(&Surface, true);
     auto Nearest = [&](const FVector3d& At, TFunction<bool(int32)> Filter, double Limit, double& Distance) {
@@ -290,6 +301,7 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
                 Part.Parent = Out.TriangleParts[Hit];
                 Piece.Depth = Pieces[Part.Parent].Depth + 1;
             }
+            else if (bCardOnly) Part.Parent = Trunk;
         }
         Part.Axis = (Mean - Part.Foot).GetSafeNormal();
         if (Part.Axis.IsNearlyZero()) Part.Axis = FVector3d::UpVector;
@@ -411,7 +423,6 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
     }
     for (const FSpray& Spray : Sprays)
     {
-        const FPart& Wood = Out.Parts[Spray.Wood];
         FVector Anchor = FVector::ZeroVector, Centre = FVector::ZeroVector;
         for (int32 Card : Spray.Cards)
         {
@@ -420,13 +431,30 @@ bool Build(TConstArrayView<FCorner> Corners, TConstArrayView<FTriangle> Triangle
         }
         Anchor /= Spray.Cards.Num();
         Centre /= Spray.Cards.Num();
+        int32 Limb = Spray.Wood;
+        if (bCardOnly)
+        {
+            FPart Support;
+            Support.Parent = Trunk;
+            Support.Foot = Out.Parts[Trunk].Foot;
+            Support.Centre = Centre;
+            const FVector Offset = Anchor - Support.Foot;
+            Support.Length = Offset.Length();
+            Support.Axis = Offset.GetSafeNormal(SMALL_NUMBER, FVector::UpVector);
+            Support.Thickness = FMath::Sqrt(Spray.Bounds.GetSize().SquaredLength() / 3.);
+            Limb = Out.Parts.Num();
+            const int32 Bone = Out.Bones.Add({Anchor, Support.Axis, 0, EWindGroup::Limb, Limb});
+            Support.Bones.Add(Bone);
+            Out.Parts.Add(MoveTemp(Support));
+        }
         const FWeights ParentWeights = Out.Weigh(Spray.Wood, Anchor);
         int32 Strongest = 0;
         for (int32 I = 1; I < 4; ++I)
             if (ParentWeights.Values[I] > ParentWeights.Values[Strongest]) Strongest = I;
         FVector Axis = (Centre - Anchor).GetSafeNormal();
-        if (Axis.IsNearlyZero()) Axis = Wood.Axis;
-        const int32 Bone = Out.Bones.Add({Anchor, Axis, ParentWeights.Joints[Strongest], EWindGroup::Twig, Spray.Wood, true});
+        if (Axis.IsNearlyZero()) Axis = Out.Parts[Limb].Axis;
+        const int32 ParentBone = bCardOnly ? Out.Parts[Limb].Bones[0] : ParentWeights.Joints[Strongest];
+        const int32 Bone = Out.Bones.Add({Anchor, Axis, ParentBone, EWindGroup::Twig, Limb, true});
         for (int32 Card : Spray.Cards) Out.Parts[Card].Fork = FWeights{{Bone, 0, 0, 0}, {1, 0, 0, 0}};
     }
     return true;

@@ -68,7 +68,7 @@ FVector MaterialOffset(const FSample& S, const FWindMaterial& M, FVector Along, 
     const double Offset = FVector::DotProduct(Rest, FVector(.7));
     const FVector Oscillators = FVector(1.975, .793, .75) * (Time * M.NoiseRate) + FVector(1., 1., .5) * P + FVector(Offset);
     Bent += FVector(FMath::Sin(6.28319 * Oscillators.X), FMath::Sin(6.28319 * Oscillators.Y), FMath::Sin(6.28319 * Oscillators.Z))
-        * (.025 * S.Flutter * M.Noise * WindGust(Speed, M.Detail));
+        * FMath::Min(.025 * S.Flutter * M.Noise * WindGust(Speed, M.Detail), .10 / (6.28319 * .7 * 3.));
     return (Bent - Rest) * 100.;
 }
 
@@ -235,9 +235,9 @@ struct FMotionStats
     }
 };
 
-double ClosedRate(double Hertz)
+double ClosedRate(double Hertz, double Period = Duration)
 {
-    return FMath::RoundToDouble(Hertz * Duration) / Duration;
+    return FMath::RoundToDouble(Hertz * Period) / Period;
 }
 
 FTransform Around(FQuat Rotation, FVector Foot)
@@ -269,10 +269,13 @@ void ConstrainSprays(TConstArrayView<FContact> Pairs, TArray<FTransform>& Pose)
     }
 }
 
-void BakeFlutter(const SCTreeSkeleton::FTree& Tree, TConstArrayView<FVector> Centres, TConstArrayView<FSprayWind> Sprays,
-    TConstArrayView<FContact> Pairs, FVector Wind, FFit& Fit)
+void BakeCanopy(const SCTreeSkeleton::FTree& Tree, TConstArrayView<FVector> Centres, TConstArrayView<FSprayWind> Sprays,
+    TConstArrayView<FContact> Pairs, FVector Wind, double Height, int32 Rate, double Speed, int32 Peak,
+    TArray<FTransform>& Track, bool bLog)
 {
     const int32 Count = Tree.Bones.Num();
+    const int32 LastFrame = Track.Num() / Count - 1;
+    const double Period = double(LastFrame) / Rate;
     const FVector ViewAxis(-Wind.Y, Wind.X, 0.);
     struct FBranch
     {
@@ -290,13 +293,13 @@ void BakeFlutter(const SCTreeSkeleton::FTree& Tree, TConstArrayView<FVector> Cen
             ThicknessSum += Part.Thickness;
             ++WoodCount;
         }
-    if (!WoodCount) return;
     double SprayArea = 0., SprayStrength = 0.;
     for (const FSprayWind& Sample : Sprays)
     {
         SprayArea += Sample.Weight;
         SprayStrength += Sample.Strength;
     }
+    if (SprayArea <= 0.) return;
     // Let a limb swing a little farther at its tip than a spray does across its own width.
     const double BranchReach = 2.5 * 1.6 * SprayStrength / FMath::Max(1., SprayArea);
     for (int32 I = 0; I < Tree.Parts.Num(); ++I)
@@ -306,7 +309,7 @@ void BakeFlutter(const SCTreeSkeleton::FTree& Tree, TConstArrayView<FVector> Cen
         FBranch& B = Branches[I];
         const double SlenderRate = .78 * FMath::Sqrt((LengthSum / WoodCount) / FMath::Max(1., Part.Length))
             * FMath::Pow(FMath::Max(.1, Part.Thickness * WoodCount / FMath::Max(1., ThicknessSum)), .15);
-        B.Rate = ClosedRate(FMath::Clamp(SlenderRate, .5, 1.65));
+        B.Rate = ClosedRate(FMath::Clamp(SlenderRate, .5, 1.65), Period);
         B.Axes[0] = FVector::CrossProduct(Part.Axis, FVector::UpVector).GetSafeNormal();
         if (B.Axes[0].IsNearlyZero()) B.Axes[0] = ViewAxis;
         B.Axes[1] = FVector::CrossProduct(Part.Axis, B.Axes[0]).GetSafeNormal();
@@ -315,137 +318,114 @@ void BakeFlutter(const SCTreeSkeleton::FTree& Tree, TConstArrayView<FVector> Cen
     for (int32 I = 1; I < Count; ++I)
         if (Tree.Bones[I].Group == SCTreeSkeleton::EWindGroup::Trunk && Centres[I].Z > Centres[Stem].Z)
             Stem = I;
-    TArray<double> TrunkGusts[2];
-    for (int32 Speed = 0; Speed < 2; ++Speed)
+    TArray<double> TrunkGusts;
+    double Low = TNumericLimits<double>::Max(), High = -Low;
+    for (int32 Frame = 0; Frame < LastFrame; ++Frame)
     {
-        auto& Gusts = TrunkGusts[Speed];
-        double Low = TNumericLimits<double>::Max(), High = -Low;
-        for (int32 Frame = 0; Frame < FrameCount; ++Frame)
-        {
-            const FVector Bent = Fit.Tracks[Speed][Frame * Count + Stem].TransformPosition(Centres[Stem]);
-            const double Along = FVector::DotProduct(Bent - Centres[Stem], Wind);
-            Gusts.Add(Along);
-            Low = FMath::Min(Low, Along);
-            High = FMath::Max(High, Along);
-        }
-        for (double& Gust : Gusts) Gust = High > Low ? FMath::Lerp(.82, 1.18, (Gust - Low) / (High - Low)) : 1.;
+        const FVector Bent = Track[Frame * Count + Stem].TransformPosition(Centres[Stem]);
+        const double Along = FVector::DotProduct(Bent - Centres[Stem], Wind);
+        TrunkGusts.Add(Along);
+        Low = FMath::Min(Low, Along);
+        High = FMath::Max(High, Along);
     }
-    auto Run = [&](int32 SpeedIndex, double Gain, int32 Step, bool bWrite, FMotionStats (&Stats)[2]) {
-        const double Speed = SpeedIndex == 0 ? 6. : 10.;
-        TArray<FVector2d> BranchAngles;
-        BranchAngles.SetNumZeroed(Tree.Parts.Num());
-        TArray<FTransform> BranchPose, Desired, Final;
-        BranchPose.SetNum(Count);
-        Desired.SetNum(Count);
-        Final.SetNum(Count);
-        auto BranchAt = [&](int32 PartIndex, FVector Point) {
-            FTransform Transform = FTransform::Identity;
-            while (PartIndex != INDEX_NONE)
-            {
-                const auto& Part = Tree.Parts[PartIndex];
-                const FBranch& B = Branches[PartIndex];
-                if (B.Rate > 0.)
-                {
-                    const double U = FMath::Clamp(FVector::DotProduct(Point - Part.Foot, Part.Axis) / Part.Length, 0., 1.);
-                    const auto A = BranchAngles[PartIndex];
-                    Transform *= Around(FQuat(B.Axes[0], A.X * U) * FQuat(B.Axes[1], A.Y * U), Part.Foot);
-                    Point = Part.Foot;
-                }
-                PartIndex = Part.Parent;
-            }
-            return Transform;
-        };
-        for (int32 Frame = 0; Frame <= FrameCount; Frame += Step)
+    for (double& Gust : TrunkGusts) Gust = High > Low ? FMath::Lerp(.82, 1.18, (Gust - Low) / (High - Low)) : 1.;
+    FMotionStats Stats[2];
+    TArray<FVector2d> BranchAngles;
+    BranchAngles.SetNumZeroed(Tree.Parts.Num());
+    TArray<FTransform> BranchPose, Desired, Final;
+    BranchPose.SetNum(Count);
+    Desired.SetNum(Count);
+    Final.SetNum(Count);
+    auto BranchAt = [&](int32 PartIndex, FVector Point) {
+        FTransform Transform = FTransform::Identity;
+        while (PartIndex != INDEX_NONE)
         {
-            auto Beam = MakeArrayView(Fit.Tracks[SpeedIndex]).Slice(Frame * Count, Count);
-            const double T = double(Frame % FrameCount) / FrameRate;
-            const int32 Delayed = (Frame + FrameCount - FMath::RoundToInt(.23 * FrameRate)) % FrameCount;
-            const double BranchGust = WindGust(Speed, 0.) * TrunkGusts[SpeedIndex][Delayed];
-            for (int32 PartIndex = 0; PartIndex < Tree.Parts.Num(); ++PartIndex)
+            const auto& Part = Tree.Parts[PartIndex];
+            const FBranch& B = Branches[PartIndex];
+            if (B.Rate > 0.)
             {
-                const FBranch& B = Branches[PartIndex];
-                if (B.Rate <= 0.) continue;
-                const auto& Part = Tree.Parts[PartIndex];
-                const double Phase = FVector::DotProduct(Part.Foot, FVector(.005)) - .23 * B.Rate;
-                // A slender limb uses a share of the material's wind reach at its tip.
-                const double Amp = FMath::Min(.22, Gain * BranchReach * BranchGust / Part.Length);
-                BranchAngles[PartIndex] = {Amp * FMath::Sin(2. * UE_DOUBLE_PI * (B.Rate * T + Phase)),
-                    .7 * Amp * FMath::Sin(2. * UE_DOUBLE_PI * (ClosedRate(B.Rate * 1.23) * T + Phase + .31))};
+                const double U = FMath::Clamp(FVector::DotProduct(Point - Part.Foot, Part.Axis) / Part.Length, 0., 1.);
+                const auto A = BranchAngles[PartIndex];
+                Transform *= Around(FQuat(B.Axes[0], A.X * U) * FQuat(B.Axes[1], A.Y * U), Part.Foot);
+                Point = Part.Foot;
             }
-            for (int32 Index = 0; Index < Count; ++Index)
-            {
-                const auto& Bone = Tree.Bones[Index];
-                const FVector Pivot = Bone.bSpray ? Bone.Pivot : Centres[Index];
-                BranchPose[Index] = BranchAt(Bone.Part, Pivot) * Beam[Index];
-                Desired[Index] = BranchPose[Index];
-                const FSprayWind& Sample = Sprays[Index];
-                if (!Bone.bSpray || Sample.Weight <= 0.) continue;
-                const FVector Phases = FVector(1., 1., .5) * (Sample.Phase / Sample.Weight)
-                    + FVector(FVector::DotProduct(Centres[Index] * .01, FVector(.7)));
-                const double Rate = Sample.Rate / Sample.Weight;
-                const auto Osc = [&](double Frequency, double Phase) {
-                    return FMath::Sin(2. * UE_DOUBLE_PI * (ClosedRate(Frequency * Rate) * T + Phase));
-                };
-                const FVector Fast(Osc(1.975, Phases.X), Osc(.793, Phases.Y), Osc(.75, Phases.Z));
-                const FVector Delta = Fast * (Gain * 2.5 * Sample.Strength / Sample.Weight * WindGust(Speed, Sample.Tune / Sample.Weight));
-                const FVector Arm = Centres[Index] - Pivot;
-                const FVector Turn = FVector::CrossProduct(Arm, Delta) / FMath::Max(100., Arm.SquaredLength());
-                const double Radians = FMath::Min(.34, Turn.Length());
-                if (Radians > UE_SMALL_NUMBER)
-                {
-                    Desired[Index] = Around(FQuat(Turn.GetSafeNormal(), Radians), Pivot) * BranchPose[Index];
-                    const FVector Centre = Centres[Index];
-                    const FVector MovedCentre = Desired[Index].TransformPosition(Centre);
-                    const double Reach = (Sample.Bounds.GetExtent() + (Sample.Bounds.GetCenter() - Centre).GetAbs()).Length();
-                    const FQuat Base = Beam[Index].GetRotation(), Rotation = Desired[Index].GetRotation();
-                    // Bound differential rotation across the spray. The centre still follows its branch and flutter.
-                    const double Allowed = 2. / FMath::Max(10., Reach);
-                    const double Blend = FMath::Min(1., Allowed / FMath::Max(UE_SMALL_NUMBER, Base.AngularDistance(Rotation)));
-                    const FQuat Joint = FQuat::Slerp(Base, Rotation, Blend);
-                    Desired[Index] = FTransform(Joint, MovedCentre - Joint.RotateVector(Centre));
-                }
-            }
-            Final = Desired;
-            ConstrainSprays(Pairs, Final);
-            for (int32 I = 0; I < Count; ++I)
-                if (Tree.Bones[I].bSpray && Sprays[I].Weight > 0.)
-                    Stats[1].Add(Final[I].TransformPosition(Centres[I]) - BranchPose[I].TransformPosition(Centres[I]),
-                        ViewAxis, Sprays[I].Weight);
-            for (int32 PartIndex = 0; PartIndex < Tree.Parts.Num(); ++PartIndex)
-            {
-                const auto& Part = Tree.Parts[PartIndex];
-                if (Branches[PartIndex].Rate <= 0.) continue;
-                const FVector Tip = Part.Foot + Part.Axis * Part.Length;
-                Stats[0].Add(BranchAt(PartIndex, Tip).TransformPosition(Tip) - Tip, ViewAxis, Part.Length);
-            }
-            if (bWrite)
-            {
-                if (Frame == Fit.PeakFrame && SpeedIndex == 1) MeasureContacts(Pairs, Final, TEXT("flutter"));
-                for (int32 I = 0; I < Count; ++I) Beam[I] = Final[I];
-            }
+            PartIndex = Part.Parent;
         }
+        return Transform;
     };
-    FMotionStats Game[2];
-    Run(0, 1., 12, false, Game);
-    // The game's small motion gets one shared visibility gain for this look.
-    double Smallest = FMath::Min(Game[0].Pixels(FarFov, 5000.), Game[1].Pixels(FarFov, 5000.));
-    double Gain = 1.;
-    for (int32 Trial = 0; Trial < 3 && Smallest < 1.5 && Gain < 10.; ++Trial)
+    for (int32 Frame = 0; Frame <= LastFrame; ++Frame)
     {
-        Gain = FMath::Min(10., Gain * 1.55 / FMath::Max(.01, Smallest));
-        FMotionStats Visible[2];
-        Run(0, Gain, 12, false, Visible);
-        Smallest = FMath::Min(Visible[0].Pixels(FarFov, 5000.), Visible[1].Pixels(FarFov, 5000.));
+        auto Beam = MakeArrayView(Track).Slice(Frame * Count, Count);
+        const double T = double(Frame % LastFrame) / Rate;
+        const int32 Delayed = (Frame + LastFrame - FMath::RoundToInt(.23 * Rate)) % LastFrame;
+        const double BranchGust = WindGust(Speed, 0.) * TrunkGusts[Delayed];
+        for (int32 PartIndex = 0; PartIndex < Tree.Parts.Num(); ++PartIndex)
+        {
+            const FBranch& B = Branches[PartIndex];
+            if (B.Rate <= 0.) continue;
+            const auto& Part = Tree.Parts[PartIndex];
+            const double Phase = FVector::DotProduct(Part.Foot, FVector(.005)) - .23 * B.Rate;
+            // A slender limb uses a share of the material's wind reach at its tip.
+            const double Amp = FMath::Min(.22, FMath::Min(CanopyMotionGain * BranchReach * BranchGust, Height * .075) / Part.Length);
+            BranchAngles[PartIndex] = {Amp * FMath::Sin(2. * UE_DOUBLE_PI * (B.Rate * T + Phase)),
+                .7 * Amp * FMath::Sin(2. * UE_DOUBLE_PI * (ClosedRate(B.Rate * 1.23, Period) * T + Phase + .31))};
+        }
+        for (int32 Index = 0; Index < Count; ++Index)
+        {
+            const auto& Bone = Tree.Bones[Index];
+            const FVector Pivot = Bone.bSpray ? Bone.Pivot : Centres[Index];
+            BranchPose[Index] = BranchAt(Bone.Part, Pivot) * Beam[Index];
+            Desired[Index] = BranchPose[Index];
+            const FSprayWind& Sample = Sprays[Index];
+            if (!Bone.bSpray || Sample.Weight <= 0.) continue;
+            const FVector Phases = FVector(1., 1., .5) * (Sample.Phase / Sample.Weight)
+                + FVector(FVector::DotProduct(Centres[Index] * .01, FVector(.7)));
+            const double NoiseRate = Sample.Rate / Sample.Weight;
+            const auto Osc = [&](double Frequency, double Phase) {
+                return FMath::Sin(2. * UE_DOUBLE_PI * (ClosedRate(Frequency * NoiseRate, Period) * T + Phase));
+            };
+            const FVector Fast(Osc(1.975, Phases.X), Osc(.793, Phases.Y), Osc(.75, Phases.Z));
+            const FVector Delta = (Fast * (CanopyMotionGain * 2.5 * Sample.Strength / Sample.Weight
+                * WindGust(Speed, Sample.Tune / Sample.Weight))).GetClampedToMaxSize(Height * .055);
+            const FVector Arm = Centres[Index] - Pivot;
+            const FVector Turn = FVector::CrossProduct(Arm, Delta) / FMath::Max(100., Arm.SquaredLength());
+            const double Radians = FMath::Min(.34, Turn.Length());
+            if (Radians > UE_SMALL_NUMBER)
+            {
+                Desired[Index] = Around(FQuat(Turn.GetSafeNormal(), Radians), Pivot) * BranchPose[Index];
+                const FVector Centre = Centres[Index];
+                const FVector MovedCentre = Desired[Index].TransformPosition(Centre);
+                const double Reach = (Sample.Bounds.GetExtent() + (Sample.Bounds.GetCenter() - Centre).GetAbs()).Length();
+                const FQuat Base = Beam[Index].GetRotation(), Rotation = Desired[Index].GetRotation();
+                // Bound differential rotation across the spray. The centre still follows its branch and flutter.
+                const double Allowed = FMath::Min(2., Height * .01) / FMath::Max(10., Reach);
+                const double Blend = FMath::Min(1., Allowed / FMath::Max(UE_SMALL_NUMBER, Base.AngularDistance(Rotation)));
+                const FQuat Joint = FQuat::Slerp(Base, Rotation, Blend);
+                Desired[Index] = FTransform(Joint, MovedCentre - Joint.RotateVector(Centre));
+            }
+        }
+        Final = Desired;
+        ConstrainSprays(Pairs, Final);
+        for (int32 I = 0; I < Count; ++I)
+            if (Tree.Bones[I].bSpray && Sprays[I].Weight > 0.)
+                Stats[1].Add(Final[I].TransformPosition(Centres[I]) - BranchPose[I].TransformPosition(Centres[I]),
+                    ViewAxis, Sprays[I].Weight);
+        for (int32 PartIndex = 0; PartIndex < Tree.Parts.Num(); ++PartIndex)
+        {
+            const auto& Part = Tree.Parts[PartIndex];
+            if (Branches[PartIndex].Rate <= 0.) continue;
+            const FVector Tip = Part.Foot + Part.Axis * Part.Length;
+            Stats[0].Add(BranchAt(PartIndex, Tip).TransformPosition(Tip) - Tip, ViewAxis, Part.Length);
+        }
+        if (bLog && Frame == Peak) MeasureContacts(Pairs, Final, TEXT("flutter"));
+        for (int32 I = 0; I < Count; ++I) Beam[I] = Final[I];
     }
-    UE_LOGF(LogTemp, Display, "TREEFLUTTER gain=%.3f game_branch_px=%.3f game_spray_px=%.3f", Gain,
-        Game[0].Pixels(FarFov, 5000.), Game[1].Pixels(FarFov, 5000.));
-    for (int32 Speed = 0; Speed < 2; ++Speed)
+    if (bLog)
     {
-        FMotionStats Stats[2];
-        Run(Speed, Gain, 1, true, Stats);
+        UE_LOGF(LogTemp, Display, "TREEFLUTTER look_gain=%.2f", CanopyMotionGain);
         for (int32 Level = 0; Level < 2; ++Level)
-            UE_LOGF(LogTemp, Display, "TREEFLUTTER speed=%d level=%ls rms_cm=%.3f px50=%.3f px15=%.3f",
-                Speed ? 10 : 6, Level ? TEXT("spray") : TEXT("branch"), Stats[Level].Rms(),
+            UE_LOGF(LogTemp, Display, "TREEFLUTTER speed=%.0f level=%ls rms_cm=%.3f px50=%.3f px15=%.3f",
+                Speed, Level ? TEXT("spray") : TEXT("branch"), Stats[Level].Rms(),
                 Stats[Level].Pixels(FarFov, 5000.), Stats[Level].Pixels(NearFov, 1500.));
     }
 }
@@ -675,7 +655,9 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
         MeasureContacts(Pairs, {}, TEXT("rest"));
         MeasureContacts(Pairs, PeakPose, TEXT("beam"));
     }
-    BakeFlutter(Tree, Centres, Sprays, Pairs, Direction, Fit);
+    for (int32 Speed = 0; Speed < 2; ++Speed)
+        BakeCanopy(Tree, Centres, Sprays, Pairs, Direction, Height, FrameRate, Speeds[Speed],
+            Speed == 1 ? Fit.PeakFrame : INDEX_NONE, Fit.Tracks[Speed], true);
     return true;
 }
 
@@ -699,6 +681,9 @@ bool MeasurePlant(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tr
     Whole.Bones.SetNum(NumBones);
     Crown.Bones.SetNum(NumBones);
     TArray<FSample> Samples;
+    TArray<FSprayWind> Sprays;
+    Sprays.SetNum(NumBones);
+    TBitArray<> VisibleCards(false, Tree.Parts.Num());
     for (FTriangleID Id : Description.Triangles().GetElementIDs())
     {
         const auto Corners = Description.GetTriangleVertexInstances(Id);
@@ -708,15 +693,29 @@ bool MeasurePlant(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tr
         if (Area <= UE_SMALL_NUMBER) continue;
         const int32 Slot = Description.GetTrianglePolygonGroup(Id).GetValue();
         if (!Materials.IsValidIndex(Slot)) return false;
+        if (const auto* Part = Tree.RenderParts.Find(Id); Part && Tree.Parts.IsValidIndex(*Part))
+            VisibleCards[*Part] = Tree.Parts[*Part].bCard;
         for (int32 I = 0; I < 3; ++I)
         {
             const auto* Skin = Derived.SkinWeights.Find(Description.GetVertexInstanceVertex(Corners[I]));
             if (!Skin) continue;
+            const FVector2f Wind = UVs.Get(Corners[I], 2);
+            const double Flutter = UVs.Get(Corners[I], 3).X;
+            if (Tree.Bones[Skin->Joints[0]].bSpray)
+            {
+                FSprayWind& Sample = Sprays[Skin->Joints[0]];
+                const FWindMaterial& Material = Materials[Slot];
+                Sample.Weight += Area;
+                Sample.Strength += Area * Flutter * Material.Noise;
+                Sample.Rate += Area * Material.NoiseRate;
+                Sample.Tune += Area * Material.Detail;
+                Sample.Phase += Area * (.5 * Wind.Y - Material.Inertia * Wind.X / (2. * UE_DOUBLE_PI));
+                Sample.Bounds += P[I];
+            }
             Whole.Add(P[I], *Skin, Area);
             if (P[I].Z < Fit.Origin.Z + .9 * Fit.Height) continue;
             Crown.Add(P[I], *Skin, Area);
-            const FVector2f Wind = UVs.Get(Corners[I], 2);
-            Samples.Add({P[I], Wind.X, Wind.Y, UVs.Get(Corners[I], 3).X, Area, Slot});
+            Samples.Add({P[I], Wind.X, Wind.Y, Flutter, Area, Slot});
         }
     }
     if (Samples.IsEmpty() || Crown.Area <= 0.) return false;
@@ -737,6 +736,7 @@ bool MeasurePlant(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tr
     const double Elasticity = Crown.Offset(Pose).X / .001;
     if (Elasticity <= UE_SMALL_NUMBER) return false;
     const double Rate = FMath::Clamp(FMath::Sqrt(ReferenceHeight / Fit.Height), 1., 1.6);
+    const TArray<FContact> Pairs = Contacts(Tree, VisibleCards);
     for (int32 K = 0; K < UE_ARRAY_COUNT(FPlantFit::Speeds); ++K)
     {
         TArray<FVector>& Frames = Fit.TipAngles[K];
@@ -769,6 +769,25 @@ bool MeasurePlant(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tr
         }
         const FVector First = Frames[0];
         Frames.Add(First);
+        if (K == 0 || !Sprays.ContainsByPredicate([](const FSprayWind& Sample) { return Sample.Weight > 0.; })) continue;
+        TArray<FTransform>& Canopy = Fit.Canopy[K];
+        Canopy.Reserve(Frames.Num() * NumBones);
+        for (const FVector& Angle : Frames)
+        {
+            Apply(Angle);
+            Canopy.Append(Pose);
+        }
+        BakeCanopy(Tree, Fit.Centres, Sprays, Pairs, FVector::ForwardVector, Fit.Height, FPlantFit::Rate,
+            FPlantFit::Speeds[K], INDEX_NONE, Canopy, false);
+        for (int32 Frame = 0; Frame < Frames.Num(); ++Frame)
+        {
+            Apply(Frames[Frame]);
+            for (int32 Bone = 0; Bone < NumBones; ++Bone)
+            {
+                auto& Sway = Canopy[Frame * NumBones + Bone];
+                Sway = Sway.GetRelativeTransform(Pose[Bone]);
+            }
+        }
     }
     return true;
 }
@@ -830,11 +849,16 @@ UAnimSequence* PlantSequence(USkeletalMesh& Mesh, UObject& Outer, FName Name, co
     const FQuat Orient(FVector::UpVector, DirectionRadians);
     TArray<FTransform> Poses;
     Poses.Reserve((FPlantFit::Frames + 1) * Fit.Centres.Num());
-    for (const FVector& Angle : Fit.TipAngles[Speed])
+    for (int32 Frame = 0; Frame < Fit.TipAngles[Speed].Num(); ++Frame)
     {
+        const FVector Angle = Fit.TipAngles[Speed][Frame];
         const SCTreeBeam::FBeam Beam{Fit.Origin, Fit.Height, Orient.RotateVector(Angle)};
         Poses.Add(FTransform::Identity);
-        for (int32 B = 1; B < Fit.Centres.Num(); ++B) Poses.Add(Beam.At(Fit.Centres[B]));
+        for (int32 B = 1; B < Fit.Centres.Num(); ++B)
+        {
+            const FTransform Bend = Beam.At(Fit.Centres[B]);
+            Poses.Add(Fit.Canopy[Speed].IsEmpty() ? Bend : Fit.Canopy[Speed][Frame * Fit.Centres.Num() + B] * Bend);
+        }
     }
     return MakeSequence(Mesh, Outer, Name, RF_Public | RF_Standalone, FPlantFit::Rate, FPlantFit::Frames, Poses);
 }

@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Kit,
     [Parameter(Mandatory)][string]$Output,
     [int]$Port = 9071,
-    [switch]$Benchmark
+    [switch]$Benchmark,
+    [switch]$CloseCheck
 )
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot/SCRpc.psm1" -Force
@@ -102,7 +103,8 @@ try {
     $null = New-Item -ItemType Directory -Force $out
     foreach ($speed in @(6,10)) {
         $clip = if ($speed -eq 6) { 1 } else { 2 }
-        foreach ($close in @(0,1)) {
+        $views = if ($CloseCheck) { @(1) } else { @(0,1) }
+        foreach ($close in $views) {
             Check-Space
             $view = if ($close) { $near } else { $far }
             $fov = if ($close) { 56 } else { 70 }
@@ -130,7 +132,7 @@ try {
             Remove-Item -LiteralPath $resolved -Recurse -Force
         }
         $list = "$work/$speed.txt"
-        @("file '$speed-0.mp4'", "file '$speed-1.mp4'") | Set-Content -LiteralPath $list -Encoding ASCII
+        $views | ForEach-Object { "file '$speed-$_.mp4'" } | Set-Content -LiteralPath $list -Encoding ASCII
         Encode @('-f','concat','-safe','1','-i',$list,'-c','copy','-color_primaries','bt709','-color_trc','bt709',
             '-colorspace','bt709','-color_range','tv','-movflags','+faststart+write_colr',"$out/flutter-${speed}ms.mp4")
     }

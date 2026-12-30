@@ -14,6 +14,8 @@
 #include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
 #include "Misc/PackageName.h"
+#include "Misc/Paths.h"
+#include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 
 bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FString& Glb,
@@ -21,12 +23,14 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
     const FString& PackagePath, double ReferenceHeight, bool bCover, FString& Error)
 {
     const double Started = FPlatformTime::Seconds();
-    const int32 Budget = SCTreeWindFit::BoneBudget(Static.GetStaticMesh()->GetBoundingBox().GetSize().Z, bCover);
+    const double Height = Static.GetStaticMesh()->GetBoundingBox().GetSize().Z;
+    const int32 Budget = SCTreeWindFit::BoneBudget(Height, bCover);
+    const int32 SprayBudget = SCTreeWindFit::SprayBudget(Height, bCover);
     FSCDerivedMesh Derived;
     SCTreeSkeleton::FTree Tree;
-    if (!FSCMeshImporter::Derive(Source, Glb, Derived, Error, Sidecars, nullptr, nullptr, &Tree, Budget)) return false;
+    if (!FSCMeshImporter::Derive(Source, Glb, Derived, Error, Sidecars, nullptr, nullptr, &Tree, Budget, SprayBudget)) return false;
     SCTreeWindFit::FPlantFit Fit;
-    if (!SCTreeWindFit::MeasurePlant(Derived, Tree, Static, ReferenceHeight, Fit))
+    if (!SCTreeWindFit::MeasurePlant(Derived, Tree, Static, FMath::Max(Height, ReferenceHeight), Fit))
     {
         Error = TEXT("could not calibrate the plant's bend");
         return false;

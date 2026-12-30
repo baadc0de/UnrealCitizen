@@ -12,6 +12,8 @@ namespace SCTreeSkeleton { struct FTree; }
 namespace SCTreeWindFit
 {
 constexpr int32 FrameRate = 60;
+// Our look: make the authored branch and spray movement legible from 50 m.
+inline constexpr double CanopyMotionGain = 4.48;
 struct FFit
 {
     // Skin transforms in tree space and frame order: 6 m/s, 10 m/s, 10 m/s sliding.
@@ -35,11 +37,17 @@ struct FPlantFit
     double Height = 0;
     TArray<FVector> Centres;
     TArray<FVector> TipAngles[UE_ARRAY_COUNT(Speeds)];
+    TArray<FTransform> Canopy[UE_ARRAY_COUNT(Speeds)];
 };
 
 inline int32 BoneBudget(double HeightCm, bool bCover)
 {
-    return bCover ? 3 : FMath::Clamp(4 + FMath::RoundToInt(HeightCm / 100.), 4, 32);
+    return bCover ? 3 : FMath::Clamp(4 + FMath::RoundToInt(HeightCm / 55.), 4, 64);
+}
+
+inline int32 SprayBudget(double HeightCm, bool bCover)
+{
+    return bCover ? 0 : FMath::Clamp(FMath::RoundToInt(HeightCm * .047), 8, 160);
 }
 
 SCBRIDGEIMPORT_API bool MeasurePlant(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree,
