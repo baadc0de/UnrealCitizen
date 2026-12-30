@@ -158,7 +158,7 @@ function Invoke-ViewerCheck {
     $picture = "$verify\viewer-check.png"
     [IO.File]::WriteAllText("$verify\route.txt", "4 shot viewer-check 1`n")
     # A fresh user dir gets the archive hangar. -SCDefaults would select the procedural hangar.
-    $argv = @('-unattended', '-nosplash', '-nosound', '-RenderOffScreen', '-windowed', '-ForceRes', '-ResX=1280', '-ResY=720',
+    $argv = @('-unattended', '-nosplash', '-muteaudio', '-RenderOffScreen', '-windowed', '-ForceRes', '-ResX=1280', '-ResY=720',
         "-userdir=$verify\user", "-SCCacheDir=$verify\cache", "-abslog=$log", '-SCLoad=DRAK_Cutlass_Black',
         '-SCCamera=orbit', "-SCScript=$verify\route.txt", "-SCShotDir=$verify", '-SCQuitAfterLoad', '-SCHold=15')
     $startup = [Diagnostics.ProcessStartInfo]::new("$install\SCViewer.exe", (($argv | ForEach-Object { Format-EditorArg $_ }) -join ' '))
@@ -197,7 +197,7 @@ function Invoke-ViewerCheck {
         if ($said -match '(?im)fatal error|critical error|assertion failed|could not (?:find|load) (?:the )?module|(?:module|plugin)[^\r\n]*(?:not found|failed to load|could not be (?:found|loaded))|missing modules?') {
             throw "Fatal error or missing module in $log"
         }
-        if ($said -notmatch 'VEHICLE_SPAWN [^\r\n]*\bentity=DRAK_Cutlass_Black ok=1\b' -or
+        if ($said -notmatch 'VEHICLE_SPAWN idx=0 entity=DRAK_Cutlass_Black ok=1\b' -or
             $said -notmatch 'AUTOMATION_DONE all_succeeded=1' -or $said -notmatch 'SCRIPT_DONE ') {
             throw "Shipping load or screenshot route did not finish in $log"
         }
