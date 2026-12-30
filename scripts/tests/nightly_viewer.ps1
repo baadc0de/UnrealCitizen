@@ -50,10 +50,15 @@ try {
     & git -C $scratch -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'game change'
     $commit = & git -C $scratch rev-parse HEAD
 
-    $passed = 'viewer-editor', 'gpu-window', 'gpu-editor', 'gpu-route', 'runtime-mesh', 'viewer-package', 'rust', 'ue-viewer'
-    $release = Invoke-FixtureRelease
-    if ($release.Line -notmatch 'viewer-check' -or $calls.Count) { throw 'A missing check must prevent all gh calls' }
-    $passed += 'viewer-check'
+    $required = 'engine', 'engine-last', 'viewer-editor', 'gpu-window', 'gpu-editor', 'gpu-route', 'runtime-mesh', 'viewer-package', 'viewer-check', 'rust', 'ue-viewer'
+    foreach ($missing in 'engine', 'engine-last', 'viewer-check') {
+        $passed = @($required | Where-Object { $_ -ne $missing })
+        $release = Invoke-FixtureRelease
+        if ($release.Line -notmatch 'requires passing gates' -or $release.Line -notmatch "\b$missing$" -or $calls.Count) {
+            throw "Missing $missing must prevent all gh calls"
+        }
+    }
+    $passed = $required
     $exists = $true
     if ((Invoke-FixtureRelease).Line -notmatch 'tag.*exists') { throw 'An existing tag was accepted' }
     $exists = $false
@@ -75,6 +80,30 @@ try {
     if (-not $release.Failed -or $release.Line -notmatch 'create failed' -or
         ($calls -notcontains 'api --method DELETE repos/fixture/nightly/releases/2') -or
         ($calls -notcontains 'api --method DELETE repos/fixture/nightly/git/refs/tags/nightly-2026-12-30')) { throw 'Failed publication did not clean up' }
+
+    $goodLog = @'
+LogSCViewer: Display: VEHICLE_SPAWN idx=0 entity=DRAK_Cutlass_Black ok=1 total_s=42.24
+LogSCViewer: Display: VIEWER_LOAD result=ESCLoadPhase::Succeeded entity=DRAK_Cutlass_Black reused=0 export_s=34.340 export_cache_hit=0 tar_bytes=1621958144 assets=55 instances=131 warnings=29 live_static_meshes=1763 live_mids=4185
+LogSCViewer: Display: ENVIRONMENT_IMPORT seconds=76.745 meshes=307 instances=3161
+LogSCImport: Display: RUNTIME_NANITE entity=EntityClassDefinition.DRAK_Cutlass_Black triangles=1800 pages=3
+LogSCViewerAutomation: Display: SCRIPT_DONE steps=1
+LogSCViewerAutomation: Display: AUTOMATION_DONE all_succeeded=1
+'@
+    Assert-ViewerLog $goodLog
+    $broken = @{
+        'missing master' = "$goodLog`nLogSCViewer: Warning: Missing master material M_SC_Test"
+        'no Nanite build' = $goodLog -replace '(?m)^LogSCImport: Display: RUNTIME_NANITE .*$', 'LogSCImport: Display: MESH nanite=proxy:runtime_nanite'
+        'Nanite fallback' = "$goodLog`nLogSCImport: Warning: RUNTIME_NANITE_FALLBACK entity=fixture"
+    }
+    foreach ($counter in 'assets', 'instances', 'live_static_meshes', 'live_mids') {
+        $broken["zero $counter"] = $goodLog -replace "(?m)(^.*VIEWER_LOAD .*\b)$counter=\d+", "`${1}$counter=0"
+        $broken["missing $counter"] = $goodLog -replace "(?m)(^.*VIEWER_LOAD .*\b)$counter=\d+", '${1}'
+    }
+    foreach ($case in $broken.Keys) {
+        $refused = $false
+        try { Assert-ViewerLog $broken[$case] } catch { $refused = $true }
+        if (-not $refused) { throw "Accepted broken viewer log ($case)" }
+    }
 
     Add-Type -AssemblyName System.Drawing
     $image = [Drawing.Bitmap]::new(640, 360)

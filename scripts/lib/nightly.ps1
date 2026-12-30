@@ -118,9 +118,11 @@ function Invoke-RuntimeMeshTests {
 function Get-ViewerZip([string]$Out, [string]$Day) { Join-Path $Out "SCViewer-nightly-$Day-win64.zip" }
 
 function Invoke-ViewerPackage {
-    & "$root\viewer\scripts\package_viewer.ps1" -Release -Version "nightly-$day" -Out "$out\viewer-archive" -ReleaseDir $out -PrebuiltFfi:$prebuiltViewerFfi
-    Remove-Folder "$out\viewer-archive"
-    Remove-Folder "$out\stage"
+    try {
+        & "$root\viewer\scripts\package_viewer.ps1" -Release -Version "nightly-$day" -Out "$out\viewer-archive" -ReleaseDir $out -PrebuiltFfi:$prebuiltViewerFfi
+    } finally {
+        try { Remove-Folder "$out\viewer-archive" } finally { Remove-Folder "$out\stage" }
+    }
 }
 
 function Measure-ViewerPicture([string]$Path) {
@@ -146,31 +148,53 @@ function Measure-ViewerPicture([string]$Path) {
     } finally { $image.Dispose() }
 }
 
+function Assert-ViewerLog([string]$Text) {
+    if ($Text -match '(?im)fatal error|critical error|assertion failed|could not (?:find|load) (?:the )?module|(?:module|plugin)[^\r\n]*(?:not found|failed to load|could not be (?:found|loaded))|missing modules?') {
+        throw 'Fatal error or missing module in viewer log'
+    }
+    if ($Text -notmatch 'VEHICLE_SPAWN idx=0 entity=DRAK_Cutlass_Black ok=1\b' -or
+        $Text -notmatch 'AUTOMATION_DONE all_succeeded=1' -or $Text -notmatch 'SCRIPT_DONE ') {
+        throw 'Shipping load or screenshot route did not finish'
+    }
+    $ship = [regex]::Match($Text, 'VIEWER_LOAD result=ESCLoadPhase::Succeeded entity=DRAK_Cutlass_Black reused=0 [^\r\n]*export_cache_hit=0 tar_bytes=[1-9]\d*\b[^\r\n]*').Value
+    if (-not $ship -or $Text -notmatch 'ENVIRONMENT_IMPORT [^\r\n]*\bmeshes=[1-9]' -or $Text -match 'ENVIRONMENT failed:') {
+        throw 'Cold ship or default hangar import not witnessed'
+    }
+    foreach ($counter in 'assets', 'instances', 'live_static_meshes', 'live_mids') {
+        if ($ship -notmatch "\b$counter=[1-9]\d*\b") { throw "Ship load has no positive $counter count" }
+    }
+    if ($Text -match 'Missing master material') { throw 'Missing master material in viewer log' }
+    if ($Text -notmatch '(?m)^[^\r\n]*: RUNTIME_NANITE ' -or $Text -match '\bRUNTIME_NANITE_FALLBACK\b') {
+        throw 'Runtime Nanite build missing or fell back'
+    }
+}
+
 function Invoke-ViewerCheck {
     $unpacked = "$out\viewer-unpacked"
     $null = New-Item -ItemType Directory -Path $unpacked
-    $zip = Get-ViewerZip $out $day
-    Invoke-Checked { & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $unpacked }
     $install = "$unpacked\SCViewer"
-    $null = New-Item -ItemType Directory -Path "$install\verify"
     $verify = "$install\verify"
     $log = "$verify\viewer-shipping.log"
     $picture = "$verify\viewer-check.png"
-    [IO.File]::WriteAllText("$verify\route.txt", "4 shot viewer-check 1`n")
-    # A fresh user dir gets the archive hangar. -SCDefaults would select the procedural hangar.
-    $argv = @('-unattended', '-nosplash', '-muteaudio', '-RenderOffScreen', '-windowed', '-ForceRes', '-ResX=1280', '-ResY=720',
-        "-userdir=$verify\user", "-SCCacheDir=$verify\cache", "-abslog=$log", '-SCLoad=DRAK_Cutlass_Black',
-        '-SCCamera=orbit', "-SCScript=$verify\route.txt", "-SCShotDir=$verify", '-SCQuitAfterLoad', '-SCHold=15')
-    $startup = [Diagnostics.ProcessStartInfo]::new("$install\SCViewer.exe", (($argv | ForEach-Object { Format-EditorArg $_ }) -join ' '))
-    $startup.WorkingDirectory = $install
-    $startup.UseShellExecute = $false
-    $startup.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
-    $startup.EnvironmentVariables.Remove('SC_DATA_P4K')
-    $launcher = [Diagnostics.Process]::Start($startup)
-    $needed = 'scbridge.dll', 'embree4.dll', 'tbb12.dll', 'tbbmalloc.dll'
-    $loaded = @{}
-    $shipping = $null
+    $launcher = $null
     try {
+        $zip = Get-ViewerZip $out $day
+        Invoke-Checked { & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $unpacked }
+        $null = New-Item -ItemType Directory -Path $verify
+        [IO.File]::WriteAllText("$verify\route.txt", "4 shot viewer-check 1`n")
+        # A fresh user dir gets the archive hangar. -SCDefaults would select the procedural hangar.
+        $argv = @('-unattended', '-nosplash', '-muteaudio', '-nohdr', '-RenderOffScreen', '-windowed', '-ForceRes', '-ResX=1280', '-ResY=720',
+            "-userdir=$verify\user", "-SCCacheDir=$verify\cache", "-abslog=$log", '-SCLoad=DRAK_Cutlass_Black',
+            '-SCCamera=orbit', "-SCScript=$verify\route.txt", "-SCShotDir=$verify", '-SCQuitAfterLoad', '-SCHold=15')
+        $startup = [Diagnostics.ProcessStartInfo]::new("$install\SCViewer.exe", (($argv | ForEach-Object { Format-EditorArg $_ }) -join ' '))
+        $startup.WorkingDirectory = $install
+        $startup.UseShellExecute = $false
+        $startup.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+        $startup.EnvironmentVariables.Remove('SC_DATA_P4K')
+        $launcher = [Diagnostics.Process]::Start($startup)
+        $needed = 'scbridge.dll', 'embree4.dll', 'tbb12.dll', 'tbbmalloc.dll'
+        $loaded = @{}
+        $shipping = $null
         $deadline = (Get-Date).AddMinutes(20)
         while (-not $launcher.WaitForExit(500)) {
             if ((Get-Date) -ge $deadline) { throw 'Shipping viewer timed out after 20 minutes' }
@@ -193,35 +217,25 @@ function Invoke-ViewerCheck {
         $missing = @($needed | Where-Object { -not $loaded.ContainsKey($_) })
         if ($missing) { throw "Packaged DLLs not witnessed: $($missing -join ', ')" }
         $loaded.Values | Sort-Object | ForEach-Object { "Loaded $_" }
-        $said = [IO.File]::ReadAllText($log)
-        if ($said -match '(?im)fatal error|critical error|assertion failed|could not (?:find|load) (?:the )?module|(?:module|plugin)[^\r\n]*(?:not found|failed to load|could not be (?:found|loaded))|missing modules?') {
-            throw "Fatal error or missing module in $log"
-        }
-        if ($said -notmatch 'VEHICLE_SPAWN idx=0 entity=DRAK_Cutlass_Black ok=1\b' -or
-            $said -notmatch 'AUTOMATION_DONE all_succeeded=1' -or $said -notmatch 'SCRIPT_DONE ') {
-            throw "Shipping load or screenshot route did not finish in $log"
-        }
-        if ($said -notmatch 'VIEWER_LOAD result=ESCLoadPhase::Succeeded entity=DRAK_Cutlass_Black reused=0 [^\r\n]*export_cache_hit=0 tar_bytes=[1-9]' -or
-            $said -notmatch 'ENVIRONMENT_IMPORT [^\r\n]*\bmeshes=[1-9]' -or $said -match 'ENVIRONMENT failed:') {
-            throw "Cold ship or default hangar import not witnessed in $log"
-        }
+        Assert-ViewerLog ([IO.File]::ReadAllText($log))
         $measured = Measure-ViewerPicture $picture
         "VIEWER_PICTURE $($measured.Size) luma_p05=$($measured.P05) luma_p95=$($measured.P95)"
         if (-not $measured.Good) { throw 'Shipping screenshot is too small, dark or uniform' }
     } finally {
-        if (-not $launcher.HasExited) {
-            $null = & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $launcher.Id
-            $null = $launcher.WaitForExit(5000)
-        }
-        foreach ($file in $log, $picture) {
-            if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $out }
-        }
+        try {
+            if ($launcher -and -not $launcher.HasExited) {
+                $null = & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $launcher.Id
+                $null = $launcher.WaitForExit(5000)
+            }
+            foreach ($file in $log, $picture) {
+                if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $out }
+            }
+        } finally { Remove-Folder $unpacked }
     }
-    Remove-Folder $unpacked
 }
 
 function Get-ViewerReleaseBlock([string[]]$Passed) {
-    $required = 'viewer-editor', 'gpu-window', 'gpu-editor', 'gpu-route', 'runtime-mesh', 'viewer-package', 'viewer-check', 'rust', 'ue-viewer'
+    $required = 'engine', 'engine-last', 'viewer-editor', 'gpu-window', 'gpu-editor', 'gpu-route', 'runtime-mesh', 'viewer-package', 'viewer-check', 'rust', 'ue-viewer'
     $missing = @($required | Where-Object { $_ -notin $Passed })
     if ($missing) { "requires passing gates $($missing -join ', ')" }
 }
