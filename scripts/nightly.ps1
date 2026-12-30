@@ -73,6 +73,7 @@ $gates = @(
     @{ Name = 'gpu-editor'; Needs = 'viewer-editor'; Do = "Invoke-Tests gpu-editor 'viewer\SCViewer.uproject' '^Nvidia.DLSS.', '^SCBridge.Lights.', '^SCBridge.Lights.PlanarLuminance$' '-RenderOffScreen'" }
     @{ Name = 'gpu-route'; Needs = 'viewer-editor'; Do = "Invoke-Route pathtraced-waitpt '-SCLoad=DRAK_Cutlass_Black', '-SCCamera=first' 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'VEHICLE_SPAWN idx=1 \S+ ok=1 ', 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'SCRIPT_DONE '" }
     @{ Name = 'game-targets'; Needs = 'build'; Hours = 4; Do = "Build-Target UnrealCitizen 'game\UnrealCitizen.uproject'; Build-Target SCViewer 'viewer\SCViewer.uproject'" }
+    @{ Name = 'runtime-mesh'; Needs = 'viewer-editor', 'game-targets'; Do = 'Invoke-RuntimeMeshTests' }
     # Not run at all: two cases of DeepRefusals (a placement moved to another environment, a second vehicle that points at another ship's level), which only phase1_clearance could
     # give, where the test cannot pass with -RequireWitness.
     # Last, those whose tests change prepared files or a scenario's definition for a check and put them back: one that is cut off leaves them changed, and no other gate reads them then.

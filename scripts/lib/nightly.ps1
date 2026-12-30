@@ -95,6 +95,17 @@ function Invoke-SimIdentityGate([string]$Gate, [string]$Extra) {
     & "$root\scripts\ue_tests.ps1" -NoRebuild -Filter (Get-SimIdentityFilter $Gate) -Extra $Extra -RequireWitness -TimeoutMin 120 -Engine $engine
 }
 
+function Invoke-RuntimeMeshTests {
+    $stage = "$out\runtime-mesh"
+    # The Development game needs cooked shaders and a map. Stage loose files for this run.
+    Invoke-Checked {
+        & "$engine\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun "-project=$root\viewer\SCViewer.uproject" -platform=Win64 -clientconfig=Development -cook -stage -skipzenstore -nocompileeditor -nodebuginfo -unattended `
+            "-stagingdirectory=$stage" '-map=/Game/Maps/Viewer' '-AdditionalCookerOptions=-NoDefaultMaps -Cook.AllowLooseCookedPackageWriter=true'
+    }
+    & "$root\scripts\ue_tests.ps1" -Project viewer -NoRebuild -Filter SCBridge.RuntimeMesh -RequireWitness -Engine $engine `
+        -GameClient "$stage\Windows\SCViewer\Binaries\Win64\SCViewer.exe"
+}
+
 # The clearance scenario's ships do not spawn at rest on their gear (docs/work-packages/WP-F7, open). This passes when the contact gate refuses for that: its one test has these
 # two errors, each once, and nothing else is wrong. When the gate passes, the finding is repaired, and this has to become a plain gate.
 function Assert-ClearanceRefusal([string]$Vehicle, [int]$Environment, [string]$Offset) {
