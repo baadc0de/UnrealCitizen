@@ -9,14 +9,17 @@ use std::{
 pub(crate) const SHEET: usize = 1024;
 pub(crate) const NODES: usize = 43;
 const SHEET_COUNT: usize = 36;
-/// An in-memory tile keeps a four-by-four interpolation window in a few cache lines.
-const TILE: usize = 8;
+const TILE_WIDTH: usize = 16;
+const TILE_HEIGHT: usize = 32;
+/// One extra sample before the tile and two after it hold every cubic window.
+const HALO: usize = 3;
+type Tile = [[i16; TILE_WIDTH + HALO]; TILE_HEIGHT + HALO];
 const SHEETS: [&str; 4] = ["sheets.i16", "sheets_1.i16", "sheets_2.i16", "sheets_3.i16"];
 /// Digest of the library produced by the versioned piece maker.
 const LIBRARY_DIGEST: &str = "6ada5d605016ce6ecf7c1d010ab5b8de35062ea337b70523273a4877f9ffbb06";
 
 pub struct Pieces {
-    sheets: [Vec<i16>; 4],
+    sheets: [Vec<Tile>; 4],
     pub(crate) nodes: Vec<i32>,
     pub(crate) landscapes: Vec<u8>,
     digest: [u8; 32],
@@ -113,42 +116,32 @@ impl Pieces {
     #[inline]
     pub(crate) fn stencil(&self, mip: usize, sheet: usize, x: usize, y: usize) -> [[i16; 4]; 4] {
         let side = SHEET >> mip;
-        let sheet = &self.sheets[mip][sheet * side * side..][..side * side];
-        if x >= 1 && x + 2 < side && y >= 1 && y + 2 < side && (x - 1) % TILE <= TILE - 4 {
-            std::array::from_fn(|b| {
-                let at = tile_index(side, x - 1, y + b - 1);
-                sheet[at..][..4].try_into().unwrap()
-            })
-        } else {
-            let xs: [usize; 4] = std::array::from_fn(|a| (x + a).saturating_sub(1).min(side - 1));
-            std::array::from_fn(|b| {
-                let y = (y + b).saturating_sub(1).min(side - 1);
-                xs.map(|x| sheet[tile_index(side, x, y)])
-            })
-        }
+        let tile = &self.sheets[mip][tile_index(side, sheet, x, y)];
+        let (x, y) = (x % TILE_WIDTH, y % TILE_HEIGHT);
+        std::array::from_fn(|b| tile[y + b][x..][..4].try_into().unwrap())
     }
 
     #[inline]
     pub(crate) fn full_resolution(&self, sheet: usize, x: usize, y: usize) -> i16 {
-        self.sheets[0][sheet * SHEET * SHEET + tile_index(SHEET, x, y)]
+        self.sheets[0][tile_index(SHEET, sheet, x, y)][y % TILE_HEIGHT + 1][x % TILE_WIDTH + 1]
     }
 }
 
 #[inline]
-fn tile_index(side: usize, x: usize, y: usize) -> usize {
-    (y & !(TILE - 1)) * side + (x & !(TILE - 1)) * TILE + (y % TILE) * TILE + x % TILE
+fn tile_index(side: usize, sheet: usize, x: usize, y: usize) -> usize {
+    (sheet * (side / TILE_HEIGHT) + y / TILE_HEIGHT) * (side / TILE_WIDTH) + x / TILE_WIDTH
 }
 
-fn tiled_sheets(count: usize, side: usize, sample: impl Fn(usize) -> i16) -> Vec<i16> {
-    let mut values = Vec::with_capacity(count * side * side);
+fn tiled_sheets(count: usize, side: usize, sample: impl Fn(usize) -> i16) -> Vec<Tile> {
+    let mut values = Vec::with_capacity(count * (side / TILE_HEIGHT) * (side / TILE_WIDTH));
+    let clamp = |x: usize| x.saturating_sub(1).min(side - 1);
     for sheet in 0..count {
-        for top in (0..side).step_by(TILE) {
-            for left in (0..side).step_by(TILE) {
-                for y in top..top + TILE {
-                    for x in left..left + TILE {
-                        values.push(sample((sheet * side + y) * side + x));
-                    }
-                }
+        for top in (0..side).step_by(TILE_HEIGHT) {
+            for left in (0..side).step_by(TILE_WIDTH) {
+                values.push(std::array::from_fn(|b| {
+                    let row = (sheet * side + clamp(top + b)) * side;
+                    std::array::from_fn(|a| sample(row + clamp(left + a)))
+                }));
             }
         }
     }
@@ -207,11 +200,14 @@ mod tests {
     #[test]
     fn one_small_sheet() {
         let sample = Pieces::sample();
-        assert_eq!(sample.sheets[0].len(), 2 * SHEET * SHEET);
         assert_eq!(sample.full_resolution(0, 2, 1), 26);
         assert_eq!(
-            sample.stencil(0, 0, 7, 7)[2][3],
-            sample.full_resolution(0, 9, 8)
+            sample.stencil(0, 0, TILE_WIDTH - 1, TILE_HEIGHT - 1)[2][3],
+            sample.full_resolution(0, TILE_WIDTH + 1, TILE_HEIGHT)
+        );
+        assert_eq!(
+            sample.stencil(0, 1, 0, SHEET - 1)[3][0],
+            sample.full_resolution(1, 0, SHEET - 1)
         );
         assert_eq!(sample.nodes[NODES + 2], 2_000);
     }
