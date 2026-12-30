@@ -69,6 +69,9 @@ void FSCSky::Install(UWorld& World)
             C->SetAtmosphereSunDiskColorScale(FLinearColor(0.1f, 0.1f, 0.1f)); // the disc in the sky, not the light: its full glow shows rings
         }
     }
+    // Ship rooms are drawn on channels of their own. A ship that loads opens them on the lights that are there (FSCLightAreas), not on
+    // a sun that comes after it.
+    if (Sun.IsValid()) Sun->GetLightComponent()->SetLightingChannels(true, true, true);
 
     SkyLight = Find<ASkyLight>(World, [](ASkyLight* A) { return A->GetLightComponent(); });
     if (SkyLight.IsValid()) Keep(SkyLight.Get(), SkyLight->GetLightComponent());

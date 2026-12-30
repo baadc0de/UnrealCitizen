@@ -34,6 +34,11 @@ struct FTestWorld
     /** Suns, sky lights, airs. */
     FIntVector Skies() const { return {Count<ADirectionalLight>(), Count<ASkyLight>(), Count<ASkyAtmosphere>()}; }
 };
+bool ReachesRooms(const ADirectionalLight& Sun)
+{
+    const FLightingChannels& C = Sun.GetLightComponent()->LightingChannels;
+    return C.bChannel0 && C.bChannel1 && C.bChannel2;
+}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyInstallTest, "SCBridge.Sky.Install", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -49,6 +54,8 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         Sky.Install(*Empty.World);
         TestTrue(TEXT("again changes nothing"), Empty.Skies() == One && Sky.GetSun() == Sun);
         if (!Sky.GetSun() || !Sky.GetSkyLight() || !Sky.GetAir()) return false;
+
+        TestTrue(TEXT("its sun shines into the rooms of a ship that was there before"), ReachesRooms(*Sky.GetSun()));
 
         FSCSkyState State;
         State.ToSun = FVector(1, 0, 1);
@@ -79,6 +86,7 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         TestTrue(TEXT("a level's own are taken"), Sky.GetSun() == Sun && Sky.GetSkyLight() == SkyLight && Sky.GetAir() == Air);
         TestEqual(TEXT("and none is added"), Level.Skies(), One);
         TestEqual(TEXT("the level's sun keeps its strength"), Sun->GetLightComponent()->Intensity, 5000.f);
+        TestTrue(TEXT("and shines into rooms"), ReachesRooms(*Sun));
         Sky.Apply(FSCSkyState());
         TestFalse(TEXT("it turns"), Sun->GetActorRotation().Equals(Before, 1));
         Sky.Remove();
