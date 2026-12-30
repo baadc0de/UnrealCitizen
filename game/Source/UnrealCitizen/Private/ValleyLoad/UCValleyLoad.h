@@ -80,6 +80,8 @@ private:
     double PreviousStreamUs = 0;
     int32 WindDistance = 10000;
     bool bPlantsInRayTracing = true;
+    /** Distance from the camera at which every plant ends, cm; 0 = none. */
+    int32 PlantEnd = 0;
     struct FPlant
     {
         TWeakObjectPtr<UInstancedStaticMeshComponent> Component;

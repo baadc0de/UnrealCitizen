@@ -6,10 +6,13 @@ param(
     [string]$OutDir,
     [int]$Plants = 300000,
     [ValidateSet('forest','edge','walk','flight','far')][string[]]$Leg = @('forest','edge','walk','flight','far'),
-    [ValidateSet('base','plants-100k','plants-1m','sun-rest','foliage-off','plants-no-rt','masked','wpo-50','wpo-200','no-wind','rt-mode-2','rt-radius-600','pool-512','pool-2048','shadows-high','tsr')]
+    [ValidateSet('base','plants-100k','plants-1m','sun-rest','foliage-off','plants-no-rt','masked','wpo-50','wpo-200','no-wind','rt-mode-2','rt-radius-600','pool-512','pool-2048','shadows-high','tsr','plants-2km','plants-1km','plants-500m','sun-steps')]
     [string]$Variant = 'base',
     [ValidateSet(1080,2160)][int[]]$Height = @(1080,2160),
     [int]$Port = 8770,
+    # The engine's defaults, 2097152 and 2048, overflow in this forest: missing geometry on the edge leg, missing shadows at 2160p.
+    [int]$MaxNodes = 4194304,
+    [int]$ShadowPages = 4096,
     [switch]$Witness
 )
 $ErrorActionPreference = 'Stop'
@@ -22,7 +25,7 @@ if ($Witness) {
     $Plants = 3
     $Height = @(1080)
     $Leg = @('forest','edge','walk','flight','far')
-    $variants = @('base','sun-rest','plants-no-rt','masked','wpo-50','wpo-200','no-wind','rt-mode-2','rt-radius-600','pool-512','pool-2048','shadows-high','tsr')
+    $variants = @('base','sun-rest','plants-no-rt','masked','wpo-50','wpo-200','no-wind','rt-mode-2','rt-radius-600','pool-512','pool-2048','shadows-high','tsr','plants-2km','plants-1km','plants-500m','sun-steps')
 } else {
     $variants = @($Variant)
     if ($Variant -eq 'plants-100k') { $Plants = 100000 }
@@ -80,7 +83,7 @@ $enableFoliage = [int]($Witness -or $Variant -ne 'foliage-off')
 foreach ($y in $Height) {
     $x = [int]($y * 16 / 9)
     # Foliage is read-only. The comparison map must have the corresponding prepared meshes.
-    $p = Start-SCViewer -Game -Extra "$Map -ForceRes -SCShowcase -SCEnvironment=none -SCNoArchive -ini:Engine:[SystemSettings]:r.Nanite.Foliage=$enableFoliage" `
+    $p = Start-SCViewer -Game -Extra "$Map -ForceRes -SCShowcase -SCEnvironment=none -SCNoArchive -ini:Engine:[SystemSettings]:r.Nanite.Foliage=$enableFoliage,[SystemSettings]:r.Nanite.MaxNodes=$MaxNodes,[SystemSettings]:r.Shadow.Virtual.MaxPhysicalPages=$ShadowPages" `
         -Port $Port -Log "ValleyLoad-$y-$enableFoliage.log" -ResX $x -ResY $y
     try {
         $disabled = Invoke-SC /valley/status
@@ -119,6 +122,8 @@ foreach ($y in $Height) {
                         $result.settings.'r.Lumen.WorldCache.Allowed' -ne 1) {
                         throw "$name $setting has incorrect sun or World Cache settings."
                     }
+                    $end = @{ 'plants-2km' = 200000; 'plants-1km' = 100000; 'plants-500m' = 50000 }[$setting]
+                    if ($result.settings.plants_end_cm -ne [int]$end) { throw "$name $setting ends the plants at $($result.settings.plants_end_cm) cm." }
                 }
                 "$x x $y $setting $name blocking=$($result.blocking) p95=$($result.p95) late=$($result.late_tiles) $folder"
             }
