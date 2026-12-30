@@ -374,6 +374,8 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         Instances += Count;
         TestTrue(C->GetName() + TEXT(" has saved mesh and wind provider"),
             IsSaved(C->GetSkinnedAsset()) && IsSaved(C->GetTransformProvider()));
+        const auto* Mesh = Cast<USkeletalMesh>(C->GetSkinnedAsset());
+        TestTrue(C->GetName() + TEXT(" has persisted source geometry"), Mesh && Mesh->HasMeshDescription(0));
         TestEqual(C->GetName() + TEXT(" does not block"), C->GetCollisionProfileName(), FName(TEXT("NoCollision")));
         for (int32 Slot = 0; Slot < C->GetNumMaterials(); ++Slot)
             TestTrue(FString::Printf(TEXT("%s has a saved material override in slot %d"), *C->GetName(), Slot),

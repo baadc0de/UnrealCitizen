@@ -48,7 +48,7 @@ bool SCTreeWindFit::FLeafTurn::Check(const FSCDerivedMesh& Derived, FString& Err
     return true;
 }
 
-USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree,
+USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, FSCDerivedMesh&& Derived, const SCTreeSkeleton::FTree& Tree,
                         const UStaticMeshComponent& Static, FString& Error, const FLeafTurn* LeafTurn)
 {
     auto* Skeleton = NewObject<USkeleton>(&Package, FName(*(Name + TEXT("_Skeleton"))), RF_Public | RF_Standalone);
@@ -117,8 +117,10 @@ USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, 
     }
 
     // The skeletal smoothing pass indexes faces by triangle ID. Cutting and splitting leave sparse IDs.
-    FElementIDRemappings Remappings;
-    Description.Compact(Remappings);
+    {
+        FElementIDRemappings Remappings;
+        Description.Compact(Remappings);
+    }
     Description.ResetIndexers();
     Description.BuildIndexers();
     int32 PolygonTriangles = 0;
@@ -149,19 +151,21 @@ USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, 
     Mesh->SetNegativeBoundsExtension(FVector(BoundAllowance));
     FMeshNaniteSettings Nanite = Static.GetStaticMesh()->GetNaniteSettings();
     Nanite.bEnabled = true;
+    const bool bNeedsVoxels = Derived.bVoxelizePlant && !LeafTurn;
     if (LeafTurn)
     {
         Nanite.ShapePreservation = ENaniteShapePreservation::PreserveArea;
         Nanite.bExplicitTangents = true;
     }
-    else if (Derived.bVoxelizePlant) Nanite.ShapePreservation = ENaniteShapePreservation::Voxelize;
+    else if (bNeedsVoxels) Nanite.ShapePreservation = ENaniteShapePreservation::Voxelize;
     Mesh->SetNaniteSettings(Nanite);
     Mesh->CreateMeshDescription(0, MoveTemp(Description));
+    Derived = {};
     Mesh->CommitMeshDescription(0);
     Mesh->Build();
     FSkinnedAssetCompilingManager::Get().FinishCompilation(TArray<USkinnedAsset*>{Mesh});
     const auto* Render = Mesh->GetResourceForRendering();
-    if (!Render || !Render->HasValidNaniteData() || (Derived.bVoxelizePlant && !LeafTurn && !Render->NaniteResourcesPtr->VoxelMaterialsMask))
+    if (!Render || !Render->HasValidNaniteData() || (bNeedsVoxels && !Render->NaniteResourcesPtr->VoxelMaterialsMask))
     {
         Error = TEXT("skeletal mesh build produced no Nanite voxels");
         return nullptr;

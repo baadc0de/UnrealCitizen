@@ -24,7 +24,7 @@ struct FLeafTurn
     SCBRIDGEIMPORT_API bool Check(const FSCDerivedMesh& Derived, FString& Error) const;
 };
 
-SCBRIDGEIMPORT_API USkeletalMesh* BuildMesh(UPackage& Package, const FString& Name, FSCDerivedMesh& Derived,
+SCBRIDGEIMPORT_API USkeletalMesh* BuildMesh(UPackage& Package, const FString& Name, FSCDerivedMesh&& Derived,
     const SCTreeSkeleton::FTree& Tree, const UStaticMeshComponent& Static, FString& Error, const FLeafTurn* LeafTurn = nullptr);
 
 struct FPlantFit

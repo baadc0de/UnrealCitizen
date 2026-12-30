@@ -63,12 +63,20 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
     }
 
     UPackage* Package = CreatePackage(*PackagePath);
+    const int32 BoneCount = Tree.Bones.Num();
+    // Keep only the geometry used to build the saved mesh after fitting the wind.
     if (RigidLeafSlots.IsEmpty())
-        Mesh = SCTreeWindFit::BuildMesh(*Package, FPackageName::GetShortName(PackagePath), Derived, Tree, Static, Error);
+    {
+        LeafGeometry = {};
+        LeafTree = {};
+        Mesh = SCTreeWindFit::BuildMesh(*Package, FPackageName::GetShortName(PackagePath), MoveTemp(Derived), Tree, Static, Error);
+    }
     else
     {
+        Derived = {};
+        Tree = {};
         const SCTreeWindFit::FLeafTurn Turn{*Master, Sidecars.IsEmpty() ? nullptr : Sidecars[0], FVector::ForwardVector};
-        Mesh = SCTreeWindFit::BuildMesh(*Package, FPackageName::GetShortName(PackagePath), LeafGeometry, LeafTree, Static, Error, &Turn);
+        Mesh = SCTreeWindFit::BuildMesh(*Package, FPackageName::GetShortName(PackagePath), MoveTemp(LeafGeometry), LeafTree, Static, Error, &Turn);
     }
     if (!Mesh) return false;
 
@@ -121,8 +129,9 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
         Error = TEXT("could not save the plant mesh and wind clips into ") + PackagePath;
         return false;
     }
+    Mesh->ClearMeshDescription(0);
     UE_LOGF(LogTemp, Display, "SC_PREPARE wind mesh=%ls cover=%d height_cm=%.1f bones=%d asset_bytes=%lld mesh_bytes=%lld seconds=%.3f",
-        *Glb, bCover, Fit.Height, Tree.Bones.Num(), IFileManager::Get().FileSize(*File), int64(Mesh->GetResourceSizeBytes(EResourceSizeMode::Exclusive)),
+        *Glb, bCover, Fit.Height, BoneCount, IFileManager::Get().FileSize(*File), int64(Mesh->GetResourceSizeBytes(EResourceSizeMode::Exclusive)),
         FPlatformTime::Seconds() - Started);
     return true;
 }
