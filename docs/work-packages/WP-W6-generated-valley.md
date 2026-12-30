@@ -242,10 +242,10 @@ Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
   0 (masked, 1); `WorldPositionOffsetDisableDistance` up to 100 m (50, 200, no wind). For voxel meshes, prep caps it
   before the first projected voxel transition at the shorter test resolution. Prep disables material offsets if it cannot read the voxel size.
   `r.RayTracing.Nanite.Mode` 0 (2); `r.RayTracing.Culling.Radius` 30000 (60000); `r.Nanite.Streaming.StreamingPoolSize`
-  1024 (512, 2048); Lumen World Cache on, sun moving every frame (sun at rest), shadows and upscaler as today (High; TSR).
+  1024 (512, 2048); Lumen World Cache on, sun at rest (stepped sun), DLAA (TSR).
 - **Leaf comparisons:** prepare with `-LeafErrorTexels=6`, `12`, `24`, or `-UncutLeaves`. The valley stamp includes the
   leaf settings and the cutter version for cut levels, so each preparation reuses only a matching level.
-- **Valley wind:** format 82 saves instanced skinned meshes and shared 0, 3, 6 and 10 m/s tracks for living trees and bushes.
+- **Valley wind:** format 84 saves instanced skinned meshes and shared 0, 3, 6 and 10 m/s tracks for living trees and bushes.
   Their bones carry the stem, branches and sprays through the voxel transition. Ground cover uses material wind to
   40 m where the mesh can stay in triangles that far, and a three-bone rig where it would voxelize sooner.
   The wind preparation also saves rigid leaf regions where a cut atlas and a uniform skin transform support them.
@@ -255,6 +255,8 @@ Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
   The kit carries the authored biome tag so prep can leave untagged stumps static while keeping their placement.
   Each instance picks a track from its position along the wind and its own phase.
   `sc.PlantWind <m/s> [heading]` sets the shared wind and blends the saved strengths. Contact stays on the tile colliders.
+  While a prepared plant actor is active, the shadow biases are at least 3.5 for Nanite LOD and −0.5 for directional VSM pages.
+  After the last such actor leaves, the current user settings take effect again.
 - **Pass** (H2, base): p95 at most 16.7 ms on every leg, no overflow warning, every tile drawn within 1 s of its request;
   a hangar and a ship look as before the switch.
 

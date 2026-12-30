@@ -128,7 +128,8 @@ use std::{
 // 81: in step with the level stamp (generated valley ground and vegetation). WP-W6 J.
 // 82: in step with the level stamp (the slots and limits of a vehicle's engine glow).
 // 83: pack the hue lookup for layered surfaces, in step with the second blend layer's level stamp. WP-U2.
-pub const CACHE_FORMAT_VERSION: u32 = 83;
+// 84: in step with the level stamp (saved valley plant rigs and wind tracks). WP-W6.
+pub const CACHE_FORMAT_VERSION: u32 = 84;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.
