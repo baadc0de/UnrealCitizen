@@ -12,6 +12,8 @@ public:
     /** The place waits for its clouds: until then the menu lists it only with -SCOutdoors. This is the one switch. */
     static constexpr bool bReleased = false;
     static bool IsListed();
+    /** Whether the command line, the console and RPC may go there: in a Shipping build only while the menu lists it. */
+    static bool IsOpen(bool bShipping = UE_BUILD_SHIPPING, bool bListed = IsListed()) { return !bShipping || bListed; }
     static bool Is(const FString& Environment);
     /** The place to start in for a saved one: a saved Outdoors that the menu does not list is the default hangar. */
     static FString Restorable(const FString& Saved, bool bListed);

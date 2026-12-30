@@ -56,5 +56,5 @@ private:
     TArray<TWeakObjectPtr<AActor>> Made;
     TArray<TFunction<void()>> PutBack;
     TOptional<FVector> ToSun;
-    TOptional<float> StoredLightBefore;
+    TSharedPtr<class FSCStoredLight> StoredLight;
 };

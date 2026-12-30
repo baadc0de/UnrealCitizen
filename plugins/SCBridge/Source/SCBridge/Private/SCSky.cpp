@@ -30,22 +30,36 @@ void Show(AActor* Actor, USceneComponent* Component, bool bShow)
     if (Actor->IsHidden() == bShow) Actor->SetActorHiddenInGame(!bShow);
     Component->SetVisibility(bShow);
 }
-/** The engine keeps the light of Lumen and of the sky's capture in a fixed range: up to EV 12 by default, and ground in the sun is about EV 15.
- *  Four stops more are for a world with a sky only, so that a hangar's picture stays as it is. */
-constexpr float StoredLightEV = 8;
-IConsoleVariable* StoredLight() { return IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.CachedLightingPreExposure")); }
 }
+
+/** The engine keeps the light of Lumen and of the sky's capture in a fixed range: up to EV 12 by default, and ground in the sun is about EV 15.
+ *  Four stops more as long as a sky holds this, so that a hangar's picture stays as it is. */
+class FSCStoredLight
+{
+public:
+    static TSharedRef<FSCStoredLight> Hold()
+    {
+        static TWeakPtr<FSCStoredLight> Held; // one for all worlds: the setting is the process's
+        TSharedPtr<FSCStoredLight> Now = Held.Pin();
+        if (!Now) Held = Now = MakeShared<FSCStoredLight>();
+        return Now.ToSharedRef();
+    }
+    // The priority that keeps one value for each tag: taking ours out leaves what everybody else has set.
+    FSCStoredLight() { if (IConsoleVariable* Range = Find()) Range->Set(8.f, ECVF_SetByTemp, Tag()); }
+    ~FSCStoredLight() { if (IConsoleVariable* Range = Find()) Range->Unset(ECVF_SetByTemp, Tag()); }
+    UE_NONCOPYABLE(FSCStoredLight)
+
+private:
+    static IConsoleVariable* Find() { return IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.CachedLightingPreExposure")); }
+    static FName Tag() { return TEXT("SCSky"); }
+};
 
 void FSCSky::Install(UWorld& World)
 {
     if (Installed.Get() == &World && Sun.IsValid() && SkyLight.IsValid() && Air.IsValid()) return;
     Remove();
     Installed = &World;
-    if (IConsoleVariable* Range = StoredLight())
-    {
-        StoredLightBefore = Range->GetFloat();
-        Range->Set(StoredLightEV, ECVF_SetByCode);
-    }
+    StoredLight = FSCStoredLight::Hold();
     // What is put back for an actor of the level: whether it was drawn and where it stood.
     auto Keep = [this](AActor* Actor, USceneComponent* Component) {
         PutBack.Add([A = MakeWeakObjectPtr(Actor), C = MakeWeakObjectPtr(Component), bHidden = Actor->IsHidden(), bVisible = Component->GetVisibleFlag(),
@@ -65,7 +79,13 @@ void FSCSky::Install(UWorld& World)
     };
 
     Sun = Find<ADirectionalLight>(World, [](ADirectionalLight* A) { return A->GetLightComponent(); });
-    if (Sun.IsValid()) Keep(Sun.Get(), Sun->GetLightComponent());
+    if (Sun.IsValid())
+    {
+        Keep(Sun.Get(), Sun->GetLightComponent());
+        PutBack.Add([C = MakeWeakObjectPtr(Sun->GetLightComponent()), Channels = Sun->GetLightComponent()->LightingChannels] {
+            if (C.IsValid()) C->SetLightingChannels(Channels.bChannel0, Channels.bChannel1, Channels.bChannel2);
+        });
+    }
     else
     {
         Spawn(Sun);
@@ -158,8 +178,7 @@ void FSCSky::Remove()
             if (A.IsValid()) A->Destroy();
         for (int32 I = PutBack.Num() - 1; I >= 0; --I) PutBack[I]();
     }
-    if (IConsoleVariable* Range = StoredLight(); Range && StoredLightBefore) Range->Set(*StoredLightBefore, ECVF_SetByCode);
-    StoredLightBefore.Reset();
+    StoredLight.Reset();
     Made.Reset();
     PutBack.Reset();
     ToSun.Reset();

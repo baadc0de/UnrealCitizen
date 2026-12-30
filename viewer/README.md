@@ -440,9 +440,9 @@ the archive through the local cache; it does not cook or stream cooked levels.
 **Outdoors** is a place of ours: plain ground to the horizon under a sun that you move (`SCSky.h`, `SCOutdoors.h`). It waits
 for its clouds (`docs/07-sky-and-weather.md` section 12), so the menu lists it only with `-SCOutdoors`;
 `FSCOutdoors::bReleased` is the one switch for all. `-SCEnvironment=outdoors`, `sc.Environment outdoors` and RPC
-`/environment @{ folder = 'outdoors' }` go there always. The menu's Sun panel shows there: the height from noon (55°) to sunset
-(0°) and the heading, clockwise from the ship's nose; both are saved. RPC
-`/sky @{ sun_height = 15; sun_heading = 40 }` sets the same two and answers with them; `save = $false` turns the sun without
+`/environment @{ folder = 'outdoors' }` go there too, but a Shipping build refuses while the menu does not list the place. The
+menu's Sun panel shows there: the height from noon (55°) to sunset (0°) and the heading, clockwise from the ship's nose; both are
+saved. RPC `/sky @{ sun_height = 15; sun_heading = 40 }` sets the same two and answers with them; `save = $false` turns the sun without
 writing the settings. The sun moves in steps of 0.1°, so that shadows are not drawn again in every frame.
 
 ### Animation

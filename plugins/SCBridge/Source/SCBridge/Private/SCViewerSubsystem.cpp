@@ -520,6 +520,11 @@ FString USCViewerSubsystem::GetCatalogError() const
 
 void USCViewerSubsystem::SetEnvironment(const FString& Folder, bool bFitToShip)
 {
+    if (FSCOutdoors::Is(Folder.TrimQuotes()) && !FSCOutdoors::IsOpen())
+    {
+        UE_LOGF(LogSCViewer, Warning, "ENVIRONMENT refused folder=\"%ls\": the place is not released yet", FSCOutdoors::Id);
+        return;
+    }
     PreferredEnvironment = Folder.TrimQuotes();
     bFitEnvironment = bFitToShip && USCViewerSettings::Get()->bFitHangarToShip;
     RequestEnvironment(PreferredEnvironment);

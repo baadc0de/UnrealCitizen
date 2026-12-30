@@ -48,16 +48,13 @@ bool FSCSkyInstallTest::RunTest(const FString&)
     const FIntVector One(1, 1, 1), None(0, 0, 0);
     {
         FTestWorld Empty;
-        const IConsoleVariable* StoredLight = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.CachedLightingPreExposure"));
-        const float Range = StoredLight ? StoredLight->GetFloat() : 0;
         FSCSky Sky;
         Sky.Install(*Empty.World);
         TestEqual(TEXT("an empty world gets one of each"), Empty.Skies(), One);
         const ADirectionalLight* Sun = Sky.GetSun();
         Sky.Install(*Empty.World);
         TestTrue(TEXT("again changes nothing"), Empty.Skies() == One && Sky.GetSun() == Sun);
-        if (!Sky.GetSun() || !Sky.GetSkyLight() || !Sky.GetAir() || !StoredLight) return false;
-        TestEqual(TEXT("the engine's stored light holds ground in the sun"), StoredLight->GetFloat(), 8.f);
+        if (!Sky.GetSun() || !Sky.GetSkyLight() || !Sky.GetAir()) return false;
 
         TestTrue(TEXT("its sun shines into the rooms of a ship that was there before"), ReachesRooms(*Sky.GetSun()));
 
@@ -75,7 +72,6 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         TestFalse(TEXT("off: no sun"), Sky.GetSun()->GetLightComponent()->IsVisible());
         Sky.Remove();
         TestEqual(TEXT("what was made is gone"), Empty.Skies(), None);
-        TestEqual(TEXT("and a hangar's range is back"), StoredLight->GetFloat(), Range);
     }
     {
         FTestWorld Level;
@@ -86,6 +82,7 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         Sun->GetLightComponent()->SetIntensity(5000);
         Sun->SetActorRotation(FRotator(-30, 10, 0));
         const FRotator Before = Sun->GetActorRotation();
+        TestFalse(TEXT("this sun is kept out of rooms"), ReachesRooms(*Sun));
         FSCSky Sky;
         Sky.Install(*Level.World);
         TestTrue(TEXT("a level's own are taken"), Sky.GetSun() == Sun && Sky.GetSkyLight() == SkyLight && Sky.GetAir() == Air);
@@ -97,7 +94,32 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         Sky.Remove();
         TestEqual(TEXT("a level keeps its own"), Level.Skies(), One);
         TestTrue(TEXT("as they were"), Sun->GetActorRotation().Equals(Before, 1e-3) && !SkyLight->GetLightComponent()->bRealTimeCapture);
+        const FLightingChannels& C = Sun->GetLightComponent()->LightingChannels;
+        TestTrue(TEXT("the sun's channels too"), C.bChannel0 && !C.bChannel1 && !C.bChannel2);
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyStoredLightTest, "SCBridge.Sky.StoredLight", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkyStoredLightTest::RunTest(const FString&)
+{
+    const IConsoleVariable* Range = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.CachedLightingPreExposure"));
+    if (!TestNotNull(TEXT("the engine has the setting"), Range)) return false;
+    auto Priority = [Range] { return uint32(Range->GetFlags()) & uint32(ECVF_SetByMask); };
+    const float Value = Range->GetFloat();
+    const uint32 SetBy = Priority();
+    // Two worlds in one process, the first one leaves first.
+    FTestWorld One, Two;
+    FSCSky First, Second;
+    First.Install(*One.World);
+    TestEqual(TEXT("a sky: ground in the sun is held"), Range->GetFloat(), 8.f);
+    Second.Install(*Two.World);
+    First.Remove();
+    TestEqual(TEXT("the other world still has its sky"), Range->GetFloat(), 8.f);
+    Second.Remove();
+    TestEqual(TEXT("no sky left: the value is back"), Range->GetFloat(), Value);
+    TestEqual(TEXT("and who had set it"), Priority(), SetBy);
+    TestTrue(TEXT("which is no code: a project setting still counts"), Priority() < uint32(ECVF_SetByCode));
     return true;
 }
 
@@ -135,6 +157,10 @@ bool FSCOutdoorsTest::RunTest(const FString&)
         TestEqual(TEXT("at the floor's height"), Hit.ImpactPoint.Z, -5.0, 0.01);
     }
     TestEqual(TEXT("leaving takes all of it along"), Test.Count<AActor>(), Before);
+
+    TestTrue(TEXT("our own builds go there"), FSCOutdoors::IsOpen(false, false));
+    TestFalse(TEXT("a Shipping build does not"), FSCOutdoors::IsOpen(true, false));
+    TestTrue(TEXT("unless the menu lists it"), FSCOutdoors::IsOpen(true, true));
 
     const FString Saved = FSCOutdoors::Id;
     TestEqual(TEXT("saved and not listed: the default place"), FSCOutdoors::Restorable(Saved, false), FString(USCViewerSettings::DefaultEnvironment));
