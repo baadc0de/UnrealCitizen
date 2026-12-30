@@ -23,7 +23,7 @@ FSCLift* LiftArg(ASCVehicle* V, const TArray<FString>& Args, int32 Index = 0)
     const int32 Id = Args.IsValidIndex(Index) && Args[Index].IsNumeric() ? FCString::Atoi(*Args[Index]) : INDEX_NONE;
     if (!V || !V->Lifts.IsValidIndex(Id))
     {
-        UE_LOG(LogSCLiftCmd, Warning, TEXT("LIFT_CMD ok=0 reason=no_such_lift arg=%s lifts=%d"), Args.IsValidIndex(Index) ? *Args[Index] : TEXT("-"),
+        UE_LOGF(LogSCLiftCmd, Warning, "LIFT_CMD ok=0 reason=no_such_lift arg=%ls lifts=%d", Args.IsValidIndex(Index) ? *Args[Index] : TEXT("-"),
                V ? V->Lifts.Num() : 0);
         return nullptr;
     }
@@ -45,13 +45,13 @@ void FSCViewerAutomation::RegisterLiftCommands()
         for (int32 I = 0; V && I < V->Lifts.Num(); ++I)
         {
             const FSCLift& L = *V->Lifts[I];
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_LIST id=%d entity=%s class=%s stops=%d at=%d state=%s gate=%d gateways=%d riders=%d"), I, *L.EntityId,
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_LIST id=%d entity=%ls class=%ls stops=%d at=%d state=%ls gate=%d gateways=%d riders=%d", I, *L.EntityId,
                    *L.ClassName, L.Stops.Num(), L.CurrentStop, LexToString(L.State), L.Gate.Num(), L.GatewayDoors.Num(), L.Riders.Num());
             for (const FSCLiftStop& S : L.Stops)
             {
                 TArray<FString> Doors;
                 for (const FSCLiftDoor& D : S.LandingDoors) Doors.Add(D.EntityId);
-                UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_STOP lift=%d index=%d node=%s z_cm=%.1f s_m=%.3f name=\"%s\" doors=%s"), I, S.Index, *S.NodeId, S.ZCm,
+                UE_LOGF(LogSCLiftCmd, Display, "LIFT_STOP lift=%d index=%d node=%ls z_cm=%.1f s_m=%.3f name=\"%ls\" doors=%ls", I, S.Index, *S.NodeId, S.ZCm,
                        S.S, *S.Name, Doors.IsEmpty() ? TEXT("-") : *FString::Join(Doors, TEXT(",")));
             }
         }
@@ -64,7 +64,7 @@ void FSCViewerAutomation::RegisterLiftCommands()
             for (const FSCFloorPanel& P : V->FloorPanels)
                 if (P.Interior == Panel.Interior && P.EntityId == Panel.EntityId)
                     for (const FSCFloorPanelOption& O : P.Layout.Options) Offers.Add(FString::Printf(TEXT("%s=%s"), *O.Interaction.ToString(), *O.Label));
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_PANEL entity=%s label=\"%s\" choices=\"%s\" offers=\"%s\" rides=%d at=%s"), *Panel.EntityId, *Panel.Label,
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_PANEL entity=%ls label=\"%ls\" choices=\"%ls\" offers=\"%ls\" rides=%d at=%ls", *Panel.EntityId, *Panel.Label,
                    *FString::Join(Choices, TEXT(", ")), *FString::Join(Offers, TEXT(", ")), Rides, *At.ToCompactString());
         };
         for (const auto& [Anchor, Panel] : V->LiftPanels)
@@ -88,14 +88,14 @@ void FSCViewerAutomation::RegisterLiftCommands()
             // Its call through the one mapping (review r4 #11), as a press on the node.
             const bool OK = V->LiftInput(L->Id, [Shared, Stop, Slot] { return Shared->ReceiveNode(Stop, Slot, TEXT("console"), TEXT("sc.Lift.Call")); }, TEXT("console"),
                                          FSCInteractionNetwork::CallOf(Slot, Stop));
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD call lift=%d stop=%d ok=%d"), L->Id, Stop, OK);
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_CMD call lift=%d stop=%d ok=%d", L->Id, Stop, OK);
         });
     Add(TEXT("sc.Lift.Request"), TEXT("sc.Lift.Request <lift> <stop>: as the floor panel (From Elevator call <stop>)"),
         [](ASCVehicle* V, const TArray<FString>& Args) {
             FSCLift* L = LiftArg(V, Args);
             if (!L || !Args.IsValidIndex(1)) return;
             const bool OK = V->LiftRequestInput(L->Id, FName(*(TEXT("From Elevator call ") + Args[1])), TEXT("console"));
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD request lift=%d stop=%s ok=%d"), L->Id, *Args[1], OK);
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_CMD request lift=%d stop=%ls ok=%d", L->Id, *Args[1], OK);
         });
     Add(TEXT("sc.Lift.Cancel"), TEXT("sc.Lift.Cancel <lift> <stop>: take a waiting request back (CancelStop)"),
         [](ASCVehicle* V, const TArray<FString>& Args) {
@@ -104,7 +104,7 @@ void FSCViewerAutomation::RegisterLiftCommands()
             const TSharedPtr<FSCLift> Shared = V->Lifts[L->Id];
             const int32 Stop = FCString::Atoi(*Args[1]);
             const bool OK = V->LiftInput(L->Id, [Shared, Stop] { return Shared->CancelStop(Stop); }, TEXT("console"));
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD cancel lift=%d stop=%d ok=%d"), L->Id, Stop, OK);
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_CMD cancel lift=%d stop=%d ok=%d", L->Id, Stop, OK);
         });
     Add(TEXT("sc.Lift.Way"), TEXT("sc.Lift.Way <lift> <stop>: which door is in the way from where the lift stands (LIFT_WAY)"),
         [](ASCVehicle* V, const TArray<FString>& Args) {
@@ -113,7 +113,7 @@ void FSCViewerAutomation::RegisterLiftCommands()
             FString By;
             int32 Door = INDEX_NONE;
             const FSCLiftHost::ELeg Way = V->SweepLiftLeg(L->Id, L->CurrentStop, FCString::Atoi(*Args[1]), By, &Door);
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_WAY lift=%d from=%d to=%s way=%s door=%d label=\"%s\""), L->Id, L->CurrentStop, *Args[1],
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_WAY lift=%d from=%d to=%ls way=%ls door=%d label=\"%ls\"", L->Id, L->CurrentStop, *Args[1],
                    Way == FSCLiftHost::ELeg::Clear ? TEXT("clear") : Way == FSCLiftHost::ELeg::Wait ? TEXT("wait") : TEXT("blocked"), Door,
                    Door == INDEX_NONE ? TEXT("") : *V->ShipDoorLabel(Door));
         });
@@ -123,7 +123,7 @@ void FSCViewerAutomation::RegisterLiftCommands()
             if (!L || !Args.IsValidIndex(1)) return;
             const bool bOpen = Args[1].Equals(TEXT("open"), ESearchCase::IgnoreCase);
             const bool OK = V->LiftDoorsInput(L->Id, bOpen, TEXT("console"));
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD doors lift=%d open=%d ok=%d state=%s"), L->Id, bOpen, OK, LexToString(L->State));
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_CMD doors lift=%d open=%d ok=%d state=%ls", L->Id, bOpen, OK, LexToString(L->State));
         });
     Add(TEXT("sc.Lift.Send"), TEXT("sc.Lift.Send <entity_id> <interaction ...>: fire an entity's interaction along its exported links (the press path)"),
         [](ASCVehicle* V, const TArray<FString>& Args) {
@@ -131,7 +131,7 @@ void FSCViewerAutomation::RegisterLiftCommands()
             TArray<FString> Slot(Args);
             Slot.RemoveAt(0);
             const int32 Handled = V->SendInteraction(Args[0], FName(*FString::Join(Slot, TEXT(" "))));
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD send entity=%s interaction=\"%s\" handled=%d"), *Args[0], *FString::Join(Slot, TEXT(" ")), Handled);
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_CMD send entity=%ls interaction=\"%ls\" handled=%d", *Args[0], *FString::Join(Slot, TEXT(" ")), Handled);
         });
     Add(TEXT("sc.Lift.Where"), TEXT("sc.Lift.Where: log every lift's position and state (LIFT_WHERE) and the player's movement base"),
         [Weak](ASCVehicle* V, const TArray<FString>&) {
@@ -141,11 +141,11 @@ void FSCViewerAutomation::RegisterLiftCommands()
                 const USceneComponent* Carriage = V->Lifts[I]->CarriageAnchor.Get();
                 const USceneComponent* Gate = V->Lifts[I]->Gate.IsEmpty() ? nullptr : V->Lifts[I]->Gate[0].Rig.Get();
                 auto At = [V](const USceneComponent* C) { return C ? V->GetActorTransform().InverseTransformPosition(C->GetComponentLocation()).ToCompactString() : FString(TEXT("-")); };
-                UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_WHERE %s carriage=%s gate=%s"), *V->Lifts[I]->Describe(), *At(Carriage), *At(Gate));
+                UE_LOGF(LogSCLiftCmd, Display, "LIFT_WHERE %ls carriage=%ls gate=%ls", *V->Lifts[I]->Describe(), *At(Carriage), *At(Gate));
             }
             const ASCFirstPersonCharacter* C = Weak.IsValid() ? Weak->GetFirstPerson() : nullptr;
             const UPrimitiveComponent* Base = C ? Cast<UPrimitiveComponent>(C->GetMovementBaseObject()) : nullptr;
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_WHERE player base=%s lift=%d pos=%s"), Base ? *Base->GetName() : TEXT("-"),
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_WHERE player base=%ls lift=%d pos=%ls", Base ? *Base->GetName() : TEXT("-"),
                    V && Base ? V->LiftCarrying(Base) : INDEX_NONE, C ? *C->GetVehicleRelativeLocation().ToCompactString() : TEXT("-"));
         });
     Add(TEXT("sc.Lift.Panels"), TEXT("sc.Lift.Panels: log the floor panels (FLOOR_PANEL) and their rows (FLOOR_PANEL_ROW, content rects)"),
@@ -156,9 +156,9 @@ void FSCViewerAutomation::RegisterLiftCommands()
                 // Where the face is (vehicle frame, cm) and where it faces: a scripted view stands in front of it.
                 const FVector Centre = V->GetActorTransform().InverseTransformPosition(P.Frame().TransformPosition(P.Geometry.PointAt(FVector2D(0.5, 0.5))));
                 const FVector Facing = V->GetActorTransform().InverseTransformVectorNoScale(P.Frame().TransformVectorNoScale(P.Geometry.Normal));
-                UE_LOG(LogSCLiftCmd, Display, TEXT("FLOOR_PANEL_AT index=%d centre=%.1f,%.1f,%.1f normal=%.3f,%.3f,%.3f"), I, Centre.X, Centre.Y, Centre.Z, Facing.X,
+                UE_LOGF(LogSCLiftCmd, Display, "FLOOR_PANEL_AT index=%d centre=%.1f,%.1f,%.1f normal=%.3f,%.3f,%.3f", I, Centre.X, Centre.Y, Centre.Z, Facing.X,
                        Facing.Y, Facing.Z);
-                UE_LOG(LogSCLiftCmd, Display, TEXT("FLOOR_PANEL index=%d kind=%s entity=%s lift=%d face=%d size_cm=%.1fx%.1f colours=%s %s image=%s"), I,
+                UE_LOGF(LogSCLiftCmd, Display, "FLOOR_PANEL index=%d kind=%ls entity=%ls lift=%d face=%d size_cm=%.1fx%.1f colours=%ls %ls image=%ls", I,
                        P.Kind == ESCPanelKind::Buttons ? TEXT("buttons") : TEXT("floor_select"), *P.EntityId, P.Lift, P.Face, P.Geometry.Width, P.Geometry.Height,
                        P.Colours.bFromData ? TEXT("data") : TEXT("white-on-black"), *P.Shown.Describe(), P.Shown.Image.IsEmpty() ? TEXT("-") : *FPaths::GetBaseFilename(P.Shown.Image));
                 // What the face draws: its material and the render target's pixels at each row's centre and the status bar
@@ -181,13 +181,13 @@ void FSCViewerAutomation::RegisterLiftCommands()
                         Pixels += TEXT("status=") + At(P.Layout.Status.GetCenter() + FVector2D(0.3, 0)) + TEXT(" field=") + At(FVector2D(0.02, 0.5));
                     }
                 }
-                UE_LOG(LogSCLiftCmd, Display, TEXT("FLOOR_PANEL_FACE panel=%d component=%s slot=%d material=%s parent=%s image=%s target=%s pixels=%s"), I,
+                UE_LOGF(LogSCLiftCmd, Display, "FLOOR_PANEL_FACE panel=%d component=%ls slot=%d material=%ls parent=%ls image=%ls target=%ls pixels=%ls", I,
                        *GetNameSafe(Face), P.Slot, *GetNameSafe(M), M ? *GetNameSafe(M->GetMaterial()) : TEXT("-"), *GetNameSafe(Image),
                        *GetNameSafe(P.Target.Get()), Pixels.IsEmpty() ? TEXT("-") : *Pixels);
                 for (int32 O = 0; O < P.Layout.Options.Num(); ++O)
                 {
                     const FSCFloorPanelOption& R = P.Layout.Options[O];
-                    UE_LOG(LogSCLiftCmd, Display, TEXT("FLOOR_PANEL_ROW panel=%d option=%d stop=%d label=\"%s\" interaction=\"%s\" rect=%.3f,%.3f..%.3f,%.3f"), I, O,
+                    UE_LOGF(LogSCLiftCmd, Display, "FLOOR_PANEL_ROW panel=%d option=%d stop=%d label=\"%ls\" interaction=\"%ls\" rect=%.3f,%.3f..%.3f,%.3f", I, O,
                            R.Stop, *R.Label, *R.Interaction.ToString(), R.Rect.Min.X, R.Rect.Min.Y, R.Rect.Max.X, R.Rect.Max.Y);
                 }
             }
@@ -200,7 +200,7 @@ void FSCViewerAutomation::RegisterLiftCommands()
             const int32 Panel = Args.IsValidIndex(0) ? FCString::Atoi(*Args[0]) : INDEX_NONE;
             if (!V || !C || !V->FloorPanels.IsValidIndex(Panel) || Args.Num() < 2)
             {
-                UE_LOG(LogSCLiftCmd, Warning, TEXT("LIFT_CMD panel_aim ok=0 reason=args_or_no_panel"));
+                UE_LOGF(LogSCLiftCmd, Warning, "LIFT_CMD panel_aim ok=0 reason=args_or_no_panel");
                 return;
             }
             const FSCFloorPanel& P = V->FloorPanels[Panel];
@@ -213,7 +213,7 @@ void FSCViewerAutomation::RegisterLiftCommands()
             const FVector Point = P.Frame().TransformPosition(P.Geometry.PointAt(Content));
             C->HoldViewOn(Face, Face->GetComponentTransform().InverseTransformPosition(Point)); // held until mouse look or sc.FP.Look
             const FRotator View = C->GetVehicleRelativeView();
-            UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD panel_aim panel=%d content=%.3f,%.3f yaw=%.2f pitch=%.2f dist_cm=%.1f (held)"), Panel, Content.X,
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_CMD panel_aim panel=%d content=%.3f,%.3f yaw=%.2f pitch=%.2f dist_cm=%.1f (held)", Panel, Content.X,
                    Content.Y, View.Yaw, View.Pitch, FVector::Dist(Point, C->InteractionOrigin()));
         });
 }

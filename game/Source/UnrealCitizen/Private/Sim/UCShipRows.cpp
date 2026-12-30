@@ -81,9 +81,9 @@ bool Build(const ASCVehicle& Vehicle, TConstArrayView<TPair<uint32, FString>> Se
         ++Report.Lifts;
     }
     for (const FString& P : Report.UnmatchedPoses)
-        UE_LOG(LogUCShipRows, Display, TEXT("UCSHIP_ROWS seat pose %s: no seat route matches it; registered with pilot 0"), *P);
-    UE_LOG(LogUCShipRows, Display, TEXT("UCSHIP_ROWS vehicle=%s %s"), *Vehicle.GetName(), *Report.Summary());
-    for (const FString& E : Report.Errors) UE_LOG(LogUCShipRows, Warning, TEXT("UCSHIP_ROWS refused: %s"), *E);
+        UE_LOGF(LogUCShipRows, Display, "UCSHIP_ROWS seat pose %ls: no seat route matches it; registered with pilot 0", *P);
+    UE_LOGF(LogUCShipRows, Display, "UCSHIP_ROWS vehicle=%ls %ls", *Vehicle.GetName(), *Report.Summary());
+    for (const FString& E : Report.Errors) UE_LOGF(LogUCShipRows, Warning, "UCSHIP_ROWS refused: %ls", *E);
     return Report.Errors.IsEmpty();
 }
 } // namespace UCShipRows

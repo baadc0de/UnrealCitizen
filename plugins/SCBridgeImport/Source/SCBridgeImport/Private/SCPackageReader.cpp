@@ -629,7 +629,7 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
             const FSCSeatGateway* Definition = Gateways.Find(GatewayName);
             if (!Definition || Definition->OpenTag.IsNone() || Definition->CloseTag.IsNone())
             {
-                UE_LOG(LogTemp, Display, TEXT("SEAT_GATEWAY_SEQUENCE_UNSUPPORTED entrance=\"%s\" gateway=%s reason=missing_definition_or_tags"),
+                UE_LOGF(LogTemp, Display, "SEAT_GATEWAY_SEQUENCE_UNSUPPORTED entrance=\"%ls\" gateway=%ls reason=missing_definition_or_tags",
                     *Entrance.Name, *GatewayName.ToString());
                 Entrance.bUnsupportedSequence = true;
                 break;
@@ -647,7 +647,7 @@ void ReadSeatRecords(const FReaderObject& Object, FSCSceneInstance& Instance)
                 OpenDependency == TEXT("Exit") || OpenDependency == TEXT("Always");
             if (bSync || bOneWay || !bOpenDependency || CloseDependency != TEXT("Never"))
             {
-                UE_LOG(LogTemp, Display, TEXT("SEAT_GATEWAY_SEQUENCE_UNSUPPORTED entrance=\"%s\" gateway=%s sync_to_entrance=%d one_way=%d open_dependency=%s close_dependency=%s"),
+                UE_LOGF(LogTemp, Display, "SEAT_GATEWAY_SEQUENCE_UNSUPPORTED entrance=\"%ls\" gateway=%ls sync_to_entrance=%d one_way=%d open_dependency=%ls close_dependency=%ls",
                     *Entrance.Name, *GatewayName.ToString(), bSync, bOneWay, *OpenDependency.ToString(), *CloseDependency.ToString());
                 Entrance.bUnsupportedSequence = true;
                 break;

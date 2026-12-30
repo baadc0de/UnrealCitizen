@@ -99,7 +99,7 @@ bool SCPrepareTerrain::WriteMesh(const FString& Writer, const FString& BundleFil
     }
     TArray<FString> Lines;
     Out.ParseIntoArrayLines(Lines);
-    UE_LOG(LogSCPrepareTerrain, Display, TEXT("SC_PREPARE terrain_mesh %s | %s seconds=%.1f peak_child_mb=%.0f"),
+    UE_LOGF(LogSCPrepareTerrain, Display, "SC_PREPARE terrain_mesh %ls | %ls seconds=%.1f peak_child_mb=%.0f",
            Lines.Num() >= 2 ? *Lines[Lines.Num() - 2] : TEXT(""), *OutLast, Seconds, PeakMb);
     return true;
 }
@@ -139,7 +139,7 @@ UStaticMesh* SCPrepareTerrain::ImportMesh(const FString& GlbFile, const FString&
         Error = FString::Printf(TEXT("cannot save %s (result %d)"), *PackagePath, int32(Saved.Result));
         return nullptr;
     }
-    UE_LOG(LogSCPrepareTerrain, Display, TEXT("SC_PREPARE terrain mesh %s triangles=%d vertices=%d nanite=%d build_seconds=%.1f bounds_cm=%s"), *PackagePath,
+    UE_LOGF(LogSCPrepareTerrain, Display, "SC_PREPARE terrain mesh %ls triangles=%d vertices=%d nanite=%d build_seconds=%.1f bounds_cm=%ls", *PackagePath,
            Stats.Triangles, Data.Description.Vertices().Num(), Stats.bNaniteEnabled, Stats.BuildSeconds, *Mesh->GetBoundingBox().ToString());
     return Mesh;
 }
@@ -211,6 +211,6 @@ FString SCPrepareTerrain::RegenerationProblem(const FUCPrepared& Record, const F
     if (Digest != Record.TerrainLevel->MeshDigest)
         return FString::Printf(TEXT("scenario %s: the terrain mesh regenerates to %s, the record's mesh_digest is %s%s"), *Record.Scenario, *Digest,
                                *Record.TerrainLevel->MeshDigest, *Fix);
-    UE_LOG(LogSCPrepareTerrain, Display, TEXT("SC_PREPARE terrain regenerated %s = mesh_digest"), *Digest);
+    UE_LOGF(LogSCPrepareTerrain, Display, "SC_PREPARE terrain regenerated %ls = mesh_digest", *Digest);
     return FString();
 }

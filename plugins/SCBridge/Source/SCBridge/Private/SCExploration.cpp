@@ -101,7 +101,7 @@ void ASCVehicle::BuildExploration()
             // information (e.g. seat-access items whose position lives in interaction helpers): skip.
             if (!Box.IsValid && Point.Transform.GetLocation().IsNearlyZero(1))
             {
-                UE_LOG(LogTemp, Display, TEXT("EXPLORATION_SPAWN_UNLOCATED kind=%s label=%s"), *Pending.Kind.ToString(), *Pending.Label);
+                UE_LOGF(LogTemp, Display, "EXPLORATION_SPAWN_UNLOCATED kind=%ls label=%ls", *Pending.Kind.ToString(), *Pending.Label);
                 continue;
             }
             Items.Add(Point);
@@ -117,7 +117,7 @@ void ASCVehicle::BuildExploration()
     SpawnPoints.Append(Entrances);
     const int32 Posed = ApplyDoorRestPoses();
     BuildShipDoors();
-    UE_LOG(LogTemp, Display, TEXT("EXPLORATION spawns=%d doors=%d door_rest_poses=%d collision_ready=%d"), SpawnPoints.Num(), Doors.Num(), Posed,
+    UE_LOGF(LogTemp, Display, "EXPLORATION spawns=%d doors=%d door_rest_poses=%d collision_ready=%d", SpawnPoints.Num(), Doors.Num(), Posed,
            bCollisionReady);
 }
 void ASCVehicle::BuildDoorInteractions()
@@ -128,7 +128,7 @@ void ASCVehicle::BuildDoorInteractions()
     CollectDoors(false);
     const int32 Posed = ApplyDoorRestPoses();
     BuildShipDoors();
-    UE_LOG(LogTemp, Display, TEXT("ENVIRONMENT_DOORS doors=%d door_rest_poses=%d"), Doors.Num(), Posed);
+    UE_LOGF(LogTemp, Display, "ENVIRONMENT_DOORS doors=%d door_rest_poses=%d", Doors.Num(), Posed);
 }
 namespace
 {
@@ -230,7 +230,7 @@ void ASCVehicle::CollectDoors(bool bSpawnPoints)
                         Door.DisplayName = Label.Replace(TEXT("_"), TEXT(" "));
                         Doors.Add(Door);
                         if (bSpawnPoints) AddSpawnPoint(FSCSpawnKind::Door, Door.DisplayName, Rig->GetSocketTransform(Joint));
-                        UE_LOG(LogTemp, Display, TEXT("EXPLORATION_INTERACTION fragment=%s owner=%s item_type=%s joint=%s label=\"%s\""),
+                        UE_LOGF(LogTemp, Display, "EXPLORATION_INTERACTION fragment=%ls owner=%ls item_type=%ls joint=%ls label=\"%ls\"",
                                *Fragment.Fragment.ToString(), *Rig->OwnerEntity, Instance ? *Instance->ItemType : TEXT("-"),
                                *Joint.ToString(), *Door.DisplayName);
                         break;
@@ -261,7 +261,7 @@ int32 ASCVehicle::ApplyDoorRestPoses()
             UnsettledTargets.Remove({D.Rig.Get(), D.Fragment});
         }
         else
-            UE_LOG(LogTemp, Warning, TEXT("DOOR_REST owner=%s fragment=%s open=%d: no fragment poses the authored state; left at the bind pose, state not recorded"),
+            UE_LOGF(LogTemp, Warning, "DOOR_REST owner=%ls fragment=%ls open=%d: no fragment poses the authored state; left at the bind pose, state not recorded",
                    *D.Rig->OwnerEntity, *D.Fragment.ToString(), D.bStartsOpen);
         Posed += bPosed;
     }
@@ -281,7 +281,7 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
         return false;
     if (Depth > 8) // a cycle of item-port links in the data
     {
-        UE_LOG(LogTemp, Warning, TEXT("DOOR_PORT_LINK depth=%d: link chain too deep, not followed"), Depth);
+        UE_LOGF(LogTemp, Warning, "DOOR_PORT_LINK depth=%d: link chain too deep, not followed", Depth);
         return false;
     }
     // Review r9 #4 (I2, S2): a legacy owner's cargo open arms its relock in the session state current when this playback
@@ -355,7 +355,7 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
             bHandled = (IsDoorStateKnown(TargetDoor) && IsDoorOpen(TargetDoor) == bTargetOpen) ||
                        PlayDoor(TargetDoor, bTargetOpen, 0.f, Depth + 1, AsActor, LocalUse, bCargoAccess && !IsStrictDoor(TargetDoor));
         }
-        UE_LOG(LogTemp, Display, TEXT("DOOR_PORT_LINK source=%s slot=%s port=%s target=%s target_slot=%s handled=%d depth=%d"), *Rig->OwnerEntity,
+        UE_LOGF(LogTemp, Display, "DOOR_PORT_LINK source=%ls slot=%ls port=%ls target=%ls target_slot=%ls handled=%d depth=%d", *Rig->OwnerEntity,
                *L.SourceSlot.ToString(), *L.TargetPort, Target && Target->IsValid() ? *(*Target)->OwnerEntity : TEXT("-"), *L.TargetSlot.ToString(),
                bHandled, Depth);
     }
@@ -515,7 +515,7 @@ bool ASCVehicle::ToggleDoor(int32 Index)
     // The press is the door's own (its DoorAnimationSpeed), from its current pose, and goes on along its port links. Its
     // action comes from the state orders resolve against (strict: the registrar's, never the rendered pose; WP-F9 §5).
     if (!ToggleShipDoor(Index, false, ShipLinkPlayer()).IsEmpty()) return false;
-    UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_DOOR fragment=%s owner=%s joint=%s open=%d label=\"%s\""), *D.Fragment.ToString(),
+    UE_LOGF(LogTemp, Display, "FIRST_PERSON_DOOR fragment=%ls owner=%ls joint=%ls open=%d label=\"%ls\"", *D.Fragment.ToString(),
            D.Rig ? *D.Rig->OwnerEntity : TEXT("-"), *D.Joint.ToString(), IsDoorOpen(Index), *D.DisplayName);
     return true;
 }
@@ -595,7 +595,7 @@ bool ASCVehicle::SetPaint(int32 Index)
     // A prepared (cooked) vehicle keeps no paint slots: its paint was baked in by the prep step (a scenario's skin).
     if (PaintSlots.IsEmpty() && !Manifest.Paints.IsEmpty())
     {
-        UE_LOG(LogTemp, Warning, TEXT("PAINT index=%d refused: the vehicle has no paint slots (a prepared vehicle carries the paint it was prepared with)"),
+        UE_LOGF(LogTemp, Warning, "PAINT index=%d refused: the vehicle has no paint slots (a prepared vehicle carries the paint it was prepared with)",
                Index);
         return false;
     }
@@ -612,7 +612,7 @@ bool ASCVehicle::SetPaint(int32 Index)
     }
     ActivePaint = Index;
     ReapplyEngineGlow();
-    UE_LOG(LogTemp, Display, TEXT("PAINT index=%d label=\"%s\" palette=%s slots=%d swapped=%d"), Index,
+    UE_LOGF(LogTemp, Display, "PAINT index=%d label=\"%ls\" palette=%ls slots=%d swapped=%d", Index,
            Index == INDEX_NONE ? TEXT("default") : *Manifest.Paints[Index].Label(), Index == INDEX_NONE ? *Manifest.Root.PaletteId : *Manifest.Paints[Index].PaletteId,
            PaintSlots.Num(), Swapped);
     return true;

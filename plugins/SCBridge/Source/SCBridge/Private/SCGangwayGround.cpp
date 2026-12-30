@@ -144,7 +144,7 @@ void ASCVehicle::GangwayStops(float Seconds, TMap<int32, double>& OutFractions) 
         if (auto Hit = SCGangwayGround::LimitFrame(0., Span, Pose, Trace, MayHit); Hit.IsSet())
         {
             OutFractions.Add(Index, Hit.GetValue() / Span);
-            UE_LOG(LogTemp, Display, TEXT("GANGWAY_GROUND_CONTACT door=%d rig=%s fraction=%.5f"), Index, *Rig->GetName(), Hit.GetValue() / Span);
+            UE_LOGF(LogTemp, Display, "GANGWAY_GROUND_CONTACT door=%d rig=%ls fraction=%.5f", Index, *Rig->GetName(), Hit.GetValue() / Span);
         }
     }
 }

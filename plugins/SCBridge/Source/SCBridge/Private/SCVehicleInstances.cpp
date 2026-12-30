@@ -183,7 +183,7 @@ FSCVehiclePlacementResult FSCVehiclePlacement::FindFreeFloor(UWorld* World, cons
             Why, R.Tested, KeptOut, Unsupported, Q.FloorZ, Blocked);
         const FString ContactRange = ContactProbes > 0
             ? FString::Printf(TEXT("%.1f..%.1f"), ContactMin, ContactMax) : FString(TEXT("-"));
-        UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_FLOOR_SEARCH area_xy_cm=(%.0f,%.0f)..(%.0f,%.0f) datum_cm=%.1f tolerance_cm=%.1f contact_probes=%d missed_probes=%d contact_z_cm=%s"),
+        UE_LOGF(LogSCVehicles, Display, "VEHICLE_FLOOR_SEARCH area_xy_cm=(%.0f,%.0f)..(%.0f,%.0f) datum_cm=%.1f tolerance_cm=%.1f contact_probes=%d missed_probes=%d contact_z_cm=%ls",
                Area.Min.X, Area.Min.Y, Area.Max.X, Area.Max.Y, Q.FloorZ, Q.FloorToleranceCm, ContactProbes, MissedProbes, *ContactRange);
         return Done();
     };
@@ -299,7 +299,7 @@ int32 FSCVehicleInstances::Spawn(const FString& Entity, bool bAuto, const FTrans
     I.bRest = bRest;
     I.bGarageFloor = bGarageFloor;
     I.LevelOverride = Level;
-    UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_QUEUE idx=%d entity=%s placement=%s"), I.Info.Id, I.Info.Entity.IsEmpty() ? TEXT("<loaded>") : *I.Info.Entity,
+    UE_LOGF(LogSCVehicles, Display, "VEHICLE_QUEUE idx=%d entity=%ls placement=%ls", I.Info.Id, I.Info.Entity.IsEmpty() ? TEXT("<loaded>") : *I.Info.Entity,
            bAuto ? TEXT("auto") : *FString::Printf(TEXT("at=%s yaw=%.0f rest=%d"), *Metres(World.GetLocation()), World.Rotator().Yaw, bRest));
     // Without the importer (a packaged game) only an entity with a prepared level can come (one sharing a retained set
     // is assembled by the importer too).
@@ -438,7 +438,7 @@ void FSCVehicleInstances::ResetImpl(TArray<TWeakObjectPtr<UObject>>* Tracked, bo
             {
                 I.Info.State = ESCVehicleInstanceState::Failed;
                 I.Info.Error = TEXT("the ship it was for went before it came");
-                UE_LOG(LogSCVehicles, Warning, TEXT("VEHICLE_SPAWN idx=%d entity=%s ok=0 error=\"%s\""), I.Info.Id,
+                UE_LOGF(LogSCVehicles, Warning, "VEHICLE_SPAWN idx=%d entity=%ls ok=0 error=\"%ls\"", I.Info.Id,
                        I.Info.Entity.IsEmpty() ? TEXT("<loaded>") : *I.Info.Entity, *I.Info.Error);
             }
             Waiting.Insert(MoveTemp(Instances[Index]), 0);
@@ -460,10 +460,10 @@ void FSCVehicleInstances::ResetImpl(TArray<TWeakObjectPtr<UObject>>* Tracked, bo
         for (FInstance& I : Instances) UnloadLevel(I); // prepared instances: their levels (and vehicles) go
     if (Tracked) Track(Actors, Sessions, *Tracked);
     if (!Instances.IsEmpty() || !AssetSets.IsEmpty())
-        UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_RESET instances=%d asset_sets=%d tracked_objects=%d"), Instances.Num(), AssetSets.Num(),
+        UE_LOGF(LogSCVehicles, Display, "VEHICLE_RESET instances=%d asset_sets=%d tracked_objects=%d", Instances.Num(), AssetSets.Num(),
                Tracked ? Tracked->Num() : -1);
     Instances = MoveTemp(Waiting);
-    if (!Instances.IsEmpty()) UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_RESET kept=%d (requests for a ship being loaded: queued for this one, else failed)"), Instances.Num());
+    if (!Instances.IsEmpty()) UE_LOGF(LogSCVehicles, Display, "VEHICLE_RESET kept=%d (requests for a ship being loaded: queued for this one, else failed)", Instances.Num());
     AssetSets.Empty(); // the shared objects go with the last holder (GC after this)
     SetSessions.Empty();
     Primary = nullptr;
@@ -476,7 +476,7 @@ bool FSCVehicleInstances::Destroy(int32 Id)
 {
     if (Id == 0)
     {
-        UE_LOG(LogSCVehicles, Warning, TEXT("VEHICLE_DESTROY idx=0 refused: the loaded vehicle goes with sc.Unload or the next load"));
+        UE_LOGF(LogSCVehicles, Warning, "VEHICLE_DESTROY idx=0 refused: the loaded vehicle goes with sc.Unload or the next load");
         return false;
     }
     const int32 Index = Instances.IndexOfByPredicate([Id](const FInstance& I) { return I.Info.Id == Id; });
@@ -537,7 +537,7 @@ bool FSCVehicleInstances::Destroy(int32 Id)
     const int32 Alive = bCount ? CollectAndCount(Tracked) : INDEX_NONE;
     if (!bCount) USCViewerSubsystem::CollectLater();
     // A prepared instance's objects go when its level has unloaded (asynchronously, after this count).
-    UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_DESTROY idx=%d entity=%s prepared=%d tracked=%d alive_after_gc=%d asset_set_released=%d shared_objects=%d"), Id,
+    UE_LOGF(LogSCVehicles, Display, "VEHICLE_DESTROY idx=%d entity=%ls prepared=%d tracked=%d alive_after_gc=%d asset_set_released=%d shared_objects=%d", Id,
            *I.Info.Entity, I.Info.bPrepared, bCount ? Tracked.Num() : INDEX_NONE, Alive, bLastOfKey && Released > 0, Released);
     Changed();
     return true;
@@ -633,7 +633,7 @@ void FSCVehicleInstances::Start(FInstance& I)
         I.Level = Level;
         I.Info.bPrepared = true;
         I.Info.State = ESCVehicleInstanceState::Importing;
-        UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_PREPARED idx=%d entity=%s level=%s streaming"), I.Info.Id, *Entity, *Prepared);
+        UE_LOGF(LogSCVehicles, Display, "VEHICLE_PREPARED idx=%d entity=%ls level=%ls streaming", I.Info.Id, *Entity, *Prepared);
         return;
     }
     FSCImportOptions Options;
@@ -728,7 +728,7 @@ void FSCVehicleInstances::StepStreaming(FInstance& I)
     if (!I.Info.bAutoPlaced && !I.bRest)
         Actor->ResetPose(); // (its doors' rest poses and open lifts' doors with it)
     I.ImportSeconds = FPlatformTime::Seconds() - I.Started;
-    UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_PREPARED idx=%d entity=%s visible stream_s=%.2f"), I.Info.Id, *I.Info.Entity, I.ImportSeconds);
+    UE_LOGF(LogSCVehicles, Display, "VEHICLE_PREPARED idx=%d entity=%ls visible stream_s=%.2f", I.Info.Id, *I.Info.Entity, I.ImportSeconds);
     Running = INDEX_NONE;
     Finish(I, Actor); // (the last use of I: its listeners may change the instance list)
 }
@@ -753,7 +753,7 @@ void FSCVehicleInstances::StepRunning()
         Export = {};
         Progress.Reset();
         I->ExportSeconds = Result.Seconds;
-        UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_EXPORT idx=%d entity=%s ok=%d seconds=%.2f cache_hit=%d bytes=%lld"), I->Info.Id, *I->Info.Entity, Result.bOK,
+        UE_LOGF(LogSCVehicles, Display, "VEHICLE_EXPORT idx=%d entity=%ls ok=%d seconds=%.2f cache_hit=%d bytes=%lld", I->Info.Id, *I->Info.Entity, Result.bOK,
                Result.Seconds, Result.Cache.bLastHit, Result.Tar.Num());
         if (!Result.bOK)
         {
@@ -805,7 +805,7 @@ void FSCVehicleInstances::StepRunning()
     }
     ASCVehicle* Actor = Job->GetResult().Vehicle.Get();
     const TSharedPtr<FSCImportedAssets> Assets = Job->GetRetainedAssets();
-    UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_IMPORT idx=%d shared=%d import_s=%.2f derive_s=%.2f build_s=%.2f materials_s=%.2f assemble_s=%.2f warnings=%d"),
+    UE_LOGF(LogSCVehicles, Display, "VEHICLE_IMPORT idx=%d shared=%d import_s=%.2f derive_s=%.2f build_s=%.2f materials_s=%.2f assemble_s=%.2f warnings=%d",
            I->Info.Id, I->Info.bShared, I->ImportSeconds, T.Derive, T.Build, T.Materials, T.Assemble, Job->GetResult().Warnings.Num());
     Job.Reset();
     Running = INDEX_NONE;
@@ -819,7 +819,7 @@ void FSCVehicleInstances::Fail(FInstance& I, const FString& Error)
     I.Info.State = ESCVehicleInstanceState::Failed;
     I.Info.Error = Error;
     if (Running == I.Info.Id) Running = INDEX_NONE;
-    UE_LOG(LogSCVehicles, Warning, TEXT("VEHICLE_SPAWN idx=%d entity=%s ok=0 error=\"%s\""), I.Info.Id, *I.Info.Entity, *Error);
+    UE_LOGF(LogSCVehicles, Warning, "VEHICLE_SPAWN idx=%d entity=%ls ok=0 error=\"%ls\"", I.Info.Id, *I.Info.Entity, *Error);
     Changed();
 }
 
@@ -881,7 +881,7 @@ bool FSCVehicleInstances::Place(FInstance& I, const TArray<const AActor*>& Other
     for (const FInstance& X : Instances)
         if (X.Info.Id != I.Info.Id && X.Info.State == ESCVehicleInstanceState::Ready) KeepOutOf(X.Info.Actor.Get(), X.Key);
     const FSCVehiclePlacementResult R = FSCVehiclePlacement::FindFreeFloor(V->GetWorld(), Q);
-    UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_PLACE idx=%d found=%d tested=%d seconds=%.2f envelope_m=%.1fx%.1fx%.1f envelope_s=%.2f floor_z=%.1f lanes=%d keep_out=%d%s%s"),
+    UE_LOGF(LogSCVehicles, Display, "VEHICLE_PLACE idx=%d found=%d tested=%d seconds=%.2f envelope_m=%.1fx%.1fx%.1f envelope_s=%.2f floor_z=%.1f lanes=%d keep_out=%d%ls%ls",
            I.Info.Id, R.bFound, R.Tested, R.Seconds, Local.GetSize().X / 100, Local.GetSize().Y / 100, Local.GetSize().Z / 100, EnvelopeSeconds, Q.FloorZ, Lanes,
            Q.KeepOut.Num(), R.bFound ? *FString::Printf(TEXT(" at=%s yaw=%.0f"), *Metres(R.Transform.GetLocation()), R.Transform.Rotator().Yaw) : TEXT(""),
            R.bFound ? TEXT("") : *FString::Printf(TEXT(" reason=\"%s\""), *R.Reason));
@@ -921,7 +921,7 @@ void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor, const TSharedP
                 C->RecreatePhysicsState();
                 ++Remade;
             }
-        UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_PREPARED idx=%d collision=%d bodies_made=%d"), I.Info.Id, I.bStreamedCollision, Remade);
+        UE_LOGF(LogSCVehicles, Display, "VEHICLE_PREPARED idx=%d collision=%d bodies_made=%d", I.Info.Id, I.bStreamedCollision, Remade);
     };
     if (I.Info.bPrepared && !I.Info.bAutoPlaced)
     {
@@ -965,9 +965,9 @@ void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor, const TSharedP
     I.Info.State = ESCVehicleInstanceState::Ready;
     I.Info.Seconds = FPlatformTime::Seconds() - I.Started;
     const FBox Bounds = FSCEnvironment::SolidBounds(Actor);
-    UE_LOG(LogSCVehicles, Display,
-           TEXT("VEHICLE_SPAWN idx=%d entity=%s ok=1 at=%s yaw=%.0f auto=%d shared=%d prepared=%d export_s=%.2f import_s=%.2f place_s=%.2f total_s=%.2f bounds_m=%s..%s "
-                "rigs=%d lights=%d meshes=%d spawns=%d doors=%d"),
+    UE_LOGF(LogSCVehicles, Display,
+           "VEHICLE_SPAWN idx=%d entity=%ls ok=1 at=%ls yaw=%.0f auto=%d shared=%d prepared=%d export_s=%.2f import_s=%.2f place_s=%.2f total_s=%.2f bounds_m=%ls..%ls "
+                "rigs=%d lights=%d meshes=%d spawns=%d doors=%d",
            I.Info.Id, *I.Info.Entity, *Metres(Actor->GetActorLocation()), Actor->GetActorRotation().Yaw, I.Info.bAutoPlaced, I.Info.bShared, I.Info.bPrepared, I.ExportSeconds,
            I.ImportSeconds, FPlatformTime::Seconds() - PlaceStart, I.Info.Seconds, *Metres(Bounds.Min), *Metres(Bounds.Max), Actor->Rigs.Num(),
            Actor->Lights.Num(), Actor->Meshes.Num(), Actor->SpawnPoints.Num(), Actor->Doors.Num());
@@ -986,9 +986,9 @@ void FSCVehicleInstances::ReplaceAll()
         Moving.Remove(I.Info.Actor.Get());
         FString Error;
         if (Place(I, Moving, Error)) ++Placed;
-        else UE_LOG(LogSCVehicles, Warning, TEXT("VEHICLE_REPLACE idx=%d kept where it was: %s"), I.Info.Id, *Error);
+        else UE_LOGF(LogSCVehicles, Warning, "VEHICLE_REPLACE idx=%d kept where it was: %ls", I.Info.Id, *Error);
     }
-    UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_REPLACE environment=%s placed=%d"), Viewer.GetEnvironment() ? *Viewer.GetEnvironment()->GetName() : TEXT("none"), Placed);
+    UE_LOGF(LogSCVehicles, Display, "VEHICLE_REPLACE environment=%ls placed=%d", Viewer.GetEnvironment() ? *Viewer.GetEnvironment()->GetName() : TEXT("none"), Placed);
     Changed();
 }
 
@@ -1061,11 +1061,11 @@ FAutoConsoleCommandWithWorldAndArgs GSCVehicleList(
         for (const FSCVehicleInstanceInfo& I : Viewer->GetVehicleInstances())
         {
             const ASCVehicle* V = I.Actor.Get();
-            UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_LIST idx=%d entity=%s state=%s auto=%d shared=%d seconds=%.2f at=%s yaw=%.0f actor=%s error=\"%s\""), I.Id,
+            UE_LOGF(LogSCVehicles, Display, "VEHICLE_LIST idx=%d entity=%ls state=%ls auto=%d shared=%d seconds=%.2f at=%ls yaw=%.0f actor=%ls error=\"%ls\"", I.Id,
                    *I.Entity, StateName(I.State), I.bAutoPlaced, I.bShared, I.Seconds, V ? *Metres(V->GetActorLocation()) : TEXT("-"),
                    V ? V->GetActorRotation().Yaw : 0.0, V ? *V->GetName() : TEXT("-"), *I.Error);
         }
-        UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_LIST revision=%d vehicles=%d spawning=%d"), Viewer->GetVehiclesRevision(), Viewer->GetVehicles().Num(),
+        UE_LOGF(LogSCVehicles, Display, "VEHICLE_LIST revision=%d vehicles=%d spawning=%d", Viewer->GetVehiclesRevision(), Viewer->GetVehicles().Num(),
                Viewer->IsSpawningVehicles());
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCVehicleDestroy(
@@ -1073,7 +1073,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCVehicleDestroy(
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         USCViewerSubsystem* Viewer;
         if (InstanceSet(World, Viewer) && Args.IsValidIndex(0) && !Viewer->DestroyVehicleInstance(FCString::Atoi(*Args[0])))
-            UE_LOG(LogSCVehicles, Warning, TEXT("VEHICLE_DESTROY idx=%s: no such extra instance"), *Args[0]);
+            UE_LOGF(LogSCVehicles, Warning, "VEHICLE_DESTROY idx=%ls: no such extra instance", *Args[0]);
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCVehicleClips(
     TEXT("sc.Vehicle.Clips"), TEXT("sc.Vehicle.Clips <index>: the bound clips of a vehicle instance"),
@@ -1084,7 +1084,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCVehicleClips(
         if (!V || !V->ClipCatalog) return;
         for (int32 Index = 0; Index < V->ClipCatalog->Clips.Num(); ++Index)
             if (const FSCImportedClip& C = V->ClipCatalog->Clips[Index]; !C.Bindings.IsEmpty())
-                UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_CLIP idx=%s clip=%d id=%s owner=%s frames=%d bindings=%d"), *Args[0], Index, *C.Id.ToString(), *C.Owner,
+                UE_LOGF(LogSCVehicles, Display, "VEHICLE_CLIP idx=%ls clip=%d id=%ls owner=%ls frames=%d bindings=%d", *Args[0], Index, *C.Id.ToString(), *C.Owner,
                        C.LastFrame, C.Bindings.Num());
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCVehicleClip(
@@ -1097,7 +1097,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCVehicleClip(
         const int32 Clip = FindClip(V, Args.IsValidIndex(1) ? Args[1] : FString());
         const float Speed = Args.IsValidIndex(2) ? FCString::Atof(*Args[2]) : 1.f;
         const bool bOK = V && Clip != INDEX_NONE && V->PlayClipAt(Clip, nullptr, Speed);
-        UE_LOG(LogSCVehicles, Display, TEXT("VEHICLE_CLIP_PLAY idx=%s clip=%s resolved=%s speed=%.2f ok=%d"), Args.IsValidIndex(0) ? *Args[0] : TEXT("?"),
+        UE_LOGF(LogSCVehicles, Display, "VEHICLE_CLIP_PLAY idx=%ls clip=%ls resolved=%ls speed=%.2f ok=%d", Args.IsValidIndex(0) ? *Args[0] : TEXT("?"),
                Args.IsValidIndex(1) ? *Args[1] : TEXT("?"), V && Clip != INDEX_NONE ? *V->ClipCatalog->Clips[Clip].Id.ToString() : TEXT("-"), Speed, bOK);
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCVehicleFocus(

@@ -528,7 +528,7 @@ void SSCViewerPicker::PickEnvironment(const FString& Id, int32 RowSession)
     const EEnvironmentPick Decision = DecideEnvironmentPick(Id, State);
     if (Decision == EEnvironmentPick::Drop)
     {
-        UE_LOG(LogTemp, Display, TEXT("VIEWER_MENU dropped environment %s: a row of an earlier archive's lists"), *Id);
+        UE_LOGF(LogTemp, Display, "VIEWER_MENU dropped environment %ls: a row of an earlier archive's lists", *Id);
         return;
     }
     // Saved as the user's environment once it is in the scene (Tick), so a failed choice is not restored at the next start.
@@ -566,7 +566,7 @@ void SSCViewerPicker::PickVehicle(const FString& Id, int32 RowSession)
     switch (DecideVehiclePick(Id, State))
     {
     case EVehiclePick::Drop:
-        UE_LOG(LogTemp, Display, TEXT("VIEWER_MENU dropped vehicle %s: a row of an earlier archive's lists"), *Id);
+        UE_LOGF(LogTemp, Display, "VIEWER_MENU dropped vehicle %ls: a row of an earlier archive's lists", *Id);
         break;
     case EVehiclePick::Keep:
         QueuedVehicle.Reset();
@@ -609,7 +609,7 @@ void SSCViewerPicker::DropSupersededChoices(const USCViewerSubsystem& S)
     const int32 Session = S.GetArchiveGeneration();
     auto Drop = [Session](TOptional<FString>& Choice, int32 MadeIn, const TCHAR* What) {
         if (!Choice.IsSet() || MadeIn == Session) return;
-        UE_LOG(LogTemp, Display, TEXT("VIEWER_MENU dropped %s %s: picked from an earlier archive's lists"), What, **Choice);
+        UE_LOGF(LogTemp, Display, "VIEWER_MENU dropped %ls %ls: picked from an earlier archive's lists", What, **Choice);
         Choice.Reset();
     };
     Drop(QueuedEnvironment, QueuedEnvironmentSession, TEXT("environment"));

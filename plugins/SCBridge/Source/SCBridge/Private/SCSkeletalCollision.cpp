@@ -42,7 +42,7 @@ void USCRigComponent::OnRegister()
     // body is created and catches up with it.
     if (GetSkeletalMeshAsset() && LocalPose.Num() == GetSkeletalMeshAsset()->GetRefSkeleton().GetNum()) RefreshBoneTransforms();
     if (!CollisionBody && !SavedCollision.IsEmpty() && !RestoreSavedCollision())
-        UE_LOG(LogTemp, Warning, TEXT("SKIN_COLLISION owner=%s: the saved collision does not restore"), *OwnerEntity);
+        UE_LOGF(LogTemp, Warning, "SKIN_COLLISION owner=%ls: the saved collision does not restore", *OwnerEntity);
 }
 void USCRigComponent::InitAnim(bool bForceReinit)
 {
@@ -122,7 +122,7 @@ bool USCRigComponent::InitializeCollision(const TArray<uint8>& Bytes, const FCus
         SetCollisionProfileName(TEXT("BlockAll"));
         SetCollisionEnabled(ECollisionEnabled::QueryOnly);
     }
-    UE_LOG(LogTemp, Display, TEXT("SKIN_COLLISION owner=%s vertices=%u skin_bones=%d"), *OwnerEntity, LOD.GetNumVertices(), SkinBones.Num());
+    UE_LOGF(LogTemp, Display, "SKIN_COLLISION owner=%ls vertices=%u skin_bones=%d", *OwnerEntity, LOD.GetNumVertices(), SkinBones.Num());
     return true;
 }
 bool USCRigComponent::SkinPoseChanged() const
@@ -149,7 +149,7 @@ bool USCRigComponent::RefitCollision()
         !const_cast<FSkinWeightVertexBuffer*>(Weights)->GetDataVertexBuffer()->GetWeightData())
     {
         bRefitUnavailable = true;
-        UE_LOG(LogTemp, Warning, TEXT("SKIN_COLLISION owner=%s refit unavailable: no CPU skin data"), *OwnerEntity);
+        UE_LOGF(LogTemp, Warning, "SKIN_COLLISION owner=%ls refit unavailable: no CPU skin data", *OwnerEntity);
         return false;
     }
     const double Start = FPlatformTime::Seconds();
@@ -160,7 +160,7 @@ bool USCRigComponent::RefitCollision()
     BodyInstance.UpdateTriMeshVertices(UE::LWC::ConvertArrayType<FVector>(Positions));
     RefitPose = GetComponentSpaceTransforms();
     ++CollisionRefits;
-    UE_LOG(LogTemp, Verbose, TEXT("SKIN_COLLISION_REFIT owner=%s vertices=%d seconds=%.4f"), *OwnerEntity, Positions.Num(),
+    UE_LOGF(LogTemp, Verbose, "SKIN_COLLISION_REFIT owner=%ls vertices=%d seconds=%.4f", *OwnerEntity, Positions.Num(),
            FPlatformTime::Seconds() - Start);
     return true;
 }

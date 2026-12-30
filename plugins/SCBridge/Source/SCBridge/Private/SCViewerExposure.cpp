@@ -246,7 +246,7 @@ APostProcessVolume* SCViewerExposure::Install(UWorld& World)
     FActorSpawnParameters Spawn;
     Spawn.ObjectFlags |= RF_Transient;
     APostProcessVolume* Volume = World.SpawnActor<APostProcessVolume>(Spawn);
-    if (!Volume) { UE_LOG(LogSCExposure, Error, TEXT("VIEWER_GAME_EXPOSURE failed: cannot spawn the volume")); return nullptr; }
+    if (!Volume) { UE_LOGF(LogSCExposure, Error, "VIEWER_GAME_EXPOSURE failed: cannot spawn the volume"); return nullptr; }
     Volume->bUnbound = true; Volume->bEnabled = true; Volume->BlendWeight = 1.f; Volume->Priority = Priority;
     Volume->Tags.Add(VolumeTag);
 
@@ -268,7 +268,7 @@ APostProcessVolume* SCViewerExposure::Install(UWorld& World)
     // Display mapping: the game's display curve as the engine's tone curve (WP-E1 E1-4), with the fidelity baseline around it.
     const FSCDisplayCurve Display = FSCDisplayCurve::From(Game);
     if (!Display.bSupported)
-        UE_LOG(LogSCExposure, Error, TEXT("r_HDRTonemappingCurve=%d has no engine tone curve: UE's tonemapper stays"), Display.GameCurve);
+        UE_LOGF(LogSCExposure, Error, "r_HDRTonemappingCurve=%d has no engine tone curve: UE's tonemapper stays", Display.GameCurve);
     Display.Apply(S, true);
     const bool bDisplay = Display.bSupported;
 
@@ -277,14 +277,14 @@ APostProcessVolume* SCViewerExposure::Install(UWorld& World)
     const FSCSSDOSettings SSDO = FSCSSDOSettings::From(Game);
     const bool bSSDO = USCViewerSettings::Get()->bStarEngineSSDO;
     if (bSSDO && !SSDO.bSupported)
-        UE_LOG(LogSCExposure, Error, TEXT("r_ssdoQuality=%d has no engine SSDO search: SSDO stays off"), Game.SSDOQuality);
+        UE_LOGF(LogSCExposure, Error, "r_ssdoQuality=%d has no engine SSDO search: SSDO stays off", Game.SSDOQuality);
     SSDO.Apply(S, bSSDO);
 
     // The volume registered itself at its default priority when it spawned; the world keeps its volumes sorted.
     World.RemovePostProcessVolume(Volume);
     World.AddPostProcessVolume(TWeakInterfacePtr<IInterface_PostProcessVolume>(Volume));
     const UE::AutoExposure::FCompensationCurveLUTDomain Lut = UE::AutoExposure::GetCompensationCurveLUTDomain(Curve);
-    UE_LOG(LogSCExposure, Display, TEXT("VIEWER_GAME_EXPOSURE priority=%.0f brightness=%.3f..%.3f percent=%.1f..%.1f speed=%.3f histogram=%.3f..%.3f keys=%d first=(%.3f,%.3f) last=(%.3f,%.3f) lut=%.3f..%.3f/%d meter=%s blend=%.2f clamp=-%.2f..+%.2f incident_smoothing=%.2f adaptation=two_stage slow=%.2f/%.2f fast=%.2f range=%.2f display_curve=%d tone_curve=%s max_nits=%.1f ref_white=%.2f toe=%.2f ssdo=%s"),
+    UE_LOGF(LogSCExposure, Display, "VIEWER_GAME_EXPOSURE priority=%.0f brightness=%.3f..%.3f percent=%.1f..%.1f speed=%.3f histogram=%.3f..%.3f keys=%d first=(%.3f,%.3f) last=(%.3f,%.3f) lut=%.3f..%.3f/%d meter=%ls blend=%.2f clamp=-%.2f..+%.2f incident_smoothing=%.2f adaptation=two_stage slow=%.2f/%.2f fast=%.2f range=%.2f display_curve=%d tone_curve=%ls max_nits=%.1f ref_white=%.2f toe=%.2f ssdo=%ls",
            Priority, E.MinBrightness, E.MaxBrightness, E.LowPercent, E.HighPercent, E.SpeedUp, E.HistogramLogMin, E.HistogramLogMax,
            E.BiasCurve.Num(), E.BiasCurve[0].X, E.BiasCurve[0].Y, E.BiasCurve.Last().X, E.BiasCurve.Last().Y, Lut.MinX, Lut.MaxX, Lut.NumSamples,
            *StaticEnum<EAutoExposureMeter>()->GetNameStringByValue(int64(E.Meter)), E.IncidentBlend, E.IncidentClampDown, E.IncidentClampUp, E.IncidentSmoothingHalfLife,

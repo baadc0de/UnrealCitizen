@@ -224,9 +224,9 @@ bool FSCLights::Verify(ASCVehicle* Vehicle)
     const int32 MaxRecords = int32(LIGHT_FUNCTION_ATLAS_MAX_LIGHT_RECORD_COUNT);
     const int32 MaxLights = AtlasLights ? AtlasLights->GetInt() : -1;
     const int32 Records = FMath::Max((MaxLights < 0 ? MaxRecords : FMath::Min(MaxLights, MaxRecords)) - 1, 0);
-    UE_LOG(LogSCImport, Display,
-           TEXT("LIGHT_VERIFY passed=%d components=%d enabled=%d disabled=%d projectors=%d gobo_textures=%d gobo_materials=%d "
-                "fallback_selected=%d shadow_flags=%d visible_shadowed=%d megalights_active=%d atlas_slots=%d atlas_light_records=%d"),
+    UE_LOGF(LogSCImport, Display,
+           "LIGHT_VERIFY passed=%d components=%d enabled=%d disabled=%d projectors=%d gobo_textures=%d gobo_materials=%d "
+                "fallback_selected=%d shadow_flags=%d visible_shadowed=%d megalights_active=%d atlas_slots=%d atlas_light_records=%d",
            OK, Vehicle->Lights.Num(), Vehicle->Lights.Num() - Disabled, Disabled, Projectors, Textures.Num(), Materials.Num(), Fallback,
            Shadowed, VisibleShadowed, Vehicle->bMegaLightsActive, Edge * Edge, Records);
     return OK;
@@ -282,7 +282,7 @@ void SetFalloffModels(UWorld* World, bool bOn)
         }
     }
     if (bOn) ForgetWorld(GSCImportedFalloffs, World);
-    UE_LOG(LogSCImport, Display, TEXT("LIGHT_FALLOFF_MODELS %s lights=%d"), bOn ? TEXT("imported") : TEXT("ue_default"), Changed);
+    UE_LOGF(LogSCImport, Display, "LIGHT_FALLOFF_MODELS %ls lights=%d", bOn ? TEXT("imported") : TEXT("ue_default"), Changed);
 }
 
 // The imported projector of one spot light, kept while sc.Lights.ProjectorShape 0 or 2 shows a UE cone in its place.
@@ -338,7 +338,7 @@ void SetProjectorShape(UWorld* World, int32 Mode)
     }
     if (Mode == 1) ForgetWorld(GSCImportedProjectors, World);
     static const TCHAR* Names[] = {TEXT("cone_wrap"), TEXT("square_border"), TEXT("e12_corner_cone_wrap"), TEXT("corner_cone_border")};
-    UE_LOG(LogSCImport, Display, TEXT("LIGHT_PROJECTOR_SHAPE %s lights=%d"), Names[FMath::Clamp(Mode, 0, 3)], Changed);
+    UE_LOGF(LogSCImport, Display, "LIGHT_PROJECTOR_SHAPE %ls lights=%d", Names[FMath::Clamp(Mode, 0, 3)], Changed);
 }
 
 FAutoConsoleCommandWithWorldAndArgs GSCLightsProjectorShape(

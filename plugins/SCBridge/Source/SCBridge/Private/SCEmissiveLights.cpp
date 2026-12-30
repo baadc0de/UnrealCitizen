@@ -185,7 +185,7 @@ ASCVehicle* FindVehicle(UWorld* World)
 void Report(UWorld* World, double MinNits, double PairCm, bool bLog)
 {
     ASCVehicle* Vehicle = FindVehicle(World);
-    if (!Vehicle) { UE_LOG(LogSCEmissive, Warning, TEXT("EMISSIVE no vehicle")); return; }
+    if (!Vehicle) { UE_LOGF(LogSCEmissive, Warning, "EMISSIVE no vehicle"); return; }
     const TArray<FEmissiveSection> Sections = Collect(Vehicle, MinNits);
     int32 Paired = 0;
     double AreaPaired = 0, AreaUnpaired = 0, FluxPaired = 0, FluxUnpaired = 0;
@@ -196,11 +196,11 @@ void Report(UWorld* World, double MinNits, double PairCm, bool bLog)
         (bPaired ? AreaPaired : AreaUnpaired) += E.AreaM2;
         (bPaired ? FluxPaired : FluxUnpaired) += E.Nits * E.AreaM2;
         if (bLog)
-            UE_LOG(LogSCEmissive, Display, TEXT("EMISSIVE_PART mesh=%s section=%d tris=%d nits=%.1f area_m2=%.4f cd=%.1f size_cm=%.0fx%.0f centre=%s normal=%s nearest_light_cm=%.0f light=%s paired=%d material=%s"),
+            UE_LOGF(LogSCEmissive, Display, "EMISSIVE_PART mesh=%ls section=%d tris=%d nits=%.1f area_m2=%.4f cd=%.1f size_cm=%.0fx%.0f centre=%ls normal=%ls nearest_light_cm=%.0f light=%ls paired=%d material=%ls",
                    *GetNameSafe(E.Component->GetStaticMesh()), E.Section, E.Triangles, E.Nits, E.AreaM2, E.Nits * E.AreaM2, E.Width, E.Height,
                    *E.Centre.ToCompactString(), *E.Normal.ToCompactString(), E.NearestLightCm, *E.NearestLight, bPaired, *E.Material);
     }
-    UE_LOG(LogSCEmissive, Display, TEXT("EMISSIVE_SUMMARY min_nits=%.1f pair_cm=%.0f parts=%d paired=%d unpaired=%d area_m2 paired=%.3f unpaired=%.3f cd paired=%.0f unpaired=%.0f lights=%d"),
+    UE_LOGF(LogSCEmissive, Display, "EMISSIVE_SUMMARY min_nits=%.1f pair_cm=%.0f parts=%d paired=%d unpaired=%d area_m2 paired=%.3f unpaired=%.3f cd paired=%.0f unpaired=%.0f lights=%d",
            MinNits, PairCm, Sections.Num(), Paired, Sections.Num() - Paired, AreaPaired, AreaUnpaired, FluxPaired, FluxUnpaired, Vehicle->Lights.Num());
 }
 
@@ -210,7 +210,7 @@ void SetLights(UWorld* World, bool bOn, double MinNits, double PairCm)
         if (Light.IsValid()) Light->DestroyComponent();
     GSpawned.Reset();
     ASCVehicle* Vehicle = FindVehicle(World);
-    if (!bOn || !Vehicle) { UE_LOG(LogSCEmissive, Display, TEXT("EMISSIVE_LIGHTS spawned=0")); return; }
+    if (!bOn || !Vehicle) { UE_LOGF(LogSCEmissive, Display, "EMISSIVE_LIGHTS spawned=0"); return; }
     double Candela = 0;
     for (const FEmissiveSection& E : Collect(Vehicle, MinNits))
     {
@@ -234,7 +234,7 @@ void SetLights(UWorld* World, bool bOn, double MinNits, double PairCm)
         GSpawned.Add(Light);
         Candela += E.Nits * E.AreaM2;
     }
-    UE_LOG(LogSCEmissive, Display, TEXT("EMISSIVE_LIGHTS spawned=%d cd=%.0f min_nits=%.1f pair_cm=%.0f"), GSpawned.Num(), Candela, MinNits, PairCm);
+    UE_LOGF(LogSCEmissive, Display, "EMISSIVE_LIGHTS spawned=%d cd=%.0f min_nits=%.1f pair_cm=%.0f", GSpawned.Num(), Candela, MinNits, PairCm);
 }
 
 double Arg(const TArray<FString>& Args, int32 I, double Default) { return Args.IsValidIndex(I) ? FCString::Atod(*Args[I]) : Default; }

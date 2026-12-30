@@ -72,7 +72,7 @@ FText FSCBridgeClient::FailLocked(sc_status Status, bool& bOutPanicked)
         FScopeLock PanicGuard(&PanicLock);
         PanicError = FText::Format(NSLOCTEXT("SCBridge", "Panicked", "The archive session crashed and was closed: {0}"), Error);
         bPanicPending = true;
-        UE_LOG(LogSCBridgeClient, Error, TEXT("FFI_PANIC %s"), *Error.ToString());
+        UE_LOGF(LogSCBridgeClient, Error, "FFI_PANIC %ls", *Error.ToString());
     }
     return Error;
 }
@@ -244,7 +244,7 @@ UE::Tasks::TTask<FSCExportResult> FSCBridgeClient::ExportDecomposed(const FStrin
             Result.Error = Self->FailLocked(Status, Result.bPanicked);
         }
         if (Self->Handle) Result.Cache = Self->CacheStatsLocked(true);
-        UE_LOG(LogSCBridgeClient, Display, TEXT("FFI_EXPORT entity=%s status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_bytes=%llu cache_cap=%llu evicted_bytes=%llu over_cap_bytes=%llu cache_events=\"%s\""),
+        UE_LOGF(LogSCBridgeClient, Display, "FFI_EXPORT entity=%ls status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_bytes=%llu cache_cap=%llu evicted_bytes=%llu over_cap_bytes=%llu cache_events=\"%ls\"",
                *Entity, int32(Status), Result.Seconds, BlobBytes, Result.bOK, Result.Cache.bLastHit, Result.Cache.Bytes, Result.Cache.CapBytes,
                Result.Cache.EvictedBytes, Result.Cache.OverCapBytes, *Result.Cache.Events);
         return Result;
@@ -279,7 +279,7 @@ UE::Tasks::TTask<FSCExportResult> FSCBridgeClient::ExportEnvironment(const FStri
             Result.Error = Self->FailLocked(Status, Result.bPanicked);
         }
         if (Self->Handle) Result.Cache = Self->CacheStatsLocked(true);
-        UE_LOG(LogSCBridgeClient, Display, TEXT("FFI_EXPORT environment=%s status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_bytes=%llu cache_cap=%llu evicted_bytes=%llu over_cap_bytes=%llu cache_events=\"%s\""),
+        UE_LOGF(LogSCBridgeClient, Display, "FFI_EXPORT environment=%ls status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_bytes=%llu cache_cap=%llu evicted_bytes=%llu over_cap_bytes=%llu cache_events=\"%ls\"",
                *Socpak, int32(Status), Result.Seconds, BlobBytes, Result.bOK, Result.Cache.bLastHit, Result.Cache.Bytes, Result.Cache.CapBytes,
                Result.Cache.EvictedBytes, Result.Cache.OverCapBytes, *Result.Cache.Events);
         return Result;
@@ -497,7 +497,7 @@ UE::Tasks::TTask<FSCExportResult> FSCBridgeClient::ExportPlayerJson(const TShare
             Result.Error = Self->FailLocked(Status, Result.bPanicked);
         }
         if (Self->Handle) Result.Cache = Self->CacheStatsLocked(true);
-        UE_LOG(LogSCBridgeClient, Display, TEXT("FFI_EXPORT_PLAYER request=%s status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_events=\"%s\""),
+        UE_LOGF(LogSCBridgeClient, Display, "FFI_EXPORT_PLAYER request=%ls status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_events=\"%ls\"",
                *RequestJson, int32(Status), Result.Seconds,
                BlobBytes, Result.bOK, Result.Cache.bLastHit, *Result.Cache.Events);
         return Result;
