@@ -18,7 +18,7 @@ fn planet_cost() {
     let Some(pieces) = cost_pieces(named.as_deref(), &default_piece_folder())
         .expect("open the canonical planet piece library")
     else {
-        eprintln!("UCPLANET_COST skipped: canonical piece library is absent");
+        eprintln!("UCPLANET skipped: canonical piece library is absent");
         return;
     };
     let start = Instant::now();

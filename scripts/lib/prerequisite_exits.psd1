@@ -165,7 +165,7 @@
         @{ Match = '^no IPv4 adapter address besides loopback: the bind address was not probed from outside$'; Kind = 'gate'; Test = 'SCBridge.Rpc.Server'
            Gate = 'the test on a machine with a non-loopback IPv4 adapter address up (a connected network adapter): without one the bind restriction is not exercised'
            Run = '& scripts/ue_tests.ps1 -Filter SCBridge.Rpc.Server -RequireWitness' }
-        @{ Match = '^UCPLANET_COST skipped: canonical piece library is absent$'; Kind = 'gate'; Test = 'uc-planet::cost planet_cost'
+        @{ Match = '^UCPLANET skipped: canonical piece library is absent$'; Kind = 'gate'; Test = 'uc-planet::cost planet_cost'
            Gate = 'the canonical planet piece library and an idle machine'
            Run = '& scripts/cost.ps1 -Filter planet_cost' }
         # Ordinary log lines, not test exits.
