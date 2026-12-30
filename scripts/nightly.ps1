@@ -55,6 +55,9 @@ $gates = @(
     @{ Name = 'cleanup'; Needs = 'prep-c2_hangar'; Do = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Scenario.PIE.WorldCleanup -RequireWitness -Extra '-Scenario=c2_hangar'" }
     @{ Name = 'grants'; Needs = 'prep-c2_hangar', 'prep-golem_showcase'; Do = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar -UCSessionMode=Legacy'" }
     @{ Name = 'sim-tests'; Needs = 'game-editor'; Do = 'Invoke-Checked { & game/scripts/sim-tests.ps1 -OutDir "$out\sim-tests" }; Assert-SimWitness "$out\sim-tests"' }
+    @{ Name = 'identity-c2'; Needs = 'prep-c2_hangar'; Do = "Invoke-SimIdentityGate identity-c2 '-Scenario=c2_hangar'" }
+    @{ Name = 'identity-legacy'; Needs = 'prep-c2_hangar'; Do = "Invoke-SimIdentityGate identity-legacy '-Scenario=c2_hangar -UCSessionMode=Legacy'" }
+    @{ Name = 'identity-route'; Needs = 'prep-phase1_route'; Hours = 3; Do = "Invoke-SimIdentityGate identity-route '-Scenario=phase1_route'" }
     @{ Name = 'package-rules'; Needs = 'game-editor'; Do = 'Use-ExportedShip DRAK_Cutlass_Black { & scripts/ue_tests.ps1 -Filter SCBridge.Materials.PackageRules -RequireWitness -ExtraArgs @("-SCPackage=$package") }' }
     @{ Name = 'gangway'; Needs = 'game-editor'; Do = 'Use-ExportedShip CRUS_Starlifter_C2 { & scripts/ue_tests.ps1 -Filter SCBridge.Gangway.PackageContact -RequireWitness -ExtraArgs @("-SCGangwayPackage=$package") }' }
     @{ Name = 'contact'; Needs = 'prep-c2_hangar'; Do = '& scripts/contact_gate.ps1 -Scenario c2_hangar -OutDir "$out\contact"' }

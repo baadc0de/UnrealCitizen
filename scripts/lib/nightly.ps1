@@ -66,15 +66,33 @@ function Assert-WalkerCost {
     "a walker costs $p99 us per tick (p99), within $limit"
 }
 
-# game/scripts/sim-tests.ps1 passes, too, when a group of tests gave no result or a test ended early for want of something. (Its -RequireWitness refuses the one
-# that needs a scenario as well, and that has a gate of its own: grants.)
+# General sim runs may omit prerequisites covered by a dedicated nightly scenario gate.
 function Assert-SimWitness([string]$Folder) {
     $runs = @(Get-Content -Raw -LiteralPath "$Folder\summary.json" | ConvertFrom-Json | ForEach-Object { $_ })
     if ($runs.Count -ne 2) { throw "$($runs.Count) runs instead of 2" }
+    $routed = (Import-PowerShellDataFile "$PSScriptRoot\prerequisite_exits.psd1").Entries | Where-Object { $_.Nightly }
     foreach ($run in $runs) {
-        $lacks = @($run.groups_without_result) + @($run.prerequisite_exits | Where-Object { $_ -and $_ -ne 'UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy' }) | Where-Object { $_ }
+        $unexpected = foreach ($message in $run.prerequisite_exits) {
+            if ($message -and -not ($routed | Where-Object { $message -cmatch $_.Match })) { $message }
+        }
+        $lacks = @($run.groups_without_result) + @($unexpected) | Where-Object { $_ }
         if ($lacks) { throw "run $($run.run) did not check: $($lacks -join '; ')" }
     }
+}
+
+function Get-SimIdentityFilter([string]$Gate) {
+    $entries = (Import-PowerShellDataFile "$PSScriptRoot\prerequisite_exits.psd1").Entries | Where-Object { $_.Nightly -ceq $Gate }
+    if (-not $entries) { throw "No sim identity tests for $Gate" }
+    $tests = foreach ($entry in $entries) {
+        if ($entry.IdentityTests) {
+            $entry.IdentityTests -split '\s+' | ForEach-Object { "UnrealCitizen.Sim.Identity.PIE.$_" }
+        } else { $entry.Test }
+    }
+    ($tests | Sort-Object -Unique) -join '+'
+}
+
+function Invoke-SimIdentityGate([string]$Gate, [string]$Extra) {
+    & "$root\scripts\ue_tests.ps1" -NoRebuild -Filter (Get-SimIdentityFilter $Gate) -Extra $Extra -RequireWitness -TimeoutMin 120 -Engine $engine
 }
 
 # The clearance scenario's ships do not spawn at rest on their gear (docs/work-packages/WP-F7, open). This passes when the contact gate refuses for that: its one test has these
