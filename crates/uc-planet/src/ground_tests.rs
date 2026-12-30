@@ -105,4 +105,7 @@ fn post_scales_about_sea_level() {
     planet.body.sea_mm = 123_456;
     planet.body.relief_q16 = 32_768;
     assert_eq!(planet.post(at, planet.k()).height_mm, 123_456 + (full >> 1));
+    planet.body.relief_q16 = 0;
+    assert_eq!(planet.post(at, planet.k()).height_mm, 123_456);
+    assert_eq!(planet.left_out_mm(0), 0);
 }

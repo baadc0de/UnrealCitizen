@@ -10,7 +10,7 @@ pub(crate) const SHEET: usize = 1024;
 pub(crate) const NODES: usize = 43;
 const SHEET_COUNT: usize = 36;
 const SHEETS: [&str; 4] = ["sheets.i16", "sheets_1.i16", "sheets_2.i16", "sheets_3.i16"];
-/// The first published library predates the digest field in its metadata.
+/// Expected digest for the first library, whose metadata has no digest field.
 const FIRST_LIBRARY: &str = "6135dec30f7eb294bebd03e0c54007ba31d80af69f4d563d3eecdb3c27ff1bda";
 
 pub struct Pieces {
