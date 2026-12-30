@@ -18,6 +18,23 @@ fn null_limit_sides_do_not_gate_or_fall_off() {
     assert_eq!(rock.factor(2001), 0.);
 }
 
+#[test]
+fn kit_ground_tint_samples_the_body_lut_in_temperature_rows() -> Result<()> {
+    let (mut key, _) = synthetic_kit(false)?;
+    key.temperature_mc = 20_000;
+    key.rain_mm = 250;
+    let body = json!({
+        "General": {"vTemperatureRange": [0, 20], "vAnnualRainfallRange": [0, 1000]},
+        "nearColorGlossLUT": {"mip0": [
+            [[10, 20, 30, 40], [50, 60, 70, 80]],
+            [[90, 100, 110, 120], [130, 140, 150, 160]]
+        ]}
+    });
+    assert_eq!(ground_tint(&body, &key), Some([90, 100, 110]));
+    assert_eq!(ground_tint(&json!({}), &key), None);
+    Ok(())
+}
+
 fn synthetic_kit(with_peers: bool) -> Result<(Key, Kit)> {
     let key: Key = serde_json::from_value(json!({
         "seed": 2, "body": "sample.socpak", "geology": 0, "soil": 0, "region": 0,
@@ -35,6 +52,7 @@ fn synthetic_kit(with_peers: bool) -> Result<(Key, Kit)> {
     let plant = json!({
         "geomPath": "Objects/Example.CGF", "matPath": "", "assetSize": 1.1255, "VariantProportion": 3,
         "nGrowthStageBucket": [0, 0], "bGroundCover": false, "vRandomScale": [0.5, 1.5],
+        "biomeTag": 128, "vWidthFromBaseToTopMultiplier": [0.8, 1.2],
         "fRandomZOffsetMin": -0.1255, "fRandomZOffsetMax": 0.1255, "fSlopeAlignmentAmount": 0.5,
         "vRandomRotationMin": [-5, -10, -20], "vRandomRotationMax": [6, 11, 21],
         "vRandomRotationQuantization": [1, 2, 3], "ePromotionType": "eNone"
@@ -151,7 +169,7 @@ fn kit_from_library() -> Result<()> {
             "shade_ppm": [300000], "growth": {"weight_ppm": [[0,100000,200000],[300000,400000,500000],[0,0,0]],
                 "mode": ["dependency", "exclude", "midgrey"]},
             "variants": [{"mesh": 1, "size_mm": 1126, "weight": 3, "stages": [0,0],
-                "cover": false, "scale_ppm": [500000,1500000], "z_mm": [-126,126],
+                "cover": false, "canopy_mm": 675, "scale_ppm": [500000,1500000], "z_mm": [-126,126],
                 "turn_min_mdeg": [-11000,-6000,-21000], "turn_max_mdeg": [10000,5000,20000],
                 "turn_step_mdeg": [2000,1000,3000], "slope_align_ppm": 500000}]
         })

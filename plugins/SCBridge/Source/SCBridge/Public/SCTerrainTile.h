@@ -19,6 +19,7 @@ struct SCBRIDGE_API FSCTerrainTile
     TArray<int32> Heights;   // per post, mm in the frame of the whole ground (not read with Positions)
     TArray<FColor> Weights;  // per post, the shares of the ground layers 1 to 4 in R, G, B, A
     TArray<FVector3f> Positions; // optional, per post: its place from the centre in cm, for ground that is no flat grid
+    TArray<FVector2f> Cover; // optional, living cover and litter in UV1
     int32 Stride() const { return Quads + 3; }
 };
 

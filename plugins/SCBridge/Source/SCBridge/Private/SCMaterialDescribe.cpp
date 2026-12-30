@@ -2,6 +2,7 @@
 // §Material Sidecars, mirroring starbreaker-3d mtl.rs ShaderFamily / AlphaConfig / roughness rules).
 #include "SCMaterialBuilder.h"
 #include "SCStarEngine.h"
+#include "Algo/AnyOf.h"
 #include "Materials/Material.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
@@ -1107,6 +1108,21 @@ bool FSCMaterialBuilder::DescribeGround(const FString& KitJson, const FString& V
     Out.Name = TEXT("ValleyGround");
     Out.Master = ESCMaster::Ground;
     const FObj Kit = Parse(KitJson), Valley = Parse(ValleyJson);
+    for (const auto& Entry : {TPair<const TCHAR*, const TCHAR*>(TEXT("ground_tint_srgb"), TEXT("GroundColor")),
+                              TPair<const TCHAR*, const TCHAR*>(TEXT("cover_tint_srgb"), TEXT("CoverColor")),
+                              TPair<const TCHAR*, const TCHAR*>(TEXT("litter_tint_srgb"), TEXT("LitterColor"))})
+    {
+        if (!Kit || !Kit->HasField(Entry.Key)) continue;
+        const auto& Tint = Arr(Kit, Entry.Key);
+        double RGB[3];
+        if (Tint.Num() != 3 || !Tint[0]->TryGetNumber(RGB[0]) || !Tint[1]->TryGetNumber(RGB[1]) || !Tint[2]->TryGetNumber(RGB[2]) ||
+            Algo::AnyOf(RGB, [](double V) { return !FMath::IsWithinInclusive(V, 0.0, 255.0) || FMath::FloorToDouble(V) != V; }))
+        {
+            OutError = FString::Printf(TEXT("kit.json: %s must contain three colour bytes"), Entry.Key);
+            return false;
+        }
+        Out.Vectors.Add(Entry.Value, FLinearColor::FromSRGBColor(FColor(uint8(RGB[0]), uint8(RGB[1]), uint8(RGB[2]))));
+    }
     const auto &Layers = Arr(Kit, TEXT("ground")), &Chosen = Arr(Valley, TEXT("ground"));
     if (Chosen.IsEmpty() || Chosen.Num() > 4)
     {

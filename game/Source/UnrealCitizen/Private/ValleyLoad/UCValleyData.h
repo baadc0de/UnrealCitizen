@@ -53,6 +53,7 @@ private:
     int32 Posts = 0, StepMm = 0;
     TArray<int32> Heights;
     TArray<uint8> Weights;
+    TArray<uint8> Cover;
     double MirrorPost(double Mm) const;
     double SampleHeight(double X, double Y) const;
 };

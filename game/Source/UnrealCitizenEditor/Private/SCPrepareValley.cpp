@@ -121,15 +121,15 @@ double Beyond(const FGrid& G, int32 X, int32 Y)
     if (CY != Y) Height += Edge - G.Heights[(CY - (Y - CY)) * G.Posts + CX];
     return Height;
 }
-/** The ring's surface at a place (mm from the middle), on its triangles: split from the lowest post to the highest. */
-double OnRing(const FGrid& Ring, double XMm, double YMm)
+/** A grid's surface at a place (mm from the middle), on its triangles. */
+double OnGrid(const FGrid& Grid, double XMm, double YMm)
 {
-    const double Half = (Ring.Posts - 1) / 2.0;
-    const double X = XMm / Ring.StepMm + Half, Y = YMm / Ring.StepMm + Half;
-    const int32 IX = FMath::Clamp(FMath::FloorToInt32(X), 0, Ring.Posts - 2), IY = FMath::Clamp(FMath::FloorToInt32(Y), 0, Ring.Posts - 2);
+    const double Half = (Grid.Posts - 1) / 2.0;
+    const double X = XMm / Grid.StepMm + Half, Y = YMm / Grid.StepMm + Half;
+    const int32 IX = FMath::Clamp(FMath::FloorToInt32(X), 0, Grid.Posts - 2), IY = FMath::Clamp(FMath::FloorToInt32(Y), 0, Grid.Posts - 2);
     const double FX = X - IX, FY = Y - IY;
-    const double A = Beyond(Ring, IX, IY), C = Beyond(Ring, IX + 1, IY + 1);
-    const double B = FX >= FY ? Beyond(Ring, IX + 1, IY) : Beyond(Ring, IX, IY + 1);
+    const double A = Beyond(Grid, IX, IY), C = Beyond(Grid, IX + 1, IY + 1);
+    const double B = FX >= FY ? Beyond(Grid, IX + 1, IY) : Beyond(Grid, IX, IY + 1);
     return FX >= FY ? A + FX * (B - A) + FY * (C - B) : A + FY * (B - A) + FX * (C - B);
 }
 
@@ -352,6 +352,32 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
     for (const FString& Warning : Out.Ground.Warnings) UE_LOG(LogSCPrepareValley, Warning, TEXT("SC_PREPARE valley %s"), *Warning);
     for (const TSharedPtr<FJsonValue>& Value : *Layers) Out.Surfaces.Add(Text(*(*Grounds)[int32(Value->AsNumber())]->AsObject(), TEXT("surface")));
     if (!ReadGrid(*Root, TEXT("core"), Files.Folder, Out.Core, Error) || !ReadGrid(*Root, TEXT("ring"), Files.Folder, Out.Ring, Error)) return false;
+    if (Root->HasField(TEXT("far")))
+    {
+        for (const TCHAR* Name : {TEXT("height_far.bin"), TEXT("ground_far.bin")})
+            if (!Fits(Files.Folder / Name, Text(**Names, Name))) return false;
+        if (!ReadGrid(*Root, TEXT("far"), Files.Folder, Out.Far, Error)) return false;
+        const int64 RingHalf = int64(Out.Ring.Posts - 1) * Out.Ring.StepMm / 2;
+        const int64 FarHalf = int64(Out.Far.Posts - 1) * Out.Far.StepMm / 2;
+        const int64 Tile = int64(Out.Far.TileQuads) * Out.Far.StepMm;
+        if (Out.Far.StepMm % Out.Ring.StepMm || Tile != RingHalf || FarHalf <= RingHalf || FarHalf > MAX_int32 / 2 || FarHalf % Tile)
+        {
+            Error = TEXT("valley.json: the far grid does not join the ring");
+            return false;
+        }
+    }
+    if ((**Names).HasField(TEXT("cover_core.bin")))
+    {
+        FGrid* Grids[] = {&Out.Core, &Out.Ring, &Out.Far};
+        const TCHAR* CoverFiles[] = {TEXT("cover_core.bin"), TEXT("cover_ring.bin"), TEXT("cover_far.bin")};
+        for (int32 I = 0; I < UE_ARRAY_COUNT(Grids); ++I)
+        {
+            FGrid& Grid = *Grids[I];
+            const FString File = Files.Folder / CoverFiles[I];
+            if (Grid.Posts && (!Fits(File, Text(**Names, CoverFiles[I])) || !LoadBytes(File, int64(Grid.Posts) * Grid.Posts * 2, Grid.Cover, Error)))
+                return false;
+        }
+    }
 
     TArray<uint8> Bytes;
     if (!LoadBytes(Files.Folder / TEXT("instances.bin"), -1, Bytes, Error)) return false;
@@ -424,26 +450,31 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
     return true;
 }
 
-FSCTerrainTile SCPrepareValley::GroundTile(const FValley& Valley, const FTile& Tile)
+namespace
 {
-    const FGrid& G = Tile.bRing ? Valley.Ring : Valley.Core;
+FSCTerrainTile MakeGroundTile(const FGrid& G, int32 TileX, int32 TileY, const FGrid* Outside)
+{
     FSCTerrainTile Out;
     Out.Quads = G.TileQuads;
     Out.StepMm = G.StepMm;
     const int32 Middle = (G.Posts - 1) / 2;
-    const FIntPoint Low(Tile.X * G.TileQuads, Tile.Y * G.TileQuads);
+    const FIntPoint Low(TileX * G.TileQuads, TileY * G.TileQuads);
     int32 Least = MAX_int32, Most = MIN_int32;
     for (int32 Y = Low.Y - 1; Y <= Low.Y + G.TileQuads + 1; ++Y)
         for (int32 X = Low.X - 1; X <= Low.X + G.TileQuads + 1; ++X)
         {
             const FIntPoint In(FMath::Clamp(X, 0, G.Posts - 1), FMath::Clamp(Y, 0, G.Posts - 1));
             const bool bInside = In == FIntPoint(X, Y);
-            // Beyond the core lies the ring; beyond the ring the ground goes on as it ends.
-            const int32 Height = bInside      ? G.Heights[Y * G.Posts + X]
-                                 : Tile.bRing ? FMath::RoundToInt32(Beyond(G, X, Y))
-                                              : FMath::RoundToInt32(OnRing(Valley.Ring, double(X - Middle) * G.StepMm, double(Y - Middle) * G.StepMm));
+            const int32 Height = bInside ? G.Heights[Y * G.Posts + X]
+                : FMath::RoundToInt32(Outside ? OnGrid(*Outside, double(X - Middle) * G.StepMm, double(Y - Middle) * G.StepMm)
+                                             : Beyond(G, X, Y));
             Out.Heights.Add(Height);
             Out.Weights.Add(G.Weights[In.Y * G.Posts + In.X]);
+            if (!G.Cover.IsEmpty())
+            {
+                const int32 At = 2 * (In.Y * G.Posts + In.X);
+                Out.Cover.Emplace(G.Cover[At] / 255.f, G.Cover[At + 1] / 255.f);
+            }
             if (bInside)
             {
                 Least = FMath::Min(Least, Height);
@@ -453,6 +484,13 @@ FSCTerrainTile SCPrepareValley::GroundTile(const FValley& Valley, const FTile& T
     Out.CentreMm = FIntVector((Low.X - Middle) * G.StepMm + G.TileQuads * G.StepMm / 2, (Low.Y - Middle) * G.StepMm + G.TileQuads * G.StepMm / 2,
                               FMath::RoundToInt32((double(Least) + Most) / 2.0 / CentreStepMm) * CentreStepMm);
     return Out;
+}
+} // namespace
+
+FSCTerrainTile SCPrepareValley::GroundTile(const FValley& Valley, const FTile& Tile)
+{
+    return Tile.bRing ? MakeGroundTile(Valley.Ring, Tile.X, Tile.Y, Valley.Far.Posts ? &Valley.Far : nullptr)
+                      : MakeGroundTile(Valley.Core, Tile.X, Tile.Y, &Valley.Ring);
 }
 
 ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const FString& KitFolder, const FString& Source, double FloorZ, FString& Error)
@@ -502,7 +540,37 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
     }
     UMaterialInstanceDynamic* Ground = GroundMaterial(*Place, Package, Valley.Ground, Error);
     if (!Ground) return nullptr;
+    Ground->SetScalarParameterValue(TEXT("UseCoverWeights"), Valley.Core.Cover.IsEmpty() ? 0.f : 1.f);
+    Ground->SetScalarParameterValue(TEXT("CoreHalfM"), float(Valley.Core.Posts - 1) * Valley.Core.StepMm / 2000.f);
 
+    const auto AddGround = [&](const FSCTerrainTile& Posts, const FString& Name, const TCHAR* GridName) {
+        UStaticMesh* Mesh = SCTerrainTile::Build(Posts, Place, FName(*(TEXT("SM_Ground_") + Name)));
+        if (!Mesh)
+        {
+            Error = TEXT("the ground tile ") + Name + TEXT(" was not built (TERRAIN_TILE in the log)");
+            return false;
+        }
+        Place->Meshes.Add(Mesh);
+        Place->SourcePaths.Add(Mesh, FString::Printf(TEXT("%s/height_%s.bin/%s"), *Source, GridName, *Name));
+        UStaticMeshComponent* Drawn = AddComponent<UStaticMeshComponent>(*Place, TEXT("Ground_") + Name);
+        Drawn->SetRelativeLocation(FVector(Posts.CentreMm) / 10.0);
+        Drawn->SetStaticMesh(Mesh);
+        SCTerrainTile::SetUp(*Drawn, Ground);
+        Drawn->RegisterComponent();
+        return true;
+    };
+    if (const FGrid& Far = Valley.Far; Far.Posts)
+    {
+        const int32 Tiles = (Far.Posts - 1) / Far.TileQuads;
+        const int32 FirstRingTile = Tiles / 2 - 1;
+        for (int32 Y = 0; Y < Tiles; ++Y)
+            for (int32 X = 0; X < Tiles; ++X)
+            {
+                if (X >= FirstRingTile && X <= FirstRingTile + 1 && Y >= FirstRingTile && Y <= FirstRingTile + 1) continue;
+                const FString Name = FString::Printf(TEXT("far_%d_%d"), X, Y);
+                if (!AddGround(MakeGroundTile(Far, X, Y, nullptr), Name, TEXT("far"))) return nullptr;
+            }
+    }
     TMap<FString, UMaterialInterface*> SurfaceMaterials;
     TArray<FVector2d> PlantScales;
     PlantScales.Init(FVector2d(TNumericLimits<double>::Max(), 0), Valley.Meshes.Num());
@@ -522,19 +590,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
         const FString Name = Tile.Name();
         const FSCTerrainTile Posts = GroundTile(Valley, Tile);
         const FVector Centre = FVector(Posts.CentreMm) / 10.0;
-        UStaticMesh* Mesh = SCTerrainTile::Build(Posts, Place, FName(*(TEXT("SM_Ground_") + Name)));
-        if (!Mesh)
-        {
-            Error = TEXT("the ground tile ") + Name + TEXT(" was not built (TERRAIN_TILE in the log)");
-            return nullptr;
-        }
-        Place->Meshes.Add(Mesh);
-        Place->SourcePaths.Add(Mesh, FString::Printf(TEXT("%s/height_%s.bin/%s"), *Source, Tile.bRing ? TEXT("ring") : TEXT("core"), *Name));
-        UStaticMeshComponent* Drawn = AddComponent<UStaticMeshComponent>(*Place, TEXT("Ground_") + Name);
-        Drawn->SetRelativeLocation(Centre);
-        Drawn->SetStaticMesh(Mesh);
-        SCTerrainTile::SetUp(*Drawn, Ground);
-        Drawn->RegisterComponent();
+        if (!AddGround(Posts, Name, Tile.bRing ? TEXT("ring") : TEXT("core"))) return nullptr;
 
         TArray<FString> Surfaces;
         FSCDerivedMesh Contact = ContactMesh(Valley, Valley.Contact[Index], Posts.CentreMm, Surfaces);
@@ -644,7 +700,9 @@ void SCPrepareValley::AddSky(UWorld& World)
     Sky->SetActorLabel(TEXT("Sky light"));
     Sky->GetLightComponent()->SetMobility(EComponentMobility::Movable);
     Sky->GetLightComponent()->bRealTimeCapture = true;
-    World.SpawnActor<ASkyAtmosphere>()->SetActorLabel(TEXT("Sky atmosphere"));
+    auto* Atmosphere = World.SpawnActor<ASkyAtmosphere>();
+    Atmosphere->SetActorLabel(TEXT("Sky atmosphere"));
+    Atmosphere->GetComponent()->SetAerialPespectiveViewDistanceScale(4.f);
 }
 
 bool SCPrepareValley::Fill(UWorld& World, const FFiles& Files, const FString& Source, const FString& Root, const FString& Shared, const FString& Build,
