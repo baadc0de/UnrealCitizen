@@ -21,11 +21,11 @@ public class SCBridge : ModuleRules
         bool bDesktopPlatform = Target.bBuildDeveloperTools;
         if (bDesktopPlatform) PrivateDependencyModuleNames.Add("DesktopPlatform");
         PrivateDefinitions.Add("SC_WITH_DESKTOP_PLATFORM=" + (bDesktopPlatform ? "1" : "0"));
-        // Nanite, Lumen cards and distance fields built in a running game (WP-U7). So far only its test command uses it.
+        // Nanite, Lumen cards and distance fields built in a running game (WP-U7).
         bool bMeshBuilder = Target.Type == TargetType.Game && Target.Platform == UnrealTargetPlatform.Win64 &&
                             (Target.Configuration == UnrealTargetConfiguration.Development || Target.Configuration == UnrealTargetConfiguration.DebugGame);
-        if (bMeshBuilder) PrivateDependencyModuleNames.Add("SCMeshBuilder");
-        PrivateDefinitions.Add("SC_WITH_MESH_BUILDER=" + (bMeshBuilder ? "1" : "0"));
+        if (bMeshBuilder) PublicDependencyModuleNames.Add("SCMeshBuilder");
+        PublicDefinitions.Add("SC_WITH_MESH_BUILDER=" + (bMeshBuilder ? "1" : "0"));
         // RPC harness and state log (WP-H1): a localhost HTTP server for scripted testing; desktop, not Shipping.
         bool bRpc = Target.Configuration != UnrealTargetConfiguration.Shipping &&
                     (Target.Platform == UnrealTargetPlatform.Win64 || Target.Platform == UnrealTargetPlatform.Linux || Target.Platform == UnrealTargetPlatform.Mac);

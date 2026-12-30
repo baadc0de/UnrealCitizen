@@ -45,7 +45,7 @@ FWindMaterial WindMaterial(const UMaterialInterface* Material)
     return Wind;
 }
 
-// Evaluate the vegetation master's WIND expression at the witness's zero instance phases.
+// Replay the WIND variant used to measure this witness before the master changed its push term.
 FVector MaterialOffset(const FSample& S, const FWindMaterial& M, FVector Along, double Speed, double Time)
 {
     const FVector Across(-Along.Y, Along.X, 0.);

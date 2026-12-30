@@ -27,7 +27,11 @@ void FSCImportHarness::Start()
         }
         else
         {
-            ASCVehicle* Vehicle = USCImportLibrary::ImportFolder(World, Folder);
+            TSharedPtr<FSCImportedAssets> Assets;
+            FSCFolderPackageSource Source(Folder);
+            const bool bExplore = FParse::Param(FCommandLine::Get(), TEXT("SCExplore"));
+            ASCVehicle* Vehicle = USCImportLibrary::ImportVehicleFrom(World, Source, true, FString(),
+                SC_WITH_MESH_BUILDER && bExplore ? &Assets : nullptr);
             if (Vehicle)
             {
                 FString Clip, Fragment, Tag, Reference, PoseClip;
@@ -57,11 +61,11 @@ void FSCImportHarness::Start()
                 auto* Camera = World->SpawnActor<ACameraActor>(Center + Offset, FRotator::ZeroRotator);
                 Camera->SetActorRotation((Center - Camera->GetActorLocation()).Rotation());
                 if (auto* PC = World->GetFirstPlayerController()) PC->SetViewTarget(Camera);
-                if (FParse::Param(FCommandLine::Get(), TEXT("SCExplore")))
+                if (bExplore)
                 {
                     auto* Viewer = USCViewerSubsystem::Get(World);
                     if (!Viewer) { FPlatformMisc::RequestExitWithStatus(false,1); return false; }
-                    Viewer->AdoptPackageVehicle(Vehicle);
+                    Viewer->AdoptPackageVehicle(Vehicle, Assets);
                     float WalkSeconds = 0;
                     FParse::Value(FCommandLine::Get(),TEXT("SCWalkSeconds="),WalkSeconds);
                     if (WalkSeconds>0)

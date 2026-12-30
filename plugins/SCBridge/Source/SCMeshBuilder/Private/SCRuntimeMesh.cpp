@@ -153,6 +153,7 @@ void FillFallback(FStaticMeshLODResources& LOD, const Nanite::IBuilderModule::FO
     FStaticMeshVertexBufferFlags Flags;
     Flags.bNeedsCPUAccess = false;
     LOD.VertexBuffers.StaticMeshVertexBuffer.SetUseFullPrecisionUVs(true);
+    LOD.VertexBuffers.StaticMeshVertexBuffer.SetUseHighPrecisionTangentBasis(true);
     LOD.VertexBuffers.StaticMeshVertexBuffer.Init(View, Flags);
     LOD.bHasColorVertexData = true; // the material may read it: white where the source has none
     if (Mesh.Vertices.Color.IsEmpty())
@@ -215,6 +216,53 @@ void SCRuntimeMesh::Prepare()
 {
     check(IsInGameThread());
     if (!GBuilder) GBuilder = &Nanite::IBuilderModule::Get();
+}
+
+FString SCRuntimeMesh::CacheVersion()
+{
+    Prepare();
+    return TEXT("runtime-nanite:1|") + GBuilder->GetVersionString();
+}
+
+bool SCRuntimeMesh::SerializeRenderData(FArchive& Ar, FSCRuntimeMeshData& Data)
+{
+    // Runtime bulk data can only be loaded. A resident mesh has no bulk payload to serialize.
+    check(!Ar.IsPersistent());
+    if (Ar.IsLoading())
+    {
+        Data.Render = MakeUnique<FStaticMeshRenderData>();
+        Data.Render->AllocateLODResources(1);
+    }
+    auto& Render = *Data.Render;
+    auto& Resources = Render.NaniteData->Resources;
+    auto& LOD = Render.LODResources[0];
+    Resources.Serialize(Ar, nullptr, false, false);
+    Ar << Render.Bounds << Data.UVDensities << Data.Stats.Triangles << Data.Stats.FallbackBytes;
+    Ar << LOD.Sections << LOD.BuffersSize;
+    LOD.VertexBuffers.PositionVertexBuffer.Serialize(Ar, false);
+    LOD.VertexBuffers.StaticMeshVertexBuffer.Serialize(Ar, false);
+    LOD.VertexBuffers.ColorVertexBuffer.Serialize(Ar, false);
+    LOD.IndexBuffer.Serialize(Ar, false);
+    if (Ar.IsError() || !Render.HasValidNaniteData() || Resources.HasStreamingData() ||
+        Resources.NumRootPages == 0 || LOD.GetNumVertices() == 0 || LOD.GetNumTriangles() == 0 || LOD.BuffersSize == 0)
+        return false;
+    if (Ar.IsLoading())
+    {
+        LOD.bBuffersInlined = true;
+        LOD.bHasColorVertexData = true;
+        LOD.SourceMeshBounds = Render.Bounds;
+        Render.NaniteData->bHasNaniteFallbackMesh = true;
+        Render.ScreenSize[0].Default = 1.0f;
+        Render.NumInlinedLODs = 1;
+#if RHI_RAYTRACING
+        if (IsRayTracingAllowed()) Render.InitializeRayTracingRepresentationFromRenderingLODs();
+#endif
+        Data.Stats.FallbackTriangles = LOD.GetNumTriangles();
+        Data.Stats.Pages = Resources.NumRootPages;
+        Data.Stats.Clusters = Resources.NumClusters;
+        Data.Stats.NaniteBytes = Resources.RootData.Num() + Resources.HierarchyNodes.Num() * int64(sizeof(Resources.HierarchyNodes[0]));
+    }
+    return true;
 }
 
 bool FSCRuntimeMeshCancel::IsCancelled() const { return bCancelled || GExiting; }
@@ -282,10 +330,15 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
 
     // The builder consumes its input; the distance field, the cards and the collision need the positions after it.
     FSourceMeshDataForDerivedDataTask Plain;
-    Plain.VertexPositions = Source.Vertices.Position;
-    Plain.TriangleIndices = Source.Indices;
     TArray<FSignedDistanceFieldBuildSectionData> SectionKinds;
     const FBox3f Box(Source.Vertices.Position);
+    Render.Bounds = FBoxSphereBounds(FBoxSphereBounds3f(Source.Vertices.Position.GetData(), Source.Vertices.Position.Num()));
+    const bool bNeedsSource = Options.bCollision || Options.bCards || Options.DistanceFieldVoxels > 0;
+    if (bNeedsSource)
+    {
+        Plain.VertexPositions = Source.Vertices.Position;
+        Plain.TriangleIndices = Source.Indices;
+    }
 
     Nanite::IBuilderModule::FInputMeshData Input;
     Input.DebugName = Source.Name;
@@ -320,7 +373,8 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
     Input.Vertices = MoveTemp(Source.Vertices);
     Input.TriangleIndices = MoveTemp(Source.Indices);
     Input.TriangleCounts.Add(Stats.Triangles);
-    for (const FVector3f& Position : Plain.VertexPositions) Input.VertexBounds += Position;
+    Input.VertexBounds += Box.Min;
+    Input.VertexBounds += Box.Max;
 
     FMeshNaniteSettings Settings;
     Settings.bEnabled = true;
@@ -351,7 +405,6 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
     if (Ended()) return nullptr;
 
     FillFallback(LOD, Fallback, Stats);
-    Render.Bounds = FBoxSphereBounds(FBox(Box));
     LOD.SourceMeshBounds = Render.Bounds;
     Render.ScreenSize[0].Default = 1.0f;
     Render.NumInlinedLODs = 1;

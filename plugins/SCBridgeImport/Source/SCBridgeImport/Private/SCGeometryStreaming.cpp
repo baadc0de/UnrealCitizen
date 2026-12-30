@@ -1,4 +1,5 @@
 #include "SCGeometryStreaming.h"
+#include "Async/Async.h"
 
 #include "SCImportLog.h"
 #include "SCProcessedCache.h"
@@ -13,6 +14,11 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "StaticMeshAttributes.h"
+#if SC_WITH_MESH_BUILDER && UE_WITH_PSO_PRECACHING
+#include "PSOPrecacheEnabled.h"
+#include "PSOPrecacheMaterial.h"
+#include "StaticMeshComponentHelper.h"
+#endif
 
 namespace
 {
@@ -23,6 +29,12 @@ constexpr double CellsAcrossLongestAxis = 64.0;
 constexpr float CompatibleNormalDot = 0.96f;
 constexpr double RoomPrefetchDistance = 800.0; // cm
 constexpr double RelativeScreenError = 0.0015;
+
+bool CachePublishDue(bool bPending, bool bInFlight, bool bWrites, double SecondsSincePublish)
+{
+    return (!bPending && !bInFlight && !bWrites) || SecondsSincePublish >= 10.0;
+}
+
 struct FClusterVertex
 {
     FIntVector Cell;
@@ -182,6 +194,45 @@ void FSCGeometryStreaming::Defer(ASCVehicle* Owner, UStaticMesh* Proxy, FSCDeriv
     Item.Cache = MoveTemp(Cache);
 }
 
+#if SC_WITH_MESH_BUILDER
+struct FSCGeometryStreaming::FPipelinePrecache
+{
+    static constexpr double TimeoutSeconds = 5.0;
+    const double Deadline = FPlatformTime::Seconds() + TimeoutSeconds;
+#if UE_WITH_PSO_PRECACHING
+    FGraphEventArray Events;
+
+    void Add(UStaticMeshComponent& Component)
+    {
+        if (!IsComponentPSOPrecachingEnabled()) return;
+        FPSOPrecacheParams Base;
+        Component.SetupPrecachePSOParams(Base);
+        FMaterialInterfacePSOPrecacheParamsList Params;
+        // The Nanite factory fetches its own vertices. Collect the same material and primitive state as the swap.
+        FStaticMeshComponentHelper::CollectPSOPrecacheDataImpl(Component, &FNaniteVertexFactory::StaticType, Base,
+            [](const FStaticMeshLODResources&, int32, bool, FVertexDeclarationElementList&) {}, Params);
+        // The materials own the requests. Only the events belong to this swap.
+        TArray<FMaterialPSOPrecacheRequestID> Requests;
+        PrecacheMaterialPSOs(Params, Requests, Events);
+    }
+
+    bool IsReady() const
+    {
+        return !Events.ContainsByPredicate([](const FGraphEventRef& Event) { return Event && !Event->IsComplete(); });
+    }
+#else
+    void Add(UStaticMeshComponent&) {}
+    bool IsReady() const { return true; }
+#endif
+};
+
+void FSCGeometryStreaming::TrackRetained(ASCVehicle* Owner, const TFunction<void(UStaticMesh*, UStaticMesh*)>& Replace)
+{
+    for (auto& Item : Pending)
+        if (Item.Owner.Get() == Owner) Item.ReplaceRetained = Replace;
+}
+#endif
+
 void FSCGeometryStreaming::Attach(ASCVehicle* Owner)
 {
     TMap<UStaticMesh*, int32> ByMesh;
@@ -194,7 +245,12 @@ void FSCGeometryStreaming::Attach(ASCVehicle* Owner)
         {
             const FString Room = Owner->LightRoomAt(Component->Bounds.Origin);
             ++(Room.IsEmpty() ? Outside : Inside);
-            Pending[*Index].Components.Emplace(Component, Room);
+            auto& Item = Pending[*Index];
+            Item.Components.Emplace(Component, Room);
+#if SC_WITH_MESH_BUILDER
+            if (!Item.Pipelines) Item.Pipelines = MakeShared<FPipelinePrecache>();
+            Item.Pipelines->Add(*Component);
+#endif
         }
     });
     int32 Translucent = 0, Rigged = 0, Triangles = 0;
@@ -227,7 +283,11 @@ double FSCGeometryStreaming::Priority(const FBox& Bounds, const FVector& Eye, co
 
 FSCGeometryStreaming::~FSCGeometryStreaming()
 {
+#if SC_WITH_MESH_BUILDER
+    if (InFlight.IsSet() && InFlight->Runtime) InFlight->Runtime->Cancel.Cancel();
+#endif
     if (InFlight.IsSet() && InFlight->SourceCommit.IsValid()) InFlight->SourceCommit.Wait();
+    PublishWrites();
 }
 
 void FSCGeometryStreaming::BeginPromotion(int32 Index)
@@ -246,9 +306,28 @@ void FSCGeometryStreaming::BeginPromotion(int32 Index)
         return;
     }
     InFlight->Started = FPlatformTime::Seconds();
+#if SC_WITH_MESH_BUILDER
+    InFlight->Stats.Triangles = Item.Fine.Description.Triangles().Num();
+    InFlight->Runtime = MakeShared<FRuntimeBuild>();
+    auto Runtime = InFlight->Runtime.ToSharedRef();
+    const bool bCache = Item.Cache && !Item.Key.IsEmpty();
+    if (!SCRuntimeMesh::Launch([Runtime, Source = MoveTemp(Item.Fine), Label = Item.Label, bCache]() mutable {
+        Runtime->Data = FSCMeshes::BuildRuntimeNanite(Source, Label, Runtime->Error, &Runtime->Cancel);
+        if (Runtime->Data && bCache && !Runtime->Cancel.IsCancelled() &&
+            !SCProcessedMeshCache::EncodeRuntime(*Runtime->Data, Source, Runtime->CacheBlob))
+            Runtime->CacheBlob.Reset();
+        Runtime->Ready.Trigger();
+        return false;
+    }))
+    {
+        Runtime->Error = TEXT("runtime builder is shutting down");
+        Runtime->Ready.Trigger();
+    }
+#else
     InFlight->Mesh.Reset(FSCMeshes::PrepareFineBuild(Item.Fine, *Proxy,
         MakeUniqueObjectName(Proxy->GetOuter(), UStaticMesh::StaticClass(), TEXT("Fine")), Item.bCollision,
         InFlight->Stats, InFlight->SourceCommit));
+#endif
     UE_LOG(LogSCImport, Display, TEXT("GEOMETRY_STREAM_PREPARE path=%s ms=%.2f"),
         *Item.Label, (FPlatformTime::Seconds() - InFlight->Started) * 1000);
 }
@@ -273,11 +352,21 @@ void FSCGeometryStreaming::FinishPromotion(bool bWait)
     TRACE_CPUPROFILER_EVENT_SCOPE(SCGeometryApply);
     CSV_SCOPED_TIMING_STAT_EXCLUSIVE(SCGeometryApply);
     const double Start = FPlatformTime::Seconds();
+#if SC_WITH_MESH_BUILDER
+    if (bWait)
+    {
+        InFlight->Runtime->Ready.Wait();
+        while (InFlight->Item.Pipelines && !InFlight->Item.Pipelines->IsReady() &&
+            FPlatformTime::Seconds() < InFlight->Item.Pipelines->Deadline)
+            FPlatformProcess::SleepNoStats(0.001f);
+    }
+#else
     if (bWait && !InFlight->bSubmitted)
     {
         if (InFlight->SourceCommit.IsValid()) InFlight->SourceCommit.Wait();
         SubmitPromotion();
     }
+#endif
     FFineBuild Build = MoveTemp(InFlight.GetValue());
     InFlight.Reset();
     const FPending& Item = Build.Item;
@@ -285,12 +374,27 @@ void FSCGeometryStreaming::FinishPromotion(bool bWait)
     ASCVehicle* Owner = Item.Owner.Get();
     UStaticMesh* Proxy = Item.Proxy.Get();
     if (!Owner || !Proxy) return;
-    UStaticMesh* Fine = Build.Mesh.Get();
     FString Error;
+#if SC_WITH_MESH_BUILDER
+    auto& Runtime = *Build.Runtime;
+    const bool bPipelinesReady = !Item.Pipelines || Item.Pipelines->IsReady();
+    if (!bPipelinesReady) Error = TEXT("Nanite pipeline precaching timed out");
+    UStaticMesh* Fine = Runtime.Data && bPipelinesReady ? FSCMeshes::InstallRuntimeNanite(*Runtime.Data, Proxy->GetOuter(),
+        Proxy->GetStaticMaterials().Num(), Item.Fine, Proxy, Build.Stats, Error) : nullptr;
+    if (!Fine)
+#else
+    UStaticMesh* Fine = Build.Mesh.Get();
     if (!FSCMeshes::FinishFineBuild(Fine, Item.Fine, Proxy, Item.bCollision, bWait, Build.Stats, Error))
+#endif
     {
         ++Failed;
+#if SC_WITH_MESH_BUILDER
+        if (Error.IsEmpty()) Error = MoveTemp(Runtime.Error);
+        UE_LOGF(LogSCImport, Warning, "RUNTIME_NANITE_FALLBACK entity=%ls path=%ls error=%ls",
+            *Owner->Manifest.Root.EntityName, *Item.Label, *Error);
+#else
         UE_LOG(LogSCImport, Warning, TEXT("GEOMETRY_STREAM_FAILED path=%s error=%s"), *Item.Label, *Error);
+#endif
         return;
     }
     for (const auto& Binding : Item.Components)
@@ -303,7 +407,22 @@ void FSCGeometryStreaming::FinishPromotion(bool bWait)
     TArray<FVector3f> Samples;
     if (Owner->MeshSamples.RemoveAndCopyValue(Proxy, Samples))
         Owner->MeshSamples.Add(Fine, MoveTemp(Samples));
+#if SC_WITH_MESH_BUILDER
+    if (Item.ReplaceRetained) Item.ReplaceRetained(Proxy, Fine);
+    if (!Item.Key.IsEmpty() && !Runtime.CacheBlob.IsEmpty())
+    {
+        auto& Write = Writes.AddDefaulted_GetRef();
+        Write.Owner = Owner;
+        Write.Key = Item.Key;
+        Write.Cache = Item.Cache;
+        Write.RuntimeBlob = MoveTemp(Runtime.CacheBlob);
+    }
+    UE_LOGF(LogSCImport, Display, "RUNTIME_NANITE entity=%ls path=%ls triangles=%d pages=%d used_pages=%u bytes=%lld build_ms=%.2f",
+        *Owner->Manifest.Root.EntityName, *Item.Label, Build.Stats.Triangles, Runtime.Data->Stats.Pages,
+        SCRuntimeMesh::UsedPages(), Runtime.Data->Stats.NaniteBytes, Runtime.Data->Stats.WorkerMs());
+#else
     QueueWrite(Owner, Fine, Item.Fine, Build.Stats, Item.Cache, Item.Key);
+#endif
     ++Promoted;
     const double End = FPlatformTime::Seconds();
     UE_LOG(LogSCImport, Display, TEXT("GEOMETRY_STREAM_PROMOTE entity=%s path=%s triangles=%d components=%d apply_ms=%.2f elapsed_ms=%.2f waited=%d pending=%d"),
@@ -335,6 +454,9 @@ void FSCGeometryStreaming::Forget(ASCVehicle* Owner)
     });
     if (InFlight.IsSet() && InFlight->Item.Owner.Get(true) == Owner)
     {
+#if SC_WITH_MESH_BUILDER
+        InFlight->Runtime->Cancel.Cancel();
+#endif
         if (InFlight->SourceCommit.IsValid()) InFlight->SourceCommit.Wait();
         PendingTriangles -= InFlight->Stats.Triangles;
         InFlight.Reset();
@@ -347,9 +469,14 @@ void FSCGeometryStreaming::WriteOne()
     TRACE_CPUPROFILER_EVENT_SCOPE(SCGeometryCacheWrite);
     CSV_SCOPED_TIMING_STAT_EXCLUSIVE(SCGeometryCacheWrite);
     FWrite Write = Writes.Pop(EAllowShrinking::No);
+#if SC_WITH_MESH_BUILDER
+    if (Write.Cache->WriteBlob(Write.Key, Write.RuntimeBlob))
+#else
     if (UStaticMesh* Mesh = Write.Mesh.Get(); Mesh &&
         SCProcessedMeshCache::Store(*Write.Cache, Write.Key, *Mesh, Write.Collision, Write.Stats))
+#endif
     {
+        if (LastFlush == 0) LastFlush = FPlatformTime::Seconds();
         DirtyCaches.Add(Write.Cache);
         ++Written;
     }
@@ -358,6 +485,42 @@ void FSCGeometryStreaming::WriteOne()
 void FSCGeometryStreaming::Tick(UWorld* World)
 {
     if (!World || IsEngineExitRequested()) return;
+#if SC_WITH_MESH_BUILDER
+    if (InFlight.IsSet())
+    {
+        const auto& Pipelines = InFlight->Item.Pipelines;
+        if (InFlight->Runtime->Ready.IsCompleted() &&
+            (!InFlight->Runtime->Data || !Pipelines || Pipelines->IsReady() || FPlatformTime::Seconds() >= Pipelines->Deadline))
+            FinishPromotion(false);
+        else if (!InFlight->Item.Owner.IsValid())
+        {
+            InFlight->Runtime->Cancel.Cancel();
+            PendingTriangles -= InFlight->Stats.Triangles;
+            InFlight.Reset();
+        }
+        else
+        {
+            PublishIfDue();
+            return;
+        }
+    }
+    if (!Writes.IsEmpty()) WriteOne();
+    for (int32 Index = Pending.Num() - 1; Index >= 0; --Index)
+    {
+        const auto& Item = Pending[Index];
+        const ASCVehicle* Owner = Item.Owner.Get();
+        if (!Owner || (Item.bAttached && Item.Components.IsEmpty()))
+        {
+            PendingTriangles -= Item.Fine.Description.Triangles().Num();
+            Pending.RemoveAtSwap(Index);
+        }
+        else if (Item.bAttached && Owner->GetWorld() == World)
+        {
+            BeginPromotion(Index);
+            break;
+        }
+    }
+#else
     // A single fine build bounds memory and leaves worker capacity for rendering and streaming.
     // Cache package saves can drain the engine's compiler queues, so keep them out of this interval.
     if (InFlight.IsSet())
@@ -415,11 +578,25 @@ void FSCGeometryStreaming::Tick(UWorld* World)
     }
     if (Candidate != INDEX_NONE) BeginPromotion(Candidate);
     else if (!Writes.IsEmpty() && FPlatformTime::Seconds() - LastCameraMotion > 0.25) WriteOne();
-    if (!DirtyCaches.IsEmpty() && (Writes.IsEmpty() || FPlatformTime::Seconds() - LastFlush > 2.0))
-    {
-        PublishWrites();
-        LastFlush = FPlatformTime::Seconds();
-    }
+#endif
+    PublishIfDue();
+}
+
+void FSCGeometryStreaming::PublishIfDue()
+{
+    if (!DirtyCaches.IsEmpty() && (!Publishing.IsValid() || Publishing.IsReady()) &&
+        CachePublishDue(!Pending.IsEmpty(), InFlight.IsSet(), !Writes.IsEmpty(), FPlatformTime::Seconds() - LastFlush))
+        StartPublish();
+}
+
+void FSCGeometryStreaming::StartPublish()
+{
+    LastFlush = FPlatformTime::Seconds();
+    Swap(DirtyCaches, PublishingCaches);
+    DirtyCaches.Reset(); // release the completed batch on the game thread
+    Publishing = Async(EAsyncExecution::ThreadPool, [this] {
+        for (const auto& Cache : PublishingCaches) Cache->Flush();
+    });
 }
 
 void FSCGeometryStreaming::FlushForCapture(UWorld* World)
@@ -442,8 +619,14 @@ void FSCGeometryStreaming::FinishWrites(UWorld* World)
 
 void FSCGeometryStreaming::PublishWrites()
 {
-    for (const auto& Cache : DirtyCaches) Cache->Flush();
-    DirtyCaches.Reset();
+    if (Publishing.IsValid()) Publishing.Wait();
+    if (!DirtyCaches.IsEmpty())
+    {
+        StartPublish();
+        Publishing.Wait();
+    }
+    Publishing = {};
+    PublishingCaches.Reset();
 }
 
 void FSCGeometryStreaming::DropWrites()
@@ -461,6 +644,21 @@ void FSCGeometryStreaming::LogStatus(UWorld* World) const
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+
+#if SC_WITH_MESH_BUILDER
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGeometryCachePublishTest, "SCBridge.RuntimeMesh.CachePublishSchedule",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCGeometryCachePublishTest::RunTest(const FString&)
+{
+    TestFalse(TEXT("an empty write queue alone does not publish"), CachePublishDue(true, false, false, 1));
+    TestFalse(TEXT("an in-flight build keeps the batch open"), CachePublishDue(false, true, false, 1));
+    TestFalse(TEXT("queued writes keep the batch open"), CachePublishDue(false, false, true, 1));
+    TestTrue(TEXT("publish when drained"), CachePublishDue(false, false, false, 1));
+    TestTrue(TEXT("publish periodically during builds"), CachePublishDue(true, true, false, 10));
+    return !HasAnyErrors();
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGeometryPriorityTest, "SCBridge.Import.GeometryStreaming.Priority",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

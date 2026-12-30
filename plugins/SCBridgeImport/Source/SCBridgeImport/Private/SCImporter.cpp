@@ -3,6 +3,7 @@
 #include "SCEnvironment.h"
 #include "SCImportJob.h"
 #include "SCVehicle.h"
+#include "SCViewerSubsystem.h"
 #include "SCLights.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -28,12 +29,14 @@ int32 StaticMeshCount()
     return Count;
 }
 } // namespace
-bool FSCImporter::Import(FSCPackageSource& Source, FSCImportOptions Options, FSCImportResult& Result)
+bool FSCImporter::Import(FSCPackageSource& Source, FSCImportOptions Options, FSCImportResult& Result,
+    TSharedPtr<FSCImportedAssets>* Retained)
 {
     // Synchronous wrapper over the incremental job: same steps, workers awaited in place.
     FSCImportJob Job(Source, MoveTemp(Options));
     Job.Tick(true);
     Result = MoveTemp(Job.GetResult());
+    if (Retained) *Retained = Job.GetRetainedAssets();
     return Job.GetStage() == ESCImportStage::Succeeded;
 }
 void FSCImporter::Publish(UWorld* World, ASCVehicle* Vehicle, bool bReplacePrevious)
@@ -52,15 +55,19 @@ ASCVehicle* USCImportLibrary::ImportFolder(UObject* WorldContext, const FString&
     FSCFolderPackageSource Source(Folder);
     return ImportVehicleFrom(GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull), Source, bBuildCollision, ScenePath);
 }
-ASCVehicle* USCImportLibrary::ImportVehicleFrom(UWorld* World, FSCPackageSource& Source, bool bBuildCollision, const FString& ScenePath)
+ASCVehicle* USCImportLibrary::ImportVehicleFrom(UWorld* World, FSCPackageSource& Source, bool bBuildCollision,
+    const FString& ScenePath, TSharedPtr<FSCImportedAssets>* Retained)
 {
     FSCImportOptions Options;
     Options.World = World;
     Options.ScenePath = ScenePath;
     Options.bBuildCollision = bBuildCollision;
     Options.bImportMaterials = !FParse::Param(FCommandLine::Get(), TEXT("SCNoMaterials")); // timing baseline
+    Options.bRetainAssets = Retained != nullptr;
+    if (Retained)
+        if (auto* Viewer = USCViewerSubsystem::Get(World)) Viewer->ConfigureProcessedImport(Options, true);
     FSCImportResult Result;
-    if (!FSCImporter::Import(Source, Options, Result)) UE_LOG(LogSCImport, Error, TEXT("IMPORT_FAILED %s"), *Result.Error);
+    if (!FSCImporter::Import(Source, Options, Result, Retained)) UE_LOG(LogSCImport, Error, TEXT("IMPORT_FAILED %s"), *Result.Error);
     if (ASCVehicle* Vehicle = Result.Vehicle.Get())
     {
         // Test/UI convenience: keep the complete model above the Viewer floor.

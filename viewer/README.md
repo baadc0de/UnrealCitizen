@@ -272,9 +272,14 @@ rendering test; WP-U3 must validate our soft-skinned import before enabling it b
 ## Packaged viewer (the public download)
 
 `viewer/scripts/package_viewer.ps1 -Release` makes a Windows Shipping build of the SCViewer game target. The viewer
-builds meshes at run time, without Nanite, mesh distance fields or Lumen cards (`SCMeshBuild`:
-`disabled:non_editor_host`); the editor host (`SCViewerEditor -game`) has all three. Once WP-U7 lands, the package can
-include the mesh builder for run-time Nanite.
+builds triangle meshes at run time (`SCMeshBuild`: `disabled:non_editor_host`). The editor host
+(`SCViewerEditor -game`) builds Nanite, mesh distance fields and Lumen cards.
+
+The Win64 Development game target displays the triangle meshes first, then replaces eligible static meshes with
+Nanite as the worker finishes them. The replacements keep the imported collision and full ray tracing fallback.
+The processed cache stores the resident Nanite data and fallback for later loads. A mesh keeps its triangle
+stand-in if the build fails or the root page budget is full. Distance fields and Lumen cards are editor features
+for these imports.
 
 SC Viewer runs on an independently maintained fork of Unreal Engine. It is not an official Epic Games release.
 
@@ -362,8 +367,7 @@ retaining all nondegenerate triangles for collision. Empty assets retain helpers
 and log `disabled:empty_geometry`. Tiny planar surfaces can have a built card
 representation with zero selected cards; the hull must have actual cards.
 All editor-only dependencies are behind the editor target/`WITH_EDITOR` guards.
-The non-editor build path, without Nanite, distance fields and Lumen cards, is
-the packaged viewer's (above).
+The Development game target and the Shipping download use the paths described above.
 
 Cache boundaries for WP-C1:
 
