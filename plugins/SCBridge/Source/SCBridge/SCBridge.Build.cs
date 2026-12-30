@@ -16,7 +16,7 @@ public class SCBridge : ModuleRules
         RuntimeDependencies.Add("$(PluginDir)/Resources/Routes/player-demo.txt");
         PrivateDependencyModuleNames.AddRange(new[] { "Json", "StaticMeshDescription", "RenderCore", "RHI", "PhysicsCore", "Chaos", "ChaosCore", "GeometryCore", "ImageWrapper", "Projects", "Slate", "SlateCore", "InputCore", "ApplicationCore", "Niagara", "NiagaraShader", "XmlParser", "AudioMixer", "AudioExtensions", "SignalProcessing", "Synthesis", "AssetRegistry", "Renderer" });
         if (Target.bBuildEditor)
-            PrivateDependencyModuleNames.AddRange(new[] { "TargetPlatform", "NaniteBuilder", "MeshBuilder", "MeshUtilities" });
+            PrivateDependencyModuleNames.AddRange(new[] { "TargetPlatform", "NaniteBuilder", "MeshBuilder", "MeshUtilities", "DerivedDataCache", "MeshBuild" });
         // Native p4k picker (WP-V1 startup screen): DesktopPlatform is a Developer module, absent from Shipping.
         bool bDesktopPlatform = Target.bBuildDeveloperTools;
         if (bDesktopPlatform) PrivateDependencyModuleNames.Add("DesktopPlatform");

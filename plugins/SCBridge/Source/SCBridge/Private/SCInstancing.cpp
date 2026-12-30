@@ -32,6 +32,7 @@ bool SameSetup(const UStaticMeshComponent* A, const UStaticMeshComponent* B)
     return A->IsVisible() == B->IsVisible() && A->bHiddenInGame == B->bHiddenInGame && A->CastShadow == B->CastShadow &&
            A->bAffectDistanceFieldLighting == B->bAffectDistanceFieldLighting &&
            A->bAffectDynamicIndirectLighting == B->bAffectDynamicIndirectLighting && A->bVisibleInRayTracing == B->bVisibleInRayTracing &&
+           A->bEvaluateWorldPositionOffset == B->bEvaluateWorldPositionOffset &&
            A->LightingChannels.bChannel0 == B->LightingChannels.bChannel0 && A->LightingChannels.bChannel1 == B->LightingChannels.bChannel1 &&
            A->LightingChannels.bChannel2 == B->LightingChannels.bChannel2 && A->GetCollisionEnabled() == B->GetCollisionEnabled() &&
            A->GetCollisionProfileName() == B->GetCollisionProfileName() &&
@@ -109,6 +110,7 @@ FSCInstancingStats FSCInstancing::Consolidate(ASCVehicle* Vehicle, TConstArrayVi
             ISM->bAffectDistanceFieldLighting = First->bAffectDistanceFieldLighting;
             ISM->bAffectDynamicIndirectLighting = First->bAffectDynamicIndirectLighting;
             ISM->bVisibleInRayTracing = First->bVisibleInRayTracing;
+            ISM->SetEvaluateWorldPositionOffset(First->bEvaluateWorldPositionOffset);
             ISM->LightingChannels = First->LightingChannels;
             ISM->ComponentTags = First->ComponentTags;
             ISM->SetCollisionProfileName(First->GetCollisionProfileName());

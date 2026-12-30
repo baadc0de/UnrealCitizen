@@ -15,6 +15,7 @@
 #include "SCPrepareDeep.h"
 #include "SCPrepareTerrain.h"
 #include "SCPrepareValley.h"
+#include "HAL/IConsoleManager.h"
 #include "SCRigComponent.h"
 #include "SCVehicle.h"
 #include "SCViewOptions.h"
@@ -1031,6 +1032,22 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     FUCScenario Scenario;
     FString Error;
     if (!FUCScenario::Load(Id, Scenario, Error)) return Failed(Id, Error);
+    FString LeafSetting;
+    const bool bLeafError = FParse::Value(*Params, TEXT("LeafErrorTexels="), LeafSetting);
+    const bool bUncut = FParse::Param(*Params, TEXT("UncutLeaves"));
+    if (bLeafError || bUncut)
+    {
+        float Texels = 0;
+        if (!Scenario.Valley || (bLeafError && (bUncut || !LeafSetting.IsNumeric() ||
+            !LexTryParseString(Texels, *LeafSetting) || !FMath::IsFinite(Texels) || Texels < 0 || Texels > 64)))
+            return Failed(Id, TEXT("Choose -LeafErrorTexels=0..64 or -UncutLeaves for a valley."));
+        const auto& Vars = IConsoleManager::Get();
+        auto* Cut = Vars.FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
+        auto* ErrorVar = Vars.FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
+        if (!Cut || !ErrorVar) return Failed(Id, TEXT("The leaf cutter console variables were not registered."));
+        Cut->SetWithCurrentPriority(bUncut ? 0 : 1);
+        if (bLeafError) ErrorVar->SetWithCurrentPriority(Texels);
+    }
     FPrepare Prepare;
     // The archive's headless viewer goes before the process exits, also after a failure (its world's subsystems).
     ON_SCOPE_EXIT

@@ -8,6 +8,7 @@
 #include "StaticMeshEngineData.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
+#include "RenderUtils.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Rendering/NaniteResources.h"
 #include "UObject/StrongObjectPtrTemplates.h"
@@ -34,6 +35,9 @@ FSCDerivedMesh FSCMeshes::Select(const FSCDerivedMesh& Data, const TArray<FTrian
     Result.ContentHash = Data.ContentHash;
     Result.bHasTangents = Data.bHasTangents;
     Result.bEnableNanite = Data.bEnableNanite;
+    Result.bPlant = Data.bPlant;
+    Result.bVoxelizePlant = Data.bVoxelizePlant;
+    Result.CutLeafSlots = Data.CutLeafSlots;
     Result.SocketNode = Data.SocketNode;
     FMeshDescription& Selected = Result.Description;
     FStaticMeshAttributes Dst(Selected);
@@ -211,6 +215,17 @@ UStaticMesh* ConfigureMesh(const FSCDerivedMesh& Data, UObject* Outer, FName Nam
     Mesh->GetNaniteSettings().FallbackTarget = ENaniteFallbackTarget::PercentTriangles;
     Mesh->GetNaniteSettings().FallbackPercentTriangles = 1.0f;
     Mesh->GetNaniteSettings().FallbackRelativeError = 0.0f;
+    if (Data.bPlant && Data.bEnableNanite)
+    {
+        auto& Nanite = Mesh->GetNaniteSettings();
+        Nanite.ShapePreservation = Data.bVoxelizePlant && NaniteVoxelsSupported()
+            ? ENaniteShapePreservation::Voxelize : ENaniteShapePreservation::PreserveArea;
+        Nanite.NumRays = 64;
+        Nanite.bVoxelNDF = true;
+        Nanite.bVoxelOpacity = false;
+        Nanite.FallbackTarget = ENaniteFallbackTarget::RelativeError;
+        Nanite.FallbackRelativeError = 1.0f;
+    }
     Stats.bNaniteEnabled = Data.bEnableNanite;
     Stats.NaniteReason = Data.bEnableNanite ? TEXT("accepted") : TEXT("skipped:translucent");
     auto& Source = Mesh->GetPartial<FStaticMeshEditorData>();

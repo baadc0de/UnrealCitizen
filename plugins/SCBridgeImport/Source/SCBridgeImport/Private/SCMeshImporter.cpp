@@ -2,11 +2,185 @@
 #include "SCMeshImporter.h"
 #include "SCPackageReader.h"
 #include "SCGlbReader.h"
+#include "SCImportMaterials.h"
+#include "SCLeafOutline.h"
+#include "HAL/IConsoleManager.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 #include "Util/ColorConstants.h"
 
-bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error)
+namespace
+{
+TAutoConsoleVariable<int32> CVarCutLeaves(
+    TEXT("sc.Import.CutLeaves"), 1, TEXT("Cut leaf cards to their alpha-tested silhouette when importing plants."));
+TAutoConsoleVariable<float> CVarLeafError(
+    TEXT("sc.Import.LeafErrorTexels"), SCLeafOutline::ErrorTexels, TEXT("Leaf outline simplification error in texels of the reference mip."));
+
+struct FPlantLayout
+{
+    bool bPlant = false;
+    bool bPacked = false;
+};
+
+FPlantLayout PlantLayout(const FObject& Extras, FString Family)
+{
+    bool bOrganicWind = false, bWind = false;
+    double PackedVertexData = 0;
+    const FObject* Semantic;
+    if (Extras->TryGetObjectField(TEXT("semantic"), Semantic))
+    {
+        FString SemanticFamily;
+        if ((*Semantic)->TryGetStringField(TEXT("shader_family"), SemanticFamily) && !SemanticFamily.IsEmpty())
+            Family = MoveTemp(SemanticFamily);
+        const FObject* GenMask;
+        if ((*Semantic)->TryGetObjectField(TEXT("decoded_string_gen_mask"), GenMask))
+        {
+            for (const auto& Token : Array(*GenMask, TEXT("tokens")))
+            {
+                const FString Name = Token->AsString();
+                bOrganicWind |= Name.Equals(TEXT("ORGANIC_WIND_BENDING"), ESearchCase::IgnoreCase);
+                bWind |= Name.Equals(TEXT("WIND_BENDING_VEGETATION"), ESearchCase::IgnoreCase) ||
+                         Name.Equals(TEXT("WIND_BENDING_MAIN"), ESearchCase::IgnoreCase);
+            }
+        }
+        const FObject* Params;
+        if ((*Semantic)->TryGetObjectField(TEXT("public_params"), Params))
+            (*Params)->TryGetNumberField(TEXT("PackedVertexData"), PackedVertexData);
+    }
+    const bool bVegetation = Family.Equals(TEXT("Vegetation"), ESearchCase::IgnoreCase);
+    const bool bOrganic = Family.Equals(TEXT("Organic"), ESearchCase::IgnoreCase);
+    return {bVegetation || bOrganicWind || bWind, (bOrganic && bOrganicWind) || (bVegetation && PackedVertexData == 1)};
+}
+
+void UnpackPlantVertex(FVector4f& Color, FVector2f& Wind, FVector2f& FlutterAO, bool bPacked)
+{
+    if (bPacked)
+    {
+        const FColor Bytes = FLinearColor(Color.X, Color.Y, Color.Z, Color.W).QuantizeRound();
+        Wind = FVector2f((Bytes.R >> 1) / 127.0f, ((Bytes.G & 0xE0) + (Bytes.A & 0x1F)) / 224.0f);
+        FlutterAO = FVector2f((Bytes.B >> 6) / 3.0f, (Bytes.A >> 5) / 7.0f);
+        Color = FVector4f(((Bytes.B >> 2) & 15) / 15.0f, ((Bytes.G >> 1) & 15) / 15.0f, (Bytes.B >> 1) & 1, 1);
+    }
+    else
+    {
+        Wind = FVector2f(Color.X, Color.Y);
+        FlutterAO = FVector2f(Color.Z, Color.W);
+        Color = FVector4f(1, 1, 1, 1);
+    }
+}
+
+struct FLeafMask
+{
+    uint8 Limit = 0;
+    FString Path;
+    bool operator==(const FLeafMask&) const = default;
+};
+
+FLeafMask ReadLeafMask(const FSCSubmaterial& Material)
+{
+    FObject Json;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Material.Json), Json) || !Json) return {};
+    double Limit = 0;
+    const FObject* Alpha;
+    if (Json->TryGetObjectField(TEXT("alpha_config"), Alpha))
+        (*Alpha)->TryGetNumberField(TEXT("alpha_test"), Limit);
+    else
+        for (const auto& Value : Array(Json, TEXT("authored_attributes")))
+        {
+            const FObject Attribute = Value->AsObject();
+            FString Name, Parameter;
+            if (Attribute && Attribute->TryGetStringField(TEXT("name"), Name) && Name == TEXT("AlphaTest") &&
+                Attribute->TryGetStringField(TEXT("value"), Parameter))
+                Limit = FCString::Atod(*Parameter);
+        }
+    if (!FMath::IsFinite(Limit) || Limit <= 0.0) return {};
+    FLeafMask Mask{uint8(FMath::Clamp(FMath::RoundToInt(FMath::Min(1.0, Limit) * 255), 1, 255)), FString()};
+    const FString Slot = Material.ShaderFamily.Equals(TEXT("Vegetation"), ESearchCase::IgnoreCase) ? TEXT("TexSlot3") : TEXT("TexSlot1");
+    for (const auto& Value : Array(Json, TEXT("texture_slots")))
+    {
+        const FObject Texture = Value->AsObject();
+        FString Name;
+        if (Texture && Texture->TryGetStringField(TEXT("slot"), Name) && Name == Slot)
+        {
+            Texture->TryGetStringField(TEXT("export_path"), Mask.Path);
+            break;
+        }
+    }
+    return Mask;
+}
+
+void CutLeaves(const FSCPackageSource& Source, TConstArrayView<const FSCMaterialSet*> Sidecars,
+    const TSet<int32>& MaskedSlots, FSCDerivedMesh& Out, SCLeafOutline::FCache* LeafCache)
+{
+    struct FDecodedMask { FSCCoverage Fine, Coarse; FString Hash, Error; bool bReady = false; };
+    TMap<FString, FDecodedMask> Decoded;
+    const float Error = FMath::Clamp(CVarLeafError.GetValueOnAnyThread(), 0.0f, SCLeafOutline::MaxErrorTexels);
+    FString Key;
+    int32 Masked = 0;
+    for (const FPolygonGroupID Group : Out.Description.PolygonGroups().GetElementIDs())
+    {
+        if (Out.Description.GetPolygonGroupTriangles(Group).IsEmpty()) continue;
+        const int32 Slot = Group.GetValue();
+        bool bMasked = MaskedSlots.Contains(Slot);
+        bool bUnresolved = Sidecars.IsEmpty(), bConflict = false;
+        TOptional<FLeafMask> Mask;
+        for (const FSCMaterialSet* Set : Sidecars)
+        {
+            const FSCSubmaterial* Sub = FSCImportMaterials::Resolve(Set, Out.MaterialSourceNames, Slot);
+            if (!Sub) { bUnresolved = true; continue; }
+            FLeafMask Candidate = ReadLeafMask(*Sub);
+            bMasked |= Candidate.Limit > 0;
+            bConflict |= Mask.IsSet() && Mask.GetValue() != Candidate;
+            Mask = MoveTemp(Candidate);
+        }
+        if (!bMasked) continue;
+        ++Masked;
+        FString Problem;
+        if (bUnresolved || !Mask.IsSet() || Mask->Limit == 0 || Mask->Path.IsEmpty() || bConflict)
+            Problem = bConflict ? TEXT("material variants disagree on coverage") : TEXT("missing exported coverage");
+        else if (Out.bHasSkins)
+            Problem = TEXT("skinned mesh");
+        else
+        {
+            FDecodedMask* Image = Decoded.Find(Mask->Path);
+            if (!Image)
+            {
+                Image = &Decoded.Add(Mask->Path);
+                Image->bReady = SCLeafOutline::ReadCoverage(Source, Mask->Path, Image->Fine, Image->Coarse, Image->Hash, Image->Error);
+            }
+            Key += FString::Printf(TEXT("|slot=%d:%d:%s"), Slot, Mask->Limit, *Image->Hash);
+            if (!Image->bReady) Problem = Image->Error;
+            else if (SCLeafOutline::Cut(Out.Description, Slot, Image->Fine, Mask->Limit, Error,
+                         &Image->Coarse, Out.TriangleNodes, LeafCache, Image->Hash) == INDEX_NONE)
+                Problem = TEXT("could not trace and triangulate the UV domain");
+            else
+            {
+                Out.CutLeafSlots.Add(Slot);
+                continue;
+            }
+        }
+        Out.Warnings.Add(FString::Printf(TEXT("Leaf slot %d keeps its alpha test (%s)"), Slot, *Problem));
+        Key += FString::Printf(TEXT("|uncut=%d"), Slot);
+    }
+    Out.bVoxelizePlant = Masked > 0 && Out.CutLeafSlots.Num() == Masked;
+    if (Masked > 0)
+    {
+        Key = Out.ContentHash + FString::Printf(TEXT("|leaf=%d:%.9g|voxel=%d"), SCLeafOutline::Version, Error, Out.bVoxelizePlant) + Key;
+        FTCHARToUTF8 Utf8(*Key);
+        TArray<uint8> HashBytes;
+        HashBytes.Append(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
+        Out.ContentHash = FSCPackageReader::Hash(HashBytes);
+    }
+}
+}
+
+int32 FSCMeshImporter::LeafOutlineVersion()
+{
+    return SCLeafOutline::Version;
+}
+
+bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error,
+    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache)
 {
     Out = FSCDerivedMesh();
     TArray<uint8> Bytes;
@@ -19,8 +193,11 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         return false;
     }
     Out.bHasSkins = !Array(G.Json, TEXT("skins")).IsEmpty();
+    TArray<FPlantLayout> PlantLayouts;
+    TSet<int32> MaskedSlots;
     for (const auto& M : Array(G.Json, TEXT("materials")))
     {
+        FPlantLayout& Layout = PlantLayouts.AddDefaulted_GetRef();
         FString Name, SourceName, Family, Alpha;
         const auto O = M->AsObject();
         if (O)
@@ -32,9 +209,11 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
             {
                 (*Extras)->TryGetStringField(TEXT("source_name"), SourceName);
                 (*Extras)->TryGetStringField(TEXT("shader"), Family);
+                Layout = PlantLayout(*Extras, Family);
             }
         }
         if (Alpha.Equals(TEXT("BLEND"), ESearchCase::IgnoreCase)) Out.BlendedSlots.Add(Out.MaterialNames.Num());
+        if (Alpha.Equals(TEXT("MASK"), ESearchCase::IgnoreCase)) MaskedSlots.Add(Out.MaterialNames.Num());
         Out.MaterialNames.Add(Name);
         Out.MaterialSourceNames.Add(SourceName);
         Out.MaterialFamilies.Add(Family);
@@ -323,6 +502,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
                         DefaultSlot = Out.MaterialNames.Add(TEXT("Default"));
                         Out.MaterialSourceNames.Add(TEXT(""));
                         Out.MaterialFamilies.Add(TEXT(""));
+                        PlantLayouts.AddDefaulted();
                         auto Group = Out.Description.CreatePolygonGroup();
                         Groups.Add(Group);
                         A.GetPolygonGroupMaterialSlotNames()[Group] = FName(*FString::Printf(TEXT("Slot_%d"), DefaultSlot));
@@ -418,12 +598,11 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
                         Signs[VI] = T.Data ? float(FMath::Sign(World.Determinant()) * T.Get(J, 3)) : 1;
                         Colors[VI] = C.Data ? FVector4f(C.Get(J, 0), C.Get(J, 1), C.Get(J, 2), C.Components == 4 ? C.Get(J, 3) : 1)
                                             : FVector4f(1, 1, 1, 1);
-                        // Match Interchange: counter the static-mesh builder's linear-to-sRGB vertex-colour packing.
-                        UE::Geometry::LinearColors::SRGBToLinear(Colors[VI]);
                         UVs.Set(VI, 0, U0.Data ? FVector2f(U0.Get(J, 0), U0.Get(J, 1)) : FVector2f::ZeroVector);
                         UVs.Set(VI, 1, U1.Data ? FVector2f(U1.Get(J, 0), U1.Get(J, 1)) : FVector2f::ZeroVector);
                     }
                     Out.TriangleNodes.Add(Out.Description.CreateTriangle(Groups[Material], Corners), RigIndex);
+                    Out.bPlant |= PlantLayouts[Material].bPlant;
                 }
             }
         }
@@ -451,6 +630,27 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
     }
     for (const auto& Root : Roots)
         if (!Visit(int32(Root->AsNumber()), FMatrix::Identity, INDEX_NONE)) return false;
+    if (Out.bPlant)
+    {
+        UVs.SetNumChannels(4);
+        for (const FPolygonGroupID Group : Groups)
+        {
+            const bool bPacked = PlantLayouts[Group.GetValue()].bPacked;
+            for (const FTriangleID Triangle : Out.Description.GetPolygonGroupTriangles(Group))
+            {
+                for (const FVertexInstanceID Corner : Out.Description.GetTriangleVertexInstances(Triangle))
+                {
+                    FVector2f Wind, FlutterAO;
+                    UnpackPlantVertex(Colors[Corner], Wind, FlutterAO, bPacked);
+                    UVs.Set(Corner, 2, Wind);
+                    UVs.Set(Corner, 3, FlutterAO);
+                }
+            }
+        }
+    }
+    // Match Interchange: counter the static-mesh builder's linear-to-sRGB vertex-colour packing.
+    for (const FVertexInstanceID Corner : Out.Description.VertexInstances().GetElementIDs())
+        UE::Geometry::LinearColors::SRGBToLinear(Colors[Corner]);
     for (const auto& Check : BindChecks)
     {
         const int32* Joint = Out.GltfToRig.Find(Check.Joint);
@@ -486,6 +686,8 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         }
         Out.bHasTangents = true;
     }
+    if (Out.bPlant && CVarCutLeaves.GetValueOnAnyThread() != 0)
+        CutLeaves(Source, Sidecars, MaskedSlots, Out, LeafCache);
     Out.bHasGeometry = Out.Description.Triangles().Num() > 0;
     // Hierarchy-only assets are valid attachments; retain their helper nodes.
     return true;

@@ -6,6 +6,7 @@
 //                                       their floats, saved meshes and materials everywhere, and what a trace and a body hit
 #if WITH_DEV_AUTOMATION_TESTS
 #include "SCFootSurface.h"
+#include "SCMeshImporter.h"
 #include "SCPrepareDeep.h"
 #include "SCPrepareValley.h"
 #include "SCVehicle.h"
@@ -24,6 +25,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -129,7 +131,7 @@ bool FSCPrepareValleyFilesTest::RunTest(const FString&)
     TestTrue(TEXT("the key is the definition's"), FFileHelper::LoadFileToString(KeyText, *(Folder / TEXT("key.json"))) && KeyText == Key.KeyJson());
     FUCPrepared::SimPackDigest(Fixtures() / TEXT("valley_min/env.ucpack"), PackDigest, Error);
     SCPrepareDeep::FileDigest(Good, WriterDigest, Error);
-    TestTrue(TEXT("what the level is stamped with"), Written.Stamp == FStamp{SCPrepareDeep::TextDigest(Key.KeyJson()), KitDigest, PackDigest, WriterDigest});
+    TestTrue(TEXT("what the level is stamped with"), Written.Stamp == FStamp{SCPrepareDeep::TextDigest(Key.KeyJson()), KitDigest, PackDigest, WriterDigest, LeafSettings()});
     FFiles Other;
     const FString Lying = Writer(TEXT("lying.cmd"), KitDigest.Reverse(), TEXT("b1"));
     TestFalse(TEXT("a kit that is not the printed one"), Write(Id, Key, Lying, Archive, TEXT("b1"), Pack(Lying), Other, Error));
@@ -141,7 +143,7 @@ bool FSCPrepareValleyFilesTest::RunTest(const FString&)
     FValley Valley;
     const auto Slope = [](int32 X, int32 Y) { return (X - 64) * 100 + (Y - 64) * 40; };
     if (!CopyFiles(Copy, Slope, Written) || !TestTrue(TEXT("the files read: ") + Error, Read(Written, Valley, Error))) return false;
-    TestTrue(TEXT("their sizes"), Valley.Meshes.Num() == 3 && Valley.Ground.Num() == 3 && Valley.Tiles.Num() == 16 && Valley.Contact.Num() == 16 && Valley.Instances.Num() == 9);
+    TestTrue(TEXT("their sizes"), Valley.Meshes.Num() == 3 && Valley.Surfaces.Num() == 3 && Valley.Tiles.Num() == 16 && Valley.Contact.Num() == 16 && Valley.Instances.Num() == 9);
     TestTrue(TEXT("the plants and the rock"), Valley.Meshes[0].bPlant && !Valley.Meshes[1].bPlant && Valley.Meshes[2].bPlant);
     // A tile of the core at the ring: its own posts, then the ring's (flat, 0) between its posts, on the ring's triangles.
     const FTile* Corner = Valley.Tiles.FindByPredicate([](const FTile& T) { return T.Name() == TEXT("core_1_0"); });
@@ -183,12 +185,37 @@ bool FSCPrepareValleyFilesTest::RunTest(const FString&)
     Record.Environments.AddDefaulted();
     Record.Environments[0].Level = Level;
     Record.Environments[0].PackDigest = PackDigest;
-    const FStamp Stamp{SCPrepareDeep::TextDigest(Key.KeyJson()), KitDigest, PackDigest, WriterDigest};
+    const FStamp Stamp{SCPrepareDeep::TextDigest(Key.KeyJson()), KitDigest, PackDigest, WriterDigest, LeafSettings()};
     TestTrue(TEXT("no stamp"), Problem(Record, Scenario, Good).Contains(TEXT("has no valley stamp")));
     Files.MakeDirectory(*FPaths::GetPath(StampFile), true);
     FFileHelper::SaveStringToFile(TEXT("80\nb1\nsave\n") + StampLines(Stamp) + TEXT("\n"), *StampFile);
     FStamp Saved;
     TestTrue(TEXT("the stamp reads back"), ReadStamp(Level, Saved) && Saved == Stamp);
+    {
+        const auto& Vars = IConsoleManager::Get();
+        auto* Cut = Vars.FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
+        auto* Texels = Vars.FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
+        if (!TestNotNull(TEXT("leaf switch"), Cut) || !TestNotNull(TEXT("leaf error"), Texels)) return false;
+        const FName Tag(TEXT("UnrealCitizen.Prepare.ValleyFiles"));
+        const IConsoleVariable::FSetContext Override(EConsoleVariableFlags(ECVF_SetByConsole | ECVF_Set_ReplaceExistingTag), Tag);
+        ON_SCOPE_EXIT { Cut->Unset(ECVF_SetByConsole, Tag); Texels->Unset(ECVF_SetByConsole, Tag); };
+        Cut->Set(1, Override);
+        Texels->Set(6.f, Override);
+        FStamp CutStamp = Saved;
+        CutStamp.Leaves = LeafSettings();
+        const int32 Version = FSCMeshImporter::LeafOutlineVersion();
+        TestEqual(TEXT("the default stamp uses the importer cutter version"), CutStamp.Leaves, LeafSettings({Version}));
+        FStamp Changed = CutStamp;
+        Changed.Leaves = LeafSettings({Version + 1});
+        TestTrue(TEXT("another cutter version invalidates the stamp"), Changed != CutStamp);
+        Texels->Set(12.f, Override);
+        Changed.Leaves = LeafSettings();
+        TestTrue(TEXT("another error invalidates the stamp"), Changed != CutStamp);
+        Texels->Set(6.f, Override);
+        Cut->Set(0, Override);
+        Changed.Leaves = LeafSettings();
+        TestTrue(TEXT("turning off leaf cutting invalidates the stamp"), Changed != CutStamp);
+    }
     TestEqual(TEXT("the level is the definition's"), Problem(Record, Scenario, Good), FString());
     TestTrue(TEXT("a rebuilt writer"), Problem(Record, Scenario, Lying).Contains(TEXT("generator changed")));
     Scenario.Valley->Seed = 8;
@@ -296,9 +323,14 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         {
             ++Ground;
             TestTrue(C->GetName() + TEXT(" is ground for Lumen"), C->bLumenHeightfield && Mesh->IsNaniteEnabled());
-            UTexture* Color = nullptr;
-            C->GetMaterial(0)->GetTextureParameterValue(FMaterialParameterInfo(TEXT("DiffuseMap")), Color);
-            TestTrue(C->GetName() + TEXT(" has the first layer's colour"), IsSaved(Color));
+            for (const TCHAR* Name : {TEXT("Color1"), TEXT("Color2"), TEXT("Color3"), TEXT("Height3")})
+            {
+                UTexture* Picture = nullptr;
+                C->GetMaterial(0)->GetTextureParameterValue(FMaterialParameterInfo(Name), Picture);
+                TestTrue(FString::Printf(TEXT("%s has its picture %s"), *C->GetName(), Name), IsSaved(Picture));
+            }
+            float Tile = 0;
+            TestTrue(C->GetName() + TEXT(" has the first layer's tile"), C->GetMaterial(0)->GetScalarParameterValue(FMaterialParameterInfo(TEXT("TileM1")), Tile) && Tile == 2.f);
         }
     }
     TestTrue(FString::Printf(TEXT("ground %d, contact %d, instances %d, plants %d, covers %d"), Ground, Contact, Instances, Plants, Covers),
