@@ -124,13 +124,14 @@ FString SCProcessedMeshCache::RenderFormat()
     // moves. Nanite's is separate from the mesh's, and the cooked resources carry no version of their own.
     const auto& MeshVersion = FDevSystemGuids::GetSystemGuid(FDevSystemGuids::Get().STATICMESH_DERIVEDDATA_VER);
     const auto& NaniteVersion = FDevSystemGuids::GetSystemGuid(FDevSystemGuids::Get().NANITE_DERIVEDDATA_VER);
-    FString Format = FString::Printf(TEXT("mesh:%d|derive:%u|%s|%s|ddc=%s,%s|rhi=%d,%d|render=%d|nanite=%s|df=%s,%s,%s|rt=%s"),
+    FString Format = FString::Printf(TEXT("mesh:%d|derive:%u|%s|%s|ddc=%s,%s|rhi=%d,%d|render=%d|nanite=%s|df=%s,%s,%s|rt=%s|foliage=%s,%s,%s|cut=%s"),
         RecordVersion, FSCMeshImporter::DerivedFormatVersion, *FEngineVersion::Current().ToString(),
         ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName()), *MeshVersion.ToString(), *NaniteVersion.ToString(), int32(RHIGetInterfaceType()),
         int32(GMaxRHIShaderPlatform), FApp::CanEverRender(),
         *Setting(TEXT("r.Nanite")), *Setting(TEXT("r.GenerateMeshDistanceFields")),
         *Setting(TEXT("r.DistanceFields.DefaultVoxelDensity")), *Setting(TEXT("r.DistanceFields.MaxPerMeshResolution")),
-        *Setting(TEXT("r.RayTracing")));
+        *Setting(TEXT("r.RayTracing")), *Setting(TEXT("r.Nanite.Foliage")), *Setting(TEXT("r.Nanite.AllowVoxels")),
+        *Setting(TEXT("r.Nanite.AllowAssemblies")), *Setting(TEXT("sc.Import.CutLeaves")));
 #if SC_WITH_MESH_BUILDER
     Format += TEXT("|") + SCRuntimeMesh::CacheVersion();
 #endif

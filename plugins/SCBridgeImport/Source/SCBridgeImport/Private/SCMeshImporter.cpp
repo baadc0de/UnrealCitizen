@@ -2,9 +2,69 @@
 #include "SCMeshImporter.h"
 #include "SCPackageReader.h"
 #include "SCGlbReader.h"
+#include "HAL/IConsoleManager.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 #include "Util/ColorConstants.h"
+
+namespace
+{
+TAutoConsoleVariable<int32> CVarCutLeaves(
+    TEXT("sc.Import.CutLeaves"), 0, TEXT("Cut leaf cards to their alpha-tested silhouette when importing plants."));
+
+struct FPlantLayout
+{
+    bool bPlant = false;
+    bool bPacked = false;
+};
+
+FPlantLayout PlantLayout(const FObject& Extras, FString Family)
+{
+    bool bOrganicWind = false, bWind = false;
+    double PackedVertexData = 0;
+    const FObject* Semantic;
+    if (Extras->TryGetObjectField(TEXT("semantic"), Semantic))
+    {
+        FString SemanticFamily;
+        if ((*Semantic)->TryGetStringField(TEXT("shader_family"), SemanticFamily) && !SemanticFamily.IsEmpty())
+            Family = MoveTemp(SemanticFamily);
+        const FObject* GenMask;
+        if ((*Semantic)->TryGetObjectField(TEXT("decoded_string_gen_mask"), GenMask))
+        {
+            for (const auto& Token : Array(*GenMask, TEXT("tokens")))
+            {
+                const FString Name = Token->AsString();
+                bOrganicWind |= Name.Equals(TEXT("ORGANIC_WIND_BENDING"), ESearchCase::IgnoreCase);
+                bWind |= Name.Equals(TEXT("WIND_BENDING_VEGETATION"), ESearchCase::IgnoreCase) ||
+                         Name.Equals(TEXT("WIND_BENDING_MAIN"), ESearchCase::IgnoreCase);
+            }
+        }
+        const FObject* Params;
+        if ((*Semantic)->TryGetObjectField(TEXT("public_params"), Params))
+            (*Params)->TryGetNumberField(TEXT("PackedVertexData"), PackedVertexData);
+    }
+    const bool bVegetation = Family.Equals(TEXT("Vegetation"), ESearchCase::IgnoreCase);
+    const bool bOrganic = Family.Equals(TEXT("Organic"), ESearchCase::IgnoreCase);
+    return {bVegetation || bOrganicWind || bWind, (bOrganic && bOrganicWind) || (bVegetation && PackedVertexData == 1)};
+}
+
+void UnpackPlantVertex(FVector4f& Color, FVector2f& Wind, FVector2f& FlutterAO, bool bPacked)
+{
+    if (bPacked)
+    {
+        const FColor Bytes = FLinearColor(Color.X, Color.Y, Color.Z, Color.W).QuantizeRound();
+        Wind = FVector2f((Bytes.R >> 1) / 127.0f, ((Bytes.G & 0xE0) + (Bytes.A & 0x1F)) / 224.0f);
+        FlutterAO = FVector2f((Bytes.B >> 6) / 3.0f, (Bytes.A >> 5) / 7.0f);
+        Color = FVector4f(((Bytes.B >> 2) & 15) / 15.0f, ((Bytes.G >> 1) & 15) / 15.0f, (Bytes.B >> 1) & 1, 1);
+    }
+    else
+    {
+        Wind = FVector2f(Color.X, Color.Y);
+        FlutterAO = FVector2f(Color.Z, Color.W);
+        Color = FVector4f(1, 1, 1, 1);
+    }
+}
+}
 
 bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error)
 {
@@ -19,8 +79,10 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         return false;
     }
     Out.bHasSkins = !Array(G.Json, TEXT("skins")).IsEmpty();
+    TArray<FPlantLayout> PlantLayouts;
     for (const auto& M : Array(G.Json, TEXT("materials")))
     {
+        FPlantLayout& Layout = PlantLayouts.AddDefaulted_GetRef();
         FString Name, SourceName, Family, Alpha;
         const auto O = M->AsObject();
         if (O)
@@ -32,6 +94,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
             {
                 (*Extras)->TryGetStringField(TEXT("source_name"), SourceName);
                 (*Extras)->TryGetStringField(TEXT("shader"), Family);
+                Layout = PlantLayout(*Extras, Family);
             }
         }
         if (Alpha.Equals(TEXT("BLEND"), ESearchCase::IgnoreCase)) Out.BlendedSlots.Add(Out.MaterialNames.Num());
@@ -323,6 +386,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
                         DefaultSlot = Out.MaterialNames.Add(TEXT("Default"));
                         Out.MaterialSourceNames.Add(TEXT(""));
                         Out.MaterialFamilies.Add(TEXT(""));
+                        PlantLayouts.AddDefaulted();
                         auto Group = Out.Description.CreatePolygonGroup();
                         Groups.Add(Group);
                         A.GetPolygonGroupMaterialSlotNames()[Group] = FName(*FString::Printf(TEXT("Slot_%d"), DefaultSlot));
@@ -418,12 +482,11 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
                         Signs[VI] = T.Data ? float(FMath::Sign(World.Determinant()) * T.Get(J, 3)) : 1;
                         Colors[VI] = C.Data ? FVector4f(C.Get(J, 0), C.Get(J, 1), C.Get(J, 2), C.Components == 4 ? C.Get(J, 3) : 1)
                                             : FVector4f(1, 1, 1, 1);
-                        // Match Interchange: counter the static-mesh builder's linear-to-sRGB vertex-colour packing.
-                        UE::Geometry::LinearColors::SRGBToLinear(Colors[VI]);
                         UVs.Set(VI, 0, U0.Data ? FVector2f(U0.Get(J, 0), U0.Get(J, 1)) : FVector2f::ZeroVector);
                         UVs.Set(VI, 1, U1.Data ? FVector2f(U1.Get(J, 0), U1.Get(J, 1)) : FVector2f::ZeroVector);
                     }
                     Out.TriangleNodes.Add(Out.Description.CreateTriangle(Groups[Material], Corners), RigIndex);
+                    Out.bPlant |= PlantLayouts[Material].bPlant;
                 }
             }
         }
@@ -451,6 +514,27 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
     }
     for (const auto& Root : Roots)
         if (!Visit(int32(Root->AsNumber()), FMatrix::Identity, INDEX_NONE)) return false;
+    if (Out.bPlant)
+    {
+        UVs.SetNumChannels(4);
+        for (const FPolygonGroupID Group : Groups)
+        {
+            const bool bPacked = PlantLayouts[Group.GetValue()].bPacked;
+            for (const FTriangleID Triangle : Out.Description.GetPolygonGroupTriangles(Group))
+            {
+                for (const FVertexInstanceID Corner : Out.Description.GetTriangleVertexInstances(Triangle))
+                {
+                    FVector2f Wind, FlutterAO;
+                    UnpackPlantVertex(Colors[Corner], Wind, FlutterAO, bPacked);
+                    UVs.Set(Corner, 2, Wind);
+                    UVs.Set(Corner, 3, FlutterAO);
+                }
+            }
+        }
+    }
+    // Match Interchange: counter the static-mesh builder's linear-to-sRGB vertex-colour packing.
+    for (const FVertexInstanceID Corner : Out.Description.VertexInstances().GetElementIDs())
+        UE::Geometry::LinearColors::SRGBToLinear(Colors[Corner]);
     for (const auto& Check : BindChecks)
     {
         const int32* Joint = Out.GltfToRig.Find(Check.Joint);
