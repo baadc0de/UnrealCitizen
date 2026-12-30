@@ -89,13 +89,13 @@ public:
             return false;
         }
         Viewer->SetEnvironment(TEXT("none")); // the headless viewer restores no saved environment of its own
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE opening the archive (%s)"), *Viewer->GetArchiveLabel());
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE opening the archive (%ls)", *Viewer->GetArchiveLabel());
         if (!Viewer->WaitForArchive(ArchiveTimeoutSeconds))
         {
             if (Viewer->GetArchiveState() == ESCArchiveState::Opening)
             {
                 // The open cannot be cancelled and the viewer's teardown waits for it: leave the process at once.
-                UE_LOG(LogSCPrepare, Error, TEXT("SC_PREPARE_FAILED the archive did not open within %.0f s"), ArchiveTimeoutSeconds);
+                UE_LOGF(LogSCPrepare, Error, "SC_PREPARE_FAILED the archive did not open within %.0f s", ArchiveTimeoutSeconds);
                 GLog->Flush();
                 FPlatformMisc::RequestExitWithStatus(true, 1);
             }
@@ -106,12 +106,12 @@ public:
         if (const TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client = Viewer->GetClient())
         {
             const FSCCacheStats Stats = Client->CacheStats();
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE cache dir=%s cap_gb=%.0f need_gb=%d override_gb=%s pin_since=%lld cache_mb=%llu entries=%llu"),
+            UE_LOGF(LogSCPrepare, Display, "SC_PREPARE cache dir=%ls cap_gb=%.0f need_gb=%d override_gb=%ls pin_since=%lld cache_mb=%llu entries=%llu",
                    CacheRun.Dir.IsEmpty() ? TEXT("<disabled>") : *CacheRun.Dir, double(Stats.CapBytes) / 1073741824.0, CacheRun.NeedGb,
                    CacheRun.OverrideGb.IsEmpty() ? TEXT("none") : *CacheRun.OverrideGb, CacheRun.PinSinceUnix, Stats.Bytes / 1048576, Stats.Entries);
             if (Stats.bEnabled && CacheRun.NeedGb > 0 && Stats.CapBytes < uint64(CacheRun.NeedGb) * 1073741824ull)
-                UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE_WARN the cache cap is %.0f GiB (SCVIEWER_CACHE_CAP_GB=%s), below the %d GiB prep needs "
-                                                   "([UnrealCitizen.Prepare] CacheCapGb): this run keeps what it uses, a later one may find it evicted"),
+                UE_LOGF(LogSCPrepare, Display, "SC_PREPARE_WARN the cache cap is %.0f GiB (SCVIEWER_CACHE_CAP_GB=%ls), below the %d GiB prep needs "
+                                                   "([UnrealCitizen.Prepare] CacheCapGb): this run keeps what it uses, a later one may find it evicted",
                        double(Stats.CapBytes) / 1073741824.0, *CacheRun.OverrideGb, CacheRun.NeedGb);
         }
         return true;
@@ -123,7 +123,7 @@ public:
         const uint64 Evicted = Cache.EvictedBytes >= InOutEvicted ? Cache.EvictedBytes - InOutEvicted : 0;
         InOutEvicted = Cache.EvictedBytes;
         if (Evicted > 0 || Cache.OverCapBytes > 0)
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE_WARN export %s: cache evicted_mb=%llu over_cap_mb=%llu under a cap of %.0f GiB"), *What,
+            UE_LOGF(LogSCPrepare, Display, "SC_PREPARE_WARN export %ls: cache evicted_mb=%llu over_cap_mb=%llu under a cap of %.0f GiB", *What,
                    Evicted / 1048576, (Cache.OverCapBytes + 1048575) / 1048576, double(Cache.CapBytes) / 1073741824.0);
         return FString::Printf(TEXT("cache=%s evicted_mb=%llu%s"), Cache.bLastHit ? TEXT("hit") : TEXT("miss"), Evicted / 1048576,
                                Cache.Events.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" why=\"%s\""), *Cache.Events));
@@ -152,14 +152,14 @@ public:
                                          const TSharedRef<FSCExportProgress, ESPMode::ThreadSafe>& Progress, FString& Error)
     {
         while (!Task.Wait(FTimespan::FromSeconds(15)))
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE exporting %s: %s %.0f%%"), *What, *Progress->GetPhase(), Progress->GetFraction() * 100.f);
+            UE_LOGF(LogSCPrepare, Display, "SC_PREPARE exporting %ls: %ls %.0f%%", *What, *Progress->GetPhase(), Progress->GetFraction() * 100.f);
         FSCExportResult Result = MoveTemp(Task.GetResult());
         if (!Result.bOK)
         {
             Error = FString::Printf(TEXT("export %s: %s"), *What, *Result.Error.ToString());
             return nullptr;
         }
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE exported %s bytes=%lld seconds=%.1f cache_hit=%d %s"), *What, Result.Tar.Num(), Result.Seconds,
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE exported %ls bytes=%lld seconds=%.1f cache_hit=%d %ls", *What, Result.Tar.Num(), Result.Seconds,
                Result.Cache.bLastHit, *CacheOutcome(What, Result.Cache, EvictedSoFar));
         TSharedPtr<FSCTarPackageSource> Source = MakeShared<FSCTarPackageSource>(MoveTemp(Result.Tar));
         if (!Source->IsValid())
@@ -202,7 +202,7 @@ public:
             return nullptr;
         }
         IAssetRegistry::GetChecked().ScanModifiedAssetFiles(Removed);
-        if (bOlder) UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE removed the older %s and its materials (%d files)"), *Level, Removed.Num());
+        if (bOlder) UE_LOGF(LogSCPrepare, Display, "SC_PREPARE removed the older %ls and its materials (%d files)", *Level, Removed.Num());
         ULevelEditorSubsystem* Levels = GEditor ? GEditor->GetEditorSubsystem<ULevelEditorSubsystem>() : nullptr;
         if (!Levels || !Levels->NewLevel(Level, false))
         {
@@ -254,7 +254,7 @@ public:
             return false;
         }
         if (!WriteStamp(Level, Viewer->GetArchiveBuildId(), FString(), Error)) return false;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved level=%s audio_files=%d audio_media=%d audio_silent=%d format=%d"), *Level, AudioFiles,
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE saved level=%ls audio_files=%d audio_media=%d audio_silent=%d format=%d", *Level, AudioFiles,
                Actor->CookedAudioMedia.Num(), bSilent, FUCPrepared::StampFormat);
         return true;
     }
@@ -288,7 +288,7 @@ public:
     bool Kept(const FString& Level) const
     {
         if (bForce || !FUCPrepared::IsLevelBuiltFrom(Level, ArchiveBuild)) return false;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d from build %s)"), *Level, FUCPrepared::StampFormat, *ArchiveBuild);
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE kept %ls (prepared in format %d from build %ls)", *Level, FUCPrepared::StampFormat, *ArchiveBuild);
         return true;
     }
 
@@ -322,7 +322,7 @@ public:
             Error = FString::Printf(TEXT("scviewer %s: the writer printed %s, the file holds %s"), *Args, *Printed, *OutDigest);
             return false;
         }
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE pack %s bytes=%lld digest=%s seconds=%.1f peak_child_mb=%.0f peak_editor_mb=%.0f"), *Temp,
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE pack %ls bytes=%lld digest=%ls seconds=%.1f peak_child_mb=%.0f peak_editor_mb=%.0f", *Temp,
                IFileManager::Get().FileSize(*Temp), *OutDigest, Seconds, PeakMb, FPlatformMemory::GetStats().PeakUsedPhysical / 1048576.0);
         return true;
     }
@@ -381,7 +381,7 @@ public:
             Error = TEXT("cannot save the hangar index ") + FString(USCHangarIndex::AssetPath);
             return false;
         }
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE environment %s offset=%s capacity_recorded=%d"), *Container, *Offset.ToCompactString(), bMeasured);
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE environment %ls offset=%ls capacity_recorded=%d", *Container, *Offset.ToCompactString(), bMeasured);
         return Finish(Environment, Level, TEXT("/Game/SC/Hangars/") + Name, TEXT("/Game/SC/Hangars/Shared"), MoveTemp(Source), Scene, Error);
     }
 
@@ -437,7 +437,7 @@ public:
             return false;
         }
         if (!WriteStamp(Level, ArchiveBuild, SCPrepareTerrain::StampLines(Stamp), Error)) return false;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved terrain level=%s mesh=%s bundle=%s texels=%d format=%d"), *Level, *Stamp.Mesh, *Stamp.Bundle, Stamp.Texels,
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE saved terrain level=%ls mesh=%ls bundle=%ls texels=%d format=%d", *Level, *Stamp.Mesh, *Stamp.Bundle, Stamp.Texels,
                FUCPrepared::StampFormat);
         // Not held while the deep check loads the environment levels.
         GEditor->NewMap(/*bIsPartitionedWorld*/ false);
@@ -461,7 +461,7 @@ public:
         if (!World || !SCPrepareValley::Fill(*World, Out, E.Source, Root, TEXT("/Game/SC/Hangars/Shared"), ArchiveBuild, FloorZ, Error) ||
             !WriteStamp(E.Level, ArchiveBuild, SCPrepareValley::StampLines(Out.Stamp), Error))
             return false;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved valley level=%s key=%s kit=%s pack=%s format=%d"), *E.Level, *Out.Stamp.Key, *Out.Stamp.Kit,
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE saved valley level=%ls key=%ls kit=%ls pack=%ls format=%d", *E.Level, *Out.Stamp.Key, *Out.Stamp.Kit,
                *Out.Stamp.Pack, FUCPrepared::StampFormat);
         return true;
     }
@@ -509,7 +509,7 @@ public:
             return false;
         }
         const int32 GearClips = USCPlacementLibrary::RestOnFloor(Ship, FloorZ);
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE vehicle %s paint=%s gear_clips=%d"), *Class,
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE vehicle %ls paint=%ls gear_clips=%d", *Class,
                Paint == INDEX_NONE ? TEXT("default") : *Paints[Paint].Label(), GearClips);
         return Finish(Ship, Level, TEXT("/Game/SC/Ships/") + Name, TEXT("/Game/SC/Ships/Shared"), MoveTemp(Source), Scene, Error);
     }
@@ -555,7 +555,7 @@ public:
         for (const FSCFlashlight& Light : Kit->Flashlights)
         {
             if (FSCLightImporter::LoadGobo(*Source, Body, Light.ProjectorTexture)) ++Cookies;
-            else UE_LOG(LogSCPrepare, Warning, TEXT("SC_PREPARE player light %s: cookie %s unavailable (%s)"), *Light.Entity, *Light.Cookie, *Light.ProjectorTexture);
+            else UE_LOGF(LogSCPrepare, Warning, "SC_PREPARE player light %ls: cookie %ls unavailable (%ls)", *Light.Entity, *Light.Cookie, *Light.ProjectorTexture);
         }
         USCPlayerKitData* Data = NewObject<USCPlayerKitData>(Body, TEXT("PlayerKit"));
         Data->Kit = Kit;
@@ -563,7 +563,7 @@ public:
         Body->PlayerKit = Data;
         Body->SetActorHiddenInGame(true); // unpublished until a run attaches it
         Body->SetActorLabel(TEXT("Player ") + Name);
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE player gender=%s loadout=%s weapons=%d states=%d blend_spaces=%d clips=%d clip_failures=%d rigs=%d cookies=%d"),
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE player gender=%ls loadout=%ls weapons=%d states=%d blend_spaces=%d clips=%d clip_failures=%d rigs=%d cookies=%d",
                *Kit->Gender, *Kit->Loadout, Kit->Weapons.Num(), Kit->States.Num(), Kit->BlendSpaces.Num(), Clips->Num(), FailedClips, Body->Rigs.Num(), Cookies);
         return Finish(Body, Level, TEXT("/Game/SC/Players/") + Name, TEXT("/Game/SC/Players/Shared"), MoveTemp(Source), Scene, Error);
     }
@@ -611,7 +611,7 @@ public:
         Box->SetActorHiddenInGame(true);
         Box->SetActorEnableCollision(false);
         Box->SetActorLabel(TEXT("Box ") + Name);
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE box %s scu=%d size_m=%s mass=%.0f surface=%s/%s"), *Entity, Occupancy.StandardCargoUnits,
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE box %ls scu=%d size_m=%ls mass=%.0f surface=%ls/%ls", *Entity, Occupancy.StandardCargoUnits,
                *Occupancy.Dimensions.ToString(), Occupancy.Mass, *Occupancy.SurfaceType, *Occupancy.SurfaceGroup);
         return Finish(Box, Level, TEXT("/Game/SC/Cargo/") + Name, TEXT("/Game/SC/Cargo/Shared"), MoveTemp(Source), Scene, Error, /*bInstanceParts*/ false);
     }
@@ -621,7 +621,7 @@ public:
     bool PrepareTractor(FSCCargoDroneDefinition& Drone, FString& OutJson, FString& Error)
     {
         if (!OpenArchive(Error) || !Drone.ReadTractorRecord(*Viewer->GetClient(), OutJson, Error)) return false;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE tractor record=%s bytes=%d max_force=%.0f"), *Drone.TractorRecordName(), OutJson.Len(), Drone.MaxForceN);
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE tractor record=%ls bytes=%d max_force=%.0f", *Drone.TractorRecordName(), OutJson.Len(), Drone.MaxForceN);
         return true;
     }
 
@@ -654,7 +654,7 @@ public:
         {
             int32 Contacts = 0;
             for (const auto& [Entity, E] : G.Contacts) Contacts += !E.Reference.IsEmpty();
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE cargo effects surface=%s hit=%s contacts=%d/%d"), *Surface,
+            UE_LOGF(LogSCPrepare, Display, "SC_PREPARE cargo effects surface=%ls hit=%ls contacts=%d/%d", *Surface,
                    G.Hit.Reference.IsEmpty() ? TEXT("none") : *G.Hit.Reference, Contacts, G.Contacts.Num());
         }
         return true;
@@ -727,7 +727,7 @@ public:
                 }
                 Details.Manufacturer = USCGarageSubsystem::ReadManufacturerCode(Maker.GetResult().Json);
             }
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE garage details %s manufacturer=%s role=%s size=%s"), *Ship, *Details.Manufacturer,
+            UE_LOGF(LogSCPrepare, Display, "SC_PREPARE garage details %ls manufacturer=%ls role=%ls size=%ls", *Ship, *Details.Manufacturer,
                    *Details.Role, *Details.Size);
             const FSCGarageShipDetails* Before = Table.Find(Ship);
             Details.bFleet = bFleet || (Before && Before->bFleet);
@@ -781,7 +781,7 @@ public:
         // recording under the same id).
         if (Current(Path) && !bForce && FUCPrepared::LevelBuild(Path) == Viewer->GetArchiveBuildId())
         {
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Path, FUCPrepared::StampFormat);
+            UE_LOGF(LogSCPrepare, Display, "SC_PREPARE kept %ls (prepared in format %d)", *Path, FUCPrepared::StampFormat);
         }
         else
         {
@@ -815,7 +815,7 @@ public:
             IAssetRegistry::GetChecked().ScanModifiedAssetFiles({FPaths::ConvertRelativePathToFull(File)});
             if (!SCPrepareAudio::SaveWave(Bytes.Ogg, Path, TEXT("the music ") + CueId, Error)) return false;
             if (!WriteStamp(Path, Viewer->GetArchiveBuildId(), FString(), Error)) return false;
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE music id=%s title=\"%s\" wave=%s bytes=%d"), *CueId, *Title, *Path, Bytes.Ogg->Num());
+            UE_LOGF(LogSCPrepare, Display, "SC_PREPARE music id=%ls title=\"%ls\" wave=%ls bytes=%d", *CueId, *Title, *Path, Bytes.Ogg->Num());
         }
         Record.MusicWaves.Add(CueId, Path);
         Record.MusicWaveIds.Add(CueId, FUCPrepared::LevelId(Path)); // this save's (or the kept one's) id
@@ -878,7 +878,7 @@ public:
         }
         // A seat lists every action it has, some of which no route uses: one the archive does not supply is left out (a route
         // that needs it reports it when it asks).
-        for (const FString& Why : Skipped) UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE traversal clip left out: %s"), *Why);
+        for (const FString& Why : Skipped) UE_LOGF(LogSCPrepare, Display, "SC_PREPARE traversal clip left out: %ls", *Why);
         const FString& Path = Record.TraversalClips;
         const FString File = FPackageName::LongPackageNameToFilename(Path, FPackageName::GetAssetPackageExtension());
         // The older clips go by their file, as an older level does (NewLevel): nothing here has loaded them.
@@ -913,7 +913,7 @@ public:
         }
         // The archive build of the export, or (nothing asked of it) the body's.
         if (!WriteStamp(Path, Viewer ? Viewer->GetArchiveBuildId() : FUCPrepared::LevelBuild(Record.PlayerLevel), Record.TraversalSources(), Error)) return false;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved traversal=%s names=%d clips=%d left_out=%d gender=%s format=%d"), *Path, Names.Num(),
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE saved traversal=%ls names=%d clips=%d left_out=%d gender=%ls format=%d", *Path, Names.Num(),
                Data->Clips->Num(), Skipped.Num(), *Gender, FUCPrepared::StampFormat);
         return true;
     }
@@ -921,7 +921,7 @@ public:
 
 int32 Failed(const FString& Id, const FString& Error)
 {
-    UE_LOG(LogSCPrepare, Error, TEXT("SC_PREPARE_FAILED scenario=%s %s"), *Id, *Error);
+    UE_LOGF(LogSCPrepare, Error, "SC_PREPARE_FAILED scenario=%ls %ls", *Id, *Error);
     return 1;
 }
 
@@ -994,7 +994,7 @@ void UnloadLevel(const FString& Level)
         Frames += Batch;
         Now = CommitMb();
     } while (Frames < 2 * Batch || Last - Now > 64); // what the first batch's frames held goes with the second's
-    UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE unloaded %s editor_commit_mb=%.0f (%.0f before %d empty frames) peak_editor_commit_mb=%.0f"), *Level, Now, Before,
+    UE_LOGF(LogSCPrepare, Display, "SC_PREPARE unloaded %ls editor_commit_mb=%.0f (%.0f before %d empty frames) peak_editor_commit_mb=%.0f", *Level, Now, Before,
            Frames, FPlatformMemory::GetStats().PeakUsedVirtual / 1048576.0);
 }
 } // namespace
@@ -1017,16 +1017,16 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         FString Digest, DigestError;
         if (!SCPrepareDeep::FileDigest(WriterPath, Digest, DigestError))
         {
-            UE_LOG(LogSCPrepare, Error, TEXT("SC_WRITER_DIGEST_FAILED %s"), *DigestError);
+            UE_LOGF(LogSCPrepare, Error, "SC_WRITER_DIGEST_FAILED %ls", *DigestError);
             return 1;
         }
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_WRITER_DIGEST %s %s"), *Digest, *WriterPath);
+        UE_LOGF(LogSCPrepare, Display, "SC_WRITER_DIGEST %ls %ls", *Digest, *WriterPath);
         return 0;
     }
     FString Id;
     if (!FParse::Value(*Params, TEXT("Scenario="), Id) || Id.IsEmpty())
     {
-        UE_LOG(LogSCPrepare, Error, TEXT("SC_PREPARE_FAILED no -Scenario=<name> (a file under Config/Scenarios, without .json)"));
+        UE_LOGF(LogSCPrepare, Error, "SC_PREPARE_FAILED no -Scenario=<name> (a file under Config/Scenarios, without .json)");
         return 1;
     }
     FUCScenario Scenario;
@@ -1067,7 +1067,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
             return false;
         }
         if (!SCPrepareDeep::ResolveWriter(Params, Prepare.Writer, Why)) return false;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE archive=%s build=%s writer=%s"), *Prepare.ArchivePath, *Prepare.ArchiveBuild, *Prepare.Writer);
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE archive=%ls build=%ls writer=%ls", *Prepare.ArchivePath, *Prepare.ArchiveBuild, *Prepare.Writer);
         return true;
     };
     // The deep check resolves the scenario vehicle's skin against its package again (SCPrepareDeep::PaintProblem).
@@ -1085,10 +1085,10 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         else Why = SCPrepareDeep::Problem(Prepared, Scenario, FUCPrepared::File(Id), Prepare.ArchiveBuild, Prepare.Writer, PaintResolver);
         if (!Why.IsEmpty())
         {
-            UE_LOG(LogSCPrepare, Error, TEXT("SC_PREPARE_CHECK scenario=%s stale: %s"), *Id, *Why);
+            UE_LOGF(LogSCPrepare, Error, "SC_PREPARE_CHECK scenario=%ls stale: %ls", *Id, *Why);
             return 1;
         }
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE_CHECK scenario=%s current"), *Id);
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE_CHECK scenario=%ls current", *Id);
         return 0;
     }
     if (!IsAllowCommandletRendering())
@@ -1098,7 +1098,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     // Wall time and the editor's peak working set per step (WP-F10 §6 "Resources").
     auto Step = [&StepStart](const TCHAR* Name) {
         const double Now = FPlatformTime::Seconds();
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE_STEP %s seconds=%.1f peak_editor_mb=%.0f"), Name, Now - StepStart,
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE_STEP %ls seconds=%.1f peak_editor_mb=%.0f", Name, Now - StepStart,
                FPlatformMemory::GetStats().PeakUsedPhysical / 1048576.0);
         StepStart = Now;
     };
@@ -1237,7 +1237,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     for (FUCPrepared::FEnvironmentEntry& E : Record.Environments)
     {
         if (!SCPrepareDeep::ReadPresentation(E.Level, E.TranslationCm, E.ShipBay, Error)) return Failed(Id, Error);
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE presentation %s level_from_authored_cm=%s ship_bay=%s"), *E.Source, *E.TranslationCm.ToString(),
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE presentation %ls level_from_authored_cm=%ls ship_bay=%ls", *E.Source, *E.TranslationCm.ToString(),
                E.ShipBay.IsEmpty() ? TEXT("(none)") : *E.ShipBay);
     }
     UnloadLevel(TEXT("the levels read back")); // the writer exports each source again, beside this process
@@ -1357,7 +1357,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
             for (int32 K = 0; K < 3; ++K) P.FeetMm[K] = FCString::Atoi(*Feet[K]);
         }
         Record.PlayerStart = P;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE start %s seconds=%.1f"), *Line, Seconds);
+        UE_LOGF(LogSCPrepare, Display, "SC_PREPARE start %ls seconds=%.1f", *Line, Seconds);
     }
     for (const auto& [File, Relative] : Moves)
     {
@@ -1408,7 +1408,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         SCPrepareTerrain::FStamp Saved;
         if (Prepare.Kept(T.Level) && SCPrepareTerrain::ReadStamp(T.Level, Saved) && Saved == Stamp)
         {
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE terrain kept %s (its stamp records this glb, bundle, frame, texels and writer)"), *T.Level);
+            UE_LOGF(LogSCPrepare, Display, "SC_PREPARE terrain kept %ls (its stamp records this glb, bundle, frame, texels and writer)", *T.Level);
         }
         else if (!Prepare.PrepareTerrain(Glb, T.Level, Stamp, Error))
             return Failed(Id, Error);
@@ -1445,7 +1445,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
                 return Failed(Id, FString::Printf(TEXT("environments[%d] %s: the pad check: %s"), I, *SectionSources[I], *FailLines(Out, Error)));
             if (SCPrepareDeep::Token(SCPrepareDeep::LastLine(Out), TEXT("archive")) != Prepare.ArchiveBuild)
                 return Failed(Id, FString::Printf(TEXT("pad-set read another archive: %s"), *SCPrepareDeep::LastLine(Out)));
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE pads environments[%d] %s seconds=%.1f"), I, *SCPrepareDeep::LastLine(Out), Seconds);
+            UE_LOGF(LogSCPrepare, Display, "SC_PREPARE pads environments[%d] %ls seconds=%.1f", I, *SCPrepareDeep::LastLine(Out), Seconds);
         }
     Step(TEXT("pad check"));
     // 8. The candidate record beside the published one, checked deeply against the new outputs, then moved over it (a
@@ -1464,7 +1464,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     if (Record.World) PackDigests.Add(Record.World->Pack + TEXT("=") + Record.World->PackDigest);
     if (Record.Actor) PackDigests.Add(Record.Actor->Pack + TEXT("=") + Record.Actor->PackDigest);
     if (Record.Bundle) PackDigests.Add(Record.Bundle->Pack + TEXT("=") + Record.Bundle->Digest);
-    UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE_DONE scenario=%s environments=%d vehicles=%d player=%s record=%s writer=%s packs=%s seconds=%.0f"), *Id,
+    UE_LOGF(LogSCPrepare, Display, "SC_PREPARE_DONE scenario=%ls environments=%d vehicles=%d player=%ls record=%ls writer=%ls packs=%ls seconds=%.0f", *Id,
            Record.Environments.Num(), Record.Vehicles.Num(), *Record.PlayerLevel, *Final, *WriterDigest, *FString::Join(PackDigests, TEXT(",")),
            FPlatformTime::Seconds() - Start);
     return 0;

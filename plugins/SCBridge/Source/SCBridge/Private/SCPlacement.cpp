@@ -9,7 +9,7 @@ int32 USCPlacementLibrary::RestOnFloor(ASCVehicle* Vehicle, double FloorZ)
     const int32 GearClips = Vehicle->RestOnLandingGear();
     FString LowestPart;
     const double Lowest = Vehicle->LowestVisibleZ(&LowestPart);
-    UE_LOG(LogSCImport, Display, TEXT("VIEWER_REST gear_clips=%d lowest_z=%.1f part=%s"), GearClips, Lowest, *LowestPart);
+    UE_LOGF(LogSCImport, Display, "VIEWER_REST gear_clips=%d lowest_z=%.1f part=%ls", GearClips, Lowest, *LowestPart);
     if (Lowest < TNumericLimits<double>::Max()) Vehicle->AddActorWorldOffset(FVector(0, 0, FloorZ - Lowest));
     return GearClips;
 }

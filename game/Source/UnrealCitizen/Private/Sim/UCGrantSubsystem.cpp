@@ -126,7 +126,7 @@ void UUCGrantSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     if (GFailOpens > 0)
     {
         --GFailOpens; // test: as if the library or the registrar refused the session
-        UE_LOG(LogUCGrant, Error, TEXT("UCGRANT_SESSION open failed (injected)"));
+        UE_LOGF(LogUCGrant, Error, "UCGRANT_SESSION open failed (injected)");
     }
     else if (Sim && Sim->HasSession() && Sim->IsBound())
     {
@@ -137,7 +137,7 @@ void UUCGrantSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     // of this game instance is refused (SCGrants::Denying) rather than granted locally; -UCNoGrants opts out explicitly.
     bOpenFailed = true;
     ++Count.OpenFailures;
-    UE_LOG(LogUCGrant, Error, TEXT("UCGRANT_FAIL_CLOSED game_instance=%s: the grant session did not open; seats, doors, lifts, pads and Garage retrievals are refused"),
+    UE_LOGF(LogUCGrant, Error, "UCGRANT_FAIL_CLOSED game_instance=%ls: the grant session did not open; seats, doors, lifts, pads and Garage retrievals are refused",
            *GetGameInstance()->GetName());
 }
 
@@ -169,7 +169,7 @@ void UUCGrantSubsystem::Bind(UUCSimSubsystem& Sim)
     const UcApi* A = UCSim::Api();
     if (!A || !(A->capabilities & UC_CAP_RENEW) || !(A->capabilities & UC_CAP_SEAT_CATALOG) || !(A->capabilities & UC_CAP_SET) || !(A->capabilities & UC_CAP_LIFT))
     {
-        UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_SESSION unavailable: the library lacks the N5b capabilities (code=%s)"), UCSim::CodeName(UCSim::ApiCode()));
+        UE_LOGF(LogUCGrant, Warning, "UCGRANT_SESSION unavailable: the library lacks the N5b capabilities (code=%ls)", UCSim::CodeName(UCSim::ApiCode()));
         return;
     }
     if (!Sim.HasSession() || !Sim.IsBound()) return;
@@ -181,14 +181,14 @@ void UUCGrantSubsystem::Bind(UUCSimSubsystem& Sim)
     // Review r4 #7: the failure state is the session's: a new session binds unfailed (a failure of the previous one was
     // applied, or discarded with it at its close).
     if (bOpenFailed)
-        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION rebound game_instance=%s session_epoch=%llu: the previous session's failure cleared"), *GetGameInstance()->GetName(),
+        UE_LOGF(LogUCGrant, Log, "UCGRANT_SESSION rebound game_instance=%ls session_epoch=%llu: the previous session's failure cleared", *GetGameInstance()->GetName(),
                (unsigned long long)SessionEpoch);
     bOpenFailed = false;
     AuditAccepted = 0; // the library counts this attachment's first admissions from its attach
     FProcessRegistrar& R = Registrar();
     ++R.Users;
     MyPoseEpoch = 1;
-    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION open game_instance=%s actor=%llu token=%llu users=%d attachment=%s session_epoch=%llu"),
+    UE_LOGF(LogUCGrant, Log, "UCGRANT_SESSION open game_instance=%ls actor=%llu token=%llu users=%d attachment=%ls session_epoch=%llu",
            *GetGameInstance()->GetName(), (unsigned long long)ActorId, (unsigned long long)RegistrarToken(), R.Users, bStrict ? TEXT("strict") : TEXT("legacy"),
            (unsigned long long)SessionEpoch);
 }
@@ -292,7 +292,7 @@ void UUCGrantSubsystem::ReleaseBeforeClose()
         }
         if (!Holds.IsEmpty()) FPlatformProcess::Sleep(0.001f);
     }
-    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_RELEASE_AT_CLOSE actor=%llu resources=%d left=%d ms=%.1f%s"), (unsigned long long)ActorId, Asked, Holds.Num(),
+    UE_LOGF(LogUCGrant, Log, "UCGRANT_RELEASE_AT_CLOSE actor=%llu resources=%d left=%d ms=%.1f%ls", (unsigned long long)ActorId, Asked, Holds.Num(),
            (FPlatformTime::Seconds() - Start) * 1000.0, Holds.IsEmpty() ? TEXT("") : TEXT(" (what is left runs out with its lease)"));
 }
 
@@ -305,7 +305,7 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
         // at-exit check reads them when this is the last session to close.
         int32 Threads = 0, SimThreads = 0;
         UCSim::CountThreads(Threads, SimThreads);
-        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION closed actor=%llu submitted=%d granted=%d denied=%d in_flight=%d queued=%d live_sessions=%d threads=%d ucsim_threads=%d"),
+        UE_LOGF(LogUCGrant, Log, "UCGRANT_SESSION closed actor=%llu submitted=%d granted=%d denied=%d in_flight=%d queued=%d live_sessions=%d threads=%d ucsim_threads=%d",
                (unsigned long long)ActorId, Count.Submitted, Count.Granted, Count.Denied, InFlight.Num(), Queue.Num(), UCSim::LiveSessions(), Threads,
                SimThreads);
     }
@@ -328,11 +328,11 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
         if (H.OnLost) Losses.Emplace(Key, MoveTemp(H.OnLost));
     Count.Lost += Held.Num();
     if (Held.Num())
-        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_LOST actor=%llu held=%d: lost with the session closing"), (unsigned long long)ActorId, Held.Num());
+        UE_LOGF(LogUCGrant, Log, "UCGRANT_LOST actor=%llu held=%d: lost with the session closing", (unsigned long long)ActorId, Held.Num());
     Held.Reset();
     // Review r4 #7: a failure seen on this session and not applied yet is this session's: discarded with it.
     if (PendingFailure || DeferredFailCode)
-        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_FAIL_DISCARDED actor=%llu pending=%s deferred=%s: its session closes"), (unsigned long long)ActorId,
+        UE_LOGF(LogUCGrant, Log, "UCGRANT_FAIL_DISCARDED actor=%llu pending=%ls deferred=%ls: its session closes", (unsigned long long)ActorId,
                UCSim::CodeName(PendingFailure), UCSim::CodeName(DeferredFailCode));
     PendingFailure = 0;
     DeferredFailCode = 0;
@@ -439,7 +439,7 @@ bool UUCGrantSubsystem::DeliverOne()
         // Owed by a session that has closed or is failing since: never a success. Its caller learns that (unknown), once,
         // with the receipt of what the registrar decided and nothing to act on (no motion, no follow-up order); a hold the
         // decision installed goes with that close and was never this caller's (no loss notice follows).
-        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_DECISION_DISCARDED actor=%llu request=%llx owed_by=%llu session_epoch=%llu bound=%d: answered unknown"),
+        UE_LOGF(LogUCGrant, Log, "UCGRANT_DECISION_DISCARDED actor=%llu request=%llx owed_by=%llu session_epoch=%llu bound=%d: answered unknown",
                (unsigned long long)ActorId, (unsigned long long)D.Request, (unsigned long long)D.Epoch, (unsigned long long)SessionEpoch, Session ? 1 : 0);
         if (!D.Outcome.bUnknown) ++Count.Unknown; // review r7 #16: an answer queued as unknown was counted when it was queued
         O = FSCGrantOutcome();
@@ -535,7 +535,7 @@ void UUCGrantSubsystem::NoteTerminal(uint32 Rc, const TCHAR* Where) const
     // the failure is applied at the delivery point (ApplyDeferredFail), before the answers already queued.
     DeferredFailCode = Rc;
     DeferredFailWhere = Where;
-    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_FAIL_PENDING actor=%llu code=%s at=%s: applied at the delivery point"), (unsigned long long)ActorId, UCSim::CodeName(Rc), Where);
+    UE_LOGF(LogUCGrant, Log, "UCGRANT_FAIL_PENDING actor=%llu code=%ls at=%ls: applied at the delivery point", (unsigned long long)ActorId, UCSim::CodeName(Rc), Where);
     if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>()) Sim->RequestFailSession(Rc, FString(TEXT("grant ")) + Where);
 }
 
@@ -544,7 +544,7 @@ void UUCGrantSubsystem::FailSessionNow(uint32 Rc, const TCHAR* Where)
     if (!Session) return;
     UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
     DeferredFailCode = 0;
-    UE_LOG(LogUCGrant, Error, TEXT("UCGRANT_SESSION_FAILED actor=%llu code=%s at=%s: failing closed, %d undecided request(s) answered unknown"),
+    UE_LOGF(LogUCGrant, Error, "UCGRANT_SESSION_FAILED actor=%llu code=%ls at=%ls: failing closed, %d undecided request(s) answered unknown",
            (unsigned long long)ActorId, UCSim::CodeName(Rc), Where, Queue.Num() + InFlight.Num() + DeferredReleases.Num());
     ++Count.SessionFailures;
     bOpenFailed = true; // the provider gives this instance's worlds the denying arbiter from now on
@@ -591,7 +591,7 @@ void UUCGrantSubsystem::RegisterSeats(TConstArrayView<FSCGrantSeat> Seats)
     const uint32 Rc = UCSim::Call(UCSim::Api()->registrar_seats, RegistrarToken(), Specs.GetData(), uint32(Specs.Num()));
     Count.SeatsRegistered += Rc == UC_OK ? Specs.Num() : 0;
     if (IsTerminalCode(Rc)) NoteTerminal(Rc, TEXT("seats")); // review r9 #16: a terminal result stops the session's work
-    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SEATS actor=%llu seats=%d ship=%s code=%s"), (unsigned long long)ActorId, Specs.Num(), *Hex(Seats[0].Ship),
+    UE_LOGF(LogUCGrant, Log, "UCGRANT_SEATS actor=%llu seats=%d ship=%ls code=%ls", (unsigned long long)ActorId, Specs.Num(), *Hex(Seats[0].Ship),
            UCSim::CodeName(Rc));
 }
 
@@ -608,7 +608,7 @@ uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
     {
         // Review r5 #3: the handle's placement is not live (its teardown has started): every path (the runtimes, the raw
         // route) is refused here; releases and renewals go on.
-        UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_REFUSED actor=%llu %s %s %s: the ship's placement is being torn down"), (unsigned long long)ActorId,
+        UE_LOGF(LogUCGrant, Display, "UCGRANT_REFUSED actor=%llu %ls %ls %ls: the ship's placement is being torn down", (unsigned long long)ActorId,
                OpName(R.Operation), SCGrants::KindName(R.Key.Kind), *Hex(R.Key.Id));
         // Review r9 #18: a local refusal (the admission gate), told as one: no registrar terminal, no registrar denial counted.
         ++Count.RefusedLocally;
@@ -700,7 +700,7 @@ uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uin
                 if (!Handle) Handle = DeferredHandleBit | ++NextDeferredHandle;
                 DeferredReleases.Add(FDeferredRelease{Key, Want ? Want : MAX_uint64, Handle, MoveTemp(InDone)});
                 ++Count.DeferredReleases;
-                UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RELEASE_DEFERRED actor=%llu %s %s fence=%llu handle=%llx (%s)"), (unsigned long long)ActorId,
+                UE_LOGF(LogUCGrant, Display, "UCGRANT_RELEASE_DEFERRED actor=%llu %ls %ls fence=%llu handle=%llx (%ls)", (unsigned long long)ActorId,
                        SCGrants::KindName(Key.Kind), *Hex(Key.Id), (unsigned long long)Want, (unsigned long long)Handle, UCSim::CodeName(Rc));
                 return Handle;
             }
@@ -719,7 +719,7 @@ uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uin
         {
             Fence = V.epoch;
             ++Count.RegistrarReleases;
-            UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RELEASE_REGISTRAR actor=%llu %s %s epoch=%llu"), (unsigned long long)ActorId,
+            UE_LOGF(LogUCGrant, Display, "UCGRANT_RELEASE_REGISTRAR actor=%llu %ls %ls epoch=%llu", (unsigned long long)ActorId,
                    SCGrants::KindName(Key.Kind), *Hex(Key.Id), (unsigned long long)Fence);
         }
         else
@@ -733,7 +733,7 @@ uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uin
             O.bSeated = V.movement == UC_SEATED;
             O.PoseEpoch = V.pose_epoch ? V.pose_epoch : MyPoseEpoch;
             if (V.pose_epoch) MyPoseEpoch = V.pose_epoch;
-            UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RELEASE_NOT_HELD actor=%llu %s %s holder=%llu epoch=%llu fence=%llu seated=%d"), (unsigned long long)ActorId,
+            UE_LOGF(LogUCGrant, Display, "UCGRANT_RELEASE_NOT_HELD actor=%llu %ls %ls holder=%llu epoch=%llu fence=%llu seated=%d", (unsigned long long)ActorId,
                    SCGrants::KindName(Key.Kind), *Hex(Key.Id), (unsigned long long)V.holder, (unsigned long long)V.epoch, (unsigned long long)Want, O.bSeated);
             // Review r7 #9: a deferred release's retry answers under the handle its caller holds.
             if (Handle)
@@ -990,7 +990,7 @@ void UUCGrantSubsystem::Pump()
             // Review r6 #8: the gate again before a request's first admission (one queued while the ship was live, kept by a
             // busy or full registrar until its teardown started): refused, never sent. One already sent whose acknowledgement
             // was lost goes on as the same request (an exact retry).
-            UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_REFUSED actor=%llu id=%llu %s %s %s: the ship's placement is being torn down (at its first admission)"),
+            UE_LOGF(LogUCGrant, Display, "UCGRANT_REFUSED actor=%llu id=%llu %ls %ls %ls: the ship's placement is being torn down (at its first admission)",
                    (unsigned long long)ActorId, (unsigned long long)R.Id, OpName(R.Operation), SCGrants::KindName(R.Key.Kind), *Hex(R.Key.Id));
             // Review r9 #18: refused locally, never told as a registrar terminal (none was made).
             FUCGrantRecord Refused = MoveTemp(R);
@@ -1051,7 +1051,7 @@ void UUCGrantSubsystem::Pump()
         if (Rc != UC_OK || A.code != UC_ACCEPTED)
         {
             ++Count.Invalid;
-            UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_INVALID actor=%llu id=%llu %s %s %s code=%s"), (unsigned long long)ActorId, (unsigned long long)R.Id,
+            UE_LOGF(LogUCGrant, Warning, "UCGRANT_INVALID actor=%llu id=%llu %ls %ls %ls code=%ls", (unsigned long long)ActorId, (unsigned long long)R.Id,
                    OpName(R.Operation), KindName(R.Kind), *Hex(R.Resource), UCSim::CodeName(Rc));
             FUCGrantRecord Failed = MoveTemp(R);
             Queue.RemoveAt(0);
@@ -1086,7 +1086,7 @@ void UUCGrantSubsystem::Pump()
             R.bDropAck = true;
             R.Admission = A;
             ++Count.DroppedAcks;
-            UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_DROP_ACK actor=%llu id=%llu due=%llu"), (unsigned long long)ActorId, (unsigned long long)R.Id,
+            UE_LOGF(LogUCGrant, Display, "UCGRANT_DROP_ACK actor=%llu id=%llu due=%llu", (unsigned long long)ActorId, (unsigned long long)R.Id,
                    (unsigned long long)A.due_tick);
             break;
         }
@@ -1094,7 +1094,7 @@ void UUCGrantSubsystem::Pump()
         {
             const bool bSame = FMemory::Memcmp(&A, &R.Admission, sizeof(A)) == 0;
             ++(bSame ? Count.RetriedSame : Count.RetriedDiffer);
-            UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RETRY actor=%llu id=%llu same_admission=%d tick=%llu due=%llu"), (unsigned long long)ActorId,
+            UE_LOGF(LogUCGrant, Display, "UCGRANT_RETRY actor=%llu id=%llu same_admission=%d tick=%llu due=%llu", (unsigned long long)ActorId,
                    (unsigned long long)R.Id, bSame, (unsigned long long)A.tick, (unsigned long long)A.due_tick);
         }
         R.Admission = A;
@@ -1111,7 +1111,7 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
     {
         // Review r5 #1: read under a session that has closed since (a callback before it failed the session): nothing of it
         // is installed; its caller is answered once, unknown, as the close answered every other undecided one.
-        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_DECISION_DISCARDED actor=%llu id=%llu read_epoch=%llu session_epoch=%llu bound=%d: answered unknown"),
+        UE_LOGF(LogUCGrant, Log, "UCGRANT_DECISION_DISCARDED actor=%llu id=%llu read_epoch=%llu session_epoch=%llu bound=%d: answered unknown",
                (unsigned long long)ActorId, (unsigned long long)R.Id, (unsigned long long)ReadEpoch, (unsigned long long)SessionEpoch, Session ? 1 : 0);
         if (!R.bAbandoned)
         {
@@ -1162,7 +1162,7 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
         ++Count.Superseded;
     }
     if (R.Purpose != FUCGrantRecord::EPurpose::Pose)
-        UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_OUTCOME actor=%llu id=%llu %s %s %s epoch=%llu granted=%d superseded=%d terminal_epoch=%llu current_epoch=%llu tick=%llu admitted=%llu due=%llu holder=%llu ms=%.2f%s"),
+        UE_LOGF(LogUCGrant, Display, "UCGRANT_OUTCOME actor=%llu id=%llu %ls %ls %ls epoch=%llu granted=%d superseded=%d terminal_epoch=%llu current_epoch=%llu tick=%llu admitted=%llu due=%llu holder=%llu ms=%.2f%ls",
                (unsigned long long)ActorId, (unsigned long long)R.Id, OpName(R.Operation), KindName(R.Kind), *Hex(R.Resource), (unsigned long long)R.Epoch,
                bRegistrarGranted, O.bSuperseded, (unsigned long long)View.terminal_epoch, (unsigned long long)View.epoch, (unsigned long long)View.effective_tick,
                (unsigned long long)R.Admission.tick, (unsigned long long)R.Admission.due_tick, (unsigned long long)View.holder, R.LatencyMs,
@@ -1224,7 +1224,7 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
                 FSCGrantLost Lost = MoveTemp(H->OnLost);
                 Held.Remove(R.Key);
                 const int32 Dropped = DropQueuedUses(R.Key);
-                UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_LOST actor=%llu %s %s (renewal denied) dropped_uses=%d"), (unsigned long long)ActorId, KindName(R.Kind),
+                UE_LOGF(LogUCGrant, Warning, "UCGRANT_LOST actor=%llu %ls %ls (renewal denied) dropped_uses=%d", (unsigned long long)ActorId, KindName(R.Kind),
                        *Hex(R.Resource), Dropped);
                 PostLost(R.Key, MoveTemp(Lost));
             }
@@ -1385,7 +1385,7 @@ void UUCGrantSubsystem::Renew()
         ++Count.Lost;
         // Values queued under the lost fence would only be denied: they are dropped, never sent after the loss.
         const int32 Dropped = DropQueuedUses(Key);
-        UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_LOST actor=%llu %s %s (held by another or expired) dropped_uses=%d"), (unsigned long long)ActorId,
+        UE_LOGF(LogUCGrant, Warning, "UCGRANT_LOST actor=%llu %ls %ls (held by another or expired) dropped_uses=%d", (unsigned long long)ActorId,
                SCGrants::KindName(Key.Kind), *Hex(Key.Id), Dropped);
         PostLost(Key, MoveTemp(H.OnLost));
     }
@@ -1397,7 +1397,7 @@ void UUCGrantSubsystem::LoseHoldForTests(const FSCGrantKey& Key)
     if (!Held.RemoveAndCopyValue(Key, H)) return;
     ++Count.Lost;
     const int32 Dropped = DropQueuedUses(Key);
-    UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_LOST actor=%llu %s %s (test: lost now) dropped_uses=%d"), (unsigned long long)ActorId, SCGrants::KindName(Key.Kind),
+    UE_LOGF(LogUCGrant, Warning, "UCGRANT_LOST actor=%llu %ls %ls (test: lost now) dropped_uses=%d", (unsigned long long)ActorId, SCGrants::KindName(Key.Kind),
            *Hex(Key.Id), Dropped);
     PostLost(Key, MoveTemp(H.OnLost));
 }
@@ -1619,7 +1619,7 @@ int32 UUCGrantSubsystem::ReleaseShipHandle(uint64 Handle, TConstArrayView<UcShip
         PostLost(K, MoveTemp(Lost));
     }
     if (Keys.Num() || Registrar)
-        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_LEAVING actor=%llu handle=%llu: %d held grant(s) released, %d found in the registrar only"),
+        UE_LOGF(LogUCGrant, Log, "UCGRANT_LEAVING actor=%llu handle=%llu: %d held grant(s) released, %d found in the registrar only",
                (unsigned long long)ActorId, (unsigned long long)Handle, Keys.Num(), Registrar);
     return Keys.Num() + Registrar;
 }

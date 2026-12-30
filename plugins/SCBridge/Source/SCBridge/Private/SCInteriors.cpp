@@ -20,7 +20,7 @@ TMap<TWeakObjectPtr<UDecalComponent>, bool> GDecalVisibility;
 
 void Apply(UWorld* World, const TArray<FString>& Args, bool bRayTracing)
 {
-    if (Args.Num() < 2) { UE_LOG(LogSCInteriors, Warning, TEXT("usage: <name|*> <0|1>")); return; }
+    if (Args.Num() < 2) { UE_LOGF(LogSCInteriors, Warning, "usage: <name|*> <0|1>"); return; }
     const auto Matches = [&Args](const USceneComponent* Anchor) {
         return Anchor && (Args[0] == TEXT("*") || Anchor->GetName().Contains(Args[0]));
     };
@@ -28,13 +28,13 @@ void Apply(UWorld* World, const TArray<FString>& Args, bool bRayTracing)
     {
         if (const auto* Viewer = USCViewerSubsystem::Get(World); Viewer && Viewer->IsComponentIsolationActive())
         {
-            UE_LOG(LogSCInteriors, Display, TEXT("INTERIOR_SHOW refused: component isolation is active"));
+            UE_LOGF(LogSCInteriors, Display, "INTERIOR_SHOW refused: component isolation is active");
             return;
         }
         for (TActorIterator<ASCVehicle> It(World); It; ++It)
             if (It->IsAssembling() && (Args[0] == TEXT("*") || It->InteriorAnchors.ContainsByPredicate(Matches)))
             {
-                UE_LOG(LogSCInteriors, Display, TEXT("INTERIOR_SHOW refused: %s is being assembled"), *It->GetName());
+                UE_LOGF(LogSCInteriors, Display, "INTERIOR_SHOW refused: %ls is being assembled", *It->GetName());
                 return;
             }
     }
@@ -75,7 +75,7 @@ void Apply(UWorld* World, const TArray<FString>& Args, bool bRayTracing)
                     ++Decals;
                 }
         }
-    UE_LOG(LogSCInteriors, Display, TEXT("INTERIOR_%s match=%s on=%d containers=%d primitives=%d decals=%d"), bRayTracing ? TEXT("RT") : TEXT("SHOW"), *Args[0], bOn,
+    UE_LOGF(LogSCInteriors, Display, "INTERIOR_%ls match=%ls on=%d containers=%d primitives=%d decals=%d", bRayTracing ? TEXT("RT") : TEXT("SHOW"), *Args[0], bOn,
            Containers, Primitives, Decals);
 }
 

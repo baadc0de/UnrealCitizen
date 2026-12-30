@@ -105,12 +105,12 @@ public:
         if (!bLoggedSource)
         {
             bLoggedSource = true;
-            UE_LOG(LogSCRpcVideo, Display, TEXT("RPC_RECORD source texture=%s extent=%dx%d format=%s rect=%s views=%d"), Texture->Name, Texture->Desc.Extent.X, Texture->Desc.Extent.Y,
+            UE_LOGF(LogSCRpcVideo, Display, "RPC_RECORD source texture=%ls extent=%dx%d format=%ls rect=%ls views=%d", Texture->Name, Texture->Desc.Extent.X, Texture->Desc.Extent.Y,
                    GetPixelFormatString(Texture->Desc.Format), *Rect.ToString(), Family.Views.Num());
         }
         if (IsHDRPreviewSource(Texture->Desc.Format, Family.RenderTarget->GetSceneHDREnabled()) && !SawHDR.exchange(true))
         {
-            UE_LOG(LogSCRpcVideo, Warning, TEXT("RPC_RECORD HDR source %s converted to 8-bit preview. Highlights may clip."),
+            UE_LOGF(LogSCRpcVideo, Warning, "RPC_RECORD HDR source %ls converted to 8-bit preview. Highlights may clip.",
                    GetPixelFormatString(Texture->Desc.Format));
         }
         FPendingFrame& P = Pending.AddDefaulted_GetRef();
@@ -223,7 +223,7 @@ bool FSCVideoRecorder::Start(const FString& InPath, double InFps, double InMaxSe
     Extension = FSceneViewExtensions::NewExtension<FSCRecordExtension>(Viewport);
     Started = NextAt = FPlatformTime::Seconds();
     Phase = EPhase::Recording;
-    UE_LOG(LogSCRpcVideo, Display, TEXT("RPC_RECORD start path=%s fps=%.0f max_s=%.0f width=%d"), *Path, Fps, MaxSeconds, Width);
+    UE_LOGF(LogSCRpcVideo, Display, "RPC_RECORD start path=%ls fps=%.0f max_s=%.0f width=%d", *Path, Fps, MaxSeconds, Width);
     return true;
 }
 
@@ -239,7 +239,7 @@ void FSCVideoRecorder::Finish(double TimeoutSeconds)
 {
     if (!IsBusy()) return;
     Stop();
-    UE_LOG(LogSCRpcVideo, Display, TEXT("RPC_RECORD finishing at shutdown path=%s frames=%d"), *Path, Times.Num());
+    UE_LOGF(LogSCRpcVideo, Display, "RPC_RECORD finishing at shutdown path=%ls frames=%d", *Path, Times.Num());
     const double Until = FPlatformTime::Seconds() + TimeoutSeconds;
     while (IsBusy() && FPlatformTime::Seconds() < Until)
     {
@@ -250,7 +250,7 @@ void FSCVideoRecorder::Finish(double TimeoutSeconds)
     {
         // The destructor ends ffmpeg; the frames and their timing list stay for a later encode.
         bKeepFrames = true;
-        UE_LOG(LogSCRpcVideo, Warning, TEXT("RPC_RECORD not finished within %.0f s at shutdown; frames kept in %s"), TimeoutSeconds, *FrameDir);
+        UE_LOGF(LogSCRpcVideo, Warning, "RPC_RECORD not finished within %.0f s at shutdown; frames kept in %ls", TimeoutSeconds, *FrameDir);
     }
 }
 
@@ -310,14 +310,14 @@ void FSCVideoRecorder::Tick()
         if (Code != 0 || IFileManager::Get().FileSize(*Path) <= 0) { Fail(FString::Printf(TEXT("ffmpeg exited with %d (frames kept in %s)"), Code, *FrameDir)); return; }
         if (!bKeepFrames) IFileManager::Get().DeleteDirectory(*FrameDir, false, true);
         Phase = EPhase::Done;
-        UE_LOG(LogSCRpcVideo, Display, TEXT("RPC_RECORD done path=%s frames=%d dropped=%d format=%s encode_s=%.1f"), *Path, Times.Num(), Dropped, *Format, Now - EncodeStarted);
+        UE_LOGF(LogSCRpcVideo, Display, "RPC_RECORD done path=%ls frames=%d dropped=%d format=%ls encode_s=%.1f", *Path, Times.Num(), Dropped, *Format, Now - EncodeStarted);
     }
 }
 
 void FSCVideoRecorder::Encode()
 {
     if (Times.IsEmpty()) { Fail(TEXT("no frame was captured")); return; }
-    if (*WriteFailures > 0) UE_LOG(LogSCRpcVideo, Warning, TEXT("RPC_RECORD %d frame writes failed"), WriteFailures->load());
+    if (*WriteFailures > 0) UE_LOGF(LogSCRpcVideo, Warning, "RPC_RECORD %d frame writes failed", WriteFailures->load());
     // Each frame shown for the time until the next one was captured: the video plays in real time even when the game
     // ran below the target rate. (The concat demuxer wants the last file listed twice.)
     FString List;
@@ -344,7 +344,7 @@ void FSCVideoRecorder::Fail(const FString& Why)
 {
     Error = Why;
     Phase = EPhase::Failed;
-    UE_LOG(LogSCRpcVideo, Warning, TEXT("RPC_RECORD failed: %s"), *Why);
+    UE_LOGF(LogSCRpcVideo, Warning, "RPC_RECORD failed: %ls", *Why);
 }
 
 TSharedRef<FJsonObject> FSCVideoRecorder::Describe() const

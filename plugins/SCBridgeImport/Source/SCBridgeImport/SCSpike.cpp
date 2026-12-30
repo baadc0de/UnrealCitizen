@@ -75,7 +75,7 @@ static FString CacheRoot()
         CacheDirectory = FPaths::ConvertRelativePathToFull(CacheDirectory) / TEXT("");
         IFileManager::Get().MakeDirectory(*CacheDirectory, true);
         FPackageName::RegisterMountPoint(TEXT("/SCCache/"), CacheDirectory);
-        UE_LOG(LogSCSpike, Display, TEXT("CACHE_ROOT=%s"), *CacheDirectory);
+        UE_LOGF(LogSCSpike, Display, "CACHE_ROOT=%ls", *CacheDirectory);
     }
     return CacheDirectory;
 }
@@ -100,10 +100,10 @@ static void Describe(UStaticMesh* Mesh, const TCHAR* Phase, double Seconds)
     const FStaticMeshRenderData* Data = Mesh->GetRenderData();
     const Nanite::FResources* Nanite = Data ? Data->GetNaniteResources() : nullptr;
     const FStaticMeshLODResources* Lod = Data && !Data->LODResources.IsEmpty() ? &Data->LODResources[0] : nullptr;
-    UE_LOG(LogSCSpike, Display, TEXT("REPRESENTATIONS phase=%s cards=%d distance_field=%d ray_tracing=%d"),
+    UE_LOGF(LogSCSpike, Display, "REPRESENTATIONS phase=%ls cards=%d distance_field=%d ray_tracing=%d",
         Phase, Lod && Lod->CardRepresentationData, Lod && Lod->DistanceFieldData,
         Lod && (Lod->RayTracingGeometry != nullptr || (Data->RayTracingProxy && !Data->RayTracingProxy->LODs.IsEmpty())));
-    UE_LOG(LogSCSpike, Display, TEXT("%s seconds=%.6f editor=%d nanite=%d clusters=%u input_triangles=%u fallback_triangles=%d physics_meshes=%d build_calls=%d cook_calls=%d"),
+    UE_LOGF(LogSCSpike, Display, "%ls seconds=%.6f editor=%d nanite=%d clusters=%u input_triangles=%u fallback_triangles=%d physics_meshes=%d build_calls=%d cook_calls=%d",
         Phase, Seconds, WITH_EDITOR, Data && Data->HasValidNaniteData(), Nanite ? Nanite->NumClusters : 0,
         Nanite ? Nanite->NumInputTriangles : 0, Data && Data->LODResources.Num() ? Data->LODResources[0].GetNumTriangles() : 0,
         Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup() ? Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup()->TriMeshGeometries.Num() : 0, BuildCalls, CookCalls);
@@ -124,7 +124,7 @@ static bool PlaceAndTrace(UWorld* World, UStaticMesh* Mesh)
     const bool bHit = World->LineTraceSingleByChannel(Hit, FVector(17, 23, 1000), FVector(17, 23, -100), ECC_Visibility, Params);
     const bool bSpikeHit = bHit && Hit.GetComponent() == Component;
     bPassed &= bSpikeHit;
-    UE_LOG(LogSCSpike, Display, TEXT("TRACE hit_spike=%d hit_actor=%s impact_z=%.3f"), bSpikeHit, *GetNameSafe(Hit.GetActor()), Hit.ImpactPoint.Z);
+    UE_LOGF(LogSCSpike, Display, "TRACE hit_spike=%d hit_actor=%ls impact_z=%.3f", bSpikeHit, *GetNameSafe(Hit.GetActor()), Hit.ImpactPoint.Z);
     return bSpikeHit;
 }
 
@@ -177,7 +177,7 @@ static UStaticMesh* Build(UWorld* World)
             Triangle(A, A + 1, A + Side + 2);
             Triangle(A, A + Side + 2, A + Side + 1);
         }
-    UE_LOG(LogSCSpike, Display, TEXT("GENERATE triangles=%d seconds=%.6f"), Description.Triangles().Num(), FPlatformTime::Seconds() - Start);
+    UE_LOGF(LogSCSpike, Display, "GENERATE triangles=%d seconds=%.6f", Description.Triangles().Num(), FPlatformTime::Seconds() - Start);
     if (FParse::Param(FCommandLine::Get(), TEXT("SCSpikeProductionMesh")))
     {
         Attributes.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Slot_0");
@@ -190,7 +190,7 @@ static UStaticMesh* Build(UWorld* World)
         ++CookCalls;
         if (!FSCMeshes::DeriveCollision(Input, Error))
         {
-            UE_LOG(LogSCSpike, Error, TEXT("Cannot derive production collision: %s"), *Error);
+            UE_LOGF(LogSCSpike, Error, "Cannot derive production collision: %ls", *Error);
             bPassed = false;
             return nullptr;
         }
@@ -198,7 +198,7 @@ static UStaticMesh* Build(UWorld* World)
         UStaticMesh* Mesh = FSCMeshes::Instantiate(Input, GetTransientPackage(), NAME_None, true, nullptr, Stats, Error);
         if (!Mesh)
         {
-            UE_LOG(LogSCSpike, Error, TEXT("Cannot build production mesh: %s"), *Error);
+            UE_LOGF(LogSCSpike, Error, "Cannot build production mesh: %ls", *Error);
             bPassed = false;
             return nullptr;
         }
@@ -288,7 +288,7 @@ static void SavePackage()
         const double Start = FPlatformTime::Seconds();
         const bool bSaved = SCProcessedMeshCache::Store(*ProductionCache, Key, *Mesh, ProductionCollision, ProductionStats) &&
             ProductionCache->Flush();
-        UE_LOG(LogSCSpike, Display, TEXT("PROCESSED_SAVE ok=%d seconds=%.6f bytes=%lld"), bSaved,
+        UE_LOGF(LogSCSpike, Display, "PROCESSED_SAVE ok=%d seconds=%.6f bytes=%lld", bSaved,
             FPlatformTime::Seconds() - Start, ProductionCache->Stats().Bytes);
         bPassed &= bSaved;
         return;
@@ -304,7 +304,7 @@ static void SavePackage()
     const ITargetPlatform* Platform = GetTargetPlatformManagerRef().FindTargetPlatform(*PlatformName);
     if (!Platform)
     {
-        UE_LOG(LogSCSpike, Error, TEXT("No target platform %s"), *PlatformName);
+        UE_LOGF(LogSCSpike, Error, "No target platform %ls", *PlatformName);
         bPassed = false;
         return;
     }
@@ -333,8 +333,8 @@ static void SavePackage()
     CommitInfo.WriteOptions = IPackageWriter::EWriteOptions::Write;
     Writer->CommitPackage(MoveTemp(CommitInfo));
     bPassed &= bSaved && Writer->bWritten;
-    UE_LOG(LogSCSpike, Display, TEXT("PACKAGE_WRITER committed=%d"), Writer->bWritten);
-    UE_LOG(LogSCSpike, Display, TEXT("SAVE_PACKAGE ok=%d seconds=%.6f bytes=%lld file=%s"), bSaved, FPlatformTime::Seconds() - Start, IFileManager::Get().FileSize(*Filename), *Filename);
+    UE_LOGF(LogSCSpike, Display, "PACKAGE_WRITER committed=%d", Writer->bWritten);
+    UE_LOGF(LogSCSpike, Display, "SAVE_PACKAGE ok=%d seconds=%.6f bytes=%lld file=%ls", bSaved, FPlatformTime::Seconds() - Start, IFileManager::Get().FileSize(*Filename), *Filename);
 #endif
 }
 
@@ -355,21 +355,21 @@ static void LoadPackage(UWorld* World)
         Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/SCCache/SpikeMesh.SpikeMesh"));
     if (!Mesh)
     {
-        UE_LOG(LogSCSpike, Error, TEXT("LOAD_PACKAGE failed"));
+        UE_LOGF(LogSCSpike, Error, "LOAD_PACKAGE failed");
         bPassed = false;
         return;
     }
 #if WITH_EDITOR
     FStaticMeshCompilingManager::Get().FinishAllCompilation();
     const bool bCooked = Mesh->GetPackage()->HasAnyPackageFlags(PKG_Cooked);
-    UE_LOG(LogSCSpike, Display, TEXT("CACHE_OBJECT cooked=%d source_models=%d"), bCooked, Mesh->GetPartial<FStaticMeshEditorData>().GetNumSourceModels());
+    UE_LOGF(LogSCSpike, Display, "CACHE_OBJECT cooked=%d source_models=%d", bCooked, Mesh->GetPartial<FStaticMeshEditorData>().GetNumSourceModels());
     bPassed &= bCooked && Mesh->GetPartial<FStaticMeshEditorData>().GetNumSourceModels() == 0;
 #endif
     FStaticMeshRenderData* Data = Mesh->GetRenderData();
     if (!Data || !Data->HasValidNaniteData())
     {
         bPassed = false;
-        UE_LOG(LogSCSpike, Error, TEXT("LOAD_PACKAGE missing Nanite data"));
+        UE_LOGF(LogSCSpike, Error, "LOAD_PACKAGE missing Nanite data");
         return;
     }
     // Force a real read of the streaming sidecar; NullRHI alone never requests GPU pages.
@@ -377,7 +377,7 @@ static void LoadPackage(UWorld* World)
     const int64 StreamBytes = Nanite.StreamablePages.GetBulkDataSize();
     const void* Stream = Nanite.StreamablePages.LockReadOnly();
     bPassed &= Stream && StreamBytes > 0 && Nanite.RootData.Num() > 0;
-    UE_LOG(LogSCSpike, Display, TEXT("CACHE_NANITE root_bytes=%d stream_bytes=%lld stream_read=%d"), Nanite.RootData.Num(), StreamBytes, Stream != nullptr);
+    UE_LOGF(LogSCSpike, Display, "CACHE_NANITE root_bytes=%d stream_bytes=%lld stream_read=%d", Nanite.RootData.Num(), StreamBytes, Stream != nullptr);
     Nanite.StreamablePages.Unlock();
     bPassed &= BuildCalls == InitialBuilds && CookCalls == InitialCooks;
     Describe(Mesh, TEXT("LOAD_PACKAGE"), FPlatformTime::Seconds() - Start);
@@ -418,7 +418,7 @@ static void ExerciseCacheLifetime(UWorld* World)
     CollectGarbage(RF_NoFlags, true);
     const bool bReleased = ProductionCache->Stats().Bytes == 0;
     bPassed &= bShared && bKept && bReleased;
-    UE_LOG(LogSCSpike, Display, TEXT("PROCESSED_LIFETIME shared_collision=%d retained_live=%d reclaimed_after_gc=%d"), bShared, bKept, bReleased);
+    UE_LOGF(LogSCSpike, Display, "PROCESSED_LIFETIME shared_collision=%d retained_live=%d reclaimed_after_gc=%d", bShared, bKept, bReleased);
 }
 
 static FAutoConsoleCommandWithWorld BuildCommand(TEXT("sc.SpikeBuildMesh"), TEXT("WP-U0: build 100,352 synthetic triangles, Nanite and collision; line trace."), FConsoleCommandWithWorldDelegate::CreateStatic([](UWorld* World) { if (World) Build(World); }));
@@ -432,7 +432,7 @@ void Start()
 #if !SC_SPIKE_RAW_SERIALIZE
     if (Mode == TEXT("save-raw") || Mode == TEXT("load-raw"))
     {
-        UE_LOG(LogSCSpike, Error, TEXT("Raw serialization probe is not linked; see viewer/README.md."));
+        UE_LOGF(LogSCSpike, Error, "Raw serialization probe is not linked; see viewer/README.md.");
         FPlatformMisc::RequestExitWithStatus(false, 1);
         return;
     }
@@ -445,7 +445,7 @@ void Start()
         if (!Executed)
         {
             Executed = true;
-            UE_LOG(LogSCSpike, Display, TEXT("HOST editor=%d game_world=%d mode=%s"), WITH_EDITOR, World->IsGameWorld(), *Mode);
+            UE_LOGF(LogSCSpike, Display, "HOST editor=%d game_world=%d mode=%ls", WITH_EDITOR, World->IsGameWorld(), *Mode);
             if (Mode == TEXT("load")) LoadPackage(World);
             else if (Mode == TEXT("cycle") && FParse::Param(FCommandLine::Get(), TEXT("SCSpikeProductionMesh"))) ExerciseCacheLifetime(World);
 #if SC_SPIKE_RAW_SERIALIZE
@@ -468,7 +468,7 @@ void Start()
         }
         if (FPlatformTime::Seconds() >= ExitAt && !FParse::Param(FCommandLine::Get(), TEXT("SCSpikeStay")))
         {
-            UE_LOG(LogSCSpike, Display, TEXT("RUN_COMPLETE passed=%d build_calls=%d cook_calls=%d"), bPassed, BuildCalls, CookCalls);
+            UE_LOGF(LogSCSpike, Display, "RUN_COMPLETE passed=%d build_calls=%d cook_calls=%d", bPassed, BuildCalls, CookCalls);
             FPlatformMisc::RequestExitWithStatus(false, bPassed ? 0 : 1);
             return false;
         }

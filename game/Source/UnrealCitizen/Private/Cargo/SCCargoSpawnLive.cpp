@@ -146,7 +146,7 @@ void USCCargoSubsystem::ListSpawnCatalog(const FString& Text)
     if (RequestSpawnCatalog(&Note) != ESCCargoCatalogState::Ready)
     {
         State->CatalogListing = Text; // listed once the records are read
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_CATALOG %s"), *Note.ToString());
+        UE_LOGF(LogSCCargo, Display, "CARGO_CATALOG %ls", *Note.ToString());
         return;
     }
     State->CatalogListing.Reset();
@@ -156,10 +156,10 @@ void USCCargoSubsystem::ListSpawnCatalog(const FString& Text)
         if (!Text.IsEmpty() && !C.Commodity.ToString().Contains(Text) && !C.Label.ToString().Contains(Text)) continue;
         FString Sizes;
         for (int32 I = 0; I < C.SizesSCU.Num(); ++I) Sizes += FString::Printf(TEXT(" %d(%gx%gx%g)"), C.SizesSCU[I], C.SizesM[I].X, C.SizesM[I].Y, C.SizesM[I].Z);
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_CATALOG_COMMODITY key=%s label=\"%s\" sizes=[%s ]"), *C.Commodity.ToString(), *C.Label.ToString(), *Sizes);
+        UE_LOGF(LogSCCargo, Display, "CARGO_CATALOG_COMMODITY key=%ls label=\"%ls\" sizes=[%ls ]", *C.Commodity.ToString(), *C.Label.ToString(), *Sizes);
         ++Shown;
     }
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_CATALOG %s shown=%d"), *Note.ToString(), Shown);
+    UE_LOGF(LogSCCargo, Display, "CARGO_CATALOG %ls shown=%d", *Note.ToString(), Shown);
 }
 
 void USCCargoSubsystem::TickCatalog()
@@ -177,7 +177,7 @@ void USCCargoSubsystem::TickCatalog()
             State->CatalogTask = {};
             State->CatalogState = State->bCatalogWanted ? ESCCargoCatalogState::Loading : ESCCargoCatalogState::None;
         }
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_CATALOG reset: another archive (generation %d)"), Viewer->GetArchiveGeneration());
+        UE_LOGF(LogSCCargo, Display, "CARGO_CATALOG reset: another archive (generation %d)", Viewer->GetArchiveGeneration());
         ++Revision;
     }
     if (State->CatalogTask.IsValid())
@@ -195,12 +195,12 @@ void USCCargoSubsystem::TickCatalog()
             State->CatalogState = ESCCargoCatalogState::Failed;
             State->CatalogGeneration = INDEX_NONE;
             State->CatalogError = R.Error.IsEmpty() ? FString::Printf(TEXT("no box records among %d entities matching \"%s\""), R.Hits, *UUCSettings::Get()->CargoBoxSearch) : R.Error;
-            UE_LOG(LogSCCargo, Warning, TEXT("CARGO_CATALOG failed hits=%d reason=\"%s\""), R.Hits, *State->CatalogError);
+            UE_LOGF(LogSCCargo, Warning, "CARGO_CATALOG failed hits=%d reason=\"%ls\"", R.Hits, *State->CatalogError);
             return;
         }
         State->Catalog = R.Catalog;
         State->CatalogState = ESCCargoCatalogState::Ready;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_CATALOG ready hits=%d records=%d commodities=%d skipped=%d failed=%d unresolved=%d seconds=%.2f"), R.Hits,
+        UE_LOGF(LogSCCargo, Display, "CARGO_CATALOG ready hits=%d records=%d commodities=%d skipped=%d failed=%d unresolved=%d seconds=%.2f", R.Hits,
                R.Catalog->Num(), R.Commodities, R.Skipped, R.Failed, R.Unresolved, R.Seconds);
         if (State->CatalogListing) { const FString Listing = *State->CatalogListing; ListSpawnCatalog(Listing); } // a copy: listing clears it
         ++Revision;
@@ -215,13 +215,13 @@ void USCCargoSubsystem::TickCatalog()
         State->CatalogState = ESCCargoCatalogState::Failed;
         State->CatalogError = Viewer->CanReadArchive() ? TEXT("the archive is not open (box records are read from Data.p4k)")
                                                        : TEXT("live spawns are unavailable in this build (box records are read from Data.p4k)");
-        UE_LOG(LogSCCargo, Warning, TEXT("CARGO_CATALOG failed reason=\"%s\""), *State->CatalogError);
+        UE_LOGF(LogSCCargo, Warning, "CARGO_CATALOG failed reason=\"%ls\"", *State->CatalogError);
         return;
     }
     State->CatalogProgress = MakeShared<FSCCargoCatalogProgress>();
     State->CatalogGeneration = Viewer->GetArchiveGeneration();
     const FString Term = UUCSettings::Get()->CargoBoxSearch;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_CATALOG reading search=\"%s\" generation=%d"), *Term, State->CatalogGeneration);
+    UE_LOGF(LogSCCargo, Display, "CARGO_CATALOG reading search=\"%ls\" generation=%d", *Term, State->CatalogGeneration);
     State->CatalogTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Client = Viewer->GetClient(), Term, Progress = State->CatalogProgress] {
         return ReadCatalog(Client, Term, Progress);
     });
@@ -240,14 +240,14 @@ void USCCargoSubsystem::LoadFleet()
     const FString File = UUCSettings::Get()->ResolveCargoFleet();
     if (File.IsEmpty())
     {
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_FLEET none (CargoFleet empty): spawned cargo has no drones"));
+        UE_LOGF(LogSCCargo, Display, "CARGO_FLEET none (CargoFleet empty): spawned cargo has no drones");
         return;
     }
     FSCCargoScenario Fleet;
     FString Error;
     if (!FSCCargoScenario::Load(File, Fleet, Error))
     {
-        UE_LOG(LogSCCargo, Error, TEXT("CARGO_FLEET failed: %s"), *Error);
+        UE_LOGF(LogSCCargo, Error, "CARGO_FLEET failed: %ls", *Error);
         return;
     }
     // Its drone definition and docks only. A dock whose grid is not there yet stays: it goes down when its grid appears
@@ -269,7 +269,7 @@ void USCCargoSubsystem::LoadFleet()
     State->Scenario = MoveTemp(Fleet);
     State->bDefaultFleet = true;
     State->ResetTractor();
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_FLEET loaded=\"%s\" docks=%d (grids here: %d) drones=%d"), *File, State->Scenario.Docks.Num(), Here, Drones);
+    UE_LOGF(LogSCCargo, Display, "CARGO_FLEET loaded=\"%ls\" docks=%d (grids here: %d) drones=%d", *File, State->Scenario.Docks.Num(), Here, Drones);
 }
 
 bool USCCargoSubsystem::FleetPending() const
@@ -370,7 +370,7 @@ TArray<FString> EntitiesOf(const FSCCargoSpawnPreview& P)
 }
 void LogRefused(const FSCCargoSpawnRequest& R, const FSCCargoSpawnPreview& P, int32 SpawnId)
 {
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_SPAWN refused=%s grid=%s what=\"%s\" reason=\"%s\"%s"), *P.Refused.ToString(), *GridsText(R.Grids), *R.What, *P.Reason.ToString(),
+    UE_LOGF(LogSCCargo, Display, "CARGO_SPAWN refused=%ls grid=%ls what=\"%ls\" reason=\"%ls\"%ls", *P.Refused.ToString(), *GridsText(R.Grids), *R.What, *P.Reason.ToString(),
            SpawnId == INDEX_NONE ? TEXT("") : *FString::Printf(TEXT(" id=%d"), SpawnId));
 }
 } // namespace
@@ -401,7 +401,7 @@ int32 USCCargoSubsystem::Spawn(const FSCCargoSpawnRequest& Request, FSCCargoSpaw
         FString Ignored;
         for (const FString& E : S.Entities) RequestBoxPackage(E, Ignored);
     }
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_SPAWN_QUEUED id=%d grid=%s what=\"%s\" commodity=%s boxes=%d scu=%d%s"), S.Status.SpawnId, *GridsText(Request.Grids), *Request.What,
+    UE_LOGF(LogSCCargo, Display, "CARGO_SPAWN_QUEUED id=%d grid=%ls what=\"%ls\" commodity=%ls boxes=%d scu=%d%ls", S.Status.SpawnId, *GridsText(Request.Grids), *Request.What,
            *OutPreview.Commodity.ToString(), OutPreview.Boxes.Num(), OutPreview.TotalSCU, bWaiting ? TEXT(" waiting=catalog") : TEXT(""));
     const int32 Id = S.Status.SpawnId;
     // Older finished spawns go (their boxes stay).
@@ -534,7 +534,7 @@ void USCCargoSubsystem::TickSpawns()
         St.Text = FText::Format(LOCTEXT("Added", "Added {0} {0}|plural(one=box,other=boxes) · {1} SCU of {2}"), Ids.Num(), Scu, P.CommodityLabel);
         TArray<int32> Grids;
         for (const FSCCargoSpawnBoxPlan& B : P.Boxes) Grids.AddUnique(B.GridId);
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_SPAWN grid=%s commodity=%s boxes=%d scu=%d owner=%s id=%d ids=%s"), *GridsText(Grids), *P.Commodity.ToString(), Ids.Num(), Scu,
+        UE_LOGF(LogSCCargo, Display, "CARGO_SPAWN grid=%ls commodity=%ls boxes=%d scu=%d owner=%ls id=%d ids=%ls", *GridsText(Grids), *P.Commodity.ToString(), Ids.Num(), Scu,
                *FString::JoinBy(Owners, TEXT("+"), [](FName N) { return N.ToString(); }), St.SpawnId, *GridsText(Ids));
         ++Revision;
     }
@@ -623,7 +623,7 @@ bool USCCargoSubsystem::ClearLocation(int32 LocationId, TArray<int32>& OutRemove
         const FBox Around = Region.ExpandBy(300);
         WakeLoose(&Around);
     }
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_CLEAR location=%d removed=%d scu=%d kept=%d ids=%s"), LocationId, OutRemoved.Num(), Scu, OutKept, *GridsText(OutRemoved));
+    UE_LOGF(LogSCCargo, Display, "CARGO_CLEAR location=%d removed=%d scu=%d kept=%d ids=%ls", LocationId, OutRemoved.Num(), Scu, OutKept, *GridsText(OutRemoved));
     return true;
 }
 

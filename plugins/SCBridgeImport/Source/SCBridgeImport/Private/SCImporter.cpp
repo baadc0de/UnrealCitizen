@@ -67,7 +67,7 @@ ASCVehicle* USCImportLibrary::ImportVehicleFrom(UWorld* World, FSCPackageSource&
     if (Retained)
         if (auto* Viewer = USCViewerSubsystem::Get(World)) Viewer->ConfigureProcessedImport(Options, true);
     FSCImportResult Result;
-    if (!FSCImporter::Import(Source, Options, Result, Retained)) UE_LOG(LogSCImport, Error, TEXT("IMPORT_FAILED %s"), *Result.Error);
+    if (!FSCImporter::Import(Source, Options, Result, Retained)) UE_LOGF(LogSCImport, Error, "IMPORT_FAILED %ls", *Result.Error);
     if (ASCVehicle* Vehicle = Result.Vehicle.Get())
     {
         // Test/UI convenience: keep the complete model above the Viewer floor.
@@ -92,7 +92,7 @@ ASCVehicle* USCImportLibrary::ImportEnvironmentFrom(UWorld* World, FSCPackageSou
     Options.bPublish = false; // not the world's current vehicle
     Options.bEnvironment = true;
     FSCImportResult Result;
-    if (!FSCImporter::Import(Source, Options, Result)) UE_LOG(LogSCImport, Error, TEXT("IMPORT_FAILED %s"), *Result.Error);
+    if (!FSCImporter::Import(Source, Options, Result)) UE_LOGF(LogSCImport, Error, "IMPORT_FAILED %ls", *Result.Error);
     return Result.Vehicle.Get();
 }
 bool USCImportLibrary::VerifyPackage(UObject* Context, const FString& Folder, const FString& Tar)
@@ -111,13 +111,13 @@ bool FSCImporter::Verify(const FString& Folder, const FString& Tar, UWorld* Worl
     TArray64<uint8> Bytes;
     if (!FFileHelper::LoadFileToArray(Bytes, *Tar))
     {
-        UE_LOG(LogSCImport, Error, TEXT("Cannot read verification tar"));
+        UE_LOGF(LogSCImport, Error, "Cannot read verification tar");
         return false;
     }
     FSCTarPackageSource Memory(MoveTemp(Bytes));
     if (!Memory.IsValid())
     {
-        UE_LOG(LogSCImport, Error, TEXT("%s"), *Memory.GetError());
+        UE_LOGF(LogSCImport, Error, "%ls", *Memory.GetError());
         return false;
     }
     // Preload placeholder before baseline; it may lazily load engine dependencies.
@@ -133,7 +133,7 @@ bool FSCImporter::Verify(const FString& Folder, const FString& Tar, UWorld* Worl
     FSCImportResult First, Second;
     if (!Import(Disk, Options, First))
     {
-        UE_LOG(LogSCImport, Error, TEXT("VERIFY folder failed: %s"), *First.Error);
+        UE_LOGF(LogSCImport, Error, "VERIFY folder failed: %ls", *First.Error);
         return false;
     }
     TArray<TWeakObjectPtr<UObject>> Old;
@@ -154,7 +154,7 @@ bool FSCImporter::Verify(const FString& Folder, const FString& Tar, UWorld* Worl
     if (const auto* RootStats = First.MeshStats.Find(First.Vehicle->Manifest.Root.MeshAsset)) bRepresentations &= RootStats->Cards > 0;
     if (First.Vehicle->Manifest.Root.MeshAsset.IsEmpty())
     {
-        UE_LOG(LogSCImport, Error, TEXT("Hull verification requires root geometry"));
+        UE_LOGF(LogSCImport, Error, "Hull verification requires root geometry");
         Unload(World);
         return false;
     }
@@ -171,10 +171,10 @@ bool FSCImporter::Verify(const FString& Folder, const FString& Tar, UWorld* Worl
                        Hit.GetActor() == First.Vehicle.Get() && Cast<UStaticMeshComponent>(Hit.GetComponent()) &&
                        Hit.GetComponent()->ComponentHasTag(FName(*First.Vehicle->Manifest.Root.MeshAsset));
         }
-    UE_LOG(LogSCImport, Display, TEXT("TRACE hit_hull=%d"), bHitHull);
+    UE_LOGF(LogSCImport, Display, "TRACE hit_hull=%d", bHitHull);
     if (!Import(Memory, Options, Second))
     {
-        UE_LOG(LogSCImport, Error, TEXT("VERIFY tar failed: %s"), *Second.Error);
+        UE_LOGF(LogSCImport, Error, "VERIFY tar failed: %ls", *Second.Error);
         return false;
     }
     FlushRenderingCommands();
@@ -193,9 +193,9 @@ bool FSCImporter::Verify(const FString& Folder, const FString& Tar, UWorld* Worl
     const int32 Final = StaticMeshCount();
     GEngine->Exec(World, TEXT("obj list class=StaticMesh"));
     const bool bPassed = bLights && bSame && bHitHull && bRepresentations && Leaks == 0 && Final == Baseline && Loaded == Reloaded;
-    UE_LOG(LogSCImport, Display,
-           TEXT("VERIFY passed=%d folder_assets=%d tar_assets=%d folder_instances=%d tar_instances=%d representations=%d old_live=%d "
-                "tracked_old=%d baseline=%d loaded=%d reloaded=%d final=%d first_s=%.4f second_s=%.4f"),
+    UE_LOGF(LogSCImport, Display,
+           "VERIFY passed=%d folder_assets=%d tar_assets=%d folder_instances=%d tar_instances=%d representations=%d old_live=%d "
+                "tracked_old=%d baseline=%d loaded=%d reloaded=%d final=%d first_s=%.4f second_s=%.4f",
            bPassed, First.MeshCount, Second.MeshCount, First.InstanceCount, Second.InstanceCount, bRepresentations, Leaks, Old.Num(),
            Baseline, Loaded, Reloaded, Final, First.TotalSeconds, Second.TotalSeconds);
     return bPassed;

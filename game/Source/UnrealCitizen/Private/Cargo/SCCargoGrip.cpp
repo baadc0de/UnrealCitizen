@@ -378,7 +378,7 @@ void USCCargoSubsystem::GripTick(FSCCargoMove& M, ASCCargoContainer* A, const TA
             {
                 MoveTo(I, Planned, Here.Station);
                 bAnyMoving = !bAtOnce;
-                UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIP_PICK move=%d box=%d drone=%d back=planned why=\"%s\""), M.MoveId, M.Plan.BoxId, D->DroneId, *Calm);
+                UE_LOGF(LogSCCargo, Display, "CARGO_GRIP_PICK move=%d box=%d drone=%d back=planned why=\"%ls\"", M.MoveId, M.Plan.BoxId, D->DroneId, *Calm);
             }
             continue;
         }
@@ -402,7 +402,7 @@ void USCCargoSubsystem::GripTick(FSCCargoMove& M, ASCCargoContainer* A, const TA
                     }
                 MoveTo(I, Best, Here.Station);
                 bAnyMoving = true;
-                UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIP_PICK move=%d box=%d drone=%d back=%s move_cm=%.0f why=\"%s\""), M.MoveId, M.Plan.BoxId, D->DroneId,
+                UE_LOGF(LogSCCargo, Display, "CARGO_GRIP_PICK move=%d box=%d drone=%d back=%ls move_cm=%.0f why=\"%ls\"", M.MoveId, M.Plan.BoxId, D->DroneId,
                        Best.bPlanned ? TEXT("planned") : KindName(Best.Kind), BestCm, *Why);
                 continue;
             }
@@ -442,7 +442,7 @@ void USCCargoSubsystem::GripTick(FSCCargoMove& M, ASCCargoContainer* A, const TA
         }
         const double CapNow = M.GotGrip[I] ? CapCm : -1.0;
         if (K != INDEX_NONE && !Viable[K].bPlanned) M.GotGrip[I] = true;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIP_PICK move=%d box=%d drone=%d pick=%d to=%s face=%d planned=%d move_cm=%.0f cap_cm=%.0f viable=%d of %d far=%d ms=%.1f%s%s"),
+        UE_LOGF(LogSCCargo, Display, "CARGO_GRIP_PICK move=%d box=%d drone=%d pick=%d to=%ls face=%d planned=%d move_cm=%.0f cap_cm=%.0f viable=%d of %d far=%d ms=%.1f%ls%ls",
                M.MoveId, M.Plan.BoxId, D->DroneId, M.Picks[I], K != INDEX_NONE ? KindName(Viable[K].Kind) : TEXT("stay"), K != INDEX_NONE ? Viable[K].Face : -1,
                K != INDEX_NONE && Viable[K].bPlanned, K != INDEX_NONE ? MoveCm[K] : 0.0, CapNow, Viable.Num(), Tried, Far, (FPlatformTime::Seconds() - T0) * 1000.0,
                Viable.IsEmpty() ? TEXT(" last=") : TEXT(""), Viable.IsEmpty() ? *FString::Printf(TEXT("\"%s\""), *LastWhy) : TEXT(""));

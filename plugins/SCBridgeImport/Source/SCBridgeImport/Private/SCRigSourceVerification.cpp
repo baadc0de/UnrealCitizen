@@ -60,7 +60,7 @@ bool SCVerifySourcePose(ASCVehicle* Vehicle)
                 MaxCableAngle = FMath::Max(MaxCableAngle, Angle);
                 ++CableChecks;
                 OK &= Angle <= 0.05;
-                UE_LOG(LogSCImport, Display, TEXT("SOURCE_CABLE_FRAME0 bone=%s degrees=%.9f tolerance_degrees=0.05"), *Node.SourceName,
+                UE_LOGF(LogSCImport, Display, "SOURCE_CABLE_FRAME0 bone=%ls degrees=%.9f tolerance_degrees=0.05", *Node.SourceName,
                        Angle);
             }
             if (!Scorpius || !Track.bPosition) continue;
@@ -119,8 +119,8 @@ bool SCVerifySourcePose(ASCVehicle* Vehicle)
             {
                 OK &= FVector::Distance(Pose.GetTranslation(), Node.Local.GetTranslation()) <= 0.01;
                 const FVector World = Rig->GetBoneTransform(Track.Bone).GetLocation();
-                UE_LOG(LogSCImport, Display,
-                       TEXT("SOURCE_FRONT_BASE_ARM local_cm=(%.9f,%.9f,%.9f) world_cm=(%.9f,%.9f,%.9f) bind_error_cm=%.9f"),
+                UE_LOGF(LogSCImport, Display,
+                       "SOURCE_FRONT_BASE_ARM local_cm=(%.9f,%.9f,%.9f) world_cm=(%.9f,%.9f,%.9f) bind_error_cm=%.9f",
                        Pose.GetTranslation().X, Pose.GetTranslation().Y, Pose.GetTranslation().Z, World.X, World.Y, World.Z,
                        FVector::Distance(Pose.GetTranslation(), Node.Local.GetTranslation()));
             }
@@ -128,9 +128,9 @@ bool SCVerifySourcePose(ASCVehicle* Vehicle)
     }
     OK &= !Scorpius || (Positions == 15 && BindEndpoints == 7);
     OK &= !Gladius || CableChecks > 0;
-    UE_LOG(LogSCImport, Display,
-           TEXT("SOURCE_POSE_CHECK passed=%d positions=%d max_position_cm=%.9f tolerance_cm=0.01 bind_endpoints=%d max_bind_cm=%.9f "
-                "cable_checks=%d max_cable_degrees=%.9f"),
+    UE_LOGF(LogSCImport, Display,
+           "SOURCE_POSE_CHECK passed=%d positions=%d max_position_cm=%.9f tolerance_cm=0.01 bind_endpoints=%d max_bind_cm=%.9f "
+                "cable_checks=%d max_cable_degrees=%.9f",
            OK, Positions, MaxPosition, BindEndpoints, MaxBindPosition, CableChecks, MaxCableAngle);
     Vehicle->ResetPose();
     return OK;

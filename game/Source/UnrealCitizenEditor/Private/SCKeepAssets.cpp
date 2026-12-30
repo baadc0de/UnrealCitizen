@@ -270,8 +270,8 @@ FSCKeepResult SCKeepAssets::Keep(ASCVehicle* Vehicle, const FString& Entity)
             K.Warnings.Add(TEXT("save failed: ") + Package->GetName());
     }
     for (const FString& W : K.Warnings)
-        UE_LOG(LogSCKeep, Warning, TEXT("KEEP_WARNING %s"), *W);
-    UE_LOG(LogSCKeep, Display, TEXT("KEEP root=%s packages=%d saved=%d warnings=%d seconds=%.3f"), *K.Root, K.Packages.Num(), Saved,
+        UE_LOGF(LogSCKeep, Warning, "KEEP_WARNING %ls", *W);
+    UE_LOGF(LogSCKeep, Display, "KEEP root=%ls packages=%d saved=%d warnings=%d seconds=%.3f", *K.Root, K.Packages.Num(), Saved,
            K.Warnings.Num(), FPlatformTime::Seconds() - Start);
     Result.Root = K.Root;
     Result.Saved = Saved;

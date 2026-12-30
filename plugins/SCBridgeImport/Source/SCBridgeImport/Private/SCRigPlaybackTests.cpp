@@ -161,7 +161,7 @@ bool FSCRigPlayback::RunTest(const FString&)
     }
     TestTrue(TEXT("relative option weights affect selection"), WeightedWins >= 28);
     Vehicle->ResetPose();
-    UE_LOG(LogTemp, Display, TEXT("PLAYBACK_REGRESSION idle_ticks=120 idle_evaluations=%llu active_after_finish=%d weighted_wins=%d/32"),
+    UE_LOGF(LogTemp, Display, "PLAYBACK_REGRESSION idle_ticks=120 idle_evaluations=%llu active_after_finish=%d weighted_wins=%d/32",
            IdleEvaluations, Vehicle->Playback.Num(), WeightedWins);
     Vehicle->Destroy();
     World->DestroyWorld(false);

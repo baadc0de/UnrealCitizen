@@ -248,7 +248,7 @@ void ASCFirstPersonCharacter::Tick(float DeltaSeconds)
         GridVehicle = Vehicle;
         RefreshMoveIgnores(bInGrid, Ridden);
         if (bGridChanged)
-            UE_LOG(LogTemp, Display, TEXT("FP_GRID inside=%d hull_colliders=%d relative=%s"), int32(bInGrid), Vehicle->HullColliders.Num(),
+            UE_LOGF(LogTemp, Display, "FP_GRID inside=%d hull_colliders=%d relative=%ls", int32(bInGrid), Vehicle->HullColliders.Num(),
                    *GetVehicleRelativeLocation().ToCompactString());
     }
     UpdateRideTrace(Ridden);
@@ -274,7 +274,7 @@ void ASCFirstPersonCharacter::Tick(float DeltaSeconds)
         SetActorTransform(LastSpawn, false, nullptr, ETeleportType::TeleportPhysics);
         GetCharacterMovement()->StopMovementImmediately();
         ++RecoveryCount;
-        UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_RECOVER count=%d"), RecoveryCount);
+        UE_LOGF(LogTemp, Display, "FIRST_PERSON_RECOVER count=%d", RecoveryCount);
     }
 }
 namespace
@@ -404,7 +404,7 @@ bool ASCFirstPersonCharacter::Place(FVector Floor, const FSCSeatBox* Seat, bool 
     BlockedSeconds = 0;
     bStuck = false;
     bTeleportMenuOpen = false;
-    UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_SPAWN location=%s relative=%s crouched=%d"), *Centre.ToString(),
+    UE_LOGF(LogTemp, Display, "FIRST_PERSON_SPAWN location=%ls relative=%ls crouched=%d", *Centre.ToString(),
            *GetVehicleRelativeLocation().ToCompactString(), bCrouchedSpot);
     return true;
 }
@@ -441,7 +441,7 @@ bool ASCFirstPersonCharacter::TeleportToSpawn(int32 Index)
         bPlaced = bOutside ? Place(Floor, nullptr, true) : TeleportToFloor(Floor, bSeat);
     if (!bPlaced)
     {
-        UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_SPAWN_REJECT index=%d kind=%s pos=%s label=\"%s\" reason=no_clear_capsule"), Index,
+        UE_LOGF(LogTemp, Display, "FIRST_PERSON_SPAWN_REJECT index=%d kind=%ls pos=%ls label=\"%ls\" reason=no_clear_capsule", Index,
                *Point.Kind.ToString(), *Point.Transform.GetLocation().ToCompactString(), *Point.DisplayName);
         return false;
     }
@@ -452,7 +452,7 @@ bool ASCFirstPersonCharacter::TeleportToSpawn(int32 Index)
         const FVector ToShip = Vehicle->GetActorTransform().InverseTransformVectorNoScale(Vehicle->ExplorationBounds().GetCenter() - GetActorLocation());
         SetVehicleRelativeView(float(ToShip.Rotation().Yaw), 0);
     }
-    UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_AT index=%d kind=%s label=\"%s\""), Index, *Point.Kind.ToString(), *Point.DisplayName);
+    UE_LOGF(LogTemp, Display, "FIRST_PERSON_AT index=%d kind=%ls label=\"%ls\"", Index, *Point.Kind.ToString(), *Point.DisplayName);
     return true;
 }
 ASCVehicle* ASCFirstPersonCharacter::GetHangar() const
@@ -485,10 +485,10 @@ const TArray<FSCSpawnPoint>& ASCFirstPersonCharacter::GetHangarSpots()
             continue;
         }
         ++Rejected;
-        UE_LOG(LogTemp, Display, TEXT("HANGAR_WAYPOINT_REJECT source=%s pos=%s label=\"%s\" reason=%s"), *W.Source.ToString(),
+        UE_LOGF(LogTemp, Display, "HANGAR_WAYPOINT_REJECT source=%ls pos=%ls label=\"%ls\" reason=%ls", *W.Source.ToString(),
                *W.Transform.GetLocation().ToCompactString(), *W.DisplayName, bCrouched ? TEXT("crouched_only") : TEXT("no_clear_capsule"));
     }
-    UE_LOG(LogTemp, Display, TEXT("HANGAR_SPOTS hangar=%s waypoints=%d standing=%d rejected=%d"), *Hangar->GetName(), Hangar->Waypoints.Num(),
+    UE_LOGF(LogTemp, Display, "HANGAR_SPOTS hangar=%ls waypoints=%d standing=%d rejected=%d", *Hangar->GetName(), Hangar->Waypoints.Num(),
            HangarSpots.Num(), Rejected);
     return HangarSpots;
 }
@@ -505,12 +505,12 @@ bool ASCFirstPersonCharacter::TeleportToHangar(int32 Index)
     bool bCrouched = false;
     if (!ResolveSpawn(Hint, Centre, bCrouched) || bCrouched || !TeleportToFloor(Hint))
     {
-        UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_SPAWN_REJECT hangar=%d source=%s label=\"%s\" reason=%s"), Index,
+        UE_LOGF(LogTemp, Display, "FIRST_PERSON_SPAWN_REJECT hangar=%d source=%ls label=\"%ls\" reason=%ls", Index,
                *Point.Source.ToString(), *Point.DisplayName, bCrouched ? TEXT("crouched_only") : TEXT("no_clear_capsule"));
         return false;
     }
     IncludeHangarFloors();
-    UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_AT hangar=%d kind=%s source=%s label=\"%s\""), Index, *Point.Kind.ToString(), *Point.Source.ToString(),
+    UE_LOGF(LogTemp, Display, "FIRST_PERSON_AT hangar=%d kind=%ls source=%ls label=\"%ls\"", Index, *Point.Kind.ToString(), *Point.Source.ToString(),
            *Point.DisplayName);
     return true;
 }
@@ -554,7 +554,7 @@ bool ASCFirstPersonCharacter::TeleportToDestination(const FSCTeleportRow& Row, c
     const int32 At = FindDestination(Row, Label);
     if (At == INDEX_NONE)
     {
-        UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_SPAWN_REJECT label=\"%s\" reason=no_longer_listed"), *Label);
+        UE_LOGF(LogTemp, Display, "FIRST_PERSON_SPAWN_REJECT label=\"%ls\" reason=no_longer_listed", *Label);
         return false;
     }
     return TeleportToRow(At);
@@ -613,7 +613,7 @@ bool ASCFirstPersonCharacter::Explore(ASCVehicle* InVehicle)
         for (int32 I : Kind == FSCSpawnKind::Entrance ? Listed : Candidates) // the entrances in the game's order, the main one first
             if (Vehicle->SpawnPoints[I].Kind == Kind && TeleportToSpawn(I))
             {
-                UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_BEST kind=%s label=%s"), *Kind.ToString(), *Vehicle->SpawnPoints[I].DisplayName);
+                UE_LOGF(LogTemp, Display, "FIRST_PERSON_BEST kind=%ls label=%ls", *Kind.ToString(), *Vehicle->SpawnPoints[I].DisplayName);
                 return true;
             }
     return false;
@@ -716,7 +716,7 @@ bool ASCFirstPersonCharacter::Interact()
     {
         if (AimedFloorOption == INDEX_NONE)
         {
-            UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s option=none handled=0 (the crosshair is on the panel, off its rows)"),
+            UE_LOGF(LogTemp, Display, "FP_PANEL_PRESS panel=%ls option=none handled=0 (the crosshair is on the panel, off its rows)",
                    *Vehicle->FloorPanels[AimedFloorPanel].EntityId);
             return false;
         }
@@ -726,14 +726,14 @@ bool ASCFirstPersonCharacter::Interact()
         const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(Panel); // the prompt lists them in this order
         if (!Offers.IsValidIndex(Prompt.Selected))
         {
-            UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s option=none handled=0 (a floor-select panel: the crosshair is off its face's rows)"),
+            UE_LOGF(LogTemp, Display, "FP_PANEL_PRESS panel=%ls option=none handled=0 (a floor-select panel: the crosshair is off its face's rows)",
                    *Panel.EntityId);
             return false;
         }
         const FName Interaction = Offers[Prompt.Selected].Name;
         const FString Refusal = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Interaction); // greyed in the prompt
         const int32 Handled = Refusal.IsEmpty() ? Vehicle->SendInteractionIn(Panel.Interior, Panel.EntityId, Interaction, TOptional<FVector>(GetActorLocation())) : 0;
-        UE_LOG(LogTemp, Display, TEXT("FP_PANEL_PRESS panel=%s label=\"%s\" interaction=\"%s\" handled=%d refused=\"%s\""), *Panel.EntityId, *Panel.Label,
+        UE_LOGF(LogTemp, Display, "FP_PANEL_PRESS panel=%ls label=\"%ls\" interaction=\"%ls\" handled=%d refused=\"%ls\"", *Panel.EntityId, *Panel.Label,
                *Interaction.ToString(), Handled, *Refusal);
         return Handled > 0;
     };
@@ -756,8 +756,8 @@ bool ASCFirstPersonCharacter::Interact()
     // fences its write; WP-F9 §5 toggles, review r2 finding 4).
     const FString Refusal = Vehicle->ToggleShipDoor(Door, Pick.bLockControl, Vehicle->ShipLinkPlayer(), GetActorLocation());
     const bool bToggled = Refusal.IsEmpty();
-    if (!bToggled && Door != INDEX_NONE) UE_LOG(LogTemp, Display, TEXT("FP_DOOR_REFUSED door=%d reason=%s"), Door, *Refusal);
-    UE_LOG(LogTemp, Display, TEXT("FP_INTERACT door=%d via=%s hit=%s dist=%.0f reach=%.0f toggled=%d label=\"%s\""), Door, *Pick.Via, *Pick.Hit,
+    if (!bToggled && Door != INDEX_NONE) UE_LOGF(LogTemp, Display, "FP_DOOR_REFUSED door=%d reason=%ls", Door, *Refusal);
+    UE_LOGF(LogTemp, Display, "FP_INTERACT door=%d via=%ls hit=%ls dist=%.0f reach=%.0f toggled=%d label=\"%ls\"", Door, *Pick.Via, *Pick.Hit,
            Pick.Distance, Pick.Reach, bToggled, Vehicle->Doors.IsValidIndex(Door) ? *Vehicle->Doors[Door].DisplayName : TEXT(""));
     return bToggled;
 }
@@ -818,7 +818,7 @@ void ASCFirstPersonCharacter::UpdateFloorPanelAim()
             AimedFloorOption = Option;
             const FSCFloorPanelOption* O = Vehicle->FloorPanels.IsValidIndex(Panel) && Vehicle->FloorPanels[Panel].Layout.Options.IsValidIndex(Option)
                                                ? &Vehicle->FloorPanels[Panel].Layout.Options[Option] : nullptr;
-            UE_LOG(LogTemp, Display, TEXT("FP_PANEL_AIM panel=%d option=%d stop=%d label=\"%s\" content=%.3f,%.3f"), Panel, Option, O ? O->Stop : INDEX_NONE,
+            UE_LOGF(LogTemp, Display, "FP_PANEL_AIM panel=%d option=%d stop=%d label=\"%ls\" content=%.3f,%.3f", Panel, Option, O ? O->Stop : INDEX_NONE,
                    O ? *O->Label : TEXT(""), Content.X, Content.Y);
         }
         Vehicle->SetFloorPanelHighlight(AimedFloorPanel, AimedFloorOption);
@@ -835,7 +835,7 @@ void ASCFirstPersonCharacter::UpdateRideLog()
         const USceneComponent* Anchor = Vehicle->Lifts.IsValidIndex(Lift) ? Vehicle->Lifts[Lift]->Anchor.Get() : nullptr;
         const double Feet = GetActorLocation().Z - GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
         const auto& Floor = GetCharacterMovement()->CurrentFloor;
-        UE_LOG(LogTemp, Display, TEXT("LIFT_RIDE lift=%d base=%s asset=%s rel_z_cm=%.2f floor_dist_cm=%.2f lift_state=%s pos=%s"), Lift,
+        UE_LOGF(LogTemp, Display, "LIFT_RIDE lift=%d base=%ls asset=%ls rel_z_cm=%.2f floor_dist_cm=%.2f lift_state=%ls pos=%ls", Lift,
                Base ? *Base->GetName() : TEXT("-"),
                Base && !Base->ComponentTags.IsEmpty() ? *FPaths::GetBaseFilename(Base->ComponentTags[0].ToString()) : Base && Base->GetOwner() ? *Base->GetOwner()->GetName() : TEXT("-"), Anchor ? Feet - Anchor->GetComponentLocation().Z : 0.0, Floor.bBlockingHit ? Floor.FloorDist : -1.0,
                Vehicle->Lifts.IsValidIndex(Lift) ? LexToString(Vehicle->Lifts[Lift]->State) : TEXT("-"), *GetVehicleRelativeLocation().ToCompactString());
@@ -856,7 +856,7 @@ void ASCFirstPersonCharacter::RefreshMoveIgnores(bool bInGrid, int32 Lift)
         for (const TWeakObjectPtr<UPrimitiveComponent>& C : Vehicle->LiftPathObstacles(Lift))
             if (UPrimitiveComponent* P = C.Get()) { Capsule->IgnoreComponentWhenMoving(P, true); ++Passed; }
     if (Lift != RiddenLift || (Vehicle->Lifts.IsValidIndex(Lift) && Vehicle->Lifts[Lift]->LegStartedAt != RiddenLeg))
-        UE_LOG(LogTemp, Display, TEXT("LIFT_RIDER lift=%d leg_t=%.3f passed=%d relative=%s"), Lift,
+        UE_LOGF(LogTemp, Display, "LIFT_RIDER lift=%d leg_t=%.3f passed=%d relative=%ls", Lift,
                Vehicle->Lifts.IsValidIndex(Lift) ? Vehicle->Lifts[Lift]->LegStartedAt : -1.0, Passed, *GetVehicleRelativeLocation().ToCompactString());
     RiddenLift = Lift;
     RiddenLeg = Vehicle->Lifts.IsValidIndex(Lift) ? Vehicle->Lifts[Lift]->LegStartedAt : -1;
@@ -878,13 +878,13 @@ void ASCFirstPersonCharacter::UpdateRideTrace(int32 Lift)
         ++TraceSamples;
         TraceOtherBase += !bOnCarriage;
         const auto& Floor = GetCharacterMovement()->CurrentFloor;
-        UE_LOG(LogTemp, Display, TEXT("LIFT_RIDE_TICK lift=%d t=%.3f s_m=%.3f anchor_z=%.2f rel_z_cm=%.2f floor_dist_cm=%.2f base=%s"), Lift,
+        UE_LOGF(LogTemp, Display, "LIFT_RIDE_TICK lift=%d t=%.3f s_m=%.3f anchor_z=%.2f rel_z_cm=%.2f floor_dist_cm=%.2f base=%ls", Lift,
                GetWorld()->GetTimeSeconds(), Vehicle->Lifts[Lift]->S, TraceAnchorZ, Rel, Floor.bBlockingHit ? Floor.FloorDist : -1.0,
                Base ? *Base->GetName() : TEXT("-"));
     }
     else if (!Anchor && TraceSamples > 0)
     {
-        UE_LOG(LogTemp, Display, TEXT("LIFT_RIDE_LEG samples=%d rel_z_min_cm=%.2f rel_z_max_cm=%.2f spread_cm=%.2f off_carriage=%d relative=%s"), TraceSamples,
+        UE_LOGF(LogTemp, Display, "LIFT_RIDE_LEG samples=%d rel_z_min_cm=%.2f rel_z_max_cm=%.2f spread_cm=%.2f off_carriage=%d relative=%ls", TraceSamples,
                TraceMin, TraceMax, TraceMax - TraceMin, TraceOtherBase, *GetVehicleRelativeLocation().ToCompactString());
         TraceSamples = TraceOtherBase = 0;
     }
@@ -902,7 +902,7 @@ void ASCFirstPersonCharacter::ToggleNoclip()
                 GetCapsuleComponent()->GetCollisionShape(), Params))
         {
             NoclipRefusedSeconds = NoclipRefusalSeconds;
-            UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_NOCLIP refused=1 relative=%s"), *GetVehicleRelativeLocation().ToCompactString());
+            UE_LOGF(LogTemp, Display, "FIRST_PERSON_NOCLIP refused=1 relative=%ls", *GetVehicleRelativeLocation().ToCompactString());
             return;
         }
     }
@@ -911,7 +911,7 @@ void ASCFirstPersonCharacter::ToggleNoclip()
     SetActorEnableCollision(!bNoclip);
     GetCharacterMovement()->SetMovementMode(bNoclip ? MOVE_Flying : MOVE_Falling);
     GetCharacterMovement()->StopMovementImmediately();
-    UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_NOCLIP on=%d relative=%s"), bNoclip, *GetVehicleRelativeLocation().ToCompactString());
+    UE_LOGF(LogTemp, Display, "FIRST_PERSON_NOCLIP on=%d relative=%ls", bNoclip, *GetVehicleRelativeLocation().ToCompactString());
 }
 bool ASCFirstPersonCharacter::SetNoclip(bool bOn)
 {
@@ -941,7 +941,7 @@ void ASCFirstPersonCharacter::SetMenuOpen(bool bOpen)
         Body->SetTrigger(false);
         bOrbiting = false;
     }
-    UE_LOG(LogTemp, Display, TEXT("FP_MENU open=%d"), bOpen);
+    UE_LOGF(LogTemp, Display, "FP_MENU open=%d", bOpen);
 }
 void ASCFirstPersonCharacter::SetTorchAudio(ASCVehicle* Kit, const FString& ItemEntity)
 {
@@ -954,7 +954,7 @@ void ASCFirstPersonCharacter::SetTorch(bool bOn)
         if (USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this))
             Audio->PlayItemAction(TorchKit.Get(), TorchItem, bOn ? TEXT("Light_On_SFX") : TEXT("Light_Off_SFX"), Flashlight); // WP-A1
     Flashlight->SetVisibility(bOn);
-    UE_LOG(LogTemp, Display, TEXT("FP_TORCH on=%d source=%s at=%s dir=%s cd=%.0f"), bOn, *TorchSource,
+    UE_LOGF(LogTemp, Display, "FP_TORCH on=%d source=%ls at=%ls dir=%ls cd=%.0f", bOn, *TorchSource,
            *Flashlight->GetComponentLocation().ToCompactString(), *Flashlight->GetForwardVector().ToCompactString(), Flashlight->Intensity);
 }
 void ASCFirstPersonCharacter::SetTorchLight(const FSCFlashlight* Game, UMaterialInterface* LightFunction)
@@ -964,18 +964,18 @@ void ASCFirstPersonCharacter::SetTorchLight(const FSCFlashlight* Game, UMaterial
         FSCLights::ApplyFlashlight(Flashlight, *Game, LightFunction);
         TorchSource = TEXT("game:") + Game->Entity;
         const FSCLights::FFlashlightSettings S = FSCLights::FlashlightSettings(*Game);
-        UE_LOG(LogTemp, Display,
-               TEXT("FP_TORCH_LIGHT source=%s port=%s cd=%.0f radius_cm=%.0f half_fov=%.1f bulb_cm=%.2f color=%s cookie=%s gobo=%d"),
+        UE_LOGF(LogTemp, Display,
+               "FP_TORCH_LIGHT source=%ls port=%ls cd=%.0f radius_cm=%.0f half_fov=%.1f bulb_cm=%.2f color=%ls cookie=%ls gobo=%d",
                *TorchSource, *Game->Port, S.Candela, S.RadiusCm, S.HalfFovDeg, S.BulbCm, *Game->Color.ToHex(), *Game->Cookie,
                LightFunction != nullptr);
         if (!LightFunction)
-            UE_LOG(LogTemp, Warning, TEXT("FP_TORCH_LIGHT %s: cookie %s has no light function (package path '%s'): the projector is unshaped"),
+            UE_LOGF(LogTemp, Warning, "FP_TORCH_LIGHT %ls: cookie %ls has no light function (package path '%ls'): the projector is unshaped",
                    *Game->Entity, *Game->Cookie, *Game->ProjectorTexture);
         return;
     }
     ApplyFallbackTorch(Flashlight);
     TorchSource = TEXT("fallback");
-    UE_LOG(LogTemp, Display, TEXT("FP_TORCH_LIGHT source=fallback (no game flashlight: no body, a loadout without one, or sc.FP.TorchLight 0) cd=%.0f"),
+    UE_LOGF(LogTemp, Display, "FP_TORCH_LIGHT source=fallback (no game flashlight: no body, a loadout without one, or sc.FP.TorchLight 0) cd=%.0f",
            TorchCandelas);
 }
 const TArray<TPair<FKey, ESCFirstPersonAction>>& ASCFirstPersonCharacter::KeyTable()
@@ -1256,12 +1256,12 @@ void ASCFirstPersonCharacter::UpdatePrompt()
 {
     const FString Before = Prompt.Describe();
     Prompt.Update(BuildPrompt());
-    if (const FString After = Prompt.Describe(); After != Before) UE_LOG(LogTemp, Display, TEXT("FP_PROMPT %s"), *After);
+    if (const FString After = Prompt.Describe(); After != Before) UE_LOGF(LogTemp, Display, "FP_PROMPT %ls", *After);
 }
 bool ASCFirstPersonCharacter::CyclePrompt(int32 Steps)
 {
     if (!Prompt.Cycle(Steps)) return false;
-    UE_LOG(LogTemp, Display, TEXT("FP_PROMPT_SELECT %s"), *Prompt.Describe());
+    UE_LOGF(LogTemp, Display, "FP_PROMPT_SELECT %ls", *Prompt.Describe());
     return true;
 }
 float ASCFirstPersonCharacter::GetInteractReach() const { return InteractReach; }

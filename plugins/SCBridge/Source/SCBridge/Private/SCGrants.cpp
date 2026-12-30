@@ -83,12 +83,12 @@ private:
     {
         if (bGate)
         {
-            UE_LOG(LogSCGrants, Display, TEXT("GRANTS_GATED %s %016llx refused: the ship's placement is not registered yet or is being torn down"),
+            UE_LOGF(LogSCGrants, Display, "GRANTS_GATED %ls %016llx refused: the ship's placement is not registered yet or is being torn down",
                    SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id);
         }
         else if (++Refusals <= 8 || Refusals % 100 == 0)
         {
-            UE_LOG(LogSCGrants, Error, TEXT("GRANTS_UNAVAILABLE %s %016llx refused (refusals=%d): the grant session is not open"),
+            UE_LOGF(LogSCGrants, Error, "GRANTS_UNAVAILABLE %ls %016llx refused (refusals=%d): the grant session is not open",
                    SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, Refusals);
         }
         // Review r10 #8 (I4): the gate's refusal is a known local refusal, never "unknown" (no session's is unknown).
@@ -297,7 +297,7 @@ uint64 ShipId(const ASCVehicle& Ship)
     ASCVehicle& Mutable = const_cast<ASCVehicle&>(Ship);
     Mutable.GrantShipId = Assigned;
     Mutable.bGrantLocal = bLocal;
-    UE_LOG(LogSCGrants, Display, TEXT("GRANT_SHIP_ID ship=%016llx source=%s local=%d entity=%s"), (unsigned long long)Assigned, *Source, bLocal,
+    UE_LOGF(LogSCGrants, Display, "GRANT_SHIP_ID ship=%016llx source=%ls local=%d entity=%ls", (unsigned long long)Assigned, *Source, bLocal,
            *Ship.Manifest.Root.EntityName);
     return Assigned;
 }

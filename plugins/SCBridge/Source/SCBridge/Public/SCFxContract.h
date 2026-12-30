@@ -25,8 +25,8 @@ inline void Check(const UNiagaraSystem* System)
     if (!System || Warned.Contains(System)) return;
     Warned.Add(System);
     const int32 Version = Of(*System);
-    UE_CLOG(Version < SCFxRules::FxContractVersion, LogTemp, Warning,
-            TEXT("SC_FX_STALE %s contract=%d (current %d): built for an older runtime contract; rebuild it with -run=SCFxBuild"),
+    UE_CLOGF(Version < SCFxRules::FxContractVersion, LogTemp, Warning,
+            "SC_FX_STALE %ls contract=%d (current %d): built for an older runtime contract; rebuild it with -run=SCFxBuild",
             *System->GetPathName(), Version, SCFxRules::FxContractVersion);
 #endif
 }

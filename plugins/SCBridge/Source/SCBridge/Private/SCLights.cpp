@@ -335,7 +335,7 @@ void FSCLights::FollowMegaLightsLive(UWorld* World)
     if (!World) return;
     const bool bNow = MegaLightsActive();
     if (const int32 Refreshed = FollowMegaLights(World, bNow))
-        UE_LOG(LogTemp, Display, TEXT("LOOK megalights_followed active=%d vehicles_refreshed=%d"), bNow, Refreshed);
+        UE_LOGF(LogTemp, Display, "LOOK megalights_followed active=%d vehicles_refreshed=%d", bNow, Refreshed);
 }
 
 // Applies the policy to every vehicle of the world and logs what is in effect.
@@ -355,8 +355,8 @@ static void RefreshLightPolicy(UWorld* World)
                 }
         }
     const FSCLights::FPolicyOverride& O = GPolicyOverride;
-    UE_LOG(LogTemp, Display,
-           TEXT("LOOK shadow_all=%d confine=%d override_every=%d override_confine=%d megalights_active=%d vehicles=%d lights=%d casting=%d confined=%d"),
+    UE_LOGF(LogTemp, Display,
+           "LOOK shadow_all=%d confine=%d override_every=%d override_confine=%d megalights_active=%d vehicles=%d lights=%d casting=%d confined=%d",
            USCViewerSettings::Get()->bShadowAllLights, USCViewerSettings::Get()->bConfineLightsToRooms,
            O.EveryLightCasts.IsSet() ? int32(O.EveryLightCasts.GetValue()) : -1, O.Confine.IsSet() ? int32(O.Confine.GetValue()) : -1,
            SCLightJson::MegaLightsActive(), Vehicles, Lights, Casting, Confined);

@@ -123,7 +123,7 @@ bool ASCVehicle::OrderLoadingPlatform(int32 Index, bool bOpen, float Speed)
     L.Speed = Speed;
     L.Played = 0;
     L.Serial = Serial;
-    UE_LOG(LogSCPlatform, Display, TEXT("PLATFORM_ORDER index=%d open=%d"), Index, bOpen);
+    UE_LOGF(LogSCPlatform, Display, "PLATFORM_ORDER index=%d open=%d", Index, bOpen);
     // The client's group is in transit from the first move until the platform and its gates rest (sub_1452355b0).
     SetPlatformLight(L, L.InTransitLight);
     return StepLoadingPlatform(Index);
@@ -137,7 +137,7 @@ bool ASCVehicle::StepLoadingPlatform(int32 Index)
         if (!IsPlatformOrdered(L))
         {
             // I2: what is left of a shared order ends with the session that granted it. A part on its way finishes its move.
-            UE_LOG(LogSCPlatform, Display, TEXT("PLATFORM_STOPPED index=%d open=%d: its order's session ended"), Index, L.bOpen);
+            UE_LOGF(LogSCPlatform, Display, "PLATFORM_STOPPED index=%d open=%d: its order's session ended", Index, L.bOpen);
             StopLoadingPlatform(L);
             return false;
         }
@@ -147,7 +147,7 @@ bool ASCVehicle::StepLoadingPlatform(int32 Index)
         {
             L.bMoving = false;
             SetPlatformLight(L, L.bOpen ? L.IdleOpenLight : L.IdleClosedLight);
-            UE_LOG(LogSCPlatform, Display, TEXT("PLATFORM_REST index=%d open=%d"), Index, L.bOpen);
+            UE_LOGF(LogSCPlatform, Display, "PLATFORM_REST index=%d open=%d", Index, L.bOpen);
             if (!ScreenFaces.IsEmpty()) RefreshPanelScreens();
             return true;
         }
@@ -157,11 +157,11 @@ bool ASCVehicle::StepLoadingPlatform(int32 Index)
         TGuardValue<bool> Guard(bSteppingPlatform, true);
         if (!bAgain && PlayDoor(DoorForRig(RigOf(L, Step.Part)), Step.bOpen, L.Speed))
         {
-            UE_LOG(LogSCPlatform, Display, TEXT("PLATFORM_STEP index=%d part=%s open=%d"), Index, NameOf(Step.Part), Step.bOpen);
+            UE_LOGF(LogSCPlatform, Display, "PLATFORM_STEP index=%d part=%ls open=%d", Index, NameOf(Step.Part), Step.bOpen);
             continue;
         }
         LoadingPlatforms[Index].bMoving = false;
-        UE_LOG(LogSCPlatform, Warning, TEXT("PLATFORM_STOPPED index=%d open=%d: its %s %s"), Index, LoadingPlatforms[Index].bOpen, NameOf(Step.Part),
+        UE_LOGF(LogSCPlatform, Warning, "PLATFORM_STOPPED index=%d open=%d: its %ls %ls", Index, LoadingPlatforms[Index].bOpen, NameOf(Step.Part),
                bAgain ? TEXT("was stopped on its way") : TEXT("cannot move"));
         return false;
     }
@@ -216,8 +216,8 @@ static FAutoConsoleCommandWithWorldAndArgs GSCPlatformWhere(
             const int32 Carrier = Door(L.Platform);
             if (Carrier == INDEX_NONE) return;
             const double Z = L.Platform->GetSocketLocation(V.Doors[Carrier].Joint).Z;
-            UE_LOG(LogSCPlatform, Display,
-                   TEXT("PLATFORM_WHERE index=%d moving=%d open=%d platform=%d loading_gate=%d front_gate=%d gate_open=%d,%d light=%s owner=%s z=%.2f feet_over=%.2f on_it=%d floor=%d recover=%d"),
+            UE_LOGF(LogSCPlatform, Display,
+                   "PLATFORM_WHERE index=%d moving=%d open=%d platform=%d loading_gate=%d front_gate=%d gate_open=%d,%d light=%ls owner=%ls z=%.2f feet_over=%.2f on_it=%d floor=%d recover=%d",
                    Index, L.bMoving, V.IsDoorOpen(Carrier), Carrier, Door(L.LoadingGate), Door(L.FrontGate), V.IsDoorRecordedOpen(Door(L.LoadingGate)),
                    V.IsDoorRecordedOpen(Door(L.FrontGate)),
                    V.LightGroups.IsValidIndex(L.LightGroup) && !V.LightGroups[L.LightGroup].LightState.IsEmpty() ? *V.LightGroups[L.LightGroup].LightState : TEXT("-"),
@@ -241,6 +241,6 @@ static FAutoConsoleCommandWithWorldAndArgs GSCPlatformStand(
             if (!Box.IsValid) return;
             const FVector2D At(Args.Num() >= 3 ? FCString::Atod(*Args[1]) : 0.5, Args.Num() >= 3 ? FCString::Atod(*Args[2]) : 0.5);
             const FVector Hint = Box.GetCenter() + Box.GetExtent() * FVector(At.X, At.Y, 1);
-            UE_LOG(LogSCPlatform, Display, TEXT("PLATFORM_STAND index=%d ok=%d"), Index, C->TeleportToFloor(Hint));
+            UE_LOGF(LogSCPlatform, Display, "PLATFORM_STAND index=%d ok=%d", Index, C->TeleportToFloor(Hint));
         });
     }));
