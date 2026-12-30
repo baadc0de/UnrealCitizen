@@ -5,6 +5,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
 #include "SCFrameCap.h"
+#include "SCViewerSubsystem.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFrameCapTest, "SCBridge.Viewer.FrameCap", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCFrameCapTest::RunTest(const FString&)
@@ -37,6 +38,22 @@ bool FSCFrameCapTest::RunTest(const FString&)
     TestEqual(TEXT("button: 30, 60"), Following(30), 60);
     TestEqual(TEXT("button: a value of the console's"), Following(90), 120);
     TestEqual(TEXT("button: 120, none"), Following(120), 0);
+
+    // A loader outside of the viewer's own (cargo boxes) lifts the cap for the frame after the one it worked in.
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (TestNotNull(TEXT("viewer"), Viewer))
+    {
+        Viewer->SetEnvironment(TEXT("none")); // a new viewer has its hangar still to load
+        TestFalse(TEXT("nothing loads"), Viewer->IsLoadingByFrames());
+        Viewer->NoteLoading();
+        const uint64 Frame = GFrameCounter;
+        GFrameCounter = Frame + 1;
+        TestTrue(TEXT("reported in the last frame"), Viewer->IsLoadingByFrames());
+        GFrameCounter = Frame + 2;
+        TestFalse(TEXT("over two frames later"), Viewer->IsLoadingByFrames());
+        GFrameCounter = Frame;
+        USCViewerSubsystem::DestroyHeadless(Viewer);
+    }
 
     FConfigFile File;
     File.Read(FPaths::ProjectConfigDir() / TEXT("DefaultGameUserSettings.ini"));

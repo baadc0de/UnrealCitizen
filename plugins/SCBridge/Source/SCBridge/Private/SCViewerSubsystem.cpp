@@ -145,7 +145,7 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 #endif
     TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USCViewerSubsystem::Tick));
     FrameCapHandle = FCoreDelegates::OnBeginFrame.AddWeakLambda(this, [this] {
-        SCFrameCap::Wait(IsBusy() || IsAppearing() || IsSpawningVehicles());
+        SCFrameCap::Wait(IsLoadingByFrames());
     });
     WorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddUObject(this, &USCViewerSubsystem::OnWorldCleanup);
     WorldActorsHandle = FWorldDelegates::OnWorldInitializedActors.AddWeakLambda(this, [this](const FActorsInitializedParams& P) {
@@ -472,6 +472,12 @@ bool USCViewerSubsystem::IsAppearing() const
     for (const ASCVehicle* V : GetVehicles())
         if (V && V->IsAppearing()) return true;
     return false;
+}
+bool USCViewerSubsystem::IsLoadingByFrames() const
+{
+    const bool bCharacter = KitState != EPlayerKitState::None && KitState != EPlayerKitState::Ready && KitState != EPlayerKitState::Failed;
+    return IsBusy() || IsAppearing() || IsSpawningVehicles() || bCharacter || (GeometryStreaming && GeometryStreaming->IsWorking()) ||
+           (LoadingNotedFrame.IsSet() && GFrameCounter <= *LoadingNotedFrame + 1);
 }
 bool USCViewerSubsystem::StreamsPreparedTogether()
 {
