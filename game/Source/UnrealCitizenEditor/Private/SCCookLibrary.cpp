@@ -9,7 +9,7 @@
 #include "SCTextureSource.h"
 #include "SCMeshes.h"
 #include "Animation/Skeleton.h"
-#include "Components/SkeletalMeshComponent.h"
+#include "Components/SkinnedMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "SCBridgeClient.h" // scbridge.h: sc_texels_decode_bgra8
 #include "SCEnvironment.h"
@@ -355,9 +355,9 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
             if (C->OverrideMaterials[Slot]) C->SetMaterial(Slot, Cook.Constant(C->OverrideMaterials[Slot]));
     }
     // Kept rigs: their slot materials become constants as well.
-    TArray<USkeletalMeshComponent*> SkinnedComponents;
+    TArray<USkinnedMeshComponent*> SkinnedComponents;
     Environment->GetComponents(SkinnedComponents);
-    for (USkeletalMeshComponent* C : SkinnedComponents)
+    for (USkinnedMeshComponent* C : SkinnedComponents)
         for (int32 Slot = 0; Slot < C->OverrideMaterials.Num(); ++Slot)
             if (C->OverrideMaterials[Slot]) C->SetMaterial(Slot, Cook.Constant(C->OverrideMaterials[Slot]));
     // Panels and screens (WP-O1-4b-1c). A drawn panel's render target is an asset of its own (a constant material in its

@@ -56,9 +56,9 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
     auto Tangents = Attr.GetVertexInstanceTangents();
     auto Signs = Attr.GetVertexInstanceBinormalSigns();
     auto Colors = Attr.GetVertexInstanceColors();
-    if (CardSlots.IsEmpty() || UVs.GetNumChannels() != 5)
+    if (UVs.GetNumChannels() != 5)
     {
-        Error = TEXT("tree proof needs wood and masked cards with authored plant phase");
+        Error = TEXT("the plant has no authored wind channels");
         return false;
     }
     TArray<FTriangleID> Faces;
@@ -73,12 +73,7 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
         Triangles.Add(Face);
         Faces.Add(Id);
     }
-    if (!Build(Corners, Triangles, Budget, Tree, SprayBudget))
-    {
-        Error = TEXT("could not derive a tree skeleton from the plant geometry");
-        return false;
-    }
-
+    const bool bBranches = Budget > 3 && Build(Corners, Triangles, Budget, Tree, SprayBudget) && Tree.Bones.Num() > 1;
     UVs.SetNumChannels(8);
     auto Encode = [&](FVertexInstanceID Corner, FWeights W) {
         // Every corner in a card carries identical data through the outline interpolation.
@@ -87,6 +82,34 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
         UVs.Set(Corner, 6, FVector2f(W.Values[0], W.Values[1]));
         UVs.Set(Corner, 7, FVector2f(W.Values[2], W.Values[3]));
     };
+    if (!bBranches)
+    {
+        FBox Bounds(ForceInit);
+        for (const FCorner& Corner : Corners) Bounds += Corner.Position;
+        const double Height = Bounds.GetSize().Z;
+        if (!Bounds.IsValid || Height <= UE_SMALL_NUMBER)
+        {
+            Error = TEXT("cannot skin a plant with no height");
+            return false;
+        }
+        Tree = FTree();
+        const FVector Base(Bounds.GetCenter().X, Bounds.GetCenter().Y, Bounds.Min.Z);
+        const int32 Count = FMath::Min(6, Budget);
+        for (int32 B = 0; B < Count; ++B)
+            Tree.Bones.Add({Base + FVector::UpVector * (Height * B / (Count - 1)), FVector::UpVector,
+                B - 1, EWindGroup::Trunk});
+        for (const FVertexInstanceID Corner : D.VertexInstances().GetElementIDs())
+        {
+            const double T = FMath::Clamp((Positions[D.GetVertexInstanceVertex(Corner)].Z - Base.Z) / Height, 0., 1.) * (Count - 1);
+            FWeights Weights;
+            Weights.Joints[0] = FMath::Min(Count - 2, FMath::FloorToInt(T));
+            Weights.Joints[1] = Weights.Joints[0] + 1;
+            Weights.Values[1] = float(T - Weights.Joints[0]);
+            Weights.Values[0] = 1.f - Weights.Values[1];
+            Encode(Corner, Weights);
+        }
+        return true;
+    }
     for (int32 I = 0; I < Faces.Num(); ++I)
     {
         const int32 PartIndex = Tree.TriangleParts[I];

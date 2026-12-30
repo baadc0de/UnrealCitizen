@@ -1,5 +1,6 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "SCTreeBeam.h"
+#include "SCTreeWindFit.h"
 #include "Misc/AutomationTest.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCTreeBeamTest, "SCBridge.Viewer.TreeBeam",
@@ -24,6 +25,32 @@ bool FSCTreeBeamTest::RunTest(const FString&)
         TestTrue(TEXT("the branch turns with the stem"), (MovedTip - MovedFoot).GetSafeNormal().X > .1);
         TestTrue(TEXT("branch length stays within two percent"),
             FMath::IsNearlyEqual((MovedTip - MovedFoot).Length(), (Tip - Foot).Length(), .02 * (Tip - Foot).Length()));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlantSizeTest, "SCBridge.Viewer.PlantSizeWind",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCPlantSizeTest::RunTest(const FString&)
+{
+    const double Sizes[] = {50., 180., 800., 3200.};
+    int32 Previous = 0;
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Sizes); ++Index)
+    {
+        const double Height = Sizes[Index];
+        const int32 Budget = SCTreeWindFit::BoneBudget(Height, Index == 0);
+        const SCTreeBeam::FBeam Beam{FVector::ZeroVector, Height, FVector(0., .3, 0.)};
+        const FVector Top(0, 0, Height), Mid(0, 0, Height * .5), Tip(Height * .42, 0, Height * .82);
+        const FVector BentTop = Beam.At(Top).TransformPosition(Top);
+        const FVector BentMid = Beam.At(Mid).TransformPosition(Mid);
+        const FTransform Branch = Beam.At((Mid + Tip) * .5);
+        const FVector BentBranch = Branch.TransformPosition(Tip) - Branch.TransformPosition(Mid);
+        TestTrue(TEXT("the bone budget increases with plant size"), Budget > Previous && Budget <= 32);
+        TestTrue(TEXT("a larger plant or a blade bends progressively"), BentTop.Y > BentMid.Y && BentTop.Z < Height);
+        TestTrue(TEXT("the branch turns without stretching"), BentBranch.Y > 0. &&
+            FMath::IsNearlyEqual(BentBranch.Length(), (Tip - Mid).Length(), Height * .001));
+        Previous = Budget;
     }
     return true;
 }

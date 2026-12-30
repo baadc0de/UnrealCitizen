@@ -1,0 +1,49 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+class UAnimSequence;
+class UPackage;
+class USkeletalMesh;
+class UStaticMeshComponent;
+struct FSCDerivedMesh;
+namespace SCTreeSkeleton { struct FTree; }
+
+namespace SCTreeWindFit
+{
+constexpr int32 FrameRate = 60;
+struct FFit
+{
+    // Skin transforms in tree space and frame order: 6 m/s, 10 m/s, 10 m/s sliding.
+    TArray<FTransform> Tracks[3];
+    int32 PeakFrame = 0;
+};
+
+SCBRIDGEIMPORT_API bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, const UStaticMeshComponent& Static,
+             FVector Direction, FFit& Fit);
+SCBRIDGEIMPORT_API UAnimSequence* Sequence(USkeletalMesh& Mesh, UObject& Outer, const FFit& Fit, int32 WindIndex);
+SCBRIDGEIMPORT_API USkeletalMesh* BuildMesh(UPackage& Package, const FString& Name, FSCDerivedMesh& Derived,
+    const SCTreeSkeleton::FTree& Tree, const UStaticMeshComponent& Static, FString& Error);
+
+struct FPlantFit
+{
+    static constexpr int32 Rate = 30;
+    static constexpr int32 Seconds = 8;
+    static constexpr int32 Frames = Rate * Seconds;
+    static constexpr float Speeds[] = {0, 3, 6, 10};
+    FVector Origin = FVector::ZeroVector;
+    double Height = 0;
+    TArray<FVector> Centres;
+    TArray<FVector> TipAngles[UE_ARRAY_COUNT(Speeds)];
+};
+
+inline int32 BoneBudget(double HeightCm, bool bCover)
+{
+    return bCover ? 3 : FMath::Clamp(4 + FMath::RoundToInt(HeightCm / 100.), 4, 32);
+}
+
+SCBRIDGEIMPORT_API bool MeasurePlant(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree,
+    const UStaticMeshComponent& Static, double ReferenceHeight, FPlantFit& Fit);
+SCBRIDGEIMPORT_API UAnimSequence* PlantSequence(USkeletalMesh& Mesh, UObject& Outer, FName Name,
+    const FPlantFit& Fit, int32 Speed, double DirectionRadians);
+}

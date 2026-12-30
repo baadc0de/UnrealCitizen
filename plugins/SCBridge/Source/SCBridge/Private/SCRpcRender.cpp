@@ -247,7 +247,7 @@ template<typename T> void EncodeSDR(const TArray<FFloat16Color>& Pixels, TArray6
         Dest.Add(TNumericLimits<T>::Max());
     }
 }
-bool SaveFrame(const FString& Filename, const FString& Format, const TArray<FFloat16Color>& Pixels, int32 W, int32 H)
+bool SaveFrame(const FString& Filename, const FString& Format, const TArray<FFloat16Color>& Pixels, int32 W, int32 H, bool bFastPng = false)
 {
     const bool bEXR = Format == TEXT("exr");
     auto& Module = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
@@ -268,7 +268,7 @@ bool SaveFrame(const FString& Filename, const FString& Format, const TArray<FFlo
         OK = Wrapper->SetRaw(Words.GetData(), Words.Num() * sizeof(uint16), W, H, ERGBFormat::RGBA, 16);
     }
     if (!OK) return false;
-    const TArray64<uint8>& Data = Wrapper->GetCompressed();
+    const TArray64<uint8>& Data = Wrapper->GetCompressed(bFastPng && !bEXR ? int32(EImageCompressionQuality::Uncompressed) : 0);
     return !Data.IsEmpty() && FFileHelper::SaveArrayToFile(Data, *Filename);
 }
 FString FileAt(const FString& Dir, const FString& Format, int32 Index)
@@ -287,6 +287,8 @@ bool FSCRpcRender::Start(UWorld* InWorld, const TSharedPtr<FJsonObject>& Body, F
         return false;
     Remaining = Warmup;
     Outputs.Reset();
+    bFastPng = false;
+    Body->TryGetBoolField(TEXT("fast_png"), bFastPng);
     const TArray<TSharedPtr<FJsonValue>>* Array;
     if (!Body->HasField(TEXT("outputs"))) Outputs.Add(TEXT("png16"));
     else if (Body->TryGetArrayField(TEXT("outputs"), Array))
@@ -496,7 +498,7 @@ bool FSCRpcRender::CaptureFrame(bool bWrite, FString& Error)
         {
             if ((Format == TEXT("exr")) != (Capture == Linear.Get())) continue;
             const FString File = FileAt(Dir, Format, Index);
-            if (!SaveFrame(File, Format, Pixels, Width, Height)) { Error = TEXT("write failed: ") + File; return false; }
+            if (!SaveFrame(File, Format, Pixels, Width, Height, bFastPng)) { Error = TEXT("write failed: ") + File; return false; }
         }
     }
     if (bWrite)

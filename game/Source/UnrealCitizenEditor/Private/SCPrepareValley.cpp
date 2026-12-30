@@ -3,17 +3,21 @@
 #include "SCCookLibrary.h"
 #include "SCFootSurface.h"
 #include "SCFoliageWind.h"
+#include "SCPlantWind.h"
 #include "SCImporter.h"
 #include "SCMaterialBuilder.h"
 #include "SCMeshImporter.h"
 #include "SCMeshes.h"
+#include "SCPackageReader.h"
 #include "SCPackageSource.h"
 #include "SCPlayerKit.h"
 #include "SCPrepareDeep.h"
+#include "SCPreparePlantWind.h"
 #include "SCTextureImporter.h"
 #include "SCVehicle.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Dom/JsonObject.h"
@@ -236,12 +240,12 @@ FString SCPrepareValley::LeafSettings(TOptional<int32> OutlineVersion)
     const auto& Vars = IConsoleManager::Get();
     const auto* Cut = Vars.FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
     const auto* Error = Vars.FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
-    if (!Cut || !Cut->GetInt() || !Error) return TEXT("uncut");
+    if (!Cut || !Cut->GetInt() || !Error) return TEXT("wind1:uncut");
 
     const auto* Pixels = Vars.FindConsoleVariable(TEXT("r.Nanite.MaxPixelsPerEdge"));
     const auto* Foliage = Vars.FindConsoleVariable(TEXT("r.Nanite.Foliage"));
     const auto* Voxels = Vars.FindConsoleVariable(TEXT("r.Nanite.AllowVoxels"));
-    return FString::Printf(TEXT("wpo1:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
+    return FString::Printf(TEXT("wind1:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
         Error->GetFloat(), Pixels ? Pixels->GetFloat() : 0.f, Foliage ? Foliage->GetInt() : 0, Voxels ? Voxels->GetInt() : 0);
 }
 
@@ -345,6 +349,27 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
         if (!O) continue;
         Out.Meshes.Add({Text(*O, TEXT("glb")), Text(*O, TEXT("surface")), Text(*O, TEXT("kind")) == TEXT("plant")});
     }
+    const TArray<TSharedPtr<FJsonValue>>* Species;
+    if (Kit->TryGetArrayField(TEXT("species"), Species))
+        for (const auto& Entry : *Species)
+        {
+            const auto SpeciesRecord = Entry->AsObject();
+            const TArray<TSharedPtr<FJsonValue>>* Variants;
+            if (!SpeciesRecord || !SpeciesRecord->TryGetArrayField(TEXT("variants"), Variants)) continue;
+            for (const auto& Variant : *Variants)
+            {
+                const auto Record = Variant->AsObject();
+                if (!Record) continue;
+                int32 Index;
+                bool bLitter = false, bCover = false;
+                Record->TryGetBoolField(TEXT("litter"), bLitter);
+                Record->TryGetBoolField(TEXT("cover"), bCover);
+                if (bLitter || !Record->TryGetNumberField(TEXT("mesh"), Index) || !Out.Meshes.IsValidIndex(Index)) continue;
+                auto& Mesh = Out.Meshes[Index];
+                Mesh.bWindCover = bCover && (!Mesh.bLiving || Mesh.bWindCover);
+                Mesh.bLiving = Mesh.bPlant;
+            }
+        }
     FString KitJson, ValleyJson;
     if (!FFileHelper::LoadFileToString(KitJson, *KitFile) || !FFileHelper::LoadFileToString(ValleyJson, *(Files.Folder / TEXT("valley.json"))) ||
         !FSCMaterialBuilder::DescribeGround(KitJson, ValleyJson, Out.Ground, Error))
@@ -493,7 +518,8 @@ FSCTerrainTile SCPrepareValley::GroundTile(const FValley& Valley, const FTile& T
                       : MakeGroundTile(Valley.Core, Tile.X, Tile.Y, &Valley.Ring);
 }
 
-ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const FString& KitFolder, const FString& Source, double FloorZ, FString& Error)
+ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const FString& KitFolder, const FString& Source,
+    double FloorZ, FString& Error, const FString& WindRoot)
 {
     // The kit as any package: its meshes and materials come from here, not its layout. No collision: that is the tiles'.
     FSCFolderPackageSource Package(KitFolder);
@@ -522,6 +548,28 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
     Place->Textures = Kit->Textures;
     Place->Materials = Kit->Materials;
     Place->SourcePaths = Kit->SourcePaths;
+    const bool bPrepareWind = !WindRoot.IsEmpty();
+    FSCSceneManifest WindManifest;
+    TMap<FString, TArray<const FSCMaterialSet*>> WindSidecars;
+    TMap<TPair<int32, int32>, SCPreparePlantWind::FAsset> WindAssets;
+    const FLinearColor Air = SCPlantWind::Read(World);
+    const FVector WindDirection = FVector(Air.R, Air.G, 0.).GetSafeNormal();
+    if (bPrepareWind)
+    {
+        Place->Tags.Add(SCPlantWind::Tag);
+        if (!FSCPackageReader::Read(Package, WindManifest, Error, Options.ScenePath)) return nullptr;
+        const auto Stash = [&](const FSCSceneInstance& Instance)
+        {
+            auto* Sidecar = WindManifest.Materials.FindByPredicate([&](const FSCMaterialSet& Material) {
+                return Material.Path == Instance.MaterialSidecar;
+            });
+            if (Sidecar) WindSidecars.FindOrAdd(Instance.MeshAsset).AddUnique(Sidecar);
+        };
+        Stash(WindManifest.Root);
+        for (const auto& Child : WindManifest.Children) Stash(Child);
+        for (const auto& Interior : WindManifest.Interiors)
+            for (const auto& Instance : Interior.Placements) Stash(Instance);
+    }
     TArray<UObject*> Moved;
     GetObjectsWithOuter(Kit, Moved, EGetObjectsFlags::None);
     for (UObject* Object : Moved)
@@ -538,6 +586,12 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
         TArray<const UStaticMeshComponent*>& Of = Parts.FindOrAdd(C->ComponentTags[0]);
         if (Of.IsEmpty() || Of[0]->GetAttachParent() == C->GetAttachParent()) Of.Add(C);
     }
+    double ReferenceHeight = 0.;
+    for (const FKitMesh& Entry : Valley.Meshes)
+        if (Entry.bLiving && !Entry.bWindCover)
+            if (const auto* Drawing = Parts.Find(FName(*Entry.Glb)))
+                for (const auto* Component : *Drawing)
+                    ReferenceHeight = FMath::Max(ReferenceHeight, Component->GetStaticMesh()->GetBoundingBox().GetSize().Z);
     UMaterialInstanceDynamic* Ground = GroundMaterial(*Place, Package, Valley.Ground, Error);
     if (!Ground) return nullptr;
     Ground->SetScalarParameterValue(TEXT("UseCoverWeights"), Valley.Core.Cover.IsEmpty() ? 0.f : 1.f);
@@ -637,32 +691,69 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
             for (int32 Part = 0; Part < Drawing->Num(); ++Part)
             {
                 const UStaticMeshComponent* From = (*Drawing)[Part];
-                auto* To = AddComponent<UInstancedStaticMeshComponent>(
-                    *Place, FString::Printf(TEXT("Kit_%s_%d_%d_%d"), *Name, Which.Key, Which.Value ? 1 : 0, Part));
-                To->SetStaticMesh(From->GetStaticMesh());
-                for (int32 Slot = 0; Slot < From->OverrideMaterials.Num(); ++Slot)
-                    if (From->OverrideMaterials[Slot]) To->SetMaterial(Slot, From->OverrideMaterials[Slot]);
-                To->CastShadow = From->CastShadow;
-                To->bAffectDistanceFieldLighting = From->bAffectDistanceFieldLighting;
-                To->bAffectDynamicIndirectLighting = From->bAffectDynamicIndirectLighting;
-                To->SetVisibility(From->GetVisibleFlag());
-                To->SetCollisionProfileName(TEXT("NoCollision"));
-                To->ComponentTags = {From->ComponentTags[0]};
-                if (Which.Value) To->ComponentTags.Add(TEXT("SCCover"));
+                const FString ComponentName = FString::Printf(TEXT("Kit_%s_%d_%d_%d"), *Name, Which.Key, Which.Value ? 1 : 0, Part);
+                const auto CopyAppearance = [&](UMeshComponent& To) {
+                    for (int32 Slot = 0; Slot < From->OverrideMaterials.Num(); ++Slot)
+                        if (From->OverrideMaterials[Slot]) To.SetMaterial(Slot, From->OverrideMaterials[Slot]);
+                    To.CastShadow = From->CastShadow;
+                    To.bAffectDistanceFieldLighting = From->bAffectDistanceFieldLighting;
+                    To.bAffectDynamicIndirectLighting = From->bAffectDynamicIndirectLighting;
+                    To.SetVisibility(From->GetVisibleFlag());
+                    To.SetCollisionProfileName(TEXT("NoCollision"));
+                    To.ComponentTags = {From->ComponentTags[0]};
+                    if (Which.Value) To.ComponentTags.Add(TEXT("SCCover"));
+                };
+                const TOptional<SCFoliageWind::FCutoff>* Safe = nullptr;
                 if (What.bPlant)
                 {
                     const TPair<int32, const UStaticMesh*> Key(Which.Key, From->GetStaticMesh());
-                    auto* Safe = PlantWind.Find(Key);
+                    Safe = PlantWind.Find(Key);
                     if (!Safe)
                     {
                         const FVector S = From->GetRelativeScale3D().GetAbs();
                         const auto Scale = PlantScales[Which.Key];
                         Safe = &PlantWind.Add(Key, SCFoliageWind::ForMesh(*Key.Value, FVector2d(Scale.X * S.GetMin(), Scale.Y * S.GetMax())));
-                        if (*Safe)
-                            UE_LOG(LogSCPrepareValley, Display, TEXT("SC_PREPARE plant wind mesh=%s voxel_cm=%.6f wpo_cm=%d"),
-                                   *What.Glb, (*Safe)->FinestVoxelCm, (*Safe)->DistanceCm);
                     }
-                    const int32 Distance = *Safe ? (*Safe)->DistanceCm : WindDistance;
+                }
+                const bool bSkin = bPrepareWind && What.bLiving && (!What.bWindCover ||
+                    (Safe && *Safe && (*Safe)->DistanceCm < SCPlantWind::CoverDistanceCm));
+                if (bSkin)
+                {
+                    auto& Asset = WindAssets.FindOrAdd({Which.Key, Part});
+                    const FString Path = WindRoot / FString::Printf(TEXT("Plant_%d_%d"), Which.Key, Part);
+                    if (!Asset.Mesh && !Asset.Build(Package, What.Glb, WindSidecars.FindRef(What.Glb), *From, Path, ReferenceHeight, What.bWindCover, Error))
+                    {
+                        Error = What.Glb + TEXT(": ") + Error;
+                        return nullptr;
+                    }
+                    auto* To = AddComponent<UInstancedSkinnedMeshComponent>(*Place, ComponentName);
+                    if (!Asset.Bind(*To, Error)) return nullptr;
+                    CopyAppearance(*To);
+                    To->ComponentTags.Add(SCPlantWind::Tag);
+                    To->SetNumCustomDataFloats(4);
+                    for (const int32 I : Members)
+                    {
+                        const FInstance& Instance = Valley.Instances[I];
+                        const FTransform Local = From->GetRelativeTransform() * Instance.Transform;
+                        const FTransform At = Local * Place->GetActorTransform();
+                        const auto Id = To->AddInstance(Local, SCPlantWind::Track(At, WindDirection, Instance.Custom[2]));
+                        if (!To->SetCustomData(Id, MakeArrayView(Instance.Custom, 4)))
+                        {
+                            Error = TEXT("could not save the skinned plant's instance data");
+                            return nullptr;
+                        }
+                    }
+                    To->RegisterComponent();
+                    ++Groups;
+                    continue;
+                }
+                auto* To = AddComponent<UInstancedStaticMeshComponent>(*Place, ComponentName);
+                To->SetStaticMesh(From->GetStaticMesh());
+                CopyAppearance(*To);
+                if (Safe)
+                {
+                    const int32 Distance = bPrepareWind && What.bLiving ? SCPlantWind::CoverDistanceCm
+                        : *Safe ? (*Safe)->DistanceCm : WindDistance;
                     To->SetEvaluateWorldPositionOffset(Distance > 0);
                     To->SetWorldPositionOffsetDisableDistance(Distance);
                     if (*Safe) To->ComponentTags.Add(TEXT("SCVoxelWind"));
@@ -673,6 +764,8 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
                 {
                     Transforms.Add(From->GetRelativeTransform() * Valley.Instances[I].Transform);
                     Custom.Append(Valley.Instances[I].Custom, 4);
+                    if (bPrepareWind && What.bLiving && What.bWindCover)
+                        Custom[Custom.Num() - 2] = SCPlantWind::Phase(Transforms.Last().GetLocation(), WindDirection, Valley.Instances[I].Custom[2]);
                 }
                 To->SetNumCustomDataFloats(4);
                 To->AddInstances(Transforms, false);
@@ -710,7 +803,7 @@ bool SCPrepareValley::Fill(UWorld& World, const FFiles& Files, const FString& So
 {
     FValley Valley;
     if (!Read(Files, Valley, Error)) return false;
-    ASCVehicle* Actor = Place(World, Valley, Files.KitFolder, Source, FloorZ, Error);
+    ASCVehicle* Actor = Place(World, Valley, Files.KitFolder, Source, FloorZ, Error, Root / TEXT("Wind"));
     if (!Actor) return false;
     AddSky(World);
     if (!USCCookLibrary::CookEnvironment(Actor, Root, Shared, Build, /*bKeepRigs*/ true, /*bInstanceParts*/ false))

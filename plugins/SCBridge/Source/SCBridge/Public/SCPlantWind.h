@@ -1,0 +1,21 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+class UWorld;
+
+namespace SCPlantWind
+{
+inline const FName Tag(TEXT("SCPlantWind"));
+inline constexpr int32 Directions = 8;
+inline constexpr int32 Phases = 8;
+inline constexpr float PeriodSeconds = 8.f;
+inline constexpr float Breeze = 3.f;
+inline constexpr float MaxSpeed = 10.f;
+inline constexpr int32 CoverDistanceCm = 4000;
+
+SCBRIDGE_API FLinearColor Read(UWorld& World);
+SCBRIDGE_API void Set(UWorld& World, FLinearColor Wind);
+SCBRIDGE_API float Phase(FVector WorldPoint, FVector WindDirection, float InstancePhase);
+SCBRIDGE_API int32 Track(const FTransform& WorldTransform, FVector WindDirection, float InstancePhase);
+}
