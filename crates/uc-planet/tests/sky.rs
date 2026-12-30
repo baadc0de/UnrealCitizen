@@ -321,7 +321,7 @@ fn wind_is_smooth() {
 
 /// The rain of 2,000 hours against the climate, belt by belt.
 #[test]
-#[ignore = "2,000 hours of the whole big body: about a minute"]
+#[ignore = "2,000 hours of the whole big body: one to two minutes"]
 fn mean_rain_follows_the_climate() {
     let weather = weather();
     const ROWS: usize = 12;

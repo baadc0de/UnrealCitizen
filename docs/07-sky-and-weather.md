@@ -166,7 +166,7 @@ pub trait Sky: Send + Sync {
 
 A prepared level holds the sun, sky light and air as actors, and a test demands exactly one of each [P `SCPrepareValleyTests.cpp:387-392`]: `Install` takes those over. Cloud, fog and moon are made at run time; step 2 lists them with their measured cost under "Rebuilt at load" in `WP-C1-cooked-hangars.md`. Nothing here lives only behind `WITH_EDITOR`.
 
-**Tests that stay** (those of the crate: `crates/uc-planet/tests/sky.rs`): one witness of nodes, storm lists and strikes on both systems, pinned there and a line of `uc-bot`; the sun directions in `ucsim/tests/sky.rs`; a node alone equals the same node of a batch and from both faces of an edge; late join; a storm's passport equal in Rust, in the window and in the whole-body set within a texel; cover per hour over 48 h stays level, and mean rain over 2,000 h follows the climate (`mean_rain_follows_the_climate`, a minute, so it is `#[ignore]`d); wind changes by at most a stated amount a tick and a metre.
+**Tests that stay** (those of the crate: `crates/uc-planet/tests/sky.rs`): one witness of nodes, storm lists and strikes on both systems, pinned there and a line of `uc-bot`; the sun directions in `ucsim/tests/sky.rs`; a node alone equals the same node of a batch and from both faces of an edge; late join; a storm's passport equal in Rust, in the window and in the whole-body set within a texel; cover per hour over 48 h stays level, and mean rain over 2,000 h follows the climate (`mean_rain_follows_the_climate`, one to two minutes, so it is `#[ignore]`d); wind changes by at most a stated amount a tick and a metre.
 
 ## 10. Budgets
 
