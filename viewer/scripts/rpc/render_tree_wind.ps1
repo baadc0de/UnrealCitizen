@@ -13,6 +13,7 @@ $root = (Resolve-Path "$PSScriptRoot/../../..").Path
 $kit = (Resolve-Path -LiteralPath $Kit).Path
 if ($Tag -notmatch '^[\w-]+$') { throw 'Use a tag with letters, digits, hyphens or underscores' }
 $work = (New-Item -ItemType Directory -Force "$root/out/codex/tree-film-$Tag").FullName
+$proof = Join-Path $work ("proof-" + [guid]::NewGuid().ToString('N'))
 $output = [IO.Path]::GetFullPath($Output)
 $logName = "tree-film-$Tag.log"
 $log = "$root/viewer/Saved/Logs/$logName"
@@ -63,7 +64,7 @@ Check-Space
 $viewer = Start-SCViewer -Extra '/Game/Maps/Presets/Viewer_Daylight -SCNoArchive -SCDefaults -NoHDR' `
     -Port $Port -Log $logName -ShotDir $work -ResX 1280 -ResY 720
 try {
-    Console ('sc.TreeProof.Load "{0}" "{1}"' -f $kit, $work)
+    Console ('sc.TreeProof.Load "{0}" "{1}"' -f $kit, $proof)
     $deadline = (Get-Date).AddMinutes(5)
     do {
         $status = Select-String -LiteralPath $log -Pattern 'TREEPROOF (ready|failed)' | Select-Object -Last 1
