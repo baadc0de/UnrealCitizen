@@ -1,0 +1,260 @@
+# Sky and weather: the architecture
+
+Accepted by the owner on 2026-12-30, with the nine decisions of section 15 (plan D26). It is a design: when a step of section 12 measures something else, the step's pull request changes this document. Written against project `24a753e5` and engine `f3a44774`; nothing was built or run for it. It continues `docs/06-round-planets.md` (here "docs/06").
+**[M]** measured by the project; **[P]** read in a source; **[C]** calculated; **[A]** assumed, to be measured.
+
+## 1. What it is
+
+The sky of a body is a pure function of (manifest, place, tick). The clock gives the sun. A grid of weather nodes, 3 km apart and one keyframe a minute, gives wind, cloud cover, rain and visibility, the same bits on every machine. The picture reads the nodes as two small textures and draws them with the engine's own atmosphere and cloud layer near the camera, and with a shell from orbit. Nothing about weather is sent or stored. No rule reads the weather yet; the nodes are made so that rules can.
+
+## 2. Requirements at the three scales
+
+| Scale | Must show | Hard numbers |
+|---|---|---|
+| Orbit | whole disc, terminator, cloud fields, storms that move; the same storm that the player below stands in | from 500 km the horizon is 1,118 km away; the whole disc fits a 90° view from 1,040 km up [C]; one atmosphere and one cloud layer are drawn at a time [P `SkyAtmosphereRendering.cpp:761`, `VolumetricCloudRendering.cpp:627-638`] |
+| Flight | 1,200 m/s at 200 m, under, through and above cloud, seen from outside and from a cockpit; cloud cut by ships and by mountains (relief ±10 km, docs/06 decision 7) | 20 m a frame at 60 fps, 40 m at 30; from 200 m the ground horizon is 20 km away and cloud tops at 12 km show to about 175 km [C] |
+| Foot | light through a day, cloud shadows, haze, mist, rain, snow, wind in plants, night | with a 7 h day the sun moves 0.86° a minute and the sunset line runs 249 m/s at the equator [C] |
+
+From the project: servers have no Unreal; canonical results are bit-equal on Windows and Linux; a verifier reproduces every decision from inputs and content alone, without rollback [P docs/04:114]; the smallest machine is an RTX 3070 with 8 GB at 1080p and 30 fps (docs/06 decision 2).
+
+**One cannot be met to the letter:** "weather hides you". Positions are sent by distance, not by sight, so a changed client sees through fog out to the interest range. No rule between players may rest on fog; hiding from bots in fog, which the owner wants, can (decision 7). **One is put off:** weather that is felt in flight. The reference flight model holds the velocity exactly inside its thrust limits [P `flight/reference.rs:104-141`], which is about 100 m/s of side wind [C]. Until the project's own flight model a storm is picture and sound.
+
+## 3. Decisions that are dear to change
+
+| # | Decision | Reason | Overturned by |
+|---|---|---|---|
+| S1 | The calendar is the tick: 60 a second, 1:1 with the wall clock; in an outage the tick stands still. Sun direction = the spin's rotation applied to one stored vector | The spin is already an exact function of the tick, with no state and no traffic [P `uc-rules/src/environment.rs:359`] | The owner wants a scaled calendar (then one factor in every shown time) |
+| S2 | Weather is a pure integer function of (version and seed, body, node, keyframe), in `uc-planet`, outside the rules digest | A field that a server steps becomes a logged input: 3.4 GB a day at 12 km nodes, and a late or cut-off peer has no authority [C, P docs/06:166]. Bandwidth is not the reason: 0.9 kbit/s a client [C] | Weather must react to players, or conserve water |
+| S3 | One node record of 24 B is all that is canonical. Single cloud shapes are picture only; the share of cover is canonical | 1.57 million nodes on the big body; a cloud map of 400 m would be 60 times that [C] | The owner wants clouds as hiding places that bots respect |
+| S4 | One density function, fed by the node textures, is read by every drawn form: cloud layer, shell, cloud shadow, rain shafts, mist, wet ground, sound | The documented systems that span scales do this; two sources of cover show as a pop | — |
+| S5 | The engine's SkyAtmosphere draws the air at all scales. Its VolumetricCloud draws the clouds from the ground to a handover height; above it, and on every other body, a shell does | Both are true spheres round the planet centre [P `VolumetricCloudRendering.cpp:1751-1764`, `SkyAtmosphereRendering.cpp:2449`]. A marcher of our own is a large engine task | Step 1: the steps along a ray are too coarse at a cost that fits, or smear at 1,200 m/s that no setting removes |
+| S6 | Night is lifted, not physical: a moon light and a sky floor chosen by eye; the exposure chain stays | Noon to a moonless night is 27 stops; with today's constants a grey card under a real full moon shows 1 of 255 [C] | The owner wants real units (then the exposure of viewer and game is redone) |
+| S7 | Wet and snowy surfaces are a function in our master materials | The engine has no wetness, rain or snow [P search of its shaders]; a screen pass would be an engine change | Too many masters to touch, or the cost when dry |
+| S8 | One sky function in the shared plugin makes and owns sun, moon, sky light, air, cloud and fog; viewer and game call it | Today three worlds have three suns of 2,500, 8,000 and 100,000 lux and a yes/no for "space" [P `SCViewerSubsystem.h:568-572`] | — |
+
+## 4. Layers
+
+| # | Layer | Content | Who, when | Canonical |
+|---|---|---|---|---|
+| 0 | Manifest | per body: day length, axis, sun vector, reach of the body frame, air (height, scale heights, colours), deck heights, storm rates; weather version and seed | operator | digested |
+| 1 | Clock, sun | tick → spin → sun direction in the body frame; local hour, next sunrise and sunset at a place | everybody, each tick | bit-equal |
+| 2 | Climate | per node, fixed: mean rain, temperature, ground height, share of water; prevailing wind by latitude: 8 B, 13 MB [C] | from the body maps, at episode start | bit-equal |
+| 3 | Weather nodes | 24 B per node and keyframe (section 6); storm records; lightning lists | everybody, on demand | bit-equal, outside the digest |
+| 4 | Sample | blend of 4 nodes and 2 keyframes; wind with height, gusts | at a query; a rule only from step 8 on | bit-equal |
+| 5 | Node textures | the nodes as texels, and the wetness summed from them: a whole-body set and a window round the camera | client, a keyframe a minute | derived; a test compares them with the nodes |
+| 6 | Density function | cover × height profile, cut by tiling noise that keeps the mean | cloud material and its readers | picture |
+| 7 | Picture, sound | air, cloud layer, shell, shadows, mist, rain, wet ground, plants, sound | client | may differ |
+
+## 5. Clock, sun, climate
+
+- **Sun.** Bodies do not orbit in an episode, so the direction to the star is constant in the system frame. Store it once, three `i32` scaled by 2³⁰. In the body frame it is the spin's matrix applied to it; `sin(height) = s · up` [C]. Nobody reads a local clock while a session runs.
+- **Start hour.** A fresh session starts at tick 0 today [P `ucsim/src/host.rs:286-293`], so every launch would show one hour and one storm. A session is created with a start label instead: spin, sun and weather follow together, and no digest moves with the hour. Offline the label comes from the wall clock, on a shard from the shard; tests and pictures pass their own. A restored session goes on at its stored tick.
+- **Day length** on the big body [C]. 7 h: 7 minutes of dusk (0° to −6°), a sunset line of 249 m/s at the equator, and a speed change of 499 m/s for a ship that crosses a frame border at 2,000 km. 24 h: 24 minutes, 73 and 145 m/s. 2.48 h: 2.5 minutes, 704 and 1,408 m/s. A day that divides 24 h gives an evening player the same hour for the whole episode. Rule: the fraction of 24/D stays 0.07 away from 0, ½ and 1. Proposal: 5 to 11 h, drawn from the seed (decision 2).
+- **Reach of the body frame.** Inside it the ball stands still in Unreal; beyond it the anchor changes and the ball turns [P WP-F5 §2.5, WP-F9 §16.1]. The manifest names the reach, above the highest orbit view: 2,000 km from the centre, 1,000 km of altitude, on the big body [A].
+- **No seasons, no phases** [C]. The sun stands over one latitude for the episode; with a tilt one pole is dark throughout. A moon keeps its phase and rises at the same local hour daily. So tilt (10° or less [A]) and the moon of the nights are placement choices of the generator.
+- **The moon of the nights** stands nearly opposite the star, but outside the planet's shadow, or it is eclipsed all episode. It must be off the line by atan((R + r + 0.0047 d) / d): 14.8° for a 300 km moon at 5,000 km, 7.7° at 10,000 km [C, a star of 0.27° half angle, A]. The generator checks it, and the same on the sun's side, where a moon would eclipse the sun daily.
+- **Climate** comes from the body maps of docs/06 layer 1; until they are ready, from latitude alone. The maps need three things: tropical wind from the sunrise side (the map maker's blows from the sunset side, because the rules turn a body by −θ about +Z [P docs/04:502]; holds if the lattice's axes are the body frame's); one byte of rain per 4 × 4 texels, which is computed and dropped today; temperature by latitude and height. Weather and maps use one wind function, else rain falls on the dry side of the mountains. This moves rain, rivers and landscapes: a change of its own after WP-W7 PR 3, which must equal its prototype, and before docs/06 step 5 (decision 9).
+
+## 6. Canonical weather
+
+**Nodes** lie on the lattice every 4,096 cells, the corners of the *ground* key cells: 3.1 km apart, 1,572,866 on the big body, 24,578 on a 100 km moon; every fourth for the whole-body view: 12.3 km, 98,306 [C]. An edge node belongs to the lower face, as a post does. **Keyframes** every 3,600 ticks. The blend is bilinear in the face's indexes and linear in time, in integers.
+
+**A node has a level**, as a post has: it leaves out noise finer than its spacing, and takes a storm by the share of its cell that the storm covers. A point sample at 12.3 km would miss a storm of 5 km radius in 48 % of places [C], and the storm would blink as it drifts.
+
+**How a node is made**, in the crate's hash and integer noise. (1) Climate and prevailing wind. (2) Fair weather: noise that travels with the wind, in two copies that are reborn from a new hash every few hours and fade into each other, with the rain map as threshold, so the mean over weeks follows it. The mix is divided by √(a² + b²), else cover of 30 % falls to 23 % halfway [C]; the time of rebirth shifts with the place, else the whole planet pulses. (3) Storms: body and time are cut into birth cells, each draws records `{kind, birth tick, life, place, course, radius, strength}`; the place at a tick is a closed form and the strength a curve from 0 to 0, so a storm moves, grows and ends without memory. (4) Slopes: wind against rising ground adds cloud and rain. With the rates below a mean place has bad weather a tenth of the time, wet land more and dry land almost none. This is taste: decision 6.
+
+| Storm kind [A] | Radius, life, speed | Births, at most | Live, share of the big body | A node tests at most [C] |
+|---|---|---|---|---|
+| Low with its cloud band; dust on dry bodies | 100-250 km, 20-60 h, 5-15 m/s | 4 per 10 h and body | 12; 9 % | 28 records |
+| Thunder cell | 5-12 km, 30-90 min, 5-20 m/s | 2 per hour and birth cell of about 100 km | 1,000; 2.5 % | 150 records |
+
+| Field of a node, 24 B | Type | Read by |
+|---|---|---|
+| Wind at 10 m and at 8 km, body axes | cm/s, 3 × `i16` each | cloud drift, plants, rain slant, sound; later ships and people |
+| Cover of the low and the high deck | 2 × `u8` | the picture |
+| Base and top of the low deck | 64 m steps from −2,048 m, 2 × `u8`: to 14.3 km | the picture; visibility |
+| Precipitation rate; kind (water, dust, ash) | `u8`, `u8` | rain, wetness, sound; snow or rain follows from the temperature |
+| Visibility below the base | logarithmic, 50 m to 100 km, `u8` | haze and mist; later sensors and bots |
+| Temperature at sea level; storminess | `i16`; `u8` | snow line; gusts |
+| Reserved | 2 B | |
+
+**Derived at a query:** wind with height, where both heights count from the climate's ground height, blended between nodes; below 10 m the lower wind holds. The true ground would cost a post, 0.52 to 0.81 µs [M on the prototype, WP-W7 §8]; so the floor of a narrow valley gets the wind of the ground around it. Gusts from two octaves of travelling noise. Lightning, per storm and minute a hashed list `{tick, place, strength}`, so everybody sees the same flash. **Gates** [A]: 5 µs a node in a batch, where the storm records are shared; 20 µs for one cold node alone; 0.2 µs a sample. Then a client in orbit pays 0.5 s of one thread a minute, the window below 0.33 s, and later a verifier at most 0.52 µs a tick for an entity at 1,200 m/s [C].
+
+**Versions, operator storms.** Version and seed are in the manifest, so they are part of the world's identity: another version in mid-episode would void every checkpoint and tile cache [P docs/06 §8, `ucsim/src/checkpoint.rs:112-117`]. A fix waits for the next episode. A change within an episode, or a storm that an operator declares, needs an ordered record with an effective tick and a list head in the state hash: it can come after docs/06 step 7, blended over an hour. Version 1 has neither, and the owner has not asked for an operator's storms.
+
+**In the rules, from step 8 on** (decision 7): mean wind and gusts together with the project's own flight model, with shelter in hangars and holds, because today's air passes through content links and carriers unshielded [P WP-F5 §4.4]. Then the two that the owner wants: fog that hides from bots, by the node's visibility, and solar power, by the sun's height and the cover. Then push on people, their temperature and wetness.
+
+## 7. Cloud density: one function
+
+`density(p, t) = profile(deck, h) × cover(dir(p), t) − detail(p, t)`.
+
+- `cover` and all that varies with the place come from the **node textures**, two keyframes blended. Three RGBA8 texels a node: cover of both decks, base, top; rain, visibility, temperature, wetness; wind aloft, storminess. A whole-body set of 6 × 128² (2.4 MB), and a window of 256² fine nodes, 794 km across, that follows the camera (1.6 MB) [C]. The body's centre is the world origin, so `dir(p) = normalize(p)` and our cube mapping reads the face.
+- **Wetness** is summed at 12 km nodes, in steps of 10 minutes over the last 6 h: 0.8 s of one thread for the whole window, once [C]. So a late joiner sees the same wet ground. Lasting snow follows from climate and temperature in closed form, never from a sum over the episode.
+- `profile` is a small table by deck type and height in the deck. `detail` is tiling 3D noise, carried along by the node's wind in two phases that fade into each other, and scaled so that the mean cover of a node stays what the node says. Each finer layer only removes cloud from the coarser one.
+- **Empty space.** The material's conservative density is the engine's only way to skip [P `VolumetricCloud.usf:813-828`]. A node's cover is above 0 everywhere in broken cloud, so it skips nothing there. The conservative density is therefore the cover times a cheap 2D noise of 200 to 500 m; the step over empty samples, 1 by default, is tried at 2 and 4.
+
+## 8. Drawing
+
+**Air.** One SkyAtmosphere on the anchor body, planet centre at the component (docs/06 §10). Its parameters come from the manifest; the importer reads air colours from the game's data as it reads heights today. Above the air the engine marches every pixel by itself. The aerial perspective volume ends at 96 km [P `SkyAtmosphereRendering.cpp:203`], enough up to 4.6 km of altitude [C]; above, its depth rises with altitude. With Earth's air on 1,000 km the air mass at the horizon is 0.40 of Earth's and twilight 2.5 times wider [C]: density and colours are set by eye.
+
+**The bottom sphere** ends the sun for every lit pixel, cloud and fog. A point below it gets no sun even at noon [P `SkyAtmosphereCommon.ush:262-266`], and each metre too deep lets the sun through after sunset: 1.1° for 200 m, 5.7° for 5 km [C]. So it lies 200 m under the sea, or at the lowest dry ground where that is deeper. E1 and E3 test against the ground height at the camera instead.
+
+**The drawn forms of cloud.**
+
+| Form | Where | How | Does not hold |
+|---|---|---|---|
+| Near: mist | on foot and in slow flight, to 160 m; in fog to twice the sight | volumetric fog, fed by a volume material that reads radial height and the node textures; local fog volumes for a few banks | the engine's height fog uses world Z [P `HeightFogCommon.ush:250-330`]. It must exist for volumetric fog to run, and with density 0 it is removed [P `FogRendering.cpp:452-455`]: so a density just over the threshold and falloff 0 |
+| Middle: the cloud layer | anchor body, from the ground to the handover height | VolumetricCloud with our material; mode 0 (trace at a quarter, history of 4 frames), which cuts against ships and mountains; per-sample sun transmittance on; tracing distances set from the altitude | even steps along the ray (below); no motion vectors, history reprojected by depth only [P `VolumetricRenderTarget.usf:295-315`]: 80 to 160 m of flight in the history [C]. Ambient light is taken at the +Z pole [P `SkyAtmosphere.usf:1446-1450`] |
+| Far: the shell | every body with clouds: the anchor above the handover height, the others always | a sphere at deck height with the same cover, lit by the sun's angle and shadowed by reading the textures towards the sun | no depth at the limb or from below |
+
+**Even steps.** A step is path / samples, the same from the eye to the horizon; 96 samples by default, 768 at most [P `VolumetricCloud.usf:681-692`, `VolumetricCloudRendering.cpp:1775`]. This is the first thing that can overturn S5 [C]:
+
+| Samples a ray | Level flight at 6 km, clouds at 2-10 km | From the ground, a layer of 0-12 km | Marched to 40 km only | Limb from orbit |
+|---|---|---|---|---|
+| 96 | 935 m | 1.6 km | 417 m | 3.2 km |
+| 384 | 234 m | 405 m | 104 m | 809 m |
+| 768 | 117 m | 202 m | 52 m | 405 m |
+
+Remedies in order: more samples inside the row; the layer marched to 40 km and the shell beyond it; steps that grow with distance (E5). Rain shafts and mist from afar want the layer to start at the ground, which doubles the path under a deck; if step 1 finds that too dear, shafts become a drawn form of their own.
+
+**Handover.** Layer to shell: cross-faded over a range of altitude that ends below the reach of the body frame, so the layer never has to turn; both read one cover. The air stays on that body until another becomes the anchor. One public planet project hands over at 130 km because its marched layer streaks from higher up; ours is found by eye in step 7. **Inside ships.** The cloud march and the fog start at the camera and end at the first opaque surface, so in cloud every cabin would fill. While the camera is in a room volume that we import, both start distances are the ship's radius: nearer surfaces get none [P `VolumetricCloud.usf:681-683`].
+
+**Sight.** What is drawn hides as much as the node's visibility says. Up to 1 km the fog does it, its range set to twice the sight. Above, the haze (the Mie term, one value for the planet) follows the camera's node while the camera is below the deck, and the aerial perspective's depth is cut to 8 times the sight. Its density counts from the bottom sphere [P `SkyAtmosphereCommon.ush:331-333`], so it is scaled to the camera's height and cannot be made a thin layer. At 1 km of sight that haze leaves 3 % of a high sun [C: e^−3.6]: right under a rain deck, wrong for shallow mist, which stays with the fog. In the game cloud and mist get cheaper on low settings, never off; the engine's low levels switch them off [P `BaseScalability.ini:143, 184, 863`].
+
+**Light and shadow of clouds.**
+
+| Receiver | What does it [P] | Missing |
+|---|---|---|
+| Ground, ships, MegaLights, fog, while the camera is below the deck | the engine's cloud shadow map round the camera: 30 km half-width on foot, 60 km in flight, 1024 texels, halved by its filter (`VolumetricCloudRendering.cpp:2035`): 117 and 234 m a texel [C]; the snap length to match | edges soft, never sharp; water and forward-lit glass have switches of their own, measured before they are set. Not wider: its depth is an 11-bit float in km, 4 km a step at 150 km half-width, 16 km at 1,000 [C] |
+| Ground, while the camera is above the deck | the ground material reads the cover towards the sun, as the shell does; the map fades out | darkens the sky's light with the sun's |
+| Sky light on surfaces | the live sky capture holds the clouds; carried with the camera, lower hemisphere off (docs/06 §5); a full refresh takes 16 frames [C] | lags a flash |
+| Lumen | missed rays read the captured sky, so an overcast sky lights right | the World Cache takes the sun without air or cloud: E1 |
+| Clouds' own ambient | the distant sky light | one value, at the pole: E2; from orbit the night side glows: E4 |
+
+**Sun, moon, night.** The sun is docs/06's one light, never dimmed. Every sun, moon and flash sets lighting channels 0, 1 and 2, or ship rooms stay dark [P `SCLightAreas.cpp:360, 472-491`; no picture yet]. Fills and flashes switch `bAtmosphereSunLight` off.
+- When the sun sinks below the camera's horizon, the far shadow and the forward-shading priority go to the moon. Fog and canopies take only one directional light, by priority, then by brightness [P `LightGridInjection.cpp:2012-2014`], and the undimmed sun would keep the place all night.
+- When it is 30° down (35 minutes after sunset at 7 h [C]) and the last lit air is nearly gone, the two swap their atmosphere index and the moon lights the clouds; above the air they never swap. So clouds have one light and one shadow map at any time; the variant with two is dear [P `SkyAtmosphereRendering.cpp:897-916`].
+- Night is lifted (S6): moon and sky floor are set so that a grey card reads about 25 of 255 [A, the owner's eye in step 4]. Cached lighting covers EV −8 to 12 by default; noon is about 15, so both projects set `r.EyeAdaptation.CachedLightingPreExposure` 8, EV −4 to 16 [P `PostProcessEyeAdaptation.cpp:209-215`], and the hangars are looked at again.
+- Stars and the two discs are a sky material times the air's transmittance. "Space" stops being a yes/no: the state carries the air's density at the camera, and one sun brightness holds outside and inside the air.
+
+**Precipitation.** Far: rain shafts. Near, on foot: a box of GPU particles round the camera, falling along local down, ended by scene depth, kept out of rooms by the room volumes. In fast flight particles cannot collide in time (20 m a frame): streaks, and drops in the canopy material. Snow is the same with another sprite. Neither cloud nor rain gives the upscaler its motion: DLSS then takes it from the opaque depth behind [P the plugin's `VelocityCombine.usf`]. The plugin's mask that favours the current frame, fed with the cloud's coverage, is tried before any engine change. Rain is judged with DLSS and with TSR; the public viewer has only TSR.
+
+**Wet and snowy surfaces.** The ground reads wetness and temperature from the node textures at its own place, so a rain cell has its own wet ground and nothing changes when the camera enters it. Darker, smoother, puddles where the surface faces up, snow by slope and height. Hulls take the sample at the ship on the path that pushes dirt to outer hull parts today, so interiors stay dry. First version: no shelter map; ground under a roof is wet.
+
+**Wind in plants.** The sample at the camera drives it. Before that, the plant wind must take a new heading without a jump and speeds above 10 m/s; today a heading change loops over all instances and poses jump [P branch `wp/W6-wind`]. **Water** stays at docs/06's level tiles, with wind for its waves and rain for its ripples. **Sound:** a rain bed by rate and by the room's interiority, wind beds by speed, thunder late by distance / 343 m/s. The game's weather sounds are not imported yet.
+
+## 9. Interfaces
+
+```rust
+// uc-planet, sky::v1, outside the rules digest. Level 0 = 3 km nodes, 2 = 12 km.
+pub trait Sky: Send + Sync {
+    fn node(&self, n: SkyNode, level: u8, keyframe: u32) -> Node;   // 24 B
+    fn storms(&self, body: u8, keyframe: u32, out: &mut Vec<Storm>);
+    fn strikes(&self, storm: StormId, minute: u32, out: &mut Vec<Strike>);
+}
+```
+
+| Part | Offers |
+|---|---|
+| `uc-planet` | `sky::v1`; climate per node; `sky` CLI: a node, a storm's passport, a picture of the whole body over a day |
+| `ucsim` | a session's start label; read calls on the planet handle without a session: sun (from the rules' own spin), local hour, nodes of a rectangle, storms, sample; a capability bit (numbers in `docs/pu/allocations.md`). No command, no event, no encoding |
+| `uc-rules` | nothing before step 8, so no digest moves; then `Sky` beside `Ground`, wind in `World::atmosphere`, shelter |
+| Shared plugin, Runtime: `SCSky` | `Install(World)` makes or takes over the one sun, moon, sky light, air, cloud and fog of a world; `Apply(State)` with sun and moon directions, the body's place and rotation (for stars, shell and ball), up, altitude, air density, node textures, the sample at the camera, the room the camera is in. Knows no archive and no rules |
+| Game module `Planet/Sky` | fills the state from `ucsim` each frame, the textures each keyframe; a **stand-in body** for the valley, which has no body of its own [P `uc-valley/src/lib.rs:293-298`]: radius 1,000 km, 7 h, an address and a heading for the valley's origin at 35° north (at a pole the sun never climbs) |
+| mobiGlas; the viewer | local hour, next sunrise and sunset, a short forecast, because with a day that is not 24 h nobody can guess dusk; the viewer fills the state from a preset of hour, heading and one of a few weathers |
+| Importer | air colours, cloud profile table, noise volumes, rain textures from the game's data |
+
+A prepared level holds the sun, sky light and air as actors, and a test demands exactly one of each [P `SCPrepareValleyTests.cpp:387-392`]: `Install` takes those over. Cloud, fog and moon are made at run time; step 2 lists them with their measured cost under "Rebuilt at load" in `WP-C1-cooked-hangars.md`. Nothing here lives only behind `WITH_EDITOR`.
+
+**Tests that stay:** one witness of nodes, storm lists and sun directions on both systems; a node alone equals the same node of a batch and from both faces of an edge; late join; a storm's passport equal in Rust, in the window and in the whole-body set within a texel; cover per hour over 48 h stays level, and mean rain over 2,000 h follows the map; wind changes by at most a stated amount a tick and a metre.
+
+## 10. Budgets
+
+docs/06 §10 has one row "sky and water": 1.2 ms on the RTX 4090, 2 ms on the RTX 3070. Clouds have no row. Published clouds one can fly through cost 2.1 to 4 ms at 960×540 on a console that is near the RTX 3070 [A] (Nubis Cubed, SIGGRAPH 2023). So the row is split and raised:
+
+| GPU ms | RTX 4090, 60 fps | RTX 3070, 30 fps | Basis |
+|---|---|---|---|
+| Air: tables, aerial perspective | 0.2 | 0.4 | 0.05 ms in the valley on the 4090 [M]; 0.31 ms on a GTX 1080 at 720p (EGSR 2020 sky paper) |
+| Cloud layer | 1.5 | 2.5 | [A]; holds only with samples, step and an accepted still beside it |
+| Cloud shadow map, 1024 and 512 texels | 0.4 | 0.3 | [A]: 17 and 4 million samples, against 12 million of the layer at 1080p before its light rays [C] |
+| Sky capture with clouds; mist | 0.2; 0.3 | 0.3; 0.5 | [A] |
+| **Sky, clear or cloudy** | **2.6** | **4.0** | [C] |
+| Rain or snow, wet surfaces | 0.4 | 1.0 | [A]; 2.8 ms on a PS3 for a full rain |
+| **Sky in rain** | **3.0** | **5.0** | [C] |
+
+At night the same rows hold: one light for the clouds, the moon's shadow in place of the sun's [A, step 4]. Water keeps 0.4 and 0.6 ms [A].
+
+**The frame of the RTX 4090**, from whole frames measured in the valley at 1080p, sun at rest, no ship:
+
+| ms | Forest, plants with bones | Forest, plants without |
+|---|---|---|
+| Whole frame today, with Lumen, lighting, post-processing [M] | 12.0 | 8.3 |
+| Less today's sky, 0.05 [M], plus the sky in rain, 3.0 [A] | 14.95 | 11.25 |
+| **Left of 16.7** | **1.75** | **5.45** |
+
+**Plainly:** what is left must hold the turning sun's shadows, the planet's tiles, water, a ship and the step to 4K, none of them measured. The RTX 4090 is tight or over without a ship too. Counted the other way, docs/06's rows plus a large ship's whole frame (8.5 to 8.95 ms [M]) are 20.4 to 20.85 ms in rain, with shared passes counted twice. For the RTX 3070 there is no sum: 5.0 of 33 ms are the sky's, and nothing else was ever measured on it. If it is 2.5 times slower [A], the forest above alone takes 30 ms there: it must draw fewer trees and fewer pixels, as docs/06 plans. **What gives way**, in this order: tree distance 4 km to 2 km, then the far shadow levels (both docs/06 decision 8); the cloud layer's samples and the mist's grid; dynamic resolution. In rain and fog trees could end at the canonical visibility. Whether that saves anything is open, because the cost lies near the eye: the forest 7.0 to 7.7 ms, the view to the horizon 6.7 [M]; step 0 measures it.
+
+**Video memory** at 1080p [C; the shadow map and the sky capture A]: node textures 4 MB; two noise volumes of 128³ RGBA8 with mips 19; nine cloud targets of mode 0 28; sky capture 8; cloud shadow map 2 on the RTX 3070 and 6 on the RTX 4090; fog volumes, at least four, 17 at 16 px and 64 slices on the RTX 3070 and 133 at 8 px and 128 slices on the RTX 4090. Sum: about 80 MB on the RTX 3070, where docs/06's 6.7 of 8 GB becomes 6.8, and about 200 MB on the RTX 4090. **Main memory:** climate 13 MB, nodes in use under 10 [C].
+
+## 11. Engine changes, smallest first
+
+Each is a task with a review before it is built (WP-E1). None is needed for step 1.
+
+| # | Change | Where | Needed for |
+|---|---|---|---|
+| E1 | World Cache: the sun's sample times the air's transmittance and the cloud shadow. Extends docs/06's task (a) | `LumenWorldCacheDirectLighting.usf:70-76` | no bounced sun at night or under cloud |
+| E2 | Distant sky light at the camera's up, not at +Z | `SkyAtmosphere.usf:1450`, one parameter | cloud ambient right away from the pole |
+| E3 | Fog and forward-lit translucency: the sun factor at the camera, not at the pole, and once, not twice. Extends task (b) | `LightGridInjection.cpp:2023-2028`, `BasePassPixelShader.usf:1531-1547` | canopies and mist at night |
+| E4 | Cloud ambient times a sun factor per sample | `VolumetricCloud.usf:894` | the night side below the handover |
+| E5 | Only if step 1 asks for it: cloud steps that grow with distance. Little code, its look uncertain | `VolumetricCloud.usf:681-692, 805-828` | near cloud in flight at a cost that fits |
+| E6 | Only if step 1 asks for it: motion vectors for clouds, medium, uncertain. Mode 0 without history exists already, by a distance setting; it lacks a correction of the pixel offset that mode 2 has: a few lines | `VolumetricRenderTarget.cpp`; `.usf:311-313, 368-375, 514-521` | flight at 1,200 m/s |
+| E7 | Optional: radial height in volumetric fog | `VolumetricFog.usf:140-141` | only if fog materials are not enough |
+
+**Not possible without large work:** two atmospheres or two cloud layers at once; a third atmosphere light; sharp cloud shadows on foot; local haze values in the air.
+
+## 12. Order of building
+
+| Step | Shows | The number that changes the plan | Waits for |
+|---|---|---|---|
+| 0 Turning sun | the valley's load run as it is on `main`, sun turning against at rest; then with trees ended at 2 km, 1 km and 500 m; again with boned plants when they are merged | extra ms of the turning sun. Over 1.75 with boned plants: fewer shadow levels, or a sun in steps (docs/06 §10), before any cloud is tuned | nothing; the prepared valley and an idle machine |
+| 1 Trial | the engine's clouds and air on a 1,000 km sphere in a flat trial world: on foot, 1,200 m/s under, through and over a deck, from a cockpit, from 300 to 3,000 km; videos | the step length that still reads as cloud in flight, and its ms; the smear. No verdict on S5 before a card of the RTX 3070's class has run it | nothing |
+| 2 Outdoors | `SCSky` with a movable sun, noon to sunset; "Outdoors" as a place in the viewer; a ship in sunlight, with a picture from inside its rooms; the exposure range. Then the cloud layer in a few fixed weathers, a ship in a cloud's shadow | whole frame of a ship outdoors, clear and cloudy, sun turning against at rest, with ray tracing and in Basic lighting, with TSR | to build: nothing; its clouds: step 1. **No release has "Outdoors" before its clouds are ready** and accepted by the owner (decision 8) |
+| 3 Clock | Rust: the start label, sun and local hour as read calls, the capability bit; the stand-in body; the same sun on two machines | none; it is small. A sun that differs by a bit between the systems stops step 5 | nothing |
+| 4 A day in the valley | the sun by the clock over the forest, dusk, lifted night, moon handover, stars | whole frame at noon, dusk and night against step 0; the grey card at night that the owner accepts | steps 2 and 3; E1 and E3 for the night |
+| 5 Weather in Rust | `sky::v1`: nodes, storms, witness on both systems; videos of the whole body over days at two or three storm rates | µs a node, in a batch and cold, against the gates; over them: rarer keyframes or fewer storms | step 3; climate by latitude until the maps are corrected |
+| 6 Weather drawn | in the valley: node textures, cloud shadows, haze, mist, rain, wet ground, wind in plants, a rain bed; hour and forecast in mobiGlas. A dark board at half the visibility is seen and at twice it is not, at 100 m, 300 m, 1 km and 3 km, on every setting | bad-weather sky ms against the row; the sights that no form can draw | steps 1, 4, 5; the plant wind without jumps |
+| 7 Ball | on docs/06's step 2: terminator on clouds, storms from orbit, the shell, the handover, a flight across the border of the body frame; the same storm from above and below | handover height; whole-body set at 12 or 6 km | docs/06 step 2; step 6; E2, E4 |
+| 8 Weather in the rules | mean wind, gusts and shelter for ships; bots that do not see through fog; solar power; flight-through and late-join tests | replay cost per entity-tick with weather | step 5; the project's own flight model |
+| 9 Later | snow that lies, dust, lightning that harms (its target from the live state, not from the seed alone), push on people | each its own brief | damage and shelter rules |
+
+## 13. Risks
+
+1. The cloud layer's even steps are too coarse in flight, or it smears at 1,200 m/s. Nobody has published one system for orbit, fast flight and foot with its cost.
+2. The frame has no room: 1.75 ms are left on the RTX 4090 before the turning sun, the planet's tiles, a ship and 4K; nothing at all is known of the RTX 3070.
+3. All gates and the cost of a node are assumed.
+4. Shell, layer and mist disagree in brightness or cover, and the handover shows.
+5. Sight between 160 m and about 3 km has no proven form.
+6. Bright sky, dark ship: a sun of 8,000 lux already clipped white from inside a hold; in Basic lighting a bright sky may leak into closed ships [A].
+7. The pole habits of the engine (E2 to E4) show only away from the pole, so step 1 cannot see them.
+
+**We give this up** if no setting at 3 ms or less on a card of the RTX 3070's class shows cloud in flight that the owner accepts (then a marcher of our own in one pass with air and rain, a large engine task); or if a node cannot be bit-equal below 20 µs in a batch (then keyframes every 10 minutes and 12 km nodes only). **Given up from the start:** clouds as cover that the rules know shape by shape; flowing weather that reacts to players; a second cloud layer or a moon's own air beside the planet's; sharp cloud shadows on foot; seasons and moon phases within an episode; fog as a rule between players; real light levels at night.
+
+## 14. What can start now, and what waits
+
+**Now:** step 0, whose tool is merged; step 1, whose sphere has the pole under the camera, where the engine's +Z habits are right; steps 2 and 3 side by side (step 2 is not released before its clouds are ready), then 4, with E1 and E3, which are small and wanted by docs/06 anyway; step 5 after 3, on climate by latitude. **Waits:** step 0's second half, for the merge of the boned plants; the terminator on clouds, E2 and E4, the shell, the handover and node textures across real face edges, for docs/06 step 2; climate from the body maps, for WP-W7 PR 3 and the maps' correction.
+
+## 15. Decisions of the owner, 2026-12-30
+
+All nine as recommended, with two changes: "Outdoors" is not released before its clouds are ready (8), and of the three uses in the rules two are wanted (7).
+
+| # | Decision | Rests on it |
+|---|---|---|
+| 1 | The calendar runs 1:1 with the wall clock; in an outage the world stands still | S1 |
+| 2 | The big body's day is 5 to 11 h, from the seed, never a divisor of 24 h; tilt at most 10°; one moon stands nearly opposite the star, 8° to 15° off the line, and lights the nights | section 5; the generator's placement |
+| 3 | Night is lifted, set by the owner's eye in step 4, once for viewer and game | S6 |
+| 4 | The sky may take 2.6 ms on the RTX 4090 and 4.0 ms on the RTX 3070, 3.0 and 5.0 in rain; trees give way first. A card of the RTX 3070's class is not at hand; a rented one is being looked for, and until one has run step 1 its numbers are paper | section 10; S5 |
+| 5 | Everybody may forecast the weather to the last day; single clouds are picture, not hiding places. A key per day can hide the future later | S2, S3 |
+| 6 | Bad weather a tenth of the time at a mean place, more in wet lands; chosen from the videos of step 5 | storm rates |
+| 7 | No rule reads the weather until the project's own flight model. Wanted then: solar power, and hiding from bots in fog. Not wanted for now: storms that an operator calls | step 8 |
+| 8 | "Outdoors", a place with a movable sun, comes to the public viewer **when its clouds are ready, not before**. The place may be built earlier; no package shows it until then | the release of step 2 waits for step 1 and the clouds |
+| 9 | The body maps are corrected after the planet probe's PR 3 and before docs/06 step 5: tropical wind from the sunrise side, rain kept, temperature. A change of its own, with new pictures for the owner | section 5; climate |

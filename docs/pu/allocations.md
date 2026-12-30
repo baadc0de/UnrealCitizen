@@ -321,7 +321,8 @@ does not take `project_v4`'s output.
 D1 to D22 are assigned in `docs/02-implementation-plan.md`; D21 is the replaceable flight model (2026-11-30, #91) and
 D22 the AVBD solver (2026-12-02, #104). **D23** is the game direction (declared 2026-11-29, recorded by WP-W0, PR #82,
 which numbered it D21 before main assigned that id; renumbered by the owner's decision of 2026-12-04). **D24** is the engine, the fork of
-Unreal Engine 6 (2026-12-24, #120). **The next free id is D25.**
+Unreal Engine 6 (2026-12-24, #120). **D25** is the round planets (2026-12-29), **D26** the sky and the weather (2026-12-30).
+**The next free id is D27.**
 
 ## Open items
 

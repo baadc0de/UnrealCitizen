@@ -90,7 +90,8 @@ organizations, and players with enough resources can pool them and found their o
 - **Canonical vs presentation layers.** Anything that decides outcomes is canonical and computed in Rust: orbits, frames,
   body radii, gravity and atmosphere, terrain heights and collision, the trees and rocks that block, resource fields,
   sites, and adversary placement. All plants and rocks block but the small ones (owner, 2026-12-29). What only changes
-  the look can be generated in Unreal from the same seed: surface detail, small plants, clouds and sky.
+  the look can be generated in Unreal from the same seed: surface detail, small plants, single clouds and the sky's colours. The weather itself (wind,
+  cover, rain, visibility) is canonical (`docs/07-sky-and-weather.md`).
 - **Contents.** Stars (including binaries), planets, moons, belts, gas giants, anomalies, alien biomes, derelicts,
   robotic installations and artifact sites.
 - **Variety with bounds.** Every system can be survived for one episode, but each puts the pressure somewhere else (for
@@ -173,9 +174,9 @@ open (§11).
 
 ## 11. Open owner decisions
 
-- Whether the game calendar runs at exactly 1:1 with the wall clock. (Episode length is the game master's pacing call
-  through the minimum stay; the jump's costs and stragglers are settled in `docs/game/episode-and-jump-cores.md`,
-  which keeps its own open questions.)
+- The game calendar runs at exactly 1:1 with the wall clock, and the world stands still in an outage: decided 2026-12-30
+  (D26). Episode length is the game master's pacing call through the minimum stay; the jump's costs and stragglers are
+  settled in `docs/game/episode-and-jump-cores.md`, which keeps its own open questions.
 - Shards and fleets: one fleet per shard, or several fleets sharing a system.
 - The faction list and each faction's bible (§7 is a draft).
 - Players and factions: whether players choose a faction, are born into one, or can change.
@@ -193,3 +194,4 @@ open (§11).
 | W5 Adversary design | Alien life and robotic presence: design documents, then canonical behaviour rules |
 | W6 Generated valley | One valley from a seed with Star Citizen's plants and rocks, and the load test of its forest; briefed: `docs/work-packages/WP-W6-generated-valley.md` |
 | W7 Planet probe | Step 1 of round planets (`docs/06-round-planets.md` section 13), Rust only: the lattice, the maps, the ground's posts and chunks, the same on Windows and Linux, and what they cost; briefed: `docs/work-packages/WP-W7-planet-probe.md` |
+| W8 Sky and weather | Time of day, atmosphere, clouds and weather at three scales (`docs/07-sky-and-weather.md`); its first package, the trial of the engine's clouds and the cost of a turning sun, is briefed: `docs/work-packages/WP-Y1-sky-trial.md` |

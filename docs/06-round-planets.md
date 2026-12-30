@@ -182,7 +182,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 
 **Plants.** One instanced component per mesh and tile, from Rust arrays. **Far forest:** the same rule writes cover and colour into coarse tiles before the objects end. **Water:** tiles at the canonical sea or lake level.
 
-**Sky.** The renderer draws one atmosphere, the last registered (`SkyAtmosphereRendering.cpp:761, 794-804` [P]). So: one component, on the anchor body, its bottom sphere at that body's lowest ground, with zero density where there is no air. Other bodies' air is a limb shell material.
+**Sky.** The renderer draws one atmosphere, the last registered (`SkyAtmosphereRendering.cpp:761, 794-804` [P]). So: one component, on the anchor body, its bottom sphere 200 m under the sea, or at the lowest dry ground where that is deeper (`docs/07-sky-and-weather.md` section 8), with zero density where there is no air. Other bodies' air is a limb shell material.
 
 **Sun.** One directional light points to the pair's centre, with the sum of both colours; its direction turns with the spin, every frame. Never dimmed for night, it is the atmosphere's light, with `bPerPixelAtmosphereTransmittance` (`DirectionalLightComponent.h:184`).
 
@@ -204,14 +204,15 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 |---|---|---|
 | Frame | 16.7 ms | 33 ms (decision 2) |
 | Terrain raster; its sun shadows | 2.5; 2.5 ms | 3; 3 ms |
-| Plants with their shadows; sky and water | 3.5; 1.2 ms | 3; 2 ms |
+| Plants with their shadows; water | 3.5; 0.4 ms | 3; 0.6 ms |
+| Sky with clouds, clear or cloudy; in rain (`docs/07-sky-and-weather.md` section 10) | 2.6; 3.0 ms | 4.0; 5.0 ms |
 | A ship in view, whole frame | 8.5-8.95 ms at 1080p, DLAA [P WP-U6 §7.2] | not measured |
 | Upscaling to the output | to 4K: not measured | not measured |
 | Trees; grass | 4 km, 0.75-0.95 M instances [P]; 80 m | 1.6 km, 0.15 M; 30 m |
 | Video memory, planet | 1.64 GB, of it kit textures 1.0 | 1.14 GB, of it kit textures 0.7 |
 | Video memory, all | not the limit | 1.14 + shadow pool 0.51 [C] + Nanite pool 1.0 [A] + ships, Lumen, targets ≤ 4.0 = 6.7 of 8 GB |
 
-The 4090's rows sum to 18.5 ms before upscaling, with a large ship in view [C on A] (decision 8).
+The 4090's rows sum to 20 to 20.45 ms before upscaling, 20.4 to 20.85 in rain, with a large ship in view and shared passes counted twice [C on A] (decision 8).
 
 **The first content: 1,000 km, with moons of 300, 200 and 100 km.** Body maps 223 MB in memory for the big body, 0.9 GB while they are made [M]. Client disk: tile cache ≤ 2 GB, kits 1-3 GB [A]. Bake: 30 s for the big body on 8 threads [M]. Edits: 0.15 GB a day (10,000 players, 20 an hour); folds write up to 2.5 GB a day [C].
 
