@@ -135,6 +135,7 @@ struct FUCSimTestAccess
     static FLanes Lanes(UUCSimSubsystem& S) { return FLanes(S.LaneQueue); }
     static FUCSimSession* Session(UUCSimSubsystem& S) { return S.Session.Get(); }
 
+    static void HideSky(bool bHide) { FUCSimSession::HideSkyForTests(bHide); }
     static void SetToy(bool bOn) { UUCSimSubsystem::SetToyForTests(bOn); }
     static void ForceShipIds(TArray<uint64> Ids) { UUCSimSubsystem::ForceShipIdsForTests(MoveTemp(Ids)); }
     static void RefuseNextOpen(uint32 Code, bool bSync) { UUCSimSubsystem::RefuseNextOpenForTests(Code, bSync); }
