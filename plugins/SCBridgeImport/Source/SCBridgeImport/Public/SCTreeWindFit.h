@@ -13,22 +13,9 @@ namespace SCTreeSkeleton { struct FTree; }
 
 namespace SCTreeWindFit
 {
-constexpr int32 FrameRate = 60;
 // Our look: make the authored branch and spray movement legible from 50 m.
 inline constexpr double CanopyMotionGain = 4.48;
 inline constexpr double BranchRollDegreesPerMps = 1.5;
-struct FFit
-{
-    // Skin transforms in tree space and frame order: 6 m/s, 10 m/s, 10 m/s sliding.
-    TArray<FTransform> Tracks[3];
-    TArray<FTransform> BeforeRoll[2];
-    int32 PeakFrame = 0;
-};
-
-SCBRIDGEIMPORT_API bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, const UStaticMeshComponent& Static,
-             FVector Direction, FFit& Fit, bool bRollProof = false, bool bPinFeet = false);
-SCBRIDGEIMPORT_API UAnimSequence* Sequence(USkeletalMesh& Mesh, UObject& Outer, const FFit& Fit, int32 WindIndex);
-
 struct FLeafTurn
 {
     UMaterialInterface& Master;

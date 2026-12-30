@@ -109,20 +109,6 @@ void FreezeWind(const TArray<FString>& Args, UWorld* World)
     });
 }
 
-void SetEndDistance(const TArray<FString>& Args, UWorld* World)
-{
-    double Metres;
-    if (!World || Args.Num() != 1 || !LexTryParseString(Metres, *Args[0]) ||
-        !FMath::IsFinite(Metres) || Metres < 0. || Metres > MAX_int32 / 100.) return;
-    const int32 Centimetres = FMath::RoundToInt32(Metres * 100.);
-    int32 Count = 0;
-    ForPlants(*World, [&](UInstancedSkinnedMeshComponent& Component, UAnimSequenceTransformProviderDataInstance&) {
-        Component.SetCullDistances(0, Centimetres);
-        ++Count;
-    });
-    UE_LOGF(LogTemp, Display, "SC_PLANT_END_DISTANCE end_cm=%d components=%d", Centimetres, Count);
-}
-
 void AuditWind(const TArray<FString>&, UWorld* World)
 {
     if (!World) return;
@@ -184,8 +170,6 @@ FAutoConsoleCommandWithWorldAndArgs WindCommand(TEXT("sc.PlantWind"), TEXT("Set 
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&SetWind));
 FAutoConsoleCommandWithWorldAndArgs FreezeCommand(TEXT("sc.PlantWind.Freeze"), TEXT("Freeze (1) or resume (0) plant bones."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FreezeWind));
-FAutoConsoleCommandWithWorldAndArgs EndDistanceCommand(TEXT("sc.PlantWind.EndDistance"), TEXT("Set the skinned plant cull end in metres (0 for unlimited)."),
-    FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&SetEndDistance));
 FAutoConsoleCommandWithWorldAndArgs AuditCommand(TEXT("sc.PlantWind.Audit"), TEXT("Count prepared plant instances and contact holders."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&AuditWind));
 FAutoConsoleCommandWithWorldAndArgs SunCommand(TEXT("sc.PlantWind.Sun"), TEXT("Aim the scene sun for a wind shot, using elevation and heading."),

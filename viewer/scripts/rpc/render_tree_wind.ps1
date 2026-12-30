@@ -1,10 +1,8 @@
-# Run through the shared viewer lock. Provide a proof kit or shots for a prepared valley.
+# Record a shot list in the prepared valley through the shared viewer lock.
 param(
-    [string]$Kit,
-    [string]$ValleyShots,
-    [string]$LeafShots,
+    [Parameter(Mandatory)][string]$ValleyShots,
     [Parameter(Mandatory)][string]$Output,
-    [ValidateSet('tree-wind-4k60','valley-wind-4k60')][string]$Name = 'tree-wind-4k60',
+    [ValidateSet('tree-wind-1080p60','valley-wind-1080p60')][string]$Name = 'tree-wind-1080p60',
     [int]$Port = 9071,
     [string]$Tag = (Get-Date -Format 'yyyyMMdd-HHmmss'),
     [switch]$Probe,
@@ -16,18 +14,13 @@ param(
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot/SCRpc.psm1" -Force
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
-if ([bool]$Kit -eq [bool]$ValleyShots) { throw 'Specify either Kit or ValleyShots' }
-if ($LeafShots -and !$Kit) { throw 'LeafShots requires the proof kit' }
-if ($PreviewPath -and ((!$ValleyShots -and !$LeafShots) -or $Probe -or $Resume)) { throw 'PreviewPath requires a fresh shot list' }
+if ($PreviewPath -and ($Probe -or $Resume)) { throw 'PreviewPath requires a fresh shot list' }
 if ($EncodeOnly -and ($MasterOnly -or $Probe -or $PreviewPath)) { throw 'EncodeOnly requires completed masters' }
-if ($Kit) { $kit = (Resolve-Path -LiteralPath $Kit).Path }
 if ($Tag -notmatch '^[\w-]+$') { throw 'Use a tag with letters, digits, hyphens or underscores' }
 $work = (New-Item -ItemType Directory -Force "$root/out/codex/tree-film-$Tag").FullName
-$proof = Join-Path $work ("proof-" + [guid]::NewGuid().ToString('N'))
 $output = [IO.Path]::GetFullPath($Output)
 $logName = "tree-film-$Tag.log"
-$project = if ($ValleyShots) { 'game' } else { 'viewer' }
-$log = "$root/$project/Saved/Logs/$logName"
+$log = "$root/game/Saved/Logs/$logName"
 $ffmpeg = Find-SCFfmpeg
 if (!$ffmpeg) { throw 'ffmpeg is required' }
 $ffprobe = Join-Path (Split-Path -Parent $ffmpeg) 'ffprobe.exe'
@@ -66,54 +59,25 @@ function Assert-Motion([string]$File, [int]$Count, [int]$MovingFrames) {
     }
 }
 
-$shots = @(
-    @{ name='breeze'; seconds=8; speed=6; distance=50; start=0 }
-    @{ name='wind'; seconds=10; speed=10; distance=50; start=0 }
-    @{ name='far'; seconds=6; speed=10; distance=150; start=10 }
-    @{ name='crown'; seconds=8; speed=10; start=16; close=$true }
-    @{ name='before-now'; seconds=8; speed=10; distance=50; start=24; sliding=$true }
-)
-if ($ValleyShots -or $LeafShots) {
-    $shotFile = if ($ValleyShots) { $ValleyShots } else { $LeafShots }
-    $shots = Get-Content -Raw -LiteralPath $shotFile | ConvertFrom-Json
-    if (!$shots.Count -or ($shots | Where-Object { $_.name -notmatch '^[\w-]+$' -or
+$shots = Get-Content -Raw -LiteralPath $ValleyShots | ConvertFrom-Json
+if (!$shots.Count -or ($shots | Where-Object { $_.name -notmatch '^[\w-]+$' -or
         $_.seconds -lt 1 -or [int]$_.seconds -ne $_.seconds -or $_.at.Count -ne 3 -or $_.look.Count -ne 3 -or
         $_.sun.Count -ne 2 -or $_.lens -lt 15 -or $_.lens -gt 120 -or
         ($null -ne $_.endSpeed -and ($_.fadeSeconds -le 0 -or $_.fadeSeconds -gt $_.seconds)) })) {
-        throw 'Invalid valley shot name, duration, camera, sun or wind fade'
-    }
+    throw 'Invalid valley shot name, duration, camera, sun or wind fade'
 }
 $duration = ($shots.seconds | Measure-Object -Sum).Sum
 if (!$EncodeOnly) {
 Check-Space
 # The render target has its own native resolution. Use a smaller control viewport.
-$level = if ($ValleyShots) { '-Scenario=valley_meadow -SCNoUI' } else { '/Game/Maps/Presets/Viewer_Daylight -SCNoArchive' }
-$viewer = Start-SCViewer -Game:([bool]$ValleyShots) -Extra "$level -SCDefaults -NoHDR" `
+$viewer = Start-SCViewer -Game -Extra "-Scenario=valley_meadow -SCNoUI -SCDefaults -NoHDR" `
     -Port $Port -Log $logName -ShotDir $work -ResX 1280 -ResY 720
 try {
-    if ($ValleyShots) {
-        $ready = Invoke-SC /wait @{ until='scenario'; timeout_s=480 } -TimeoutSec 500
-        if (!$ready.ok) { throw "Prepared valley did not load. $($ready.error)" }
-        Console 'sc.PlantWind.Audit'
-        if (Select-String -Quiet -LiteralPath $log -SimpleMatch 'skinning buffer reached max capacity') {
-            throw 'The renderer dropped plant poses while loading the valley'
-        }
-    } else {
-        $extra = if ($LeafShots) { ' leaves' } else { '' }
-        Console ('sc.TreeProof.Load "{0}" "{1}"{2}' -f $kit, $proof, $extra)
-        $deadline = (Get-Date).AddMinutes(5)
-        do {
-            $status = Select-String -LiteralPath $log -Pattern 'TREEPROOF (ready|failed)' | Select-Object -Last 1
-            if ($status -or $viewer.HasExited -or (Get-Date) -ge $deadline) { break }
-            Start-Sleep -Milliseconds 500
-        } while ($true)
-        if (!$status -or $status.Line -notmatch 'TREEPROOF ready') { throw "Tree proof did not load. $status" }
-        Select-String -LiteralPath $log -SimpleMatch 'TREEBEAM ' | ForEach-Object { $_.Line }
-        $wind = (Select-String -LiteralPath $log -SimpleMatch 'TREEWIND speed=0.0' | Select-Object -Last 1).Line
-        if ($wind -notmatch 'x=([+-]?[0-9.]+) y=([+-]?[0-9.]+)') { throw 'No tree wind direction' }
-        $alongX = [double]$Matches[1]; $alongY = [double]$Matches[2]
-        $viewX = -$alongY; $viewY = $alongX
-        Console 'sc.TreeProof.Meadow'
+    $ready = Invoke-SC /wait @{ until='scenario'; timeout_s=480 } -TimeoutSec 500
+    if (!$ready.ok) { throw "Prepared valley did not load. $($ready.error)" }
+    Console 'sc.PlantWind.Audit'
+    if (Select-String -Quiet -LiteralPath $log -SimpleMatch 'skinning buffer reached max capacity') {
+        throw 'The renderer dropped plant poses while loading the valley'
     }
     Console 'r.HDR.EnableHDROutput 0'
     Console 'r.DynamicRes.OperationMode 0'
@@ -121,9 +85,7 @@ try {
     Console 'r.VSync 0'
     Console 't.MaxFPS 0'
     Console 'r.MotionBlurQuality 0'
-    if ($LeafShots) { Console 'r.ProfileGPU.ShowUI 0' }
     foreach ($shot in $shots) {
-        if ($Probe -and !$ValleyShots -and $shot.name -in @('breeze','before-now')) { continue }
         Check-Space
         $dir = Join-Path $work $shot.name
         $frames = if ($Probe) { 12 } else { $shot.seconds * $fps }
@@ -136,75 +98,39 @@ try {
             "$($shot.name) already encoded"
             continue
         }
-        $still = $null
-        if ($ValleyShots) {
-            # Set the shot before the recorder's fixed-step warmup.
-            $camera = @{ mode='fly'; at=$shot.at; look_at=$shot.look }
-            $wind = "sc.PlantWind $($shot.speed)"
-            if ($null -ne $shot.heading) { $wind += " $(Decimal $shot.heading)" }
-            $setup = @(@{console='t.MaxFPS 0'}, @{camera=$camera},
-                       @{console=$wind},
-                       @{console="sc.PlantWind.Lens $($shot.lens)"},
-                       @{console="sc.PlantWind.Sun $($shot.sun[0]) $($shot.sun[1])"})
-            if ($null -ne $shot.showShip) {
-                $setup += @{console="sc.PlantWind.ShowShip $([int][bool]$shot.showShip)"}
+        # Set the shot before the recorder's fixed-step warmup.
+        $camera = @{ mode='fly'; at=$shot.at; look_at=$shot.look }
+        $wind = "sc.PlantWind $($shot.speed)"
+        if ($null -ne $shot.heading) { $wind += " $(Decimal $shot.heading)" }
+        $setup = @(@{console='t.MaxFPS 0'}, @{camera=$camera},
+                   @{console=$wind},
+                   @{console="sc.PlantWind.Lens $($shot.lens)"},
+                   @{console="sc.PlantWind.Sun $($shot.sun[0]) $($shot.sun[1])"})
+        if ($null -ne $shot.showShip) {
+            $setup += @{console="sc.PlantWind.ShowShip $([int][bool]$shot.showShip)"}
+        }
+        $steps = @()
+        if ($shot.to -or $shot.lookTo) {
+            $endAt = if ($shot.to) { $shot.to } else { $shot.at }
+            $endLook = if ($shot.lookTo) { $shot.lookTo } else { $shot.look }
+            $steps += @{ at=0; move=@{seconds=$shot.seconds; ease='inOut'
+                from=@{at=$shot.at; lookAt=$shot.look}; to=@{at=$endAt; lookAt=$endLook}} }
+        }
+        $moving = "$($shot.speed) m/s"
+        if ($null -ne $shot.endSpeed) {
+            $moving = "$($shot.speed) to $($shot.endSpeed) m/s"
+            $fadeEnd = [math]::Min($frames - 1, [math]::Ceiling($fps * $shot.fadeSeconds))
+            for ($i = 1; $i -le $fadeEnd; ++$i) {
+                $amount = [math]::Min(1.0, $i / ($fps * $shot.fadeSeconds))
+                $amount = $amount * $amount * (3 - 2 * $amount)
+                $speed = $shot.speed + $amount * ($shot.endSpeed - $shot.speed)
+                $steps += @{ at=($i - .25) / $fps; console="sc.PlantWind $(Decimal $speed)" }
             }
-            $steps = @()
-            if ($shot.to -or $shot.lookTo) {
-                $endAt = if ($shot.to) { $shot.to } else { $shot.at }
-                $endLook = if ($shot.lookTo) { $shot.lookTo } else { $shot.look }
-                $steps += @{ at=0; move=@{seconds=$shot.seconds; ease='inOut'
-                    from=@{at=$shot.at; lookAt=$shot.look}; to=@{at=$endAt; lookAt=$endLook}} }
-            }
-            $moving = "$($shot.speed) m/s"
-            if ($null -ne $shot.endSpeed) {
-                $moving = "$($shot.speed) to $($shot.endSpeed) m/s"
-                $fadeEnd = [math]::Min($frames - 1, [math]::Ceiling($fps * $shot.fadeSeconds))
-                for ($i = 1; $i -le $fadeEnd; ++$i) {
-                    $amount = [math]::Min(1.0, $i / ($fps * $shot.fadeSeconds))
-                    $amount = $amount * $amount * (3 - 2 * $amount)
-                    $speed = $shot.speed + $amount * ($shot.endSpeed - $shot.speed)
-                    $steps += @{ at=($i - .25) / $fps; console="sc.PlantWind $(Decimal $speed)" }
-                }
-            }
-        } elseif ($LeafShots) {
-            $clip = if ($shot.speed -eq 6) { 1 } else { 2 }
-            $camera = @{mode='fly'; at=$shot.at; look_at=$shot.look}
-            $setup = @(@{console='t.MaxFPS 0'}, @{camera=$camera}, @{console="sc.TreeProof.Lens $($shot.lens)"},
-                       @{console="sc.PlantWind.Sun $($shot.sun[0]) $($shot.sun[1])"},
-                       @{console="sc.TreeProof.Leaves $($shot.leaves)"}, @{console="sc.TreeProof.Speed $($shot.speed)"},
-                       @{console="sc.TreeProof.Pose $clip 480"})
-            $steps = @(for ($i = 0; $i -lt $frames; ++$i) {
-                @{at=[math]::Max(0., ($i - .25) / $fps); console="sc.TreeProof.Pose $clip $(480 + [int]($i * 60 / $fps))"}
-            })
-            $moving = "$($shot.speed) m/s"
-        } else {
-            $first = $shot.start * $fps
-            $clip = if ($shot.speed -eq 6) { 1 } else { 2 }
-            $fov = if ($shot.distance -eq 150) { 42 } else { 85 }
-            $camera = if ($shot.close) {
-                # The right tree stands seven metres along the wind from the midpoint.
-                @{ mode='fly'; at=@(($viewX * 15 + $alongX * 9), ($viewY * 15 + $alongY * 9), 4)
-                   look_at=@(($alongX * 8), ($alongY * 8), 27) }
-            } else {
-                @{ mode='fly'; at=@(($viewX * $shot.distance), ($viewY * $shot.distance), 17); look_at=@(0,0,17) }
-            }
-            $compare = if ($shot.sliding) { 'sliding' } else { 'still' }
-            $steps = @(for ($i = 0; $i -lt $frames; ++$i) {
-                # Run immediately before the sample, including after a streaming hold.
-                @{ at = ([math]::Max(0.0, ($i - .25) / $fps)); console = "sc.TreeProof.Pose $clip $($first + $i)" }
-            })
-            $setup = @(@{ console='t.MaxFPS 0' }, @{ camera=$camera }, @{ console="sc.TreeProof.Lens $fov" },
-                       @{ console="sc.TreeProof.Compare $compare" }, @{ console="sc.TreeProof.Speed $($shot.speed)" },
-                       @{ console=$steps[0].console })
-            $still = if ($shot.sliding) { 'Before' } elseif (!$shot.close) { 'Still' }
-            $moving = if ($shot.sliding) { 'Now' } elseif ($shot.close) { 'Bending in the wind, 10 m/s' }
-                      else { "Bending in the wind, $($shot.speed) m/s, $($shot.distance) m away" }
         }
         $request = @{
-            path=$dir; frames=$frames; fps=$fps; width=3840; height=2160
+            path=$dir; frames=$frames; fps=$fps; width=1920; height=1080
             outputs=@('png8'); quality='picture'; timeout_s=3600
-            setup=$setup; steps=$steps; fast_png=[bool]($ValleyShots -or $LeafShots)
+            setup=$setup; steps=$steps; fast_png=$true
         }
         if ($Probe) {
             $request.warmup_frames = 64
@@ -220,9 +146,8 @@ try {
         try {
             if (!$Probe -and !$PreviewPath) {
                 $filter = 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p'
-                $masterQp = if ($LeafShots) { '11' } else { '8' }
                 $encoder = Start-Encoder @('-f','image2pipe','-framerate',"$fps",'-vcodec','png','-i','pipe:0',
-                    '-frames:v',"$frames",'-vf',$filter,'-an','-c:v','libx264','-preset','veryfast','-qp',$masterQp,
+                    '-frames:v',"$frames",'-vf',$filter,'-an','-c:v','libx264','-preset','veryfast','-qp','8',
                     '-x264-params','keyint=120:scenecut=0:ipratio=1:pbratio=1:mbtree=0',
                     '-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv',$master)
             }
@@ -259,7 +184,7 @@ try {
             }
             $result = Receive-Job $job
             if (!$result.ok -or $result.frames -ne $frames) { throw "Render $($shot.name) failed. $($result.error)" }
-            if ($ValleyShots -and (Select-String -Quiet -LiteralPath $log -SimpleMatch 'skinning buffer reached max capacity')) {
+            if ((Select-String -Quiet -LiteralPath $log -SimpleMatch 'skinning buffer reached max capacity')) {
                 throw 'The renderer dropped plant poses during the shot'
             }
             Console 't.MaxFPS 15'
@@ -268,10 +193,6 @@ try {
                 if ($sent -ne $frames) { throw "Sent $sent of $frames frames to the master encoder" }
                 $encoder.StandardInput.Close()
                 if (!$encoder.WaitForExit(60000) -or $encoder.ExitCode) { throw 'A shot encoder failed to finish' }
-            }
-            if ($LeafShots -and $shot.profile -and !$PreviewPath) {
-                Console 'profilegpu'
-                Start-Sleep -Seconds 2
             }
         } finally {
             if ($job) { Remove-Job -Job $job -Force }
@@ -287,7 +208,7 @@ try {
         } elseif ($Probe) {
             Encode @('-i',"$source/000000.png",'-vf','scale=768:432','-frames:v','1',"$work/$($shot.name)-preview.png")
         } else {
-            @{ still=$still; moving=$moving } | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 $captionFile
+            @{ moving=$moving } | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 $captionFile
         }
         $resolved = (Resolve-Path -LiteralPath $source).Path
         if ($resolved -ne (Join-Path $work "$($shot.name)\png8")) { throw "Unexpected frame directory $resolved" }
@@ -310,12 +231,8 @@ foreach ($variant in @('clean','captions')) {
         $filter = 'format=yuv420p'
         if ($variant -eq 'captions') {
             $labels = Get-Content -Raw -LiteralPath "$prefix-labels.json" | ConvertFrom-Json
-            $caption = "fontfile='$font':fontsize=40:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=3:y=h-112"
-            if ($labels.still) {
-                $filter += ",drawtext=${caption}:x=96:text='$($labels.still)',drawtext=${caption}:x=w/2+96:text='$($labels.moving)'"
-            } else {
-                $filter += ",drawtext=${caption}:x=96:text='$($labels.moving)'"
-            }
+            $caption = "fontfile='$font':fontsize=20:fontcolor=white:shadowcolor=black@0.65:shadowx=1:shadowy=2:y=h-56"
+            $filter += ",drawtext=${caption}:x=48:text='$($labels.moving)'"
         }
         $frames = $shot.seconds * $fps
         # A full intra refresh changes the texture of the crown for one frame. Put it at the cut.
@@ -340,7 +257,7 @@ foreach ($variant in @('clean','captions')) {
     $data = & $ffprobe -v error -show_streams -show_format -of json $file | ConvertFrom-Json
     $v = $data.streams[0]
     if ($LASTEXITCODE -or $data.streams.Count -ne 1 -or $v.codec_name -ne 'h264' -or $v.profile -ne 'High' -or
-        $v.width -ne 3840 -or $v.height -ne 2160 -or $v.avg_frame_rate -ne '60/1' -or $v.nb_frames -ne ($duration * $fps) -or
+        $v.width -ne 1920 -or $v.height -ne 1080 -or $v.avg_frame_rate -ne '60/1' -or $v.nb_frames -ne ($duration * $fps) -or
         $v.pix_fmt -ne 'yuv420p' -or $v.color_range -ne 'tv' -or $v.color_space -ne 'bt709' -or
         $v.color_transfer -ne 'bt709' -or $v.color_primaries -ne 'bt709' -or $v.field_order -ne 'progressive' -or
         $v.has_b_frames -ne 2 -or [double]$data.format.duration -ne $duration) { throw "$file failed output validation" }

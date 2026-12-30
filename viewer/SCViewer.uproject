@@ -23,11 +23,6 @@
       "Enabled": true
     },
     {
-      "Name": "DynamicWind",
-      "Enabled": true,
-      "TargetAllowList": ["Editor"]
-    },
-    {
       "Name": "Interchange",
       "Enabled": true
     },
