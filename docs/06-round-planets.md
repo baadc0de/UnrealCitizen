@@ -200,7 +200,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 - The shadow cache is keyed on the exact light direction: a sun that turned every frame would never have its shadows cached, and all tiles and trees would be drawn into the map each frame (`VirtualShadowMapCacheManager.h:137-145`, `.cpp:362-385` [P]). That cost 0.9 to 2.2 ms in the valley at 1080p and 2.8 to 4.1 ms at 2160p [M]. So **the light turns in steps of 0.1°**, and the cache holds in between: up to 0.15 ms, and 1.2 to 4 ms more in the four or five frames after a step, at 2160p up to 5.4 ms (`docs/07-sky-and-weather.md` §10). Steps 2 and 4 measure both, the frames after a step with `r.Shadow.Virtual.Cache.ForceInvalidateDirectional 1`.
 - The shadow map ends 13 to 39 km out, by internal width (`VirtualShadowMapClipmap.cpp:62-67, 246-252` [P, C]). Bodies set `r.Shadow.Virtual.Clipmap.LastLevel` to 25 (105 to 315 km).
 
-| Budget [A] | RTX 4090, 4K upscaled | RTX 3070 8 GB, 1080p upscaled |
+| Budget [A] | RTX 4090, 4K upscaled | RTX 3070 Ti 8 GB, 1080p upscaled |
 |---|---|---|
 | Frame | 16.7 ms | 33 ms (decision 2) |
 | Terrain raster; its sun shadows | 2.5; 2.5 ms | 3; 3 ms |
@@ -276,7 +276,8 @@ Before the architecture: the ground changes only by edits of its surface and by 
 land, walk and drive anywhere; caves only as sites; seas and lakes level, no flowing rivers at first; a player's machine
 may prepare maps at the start of an episode (minutes, a few GB); the first episodes have one big planet and up to three
 moons, 100 to 1,000 km in radius, which spin and do not orbit within an episode; the ground may be known from the seed,
-ore and sites are hidden until surveyed; the smallest machine is about an RTX 3070 with 8 GB at 1080p. Stars may be
+ore and sites are hidden until surveyed; the smallest machine is an RTX 3070 Ti with 8 GB at 1080p
+(until 2026-12-30: about an RTX 3070). Stars may be
 binary for the eye only, so close that they are one far light with one shadow map. Asteroid fields come later, as a
 system of their own.
 
@@ -286,7 +287,7 @@ With the architecture:
 |---|---|---|
 | 1 | The shard may send the kit pack (the collision shapes of plants and rocks) to clients, also after a game update | D5 |
 | 2 | 30 fps at 1080p, upscaled, is enough on the smallest machine | every budget in section 10 |
-| 3 | Fast and low the ground is coarser: 12 m posts at 1,200 m/s on an RTX 4090, 24 m on an RTX 3070. No speed limit for it | streaming demand; flight rules |
+| 3 | Fast and low the ground is coarser: 12 m posts at 1,200 m/s on an RTX 4090, 24 m on an RTX 3070 Ti. No speed limit for it | streaming demand; flight rules |
 | 4 | A generator fix that changes the ground waits for the next episode; operator edits repair single places | the fix rule in section 8 |
 | 5 | A site's place and outer shape become known to a client that comes within 10 s of flight of it; its contents and interior only by survey or at the door. An unsurveyed site is not seen from afar: it appears 1.2 to 6 km away on foot, never from orbit | D6; the overlay; what orbit shows |
 | 6 | If version 1's relief looks bland, eroded stamps come before the first episode | the date of relief v2 |
