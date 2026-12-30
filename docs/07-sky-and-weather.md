@@ -192,11 +192,11 @@ At night the same rows hold: one light for the clouds, the moon's shadow in plac
 | Less today's sky, 0.05 [M], plus the sky in rain, 3.0 [A] | 14.95 | 11.25 |
 | **Left of 16.7** | **1.75** | **5.45** |
 
-**Plainly:** what is left must hold the planet's tiles, water, a ship and the step to 4K, none of them measured, and the turning sun, which is small in steps (below). The RTX 4090 is tight or over without a ship too. Counted the other way, docs/06's rows plus a large ship's whole frame (8.5 to 8.95 ms [M]) are 20.4 to 20.85 ms in rain, with shared passes counted twice. For the RTX 3070 there is no sum: 5.0 of 33 ms are the sky's, and nothing else was ever measured on it. If it is 2.5 times slower [A], the forest above alone takes 30 ms there: it must draw fewer trees and fewer pixels, as docs/06 plans. **What gives way**, in this order: tree distance 4 km to 2 km, then the far shadow levels (both docs/06 decision 8); the cloud layer's samples and the mist's grid; dynamic resolution. In rain and fog trees could end at the canonical visibility; that saves something only where the view is open (below).
+**Plainly:** what is left must hold the planet's tiles, water, a ship and the step to 4K, none of them measured, and the turning sun, which is small in steps (below). The RTX 4090 is tight or over without a ship too. Counted the other way, docs/06's rows plus a large ship's whole frame (8.5 to 8.95 ms [M]) are 20.4 to 20.85 ms in rain, with shared passes counted twice. For the RTX 3070 there is no sum: 5.0 of 33 ms are the sky's, and nothing else was ever measured on it. If it is 2.5 times slower [A], the forest above alone takes 30 ms there: it must draw fewer trees and fewer pixels, as docs/06 plans. **What gives way**, in this order: tree distance 4 km to 2 km, then the far shadow levels (both docs/06 decision 8), though the first saves only in open views (below); the cloud layer's samples and the mist's grid; dynamic resolution. In rain and fog trees could end at the canonical visibility; that too saves only where the view is open.
 
-**The turning sun** [M, 2026-12-30, step 0: `valley-load.ps1`, the valley's plants without bones, median GPU ms of a leg, one to three runs that differ by at most 0.02]:
+**The turning sun** [M, 2026-12-30, step 0: `valley-load.ps1`, the valley's plants without bones, 1080p DLSS, median GPU ms of a leg, one to three runs that differ by at most 0.02. The whole frames above are from another view in the forest, which costs more; only the differences carry over]:
 
-| Leg, 1080p | Turns every frame | At rest | In steps of 0.1° | Step frames (99th percentile) |
+| Leg | Turns every frame | At rest | In steps of 0.1° | Step frames (99th percentile) |
 |---|---|---|---|---|
 | Forest | 7.13 | 5.20 | 5.21 | 7.7 |
 | Edge of the forest | 8.38 | 6.16 | 6.22 | 9.2 |
@@ -204,7 +204,7 @@ At night the same rows hold: one light for the clouds, the moon's shadow in plac
 | Far view | 4.77 | 3.86 | 3.87 | 5.1 |
 | Forest at 2160p | 16.42 | 13.66 | 13.76 | 17.4 |
 
-A sun that turns in every frame costs 0.9 to 2.2 ms at 1080p and 2.8 ms at 2160p, because every shadow is drawn again each time. In steps it costs up to 0.15 ms; the four or five frames after a step cost 2.5 to 4 ms more. With a day of 5 to 11 h a step of 0.1° comes every 5 to 11 s [C]. **So the sun turns in steps.** Trees that end at 2 km, 1 km or 500 m change nothing in the forest or at its edge; in the far view they save 0.3, 1.1 and 1.1 ms.
+A sun that turns in every frame costs 0.9 to 2.2 ms at 1080p and 2.8 ms at 2160p, because every shadow is drawn again each time. In steps it costs up to 0.15 ms; the four or five frames after a step cost 1.2 ms (far view) to 4 ms more. With a day of 5 to 11 h a step of 0.1° comes every 5 to 11 s [C]. **So the sun turns in steps.** Trees that end at 2 km, 1 km or 500 m change nothing in the forest or at its edge; in the far view, 1 km before the forest, 2 km saves 0.3 ms, and with no tree left at all it is 1.1 ms.
 
 Open: how a step looks at a low sun. The tip of a 20 m tree's shadow moves 7 cm at 45° and 1.2 m at 10°, where the edge of that shadow is about 6 m wide [C]. Step 4 shows it; smaller steps cost the same for each step. And 4,096 shadow pages are too few for the edge of the forest at 2160p with steps; the engine's 2,048 are too few at 2160p at all, and its 2,097,152 Nanite nodes too few at that edge.
 
@@ -244,7 +244,7 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 ## 13. Risks
 
 1. The cloud layer's even steps are too coarse in flight, or it smears at 1,200 m/s. Nobody has published one system for orbit, fast flight and foot with its cost.
-2. The frame has no room: 1.75 ms are left on the RTX 4090 before the planet's tiles, a ship and 4K; nothing at all is known of the RTX 3070.
+2. The frame has no room: 1.75 ms are left on the RTX 4090 before the planet's tiles, a ship and 4K, and the frames after a step of the sun already take more than that; nothing at all is known of the RTX 3070.
 3. All gates and the cost of a node are assumed.
 4. Shell, layer and mist disagree in brightness or cover, and the handover shows.
 5. Sight between 160 m and about 3 km has no proven form.

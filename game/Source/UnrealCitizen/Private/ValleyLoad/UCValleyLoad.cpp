@@ -604,11 +604,17 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
     Size->SetNumberField(TEXT("min_y"), Resolution.Min.Y);
     O->SetObjectField(TEXT("resolution"), Size);
     auto Settings = MakeShared<FJsonObject>();
-    for (const TCHAR* Name : {Foliage, WorldCache, MaterialMode, RtMode, RtRadius, Pool, ShadowQuality, Dlss, TEXT("r.AntiAliasingMethod")})
+    for (const TCHAR* Name : {Foliage, WorldCache, MaterialMode, RtMode, RtRadius, Pool, ShadowQuality, Dlss, TEXT("r.AntiAliasingMethod"), TEXT("r.Nanite.MaxNodes"),
+        TEXT("r.Shadow.Virtual.MaxPhysicalPages")})
         if (const auto* CVar = IConsoleManager::Get().FindConsoleVariable(Name)) Settings->SetNumberField(Name, CVar->GetInt());
     Settings->SetNumberField(TEXT("wpo_cm"), WindDistance);
     Settings->SetBoolField(TEXT("plants_ray_traced"), bPlantsInRayTracing);
-    Settings->SetNumberField(TEXT("plants_end_cm"), PlantEnd);
+    // As the components have it, -1 when they differ.
+    TOptional<int32> CullEnd;
+    for (const auto& Plant : Plants)
+        if (const auto* Component = Plant.Component.Get())
+            CullEnd = !CullEnd || *CullEnd == Component->InstanceEndCullDistance ? Component->InstanceEndCullDistance : -1;
+    Settings->SetNumberField(TEXT("plants_end_cm"), CullEnd.Get(0));
     Settings->SetNumberField(TEXT("sun_degrees"), Sun.IsValid() ? FRotator::NormalizeAxis(Sun->GetActorRotation().Yaw - OriginalSun.Yaw) : 0.0);
     O->SetObjectField(TEXT("settings"), Settings);
 

@@ -10,9 +10,10 @@ param(
     [string]$Variant = 'base',
     [ValidateSet(1080,2160)][int[]]$Height = @(1080,2160),
     [int]$Port = 8770,
-    # The engine's defaults, 2097152 and 2048, overflow in this forest: missing geometry on the edge leg, missing shadows at 2160p.
+    # The engine's defaults, 2097152 and 2048, overflow in this forest: missing geometry on the edge leg, missing shadows at 2160p
+    # (there 4096 pages are too few as well, when the sun turns in steps).
     [int]$MaxNodes = 4194304,
-    [int]$ShadowPages = 4096,
+    [int]$ShadowPages = 8192,
     [switch]$Witness
 )
 $ErrorActionPreference = 'Stop'
@@ -62,11 +63,25 @@ function Run-Leg([string]$Name, [string]$Setting, [string]$Folder, [double]$Seco
     Get-Content -LiteralPath "$Folder\result.json" -Raw | ConvertFrom-Json
 }
 
-function Assert-ValleyResult($Result, [int]$Width, [int]$Height) {
+function Assert-ValleyResult($Result, [int]$Width, [int]$Height, [string]$Setting = '') {
     foreach ($warning in $Result.warnings) { Write-Warning $warning }
     if ($Result.warnings -match '\boverflow(?:ed|s)?\b') { throw 'Renderer overflow in the valley load test.' }
     if ($Result.frames -lt 2 -or $Result.resolution.x -ne $Width -or $Result.resolution.y -ne $Height) {
         throw "Expected $Width x $Height and at least two frames. Drew $($Result.resolution.x) x $($Result.resolution.y) with $($Result.frames) frames."
+    }
+    if (-not $Setting) { return }
+    # What the setting is about has to be in the scene, not only in the request.
+    $have = $Result.settings
+    $tenths = 10 * [math]::Abs($have.sun_degrees)
+    if (($Setting -eq 'sun-rest') -ne ($tenths -lt 1e-5) -or
+        ($Setting -eq 'sun-steps' -and [math]::Abs($tenths - [math]::Round($tenths)) -gt 1e-3)) {
+        throw "$Setting turned the sun by $($have.sun_degrees) degrees."
+    }
+    $end = @{ 'plants-2km' = 200000; 'plants-1km' = 100000; 'plants-500m' = 50000 }[$Setting]
+    if ($have.plants_end_cm -ne [int]$end) { throw "$Setting ends the plants at $($have.plants_end_cm) cm." }
+    if ($have.'r.Lumen.WorldCache.Allowed' -ne 1) { throw "$Setting ran without the World Cache." }
+    if ($have.'r.Nanite.MaxNodes' -ne $MaxNodes -or $have.'r.Shadow.Virtual.MaxPhysicalPages' -ne $ShadowPages) {
+        throw "The renderer has room for $($have.'r.Nanite.MaxNodes') nodes and $($have.'r.Shadow.Virtual.MaxPhysicalPages') shadow pages."
     }
 }
 
@@ -106,7 +121,7 @@ foreach ($y in $Height) {
                 $seconds = if ($Witness) { if ($name -eq 'flight') { 4 } else { 1 } } else { 0 }
                 Run-Leg $name $setting $folder $seconds $true
                 $result = Run-Leg $name $setting $folder $seconds
-                Assert-ValleyResult $result $x $y
+                Assert-ValleyResult $result $x $y $setting
                 if ($Witness) {
                     $frames = @(Import-Csv -LiteralPath "$folder\frames.csv")
                     if ($frames.Count -lt 2 -or $result.blocking -ne 4 -or $result.cover -ne 6 -or
@@ -118,12 +133,6 @@ foreach ($y in $Height) {
                         $result.tiles[0].build_ms -le 0 -or -not ($result.tiles | Where-Object { $null -ne $_.draw_ms }))) {
                         throw 'Flight did not record both terrain builds and renderer visibility.'
                     }
-                    if (($setting -eq 'sun-rest') -ne ([math]::Abs($result.settings.sun_degrees) -lt 1e-6) -or
-                        $result.settings.'r.Lumen.WorldCache.Allowed' -ne 1) {
-                        throw "$name $setting has incorrect sun or World Cache settings."
-                    }
-                    $end = @{ 'plants-2km' = 200000; 'plants-1km' = 100000; 'plants-500m' = 50000 }[$setting]
-                    if ($result.settings.plants_end_cm -ne [int]$end) { throw "$name $setting ends the plants at $($result.settings.plants_end_cm) cm." }
                 }
                 "$x x $y $setting $name blocking=$($result.blocking) p95=$($result.p95) late=$($result.late_tiles) $folder"
             }

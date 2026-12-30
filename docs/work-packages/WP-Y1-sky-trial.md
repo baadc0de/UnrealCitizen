@@ -37,7 +37,7 @@ Game project, module `UnrealCitizen`, a new folder `SkyTrial/`, made like `Valle
 | Stand-in map | a texture written by the trial from a fixed seed: a clear band, broken cloud, a closed deck, two towers 600 m apart, and three storm discs of 100 km with tops at the layer's top. It is not the canonical weather and is thrown away in step 6 |
 | A ship | one prepared ship. Outside view: 300 m ahead of the camera on legs B and C, for the cut of cloud against a hull. Inside view: the camera at the pilot's eye, and in a hold with a window or an open door. Use one that is already prepared on the machine; if none is, leave it out and say so |
 
-Settings to start from [P, the engine's defaults and cvars]: `r.VolumetricRenderTarget.Mode` 0; `r.VolumetricCloud.HighQualityAerialPerspective` 1 above 5 km; the aerial perspective depth raised with altitude above 5 km; `r.Shadow.Virtual.Cache.ForceInvalidateDirectional` 1. Inside view: `TracingStartDistanceFromCamera` = the ship's radius; without it cloud fills the cabin [P `VolumetricCloud.usf:681-683`]. One picture with 0 shows the difference.
+Settings to start from [P, the engine's defaults and cvars]: `r.VolumetricRenderTarget.Mode` 0; `r.VolumetricCloud.HighQualityAerialPerspective` 1 above 5 km; the aerial perspective depth raised with altitude above 5 km; `r.Shadow.Virtual.Cache.ForceInvalidateDirectional` 1, which is the dear case, a frame after a step of the sun. Inside view: `TracingStartDistanceFromCamera` = the ship's radius; without it cloud fills the cabin [P `VolumetricCloud.usf:681-683`]. One picture with 0 shows the difference.
 
 ## 4. The legs
 
@@ -89,7 +89,7 @@ Each under a second, in `scripts/ue_tests.ps1 -Project game -Filter`:
 - the tracing distances for altitudes 2 m, 200 m, 40 km and 1,000 km are never shorter than the way to the layer at the horizon [C: sqrt(2Rh + h²)], and the shadow half-width is what section 3 says;
 - the stand-in map from one seed has one hash; a leg's path gives the same pose for the same time, twice;
 - the smear number of two equal frames is 0, and the mean of a frame against black is 1;
-- `/sky/run` with an unknown leg refuses in one line; a tree distance variant of `/valley/run` restores the distance when it ends.
+- `/sky/run` with an unknown leg refuses in one line; after a tree distance variant of `/valley/run` the next variant has its own distance again.
 
 The runs themselves are not tests and do not go on the nightly list.
 
