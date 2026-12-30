@@ -9,12 +9,12 @@ use crate::{HEIGHT, Vec3, WIDTH, mix, project, whole};
 
 /// Kilometres above the ground, and the place under the camera: latitude and longitude.
 const CAMERA_KM: f64 = 520.0;
-const OVER: [f64; 2] = [38.0, 0.0];
+const OVER: [f64; 2] = [50.0, 0.0];
 /// The view's heading from north to east, its angle under the horizontal, and its roll.
-const VIEW: [f64; 3] = [60.0, 58.0, 24.0];
+const VIEW: [f64; 3] = [320.0, 58.0, -28.0];
 const VIEW_ANGLE: f64 = 56.0;
 /// The sun over the place under the camera: heading and height.
-const SUN: [f64; 2] = [105.0, 7.0];
+const SUN: [f64; 2] = [255.0, 7.0];
 /// Drawn height of the thickest cloud, km.
 const CLOUD_KM: f32 = 22.0;
 
@@ -64,15 +64,7 @@ impl<'a> Orbit<'a> {
         threads: usize,
         ground: Vec<[f32; 3]>,
     ) -> Self {
-        // PROTOTYPE
-        let mut v = [CAMERA_KM, OVER[0], OVER[1], VIEW[0], VIEW[1], VIEW[2], SUN[0], SUN[1]];
-        if let Ok(text) = std::env::var("ORBIT") {
-            for (to, word) in v.iter_mut().zip(text.split(',')) {
-                *to = word.parse().unwrap();
-            }
-        }
-        let (camera_km, over, view, sun) = (v[0], [v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7]]);
-        let [lat, lon] = over.map(f64::to_radians);
+        let [lat, lon] = OVER.map(f64::to_radians);
         let up = [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()];
         // (the body turns so that the sun rises on this side, against the longitude)
         let east = [lon.sin(), -lon.cos(), 0.0];
@@ -82,10 +74,10 @@ impl<'a> Orbit<'a> {
             let flat = sum(north, heading.cos(), east, heading.sin());
             sum(flat, high.cos(), up, high.sin())
         };
-        let ahead = towards(view[0], -view[1]);
+        let ahead = towards(VIEW[0], -VIEW[1]);
         let right = unit(cross(ahead, up));
         let top = cross(right, ahead);
-        let (s, c) = view[2].to_radians().sin_cos();
+        let (s, c) = VIEW[2].to_radians().sin_cos();
         let radius = f64::from(body.radius_m) / 1e3;
         Self {
             weather,
@@ -93,9 +85,9 @@ impl<'a> Orbit<'a> {
             level,
             threads,
             radius,
-            camera: up.map(|c| c * (radius + camera_km)),
+            camera: up.map(|c| c * (radius + CAMERA_KM)),
             axes: [sum(right, c, top, -s), sum(right, s, top, c), ahead],
-            sun: towards(sun[0], sun[1]),
+            sun: towards(SUN[0], SUN[1]),
             ground,
         }
     }

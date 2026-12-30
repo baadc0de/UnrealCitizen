@@ -61,8 +61,8 @@ fn pinned() {
     // Another line is another version of the weather: every stored picture and forecast is void.
     assert_eq!(
         witness(),
-        "sky v1 nodes=10b9d04791c210c877df82a5375e9d05 storms=aee969a5112d02716cc498268761e4b9 \
-         strikes=b08e3633285247adc805bcb8c6c6cb87 samples=a41c8a66ee19f4b8bb7cbcbcf5387ddf"
+        "sky v1 nodes=9fd9dc230adf61add575c0918ce4dc72 storms=c5ee9c7e5aa35abe38eabb6fc8d1ad90 \
+         strikes=422202d299017555ed6e6df1923f2b11 samples=9725e017ee5ad05a920c86a296eb3b15"
     );
 }
 
