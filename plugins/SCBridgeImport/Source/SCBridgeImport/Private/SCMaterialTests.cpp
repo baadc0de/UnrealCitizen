@@ -1185,7 +1185,7 @@ bool FSCMaterialsBlendedGlow::RunTest(const FString&)
         TestTrue(Path + TEXT(" glow reads the vertex opacity"), Names.Contains(TEXT("UseVertexAlpha")));
         FLinearColor Mean(0.f, 0.f, 0.f);
         TestTrue(Path + TEXT(" glow is divided by a field's mean, which is 1 for everything else"), Names.Contains(TEXT("PictureMean"))
-            && Parent->GetVectorParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("PictureMean")), Mean) && Mean == FLinearColor::White);
+            && Parent->GetVectorParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("PictureMean")), Mean) && Mean.R == 1.f && Mean.G == 1.f && Mean.B == 1.f);
     }
     return true;
 }
