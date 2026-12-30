@@ -1844,6 +1844,7 @@ void UUCSimSubsystem::ResetMetrics()
     // the baseline stayed zero and the window reported every drop since the session began).
     DroppedAtReset = 0;
     bDroppedBaseline = ReadDroppedTotal(DroppedAtReset);
+    DroppedBaselineEpoch = SimEpoch;
     // Requests before the reset no longer count as lost or resolved in this window.
     for (auto& [Key, Q] : Requests) Q.bDriver = false;
 }
@@ -1905,10 +1906,13 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     C->SetNumberField(TEXT("stalls"), StallsDone);
     if (Session)
     {
-        // Both edges of the window must be measured: a busy read at either leaves the count out entirely (absent in
-        // the JSON, reported as not measured), never the session's whole total mistaken for the window's.
+        // Both edges of the window must be measured, and in one session: a busy read at either leaves the count out
+        // entirely (absent in the JSON, reported as not measured), and so does a session change inside the window, the
+        // new session counting from zero (before: 0 - the old baseline wrapped in uint64); never the session's whole
+        // total mistaken for the window's.
         uint64 Dropped = 0;
-        if (bDroppedBaseline && ReadDroppedTotal(Dropped)) C->SetNumberField(TEXT("dropped_sends"), double(Dropped - DroppedAtReset));
+        if (bDroppedBaseline && SimEpoch == DroppedBaselineEpoch && ReadDroppedTotal(Dropped))
+            C->SetNumberField(TEXT("dropped_sends"), double(Dropped - DroppedAtReset));
         C->SetNumberField(TEXT("read_grown"), Session->Grown);
         C->SetNumberField(TEXT("busy_returns"), Session->BusyReturns);
     }

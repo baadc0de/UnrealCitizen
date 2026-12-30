@@ -753,7 +753,8 @@ bool FUCSimPIEBusyDroppedBaselineTest::RunTest(const FString&)
     Do([this, World, Before] {
         UUCSimSubsystem* S = SimOf(World->Get());
         UcStatus St = UCSim::Record<UcStatus>();
-        TestEqual(TEXT("the session's total reads"), SessionOf(S)->Status(St), uint32(UC_OK));
+        // The reference totals use the retrying read too: under load the short read can answer busy.
+        TestEqual(TEXT("the session's total reads"), SessionOf(S)->StatusFor(St, 0.005), uint32(UC_OK));
         *Before = St.dropped_sends;
         TestTrue(TEXT("drops before the window"), *Before > 0);
         Of(S)->InjectBusyStatusReads(1); // the scheduler holds the session through the retries
@@ -765,7 +766,7 @@ bool FUCSimPIEBusyDroppedBaselineTest::RunTest(const FString&)
         UUCSimSubsystem* S = SimOf(World->Get());
         S->ResetMetrics(); // a measured baseline this time
         UcStatus St = UCSim::Record<UcStatus>();
-        TestEqual(TEXT("the baseline reads"), SessionOf(S)->Status(St), uint32(UC_OK));
+        TestEqual(TEXT("the baseline reads"), SessionOf(S)->StatusFor(St, 0.005), uint32(UC_OK));
         *Baseline = St.dropped_sends;
         Of(S)->InjectBusyStatusReads(1);
         TestFalse(TEXT("a busy end read: the window's count is not measured"),
@@ -782,13 +783,29 @@ bool FUCSimPIEBusyDroppedBaselineTest::RunTest(const FString&)
         TestTrue(TEXT("a measured window reports its count"), C->HasField(TEXT("dropped_sends")));
         const uint64 Window = uint64(C->GetNumberField(TEXT("dropped_sends")));
         UcStatus St = UCSim::Record<UcStatus>();
-        TestEqual(TEXT("the end read"), SessionOf(S)->Status(St), uint32(UC_OK));
+        TestEqual(TEXT("the end read"), SessionOf(S)->StatusFor(St, 0.005), uint32(UC_OK));
         TestTrue(TEXT("the window saw its own drops"), Window > 0);
         TestEqual(TEXT("the window's count, not the session's"), Window, St.dropped_sends - *Baseline);
         TestTrue(TEXT("never the session's whole total"), Window < St.dropped_sends);
         AddInfo(FString::Printf(TEXT("UCSIM_DROPPED before=%llu baseline=%llu window=%llu total=%llu"),
                                 (unsigned long long)*Before, (unsigned long long)*Baseline, (unsigned long long)Window,
                                 (unsigned long long)St.dropped_sends));
+    });
+    Do([this, World] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        // A window whose session changes inside it: its baseline belongs to the session that ended, and the new one
+        // counts from zero (before: 0 - the old baseline wrapped in uint64 and the window wrote 1.8e19). That window
+        // reports no count; a reset in the new session measures again.
+        S->ResetMetrics();
+        TestTrue(TEXT("restart"), EntryRestart(S));
+        TestFalse(TEXT("a window whose session changed: the count is not measured"),
+                  S->MetricsJson()->GetObjectField(TEXT("counts"))->HasField(TEXT("dropped_sends")));
+        S->ResetMetrics();
+        UcStatus St = UCSim::Record<UcStatus>();
+        TestEqual(TEXT("the new session's baseline reads"), SessionOf(S)->StatusFor(St, 0.005), uint32(UC_OK));
+        const TSharedPtr<FJsonObject> C = S->MetricsJson()->GetObjectField(TEXT("counts"));
+        TestTrue(TEXT("a reset in the new session measures again"), C->HasField(TEXT("dropped_sends")));
+        TestEqual(TEXT("the new window counts only the new session"), uint64(C->GetNumberField(TEXT("dropped_sends"))), uint64(0));
     });
     Do([] { GEditor->RequestEndPlayMap(); });
     ExpectClean(this, BaseSim, TEXT("busy dropped baseline"));

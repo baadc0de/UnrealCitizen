@@ -464,6 +464,9 @@ private:
     /** ResetMetrics' baseline read succeeded: without it a window reports no dropped-send count (never the session's
      *  whole total, which a busy read used to leave subtracting zero). */
     bool bDroppedBaseline = false;
+    /** The session epoch the baseline was read in: a window whose session changed (a restart, a bundle, a close)
+     *  reports no count either, the new session counting from zero. */
+    uint64 DroppedBaselineEpoch = 0;
     TArray<FString> TornWhy;
 
     // Requests and their receipts (one bounded retention policy, UCSimRequests.h)
