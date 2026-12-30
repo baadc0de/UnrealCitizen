@@ -1,4 +1,5 @@
 #if WITH_EDITOR
+#include "SCLeafWindStrain.h"
 #include "SCTreeWindFit.h"
 #include "SCTreeSkeleton.h"
 #include "SCMeshes.h"
@@ -23,8 +24,25 @@ static FName IndexedName(const TCHAR* Prefix, int32 Index)
 }
 
 USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree,
-                        const UStaticMeshComponent& Static, FString& Error, bool bRigidLeaves)
+                        const UStaticMeshComponent& Static, FString& Error, const FLeafTurn* LeafTurn)
 {
+    if (LeafTurn)
+    {
+        float Gain;
+        if (!LeafTurn->Master.GetScalarParameterValue(FName(TEXT("LeafFlutterLookGain")), Gain))
+        {
+            Error = TEXT("the leaf material has no flutter gain");
+            return nullptr;
+        }
+        const auto Strain = SCLeafWind::MeasureStrain(Derived, LeafTurn->Materials, LeafTurn->WindDirection, Gain);
+        if (Strain.Torn)
+        {
+            Error = FString::Printf(TEXT("leaf turn stretches %d of %d triangles (max %.3f%%)"),
+                Strain.Torn, Strain.Triangles, Strain.MaxRelativeChange * 100.);
+            return nullptr;
+        }
+    }
+
     auto* Skeleton = NewObject<USkeleton>(&Package, FName(*(Name + TEXT("_Skeleton"))), RF_Public | RF_Standalone);
     auto* Mesh = NewObject<USkeletalMesh>(&Package, FName(*Name), RF_Public | RF_Standalone);
 
@@ -59,7 +77,7 @@ USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, 
         Groups[Group] = SlotName(Group.GetValue());
     for (int32 Slot = 0; Slot < Static.GetNumMaterials(); ++Slot)
     {
-        auto* Material = Static.GetMaterial(Slot);
+        auto* Material = LeafTurn && Derived.CutLeafSlots.Contains(Slot) ? &LeafTurn->Master : Static.GetMaterial(Slot);
         // The persisted mesh can refer to the masters. The witness components bind the imported material instances.
         if (const auto* Instance = Cast<UMaterialInstanceDynamic>(Material)) Material = Instance->Parent;
         if (Material && (!Material->CheckMaterialUsage_Concurrent(MATUSAGE_SkeletalMesh) ||
@@ -123,7 +141,7 @@ USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, 
     Mesh->SetNegativeBoundsExtension(FVector(BoundAllowance));
     FMeshNaniteSettings Nanite = Static.GetStaticMesh()->GetNaniteSettings();
     Nanite.bEnabled = true;
-    if (bRigidLeaves)
+    if (LeafTurn)
     {
         Nanite.ShapePreservation = ENaniteShapePreservation::PreserveArea;
         Nanite.bExplicitTangents = true;
@@ -135,7 +153,7 @@ USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, 
     Mesh->Build();
     FSkinnedAssetCompilingManager::Get().FinishCompilation(TArray<USkinnedAsset*>{Mesh});
     const auto* Render = Mesh->GetResourceForRendering();
-    if (!Render || !Render->HasValidNaniteData() || (Derived.bVoxelizePlant && !bRigidLeaves && !Render->NaniteResourcesPtr->VoxelMaterialsMask))
+    if (!Render || !Render->HasValidNaniteData() || (Derived.bVoxelizePlant && !LeafTurn && !Render->NaniteResourcesPtr->VoxelMaterialsMask))
     {
         Error = TEXT("skeletal mesh build produced no Nanite voxels");
         return nullptr;

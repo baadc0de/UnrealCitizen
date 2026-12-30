@@ -1522,6 +1522,8 @@ def part(g, value, channel):
     return g.op(unreal.MaterialExpressionComponentMask, value, names=("",), **{c: c == channel for c in "rgba"})
 
 
+# Our look for the blade's oscillation. The steady lean uses the authored gust separately.
+LEAF_FLUTTER_LOOK_GAIN = 0.62
 LEAF_TURN = """if (Encoded < .5 || Speed <= 0) return Vector;
 float id = round(Encoded) - 1;
 float blade = fmod(id, 32);
@@ -1535,7 +1537,7 @@ float mixSpeed = saturate((Speed - 6) / 4);
 float sizeGain = lerp(1, .80, floor(id / 256) / 7);
 float gain = breeze * gust * sizeGain * clamp(NoiseIntensity, 0, 1.35);
 float3 w = Time * float3(rate, round(rate * 6) / 8, round(rate * 5) / 8) + phase * float3(1, 1.73, 2.19);
-float3 a = gain * radians(lerp(float3(25, 10, 5), float3(45, 20, 10), mixSpeed)) * sin(6.2831853 * w);
+float3 a = LookGain * gain * radians(lerp(float3(25, 10, 5), float3(45, 20, 10), mixSpeed)) * sin(6.2831853 * w);
 a.y -= gain * radians(3 + 3 * mixSpeed) * Air.x;
 a.z += gain * radians(2) * Air.y;
 float3 s, c;
@@ -1589,15 +1591,16 @@ def vegetation_master(rigid_leaves=False):
         air = g.collection("Wind", of=Graph.wind_collection)
         speed = g.op(unreal.MaterialExpressionComponentMask, air, names=("",), r=False, g=False, b=False, a=True)
         direction = g.op(unreal.MaterialExpressionComponentMask, air, names=("",), r=True, g=True, b=True, a=False)
-        encoded, _ = g.channels(3)
+        encoded, depth_in_blade = g.channels(3)
         turn = dict(Encoded=encoded, Speed=speed, Air=g.transform(direction, "WORLD", "TANGENT"),
                     Time=(g.node(unreal.MaterialExpressionTime), ""),
+                    LookGain=g.scalar("LeafFlutterLookGain", LEAF_FLUTTER_LOOK_GAIN, "Wind"),
                     NoiseFreq=g.scalar("Wind_AssetNoiseFreq", 1.0, "Wind"),
                     NoiseIntensity=g.scalar("Wind_AssetNoiseIntensity", 1.0, "Wind"))
         normal = g.custom(LEAF_TURN, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Vector=normal, **turn)
         along, across = g.channels(2)
         arm = g.op(unreal.MaterialExpressionAppendVector,
-                   g.op(unreal.MaterialExpressionAppendVector, along, across), g.const(0))
+                   g.op(unreal.MaterialExpressionAppendVector, along, across), depth_in_blade)
         rotated = g.custom(LEAF_TURN, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Vector=arm, **turn)
         g.out(*g.transform(g.sub(rotated, arm), "TANGENT", "WORLD"), MP.MP_WORLD_POSITION_OFFSET)
     normal = g.custom(LEAF_NORMAL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, N=normal,
@@ -1605,7 +1608,10 @@ def vegetation_master(rigid_leaves=False):
     lit = g.saturate(g.mul(albedo, detail_c))
     smooth = g.saturate(g.mul(smooth, detail_g))
     # The vertices' ambient occlusion darkens the colour, from VertexAOFadeInDistance metres on.
-    _, ao = g.channels(3)
+    if rigid_leaves:
+        ao = (g.node(unreal.MaterialExpressionVertexColor), "A")
+    else:
+        _, ao = g.channels(3)
     near = g.custom("return Apply * saturate(Depth * 0.01 / max(Fade, 1e-3));", unreal.CustomMaterialOutputType.CMOT_FLOAT1,
                     Depth=(g.node(unreal.MaterialExpressionPixelDepth), ""), Apply=g.scalar("ApplyVertexAO", 0.0, "Vertex"),
                     Fade=g.scalar("VertexAOFadeInDistance", 0.0, "Vertex"))

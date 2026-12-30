@@ -163,9 +163,11 @@ void CutLeaves(const FSCPackageSource& Source, TConstArrayView<const FSCMaterial
                 else
                 {
                     const SCLeafWind::FAtlas Atlas = SCLeafWind::Split(Image->Fine, Mask->Limit);
-                    Cut = SCLeafOutline::Cut(Out.Description, Slot, Atlas.Separated, Mask->Limit, .5f,
-                        nullptr, Out.TriangleNodes, nullptr, {});
-                    if (Cut != INDEX_NONE) SCLeafWind::Apply(Out.Description, Group, Atlas, Out.TriangleNodes, LeafWindTags, *Tree);
+                    TMap<FTriangleID, int32> Owners;
+                    Cut = SCLeafOutline::CutPartitioned(Out.Description, Slot, Atlas.Separated, Mask->Limit, .5f,
+                        Atlas.Labels, Out.TriangleNodes, Owners);
+                    if (Cut != INDEX_NONE)
+                        SCLeafWind::Apply(Out.Description, Group, Atlas, Out.TriangleNodes, Owners, LeafWindTags, *Tree);
                 }
                 if (Cut != INDEX_NONE)
                 {

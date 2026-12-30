@@ -106,7 +106,8 @@ FAtlas Split(const FSCCoverage& Coverage, uint8 Limit)
 }
 
 void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
-    const TMap<FTriangleID, int32>& Faces, TConstArrayView<FIntPoint> Tags, const SCTreeSkeleton::FTree& Tree)
+    const TMap<FTriangleID, int32>& Faces, const TMap<FTriangleID, int32>& Owners,
+    TConstArrayView<FIntPoint> Tags, const SCTreeSkeleton::FTree& Tree)
 {
     FStaticMeshAttributes Attr(Mesh);
     auto UVs = Attr.GetVertexInstanceUVs();
@@ -114,14 +115,11 @@ void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
     auto Normals = Attr.GetVertexInstanceNormals();
     auto Tangents = Attr.GetVertexInstanceTangents();
     auto Signs = Attr.GetVertexInstanceBinormalSigns();
+    auto Colors = Attr.GetVertexInstanceColors();
     const int32 W = Atlas.Separated.Width, H = Atlas.Separated.Height;
     const FVector2d Size(W, H);
     auto UV = [&](FVertexInstanceID V) { return FVector2d(UVs.Get(V, 0)) * Size; };
     auto Pos = [&](FVertexInstanceID V) { return FVector(Positions[Mesh.GetVertexInstanceVertex(V)]); };
-    auto Label = [&](FVector2d P) {
-        const int32 X = (FMath::FloorToInt(P.X) % W + W) % W, Y = (FMath::FloorToInt(P.Y) % H + H) % H;
-        return Atlas.Labels[Y * W + X];
-    };
     struct FChart
     {
         TArray<FTriangleID> Triangles;
@@ -134,11 +132,14 @@ void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
         const auto V = Mesh.GetTriangleVertexInstances(Id);
         for (auto Corner : V)
         {
+            FVector4f Color = Colors[Corner];
+            Color.W = UVs.Get(Corner, 3).Y;
+            Colors[Corner] = Color;
             UVs.Set(Corner, 2, FVector2f::ZeroVector);
             UVs.Set(Corner, 3, FVector2f(0, UVs.Get(Corner, 3).Y));
         }
         const FVector2d A = UV(V[0]), B = UV(V[1]), C = UV(V[2]);
-        const int32 Island = Label((A + B + C) / 3.);
+        const int32 Island = Owners.FindRef(Id);
         const int32 Tag = Faces.FindRef(Id);
         if (!Island || !Tags.IsValidIndex(Tag)) continue;
         // A connected part can contain overlapping cards. Keep each source face's UV-to-mesh chart.
@@ -192,7 +193,7 @@ void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
             {
                 const FVector Delta = Pos(Corner) - Foot;
                 UVs.Set(Corner, 2, FVector2f(FVector::DotProduct(Delta, X), FVector::DotProduct(Delta, Y)));
-                UVs.Set(Corner, 3, FVector2f(Code, UVs.Get(Corner, 3).Y));
+                UVs.Set(Corner, 3, FVector2f(Code, FVector::DotProduct(Delta, Z)));
                 Tangents[Corner] = FVector3f(X);
                 Normals[Corner] = FVector3f(Z);
                 Signs[Corner] = 1;

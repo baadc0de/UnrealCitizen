@@ -23,5 +23,6 @@ struct FAtlas
 
 FAtlas Split(const FSCCoverage& Coverage, uint8 Limit);
 void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
-    const TMap<FTriangleID, int32>& Faces, TConstArrayView<FIntPoint> Tags, const SCTreeSkeleton::FTree& Tree);
+    const TMap<FTriangleID, int32>& Faces, const TMap<FTriangleID, int32>& Owners,
+    TConstArrayView<FIntPoint> Tags, const SCTreeSkeleton::FTree& Tree);
 }

@@ -164,16 +164,15 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
         SCTreeSkeleton::FTree LeafTree;
         if (!FSCMeshImporter::Derive(Source, Placement.MeshAsset, LeafGeometry, Error, Sets, nullptr, nullptr, &LeafTree, 64, 160, true))
             return false;
-        LeafMesh = SCTreeWindFit::BuildMesh(*Asset, TEXT("TreeLeafRotation"), LeafGeometry, LeafTree, **Original, Error, true);
-        if (!LeafMesh) return false;
         LeafMaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Vegetation_LeafProof.M_SC_Vegetation_LeafProof"));
         if (!LeafMaster)
         {
             Error = TEXT("generate the leaf proof material before loading the witness");
             return false;
         }
-        for (const int32 Slot : LeafGeometry.CutLeafSlots)
-            LeafMesh->GetMaterials()[Slot].MaterialInterface = LeafMaster;
+        const SCTreeWindFit::FLeafTurn LeafTurn{*LeafMaster, Sets[0], Proof.Direction};
+        LeafMesh = SCTreeWindFit::BuildMesh(*Asset, TEXT("TreeLeafRotation"), LeafGeometry, LeafTree, **Original, Error, &LeafTurn);
+        if (!LeafMesh) return false;
     }
     FSavePackageArgs Save;
     Save.TopLevelFlags = RF_Public | RF_Standalone;

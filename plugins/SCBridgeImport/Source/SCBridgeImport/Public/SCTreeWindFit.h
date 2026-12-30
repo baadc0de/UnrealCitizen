@@ -3,10 +3,12 @@
 #include "CoreMinimal.h"
 
 class UAnimSequence;
+class UMaterialInterface;
 class UPackage;
 class USkeletalMesh;
 class UStaticMeshComponent;
 struct FSCDerivedMesh;
+struct FSCMaterialSet;
 namespace SCTreeSkeleton { struct FTree; }
 
 namespace SCTreeWindFit
@@ -25,8 +27,16 @@ struct FFit
 SCBRIDGEIMPORT_API bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, const UStaticMeshComponent& Static,
              FVector Direction, FFit& Fit, bool bRollProof = false);
 SCBRIDGEIMPORT_API UAnimSequence* Sequence(USkeletalMesh& Mesh, UObject& Outer, const FFit& Fit, int32 WindIndex);
+
+struct FLeafTurn
+{
+    UMaterialInterface& Master;
+    const FSCMaterialSet* Materials;
+    FVector WindDirection;
+};
+
 SCBRIDGEIMPORT_API USkeletalMesh* BuildMesh(UPackage& Package, const FString& Name, FSCDerivedMesh& Derived,
-    const SCTreeSkeleton::FTree& Tree, const UStaticMeshComponent& Static, FString& Error, bool bRigidLeaves = false);
+    const SCTreeSkeleton::FTree& Tree, const UStaticMeshComponent& Static, FString& Error, const FLeafTurn* LeafTurn = nullptr);
 
 struct FPlantFit
 {
