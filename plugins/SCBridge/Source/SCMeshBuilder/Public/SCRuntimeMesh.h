@@ -9,6 +9,7 @@
 class FStaticMeshRenderData;
 class UMaterialInterface;
 class UStaticMesh;
+struct FMeshNaniteSettings;
 
 /// Triangles in, a mesh that renders as Nanite with ray tracing geometry and exact collision out, in a running game
 /// (WP-U7); a distance field and Lumen cards on request. Build is for a worker thread; Install is for the game thread.
@@ -105,7 +106,7 @@ SCMESHBUILDER_API bool Launch(TUniqueFunction<bool()>&& Step);
 /// `Cancel` or the game's exit ended it: Build looks between its steps, of which Nanite's is the longest. The exit waits
 /// for a build that runs and refuses new ones.
 SCMESHBUILDER_API TUniquePtr<FSCRuntimeMeshData> Build(FSCRuntimeMeshSource&& Source, const FSCRuntimeMeshOptions& Options, FString& Error,
-    const FSCRuntimeMeshCancel* Cancel = nullptr);
+    const FSCRuntimeMeshCancel* Cancel = nullptr, const FMeshNaniteSettings* SettingsOverride = nullptr);
 
 /// Game thread. `Data.Stats` stays valid and receives the time that this call took. Null, with the reason in `Error`,
 /// when the page budget (above) has no room; `Data` is as before then, for another try.

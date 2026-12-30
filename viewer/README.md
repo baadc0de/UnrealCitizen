@@ -273,7 +273,8 @@ rendering test; WP-U3 must validate our soft-skinned import before enabling it b
 
 `viewer/scripts/package_viewer.ps1 -Release` makes a Windows Shipping build of the SCViewer game target. Both the
 Shipping and Development game targets display triangle meshes first, then replace eligible static meshes with Nanite.
-The replacements keep the imported collision and full ray tracing fallback. The processed cache stores the Nanite data
+The replacements keep the imported collision and a ray tracing fallback. Plants use the editor's Nanite settings,
+including voxelization for cut leaves when the project supports it. The processed cache stores the Nanite data
 and fallback for later loads. A mesh keeps its triangle stand-in if the build fails, the root page budget is full, or its
 pipelines take more than five seconds after the build completes. A completed build is cached even if the wait times out.
 The editor host (`SCViewerEditor -game`) also builds mesh distance fields and Lumen cards for these imports.
