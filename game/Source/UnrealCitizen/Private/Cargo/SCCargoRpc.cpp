@@ -374,13 +374,13 @@ bool USCCargoSubsystem::RemoveBox(int32 BoxId, bool bForce, TArray<int32>& OutRe
         {
             const int32 JobId = Job->Id;
             const bool bReturning = AbandonJob(*Job, NSLOCTEXT("SCCargo", "BoxRemoved", "A box of the transfer was removed"), GetWorld()->GetTimeSeconds());
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_JOB id=%d box_removed=%d drones_returning=%d"), JobId, BoxId, bReturning);
+            UE_LOGF(LogSCCargo, Display, "CARGO_JOB id=%d box_removed=%d drones_returning=%d", JobId, BoxId, bReturning);
             // Its other boxes in the air are let down loose (AbandonJob).
         }
     }
     ForgetBox(BoxId);
     OutRemoved.Add(BoxId);
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_BOX_REMOVED ids=%s force=%d"), *FString::JoinBy(OutRemoved, TEXT(","), [](int32 I) { return FString::FromInt(I); }), bForce);
+    UE_LOGF(LogSCCargo, Display, "CARGO_BOX_REMOVED ids=%ls force=%d", *FString::JoinBy(OutRemoved, TEXT(","), [](int32 I) { return FString::FromInt(I); }), bForce);
     return true;
 }
 

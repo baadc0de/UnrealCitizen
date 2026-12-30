@@ -240,7 +240,7 @@ const FSCCargoFx::FRuntime& FSCCargoFx::Runtime()
             (*Run)->TryGetNumberField(TEXT("contact_min_interval_s"), Out.ContactMinIntervalS);
             Out.bLoaded = true;
         }
-        UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX runtime=%s contact_min_cm_s=%.0f full_cm_s=%.0f interval_s=%.2f"), Out.bLoaded ? *File : TEXT("(none)"),
+        UE_LOGF(LogSCCargoFx, Display, "CARGO_FX runtime=%ls contact_min_cm_s=%.0f full_cm_s=%.0f interval_s=%.2f", Out.bLoaded ? *File : TEXT("(none)"),
                Out.ContactMinSpeedCmS, Out.ContactFullSpeedCmS, Out.ContactMinIntervalS);
         return Out;
     }();
@@ -258,11 +258,11 @@ UNiagaraSystem* FSCCargoFx::Load(const FString& Reference, const TCHAR* What)
         Logged.Add(Reference);
         if (System)
         {
-            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX %s %s -> %s"), What, *Reference, *Path);
+            UE_LOGF(LogSCCargoFx, Display, "CARGO_FX %ls %ls -> %ls", What, *Reference, *Path);
         }
         else
         {
-            UE_LOG(LogSCCargoFx, Warning, TEXT("CARGO_FX %s %s: no system %s (run -run=SCFxBuild with it in Config/FX/effects.json)"), What, *Reference,
+            UE_LOGF(LogSCCargoFx, Warning, "CARGO_FX %ls %ls: no system %ls (run -run=SCFxBuild with it in Config/FX/effects.json)", What, *Reference,
                    Path.IsEmpty() ? TEXT("(not an effect reference)") : *Path);
         }
     }
@@ -280,13 +280,13 @@ void FSCCargoFx::Start(const TSharedPtr<ISCArchive, ESPMode::ThreadSafe>& InClie
     if (Drone.BeamEffect.IsEmpty())
     {
         Why = Client ? TEXT("the tractor record names no beam effect") : TEXT("no archive (FFI): the effects come from the tractor record");
-        UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX tractor effects unavailable: %s"), *Why);
+        UE_LOGF(LogSCCargoFx, Display, "CARGO_FX tractor effects unavailable: %ls", *Why);
         return;
     }
     BeamSystem.Reset(Load(Drone.BeamEffect, TEXT("beam")));
     MuzzleSystem.Reset(Load(Drone.MuzzleEffect, TEXT("muzzle")));
     Why = BeamSystem ? FString() : TEXT("the beam system is not built");
-    UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX tractor beam=%s muzzle=%s hit=%s strengths stable=%.2f unstable=%.2f no_target=%.2f impact=%.2f/%.2f blend=%.2f"),
+    UE_LOGF(LogSCCargoFx, Display, "CARGO_FX tractor beam=%ls muzzle=%ls hit=%ls strengths stable=%.2f unstable=%.2f no_target=%.2f impact=%.2f/%.2f blend=%.2f",
            *Drone.BeamEffect, *Drone.MuzzleEffect, *Drone.HitEffectName, StrengthValues.Stable, StrengthValues.Unstable, StrengthValues.NoTarget,
            StrengthValues.ImpactControlling, StrengthValues.ImpactInvalid, StrengthValues.BlendCoeff);
 }
@@ -308,7 +308,7 @@ void FSCCargoFx::StartPrepared(const TSharedPtr<ISCArchive, ESPMode::ThreadSafe>
     {
         Hits.Add(Group, Played(G.Hit, TEXT("hit")));
         for (const auto& [Entity, E] : G.Contacts) Contacts.Add(TPair<FString, FString>(Entity, Group), Played(E, TEXT("contact")));
-        UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX source=prepared surface=%s hit=%s contacts=%d"), *Group,
+        UE_LOGF(LogSCCargoFx, Display, "CARGO_FX source=prepared surface=%ls hit=%ls contacts=%d", *Group,
                G.Hit.Reference.IsEmpty() ? TEXT("none") : *G.Hit.Reference, G.Contacts.Num());
     }
 }
@@ -385,7 +385,7 @@ void FSCCargoFx::WithShipEffect(const FString& ShipEntity, TFunction<void(FSCCar
         if (!Self) return;
         const FString CustomName = R.bOK ? FSCCargoFxMapping::ContactCustomEffect(R.Json) : FString();
         if (CustomName.IsEmpty())
-            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX contact ship=%s: no CollisionMFXEntityParams.customEffect (%s)"), *ShipEntity, R.bOK ? TEXT("record") : *R.Error.ToString());
+            UE_LOGF(LogSCCargoFx, Display, "CARGO_FX contact ship=%ls: no CollisionMFXEntityParams.customEffect (%ls)", *ShipEntity, R.bOK ? TEXT("record") : *R.Error.ToString());
         FShipEffect& Known = Self->Ships.FindOrAdd(ShipEntity);
         Known.bKnown = true;
         Known.CustomName = CustomName;
@@ -403,20 +403,20 @@ void FSCCargoFx::ResolvePlayed(const FString& CustomName, const FString& Group, 
         const FString Entry = FSCCargoFxMapping::EntryFor(Self->Custom, CustomName, Group);
         if (Entry.IsEmpty())
         {
-            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX %s custom=%s: no entry for surface group %s"), *What, *CustomName, *Group);
+            UE_LOGF(LogSCCargoFx, Display, "CARGO_FX %ls custom=%ls: no entry for surface group %ls", *What, *CustomName, *Group);
             Done(*Self, FPlayed());
             return;
         }
         Self->Client->MaterialEffect(Entry, [Weak, CustomName, Group, What, Entry, Done](const FSCTextResult& R) {
             TSharedPtr<FSCCargoFx> S = Weak.Pin();
             if (!S) return;
-            if (!R.bOK) UE_LOG(LogSCCargoFx, Warning, TEXT("CARGO_FX entry %s: %s"), *Entry, *R.Error.ToString());
+            if (!R.bOK) UE_LOGF(LogSCCargoFx, Warning, "CARGO_FX entry %ls: %ls", *Entry, *R.Error.ToString());
             const FSCCargoFxMapping::FEffect E = R.bOK ? FSCCargoFxMapping::ParseEntry(R.Json) : FSCCargoFxMapping::FEffect();
             FPlayed P;
             P.System.Reset(Load(E.Reference, *What));
             P.MinScale = E.MinScale;
             P.MaxScale = E.MaxScale;
-            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX %s custom=%s surface=%s entry=%s particle=%s scale=%.2f..%.2f"), *What, *CustomName, *Group, *Entry,
+            UE_LOGF(LogSCCargoFx, Display, "CARGO_FX %ls custom=%ls surface=%ls entry=%ls particle=%ls scale=%.2f..%.2f", *What, *CustomName, *Group, *Entry,
                    E.Reference.IsEmpty() ? TEXT("none") : *E.Reference, E.MinScale, E.MaxScale);
             Done(*S, MoveTemp(P));
         });
@@ -437,11 +437,11 @@ void FSCCargoFx::WithMaterialEffects(TFunction<void()> Then)
         Self->Xml = bCustoms ? EXml::Ready : EXml::Failed;
         if (!R.bOK)
         {
-            UE_LOG(LogSCCargoFx, Warning, TEXT("CARGO_FX MaterialEffects.xml: %s"), *R.Error.ToString());
+            UE_LOGF(LogSCCargoFx, Warning, "CARGO_FX MaterialEffects.xml: %ls", *R.Error.ToString());
         }
         else
         {
-            UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX MaterialEffects.xml custom_effects=%d%s"), Self->Custom.Num(), bCustoms ? TEXT("") : TEXT(" (no CustomEffects)"));
+            UE_LOGF(LogSCCargoFx, Display, "CARGO_FX MaterialEffects.xml custom_effects=%d%ls", Self->Custom.Num(), bCustoms ? TEXT("") : TEXT(" (no CustomEffects)"));
         }
         TArray<TFunction<void()>> Run = MoveTemp(Self->AfterXml);
         for (TFunction<void()>& F : Run) F();
@@ -506,5 +506,5 @@ void USCCargoSubsystem::OnBoxContact(ASCCargoContainer* Box, AActor* Other, cons
     // The scale: the component's (positions and speeds of local-space emitters and, in the built systems, sprite sizes).
     if (UNiagaraComponent* C = UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), System, Hit.ImpactPoint, Out.Rotation(), FVector(Scale), true, false, ENCPoolMethod::AutoRelease))
         C->Activate(true);
-    UE_LOG(LogSCCargoFx, Display, TEXT("CARGO_FX_CONTACT box=%d surface=%s ship=%s at=%s dv_cm_s=%.0f scale=%.2f"), Box->BoxId, *Surface, *Entity, *Hit.ImpactPoint.ToCompactString(), Dv, Scale);
+    UE_LOGF(LogSCCargoFx, Display, "CARGO_FX_CONTACT box=%d surface=%ls ship=%ls at=%ls dv_cm_s=%.0f scale=%.2f", Box->BoxId, *Surface, *Entity, *Hit.ImpactPoint.ToCompactString(), Dv, Scale);
 }

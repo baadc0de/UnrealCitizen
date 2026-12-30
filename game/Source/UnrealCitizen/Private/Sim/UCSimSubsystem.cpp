@@ -266,11 +266,11 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
             A->bGrantLocal = false;
             A->StampGrantRegistration(P.Handle, P.Generation, J.SeatLocal); // review r10 #5: stamped with this arbiter session
             A->GrantGate = ESCGrantGate::Open; // registered: its resources take claims under the handle (review r4 #4)
-            UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT actor stamped token=%llu id=%s generation=%llu handle=%llu actor=%s %s"), (unsigned long long)P.Token,
+            UE_LOGF(LogUCSimSession, Log, "UCSIM_PLACEMENT actor stamped token=%llu id=%ls generation=%llu handle=%llu actor=%ls %ls", (unsigned long long)P.Token,
                    *UCSim::IdString(P.Id), (unsigned long long)P.Generation, (unsigned long long)P.Handle, *A->GetName(), *J.Report.Summary());
         }
         else if (ActorJobs.Contains(P.Token))
-            UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_PLACEMENT token=%llu id=%s stamped without its actor (OnBeforeRegister should have refused it)"),
+            UE_LOGF(LogUCSimSession, Warning, "UCSIM_PLACEMENT token=%llu id=%ls stamped without its actor (OnBeforeRegister should have refused it)",
                    (unsigned long long)P.Token, *UCSim::IdString(P.Id));
     };
     Ledger.OnGone = [this](const FUCPlacement& P) {
@@ -283,7 +283,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
         if (!AdHoc.RemoveAndCopyValue(P.Token, A) || P.State != EUCPlacementState::Failed || !P.bIdLive) return;
         if (A.Draws >= AdHocDraws)
         {
-            UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_PLACEMENT ad hoc ship failed after %d draws: %s"), A.Draws, *P.Failure);
+            UE_LOGF(LogUCSimSession, Warning, "UCSIM_PLACEMENT ad hoc ship failed after %d draws: %ls", A.Draws, *P.Failure);
             return;
         }
         FString Error;
@@ -304,7 +304,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
                 ActorJobs.Add(Next, MoveTemp(Again));
             }
         }
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT ad hoc redraw %d: placement %llu replaces %llu %s"), A.Draws + 1, (unsigned long long)Next,
+        UE_LOGF(LogUCSimSession, Log, "UCSIM_PLACEMENT ad hoc redraw %d: placement %llu replaces %llu %ls", A.Draws + 1, (unsigned long long)Next,
                (unsigned long long)P.Token, *Error);
     };
     Ledger.OnFailClosed = [this](uint64 Lane, uint64 Request, const FString& Why) {
@@ -395,12 +395,12 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     // A failed open is an error (holistic review F9-6), as a refused bundle open is.
     if (Code != UC_OK)
     {
-        UE_LOG(LogUCSimSession, Error, TEXT("%s"), *OpenLine);
+        UE_LOGF(LogUCSimSession, Error, "%ls", *OpenLine);
     }
     // (The arbiter binds here: an internal partner, which queues its answers; no outside code runs in the open.)
     else
     {
-        UE_LOG(LogUCSimSession, Log, TEXT("%s"), *OpenLine);
+        UE_LOGF(LogUCSimSession, Log, "%ls", *OpenLine);
     }
     {
         // Review r9 #3 (I1): the adoption is an operation (whatever path adopts): the arbiter's binding and the surviving
@@ -425,7 +425,7 @@ FUCSimClose UUCSimSubsystem::Close()
     {
         const double WaitStart = FPlatformTime::Seconds();
         Opening.Wait();
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION close waited for the open in flight ms=%.0f"), (FPlatformTime::Seconds() - WaitStart) * 1000.0);
+        UE_LOGF(LogUCSimSession, Log, "UCSIM_SESSION close waited for the open in flight ms=%.0f", (FPlatformTime::Seconds() - WaitStart) * 1000.0);
         FOpenResult R = Opening.Consume();
         Opening = {};
         bLegacyAfterOpen = false; // the caller decides what opens next
@@ -433,7 +433,7 @@ FUCSimClose UUCSimSubsystem::Close()
         {
             FUCSimClose C = R.Session->Close();
             if (bGPoisonCancelledClose) C.Stop = UC_POISONED, bGPoisonCancelledClose = false; // tests
-            UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION cancelled open closed on arrival session_epoch=%llu stop=%s destroy=%s"), (unsigned long long)R.Epoch,
+            UE_LOGF(LogUCSimSession, Log, "UCSIM_SESSION cancelled open closed on arrival session_epoch=%llu stop=%ls destroy=%ls", (unsigned long long)R.Epoch,
                    UCSim::CodeName(C.Stop), UCSim::CodeName(C.Destroy));
             NoteClose(C);
         }
@@ -442,7 +442,7 @@ FUCSimClose UUCSimSubsystem::Close()
     // session's, and its fail-closed path would otherwise close the next one).
     if (bFailPending)
     {
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_FAIL_DISCARDED session_epoch=%llu pending_epoch=%llu %s (%s): its session closes"), (unsigned long long)SimEpoch,
+        UE_LOGF(LogUCSimSession, Log, "UCSIM_FAIL_DISCARDED session_epoch=%llu pending_epoch=%llu %ls (%ls): its session closes", (unsigned long long)SimEpoch,
                (unsigned long long)PendingFailEpoch, *PendingFailWhy, UCSim::CodeName(PendingFailCode));
         bFailPending = false;
     }
@@ -463,8 +463,8 @@ FUCSimClose UUCSimSubsystem::Close()
     ResolvedThisFrame.Reset();
     int32 Threads = 0, SimThreads = 0;
     UCSim::CountThreads(Threads, SimThreads);
-    UE_LOG(LogUCSimSession, Log,
-           TEXT("UCSIM_SESSION closed game_instance=%s session_epoch=%llu epoch=%llu stop=%s destroy=%s publications=%lld torn=%d resyncs=%d live_sessions=%d threads=%d ucsim_threads=%d"),
+    UE_LOGF(LogUCSimSession, Log,
+           "UCSIM_SESSION closed game_instance=%ls session_epoch=%llu epoch=%llu stop=%ls destroy=%ls publications=%lld torn=%d resyncs=%d live_sessions=%d threads=%d ucsim_threads=%d",
            *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, (unsigned long long)PubEpoch, UCSim::CodeName(CloseStatus.Stop), UCSim::CodeName(CloseStatus.Destroy),
            (long long)PublicationCount, Torn, ResyncCount, UCSim::LiveSessions(), Threads, SimThreads);
     NoteClose(CloseStatus);
@@ -481,7 +481,7 @@ void UUCSimSubsystem::NoteClose(const FUCSimClose& C)
     bRegistrarPoisoned = true;
     bFailed = true;
     FailWhy = TEXT("the registrar is poisoned: its cleanup cannot be trusted");
-    UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s %s"), *GetGameInstance()->GetName(), *FailWhy);
+    UE_LOGF(LogUCSimSession, Error, "UCSIM_FAIL_CLOSED game_instance=%ls %ls", *GetGameInstance()->GetName(), *FailWhy);
 }
 
 void UUCSimSubsystem::RequestFailSession(uint32 Code, const FString& Why)
@@ -491,7 +491,7 @@ void UUCSimSubsystem::RequestFailSession(uint32 Code, const FString& Why)
     PendingFailCode = Code;
     PendingFailWhy = Why;
     PendingFailEpoch = SimEpoch;
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_FAIL_PENDING session_epoch=%llu %s (%s): applied when the current processing returns"), (unsigned long long)SimEpoch,
+    UE_LOGF(LogUCSimSession, Log, "UCSIM_FAIL_PENDING session_epoch=%llu %ls (%ls): applied when the current processing returns", (unsigned long long)SimEpoch,
            *Why, UCSim::CodeName(Code));
 }
 
@@ -503,7 +503,7 @@ bool UUCSimSubsystem::ApplyPendingFail()
     if (PendingFailEpoch != SimEpoch || !Session)
     {
         // Review r4 #7: requested for a session that is no longer this one (a restart in between): never applied to another.
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_FAIL_DISCARDED session_epoch=%llu pending_epoch=%llu %s: not this session's"), (unsigned long long)SimEpoch,
+        UE_LOGF(LogUCSimSession, Log, "UCSIM_FAIL_DISCARDED session_epoch=%llu pending_epoch=%llu %ls: not this session's", (unsigned long long)SimEpoch,
                (unsigned long long)PendingFailEpoch, *PendingFailWhy);
         return true;
     }
@@ -552,7 +552,7 @@ void UUCSimSubsystem::SettleSurvivingVehicles()
         Deliveries.Add(MoveTemp(D));
     }
     if (Settled)
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION epoch reset session_epoch=%llu: %d item(s) of surviving vehicles settled, %d answer(s) queued"),
+        UE_LOGF(LogUCSimSession, Log, "UCSIM_SESSION epoch reset session_epoch=%llu: %d item(s) of surviving vehicles settled, %d answer(s) queued",
                (unsigned long long)SimEpoch, Settled, Answers.Num());
 }
 
@@ -655,7 +655,7 @@ void UUCSimSubsystem::DeliverPending()
         if (Theirs < Mine) G->DeliverOne();
         else DeliverOne();
     }
-    UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_DELIVERY capped at %d this frame: the rest next frame"), Cap);
+    UE_LOGF(LogUCSimSession, Warning, "UCSIM_DELIVERY capped at %d this frame: the rest next frame", Cap);
 }
 
 void UUCSimSubsystem::Shutdown()
@@ -664,7 +664,7 @@ void UUCSimSubsystem::Shutdown()
     // Review r9 #3 (S1): only its coordinating owners (the two subsystems' Deinitialize), never inside an operation.
     if (!EntryAllowed(TEXT("shutdown"))) return;
     bShuttingDown = true; // before any teardown callback: nothing opens again from here
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SHUTDOWN game_instance=%s session_epoch=%llu: closing, then settling what is queued"), *GetGameInstance()->GetName(),
+    UE_LOGF(LogUCSimSession, Log, "UCSIM_SHUTDOWN game_instance=%ls session_epoch=%llu: closing, then settling what is queued", *GetGameInstance()->GetName(),
            (unsigned long long)SimEpoch);
     Close();
     ShutdownDrain();
@@ -677,7 +677,7 @@ void UUCSimSubsystem::ShutdownDrain()
     if (bDelivering)
     {
         ++LifecycleRefusalCount;
-        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE shutdown drain refused session_epoch=%llu: a delivery is running"), (unsigned long long)SimEpoch);
+        UE_LOGF(LogUCSimSession, Warning, "UCSIM_LIFECYCLE shutdown drain refused session_epoch=%llu: a delivery is running", (unsigned long long)SimEpoch);
         return;
     }
     if (!EntryAllowed(TEXT("shutdown drain"))) return;
@@ -714,7 +714,7 @@ void UUCSimSubsystem::RemovePlacementActors()
             ++Removed;
         }
     if (!ActorJobs.IsEmpty())
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT session_epoch=%llu closing: %d placement actor(s) to remove of %d"), (unsigned long long)SimEpoch, Removed,
+        UE_LOGF(LogUCSimSession, Log, "UCSIM_PLACEMENT session_epoch=%llu closing: %d placement actor(s) to remove of %d", (unsigned long long)SimEpoch, Removed,
                ActorJobs.Num());
     ActorJobs.Reset();
     AdHoc.Reset();
@@ -737,7 +737,7 @@ void UUCSimSubsystem::FailNow(uint32 Code, const FString& Why)
     if (bFailed && !Session) return;
     bFailed = true;
     FailWhy = FString::Printf(TEXT("%s (%s)"), *Why, UCSim::CodeName(Code));
-    UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s session_epoch=%llu %s: the session closes, grants fail closed"),
+    UE_LOGF(LogUCSimSession, Error, "UCSIM_FAIL_CLOSED game_instance=%ls session_epoch=%llu %ls: the session closes, grants fail closed",
            *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, *FailWhy);
     Close();
     Post(FSimDelivery::EKind::Failed); // the scenario running on it fails too (at the delivery point)
@@ -747,7 +747,7 @@ bool UUCSimSubsystem::SetDriver(bool bOn)
 {
     bDriver = bOn && DriverAllowed();
     if (bOn && !bDriver)
-        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_DRIVER refused session_epoch=%llu: the scheduling driver runs on the toy session only (-UCSimToy, no bundle)"),
+        UE_LOGF(LogUCSimSession, Warning, "UCSIM_DRIVER refused session_epoch=%llu: the scheduling driver runs on the toy session only (-UCSimToy, no bundle)",
                (unsigned long long)SimEpoch);
     return bDriver;
 }
@@ -756,7 +756,7 @@ void UUCSimSubsystem::CancelOpen()
 {
     if (!Opening.IsValid()) return;
     OpeningEpoch = 0; // the arrival no longer matches: closed on arrival, never adopted (PollOpen)
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION open cancelled session_epoch=%llu: closed on arrival"), (unsigned long long)SimEpoch);
+    UE_LOGF(LogUCSimSession, Log, "UCSIM_SESSION open cancelled session_epoch=%llu: closed on arrival", (unsigned long long)SimEpoch);
 }
 
 void UUCSimSubsystem::EndBundle(const FString& Why)
@@ -764,7 +764,7 @@ void UUCSimSubsystem::EndBundle(const FString& Why)
     if (bShuttingDown)
     {
         // Review r7 #1: during the shutdown, whose close ends the bundle anyway.
-        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE bundle end refused session_epoch=%llu: the instance is shutting down (%s)"),
+        UE_LOGF(LogUCSimSession, Warning, "UCSIM_LIFECYCLE bundle end refused session_epoch=%llu: the instance is shutting down (%ls)",
                (unsigned long long)SimEpoch, *Why);
         return;
     }
@@ -779,7 +779,7 @@ void UUCSimSubsystem::EndBundleNow(const FString& Why)
 {
     if (!bBundle) return;
     bBundle = false;
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION bundle ends session_epoch=%llu opening=%d: %s"), (unsigned long long)SimEpoch, Opening.IsValid() ? 1 : 0, *Why);
+    UE_LOGF(LogUCSimSession, Log, "UCSIM_SESSION bundle ends session_epoch=%llu opening=%d: %ls", (unsigned long long)SimEpoch, Opening.IsValid() ? 1 : 0, *Why);
     if (Opening.IsValid())
     {
         // Not waited for in the scenario's tick: closed on arrival, and the legacy session opens then (PollOpen).
@@ -796,7 +796,7 @@ bool UUCSimSubsystem::RefuseOpen(uint32 Code, const FString& Why, FString& OutEr
     OpenCode = Code;
     OpenError = Why;
     OutError = Why;
-    UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_SESSION bundle refused session_epoch=%llu code=%s %s (the session it replaced is closed)"), (unsigned long long)SimEpoch,
+    UE_LOGF(LogUCSimSession, Error, "UCSIM_SESSION bundle refused session_epoch=%llu code=%ls %ls (the session it replaced is closed)", (unsigned long long)SimEpoch,
            UCSim::CodeName(Code), *Why);
     Post(FSimDelivery::EKind::Refused);
     return false;
@@ -868,7 +868,7 @@ bool UUCSimSubsystem::OpenBundleNow(const FString& PackFile, const FString& Dige
     const uint64 OpenEpoch = SimEpoch;
     const uint32 Refuse = GRefuseOpenCode; // tests: refused on arrival
     GRefuseOpenCode = 0;
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION opening bundle=%s digest=%s session_epoch=%llu attachment=%s"), *PackFile, *BundleDigest,
+    UE_LOGF(LogUCSimSession, Log, "UCSIM_SESSION opening bundle=%ls digest=%ls session_epoch=%llu attachment=%ls", *PackFile, *BundleDigest,
            (unsigned long long)SimEpoch, bStrict ? TEXT("strict") : TEXT("unbound"));
     // The read and the open off the game thread (WP-F9 §2.3); the handle is used only here once adopted.
     Opening = Async(EAsyncExecution::ThreadPool, [PackFile, Config, bStrict, OpenEpoch, Refuse, Start = UCSim::StartLabel()]() {
@@ -908,7 +908,7 @@ void UUCSimSubsystem::PollOpen()
             if (bGPoisonCancelledClose) C.Stop = UC_POISONED, bGPoisonCancelledClose = false; // tests
             NoteClose(C); // review r5 #4: a poisoned close here fails the instance closed: no legacy session opens below
         }
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION stale open closed on arrival session_epoch=%llu now=%llu"), (unsigned long long)R.Epoch,
+        UE_LOGF(LogUCSimSession, Log, "UCSIM_SESSION stale open closed on arrival session_epoch=%llu now=%llu", (unsigned long long)R.Epoch,
                (unsigned long long)SimEpoch);
         // Review r4 #1: the bundle's scenario ended while this open was in flight: the legacy session opens now.
         if (bLegacyAfterOpen)
@@ -924,7 +924,7 @@ void UUCSimSubsystem::PollOpen()
     {
         // Refused (a digest mismatch, a missing section: UC_INCOMPATIBLE; a missing file): the scenario is refused with the
         // code, and nothing falls back to the toy content.
-        UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_SESSION bundle refused session_epoch=%llu code=%s %s"), (unsigned long long)R.Epoch, UCSim::CodeName(R.Code),
+        UE_LOGF(LogUCSimSession, Error, "UCSIM_SESSION bundle refused session_epoch=%llu code=%ls %ls", (unsigned long long)R.Epoch, UCSim::CodeName(R.Code),
                *R.Error);
         Post(FSimDelivery::EKind::Refused); // review r4 #2: the scenario that owns the session fails (a restart's replacement too)
         return;
@@ -980,7 +980,7 @@ uint64 UUCSimSubsystem::PlaceShipTyped(const UCCanon::FCanonContent& Vehicle, co
     if (Token && (bFailPending || Ledger.Stopped()))
     {
         OutError = FString::Printf(TEXT("the placement's first submit stopped the session: %s"), bFailPending ? *PendingFailWhy : TEXT("the ledger halted"));
-        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_PLACEMENT token=%llu refused: %s"), (unsigned long long)Token, *OutError);
+        UE_LOGF(LogUCSimSession, Warning, "UCSIM_PLACEMENT token=%llu refused: %ls", (unsigned long long)Token, *OutError);
         Token = 0;
     }
     if (Token && !RequestedId) AdHoc.Add(Token, {C, R, 1});
@@ -1037,7 +1037,7 @@ void UUCSimSubsystem::TickActors()
             // for comes through its owner: TeardownForViewer).
             if (P->State == EUCPlacementState::Live && J->Instance > 0 && J->bSeen && Viewer && !Listed.Contains(J->Instance))
             {
-                UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT token=%llu id=%s: its actor (instance %d) went with the viewer; torn down"),
+                UE_LOGF(LogUCSimSession, Log, "UCSIM_PLACEMENT token=%llu id=%ls: its actor (instance %d) went with the viewer; torn down",
                        (unsigned long long)Token, *UCSim::IdString(P->Id), J->Instance);
                 FString Error;
                 Ledger.Teardown(Token, Error);
@@ -1154,7 +1154,7 @@ void UUCSimSubsystem::TeardownForViewer(uint64 InEpoch, uint64 Token)
     FLifecycleScope Scope(*this);
     FString Error;
     const bool bStarted = InEpoch == SimEpoch && Ledger.Teardown(Token, Error);
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT token=%llu: the viewer was asked to remove its actor: %s"), (unsigned long long)Token,
+    UE_LOGF(LogUCSimSession, Log, "UCSIM_PLACEMENT token=%llu: the viewer was asked to remove its actor: %ls", (unsigned long long)Token,
            bStarted ? TEXT("torn down") : InEpoch != SimEpoch ? TEXT("another session's (ignored)") : *Error);
 }
 
@@ -1208,7 +1208,7 @@ bool UUCSimSubsystem::CheckAudit(FString& OutWhy)
         {
             PresentedProducerNames.AddUnique(Producer);
             ++AuditFailureCount;
-            UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_AUDIT_PRESENTED_VALUE session_epoch=%llu actor=%llu producer=%s: a grant write's value came from presentation"),
+            UE_LOGF(LogUCSimSession, Error, "UCSIM_AUDIT_PRESENTED_VALUE session_epoch=%llu actor=%llu producer=%ls: a grant write's value came from presentation",
                    (unsigned long long)SimEpoch, (unsigned long long)ActorId, *Producer.ToString());
         }
     uint64 Commands = 0, Grants = 0;
@@ -1271,7 +1271,7 @@ FUCSimRequest* UUCSimSubsystem::Record(const UcCommand& Command, const UcAdmissi
 void UUCSimSubsystem::ToyFailure(uint64 Lane, const FString& Why)
 {
     ++ToyFailures;
-    UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_TOY_CONTENT create lane=%llu %s"), (unsigned long long)Lane, *Why);
+    UE_LOGF(LogUCSimSession, Warning, "UCSIM_TOY_CONTENT create lane=%llu %ls", (unsigned long long)Lane, *Why);
 }
 
 void UUCSimSubsystem::Recover(double LatchNs)
@@ -1311,7 +1311,7 @@ bool UUCSimSubsystem::EntryAllowed(const TCHAR* What)
                                                 : nullptr;
     if (!Why) return true;
     ++LifecycleRefusalCount;
-    UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE %s refused session_epoch=%llu: %s"), What, (unsigned long long)SimEpoch, Why);
+    UE_LOGF(LogUCSimSession, Warning, "UCSIM_LIFECYCLE %ls refused session_epoch=%llu: %ls", What, (unsigned long long)SimEpoch, Why);
     if (!GIsAutomationTesting) ensureMsgf(false, TEXT("UCSIM_LIFECYCLE %s refused: %s"), What, Why);
     return false;
 }
@@ -1324,7 +1324,7 @@ bool UUCSimSubsystem::Restart()
     if (bShuttingDown)
     {
         // Review r7 #1: a callback settled by the shutdown asks for a restart: refused (the final close has run).
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE restart refused session_epoch=%llu: the instance is shutting down"), (unsigned long long)SimEpoch);
+        UE_LOGF(LogUCSimSession, Log, "UCSIM_LIFECYCLE restart refused session_epoch=%llu: the instance is shutting down", (unsigned long long)SimEpoch);
         return false;
     }
     // Review r8, r9 (I1, S1): an allowed caller's entry, no operation on the stack; the body is one operation.
@@ -1355,7 +1355,7 @@ bool UUCSimSubsystem::RestartNow()
     {
         bFailed = true;
         FailWhy = FString::Printf(TEXT("the legacy replacement did not open (%s)"), UCSim::CodeName(LegacyOpenCode));
-        UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s session_epoch=%llu %s"), *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, *FailWhy);
+        UE_LOGF(LogUCSimSession, Error, "UCSIM_FAIL_CLOSED game_instance=%ls session_epoch=%llu %ls", *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, *FailWhy);
     }
     Post(FSimDelivery::EKind::Failed);
     return false;
@@ -1452,7 +1452,7 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
         if (Terminal == 0)
         {
             Terminal = Rc;
-            UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_TERMINAL read returned %s: no further publications"), UCSim::CodeName(Rc));
+            UE_LOGF(LogUCSimSession, Error, "UCSIM_TERMINAL read returned %ls: no further publications", UCSim::CodeName(Rc));
         }
         // A terminal host (stopped, poisoned, a panic): the session fails closed (review r1 finding 5).
         RequestFailSession(Rc, TEXT("a read returned a terminal code"));
@@ -1485,7 +1485,7 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
         if (!CheckAudit(Why))
         {
             ++AuditFailureCount;
-            UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_AUDIT_BYPASS %s"), *Why);
+            UE_LOGF(LogUCSimSession, Error, "UCSIM_AUDIT_BYPASS %ls", *Why);
         }
     }
     FrameLatchCycles += FPlatformTime::Cycles64() - C0;
@@ -1633,7 +1633,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
     LastTick = H.tick;
     ++PublicationCount;
     if (bFirst)
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION first publication game_instance=%s epoch=%llu revision=%llu tick=%llu"), *GetGameInstance()->GetName(),
+        UE_LOGF(LogUCSimSession, Log, "UCSIM_SESSION first publication game_instance=%ls epoch=%llu revision=%llu tick=%llu", *GetGameInstance()->GetName(),
                (unsigned long long)H.cursor.epoch, (unsigned long long)H.cursor.revision, (unsigned long long)H.tick);
     if (OnPublication.IsBound()) Post(FSimDelivery::EKind::Publication); // review r6 #3: at the delivery point
 }
@@ -2017,7 +2017,7 @@ void UUCSimSubsystem::SetDebug(bool bOn, TOptional<FVector> AtCm, double Scale)
     // Review r10 #10 (I4): no presentation of a failing session (the actor neither spawned nor moved).
     if (bOn && (bFailPending || Ledger.Stopped()))
     {
-        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_DEBUG refused session_epoch=%llu: a failure is pending"), (unsigned long long)SimEpoch);
+        UE_LOGF(LogUCSimSession, Warning, "UCSIM_DEBUG refused session_epoch=%llu: a failure is pending", (unsigned long long)SimEpoch);
         return;
     }
     bDebugWanted = bOn;

@@ -310,7 +310,7 @@ bool USCAudioSubsystem::SetEngineAudio(ASCVehicle* Vehicle, bool bOn, TConstArra
             TArray<FString> Values;
             for (const auto& [Name, Value] : Live.Controls->Values) Values.Add(FString::Printf(TEXT("%s=%g"), *Name, Value));
             Values.Sort();
-            UE_LOG(LogTemp, Display, TEXT("AUDIO_ENGINE emitter=\"%s\" power=%d thrust=%g boost=%d inside=%d loop=%d rtpcs=\"%s\""),
+            UE_LOGF(LogTemp, Display, "AUDIO_ENGINE emitter=\"%ls\" power=%d thrust=%g boost=%d inside=%d loop=%d rtpcs=\"%ls\"",
                    *Place.Label, bOn, Thrust, bBoost, S.bEngineListenerInside, Live.Loop, *FString::Join(Values, TEXT(" ")));
         }
     }

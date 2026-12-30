@@ -156,7 +156,7 @@ void USCCargoSubsystem::RefreshMove(FSCCargoMove& M) const
     const uint32 Stamp = HashCombineFast(WorldHash(), StockAtRestHash());
     if (M.WorldStamp == Stamp) return;
     if (M.WorldStamp != 0 && !M.Searches.IsEmpty())
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_WORLD_CHANGED move=%d box=%d searches_dropped=%d cell_caches_dropped=%d"), M.MoveId, M.Plan.BoxId, M.Searches.Num(),
+        UE_LOGF(LogSCCargo, Display, "CARGO_WORLD_CHANGED move=%d box=%d searches_dropped=%d cell_caches_dropped=%d", M.MoveId, M.Plan.BoxId, M.Searches.Num(),
                M.CellCaches.Num());
     M.Searches.Empty();
     M.CellCaches.Empty();

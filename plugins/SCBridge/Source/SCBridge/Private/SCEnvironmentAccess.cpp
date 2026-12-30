@@ -224,7 +224,7 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
             }
         }
         if (Before.Blocked > SameM3 || BestClip != INDEX_NONE)
-            UE_LOG(LogSCAccess, Display, TEXT("ENV_ACCESS_RIG key=%s rig=%s blocked_m3=%.2f->%.2f floor=%d->%d clip=%s candidates=%s layers=%s"), *Key.ToString(),
+            UE_LOGF(LogSCAccess, Display, "ENV_ACCESS_RIG key=%ls rig=%ls blocked_m3=%.2f->%.2f floor=%d->%d clip=%ls candidates=%ls layers=%ls", *Key.ToString(),
                    *Rig->OwnerEntity, Before.Blocked, Best.Blocked, Before.bCarries, Best.bCarries,
                    BestClip == INDEX_NONE ? TEXT("-") : *Clips[BestClip].Id.ToString(), *Tried, *Layers(Vehicle, Rig));
         if (BestClip == INDEX_NONE) continue;
@@ -272,7 +272,7 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
         Move.Seconds = Clips[BestClip].Fps > 0 ? Clips[BestClip].LastFrame / Clips[BestClip].Fps : 0.f;
         Result.Seconds = FMath::Max(Result.Seconds, Move.Seconds);
     }
-    UE_LOG(LogSCAccess, Display, TEXT("ENV_ACCESS key=%s rigs_tested=%d moved=%d seconds=%.1f volume_m=%s reach_m=%.2f"), *Key.ToString(),
+    UE_LOGF(LogSCAccess, Display, "ENV_ACCESS key=%ls rigs_tested=%d moved=%d seconds=%.1f volume_m=%ls reach_m=%.2f", *Key.ToString(),
            Result.RigsTested, Result.Moves.Num(), Result.Seconds, *(R.Volume.GetSize() / 100.0).ToCompactString(), R.Reach / 100.0);
     return Result;
 }
@@ -341,7 +341,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCEnvOpenAccess(TEXT("sc.Env.OpenAccess"),
         ASCVehicle* Environment = Viewer ? Viewer->GetEnvironment() : nullptr;
         if (!Environment)
         {
-            UE_LOG(LogSCAccess, Warning, TEXT("ENV_ACCESS no environment"));
+            UE_LOGF(LogSCAccess, Warning, "ENV_ACCESS no environment");
             return;
         }
         const bool bRelease = Args.IsValidIndex(0) && Args[0].Equals(TEXT("release"), ESearchCase::IgnoreCase);
@@ -351,7 +351,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCEnvOpenAccess(TEXT("sc.Env.OpenAccess"),
             if (bRelease) FSCEnvironmentAccess::Release(Environment, FSCEnvironmentAccess::GridKey(Grid));
             else Moved += FSCEnvironmentAccess::OpenGrid(Grid).Moves.Num();
         });
-        UE_LOG(LogSCAccess, Display, TEXT("ENV_ACCESS_CMD grids=%d %s=%d rigs=%d"), Grids, bRelease ? TEXT("released") : TEXT("moved"),
+        UE_LOGF(LogSCAccess, Display, "ENV_ACCESS_CMD grids=%d %ls=%d rigs=%d", Grids, bRelease ? TEXT("released") : TEXT("moved"),
                bRelease ? Grids : Moved, Environment->Rigs.Num());
     }));
 
@@ -393,7 +393,7 @@ FAutoConsoleCommandWithWorld GSCEnvProbeAccess(TEXT("sc.Env.ProbeAccess"),
                                                                          C && C->ComponentTags.Num() ? *FPaths::GetBaseFilename(C->ComponentTags[0].ToString()) : *GetNameSafe(C),
                                                                          bRig ? TEXT(",moving") : TEXT("")));
                     }
-                    UE_LOG(LogSCAccess, Display, TEXT("ENV_ACCESS_PROBE grid=%d side=%s height=%.2f%s"), Grid->GridId, Names[D], Height, *Line);
+                    UE_LOGF(LogSCAccess, Display, "ENV_ACCESS_PROBE grid=%d side=%ls height=%.2f%ls", Grid->GridId, Names[D], Height, *Line);
                 }
         });
     }));

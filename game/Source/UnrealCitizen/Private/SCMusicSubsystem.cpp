@@ -261,7 +261,7 @@ void USCMusicSubsystem::SetCatalogue(const FSCTextResult& Result)
     bCatalogueLoaded = true;
     CatalogueError = FText::GetEmpty();
     RebuildCues();
-    UE_LOG(LogSCMusic, Display, TEXT("MUSIC_CATALOGUE cues=%d"), Cues.Num());
+    UE_LOGF(LogSCMusic, Display, "MUSIC_CATALOGUE cues=%d", Cues.Num());
 }
 
 void USCMusicSubsystem::StartVoice(const FSCMusicBytesResult& Result)
@@ -297,7 +297,7 @@ void USCMusicSubsystem::StartVoiceFrom(const FSCAudioSourcePtr& Source, int64 By
     Wave = Sound;
     bPreparedVoice = Bytes == 0;
     Component->Play();
-    UE_LOG(LogSCMusic, Display, TEXT("MUSIC_PLAY id=%s bytes=%lld prepared=%d channels=%d rate=%d duration=%.3f"),
+    UE_LOGF(LogSCMusic, Display, "MUSIC_PLAY id=%ls bytes=%lld prepared=%d channels=%d rate=%d duration=%.3f",
         *RequestedId, Bytes, Bytes == 0, Wave->Channels, Wave->Rate, Wave->PlaySeconds);
 }
 
@@ -345,7 +345,7 @@ void USCMusicSubsystem::Tick(float DeltaTime)
             else
             {
                 Error = LOCTEXT("InvalidPrepared", "Could not play this prepared cue.");
-                UE_LOG(LogSCMusic, Warning, TEXT("MUSIC_PREPARED id=%s wave=%s unavailable: %s"), *RequestedId, *Asset,
+                UE_LOGF(LogSCMusic, Warning, "MUSIC_PREPARED id=%ls wave=%ls unavailable: %ls", *RequestedId, *Asset,
                        Prepared ? *SourceError : TEXT("not found"));
                 RequestedId.Reset();
             }
@@ -395,7 +395,7 @@ FAutoConsoleCommandWithWorldAndArgs GMusicList(TEXT("sc.Music.List"), TEXT("List
         {
             Music->RequestCatalogue();
             for (const FSCMusicCue& Cue : Music->GetCues())
-                UE_LOG(LogSCMusic, Display, TEXT("MUSIC_CUE id=%s name=%s seconds=%.3f"), *Cue.Id, *Cue.AuthoredName, Cue.Seconds);
+                UE_LOGF(LogSCMusic, Display, "MUSIC_CUE id=%ls name=%ls seconds=%.3f", *Cue.Id, *Cue.AuthoredName, Cue.Seconds);
         }
     }));
 FAutoConsoleCommandWithWorldAndArgs GMusicControl(TEXT("sc.Music.Control"), TEXT("sc.Music.Control <cue-id>|pause|stop"),
@@ -409,7 +409,7 @@ FAutoConsoleCommandWithWorldAndArgs GMusicControl(TEXT("sc.Music.Control"), TEXT
 FAutoConsoleCommandWithWorldAndArgs GMusicState(TEXT("sc.Music.State"), TEXT("Show catalogue, cue and audio progress."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
         if (auto* Music = MusicIn(World))
-            UE_LOG(LogSCMusic, Display, TEXT("MUSIC_STATE cues=%d ready=%d id=%s voice=%d paused=%d frames=%lld error=\"%s\""),
+            UE_LOGF(LogSCMusic, Display, "MUSIC_STATE cues=%d ready=%d id=%ls voice=%d paused=%d frames=%lld error=\"%ls\"",
                 Music->GetCues().Num(), Music->HasCatalogue(), *Music->GetCurrentId(), Music->HasVoice(),
                 Music->IsPaused(), Music->RenderedFrames(), *Music->GetError().ToString());
     }));

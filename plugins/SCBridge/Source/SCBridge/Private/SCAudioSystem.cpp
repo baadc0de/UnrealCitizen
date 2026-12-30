@@ -458,7 +458,7 @@ void FSCAudioScene::LoadCooked(ASCVehicle* V)
     const TSharedPtr<FSCAudioScene> Scene = Read->Scene;
     if (!Scene)
     {
-        UE_LOG(LogSCAudio, Warning, TEXT("AUDIO_COOKED %s: %s"), *Dir, *Read->Error);
+        UE_LOGF(LogSCAudio, Warning, "AUDIO_COOKED %ls: %ls", *Dir, *Read->Error);
         return;
     }
     const double MediaStart = FPlatformTime::Seconds();
@@ -487,14 +487,14 @@ void FSCAudioScene::LoadCooked(ASCVehicle* V)
             for (const auto& [Name, Frame] : E.Helpers) Entity.Helpers.Add(Name, Frame.Get());
             ++Entities;
         }
-    for (const FString& W : Warnings) UE_LOG(LogSCAudio, Warning, TEXT("AUDIO_COOKED %s"), *W);
+    for (const FString& W : Warnings) UE_LOGF(LogSCAudio, Warning, "AUDIO_COOKED %ls", *W);
     // A level without sound (a cargo box) registers no scene: the tick walks every scene (VIEW-4).
     const bool bSilent = Scene->IsSilent();
     if (USCAudioSubsystem* A = USCAudioSubsystem::Get(V); A && !bSilent) A->AddScene(Scene.ToSharedRef());
     // load_ms: this call, all of it on the game thread (a wait for the read included); media_ms: its share spent on the
     // SoundWave sources. read_ms: the file reads and parsing, on a worker when preloaded.
-    UE_LOG(LogSCAudio, Display,
-           TEXT("AUDIO_COOKED %s scene=%s media=%d missing=%d load_ms=%.1f media_ms=%.1f read_ms=%.1f preloaded=%d waited=%d rooms_registered=%d entities=%d registered=%d"),
+    UE_LOGF(LogSCAudio, Display,
+           "AUDIO_COOKED %ls scene=%ls media=%d missing=%d load_ms=%.1f media_ms=%.1f read_ms=%.1f preloaded=%d waited=%d rooms_registered=%d entities=%d registered=%d",
            *Dir, *V->CookedAudioScene, Scene->Sources.Num(), Scene->MediaMissing, (FPlatformTime::Seconds() - LoadStart) * 1000.0, MediaMs,
            Read->ReadMs, bPreloaded, bWaited, bRooms, Entities, !bSilent);
 }
@@ -695,7 +695,7 @@ void USCAudioSubsystem::StartLimiterTrace()
             break; // one master
         }
     Tap(&Device->GetMainSubmixObject(), true);
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_LIMITER_TRACE start taps=%d"), LimiterTaps.Num());
+    UE_LOGF(LogSCAudio, Display, "AUDIO_LIMITER_TRACE start taps=%d", LimiterTaps.Num());
 }
 
 void USCAudioSubsystem::StopLimiterTrace(const FString& CsvPath)
@@ -728,7 +728,7 @@ void USCAudioSubsystem::StopLimiterTrace(const FString& CsvPath)
                                Main.IsValidIndex(I) ? Db(Main[I].Peak) : -180.f, Main.IsValidIndex(I) ? Main[I].Over : 0);
     // Every sample of both taps is in a block (partial blocks carry over); anything over 0 dBFS at the main output is
     // clipped by the device. The limiter's own bound is checked per buffer in the mix trace.
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_LIMITER_TRACE master_blocks=%d main_blocks=%d master_peak_db=%.1f main_peak_db=%.1f main_samples_over_0dbfs=%d main_blocks_over_0dbfs=%d"),
+    UE_LOGF(LogSCAudio, Display, "AUDIO_LIMITER_TRACE master_blocks=%d main_blocks=%d master_peak_db=%.1f main_peak_db=%.1f main_samples_over_0dbfs=%d main_blocks_over_0dbfs=%d",
            Post.Num(), Main.Num(), Db(PostPeakMax), Db(MainPeakMax), MainOver, MainOverBlocks);
     if (!CsvPath.IsEmpty()) FFileHelper::SaveStringToFile(Csv, *CsvPath);
 }
@@ -742,7 +742,7 @@ void USCAudioSubsystem::SetLimiterMode(int32 Mode)
             Dsp->bLimiterOn = Mode != 0;
             ++N;
         }
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_LIMITER mode=%d limiters=%d"), Mode, N);
+    UE_LOGF(LogSCAudio, Display, "AUDIO_LIMITER mode=%d limiters=%d", Mode, N);
 }
 
 const FSCAudioBus* USCAudioSubsystem::BusOf(uint32 Bus) const
@@ -759,7 +759,7 @@ void USCAudioSubsystem::StartMixTrace()
     MixTraceStart = FPlatformTime::Seconds();
     for (const auto& [Bus, Dsp] : BusDsps)
         if (Dsp) Dsp->BeginTrace(MixTraceStart);
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_MIX_TRACE start chains=%d"), BusDsps.Num());
+    UE_LOGF(LogSCAudio, Display, "AUDIO_MIX_TRACE start chains=%d", BusDsps.Num());
 }
 
 void USCAudioSubsystem::StopMixTrace(const FString& CsvPath)
@@ -809,8 +809,8 @@ void USCAudioSubsystem::StopMixTrace(const FString& CsvPath)
         FString MeterText;
         for (int32 M = 0; M < MeterMin.Num(); ++M)
             MeterText += FString::Printf(TEXT(" meter_%s=%.1f..%.1f"), Dsp->MeterNames.IsValidIndex(M) ? *Dsp->MeterNames[M] : TEXT("?"), MeterMin[M], MeterMax[M]);
-        UE_LOG(LogSCAudio, Display,
-               TEXT("AUDIO_MIX_TRACE bus=%u buffers=%d dropped=%d in_peak_db=%.1f out_peak_db=%.1f%s side_chain_db=%.1f..%.1f eq_changes=%d%s"), Bus, Rows.Num(), Dropped,
+        UE_LOGF(LogSCAudio, Display,
+               "AUDIO_MIX_TRACE bus=%u buffers=%d dropped=%d in_peak_db=%.1f out_peak_db=%.1f%ls side_chain_db=%.1f..%.1f eq_changes=%d%ls", Bus, Rows.Num(), Dropped,
                Db(InPeak), Db(OutPeak),
                Dsp->HasLimiter() ? *FString::Printf(TEXT(" limiter_out_peak_db=%.2f limiter_gain_min_db=%.1f limiter_bound_violations=%d"), Db(LimPeak), GrMin, Violations) : TEXT(""),
                PostMin, FMath::Max(PostMin, PostMax), Changes, *MeterText);
@@ -840,7 +840,7 @@ void USCAudioSubsystem::StartMeter()
             Device->RegisterSubmixBufferListener(M, *Submix);
             Meters.Add({Bus, M});
         }
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_METER start buses=%d"), Meters.Num());
+    UE_LOGF(LogSCAudio, Display, "AUDIO_METER start buses=%d", Meters.Num());
 }
 
 void USCAudioSubsystem::StopMeter()
@@ -852,7 +852,7 @@ void USCAudioSubsystem::StopMeter()
         if (Device && Submix && *Submix) Device->UnregisterSubmixBufferListener(M, **Submix);
         FScopeLock Guard(&M->Lock);
         const double Rms = M->Samples > 0 ? FMath::Sqrt(M->SumSq / M->Samples) : 0;
-        UE_LOG(LogSCAudio, Display, TEXT("AUDIO_METER bus=%u peak_db=%.1f rms_db=%.1f samples=%.0f"), Bus,
+        UE_LOGF(LogSCAudio, Display, "AUDIO_METER bus=%u peak_db=%.1f rms_db=%.1f samples=%.0f", Bus,
                M->Peak > 0 ? 20.f * FMath::LogX(10.f, M->Peak) : -200.f, Rms > 0 ? 20.0 * FMath::LogX(10.0, Rms) : -200.0, M->Samples);
     }
     Meters.Reset();
@@ -956,13 +956,13 @@ void USCAudioSubsystem::LogScene(const FSCAudioScene& S) const
         Extra += Spot.Positions.Num() - 1;
         Governed += Spot.Area != INDEX_NONE;
     }
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_SCENE %s triggers=%d playable=%d nodes=%d media=%d media_missing=%d buses=%d environments=%d rooms=%d classes=%d"),
+    UE_LOGF(LogSCAudio, Display, "AUDIO_SCENE %ls triggers=%d playable=%d nodes=%d media=%d media_missing=%d buses=%d environments=%d rooms=%d classes=%d",
            *S.Name, S.Manifest.Triggers.Num(), Playable, S.Manifest.Nodes.Num(), S.Sources.Num(), S.MediaMissing, S.Manifest.Buses.Num(),
            S.Manifest.Environments.Num(), S.Manifest.Rooms.Num(), S.Manifest.Classes.Num());
     TMap<int32, TPair<int32, int32>> PerInterior;
     for (const auto& Spot : S.Spots) ++PerInterior.FindOrAdd(Spot.Interior).Key;
     for (const auto& Area : S.Areas) ++PerInterior.FindOrAdd(Area.Interior).Value;
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_EMITTERS %s spots=%d extra_positions=%d governed=%d areas=%d entities=%d (manifest spots=%d areas=%d)"),
+    UE_LOGF(LogSCAudio, Display, "AUDIO_EMITTERS %ls spots=%d extra_positions=%d governed=%d areas=%d entities=%d (manifest spots=%d areas=%d)",
            *S.Name, S.Spots.Num(), Extra, Governed, S.Areas.Num(), S.Entities.Num(), S.Manifest.SpotCount, S.Manifest.AreaCount);
     for (const auto& [Interior, Count] : PerInterior)
     {
@@ -970,11 +970,11 @@ void USCAudioSubsystem::LogScene(const FSCAudioScene& S) const
         int32 Positions = 0;
         for (const auto& Spot : S.Spots)
             if (Spot.Interior == Interior) Positions += Spot.Positions.Num() - 1;
-        UE_LOG(LogSCAudio, Display, TEXT("AUDIO_EMITTERS %s interior=%s spots=%d extra_positions=%d areas=%d"), *S.Name,
+        UE_LOGF(LogSCAudio, Display, "AUDIO_EMITTERS %ls interior=%ls spots=%d extra_positions=%d areas=%d", *S.Name,
                A ? *A->GetName() : TEXT("?"), Count.Key, Positions, Count.Value);
     }
     for (const auto& [Name, Env] : S.Manifest.Environments)
-        UE_LOG(LogSCAudio, Display, TEXT("AUDIO_ENVIRONMENT %s %s aux_bus=%u ir_frames=%d ir_rate=%d t20=%.3f t30=%.3f peak_db=%.1f size=[%g,%g] loaded=%d"),
+        UE_LOGF(LogSCAudio, Display, "AUDIO_ENVIRONMENT %ls %ls aux_bus=%u ir_frames=%d ir_rate=%d t20=%.3f t30=%.3f peak_db=%.1f size=[%g,%g] loaded=%d",
                *S.Name, *Name, Env.AuxBus, Env.IrFrames, Env.IrRate, Env.T20, Env.T30, Env.IrPeakDb, Env.Size.X, Env.Size.Y, S.Ir.Contains(Name));
 }
 
@@ -1005,7 +1005,7 @@ USoundSubmix* USCAudioSubsystem::BusSubmix(FSCAudioScene& S, uint32 Bus)
     // (an event sound on a quiet bus chain) would never be heard. The game's buses are always live.
     Submix->bAutoDisable = false;
     if (B->MixDb() > 0.f) // UE clamps a submix's output volume to 0 dB; no bus of the C2 / hangar data is above it
-        UE_LOG(LogSCAudio, Warning, TEXT("AUDIO_BUS bus=%u level %+.2f dB above 0 dB is applied as 0 dB (UE submix volume range)"), Bus, B->MixDb());
+        UE_LOGF(LogSCAudio, Warning, "AUDIO_BUS bus=%u level %+.2f dB above 0 dB is applied as 0 dB (UE submix volume range)", Bus, B->MixDb());
     if (B->bConvolution)
     {
         // An environment's aux bus: the game's Convolution Reverb over its impulse response (wet / dry as authored; the
@@ -1027,7 +1027,7 @@ USoundSubmix* USCAudioSubsystem::BusSubmix(FSCAudioScene& S, uint32 Bus)
             Submix->SubmixEffectChain.Add(Preset);
             Keep.Add(IR);
             Keep.Add(Preset);
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_REVERB bus=%u env=%s ir_frames=%d channels=%d rate=%d wet_db=%.1f dry_db=%.1f pre_delay_ms=%.1f t30=%.3f bus_mix_db=%.1f"),
+            UE_LOGF(LogSCAudio, Display, "AUDIO_REVERB bus=%u env=%ls ir_frames=%d channels=%d rate=%d wet_db=%.1f dry_db=%.1f pre_delay_ms=%.1f t30=%.3f bus_mix_db=%.1f",
                    Bus, *Name, Samples->Num() / FMath::Max(1, Env.IrChannels), Env.IrChannels, Env.IrRate, B->WetDb, B->DryDb, B->PreDelayMs, Env.T30,
                    B->MixDb());
             break;
@@ -1051,14 +1051,14 @@ USoundSubmix* USCAudioSubsystem::BusSubmix(FSCAudioScene& S, uint32 Bus)
             if (Conv && Dsp->HighestSlot() < Conv->Slot) Submix->SubmixEffectChain.Insert(Preset, 0);
             else Submix->SubmixEffectChain.Add(Preset);
             if (Conv && Dsp->LowestSlot() < Conv->Slot && Dsp->HighestSlot() > Conv->Slot)
-                UE_LOG(LogSCAudio, Warning, TEXT("AUDIO_BUSFX bus=%u slots on both sides of the convolution reverb (slot %d): the chain runs after it"), Bus, Conv->Slot);
+                UE_LOGF(LogSCAudio, Warning, "AUDIO_BUSFX bus=%u slots on both sides of the convolution reverb (slot %d): the chain runs after it", Bus, Conv->Slot);
             Keep.Add(Preset);
             BusDsps.Add(Bus, Dsp);
             if (bMixTracing) Dsp->BeginTrace(MixTraceStart);
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_BUSFX bus=%u%s"), Bus, *Dsp->Describe());
+            UE_LOGF(LogSCAudio, Display, "AUDIO_BUSFX bus=%u%ls", Bus, *Dsp->Describe());
         }
         if (B->Limiter.bOn)
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_LIMITER bus=%u threshold_db=%.2f ratio=%.1f look_ahead_ms=%.1f release_ms=%.1f output_db=%.2f channel_link=%d port=sc_limiter_cpp"),
+            UE_LOGF(LogSCAudio, Display, "AUDIO_LIMITER bus=%u threshold_db=%.2f ratio=%.1f look_ahead_ms=%.1f release_ms=%.1f output_db=%.2f channel_link=%d port=sc_limiter_cpp",
                    Bus, B->Limiter.ThresholdDb, B->Limiter.Ratio, B->Limiter.LookAheadS * 1000.f, B->Limiter.ReleaseS * 1000.f, B->Limiter.OutputDb,
                    B->Limiter.bChannelLink);
     }
@@ -1068,7 +1068,7 @@ USoundSubmix* USCAudioSubsystem::BusSubmix(FSCAudioScene& S, uint32 Bus)
             Device->RegisterSoundSubmix(Submix, true);
         }
     BusSubmixes.Add(Bus, Submix);
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_BUS bus=%u name=%s parent=%u aux=%d submix_db=%.2f (bus_volume=%.2f make_up=%.2f curves_at_defaults=%.2f) voice_db=%.2f"),
+    UE_LOGF(LogSCAudio, Display, "AUDIO_BUS bus=%u name=%ls parent=%u aux=%d submix_db=%.2f (bus_volume=%.2f make_up=%.2f curves_at_defaults=%.2f) voice_db=%.2f",
            Bus, B->Name.IsEmpty() ? TEXT("-") : *B->Name, B->Parent, B->bAux, B->MixDb(), B->BusDb, B->MakeUpDb, B->CurveDefaultDb, B->VoiceDb);
     return Submix;
 }
@@ -1133,7 +1133,7 @@ int32 USCAudioSubsystem::Post(FSCAudioScene& S, const FString& Trigger, const FS
     const FSCAudioTrigger* T = S.Manifest.Triggers.Find(Trigger);
     if (!T)
     {
-        if (bLog) UE_LOG(LogSCAudio, Display, TEXT("AUDIO_SKIP trigger=%s reason=\"not in the manifest\" emitter=%s"), *Trigger, *Where.Label);
+        if (bLog) UE_LOGF(LogSCAudio, Display, "AUDIO_SKIP trigger=%ls reason=\"not in the manifest\" emitter=%ls", *Trigger, *Where.Label);
         return INDEX_NONE;
     }
     // Stop actions stop what their target plays: object-scoped stops (an odd low byte: Stop_E_O, Stop_ALL_O, ...) only
@@ -1162,7 +1162,7 @@ int32 USCAudioSubsystem::Post(FSCAudioScene& S, const FString& Trigger, const FS
     if (!T->IsPlayable())
     {
         if (bLog && T->Other.IsEmpty())
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_SKIP trigger=%s status=%s reason=\"%s\" emitter=%s"), *Trigger, *T->Status, *T->Reason, *Where.Label);
+            UE_LOGF(LogSCAudio, Display, "AUDIO_SKIP trigger=%ls status=%ls reason=\"%ls\" emitter=%ls", *Trigger, *T->Status, *T->Reason, *Where.Label);
         return INDEX_NONE;
     }
     int32 Group = INDEX_NONE;
@@ -1205,8 +1205,8 @@ int32 USCAudioSubsystem::Post(FSCAudioScene& S, const FString& Trigger, const FS
             for (const FVoice& V : I.Voices)
             {
                 const FSCAudioNode& N = S.Manifest.Nodes[V.Leaf];
-                UE_LOG(LogSCAudio, Display,
-                       TEXT("AUDIO_PLAY trigger=%s media=%u emitter=\"%s\" pos=(%.0f,%.0f,%.0f) dist_m=%.2f gain_db=%.1f static_db=%.1f bus=%u bus_mix_db=%.1f env=%s send_db=%.1f loops=%d spatial=%d"),
+                UE_LOGF(LogSCAudio, Display,
+                       "AUDIO_PLAY trigger=%ls media=%u emitter=\"%ls\" pos=(%.0f,%.0f,%.0f) dist_m=%.2f gain_db=%.1f static_db=%.1f bus=%u bus_mix_db=%.1f env=%ls send_db=%.1f loops=%d spatial=%d",
                        *Trigger, N.Media, *Where.Label, I.Position.X, I.Position.Y, I.Position.Z, V.LastDistance, V.LastGain, V.StaticDb, V.Bus,
                        S.Manifest.Buses.Contains(V.Bus) ? S.Manifest.Buses[V.Bus].MixDb() : 0.f, I.Environment.IsEmpty() ? TEXT("-") : *I.Environment,
                        V.LastSend, N.LoopCount, V.bSpatial);
@@ -1805,7 +1805,7 @@ void USCAudioSubsystem::UpdateInstance(FInstance& I, double Now)
             if (V.Plays > 0)
             {
                 ++Totals.Restarted;
-                UE_LOG(LogSCAudio, Display, TEXT("AUDIO_VOICE_RESTART trigger=%s media=%u emitter=\"%s\" plays=%d t=%.2f"), *I.Trigger,
+                UE_LOGF(LogSCAudio, Display, "AUDIO_VOICE_RESTART trigger=%ls media=%u emitter=\"%ls\" plays=%d t=%.2f", *I.Trigger,
                        S.Manifest.Nodes[V.Leaf].Media, *I.Place.Label, V.Plays + 1, Now);
             }
             else
@@ -1890,7 +1890,7 @@ void USCAudioSubsystem::UpdateAreasAndSpots(FSCAudioScene& S, double Now, int32&
                      (Area.Fade == 1.f) != (Area.LoggedFade == 1.f)))
         {
             Area.LoggedFade = Area.Fade;
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_AREA name=%s trigger=%s fade=%.2f inside=%d dist_m=%.2f fade_distance_m=%.1f t=%.2f"), *Area.Name,
+            UE_LOGF(LogSCAudio, Display, "AUDIO_AREA name=%ls trigger=%ls fade=%.2f inside=%d dist_m=%.2f fade_distance_m=%.1f t=%.2f", *Area.Name,
                    *Area.PlayTrigger, Area.Fade, bInside, bInside ? 0.0 : Best, FadeDistance, Now);
         }
         const bool bWant = bAmbience && Area.Fade > 0.f && !Area.PlayTrigger.IsEmpty();
@@ -2005,7 +2005,7 @@ void USCAudioSubsystem::CheckVoice(const FInstance& I, FVoice& V)
     if (const int32 Gaps = H.Gaps.load(std::memory_order_relaxed); Gaps > V.LoggedGaps)
     {
         V.LoggedGaps = Gaps;
-        UE_LOG(LogSCAudio, Display, TEXT("AUDIO_VOICE_GAP trigger=%s media=%u emitter=\"%s\" gaps=%d max_gap_ms=%.1f t=%.2f"), *I.Trigger, Media, *I.Place.Label,
+        UE_LOGF(LogSCAudio, Display, "AUDIO_VOICE_GAP trigger=%ls media=%u emitter=\"%ls\" gaps=%d max_gap_ms=%.1f t=%.2f", *I.Trigger, Media, *I.Place.Label,
                Gaps, H.MaxGapUs.load(std::memory_order_relaxed) / 1000.0, Clock);
     }
     if (const int32 Sources = H.Sources.load(std::memory_order_relaxed); Sources > V.LoggedSources)
@@ -2014,7 +2014,7 @@ void USCAudioSubsystem::CheckVoice(const FInstance& I, FVoice& V)
         // The volume this voice was given since its previous source: a source dropped while the volume stayed well
         // above the engine's audibility floor was taken by the engine, not culled for silence.
         auto Db = [](float L) { return L > 1e-10f ? 20.f * FMath::LogX(10.f, L) : -200.f; };
-        UE_LOG(LogSCAudio, Display, TEXT("AUDIO_VOICE_RESOURCED trigger=%s media=%u emitter=\"%s\" sources=%d silence_ms=%.1f gain_db=%.1f volume_db=%.1f min_volume_db=%.1f wave=%s t=%.2f"),
+        UE_LOGF(LogSCAudio, Display, "AUDIO_VOICE_RESOURCED trigger=%ls media=%u emitter=\"%ls\" sources=%d silence_ms=%.1f gain_db=%.1f volume_db=%.1f min_volume_db=%.1f wave=%ls t=%.2f",
                *I.Trigger, Media, *I.Place.Label, Sources, H.MaxResourceGapUs.load(std::memory_order_relaxed) / 1000.0, V.LastGain, Db(V.LastLinear),
                Db(V.MinLinear), *W->GetName(), Clock);
         V.MinLinear = 1e9f;
@@ -2060,7 +2060,7 @@ void USCAudioSubsystem::RetireVoice(const FInstance& I, FVoice& V, double Now)
             Totals.CutAudible += bAudible;
             Totals.CutSeconds += Left;
             const TSharedPtr<FSCAudioScene> S = I.Scene.Pin();
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_VOICE_CUT trigger=%s media=%u emitter=\"%s\" left_ms=%.1f gain_db=%.1f audible=%d t=%.2f"), *I.Trigger,
+            UE_LOGF(LogSCAudio, Display, "AUDIO_VOICE_CUT trigger=%ls media=%u emitter=\"%ls\" left_ms=%.1f gain_db=%.1f audible=%d t=%.2f", *I.Trigger,
                    S && S->Manifest.Nodes.IsValidIndex(V.Leaf) ? S->Manifest.Nodes[V.Leaf].Media : 0u, *I.Place.Label, Left * 1000.0, V.LastGain, bAudible, Now);
         }
     }
@@ -2090,8 +2090,8 @@ void USCAudioSubsystem::LogHealth(bool bReset)
     const FAudioDeviceHandle Device = GetWorld() ? GetWorld()->GetAudioDevice() : FAudioDeviceHandle();
     const int32 MaxChannels = Device ? Device->GetMaxChannels() : 0;
     // voices_rendering: the realtime-equivalent voices the mixer pulled (frames at 48 kHz over the window).
-    UE_LOG(LogSCAudio, Display,
-           TEXT("AUDIO_HEALTH window_s=%.1f legacy=%d voices_ended=%lld voices_live=%d pulls=%lld audio_frames=%lld gaps=%d max_gap_ms=%.1f resourced=%d restarted=%d cut=%d cut_audible=%d cut_s=%.2f unrendered=%d start_latency_ms_avg=%.1f start_latency_ms_max=%.1f decode_ms_per_s=%.2f decode_max_us=%d max_channels=%d voices_rendering=%.1f"),
+    UE_LOGF(LogSCAudio, Display,
+           "AUDIO_HEALTH window_s=%.1f legacy=%d voices_ended=%lld voices_live=%d pulls=%lld audio_frames=%lld gaps=%d max_gap_ms=%.1f resourced=%d restarted=%d cut=%d cut_audible=%d cut_s=%.2f unrendered=%d start_latency_ms_avg=%.1f start_latency_ms_max=%.1f decode_ms_per_s=%.2f decode_max_us=%d max_channels=%d voices_rendering=%.1f",
            Window, GLegacy, T.Voices, Live, T.Calls, T.Frames, T.Gaps, T.MaxGapUs / 1000.0, T.Resourced, T.Restarted, T.Cut, T.CutAudible, T.CutSeconds, T.Unrendered,
            T.StartLatencies ? T.SumStartLatency / T.StartLatencies * 1000.0 : 0.0, T.MaxStartLatency * 1000.0, T.DecodeNs / 1e6 / Window, T.MaxDecodeUs, MaxChannels,
            T.Frames / 48000.0 / Window);
@@ -2143,9 +2143,9 @@ void USCAudioSubsystem::LogHealth(bool bReset)
                 L += FString::Printf(TEXT("%s%.1fms@%.1fdB"), L.IsEmpty() ? TEXT("") : TEXT(","), P.Ms, P.Db);
             }
             WorstMs = FMath::Max(WorstMs, Hi - Lo);
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_HEALTH_MEDIA media=%u audible_voices=%d spread_ms=%.2f positions=%s"), Media, Ps.Num(), Hi - Lo, *L);
+            UE_LOGF(LogSCAudio, Display, "AUDIO_HEALTH_MEDIA media=%u audible_voices=%d spread_ms=%.2f positions=%ls", Media, Ps.Num(), Hi - Lo, *L);
         }
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_HEALTH_MEDIAS audible_media=%d with_several_voices=%d worst_spread_ms=%.2f"), PerMedia.Num(), MediaMulti, WorstMs);
+    UE_LOGF(LogSCAudio, Display, "AUDIO_HEALTH_MEDIAS audible_media=%d with_several_voices=%d worst_spread_ms=%.2f", PerMedia.Num(), MediaMulti, WorstMs);
     int32 Multi = 0;
     for (auto& [Trigger, Levels] : PerTrigger)
         if (Levels.Num() > 1)
@@ -2154,9 +2154,9 @@ void USCAudioSubsystem::LogHealth(bool bReset)
             Levels.Sort([](float A, float B) { return A > B; });
             FString L;
             for (float Db : Levels) L += FString::Printf(TEXT("%s%.1f"), L.IsEmpty() ? TEXT("") : TEXT(","), Db);
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_HEALTH_TRIGGER trigger=%s audible_instances=%d volume_db=%s"), *Trigger, Levels.Num(), *L);
+            UE_LOGF(LogSCAudio, Display, "AUDIO_HEALTH_TRIGGER trigger=%ls audible_instances=%d volume_db=%ls", *Trigger, Levels.Num(), *L);
         }
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_HEALTH_TRIGGERS audible_triggers=%d with_several_instances=%d"), PerTrigger.Num(), Multi);
+    UE_LOGF(LogSCAudio, Display, "AUDIO_HEALTH_TRIGGERS audible_triggers=%d with_several_instances=%d", PerTrigger.Num(), Multi);
     if (bReset)
     {
         Totals = FHealthTotals();
@@ -2186,7 +2186,7 @@ void USCAudioSubsystem::ScheduleHitches(float Ms, int32 Count, float EveryS)
     HitchesLeft = FMath::Max(0, Count);
     HitchEveryS = FMath::Max(0.f, EveryS);
     NextHitch = WallNow();
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_HITCH scheduled ms=%.0f count=%d every_s=%.2f"), HitchMs, HitchesLeft, HitchEveryS);
+    UE_LOGF(LogSCAudio, Display, "AUDIO_HITCH scheduled ms=%.0f count=%d every_s=%.2f", HitchMs, HitchesLeft, HitchEveryS);
 }
 
 void USCAudioSubsystem::Tick(float DeltaTime)
@@ -2229,7 +2229,7 @@ void USCAudioSubsystem::Tick(float DeltaTime)
                 const FSCAudioRoom* R = S->Manifest.Rooms.Find(ListenerRoom);
                 const FSCAudioEnvironment* E = S->Manifest.Environments.Find(ListenerEnvironment);
                 const FSCAudioBus* B = E ? S->Manifest.Buses.Find(E->AuxBus) : nullptr;
-                UE_LOG(LogSCAudio, Display, TEXT("AUDIO_ROOM room=%s name=%s volume_m3=%.0f size_m=%.2f env=%s ir_t20=%.3f ir_t30=%.3f ir_peak_db=%.1f wet_db=%.1f dry_db=%.1f aux_bus_mix_db=%.1f rule=\"%s\""),
+                UE_LOGF(LogSCAudio, Display, "AUDIO_ROOM room=%ls name=%ls volume_m3=%.0f size_m=%.2f env=%ls ir_t20=%.3f ir_t30=%.3f ir_peak_db=%.1f wet_db=%.1f dry_db=%.1f aux_bus_mix_db=%.1f rule=\"%ls\"",
                        *ListenerRoom, R ? *R->Name : TEXT("-"), R ? R->VolumeM3 : 0.f, R ? R->SizeM : 0.f, ListenerEnvironment.IsEmpty() ? TEXT("-") : *ListenerEnvironment,
                        E ? E->T20 : 0.f, E ? E->T30 : 0.f, E ? E->IrPeakDb : 0.f, B ? B->WetDb : 0.f, B ? B->DryDb : 0.f, B ? B->MixDb() : 0.f, R ? *R->Rule : TEXT(""));
             }
@@ -2380,7 +2380,7 @@ int32 USCAudioSubsystem::PlayDoorEvent(ASCVehicle* Vehicle, int32 Door, const FS
             if (const FString Unresolved = C->Name + TEXT(" ") + Sound->Helper; !UnresolvedDoorHelpers.Contains(Unresolved))
             {
                 UnresolvedDoorHelpers.Add(Unresolved);
-                UE_LOG(LogSCAudio, Display, TEXT("AUDIO_DOOR class=%s helper=%s not a frame of its entity: played at the entity's pivot"), *C->Name, *Sound->Helper);
+                UE_LOGF(LogSCAudio, Display, "AUDIO_DOOR class=%ls helper=%ls not a frame of its entity: played at the entity's pivot", *C->Name, *Sound->Helper);
             }
         // The offset in the frame it plays in: a helper frame or a bone carries the imported axis conversion, the entity's
         // pivot does not.
@@ -2422,7 +2422,7 @@ int32 USCAudioSubsystem::PlayDoorEvent(ASCVehicle* Vehicle, int32 Door, const FS
             for (const FSCAudioEffect* Fx : C->EffectsForDoorEvent(*Ev, TEXT("trigger"))) // the tag's own effects, by its path
                 Played += Post(*S, Fx->Trigger, EffectPlace(*Fx)) != INDEX_NONE;
     }
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_DOOR class=%s door=%d event=%s group=%s tag=%s posts=%d held_loops=%d%s"), *C->Name, Door, *Event, *Ev->Group, *Ev->Tag,
+    UE_LOGF(LogSCAudio, Display, "AUDIO_DOOR class=%ls door=%d event=%ls group=%ls tag=%ls posts=%d held_loops=%d%ls", *C->Name, Door, *Event, *Ev->Group, *Ev->Tag,
            Played, Hold.Loops.Num(), Hold.TagKeys.IsEmpty() ? TEXT("") : TEXT(" state"));
     if (Hold.Loops.IsEmpty() && Hold.TagKeys.IsEmpty()) DoorHolds.RemoveAt(HoldIndex); // nothing held
     return Played;
@@ -2547,7 +2547,7 @@ int32 USCAudioSubsystem::PlayItemAction(ASCVehicle* Kit, const FString& ItemEnti
         P.Emitter = FString::Printf(TEXT("item:%s:%s"), *ItemEntity, *GetNameSafe(Attach));
         return Post(*S, *Trigger, P);
     }
-    if (bLog && !bOptional) UE_LOG(LogSCAudio, Display, TEXT("AUDIO_SKIP item=%s field=%s reason=\"the item class has no such audio field\""), *ItemEntity, *Field);
+    if (bLog && !bOptional) UE_LOGF(LogSCAudio, Display, "AUDIO_SKIP item=%ls field=%ls reason=\"the item class has no such audio field\"", *ItemEntity, *Field);
     return INDEX_NONE;
 }
 
@@ -2587,7 +2587,7 @@ void USCAudioSubsystem::LogRooms() const
         {
             const FSCAudioEnvironment* E = S->Manifest.Environments.Find(R.Environment);
             const FSCAudioBus* B = E ? S->Manifest.Buses.Find(E->AuxBus) : nullptr;
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_ROOMS %s room=%s name=%s volume_m3=%.0f size_m=%.2f interiority=%.2f env=%s ir_t20=%.3f ir_t30=%.3f wet_db=%.1f dry_db=%.1f aux_bus_mix_db=%.1f"),
+            UE_LOGF(LogSCAudio, Display, "AUDIO_ROOMS %ls room=%ls name=%ls volume_m3=%.0f size_m=%.2f interiority=%.2f env=%ls ir_t20=%.3f ir_t30=%.3f wet_db=%.1f dry_db=%.1f aux_bus_mix_db=%.1f",
                    *S->Name, *Guid, *R.Name, R.VolumeM3, R.SizeM, R.Interiority, R.Environment.IsEmpty() ? TEXT("-") : *R.Environment, E ? E->T20 : 0.f,
                    E ? E->T30 : 0.f, B ? B->WetDb : 0.f, B ? B->DryDb : 0.f, B ? B->MixDb() : 0.f);
         }
@@ -2614,7 +2614,7 @@ USCAudioSubsystem* ConsoleTarget(UWorld* World)
 }
 FAutoConsoleCommandWithWorldAndArgs GAudioList(TEXT("sc.Audio.List"), TEXT("List playing audio voices (trigger, emitter, distance, gain, reverb send, environment, bus)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
-        if (USCAudioSubsystem* A = ConsoleTarget(World)) UE_LOG(LogSCAudio, Display, TEXT("AUDIO_LIST %s"), *A->Describe());
+        if (USCAudioSubsystem* A = ConsoleTarget(World)) UE_LOGF(LogSCAudio, Display, "AUDIO_LIST %ls", *A->Describe());
     }));
 FAutoConsoleCommandWithWorldAndArgs GAudioMute(TEXT("sc.Audio.Mute"), TEXT("sc.Audio.Mute 0|1: silence every SC voice (the logic keeps running)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
@@ -2629,7 +2629,7 @@ FAutoConsoleCommandWithWorldAndArgs GAudioSends(TEXT("sc.Audio.Sends"), TEXT("sc
         if (USCAudioSubsystem* A = ConsoleTarget(World))
         {
             A->bSends = Args.IsEmpty() ? !A->bSends : Args[0] != TEXT("0");
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_SENDS on=%d"), A->bSends);
+            UE_LOGF(LogSCAudio, Display, "AUDIO_SENDS on=%d", A->bSends);
         }
     }));
 FAutoConsoleCommandWithWorldAndArgs GAudioMeter(TEXT("sc.Audio.Meter"),
@@ -2645,7 +2645,7 @@ FAutoConsoleCommandWithWorldAndArgs GAudioUnfocused(TEXT("sc.Audio.Unfocused"),
     TEXT("sc.Audio.Unfocused <0..1>: the volume while the window has no focus (UE mutes then by default; off-screen runs need 1)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld*) {
         FApp::SetUnfocusedVolumeMultiplier(Args.IsEmpty() ? 1.f : FCString::Atof(*Args[0]));
-        UE_LOG(LogSCAudio, Display, TEXT("AUDIO_UNFOCUSED volume=%.2f"), FApp::GetUnfocusedVolumeMultiplier());
+        UE_LOGF(LogSCAudio, Display, "AUDIO_UNFOCUSED volume=%.2f", FApp::GetUnfocusedVolumeMultiplier());
     }));
 FAutoConsoleCommandWithWorldAndArgs GAudioLog(TEXT("sc.Audio.Log"), TEXT("sc.Audio.Log 0|1: AUDIO_PLAY lines on or off."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
@@ -2679,7 +2679,7 @@ FAutoConsoleCommandWithWorldAndArgs GAudioPlay(TEXT("sc.Audio.Play"), TEXT("sc.A
                 A->Post(*S, Args[0], P);
                 return;
             }
-        UE_LOG(LogSCAudio, Warning, TEXT("sc.Audio.Play: no scene has trigger %s"), *Args[0]);
+        UE_LOGF(LogSCAudio, Warning, "sc.Audio.Play: no scene has trigger %ls", *Args[0]);
     }));
 FAutoConsoleCommandWithWorldAndArgs GAudioStop(TEXT("sc.Audio.Stop"), TEXT("sc.Audio.Stop: stop every playing instance (spots and areas restart when in reach)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
@@ -2716,7 +2716,7 @@ FAutoConsoleCommandWithWorldAndArgs GAudioMixTrace(TEXT("sc.Audio.MixTrace"),
     }));
 FAutoConsoleCommandWithWorldAndArgs GAudioRtpc(TEXT("sc.Audio.Rtpc"), TEXT("sc.Audio.Rtpc: log the meter-written game parameters and their values (AUDIO_RTPC)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
-        if (USCAudioSubsystem* A = ConsoleTarget(World)) UE_LOG(LogSCAudio, Display, TEXT("AUDIO_RTPC%s"), *A->DescribeRtpc());
+        if (USCAudioSubsystem* A = ConsoleTarget(World)) UE_LOGF(LogSCAudio, Display, "AUDIO_RTPC%ls", *A->DescribeRtpc());
     }));
 FAutoConsoleCommandWithWorldAndArgs GAudioLimiter(TEXT("sc.Audio.Limiter"), TEXT("sc.Audio.Limiter 0|1: the bus limiters off (bypassed) or on (A/B measurements)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
@@ -2729,7 +2729,7 @@ FAutoConsoleCommandWithWorldAndArgs GAudioMuteScene(TEXT("sc.Audio.MuteScene"),
         if (!A || Args.IsEmpty()) return;
         if (Args.Num() > 1 && Args[1] == TEXT("0")) A->MutedScenes.Remove(Args[0]);
         else A->MutedScenes.AddUnique(Args[0]);
-        UE_LOG(LogSCAudio, Display, TEXT("AUDIO_MUTE_SCENE muted=%s"), *FString::Join(A->MutedScenes, TEXT(",")));
+        UE_LOGF(LogSCAudio, Display, "AUDIO_MUTE_SCENE muted=%ls", *FString::Join(A->MutedScenes, TEXT(",")));
     }));
 FAutoConsoleCommandWithWorldAndArgs GAudioRooms(TEXT("sc.Audio.Rooms"), TEXT("Log every room's audio environment and its reverb parameters."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
@@ -2749,7 +2749,7 @@ FAutoConsoleCommandWithWorldAndArgs GAudioRecord(TEXT("sc.Audio.Record"),
         {
             const FString File = Args[1];
             UAudioMixerBlueprintLibrary::StopRecordingOutputToAnyPath(World, EAudioRecordingExportType::WavFile, FPaths::GetBaseFilename(File), FPaths::GetPath(File));
-            UE_LOG(LogSCAudio, Display, TEXT("AUDIO_RECORD written=%s"), *File);
+            UE_LOGF(LogSCAudio, Display, "AUDIO_RECORD written=%ls", *File);
         }
     }));
 } // namespace

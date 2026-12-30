@@ -286,7 +286,7 @@ void FSCSeatFeet::Apply(USCRigComponent& Body, const FSCPoseRig& Definition, con
         if (bPlant && bAttempt && !Foot.bSolved && !Foot.bReported)
         {
             Foot.bReported = true;
-            UE_LOG(LogSCSeatFeet, Warning, TEXT("SEAT_FOOT_UNREACHABLE route=%s limb=%s target=%s"),
+            UE_LOGF(LogSCSeatFeet, Warning, "SEAT_FOOT_UNREACHABLE route=%ls limb=%ls target=%ls",
                 *Route, *Foot.Target.Authored.Limb.ToString(), *Foot.Target.Authored.Bone.ToString());
         }
         const FVector Contact = FSCPoseLayers::ComponentSpace(Parents, Body.LocalPose, Foot.Leg.Contact).GetLocation();

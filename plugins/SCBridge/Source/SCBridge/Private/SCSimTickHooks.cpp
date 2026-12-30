@@ -95,7 +95,7 @@ void USCSimTickSubsystem::OnWorldBeginPlay(UWorld& InWorld)
     for (TActorIterator<AActor> It(&InWorld); It; ++It) Bind(*It);
     SpawnHandle = InWorld.AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateUObject(this, &USCSimTickSubsystem::Bind));
     LevelHandle = FWorldDelegates::LevelAddedToWorld.AddUObject(this, &USCSimTickSubsystem::LevelAdded);
-    UE_LOG(LogSCSimTick, Log, TEXT("SCSIM_TICK world=%s hooks=%d movers=%d"), *InWorld.GetName(), Hooks().Num(), BoundCount());
+    UE_LOGF(LogSCSimTick, Log, "SCSIM_TICK world=%ls hooks=%d movers=%d", *InWorld.GetName(), Hooks().Num(), BoundCount());
 }
 
 void USCSimTickSubsystem::Deinitialize()

@@ -53,7 +53,7 @@ bool USCCargoSubsystem::TakesScenarioEnvironment(const TCHAR* CommandLine, bool 
 void USCCargoSubsystem::DropScenario()
 {
     if (!State) return;
-    if (State->Scenario.IsSet()) UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO dropped \"%s\""), *State->Scenario.Name);
+    if (State->Scenario.IsSet()) UE_LOGF(LogSCCargo, Display, "CARGO_SCENARIO dropped \"%ls\"", *State->Scenario.Name);
     FSCCargoScenario Dropped;
     Dropped.Drone = State->Scenario.Drone; // drones already docked keep their flight limits
     State->Scenario = MoveTemp(Dropped);   // no Path: IsSet() is false, TryScenario applies nothing more
@@ -82,7 +82,7 @@ void USCCargoSubsystem::DropScenario()
 
 void USCCargoSubsystem::FailScenario(const FString& Problem)
 {
-    UE_LOG(LogSCCargo, Error, TEXT("CARGO_SCENARIO failed: %s"), *Problem);
+    UE_LOGF(LogSCCargo, Error, "CARGO_SCENARIO failed: %ls", *Problem);
     // A game scenario fails with it; the setup applies nothing more either way.
     if (UUCSettings::Get()->bScenarioOwnsScene && UUCSettings::Get()->ScenarioCargoProblem.IsEmpty()) UUCSettings::Get()->ScenarioCargoProblem = Problem;
     FString Ignored;
@@ -183,7 +183,7 @@ void USCCargoSubsystem::TryScenario()
             if (Settings->ScenarioCargoJson.IsEmpty() || Handoff == UUCScenarioSubsystem::ECargoHandoff::Refused) return;
             if (!FSCCargoScenario::Parse(Settings->ScenarioCargoJson, State->Scenario, Error))
             {
-                UE_LOG(LogSCCargo, Error, TEXT("CARGO_SCENARIO failed: the scenario's cargo setup %s: %s"), *Settings->ScenarioCargoName, *Error);
+                UE_LOGF(LogSCCargo, Error, "CARGO_SCENARIO failed: the scenario's cargo setup %ls: %ls", *Settings->ScenarioCargoName, *Error);
                 State->Scenario = FSCCargoScenario();
                 return;
             }
@@ -198,7 +198,7 @@ void USCCargoSubsystem::TryScenario()
             if (File.IsEmpty()) return;
             if (!FSCCargoScenario::Load(File, State->Scenario, Error))
             {
-                UE_LOG(LogSCCargo, Error, TEXT("CARGO_SCENARIO failed: %s"), *Error);
+                UE_LOGF(LogSCCargo, Error, "CARGO_SCENARIO failed: %ls", *Error);
                 return;
             }
         }
@@ -231,7 +231,7 @@ void USCCargoSubsystem::TryScenario()
             Viewer->SetEnvironment(State->Scenario.Environment);
         }
         const FSCCargoDroneDefinition& D = State->Scenario.Drone;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO loaded=\"%s\" ship=%s environment=%s stock=%d docks=%d tractor=%s/%s"),
+        UE_LOGF(LogSCCargo, Display, "CARGO_SCENARIO loaded=\"%ls\" ship=%ls environment=%ls stock=%d docks=%d tractor=%ls/%ls",
                *State->Scenario.Name, *State->Scenario.Ship, *State->Scenario.Environment, State->Scenario.Stock.Num(), State->Scenario.Docks.Num(),
                *D.TractorRecordName(), *D.TractorAction);
     }
@@ -254,7 +254,7 @@ void USCCargoSubsystem::TryScenario()
         }
         else if (Viewer->CanLoad(Ship))
         {
-            if (Viewer->LoadEntity(Ship, Viewer->GetOptions())) UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO loading ship=%s (the failed setup's)"), *Ship);
+            if (Viewer->LoadEntity(Ship, Viewer->GetOptions())) UE_LOGF(LogSCCargo, Display, "CARGO_SCENARIO loading ship=%ls (the failed setup's)", *Ship);
             State->ShipOfFailedSetup.Reset();
         }
         else if (!Viewer->CanReadArchive() && USCViewerSubsystem::CookedShipLevel(Ship).IsEmpty())
@@ -268,7 +268,7 @@ void USCCargoSubsystem::TryScenario()
     // The tractor values from the game data (the record the scenario names): there is no other source for them.
     using ELookup = FSCCargoState::ELookup;
     auto LogTractor = [](const TCHAR* From, const FSCCargoDroneDefinition& D) {
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_TRACTOR source=%s record=%s action=%s max_force=%.0f min_distance_m=%.2f max_distance_m=%.1f full_strength_m=%.1f max_volume=%.1f volume_force_coefficient=%.2f max_angle=%.0f"),
+        UE_LOGF(LogSCCargo, Display, "CARGO_TRACTOR source=%ls record=%ls action=%ls max_force=%.0f min_distance_m=%.2f max_distance_m=%.1f full_strength_m=%.1f max_volume=%.1f volume_force_coefficient=%.2f max_angle=%.0f",
                From, *D.TractorRecordName(), *D.TractorAction, D.MaxForceN, D.MinDistanceM, D.MaxDistanceM, D.FullStrengthDistanceM, D.MaxVolume,
                D.VolumeForceCoefficient, D.MaxAngleDeg);
     };
@@ -276,7 +276,7 @@ void USCCargoSubsystem::TryScenario()
     auto NoLift = [](FSCCargoState& To, const FString& Why) {
         To.TractorLookup = ELookup::Failed;
         To.TractorProblem = TEXT("The drones cannot lift: ") + Why;
-        UE_LOG(LogSCCargo, Error, TEXT("CARGO_TRACTOR failed: %s"), *Why);
+        UE_LOGF(LogSCCargo, Error, "CARGO_TRACTOR failed: %ls", *Why);
     };
     if (State->TractorLookup == ELookup::None && State->bPreparedSetup)
     {
@@ -347,7 +347,7 @@ void USCCargoSubsystem::TryScenario()
         State->Fx = MakeShared<FSCCargoFx>();
         if (bNoFx)
         {
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_FX off (-SCNoCargoFx): the beam mesh"));
+            UE_LOGF(LogSCCargo, Display, "CARGO_FX off (-SCNoCargoFx): the beam mesh");
         }
         else if (bPreparedFx)
         {
@@ -377,7 +377,7 @@ void USCCargoSubsystem::TryScenario()
             return;
         }
         State->ScenarioLoadSerial = Viewer->GetLoadSerial();
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO loading ship=%s environment=%s"), *S.Ship, *S.Environment);
+        UE_LOGF(LogSCCargo, Display, "CARGO_SCENARIO loading ship=%ls environment=%ls", *S.Ship, *S.Environment);
     }
     // The load it asked for ended without a ship (failed or cancelled: a prepared level holding no vehicle, an export error):
     // the setup fails instead of waiting for it. Another load since (a later one of the same ship included) is not its.
@@ -401,7 +401,7 @@ void USCCargoSubsystem::TryScenario()
         {
             FString Error;
             const TArray<int32> Ids = AddLooseBoxes(L.Entity, L.Count, L.At.GetPtrOrNull(), &Rng, L.Commodity, L.CommodityLabel, L.Owner, Error);
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO loose=%s count=%d placed=%d%s"), *L.Entity, L.Count, Ids.Num(), Error.IsEmpty() ? TEXT("") : *(TEXT(" reason=\"") + Error + TEXT("\"")));
+            UE_LOGF(LogSCCargo, Display, "CARGO_SCENARIO loose=%ls count=%d placed=%d%ls", *L.Entity, L.Count, Ids.Num(), Error.IsEmpty() ? TEXT("") : *(TEXT(" reason=\"") + Error + TEXT("\"")));
         }
     }
     // A prepared scenario's box that did not come (its level missing or unreadable since the start) fails the scenario at once
@@ -469,7 +469,7 @@ void USCCargoSubsystem::TryScenario()
             const int32 Id = Pose ? Viewer->SpawnVehicleInstance(S.Ship, *Pose, /*bRest=*/!S.bSpace) : Viewer->SpawnVehicleInstance(S.Ship);
             State->ScenarioVehicleIds.Add(Id);
             if (ShipLink) ShipLink->SetOwner(Id, S.VehicleOwners[I]);
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO vehicle=%d instance=%d owner=%s"), I, Id, *S.VehicleOwners[I].ToString());
+            UE_LOGF(LogSCCargo, Display, "CARGO_SCENARIO vehicle=%d instance=%d owner=%ls", I, Id, *S.VehicleOwners[I].ToString());
         }
         // Obstacles (asteroids in space): entities placed as they are; drones and loads keep clear of them like any geometry.
         for (const FSCCargoScenario::FObstacle& O : S.Obstacles)
@@ -479,7 +479,7 @@ void USCCargoSubsystem::TryScenario()
             const int32 Id = Viewer->SpawnVehicleInstance(O.Entity, O.Pose, /*bRest=*/false, Recorded ? *Recorded : FString());
             State->ObstacleIds.Add(Id);
             if (ShipLink) ShipLink->SetUnowned(Id); // an asteroid is nobody's ship (Ship Link, the Garage)
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO obstacle=%s instance=%d at=%s"), *O.Entity, Id, *(O.Pose.GetLocation() / 100).ToCompactString());
+            UE_LOGF(LogSCCargo, Display, "CARGO_SCENARIO obstacle=%ls instance=%d at=%ls", *O.Entity, Id, *(O.Pose.GetLocation() / 100).ToCompactString());
         }
         // Grids found before the owners were known take them now.
         for (const auto& Pair : State->Grids)
@@ -519,7 +519,7 @@ void USCCargoSubsystem::TryScenario()
         if (GetWorld()->GetTimeSeconds() - State->LastScenarioWait > 30)
         {
             State->LastScenarioWait = GetWorld()->GetTimeSeconds();
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO waiting: loaded ship %s is not the scenario's %s"), *Viewer->GetLoadedEntity(), *S.Ship);
+            UE_LOGF(LogSCCargo, Display, "CARGO_SCENARIO waiting: loaded ship %ls is not the scenario's %ls", *Viewer->GetLoadedEntity(), *S.Ship);
         }
         return;
     }
@@ -583,7 +583,7 @@ void USCCargoSubsystem::ApplyScenario()
                     State->Boxes[Id].Owner = !E->Owner.IsNone() ? E->Owner : !Grid->Owner.IsNone() ? Grid->Owner : State->Player;
                 }
         }
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_SCENARIO applied kind=%s boxes=%d docks=%d drones=%d"),
+        UE_LOGF(LogSCCargo, Display, "CARGO_SCENARIO applied kind=%ls boxes=%d docks=%d drones=%d",
                Kind == ESCCargoGridKind::Vehicle ? TEXT("vehicle") : TEXT("environment"), Boxes, Docks, State->Drones.Num());
     }
     State->bScenarioPlaced |= State->AppliedKinds == 3;
@@ -595,7 +595,7 @@ int32 USCCargoSubsystem::SpawnBox(USCCargoGridComponent* Grid, const FString& En
     const FSCCargoBoxLibrary::FEntry* Package = State->Library.Find(Entity);
     if (!Grid || !Package || Package->State != FSCCargoBoxLibrary::EState::Ready)
     {
-        UE_LOG(LogSCCargo, Warning, TEXT("CARGO_SCENARIO box %s not placed: %s"), *Entity,
+        UE_LOGF(LogSCCargo, Warning, "CARGO_SCENARIO box %ls not placed: %ls", *Entity,
                !Grid ? TEXT("no grid") : Package ? *Package->Error : TEXT("package not requested"));
         return INDEX_NONE;
     }
@@ -629,7 +629,7 @@ int32 USCCargoSubsystem::SpawnBox(USCCargoGridComponent* Grid, const FString& En
     else bFits = FSCCargoPlanner::FindSlot(Grid->Model(), Item, Slot);
     if (!bFits)
     {
-        UE_LOG(LogSCCargo, Warning, TEXT("CARGO_SCENARIO box %s does not fit grid %d (%s)%s"), *Entity, Grid->GridId, *Grid->GroupLabel.ToString(),
+        UE_LOGF(LogSCCargo, Warning, "CARGO_SCENARIO box %ls does not fit grid %d (%ls)%ls", *Entity, Grid->GridId, *Grid->GroupLabel.ToString(),
                Origin ? *FString::Printf(TEXT(" at %s"), *Origin->ToString()) : TEXT(""));
         return INDEX_NONE;
     }
@@ -643,7 +643,7 @@ int32 USCCargoSubsystem::SpawnBox(USCCargoGridComponent* Grid, const FString& En
     B.Slot = Slot;
     Grid->Placed.Add(Slot);
     State->Boxes.Add(B.Id, B);
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_BOX id=%d entity=%s scu=%d grid=%d origin=%s cells=%s rotated=%d world=%s"), B.Id, *Entity,
+    UE_LOGF(LogSCCargo, Display, "CARGO_BOX id=%d entity=%ls scu=%d grid=%d origin=%ls cells=%ls rotated=%d world=%ls", B.Id, *Entity,
            Item.SCU, Grid->GridId, *Slot.Origin.ToString(), *Slot.Cells.ToString(), Slot.bRotated, *World.GetLocation().ToString());
     ++Revision;
     return B.Id;
@@ -656,7 +656,7 @@ void USCCargoSubsystem::SpawnDock(USCCargoGridComponent* Grid, int32 Drones)
     // hull, and the dock and its drones would be inside it. Once placed, the grid cannot retract (CanClose).
     if (Grid->Access != ESCCargoGridAccess::Open)
     {
-        UE_LOG(LogSCCargo, Warning, TEXT("CARGO_SCENARIO dock not placed on grid %d: the grid is not extended (access=%s)"), Grid->GridId,
+        UE_LOGF(LogSCCargo, Warning, "CARGO_SCENARIO dock not placed on grid %d: the grid is not extended (access=%ls)", Grid->GridId,
                *StaticEnum<ESCCargoGridAccess>()->GetNameStringByValue(int64(Grid->Access)));
         return;
     }
@@ -672,7 +672,7 @@ void USCCargoSubsystem::SpawnDock(USCCargoGridComponent* Grid, int32 Drones)
     FSCCargoPlacement Slot;
     if (!FSCCargoPlanner::FindSlot(Grid->Model(), Item, Slot))
     {
-        UE_LOG(LogSCCargo, Warning, TEXT("CARGO_SCENARIO dock does not fit grid %d"), Grid->GridId);
+        UE_LOGF(LogSCCargo, Warning, "CARGO_SCENARIO dock does not fit grid %d", Grid->GridId);
         return;
     }
     FTransform World = Grid->SlotToWorld(Slot, Item.SizeM);
@@ -712,7 +712,7 @@ void USCCargoSubsystem::SpawnDock(USCCargoGridComponent* Grid, int32 Drones)
             if (bClear) break;
         }
         if (!bClear) Dock->SetActorRotation(Base);
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_DOCK_EXITS grid=%d%s -> %s"), Grid->GridId, *Tried, bClear ? TEXT("turned") : TEXT("none clear: base turn"));
+        UE_LOGF(LogSCCargo, Display, "CARGO_DOCK_EXITS grid=%d%ls -> %ls", Grid->GridId, *Tried, bClear ? TEXT("turned") : TEXT("none clear: base turn"));
     }
     Dock->AttachToComponent(Grid, FAttachmentTransformRules::KeepWorldTransform);
     Slot.KeepClear = 1; // its bays open to the side and the drones rise out of it: no box against it
@@ -733,7 +733,7 @@ void USCCargoSubsystem::SpawnDock(USCCargoGridComponent* Grid, int32 Drones)
         Drone->AttachToActor(Dock, FAttachmentTransformRules::KeepWorldTransform);
         State->Drones.Add(Drone);
     }
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_DOCK item=%d grid=%d origin=%s cells=%s rotated=%d yaw=%.0f bays=%d drones=%d world=%s"), Item.Id, Grid->GridId,
+    UE_LOGF(LogSCCargo, Display, "CARGO_DOCK item=%d grid=%d origin=%ls cells=%ls rotated=%d yaw=%.0f bays=%d drones=%d world=%ls", Item.Id, Grid->GridId,
            *Slot.Origin.ToString(), *Slot.Cells.ToString(), Slot.bRotated, Dock->GetActorRotation().Yaw, Dock->NumBays(), Drones, *World.GetLocation().ToString());
     ++Revision;
 }
@@ -751,7 +751,7 @@ ASCCargoContainer* SCCargoSpawnBoxActor(UWorld* World, const FSCCargoBoxLibrary:
     const FVector EntityOrigin = O.LocalBoundsMax != O.LocalBoundsMin ? -FSCCargoLattice::FromSC((O.LocalBoundsMin + O.LocalBoundsMax) / 2) * 100.0
                                                                       : FVector(0, 0, -SizeM.Z * 50.0);
     if (O.LocalBoundsMax == O.LocalBoundsMin)
-        UE_LOG(LogSCCargo, Warning, TEXT("CARGO_BOX %s has no occupancy local bounds: its pivot is taken as the bottom centre"), *Entity);
+        UE_LOGF(LogSCCargo, Warning, "CARGO_BOX %ls has no occupancy local bounds: its pivot is taken as the bottom centre", *Entity);
     A->SetVisuals(Package.Template.Get(), EntityOrigin);
     return A;
 }
