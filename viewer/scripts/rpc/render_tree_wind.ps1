@@ -1,0 +1,181 @@
+# Run through the shared viewer lock. Kit contains the single cut-tree witness.
+param(
+    [Parameter(Mandatory)][string]$Kit,
+    [Parameter(Mandatory)][string]$Output,
+    [int]$Port = 9071,
+    [string]$Tag = (Get-Date -Format 'yyyyMMdd-HHmmss'),
+    [switch]$Probe
+)
+$ErrorActionPreference = 'Stop'
+Import-Module "$PSScriptRoot/SCRpc.psm1" -Force
+$root = (Resolve-Path "$PSScriptRoot/../../..").Path
+$kit = (Resolve-Path -LiteralPath $Kit).Path
+if ($Tag -notmatch '^[\w-]+$') { throw 'Use a tag with letters, digits, hyphens or underscores' }
+$work = (New-Item -ItemType Directory -Force "$root/out/codex/tree-film-$Tag").FullName
+$output = [IO.Path]::GetFullPath($Output)
+$logName = "tree-film-$Tag.log"
+$log = "$root/viewer/Saved/Logs/$logName"
+$ffmpeg = Find-SCFfmpeg
+if (!$ffmpeg) { throw 'ffmpeg is required' }
+$ffprobe = Join-Path (Split-Path -Parent $ffmpeg) 'ffprobe.exe'
+$fps = 60
+$font = (Join-Path $env:SystemRoot 'Fonts/segoeui.ttf').Replace('\','/').Replace(':','\:')
+
+function Check-Space {
+    if ([IO.DriveInfo]::new('C').AvailableFreeSpace -lt 65.5GB) { throw 'C: is approaching the 65 GB capture floor' }
+}
+function Console([string]$Command) {
+    $result = Invoke-SC /console @{ cmd = $Command } -TimeoutSec 120
+    if (!$result.ok) { throw $result.error }
+}
+function Encode([string[]]$Arguments) {
+    & $ffmpeg -hide_banner -loglevel error -y @Arguments
+    if ($LASTEXITCODE) { throw "ffmpeg exited $LASTEXITCODE" }
+}
+function Assert-Motion([string]$File, [int]$Count) {
+    $rows = & $ffmpeg -hide_banner -loglevel error -i $File -an -f framemd5 -
+    if ($LASTEXITCODE) { throw 'Could not hash decoded frames' }
+    $hashes = @($rows | Where-Object { $_ -match '^0,' } | ForEach-Object { ($_ -split ',')[-1].Trim() })
+    if ($hashes.Count -ne $Count) { throw "$File has $($hashes.Count) frames, expected $Count" }
+    for ($i = 1; $i -lt $hashes.Count; ++$i) {
+        if ($hashes[$i] -eq $hashes[$i-1]) { throw "$File has equal decoded neighbours at $i" }
+    }
+}
+
+$shots = @(
+    @{ name='breeze'; seconds=8; speed=6; distance=50; start=0 }
+    @{ name='wind'; seconds=10; speed=10; distance=50; start=0 }
+    @{ name='far'; seconds=6; speed=10; distance=150; start=10 }
+    @{ name='crown'; seconds=8; speed=10; start=16; close=$true }
+    @{ name='before-now'; seconds=8; speed=10; distance=50; start=24; sliding=$true }
+)
+Check-Space
+# The render target has its own native resolution. Use a smaller control viewport.
+$viewer = Start-SCViewer -Extra '/Game/Maps/Presets/Viewer_Daylight -SCNoArchive -SCDefaults -NoHDR' `
+    -Port $Port -Log $logName -ShotDir $work -ResX 1280 -ResY 720
+try {
+    Console ('sc.TreeProof.Load "{0}" "{1}"' -f $kit, $work)
+    $deadline = (Get-Date).AddMinutes(5)
+    do {
+        $status = Select-String -LiteralPath $log -Pattern 'TREEPROOF (ready|failed)' | Select-Object -Last 1
+        if ($status -or $viewer.HasExited -or (Get-Date) -ge $deadline) { break }
+        Start-Sleep -Milliseconds 500
+    } while ($true)
+    if (!$status -or $status.Line -notmatch 'TREEPROOF ready') { throw "Tree proof did not load. $status" }
+    Select-String -LiteralPath $log -SimpleMatch 'TREEBEAM ' | ForEach-Object { $_.Line }
+    $wind = (Select-String -LiteralPath $log -SimpleMatch 'TREEWIND speed=0.0' | Select-Object -Last 1).Line
+    if ($wind -notmatch 'x=([+-]?[0-9.]+) y=([+-]?[0-9.]+)') { throw 'No tree wind direction' }
+    $alongX = [double]$Matches[1]; $alongY = [double]$Matches[2]
+    $viewX = -$alongY; $viewY = $alongX
+    Console 'sc.TreeProof.Meadow'
+    Console 'r.HDR.EnableHDROutput 0'
+    Console 'r.DynamicRes.OperationMode 0'
+    Console 'r.ScreenPercentage 100'
+    Console 'r.VSync 0'
+    Console 't.MaxFPS 0'
+    Console 'r.MotionBlurQuality 0'
+    foreach ($shot in $shots) {
+        if ($Probe -and $shot.name -in @('breeze','before-now')) { continue }
+        Check-Space
+        $dir = Join-Path $work $shot.name
+        $frames = if ($Probe) { 12 } else { $shot.seconds * $fps }
+        $first = $shot.start * $fps
+        $clip = if ($shot.speed -eq 6) { 1 } else { 2 }
+        $fov = if ($shot.distance -eq 150) { 42 } else { 85 }
+        $camera = if ($shot.close) {
+            # The right tree stands seven metres along the wind from the midpoint.
+            @{ mode='fly'; at=@(($viewX * 15 + $alongX * 9), ($viewY * 15 + $alongY * 9), 4)
+               look_at=@(($alongX * 8), ($alongY * 8), 27) }
+        } else {
+            @{ mode='fly'; at=@(($viewX * $shot.distance), ($viewY * $shot.distance), 17); look_at=@(0,0,17) }
+        }
+        $compare = if ($shot.sliding) { 'sliding' } else { 'still' }
+        $steps = @(for ($i = 0; $i -lt $frames; ++$i) {
+            # Run immediately before the sample, including after a streaming hold.
+            @{ at = ([math]::Max(0.0, ($i - .25) / $fps)); console = "sc.TreeProof.Pose $clip $($first + $i)" }
+        })
+        $request = @{
+            path=$dir; frames=$frames; fps=$fps; width=3840; height=2160
+            outputs=@('png8'); quality='picture'; timeout_s=3600
+            setup=@(@{ console='t.MaxFPS 0' }, @{ camera=$camera }, @{ console="sc.TreeProof.Lens $fov" }, @{ console="sc.TreeProof.Compare $compare" },
+                    @{ console="sc.TreeProof.Speed $($shot.speed)" }, @{ console=$steps[0].console })
+            steps=$steps
+        }
+        if ($Probe) { $request.warmup_frames = 64 }
+        $job = Start-Job -ArgumentList "$PSScriptRoot/SCRpc.psm1", $Port, $viewer.Id, $request -ScriptBlock {
+            param($Module, $Port, $PidExpected, $Request)
+            Import-Module $Module
+            Set-SCRpcPort $Port
+            if ((Invoke-SC /health).pid -ne $PidExpected) { throw 'The render port is no longer ours' }
+            Invoke-SCRender $Request
+        }
+        try {
+            while ($job.State -in @('NotStarted','Running')) {
+                Check-Space
+                if ($viewer.HasExited) { throw 'Viewer exited during capture' }
+                Start-Sleep -Seconds 2
+            }
+            $result = Receive-Job $job
+        } finally {
+            Remove-Job -Job $job -Force
+        }
+        if (!$result.ok -or $result.frames -ne $frames) { throw "Render $($shot.name) failed. $($result.error)" }
+        Console 't.MaxFPS 15'
+        "$($shot.name) $frames native frames in $([math]::Round($result.render_s,1)) s"
+        $source = Join-Path $dir 'png8'
+        if ($Probe) {
+            Encode @('-i',"$source/000000.png",'-vf','scale=768:432','-frames:v','1',"$work/$($shot.name)-preview.png")
+            continue
+        }
+
+        $still = if ($shot.sliding) { 'Before' } elseif (!$shot.close) { 'Still' }
+        $moving = if ($shot.sliding) { 'Now' } elseif ($shot.close) { 'Bending in the wind, 10 m/s' }
+                  else { "Bending in the wind, $($shot.speed) m/s, $($shot.distance) m away" }
+        $filter = 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p'
+        $caption = "fontfile='$font':fontsize=40:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=3:y=h-112"
+        $labels = if ($still) { ",drawtext=${caption}:x=96:text='$still',drawtext=${caption}:x=w/2+96:text='$moving'" }
+                  else { ",drawtext=${caption}:x=96:text='$moving'" }
+        foreach ($variant in @('clean','captions')) {
+            $vf = if ($variant -eq 'clean') { $filter } else { $filter + $labels }
+            $segment = "$work/$($shot.name)-$variant.mp4"
+            Encode @('-framerate',"$fps",'-i',"$source/%06d.png",'-frames:v',"$frames",'-vf',$vf,'-an',
+                     '-c:v','libx264','-preset','veryfast','-profile:v','high','-level:v','5.2','-crf','15',
+                     '-maxrate','58M','-bufsize','58M','-x264-params','keyint=30:min-keyint=30:scenecut=0:bframes=2:b-adapt=0',
+                     '-field_order','progressive','-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv',
+                     '-movflags','+faststart',$segment)
+            Assert-Motion $segment $frames
+        }
+        $resolved = (Resolve-Path -LiteralPath $source).Path
+        if ($resolved -ne (Join-Path $work "$($shot.name)\png8")) { throw "Unexpected frame directory $resolved" }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+} finally {
+    "viewer $(Stop-SCViewer $viewer)"
+}
+if ($Probe) { return }
+
+$null = New-Item -ItemType Directory -Force $output
+foreach ($variant in @('clean','captions')) {
+    $list = "$work/$variant.txt"
+    $shots | ForEach-Object { "file '$($_.name)-$variant.mp4'" } | Set-Content -LiteralPath $list -Encoding ASCII
+    $file = if ($variant -eq 'clean') { "$output/tree-wind-4k60-clean.mp4" } else { "$output/tree-wind-4k60.mp4" }
+    Encode @('-f','concat','-safe','1','-i',$list,'-c','copy','-movflags','+faststart',$file)
+    $data = & $ffprobe -v error -show_streams -show_format -of json $file | ConvertFrom-Json
+    $v = $data.streams[0]
+    if ($LASTEXITCODE -or $data.streams.Count -ne 1 -or $v.codec_name -ne 'h264' -or $v.profile -ne 'High' -or
+        $v.width -ne 3840 -or $v.height -ne 2160 -or $v.avg_frame_rate -ne '60/1' -or $v.nb_frames -ne '2400' -or
+        $v.pix_fmt -ne 'yuv420p' -or $v.color_range -ne 'tv' -or $v.color_space -ne 'bt709' -or
+        $v.color_transfer -ne 'bt709' -or $v.color_primaries -ne 'bt709' -or $v.field_order -ne 'progressive' -or
+        $v.has_b_frames -ne 2 -or [double]$data.format.duration -ne 40) { throw "$file failed output validation" }
+    $keys = & $ffprobe -v error -skip_frame nokey -select_streams v:0 -show_frames `
+        -show_entries frame=best_effort_timestamp_time -of csv=p=0 $file
+    $times = @($keys | Where-Object { $_ -match '^\d+\.\d+' } | ForEach-Object { [double](($_ -split ',')[0]) })
+    if ($LASTEXITCODE -or $times.Count -ne 80) { throw "$file should have 80 key frames" }
+    for ($i = 0; $i -lt $times.Count; ++$i) {
+        if ($times[$i] -ne $i / 2.0) { throw "$file has a key frame at $($times[$i]) seconds" }
+    }
+    "$file $($data.format.duration) s $($v.nb_frames) frames $($data.format.bit_rate) bit/s"
+}
+$pick = (0,239,479,480,779,1079,1080,1259,1440,1679,1920,2399 | ForEach-Object { "eq(n\,$_)" }) -join '+'
+Encode @('-i',"$output/tree-wind-4k60.mp4",'-vf',"select=$pick,scale=512:288:flags=lanczos,tile=4x3",
+         '-frames:v','1',"$work/contact.png")

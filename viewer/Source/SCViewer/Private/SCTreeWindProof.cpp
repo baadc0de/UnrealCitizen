@@ -6,12 +6,15 @@
 #include "SCTreeSkeleton.h"
 #include "SCTreeWindFit.h"
 #include "SCVehicle.h"
+#include "SCViewerPawn.h"
+#include "SCViewerSubsystem.h"
 
 #include "Animation/Skeleton.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceTransformProviderBuilder.h"
 #include "AssetCompilingManager.h"
 #include "BoneWeights.h"
+#include "Camera/CameraComponent.h"
 #include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Containers/Ticker.h"
@@ -19,7 +22,10 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/Material.h"
@@ -47,6 +53,7 @@ struct FProof
     TWeakObjectPtr<UInstancedSkinnedMeshComponent> Moving;
     TWeakObjectPtr<UAnimSequenceTransformProviderDataInstance> WindClips;
     int32 Track = INDEX_NONE;
+    int32 SlidingTrack = INDEX_NONE;
     float PeakTime = 0.f;
     FVector Direction = FVector::ForwardVector;
     FString Folder;
@@ -289,6 +296,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
         return false;
     }
     Proof.Track = WindClips->AllocateTrack();
+    Proof.SlidingTrack = WindClips->AllocateTrack();
     Proof.PeakTime = float(Fit.PeakFrame) / SCTreeWindFit::FrameRate;
     Proof.WindClips = WindClips;
     Moving->SetTransformProvider(WindClips);
@@ -335,16 +343,77 @@ void Start(const TArray<FString>& Args, UWorld* World)
     }));
 }
 
-void Peak(const TArray<FString>&, UWorld*)
+void SetPose(int32 Track, int32 Clip, float Seconds)
 {
     if (auto* Clips = Proof.WindClips.Get())
     {
         FAnimSequenceTrackManualData Playback;
-        Playback.SequenceIndex = 2;
-        Playback.Position = Proof.PeakTime;
+        Playback.SequenceIndex = Clip;
+        Playback.Position = Seconds;
         Playback.LoopMode = EAnimSequenceTrackLoopMode::Clamp;
-        Clips->SetManualData(Proof.Track, 0, Playback);
+        Clips->SetManualData(Track, 0, Playback);
     }
+}
+
+void Peak(const TArray<FString>&, UWorld*)
+{
+    SetPose(Proof.Track, 2, Proof.PeakTime);
+}
+
+void Pose(const TArray<FString>& Args, UWorld*)
+{
+    int32 Clip, Frame;
+    if (Args.Num() != 2 || !LexTryParseString(Clip, *Args[0]) || !LexTryParseString(Frame, *Args[1])
+        || Frame < 0 || (Clip != 1 && Clip != 2)) return;
+    const float Seconds = float(Frame) / SCTreeWindFit::FrameRate;
+    SetPose(Proof.Track, Clip, Seconds);
+    if (Proof.Still.IsValid() && !Proof.Still->IsVisible()) SetPose(Proof.SlidingTrack, 3, Seconds);
+}
+
+void Compare(const TArray<FString>& Args, UWorld*)
+{
+    if (!Proof.Still.IsValid() || !Proof.Moving.IsValid() || Args.Num() != 1) return;
+    const bool bSliding = Args[0] == TEXT("sliding");
+    if (bSliding == !Proof.Still->IsVisible()) return;
+    Proof.Still->SetVisibility(!bSliding);
+    Proof.Moving->ClearInstances();
+    Proof.Moving->AddInstance(FTransform(Proof.Direction * 700.), Proof.Track);
+    if (bSliding) Proof.Moving->AddInstance(FTransform(Proof.Direction * -700.), Proof.SlidingTrack);
+}
+
+void Meadow(const TArray<FString>&, UWorld* World)
+{
+    if (!World || !Proof.Actor.IsValid()) return;
+    auto* Slab = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+    auto* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Ground.M_SC_Ground"));
+    auto* Grey = LoadObject<UTexture2D>(nullptr, TEXT("/SCBridge/Materials/Textures/T_SC_GreyLinear.T_SC_GreyLinear"));
+    if (!Slab || !Material || !Grey) return;
+    auto* Ground = NewObject<UStaticMeshComponent>(Proof.Actor.Get());
+    Ground->SetStaticMesh(Slab);
+    auto* Surface = Ground->CreateDynamicMaterialInstance(0, Material);
+    // The ground's albedo overlay saturates with its default white texture.
+    for (int32 Layer = 1; Layer <= 4; ++Layer)
+        Surface->SetTextureParameterValue(FName(*FString::Printf(TEXT("Color%d"), Layer)), Grey);
+    const FLinearColor MeadowColor(.033f, .125f, .01f);
+    Surface->SetVectorParameterValue(TEXT("GroundColor"), MeadowColor);
+    Surface->SetVectorParameterValue(TEXT("BedrockColor"), MeadowColor);
+    Ground->SetupAttachment(Proof.Actor->GetRootComponent());
+    Ground->SetRelativeLocation(FVector(0, 0, -50));
+    Ground->SetRelativeScale3D(FVector(60000., 60000., 1.));
+    Ground->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Ground->SetCastShadow(false);
+    Proof.Actor->AddInstanceComponent(Ground);
+    Ground->RegisterComponent();
+    for (TActorIterator<AStaticMeshActor> It(World); It; ++It)
+        if (It->GetComponentsBoundingBox().GetSize().Z < 1000.) It->SetActorHiddenInGame(true);
+}
+
+void Lens(const TArray<FString>& Args, UWorld* World)
+{
+    float Fov;
+    if (!World || Args.Num() != 1 || !LexTryParseString(Fov, *Args[0]) || Fov < 15.f || Fov > 120.f) return;
+    if (auto* Viewer = USCViewerSubsystem::Get(World))
+        if (auto* Pawn = Viewer->GetViewerPawn()) Pawn->Camera->SetFieldOfView(Fov);
 }
 
 void Speed(const TArray<FString>& Args, UWorld* World)
@@ -400,6 +469,10 @@ void Benchmark(const TArray<FString>& Args, UWorld* World)
 FAutoConsoleCommandWithWorldAndArgs LoadCommand(TEXT("sc.TreeProof.Load"), TEXT("Load the single-tree wind witness."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Start));
 FAutoConsoleCommandWithWorldAndArgs SpeedCommand(TEXT("sc.TreeProof.Speed"), TEXT("Play the material-derived motion at 0, 6 or 10 m/s."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Speed));
 FAutoConsoleCommandWithWorldAndArgs PeakCommand(TEXT("sc.TreeProof.Peak"), TEXT("Hold the strongest 10 m/s pose."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Peak));
+FAutoConsoleCommandWithWorldAndArgs PoseCommand(TEXT("sc.TreeProof.Pose"), TEXT("Set the wind clip and authored frame."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Pose));
+FAutoConsoleCommandWithWorldAndArgs CompareCommand(TEXT("sc.TreeProof.Compare"), TEXT("Show a still or sliding tree on the left."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Compare));
+FAutoConsoleCommandWithWorldAndArgs MeadowCommand(TEXT("sc.TreeProof.Meadow"), TEXT("Replace the small preview stage with a meadow."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Meadow));
+FAutoConsoleCommandWithWorldAndArgs LensCommand(TEXT("sc.TreeProof.Lens"), TEXT("Set the tree proof's field of view in degrees."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Lens));
 FAutoConsoleCommandWithWorldAndArgs FramesCommand(TEXT("sc.TreeProof.Frames"), TEXT("Capture eight frames at half-second intervals."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Frames));
 FAutoConsoleCommandWithWorldAndArgs BenchmarkCommand(TEXT("sc.TreeProof.Benchmark"), TEXT("Measure 400 copies in the requested wind mode."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Benchmark));
 }

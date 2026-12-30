@@ -1,6 +1,7 @@
 #include "SCRpcRender.h"
 #if SC_WITH_RPC
 #include "SCRenderPath.h"
+#include "SCLook.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -24,6 +25,7 @@
 #include "SceneManagement.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
+#include "RenderUtils.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 #include "Slate/SceneViewport.h"
 #include "SCViewerSubsystem.h"
@@ -345,6 +347,8 @@ bool FSCRpcRender::Start(UWorld* InWorld, const TSharedPtr<FJsonObject>& Body, F
     }
     if (Outputs.Contains(TEXT("exr"))) Linear.Reset(CreateCapture(InWorld, Width, Height, ExrSource));
     if (Outputs.Contains(TEXT("png8")) || Outputs.Contains(TEXT("png16"))) Sdr.Reset(CreateCapture(InWorld, Width, Height, PngSource));
+    if (String(Body, TEXT("quality")) == TEXT("picture"))
+        PictureQuality = MakeUnique<SCLook::FPictureQuality>(IsRayTracingEnabled());
     MainLook = FSceneViewExtensions::NewExtension<FSCRenderMainLook>(GEngine->GameViewport->Viewport);
     if (Sdr) MainLook->SdrTarget = Sdr->TextureTarget->GameThread_GetRenderTargetResource();
     if (Linear) MainLook->LinearTarget = Linear->TextureTarget->GameThread_GetRenderTargetResource();
@@ -605,6 +609,7 @@ void FSCRpcRender::EndCapture()
 
     for (auto* Component : {Sdr.Get(), Linear.Get()}) if (Component) Component->DestroyComponent();
     Sdr.Reset(); Linear.Reset(); MainLook.Reset(); ApplyCamera = {};
+    PictureQuality.Reset();
 }
 void FSCRpcRender::BeginEncode()
 {

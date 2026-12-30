@@ -48,6 +48,7 @@ it can pass them through unchanged:
 | `width`, `height` | Output size (default the viewport's); independent of the window with `-RenderOffScreen` |
 | `outputs` | Any of `exr` (linear, see below), `png16` (display-referred SDR, 16-bit), `png8` (SDR, 8-bit) — default `["png16"]` |
 | `warmup_frames` | Frames rendered and discarded at the start pose before frame 0 (default 256) |
+| `quality` | Set to `"picture"` to apply the same temporary ray-tracing quality settings as `/screenshot` |
 | `setup` | Actions applied before warm-up (start pose, console commands) |
 | `steps` | Timed actions, `at` seconds from frame 0 (see below) |
 | `encode` | Optional: `prores` (ProRes 4444 from `png16`) or `h264` via `-SCFfmpeg`; frames are kept either way |

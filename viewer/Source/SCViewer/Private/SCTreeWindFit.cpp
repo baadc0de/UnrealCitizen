@@ -9,6 +9,7 @@
 #include "Distance/DistTriangle3Triangle3.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/AutomationTest.h"
 #include "SCMeshes.h"
 #include "SCTreeSkeleton.h"
 #include "StaticMeshAttributes.h"
@@ -17,7 +18,7 @@ namespace SCTreeWindFit
 {
 namespace
 {
-constexpr int32 FrameCount = 12 * FrameRate;
+constexpr int32 FrameCount = 32 * FrameRate;
 struct FWindMaterial
 {
     float Flexibility = 0, Rate = 0, Scale2 = 0, Inertia = 0, Pivot = 0, NoiseRate = 0, Noise = 0, Detail = 0;
@@ -45,7 +46,7 @@ FWindMaterial WindMaterial(const UMaterialInterface* Material)
     return Wind;
 }
 
-// Replay the WIND variant used to measure this witness before the master changed its push term.
+// Match M_SC_Vegetation's WIND at the reference instance phase (0, 0).
 FVector MaterialOffset(const FSample& S, const FWindMaterial& M, FVector Along, double Speed, double Time)
 {
     const FVector Across(-Along.Y, Along.X, 0.);
@@ -53,7 +54,7 @@ FVector MaterialOffset(const FSample& S, const FWindMaterial& M, FVector Along, 
     const double T = Time * .875 * M.Rate;
     const double Wave = FMath::Sin(T + P) + FMath::Sin(1.57 * T + 1.3 * P) + FMath::Sin(M.Scale2 * T + 1.7 * P);
     const double Lever = FMath::Square(1. + .025 * Speed * M.Flexibility * FMath::Square(S.Flexibility));
-    const double Push = .2 * S.Flexibility * Speed * Lever * (Lever - 1.);
+    const double Push = .2 * M.Flexibility * Speed * Lever * (Lever - 1.);
     const FVector Rest = S.Position * .01;
     FVector Bent = Rest + Push * (Along * (.3 * Speed + Wave) + Across * FMath::Sin(.7 * T + 2. * P));
     Bent = FMath::Lerp(Bent, Bent * (Rest.Length() / FMath::Max(Bent.Length(), 1.e-4)), M.Pivot);
@@ -362,6 +363,7 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
                 const FVector A = (U * OldBand[1].Y - V * OldBand[0].Y) / Det;
                 const FVector B = (V * OldBand[0].X - U * OldBand[1].X) / Det;
                 for (int32 J = 0; J < NumBones; ++J) OldPose[J].SetTranslation(A * OldBasis[J].X + B * OldBasis[J].Y);
+                Fit.Tracks[2].Append(OldPose);
                 for (int32 J = 0; J < Bands.Num(); ++J)
                     Stats[0][J].Add(FVector::DotProduct(Bands[J].Offset(OldPose), Direction), Frame == Peak);
                 if (Frame == Peak) PeakPose[0] = OldPose;
@@ -445,5 +447,22 @@ UAnimSequence* Sequence(USkeletalMesh& Mesh, UObject& Outer, const FFit& Fit, in
     Controller.CloseBracket(false);
     return Sequence;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCTreeWindCalibrationTest, "SCBridge.Viewer.TreeWindCalibration",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCTreeWindCalibrationTest::RunTest(const FString&)
+{
+    const FSample Tip{FVector(0, 0, 1000), 1., 0., 0., 1., 0};
+    FWindMaterial Material;
+    Material.Flexibility = .5f;
+    // At time zero this sample has no phase, flutter or pivot correction.
+    const FVector Offset = MaterialOffset(Tip, Material, FVector::ForwardVector, 8., 0.);
+    TestTrue(TEXT("Mean push uses asset flexibility and the lever uses vertex flexibility"),
+        Offset.Equals(FVector(48.7872, 0, 0), 1.e-4));
+    return true;
+}
+#endif
 }
 #endif

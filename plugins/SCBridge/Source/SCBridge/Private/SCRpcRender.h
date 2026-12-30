@@ -7,6 +7,7 @@
 
 #include "Components/SceneCaptureComponent2D.h"
 class FSCRenderMainLook;
+namespace SCLook { class FPictureQuality; }
 
 class FSCRpcRender
 {
@@ -41,5 +42,6 @@ private:
     FCamera ApplyCamera;
     TOptional<FTransform> CapturePose;
     TSharedPtr<FSCRenderMainLook, ESPMode::ThreadSafe> MainLook;
+    TUniquePtr<SCLook::FPictureQuality> PictureQuality;
     TStrongObjectPtr<USceneCaptureComponent2D> Sdr, Linear;
 };
