@@ -215,7 +215,7 @@ impl Camera {
                     let texel = planet
                         .paint_post(nearest(up, crate::K), painter)
                         .expect("paint hit on the planet");
-                    surface_paint::colour(texel, false)
+                    painter.preview_colour(texel, p.map(|x| (1024.0 * x).round() as i64), spacing)
                 },
             );
             let albedo = linear(colour);

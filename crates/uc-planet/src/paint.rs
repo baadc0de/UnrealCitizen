@@ -8,12 +8,13 @@ const BANK_MM: i64 = 65_000;
 const DRAIN_MM: i64 = 55_000;
 const RIB_MM: i64 = 150_000;
 const RANGE_MM: i64 = 410_000;
-const ROCK_START: i64 = 575; // rise per 1,000, about 30 degrees on a neutral slope
-const ROCK_RAMP: i64 = 365;
+const ROCK_START: i64 = 608; // rise per 1,000, about 31 degrees on a neutral slope
+const ROCK_RAMP: i64 = 490;
 const BEDROCK: [i64; 8] = [14, -25, 16, -24, 10, 28, -10, -5]; // rock onset, rise per 1,000
 const ROCK_TINT: [i8; 8] = [4, -11, 12, -9, 8, 15, -3, 0]; // warm tint in sRGB steps
 const PATCH_SMALL: u32 = 15; // 32 m cells in the body frame (2^-10 m)
 const PATCH_LARGE: u32 = 17; // 128 m cells in the body frame
+const PREVIEW_GRAIN: u32 = 13; // 8 m cells for the example's fine albedo variation
 const WARMTH_LOW: i64 = -1200; // centidegrees Celsius
 const WARMTH_HIGH: i64 = 3200;
 
@@ -85,7 +86,8 @@ pub fn record(fields: &super::SurfaceFields, input: PaintInput) -> SurfaceRecord
         .copied()
         .unwrap_or(0);
     let onset = ROCK_START + bedrock + hollow * 250 / 255 - crest * 125 / 255 - wall * 50 / 255;
-    let rock = (255 - sand) * ramp(slope, onset, onset + ROCK_RAMP) / 255;
+    let rock =
+        (255 - sand) * ramp(slope, onset, onset + ROCK_RAMP) / 255 * (255 - hollow / 3) / 255;
     let scree = (255 - sand - rock) * ramp(wall, 74, 195) / 255 * ramp(slope, 230, 460) / 255
         * (255 - ramp(slope, onset - 75, onset + 55))
         / 255;
@@ -114,6 +116,7 @@ pub fn record(fields: &super::SurfaceFields, input: PaintInput) -> SurfaceRecord
 pub struct Painter {
     sun: [f64; 2],
     patches: [Noise; 2],
+    grain: Noise,
 }
 
 impl Painter {
@@ -127,7 +130,22 @@ impl Painter {
                 Noise::new(0x56A1, PATCH_SMALL),
                 Noise::new(0xC318, PATCH_LARGE),
             ],
+            grain: Noise::new(0x419A, PREVIEW_GRAIN),
         }
+    }
+
+    /// Fine albedo variation for the example, faded out as the pixel grows.
+    pub fn preview_colour(
+        &self,
+        sample: PaintTexel,
+        place: [i64; 3],
+        footprint_m: f64,
+    ) -> [f64; 3] {
+        let fade = (1.0 - footprint_m / 14.0).clamp(0.0, 1.0);
+        let rock = f64::from(sample.record.layers[2]) / 255.0;
+        let grain = self.grain.sample_at::<PREVIEW_GRAIN>(place) as f64 / (1 << 22) as f64;
+        let contrast = 1.0 + grain * fade * (0.13 + rock * 0.13);
+        colour(sample, false).map(|c| c * contrast)
     }
 
     fn sun_side(&self, up_z: f64, normal_z: f64) -> u8 {
@@ -302,8 +320,8 @@ const LAYERS: [[f64; 3]; 4] = [
     [113., 103., 97.],
     [190., 146., 98.],
 ];
-const DRY_COVER: [f64; 3] = [140., 137., 69.];
-const WET_COVER: [f64; 3] = [78., 107., 59.];
+const DRY_COVER: [f64; 3] = [151., 148., 78.];
+const WET_COVER: [f64; 3] = [92., 119., 66.];
 const LITTER: [f64; 3] = [147., 117., 74.];
 const SNOW: [f64; 3] = [225., 225., 216.];
 const ORBIT_DRY: [f64; 3] = [183., 132., 92.];
@@ -317,7 +335,8 @@ pub fn colour(sample: PaintTexel, from_orbit: bool) -> [f64; 3] {
     let litter = f64::from(record.litter) / 255.0;
     let snow = (1.0 - ramp(record.warmth.into(), 75, 120) as f64 / 255.0)
         * (1.0 - f64::from(record.layers[2]) / 320.0)
-        * (0.65 + 0.35 * wet);
+        * (0.65 + 0.35 * wet)
+        * if from_orbit { 0.46 } else { 1.0 };
     std::array::from_fn(|i| {
         let rock = f64::from(record.layers[2]) / 255.0;
         let tint = [1.0, 0.58, 0.26][i] * f64::from(sample.rock_tint) * rock;
