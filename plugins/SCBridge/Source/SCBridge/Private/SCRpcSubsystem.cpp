@@ -13,6 +13,7 @@
 #include "SCRpcRender.h"
 #include "SocketSubsystem.h"
 #include "Sockets.h"
+#include "SCViewerSettings.h"
 #include "SCViewerSubsystem.h"
 #include "SCViewerPawn.h"
 #include "SCVehicle.h"
@@ -335,7 +336,7 @@ private:
             Load->SetStringField(TEXT("environment"), V->GetEnvironmentRequest());
             // The request above is set before the hangar loads; the actor only once it has (a request resets it, a failure
             // leaves it empty).
-            Load->SetBoolField(TEXT("environment_ready"), V->GetEnvironment() != nullptr && !V->IsEnvironmentLoading());
+            Load->SetBoolField(TEXT("environment_ready"), (V->GetEnvironment() != nullptr || V->IsOutdoors()) && !V->IsEnvironmentLoading());
             Load->SetBoolField(TEXT("space"), V->IsSpace()); // WP-K3: no environment, no gravity
             O->SetObjectField(TEXT("load"), Load);
             TArray<TSharedPtr<FJsonValue>> Vehicles;
@@ -748,6 +749,19 @@ private:
             if (!V) return Respond(Done, Error(TEXT("no viewer")));
             V->SetEnvironment(Str(B, TEXT("folder")));
             Respond(Done, Ok());
+        });
+        // The sun of the place Outdoors, by the names of the settings; "save": false turns it without writing them.
+        Bind(TEXT("/sky"), [this](auto& B, auto& Done) {
+            USCViewerSubsystem* V = Viewer();
+            if (!V) return Respond(Done, Error(TEXT("no viewer")));
+            const USCViewerSettings* S = USCViewerSettings::Get();
+            if (B->HasField(TEXT("sun_height")) || B->HasField(TEXT("sun_heading")))
+                V->SetSun(float(Num(B, TEXT("sun_height"), S->SunHeight)), float(Num(B, TEXT("sun_heading"), S->SunHeading)), Flag(B, TEXT("save"), true));
+            FObj O = Ok();
+            O->SetBoolField(TEXT("outdoors"), V->IsOutdoors());
+            O->SetNumberField(TEXT("sun_height"), S->SunHeight);
+            O->SetNumberField(TEXT("sun_heading"), S->SunHeading);
+            Respond(Done, O);
         });
         // The application's routes (SCRpcExtension.h; UnrealCitizen: /cargo, /ship, /garage).
         for (const TSharedRef<ISCRpcExtension>& X : SCRpcExtensions::All())

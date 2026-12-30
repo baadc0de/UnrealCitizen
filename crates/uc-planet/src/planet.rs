@@ -1,7 +1,11 @@
 //! Body dimensions, post evaluation and the cross-platform witness.
 use std::sync::Arc;
 
-use crate::{Node, PatchFrame, Pieces, PostAddr, r#gen::v1::Ground, hash::mix, lattice};
+use crate::{Node, PatchFrame, Pieces, PostAddr, climate, r#gen::v1::Ground, hash::mix, lattice};
+
+#[path = "tile.rs"]
+mod tile;
+pub use tile::{SurfaceFields, TILE_SIDE, Tile};
 
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 pub(crate) const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
@@ -31,6 +35,19 @@ pub struct Body {
 pub struct Post {
     /// Height above the reference sphere, in millimetres.
     pub height_mm: i32,
+}
+
+/// Climate and river information at body-map resolution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClimateSample {
+    /// Map height above the reference sphere, in millimetres.
+    pub height_mm: i32,
+    /// Rain in sixteenths of a millimetre per day.
+    pub rain: u8,
+    /// Temperature in centidegrees Celsius.
+    pub temperature: i16,
+    /// Zero off river cells, otherwise the river's flow class.
+    pub river: u8,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -76,7 +93,7 @@ impl Planet {
         self.k
     }
 
-    /// Digest of the loaded height, strength and river texels, including the ghost ring.
+    /// Digest of the height, strength and river texels, their ghosts, and the rain grid.
     pub fn map_digest(&self) -> [u8; 32] {
         self.ground.map_digest()
     }
@@ -85,6 +102,32 @@ impl Planet {
     pub fn map_amplitude(&self, a: PostAddr) -> u8 {
         assert_eq!(a.parts().0, self.body.id);
         self.ground.map_amplitude(a.place(self.body.radius_m))
+    }
+
+    /// Mean rain in sixteenths of a millimetre per day at a body-frame place.
+    pub fn rain(&self, place: [i64; 3]) -> u8 {
+        self.ground.climate_texel(place).1
+    }
+
+    /// Temperature in centidegrees Celsius at a body-frame place.
+    pub fn temperature(&self, place: [i64; 3]) -> i16 {
+        self.climate_sample(place).temperature
+    }
+
+    /// Sample the body maps at a position in units of 2^-10 metres.
+    pub fn climate_sample(&self, place: [i64; 3]) -> ClimateSample {
+        let (h, rain, river) = self.ground.climate_texel(place);
+        let height_mm = self.scale_height(h.into());
+        let temperature = climate::temperature(
+            climate::latitude(place),
+            i64::from(height_mm) - i64::from(self.body.sea_mm),
+        );
+        ClimateSample {
+            height_mm,
+            rain,
+            temperature,
+            river,
+        }
     }
 
     /// Shift the post's sphere position and evaluate on the face that contains it.
@@ -195,6 +238,11 @@ impl Planet {
             }
         };
         (scale(lo), scale(hi))
+    }
+
+    /// The small corpus body with its two embedded pieces, for integration tests.
+    pub fn test_body() -> Self {
+        Self::corpus(CORPUS_SEED)
     }
 
     fn corpus(seed: u64) -> Self {
@@ -311,7 +359,7 @@ mod pin {
         let posts = hash.finalize();
         assert_eq!(
             posts.to_hex().as_str(),
-            "503afdea187cbd6a476314e6edd6e51f861aca008141089781136d2765be23dd"
+            "88f4793d4cbcb8773694872b4bae60dfd1b1f14b2a8e599d44b443af485e3e25"
         );
     }
 }

@@ -62,6 +62,8 @@ flags=(--locked --no-default-features --target "$target")
 cargo build "${flags[@]}" "${selection[@]}" >&2
 # UC_BOT_ONLY=1 (a repeated bot run) skips the tests.
 if [[ ${UC_BOT_ONLY:-} != 1 ]]; then cargo test "${flags[@]}" "${selection[@]}" >&2; fi
+# UC_NO_BOT=1 (the determinism gate's build pass) stops here: its bot runs later, beside the Windows one.
+if [[ ${UC_NO_BOT:-} == 1 ]]; then exit 0; fi
 # Bot arguments (WP-N6b: live packs) are passed through; an input file is copied into the Linux filesystem first.
 args=()
 for arg in "$@"; do

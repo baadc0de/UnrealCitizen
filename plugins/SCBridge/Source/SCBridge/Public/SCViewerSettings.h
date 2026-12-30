@@ -46,8 +46,11 @@ public:
     /** Size the chosen hangar to each ship: the smallest cooked hangar of the chosen style whose ship elevator and clear
      *  height hold it (measured at cook time, USCHangarIndex); false keeps exactly Environment. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") bool bFitHangarToShip = true;
-    UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") FString Environment =
-        TEXT("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_lrgtop_001.socpak");
+    UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") FString Environment = DefaultEnvironment;
+    static constexpr const TCHAR* DefaultEnvironment = TEXT("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_lrgtop_001.socpak");
+    /** Outdoors: the sun's height above the horizon (0 to FSCOutdoors::NoonHeight) and its heading, clockwise from the ship's nose; degrees. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float SunHeight = 35.f;
+    UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float SunHeading = 340.f;
     /** Look (2026-11-12): every ship light casts shadows (MegaLights ray-traced), not only the authored casters. Only
      *  while MegaLights is active: without it (no hardware ray tracing) each caster is a virtual shadow map, so only the
      *  authored casters cast (FSCLights::EveryLightCasts; holistic review REND-7). */
