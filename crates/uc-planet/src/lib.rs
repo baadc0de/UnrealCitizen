@@ -13,7 +13,7 @@ mod planet;
 
 pub use lattice::{Node, PatchFrame, PostAddr, owner, step};
 pub use pieces::Pieces;
-pub use planet::{Body, Chunk, Planet, Post, witness};
+pub use planet::{Body, Chunk, ClimateSample, Planet, Post, witness};
 
 #[cfg(test)]
 mod tests {

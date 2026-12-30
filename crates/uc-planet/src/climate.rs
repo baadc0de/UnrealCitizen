@@ -1,7 +1,30 @@
 //! Prevailing winds in the rotating body's axes.
 
 const Q: i64 = 1 << 16;
-const UNIT: i64 = 1 << 30;
+pub(crate) const UNIT: i64 = 1 << 30;
+/// Width of a stored rain cell in map texels.
+pub(crate) const RAIN_TILE: usize = 4;
+/// Relative erosion rain units per sixteenth of a millimetre per day.
+pub(crate) const UNITS_PER_RAIN_STEP: u32 = 4;
+
+pub(crate) fn latitude(place: [i64; 3]) -> i64 {
+    let length = place
+        .iter()
+        .map(|a| u128::from(a.unsigned_abs()).pow(2))
+        .sum::<u128>()
+        .isqrt();
+    ((i128::from(place[2]) * i128::from(Q)) / length.max(1) as i128) as i64
+}
+
+/// Temperature in centidegrees Celsius at a Q16 sine of latitude and a
+/// height in millimetres above sea level.
+pub fn temperature(sine_latitude: i64, height_mm: i64) -> i16 {
+    let z = sine_latitude.clamp(-Q, Q);
+    let at_sea = 2800 - (5300 * ((z * z) >> 16) >> 16);
+    // The lapse rate is 6.5 degrees Celsius per kilometre.
+    let cooling = height_mm.max(0).saturating_mul(650) / 1_000_000;
+    (at_sea - cooling).clamp(i16::MIN.into(), i16::MAX.into()) as i16
+}
 
 /// Speeds by absolute sine of latitude, in sixteenths. Columns are east at
 /// 10 m, east at 8 km, and poleward at 10 m, in cm/s divided by latitude cosine.
@@ -82,5 +105,13 @@ mod tests {
         assert!(north[1] < 0 && south[1] < 0);
         assert!(north[2] > 0 && south[2] < 0);
         assert_eq!(winds([0, 0, UNIT]), [[0; 3]; 2]);
+    }
+
+    #[test]
+    fn temperature_falls_with_elevation_and_absolute_latitude() {
+        assert_eq!(temperature(0, 0), 2800);
+        assert_eq!(temperature(0, 1_000_000), 2150);
+        assert_eq!(temperature(Q, 0), -2500);
+        assert_eq!(temperature(-Q, 0), temperature(Q, 0));
     }
 }

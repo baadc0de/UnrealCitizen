@@ -1,7 +1,7 @@
 //! Body dimensions, post evaluation and the cross-platform witness.
 use std::sync::Arc;
 
-use crate::{Node, PatchFrame, Pieces, PostAddr, r#gen::v1::Ground, hash::mix, lattice};
+use crate::{Node, PatchFrame, Pieces, PostAddr, climate, r#gen::v1::Ground, hash::mix, lattice};
 
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 pub(crate) const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
@@ -31,6 +31,19 @@ pub struct Body {
 pub struct Post {
     /// Height above the reference sphere, in millimetres.
     pub height_mm: i32,
+}
+
+/// Climate and river information at body-map resolution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClimateSample {
+    /// Map height above the reference sphere, in millimetres.
+    pub height_mm: i32,
+    /// Rain in sixteenths of a millimetre per day.
+    pub rain: u8,
+    /// Temperature in centidegrees Celsius.
+    pub temperature: i16,
+    /// Zero off river cells, otherwise the river's flow class.
+    pub river: u8,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -76,7 +89,7 @@ impl Planet {
         self.k
     }
 
-    /// Digest of the loaded height, strength and river texels, including the ghost ring.
+    /// Digest of the height, strength and river texels, their ghosts, and the rain grid.
     pub fn map_digest(&self) -> [u8; 32] {
         self.ground.map_digest()
     }
@@ -85,6 +98,32 @@ impl Planet {
     pub fn map_amplitude(&self, a: PostAddr) -> u8 {
         assert_eq!(a.parts().0, self.body.id);
         self.ground.map_amplitude(a.place(self.body.radius_m))
+    }
+
+    /// Mean rain in sixteenths of a millimetre per day at a body-frame place.
+    pub fn rain(&self, place: [i64; 3]) -> u8 {
+        self.ground.climate_texel(place).1
+    }
+
+    /// Temperature in centidegrees Celsius at a body-frame place.
+    pub fn temperature(&self, place: [i64; 3]) -> i16 {
+        self.climate_sample(place).temperature
+    }
+
+    /// Sample the body maps at a position in units of 2^-10 metres.
+    pub fn climate_sample(&self, place: [i64; 3]) -> ClimateSample {
+        let (h, rain, river) = self.ground.climate_texel(place);
+        let height_mm = self.scale_height(h.into());
+        let temperature = climate::temperature(
+            climate::latitude(place),
+            i64::from(height_mm) - i64::from(self.body.sea_mm),
+        );
+        ClimateSample {
+            height_mm,
+            rain,
+            temperature,
+            river,
+        }
     }
 
     /// Shift the post's sphere position and evaluate on the face that contains it.

@@ -1,5 +1,6 @@
 //! Plate uplift, climate and drainage on six connected faces.
 use crate::{
+    climate::{RAIN_TILE, UNIT, UNITS_PER_RAIN_STEP, winds},
     hash::{body_seed, mix, seed_stream as stream},
     noise::{Noise, ONE, smooth16 as smooth},
 };
@@ -1858,8 +1859,8 @@ fn feet_of(g: &Grid, cause: &[Cause]) -> Shadow {
         fac,
     }
 }
-/// Rain behind and before mountains, from a coarse level's ground: the wind blows along the parallels (from the east in the tropics and
-/// at the poles, from the west between), and 24 samples 12 km apart look upwind.
+/// Rain behind and before mountains, from a coarse level's ground and 24 samples
+/// 12 km apart against the prevailing low wind.
 fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
     let tab = tab_of(g.n);
     let w = g.w;
@@ -1877,13 +1878,16 @@ fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
             if rxy < r / 50 {
                 continue;
             }
-            let lat = (x[2].abs() << 16) / r;
-            let turn = 65536 - 2 * smooth(lat, 28_000, 36_000) + 2 * smooth(lat, 54_000, 60_000);
+            let [wind, _] = winds(x.map(|v| v * UNIT / r));
+            let speed = wind.iter().map(|v| v * v).sum::<i64>().isqrt();
+            if speed == 0 {
+                continue;
+            }
             let h0 = st.h[c].load(Relaxed) as i64 / HU;
             let (mut bar, mut land, mut h2) = (0i64, 0i64, 0i64);
             for k in 1..=24i64 {
-                let s = 12 * KM * k * turn >> 16;
-                let y = [x[0] - x[1] * s / rxy, x[1] + x[0] * s / rxy, x[2]];
+                let s = 12 * KM * k;
+                let y = std::array::from_fn(|axis| x[axis] - wind[axis] * s / speed);
                 let (cf, ci, cj, a, b) = locate(&tab, y);
                 let t = g.id(
                     cf,
@@ -1952,6 +1956,7 @@ pub(super) struct Maps {
     pub w: usize,
     pub h: Vec<i32>,
     pub water: Vec<u32>,
+    pub rain: Vec<u8>,
     pub klass: Vec<[u8; 8]>,
     pub amp: Vec<u16>,
     /// Per cell, at its corner (i, j): bit 0, a river runs through it from corner to corner along i = j; bit 1, along the other diagonal.
@@ -2313,6 +2318,7 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
             kl[c] = klass(cs.f, cs.rain as i64, cs.hu as i64, Some(h[c] as i64 / 1000));
         }
     }
+    let rain = rain_tiles(&g, &st);
     drop(st);
     for &(d, s) in &g.copies {
         h[d as usize] = h[s as usize];
@@ -2392,10 +2398,33 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
         w: g.w,
         h,
         water,
+        rain,
         klass: kl,
         amp,
         cut,
     }
+}
+
+fn rain_tiles(g: &Grid, st: &State) -> Vec<u8> {
+    let side = g.n / RAIN_TILE;
+    let mut rain = Vec::with_capacity(g.faces * side * side);
+    let tile = RAIN_TILE as i64;
+    let divisor = (RAIN_TILE * RAIN_TILE) as u32 * UNITS_PER_RAIN_STEP;
+    for face in 0..g.faces {
+        for y in (0..g.n as i64).step_by(RAIN_TILE) {
+            for x in (0..g.n as i64).step_by(RAIN_TILE) {
+                let mut sum = 0u32;
+                for j in y..y + tile {
+                    for i in x..x + tile {
+                        let owner = g.owner_of(g.id(face, i, j) as usize);
+                        sum += u32::from(st.cause[st.ix[owner] as usize].rain);
+                    }
+                }
+                rain.push(((sum + divisor / 2) / divisor).min(u8::MAX.into()) as u8);
+            }
+        }
+    }
+    rain
 }
 
 #[cfg(test)]
@@ -2413,6 +2442,7 @@ mod tests {
         assert!(
             a.h == b.h
                 && a.water == b.water
+                && a.rain == b.rain
                 && a.klass == b.klass
                 && a.amp == b.amp
                 && a.cut == b.cut

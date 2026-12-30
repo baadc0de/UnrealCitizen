@@ -6,6 +6,7 @@ mod rivers;
 mod root;
 use crate::{
     Body, Pieces,
+    climate::RAIN_TILE,
     hash::{body_seed, mix, stream},
     lattice,
     noise::Noise,
@@ -109,6 +110,7 @@ pub(crate) struct Ground {
     /// Length in metres of two texels for the small-piece slope law.
     slope_run_m: i64,
     map: Vec<Texel>,
+    rain: Vec<u8>,
     choice: Vec<u32>,
     pieces: Arc<Pieces>,
     hops: [[FaceEdge; 4]; 6],
@@ -345,6 +347,7 @@ impl Ground {
             stride,
             slope_run_m,
             map: Vec::new(),
+            rain: Vec::new(),
             choice: Vec::new(),
             pieces,
             hops: hops(),
@@ -416,12 +419,14 @@ impl Ground {
     fn load_maps(&mut self, baked: maps::Maps, threads: usize) -> Vec<[u8; 8]> {
         let maps::Maps {
             h,
+            rain,
             water,
             amp,
             cut,
             klass,
             ..
         } = baked;
+        self.rain = rain;
         let n = self.texels as i64;
         let stride = self.stride;
         let mut map = vec![Texel::default(); 6 * stride * stride];
@@ -1380,6 +1385,20 @@ impl Ground {
         self.map[self.index(at.f, at.ti, at.tj)].amp
     }
 
+    pub(crate) fn climate_texel(&self, place: [i64; 3]) -> (i32, u8, u8) {
+        let at = self.on_face(place, Self::home(place));
+        let side = self.texels / RAIN_TILE;
+        let (x, y) = (at.ti as usize / RAIN_TILE, at.tj as usize / RAIN_TILE);
+        let rain = self.rain[(at.f * side + y) * side + x];
+        let texel = self.map[self.index(at.f, at.ti, at.tj)];
+        let river = if texel.link & rivers::LINK == 0 {
+            0
+        } else {
+            texel.water
+        };
+        (texel.h, rain, river)
+    }
+
     pub(crate) fn map_digest(&self) -> [u8; 32] {
         let mut hash = blake3::Hasher::new_derive_key("UnrealCitizen planet map v1");
         hash.update(&(self.texels as u32).to_le_bytes());
@@ -1402,6 +1421,7 @@ impl Ground {
             }
             hash.update(&row);
         }
+        hash.update(&self.rain);
         *hash.finalize().as_bytes()
     }
 }
@@ -1437,7 +1457,7 @@ mod pin {
         };
         let a = sample(&ground(0));
         let b = sample(&ground(1));
-        assert_eq!(a, (1_053_582, 1_116_360));
+        assert_eq!(a, (1_009_031, 1_062_489));
         assert_ne!(a.0, b.0);
         assert_ne!(a.1, b.1);
     }

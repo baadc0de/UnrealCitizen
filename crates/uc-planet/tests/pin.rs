@@ -12,7 +12,7 @@ const MAP_DIGEST: &str = "06f4cd0a81bce4d91045498d7a8bc768d0791e06fc8aed34ff9d64
 const BIG_PROBE: &str = "86d4c059c0accef1faf9e59e0c54eab1d70079e6d4aed179f283c05e265e442a";
 const CORPUS: &str = concat!(
     "planet lattice=219d32b8583fab932257cdd24cfb86d3e8e00ab1b94a3c9ca8572f668631e37b ",
-    "probe=32225dfcc4757d606cd657b40b994e0f44640d9f85f203f8cd91c9e2b9155515",
+    "probe=ad3285afa5974512851d404ddb3d731995195f16699d86e0382e5160b4b0ee91",
 );
 
 #[test]
