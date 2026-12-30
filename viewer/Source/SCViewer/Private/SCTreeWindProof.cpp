@@ -284,10 +284,10 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, int3
     Still->SetStaticMesh((*Original)->GetStaticMesh());
     Moving->SetSkinnedAssetAndUpdate(Skinned);
     auto* Builder = UAnimSequenceTransformProviderBuilder::MakeBuilder(Skinned);
-    for (int32 Index = INDEX_NONE; Index < UE_ARRAY_COUNT(Fit.Tracks); ++Index)
+    for (int32 ClipIndex = 0; ClipIndex < UE_ARRAY_COUNT(Fit.Tracks) + 1; ++ClipIndex)
     {
         FAnimSequenceTransformProviderSequence Clip;
-        Clip.Sequence = SCTreeWindFit::Sequence(*Skinned, *Moving, Fit, Index);
+        Clip.Sequence = SCTreeWindFit::Sequence(*Skinned, *Moving, Fit, ClipIndex - 1);
         Builder->AddSequence(Clip);
     }
     FAssetCompilingManager::Get().FinishAllCompilation();
