@@ -9,6 +9,15 @@ function Invoke-Checked([scriptblock]$Call) {
     if ($global:LASTEXITCODE -ne 0) { throw "exit $global:LASTEXITCODE`: $("$Call".Trim())" }
 }
 
+function Invoke-PlanetGate {
+    $pieces = Join-Path $root 'out\planet\pieces'
+    if (-not (Test-Path -LiteralPath (Join-Path $pieces 'sheets.json'))) {
+        Invoke-Checked { & cargo run --locked --release -p uc-planet --example pieces -- $pieces }
+    }
+    $env:UC_PLANET_PIECES = $pieces
+    Invoke-Checked { & scripts/test.ps1 -Profile archive -Package uc-planet -Test pin -Pass '--run-ignored only' }
+}
+
 function Build-Target([string]$Target, [string]$Project) {
     $of = @(if ($Project) { "-Project=$root\$Project" })
     Invoke-Checked { & "$engine\Engine\Build\BatchFiles\Build.bat" $Target Win64 Development @of -WaitMutex }

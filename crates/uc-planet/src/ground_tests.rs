@@ -1,6 +1,9 @@
 //! Edge, seed and level-of-detail checks on the witness body.
 use super::{CORPUS_SEED, Planet, PostAddr, mix};
-use crate::{owner, step};
+use crate::{Node, PatchFrame, lattice, owner, step};
+
+#[path = "../tests/common/bounds.rs"]
+mod tight_bounds;
 
 fn edge_posts(planet: &Planet, mut check: impl FnMut(PostAddr, i32, i32)) {
     let n = 1 << planet.k();
@@ -94,6 +97,104 @@ fn seeds_use_all_64_bits() {
     let high = Planet::corpus(CORPUS_SEED ^ (1 << 60));
     let a = PostAddr::new(low.body.id, 0, 8, 77, 134);
     assert_ne!(low.post(a, low.k()), high.post(a, high.k()));
+}
+
+#[test]
+fn bounds_hold() {
+    let mut planet = Planet::corpus(CORPUS_SEED);
+    let body = planet.body.id;
+    let k = planet.k();
+    tight_bounds::targeted(&planet, body);
+    for (sea, relief) in [(0, 65_536), (-12_345, 16_384), (99, 0)] {
+        planet.body.sea_mm = sea;
+        planet.body.relief_q16 = relief;
+        for level in [0, 4, 8, k] {
+            let size = 1 << (k - level);
+            let mask = (1 << level) - 1;
+            for q in 0..24 {
+                let r = mix(q + 1);
+                let (i, j) = (r as u32 & mask, (r >> 32) as u32 & mask);
+                let node = Node::new(body, (q % 6) as u8, level, i, j);
+                let (lo, hi) = planet.bound(node);
+                for (a, b) in [
+                    (0, 0),
+                    (size, 0),
+                    (0, size),
+                    (size, size),
+                    (size / 2, size / 2),
+                ] {
+                    let post = PostAddr::new(body, (q % 6) as u8, k, i * size + a, j * size + b);
+                    for detail in 0..=k {
+                        let h = planet.post(post, detail).height_mm;
+                        assert!(
+                            (lo..=hi).contains(&h),
+                            "{node:?} {post:?} detail {detail}, {h} outside {lo}..={hi}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn chunk_alone() {
+    let planet = Planet::corpus(CORPUS_SEED);
+    let (body, k) = (planet.body.id, planet.k());
+    let frame = PatchFrame::new(body, 0, 1, 0, 0);
+    let left = planet
+        .chunk(frame, Node::new(body, 0, k - 4, 0, 0))
+        .unwrap();
+    let right = planet
+        .chunk(frame, Node::new(body, 0, k - 4, 1, 0))
+        .unwrap();
+    let [x, y, z, origin] = frame.axes(planet.body.radius_m);
+    let expected = |i, j| {
+        let address = PostAddr::new(body, 0, k, i, j);
+        let d = address.direction();
+        let radius =
+            i64::from(planet.body.radius_m) * 1000 + i64::from(planet.post(address, k).height_mm);
+        let offset = std::array::from_fn(|axis| d[axis] * radius as f64 - origin[axis]);
+        [x, y, z].map(|axis| libm::round(lattice::dot(offset, axis)) as i32)
+    };
+    for (column, chunk) in [(0, left), (16, right)] {
+        assert_eq!(chunk.triangles.len(), 512);
+        let mut z = (i32::MAX, i32::MIN);
+        for j in 0..16 {
+            for i in 0..16 {
+                let i0 = i + column;
+                let [a, b, c, d] = [
+                    expected(i0, j),
+                    expected(i0 + 1, j),
+                    expected(i0 + 1, j + 1),
+                    expected(i0, j + 1),
+                ];
+                let start = (j * 32 + i * 2) as usize;
+                assert_eq!(&chunk.triangles[start..start + 2], &[[a, b, c], [a, c, d]]);
+                for p in [a, b, c, d] {
+                    z = (z.0.min(p[2]), z.1.max(p[2]));
+                }
+            }
+        }
+        assert_eq!(chunk.z, z);
+    }
+    let distant = PatchFrame::new(body, 1, 1, 0, 0);
+    assert!(
+        planet
+            .chunk(distant, Node::new(body, 0, k - 4, 0, 0))
+            .is_none()
+    );
+}
+
+#[test]
+fn probe_covers_heights_outside_the_patch_limit() {
+    let mut planet = Planet::corpus(CORPUS_SEED);
+    let normal = planet.probe_hash();
+    planet.body.sea_mm = 100_000_000;
+    let frame = PatchFrame::new(planet.body.id, 0, 1, 0, 0);
+    let node = Node::new(planet.body.id, 0, planet.k() - 4, 0, 0);
+    assert!(planet.chunk(frame, node).is_none());
+    assert_ne!(planet.probe_hash(), normal);
 }
 
 #[test]
