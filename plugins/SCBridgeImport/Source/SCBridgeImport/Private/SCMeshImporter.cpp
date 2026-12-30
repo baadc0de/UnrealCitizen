@@ -4,6 +4,8 @@
 #include "SCGlbReader.h"
 #include "SCImportMaterials.h"
 #include "SCLeafOutline.h"
+#include "SCTreeBoneGeometry.h"
+#include "SCTreeSkeleton.h"
 #include "HAL/IConsoleManager.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
@@ -180,7 +182,7 @@ int32 FSCMeshImporter::LeafOutlineVersion()
 }
 
 bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error,
-    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache)
+    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache, SCTreeSkeleton::FTree* Tree)
 {
     Out = FSCDerivedMesh();
     TArray<uint8> Bytes;
@@ -632,7 +634,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         if (!Visit(int32(Root->AsNumber()), FMatrix::Identity, INDEX_NONE)) return false;
     if (Out.bPlant)
     {
-        UVs.SetNumChannels(4);
+        UVs.SetNumChannels(Tree ? 5 : 4);
         for (const FPolygonGroupID Group : Groups)
         {
             const bool bPacked = PlantLayouts[Group.GetValue()].bPacked;
@@ -641,6 +643,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
                 for (const FVertexInstanceID Corner : Out.Description.GetTriangleVertexInstances(Triangle))
                 {
                     FVector2f Wind, FlutterAO;
+                    if (Tree) UVs.Set(Corner, 4, FVector2f(FMath::RoundToInt(Colors[Corner].Y * 255.f), 0));
                     UnpackPlantVertex(Colors[Corner], Wind, FlutterAO, bPacked);
                     UVs.Set(Corner, 2, Wind);
                     UVs.Set(Corner, 3, FlutterAO);
@@ -686,8 +689,27 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         }
         Out.bHasTangents = true;
     }
+    if (Tree && !SCTreeBoneGeometry::Prepare(Out, MaskedSlots, *Tree, Error)) return false;
     if (Out.bPlant && CVarCutLeaves.GetValueOnAnyThread() != 0)
+    {
+        // The cutter copies one tag per face. Carry both the rig node and part through that tag for the proof.
+        TArray<FIntPoint> Tags;
+        if (Tree)
+            for (auto& Pair : Out.TriangleNodes)
+                Pair.Value = Tags.Add({Pair.Value, Tree->RenderParts.FindRef(Pair.Key)});
         CutLeaves(Source, Sidecars, MaskedSlots, Out, LeafCache);
+        if (Tree)
+        {
+            Tree->RenderParts.Reset();
+            for (auto& Pair : Out.TriangleNodes)
+            {
+                const FIntPoint Tag = Tags[Pair.Value];
+                Tree->RenderParts.Add(Pair.Key, Tag.Y);
+                Pair.Value = Tag.X;
+            }
+        }
+    }
+    if (Tree) SCTreeBoneGeometry::ReadWeights(Out);
     Out.bHasGeometry = Out.Description.Triangles().Num() > 0;
     // Hierarchy-only assets are valid attachments; retain their helper nodes.
     return true;
