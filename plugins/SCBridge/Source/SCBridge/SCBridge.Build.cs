@@ -21,10 +21,10 @@ public class SCBridge : ModuleRules
         bool bDesktopPlatform = Target.bBuildDeveloperTools;
         if (bDesktopPlatform) PrivateDependencyModuleNames.Add("DesktopPlatform");
         PrivateDefinitions.Add("SC_WITH_DESKTOP_PLATFORM=" + (bDesktopPlatform ? "1" : "0"));
-        // The standalone viewer imports meshes from the archive and builds Nanite at run time.
-        bool bMeshBuilder = Target.Name == "SCViewer" && Target.Type == TargetType.Game && Target.Platform == UnrealTargetPlatform.Win64 &&
+        // Nanite, Lumen cards and distance fields built in a running game (WP-U7). In Shipping only the viewer has them.
+        bool bMeshBuilder = Target.Type == TargetType.Game && Target.Platform == UnrealTargetPlatform.Win64 &&
                             (Target.Configuration == UnrealTargetConfiguration.Development || Target.Configuration == UnrealTargetConfiguration.DebugGame ||
-                             Target.Configuration == UnrealTargetConfiguration.Shipping);
+                             (Target.Configuration == UnrealTargetConfiguration.Shipping && Target.Name == "SCViewer"));
         if (bMeshBuilder) PublicDependencyModuleNames.Add("SCMeshBuilder");
         PublicDefinitions.Add("SC_WITH_MESH_BUILDER=" + (bMeshBuilder ? "1" : "0"));
         // RPC harness and state log (WP-H1): a localhost HTTP server for scripted testing; desktop, not Shipping.

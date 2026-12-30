@@ -40,7 +40,7 @@ and MegaLights:
 - Substrate materials and lights.
 
 You can then explore ships in first person. Moving cargo with drones is part of UnrealCitizen (`game/`), not of the viewer. In development the app is the editor binary
-launched with `-game`. The download is a packaged Shipping build, which makes its meshes without Nanite, distance fields and Lumen cards.
+launched with `-game`. The download is a packaged Shipping build, which makes its meshes without distance fields and Lumen cards (and without Nanite up to version 0.1.1).
 
 The archive formats are read by the Rust crates of [StarBreaker](https://github.com/diogotr7/StarBreaker) (MIT),
 vendored as a git submodule at `vendor/StarBreaker` (our patches live on `scviewer/<topic>` branches of the
@@ -80,7 +80,7 @@ vendored as a git submodule at `vendor/StarBreaker` (our patches live on `scview
   (`-SCRpc`) drives the running app: load, spawn, cargo, camera, screenshots, MP4 recording. An NDJSON state log
   reports positions, forces, idle and settled events, and anomalies. `explore.ps1` makes seeded random scene changes
   and checks stability after each (WP-H1).
-- **Local cache.** Exports and the entity index are cached under `./cache/` of the working directory (a packaged build: beside its `SCViewer.exe`): a size cap,
+- **Local cache.** Exports and the entity index are cached under `./cache/` of the working directory (a packaged build: `%LOCALAPPDATA%\SCViewer\cache`, up to version 0.1.1 beside its `SCViewer.exe`): a size cap,
   keyed by archive build, entity and options. A repeat load skips the export.
 
 ### Platforms and builds

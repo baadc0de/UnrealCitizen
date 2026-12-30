@@ -18,7 +18,9 @@ once, then start the viewer again.
 
 Ships and hangars appear while their static meshes are being prepared for Nanite.
 The viewer saves the results in %LOCALAPPDATA%\SCViewer\cache for later loads.
-You can delete this cache while the viewer is closed.
+It can grow to about 40 GB. You can delete it while the viewer is closed.
+Version 0.1.1 kept its cache in the "cache" folder beside SCViewer.exe: delete
+that folder by hand if you update from it.
 
 Needs: Windows 10/11 64-bit, a DirectX 12 graphics card with Shader Model 6.6
 (GeForce GTX 1060 / Radeon RX 5000 / Intel Arc or newer), 16 GB RAM.

@@ -50,6 +50,7 @@ SC Viewer runs on an independently maintained fork of Unreal Engine. It is not a
 1. Open the [latest release](https://github.com/baadc0de/UnrealCitizen/releases/latest) and download
    `SCViewer-<version>-win64.zip` under **Assets** (about 0.5 GB).
 2. Unzip it into a folder such as `C:\Games` or `D:\Games`. This makes a folder `SCViewer`.
+   Version 0.1.1 and older keep their cache next to themselves: do not unzip those into `C:\Program Files`.
 3. Open the `SCViewer` folder and double-click **`SCViewer.exe`**.
 
 Windows may warn "Windows protected your PC", because the viewer is not signed by a company. Click **More info**, then
@@ -209,10 +210,11 @@ shortcut's **Target**.
 that ship in a way the viewer does not know yet. Report it (see below) with the ship's name.
 
 **After a Star Citizen patch.** The viewer reads the new files by itself; the first start after a patch takes longer
-again. If something looks wrong, quit the viewer and delete `%LOCALAPPDATA%\SCViewer\cache`.
+again. If something looks wrong, quit the viewer and delete its cache.
 
-**The cache.** The viewer keeps what it read from the game in `%LOCALAPPDATA%\SCViewer\cache`. It is safe to delete
-any time the viewer is closed; it is made again when needed.
+**The cache.** The viewer keeps what it read from the game in `%LOCALAPPDATA%\SCViewer\cache`, up to about 40 GB
+(version 0.1.1 and older: in the folder `cache` next to `SCViewer.exe`). It is safe to delete any time the viewer is
+closed; it is made again when needed.
 
 **The viewer does not start, or closes.** Update your graphics driver. Check the
 [requirements](#1-requirements). The log is `%LOCALAPPDATA%\SCViewer\Saved\Logs\SCViewer.log`; attach it when you report
