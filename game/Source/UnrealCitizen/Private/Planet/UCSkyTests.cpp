@@ -1,7 +1,9 @@
 // The sky's clock on the game's side (docs/07-sky-and-weather.md section 5): the start label and the sun over the valley.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "Planet/UCSky.h"
+#include "Sim/UCSimTestAccess.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSkyLabelTest, "UnrealCitizen.Sim.Sky.StartLabel",
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
@@ -28,6 +30,19 @@ bool FUCSkyLabelTest::RunTest(const FString&)
         S->Status(St);
         TestEqual(TEXT("two ticks after its label"), St.tick, Label + 2);
     }
+
+    // An older library opens the game's session at 0; a label that was asked for is refused, not dropped.
+    FUCSimTestAccess::HideSky(true);
+    ON_SCOPE_EXIT { FUCSimTestAccess::HideSky(false); };
+    uint32 Code = 0;
+    TUniquePtr<FUCSimSession> S = FUCSimSession::Create(UCSim::ToyConfig(UC_OFFLINE), Code, UCSim::StartLabel(TEXT("UnrealCitizen -game"), At));
+    if (!TestNotNull(TEXT("a session of an older library"), S.Get())) return false;
+    UcStatus St = UCSim::Record<UcStatus>();
+    S->Status(St);
+    TestEqual(TEXT("at tick 0"), St.tick, uint64(0));
+    S = FUCSimSession::Create(UCSim::ToyConfig(UC_OFFLINE), Code, UCSim::StartLabel(TEXT("UnrealCitizen -UCStartTick=600"), At));
+    TestNull(TEXT("none at a label that was asked for"), S.Get());
+    TestEqual(TEXT("refused by name"), Code, uint32(UC_UNSUPPORTED));
     return true;
 }
 

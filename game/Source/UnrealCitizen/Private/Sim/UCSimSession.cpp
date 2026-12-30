@@ -24,6 +24,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogUCSim, Log, All);
 namespace
 {
 std::atomic<int32> GLiveSessions{0};
+bool GHideSky = false; // tests: an older library
 struct FApiTable
 {
     UcApi Table{};
@@ -33,6 +34,11 @@ struct FApiTable
         Code = UCSim::CheckApi(UCSim::Call(uc_get_api, uint32(UC_ABI_VERSION), uint32(sizeof(UcApi)), &Table), Table);
         UE_LOG(LogUCSim, Log, TEXT("UCSIM_API code=%s version=%u size=%u capabilities=0x%llx build=%s"), UCSim::CodeName(Code), Table.version,
                Table.size, (unsigned long long)Table.capabilities, *UCSim::BuildIdentity());
+        if (Code == UC_OK && !UCSim::HasSky(Table))
+        {
+            UE_LOG(LogUCSim, Warning, TEXT("UCSIM_API an older ucsim.dll, without UC_CAP_SKY: sessions start at tick 0, not at the wall clock's "
+                                           "(game/scripts/build_ucsim.ps1 builds a current one)"));
+        }
     }
 };
 const FApiTable& Table()
@@ -96,12 +102,13 @@ bool HasIncarnations(const UcApi& T)
 }
 bool HasIncarnations() { return Api() && HasIncarnations(*Api()); }
 bool HasSky(const UcApi& T) { return (T.capabilities & UC_CAP_SKY) != 0 && T.size >= offsetof(UcApi, local_sun) + sizeof(T.local_sun); }
-bool HasSky() { return Api() && HasSky(*Api()); }
+bool HasSky() { return !GHideSky && Api() && HasSky(*Api()); }
 
 uint64 StartLabel(const TCHAR* CommandLine, const FDateTime& UtcNow)
 {
     uint64 Given = 0;
     if (FParse::Value(CommandLine, TEXT("-UCStartTick="), Given)) return Given;
+    if (!HasSky()) return 0; // an older library, which said so when it was loaded
     return uint64(FMath::Max<int64>(0, (UtcNow - FDateTime(1970, 1, 1)).GetTicks())) * 60 / uint64(ETimespan::TicksPerSecond);
 }
 uint64 StartLabel() { return StartLabel(FCommandLine::Get(), FDateTime::UtcNow()); }
@@ -425,6 +432,8 @@ void CountThreads(int32& OutProcess, int32& OutSim)
 #endif
 }
 } // namespace UCSim
+
+void FUCSimSession::HideSkyForTests(bool bHide) { GHideSky = bHide; }
 
 TUniquePtr<FUCSimSession> FUCSimSession::Create(const UcConfig& Config, uint32& OutCode, uint64 StartTick)
 {

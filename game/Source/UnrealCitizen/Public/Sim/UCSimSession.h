@@ -97,7 +97,7 @@ UNREALCITIZEN_API bool HasSky();
 UNREALCITIZEN_API bool HasSky(const UcApi& Table);
 /** The tick a session of this game starts at (docs/07-sky-and-weather.md section 5): the wall clock's, 60 a second since
  *  1970 (UTC), or -UCStartTick=<n>, so that a picture can be repeated and a test starts at 0. Without a shard this is the
- *  only place where a label comes from. */
+ *  only place where a label comes from. Without UC_CAP_SKY it is 0, unless the switch asks for one (then refused). */
 UNREALCITIZEN_API uint64 StartLabel();
 UNREALCITIZEN_API uint64 StartLabel(const TCHAR* CommandLine, const FDateTime& UtcNow);
 /** WP-F9 §2.2: a process-wide session epoch, assigned when an open is started; never reused while the process lives. */
@@ -228,6 +228,8 @@ private:
     int32 SubmitInOrder(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, TFunctionRef<uint64()> NextTarget, uint32& OutCode, int32& OutRetargeted,
                         int32 Retries = 2);
     static TUniquePtr<FUCSimSession> Adopt(UcSession* Handle, const UcConfig& Config, bool bInStrict);
+    /** Tests: UCSim::HasSky() answers as for an older library, without UC_CAP_SKY. */
+    static void HideSkyForTests(bool bHide);
     FUCSimSession(UcSession* InSession, uint32 InMode);
     UcSession* Session = nullptr;
     uint32 SessionMode = UC_OFFLINE;

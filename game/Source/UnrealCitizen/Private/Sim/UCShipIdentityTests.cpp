@@ -18,6 +18,8 @@
 //                                              destroy APPLIED retired, also with the first retirement UC_BUSY
 //   UnrealCitizen.Sim.Identity.BeforeAdmission UC_FULL then admitted; UC_LATE retargeted; a create unadmitted for 600 ticks
 //                                              Failed by name; a destroy refused UC_FULL retried until admitted
+//   UnrealCitizen.Sim.Identity.BeforeFirstLatch submits and a registration refused as busy or full before the session's first
+//                                              latch, at a late start label: their 600 ticks count from that latch
 //   UnrealCitizen.Sim.Identity.DestroyRequested a destroy before the create is admitted (never sent) and before its receipt is
 //                                              read (torn down unpresented, unregistered; denied: Gone): accepted, carried out
 //   UnrealCitizen.Sim.Identity.Invariant       a foreign lane receipt: UCSIM_IDENTITY_INVARIANT, fail closed, no destroy;
@@ -91,7 +93,7 @@ struct FHarness
     TArray<UcEvent> Events;
     TArray<UcActuation> Actuations;
 
-    bool Open(FAutomationTestBase& T, uint64 InActor = 7, bool bStrict = true)
+    bool Open(FAutomationTestBase& T, uint64 InActor = 7, bool bStrict = true, uint64 StartTick = 0)
     {
         uint32 Code = 0;
         Token = UCSim::CreateRegistrar(Code);
@@ -99,7 +101,7 @@ struct FHarness
         Actor = InActor;
         const TArray<uint8> Pack = ToyPack();
         if (!T.TestTrue(TEXT("crates/ucsim/builtin/toy.pack reads"), Pack.Num() > 0)) return false;
-        S = FUCSimSession::CreateWithPack(UCSim::ToyConfig(UC_LIVE, Token, Actor), Pack, bStrict, Code);
+        S = FUCSimSession::CreateWithPack(UCSim::ToyConfig(UC_LIVE, Token, Actor), Pack, bStrict, Code, StartTick);
         if (!T.TestEqual(TEXT("the strict open"), Code, uint32(UC_OK)) || !S) return false;
         Epoch = UCSim::NextSessionEpoch();
         Q.Bind(S.Get(), Epoch);
@@ -127,6 +129,11 @@ struct FHarness
     {
         if (!S || S->IsClosed()) return;
         if (FPlatformTime::Seconds() < SkipUntil) return;
+        ReadAll();
+        L.Tick(P.Header.tick);
+    }
+    void ReadAll()
+    {
         for (int32 I = 0; I < int32(UC_HISTORY_CAPACITY) + 2; ++I)
         {
             const uint32 Rc = S->Read(bHave ? Cursor : UCSim::FreshCursor(), P);
@@ -138,7 +145,6 @@ struct FHarness
             Cursor = P.Header.cursor;
             bHave = true;
         }
-        L.Tick(P.Header.tick);
     }
     bool Until(TFunctionRef<bool()> Cond, double Seconds = 10)
     {
@@ -577,6 +583,33 @@ bool FUCIdentityBeforeAdmissionTest::RunTest(const FString&)
     FString Error;
     TestTrue(TEXT("teardown"), H.L.Teardown(Tok, Error));
     TestTrue(TEXT("the destroy retried, admitted, Gone"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Gone); }));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityBeforeFirstLatchTest, "UnrealCitizen.Sim.Identity.BeforeFirstLatch", Flags)
+bool FUCIdentityBeforeFirstLatchTest::RunTest(const FString&)
+{
+    FHarness H;
+    if (!H.Open(*this, 7, true, 108'000'000'000)) return false; // as the wall clock's label
+    // One latch's publications, read until 40 is proven and its registration came back busy; the ledger has not ticked yet.
+    H.L.InjectRegisterBusy(2); // the second on the first tick
+    H.ReadAll();
+    const uint64 Registering = H.Place(ShipX);
+    for (int32 I = 0; I < 1000 && !H.Find(Registering)->bAwaitingRegister; ++I)
+    {
+        FPlatformProcess::Sleep(0.002f);
+        H.ReadAll();
+    }
+    TestTrue(TEXT("a busy registration before the first tick"), H.Find(Registering)->bAwaitingRegister);
+    // A create the session was too busy for, and one that its full queue refused.
+    H.Q.InjectBusy(1);
+    const uint64 Busy = H.Place(41);
+    H.Q.InjectDisposition(42, UC_FULL, 1);
+    const uint64 Full = H.Place(42);
+    TestTrue(TEXT("neither create admitted"), !H.Find(Busy)->bAdmitted && !H.Find(Full)->bAdmitted);
+    for (const uint64 Tok : {Registering, Busy, Full})
+        TestTrue(FString::Printf(TEXT("placement %llu live (%s)"), (unsigned long long)Tok, *H.Find(Tok)->Failure),
+                 H.Until([&] { return H.Is(Tok, EUCPlacementState::Live) && H.Find(Tok)->Handle; }, 2));
     return true;
 }
 
