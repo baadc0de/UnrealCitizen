@@ -360,7 +360,11 @@ USTRUCT(BlueprintType)
 struct SCBRIDGE_API FSCEngineGlow
 {
     GENERATED_BODY()
-    UPROPERTY(BlueprintReadOnly) float MinStrength = 0, MaxStrength = 0, DefaultStrength = 0;
+    // One UPROPERTY each: of several members on one line with initialisers the header tool sees only the first, and a
+    // prepared level then loses the others.
+    UPROPERTY(BlueprintReadOnly) float MinStrength = 0;
+    UPROPERTY(BlueprintReadOnly) float MaxStrength = 0;
+    UPROPERTY(BlueprintReadOnly) float DefaultStrength = 0;
     /** `material_property_glow` (CryEngine Glow value) or legacy `emission_strength`. */
     UPROPERTY(BlueprintReadOnly) FString Units;
     UPROPERTY(BlueprintReadOnly) TArray<FSCEngineGlowTarget> Targets;
