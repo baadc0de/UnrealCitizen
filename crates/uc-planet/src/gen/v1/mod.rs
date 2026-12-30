@@ -6,6 +6,7 @@ mod rivers;
 mod root;
 use crate::{
     Body, Pieces,
+    climate::RAIN_TILE,
     hash::{body_seed, mix, stream},
     lattice,
     noise::Noise,
@@ -109,6 +110,7 @@ pub(crate) struct Ground {
     /// Length in metres of two texels for the small-piece slope law.
     slope_run_m: i64,
     map: Vec<Texel>,
+    rain: Vec<u8>,
     choice: Vec<u32>,
     pieces: Arc<Pieces>,
     hops: [[FaceEdge; 4]; 6],
@@ -345,6 +347,7 @@ impl Ground {
             stride,
             slope_run_m,
             map: Vec::new(),
+            rain: Vec::new(),
             choice: Vec::new(),
             pieces,
             hops: hops(),
@@ -416,12 +419,14 @@ impl Ground {
     fn load_maps(&mut self, baked: maps::Maps, threads: usize) -> Vec<[u8; 8]> {
         let maps::Maps {
             h,
+            rain,
             water,
             amp,
             cut,
             klass,
             ..
         } = baked;
+        self.rain = rain;
         let n = self.texels as i64;
         let stride = self.stride;
         let mut map = vec![Texel::default(); 6 * stride * stride];
@@ -1380,6 +1385,24 @@ impl Ground {
         self.map[self.index(at.f, at.ti, at.tj)].amp
     }
 
+    pub(crate) fn climate_texel(&self, place: [i64; 3]) -> (i32, u8, u8) {
+        let q = self.shifted(place);
+        let at = self.on_face(q, Self::home(q));
+        let i = at.ti + i64::from(at.x >= Q / 2);
+        let j = at.tj + i64::from(at.y >= Q / 2);
+        let side = self.texels / RAIN_TILE;
+        // The last rain tile covers the positive edge texel too.
+        let [x, y] = [i, j].map(|t| (t as usize / RAIN_TILE).min(side - 1));
+        let rain = self.rain[(at.f * side + y) * side + x];
+        let texel = self.map[self.index(at.f, i, j)];
+        let river = if texel.link & rivers::LINK == 0 {
+            0
+        } else {
+            texel.water
+        };
+        (texel.h, rain, river)
+    }
+
     pub(crate) fn map_digest(&self) -> [u8; 32] {
         let mut hash = blake3::Hasher::new_derive_key("UnrealCitizen planet map v1");
         hash.update(&(self.texels as u32).to_le_bytes());
@@ -1402,6 +1425,7 @@ impl Ground {
             }
             hash.update(&row);
         }
+        hash.update(&self.rain);
         *hash.finalize().as_bytes()
     }
 }
@@ -1409,7 +1433,7 @@ impl Ground {
 #[cfg(test)]
 mod pin {
     //! Fixed-point spline vectors for the four-texel reader.
-    use super::{Body, Ground, Pieces, Q, curve};
+    use super::{Body, Ground, Pieces, Q, RAIN_TILE, curve, rivers};
     use crate::{
         PostAddr,
         planet::{CORPUS_RADIUS_M, CORPUS_SEED},
@@ -1437,9 +1461,50 @@ mod pin {
         };
         let a = sample(&ground(0));
         let b = sample(&ground(1));
-        assert_eq!(a, (1_053_582, 1_116_360));
+        assert_eq!(a, (1_009_031, 1_062_489));
         assert_ne!(a.0, b.0);
         assert_ne!(a.1, b.1);
+    }
+
+    #[test]
+    fn climate_reads_the_posts_texels() {
+        let body = Body {
+            id: 0,
+            radius_m: CORPUS_RADIUS_M,
+            sea_mm: 0,
+            relief_q16: 65_536,
+        };
+        let ground = Ground::build(CORPUS_SEED, body, 14, Arc::new(Pieces::sample()), 1);
+        let n = ground.texels as i64;
+        let rain_side = ground.texels / RAIN_TILE;
+        let ridge = PostAddr::new(0, 0, 8, 256, 152);
+        let river = PostAddr::new(0, 0, 8, 4, 56);
+        let expected = [ridge, river].map(|post| {
+            let place = post.place(body.radius_m);
+            let shifted = ground.shifted(place);
+            let at = ground.on_face(shifted, Ground::home(shifted));
+            let [a, b] = [at.x, at.y].map(|fraction| usize::from(fraction >= Q / 2));
+            let texel = ground.rows(&at)[1 + b][1 + a];
+            let (i, j) = (at.ti + a as i64, at.tj + b as i64);
+            let tile = |x: i64| x.min(n - 1) as usize / RAIN_TILE;
+            let rain = ground.rain[(at.f * rain_side + tile(j)) * rain_side + tile(i)];
+            let flow = if post == ridge {
+                assert!(i == n || j == n);
+                let height = |i, j| ground.map[ground.index(at.f, i, j)].h;
+                assert!([(1, 0), (0, 1)].into_iter().any(|(di, dj)| {
+                    texel.h > height(i - di, j - dj) && texel.h > height(i + di, j + dj)
+                }));
+                assert_eq!(texel.link & rivers::LINK, 0);
+                0
+            } else {
+                assert_ne!(texel.link & rivers::LINK, 0);
+                assert_ne!(texel.water, 0);
+                texel.water
+            };
+            (texel.h, rain, flow)
+        });
+        let actual = [ridge, river].map(|post| ground.climate_texel(post.place(body.radius_m)));
+        assert_eq!(actual, expected);
     }
 
     #[test]
