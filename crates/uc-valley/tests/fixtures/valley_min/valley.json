@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "kit": "bf5aab38e5adfdef30b96de931a389cd18072d6fee4c08e13270ad82cf3f51ef",
+  "core": {
+    "posts": 129,
+    "step_mm": 1000,
+    "tile_quads": 64
+  },
+  "ring": {
+    "posts": 33,
+    "step_mm": 8000,
+    "tile_quads": 8
+  },
+  "ground": [
+    0,
+    1,
+    2
+  ],
+  "tiles": [
+    {
+      "grid": "core",
+      "ix": 0,
+      "iy": 0,
+      "first": 0,
+      "count": 2
+    },
+    {
+      "grid": "core",
+      "ix": 1,
+      "iy": 0,
+      "first": 2,
+      "count": 1
+    },
+    {
+      "grid": "core",
+      "ix": 0,
+      "iy": 1,
+      "first": 3,
+      "count": 1
+    },
+    {
+      "grid": "core",
+      "ix": 1,
+      "iy": 1,
+      "first": 4,
+      "count": 3
+    },
+    {
+      "grid": "ring",
+      "ix": 0,
+      "iy": 0,
+      "first": 7,
+      "count": 0
+    },
+    {
+      "grid": "ring",
+      "ix": 1,
+      "iy": 0,
+      "first": 7,
+      "count": 0
+    },
+    {
+      "grid": "ring",
+      "ix": 2,
+      "iy": 0,
+      "first": 7,
+      "count": 0
+    },
+    {
+      "grid": "ring",
+      "ix": 3,
+      "iy": 0,
+      "first": 7,
+      "count": 0
+    },
+    {
+      "grid": "ring",
+      "ix": 0,
+      "iy": 1,
+      "first": 7,
+      "count": 0
+    },
+    {
+      "grid": "ring",
+      "ix": 3,
+      "iy": 1,
+      "first": 7,
+      "count": 1
+    },
+    {
+      "grid": "ring",
+      "ix": 0,
+      "iy": 2,
+      "first": 8,
+      "count": 1
+    },
+    {
+      "grid": "ring",
+      "ix": 3,
+      "iy": 2,
+      "first": 9,
+      "count": 0
+    },
+    {
+      "grid": "ring",
+      "ix": 0,
+      "iy": 3,
+      "first": 9,
+      "count": 0
+    },
+    {
+      "grid": "ring",
+      "ix": 1,
+      "iy": 3,
+      "first": 9,
+      "count": 0
+    },
+    {
+      "grid": "ring",
+      "ix": 2,
+      "iy": 3,
+      "first": 9,
+      "count": 0
+    },
+    {
+      "grid": "ring",
+      "ix": 3,
+      "iy": 3,
+      "first": 9,
+      "count": 0
+    }
+  ],
+  "files": {
+    "contact.bin": "9fe2a86b573ddd51e89ed6a9c6dbd358c0e2c33fef8b51eddc52c77c0483260c",
+    "env.ucpack": "3027e4e8d67cc925bbcd4382d4a65d6f1e2bdc5aa911a46184ac185a8d950b79",
+    "ground_core.bin": "d3bc3c5a89e71a2c72662f65730fe566a2e767a3de1a8ca53c31a9fe65a87bbe",
+    "ground_ring.bin": "b7703af19660bc01b91a082c036535e4030244a41bbb5b3f6b8f74a78d98827d",
+    "height_core.bin": "e6d231e4cd74f02babc07c1a409ab0c92c1073bf0a3b750438d177ef1aab777f",
+    "height_ring.bin": "a1f2b4d1b7ac4f37aeced494a0db928b84d54a6632a40a1646709f0fba2ebfee",
+    "instances.bin": "9b6d6622886aa9d3a4fd3d6f4dfe7de12724d900ebe63e7802f007abbdebda60"
+  }
+}

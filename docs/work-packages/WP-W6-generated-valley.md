@@ -25,7 +25,7 @@ first commit. Unreal builds queue: C, E, G, F. Codex Sol suits A, B, E, H; Claud
 - **F Leaf cutter,** after E: new `SCLeafOutline.*`; `SCMeshImporter.*`, `SCImportJob.cpp`, `SCMeshBuild.cpp`.
 - **G Masters,** after C: `create_materials.py`, `SCMaterialBuilder.*`, `SCMaterialDescribe.cpp`, the masters; the
   ground's material in `SCPrepareValley.*`.
-- **H1 Load test tool,** after C, E: new `ValleyLoad/` in the game module, `game/scripts/rpc/valley-load.ps1`.
+- **H1 Load test tool,** after C: new `ValleyLoad/` in the game module, `game/scripts/rpc/valley-load.ps1`.
 - **H2 Measurement,** after D, F, G, H1: a record in `viewer/verification/`.
 - **I Mesh Terrain trial,** after A, C; merged only if it passes.
 
@@ -71,12 +71,24 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
 - `no_soils`, `no_regions`: bit masks. `shade_ppm`: per growth stage. `weight_ppm`: by noise size and band; `mode`: by
   band. `stages`: first, last.
 - `chance_ppm`: the geology's bin for the rock's **own** lowest rock size; cover 1,000,000.
+- `slope_align_ppm`: the record's. It is 1,000,000 when all materials of the mesh carry `CONFORM_TO_TERRAIN`: the
+  client's shader bends such cover to the ground, our rigid instances lie along the slope instead.
 - `use`: `soil`, `scree`, `bedrock`; pictures are package paths; a gloss file of kind roughness counts as missing.
-- A limit's factor: 0 outside, else `smoothstep(min→middle)^low·smoothstep(max→middle)^high`. A null impact drops its
-  side, 0 leaves the bare limit: slope 0, 0; `soil_mm` null `high_ppm` for species, null `low_ppm` for rocks, which have
-  only soil, rock and slope.
-- Contact is the mesh's **own** collision shapes: capsule or cylinder as an open 8-sided prism, triangles as they are,
-  (b−a)×(c−a) outward. No shape: does not block. Turns about X, Y, Z are −(game y, x, z), limits swapped.
+  When the ground record has no authored tile period, write `tile_mm: null` and record it in `missing`.
+- A limit's factor is the product of its two sides. A null side is not tested at all, even outside `min..max`.
+  A present side gives 0 beyond its bound. Inside the bound, an impact of 0 gives 1 and a positive impact raises
+  the smoothstep from that bound to the middle to the given power. Slope uses 0 on both sides. For `soil_mm`,
+  species use null `high_ppm` and rocks use null `low_ppm`. Rocks have only soil, rock and slope limits.
+- Use the mesh's authored collision shapes at any height. Represent a capsule or cylinder as an open 8-sided
+  prism. The capsule's axial half-extent is its segment half-height plus its radius. Keep authored triangles
+  with (b−a)×(c−a) outward.
+- Generate contact only for non-cover variants. For a rock without a shape, use a convex hull of visible LOD 0
+  with at most 64 triangles. For a plant without a shape, measure the basal closed section up the stem. For
+  cards, scale the closest-height non-cover variant's authored stem contact within the same species to the
+  card mesh height. Generate an open 8-sided prism for a stem of at least 20 mm radius if its top at the
+  largest variant scale reaches the standing walker's leg gap. Below that gap, leave contact empty and set
+  `stem_mm` to 0. Empty points and triangles mean the mesh does not block. List each generated shape in
+  `missing` with field `collision`. Turns about X, Y, Z are −(game y, x, z), limits swapped.
 - **Selection:** species with vitality ≥ 0.4 at the key's climate, rock size 0, level ground; no `eHarvestable`
   variants; rocks whose rock limit starts at 0.5 or less. Expected: 6 species, 75 plant and 11 rock meshes.
 - An absent field goes to `missing`. `.geoasset` repeats `bGravityAligned`: parse to a JSON value first.
@@ -106,12 +118,14 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
 **Grids** are centred; post iy·N+ix, from the lowest X and Y. Core: 513 posts of 1 m, tiles of 64 quads. Ring: 257 of
 8 m, tiles of 32, none over the core. Quads split from (ix, iy) to (ix+1, iy+1). On the core's border ring heights are
 multiples of 8 mm, core posts lie on the line between. Order: core, ring, then iy, ix; in a tile large cells first.
+The origin has a flat 72 m radius pad and a 60 m radius clear of blockers to fit the C2.
 
 **Contact** is baked from these rounded values. Bundle: `environment` and `interior`, both with id `<scenario
 id>.valley`; ground `Deck`, one object per tile; blockers `Hull`; the kit's gravity on Z; no apertures.
 
-**Placement:** cells of 16, 8, 4, 2, 1 m (ring: 16, 8), one random point each, large first: a rock, else a plant, and up
-to 4 m a cover. Integer hash; noise of 200, 20, 2 m on every field; only `libm::pow` is float. Hash, noise, limits and
+**Placement:** cells of 16, 8, 4, 2, 1 m (ring: 16, 8), one random point each, large first. Each slot tries a rock, then
+a plant. Cover rocks and plants go in the separate cover slot, available only up to 4 m. Integer hash; noise of
+200, 20, 2 m on every field; only `libm::pow` is float. Hash, noise, limits and
 scatter are to serve round bodies later: they take seed, level, ix, iy, the cell's edge in mm and the field values, and
 know neither the grids nor flat ground.
 
@@ -119,11 +133,12 @@ know neither the grids nor flat ground.
 2. Vitality v: the factors without light, times nine growth noises n (size, band; the same for all species) of weight w,
    clamped to 0–1 each time: `dependency` `lerp(1,n,w)`, `exclude` `lerp(1,1−n,w)`, `midgrey` `2((n−½)w+½)`.
 3. Stage s: v × number of stages. A variant's effect: `smoothstep(first−1→first)·smoothstep(last+2→last+1)`.
-4. Chance: `share·sparsity·v·effect·light`; cover: `share·smoothstep(0→0.01)` of `v·effect·light`; rock:
-   `share·chance·factors`.
-5. One random number against the best chance. Species by chance × dominance, variant by weight among those that fit.
-6. `light`: the factor of 1, times 1 − shade (interpolated at s) for every plant of a larger cell whose crown covers the
-   point; cover does not shade.
+4. Chance for plants: `share·sparsity·v·effect·light`. For cover plants, use `share·smoothstep(0→0.01)` of
+   `v·effect·light`. Rocks in either slot use `share·chance·factors`.
+5. One random number against the best chance. Choose the species by chance × dominance, then the variant by weight ×
+   its own chance from rule 4.
+6. Start with full light and multiply by 1 − shade (interpolated at s) for each kept plant of a larger cell whose
+   crown covers the point. Cover does not shade. Evaluate the light limit on the light that is left.
 7. A blocker falls when a higher-ranked one (cell, rock, hash), kept or not, lies within both stem radii and a gap.
 
 ### S4 In the engine: C, E, F, G, H
@@ -180,13 +195,20 @@ key, kit, pack, writer. `RecordFormat` stays.
 ### S6 Load test routes: H1
 
 Gate `uc.Valley.Enable`. `/valley/load` `{plants}`, `/valley/run` `{leg,variant}`, `/valley/stop`, `/valley/status`.
-Output: the walk spike's frames CSV and `result.json`:
-`{p50,p95,p99,max,video_memory,late_tiles,warnings,area,components,primitives,blocking,other_plants,cover,rocks}`.
+Launch the prepared map with `valley-load.ps1 -Map <level> -ValleyDir <generated files>`. Its load request passes the
+files as `dir`, which defaults to `out/valley/<scenario>` when the game was started with `-Scenario`. Use the
+corresponding prepared map for the foliage-off and masked asset variants.
+The million-plant load also sets `variant` to `plants-1m` to select the reduced copies before allocating instances.
+Each measured leg writes the walk spike's `frames.csv` and `result.json` with frame percentiles in ms, sampled peak local video
+memory in bytes, core area in m², component and rendered instance counts, actual placement counts, warnings and late
+tiles. Each flight tile records game-thread build time and time from request to first renderer visibility, both in ms.
+Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
 
 ## Load test
 
 - **Scene:** copies of the core, every second one mirrored so that heights meet, until `plants` **blocking** plants stand
-  (bit 0, not 2): about 4 km square. One instanced component per copy, mesh and cover bit.
+  (bit 0, not 2): about 4 km square. One instanced component per copy, mesh and cover bit. In the 1,000,000-plant variant,
+  copies beyond the base's 300,000 carry only blocking plants and rocks, to fit the GPU Scene instance limit.
 - **Flight:** 500 tiles of 128 m (64 quads), five wide, built while flying: in the game target after WP-U7, until then
   in the editor.
 - **Legs:** stand in the forest, 20 s; at its edge, 20 s; walk 5 m/s, 30 s; fly 300 m/s at 50 m, 43 s; look along the
@@ -196,7 +218,7 @@ Output: the walk spike's frames CSV and `result.json`:
   plants and `Organic` by relative error 1, not 100 %; cut leaves, `r.MegaLights.HardwareRayTracing.EvaluateMaterialMode`
   0 (masked, 1); `WorldPositionOffsetDisableDistance` 100 m, before voxels start (50, 200, no wind);
   `r.RayTracing.Nanite.Mode` 0 (2); `r.RayTracing.Culling.Radius` 30000 (60000); `r.Nanite.Streaming.StreamingPoolSize`
-  1024 (512, 2048); Lumen, sun, upscaler as today (World Cache off; moving sun, shadows High; TSR).
+  1024 (512, 2048); Lumen World Cache on, sun moving every frame (sun at rest), shadows and upscaler as today (High; TSR).
 - **Pass** (H2, base): p95 at most 16.7 ms on every leg, no overflow warning, every tile drawn within 1 s of its request;
   a hangar and a ship look as before the switch.
 
@@ -210,7 +232,7 @@ target compiles. **Stop** at the first failure.
 ## Checks: what fails without the change
 
 - **A:** a walker, a ship's box and a `Shape::Ray` stop at the trunk, not at grass; a tile computed alone equals the
-  same tile of the whole; one `uc-bot` witness line. Reports the walker's tick time.
+  same tile of the whole in the nightly run; one `uc-bot` witness line.
 - **B:** a made-up library gives the expected `kit.json`; archive test: S2's counts.
 - **C:** `valley_min` as a level, reloaded: heights and transforms equal the files, no component lacks mesh or material,
   tiles have `bLumenHeightfield`; an `ECC_Visibility` trace and a Pawn sweep stop at ground and trunk, not at grass.

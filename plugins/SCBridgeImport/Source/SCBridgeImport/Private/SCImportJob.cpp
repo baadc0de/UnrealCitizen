@@ -3,6 +3,7 @@
 // prepare incl. collision BVH, game-thread UObject build) -> Materials (worker decode overlapped with meshes,
 // game-thread textures/MIDs) -> Assembling (components, lights, publish).
 #include "SCImportJob.h"
+#include "Algo/AnyOf.h"
 #include "SCProjectorCollisionSlots.h"
 #include "Chaos/TriangleMeshImplicitObject.h"
 #include "StaticMeshAttributes.h"
@@ -17,6 +18,9 @@
 #include "SCProcessedCache.h"
 #include "SCGeometryStreaming.h"
 #include "SCProcessedMeshCache.h"
+#if SC_WITH_MESH_BUILDER
+#include "SCRuntimeMesh.h"
+#endif
 #include "SCProcessedTextureCache.h"
 #include "SCSkeletonBuilder.h"
 #include "SCAnimImporter.h"
@@ -630,6 +634,24 @@ void FSCImportJob::RetainAssets()
             for (UAnimSequence* Sequence : Binding.Sequences) Detach(Sequence);
     }
     Assets = Retained;
+#if SC_WITH_MESH_BUILDER
+    if (auto Streaming = GeometryStreamingOf(S->Options))
+        Streaming->TrackRetained(V, [Weak = TWeakPtr<FSCImportedAssets>(Retained)](UStaticMesh* Proxy, UStaticMesh* Fine) {
+            if (const auto Set = Weak.Pin())
+            {
+                for (auto& Mesh : Set->Meshes)
+                    if (Mesh == Proxy) Mesh = Fine;
+                for (auto& Pair : Set->State->Meshes)
+                    for (auto*& Mesh : Pair.Value)
+                        if (Mesh == Proxy) Mesh = Fine;
+                Set->State->OpaqueProxies.Remove(Proxy);
+                FString Path;
+                if (Set->SourcePaths.RemoveAndCopyValue(Proxy, Path)) Set->SourcePaths.Add(Fine, MoveTemp(Path));
+                TArray<FVector3f> Samples;
+                if (Set->MeshSamples.RemoveAndCopyValue(Proxy, Samples)) Set->MeshSamples.Add(Fine, MoveTemp(Samples));
+            }
+        });
+#endif
     UE_LOG(LogSCImport, Display, TEXT("IMPORT_ASSETS_RETAINED session=%s objects=%d meshes=%d rigs=%d textures=%d materials=%d detached=%d"),
            *S->Session, Retained->Count(), Retained->Meshes.Num(), Retained->SkeletalMeshes.Num(), Retained->Textures.Num(),
            Retained->Materials.Num(), Moved);
@@ -804,7 +826,11 @@ bool FSCImportJob::FState::StepRead(bool bBlocking)
 void FSCImportJob::FState::Begin()
 {
     Session = TEXT("/Temp/SC/") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
-    if (ProcessedCacheOf(Options) && ProcessedCacheOf(Options)->IsEnabled() && !Options.CacheArchiveBuild.IsEmpty())
+    if (ProcessedCacheOf(Options) && ProcessedCacheOf(Options)->IsEnabled() && !Options.CacheArchiveBuild.IsEmpty()
+#if SC_WITH_MESH_BUILDER
+        && GeometryStreamingOf(Options)
+#endif
+    )
         MeshCacheNamespace = FSCProcessedCache::Key(Options.CacheArchiveBuild, SCProcessedMeshCache::RenderFormat());
 #if WITH_DEV_AUTOMATION_TESTS
     // Compare the same valid warm packages with and without rebuilding CPU descriptions.
@@ -1112,6 +1138,7 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
             FSCMeshes::SplitTranslucent(Part.Mesh, TranslucentSlots, Part.Translucent);
             if (Part.Translucent.bHasGeometry && !BaseKey.IsEmpty() && Part.TranslucentCache.Key.IsEmpty())
                 ProbeMeshCache(Part.TranslucentCache, BaseKey + TEXT("|translucent"));
+#if WITH_EDITOR
             if (GeometryStreamingOf(Options) && !Options.bRebuildProcessed && ScreenSlots.IsEmpty())
             {
                 auto PrepareCoarse = [&](FPart::FCacheVariant& Cache, const FSCDerivedMesh& Variant) {
@@ -1124,6 +1151,7 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
                 PrepareCoarse(Part.OpaqueCache, Part.Mesh);
                 PrepareCoarse(Part.TranslucentCache, Part.Translucent);
             }
+#endif
             Slot.Parts.Add(MoveTemp(Part));
         }
         // WP-P3: the game's colliders, one collision-only part per owner (the rig node they move with).
@@ -1265,12 +1293,18 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
     FSCMeshBuildStats Stats;
     FString AssetError;
     bool bUsesCoarse = false;
-    UStaticMesh* Mesh = Cached.Pin ? SCProcessedMeshCache::Load(*ProcessedCacheOf(Options), *Cached.Pin, Stats) : nullptr;
+    FString RuntimeInstallError;
+    UStaticMesh* Mesh = Cached.Pin ? SCProcessedMeshCache::Load(*ProcessedCacheOf(Options), *Cached.Pin, Stats, &RuntimeInstallError) : nullptr;
     Cached.Pin.Reset();
     if (Mesh)
     {
         ++Result.CachedMeshes;
         const FStaticMeshRenderData* Render = Mesh->GetRenderData();
+#if SC_WITH_MESH_BUILDER
+        UE_LOGF(LogSCImport, Display, "RUNTIME_NANITE_CACHE entity=%ls path=%ls%ls triangles=%d pages=%u used_pages=%u",
+            *Vehicle->Manifest.Root.EntityName, *Path, *Suffix, Stats.Triangles, Render->GetNaniteResources()->NumRootPages,
+            SCRuntimeMesh::UsedPages());
+#endif
         if (Render->HasValidNaniteData() && Render->GetNaniteResources()->HasStreamingData())
         {
             ++CachedNaniteStreamable;
@@ -1327,6 +1361,14 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
         if (!Mesh)
             Mesh = FSCMeshes::Instantiate(Variant, Slot.Package, ExactName,
                 bNeedsCollision, UMaterial::GetDefaultMaterial(MD_Surface), Stats, AssetError);
+#if SC_WITH_MESH_BUILDER
+        if (!RuntimeInstallError.IsEmpty())
+            UE_LOGF(LogSCImport, Warning, "RUNTIME_NANITE_FALLBACK entity=%ls path=%ls%ls error=%ls",
+                *Vehicle->Manifest.Root.EntityName, *Path, *Suffix, *RuntimeInstallError);
+        bUsesCoarse = Mesh && Variant.bHasGeometry && Variant.bEnableNanite && !Part.bGamePhysics &&
+            RuntimeInstallError.IsEmpty() && GeometryStreamingOf(Options);
+        if (bUsesCoarse) Stats.NaniteReason = TEXT("proxy:runtime_nanite");
+#else
         if (Mesh && !Cached.Key.IsEmpty())
         {
             if (!bUsesCoarse && GeometryStreamingOf(Options))
@@ -1334,6 +1376,7 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
             else if (!bUsesCoarse)
                 SCProcessedMeshCache::Store(*ProcessedCacheOf(Options), Cached.Key, *Mesh, Variant, Stats);
         }
+#endif
     }
     if (!Mesh)
     {
@@ -1960,7 +2003,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 const TSet<int32>& Translucent = MeshTranslucentSlots.FindRef(I.MeshAsset);
                 // Cooked cache packages strip the editor settings even when their Nanite resources are valid.
                 const bool bNanite = Mesh->HasValidNaniteData() || OpaqueProxies.Contains(Mesh);
-                if (!bNanite && !Translucent.IsEmpty())
+                if (!bNanite && Algo::AnyOf(Translucent, [&](int32 Slot) { return StaticSlotTriangles(Mesh, Slot) > 0; }))
                 {
                     // Glass/decal/screen split: lit by Lumen but not part of its scene (no cards, no DF).
                     C->bAffectDistanceFieldLighting = false;

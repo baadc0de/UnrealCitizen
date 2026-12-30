@@ -15,6 +15,9 @@
 #include "Chaos/ChaosArchive.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
+#if SC_WITH_MESH_BUILDER
+#include "SCRuntimeMesh.h"
+#endif
 #if WITH_EDITOR
 #include "StaticMeshEditorData.h"
 #include "StaticMeshCompiler.h"
@@ -185,8 +188,13 @@ UStaticMesh* ConfigureMesh(const FSCDerivedMesh& Data, UObject* Outer, FName Nam
     if (Stats.Triangles == 0) return Mesh;
     Mesh->bSupportRayTracing = true;
     for (int32 I = 0; I < Data.MaterialNames.Num(); ++I)
-        Mesh->GetStaticMaterials().Add(
+    {
+        [[maybe_unused]] auto& Slot = Mesh->GetStaticMaterials().Add_GetRef(
             FStaticMaterial(Material ? Material : UMaterial::GetDefaultMaterial(MD_Surface), FName(*FString::Printf(TEXT("Slot_%d"), I))));
+#if SC_WITH_MESH_BUILDER
+        Slot.UVChannelData = FMeshUVChannelInfo(0.0f);
+#endif
+    }
     Mesh->GetPartial<FStaticMeshEngineData>().CreateBodySetup();
     auto* Body = Mesh->GetPartial<FStaticMeshEngineData>().GetBodySetup();
     Body->CollisionTraceFlag = CTF_UseComplexAsSimple;
@@ -316,6 +324,19 @@ bool FinishMesh(UStaticMesh* Mesh, const FSCDerivedMesh& Data, bool bBuildCollis
 }
 } // namespace
 
+namespace
+{
+Chaos::FTriangleMeshImplicitObjectPtr ReadCollision(const TArray<uint8>& Bytes, const FCustomVersionContainer& Versions)
+{
+    FMemoryReader Reader(Bytes);
+    Reader.SetCustomVersions(Versions);
+    Chaos::FChaosArchive Archive(Reader);
+    Chaos::FTriangleMeshImplicitObjectPtr Geometry;
+    Archive << Geometry;
+    return Reader.IsError() ? nullptr : Geometry;
+}
+}
+
 bool FSCMeshes::InstallCollision(UBodySetup* Body, const TArray<uint8>& Bytes, const FCustomVersionContainer& Versions,
                                       int32& TriangleCount, FString& Error)
 {
@@ -324,12 +345,8 @@ bool FSCMeshes::InstallCollision(UBodySetup* Body, const TArray<uint8>& Bytes, c
         Error = TEXT("Collision requested without a body or DeriveCollision data");
         return false;
     }
-    FMemoryReader Reader(Bytes);
-    Reader.SetCustomVersions(Versions);
-    Chaos::FChaosArchive Archive(Reader);
-    Chaos::FTriangleMeshImplicitObjectPtr Geometry;
-    Archive << Geometry;
-    if (Reader.IsError() || !Geometry)
+    const auto Geometry = ReadCollision(Bytes, Versions);
+    if (!Geometry)
     {
         Error = TEXT("Cannot instantiate derived Chaos BVH");
         return false;
@@ -415,6 +432,101 @@ bool FSCMeshes::FinishFineBuild(UStaticMesh* Mesh, const FSCDerivedMesh& Data, U
     return FinishMesh(Mesh, Data, bBuildCollision, Stats, Error,
         bBuildCollision ? Proxy->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr);
 }
+
+#if SC_WITH_MESH_BUILDER
+TUniquePtr<FSCRuntimeMeshData> FSCMeshes::BuildRuntimeNanite(const FSCDerivedMesh& Data, const FString& Label,
+    FString& Error, const FSCRuntimeMeshCancel* Cancel)
+{
+    if ((Cancel && Cancel->IsCancelled()) || !Data.bEnableNanite || !Data.bHasGeometry)
+    {
+        Error = TEXT("no eligible geometry or build cancelled");
+        return nullptr;
+    }
+    const FMeshDescription& Description = Data.Description;
+    const FStaticMeshConstAttributes Attributes(Description);
+    const auto Positions = Attributes.GetVertexPositions();
+    const auto Normals = Attributes.GetVertexInstanceNormals();
+    const auto Tangents = Attributes.GetVertexInstanceTangents();
+    const auto Signs = Attributes.GetVertexInstanceBinormalSigns();
+    const auto Colors = Attributes.GetVertexInstanceColors();
+    const auto UVs = Attributes.GetVertexInstanceUVs();
+    FSCRuntimeMeshSource Source;
+    Source.Name = Label;
+    auto& Vertices = Source.Vertices;
+    Vertices.UVs.SetNum(FMath::Max(1, UVs.GetNumChannels()));
+    TArray<uint32> IndexByCorner;
+    IndexByCorner.SetNumUninitialized(Description.VertexInstances().GetArraySize());
+    for (const FVertexInstanceID Corner : Description.VertexInstances().GetElementIDs())
+    {
+        IndexByCorner[Corner.GetValue()] = Vertices.Position.Add(Positions[Description.GetVertexInstanceVertex(Corner)]);
+        Vertices.TangentX.Add(Tangents[Corner]);
+        Vertices.TangentY.Add((Normals[Corner] ^ Tangents[Corner]).GetSafeNormal() * Signs[Corner]);
+        Vertices.TangentZ.Add(Normals[Corner]);
+        Vertices.Color.Add(FLinearColor(Colors[Corner]).ToFColorSRGB());
+        for (int32 Channel = 0; Channel < Vertices.UVs.Num(); ++Channel)
+            Vertices.UVs[Channel].Add(Channel < UVs.GetNumChannels() ? UVs.Get(Corner, Channel) : FVector2f::ZeroVector);
+    }
+    Source.Indices.Reserve(Description.Triangles().Num() * 3);
+    for (const FPolygonGroupID Group : Description.PolygonGroups().GetElementIDs())
+    {
+        const auto Triangles = Description.GetPolygonGroupTriangles(Group);
+        if (Triangles.IsEmpty()) continue;
+        if (!Data.MaterialNames.IsValidIndex(Group.GetValue()))
+        {
+            Error = TEXT("render section has no matching import slot");
+            return nullptr;
+        }
+        Source.Sections.Add({Group.GetValue(), uint32(Source.Indices.Num()), uint32(Triangles.Num())});
+        for (const FTriangleID Triangle : Triangles)
+            for (const FVertexInstanceID Corner : Description.GetTriangleVertexInstances(Triangle))
+                Source.Indices.Add(IndexByCorner[Corner.GetValue()]);
+    }
+    FSCRuntimeMeshOptions Options;
+    Options.bCollision = false; // The importer has the exact, unsplit Chaos geometry.
+    auto Built = SCRuntimeMesh::Build(MoveTemp(Source), Options, Error, Cancel);
+    if (Built)
+        for (auto& Section : Built->Render->LODResources[0].Sections)
+            Section.bEnableCollision = !Data.CollisionBytes.IsEmpty();
+    return Built;
+}
+
+UStaticMesh* FSCMeshes::InstallRuntimeNanite(FSCRuntimeMeshData& Render, UObject* Outer, int32 MaterialSlots,
+    const FSCDerivedMesh& Collision, const UStaticMesh* Proxy, FSCMeshBuildStats& Stats, FString& Error, bool* bInstallRefused)
+{
+    if (bInstallRefused) *bInstallRefused = false;
+    const UBodySetup* Body = Proxy ? Proxy->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr;
+    if (Body && Body->TriMeshGeometries.Num() == 1)
+        Render.Collision = Body->TriMeshGeometries[0];
+    else if (!Collision.CollisionBytes.IsEmpty())
+    {
+        Render.Collision = ReadCollision(Collision.CollisionBytes, Collision.CollisionVersions);
+        if (!Render.Collision)
+        {
+            Error = TEXT("Cannot instantiate derived Chaos BVH");
+            return nullptr;
+        }
+    }
+    TArray<UMaterialInterface*> Materials;
+    Materials.SetNumZeroed(MaterialSlots);
+    if (Proxy)
+        for (int32 Slot = 0; Slot < MaterialSlots; ++Slot) Materials[Slot] = Proxy->GetMaterial(Slot);
+    UStaticMesh* Mesh = SCRuntimeMesh::Install(Render, Outer, Materials, Error);
+    if (bInstallRefused) *bInstallRefused = !Mesh;
+    if (!Mesh) return nullptr;
+    for (int32 Slot = 0; Slot < MaterialSlots; ++Slot)
+        Mesh->GetStaticMaterials()[Slot].MaterialSlotName = FName(*FString::Printf(TEXT("Slot_%d"), Slot));
+    Stats.Triangles = Render.Stats.Triangles;
+    Stats.BuildSeconds = Render.Stats.WorkerMs() / 1000.0;
+    Stats.bNaniteEnabled = true;
+    Stats.NaniteReason = TEXT("accepted");
+    if (Render.Collision)
+    {
+        Stats.bCollision = true;
+        Stats.CollisionTriangles = Render.Collision->Elements().GetNumTriangles();
+    }
+    return FinishMesh(Mesh, Collision, false, Stats, Error) ? Mesh : nullptr;
+}
+#endif
 
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"

@@ -13,6 +13,8 @@
 #include "SCVehicleInstances.h"
 #include "SCViewerSubsystem.generated.h"
 
+class FSCImportedAssets;
+
 class ASCVehicle;
 class ASCViewerPawn;
 class ASCFirstPersonCharacter;
@@ -274,8 +276,8 @@ public:
      *  Citizen). */
     static FString CookedShipLevel(const FString& Entity);
     /** WP-O1-4: where a prepared (cooked) level lives, whether or not it exists: an object container
-     *  …/<style>/<name>.socpak -> /Game/SC/Hangars/Maps/<style>_<name>_<hash of the whole path, case-insensitive> (empty for
-     *  anything else); a ship
+     *  …/<style>/<name>.socpak -> /Game/SC/Hangars/Maps/<style>_<name>_<hash of the whole path, case-insensitive>, a
+     *  generated valley <scenario id>.valley -> …/<scenario id>_<hash> (empty for anything else); a ship
      *  /Game/SC/Ships/Maps/<entity>, with a variant (a paint baked in) /Game/SC/Ships/Maps/<entity>__<variant>. Characters
      *  outside [A-Za-z0-9_] become '_'. UnrealCitizen's prep step (-run=SCPrepare) writes them. */
     static FString EnvironmentLevelPath(const FString& Folder);
@@ -350,7 +352,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") ASCFirstPersonCharacter* GetFirstPerson() const;
     UFUNCTION(BlueprintCallable, Category = "SC|Viewer") bool SpawnWhereLooking();
     /** Folder harness adopts the imported actor without opening an archive. */
-    void AdoptPackageVehicle(ASCVehicle* Imported);
+    void AdoptPackageVehicle(ASCVehicle* Imported, const TSharedPtr<FSCImportedAssets>& Assets = nullptr);
     /** The FFI client (null before OpenArchive): WP-K1 exports cargo box packages through it. */
     TSharedPtr<ISCArchive, ESPMode::ThreadSafe> GetClient() const { return Client; }
     /** Whether this build reads Star Citizen's archive at all: the importer plugin (SCBridgeImport) registers the reader;

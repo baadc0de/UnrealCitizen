@@ -11,6 +11,10 @@
 class UStaticMesh;
 class UMaterialInterface;
 class UBodySetup;
+#if SC_WITH_MESH_BUILDER
+struct FSCRuntimeMeshData;
+class FSCRuntimeMeshCancel;
+#endif
 struct SCBRIDGE_API FSCRigNode
 {
     FString SourceName;
@@ -115,6 +119,13 @@ public:
     static bool IsFineBuildReady(const UStaticMesh* Mesh);
     static bool FinishFineBuild(UStaticMesh* Mesh, const FSCDerivedMesh& Data, UStaticMesh* Proxy,
         bool bBuildCollision, bool bWait, FSCMeshBuildStats& Stats, FString& Error);
+#if SC_WITH_MESH_BUILDER
+    static TUniquePtr<FSCRuntimeMeshData> BuildRuntimeNanite(const FSCDerivedMesh& Data, const FString& Label,
+        FString& Error, const FSCRuntimeMeshCancel* Cancel = nullptr);
+    static UStaticMesh* InstallRuntimeNanite(FSCRuntimeMeshData& Render, UObject* Outer, int32 MaterialSlots,
+        const FSCDerivedMesh& Collision, const UStaticMesh* Proxy, FSCMeshBuildStats& Stats, FString& Error,
+        bool* bInstallRefused = nullptr);
+#endif
     // glTF (right, up, backward), metres -> UE (forward, right, up), centimetres.
     static FVector Position(const FVector& V) { return FVector(-V.Z, V.X, V.Y) * 100.0; }
     static FMatrix Transform(const FMatrix& Gltf);
