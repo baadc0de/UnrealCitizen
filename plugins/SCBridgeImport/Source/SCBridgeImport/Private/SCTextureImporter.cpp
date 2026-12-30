@@ -8,6 +8,9 @@
 #include "SCBridgeClient.h" // scbridge.h: sc_dds_prepare / sc_dds_mean_rgb
 #include "Async/ParallelFor.h"
 #include "Engine/Texture2D.h"
+#if WITH_EDITOR && WITH_EDITORONLY_DATA
+#include "RenderCooker/TextureBuildData.h"
+#endif
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
 #include "Modules/ModuleManager.h"
@@ -443,6 +446,10 @@ UTexture2D* FSCTextureImporter::Create(FSCDecodedTexture&& D, UObject* Outer)
     if (D.Key.Role == ESCTextureRole::Lookup)
     {
         T->CompressionSettings = TC_VectorDisplacementmap; // Keep the lookup values uncompressed when cooking.
+        T->LODGroup = TEXTUREGROUP_ColorLookupTable;
+#if WITH_EDITOR && WITH_EDITORONLY_DATA
+        T->GetPartial<FTextureBuildData>().MipGenSettings = TMGS_NoMipmaps; // Mips would mix adjacent slices.
+#endif
         T->Filter = TF_Bilinear;
         T->AddressX = T->AddressY = TA_Clamp;
     }

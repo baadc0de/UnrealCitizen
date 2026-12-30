@@ -1715,7 +1715,23 @@ bool FSCMaterialsDdsTextures::RunTest(const FString&)
     FFileHelper::SaveArrayToFile(MakeDds(72, 4, 4, 1, 8, {0x30, 0x84, 0x30, 0x84, 0, 0, 0, 0}), *(Dir / TEXT("c.dds")));
     FFileHelper::SaveArrayToFile(MakeDds(71, 4, 4, 1, 8, {0x30, 0x84, 0x30, 0x84, 0, 0, 0, 0}), *(Dir / TEXT("l.dds")));
     FFileHelper::SaveArrayToFile(MakeDds(84, 8, 8, 2, 64, TArray<uint8>(Bc5.GetData(), 64)), *(Dir / TEXT("short.dds")));
+    TArray<uint8> Atlas; Atlas.SetNumZeroed(8 * 128 * 4);
+    FFileHelper::SaveArrayToFile(MakeDds(87, 8, 128, 1, Atlas.Num(), Atlas), *(Dir / TEXT("lookup.dds")));
     FSCFolderPackageSource Source(Dir);
+
+    FSCDecodedTexture Lookup;
+    if (TestTrue(TEXT("decode lookup atlas"), FSCTextureImporter::Decode(Source, {TEXT("lookup.dds"), ESCTextureRole::Lookup}, Lookup)))
+    {
+        UTexture2D* Table = FSCTextureImporter::Create(MoveTemp(Lookup), GetTransientPackage());
+        if (TestNotNull(TEXT("lookup texture"), Table))
+        {
+            TestEqual(TEXT("lookup mip count"), Table->GetNumMips(), 1);
+            TestEqual(TEXT("lookup LOD group"), Table->LODGroup.GetValue(), TEXTUREGROUP_ColorLookupTable);
+#if WITH_EDITORONLY_DATA
+            TestEqual(TEXT("lookup mip generation on cook"), Table->GetMipGenSettings(), TMGS_NoMipmaps);
+#endif
+        }
+    }
 
     FSCDecodedTexture Normal, Color, Linear, Short, AsColor;
     TestTrue(TEXT("decode BC5 normal"), FSCTextureImporter::Decode(Source, {TEXT("n.dds"), ESCTextureRole::Normal}, Normal));
