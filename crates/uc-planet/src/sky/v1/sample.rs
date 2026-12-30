@@ -4,7 +4,7 @@ use std::f64::consts::FRAC_PI_4;
 use super::{BodySky, Weather};
 use crate::{
     PostAddr,
-    hash::stream,
+    hash::{mix, stream},
     noise::Noise,
     sky::{
         KEYFRAME_TICKS, NODE_SHIFT, Node, SkyNode,
@@ -95,22 +95,22 @@ impl Weather {
         let sky = self.body(spot.node.parts().0);
         let into = tick - u64::from(corners.keyframe) * KEYFRAME_TICKS;
         assert!(into <= KEYFRAME_TICKS);
+        // The eight weights, exact: they sum to 2^46.
         let [s, t] = spot.share.map(i64::from);
-        let later = (into as i64) << 16;
-        let bilinear = |v: [i64; 4]| {
-            let (near, far) = (v[0] * (ONE - s) + v[1] * s, v[2] * (ONE - s) + v[3] * s);
-            (near * (ONE - t) + far * t) >> 16
+        let later = ((into as i64) << 14) / KEYFRAME_TICKS as i64;
+        let flat = [(ONE - s) * (ONE - t), s * (ONE - t), (ONE - s) * t, s * t];
+        let weights = [(1 << 14) - later, later].map(|w| flat.map(|f| f * w));
+        // The value of a field at 2^16.
+        let field = |get: fn(&Node) -> i64| -> i64 {
+            let sum = |k: usize| (0..4).map(|n| get(&corners.nodes[k][n]) * weights[k][n]).sum::<i64>();
+            (sum(0) + sum(1)) >> 30
         };
-        // The value of the field at 2^16.
-        let field = |get: &dyn Fn(&Node) -> i64| {
-            let [now, next] = [0, 1].map(|k: usize| bilinear(corners.nodes[k].each_ref().map(get)));
-            now + (next - now) * (later / KEYFRAME_TICKS as i64) / ONE
-        };
-        let ground = bilinear(corners.ground_m.map(i64::from));
-        let share = |get: &dyn Fn(&Node) -> i64| (field(get) * ONE / 255 >> 16) as i32;
-        let low: Vec3 = std::array::from_fn(|x| field(&|n| i64::from(n.wind_low[x])));
-        let high: Vec3 = std::array::from_fn(|x| field(&|n| i64::from(n.wind_high[x])));
-        let storminess = share(&|n| i64::from(n.storminess));
+        let ground = corners.ground_m.iter().zip(flat).map(|(&g, w)| i64::from(g) * w).sum::<i64>() >> 16;
+        let share = |get: fn(&Node) -> i64| (field(get) / 255) as i32;
+        let low = [field(|n| n.wind_low[0].into()), field(|n| n.wind_low[1].into()), field(|n| n.wind_low[2].into())];
+        let high =
+            [field(|n| n.wind_high[0].into()), field(|n| n.wind_high[1].into()), field(|n| n.wind_high[2].into())];
+        let storminess = share(|n| i64::from(n.storminess));
         // Height above the climate's ground, metres at 2^16.
         let far = sqrt(place.iter().map(|&c| c * c).sum());
         let up = aloft(((far - sky.ball.radius) << 6) - ground);
@@ -118,14 +118,14 @@ impl Weather {
         let gust = ONE + mul(sky.gust(place, mean, tick), ONE * 3 / 10 + i64::from(storminess) * 3 / 4);
         Sample {
             wind: mean.map(|c| ((c * 10 >> 16) * gust >> 16) as i32),
-            cover_low: share(&|n| i64::from(n.cover_low)),
-            cover_high: share(&|n| i64::from(n.cover_high)),
+            cover_low: share(|n| i64::from(n.cover_low)),
+            cover_high: share(|n| i64::from(n.cover_high)),
             storminess,
-            base_m: (field(&|n| i64::from(n.base_m())) >> 16) as i32,
-            top_m: (field(&|n| i64::from(n.top_m())) >> 16) as i32,
-            rain: (field(&|n| i64::from(n.rain)) * 250 >> 16) as i32,
-            visibility_m: sight_m(field(&|n| i64::from(n.visibility))) as i32,
-            temperature: (field(&|n| i64::from(n.temperature)) >> 16) as i32,
+            base_m: (field(|n| i64::from(n.base_m())) >> 16) as i32,
+            top_m: (field(|n| i64::from(n.top_m())) >> 16) as i32,
+            rain: (field(|n| i64::from(n.rain)) * 250 >> 16) as i32,
+            visibility_m: sight_m(field(|n| i64::from(n.visibility))) as i32,
+            temperature: (field(|n| i64::from(n.temperature)) >> 16) as i32,
         }
     }
 }
@@ -145,27 +145,25 @@ impl BodySky {
     /// Travelling noise of two sizes, about +-1 at 2^16. `wind` in cm/s at 2^16.
     fn gust(&self, place: Vec3, wind: Vec3, tick: u64) -> i64 {
         [0, 1]
-            .into_iter()
             .map(|c| {
                 let t = tick as i64 + c * GUST_LIFE / 2;
                 let (n, age) = (t / GUST_LIFE, t % GUST_LIFE);
                 // 1 cm/s is 128/750 units a tick.
-                let from: Vec3 = std::array::from_fn(|x| place[x] - ((wind[x] * age / 750) >> 9));
+                let key = self.gust_jumps ^ ((n as u64) << 3 | (c as u64) << 2);
+                let from: Vec3 = std::array::from_fn(|x| {
+                    place[x] - ((wind[x] * age / 750) >> 9) + (mix(key + x as u64) >> 20) as i64
+                });
                 let weight = sin(((age << 31) / GUST_LIFE) as u32) >> 14;
-                let field: i64 = GUSTS
-                    .iter()
-                    .enumerate()
-                    .map(|(o, &m)| {
-                        let key = self.gusts ^ ((n as u64) << 2 | (c as u64) << 1 | o as u64);
-                        Noise::new(key, m).sample(from) >> (6 + o)
-                    })
-                    .sum();
-                mul(field, weight)
+                let [wide, small] = [0, 1].map(|o| self.gusts[o].sample(from) >> (6 + o));
+                mul(wide + small, weight)
             })
+            .iter()
             .sum()
     }
 }
 
-pub(super) fn gust_stream(seed: u64, body: u8) -> u64 {
-    stream(seed, body, 9_902)
+/// The two sizes of gusts and the stream of their rebirths.
+pub(super) fn gusts(seed: u64, body: u8) -> ([Noise; 2], u64) {
+    let noise = |o: usize| Noise::new(stream(seed, body, 9_910 + o as u32), GUSTS[o]);
+    ([noise(0), noise(1)], stream(seed, body, 9_902))
 }

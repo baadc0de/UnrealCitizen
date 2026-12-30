@@ -8,6 +8,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     thread,
+    time::Instant,
 };
 
 use uc_planet::{
@@ -18,7 +19,7 @@ use uc_planet::{
     },
 };
 
-const USAGE: &str = "usage: sky node <face> <i> <j> | storms | storm <id> | belts | picture <png> | film <mp4>
+const USAGE: &str = "usage: sky node <face> <i> <j> | storms | storm <id> | belts | cost | picture <png> | film <mp4>
   --seed 1 --radius 1000 (km) --rate 1 (storms) --keyframe 0 --level 0 (film and picture: 1) --threads 8
   film, belts: --hours 21 (three days of the body); belts: --step 60 (keyframes)";
 /// Hours of the body's day, for the clock in the corner.
@@ -86,6 +87,7 @@ fn main() -> Result<()> {
         }
         ["storm", id] => passport(&weather, body.id, StormId(u64::from_str_radix(id, 16)?), keyframe)?,
         ["belts"] => belts(&weather, body, keyframe, hours * 60, args.option("step", 60)?, args.option("level", 2)?, threads),
+        ["cost"] => cost(&weather, body, keyframe),
         ["picture", file] => {
             let screen = Screen::new(&weather, body, args.option("level", 1)?, rate, threads);
             write_png(Path::new(file), &screen.frame(&weather, keyframe, keyframe))?;
@@ -217,6 +219,57 @@ fn belts(weather: &Weather, body: Body, from: u32, keyframes: u32, step: u32, le
         lives[1] / count,
         lives[3] / count * 100.0
     );
+}
+
+/// The gates of section 6, on one thread: medians over the batches, over single nodes and over runs of samples.
+fn cost(weather: &Weather, body: Body, keyframe: u32) {
+    let side = weather.nodes_a_side(body.id);
+    let line = side.ilog2() as u8;
+    // (a step that touches every face and latitude in turn)
+    let place = |n: u32| PostAddr::new(body.id, (n % 6) as u8, line, n.wrapping_mul(7919) % side, n.wrapping_mul(104_729) % side);
+    let report = |what: &str, mut each: Vec<f64>| {
+        each.sort_by(f64::total_cmp);
+        let at = |share: f64| each[((each.len() - 1) as f64 * share) as usize];
+        println!("{what}: median {:.3} us, 5 % {:.3}, 95 % {:.3}, worst {:.3}", at(0.5), at(0.05), at(0.95), at(1.0));
+    };
+    let mut out = vec![];
+    for (what, level, size, count) in [("whole body, level 2", 2, side / 4, 24), ("window of 256 x 256, level 0", 0, 256, 60)] {
+        let each = (0..count).map(|n| {
+            let (_, face, _, i, j) = place(n).parts();
+            let first = if level == 2 { PostAddr::new(body.id, face, line, 0, 0) } else { PostAddr::new(body.id, face, line, i / 2, j / 2) };
+            let start = Instant::now();
+            weather.nodes(first, [size; 2], level, keyframe + n, &mut out);
+            start.elapsed().as_secs_f64() * 1e6 / f64::from(size * size)
+        });
+        report(&format!("a node of the {what}"), each.collect());
+    }
+    for level in [0, 2] {
+        let each = (0..20_000).map(|n| {
+            let start = Instant::now();
+            std::hint::black_box(weather.node(place(n), level, keyframe + n % 977));
+            start.elapsed().as_secs_f64() * 1e6
+        });
+        report(&format!("a node alone, level {level}"), each.collect());
+    }
+    let mut spots = vec![];
+    for n in 0..64 {
+        let up = place(n * 31).direction();
+        let at = up.map(|c| (c * (f64::from(body.radius_m) + 500.0) * 1024.0) as i64);
+        let spot = weather.spot(body.id, at);
+        spots.push((at, spot, weather.corners(spot.node, keyframe)));
+    }
+    for with_spot in [false, true] {
+        let each = (0..2_000).map(|run| {
+            let start = Instant::now();
+            for (n, (at, spot, corners)) in spots.iter().enumerate() {
+                let spot = if with_spot { weather.spot(body.id, *at) } else { *spot };
+                let tick = u64::from(keyframe) * KEYFRAME_TICKS + (run + n as u64 * 53) % KEYFRAME_TICKS;
+                std::hint::black_box(weather.sample(corners, &spot, *at, tick));
+            }
+            start.elapsed().as_secs_f64() * 1e6 / spots.len() as f64
+        });
+        report(if with_spot { "a sample and its spot" } else { "a sample" }, each.collect());
+    }
 }
 
 fn climate_at(weather: &Weather, body: Body, latitude: f64) -> Climate {

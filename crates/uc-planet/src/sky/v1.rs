@@ -18,7 +18,10 @@ use super::{
     Body, Fall, KEYFRAME_TICKS, NODE_SHIFT, Node, Sky, SkyNode, Storm, StormId, Strike,
     fixed::{ONE, Vec3, add, dot, either, mul, sight_code, smooth, sqrt, sub},
 };
-use crate::lattice::{coord, direction_uv, place};
+use crate::{
+    lattice::{coord, direction_uv, place},
+    noise::Noise,
+};
 
 /// The storms are sorted for blocks of this many nodes a side.
 const BLOCK: u32 = 16;
@@ -39,7 +42,8 @@ struct BodySky {
     storms: u64,
     lines: u64,
     lightning: u64,
-    gusts: u64,
+    gusts: [Noise; 2],
+    gust_jumps: u64,
 }
 
 /// A radius in units of 2^-10 m, and turns against distances over it.
@@ -91,6 +95,7 @@ impl Weather {
                 let k = lattice_level(body.radius_m);
                 let ball = Ball::new(body.radius_m);
                 let [storms, lines, lightning] = storms::streams(seed, body.id);
+                let (gusts, gust_jumps) = sample::gusts(seed, body.id);
                 BodySky {
                     body,
                     k,
@@ -100,7 +105,8 @@ impl Weather {
                     storms,
                     lines,
                     lightning,
-                    gusts: sample::gust_stream(seed, body.id),
+                    gusts,
+                    gust_jumps,
                 }
             })
             .collect();
