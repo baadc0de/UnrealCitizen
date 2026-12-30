@@ -136,6 +136,9 @@ try {
                        @{console=$wind},
                        @{console="sc.PlantWind.Lens $($shot.lens)"},
                        @{console="sc.PlantWind.Sun $($shot.sun[0]) $($shot.sun[1])"})
+            if ($null -ne $shot.showShip) {
+                $setup += @{console="sc.PlantWind.ShowShip $([int][bool]$shot.showShip)"}
+            }
             $steps = @()
             if ($shot.to -or $shot.lookTo) {
                 $endAt = if ($shot.to) { $shot.to } else { $shot.at }

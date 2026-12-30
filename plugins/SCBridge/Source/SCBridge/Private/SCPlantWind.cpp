@@ -1,4 +1,5 @@
 #include "SCPlantWind.h"
+#include "SCVehicle.h"
 #include "SCViewerPawn.h"
 #include "SCViewerSubsystem.h"
 
@@ -137,6 +138,13 @@ void Lens(const TArray<FString>& Args, UWorld* World)
         if (auto* Pawn = Viewer->GetViewerPawn()) Pawn->Camera->SetFieldOfView(Fov);
 }
 
+void ShowShip(const TArray<FString>& Args, UWorld* World)
+{
+    if (!World || Args.Num() != 1) return;
+    if (auto* Viewer = USCViewerSubsystem::Get(World))
+        if (auto* Ship = Viewer->GetVehicle()) Ship->SetActorHiddenInGame(Args[0] == TEXT("0"));
+}
+
 FAutoConsoleCommandWithWorldAndArgs WindCommand(TEXT("sc.PlantWind"), TEXT("Set plant wind in m/s, optionally with a heading in degrees."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&SetWind));
 FAutoConsoleCommandWithWorldAndArgs FreezeCommand(TEXT("sc.PlantWind.Freeze"), TEXT("Freeze (1) or resume (0) plant bones."),
@@ -147,6 +155,8 @@ FAutoConsoleCommandWithWorldAndArgs SunCommand(TEXT("sc.PlantWind.Sun"), TEXT("A
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Sun));
 FAutoConsoleCommandWithWorldAndArgs LensCommand(TEXT("sc.PlantWind.Lens"), TEXT("Set the viewer field of view for a wind shot."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Lens));
+FAutoConsoleCommandWithWorldAndArgs ShowShipCommand(TEXT("sc.PlantWind.ShowShip"), TEXT("Set the parked ship's visibility for a wind shot."),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ShowShip));
 }
 
 FLinearColor SCPlantWind::Read(UWorld& World)
