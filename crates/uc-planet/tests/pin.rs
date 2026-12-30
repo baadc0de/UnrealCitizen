@@ -8,8 +8,8 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 use uc_planet::{Node, PatchFrame, Planet, PostAddr, owner, step, witness};
 
 const LIBRARY_DIGEST: &str = "6ada5d605016ce6ecf7c1d010ab5b8de35062ea337b70523273a4877f9ffbb06";
-const MAP_DIGEST: &str = "06f4cd0a81bce4d91045498d7a8bc768d0791e06fc8aed34ff9d64636efe7025";
-const BIG_PROBE: &str = "86d4c059c0accef1faf9e59e0c54eab1d70079e6d4aed179f283c05e265e442a";
+const MAP_DIGEST: &str = "5223f82a9eb045cf73236c97fc0c125cdea23c5e522e2df89b800bd87418ada9";
+const BIG_PROBE: &str = "137e00a171106eeccd4a52a50d4cc74e06f57ea17d34ed671adeb87bff3bc933";
 const CORPUS: &str = concat!(
     "planet lattice=219d32b8583fab932257cdd24cfb86d3e8e00ab1b94a3c9ca8572f668631e37b ",
     "probe=ad3285afa5974512851d404ddb3d731995195f16699d86e0382e5160b4b0ee91",

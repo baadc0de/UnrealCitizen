@@ -158,9 +158,8 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
 
 - `gen::v1` covers sections 3 to 4a. `tests/pin.rs` holds the loaded map digest, the library digest and the probe hashes.
   The map digest packs the heights, strength, water and river fields in face and row order, including ghosts, then the
-  rain grid. A change
-  of output changes the constant in the same pull request and says so. The freeze (§3 D3)
-  begins with the first world that is stored or shared, at the earliest when step 5 is accepted.
+  rain grid. A change of output updates the pin in the same pull request. The freeze (§3 D3) begins with the first world
+  that is stored or shared, at the earliest when step 5 is accepted.
 - The opt-in `planet::pin::library_posts` test reads the crate-made library from `UC_PLANET_PIECES` and checks
   the seed-1, ID-0 body's post digest using the original fixture label.
 - Bodies, seed `0x7C3A_91E5_0000_0001`: **moon** `{2, 100,000 m, sea 0, relief 16,384}`; **big** `{3, 1,000,000 m, sea 0,

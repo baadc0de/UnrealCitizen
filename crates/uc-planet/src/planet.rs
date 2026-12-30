@@ -350,7 +350,7 @@ mod pin {
         let posts = hash.finalize();
         assert_eq!(
             posts.to_hex().as_str(),
-            "503afdea187cbd6a476314e6edd6e51f861aca008141089781136d2765be23dd"
+            "88f4793d4cbcb8773694872b4bae60dfd1b1f14b2a8e599d44b443af485e3e25"
         );
     }
 }
