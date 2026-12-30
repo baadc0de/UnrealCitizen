@@ -19,8 +19,8 @@ try {
                 if ($exists -or ($failCreate -and $calls -match '^release create')) { "refs/tags/$tag`t$commit" }
                 return
             }
-            if ($previous) { "1`t$previous`tfalse`t$base`thttps://example.invalid/previous" }
-            if ($failCreate -and $calls -match '^release create') { "2`t$tag`ttrue`t$commit`thttps://example.invalid/draft" }
+            if ($previous) { "1`t$previous`tfalse`t$base" }
+            if ($failCreate -and $calls -match '^release create') { "2`t$tag`ttrue`t$commit" }
         } elseif ($Argv[0] -eq 'release' -and $Argv[1] -eq 'create') {
             foreach ($value in @('--prerelease', '--latest=false', '--target', $commit, $zip, $tag, 'SC Viewer nightly 2026-12-30')) {
                 if ($value -notin $Argv) { throw "missing create argument: $value" }

@@ -157,13 +157,15 @@ function Invoke-ViewerCheck {
     $log = "$verify\viewer-shipping.log"
     $picture = "$verify\viewer-check.png"
     [IO.File]::WriteAllText("$verify\route.txt", "4 shot viewer-check 1`n")
+    # A fresh user dir gets the archive hangar. -SCDefaults would select the procedural hangar.
     $argv = @('-unattended', '-nosplash', '-nosound', '-RenderOffScreen', '-windowed', '-ForceRes', '-ResX=1280', '-ResY=720',
-        "-userdir=$verify\user", "-SCCacheDir=$verify\cache", "-abslog=$log", '-SCDefaults', '-SCLoad=DRAK_Cutlass_Black',
+        "-userdir=$verify\user", "-SCCacheDir=$verify\cache", "-abslog=$log", '-SCLoad=DRAK_Cutlass_Black',
         '-SCCamera=orbit', "-SCScript=$verify\route.txt", "-SCShotDir=$verify", '-SCQuitAfterLoad', '-SCHold=15')
     $startup = [Diagnostics.ProcessStartInfo]::new("$install\SCViewer.exe", (($argv | ForEach-Object { Format-EditorArg $_ }) -join ' '))
     $startup.WorkingDirectory = $install
     $startup.UseShellExecute = $false
     $startup.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+    $startup.EnvironmentVariables.Remove('SC_DATA_P4K')
     $launcher = [Diagnostics.Process]::Start($startup)
     $needed = 'scbridge.dll', 'embree4.dll', 'tbb12.dll', 'tbbmalloc.dll'
     $loaded = @{}
@@ -196,6 +198,10 @@ function Invoke-ViewerCheck {
         if ($said -notmatch 'VEHICLE_SPAWN [^\r\n]*\bentity=DRAK_Cutlass_Black ok=1\b' -or
             $said -notmatch 'AUTOMATION_DONE all_succeeded=1' -or $said -notmatch 'SCRIPT_DONE ') {
             throw "Shipping load or screenshot route did not finish in $log"
+        }
+        if ($said -notmatch 'VIEWER_LOAD result=ESCLoadPhase::Succeeded entity=DRAK_Cutlass_Black reused=0 [^\r\n]*export_cache_hit=0 tar_bytes=[1-9]' -or
+            $said -notmatch 'ENVIRONMENT_IMPORT [^\r\n]*\bmeshes=[1-9]' -or $said -match 'ENVIRONMENT failed:') {
+            throw "Cold ship or default hangar import not witnessed in $log"
         }
         $measured = Measure-ViewerPicture $picture
         "VIEWER_PICTURE $($measured.Size) luma_p05=$($measured.P05) luma_p95=$($measured.P95)"
@@ -268,11 +274,11 @@ function Invoke-ViewerRelease([string[]]$Passed, [string]$Day, [string]$Commit, 
     }
     function Get-NightlyReleaseRows {
         $rows = @(Invoke-ReleaseGh @('api', '--paginate', "$api/releases?per_page=100", '--jq',
-            '.[] | [.id,.tag_name,.draft,.target_commitish,.html_url] | @tsv'))
+            '.[] | [.id,.tag_name,.draft,.target_commitish] | @tsv'))
         foreach ($row in $rows) {
-            $id, $name, $draft, $target, $url = $row -split "`t", 5
+            $id, $name, $draft, $target = $row -split "`t", 4
             if ($id -match '^\d+$' -and $name -match '^nightly-\d{4}-\d{2}-\d{2}$') {
-                [pscustomobject]@{ Id = $id; Tag = $name; Draft = $draft -eq 'true'; Target = $target; Url = $url }
+                [pscustomobject]@{ Id = $id; Tag = $name; Draft = $draft -eq 'true'; Target = $target }
             }
         }
     }
