@@ -1714,20 +1714,27 @@ def ground_master():
     cover = g.vector("CoverColor", (0.071, 0.078, 0.045), "Ground")
     litter = g.vector("LitterColor", (0.083, 0.072, 0.058), "Ground")
     mask = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=1), "")
-    cover_fade = g.custom("return Use * smoothstep(2500, 8500, D);", f1, D=distance,
-                          Use=g.scalar("UseCoverWeights", 0.0, "Ground"))
+    use_cover = g.scalar("UseCoverWeights", 0.0, "Ground")
+    cover_fade = g.custom("return smoothstep(2500, 8500, D);", f1, D=distance)
+    core = g.custom("""
+        return smoothstep(0, 8, Half - max(abs(UV.x), abs(UV.y)));
+        """, f1, UV=uv, Half=g.scalar("CoreHalfM", 256.0, "Ground"))
+    litter_weight = g.mul(use_cover, part(g, mask, "g"))
+    forest_bed = g.mul(litter_weight, g.mul(core, g.one_minus(cover_fade)))
     colour = g.lerp(ground, g.vector("BedrockColor", (0.19, 0.182, 0.17), "Ground"), stone)
-    colour = g.lerp(colour, litter, g.mul(part(g, mask, "g"), cover_fade))
-    colour = g.lerp(colour, cover, g.mul(part(g, mask, "r"), cover_fade))
+    colour = g.lerp(colour, litter, g.add(g.mul(litter_weight, cover_fade), forest_bed))
+    colour = g.lerp(colour, cover, g.mul(g.mul(use_cover, part(g, mask, "r")), cover_fade))
+    colour = g.mul(colour, g.lerp(g.const(1.0), g.const(0.65), forest_bed))
     colour = g.mul(colour, part(g, macro, "r"))
     albedo = g.lerp(colour, g.custom(OVERLAY, f3, A=result["light"], B=colour), grain)
     # The game adds the picture's roughness to the layer's, both as GGX alpha, the square of ours.
     fine = g.gloss_to_roughness(g.lerp(g.const(0.0), result["smoothness"], detail))
     rough = g.sqrt(g.saturate(g.add(g.mul(fine, fine), g.scalar("Roughness", 0.8, "Ground"))))
+    rough = g.lerp(rough, g.const(1.0), forest_bed)
     normal = g.custom("""
         float2 xy = float2(dot(N.xy, A), dot(N.xy, float2(-A.y, A.x))) * Detail;
         return float3(xy, sqrt(max(1e-6, 1 - dot(xy, xy))));
-        """, f3, N=result["normal"], A=axis, Detail=detail)
+        """, f3, N=result["normal"], A=axis, Detail=g.mul(detail, g.lerp(g.const(1.0), g.const(1.6), forest_bed)))
     g.slab(g.conserve(albedo, f0), f0, None, rough, normal)
     return g.save()
 

@@ -126,6 +126,14 @@ pub(crate) struct Scatter<'a> {
     rocks: [Vec<(&'a Limits, i64, &'a Variant)>; 2],
     seed: u64,
     season: i64,
+    has_litter: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Combined,
+    Living,
+    Litter,
 }
 
 #[derive(Clone, Copy)]
@@ -142,7 +150,7 @@ pub(crate) struct Pick<'a> {
 impl<'a> Scatter<'a> {
     pub fn new(kit: &'a Kit, edge: i32, size_range: [i32; 2]) -> Self {
         let key = &kit.key;
-        let plants = kit
+        let plants: Vec<_> = kit
             .species
             .iter()
             .filter_map(|species| {
@@ -179,11 +187,15 @@ impl<'a> Scatter<'a> {
                 rocks[usize::from(variant.cover)].push((&rock.limits, chance, variant));
             }
         }
+        let has_litter = plants
+            .iter()
+            .any(|plant| plant.variants.iter().flatten().any(|r| r.variant.litter));
         Self {
             plants,
             rocks,
             seed: key.seed,
             season: i64::from(key.season_ppm),
+            has_litter,
         }
     }
 
@@ -191,11 +203,16 @@ impl<'a> Scatter<'a> {
         self.plants.is_empty() && self.rocks.iter().all(Vec::is_empty)
     }
 
+    pub fn has_litter(&self) -> bool {
+        self.has_litter
+    }
+
     pub fn radii(&self, kit: &Kit) -> [i64; 2] {
         let variants = self
             .plants
             .iter()
             .flat_map(|p| p.variants.iter().flatten().map(|r| r.variant))
+            .filter(|v| !v.litter)
             .chain(self.rocks.iter().flatten().map(|&(_, _, v)| v));
         variants.fold([0, 0], |[stem, crown], variant| {
             let mesh = &kit.meshes[variant.mesh];
@@ -212,12 +229,41 @@ impl<'a> Scatter<'a> {
     }
 
     pub fn pick(&self, cell: Cell, point: [i32; 2], fields: Fields) -> [Option<Pick<'a>>; 2] {
-        let acceptance = draw(cell.bits(self.seed, 2), ONE);
-        let cover_acceptance = draw(cell.bits(self.seed, 8), ONE);
-        let rocks = [
-            self.rock(cell, fields, false, acceptance),
-            self.rock(cell, fields, true, cover_acceptance),
-        ];
+        self.pick_pass(cell, point, fields, Pass::Combined)
+    }
+
+    pub fn living(&self, cell: Cell, point: [i32; 2], fields: Fields) -> [Option<Pick<'a>>; 2] {
+        self.pick_pass(cell, point, fields, Pass::Living)
+    }
+
+    pub fn litter(&self, cell: Cell, point: [i32; 2], fields: Fields) -> [Option<Pick<'a>>; 2] {
+        self.pick_pass(cell, point, fields, Pass::Litter)
+    }
+
+    fn pick_pass(
+        &self,
+        cell: Cell,
+        point: [i32; 2],
+        fields: Fields,
+        pass: Pass,
+    ) -> [Option<Pick<'a>>; 2] {
+        let litter = pass == Pass::Litter;
+        let salt = if litter { 64 } else { 0 };
+        let acceptance = draw(cell.bits(self.seed, 2 + salt), ONE);
+        let cover_acceptance = draw(cell.bits(self.seed, 8 + salt), ONE);
+        let rocks = if litter {
+            [None; 2]
+        } else {
+            [
+                self.rock(cell, fields, false, acceptance),
+                self.rock(cell, fields, true, cover_acceptance),
+            ]
+        };
+        let allowed = |v: &Variant| match pass {
+            Pass::Combined => true,
+            Pass::Living => !v.litter,
+            Pass::Litter => v.litter,
+        };
         let mut growth_noise = [[None; 3]; 3];
         let mut primary = List::default();
         let mut covers = List::default();
@@ -228,12 +274,9 @@ impl<'a> Scatter<'a> {
                 .light_ppm
                 .as_ref()
                 .map_or(ONE, |l| l.factor(fields.light_ppm));
-            if plant
-                .variants
-                .iter()
-                .zip(&rocks)
-                .all(|(variants, rock)| variants.is_empty() || rock.is_some())
-            {
+            if plant.variants.iter().zip(&rocks).all(|(variants, rock)| {
+                rock.is_some() || !variants.iter().any(|r| allowed(r.variant))
+            }) {
                 continue;
             }
             let mut health = species.limits.vitality(fields);
@@ -260,9 +303,12 @@ impl<'a> Scatter<'a> {
             }
             let stages = species.shade_ppm.len().max(1) as i64;
             let stage = health * stages;
-            let regrowth = fields.regrowth_ppm > draw(cell.bits(self.seed, 22), ONE)
+            let regrowth = mul(
+                fields.regrowth_ppm,
+                ramp(150_000, 600_000, fields.light_ppm),
+            ) > draw(cell.bits(self.seed, 22), ONE)
                 && species.shade_ppm.iter().any(|&shade| shade > 0);
-            let young_stage = stage / 2 + draw(cell.bits(self.seed, 23), stage / 4);
+            let young_stage = stage / 3 + draw(cell.bits(self.seed, 23), stage / 3);
             let season_span = i64::from(species.season_ppm);
             let season = (self.season
                 + mul(
@@ -287,20 +333,30 @@ impl<'a> Scatter<'a> {
                         stage
                     }
                 };
-                let value = |rated: &RatedVariant| {
+                let effect = |rated: &RatedVariant| {
                     let stage = growth_stage(rated.variant);
                     let [first, last] = rated.variant.stages.map(|s| i64::from(s) * ONE);
-                    let effect = mul(
+                    mul(
                         ramp(first - ONE, first, stage),
                         ramp(last + 2 * ONE, last + ONE, stage),
-                    );
-                    let exposure = if rated.variant.litter {
+                    )
+                };
+                let value = |rated: &RatedVariant| {
+                    if !allowed(rated.variant) {
+                        return 0;
+                    }
+                    let exposure = if litter && !cover {
+                        ramp(0, ONE / 2, fields.canopy_ppm)
+                    } else if rated.variant.litter {
                         fields.canopy_ppm
                     } else {
                         light
                     };
-                    let vitality = mul(mul(health, effect), exposure);
-                    let chance = if cover {
+                    let potential = mul(health, effect(rated));
+                    let vitality = mul(potential, exposure);
+                    let chance = if cover && litter {
+                        mul(ramp(0, 10_000, potential), ramp(0, 400_000, exposure))
+                    } else if cover {
                         ramp(0, 10_000, vitality)
                     } else {
                         mul(i64::from(species.sparsity_ppm).clamp(0, ONE), vitality)
@@ -322,7 +378,17 @@ impl<'a> Scatter<'a> {
                 if total == 0 {
                     continue;
                 }
-                let mut ticket = (u128::from(cell.bits(self.seed, 5 + slot as u32)) * total) >> 32;
+                if litter && !cover {
+                    // A separate attempt still uses the log fraction of the authored variants.
+                    let authored: u128 = variants
+                        .iter()
+                        .map(|r| weight(r, mul(r.share, effect(r))))
+                        .sum();
+                    best =
+                        ((total * ONE as u128 + authored / 2) / authored).min(ONE as u128) as i64;
+                }
+                let mut ticket =
+                    (u128::from(cell.bits(self.seed, 5 + slot as u32 + salt)) * total) >> 32;
                 for rated in variants {
                     let weight = weight(rated, value(rated));
                     if ticket < weight {
@@ -350,8 +416,8 @@ impl<'a> Scatter<'a> {
             }
         }
         [
-            rocks[0].or_else(|| primary.choose(acceptance, cell.bits(self.seed, 3))),
-            rocks[1].or_else(|| covers.choose(cover_acceptance, cell.bits(self.seed, 4))),
+            rocks[0].or_else(|| primary.choose(acceptance, cell.bits(self.seed, 3 + salt))),
+            rocks[1].or_else(|| covers.choose(cover_acceptance, cell.bits(self.seed, 4 + salt))),
         ]
     }
 
@@ -465,6 +531,14 @@ mod tests {
         site.light_ppm = 0;
         site.canopy_ppm = ONE;
         assert!(scatter.pick(cell, [0; 2], site)[1].is_some());
+        let counts = [ONE, 100_000, 0].map(|canopy| {
+            site.canopy_ppm = canopy;
+            (0..64)
+                .filter(|&ix| scatter.litter(Cell { ix, ..cell }, [0; 2], site)[1].is_some())
+                .count()
+        });
+        assert!(counts[0] > counts[1] && counts[1] > counts[2]);
+        site.canopy_ppm = ONE;
         kit.species[0].variants[0].litter = false;
         assert!(Scatter::new(&kit, 1_000, [1_000, 16_000]).pick(cell, [0; 2], site)[1].is_none());
     }
@@ -487,7 +561,7 @@ mod tests {
         species.variants[1].size_mm = edge;
         let scatter = Scatter::new(&kit, edge, [1_000, 16_000]);
         let mut site = fields(&kit);
-        let cells = (0..64).map(|ix| Cell {
+        let mut cells = (0..64).map(|ix| Cell {
             level: 2,
             ix,
             iy: 0,
@@ -497,9 +571,12 @@ mod tests {
         }));
         site.regrowth_ppm = ONE / 2;
         let seen: Vec<_> = cells
+            .clone()
             .filter_map(|cell| scatter.pick(cell, [0; 2], site)[0].map(|p| p.variant.mesh))
             .collect();
         assert!(seen.contains(&mature) && seen.contains(&0));
+        site.light_ppm = 150_000;
+        assert!(cells.all(|cell| scatter.pick(cell, [0; 2], site)[0].is_none_or(|p| p.variant.mesh != 0)));
     }
 
     #[test]

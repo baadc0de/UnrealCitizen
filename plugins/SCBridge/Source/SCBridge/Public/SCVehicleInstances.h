@@ -94,6 +94,8 @@ namespace FSCVehiclePlacement
 SCBRIDGE_API FBox Envelope(ASCVehicle* Vehicle);
 /** The world box of a local envelope at an actor transform (axis-aligned). */
 SCBRIDGE_API FBox WorldBox(const FBox& Local, const FTransform& Actor);
+/** Horizontal extent of the environment that can contain floor contacts. */
+SCBRIDGE_API FBox FloorSearchArea(const AActor& Environment);
 /** Access lanes of an environment's inventory containers (freight elevators): each lattice box (bottom-centre origin,
  *  interior dimensions) widened on every horizontal side by its largest permitted item edge, the reach an item leaving
  *  the container needs. World boxes. */

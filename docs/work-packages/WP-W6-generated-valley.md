@@ -149,9 +149,10 @@ know neither the grids nor flat ground.
    its own chance from rule 4.
 6. Start with full light and multiply by 1 − shade for each kept plant in a larger cell. Interpolate the authored
    shade by growth stage and taper it to zero at the authored canopy radius. Evaluate living plants' light limits
-   on the light left. Untagged cover and untagged non-upright sub-assets are litter. Their chance follows the
-   strongest nearby canopy of a litter-bearing plant, independent of light.
-7. A blocker falls when a higher-ranked one (cell, rock, hash), kept or not, lies within both stem radii and a gap.
+  on the light left. Younger variants favour light gaps in patches along the clearing.
+7. A living blocker falls when a higher-ranked one (cell, rock, hash), kept or not, lies within both stem radii and a gap.
+   The litter pass reads these settled plants, including crowns of its own cell size. Loose litter thins out from
+   the crowns' centres. Fallen wood uses its authored variant frequency and projected contact shape to clear stems.
 
 ### S4 In the engine: C, E, F, G, H
 
@@ -192,7 +193,8 @@ Packed: `Organic` with `ORGANIC_WIND_BENDING`; `Vegetation` with `PackedVertexDa
   `TileM1`–`4`, bound from `valley.json`'s `ground` in place of C's Illum master with layer 1.
   The ground gives texture patches random quarter-turns. It trades fine detail for coarser repeats with distance,
   using the same texture samples. Three scales of noise break the soil–rock boundary and fine height resolves
-  the near overlap. The smallest scatter cells thin where the baked forecast carries their colour.
+  the near overlap. The smallest scatter cells thin where the baked forecast carries their colour. In the core,
+  overlapping crowns and metre-scale noise give the close forest floor its rough litter bed.
 
 ### S5 The level: C
 

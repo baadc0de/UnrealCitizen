@@ -4,7 +4,7 @@ use serde::Serialize;
 use uc_pack::{Point, Triangle};
 
 use crate::{
-    integer::{ONE, bands, mul, ramp, round},
+    integer::{ONE, bands, mul, noise, ramp, round},
     kit::{GroundUse, Key, Kit},
     rotation::slope_mdeg,
     scatter::Fields,
@@ -90,12 +90,13 @@ pub(crate) const SMALL: [Spec; 2] = [
 const PAD_MM: i64 = 72_000;
 pub(crate) const CLEARANCE_MM: i64 = 60_000;
 
-pub(crate) fn clearing_regrowth([x, y]: [i32; 2]) -> i64 {
-    let [x, y] = [x, y].map(i64::from);
+pub(crate) fn clearing_regrowth(seed: u64, point: [i32; 2]) -> i64 {
+    let [x, y] = point.map(i64::from);
     let distance = x * x + y * y;
-    let outer = CLEARANCE_MM + 32_000;
+    let outer = CLEARANCE_MM + 50_000;
     if (CLEARANCE_MM * CLEARANCE_MM..outer * outer).contains(&distance) {
-        mul(3 * ONE / 4, ramp(outer, CLEARANCE_MM, distance.isqrt()))
+        let patch = ramp(260_000, 570_000, noise(seed, 0, point, 16_000, 37));
+        mul(patch, ramp(outer, CLEARANCE_MM + 15_000, distance.isqrt()))
     } else {
         0
     }

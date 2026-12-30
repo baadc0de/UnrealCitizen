@@ -541,6 +541,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
     UMaterialInstanceDynamic* Ground = GroundMaterial(*Place, Package, Valley.Ground, Error);
     if (!Ground) return nullptr;
     Ground->SetScalarParameterValue(TEXT("UseCoverWeights"), Valley.Core.Cover.IsEmpty() ? 0.f : 1.f);
+    Ground->SetScalarParameterValue(TEXT("CoreHalfM"), float(Valley.Core.Posts - 1) * Valley.Core.StepMm / 2000.f);
 
     const auto AddGround = [&](const FSCTerrainTile& Posts, const FString& Name, const TCHAR* GridName) {
         UStaticMesh* Mesh = SCTerrainTile::Build(Posts, Place, FName(*(TEXT("SM_Ground_") + Name)));

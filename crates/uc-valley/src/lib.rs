@@ -333,6 +333,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn same_level_crowns_drop_both_blocking_logs() {
+        let key = include_bytes!("../tests/fixtures/key.json");
+        let mut kit: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../tests/fixtures/kit_min/kit.json")).unwrap();
+        kit["rocks"] = serde_json::json!([]);
+        let tree = kit["species"][1]["variants"][0].clone();
+        let tree_index = tree["mesh"].as_u64().unwrap() as usize;
+        kit["species"][1]["variants"][0]["canopy_mm"] = 9_000.into();
+        kit["species"][1]["sparsity_ppm"] = 1_000_000.into();
+        let mut logs = Vec::new();
+        for id in ["fixture/log_a", "fixture/log_b"] {
+            let mut mesh = kit["meshes"][tree_index].clone();
+            mesh["id"] = id.into();
+            mesh["stem_mm"] = 4_000.into();
+            for p in mesh["points_mm"].as_array_mut().unwrap() {
+                p[0] = (p[0].as_i64().unwrap() * 6).into();
+                p[2] = (p[2].as_i64().unwrap() / 4).into();
+            }
+            let meshes = kit["meshes"].as_array_mut().unwrap();
+            let index = meshes.len();
+            meshes.push(mesh);
+            let mut variant = tree.clone();
+            variant["mesh"] = index.into();
+            variant["litter"] = true.into();
+            kit["species"][1]["variants"]
+                .as_array_mut()
+                .unwrap()
+                .push(variant);
+            logs.push(index as u16);
+        }
+        let valley = Valley::parse(key, &serde_json::to_vec(&kit).unwrap()).unwrap();
+        let tile = valley.bake_tile(Grid::Ring, 1, 1).unwrap();
+        for mesh in logs {
+            assert!(
+                tile.solids
+                    .iter()
+                    .any(|(_, id, faces)| *id == mesh && !faces.is_empty()),
+                "missing contact for kit log {mesh}"
+            );
+        }
+    }
+
+    #[test]
     fn small_bake_has_a_clear_pad_and_turns_its_grass() {
         let out = bake_witness().unwrap();
         let posts = &out.files["height_core.bin"];

@@ -9,7 +9,7 @@ use crate::{
     integer::{ONE, draw, mul, noise, ramp, round},
     kit::{Kit, Mesh},
     rotation::{Rotation, quaternion},
-    scatter::{Cell, Pick, STEM_GAP_MM, Scatter, within},
+    scatter::{Cell, Fields, Pick, STEM_GAP_MM, Scatter, within},
     terrain::{CLEARANCE_MM, Grid, Terrain, clearing_regrowth},
 };
 
@@ -136,6 +136,20 @@ impl Candidate {
 
 type Candidates = [Option<Candidate>; 2];
 
+struct Site {
+    point: [i32; 2],
+    z: i32,
+    gradient: [i64; 2],
+    fields: Fields,
+    scatter_slot: usize,
+}
+
+struct Canopy {
+    light: i64,
+    litter: i64,
+    shade_sum: i64,
+}
+
 pub(crate) struct Placement<'a> {
     pub terrain: Terrain<'a>,
     kit: &'a Kit,
@@ -181,57 +195,83 @@ impl<'a> Placement<'a> {
             let edge = EDGES[level as usize];
             for iy in y / edge..(y + spec.tile_edge()) / edge {
                 for ix in x / edge..(x + spec.tile_edge()) / edge {
-                    instances.extend(
-                        self.kept(Cell { level, ix, iy })?
-                            .into_iter()
-                            .flatten()
-                            .map(|c| c.instance),
-                    );
+                    let cell = Cell { level, ix, iy };
+                    let [living, cover] = self.kept(cell)?.map(|c| c.map(|c| c.instance));
+                    let [log, litter] = self.fallen(cell)?;
+                    let cover = if cover.is_some_and(|c| c.flags & 4 != 0) {
+                        cover
+                    } else {
+                        litter.or(cover)
+                    };
+                    instances.extend([living, log, cover].into_iter().flatten());
                 }
             }
         }
         Ok(instances)
     }
 
-    fn raw(&mut self, cell: Cell) -> Result<Candidates> {
-        if let Some(&known) = self.raw.get(&cell) {
-            return Ok(known);
-        }
+    fn site(&self, cell: Cell, offset_salt: u32) -> Option<Site> {
         let edge = EDGES[cell.level as usize];
         let xy = [cell.ix * edge, cell.iy * edge];
-        let Some(grid) = self.terrain.grid_at(xy).or_else(|| {
+        let grid = self.terrain.grid_at(xy).or_else(|| {
             (self.forecast
                 && xy
                     .iter()
                     .all(|v| v.abs() < self.terrain.spec(Grid::Far).half()))
             .then_some(Grid::Far)
-        }) else {
-            return Ok([None; 2]);
-        };
+        })?;
         if grid != Grid::Core && cell.level < RING_LEVEL {
-            return Ok([None; 2]);
+            return None;
         }
         let slot = usize::from(grid != Grid::Core);
         if self.scatter[slot][cell.level as usize].empty() {
-            return Ok([None; 2]);
+            return None;
         }
         let seed = self.terrain.key.seed;
-        let [ox, oy] = cell.offset(seed, edge);
+        let [ox, oy] = if offset_salt == 0 {
+            cell.offset(seed, edge)
+        } else {
+            [offset_salt, offset_salt + 1]
+                .map(|salt| draw(cell.bits(seed, salt), i64::from(edge)) as i32)
+        };
         let point = [xy[0] + ox, xy[1] + oy];
         if cell.level < RING_LEVEL
             && draw(cell.bits(seed, 24), ONE)
                 >= edge_density(seed, point, self.terrain.spec(Grid::Core).half())
         {
-            self.raw.insert(cell, [None; 2]);
-            return Ok([None; 2]);
+            return None;
         }
-        let (height, gradient) = self.terrain.sample(grid, point);
-        let mut fields = self.terrain.fields(point, height, gradient);
-        (fields.light_ppm, fields.canopy_ppm) = self.canopy(cell.level, point)?;
-        fields.regrowth_ppm = clearing_regrowth(point);
+        let (z, gradient) = self.terrain.sample(grid, point);
+        let fields = self.terrain.fields(point, z, gradient);
+        Some(Site {
+            point,
+            z,
+            gradient,
+            fields,
+            scatter_slot: slot,
+        })
+    }
+
+    fn raw(&mut self, cell: Cell) -> Result<Candidates> {
+        if let Some(&known) = self.raw.get(&cell) {
+            return Ok(known);
+        }
+        let Some(Site {
+            point,
+            z,
+            gradient,
+            mut fields,
+            scatter_slot,
+        }) = self.site(cell, 0)
+        else {
+            return Ok([None; 2]);
+        };
+        let seed = self.terrain.key.seed;
+        fields.light_ppm = self.canopy(cell.level + 1, point)?.light;
+        fields.regrowth_ppm = clearing_regrowth(seed, point);
         let mut picked = [None; 2];
-        for (i, pick) in self.scatter[slot][cell.level as usize]
-            .pick(cell, point, fields)
+        for (i, pick) in self.scatter[scatter_slot][cell.level as usize]
+            .living(cell, point, fields)
             .into_iter()
             .enumerate()
         {
@@ -242,7 +282,7 @@ impl<'a> Placement<'a> {
             let instance = Instance::new(
                 cell,
                 seed,
-                [point[0], point[1], height],
+                [point[0], point[1], z],
                 gradient,
                 fields.slope_mdeg,
                 mesh,
@@ -297,10 +337,13 @@ impl<'a> Placement<'a> {
         y.flat_map(move |iy| x.clone().map(move |ix| Cell { level, ix, iy }))
     }
 
-    fn canopy(&mut self, level: u32, point: [i32; 2]) -> Result<(i64, i64)> {
-        let mut light = ONE;
-        let mut canopy = 0;
-        for higher in (level + 1..EDGES.len() as u32).rev() {
+    fn canopy(&mut self, first_level: u32, point: [i32; 2]) -> Result<Canopy> {
+        let mut canopy = Canopy {
+            light: ONE,
+            litter: 0,
+            shade_sum: 0,
+        };
+        for higher in (first_level..EDGES.len() as u32).rev() {
             let reach = self.radii[higher as usize][1];
             if reach == 0 {
                 continue;
@@ -309,15 +352,101 @@ impl<'a> Placement<'a> {
                 for c in self.kept(other)?.into_iter().flatten() {
                     if c.crown > 0 {
                         let cover = crown_cover(delta(point, c.horizontal()), c.crown);
-                        light = mul(light, ONE - mul(c.shade, cover));
+                        let shade = mul(c.shade, cover);
+                        canopy.light = mul(canopy.light, ONE - shade);
+                        canopy.shade_sum += shade;
                         if c.canopy {
-                            canopy = canopy.max(cover);
+                            canopy.litter = canopy.litter.max(cover);
                         }
                     }
                 }
             }
         }
-        Ok((light, canopy))
+        Ok(canopy)
+    }
+
+    // The second pass reads settled living plants, including neighbours at the same scale.
+    fn fallen(&mut self, cell: Cell) -> Result<[Option<Instance>; 2]> {
+        let level = cell.level as usize;
+        if !self.scatter[0][level].has_litter() && !self.scatter[1][level].has_litter() {
+            return Ok([None; 2]);
+        }
+        let Some(Site {
+            point,
+            z,
+            gradient,
+            mut fields,
+            scatter_slot,
+        }) = self.site(cell, 26)
+        else {
+            return Ok([None; 2]);
+        };
+        fields.canopy_ppm = self.canopy(cell.level, point)?.litter;
+        if fields.canopy_ppm == 0 {
+            return Ok([None; 2]);
+        }
+        let mut fallen = [None; 2];
+        for (i, pick) in self.scatter[scatter_slot][level]
+            .litter(cell, point, fields)
+            .into_iter()
+            .enumerate()
+        {
+            let Some(pick) = pick else { continue };
+            let mesh = &self.kit.meshes[pick.variant.mesh];
+            let mut instance = Instance::new(
+                cell,
+                self.terrain.key.seed,
+                [point[0], point[1], z],
+                gradient,
+                fields.slope_mdeg,
+                mesh,
+                pick,
+            )?;
+            if pick.cover {
+                instance.flags &= !1;
+            } else if instance.blocks() && !self.log_clear(instance, mesh)? {
+                continue;
+            }
+            fallen[i] = Some(instance);
+        }
+        Ok(fallen)
+    }
+
+    fn log_clear(&mut self, log: Instance, mesh: &Mesh) -> Result<bool> {
+        let origin = [log.position[0], log.position[1]];
+        let faces = log
+            .contact(mesh)?
+            .into_iter()
+            .map(|t| t.map(|[x, y, _]| [x, y]))
+            .collect::<Vec<_>>();
+        let reach = faces
+            .iter()
+            .flatten()
+            .map(|&v| {
+                let [x, y] = delta(v, origin);
+                x.abs().max(y.abs())
+            })
+            .max()
+            .unwrap_or(0);
+        let touches = |point, radius| faces.iter().any(|&face| near_triangle(face, point, radius));
+        if touches([0, 0], CLEARANCE_MM) {
+            return Ok(false);
+        }
+        for level in 0..EDGES.len() as u32 {
+            for other in self.neighbours(
+                level,
+                origin,
+                reach + self.radii[level as usize][0] + STEM_GAP_MM,
+            ) {
+                for stem in self.kept(other)?.into_iter().flatten() {
+                    if stem.instance.blocks() && touches(stem.horizontal(), stem.stem + STEM_GAP_MM)
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Colour of virtual ground cover, sampled on the same lattice on either side of the grid seams.
@@ -345,18 +474,30 @@ impl<'a> Placement<'a> {
                     };
                     let [dx, dy] = [x, y].map(|v| i64::from(v.rem_euclid(8_000)));
                     let a = sample(0, 0)?;
-                    if dx == 0 && dy == 0 {
-                        bytes.extend(a);
-                        continue;
+                    let mut value = if dx == 0 && dy == 0 {
+                        a
+                    } else {
+                        let b = sample(8_000, 0)?;
+                        let c = sample(0, 8_000)?;
+                        let d = sample(8_000, 8_000)?;
+                        std::array::from_fn(|i| {
+                            let top = i64::from(a[i]) * (8_000 - dx) + i64::from(b[i]) * dx;
+                            let bottom = i64::from(c[i]) * (8_000 - dx) + i64::from(d[i]) * dx;
+                            round(top * (8_000 - dy) + bottom * dy, 64_000_000) as u8
+                        })
+                    };
+                    if grid == Grid::Core {
+                        let p = [x, y];
+                        let seed = self.terrain.key.seed;
+                        let shade = self.canopy(0, p)?.shade_sum;
+                        let patch = 350_000 + mul(650_000, noise(seed, 0, p, 2_900, 38));
+                        let bed = mul(
+                            mul(ramp(40_000, 700_000, shade), patch),
+                            edge_density(seed, p, spec.half()),
+                        );
+                        value[1] = value[1].max(round(bed * 255, ONE) as u8);
                     }
-                    let b = sample(8_000, 0)?;
-                    let c = sample(0, 8_000)?;
-                    let d = sample(8_000, 8_000)?;
-                    bytes.extend(std::array::from_fn::<u8, 2, _>(|i| {
-                        let top = i64::from(a[i]) * (8_000 - dx) + i64::from(b[i]) * dx;
-                        let bottom = i64::from(c[i]) * (8_000 - dx) + i64::from(d[i]) * dx;
-                        round(top * (8_000 - dy) + bottom * dy, 64_000_000) as u8
-                    }));
+                    bytes.extend(value);
                 }
             }
         }
@@ -378,7 +519,9 @@ impl<'a> Placement<'a> {
             let mut fields = self.terrain.fields(point, z, grad);
             let mut exposed = [ONE; 2];
             for (level, edge) in EDGES[..RING_LEVEL as usize].iter().copied().enumerate() {
-                (fields.light_ppm, fields.canopy_ppm) = self.canopy(level as u32, point)?;
+                let canopy = self.canopy(level as u32 + 1, point)?;
+                fields.light_ppm = canopy.light;
+                fields.canopy_ppm = canopy.litter;
                 let [ix, iy] = point.map(|v| v.div_euclid(edge));
                 let cell = Cell {
                     level: level as u32,
@@ -455,6 +598,40 @@ fn crown_cover([x, y]: [i64; 2], radius: i64) -> i64 {
     ((remaining + i128::from(edge / 2)) / i128::from(edge)) as i64
 }
 
+// Does the projected contact triangle touch the stem's clearance circle?
+fn near_triangle(face: [[i32; 2]; 3], point: [i32; 2], radius: i64) -> bool {
+    let cross = |[ax, ay]: [i64; 2], [bx, by]: [i64; 2]| {
+        i128::from(ax) * i128::from(by) - i128::from(ay) * i128::from(bx)
+    };
+    let dot = |[ax, ay]: [i64; 2], [bx, by]: [i64; 2]| {
+        i128::from(ax) * i128::from(bx) + i128::from(ay) * i128::from(by)
+    };
+    let rel = face.map(|v| delta(v, point));
+    let turns = [
+        cross(rel[0], rel[1]),
+        cross(rel[1], rel[2]),
+        cross(rel[2], rel[0]),
+    ];
+    if turns.iter().any(|&v| v != 0)
+        && (turns.iter().all(|&v| v >= 0) || turns.iter().all(|&v| v <= 0))
+    {
+        return true;
+    }
+    let radius_sq = i128::from(radius).pow(2);
+    for (a, b) in rel.into_iter().zip(rel.into_iter().cycle().skip(1)) {
+        if dot(a, a) < radius_sq {
+            return true;
+        }
+        let edge = [b[0] - a[0], b[1] - a[1]];
+        let projection = -dot(a, edge);
+        let length_sq = dot(edge, edge);
+        if projection > 0 && projection < length_sq && cross(a, b).pow(2) < radius_sq * length_sq {
+            return true;
+        }
+    }
+    false
+}
+
 fn edge_density(seed: u64, point: [i32; 2], half: i32) -> i64 {
     let remaining = i64::from(half - point[0].abs().max(point[1].abs()));
     if remaining >= 150_000 {
@@ -467,6 +644,15 @@ fn edge_density(seed: u64, point: [i32; 2], half: i32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_clearance_uses_projected_width_and_length() {
+        let face = [[-4_000, -150], [4_000, -150], [4_000, 150]];
+        assert!(near_triangle(face, [3_800, 0], 350));
+        assert!(near_triangle(face, [0, -460], 350));
+        assert!(!near_triangle(face, [0, -600], 350));
+        assert!(!near_triangle(face, [4_500, 0], 350));
+    }
 
     #[test]
     fn forecast_cover_beyond_the_core_uses_the_same_soil_limits() {
