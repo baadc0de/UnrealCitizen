@@ -52,7 +52,6 @@ const UPLIFT_SWELL_MM: i64 = 14_000;
 /// Minimum flow, in texels, for diagonal channels through a map cell.
 const CUT_WATER_TEXELS: u64 = 4;
 
-/// The plate and erosion streams have their own namespace, independent of body IDs.
 #[inline]
 fn gnoise(stream: u64, place: [i64; 3], wavelength: u32) -> i64 {
     Noise::new(stream, wavelength).sample(place)
