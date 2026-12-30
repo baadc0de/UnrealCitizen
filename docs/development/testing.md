@@ -98,6 +98,11 @@ tests.) "The gate" below is what the nightly run does.
   the Windows Task Scheduler. The result is `out/nightly/<time>/report.md` in that clone, with a log for each gate and, after a failure, `triage.md`; the engine's commit has to be the
   pin's from the first gate to the last. `scripts/nightly.ps1 -Here -Only <gates>` runs gates of the table in this checkout as it stands, for a task that is about one, or to see a
   failure again (it runs nothing that they need: name the build too).
+  After `runtime-mesh`, `viewer-package` builds a Windows Shipping ZIP and `viewer-check` runs the unpacked viewer with an empty private cache.
+  The check loads a Cutlass Black in the default hangar, verifies that the archive and mesh-builder DLLs came from the unpacked ZIP, and saves the log and a screenshot.
+  The screenshot must be at least 640×360. On a 32×24 sample grid, the 95th-percentile luminance must reach 24 out of 255 and be at least 16 above the 5th percentile.
+  The scheduled night publishes a date-stamped GitHub prerelease when both engine pin checks, the viewer build, GPU checks, runtime mesh, ZIP checks, Rust tests and `ue-viewer` pass and viewer files have changed since the preceding release.
+  The result appears in the report and on the nightly card. `ue-game` reports the game's editor tests independently, and `-Here` runs locally.
 - **Wide gates, in the nightly run**, with every switch and scenario named here, whatever has changed. What a gate
   covers is said with it, for the reader of a failure, and for the task that is about it. The commands are the ones #107 and #111 ran. The record-taking
   ones (the determinism switches below and the contact runs) read prepared records
