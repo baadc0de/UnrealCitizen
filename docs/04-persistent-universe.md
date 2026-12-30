@@ -121,6 +121,7 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
 | --- | --- |
 | `uc_get_api` | Stable bootstrap export; negotiates function-table size and capabilities. |
 | `uc_create`, `uc_create_with_pack` | Create live or offline sessions with the toy content or a supplied versioned pack. Validate rules and configured content identity before admission. [Simulation pack v2: typed sections](pu/simulation-pack.md) |
+| `uc_create_at` | The creates with a start label: the tick of the session's first state (`docs/07-sky-and-weather.md` §5). |
 | `uc_connect` | Starts asynchronous admission; negotiated wire, rules and content identities reported through status. |
 | `uc_submit` | Non-blocking batch admission with per-command status; accepted records copied before return. |
 | `uc_read` | Copies one coherent publication since a cursor into Unreal-owned buffers. Too small: returns sizes, advances nothing. Cursor expired: resync with a full baseline. |
@@ -137,6 +138,7 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
 | `uc_registrar_register` / `uc_registrar_retire` | WP-F9 §4: a handle per live ship incarnation with its exact rows; retirement releases and removes everything under it. |
 | `uc_admitted_counts` | WP-F9 §5: the session's admitted commands and its attachment's first grant admissions, counted at admission (the game's audit). |
 | `uc_content_count` / `uc_content_item` / `uc_content_id` | WP-F9 §7.2: the session's vehicles, environments, destinations, bodies, seats and content frames, so the game decodes no pack. |
+| `uc_sun` / `uc_local_sun` | Without a session: the direction to the sun over a body at a tick; the local hour and the next sunrise and sunset at a place on it (`docs/07-sky-and-weather.md` §5). |
 
 **Session ABI v3 (WP-F1, `docs/work-packages/WP-F1-entity-registry.md` §3).** Every number named below (capability
 bits, command kinds, event codes, read tiers, record sizes, function slots, the encoding, checkpoint and rules
