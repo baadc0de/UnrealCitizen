@@ -13,7 +13,8 @@ public:
     // Game-thread synchronous API over FSCImportJob (SCImportJob.h), which hosts drive incrementally.
     // Parsing, mesh derivation and pure Chaos BVH derivation run on workers.
     // Only publishes the new actor after all readable assets and resolvable attachments are assembled.
-    static bool Import(FSCPackageSource& Source, FSCImportOptions Options, FSCImportResult& Result);
+    static bool Import(FSCPackageSource& Source, FSCImportOptions Options, FSCImportResult& Result,
+        TSharedPtr<FSCImportedAssets>* Retained = nullptr);
     /** Registers Vehicle as the world's current import, destroying the previous one when bReplacePrevious. */
     static void Publish(UWorld* World, ASCVehicle* Vehicle, bool bReplacePrevious);
     static void Unload(UWorld* World);
@@ -37,7 +38,8 @@ public:
     static ASCVehicle* ImportEnvironment(UObject* WorldContext, const FString& Folder, const FString& ScenePath);
     /** ImportFolder and ImportEnvironment over any package source (WP-O1-4: the game's prep step imports the archive's
      *  export as it comes, without writing it to disk). */
-    static ASCVehicle* ImportVehicleFrom(UWorld* World, FSCPackageSource& Source, bool bBuildCollision = true, const FString& ScenePath = TEXT(""));
+    static ASCVehicle* ImportVehicleFrom(UWorld* World, FSCPackageSource& Source, bool bBuildCollision = true,
+        const FString& ScenePath = TEXT(""), TSharedPtr<FSCImportedAssets>* Retained = nullptr);
     static ASCVehicle* ImportEnvironmentFrom(UWorld* World, FSCPackageSource& Source, const FString& ScenePath);
     UFUNCTION(BlueprintCallable, Category="SC", meta=(WorldContext="WorldContext"))
     static bool VerifyPackage(UObject* WorldContext, const FString& Folder, const FString& Tar);

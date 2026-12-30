@@ -1192,8 +1192,13 @@ bool FSCSlicedAssemblyTest::RunTest(const FString&)
     return true;
 }
 
+#if SC_WITH_MESH_BUILDER
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSharedPlacementTest, "SCBridge.RuntimeMesh.RetainedPlacement",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+#else
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSharedPlacementTest, "SCBridge.Import.SharedPlacement",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+#endif
 bool FSCSharedPlacementTest::RunTest(const FString&)
 {
     FMemorySource Source = Triangle();
@@ -1215,11 +1220,8 @@ bool FSCSharedPlacementTest::RunTest(const FString&)
     }
     if (!TestNotNull(TEXT("imported primary"), Primary)) return false;
     if (!TestTrue(TEXT("primary assets are retained"), Assets.IsValid())) return false;
-    Viewer->AdoptPackageVehicle(Primary);
+    Viewer->AdoptPackageVehicle(Primary, Assets);
     FSCVehicleInstances* Set = Viewer->GetVehicleInstanceSet();
-    const FString Key = FString::Printf(TEXT("%u|%s|%s"), uint32(Viewer->GetArchiveGeneration()),
-        *Viewer->GetLoadedEntity().ToLower(), *Viewer->GetOptions()->GetHash());
-    Set->SetPrimary(Primary, Assets, Key);
     const int32 Duplicate = Viewer->SpawnVehicleInstance(TEXT("loaded"), FTransform::Identity, false);
     const int32 Crossing = Viewer->SpawnVehicleInstance(TEXT("loaded"), FTransform(FRotator(0, 90, 0), FVector(100, 50, 0)), false);
     // Both triangles occupy the same plane and their bounds overlap, but the second is beyond the first's diagonal.
@@ -1241,6 +1243,8 @@ bool FSCSharedPlacementTest::RunTest(const FString&)
     }
     const FSCVehicleInstanceInfo* Ready = Find(Clear);
     TestTrue(TEXT("nonintersecting triangles with overlapping bounds fit"), Ready && Ready->bShared && Ready->State == ESCVehicleInstanceState::Ready);
+    if (const auto* Copy = Set->Find(Clear); TestNotNull(TEXT("retained copy without an archive"), Copy))
+        TestTrue(TEXT("the copy uses the same render mesh"), Copy->Meshes.Num() == 1 && Copy->Meshes[0] == Primary->Meshes[0]);
     return !HasAnyErrors();
 }
 

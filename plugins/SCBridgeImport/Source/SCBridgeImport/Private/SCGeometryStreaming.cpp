@@ -189,6 +189,14 @@ void FSCGeometryStreaming::Defer(ASCVehicle* Owner, UStaticMesh* Proxy, FSCDeriv
     Item.Cache = MoveTemp(Cache);
 }
 
+#if SC_WITH_MESH_BUILDER
+void FSCGeometryStreaming::TrackRetained(ASCVehicle* Owner, const TFunction<void(UStaticMesh*, UStaticMesh*)>& Replace)
+{
+    for (auto& Item : Pending)
+        if (Item.Owner.Get() == Owner) Item.ReplaceRetained = Replace;
+}
+#endif
+
 void FSCGeometryStreaming::Attach(ASCVehicle* Owner)
 {
     TMap<UStaticMesh*, int32> ByMesh;
@@ -351,6 +359,7 @@ void FSCGeometryStreaming::FinishPromotion(bool bWait)
     if (Owner->MeshSamples.RemoveAndCopyValue(Proxy, Samples))
         Owner->MeshSamples.Add(Fine, MoveTemp(Samples));
 #if SC_WITH_MESH_BUILDER
+    if (Item.ReplaceRetained) Item.ReplaceRetained(Proxy, Fine);
     if (!Item.Key.IsEmpty() && !Runtime.CacheBlob.IsEmpty())
     {
         auto& Write = Writes.AddDefaulted_GetRef();

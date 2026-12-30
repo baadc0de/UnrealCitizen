@@ -634,6 +634,24 @@ void FSCImportJob::RetainAssets()
             for (UAnimSequence* Sequence : Binding.Sequences) Detach(Sequence);
     }
     Assets = Retained;
+#if SC_WITH_MESH_BUILDER
+    if (auto Streaming = GeometryStreamingOf(S->Options))
+        Streaming->TrackRetained(V, [Weak = TWeakPtr<FSCImportedAssets>(Retained)](UStaticMesh* Proxy, UStaticMesh* Fine) {
+            if (const auto Set = Weak.Pin())
+            {
+                for (auto& Mesh : Set->Meshes)
+                    if (Mesh == Proxy) Mesh = Fine;
+                for (auto& Pair : Set->State->Meshes)
+                    for (auto*& Mesh : Pair.Value)
+                        if (Mesh == Proxy) Mesh = Fine;
+                Set->State->OpaqueProxies.Remove(Proxy);
+                FString Path;
+                if (Set->SourcePaths.RemoveAndCopyValue(Proxy, Path)) Set->SourcePaths.Add(Fine, MoveTemp(Path));
+                TArray<FVector3f> Samples;
+                if (Set->MeshSamples.RemoveAndCopyValue(Proxy, Samples)) Set->MeshSamples.Add(Fine, MoveTemp(Samples));
+            }
+        });
+#endif
     UE_LOG(LogSCImport, Display, TEXT("IMPORT_ASSETS_RETAINED session=%s objects=%d meshes=%d rigs=%d textures=%d materials=%d detached=%d"),
            *S->Session, Retained->Count(), Retained->Meshes.Num(), Retained->SkeletalMeshes.Num(), Retained->Textures.Num(),
            Retained->Materials.Num(), Moved);

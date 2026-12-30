@@ -26,6 +26,9 @@ public:
     void Defer(ASCVehicle* Owner, UStaticMesh* Proxy, FSCDerivedMesh&& Fine, FString Label, double Deviation,
         bool bCollision, TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache, const FString& Key);
     void Attach(ASCVehicle* Owner);
+#if SC_WITH_MESH_BUILDER
+    void TrackRetained(ASCVehicle* Owner, const TFunction<void(UStaticMesh*, UStaticMesh*)>& Replace);
+#endif
     void QueueWrite(ASCVehicle* Owner, UStaticMesh* Mesh, const FSCDerivedMesh& Data, const FSCMeshBuildStats& Stats,
         TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache, const FString& Key);
     virtual void Forget(ASCVehicle* Owner) override;
@@ -51,6 +54,9 @@ private:
         bool bCollision = false, bAttached = false;
         TArray<TPair<TWeakObjectPtr<UStaticMeshComponent>, FString>> Components;
         TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache;
+#if SC_WITH_MESH_BUILDER
+        TFunction<void(UStaticMesh*, UStaticMesh*)> ReplaceRetained;
+#endif
     };
     struct FWrite
     {

@@ -1265,7 +1265,9 @@ void USCViewerSubsystem::ConfigureProcessedImport(FSCImportOptions& Import, bool
     if (GeometryStreaming && (!bGeometryCapturePrepared || SC_WITH_MESH_BUILDER))
     {
         Import.GeometryStreaming = GeometryStreaming;
+#if !SC_WITH_MESH_BUILDER
         Import.bRetainAssets = false; // streaming replacements belong to a single assembled actor
+#endif
     }
 }
 
@@ -1838,6 +1840,7 @@ bool USCViewerSubsystem::Tick(float)
     LogPhaseChange();
     if (Automation) Automation->Tick();
     if (GeometryStreaming && (!bGeometryCapturePrepared || SC_WITH_MESH_BUILDER) && !IsBusy() &&
+        (!SC_WITH_MESH_BUILDER || !IsSpawningVehicles()) &&
         (KitState == EPlayerKitState::None || KitState == EPlayerKitState::Ready || KitState == EPlayerKitState::Failed))
         GeometryStreaming->Tick(GetViewerWorld());
     return true;
@@ -2225,7 +2228,7 @@ void USCViewerSubsystem::StampPlacementShipId(int32 Id, ASCVehicle* Actor)
            *Actor->Manifest.Root.EntityName);
 }
 
-void USCViewerSubsystem::AdoptPackageVehicle(ASCVehicle* Imported)
+void USCViewerSubsystem::AdoptPackageVehicle(ASCVehicle* Imported, const TSharedPtr<FSCImportedAssets>& Assets)
 {
     if (!Imported || Imported->GetWorld() != GetViewerWorld()) return;
     Vehicle = Imported;
@@ -2234,7 +2237,7 @@ void USCViewerSubsystem::AdoptPackageVehicle(ASCVehicle* Imported)
     LoadedShipLevel.Empty();
     Report.Entity = LoadedEntity;
     Phase = Report.Result = ESCLoadPhase::Succeeded;
-    if (VehicleInstances) VehicleInstances->SetPrimary(Imported, nullptr, FString()); // folder harness: instances import fresh
+    if (VehicleInstances) VehicleInstances->SetPrimary(Imported, Assets, FString());
     ApplyStartSkin();
     FrameAll();
 }

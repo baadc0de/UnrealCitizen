@@ -373,18 +373,19 @@ void FSCVehicleInstances::Changed()
 
 void FSCVehicleInstances::SetPrimary(ASCVehicle* InPrimary, const TSharedPtr<FSCImportedAssets>& Assets, const FString& Key)
 {
+    const FString AssetKey = Key.IsEmpty() && Assets ? KeyFor(Viewer.GetLoadedEntity()) : Key;
     const bool bChanged = Primary.Get() != InPrimary;
-    if (!PrimaryKey.IsEmpty() && PrimaryKey != Key && !Instances.ContainsByPredicate([&](const FInstance& I) { return I.Key == PrimaryKey; }))
+    if (!PrimaryKey.IsEmpty() && PrimaryKey != AssetKey && !Instances.ContainsByPredicate([&](const FInstance& I) { return I.Key == PrimaryKey; }))
     {
         AssetSets.Remove(PrimaryKey);
         SetSessions.Remove(PrimaryKey);
     }
     Primary = InPrimary;
-    PrimaryKey = Key;
+    PrimaryKey = AssetKey;
     if (Assets)
     {
-        AssetSets.Add(Key, Assets);
-        if (InPrimary) SetSessions.Add(Key, InPrimary->SessionPath);
+        AssetSets.Add(AssetKey, Assets);
+        if (InPrimary) SetSessions.Add(AssetKey, InPrimary->SessionPath);
     }
     if (bChanged) Changed();
 }
