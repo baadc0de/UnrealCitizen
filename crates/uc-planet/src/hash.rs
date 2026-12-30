@@ -6,7 +6,16 @@ pub(crate) fn mix(z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+const STREAM_STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+
+pub(crate) fn body_seed(seed: u64, body: u8) -> u64 {
+    seed.wrapping_add(STREAM_STEP.wrapping_mul(u64::from(body) << 32))
+}
+
 pub(crate) fn stream(seed: u64, body: u8, salt: u32) -> u64 {
-    let key = (u64::from(body) << 32) | u64::from(salt);
-    mix(seed.wrapping_add(0x9E37_79B9_7F4A_7C15u64.wrapping_mul(key + 1)))
+    seed_stream(body_seed(seed, body), salt)
+}
+
+pub(crate) fn seed_stream(seed: u64, salt: u32) -> u64 {
+    mix(seed.wrapping_add(STREAM_STEP.wrapping_mul(u64::from(salt) + 1)))
 }

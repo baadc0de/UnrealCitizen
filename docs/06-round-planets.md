@@ -46,7 +46,7 @@ From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; 
 
 **One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, four octaves of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
 
-**Face edges.** A face reads its own map and one ring beyond each edge, filled from the neighbour along the neighbour's lines. An edge is a texel line of both faces, and past a corner it runs on as the third face's diagonal, texel on texel [C]. So both faces compute one height along an edge and at a corner, to the bit: 4.8 million posts read from both faces differ by 0 [M]. The crease that stays is a third greater than the ground's own change beside it [M].
+**Face edges.** A face reads its own map and a ring beyond each edge. Each face continues its line into its neighbour and averages both slopes at the edge. Past a corner the ghost texel extrapolates the edge line. A post shifts its place on the sphere and samples the face that holds the shifted point. Both addresses of an edge post therefore produce the same height. The crease that stays is a third greater than the ground's own change beside it [M].
 
 A post on a shared edge or corner is still stamped, edited and hashed only under its address on the lowest face; so are its plant candidate and its edit tile.
 
@@ -214,7 +214,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 
 The 4090's rows sum to 20 to 20.45 ms before upscaling, 20.4 to 20.85 in rain, with a large ship in view and shared passes counted twice [C on A] (decision 8).
 
-**The first content: 1,000 km, with moons of 300, 200 and 100 km.** Body maps 223 MB in memory for the big body, 0.9 GB while they are made [M]. Client disk: tile cache ≤ 2 GB, kits 1-3 GB [A]. Bake: 30 s for the big body on 8 threads [M]. Edits: 0.15 GB a day (10,000 players, 20 an hour); folds write up to 2.5 GB a day [C].
+**The first content: 1,000 km, with moons of 300, 200 and 100 km.** At k = 21, the ground keeps about 365 MB including 130 MB for the shared piece library [C from buffer sizes]. The generator peaks at 1.28 GB on eight threads [M, process working set]. Client disk: tile cache ≤ 2 GB, kits 1-3 GB [A]. Bake: 30 s for the big body on 8 threads [M]. Edits: 0.15 GB a day (10,000 players, 20 an hour); folds write up to 2.5 GB a day [C].
 
 ## 11. Sites, pads, claims, interiors; asteroid fields
 

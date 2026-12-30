@@ -1,0 +1,1386 @@
+//! Ground from eroded maps, fitted pieces and continuous river beds.
+mod maps;
+mod parallel;
+mod rivers;
+mod root;
+use crate::{
+    Body, Pieces,
+    hash::{body_seed, mix, stream},
+    lattice,
+    noise::Noise,
+    pieces::{NODES, SHEET},
+};
+use arrayvec::ArrayVec;
+use parallel::parallel;
+use rivers::{Laws, Spot};
+use std::sync::Arc;
+
+/// Finest post intervals per map texel, as a power of two.
+pub(crate) const TEXEL_SHIFT: u8 = 10;
+/// Texel intervals between adjacent large piece centres.
+const PIECE_SPACING: usize = 4;
+/// The small pieces are one eighth as wide and high.
+const SMALL_SCALE_SHIFT: u32 = 3;
+/// Width of a piece in Q16 sheet posts.
+const PIECE_WIDTH: i64 = 144 << 16;
+/// Piece strength in Q6 at the gentle end of the map's slope law.
+const GENTLE_STRENGTH_Q6: i64 = 16;
+/// The high point of a piece has half its height at this many millimetres.
+const CREST_HALF_MM: i64 = 600_000;
+/// A small piece's high point has half its height at this many millimetres.
+const SMALL_CREST_HALF_MM: i64 = 30_000;
+/// Slope in Q10 at which small pieces have full strength.
+const SMALL_FULL_SLOPE_Q10: i64 = 600;
+/// Low and high limits in Q8 on the map amplitude used as the small-piece floor.
+const SMALL_SLOPE_FLOOR_Q8: [i64; 2] = [48, 160];
+/// Additional small-piece strength on steep walls, as a fraction in Q8.
+const WALL_RIBS_Q8: i64 = 200;
+/// Strength of the smaller ledges, as a fraction in Q10.
+const BANK_LEDGES_Q10: i64 = 300;
+/// Relief fades near water until the bed allows this many millimetres above it.
+const SMALL_RIVER_FADE_MM: i64 = 12_000;
+/// Fraction of the height over nearby lows that a hollow can use, Q8.
+const HOLLOW_ROOM_Q8: i64 = 48;
+/// Additional depth allowed in a hollow, in millimetres.
+const HOLLOW_ROOM_MM: i64 = 10_000;
+/// Amplitude of the two broad reading shifts, in thousandths of their nominal reach.
+const MAP_SHIFT_PER_MILLE: i64 = 600;
+/// Fine reading shift amplitude, in metres at the noise's maximum.
+const CHANNEL_SHIFT_M: i64 = 120;
+/// Flow in texels at which the surface reader builds beds.
+const BED_FLOW_TEXELS: u32 = 3;
+/// Flow in texels at the low end of the relief's height-above-river law.
+const RIVER_FLOOR_FLOW_TEXELS: u32 = 24;
+/// The minimum offset from a small brook before its floor is fully flattened, in mm.
+const BROOK_HEIGHT_MM: i32 = 45_000;
+/// Distance above or below sea level where relief returns to full strength, in mm.
+const SHORE_FADE_MM: i64 = 30_000;
+/// Each position in a four-by-four patch selects one of four ordered groups of pieces.
+const CHOICE_GROUP_MASK: u64 = 3;
+const NONE: u32 = u32::MAX;
+const STARTS: usize = NODES - 6;
+/// The octaves: wavelengths of 2^-10 m (32, 16, 8 and 4 m), and their amplitudes in mm where the law is 1.
+const OCTAVES: [u32; 4] = [15, 14, 13, 12];
+const OCTAVE_MM: [i64; 4] = [1_300, 1_000, 800, 500];
+const Q: i64 = 1 << 16;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct Texel {
+    h: i32,
+    /// Height over the river that the texel drains to: 0..=255 for 0 .. 60 m and more.
+    over: u8,
+    /// The law's strength, 64 = 1.
+    amp: u8,
+    /// Eighths of a power of two of the texels drained.
+    water: u8,
+    /// Bits 0..=3: the river's way out of the texel (rivers.rs); bits 4 and 5: the maps' cut of the cell at this corner.
+    link: u8,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+struct FaceEdge {
+    face: u8,
+    side: u8,
+    flip: bool,
+}
+
+struct PieceCandidates {
+    ids: Vec<u32>,
+    kind: Vec<u8>,
+    keys: Vec<i16>,
+}
+
+struct SheetSample {
+    rows: [[i16; 4]; 4],
+    fx: i64,
+    fy: i64,
+    turn: usize,
+    weight: i64,
+}
+
+pub(crate) struct Ground {
+    seed: u64,
+    /// Number of texel intervals along a face.
+    texels: usize,
+    /// Row width including the ghost ring.
+    stride: usize,
+    /// Length in metres of two texels for the small-piece slope law.
+    slope_run_m: i64,
+    map: Vec<Texel>,
+    choice: Vec<u32>,
+    pieces: Arc<Pieces>,
+    hops: [[FaceEdge; 4]; 6],
+    /// How far a face's line moves along the edge a texel beyond it, Q16, by the texel along the edge: the sine of twice the angle.
+    slant: Vec<i64>,
+    octaves: [Noise; 4],
+    wobble: Noise,
+    winds: [Noise; 2],
+    field: [Noise; 2],
+    /// The fall of the original ground under each start of each sheet (mm over the stamp, along x and y).
+    lean: Vec<[i64; 2]>,
+    /// The linear part of each of the 8 turns (where the unit steps along i and j go in the sheet).
+    turns: [[i64; 4]; 8],
+    /// The deepest and the highest relief under each start of each sheet, 0.1 m.
+    reach: Vec<[i16; 2]>,
+    /// Two broad reading shifts and a finer shift, one field per axis at each scale.
+    bends: [Noise; 9],
+    lines: Vec<i64>,
+    /// Rounded-up Q64 reciprocals of the widths between lattice lines.
+    interval_reciprocals: Vec<u64>,
+    guess: Vec<u16>,
+    laws: Laws,
+    /// The class of a river's fall at its texels (rivers::fall_of), the same on all faces that hold one.
+    tilt: Vec<u8>,
+}
+
+/// The slope tapers to zero at a crest or a valley floor.
+#[inline]
+fn slope(a: i64, b: i64) -> i64 {
+    let (ab, squares) = (a * b, a * a + b * b);
+    if ab <= 0 {
+        return 0;
+    }
+    let q = (ab << 16) / squares;
+    ((a + b) * ((q * q * (3 * (Q / 2) - 2 * q)) >> 30)) >> 16
+}
+
+/// Through two texels with the falls `m1` and `m2` there; `d1` the step between them.
+#[inline]
+fn between(h: i64, d1: i64, m1: i64, m2: i64, t: i64) -> i64 {
+    let (a, b) = (3 * d1 - 2 * m1 - m2, m1 + m2 - 2 * d1);
+    h + (((((((b * t) >> 16) + a) * t) >> 16) + m1) * t >> 16)
+}
+
+/// This curve stays between the two texels adjacent to the post.
+fn curve(h: [i64; 4], t: i64) -> i64 {
+    let (d0, d1, d2) = (h[1] - h[0], h[2] - h[1], h[3] - h[2]);
+    between(h[1], d1, slope(d0, d1), slope(d1, d2), t)
+}
+
+/// 0 for no river, 1 for a brook of 24 texels drained .. 255 from 2,048 texels.
+fn relief_river_size(a: u32, least: u32) -> u8 {
+    if a < least {
+        return 0;
+    }
+    let l = a.ilog2();
+    let lg = 16 * l as i64 + ((u64::from(a) << 4) >> l) as i64 - 16;
+    let from = {
+        let l = least.ilog2();
+        16 * l as i64 + ((u64::from(least) << 4) >> l) as i64 - 16
+    };
+    (1 + ((lg - from) * 254 / (176 - from)).clamp(0, 254)) as u8
+}
+
+/// Ledges: a 1-D gradient noise of the height itself, wavelength 2^shift mm, times `c`/1024. With the two calls below
+/// the ground stays a rising function of the height it had, so it makes no pit and no overhang of the order.
+fn ledges(seed: u64, x: i64, shift: u32, c: i64) -> i64 {
+    let (cell, one) = (x >> shift, 1i64 << shift);
+    let t = x & (one - 1);
+    let grad = |k: i64| (mix(seed ^ k as u64) & 2047) as i64 - 1024;
+    let (a, b) = (grad(cell) * t, grad(cell + 1) * (t - one));
+    let u = (t * t * (3 * one - 2 * t)) >> (2 * shift);
+    let n = a + (((b - a) * u) >> shift);
+    (n * c) >> 20
+}
+
+/// 0 .. 65,280 (255 with 8 more places) to 0 .. 65,536, smooth at both ends; `k` times as fast.
+#[inline]
+fn smooth16(v: i64, k: i64) -> i64 {
+    let t = (v * k).min(65_280) * 256 / 255;
+    (t * t * (3 * Q - 2 * t)) >> 32
+}
+
+/// `v` between two bounds, with the corners rounded (over a quarter of the lower bound to both sides, an eighth of the upper) (a corner shows as a line on the ground).
+#[inline]
+fn held(v: i64, lo: i64, hi: i64) -> i64 {
+    let (a, b) = (lo / 4, hi / 8);
+    if v <= lo - a {
+        lo
+    } else if v < lo + a {
+        lo + (v - lo + a) * (v - lo + a) / (4 * a)
+    } else if v <= hi - b {
+        v
+    } else if v < hi + b {
+        hi - (hi + b - v) * (hi + b - v) / (4 * b)
+    } else {
+        hi
+    }
+}
+
+/// Weight of a stamp along one axis, Q15, `l` in 2^-18 of its cell: 1 in the middle 2 texels, smooth to 0 over 2 texels at each end.
+fn fade(l: i64) -> i64 {
+    let t = if l < 1 << 17 {
+        l
+    } else if l > 1 << 18 {
+        (6 << 16) - l
+    } else {
+        1 << 17
+    }
+    .max(0);
+    (t * t * ((3 << 17) - 2 * t)) >> 36
+}
+/// The same for a small stamp, `l` in 2^-15 of its cell, with the change over the middle texel of the two that overlap: fewer places
+/// under two stamps.
+fn fade_short(l: i64) -> i64 {
+    let t = (if l < 1 << 14 {
+        l
+    } else if l > 1 << 15 {
+        (6 << 13) - l
+    } else {
+        1 << 14
+    } - (1 << 12))
+        .clamp(0, 1 << 13);
+    (t * t * ((3 << 13) - 2 * t)) >> 24
+}
+/// Catmull-Rom weights for f / 65,536, Q31.
+#[inline]
+fn cubic(f: i64) -> [i64; 4] {
+    let (f1, f2, f3) = (f << 32, f * f << 16, f * f * f);
+    [
+        (-f3 + 2 * f2 - f1) >> 18,
+        (3 * f3 - 5 * f2 + (2 << 48)) >> 18,
+        (-3 * f3 + 4 * f2 + f1) >> 18,
+        (f3 - f2) >> 18,
+    ]
+}
+
+/// 0 at a cube's corner, 1 from one texel away, Q16.
+fn corner(d: i64) -> i64 {
+    let t = d.clamp(0, Q);
+    (t * t * (3 * Q - 2 * t)) >> 32
+}
+
+fn turn(t: u32, x: i64, y: i64, e: i64) -> (i64, i64) {
+    let x = if t & 4 == 0 { x } else { e - x };
+    let (a, b) = if t & 1 == 0 { (x, y) } else { (y, x) };
+    (
+        if t & 2 == 0 { a } else { e - a },
+        if (t + 1) & 2 == 0 { b } else { e - b },
+    )
+}
+
+fn hops() -> [[FaceEdge; 4]; 6] {
+    let point = |face: u8, side: u8, b: i64| {
+        let (i, j) = match side {
+            0 => (0, b),
+            1 => (4, b),
+            2 => (b, 0),
+            _ => (b, 4),
+        };
+        lattice::direction(face, i, j, 4)
+    };
+    let same = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-9);
+    let mut out = [[FaceEdge::default(); 4]; 6];
+    for f in 0..6u8 {
+        for s in 0..4u8 {
+            let p = point(f, s, 1);
+            let mut found = false;
+            for g in (0..6u8).filter(|&g| g != f) {
+                for t in 0..4u8 {
+                    for flip in [false, true] {
+                        if same(p, point(g, t, if flip { 3 } else { 1 })) {
+                            out[f as usize][s as usize] = FaceEdge {
+                                face: g,
+                                side: t,
+                                flip,
+                            };
+                            found = true;
+                        }
+                    }
+                }
+            }
+            assert!(found);
+        }
+    }
+    out
+}
+
+impl Ground {
+    fn new(seed: u64, body: Body, texels: usize, stride: usize, pieces: Arc<Pieces>) -> Self {
+        let lines = maps::tab_of(texels);
+        let interval_reciprocals = lines
+            .windows(2)
+            .map(|pair| u64::MAX / (pair[1] - pair[0]) as u64 + 1)
+            .collect();
+        let seed = body_seed(seed, body.id);
+        // Ground noise occupies the stream block after the map streams.
+        let stream = |salt| stream(seed, 1, salt);
+        // Calibrate the slope law to the same effective two-texel span at any radius.
+        let slope_run_m = 1498 * i64::from(body.radius_m) * 2048 / (1_000_000 * texels as i64);
+        let guess = (0..4096i64)
+            .map(|k| {
+                lines
+                    .partition_point(|&t| t <= (k << 19) - (1 << 30))
+                    .clamp(1, texels) as u16
+                    - 1
+            })
+            .collect();
+        Self {
+            seed,
+            texels,
+            stride,
+            slope_run_m,
+            map: Vec::new(),
+            choice: Vec::new(),
+            pieces,
+            hops: hops(),
+            slant: (0..=texels as i64)
+                .map(|k| {
+                    let y = lattice::coord(k, texels as i64);
+                    libm::round(2.0 * y / (1.0 + y * y) * Q as f64) as i64
+                })
+                .collect(),
+            octaves: OCTAVES.map(|m| Noise::new(stream(7000 + m), m)),
+            wobble: Noise::new(stream(7200), 18),
+            winds: [0, 1].map(|k| Noise::new(stream(7400 + k), 18)),
+            field: [22, 20].map(|m| Noise::new(stream(7300 + m), m)),
+            lean: Vec::new(),
+            turns: std::array::from_fn(|t| {
+                let (a, b) = (turn(t as u32, 1, 0, 0), turn(t as u32, 0, 1, 0));
+                [a.0, a.1, b.0, b.1]
+            }),
+            reach: Vec::new(),
+            bends: std::array::from_fn(|k| Noise::new(stream(800 + k as u32), [22, 24, 20][k / 3])),
+            lines,
+            interval_reciprocals,
+            guess,
+            laws: Laws::new(),
+            tilt: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn index(&self, face: usize, i: i64, j: i64) -> usize {
+        (face * self.stride + (j + 1) as usize) * self.stride + (i + 1) as usize
+    }
+
+    /// Texel coordinates one step outside `face` over `side`, on the neighbour. `along` in 0..=n, `depth` >= 0 outside.
+    fn across(
+        &self,
+        face: usize,
+        side: usize,
+        along: i64,
+        depth: i64,
+        n: i64,
+    ) -> (usize, i64, i64) {
+        let hop = self.hops[face][side];
+        let a = if hop.flip { n - along } else { along };
+        let p = if hop.side & 1 == 0 { depth } else { n - depth };
+        if hop.side < 2 {
+            (hop.face as usize, p, a)
+        } else {
+            (hop.face as usize, a, p)
+        }
+    }
+    /// The real texel of a ghost, when it has one.
+    fn real(&self, face: usize, ti: i64, tj: i64) -> Option<(usize, i64, i64)> {
+        let n = self.texels as i64;
+        let (oi, oj) = (ti < 0 || ti > n, tj < 0 || tj > n);
+        match (oi, oj) {
+            (false, false) => Some((face, ti, tj)),
+            (true, true) => None,
+            (true, false) if tj > 0 && tj < n => {
+                Some(self.across(face, if ti < 0 { 0 } else { 1 }, tj, 1, n))
+            }
+            (false, true) if ti > 0 && ti < n => {
+                Some(self.across(face, if tj < 0 { 2 } else { 3 }, ti, 1, n))
+            }
+            _ => None,
+        }
+    }
+    fn load_maps(&mut self, baked: maps::Maps, threads: usize) -> Vec<[u8; 8]> {
+        let maps::Maps {
+            h,
+            water,
+            amp,
+            cut,
+            klass,
+            ..
+        } = baked;
+        let n = self.texels as i64;
+        let stride = self.stride;
+        let mut map = vec![Texel::default(); 6 * stride * stride];
+        for f in 0..6 {
+            for j in 0..=n {
+                for i in 0..=n {
+                    let k = self.index(f, i, j);
+                    map[k] = Texel {
+                        h: h[k],
+                        over: 255,
+                        amp: (amp[k] / 4).clamp(4, 255) as u8,
+                        water: rivers::class_of(water[k]),
+                        link: (cut[k] & 3) << 4,
+                    };
+                }
+            }
+        }
+        drop((h, amp, cut));
+
+        // Tangent-plane coordinates of each line continued across an edge.
+        // Store the interpolation fraction in Q52 before reading any heights.
+        const GHOST_ONE: i128 = 1 << 52;
+        let outer = lattice::coord(n + 1, n);
+        let ghost_sample: Vec<_> = (0..=n)
+            .map(|along| {
+                let t = libm::atan(lattice::coord(along, n) / outer) / std::f64::consts::FRAC_PI_4;
+                let y = ((t + 1.0) * n as f64 / 2.0).clamp(0.0, n as f64);
+                let k = (y as i64).min(n - 1);
+                (k, ((y - k as f64) * GHOST_ONE as f64) as i128)
+            })
+            .collect();
+
+        // The ghost ring: the neighbour's texel; beyond a corner along an edge, the edge's own line continued.
+        for f in 0..6 {
+            for b in -1..=n + 1 {
+                for (ti, tj) in [(-1, b), (n + 1, b), (b, -1), (b, n + 1)] {
+                    let h = match self.real(f, ti, tj) {
+                        Some(_) => {
+                            // The line reaches one texel into the neighbour, shifted along the edge.
+                            // Average the slopes seen on both faces so they agree on the plane at the edge.
+                            let along = if ti < 0 || ti > n { tj } else { ti };
+                            let side = if ti < 0 {
+                                0
+                            } else if ti > n {
+                                1
+                            } else if tj < 0 {
+                                2
+                            } else {
+                                3
+                            };
+                            let other = |k: i64, depth| {
+                                let (g, x, y) = self.across(f, side, k, depth, n);
+                                i128::from(map[self.index(g, x, y)].h)
+                            };
+                            let own = |k: i64| {
+                                let (x, y) = match side {
+                                    0 => (1, k),
+                                    1 => (n - 1, k),
+                                    2 => (k, 1),
+                                    _ => (k, n - 1),
+                                };
+                                i128::from(map[self.index(f, x, y)].h)
+                            };
+                            let (k, part) = ghost_sample[along as usize];
+                            let mix = |a, b| a * (GHOST_ONE - part) + b * part;
+                            let (a, b, e) = (own(along), other(along, 1), other(along, 0));
+                            let ai = mix(own(k), own(k + 1));
+                            let bi = mix(other(k, 1), other(k + 1, 1));
+                            let ei = mix(other(k, 0), other(k + 1, 0));
+                            let twice = (a + b - 2 * e) * GHOST_ONE + bi - ai + 2 * ei;
+                            ((twice + twice.signum() * GHOST_ONE) / (2 * GHOST_ONE)) as i32
+                        }
+                        None => {
+                            let (ci, cj) = (ti.clamp(0, n), tj.clamp(0, n));
+                            let (ii, jj) = (2 * ci - ti, 2 * cj - tj);
+                            let (ii, jj) = (ii.clamp(0, n), jj.clamp(0, n));
+                            2 * map[self.index(f, ci, cj)].h - map[self.index(f, ii, jj)].h
+                        }
+                    };
+                    map[self.index(f, ti, tj)].h = h;
+                }
+            }
+        }
+        self.map = map;
+        self.links(&water, BED_FLOW_TEXELS, threads);
+        // Height over the river that a texel drains to, by the steepest way down (over face edges too).
+        let total = 6 * stride * stride;
+        let mut over = vec![-1i32; total];
+        let mut stack: Vec<(usize, i32)> = Vec::new();
+        let receiver = |k: usize| -> Option<(usize, i32)> {
+            let f = k / (stride * stride);
+            let (tj, ti) = ((k / stride % stride) as i64 - 1, (k % stride) as i64 - 1);
+            let h = self.map[k].h;
+            let mut best = (0i64, None);
+            for (di, dj) in [
+                (1, 0),
+                (0, 1),
+                (-1, 0),
+                (0, -1),
+                (1, 1),
+                (-1, 1),
+                (-1, -1),
+                (1, -1),
+            ] {
+                if let Some((g, gi, gj)) = self.real(f, ti + di, tj + dj) {
+                    let q = self.index(g, gi, gj);
+                    let drop =
+                        i64::from(h - self.map[q].h) * if di != 0 && dj != 0 { 181 } else { 256 };
+                    if drop > best.0 {
+                        best = (drop, Some((q, h - self.map[q].h)));
+                    }
+                }
+            }
+            best.1
+        };
+        for f in 0..6 {
+            for tj in 0..=n {
+                for ti in 0..=n {
+                    let mut k = self.index(f, ti, tj);
+                    stack.clear();
+                    let mut value = loop {
+                        if over[k] >= 0 {
+                            break over[k];
+                        }
+                        let size = relief_river_size(water[k], RIVER_FLOOR_FLOW_TEXELS);
+                        if size != 0 {
+                            // A brook counts as 45 m over a river: its floor is hardly flattened; a great river as 0.
+                            break BROOK_HEIGHT_MM * (255 - i32::from(size)) / 254;
+                        }
+                        if self.map[k].h <= 0 {
+                            break 1_000_000;
+                        }
+                        match receiver(k) {
+                            Some((q, drop)) => {
+                                stack.push((k, drop));
+                                k = q;
+                            }
+                            None => break 0,
+                        }
+                    };
+                    over[k] = value;
+                    while let Some((q, drop)) = stack.pop() {
+                        value = (value + drop).min(1_000_000);
+                        over[q] = value;
+                    }
+                }
+            }
+        }
+        for (t, o) in self.map.iter_mut().zip(over) {
+            t.over = (i64::from(o.max(0)).min(60_000) * 255 / 60_000) as u8
+        }
+        // Edge texels: the least of what the faces that hold them found (twice, for the corners).
+        for _ in 0..2 {
+            for f in 0..6 {
+                for s in 0..4 {
+                    for b in 0..=n {
+                        let (ti, tj) = match s {
+                            0 => (0, b),
+                            1 => (n, b),
+                            2 => (b, 0),
+                            _ => (b, n),
+                        };
+                        let (g, gi, gj) = self.across(f, s, b, 0, n);
+                        let (p, q) = (self.index(f, ti, tj), self.index(g, gi, gj));
+                        let (x, y) = (self.map[p], self.map[q]);
+                        let (over, amp, water) =
+                            (x.over.min(y.over), x.amp.min(y.amp), x.water.max(y.water));
+                        self.map[p] = Texel {
+                            over,
+                            amp,
+                            water,
+                            ..x
+                        };
+                        self.map[q] = Texel {
+                            over,
+                            amp,
+                            water,
+                            ..y
+                        };
+                    }
+                }
+            }
+        }
+        klass
+    }
+
+    /// One piece for each cell: the least (misfit + 25 m2) / weight of its landscape, among the 64th of the library
+    /// that the cell may use (so no stamp lies twice within 4 cells).
+    fn choose(&mut self, klass: &[[u8; 8]], threads: usize) {
+        self.reaches(threads);
+        let kinds = &self.pieces.landscapes;
+        let count = kinds.len();
+        let nodes = &self.pieces.nodes;
+        // The fall of the ground that a start was cut from, from its 7 x 7 nodes.
+        self.lean = (0..count * STARTS * STARTS)
+            .map(|k| {
+                let (s, sy, sx) = (k / (STARTS * STARTS), k / STARTS % STARTS, k % STARTS);
+                let at =
+                    |x: usize, y: usize| i64::from(nodes[(s * NODES + sy + y) * NODES + sx + x]);
+                let (mut gx, mut gy) = (0i64, 0i64);
+                for a in 0..7 {
+                    gx += (at(6, a) - at(0, a)) / 7;
+                    gy += (at(a, 6) - at(a, 0)) / 7;
+                }
+                [gx, gy]
+            })
+            .collect();
+        let order = order();
+        let cells = self.texels / PIECE_SPACING;
+        let mut groups: Vec<PieceCandidates> = (0..64)
+            .map(|_| PieceCandidates {
+                ids: Vec::new(),
+                kind: Vec::new(),
+                keys: Vec::new(),
+            })
+            .collect();
+        for s in 0..count {
+            for sy in 0..STARTS {
+                for sx in 0..STARTS {
+                    let g = (mix(self.seed
+                        ^ 0x5EED
+                        ^ ((s as u64) << 16 | (sy as u64 / 4) << 8 | sx as u64 / 4))
+                        & (60 | CHOICE_GROUP_MASK)) as usize;
+                    for t in 0..8u32 {
+                        let mut key = [0i64; 49];
+                        for b in 0..7 {
+                            for a in 0..7 {
+                                let (x, y) = turn(t, a as i64, b as i64, 6);
+                                key[b * 7 + a] = i64::from(
+                                    nodes[(s * NODES + sy + y as usize) * NODES + sx + x as usize],
+                                );
+                            }
+                        }
+                        let mean = key.iter().sum::<i64>() / 49;
+                        groups[g]
+                            .ids
+                            .push((s as u32) << 16 | (sy as u32) << 10 | (sx as u32) << 4 | t);
+                        groups[g].kind.push(kinds[s]);
+                        groups[g].keys.extend(
+                            order
+                                .iter()
+                                .map(|&k| ((key[k] - mean) / 100).clamp(-32767, 32767) as i16),
+                        );
+                    }
+                }
+            }
+        }
+        let rows = parallel(
+            6 * cells,
+            threads,
+            || (),
+            |(), row| {
+                let (f, cy) = (row / cells, (row % cells) as i64);
+                (0..cells as i64)
+                    .map(|cx| {
+                        let mut key = [0i64; 49];
+                        for b in 0..7 {
+                            for a in 0..7 {
+                                key[b * 7 + a] = i64::from(
+                                    self.map[self.index(
+                                        f,
+                                        4 * cx - 1 + a as i64,
+                                        4 * cy - 1 + b as i64,
+                                    )]
+                                    .h,
+                                );
+                            }
+                        }
+                        let hi = *key.iter().max().unwrap();
+                        if hi < -20_000 {
+                            return NONE;
+                        }
+                        let mean = key.iter().sum::<i64>() / 49;
+                        let q: [i32; 49] = std::array::from_fn(|k| {
+                            ((key[order[k]] - mean) / 100).clamp(-32767, 32767) as i32
+                        });
+                        let weights = klass[self.index(f, 4 * cx + 2, 4 * cy + 2)];
+                        let inv: [i64; 8] =
+                            std::array::from_fn(|c| 65_280 / i64::from(weights[c]).max(1));
+                        let pattern = (cx & 3) as u64 | ((cy & 3) as u64) << 2;
+                        let block = mix(self.seed
+                            ^ 0xB10C
+                            ^ ((f as u64) << 40 | ((cy >> 2) as u64) << 20 | (cx >> 2) as u64))
+                            & CHOICE_GROUP_MASK;
+                        let group = &groups[(pattern * 4 + block) as usize];
+                        let (mut best, mut pick) = (i64::MAX, NONE);
+                        for (c, k) in group.keys.chunks_exact(49).enumerate() {
+                            let w = inv[group.kind[c] as usize];
+                            let mut d = 2500i64;
+                            for x in 0..9 {
+                                let e = i64::from(q[x] - i32::from(k[x]));
+                                d += e * e;
+                            }
+                            if d * w >= best {
+                                continue;
+                            }
+                            let mut rest = 0i64;
+                            for x in 9..49 {
+                                let e = q[x] - i32::from(k[x]);
+                                rest += i64::from(e) * i64::from(e);
+                            }
+                            let cost = (d + rest) * w;
+                            if cost < best {
+                                (best, pick) = (cost, group.ids[c]);
+                            }
+                        }
+                        pick
+                    })
+                    .collect::<Vec<_>>()
+            },
+        );
+        self.choice = rows.concat();
+    }
+
+    /// The deepest and highest relief under every start of every sheet (blocks of 24 posts, then 6 x 6 of them), with an
+    /// eighth of their span for the curve between the posts: for the bound of a node.
+    fn reaches(&mut self, threads: usize) {
+        self.reach = parallel(
+            self.pieces.landscapes.len(),
+            threads,
+            || (),
+            |(), s| {
+                let side = NODES - 1;
+                // A block with the posts beside it that its curve reads.
+                let blocks: Vec<[i16; 2]> = (0..side * side)
+                    .map(|k| {
+                        let (y0, x0) = (8 + 24 * (k / side), 8 + 24 * (k % side));
+                        let (mut lo, mut hi) = (i16::MAX, i16::MIN);
+                        for y in y0 - 8..(y0 + 32).min(SHEET) {
+                            for x in x0 - 8..(x0 + 32).min(SHEET) {
+                                let v = self.pieces.full_resolution(s, x, y);
+                                (lo, hi) = (lo.min(v), hi.max(v))
+                            }
+                        }
+                        [lo, hi]
+                    })
+                    .collect();
+                let mut out = Vec::with_capacity(STARTS * STARTS);
+                for sy in 0..STARTS {
+                    for sx in 0..STARTS {
+                        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+                        for y in sy..sy + 6 {
+                            for x in sx..sx + 6 {
+                                let b = blocks[y * side + x];
+                                (lo, hi) = (lo.min(b[0].into()), hi.max(b[1].into()))
+                            }
+                        }
+                        let more = (hi - lo) / 8 + 1;
+                        out.push([
+                            (lo - more).clamp(-32767, 0) as i16,
+                            (hi + more).clamp(0, 32767) as i16,
+                        ]);
+                    }
+                }
+                out
+            },
+        )
+        .concat();
+    }
+
+    #[inline]
+    fn read_piece(&self, c: u32, li: i64, lj: i64, m: u32, k: i64, weight: i64) -> SheetSample {
+        let (s, sy, sx, t) = (
+            (c >> 16) as usize,
+            i64::from((c >> 10) & 63),
+            i64::from((c >> 4) & 63),
+            c & 7,
+        );
+        let (x, y) = turn(t, li * k, lj * k, PIECE_WIDTH);
+        let (x, y) = (
+            (((sx * 24 + 8) << 16) + x) >> m,
+            (((sy * 24 + 8) << 16) + y) >> m,
+        );
+        let (xi, yi) = ((x >> 16) as usize, (y >> 16) as usize);
+        SheetSample {
+            rows: self.pieces.stencil(m as usize, s, xi, yi),
+            fx: x & 65_535,
+            fy: y & 65_535,
+            turn: t as usize,
+            weight,
+        }
+    }
+
+    /// Interpolated height in mm and, when needed, the slope along the two axes.
+    #[inline]
+    fn stamp<const SLOPE: bool>(&self, sample: &SheetSample) -> [i64; 3] {
+        let (fx, fy) = (sample.fx, sample.fy);
+        let (wx, wy) = (cubic(fx), cubic(fy));
+        let (fx, fy) = (fx >> 6, fy >> 6);
+        let v = sample.rows.map(|row| row.map(i64::from));
+        let mut sum = 0i64;
+        for b in 0..4 {
+            let r = wx[0] * v[b][0] + wx[1] * v[b][1] + wx[2] * v[b][2] + wx[3] * v[b][3];
+            sum += wy[b] * (r >> 17);
+        }
+        let height = ((sum >> 20) * 100) >> 25;
+        if !SLOPE {
+            return [height, 0, 0];
+        }
+        let between = |p: i64, q: i64, r: i64, s: i64| {
+            ((p * (1024 - fx) + q * fx) * (1024 - fy) + (r * (1024 - fx) + s * fx) * fy) >> 12
+        };
+        let gx = between(
+            v[1][2] - v[1][0],
+            v[1][3] - v[1][1],
+            v[2][2] - v[2][0],
+            v[2][3] - v[2][1],
+        );
+        let gy = between(
+            v[2][1] - v[0][1],
+            v[2][2] - v[0][2],
+            v[3][1] - v[1][1],
+            v[3][2] - v[1][2],
+        );
+        let [a0, a1, b0, b1] = self.turns[sample.turn];
+        [height, a0 * gx + a1 * gy, b0 * gx + b1 * gy]
+    }
+
+    /// Blend overlapping pieces without smoothing away their relief.
+    #[inline]
+    fn blend_pieces<const SLOPE: bool>(&self, list: &[SheetSample]) -> [i64; 3] {
+        if let [piece] = list {
+            // The root of one squared weight cancels the normalisation.
+            return self
+                .stamp::<SLOPE>(piece)
+                .map(|value| (value * piece.weight) >> 30);
+        }
+        let (mut sum, mut total, mut squares) = ([0i64; 3], 0i64, 0i64);
+        for piece in list {
+            let v = self.stamp::<SLOPE>(piece);
+            let weight = piece.weight;
+            for (sum, v) in sum.iter_mut().zip(v) {
+                *sum += v * weight;
+            }
+            total += weight;
+            squares += weight * weight;
+        }
+        let root = root::floor_sqrt(squares as u64) as i64;
+        if root == 0 {
+            [0; 3]
+        } else {
+            sum.map(|v| (v >> 30) * total / root)
+        }
+    }
+    /// The small stamp of a cell: the same sheets an eighth as large (posts of 4 m), one for each 1/8 cell by the hash; the
+    /// caller divides the height by 8 as well.
+    fn small(&self, g: usize, gx: i64, gy: i64) -> u32 {
+        let cells = self.texels / PIECE_SPACING;
+        let r = mix(self.seed ^ 0x3141 ^ ((g as u64) << 48 | (gy as u64) << 24 | gx as u64));
+        // The sheet is that of a great cell nearby (up to half a cell away), so that sheets do not change on a line.
+        let e = SMALL_SCALE_SHIFT;
+        let last = ((cells as i64) << e) - 1;
+        let (x, y) = (
+            gx + ((r >> 40) & ((1 << e) - 1)) as i64 - (1 << e >> 1),
+            gy + ((r >> 44) & ((1 << e) - 1)) as i64 - (1 << e >> 1),
+        );
+        let (ox, oy) = (x < 0 || x > last, y < 0 || y > last);
+        let (bg, bx, by) = if ox != oy {
+            // Over an edge: the neighbour's cell there.
+            let (side, along) = if ox {
+                (if x < 0 { 0 } else { 1 }, y >> e)
+            } else {
+                (if y < 0 { 2 } else { 3 }, x >> e)
+            };
+            self.across(g, side, along, 0, cells as i64 - 1)
+        } else {
+            (g, x.clamp(0, last) >> e, y.clamp(0, last) >> e)
+        };
+        let big = self.choice[(bg * cells + by as usize) * cells + bx as usize];
+        if big == NONE {
+            return NONE;
+        }
+        let sheet = big >> 16;
+        let first = sheet << 16
+            | (((r >> 8) % STARTS as u64) as u32) << 10
+            | (((r >> 20) % STARTS as u64) as u32) << 4
+            | ((r >> 32) & 7) as u32;
+        // On sloping ground the start and the turn are those, of two starts by the hash in four turns, whose own ground fell
+        // most along the fall of the map under this cell: the gullies then run down the slope.
+        let (ti, tj) = (
+            (gx << 2 >> e).min(self.texels as i64 - 1),
+            (gy << 2 >> e).min(self.texels as i64 - 1),
+        );
+        let h = |a: i64, b: i64| i64::from(self.map[self.index(g, ti + a, tj + b)].h);
+        let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
+        let (ex, ey) = (h10 - h00 + h11 - h01, h01 - h00 + h11 - h10);
+        if ex * ex + ey * ey < 50_000 * 50_000 {
+            return first;
+        }
+        let mut best = (i64::MIN, first);
+        for k in 0..2u64 {
+            let q = if k == 0 { r } else { mix(r ^ k) };
+            let (sy, sx, flip) = (
+                (q >> 8) % STARTS as u64,
+                (q >> 20) % STARTS as u64,
+                ((q >> 32) & 4) as u32,
+            );
+            let [lx, ly] =
+                self.lean[(sheet as usize * STARTS + sy as usize) * STARTS + sx as usize];
+            // Two turns more turn the fall round: the same product with the other sign.
+            let dots = [0, 1].map(|t| {
+                let [a0, a1, b0, b1] = self.turns[flip as usize | t];
+                (a0 * lx + a1 * ly) * ex + (b0 * lx + b1 * ly) * ey
+            });
+            for (t, dot) in [(0u32, dots[0]), (1, dots[1]), (2, -dots[0]), (3, -dots[1])] {
+                if dot > best.0 {
+                    best = (
+                        dot,
+                        sheet << 16 | (sy as u32) << 10 | (sx as u32) << 4 | flip | t,
+                    )
+                }
+            }
+        }
+        best.1
+    }
+    /// The stamps over a post, whose place on the face is (i, j) in 2^-16 texel: (stamp, place in it, weight Q30).
+    fn gather<const SMALL: bool>(
+        &self,
+        f: usize,
+        i: i64,
+        j: i64,
+        list: &mut [(u32, i64, i64, i64); 4],
+    ) -> usize {
+        // A stamp's cell is 4 texels, a small one's half a texel; 1,024 << u is a quarter of it.
+        let e = SMALL_SCALE_SHIFT;
+        let u = if SMALL { 6 - e } else { 6 };
+        let n = (self.texels as i64) << 16;
+        let cells = self.texels / PIECE_SPACING;
+        let cell_count = if SMALL {
+            (cells as i64) << e
+        } else {
+            cells as i64
+        };
+        let (ti, tj) = (i + (1024 << u), j + (1024 << u));
+        let mask = (4096i64 << u) - 1;
+        let (ci, ri, cj, rj) = (ti >> (12 + u), ti & mask, tj >> (12 + u), tj & mask);
+        let xs = [(ci, ri), (ci - 1, ri + (4096 << u))];
+        let ys = [(cj, rj), (cj - 1, rj + (4096 << u))];
+        let (di, dj) = if SMALL {
+            (i.min(n - i) << e, j.min(n - j) << e)
+        } else {
+            (i.min(n - i), j.min(n - j))
+        };
+        let edge = 1024i64 << u;
+        let interior = di.min(dj) >= Q;
+        let edge_weights = if interior {
+            [Q, Q]
+        } else {
+            [corner(di), corner(dj)]
+        };
+        let near = Q - (((Q - edge_weights[0]) * (Q - edge_weights[1])) >> 16);
+        let last = cell_count - 1;
+        let mut count = 0;
+        for &(cy, lj) in &ys[..if rj < (2048 << u) { 2 } else { 1 }] {
+            for &(cx, li) in &xs[..if ri < (2048 << u) { 2 } else { 1 }] {
+                let w = if SMALL {
+                    fade_short(li >> (3 - e)) * fade_short(lj >> (3 - e))
+                } else {
+                    fade(li) * fade(lj)
+                };
+                // the neighbours' cells are gathered below, at their own places.
+                if w == 0 || cx < 0 || cx > last || cy < 0 || cy > last {
+                    continue;
+                }
+                let (c, a, b, extra) = (
+                    if SMALL {
+                        self.small(f, cx, cy)
+                    } else {
+                        self.choice[(f * cells + cy as usize) * cells + cx as usize]
+                    },
+                    li,
+                    lj,
+                    near,
+                );
+                if c != NONE && extra != 0 {
+                    list[count] = (c, a, b, (w * extra) >> 16);
+                    count += 1;
+                }
+            }
+        }
+        // Cells beyond an edge: the place as the neighbour's own lines have it, which turn on the edge by up to 90 degrees less the corner's
+        // angle. Read along this face's lines the pieces had a crease there.
+        if interior {
+            return count;
+        }
+        for (side, depth, along, extra) in [
+            (0, i, j, edge_weights[1]),
+            (1, n - i, j, edge_weights[1]),
+            (2, j, i, edge_weights[0]),
+            (3, n - j, i, edge_weights[0]),
+        ] {
+            if depth >= edge || extra == 0 {
+                continue;
+            }
+            let k = (along >> 16).clamp(0, self.texels as i64 - 1) as usize;
+            let turn = self.slant[k]
+                + (((self.slant[k + 1] - self.slant[k]) * (along - ((k as i64) << 16))) >> 16);
+            let moved = along + ((depth * turn) >> 16);
+            let t = moved + edge;
+            let (c0, r0) = (t >> (12 + u), t & mask);
+            for (cell, l) in [(c0, r0), (c0 - 1, r0 + (4096 << u))] {
+                if l >= 6144 << u || cell < 0 || cell > last || count == list.len() {
+                    continue;
+                }
+                let hop = self.hops[f][side];
+                let (ac, al) = if hop.flip {
+                    (last - cell, (6144 << u) - l)
+                } else {
+                    (cell, l)
+                };
+                let (pc, pl) = if hop.side & 1 == 0 {
+                    (0, edge - depth)
+                } else {
+                    (last, (5120 << u) + depth)
+                };
+                let (gx, gy, a, b) = if hop.side < 2 {
+                    (pc, ac, pl, al)
+                } else {
+                    (ac, pc, al, pl)
+                };
+                let g = hop.face as usize;
+                let w = if SMALL {
+                    fade_short(a >> (3 - e)) * fade_short(b >> (3 - e))
+                } else {
+                    fade(a) * fade(b)
+                };
+                if w == 0 {
+                    continue;
+                }
+                let c = if SMALL {
+                    self.small(g, gx, gy)
+                } else {
+                    self.choice[(g * cells + gy as usize) * cells + gx as usize]
+                };
+                if c != NONE {
+                    list[count] = (c, a, b, (w * extra) >> 16);
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+    /// The reading shift, outermost: everything is read at the shifted place, the same from every face.
+    #[inline]
+    fn shifted(&self, p: [i64; 3]) -> [i64; 3] {
+        let mut q = p;
+        for x in 0..3 {
+            q[x] += (self.bends[x].sample_at::<22>(p) * MAP_SHIFT_PER_MILLE * 1229) >> 22;
+            q[x] += (self.bends[3 + x].sample_at::<24>(p) * MAP_SHIFT_PER_MILLE * 3072) >> 22;
+            q[x] += (self.bends[6 + x].sample_at::<20>(p) * CHANNEL_SHIFT_M) >> 12;
+        }
+        q
+    }
+
+    pub(crate) fn post(&self, p: [i64; 3], detail: u8) -> i64 {
+        let q = self.shifted(p);
+        self.height(&self.on_face(q, Self::home(q)), q, detail)
+    }
+
+    #[inline]
+    fn rows(&self, at: &Spot) -> [[Texel; 4]; 4] {
+        let first = self.index(at.f, at.ti - 1, at.tj - 1);
+        std::array::from_fn(|b| std::array::from_fn(|a| self.map[first + b * self.stride + a]))
+    }
+
+    /// The map between the texels: the maps' curve and cut.
+    #[inline]
+    fn base(&self, rows: &[[Texel; 4]; 4], qi: i64, qj: i64, beds: bool) -> i64 {
+        let mut h = curve(
+            std::array::from_fn(|b| curve(rows[b].map(|t| i64::from(t.h)), qi)),
+            qj,
+        );
+        // Where a river of our own runs through the cell its bed does the same.
+        let runs = |b: usize, a: usize, way: u8| beds && rows[b][a].link & 15 == rivers::LINK | way;
+        let cuts = (rows[1][1].link >> 4)
+            & !((runs(1, 1, 4) || runs(2, 2, 6)) as u8)
+            & !(((runs(1, 2, 5) || runs(2, 1, 7)) as u8) << 1);
+        if cuts != 0 {
+            let t = |b: usize, a: usize| i64::from(rows[b][a].h);
+            for (bit, x, from, to) in [(1, qi, t(1, 1), t(2, 2)), (2, Q - qi, t(1, 2), t(2, 1))] {
+                let (sum, off) = (x + qj, (x - qj).abs());
+                if cuts & bit == 0 {
+                    continue;
+                }
+                // The channel's half width: 0 at the two texels, five eighths of the greatest that has room in the middle, no crease.
+                let p = (sum * (2 * Q - sum)) >> 18;
+                let room = (2 * p * (Q + p)) >> 16;
+                if off < room {
+                    let line = from + (((to - from) * sum) >> 17);
+                    let u = off * Q / room;
+                    let share = Q - ((u * u) >> 16);
+                    let over = (h - line).max(0);
+                    h -= ((over * over / (over + 1_000)) * ((share * share) >> 16)) >> 16;
+                }
+            }
+        }
+        h
+    }
+    /// The ground in millimetres at a shifted place on a face.
+    fn height(&self, at: &Spot, p: [i64; 3], detail: u8) -> i64 {
+        let (f, ti, tj, qi, qj) = (at.f, at.ti, at.tj, at.x, at.y);
+        // The two nearest coarser levels retain the large pieces and beds.
+        let detail = if detail == 10 || detail == 11 {
+            12
+        } else {
+            detail
+        };
+        let rows = self.rows(at);
+        if detail < 12 {
+            return self.base(&rows, qi, qj, false);
+        }
+        let (mut big, mut small) = ([(0u32, 0i64, 0i64, 0i64); 4], [(0u32, 0i64, 0i64, 0i64); 4]);
+        let (mb, ms) = (
+            u32::from(15u8.saturating_sub(detail)),
+            (15 + SMALL_SCALE_SHIFT).saturating_sub(detail.into()),
+        );
+        let nb = self.gather::<false>(f, (ti << 16) + qi, (tj << 16) + qj, &mut big);
+        let ns = if u32::from(detail) >= 12 + SMALL_SCALE_SHIFT {
+            self.gather::<true>(f, (ti << 16) + qi, (tj << 16) + qj, &mut small)
+        } else {
+            0
+        };
+        // Read all selected sheet windows before computing the river and relief laws.
+        let read = |list: &[(u32, i64, i64, i64)], mip, posts| -> ArrayVec<SheetSample, 4> {
+            list.iter()
+                .map(|&(piece, x, y, weight)| self.read_piece(piece, x, y, mip, posts, weight))
+                .collect()
+        };
+        let big = read(&big[..nb], mb, 24);
+        let small = read(&small[..ns], ms, 24 << SMALL_SCALE_SHIFT);
+        // Slow fields vary the strength of the large and small pieces across kilometres.
+        let (far, mid) = (
+            self.field[0].sample_at::<22>(p),
+            self.field[1].sample_at::<20>(p),
+        );
+        let v = ((2 * far + mid) >> 5).clamp(-Q, Q);
+        let w = ((2 * mid - far) >> 5).clamp(-Q, Q);
+        let fine_k = ((225 << 8) + w * 130 / 256).clamp(110 << 8, 330 << 8);
+        let base = self.base(&rows, qi, qj, true);
+        let beds = self.rivers(at, p, &rows, base, Q + v / 4);
+        let base = beds.base;
+        let near = [rows[1][1], rows[1][2], rows[2][1], rows[2][2]];
+        // Smooth from texel to texel: these scale tens of metres of relief, and a straight mix bends on every line of the lattice.
+        let [si, sj] = [qi, qj].map(|t| (t * t * (3 * Q - 2 * t)) >> 32);
+        let mix = |get: fn(&Texel) -> u8| {
+            let v = near.map(|t| i64::from(get(&t)));
+            // With 8 more places than the bytes have: whole steps of amp (1/64 of the relief) drew lines along its contours.
+            ((v[0] * (Q - si) + v[1] * si) * (Q - sj) + (v[2] * (Q - si) + v[3] * si) * sj) >> 24
+        };
+        let over = mix(|t| t.over);
+        // Relief above the base comes back up to 60 m over the river, relief below it up to 20 m.
+        let (up, down) = (smooth16(over, 1), smooth16(over, 3));
+        let amp = mix(|t| t.amp);
+        // On gentle ground the relief of the stamps is lowered with the map's slope (down to a quarter): fewer pits. And 0.6 to
+        // 1.2 times over kilometres.
+        let strength =
+            (held(amp, GENTLE_STRENGTH_Q6 << 8, 64 << 8) * ((230 << 8) + v * 78 / 256)) >> 14;
+        let [d, ex, ey] = self
+            .blend_pieces::<true>(&big)
+            .map(|x| (x * strength) >> 16);
+        // What stands above the base is bent over (half at 600 m): crests lose their needles, gullies keep their depth.
+        let d = if d > 0 {
+            d * CREST_HALF_MM / (CREST_HALF_MM + d)
+        } else {
+            d
+        };
+        let mut d = if d > 0 {
+            beds.over((d * up) >> 16)
+        } else {
+            (d * down) >> 16
+        };
+        // no hollow far below what the ground here can drain to, the lowest of the texels around: a piece whose valleys lie where the
+        // map has none dug pits up to 320 m deep. The four lows (each of 3 x 3 texels) are mixed as `amp` is, so this has no step.
+        let depth = {
+            let h = |b: usize, a: usize| i64::from(rows[b][a].h);
+            let triple: [[i64; 2]; 4] = std::array::from_fn(|b| {
+                let m = h(b, 1).min(h(b, 2));
+                [m.min(h(b, 0)), m.min(h(b, 3))]
+            });
+            let low = |b: usize, a: usize| triple[b][a].min(triple[b + 1][a]).min(triple[b + 2][a]);
+            let low = ((low(0, 0) * (Q - si) + low(0, 1) * si) / Q * (Q - sj)
+                + (low(1, 0) * (Q - si) + low(1, 1) * si) / Q * sj)
+                / Q;
+            (base - low).max(0) * HOLLOW_ROOM_Q8 / 256 + HOLLOW_ROOM_MM
+        };
+        let limited = |d: i64| {
+            if d >= 0 {
+                return d;
+            }
+            // Not on a face's edge: the two faces see other texels around it, and the ground then had a step of up to 30 m there.
+            let n = self.texels as i64;
+            let inside = ((ti << 16) + qi)
+                .min((n - ti << 16) - qi)
+                .min((tj << 16) + qj)
+                .min((n - tj << 16) - qj)
+                .clamp(0, Q);
+            let inside = (inside * inside * (3 * Q - 2 * inside)) >> 32;
+            d + (((-rivers::under(-d, depth) - d) * inside) >> 16)
+        };
+        // The great and the small pieces each by itself: together, a great one held at its limit took the small one's ribs with it, and the
+        // walls of the valleys were smooth.
+        d = limited(d);
+        if d < 0 {
+            d = -beds.below(-d)
+        }
+        let mut steep_here = 0;
+        if ns > 0 {
+            // A small piece uses the same sheets at one eighth of their height.
+            let mut tiny = (self.blend_pieces::<false>(&small)[0] * amp.clamp(24 << 8, 96 << 8))
+                >> (14 + SMALL_SCALE_SHIFT);
+            tiny = (tiny * fine_k) >> 16;
+            {
+                // And with the slope of the ground here, map and stamps together: benches, floors of gullies and round tops are
+                // smoother than the walls between them, and the small stamps do not dam what falls gently.
+                let h = |b: usize, a: usize| i64::from(rows[b][a].h);
+                let between = |p: i64, q: i64, r: i64, s: i64| {
+                    ((p * (Q - qi) + q * qi) / Q * (Q - qj) + (r * (Q - qi) + s * qi) / Q * qj) / Q
+                };
+                // Convert the map and piece slopes to 1/1,024 with 8 more
+                // bits so the small-piece strength does not change in visible steps.
+                let mx = between(
+                    h(1, 2) - h(1, 0),
+                    h(1, 3) - h(1, 1),
+                    h(2, 2) - h(2, 0),
+                    h(2, 3) - h(2, 1),
+                ) * 256
+                    / self.slope_run_m
+                    + ex * 8 / 5;
+                let my = between(
+                    h(2, 1) - h(0, 1),
+                    h(2, 2) - h(0, 2),
+                    h(3, 1) - h(1, 1),
+                    h(3, 2) - h(1, 2),
+                ) * 256
+                    / self.slope_run_m
+                    + ey * 8 / 5;
+                let (mx, my) = (mx.abs(), my.abs());
+                let slope = mx.max(my) + mx.min(my) * 3 / 8;
+                let share = (slope * 256 / SMALL_FULL_SLOPE_Q10).clamp(
+                    amp.clamp(SMALL_SLOPE_FLOOR_Q8[0] << 8, SMALL_SLOPE_FLOOR_Q8[1] << 8),
+                    Q,
+                );
+                // On a face's edge the two faces see different slopes (their lines turn there): one share for all, a texel wide.
+                let n = self.texels as i64;
+                let inside = ((ti << 16) + qi)
+                    .min((n - ti << 16) - qi)
+                    .min((tj << 16) + qj)
+                    .min((n - tj << 16) - qj)
+                    .clamp(0, Q);
+                let share = Q * 5 / 8
+                    + (((share - Q * 5 / 8) * ((inside * inside * (3 * Q - 2 * inside)) >> 32))
+                        >> 16);
+                // walls get ribs and gullies: up to `steep` / 256 as much more from a slope of 0.35 to 0.8.
+                let wall = {
+                    let t = ((slope - (358 << 8)) * Q / (460 << 8)).clamp(0, Q);
+                    (t * t * (3 * Q - 2 * t)) >> 32
+                };
+                let wall = (wall * ((inside * inside * (3 * Q - 2 * inside)) >> 32)) >> 16;
+                steep_here = wall;
+                tiny = (tiny * (share + ((wall * WALL_RIBS_Q8) >> 8))) >> 16;
+            }
+            if tiny > 0 {
+                tiny = tiny * SMALL_CREST_HALF_MM / (SMALL_CREST_HALF_MM + tiny)
+            }
+            // Beside a river they come back where the great stamps may stand some 30 m high.
+            tiny = (tiny * if tiny > 0 { up } else { down }) >> 16;
+            tiny = (tiny * beds.share(SMALL_RIVER_FADE_MM)) >> 16;
+            d += limited(tiny);
+        }
+        let mut fine = 0;
+        if detail >= 16 {
+            // Ledges along the contours, 65 m of height apart, wandering by 30 m over 256 m, only where it is steep.
+            let open = (amp - (40 << 8)).clamp(0, 56 << 8);
+            if open > 0 {
+                let x = base + d + ((self.wobble.sample_at::<18>(p) * 40_000) >> 22) + (1 << 30);
+                fine += ledges(self.seed, x, 16, 150) * open / (56 << 8);
+                // and on walls lesser ones, 16 m apart, on some mountains more than on others. Both together still rise with the height.
+                let banks = ((v + Q * 3 / 4).clamp(0, Q) * steep_here) >> 16;
+                if banks > 0 {
+                    fine += ((ledges(self.seed ^ 0x5a5a, x, 14, BANK_LEDGES_Q10) * open
+                        / (56 << 8))
+                        * banks)
+                        >> 16
+                }
+            }
+        }
+        if detail >= 18 && down > 0 {
+            let strength = amp.clamp(40 << 8, 140 << 8) * fine_k / Q;
+            let mut sum = 0i64;
+            for (n, o) in self.octaves.iter().enumerate() {
+                if OCTAVES[n] + u32::from(detail) >= 33 {
+                    sum += o.sample(p) * OCTAVE_MM[n]
+                }
+            }
+            fine += ((((sum >> 22) * strength) / (64 << 8)) * down) >> 16;
+        }
+        // Ledges and octaves come back first.
+        fine = (fine * beds.share(4_000)) >> 16;
+        // Keep fine relief from crossing sea level on low shores.
+        if base.abs() >= SHORE_FADE_MM {
+            base + d + fine - beds.cut
+        } else {
+            let share = base.abs().max(SHORE_FADE_MM / 20);
+            base + d * share / SHORE_FADE_MM + fine * share / SHORE_FADE_MM - beds.cut
+        }
+    }
+}
+
+/// The nine nodes compared first (a lower bound of the whole misfit), then the rest.
+fn order() -> [usize; 49] {
+    let first = [0, 3, 6, 21, 24, 27, 42, 45, 48];
+    let mut out = [0; 49];
+    let mut n = 0;
+    for k in first
+        .into_iter()
+        .chain((0..49).filter(|k| !first.contains(k)))
+    {
+        out[n] = k;
+        n += 1;
+    }
+    out
+}
+impl Ground {
+    pub(crate) fn build(seed: u64, body: Body, k: u8, pieces: Arc<Pieces>, threads: usize) -> Self {
+        let baked = maps::build(
+            seed,
+            body.id,
+            body.radius_m,
+            1 << (k - TEXEL_SHIFT),
+            threads,
+        );
+        let mut ground = Self::new(seed, body, baked.n, baked.w, pieces);
+        let landscapes = ground.load_maps(baked, threads);
+        ground.choose(&landscapes, threads);
+        ground
+    }
+}
+
+#[cfg(test)]
+mod pin {
+    //! Fixed-point spline vectors for the four-texel reader.
+    use super::{Body, Ground, Pieces, Q, curve};
+    use crate::{
+        PostAddr,
+        planet::{CORPUS_RADIUS_M, CORPUS_SEED},
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn body_id_keys_maps_and_posts() {
+        let pieces = Arc::new(Pieces::sample());
+        let ground = |id| {
+            let body = Body {
+                id,
+                radius_m: CORPUS_RADIUS_M,
+                sea_mm: 0,
+                relief_q16: 65_536,
+            };
+            Ground::build(CORPUS_SEED, body, 14, Arc::clone(&pieces), 1)
+        };
+        let sample = |ground: &Ground| {
+            let at = PostAddr::new(0, 0, 8, 77, 134);
+            (
+                ground.map[ground.index(0, 5, 8)].h,
+                ground.post(at.place(CORPUS_RADIUS_M), 21),
+            )
+        };
+        let a = sample(&ground(0));
+        let b = sample(&ground(1));
+        assert_eq!(a, (1_053_582, 1_116_360));
+        assert_ne!(a.0, b.0);
+        assert_ne!(a.1, b.1);
+    }
+
+    #[test]
+    fn vectors() {
+        assert_eq!(
+            [0, Q / 4, Q / 2, Q].map(|t| curve([0, 1000, 2000, 3000], t)),
+            [1000, 1250, 1500, 2000]
+        );
+        assert_eq!(
+            [0, Q / 4, Q / 2, Q].map(|t| curve([2000, 0, 1000, -1000], t)),
+            [0, 156, 500, 1000]
+        );
+    }
+}
