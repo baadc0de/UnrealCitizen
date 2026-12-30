@@ -21,15 +21,17 @@ const LOW_LIFE: [i64; 2] = [20 * HOUR, 60 * HOUR];
 /// Metres on a body of 1,000 km and more; a smaller body has smaller ones.
 const LOW_RADIUS: [i64; 2] = [100_000, 250_000];
 const LOW_SPEED: [i64; 2] = [500, 1_500];
-/// Sine of the latitude of birth at 2^30: 28 to 46 degrees. The track leads up to 20 degrees towards the pole.
-const LOW_BIRTH: [i64; 2] = [504_000_000, 772_000_000];
+/// Sine of the latitude of birth at 2^30: 35 to 51 degrees. The track leads up to 20 degrees towards the pole.
+const LOW_BIRTH: [i64; 2] = [616_000_000, 834_000_000];
 const LOW_TILT: [i64; 2] = [TURN * 4 / 360, TURN * 10 / 360];
 
 /// Thunder: draws in one hour and birth cell of 100 x 100 km at rate 1.
-const CELL_DRAWS: i64 = 4;
+const CELL_DRAWS: i64 = 7;
 const CELL_LIFE: [i64; 2] = [30 * MINUTE, 90 * MINUTE];
 const CELL_RADIUS: [i64; 2] = [5_000, 12_000];
 const CELL_SPEED: [i64; 2] = [500, 2_000];
+/// The storms of one birth cell and hour stand along a line: metres from its middle, along it and to its sides.
+const CELL_LINE: [i64; 2] = [70_000, 14_000];
 /// A birth cell is 2^17 lattice cells wide, 75 to 100 km.
 const CELL_SHIFT: u8 = 17;
 /// The high deck of a thunder cell is this many times as wide as its rain.
@@ -202,7 +204,7 @@ impl Birth {
             at: up.map(|c| (c * ball.radius) >> 30),
             axes: axes(up),
             velocity: ahead.map(|c| c * self.speed / across),
-            radius: mul(self.radius_m * 1024, ONE / 2 + grown / 2),
+            radius: mul(self.radius_m * 1024, ONE * 3 / 4 + grown / 4),
             strength: mul(self.peak, grown),
             birth: self,
         }
@@ -269,17 +271,33 @@ impl BodySky {
         if now < born || now >= born + life || lot >= share {
             return None;
         }
+        // The line of the cell and hour, then the place along it.
+        let line = Draw::new(self.lines, StormId(id.0 & !0xFF));
         let shift = CELL_SHIFT;
-        let line = |cell: u32, n| (i64::from(cell) << shift) + (d.get(n) >> (32 - shift));
-        let side = direction(from.face, line(from.i, 3), line(from.j, 4), 1 << self.k);
-        let birth = place(side, self.body.radius_m);
+        let across = |cell: u32, n| (i64::from(cell) << shift) + (line.get(n) >> (32 - shift));
+        let side = direction(from.face, across(from.i, 0), across(from.j, 1), 1 << self.k);
+        let middle = place(side, self.body.radius_m);
+        let [east, pole] = axes(middle.map(|c| (c << 30) / self.ball.radius));
+        let turn = line.get(2) as u32;
+        let [along, aside] = [0, 1].map(|x| {
+            // Two draws added: denser in the middle.
+            let most = CELL_LINE[x] * 512;
+            let n = 3 + 8 * x as u64;
+            d.between(n, [-most, most]) + d.between(n + 1, [-most, most])
+        });
+        let step = add(
+            blend(east, cos(turn), pole, sin(turn)).map(|c| (c * along) >> 30),
+            blend(pole, cos(turn), east, -sin(turn)).map(|c| (c * aside) >> 30),
+        );
+        let birth = add(middle, step);
         let speed = d.between(9, CELL_SPEED);
         if let Some((cap, reach)) = cap
             && !cap.near(birth, reach + self.ball.units(speed, now - born))
         {
             return None;
         }
-        let up = birth.map(|c| (c << 30) / self.ball.radius);
+        let far = sqrt(dot(birth, birth));
+        let up = birth.map(|c| (c << 30) / far);
         let belt = Belt::at(up[2]);
         let share = mul(share, thunder(&belt));
         if lot >= share {
@@ -299,7 +317,8 @@ impl BodySky {
             kind: StormKind::Cell,
             born,
             life,
-            radius_m: d.between(7, CELL_RADIUS),
+            // Most are small.
+            radius_m: CELL_RADIUS[0] + ((d.between(7, [0, CELL_RADIUS[1] - CELL_RADIUS[0]]) * d.get(13)) >> 32),
             peak: d.between(8, [ONE / 2, ONE]),
             speed,
             middle: [0; 3],
@@ -326,10 +345,11 @@ impl BodySky {
         }
         let mut cells = Vec::new();
         let travel = self.ball.units(CELL_SPEED[1], CELL_LIFE[1]);
+        let line = (CELL_LINE[0] + CELL_LINE[1]) * 1024;
         let near: Vec<usize> = (0..self.cells.len())
             .filter(|&c| {
                 let cell = &self.cells[c];
-                at.is_none_or(|(cap, reach)| cap.near(cell.middle, cell.half + travel + reach))
+                at.is_none_or(|(cap, reach)| cap.near(cell.middle, cell.half + line + travel + reach))
             })
             .collect();
         for hour in (now - CELL_LIFE[1]).div_euclid(HOUR)..=now.div_euclid(HOUR) {
@@ -378,11 +398,11 @@ impl BodySky {
 const STRIKES: i64 = 12;
 
 /// The broad cloud from which on thunder is born, and from which on every draw is, at 2^16.
-const CLUSTER: [i64; 2] = [6_000, 34_000];
+const CLUSTER: [i64; 2] = [-6_000, 16_000];
 
 /// How readily a climate makes thunder, at 2^16: warm and wet.
 fn thunder(belt: &Belt) -> i64 {
-    mul(smooth(belt.temperature, 0, 2_300), smooth(belt.moist, ONE / 4, ONE * 15 / 16))
+    mul(smooth(belt.temperature, 0, 2_300), smooth(belt.moist, ONE / 4, ONE * 3 / 4))
 }
 
 /// A thunder cell as the nodes of one level see it.
@@ -433,7 +453,7 @@ impl CellShape {
     }
 }
 
-/// The stream of the storms of a body and of their lightning.
-pub(super) fn streams(seed: u64, body: u8) -> [u64; 2] {
-    [9_900, 9_901].map(|salt| stream(seed, body, salt))
+/// The streams of a body's storms, of the lines that thunder stands along, and of lightning.
+pub(super) fn streams(seed: u64, body: u8) -> [u64; 3] {
+    [9_900, 9_903, 9_901].map(|salt| stream(seed, body, salt))
 }

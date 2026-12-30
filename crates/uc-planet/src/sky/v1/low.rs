@@ -4,9 +4,9 @@ use super::storms::Live;
 use crate::sky::fixed::{ONE, TURN, Vec3, cos, dot, mul, sin, smooth, sqrt, sub};
 
 /// The winding between the edge and the middle at full strength.
-const WOUND: i64 = TURN * 11 / 16;
+const WOUND: i64 = TURN * 9 / 16;
 /// The arm's direction at the edge: from east towards the pole, so the tail hangs towards the equator.
-const TAIL: i64 = -TURN * 5 / 16;
+const TAIL: i64 = -TURN * 6 / 16;
 /// How far the wind winds up the fine clouds within the life of one copy.
 const STIRRED: i64 = TURN * 5 / 8;
 /// The strongest mean wind at 10 m and at 8 km of the strongest low, cm/s.
@@ -65,14 +65,14 @@ impl<'a> Near<'a> {
 
     pub(super) fn part(&self) -> Part {
         let [x, y] = self.turned(self.wound() + TAIL);
-        let along = smooth(x, -ONE / 12, ONE / 5);
+        let along = smooth(x, -ONE / 12, ONE / 4);
         // Behind the band (y < 0) it ends sharply, before it the cloud thins out.
-        let before = smooth(-y, -ONE / 5 - self.q / 4, 0);
-        let behind = smooth(y, -ONE / 24 - self.q / 16, 0);
+        let before = smooth(-y, -ONE / 6 - self.q / 2, 0);
+        let behind = smooth(y, -ONE / 16 - self.q / 8, 0);
         let band = mul(along, if y >= 0 { before } else { behind });
         let head = smooth(-self.q, -ONE * 3 / 8, -ONE / 16);
         let dry = mul(smooth(-y, 0, ONE / 6), smooth(self.q, ONE / 16, ONE / 4));
-        let power = mul(self.low.strength, smooth(self.window, 0, ONE / 3));
+        let power = mul(self.low.strength, smooth(self.window, 0, ONE / 10));
         let share = |s: i64| mul(s, power);
         Part {
             low: share(band.max(head) * 7 / 8 - dry * 5 / 8),

@@ -13,7 +13,7 @@ use std::{
 use uc_planet::{
     PostAddr,
     sky::{
-        Body, Fall, KEYFRAME_TICKS, NODE_SHIFT, Node, Sky, Storm, StormId, StormKind,
+        Body, Fall, KEYFRAME_TICKS, Node, Sky, Storm, StormId, StormKind,
         v1::{Climate, Weather},
     },
 };
@@ -298,8 +298,8 @@ impl Screen {
         let ground: Vec<[f32; 3]> = (0..=180)
             .map(|d| {
                 let rain = f32::from(climate_at(weather, body, f64::from(d) - 90.0).rain) / 16.0;
-                let dry = ((2.2 - rain) / 1.6).clamp(0.0, 1.0) * if (40..=140).contains(&d) { 1.0 } else { 0.0 };
-                mix([34.0, 78.0, 138.0], [196.0, 148.0, 84.0], dry * dry * (3.0 - 2.0 * dry))
+                let dry = ((3.4 - rain) / 3.4).clamp(0.0, 1.0) * if (40..=140).contains(&d) { 1.0 } else { 0.0 };
+                mix([36.0, 74.0, 124.0], [186.0, 142.0, 84.0], dry * dry * (3.0 - 2.0 * dry))
             })
             .collect();
         let mut pixels = vec![];

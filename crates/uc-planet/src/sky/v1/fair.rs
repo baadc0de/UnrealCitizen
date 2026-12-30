@@ -17,7 +17,7 @@ const STREAKS: [i64; 4] = [26_000, 18_000, 12_000, 8_000];
 /// The streaks are this much longer along the parallels, at 2^16.
 const STRETCH: i64 = 20_000;
 /// How far a place is shifted before the noise is read, in cells of the shifting noise, at 2^16.
-const WARP: i64 = 26_000;
+const WARP: i64 = 36_000;
 /// Spread of the time of rebirth over the body, in lives, at 2^16.
 const SPREAD: i64 = 50_000;
 /// Life of the finer copies on the 1,000 km body, 256 minutes; the broad ones live four times as long.
@@ -128,7 +128,8 @@ impl Fair {
         self.copies(p, now, true)
             .iter()
             .map(|copy| {
-                let from = add(ball.carried_from(q, belt.east[0], belt.north, copy.ticks), copy.jump);
+                let from = ball.carried_from(q, belt.east[0], belt.north, copy.ticks);
+                let from = add(askew(from), copy.jump);
                 let from = add(from, warp(&self.broad_warp, from, self.top - 1));
                 mul(sum(&self.broad, &BROAD, from), copy.weight)
             })
@@ -154,12 +155,13 @@ impl Fair {
         let mut fields = Fields { broad, low: broad, high: 0, mist: 0 };
         for copy in self.copies(p, now, false) {
             let q = add(p, twist(copy.over));
-            let low = add(ball.carried_from(q, belt.east[0], belt.north, copy.ticks), copy.jump);
+            let low = ball.carried_from(q, belt.east[0], belt.north, copy.ticks);
+            let low = add(askew(low), copy.jump);
             let low = add(low, warp(&self.fine_warp, low, self.top - 3));
             fields.low += mul(sum(fine, &FINE, low), copy.weight);
             fields.mist += mul(sum(&self.mist, &[ONE, ONE / 2], low), copy.weight);
             let [x, y, z] = ball.carried_from(q, belt.east[1], 0, copy.ticks);
-            let high = add([mul(x, STRETCH), mul(y, STRETCH), z], copy.jump);
+            let high = add(askew([mul(x, STRETCH), mul(y, STRETCH), z]), copy.jump);
             let high = add(high, warp(&self.fine_warp, high, self.top - 3));
             fields.high += mul(sum(streaks, &STREAKS, high), copy.weight);
         }
@@ -171,6 +173,12 @@ impl Fair {
         let at = add(p, DRIFT.map(|d| d * now));
         std::array::from_fn(|x| self.eddies[x].sample(at) >> 6)
     }
+}
+
+/// A rotation that lays the lattice of the noise aslant to the body's axes: straight edges along the parallels and the
+/// meridians showed near the middles of the faces without it.
+fn askew([x, y, z]: Vec3) -> Vec3 {
+    [(2 * x - y + 2 * z) / 3, (2 * x + 2 * y - z) / 3, (2 * y + 2 * z - x) / 3]
 }
 
 fn sum(octaves: &[Noise], gains: &[i64], p: Vec3) -> i64 {

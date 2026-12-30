@@ -37,6 +37,7 @@ struct BodySky {
     fair: Fair,
     cells: Vec<BirthCell>,
     storms: u64,
+    lines: u64,
     lightning: u64,
     gusts: u64,
 }
@@ -89,7 +90,7 @@ impl Weather {
             .map(|&body| {
                 let k = lattice_level(body.radius_m);
                 let ball = Ball::new(body.radius_m);
-                let [storms, lightning] = storms::streams(seed, body.id);
+                let [storms, lines, lightning] = storms::streams(seed, body.id);
                 BodySky {
                     body,
                     k,
@@ -97,6 +98,7 @@ impl Weather {
                     ball,
                     cells: storms::birth_cells(k, &body),
                     storms,
+                    lines,
                     lightning,
                     gusts: sample::gust_stream(seed, body.id),
                 }
@@ -254,15 +256,15 @@ impl BodySky {
 
         // Rain, 1/256 mm/h: showers under thick cloud, the band of a low, thunder.
         let thick = (low - SHOWER).max(0);
-        let mut rain = mul(mul(thick, belt.moist), 256 * 5);
-        rain += mul(mul(band, smooth(low, 0, ONE * 3 / 4)), 256 * 9);
+        let mut rain = mul(mul(thick, belt.moist), 256 * 4);
+        rain += mul(mul(band, smooth(low, 0, ONE * 3 / 4)), 256 * 11);
         let mut tall = mul(smooth(low, 0, ONE), ONE / 4).max(mul(band, ONE * 11 / 16));
-        let torn = ((fields.low - fields.broad) * 2).clamp(-ONE * 7 / 16, ONE * 7 / 16);
+        let torn = ((fields.low - fields.broad) * 3).clamp(-ONE * 7 / 16, ONE);
         for cell in cells {
             let Some([core, deck]) = cell.shares(p, torn) else {
                 continue;
             };
-            rain += mul(core, 256 * 50);
+            rain += mul(core, 256 * 26) + mul(mul(deck, deck), 256 * 2);
             cover_low = either(cover_low, smooth(core, 0, ONE / 4));
             cover_high = either(cover_high, smooth(deck, 0, ONE * 5 / 8) * 7 / 8);
             tall = tall.max(smooth(core, 0, ONE / 2));
@@ -308,9 +310,9 @@ impl BodySky {
 /// Strength of the slow eddies in the wind at 10 m and at 8 km, cm/s.
 const EDDIES: [i64; 2] = [700, 1_100];
 /// What is added to the noise of the low and the high deck: always, for a wet climate, for a cold one; 2^16.
-const DRY: [i64; 2] = [-40_000, -44_000];
-const WET: [i64; 2] = [46_000, 44_000];
-const COLD: [i64; 2] = [14_000, 6_000];
+const DRY: [i64; 2] = [-34_000, -40_000];
+const WET: [i64; 2] = [46_000, 46_000];
+const COLD: [i64; 2] = [10_000, 8_000];
 /// Half the width of the step from clear to covered, 2^16.
 const EDGE: [i64; 2] = [15_000, 26_000];
 /// The noise from which on fair cloud rains.
