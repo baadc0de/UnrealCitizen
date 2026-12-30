@@ -76,6 +76,11 @@ impl Planet {
         self.k
     }
 
+    /// Digest of the loaded height, strength and river texels, including the ghost ring.
+    pub fn map_digest(&self) -> [u8; 32] {
+        self.ground.map_digest()
+    }
+
     /// Shift the post's sphere position and evaluate on the face that contains it.
     pub fn post(&self, a: PostAddr, detail: u8) -> Post {
         let (body, face, level, i, j) = a.parts();
@@ -103,6 +108,10 @@ impl Planet {
 
     /// Sample a 16 by 16 cell patch in the supplied frame.
     pub fn chunk(&self, frame: PatchFrame, node: Node) -> Option<Chunk> {
+        self.chunk_with_limit(frame, node, FRAME_LIMIT_MM)
+    }
+
+    fn chunk_with_limit(&self, frame: PatchFrame, node: Node, limit: f64) -> Option<Chunk> {
         let (body, face, level, ci, cj) = node.parts();
         let frame_body = ((frame.0 >> 23) & 255) as u8;
         let frame_face = (frame.0 >> 20) & 7;
@@ -134,7 +143,7 @@ impl Planet {
                     + i64::from(self.height(lattice::place(d, self.body.radius_m), self.k));
                 let offset = std::array::from_fn(|axis| d[axis] * radius as f64 - origin[axis]);
                 let local = [x, y, z].map(|axis| libm::round(lattice::dot(offset, axis)));
-                if local.iter().any(|value| value.abs() > FRAME_LIMIT_MM) {
+                if local.iter().any(|value| value.abs() > limit) {
                     return None;
                 }
                 *p = local.map(|value| value as i32);
@@ -164,6 +173,22 @@ impl Planet {
             .copied()
             .unwrap_or(MAP_ONLY_LEFT_OUT_MM);
         ((unscaled * i64::from(self.body.relief_q16) + 65_535) >> 16) as i32
+    }
+
+    /// Enclose the heights at all details throughout the cell.
+    pub fn bound(&self, node: Node) -> (i32, i32) {
+        let (body, face, level, i, j) = node.parts();
+        assert!(body == self.body.id && face < 6 && level <= self.k);
+        assert!(i < 1 << level && j < 1 << level);
+        let (lo, hi) = self.ground.bound(node, self.body.radius_m);
+        let scale = |h: i64| {
+            if self.body.relief_q16 == FULL_RELIEF_Q16 && self.body.sea_mm == 0 {
+                h.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+            } else {
+                self.scale_height(h)
+            }
+        };
+        (scale(lo), scale(hi))
     }
 
     fn corpus(seed: u64) -> Self {
@@ -240,8 +265,8 @@ impl Planet {
                     j >> (level - PATCH_LEVEL),
                 );
                 let chunk = self
-                    .chunk(frame, node)
-                    .expect("a chunk fits in its own patch frame");
+                    .chunk_with_limit(frame, node, f64::INFINITY)
+                    .expect("probe addresses use their own body and patch");
                 for value in chunk.triangles.into_iter().flatten().flatten() {
                     hash.update(&value.to_le_bytes());
                 }

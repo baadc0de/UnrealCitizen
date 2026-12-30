@@ -97,6 +97,43 @@ fn seeds_use_all_64_bits() {
 }
 
 #[test]
+fn bounds_hold() {
+    let mut planet = Planet::corpus(CORPUS_SEED);
+    let body = planet.body.id;
+    let k = planet.k();
+    for (sea, relief) in [(0, 65_536), (-12_345, 16_384), (99, 0)] {
+        planet.body.sea_mm = sea;
+        planet.body.relief_q16 = relief;
+        for level in [0, 4, 8, k] {
+            let size = 1 << (k - level);
+            let mask = (1 << level) - 1;
+            for q in 0..24 {
+                let r = mix(q + 1);
+                let (i, j) = (r as u32 & mask, (r >> 32) as u32 & mask);
+                let node = Node::new(body, (q % 6) as u8, level, i, j);
+                let (lo, hi) = planet.bound(node);
+                for (a, b) in [
+                    (0, 0),
+                    (size, 0),
+                    (0, size),
+                    (size, size),
+                    (size / 2, size / 2),
+                ] {
+                    let post = PostAddr::new(body, (q % 6) as u8, k, i * size + a, j * size + b);
+                    for detail in 0..=k {
+                        let h = planet.post(post, detail).height_mm;
+                        assert!(
+                            (lo..=hi).contains(&h),
+                            "{node:?} {post:?} detail {detail}, {h} outside {lo}..={hi}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn chunk_alone() {
     let planet = Planet::corpus(CORPUS_SEED);
     let (body, k) = (planet.body.id, planet.k());
@@ -143,6 +180,17 @@ fn chunk_alone() {
             .chunk(distant, Node::new(body, 0, k - 4, 0, 0))
             .is_none()
     );
+}
+
+#[test]
+fn probe_covers_heights_outside_the_patch_limit() {
+    let mut planet = Planet::corpus(CORPUS_SEED);
+    let normal = planet.probe_hash();
+    planet.body.sea_mm = 100_000_000;
+    let frame = PatchFrame::new(planet.body.id, 0, 1, 0, 0);
+    let node = Node::new(planet.body.id, 0, planet.k() - 4, 0, 0);
+    assert!(planet.chunk(frame, node).is_none());
+    assert_ne!(planet.probe_hash(), normal);
 }
 
 #[test]

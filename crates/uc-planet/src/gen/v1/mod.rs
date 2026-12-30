@@ -1,4 +1,5 @@
 //! Ground from eroded maps, fitted pieces and continuous river beds.
+mod bound;
 mod maps;
 mod parallel;
 mod rivers;
@@ -122,7 +123,9 @@ pub(crate) struct Ground {
     /// The linear part of each of the 8 turns (where the unit steps along i and j go in the sheet).
     turns: [[i64; 4]; 8],
     /// The deepest and the highest relief under each start of each sheet, 0.1 m.
-    reach: Vec<[i16; 2]>,
+    reach: Vec<[i32; 2]>,
+    /// Bounds of small pieces, which may use any start on the selected sheet.
+    sheet_reach: Vec<[i32; 2]>,
     /// Two broad reading shifts and a finer shift, one field per axis at each scale.
     bends: [Noise; 9],
     lines: Vec<i64>,
@@ -341,6 +344,7 @@ impl Ground {
                 [a.0, a.1, b.0, b.1]
             }),
             reach: Vec::new(),
+            sheet_reach: Vec::new(),
             bends: std::array::from_fn(|k| Noise::new(stream(800 + k as u32), [22, 24, 20][k / 3])),
             lines,
             interval_reciprocals,
@@ -712,8 +716,7 @@ impl Ground {
         self.choice = rows.concat();
     }
 
-    /// The deepest and highest relief under every start of every sheet (blocks of 24 posts, then 6 x 6 of them), with an
-    /// eighth of their span for the curve between the posts: for the bound of a node.
+    /// Bound each piece at every mip from the full-resolution samples that feed it.
     fn reaches(&mut self, threads: usize) {
         self.reach = parallel(
             self.pieces.landscapes.len(),
@@ -721,13 +724,21 @@ impl Ground {
             || (),
             |(), s| {
                 let side = NODES - 1;
-                // A block with the posts beside it that its curve reads.
+                // Include the sheet margins in the end blocks.
+                let limits = |k| {
+                    let start = if k == 0 { 0 } else { 8 + 24 * k };
+                    let end = if k + 1 == side {
+                        SHEET
+                    } else {
+                        8 + 24 * (k + 1)
+                    };
+                    start..end
+                };
                 let blocks: Vec<[i16; 2]> = (0..side * side)
                     .map(|k| {
-                        let (y0, x0) = (8 + 24 * (k / side), 8 + 24 * (k % side));
                         let (mut lo, mut hi) = (i16::MAX, i16::MIN);
-                        for y in y0 - 8..(y0 + 32).min(SHEET) {
-                            for x in x0 - 8..(x0 + 32).min(SHEET) {
+                        for y in limits(k / side) {
+                            for x in limits(k % side) {
                                 let v = self.pieces.full_resolution(s, x, y);
                                 (lo, hi) = (lo.min(v), hi.max(v))
                             }
@@ -739,23 +750,32 @@ impl Ground {
                 for sy in 0..STARTS {
                     for sx in 0..STARTS {
                         let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-                        for y in sy..sy + 6 {
-                            for x in sx..sx + 6 {
+                        // A block of padding covers the coarsest filter and all four taps.
+                        for y in sy.saturating_sub(1)..(sy + 7).min(side) {
+                            for x in sx.saturating_sub(1)..(sx + 7).min(side) {
                                 let b = blocks[y * side + x];
                                 (lo, hi) = (lo.min(b[0].into()), hi.max(b[1].into()))
                             }
                         }
-                        let more = (hi - lo) / 8 + 1;
-                        out.push([
-                            (lo - more).clamp(-32767, 0) as i16,
-                            (hi + more).clamp(0, 32767) as i16,
-                        ]);
+                        // Each axis has at most 1/8 negative weight. In two axes
+                        // the negative weight is at most ((5/4)^2 - 1)/2.
+                        let more = (hi - lo) * 9 / 32 + 2;
+                        out.push([(lo - more).min(0), (hi + more).max(0)]);
                     }
                 }
                 out
             },
         )
         .concat();
+        self.sheet_reach = self
+            .reach
+            .chunks_exact(STARTS * STARTS)
+            .map(|starts| {
+                starts
+                    .iter()
+                    .fold([0i32; 2], |[lo, hi], &[a, b]| [lo.min(a), hi.max(b)])
+            })
+            .collect();
     }
 
     #[inline]
@@ -1333,6 +1353,31 @@ impl Ground {
         let landscapes = ground.load_maps(baked, threads);
         ground.choose(&landscapes, threads);
         ground
+    }
+
+    pub(crate) fn map_digest(&self) -> [u8; 32] {
+        let mut hash = blake3::Hasher::new_derive_key("UnrealCitizen planet map v1");
+        hash.update(&(self.texels as u32).to_le_bytes());
+        // Pack each row including its ghost texels in face order.
+        let mut row = vec![0; self.stride * 9];
+        for (texels, tilts) in self
+            .map
+            .chunks_exact(self.stride)
+            .zip(self.tilt.chunks_exact(self.stride))
+        {
+            for ((bytes, texel), tilt) in row.chunks_exact_mut(9).zip(texels).zip(tilts) {
+                bytes[..4].copy_from_slice(&texel.h.to_le_bytes());
+                bytes[4..].copy_from_slice(&[
+                    texel.over,
+                    texel.amp,
+                    texel.water,
+                    texel.link,
+                    *tilt,
+                ]);
+            }
+            hash.update(&row);
+        }
+        *hash.finalize().as_bytes()
     }
 }
 
