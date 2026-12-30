@@ -34,12 +34,13 @@ const K: u8 = 21;
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: view <library> <picture-directory> [--climate]";
+    let usage = "usage: view <library> <picture-directory> [--climate|--atlas-only]";
     let library = PathBuf::from(args.next().ok_or(usage)?);
     let folder = PathBuf::from(args.next().ok_or(usage)?);
-    let climate = match args.next() {
-        None => false,
-        Some(flag) if flag == "--climate" => true,
+    let (climate, atlas_only) = match args.next() {
+        None => (false, false),
+        Some(flag) if flag == "--climate" => (true, false),
+        Some(flag) if flag == "--atlas-only" => (true, true),
         _ => return Err(usage.into()),
     };
     if args.next().is_some() {
@@ -50,6 +51,9 @@ fn main() -> Result<(), String> {
     fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     if climate {
         atlas::write(&folder, &planet)?;
+    }
+    if atlas_only {
+        return Ok(());
     }
 
     // Exact binary64 directions and headings keep the cameras on their marks.

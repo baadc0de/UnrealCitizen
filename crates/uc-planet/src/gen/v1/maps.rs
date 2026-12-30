@@ -476,17 +476,7 @@ impl World {
                 hu = hu.max(((near * FOOTHILL_UPLIFT_Q8 >> 8) * fold >> 16) * much >> 16);
             }
         }
-        // Climate: the sine of the latitude; a dry belt at 27 degrees, cold from 45 degrees; the shadow of mountains.
-        let lat = (p[2].abs() << 16) / r;
-        let cold = smooth(lat, 46_000, 62_000);
-        let dry_belt = 65536 - smooth((lat - 30_000).abs(), 5_000, 17_000);
-        let mut rain = 256 + (fbm(stream(s, 35), p, 28, 26) * 190 >> 22);
-        rain = rain * (65536 - dry_belt * 55 / 100) >> 16;
-        rain = rain * (65536 - cold * 35 / 100) >> 16;
-        if let Some(sh) = &self.shadow {
-            rain = rain * sh.at(p) >> 8
-        }
-        let rain = rain.clamp(40, 600);
+        let (rain, cold) = self.rain_at(p);
         let f = [
             bel,
             belo * inland >> 16,
@@ -519,6 +509,19 @@ impl World {
             },
             cont.clamp(-(1 << 30), 1 << 30) as i32,
         )
+    }
+
+    fn rain_at(&self, p: [i64; 3]) -> (i64, i64) {
+        let lat = (p[2].abs() << 16) / (self.r_m * 1024);
+        let cold = smooth(lat, 46_000, 62_000);
+        let dry_belt = 65536 - smooth((lat - 30_000).abs(), 5_000, 17_000);
+        let mut rain = 256 + (fbm(stream(self.seed, 35), p, 28, 26) * 190 >> 22);
+        rain = rain * (65536 - dry_belt * 55 / 100) >> 16;
+        rain = rain * (65536 - cold * 35 / 100) >> 16;
+        if let Some(sh) = &self.shadow {
+            rain = rain * sh.at(p) >> 8;
+        }
+        (rain.clamp(40, 600), cold)
     }
 }
 
@@ -1883,7 +1886,7 @@ fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
             if speed == 0 {
                 continue;
             }
-            let h0 = st.h[c].load(Relaxed) as i64 / HU;
+            let h0 = wind_height(st.h[c].load(Relaxed));
             let (mut bar, mut land, mut h2) = (0i64, 0i64, 0i64);
             for k in 1..=24i64 {
                 let s = 12 * KM * k;
@@ -1894,7 +1897,7 @@ fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
                     (ci + (a >= 128) as usize) as i64,
                     (cj + (b >= 128) as usize) as i64,
                 ) as usize;
-                let hk = st.h[t].load(Relaxed) as i64 / HU;
+                let hk = wind_height(st.h[t].load(Relaxed));
                 if hk > 0 {
                     land += 1
                 }
@@ -1918,6 +1921,11 @@ fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
         tab,
         fac: out,
     }
+}
+
+fn wind_height(height: i32) -> i64 {
+    // Wind sees the surface of an ocean, not its floor.
+    i64::from(height.max(0)) / HU
 }
 
 /// The ghosts that no other face holds, once the others are copied.
@@ -1978,6 +1986,7 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
     };
     let mut world = World::new(seed, i64::from(radius_m));
     let mut prev: Option<(Grid, State)> = None;
+    let mut rain = Vec::new();
     for l in 0..=levels {
         let n = n_top >> (levels - l);
         // Small levels on one thread: starting threads costs more than their work. The result does not depend on the count.
@@ -2002,6 +2011,11 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
             prev.as_ref().map(|(g, st)| (g, st))
         };
         shores(&mut g, &world, &mut cause, &cont, from, warped, threads);
+        if l == levels {
+            // The state compacts causes to land cells. Keep the final grid's
+            // rain here, while it still covers the sea.
+            rain = rain_tiles(&g, &cause, threads);
+        }
         let feet = (l == 1).then(|| feet_of(&g, &cause));
         // The sea's depth by the crust field, in m; the rest of the field is not kept.
         let depth: Vec<u32> = (0..g.kind.len())
@@ -2318,7 +2332,6 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
             kl[c] = klass(cs.f, cs.rain as i64, cs.hu as i64, Some(h[c] as i64 / 1000));
         }
     }
-    let rain = rain_tiles(&g, &st);
     drop(st);
     for &(d, s) in &g.copies {
         h[d as usize] = h[s as usize];
@@ -2405,26 +2418,31 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
     }
 }
 
-fn rain_tiles(g: &Grid, st: &State) -> Vec<u8> {
+fn rain_tiles(g: &Grid, cause: &[Cause], threads: usize) -> Vec<u8> {
     let side = g.n / RAIN_TILE;
-    let mut rain = Vec::with_capacity(g.faces * side * side);
     let tile = RAIN_TILE as i64;
     let divisor = (RAIN_TILE * RAIN_TILE) as u32 * UNITS_PER_RAIN_STEP;
-    for face in 0..g.faces {
-        for y in (0..g.n as i64).step_by(RAIN_TILE) {
-            for x in (0..g.n as i64).step_by(RAIN_TILE) {
-                let mut sum = 0u32;
-                for j in y..y + tile {
-                    for i in x..x + tile {
-                        let owner = g.owner_of(g.id(face, i, j) as usize);
-                        sum += u32::from(st.cause[st.ix[owner] as usize].rain);
+    super::parallel(
+        g.faces * side,
+        threads,
+        || (),
+        |(), row| {
+            let (face, y) = (row / side, (row % side) as i64 * tile);
+            (0..g.n as i64)
+                .step_by(RAIN_TILE)
+                .map(|x| {
+                    let mut sum = 0u32;
+                    for j in y..y + tile {
+                        for i in x..x + tile {
+                            sum += u32::from(cause[g.id(face, i, j) as usize].rain);
+                        }
                     }
-                }
-                rain.push(((sum + divisor / 2) / divisor).min(u8::MAX.into()) as u8);
-            }
-        }
-    }
-    rain
+                    ((sum + divisor / 2) / divisor).min(u8::MAX.into()) as u8
+                })
+                .collect::<Vec<_>>()
+        },
+    )
+    .concat()
 }
 
 #[cfg(test)]
@@ -2434,6 +2452,29 @@ mod tests {
     use crate::planet::{CORPUS_RADIUS_M, CORPUS_SEED};
 
     const TEXELS: usize = 16;
+
+    #[test]
+    fn bathymetry_does_not_obstruct_wind() {
+        assert_eq!(wind_height(-2000 * HU as i32), wind_height(0));
+        assert_eq!(wind_height(500 * HU as i32), 500);
+    }
+
+    #[test]
+    fn rain_tiles_include_the_sea_before_causes_are_compacted() {
+        let mut grid = Grid::new(RAIN_TILE, i64::from(CORPUS_RADIUS_M));
+        let mut causes = vec![
+            Cause {
+                rain: 256,
+                ..Cause::default()
+            };
+            grid.kind.len()
+        ];
+        let sea = grid.id(0, 1, 1) as usize;
+        grid.kind[sea] = 2;
+        causes[sea].rain = 512;
+        let rain = rain_tiles(&grid, &causes, 1);
+        assert_eq!(rain, [68, 64, 64, 64, 64, 64]);
+    }
 
     #[test]
     fn one_and_three_threads() {

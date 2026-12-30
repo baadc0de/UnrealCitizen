@@ -13,6 +13,14 @@ use uc_planet::Planet;
 const WIDTH: usize = 1024;
 const HEIGHT: usize = WIDTH / 2;
 const DRY_RAIN_STEP: u8 = 16;
+const RIVER_TAPS: usize = 4;
+
+fn place(x: f64, y: f64, radius: f64) -> [i64; 3] {
+    let lat = PI * (0.5 - y / HEIGHT as f64);
+    let lon = TAU * (x / WIDTH as f64 - 0.5);
+    let (sin, cos) = lat.sin_cos();
+    [cos * lon.cos(), cos * lon.sin(), sin].map(|v| (v * radius).round() as i64)
+}
 
 pub(super) fn write(folder: &Path, planet: &Planet) -> Result<(), String> {
     let panel = WIDTH * HEIGHT;
@@ -21,12 +29,9 @@ pub(super) fn write(folder: &Path, planet: &Planet) -> Result<(), String> {
     let radius = f64::from(BODY.radius_m) * 1024.0;
     for y in 0..HEIGHT {
         let lat = PI * (0.5 - (y as f64 + 0.5) / HEIGHT as f64);
-        let (sin, cos) = lat.sin_cos();
+        let cos = lat.cos();
         for x in 0..WIDTH {
-            let lon = TAU * ((x as f64 + 0.5) / WIDTH as f64 - 0.5);
-            let place =
-                [cos * lon.cos(), cos * lon.sin(), sin].map(|v| (v * radius).round() as i64);
-            let sample = planet.climate_sample(place);
+            let sample = planet.climate_sample(place(x as f64 + 0.5, y as f64 + 0.5, radius));
             let height = f64::from(sample.height_mm - BODY.sea_mm) / 1000.0;
             let rain = f64::from(sample.rain) / 16.0;
             let temperature = f64::from(sample.temperature) / 100.0;
@@ -56,12 +61,19 @@ pub(super) fn write(folder: &Path, planet: &Planet) -> Result<(), String> {
                 (temperature + 38.0) / 66.0,
                 [[40., 67., 141.], [218., 232., 224.], [198., 57., 37.]],
             );
-            pixels[i + 3 * panel] = if sample.river > 0 {
-                let strength = (f64::from(sample.river) / 96.0).clamp(0.18, 1.0);
-                mix(channel_base, [86., 210., 235.], strength)
-            } else {
-                channel_base
-            };
+            // Max pooling preserves narrow channels that do not cross the sample at pixel centre.
+            let mut river = sample.river;
+            if height > -100.0 {
+                for j in 0..RIVER_TAPS {
+                    for i in 0..RIVER_TAPS {
+                        let offset = |k| (k as f64 + 0.5) / RIVER_TAPS as f64;
+                        let p = place(x as f64 + offset(i), y as f64 + offset(j), radius);
+                        river = river.max(planet.climate_sample(p).river);
+                    }
+                }
+            }
+            let strength = (f64::from(river.saturating_sub(32)) / 64.0).min(1.0);
+            pixels[i + 3 * panel] = mix(channel_base, [86., 210., 235.], strength);
         }
     }
     println!(
