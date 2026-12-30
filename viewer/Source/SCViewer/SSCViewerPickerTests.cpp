@@ -1,6 +1,7 @@
 // SCBridge.Viewer.PickerQueue: the viewer menu's click decisions (SSCViewerPicker::DecideVehiclePick /
 // DecideEnvironmentPick) through the click sequences of the WP-O1-3 reviews. Pure: no world, no archive.
 #include "SSCViewerPicker.h"
+#include "SCOutdoors.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -52,6 +53,9 @@ bool FSCViewerPickerQueueTest::RunTest(const FString&)
     TestTrue(TEXT("the one being stopped: asked again after"), P::DecideEnvironmentPick(H, Stopping) == P::EEnvironmentPick::Queue);
     P::FEnvironmentPickState Procedural;
     TestTrue(TEXT("the procedural hangar in the scene"), P::DecideEnvironmentPick(TEXT("none"), Procedural) == P::EEnvironmentPick::There);
+    // The place that no release shows yet.
+    TestEqual(TEXT("own places without Outdoors"), P::OwnPlaces(false).Num(), 1);
+    TestTrue(TEXT("own places with Outdoors"), P::OwnPlaces(true).Num() == 2 && FSCOutdoors::Is(P::OwnPlaces(true)[1].Id));
 
     // A row of archive A's lists clicked after archive B was opened (its list not yet refreshed): nothing happens.
     P::FVehiclePickState Reopened = Idle;

@@ -1,6 +1,7 @@
 // SSCViewerPicker: the environment, vehicle and paint lists of the viewer's menu, in the shared HUD look (SCHudStyle).
 #include "SSCViewerPicker.h"
 #include "SSCViewerAnimation.h"
+#include "SCOutdoors.h"
 #include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "SCViewerShell.h"
@@ -15,6 +16,7 @@
 #include "Styling/SlateTypes.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Input/SSlider.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
@@ -271,6 +273,11 @@ void SSCViewerPicker::Construct(const FArguments& Args)
                 [Txt(LOCTEXT("ClosePaint", "F1  CLOSE"), Label(), Ink())]
             ]
         ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, Gutter)
+        [
+            SNew(SBox).Visibility_Lambda([Weak] { return Weak.IsValid() && Weak->IsOutdoors() ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; })
+            [MakeSunPanel()]
+        ]
         + SVerticalBox::Slot().FillHeight(1)[PaintList]
         + SVerticalBox::Slot().AutoHeight().Padding(0, Gutter, 0, 0)[ColorPanel];
 
@@ -455,6 +462,55 @@ SSCViewerPicker::EEnvironmentPick SSCViewerPicker::DecideEnvironmentPick(const F
     if (bThere) return EEnvironmentPick::There;
     // A running export, parse or import would make RequestEnvironment wait for its workers on the game thread.
     return State.bWorking ? EEnvironmentPick::Queue : EEnvironmentPick::Request;
+}
+
+TArray<FSCCatalogEntry> SSCViewerPicker::OwnPlaces(bool bOutdoors)
+{
+    TArray<FSCCatalogEntry> Places;
+    FSCCatalogEntry& Procedural = Places.AddDefaulted_GetRef();
+    Procedural.Id = MapHangar;
+    Procedural.Label = LOCTEXT("MapHangar", "Empty studio").ToString();
+    Procedural.Detail = LOCTEXT("MapHangarDetail", "A plain room, not from the game").ToString();
+    if (!bOutdoors) return Places;
+    FSCCatalogEntry& Outdoors = Places.AddDefaulted_GetRef();
+    Outdoors.Id = FSCOutdoors::Id;
+    Outdoors.Label = LOCTEXT("Outdoors", "Outdoors").ToString();
+    Outdoors.Detail = LOCTEXT("OutdoorsDetail", "Open ground and a sun you can move, not from the game").ToString();
+    return Places;
+}
+
+TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
+{
+    // One line: a name, a slider and its value. A drag moves the sun, its end saves.
+    auto Line = [this](const FText& Name, const FText& Tip, float From, float To, float USCViewerSettings::*Value, TFunction<FText(float)> Say) {
+        auto Set = [this, Value](float New, bool bSave) {
+            const USCViewerSettings* S = USCViewerSettings::Get();
+            if (USCViewerSubsystem* Viewer = Subsystem.Get())
+                Viewer->SetSun(Value == &USCViewerSettings::SunHeight ? New : S->SunHeight, Value == &USCViewerSettings::SunHeading ? New : S->SunHeading, bSave);
+        };
+        auto Get = [Value] { return USCViewerSettings::Get()->*Value; };
+        auto Save = [Set, Get] { Set(Get(), true); };
+        return SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().FillWidth(0.35f).VAlign(VAlign_Center)[Txt(Name, Body(), Ink())]
+            + SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center).Padding(8, 0)
+            [
+                SNew(SSlider).Style(&Slider()).SliderBarColor(Rule()).SliderHandleColor(Accent()).PreventThrottling(true).ToolTipText(Tip)
+                .Value_Lambda([Get, From, To] { return (Get() - From) / (To - From); })
+                .OnValueChanged_Lambda([Set, From, To](float Share) { Set(FMath::Lerp(From, To, Share), false); })
+                .OnMouseCaptureEnd_Lambda(Save).OnControllerCaptureEnd_Lambda(Save)
+            ]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+            [SNew(SBox).WidthOverride(48).HAlign(HAlign_Right)[Txt(TAttribute<FText>::CreateLambda([Get, Say] { return Say(Get()); }), Label(), Ink2())]];
+    };
+    auto Degrees = [](float D) { return FText::FromString(FString::Printf(TEXT("%.0f°"), D)); };
+    return Panel(LOCTEXT("Sun", "Sun"), FText(),
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight()
+        [Line(LOCTEXT("SunHeight", "Time"), LOCTEXT("SunHeightTip", "From noon to sunset; the number is the sun's height above the horizon"),
+              FSCOutdoors::NoonHeight, 0.f, &USCViewerSettings::SunHeight, Degrees)]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+        [Line(LOCTEXT("SunHeading", "Heading"), LOCTEXT("SunHeadingTip", "Where the sun stands, clockwise from the ship's nose"),
+              0.f, 359.9f, &USCViewerSettings::SunHeading, Degrees)]);
 }
 
 void SSCViewerPicker::PickEnvironment(const FString& Id, int32 RowSession)
@@ -654,19 +710,15 @@ void SSCViewerPicker::Tick(const FGeometry& Geometry, double CurrentTime, float 
     {
         CatalogRevision = Catalog.Revision;
         bCatalogReady = Catalog.bReady;
-        auto Fill = [this, Session = int32(Catalog.Revision)](FList& L, const TArray<FSCCatalogEntry>& Rows, const FSCCatalogEntry* First) {
+        auto Fill = [this, Session = int32(Catalog.Revision)](FList& L, const TArray<FSCCatalogEntry>& Rows, const TArray<FSCCatalogEntry>& First) {
             L.Session = Session;
             L.All.Reset();
-            if (First) L.All.Add(MakeShared<FSCCatalogEntry>(*First));
+            for (const FSCCatalogEntry& E : First) L.All.Add(MakeShared<FSCCatalogEntry>(E));
             for (const FSCCatalogEntry& E : Rows) L.All.Add(MakeShared<FSCCatalogEntry>(E));
             Refilter(L);
         };
-        FSCCatalogEntry Procedural;
-        Procedural.Id = MapHangar;
-        Procedural.Label = LOCTEXT("MapHangar", "Empty studio").ToString();
-        Procedural.Detail = LOCTEXT("MapHangarDetail", "A plain room, not from the game").ToString();
-        Fill(Environments, Catalog.Environments, &Procedural);
-        Fill(Vehicles, Catalog.Vehicles, nullptr);
+        Fill(Environments, Catalog.Environments, OwnPlaces(FSCOutdoors::IsListed()));
+        Fill(Vehicles, Catalog.Vehicles, {});
         bReveal |= bOpen;
     }
     // The paints of the vehicle in the scene, listed again when it changes (another entity or another actor).

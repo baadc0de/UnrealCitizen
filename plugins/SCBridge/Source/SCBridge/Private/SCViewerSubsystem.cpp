@@ -8,6 +8,7 @@
 #include "SCHangarIndex.h"
 #include "SCViewerShell.h"
 #include "SCEnvironment.h"
+#include "SCOutdoors.h"
 #include "Misc/PackageName.h"
 #include "SCDirt.h"
 #include "SCFrameCap.h"
@@ -178,7 +179,7 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     // the saved choice.
     FString EnvironmentArg;
     if (FParse::Value(FCommandLine::Get(), TEXT("SCEnvironment="), EnvironmentArg)) SetEnvironment(EnvironmentArg);
-    else if (!FParse::Param(FCommandLine::Get(), TEXT("SCDefaults"))) SetEnvironment(USCViewerSettings::Get()->Environment, true);
+    else if (!FParse::Param(FCommandLine::Get(), TEXT("SCDefaults"))) SetEnvironment(FSCOutdoors::Restorable(USCViewerSettings::Get()->Environment, FSCOutdoors::IsListed()), true);
     // A rooted object nested under a world asserts in UWorld::MarkObjectsPendingKill when that world is torn down (travel,
     // end of play: MarkAsGarbage checks !IsRooted), and the assertion does not name it. Name each one first: when the
     // engine reports the world destroyed, after its cleanup (its subsystems have deinitialized) and right before the
@@ -243,6 +244,7 @@ void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
         UE_LOGF(LogSCViewer, Display, "ENVIRONMENT cancelled: %ls", TornDown);
     }
     EnvLevel = nullptr; // a shown hangar's streaming level is the world's too
+    Outdoors.Reset();
     if (bKitCancelled)
     {
         if (KitProgress) KitProgress->RequestCancel();
@@ -518,6 +520,11 @@ FString USCViewerSubsystem::GetCatalogError() const
 
 void USCViewerSubsystem::SetEnvironment(const FString& Folder, bool bFitToShip)
 {
+    if (FSCOutdoors::Is(Folder.TrimQuotes()) && !FSCOutdoors::IsOpen())
+    {
+        UE_LOGF(LogSCViewer, Warning, "ENVIRONMENT refused folder=\"%ls\": the place is not released yet", FSCOutdoors::Id);
+        return;
+    }
     PreferredEnvironment = Folder.TrimQuotes();
     bFitEnvironment = bFitToShip && USCViewerSettings::Get()->bFitHangarToShip;
     RequestEnvironment(PreferredEnvironment);
@@ -690,6 +697,7 @@ void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
         Environment->Destroy(); // a cooked environment leaves with its level
     }
     Environment.Reset();
+    Outdoors.Reset();
     UnloadEnvironmentLevel();
     EnvironmentFolder = Folder.TrimQuotes();
     bEnvironmentPending = !EnvironmentFolder.IsEmpty() && EnvironmentFolder != TEXT("none");
@@ -852,6 +860,15 @@ void USCViewerSubsystem::SetSpace(bool bInSpace)
     UE_LOGF(LogSCViewer, Display, "VIEWER_SPACE on=%d gravity_z=%.1f sun=%d", bSpace, World->GetGravityZ(), SpaceSun.IsValid());
 }
 
+void USCViewerSubsystem::SetSun(float Height, float Heading, bool bSave)
+{
+    USCViewerSettings* Settings = USCViewerSettings::Get();
+    Settings->SunHeight = FMath::Clamp(Height, 0.f, FSCOutdoors::NoonHeight);
+    Settings->SunHeading = FRotator::ClampAxis(Heading);
+    if (Outdoors) Outdoors->SetSun(Settings->SunHeight, Settings->SunHeading);
+    if (bSave) Settings->Save();
+}
+
 void USCViewerSubsystem::SetSpaceSunLux(float Lux)
 {
     SpaceSunLux = FMath::Max(Lux, 0.f);
@@ -872,7 +889,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCSpaceSun(
 void USCViewerSubsystem::ShowMapHangar(bool bShow)
 {
     UWorld* World = GetViewerWorld();
-    if (!World) return;
+    if (!World || Outdoors) return; // outdoors the map's hangar stays hidden, and the sun is not one of its lights
     bShow &= !bSpace; // in space the map's hangar stays hidden
     int32 Changed = 0;
     for (TActorIterator<AActor> It(World); It; ++It)
@@ -919,6 +936,29 @@ void USCViewerSubsystem::BeginEnvironmentImport(TSharedPtr<FSCPackageSource> Sou
         return;
     }
     EnvJob = Importer->NewJob(*EnvSource, EnvOptions, EnvSource);
+}
+
+AActor* USCViewerSubsystem::OrbitObstacle() const
+{
+    return Outdoors ? Outdoors->GetGround() : Environment.Get();
+}
+
+void USCViewerSubsystem::StepOutdoors()
+{
+    UWorld* World = GetViewerWorld();
+    if (!World || PlayedWorld.Get() != World) return; // the first real world, not the engine's placeholder
+    // A place that is leaving takes its own sun along: what the world has is known when it is gone.
+    for (const ULevelStreaming* Level : World->GetStreamingLevels())
+        if (Level && Level->GetIsRequestingUnloadAndRemoval()) return;
+    bEnvironmentPending = false;
+    if (bSpace) SetSpace(false);
+    ShowMapHangar(false);
+    Outdoors = MakeShared<FSCOutdoors>();
+    Outdoors->Enter(*World, ViewerFloorZ);
+    const USCViewerSettings* Settings = USCViewerSettings::Get();
+    SetSun(Settings->SunHeight, Settings->SunHeading, false);
+    SCLook::UpdateShortRangeAO(World);
+    if (ASCViewerPawn* Pawn = GetViewerPawn()) Pawn->SetOrbitObstacle(OrbitObstacle());
 }
 
 void USCViewerSubsystem::StepEnvironment()
@@ -984,6 +1024,7 @@ void USCViewerSubsystem::StepEnvironment()
         UE_LOGF(LogSCViewer, Display, "ENVIRONMENT_COOKED level=%ls seconds=%.1f", *EnvLevel->GetWorldAssetPackageName(), FPlatformTime::Seconds() - EnvStart);
         return;
     }
+    if (bEnvironmentPending && FSCOutdoors::Is(EnvironmentFolder)) return StepOutdoors();
     const bool bShipIdle = Phase != ESCLoadPhase::Exporting && Phase != ESCLoadPhase::Parsing && Phase != ESCLoadPhase::Importing;
     // A prepared environment starts beside a prepared ship level that is streaming (no import job: nothing to share); any
     // other environment waits for an idle ship, as before.
@@ -2450,7 +2491,7 @@ bool USCViewerSubsystem::SetCameraMode(ESCCameraMode Mode)
     CameraMode = Mode;
     if (ASCViewerPawn* Pawn = GetViewerPawn())
     {
-        Pawn->SetOrbitObstacle(Environment.Get());
+        Pawn->SetOrbitObstacle(OrbitObstacle());
         Pawn->SetCameraMode(Mode);
     }
     UE_LOGF(LogSCViewer, Display, "FIRST_PERSON_MODE mode=%d", int32(Mode));
@@ -2523,7 +2564,7 @@ FSCKeepResult USCViewerSubsystem::Keep()
 }
 
 static FAutoConsoleCommandWithWorldAndArgs GSCEnvironment(
-    TEXT("sc.Environment"), TEXT("sc.Environment <package folder|none>: import a game environment (e.g. a hangar socpak package) beside the ship"),
+    TEXT("sc.Environment"), TEXT("sc.Environment <package folder|outdoors|none>: import a game environment (e.g. a hangar socpak package) beside the ship"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(World)) Viewer->SetEnvironment(Args.IsValidIndex(0) ? FString::Join(Args, TEXT(" ")) : FString());
     }));
