@@ -122,8 +122,8 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
 ## 4. The ground of a post: `gen::v1`
 
 - **Hash.** `mix`, the SplitMix64 finaliser, wrapping: `z = (z ^ z>>30) * 0xBF58476D1CE4E5B9; z = (z ^ z>>27) *
-  0x94D049BB133111EB; z ^ z>>31`. A stream, made once per planet: `S(salt) = mix(seed + 0x9E3779B97F4A7C15 *
-  (((body_id << 32) | salt) + 1))`. The whole 64-bit seed enters, and `mix` is one-to-one.
+  0x94D049BB133111EB; z ^ z>>31`. The body seed adds `0x9E3779B97F4A7C15 * (body_id << 32)` to the episode seed.
+  Maps take salted streams from that seed; the post noise takes streams one block later. Piece choice and ledges hash the body seed directly.
 - **Noise** `gnoise(S, P, m)`, gradient noise in cells of `2^m` units, result in Q22: as in PR 1 (`noise.rs`).
 - **A post, from the outside in.** Everything is a sum of whole numbers over the maps, the pieces and the post's place P:
   1. the place is shifted by noise (some hundred metres), and everything below reads the shifted place;
@@ -145,7 +145,7 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
 - **36 sheets** of 1,024 x 1,024 posts of 32 m, of eight landscapes, each from a landscape and a seed by a program of
   ours: uplift, rivers, slopes at rest, layered rock of two strengths, sediment, ice, volcanoes, on a square of 41 km from 256 m down to
   16 m cells. No elevation data and no game data enter it.
-- A sheet stores heights at 43 ? 43 nodes and the detail between them in decimetres, with three coarser copies.
+- A sheet stores heights at 43 by 43 nodes and the detail between them in decimetres, with three coarser copies.
   `src/cut.rs` defines the format and the curve used to cut the sheets.
 - The maker uses one thread per sheet and `libm` for powers, roots and sines. All 36 sheets match on Windows and Linux.
 - `cargo run --release -p uc-planet --example pieces -- <folder>` makes the library and prints its digest.
@@ -157,9 +157,9 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
   hash from PR 4 on. A change of output changes the constant in the same pull request and says so. The freeze (§3 D3)
   begins with the first world that is stored or shared, at the earliest when step 5 is accepted.
 - The opt-in `planet::pin::library_posts` test reads the crate-made library from `UC_PLANET_PIECES` and checks
-  the seed-1 body's post digest on Windows and Linux.
+  the seed-1, ID-0 body's post digest using the original fixture label.
 - Bodies, seed `0x7C3A_91E5_0000_0001`: **moon** `{2, 100,000 m, sea 0, relief 16,384}`; **big** `{3, 1,000,000 m, sea 0,
-  relief 65,536}`. The **corpus** body is `{1, 10,000 m, sea 0, relief 65,536}`. The witness uses `Pieces::sample()`.
+  relief 65,536}`. The **corpus** body is `{0, 10,000 m, sea 0, relief 65,536}`. The witness uses `Pieces::sample()`.
 - **Probe hash:** BLAKE3 `derive_key("UnrealCitizen planet probe v1")` over, little endian: (1) seed, id, radius, sea,
   relief, k, in their types; (2) per face, `q` in 0..1024: `z = mix((face << 32 | q) + 1)`, `i = z % (N+1)`, `j = (z >>
   32) % (N+1)`, but for `q % 16` = 0, 4, 8, 12: `i = 0`, `i = N`, `j = 0`, `j = N`; the height at detail k, then at
@@ -172,7 +172,7 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
   `q % 6`, patch `(z % 512, (z >> 32) % 512)`, rung `z >> 62`; X, Y, Z, O as `to_bits()`. The bits are hashed because
   P hides them: other last bits in every direction moved no place of the million.
 - **Witness,** printed by `uc-bot` after the valley's line: `planet lattice=<64 hex> probe=<64 hex>`, the probe of the
-  corpus body. Until PR 4 it prints `posts=` in place of `probe=`: the same hasher over (1) to (3).
+  corpus body. Until PR 4 it prints `posts=` in place of `probe=`: (1) to (3) with the original fixture label 1.
   `uc-bot --planet-witness` prints this line alone.
 
 ## 6. Pictures
@@ -190,7 +190,7 @@ Fast, each under a second in a process of its own, on the corpus body with `Piec
 | `maps::water_runs_down` | a land texel without a lower neighbour; a river texel without a lower one that has its water |
 | `ground::posts_agree_on_edges` | edges from both faces, corners from three |
 | `ground::steps_across_edges` | the largest step over one cell across an edge against the largest inside: a cliff, a crease |
-| `ground::beds_never_rise` | a river that has to climb |
+| `rivers::tests::beds_never_rise` | a river that has to climb |
 | `ground::coarse_levels_keep_the_table`; `ground::seeds_use_all_64_bits` | a table that understates; a folded seed |
 | `pieces::damaged_library_is_refused`; `erode::small_squares_are_pinned` | a file cut short or changed; another bit in the maker |
 | `cut::*` | a sheet that does not give its ground back; an order of threads in the library; a digest that is not the files' |

@@ -28,7 +28,7 @@ const WIND: (i64, i64) = (60_000, 200_000);
 /// the line, not at all from REACH.
 const BEND: i64 = 250_000;
 const HOLDS: i64 = 200_000;
-/// Squared nominal texel width in m?. Using nominal distances keeps each bed within its 4 ? 4 texel neighbourhood.
+/// Nominal texel width squared in square metres, keeping beds within a 4 by 4 texel neighbourhood.
 const STEP2: i64 = 588_274;
 /// Added curvature of the valley floor in millimetres per square root of flow.
 const FLOOR_CURVATURE_MM: i64 = 25_000;

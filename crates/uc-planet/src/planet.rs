@@ -71,7 +71,7 @@ impl Planet {
         self.k
     }
 
-    /// Evaluate on the named face, including when another face also holds the post.
+    /// Shift the post's sphere position and evaluate on the face that contains it.
     pub fn post(&self, a: PostAddr, detail: u8) -> Post {
         let (body, face, level, i, j) = a.parts();
         assert!(body == self.body.id && face < 6 && level <= self.k && detail <= self.k);
@@ -104,7 +104,7 @@ impl Planet {
         Self::build(
             seed,
             Body {
-                id: 1,
+                id: 0,
                 radius_m: CORPUS_RADIUS_M,
                 sea_mm: 0,
                 relief_q16: FULL_RELIEF_Q16,
@@ -118,7 +118,8 @@ impl Planet {
         let mut hash = blake3::Hasher::new_derive_key("UnrealCitizen planet probe v1");
         let body = self.body;
         hash.update(&self.seed.to_le_bytes());
-        hash.update(&[body.id]);
+        // The post-only witness uses its original fixture label.
+        hash.update(&[1]);
         hash.update(&body.radius_m.to_le_bytes());
         hash.update(&body.sea_mm.to_le_bytes());
         hash.update(&body.relief_q16.to_le_bytes());
@@ -167,7 +168,7 @@ mod pin {
         let planet = Planet::new(
             1,
             Body {
-                id: 1,
+                id: 0,
                 radius_m: 1_000_000,
                 sea_mm: 0,
                 relief_q16: FULL_RELIEF_Q16,

@@ -23,7 +23,7 @@ use perspective::Camera;
 use uc_planet::{Body, Pieces, Planet};
 
 const BODY: Body = Body {
-    id: 1,
+    id: 0,
     radius_m: 1_000_000,
     sea_mm: 0,
     relief_q16: 65_536,

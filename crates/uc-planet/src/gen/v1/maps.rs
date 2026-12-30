@@ -1,6 +1,6 @@
 //! Plate uplift, climate and drainage on six connected faces.
 use crate::{
-    hash::{mix, stream as body_stream},
+    hash::{body_seed, mix, seed_stream as stream},
     noise::{Noise, ONE, smooth16 as smooth},
 };
 use std::collections::HashMap;
@@ -53,10 +53,6 @@ const UPLIFT_SWELL_MM: i64 = 14_000;
 const CUT_WATER_TEXELS: u64 = 4;
 
 /// The plate and erosion streams have their own namespace, independent of body IDs.
-fn stream(seed: u64, salt: u32) -> u64 {
-    body_stream(seed, 0, salt)
-}
-
 #[inline]
 fn gnoise(stream: u64, place: [i64; 3], wavelength: u32) -> i64 {
     Noise::new(stream, wavelength).sample(place)
@@ -1968,7 +1964,8 @@ const S0: [i64; 8] = [16384, 16384, 6554, 6554, 7864, 6554, 7864, 1311];
 const FOCUS: [i64; 8] = [448, 448, 576, 448, 512, 512, 512, 448];
 const STRENGTH: [i64; 8] = [256, 230, 115, 102, 154, 180, 154, 30];
 
-pub(super) fn build(seed: u64, radius_m: u32, n_top: usize, workers: usize) -> Maps {
+pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usize) -> Maps {
+    let seed = body_seed(seed, id);
     // The cubed-sphere ghost ring needs at least four intervals on the first grid.
     let levels = (STEP_COUNTS.len() as u32 - 1).min(n_top.ilog2() - 2);
     let mut erosion = Erosion {
@@ -2352,7 +2349,7 @@ pub(super) fn build(seed: u64, radius_m: u32, n_top: usize, workers: usize) -> M
                     let k = c % (w * w);
                     let hh = |x: usize| h[x].max(0) as i64; // a shore is no cliff because the sea is deep
                     // from the steps to both sides, not from the one across: that is 0 in a narrow valley, and the feet of its walls were as smooth
-                    // as a plain. The joined program holds the detail down beside the rivers itself (rivers.rs).
+                    // as a plain. The post sampler suppresses relief beside river beds.
                     let side = |a: usize, b: usize, inv: i64| {
                         let (x, y) = (
                             (hh(a) - hh(c)) * inv / cell_mm,
@@ -2412,8 +2409,8 @@ mod tests {
 
     #[test]
     fn one_and_three_threads() {
-        let a = build(CORPUS_SEED, CORPUS_RADIUS_M, TEXELS, 1);
-        let b = build(CORPUS_SEED, CORPUS_RADIUS_M, TEXELS, 3);
+        let a = build(CORPUS_SEED, 0, CORPUS_RADIUS_M, TEXELS, 1);
+        let b = build(CORPUS_SEED, 0, CORPUS_RADIUS_M, TEXELS, 3);
         assert!(
             a.h == b.h
                 && a.water == b.water
@@ -2425,7 +2422,7 @@ mod tests {
 
     #[test]
     fn edges_agree() {
-        let maps = build(CORPUS_SEED, CORPUS_RADIUS_M, TEXELS, 1);
+        let maps = build(CORPUS_SEED, 0, CORPUS_RADIUS_M, TEXELS, 1);
         let grid = Grid::new(TEXELS, i64::from(CORPUS_RADIUS_M));
         for &(copy, owner) in &grid.copies {
             let (a, b) = (copy as usize, owner as usize);
@@ -2442,7 +2439,7 @@ mod tests {
 
     #[test]
     fn water_runs_down() {
-        let maps = build(CORPUS_SEED, CORPUS_RADIUS_M, TEXELS, 1);
+        let maps = build(CORPUS_SEED, 0, CORPUS_RADIUS_M, TEXELS, 1);
         let grid = Grid::new(TEXELS, i64::from(CORPUS_RADIUS_M));
         let mut rivers = 0;
         for (c, &h) in maps.h.iter().enumerate() {

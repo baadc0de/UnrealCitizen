@@ -5,7 +5,7 @@ mod rivers;
 mod root;
 use crate::{
     Body, Pieces,
-    hash::{mix, stream},
+    hash::{body_seed, mix, stream},
     lattice,
     noise::Noise,
     pieces::{NODES, SHEET},
@@ -303,7 +303,9 @@ impl Ground {
             .windows(2)
             .map(|pair| u64::MAX / (pair[1] - pair[0]) as u64 + 1)
             .collect();
-        let stream = |salt| stream(seed, body.id, salt);
+        let seed = body_seed(seed, body.id);
+        // Ground noise occupies the stream block after the map streams.
+        let stream = |salt| stream(seed, 1, salt);
         // Calibrate the slope law to the same effective two-texel span at any radius.
         let slope_run_m = 1498 * i64::from(body.radius_m) * 2048 / (1_000_000 * texels as i64);
         let guess = (0..4096i64)
@@ -1320,7 +1322,13 @@ fn order() -> [usize; 49] {
 }
 impl Ground {
     pub(crate) fn build(seed: u64, body: Body, k: u8, pieces: Arc<Pieces>, threads: usize) -> Self {
-        let baked = maps::build(seed, body.radius_m, 1 << (k - TEXEL_SHIFT), threads);
+        let baked = maps::build(
+            seed,
+            body.id,
+            body.radius_m,
+            1 << (k - TEXEL_SHIFT),
+            threads,
+        );
         let mut ground = Self::new(seed, body, baked.n, baked.w, pieces);
         let landscapes = ground.load_maps(baked, threads);
         ground.choose(&landscapes, threads);
@@ -1331,7 +1339,38 @@ impl Ground {
 #[cfg(test)]
 mod pin {
     //! Fixed-point spline vectors for the four-texel reader.
-    use super::{Q, curve};
+    use super::{Body, Ground, Pieces, Q, curve};
+    use crate::{
+        PostAddr,
+        planet::{CORPUS_RADIUS_M, CORPUS_SEED},
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn body_id_keys_maps_and_posts() {
+        let pieces = Arc::new(Pieces::sample());
+        let ground = |id| {
+            let body = Body {
+                id,
+                radius_m: CORPUS_RADIUS_M,
+                sea_mm: 0,
+                relief_q16: 65_536,
+            };
+            Ground::build(CORPUS_SEED, body, 14, Arc::clone(&pieces), 1)
+        };
+        let sample = |ground: &Ground| {
+            let at = PostAddr::new(0, 0, 8, 77, 134);
+            (
+                ground.map[ground.index(0, 5, 8)].h,
+                ground.post(at.place(CORPUS_RADIUS_M), 21),
+            )
+        };
+        let a = sample(&ground(0));
+        let b = sample(&ground(1));
+        assert_eq!(a, (1_053_582, 1_116_360));
+        assert_ne!(a.0, b.0);
+        assert_ne!(a.1, b.1);
+    }
 
     #[test]
     fn vectors() {
