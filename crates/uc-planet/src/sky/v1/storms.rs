@@ -36,6 +36,10 @@ const CELL_RADIUS: [i64; 2] = [5_000, 12_000];
 const CELL_SPEED: [i64; 2] = [500, 2_000];
 /// The storms of one birth cell and hour stand along a line: units from its middle, along it and to its sides.
 const CELL_LINE: [i64; 2] = [70_000 << 10, 14_000 << 10];
+/// The broad cloud from which on thunder is born, and from which on every draw is, at 2^16.
+const CLUSTER: [i64; 2] = [-6_000, 16_000];
+/// Flashes a minute of the strongest cell.
+const STRIKES: i64 = 12;
 /// A birth cell is 2^17 lattice cells wide, 75 to 100 km.
 const CELL_SHIFT: u8 = 17;
 /// The high deck of a thunder cell is this many times as wide as its rain.
@@ -179,6 +183,14 @@ pub(super) fn birth_cells(k: u8, body: &Body) -> Vec<BirthCell> {
         }
     }
     cells
+}
+
+/// The most that laying a storm of a birth cell's line back onto the ball moves it, in units.
+pub(super) fn flat(ball: &Ball, cells: &[BirthCell]) -> i64 {
+    let half = cells.iter().map(|cell| cell.half).max().unwrap_or(0);
+    let line = CELL_LINE[0] + CELL_LINE[1];
+    let square = ball.radius * ball.radius;
+    sqrt(square + line * line) - sqrt(square - half * half)
 }
 
 impl StormId {
@@ -422,8 +434,10 @@ impl BodySky {
         })
     }
 
-    /// The storms alive at `now`, those that can touch the cap `at` when it is given: lows, then cells, each by id.
+    /// The storms alive at `now`, those that can touch the cap within the reach when they are given: lows, then cells, each by id.
     pub(super) fn live(&self, now: i64, within: Option<(Cap, i64)>) -> [Vec<Live>; 2] {
+        // Lines are laid out on flat ground, a little below and above the ball: the reach covers that too.
+        let within = within.map(|(cap, reach)| (cap, reach + self.flat));
         let mut lows = Vec::new();
         let rate = self.body.storm_rate_q8;
         for slot in (now - LOW_LIFE[1]).div_euclid(LOW_SLOT)..=now.div_euclid(LOW_SLOT) {
@@ -501,12 +515,6 @@ impl BodySky {
         out.sort_by_key(|s| (s.tick, s.place));
     }
 }
-
-/// Flashes a minute of the strongest cell.
-const STRIKES: i64 = 12;
-
-/// The broad cloud from which on thunder is born, and from which on every draw is, at 2^16.
-const CLUSTER: [i64; 2] = [-6_000, 16_000];
 
 /// How readily a climate makes thunder, at 2^16: warm and wet.
 fn thunder(belt: &Belt) -> i64 {

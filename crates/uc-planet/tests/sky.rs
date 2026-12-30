@@ -62,20 +62,25 @@ fn pinned() {
     );
 }
 
-/// A node alone, the same node of batches of two sizes, and an edge node from every face that holds it.
+/// A node alone and the same node of a batch, on a large and a small body, and an edge node from every face that holds it.
 #[test]
 fn alone_in_a_batch_and_over_an_edge() {
     let weather = weather();
-    for (level, keyframe) in [(0, TODAY), (2, 77), (4, 5_000)] {
+    for (body, level, keyframe) in [
+        (BIG, 0, TODAY),
+        (BIG, 2, 77),
+        (BIG, 4, 5_000),
+        (MOON, 0, TODAY),
+        (MOON, 1, 5_000),
+    ] {
+        let side = weather.nodes_a_side(body.id);
         for face in 0..6 {
-            let (from, count) = (SIDE - (20 << level), [21, 21]);
-            let nodes = batch(&weather, node(face, from, from), count, level, keyframe);
+            let from = side - (20 << level);
+            let at = |i, j| PostAddr::new(body.id, face, side.ilog2() as u8, i, j);
+            let nodes = batch(&weather, at(from, from), [21, 21], level, keyframe);
             for (n, &in_batch) in nodes.iter().enumerate() {
-                let (i, j) = (
-                    from + ((n as u32 % 21) << level),
-                    from + ((n as u32 / 21) << level),
-                );
-                let at = node(face, i, j);
+                let line = |n: u32| from + (n << level);
+                let at = at(line(n as u32 % 21), line(n as u32 / 21));
                 assert_eq!(weather.node(owner(at), level, keyframe), in_batch, "{at:?}");
             }
         }

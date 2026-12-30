@@ -40,6 +40,8 @@ struct BodySky {
     ball: Ball,
     fair: Fair,
     cells: Vec<BirthCell>,
+    /// What `storms::flat` says of them.
+    flat: i64,
     storms: u64,
     lines: u64,
     lightning: u64,
@@ -101,14 +103,16 @@ impl Weather {
             .map(|&body| {
                 let k = lattice_level(body.radius_m);
                 let ball = Ball::new(body.radius_m);
+                let cells = storms::birth_cells(k, &body);
                 let [storms, lines, lightning] = storms::streams(seed, body.id);
                 let (gusts, gust_jumps) = sample::gusts(seed, body.id);
                 BodySky {
                     body,
                     k,
                     fair: Fair::new(seed, body.id, &ball),
+                    flat: storms::flat(&ball, &cells),
                     ball,
-                    cells: storms::birth_cells(k, &body),
+                    cells,
                     storms,
                     lines,
                     lightning,
