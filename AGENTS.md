@@ -31,7 +31,7 @@ testing, prep). A change in `vendor/StarBreaker` keeps the rules of `vendor/Star
   The ucsim session (WP-N1b): `Source/ThirdParty/UcSimLib` (ucsim.dll, built and staged by `game/scripts/build_ucsim.ps1`;
   replacing it needs an editor restart), `UnrealCitizen/…/Sim/` (one session per game instance, the tick hooks, `/sim` routes).
 - `docs/` — analysis, plan, UE design, persistent universe (`04`), game direction (`05-game-direction.md`, D23),
-  round planets (`06-round-planets.md`, D25),
+  round planets (`06-round-planets.md`, D25), sky and weather (`07-sky-and-weather.md`, D26),
   game mechanics (`game/`),
   `work-packages/` briefs.
 - `scripts/` — the nightly run (`nightly.ps1`), the gates (`test.ps1`, `ue_tests.ps1`, `check_determinism.ps1`, `contact_gate.ps1`), the builds
