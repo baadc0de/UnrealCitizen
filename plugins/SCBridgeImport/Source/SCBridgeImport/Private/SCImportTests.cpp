@@ -984,7 +984,8 @@ bool FSCBasis::RunTest(const FString&)
     TestFalse(TEXT("truncated header rejected"), FSCMeshImporter::Derive(Source, TEXT("triangle.glb"), D, Error));
     return true;
 }
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlantMeshes, "SCBridge.Mesh.Plants", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlantMeshes, "SCBridge.Mesh.Plants",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FSCPlantMeshes::RunTest(const FString&)
 {
     TestEqual(TEXT("Ten-centimetre voxels at 1080p and a 60-degree vertical FOV"),
@@ -1073,6 +1074,7 @@ bool FSCPlantMeshes::RunTest(const FString&)
         FSCMeshBuildStats Stats;
         const UStaticMesh* Mesh = FSCMeshes::Instantiate(Part, GetTransientPackage(), NAME_None, false, nullptr, Stats, Error);
         if (!TestNotNull(TEXT("Build triangle"), Mesh)) { AddError(Error); return false; }
+#if WITH_EDITOR
         const auto& Settings = Mesh->GetNaniteSettings();
         TestTrue(TEXT("Nanite stays enabled with explicit tangents"), Settings.bEnabled && Settings.bExplicitTangents);
         TestTrue(TEXT("Plant PreserveArea, rock default shape"), Settings.ShapePreservation ==
@@ -1082,6 +1084,7 @@ bool FSCPlantMeshes::RunTest(const FString&)
         TestEqual(TEXT("Fallback relative error"), Settings.FallbackRelativeError, Layout.bPlant ? 1.0f : 0.0f);
         TestEqual(TEXT("Fallback percent"), Settings.FallbackPercentTriangles, 1.0f);
         TestTrue(TEXT("Voxel sampling defaults"), Settings.NumRays == 64 && Settings.bVoxelNDF && !Settings.bVoxelOpacity);
+#endif
     }
 
     IConsoleVariable* CutLeaves = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
