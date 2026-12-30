@@ -6,7 +6,7 @@ Steps 0 and 1 of [`docs/07-sky-and-weather.md`](../07-sky-and-weather.md) (secti
 
 ## 1. The questions
 
-**Step 0:** what does a turning sun cost in the valley? It takes from the same 16.7 ms as every cloud, and the shadow cache never helps it. Nobody has measured it.
+**Step 0:** what does a turning sun cost in the valley? It takes from the same 16.7 ms as every cloud, and the shadow cache never helps it. Measured on 2026-12-30 without bones: docs/07 §10. The sun turns in steps.
 
 **Step 1:** decision S5 of the architecture takes the engine's SkyAtmosphere at all scales and its VolumetricCloud from the ground up to a handover height. Three things can overturn it:
 
@@ -19,7 +19,7 @@ It builds nothing that stays, except the settings it finds.
 ## 2. Step 0: the turning sun, first
 
 - `game/scripts/rpc/valley-load.ps1` on a prepared valley, variants `base` (the sun turns) and `sun-rest`: all five legs at 1080p, twice each; the standing legs once at 2160p. If no valley is prepared on the machine, prepare the one scenario it needs.
-- Then three new variants of that tool that end all plants at 2 km, 1 km and 500 m (`plants-2km`, `plants-1km`, `plants-500m`), sun turning, on the standing legs at 1080p.
+- Then three new variants of that tool that end all plants at 2 km, 1 km and 500 m (`plants-2km`, `plants-1km`, `plants-500m`), sun turning, on the standing legs at 1080p; and `sun-steps`, a sun that turns 0.1° at a time.
 - Report: whole frame and shadow depths, median and p99, turning against at rest, and what each tree distance saves. The plants on `main` have no bones; the same runs are repeated when that branch is merged, by whoever merges it.
 - **Hand this over before step 1 is finished.** More than 1.75 ms extra (all that is left in the forest with boned plants and the sky in rain [C]) goes to the owner at once.
 

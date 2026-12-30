@@ -197,7 +197,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 | Two discs | the light's own disc off (`AtmosphereSunDiskColorScale`, `SkyAtmosphereRendering.cpp:603`); two emissive discs, each times the air's transmittance (`MaterialTemplate.ush:2317-2326`) [A] |
 | Eclipse by another body | the light is scaled by the uncovered share of the pair seen from the camera, and the sky dims with it |
 
-- The shadow cache is keyed on the exact light direction, so **the sun's shadows are never cached**: all tiles and trees are drawn into the map each frame (`VirtualShadowMapCacheManager.h:137-145`, `.cpp:362-385` [P]). Steps 2 and 4 measure with `r.Shadow.Virtual.Cache.ForceInvalidateDirectional 1`. If it does not fit: the light turns in steps of 0.1° and the step's spike is measured.
+- The shadow cache is keyed on the exact light direction, so **the sun's shadows are never cached**: all tiles and trees are drawn into the map each frame (`VirtualShadowMapCacheManager.h:137-145`, `.cpp:362-385` [P]). Steps 2 and 4 measure with `r.Shadow.Virtual.Cache.ForceInvalidateDirectional 1`. The light turns in steps of 0.1°, during which the cache holds: a sun that turned every frame cost 0.9 to 2.2 ms in the valley, in steps up to 0.15 (measured, `docs/07-sky-and-weather.md` §10).
 - The shadow map ends 13 to 39 km out, by internal width (`VirtualShadowMapClipmap.cpp:62-67, 246-252` [P, C]). Bodies set `r.Shadow.Virtual.Clipmap.LastLevel` to 25 (105 to 315 km).
 
 | Budget [A] | RTX 4090, 4K upscaled | RTX 3070 8 GB, 1080p upscaled |
