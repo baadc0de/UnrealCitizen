@@ -169,6 +169,7 @@ function Invoke-ViewerCheck {
     $launcher = [Diagnostics.Process]::Start($startup)
     $needed = 'scbridge.dll', 'embree4.dll', 'tbb12.dll', 'tbbmalloc.dll'
     $loaded = @{}
+    $shipping = $null
     try {
         $deadline = (Get-Date).AddMinutes(20)
         while (-not $launcher.WaitForExit(500)) {
@@ -180,6 +181,7 @@ function Invoke-ViewerCheck {
                 if ($child) { $shipping = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue }
             }
             if ($shipping -and -not $shipping.HasExited) {
+                $shipping.Refresh() # The mesh builder can load dependencies after the first sample.
                 foreach ($dll in $shipping.Modules) {
                     if ($dll.ModuleName -notin $needed) { continue }
                     if (-not $dll.FileName.StartsWith("$install\", [StringComparison]::OrdinalIgnoreCase)) { throw "Loaded outside the unpacked viewer: $($dll.FileName)" }

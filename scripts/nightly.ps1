@@ -6,7 +6,7 @@
 #   ... -Unregister               takes the task away; the clone stays until somebody deletes it
 #
 # out/nightly/<time>/report.md says how it went, with a log for each gate beside it. The exit code is 1 when a gate failed or did not run.
-# After the gates, -Night can publish a verified viewer as a date-stamped GitHub prerelease. -Here runs the checks locally.
+# After the gates, -Night can publish a verified viewer as a date-stamped GitHub prerelease. A publication failure also exits 1. -Here runs the checks locally.
 #
 # -Night runs only in that clone, which is the night's alone: it throws away all that is not committed there, brings the clone to origin/main, runs the gates, and writes the
 # report on the card "Nightly gates" of the board "Engine and Tooling", after a failure with a triage at its head (Get-Triage); the exit code is 1 when that could not be written, too. It runs while the user is logged on (the
