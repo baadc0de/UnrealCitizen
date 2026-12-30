@@ -408,7 +408,7 @@ integer keeps its record path (as F3's `Interpreted` values do).
   | walker velocity (saturation, §4.3) | `±100` m/s per axis | sprint 7.2 m/s; a fall from the `c2_hangar` pad's 111.8 m reaches 46.8 m/s | 2 × the fall |
   | vehicle section extent (every contact and `interior` point) | `±2¹⁸` mm (262 m) of the section origin | measured: the C2 52.6 m on one axis (57.2 m radius), the Golem 8.7 m | 5 × |
   | environment section extent | `±2²⁵` mm (33.5 km) | measured: Green Glade's exterior 9,623 m on one axis (`phase1_route` env 0), Lorville's hangar 344 m, `c2_hangar`'s 224.5 m | 3.5 × |
-  | contact triangles per section (both aperture endpoints counted) | vehicles `≤ 2²⁰`, environments `≤ 2²⁴` (16.8 M) | LIVE 4.10.2: Corsair 703,745, Reclaimer 492,797, C2 71,293, Golem 12,362. Green Glade's exterior 4,730,923, `c2_hangar` 364,206, Lorville 257,024, the large hangar 131,628, `golem_showcase` 112,798 | 1.5 × for Corsair, 3.5 × for Green Glade |
+  | contact triangles per section (both aperture endpoints counted) | vehicles `≤ 2²⁰`, environments `≤ 2²⁴` (16.8 M) | LIVE 4.10.2: Corsair 703,745, Reclaimer 492,797. LIVE 5.0 prepared packs: C2 71,293, Golem 12,362, Green Glade's exterior 4,731,067, `c2_hangar` 365,470, Lorville 256,976, the large hangar 131,604, `golem_showcase` 113,430 | 1.5 × for Corsair, 3.5 × for Green Glade |
   | walker position (`Create`, `Place`, relocation) | `±2²²` mm (4.2 km) of its frame's origin | measured: the Golem's pad on Green Glade's exterior 1,106 m from its origin; every other pad within 160 m | 3.8 × |
   | sensor AABB half extents (of the stored `lo`, `hi`, after enclosing a rotated trigger); exit delay | `[50, 24,000]` mm; `≤ 120` ticks | C2 1 to 6 m (`offset ± extent`, implementation note i10); 0.5 s (30 ticks) | 4 ×; 4 × |
   | door clip `open_ticks`, `close_ticks`, **`open_play_ticks`, `close_play_ticks`** (finding r35-a8: checked by the writer and by `Section::validate` at encode and decode, so §6.4's credits, and the elapsed `k − since` of a live unsettled row, stay within 7,200 ticks; implementation note i8) | `≤ 7,200` ticks (2 min) | the C2's rear ramp, front doors, front ramp and hatch 1,000 ticks; `hangar_xltop_001`'s top door 3,000 (archive test; implementation note i8) | 2.4 × |
@@ -454,8 +454,9 @@ integer keeps its record path (as F3's `Interpreted` values do).
   | `phase1_route` | `env-1` | `hangar_xltop_001_lorville` | 253,658 + 3,366 | 344 m | 5.1 MB |
   | `phase1_route` | `env-2` | `hangar_lrgfrnt_001_rest_occu` | 129,198 + 2,430 | 217 m | 2.6 MB |
 
-  The `phase1_clearance` bundle (the C2 and the Golem, note i29) holds 5,203,230 contact triangles (implementation note
-  i12): a walker index of **104.1 MB** (`20 N + 32 T`, the archive test's computation), built once at session
+  LIVE 5.0 adds 1,024 pipe contact triangles and 240 ceiling contact triangles to the XL hangar. The pre-update writer produces the same 5.0 pack.
+
+  The `phase1_clearance` bundle (the C2 and the Golem, note i29) holds 5,203,302 contact triangles on LIVE 5.0: a walker index of **104.1 MB** (`20 N + 32 T`, the archive test's computation), built once at session
   creation. The Gladius is in no prepared scenario; the archive test packs it as well (the role sweep, the independent
   `CollectDoors`, its pilot seat with an empty Select, implementation note i11).
 

@@ -55,6 +55,9 @@ $gates = @(
     @{ Name = 'cleanup'; Needs = 'prep-c2_hangar'; Do = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Scenario.PIE.WorldCleanup -RequireWitness -Extra '-Scenario=c2_hangar'" }
     @{ Name = 'grants'; Needs = 'prep-c2_hangar', 'prep-golem_showcase'; Do = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar -UCSessionMode=Legacy'" }
     @{ Name = 'sim-tests'; Needs = 'game-editor'; Do = 'Invoke-Checked { & game/scripts/sim-tests.ps1 -OutDir "$out\sim-tests" }; Assert-SimWitness "$out\sim-tests"' }
+    @{ Name = 'identity-c2'; Needs = 'prep-c2_hangar'; Do = "Invoke-SimIdentityGate identity-c2 '-Scenario=c2_hangar'" }
+    @{ Name = 'identity-legacy'; Needs = 'prep-c2_hangar'; Do = "Invoke-SimIdentityGate identity-legacy '-Scenario=c2_hangar -UCSessionMode=Legacy'" }
+    @{ Name = 'identity-route'; Needs = 'prep-phase1_route'; Hours = 3; Do = "Invoke-SimIdentityGate identity-route '-Scenario=phase1_route'" }
     @{ Name = 'package-rules'; Needs = 'game-editor'; Do = 'Use-ExportedShip DRAK_Cutlass_Black { & scripts/ue_tests.ps1 -Filter SCBridge.Materials.PackageRules -RequireWitness -ExtraArgs @("-SCPackage=$package") }' }
     @{ Name = 'gangway'; Needs = 'game-editor'; Do = 'Use-ExportedShip CRUS_Starlifter_C2 { & scripts/ue_tests.ps1 -Filter SCBridge.Gangway.PackageContact -RequireWitness -ExtraArgs @("-SCGangwayPackage=$package") }' }
     @{ Name = 'contact'; Needs = 'prep-c2_hangar'; Do = '& scripts/contact_gate.ps1 -Scenario c2_hangar -OutDir "$out\contact"' }
@@ -70,6 +73,7 @@ $gates = @(
     @{ Name = 'gpu-editor'; Needs = 'viewer-editor'; Do = "Invoke-Tests gpu-editor 'viewer\SCViewer.uproject' '^Nvidia.DLSS.', '^SCBridge.Lights.', '^SCBridge.Lights.PlanarLuminance$' '-RenderOffScreen'" }
     @{ Name = 'gpu-route'; Needs = 'viewer-editor'; Do = "Invoke-Route pathtraced-waitpt '-SCLoad=DRAK_Cutlass_Black', '-SCCamera=first' 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'VEHICLE_SPAWN idx=1 \S+ ok=1 ', 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'SCRIPT_DONE '" }
     @{ Name = 'game-targets'; Needs = 'build'; Hours = 4; Do = "Build-Target UnrealCitizen 'game\UnrealCitizen.uproject'; Build-Target SCViewer 'viewer\SCViewer.uproject'" }
+    @{ Name = 'runtime-mesh'; Needs = 'viewer-editor', 'game-targets'; Do = 'Invoke-RuntimeMeshTests' }
     # Not run at all: two cases of DeepRefusals (a placement moved to another environment, a second vehicle that points at another ship's level), which only phase1_clearance could
     # give, where the test cannot pass with -RequireWitness.
     # Last, those whose tests change prepared files or a scenario's definition for a check and put them back: one that is cut off leaves them changed, and no other gate reads them then.

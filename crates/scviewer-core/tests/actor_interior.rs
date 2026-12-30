@@ -173,11 +173,11 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
     let table = [
         ("CRUS_Starlifter_C2", 71_293),
         ("DRAK_Golem", 12_362),
-        ("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_xltop_001.socpak", 364_206),
-        ("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_smltop_001.socpak", 112_798),
-        ("Data/ObjectContainers/PU/loc/mod/stanton/station/ser/reststop_ext/rs_ext_hur-l1.socpak", 4_730_923),
-        ("Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_xltop_001_lorville.socpak", 257_024),
-        ("Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_lrgfrnt_001_rest_occu.socpak", 131_628),
+        ("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_xltop_001.socpak", 365_470),
+        ("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_smltop_001.socpak", 113_430),
+        ("Data/ObjectContainers/PU/loc/mod/stanton/station/ser/reststop_ext/rs_ext_hur-l1.socpak", 4_731_067),
+        ("Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_xltop_001_lorville.socpak", 256_976),
+        ("Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_lrgfrnt_001_rest_occu.socpak", 131_604),
     ];
     let triangles = |p: &uc_pack::Pack| -> usize { p.objects.iter().map(|o| o.triangles.len() + o.open_triangles.as_ref().map_or(0, Vec::len)).sum() };
     let decode = |rel: &str| -> Bundle {
@@ -236,7 +236,7 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
             let forest = 20 * n + 32 * trees;
             println!("{scenario} bundle: N = {n} contact triangles, T = {trees} trees, forest 20 N + 32 T = {forest} bytes ({:.1} MB)", forest as f64 / 1e6);
             // WP-F8 implementation note i29: phase1_route is the Golem's flight (the C2 left for phase1_clearance).
-            let want = if scenario == "phase1_route" { 5_131_937 } else { 5_203_230 };
+            let want = if scenario == "phase1_route" { 5_132_009 } else { 5_203_302 };
             assert_eq!(n, want, "{scenario}: §3.4's bundle total");
             assert!(forest <= 104_100_000, "{forest} bytes exceed the 104.1 MB of §4.5");
             // The index-build gate (§10): the walker forests built as the session builds them, their bytes within the

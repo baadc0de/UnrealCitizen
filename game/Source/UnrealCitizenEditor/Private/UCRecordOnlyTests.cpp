@@ -1,6 +1,6 @@
 // WP-F10 §4 "Record-only startup": a prepared scenario started in the editor the way a packaged game starts it. The editor
-// is launched with -Scenario=<id> -ScenarioRecordOnly -SCNoArchive (game/scripts/record_only_startup.ps1 renames the source
-// definition away and moves the scenario's packs away first); one PIE client must reach Running from the record alone,
+// is launched with -Scenario=<id> -ScenarioRecordOnly -SCNoArchive. The harness hides the definition and leaves
+// only the record's bundle under SCPacks. One PIE client must reach Running from those files,
 // with no archive opened, the streamed environment package equal to the record's environment_level and the vehicle's to
 // its vehicle_level.
 //   UnrealCitizen.Scenario.RecordOnly
@@ -44,10 +44,11 @@ bool FUCRecordOnlyTest::RunTest(const FString&)
         AddInfo(TEXT("UCRECORDONLY skipped: start the editor with -Scenario=<id> -ScenarioRecordOnly -SCNoArchive"));
         return true;
     }
-    // The conditions the script set up: no source definition, no packs.
     TestFalse(TEXT("the source definition is renamed away"), FUCScenario::Exists(Id));
-    const FString Packs = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir() / TEXT("SCPacks") / Id);
-    TestFalse(TEXT("the scenario's packs are moved away (") + Packs + TEXT(")"), IFileManager::Get().DirectoryExists(*Packs));
+    const FString Content = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir());
+    TArray<FString> Packs;
+    IFileManager::Get().FindFilesRecursive(Packs, *(Content / TEXT("SCPacks")), TEXT("*.ucpack"), true, false);
+    TestEqual(TEXT("only one pack is staged"), Packs.Num(), 1);
     ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(TEXT("/Game/Maps/Viewer")));
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([] {
         FRequestPlaySessionParams Params;
@@ -63,7 +64,7 @@ bool FUCRecordOnlyTest::RunTest(const FString&)
         return true;
     }));
     const TSharedRef<double> Start = MakeShared<double>(-1.0);
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Id, Start] {
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Id, Content, Packs, Start] {
         if (*Start < 0) *Start = FPlatformTime::Seconds();
         UWorld* W = PieWorldOf();
         const UUCScenarioSubsystem* S = W ? UUCScenarioSubsystem::Get(W) : nullptr;
@@ -82,6 +83,8 @@ bool FUCRecordOnlyTest::RunTest(const FString&)
             return true;
         }
         const FUCPrepared& Record = S->GetPrepared();
+        if (TestTrue(TEXT("the record names a staged bundle"), Record.Bundle.IsSet() && Packs.Num() == 1))
+            TestEqual(TEXT("the staged pack is the record's bundle"), Packs[0], Content / Record.Bundle->Pack);
         const FString Environment = UCStreamedLevel::PackageOf(W, V ? V->GetEnvironment() : nullptr);
         const FString Vehicle = UCStreamedLevel::PackageOf(W, V ? V->GetVehicle() : nullptr);
         AddInfo(FString::Printf(TEXT("UCRECORDONLY scenario=%s state=running seconds=%.1f archive_state=%d environment_level=%s streamed=%s vehicle_level=%s streamed=%s"),
