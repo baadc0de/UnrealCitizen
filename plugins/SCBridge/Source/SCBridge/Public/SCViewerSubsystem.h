@@ -197,6 +197,11 @@ public:
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") bool IsBusy() const;
     /** The environment or a vehicle has been imported and is not drawn yet, or its lights are not (ASCVehicle::IsAppearing). */
     bool IsAppearing() const;
+    /** Something loads in slices of a frame, so fewer frames would make it longer (SCFrameCap): a ship, the environment,
+     *  the character, fine meshes, or whatever a host reported with NoteLoading in this frame or the last. */
+    bool IsLoadingByFrames() const;
+    /** For a loader outside of this class (cargo boxes): call it in every tick in which it works. */
+    void NoteLoading() { LoadingNotedFrame = GFrameCounter; }
     bool HasPendingLoadPicture() const { return LoadPicture.IsValid(); }
     /** A game environment (e.g. a hangar object container exported as a decomposed package folder) imported beside
      *  the ship, outside the vehicle slot; the map's own hangar geometry and lights are hidden while it is loaded.
@@ -506,6 +511,8 @@ private:
     TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client;
     FTSTicker::FDelegateHandle TickHandle;
     FDelegateHandle WorldCleanupHandle;
+    FDelegateHandle FrameCapHandle;
+    TOptional<uint64> LoadingNotedFrame;
     FDelegateHandle WorldActorsHandle;
     TSharedPtr<FSCViewerAutomation> Automation; // shared: type-erased deleter, the class stays private
     TSharedPtr<FSCVehicleInstances> VehicleInstances;

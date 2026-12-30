@@ -33,6 +33,7 @@ public:
         TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache, const FString& Key);
     virtual void Forget(ASCVehicle* Owner) override;
     virtual void Tick(UWorld* World) override;
+    virtual bool IsWorking() const override { return InFlight.IsSet() || !Writes.IsEmpty(); }
     virtual void FlushForCapture(UWorld* World) override;
     virtual void FinishWrites(UWorld* World) override;
     virtual void PublishWrites() override;
