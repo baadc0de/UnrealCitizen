@@ -687,6 +687,12 @@ uint32 FUCSimSession::Status(UcStatus& Out, int32 BusyRetries)
     return Retry(BusyRetries, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->status, Session, &Out); });
 }
 
+uint32 FUCSimSession::StatusFor(UcStatus& Out, double Seconds)
+{
+    Out = UCSim::Record<UcStatus>();
+    return RetryFor(Seconds, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->status, Session, &Out); });
+}
+
 uint32 FUCSimSession::Schedule(UcSchedule& Out, int32 BusyRetries)
 {
     Out = UCSim::Record<UcSchedule>();
