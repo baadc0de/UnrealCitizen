@@ -4,7 +4,9 @@
 //!
 //! The clouds are long bands. Noise that is squeezed along one axis lies in thin sheets, and the ball cuts sheets into
 //! bands that run side by side; the place is bent twice before the noise is read, so they bend together and hook round.
-//! There are three axes, and by regions another one rules, so bands of different directions meet at angles.
+//! There are three axes, and by regions another one rules, so bands of different directions meet at angles. A band is a
+//! line where the noise is zero, and such a line never ends: so the spacing changes from place to place, one flank grows
+//! flat until two bands are one, and the bands stand in groups with open areas between them.
 use super::{Ball, climate::Belt};
 use crate::{
     climate,
@@ -17,20 +19,29 @@ use crate::{
 const BROAD: [i64; 2] = [78_000, 60_000];
 /// How far a place is shifted before the broad noise and the bands are read, in cells of the same two sizes, at 2^16.
 const BEND: [i64; 2] = [50_000, 36_000];
-/// Strength of the bands at 2^16, and the part of it that is left where they are weakest.
+/// Strength of the bands at 2^16, and the part of it that is left between their groups.
 const BANDS: i64 = 110_000;
 const WEAKEST: i64 = 20_000;
 /// How many times a sheet of the bands' noise is longer than thick, at 2^16: 131 by 43 km on the 1,000 km body.
 const SQUEEZE: i64 = 200_000;
 /// By how much an axis loses against the others where it stands upright on the ball, at 2^16: there its sheets lie flat.
 const UPRIGHT: i64 = 130_000;
-/// Half the width of the step from one ruling axis to another and from weak bands to strong ones, in noise at 2^16.
-const BORDER: [i64; 2] = [8_000, 25_000];
+/// Half the width of the step from one ruling axis to another, in noise at 2^16.
+const BORDER: i64 = 8_000;
+/// How far the sheets are pushed along their axis by the noise that changes their spacing, in cells of their length.
+const PUSH: i64 = 3 * ONE;
+/// The most by which one flank of a band is made flatter and the other steeper: next to 2, two bands become one.
+const LOPSIDED: i64 = ONE * 7 / 4;
+/// The noise at which a group of bands begins and is whole, and the mean share of the ground in a group.
+const GROUP: [i64; 2] = [-10_000, 15_000];
+const GROUPED: i64 = ONE * 29 / 64;
+/// How much lower the noise is in the open areas between the groups.
+const OPEN: i64 = 20_000;
 /// Twice the mean of the noise's absolute value: what a crest `CREST - 2 |noise|` is above zero, so that its mean is 0.
 const CREST: i64 = noise::ONE * 415 / 1_000;
-/// Strength of the finer octaves, from an eighth of the broadest on (65 km) down to a node's spacing. The first two are
-/// left weak, else they tear the bands into clumps; the others are crests, which billow the edges.
-const FINE: [i64; 4] = [6_000, 6_000, 12_000, 9_000];
+/// Strength of the finer octaves, from an eighth of the broadest on (65 km) down to a node's spacing. The second breaks
+/// the bands up into clumps, the last two are crests, which billow the edges and fray the ends.
+const FINE: [i64; 4] = [8_000, 28_000, 14_600, 11_000];
 const CRESTS_FROM: usize = 2;
 /// The same for the streaks of the high deck.
 const STREAKS: [i64; 4] = [26_000, 18_000, 12_000, 8_000];
@@ -40,7 +51,7 @@ const STRETCH: i64 = 20_000;
 const WARP: i64 = 36_000;
 /// Spread of the time of rebirth over the body, in lives, at 2^16.
 const SPREAD: i64 = 50_000;
-/// Life of the finer copies on the 1,000 km body, 256 minutes; the broad ones live four times as long.
+/// Life of the finer copies on the 1,000 km body, 256 minutes; the broad ones live six times as long.
 const FINE_LIFE: u32 = 8;
 /// The noise that winds and rebirths are read from moves through the body at about 4 m/s, in units a tick.
 const DRIFT: Vec3 = [51, -37, 29];
@@ -54,6 +65,8 @@ pub(super) struct Fair {
     /// Where which axis rules, and the bands across it.
     rulers: Vec3Noise,
     sheets: Vec3Noise,
+    /// What makes the bands uneven: their spacing, their width, and where a group of them stands.
+    uneven: Vec3Noise,
     fine: Vec<Noise>,
     fine_warp: Vec3Noise,
     streaks: Vec<Noise>,
@@ -76,7 +89,7 @@ pub(super) struct Fields {
 
 /// One of the two copies of a field.
 struct Copy {
-    /// Ticks since the middle of its life, and the share of its life that is over.
+    /// Ticks since the middle of its life as it is without a shift, and the share of its life that is over here.
     ticks: i64,
     over: i64,
     weight: i64,
@@ -108,6 +121,7 @@ impl Fair {
             bend: [three(70, top), three(20, top - 1)],
             rulers: three(80, top),
             sheets: three(90, (top - 2).max(25)),
+            uneven: three(140, top - 1),
             fine: down(100, FINE.len()),
             fine_warp: three(30, top - 3),
             streaks: down(200, STREAKS.len()),
@@ -126,11 +140,7 @@ impl Fair {
             .filter(|&(m, _)| m < least(level))
             .map(|(_, gain)| gain * gain)
             .sum();
-        let bands = if self.has_bands(level) {
-            0
-        } else {
-            BANDS * 2 / 3
-        };
+        let bands = if self.has_bands(level) { 0 } else { BANDS };
         (squares + bands * bands).isqrt()
     }
 
@@ -139,11 +149,17 @@ impl Fair {
         self.top.saturating_sub(4).max(23) >= least(level)
     }
 
+    /// `ilog2` of the length of the bands' sheets.
+    fn sheets_m(&self) -> u32 {
+        (self.top - 2).max(25)
+    }
+
     fn life(&self, broad: bool) -> i64 {
         let minutes = (FINE_LIFE + 2 * u32::from(broad) + self.top)
             .saturating_sub(29)
             .max(3);
-        3600 << minutes
+        let life = 3_600 << minutes;
+        if broad { life * 3 / 2 } else { life }
     }
 
     fn copies(&self, p: Vec3, now: i64, broad: bool) -> [Copy; 2] {
@@ -154,7 +170,8 @@ impl Fair {
             let (n, age) = (t.div_euclid(life), t.rem_euclid(life));
             let key = ((n as u64) << 4) | ((c as u64) << 3) | (u64::from(broad) << 2);
             Copy {
-                ticks: age - life / 2,
+                // (without the shift: every place counts from the same moment, so that the whole copy goes with the wind)
+                ticks: age - life / 2 - shift,
                 over: (age << 16) / life,
                 weight: sin(((age << 31) / life) as u32) >> 14,
                 jump: std::array::from_fn(|x| (mix(self.jumps ^ (key + x as u64)) >> 20) as i64),
@@ -164,7 +181,7 @@ impl Fair {
 
     /// Where a copy of the broad fields is read for a place, and the place that the air comes from, aslant.
     fn bent(&self, ball: &Ball, p: Vec3, belt: &Belt, copy: &Copy) -> [Vec3; 2] {
-        let aslant = askew(ball.carried_from(p, belt.east[0], belt.north, copy.ticks));
+        let aslant = askew(ball.carried_from(p, belt.cloud[0], belt.cloud[1], copy.ticks));
         let mut from = add(aslant, copy.jump);
         for (o, noise) in self.bend.iter().enumerate() {
             from = add(from, warp(noise, from, BEND[o], self.top - o as u32));
@@ -185,6 +202,11 @@ impl Fair {
 
     fn bands(&self, ball: &Ball, [from, aslant]: [Vec3; 2]) -> i64 {
         let ruler: Vec3 = std::array::from_fn(|axis| self.rulers[axis].sample(from) >> 6);
+        let [spacing, width, group] = std::array::from_fn(|k| self.uneven[k].sample(from) >> 6);
+        let group = smooth(group, GROUP[0], GROUP[1]);
+        // The spacing changes where the sheets are pushed along their axis, unevenly from place to place.
+        let push = (spacing * PUSH) >> (32 - self.sheets_m());
+        let lopsided = mul(width, 6 * ONE).clamp(-LOPSIDED, LOPSIDED);
         let score: Vec3 = std::array::from_fn(|axis| {
             let upright = (aslant[axis] << 16) / ball.radius;
             ruler[axis] - mul(mul(upright, upright), UPRIGHT)
@@ -193,20 +215,20 @@ impl Fair {
         for axis in 0..3 {
             let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
             let lead = score[axis] - score[next].max(score[last]);
-            let weight = smooth(lead, -BORDER[0], BORDER[0]);
+            let weight = smooth(lead, -BORDER, BORDER);
             if weight == 0 {
                 continue;
             }
             let mut at = from;
-            at[axis] = mul(at[axis], SQUEEZE);
-            let crest = CREST - 2 * self.sheets[axis].sample(at).abs();
-            let strong = smooth(ruler[next], -BORDER[1], BORDER[1]);
-            let gain = mul(BANDS, WEAKEST + mul(ONE - WEAKEST, strong));
+            at[axis] = mul(at[axis], SQUEEZE) + push;
+            let sheet = self.sheets[axis].sample(at);
+            let crest = CREST - 2 * sheet.abs() + mul(lopsided, sheet);
+            let gain = mul(BANDS, WEAKEST + mul(ONE - WEAKEST, group));
             value += mul((crest * gain) >> 22, weight);
             squares += weight * weight;
         }
         // (where two axes meet, the spread stays)
-        (value << 16) / squares.isqrt()
+        (value << 16) / squares.isqrt() + mul(group - GROUPED, OPEN)
     }
 
     /// All fields at a place. `twist(over)` is the shift by the lows when a share `over` of a copy's life has passed.
@@ -245,7 +267,10 @@ impl Fair {
         };
         for copy in self.copies(p, now, false) {
             let q = add(p, twist(copy.over));
-            let low = ball.carried_from(q, belt.east[0], belt.north, copy.ticks);
+            let ground = ball.carried_from(q, belt.east[0], belt.north, copy.ticks);
+            let ground = add(askew(ground), copy.jump);
+            fields.mist += mul(sum(&self.mist, &[ONE, ONE / 2], ground), copy.weight);
+            let low = ball.carried_from(q, belt.cloud[0], belt.cloud[1], copy.ticks);
             let low = add(askew(low), copy.jump);
             let low = add(low, warp(&self.fine_warp, low, WARP, self.top - 3));
             let split = fine.len().min(CRESTS_FROM);
@@ -254,7 +279,6 @@ impl Fair {
                 clumps += ((CREST - 2 * noise.sample(low).abs()) * gain) >> 22;
             }
             fields.clumps += mul(clumps, copy.weight);
-            fields.mist += mul(sum(&self.mist, &[ONE, ONE / 2], low), copy.weight);
             let [x, y, z] = ball.carried_from(q, belt.east[1], 0, copy.ticks);
             let high = add(askew([mul(x, STRETCH), mul(y, STRETCH), z]), copy.jump);
             let high = add(high, warp(&self.fine_warp, high, WARP, self.top - 3));

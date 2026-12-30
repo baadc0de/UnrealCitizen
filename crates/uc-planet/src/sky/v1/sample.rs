@@ -175,7 +175,7 @@ fn distance(place: Vec3) -> i64 {
 }
 
 /// The share of the wind at 8 km at a height in metres at 2^16.
-fn aloft(height: i64) -> i64 {
+pub(super) fn aloft(height: i64) -> i64 {
     for pair in HEIGHTS.windows(2) {
         let [(from, low), (to, high)] = [pair[0], pair[1]];
         if height < to << 16 {

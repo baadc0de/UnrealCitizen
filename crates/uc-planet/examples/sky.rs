@@ -29,6 +29,8 @@ const USAGE: &str = "usage: sky node <face> <i> <j> | storms | storm <id> | belt
   film, belts: --hours 21 (three days of the body); belts: --step 60 (keyframes)";
 /// Hours of the body's day, for the clock in the corner.
 const DAY_H: f64 = 7.0;
+const BT709: &str = "scale=out_color_matrix=bt709:out_range=tv,\
+                     setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709";
 const WIDTH: usize = 1920;
 const HEIGHT: usize = 1080;
 type Vec3 = [f64; 3];
@@ -667,7 +669,9 @@ fn film(file: &Path, frames: u32, mut frame: impl FnMut(u32) -> Vec<u8>) -> Resu
             "-c:v", "libx264", "-preset", "slow", "-crf", "20", "-maxrate", "7000k", "-bufsize",
             "14000k",
         ])
-        .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        // (converted and tagged alike: ffmpeg takes the matrix of BT.601 for RGB when nobody says otherwise)
+        .args(["-vf", BT709, "-pix_fmt", "yuv420p"])
+        .args(["-movflags", "+faststart"])
         .arg(file)
         .stdin(Stdio::piped())
         .spawn()?;

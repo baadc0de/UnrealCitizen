@@ -1,6 +1,10 @@
 //! Climate from latitude alone, until the body maps carry it: three cells of wind, a wet equator, dry belts, wet middle
 //! latitudes, dry poles. Every reader takes the climate of a place, so a map can stand in for the table.
-use crate::{climate, sky::fixed::sqrt};
+use super::sample::aloft;
+use crate::{
+    climate,
+    sky::fixed::{mul, sqrt},
+};
 
 /// The fixed part of a node's weather.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,6 +50,8 @@ pub(super) struct Belt {
     pub east: [i64; 2],
     /// Wind to the north over the cosine of the latitude at 10 m, cm/s.
     pub north: i64,
+    /// The same to the east and to the north at the height of the low clouds, 1,500 m.
+    pub cloud: [i64; 2],
 }
 
 impl Belt {
@@ -53,12 +59,15 @@ impl Belt {
     pub(super) fn at(z: i64) -> Self {
         let [rain] = climate::between(&RAIN, z);
         let [low, high, north] = climate::speeds(z);
+        let share = aloft(1_500 << 16);
         Self {
             rain,
             moist: sqrt((rain << 32) / 2048),
             temperature: climate::temperature(z >> 14, 0).into(),
             east: [low, high],
             north,
+            // (at 8 km none blows to the north)
+            cloud: [low + mul(high - low, share), north - mul(north, share)],
         }
     }
 

@@ -322,7 +322,8 @@ impl BodySky {
         } else {
             thick
         };
-        let mut rain = mul(mul(thick, (3 * ONE + 2 * cold) / 5), 256 * 11 / 2);
+        let mut rain =
+            mul(thick, mul((ONE + 4 * belt.moist) / 8, ONE + cold * 5 / 8)) * (256 * 19 / 4) / ONE;
         rain += mul(mul(band, smooth(low, 0, ONE * 3 / 4)), 256 * 10);
         let mut tall = mul(smooth(low, 0, ONE * 5 / 4), ONE * 2 / 5).max(mul(band, ONE * 11 / 16));
         let torn = (fields.clumps * 5).clamp(-ONE * 7 / 16, ONE);
@@ -384,7 +385,7 @@ impl BodySky {
 /// Strength of the slow eddies in the wind at 10 m and at 8 km, cm/s.
 const EDDIES: [i64; 2] = [700, 1_100];
 /// What is added to the noise of the low and the high deck: always, for a wet climate, for a cold one; 2^16.
-const DRY: [i64; 2] = [-37_000, -40_000];
+const DRY: [i64; 2] = [-39_500, -40_000];
 const WET: [i64; 2] = [41_000, 46_000];
 const COLD: [i64; 2] = [4_000, 8_000];
 /// Half the width of the step from clear to covered, 2^16.

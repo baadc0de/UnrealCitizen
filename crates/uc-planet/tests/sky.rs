@@ -61,8 +61,8 @@ fn pinned() {
     // Another line is another version of the weather: every stored picture and forecast is void.
     assert_eq!(
         witness(),
-        "sky v1 nodes=9fd9dc230adf61add575c0918ce4dc72 storms=c5ee9c7e5aa35abe38eabb6fc8d1ad90 \
-         strikes=422202d299017555ed6e6df1923f2b11 samples=9725e017ee5ad05a920c86a296eb3b15"
+        "sky v1 nodes=7d8eaf5fe4f3f0e0970009e0e4c9ddee storms=a4c13124634b4ceb72016e36f323ae9d \
+         strikes=7c328594595db78296f4314f530fec83 samples=2a3acaa18f33d086b0f28749c18defcd"
     );
 }
 
@@ -560,6 +560,41 @@ fn clouds_are_bands() {
         assert!(share > 0.3, "{share}");
         assert!(ways.iter().all(|&way| way < 0.3), "{ways:?}");
     }
+}
+
+/// The clouds travel with the wind at their height: after two hours the cover is found again where that wind has taken it,
+/// 90 km on at 50 degrees, and far less of it at the place where it was.
+#[test]
+fn clouds_travel_with_the_wind() {
+    const MINUTES: u32 = 120;
+    let weather = weather();
+    let (mut carried, mut standing) = (0.0, 0.0);
+    for latitude in [-54, -50, -46, 46, 50, 54] {
+        let (z, level) = f64::from(latitude).to_radians().sin_cos();
+        // 0.46 of the way from the wind at 10 m to that at 8 km: the profile at 1,500 m.
+        let [low, high] = climate::winds([
+            (level * f64::from(1 << 30)) as i64,
+            0,
+            (z * f64::from(1 << 30)) as i64,
+        ])
+        .map(|w| -w[1] as f64 / 100.0);
+        let way = (low + 0.46 * (high - low)) * f64::from(MINUTES) * 60.0;
+        // (to the east is against the longitude)
+        let turn = -way / (f64::from(BIG.radius_m) * level);
+        let cover = |longitude: f64, keyframe: u32| {
+            let (y, x) = longitude.sin_cos();
+            let spot = weather.spot(BIG.id, above([x * level, y * level, z], 0.0));
+            f64::from(weather.node(spot.node, 0, keyframe).cover_low)
+        };
+        for n in 0..300 {
+            let longitude = f64::from(n) * std::f64::consts::TAU / 300.0;
+            let before = cover(longitude, TODAY);
+            carried += (cover(longitude + turn, TODAY + MINUTES) - before).abs();
+            standing += (cover(longitude, TODAY + MINUTES) - before).abs();
+        }
+    }
+    println!("cover differs by {carried:.0} along the wind and by {standing:.0} in place");
+    assert!(carried < 0.5 * standing, "{carried} {standing}");
 }
 
 /// Steps of the wind with its gusts, in mm/s: over one tick at a place, and over one metre along each axis.
