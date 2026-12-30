@@ -2,6 +2,7 @@
 #include "SCVehicle.h"
 #include "Algo/AnyOf.h"
 #include "SCMeshes.h"
+#include "SCPlantWind.h"
 #include "SCClipCatalog.h"
 #include "SCAudioSystem.h"
 #include "UObject/ObjectSaveContext.h"
@@ -826,6 +827,12 @@ void ASCVehicle::Tick(float DeltaSeconds)
 void ASCVehicle::BeginPlay()
 {
     Super::BeginPlay();
+    if (ActorHasTag(SCPlantWind::Tag))
+    {
+        FLinearColor Wind = SCPlantWind::Read(*GetWorld());
+        Wind.A = SCPlantWind::Breeze;
+        SCPlantWind::Set(*GetWorld(), Wind);
+    }
     FSCLights::ResumeStyles(this);
     if (!CookedAudio.IsEmpty() && !bDeferCookedAudio) FSCAudioScene::LoadCooked(this); // WP-A1: a cooked level's audio
     if (!Lifts.IsEmpty()) UpdateTickEnabled(); // a prepared vehicle's lifts (RestoreLifts) tick with it
