@@ -258,6 +258,10 @@ FSCRigBakeStats FSCEnvironment::BakeRigsStatic(ASCVehicle* Environment)
         ++Stats.Rigs;
     }
     Environment->Rigs.Empty();
+    Environment->EngineGlowSlots.RemoveAll([](const FSCEngineGlowSlot& Entry) {
+        const UMeshComponent* C = Entry.Component.Get();
+        return !C || C->IsBeingDestroyed();
+    });
     UE_LOG(LogSCEnvironment, Display, TEXT("ENVIRONMENT_BAKE rigs=%d parts=%d skinned_dropped=%d"), Stats.Rigs, Stats.Parts, Stats.SkinnedDropped);
     return Stats;
 }

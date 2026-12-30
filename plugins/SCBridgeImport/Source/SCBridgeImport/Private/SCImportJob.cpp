@@ -623,7 +623,7 @@ public:
     TArray<TObjectPtr<UStaticMesh>> Meshes;
     TArray<TObjectPtr<USkeletalMesh>> SkeletalMeshes;
     TArray<TObjectPtr<UTexture2D>> Textures;
-    TArray<TObjectPtr<UMaterialInstanceDynamic>> Materials, EngineGlowMaterials;
+    TArray<TObjectPtr<UMaterialInstanceDynamic>> Materials;
     TMap<TObjectPtr<UObject>, FString> SourcePaths;           // keys are in the arrays above
     TMap<TObjectKey<UObject>, TArray<FVector3f>> MeshSamples;
     TMap<const USkeletalMesh*, TSharedPtr<const FSCDerivedMesh>> RigSources; // editor hosts (bRetainRigSources)
@@ -636,7 +636,6 @@ public:
         SkeletalMeshes = V->SkeletalMeshes;
         Textures = V->Textures;
         Materials = V->Materials;
-        EngineGlowMaterials = V->EngineGlowMaterials;
         SourcePaths = V->SourcePaths;
         MeshSamples = V->MeshSamples;
         RigSources = V->RigSources;
@@ -655,7 +654,6 @@ public:
         V->SkeletalMeshes = SkeletalMeshes;
         V->Textures = Textures;
         V->Materials = Materials;
-        V->EngineGlowMaterials = EngineGlowMaterials;
         V->SourcePaths = SourcePaths;
         V->MeshSamples = MeshSamples;
         V->RigSources = RigSources;
@@ -690,7 +688,6 @@ public:
         Collector.AddReferencedObjects(SkeletalMeshes);
         Collector.AddReferencedObjects(Textures);
         Collector.AddReferencedObjects(Materials);
-        Collector.AddReferencedObjects(EngineGlowMaterials);
         Collector.AddReferencedObject(Catalog);
     }
     virtual FString GetReferencerName() const override { return TEXT("FSCImportedAssets"); }
@@ -2050,6 +2047,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         FEntity E;
         if (auto* Data = Derived.Find(I.MeshAsset)) E.Mesh = Data->Get();
         FSCThrusterBinding Thruster;
+        const int32 GlowBegin = V->EngineGlowSlots.Num();
         FPaintsBySlot* Paints = Options.bEnvironment || (Manifest.Paints.IsEmpty() && I.PaletteId.IsEmpty()) || !E.Mesh ? nullptr
             : &PaintVariants.FindOrAdd(MakeTuple(I.MeshAsset, I.MaterialSidecar, I.PaletteId, PaintKey(I)));
         bool bScreenBound = false;
@@ -2253,8 +2251,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                     {
                         UMaterialInterface* Screen = ScreenMaterial(Sub, Slot, INDEX_NONE, SkeletalSlotTriangles(*RigMesh, Slot), true, E.Rig);
                         E.Rig->SetMaterial(Slot, Screen ? Screen : Mat);
-                        if (!I.ThrusterEffects.IsEmpty() && !Screen && V->EngineGlowMaterials.Contains(Mat))
-                            Thruster.Materials.AddUnique(Cast<UMaterialInstanceDynamic>(Mat));
+                        if (!Screen && Materials.IsEngineGlow(Mat)) V->RecordEngineGlowSlot(E.Rig, Slot);
                         if (!Screen) RecordPaint(I, E.Rig, Slot, *E.Mesh, Paints); // a panel's image does not follow the paint
                     }
             const double RigStart = FPlatformTime::Seconds();
@@ -2371,10 +2368,10 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                     if (Material) C->SetMaterial(Slot, Material);
                     // A panel's image does not follow the paint.
                     if (Material && Material != Materials.Invisible() && !Screen) RecordPaint(I, C, Slot, *E.Mesh, Paints);
-                    if (Material && V->EngineGlowMaterials.Contains(Material))
+                    if (Material && !Screen && Materials.IsEngineGlow(Material))
                     {
                         GlowSlots.Add(Slot);
-                        if (!I.ThrusterEffects.IsEmpty()) Thruster.Materials.AddUnique(Cast<UMaterialInstanceDynamic>(Material));
+                        V->RecordEngineGlowSlot(C, Slot);
                     }
                 }
                 const double RegisterStart = FPlatformTime::Seconds();
@@ -2438,11 +2435,9 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             Thruster.Glow = I.ThrusterGlow;
             Thruster.bHasGlow = I.bHasThrusterGlow;
             Thruster.bManeuvering = I.ItemType.Equals(TEXT("ManneuverThruster"), ESearchCase::IgnoreCase);
-            if (Paints) // the nozzle's glow under each paint too
-                for (const auto& [Slot, Variants] : *Paints)
-                    for (const TWeakObjectPtr<UMaterialInterface>& Material : Variants.Materials)
-                        if (auto* MID = Cast<UMaterialInstanceDynamic>(Material.Get()); MID && V->EngineGlowMaterials.Contains(MID)) Thruster.Materials.AddUnique(MID);
-            V->Thrusters.Add(MoveTemp(Thruster));
+            const int32 ThrusterIndex = V->Thrusters.Add(MoveTemp(Thruster));
+            for (int32 Index = GlowBegin; Index < V->EngineGlowSlots.Num(); ++Index)
+                V->EngineGlowSlots[Index].Thruster = ThrusterIndex;
         }
         const double LightStart = FPlatformTime::Seconds();
         FSCLightImporter::Build(

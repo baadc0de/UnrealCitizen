@@ -415,7 +415,6 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
         Environment->ClipCatalog->ClearFlags(RF_Transient);
     }
     Environment->Materials.Empty();
-    Environment->EngineGlowMaterials.Empty();
     Environment->ClearFlags(RF_Transient);
     for (UActorComponent* C : Environment->GetComponents()) Cook.MakePersistent(C);
 

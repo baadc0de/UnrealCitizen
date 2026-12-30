@@ -45,6 +45,8 @@ public:
     UTexture2D* Texture(const FString& Path, ESCTextureRole Role = ESCTextureRole::Color) const { return Textures.FindRef(FSCTextureKey{Path, Role}); }
     /** Whether a submaterial is drawn by a screen master (M_SC_Screen / _Translucent). */
     bool IsScreen(const FString& Sidecar, const FString& PaletteId, int32 Ordinal) const;
+    /** Whether Material is an engine-glow instance created for controls.engine_glow. */
+    bool IsEngineGlow(const UMaterialInterface* Material) const { return Material && GlowInstances.Contains(Material); }
     /** Draws nothing (zero-emission additive); for split sections that have no authored instance. */
     UMaterialInterface* Invisible();
     /** A slot with collision and no drawn material, such as a CryPhysics proxy. */
@@ -87,6 +89,7 @@ private:
     TMap<FName, TWeakObjectPtr<UMaterialInstanceDynamic>> SurfaceMaterials;
     TMap<FSCTextureKey, UTexture2D*> Textures;
     TMap<TTuple<FString, int32, FString>, UMaterialInterface*> ScreenInstances; // (sidecar, submaterial, image)
+    TSet<const UMaterialInterface*> GlowInstances; // engine-glow MIDs created by Instantiate (for Place to record slots)
     TArray<FSet> Sets;
     TMap<FString, TMap<FString, int32>> SetBySidecarAndPalette;
     TMap<FString, int32> ProjectorSets;
