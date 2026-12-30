@@ -1,6 +1,7 @@
 # WP-W6 I — Mesh Terrain trial
 
-Keep the native tiles. On the pinned UE 6 fork the trial stopped at **c, weight fidelity**.
+Keep the native tiles. The part that makes the terrain exists in the editor only, and planet tiles must be made while the
+game runs. Apart from that, on the pinned UE 6 fork the trial stopped at **c, weight fidelity**.
 The branch authors 16 bases of 128 m, one Boolean rock overhang, and the same 512 m square beside it as 64 native 64 m tiles.
 Both use the prepared ground material inputs. Mesh Partition feeds four texture channels into a copy of the ground graph.
 
@@ -15,7 +16,8 @@ Both use the prepared ground material inputs. Mesh Partition feeds four texture 
   Both launches bound 64 by 64 arrays with four slices. The finer setting left the observed mip dimensions unchanged.
   The trial ended before d–g.
 
-The six HDR-off PIE pictures show the original build at ground level, 60 m and 300 m. The uncooked `-game`
+The six PIE pictures show the original build at ground level, 60 m and 300 m. The soil's colour texture was missing in the
+trial's copy: the white ground and its lines on both sides come from that. The uncooked `-game`
 picture launch hit a World Partition component-class assertion. The `valley_min` editor fixture passed with one base and four native tiles.
 
 **Run time [code].** `FMeshBuilder` and the modifier compiler live in MeshPartitionEditor.
