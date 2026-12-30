@@ -235,8 +235,8 @@ vehicle pack (list order). The bundle is `sim-pack-merge` of exactly those files
 
 **Files.** A format-35 scenario's packs live under `Content/SCPacks/<id>/` (`env-<i>.ucpack`, `vehicle-<i>.ucpack`,
 `world.ucpack`, `bundle.ucpack`; `pack` fields are paths relative to `Content/`). Not under `SCPrepared`, which
-`game/Config/DefaultGame.ini` stages as UFS: `SCPacks` is not staged, and loose files under `Content/` are not cooked,
-so a packaged build carries no pack until F9 adds their staging. **Every** format-35 scenario keeps its packs there,
+`game/Config/DefaultGame.ini` stages as UFS. The showcase script stages the selected scenario's bundle as a loose file
+at its recorded path. **Every** format-35 scenario keeps its packs there,
 single-environment ones included: two scenarios that share a level (definitions differing only in a source's case,
 say) then never overwrite each other's pack, whose section id keeps each definition's spelling. Every reader resolves
 a pack from the record, never by deriving a file name; the old packs beside levels are no longer written. Each
@@ -303,8 +303,7 @@ installed archive's build.
 
 - **`Problem(Shallow)`**, at runtime (packaged or editor): the record's format, the required sets and cardinalities,
   the singular fields consistent with the lists, every index in range, every level present (as today). It reads no
-  pack and no `game/Config` file: packs are not staged in a packaged game until F9 loads them, and the definition copy
-  carries every binding.
+  pack and no `game/Config` file. The definition copy carries every binding. Session startup opens and verifies the bundle.
 - **`Problem(Deep)`**, in `-run=SCPrepare -Check` (which `package_showcase.ps1` already runs before cooking), at the
   end of prep, and in the editor's scenario tests. In C++:
   - every level digest recomputed equals `level_digests`;
@@ -363,20 +362,18 @@ installed archive's build.
     changed bundle, writer, frame or `texels` makes the level stale even when the glb's bytes would not change, and a
     changed glb makes it stale even when the inputs did not (§7).
 - **Packaging.** `package_showcase.ps1` cooks every level the record names (`level_digests`' keys: all environments,
-  all vehicles, player, cargo, obstacles, terrain), compares stamps with `StampFormat`, and stages no `.ucpack`.
+  all vehicles, player, cargo, obstacles, terrain), compares stamps with `StampFormat`, and requires the selected scenario's bundle to be the only `.ucpack` in the archive.
   A `-ListOnly` switch prints the levels and stamp results and stops, for tests (no packaging). An optional
   `-SimPackCli <exe>` is forwarded to its `SCPrepare -Check` run, so a record prepared with an explicit writer is
   checked with that writer. The cooked game runs
   `Problem(Shallow)` on the staged record, as today.
 - **Record-only startup.** The subsystem's cooked path (no source definition: the record's copy, `Problem(Shallow)`)
   is selected today by `RequiresCookedData()`; F10 adds a test override (`-ScenarioRecordOnly`, editor builds only)
-  that takes the same path in the editor. The editor test runs with the source definitions renamed away, the packs
-  moved away, and archive access disabled: F10 adds a switch, `-SCNoArchive`, with which the viewer subsystem's
+  that takes the same path in the editor. The editor test runs with the source definition renamed away, only its bundle staged, and archive access disabled: F10 adds a switch, `-SCNoArchive`, with which the viewer subsystem's
   initialisation skips `OpenArchive` (`SCViewerSubsystem.cpp:128`, as the `-SCPackage` harness already does); `phase1_route` and `c2_hangar` must both reach
   `Running`, and the streamed environment package must be the record's `environment_level`.
 - **Not verified in F10:** a cooked, archive-free run, because packaging happens only on the owner's request
-  (AGENTS.md). Its acceptance is kept for the next requested packaging: inspect the staged contents (the record staged,
-  no `.ucpack`), and launch an existing format-35 scenario without the archive, the source definitions or packs.
+  (AGENTS.md). Its acceptance is kept for the next requested packaging: inspect the staged contents (the record and its bundle staged), and launch a prepared scenario without the archive or source definition.
 
 ## 5. Readers
 
