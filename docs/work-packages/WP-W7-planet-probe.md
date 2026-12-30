@@ -141,10 +141,12 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
 - **36 sheets** of 1,024 x 1,024 posts of 32 m, of eight landscapes, each from a landscape and a seed by a program of
   ours: uplift, rivers, slopes at rest, layered rock of two strengths, sediment, ice, volcanoes, on a square of 41 km from 256 m down to
   16 m cells. No elevation data and no game data enter it.
-- **A sheet is stored** as heights at the maps' spacing (43 x 43 nodes) and the ground minus section 4's curve through
-  them, `i16` in 0.1 m, with three coarser copies: 100 MB, 30 MB packed.
-- **The same bits everywhere:** its sums use `libm` for every power, root and sine, one thread a sheet, no clock.
-- **Not in Git.** `cargo run --release -p uc-planet --example pieces -- <folder>` makes it (about ten minutes on 9 threads) and prints its
+- **A sheet is stored** as heights at the maps' spacing (43 x 43 nodes) and the ground minus a curve through
+  them, `i16` in 0.1 m, with three coarser copies: 100 MB, 30 MB packed. `src/cut.rs` states the format and the digest. Its curve is part of
+  the format: the prototype's library was cut against it before section 4's curve became smoother.
+- **The same bits everywhere:** its sums use `libm` for every power, root and sine, one thread a sheet, no clock. Seen on Windows and Linux: all 36
+  sheets. `libm` moved single valleys against the prototype, not a sheet's numbers or its look.
+- **Not in Git.** `cargo run --release -p uc-planet --example pieces -- <folder>` makes it (three to four minutes on 9 threads) and prints its
   digest; `pieces.rs` holds that digest, and `Planet::new` refuses another library. How a packaged game gets it is step 2's.
 
 ## 5. Digests and versions
@@ -187,7 +189,8 @@ Fast, each under a second in a process of its own, on the corpus body with `Piec
 | `ground::steps_across_edges` | the largest step over one cell across an edge against the largest inside: a cliff, a crease |
 | `ground::beds_never_rise` | a river that has to climb |
 | `ground::coarse_levels_keep_the_table`; `ground::seeds_use_all_64_bits` | a table that understates; a folded seed |
-| `pieces::damaged_library_is_refused`; `pieces::one_small_sheet` | a file cut short or changed; another bit in the maker |
+| `pieces::damaged_library_is_refused`; `erode::small_squares_are_pinned` | a file cut short or changed; another bit in the maker |
+| `cut::*` | a sheet that does not give its ground back; an order of threads in the library; a digest that is not the files' |
 | `pin::vectors` | another hash, noise or spline |
 | PR 4: `ground::bounds_hold`, `ground::chunk_alone`, `pin::probe` | a bound that is too tight; state that depends on order; a change that nobody stated |
 
