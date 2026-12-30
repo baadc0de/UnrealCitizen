@@ -97,23 +97,23 @@ bool USCCargoSubsystem::PlanRoute(const FSCCargoJob& Job, FSCCargoMove& M, const
     const int32 Hits = Route.Hits;
     const double Clearance = Route.Clearance;
     // found=0: length, clearance and hits say nothing (the samples are the straight line; see CARGO_PATH_FRONT).
-    UE_LOG(LogSCCargo, Display,
-           TEXT("CARGO_PATH job=%d move=%d box=%d leg=%s found=%d end=%s direct=%d waypoints=%d expansions=%d length_m=%.1f minClearanceCm=%.0f hits=%d search_ms=%.1f "
-                "frames=%d max_frame_ms=%.2f"),
+    UE_LOGF(LogSCCargo, Display,
+           "CARGO_PATH job=%d move=%d box=%d leg=%ls found=%d end=%ls direct=%d waypoints=%d expansions=%d length_m=%.1f minClearanceCm=%.0f hits=%d search_ms=%.1f "
+                "frames=%d max_frame_ms=%.2f",
            Job.Id, M.MoveId, M.Plan.BoxId, What, Route.bFound, FSCCargoRoute::EndName(Route.End), Route.bDirect, Route.Waypoints.Num(), Route.Expansions,
            Route.bFound ? Route.Length() / 100 : 0.0, Clearance, Hits, SearchMs, Steps, MaxStepMs);
     if (!Route.bFound)
     {
         // Why: whether an end is inside something, and what each front reached: how much it searched, the bounds of what it
         // could reach, the reached point nearest the other end and what stops the load going straight on from there.
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_PATH_BLOCKED job=%d move=%d leg=%s end=%s start=%s goal=%s start_blocked=%d goal_blocked=%d straight_line_hits=%s"), Job.Id,
+        UE_LOGF(LogSCCargo, Display, "CARGO_PATH_BLOCKED job=%d move=%d leg=%ls end=%ls start=%ls goal=%ls start_blocked=%d goal_blocked=%d straight_line_hits=%ls", Job.Id,
                M.MoveId, What, FSCCargoRoute::EndName(Route.End), *Start.ToCompactString(), *Goal.ToCompactString(), Query.Blocked(Start), Query.Blocked(Goal),
                Query.Describe ? *Query.Describe(Start, Goal) : TEXT("?"));
         auto Front = [&](const TCHAR* Side, const FSCCargoRouteFront& F, const FVector& Other) {
             if (!F.Expansions) return;
-            UE_LOG(LogSCCargo, Display,
-                   TEXT("CARGO_PATH_FRONT job=%d move=%d leg=%s side=%s expansions=%d reached_min=%s reached_max=%s nearest=%s nearest_to_other_m=%.1f blocked_cells=%d "
-                        "blocked_steps=%d onward_hits=%s"),
+            UE_LOGF(LogSCCargo, Display,
+                   "CARGO_PATH_FRONT job=%d move=%d leg=%ls side=%ls expansions=%d reached_min=%ls reached_max=%ls nearest=%ls nearest_to_other_m=%.1f blocked_cells=%d "
+                        "blocked_steps=%d onward_hits=%ls",
                    Job.Id, M.MoveId, What, Side, F.Expansions, *F.Reached.Min.ToCompactString(), *F.Reached.Max.ToCompactString(), *F.Nearest.ToCompactString(),
                    FVector::Dist(F.Nearest, Other) / 100, F.BlockedCells, F.BlockedSteps, Query.Describe ? *Query.Describe(F.Nearest, Other) : TEXT("?"));
         };
@@ -207,7 +207,7 @@ bool USCCargoSubsystem::PrepareMove(FSCCargoJob& Job, FSCCargoMove& M, FString& 
         return true;
     }
     if (M.bRoutePending || !M.bKeptHit) return false;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_PLAN_WAIT job=%d move=%d box=%d planned again shortly (space kept for other teams' drones, or its own drone has no way from where it hovers): \"%s\""), Job.Id, M.MoveId, M.Plan.BoxId, *Why);
+    UE_LOGF(LogSCCargo, Display, "CARGO_PLAN_WAIT job=%d move=%d box=%d planned again shortly (space kept for other teams' drones, or its own drone has no way from where it hovers): \"%ls\"", Job.Id, M.MoveId, M.Plan.BoxId, *Why);
     M.bKeptHit = false;
     M.PlanRetryAt = Now + PlanRetrySeconds;
     M.Searches.Empty();
@@ -340,9 +340,9 @@ bool USCCargoSubsystem::PlanMove(FSCCargoJob& Job, FSCCargoMove& M, FString& Why
         M.SecondPath.Reset();
         // What was planned, once per finished search of the load's route: from where, to where, how it hangs.
         auto ReportLoad = [&](bool bFound, const FVector& GoalAt, const TCHAR* Turn, const FVector& TurnAt) {
-            UE_LOG(LogSCCargo, Display,
-                   TEXT("CARGO_LOAD job=%d move=%d box=%d found=%d end=%s lifted=%s lift_m=%.2f goal=%s turn=%s turn_at=%s pick_yaw=%.0f flight_yaw=%.0f hang_m=%.2f drones=%d "
-                        "spread_m=%.2f size_m=%s margin_cm=%.0f tier=%d grip=%s"),
+            UE_LOGF(LogSCCargo, Display,
+                   "CARGO_LOAD job=%d move=%d box=%d found=%d end=%ls lifted=%ls lift_m=%.2f goal=%ls turn=%ls turn_at=%ls pick_yaw=%.0f flight_yaw=%.0f hang_m=%.2f drones=%d "
+                        "spread_m=%.2f size_m=%ls margin_cm=%.0f tier=%d grip=%ls",
                    Job.Id, M.MoveId, M.Plan.BoxId, bFound, FSCCargoRoute::EndName(M.RouteEnd), *Lifted.ToCompactString(), LiftAt / 100, *GoalAt.ToCompactString(), Turn,
                    *TurnAt.ToCompactString(), M.PickRotation.Rotator().Yaw, M.FromRotation.Rotator().Yaw, M.HangCm / 100, N,
                    M.Offsets.Num() > 1 ? M.Offsets.Last().Size() / 100 : 0.0, *(Size / 100).ToCompactString(), DroneClearanceCm / 2 + SwayEnvelopeCm(), M.Tier,
@@ -364,7 +364,7 @@ bool USCCargoSubsystem::PlanMove(FSCCargoJob& Job, FSCCargoMove& M, FString& Why
             if (Note != M.GripNote)
             {
                 M.GripNote = Note; // said once (planning goes over this every tick while a search runs)
-                UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIP job=%d move=%d box=%d %s"), Job.Id, M.MoveId, M.Plan.BoxId, *Note);
+                UE_LOGF(LogSCCargo, Display, "CARGO_GRIP job=%d move=%d box=%d %ls", Job.Id, M.MoveId, M.Plan.BoxId, *Note);
             }
             if (bSwap)
             {
@@ -438,7 +438,7 @@ bool USCCargoSubsystem::PlanMove(FSCCargoJob& Job, FSCCargoMove& M, FString& Why
                 if (const FString Note = FString::Printf(TEXT("turn_by_lift=%s not held from its ends there: %s"), *TurnAt.ToCompactString(), *ApproachWhy); !bReady && Note != M.GripNote)
                 {
                     M.GripNote = Note; // said once (planning goes over this every tick while a search runs)
-                    UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIP job=%d move=%d box=%d %s"), Job.Id, M.MoveId, M.Plan.BoxId, *Note);
+                    UE_LOGF(LogSCCargo, Display, "CARGO_GRIP job=%d move=%d box=%d %ls", Job.Id, M.MoveId, M.Plan.BoxId, *Note);
                 }
             }
             else
@@ -554,7 +554,7 @@ bool USCCargoSubsystem::PlanMove(FSCCargoJob& Job, FSCCargoMove& M, FString& Why
             if (!bFound) { OutWhy = FString::Printf(TEXT("no free holding point beside %s"), *From->GridLabel.ToString()); return false; }
             M.Goal = M.Approach = M.HoldPoint;
             M.ToRotation = M.FromRotation;
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_HOLD job=%d move=%d box=%d point=%s"), Job.Id, M.MoveId, M.Plan.BoxId, *M.HoldPoint.ToCompactString());
+            UE_LOGF(LogSCCargo, Display, "CARGO_HOLD job=%d move=%d box=%d point=%ls", Job.Id, M.MoveId, M.Plan.BoxId, *M.HoldPoint.ToCompactString());
         }
         else if (bEndsTier)
         {
@@ -614,7 +614,7 @@ bool USCCargoSubsystem::PlanMove(FSCCargoJob& Job, FSCCargoMove& M, FString& Why
             // The turn point cannot be reached from outside: the next one further out, planned from the next tick on.
             M.EntranceOut = EntranceIndex + 1;
             M.bRoutePending = true;
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_ENTRANCE job=%d move=%d box=%d grid=%d enclosed_at=%s next=%d"), Job.Id, M.MoveId, M.Plan.BoxId, To->GridId,
+            UE_LOGF(LogSCCargo, Display, "CARGO_ENTRANCE job=%d move=%d box=%d grid=%d enclosed_at=%ls next=%d", Job.Id, M.MoveId, M.Plan.BoxId, To->GridId,
                    *Entrance.ToCompactString(), M.EntranceOut);
             return false;
         }
@@ -637,12 +637,12 @@ bool USCCargoSubsystem::PlanMove(FSCCargoJob& Job, FSCCargoMove& M, FString& Why
         if (M.bRoutePending) return false;
         const bool bNoWay = M.RouteEnd == ESCCargoRouteEnd::StartEnclosed || M.RouteEnd == ESCCargoRouteEnd::GoalEnclosed || M.RouteEnd == ESCCargoRouteEnd::Budget ||
                             M.RouteEnd == ESCCargoRouteEnd::Smoothing;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIP_TIER job=%d move=%d box=%d tier=%d refine=%d failed=\"%s\""), Job.Id, M.MoveId, M.Plan.BoxId, M.Tier, M.bRefine, *Why);
+        UE_LOGF(LogSCCargo, Display, "CARGO_GRIP_TIER job=%d move=%d box=%d tier=%d refine=%d failed=\"%ls\"", Job.Id, M.MoveId, M.Plan.BoxId, M.Tier, M.bRefine, *Why);
         const TArray<int32> Tried = TierOrder(M, A, N);
         if (M.Tier != 1 && bNoWay && !M.bRefine) // the roomy way over goes straight on to the next
         {
             M.bRefine = true;
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_PATH job=%d move=%d box=%d refine half_steps=1"), Job.Id, M.MoveId, M.Plan.BoxId);
+            UE_LOGF(LogSCCargo, Display, "CARGO_PATH job=%d move=%d box=%d refine half_steps=1", Job.Id, M.MoveId, M.Plan.BoxId);
         }
         else if (M.TierStep + 1 < Tried.Num())
         {
@@ -721,22 +721,22 @@ bool USCCargoSubsystem::PlanMove(FSCCargoJob& Job, FSCCargoMove& M, FString& Why
         Path.Append(Route);
         M.DroneFlights.AddDefaulted_GetRef().Start(Path, Def.MaxSpeedMS * 100.0, Def.MaxAccelMS2 * 100.0, Def.MaxJerkMS3 * 100.0);
     }
-    if (N > 1) UE_LOG(LogSCCargo, Display, TEXT("CARGO_APART job=%d move=%d box=%d teammates=%d beside_the_first=%d"), Job.Id, M.MoveId, M.Plan.BoxId, N - 1, Apart);
+    if (N > 1) UE_LOGF(LogSCCargo, Display, "CARGO_APART job=%d move=%d box=%d teammates=%d beside_the_first=%d", Job.Id, M.MoveId, M.Plan.BoxId, N - 1, Apart);
     if (M.EndsPiece >= 0)
     {
-        UE_LOG(LogSCCargo, Display,
-               TEXT("CARGO_GRIP job=%d move=%d box=%d ends team=%d end=%d piece=%d to_slot=%d over_leg=%d angle_deg=%.1f beam_cm=%.0f out_cm=%.0f rise_cm=%.0f attach_z_cm=%.0f "
-                    "share_kN=%.1f max_accel_m_s2=%.2f route_accel_m_s2=%.2f envelope_cm=%.1f shape_cm=%s..%s"),
+        UE_LOGF(LogSCCargo, Display,
+               "CARGO_GRIP job=%d move=%d box=%d ends team=%d end=%d piece=%d to_slot=%d over_leg=%d angle_deg=%.1f beam_cm=%.0f out_cm=%.0f rise_cm=%.0f attach_z_cm=%.0f "
+                    "share_kN=%.1f max_accel_m_s2=%.2f route_accel_m_s2=%.2f envelope_cm=%.1f shape_cm=%ls..%ls",
                Job.Id, M.MoveId, M.Plan.BoxId, N, M.EndOf.Num() == 1 ? M.EndOf[0] : -1, M.EndsPiece, M.bEndsToSlot, M.OverLeg.Num(), FMath::RadiansToDegrees(M.Ends.AngleRad),
                M.Ends.BeamCm, M.Ends.OutCm, M.Ends.RiseCm, M.Ends.AttachZCm, M.Ends.ShareN / 1000, M.Ends.MaxAccelMS2, M.LoadAccel / 100, LoadEnvelopeCm(M),
                *M.Ends.Shape().Min.ToCompactString(), *M.Ends.Shape().Max.ToCompactString());
     }
     else
     {
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_GRIP job=%d move=%d box=%d over team=%d tier=%d roomy=%d places=%d envelope_cm=%.1f%s%s"), Job.Id, M.MoveId, M.Plan.BoxId, N, M.Tier,
+        UE_LOGF(LogSCCargo, Display, "CARGO_GRIP job=%d move=%d box=%d over team=%d tier=%d roomy=%d places=%d envelope_cm=%.1f%ls%ls", Job.Id, M.MoveId, M.Plan.BoxId, N, M.Tier,
                M.bRoomy, M.Places.bValid, LoadEnvelopeCm(M), M.Places.bValid ? TEXT("") : TEXT(" why="), M.Places.bValid ? TEXT("") : *M.Places.Why);
     }
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_MOVE job=%d move=%d box=%d team=%d load_kg=%.0f loaded_accel_m_s2=%.2f empty_accel_m_s2=%.2f lift_m=%.2f hang_m=%.2f"),
+    UE_LOGF(LogSCCargo, Display, "CARGO_MOVE job=%d move=%d box=%d team=%d load_kg=%.0f loaded_accel_m_s2=%.2f empty_accel_m_s2=%.2f lift_m=%.2f hang_m=%.2f",
            Job.Id, M.MoveId, M.Plan.BoxId, N, Box->Occupancy.Mass, LoadAccel, Def.MaxAccelMS2, Lift / 100, M.HangCm / 100);
     return true;
 }

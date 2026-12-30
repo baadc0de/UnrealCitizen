@@ -177,7 +177,7 @@ void FSCLift::Init(const FSCLiftRecord& Record, TFunctionRef<FVector(const FVect
     CurrentStop = RestStop;
     S = Stops.IsValidIndex(RestStop) ? Stops[RestStop].S : 0;
     State = ESCLiftState::Idle;
-    UE_LOG(LogSCLift, Display, TEXT("LIFT_PROFILE lift=%d reading=distance_ramp max_speed=%.3f easing_m=%.3f"), Id, MaxSpeed, EasingDistance);
+    UE_LOGF(LogSCLift, Display, "LIFT_PROFILE lift=%d reading=distance_ramp max_speed=%.3f easing_m=%.3f", Id, MaxSpeed, EasingDistance);
 }
 int32 FSCLift::StopOfNode(const FString& NodeId) const
 {
@@ -216,19 +216,19 @@ void FSCLift::MoveTo(double Metres)
 void FSCLift::SetState(ESCLiftState To)
 {
     if (State == To) return;
-    UE_LOG(LogSCLift, Display, TEXT("LIFT_STATE lift=%d from=%s to=%s stop=%d target=%d t=%.3f"), Id, LexToString(State), LexToString(To),
+    UE_LOGF(LogSCLift, Display, "LIFT_STATE lift=%d from=%ls to=%ls stop=%d target=%d t=%.3f", Id, LexToString(State), LexToString(To),
            CurrentStop, TargetStop, Clock);
     State = To;
     StateTime = 0;
 }
 void FSCLift::Phase(FName Name)
 {
-    UE_LOG(LogSCLift, Display, TEXT("LIFT_PHASE lift=%d phase=%s t=%.3f s_m=%.3f v=%.3f"), Id, *Name.ToString(), Clock, S, V);
+    UE_LOGF(LogSCLift, Display, "LIFT_PHASE lift=%d phase=%ls t=%.3f s_m=%.3f v=%.3f", Id, *Name.ToString(), Clock, S, V);
     OnPhase.Broadcast(Name);
 }
 void FSCLift::Enqueue(int32 Stop, const FString& Source, FName Interaction)
 {
-    UE_LOG(LogSCLift, Display, TEXT("LIFT_REQUESTED lift=%d stop=%d name=\"%s\" source=%s interaction=\"%s\" state=%s at=%d t=%.3f"), Id, Stop,
+    UE_LOGF(LogSCLift, Display, "LIFT_REQUESTED lift=%d stop=%d name=\"%ls\" source=%ls interaction=\"%ls\" state=%ls at=%d t=%.3f", Id, Stop,
            *Stops[Stop].Name, *Source, *Interaction.ToString(), LexToString(State), CurrentStop, Clock);
     if (!Queue.ContainsByPredicate([&](const FSCLiftRequest& R) { return R.Stop == Stop; }))
         Queue.Add({Stop, Source, Interaction, Clock});
@@ -242,7 +242,7 @@ bool FSCLift::RequestStop(int32 Stop, const FString& Source, FName Interaction)
     // visibly, rather than dropped from what other instances see.
     if (Queue.Num() >= MaxQueuedStops && !Queue.ContainsByPredicate([&](const FSCLiftRequest& R) { return R.Stop == Stop; }))
     {
-        UE_LOG(LogSCLift, Warning, TEXT("LIFT_QUEUE_FULL lift=%d stop=%d queued=%d source=%s: refused"), Id, Stop, Queue.Num(), *Source);
+        UE_LOGF(LogSCLift, Warning, "LIFT_QUEUE_FULL lift=%d stop=%d queued=%d source=%ls: refused", Id, Stop, Queue.Num(), *Source);
         return false;
     }
     Enqueue(Stop, Source, Interaction);
@@ -284,7 +284,7 @@ bool FSCLift::DoorsAt(int32 Stop, bool bOpen, bool bRetry)
         const bool bPlayed = Host.PlayDoor && Host.PlayDoor(Rig, bOpen, Door.Speed);
         bAny |= bPlayed;
         if (bPlayed) Inert.Remove(Rig); else Inert.Add(Rig);
-        UE_LOG(LogSCLift, Display, TEXT("LIFT_DOOR lift=%d stop=%d door=%s role=%s %s done=0 played=%d speed=%.2f t=%.3f"), Id, Stop, *Door.EntityId, Role,
+        UE_LOGF(LogSCLift, Display, "LIFT_DOOR lift=%d stop=%d door=%ls role=%ls %ls done=0 played=%d speed=%.2f t=%.3f", Id, Stop, *Door.EntityId, Role,
                bOpen ? TEXT("open") : TEXT("close"), bPlayed, Door.Speed, Clock);
     };
     for (const FSCLiftDoor& Door : Gate) Drive(Door, TEXT("gate"));
@@ -336,7 +336,7 @@ void FSCLift::ReopenDoorsAfterReset()
 {
     if ((State != ESCLiftState::Opening && State != ESCLiftState::Open) || !Stops.IsValidIndex(CurrentStop)) return;
     const bool bAny = DoorsAt(CurrentStop, true); // the doors at rest closed are started; open ones are left
-    UE_LOG(LogSCLift, Display, TEXT("LIFT_DOORS_AFTER_RESET lift=%d stop=%d state=%s started=%d"), Id, CurrentStop, LexToString(State), bAny);
+    UE_LOGF(LogSCLift, Display, "LIFT_DOORS_AFTER_RESET lift=%d stop=%d state=%ls started=%d", Id, CurrentStop, LexToString(State), bAny);
 }
 bool FSCLift::CloseDoors()
 {
@@ -388,11 +388,11 @@ void FSCLift::BeginLeg(int32 To)
     NextPass = FromStop + Direction;
     LegStartedAt = Clock;
     const double Distance = Plan.Distance;
-    UE_LOG(LogSCLift, Display, TEXT("LIFT_DEPARTED lift=%d from=%d to=%d dist_m=%.3f predicted_s=%.3f peak_v=%.3f t=%.3f"), Id, FromStop, To, Distance,
+    UE_LOGF(LogSCLift, Display, "LIFT_DEPARTED lift=%d from=%d to=%d dist_m=%.3f predicted_s=%.3f peak_v=%.3f t=%.3f", Id, FromStop, To, Distance,
            Leg.Duration(), Leg.PeakSpeed, Clock);
     if (Plan.bContact)
-        UE_LOG(LogSCLift, Display,
-               TEXT("LIFT_GROUND_CONTACT lift=%d stop=%d authored_z=%.1f contact_z=%.1f authored_dist_m=%.3f dist_m=%.3f authored_s=%.3f predicted_s=%.3f by=%s t=%.3f"),
+        UE_LOGF(LogSCLift, Display,
+               "LIFT_GROUND_CONTACT lift=%d stop=%d authored_z=%.1f contact_z=%.1f authored_dist_m=%.3f dist_m=%.3f authored_s=%.3f predicted_s=%.3f by=%ls t=%.3f",
                Id, To, Stops[To].ZCm, ZAt(Plan.EndS), Plan.AuthoredDistance, Plan.Distance,
                FSCLiftLegPlan::Make(Plan.StartS, Stops[To].S, {}, MaxSpeed, EasingDistance, Stops).Profile.Duration(), Leg.Duration(), *ContactBy, Clock);
     OnDeparted.Broadcast(FromStop);
@@ -409,7 +409,7 @@ void FSCLift::Arrive()
     bAtContact = bLegContact;
     V = 0;
     SpeedPhase = ESCLiftSpeedPhase::None;
-    UE_LOG(LogSCLift, Display, TEXT("LIFT_ARRIVED lift=%d stop=%d name=\"%s\" t_leg=%.3f predicted_s=%.3f dist_m=%.3f z_cm=%.1f contact=%d t=%.3f"), Id,
+    UE_LOGF(LogSCLift, Display, "LIFT_ARRIVED lift=%d stop=%d name=\"%ls\" t_leg=%.3f predicted_s=%.3f dist_m=%.3f z_cm=%.1f contact=%d t=%.3f", Id,
            CurrentStop, *Stops[CurrentStop].Name, LegTime, Leg.Duration(), Distance, ZAt(S), bAtContact, Clock);
     Phase(TEXT("Stop"));
     SetState(ESCLiftState::Idle);
@@ -472,13 +472,13 @@ void FSCLift::Tick(double DeltaSeconds)
         for (const FSCLiftDoor& Door : Stops[CurrentStop].LandingDoors) Check(Door);
         if (!StuckOpen.IsEmpty())
         {
-            UE_LOG(LogSCLift, Display, TEXT("LIFT_BLOCKED lift=%d by=%s reason=door_did_not_close stop=%d t=%.3f"), Id, *StuckOpen, CurrentStop, Clock);
+            UE_LOGF(LogSCLift, Display, "LIFT_BLOCKED lift=%d by=%ls reason=door_did_not_close stop=%d t=%.3f", Id, *StuckOpen, CurrentStop, Clock);
             while (!Queue.IsEmpty()) CancelStop(Queue.Last().Stop);
             OpenedAt = Clock;
             SetState(ESCLiftState::Open);
             break;
         }
-        UE_LOG(LogSCLift, Display, TEXT("LIFT_DOOR lift=%d stop=%d close done=1 t=%.3f"), Id, CurrentStop, Clock);
+        UE_LOGF(LogSCLift, Display, "LIFT_DOOR lift=%d stop=%d close done=1 t=%.3f", Id, CurrentStop, Clock);
         OnDoors.Broadcast(CurrentStop, ESCLiftDoorState::Closed);
         if (Host.Emit && !CloseInnerDoorFinished.IsNone()) Host.Emit(EntityId, CloseInnerDoorFinished);
         TargetStop = ChooseTarget();
@@ -489,7 +489,7 @@ void FSCLift::Tick(double DeltaSeconds)
     {
         if (!Stops.IsValidIndex(TargetStop)) { SetState(ESCLiftState::Idle); break; }
         auto Block = [&](const FString& By, const TCHAR* Reason) {
-            UE_LOG(LogSCLift, Display, TEXT("LIFT_BLOCKED lift=%d by=%s reason=%s from=%d to=%d t=%.3f"), Id, *By, Reason, CurrentStop, TargetStop, Clock);
+            UE_LOGF(LogSCLift, Display, "LIFT_BLOCKED lift=%d by=%ls reason=%ls from=%d to=%d t=%.3f", Id, *By, Reason, CurrentStop, TargetStop, Clock);
             const int32 Blocked = TargetStop;
             TargetStop = INDEX_NONE;
             CancelStop(Blocked);
@@ -532,7 +532,7 @@ void FSCLift::Tick(double DeltaSeconds)
             GatewayRetry = TargetStop;
             if (Reopened)
             {
-                UE_LOG(LogSCLift, Display, TEXT("LIFT_GATEWAY lift=%d reopened=%d by_request_links=1 blocked_by=%s to=%d t=%.3f"), Id, Reopened, *By,
+                UE_LOGF(LogSCLift, Display, "LIFT_GATEWAY lift=%d reopened=%d by_request_links=1 blocked_by=%ls to=%d t=%.3f", Id, Reopened, *By,
                        TargetStop, Clock);
                 break;
             }
@@ -556,7 +556,7 @@ void FSCLift::Tick(double DeltaSeconds)
         MoveTo(LegStartS + Direction * Leg.PositionAt(T));
         while (Stops.IsValidIndex(NextPass) && NextPass != TargetStop && (S - Stops[NextPass].S) * Direction >= 0)
         {
-            UE_LOG(LogSCLift, Display, TEXT("LIFT_PASSED lift=%d stop=%d t=%.3f"), Id, NextPass, Clock);
+            UE_LOGF(LogSCLift, Display, "LIFT_PASSED lift=%d stop=%d t=%.3f", Id, NextPass, Clock);
             OnPassed.Broadcast(NextPass);
             NextPass += Direction;
         }
@@ -565,7 +565,7 @@ void FSCLift::Tick(double DeltaSeconds)
     }
     case ESCLiftState::Opening:
         if (DoorsAt(CurrentStop, true, /*bRetry=*/true) || !DoorsSettled(CurrentStop, true)) break;
-        UE_LOG(LogSCLift, Display, TEXT("LIFT_DOOR lift=%d stop=%d open done=1 t=%.3f"), Id, CurrentStop, Clock);
+        UE_LOGF(LogSCLift, Display, "LIFT_DOOR lift=%d stop=%d open done=1 t=%.3f", Id, CurrentStop, Clock);
         OnDoors.Broadcast(CurrentStop, ESCLiftDoorState::Open);
         if (Host.Emit && !OpenInnerDoorFinished.IsNone()) Host.Emit(EntityId, OpenInnerDoorFinished);
         OpenedAt = Clock;
@@ -628,7 +628,7 @@ bool FSCLift::ReceiveNode(int32 Stop, FName Slot, const FString& Source, FName S
         // The landing door at a stop opens and closes with the carriage there (WP-P5 §6); elsewhere the input is ignored.
         if (Stop != CurrentStop)
         {
-            UE_LOG(LogSCLift, Display, TEXT("LIFT_IGNORED lift=%d stop=%d slot=%s source=%s reason=carriage_at_%d"), Id, Stop, *Slot.ToString(), *Source,
+            UE_LOGF(LogSCLift, Display, "LIFT_IGNORED lift=%d stop=%d slot=%ls source=%ls reason=carriage_at_%d", Id, Stop, *Slot.ToString(), *Source,
                    CurrentStop);
             return true;
         }

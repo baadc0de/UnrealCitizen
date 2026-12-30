@@ -41,7 +41,7 @@ UStaticMesh* Art(const TCHAR* Name, const TCHAR* Fallback)
     if (!Warned.Contains(Path))
     {
         Warned.Add(Path);
-        UE_LOG(LogSCCargoArt, Warning, TEXT("CARGO_ART missing %s: using %s"), *Path, Fallback);
+        UE_LOGF(LogSCCargoArt, Warning, "CARGO_ART missing %ls: using %ls", *Path, Fallback);
     }
     return LoadObject<UStaticMesh>(nullptr, Fallback);
 }
@@ -92,7 +92,7 @@ void ASCCargoDrone::PostInitializeComponents()
     if (Hull || Art) return;
     if (FSCCargoDroneArt::Get().HasArt()) SetupArt();
     if (!Art) SetupStandIn();
-    UE_LOG(LogTemp, Display, TEXT("CARGO_DRONE_SHAPE half=%s centre=%s radius_cm=%.0f bay_half=%s look=%s"), *HullHalf.ToCompactString(), *HullCentre.ToCompactString(), HullRadius(),
+    UE_LOGF(LogTemp, Display, "CARGO_DRONE_SHAPE half=%ls centre=%ls radius_cm=%.0f bay_half=%ls look=%ls", *HullHalf.ToCompactString(), *HullCentre.ToCompactString(), HullRadius(),
            *BayHullHalf.ToCompactString(), Art ? TEXT("art") : TEXT("stand-in"));
     Beam = NewPart(this, RootComponent, ::Art(TEXT("SM_TractorBeam"), TEXT("/Engine/BasicShapes/Cylinder.Cylinder")));
     Beam->SetCastShadow(false);
@@ -111,7 +111,7 @@ void ASCCargoDrone::PostInitializeComponents()
     Light->RegisterComponent();
     LastYaw = WantYaw = float(GetActorRotation().Yaw);
     if (!Art && Hull && Hull->DoesSocketExist(TEXT("Tractor"))) EmitterLocal = Hull->GetSocketTransform(TEXT("Tractor"), RTS_Actor).GetLocation();
-    UE_LOG(LogTemp, Display, TEXT("CARGO_DRONE_REACH emitter_z=%.1f above_cm=%.1f hang_cm=%.1f"), EmitterLocal.Z, HullAboveCm(), HullHangCm());
+    UE_LOGF(LogTemp, Display, "CARGO_DRONE_REACH emitter_z=%.1f above_cm=%.1f hang_cm=%.1f", EmitterLocal.Z, HullAboveCm(), HullHangCm());
 }
 
 double ASCCargoDrone::HullHangCm() const
@@ -148,7 +148,7 @@ void ASCCargoDrone::SetupArt()
     {
         if (!bWarned)
         {
-            UE_LOG(LogSCCargoArt, Warning, TEXT("CARGO_DRONE_ART missing %s (drone_art.json): the stand-in drone"), *Cfg.Mesh);
+            UE_LOGF(LogSCCargoArt, Warning, "CARGO_DRONE_ART missing %ls (drone_art.json): the stand-in drone", *Cfg.Mesh);
         }
         bWarned = true;
         return;
@@ -201,7 +201,7 @@ void ASCCargoDrone::SetupArt()
                 {
                     float Base = 0;
                     if (Mid->GetScalarParameterValue(FMaterialParameterInfo(P), Base)) Glows.Add({Mid, P, Base});
-                    else UE_LOG(LogSCCargoArt, Warning, TEXT("CARGO_ART slot %s has no scalar parameter %s"), *Materials[M].MaterialSlotName.ToString(), *P.ToString());
+                    else UE_LOGF(LogSCCargoArt, Warning, "CARGO_ART slot %ls has no scalar parameter %ls", *Materials[M].MaterialSlotName.ToString(), *P.ToString());
                 }
     // Its clips.
     for (const FString& Path : Cfg.AssetPaths())
@@ -213,7 +213,7 @@ void ASCCargoDrone::SetupArt()
         }
         else
         {
-            UE_LOG(LogSCCargoArt, Warning, TEXT("CARGO_DRONE_ART missing clip %s"), *Path);
+            UE_LOGF(LogSCCargoArt, Warning, "CARGO_DRONE_ART missing clip %ls", *Path);
         }
     }
     // The hull: the visible sections' vertices (reference pose), as the centre bone carries them through every clip,
@@ -297,7 +297,7 @@ void ASCCargoDrone::SetupArt()
     HullHalf = FVector(Radius + Cfg.Dynamics.DriftCm, Radius + Cfg.Dynamics.DriftCm, Local.GetExtent().Z + Cfg.Dynamics.HuntCm);
     BayHullCentre = FVector(0, 0, Bare.GetCenter().Z);
     BayHullHalf = FVector(BareRadius, BareRadius, Bare.GetExtent().Z);
-    UE_LOG(LogSCCargoArt, Display, TEXT("CARGO_DRONE_ART mesh=%s hull_from=%s sections=%d poses=%d local_min=%s local_max=%s (actor frame, face +X) plan_radius_cm=%.1f clips=%d"),
+    UE_LOGF(LogSCCargoArt, Display, "CARGO_DRONE_ART mesh=%ls hull_from=%ls sections=%d poses=%d local_min=%ls local_max=%ls (actor frame, face +X) plan_radius_cm=%.1f clips=%d",
            *Cfg.Mesh, Source, Sections, Poses, *Local.Min.ToCompactString(), *Local.Max.ToCompactString(), Radius, Clips.Num());
 }
 
@@ -376,7 +376,7 @@ void ASCCargoDrone::Tick(float DeltaSeconds)
     ON_SCOPE_EXIT
     {
         if (const double Ms = (FPlatformTime::Seconds() - SlowT0) * 1000.0; Ms > 30.0)
-            UE_LOG(LogTemp, Display, TEXT("CARGO_SLOW_DRONE drone=%d state=%d ms=%.1f"), DroneId, int32(State), Ms);
+            UE_LOGF(LogTemp, Display, "CARGO_SLOW_DRONE drone=%d state=%d ms=%.1f", DroneId, int32(State), Ms);
     };
     Super::Tick(DeltaSeconds);
     const float Dt = FMath::Min(DeltaSeconds, 0.05f);
@@ -568,7 +568,7 @@ void ASCCargoDrone::Step(const FVector& Want, const FRotator& Rotation, float Dt
     if (const double Now = World->GetTimeSeconds(); bBlocked && Now - BlockedLogged > 2.0)
     {
         BlockedLogged = Now;
-        UE_LOG(LogTemp, Display, TEXT("CARGO_DRONE_BLOCKED drone=%d state=%d at=%s wanted=%s by=%s"), DroneId, int32(State), *From.ToCompactString(), *To.ToCompactString(), *By);
+        UE_LOGF(LogTemp, Display, "CARGO_DRONE_BLOCKED drone=%d state=%d at=%ls wanted=%ls by=%ls", DroneId, int32(State), *From.ToCompactString(), *To.ToCompactString(), *By);
     }
     // Slid into another drone's room: stay.
     for (const FSCCargoDroneSteer::FOther& O : Others)
@@ -588,7 +588,7 @@ void ASCCargoDrone::Step(const FVector& Want, const FRotator& Rotation, float Dt
     if (!What.IsEmpty() && !bOverlapping)
     {
         ++Overlaps;
-        UE_LOG(LogTemp, Warning, TEXT("CARGO_DRONE_OVERLAP drone=%d with=%s at=%s state=%d overlaps=%d from=%s loads=%d evaded_cm=%.0f apart_cm=%.0f slid_cm=%.0f carrying=%d"), DroneId, *What,
+        UE_LOGF(LogTemp, Warning, "CARGO_DRONE_OVERLAP drone=%d with=%ls at=%ls state=%d overlaps=%d from=%ls loads=%d evaded_cm=%.0f apart_cm=%.0f slid_cm=%.0f carrying=%d", DroneId, *What,
                *End.ToCompactString(), int32(State), Overlaps, *From.ToCompactString(), Loads.Num(), FVector::Dist(Asked, Evaded), FVector::Dist(Evaded, To), FVector::Dist(To, End), CarryingBoxId);
     }
     bOverlapping = !What.IsEmpty();
@@ -736,7 +736,7 @@ bool ASCCargoDrone::SetBeamFx(bool bOn, const FVector& Point, const FString& Sur
         if (bOn && !bSaid)
         {
             bSaid = true;
-            UE_LOG(LogSCCargoArt, Display, TEXT("CARGO_FX the drones draw the beam mesh: %s"), Fx ? *Fx->Missing() : TEXT("the tractor record is not read yet"));
+            UE_LOGF(LogSCCargoArt, Display, "CARGO_FX the drones draw the beam mesh: %ls", Fx ? *Fx->Missing() : TEXT("the tractor record is not read yet"));
         }
         return false;
     }

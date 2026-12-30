@@ -406,7 +406,7 @@ void FSCLightAreas::Apply(ASCVehicle* Vehicle)
         }
     if (Volumes == 0)
     {
-        UE_LOG(LogSCImport, Display, TEXT("LIGHT_AREAS volumes=0"));
+        UE_LOGF(LogSCImport, Display, "LIGHT_AREAS volumes=0");
         return;
     }
     // Lights: the room each sits in, and which other rooms an area-only light's attenuation sphere reaches.
@@ -439,7 +439,7 @@ void FSCLightAreas::Apply(ASCVehicle* Vehicle)
     ConfineLights(Vehicle, &LightsInside, &LightsOutside, &LightsEverywhere);
     for (const FSCImportedLightState& State : Vehicle->LightStates)
         if (State.Component)
-            UE_LOG(LogSCImport, Verbose, TEXT("LIGHT_AREA_LIGHT name=%s owner=%s area_only=%d room=%s"), *State.Name, *State.OwnerEntity,
+            UE_LOGF(LogSCImport, Verbose, "LIGHT_AREA_LIGHT name=%ls owner=%ls area_only=%d room=%ls", *State.Name, *State.OwnerEntity,
                    State.bAreaOnly, *RoomNames.FindRef(State.AreaRoom));
     // Surfaces: the game gates per pixel; a component is inside when most of its sampled vertices are inside a room
     // (WP-U3b vote) and then takes the room most of those are in (ties: room order). Samples landing in another
@@ -474,7 +474,7 @@ void FSCLightAreas::Apply(ASCVehicle* Vehicle)
         SamplesTotal += SampleRooms.Num();
         for (const FString& Sampled : SampleRooms)
             SamplesElsewhere += (Sampled.IsEmpty() ? 0 : Vehicle->LightRoomChannels.FindRef(Sampled)) != Channel;
-        UE_LOG(LogSCImport, Verbose, TEXT("LIGHT_AREA_MESH component=%s asset=%s inside=%d/%d room=%s channel=%d"), *Component->GetName(),
+        UE_LOGF(LogSCImport, Verbose, "LIGHT_AREA_MESH component=%ls asset=%ls inside=%d/%d room=%ls channel=%d", *Component->GetName(),
                Component->ComponentTags.Num() ? *Component->ComponentTags[0].ToString() : *GetNameSafe(Asset), Inside, SampleRooms.Num(),
                *RoomNames.FindRef(Room), Channel);
     }
@@ -500,9 +500,9 @@ void FSCLightAreas::Apply(ASCVehicle* Vehicle)
                                  Detail.Key, Detail.Value,
                                  Vehicle->LightRoomChannels.FindRef(A) == Vehicle->LightRoomChannels.FindRef(B) ? TEXT(",shared") : TEXT(""));
     }
-    UE_LOG(LogSCImport, Display,
-           TEXT("LIGHT_AREAS volumes=%d rooms=%d room_channels=%s reach=%s conflicts=%d lights_inside=%d lights_outside=%d "
-                "lights_everywhere=%d meshes_inside=%d meshes_outside=%d samples_other_channel=%d/%d environment_lights=%d"),
+    UE_LOGF(LogSCImport, Display,
+           "LIGHT_AREAS volumes=%d rooms=%d room_channels=%ls reach=%ls conflicts=%d lights_inside=%d lights_outside=%d "
+                "lights_everywhere=%d meshes_inside=%d meshes_outside=%d samples_other_channel=%d/%d environment_lights=%d",
            Volumes, Rooms.Num(), *Channels, Pairs.IsEmpty() ? TEXT("-") : *Pairs, Conflicts, LightsInside, LightsOutside, LightsEverywhere,
            MeshesInside, MeshesOutside, SamplesElsewhere, SamplesTotal, Environment);
 }

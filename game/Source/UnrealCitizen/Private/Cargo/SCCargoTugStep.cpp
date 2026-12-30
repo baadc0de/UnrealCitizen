@@ -111,7 +111,7 @@ void USCCargoSubsystem::FindBayOwn(ASCCargoDrone* Drone) const
             Names += FString::Printf(TEXT(" %s/%s"), O.GetActor() ? *O.GetActor()->GetName() : TEXT("?"), *C->GetName());
         }
     if (bFirst && !Names.IsEmpty())
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_DRONE_BAY drone=%d dock=%d bay=%d at=%s hull_meets=[%s ] (the bay's own while the drone is in its dock's corridor)"), Drone->DroneId,
+        UE_LOGF(LogSCCargo, Display, "CARGO_DRONE_BAY drone=%d dock=%d bay=%d at=%ls hull_meets=[%ls ] (the bay's own while the drone is in its dock's corridor)", Drone->DroneId,
                Drone->DockItem, Drone->Bay, *Way[0].ToCompactString(), *Names);
 }
 
@@ -132,7 +132,7 @@ bool USCCargoSubsystem::CanLeaveBay(ASCCargoDrone* D) const
         D->bCanLeave = !DroneOverlap(D, Way[1], What) && !DroneSweep(D, Way[1], Clear, Fraction, Normal, &What);
     }
     if (D->bCanLeave != bBefore)
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_DRONE_BAY_BLOCKED drone=%d dock=%d bay=%d blocked=%d by=%s"), D->DroneId, D->DockItem, D->Bay, !D->bCanLeave, D->bCanLeave ? TEXT("-") : *What);
+        UE_LOGF(LogSCCargo, Display, "CARGO_DRONE_BAY_BLOCKED drone=%d dock=%d bay=%d blocked=%d by=%ls", D->DroneId, D->DockItem, D->Bay, !D->bCanLeave, D->bCanLeave ? TEXT("-") : *What);
     return D->bCanLeave;
 }
 
@@ -296,7 +296,7 @@ void USCCargoSubsystem::TugStep(FSCCargoMove& M, ASCCargoContainer* A, const TAr
         // Further from its station than its beam keeps full strength (held up behind something): the route waits for it.
         if (FVector::Dist(D->BodyEmitter() / 100.0, Stations[I].Hover) > Beam.FullM) M.bDroneBehind = true;
         if (const double Off = FVector::Dist(D->BodyEmitter() / 100.0, Stations[I].Hover); Off > 0.4 && bSample)
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_TUG_OFF move=%d drone=%d off_m=%.2f at=%s station=%s (box frame, route) route_a=%s"), M.MoveId, D->DroneId, Off,
+            UE_LOGF(LogSCCargo, Display, "CARGO_TUG_OFF move=%d drone=%d off_m=%.2f at=%ls station=%ls (box frame, route) route_a=%ls", M.MoveId, D->DroneId, Off,
                    *Rotation.UnrotateVector(D->BodyEmitter() - Q).ToCompactString(), *Rotation.UnrotateVector(Stations[I].Hover * 100.0 - Q).ToCompactString(), *(RouteA / 100.0).ToCompactString());
         D->SetLoadVelocity(RouteV); // the team faces its load's travel (the route's, not the box's sway), unless it holds in front
         D->Tug(Stations[I], -D->BeamForceN, float(Dt));
@@ -330,6 +330,6 @@ void USCCargoSubsystem::TugStep(FSCCargoMove& M, ASCCargoContainer* A, const TAr
     if (bSample)
     {
         M.LastTugSample = Now;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_TUG move=%d box=%d team=%d net_kN=%.1f beams=[%s ]"), M.MoveId, M.Plan.BoxId, N, Net.Size() / 1000.0, *Sample);
+        UE_LOGF(LogSCCargo, Display, "CARGO_TUG move=%d box=%d team=%d net_kN=%.1f beams=[%ls ]", M.MoveId, M.Plan.BoxId, N, Net.Size() / 1000.0, *Sample);
     }
 }

@@ -140,7 +140,7 @@ bool SCRigAssets::MakeSavable(USkeletalMesh* Mesh, const FSCDerivedMesh& Soft, F
         Error = FString::Printf(TEXT("the build changed the skeleton (%d bones, was %d): clip tracks index it"), Mesh->GetRefSkeleton().GetNum(), Bones);
         return false;
     }
-    UE_LOG(LogSCRigAssets, Display, TEXT("RIG_ASSET mesh=%s bones=%d vertices=%d sections=%d influence_limit_hit=%d"), *Mesh->GetName(), Bones,
+    UE_LOGF(LogSCRigAssets, Display, "RIG_ASSET mesh=%ls bones=%d vertices=%d sections=%d influence_limit_hit=%d", *Mesh->GetName(), Bones,
            Render->LODRenderData[0].GetNumVertices(), Render->LODRenderData[0].RenderSections.Num(), bInfluenceLimitHit);
     return true;
 }

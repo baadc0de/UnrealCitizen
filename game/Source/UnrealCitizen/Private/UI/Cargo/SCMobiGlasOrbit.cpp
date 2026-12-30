@@ -75,7 +75,7 @@ void FSCMobiGlasOrbit::Begin(USCViewerSubsystem* InViewer, const FBox& Focus)
     PlayerView = PC->GetControlRotation();
     LastFocus = Focus;
     PC->SetViewTargetWithBlend(P, BlendSeconds, VTBlend_EaseInOut, 2);
-    UE_LOG(LogTemp, Display, TEXT("MOBIGLAS_ORBIT begin focus=%s"), *Centre.ToCompactString());
+    UE_LOGF(LogTemp, Display, "MOBIGLAS_ORBIT begin focus=%ls", *Centre.ToCompactString());
 }
 
 void FSCMobiGlasOrbit::End()
@@ -97,7 +97,7 @@ void FSCMobiGlasOrbit::End()
     OrbitPawn.Reset();
     Player.Reset();
     bSpawnedPawn = false;
-    UE_LOG(LogTemp, Display, TEXT("MOBIGLAS_ORBIT end"));
+    UE_LOGF(LogTemp, Display, "MOBIGLAS_ORBIT end");
 }
 
 void FSCMobiGlasOrbit::Refocus(const FBox& Focus)
@@ -133,7 +133,7 @@ void FSCMobiGlasOrbit::Sync()
     const FVector Eye = At + FVector(0, 0, C->BaseEyeHeight);
     const double Pivot = LastFocus.IsValid ? FMath::Max(200.0, FVector::Dist(Eye, LastFocus.GetCenter())) : 1000.0;
     P->SetView(Eye, View, Pivot);
-    UE_LOG(LogTemp, Display, TEXT("MOBIGLAS_ORBIT retarget eye=%s yaw=%.1f pitch=%.1f"), *Eye.ToCompactString(), View.Yaw, View.Pitch);
+    UE_LOGF(LogTemp, Display, "MOBIGLAS_ORBIT retarget eye=%ls yaw=%.1f pitch=%.1f", *Eye.ToCompactString(), View.Yaw, View.Pitch);
 }
 void FSCMobiGlasOrbit::Frame(ASCViewerPawn* P, const FBox& Focus, const FVector& From, bool bSnap)
 {
@@ -199,6 +199,6 @@ void FSCMobiGlasOrbit::Frame(ASCViewerPawn* P, const FBox& Focus, const FVector&
     const double Lift = FMath::RadiansToDegrees(FMath::Atan((0.5 - BandCentre) * 2 * FMath::Tan(HalfV)));
     const FRotator View(FMath::Clamp(Rot.Pitch - float(Lift), -89.f, 89.f), Rot.Yaw, 0);
     P->SetView(Camera, View, Distance);
-    UE_LOG(LogTemp, Display, TEXT("MOBIGLAS_ORBIT frame centre=%s from=%s camera=%s yaw=%.0f pitch=%.0f distance_cm=%.0f fit_cm=%.0f hit=%s band=%.2f..%.2f snap=%d"),
+    UE_LOGF(LogTemp, Display, "MOBIGLAS_ORBIT frame centre=%ls from=%ls camera=%ls yaw=%.0f pitch=%.0f distance_cm=%.0f fit_cm=%.0f hit=%ls band=%.2f..%.2f snap=%d",
            *Centre.ToCompactString(), *From.ToCompactString(), *Camera.ToCompactString(), View.Yaw, View.Pitch, Distance, Fit, *HitName, Use.X, Use.Y, bSnap);
 }

@@ -83,7 +83,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookPP(
             if (Override) Override->SetPropertyValue_InContainer(Settings, true);
             ++Volumes;
         }
-        UE_LOG(LogTemp, Display, TEXT("LOOK pp %s=%s volumes=%d%s"), *Args[0], *Args[1], Volumes, Field ? TEXT("") : TEXT(" (no such field)"));
+        UE_LOGF(LogTemp, Display, "LOOK pp %ls=%ls volumes=%d%ls", *Args[0], *Args[1], Volumes, Field ? TEXT("") : TEXT(" (no such field)"));
     }));
 
 // sc.Look.Channels <0|1>: 0 = every ship light on all lighting channels (no WP-L1 room confinement), 1 = restore.
@@ -107,7 +107,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookChannels(
                 ++Lights;
             }
         if (bConfine) GSavedChannels.Reset();
-        UE_LOG(LogTemp, Display, TEXT("LOOK channels confine=%d lights=%d"), bConfine, Lights);
+        UE_LOGF(LogTemp, Display, "LOOK channels confine=%d lights=%d", bConfine, Lights);
     }));
 
 // sc.Look.WallLights <scale>: the environment's wall-facing fixtures (spot/rect lights aimed within 30 degrees of
@@ -132,7 +132,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookWallLights(
             }
             ++Wall;
         }
-        UE_LOG(LogTemp, Display, TEXT("LOOK wall_lights scale=%.2f wall=%d other_directional=%d"), Scale, Wall, Other);
+        UE_LOGF(LogTemp, Display, "LOOK wall_lights scale=%.2f wall=%d other_directional=%d", Scale, Wall, Other);
     }));
 
 // sc.Look.Gobo <name part> <0|1>: drop (0) or restore (1) the light function of every light whose gobo texture name
@@ -167,7 +167,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookGobo(
                 Light->SetLightFunctionMaterial(nullptr);
                 ++Matched;
             }
-        UE_LOG(LogTemp, Display, TEXT("LOOK gobo part=%s on=%d lights=%d"), *Args[0], bOn, Matched);
+        UE_LOGF(LogTemp, Display, "LOOK gobo part=%ls on=%d lights=%d", *Args[0], bOn, Matched);
     }));
 
 // sc.Look.Display <game|ue>: the game's display curve as the engine's tone curve with its fidelity baseline (FSCDisplayCurve), or
@@ -184,7 +184,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookDisplay(
                 Display.Apply(It->Settings, bGame);
                 ++Changed;
             }
-        UE_LOG(LogTemp, Display, TEXT("LOOK display=%s tone_curve=%s volumes=%d"), bGame ? TEXT("game") : TEXT("ue"),
+        UE_LOGF(LogTemp, Display, "LOOK display=%ls tone_curve=%ls volumes=%d", bGame ? TEXT("game") : TEXT("ue"),
                bGame && Display.bSupported ? TEXT("HuePreservingShoulder") : TEXT("project"), Changed);
     }));
 
@@ -219,8 +219,8 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookExposureLog(
     TEXT("sc.Look.ExposureLog"), TEXT("sc.Look.ExposureLog [seconds]: log the eye adaptation readback now, or every frame for <seconds>"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         const FSceneViewStateInterface* State = SCFirstViewState(World);
-        if (!State) { UE_LOG(LogTemp, Warning, TEXT("LOOK_EXPOSURE no view state")); return; }
-        UE_LOG(LogTemp, Display, TEXT("LOOK_EXPOSURE %s"), *SCExposureFields(*State));
+        if (!State) { UE_LOGF(LogTemp, Warning, "LOOK_EXPOSURE no view state"); return; }
+        UE_LOGF(LogTemp, Display, "LOOK_EXPOSURE %ls", *SCExposureFields(*State));
         const double Seconds = Args.IsValidIndex(0) ? FCString::Atod(*Args[0]) : 0.0;
         if (Seconds <= 0) return;
         const double Start = FPlatformTime::Seconds();
@@ -228,7 +228,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookExposureLog(
         FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakWorld, Start, Seconds](float) {
             const FSceneViewStateInterface* S = SCFirstViewState(WeakWorld.Get());
             const double T = FPlatformTime::Seconds() - Start;
-            if (S) UE_LOG(LogTemp, Display, TEXT("LOOK_EXPOSURE_TRACE t=%.4f %s"), T, *SCExposureFields(*S));
+            if (S) UE_LOGF(LogTemp, Display, "LOOK_EXPOSURE_TRACE t=%.4f %ls", T, *SCExposureFields(*S));
             return S && T < Seconds;
         }));
     }));
@@ -250,7 +250,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookExposure(
                 E.Apply(It->Settings, bGameMeter, bGameAdaptation);
                 ++Changed;
             }
-        UE_LOG(LogTemp, Display, TEXT("LOOK exposure meter=%s adaptation=%s volumes=%d"),
+        UE_LOGF(LogTemp, Display, "LOOK exposure meter=%ls adaptation=%ls volumes=%d",
                bGameMeter ? *StaticEnum<EAutoExposureMeter>()->GetNameStringByValue(int64(E.Meter)) : TEXT("Reflected(ue)"),
                bGameAdaptation ? TEXT("TwoStage") : TEXT("Default(ue)"), Changed);
     }));
@@ -274,7 +274,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookSSDO(
                     S.Apply(It->Settings, bGame);
                     ++Changed;
                 }
-        UE_LOG(LogTemp, Display, TEXT("LOOK ssdo=%s supported=%d radius=%.1f strength=%.2f direct=%.2f ambient=%.2f reflection=%.2f volumes=%d"),
+        UE_LOGF(LogTemp, Display, "LOOK ssdo=%ls supported=%d radius=%.1f strength=%.2f direct=%.2f ambient=%.2f reflection=%.2f volumes=%d",
                bGame && S.bSupported ? TEXT("game") : TEXT("off"), S.bSupported, S.Radius, S.Strength, S.DirectAmount, S.AmbientAmount,
                S.ReflectionAmount, Changed);
     }));
@@ -324,7 +324,7 @@ void SCLook::SetBloomStar(UWorld* World, int32 Points, float Length, float Inten
         S.BloomIntensity = Intensity;
         ++Volumes;
     }
-    UE_LOG(LogTemp, Display, TEXT("LOOK bloom_star points=%d length=%.2f intensity=%.2f volumes=%d"), Points, Length, Intensity, Volumes);
+    UE_LOGF(LogTemp, Display, "LOOK bloom_star points=%d length=%.2f intensity=%.2f volumes=%d", Points, Length, Intensity, Volumes);
 }
 static FAutoConsoleCommandWithWorldAndArgs GSCLookBloomStar(
     TEXT("sc.Look.BloomStar"), TEXT("sc.Look.BloomStar <points (0 = standard bloom)> <streak length 0..1> [intensity]"),
@@ -414,7 +414,7 @@ static bool UpdateRunQuality()
 void SCLook::FollowQualityChanges()
 {
     if (UpdateRunQuality())
-        UE_LOG(LogTemp, Display, TEXT("LOOK run_quality reapplied gi=%d reflections=%d (saved gi=%d reflections=%d)"),
+        UE_LOGF(LogTemp, Display, "LOOK run_quality reapplied gi=%d reflections=%d (saved gi=%d reflections=%d)",
                RunLevels(GRunFrom).GlobalIlluminationQuality, RunLevels(GRunFrom).ReflectionQuality,
                GRunFrom.GlobalIlluminationQuality, GRunFrom.ReflectionQuality);
 }
@@ -429,7 +429,7 @@ void SCLook::EndRunQuality()
 // Shipping keeps no log: -SCQualityReport=<file> writes the line for checks of a packaged build.
 static void ReportQuality(const FString& Report)
 {
-    UE_LOG(LogTemp, Display, TEXT("%s"), *Report);
+    UE_LOGF(LogTemp, Display, "%ls", *Report);
     FString ReportFile;
     if (FParse::Value(FCommandLine::Get(), TEXT("SCQualityReport="), ReportFile)) FFileHelper::SaveStringToFile(Report + TEXT("\n"), *ReportFile);
 }
@@ -508,7 +508,7 @@ void SCLook::CapQualityWithoutRayTracing()
     if (IsRayTracingEnabled()) return;
     GRunQuality = ERunQuality::Cap;
     if (UpdateRunQuality())
-        UE_LOG(LogTemp, Display, TEXT("LOOK quality_cap no_ray_tracing gi=%d->%d reflections=%d->%d"), GRunFrom.GlobalIlluminationQuality,
+        UE_LOGF(LogTemp, Display, "LOOK quality_cap no_ray_tracing gi=%d->%d reflections=%d->%d", GRunFrom.GlobalIlluminationQuality,
                RunLevels(GRunFrom).GlobalIlluminationQuality, GRunFrom.ReflectionQuality, RunLevels(GRunFrom).ReflectionQuality);
 }
 
@@ -535,7 +535,7 @@ void SCLook::ApplyBasicLighting()
     // The renderer's on-screen overflow notices (page pool, lights per pixel; Development builds, the fork compiles them
     // out of Shipping) are no longer hidden, as they were while every light cast: in the Development runs observed with
     // the authored casters only (viewer/README.md) none fired, so one that shows is a finding.
-    UE_LOG(LogTemp, Display, TEXT("LOOK basic_lighting vsm_lights_per_pixel=32 dynamic_res=60fps min_screen_percentage=50 megalights=off"));
+    UE_LOGF(LogTemp, Display, "LOOK basic_lighting vsm_lights_per_pixel=32 dynamic_res=60fps min_screen_percentage=50 megalights=off");
 }
 
 bool SCLook::TracesShortRangeAO(int64 Segments, int32 Override)
@@ -554,7 +554,7 @@ void SCLook::UpdateShortRangeAO(UWorld* World)
     const bool bTraced = TracesShortRangeAO(Segments, GShortRangeAOOverride);
     if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.ScreenProbeGather.ShortRangeAO.HardwareRayTracing")))
         Var->Set(bTraced ? 1 : 0, ECVF_SetByCode);
-    UE_LOG(LogTemp, Display, TEXT("LOOK short_range_ao=%s rt_segments=%lld rt_primitives=%d budget=%d override=%d"), bTraced ? TEXT("traced") : TEXT("screen"),
+    UE_LOGF(LogTemp, Display, "LOOK short_range_ao=%ls rt_segments=%lld rt_primitives=%d budget=%d override=%d", bTraced ? TEXT("traced") : TEXT("screen"),
            Segments, Primitives, TracedShortRangeAOMaxSegments, GShortRangeAOOverride);
 }
 static FAutoConsoleCommandWithWorldAndArgs GSCLookShortRangeAO(
@@ -591,7 +591,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookFocus(
             S.DepthOfFieldFocalDistance = FStop > 0 ? float(Distance) : 0.f;
             S.DepthOfFieldSensorWidth = Sensor;
         }
-        UE_LOG(LogTemp, Display, TEXT("LOOK focus fstop=%.2f sensor=%.0f distance=%.0f hit=%s"), FStop, Sensor, Distance, *GetNameSafe(Hit.GetActor()));
+        UE_LOGF(LogTemp, Display, "LOOK focus fstop=%.2f sensor=%.0f distance=%.0f hit=%ls", FStop, Sensor, Distance, *GetNameSafe(Hit.GetActor()));
     }));
 
 // sc.Look.Probe: the part at the screen centre, its material per slot and every parameter value (diagnostics).
@@ -607,20 +607,20 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookProbe(
             return;
         UPrimitiveComponent* C = Hit.GetComponent();
         const auto* SM = Cast<UStaticMeshComponent>(C);
-        UE_LOG(LogTemp, Display, TEXT("PROBE at=%s comp=%s mesh=%s"), *Hit.ImpactPoint.ToCompactString(), *GetNameSafe(C),
+        UE_LOGF(LogTemp, Display, "PROBE at=%ls comp=%ls mesh=%ls", *Hit.ImpactPoint.ToCompactString(), *GetNameSafe(C),
                SM ? *GetNameSafe(SM->GetStaticMesh()) : TEXT("-"));
         for (int32 Slot = 0; C && Slot < C->GetNumMaterials(); ++Slot)
         {
             UMaterialInterface* M = C->GetMaterial(Slot);
             const auto* MI = Cast<UMaterialInstance>(M);
-            UE_LOG(LogTemp, Display, TEXT("PROBE slot=%d material=%s parent=%s"), Slot, *GetNameSafe(M), MI ? *GetNameSafe(MI->Parent) : TEXT("-"));
+            UE_LOGF(LogTemp, Display, "PROBE slot=%d material=%ls parent=%ls", Slot, *GetNameSafe(M), MI ? *GetNameSafe(MI->Parent) : TEXT("-"));
             if (!MI) continue;
             for (const FScalarParameterValue& P : MI->ScalarParameterValues)
-                UE_LOG(LogTemp, Display, TEXT("PROBE   s %s=%.4f"), *P.ParameterInfo.Name.ToString(), P.ParameterValue);
+                UE_LOGF(LogTemp, Display, "PROBE   s %ls=%.4f", *P.ParameterInfo.Name.ToString(), P.ParameterValue);
             for (const FVectorParameterValue& P : MI->VectorParameterValues)
-                UE_LOG(LogTemp, Display, TEXT("PROBE   v %s=%s"), *P.ParameterInfo.Name.ToString(), *P.ParameterValue.ToString());
+                UE_LOGF(LogTemp, Display, "PROBE   v %ls=%ls", *P.ParameterInfo.Name.ToString(), *P.ParameterValue.ToString());
             for (const FTextureParameterValue& P : MI->TextureParameterValues)
-                UE_LOG(LogTemp, Display, TEXT("PROBE   t %s=%s srgb=%d"), *P.ParameterInfo.Name.ToString(), *GetNameSafe(P.ParameterValue),
+                UE_LOGF(LogTemp, Display, "PROBE   t %ls=%ls srgb=%d", *P.ParameterInfo.Name.ToString(), *GetNameSafe(P.ParameterValue),
                        P.ParameterValue ? int32(P.ParameterValue->SRGB) : -1);
         }
     }));
@@ -637,7 +637,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookSky(
                 It->RecaptureSky();
                 ++Count;
             }
-        UE_LOG(LogTemp, Display, TEXT("LOOK sky intensity=%s lights=%d"), Args.IsValidIndex(0) ? *Args[0] : TEXT("-"), Count);
+        UE_LOGF(LogTemp, Display, "LOOK sky intensity=%ls lights=%d", Args.IsValidIndex(0) ? *Args[0] : TEXT("-"), Count);
     }));
 
 static bool IsGlassMaterial(const UMaterialInterface* M) { return M && GetNameSafe(M->GetMaterial()).Contains(TEXT("Glass")); }
@@ -665,7 +665,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookHideGlass(
                 ++Hidden;
             }
         }
-        UE_LOG(LogTemp, Display, TEXT("LOOK glass hidden=%d components=%d"), bHide, Hidden);
+        UE_LOGF(LogTemp, Display, "LOOK glass hidden=%d components=%d", bHide, Hidden);
     }));
 
 // sc.Look.GlassRay: the vehicle components drawn with a glass material whose bounds the screen-centre ray crosses
@@ -695,22 +695,22 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookGlassRay(
         Hits.Sort([](const auto& A, const auto& B) { return A.Key < B.Key; });
         for (const auto& [Distance, C] : Hits)
         {
-            UE_LOG(LogTemp, Display, TEXT("GLASSRAY entry=%.0f comp=%s mesh=%s bounds=%s"), Distance, *GetNameSafe(C),
+            UE_LOGF(LogTemp, Display, "GLASSRAY entry=%.0f comp=%ls mesh=%ls bounds=%ls", Distance, *GetNameSafe(C),
                    *GetNameSafe(C->GetStaticMesh()), *C->Bounds.GetBox().ToString());
             for (int32 Slot = 0; Slot < C->GetNumMaterials(); ++Slot)
             {
                 const auto* MI = Cast<UMaterialInstance>(C->GetMaterial(Slot));
                 if (!MI || !IsGlassMaterial(MI)) continue;
-                UE_LOG(LogTemp, Display, TEXT("GLASSRAY   slot=%d material=%s"), Slot, *GetNameSafe(MI));
+                UE_LOGF(LogTemp, Display, "GLASSRAY   slot=%d material=%ls", Slot, *GetNameSafe(MI));
                 for (const FScalarParameterValue& P : MI->ScalarParameterValues)
-                    UE_LOG(LogTemp, Display, TEXT("GLASSRAY     s %s=%.5f"), *P.ParameterInfo.Name.ToString(), P.ParameterValue);
+                    UE_LOGF(LogTemp, Display, "GLASSRAY     s %ls=%.5f", *P.ParameterInfo.Name.ToString(), P.ParameterValue);
                 for (const FVectorParameterValue& P : MI->VectorParameterValues)
-                    UE_LOG(LogTemp, Display, TEXT("GLASSRAY     v %s=%s"), *P.ParameterInfo.Name.ToString(), *P.ParameterValue.ToString());
+                    UE_LOGF(LogTemp, Display, "GLASSRAY     v %ls=%ls", *P.ParameterInfo.Name.ToString(), *P.ParameterValue.ToString());
                 for (const FTextureParameterValue& P : MI->TextureParameterValues)
-                    UE_LOG(LogTemp, Display, TEXT("GLASSRAY     t %s=%s"), *P.ParameterInfo.Name.ToString(), *GetNameSafe(P.ParameterValue));
+                    UE_LOGF(LogTemp, Display, "GLASSRAY     t %ls=%ls", *P.ParameterInfo.Name.ToString(), *GetNameSafe(P.ParameterValue));
             }
         }
-        UE_LOG(LogTemp, Display, TEXT("GLASSRAY parts=%d"), Hits.Num());
+        UE_LOGF(LogTemp, Display, "GLASSRAY parts=%d", Hits.Num());
     }));
 
 // sc.Look.GlassParam <name> <x> [<y> <z>] [@<instance name part>]: set a scalar (one value) or vector (three) parameter
@@ -744,7 +744,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookGlassParam(
                         MID->SetScalarParameterValue(FName(*Args[0]), FCString::Atof(*Args[1]));
                 }
         }
-        UE_LOG(LogTemp, Display, TEXT("LOOK glass_param %s filter=%s instances=%d"), *FString::Join(Args, TEXT(" ")), *Filter, Done.Num());
+        UE_LOGF(LogTemp, Display, "LOOK glass_param %ls filter=%ls instances=%d", *FString::Join(Args, TEXT(" ")), *Filter, Done.Num());
     }));
 
 // sc.Look.GlassReflectance [<scale> [<floor>]]: the look's glass reflectance (USCViewerSettings::GlassReflectanceScale /
@@ -779,7 +779,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookGlassReflectance(
                     if (!Cast<UMaterialInstanceDynamic>(M)) ++Constant;
                 }
         }
-        UE_LOG(LogTemp, Display, TEXT("LOOK glass_reflectance scale=%.3f floor=%.4f instances=%d constant=%d"), Settings->GlassReflectanceScale,
+        UE_LOGF(LogTemp, Display, "LOOK glass_reflectance scale=%.3f floor=%.4f instances=%d constant=%d", Settings->GlassReflectanceScale,
                Settings->GlassReflectanceFloor, Set, Constant);
     }));
 
@@ -873,13 +873,13 @@ int32 SCLook::SetGlassRefraction(UWorld* World, bool bOn, TConstArrayView<const 
                 Apply(Over);
             }
         if (bOn && Actor.Canopy + Actor.Kit + Actor.Default > 0)
-            UE_LOG(LogTemp, Display, TEXT("LOOK glass_refraction_actor actor=%s canopy=%d kit=%d default=%d"), *It->GetName(), Actor.Canopy,
+            UE_LOGF(LogTemp, Display, "LOOK glass_refraction_actor actor=%ls canopy=%d kit=%d default=%d", *It->GetName(), Actor.Canopy,
                    Actor.Kit, Actor.Default);
         Total.Canopy += Actor.Canopy;
         Total.Kit += Actor.Kit;
         Total.Default += Actor.Default;
     }
-    UE_LOG(LogTemp, Display, TEXT("LOOK glass_refraction on=%d instances=%d converted=%d canopy=%d kit=%d default=%d"), bOn, Set, Converted,
+    UE_LOGF(LogTemp, Display, "LOOK glass_refraction on=%d instances=%d converted=%d canopy=%d kit=%d default=%d", bOn, Set, Converted,
            Total.Canopy, Total.Kit, Total.Default);
     if (OutCounts) *OutCounts = Total;
     return Set;
@@ -896,7 +896,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookGlassRefraction(
     TEXT("sc.Look.GlassRefraction"), TEXT("sc.Look.GlassRefraction [0|1]: glass refracts what is behind it (on in the look; 0: off for this session, diagnostics; no argument: log the state)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         if (Args.IsValidIndex(0)) SCLook::SetGlassRefraction(World, FCString::Atoi(*Args[0]) != 0);
-        else UE_LOG(LogTemp, Display, TEXT("LOOK glass_refraction on=%d"), USCViewerSettings::Get()->bGlassRefraction);
+        else UE_LOGF(LogTemp, Display, "LOOK glass_refraction on=%d", USCViewerSettings::Get()->bGlassRefraction);
     }));
 
 // sc.Screens [index [distance cm]] (WP-I1 verification): every screen face of the loaded vehicles and environments
@@ -1001,14 +1001,14 @@ static FAutoConsoleCommandWithWorldAndArgs GSCScreens(
         if (Args.IsEmpty())
         {
             for (int32 I = 0; I < Faces.Num(); ++I)
-                UE_LOG(LogTemp, Display, TEXT("SCREEN_FACE index=%d %s centre=%s normal=%s"), I, *Faces[I].Label, *Faces[I].Centre.ToCompactString(),
+                UE_LOGF(LogTemp, Display, "SCREEN_FACE index=%d %ls centre=%ls normal=%ls", I, *Faces[I].Label, *Faces[I].Centre.ToCompactString(),
                        *Faces[I].Normal.ToCompactString());
-            UE_LOG(LogTemp, Display, TEXT("SCREEN_FACES count=%d"), Faces.Num());
+            UE_LOGF(LogTemp, Display, "SCREEN_FACES count=%d", Faces.Num());
             return;
         }
         const int32 Index = FCString::Atoi(*Args[0]);
         APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
-        if (!Faces.IsValidIndex(Index) || !Faces[Index].bGeometry || !PC || !PC->GetPawn()) { UE_LOG(LogTemp, Warning, TEXT("SCREEN_VIEW ok=0 index=%d count=%d"), Index, Faces.Num()); return; }
+        if (!Faces.IsValidIndex(Index) || !Faces[Index].bGeometry || !PC || !PC->GetPawn()) { UE_LOGF(LogTemp, Warning, "SCREEN_VIEW ok=0 index=%d count=%d", Index, Faces.Num()); return; }
         const FFace& F = Faces[Index];
         const FVector At = F.Centre + F.Normal * (Args.IsValidIndex(1) ? FCString::Atod(*Args[1]) : 45.0);
         const FRotator View = (-F.Normal).Rotation();
@@ -1023,7 +1023,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCScreens(
         const auto* SM = Cast<UStaticMeshComponent>(P);
         int32 HitSection = 0;
         const UMaterialInterface* HitMaterial = P && Hit.FaceIndex >= 0 ? P->GetMaterialFromCollisionFaceIndex(Hit.FaceIndex, HitSection) : nullptr;
-        UE_LOG(LogTemp, Display, TEXT("SCREEN_VIEW ok=1 index=%d %s at=%s view=%s first_hit=%s mesh=%s dist=%.1f material=%s"), Index, *F.Label,
+        UE_LOGF(LogTemp, Display, "SCREEN_VIEW ok=1 index=%d %ls at=%ls view=%ls first_hit=%ls mesh=%ls dist=%.1f material=%ls", Index, *F.Label,
                *At.ToCompactString(), *View.ToCompactString(), P ? *P->GetName() : TEXT("-"), SM ? *GetNameSafe(SM->GetStaticMesh()) : TEXT("-"),
                bHit ? Hit.Distance : -1.0, *GetNameSafe(HitMaterial ? HitMaterial->GetMaterial() : nullptr));
     }));
@@ -1044,5 +1044,5 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookCamera(
             PC->GetPawn()->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
             PC->SetControlRotation(View);
         }
-        UE_LOG(LogTemp, Display, TEXT("LOOK camera at=%s view=%s pawn=%s"), *At.ToCompactString(), *View.ToCompactString(), *PC->GetPawn()->GetClass()->GetName());
+        UE_LOGF(LogTemp, Display, "LOOK camera at=%ls view=%ls pawn=%ls", *At.ToCompactString(), *View.ToCompactString(), *PC->GetPawn()->GetClass()->GetName());
     }));

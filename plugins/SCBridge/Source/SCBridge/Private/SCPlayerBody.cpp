@@ -205,7 +205,7 @@ bool USCPlayerBodyComponent::Attach(ASCVehicle* InKit, TSharedPtr<const FSCPlaye
         // Port semantics and skin influence only: the package root may be a visible clothing part (contract:
         // a helmet or clothing can hide the head, and then another skin becomes the root).
         const bool bHide = Port.HasFlag(TEXT("invis_p1")) || Port.HasFlag(TEXT("HeadWear")) || Influence > 0.5f;
-        UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_PART entity=%s port=%s flags=%s head_influence=%.2f hidden_fp=%d fp_shadow=%d leader_pose=%d"),
+        UE_LOGF(LogSCPlayer, Display, "PLAYER_PART entity=%ls port=%ls flags=%ls head_influence=%.2f hidden_fp=%d fp_shadow=%d leader_pose=%d",
                *Rig->OwnerEntity, *Port.Name, *FString::Join(Port.Flags, TEXT(",")), Influence, bHide,
                !bHide || !bHeadWear || Port.HasFlag(TEXT("HeadWear")), Rig != Leader && !CopyMaps.Contains(Rig));
         Rig->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -217,7 +217,7 @@ bool USCPlayerBodyComponent::Attach(ASCVehicle* InKit, TSharedPtr<const FSCPlaye
             Rig->SetHiddenInGame(true, true);
             Rig->bCastHiddenShadow = false;
             HiddenUnderHeadWear.Add(Rig);
-            UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_PART entity=%s hidden_under_head_wear=1 (HairPBR)"), *Rig->OwnerEntity);
+            UE_LOGF(LogSCPlayer, Display, "PLAYER_PART entity=%ls hidden_under_head_wear=1 (HairPBR)", *Rig->OwnerEntity);
             continue;
         }
         const bool bShadow = !bHeadWear || Port.HasFlag(TEXT("HeadWear"));
@@ -294,7 +294,7 @@ bool USCPlayerBodyComponent::Attach(ASCVehicle* InKit, TSharedPtr<const FSCPlaye
             if (const FSCInstanceHelpers* Helpers = Kit->InstanceHelpers.Find(Data->Weapons[W].ChildId))
                 if (const FTransform* Frame = FindSightHelper(*Helpers)) Use(Anchor, *Frame, Data->Weapons[W].Entity);
         if (!Sight.Owner.IsValid()) continue;
-        UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_SIGHT weapon=%s sight=%s"), *Data->Weapons[W].Entity, *Sight.Source);
+        UE_LOGF(LogSCPlayer, Display, "PLAYER_SIGHT weapon=%ls sight=%ls", *Data->Weapons[W].Entity, *Sight.Source);
         Sights.Add(W, MoveTemp(Sight));
     }
     // Arm roots: per hand joint, the first joint on its chain that is not on the camera joint's chain (the clavicles
@@ -335,7 +335,7 @@ bool USCPlayerBodyComponent::Attach(ASCVehicle* InKit, TSharedPtr<const FSCPlaye
         if (!Animator.FragmentReady(*State->Default(FSCPlayerAnimator::SelectFragment)) ||
             !Animator.FragmentReady(*State->Default(FSCPlayerAnimator::DeselectFragment)) || !Idle || !Animator.FragmentReady(*Idle))
         {
-            UE_LOG(LogSCPlayer, Warning, TEXT("PLAYER_SLOT_DISABLED weapon=%s child=%s reason=\"select/deselect/idle clips unreadable\""), *Weapon.Entity, *Weapon.ChildId);
+            UE_LOGF(LogSCPlayer, Warning, "PLAYER_SLOT_DISABLED weapon=%ls child=%ls reason=\"select/deselect/idle clips unreadable\"", *Weapon.Entity, *Weapon.ChildId);
             continue;
         }
         Slots.Add(W);
@@ -347,7 +347,7 @@ bool USCPlayerBodyComponent::Attach(ASCVehicle* InKit, TSharedPtr<const FSCPlaye
     for (int32 I = 0; I < Slots.Num(); ++I)
     {
         PlaceWeapon(Slots[I], false);
-        UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_SLOT key=%d weapon=%s child=%s stow=%s/%s hand=%s"), I + 1, *Data->Weapons[Slots[I]].Entity,
+        UE_LOGF(LogSCPlayer, Display, "PLAYER_SLOT key=%d weapon=%ls child=%ls stow=%ls/%ls hand=%ls", I + 1, *Data->Weapons[Slots[I]].Entity,
                *Data->Weapons[Slots[I]].ChildId, *Data->Weapons[Slots[I]].StowPort.Name, *Data->Weapons[Slots[I]].StowPort.AttachBone,
                *Data->HandPortFor(Data->Weapons[Slots[I]])->AttachBone);
     }
@@ -370,7 +370,7 @@ bool USCPlayerBodyComponent::Attach(ASCVehicle* InKit, TSharedPtr<const FSCPlaye
     Step(0); // pose and eye before the first rendered frame
     FString Roots;
     for (int32 R : ArmRoots) Roots += (Roots.IsEmpty() ? TEXT("") : TEXT(",")) + LeaderRef.GetBoneName(R).ToString();
-    UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_BODY attached rigs=%d followers=%d (pose copies %d) head_parts=%d slots=%d clips=%d spine=%d camera=%s forward=%s arm_roots=%s sights=%d"),
+    UE_LOGF(LogSCPlayer, Display, "PLAYER_BODY attached rigs=%d followers=%d (pose copies %d) head_parts=%d slots=%d clips=%d spine=%d camera=%ls forward=%ls arm_roots=%ls sights=%d",
            Kit->Rigs.Num(), Followers.Num(), CopyMaps.Num(), HeadParts.Num(), Slots.Num(), ClipStore->Num(), Animator.PitchChain().Num(), *Data->CameraBone,
            *F.ToCompactString(), *Roots, Sights.Num());
     return true;
@@ -501,7 +501,7 @@ void USCPlayerBodyComponent::PlaceWeapon(int32 WeaponIndex, bool bInHand)
     FTransform Relative;
     if (!Kit->PortRelative(W.ChildId, Helper, Port->Offset, Relative))
     {
-        UE_LOG(LogSCPlayer, Warning, TEXT("PLAYER_WEAPON_PLACE weapon=%s helper=%s unresolved"), *W.Entity, *Helper);
+        UE_LOGF(LogSCPlayer, Warning, "PLAYER_WEAPON_PLACE weapon=%ls helper=%ls unresolved", *W.Entity, *Helper);
         return;
     }
     USceneComponent* Parent = nullptr;
@@ -511,7 +511,7 @@ void USCPlayerBodyComponent::PlaceWeapon(int32 WeaponIndex, bool bInHand)
     Anchor->AttachToComponent(Parent, FAttachmentTransformRules::KeepRelativeTransform, Socket);
     Anchor->SetRelativeTransform(Relative * Frame);
     WeaponAttach.Add(WeaponIndex, FName(*Port->AttachBone));
-    UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_WEAPON_PLACE weapon=%s in_hand=%d port=%s frame=%s helper=%s"), *W.Entity, bInHand, *Port->AttachBone,
+    UE_LOGF(LogSCPlayer, Display, "PLAYER_WEAPON_PLACE weapon=%ls in_hand=%d port=%ls frame=%ls helper=%ls", *W.Entity, bInHand, *Port->AttachBone,
            Socket.IsNone() ? *(Port->OwnerEntity + TEXT(" helper")) : TEXT("body joint"), Helper.IsEmpty() ? TEXT("<source frame>") : *Helper);
 }
 FSCAnimatorInput USCPlayerBodyComponent::MakeInput(float DeltaSeconds) const
@@ -584,7 +584,7 @@ void USCPlayerBodyComponent::Step(float DeltaSeconds)
     switch (Weapons.Tick(DeltaSeconds))
     {
     case FSCWeaponStateMachine::EEvent::Selected:
-        UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_WEAPON state=Armed weapon=%s"), *SlotWeapon(Weapons.GetActive())->Entity);
+        UE_LOGF(LogSCPlayer, Display, "PLAYER_WEAPON state=Armed weapon=%ls", *SlotWeapon(Weapons.GetActive())->Entity);
         break;
     case FSCWeaponStateMachine::EEvent::Holstered:
     {
@@ -594,7 +594,7 @@ void USCPlayerBodyComponent::Step(float DeltaSeconds)
         for (int32 S = 0; S < Slots.Num(); ++S)
             if (WeaponParentBone(S) == FName(*Data->HandPortFor(Data->Weapons[Slots[S]])->AttachBone)) Previous = S;
         if (Previous != INDEX_NONE) PlaceWeapon(Slots[Previous], false);
-        UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_WEAPON state=Unarmed stowed=%s"), Previous != INDEX_NONE ? *SlotWeapon(Previous)->Entity : TEXT("-"));
+        UE_LOGF(LogSCPlayer, Display, "PLAYER_WEAPON state=Unarmed stowed=%ls", Previous != INDEX_NONE ? *SlotWeapon(Previous)->Entity : TEXT("-"));
         UpdateProfile();
         // A queued swap starts with the time of this frame left after the holster ended, on both clocks.
         if (Weapons.GetQueued() != INDEX_NONE) BeginSelect(Weapons.GetQueued(), Overshoot, DeltaSeconds);
@@ -735,7 +735,7 @@ void USCPlayerBodyComponent::SetAiming(bool bOn)
     FString Source;
     FTransform Frame;
     const bool bSight = GetSightFrame(Frame, &Source);
-    UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_AIM on=%d state=%s sight=%s"), bOn, FSCWeaponStateMachine::Name(Weapons.GetState()),
+    UE_LOGF(LogSCPlayer, Display, "PLAYER_AIM on=%d state=%ls sight=%ls", bOn, FSCWeaponStateMachine::Name(Weapons.GetState()),
            bSight ? *Source : TEXT("-"));
 }
 bool USCPlayerBodyComponent::GetSightFrame(FTransform& Out, FString* Source) const
@@ -870,7 +870,7 @@ void USCPlayerBodyComponent::SetFirstPersonPrimitives(bool bOn)
             HeadParts[I]->bCastHiddenShadow = !bOn && HeadShadows.IsValidIndex(I) && HeadShadows[I];
             HeadParts[I]->MarkRenderStateDirty();
         }
-    UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_FP_PRIMITIVES on=%d parts=%d scale=%.3f"), bOn, ViewParts.Num(), FirstPersonScale);
+    UE_LOGF(LogSCPlayer, Display, "PLAYER_FP_PRIMITIVES on=%d parts=%d scale=%.3f", bOn, ViewParts.Num(), FirstPersonScale);
 }
 void USCPlayerBodyComponent::UpdateFirstPersonScale(const FVector& EyeWorld, float DeltaSeconds, float FootPlantWeight)
 {
@@ -925,7 +925,7 @@ void USCPlayerBodyComponent::AddOrbit(float YawDegrees, float PitchDegrees)
 void USCPlayerBodyComponent::ResetOrbit()
 {
     OrbitYaw = OrbitPitch = 0;
-    UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_VIEW orbit reset"));
+    UE_LOGF(LogSCPlayer, Display, "PLAYER_VIEW orbit reset");
     if (Kit && bThirdPerson) ApplyView();
 }
 void USCPlayerBodyComponent::SetTrigger(bool bDown)
@@ -945,7 +945,7 @@ void USCPlayerBodyComponent::SetThirdPerson(bool bOn, float InOrbitYaw, float In
     if (InOrbitDistance > 0) OrbitDistance = InOrbitDistance;
     OrbitFocusHeight = FocusHeight;
     OrbitFocusAhead = FocusAhead;
-    UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_VIEW mode=%s orbit_yaw=%.0f distance=%.0f"), bOn ? TEXT("tp") : TEXT("fp"), OrbitYaw, OrbitDistance);
+    UE_LOGF(LogSCPlayer, Display, "PLAYER_VIEW mode=%ls orbit_yaw=%.0f distance=%.0f", bOn ? TEXT("tp") : TEXT("fp"), OrbitYaw, OrbitDistance);
     if (Kit) ApplyView();
 }
 void USCPlayerBodyComponent::BeginSelect(int32 Slot, float AlreadyElapsed, float FrameDelta)
@@ -960,7 +960,7 @@ void USCPlayerBodyComponent::BeginSelect(int32 Slot, float AlreadyElapsed, float
     Weapons.BeginSelect(Slot, Seconds, AlreadyElapsed);
     WeaponSound(Slot, TEXT("soundDatabase.select"));
     UpdateProfile();
-    UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_WEAPON state=Selecting weapon=%s seconds=%.3f view=%s"), *Data->Weapons[Slots[Slot]].Entity, Seconds,
+    UE_LOGF(LogSCPlayer, Display, "PLAYER_WEAPON state=Selecting weapon=%ls seconds=%.3f view=%ls", *Data->Weapons[Slots[Slot]].Entity, Seconds,
            bThirdPerson ? TEXT("tp") : TEXT("fp"));
 }
 void USCPlayerBodyComponent::BeginDeselect(int32 Then)
@@ -968,7 +968,7 @@ void USCPlayerBodyComponent::BeginDeselect(int32 Then)
     const float Seconds = Animator.PlayOneShot(FSCPlayerAnimator::DeselectFragment, MakeInput(0));
     Weapons.BeginDeselect(Seconds, Then);
     WeaponSound(Weapons.GetActive(), TEXT("soundDatabase.deselect"));
-    UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_WEAPON state=Deselecting weapon=%s seconds=%.3f then=%d"), *SlotWeapon(Weapons.GetActive())->Entity,
+    UE_LOGF(LogSCPlayer, Display, "PLAYER_WEAPON state=Deselecting weapon=%ls seconds=%.3f then=%d", *SlotWeapon(Weapons.GetActive())->Entity,
            Seconds, Weapons.GetQueued() + 1);
 }
 void USCPlayerBodyComponent::WeaponSound(int32 Slot, const TCHAR* Action) const
@@ -985,7 +985,7 @@ bool USCPlayerBodyComponent::RequestSlot(int32 Slot)
     case ESCWeaponAction::Select: BeginSelect(Slot); return true;
     case ESCWeaponAction::Deselect: BeginDeselect(Slot == Weapons.GetActive() ? INDEX_NONE : Slot); return true;
     default:
-        UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_WEAPON ignored request=%d state=%s"), Slot + 1, FSCWeaponStateMachine::Name(Weapons.GetState()));
+        UE_LOGF(LogSCPlayer, Display, "PLAYER_WEAPON ignored request=%d state=%ls", Slot + 1, FSCWeaponStateMachine::Name(Weapons.GetState()));
         return false;
     }
 }
@@ -1003,7 +1003,7 @@ void USCPlayerBodyComponent::UpdateProfile()
     Profile.WalkSpeed = Slow * 100;
     Profile.RunSpeed = Fast * 100;
     C->SetProfile(Profile);
-    UE_LOG(LogSCPlayer, Display, TEXT("PLAYER_PROFILE weapon=%s walk_cm_s=%.0f run_cm_s=%.0f"), Weapon.IsEmpty() ? TEXT("-") : *Weapon,
+    UE_LOGF(LogSCPlayer, Display, "PLAYER_PROFILE weapon=%ls walk_cm_s=%.0f run_cm_s=%.0f", Weapon.IsEmpty() ? TEXT("-") : *Weapon,
            Profile.WalkSpeed, Profile.RunSpeed);
 }
 FString USCPlayerBodyComponent::HUDLine() const

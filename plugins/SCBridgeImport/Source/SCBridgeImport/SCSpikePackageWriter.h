@@ -30,7 +30,7 @@ public:
             {
                 if (FPlatformTime::Seconds() > Deadline)
                 {
-                    UE_LOG(LogTemp, Error, TEXT("WP-U0 cooked data not ready: %s"), *Object->GetPathName());
+                    UE_LOGF(LogTemp, Error, "WP-U0 cooked data not ready: %ls", *Object->GetPathName());
                     return EPackageWriterResult::Error;
                 }
                 FPlatformProcess::Sleep(0.01f);

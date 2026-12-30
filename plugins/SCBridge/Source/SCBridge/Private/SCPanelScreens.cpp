@@ -76,7 +76,7 @@ int32 ASCVehicle::RefreshPanelScreens()
         C->SetMaterial(Face.Slot, Material);
         Face.Shown = Shown;
         ++Swapped;
-        UE_LOG(LogSCPanelScreens, Display, TEXT("PANEL_SCREEN face=%d component=%s slot=%d state=%s"), Index, *C->GetName(), Face.Slot,
+        UE_LOGF(LogSCPanelScreens, Display, "PANEL_SCREEN face=%d component=%ls slot=%d state=%ls", Index, *C->GetName(), Face.Slot,
                Shown.IsEmpty() ? TEXT("default") : *Shown);
     }
     return Swapped;
@@ -163,7 +163,7 @@ int32 ASCVehicle::SetPanelHover(int32 Aim, const FString& Node)
         FString& Hovered = ScreenFaces[PanelAims[I].Face].Hovered;
         const FString Want = I == Aim ? Node : FString();
         if (Hovered == Want) continue;
-        UE_LOG(LogSCPanelScreens, Display, TEXT("PANEL_HOVER face=%d node=%s"), PanelAims[I].Face, Want.IsEmpty() ? TEXT("-") : *Want);
+        UE_LOGF(LogSCPanelScreens, Display, "PANEL_HOVER face=%d node=%ls", PanelAims[I].Face, Want.IsEmpty() ? TEXT("-") : *Want);
         Hovered = Want;
         bChanged = true;
     }
@@ -215,7 +215,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCScreensStates(
                     F.States.GetKeys(Keys);
                     Keys.Sort();
                     const USCRigComponent* Door = V->DoorForPanel(F.Panel.Get());
-                    UE_LOG(LogSCPanelScreens, Display, TEXT("SCREEN_STATE index=%d component=%s slot=%d image=%s states=%s shown=%s pinned=%s door=%s door_index=%d"),
+                    UE_LOGF(LogSCPanelScreens, Display, "SCREEN_STATE index=%d component=%ls slot=%d image=%ls states=%ls shown=%ls pinned=%ls door=%ls door_index=%d",
                            Index, *GetNameSafe(F.Component.Get()), F.Slot, *FPaths::GetBaseFilename(F.Image), *FString::Join(Keys, TEXT(",")),
                            F.Shown.IsEmpty() ? TEXT("default") : *F.Shown, F.Pinned.IsEmpty() ? TEXT("-") : *F.Pinned,
                            Door ? *Door->OwnerEntity : TEXT("-"), Door ? V->DoorForRig(Door) : INDEX_NONE);
@@ -225,8 +225,8 @@ static FAutoConsoleCommandWithWorldAndArgs GSCScreensStates(
             if (Args.Num() >= 2)
             {
                 const int32 Swapped = V->RefreshPanelScreens();
-                UE_LOG(LogSCPanelScreens, Display, TEXT("SCREEN_STATES_PIN swapped=%d"), Swapped);
+                UE_LOGF(LogSCPanelScreens, Display, "SCREEN_STATES_PIN swapped=%d", Swapped);
             }
         }
-        if (Args.IsEmpty()) UE_LOG(LogSCPanelScreens, Display, TEXT("SCREEN_STATES count=%d"), Base);
+        if (Args.IsEmpty()) UE_LOGF(LogSCPanelScreens, Display, "SCREEN_STATES count=%d", Base);
     }));

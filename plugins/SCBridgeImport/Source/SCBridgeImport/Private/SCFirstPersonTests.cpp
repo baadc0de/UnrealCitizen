@@ -353,7 +353,7 @@ bool FSCFirstPersonCollision::RunTest(const FString&)
             else Character->SetActorLocation(Start,false,nullptr,ETeleportType::TeleportPhysics);
         }
     }
-    UE_LOG(LogTemp, Display, TEXT("P1_WALK spawn=%d kind=%s"), WalkSpawn, V->SpawnPoints.IsValidIndex(WalkSpawn) ? *V->SpawnPoints[WalkSpawn].Kind.ToString() : TEXT("-"));
+    UE_LOGF(LogTemp, Display, "P1_WALK spawn=%d kind=%ls", WalkSpawn, V->SpawnPoints.IsValidIndex(WalkSpawn) ? *V->SpawnPoints[WalkSpawn].Kind.ToString() : TEXT("-"));
     TestTrue(TEXT("scripted walk makes progress"), Walked);
     TestTrue(TEXT("walk retains floor contact"), FloorFrames >= 20);
     TestEqual(TEXT("walk did not fall through and recover"), Character->RecoveryCount, 0);
@@ -406,12 +406,12 @@ bool FSCFirstPersonCollision::RunTest(const FString&)
         TestTrue(TEXT("held input runs"), Character->IsRunning());
         StepCharacter(Character, 40);
         TestFalse(TEXT("timed input released"), Character->IsHoldingMove() || Character->IsRunning());
-        UE_LOG(LogTemp, Display, TEXT("P1_HOLD_MOVE moved_cm=%.1f"), FVector::Dist2D(Before, Character->GetActorLocation()));
+        UE_LOGF(LogTemp, Display, "P1_HOLD_MOVE moved_cm=%.1f", FVector::Dist2D(Before, Character->GetActorLocation()));
     }
     Character->SetActorLocation(FVector(Start.X,Start.Y,V->ExplorationBounds().Min.Z-1000));
     Character->Tick(1.f/60);
     TestEqual(TEXT("fall recovery"), Character->RecoveryCount,1);
-    UE_LOG(LogTemp, Display, TEXT("P1_VERIFY passed=%d soft=%d refitted=%d surface_hits=%d attached_bodies=%d seats=%d spawns=%d doors=%d toggles=%d walk=%d floor_frames=%d hits=%d recovery=%d import_s=%.3f"),
+    UE_LOGF(LogTemp, Display, "P1_VERIFY passed=%d soft=%d refitted=%d surface_hits=%d attached_bodies=%d seats=%d spawns=%d doors=%d toggles=%d walk=%d floor_frames=%d hits=%d recovery=%d import_s=%.3f",
         !HasAnyErrors(),Soft,Refitted,SurfaceHits,AttachedBodies,ExpectedSeats,V->SpawnPoints.Num(),V->Doors.Num(),Toggles,Walked,FloorFrames,Character->CapsuleHits,Character->RecoveryCount,Result.TotalSeconds);
     Character->Destroy();
     FSCImporter::Unload(World);

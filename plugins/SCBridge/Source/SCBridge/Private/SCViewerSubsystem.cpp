@@ -167,11 +167,11 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     FString HarnessPackage;
     const bool bHarness = FParse::Value(FCommandLine::Get(), TEXT("SCPackage="), HarnessPackage);
     if (!bHarness && !NoArchive() && Client) OpenArchive(FString());
-    else if (NoArchive()) UE_LOG(LogSCViewer, Display, TEXT("ARCHIVE not opened (-SCNoArchive)"));
+    else if (NoArchive()) UE_LOGF(LogSCViewer, Display, "ARCHIVE not opened (-SCNoArchive)");
     if (bHarness && !Importer)
     {
         // The harness is the importer plugin's: without it nothing would import, verify or exit.
-        UE_LOG(LogSCViewer, Error, TEXT("SC_IMPORT_UNAVAILABLE -SCPackage=%s: this build has no importer (the SCBridgeImport plugin)"), *HarnessPackage);
+        UE_LOGF(LogSCViewer, Error, "SC_IMPORT_UNAVAILABLE -SCPackage=%ls: this build has no importer (the SCBridgeImport plugin)", *HarnessPackage);
         FPlatformMisc::RequestExitWithStatus(true, 1); // forced: a graceful request exits 0 from GuardedMain
     }
     // Environment: -SCEnvironment wins; -SCDefaults (reproducible review routes) keeps the procedural hangar; else
@@ -194,7 +194,7 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         for (UWorld* W : Marked)
             if (W)
                 ForEachObjectWithOuter(W, [](UObject* O) {
-                    if (O->IsRooted()) UE_LOG(LogSCViewer, Error, TEXT("WORLD_TEARDOWN_ROOTED %s"), *O->GetFullName());
+                    if (O->IsRooted()) UE_LOGF(LogSCViewer, Error, "WORLD_TEARDOWN_ROOTED %ls", *O->GetFullName());
                 });
     }) : FDelegateHandle();
 }
@@ -240,7 +240,7 @@ void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
         EnvSource.Reset();
         bEnvironmentPending = false;
         EnvPlaceInTicks = 0;
-        UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT cancelled: %s"), TornDown);
+        UE_LOGF(LogSCViewer, Display, "ENVIRONMENT cancelled: %ls", TornDown);
     }
     EnvLevel = nullptr; // a shown hangar's streaming level is the world's too
     if (bKitCancelled)
@@ -259,7 +259,7 @@ void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
 bool USCViewerSubsystem::RefuseInTornDownWorld(const TCHAR* What) const
 {
     if (!bWorldTornDown) return false;
-    UE_LOG(LogSCViewer, Warning, TEXT("%s refused: the viewer's world is being torn down"), What);
+    UE_LOGF(LogSCViewer, Warning, "%ls refused: the viewer's world is being torn down", What);
     return true;
 }
 
@@ -332,7 +332,7 @@ int32 USCViewerSubsystem::DestroyHeadless(USCViewerSubsystem* Viewer)
     }
     Instance->RemoveFromRoot();
     const int32 Alive = CollectAndCount(Tracked);
-    UE_LOG(LogSCViewer, Display, TEXT("VIEWER_HEADLESS_TEARDOWN in_flight=%d tracked=%d alive_after_gc=%d"), bInFlight, Tracked.Num(), Alive);
+    UE_LOGF(LogSCViewer, Display, "VIEWER_HEADLESS_TEARDOWN in_flight=%d tracked=%d alive_after_gc=%d", bInFlight, Tracked.Num(), Alive);
     return Alive;
 }
 void USCViewerSubsystem::TrackSession(const UObject* Actor, const FString& Session, TArray<TWeakObjectPtr<UObject>>& Out)
@@ -383,13 +383,13 @@ void USCViewerSubsystem::OpenArchive(const FString& P4kPath)
     // A pick waiting for a ready archive's next tick is busy: it is not carried over to another archive.
     if (ArchiveState == ESCArchiveState::Opening || IsBusy())
     {
-        UE_LOG(LogSCViewer, Warning, TEXT("OpenArchive ignored: an open or load is in progress"));
+        UE_LOGF(LogSCViewer, Warning, "OpenArchive ignored: an open or load is in progress");
         return;
     }
     if (!Client)
     {
         // The archive stays closed: no reader in this build (ISCArchive::Create, the importer plugin's).
-        UE_LOG(LogSCViewer, Warning, TEXT("VIEWER_ARCHIVE_UNAVAILABLE this build has no archive reader (the SCBridgeImport plugin)"));
+        UE_LOGF(LogSCViewer, Warning, "VIEWER_ARCHIVE_UNAVAILABLE this build has no archive reader (the SCBridgeImport plugin)");
         return;
     }
     ArchivePath = P4kPath.IsEmpty() ? USCViewerSettings::Get()->ResolveArchivePath() : P4kPath;
@@ -401,7 +401,7 @@ void USCViewerSubsystem::OpenArchive(const FString& P4kPath)
     EnvironmentChoices.Reset();
     bCatalogWanted = false; // asked for again by a consumer of this archive's lists (an open menu asks every tick)
     if (!CacheDir.IsEmpty()) IFileManager::Get().MakeDirectory(*CacheDir, true);
-    UE_LOG(LogSCViewer, Display, TEXT("VIEWER_ARCHIVE_OPEN p4k=%s cache=%s"), ArchivePath.IsEmpty() ? TEXT("<auto-discover>") : *ArchivePath,
+    UE_LOGF(LogSCViewer, Display, "VIEWER_ARCHIVE_OPEN p4k=%ls cache=%ls", ArchivePath.IsEmpty() ? TEXT("<auto-discover>") : *ArchivePath,
            CacheDir.IsEmpty() ? TEXT("<disabled>") : *CacheDir);
     OpenTask = Client->Open(ArchivePath, CacheDir);
 }
@@ -436,7 +436,7 @@ TArray<FSCEntityHit> USCViewerSubsystem::SearchEntities(const FString& Query, in
     if (ArchiveState != ESCArchiveState::Ready) return {};
     auto Task = Client->Search(Query, Limit);
     Task.Wait();
-    if (!Task.GetResult().Error.IsEmpty()) UE_LOG(LogSCViewer, Warning, TEXT("Search failed: %s"), *Task.GetResult().Error.ToString());
+    if (!Task.GetResult().Error.IsEmpty()) UE_LOGF(LogSCViewer, Warning, "Search failed: %ls", *Task.GetResult().Error.ToString());
     PollClientPanic();
     return Task.GetResult().Hits;
 }
@@ -595,7 +595,7 @@ TMap<FString, FLinearColor> USCViewerSubsystem::SavedPaintColors(const FString& 
         {
             FLinearColor C;
             if (Value.IsValid() && Value->Type == EJson::String && ASCVehicle::PaintChannels().Contains(FString(Channel)) && FromHex(Value->AsString(), C)) Out.Add(FString(Channel), C);
-            else UE_LOG(LogSCViewer, Warning, TEXT("PAINT_COLORS %s: %s %s is not a channel with a #RRGGBB colour (ignored)"), *PaintColorsFile(), *Entity, *Channel);
+            else UE_LOGF(LogSCViewer, Warning, "PAINT_COLORS %ls: %ls %ls is not a channel with a #RRGGBB colour (ignored)", *PaintColorsFile(), *Entity, *Channel);
         }
     }
     return Out;
@@ -630,7 +630,7 @@ bool USCViewerSubsystem::SetPaintColors(const TMap<FString, FLinearColor>& Overr
     FString Text;
     FJsonSerializer::Serialize(Store.ToSharedRef(), TJsonWriterFactory<>::Create(&Text));
     if (!FFileHelper::SaveStringToFile(Text, *PaintColorsFile(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
-        UE_LOG(LogSCViewer, Warning, TEXT("PAINT_COLORS cannot write %s"), *PaintColorsFile());
+        UE_LOGF(LogSCViewer, Warning, "PAINT_COLORS cannot write %ls", *PaintColorsFile());
     return true;
 }
 
@@ -663,7 +663,7 @@ void USCViewerSubsystem::FitEnvironmentToShip()
     }
     const FSCHangarCapacity* Pick = Best ? Best : Largest;
     const FString Choice = FPaths::GetPath(Preferred) / Pick->Name + TEXT(".socpak");
-    UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT_FIT ship_m=%.1fx%.1fx%.1f (x %.1f..%.1f y %.1f..%.1f) preferred=%s holds=%d choice=%s bay_m=%.1fx%.1f clearance_m=%.1f"),
+    UE_LOGF(LogSCViewer, Display, "ENVIRONMENT_FIT ship_m=%.1fx%.1fx%.1f (x %.1f..%.1f y %.1f..%.1f) preferred=%ls holds=%d choice=%ls bay_m=%.1fx%.1f clearance_m=%.1f",
            ShipBox.GetSize().X / 100, ShipBox.GetSize().Y / 100, ShipBox.Max.Z / 100, ShipBox.Min.X / 100, ShipBox.Max.X / 100, ShipBox.Min.Y / 100,
            ShipBox.Max.Y / 100, *Chosen->Name, Chosen->Holds(ShipBox), *Pick->Name, Pick->BayCm.X / 100, Pick->BayCm.Y / 100, Pick->ClearanceCm / 100);
     if (Choice != EnvironmentFolder.Replace(TEXT("\\"), TEXT("/"))) RequestEnvironment(Choice);
@@ -694,7 +694,7 @@ void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
     EnvironmentFolder = Folder.TrimQuotes();
     bEnvironmentPending = !EnvironmentFolder.IsEmpty() && EnvironmentFolder != TEXT("none");
     if (!bEnvironmentPending) ShowMapHangar(true);
-    UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT request folder=\"%s\""), *EnvironmentFolder);
+    UE_LOGF(LogSCViewer, Display, "ENVIRONMENT request folder=\"%ls\"", *EnvironmentFolder);
 }
 
 void USCViewerSubsystem::UnloadEnvironmentLevel()
@@ -781,7 +781,7 @@ TSharedPtr<const FSCPlayerClipMap> USCViewerSubsystem::GetPreparedTraversalClips
         : TraversalData->BodyLevel != PreparedPlayerLevel ? TEXT("was read for another body") : nullptr;
     if (!Problem) return TraversalData->Clips;
     if (!bTraversalWarned)
-        UE_LOG(LogSCViewer, Warning, TEXT("TRAVERSAL_CLIPS %s %s (body %s)"), *PreparedTraversal, Problem, *PreparedPlayerLevel);
+        UE_LOGF(LogSCViewer, Warning, "TRAVERSAL_CLIPS %ls %ls (body %ls)", *PreparedTraversal, Problem, *PreparedPlayerLevel);
     bTraversalWarned = true;
     return nullptr;
 }
@@ -849,7 +849,7 @@ void USCViewerSubsystem::SetSpace(bool bInSpace)
         if (SpaceFill.IsValid()) SpaceFill->Destroy();
         SpaceFill.Reset();
     }
-    UE_LOG(LogSCViewer, Display, TEXT("VIEWER_SPACE on=%d gravity_z=%.1f sun=%d"), bSpace, World->GetGravityZ(), SpaceSun.IsValid());
+    UE_LOGF(LogSCViewer, Display, "VIEWER_SPACE on=%d gravity_z=%.1f sun=%d", bSpace, World->GetGravityZ(), SpaceSun.IsValid());
 }
 
 void USCViewerSubsystem::SetSpaceSunLux(float Lux)
@@ -857,7 +857,7 @@ void USCViewerSubsystem::SetSpaceSunLux(float Lux)
     SpaceSunLux = FMath::Max(Lux, 0.f);
     if (SpaceSun.IsValid()) SpaceSun->GetLightComponent()->SetIntensity(SpaceSunLux);
     if (SpaceFill.IsValid()) SpaceFill->GetLightComponent()->SetIntensity(SpaceSunLux * SpaceFillShare);
-    UE_LOG(LogSCViewer, Display, TEXT("VIEWER_SPACE sun_lux=%.0f sun=%d"), SpaceSunLux, SpaceSun.IsValid());
+    UE_LOGF(LogSCViewer, Display, "VIEWER_SPACE sun_lux=%.0f sun=%d", SpaceSunLux, SpaceSun.IsValid());
 }
 
 static FAutoConsoleCommandWithWorldAndArgs GSCSpaceSun(
@@ -866,7 +866,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCSpaceSun(
         USCViewerSubsystem* V = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr;
         if (!V) return;
         if (Args.IsValidIndex(0)) V->SetSpaceSunLux(FCString::Atof(*Args[0]));
-        else UE_LOG(LogSCViewer, Display, TEXT("VIEWER_SPACE sun_lux=%.0f"), V->GetSpaceSunLux());
+        else UE_LOGF(LogSCViewer, Display, "VIEWER_SPACE sun_lux=%.0f", V->GetSpaceSunLux());
     }));
 
 void USCViewerSubsystem::ShowMapHangar(bool bShow)
@@ -888,7 +888,7 @@ void USCViewerSubsystem::ShowMapHangar(bool bShow)
     }
     for (TObjectIterator<USkyLightComponent> It; It; ++It)
         if (It->GetWorld() == World) It->RecaptureSky();
-    UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT map_hangar=%s actors=%d"), bShow ? TEXT("shown") : TEXT("hidden"), Changed);
+    UE_LOGF(LogSCViewer, Display, "ENVIRONMENT map_hangar=%ls actors=%d", bShow ? TEXT("shown") : TEXT("hidden"), Changed);
 }
 
 void USCViewerSubsystem::BeginEnvironmentImport(TSharedPtr<FSCPackageSource> Source)
@@ -897,7 +897,7 @@ void USCViewerSubsystem::BeginEnvironmentImport(TSharedPtr<FSCPackageSource> Sou
     const FString Scene = FSCPlayerKit::FindRootScene(*EnvSource);
     if (Scene.IsEmpty())
     {
-        UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: no single root scene.json in %s"), *EnvironmentFolder);
+        UE_LOGF(LogSCViewer, Error, "ENVIRONMENT failed: no single root scene.json in %ls", *EnvironmentFolder);
         EnvSource.Reset();
         return;
     }
@@ -914,7 +914,7 @@ void USCViewerSubsystem::BeginEnvironmentImport(TSharedPtr<FSCPackageSource> Sou
     ISCImporting* const Importer = ISCImporting::Get();
     if (!Importer)
     {
-        UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: %s"), TEXT("this build has no importer (the SCBridgeImport plugin)"));
+        UE_LOGF(LogSCViewer, Error, "ENVIRONMENT failed: %ls", TEXT("this build has no importer (the SCBridgeImport plugin)"));
         EnvSource.Reset();
         return;
     }
@@ -945,7 +945,7 @@ void USCViewerSubsystem::StepEnvironment()
             if (!Catalog.bReady && Catalog.Error.IsEmpty()) Catalog.Error = TEXT("the catalogue did not list"); // a failure is always named
             EnvironmentChoices.Reset();
             for (const FSCCatalogEntry& E : Catalog.Environments) EnvironmentChoices.Add(E.Id);
-            UE_LOG(LogSCViewer, Display, TEXT("VIEWER_CATALOG environments=%d vehicles=%d%s%s"), Catalog.Environments.Num(), Catalog.Vehicles.Num(),
+            UE_LOGF(LogSCViewer, Display, "VIEWER_CATALOG environments=%d vehicles=%d%ls%ls", Catalog.Environments.Num(), Catalog.Vehicles.Num(),
                    Catalog.Error.IsEmpty() ? TEXT("") : TEXT(" error="), *Catalog.Error);
         }
     }
@@ -953,7 +953,7 @@ void USCViewerSubsystem::StepEnvironment()
     {
         if (EnvLevel->GetLevelStreamingState() == ELevelStreamingState::FailedToLoad)
         {
-            UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: the cooked level %s did not load"), *EnvLevel->GetWorldAssetPackageName());
+            UE_LOGF(LogSCViewer, Error, "ENVIRONMENT failed: the cooked level %ls did not load", *EnvLevel->GetWorldAssetPackageName());
             UnloadEnvironmentLevel();
             return;
         }
@@ -963,7 +963,7 @@ void USCViewerSubsystem::StepEnvironment()
             if (auto* Cooked = Cast<ASCVehicle>(Actor)) { Environment = Cooked; break; }
         if (!Environment.IsValid())
         {
-            UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: cooked level %s holds no environment actor"), *EnvLevel->GetWorldAssetPackageName());
+            UE_LOGF(LogSCViewer, Error, "ENVIRONMENT failed: cooked level %ls holds no environment actor", *EnvLevel->GetWorldAssetPackageName());
             UnloadEnvironmentLevel();
             return;
         }
@@ -981,7 +981,7 @@ void USCViewerSubsystem::StepEnvironment()
             FSCEnvironment::PlaceOnFloor(Environment.Get(), ViewerFloorZ, Vehicle.Get());
             Environment->BuildWaypoints();
         }
-        UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT_COOKED level=%s seconds=%.1f"), *EnvLevel->GetWorldAssetPackageName(), FPlatformTime::Seconds() - EnvStart);
+        UE_LOGF(LogSCViewer, Display, "ENVIRONMENT_COOKED level=%ls seconds=%.1f", *EnvLevel->GetWorldAssetPackageName(), FPlatformTime::Seconds() - EnvStart);
         return;
     }
     const bool bShipIdle = Phase != ESCLoadPhase::Exporting && Phase != ESCLoadPhase::Parsing && Phase != ESCLoadPhase::Importing;
@@ -998,7 +998,7 @@ void USCViewerSubsystem::StepEnvironment()
             EnvStart = FPlatformTime::Seconds();
             EnvArchiveGeneration = ArchiveGeneration;
             EnvLevel = ULevelStreamingDynamic::LoadLevelInstance(GetViewerWorld(), Cooked, FVector::ZeroVector, FRotator::ZeroRotator, bOK);
-            UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT_COOKED_LOAD level=%s ok=%d"), *Cooked, bOK);
+            UE_LOGF(LogSCViewer, Display, "ENVIRONMENT_COOKED_LOAD level=%ls ok=%d", *Cooked, bOK);
             if (!bOK) EnvLevel = nullptr;
             return;
         }
@@ -1009,7 +1009,7 @@ void USCViewerSubsystem::StepEnvironment()
                 // No archive reader in this build (a packaged game), or none opened (-SCNoArchive): only a prepared
                 // environment can show; nothing to wait for.
                 bEnvironmentPending = false;
-                UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: %s is not prepared and this run has no archive reader"), *EnvironmentFolder);
+                UE_LOGF(LogSCViewer, Error, "ENVIRONMENT failed: %ls is not prepared and this run has no archive reader", *EnvironmentFolder);
                 return;
             }
             if (ArchiveState != ESCArchiveState::Ready) return; // wait for the archive
@@ -1026,7 +1026,7 @@ void USCViewerSubsystem::StepEnvironment()
         bEnvironmentPending = false;
         if (EnvironmentFolder.EndsWith(TEXT(".valley"), ESearchCase::IgnoreCase))
         {
-            UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: the generated valley %s is not prepared"), *EnvironmentFolder); // it exists only so
+            UE_LOGF(LogSCViewer, Error, "ENVIRONMENT failed: the generated valley %ls is not prepared", *EnvironmentFolder); // it exists only so
             return;
         }
         EnvStart = FPlatformTime::Seconds();
@@ -1040,15 +1040,15 @@ void USCViewerSubsystem::StepEnvironment()
         EnvExport = {};
         if (EnvProgress && EnvProgress->IsCancelRequested())
         {
-            UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT cancelled: export %s"), *EnvironmentFolder); // a newer choice follows
+            UE_LOGF(LogSCViewer, Display, "ENVIRONMENT cancelled: export %ls", *EnvironmentFolder); // a newer choice follows
             return;
         }
         if (!Exported.bOK)
         {
-            UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: export %s: %s"), *EnvironmentFolder, *Exported.Error.ToString());
+            UE_LOGF(LogSCViewer, Error, "ENVIRONMENT failed: export %ls: %ls", *EnvironmentFolder, *Exported.Error.ToString());
             return;
         }
-        UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT_EXPORT socpak=%s bytes=%lld seconds=%.1f cache_hit=%d"), *EnvironmentFolder, Exported.Tar.Num(),
+        UE_LOGF(LogSCViewer, Display, "ENVIRONMENT_EXPORT socpak=%ls bytes=%lld seconds=%.1f cache_hit=%d", *EnvironmentFolder, Exported.Tar.Num(),
                Exported.Seconds, Exported.Cache.bLastHit);
         EnvParse = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Tar = MoveTemp(Exported.Tar)]() mutable {
             return TSharedPtr<FSCTarPackageSource>(MakeShared<FSCTarPackageSource>(MoveTemp(Tar)));
@@ -1062,12 +1062,12 @@ void USCViewerSubsystem::StepEnvironment()
         EnvParse = {};
         if (EnvProgress && EnvProgress->IsCancelRequested())
         {
-            UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT cancelled: parse %s"), *EnvironmentFolder);
+            UE_LOGF(LogSCViewer, Display, "ENVIRONMENT cancelled: parse %ls", *EnvironmentFolder);
             return;
         }
         if (!Parsed || !Parsed->IsValid())
         {
-            UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: %s"), Parsed ? *Parsed->GetError() : TEXT("cannot read the package"));
+            UE_LOGF(LogSCViewer, Error, "ENVIRONMENT failed: %ls", Parsed ? *Parsed->GetError() : TEXT("cannot read the package"));
             return;
         }
         BeginEnvironmentImport(Parsed);
@@ -1079,12 +1079,12 @@ void USCViewerSubsystem::StepEnvironment()
         Environment = Result.Vehicle;
         ShowMapHangar(false);
         const FBox Bounds = Environment->GetComponentsBoundingBox(true);
-        UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT_IMPORT seconds=%.3f meshes=%d instances=%d lights=%d bounds=%s cache_hits=%d mesh_builds=%d collision_builds=%d"),
+        UE_LOGF(LogSCViewer, Display, "ENVIRONMENT_IMPORT seconds=%.3f meshes=%d instances=%d lights=%d bounds=%ls cache_hits=%d mesh_builds=%d collision_builds=%d",
                FPlatformTime::Seconds() - EnvStart, Result.MeshCount, Result.InstanceCount, Environment->Lights.Num(), *Bounds.ToString(),
                Result.CachedMeshes, Result.MeshBuilds, Result.CollisionBuilds);
         EnvPlaceInTicks = 2; // components settle; placement uses the bind pose, then the presented state is applied
     }
-    else UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: %s"), *Result.Error);
+    else UE_LOGF(LogSCViewer, Error, "ENVIRONMENT failed: %ls", *Result.Error);
     EnvJob.Reset();
     EnvSource.Reset();
 }
@@ -1176,7 +1176,7 @@ bool USCViewerSubsystem::LoadPreparedEntity(const FString& Entity, const FString
 {
     if (Level.IsEmpty() || !FPackageName::DoesPackageExist(Level))
     {
-        UE_LOG(LogSCViewer, Warning, TEXT("LoadPreparedEntity(%s) refused: no level %s"), *Entity, *Level);
+        UE_LOGF(LogSCViewer, Warning, "LoadPreparedEntity(%ls) refused: no level %ls", *Entity, *Level);
         return false;
     }
     return StartLoad(Entity, nullptr, Level, ShipIdentity, /*bBesidePreparedEnvironment=*/true);
@@ -1188,7 +1188,7 @@ bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOpti
     const bool bBusy = bBesidePreparedEnvironment && !Cooked.IsEmpty() ? IsBusyForPreparedLoad() : IsBusy();
     if (Entity.IsEmpty() || bBusy || (ArchiveState != ESCArchiveState::Ready && Cooked.IsEmpty()))
     {
-        UE_LOG(LogSCViewer, Warning, TEXT("LoadEntity(%s) refused: %s"), *Entity,
+        UE_LOGF(LogSCViewer, Warning, "LoadEntity(%ls) refused: %ls", *Entity,
                Entity.IsEmpty() ? TEXT("no entity") : bBusy ? TEXT("a load is running")
                : CanReadArchive() ? TEXT("archive not open") : TEXT("the ship is not prepared and this build reads no archive"));
         return false;
@@ -1210,7 +1210,7 @@ bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOpti
     if (!Cooked.IsEmpty()) PendingKey += TEXT("|") + Cooked; // another level of the entity (a prepared paint) is another load
     PendingShipLevel = Cooked;
     LoadStart = FPlatformTime::Seconds();
-    UE_LOG(LogSCViewer, Display, TEXT("VIEWER_LOAD_START entity=%s options=\"%s\""), *Entity, *Report.Options);
+    UE_LOGF(LogSCViewer, Display, "VIEWER_LOAD_START entity=%ls options=\"%ls\"", *Entity, *Report.Options);
     if (!bRebuildProcessed && PendingKey == LoadedKey && Vehicle.IsValid())
     {
         Report.bReused = true; // identical request: keep the live objects, skip export and import
@@ -1232,7 +1232,7 @@ bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOpti
         }
         ImportStart = FPlatformTime::Seconds();
         Phase = ESCLoadPhase::Importing;
-        UE_LOG(LogSCViewer, Display, TEXT("VIEWER_LOAD_COOKED entity=%s level=%s"), *Entity, *Cooked);
+        UE_LOGF(LogSCViewer, Display, "VIEWER_LOAD_COOKED entity=%ls level=%ls", *Entity, *Cooked);
         return true;
     }
     FSCExportOptions Ffi;
@@ -1612,7 +1612,7 @@ void USCViewerSubsystem::StepLoad(bool bBlocking)
             Report.PartialObjects = Partial.Num();
             Report.PartialObjectsAlive = bCount ? CollectAndCount(Partial) : 0;
             if (!bCount) CollectLater();
-            UE_LOG(LogSCViewer, Display, TEXT("VIEWER_IMPORT_CLEANUP stage=%d meshes_built_at_cancel=%d workers_pending_at_cancel=%d tracked=%d alive_after_gc=%d"),
+            UE_LOGF(LogSCViewer, Display, "VIEWER_IMPORT_CLEANUP stage=%d meshes_built_at_cancel=%d workers_pending_at_cancel=%d tracked=%d alive_after_gc=%d",
                    int32(Stage), Report.MeshesBuiltAtCancel, Report.bWorkersPendingAtCancel, Report.PartialObjects, Report.PartialObjectsAlive);
         }
         FinishLoad(Stage == ESCImportStage::Succeeded ? ESCLoadPhase::Succeeded
@@ -1864,13 +1864,13 @@ void USCViewerSubsystem::UnloadInternal(bool bCollect, bool bKeepExtras, bool bF
     if (bCollect && !bCount && bReleases)
     {
         CollectLater();
-        UE_LOG(LogSCViewer, Display, TEXT("VIEWER_UNLOAD collected by the engine in the next frames (sc.Viewer.CountUnloaded 1: at once, and counted)"));
+        UE_LOGF(LogSCViewer, Display, "VIEWER_UNLOAD collected by the engine in the next frames (sc.Viewer.CountUnloaded 1: at once, and counted)");
     }
     if (!bCount || Tracked.IsEmpty()) return;
     const int32 Alive = CollectAndCount(Tracked);
     Report.PreviousObjects = Tracked.Num();
     Report.PreviousObjectsAlive = Alive;
-    UE_LOG(LogSCViewer, Display, TEXT("VIEWER_UNLOAD tracked=%d alive_after_gc=%d live_static_meshes=%d live_textures=%d live_mids=%d"),
+    UE_LOGF(LogSCViewer, Display, "VIEWER_UNLOAD tracked=%d alive_after_gc=%d live_static_meshes=%d live_textures=%d live_mids=%d",
            Tracked.Num(), Alive, CountLive<UStaticMesh>(), CountLive<UTexture2D>(), CountLive<UMaterialInstanceDynamic>());
 }
 
@@ -1888,7 +1888,7 @@ void USCViewerSubsystem::PollClientPanic()
     Catalog.Revision = ArchiveGeneration;
     Catalog.Error = Error.ToString();
     EnvironmentChoices.Reset();
-    UE_LOG(LogSCViewer, Error, TEXT("VIEWER_ARCHIVE_LOST %s"), *Error.ToString());
+    UE_LOGF(LogSCViewer, Error, "VIEWER_ARCHIVE_LOST %ls", *Error.ToString());
 }
 
 bool USCViewerSubsystem::Tick(float)
@@ -1914,7 +1914,7 @@ bool USCViewerSubsystem::Tick(float)
                 Settings->Save();
             }
         }
-        UE_LOG(LogSCViewer, Display, TEXT("VIEWER_ARCHIVE ok=%d seconds=%.3f index_cache_hit=%d cache_bytes=%llu cache_entries=%llu cache_cap=%llu cache_events=\"%s\" error=\"%s\""),
+        UE_LOGF(LogSCViewer, Display, "VIEWER_ARCHIVE ok=%d seconds=%.3f index_cache_hit=%d cache_bytes=%llu cache_entries=%llu cache_cap=%llu cache_events=\"%ls\" error=\"%ls\"",
                Result.bOK, Result.Seconds, Result.bIndexCacheHit, CacheStats.Bytes, CacheStats.Entries, CacheStats.CapBytes, *Result.Cache.Events,
                *Result.Error.ToString());
     }
@@ -1949,7 +1949,7 @@ void USCViewerSubsystem::LogPhaseChange()
     if (Step == LastPhaseKey) return;
     LastPhaseKey = Step;
     if (!Step.IsEmpty())
-        UE_LOG(LogSCViewer, Display, TEXT("VIEWER_PHASE t=%.3f progress=%.3f %s"), FPlatformTime::Seconds() - LoadStart, GetLoadProgress(),
+        UE_LOGF(LogSCViewer, Display, "VIEWER_PHASE t=%.3f progress=%.3f %ls", FPlatformTime::Seconds() - LoadStart, GetLoadProgress(),
                *GetLoadPhaseText());
 }
 
@@ -1975,7 +1975,7 @@ bool USCViewerSubsystem::RequestPlayerKit()
             return false;
         }
         KitState = EPlayerKitState::Streaming;
-        UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT_START prepared=%s"), *PreparedPlayerLevel);
+        UE_LOGF(LogSCViewer, Display, "PLAYER_KIT_START prepared=%ls", *PreparedPlayerLevel);
         return true;
     }
     // -SCPlayerPackage=<kit tar|export folder> reads a kit from disk (no archive needed: folder harness, tests).
@@ -1989,7 +1989,7 @@ bool USCViewerSubsystem::RequestPlayerKit()
             return MakeShared<FSCTarPackageSource>(MoveTemp(Bytes));
         });
         KitState = EPlayerKitState::Parsing;
-        UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT_START package=%s"), *Package);
+        UE_LOGF(LogSCViewer, Display, "PLAYER_KIT_START package=%ls", *Package);
         return true;
     }
     if (ArchiveState != ESCArchiveState::Ready)
@@ -2004,7 +2004,7 @@ bool USCViewerSubsystem::RequestPlayerKit()
     KitProgress = MakeShared<FSCExportProgress, ESPMode::ThreadSafe>();
     KitExport = Client->ExportPlayer(Gender, Loadout, Weapons, bSpares, KitProgress.ToSharedRef());
     KitState = EPlayerKitState::Exporting;
-    UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT_START gender=%s loadout=%s weapons=%s spares=%d"), Gender.IsEmpty() ? TEXT("<default>") : *Gender,
+    UE_LOGF(LogSCViewer, Display, "PLAYER_KIT_START gender=%ls loadout=%ls weapons=%ls spares=%d", Gender.IsEmpty() ? TEXT("<default>") : *Gender,
            Loadout.IsEmpty() ? TEXT("<exporter default>") : *Loadout, Weapons.IsEmpty() ? TEXT("<all>") : *FString::Join(Weapons, TEXT(",")), bSpares);
     return true;
 }
@@ -2021,8 +2021,8 @@ void USCViewerSubsystem::FailPlayerKit(const FString& Error)
     int32 LiveVehicles = 0;
     if (UWorld* World = GetViewerWorld())
         for (TActorIterator<ASCVehicle> It(World); It; ++It) LiveVehicles += IsValid(*It) && !It->IsActorBeingDestroyed();
-    UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT_RELEASED live_vehicles=%d (the loaded ship counts one)"), LiveVehicles);
-    UE_LOG(LogSCViewer, Warning, TEXT("PLAYER_KIT result=Failed seconds=%.3f error=\"%s\" (first person stays capsule-only)"),
+    UE_LOGF(LogSCViewer, Display, "PLAYER_KIT_RELEASED live_vehicles=%d (the loaded ship counts one)", LiveVehicles);
+    UE_LOGF(LogSCViewer, Warning, "PLAYER_KIT result=Failed seconds=%.3f error=\"%ls\" (first person stays capsule-only)",
            FPlatformTime::Seconds() - KitStart, *Error);
     if (FirstPerson) FirstPerson->BodyStatus = GetPlayerKitStatus();
 }
@@ -2046,7 +2046,7 @@ void USCViewerSubsystem::ReleasePreparedPlayerKit()
     ReleaseKitObjects();
     KitState = EPlayerKitState::None;
     KitError.Reset();
-    UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT_RELEASED prepared=%s"), *PreparedPlayerLevel);
+    UE_LOGF(LogSCViewer, Display, "PLAYER_KIT_RELEASED prepared=%ls", *PreparedPlayerLevel);
     if (FirstPerson) FirstPerson->BodyStatus = GetPlayerKitStatus();
 }
 FString USCViewerSubsystem::GetPlayerKitStatus() const
@@ -2108,8 +2108,8 @@ void USCViewerSubsystem::StepPreparedPlayerKit(bool bBlocking)
     KitData = Body->PlayerKit->Kit;
     KitClips = Body->PlayerKit->Clips;
     KitState = EPlayerKitState::Ready;
-    for (const FString& D : KitData->Diagnostics) UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT_DIAGNOSTIC %s"), *D);
-    UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT result=Ready prepared=1 seconds=%.3f gender=%s loadout=%s weapons=%d states=%d blend_spaces=%d clips=%d rigs=%d"),
+    for (const FString& D : KitData->Diagnostics) UE_LOGF(LogSCViewer, Display, "PLAYER_KIT_DIAGNOSTIC %ls", *D);
+    UE_LOGF(LogSCViewer, Display, "PLAYER_KIT result=Ready prepared=1 seconds=%.3f gender=%ls loadout=%ls weapons=%d states=%d blend_spaces=%d clips=%d rigs=%d",
            FPlatformTime::Seconds() - KitStart, *KitData->Gender, *KitData->Loadout, KitData->Weapons.Num(), KitData->States.Num(), KitData->BlendSpaces.Num(),
            KitClips->Num(), KitActor->Rigs.Num());
     AttachPlayerKit();
@@ -2161,7 +2161,7 @@ void USCViewerSubsystem::StepPlayerKit(bool bBlocking)
         }
         FSCExportResult Result = MoveTemp(KitExport.GetResult());
         KitExport = {};
-        UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT_EXPORT ok=%d seconds=%.3f bytes=%lld cache_hit=%d"), Result.bOK, Result.Seconds, Result.Tar.Num(),
+        UE_LOGF(LogSCViewer, Display, "PLAYER_KIT_EXPORT ok=%d seconds=%.3f bytes=%lld cache_hit=%d", Result.bOK, Result.Seconds, Result.Tar.Num(),
                Result.Cache.bLastHit);
         if (!Result.bOK)
         {
@@ -2214,7 +2214,7 @@ void USCViewerSubsystem::StepPlayerKit(bool bBlocking)
         }
         KitActor = KitJob->GetResult().Vehicle.Get();
         if (KitActor) KitActor->SetActorHiddenInGame(true); // unpublished: never visible before it is validated
-        UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT_IMPORT seconds=%.3f rigs=%d meshes=%d warnings=%d"), KitJob->GetResult().TotalSeconds,
+        UE_LOGF(LogSCViewer, Display, "PLAYER_KIT_IMPORT seconds=%.3f rigs=%d meshes=%d warnings=%d", KitJob->GetResult().TotalSeconds,
                KitActor ? KitActor->Rigs.Num() : 0, KitActor ? KitActor->Meshes.Num() : 0, KitJob->GetResult().Warnings.Num());
         KitJob.Reset();
         USCRigComponent* Leader = USCPlayerBodyComponent::FindLeader(KitActor);
@@ -2245,7 +2245,7 @@ void USCViewerSubsystem::StepPlayerKit(bool bBlocking)
         if (ISCImporting* const Importer = ISCImporting::Get(); Result.Kit && KitSource && KitActor && Importer)
             for (const FSCFlashlight& Light : Result.Kit->Flashlights)
                 if (!Importer->LoadGobo(*KitSource, KitActor, Light.ProjectorTexture))
-                    UE_LOG(LogSCViewer, Warning, TEXT("PLAYER_FLASHLIGHT gobo unavailable entity=%s cookie=%s package=%s"), *Light.Entity, *Light.Cookie,
+                    UE_LOGF(LogSCViewer, Warning, "PLAYER_FLASHLIGHT gobo unavailable entity=%ls cookie=%ls package=%ls", *Light.Entity, *Light.Cookie,
                            *Light.ProjectorTexture);
         KitSource.Reset(); // the package bytes are no longer needed: meshes, textures, gobos and clips are built
         if (!Result.Kit)
@@ -2256,8 +2256,8 @@ void USCViewerSubsystem::StepPlayerKit(bool bBlocking)
         KitData = Result.Kit;
         KitClips = Result.Clips;
         KitState = EPlayerKitState::Ready;
-        for (const FString& D : KitData->Diagnostics) UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT_DIAGNOSTIC %s"), *D);
-        UE_LOG(LogSCViewer, Display, TEXT("PLAYER_KIT result=Ready seconds=%.3f gender=%s loadout=%s weapons=%d states=%d blend_spaces=%d clips=%d clip_failures=%d"),
+        for (const FString& D : KitData->Diagnostics) UE_LOGF(LogSCViewer, Display, "PLAYER_KIT_DIAGNOSTIC %ls", *D);
+        UE_LOGF(LogSCViewer, Display, "PLAYER_KIT result=Ready seconds=%.3f gender=%ls loadout=%ls weapons=%d states=%d blend_spaces=%d clips=%d clip_failures=%d",
                FPlatformTime::Seconds() - KitStart, *KitData->Gender, *KitData->Loadout, KitData->Weapons.Num(), KitData->States.Num(),
                KitData->BlendSpaces.Num(), KitClips->Num(), Result.Failed);
         AttachPlayerKit();
@@ -2272,7 +2272,7 @@ void USCViewerSubsystem::AttachPlayerKit()
     FString Error;
     if (!FirstPerson->Body->Attach(KitActor, KitData, KitClips, Error))
     {
-        UE_LOG(LogSCViewer, Warning, TEXT("PLAYER_BODY attach failed: %s"), *Error);
+        UE_LOGF(LogSCViewer, Warning, "PLAYER_BODY attach failed: %ls", *Error);
         FailPlayerKit(Error); // capsule only; the kit actor and data are released
         return;
     }
@@ -2288,7 +2288,7 @@ void USCViewerSubsystem::ApplyStartSkin()
     bStartSkinApplied = true;
     int32 Index = INDEX_NONE;
     if (!ResolvePaint(Vehicle->Manifest.Paints, Skin, Index) || !SetPaint(Index))
-        UE_LOG(LogSCViewer, Warning, TEXT("PAINT no paint \"%s\" for -SCSkin (sc.Paint lists them)"), *Skin);
+        UE_LOGF(LogSCViewer, Warning, "PAINT no paint \"%ls\" for -SCSkin (sc.Paint lists them)", *Skin);
 }
 bool USCViewerSubsystem::ResolvePaint(const TArray<FSCPaintVariant>& Paints, const FString& InSkin, int32& OutIndex)
 {
@@ -2309,7 +2309,7 @@ void USCViewerSubsystem::StampLoadShipIdentity(ASCVehicle* Actor)
     if (!Actor || !Ship) return;
     Actor->GrantShipId = Ship;
     Actor->bGrantLocal = false;
-    UE_LOG(LogTemp, Display, TEXT("GRANT_SHIP_ID ship=%016llx source=load local=0 entity=%s"), (unsigned long long)Ship, *Actor->Manifest.Root.EntityName);
+    UE_LOGF(LogTemp, Display, "GRANT_SHIP_ID ship=%016llx source=load local=0 entity=%ls", (unsigned long long)Ship, *Actor->Manifest.Root.EntityName);
 }
 
 void USCViewerSubsystem::StampPlacementShipId(int32 Id, ASCVehicle* Actor)
@@ -2319,7 +2319,7 @@ void USCViewerSubsystem::StampPlacementShipId(int32 Id, ASCVehicle* Actor)
     Actor->GrantShipId = Ship;
     Actor->bGrantLocal = false;
     if (PlacementRegistering.Remove(Id)) Actor->GrantGate = ESCGrantGate::Registering;
-    UE_LOG(LogTemp, Display, TEXT("GRANT_SHIP_ID ship=%016llx source=placement:%d local=0 entity=%s"), (unsigned long long)Ship, Id,
+    UE_LOGF(LogTemp, Display, "GRANT_SHIP_ID ship=%016llx source=placement:%d local=0 entity=%ls", (unsigned long long)Ship, Id,
            *Actor->Manifest.Root.EntityName);
 }
 
@@ -2354,7 +2354,7 @@ bool USCViewerSubsystem::DestroyVehicleInstance(int32 Id)
     if (const TFunction<void()>* Owner = InstanceOwners.Find(Id))
     {
         const TFunction<void()> Ask = *Owner; // a copy: the owner may drop itself inside
-        UE_LOG(LogTemp, Display, TEXT("VEHICLE_DESTROY idx=%d: owned (an identity placement): its owner tears it down"), Id);
+        UE_LOGF(LogTemp, Display, "VEHICLE_DESTROY idx=%d: owned (an identity placement): its owner tears it down", Id);
         if (Ask) Ask();
         return true;
     }
@@ -2403,7 +2403,7 @@ bool USCViewerSubsystem::SetCameraMode(ESCCameraMode Mode)
         {
             if (FirstPerson) FirstPerson->Destroy();
             FirstPerson = nullptr;
-            UE_LOG(LogSCViewer, Warning, TEXT("FIRST_PERSON no safe spawn; choose a surface with Walk from here"));
+            UE_LOGF(LogSCViewer, Warning, "FIRST_PERSON no safe spawn; choose a surface with Walk from here");
             return false;
         }
         if (InspectionPawn.IsValid())
@@ -2453,7 +2453,7 @@ bool USCViewerSubsystem::SetCameraMode(ESCCameraMode Mode)
         Pawn->SetOrbitObstacle(Environment.Get());
         Pawn->SetCameraMode(Mode);
     }
-    UE_LOG(LogSCViewer, Display, TEXT("FIRST_PERSON_MODE mode=%d"), int32(Mode));
+    UE_LOGF(LogSCViewer, Display, "FIRST_PERSON_MODE mode=%d", int32(Mode));
     return true;
 }
 bool USCViewerSubsystem::SpawnWhereLooking()
@@ -2538,7 +2538,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCPaint(
         if (Args.IsEmpty())
         {
             for (int32 I = 0; I < Paints.Num(); ++I)
-                UE_LOG(LogSCViewer, Display, TEXT("PAINT_CHOICE index=%d label=\"%s\" palette=%s sidecar=%s active=%d"), I, *Paints[I].Label(), *Paints[I].PaletteId,
+                UE_LOGF(LogSCViewer, Display, "PAINT_CHOICE index=%d label=\"%ls\" palette=%ls sidecar=%ls active=%d", I, *Paints[I].Label(), *Paints[I].PaletteId,
                        *Paints[I].ExteriorSidecar, V->GetPaint() == I);
             return;
         }
@@ -2547,7 +2547,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCPaint(
         const int32 Index = Arg.IsNumeric() ? FCString::Atoi(*Arg) : bDefault ? INDEX_NONE
             : Paints.IndexOfByPredicate([&](const FSCPaintVariant& P) { return P.Label().Contains(Arg) || P.PaletteId.Contains(Arg); });
         if ((Index == INDEX_NONE && !bDefault) || !Viewer->SetPaint(Index))
-            UE_LOG(LogSCViewer, Warning, TEXT("PAINT no paint \"%s\" (sc.Paint lists them)"), *Arg);
+            UE_LOGF(LogSCViewer, Warning, "PAINT no paint \"%ls\" (sc.Paint lists them)", *Arg);
     }));
 static FAutoConsoleCommandWithWorldAndArgs GSCEnvironmentState(
     TEXT("sc.Environment.State"), TEXT("sc.Environment.State <bind|open|closed>: pose the environment's mechanisms (doors, elevators)"),

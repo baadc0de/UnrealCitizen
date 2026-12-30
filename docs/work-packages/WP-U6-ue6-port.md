@@ -228,10 +228,8 @@ One defect that is not the port's was found by its gates and fixed with it:
   some skin of its own could still hide a lower part. Test: `SCBridge.Rig.RestHeight`. A prepared level holds the ship
   where prep put it, so the level stamp moves (`FUCPrepared::StampFormat` 35): the next ordinary prep makes every level again.
 
-Left for later, on purpose:
-
-- `UE_LOG` is deprecated in favour of `UE_LOGF` (narrow format string, `%ls` for wide arguments). About 940 calls
-  warn; no other code of ours does. The change is mechanical and large: a pull request of its own.
+Done later (2026-12-30): `UE_LOG` is deprecated in favour of `UE_LOGF` (narrow format string, `%ls` for wide arguments). All
+1,088 calls in our own code are converted; new ones are written that way.
 
 ## 5. Scene Graph and Verse
 

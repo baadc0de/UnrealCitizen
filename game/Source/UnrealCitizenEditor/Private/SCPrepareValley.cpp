@@ -299,7 +299,7 @@ bool SCPrepareValley::Write(const FString& Id, const FUCScenario::FValley& Key, 
         Error = FString::Printf(TEXT("scviewer kit read archive build \"%s\", the session's is %s"), *Build, *ArchiveBuild);
         return false;
     }
-    UE_LOG(LogSCPrepareValley, Display, TEXT("SC_PREPARE valley kit %s seconds=%.1f"), *Last, Seconds);
+    UE_LOGF(LogSCPrepareValley, Display, "SC_PREPARE valley kit %ls seconds=%.1f", *Last, Seconds);
     Out.Stamp.Leaves = LeafSettings();
     return WritePack(FString::Printf(TEXT("valley --kit \"%s\" --key \"%s\" --id \"%s\" \"%s\""), *KitFile, *KeyFile, *Id, *Out.Pack()), Out.Pack(),
                      Out.Stamp.Pack, Error) &&
@@ -349,7 +349,7 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
     if (!FFileHelper::LoadFileToString(KitJson, *KitFile) || !FFileHelper::LoadFileToString(ValleyJson, *(Files.Folder / TEXT("valley.json"))) ||
         !FSCMaterialBuilder::DescribeGround(KitJson, ValleyJson, Out.Ground, Error))
         return false;
-    for (const FString& Warning : Out.Ground.Warnings) UE_LOG(LogSCPrepareValley, Warning, TEXT("SC_PREPARE valley %s"), *Warning);
+    for (const FString& Warning : Out.Ground.Warnings) UE_LOGF(LogSCPrepareValley, Warning, "SC_PREPARE valley %ls", *Warning);
     for (const TSharedPtr<FJsonValue>& Value : *Layers) Out.Surfaces.Add(Text(*(*Grounds)[int32(Value->AsNumber())]->AsObject(), TEXT("surface")));
     if (!ReadGrid(*Root, TEXT("core"), Files.Folder, Out.Core, Error) || !ReadGrid(*Root, TEXT("ring"), Files.Folder, Out.Ring, Error)) return false;
     if (Root->HasField(TEXT("far")))
@@ -659,7 +659,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
                         const auto Scale = PlantScales[Which.Key];
                         Safe = &PlantWind.Add(Key, SCFoliageWind::ForMesh(*Key.Value, FVector2d(Scale.X * S.GetMin(), Scale.Y * S.GetMax())));
                         if (*Safe)
-                            UE_LOG(LogSCPrepareValley, Display, TEXT("SC_PREPARE plant wind mesh=%s voxel_cm=%.6f wpo_cm=%d"),
+                            UE_LOGF(LogSCPrepareValley, Display, "SC_PREPARE plant wind mesh=%ls voxel_cm=%.6f wpo_cm=%d",
                                    *What.Glb, (*Safe)->FinestVoxelCm, (*Safe)->DistanceCm);
                     }
                     const int32 Distance = *Safe ? (*Safe)->DistanceCm : WindDistance;
@@ -684,7 +684,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
     }
     Kit->Destroy();
     Place->bCollisionBuilt = Place->bCollisionReady = true;
-    UE_LOG(LogSCPrepareValley, Display, TEXT("SC_PREPARE valley %s tiles=%d instances=%d instanced_components=%d meshes=%d collision_triangles=%d warnings=%d"),
+    UE_LOGF(LogSCPrepareValley, Display, "SC_PREPARE valley %ls tiles=%d instances=%d instanced_components=%d meshes=%d collision_triangles=%d warnings=%d",
            *Source, Valley.Tiles.Num(), Valley.Instances.Num(), Groups, Valley.Meshes.Num(), Colliders, Result.Warnings.Num());
     return Place;
 }

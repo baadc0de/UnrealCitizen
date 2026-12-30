@@ -496,7 +496,7 @@ void ASCVehicle::BuildFloorPanels(TArray<FSCBlankScreenFace>& Blank, TFunctionRe
         bool bSeveral = false;
         TArray<FSCFloorPanelOption> Options = FloorPanelOptions(Panel, LiftIndex, &bSeveral);
         if (bSeveral)
-            UE_LOG(LogSCFloorPanel, Warning, TEXT("FLOOR_PANEL_BUILD panel=%s: options reach more than one lift; not drawn, E sends nothing"), *Panel.EntityId);
+            UE_LOGF(LogSCFloorPanel, Warning, "FLOOR_PANEL_BUILD panel=%ls: options reach more than one lift; not drawn, E sends nothing", *Panel.EntityId);
         if (Options.IsEmpty() || !LiftPanelCalls(Panel).IsEmpty()) continue; // a call button, with a floor or without: no rows
         // Its screen face: the largest blank face of the placement.
         FSCBlankScreenFace* Face = nullptr;
@@ -513,7 +513,7 @@ void ASCVehicle::BuildFloorPanels(TArray<FSCBlankScreenFace>& Blank, TFunctionRe
         }
         if (!Face)
         {
-            UE_LOG(LogSCFloorPanel, Warning, TEXT("FLOOR_PANEL_BUILD panel=%s options=%d face=none: the panel has no blank screen face; not drawn, its floors are chosen by the wheel"),
+            UE_LOGF(LogSCFloorPanel, Warning, "FLOOR_PANEL_BUILD panel=%ls options=%d face=none: the panel has no blank screen face; not drawn, its floors are chosen by the wheel",
                    *Panel.EntityId, Options.Num());
             continue;
         }
@@ -530,7 +530,7 @@ void ASCVehicle::BuildFloorPanels(TArray<FSCBlankScreenFace>& Blank, TFunctionRe
         P.Geometry = Face->Geometry.Scaled(Component->GetComponentScale());
         if (!P.Geometry.Build(P.Frame().InverseTransformVectorNoScale(GetActorUpVector())))
         {
-            UE_LOG(LogSCFloorPanel, Warning, TEXT("FLOOR_PANEL_BUILD panel=%s: the screen face is degenerate (no plane or no UV span); not drawn, E sends nothing"),
+            UE_LOGF(LogSCFloorPanel, Warning, "FLOOR_PANEL_BUILD panel=%ls: the screen face is degenerate (no plane or no UV span); not drawn, E sends nothing",
                    *Panel.EntityId);
             continue;
         }
@@ -569,7 +569,7 @@ void ASCVehicle::BuildFloorPanels(TArray<FSCBlankScreenFace>& Blank, TFunctionRe
         }
         else
         {
-            UE_LOG(LogSCFloorPanel, Warning, TEXT("FLOOR_PANEL_BUILD panel=%s: no screen instance for the face; not drawn, E sends nothing"), *Panel.EntityId);
+            UE_LOGF(LogSCFloorPanel, Warning, "FLOOR_PANEL_BUILD panel=%ls: no screen instance for the face; not drawn, E sends nothing", *Panel.EntityId);
             continue;
         }
         // The face joins the screen faces and takes the drawn image through the general face path (I1-5).
@@ -588,8 +588,8 @@ void ASCVehicle::BuildFloorPanels(TArray<FSCBlankScreenFace>& Blank, TFunctionRe
             const FSCFloorPanelOption& O = P.Layout.Options[R];
             Rows.Add(FString::Printf(TEXT("%d:%s(%s)%s"), O.Stop, *O.Label, *O.Interaction.ToString(), P.Masks[R] ? TEXT("") : TEXT("[engine font]")));
         }
-        UE_LOG(LogSCFloorPanel, Display,
-               TEXT("FLOOR_PANEL_BUILD panel=%s lift=%d face=%d component=%s slot=%d size_cm=%.1fx%.1f fit_error=%.4f target=%dx%d style=%s font=%s rows=%s"),
+        UE_LOGF(LogSCFloorPanel, Display,
+               "FLOOR_PANEL_BUILD panel=%ls lift=%d face=%d component=%ls slot=%d size_cm=%.1fx%.1f fit_error=%.4f target=%dx%d style=%ls font=%ls rows=%ls",
                *P.EntityId, LiftIndex, P.Face, *Component->GetName(), P.Slot, P.Geometry.Width, P.Geometry.Height, P.Geometry.FitError, RT->SizeX, RT->SizeY,
                P.Colours.bFromData ? *Lift.PanelStyle.StyleRecord : TEXT("none(white-on-black)"),
                Lift.PanelStyle.FontStyle.IsEmpty() ? TEXT("engine") : *Lift.PanelStyle.FontStyle, *FString::Join(Rows, TEXT(" ")));
@@ -676,7 +676,7 @@ int32 ASCVehicle::RefreshFloorPanels()
         FSCFloorPanelView Steady = V, Before = P.Shown;
         Steady.bBlink = Before.bBlink = false;
         if (!P.bDrawn || !(Steady == Before)) // the blink alone is not logged
-            UE_LOG(LogSCFloorPanel, Display, TEXT("FLOOR_PANEL_VIEW panel=%d %s%s lift_state=%s t=%.3f"), I, *V.Describe(),
+            UE_LOGF(LogSCFloorPanel, Display, "FLOOR_PANEL_VIEW panel=%d %ls%ls lift_state=%ls t=%.3f", I, *V.Describe(),
                    V.Image.IsEmpty() ? TEXT("") : *(TEXT(" image=") + FPaths::GetBaseFilename(V.Image)),
                    Lifts.IsValidIndex(P.Lift) ? LexToString(Lifts[P.Lift]->State) : TEXT("-"), Now);
         P.Shown = V;
@@ -694,7 +694,7 @@ int32 ASCVehicle::PressFloorPanel(int32 Panel, int32 Option)
     const FSCFloorPanelOption& O = P.Layout.Options[Option];
     const FString Refusal = LiftOfferRefusal(P.Interior, P.EntityId, O.Interaction); // greyed in the prompt
     const int32 Handled = Refusal.IsEmpty() ? SendInteractionIn(P.Interior, P.EntityId, O.Interaction) : 0;
-    UE_LOG(LogSCFloorPanel, Display, TEXT("FLOOR_PANEL_PRESS panel=%d entity=%s option=%d stop=%d label=\"%s\" interaction=\"%s\" handled=%d refused=\"%s\""), Panel,
+    UE_LOGF(LogSCFloorPanel, Display, "FLOOR_PANEL_PRESS panel=%d entity=%ls option=%d stop=%d label=\"%ls\" interaction=\"%ls\" handled=%d refused=\"%ls\"", Panel,
            *P.EntityId, Option, O.Stop, *O.Label, *O.Interaction.ToString(), Handled, *Refusal);
     RefreshFloorPanels();
     return Handled;
@@ -840,7 +840,7 @@ void ASCVehicle::BuildButtonPanels(TArray<FSCButtonFace>& Faces, TFunctionRef<UT
             {
                 TArray<FString> Groups;
                 for (const int32 G : LightGroupsLinkedBy(LockFace.Interior, LockFace.Links)) Groups.Add(LightGroups[G].Name);
-                UE_LOG(LogSCFloorPanel, Display, TEXT("DOOR_PAD_BUILD pad=%d entity=%s interior=%d face=%d groups=%s"), DoorPanelLocks.Num(), *LockFace.EntityId,
+                UE_LOGF(LogSCFloorPanel, Display, "DOOR_PAD_BUILD pad=%d entity=%ls interior=%d face=%d groups=%ls", DoorPanelLocks.Num(), *LockFace.EntityId,
                        LockFace.Interior, LockFace.Face, Groups.IsEmpty() ? TEXT("-") : *FString::Join(Groups, TEXT(",")));
             }
             if (bLights || !LockFace.Layout.Options.IsEmpty()) DoorPanelLocks.Add(MoveTemp(LockFace));
@@ -873,7 +873,7 @@ void ASCVehicle::BuildButtonPanels(TArray<FSCButtonFace>& Faces, TFunctionRef<UT
         P.Geometry = F.Geometry.Scaled(Component->GetComponentScale());
         if (!P.Geometry.Build(P.Frame().InverseTransformVectorNoScale(GetActorUpVector())))
         {
-            UE_LOG(LogSCFloorPanel, Warning, TEXT("LIGHT_PANEL_BUILD panel=%s: the screen face is degenerate; not operable"), *F.EntityId);
+            UE_LOGF(LogSCFloorPanel, Warning, "LIGHT_PANEL_BUILD panel=%ls: the screen face is degenerate; not operable", *F.EntityId);
             continue;
         }
         // The render covers one UV cell of the face (the face samples it at UV0, wrapping): the cell its UVs lie in.
@@ -907,7 +907,7 @@ void ASCVehicle::BuildButtonPanels(TArray<FSCButtonFace>& Faces, TFunctionRef<UT
         UMaterialInterface* Material = F.MakeMaterial ? F.MakeMaterial(RT) : nullptr;
         if (!Material)
         {
-            UE_LOG(LogSCFloorPanel, Warning, TEXT("LIGHT_PANEL_BUILD panel=%s: no screen instance for the face; not operable"), *F.EntityId);
+            UE_LOGF(LogSCFloorPanel, Warning, "LIGHT_PANEL_BUILD panel=%ls: no screen instance for the face; not operable", *F.EntityId);
             continue;
         }
         FloorPanelMaterials.Add(Material);
@@ -929,16 +929,16 @@ void ASCVehicle::BuildButtonPanels(TArray<FSCButtonFace>& Faces, TFunctionRef<UT
         for (const int32 G : LightGroupsLinkedBy(P.Interior, P.Links)) Groups.Add(LightGroups[G].Name);
         for (const FSCFloorPanelOption& O : P.Layout.Options)
             Rows.Add(FString::Printf(TEXT("%s[%.3f,%.3f..%.3f,%.3f]"), *O.Interaction.ToString(), O.Rect.Min.X, O.Rect.Min.Y, O.Rect.Max.X, O.Rect.Max.Y));
-        UE_LOG(LogSCFloorPanel, Display, TEXT("LIGHT_PANEL_BUILD panel=%s index=%d interior=%d face=%d component=%s slot=%d size_cm=%.1fx%.1f uv_base=%s target=%dx%d groups=%s options=%s"),
+        UE_LOGF(LogSCFloorPanel, Display, "LIGHT_PANEL_BUILD panel=%ls index=%d interior=%d face=%d component=%ls slot=%d size_cm=%.1fx%.1f uv_base=%ls target=%dx%d groups=%ls options=%ls",
                *P.EntityId, FloorPanels.Num(), P.Interior, P.Face, *Component->GetName(), P.Slot, P.Geometry.Width, P.Geometry.Height,
                *P.UVBase.ToString(), RT->SizeX, RT->SizeY, Groups.IsEmpty() ? TEXT("-") : *FString::Join(Groups, TEXT(",")), *FString::Join(Rows, TEXT(" ")));
         FloorPanels.Add(MoveTemp(P));
     }
     if (!Faces.IsEmpty())
-        UE_LOG(LogSCFloorPanel, Display, TEXT("LIGHT_PANELS faces=%d operable=%d not_modelled=%d (a node whose press reaches none of the light groups the owner drives)"), Faces.Num(),
+        UE_LOGF(LogSCFloorPanel, Display, "LIGHT_PANELS faces=%d operable=%d not_modelled=%d (a node whose press reaches none of the light groups the owner drives)", Faces.Num(),
                FloorPanels.FilterByPredicate([](const FSCFloorPanel& P) { return P.Kind == ESCPanelKind::Buttons; }).Num(), NotModelled);
     if (!Faces.IsEmpty())
-        UE_LOG(LogSCFloorPanel, Display, TEXT("PANEL_HOVER_FACES aims=%d light_panels_with_hover=%d (WP-I1-4: faces swapped to the game's hover render under the crosshair)"),
+        UE_LOGF(LogSCFloorPanel, Display, "PANEL_HOVER_FACES aims=%d light_panels_with_hover=%d (WP-I1-4: faces swapped to the game's hover render under the crosshair)",
                PanelAims.Num(), FloorPanels.FilterByPredicate([](const FSCFloorPanel& P) { return !P.HoverImages.IsEmpty(); }).Num());
     RefreshFloorPanels();
 }
@@ -1008,6 +1008,6 @@ int32 ASCVehicle::IsolateDrawnPanels()
                     Mesh->SetMaterial(Slot, Own);
                     ++Slots;
                 }
-    UE_LOG(LogSCFloorPanel, Display, TEXT("FLOOR_PANEL_ISOLATE actor=%s targets=%d slots=%d"), *GetName(), Copies.Num(), Slots);
+    UE_LOGF(LogSCFloorPanel, Display, "FLOOR_PANEL_ISOLATE actor=%ls targets=%d slots=%d", *GetName(), Copies.Num(), Slots);
     return Copies.Num();
 }
