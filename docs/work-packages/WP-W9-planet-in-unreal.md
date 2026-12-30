@@ -141,6 +141,8 @@ The record: shares of four layers (soil, scree, rock, sand), living cover, litte
 
 Run the `view` example with `--paint` for the hills, orbit and four comparison places. The palette and layer thresholds live in `uc-planet/src/paint.rs`. Smooth 32 m and 128 m patches vary moisture in the body frame. The daily sun term compares the post's normal with level ground at the same place.
 
+**E's Rust cost [M].** In a reserved release run on the 1,000 km body (`7b78d91c`), 24 finest tiles took 4.362 ms median to make and a further 1.148 ms median to paint on one thread. The respective p99s were 8.921 and 1.202 ms. One 1,024² orbit face took 1.132 s on eight threads after the body bake.
+
 1. **Sea bed and shore:** sand below the sea and to 6 m above it; river beds are gravel and wet sand with green banks. Beds are dry grooves in the rules, so no water is painted in them.
 2. **Hollow and crest** = what finer detail adds at this place: the height at detail 16 less that at 13 (ribs and gullies, some hundred metres), and at 13 less that at 9 (ridges and valleys, kilometres). Both are the same for every tile level.
 3. **Rock** is not slope alone. Its share is a ramp on the slope whose start moves with hollow and crest and with the wall share: a crest or rib turns to rock from about 30°, a hollow only from about 45°. So hillsides at rest stay covered, and a gully in a steep face stays green. The landscape of the piece shifts the rock's tone. **Scree** lies only at the foot of walls (a wall share above a threshold, a slope under the rock's start), not on every flank.
