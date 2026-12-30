@@ -10,7 +10,7 @@ Steps 0 and 1 of [`docs/07-sky-and-weather.md`](../07-sky-and-weather.md) (secti
 
 **Step 1:** decision S5 of the architecture takes the engine's SkyAtmosphere at all scales and its VolumetricCloud from the ground up to a handover height. Three things can overturn it:
 
-1. **Steps.** The cloud ray has even steps from the eye to the horizon: path / samples, 96 samples by default, 768 at most [P `VolumetricCloud.usf:681-692`, `VolumetricCloudRendering.cpp:1775`]. Level at 6 km inside a layer of 2 to 10 km that is 935 m a step, or 117 m at eight times the samples [C]. Does flight between clouds read as cloud, and at which cost? The rows are 1.5 ms on the RTX 4090 and 2.5 ms on the RTX 3070 Ti [A].
+1. **Steps.** The cloud ray has even steps from the eye to the horizon: path / samples, 96 samples by default, 768 at most [P `VolumetricCloud.usf:681-692`, `VolumetricCloudRendering.cpp:1775`]. Level at 6 km inside a layer of 2 to 10 km that is 935 m a step, or 117 m at eight times the samples [C]. Does flight between clouds read as cloud, and at which cost? The rows are 1.5 ms on the RTX 4090 and 2.5 ms on the RTX 3080 [A].
 2. **Smear.** Clouds write no motion vectors, and their history is reprojected by depth only [P `VolumetricRenderTarget.usf:295-315`]. At 1,200 m/s the history of mode 0 spans 80 m at 60 fps and 160 m at 30 fps [C].
 3. **Height.** Clouds vanish when the layer is entered farther away than `TracingStartMaxDistance`, 350 km by default [P `VolumetricCloud.usf:552`], and a ray at the limb is 311 km long [C]. From which height on is the shell needed?
 
@@ -67,13 +67,13 @@ In four rounds, each with the best setting of the one before. RTX 4090, 1080p, D
 
 **Pictures and video.** A video of every leg in the best setting found and in mode 0 as it comes, at 60 fps; leg C also at 30 fps and from the cockpit. Stills: leg A with low sun, leg C between the towers, leg E straight down and at the limb. Picture quality, not session quality.
 
-**Machines.** None of the RTX 3070 Ti's class is at hand (2026-12-30). When one can be rented, the same script runs there unchanged and its table stands beside; the trial needs no game data but the ship, which is left out there. Do not scale one card's numbers to the other.
+**Machines.** None of the RTX 3080's class is at hand (2026-12-30). When one can be rented, the same script runs there unchanged and its table stands beside; the trial needs no game data but the ship, which is left out there. Do not scale one card's numbers to the other.
 
 ## 6. What the numbers decide
 
 | Result | Then |
 |---|---|
-| A step that reads as cloud on every leg, at most 1.5 ms on the RTX 4090 | the cloud row of section 10 becomes [M] for that card, with samples, step and the accepted still. S5 stays open until a card of the RTX 3070 Ti's class shows it at 3 ms or less |
+| A step that reads as cloud on every leg, at most 1.5 ms on the RTX 4090 | the cloud row of section 10 becomes [M] for that card, with samples, step and the accepted still. S5 stays open until a card of the RTX 3080's class shows it at 3 ms or less |
 | It needs 1.5 to 3 ms | show both pictures; the owner chooses, and the row moves |
 | It needs more than 3 ms on the RTX 4090, or no sample count reads as cloud between the towers | say so first, before anything else is tuned. Then in this order: the layer to 40 km with the shell beyond, engine task E5 (steps that grow with distance), a marcher of our own |
 | The ground shell costs clearly more than the high one, or looks worse | rain shafts and distant mist become a drawn form of their own; section 7 of the architecture changes |
