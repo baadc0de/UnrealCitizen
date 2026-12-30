@@ -626,7 +626,8 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     // hard_wear_tinted blend map (its wear surface reuses the Primary maps). Two more are read for their mean
     // colour only: the unsampled spec maps of hard_wear_tinted and blend1. GlassPBR adds 2: the glass_thickness
     // height map and the glass_vertex_tint tint map.
-    TestEqual(TEXT("deduplicated texture requests"), Phase.TextureStats.Requested, 49); // + the Ping noise map, Layered WearMap, the decal DirtBlendMap, the engine detail map (WP-U2b), the HardSurface stencil
+    // The Illum blend fixture adds six maps. HardSurface wear and LayerBlend HAL share one hue lookup.
+    TestEqual(TEXT("deduplicated texture requests"), Phase.TextureStats.Requested, 56);
     // Scene schemas v2 (WP-R5) and v3 (WP-K1) are additive. Future versions are rejected.
     {
         FSCFolderPackageSource Source(FixtureDir()); FSCSceneManifest V2, V3, Unknown; FString Error;
