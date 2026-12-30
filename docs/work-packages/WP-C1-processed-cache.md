@@ -62,6 +62,21 @@ The latter waits for the ship's parts and lights, component pipeline precaching 
 Texture creation on the game thread and the GPU drain are timed separately. For a control run against the same
 processed meshes, use `-SCDisableEntityIndex`.
 
+### Shipping GPU restarts
+
+These Win64 D3D12 runs used the default load options, LOD 0, mip 0 and a 1920 × 1080 offscreen viewport.
+The controls used the same Shipping binary and warm mesh caches.
+
+| Ship | Request to picture, control | Request to picture, indexed | Launch to picture, indexed | GLB reads, control / indexed |
+| --- | ---: | ---: | ---: | ---: |
+| Gladius | 5.346 s | 2.019 s | 5.381 s | 47 / 0 |
+| Hercules C2 | 15.420 s | 7.665 s | 10.793 s | 420 / 0 |
+
+Both paths restored 209 Gladius and 753 C2 Nanite mesh variants. Bounds, light counts and physics-grid counts matched.
+The warm index removed 3.112 s and 7.915 s of preparation wait respectively. Loading and verifying the layer-1
+tar still took 0.608 s and 2.046 s in the indexed runs. The C2 also spent 1.211 s creating textures on the game
+thread. Rig build and binding took 0.042 s for the Gladius and 0.007 s for the C2.
+
 For faster local feedback, the same procedural NullRHI route at LOD 2, mip 4 measured **14.398 s**
 with an empty processed cache and **2.653 s** on the warm restart. Whole-process time was **20.330 s**
 and **8.434 s**, including launch and exit. Both processes reused the same 49,078,784-byte layer-1 archive,
