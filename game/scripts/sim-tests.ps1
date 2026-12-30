@@ -37,7 +37,7 @@ try {
         $log = "$OutDir\run$run.log"
         $argv = @(
             "`"$root\game\UnrealCitizen.uproject`"", "-ExecCmds=`"Automation RunTests $Filter`"", '-TestExit="Automation Test Queue Empty"',
-            '-unattended', '-nullrhi', '-nosplash', '-nopause', '-nosound', "-abslog=`"$log`"") + $extraArgv
+            '-unattended', '-nullrhi', '-nosplash', '-nopause', '-nosound', '-UCStartTick=0', "-abslog=`"$log`"") + $extraArgv
         $p = Invoke-Editor -Editor $editor -Arguments $argv -Log $log -TimeoutMin $TimeoutMin
         $text = $p.Text
         # An array even for one test (Windows PowerShell gives a single object no Count).

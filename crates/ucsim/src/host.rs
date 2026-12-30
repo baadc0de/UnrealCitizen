@@ -63,6 +63,8 @@ pub(crate) struct Host<M: FlightModel = Reference> {
     pub config: UcConfig,
     pub world: World<M>,
     pub tick: u64,
+    /// The label a session was created with (0 for a restored host): a registrar counts the ticks since it.
+    pub start: u64,
     pub watermark: u64,
     pub pending: Vec<UcCommand>,
     pub lanes: BTreeMap<u64, Lane>,
@@ -274,15 +276,17 @@ pub(crate) fn is_system(c: &UcCommand) -> bool {
 }
 
 impl<M: FlightModel> Host<M> {
-    /// A host over `content`; `UC_INCOMPATIBLE` when the flight model refuses it (parameter bounds).
+    /// A host over `content` at tick 0; `UC_INCOMPATIBLE` when the flight model refuses it (parameter bounds).
     pub fn new(config: UcConfig, content: Arc<Content>, epoch: u64) -> Result<Self, u32> {
-        let world = World::new(content, UniverseSeed(config.seed)).map_err(|_| UC_INCOMPATIBLE)?;
-        Ok(Self::with_world(config, world, epoch))
+        Self::starting(config, content, epoch, 0)
     }
-    pub fn with_world(config: UcConfig, world: World<M>, epoch: u64) -> Self {
+    /// A fresh host whose first state is labelled `start` (UC_CAP_SKY): the spin follows, everything else is as at 0.
+    pub fn starting(config: UcConfig, content: Arc<Content>, epoch: u64, start: u64) -> Result<Self, u32> {
+        let world = World::new(content, UniverseSeed(config.seed)).map_err(|_| UC_INCOMPATIBLE)?;
         let mut host = Self::unpublished(config, world, epoch);
+        (host.tick, host.start) = (start, start);
         host.publish(0, vec![], vec![], vec![]).expect("a fresh host publishes");
-        host
+        Ok(host)
     }
     /// A host at tick 0 with no publication yet: a restore sets its state, then publishes once at the restored tick
     /// (code review r5: a tick-0 publication would evaluate a label no step reads).
@@ -291,6 +295,7 @@ impl<M: FlightModel> Host<M> {
             world,
             config,
             tick: 0,
+            start: 0,
             watermark: 0,
             pending: Vec::new(),
             lanes: BTreeMap::new(),
@@ -386,14 +391,14 @@ impl<M: FlightModel> Host<M> {
     }
     /// The counter exhaustion policy (WP-F6 §8.1): whether a call that advances the session by `n` ticks can complete
     /// without exhausting the tick, the event watermark (at `UC_EVENTS_PER_TICK_MAX` a tick), the publication serial (one
-    /// kept in reserve for `uc_stop`'s cancellation) or a bound session's registrar final tick `origin + tick`; checked in
+    /// kept in reserve for `uc_stop`'s cancellation) or a bound session's registrar final tick `origin + tick - start`; checked in
     /// `u128` for the whole call, before any mutation. A refusal is `UC_INVALID`; the caller makes the session terminal.
     pub fn preflight(&self, n: u64, origin: Option<u64>) -> Result<(), u32> {
         let (n, max) = (u128::from(n), u128::from(u64::MAX));
         let ok = u128::from(self.tick) + n <= max
             && u128::from(self.watermark) + n * u128::from(UC_EVENTS_PER_TICK_MAX) <= max
             && u128::from(self.cursor.serial) + n < max
-            && origin.is_none_or(|o| u128::from(o) + u128::from(self.tick) + n <= max);
+            && origin.is_none_or(|o| u128::from(o) + u128::from(self.tick - self.start) + n <= max);
         if ok { Ok(()) } else { Err(UC_INVALID) }
     }
     pub fn step(&mut self, now: u64) -> Result<(), u32> {

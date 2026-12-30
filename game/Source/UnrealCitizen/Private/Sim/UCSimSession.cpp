@@ -4,7 +4,9 @@
 #include "Dom/JsonValue.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
+#include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 #include "HAL/IConsoleManager.h"
@@ -93,6 +95,16 @@ bool HasIncarnations(const UcApi& T)
     return (T.capabilities & Both) == Both && T.size >= offsetof(UcApi, content_id) + sizeof(T.content_id);
 }
 bool HasIncarnations() { return Api() && HasIncarnations(*Api()); }
+bool HasSky(const UcApi& T) { return (T.capabilities & UC_CAP_SKY) != 0 && T.size >= offsetof(UcApi, local_sun) + sizeof(T.local_sun); }
+bool HasSky() { return Api() && HasSky(*Api()); }
+
+uint64 StartLabel(const TCHAR* CommandLine, const FDateTime& UtcNow)
+{
+    uint64 Given = 0;
+    if (FParse::Value(CommandLine, TEXT("-UCStartTick="), Given)) return Given;
+    return uint64(FMath::Max<int64>(0, (UtcNow - FDateTime(1970, 1, 1)).GetTicks())) * 60 / uint64(ETimespan::TicksPerSecond);
+}
+uint64 StartLabel() { return StartLabel(FCommandLine::Get(), FDateTime::UtcNow()); }
 
 uint64 NextSessionEpoch()
 {
@@ -414,30 +426,31 @@ void CountThreads(int32& OutProcess, int32& OutSim)
 }
 } // namespace UCSim
 
-TUniquePtr<FUCSimSession> FUCSimSession::Create(const UcConfig& Config, uint32& OutCode)
+TUniquePtr<FUCSimSession> FUCSimSession::Create(const UcConfig& Config, uint32& OutCode, uint64 StartTick)
 {
     const UcApi* A = UCSim::Api();
-    if (!A)
-    {
-        OutCode = UCSim::ApiCode();
-        return nullptr;
-    }
-    UcSession* Handle = nullptr;
-    OutCode = UCSim::Call(A->create, &Config, &Handle);
-    if (OutCode != UC_OK || !Handle) return nullptr;
-    return Adopt(Handle, Config, false);
-}
-
-TUniquePtr<FUCSimSession> FUCSimSession::CreateWithPack(const UcConfig& Config, TConstArrayView<uint8> Pack, bool bInStrict, uint32& OutCode)
-{
-    const UcApi* A = UCSim::Api();
-    if (!A || (bInStrict && !UCSim::HasIncarnations()))
+    if (!A || (StartTick && !UCSim::HasSky()))
     {
         OutCode = A ? uint32(UC_UNSUPPORTED) : UCSim::ApiCode();
         return nullptr;
     }
     UcSession* Handle = nullptr;
-    OutCode = UCSim::Call(bInStrict ? A->create_strict_with_pack : A->create_with_pack, &Config, Pack.GetData(), uint32(Pack.Num()), &Handle);
+    OutCode = StartTick ? UCSim::Call(A->create_at, &Config, (const uint8*)nullptr, 0u, 0u, StartTick, &Handle) : UCSim::Call(A->create, &Config, &Handle);
+    if (OutCode != UC_OK || !Handle) return nullptr;
+    return Adopt(Handle, Config, false);
+}
+
+TUniquePtr<FUCSimSession> FUCSimSession::CreateWithPack(const UcConfig& Config, TConstArrayView<uint8> Pack, bool bInStrict, uint32& OutCode, uint64 StartTick)
+{
+    const UcApi* A = UCSim::Api();
+    if (!A || (bInStrict && !UCSim::HasIncarnations()) || (StartTick && !UCSim::HasSky()))
+    {
+        OutCode = A ? uint32(UC_UNSUPPORTED) : UCSim::ApiCode();
+        return nullptr;
+    }
+    UcSession* Handle = nullptr;
+    OutCode = StartTick ? UCSim::Call(A->create_at, &Config, Pack.GetData(), uint32(Pack.Num()), uint32(bInStrict), StartTick, &Handle)
+                        : UCSim::Call(bInStrict ? A->create_strict_with_pack : A->create_with_pack, &Config, Pack.GetData(), uint32(Pack.Num()), &Handle);
     if (OutCode != UC_OK || !Handle) return nullptr;
     return Adopt(Handle, Config, bInStrict);
 }

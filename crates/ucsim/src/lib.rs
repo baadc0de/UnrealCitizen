@@ -11,6 +11,7 @@ mod host;
 mod records;
 pub mod registrar;
 mod session;
+mod sky;
 pub mod toy;
 pub use corpus::{CORPUS_SEED, Witness, replay_log, replay_log_model, replay_log_on};
 pub use host::create_words;
@@ -42,7 +43,7 @@ pub mod fixtures {
             None => None,
             Some(bytes) => Some(uc_pack::Bundle::decode(bytes).map_err(|_| UC_INCOMPATIBLE)?),
         };
-        Ok(Box::into_raw(create_session(cfg, content, true)?))
+        Ok(Box::into_raw(create_session(cfg, content, true, 0)?))
     }
 
     /// The registrar's rules under its lock (white-box checks of the stored values, WP-F9 §9).
@@ -160,7 +161,10 @@ v30!(
     UcWalker = UC_WALKER_SIZE_V3_0,
     UcLiftState = UC_LIFT_STATE_SIZE_V3_0,
     UcAperture = UC_APERTURE_SIZE_V3_0,
-    UcContentItem = UC_CONTENT_ITEM_SIZE_V3_0
+    UcContentItem = UC_CONTENT_ITEM_SIZE_V3_0,
+    UcSkyBody = UC_SKY_BODY_SIZE_V3_0,
+    UcSun = UC_SUN_SIZE_V3_0,
+    UcLocalSun = UC_LOCAL_SUN_SIZE_V3_0
 );
 impl Sizes for UcStatus {
     const SIZES: &'static [u32] = &[UC_STATUS_SIZE_V3_0, UC_STATUS_SIZE_V3_4];
@@ -386,6 +390,18 @@ pub struct UcApi {
         capacity: u32,
         required: *mut u32,
     ) -> u32,
+    // UC_CAP_SKY: three slots after content_id.
+    pub create_at: unsafe extern "C" fn(
+        config: *const UcConfig,
+        bytes: *const u8,
+        len: u32,
+        strict: u32,
+        start_tick: u64,
+        out: *mut *mut UcSession,
+    ) -> u32,
+    pub sun: unsafe extern "C" fn(body: *const UcSkyBody, tick: u64, out: *mut UcSun) -> u32,
+    pub local_sun:
+        unsafe extern "C" fn(body: *const UcSkyBody, up: *const i32, tick: u64, out: *mut UcLocalSun) -> u32,
 }
 
 /// Negotiate UC_ABI_VERSION. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
@@ -435,7 +451,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_FP_MODE
                 | UC_CAP_WALK
                 | UC_CAP_INCARNATION
-                | UC_CAP_CONTENT,
+                | UC_CAP_CONTENT
+                | UC_CAP_SKY,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -464,6 +481,9 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
             content_count: uc_content_count,
             content_item: uc_content_item,
             content_id: uc_content_id,
+            create_at: uc_create_at,
+            sun: uc_sun,
+            local_sun: uc_local_sun,
         };
         unsafe {
             ptr::copy_nonoverlapping((&raw const api).cast::<u8>(), out.cast::<u8>(), size);
@@ -483,7 +503,7 @@ pub unsafe extern "C" fn uc_create(config: *const UcConfig, out: *mut *mut UcSes
     guard(|| unsafe {
         write(out, ptr::null_mut())?;
         let cfg = record(config)?;
-        write(out, Box::into_raw(create_session(cfg, None, false)?))
+        write(out, Box::into_raw(create_session(cfg, None, false, 0)?))
     })
 }
 
@@ -491,6 +511,7 @@ fn create_session(
     cfg: UcConfig,
     content: Option<(uc_pack::Bundle, uc_pack::Digest)>,
     strict: bool,
+    start: u64,
 ) -> Result<Box<UcSession>, u32> {
     let toy = UcConfig::toy();
     // Without a pack the config names a built-in content by its digest: the toy's, or the world toy's (WP-F5).
@@ -519,7 +540,7 @@ fn create_session(
             Some(bundle),
         ),
     };
-    let mut session = UcSession::new(cfg, rules_content, strict)?;
+    let mut session = UcSession::new(cfg, rules_content, strict, start)?;
     session.pack = pack;
     Ok(session)
 }
@@ -540,7 +561,7 @@ pub unsafe extern "C" fn uc_create_with_pack(
         write(out, ptr::null_mut())?;
         let cfg = record(config)?;
         let content = uc_pack::Bundle::decode(input(bytes, len)?).map_err(|_| UC_INCOMPATIBLE)?;
-        write(out, Box::into_raw(create_session(cfg, Some(content), false)?))
+        write(out, Box::into_raw(create_session(cfg, Some(content), false, 0)?))
     })
 }
 
@@ -565,7 +586,68 @@ pub unsafe extern "C" fn uc_create_strict_with_pack(
             return Err(UC_INVALID);
         }
         let content = uc_pack::Bundle::decode(input(bytes, len)?).map_err(|_| UC_INCOMPATIBLE)?;
-        write(out, Box::into_raw(create_session(cfg, Some(content), true)?))
+        write(out, Box::into_raw(create_session(cfg, Some(content), true, 0)?))
+    })
+}
+
+/// UC_CAP_SKY: the three creates with a start label. The first publication is the state labelled `start_tick`, and the
+/// ticks go on from it, so the bodies' spin, and all that follows from it, stands where that tick has it; the creates
+/// without one start at 0. `len` 0 names a built-in content (uc_create), else `bytes` is the pack (uc_create_with_pack);
+/// `strict` is 0, or 1 for uc_create_strict_with_pack's attachment. UC_INVALID for another `strict` and for the last
+/// tick. A checkpoint carries its own tick: a restored session goes on there. A registrar's ticks do not move with it.
+///
+/// # Safety
+/// As uc_create_with_pack.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_create_at(
+    config: *const UcConfig,
+    bytes: *const u8,
+    len: u32,
+    strict: u32,
+    start_tick: u64,
+    out: *mut *mut UcSession,
+) -> u32 {
+    guard(|| unsafe {
+        write(out, ptr::null_mut())?;
+        let cfg = record(config)?;
+        if strict > 1 || (strict == 1 && (len == 0 || cfg.mode != UC_LIVE || cfg.registrar == 0 || cfg.actor == 0)) {
+            return Err(UC_INVALID);
+        }
+        let content = match len {
+            0 => None,
+            _ => Some(uc_pack::Bundle::decode(input(bytes, len)?).map_err(|_| UC_INCOMPATIBLE)?),
+        };
+        write(out, Box::into_raw(create_session(cfg, content, strict == 1, start_tick)?))
+    })
+}
+
+/// UC_CAP_SKY: the direction to the sun in the body frame for the state labelled `tick`, from the rules' own spin. Needs
+/// no session. UC_INVALID for a broken body (UcSkyBody).
+///
+/// # Safety
+/// `body` must point to an aligned, initialized record, `out` to separate aligned storage for one UcSun whose size field
+/// is set, both for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_sun(body: *const UcSkyBody, tick: u64, out: *mut UcSun) -> u32 {
+    guard(|| unsafe {
+        let direction = sky::Body::new(&record(body)?)?.sun(tick);
+        write_record(out, UcSun { direction, ..Default::default() })
+    })
+}
+
+/// UC_CAP_SKY: the local hour at a place on a body at `tick`, and the ticks of its next sunrise and sunset (UcLocalSun).
+/// `up` is the place's vertical: three i32, a unit vector in the body frame scaled by 2^30. Needs no session. Dearer than
+/// uc_sun (about a hundred of them): for a clock, not for every frame. UC_INVALID for a broken body or `up`, and in the
+/// last two days before the end of the tick counter.
+///
+/// # Safety
+/// As uc_sun; `up` must be aligned and readable for three i32.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_local_sun(body: *const UcSkyBody, up: *const i32, tick: u64, out: *mut UcLocalSun) -> u32 {
+    guard(|| unsafe {
+        aligned(up.cast_mut())?;
+        let up = up.cast::<[i32; 3]>().read();
+        write_record(out, sky::Body::new(&record(body)?)?.local(up, tick)?)
     })
 }
 
@@ -1306,7 +1388,14 @@ const _: () = {
     assert!(offset_of!(UcApi, content_count) == 336);
     assert!(offset_of!(UcApi, content_item) == 344);
     assert!(offset_of!(UcApi, content_id) == 352);
-    assert!(size_of::<UcApi>() == 360);
+    assert!(offset_of!(UcApi, create_at) == 360);
+    assert!(offset_of!(UcApi, sun) == 368);
+    assert!(offset_of!(UcApi, local_sun) == 376);
+    assert!(size_of::<UcApi>() == 384);
+    assert!(offset_of!(UcSkyBody, period_ms) == 8 && offset_of!(UcSkyBody, orientation) == 16 && offset_of!(UcSkyBody, star) == 32);
+    assert!(offset_of!(UcSun, direction) == 8);
+    assert!(offset_of!(UcLocalSun, day) == 8 && offset_of!(UcLocalSun, hour_ms) == 12 && offset_of!(UcLocalSun, sin_height) == 16);
+    assert!(offset_of!(UcLocalSun, sunrise_tick) == 24 && offset_of!(UcLocalSun, sunset_tick) == 32);
     assert!(size_of::<UcShipResource>() == UC_SHIP_RESOURCE_SIZE_V3_0 as usize && align_of::<UcShipResource>() == 8);
     assert!(offset_of!(UcShipResource, kind) == 8 && offset_of!(UcShipResource, index) == 12);
     assert!(offset_of!(UcShipResource, pilot) == 16 && offset_of!(UcShipResource, reserved) == 20);

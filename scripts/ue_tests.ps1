@@ -296,6 +296,8 @@ $plans = foreach ($proj in $projects) {
             else { @("`"$uproject`"", '-nullrhi') }
     $argv += @("-ExecCmds=`"Automation RunTests $($prefixes -join '+')`"", '-TestExit="Automation Test Queue Empty"',
                '-unattended', '-nosplash', '-nopause', "-abslog=`"$log`"")
+    # The game's sessions start at the wall clock's tick; its tests count from 0.
+    if ($proj -eq 'game') { $argv += '-UCStartTick=0' }
     $extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
     # What is printed here goes into a pull request, and a value can be a password: of the caller's further arguments only the names are said.
     $extraShown = @($extraArgv | ForEach-Object { if ($_ -match '^"?(-[^=\s"]+)(=?)') { "$($Matches[1])$(if ($Matches[2]) { '=...' })" } else { '...' } })

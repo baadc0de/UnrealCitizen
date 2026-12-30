@@ -47,6 +47,9 @@ pub const UC_CAP_INCARNATION: u64 = 2097152;
 pub const UC_CAP_CONTENT: u64 = 4194304;
 /// F9 Part B (WP-F9 §18.1): the host command log. Reserved: never advertised by F9 PR 1.
 pub const UC_CAP_LOG: u64 = 8388608;
+/// The sky's clock (`docs/07-sky-and-weather.md` §5): a session's start label (`uc_create_at`), and the calls without a
+/// session `uc_sun` (`UcSkyBody`, `UcSun`) and `uc_local_sun` (`UcLocalSun`).
+pub const UC_CAP_SKY: u64 = 16777216;
 const _: () = {
     // WP-F9 §Numbering: F9's three bits (the reserved one included) are disjoint from the merged mask and from WP-F7's
     // bits (524,288 and its conditional 1,048,576; WP-F7 is not merged, so its values are stated here).
@@ -80,6 +83,7 @@ const _: () = {
         UC_CAP_INCARNATION,
         UC_CAP_CONTENT,
         UC_CAP_LOG,
+        UC_CAP_SKY,
     ];
     let mut i = 0;
     while i < caps.len() {
@@ -272,6 +276,10 @@ pub const UC_SEAT_SPEC_SIZE_V3_0: u32 = 32;
 pub const UC_SHIP_RESOURCE_SIZE_V3_0: u32 = 24;
 /// WP-F9 §7.2: an output record under the extension rule.
 pub const UC_CONTENT_ITEM_SIZE_V3_0: u32 = 120;
+/// UC_CAP_SKY: an input record and two output records under the extension rule.
+pub const UC_SKY_BODY_SIZE_V3_0: u32 = 48;
+pub const UC_SUN_SIZE_V3_0: u32 = 24;
+pub const UC_LOCAL_SUN_SIZE_V3_0: u32 = 40;
 pub const UC_FRAME_SIZE_V3_0: u32 = 104;
 pub const UC_ENTITY_VIEW_SIZE_V3_0: u32 = 192;
 pub const UC_RECEIPT_SIZE_V3_0: u32 = 56;
@@ -905,6 +913,55 @@ pub struct UcContentItem {
     pub orientation: [i32; 4],
 }
 
+/// A body as its sky sees it (UC_CAP_SKY), an input record under the extension rule: the spin period in ms (0: it does not
+/// turn; else 1,000 to 2^53), the frame's orientation at tick 0 in the system frame, (x, y, z, w) at 2^30 (all zeros: the
+/// identity), and the direction to its star in the system frame, a unit vector at 2^30, constant: no body orbits. reserved
+/// is zero.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcSkyBody {
+    pub size: u32,
+    pub version: u32,
+    pub period_ms: i64,
+    pub orientation: [i32; 4],
+    pub star: [i32; 3],
+    pub reserved: u32,
+}
+
+/// The direction to the sun in the body frame, a unit vector at 2^30 (UC_CAP_SKY).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcSun {
+    pub size: u32,
+    pub version: u32,
+    pub direction: [i32; 3],
+    pub reserved: u32,
+}
+
+/// `UcLocalSun.day`: the sun rises and sets at the place; it never rises; it never sets.
+pub const UC_SUN_RISES: u32 = 0;
+pub const UC_SUN_NEVER_RISES: u32 = 1;
+pub const UC_SUN_NEVER_SETS: u32 = 2;
+/// `UcLocalSun.hour_ms` where there is no hour: on a pole, on a body that does not turn, under a star over a pole.
+pub const UC_NO_HOUR: u32 = u32::MAX;
+
+/// The sun at a place (UC_CAP_SKY). day: UC_SUN_*. hour_ms: the local hour on a dial of 24 h a turn, in ms (43,200,000 is
+/// noon), or UC_NO_HOUR. sin_height: the sine of the sun's height at 2^30, negative below the horizon. sunrise_tick,
+/// sunset_tick: the first tick after the asked one where the sun is up again, and where it is down again; both 0 unless
+/// day is UC_SUN_RISES. Up means the middle of the disc on or over the level horizon, without refraction.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcLocalSun {
+    pub size: u32,
+    pub version: u32,
+    pub day: u32,
+    pub hour_ms: u32,
+    pub sin_height: i32,
+    pub reserved: u32,
+    pub sunrise_tick: u64,
+    pub sunset_tick: u64,
+}
+
 /// A signed 128-bit integer as two little-endian words (WP-F9 §7.2): value = hi × 2^64 + lo.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -994,6 +1051,9 @@ macro_rules! zero_record {
 zero_record!(
     UcShipResource,
     UcContentItem,
+    UcSkyBody,
+    UcSun,
+    UcLocalSun,
     UcSeatSpec,
 
     UcGrantCommand,
