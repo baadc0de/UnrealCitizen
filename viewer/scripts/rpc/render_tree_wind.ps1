@@ -154,8 +154,9 @@ try {
             $moving = "$($shot.speed) m/s"
             if ($null -ne $shot.endSpeed) {
                 $moving = "$($shot.speed) to $($shot.endSpeed) m/s"
-                for ($i = 4; $i -lt $frames; $i += 4) {
-                    $amount = [math]::Min(1, $i / ($fps * $shot.fadeSeconds))
+                $fadeEnd = [math]::Min($frames - 1, [math]::Ceiling($fps * $shot.fadeSeconds))
+                for ($i = 1; $i -le $fadeEnd; ++$i) {
+                    $amount = [math]::Min(1.0, $i / ($fps * $shot.fadeSeconds))
                     $amount = $amount * $amount * (3 - 2 * $amount)
                     $speed = $shot.speed + $amount * ($shot.endSpeed - $shot.speed)
                     $steps += @{ at=($i - .25) / $fps; console="sc.PlantWind $(Decimal $speed)" }
