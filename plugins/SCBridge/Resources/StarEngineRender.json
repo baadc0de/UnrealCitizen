@@ -39,6 +39,13 @@
         "change": 13486822,
         "entries": ["exe_cvars.r_ExposureCompensationEV0", "exe_cvars.r_ExposureCompensationEV4", "exe_cvars.r_ExposureCompensationEV12", "exe_cvars.r_ExposureCompensationEV16", "ParallelReduce_Range", "ToSRGB", "GlassShared"],
         "note": "the whole fixture was validated against this build; the entries above are what changed in it (StarEngineRender.notes.md, Game 5.0)"
+      },
+      {
+        "work_package": "WP-U2 second layer and hue shift",
+        "source": "Illum.cfxb and layerLib.cfib in Engine/ShaderCache_Vulkan.pak from the installed LIVE Data.p4k",
+        "version": "5.0.205.51942",
+        "change": 13486822,
+        "entries": ["illumBlendFactorDefault", "illumBlendFalloffDefault", "illumBlendGlossDefault", "shader_textures.HueLUT"]
       }
     ]
   },
@@ -340,6 +347,21 @@
       "file": "MonitorEffects.cfib",
       "pattern": "float EmissiveSaturation < .*? ; > = (\\S+) ;"
     },
+    "illumBlendFactorDefault": {
+      "value": 15.0,
+      "file": "Illum.cfxb",
+      "pattern": "float BlendFactor < .*? ; > = (\\S+) ;"
+    },
+    "illumBlendFalloffDefault": {
+      "value": 0.1,
+      "file": "Illum.cfxb",
+      "pattern": "float BlendFalloff < .*? ; > = (\\S+) ;"
+    },
+    "illumBlendGlossDefault": {
+      "value": 10.0,
+      "file": "Illum.cfxb",
+      "pattern": "float BlendLayer2Glossiness < .*? ; > = (\\S+) ;"
+    },
     "monitorViewAngleModeDefault": {
       "value": 0.0,
       "file": "MonitorEffects.cfib",
@@ -347,6 +369,11 @@
     }
   },
   "shader_textures": {
+    "HueLUT": {
+      "value": "Engine/EngineAssets/Textures/layerblendHueLUT.dds",
+      "file": "layerLib.cfib",
+      "pattern": "HueLUT : \\S+ \\( \\S+ , MAT_RESOURCE_SET \\) \\{ \\S+ = ([^;]+?) ;"
+    },
     "WearDirtFrostDetailMap": {
       "value": "Engine/EngineAssets/Textures/wearDirtFrost_mask.dds",
       "file": "LayerBlendParams.cfib",

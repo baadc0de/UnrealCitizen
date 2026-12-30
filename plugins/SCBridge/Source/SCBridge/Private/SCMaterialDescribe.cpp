@@ -184,6 +184,31 @@ void SurfaceGloss(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const
     Tex(D, TEXT("SmoothnessMap"), Rough, SmoothnessRole(Rough));
     Gloss(D, FString(), SpecularGloss(Sub, A).Shininess, 1.f, !Rough.IsEmpty());
 }
+// Illum GetMaterialAttribs: the second layer has its own tint, F0, gloss and UV scale.
+void IllumBlend(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
+{
+    const FSCStarEngine& Game = FSCStarEngine::Get();
+    const FObj Normal = Slot(Sub, TEXT("secondary_normal_gloss"));
+    const FString Smoothness = DerivedSmoothness(Sub, Normal);
+    Tex(D, TEXT("BlendDiffuseMap"), Str(Slot(Sub, TEXT("alternate_base_color")), TEXT("export_path")), ESCTextureRole::Color);
+    Tex(D, TEXT("BlendNormalGlossMap"), Str(Normal, TEXT("export_path")), ESCTextureRole::Normal);
+    Tex(D, TEXT("BlendSmoothnessMap"), Smoothness, SmoothnessRole(Smoothness));
+    Tex(D, TEXT("BlendSpecularMap"), Str(Slot(Sub, TEXT("secondary_specular")), TEXT("export_path")), ESCTextureRole::Color);
+    Tex(D, TEXT("BlendMaskMap"), Str(Slot(Sub, TEXT("blend_mask")), TEXT("export_path")), ESCTextureRole::Linear);
+    Gloss(D, TEXT("Blend"), A.Param(TEXT("BlendLayer2Glossiness"), float(Game.IllumBlendGloss)), 1.f, !Smoothness.IsEmpty());
+    D.Scalars.Add(TEXT("BlendTiling"), A.Param(TEXT("BlendLayer2Tiling"), 1.f));
+    D.Scalars.Add(TEXT("BlendMaskTiling"), A.Param(TEXT("BlendMaskTiling"), 1.f));
+    D.Scalars.Add(TEXT("BlendFactor"), A.Param(TEXT("BlendFactor"), float(Game.IllumBlendFactor)));
+    D.Scalars.Add(TEXT("BlendFalloff"), A.Param(TEXT("BlendFalloff"), float(Game.IllumBlendFalloff)));
+    D.Scalars.Add(TEXT("UseBlendMask"), D.Textures.Contains(TEXT("BlendMaskMap")) ? 1.f : 0.f);
+    D.Scalars.Add(TEXT("BlendLayerMaskGlow"), A.Param(TEXT("BlendLayerMaskGlow"), 0.f) != 0.f ? 1.f : 0.f);
+    for (const auto& Pair : {TPair<const TCHAR*, const TCHAR*>(TEXT("BlendLayer2DiffuseColor"), TEXT("BlendDiffuseColor")),
+                             TPair<const TCHAR*, const TCHAR*>(TEXT("BlendLayer2SpecularColor"), TEXT("BlendSpecularColor"))})
+    {
+        FLinearColor Color;
+        if (ParseRgb(A.Params.FindRef(Pair.Key), Color)) D.Vectors.Add(Pair.Value, Color);
+    }
+}
 /** CryEngine MTL_FLAG_REQUIRE_FORWARD_RENDERING. */
 bool IsForward(const FAuthored& A) { return (FCString::Strtoui64(*A.Attr.FindRef(TEXT("MtlFlags")), nullptr, 10) & 0x8000) != 0; }
 float AuthoredGlow(const FAuthored& A) { return FMath::Max(0.f, A.Float(TEXT("Glow"), A.Float(TEXT("GlowAmount"), 0.f))); }
@@ -597,6 +622,7 @@ void MacroSurface(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
         const FObj Hal = SlotAt(Sub, 13);
         if (Hal && Str(Hal, TEXT("role")) == TEXT("hal_control")) Tex(D, TEXT("HalMap"), Str(Hal, TEXT("export_path")), ESCTextureRole::Linear);
         D.Scalars.Add(TEXT("UseHalMap"), D.Textures.Contains(TEXT("HalMap")) ? 1.f : 0.f);
+        if (D.Textures.Contains(TEXT("HalMap"))) Tex(D, TEXT("HueLUT"), FSCStarEngine::Get().HueLUT, ESCTextureRole::Lookup);
         const FObj Wear = SlotAt(Sub, 11);
         if (Wear && Str(Wear, TEXT("role")) == TEXT("wear_mask")) Tex(D, TEXT("WearMap"), Str(Wear, TEXT("export_path")), ESCTextureRole::Linear);
         D.Scalars.Add(TEXT("UseWearDirtAOVertex"), HasToken(Sub, TEXT("WEAR_DIRT_AO_VERTEX")) ? 1.f : 0.f);
@@ -852,7 +878,7 @@ void StaticWear(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const F
     const bool bCloth = Shading == ESCLayerShading::Cloth;
     D.Scalars.Add(TEXT("WearPaint"), bPaint ? 1.f : 0.f);
     D.Scalars.Add(TEXT("WearCloth"), bCloth ? 1.f : 0.f);
-    if (bPaint || bCloth) D.Warnings.Add(TEXT("worn paint / cloth complement hue (HueLUT) is not supported by the masters; the hue is not shifted"));
+    if (bPaint || bCloth) Tex(D, TEXT("HueLUT"), FSCStarEngine::Get().HueLUT, ESCTextureRole::Lookup);
     if (Shading == ESCLayerShading::RetroReflective) D.Warnings.Add(TEXT("retroreflective layer shading is not supported by the masters"));
     if (bSeparate)
     {
@@ -914,7 +940,8 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     // MTL_FLAG_REQUIRE_FORWARD_RENDERING (0x8000) marks glow cards over the hull: their diffuse alpha is masked
     // coverage (they stay opaque-pass Nanite surfaces, so their emission feeds Lumen).
     // On glass and screens %DECAL is a sheet on the pane (GlassShared), not a decal surface.
-    const bool bDecal = F == TEXT("MeshDecal") || (HasToken(Sub, TEXT("DECAL")) && F != TEXT("GlassPBR") && F != TEXT("DisplayScreen"));
+    const bool bIllumBlend = F == TEXT("Illum") && HasToken(Sub, TEXT("BLENDLAYER"));
+    const bool bDecal = F == TEXT("MeshDecal") || (!bIllumBlend && HasToken(Sub, TEXT("DECAL")) && F != TEXT("GlassPBR") && F != TEXT("DisplayScreen"));
     // v2 `alpha_config` {alpha_test, opacity, two_sided, forward_rendering} when present; v1: authored attributes.
     const FObj AC = D.bV2 ? Child(Sub, TEXT("alpha_config")) : nullptr;
     // A material without an authored Opacity has the engine's, 0, which counts only where its pass blends by it
@@ -934,6 +961,7 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     D.bTwoSided = bDecal; // v1: mtl.rs is_double_sided
     if (AC) AC->TryGetBoolField(TEXT("two_sided"), D.bTwoSided); // v2: authored MtlFlags two-sided
     if (D.Master == ESCMaster::Glass || D.Master == ESCMaster::EmissiveUnlit || D.Master == ESCMaster::Ping) D.Blend = ESCBlend::Translucent;
+    if (bIllumBlend) D.Master = ESCMaster::IllumBlend;
     if (D.Master == ESCMaster::Organic || D.Master == ESCMaster::OrganicWind) D.Blend = ESCBlend::Opaque; // the family writes full coverage
     // Solid parts of the other families that bend in the wind are plants too. Those that are built of layers keep them and stand still.
     else if (D.Master == ESCMaster::Illum && F == TEXT("Illum") && !bDecal && !bForward && D.Blend != ESCBlend::Translucent && BendsInWind(Sub))
@@ -962,7 +990,7 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     const FObj Emits = D.bV2 ? Child(Sub, TEXT("emissive")) : nullptr;
     const bool bRelief = bDecal && HasToken(Sub, TEXT("PARALLAX_OCCLUSION_MAPPING")) && A.Param(TEXT("DecalDiffuseOpacity"), 1.f) > 0.f
         && Emits && Num(Emits, TEXT("strength"), 0.0) <= 0.;
-    const bool bForwardIllum = F == TEXT("Illum") && bForward && !bRelief;
+    const bool bForwardIllum = F == TEXT("Illum") && bForward && !bRelief && !bIllumBlend;
     if (bDecal && !bForwardIllum) D.Master = ESCMaster::MeshDecal;
     else if (D.Blend == ESCBlend::Translucent && bOpaqueFamily && !bForwardIllum) D.Master = ESCMaster::Translucent;
 
@@ -1019,13 +1047,22 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     else
     {
         Direct(D, Sub, A, Palette);
+        if (D.Master == ESCMaster::IllumBlend)
+        {
+            IllumBlend(D, Sub, A);
+            if (D.Blend == ESCBlend::Translucent) D.Scalars.Add(TEXT("Opacity"), Opacity);
+        }
         if (F == TEXT("DisplayScreen")) PanePrint(D, Sub, A); // reports an enabled sheet whose export is missing
         if (F == TEXT("HairPBR")) Hair(D, Sub, A);
-        if (D.Master == ESCMaster::MeshDecal || D.Master == ESCMaster::Translucent)
+        const bool bDecalInputs = D.Master == ESCMaster::MeshDecal || D.Master == ESCMaster::Translucent;
+        if (bDecalInputs || (D.Master == ESCMaster::IllumBlend && D.Blend == ESCBlend::Translucent))
         {
             if (const FObj Height = Slot(Sub, TEXT("height"))) Tex(D, TEXT("HeightMap"), Str(Height, TEXT("export_path")), ESCTextureRole::Linear);
             const bool bPom = HasToken(Sub, TEXT("PARALLAX_OCCLUSION_MAPPING")) && D.Textures.Contains(TEXT("HeightMap"));
             D.Scalars.Add(TEXT("PomDisplacement"), bPom ? A.Param(TEXT("PomDisplacement"), 0.f) : 0.f);
+        }
+        if (bDecalInputs)
+        {
             // Blender add-on (non-FPS packages): POM decals take the host paint channel as Host Tint.
             D.bHostTinted = HasToken(Sub, TEXT("PARALLAX_OCCLUSION_MAPPING"));
             D.Vectors.Add(TEXT("HostTint"), FLinearColor::White);
@@ -1094,7 +1131,7 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
             Mode = HasToken(Sub, TEXT("WIND_BENDING_MAIN")) || HasToken(Sub, TEXT("WIND_BENDING_DETAIL")) || HasToken(Sub, TEXT("TRANSMITTANCE_LIGHTING"))
                     || HasToken(Sub, TEXT("OCEAN_SWAY")) ? 3 : HasToken(Sub, TEXT("USE_DAMAGE_MAP")) ? 2 : 1;
         D.Scalars.Add(TEXT("VertexColorMode"), float(Mode));
-        D.Scalars.Add(TEXT("UseVertexAlpha"), Mode != 0 && !HasToken(Sub, TEXT("BLENDLAYER")) ? 1.f : 0.f);
+        D.Scalars.Add(TEXT("UseVertexAlpha"), Mode != 0 && !bIllumBlend ? 1.f : 0.f);
         if (D.Master == ESCMaster::MeshDecal) D.Scalars.Add(TEXT("UseVertexColors"), 0.f); // MeshDecal's vertex wear is not Illum's
     }
     D.bNonNanite = D.Blend == ESCBlend::Translucent || D.Master == ESCMaster::Glass || D.Master == ESCMaster::MeshDecal

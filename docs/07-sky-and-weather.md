@@ -192,7 +192,22 @@ At night the same rows hold: one light for the clouds, the moon's shadow in plac
 | Less today's sky, 0.05 [M], plus the sky in rain, 3.0 [A] | 14.95 | 11.25 |
 | **Left of 16.7** | **1.75** | **5.45** |
 
-**Plainly:** what is left must hold the turning sun's shadows, the planet's tiles, water, a ship and the step to 4K, none of them measured. The RTX 4090 is tight or over without a ship too. Counted the other way, docs/06's rows plus a large ship's whole frame (8.5 to 8.95 ms [M]) are 20.4 to 20.85 ms in rain, with shared passes counted twice. For the RTX 3070 there is no sum: 5.0 of 33 ms are the sky's, and nothing else was ever measured on it. If it is 2.5 times slower [A], the forest above alone takes 30 ms there: it must draw fewer trees and fewer pixels, as docs/06 plans. **What gives way**, in this order: tree distance 4 km to 2 km, then the far shadow levels (both docs/06 decision 8); the cloud layer's samples and the mist's grid; dynamic resolution. In rain and fog trees could end at the canonical visibility. Whether that saves anything is open, because the cost lies near the eye: the forest 7.0 to 7.7 ms, the view to the horizon 6.7 [M]; step 0 measures it.
+**Plainly:** what is left must hold the planet's tiles, water, a ship and the step to 4K, none of them measured, and the turning sun, which is small in steps (below). The RTX 4090 is tight or over without a ship too. Counted the other way, docs/06's rows plus a large ship's whole frame (8.5 to 8.95 ms [M]) are 20.4 to 20.85 ms in rain, with shared passes counted twice. For the RTX 3070 there is no sum: 5.0 of 33 ms are the sky's, and nothing else was ever measured on it. If it is 2.5 times slower [A], the forest above alone takes 30 ms there: it must draw fewer trees and fewer pixels, as docs/06 plans. **What gives way**, in this order: tree distance 4 km to 2 km, then the far shadow levels (both docs/06 decision 8), though the first saves only in open views (below); the cloud layer's samples and the mist's grid; dynamic resolution. In rain and fog trees could end at the canonical visibility; that too saves only where the view is open.
+
+**The turning sun** [M, 2026-12-30, step 0: `valley-load.ps1`, the valley's plants without bones, 1080p DLSS, median GPU ms of a leg, one to three runs that differ by at most 0.02. The whole frames above are from another view in the forest, which costs more; only the differences carry over]:
+
+| Leg | Turns every frame | At rest | In steps of 0.1° | Step frames (99th percentile) |
+|---|---|---|---|---|
+| Forest | 7.13 | 5.20 | 5.21 | 7.7 |
+| Edge of the forest | 8.38 | 6.16 | 6.22 | 9.2 |
+| Walk | 7.83 | 6.15 | 6.30 | 10.3 (at rest 7.3) |
+| Far view | 4.77 | 3.86 | 3.87 | 5.1 |
+| Forest at 2160p | 16.42 | 13.66 | 13.76 | 17.4 |
+| Edge at 2160p | 19.88 | 15.82 | 15.96 | 21.3 |
+
+A sun that turns in every frame costs 0.9 to 2.2 ms at 1080p and 2.8 to 4.1 ms at 2160p, because every shadow is drawn again each time. In steps it costs up to 0.15 ms; the four or five frames after a step cost 1.2 ms (far view) to 4 ms more, at 2160p up to 5.4 ms. With a day of 5 to 11 h a step of 0.1° comes every 5 to 11 s [C]. **So the sun turns in steps.** Trees that end at 2 km, 1 km or 500 m change nothing in the forest or at its edge; in the far view, 1 km before the forest, 2 km saves 0.3 ms, and with no tree left at all it is 1.1 ms.
+
+Open: how a step looks at a low sun. The tip of a 20 m tree's shadow moves 7 cm at 45° and 1.2 m at 10°, where the edge of that shadow is about 6 m wide [C]. Step 4 shows it; smaller steps cost the same for each step. And the shadow map needs room: at 2160p the engine's 2,048 pages are too few, 4,096 are too few at the edge with steps, 8,192 suffice; its 2,097,152 Nanite nodes are too few at that edge.
 
 **Video memory** at 1080p [C; the shadow map and the sky capture A]: node textures 4 MB; two noise volumes of 128³ RGBA8 with mips 19; nine cloud targets of mode 0 28; sky capture 8; cloud shadow map 2 on the RTX 3070 and 6 on the RTX 4090; fog volumes, at least four, 17 at 16 px and 64 slices on the RTX 3070 and 133 at 8 px and 128 slices on the RTX 4090. Sum: about 80 MB on the RTX 3070, where docs/06's 6.7 of 8 GB becomes 6.8, and about 200 MB on the RTX 4090. **Main memory:** climate 13 MB, nodes in use under 10 [C].
 
@@ -216,7 +231,7 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 
 | Step | Shows | The number that changes the plan | Waits for |
 |---|---|---|---|
-| 0 Turning sun | the valley's load run as it is on `main`, sun turning against at rest; then with trees ended at 2 km, 1 km and 500 m; again with boned plants when they are merged | extra ms of the turning sun. Over 1.75 with boned plants: fewer shadow levels, or a sun in steps (docs/06 §10), before any cloud is tuned | nothing; the prepared valley and an idle machine |
+| 0 Turning sun | the valley's load run as it is on `main`, sun turning against at rest; then with trees ended at 2 km, 1 km and 500 m; again with boned plants when they are merged | measured without bones (section 10): 0.9 to 2.2 ms when it turns every frame, up to 0.15 ms in steps of 0.1°. The sun turns in steps | the boned plants, for the second half |
 | 1 Trial | the engine's clouds and air on a 1,000 km sphere in a flat trial world: on foot, 1,200 m/s under, through and over a deck, from a cockpit, from 300 to 3,000 km; videos | the step length that still reads as cloud in flight, and its ms; the smear. No verdict on S5 before a card of the RTX 3070's class has run it | nothing |
 | 2 Outdoors | `SCSky` with a movable sun, noon to sunset; "Outdoors" as a place in the viewer; a ship in sunlight, with a picture from inside its rooms; the exposure range. Then the cloud layer in a few fixed weathers, a ship in a cloud's shadow | whole frame of a ship outdoors, clear and cloudy, sun turning against at rest, with ray tracing and in Basic lighting, with TSR | to build: nothing; its clouds: step 1. **No release has "Outdoors" before its clouds are ready** and accepted by the owner (decision 8) |
 | 3 Clock | Rust: the start label, sun and local hour as read calls, the capability bit; the stand-in body; the same sun on two machines | none; it is small. A sun that differs by a bit between the systems stops step 5 | nothing |
@@ -230,7 +245,7 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 ## 13. Risks
 
 1. The cloud layer's even steps are too coarse in flight, or it smears at 1,200 m/s. Nobody has published one system for orbit, fast flight and foot with its cost.
-2. The frame has no room: 1.75 ms are left on the RTX 4090 before the turning sun, the planet's tiles, a ship and 4K; nothing at all is known of the RTX 3070.
+2. The frame has no room: 1.75 ms are left on the RTX 4090 before the planet's tiles, a ship and 4K, and the frames after a step of the sun already take more than that; nothing at all is known of the RTX 3070.
 3. All gates and the cost of a node are assumed.
 4. Shell, layer and mist disagree in brightness or cover, and the handover shows.
 5. Sight between 160 m and about 3 km has no proven form.
@@ -241,7 +256,7 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 
 ## 14. What can start now, and what waits
 
-**Now:** step 0, whose tool is merged; step 1, whose sphere has the pole under the camera, where the engine's +Z habits are right; steps 2 and 3 side by side (step 2 is not released before its clouds are ready), then 4, with E1 and E3, which are small and wanted by docs/06 anyway; step 5 after 3, on climate by latitude. **Waits:** step 0's second half, for the merge of the boned plants; the terminator on clouds, E2 and E4, the shell, the handover and node textures across real face edges, for docs/06 step 2; climate from the body maps, for WP-W7 PR 3 and the maps' correction.
+**Now:** step 1, whose sphere has the pole under the camera, where the engine's +Z habits are right; steps 2 and 3 side by side (step 2 is not released before its clouds are ready), then 4, with E1 and E3, which are small and wanted by docs/06 anyway; step 5 after 3, on climate by latitude. **Waits:** step 0's second half, for the merge of the boned plants; the terminator on clouds, E2 and E4, the shell, the handover and node textures across real face edges, for docs/06 step 2; climate from the body maps, for WP-W7 PR 3 and the maps' correction.
 
 ## 15. Decisions of the owner, 2026-12-30
 
