@@ -15,6 +15,8 @@ param(
     [string]$Out = '',
     [switch]$Release,
     [string]$Version = '',
+    [string]$ReleaseDir = '',
+    [switch]$PrebuiltFfi,
     [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' })
 )
 $ErrorActionPreference = 'Stop'
@@ -32,7 +34,14 @@ if (-not (Test-Path (Join-Path $Engine 'Engine\Build\BatchFiles\RunUAT.bat'))) {
 }
 $Library = Join-Path $Root 'plugins\SCBridgeImport\Source\ThirdParty\SCBridgeLib\lib\Win64\scbridge.dll'
 # cargo reports its progress on stderr: with Stop and redirected output that would end the script.
-if ($Release) { & { $ErrorActionPreference = 'Continue'; & (Join-Path $Root 'scripts\build_ffi.ps1') -Release -NoHeaderWrite } }
+if ($Release -and -not $PrebuiltFfi) { & { $ErrorActionPreference = 'Continue'; & (Join-Path $Root 'scripts\build_ffi.ps1') -Release -NoHeaderWrite } }
+if ($PrebuiltFfi) {
+    . "$Root\scripts\lib\target.ps1"
+    $Built = Join-Path (Get-CargoTargetDir -Root $Root) 'release\scbridge.dll'
+    if (-not $Release -or (Get-FileHash -LiteralPath $Built).Hash -ne (Get-FileHash -LiteralPath $Library).Hash) {
+        throw '-PrebuiltFfi needs a staged release build of scbridge.dll'
+    }
+}
 if (-not (Test-Path $Library)) {
     throw 'No scbridge.dll: run scripts/build_ffi.ps1 first.'
 }
@@ -52,7 +61,9 @@ Write-Output "PACKAGED $Out"
 if (-not $Release) { return }
 
 # The zip: the archived package without what a run leaves behind (the cache, Saved) or what users do not need.
-$Stage = Join-Path $Root "out\release\stage\SCViewer"
+if (-not $ReleaseDir) { $ReleaseDir = Join-Path $Root 'out\release' }
+$ReleaseDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReleaseDir)
+$Stage = Join-Path $ReleaseDir 'stage\SCViewer'
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force $Stage | Out-Null
 robocopy $From $Stage /E /NFL /NDL /NJH /NJS /XD cache Saved /XF *.pdb Manifest_*.txt | Out-Null
@@ -60,7 +71,7 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
 $Readme = Get-Content -Raw (Join-Path $Root 'viewer\release\README.txt')
 Set-Content -LiteralPath (Join-Path $Stage 'README.txt') -Value ($Readme.Replace('@BUILD_YEAR@', "$BuildYear")) -NoNewline -Encoding Ascii
 Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $Stage 'LICENSE.txt')
-$Zip = Join-Path $Root "out\release\SCViewer-$Version-win64.zip"
+$Zip = Join-Path $ReleaseDir "SCViewer-$Version-win64.zip"
 if (Test-Path $Zip) { Remove-Item -Force $Zip }
 Push-Location (Split-Path $Stage)
 try { & "$env:SystemRoot\System32\tar.exe" -a -c -f $Zip SCViewer; if ($LASTEXITCODE -ne 0) { throw "zip failed ($LASTEXITCODE)" } } finally { Pop-Location }
