@@ -280,7 +280,8 @@ pipelines take more than five seconds after the build completes. A completed bui
 The editor host (`SCViewerEditor -game`) also builds mesh distance fields and Lumen cards for these imports.
 
 Shipping uses `%LOCALAPPDATA%\SCViewer\cache` by default. The package script checks for `embree4.dll`, `tbb12.dll` and
-`tbbmalloc.dll` in the archived binaries. The runtime builder uses the cooked shaders and the processed cache.
+`tbbmalloc.dll` in the archived binaries. With `-Release` it first builds `scbridge.dll` as a release build, and the
+package must contain exactly that file. The runtime builder uses the cooked shaders and the processed cache.
 
 SC Viewer runs on an independently maintained fork of Unreal Engine. It is not an official Epic Games release.
 
