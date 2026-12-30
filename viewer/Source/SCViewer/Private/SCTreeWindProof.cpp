@@ -11,6 +11,7 @@
 
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceTransformProviderBuilder.h"
+#include "AssetCompilingManager.h"
 #include "Camera/CameraComponent.h"
 #include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -33,6 +34,7 @@
 #include "Misc/Paths.h"
 #include "Rendering/NaniteResourceData.h"
 #include "Rendering/SkeletalMeshRenderData.h"
+#include "SkinnedAssetCompiler.h"
 #include "UnrealClient.h"
 #include "UObject/SavePackage.h"
 
