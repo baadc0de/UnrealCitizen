@@ -746,7 +746,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
                     {
                         const FString WindName = FString::Printf(TEXT("Wind_%d_%d_%d"), Which.Key, Part, int32(Which.Value));
                         To = AddComponent<UInstancedSkinnedMeshComponent>(*Place, WindName);
-                        if (!Asset.Bind(*To, Error)) return nullptr;
+                        if (!Asset.Bind(*To, *From, Error)) return nullptr;
                         CopyAppearance(*To, false);
                         To->ComponentTags.Add(SCPlantWind::Tag);
                         if (What.bWindCover) To->ComponentTags.Add(SCPlantWind::CoverTag);

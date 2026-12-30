@@ -25,6 +25,6 @@ struct FAsset
 
     bool Build(const FSCPackageSource& Source, const FString& Glb, TConstArrayView<const FSCMaterialSet*> Sidecars,
         const UStaticMeshComponent& Static, const FString& PackagePath, double ReferenceHeight, bool bCover, FString& Error);
-    bool Bind(UInstancedSkinnedMeshComponent& Component, FString& Error);
+    bool Bind(UInstancedSkinnedMeshComponent& Component, const UStaticMeshComponent& Static, FString& Error);
 };
 }

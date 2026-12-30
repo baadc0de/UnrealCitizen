@@ -72,31 +72,6 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
     }
     if (!Mesh) return false;
 
-    // The level cook resolves the imported textures when it saves the component's materials.
-    static const FName Flexibility(TEXT("Wind_AssetFlexibiliy"));
-    static const FName Noise(TEXT("Wind_AssetNoiseIntensity"));
-    for (int32 Slot = 0; Slot < Static.GetNumMaterials(); ++Slot)
-    {
-        auto* Original = Static.GetMaterial(Slot);
-        const bool bTurn = RigidLeafSlots.Contains(Slot);
-        float Value;
-        if (Original && (bTurn || (!RigidLeafSlots.IsEmpty() && Original->GetScalarParameterValue(Flexibility, Value))))
-        {
-            const auto* Dynamic = Cast<UMaterialInstanceDynamic>(Original);
-            auto* Parent = bTurn ? Master : Dynamic ? Dynamic->Parent.Get() : Original;
-            auto* Material = UMaterialInstanceDynamic::Create(Parent, Static.GetOwner());
-            Material->CopyMaterialUniformParameters(Original);
-            if (!bTurn)
-            {
-                // The bones already move the wood and the other cards.
-                Material->SetScalarParameterValue(Flexibility, 0.f);
-                Material->SetScalarParameterValue(Noise, 0.f);
-            }
-            MaterialOverrides.Add(Material);
-        }
-        else MaterialOverrides.Add(Original);
-    }
-
     using SCTreeWindFit::FPlantFit;
     UAnimSequence* Rest = SCTreeWindFit::PlantSequence(*Mesh, *Package, TEXT("Rest"), Fit, 0, 0.);
     Sequences.Add(Rest);
@@ -152,9 +127,36 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
     return true;
 }
 
-bool SCPreparePlantWind::FAsset::Bind(UInstancedSkinnedMeshComponent& Component, FString& Error)
+bool SCPreparePlantWind::FAsset::Bind(UInstancedSkinnedMeshComponent& Component, const UStaticMeshComponent& Static, FString& Error)
 {
     Component.SetSkinnedAssetAndUpdate(Mesh);
+    // The level cook resolves the imported textures when it saves the component's materials.
+    if (MaterialOverrides.IsEmpty())
+    {
+        static const FName Flexibility(TEXT("Wind_AssetFlexibiliy"));
+        static const FName Noise(TEXT("Wind_AssetNoiseIntensity"));
+        for (int32 Slot = 0; Slot < Static.GetNumMaterials(); ++Slot)
+        {
+            auto* Original = Static.GetMaterial(Slot);
+            const bool bTurn = RigidLeafSlots.Contains(Slot);
+            float Value;
+            if (Original && (bTurn || (!RigidLeafSlots.IsEmpty() && Original->GetScalarParameterValue(Flexibility, Value))))
+            {
+                auto* Parent = bTurn ? Mesh->GetMaterials()[Slot].MaterialInterface.Get() : Original;
+                if (const auto* Dynamic = Cast<UMaterialInstanceDynamic>(Parent)) Parent = Dynamic->Parent;
+                auto* Material = UMaterialInstanceDynamic::Create(Parent, Component.GetOwner());
+                Material->CopyMaterialUniformParameters(Original);
+                if (!bTurn)
+                {
+                    // The bones already move the wood and the other cards.
+                    Material->SetScalarParameterValue(Flexibility, 0.f);
+                    Material->SetScalarParameterValue(Noise, 0.f);
+                }
+                MaterialOverrides.Add(Material);
+            }
+            else MaterialOverrides.Add(Original);
+        }
+    }
     for (int32 Slot = 0; Slot < MaterialOverrides.Num(); ++Slot)
         if (MaterialOverrides[Slot]) Component.SetMaterial(Slot, MaterialOverrides[Slot]);
     if (!Provider)
