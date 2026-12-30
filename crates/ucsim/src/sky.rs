@@ -20,7 +20,7 @@ fn unit(v: [i32; 3]) -> Result<[i32; 3], u32> {
     if (sq - (1 << 60)).abs() <= 1 << 40 { Ok(v) } else { Err(UC_INVALID) }
 }
 
-/// The first tick in `(lo, hi]` where `new` holds, for one that does not hold at `lo`, holds from some tick on, and at `hi`.
+/// The tick in `(lo, hi]` from which `new` holds, when it does not hold at `lo` and changes once by `hi`.
 fn first(mut lo: u64, mut hi: u64, new: impl Fn(u64) -> bool) -> u64 {
     while hi - lo > 1 {
         let mid = lo + (hi - lo) / 2;
