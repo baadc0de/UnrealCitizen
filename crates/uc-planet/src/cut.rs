@@ -7,17 +7,16 @@
 //!
 //! | File | Type | Numbers | What |
 //! |---|---|---|---|
-//! | `landscape.u8` | `u8` | `[n]` | the sheet's [`Landscape`], 0 to 7: its place among the eight weights of a texel |
-//! | `nodes.i32` | `i32` | `[n][43][43]` | heights at the maps' spacing, mm: node `k` lies at post `8 + 24 k` |
 //! | `sheets.i16` | `i16` | `[n][1024][1024]` | detail, 0.1 m, posts of 32 m: the ground minus the curve through the nodes |
 //! | `sheets_1.i16` | `i16` | `[n][512][512]` | the same, smoothed, at every second post: 64 m |
 //! | `sheets_2.i16` | `i16` | `[n][256][256]` | at every fourth: 128 m |
 //! | `sheets_3.i16` | `i16` | `[n][128][128]` | at every eighth: 256 m |
-//! | `library.txt` | text | | the digest in 64 hexadecimal digits; then, for people, a line a sheet: number, landscape, seed, digest |
+//! | `nodes.i32` | `i32` | `[n][43][43]` | heights at the maps' spacing, mm: node `k` lies at post `8 + 24 k` |
+//! | `landscape.u8` | `u8` | `[n]` | the sheet's [`Landscape`], 0 to 7: its place among the eight weights of a texel |
+//! | `sheets.json` | text | | `digest`, 64 hexadecimal digits; for people also landscape, seed and digest of each sheet |
 //!
-//! **The digest** is BLAKE3 with `derive_key("UnrealCitizen planet pieces v1")` over the bytes of the six files, in the
-//! order of the table. A sheet's own digest is that of a library with this sheet alone. `library.txt` is written last:
-//! a folder without it is not finished.
+//! **The digest** is BLAKE3 over the bytes of the six files of numbers, in the order of the table. A sheet's own digest
+//! is that of a library with this sheet alone. `sheets.json` is written last: a folder without it is not finished.
 //!
 //! **The curve** is `curve` below, along one axis and then along the other. The two orders give different ground, and
 //! a piece may be laid with a quarter turn, so the detail is taken against the middle of both. At its outer posts, 0 to
@@ -120,23 +119,28 @@ pub fn write(folder: &Path, sheets: &[Sheet]) -> Result<(), String> {
     for (name, bytes) in files(sheets) {
         write(name, &bytes)?;
     }
-    let mut text = format!("{}\n", digest(sheets));
-    for (k, sheet) in sheets.iter().enumerate() {
-        let Source { landscape, seed } = sheet.source;
-        text += &format!("{k:02} {} {seed} {}\n", landscape.name(), sheet.digest());
-    }
-    write("library.txt", text.as_bytes())
+    let lines: Vec<String> = sheets
+        .iter()
+        .map(|sheet| {
+            let Source { landscape, seed } = sheet.source;
+            let (name, digest) = (landscape.name(), sheet.digest());
+            format!(r#"  {{"landscape": "{name}", "seed": {seed}, "digest": "{digest}"}}"#)
+        })
+        .collect();
+    let (digest, lines) = (digest(sheets), lines.join(",\n"));
+    let text = format!("{{\n \"digest\": \"{digest}\",\n \"sheets\": [\n{lines}\n ]\n}}\n");
+    write("sheets.json", text.as_bytes())
 }
 
 pub fn digest(sheets: &[Sheet]) -> blake3::Hash {
-    let mut hasher = blake3::Hasher::new_derive_key("UnrealCitizen planet pieces v1");
+    let mut hasher = blake3::Hasher::new();
     for (_, bytes) in files(sheets) {
         hasher.update(&bytes);
     }
     hasher.finalize()
 }
 
-/// The files of numbers, by name.
+/// The files of numbers, in the order of the digest.
 fn files(sheets: &[Sheet]) -> [(&'static str, Vec<u8>); 6] {
     let detail = |m: usize| {
         let posts = sheets.iter().flat_map(|sheet| &sheet.detail[m]);
@@ -145,12 +149,12 @@ fn files(sheets: &[Sheet]) -> [(&'static str, Vec<u8>); 6] {
     let kinds = sheets.iter().map(|sheet| sheet.source.landscape as u8);
     let nodes = sheets.iter().flat_map(|sheet| &sheet.nodes);
     [
-        ("landscape.u8", kinds.collect()),
-        ("nodes.i32", nodes.flat_map(|v| v.to_le_bytes()).collect()),
         ("sheets.i16", detail(0)),
         ("sheets_1.i16", detail(1)),
         ("sheets_2.i16", detail(2)),
         ("sheets_3.i16", detail(3)),
+        ("nodes.i32", nodes.flat_map(|v| v.to_le_bytes()).collect()),
+        ("landscape.u8", kinds.collect()),
     ]
 }
 
@@ -309,7 +313,7 @@ mod tests {
                 assert!(libm::fabs(error) < 0.050_001, "{x} {y}: {error} m");
             }
         }
-        assert_eq!(sheet.digest().to_hex()[..16], *"ceaf25593cfda9a0");
+        assert_eq!(sheet.digest().to_hex()[..16], *"264ced1faae14d30");
     }
 
     #[test]
@@ -330,20 +334,21 @@ mod tests {
         let sheet = Sheet::cut(SOURCE, &vec![0.0; GROUND * GROUND]);
         write(&folder, &[sheet]).unwrap();
         let read = |name: &str| fs::read(folder.join(name)).unwrap();
-        let mut hasher = blake3::Hasher::new_derive_key("UnrealCitizen planet pieces v1");
+        let mut hasher = blake3::Hasher::new();
         for (name, bytes) in [
-            ("landscape.u8", 1),
-            ("nodes.i32", 4 * 43 * 43),
             ("sheets.i16", 2 * 1024 * 1024),
             ("sheets_1.i16", 2 * 512 * 512),
             ("sheets_2.i16", 2 * 256 * 256),
             ("sheets_3.i16", 2 * 128 * 128),
+            ("nodes.i32", 4 * 43 * 43),
+            ("landscape.u8", 1),
         ] {
             assert_eq!(read(name).len(), bytes, "{name}");
             hasher.update(&read(name));
         }
-        let text = String::from_utf8(read("library.txt")).unwrap();
+        let text = String::from_utf8(read("sheets.json")).unwrap();
         fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(text.lines().next(), Some(&*hasher.finalize().to_hex()));
+        let stated = format!("{{\n \"digest\": \"{}\",", hasher.finalize());
+        assert!(text.starts_with(&stated), "{text}");
     }
 }
