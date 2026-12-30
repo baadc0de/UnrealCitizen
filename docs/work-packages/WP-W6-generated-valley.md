@@ -149,7 +149,9 @@ know neither the grids nor flat ground.
    its own chance from rule 4.
 6. Start with full light and multiply by 1 − shade for each kept plant in a larger cell. Interpolate the authored
    shade by growth stage and taper it to zero at the authored canopy radius. Evaluate living plants' light limits
-  on the light left. Younger variants favour light gaps in patches along the clearing.
+   on the light left. Younger variants favour light gaps in patches along the clearing. Untagged cover and untagged
+   non-upright sub-assets are litter. Their chance follows the strongest nearby canopy of a litter-bearing plant,
+   independent of light.
 7. A living blocker falls when a higher-ranked one (cell, rock, hash), kept or not, lies within both stem radii and a gap.
    The litter pass reads these settled plants, including crowns of its own cell size. Loose litter thins out from
    the crowns' centres. Fallen wood uses its authored variant frequency and projected contact shape to clear stems.
