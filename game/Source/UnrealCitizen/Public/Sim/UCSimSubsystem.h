@@ -368,6 +368,9 @@ private:
     void SetAuditEveryFrame(bool bOn) { bAuditEveryFrame = bOn; }
     /** Tests: the next N frame-batch submissions behave as UC_BUSY; the request history's capacity. */
     void InjectBusySubmits(int32 N) { InjectedBusy = FMath::Max(0, N); }
+    /** Tests: the next N dropped-send reads of a metrics window answer busy throughout, as if the scheduler held the
+     *  session through the retries. */
+    void InjectBusyStatusReads(int32 N) { InjectedStatusBusy = FMath::Max(0, N); }
     /** Tests: the next frame batch submits only its first command, then returns Code (UC_BUSY keeps the rest; another code
      *  discards it); the next N lane-receipt lookups of create recovery return UC_BUSY. */
     void InjectPartialSubmit(uint32 Code) { InjectedPartial = Code; }
@@ -408,6 +411,10 @@ private:
     void EndFrame();
     bool TickStalls(float);
     double Ms(uint64 Cycles) const;
+    /** The session's dropped-send total (uc_status) for a metrics window's two reads, retried for a few milliseconds
+     *  (the scheduler holds the session for one tick's step or the sender's copy). False when it stays busy or there is
+     *  no session: the window's count is then not measured, never reported from one edge alone. */
+    bool ReadDroppedTotal(uint64& Out);
 
     TUniquePtr<FUCSimSession> Session;
     int32 LifecycleDepth = 0;
@@ -454,6 +461,9 @@ private:
     int32 Torn = 0, ResyncCount = 0, SerialGaps = 0, BusyFrames = 0, BusySubmits = 0, UnknownReceipts = 0, Duplicates = 0;
     int64 PublicationCount = 0, NewTicks = 0, Sends = 0;
     uint64 LastSendNs = 0, DroppedAtReset = 0;
+    /** ResetMetrics' baseline read succeeded: without it a window reports no dropped-send count (never the session's
+     *  whole total, which a busy read used to leave subtracting zero). */
+    bool bDroppedBaseline = false;
     TArray<FString> TornWhy;
 
     // Requests and their receipts (one bounded retention policy, UCSimRequests.h)
@@ -527,7 +537,7 @@ private:
      *  another session's); every access after a call into code the sim does not own goes through it. */
     FActorJob* JobOf(uint64 Token, uint64 Epoch) { return Epoch == SimEpoch ? ActorJobs.Find(Token) : nullptr; }
 
-    int32 InjectedBusy = 0, Retargeted = 0, HistoryFullCount = 0, BatchFull = 0, OutcomeUnknownCount = 0, ToyFailures = 0;
+    int32 InjectedBusy = 0, InjectedStatusBusy = 0, Retargeted = 0, HistoryFullCount = 0, BatchFull = 0, OutcomeUnknownCount = 0, ToyFailures = 0;
     // The scheduler's timelines seen (origin tick, origin ns), oldest first, and its last schedule
     TArray<TPair<uint64, uint64>> Timelines;
     UcSchedule LastSchedule{};

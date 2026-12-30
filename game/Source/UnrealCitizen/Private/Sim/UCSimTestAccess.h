@@ -92,6 +92,7 @@ struct FUCSimTestAccess
         UC_TEST_FORWARD(HoldDeliveriesForTests)
         UC_TEST_FORWARD(InjectAuditCodeForTests)
         UC_TEST_FORWARD(InjectBusyLaneReceipts)
+        UC_TEST_FORWARD(InjectBusyStatusReads)
         UC_TEST_FORWARD(InjectBusySubmits)
         UC_TEST_FORWARD(InjectPartialSubmit)
         UC_TEST_FORWARD(InjectReadCode)
