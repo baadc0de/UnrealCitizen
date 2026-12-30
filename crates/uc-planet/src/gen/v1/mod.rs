@@ -1,4 +1,4 @@
-﻿//! Ground from eroded maps, fitted pieces and continuous river beds.
+//! Ground from eroded maps, fitted pieces and continuous river beds.
 mod maps;
 mod rivers;
 mod parallel;
@@ -142,7 +142,7 @@ fn curve(h: [i64; 4], t: i64) -> i64 {
 }
 
 /// maps/src/lem.rs `tab_of`.
-fn tab_of(n: usize) -> Vec<i64> { (0..=n as i64).map(|k| (lattice::coord(k, n as i64) * (1i64 << 30) as f64).round() as i64).collect() }
+fn tab_of(n: usize) -> Vec<i64> { (0..=n as i64).map(|k| libm::round(lattice::coord(k, n as i64) * (1i64 << 30) as f64) as i64).collect() }
 
 /// 0 for no river, 1 for a brook of 24 texels drained .. 255 from 2,048 texels.
 fn river(a: u32, least: u32) -> u8 {
@@ -256,7 +256,7 @@ impl Joined {
             choice: Vec::new(),
             pieces,
             hops: hops(),
-            slant: (0..SIDE as i64).map(|k| { let y = lattice::coord(k, SIDE as i64 - 1); (2.0 * y / (1.0 + y * y) * Q as f64).round() as i64 }).collect(),
+            slant: (0..SIDE as i64).map(|k| { let y = lattice::coord(k, SIDE as i64 - 1); libm::round(2.0 * y / (1.0 + y * y) * Q as f64) as i64 }).collect(),
             octaves: OCTAVES.iter().map(|&m| Noise::new(stream(seed, 1, 7000 + m), m)).collect(),
             wobble: Noise::new(stream(seed, 1, 7200), 18),
             gentle: 16,
@@ -334,32 +334,43 @@ impl Joined {
                 }
             }
         }
+        // Tangent-plane coordinates of each line continued across an edge.
+        // Store the interpolation fraction in Q52 before reading any heights.
+        const GHOST_ONE: i128 = 1 << 52;
+        let outer = lattice::coord(n + 1, n);
+        let ghost_sample: Vec<_> = (0..=n).map(|along| {
+            let t = libm::atan(lattice::coord(along, n) / outer) / std::f64::consts::FRAC_PI_4;
+            let y = ((t + 1.0) * n as f64 / 2.0).clamp(0.0, n as f64);
+            let k = (y as i64).min(n - 1);
+            (k, ((y - k as f64) * GHOST_ONE as f64) as i128)
+        }).collect();
+
         // The ghost ring: the neighbour's texel; beyond a corner along an edge, the edge's own line continued.
         for f in 0..6 {
             for b in -1..=n + 1 {
                 for (ti, tj) in [(-1, b), (n + 1, b), (b, -1), (b, n + 1)] {
                     let h = match self.real(f, ti, tj) {
-                        Some((g, _, _)) => {
-                            // The ground where this face's own grid line goes on over the edge: the neighbour's map
-                            // there, between its texels. (The neighbour's texel one step in lies up to 35 degrees
-                            // off that line near a corner, and the spline then has a crease along the edge.)
-                            // PROTOTYPE IN FLOATS: the place depends on the texel's index alone, so it becomes a
-                            // table of 2 x 2,049 fixed-point pairs shared by all planets, or libm's atan.
-                            // round3b: the line goes on exactly one texel deep (tan(45 + a) tan(45 - a) = 1) and `moved` texels along. The slope over
-                            // the edge is the mean of what both faces see, the part along the edge is that of the edge itself: both
-                            // faces then have the same plane at every texel of the edge.
+                        Some(_) => {
+                            // The line reaches one texel into the neighbour, shifted along the edge.
+                            // Average the slopes seen on both faces so they agree on the plane at the edge.
                             let along = if ti < 0 || ti > n { tj } else { ti };
                             let side = if ti < 0 { 0 } else if ti > n { 1 } else if tj < 0 { 2 } else { 3 };
-                            let at = |k: i64, depth: i64| { let (g, x, y) = self.across(f, side, k, depth, n); f64::from(map[pidx(g, x, y)].h) };
-                            let own = |k: i64| { let (x, y) = match side { 0 => (1, k), 1 => (n - 1, k), 2 => (k, 1), _ => (k, n - 1) }; f64::from(map[pidx(f, x, y)].h) };
-                            let t = (lattice::coord(along, n) / lattice::coord(n + 1, n)).atan() / std::f64::consts::FRAC_PI_4;
-                            let y = ((t + 1.0) * n as f64 / 2.0).clamp(0.0, n as f64);
-                            let (k, part) = ((y as i64).min(n - 1), y - (y as i64).min(n - 1) as f64);
-                            let near = |of: &dyn Fn(i64) -> f64| of(k) * (1.0 - part) + of(k + 1) * part;
-                            let _ = g;
-                            let (a, b, e) = (own(along), at(along, 1), at(along, 0));
-                            let (ai, bi, ei) = (near(&own), near(&|k| at(k, 1)), near(&|k| at(k, 0)));
-                            (a + ((bi - a) + (b - ai)) / 2.0 + (ei - e)).round() as i32
+                            let other = |k: i64, depth| {
+                                let (g, x, y) = self.across(f, side, k, depth, n);
+                                i128::from(map[pidx(g, x, y)].h)
+                            };
+                            let own = |k: i64| {
+                                let (x, y) = match side { 0 => (1, k), 1 => (n - 1, k), 2 => (k, 1), _ => (k, n - 1) };
+                                i128::from(map[pidx(f, x, y)].h)
+                            };
+                            let (k, part) = ghost_sample[along as usize];
+                            let mix = |a, b| a * (GHOST_ONE - part) + b * part;
+                            let (a, b, e) = (own(along), other(along, 1), other(along, 0));
+                            let ai = mix(own(k), own(k + 1));
+                            let bi = mix(other(k, 1), other(k + 1, 1));
+                            let ei = mix(other(k, 0), other(k + 1, 0));
+                            let twice = (a + b - 2 * e) * GHOST_ONE + bi - ai + 2 * ei;
+                            ((twice + twice.signum() * GHOST_ONE) / (2 * GHOST_ONE)) as i32
                         }
                         None => {
                             let (ci, cj) = (ti.clamp(0, n), tj.clamp(0, n));
@@ -810,8 +821,7 @@ impl Joined {
                 total += w;
                 squares += w * w;
             }
-            // The root in f64 is the same on every machine (IEEE 754: the conversion and the root are each rounded in one way).
-            let root = (squares as f64).sqrt() as i64;
+            let root = (squares as u64).isqrt() as i64;
             if root == 0 { [0; 3] } else { sum.map(|s| (s >> 30) * total / root) }
         };
         let amp = mix(|t| t.amp);
@@ -936,5 +946,6 @@ impl Joined {
         ground
     }
 }
+
 
 

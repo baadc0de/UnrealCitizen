@@ -57,8 +57,8 @@ struct Pair { bis: [i64; 3], conv: [i64; 3], salt: u64 }
 struct Plates { site: Vec<[i64; 3]>, crust: Vec<bool>, pair: Vec<Vec<Pair>> }
 
 fn norm30(v: [f64; 3]) -> [i64; 3] {
-    let r = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    [0, 1, 2].map(|k| (v[k] / r * (1i64 << 30) as f64).round() as i64)
+    let r = libm::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    [0, 1, 2].map(|k| libm::round(v[k] / r * (1i64 << 30) as f64) as i64)
 }
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
@@ -96,7 +96,7 @@ impl Plates {
             let w = [0, 1, 2].map(|k| spin[a][k] - spin[b][k]);
             let c = cross(nab, w); // ((w x P) . n) = P . (n x w)
             let (lo, hi) = (a.min(b) as u64, a.max(b) as u64);
-            Pair { bis, conv: c.map(|x| (x * (1i64 << 30) as f64).round() as i64), salt: mix(s ^ (lo * 64 + hi) ^ 0x3333) }
+            Pair { bis, conv: c.map(|x| libm::round(x * (1i64 << 30) as f64) as i64), salt: mix(s ^ (lo * 64 + hi) ^ 0x3333) }
         }).collect()).collect();
         Plates { site: site.iter().map(|v| norm30(*v)).collect(), crust, pair }
     }
@@ -118,15 +118,9 @@ pub struct Cause { pub hu: i32, pub rock: u16, pub rain: u16, pub talus: u8, pub
     pub filled: bool }
 
 /// Exact floor of the square root.
-fn isqrt(n: u128) -> u128 {
-    if n == 0 { return 0 }
-    let mut x = (n as f64).sqrt() as u128;
-    while x * x > n { x -= 1 }
-    while (x + 1) * (x + 1) <= n { x += 1 }
-    x
-}
+fn isqrt(n: u128) -> u128 { n.isqrt() }
 /// The lattice lines of a face with n intervals, as tangents in Q30.
-pub fn tab_of(n: usize) -> Vec<i64> { (0..=n as i64).map(|k| (crate::lattice::coord(k, n as i64) * (1i64 << 30) as f64).round() as i64).collect() }
+pub fn tab_of(n: usize) -> Vec<i64> { (0..=n as i64).map(|k| libm::round(crate::lattice::coord(k, n as i64) * (1i64 << 30) as f64) as i64).collect() }
 /// The face, the cell and the place in it (0..=256) of a point: comparisons with the table, no arc tangent.
 fn locate(tab: &[i64], x: [i64; 3]) -> (usize, usize, usize, i64, i64) { locate_in(tab, x, 256) }
 /// The same with the place in the cell as 0..=one.
@@ -341,16 +335,16 @@ impl Grid {
         let n = self.n as i64;
         if self.flat {
             let (x, y) = ((i - n / 2) as f64 * self.cell_m / self.r_m as f64, (j - n / 2) as f64 * self.cell_m / self.r_m as f64);
-            let r = 1.0 / (1.0 + (x * x + y * y)).sqrt();
+            let r = 1.0 / libm::sqrt(1.0 + (x * x + y * y));
             return [r, x * r, y * r];
         }
         let coord = |x: i64| crate::lattice::coord(x, n);
         let (u, v) = (coord(i), coord(j));
-        let r = (1.0 + (u * u + v * v)).sqrt();
+        let r = libm::sqrt(1.0 + (u * u + v * v));
         let (nv, uv, vv) = face_axes(f);
         [0, 1, 2].map(|k| (nv[k] as f64 + uv[k] as f64 * u + vv[k] as f64 * v) / r)
     }
-    fn place(&self, f: usize, i: i64, j: i64) -> [i64; 3] { self.dir(f, i, j).map(|x| (x * (self.r_m * 1024) as f64).round() as i64) }
+    fn place(&self, f: usize, i: i64, j: i64) -> [i64; 3] { self.dir(f, i, j).map(|x| libm::round(x * (self.r_m * 1024) as f64) as i64) }
     fn canon(&self, q: [i64; 3]) -> u32 {
         let n = self.n as i64;
         for f in 0..6 {
@@ -362,7 +356,7 @@ impl Grid {
     fn new(n: usize, flat: bool, r_m: i64, flat_cell_m: f64) -> Self {
         let w = n + 3;
         let faces = if flat { 1 } else { 6 };
-        let cell_m = if flat { flat_cell_m } else { (4.0 * std::f64::consts::PI / (6 * n * n) as f64).sqrt() * r_m as f64 };
+        let cell_m = if flat { flat_cell_m } else { libm::sqrt(4.0 * std::f64::consts::PI / (6 * n * n) as f64) * r_m as f64 };
         let mut g = Grid { faces, n, w, cell_m, kind: vec![0; faces * w * w], copies: vec![], map: HashMap::new(), inv: Default::default(), cellw: vec![256; w * w], r_m, flat };
         let ni = n as i64;
         for f in 0..faces {
@@ -385,18 +379,18 @@ impl Grid {
         // 65,536 times mean cell / distance, for E, S, SE, SW from each post; and the cell's share of area (256 is 1).
         let pts: Vec<[f64; 3]> = (0..w * w).map(|k| g.dir(0, (k % w) as i64 - 1, (k / w) as i64 - 1)).collect();
         let r = r_m as f64;
-        let di = |a: [f64; 3], b: [f64; 3]| { let d = [0, 1, 2].map(|x| a[x] - b[x]); (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() * r };
+        let di = |a: [f64; 3], b: [f64; 3]| { let d = [0, 1, 2].map(|x| a[x] - b[x]); libm::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * r };
         for (t, off) in [1, w, w + 1, w - 1].into_iter().enumerate() {
             g.inv[t] = (0..w * w).map(|k| if k + off < w * w {
-                let d = if flat { cell_m * if t < 2 { 1.0 } else { 2f64.sqrt() } } else { di(pts[k], pts[k + off]) };
-                (65536.0 * cell_m / d).round().min(4e6) as u32 } else { 65536 }).collect();
+                let d = if flat { cell_m * if t < 2 { 1.0 } else { std::f64::consts::SQRT_2 } } else { di(pts[k], pts[k + off]) };
+                libm::round(65536.0 * cell_m / d).min(4e6) as u32 } else { 65536 }).collect();
         }
         if !flat { for j in 1..w - 1 { for i in 1..w - 1 {
             let k = j * w + i;
             let (a, b) = ([0, 1, 2].map(|x| pts[k + 1][x] - pts[k - 1][x]), [0, 1, 2].map(|x| pts[k + w][x] - pts[k - w][x]));
             let c = cross(a, b);
-            let ar = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() / 4.0 * r * r;
-            g.cellw[k] = (256.0 * ar / (cell_m * cell_m)).round() as u32;
+            let ar = libm::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) / 4.0 * r * r;
+            g.cellw[k] = libm::round(256.0 * ar / (cell_m * cell_m)) as u32;
         } } }
         g
     }
@@ -437,7 +431,7 @@ fn step(g: &Grid, st: &mut State, p: &Par, kappa: i64, uplift_q16: i64, head_shi
         // F, z, q0, 1 + R, D: all Q16 but z and q0.
         let a = st_.area[st_.ix[c] as usize].load(Relaxed);
         let cs = &st_.cause[st_.ix[c] as usize];
-        let root = (((a + p.head_q8) << 8) as f64).sqrt() as i64; // Q8; exact below 2^53
+        let root = ((a + p.head_q8) << 8).isqrt() as i64; // Q8; exact below 2^53
         // Below some texels of water a slope is a hillside, not a bed: the water cuts less, the ground stands steeper.
         let thr = p.thr_q8 >> head_shift;
         let root = root * a as i64 / (a + thr) as i64;
@@ -540,7 +534,7 @@ fn receivers(g: &Grid, st: &State, p: &Par) {
     }
 }
 /// The least that a node stands above the one it drains to, in height units: 2.5 m at a spring, less with the root of the water.
-fn least(water: u64) -> i64 { 4 + 5 * HU / 2 * 256 / (256 + ((water << 8) as f64).sqrt() as i64) }
+fn least(water: u64) -> i64 { 4 + 5 * HU / 2 * 256 / (256 + (water << 8).isqrt() as i64) }
 
 /// The ground at the sea, once, after the last step. The land sinks by `drown` metres, and the sea keeps what it wins where that is wider than
 /// twice `NARROW` texels; the notches that it would cut along the rivers are filled by them.
@@ -608,7 +602,7 @@ fn mouths(g: &Grid, st: &mut State, p: &Par, drown_m: i64, straight: bool) {
         let a = texels(st, c0);
         if a < 400 { continue }
         // Half the width at the mouth, on ground as low as the river: 22 m times the root of the water in texels, at most 9 km; the floor begins five of these and 3 km up the river.
-        let half = (((a as f64).sqrt() * 16.0) as i64 * 22 * 1024 / 16).min(9 * km);
+        let half = (((a as u64) << 8).isqrt() as i64 * 22 * 1024 / 16).min(9 * km);
         let reach = 5 * half + 3 * km;
         let (mut c, mut s) = (c0, 0i64);
         while s < reach && g.kind[c] == 1 && st.h[c].load(Relaxed) > 0 {
@@ -1350,7 +1344,7 @@ pub fn run(cfg: &Cfg) -> Out {
         // round3b: from the steps to both sides, not from the one across: that is 0 in a narrow valley, and the feet of its walls were as smooth
         // as a plain. The joined program holds the detail down beside the rivers itself (rivers.rs).
         let side = |a: usize, b: usize, inv: i64| { let (x, y) = ((hh(a) - hh(c)) * inv / cell_mm, (hh(b) - hh(c)) * inv / cell_mm); (x * x + y * y) / 2 };
-        let slope = ((side(c + 1, c - 1, g.inv[0][k] as i64) + side(c + w, c - w, g.inv[1][k] as i64)) as f64).sqrt() as i64; // Q16; exact below 2^50
+        let slope = ((side(c + 1, c - 1, g.inv[0][k] as i64) + side(c + w, c - w, g.inv[1][k] as i64)) as u64).isqrt() as i64; // Q16; exact below 2^50
         let crest = hh(c) - (hh(c + 1) + hh(c - 1) + hh(c + w) + hh(c - w)) / 4;
         let wk = kl[c];
         let blend = |t: [i64; 8]| (0..8).map(|k| wk[k] as i64 * t[k]).sum::<i64>() / 255;
