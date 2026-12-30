@@ -106,8 +106,9 @@ tests.) "The gate" below is what the nightly run does.
   (`game/Content/SCPacks/c2_hangar`) and only prints `skipped` without them. Only the bare determinism run (the
   corpus) needs no prep.
   - **The rules** (the crates of the replay workspace, `scripts/build_linux.sh`'s list, and the corpus):
-    `scripts/check_determinism.ps1`, the corpus on Windows and Arch (Arch also runs the replay workspace's unit
-    tests there). Its switches add the real-content witnesses:
+    `scripts/check_determinism.ps1`, the corpus on Windows and Arch, the two sides of every mode beside each other
+    after the builds, which go one after the other (Arch also runs the replay workspace's unit tests there, in
+    its build pass). Its switches add the real-content witnesses:
     - `-QuantumRoute game/Content/SCPrepared/phase1_route.json` for the quantum leg or the world it crosses (WP-F6 §12);
     - `-WalkC2 game/Content/SCPrepared/c2_hangar.json` for the motor, its queries, doors, lifts or the broad phase
       (WP-F8 §9.3): the 10-minute walk starts from the exit feet in the record's `player_start`, which `c2_hangar`
