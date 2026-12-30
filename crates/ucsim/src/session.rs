@@ -67,7 +67,7 @@ impl Shared {
             let reads: Vec<_> = ships.iter().map(|&(.., h)| ShipFlight(h)).collect();
             let leases = binding
                 .registrar
-                .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?, &reads);
+                .advance(binding.origin.checked_add(host.tick - host.start).ok_or(UC_INVALID)?, &reads);
             for ((ship, generation, epoch, _), l) in ships.into_iter().zip(leases) {
                 if l.epoch > epoch {
                     host.submit_pilot(ship, generation, l.holder, l.epoch, true);
@@ -85,7 +85,7 @@ impl Shared {
             let reads: Vec<_> = destroyed.iter().map(|&id| FlightControl(id)).collect();
             let floors = binding
                 .registrar
-                .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?, &reads);
+                .advance(binding.origin.checked_add(host.tick - host.start).ok_or(UC_INVALID)?, &reads);
             for (i, id) in destroyed.into_iter().enumerate() {
                 host.pilot_floor.insert(id, floors.get(i).map_or(u64::MAX, |l| l.epoch));
             }
@@ -123,7 +123,8 @@ impl Shared {
         self.stopped.store(true, SeqCst);
         self.terminal.store(code, SeqCst);
     }
-    /// The registrar origin of a bound session (its final tick is `origin + tick`).
+    /// The registrar origin of a bound session (its final tick is `origin + tick - start`: the registrar's clock is the
+    /// process's, and a session's start label is not time that passed on it).
     pub fn origin(&self) -> Option<u64> {
         self.binding.as_ref().map(|b| b.origin)
     }
@@ -164,14 +165,17 @@ impl UcSession {
         config: UcConfig,
         content: Arc<uc_rules::Content>,
         strict: bool,
+        start: u64,
     ) -> Result<Box<Self>, u32> {
+        // The timeline's first tick; the last label has none after it.
+        let first = start.checked_add(1).ok_or(UC_INVALID)?;
         let epoch = NEXT_EPOCH
             .try_update(SeqCst, SeqCst, |n| n.checked_add(1))
             .map_err(|_| UC_INVALID)?;
         let shared = Arc::new(Shared {
             start: Instant::now(),
             content: content.clone(),
-            host: Mutex::new(Host::new(config, content, epoch)?),
+            host: Mutex::new(Host::starting(config, content, epoch, start)?),
             binding: crate::registrar::Binding::open(config, strict)?,
             mode: config.mode,
             stopped: AtomicBool::new(false),
@@ -179,7 +183,7 @@ impl UcSession {
             dropped: AtomicU64::new(0),
             lateness: AtomicU64::new(0),
             next_deadline: AtomicU64::new(TICK_NANOS),
-            origin_tick: AtomicU64::new(1),
+            origin_tick: AtomicU64::new(first),
             origin_ns: AtomicU64::new(TICK_NANOS),
             debt_resets: AtomicU64::new(0),
             #[cfg(test)]

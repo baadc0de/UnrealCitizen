@@ -65,6 +65,9 @@
  *  admissions. Content (UC_CAP_CONTENT, WP-F9 section 7.2): uc_content_count, uc_content_item and
  *  uc_content_id describe vehicles, environments, destinations, bodies, seats and content frames;
  *  pads (kind 3) are UC_UNSUPPORTED. UC_CAP_LOG (bit 23) is reserved for F9 Part B.
+ * Sky (UC_CAP_SKY, docs/07-sky-and-weather.md section 5): uc_create_at gives a session the tick its
+ *  first state is labelled with. uc_sun and uc_local_sun need no session: the sun over a body
+ *  (UcSkyBody) at a tick, and the hour, sunrise and sunset at a place on it, bit-equal everywhere.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -178,6 +181,12 @@
  F9 Part B (WP-F9 §18.1): the host command log. Reserved: never advertised by F9 PR 1.
  */
 #define UC_CAP_LOG 8388608
+
+/*
+ The sky's clock (`docs/07-sky-and-weather.md` §5): a session's start label (`uc_create_at`), and the calls without a
+ session `uc_sun` (`UcSkyBody`, `UcSun`) and `uc_local_sun` (`UcLocalSun`).
+ */
+#define UC_CAP_SKY 16777216
 
 #define UC_SEAT 1
 
@@ -565,6 +574,15 @@
  */
 #define UC_CONTENT_ITEM_SIZE_V3_0 120
 
+/*
+ UC_CAP_SKY: an input record and two output records under the extension rule.
+ */
+#define UC_SKY_BODY_SIZE_V3_0 48
+
+#define UC_SUN_SIZE_V3_0 24
+
+#define UC_LOCAL_SUN_SIZE_V3_0 40
+
 #define UC_FRAME_SIZE_V3_0 104
 
 #define UC_ENTITY_VIEW_SIZE_V3_0 192
@@ -592,6 +610,20 @@
  The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
  */
 #define UC_CHECKPOINT_MAX_BYTES 405289256
+
+/*
+ `UcLocalSun.day`: the sun rises and sets at the place; it never rises; it never sets.
+ */
+#define UC_SUN_RISES 0
+
+#define UC_SUN_NEVER_RISES 1
+
+#define UC_SUN_NEVER_SETS 2
+
+/*
+ `UcLocalSun.hour_ms` where there is no hour: on a pole, on a body that does not turn, under a star over a pole.
+ */
+#define UC_NO_HOUR UINT32_MAX
 
 /*
  Opaque. The caller detaches all users before destroy.
@@ -1292,6 +1324,48 @@ typedef struct UcContentItem {
 } UcContentItem;
 
 /*
+ A body as its sky sees it (UC_CAP_SKY), an input record under the extension rule: the spin period in ms (0: it does not
+ turn; else 1,000 to 2^53), the frame's orientation at tick 0 in the system frame, (x, y, z, w) at 2^30 (all zeros: the
+ identity), and the direction to its star in the system frame, a unit vector at 2^30, constant: no body orbits. reserved
+ is zero.
+ */
+typedef struct UcSkyBody {
+  uint32_t size;
+  uint32_t version;
+  int64_t period_ms;
+  int32_t orientation[4];
+  int32_t star[3];
+  uint32_t reserved;
+} UcSkyBody;
+
+/*
+ The direction to the sun in the body frame, a unit vector at 2^30 (UC_CAP_SKY).
+ */
+typedef struct UcSun {
+  uint32_t size;
+  uint32_t version;
+  int32_t direction[3];
+  uint32_t reserved;
+} UcSun;
+
+/*
+ The sun at a place (UC_CAP_SKY). day: UC_SUN_*. hour_ms: the local hour on a dial of 24 h a turn, in ms (43,200,000 is
+ noon), or UC_NO_HOUR. sin_height: the sine of the sun's height at 2^30, negative below the horizon. sunrise_tick,
+ sunset_tick: the first tick after the asked one where the sun is up again, and where it is down again; both 0 unless
+ day is UC_SUN_RISES. Up means the middle of the disc on or over the level horizon, without refraction.
+ */
+typedef struct UcLocalSun {
+  uint32_t size;
+  uint32_t version;
+  uint32_t day;
+  uint32_t hour_ms;
+  int32_t sin_height;
+  uint32_t reserved;
+  uint64_t sunrise_tick;
+  uint64_t sunset_tick;
+} UcLocalSun;
+
+/*
  Negotiated bootstrap prefix followed by complete function pointer slots in declaration order.
  */
 typedef struct UcApi {
@@ -1369,6 +1443,17 @@ typedef struct UcApi {
                          uint8_t *bytes,
                          uint32_t capacity,
                          uint32_t *required);
+  uint32_t (*create_at)(const struct UcConfig *config,
+                        const uint8_t *bytes,
+                        uint32_t len,
+                        uint32_t strict,
+                        uint64_t start_tick,
+                        struct UcSession **out);
+  uint32_t (*sun)(const struct UcSkyBody *body, uint64_t tick, struct UcSun *out);
+  uint32_t (*local_sun)(const struct UcSkyBody *body,
+                        const int32_t *up,
+                        uint64_t tick,
+                        struct UcLocalSun *out);
 } UcApi;
 
 #ifdef __cplusplus
@@ -1423,6 +1508,49 @@ uint32_t uc_create_strict_with_pack(const struct UcConfig *config,
                                     const uint8_t *bytes,
                                     uint32_t len,
                                     struct UcSession **out);
+
+/*
+ UC_CAP_SKY: the three creates with a start label. The first publication is the state labelled `start_tick`, and the
+ ticks go on from it, so the bodies' spin, and all that follows from it, stands where that tick has it; the creates
+ without one start at 0. `len` 0 names a built-in content (uc_create), else `bytes` is the pack (uc_create_with_pack);
+ `strict` is 0, or 1 for uc_create_strict_with_pack's attachment. UC_INVALID for another `strict` and for the last
+ tick. A checkpoint carries its own tick: a restored session goes on there. A registrar's ticks do not move with it.
+
+ # Safety
+ As uc_create_with_pack.
+ */
+uint32_t uc_create_at(const struct UcConfig *config,
+                      const uint8_t *bytes,
+                      uint32_t len,
+                      uint32_t strict,
+                      uint64_t start_tick,
+                      struct UcSession **out);
+
+/*
+ UC_CAP_SKY: the direction to the sun in the body frame for the state labelled `tick`, from the rules' own spin. Needs
+ no session. UC_INVALID for a broken body (UcSkyBody).
+
+ # Safety
+ `body` must point to an aligned, initialized record, `out` to separate aligned storage for one UcSun whose size field
+ is set, both for the call.
+ */
+uint32_t uc_sun(const struct UcSkyBody *body,
+                uint64_t tick,
+                struct UcSun *out);
+
+/*
+ UC_CAP_SKY: the local hour at a place on a body at `tick`, and the ticks of its next sunrise and sunset (UcLocalSun).
+ `up` is the place's vertical: three i32, a unit vector in the body frame scaled by 2^30. Needs no session. Dearer than
+ uc_sun (about a hundred of them): for a clock, not for every frame. UC_INVALID for a broken body or `up`, and in the
+ last two days before the end of the tick counter.
+
+ # Safety
+ As uc_sun; `up` must be aligned and readable for three i32.
+ */
+uint32_t uc_local_sun(const struct UcSkyBody *body,
+                      const int32_t *up,
+                      uint64_t tick,
+                      struct UcLocalSun *out);
 
 /*
  WP-F9 §4.1, §7.1: register ship incarnation (ship, generation), live in this strict session, with exactly `rows`
@@ -1810,7 +1938,7 @@ UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");
 UCSIM_ASSERT(sizeof(struct UcCorpusCommand) == 184, "UcCorpusCommand size");
 UCSIM_ASSERT(sizeof(struct UcSchedule) == 72, "UcSchedule size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 360, "UcApi size");
+UCSIM_ASSERT(sizeof(struct UcApi) == 384, "UcApi size");
 UCSIM_ASSERT(offsetof(struct UcApi, lane_receipt) == 296, "lane_receipt slot");
 UCSIM_ASSERT(offsetof(struct UcApi, create_strict_with_pack) == 304, "F9 PR 1 slots after lane_receipt");
 UCSIM_ASSERT(offsetof(struct UcApi, registrar_register) == 312, "registrar_register slot");
@@ -1819,6 +1947,21 @@ UCSIM_ASSERT(offsetof(struct UcApi, admitted_counts) == 328, "admitted_counts sl
 UCSIM_ASSERT(offsetof(struct UcApi, content_count) == 336, "content_count slot");
 UCSIM_ASSERT(offsetof(struct UcApi, content_item) == 344, "content_item slot");
 UCSIM_ASSERT(offsetof(struct UcApi, content_id) == 352, "content_id slot");
+UCSIM_ASSERT(offsetof(struct UcApi, create_at) == 360, "create_at slot");
+UCSIM_ASSERT(offsetof(struct UcApi, sun) == 368, "sun slot");
+UCSIM_ASSERT(offsetof(struct UcApi, local_sun) == 376, "local_sun slot");
+UCSIM_ASSERT(sizeof(struct UcSkyBody) == 48, "UcSkyBody size");
+UCSIM_ASSERT(offsetof(struct UcSkyBody, period_ms) == 8, "sky body period");
+UCSIM_ASSERT(offsetof(struct UcSkyBody, orientation) == 16, "sky body orientation");
+UCSIM_ASSERT(offsetof(struct UcSkyBody, star) == 32, "sky body star");
+UCSIM_ASSERT(sizeof(struct UcSun) == 24, "UcSun size");
+UCSIM_ASSERT(offsetof(struct UcSun, direction) == 8, "sun direction");
+UCSIM_ASSERT(sizeof(struct UcLocalSun) == 40, "UcLocalSun size");
+UCSIM_ASSERT(offsetof(struct UcLocalSun, day) == 8, "local sun day");
+UCSIM_ASSERT(offsetof(struct UcLocalSun, hour_ms) == 12, "local sun hour");
+UCSIM_ASSERT(offsetof(struct UcLocalSun, sin_height) == 16, "local sun height");
+UCSIM_ASSERT(offsetof(struct UcLocalSun, sunrise_tick) == 24, "local sun sunrise");
+UCSIM_ASSERT(offsetof(struct UcLocalSun, sunset_tick) == 32, "local sun sunset");
 UCSIM_ASSERT(sizeof(struct UcShipResource) == 24, "UcShipResource size");
 UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcShipResource) == 8, "UcShipResource alignment");
 UCSIM_ASSERT(offsetof(struct UcShipResource, kind) == 8, "ship resource kind");

@@ -92,6 +92,14 @@ UNREALCITIZEN_API int32 LiveSessions();
 UNREALCITIZEN_API bool HasIncarnations();
 /** The same verdict for a copied table (tests: an old prefix). */
 UNREALCITIZEN_API bool HasIncarnations(const UcApi& Table);
+/** UC_CAP_SKY: the library starts a session at a label and has the sun's calls. Without it a session starts at 0 only. */
+UNREALCITIZEN_API bool HasSky();
+UNREALCITIZEN_API bool HasSky(const UcApi& Table);
+/** The tick a session of this game starts at (docs/07-sky-and-weather.md section 5): the wall clock's, 60 a second since
+ *  1970 (UTC), or -UCStartTick=<n>, so that a picture can be repeated and a test starts at 0. Without a shard this is the
+ *  only place where a label comes from. Without UC_CAP_SKY it is 0, unless the switch asks for one (then refused). */
+UNREALCITIZEN_API uint64 StartLabel();
+UNREALCITIZEN_API uint64 StartLabel(const TCHAR* CommandLine, const FDateTime& UtcNow);
 /** WP-F9 §2.2: a process-wide session epoch, assigned when an open is started; never reused while the process lives. */
 UNREALCITIZEN_API uint64 NextSessionEpoch();
 /** WP-F9 §2.1: the process registrar, created on first use under one process-wide guard (OutCode: the creation's code)
@@ -145,12 +153,14 @@ struct FUCSimClose
 class UNREALCITIZEN_API FUCSimSession
 {
 public:
-    /** A new session (UC_LIVE starts the scheduler and the loopback sender); null with OutCode on failure. */
-    static TUniquePtr<FUCSimSession> Create(const UcConfig& Config, uint32& OutCode);
+    /** A new session (UC_LIVE starts the scheduler and the loopback sender); null with OutCode on failure. StartTick: the
+     *  label of its first state; one other than 0 needs UC_CAP_SKY (UC_UNSUPPORTED). */
+    static TUniquePtr<FUCSimSession> Create(const UcConfig& Config, uint32& OutCode, uint64 StartTick = 0);
     static TUniquePtr<FUCSimSession> Create(uint32 Mode, uint32& OutCode) { return Create(UCSim::ToyConfig(Mode), OutCode); }
     /** WP-F9 §2.3: a session on an encoded bundle: strict through uc_create_strict_with_pack (live, bound), else
      *  uc_create_with_pack (always legacy when bound; unbound under -UCNoGrants). Safe on any thread. */
-    static TUniquePtr<FUCSimSession> CreateWithPack(const UcConfig& Config, TConstArrayView<uint8> Pack, bool bStrict, uint32& OutCode);
+    static TUniquePtr<FUCSimSession> CreateWithPack(const UcConfig& Config, TConstArrayView<uint8> Pack, bool bStrict, uint32& OutCode,
+                                                   uint64 StartTick = 0);
     ~FUCSimSession();
     FUCSimSession(const FUCSimSession&) = delete;
     FUCSimSession& operator=(const FUCSimSession&) = delete;
@@ -221,6 +231,8 @@ private:
     int32 SubmitInOrder(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, TFunctionRef<uint64()> NextTarget, uint32& OutCode, int32& OutRetargeted,
                         int32 Retries = 2);
     static TUniquePtr<FUCSimSession> Adopt(UcSession* Handle, const UcConfig& Config, bool bInStrict);
+    /** Tests: UCSim::HasSky() answers as for an older library, without UC_CAP_SKY. */
+    static void HideSkyForTests(bool bHide);
     FUCSimSession(UcSession* InSession, uint32 InMode);
     UcSession* Session = nullptr;
     uint32 SessionMode = UC_OFFLINE;

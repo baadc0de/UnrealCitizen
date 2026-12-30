@@ -224,7 +224,7 @@ bool UUCSimSubsystem::Open()
         Code = GFailLegacyOpenCode;
         GFailLegacyOpenCode = 0;
     }
-    if (Code == UC_OK && !bFailed) Session = FUCSimSession::Create(Config, Code);
+    if (Code == UC_OK && !bFailed) Session = FUCSimSession::Create(Config, Code, UCSim::StartLabel());
     LegacyOpenCode = Code;
     return Adopted(Code, TEXT("legacy"));
 }
@@ -871,7 +871,7 @@ bool UUCSimSubsystem::OpenBundleNow(const FString& PackFile, const FString& Dige
     UE_LOGF(LogUCSimSession, Log, "UCSIM_SESSION opening bundle=%ls digest=%ls session_epoch=%llu attachment=%ls", *PackFile, *BundleDigest,
            (unsigned long long)SimEpoch, bStrict ? TEXT("strict") : TEXT("unbound"));
     // The read and the open off the game thread (WP-F9 §2.3); the handle is used only here once adopted.
-    Opening = Async(EAsyncExecution::ThreadPool, [PackFile, Config, bStrict, OpenEpoch, Refuse]() {
+    Opening = Async(EAsyncExecution::ThreadPool, [PackFile, Config, bStrict, OpenEpoch, Refuse, Start = UCSim::StartLabel()]() {
         FOpenResult R;
         R.Epoch = OpenEpoch;
         if (Refuse)
@@ -887,7 +887,7 @@ bool UUCSimSubsystem::OpenBundleNow(const FString& PackFile, const FString& Dige
             R.Error = FString::Printf(TEXT("the bundle %s does not read"), *PackFile);
             return R;
         }
-        R.Session = FUCSimSession::CreateWithPack(Config, Bytes, bStrict, R.Code);
+        R.Session = FUCSimSession::CreateWithPack(Config, Bytes, bStrict, R.Code, Start);
         if (!R.Session) R.Error = FString::Printf(TEXT("the bundle session did not open: %s"), UCSim::CodeName(R.Code));
         return R;
     });
