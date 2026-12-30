@@ -9,8 +9,9 @@
 # trips); every line must be equal.
 # The two targets of one mode run beside each other, each writing its lines to a file of its own; what is compared is
 # the raw UTF-8 each program wrote, nothing decodes it in between. The builds run first, one after the other (the
-# Windows perturbation test, then the Arch build and its tests): two builds at once have run the machine out of memory
-# (a time-limited Linux test once failed for that), and the bots that run beside each other have nothing left to build.
+# Windows perturbation test and the bot's build, then the Arch build and its tests): two builds at once have run the
+# machine out of memory (a time-limited Linux test once failed for that), and the bots that run beside each other are
+# the finished programs, with nothing left to build.
 [CmdletBinding()]
 param([string]$QuantumRoute, [string]$WalkC2, [string[]]$Landing)
 
@@ -35,13 +36,15 @@ function Invoke-Native([scriptblock]$Call) {
 }
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
-# One mode's two targets beside each other: the Windows bot (cargo run, nothing left to build) and the Arch bot
-# (build_linux.ps1 -BotOnly, likewise) start at the same time. Each writes its lines to a file of its own, read back
-# as the UTF-8 the program wrote — so a byte that differs is a real difference, whatever the console's code page is —
-# and cargo's and the shell's progress to the error files beside them, printed when a side has something to say.
-# Neither side is left behind: every path reaps both processes, and a side that has not ended after 45 minutes — a
-# hang; the walk, the longest mode, is about six minutes a target, and a wait for another checkout's Linux build fits
-# too — has both killed and is reported with what it wrote until then.
+# One mode's two targets beside each other: the Windows bot (the finished uc-bot.exe, as scripts/contact_gate.ps1
+# runs it, so a kill ends the bot itself) and the Arch bot (build_linux.ps1 -BotOnly) start at the same time. Each
+# writes its lines to a file of its own, read back as the UTF-8 the program wrote — so a byte that differs is a real
+# difference, whatever the console's code page is — and its errors to the error files beside them, printed when a
+# side has something to say. Neither side is left behind: every path reaps both processes, and a side that has not
+# ended after 45 minutes — a hang; the walk, the longest mode, is about six minutes a target, and a wait for another
+# checkout's Linux build fits too — has both killed and is reported with what it wrote until then; a killed wsl.exe
+# takes the Linux process it started with it (tried again with a silent one holding a lock: gone), so no Arch build
+# lock stays behind.
 function Invoke-BothTargets([string]$Name, [string[]]$BotArgs) {
     $folder = Join-Path ([IO.Path]::GetTempPath()) "check-determinism-$PID-$Name"
     $null = New-Item -ItemType Directory -Force -Path $folder
@@ -49,12 +52,15 @@ function Invoke-BothTargets([string]$Name, [string[]]$BotArgs) {
     $linux = $null
     try {
         # PS 5.1's Start-Process joins -ArgumentList itself and quotes nothing, so an argument with a space would be
-        # split (none of them holds a quote): quote each one here.
-        $winArgs = @('run', '-q') + $flags + @('-p', 'uc-bot') + $(if ($BotArgs) { @('--') + $BotArgs } else { @() })
-        $winQuoted = @($winArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } })
-        $windows = Start-Process -FilePath cargo -ArgumentList ($winQuoted -join ' ') -RedirectStandardOutput "$folder\windows.out" -RedirectStandardError "$folder\windows.err" -NoNewWindow -PassThru
-        $linux = & "$PSScriptRoot/build_linux.ps1" -BotOnly -Redirect "$folder\linux" @BotArgs
+        # split (none of them holds a quote), and it refuses an empty one: quote each argument here, and give the
+        # parameter only when the mode has bot arguments.
+        $start = @{ FilePath = $bot; RedirectStandardOutput = "$folder\windows.out"; RedirectStandardError = "$folder\windows.err"; NoNewWindow = $true; PassThru = $true }
+        if ($BotArgs) {
+            $start['ArgumentList'] = (@($BotArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' ')
+        }
+        $windows = Start-Process @start
         $null = $windows.Handle
+        $linux = & "$PSScriptRoot/build_linux.ps1" -BotOnly -Redirect "$folder\linux" @BotArgs
         $null = $linux.Handle
         $deadline = (Get-Date).AddMinutes(45)
         while (-not ($windows.HasExited -and $linux.HasExited)) {
@@ -65,7 +71,10 @@ function Invoke-BothTargets([string]$Name, [string[]]$BotArgs) {
             Start-Sleep -Milliseconds 250
         }
         foreach ($side in @($windows, $linux)) {
-            if (-not $side.HasExited) { $side.Kill(); $null = $side.WaitForExit(10000) }
+            if (-not $side.HasExited) { try { $side.Kill() } catch {} }
+            # WaitForExit without an argument also waits for the end of the redirected output: PS 5.1 pumps it
+            # itself, and the files stay open until the pump has ended (review r2, P2 3).
+            $null = $side.WaitForExit()
         }
         $winExit = $windows.ExitCode
         $linExit = $linux.ExitCode
@@ -89,7 +98,8 @@ function Invoke-BothTargets([string]$Name, [string[]]$BotArgs) {
     finally {
         foreach ($side in @($windows, $linux)) {
             if ($side) {
-                if (-not $side.HasExited) { $side.Kill(); $null = $side.WaitForExit(10000) }
+                if (-not $side.HasExited) { try { $side.Kill() } catch {} }
+                $null = $side.WaitForExit()
                 $side.Dispose()
             }
         }
@@ -104,9 +114,12 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     $flags = @('--locked', '--no-default-features', '--target', 'x86_64-pc-windows-msvc')
     # The builds, one after the other (two at once have run the machine out of memory): the Windows perturbation
-    # test first, then the Arch build and its tests; the bots above then run beside each other, nothing to build.
+    # test and the bot's build, then the Arch build and its tests; the finished bots above then run beside each other.
     Invoke-Native { cargo test @flags -p uc-bot --test cli } | Out-Host
     if ($global:LASTEXITCODE -ne 0) { throw 'Windows perturbation check failed' }
+    Invoke-Native { cargo build -q @flags -p uc-bot }
+    if ($global:LASTEXITCODE -ne 0) { throw "uc-bot build failed (exit $global:LASTEXITCODE)" }
+    $bot = Join-Path $targetDir 'x86_64-pc-windows-msvc\debug\uc-bot.exe'
     Invoke-Native { & "$PSScriptRoot/build_linux.ps1" -NoBot }
     if ($global:LASTEXITCODE -ne 0) { throw "Linux build and tests failed (exit $global:LASTEXITCODE)" }
     $corpus = Invoke-BothTargets 'corpus' @()
