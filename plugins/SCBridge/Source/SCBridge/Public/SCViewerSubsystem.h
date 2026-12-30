@@ -13,6 +13,8 @@
 #include "SCVehicleInstances.h"
 #include "SCViewerSubsystem.generated.h"
 
+class FSCImportedAssets;
+
 class ASCVehicle;
 class ASCViewerPawn;
 class ASCFirstPersonCharacter;
@@ -350,7 +352,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") ASCFirstPersonCharacter* GetFirstPerson() const;
     UFUNCTION(BlueprintCallable, Category = "SC|Viewer") bool SpawnWhereLooking();
     /** Folder harness adopts the imported actor without opening an archive. */
-    void AdoptPackageVehicle(ASCVehicle* Imported);
+    void AdoptPackageVehicle(ASCVehicle* Imported, const TSharedPtr<FSCImportedAssets>& Assets = nullptr);
     /** The FFI client (null before OpenArchive): WP-K1 exports cargo box packages through it. */
     TSharedPtr<ISCArchive, ESPMode::ThreadSafe> GetClient() const { return Client; }
     /** Whether this build reads Star Citizen's archive at all: the importer plugin (SCBridgeImport) registers the reader;

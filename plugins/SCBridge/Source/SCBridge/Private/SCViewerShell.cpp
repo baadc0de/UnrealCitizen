@@ -19,6 +19,7 @@ template <typename T> struct TNamed
 struct FShell
 {
     FText App;
+    FText EngineNotice;
     bool bCookedLevels = true;
     TFunction<bool(const FString&)> CookedLevelCheck;
     TOptional<FText> Menu;
@@ -47,6 +48,8 @@ UWorld* ViewerWorld() { return GEngine && GEngine->GameViewport ? GEngine->GameV
 
 void SetAppName(const FText& Name) { Shell().App = Name; }
 FText AppName() { return Shell().App; }
+void SetEngineNotice(const FText& Notice) { Shell().EngineNotice = Notice; }
+FText EngineNotice() { return Shell().EngineNotice; }
 void SetCookedLevels(bool bUse) { Shell().bCookedLevels = bUse; }
 bool UsesCookedLevels() { return Shell().bCookedLevels; }
 void SetCookedLevelCheck(TFunction<bool(const FString& Level)> Check) { Shell().CookedLevelCheck = MoveTemp(Check); }
