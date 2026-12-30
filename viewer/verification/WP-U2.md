@@ -882,3 +882,19 @@ Still open
   maps need the corresponding surface paths.
 - The second UV set for macro maps and rotated layer UVs need their UV transforms.
 - Retroreflective layers need their view-dependent normal rule. Iridescence outside glass needs its layer lobe.
+
+### Gladius witness
+
+The retained `8e4bed1a` build and `fe95007b` use the same procedural hangar and three camera poses.
+Pictures are at 1600 × 900 with HDR output disabled and the screenshot route's picture quality.
+Both sets are under `out/codex/surfaces/`. The updated import chose the Illum blend master for 24 instances,
+decoded all requested textures, and no longer issued the paint/cloth hue warning.
+
+- `before-front.png` and `after-front.png` show the canopy surround, left wing pod and nearby painted panels.
+- `before-cockpit.png` and `after-cockpit.png` are the upper hull close-up. Look at the dark vent caps on both
+  wing pods and the subtler wear colour around the painted panel edges.
+- `before-rear.png` and `after-rear.png` show the wing pod from behind and the paint around the fin roots.
+
+GPU timing used the same settled orbit pose at full resolution, with dynamic resolution off, under the exclusive
+lock. On the RTX 4090, the median GPU frame was 5.44 ms in both six-second samples. The 95th percentile was
+5.49 ms before and 5.48 ms after. Both captures precede the frame cap added by REND-6.
