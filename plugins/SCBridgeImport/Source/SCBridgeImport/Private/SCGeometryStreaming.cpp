@@ -14,6 +14,11 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "StaticMeshAttributes.h"
+#if SC_WITH_MESH_BUILDER && UE_WITH_PSO_PRECACHING
+#include "PSOPrecacheEnabled.h"
+#include "PSOPrecacheMaterial.h"
+#include "StaticMeshComponentHelper.h"
+#endif
 
 namespace
 {
@@ -190,6 +195,37 @@ void FSCGeometryStreaming::Defer(ASCVehicle* Owner, UStaticMesh* Proxy, FSCDeriv
 }
 
 #if SC_WITH_MESH_BUILDER
+struct FSCGeometryStreaming::FPipelinePrecache
+{
+    static constexpr double TimeoutSeconds = 5.0;
+    const double Deadline = FPlatformTime::Seconds() + TimeoutSeconds;
+#if UE_WITH_PSO_PRECACHING
+    FGraphEventArray Events;
+
+    void Add(UStaticMeshComponent& Component)
+    {
+        if (!IsComponentPSOPrecachingEnabled()) return;
+        FPSOPrecacheParams Base;
+        Component.SetupPrecachePSOParams(Base);
+        FMaterialInterfacePSOPrecacheParamsList Params;
+        // The Nanite factory fetches its own vertices. Collect the same material and primitive state as the swap.
+        FStaticMeshComponentHelper::CollectPSOPrecacheDataImpl(Component, &FNaniteVertexFactory::StaticType, Base,
+            [](const FStaticMeshLODResources&, int32, bool, FVertexDeclarationElementList&) {}, Params);
+        // The materials own the requests. Only the events belong to this swap.
+        TArray<FMaterialPSOPrecacheRequestID> Requests;
+        PrecacheMaterialPSOs(Params, Requests, Events);
+    }
+
+    bool IsReady() const
+    {
+        return !Events.ContainsByPredicate([](const FGraphEventRef& Event) { return Event && !Event->IsComplete(); });
+    }
+#else
+    void Add(UStaticMeshComponent&) {}
+    bool IsReady() const { return true; }
+#endif
+};
+
 void FSCGeometryStreaming::TrackRetained(ASCVehicle* Owner, const TFunction<void(UStaticMesh*, UStaticMesh*)>& Replace)
 {
     for (auto& Item : Pending)
@@ -209,7 +245,12 @@ void FSCGeometryStreaming::Attach(ASCVehicle* Owner)
         {
             const FString Room = Owner->LightRoomAt(Component->Bounds.Origin);
             ++(Room.IsEmpty() ? Outside : Inside);
-            Pending[*Index].Components.Emplace(Component, Room);
+            auto& Item = Pending[*Index];
+            Item.Components.Emplace(Component, Room);
+#if SC_WITH_MESH_BUILDER
+            if (!Item.Pipelines) Item.Pipelines = MakeShared<FPipelinePrecache>();
+            Item.Pipelines->Add(*Component);
+#endif
         }
     });
     int32 Translucent = 0, Rigged = 0, Triangles = 0;
@@ -312,7 +353,13 @@ void FSCGeometryStreaming::FinishPromotion(bool bWait)
     CSV_SCOPED_TIMING_STAT_EXCLUSIVE(SCGeometryApply);
     const double Start = FPlatformTime::Seconds();
 #if SC_WITH_MESH_BUILDER
-    if (bWait) InFlight->Runtime->Ready.Wait();
+    if (bWait)
+    {
+        InFlight->Runtime->Ready.Wait();
+        while (InFlight->Item.Pipelines && !InFlight->Item.Pipelines->IsReady() &&
+            FPlatformTime::Seconds() < InFlight->Item.Pipelines->Deadline)
+            FPlatformProcess::SleepNoStats(0.001f);
+    }
 #else
     if (bWait && !InFlight->bSubmitted)
     {
@@ -330,7 +377,9 @@ void FSCGeometryStreaming::FinishPromotion(bool bWait)
     FString Error;
 #if SC_WITH_MESH_BUILDER
     auto& Runtime = *Build.Runtime;
-    UStaticMesh* Fine = Runtime.Data ? FSCMeshes::InstallRuntimeNanite(*Runtime.Data, Proxy->GetOuter(),
+    const bool bPipelinesReady = !Item.Pipelines || Item.Pipelines->IsReady();
+    if (!bPipelinesReady) Error = TEXT("Nanite pipeline precaching timed out");
+    UStaticMesh* Fine = Runtime.Data && bPipelinesReady ? FSCMeshes::InstallRuntimeNanite(*Runtime.Data, Proxy->GetOuter(),
         Proxy->GetStaticMaterials().Num(), Item.Fine, Proxy, Build.Stats, Error) : nullptr;
     if (!Fine)
 #else
@@ -439,7 +488,10 @@ void FSCGeometryStreaming::Tick(UWorld* World)
 #if SC_WITH_MESH_BUILDER
     if (InFlight.IsSet())
     {
-        if (InFlight->Runtime->Ready.IsCompleted()) FinishPromotion(false);
+        const auto& Pipelines = InFlight->Item.Pipelines;
+        if (InFlight->Runtime->Ready.IsCompleted() &&
+            (!InFlight->Runtime->Data || !Pipelines || Pipelines->IsReady() || FPlatformTime::Seconds() >= Pipelines->Deadline))
+            FinishPromotion(false);
         else if (!InFlight->Item.Owner.IsValid())
         {
             InFlight->Runtime->Cancel.Cancel();

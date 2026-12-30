@@ -44,6 +44,9 @@ public:
     static double Priority(const FBox& Bounds, const FVector& Eye, const FVector& Forward,
         double Fov, double Deviation, bool bInsideRoom, bool bRendered);
 private:
+#if SC_WITH_MESH_BUILDER
+    struct FPipelinePrecache;
+#endif
     struct FPending
     {
         TWeakObjectPtr<ASCVehicle> Owner;
@@ -56,6 +59,7 @@ private:
         TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache;
 #if SC_WITH_MESH_BUILDER
         TFunction<void(UStaticMesh*, UStaticMesh*)> ReplaceRetained;
+        TSharedPtr<FPipelinePrecache> Pipelines;
 #endif
     };
     struct FWrite
