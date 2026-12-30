@@ -133,9 +133,16 @@ bool FSCGarageFloorSearchTest::RunTest(const FString&)
     Slab->SetRelativeLocation(FVector(0, 0, -50));
     Slab->SetCollisionProfileName(TEXT("BlockAll"));
     Slab->RegisterComponent();
+    UBoxComponent* Scenery = NewObject<UBoxComponent>(Floor);
+    Scenery->SetupAttachment(Slab);
+    Scenery->SetBoxExtent(FVector(400000, 400000, 50));
+    Scenery->SetCollisionProfileName(TEXT("NoCollision"));
+    Scenery->RegisterComponent();
     FSCVehiclePlacementQuery Query;
     Query.LocalEnvelope = FBox(FVector(-730, -800, -230), FVector(730, 800, 292));
-    Query.SearchArea = FBox(FVector(-4000, -4000, 0), FVector(4000, 4000, 0));
+    Query.SearchArea = FSCVehiclePlacement::FloorSearchArea(*Floor);
+    if (!TestTrue(TEXT("visual scenery leaves the hangar floor bounds alone"),
+                  Query.SearchArea == FBox(FVector(-4000, -4000, 0), FVector(4000, 4000, 0)))) return false;
     Query.KeepOut.Add(FBox(FVector(-2400, -1600, 0), FVector(1800, 1600, 1100)));
     const FSCVehiclePlacementResult Result = FSCVehiclePlacement::FindFreeFloor(World, Query);
     TestTrue(TEXT("a supported floor placement beside a larger vessel: ") + Result.Reason, Result.bFound);

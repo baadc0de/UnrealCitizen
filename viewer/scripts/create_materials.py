@@ -1474,10 +1474,45 @@ return lerp(cover, share, UseHeightBlend);"""
 # Ground: the layers' shares are blended by height, so that stones come through soil instead of fading into it.
 GROUND_SHARES = """float4 w = max(W, 0);
 w /= max(dot(w, 1), 1e-4);
-float4 h = w + H * saturate(4 * w);
-float cut = max(max(h.x, h.y), max(h.z, h.w)) - 0.2;
+float4 h = w + (H - 0.5) * Detail * saturate(4 * w) + R * Breakup;
+float cut = max(max(h.x, h.y), max(h.z, h.w)) - 0.115;
 h = max(h - cut, 0) * step(1e-4, w);
-return h / max(dot(h, 1), 1e-4);"""
+return dot(h, 1) > 1e-4 ? h / dot(h, 1) : w;"""
+
+# Quarter-turns stay fixed in world space. Soften the joins where two turns meet.
+GROUND_TURN = """int2 pick = (int2)floor(UV / 13);
+uint ticket = (uint)pick.x * 1597334677u ^ (uint)pick.y * 3812015801u;
+float noise = (((ticket ^ (ticket >> 16)) * 0x7feb352du) >> 16) / 65535.0;
+// Choose one scale per patch so the three scales use the same texture samples.
+float scale = noise < smoothstep(40000, 115000, D) ? 48 : (noise < smoothstep(5000, 30000, D) ? 12 : 1);
+float span = scale == 1 ? 16 : 8 * scale;
+float2 patch = UV / span + 0.09 * sin(float2(UV.y, UV.x) * (float2(0.31, 0.27) * 16 / span));
+int2 cell = (int2)floor(patch);
+uint hash = (uint)cell.x * 1597334677u ^ (uint)cell.y * 3812015801u;
+uint turn = ((hash ^ (hash >> 16)) * 0x7feb352du) >> 30;
+float2 axis = (turn & 1u) ? float2(0, 1) : float2(1, 0);
+axis *= (turn & 2u) ? -1 : 1;
+float2 edge = 0.5 - abs(frac(patch) - 0.5);
+return float4(axis, smoothstep(0, 0.025, min(edge.x, edge.y)), scale);"""
+
+GROUND_MACRO = """struct TileNoise {
+    float corner(int2 p) {
+        uint h = (uint)p.x * 1597334677u ^ (uint)p.y * 3812015801u;
+        return (((h ^ (h >> 16)) * 0x7feb352du) >> 16) / 65535.0;
+    }
+    float value(float2 uv) {
+        int2 p = (int2)floor(uv);
+        float2 t = smoothstep(0, 1, frac(uv));
+        return lerp(lerp(corner(p), corner(p + int2(1, 0)), t.x),
+                    lerp(corner(p + int2(0, 1)), corner(p + int2(1, 1)), t.x), t.y);
+    }
+};
+TileNoise noise;
+float fine = noise.value(UV / 3.2);
+float medium = noise.value((UV + 53) / 32);
+float broad = noise.value(UV / 235);
+return float2(0.84 + 0.16 * medium + 0.16 * broad,
+              0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295);"""
 
 
 def part(g, value, channel):
@@ -1617,25 +1652,56 @@ def ground_master():
 
     A ground picture of game 5.0 holds no colour. G is a lightness laid over the ground's colour (sRGB 0.5 changes nothing),
     B the share of stones, which take the bedrock's colour; a bedrock layer is stone everywhere (Rock<n> 1; its B is empty).
-    R shifts hue and saturation by at most a tenth, in practice by less than a hundredth: left out. The colours and the
-    least roughness come from the planet and its texture sets; a kit has neither, so the defaults are ours."""
+    Soil tint comes from the body's near climate lookup. UV1 carries predicted living cover and litter."""
     g = Graph("M_SC_Ground", unreal.BlendMode.BLEND_OPAQUE, nanite=True)
     uv = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
     vertex = g.node(unreal.MaterialExpressionVertexColor)
-    layers, heights = [], []
+    f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
+    f2 = unreal.CustomMaterialOutputType.CMOT_FLOAT2
+    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+    f4 = unreal.CustomMaterialOutputType.CMOT_FLOAT4
+    distance = g.op(unreal.MaterialExpressionDistance, (g.node(unreal.MaterialExpressionWorldPosition), ""),
+                    (g.node(unreal.MaterialExpressionCameraPositionWS), ""))
+    turn = g.custom(GROUND_TURN, f4, UV=uv, D=distance)
+    axis = g.op(unreal.MaterialExpressionComponentMask, turn, names=("",), r=True, g=True)
+
+    def rotate(value):
+        return g.custom("return float2(A.x * V.x - A.y * V.y, A.y * V.x + A.x * V.y);", f2, A=axis, V=value)
+
+    turned_uv = rotate(uv)
+    derivatives = [rotate(g.op(cls, uv, names=("",))) for cls in (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY)]
+    detail = g.mul(part(g, turn, "b"), g.custom("return S == 1 ? 1 - smoothstep(5000, 30000, D) : 0;", f1,
+                                                  D=distance, S=part(g, turn, "a")))
+    grain = g.mul(part(g, turn, "b"), g.custom("return S == 1 ? 1 : (S == 12 ? 0.42 : 0.30);",
+                                                f1, S=part(g, turn, "a")))
+    macro = g.custom(GROUND_MACRO, f2, UV=uv)
+    layers, heights, roles = [], [], []
     for i in range(1, 5):
         p = f"Layer{i}"
-        tc = g.op(unreal.MaterialExpressionDivide, uv, g.scalar(f"TileM{i}", 1.0, p))
-        picture = g.texture(f"Color{i}", g.white, ST.SAMPLERTYPE_COLOR, tc, p)
+        period = g.mul(g.scalar(f"TileM{i}", 1.0, p), part(g, turn, "a"))
+        tc = g.op(unreal.MaterialExpressionDivide, turned_uv, period)
+        grads = [g.op(unreal.MaterialExpressionDivide, grad, period) for grad in derivatives]
+
+        def surface_map(name, fallback, sampler):
+            texture = g.texture(f"{name}{i}", fallback, sampler, tc, p)
+            texture.set_editor_property("mip_value_mode", unreal.TextureMipValueMode.TMVM_DERIVATIVE)
+            for grad, pin in zip(grads, ("DDX(UVs)", "DDY(UVs)")):
+                g.link(*grad, texture, pin)
+            return texture
+
+        picture = surface_map("Color", g.white, ST.SAMPLERTYPE_COLOR)
+        rock = g.scalar(f"Rock{i}", 0.0, p)
+        roles.append(rock)
         layers.append(dict(
-            light=(picture, "G"), stone=g.op(unreal.MaterialExpressionMax, (picture, "B"), g.scalar(f"Rock{i}", 0.0, p)),
-            normal=(g.texture(f"Normal{i}", g.flat_normal, ST.SAMPLERTYPE_NORMAL, tc, p), "RGB"),
-            smoothness=(g.texture(f"Smoothness{i}", g.black_linear, ST.SAMPLERTYPE_MASKS, tc, p), "R")))
-        heights.append((g.texture(f"Height{i}", g.grey_linear, ST.SAMPLERTYPE_MASKS, tc, p), "R"))
+            light=(picture, "G"), stone=g.op(unreal.MaterialExpressionMax, g.mul((picture, "B"), grain), rock),
+            normal=(surface_map("Normal", g.flat_normal, ST.SAMPLERTYPE_NORMAL), "RGB"),
+            smoothness=(surface_map("Smoothness", g.black_linear, ST.SAMPLERTYPE_MASKS), "R")))
+        heights.append((surface_map("Height", g.grey_linear, ST.SAMPLERTYPE_MASKS), "R"))
     join = lambda a, b: g.op(unreal.MaterialExpressionAppendVector, a, b)
     height = join(join(heights[0], heights[1]), join(heights[2], heights[3]))
-    shares = g.custom(GROUND_SHARES, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
-                      W=join((vertex, "RGB"), (vertex, "A")), H=height)
+    shares = g.custom(GROUND_SHARES, f4,
+                      W=join((vertex, "RGB"), (vertex, "A")), H=height, Detail=detail,
+                      R=join(join(*roles[:2]), join(*roles[2:])), Breakup=part(g, macro, "g"))
     result = {}
     for layer, channel in zip(layers, "rgba"):
         share = part(g, shares, channel)
@@ -1643,13 +1709,33 @@ def ground_master():
             value = g.mul(value, share)
             result[key] = g.add(result[key], value) if key in result else value
     f0 = g.const3((0.04, 0.04, 0.04))  # Substrate's default: a kit names no reflectance of the ground
-    colour = g.lerp(g.vector("GroundColor", (0.13, 0.095, 0.065), "Ground"), g.vector("BedrockColor", (0.19, 0.182, 0.17), "Ground"),
-                    g.saturate(result["stone"]))
-    albedo = g.custom(OVERLAY, unreal.CustomMaterialOutputType.CMOT_FLOAT3, A=result["light"], B=colour)
+    stone = g.saturate(result["stone"])
+    ground = g.vector("GroundColor", (0.083, 0.072, 0.058), "Ground")
+    cover = g.vector("CoverColor", (0.071, 0.078, 0.045), "Ground")
+    litter = g.vector("LitterColor", (0.083, 0.072, 0.058), "Ground")
+    mask = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=1), "")
+    use_cover = g.scalar("UseCoverWeights", 0.0, "Ground")
+    cover_fade = g.custom("return smoothstep(2500, 8500, D);", f1, D=distance)
+    core = g.custom("""
+        return smoothstep(0, 8, Half - max(abs(UV.x), abs(UV.y)));
+        """, f1, UV=uv, Half=g.scalar("CoreHalfM", 256.0, "Ground"))
+    litter_weight = g.mul(use_cover, part(g, mask, "g"))
+    forest_bed = g.mul(litter_weight, g.mul(core, g.one_minus(cover_fade)))
+    colour = g.lerp(ground, g.vector("BedrockColor", (0.19, 0.182, 0.17), "Ground"), stone)
+    colour = g.lerp(colour, litter, g.add(g.mul(litter_weight, cover_fade), forest_bed))
+    colour = g.lerp(colour, cover, g.mul(g.mul(use_cover, part(g, mask, "r")), cover_fade))
+    colour = g.mul(colour, g.lerp(g.const(1.0), g.const(0.65), forest_bed))
+    colour = g.mul(colour, part(g, macro, "r"))
+    albedo = g.lerp(colour, g.custom(OVERLAY, f3, A=result["light"], B=colour), grain)
     # The game adds the picture's roughness to the layer's, both as GGX alpha, the square of ours.
-    fine = g.gloss_to_roughness(result["smoothness"])
+    fine = g.gloss_to_roughness(g.lerp(g.const(0.0), result["smoothness"], detail))
     rough = g.sqrt(g.saturate(g.add(g.mul(fine, fine), g.scalar("Roughness", 0.8, "Ground"))))
-    g.slab(g.conserve(albedo, f0), f0, None, rough, g.reconstruct_z(result["normal"]))
+    rough = g.lerp(rough, g.const(1.0), forest_bed)
+    normal = g.custom("""
+        float2 xy = float2(dot(N.xy, A), dot(N.xy, float2(-A.y, A.x))) * Detail;
+        return float3(xy, sqrt(max(1e-6, 1 - dot(xy, xy))));
+        """, f3, N=result["normal"], A=axis, Detail=g.mul(detail, g.lerp(g.const(1.0), g.const(1.6), forest_bed)))
+    g.slab(g.conserve(albedo, f0), f0, None, rough, normal)
     return g.save()
 
 

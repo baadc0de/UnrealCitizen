@@ -161,6 +161,12 @@ bool FSCPrepareValleyFilesTest::RunTest(const FString&)
     const FSCTerrainTile Beside = GroundTile(Valley, *Corner), Outer = GroundTile(Valley, Valley.Tiles[4]);
     TestTrue(TEXT("the ring's slope between its posts"), At(Beside, 65, 11) == (64 + 1) * 100 - (11 - 64) * 30 && At(Beside, 3, -1) == 3 * 100 + 65 * 30);
     TestTrue(TEXT("the ground goes on beyond the ring"), Outer.CentreMm.X == -96000 && At(Outer, 0, 0) == -16 * 800 + 16 * 240 && At(Outer, -1, -1) == -17 * 800 + 17 * 240);
+    Valley.Far.Posts = 33;
+    Valley.Far.StepMm = 32000;
+    Valley.Far.TileQuads = 4;
+    Valley.Far.Heights.Init(17000, 33 * 33);
+    const FSCTerrainTile Horizon = GroundTile(Valley, Valley.Tiles[4]);
+    TestTrue(TEXT("ring normals sample the far ground beyond its edge"), At(Horizon, -1, -1) == 17000 && At(Horizon, 0, 0) == At(Outer, 0, 0));
 
     // Refused: a file that is not the one that valley.json names, and one that names it but does not fit.
     const FString Instances = Copy / TEXT("instances.bin"), Json = Copy / TEXT("valley.json");
@@ -188,7 +194,7 @@ bool FSCPrepareValleyFilesTest::RunTest(const FString&)
     const FStamp Stamp{SCPrepareDeep::TextDigest(Key.KeyJson()), KitDigest, PackDigest, WriterDigest, LeafSettings()};
     TestTrue(TEXT("no stamp"), Problem(Record, Scenario, Good).Contains(TEXT("has no valley stamp")));
     Files.MakeDirectory(*FPaths::GetPath(StampFile), true);
-    FFileHelper::SaveStringToFile(TEXT("80\nb1\nsave\n") + StampLines(Stamp) + TEXT("\n"), *StampFile);
+    FFileHelper::SaveStringToFile(FString::Printf(TEXT("%d\nb1\nsave\n"), FUCPrepared::StampFormat) + StampLines(Stamp) + TEXT("\n"), *StampFile);
     FStamp Saved;
     TestTrue(TEXT("the stamp reads back"), ReadStamp(Level, Saved) && Saved == Stamp);
     {

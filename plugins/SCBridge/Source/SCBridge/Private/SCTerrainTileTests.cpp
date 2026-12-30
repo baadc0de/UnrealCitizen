@@ -66,7 +66,9 @@ bool FSCTerrainTileGridTest::RunTest(const FString&)
 {
     FSCDerivedMesh Data, Next;
     FString Error;
-    if (!TestTrue(TEXT("the tile: ") + Error, SCTerrainTile::Describe(Hill(20), Data, Error)) || !TestTrue(TEXT("its neighbour"), SCTerrainTile::Describe(Hill(24), Next, Error)))
+    FSCTerrainTile Covered = Hill(20);
+    Covered.Cover.Init(FVector2f(0.25f, 0.75f), Covered.Weights.Num());
+    if (!TestTrue(TEXT("the tile: ") + Error, SCTerrainTile::Describe(Covered, Data, Error)) || !TestTrue(TEXT("its neighbour"), SCTerrainTile::Describe(Hill(24), Next, Error)))
         return false;
     TestEqual(TEXT("vertices: posts and the skirt's lower edge"), Data.Description.Vertices().Num(), 25 + 16);
     TestEqual(TEXT("triangles: ground and skirt"), Data.Description.Triangles().Num(), 32 + 32);
@@ -79,6 +81,7 @@ bool FSCTerrainTileGridTest::RunTest(const FString&)
             const FVector3f Want(X * 100.f - 200.f, Y * 100.f - 200.f, (Height(20 + X, 10 + Y) - 4000) / 10.f);
             if (!P.Equals(Want, 1e-3f)) AddError(FString::Printf(TEXT("post %d %d at %s, not %s"), X, Y, *P.ToString(), *Want.ToString()));
             if (A.GetVertexInstanceUVs().Get(Corner, 0) != FVector2f(20.f + X, 10.f + Y)) AddError(TEXT("a post's metres"));
+            if (A.GetVertexInstanceUVs().Get(Corner, 1) != FVector2f(0.25f, 0.75f)) AddError(TEXT("cover and litter on UV1"));
         }
     for (int32 Y = 0; Y <= 4; ++Y)
         TestTrue(TEXT("the common edge has one normal"),

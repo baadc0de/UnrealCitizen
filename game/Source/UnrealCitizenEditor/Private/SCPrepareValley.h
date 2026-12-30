@@ -51,6 +51,7 @@ struct FGrid
     int32 Posts = 0, StepMm = 0, TileQuads = 0;
     TArray<int32> Heights;
     TArray<FColor> Weights; // the shares of the ground's layers 1 to 4
+    TArray<uint8> Cover;    // living cover and litter, two bytes per post
 };
 struct FTile
 {
@@ -75,7 +76,7 @@ struct FValley
     TArray<FKitMesh> Meshes;
     TArray<FString> Surfaces; // of the ground's layers in use, one to four
     FSCMaterialDesc Ground;   // what draws them
-    FGrid Core, Ring;
+    FGrid Core, Ring, Far;
     TArray<FTile> Tiles;
     TArray<TArray<FTriangle>> Contact; // per tile
     TArray<FInstance> Instances;
