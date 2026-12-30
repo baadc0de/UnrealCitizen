@@ -88,8 +88,8 @@ mod tests {
             "f66042b52e965c09",
             "41c726e8a1c2d06a",
             "93626db1ee2f0316",
-            "a9aaf98b28410780",
-            "65aa0503743302ba",
+            "a619ae0980a1b496",
+            "8121f170aa81a28c",
         ];
         assert_eq!(squares.map(digest), pinned);
     }

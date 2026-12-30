@@ -75,7 +75,31 @@ fn large(cone: &Cone, caldera: bool, far: f64, angle: f64) -> f64 {
             height -= 0.144 * cone.height_m * bowl * (1.0 - 0.25 * s);
         }
     }
-    let ridges = octaves(cone.seed ^ 9, angle * 6.0, far / 9000.0, 3);
+    let ridges = around(cone.seed ^ 9, angle, 6.0, far / 9000.0, 3);
     let ridge = greatest(1.0 - libm::fabs(ridges) * 2.2, 0.0);
     height + FLOW_M * ridge * least(t * 1.2, 1.0) * libm::exp(-t * 0.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_cone_has_no_seam_where_the_angle_starts_again() {
+        let half_turn = std::f64::consts::PI;
+        for seed in 0..50 {
+            let cone = Cone {
+                seed,
+                x: 0.0,
+                y: 0.0,
+                height_m: 3000.0,
+                radius_m: 8000.0,
+            };
+            for far in [500.0, 3000.0, 9000.0, 16_000.0] {
+                let height = |angle| large(&cone, seed % 2 == 0, far, angle);
+                let step = libm::fabs(height(half_turn - 1e-7) - height(1e-7 - half_turn));
+                assert!(step < 0.01, "seed {seed}, {far} m out: a step of {step} m");
+            }
+        }
+    }
 }

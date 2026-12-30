@@ -22,7 +22,9 @@
 //! a piece may be laid with a quarter turn, so the detail is taken against the middle of both. At its outer posts, 0 to
 //! 31 and 993 to 1,023, the curve also needs nodes beyond the stored ones.
 use std::{
-    fs, panic,
+    fs,
+    io::ErrorKind,
+    panic,
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
     thread,
@@ -116,6 +118,14 @@ pub fn write(folder: &Path, sheets: &[Sheet]) -> Result<(), String> {
         let path = folder.join(name);
         fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
     };
+    // An older library's text would call the new files finished before they are.
+    let finished = folder.join("sheets.json");
+    match fs::remove_file(&finished) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            return Err(format!("{}: {e}", finished.display()));
+        }
+        _ => {}
+    }
     for (name, bytes) in files(sheets) {
         write(name, &bytes)?;
     }
@@ -129,7 +139,9 @@ pub fn write(folder: &Path, sheets: &[Sheet]) -> Result<(), String> {
         .collect();
     let (digest, lines) = (digest(sheets), lines.join(",\n"));
     let text = format!("{{\n \"digest\": \"{digest}\",\n \"sheets\": [\n{lines}\n ]\n}}\n");
-    write("sheets.json", text.as_bytes())
+    write("sheets.json.new", text.as_bytes())?;
+    fs::rename(folder.join("sheets.json.new"), &finished)
+        .map_err(|e| format!("{}: {e}", finished.display()))
 }
 
 pub fn digest(sheets: &[Sheet]) -> blake3::Hash {
@@ -350,5 +362,19 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
         let stated = format!("{{\n \"digest\": \"{}\",", hasher.finalize());
         assert!(text.starts_with(&stated), "{text}");
+    }
+
+    #[test]
+    fn a_run_that_stops_half_way_leaves_no_finished_folder() {
+        let folder = std::env::temp_dir().join(format!("uc-planet-half-{}", std::process::id()));
+        let sheet = [Sheet::cut(SOURCE, &vec![0.0; GROUND * GROUND])];
+        write(&folder, &sheet).unwrap();
+        // The third file cannot be written: a folder has its name.
+        fs::remove_file(folder.join("sheets_2.i16")).unwrap();
+        fs::create_dir(folder.join("sheets_2.i16")).unwrap();
+        let stopped = write(&folder, &sheet);
+        let finished = folder.join("sheets.json").exists();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(stopped.is_err() && !finished);
     }
 }
