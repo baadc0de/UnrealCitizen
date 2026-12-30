@@ -47,7 +47,11 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
         const FName Name(*FString::Printf(TEXT("Strength_%d"), Direction));
         auto* Blend = NewObject<UBlendSpace1D>(Package, Name, RF_Public | RF_Standalone);
         Blend->SetSkeleton(Mesh->GetSkeleton());
-        Blend->AddSample(Rest, FVector::ZeroVector);
+        if (Blend->AddSample(Rest, FVector::ZeroVector) == INDEX_NONE)
+        {
+            Error = TEXT("could not add the rest pose to the plant's blend space");
+            return false;
+        }
         for (int32 Speed = 1; Speed < UE_ARRAY_COUNT(FPlantFit::Speeds); ++Speed)
         {
             const FName Clip(*FString::Printf(TEXT("Wind_%d_%d"), Direction, Speed));
@@ -62,10 +66,15 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
             Sequences.Add(Sequence);
         }
         Blend->ResampleData();
-        if (Blend->GetRuntimeDataSampleIndices().Num() != UE_ARRAY_COUNT(FPlantFit::Speeds))
+        // Adjacent segments share their endpoint, so a sample can appear more than once.
+        const TArray<int32> Samples = Blend->GetRuntimeDataSampleIndices();
+        for (int32 Speed = 0; Speed < UE_ARRAY_COUNT(FPlantFit::Speeds); ++Speed)
         {
-            Error = TEXT("the plant's blend space lost a wind strength");
-            return false;
+            if (!Samples.Contains(Speed))
+            {
+                Error = TEXT("the plant's blend space lost a wind strength");
+                return false;
+            }
         }
         Directions.Add(Blend);
     }

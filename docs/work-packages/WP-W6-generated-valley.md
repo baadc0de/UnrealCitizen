@@ -245,6 +245,10 @@ Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
   1024 (512, 2048); Lumen World Cache on, sun moving every frame (sun at rest), shadows and upscaler as today (High; TSR).
 - **Leaf comparisons:** prepare with `-LeafErrorTexels=6`, `12`, `24`, or `-UncutLeaves`. The valley stamp includes the
   leaf settings and the cutter version for cut levels, so each preparation reuses only a matching level.
+- **Valley wind:** prep saves instanced skinned meshes and shared 0, 3, 6 and 10 m/s tracks for living trees and bushes.
+  Their bones carry the stem, branches and sprays through the voxel transition. Ground cover uses material wind to
+  40 m where the mesh can stay in triangles that far, and a three-bone rig where it would voxelize sooner.
+  `sc.PlantWind <m/s> [heading]` sets the shared wind and blends the saved strengths. Contact stays on the tile colliders.
 - **Pass** (H2, base): p95 at most 16.7 ms on every leg, no overflow warning, every tile drawn within 1 s of its request;
   a hangar and a ship look as before the switch.
 

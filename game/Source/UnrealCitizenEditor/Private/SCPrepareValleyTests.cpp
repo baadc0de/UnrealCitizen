@@ -7,18 +7,22 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "SCFootSurface.h"
 #include "SCMeshImporter.h"
+#include "SCPlantWind.h"
 #include "SCPrepareDeep.h"
 #include "SCPrepareValley.h"
 #include "SCVehicle.h"
 #include "AssetCompilingManager.h"
 #include "UCScenario.h"
+#include "Animation/TransformProviderData.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Editor.h"
 #include "Engine/DirectionalLight.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture.h"
@@ -313,8 +317,7 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         if (const auto* I = Cast<UInstancedStaticMeshComponent>(C))
         {
             Instances += I->GetInstanceCount();
-            const bool bPlant = I->GetWorldPositionOffsetDisableDistance() > 0;
-            Plants += bPlant ? I->GetInstanceCount() : 0;
+            Plants += I->GetWorldPositionOffsetDisableDistance() > 0 ? I->GetInstanceCount() : 0;
             Covers += I->ComponentHasTag(TEXT("SCCover")) ? I->GetInstanceCount() : 0;
             TestTrue(I->GetName() + TEXT(" has its floats"), I->NumCustomDataFloats == 4 && I->PerInstanceSMCustomData.Num() == 4 * I->GetInstanceCount() &&
                                                                  FMath::IsNearlyEqual(I->PerInstanceSMCustomData[0], 1.f) && FMath::IsNearlyEqual(I->PerInstanceSMCustomData[1], 128 / 255.f));
@@ -339,6 +342,39 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
             TestTrue(C->GetName() + TEXT(" has the first layer's tile"), C->GetMaterial(0)->GetScalarParameterValue(FMaterialParameterInfo(TEXT("TileM1")), Tile) && Tile == 2.f);
         }
     }
+    // Trees and any early-voxel cover keep their prepared provider after reloading the level.
+    const FVector Tree(800, -500, -5);
+    int32 There = 0, Woody = 0;
+    TArray<UInstancedSkinnedMeshComponent*> Skinned;
+    Actor->GetComponents(Skinned);
+    for (const auto* C : Skinned)
+    {
+        const bool bCover = C->ComponentHasTag(SCPlantWind::CoverTag);
+        const int32 Count = C->GetInstanceCount();
+        Woody += bCover ? 0 : Count;
+        Covers += bCover ? Count : 0;
+        Plants += Count;
+        Instances += Count;
+        TestTrue(C->GetName() + TEXT(" has saved mesh and wind provider"),
+            IsSaved(C->GetSkinnedAsset()) && IsSaved(C->GetTransformProvider()));
+        TestEqual(C->GetName() + TEXT(" does not block"), C->GetCollisionProfileName(), FName(TEXT("NoCollision")));
+        for (int32 Slot = 0; Slot < C->GetNumMaterials(); ++Slot)
+            TestTrue(C->GetName() + TEXT(" has saved material"), IsSaved(C->GetMaterial(Slot)) && C->GetMaterial(Slot)->IsA<UMaterialInstanceConstant>());
+        for (int32 K = 0; K < Count; ++K)
+        {
+            const auto Id = C->GetInstanceId(K);
+            FTransform At;
+            float Custom[4]{};
+            int32 Track = INDEX_NONE;
+            TestTrue(C->GetName() + TEXT(" keeps instance data and track"), C->GetCustomData(Id, MakeArrayView(Custom)) &&
+                FMath::IsNearlyEqual(Custom[0], 1.f) && FMath::IsNearlyEqual(Custom[1], 128 / 255.f) &&
+                C->GetInstanceAnimationIndex(Id, Track) && Track >= 0);
+            if (!bCover && C->GetInstanceTransform(Id, At, true))
+                There += At.GetLocation().Equals(Tree, .1) && At.GetScale3D().Equals(FVector::OneVector, .001) &&
+                    At.GetRotation().Equals(FQuat::Identity, .001);
+        }
+    }
+    TestEqual(TEXT("every fixture tree is skinned"), Woody, 3);
     TestTrue(FString::Printf(TEXT("ground %d, contact %d, instances %d, plants %d, covers %d"), Ground, Contact, Instances, Plants, Covers),
              Ground == 16 && Contact == 16 && Instances == 9 && Plants == 6 && Covers == 3);
     // The raised post is in the core's last tile, where it was put; the others are flat.
@@ -346,17 +382,6 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         if (C->GetName().StartsWith(TEXT("Ground_")))
             TestTrue(C->GetName() + TEXT("'s highest post"),
                      FMath::IsNearlyEqual(C->Bounds.GetBox().Max.Z, C->GetName() == TEXT("Ground_core_1_1") ? 245.0 : -5.0, 0.2));
-    // The tree at (8 m, -5 m).
-    const FVector Tree(800, -500, -5);
-    int32 There = 0;
-    for (const UStaticMeshComponent* C : Components)
-        if (const auto* I = Cast<UInstancedStaticMeshComponent>(C))
-            for (int32 K = 0; K < I->GetInstanceCount(); ++K)
-            {
-                FTransform At;
-                I->GetInstanceTransform(K, At, /*bWorldSpace*/ true);
-                There += At.GetLocation().Equals(Tree, 0.1) && At.GetScale3D().Equals(FVector::OneVector, 0.001) && At.GetRotation().Equals(FQuat::Identity, 0.001);
-            }
     TestEqual(TEXT("the tree stands where the valley has it"), There, 1);
 
     World->Tick(LEVELTICK_All, 1.f / 60.f); // the loaded bodies reach the scene's queries
