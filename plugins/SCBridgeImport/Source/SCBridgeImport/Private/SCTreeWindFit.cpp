@@ -402,16 +402,110 @@ bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, c
     return true;
 }
 
-UAnimSequence* Sequence(USkeletalMesh& Mesh, UObject& Outer, const FFit& Fit, int32 WindIndex)
+bool MeasurePlant(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, const UStaticMeshComponent& Static,
+    double ReferenceHeight, FPlantFit& Fit)
 {
-    UAnimSequence* Sequence = NewObject<UAnimSequence>(&Outer, NAME_None, RF_Transient);
+    const auto& Description = Derived.Description;
+    const FStaticMeshConstAttributes Attributes(Description);
+    const auto Positions = Attributes.GetVertexPositions();
+    const auto UVs = Attributes.GetVertexInstanceUVs();
+    const FBox Bounds = Static.GetStaticMesh()->GetBoundingBox();
+    const int32 NumBones = Tree.Bones.Num();
+    if (NumBones < 2 || UVs.GetNumChannels() < 4) return false;
+    Fit.Origin = Tree.Bones[0].Pivot;
+    Fit.Height = Bounds.Max.Z - Fit.Origin.Z;
+    if (Fit.Height <= 0.) return false;
+
+    TArray<FWindMaterial> Materials;
+    for (int32 Slot = 0; Slot < Static.GetNumMaterials(); ++Slot) Materials.Add(WindMaterial(Static.GetMaterial(Slot)));
+    FBand Whole, Crown;
+    Whole.Bones.SetNum(NumBones);
+    Crown.Bones.SetNum(NumBones);
+    TArray<FSample> Samples;
+    for (FTriangleID Id : Description.Triangles().GetElementIDs())
+    {
+        const auto Corners = Description.GetTriangleVertexInstances(Id);
+        FVector P[3];
+        for (int32 I = 0; I < 3; ++I) P[I] = FVector(Positions[Description.GetVertexInstanceVertex(Corners[I])]);
+        const double Area = FVector::CrossProduct(P[1] - P[0], P[2] - P[0]).Length() / 6.;
+        if (Area <= UE_SMALL_NUMBER) continue;
+        const int32 Slot = Description.GetTrianglePolygonGroup(Id).GetValue();
+        if (!Materials.IsValidIndex(Slot)) return false;
+        for (int32 I = 0; I < 3; ++I)
+        {
+            const auto* Skin = Derived.SkinWeights.Find(Description.GetVertexInstanceVertex(Corners[I]));
+            if (!Skin) continue;
+            Whole.Add(P[I], *Skin, Area);
+            if (P[I].Z < Fit.Origin.Z + .9 * Fit.Height) continue;
+            Crown.Add(P[I], *Skin, Area);
+            const FVector2f Wind = UVs.Get(Corners[I], 2);
+            Samples.Add({P[I], Wind.X, Wind.Y, UVs.Get(Corners[I], 3).X, Area, Slot});
+        }
+    }
+    if (Samples.IsEmpty() || Crown.Area <= 0.) return false;
+    SampleArea(Samples, Crown.Area);
+    for (int32 B = 0; B < NumBones; ++B)
+    {
+        const FWeightedPoint& Carried = Whole.Bones[B];
+        Fit.Centres.Add(Carried.Area > 0. ? Carried.Position / Carried.Area : Tree.Bones[B].Pivot);
+    }
+
+    TArray<FTransform> Pose;
+    Pose.Init(FTransform::Identity, NumBones);
+    auto Apply = [&](FVector Angle) {
+        const SCTreeBeam::FBeam Beam{Fit.Origin, Fit.Height, Angle};
+        for (int32 B = 1; B < NumBones; ++B) Pose[B] = Beam.At(Fit.Centres[B]);
+    };
+    Apply(FVector(.001, 0, 0));
+    const double Elasticity = Crown.Offset(Pose).X / .001;
+    if (Elasticity <= UE_SMALL_NUMBER) return false;
+    const double Rate = FMath::Clamp(FMath::Sqrt(ReferenceHeight / Fit.Height), 1., 1.6);
+    for (int32 K = 0; K < UE_ARRAY_COUNT(FPlantFit::Speeds); ++K)
+    {
+        TArray<FVector>& Frames = Fit.TipAngles[K];
+        Frames.Reserve(FPlantFit::Frames + 1);
+        for (int32 I = 0; I < FPlantFit::Frames; ++I)
+        {
+            const double T = double(I) / FPlantFit::Rate;
+            // Blend into the preceding cycle only where the two ends of the clip meet.
+            constexpr double SeamSeconds = 1.5;
+            const double LoopBlend = FMath::SmoothStep(FPlantFit::Seconds - SeamSeconds, double(FPlantFit::Seconds), T);
+            FVector Target = FVector::ZeroVector;
+            for (const FSample& Sample : Samples)
+            {
+                const FWindMaterial& Material = Materials[Sample.Slot];
+                FVector Motion = MaterialOffset(Sample, Material, FVector::ForwardVector, FPlantFit::Speeds[K], T * Rate);
+                if (LoopBlend > 0.)
+                    Motion = FMath::Lerp(Motion, MaterialOffset(Sample, Material, FVector::ForwardVector, FPlantFit::Speeds[K],
+                        (T - FPlantFit::Seconds) * Rate), LoopBlend);
+                Target += FVector(Motion.X, Motion.Y, 0.);
+            }
+            Target /= Samples.Num();
+            FVector Angle = (Target / Elasticity).GetClampedToMaxSize(1.0);
+            for (int32 Iteration = 0; Iteration < 6; ++Iteration)
+            {
+                Apply(Angle);
+                const FVector Error = Target - Crown.Offset(Pose);
+                Angle = (Angle + FVector(Error.X, Error.Y, 0.) / Elasticity).GetClampedToMaxSize(1.0);
+            }
+            Frames.Add(Angle);
+        }
+        const FVector First = Frames[0];
+        Frames.Add(First);
+    }
+    return true;
+}
+
+static UAnimSequence* MakeSequence(USkeletalMesh& Mesh, UObject& Outer, FName Name, EObjectFlags Flags,
+    int32 Rate, int32 Frames, TConstArrayView<FTransform> SkinPoses)
+{
+    UAnimSequence* Sequence = NewObject<UAnimSequence>(&Outer, Name, Flags);
     Sequence->SetSkeleton(Mesh.GetSkeleton());
     Sequence->Interpolation = EAnimInterpolationType::Linear;
     auto& Controller = Sequence->GetController();
-    Controller.OpenBracket(FText::FromString(TEXT("Tree wind proof")), false);
+    Controller.OpenBracket(FText::FromString(TEXT("Tree wind")), false);
     Controller.InitializeModel();
-    Controller.SetFrameRate(FFrameRate(FrameRate, 1), false);
-    const int32 Frames = WindIndex == INDEX_NONE ? 1 : FrameCount;
+    Controller.SetFrameRate(FFrameRate(Rate, 1), false);
     Controller.SetNumberOfFrames(FFrameNumber(Frames), false);
     const auto& Ref = Mesh.GetRefSkeleton();
     TArray<FTransform> GlobalRest;
@@ -429,9 +523,9 @@ UAnimSequence* Sequence(USkeletalMesh& Mesh, UObject& Outer, const FFit& Fit, in
         for (int32 Frame = 0; Frame <= Frames; ++Frame)
         {
             FTransform Local = Ref.GetRefBonePose()[B];
-            if (WindIndex != INDEX_NONE)
+            if (!SkinPoses.IsEmpty())
             {
-                const auto* Skin = Fit.Tracks[WindIndex].GetData() + Frame * Ref.GetNum();
+                const auto* Skin = SkinPoses.GetData() + Frame * Ref.GetNum();
                 const FTransform Global = GlobalRest[B] * Skin[B];
                 Local = Parent == INDEX_NONE ? Global : Global.GetRelativeTransform(GlobalRest[Parent] * Skin[Parent]);
             }
@@ -446,6 +540,26 @@ UAnimSequence* Sequence(USkeletalMesh& Mesh, UObject& Outer, const FFit& Fit, in
     Controller.NotifyPopulated();
     Controller.CloseBracket(false);
     return Sequence;
+}
+
+UAnimSequence* Sequence(USkeletalMesh& Mesh, UObject& Outer, const FFit& Fit, int32 WindIndex)
+{
+    return WindIndex == INDEX_NONE ? MakeSequence(Mesh, Outer, NAME_None, RF_Transient, FrameRate, 1, {})
+        : MakeSequence(Mesh, Outer, NAME_None, RF_Transient, FrameRate, FrameCount, Fit.Tracks[WindIndex]);
+}
+
+UAnimSequence* PlantSequence(USkeletalMesh& Mesh, UObject& Outer, FName Name, const FPlantFit& Fit, int32 Speed, double DirectionRadians)
+{
+    const FQuat Orient(FVector::UpVector, DirectionRadians);
+    TArray<FTransform> Poses;
+    Poses.Reserve((FPlantFit::Frames + 1) * Fit.Centres.Num());
+    for (const FVector& Angle : Fit.TipAngles[Speed])
+    {
+        const SCTreeBeam::FBeam Beam{Fit.Origin, Fit.Height, Orient.RotateVector(Angle)};
+        Poses.Add(FTransform::Identity);
+        for (int32 B = 1; B < Fit.Centres.Num(); ++B) Poses.Add(Beam.At(Fit.Centres[B]));
+    }
+    return MakeSequence(Mesh, Outer, Name, RF_Public | RF_Standalone, FPlantFit::Rate, FPlantFit::Frames, Poses);
 }
 
 #if WITH_DEV_AUTOMATION_TESTS

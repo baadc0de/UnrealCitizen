@@ -182,7 +182,7 @@ int32 FSCMeshImporter::LeafOutlineVersion()
 }
 
 bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error,
-    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache, SCTreeSkeleton::FTree* Tree)
+    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache, SCTreeSkeleton::FTree* Tree, int32 TreeBudget)
 {
     Out = FSCDerivedMesh();
     TArray<uint8> Bytes;
@@ -689,7 +689,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         }
         Out.bHasTangents = true;
     }
-    if (Tree && !SCTreeBoneGeometry::Prepare(Out, MaskedSlots, *Tree, Error)) return false;
+    if (Tree && !SCTreeBoneGeometry::Prepare(Out, MaskedSlots, *Tree, TreeBudget, Error)) return false;
     if (Out.bPlant && CVarCutLeaves.GetValueOnAnyThread() != 0)
     {
         // The cutter copies one tag per face. Carry both the rig node and part through that tag for the proof.
