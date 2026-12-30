@@ -3,6 +3,10 @@ use std::sync::Arc;
 
 use crate::{Node, PatchFrame, Pieces, PostAddr, climate, r#gen::v1::Ground, hash::mix, lattice};
 
+#[path = "tile.rs"]
+mod tile;
+pub use tile::{SurfaceFields, TILE_SIDE, Tile};
+
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 pub(crate) const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
 const FULL_RELIEF_Q16: u32 = 1 << 16;
@@ -234,6 +238,11 @@ impl Planet {
             }
         };
         (scale(lo), scale(hi))
+    }
+
+    /// The small corpus body with its two embedded pieces, for integration tests.
+    pub fn test_body() -> Self {
+        Self::corpus(CORPUS_SEED)
     }
 
     fn corpus(seed: u64) -> Self {
