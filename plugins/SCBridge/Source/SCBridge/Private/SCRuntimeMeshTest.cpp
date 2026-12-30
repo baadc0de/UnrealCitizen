@@ -232,7 +232,7 @@ private:
         if (!Built.Data)
         {
             ++Failed;
-            UE_LOG(LogSCRuntimeMesh, Error, TEXT("RUNTIME_MESH name=%s failed: %s"), *Built.Name, *Built.Error);
+            UE_LOGF(LogSCRuntimeMesh, Error, "RUNTIME_MESH name=%ls failed: %ls", *Built.Name, *Built.Error);
             return;
         }
         if (!Actor.IsValid())
@@ -274,10 +274,10 @@ private:
         const auto& S = Built.Data->Stats;
         Threads.Add(S.BuildThread);
         const int64 Bytes = S.NaniteBytes + S.DistanceFieldBytes + S.FallbackBytes;
-        UE_LOG(LogSCRuntimeMesh, Display,
-            TEXT("RUNTIME_MESH name=%s triangles=%d fallback_triangles=%d clusters=%d pages=%d cards=%d | nanite_ms=%.2f distance_field_ms=%.2f cards_ms=%.2f ")
-            TEXT("fallback_ms=%.2f collision_ms=%.2f thread=%u game_thread_build=%d | nanite_bytes=%lld distance_field_bytes=%lld fallback_bytes=%lld | ")
-            TEXT("install_ms=%.3f place_ms=%.3f"),
+        UE_LOGF(LogSCRuntimeMesh, Display,
+            "RUNTIME_MESH name=%ls triangles=%d fallback_triangles=%d clusters=%d pages=%d cards=%d | nanite_ms=%.2f distance_field_ms=%.2f cards_ms=%.2f "
+            "fallback_ms=%.2f collision_ms=%.2f thread=%u game_thread_build=%d | nanite_bytes=%lld distance_field_bytes=%lld fallback_bytes=%lld | "
+            "install_ms=%.3f place_ms=%.3f",
             *Built.Name, S.Triangles, S.FallbackTriangles, S.Clusters, S.Pages, S.Cards, S.NaniteMs, S.DistanceFieldMs, S.CardsMs, S.FallbackMs,
             S.CollisionMs, S.BuildThread, S.bBuiltOnGameThread, S.NaniteBytes, S.DistanceFieldBytes, S.FallbackBytes, S.InstallMs, PlaceMs);
         Sum.Triangles += S.Triangles;
@@ -318,15 +318,15 @@ private:
             Hits += Component->LineTraceComponent(Hit, Center + FVector(0, 0, 1e5), Center - FVector(0, 0, 1e5), FCollisionQueryParams(NAME_None, true));
         }
         const int32 N = FMath::Max(1, Components.Num());
-        UE_LOG(LogSCRuntimeMesh, Display,
-            TEXT("RUNTIME_MESH_DONE test=%s meshes=%d failed=%d refused=%d pages_in_use=%u triangles=%d workers=%d worker_wall_s=%.2f all_placed_s=%.2f | mean per mesh: nanite_ms=%.2f ")
-            TEXT("distance_field_ms=%.2f cards_ms=%.2f fallback_ms=%.2f collision_ms=%.2f cards=%.1f bytes=%lld | game thread: mean_ms=%.3f worst_mesh_ms=%.3f ")
-            TEXT("worst_tick_ms=%.2f render_thread_ms=%.3f"),
+        UE_LOGF(LogSCRuntimeMesh, Display,
+            "RUNTIME_MESH_DONE test=%ls meshes=%d failed=%d refused=%d pages_in_use=%u triangles=%d workers=%d worker_wall_s=%.2f all_placed_s=%.2f | mean per mesh: nanite_ms=%.2f "
+            "distance_field_ms=%.2f cards_ms=%.2f fallback_ms=%.2f collision_ms=%.2f cards=%.1f bytes=%lld | game thread: mean_ms=%.3f worst_mesh_ms=%.3f "
+            "worst_tick_ms=%.2f render_thread_ms=%.3f",
             *Title, Components.Num(), Failed, bRefused, SCRuntimeMesh::UsedPages(), Sum.Triangles, Threads.Num(), Work->WorkersDone.load(), DoneSeconds, Sum.NaniteMs / N, Sum.DistanceFieldMs / N,
             Sum.CardsMs / N, Sum.FallbackMs / N, Sum.CollisionMs / N, double(Sum.Cards) / N, TotalBytes / N, Sum.InstallMs / N, WorstInstallMs, WorstTickMs,
             RenderTimes->Microseconds.load() / 1000.0 / N);
-        UE_LOG(LogSCRuntimeMesh, Display, TEXT("RUNTIME_MESH_FRAMES test=%s before: %s | during: %s"), *Title, *Before.Describe(), *During.Describe());
-        UE_LOG(LogSCRuntimeMesh, Display, TEXT("RUNTIME_MESH_DRAWN test=%s scene_proxies=%d nanite_proxies=%d complex_trace_hits=%d/%d"), *Title, Proxies, NaniteProxies,
+        UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_FRAMES test=%ls before: %ls | during: %ls", *Title, *Before.Describe(), *During.Describe());
+        UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_DRAWN test=%ls scene_proxies=%d nanite_proxies=%d complex_trace_hits=%d/%d", *Title, Proxies, NaniteProxies,
             Hits, Components.Num());
     }
 
@@ -391,7 +391,7 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
     FParse::Value(*Line, TEXT("material="), MaterialPath);
     if (!World || (Kind != TEXT("tile") && Kind != TEXT("tiles") && Kind != TEXT("ring") && Kind != TEXT("sun") && Kind != TEXT("clear")))
     {
-        UE_LOG(LogSCRuntimeMesh, Display, TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] [field=0..126] [cards=0|1] [material=]"));
+        UE_LOGF(LogSCRuntimeMesh, Display, "sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] [field=0..126] [cards=0|1] [material=]");
         return;
     }
     if (Kind == TEXT("clear"))
@@ -407,7 +407,7 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
         for (TActorIterator<AActor> It(World); It; ++It)
             if (It->ActorHasTag(TestTag)) Removed += It->Destroy();
         CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
-        UE_LOG(LogSCRuntimeMesh, Display, TEXT("RUNTIME_MESH_CLEARED tests=%d stopped=%d pages_in_use=%u"), Removed, Stopped, SCRuntimeMesh::UsedPages());
+        UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_CLEARED tests=%d stopped=%d pages_in_use=%u", Removed, Stopped, SCRuntimeMesh::UsedPages());
         return;
     }
     if (Kind == TEXT("sun"))

@@ -17,7 +17,7 @@ void USCCargoSubsystem::LogSections(int32 GridId, double ReachM, double StepM) c
     const FSCCargoRouteQuery Probe = RouteQuery(FVector(Step / 2 - 5), FVector::ZeroVector, nullptr, -1e9, 1e9);
     const FTransform Frame = G->LatticeToWorld();
     const FVector Interior = G->Lattice.InteriorM * 100.0, Mid = Interior / 2;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_SECTION grid=%d step_m=%.2f reach_m=%.1f interior_m=%s origin_world=%s x_world=%s y_world=%s"), GridId, Step / 100, ReachM,
+    UE_LOGF(LogSCCargo, Display, "CARGO_SECTION grid=%d step_m=%.2f reach_m=%.1f interior_m=%ls origin_world=%ls x_world=%ls y_world=%ls", GridId, Step / 100, ReachM,
            *G->Lattice.InteriorM.ToCompactString(), *Frame.GetLocation().ToCompactString(), *Frame.GetUnitAxis(EAxis::X).ToCompactString(),
            *Frame.GetUnitAxis(EAxis::Y).ToCompactString());
     // ':' free and inside a vehicle's physics grid (there that vehicle's hull colliders are left out of cargo queries).
@@ -45,7 +45,7 @@ void USCCargoSubsystem::LogSections(int32 GridId, double ReachM, double StepM) c
                 const FVector World = Frame.TransformPosition(Local);
                 Row.AppendChar(Probe.Blocked(World) ? TEXT('#') : bInside ? TEXT('+') : InGrid(World) ? TEXT(':') : TEXT('.'));
             }
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_SECTION grid=%d %s %s=%7.2f |%s|"), GridId, Name, Across == 2 ? TEXT("z_m") : TEXT("v_m"), V / 100, *Row);
+            UE_LOGF(LogSCCargo, Display, "CARGO_SECTION grid=%d %ls %ls=%7.2f |%ls|", GridId, Name, Across == 2 ? TEXT("z_m") : TEXT("v_m"), V / 100, *Row);
         }
     };
     Section(TEXT("upright_along_x"), 0, 2);

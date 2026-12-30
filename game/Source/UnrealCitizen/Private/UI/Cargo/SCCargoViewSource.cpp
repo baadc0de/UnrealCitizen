@@ -83,7 +83,7 @@ FAutoConsoleCommandWithWorldAndArgs GShotCommand(TEXT("sc.UI.Shot"),
         if (!FParse::Value(FCommandLine::Get(), TEXT("SCShotDir="), Dir)) Dir = FPaths::ScreenShotDir();
         const FString Path = FPaths::Combine(Dir, (Args.IsEmpty() ? FString(TEXT("ui")) : Args[0]) + TEXT(".png"));
         FScreenshotRequest::RequestScreenshot(Path, /*bInShowUI=*/true, /*bAddFilenameSuffix=*/false);
-        UE_LOG(LogSCMobiGlas, Display, TEXT("UI_SHOT path=%s"), *Path);
+        UE_LOGF(LogSCMobiGlas, Display, "UI_SHOT path=%ls", *Path);
     }));
 FAutoConsoleCommand GMobiGlasAppCommand(TEXT("sc.MobiGlas.App"), TEXT("sc.MobiGlas.App Cargo|ShipLink|Garage|Music: select a mobiGlas app"),
     FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) {
@@ -136,7 +136,7 @@ FAutoConsoleCommand GZoomCommand(TEXT("sc.MobiGlas.Zoom"), TEXT("sc.MobiGlas.Zoo
 FAutoConsoleCommandWithWorldAndArgs GStateCommand(TEXT("sc.MobiGlas.State"), TEXT("sc.MobiGlas.State: log whether the mobiGlas is open (MOBIGLAS_STATE)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
         USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(World ? World : SCViewerShell::ViewerWorld());
-        UE_LOG(LogSCMobiGlas, Display, TEXT("MOBIGLAS_STATE open=%d first_person=%d"), SCViewerShell::IsMenuOpen(Viewer), Viewer && Viewer->GetFirstPerson() != nullptr);
+        UE_LOGF(LogSCMobiGlas, Display, "MOBIGLAS_STATE open=%d first_person=%d", SCViewerShell::IsMenuOpen(Viewer), Viewer && Viewer->GetFirstPerson() != nullptr);
     }));
 } // namespace
 
@@ -151,7 +151,7 @@ bool FSCMobiGlasRequests::QueueModelRequest(UWorld* World, TFunctionRef<void(FSC
     if (!World) World = SCViewerShell::ViewerWorld();
     if (!SCCargoUI::HasSource(World)) // a check only: no adapter an open form holds is touched (cross-review round 4)
     {
-        UE_LOG(LogSCMobiGlas, Display, TEXT("MOBIGLAS_REQUEST refused: no cargo in this world (%s)"), World ? *World->GetName() : TEXT("none"));
+        UE_LOGF(LogSCMobiGlas, Display, "MOBIGLAS_REQUEST refused: no cargo in this world (%ls)", World ? *World->GetName() : TEXT("none"));
         return false;
     }
     if (bRequestTied && !ModelRequestsBelongTo(World)) ClearModelRequests();
@@ -198,7 +198,7 @@ void SetPreviewEnabled(bool bEnabled, UWorld* World)
 {
     GPreviewSource.Reset();
     if (bEnabled) GPreviewSource = MakePreviewSource(World);
-    UE_LOG(LogSCMobiGlas, Display, TEXT("MOBIGLAS_PREVIEW on=%d (synthetic UI-preview views, not game data)"), bEnabled);
+    UE_LOGF(LogSCMobiGlas, Display, "MOBIGLAS_PREVIEW on=%d (synthetic UI-preview views, not game data)", bEnabled);
 }
 #if WITH_DEV_AUTOMATION_TESTS
 TUniquePtr<ISCCargoViewSource> SwapSourceForTest(TUniquePtr<ISCCargoViewSource> Source)

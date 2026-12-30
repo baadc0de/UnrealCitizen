@@ -140,7 +140,7 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         return Refuse(SourceError + TEXT(": fix the definition, then run ") + FUCPrepared::PrepareCommand(Id));
     if (!FUCPrepared::LoadFrom(Id, RecordFile, Prepared, Error)) return Refuse(Error);
     if (bRecordOnly || RecordFile != FUCPrepared::File(Id))
-        UE_LOG(LogUCScenario, Display, TEXT("SCENARIO record=%s record_only=%d"), *RecordFile, bRecordOnly);
+        UE_LOGF(LogUCScenario, Display, "SCENARIO record=%ls record_only=%d", *RecordFile, bRecordOnly);
     if (const FString Why = Prepared.Problem(bSource ? &Source : nullptr); !Why.IsEmpty()) return Refuse(Why);
     if (!FUCScenario::Parse(Id, Prepared.Definition, Prepared.CargoDefinition, Scenario, Error))
         return Refuse(FString::Printf(TEXT("scenario %s: the prepared definition does not read (%s): run %s"), *Id, *Error, *FUCPrepared::PrepareCommand(Id)));
@@ -182,7 +182,7 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     State = EState::Loading;
     LoadingSince = FPlatformTime::Seconds();
     WorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddUObject(this, &UUCScenarioSubsystem::OnWorldCleanup); // GAME-1
-    UE_LOG(LogUCScenario, Display, TEXT("SCENARIO start id=%s title=\"%s\" vehicle=%s level=%s player=%s environment=%s cargo=%s music=%s camera=%s start=\"%s\" prepared=%s archive=%s"),
+    UE_LOGF(LogUCScenario, Display, "SCENARIO start id=%ls title=\"%ls\" vehicle=%ls level=%ls player=%ls environment=%ls cargo=%ls music=%ls camera=%ls start=\"%ls\" prepared=%ls archive=%ls",
            *Id, *Scenario.Title, *Scenario.Vehicle, *Prepared.VehicleLevel, *Prepared.PlayerLevel, Prepared.EnvironmentLevel.IsEmpty() ? TEXT("none") : *Prepared.EnvironmentLevel,
            Scenario.Cargo.IsEmpty() ? TEXT("none") : *Scenario.Cargo, Scenario.Music.IsEmpty() ? TEXT("none") : *Scenario.Music, *Scenario.Camera,
            *Scenario.Start, *Prepared.PreparedAt, *Prepared.Archive);
@@ -208,7 +208,7 @@ void UUCScenarioSubsystem::Refuse(const FString& Why, bool bClearScene)
 {
     State = EState::Refused;
     Problem = Why;
-    UE_LOG(LogUCScenario, Error, TEXT("SCENARIO_REFUSED id=%s %s"), *Id, *Why);
+    UE_LOGF(LogUCScenario, Error, "SCENARIO_REFUSED id=%ls %ls", *Id, *Why);
     if (!bClearScene) return;
     // Nothing loads instead: not the environment the viewer restored at start, nor a ship a cargo setting names.
     UUCSettings::Get()->bScenarioOwnsScene = true;
@@ -255,7 +255,7 @@ void UUCScenarioSubsystem::Fail(const FString& Why)
         if (Viewer->IsSpace()) Viewer->SetSpace(false); // a cargo setup in space took the world there: the map's hangar and gravity return
         Viewer->SetEnvironment(TEXT("none"));
     }
-    UE_LOG(LogUCScenario, Error, TEXT("SCENARIO_FAILED id=%s %s"), *Id, *Why);
+    UE_LOGF(LogUCScenario, Error, "SCENARIO_FAILED id=%ls %ls", *Id, *Why);
 }
 
 bool UUCScenarioSubsystem::Tick(float)
@@ -337,7 +337,7 @@ bool UUCScenarioSubsystem::Tick(float)
         if (ASCVehicle* Ship = Viewer->GetVehicle(); Ship && Prepared.Placements.Num() > 0)
             if (const FUCPrepared::FPlacementEntry* Pilot = Prepared.Placements.FindByPredicate([](const FUCPrepared::FPlacementEntry& P) { return P.bPilot; }))
                 Ship->ScenarioPlacement = Pilot->Id;
-        UE_LOG(LogUCScenario, Display, TEXT("SCENARIO loaded id=%s vehicle=%s environment=%s"), *Id, *Viewer->GetLoadedEntity(),
+        UE_LOGF(LogUCScenario, Display, "SCENARIO loaded id=%ls vehicle=%ls environment=%ls", *Id, *Viewer->GetLoadedEntity(),
                Viewer->GetEnvironment() ? *Viewer->GetEnvironment()->GetName() : TEXT("none"));
         return true;
     case EState::Starting:
@@ -352,7 +352,7 @@ bool UUCScenarioSubsystem::Tick(float)
             if (Ship && Viewer->GetLoadedEntity().Equals(P.Vehicle, ESearchCase::IgnoreCase) && Viewer->GetLoadedShipLevel() == Prepared.Vehicles[P.VehicleIndex].Level)
             {
                 Ship->ScenarioPlacement = P.Id;
-                UE_LOG(LogUCScenario, Display, TEXT("SCENARIO placement %d bound vehicle=%s"), P.Id, *P.Vehicle);
+                UE_LOGF(LogUCScenario, Display, "SCENARIO placement %d bound vehicle=%ls", P.Id, *P.Vehicle);
                 PendingPlacement = INDEX_NONE;
             }
         }
@@ -375,7 +375,7 @@ void UUCScenarioSubsystem::StepStart(USCViewerSubsystem& Viewer)
     if (!bCameraSet && AutomationOwnsCamera(FCommandLine::Get()))
     {
         bCameraSet = bStartPlaced = true;
-        UE_LOG(LogUCScenario, Display, TEXT("SCENARIO camera and start left to the command line's automation (-SCCamera, -SCScript, -SCPlayerDemo)"));
+        UE_LOGF(LogUCScenario, Display, "SCENARIO camera and start left to the command line's automation (-SCCamera, -SCScript, -SCPlayerDemo)");
     }
     const bool bFirst = Scenario.Camera == TEXT("first");
     const bool bTimedOut = FPlatformTime::Seconds() - StartedAt > StartPlacementSeconds;
@@ -384,7 +384,7 @@ void UUCScenarioSubsystem::StepStart(USCViewerSubsystem& Viewer)
         const ESCCameraMode Mode = bFirst ? ESCCameraMode::FirstPerson : Scenario.Camera == TEXT("fly") ? ESCCameraMode::Fly : ESCCameraMode::Orbit;
         bCameraSet = Viewer.SetCameraMode(Mode) && (!bFirst || Viewer.GetFirstPerson());
         if (!bCameraSet && !bTimedOut) return; // first person waits for the vehicle's collision
-        if (!bCameraSet) UE_LOG(LogUCScenario, Warning, TEXT("SCENARIO camera %s did not take"), *Scenario.Camera);
+        if (!bCameraSet) UE_LOGF(LogUCScenario, Warning, "SCENARIO camera %ls did not take", *Scenario.Camera);
         bCameraSet = true; // taken, or given up on: not tried again while the cargo is still coming
     }
     ASCFirstPersonCharacter* Character = bFirst ? Viewer.GetFirstPerson() : nullptr;
@@ -395,7 +395,7 @@ void UUCScenarioSubsystem::StepStart(USCViewerSubsystem& Viewer)
             if (Character->DestinationLabel(Rows[Row]).Contains(Scenario.Start) && Character->TeleportToRow(Row))
             {
                 bStartPlaced = true;
-                UE_LOG(LogUCScenario, Display, TEXT("SCENARIO start_at=\"%s\" (\"%s\")"), *Character->DestinationLabel(Rows[Row]), *Scenario.Start);
+                UE_LOGF(LogUCScenario, Display, "SCENARIO start_at=\"%ls\" (\"%ls\")", *Character->DestinationLabel(Rows[Row]), *Scenario.Start);
                 break;
             }
         if (!bStartPlaced && !bTimedOut) return; // the destinations list once the hangar's standing places are checked
@@ -403,7 +403,7 @@ void UUCScenarioSubsystem::StepStart(USCViewerSubsystem& Viewer)
         {
             TArray<FString> Labels;
             for (const FSCTeleportRow& Row : Rows) Labels.Add(Character->DestinationLabel(Row));
-            UE_LOG(LogUCScenario, Warning, TEXT("SCENARIO start \"%s\" names no teleport destination (%s): the default start"), *Scenario.Start,
+            UE_LOGF(LogUCScenario, Warning, "SCENARIO start \"%ls\" names no teleport destination (%ls): the default start", *Scenario.Start,
                    *FString::Join(Labels, TEXT(", ")));
             bStartPlaced = true; // the default start stays: not tried again while the cargo is still coming
         }
@@ -454,7 +454,7 @@ void UUCScenarioSubsystem::StepStart(USCViewerSubsystem& Viewer)
         if (Cue.IsEmpty() || !Prepared.MusicWaves.Contains(Cue)) Music->RequestCatalogue();
     }
     State = EState::Running;
-    UE_LOG(LogUCScenario, Display, TEXT("SCENARIO running id=%s camera=%d seconds=%.1f"), *Id, int32(Viewer.GetCameraMode()), FPlatformTime::Seconds() - StartedAt);
+    UE_LOGF(LogUCScenario, Display, "SCENARIO running id=%ls camera=%d seconds=%.1f", *Id, int32(Viewer.GetCameraMode()), FPlatformTime::Seconds() - StartedAt);
 }
 
 void UUCScenarioSubsystem::StepMusic()
@@ -469,18 +469,18 @@ void UUCScenarioSubsystem::StepMusic()
         bMusicPending = false;
         if (Music->Play(Cue))
         {
-            UE_LOG(LogUCScenario, Display, TEXT("SCENARIO music id=%s prepared"), *Cue);
+            UE_LOGF(LogUCScenario, Display, "SCENARIO music id=%ls prepared", *Cue);
         }
         else
         {
-            UE_LOG(LogUCScenario, Warning, TEXT("SCENARIO music %s: the prepared cue %s does not play"), *Scenario.Music, *Cue);
+            UE_LOGF(LogUCScenario, Warning, "SCENARIO music %ls: the prepared cue %ls does not play", *Scenario.Music, *Cue);
         }
         return;
     }
     if (!Music->GetError().IsEmpty() && !Music->HasCatalogue())
     {
         bMusicPending = false;
-        UE_LOG(LogUCScenario, Warning, TEXT("SCENARIO music %s: %s"), *Scenario.Music, *Music->GetError().ToString());
+        UE_LOGF(LogUCScenario, Warning, "SCENARIO music %ls: %ls", *Scenario.Music, *Music->GetError().ToString());
         return;
     }
     if (!Music->HasCatalogue()) return;
@@ -490,11 +490,11 @@ void UUCScenarioSubsystem::StepMusic()
     });
     if (Cue && Music->Play(Cue->Id))
     {
-        UE_LOG(LogUCScenario, Display, TEXT("SCENARIO music id=%s title=\"%s\""), *Cue->Id, *Cue->Title);
+        UE_LOGF(LogUCScenario, Display, "SCENARIO music id=%ls title=\"%ls\"", *Cue->Id, *Cue->Title);
     }
     else
     {
-        UE_LOG(LogUCScenario, Warning, TEXT("SCENARIO music %s names no soundtrack cue (%d in the catalogue)"), *Scenario.Music, Music->GetCues().Num());
+        UE_LOGF(LogUCScenario, Warning, "SCENARIO music %ls names no soundtrack cue (%d in the catalogue)", *Scenario.Music, Music->GetCues().Num());
     }
 }
 
@@ -560,7 +560,7 @@ void UUCScenarioSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
     // stay while another game instance's run holds them (cross-review round 2). The run fails on its next tick
     // (StepWorld), once the viewer accepts requests again.
     ReleaseCargoSetup();
-    UE_LOG(LogUCScenario, Display, TEXT("SCENARIO world_lost id=%s state=%s world=%s"), *Id, StateName(State), *World->GetName());
+    UE_LOGF(LogUCScenario, Display, "SCENARIO world_lost id=%ls state=%ls world=%ls", *Id, StateName(State), *World->GetName());
 }
 
 bool UUCScenarioSubsystem::ReleaseCargoSetup()

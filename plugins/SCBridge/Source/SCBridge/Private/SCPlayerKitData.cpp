@@ -215,7 +215,7 @@ void USCPlayerKitData::Serialize(FArchive& Ar)
     }
     else if (!ReadPayload(Layout, Bytes, Kit, Clips))
     {
-        UE_LOG(LogSCPlayerKitData, Warning, TEXT("PLAYER_KIT_DATA %s holds layout %d (%d bytes) this build (layout %d) does not read: no player body (prepare it again)"),
+        UE_LOGF(LogSCPlayerKitData, Warning, "PLAYER_KIT_DATA %ls holds layout %d (%d bytes) this build (layout %d) does not read: no player body (prepare it again)",
                *GetPathName(), Layout, Bytes.Num(), Version);
     }
 }
@@ -237,7 +237,7 @@ void USCTraversalClipsData::Serialize(FArchive& Ar)
     Clips.Reset();
     if (Layout != USCPlayerKitData::Version)
     {
-        UE_LOG(LogSCPlayerKitData, Warning, TEXT("TRAVERSAL_CLIPS_DATA %s holds layout %d, this build reads %d: none (prepare it again)"), *GetPathName(),
+        UE_LOGF(LogSCPlayerKitData, Warning, "TRAVERSAL_CLIPS_DATA %ls holds layout %d, this build reads %d: none (prepare it again)", *GetPathName(),
                Layout, USCPlayerKitData::Version);
         return;
     }
@@ -245,7 +245,7 @@ void USCTraversalClipsData::Serialize(FArchive& Ar)
     const TSharedRef<FSCPlayerClipMap> Loaded = ReadClipMap(Reader);
     if (Reader.IsError() || Reader.Tell() != Bytes.Num())
     {
-        UE_LOG(LogSCPlayerKitData, Warning, TEXT("TRAVERSAL_CLIPS_DATA %s does not read (%d bytes): none (prepare it again)"), *GetPathName(), Bytes.Num());
+        UE_LOGF(LogSCPlayerKitData, Warning, "TRAVERSAL_CLIPS_DATA %ls does not read (%d bytes): none (prepare it again)", *GetPathName(), Bytes.Num());
         return;
     }
     Clips = Loaded;

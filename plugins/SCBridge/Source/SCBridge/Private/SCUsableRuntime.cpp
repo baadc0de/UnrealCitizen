@@ -117,7 +117,7 @@ bool FSCUsableRuntime::Interact(ASCFirstPersonCharacter& Character, FName Intera
     const FSCUsableTarget* Usable = Character.AimedUsable(&Point, &On);
     if (!Usable || Interaction.IsNone()) return false;
     const FString Why = Refusal(Character, *Usable, Point, Interaction);
-    UE_LOG(LogSCUsable, Display, TEXT("FP_USABLE entity=%s label=\"%s\" point=%s interaction=%s performed=%d%s%s"), *Usable->EntityId, *Usable->Label,
+    UE_LOGF(LogSCUsable, Display, "FP_USABLE entity=%ls label=\"%ls\" point=%ls interaction=%ls performed=%d%ls%ls", *Usable->EntityId, *Usable->Label,
         Usable->Points.IsValidIndex(Point) ? *Usable->Points[Point].Helper : TEXT("-"), *Interaction.ToString(), Why.IsEmpty(), Why.IsEmpty() ? TEXT("") : TEXT(" reason="), *Why);
     if (!Why.IsEmpty()) return false;
     Slot = *Usable->FindSlot(Usable->Points[Point].Index, Interaction);
@@ -136,7 +136,7 @@ bool FSCUsableRuntime::Interact(ASCFirstPersonCharacter& Character, FName Intera
     if (Names.IsEmpty()) return true;
     Phase = EPhase::LoadClips;
     if (Request.Start(*Character.Body, USCViewerSubsystem::Get(&Character), MoveTemp(Names), TEXT("SCUsableClipsPackage="), true)) return true;
-    UE_LOG(LogSCUsable, Warning, TEXT("USABLE_CLIPS archive unavailable"));
+    UE_LOGF(LogSCUsable, Warning, "USABLE_CLIPS archive unavailable");
     Phase = EPhase::Walk;
     return false;
 }
@@ -146,7 +146,7 @@ void FSCUsableRuntime::StartClip(EPhase NewPhase, const FSCSeatAction& Next)
     Phase = NewPhase;
     Action = Next;
     Clock = 0.f;
-    UE_LOG(LogSCUsable, Display, TEXT("%s"), *State());
+    UE_LOGF(LogSCUsable, Display, "%ls", *State());
 }
 
 void FSCUsableRuntime::Begin(ASCFirstPersonCharacter& Character)
@@ -159,7 +159,7 @@ void FSCUsableRuntime::Begin(ASCFirstPersonCharacter& Character)
     const int32 Chosen = Nearest(Starts, Character.GetActorLocation());
     if (Chosen == INDEX_NONE || !Use.Exit.ContainsByPredicate([&](const FSCSeatAction& Option) { return Clip(Option) != nullptr; }))
     {
-        UE_LOG(LogSCUsable, Warning, TEXT("USABLE_CLIPS %s of \"%s\": no clip to begin or to end with"), *Use.Interaction.ToString(), *Slot.Helper);
+        UE_LOGF(LogSCUsable, Warning, "USABLE_CLIPS %ls of \"%ls\": no clip to begin or to end with", *Use.Interaction.ToString(), *Slot.Helper);
         Stop(Character);
         return;
     }
@@ -193,7 +193,7 @@ void FSCUsableRuntime::StartExit(ASCFirstPersonCharacter& Character)
     // A chair that stands at a desk has one way out, forward, and no room there: then back the way one sits down on it, else
     // back to where the player stood. Nobody is kept in a place (nor does the game: sub_1459ab250 lets go).
     if (TakeWayOut(Character, Use.Exit, false) || TakeWayOut(Character, Use.Enter, true)) return;
-    UE_LOG(LogSCUsable, Display, TEXT("USABLE_EXIT_BLOCKED helper=%s"), *Slot.Helper);
+    UE_LOGF(LogSCUsable, Display, "USABLE_EXIT_BLOCKED helper=%ls", *Slot.Helper);
     Stop(Character);
 }
 
@@ -254,7 +254,7 @@ void FSCUsableRuntime::Release(ASCFirstPersonCharacter& Character)
     Character.SetActorRotation(FRotator(0, Character.GetActorRotation().Yaw, 0));
     Character.GetCharacterMovement()->SetMovementMode(MOVE_Walking);
     Character.ClearInput();
-    UE_LOG(LogSCUsable, Display, TEXT("%s"), *State());
+    UE_LOGF(LogSCUsable, Display, "%ls", *State());
 }
 
 void FSCUsableRuntime::Stop(ASCFirstPersonCharacter& Character)
@@ -277,7 +277,7 @@ void FSCUsableRuntime::Finish(ASCFirstPersonCharacter& Character)
     if (!FSCSeatRuntime::StandingClear(Character, Character.GetActorLocation()))
     {
         // Something came into the way meanwhile.
-        UE_LOG(LogSCUsable, Display, TEXT("USABLE_EXIT_BLOCKED helper=%s"), *Slot.Helper);
+        UE_LOGF(LogSCUsable, Display, "USABLE_EXIT_BLOCKED helper=%ls", *Slot.Helper);
         Character.SetActorTransform(InUse(), false, nullptr, ETeleportType::TeleportPhysics);
         Settle();
         return;
@@ -307,7 +307,7 @@ void FSCUsableRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
             if (!Result.IsSet()) return;
             if (!Result->Error.IsEmpty())
             {
-                UE_LOG(LogSCUsable, Warning, TEXT("USABLE_CLIPS %s"), *Result->Error);
+                UE_LOGF(LogSCUsable, Warning, "USABLE_CLIPS %ls", *Result->Error);
                 Stop(Character);
                 return;
             }

@@ -848,7 +848,7 @@ bool SCLoadPlayerKit(const FSCPackageSource& Source, const FString& ScenePath, c
                              Error))
         return false;
     if (!Kit->Weapons.IsEmpty() && Kit->PoseRig.CarrierJoint.IsEmpty())
-        UE_LOG(LogTemp, Warning, TEXT("PLAYER_KIT_OLD scene=%s: exported before weapons had a motion of their own; they stay still and cannot be aimed until the kit is exported again"),
+        UE_LOGF(LogTemp, Warning, "PLAYER_KIT_OLD scene=%ls: exported before weapons had a motion of their own; they stay still and cannot be aimed until the kit is exported again",
                *ScenePath);
     const TArray<FName> Names = Kit->ReferencedClips().Array();
     TArray<TSharedPtr<FSCPlayerClip>> Parsed;
@@ -864,7 +864,7 @@ bool SCLoadPlayerKit(const FSCPackageSource& Source, const FString& ScenePath, c
                                   [&](const FString& Name) { const int32* B = Bones.Find(Name); return B ? *B : INDEX_NONE; }, *Clip, ClipError))
         {
             ++Failures;
-            UE_LOG(LogTemp, Warning, TEXT("PLAYER_CLIP_UNREADABLE clip=%s sidecar=%s reason=\"%s\""), *Names[I].ToString(),
+            UE_LOGF(LogTemp, Warning, "PLAYER_CLIP_UNREADABLE clip=%ls sidecar=%ls reason=\"%ls\"", *Names[I].ToString(),
                    Sidecar ? **Sidecar : TEXT("-"), Sidecar ? *ClipError : TEXT("no sidecar in the kit"));
             return;
         }
@@ -886,7 +886,7 @@ bool SCLoadPlayerKit(const FSCPackageSource& Source, const FString& ScenePath, c
                 if (!Sidecar || !Source.ReadBytes(*Sidecar, ClipBytes, ClipError))
                 {
                     ++Failures;
-                    UE_LOG(LogTemp, Warning, TEXT("PLAYER_CLIP_UNREADABLE weapon_clip=%s sidecar=%s reason=\"%s\""), *Layer.Clip.ToString(),
+                    UE_LOGF(LogTemp, Warning, "PLAYER_CLIP_UNREADABLE weapon_clip=%ls sidecar=%ls reason=\"%ls\"", *Layer.Clip.ToString(),
                            Sidecar ? **Sidecar : TEXT("-"), Sidecar ? *ClipError : TEXT("no sidecar in the kit"));
                     continue;
                 }

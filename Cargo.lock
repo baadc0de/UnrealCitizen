@@ -2096,9 +2096,11 @@ dependencies = [
 name = "uc-planet"
 version = "0.1.0"
 dependencies = [
+ "arrayvec",
  "blake3",
  "libm",
  "png",
+ "serde_json",
 ]
 
 [[package]]

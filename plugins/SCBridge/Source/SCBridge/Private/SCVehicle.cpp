@@ -389,7 +389,7 @@ void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target,
         // animation events.
         CancelDoorMotion(DoorIndex);
         bChanged = true;
-        UE_LOG(LogTemp, Display, TEXT("DOOR_STATE_RAW_CLIP owner=%s fragment=%s clip=%s ends_at_last=%d state=%s"), *Rig->OwnerEntity, *D.Fragment.ToString(),
+        UE_LOGF(LogTemp, Display, "DOOR_STATE_RAW_CLIP owner=%ls fragment=%ls clip=%ls ends_at_last=%d state=%ls", *Rig->OwnerEntity, *D.Fragment.ToString(),
                *Clip.Id.ToString(), bEndsAtLast, bHasTarget ? *FragmentTargets[Key].ToString() : TEXT("unknown"));
     }
     if (bChanged && !ScreenFaces.IsEmpty()) RefreshPanelScreens();
@@ -617,7 +617,7 @@ bool ASCVehicle::PlayFragmentAt(FName Fragment, FName Tag, USCRigComponent* Targ
                 }
             }
             if (Start == ESCFragmentStart::CurrentPose)
-                UE_LOG(LogTemp, Display, TEXT("DOOR_CLIP_START owner=%s rig=%s fragment=%s tag=%s clip=%s from=%.2f last=%d speed=%.2f start=%s"),
+                UE_LOGF(LogTemp, Display, "DOOR_CLIP_START owner=%ls rig=%ls fragment=%ls tag=%ls clip=%ls from=%.2f last=%d speed=%.2f start=%ls",
                        Target ? *Target->OwnerEntity : TEXT("-"), Target ? *Target->GetName() : TEXT("-"), *Fragment.ToString(), *Tag.ToString(), *ClipCatalog->Clips[Index].Id.ToString(), From,
                        ClipCatalog->Clips[Index].LastFrame, Speed, FromWhat);
             const FSCImportedClip& Clip = ClipCatalog->Clips[Index];
@@ -816,7 +816,7 @@ void ASCVehicle::Tick(float DeltaSeconds)
     {
         const FSCDoorInteraction& D = Doors[TraceDoor];
         const FVector Tip = GetActorTransform().InverseTransformPosition(D.Rig->GetSocketTransform(D.Joint).TransformPosition(FVector(300)));
-        UE_LOG(LogTemp, Display, TEXT("DOOR_TICK door=%d t=%.3f dt=%.4f open=%d %s tip=%.2f,%.2f,%.2f"), TraceDoor, GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0,
+        UE_LOGF(LogTemp, Display, "DOOR_TICK door=%d t=%.3f dt=%.4f open=%d %ls tip=%.2f,%.2f,%.2f", TraceDoor, GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0,
                DeltaSeconds, IsDoorOpen(TraceDoor), *Line, Tip.X, Tip.Y, Tip.Z);
     }
     FinishSecureOrders();
@@ -909,7 +909,7 @@ void ASCVehicle::FireClipAudio(FSCClipPlayback& P, double Previous)
                 ++ClipAudioEvents;
                 LastClipAudioTrigger = E.Trigger;
                 if (TraceDoor != INDEX_NONE && Doors.IsValidIndex(TraceDoor) && Doors[TraceDoor].Rig == Rig)
-                    UE_LOG(LogTemp, Display, TEXT("DOOR_AUDIO_EVENT door=%d clip=%s trigger=%s event_frame=%.2f from=%.2f to=%.2f speed=%.2f"), TraceDoor,
+                    UE_LOGF(LogTemp, Display, "DOOR_AUDIO_EVENT door=%d clip=%ls trigger=%ls event_frame=%.2f from=%.2f to=%.2f speed=%.2f", TraceDoor,
                            *ClipCatalog->Clips[P.Clip].Id.ToString(), *E.Trigger, F, Previous, P.Frame, P.Speed);
                 if (Audio) Audio->PlayClipEvent(this, Rig, E.Trigger, E.Bone, E.Offset);
             }

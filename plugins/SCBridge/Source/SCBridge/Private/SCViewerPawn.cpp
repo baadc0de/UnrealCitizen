@@ -117,7 +117,7 @@ void ASCViewerPawn::FocusBounds(const FBox& Box)
     }
     TargetGoal = Centre;
     DistanceGoal = Fit * FitMargin;
-    UE_LOG(LogSCViewerCamera, Display, TEXT("VIEWER_FOCUS box_cm=%s aspect=%.3f half_h=%.1f half_v=%.1f distance_cm=%.0f"), *Box.GetSize().ToString(),
+    UE_LOGF(LogSCViewerCamera, Display, "VIEWER_FOCUS box_cm=%ls aspect=%.3f half_h=%.1f half_v=%.1f distance_cm=%.0f", *Box.GetSize().ToString(),
            ViewAspect(), FMath::RadiansToDegrees(HalfH), FMath::RadiansToDegrees(HalfV), DistanceGoal);
     if (Mode == ESCCameraMode::Fly)
     {

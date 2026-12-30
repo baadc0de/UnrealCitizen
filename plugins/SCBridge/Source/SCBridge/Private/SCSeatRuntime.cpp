@@ -74,7 +74,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
         USceneComponent* Anchor = Vehicle.PortAnchors.FindRef(SCCargoRecords::PortKey(Access.PortPath));
         if (!Anchor)
         {
-            UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE owner=%s reason=missing_access_anchor"), *Access.EntityName);
+            UE_LOGF(LogSCSeat, Warning, "SEAT_ROUTE_UNAVAILABLE owner=%ls reason=missing_access_anchor", *Access.EntityName);
             continue;
         }
         for (const FSCSeatEntrance& Entrance : Access.SeatEntrances)
@@ -86,7 +86,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
             }
             if (!KnownSkipState(Entrance.Enter.SkipState) || !KnownSkipState(Entrance.Exit.SkipState))
             {
-                UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=skip_state enter=%s exit=%s"),
+                UE_LOGF(LogSCSeat, Warning, "SEAT_ROUTE_UNAVAILABLE route=%ls reason=skip_state enter=%ls exit=%ls",
                     *Entrance.Name, *Entrance.Enter.SkipState.ToString(), *Entrance.Exit.SkipState.ToString());
                 ++Unsupported;
                 continue;
@@ -108,7 +108,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
             if (SocketName.IsNone() || (SocketType != TEXT("Host") && SocketType != TEXT("Seat")) ||
                 !MatchesSocket(Entrance.Enter) || !MatchesSocket(Entrance.Exit))
             {
-                UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=unsupported_attachment"), *Entrance.Name);
+                UE_LOGF(LogSCSeat, Warning, "SEAT_ROUTE_UNAVAILABLE route=%ls reason=unsupported_attachment", *Entrance.Name);
                 continue;
             }
 
@@ -155,7 +155,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                 const FTransform* Socket = Helpers ? Helpers->Frames.Find(SocketName.ToString()) : nullptr;
                 if (!SocketAnchor || !Socket)
                 {
-                    UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=missing_socket type=%s socket=%s"),
+                    UE_LOGF(LogSCSeat, Warning, "SEAT_ROUTE_UNAVAILABLE route=%ls reason=missing_socket type=%ls socket=%ls",
                         *Entrance.Name, *SocketType.ToString(), *SocketName.ToString());
                     continue;
                 }
@@ -202,7 +202,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                 });
                 if (Door == INDEX_NONE)
                 {
-                    UE_LOG(LogSCSeat, Warning, TEXT("SEAT_GATEWAY_UNAVAILABLE route=%s fragment=%s"),
+                    UE_LOGF(LogSCSeat, Warning, "SEAT_GATEWAY_UNAVAILABLE route=%ls fragment=%ls",
                         *Entrance.Name, *Gateway.Fragment.ToString());
                     break;
                 }
@@ -211,12 +211,12 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
             if (Route.GatewayDoors.Num() != Entrance.Gateways.Num()) continue;
             if (!Route.IsValid() || Route.Definition.Role == ESCSeatRole::Unknown)
             {
-                UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=missing_rig_or_role"), *Entrance.Name);
+                UE_LOGF(LogSCSeat, Warning, "SEAT_ROUTE_UNAVAILABLE route=%ls reason=missing_rig_or_role", *Entrance.Name);
                 continue;
             }
             if (!RouteActions(Route.Definition, Entrance, Route.Actions))
             {
-                UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=missing_actions transition=%s control=%s"),
+                UE_LOGF(LogSCSeat, Warning, "SEAT_ROUTE_UNAVAILABLE route=%ls reason=missing_actions transition=%ls control=%ls",
                     *Entrance.Name, *Route.Definition.TransitionTemplate, *Route.Definition.ControlTemplate);
                 continue;
             }
@@ -233,7 +233,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                 const FTransform* Resolved = Helpers ? Helpers->Frames.Find(Point.HelperName) : nullptr;
                 if (!Resolved)
                 {
-                    UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=missing_helper helper=%s"), *Entrance.Name, *Point.HelperName);
+                    UE_LOGF(LogSCSeat, Warning, "SEAT_ROUTE_UNAVAILABLE route=%ls reason=missing_helper helper=%ls", *Entrance.Name, *Point.HelperName);
                     continue;
                 }
                 Route.PointFrame = *Resolved;
@@ -242,7 +242,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                 {
                     const FVector Local = Vehicle.GetActorTransform().InverseTransformPosition(
                         (Route.PointFrame * Anchor->GetComponentTransform()).GetLocation());
-                    UE_LOG(LogSCSeat, Display, TEXT("SEAT_POINT route=%s port=%s relative=%s label=\"%s\""),
+                    UE_LOGF(LogSCSeat, Display, "SEAT_POINT route=%ls port=%ls relative=%ls label=\"%ls\"",
                         *Entrance.Name, *Key, *Local.ToCompactString(), *Route.Press.DisplayName);
                     Route.SeatId = SCGrants::SeatId(SCGrants::ShipId(Vehicle), Key); // WP-N5b: by its port path on the ship
                     Routes.Add(MoveTemp(Route));
@@ -250,18 +250,18 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                 break;
             }
             if (!bHasPoint)
-                UE_LOG(LogSCSeat, Warning, TEXT("SEAT_ROUTE_UNAVAILABLE route=%s reason=missing_interaction_point interaction=%s"),
+                UE_LOGF(LogSCSeat, Warning, "SEAT_ROUTE_UNAVAILABLE route=%ls reason=missing_interaction_point interaction=%ls",
                     *Entrance.Name, *Entrance.Enter.Interaction.ToString());
         }
     }
-    UE_LOG(LogSCSeat, Display, TEXT("SEAT_ROUTES ready=%d seats=%d accesses=%d entrances=%d unsupported=%d no_seat_or_anchor=%d"), Routes.Num(), Seats,
+    UE_LOGF(LogSCSeat, Display, "SEAT_ROUTES ready=%d seats=%d accesses=%d entrances=%d unsupported=%d no_seat_or_anchor=%d", Routes.Num(), Seats,
            Accesses, Entrances, Unsupported, NoSeat);
     // WP-N5b: the seat catalog of this ship (the driver role is the pilot's: its grant carries flight control).
     // Review r4 #6: a ship of the identity ledger (registered, or its registration pending or its teardown under way) keys
     // its seats under its handle (the registration's rows): it publishes no legacy seat mapping.
     if (Vehicle.RegisteredHandle() || Vehicle.GrantGate != ESCGrantGate::Open)
     {
-        UE_LOG(LogSCSeat, Display, TEXT("SEAT_CATALOG strict: no legacy seat mapping published (the seats are the handle's rows, handle=%llu)"), (unsigned long long)Vehicle.RegisteredHandle());
+        UE_LOGF(LogSCSeat, Display, "SEAT_CATALOG strict: no legacy seat mapping published (the seats are the handle's rows, handle=%llu)", (unsigned long long)Vehicle.RegisteredHandle());
         return;
     }
     TArray<FSCGrantSeat> Catalog;
@@ -340,7 +340,7 @@ void FSCSeatRuntime::RequestSeat(ASCFirstPersonCharacter& Character)
     const FRoute& Route = Routes[Active];
     const FSCGrantKey Key = KeyOf(Route);
     SeatGrant->Key = Key;
-    UE_LOG(LogSCSeat, Display, TEXT("SEAT_CLAIM route=%s %s=%016llx pilot=%d"), *Route.Entrance.Name, SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id,
+    UE_LOGF(LogSCSeat, Display, "SEAT_CLAIM route=%ls %ls=%016llx pilot=%d", *Route.Entrance.Name, SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id,
            Route.Definition.Role == ESCSeatRole::Driver);
     // The ship's arbiter: its world's, or the immediate one for a local ship (no persistent identity); the denying one while
     // its placement is not registered yet or is being torn down (review r4 #4, #5).
@@ -378,7 +378,7 @@ bool FSCSeatRuntime::ConsumeClaim(ASCFirstPersonCharacter& Character)
         // I4: nobody decided: no denial, and no holder is known.
         ++GrantInfo.Refusals;
         GrantInfo.Denied = O.UndecidedReason();
-        UE_LOG(LogSCSeat, Display, TEXT("SEAT_REFUSED route=%s %s=%016llx: %s (unknown=%d admission=%u local=%d)"), *Route.Entrance.Name,
+        UE_LOGF(LogSCSeat, Display, "SEAT_REFUSED route=%ls %ls=%016llx: %ls (unknown=%d admission=%u local=%d)", *Route.Entrance.Name,
                SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, *GrantInfo.Denied, O.bUnknown, O.AdmissionCode, O.bRefusedLocally);
         Stop(Character); // (with the claim's key: whatever this actor still holds of the seat goes back)
         return true;
@@ -387,7 +387,7 @@ bool FSCSeatRuntime::ConsumeClaim(ASCFirstPersonCharacter& Character)
     {
         ++GrantInfo.Denials;
         GrantInfo.Denied = FString::Printf(TEXT("%s %016llx held (holder %llu)"), SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, (unsigned long long)O.Holder);
-        UE_LOG(LogSCSeat, Display, TEXT("SEAT_DENIED route=%s %s=%016llx holder=%llu epoch=%llu tick=%llu"), *Route.Entrance.Name, SCGrants::KindName(Key.Kind),
+        UE_LOGF(LogSCSeat, Display, "SEAT_DENIED route=%ls %ls=%016llx holder=%llu epoch=%llu tick=%llu", *Route.Entrance.Name, SCGrants::KindName(Key.Kind),
                (unsigned long long)Key.Id, (unsigned long long)O.Holder, (unsigned long long)O.Epoch, (unsigned long long)O.Tick);
         Stop(Character);
         return true;
@@ -404,7 +404,7 @@ bool FSCSeatRuntime::ConsumeClaim(ASCFirstPersonCharacter& Character)
     GrantInfo.Tick = O.Tick;
     GrantInfo.Denied.Reset();
     if (!O.bImmediate)
-        UE_LOG(LogSCSeat, Display, TEXT("SEAT_GRANTED route=%s seat=%016llx epoch=%llu tick=%llu pose_epoch=%llu flight_ship=%016llx flight_epoch=%llu"),
+        UE_LOGF(LogSCSeat, Display, "SEAT_GRANTED route=%ls seat=%016llx epoch=%llu tick=%llu pose_epoch=%llu flight_ship=%016llx flight_epoch=%llu",
                *Route.Entrance.Name, (unsigned long long)GrantInfo.Seat, (unsigned long long)O.Epoch, (unsigned long long)O.Tick,
                (unsigned long long)O.PoseEpoch, (unsigned long long)O.FlightShip, (unsigned long long)O.FlightEpoch);
     Begin(Character);
@@ -443,7 +443,7 @@ void FSCSeatRuntime::SubmitRelease()
     const TWeakPtr<FPendingGrant> Weak = SeatGrant;
     ReleaseRequest = Cleanup(Key, [Weak, Key](const FSCGrantOutcome& O) {
         if (!O.bImmediate)
-            UE_LOG(LogSCSeat, Display, TEXT("SEAT_RELEASED seat=%016llx granted=%d seated=%d unknown=%d epoch=%llu tick=%llu pose_epoch=%llu"),
+            UE_LOGF(LogSCSeat, Display, "SEAT_RELEASED seat=%016llx granted=%d seated=%d unknown=%d epoch=%llu tick=%llu pose_epoch=%llu",
                    (unsigned long long)Key.Id, O.bGranted, O.bSeated, O.bUnknown, (unsigned long long)O.Epoch, (unsigned long long)O.Tick,
                    (unsigned long long)O.PoseEpoch);
         if (const TSharedPtr<FPendingGrant> G = Weak.Pin())
@@ -462,7 +462,7 @@ bool FSCSeatRuntime::AdoptWalkingBaseline()
     if (!SeatShip.IsValid() || !Arbiter.IsShared() || !Arbiter.Read({GrantInfo.SeatKind, GrantInfo.Seat}, View) || !View.bPoseKnown ||
         View.Holder == Arbiter.Actor() || View.bSeated)
         return false;
-    UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_BASELINE seat=%016llx holder=%llu pose_epoch=%llu: walking (the release itself was not decided)"),
+    UE_LOGF(LogSCSeat, Warning, "SEAT_RELEASE_BASELINE seat=%016llx holder=%llu pose_epoch=%llu: walking (the release itself was not decided)",
            (unsigned long long)GrantInfo.Seat, (unsigned long long)View.Holder, (unsigned long long)View.PoseEpoch);
     ++GrantInfo.ReleaseBaselines;
     // The old release is retired: never sent if it is still queued, and its callback never runs if it is decided late,
@@ -497,7 +497,7 @@ FSCSeatRuntime::EReleased FSCSeatRuntime::ResolveRelease()
     // No decision will come (the session closed): the teardown path.
     if (O.bUnknown)
     {
-        UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_UNKNOWN seat=%016llx: standing up (teardown)"), (unsigned long long)GrantInfo.Seat);
+        UE_LOGF(LogSCSeat, Warning, "SEAT_RELEASE_UNKNOWN seat=%016llx: standing up (teardown)", (unsigned long long)GrantInfo.Seat);
         GrantInfo.bHeld = false;
         return EReleased::Teardown;
     }
@@ -521,7 +521,7 @@ FSCSeatRuntime::EReleased FSCSeatRuntime::ResolveRelease()
     // runs out at worst, and expiry is a walking baseline.
     ++GrantInfo.ReleaseRetries;
     RetryAt = FPlatformTime::Seconds() + 0.5;
-    UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_DENIED seat=%016llx still seated pose_epoch=%llu retries=%d: releasing again"),
+    UE_LOGF(LogSCSeat, Warning, "SEAT_RELEASE_DENIED seat=%016llx still seated pose_epoch=%llu retries=%d: releasing again",
            (unsigned long long)GrantInfo.Seat, (unsigned long long)O.PoseEpoch, GrantInfo.ReleaseRetries);
     return EReleased::Waiting;
 }
@@ -654,7 +654,7 @@ bool FSCSeatRuntime::Interact(ASCFirstPersonCharacter& Character)
     Active = Focus(Character);
     if (Active == INDEX_NONE) return false;
     if (RequestClips(Character)) return true;
-    UE_LOG(LogSCSeat, Warning, TEXT("SEAT_CLIPS archive unavailable"));
+    UE_LOGF(LogSCSeat, Warning, "SEAT_CLIPS archive unavailable");
     Active = INDEX_NONE;
     return false;
 }
@@ -679,7 +679,7 @@ void FSCSeatRuntime::Begin(ASCFirstPersonCharacter& Character)
     if (Animator.ActionRootDelta(EnterClip, EnterClip.Duration).Equals(FTransform::Identity) ||
         Animator.ActionRootDelta(ExitClip, ExitClip.Duration).Equals(FTransform::Identity))
     {
-        UE_LOG(LogSCSeat, Warning, TEXT("SEAT_CLIPS missing entry or exit root motion"));
+        UE_LOGF(LogSCSeat, Warning, "SEAT_CLIPS missing entry or exit root motion");
         Stop(Character);
         return;
     }
@@ -729,7 +729,7 @@ void FSCSeatRuntime::StartAction(EPhase NewPhase, FName State)
     Phase = NewPhase;
     ActionState = State;
     ActionClock = 0.f;
-    UE_LOG(LogSCSeat, Display, TEXT("SEAT_STATE name=\"%s\" state=%s action=%s"),
+    UE_LOGF(LogSCSeat, Display, "SEAT_STATE name=\"%ls\" state=%ls action=%ls",
         *Routes[Active].Entrance.Name, *(NewPhase == EPhase::Seated ? Idle : State).ToString(),
         *Routes[Active].Actions.FindChecked(State).Animation.ToString());
 }
@@ -744,7 +744,7 @@ bool FSCSeatRuntime::PlayRigs(const FRoute& Route, ASCVehicle& Vehicle, FName Ta
     };
     const bool bSeat = Play(Route.SeatRig.Get(), Route.bAnimateSeat);
     const bool bDash = Play(Route.DashRig.Get(), Route.bAnimateDash);
-    UE_LOG(LogSCSeat, Display, TEXT("SEAT_RIG route=%s state=%s seat=%d dashboard=%d hold=%d"),
+    UE_LOGF(LogSCSeat, Display, "SEAT_RIG route=%ls state=%ls seat=%d dashboard=%d hold=%d",
         *Route.Entrance.Name, *Tag.ToString(), bSeat, bDash, bHold);
     return bSeat && bDash;
 }
@@ -819,14 +819,14 @@ bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FR
                     Host->ShipLinkPlayer(), Character.GetActorLocation(), [Errors, Index](const FString& Result) {
                         if (const TSharedPtr<TArray<FString>> E = Errors.Pin(); E && E->IsValidIndex(Index)) (*E)[Index] = Result;
                     }, true, Own.Epoch, MoveTemp(Opened));
-                UE_LOG(LogSCSeat, Display, TEXT("SEAT_GATEWAY route=%s fragment=%s open=%d result=%s pending=%d"),
+                UE_LOGF(LogSCSeat, Display, "SEAT_GATEWAY route=%ls fragment=%ls open=%d result=%ls pending=%d",
                     *Route.Entrance.Name, *Gate.Fragment.ToString(), bOpen, *Error, Host->IsDoorGrantPending(Door));
             }
             GatewayIssued[Index] = true;
         }
         if (bOpen && GatewayErrors->IsValidIndex(Index) && !(*GatewayErrors)[Index].IsEmpty())
         {
-            UE_LOG(LogSCSeat, Display, TEXT("SEAT_GATEWAY_FAILED route=%s fragment=%s result=%s"), *Route.Entrance.Name, *Gate.Fragment.ToString(),
+            UE_LOGF(LogSCSeat, Display, "SEAT_GATEWAY_FAILED route=%ls fragment=%ls result=%ls", *Route.Entrance.Name, *Gate.Fragment.ToString(),
                 *(*GatewayErrors)[Index]);
             if (bEnter) Stop(Character);
             else ReturnToSeat(Character, Route);
@@ -855,7 +855,7 @@ void FSCSeatRuntime::StartExit(ASCFirstPersonCharacter& Character, const FRoute&
     ExitAdjustment = Place ? Ship.InverseTransformVector(*Place - End) : FVector::ZeroVector;
     if (!Place)
     {
-        UE_LOG(LogSCSeat, Display, TEXT("SEAT_EXIT_ENDPOINT route=%s relative=%s"),
+        UE_LOGF(LogSCSeat, Display, "SEAT_EXIT_ENDPOINT route=%ls relative=%ls",
             *Route.Entrance.Name, *Ship.InverseTransformPosition(End).ToCompactString());
         ReturnToSeat(Character, Route);
     }
@@ -934,7 +934,7 @@ void FSCSeatRuntime::CompleteExit(ASCFirstPersonCharacter& Character)
     Phase = EPhase::Walk;
     Active = INDEX_NONE;
     Clips.Reset();
-    UE_LOG(LogSCSeat, Display, TEXT("SEAT_STATE state=Walking"));
+    UE_LOGF(LogSCSeat, Display, "SEAT_STATE state=Walking");
 }
 
 FTransform FSCSeatRuntime::Motion(const ASCFirstPersonCharacter& Character, float Seconds) const
@@ -995,7 +995,7 @@ void FSCSeatRuntime::OpenForExit(ASCFirstPersonCharacter& Character, const FRout
 
 void FSCSeatRuntime::ReturnToSeat(ASCFirstPersonCharacter& Character, const FRoute& Route)
 {
-    UE_LOG(LogSCSeat, Display, TEXT("SEAT_EXIT_BLOCKED route=%s"), *Route.Entrance.Name);
+    UE_LOGF(LogSCSeat, Display, "SEAT_EXIT_BLOCKED route=%ls", *Route.Entrance.Name);
     Character.SetActorTransform(SeatedTransform(Route), false, nullptr, ETeleportType::TeleportPhysics);
     SelectSeat(Character, Route, !SkipsDeploy(Route.Entrance.Exit.SkipState));
 }
@@ -1045,7 +1045,7 @@ void FSCSeatRuntime::BeginLeave(ASCFirstPersonCharacter& Character)
     Phase = EPhase::Leave;
     Active = INDEX_NONE;
     Feet.Clear();
-    UE_LOG(LogSCSeat, Display, TEXT("SEAT_LEAVE seat=%016llx: standing up once the release is decided"), (unsigned long long)GrantInfo.Seat);
+    UE_LOGF(LogSCSeat, Display, "SEAT_LEAVE seat=%016llx: standing up once the release is decided", (unsigned long long)GrantInfo.Seat);
     if (!bReleasing) SubmitRelease();
     TickLeave(Character); // a release decided inside the call (an answer for a seat no longer held) completes now
 }
@@ -1117,7 +1117,7 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
         if (!Result.IsSet()) return;
         if (!Result->Error.IsEmpty())
         {
-            UE_LOG(LogSCSeat, Warning, TEXT("SEAT_CLIPS %s"), *Result->Error);
+            UE_LOGF(LogSCSeat, Warning, "SEAT_CLIPS %ls", *Result->Error);
             Stop(Character);
             return;
         }
@@ -1148,7 +1148,7 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
         // The lease ran out (a renewal was denied or the arbiter expired it): another actor may take the seat now.
         ++GrantInfo.Losses;
         GrantInfo.bHeld = false;
-        UE_LOG(LogSCSeat, Warning, TEXT("SEAT_LEASE_LOST seat=%016llx"), (unsigned long long)GrantInfo.Seat);
+        UE_LOGF(LogSCSeat, Warning, "SEAT_LEASE_LOST seat=%016llx", (unsigned long long)GrantInfo.Seat);
         Stop(Character);
         return;
     }
@@ -1214,7 +1214,7 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
         if (bBodyDone)
         {
             const double Error = FVector::Dist(Frame.GetLocation(), SeatedTransform(Route).GetLocation());
-            UE_LOG(LogSCSeat, Display, TEXT("SEAT_ATTACH route=%s err_cm=%.3f"), *Route.Entrance.Name, Error);
+            UE_LOGF(LogSCSeat, Display, "SEAT_ATTACH route=%ls err_cm=%.3f", *Route.Entrance.Name, Error);
             if (!Route.GatewayDoors.IsEmpty()) StartGateways(EPhase::CloseOnEnter);
             else SelectSeat(Character, Route, !SkipsRetract(Route.Entrance.Enter.SkipState));
         }

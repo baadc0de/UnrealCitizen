@@ -87,7 +87,7 @@ void SetMenuOpen(USCViewerSubsystem* Viewer, bool bOpen)
     if (ASCFirstPersonCharacter* C = Character(Viewer)) C->SetMenuOpen(bOpen);
     Shell().bOpen = bOpen;
     if (!bOpen) Shell().bPassesView = false;
-    UE_LOG(LogSCViewerShell, Display, TEXT("VIEWER_MENU open=%d menu=%s"), bOpen, *MenuName().ToString());
+    UE_LOGF(LogSCViewerShell, Display, "VIEWER_MENU open=%d menu=%ls", bOpen, *MenuName().ToString());
 }
 void SetMenuPassesView(bool bPasses) { Shell().bPassesView = bPasses; }
 bool MenuPassesView() { return Shell().bPassesView; }

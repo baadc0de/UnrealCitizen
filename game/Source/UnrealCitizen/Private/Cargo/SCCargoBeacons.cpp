@@ -140,7 +140,7 @@ void USCCargoSubsystem::LetDown(FSCCargoBox& Box, int32 OriginId)
     Box.OriginId = OriginId;
     Box.StillSince = -1;
     if (ASCCargoContainer* A = Box.Actor.Get()) A->Release();
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_LOOSE box=%d let_down=1 origin=%d at=%s"), Box.Id, OriginId,
+    UE_LOGF(LogSCCargo, Display, "CARGO_LOOSE box=%d let_down=1 origin=%d at=%ls", Box.Id, OriginId,
            Box.Actor.IsValid() ? *Box.Actor->GetActorLocation().ToCompactString() : TEXT("-"));
     ++Revision;
 }
@@ -153,7 +153,7 @@ void USCCargoSubsystem::LeaveBeacon(FSCCargoBox& Box)
         B->Boxes.Remove(Box.Id);
         if (B->Boxes.IsEmpty())
         {
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_BEACON id=%d name=\"%s\" gone=1"), B->Id, *B->Name);
+            UE_LOGF(LogSCCargo, Display, "CARGO_BEACON id=%d name=\"%ls\" gone=1", B->Id, *B->Name);
             State->Beacons.Remove(Box.BeaconId);
         }
     }
@@ -187,12 +187,12 @@ void USCCargoSubsystem::JoinBeacon(FSCCargoBox& Box)
                                                    : FText::Format(NSLOCTEXT("SCCargo", "FromOrigin", "from {0}"), LocationLabel(Box.OriginId));
         B.Owner = Owner;
         B.Created = GetWorld()->GetTimeSeconds();
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_BEACON id=%d name=\"%s\" founded=1 origin=%d owner=%s at=%s"), B.Id, *B.Name, B.OriginId, *Owner.ToString(),
+        UE_LOGF(LogSCCargo, Display, "CARGO_BEACON id=%d name=\"%ls\" founded=1 origin=%d owner=%ls at=%ls", B.Id, *B.Name, B.OriginId, *Owner.ToString(),
                *A->GetActorLocation().ToCompactString());
     }
     State->Beacons[Id].Boxes.AddUnique(Box.Id);
     Box.BeaconId = Id;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_BEACON id=%d name=\"%s\" box=%d members=%d"), Id, *State->Beacons[Id].Name, Box.Id, State->Beacons[Id].Boxes.Num());
+    UE_LOGF(LogSCCargo, Display, "CARGO_BEACON id=%d name=\"%ls\" box=%d members=%d", Id, *State->Beacons[Id].Name, Box.Id, State->Beacons[Id].Boxes.Num());
     ++Revision;
 }
 
@@ -255,7 +255,7 @@ void USCCargoSubsystem::TickLoose(double Now)
     }
     for (const int32 Id : Lost)
     {
-        UE_LOG(LogSCCargo, Warning, TEXT("CARGO_LOOSE box=%d lost=1 (fell out of the world or its actor is gone)"), Id);
+        UE_LOGF(LogSCCargo, Warning, "CARGO_LOOSE box=%d lost=1 (fell out of the world or its actor is gone)", Id);
         ForgetBox(Id);
     }
 }
@@ -307,10 +307,10 @@ bool USCCargoSubsystem::FindLooseSpot(const FVector& SizeCm, FRandomStream& Rng,
             if (const USCCargoGridComponent* G = Pair.Value.Get(); G && (bSpace ? G->WorldBounds().ExpandBy(Pad).IsInside(At) : G->WorldBounds().ExpandBy(Pad).IsInsideXY(At))) bOnGrid = true;
         if (bOnGrid) { ++OnGrid; continue; }
         Out = FTransform(Q, At);
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_LOOSE_SPOT found=1 tries=%d at=%s"), Try + 1, *At.ToCompactString());
+        UE_LOGF(LogSCCargo, Display, "CARGO_LOOSE_SPOT found=1 tries=%d at=%ls", Try + 1, *At.ToCompactString());
         return true;
     }
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_LOOSE_SPOT found=0 tries=%d no_floor=%d blocked=%d no_room=%d on_grid=%d enclosed=%d floor_z=%.0f room=%s"), Tries, NoFloor, Blocked, NoRoom, OnGrid, Enclosed, FloorZ,
+    UE_LOGF(LogSCCargo, Display, "CARGO_LOOSE_SPOT found=0 tries=%d no_floor=%d blocked=%d no_room=%d on_grid=%d enclosed=%d floor_z=%.0f room=%ls", Tries, NoFloor, Blocked, NoRoom, OnGrid, Enclosed, FloorZ,
            *Room.ToString());
     return false;
 }
@@ -351,7 +351,7 @@ TArray<int32> USCCargoSubsystem::AddLooseBoxes(const FString& Entity, int32 Coun
         A->Release(); // falls onto whatever is below, comes to rest, joins a beacon
         State->Boxes.Add(B.Id, B);
         Ids.Add(B.Id);
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_BOX id=%d entity=%s scu=%d loose=1 world=%s"), B.Id, *Entity, B.Occupancy.StandardCargoUnits, *Pose.GetLocation().ToString());
+        UE_LOGF(LogSCCargo, Display, "CARGO_BOX id=%d entity=%ls scu=%d loose=1 world=%ls", B.Id, *Entity, B.Occupancy.StandardCargoUnits, *Pose.GetLocation().ToString());
         ++Revision;
     }
     return Ids;
@@ -416,7 +416,7 @@ bool USCCargoSubsystem::RetargetLoad(FSCCargoJob& Job, FSCCargoMove& M, FSCCargo
         M.Replans = 0; // a fresh budget towards the new place
         M.bStalled = false;
         M.NextRetry = Now;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_RETARGET job=%d move=%d box=%d from_to=%d to=%d origin=%s reason=\"%s\" tried=%d"), Job.Id, M.MoveId, Box->Id, OldTo, Id,
+        UE_LOGF(LogSCCargo, Display, "CARGO_RETARGET job=%d move=%d box=%d from_to=%d to=%d origin=%ls reason=\"%ls\" tried=%d", Job.Id, M.MoveId, Box->Id, OldTo, Id,
                *Slot.Origin.ToString(), *Why, M.TargetsTried.Num());
         if (!ReplanLoad(Job, M, Box, A, G, A->GetActorLocation(), TEXT("retarget"), Now) && !M.bRoutePending) M.bStalled = true;
         ++Revision;
@@ -433,9 +433,9 @@ bool USCCargoSubsystem::InterruptLoad(int32 JobId)
                 if (M.Step == FSCCargoMove::EStep::Transit)
                 {
                     M.bInterrupt = true;
-                    UE_LOG(LogSCCargo, Display, TEXT("CARGO_INTERRUPT job=%d move=%d box=%d"), J.Id, M.MoveId, M.Plan.BoxId);
+                    UE_LOGF(LogSCCargo, Display, "CARGO_INTERRUPT job=%d move=%d box=%d", J.Id, M.MoveId, M.Plan.BoxId);
                     return true;
                 }
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_INTERRUPT none in flight%s"), JobId == INDEX_NONE ? TEXT("") : *FString::Printf(TEXT(" for job %d"), JobId));
+    UE_LOGF(LogSCCargo, Display, "CARGO_INTERRUPT none in flight%ls", JobId == INDEX_NONE ? TEXT("") : *FString::Printf(TEXT(" for job %d"), JobId));
     return false;
 }

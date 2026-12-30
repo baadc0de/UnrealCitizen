@@ -175,7 +175,7 @@ const FSCStarEngine& FSCStarEngine::Get()
     static const FSCStarEngine Loaded = [] {
         FSCStarEngine Value;
         FString Error;
-        if (!Load(FixturePath(), Value, Error)) UE_LOG(LogTemp, Fatal, TEXT("Star Engine render fixture: %s"), *Error);
+        if (!Load(FixturePath(), Value, Error)) UE_LOGF(LogTemp, Fatal, "Star Engine render fixture: %ls", *Error);
         return Value;
     }();
     return Loaded;

@@ -32,12 +32,12 @@ struct FApiTable
     FApiTable()
     {
         Code = UCSim::CheckApi(UCSim::Call(uc_get_api, uint32(UC_ABI_VERSION), uint32(sizeof(UcApi)), &Table), Table);
-        UE_LOG(LogUCSim, Log, TEXT("UCSIM_API code=%s version=%u size=%u capabilities=0x%llx build=%s"), UCSim::CodeName(Code), Table.version,
+        UE_LOGF(LogUCSim, Log, "UCSIM_API code=%ls version=%u size=%u capabilities=0x%llx build=%ls", UCSim::CodeName(Code), Table.version,
                Table.size, (unsigned long long)Table.capabilities, *UCSim::BuildIdentity());
         if (Code == UC_OK && !UCSim::HasSky(Table))
         {
-            UE_LOG(LogUCSim, Warning, TEXT("UCSIM_API an older ucsim.dll, without UC_CAP_SKY: sessions start at tick 0, not at the wall clock's "
-                                           "(game/scripts/build_ucsim.ps1 builds a current one)"));
+            UE_LOGF(LogUCSim, Warning, "UCSIM_API an older ucsim.dll, without UC_CAP_SKY: sessions start at tick 0, not at the wall clock's "
+                                           "(game/scripts/build_ucsim.ps1 builds a current one)");
         }
     }
 };
@@ -149,11 +149,11 @@ uint64 ProcessRegistrar(uint32& OutCode)
     GRegistrarToken = CreateRegistrar(OutCode);
     if (GRegistrarToken)
     {
-        UE_LOG(LogUCSim, Log, TEXT("UCGRANT_REGISTRAR created token=%llu (process lifetime)"), (unsigned long long)GRegistrarToken);
+        UE_LOGF(LogUCSim, Log, "UCGRANT_REGISTRAR created token=%llu (process lifetime)", (unsigned long long)GRegistrarToken);
     }
     else
     {
-        UE_LOG(LogUCSim, Error, TEXT("UCGRANT_REGISTRAR create failed: %s"), CodeName(OutCode));
+        UE_LOGF(LogUCSim, Error, "UCGRANT_REGISTRAR create failed: %ls", CodeName(OutCode));
     }
     return GRegistrarToken;
 }
@@ -169,7 +169,7 @@ uint32 DestroyProcessRegistrar()
     FScopeLock Lock(&GRegistrarGuard);
     if (!GRegistrarToken || !Api()) return UC_OK;
     const uint32 Rc = Call(Api()->registrar_destroy, GRegistrarToken);
-    UE_LOG(LogUCSim, Log, TEXT("UCGRANT_REGISTRAR destroyed token=%llu code=%s live_sessions=%d (module shutdown)"), (unsigned long long)GRegistrarToken,
+    UE_LOGF(LogUCSim, Log, "UCGRANT_REGISTRAR destroyed token=%llu code=%ls live_sessions=%d (module shutdown)", (unsigned long long)GRegistrarToken,
            CodeName(Rc), LiveSessions());
     if (Rc == UC_OK) GRegistrarToken = 0;
     return Rc;
@@ -494,7 +494,7 @@ FUCSimClose FUCSimSession::Close()
     Closed.Destroy = UCSim::Call(A->destroy, Session);
     if (!Closed.Ok())
     {
-        UE_LOG(LogUCSim, Error, TEXT("UCSIM_CLOSE stop=%s destroy=%s"), UCSim::CodeName(Closed.Stop), UCSim::CodeName(Closed.Destroy));
+        UE_LOGF(LogUCSim, Error, "UCSIM_CLOSE stop=%ls destroy=%ls", UCSim::CodeName(Closed.Stop), UCSim::CodeName(Closed.Destroy));
     }
     Session = nullptr;
     --GLiveSessions;
