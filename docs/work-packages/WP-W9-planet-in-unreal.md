@@ -88,6 +88,18 @@ Three measurements, before any part of section 5 is built on them, each on the s
 - **Cost rows** in `tests/cost.rs`: a tile at details k, k − 3, k − 6, 12 and 9, geometry alone and with the surface fields; `bound` per tile level. Later rows cover the orbit maps, loading maps and the bake of a moon.
 - **A test door:** `Planet::test_body()` makes the 10 km corpus body with `Pieces::sample()`, so a test of the whole chain takes under a second and needs no 100 MB library.
 
+**D's Rust cost [M].** One thread, release, 24 tiles per detail on the 1,000 km body (`a6233b7a`). The detail-12 median exceeds the 10 ms estimate in section 4. Every measured tile stayed below 15 ms.
+
+| Detail | Geometry median / p99, ms | With fields median / p99, ms |
+|---|---:|---:|
+| 21 | 1.513 / 2.705 | 4.242 / 8.338 |
+| 18 | 1.512 / 2.995 | 5.381 / 9.392 |
+| 15 | 1.504 / 2.674 | 5.645 / 10.409 |
+| 12 | 2.037 / 2.320 | 10.247 / 11.905 |
+| 9 | 1.258 / 1.323 | 8.109 / 12.648 |
+
+The uncached mean `bound` cost was 25.561 ms at level 0, 13.109 ms at level 1 and 0.842 µs at level 15. The description, plain build and frame budgets are measured in Unreal in the later rows.
+
 ### 5.2 `ucsim`: the planet handle
 
 New `crates/ucsim/src/planet.rs`; `ucsim` gains the dependency on `uc-planet`. The rules digest does not move: its inputs are `uc-pack`, `uc-protocol`, `uc-core` and `uc-rules` [P `uc-rules/build.rs`]. Every pull request here states "rules digest unchanged". Slots go at the end of `UcApi`, numbers taken at the merge, the size assertion and `cbindgen.toml` changed together. `UC_ABI_VERSION` stays.
