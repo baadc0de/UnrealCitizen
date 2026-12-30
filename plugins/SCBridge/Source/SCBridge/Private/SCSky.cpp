@@ -1,5 +1,6 @@
 // FSCSky: takes over or makes the sun, the sky light and the air of a world, and sets them.
 #include "SCSky.h"
+#include "SCVehicle.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
@@ -83,7 +84,11 @@ void FSCSky::Install(UWorld& World)
     {
         Keep(Sun.Get(), Sun->GetLightComponent());
         PutBack.Add([C = MakeWeakObjectPtr(Sun->GetLightComponent()), Channels = Sun->GetLightComponent()->LightingChannels] {
-            if (C.IsValid()) C->SetLightingChannels(Channels.bChannel0, Channels.bChannel1, Channels.bChannel2);
+            if (!C.IsValid()) return;
+            // A ship that came meanwhile found this sun in its rooms already: it stays there, as FSCLightAreas::Apply would have left it.
+            bool bRooms = false;
+            for (TActorIterator<ASCVehicle> It(C->GetWorld()); It; ++It) bRooms |= !It->LightRoomChannels.IsEmpty();
+            C->SetLightingChannels(Channels.bChannel0, Channels.bChannel1 || bRooms, Channels.bChannel2 || bRooms);
         });
     }
     else

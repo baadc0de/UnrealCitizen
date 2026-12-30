@@ -1,6 +1,8 @@
 // SCBridge.Sky: FSCSky takes over the sun, the sky light and the air of a world or makes them; FSCOutdoors leaves nothing behind.
 #include "SCSky.h"
+#include "SCLightAreas.h"
 #include "SCOutdoors.h"
+#include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
@@ -96,6 +98,17 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         TestTrue(TEXT("as they were"), Sun->GetActorRotation().Equals(Before, 1e-3) && !SkyLight->GetLightComponent()->bRealTimeCapture);
         const FLightingChannels& C = Sun->GetLightComponent()->LightingChannels;
         TestTrue(TEXT("the sun's channels too"), C.bChannel0 && !C.bChannel1 && !C.bChannel2);
+
+        // A ship with a room comes while the sky is there.
+        Sky.Install(*Level.World);
+        ASCVehicle* Ship = Level.World->SpawnActor<ASCVehicle>();
+        TArray<FString> Warnings;
+        FSCLightAreas::Register(Ship, Ship->GetRootComponent(), {TEXT(R"({"room":"a","source":"s","kind":"box","transform":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],)"
+                                                                      R"("box_min":[-1,2,-1],"box_max":[1,4,1]})")}, false, Warnings);
+        FSCLightAreas::Apply(Ship);
+        TestEqual(TEXT("the ship's room has a channel of its own"), Ship->LightRoomChannels.FindRef(TEXT("a")), 1);
+        Sky.Remove();
+        TestTrue(TEXT("without the sky the level's sun still shines into that room"), ReachesRooms(*Sun));
     }
     return true;
 }
