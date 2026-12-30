@@ -27,7 +27,7 @@ first commit. Unreal builds queue: C, E, G, F. Codex Sol suits A, B, E, H; Claud
   ground's material in `SCPrepareValley.*`.
 - **H1 Load test tool,** after C: new `ValleyLoad/` in the game module, `game/scripts/rpc/valley-load.ps1`.
 - **H2 Measurement,** after D, F, G, H1: a record in `viewer/verification/`.
-- **I Mesh Terrain trial,** after A, C; merged only if it passes.
+- **I Mesh Terrain trial,** after A, C; merged only if it passes. Tried on 2026-12-30, not adopted: `WP-W6-I-mesh-terrain.md`.
 
 ## The seams
 
