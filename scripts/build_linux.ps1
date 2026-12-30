@@ -4,7 +4,7 @@
 # -NoBot stops after build and tests (UC_NO_BOT=1): the determinism gate builds this side first and runs its bot
 # later, beside the Windows one.
 # -Redirect <prefix> starts the run beside another process instead of waiting for it: the bot's lines go to
-# <prefix>.out as the raw UTF-8 it wrote (nothing decodes them in between), its errors to <prefix>.err, and the
+# <prefix>.out (plain ASCII, which the redirection hands on unchanged), its errors to <prefix>.err, and the
 # process comes back to the caller, who waits for it or kills it.
 [CmdletBinding()]
 param([switch]$BotOnly, [switch]$NoBot, [string]$Redirect, [Parameter(ValueFromRemainingArguments)] [string[]]$BotArgs)

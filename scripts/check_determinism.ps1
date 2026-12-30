@@ -8,7 +8,7 @@
 # both targets (its pads, frame apertures, environment boxes, clusters, S, depth margins, static carry charges and round
 # trips); every line must be equal.
 # The two targets of one mode run beside each other, each writing its lines to a file of its own; what is compared is
-# the raw UTF-8 each program wrote, nothing decodes it in between. The builds run first, one after the other (the
+# those lines. (The bot writes plain ASCII, which Windows PowerShell's redirection hands on unchanged.) The builds run first, one after the other (the
 # Windows perturbation test and the bot's build, then the Arch build and its tests): two builds at once have run the
 # machine out of memory (a time-limited Linux test once failed for that), and the bots that run beside each other are
 # the finished programs, with nothing left to build.
@@ -38,8 +38,8 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 # One mode's two targets beside each other: the Windows bot (the finished uc-bot.exe, as scripts/contact_gate.ps1
 # runs it, so a kill ends the bot itself) and the Arch bot (build_linux.ps1 -BotOnly) start at the same time. Each
-# writes its lines to a file of its own, read back as the UTF-8 the program wrote — so a byte that differs is a real
-# difference, whatever the console's code page is — and its errors to the error files beside them, printed when a
+# writes its lines to a file of its own, plain ASCII that the redirection hands on unchanged, whatever the console's
+# code page is, and its errors to the error files beside them, printed when a
 # side has something to say. Neither side is left behind: every path reaps both processes, and a side that has not
 # ended after 45 minutes — a hang; the walk, the longest mode, is about six minutes a target, and a wait for another
 # checkout's Linux build fits too — has both killed and is reported with what it wrote until then; a killed wsl.exe
