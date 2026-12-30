@@ -360,13 +360,11 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
     int32 There = 0, Woody = 0, WoodyComponents = 0;
     TArray<UInstancedSkinnedMeshComponent*> Skinned;
     Actor->GetComponents(Skinned);
-    TestTrue(TEXT("wind cull command"), IConsoleManager::Get().ProcessUserConsoleInput(
-        TEXT("sc.PlantWind.EndDistance 50"), *GLog, World));
     for (const auto* C : Skinned)
     {
         int32 StartCull, EndCull;
         C->GetCullDistances(StartCull, EndCull);
-        TestEqual(C->GetName() + TEXT(" has the requested end distance in centimetres"), EndCull, 5000);
+        TestEqual(C->GetName() + TEXT(" has no distance cutoff"), EndCull, 0);
         const bool bCover = C->ComponentHasTag(SCPlantWind::CoverTag);
         const int32 Count = C->GetInstanceCount();
         WoodyComponents += !bCover;

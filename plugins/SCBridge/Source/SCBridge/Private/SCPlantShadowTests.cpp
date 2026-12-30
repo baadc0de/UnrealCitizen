@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "SCPlantWind.h"
+#include "Components/SceneComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -14,8 +15,8 @@ bool FSCPlantShadows::RunTest(const FString&)
     if (!TestNotNull(TEXT("Nanite shadow bias"), Lod) || !TestNotNull(TEXT("directional page bias"), Pages)) return false;
 
     const FName BaselineTag(TEXT("SCPlantShadowTest"));
-    const auto* A = NewObject<UObject>();
-    const auto* B = NewObject<UObject>();
+    const auto* A = NewObject<USceneComponent>();
+    const auto* B = NewObject<USceneComponent>();
     ON_SCOPE_EXIT
     {
         SCPlantWind::EndShadows(*A);
