@@ -9,6 +9,7 @@ pub mod lattice;
 mod noise;
 mod pieces;
 mod planet;
+pub mod sky;
 
 pub use lattice::{Node, PatchFrame, PostAddr, owner, step};
 pub use pieces::Pieces;
