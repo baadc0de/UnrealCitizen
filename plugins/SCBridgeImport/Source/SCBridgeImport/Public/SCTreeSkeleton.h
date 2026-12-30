@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "MeshTypes.h"
 
 namespace SCTreeSkeleton
 {
@@ -45,11 +46,20 @@ struct FPart
     bool bCard = false;
 };
 
+struct FCardFace
+{
+    int32 Part;
+    FVector Points[3];
+};
+
 struct SCBRIDGEIMPORT_API FTree
 {
+    int32 Budget = 32;
     TArray<FBone> Bones;
     TArray<FPart> Parts;
     TArray<int32> TriangleParts;
+    TArray<FCardFace> CardFaces; // Source faces let the proof compare the same contact points in both poses.
+    TMap<FTriangleID, int32> RenderParts;
 
     FWeights Weigh(int32 Part, const FVector3d& Point) const;
 };

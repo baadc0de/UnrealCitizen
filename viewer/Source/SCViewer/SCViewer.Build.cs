@@ -9,7 +9,7 @@ public class SCViewer : ModuleRules
         PrivateDependencyModuleNames.AddRange(new[] { "Slate", "SlateCore", "InputCore", "AppFramework", "Json" }); // AppFramework: the colour picker
         if (Target.bBuildEditor)
         {
-            PrivateDependencyModuleNames.AddRange(new[] { "SCBridgeImport", "AnimationCore",
+            PrivateDependencyModuleNames.AddRange(new[] { "SCBridgeImport", "AnimationCore", "GeometryCore",
                 "SkeletalMeshDescription", "MeshDescription", "StaticMeshDescription", "RHI", "RenderCore" });
         }
         // Read at run time from Config (the game's effects, SCFxRules): staged with a packaged build.

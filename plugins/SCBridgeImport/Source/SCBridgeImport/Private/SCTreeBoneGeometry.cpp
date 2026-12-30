@@ -72,7 +72,7 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
         Triangles.Add(Face);
         Faces.Add(Id);
     }
-    if (!Build(Corners, Triangles, 32, Tree))
+    if (!Build(Corners, Triangles, Tree.Budget, Tree))
     {
         Error = TEXT("could not derive a tree skeleton from the plant geometry");
         return false;
@@ -91,6 +91,12 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
         const int32 PartIndex = Tree.TriangleParts[I];
         const FPart& Part = Tree.Parts[PartIndex];
         const FTriangleID Id = Faces[I];
+        Tree.RenderParts.Add(Id, PartIndex);
+        if (Part.bCard)
+        {
+            const auto Keys = Triangles[I].Corners;
+            Tree.CardFaces.Add({PartIndex, {Corners[Keys.X].Position, Corners[Keys.Y].Position, Corners[Keys.Z].Position}});
+        }
         const auto Group = D.GetTrianglePolygonGroup(Id);
         FPolygon Seed;
         for (const auto Corner : D.GetTriangleVertexInstances(Id))
@@ -153,11 +159,14 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
             for (int32 K = 1; K + 1 < Instances.Num(); ++K)
             {
                 const FVertexInstanceID Triangle[] = {Instances[0], Instances[K], Instances[K + 1]};
-                Mesh.TriangleNodes.Add(D.CreateTriangle(Group, Triangle), Node);
+                const FTriangleID New = D.CreateTriangle(Group, Triangle);
+                Mesh.TriangleNodes.Add(New, Node);
+                Tree.RenderParts.Add(New, PartIndex);
             }
         }
         D.DeleteTriangle(Id);
         Mesh.TriangleNodes.Remove(Id);
+        Tree.RenderParts.Remove(Id);
     }
     return true;
 }

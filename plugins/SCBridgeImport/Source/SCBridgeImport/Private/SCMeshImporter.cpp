@@ -5,6 +5,7 @@
 #include "SCImportMaterials.h"
 #include "SCLeafOutline.h"
 #include "SCTreeBoneGeometry.h"
+#include "SCTreeSkeleton.h"
 #include "HAL/IConsoleManager.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
@@ -690,7 +691,24 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
     }
     if (Tree && !SCTreeBoneGeometry::Prepare(Out, MaskedSlots, *Tree, Error)) return false;
     if (Out.bPlant && CVarCutLeaves.GetValueOnAnyThread() != 0)
+    {
+        // The cutter copies one tag per face. Carry both the rig node and part through that tag for the proof.
+        TArray<FIntPoint> Tags;
+        if (Tree)
+            for (auto& Pair : Out.TriangleNodes)
+                Pair.Value = Tags.Add({Pair.Value, Tree->RenderParts.FindRef(Pair.Key)});
         CutLeaves(Source, Sidecars, MaskedSlots, Out, LeafCache);
+        if (Tree)
+        {
+            Tree->RenderParts.Reset();
+            for (auto& Pair : Out.TriangleNodes)
+            {
+                const FIntPoint Tag = Tags[Pair.Value];
+                Tree->RenderParts.Add(Pair.Key, Tag.Y);
+                Pair.Value = Tag.X;
+            }
+        }
+    }
     if (Tree) SCTreeBoneGeometry::ReadWeights(Out);
     Out.bHasGeometry = Out.Description.Triangles().Num() > 0;
     // Hierarchy-only assets are valid attachments; retain their helper nodes.

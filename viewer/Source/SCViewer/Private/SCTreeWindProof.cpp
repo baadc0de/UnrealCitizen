@@ -40,6 +40,9 @@
 
 namespace
 {
+TAutoConsoleVariable<int32> CVarBranchSway(TEXT("sc.TreeProof.BranchSway"), 0,
+    TEXT("Use the optional delayed branch motion on the next playback."));
+
 struct FProof
 {
     TWeakObjectPtr<AActor> Actor;
@@ -47,10 +50,17 @@ struct FProof
     TWeakObjectPtr<UInstancedSkinnedMeshComponent> Moving;
     TWeakObjectPtr<UAnimSequenceTransformProviderDataInstance> WindClips;
     int32 Track = INDEX_NONE;
+    float PeakTime = 0.f;
     FVector Direction = FVector::ForwardVector;
     FString Folder;
 };
 FProof Proof;
+
+int32 WindSequence(float Speed)
+{
+    if (Speed == 0.f) return 0;
+    return (Speed == 6.f ? 1 : 2) + (CVarBranchSway.GetValueOnGameThread() ? 2 : 0);
+}
 
 FName IndexedName(const TCHAR* Prefix, int32 Index)
 {
@@ -186,7 +196,7 @@ bool Wind(UWorld& World, float Speed)
     if (auto* Clips = Proof.WindClips.Get())
     {
         FAnimSequenceTrackAutoPlayData Playback;
-        Playback.SequenceIndex = Speed == 6.f ? 1 : Speed == 10.f ? 2 : 0;
+        Playback.SequenceIndex = WindSequence(Speed);
         Playback.LoopMode = EAnimSequenceTrackLoopMode::Clamp;
         if (!Clips->SetAutoPlayData(Proof.Track, 0, Playback)) return false;
     }
@@ -194,7 +204,7 @@ bool Wind(UWorld& World, float Speed)
     return true;
 }
 
-bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FString& Error)
+bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, int32 BoneBudget, FString& Error)
 {
     if (IFileManager::Get().FileExists(*(Folder / TEXT("Tree.uasset"))))
     {
@@ -213,8 +223,9 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     const FSCMaterialSet* Sets[] = {Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Placement.MaterialSidecar; })};
     FSCDerivedMesh Derived;
     SCTreeSkeleton::FTree Tree;
+    Tree.Budget = BoneBudget;
     if (!FSCMeshImporter::Derive(Source, Placement.MeshAsset, Derived, Error, Sets, nullptr, &Tree)) return false;
-    if (!Derived.bVoxelizePlant || Tree.Bones.Num() != 32)
+    if (!Derived.bVoxelizePlant || Tree.Bones.Num() != BoneBudget)
     {
         Error = FString::Printf(TEXT("the witness came back with %d bones and voxel eligibility %d"), Tree.Bones.Num(), Derived.bVoxelizePlant);
         return false;
@@ -246,7 +257,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     SCTreeWindFit::FFit Fit;
     if (!SCTreeWindFit::Measure(Derived, Tree, **Original, Proof.Direction, Fit))
     {
-        Error = TEXT("could not measure the material wind at two independent heights");
+        Error = TEXT("could not fit the skeletal motion to the measured material wind");
         return false;
     }
 
@@ -273,7 +284,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     Still->SetStaticMesh((*Original)->GetStaticMesh());
     Moving->SetSkinnedAssetAndUpdate(Skinned);
     auto* Builder = UAnimSequenceTransformProviderBuilder::MakeBuilder(Skinned);
-    for (int32 Index = INDEX_NONE; Index < 2; ++Index)
+    for (int32 Index = INDEX_NONE; Index < UE_ARRAY_COUNT(Fit.Tracks); ++Index)
     {
         FAnimSequenceTransformProviderSequence Clip;
         Clip.Sequence = SCTreeWindFit::Sequence(*Skinned, *Moving, Fit, Index);
@@ -288,6 +299,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
         return false;
     }
     Proof.Track = WindClips->AllocateTrack();
+    Proof.PeakTime = float(Fit.PeakFrame) / SCTreeWindFit::FrameRate;
     Proof.WindClips = WindClips;
     Moving->SetTransformProvider(WindClips);
     if (!Wind(World, 0.f))
@@ -322,15 +334,29 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
 
 void Start(const TArray<FString>& Args, UWorld* World)
 {
-    if (!World || Args.Num() != 2 || Proof.Actor.IsValid()) return;
+    int32 Budget = 32;
+    if (!World || Args.Num() < 2 || Args.Num() > 3 || Proof.Actor.IsValid() ||
+        (Args.Num() == 3 && !LexTryParseString(Budget, *Args[2])) || (Budget != 32 && Budget != 64)) return;
     const TWeakObjectPtr<UWorld> Weak(World);
     const FString Root = FPaths::ConvertRelativePathToFull(Args[0]);
     const FString Folder = FPaths::ConvertRelativePathToFull(Args[1]);
-    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Root, Folder](float) {
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Root, Folder, Budget](float) {
         FString Error;
-        if (Weak.IsValid() && !Load(*Weak.Get(), Root, Folder, Error)) UE_LOGF(LogTemp, Error, "TREEPROOF failed %ls", *Error);
+        if (Weak.IsValid() && !Load(*Weak.Get(), Root, Folder, Budget, Error)) UE_LOGF(LogTemp, Error, "TREEPROOF failed %ls", *Error);
         return false;
     }));
+}
+
+void Peak(const TArray<FString>&, UWorld*)
+{
+    if (auto* Clips = Proof.WindClips.Get())
+    {
+        FAnimSequenceTrackManualData Playback;
+        Playback.SequenceIndex = WindSequence(10.f);
+        Playback.Position = Proof.PeakTime;
+        Playback.LoopMode = EAnimSequenceTrackLoopMode::Clamp;
+        Clips->SetManualData(Proof.Track, 0, Playback);
+    }
 }
 
 void Speed(const TArray<FString>& Args, UWorld* World)
@@ -385,6 +411,7 @@ void Benchmark(const TArray<FString>& Args, UWorld* World)
 
 FAutoConsoleCommandWithWorldAndArgs LoadCommand(TEXT("sc.TreeProof.Load"), TEXT("Load the single-tree wind witness."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Start));
 FAutoConsoleCommandWithWorldAndArgs SpeedCommand(TEXT("sc.TreeProof.Speed"), TEXT("Play the material-derived motion at 0, 6 or 10 m/s."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Speed));
+FAutoConsoleCommandWithWorldAndArgs PeakCommand(TEXT("sc.TreeProof.Peak"), TEXT("Hold the strongest 10 m/s pose."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Peak));
 FAutoConsoleCommandWithWorldAndArgs FramesCommand(TEXT("sc.TreeProof.Frames"), TEXT("Capture eight frames at half-second intervals."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Frames));
 FAutoConsoleCommandWithWorldAndArgs BenchmarkCommand(TEXT("sc.TreeProof.Benchmark"), TEXT("Measure 400 copies in the requested wind mode."), FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Benchmark));
 }
