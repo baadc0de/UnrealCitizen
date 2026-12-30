@@ -30,7 +30,7 @@ void Show(AActor* Actor, USceneComponent* Component, bool bShow)
     if (Actor->IsHidden() == bShow) Actor->SetActorHiddenInGame(!bShow);
     Component->SetVisibility(bShow);
 }
-/** The engine keeps the light of Lumen and of the sky's capture in a fixed range: up to EV 12 by default, and ground in the sun is EV 16.
+/** The engine keeps the light of Lumen and of the sky's capture in a fixed range: up to EV 12 by default, and ground in the sun is about EV 15.
  *  Four stops more are for a world with a sky only, so that a hangar's picture stays as it is. */
 constexpr float StoredLightEV = 8;
 IConsoleVariable* StoredLight() { return IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.CachedLightingPreExposure")); }
