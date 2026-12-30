@@ -7,6 +7,7 @@
 #include "Engine/SkyLight.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCSky, Log, All);
 
@@ -29,6 +30,10 @@ void Show(AActor* Actor, USceneComponent* Component, bool bShow)
     if (Actor->IsHidden() == bShow) Actor->SetActorHiddenInGame(!bShow);
     Component->SetVisibility(bShow);
 }
+/** The engine keeps the light of Lumen and of the sky's capture in a fixed range: up to EV 12 by default, and ground in the sun is EV 16.
+ *  Four stops more are for a world with a sky only, so that a hangar's picture stays as it is. */
+constexpr float StoredLightEV = 8;
+IConsoleVariable* StoredLight() { return IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.CachedLightingPreExposure")); }
 }
 
 void FSCSky::Install(UWorld& World)
@@ -36,6 +41,11 @@ void FSCSky::Install(UWorld& World)
     if (Installed.Get() == &World && Sun.IsValid() && SkyLight.IsValid() && Air.IsValid()) return;
     Remove();
     Installed = &World;
+    if (IConsoleVariable* Range = StoredLight())
+    {
+        StoredLightBefore = Range->GetFloat();
+        Range->Set(StoredLightEV, ECVF_SetByCode);
+    }
     // What is put back for an actor of the level: whether it was drawn and where it stood.
     auto Keep = [this](AActor* Actor, USceneComponent* Component) {
         PutBack.Add([A = MakeWeakObjectPtr(Actor), C = MakeWeakObjectPtr(Component), bHidden = Actor->IsHidden(), bVisible = Component->GetVisibleFlag(),
@@ -148,6 +158,8 @@ void FSCSky::Remove()
             if (A.IsValid()) A->Destroy();
         for (int32 I = PutBack.Num() - 1; I >= 0; --I) PutBack[I]();
     }
+    if (IConsoleVariable* Range = StoredLight(); Range && StoredLightBefore) Range->Set(*StoredLightBefore, ECVF_SetByCode);
+    StoredLightBefore.Reset();
     Made.Reset();
     PutBack.Reset();
     ToSun.Reset();

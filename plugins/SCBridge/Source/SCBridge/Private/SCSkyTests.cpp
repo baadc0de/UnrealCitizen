@@ -10,6 +10,7 @@
 #include "Engine/SkyLight.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -47,13 +48,16 @@ bool FSCSkyInstallTest::RunTest(const FString&)
     const FIntVector One(1, 1, 1), None(0, 0, 0);
     {
         FTestWorld Empty;
+        const IConsoleVariable* StoredLight = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.CachedLightingPreExposure"));
+        const float Range = StoredLight ? StoredLight->GetFloat() : 0;
         FSCSky Sky;
         Sky.Install(*Empty.World);
         TestEqual(TEXT("an empty world gets one of each"), Empty.Skies(), One);
         const ADirectionalLight* Sun = Sky.GetSun();
         Sky.Install(*Empty.World);
         TestTrue(TEXT("again changes nothing"), Empty.Skies() == One && Sky.GetSun() == Sun);
-        if (!Sky.GetSun() || !Sky.GetSkyLight() || !Sky.GetAir()) return false;
+        if (!Sky.GetSun() || !Sky.GetSkyLight() || !Sky.GetAir() || !StoredLight) return false;
+        TestEqual(TEXT("the engine's stored light holds ground in the sun"), StoredLight->GetFloat(), 8.f);
 
         TestTrue(TEXT("its sun shines into the rooms of a ship that was there before"), ReachesRooms(*Sky.GetSun()));
 
@@ -71,6 +75,7 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         TestFalse(TEXT("off: no sun"), Sky.GetSun()->GetLightComponent()->IsVisible());
         Sky.Remove();
         TestEqual(TEXT("what was made is gone"), Empty.Skies(), None);
+        TestEqual(TEXT("and a hangar's range is back"), StoredLight->GetFloat(), Range);
     }
     {
         FTestWorld Level;
