@@ -27,11 +27,14 @@ pub struct SurfaceFields {
     pub relief_q16: u32,
     /// Magnitude of the detail-16 gradient, 65,536 = 1.
     pub slope_q16: u32,
+    /// Detail-16 normal in the body frame, 32,767 = 1.
+    pub normal_q15: [i16; 3],
 }
 
 /// A 64-cell tile. All post arrays are row-major with a one-post border.
 /// The four border corners have default values and are unused.
 pub struct Tile {
+    pub(super) node: Node,
     /// Body-frame centre in mm.
     pub center_mm: [f64; 3],
     /// Body-frame unit vectors for the tile's local axes, with +Z radial.
@@ -90,6 +93,23 @@ impl Grid {
 fn corner(i: usize, j: usize) -> bool {
     let edge = |a| a == 0 || a == TILE_SIDE - 1;
     edge(i) && edge(j)
+}
+
+impl Tile {
+    pub(super) fn address(&self, index: usize) -> Option<PostAddr> {
+        let (i, j) = (index % TILE_SIDE, index / TILE_SIDE);
+        if corner(i, j) {
+            return None;
+        }
+        let (body, face, level, ci, cj) = self.node.parts();
+        let grid = Grid {
+            body,
+            face,
+            detail: level + TILE_SHIFT,
+            first: [ci, cj].map(|c| i64::from(c) << TILE_SHIFT),
+        };
+        Some(grid.address(i, j))
+    }
 }
 
 impl Planet {
@@ -151,15 +171,9 @@ impl Planet {
                 let k = j * TILE_SIDE + i;
                 directions[k] = direction;
                 let h = if SURFACE {
-                    let (h, fixed, mut fields) = self
-                        .ground
-                        .tile_post(place, detail + REFERENCE_DETAIL - self.k);
-                    fields.heights_mm = fixed.map(|h| self.scale_height(h));
-                    fields.over_river_mm = ((u64::from(fields.over_river_mm)
-                        * u64::from(self.body.relief_q16))
-                        >> 16) as u32;
+                    let (h, fields) = self.fixed_fields(place, detail + REFERENCE_DETAIL - self.k);
                     surface[k] = fields;
-                    self.scale_height(h)
+                    h
                 } else {
                     self.height(place, detail)
                 };
@@ -192,6 +206,7 @@ impl Planet {
             .collect();
         let skirt_mm = self.tile_skirt(&grid, &directions, &heights_mm);
         Some(Tile {
+            node,
             center_mm,
             axes,
             positions_mm,
@@ -203,58 +218,94 @@ impl Planet {
     }
 
     fn tile_slopes(&self, grid: &Grid, dirs: &[[f64; 3]], surface: &mut [SurfaceFields]) {
-        let radius = f64::from(self.body.radius_m) * 1000.0;
-        let n = 1 << self.k;
-        let angle = SLOPE_RUN_MM / radius;
-        let (sin, cos) = (libm::sin(angle), libm::cos(angle));
-        let refine = self.k - grid.detail;
+        let arc = self.slope_arc();
         for j in 0..TILE_SIDE {
             for i in 0..TILE_SIDE {
                 if corner(i, j) {
                     continue;
                 }
                 let k = j * TILE_SIDE + i;
-                let (_, face, _, a, b) = owner(grid.address(i, j)).parts();
-                let [x, y] = [a << refine, b << refine];
-                let center = dirs[k];
-                let normal = usize::from(face / 2);
-                let sign = if face & 1 == 0 { 1.0 } else { -1.0 };
-                let target_u =
-                    slope_target(center[(normal + 1) % 3], center[normal].abs(), sin, cos, n);
-                let target_v = slope_target(
-                    sign * center[(normal + 2) % 3],
-                    center[normal].abs(),
-                    sin,
-                    cos,
-                    n,
-                );
-                let height = surface[k].heights_mm[2];
-                let [u, v] = [(target_u, y), (x, target_v)].map(|(x, y)| {
-                    let a = PostAddr::new(grid.body, face, self.k, x, y);
-                    let (direction, h) = if let Some(q) = grid.index_of(a, self.k) {
-                        (dirs[q], surface[q].heights_mm[2])
-                    } else {
-                        let d = a.direction();
-                        (
-                            d,
-                            self.scale_height(
-                                self.ground.post(lattice::place(d, self.body.radius_m), 16),
-                            ),
-                        )
-                    };
-                    let offset = std::array::from_fn(|i| (direction[i] - center[i]) * radius);
-                    (offset, f64::from(h) - f64::from(height))
+                let mut fields = surface[k];
+                self.surface_slope(grid.address(i, j), dirs[k], arc, &mut fields, |a| {
+                    grid.index_of(a, self.k)
+                        .map(|q| (dirs[q], surface[q].heights_mm[2]))
                 });
-                let (uu, vv, uv) = (
-                    lattice::dot(u.0, u.0),
-                    lattice::dot(v.0, v.0),
-                    lattice::dot(u.0, v.0),
-                );
-                let g2 =
-                    (u.1 * u.1 * vv + v.1 * v.1 * uu - 2.0 * u.1 * v.1 * uv) / (uu * vv - uv * uv);
-                surface[k].slope_q16 = libm::round(libm::sqrt(g2.max(0.0)) * 65_536.0) as u32;
+                surface[k] = fields;
             }
         }
+    }
+
+    fn fixed_fields(&self, place: [i64; 3], detail: u8) -> (i32, SurfaceFields) {
+        let (h, fixed, mut fields) = self.ground.tile_post(place, detail);
+        fields.heights_mm = fixed.map(|h| self.scale_height(h));
+        fields.over_river_mm =
+            ((u64::from(fields.over_river_mm) * u64::from(self.body.relief_q16)) >> 16) as u32;
+        (self.scale_height(h), fields)
+    }
+
+    pub(super) fn slope_arc(&self) -> (f64, f64) {
+        let angle = SLOPE_RUN_MM / (f64::from(self.body.radius_m) * 1000.0);
+        (libm::sin(angle), libm::cos(angle))
+    }
+
+    pub(super) fn surface_at(
+        &self,
+        at: PostAddr,
+        direction: [f64; 3],
+        arc: (f64, f64),
+    ) -> SurfaceFields {
+        let (_, mut fields) = self.fixed_fields(lattice::place(direction, self.body.radius_m), 16);
+        self.surface_slope(at, direction, arc, &mut fields, |_| None);
+        fields
+    }
+
+    fn surface_slope(
+        &self,
+        at: PostAddr,
+        center: [f64; 3],
+        (sin, cos): (f64, f64),
+        fields: &mut SurfaceFields,
+        cached: impl Fn(PostAddr) -> Option<([f64; 3], i32)>,
+    ) {
+        let (body, face, level, a, b) = owner(at).parts();
+        let [x, y] = [a << (self.k - level), b << (self.k - level)];
+        let normal = usize::from(face / 2);
+        let sign = if face & 1 == 0 { 1.0 } else { -1.0 };
+        let n = 1 << self.k;
+        let radius = f64::from(self.body.radius_m) * 1000.0;
+        let target_u = slope_target(center[(normal + 1) % 3], center[normal].abs(), sin, cos, n);
+        let target_v = slope_target(
+            sign * center[(normal + 2) % 3],
+            center[normal].abs(),
+            sin,
+            cos,
+            n,
+        );
+        let height = fields.heights_mm[2];
+        let [u, v] = [(target_u, y), (x, target_v)].map(|(x, y)| {
+            let a = PostAddr::new(body, face, self.k, x, y);
+            let (direction, h) = cached(a).unwrap_or_else(|| {
+                let d = a.direction();
+                (
+                    d,
+                    self.scale_height(self.ground.post(lattice::place(d, self.body.radius_m), 16)),
+                )
+            });
+            let offset = std::array::from_fn(|i| (direction[i] - center[i]) * radius);
+            (offset, f64::from(h) - f64::from(height))
+        });
+        let (uu, vv, uv) = (
+            lattice::dot(u.0, u.0),
+            lattice::dot(v.0, v.0),
+            lattice::dot(u.0, v.0),
+        );
+        let det = uu * vv - uv * uv;
+        let r = (u.1 * vv - v.1 * uv) / det;
+        let s = (v.1 * uu - u.1 * uv) / det;
+        let gradient = std::array::from_fn(|i| u.0[i] * r + v.0[i] * s);
+        fields.slope_q16 = libm::round(libm::sqrt((u.1 * r + v.1 * s).max(0.0)) * 65_536.0) as u32;
+        let radial = 1.0 + lattice::dot(gradient, center);
+        fields.normal_q15 = unit_q15(std::array::from_fn(|i| center[i] * radial - gradient[i]));
     }
 
     fn tile_skirt(&self, grid: &Grid, dirs: &[[f64; 3]], heights: &[i32]) -> u32 {
@@ -326,6 +377,11 @@ impl Planet {
         let sag = radius * step * step / 8.0;
         libm::ceil(gap + sag + SKIRT_MARGIN_MM) as u32
     }
+}
+
+pub(super) fn unit_q15(v: [f64; 3]) -> [i16; 3] {
+    let length = libm::sqrt(lattice::dot(v, v));
+    v.map(|c| libm::round(c * 32767.0 / length) as i16)
 }
 
 /// Move along a face line by the requested arc, using the inward direction at
