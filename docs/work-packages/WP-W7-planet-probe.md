@@ -21,7 +21,8 @@ the smallest, and nothing comes from outside. PR 1's relief was never pinned; `g
 - **PR 4, contact and cost:** `bound`, `chunk`, `probe_hash`; `tests/cost.rs`; the night's tests and their gate `planet`
   in `scripts/nightly.ps1` and `docs/development/testing.md`; the pinned constants; into §13 the two costs (row 1) and the
   mean width of a bound (row 3).
-- All state "rules digest unchanged". Dependencies: `blake3`, `libm = "=0.2.16"`; dev only: `png` (the lock's 0.18).
+- All state "rules digest unchanged". The generator uses `blake3`, `libm = "=0.2.16"`, `arrayvec` for nearby beds,
+  and `serde_json` for library metadata. The view example uses `png`.
   PR 2 and PR 3 do not wait for each other: PR 3 reads the prototype's library, whose format is that of 4a.
 
 ## 1. The crate
@@ -38,7 +39,7 @@ impl Planet {
     pub fn k(&self) -> u8;
     pub fn post(&self, a: PostAddr, detail: u8) -> Post;          // a.level <= k, detail <= k
     pub fn left_out_mm(&self, detail: u8) -> i32;
-    pub fn bound(&self, n: Node) -> (i32, i32);                   // PR 2, as the two below
+    pub fn bound(&self, n: Node) -> (i32, i32);
     pub fn chunk(&self, f: PatchFrame, c: Node) -> Option<Chunk>; // c.level = k - 4
     pub fn probe_hash(&self) -> [u8; 32];
 }
@@ -60,10 +61,12 @@ pub fn step(a: PostAddr, di: i32, dj: i32) -> PostAddr;           // (±1, 0) or
 - **Outside the rules digest** (§3 D3): `tests/outside_digest.rs` reads `../uc-rules/build.rs` and the manifests of
   `uc-pack`, `uc-protocol`, `uc-core`, `uc-rules`. The script names exactly those four; none of the five files contains
   `uc-planet`. The crate keeps overflow checks: in tests an overflow panics; only hash values wrap.
-- **Bodies** have a radius of 100 to 1,300 km (the owner's are 100 to 1,000) and `relief_q16 <= 65,536`. Fast tests may use a
-  smaller one that the crate accepts in tests only.
-- **Floats** serve directions, frames, the maps' tables of places and the making of the pieces: binary64, `libm::tan`, `libm::sqrt`, `libm::round`; no `f32`, no
-  `mul_add`, no `std` float method. Operations in the order written, one rounding each. `#![forbid(unsafe_code)]`.
+- **Bodies** have a radius of 100 to 1,300 km (the owner's are 100 to 1,000) and `relief_q16 <= 65,536`. The internal
+  10 km corpus body serves the witness and fast tests. The scale multiplies the generated height about sea level, including
+  the maps, pieces and beds.
+- **Floats** serve directions, frames, the maps' tables of places and the making of the pieces. The generator uses binary64
+  with `libm::tan`, `libm::atan`, `libm::sqrt` and `libm::round`, with no fused operations.
+  Ghost heights and the ground arithmetic use integers. `#![forbid(unsafe_code)]`.
 
 ## 2. The lattice
 
@@ -95,7 +98,7 @@ X = X' / libm::sqrt((X'0*X'0 + X'1*X'1) + X'2*X'2);   Y = [Z1*X2 - Z2*X1, Z2*X0 
 O = Z * (radius_mm + rung_mm) as f64;   a post (d, h):  E = d * (radius_mm + h) as f64 - O
 local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,  each through libm::round to i32
 ```
-- **Chunk** (PR 2): the node `(ci, cj)` of level `k-4`, 17 x 17 finest posts at detail k. For `b` in 0..16, then `a`
+- **Chunk** uses the node `(ci, cj)` of level `k-4` and 17 by 17 finest posts at detail k. For `b` in 0..16, then `a`
   in 0..16, with `p00 = (16ci+a, 16cj+b)`: triangles `[p00, p10, p11]`, `[p00, p11, p01]`, outward. Vertices are `local`
   in the named frame, which may lie on another face; `z` is the least and the greatest local Z; `None` if a coordinate
   leaves ±2^23 mm. It may compute `coord` once per row and column, but must equal `post` vertex by vertex. No cache.
@@ -103,8 +106,8 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
 ## 3. Body maps
 
 - A face's map has `2^(k-10) + 1` texels a side (2,049 at 1,000 km, one texel 540 to 770 m). Texel `t` lies on lattice line
-  `1,024*t`; an edge line is texels of both faces, with equal values. The reader adds one ring beyond each edge, along the
-  neighbour's own lines: both faces see the same plane at every texel of an edge.
+  `1,024*t`; both faces hold the same texel values along an edge. In the reader's ghost ring, each face continues its line into
+  its neighbour. The across-edge slope averages the readings from the two faces.
 - **A texel holds** height, water (texels drained, weighted by rain), strength of the fine detail, eight landscape weights
   (alpine, glacial, fluvial, old, arid, canyon, volcanic, plain) and whether a river crosses the cell at its corner.
 - **How they are made**, in whole numbers, coarse to fine over five grids: plates and old belts give uplift, hot spots
@@ -119,20 +122,24 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
 ## 4. The ground of a post: `gen::v1`
 
 - **Hash.** `mix`, the SplitMix64 finaliser, wrapping: `z = (z ^ z>>30) * 0xBF58476D1CE4E5B9; z = (z ^ z>>27) *
-  0x94D049BB133111EB; z ^ z>>31`. A stream, made once per planet: `S(salt) = mix(seed + 0x9E3779B97F4A7C15 *
-  (((body_id << 32) | salt) + 1))`. The whole 64-bit seed enters, and `mix` is one-to-one.
+  0x94D049BB133111EB; z ^ z>>31`. The body seed adds `0x9E3779B97F4A7C15 * (body_id << 32)` to the episode seed.
+  Maps take salted streams from that seed; the post noise takes streams one block later. Piece choice and ledges hash the body seed directly.
 - **Noise** `gnoise(S, P, m)`, gradient noise in cells of `2^m` units, result in Q22: as in PR 1 (`noise.rs`).
 - **A post, from the outside in.** Everything is a sum of whole numbers over the maps, the pieces and the post's place P:
   1. the place is shifted by noise (some hundred metres), and everything below reads the shifted place;
   2. the maps' height between the texels: a curve that never leaves the range of the two texels around it;
   3. **pieces**: one texel in four carries a piece six texels wide, chosen by landscape and by the shape of the map under it, with
      eight turns and mirrors, blended; the same sheets again at an eighth of the size, turned down the slope;
-  4. **rivers** from three texels of water on: between two texels the bed falls along one line and never rises; the
-     ground beside it is brought to the line, and the pieces may stand over it only by a height that grows with the distance;
+  4. **rivers** from three texels of water on: a falling curve links the two texels, with up to 2 mm of fixed-point rounding.
+     The ground beside a river comes down to its line, and the allowed height of pieces above the line grows with distance.
+     River distances use a nominal texel width, so the four-by-four neighbourhood works at each body size;
   5. four octaves of noise from 32 to 4 m; all detail fades out within 30 m of the sea's level.
-- **Coarser details** leave out what is finer than four of their posts. The error table holds measured greatest differences
-  with a margin; a night's test looks for a post that breaks it. (Prototype: 0.1 m rms at 1.5 m posts, 0.5 at 24 m, 3.3 at 96 m,
-  7 at 770 m; the greatest 90 m.) Coarser than detail 11 there is no river: read the maps.
+- **Coarser details** are relative to the texel grid. On the 1,000 km body, details 10 and 11 use the ground of detail 12,
+  including the large pieces and beds. Below detail 10 the post uses the maps and their diagonal cuts. The error table
+  holds measured greatest differences with a margin; a night's test looks for a post that breaks it.
+- **Bounds** cover the node at every detail, including its boundary. The reader envelopes the shifted node, collects
+  map and river texels and possible pieces on the faces the node can reach, and adds conservative relief intervals.
+  Piece intervals include the filter footprints of the coarse sheets and the cubic interpolation weights.
 - **No settings.** The prototype read its strengths from the environment; in the crate they are constants with their unit
   and a line that says what they do. Trials that were off by default do not come along.
 
@@ -141,40 +148,40 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
 - **36 sheets** of 1,024 x 1,024 posts of 32 m, of eight landscapes, each from a landscape and a seed by a program of
   ours: uplift, rivers, slopes at rest, layered rock of two strengths, sediment, ice, volcanoes, on a square of 41 km from 256 m down to
   16 m cells. No elevation data and no game data enter it.
-- **A sheet is stored** as heights at the maps' spacing (43 x 43 nodes) and the ground minus a curve through
-  them, `i16` in 0.1 m, with three coarser copies: 100 MB, 30 MB packed. `src/cut.rs` states the format and the digest. Its curve is part of
-  the format: the prototype's library was cut against it before section 4's curve became smoother.
-- **The same bits everywhere:** its sums use `libm` for every power, root and sine, one thread a sheet, no clock. Seen on Windows and Linux: all 36
-  sheets. `libm` moved single valleys against the prototype, not a sheet's numbers or its look.
-- **Not in Git.** `cargo run --release -p uc-planet --example pieces -- <folder>` makes it (three to four minutes on 9 threads) and prints its
-  digest; `pieces.rs` holds that digest, and `Planet::new` refuses another library. How a packaged game gets it is step 2's.
+- A sheet stores heights at 43 by 43 nodes and the detail between them in decimetres, with three coarser copies.
+  `src/cut.rs` defines the format and the curve used to cut the sheets.
+- The maker uses one thread per sheet and `libm` for powers, roots and sines. All 36 sheets match on Windows and Linux.
+- `cargo run --release -p uc-planet --example pieces -- <folder>` makes the library and prints its digest.
+  `Pieces::open` checks the digest in `sheets.json` against the pinned digest and hashes the six data files in format order.
 
 ## 5. Digests and versions
 
-- `gen::v1` is sections 3 to 4a, **pinned, not yet frozen:** `tests/pin.rs` holds the maps' digest, the library's and the probe
-  hash from PR 4 on. A change of output changes the constant in the same pull request and says so. The freeze (§3 D3)
+- `gen::v1` covers sections 3 to 4a. `tests/pin.rs` holds the loaded map digest, the library digest and the probe hashes.
+  The map digest packs the heights, strength, water and river fields in face and row order, including ghosts. A change
+  of output changes the constant in the same pull request and says so. The freeze (§3 D3)
   begins with the first world that is stored or shared, at the earliest when step 5 is accepted.
+- The opt-in `planet::pin::library_posts` test reads the crate-made library from `UC_PLANET_PIECES` and checks
+  the seed-1, ID-0 body's post digest using the original fixture label.
 - Bodies, seed `0x7C3A_91E5_0000_0001`: **moon** `{2, 100,000 m, sea 0, relief 16,384}`; **big** `{3, 1,000,000 m, sea 0,
-  relief 65,536}`. The **corpus** body, for the witness and the fast tests, is the smallest whose maps take under half a
-  second; PR 3 names it. The witness uses `Pieces::sample()`.
+  relief 65,536}`. The **corpus** body is `{0, 10,000 m, sea 0, relief 65,536}`. The witness uses `Pieces::sample()`.
 - **Probe hash:** BLAKE3 `derive_key("UnrealCitizen planet probe v1")` over, little endian: (1) seed, id, radius, sea,
   relief, k, in their types; (2) per face, `q` in 0..1024: `z = mix((face << 32 | q) + 1)`, `i = z % (N+1)`, `j = (z >>
   32) % (N+1)`, but for `q % 16` = 0, 4, 8, 12: `i = 0`, `i = N`, `j = 0`, `j = N`; the height at detail k, then at
   k-6, as `i32`; (3) faces 0 and 1: the corners (0,0), (N,0), (0,N), (N,N), each likewise; (4) per face, `q` in 0..4:
   `z = mix((1 << 41 | face << 32 | q) + 1)`, the chunk `(z % 2^(k-4), (z >> 32) % 2^(k-4))` in the frame of its own
-  level-9 patch, rung 1: 4,608 coordinates.
+  level-9 patch, rung 1, with 4,608 coordinates. The probe encodes rounded, saturating i32 coordinates even when
+  the body's sea offset puts them outside the collision frame's range.
 - **Lattice hash:** `derive_key("UnrealCitizen planet lattice v1")`, the big body, no map made. 1,000,000 posts: `z =
   mix(q + 1)`, face `q % 6`, `i = z % (N+1)`, `j = (z >> 32) % (N+1)`, and for `q % 8 == 0` `i = 0` or `N` by `z >>
   63`; of each `d` as three `to_bits()`, then P as three `i64`. Then 1,000 frames: `z = mix((1 << 42 | q) + 1)`, face
   `q % 6`, patch `(z % 512, (z >> 32) % 512)`, rung `z >> 62`; X, Y, Z, O as `to_bits()`. The bits are hashed because
   P hides them: other last bits in every direction moved no place of the million.
-- **Witness,** printed by `uc-bot` after the valley's line: `planet lattice=<64 hex> probe=<64 hex>`, the probe of the
-  corpus body. Until PR 4 it prints `posts=` in place of `probe=`: the same hasher over (1) to (3). At most a second.
+- **Witness** prints `planet lattice=<64 hex> probe=<64 hex>` after the valley's line in `uc-bot`. The probe uses
+  the corpus body. `uc-bot --planet-witness` prints this line alone.
 
 ## 6. Pictures
 
-`cargo run --release -p uc-planet --example view -- <library> <dir>` draws whole planets and shaded views from fixed places. PR 3
-draws the prototype's nine views with the crate; they are the same pictures, bit for bit.
+`cargo run --release -p uc-planet --example view -- <library> <dir>` draws the seed-1 body from nine fixed viewpoints.
 
 ## 7. Tests
 
@@ -187,25 +194,26 @@ Fast, each under a second in a process of its own, on the corpus body with `Piec
 | `maps::water_runs_down` | a land texel without a lower neighbour; a river texel without a lower one that has its water |
 | `ground::posts_agree_on_edges` | edges from both faces, corners from three |
 | `ground::steps_across_edges` | the largest step over one cell across an edge against the largest inside: a cliff, a crease |
-| `ground::beds_never_rise` | a river that has to climb |
+| `rivers::tests::beds_never_rise` | a river that has to climb |
 | `ground::coarse_levels_keep_the_table`; `ground::seeds_use_all_64_bits` | a table that understates; a folded seed |
 | `pieces::damaged_library_is_refused`; `erode::small_squares_are_pinned` | a file cut short or changed; another bit in the maker |
 | `cut::*` | a sheet that does not give its ground back; an order of threads in the library; a digest that is not the files' |
 | `pin::vectors` | another hash, noise or spline |
-| PR 4: `ground::bounds_hold`, `ground::chunk_alone`, `pin::probe` | a bound that is too tight; state that depends on order; a change that nobody stated |
+| `ground::bounds_hold`, `ground::chunk_alone`, `pin::probe` | a bound that is too tight; state that depends on order; a change that nobody stated |
 
-For the night, `#[ignore = "..."]`, in the gate `planet` (PR 4), with the real library (made when it is absent) and the big body:
-`big_edges` (100,000 posts of the 12 edges and the 8 corners), `big_bounds` (10,000 nodes), `big_chunks` (64, four at corners),
-`big_table` (every detail), `big_pits` (at most 1 % of mountain ground in pits over 2 m), `pin::big`.
+The nightly `planet` gate makes the real library when absent and shares one big body across `pin::big_ground`'s
+checks. They cover 100,000 edge posts and all corners, 10,000 bounds, 64 chunks including four at corners,
+the error table at every detail, and the 1% limit on mountain ground in pits over 2 m.
 **Equality with the prototype** (PR 3) is run once by its author and reported: maps and posts, with the prototype's own library.
 
-## 8. The two measurements (PR 2)
+## 8. The two measurements (PR 4)
 
 `tests/cost.rs`, `#[ignore]`d, found and run by `scripts/cost.ps1`: release, one at a time, an idle machine. The big
-body, its maps made before the clock starts. `scattered`: `i`, `j` from `mix(q)`, any face; `walk`: posts one cell
-apart; chunks: 2,000 scattered, each built once; widths: the mean of `hi - lo` over 10,000 scattered nodes a level.
+body, prepared before the query clocks start. Scattered positions use `mix(q)` on all faces, and walking posts
+are one cell apart. Each of 2,000 scattered chunks is built once. The width is the mean of `hi - lo` over
+10,000 scattered nodes per level. `face_s` is the preparation time for maps, rivers and fitted pieces divided by six.
 ```text
-UCPLANET_POST_COST posts=1000000 scattered_ns=<mean> walk_ns=<mean> face_s=<one face's map>
+UCPLANET_POST_COST posts=1000000 scattered_ns=<mean> walk_ns=<mean> face_s=<mean per face>
 UCPLANET_CHUNK_COST chunks=2000 mean_us=<..> p99_us=<..>
 UCPLANET_BOUND_WIDTH k4_mm=<mean at level k-4> k8_mm=<mean at level k-8>
 ```

@@ -1806,6 +1806,24 @@ bool UUCSimSubsystem::TickStalls(float)
     return true;
 }
 
+bool UUCSimSubsystem::ReadDroppedTotal(uint64& Out)
+{
+    // A few milliseconds: the scheduler holds the session for one tick's step or the sender's copy, and a window's
+    // edge that stays busy past this leaves its dropped-send count unreported (never one edge alone).
+    constexpr double BusySeconds = 0.005;
+    Out = 0;
+    if (!Session) return false;
+    if (InjectedStatusBusy > 0)
+    {
+        --InjectedStatusBusy; // tests: as if the scheduler held the session through the retries
+        return false;
+    }
+    UcStatus S;
+    if (Session->StatusFor(S, BusySeconds) != UC_OK) return false;
+    Out = S.dropped_sends;
+    return true;
+}
+
 void UUCSimSubsystem::ResetMetrics()
 {
     for (FUCSimSeries* S : {&TickLateness, &SendInterval, &Bridge, &LatchCost, &SampleCost, &FrameTime, &ToAdmission, &ToPublication, &ToLatch, &ToFrameEnd, &ApplyLead,
@@ -1822,12 +1840,11 @@ void UUCSimSubsystem::ResetMetrics()
     LastSendNs = 0;
     LastFrameEnd = 0;
     MetricsSince = FPlatformTime::Seconds();
+    // The window's baseline. Still busy after the retries the window has none and reports no dropped-send count (before:
+    // the baseline stayed zero and the window reported every drop since the session began).
     DroppedAtReset = 0;
-    if (Session)
-    {
-        UcStatus S;
-        if (Session->Status(S) == UC_OK) DroppedAtReset = S.dropped_sends;
-    }
+    bDroppedBaseline = ReadDroppedTotal(DroppedAtReset);
+    DroppedBaselineEpoch = SimEpoch;
     // Requests before the reset no longer count as lost or resolved in this window.
     for (auto& [Key, Q] : Requests) Q.bDriver = false;
 }
@@ -1889,8 +1906,13 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     C->SetNumberField(TEXT("stalls"), StallsDone);
     if (Session)
     {
-        UcStatus S;
-        if (Session->Status(S) == UC_OK) C->SetNumberField(TEXT("dropped_sends"), double(S.dropped_sends - DroppedAtReset));
+        // Both edges of the window must be measured, and in one session: a busy read at either leaves the count out
+        // entirely (absent in the JSON, reported as not measured), and so does a session change inside the window, the
+        // new session counting from zero (before: 0 - the old baseline wrapped in uint64); never the session's whole
+        // total mistaken for the window's.
+        uint64 Dropped = 0;
+        if (bDroppedBaseline && SimEpoch == DroppedBaselineEpoch && ReadDroppedTotal(Dropped))
+            C->SetNumberField(TEXT("dropped_sends"), double(Dropped - DroppedAtReset));
         C->SetNumberField(TEXT("read_grown"), Session->Grown);
         C->SetNumberField(TEXT("busy_returns"), Session->BusyReturns);
     }

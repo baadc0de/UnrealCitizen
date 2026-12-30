@@ -50,6 +50,18 @@ impl PostAddr {
     }
 }
 
+impl Node {
+    /// Pack a cell on the named face.
+    pub fn new(body: u8, face: u8, level: u8, i: u32, j: u32) -> Self {
+        assert!(level <= 23 && i < 1 << level && j < 1 << level);
+        Self(PostAddr::new(body, face, level, i, j).0)
+    }
+
+    pub fn parts(self) -> (u8, u8, u8, u32, u32) {
+        PostAddr(self.0).parts()
+    }
+}
+
 impl PatchFrame {
     pub fn new(body: u8, face: u8, rung: u8, i: u32, j: u32) -> Self {
         assert!(face < 6 && rung < 4 && i < 512 && j < 512);
@@ -175,7 +187,8 @@ pub(crate) fn direction(face: u8, i: i64, j: i64, n: i64) -> [f64; 3] {
     direction_uv(face, coord(i, n), coord(j, n))
 }
 
-pub(crate) fn direction_uv(face: u8, u: f64, v: f64) -> [f64; 3] {
+/// Unit direction on a face from the tangents of its two grid angles.
+pub fn direction_uv(face: u8, u: f64, v: f64) -> [f64; 3] {
     let f = Face::new(face);
     let r = libm::sqrt(1.0 + (u * u + v * v));
     let c = [1.0 / r, u / r, v / r];

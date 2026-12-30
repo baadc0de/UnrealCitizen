@@ -25,28 +25,40 @@ const GRAD: [[i64; 3]; 16] = [
 pub(crate) struct Noise {
     stream: u64,
     m: u32,
+    fraction_shift: u32,
     offsets: [i64; 3],
 }
 
 impl Noise {
     pub(crate) fn new(stream: u64, m: u32) -> Self {
+        debug_assert!((1..64).contains(&m));
         let mask = (1u64 << m) - 1;
         let offsets =
             std::array::from_fn(|x| (mix(stream.wrapping_add(x as u64 + 1)) & mask) as i64);
-        Self { stream, m, offsets }
+        Self {
+            stream,
+            m,
+            fraction_shift: 64 - m,
+            offsets,
+        }
     }
 
     pub(crate) fn sample(&self, p: [i64; 3]) -> i64 {
-        let m = self.m;
+        self.sample_with_shift(p, self.m, self.fraction_shift)
+    }
+
+    #[inline]
+    pub(crate) fn sample_at<const M: u32>(&self, p: [i64; 3]) -> i64 {
+        debug_assert_eq!(self.m, M);
+        self.sample_with_shift(p, M, 64 - M)
+    }
+
+    #[inline(always)]
+    fn sample_with_shift(&self, p: [i64; 3], m: u32, fraction_shift: u32) -> i64 {
         let [x, y, z] = std::array::from_fn(|axis| p[axis] + self.offsets[axis]);
         let [cx, cy, cz] = [x >> m, y >> m, z >> m];
-        let mask = (1 << m) - 1;
-        let fractions = [x & mask, y & mask, z & mask];
-        let [tx, ty, tz] = if m <= 22 {
-            fractions.map(|f| f << (22 - m))
-        } else {
-            fractions.map(|f| f >> (m - 22))
-        };
+        // Move the low m bits to the top, then take the 22 most significant.
+        let [tx, ty, tz] = [x, y, z].map(|v| (((v as u64) << fraction_shift) >> 42) as i64);
         let [wx, wy, wz] = [tx, ty, tz].map(|t| (((t * t) >> 14) * (3 * ONE - 2 * t)) >> 30);
         let x0 = (cx & MASK) as u64;
         let x1 = ((cx + 1) & MASK) as u64;
@@ -73,15 +85,6 @@ impl Noise {
 
 fn lerp(p: i64, q: i64, w: i64) -> i64 {
     p + (((q - p) * w) >> 22)
-}
-
-pub(crate) fn ridged(n: i64) -> i64 {
-    let mut a = n.abs();
-    if a < ONE >> 4 {
-        a = ((n * n) >> 19) + (ONE >> 5);
-    }
-    let s = ONE - a;
-    2 * ((s * s) >> 22) - ONE
 }
 
 pub(crate) fn smooth16(x: i64, lo: i64, hi: i64) -> i64 {
@@ -115,10 +118,6 @@ mod tests {
         assert_eq!(
             [12, 22, 29].map(|m| Noise::new(stream(1, 1, 100 + m), m).sample(P0)),
             [385452, -762562, 1189634],
-        );
-        assert_eq!(
-            [0, 100000, -2000000, ONE].map(ridged),
-            [3678208, 3604472, -1898348, -4194304]
         );
     }
 }

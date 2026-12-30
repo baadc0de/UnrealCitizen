@@ -6,12 +6,13 @@ mod erode;
 mod r#gen;
 mod hash;
 pub mod lattice;
-mod map;
 mod noise;
+mod pieces;
 mod planet;
-mod spline;
+pub mod sky;
 
 pub use lattice::{Node, PatchFrame, PostAddr, owner, step};
+pub use pieces::Pieces;
 pub use planet::{Body, Chunk, Planet, Post, witness};
 
 #[cfg(test)]

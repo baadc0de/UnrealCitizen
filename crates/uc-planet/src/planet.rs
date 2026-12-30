@@ -1,7 +1,23 @@
-//! Lazy per-face maps, post evaluation and the cross-platform witness.
-use std::sync::OnceLock;
+//! Body dimensions, post evaluation and the cross-platform witness.
+use std::sync::Arc;
 
-use crate::{Node, PatchFrame, PostAddr, r#gen::v1::Generator, hash::mix, lattice, map::Map};
+use crate::{Node, PatchFrame, Pieces, PostAddr, r#gen::v1::Ground, hash::mix, lattice};
+
+pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
+pub(crate) const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
+const FULL_RELIEF_Q16: u32 = 1 << 16;
+const REFERENCE_DETAIL: u8 = 21;
+const CHUNK_SHIFT: u8 = 4;
+const CHUNK_SIDE: usize = 1 << CHUNK_SHIFT;
+const PATCH_LEVEL: u8 = 9;
+/// Maximum magnitude of a patch-local coordinate in millimetres.
+const FRAME_LIMIT_MM: f64 = (1 << 23) as f64;
+/// Millimetres omitted at each nominal detail, indexed from finest to coarsest.
+/// The margins allow for local differences in the fitted relief and river beds.
+const LEFT_OUT_MM: [i64; 12] = [
+    0, 3_000, 5_000, 7_000, 10_000, 15_000, 40_000, 75_000, 80_000, 125_000, 125_000, 125_000,
+];
+const MAP_ONLY_LEFT_OUT_MM: i64 = 2_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Body {
@@ -29,68 +45,188 @@ pub struct Planet {
     seed: u64,
     body: Body,
     k: u8,
-    generator: Generator,
-    maps: [OnceLock<Map>; 6],
+    ground: Ground,
 }
 
 impl Planet {
-    pub fn new(seed: u64, body: Body) -> Result<Self, String> {
-        if !(10_000..=1_300_000).contains(&body.radius_m) || body.relief_q16 > 65536 {
+    /// Make the maps for all six faces and fit the pieces to them.
+    pub fn new(seed: u64, body: Body, pieces: Arc<Pieces>, threads: usize) -> Result<Self, String> {
+        if !(100_000..=1_300_000).contains(&body.radius_m) || body.relief_q16 > FULL_RELIEF_Q16 {
             return Err(
-                "planet needs radius_m in 10000..=1300000 and relief_q16 at most 65536".into(),
+                "planet needs radius_m in 100000..=1300000 and relief_q16 at most 65536".into(),
             );
         }
+        if threads == 0 {
+            return Err("planet needs at least one thread".into());
+        }
+        Ok(Self::build(seed, body, pieces, threads))
+    }
+
+    fn build(seed: u64, body: Body, pieces: Arc<Pieces>, threads: usize) -> Self {
         let k = lattice_level(body.radius_m);
-        Ok(Self {
+        Self {
             seed,
             body,
             k,
-            generator: Generator::new(seed, body),
-            maps: std::array::from_fn(|_| OnceLock::new()),
-        })
+            ground: Ground::build(seed, body, k, pieces, threads),
+        }
     }
 
     pub fn k(&self) -> u8 {
         self.k
     }
 
-    /// Evaluate on the named face, including when another face also holds the post.
+    /// Digest of the loaded height, strength and river texels, including the ghost ring.
+    pub fn map_digest(&self) -> [u8; 32] {
+        self.ground.map_digest()
+    }
+
+    /// Strength of the map texel at the shifted post position, in Q6.
+    pub fn map_amplitude(&self, a: PostAddr) -> u8 {
+        assert_eq!(a.parts().0, self.body.id);
+        self.ground.map_amplitude(a.place(self.body.radius_m))
+    }
+
+    /// Shift the post's sphere position and evaluate on the face that contains it.
     pub fn post(&self, a: PostAddr, detail: u8) -> Post {
         let (body, face, level, i, j) = a.parts();
         assert!(body == self.body.id && face < 6 && level <= self.k && detail <= self.k);
         assert!(i <= 1 << level && j <= 1 << level);
-        let map = self.maps[usize::from(face)]
-            .get_or_init(|| Map::new(&self.generator, face, self.k, self.body.radius_m));
-        let shift = self.k - level;
-        let texel = map.sample(i << shift, j << shift);
-        let octaves = Generator::octaves_at(self.k - detail);
-        let height_mm = if octaves == 0 {
-            Generator::clamp_height(texel[0])
+        Post {
+            height_mm: self.height(a.place(self.body.radius_m), detail),
+        }
+    }
+
+    fn height(&self, place: [i64; 3], detail: u8) -> i32 {
+        // Piece and map levels are relative to the texel grid.
+        let h = self.ground.post(place, detail + REFERENCE_DETAIL - self.k);
+        self.scale_height(h)
+    }
+
+    fn scale_height(&self, h: i64) -> i32 {
+        if self.body.relief_q16 == FULL_RELIEF_Q16 && self.body.sea_mm == 0 {
+            h as i32
         } else {
-            self.generator
-                .height(texel, a.place(self.body.radius_m), octaves)
+            (i64::from(self.body.sea_mm) + ((h * i64::from(self.body.relief_q16)) >> 16))
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+        }
+    }
+
+    /// Sample a 16 by 16 cell patch in the supplied frame.
+    pub fn chunk(&self, frame: PatchFrame, node: Node) -> Option<Chunk> {
+        self.chunk_with_limit(frame, node, FRAME_LIMIT_MM)
+    }
+
+    fn chunk_with_limit(&self, frame: PatchFrame, node: Node, limit: f64) -> Option<Chunk> {
+        let (body, face, level, ci, cj) = node.parts();
+        let frame_body = ((frame.0 >> 23) & 255) as u8;
+        let frame_face = (frame.0 >> 20) & 7;
+        if body != self.body.id
+            || frame_body != body
+            || frame.0 >> 31 == 0
+            || frame_face >= 6
+            || face >= 6
+            || level != self.k - CHUNK_SHIFT
+            || ci >= 1 << level
+            || cj >= 1 << level
+        {
+            return None;
+        }
+        let [x, y, z, origin] = frame.axes(self.body.radius_m);
+        let lines = |cell| {
+            let first = i64::from(cell) << CHUNK_SHIFT;
+            std::array::from_fn::<_, { CHUNK_SIDE + 1 }, _>(|a| {
+                lattice::coord(first + a as i64, 1 << self.k)
+            })
         };
-        Post { height_mm }
+        let (u, v) = (lines(ci), lines(cj));
+        let mut points = [[[0; 3]; CHUNK_SIDE + 1]; CHUNK_SIDE + 1];
+        let mut height = (i32::MAX, i32::MIN);
+        for (row, t) in points.iter_mut().zip(v) {
+            for (p, s) in row.iter_mut().zip(u) {
+                let d = lattice::direction_uv(face, s, t);
+                let radius = i64::from(self.body.radius_m) * 1000
+                    + i64::from(self.height(lattice::place(d, self.body.radius_m), self.k));
+                let offset = std::array::from_fn(|axis| d[axis] * radius as f64 - origin[axis]);
+                let local = [x, y, z].map(|axis| libm::round(lattice::dot(offset, axis)));
+                if local.iter().any(|value| value.abs() > limit) {
+                    return None;
+                }
+                *p = local.map(|value| value as i32);
+                height = (height.0.min(p[2]), height.1.max(p[2]));
+            }
+        }
+        let mut triangles = Vec::with_capacity(CHUNK_SIDE * CHUNK_SIDE * 2);
+        for j in 0..CHUNK_SIDE {
+            for i in 0..CHUNK_SIDE {
+                let (a, b) = (points[j][i], points[j][i + 1]);
+                let (c, d) = (points[j + 1][i + 1], points[j + 1][i]);
+                triangles.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        Some(Chunk {
+            frame,
+            node,
+            triangles,
+            z: height,
+        })
     }
 
     pub fn left_out_mm(&self, detail: u8) -> i32 {
         assert!(detail <= self.k);
-        self.generator
-            .left_out_mm(Generator::octaves_at(self.k - detail))
+        let unscaled = LEFT_OUT_MM
+            .get(usize::from(self.k - detail))
+            .copied()
+            .unwrap_or(MAP_ONLY_LEFT_OUT_MM);
+        ((unscaled * i64::from(self.body.relief_q16) + 65_535) >> 16) as i32
     }
 
-    fn posts_hash(&self) -> blake3::Hash {
+    /// Enclose the heights at all details throughout the cell.
+    pub fn bound(&self, node: Node) -> (i32, i32) {
+        let (body, face, level, i, j) = node.parts();
+        assert!(body == self.body.id && face < 6 && level <= self.k);
+        assert!(i < 1 << level && j < 1 << level);
+        let (lo, hi) = self.ground.bound(node, self.body.radius_m);
+        let scale = |h: i64| {
+            if self.body.relief_q16 == FULL_RELIEF_Q16 && self.body.sea_mm == 0 {
+                h.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+            } else {
+                self.scale_height(h)
+            }
+        };
+        (scale(lo), scale(hi))
+    }
+
+    fn corpus(seed: u64) -> Self {
+        Self::build(
+            seed,
+            Body {
+                id: 0,
+                radius_m: CORPUS_RADIUS_M,
+                sea_mm: 0,
+                relief_q16: FULL_RELIEF_Q16,
+            },
+            Arc::new(Pieces::sample()),
+            1,
+        )
+    }
+
+    fn probe_header(&self, label: u8) -> blake3::Hasher {
         let mut hash = blake3::Hasher::new_derive_key("UnrealCitizen planet probe v1");
         let body = self.body;
         hash.update(&self.seed.to_le_bytes());
-        hash.update(&[body.id]);
+        hash.update(&[label]);
         hash.update(&body.radius_m.to_le_bytes());
         hash.update(&body.sea_mm.to_le_bytes());
         hash.update(&body.relief_q16.to_le_bytes());
         hash.update(&[self.k]);
+        hash
+    }
+
+    fn hash_posts(&self, hash: &mut blake3::Hasher) {
         let n = 1 << self.k;
         let mut post = |face, i, j| {
-            let a = PostAddr::new(body.id, face, self.k, i, j);
+            let a = PostAddr::new(self.body.id, face, self.k, i, j);
             for detail in [self.k, self.k - 6] {
                 hash.update(&self.post(a, detail).height_mm.to_le_bytes());
             }
@@ -114,7 +250,69 @@ impl Planet {
                 post(face, i, j);
             }
         }
-        hash.finalize()
+    }
+
+    /// Hash the body, witness posts and chunks in their specified order.
+    pub fn probe_hash(&self) -> [u8; 32] {
+        let mut hash = self.probe_header(self.body.id);
+        self.hash_posts(&mut hash);
+        let level = self.k - CHUNK_SHIFT;
+        let side = 1 << level;
+        for face in 0..6 {
+            for q in 0..4 {
+                let z = mix(((1 << 41) | (u64::from(face) << 32) | q) + 1);
+                let (i, j) = indexes(z, side);
+                let node = Node::new(self.body.id, face, level, i, j);
+                let frame = PatchFrame::new(
+                    self.body.id,
+                    face,
+                    1,
+                    i >> (level - PATCH_LEVEL),
+                    j >> (level - PATCH_LEVEL),
+                );
+                let chunk = self
+                    .chunk_with_limit(frame, node, f64::INFINITY)
+                    .expect("probe addresses use their own body and patch");
+                for value in chunk.triangles.into_iter().flatten().flatten() {
+                    hash.update(&value.to_le_bytes());
+                }
+            }
+        }
+        *hash.finalize().as_bytes()
+    }
+}
+
+#[cfg(test)]
+mod pin {
+    //! Large-body witness made with the crate's piece library.
+    use super::*;
+
+    #[test]
+    #[ignore = "builds a 1,000 km body and requires UC_PLANET_PIECES"]
+    fn library_posts() {
+        let folder = std::env::var_os("UC_PLANET_PIECES")
+            .expect("set UC_PLANET_PIECES to the library folder");
+        let pieces = Pieces::open(std::path::Path::new(&folder)).expect("open the pinned library");
+        let planet = Planet::new(
+            1,
+            Body {
+                id: 0,
+                radius_m: 1_000_000,
+                sea_mm: 0,
+                relief_q16: FULL_RELIEF_Q16,
+            },
+            Arc::new(pieces),
+            8,
+        )
+        .unwrap();
+        // The post-only fixture uses its original label.
+        let mut hash = planet.probe_header(1);
+        planet.hash_posts(&mut hash);
+        let posts = hash.finalize();
+        assert_eq!(
+            posts.to_hex().as_str(),
+            "503afdea187cbd6a476314e6edd6e51f861aca008141089781136d2765be23dd"
+        );
     }
 }
 
@@ -160,16 +358,14 @@ fn lattice_hash() -> blake3::Hash {
 }
 
 pub fn witness() -> String {
-    let corpus = Body {
-        id: 1,
-        radius_m: 10_000,
-        sea_mm: 0,
-        relief_q16: 4096,
-    };
-    let planet = Planet::new(0x7C3A_91E5_0000_0001, corpus).unwrap();
+    let planet = Planet::corpus(CORPUS_SEED);
     format!(
-        "planet lattice={} posts={}",
+        "planet lattice={} probe={}",
         lattice_hash(),
-        planet.posts_hash()
+        blake3::Hash::from_bytes(planet.probe_hash())
     )
 }
+
+#[cfg(test)]
+#[path = "ground_tests.rs"]
+mod ground;

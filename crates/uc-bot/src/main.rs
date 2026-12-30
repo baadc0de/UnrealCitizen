@@ -6,6 +6,10 @@ use uc_conformance::{
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args == ["--planet-witness"] {
+        println!("{}", uc_planet::witness());
+        return Ok(());
+    }
     if let [flag, path] = args.as_slice()
         && flag == "--pack"
     {
@@ -96,7 +100,7 @@ fn run() -> Result<(), String> {
         [arg] if arg == "--perturbed" => vec![perturbed()],
         _ => {
             return Err(
-                "usage: uc-bot [--perturbed | --quantum-route RECORD [BUNDLE [PLACEMENT]] | --walk-c2 RECORD [BUNDLE] | --content-resources RECORD [BUNDLE] | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --resting VEHICLE ENVIRONMENT PAD | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
+                "usage: uc-bot [--planet-witness | --perturbed | --quantum-route RECORD [BUNDLE [PLACEMENT]] | --walk-c2 RECORD [BUNDLE] | --content-resources RECORD [BUNDLE] | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --resting VEHICLE ENVIRONMENT PAD | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
             );
         }
     };
@@ -107,6 +111,7 @@ fn run() -> Result<(), String> {
     println!("{}", uc_conformance::terrain::witness());
     println!("{}", uc_valley::witness().map_err(|error| format!("{error:#}"))?);
     println!("{}", uc_planet::witness());
+    println!("{}", uc_planet::sky::witness());
     println!("{}", uc_conformance::environment::witness());
     println!("{}", uc_conformance::environment::aero_witness());
     for line in uc_conformance::environment::published() {
