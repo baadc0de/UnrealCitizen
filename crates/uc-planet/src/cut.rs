@@ -74,7 +74,7 @@ pub struct Sheet {
     detail: [Vec<i16>; 4],
 }
 
-/// Makes the sheets of `sources` on so many threads, each of which takes about 0.8 GB. The number changes no bit.
+/// Makes the sheets of `sources` on so many threads, each of which takes about 0.5 GB. The number changes no bit.
 /// `done` hears of each sheet when it is made, in any order.
 pub fn make(sources: &[Source], threads: usize, done: impl Fn(usize, &Sheet) + Sync) -> Vec<Sheet> {
     in_order(sources.len(), threads, |k| {
