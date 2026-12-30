@@ -7,12 +7,17 @@ param(
     [int]$Port = 9071,
     [string]$Tag = (Get-Date -Format 'yyyyMMdd-HHmmss'),
     [switch]$Probe,
+    [switch]$PreviewPath,
+    [switch]$MasterOnly,
+    [switch]$EncodeOnly,
     [switch]$Resume
 )
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot/SCRpc.psm1" -Force
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
 if ([bool]$Kit -eq [bool]$ValleyShots) { throw 'Specify either Kit or ValleyShots' }
+if ($PreviewPath -and (!$ValleyShots -or $Probe -or $Resume)) { throw 'PreviewPath requires a fresh valley shot list' }
+if ($EncodeOnly -and ($MasterOnly -or $Probe -or $PreviewPath)) { throw 'EncodeOnly requires completed masters' }
 if ($Kit) { $kit = (Resolve-Path -LiteralPath $Kit).Path }
 if ($Tag -notmatch '^[\w-]+$') { throw 'Use a tag with letters, digits, hyphens or underscores' }
 $work = (New-Item -ItemType Directory -Force "$root/out/codex/tree-film-$Tag").FullName
@@ -24,7 +29,7 @@ $log = "$root/$project/Saved/Logs/$logName"
 $ffmpeg = Find-SCFfmpeg
 if (!$ffmpeg) { throw 'ffmpeg is required' }
 $ffprobe = Join-Path (Split-Path -Parent $ffmpeg) 'ffprobe.exe'
-$fps = 60
+$fps = if ($PreviewPath) { 1 } else { 60 }
 $font = (Join-Path $env:SystemRoot 'Fonts/segoeui.ttf').Replace('\','/').Replace(':','\:')
 
 function Check-Space {
@@ -76,8 +81,7 @@ if ($ValleyShots) {
     }
 }
 $duration = ($shots.seconds | Measure-Object -Sum).Sum
-$captionsSuffix = if ($Name -like 'valley-*') { '-captioned' } else { '' }
-$cleanSuffix = if ($Name -like 'valley-*') { '' } else { '-clean' }
+if (!$EncodeOnly) {
 Check-Space
 # The render target has its own native resolution. Use a smaller control viewport.
 $level = if ($ValleyShots) { '-Scenario=valley_meadow -SCNoUI' } else { '/Game/Maps/Presets/Viewer_Daylight -SCNoArchive' }
@@ -118,10 +122,11 @@ try {
         Check-Space
         $dir = Join-Path $work $shot.name
         $frames = if ($Probe) { 12 } else { $shot.seconds * $fps }
+        if ($PreviewPath) { ++$frames }
         $source = Join-Path $dir 'png8'
-        $clean = "$work/$($shot.name)-clean.mp4"
-        $captioned = "$work/$($shot.name)-captions.mp4"
-        if ($Resume -and !$Probe -and (Test-Path -LiteralPath $clean) -and (Test-Path -LiteralPath $captioned) -and
+        $master = "$work/$($shot.name)-master.mp4"
+        $captionFile = "$work/$($shot.name)-labels.json"
+        if ($Resume -and !$Probe -and (Test-Path -LiteralPath $master) -and (Test-Path -LiteralPath $captionFile) -and
             !(Test-Path -LiteralPath $source)) {
             "$($shot.name) already encoded"
             continue
@@ -188,24 +193,20 @@ try {
             $request.warmup_frames = 64
             $request.steps = @($steps | Where-Object { $_.at -le ($frames - 1) / $fps })
         }
-        $encoders = @()
+        if ($PreviewPath) {
+            $request.width = 960
+            $request.height = 540
+            $request.warmup_frames = 12
+        }
+        $encoder = $null
         $job = $null
         try {
-            if (!$Probe) {
+            if (!$Probe -and !$PreviewPath) {
                 $filter = 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p'
-                $caption = "fontfile='$font':fontsize=40:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=3:y=h-112"
-                $labels = if ($still) { ",drawtext=${caption}:x=96:text='$still',drawtext=${caption}:x=w/2+96:text='$moving'" }
-                          else { ",drawtext=${caption}:x=96:text='$moving'" }
-                foreach ($segment in @($clean,$captioned)) {
-                    $vf = if ($segment -eq $clean) { $filter } else { $filter + $labels }
-                    $vf += ',setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709'
-                    $encoders += Start-Encoder @('-f','image2pipe','-framerate',"$fps",'-vcodec','png','-i','pipe:0',
-                        '-frames:v',"$frames",'-vf',$vf,'-an','-c:v','libx264','-preset','veryfast','-profile:v','high',
-                        '-level:v','5.2','-crf','15','-maxrate','58M','-bufsize','58M',
-                        '-x264-params','keyint=30:min-keyint=30:scenecut=0:bframes=2:b-adapt=0','-field_order','progressive',
-                        '-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv',
-                        '-movflags','+faststart',$segment)
-                }
+                $encoder = Start-Encoder @('-f','image2pipe','-framerate',"$fps",'-vcodec','png','-i','pipe:0',
+                    '-frames:v',"$frames",'-vf',$filter,'-an','-c:v','libx264','-preset','veryfast','-qp','8',
+                    '-x264-params','keyint=120:scenecut=0:ipratio=1:pbratio=1:mbtree=0',
+                    '-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv',$master)
             }
             $job = Start-Job -ArgumentList "$PSScriptRoot/SCRpc.psm1", $Port, $viewer.Id, $request -ScriptBlock {
                 param($Module, $Port, $PidExpected, $Request)
@@ -217,7 +218,7 @@ try {
             $sent = 0
             while ($true) {
                 Check-Space
-                if ($encoders.Count -and $sent -lt $frames) {
+                if ($encoder -and $sent -lt $frames) {
                     $path = Join-Path $source ('{0:000000}.png' -f $sent)
                     $png = $null
                     # UE closes the file after the entire PNG has been written.
@@ -227,10 +228,7 @@ try {
                     }
                     if ($png) {
                         try {
-                            foreach ($encoder in $encoders) {
-                                $png.Position = 0
-                                $png.CopyTo($encoder.StandardInput.BaseStream)
-                            }
+                            $png.CopyTo($encoder.StandardInput.BaseStream)
                         } finally { $png.Dispose() }
                         Remove-Item -LiteralPath $path -Force
                         ++$sent
@@ -248,23 +246,26 @@ try {
             }
             Console 't.MaxFPS 15'
             "$($shot.name) $frames native frames in $([math]::Round($result.render_s,1)) s"
-            if ($encoders.Count -and $sent -ne $frames) { throw "Sent $sent of $frames frames to the encoders" }
-            foreach ($encoder in $encoders) {
+            if ($encoder) {
+                if ($sent -ne $frames) { throw "Sent $sent of $frames frames to the master encoder" }
                 $encoder.StandardInput.Close()
                 if (!$encoder.WaitForExit(60000) -or $encoder.ExitCode) { throw 'A shot encoder failed to finish' }
             }
         } finally {
             if ($job) { Remove-Job -Job $job -Force }
-            foreach ($encoder in $encoders) {
+            if ($encoder) {
                 if (!$encoder.HasExited) { $encoder.Kill() }
                 $encoder.Dispose()
             }
         }
-        if ($Probe) {
+        if ($PreviewPath) {
+            $rows = [int][math]::Ceiling($frames / 4.0)
+            Encode @('-framerate','1','-i',"$source/%06d.png",'-vf',"scale=480:270,tile=4x$rows",
+                     '-frames:v','1',"$work/$($shot.name)-path.png")
+        } elseif ($Probe) {
             Encode @('-i',"$source/000000.png",'-vf','scale=768:432','-frames:v','1',"$work/$($shot.name)-preview.png")
         } else {
-            $movingFrames = if ($null -ne $shot.endSpeed) { [int]($shot.fadeSeconds * $fps) } else { $frames }
-            Assert-Motion $clean $frames $movingFrames
+            @{ still=$still; moving=$moving } | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 $captionFile
         }
         $resolved = (Resolve-Path -LiteralPath $source).Path
         if ($resolved -ne (Join-Path $work "$($shot.name)\png8")) { throw "Unexpected frame directory $resolved" }
@@ -273,13 +274,42 @@ try {
 } finally {
     "viewer $(Stop-SCViewer $viewer)"
 }
-if ($Probe) { return }
+}
+if ($Probe -or $PreviewPath -or $MasterOnly) { return }
 
 $null = New-Item -ItemType Directory -Force $output
 foreach ($variant in @('clean','captions')) {
     $list = "$work/$variant.txt"
+    foreach ($shot in $shots) {
+        Check-Space
+        $prefix = "$work/$($shot.name)"
+        $master = "$prefix-master.mp4"
+        $segment = "$prefix-$variant.mp4"
+        $filter = 'format=yuv420p'
+        if ($variant -eq 'captions') {
+            $labels = Get-Content -Raw -LiteralPath "$prefix-labels.json" | ConvertFrom-Json
+            $caption = "fontfile='$font':fontsize=40:fontcolor=white:shadowcolor=black@0.65:shadowx=2:shadowy=3:y=h-112"
+            if ($labels.still) {
+                $filter += ",drawtext=${caption}:x=96:text='$($labels.still)',drawtext=${caption}:x=w/2+96:text='$($labels.moving)'"
+            } else {
+                $filter += ",drawtext=${caption}:x=96:text='$($labels.moving)'"
+            }
+        }
+        $frames = $shot.seconds * $fps
+        # A full intra refresh changes the texture of the crown for one frame. Put it at the cut.
+        Encode @('-i',$master,'-vf',$filter,'-an','-c:v','libx264','-preset','fast','-profile:v','high',
+                 '-level:v','5.2','-crf','13','-maxrate','150M','-bufsize','150M',
+                 '-x264-params',"keyint=${frames}:scenecut=0:bframes=2:b-adapt=0:ipratio=1:pbratio=1:mbtree=0:aq-mode=1:aq-strength=0.4:qcomp=0.85",
+                 '-field_order','progressive','-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709',
+                 '-color_range','tv','-movflags','+faststart',$segment)
+        if ($variant -eq 'clean') {
+            $movingFrames = if ($null -ne $shot.endSpeed) { [int]($shot.fadeSeconds * $fps) } else { $frames }
+            Assert-Motion $segment $frames $movingFrames
+        }
+        "Encoded $($shot.name) $variant"
+    }
     $shots | ForEach-Object { "file '$($_.name)-$variant.mp4'" } | Set-Content -LiteralPath $list -Encoding ASCII
-    $suffix = if ($variant -eq 'clean') { $cleanSuffix } else { $captionsSuffix }
+    $suffix = if ($variant -eq 'clean') { '-clean' } else { '' }
     $file = "$output/$Name$suffix.mp4"
     Encode @('-f','concat','-safe','1','-i',$list,'-c','copy',
              '-bsf:v','h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0',
@@ -295,9 +325,16 @@ foreach ($variant in @('clean','captions')) {
     $keys = & $ffprobe -v error -skip_frame nokey -select_streams v:0 -show_frames `
         -show_entries frame=best_effort_timestamp_time -of csv=p=0 $file
     $times = @($keys | Where-Object { $_ -match '^\d+\.\d+' } | ForEach-Object { [double](($_ -split ',')[0]) })
-    if ($LASTEXITCODE -or $times.Count -ne 2 * $duration) { throw "$file has the wrong number of key frames" }
-    for ($i = 0; $i -lt $times.Count; ++$i) {
-        if ($times[$i] -ne $i / 2.0) { throw "$file has a key frame at $($times[$i]) seconds" }
+    $start = 0
+    $expectedKeys = foreach ($shot in $shots) {
+        $start
+        $start += $shot.seconds
+    }
+    if ($LASTEXITCODE -or ($times -join ',') -ne ($expectedKeys -join ',')) {
+        throw "$file has unexpected key frame times"
+    }
+    foreach ($shot in $shots) {
+        Remove-Item -LiteralPath "$work/$($shot.name)-$variant.mp4"
     }
     "$file $($data.format.duration) s $($v.nb_frames) frames $($data.format.bit_rate) bit/s"
 }
@@ -311,5 +348,5 @@ $sampleFrames = foreach ($shot in $shots) {
 }
 $pick = ($sampleFrames | ForEach-Object { "eq(n\,$_)"} ) -join '+'
 $rows = [int][math]::Ceiling($sampleFrames.Count / 4.0)
-Encode @('-i',"$output/$Name$captionsSuffix.mp4",'-vf',"select=$pick,scale=512:288:flags=lanczos,tile=4x$rows",
-         '-frames:v','1',"$work/contact.png")
+Encode @('-i',"$output/$Name.mp4",'-vf',"select=$pick,scale=512:288:flags=lanczos,tile=4x$rows",
+         '-frames:v','1',"$work/$Name-contact.png")
