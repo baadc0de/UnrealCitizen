@@ -82,6 +82,8 @@ fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anyt
             let mut item = UcContentItem { index: 77, ..Default::default() };
             let mut id_bytes = [77u8; 8];
             let mut id_required = 77u32;
+            let sky = UcSkyBody { star: [1 << 30, 0, 0], ..Default::default() };
+            let (mut sun, mut local) = (UcSun { reserved: 77, ..Default::default() }, UcLocalSun { reserved: 77, ..Default::default() });
             let calls: Vec<(&str, u32)> = vec![
                 ("uc_create", uc_create(&config, &mut out_session)),
                 ("uc_create_with_pack", uc_create_with_pack(&config, pack.as_ptr(), pack.len() as u32, &mut out_session)),
@@ -110,6 +112,9 @@ fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anyt
                 ("uc_content_count", uc_content_count(s, UC_CONTENT_VEHICLE, &mut count)),
                 ("uc_content_item", uc_content_item(s, UC_CONTENT_VEHICLE, 0, &mut item)),
                 ("uc_content_id", uc_content_id(s, UC_CONTENT_VEHICLE, 0, id_bytes.as_mut_ptr(), 8, &mut id_required)),
+                ("uc_create_at", uc_create_at(&config, ptr::null(), 0, 0, 9, &mut out_session)),
+                ("uc_sun", uc_sun(&sky, 9, &mut sun)),
+                ("uc_local_sun", uc_local_sun(&sky, sky.star.as_ptr(), 9, &mut local)),
                 ("uc_stop", uc_stop(s)),
                 ("uc_registrar_destroy", uc_registrar_destroy(token)),
                 ("uc_destroy", uc_destroy(s)),
@@ -122,10 +127,10 @@ fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anyt
             );
             assert_eq!((receipt.tick, out_token, grant_admission.code, view.tick), (77, 77, 77, 77), "no output written");
             assert_eq!((handle, commands, grants, count, item.index, id_required), (77, 77, 77, 77, 77, 77), "no output written");
-            assert_eq!(id_bytes, [77; 8], "no output written");
+            assert_eq!((id_bytes, sun.reserved, local.reserved), ([77; 8], 77, 77), "no output written");
             calls
         };
-        assert_eq!(refused.len(), 27, "every export of ucsim.h but uc_get_api");
+        assert_eq!(refused.len(), 30, "every export of ucsim.h but uc_get_api");
 
         for (what, code) in &refused {
             assert_eq!(*code, UC_BAD_FP_MODE, "{what}");
@@ -194,7 +199,7 @@ fn debug_builds_assert_the_live_workers_mode_at_start() {
         let config = UcConfig { mode: UC_LIVE, ..route_config() };
         let s = {
             let _fake = fake::Scope::new(FTZ_DAZ);
-            Box::into_raw(create_session(config, None, false).ok().expect("a live session"))
+            Box::into_raw(create_session(config, None, false, 0).ok().expect("a live session"))
         };
         let until = Instant::now() + Duration::from_secs(5);
         let st = loop {

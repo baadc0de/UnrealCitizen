@@ -639,6 +639,14 @@ void FUCShipIdentity::Invariant(FUCPlacement& P, const FString& Why)
 void FUCShipIdentity::Tick(uint64 SealedTick)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
+    if (!LastSealed && SealedTick)
+    {
+        // The session's first latch. A wait that began before it was stored as tick 1, for want of a tick; the session may
+        // have started at any label (docs/07-sky-and-weather.md section 5), so the wait counts from here.
+        for (TPair<uint64, FUCPlacement>& P : Placements)
+            for (uint64* Since : {&P.Value.FirstSubmitTick, &P.Value.FirstAttemptTick, &P.Value.RegisterBusySince})
+                if (*Since) *Since = SealedTick;
+    }
     LastSealed = FMath::Max(LastSealed, SealedTick);
     if (!Session || Session->IsClosed() || Stopped()) return;
     TArray<uint64> Tokens;
