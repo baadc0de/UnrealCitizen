@@ -829,6 +829,7 @@ void ASCVehicle::BeginPlay()
     Super::BeginPlay();
     if (ActorHasTag(SCPlantWind::Tag))
     {
+        SCPlantWind::BeginShadows(*this);
         FLinearColor Wind = SCPlantWind::Read(*GetWorld());
         Wind.A = SCPlantWind::Breeze;
         SCPlantWind::Set(*GetWorld(), Wind);
@@ -843,6 +844,7 @@ void ASCVehicle::BeginPlay()
 }
 void ASCVehicle::EndPlay(const EEndPlayReason::Type Reason)
 {
+    SCPlantWind::EndShadows(*this);
     ReleaseLiftsOnTeardown(); // WP-N5b: no lift lease outlives its vehicle
     EndArbiterSession();      // review r9 #9: what it owes for its grant session is settled once
     if (USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this)) Audio->RemoveScene(this);

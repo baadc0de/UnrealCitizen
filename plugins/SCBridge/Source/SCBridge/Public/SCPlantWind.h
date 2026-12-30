@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 class UWorld;
+class UObject;
 
 namespace SCPlantWind
 {
@@ -17,6 +18,8 @@ inline constexpr int32 CoverDistanceCm = 4000;
 
 SCBRIDGE_API FLinearColor Read(UWorld& World);
 SCBRIDGE_API void Set(UWorld& World, FLinearColor Wind);
+void BeginShadows(const UObject& Owner);
+void EndShadows(const UObject& Owner);
 SCBRIDGE_API float Phase(FVector WorldPoint, FVector WindDirection, float InstancePhase);
 SCBRIDGE_API int32 Track(const FTransform& WorldTransform, FVector WindDirection, float InstancePhase);
 }

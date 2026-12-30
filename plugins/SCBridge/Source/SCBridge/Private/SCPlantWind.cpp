@@ -13,9 +13,30 @@
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
+#include "Scalability.h"
 
 namespace
 {
+const FName PlantShadowTag(TEXT("SCPlantShadows"));
+TSet<const UObject*> PlantShadowOwners;
+FDelegateHandle ShadowQualityChanged;
+
+void SetPlantShadows(bool bActive)
+{
+    static constexpr struct { const TCHAR* Name; float Bias; } Settings[] = {
+        {TEXT("r.Shadow.NaniteLODBias"), 3.5f},
+        {TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional"), -.5f},
+    };
+    for (const auto& Setting : Settings)
+        if (auto* CVar = IConsoleManager::Get().FindConsoleVariable(Setting.Name))
+        {
+            // Removing our tag reveals the current engine or user setting, including changes made while here.
+            CVar->Unset(ECVF_SetByTemp, PlantShadowTag);
+            if (bActive && CVar->GetFloat() < Setting.Bias)
+                CVar->Set(Setting.Bias, ECVF_SetByTemp, PlantShadowTag);
+        }
+}
+
 UMaterialParameterCollectionInstance* Collection(UWorld& World)
 {
     auto* MPC = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/SCBridge/Materials/MPC_SCWind.MPC_SCWind"));
@@ -173,6 +194,27 @@ FAutoConsoleCommandWithWorldAndArgs LensCommand(TEXT("sc.PlantWind.Lens"), TEXT(
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Lens));
 FAutoConsoleCommandWithWorldAndArgs ShowShipCommand(TEXT("sc.PlantWind.ShowShip"), TEXT("Set the parked ship's visibility for a wind shot."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ShowShip));
+}
+
+void SCPlantWind::BeginShadows(const UObject& Owner)
+{
+    const bool bFirst = PlantShadowOwners.IsEmpty();
+    PlantShadowOwners.Add(&Owner);
+    if (!bFirst) return;
+    SetPlantShadows(true);
+    ShadowQualityChanged = Scalability::OnScalabilitySettingsChanged.AddLambda(
+        [ShadowQuality = Scalability::GetQualityLevels().ShadowQuality](const Scalability::FQualityLevels& Levels) mutable {
+            if (ShadowQuality == Levels.ShadowQuality) return;
+            ShadowQuality = Levels.ShadowQuality;
+            SetPlantShadows(true);
+        });
+}
+
+void SCPlantWind::EndShadows(const UObject& Owner)
+{
+    if (!PlantShadowOwners.Remove(&Owner) || !PlantShadowOwners.IsEmpty()) return;
+    Scalability::OnScalabilitySettingsChanged.Remove(ShadowQualityChanged);
+    SetPlantShadows(false);
 }
 
 FLinearColor SCPlantWind::Read(UWorld& World)
