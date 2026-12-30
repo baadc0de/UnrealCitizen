@@ -1,4 +1,5 @@
 #include "UCValleyLoad.h"
+#include "SCFoliageWind.h"
 
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -217,7 +218,15 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, bool bMillion, 
                 Error = TEXT("The renderer did not accept all the copied instances.");
                 return false;
             }
-            if (Part.bPlant) Plants.Add(&To);
+            if (Part.bPlant)
+            {
+                const bool bVoxel = To.GetStaticMesh() && SCFoliageWind::HasVoxels(*To.GetStaticMesh());
+                const auto* From = Part.Source;
+                const int32 Limit = bVoxel ? (From->ComponentHasTag(TEXT("SCVoxelWind")) ? From->GetWorldPositionOffsetDisableDistance() : 0) : MAX_int32;
+                Plants.Add({&To, Limit});
+                To.SetEvaluateWorldPositionOffset(Limit > 0);
+                To.SetWorldPositionOffsetDisableDistance(FMath::Min(WindDistance, Limit));
+            }
             To.RegisterComponent();
             ++Components;
             if (To.GetVisibleFlag()) Primitives += To.GetInstanceCount();
@@ -274,11 +283,12 @@ bool AUCValleyLoad::ApplyVariant(const FString& Name, FString& Error)
     // Apply the component switches even on the first leg. A copied mesh can have different prepared defaults.
     if (Variant.IsEmpty() || WantedWind != WindDistance || bWantedRayTracing != bPlantsInRayTracing)
         for (const auto& Plant : Plants)
-            if (Plant.IsValid())
+            if (auto* Component = Plant.Component.Get())
             {
-                Plant->SetEvaluateWorldPositionOffset(WantedWind != 0);
-                Plant->SetWorldPositionOffsetDisableDistance(WantedWind);
-                Plant->SetVisibleInRayTracing(bWantedRayTracing);
+                const int32 Distance = FMath::Min(WantedWind, Plant.WindLimit);
+                Component->SetEvaluateWorldPositionOffset(Distance > 0);
+                Component->SetWorldPositionOffsetDisableDistance(Distance);
+                Component->SetVisibleInRayTracing(bWantedRayTracing);
             }
     WindDistance = WantedWind;
     bPlantsInRayTracing = bWantedRayTracing;

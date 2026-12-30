@@ -1,7 +1,11 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "HAL/IConsoleManager.h"
+#include "IImageWrapper.h"
+#include "IImageWrapperModule.h"
+#include "Modules/ModuleManager.h"
 #include "SCMeshes.h"
+#include "SCFoliageWind.h"
 #include "SCPackageSource.h"
 #include "SCPackageReader.h"
 #include "SCMeshImporter.h"
@@ -103,6 +107,114 @@ TArray<uint8> EditGLB(const TArray<uint8>& Bytes, TFunctionRef<void(TSharedPtr<F
     Append32(B, J.Num()); Append32(B, 0x4e4f534a); B.Append(J);
     B.Append(Bytes.GetData() + 20 + JsonSize, Bytes.Num() - 20 - JsonSize); return B;
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLeafCutTest, "SCBridge.Import.LeafCut", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLeafCutTest::RunTest(const FString& Parameters)
+{
+    FMemorySource Source = Triangle();
+    const FString Path = TEXT("triangle.glb");
+    Source.Files[Path] = EditGLB(Source.Files[Path], [](const TSharedPtr<FJsonObject>& Json) {
+        const auto Material = MakeShared<FJsonObject>();
+        const auto Extras = MakeShared<FJsonObject>();
+        const auto Semantic = MakeShared<FJsonObject>();
+        const auto Packed = MakeShared<FJsonObject>();
+        Packed->SetNumberField(TEXT("PackedVertexData"), 1);
+        Semantic->SetObjectField(TEXT("public_params"), Packed);
+        Extras->SetStringField(TEXT("shader"), TEXT("Vegetation"));
+        Extras->SetObjectField(TEXT("semantic"), Semantic);
+        Material->SetObjectField(TEXT("extras"), Extras);
+        Material->SetStringField(TEXT("alphaMode"), TEXT("MASK"));
+        Json->SetArrayField(TEXT("materials"), {MakeShared<FJsonValueObject>(Material)});
+        Json->GetArrayField(TEXT("meshes"))[0]->AsObject()->GetArrayField(TEXT("primitives"))[0]->AsObject()->SetNumberField(TEXT("material"), 0);
+    });
+    uint32 JsonSize;
+    FMemory::Memcpy(&JsonSize, Source.Files[Path].GetData() + 12, 4);
+    uint8* Bin = Source.Files[Path].GetData() + 28 + JsonSize;
+    const float MiddleNormal[] = {0.6f, 0, 0.8f};
+    const float MiddleTangent[] = {0.8f, 0, -0.6f};
+    FMemory::Memcpy(Bin + 48, MiddleNormal, sizeof(MiddleNormal));
+    FMemory::Memcpy(Bin + 88, MiddleTangent, sizeof(MiddleTangent));
+    FSCMaterialSet Sidecar;
+    FSCSubmaterial& Leaves = Sidecar.Submaterials.AddDefaulted_GetRef();
+    Leaves.ShaderFamily = TEXT("Vegetation");
+    Leaves.Json = TEXT(R"({"alpha_config":{"alpha_test":0.5},"texture_slots":[{"slot":"TexSlot3","export_path":"leaf.png"}]})");
+    const FSCMaterialSet* Sidecars[] = {&Sidecar};
+
+    constexpr int32 Size = 256;
+    constexpr double Radius = 0.21;
+    auto& Module = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+    auto WriteAlpha = [&](bool bEmpty) {
+        TArray<FColor> Pixels;
+        Pixels.SetNumUninitialized(Size * Size);
+        for (int32 Y = 0; Y < Size; ++Y)
+            for (int32 X = 0; X < Size; ++X)
+            {
+                const FVector2d UV((X + 0.5) / Size, (Y + 0.5) / Size);
+                const double Distance = (UV - FVector2d(0.33, 0.34)).Length();
+                const int32 Alpha = FMath::RoundToInt(128 + (Radius - Distance) * Size * 20);
+                Pixels[Y * Size + X] = FColor(255, 255, 255, bEmpty ? 0 : FMath::Clamp(Alpha, 0, 255));
+            }
+        auto Png = Module.CreateImageWrapper(EImageFormat::PNG);
+        Png->SetRaw(Pixels.GetData(), Pixels.Num() * sizeof(FColor), Size, Size, ERGBFormat::BGRA, 8);
+        const TArray64<uint8> Encoded = Png->GetCompressed();
+        Source.Files.FindOrAdd(TEXT("leaf.png")).Reset();
+        Source.Files[TEXT("leaf.png")].Append(Encoded.GetData(), Encoded.Num());
+    };
+    auto* Switch = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
+    auto* OutlineError = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
+    const FName TestTag(TEXT("SCBridge.Import.LeafCut"));
+    const IConsoleVariable::FSetContext Override(ECVF_SetByConsole, TestTag);
+    ON_SCOPE_EXIT { Switch->Unset(ECVF_SetByConsole, TestTag); OutlineError->Unset(ECVF_SetByConsole, TestTag); };
+    Switch->Set(1, Override);
+    OutlineError->Set(0.75f, Override);
+    WriteAlpha(false);
+    FSCDerivedMesh Cut;
+    FString Error;
+    if (!FSCMeshImporter::Derive(Source, Path, Cut, Error, Sidecars)) { AddError(Error); return false; }
+    TestTrue(TEXT("cut plant can voxelize"), Cut.bVoxelizePlant);
+    FStaticMeshConstAttributes Attr(Cut.Description);
+    const auto UVs = Attr.GetVertexInstanceUVs();
+    double Area = 0;
+    for (FTriangleID Triangle : Cut.Description.Triangles().GetElementIDs())
+    {
+        const auto Corners = Cut.Description.GetTriangleVertexInstances(Triangle);
+        const FVector2d A(UVs.Get(Corners[0], 0)), B(UVs.Get(Corners[1], 0)), C(UVs.Get(Corners[2], 0));
+        Area += FMath::Abs(FVector2d::CrossProduct(B - A, C - A)) * 0.5;
+        TestTrue(TEXT("triangle keeps its owning node"), Cut.TriangleNodes.Contains(Triangle));
+        for (const auto Corner : Corners)
+        {
+            const FVector2f UV = UVs.Get(Corner, 0);
+            TestTrue(TEXT("interpolated UV1"), UVs.Get(Corner, 1).Equals(FVector2f(0.2f, 0.3f) + FVector2f(1,1) * (0.2f * UV.X + 0.4f * UV.Y), 1e-5f));
+            TestTrue(TEXT("interpolated wind"), UVs.Get(Corner, 2).Equals(
+                FVector2f(1 - (95.0f / 127) * UV.X - UV.Y, (31 + 128 * UV.X) / 224), 1e-5f));
+            TestTrue(TEXT("interpolated colour"), Attr.GetVertexInstanceColors()[Corner].Equals(FVector4f(UV.X + UV.Y, 0, UV.X + UV.Y, 1), 1e-5f));
+            const FVector Normal = FVector(0.6 * UV.X, 0, 1 - 0.2 * UV.X).GetSafeNormal();
+            const FVector Tangent = FVector(1 - 0.2 * UV.X, 0, -0.6 * UV.X).GetSafeNormal();
+            TestTrue(TEXT("interpolated normal"), Attr.GetVertexInstanceNormals()[Corner].Equals(FVector3f(FSCMeshes::Position(Normal).GetSafeNormal()), 1e-5f));
+            TestTrue(TEXT("interpolated tangent"), Attr.GetVertexInstanceTangents()[Corner].Equals(FVector3f(FSCMeshes::Position(Tangent).GetSafeNormal()), 1e-5f));
+        }
+    }
+    const double Expected = UE_PI * Radius * Radius;
+    TestTrue(FString::Printf(TEXT("disc area %.5f within 2%% of %.5f"), Area, Expected), FMath::Abs(Area / Expected - 1) < 0.02);
+
+    WriteAlpha(true);
+    FSCDerivedMesh Empty;
+    TestTrue(TEXT("derive empty alpha"), FSCMeshImporter::Derive(Source, Path, Empty, Error, Sidecars));
+    TestEqual(TEXT("empty card leaves no triangles"), Empty.Description.Triangles().Num(), 0);
+    TestNotEqual(TEXT("changed coverage changes the key"), Cut.ContentHash, Empty.ContentHash);
+
+    Source.Files.Remove(TEXT("leaf.png"));
+    FSCDerivedMesh Missing;
+    TestTrue(TEXT("derive missing alpha"), FSCMeshImporter::Derive(Source, Path, Missing, Error, Sidecars));
+    TestEqual(TEXT("missing texture keeps the card"), Missing.Description.Triangles().Num(), 1);
+    TestFalse(TEXT("missing coverage keeps PreserveArea"), Missing.bVoxelizePlant);
+    TestTrue(TEXT("missing coverage warns"), !Missing.Warnings.IsEmpty());
+    return true;
+}
+
+namespace
+{
 void TarEntry(TArray<uint8>& Out, const FString& Name, const FString& Prefix, char Type, const FString& Payload, uint64 DeclaredSize = MAX_uint64)
 {
     TArray<uint8> Header; Header.SetNumZeroed(512);
@@ -875,6 +987,16 @@ bool FSCBasis::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlantMeshes, "SCBridge.Mesh.Plants", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCPlantMeshes::RunTest(const FString&)
 {
+    TestEqual(TEXT("Ten-centimetre voxels at 1080p and a 60-degree vertical FOV"),
+        SCFoliageWind::ProjectedDistanceCm(10.0, 1080, 60.0, 1.0), 9353);
+    TestEqual(TEXT("Higher resolution delays the transition"),
+        SCFoliageWind::ProjectedDistanceCm(10.0, 2160, 60.0, 1.0), 18706);
+    TestEqual(TEXT("Coarser edge budget brings the transition closer"),
+        SCFoliageWind::ProjectedDistanceCm(10.0, 1080, 60.0, 2.0), 4676);
+    TestEqual(TEXT("A wider FOV brings the transition closer"),
+        SCFoliageWind::ProjectedDistanceCm(10.0, 1080, 100.0, 1.0), 4531);
+    TestEqual(TEXT("Missing voxel size has no usable transition distance"),
+        SCFoliageWind::ProjectedDistanceCm(0.0, 1080, 60.0, 1.0), 0);
     struct FLayout
     {
         const TCHAR* Family;

@@ -17,10 +17,11 @@ namespace SCPrepareValley
  *  key.json, of kit.json and of the writer, and the digest of the pack. */
 struct FStamp
 {
-    FString Key, Kit, Pack, Writer;
+    FString Key, Kit, Pack, Writer, Leaves;
     bool operator==(const FStamp&) const = default;
 };
 FString StampLines(const FStamp& Stamp);
+FString LeafSettings(TOptional<int32> OutlineVersion = {});
 /** The stamp a valley's level carries; false when it has none (or not every value). */
 bool ReadStamp(const FString& Level, FStamp& Out);
 

@@ -50,6 +50,7 @@ struct SCBRIDGE_API FSCDerivedMesh
     TSet<int32> BlendedSlots;
     bool bEnableNanite = true;
     bool bPlant = false;
+    bool bVoxelizePlant = false;
     TSet<int32> CutLeafSlots; // Slots whose alpha test is already represented by the geometry.
     bool bHasGeometry = false;
     TMap<FString, FMatrix> Nodes; // glTF world matrices, before host conversion
