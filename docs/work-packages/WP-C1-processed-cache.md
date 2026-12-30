@@ -55,7 +55,8 @@ That LOD 0 Gladius result was **0.778 s** above the under-three-second goal. Sin
 runtime Nanite cache and an index for imported ships. The index stores prepared mesh records under the exact package
 contents, import settings and mesh cache format. It keeps helper frames, material slots, rig inputs and collision
 references. Each record can fall back to the GLB if it or a referenced mesh is missing. Skeletons and skeletal meshes
-are still built when the ship loads.
+are still built when the ship loads. The key cannot see a change of code: whoever changes what a prepared record holds,
+or how a mesh is split (`FSCMaterialBuilder::RequiresNonNanite`), raises `EntityIndexFormat` in `SCImportJob.cpp`.
 
 On the GPU, `VIEWER_LOAD` reports assembly as `total_s` and the first complete submitted frame as `first_picture_s`.
 The latter waits for the ship's parts and lights, component pipeline precaching and the GPU fence after that frame.
@@ -69,7 +70,7 @@ The controls used the same Shipping binary and warm mesh caches.
 
 | Ship | Request to picture, control | Request to picture, indexed | Launch to picture, indexed | GLB reads, control / indexed |
 | --- | ---: | ---: | ---: | ---: |
-| Gladius | 5.346 s | 2.019 s | 5.381 s | 47 / 0 |
+| Gladius | 5.346 s, then 4.270 s | 2.019 s | 5.381 s | 47 / 0 |
 | Hercules C2 | 15.420 s | 7.665 s | 10.793 s | 420 / 0 |
 
 Both paths restored 209 Gladius and 753 C2 Nanite mesh variants. Bounds, light counts and physics-grid counts matched.

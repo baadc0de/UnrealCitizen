@@ -385,6 +385,8 @@ Cache boundaries for WP-C1:
   fine geometry pages as needed. The importer still places components and binds lights
   and materials on each fresh load. See [WP-C1](../docs/work-packages/WP-C1-processed-cache.md)
   for the XL hangar and C2 measurements.
+- A ship that was loaded before comes from an index in the same folder and reads no GLB; `-SCDisableEntityIndex`
+  takes the way over the GLBs, for comparison.
 - `-SCStreamGeometry` enables the cold-load preview in Editor `-game`. Eligible
   cold mesh variants start with smaller render proxies, then build their exact
   meshes when the camera approaches or sees enough projected detail. The source

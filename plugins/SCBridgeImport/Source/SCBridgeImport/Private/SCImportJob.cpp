@@ -326,7 +326,8 @@ struct FMeshSlot : FPreparedMesh
     TSet<int32> GamePhysicsVariants; // indices into Variants
 };
 
-// Each mesh record can be fetched and evicted independently. Bump when its data or preparation changes.
+// Each mesh record can be fetched and evicted independently. Bump when its data or preparation changes; that includes
+// how RequiresNonNanite splits a mesh, because the key cannot see a change of code.
 constexpr int32 EntityIndexFormat = 1;
 
 #if SC_WITH_MESH_BUILDER
