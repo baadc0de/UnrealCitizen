@@ -9,6 +9,8 @@ public:
     virtual bool Exists(const FString& Path) const = 0;
     virtual bool ReadBytes(const FString& Path, TArray<uint8>& Out, FString& Error) const = 0;
     virtual TArray<FString> ListFiles(const FString& Prefix = TEXT("")) const = 0;
+    /** Content identity for immutable packages. Empty when a source cannot vouch for its inputs. */
+    virtual FString ContentId() const { return {}; }
     // Reject absolute paths, traversal, drive prefixes and embedded NULs; accept slash/backslash.
     static bool Normalize(const FString& Path, FString& Out);
 };
@@ -95,6 +97,7 @@ public:
     bool Exists(const FString& Path) const override;
     bool ReadBytes(const FString& Path, TArray<uint8>& Out, FString& OutError) const override;
     TArray<FString> ListFiles(const FString& Prefix = TEXT("")) const override;
+    FString ContentId() const override;
 private:
     struct FEntry { int64 Offset; int64 Size; };
     FSCPackageBytes Bytes; // a whole ship at LOD 0 exceeds 2 GiB; each entry stays below it (ReadBytes)

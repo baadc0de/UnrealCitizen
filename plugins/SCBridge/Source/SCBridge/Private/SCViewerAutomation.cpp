@@ -992,7 +992,7 @@ void FSCViewerAutomation::Tick()
     if (!S) return;
     TickScript(*S);
     ApplyPlayerOptions(*S);
-    if (S->IsBusy()) return;
+    if (S->IsBusy() || S->HasPendingLoadPicture()) return;
     // -SCCamera once a vehicle is in the scene: after the queue's load, or one brought another way (a game scenario, a
     // menu, the folder harness) when the queue has none; a camera that cannot take yet (first person before the
     // vehicle's collision) is asked again.

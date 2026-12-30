@@ -35,6 +35,9 @@ struct SCBRIDGE_API FSCImportTimings
 {
     double Read = 0, Derive = 0, DeriveWait = 0, Prepare = 0, PrepareWait = 0;
     double Collision = 0, Build = 0, Materials = 0, Assemble = 0;
+    double GameThread = 0, GlbRead = 0, IndexRead = 0, MeshRestore = 0, RigBuild = 0;
+    double MaterialWait = 0, TextureDecode = 0, TextureCreate = 0, Sound = 0, Lights = 0;
+    int32 GlbReads = 0, IndexedMeshes = 0;
     int32 DeferredRigidParts = 0;
 };
 

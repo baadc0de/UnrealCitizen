@@ -1,5 +1,6 @@
 #include "SCPackageSource.h"
 #include "HAL/FileManager.h"
+#include "Hash/Blake3.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #if PLATFORM_UNIX
@@ -177,6 +178,10 @@ bool FSCTarPackageSource::Exists(const FString& Path) const
 {
     FString Normal;
     return IsValid() && Normalize(Path, Normal) && Entries.Contains(Normal);
+}
+FString FSCTarPackageSource::ContentId() const
+{
+    return IsValid() ? LexToString(FBlake3::HashBuffer(Bytes.GetData(), Bytes.Num())) : FString();
 }
 bool FSCTarPackageSource::ReadBytes(const FString& Path, TArray<uint8>& Out, FString& OutError) const
 {

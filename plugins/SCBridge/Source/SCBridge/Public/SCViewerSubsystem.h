@@ -197,6 +197,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") bool IsBusy() const;
     /** The environment or a vehicle has been imported and is not drawn yet, or its lights are not (ASCVehicle::IsAppearing). */
     bool IsAppearing() const;
+    bool HasPendingLoadPicture() const { return LoadPicture.IsValid(); }
     /** A game environment (e.g. a hangar object container exported as a decomposed package folder) imported beside
      *  the ship, outside the vehicle slot; the map's own hangar geometry and lights are hidden while it is loaded.
      *  Folder: a package folder on disk; a `*.socpak` archive path: exported from the open archive (cached, textures
@@ -476,6 +477,8 @@ private:
     void StepLoad(bool bBlocking);
     void StartImport();
     void FinishLoad(ESCLoadPhase Result, const FString& Error);
+    void TickLoadPicture();
+    void LogLoadPicture(double PictureSeconds = -1., double PipelineWait = 0., double SubmitWait = 0., double GPUWait = 0.);
     /** bForPendingLoad: the previous ship goes for the load in progress (requests waiting for that load stay queued). */
     void UnloadInternal(bool bCollect, bool bKeepExtras = false, bool bForPendingLoad = false);
     bool bGarageLoad = false;
@@ -534,6 +537,9 @@ private:
     UPROPERTY() TObjectPtr<USCViewOptions> LoadOptions;
     ESCLoadPhase Phase = ESCLoadPhase::Idle;
     FSCLoadReport Report;
+    FSCImportTimings LoadTimings;
+    struct FLoadPicture;
+    TSharedPtr<FLoadPicture> LoadPicture;
     FString PendingEntity, PendingKey, LoadedEntity, LoadedKey;
     /** The prepared level the pending / loaded ship streams from (empty: imported). */
     FString PendingShipLevel, LoadedShipLevel;

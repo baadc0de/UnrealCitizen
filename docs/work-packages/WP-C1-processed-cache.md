@@ -51,8 +51,32 @@ dropped from **1.9325 s** to **0.5766 s**. GLB derive worker time stayed at appr
 import cursor waiting **0.3697 s** as it caught up with the workers. Whole-process time went from **10.29 s** to
 **9.59 s**. The grouped NullRHI suite passed eight tests, including the exact lighting-sample comparison.
 
-The recorded LOD 0 Gladius result is **0.778 s** above the under-three-second gate. The entity index and
-persistent skeletal data remain open. A packaged viewer stores only PNG mips here: the editor host alone writes mesh packages.
+That LOD 0 Gladius result was **0.778 s** above the under-three-second goal. Since then the Shipping viewer has gained a
+runtime Nanite cache and an index for imported ships. The index stores prepared mesh records under the exact package
+contents, import settings and mesh cache format. It keeps helper frames, material slots, rig inputs and collision
+references. Each record can fall back to the GLB if it or a referenced mesh is missing. Skeletons and skeletal meshes
+are still built when the ship loads. The key cannot see a change of code: whoever changes what a prepared record holds,
+or how a mesh is split (`FSCMaterialBuilder::RequiresNonNanite`), raises `EntityIndexFormat` in `SCImportJob.cpp`.
+
+On the GPU, `VIEWER_LOAD` reports assembly as `total_s` and the first complete submitted frame as `first_picture_s`.
+The latter waits for the ship's parts and lights, component pipeline precaching and the GPU fence after that frame.
+Texture creation on the game thread and the GPU drain are timed separately. For a control run against the same
+processed meshes, use `-SCDisableEntityIndex`.
+
+### Shipping GPU restarts
+
+These Win64 D3D12 runs used the default load options, LOD 0, mip 0 and a 1920 × 1080 offscreen viewport.
+The controls used the same Shipping binary and warm mesh caches.
+
+| Ship | Request to picture, control | Request to picture, indexed | Launch to picture, indexed | GLB reads, control / indexed |
+| --- | ---: | ---: | ---: | ---: |
+| Gladius | 5.346 s, then 4.270 s | 2.019 s | 5.381 s | 47 / 0 |
+| Hercules C2 | 15.420 s | 7.665 s | 10.793 s | 420 / 0 |
+
+Both paths restored 209 Gladius and 753 C2 Nanite mesh variants. Bounds, light counts and physics-grid counts matched.
+The warm index removed 3.112 s and 7.915 s of preparation wait respectively. Loading and verifying the layer-1
+tar still took 0.608 s and 2.046 s in the indexed runs. The C2 also spent 1.211 s creating textures on the game
+thread. Rig build and binding took 0.042 s for the Gladius and 0.007 s for the C2.
 
 For faster local feedback, the same procedural NullRHI route at LOD 2, mip 4 measured **14.398 s**
 with an empty processed cache and **2.653 s** on the warm restart. Whole-process time was **20.330 s**
@@ -124,7 +148,7 @@ The warm run restored 982 hangar and 1,782 C2 static mesh variants with zero sta
 cooks. The cold and warm runs agreed on the ship root position, cargo grids, door states, authored light
 counts and environment placement. All 197 streamable Nanite variants in the hangar and all 338 on the C2
 restored with the fine bulk pages unloaded. Nanite requests those pages by visibility and projected detail.
-The cache still validates the files and imports the GLB metadata for scene assembly. The first import
+These runs validated the cached files and still read the GLB metadata for scene assembly. The first import
 builds the full exported LOD and writes the processed cache. Deferring source geometry on first visit
 requires separate coarse and fine inputs, and a policy that keeps working collision and geometry visible
 through open doors and in reflections. Skeletal and non-Nanite detail remains eager.
