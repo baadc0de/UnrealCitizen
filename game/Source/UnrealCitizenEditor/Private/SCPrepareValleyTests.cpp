@@ -143,7 +143,7 @@ bool FSCPrepareValleyFilesTest::RunTest(const FString&)
     FValley Valley;
     const auto Slope = [](int32 X, int32 Y) { return (X - 64) * 100 + (Y - 64) * 40; };
     if (!CopyFiles(Copy, Slope, Written) || !TestTrue(TEXT("the files read: ") + Error, Read(Written, Valley, Error))) return false;
-    TestTrue(TEXT("their sizes"), Valley.Meshes.Num() == 3 && Valley.Ground.Num() == 3 && Valley.Tiles.Num() == 16 && Valley.Contact.Num() == 16 && Valley.Instances.Num() == 9);
+    TestTrue(TEXT("their sizes"), Valley.Meshes.Num() == 3 && Valley.Surfaces.Num() == 3 && Valley.Tiles.Num() == 16 && Valley.Contact.Num() == 16 && Valley.Instances.Num() == 9);
     TestTrue(TEXT("the plants and the rock"), Valley.Meshes[0].bPlant && !Valley.Meshes[1].bPlant && Valley.Meshes[2].bPlant);
     // A tile of the core at the ring: its own posts, then the ring's (flat, 0) between its posts, on the ring's triangles.
     const FTile* Corner = Valley.Tiles.FindByPredicate([](const FTile& T) { return T.Name() == TEXT("core_1_0"); });
@@ -323,9 +323,14 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         {
             ++Ground;
             TestTrue(C->GetName() + TEXT(" is ground for Lumen"), C->bLumenHeightfield && Mesh->IsNaniteEnabled());
-            UTexture* Color = nullptr;
-            C->GetMaterial(0)->GetTextureParameterValue(FMaterialParameterInfo(TEXT("DiffuseMap")), Color);
-            TestTrue(C->GetName() + TEXT(" has the first layer's colour"), IsSaved(Color));
+            for (const TCHAR* Name : {TEXT("Color1"), TEXT("Color2"), TEXT("Color3"), TEXT("Height3")})
+            {
+                UTexture* Picture = nullptr;
+                C->GetMaterial(0)->GetTextureParameterValue(FMaterialParameterInfo(Name), Picture);
+                TestTrue(FString::Printf(TEXT("%s has its picture %s"), *C->GetName(), Name), IsSaved(Picture));
+            }
+            float Tile = 0;
+            TestTrue(C->GetName() + TEXT(" has the first layer's tile"), C->GetMaterial(0)->GetScalarParameterValue(FMaterialParameterInfo(TEXT("TileM1")), Tile) && Tile == 2.f);
         }
     }
     TestTrue(FString::Printf(TEXT("ground %d, contact %d, instances %d, plants %d, covers %d"), Ground, Contact, Instances, Plants, Covers),
