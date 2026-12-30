@@ -1,8 +1,12 @@
 #include "SCPlantWind.h"
+#include "SCViewerPawn.h"
+#include "SCViewerSubsystem.h"
 
 #include "Animation/AnimSequenceTransformProviderData.h"
+#include "Camera/CameraComponent.h"
 #include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
@@ -102,7 +106,7 @@ void AuditWind(const TArray<FString>&, UWorld* World)
             UnexpectedCollision += Component->GetCollisionEnabled() != ECollisionEnabled::NoCollision;
             if (const auto* Skinned = Cast<UInstancedSkinnedMeshComponent>(Component))
             {
-                if (Skinned->ComponentHasTag(TEXT("SCCover"))) Cover += Skinned->GetInstanceCount();
+                if (Skinned->ComponentHasTag(SCPlantWind::CoverTag)) Cover += Skinned->GetInstanceCount();
                 else Woody += Skinned->GetInstanceCount();
                 if (!Skinned->GetTransformProvider() || !Skinned->GetSkinnedAsset()) ++MissingTracks;
             }
@@ -112,12 +116,37 @@ void AuditWind(const TArray<FString>&, UWorld* World)
         Woody, Cover, Contact, UnexpectedCollision, MissingTracks);
 }
 
+void Sun(const TArray<FString>& Args, UWorld* World)
+{
+    double Elevation, Heading;
+    if (!World || Args.Num() != 2 || !LexTryParseString(Elevation, *Args[0]) || !LexTryParseString(Heading, *Args[1])
+        || !FMath::IsFinite(Elevation) || !FMath::IsFinite(Heading)) return;
+    for (TActorIterator<ADirectionalLight> Light(World); Light; ++Light)
+        if (!Light->IsHidden())
+        {
+            Light->SetActorRotation(FRotator(-Elevation, Heading, 0.));
+            break;
+        }
+}
+
+void Lens(const TArray<FString>& Args, UWorld* World)
+{
+    float Fov;
+    if (!World || Args.Num() != 1 || !LexTryParseString(Fov, *Args[0]) || Fov < 15.f || Fov > 120.f) return;
+    if (auto* Viewer = USCViewerSubsystem::Get(World))
+        if (auto* Pawn = Viewer->GetViewerPawn()) Pawn->Camera->SetFieldOfView(Fov);
+}
+
 FAutoConsoleCommandWithWorldAndArgs WindCommand(TEXT("sc.PlantWind"), TEXT("Set plant wind in m/s, optionally with a heading in degrees."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&SetWind));
 FAutoConsoleCommandWithWorldAndArgs FreezeCommand(TEXT("sc.PlantWind.Freeze"), TEXT("Freeze (1) or resume (0) plant bones."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FreezeWind));
 FAutoConsoleCommandWithWorldAndArgs AuditCommand(TEXT("sc.PlantWind.Audit"), TEXT("Count prepared plant instances and contact holders."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&AuditWind));
+FAutoConsoleCommandWithWorldAndArgs SunCommand(TEXT("sc.PlantWind.Sun"), TEXT("Aim the scene sun for a wind shot, using elevation and heading."),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Sun));
+FAutoConsoleCommandWithWorldAndArgs LensCommand(TEXT("sc.PlantWind.Lens"), TEXT("Set the viewer field of view for a wind shot."),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Lens));
 }
 
 FLinearColor SCPlantWind::Read(UWorld& World)

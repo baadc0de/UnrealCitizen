@@ -7,6 +7,7 @@ class UWorld;
 namespace SCPlantWind
 {
 inline const FName Tag(TEXT("SCPlantWind"));
+inline const FName CoverTag(TEXT("SCWindCover"));
 inline constexpr int32 Directions = 8;
 inline constexpr int32 Phases = 8;
 inline constexpr float PeriodSeconds = 8.f;

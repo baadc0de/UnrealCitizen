@@ -356,17 +356,26 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
             const auto SpeciesRecord = Entry->AsObject();
             const TArray<TSharedPtr<FJsonValue>>* Variants;
             if (!SpeciesRecord || !SpeciesRecord->TryGetArrayField(TEXT("variants"), Variants)) continue;
+            // A species with an authored stem collider also has woody variants that omit their own collider.
+            const bool bWoody = Variants->ContainsByPredicate([&](const auto& Variant) {
+                const auto Record = Variant->AsObject();
+                int32 Index, Stem = 0;
+                bool bLitter = false;
+                if (!Record || !Record->TryGetNumberField(TEXT("mesh"), Index) || !Meshes->IsValidIndex(Index)) return false;
+                Record->TryGetBoolField(TEXT("litter"), bLitter);
+                const auto Mesh = (*Meshes)[Index]->AsObject();
+                return !bLitter && Mesh && Mesh->TryGetNumberField(TEXT("stem_mm"), Stem) && Stem > 0;
+            });
             for (const auto& Variant : *Variants)
             {
                 const auto Record = Variant->AsObject();
                 if (!Record) continue;
                 int32 Index;
-                bool bLitter = false, bCover = false;
+                bool bLitter = false;
                 Record->TryGetBoolField(TEXT("litter"), bLitter);
-                Record->TryGetBoolField(TEXT("cover"), bCover);
                 if (bLitter || !Record->TryGetNumberField(TEXT("mesh"), Index) || !Out.Meshes.IsValidIndex(Index)) continue;
                 auto& Mesh = Out.Meshes[Index];
-                Mesh.bWindCover = bCover && (!Mesh.bLiving || Mesh.bWindCover);
+                Mesh.bWindCover = !bWoody && (!Mesh.bLiving || Mesh.bWindCover);
                 Mesh.bLiving = Mesh.bPlant;
             }
         }
@@ -730,6 +739,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
                     if (!Asset.Bind(*To, Error)) return nullptr;
                     CopyAppearance(*To);
                     To->ComponentTags.Add(SCPlantWind::Tag);
+                    if (What.bWindCover) To->ComponentTags.Add(SCPlantWind::CoverTag);
                     To->SetNumCustomDataFloats(4);
                     for (const int32 I : Members)
                     {
