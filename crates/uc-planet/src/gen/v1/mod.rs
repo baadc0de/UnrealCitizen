@@ -13,7 +13,7 @@ use crate::{
     pieces::{NODES, SHEET},
 };
 use arrayvec::ArrayVec;
-use parallel::parallel;
+pub(crate) use parallel::parallel;
 use rivers::{Laws, Spot};
 use std::sync::Arc;
 
