@@ -222,19 +222,24 @@ bool FSCLeafCutTest::RunTest(const FString& Parameters)
 
 namespace
 {
-void TarEntry(TArray<uint8>& Out, const FString& Name, const FString& Prefix, char Type, const FString& Payload, uint64 DeclaredSize = MAX_uint64)
+void TarEntry(TArray<uint8>& Out, const FString& Name, const FString& Prefix, char Type, TConstArrayView<uint8> Payload, uint64 DeclaredSize = MAX_uint64)
 {
     TArray<uint8> Header; Header.SetNumZeroed(512);
     auto Put = [&](int32 Offset, int32 Length, const FString& Text) { FTCHARToUTF8 U(*Text); FMemory::Memcpy(Header.GetData() + Offset, U.Get(), FMath::Min(Length, U.Length())); };
     Put(0,100,Name); Put(345,155,Prefix); Put(257,6,TEXT("ustar")); Header[156] = Type;
-    FTCHARToUTF8 U(*Payload); uint64 Size = DeclaredSize == MAX_uint64 ? U.Length() : DeclaredSize;
+    uint64 Size = DeclaredSize == MAX_uint64 ? Payload.Num() : DeclaredSize;
     auto Oct = [](uint64 Value, int32 Digits) { FString R; do { R = FString::Chr(TCHAR('0' + (Value & 7))) + R; Value >>= 3; } while (Value); return FString::ChrN(FMath::Max(0, Digits - R.Len()), '0') + R; };
     Put(124,12,Oct(Size, 11));
     FMemory::Memset(Header.GetData() + 148, ' ', 8);
     uint32 Sum = 0; for (uint8 C : Header) Sum += C;
     Put(148,8,Oct(Sum, 6)); Header[154] = 0; Header[155] = ' ';
-    Out.Append(Header); Out.Append(reinterpret_cast<const uint8*>(U.Get()), U.Length());
+    Out.Append(Header); Out.Append(Payload.GetData(), Payload.Num());
     while (Out.Num() % 512) Out.Add(0);
+}
+void TarEntry(TArray<uint8>& Out, const FString& Name, const FString& Prefix, char Type, const FString& Payload, uint64 DeclaredSize = MAX_uint64)
+{
+    const FTCHARToUTF8 Utf8(*Payload);
+    TarEntry(Out, Name, Prefix, Type, TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length()), DeclaredSize);
 }
 FString PaxPath(const FString& Path)
 {
@@ -265,6 +270,85 @@ FMemorySource MixedMaterials()
     return Source;
 }
 
+class FIndexedShipFixture final : public FSCPackageSource
+{
+public:
+    explicit FIndexedShipFixture(double Offset = 1) : Tar(Build(Offset)) {}
+
+    virtual FString ContentId() const override { return Tar.ContentId(); }
+    virtual bool Exists(const FString& Path) const override { return Tar.Exists(Path); }
+    virtual TArray<FString> ListFiles(const FString& Prefix) const override { return Tar.ListFiles(Prefix); }
+    virtual bool ReadBytes(const FString& Path, TArray<uint8>& Out, FString& Error) const override
+    {
+        if (Path.EndsWith(TEXT(".glb"))) ++GlbReads;
+        return Tar.ReadBytes(Path, Out, Error);
+    }
+
+    mutable std::atomic<int32> GlbReads{0};
+private:
+    const FSCTarPackageSource Tar;
+    static TArray<uint8> Build(double Offset)
+    {
+        FMemorySource Source = MixedMaterials();
+        Source.Files[TEXT("triangle.glb")] = EditGLB(Source.Files[TEXT("triangle.glb")], [Offset](auto Json) {
+            Json->GetArrayField(TEXT("nodes"))[0]->AsObject()->SetArrayField(TEXT("translation"),
+                {MakeShared<FJsonValueNumber>(Offset), MakeShared<FJsonValueNumber>(0), MakeShared<FJsonValueNumber>(0)});
+        });
+        Source.Add(TEXT("scene.json"), TEXT(R"({"version":3,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture",
+            "mesh_asset":"triangle.glb","material_sidecar":"mixed.json","animations":[{"name":"Open","sidecar":"open.json"}],
+            "lights":[{"name":"Lamp","semantic_light_kind":"point","transform_basis":"cryengine_z_up","radius_m":3,"intensity_candela_proxy":25}]},
+            "children":[{"entity_name":"Panel","parent_entity_name":"Fixture","mesh_asset":"triangle.glb","material_sidecar":"mixed.json",
+            "parent_attachment":{"attachment_target":"Synthetic","attachment_type":"bone"},"door":{"animation_speed":2}}]})"));
+        Source.Add(TEXT("open.json"), FString::Printf(TEXT(R"({"fps":30,"frame_count":1,"bones":{"0x%X":[{"source_node_name":"Synthetic",
+            "has_position":true,"position":[[0,0,0],[0,1,0]]}]}})"), FSCClipSampling::BoneHash(TEXT("Synthetic"))));
+        TArray<uint8> Bytes;
+        for (const FString& Path : Source.ListFiles(FString()))
+            TarEntry(Bytes, Path, FString(), '0', TConstArrayView<uint8>(Source.Files[Path]));
+        Bytes.AddZeroed(1024);
+        return Bytes;
+    }
+};
+
+struct FIndexedShipSnapshot
+{
+    TArray<FString> Parts;
+    FString GeometryHash;
+    FVector Socket = FVector::ZeroVector;
+    FBox Bounds{ForceInit};
+    int32 Lights = 0, Doors = 0, ClipTracks = 0, CollisionTriangles = 0;
+};
+
+bool ImportIndexedShip(FIndexedShipFixture& Source, const FString& CacheDir, FIndexedShipSnapshot& Snapshot)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { FSCImporter::Unload(World); World->DestroyWorld(false); };
+    FSCImportOptions Options;
+    Options.World = World;
+    Options.CacheArchiveBuild = TEXT("synthetic");
+    Options.ProcessedCache = MakeShared<FSCProcessedCache, ESPMode::ThreadSafe>(CacheDir, 1 << 26);
+    FSCImportResult Result;
+    if (!FSCImporter::Import(Source, Options, Result) || !Result.Vehicle.IsValid()) return false;
+    const ASCVehicle& Ship = *Result.Vehicle.Get();
+    Snapshot.GeometryHash = Result.ContentHashes.FindRef(TEXT("triangle.glb"));
+    Snapshot.Bounds = Ship.GetComponentsBoundingBox(true);
+    Snapshot.Lights = Ship.Lights.Num();
+    Snapshot.Doors = Ship.DoorRecords.Num();
+    for (const auto& Pair : Result.MeshStats) Snapshot.CollisionTriangles += Pair.Value.CollisionTriangles;
+    for (const auto& Clip : Ship.ClipCatalog->Clips)
+        for (const auto& Binding : Clip.Bindings) Snapshot.ClipTracks += Binding.Tracks.Num();
+    for (const USCRigComponent* Rig : Ship.Rigs)
+        if (Rig->DoesSocketExist(TEXT("Synthetic"))) Snapshot.Socket = Rig->GetSocketLocation(TEXT("Synthetic"));
+    Ship.ForEachComponent<UStaticMeshComponent>(false, [&](const UStaticMeshComponent* Part) {
+        if (!Part->GetStaticMesh()) return;
+        FString Entry = Ship.SourcePaths.FindRef(Part->GetStaticMesh()) + TEXT(" ") + Part->GetComponentTransform().ToString();
+        for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+            if (const UMaterialInterface* Material = Part->GetMaterial(Slot)) Entry += TEXT(" ") + Material->GetMaterial()->GetName();
+        Snapshot.Parts.Add(MoveTemp(Entry));
+    });
+    Snapshot.Parts.Sort();
+    return true;
+}
+
 FMemorySource ProjectedDecalPackage()
 {
     auto Source = Triangle();
@@ -293,6 +377,46 @@ FMemorySource ProjectedDecalPackage()
     FBase64::Decode(TEXT("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="),
         Source.Files.Add(TEXT("pixel.png")));
     return Source;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCEntityIndexRoundTrip, "SCBridge.Import.EntityIndex.RoundTrip",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCEntityIndexRoundTrip::RunTest(const FString&)
+{
+    const FString Root = FPaths::ProjectIntermediateDir() / TEXT("EntityIndexTest") / FGuid::NewGuid().ToString();
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    FIndexedShipFixture Source;
+    FIndexedShipSnapshot Cold, Warm;
+    if (!TestTrue(TEXT("cold import"), ImportIndexedShip(Source, Root, Cold))) return false;
+    TestEqual(TEXT("cold GLB read"), Source.GlbReads.exchange(0), 1);
+    if (!TestTrue(TEXT("warm import with a reopened cache"), ImportIndexedShip(Source, Root, Warm))) return false;
+    TestEqual(TEXT("warm GLB reads"), Source.GlbReads.load(), 0);
+    TestTrue(TEXT("parts, transforms and materials"), Cold.Parts.Num() > 2 && Warm.Parts == Cold.Parts);
+    TestTrue(TEXT("bounds"), Warm.Bounds.Equals(Cold.Bounds));
+    TestTrue(TEXT("socket transform"), !Cold.Socket.IsNearlyZero() && Warm.Socket.Equals(Cold.Socket));
+    TestTrue(TEXT("collision triangles"), Cold.CollisionTriangles > 0 && Warm.CollisionTriangles == Cold.CollisionTriangles);
+    TestTrue(TEXT("lights"), Cold.Lights == 1 && Warm.Lights == Cold.Lights);
+    TestTrue(TEXT("door bindings"), Cold.Doors == 1 && Warm.Doors == Cold.Doors);
+    TestTrue(TEXT("animation tracks"), Cold.ClipTracks > 0 && Warm.ClipTracks == Cold.ClipTracks);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCEntityIndexStale, "SCBridge.Import.EntityIndex.Stale",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCEntityIndexStale::RunTest(const FString&)
+{
+    const FString Root = FPaths::ProjectIntermediateDir() / TEXT("EntityIndexTest") / FGuid::NewGuid().ToString();
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    FIndexedShipFixture Original, Changed(3);
+    FIndexedShipSnapshot Before, After, Warm;
+    if (!TestTrue(TEXT("original import"), ImportIndexedShip(Original, Root, Before)) ||
+        !TestTrue(TEXT("changed GLB import"), ImportIndexedShip(Changed, Root, After))) return false;
+    TestEqual(TEXT("the changed GLB was derived"), Changed.GlbReads.exchange(0), 1);
+    TestNotEqual(TEXT("the old hash is stale"), After.GeometryHash, Before.GeometryHash);
+    TestFalse(TEXT("the changed geometry moved the socket"), After.Socket.Equals(Before.Socket));
+    if (!TestTrue(TEXT("changed package has a warm index"), ImportIndexedShip(Changed, Root, Warm))) return false;
+    TestEqual(TEXT("the changed GLB was not read again"), Changed.GlbReads.load(), 0);
+    TestEqual(TEXT("the changed hash is retained"), Warm.GeometryHash, After.GeometryHash);
+    return true;
 }
 
 }

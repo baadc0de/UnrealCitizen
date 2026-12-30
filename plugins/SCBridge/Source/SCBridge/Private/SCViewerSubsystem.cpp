@@ -54,15 +54,27 @@
 #include "Misc/Paths.h"
 #include "Misc/Parse.h"
 #include "RenderingThread.h"
+#include "RenderCommandFence.h"
+#include "Misc/App.h"
+#include "RHI.h"
+#include "RHICommandList.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/Package.h"
 #if SC_WITH_MESH_BUILDER
-#include "Misc/App.h"
 #include "RenderUtils.h"
 #endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCViewer, Log, All);
 
+struct USCViewerSubsystem::FLoadPicture
+{
+    TWeakObjectPtr<ASCVehicle> Ship;
+    FString Line;
+    double Started = 0., PipelineStart = 0., PipelineWait = 0., SubmitStart = 0., Submitted = 0.;
+    uint64 CompleteFrame = 0;
+    FRenderCommandFence Fence;
+    FGPUFenceRHIRef GPUFence;
+};
 namespace
 {
 // The Viewer map's floor top (viewer/scripts/create_viewer.py FLOOR_TOP): a loaded model rests on it by its lowest visible
@@ -248,6 +260,7 @@ bool USCViewerSubsystem::RefuseInTornDownWorld(const TCHAR* What) const
 
 void USCViewerSubsystem::Deinitialize()
 {
+    LogLoadPicture();
     FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
     FWorldDelegates::OnWorldInitializedActors.Remove(WorldActorsHandle);
     FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
@@ -1172,7 +1185,9 @@ bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOpti
     ++LoadSerial;
     LoadShipIdentity = ShipIdentity; // WP-N5b: this request's identity only (an ordinary load: none)
     bLoadCancelRequested = false;
+    LogLoadPicture();
     Report = FSCLoadReport();
+    LoadTimings = {};
     Report.Entity = Entity;
     Report.Options = LoadOptions->Describe();
     // A prepared ship by its entity's name (any spelling naming the same level is the same ship: one key, one loaded name).
@@ -1535,6 +1550,7 @@ void USCViewerSubsystem::StepLoad(bool bBlocking)
         if (!Job->Tick(bBlocking, ImportBudgetSeconds)) return;
         const FSCImportResult& Result = Job->GetResult();
         const FSCImportTimings& T = Job->GetTimings();
+        LoadTimings = T;
         Report.ImportSeconds = FPlatformTime::Seconds() - ImportStart;
         Report.DeriveSeconds = T.Derive;
         Report.BuildSeconds = T.Build;
@@ -1619,16 +1635,28 @@ void USCViewerSubsystem::FinishLoad(ESCLoadPhase Result, const FString& Error)
         LoadOptions->SaveConfig(); // last used options become the next session's defaults
         if (!Report.bReused) FocusComponent(nullptr);
     }
-    UE_LOG(LogSCViewer, Display,
+    LogLoadPicture();
+    LoadPicture = MakeShared<FLoadPicture>();
+    LoadPicture->Line = FString::Printf(
            TEXT("VIEWER_LOAD result=%s entity=%s reused=%d export_s=%.3f export_cache_hit=%d tar_bytes=%lld parse_s=%.3f import_s=%.3f "
                 "derive_s=%.3f build_s=%.3f collision_s=%.3f materials_s=%.3f assemble_s=%.3f total_s=%.3f assets=%d instances=%d "
                 "warnings=%d live_static_meshes=%d live_skeletal_meshes=%d live_textures=%d live_mids=%d live_vehicles=%d "
-                "previous_objects=%d previous_alive=%d error=\"%s\""),
+                "previous_objects=%d previous_alive=%d error=\"%s\" "
+                "game_thread_s=%.3f scene_read_s=%.3f glb_read_s=%.3f glb_reads=%d index_worker_s=%.3f indexed_meshes=%d "
+                "derive_wait_s=%.3f prepare_worker_s=%.3f prepare_wait_s=%.3f mesh_restore_s=%.3f rig_build_s=%.3f "
+                "material_wait_s=%.3f texture_decode_s=%.3f texture_create_s=%.3f sound_s=%.3f lights_s=%.3f"),
            *UEnum::GetValueAsString(Result), *Report.Entity, Report.bReused, Report.ExportSeconds, Report.bExportCacheHit, Report.TarBytes,
            Report.ParseSeconds, Report.ImportSeconds, Report.DeriveSeconds, Report.BuildSeconds, Report.CollisionSeconds,
            Report.MaterialSeconds, Report.AssembleSeconds, Report.TotalSeconds, Report.Assets, Report.Instances, Report.Warnings,
            Report.StaticMeshes, Report.SkeletalMeshes, Report.Textures, Report.MaterialInstances, Report.Vehicles, Report.PreviousObjects,
-           Report.PreviousObjectsAlive, *Error);
+           Report.PreviousObjectsAlive, *Error, LoadTimings.GameThread, LoadTimings.Read, LoadTimings.GlbRead, LoadTimings.GlbReads,
+           LoadTimings.IndexRead, LoadTimings.IndexedMeshes, LoadTimings.DeriveWait, LoadTimings.Prepare, LoadTimings.PrepareWait,
+           LoadTimings.MeshRestore, LoadTimings.RigBuild, LoadTimings.MaterialWait, LoadTimings.TextureDecode, LoadTimings.TextureCreate,
+           LoadTimings.Sound, LoadTimings.Lights);
+    LoadPicture->Started = LoadStart;
+    LoadPicture->Ship = Vehicle;
+    if (Result != ESCLoadPhase::Succeeded || Report.bReused || !Vehicle.IsValid() || !FApp::CanEverRender() || GUsingNullRHI)
+        LogLoadPicture();
     if (Result == ESCLoadPhase::Succeeded)
     {
         // The paint remembered for this vehicle (its palette id), when the package still offers it.
@@ -1650,6 +1678,60 @@ void USCViewerSubsystem::FinishLoad(ESCLoadPhase Result, const FString& Error)
         SCLook::RefreshGlassRefraction(World); // cooked glass loaded while the look is on
     }
     OnLoadFinished.Broadcast(Report);
+}
+
+void USCViewerSubsystem::LogLoadPicture(double PictureSeconds, double PipelineWait, double SubmitWait, double GPUWait)
+{
+    if (!LoadPicture) return;
+    UE_LOGF(LogSCViewer, Display, "%ls first_picture_s=%.3f pipeline_wait_s=%.3f render_submit_wait_s=%.3f gpu_drain_wait_s=%.3f",
+        *LoadPicture->Line, PictureSeconds, PipelineWait, SubmitWait, GPUWait);
+    LoadPicture.Reset();
+}
+
+void USCViewerSubsystem::TickLoadPicture()
+{
+    if (!LoadPicture) return;
+    FLoadPicture& Picture = *LoadPicture;
+    const ASCVehicle* Ship = Picture.Ship.Get();
+    if (!Ship || Ship != Vehicle.Get())
+    {
+        LogLoadPicture();
+        return;
+    }
+    if (Ship->IsAppearing()) return;
+
+    const double Now = FPlatformTime::Seconds();
+    if (Picture.CompleteFrame == 0)
+    {
+        bool bPipelinesPending = false;
+        Ship->ForEachComponent<UPrimitiveComponent>(false, [&](const UPrimitiveComponent* Component) {
+            bPipelinesPending |= Component->IsRegistered() && Component->IsVisible() && !Component->bHiddenInGame &&
+                Component->IsPSOPrecaching();
+        });
+        if (bPipelinesPending)
+        {
+            if (Picture.PipelineStart == 0.) Picture.PipelineStart = Now;
+            return;
+        }
+        if (Picture.PipelineStart != 0.) Picture.PipelineWait = Now - Picture.PipelineStart;
+        Picture.CompleteFrame = GFrameCounter;
+        return;
+    }
+    // Let the complete scene reach the renderer before fencing its submission.
+    if (GFrameCounter == Picture.CompleteFrame) return;
+    if (Picture.SubmitStart == 0.)
+    {
+        Picture.SubmitStart = Now;
+        Picture.GPUFence = RHICreateGPUFence(TEXT("SCViewerFirstPicture"));
+        ENQUEUE_RENDER_COMMAND(SCViewerFirstPicture)([GPUFence = Picture.GPUFence](FRHICommandListImmediate& RHICmdList) {
+            RHICmdList.WriteGPUFence(GPUFence);
+        });
+        Picture.Fence.BeginFence(FRenderCommandFence::ESyncDepth::RHIThread);
+    }
+    if (!Picture.Fence.IsFenceComplete()) return;
+    if (Picture.Submitted == 0.) Picture.Submitted = Now;
+    if (Picture.GPUFence->Poll())
+        LogLoadPicture(Now - Picture.Started, Picture.PipelineWait, Picture.Submitted - Picture.SubmitStart, Now - Picture.Submitted);
 }
 
 void USCViewerSubsystem::StepCookedShip()
@@ -1838,6 +1920,7 @@ bool USCViewerSubsystem::Tick(float)
     if (VehicleInstances) VehicleInstances->Tick();
     PollClientPanic();
     LogPhaseChange();
+    TickLoadPicture();
     if (Automation) Automation->Tick();
     if (GeometryStreaming && (!bGeometryCapturePrepared || SC_WITH_MESH_BUILDER) && !IsBusy() &&
         (!SC_WITH_MESH_BUILDER || !IsSpawningVehicles()) &&

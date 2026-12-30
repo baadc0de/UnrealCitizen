@@ -3,6 +3,8 @@
 // prepare incl. collision BVH, game-thread UObject build) -> Materials (worker decode overlapped with meshes,
 // game-thread textures/MIDs) -> Assembling (components, lights, publish).
 #include "SCImportJob.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "Algo/AnyOf.h"
 #include "SCProjectorCollisionSlots.h"
 #include "Chaos/TriangleMeshImplicitObject.h"
@@ -267,6 +269,7 @@ struct FPart
         TArray<FTriangleID> SplitTriangles;
         TArray<FVector3f> LightSamples;
         bool bDisableNanite = false;
+        bool bIndexReference = false;
         TUniquePtr<FSCDerivedMesh> Coarse;
         double Deviation = 0;
     };
@@ -277,30 +280,41 @@ struct FPart
     bool bDeferredGeometry = false;
     bool bGamePhysics = false; // WP-P3: the game's colliders of Owner; hidden, blocks the pawn only
 };
-/** One unique mesh asset moving through derive -> prepare -> build. */
-struct FMeshSlot
+struct FPreparedMesh
 {
-    FString Path;
     TUniquePtr<FSCDerivedMesh> Data = MakeUnique<FSCDerivedMesh>();
-    TFuture<bool> Derive;
-    FString DeriveError;
-    double DeriveSeconds = 0, DeriveWaitStart = 0, DeriveWaitSeconds = 0;
-    double PrepareSeconds = 0, PrepareWaitStart = 0;
-    int32 DeferredRigidParts = 0;
-    bool bDeriveLaunched = false, bDeriveWarned = false;
-    TFuture<void> Prepare;
-    bool bPrepareLaunched = false;
     TArray<TPair<FString, FString>> PrepareWarnings; // (path, message), logged on the game thread
     TSet<int32> TranslucentSlots;
     TArray<int32> SlotTriangles;
     TMap<int32, TArray<int32>> ScreenOwners, SoftScreenOwners; // WP-I1: screen slot -> rig nodes owning its rigid / skinned triangles
     TMap<int32, FSCScreenFaceGeometry> ScreenGeometry; // WP-P5 floor panel: screen slot -> its triangles (the build drops the description)
     TMap<int32, FSCClipBinding> Bindings;
+    TArray<int32> NonBoomerangClips;
     bool bAnimated = false;
-    bool bFragmentEmitter = false;
     FSCDerivedMesh Soft;
     int32 SoftTriangles = 0, RigidGroups = 0;
     TArray<FPart> Parts;
+    bool bGamePhysicsFailed = false; // a game collider part failed to derive or build: render collision stays
+    int32 GamePhysicsTriangles = 0;
+    TOptional<FSCLadderRungs> Rungs;
+};
+
+/** One unique mesh asset moving through derive -> prepare -> build. */
+struct FMeshSlot : FPreparedMesh
+{
+    FString Path;
+    TFuture<bool> Derive;
+    FString DeriveError;
+    double DeriveSeconds = 0, DeriveWaitStart = 0, DeriveWaitSeconds = 0;
+    double IndexSeconds = 0, GlbReadSeconds = 0;
+    double PrepareSeconds = 0, PrepareWaitStart = 0;
+    int32 DeferredRigidParts = 0;
+    bool bDeriveLaunched = false;
+    TFuture<void> Prepare;
+    bool bPrepareLaunched = false;
+    bool bFragmentEmitter = false;
+    bool bFromIndex = false;
+    TUniquePtr<FSCDerivedMesh> IndexFallback;
     double CollisionSeconds = 0;
     // Game-thread build cursor: one static-mesh variant (part or its translucent split) per job step.
     bool bBuildBegun = false, bBuildFailed = false;
@@ -310,8 +324,154 @@ struct FMeshSlot
     FString PartSuffix;
     TArray<UStaticMesh*> Variants;
     TSet<int32> GamePhysicsVariants; // indices into Variants
-    bool bGamePhysicsFailed = false; // a game collider part failed to derive or build: render collision stays
 };
+
+// Each mesh record can be fetched and evicted independently, under the same entity and input identity.
+constexpr int32 EntityIndexFormat = 1;
+
+template <typename Element, typename Serialize>
+void SerializeIndexArray(FArchive& Ar, TArray<Element>& Values, Serialize&& Item)
+{
+    int32 Count = Values.Num();
+    Ar << Count;
+    if (Ar.IsLoading())
+    {
+        if (Ar.IsError() || Count < 0 || Count > Ar.TotalSize() - Ar.Tell())
+        {
+            Ar.SetError();
+            return;
+        }
+        Values.SetNum(Count);
+    }
+    for (Element& Value : Values)
+    {
+        if (Ar.IsError()) break;
+        Item(Ar, Value);
+    }
+}
+
+void SerializePhysicsSlots(FArchive& Ar, TArray<FSCPhysicsMaterialSlot>& Slots)
+{
+    SerializeIndexArray(Ar, Slots, [](FArchive& A, FSCPhysicsMaterialSlot& S) { A << S.SourceSlot << S.AttachmentSurface; });
+}
+
+void SerializeIndexGeometry(FArchive& Ar, FSCDerivedMesh& Mesh)
+{
+    Ar << Mesh.Description << Mesh.MaterialNames << Mesh.MaterialSourceNames << Mesh.MaterialFamilies;
+    Ar << Mesh.ContentHash << Mesh.bHasTangents << Mesh.bEnableNanite << Mesh.bPlant << Mesh.bVoxelizePlant << Mesh.CutLeafSlots;
+    Mesh.CollisionVersions.Serialize(Ar);
+    Ar << Mesh.CollisionBytes;
+}
+
+bool SerializeEntityRecord(FArchive& Ar, FPreparedMesh& Slot, const FString& Key)
+{
+    Ar.SetCustomVersions(FCurrentCustomVersions::GetAll());
+    int32 Version = EntityIndexFormat;
+    FString StoredKey = Key;
+    Ar << Version << StoredKey;
+    if (Ar.IsError() || Version != EntityIndexFormat || StoredKey != Key) return false;
+    FSCDerivedMesh& Data = *Slot.Data;
+    Ar << Data.ContentHash << Data.bHasGeometry << Data.RootMatrix << Data.AttachmentRootMatrix << Data.Nodes;
+    Ar << Data.MaterialNames << Data.MaterialSourceNames << Data.CutLeafSlots << Data.Warnings;
+    Ar << Data.bHasGamePhysics << Data.PhysicsShapes << Data.PhysicsFilteredShapes << Data.PhysicsFailedShapes << Slot.GamePhysicsTriangles;
+    SerializeIndexArray(Ar, Data.GridVolumes, [](FArchive& A, FSCDerivedMesh::FGridVolume& V) { A << V.Node << V.Triangles; });
+    SerializeIndexArray(Ar, Data.RigNodes, [](FArchive& A, FSCRigNode& N) { A << N.SourceName << N.Parent << N.GltfIndex << N.Local << N.World << N.bAnimate; });
+    Ar << Data.GltfToRig;
+    Ar << Slot.PrepareWarnings << Slot.TranslucentSlots << Slot.SlotTriangles << Slot.ScreenOwners << Slot.SoftScreenOwners;
+    int32 Screens = Slot.ScreenGeometry.Num();
+    Ar << Screens;
+    if (Screens < 0 || Screens > Data.MaterialNames.Num()) return false;
+    auto SerializeScreen = [&Ar](FSCScreenFaceGeometry& G) { Ar << G.Positions << G.UVs << G.Fronts << G.Nodes << G.Soft; };
+    if (Ar.IsLoading())
+        for (int32 I = 0; I < Screens && !Ar.IsError(); ++I)
+        {
+            int32 Screen = INDEX_NONE;
+            Ar << Screen;
+            if (!Data.MaterialNames.IsValidIndex(Screen) || Slot.ScreenGeometry.Contains(Screen)) return false;
+            SerializeScreen(Slot.ScreenGeometry.Add(Screen));
+        }
+    else for (auto& [Screen, Geometry] : Slot.ScreenGeometry)
+    {
+        int32 Index = Screen;
+        Ar << Index;
+        SerializeScreen(Geometry);
+    }
+
+    Ar << Slot.bAnimated << Slot.SoftTriangles << Slot.RigidGroups << Slot.NonBoomerangClips << Slot.bGamePhysicsFailed;
+    bool bRungs = Slot.Rungs.IsSet();
+    Ar << bRungs;
+    if (bRungs)
+    {
+        if (Ar.IsLoading()) Slot.Rungs.Emplace();
+        Ar << Slot.Rungs->Pitch << Slot.Rungs->TopOffset;
+    }
+    if (Slot.bAnimated)
+    {
+        Ar << Slot.Soft.bHasGeometry;
+        SerializeIndexGeometry(Ar, Slot.Soft);
+        Slot.Soft.GltfToRig = Data.GltfToRig;
+        int32 Weights = Slot.Soft.SkinWeights.Num();
+        Ar << Weights;
+        if (Weights < 0 || Weights > Slot.Soft.Description.Vertices().Num()) return false;
+        auto SerializeWeights = [&Ar](FSCVertexWeights& W) {
+            for (int32& Joint : W.Joints) Ar << Joint;
+            for (float& Weight : W.Weights) Ar << Weight;
+        };
+        if (Ar.IsLoading())
+            for (int32 I = 0; I < Weights && !Ar.IsError(); ++I)
+            {
+                int32 Vertex = INDEX_NONE;
+                Ar << Vertex;
+                if (!Slot.Soft.Description.Vertices().IsValid(FVertexID(Vertex))) return false;
+                SerializeWeights(Slot.Soft.SkinWeights.Add(FVertexID(Vertex)));
+            }
+        else for (auto& [Vertex, Weight] : Slot.Soft.SkinWeights)
+        {
+            int32 Index = Vertex.GetValue();
+            Ar << Index;
+            SerializeWeights(Weight);
+        }
+    }
+    int32 Bindings = Slot.Bindings.Num();
+    Ar << Bindings;
+    auto SerializeBinding = [&Ar](FSCClipBinding& B) {
+        SerializeIndexArray(Ar, B.Tracks, [](FArchive& A, FSCBoneTrack& T) { A << T.Bone << T.bRotation << T.bPosition << T.Keys << T.Fps; });
+        SerializeIndexArray(Ar, B.AudioEvents, [](FArchive& A, FSCClipAudioEvent& E) { A << E.Frame << E.FrameReverse << E.Direction << E.Trigger << E.Bone << E.Offset; });
+    };
+    if (Ar.IsLoading())
+        for (int32 I = 0; I < Bindings && !Ar.IsError(); ++I)
+        {
+            int32 Clip = INDEX_NONE;
+            Ar << Clip;
+            SerializeBinding(Slot.Bindings.Add(Clip));
+        }
+    else for (auto& [Clip, Binding] : Slot.Bindings)
+    {
+        int32 Index = Clip;
+        Ar << Index;
+        SerializeBinding(Binding);
+    }
+    SerializeIndexArray(Ar, Slot.Parts, [](FArchive& A, FPart& Part) {
+        A << Part.Owner << Part.bGamePhysics;
+        SerializePhysicsSlots(A, Part.Mesh.PhysicsMaterialSlots);
+        auto SerializeVariant = [&](FPart::FCacheVariant& Cache, FSCDerivedMesh& Mesh) {
+            A << Mesh.bHasGeometry;
+            if (!Mesh.bHasGeometry) return;
+            A << Cache.Key << Cache.bIndexReference;
+            if (Cache.bIndexReference)
+            {
+                if (A.IsSaving() && !Part.bDeferredGeometry && !Part.bGamePhysics)
+                    Cache.LightSamples = FSCLightAreas::Sample(Mesh.Description);
+                A << Cache.LightSamples;
+            }
+            else SerializeIndexGeometry(A, Mesh);
+            if (A.IsLoading()) Mesh.SocketNode = Part.Owner;
+        };
+        SerializeVariant(Part.OpaqueCache, Part.Mesh);
+        SerializeVariant(Part.TranslucentCache, Part.Translucent);
+    });
+    return !Ar.IsError();
+}
 } // namespace
 
 struct FSCImportJob::FState
@@ -349,10 +509,11 @@ struct FSCImportJob::FState
     TArray<TObjectPtr<UObject>> KeepAlive; // session packages between build steps
     FString Session;
     FString MeshCacheNamespace;
+    FString PackageContent, EntityIndexNamespace;
     bool bDeferCachedRigidGeometry = true;
     FSCImportMaterials Materials;
     TFuture<void> MaterialPrep;
-    double MaterialStart = 0;
+    double MaterialStart = 0, MaterialWaitStart = 0;
     TFuture<bool> CacheFlush; // the processed cache's index, written while the actor is assembled
 
     TArray<FMeshSlot> Slots;
@@ -409,6 +570,10 @@ struct FSCImportJob::FState
     bool StepRead(bool bBlocking);
     void Begin();
     void LaunchDerives();
+    bool DeriveMesh(const FString& Path, FSCDerivedMesh& Data, FString& Error, double& ReadSeconds);
+    bool ReadEntityRecord(FMeshSlot& Slot);
+    void WriteEntityRecord(FMeshSlot& Slot);
+    bool RebuildIndexedVariant(FMeshSlot& Slot, FPart& Part, bool bTranslucent, FString& Error);
     bool StepMesh(bool bBlocking);
     void LaunchPrepare(FMeshSlot& Slot);
     bool DeferCachedRigidPart(FPart& Part, const FSCDerivedMesh& Data, TArray<FTriangleID>& Triangles,
@@ -725,6 +890,7 @@ bool FSCImportJob::Tick(bool bBlocking, double BudgetSeconds)
 {
     check(IsInGameThread());
     const double TickStart = FPlatformTime::Seconds();
+    ON_SCOPE_EXIT { S->Timings.GameThread += FPlatformTime::Seconds() - TickStart; };
     while (!IsFinished())
     {
         if (S->bCancel)
@@ -798,6 +964,11 @@ bool FSCImportJob::FState::StepRead(bool bBlocking)
         ReadTask = Async(EAsyncExecution::ThreadPool, [this] {
             const double ReadStart = FPlatformTime::Seconds();
             if (!FSCPackageReader::Read(*Source, Manifest, ReadError, Options.ScenePath, &ReadWarnings)) return false;
+            UE::Tasks::TTask<FString> ContentTask;
+            if (Options.bPublish && !Options.bEnvironment && !FParse::Param(FCommandLine::Get(), TEXT("SCDisableEntityIndex")) &&
+                !Options.CacheArchiveBuild.IsEmpty() && ProcessedCacheOf(Options) &&
+                ProcessedCacheOf(Options)->IsEnabled())
+                ContentTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Package = Source] { return Package->ContentId(); });
             for (const auto& Record : Options.bImportClips ? Manifest.Clips : TArray<FSCClipRecord>())
             {
                 FSCImportedClip Clip;
@@ -811,6 +982,7 @@ bool FSCImportJob::FState::StepRead(bool bBlocking)
                 ReadClips.Add(MoveTemp(Clip));
                 ClipJson.Add(MoveTemp(Json));
             }
+            if (ContentTask.IsValid()) PackageContent = MoveTemp(ContentTask.GetResult());
             Timings.Read = FPlatformTime::Seconds() - ReadStart;
             return true;
         });
@@ -841,6 +1013,14 @@ void FSCImportJob::FState::Begin()
     // Compare the same valid warm packages with and without rebuilding CPU descriptions.
     bDeferCachedRigidGeometry = !FParse::Param(FCommandLine::Get(), TEXT("SCDisableDeferredRigidGeometry"));
 #endif
+    if (bDeferCachedRigidGeometry && !MeshCacheNamespace.IsEmpty() && !PackageContent.IsEmpty())
+    {
+        const IConsoleVariable* LeafError = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
+        EntityIndexNamespace = FSCProcessedCache::Key(MeshCacheNamespace,
+            FString::Printf(TEXT("entity-index:%d|%s|%s|%s|collision=%d|clips=%d|skin=%d|leaf=%s"),
+                EntityIndexFormat, *PackageContent, *Manifest.ScenePath, *Manifest.Root.EntityName,
+                Options.bBuildCollision, Options.bImportClips, Options.bRigSkinnedMeshes, LeafError ? *LeafError->GetString() : TEXT("")));
+    }
     FActorSpawnParameters Spawn;
     Spawn.ObjectFlags |= RF_Transient;
     Vehicle = Options.World->SpawnActor<ASCVehicle>(ASCVehicle::StaticClass(), Options.ActorTransform, Spawn);
@@ -942,17 +1122,72 @@ void FSCImportJob::FState::LaunchDerives()
         Slot.bDeriveLaunched = true;
         Slot.Derive = Async(EAsyncExecution::ThreadPool, [this, &Slot] {
             const double DeriveStart = FPlatformTime::Seconds();
-            TArray<FString> Paths;
-            Sidecars.MultiFind(Slot.Path, Paths);
-            PaintSidecars.MultiFind(Slot.Path, Paths);
-            TArray<const FSCMaterialSet*, TInlineAllocator<2>> Sets;
-            for (const FString& Path : Paths)
-                Sets.AddUnique(Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Path; }));
-            const bool bOK = FSCMeshImporter::Derive(*Source, Slot.Path, *Slot.Data, Slot.DeriveError, Sets, &LeafCache);
-            Slot.DeriveSeconds = FPlatformTime::Seconds() - DeriveStart;
+            Slot.bFromIndex = ReadEntityRecord(Slot);
+            const double AfterIndex = FPlatformTime::Seconds();
+            Slot.IndexSeconds = EntityIndexNamespace.IsEmpty() ? 0. : AfterIndex - DeriveStart;
+            const bool bOK = Slot.bFromIndex || DeriveMesh(Slot.Path, *Slot.Data, Slot.DeriveError, Slot.GlbReadSeconds);
+            Slot.DeriveSeconds = Slot.bFromIndex ? 0. : FPlatformTime::Seconds() - AfterIndex;
             return bOK;
         });
     }
+}
+
+bool FSCImportJob::FState::DeriveMesh(const FString& Path, FSCDerivedMesh& Data, FString& Error, double& ReadSeconds)
+{
+    TArray<FString> Paths;
+    Sidecars.MultiFind(Path, Paths);
+    PaintSidecars.MultiFind(Path, Paths);
+    TArray<const FSCMaterialSet*, TInlineAllocator<2>> Sets;
+    for (const FString& Material : Paths)
+        Sets.AddUnique(Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Material; }));
+    return FSCMeshImporter::Derive(*Source, Path, Data, Error, Sets, &LeafCache, &ReadSeconds);
+}
+
+bool FSCImportJob::FState::ReadEntityRecord(FMeshSlot& Slot)
+{
+    if (EntityIndexNamespace.IsEmpty() || Options.bRebuildProcessed) return false;
+    const FString Key = FSCProcessedCache::Key(EntityIndexNamespace, Slot.Path);
+    auto Cache = ProcessedCacheOf(Options);
+    TArray<uint8> Bytes;
+    if (!Cache->ReadBlob(Key, Bytes)) return false;
+    FMemoryReader Ar(Bytes, true);
+    FPreparedMesh Record;
+    if (!SerializeEntityRecord(Ar, Record, Key) || !Ar.AtEnd()) return false;
+    for (const auto& Pair : Record.Bindings)
+        if (!ClipJson.IsValidIndex(Pair.Key)) return false;
+    for (int32 Clip : Record.NonBoomerangClips)
+        if (!ClipJson.IsValidIndex(Clip)) return false;
+    for (FPart& Part : Record.Parts)
+        for (auto* Variant : {&Part.OpaqueCache, &Part.TranslucentCache})
+        {
+            if (!Variant->Key.IsEmpty()) Variant->Pin = Cache->PinEntry(Variant->Key);
+            if (Variant->bIndexReference && !Variant->Pin) return false;
+        }
+    static_cast<FPreparedMesh&>(Slot) = MoveTemp(Record);
+    return true;
+}
+
+void FSCImportJob::FState::WriteEntityRecord(FMeshSlot& Slot)
+{
+    if (EntityIndexNamespace.IsEmpty()) return;
+    auto MarkReference = [](const FPart& Part, const FSCDerivedMesh& Mesh, FPart::FCacheVariant& Cache) {
+        Cache.bIndexReference = Mesh.bHasGeometry && !Cache.Key.IsEmpty() &&
+#if SC_WITH_MESH_BUILDER
+            (Cache.Pin.IsValid() || (Mesh.bEnableNanite && !Part.bGamePhysics));
+#else
+            true;
+#endif
+    };
+    for (FPart& Part : Slot.Parts)
+    {
+        MarkReference(Part, Part.Mesh, Part.OpaqueCache);
+        MarkReference(Part, Part.Translucent, Part.TranslucentCache);
+    }
+    const FString Key = FSCProcessedCache::Key(EntityIndexNamespace, Slot.Path);
+    TArray64<uint8> Bytes;
+    FMemoryWriter64 Ar(Bytes, true);
+    if (SerializeEntityRecord(Ar, Slot, Key) && Bytes.Num() < MAX_int32)
+        ProcessedCacheOf(Options)->WriteBlob(Key, TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())));
 }
 
 void FSCImportJob::FState::ProbeMeshCache(FPart::FCacheVariant& Variant, const FString& Key)
@@ -1059,7 +1294,10 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
             if (!Parts.ContainsByPredicate([&](const auto& Part) { return Clip.IsFor(Part.Key, Part.Value); })) continue;
             FSCClipBinding Binding;
             FString Error;
-            if (!FSCAnimImporter::DeriveBinding(ClipJson[Index], Data, Path, Clip, Binding, Error))
+            const bool bWasBoomerang = Clip.bBoomerang;
+            const bool bBound = FSCAnimImporter::DeriveBinding(ClipJson[Index], Data, Path, Clip, Binding, Error);
+            if (bWasBoomerang && !Clip.bBoomerang) Slot.NonBoomerangClips.Add(Index);
+            if (!bBound)
             {
                 Slot.PrepareWarnings.Emplace(Path, Error);
                 continue;
@@ -1205,6 +1443,10 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
                 Slot.Parts.Add(MoveTemp(Part));
             }
         }
+        Slot.GamePhysicsTriangles = Data.PhysicsTriangles.Num();
+        if (const double* Depth = LadderMeshDepths.Find(Path))
+            Slot.Rungs = LadderRungs(Data.Description, *Depth);
+        WriteEntityRecord(Slot);
     });
 }
 
@@ -1226,6 +1468,10 @@ bool FSCImportJob::FState::StepMesh(bool bBlocking)
         Slot.DeriveWaitSeconds = FPlatformTime::Seconds() - Slot.DeriveWaitStart;
         Timings.Derive += Slot.DeriveSeconds;
         Timings.DeriveWait += Slot.DeriveWaitSeconds;
+        Timings.GlbReads += !Slot.bFromIndex;
+        Timings.GlbRead += Slot.GlbReadSeconds;
+        Timings.IndexedMeshes += Slot.bFromIndex;
+        Timings.IndexRead += Slot.IndexSeconds;
         if (!bOK)
         {
             Warn(Slot.Path, Slot.DeriveError);
@@ -1235,10 +1481,17 @@ bool FSCImportJob::FState::StepMesh(bool bBlocking)
         }
         for (const auto& Warning : Slot.Data->Warnings)
             Warn(Slot.Path, Warning);
-        LaunchPrepare(Slot);
+        if (!Slot.bFromIndex)
+        {
+            LaunchPrepare(Slot);
+            return true;
+        }
+        Slot.bPrepareLaunched = true;
+        for (int32 Clip : Slot.NonBoomerangClips) Vehicle->ClipCatalog->Clips[Clip].bBoomerang = false;
+        for (const auto& W : Slot.PrepareWarnings) Warn(W.Key, W.Value);
         return true;
     }
-    if (!Slot.bBuildBegun)
+    if (!Slot.bBuildBegun && Slot.Prepare.IsValid())
     {
         if (!bBlocking && !Slot.Prepare.IsReady()) return false;
         Slot.Prepare.Wait();
@@ -1280,6 +1533,8 @@ void FSCImportJob::FState::BeginBuild(FMeshSlot& Slot)
     Slot.Package->SetFlags(RF_Transient);
     KeepAlive.Add(Slot.Package);
     if (!Slot.bAnimated) return;
+    const double RigStart = FPlatformTime::Seconds();
+    ON_SCOPE_EXIT { Timings.RigBuild += FPlatformTime::Seconds() - RigStart; };
     FString AssetError;
     USkeleton* Skeleton = nullptr;
     USkeletalMesh* RigMesh = FSCSkeletonBuilder::Build(*Slot.Data, Slot.Package, Skeleton);
@@ -1299,6 +1554,41 @@ void FSCImportJob::FState::BeginBuild(FMeshSlot& Slot)
            RigMesh->GetRefSkeleton().GetNum(), Slot.SoftTriangles, Slot.RigidGroups);
 }
 
+bool FSCImportJob::FState::RebuildIndexedVariant(FMeshSlot& Slot, FPart& Part, bool bTranslucent, FString& Error)
+{
+    if (!Slot.IndexFallback)
+    {
+        auto Data = MakeUnique<FSCDerivedMesh>();
+        double ReadSeconds = 0;
+        const bool bOK = DeriveMesh(Slot.Path, *Data, Error, ReadSeconds);
+        ++Timings.GlbReads;
+        Timings.GlbRead += ReadSeconds;
+        if (!bOK) return false;
+        Slot.IndexFallback = MoveTemp(Data);
+    }
+    const FSCDerivedMesh& Data = *Slot.IndexFallback;
+    FSCDerivedMesh Solid, Blend;
+    if (Part.bGamePhysics)
+        Solid = FSCMeshes::SelectPhysics(Data, Part.Owner);
+    else
+    {
+        TArray<FTriangleID> Triangles;
+        for (FTriangleID Triangle : Data.Description.Triangles().GetElementIDs())
+        {
+            const FVertexID Vertex = Data.Description.GetTriangleVertices(Triangle)[0];
+            if (!Slot.bAnimated || (!Data.SkinWeights.Contains(Vertex) && Data.TriangleNodes.FindRef(Triangle) == Part.Owner))
+                Triangles.Add(Triangle);
+        }
+        Solid = FSCMeshes::Select(Data, Triangles);
+        Solid.SocketNode = Part.Owner;
+    }
+    if (!bTranslucent && Options.bBuildCollision && !FSCMeshes::DeriveCollision(Solid, Error)) return false;
+    if (!Part.bGamePhysics) FSCMeshes::SplitTranslucent(Solid, Slot.TranslucentSlots, Blend);
+    FSCDerivedMesh& Target = bTranslucent ? Part.Translucent : Part.Mesh;
+    Target = bTranslucent ? MoveTemp(Blend) : MoveTemp(Solid);
+    return true;
+}
+
 void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
 {
     const FString& Path = Slot.Path;
@@ -1314,8 +1604,11 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
     FString AssetError;
     bool bUsesCoarse = false;
     FString RuntimeInstallError;
+    const double RestoreStart = Cached.Pin ? FPlatformTime::Seconds() : 0.;
     UStaticMesh* Mesh = Cached.Pin ? SCProcessedMeshCache::Load(*ProcessedCacheOf(Options), *Cached.Pin, Stats, &RuntimeInstallError) : nullptr;
+    if (Cached.Pin) Timings.MeshRestore += FPlatformTime::Seconds() - RestoreStart;
     Cached.Pin.Reset();
+    const bool bIndexReference = Slot.bFromIndex && Cached.bIndexReference;
     if (Mesh)
     {
         ++Result.CachedMeshes;
@@ -1331,7 +1624,7 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
             CachedNaniteDemandPaged += !Render->GetNaniteResources()->StreamablePages.IsBulkDataLoaded();
         }
     }
-    else
+    else if (!bIndexReference || RebuildIndexedVariant(Slot, Part, bTranslucent, AssetError))
     {
         if (Part.bDeferredGeometry)
         {
@@ -1412,7 +1705,8 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
             Slot.GamePhysicsVariants.Add(Slot.Variants.Num());
             GamePhysicsMaterialSlots.Add(Mesh, MoveTemp(Variant.PhysicsMaterialSlots));
         }
-        else Vehicle->MeshSamples.Add(Mesh, Part.bDeferredGeometry ? MoveTemp(Cached.LightSamples) : FSCLightAreas::Sample(Variant.Description));
+        else Vehicle->MeshSamples.Add(Mesh, (Part.bDeferredGeometry || bIndexReference) ?
+            MoveTemp(Cached.LightSamples) : FSCLightAreas::Sample(Variant.Description));
         Slot.Variants.Add(Mesh);
         SocketNodes.FindOrAdd(Path).Add(Variant.SocketNode);
         Result.MeshStats.Add(Path + Suffix, Stats);
@@ -1445,6 +1739,7 @@ void FSCImportJob::FState::FinishBuild(FMeshSlot& Slot)
     const FString& Path = Slot.Path;
     KeepAlive.Remove(Slot.Package); // owned through its objects (meshes/rig referenced by the vehicle) from now on
     Slot.Parts.Empty();
+    Slot.IndexFallback.Reset();
     Slot.Soft.Description = FMeshDescription();
     Slot.Soft.SkinWeights.Empty(); // retain collision bytes until component assembly
     if (Slot.bBuildFailed)
@@ -1464,7 +1759,7 @@ void FSCImportJob::FState::FinishBuild(FMeshSlot& Slot)
         else Warn(Path, TEXT("Game collision incomplete: render geometry keeps blocking movement"));
         UE_LOG(LogSCImport, Display, TEXT("GAME_COLLISION path=%s colliders=%d filtered=%d failed=%d triangles=%d parts=%d replaces_render=%d"), *Path,
                Slot.Data->PhysicsShapes, Slot.Data->PhysicsFilteredShapes, Slot.Data->PhysicsFailedShapes + int32(Slot.bGamePhysicsFailed),
-               Slot.Data->PhysicsTriangles.Num(), GamePhysicsVariants[Path].Num(), bReplaces);
+               Slot.GamePhysicsTriangles, GamePhysicsVariants[Path].Num(), bReplaces);
     }
     Slot.Data->PhysicsPositions.Empty();
     Slot.Data->PhysicsTriangles.Empty();
@@ -1473,8 +1768,7 @@ void FSCImportJob::FState::FinishBuild(FMeshSlot& Slot)
     Slot.Data->PhysicsMaterialSlots.Empty();
     MeshTranslucentSlots.Add(Path, MoveTemp(Slot.TranslucentSlots));
     // Assembly needs helper matrices only. Release CPU geometry and serialized BVH now.
-    if (const double* Depth = LadderMeshDepths.Find(Path))
-        MeshRungs.Add(Path, LadderRungs(Slot.Data->Description, *Depth));
+    if (Slot.Rungs.IsSet()) MeshRungs.Add(Path, *Slot.Rungs);
     Slot.Data->Description = FMeshDescription();
     Slot.Data->CollisionBytes.Empty();
     // TODO(WP-C1): bound source-description lifetime retained internally by UStaticMesh;
@@ -1486,11 +1780,14 @@ bool FSCImportJob::FState::StepMaterials(double Deadline) // 0: blocking
 {
     if (Options.bImportMaterials)
     {
+        if (MaterialPrep.IsValid() && MaterialWaitStart == 0.) MaterialWaitStart = FPlatformTime::Seconds();
         if (Deadline > 0 && MaterialPrep.IsValid() && !MaterialPrep.IsReady()) return false;
-        const double WaitStart = FPlatformTime::Seconds();
-        if (MaterialPrep.IsValid()) MaterialPrep.Wait();
+        if (MaterialPrep.IsValid())
+        {
+            MaterialPrep.Wait();
+            Timings.MaterialWait = FPlatformTime::Seconds() - MaterialWaitStart;
+        }
         MaterialPrep = TFuture<void>();
-        const double WaitSeconds = FPlatformTime::Seconds() - WaitStart;
         const double InstantiateStart = FPlatformTime::Seconds();
         TArray<FString> MaterialWarnings;
         const bool bDone = Materials.Instantiate(Vehicle, MaterialWarnings, Deadline);
@@ -1499,6 +1796,8 @@ bool FSCImportJob::FState::StepMaterials(double Deadline) // 0: blocking
         Timings.Materials += FPlatformTime::Seconds() - InstantiateStart;
         if (!bDone) return true;
         const auto& T = Materials.TextureStats;
+        Timings.TextureDecode = T.DecodeSeconds;
+        Timings.TextureCreate = T.CreateSeconds;
         Result.MaterialSeconds = FPlatformTime::Seconds() - MaterialStart;
         Result.TextureCount = T.Created;
         Result.MaterialCount = Materials.MaterialCount;
@@ -1512,7 +1811,7 @@ bool FSCImportJob::FState::StepMaterials(double Deadline) // 0: blocking
         UE_LOG(LogSCImport, Display,
                TEXT("MATERIALS sets=%d instances=%d engine_glow=%d describe_s=%.4f mid_s=%.4f overlapped_s=%.4f wait_s=%.4f masters:%s"),
                Materials.SetCount, Materials.MaterialCount, Materials.EngineGlowCount, Materials.DescribeSeconds, Materials.MaterialSeconds,
-               Result.MaterialSeconds, WaitSeconds, *Masters);
+               Result.MaterialSeconds, Timings.MaterialWait, *Masters);
     }
     Stage = ESCImportStage::Assembling;
     return true;
@@ -2263,10 +2562,12 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         V->InventoryOwnerRigs[C] = Owner->Rig;
     }
     // WP-A1: the package's audio (audio.json, its media and impulse responses), placed per interior below.
+    const double AudioLoadStart = FPlatformTime::Seconds();
     FString AudioError;
     TSharedPtr<FSCAudioScene> Audio = FSCAudioScene::Load(*Source, Manifest.ScenePath, AudioError);
     if (Audio) Audio->Vehicle = V;
     else UE_LOG(LogSCImport, Display, TEXT("AUDIO_NONE %s: %s"), *Manifest.ScenePath, *AudioError);
+    Timings.Sound += FPlatformTime::Seconds() - AudioLoadStart;
     // WP-A1 door effects: a door sound's helper that is a mesh node of the entity (bones resolve on its rig at play) becomes
     // a frame of the audio entity, saved with it.
     auto ResolveDoorHelpers = [&](const FEntity& Placed, const FSCAudioClass& Class, FSCAudioEntity& Entity, FSCSavedAudioEntity& Saved) {
@@ -2293,6 +2594,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         for (const FSCSceneInstance& P : Interior.Placements)
             if (P.PromotedChild != INDEX_NONE) PromotedChildren.Add(P.PromotedChild);
     if (Audio)
+    {
+        const double AudioStart = FPlatformTime::Seconds();
         for (int32 ChildIndex = -1; ChildIndex < Manifest.Children.Num(); ++ChildIndex) // -1: the root entity
         {
             const FSCSceneInstance& I = ChildIndex < 0 ? Manifest.Root : Manifest.Children[ChildIndex];
@@ -2310,6 +2613,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 break;
             }
         }
+        Timings.Sound += FPlatformTime::Seconds() - AudioStart;
+    }
     // Hangar waypoints (environments): the records the rule chooses, anchored per interior below, in the rule's order.
     const TArray<FSCWaypointCandidate> WaypointCandidates = Options.bEnvironment ? SCHangarWaypoints::Select(Manifest) : TArray<FSCWaypointCandidate>();
     TArray<FSCWaypointSource> WaypointSources;
@@ -2452,6 +2757,8 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
         }
         if (Audio)
         {
+            const double AudioStart = FPlatformTime::Seconds();
+            ON_SCOPE_EXIT { Timings.Sound += FPlatformTime::Seconds() - AudioStart; };
             Audio->AddInterior(InteriorIndex, Container, bHelper, Interior.AudioSpotJson, Interior.AudioAreaJson, Result.Warnings);
             for (const auto& P : Interior.Placements)
                 if (const FEntity* Placed = ById.Find(P.EntityId); Placed && Audio->Manifest.Classes.Contains(P.EntityClassGuid))
@@ -2684,7 +2991,11 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     co_await FSCSlicedStep::FNextFrame();
     // The last slice: from here on the actor is heard, found by others, and handed over in the same frame.
     if (Audio && Options.World->IsGameWorld())
+    {
+        const double AudioStart = FPlatformTime::Seconds();
         if (USCAudioSubsystem* AudioSystem = USCAudioSubsystem::Get(V)) AudioSystem->AddScene(Audio.ToSharedRef());
+        Timings.Sound += FPlatformTime::Seconds() - AudioStart;
+    }
     if (Options.bPublish)
     {
         V->BuildExploration();
@@ -2703,6 +3014,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             Result.CachedMeshes, Result.MeshBuilds, Result.CollisionBuilds, bCommitted, CachedNaniteStreamable, CachedNaniteDemandPaged);
     }
     Timings.Assemble += FPlatformTime::Seconds() - AssemblySliceStart;
+    Timings.Lights = LightSeconds + RoomSeconds;
     Stage = ESCImportStage::Succeeded;
     UE_LOG(LogSCImport, Display,
            TEXT("IMPORT_OK seconds=%.4f assets=%d instances=%d children=%d interiors=%d materials=%d palettes=%d clips=%d game_world=%d "

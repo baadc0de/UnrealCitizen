@@ -51,8 +51,16 @@ dropped from **1.9325 s** to **0.5766 s**. GLB derive worker time stayed at appr
 import cursor waiting **0.3697 s** as it caught up with the workers. Whole-process time went from **10.29 s** to
 **9.59 s**. The grouped NullRHI suite passed eight tests, including the exact lighting-sample comparison.
 
-The recorded LOD 0 Gladius result is **0.778 s** above the under-three-second gate. The entity index and
-persistent skeletal data remain open. A packaged viewer stores only PNG mips here: the editor host alone writes mesh packages.
+That LOD 0 Gladius result was **0.778 s** above the under-three-second goal. Since then the Shipping viewer has gained a
+runtime Nanite cache and an index for imported ships. The index stores prepared mesh records under the exact package
+contents, import settings and mesh cache format. It keeps helper frames, material slots, rig inputs and collision
+references. Each record can fall back to the GLB if it or a referenced mesh is missing. Skeletons and skeletal meshes
+are still built when the ship loads.
+
+On the GPU, `VIEWER_LOAD` reports assembly as `total_s` and the first complete submitted frame as `first_picture_s`.
+The latter waits for the ship's parts and lights, component pipeline precaching and the GPU fence after that frame.
+Texture creation on the game thread and the GPU drain are timed separately. For a control run against the same
+processed meshes, use `-SCDisableEntityIndex`.
 
 For faster local feedback, the same procedural NullRHI route at LOD 2, mip 4 measured **14.398 s**
 with an empty processed cache and **2.653 s** on the warm restart. Whole-process time was **20.330 s**
@@ -124,7 +132,7 @@ The warm run restored 982 hangar and 1,782 C2 static mesh variants with zero sta
 cooks. The cold and warm runs agreed on the ship root position, cargo grids, door states, authored light
 counts and environment placement. All 197 streamable Nanite variants in the hangar and all 338 on the C2
 restored with the fine bulk pages unloaded. Nanite requests those pages by visibility and projected detail.
-The cache still validates the files and imports the GLB metadata for scene assembly. The first import
+These runs validated the cached files and still read the GLB metadata for scene assembly. The first import
 builds the full exported LOD and writes the processed cache. Deferring source geometry on first visit
 requires separate coarse and fine inputs, and a policy that keeps working collision and geometry visible
 through open doors and in reflections. Skeletal and non-Nanite detail remains eager.
