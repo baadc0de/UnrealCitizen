@@ -10,6 +10,8 @@ use uc_planet::{Node, PatchFrame, Planet, PostAddr};
 const POSTS: usize = 1_000_000;
 const CHUNKS: usize = 2_000;
 const BOUNDS: usize = 10_000;
+const TILES: usize = 24;
+const LEVEL_BOUNDS: usize = 512;
 
 #[test]
 #[ignore = "release measurement on an idle machine with the canonical piece library"]
@@ -83,6 +85,47 @@ fn planet_cost() {
         mean_width(k - 4),
         mean_width(k - 8)
     );
+    tile_cost_rows(&planet);
+}
+
+fn tile_cost_rows(planet: &Planet) {
+    let node = |level, q| {
+        let z = mix(q + 1);
+        let (i, j) = indexes(z, 1u32 << level);
+        Node::new(BODY.id, (z % 6) as u8, level, i, j)
+    };
+    let measure = |query: fn(&Planet, Node) -> Option<uc_planet::Tile>, detail| {
+        let mut times = [0.0; TILES];
+        for (q, time) in times.iter_mut().enumerate() {
+            let a = node(detail - 6, q as u64);
+            let start = Instant::now();
+            let tile = black_box(query(planet, black_box(a)).expect("tile on the body"));
+            *time = start.elapsed().as_secs_f64() * 1_000.0;
+            drop(tile);
+        }
+        times.sort_unstable_by(f64::total_cmp);
+        (
+            (times[TILES / 2 - 1] + times[TILES / 2]) * 0.5,
+            times[(TILES * 99).div_ceil(100) - 1],
+        )
+    };
+    let k = planet.k();
+    for detail in [k, k - 3, k - 6, 12, 9] {
+        let (heights, heights_p99) = measure(Planet::tile_heights, detail);
+        let (full, full_p99) = measure(Planet::tile, detail);
+        println!(
+            "UCPLANET_TILE_COST detail={detail} tiles={TILES} heights_ms={heights:.3} heights_p99_ms={heights_p99:.3} full_ms={full:.3} full_p99_ms={full_p99:.3}"
+        );
+    }
+    for level in 0..=k - 6 {
+        let nodes: Vec<_> = (0..LEVEL_BOUNDS).map(|q| node(level, q as u64)).collect();
+        let start = Instant::now();
+        for a in nodes {
+            black_box(planet.bound(black_box(a)));
+        }
+        let mean_us = start.elapsed().as_secs_f64() * 1_000_000.0 / LEVEL_BOUNDS as f64;
+        println!("UCPLANET_BOUND_COST level={level} nodes={LEVEL_BOUNDS} mean_us={mean_us:.3}");
+    }
 }
 
 fn cost_pieces(named: Option<&Path>, default: &Path) -> Result<Option<Arc<Pieces>>, String> {

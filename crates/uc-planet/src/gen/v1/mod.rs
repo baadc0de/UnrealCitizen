@@ -1099,7 +1099,35 @@ impl Ground {
 
     pub(crate) fn post(&self, p: [i64; 3], detail: u8) -> i64 {
         let q = self.shifted(p);
-        self.height(&self.on_face(q, Self::home(q)), q, detail)
+        let at = self.on_face(q, Self::home(q));
+        self.height::<false>(
+            &at,
+            q,
+            detail,
+            &self.rows(&at),
+            &mut crate::SurfaceFields::default(),
+        )
+    }
+
+    pub(crate) fn tile_post(
+        &self,
+        p: [i64; 3],
+        detail: u8,
+    ) -> (i64, [i64; 3], crate::SurfaceFields) {
+        let q = self.shifted(p);
+        let at = self.on_face(q, Self::home(q));
+        let rows = self.rows(&at);
+        let mut fields = crate::SurfaceFields::default();
+        let fine = self.height::<true>(&at, q, 16, &rows, &mut fields);
+        let middle = self.height::<false>(&at, q, 13, &rows, &mut fields);
+        let coarse = self.base(&rows, at.x, at.y, false);
+        let height = match detail {
+            0..=9 => coarse,
+            13 => middle,
+            16 => fine,
+            _ => self.height::<false>(&at, q, detail, &rows, &mut fields),
+        };
+        (height, [coarse, middle, fine], fields)
     }
 
     #[inline]
@@ -1142,7 +1170,14 @@ impl Ground {
         h
     }
     /// The ground in millimetres at a shifted place on a face.
-    fn height(&self, at: &Spot, p: [i64; 3], detail: u8) -> i64 {
+    fn height<const FIELDS: bool>(
+        &self,
+        at: &Spot,
+        p: [i64; 3],
+        detail: u8,
+        rows: &[[Texel; 4]; 4],
+        fields: &mut crate::SurfaceFields,
+    ) -> i64 {
         let (f, ti, tj, qi, qj) = (at.f, at.ti, at.tj, at.x, at.y);
         // The two nearest coarser levels retain the large pieces and beds.
         let detail = if detail == 10 || detail == 11 {
@@ -1150,16 +1185,16 @@ impl Ground {
         } else {
             detail
         };
-        let rows = self.rows(at);
         if detail < 12 {
-            return self.base(&rows, qi, qj, false);
+            return self.base(rows, qi, qj, false);
         }
-        let (mut big, mut small) = ([(0u32, 0i64, 0i64, 0i64); 4], [(0u32, 0i64, 0i64, 0i64); 4]);
+        let (mut big_choices, mut small) =
+            ([(0u32, 0i64, 0i64, 0i64); 4], [(0u32, 0i64, 0i64, 0i64); 4]);
         let (mb, ms) = (
             u32::from(15u8.saturating_sub(detail)),
             (15 + SMALL_SCALE_SHIFT).saturating_sub(detail.into()),
         );
-        let nb = self.gather::<false>(f, (ti << 16) + qi, (tj << 16) + qj, &mut big);
+        let nb = self.gather::<false>(f, (ti << 16) + qi, (tj << 16) + qj, &mut big_choices);
         let ns = if u32::from(detail) >= 12 + SMALL_SCALE_SHIFT {
             self.gather::<true>(f, (ti << 16) + qi, (tj << 16) + qj, &mut small)
         } else {
@@ -1171,7 +1206,7 @@ impl Ground {
                 .map(|&(piece, x, y, weight)| self.read_piece(piece, x, y, mip, posts, weight))
                 .collect()
         };
-        let big = read(&big[..nb], mb, 24);
+        let big = read(&big_choices[..nb], mb, 24);
         let small = read(&small[..ns], ms, 24 << SMALL_SCALE_SHIFT);
         // Slow fields vary the strength of the large and small pieces across kilometres.
         let (far, mid) = (
@@ -1181,8 +1216,8 @@ impl Ground {
         let v = ((2 * far + mid) >> 5).clamp(-Q, Q);
         let w = ((2 * mid - far) >> 5).clamp(-Q, Q);
         let fine_k = fine_strength(w);
-        let base = self.base(&rows, qi, qj, true);
-        let beds = self.rivers(at, p, &rows, base, Q + v / 4);
+        let base = self.base(rows, qi, qj, true);
+        let beds = self.rivers::<FIELDS>(at, p, rows, base, Q + v / 4);
         let base = beds.base;
         let near = [rows[1][1], rows[1][2], rows[2][1], rows[2][2]];
         // Smooth from texel to texel: these scale tens of metres of relief, and a straight mix bends on every line of the lattice.
@@ -1310,6 +1345,16 @@ impl Ground {
             tiny = (tiny * if tiny > 0 { up } else { down }) >> 16;
             tiny = (tiny * beds.share(SMALL_RIVER_FADE_MM)) >> 16;
             d += limited(tiny);
+        }
+        if FIELDS {
+            fields.over_river_mm = (over * 60_000 / (255 << 8)) as u32;
+            fields.bed_distance_mm = beds.distance_mm;
+            fields.wall_q16 = steep_here as u32;
+            fields.relief_q16 = strength as u32;
+            fields.landscape = big_choices[..nb]
+                .iter()
+                .max_by_key(|pick| pick.3)
+                .map(|pick| self.pieces.landscapes[(pick.0 >> 16) as usize]);
         }
         let mut fine = 0;
         if detail >= 16 {
