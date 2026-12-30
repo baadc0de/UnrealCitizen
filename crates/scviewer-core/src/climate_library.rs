@@ -30,6 +30,18 @@ pub(crate) struct Kit {
     species: Vec<Species>,
     rocks: Vec<Rock>,
     pub ground: Vec<Ground>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground_tint_srgb: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_tint_srgb: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub litter_tint_srgb: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bedrock_slope_mdeg: Option<i32>,
+    #[serde(skip)]
+    pub cover_luts: BTreeSet<String>,
+    #[serde(skip)]
+    pub litter_luts: BTreeSet<String>,
     pub missing: Vec<Missing>,
     #[serde(skip)]
     pub mesh_sources: BTreeMap<String, MeshSource>,
@@ -76,6 +88,10 @@ struct Species {
     shade_ppm: Vec<i32>,
     growth: Growth,
     variants: Vec<Variant>,
+    #[serde(skip)]
+    cover_lut: Option<String>,
+    #[serde(skip)]
+    litter_lut: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -101,6 +117,10 @@ struct Variant {
     weight: u32,
     stages: [u32; 2],
     cover: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canopy_mm: Option<i32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    litter: bool,
     scale_ppm: [i32; 2],
     z_mm: [i32; 2],
     turn_min_mdeg: [i32; 3],
@@ -334,6 +354,16 @@ impl Variant {
             let [x, y]: [f64; 2] = r.get("size")?;
             x.max(y)
         };
+        let cover = r.get("bGroundCover")?;
+        // Untagged cover and untagged fallen sub-assets supply litter in this valley.
+        let litter = plant
+            && r.value["biomeTag"].as_u64() == Some(0)
+            && (cover || r.value["bGravityAligned"].as_bool() == Some(false));
+        // StarCitizen.exe 5.0.205.51942 sub_1406f00f0 reads the two shade width multipliers.
+        let canopy_mm = (plant && !cover && !litter)
+            .then(|| r.get::<[f64; 2]>("vWidthFromBaseToTopMultiplier"))
+            .flatten()
+            .map(|[_, top]| scaled(size * top / 2., MM));
         Some(Self {
             mesh: 0,
             mesh_id: asset_path(&geom),
@@ -348,7 +378,9 @@ impl Variant {
             } else {
                 [0, 0]
             },
-            cover: r.get("bGroundCover")?,
+            cover,
+            canopy_mm,
+            litter,
             scale_ppm: r.get::<[f64; 2]>("vRandomScale")?.map(|v| scaled(v, PPM)),
             z_mm: r
                 .range("fRandomZOffsetMin", "fRandomZOffsetMax")?
@@ -449,7 +481,18 @@ fn species(guid: String, r: &mut Fields<'_>, key: &Key) -> Option<Species> {
                 growth_mode(r, "historicGrowthModeC")?,
             ],
         },
+        cover_lut: variants
+            .iter()
+            .any(|v| v.cover && !v.litter)
+            .then(|| r.value["farLUTPath"].as_str())
+            .flatten()
+            .filter(|path| !path.is_empty())
+            .map(asset_path),
         variants,
+        litter_lut: r.value["farLUTPathGroundCover"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .map(asset_path),
     })
 }
 
@@ -669,6 +712,14 @@ impl Library {
         {
             variant.mesh = mesh_indices[&variant.mesh_id];
         }
+        let cover_luts = species_list
+            .iter()
+            .filter_map(|s| s.cover_lut.clone())
+            .collect();
+        let litter_luts = species_list
+            .iter()
+            .filter_map(|s| s.litter_lut.clone())
+            .collect();
         Ok(Kit {
             version: 1,
             archive: archive.to_owned(),
@@ -678,6 +729,16 @@ impl Library {
             species: species_list,
             rocks,
             ground,
+            ground_tint_srgb: None,
+            cover_tint_srgb: None,
+            litter_tint_srgb: None,
+            bedrock_slope_mdeg: body
+                .pointer("/tSphere/fBedrockSlopeCutoff")
+                .and_then(Value::as_f64)
+                .filter(|&v| (0.0..=1.0).contains(&v))
+                .map(|v| scaled((1.0 - v).acos().to_degrees(), MM)),
+            cover_luts,
+            litter_luts,
             missing: missing_fields,
             mesh_sources,
         })
@@ -772,7 +833,27 @@ fn parse_json(bytes: &[u8], source: &str) -> Result<Value> {
     serde_json::from_slice(bytes).with_context(|| format!("reading JSON from {source}"))
 }
 
-pub(crate) fn read_body(p4k: &MappedP4k, body: &str) -> Result<Value> {
+fn ground_tint(data: &Value, key: &Key) -> Option<[u8; 3]> {
+    let index = |field: &str, value: f64, cells: usize| {
+        let [lo, hi]: [f64; 2] = serde_json::from_value(data["General"][field].clone()).ok()?;
+        (hi > lo && cells > 0).then(|| {
+            (((value - lo) / (hi - lo)).clamp(0., 1.) * (cells - 1) as f64).round() as usize
+        })
+    };
+    let table = data.pointer("/nearColorGlossLUT/mip0")?.as_array()?;
+    let t = index(
+        "vTemperatureRange",
+        f64::from(key.temperature_mc) / MM,
+        table.len(),
+    )?;
+    let row = table.get(t)?.as_array()?;
+    let h = index("vAnnualRainfallRange", f64::from(key.rain_mm), row.len())?;
+    let [r, g, b, _]: [u8; 4] = serde_json::from_value(row.get(h)?.clone()).ok()?;
+    Some([r, g, b])
+}
+
+pub(crate) fn read_body(p4k: &MappedP4k, key: &Key) -> Result<(Value, Option<[u8; 3]>)> {
+    let body = &key.body;
     let bytes = Archive::read(p4k, body)?;
     let zip = starbreaker_p4k::P4kArchive::from_bytes(&bytes)?;
     let body_path = body.replace('\\', "/");
@@ -793,6 +874,7 @@ pub(crate) fn read_body(p4k: &MappedP4k, body: &str) -> Result<Value> {
         anyhow::bail!("{wanted} is not a CrCh chunk file");
     };
     let mut general = None;
+    let mut tint = None;
     for chunk in chunks.chunks() {
         let data = chunks.chunk_data(chunk);
         let data = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data);
@@ -801,10 +883,16 @@ pub(crate) fn read_body(p4k: &MappedP4k, body: &str) -> Result<Value> {
             let end = data.iter().rposition(|b| *b != 0).unwrap_or(0);
             let value = parse_json(&data[..=end], &wanted)?;
             ensure!(general.is_none(), "{wanted} has several JSON chunks");
-            general = value.pointer("/data/General").cloned();
+            if let Some(data) = value.get("data") {
+                tint = ground_tint(data, key);
+                general = data.get("General").cloned();
+            }
         }
     }
-    general.with_context(|| format!("{wanted} has no data.General"))
+    Ok((
+        general.with_context(|| format!("{wanted} has no data.General"))?,
+        tint,
+    ))
 }
 
 #[cfg(test)]

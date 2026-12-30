@@ -4,6 +4,7 @@
 // out/valley/<scenario id>; the game runs from the level and the pack alone.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCMaterialBuilder.h"
 #include "SCTerrainTile.h"
 #include "UCScenario.h"
 
@@ -16,10 +17,11 @@ namespace SCPrepareValley
  *  key.json, of kit.json and of the writer, and the digest of the pack. */
 struct FStamp
 {
-    FString Key, Kit, Pack, Writer;
+    FString Key, Kit, Pack, Writer, Leaves;
     bool operator==(const FStamp&) const = default;
 };
 FString StampLines(const FStamp& Stamp);
+FString LeafSettings(TOptional<int32> OutlineVersion = {});
 /** The stamp a valley's level carries; false when it has none (or not every value). */
 bool ReadStamp(const FString& Level, FStamp& Out);
 
@@ -44,16 +46,12 @@ struct FKitMesh
     FString Glb, Surface;
     bool bPlant = false;
 };
-struct FKitGround
-{
-    FString Surface, Color, Normal, Smoothness; // the maps by their paths in the package; empty: none
-    int32 TileMm = 1000;
-};
 struct FGrid
 {
     int32 Posts = 0, StepMm = 0, TileQuads = 0;
     TArray<int32> Heights;
-    TArray<FColor> Weights; // the shares of Ground[0] to Ground[3]
+    TArray<FColor> Weights; // the shares of the ground's layers 1 to 4
+    TArray<uint8> Cover;    // living cover and litter, two bytes per post
 };
 struct FTile
 {
@@ -76,8 +74,9 @@ struct FInstance
 struct FValley
 {
     TArray<FKitMesh> Meshes;
-    TArray<FKitGround> Ground; // the layers in use, one to four
-    FGrid Core, Ring;
+    TArray<FString> Surfaces; // of the ground's layers in use, one to four
+    FSCMaterialDesc Ground;   // what draws them
+    FGrid Core, Ring, Far;
     TArray<FTile> Tiles;
     TArray<TArray<FTriangle>> Contact; // per tile
     TArray<FInstance> Instances;

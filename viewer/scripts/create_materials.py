@@ -3,6 +3,8 @@
 Run headless inside the Python commandlet with r.Substrate enabled (project default):
   UnrealEditor-Cmd SCViewer.uproject -run=pythonscript -script=<abs>/create_materials.py \
       -unattended -nop4 -nosplash -AllowCommandletRendering -ddc=SCViewerDDC
+Names after the script's path (-script="<abs>/create_materials.py M_SC_Ground") make only those masters again, with
+their variants, and leave every other asset as it is.
 (UE 5.9 refuses to compile materials under -nullrhi.) Everything lives under /SCBridge/Materials (plugins/SCBridge/Content/Materials). Parameter names are
 SC-semantic and model-neutral; FSCMaterialBuilder (C++) sets them. No asset values are baked in here:
 every default is a neutral identity (white, flat normal, 0/1) and the builder supplies sidecar data.
@@ -15,6 +17,7 @@ import json
 import os
 import shutil
 import struct
+import sys
 import tempfile
 import zlib
 
@@ -27,6 +30,7 @@ eal = unreal.EditorAssetLibrary
 tools = unreal.AssetToolsHelpers.get_asset_tools()
 MP = unreal.MaterialProperty
 ST = unreal.MaterialSamplerType
+ONLY = frozenset(sys.argv[1:])  # the masters to make; empty: everything
 LAYERS = 4  # M_SC_Layered: LayerBlend_V2 base layers 1..4 selected by blend-mask R/G/B over layer 4.
 
 
@@ -38,6 +42,8 @@ def png_bytes(rgba):
 
 def default_texture(name, rgba, srgb, compression):
     path = TEX + "/" + name
+    if ONLY and eal.does_asset_exist(path):
+        return unreal.load_asset(path)
     folder = tempfile.mkdtemp(prefix="sc_u2_")
     file = os.path.join(folder, name + ".png")
     with open(file, "wb") as f:
@@ -52,6 +58,20 @@ def default_texture(name, rgba, srgb, compression):
     texture.set_editor_property("srgb", srgb)
     texture.set_editor_property("compression_settings", compression)
     texture.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    eal.save_loaded_asset(texture)
+    return texture
+
+
+def grey_texture(name):
+    """Half of white, linear. Made without a file: an import writes the file's whole path into the asset."""
+    path = TEX + "/" + name
+    if ONLY and eal.does_asset_exist(path):
+        return unreal.load_asset(path)
+    texture = tools.create_asset(name, TEX, unreal.Texture2D, unreal.Texture2DFactoryNew())  # white
+    texture.set_editor_property("srgb", False)
+    texture.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_MASKS)
+    texture.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    texture.set_editor_property("adjust_brightness", 0.5)
     eal.save_loaded_asset(texture)
     return texture
 
@@ -106,9 +126,9 @@ class Graph:
         return (self.node(unreal.MaterialExpressionVectorParameter, parameter_name=name,
                           default_value=unreal.LinearColor(*value), group=group), "RGB")
 
-    def collection(self, name, vector=False):
-        """A parameter of the viewer's dirt collection (MPC_SCDirt), set at run time by FSCDirt."""
-        e = (self.node(unreal.MaterialExpressionCollectionParameter, collection=Graph.dirt_collection, parameter_name=name), "")
+    def collection(self, name, vector=False, of=None):
+        """A parameter of the viewer's dirt collection (MPC_SCDirt), set at run time by FSCDirt, or of the collection `of`."""
+        e = (self.node(unreal.MaterialExpressionCollectionParameter, collection=of or Graph.dirt_collection, parameter_name=name), "")
         return self.op(unreal.MaterialExpressionComponentMask, e, names=("",), r=True, g=True, b=True, a=False) if vector else e
 
     def primitive_scalar(self, name, index, value, group="SC"):
@@ -151,6 +171,61 @@ class Graph:
         glow = self.custom(VERTEX_GLOW, unreal.CustomMaterialOutputType.CMOT_FLOAT3, **pins)
         opacity = self.lerp(self.const(1.0), (v, "A"), self.scalar("UseVertexAlpha", 0.0, "Vertex"))
         return albedo, glow, opacity
+
+    def foliage(self):
+        """Usages of what the generated ground carries; a game session cannot add them (see __init__)."""
+        self.m.set_editor_property("used_with_voxels", True)  # Nanite draws distant plants as voxels
+
+    def channels(self, index):
+        """Two of a plant's vertex channels (WP-W6 S4): UV2 = flexibility, phase; UV3 = flutter, ambient occlusion."""
+        e = (self.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=index), "")
+        return (self.op(unreal.MaterialExpressionComponentMask, e, names=("",), r=True, g=False, b=False, a=False),
+                self.op(unreal.MaterialExpressionComponentMask, e, names=("",), r=False, g=True, b=False, a=False))
+
+    def instance(self, index, default):
+        """One of the four floats of an instance (WP-W6 S4): 0 health, 1 season, 2 and 3 the wind's phase. A mesh that is
+        drawn without them takes `default`, a value or a pin."""
+        pin = default if isinstance(default, tuple) else None
+        e = self.node(unreal.MaterialExpressionPerInstanceCustomData, data_index=index,
+                      const_default_value=0.0 if pin else default)
+        if pin:
+            self.link_any(*pin, e, ("DefaultValue", "Default Value", ""))
+        return (e, "")
+
+    def transform(self, vector, source, target):
+        return self.op(unreal.MaterialExpressionTransform, vector, names=("Input",),
+                       transform_source_type=getattr(unreal.MaterialVectorCoordTransformSource, "TRANSFORMSOURCE_" + source),
+                       transform_type=getattr(unreal.MaterialVectorCoordTransform, "TRANSFORM_" + target))
+
+    def wind(self):
+        """The one wind function of plants (WIND), as world position offset. It works in the instance's own axes, whose Z is
+        the plant's up, so it needs no up of the world and no place in it. A component switches it off with distance
+        (WorldPositionOffsetDisableDistance)."""
+        self.m.set_editor_property("max_world_position_offset_displacement", WIND_REACH)
+        position = self.node(unreal.MaterialExpressionLocalPosition, local_origin=unreal.LocalPositionOrigin.INSTANCE,
+                             included_offsets=unreal.PositionIncludedOffsets.EXCLUDE_OFFSETS)
+        air = self.collection("Wind", of=Graph.wind_collection)
+        flexibility, phase = self.channels(2)
+        flutter, _ = self.channels(3)
+        offset = self.custom(
+            WIND, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Position=(position, ""),
+            Direction=self.transform(self.op(unreal.MaterialExpressionComponentMask, air, names=("",), r=True, g=True, b=True, a=False),
+                                     "WORLD", "INSTANCE"),
+            Speed=self.op(unreal.MaterialExpressionComponentMask, air, names=("",), r=False, g=False, b=False, a=True),
+            Flexibility=flexibility, Phase=phase, Flutter=flutter, PhaseX=self.instance(2, 0.0), PhaseY=self.instance(3, 0.0),
+            Time=(self.node(unreal.MaterialExpressionTime), ""),
+            **{name: self.scalar("Wind_" + name, value, "Wind") for name, value in WIND_PARAMETERS.items()})
+        self.out(*self.transform(offset, "INSTANCE", "WORLD"), MP.MP_WORLD_POSITION_OFFSET)
+
+    def detail(self, name, uv, bump, diffuse, gloss, group):
+        """The game's detail map: R colour, G and A normal, B gloss, each about its middle. Returns the detail normal and
+        the factors on colour and smoothness; a scale of 0 leaves the surface as it is."""
+        e = self.texture(name, self.white_linear, ST.SAMPLERTYPE_MASKS, uv, group)
+        packed = self.custom("float4 d = float4(G, A, R, B) * 2 - 1; return d * float4(Bump, Bump, Colour, Gloss);",
+                             unreal.CustomMaterialOutputType.CMOT_FLOAT4, R=(e, "R"), G=(e, "G"), B=(e, "B"), A=(e, "A"),
+                             Bump=bump, Colour=diffuse, Gloss=gloss)
+        part = lambda **c: self.op(unreal.MaterialExpressionComponentMask, packed, names=("",), **{k: k in c for k in "rgba"})
+        return (self.reconstruct_z(part(r=1, g=1)), self.add(self.const(1.0), part(b=1)), self.add(self.const(1.0), part(a=1)))
 
     def texture(self, name, default, sampler, uv, group="SC"):
         e = self.node(unreal.MaterialExpressionTextureSampleParameter2D, parameter_name=name, texture=default,
@@ -1331,6 +1406,339 @@ def distortion_master():
     return g.save()
 
 
+# ---- Plants, rocks and ground (WP-W6). The rules follow the game's Vegetation.cfx, Organic.cfx, ModificatorVT.cfi and
+# layerLib.cfi of 5.0; the code is ours. Coordinates come from UV0 and the vertex channels, never from the world.
+# The most that wind may move a vertex, cm: Nanite widens every cluster's bounds by it. Enough for the most flexible trees
+# in a wind of about 6 m/s; a stronger wind needs more.
+WIND_REACH = 100.0
+# MPC_SCWind until something sets it: a light breeze (our look, not a value of the game's). XYZ direction, W speed in m/s.
+WIND_DEFAULT = (0.8, 0.6, 0.0, 4.0)
+# The game's names (Wind_*, its spelling) and its shaders' defaults.
+WIND_PARAMETERS = dict(AssetFlexibiliy=1.0, AssetScale=5.0, AssetScale2=2.5, AssetInertia=0.0, PivotRotationInfluence=1.0,
+                       AssetNoiseFreq=1.0, AssetNoiseIntensity=1.0, DetailWindResponse=0.0)
+# Bend: a push along the wind (a steady part and three waves) and a sway across it, times a lever that grows with the square
+# of the flexibility; the distance to the pivot is kept, so a stem bends instead of stretching. Flutter: small fast waves.
+# A vertex with neither flexibility nor flutter, as at a stem's foot, stays where it is, and so does everything in still air.
+WIND = """float speed = clamp(Speed, 0.0, 30.0);
+float2 air = Direction.xy * rsqrt(max(dot(Direction.xy, Direction.xy), 1e-6));
+float3 along = float3(air, 0), across = float3(-air.y, air.x, 0);
+float3 p = Position * 0.01;
+float t = Time * (0.875 + 0.25 * PhaseY);
+float phase = 6.28319 * PhaseX + 3.14159 * Phase - AssetInertia * Flexibility;
+float rate = 10.0 - AssetScale;
+float3 wave = sin(t * rate * float3(1.0, 1.57, AssetScale2) + phase * float3(1.0, 1.3, 1.7));
+float push = 0.2 * AssetFlexibiliy * speed;
+float lever = 1.0 + 0.025 * speed * AssetFlexibiliy * Flexibility * Flexibility;
+lever *= lever;
+lever *= lever - 1.0;
+float3 bent = p + lever * push * (along * (0.3 * speed + dot(wave, 1.0)) + across * sin(0.7 * rate * t + 2.0 * phase));
+float reach = length(p);
+bent = lerp(bent, bent * (reach / max(length(bent), 1e-4)), PivotRotationInfluence);
+float gust = saturate(speed) * lerp(max(speed, 2.0), max(1.0, 10.0 * pow(speed * 0.1, 0.75)), DetailWindResponse);
+float3 fast = sin(6.28319 * (Time * AssetNoiseFreq * float3(1.975, 0.793, 0.75) + PhaseX + Phase * float3(1.0, 1.0, 0.5)
+                             + dot(p, float3(0.7, 0.7, 0.7))));
+bent += fast * (0.025 * Flutter * AssetNoiseIntensity * gust);
+return (bent - p) * 100.0;"""
+# The colour table: column = season, upper half the healthy rows, lower half the dying ones; the index map's G picks the row.
+# Half a texel of its 256 stays free at every edge, so neither the halves nor the table's ends run into each other.
+LOOKUP = """const float edge = 1.0 / 257.0;
+float2 cell = float2(clamp(Season, edge, 1.0 - edge), clamp(Row * 0.5, edge, 0.5 - edge));
+return lerp(UV.xyxy, float4(cell, cell + float2(0.0, 0.5)), Use);"""
+# The engine turns a slab's normal on back faces; the game turns only its Z, and that only with FlipBackfaceNormals.
+LEAF_NORMAL = "return float3(N.xy * Side, lerp(N.z * Side, N.z, saturate(Flip)));"
+# Overlay in square-root space; A is neutral at half grey (sRGB 0.5).
+OVERLAY = """const float middle = 0.46265;
+float3 a = sqrt(max(A, 0.0)), b = sqrt(max(B, 0.0));
+float3 c = select(a < middle, a * b / middle, 1.0 - (1.0 - a) * (1.0 - b) / (1.0 - middle));
+return c * c;"""
+HALF_GREY = (0.21404, 0.21404, 0.21404)
+# Shares of the four layers. With the height blend each layer covers a band about its height (the map's R; half the band's
+# width from G and the falloff), scaled and shifted by its parameters; the masks lift layers 2 to 4. The highest bands win
+# (HeightBlendMode 1) or the lowest (0), softly where they overlap. Without it the masks cover: 4 over 3 over 2 over 1.
+LAYER_SHARES = """float3 lift = Mask + Vertex;
+float4 cover = float4(1, saturate(Mask) * Used.yzw);
+cover.z *= 1 - cover.w;
+cover.y *= 1 - cover.w - cover.z;
+cover.x = 1 - cover.w - cover.z - cover.y;
+float4 h = float4(H1.r, H2.r, H3.r, H4.r);
+float4 r = min(0.5 * float4(H1.g, H2.g, H3.g, H4.g) + 0.25 * Falloff, min(1 - h, h));
+h = ((h - 0.5) * Scale + Bias + float4(0, lift)) * (HeightBlendMode > 0.5 ? 1 : -1);
+r = max(r * Scale, 1e-3);
+h = lerp(-1000, h, Used);
+float4 low = h - r, high = h + r;
+float bottom = max(max(low.x, low.y), max(low.z, low.w));
+float4 over = max(high - bottom, 0);
+float4 share = over * saturate(over / (2 * r)) * Used;
+share /= max(dot(share, 1), 1e-6);
+return lerp(cover, share, UseHeightBlend);"""
+# Ground: the layers' shares are blended by height, so that stones come through soil instead of fading into it.
+GROUND_SHARES = """float4 w = max(W, 0);
+w /= max(dot(w, 1), 1e-4);
+float4 h = w + (H - 0.5) * Detail * saturate(4 * w) + R * Breakup;
+float cut = max(max(h.x, h.y), max(h.z, h.w)) - 0.115;
+h = max(h - cut, 0) * step(1e-4, w);
+return dot(h, 1) > 1e-4 ? h / dot(h, 1) : w;"""
+
+# Quarter-turns stay fixed in world space. Soften the joins where two turns meet.
+GROUND_TURN = """int2 pick = (int2)floor(UV / 13);
+uint ticket = (uint)pick.x * 1597334677u ^ (uint)pick.y * 3812015801u;
+float noise = (((ticket ^ (ticket >> 16)) * 0x7feb352du) >> 16) / 65535.0;
+// Choose one scale per patch so the three scales use the same texture samples.
+float scale = noise < smoothstep(40000, 115000, D) ? 48 : (noise < smoothstep(5000, 30000, D) ? 12 : 1);
+float span = scale == 1 ? 16 : 8 * scale;
+float2 patch = UV / span + 0.09 * sin(float2(UV.y, UV.x) * (float2(0.31, 0.27) * 16 / span));
+int2 cell = (int2)floor(patch);
+uint hash = (uint)cell.x * 1597334677u ^ (uint)cell.y * 3812015801u;
+uint turn = ((hash ^ (hash >> 16)) * 0x7feb352du) >> 30;
+float2 axis = (turn & 1u) ? float2(0, 1) : float2(1, 0);
+axis *= (turn & 2u) ? -1 : 1;
+float2 edge = 0.5 - abs(frac(patch) - 0.5);
+return float4(axis, smoothstep(0, 0.025, min(edge.x, edge.y)), scale);"""
+
+GROUND_MACRO = """struct TileNoise {
+    float corner(int2 p) {
+        uint h = (uint)p.x * 1597334677u ^ (uint)p.y * 3812015801u;
+        return (((h ^ (h >> 16)) * 0x7feb352du) >> 16) / 65535.0;
+    }
+    float value(float2 uv) {
+        int2 p = (int2)floor(uv);
+        float2 t = smoothstep(0, 1, frac(uv));
+        return lerp(lerp(corner(p), corner(p + int2(1, 0)), t.x),
+                    lerp(corner(p + int2(0, 1)), corner(p + int2(1, 1)), t.x), t.y);
+    }
+};
+TileNoise noise;
+float fine = noise.value(UV / 3.2);
+float medium = noise.value((UV + 53) / 32);
+float broad = noise.value(UV / 235);
+return float2(0.84 + 0.16 * medium + 0.16 * broad,
+              0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295);"""
+
+
+def part(g, value, channel):
+    return g.op(unreal.MaterialExpressionComponentMask, value, names=("",), **{c: c == channel for c in "rgba"})
+
+
+def vegetation_master():
+    """M_SC_Vegetation: leaves and grass, and parts of other families that bend in the wind (no table, no transmission).
+
+    Colour = the table (DiffuseMap with UseColorLookup) at the instance's season and the row of ColorIndexMap, dying to healthy
+    by the instance's health, x the index map's brightness; without a table DiffuseMap is a plain picture. Lit through the
+    leaf from behind: Substrate's two-sided wrap, whose light is SubsurfaceMap R x TransmittanceColorMultiplier x albedo.
+    """
+    g = Graph("M_SC_Vegetation", unreal.BlendMode.BLEND_OPAQUE, nanite=True)
+    g.foliage()
+    uv = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
+    use = g.scalar("UseColorLookup", 0.0, "Colour")
+    index = g.texture("ColorIndexMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv, "Colour")
+    cells = g.custom(LOOKUP, unreal.CustomMaterialOutputType.CMOT_FLOAT4, UV=uv, Row=(index, "G"), Use=use,
+                     Season=g.instance(1, g.scalar("Season", 0.5, "Colour")))
+    # The table is read at its first mip: its cells are no picture. The gradients of a plain one are UV0's.
+    smooth_uv = g.one_minus(use)
+    ddx, ddy = (g.mul(g.op(cls, uv, names=("",)), smooth_uv) for cls in (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY))
+    rows = []
+    for x, y in ("rg", "ba"):
+        e = g.texture("DiffuseMap", g.white, ST.SAMPLERTYPE_COLOR,
+                      g.op(unreal.MaterialExpressionComponentMask, cells, names=("",), **{c: c in (x, y) for c in "rgba"}), "Colour")
+        e.set_editor_property("mip_value_mode", unreal.TextureMipValueMode.TMVM_DERIVATIVE)
+        g.link(*ddx, e, "DDX(UVs)")
+        g.link(*ddy, e, "DDY(UVs)")
+        rows.append(e)
+    healthy, dying = rows
+    health = g.saturate(g.instance(0, g.scalar("Health", 1.0, "Colour")))
+    base_a = g.lerp((dying, "A"), (healthy, "A"), health)
+    albedo = g.mul(g.lerp((dying, "RGB"), (healthy, "RGB"), health), g.vector("DiffuseColor", (1, 1, 1)))
+    albedo = g.mul(albedo, g.lerp(g.const(1.0), (index, "B"), use))
+    coverage = g.lerp(base_a, (index, "A"), use)
+    smooth = g.mul(g.smoothness("", uv), g.lerp(g.const(1.0), base_a, use))
+    f0 = g.vector("SpecularColor", (0.04, 0.04, 0.04))
+    detail_n, detail_c, detail_g = g.detail(
+        "DetailMap", g.mul(uv, g.scalar("DetailTilingMultiplier", 1.0, "Detail")), g.scalar("DetailBumpScale", 0.0, "Detail"),
+        g.scalar("DetailDiffuseScale", 0.0, "Detail"), g.scalar("DetailGlossScale", 0.0, "Detail"), "Detail")
+    normal = g.detail_normal((g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB"), detail_n)
+    normal = g.custom(LEAF_NORMAL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, N=normal,
+                      Side=(g.node(unreal.MaterialExpressionTwoSidedSign), ""), Flip=g.scalar("FlipBackfaceNormals", 0.0))
+    lit = g.saturate(g.mul(albedo, detail_c))
+    smooth = g.saturate(g.mul(smooth, detail_g))
+    # The vertices' ambient occlusion darkens the colour, from VertexAOFadeInDistance metres on.
+    _, ao = g.channels(3)
+    near = g.custom("return Apply * saturate(Depth * 0.01 / max(Fade, 1e-3));", unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                    Depth=(g.node(unreal.MaterialExpressionPixelDepth), ""), Apply=g.scalar("ApplyVertexAO", 0.0, "Vertex"),
+                    Fade=g.scalar("VertexAOFadeInDistance", 0.0, "Vertex"))
+    lit = g.mul(lit, g.lerp(g.const(1.0), ao, near))
+    mask = g.texture("SubsurfaceMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv, "Transmission")
+    through = g.mul(g.mul(lit, g.vector("TransmittanceColorMultiplier", (1, 1, 1), "Transmission")), g.const(2.0))
+    through = g.mul(g.saturate(through), g.mul((mask, "R"), g.scalar("UseTransmission", 0.0, "Transmission")))
+    mfp = g.node(unreal.MaterialExpressionSubstrateTransmittanceToMFP)
+    g.link_any(*through, mfp, ("TransmittanceColor", "Transmittance Color", ""))
+    # Glow: the colour x Emissive x the authored strength where alpha passes AlphaGlowCutoff, and under UseGlowMask x the mask's G.
+    gate = g.saturate(g.mul(g.sub(base_a, g.scalar("AlphaGlowCutoff", 0.0)), g.const(1.0e4)))
+    glow = g.mul(g.mul(g.mul(albedo, g.vector("EmissiveColor", (0, 0, 0))), g.scalar("EmissiveStrength", 0.0)),
+                 g.mul(gate, g.lerp(g.const(1.0), (mask, "G"), g.scalar("UseGlowMask", 0.0))))
+    slab = g.slab(g.conserve(lit, f0), f0, None, g.gloss_to_roughness(smooth), normal, glow, (mfp, "MFP"))
+    slab.set_editor_property("sub_surface_type", unreal.MaterialSubSurfaceType.MSS_TWO_SIDED_WRAP)
+    g.out(*g.add(g.sub(coverage, g.scalar("AlphaTest", 0.0)), g.const(0.5)), MP.MP_OPACITY_MASK)
+    g.wind()
+    return g.save()
+
+
+def organic_master(name, plant):
+    """M_SC_Organic (rocks) / M_SC_Organic_Wind (bark that bends with its leaves; a rock pays nothing for the wind).
+
+    Four layers, Layer1 to Layer4 as the game counts them, by LAYER_SHARES. Under PlanetDriven a layer's picture is a neutral
+    one laid over its tint, which goes to BedrockColor or GroundColor by the layer's TerrainBlendAmount where UsePlanetColors
+    says that the two are known; without them the authored tint stays. Then the whole body's normal and smoothness and
+    its overlay, both fading with the vertices' alpha (of a plant: its displacement mask) under VertexColorHeightBlend."""
+    g = Graph(name, unreal.BlendMode.BLEND_OPAQUE, nanite=True)
+    g.foliage()
+    uv = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
+    vertex = g.node(unreal.MaterialExpressionVertexColor)
+    by_vertex = g.scalar("VertexColorHeightBlend", 0.0, "Vertex")
+    lift = (vertex, "RGB") if not plant else g.mul((vertex, "RGB"), g.const3((1, 1, 0)))
+    fade = g.lerp(g.const(1.0), (vertex, "B" if plant else "A"), by_vertex)
+    # WorldSpaceLayerTiling: the layers keep their size in the world whatever the instance's scale.
+    scale = g.op(unreal.MaterialExpressionDistance, g.transform(g.const3((0, 0, 1)), "INSTANCE", "WORLD"), g.const3((0, 0, 0)))
+    layer_uv = g.mul(uv, g.lerp(g.const(1.0), scale, g.scalar("WorldSpaceLayerTiling", 0.0)))
+    planet, known = g.scalar("PlanetDriven", 0.0, "Planet"), g.scalar("UsePlanetColors", 0.0, "Planet")
+    bedrock, ground = (g.vector(n, HALF_GREY, "Planet") for n in ("BedrockColor", "GroundColor"))
+    layers, heights = [], {}
+    for i in range(1, LAYERS + 1):
+        p = f"Layer{i}"
+        tc = g.mul(layer_uv, g.scalar(p + "Tiling", 1.0, p))
+        picture = (g.texture(p + "DiffuseMap", g.white, ST.SAMPLERTYPE_COLOR, tc, p), "RGB")
+        tint = g.vector(p + "Tint", (1, 1, 1), p)
+        terrain = g.lerp(bedrock, ground, g.scalar(p + "_UseGroundLUT", 0.0, p))
+        over = g.custom(OVERLAY, unreal.CustomMaterialOutputType.CMOT_FLOAT3, A=picture,
+                        B=g.lerp(tint, terrain, g.mul(known, g.scalar(p + "_TerrainBlendAmount", 0.0, p))))
+        detail_n, detail_c, detail_g = g.detail(p + "DetailMap", g.mul(tc, g.scalar(p + "DetailTiling", 1.0, p)),
+                                                *(g.scalar(p + "Detail" + n, 0.0, p) for n in ("Bump", "Diffuse", "Gloss")), p)
+        albedo = g.saturate(g.mul(g.lerp(g.mul(picture, tint), over, planet), detail_c))
+        layers.append(dict(
+            albedo=albedo, f0=g.vector(p + "Specular", (0.04, 0.04, 0.04), p),
+            normal=g.detail_normal((g.texture(p + "NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, tc, p), "RGB"), detail_n),
+            smoothness=g.saturate(g.mul(g.smoothness(p, tc), detail_g))))
+        height = g.texture(p + "HeightMap", g.grey_linear, ST.SAMPLERTYPE_MASKS, tc, p)
+        heights[f"H{i}"] = g.op(unreal.MaterialExpressionAppendVector, (height, "R"), (height, "G"))
+    mask = g.mul((g.texture("BlendMaskMap", g.white_linear, ST.SAMPLERTYPE_MASKS, uv), "RGB"), g.scalar("UseBlendMask", 0.0))
+    # Layers 1 to 4 in X to W.
+    four = lambda n, default: (g.vector(n, default, "Layers")[0], "RGBA")
+    shares = g.custom(LAYER_SHARES, unreal.CustomMaterialOutputType.CMOT_FLOAT4, **heights, Mask=mask, Vertex=g.mul(lift, by_vertex),
+                      Used=four("LayersUsed", (1, 0, 0, 0)), Bias=four("LayerHeightBias", (0, 0, 0, 0)),
+                      Scale=four("LayerHeightScale", (1, 1, 1, 1)), Falloff=four("LayerFalloff", (0, 0, 0, 0)),
+                      HeightBlendMode=g.scalar("HeightBlendMode", 1.0), UseHeightBlend=g.scalar("UseHeightBlend", 0.0))
+    result = {}
+    for layer, channel in zip(layers, "rgba"):
+        share = part(g, shares, channel)
+        for key, value in layer.items():
+            value = g.mul(value, share)
+            result[key] = g.add(result[key], value) if key in result else value
+    macro_uv = g.mul(uv, g.scalar("MacroTiling", 1.0, "Macro"))
+    macro = (g.texture("MacroNormalMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, macro_uv, "Macro"), "RGB")
+    normal = g.detail_normal(g.lerp(g.const3((0, 0, 1)), macro, fade), g.reconstruct_z(result["normal"]))
+    macro_gloss = g.lerp(g.const(0.5), g.map_smoothness("MacroSmoothnessMap", macro_uv, "Macro"), fade)
+    smooth = g.mul(result["smoothness"], g.lerp(g.const(1.0), macro_gloss, g.scalar("UseMacroGloss", 0.0, "Macro")))
+    overlay = (g.texture("MacroOverlayMap", g.white, ST.SAMPLERTYPE_COLOR, macro_uv, "Macro"), "RGB")
+    overlay = g.lerp(g.const3(HALF_GREY), overlay, g.mul(fade, g.scalar("UseMacroOverlay", 0.0, "Macro")))
+    albedo = g.custom(OVERLAY, unreal.CustomMaterialOutputType.CMOT_FLOAT3, A=overlay, B=result["albedo"])
+    g.slab(g.conserve(albedo, result["f0"]), result["f0"], None, g.gloss_to_roughness(smooth), normal)
+    if plant:
+        g.wind()
+    return g.save()
+
+
+def ground_master():
+    """M_SC_Ground: up to four ground layers of the generated valley (WP-W6). UV0 is in metres, TileM<n> the edge of a
+    layer's picture in metres, the vertex colour's R, G, B, A the shares of layers 1 to 4.
+
+    A ground picture of game 5.0 holds no colour. G is a lightness laid over the ground's colour (sRGB 0.5 changes nothing),
+    B the share of stones, which take the bedrock's colour; a bedrock layer is stone everywhere (Rock<n> 1; its B is empty).
+    Soil tint comes from the body's near climate lookup. UV1 carries predicted living cover and litter."""
+    g = Graph("M_SC_Ground", unreal.BlendMode.BLEND_OPAQUE, nanite=True)
+    uv = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
+    vertex = g.node(unreal.MaterialExpressionVertexColor)
+    f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
+    f2 = unreal.CustomMaterialOutputType.CMOT_FLOAT2
+    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+    f4 = unreal.CustomMaterialOutputType.CMOT_FLOAT4
+    distance = g.op(unreal.MaterialExpressionDistance, (g.node(unreal.MaterialExpressionWorldPosition), ""),
+                    (g.node(unreal.MaterialExpressionCameraPositionWS), ""))
+    turn = g.custom(GROUND_TURN, f4, UV=uv, D=distance)
+    axis = g.op(unreal.MaterialExpressionComponentMask, turn, names=("",), r=True, g=True)
+
+    def rotate(value):
+        return g.custom("return float2(A.x * V.x - A.y * V.y, A.y * V.x + A.x * V.y);", f2, A=axis, V=value)
+
+    turned_uv = rotate(uv)
+    derivatives = [rotate(g.op(cls, uv, names=("",))) for cls in (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY)]
+    detail = g.mul(part(g, turn, "b"), g.custom("return S == 1 ? 1 - smoothstep(5000, 30000, D) : 0;", f1,
+                                                  D=distance, S=part(g, turn, "a")))
+    grain = g.mul(part(g, turn, "b"), g.custom("return S == 1 ? 1 : (S == 12 ? 0.42 : 0.30);",
+                                                f1, S=part(g, turn, "a")))
+    macro = g.custom(GROUND_MACRO, f2, UV=uv)
+    layers, heights, roles = [], [], []
+    for i in range(1, 5):
+        p = f"Layer{i}"
+        period = g.mul(g.scalar(f"TileM{i}", 1.0, p), part(g, turn, "a"))
+        tc = g.op(unreal.MaterialExpressionDivide, turned_uv, period)
+        grads = [g.op(unreal.MaterialExpressionDivide, grad, period) for grad in derivatives]
+
+        def surface_map(name, fallback, sampler):
+            texture = g.texture(f"{name}{i}", fallback, sampler, tc, p)
+            texture.set_editor_property("mip_value_mode", unreal.TextureMipValueMode.TMVM_DERIVATIVE)
+            for grad, pin in zip(grads, ("DDX(UVs)", "DDY(UVs)")):
+                g.link(*grad, texture, pin)
+            return texture
+
+        picture = surface_map("Color", g.white, ST.SAMPLERTYPE_COLOR)
+        rock = g.scalar(f"Rock{i}", 0.0, p)
+        roles.append(rock)
+        layers.append(dict(
+            light=(picture, "G"), stone=g.op(unreal.MaterialExpressionMax, g.mul((picture, "B"), grain), rock),
+            normal=(surface_map("Normal", g.flat_normal, ST.SAMPLERTYPE_NORMAL), "RGB"),
+            smoothness=(surface_map("Smoothness", g.black_linear, ST.SAMPLERTYPE_MASKS), "R")))
+        heights.append((surface_map("Height", g.grey_linear, ST.SAMPLERTYPE_MASKS), "R"))
+    join = lambda a, b: g.op(unreal.MaterialExpressionAppendVector, a, b)
+    height = join(join(heights[0], heights[1]), join(heights[2], heights[3]))
+    shares = g.custom(GROUND_SHARES, f4,
+                      W=join((vertex, "RGB"), (vertex, "A")), H=height, Detail=detail,
+                      R=join(join(*roles[:2]), join(*roles[2:])), Breakup=part(g, macro, "g"))
+    result = {}
+    for layer, channel in zip(layers, "rgba"):
+        share = part(g, shares, channel)
+        for key, value in layer.items():
+            value = g.mul(value, share)
+            result[key] = g.add(result[key], value) if key in result else value
+    f0 = g.const3((0.04, 0.04, 0.04))  # Substrate's default: a kit names no reflectance of the ground
+    stone = g.saturate(result["stone"])
+    ground = g.vector("GroundColor", (0.083, 0.072, 0.058), "Ground")
+    cover = g.vector("CoverColor", (0.071, 0.078, 0.045), "Ground")
+    litter = g.vector("LitterColor", (0.083, 0.072, 0.058), "Ground")
+    mask = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=1), "")
+    use_cover = g.scalar("UseCoverWeights", 0.0, "Ground")
+    cover_fade = g.custom("return smoothstep(2500, 8500, D);", f1, D=distance)
+    core = g.custom("""
+        return smoothstep(0, 8, Half - max(abs(UV.x), abs(UV.y)));
+        """, f1, UV=uv, Half=g.scalar("CoreHalfM", 256.0, "Ground"))
+    litter_weight = g.mul(use_cover, part(g, mask, "g"))
+    forest_bed = g.mul(litter_weight, g.mul(core, g.one_minus(cover_fade)))
+    colour = g.lerp(ground, g.vector("BedrockColor", (0.19, 0.182, 0.17), "Ground"), stone)
+    colour = g.lerp(colour, litter, g.add(g.mul(litter_weight, cover_fade), forest_bed))
+    colour = g.lerp(colour, cover, g.mul(g.mul(use_cover, part(g, mask, "r")), cover_fade))
+    colour = g.mul(colour, g.lerp(g.const(1.0), g.const(0.65), forest_bed))
+    colour = g.mul(colour, part(g, macro, "r"))
+    albedo = g.lerp(colour, g.custom(OVERLAY, f3, A=result["light"], B=colour), grain)
+    # The game adds the picture's roughness to the layer's, both as GGX alpha, the square of ours.
+    fine = g.gloss_to_roughness(g.lerp(g.const(0.0), result["smoothness"], detail))
+    rough = g.sqrt(g.saturate(g.add(g.mul(fine, fine), g.scalar("Roughness", 0.8, "Ground"))))
+    rough = g.lerp(rough, g.const(1.0), forest_bed)
+    normal = g.custom("""
+        float2 xy = float2(dot(N.xy, A), dot(N.xy, float2(-A.y, A.x))) * Detail;
+        return float3(xy, sqrt(max(1e-6, 1 - dot(xy, xy))));
+        """, f3, N=result["normal"], A=axis, Detail=g.mul(detail, g.lerp(g.const(1.0), g.const(1.6), forest_bed)))
+    g.slab(g.conserve(albedo, f0), f0, None, rough, normal)
+    return g.save()
+
+
 def variants(master, combos=(("_Masked", True, False), ("_TwoSided", False, True), ("_Masked_TwoSided", True, True))):
     """Constant instances that only override blend mode / two-sidedness (shader permutations built here)."""
     for suffix, masked, two_sided in combos:
@@ -1357,14 +1765,21 @@ if not unreal.SystemLibrary.get_console_variable_bool_value("r.Substrate"):
 CONTENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "plugins", "SCBridge", "Content", "Materials")
 # M_SC_LightFunction belongs to create_light_material.py (WP-U3) and is kept.
 KEEP = {"M_SC_LightFunction.uasset"}
+SUFFIXES = ("", "_Masked", "_TwoSided", "_Masked_TwoSided")
+AGAIN = {f"{stem}{suffix}.uasset" for name in ONLY for stem in (name, "MI" + name[1:]) for suffix in SUFFIXES}
 for entry in (os.listdir(CONTENT) if os.path.isdir(CONTENT) else []):
     path = os.path.join(CONTENT, entry)
-    if os.path.isdir(path):
+    if ONLY:
+        if entry in AGAIN:
+            os.remove(path)
+    elif os.path.isdir(path):
         shutil.rmtree(path, ignore_errors=True)
     elif entry not in KEEP:
         os.remove(path)
 def dirt_collection():
     """MPC_SCDirt: the viewer's dirt amount and colour (FSCDirt sets them from USCViewerSettings at run time)."""
+    if ONLY and eal.does_asset_exist(ROOT + "/MPC_SCDirt"):
+        return unreal.load_asset(ROOT + "/MPC_SCDirt")
     mpc = tools.create_asset("MPC_SCDirt", ROOT, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
     amount = unreal.CollectionScalarParameter()
     amount.set_editor_property("parameter_name", "DirtAmount")
@@ -1382,25 +1797,55 @@ def dirt_collection():
     return mpc
 
 
+def wind_collection():
+    """MPC_SCWind: the wind that moves plants (Graph.wind)."""
+    if ONLY and eal.does_asset_exist(ROOT + "/MPC_SCWind"):
+        return unreal.load_asset(ROOT + "/MPC_SCWind")
+    mpc = tools.create_asset("MPC_SCWind", ROOT, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
+    air = unreal.CollectionVectorParameter()
+    air.set_editor_property("parameter_name", "Wind")
+    air.set_editor_property("default_value", unreal.LinearColor(*WIND_DEFAULT))
+    mpc.set_editor_property("vector_parameters", [air])
+    eal.save_loaded_asset(mpc)
+    unreal.log(f"SC_MATERIAL {mpc.get_path_name()} collection")
+    return mpc
+
+
 Graph.dirt_collection = dirt_collection()
+Graph.wind_collection = wind_collection()
 Graph.white = default_texture("T_SC_White", (255, 255, 255, 255), True, unreal.TextureCompressionSettings.TC_DEFAULT)
 Graph.white_linear = default_texture("T_SC_WhiteLinear", (255, 255, 255, 255), False, unreal.TextureCompressionSettings.TC_MASKS)
 Graph.black_linear = default_texture("T_SC_BlackLinear", (0, 0, 0, 255), False, unreal.TextureCompressionSettings.TC_MASKS)
+Graph.grey_linear = grey_texture("T_SC_GreyLinear")
 Graph.flat_normal = default_texture("T_SC_FlatNormal", (128, 128, 255, 255), False, unreal.TextureCompressionSettings.TC_NORMALMAP)
 Graph.black = default_texture("T_SC_Black", (0, 0, 0, 255), True, unreal.TextureCompressionSettings.TC_DEFAULT)
-for opaque in (surface_master("M_SC_Illum"), hardsurface_master(),
-               layered_master("M_SC_Layered", LAYERS), surface_master("M_SC_Fallback")):
-    variants(opaque)
-glass_master()
-variants(screen_master(), (("_Masked", True, False),))
-screen_master(translucent=True)
-for sided in (decal_master("M_SC_MeshDecal", True), decal_master("M_SC_MeshDecal_Relief", False), translucent_master()):
-    variants(sided, (("_TwoSided", False, True),))  # is_double_sided decals keep reverse-facing triangles
-for channels in range(1, 8):
-    projected_decal_master(channels)
-unlit_master()
-ping_master()
-particle_master("M_SC_Particle_Additive", unreal.BlendMode.BLEND_ADDITIVE)
-particle_master("M_SC_Particle_Translucent", unreal.BlendMode.BLEND_TRANSLUCENT)
-distortion_master()
+SIDED = (("_TwoSided", False, True),)
+MASTERS = {
+    "M_SC_Illum": lambda n: variants(surface_master(n)),
+    "M_SC_HardSurface": lambda n: variants(hardsurface_master()),
+    "M_SC_Layered": lambda n: variants(layered_master(n, LAYERS)),
+    "M_SC_Fallback": lambda n: variants(surface_master(n)),
+    "M_SC_Glass": lambda n: glass_master(),
+    "M_SC_Screen": lambda n: variants(screen_master(), (("_Masked", True, False),)),
+    "M_SC_Screen_Translucent": lambda n: screen_master(translucent=True),
+    # is_double_sided decals keep reverse-facing triangles
+    "M_SC_MeshDecal": lambda n: variants(decal_master(n, True), SIDED),
+    "M_SC_MeshDecal_Relief": lambda n: variants(decal_master(n, False), SIDED),
+    "M_SC_Translucent": lambda n: variants(translucent_master(), SIDED),
+    **{f"M_SC_ProjectedDecal_{c}": lambda n, c=c: projected_decal_master(c) for c in range(1, 8)},
+    "M_SC_Emissive_Unlit": lambda n: unlit_master(),
+    "M_SC_Ping": lambda n: ping_master(),
+    "M_SC_Particle_Additive": lambda n: particle_master(n, unreal.BlendMode.BLEND_ADDITIVE),
+    "M_SC_Particle_Translucent": lambda n: particle_master(n, unreal.BlendMode.BLEND_TRANSLUCENT),
+    "M_SC_Particle_Distortion": lambda n: distortion_master(),
+    "M_SC_Vegetation": lambda n: variants(vegetation_master()),
+    "M_SC_Organic": lambda n: variants(organic_master(n, False), SIDED),
+    "M_SC_Organic_Wind": lambda n: variants(organic_master(n, True), SIDED),
+    "M_SC_Ground": lambda n: ground_master(),
+}
+if ONLY - set(MASTERS):
+    raise RuntimeError(f"no such master: {sorted(ONLY - set(MASTERS))}; known: {sorted(MASTERS)}")
+for master, make in MASTERS.items():
+    if not ONLY or master in ONLY:
+        make(master)
 unreal.log("WP-U2 MATERIALS_OK")

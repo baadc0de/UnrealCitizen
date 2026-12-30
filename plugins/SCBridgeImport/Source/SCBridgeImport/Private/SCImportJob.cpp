@@ -9,6 +9,7 @@
 #include "StaticMeshAttributes.h"
 #include "SCSlicedStep.h"
 #include "SCMeshImporter.h"
+#include "SCLeafOutline.h"
 #include "SCMeshes.h"
 #include "SCInstancing.h"
 #include "SCVehicleLifts.h"
@@ -352,6 +353,7 @@ struct FSCImportJob::FState
     TFuture<bool> CacheFlush; // the processed cache's index, written while the actor is assembled
 
     TArray<FMeshSlot> Slots;
+    SCLeafOutline::FCache LeafCache;
     int32 Current = 0;
     TMap<FString, double> LadderMeshDepths;
     TMap<FString, FSCLadderRungs> MeshRungs;
@@ -860,9 +862,9 @@ void FSCImportJob::FState::Begin()
     // Material preparation (describe + texture decode) runs on a worker while meshes are derived and built;
     // textures and MIDs are created on the game thread once it is done, before components are placed.
     MaterialStart = FPlatformTime::Seconds();
+    FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper")); // Leaf coverage can also be a PNG.
     if (Options.bImportMaterials)
     {
-        FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
         MaterialPrep = Async(EAsyncExecution::ThreadPool, [this] {
             Materials.Describe(Manifest);
             const FSCTextureCacheRequest Cache{ProcessedCacheOf(Options).Get(), Options.CacheArchiveBuild, Options.bRebuildProcessed};
@@ -937,7 +939,13 @@ void FSCImportJob::FState::LaunchDerives()
         Slot.bDeriveLaunched = true;
         Slot.Derive = Async(EAsyncExecution::ThreadPool, [this, &Slot] {
             const double DeriveStart = FPlatformTime::Seconds();
-            const bool bOK = FSCMeshImporter::Derive(*Source, Slot.Path, *Slot.Data, Slot.DeriveError);
+            TArray<FString> Paths;
+            Sidecars.MultiFind(Slot.Path, Paths);
+            PaintSidecars.MultiFind(Slot.Path, Paths);
+            TArray<const FSCMaterialSet*, TInlineAllocator<2>> Sets;
+            for (const FString& Path : Paths)
+                Sets.AddUnique(Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Path; }));
+            const bool bOK = FSCMeshImporter::Derive(*Source, Slot.Path, *Slot.Data, Slot.DeriveError, Sets, &LeafCache);
             Slot.DeriveSeconds = FPlatformTime::Seconds() - DeriveStart;
             return bOK;
         });
@@ -1653,7 +1661,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 if (Manifest.PaintTarget(I, Paint, Sidecar, Palette))
                 {
                     Source = SourceOf(Sidecar, Palette);
-                    if (Source.IsValid()) Material = Materials.Find(Sidecar, Palette, Source.Ordinal, I.MeshAsset, Source.HostChannel);
+                    if (Source.IsValid()) Material = Materials.Find(Sidecar, Palette, Source.Ordinal, I.MeshAsset, Source.HostChannel, Mesh.CutLeafSlots.Contains(Slot));
                 }
                 ForSlot.Materials.Add(Material);
                 ForSlot.Sources.Add(Material ? Source : FSCPaintSource());
@@ -1916,7 +1924,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             const FString Host = HostFor(I.MaterialSidecar, I.MeshAsset, Set, *E.Mesh); // paint lookup can grow HostChannels
             for (int32 Slot = 0; Set && Slot < E.Mesh->MaterialNames.Num(); ++Slot)
                 if (const auto* Sub = FSCImportMaterials::Resolve(Set, E.Mesh->MaterialSourceNames, Slot))
-                    if (auto* Mat = Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, I.MeshAsset, Host))
+                    if (auto* Mat = Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, I.MeshAsset, Host, E.Mesh->CutLeafSlots.Contains(Slot)))
                     {
                         UMaterialInterface* Screen = ScreenMaterial(Sub, Slot, INDEX_NONE, SkeletalSlotTriangles(*RigMesh, Slot), true, E.Rig);
                         E.Rig->SetMaterial(Slot, Screen ? Screen : Mat);
@@ -1955,6 +1963,9 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 C->SetMobility(EComponentMobility::Movable);
                 C->SetupAttachment(E.Anchor);
                 C->SetStaticMesh((*Variants)[Variant]);
+                // Plants of an imported place stand still: indoors there is no wind, and what moves draws its shadows anew in
+                // every frame. The generated valley makes its own components.
+                C->SetEvaluateWorldPositionOffset(false);
                 const int32 Node = SocketNodes[I.MeshAsset][Variant];
                 if (E.Rig && E.Mesh->RigNodes.IsValidIndex(Node))
                 {
@@ -2026,7 +2037,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                             if (auto* Material = Materials.SurfaceOnly(Sub->FootSurface)) C->SetMaterial(Slot, Material);
                         continue;
                     }
-                    UMaterialInterface* Material = Sub ? Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, I.MeshAsset, Host) : nullptr;
+                    UMaterialInterface* Material = Sub ? Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, I.MeshAsset, Host, E.Mesh->CutLeafSlots.Contains(Slot)) : nullptr;
                     UMaterialInterface* Screen = Material ? ScreenMaterial(Sub, Slot, Node, StaticSlotTriangles(Mesh, Slot), false, C) : nullptr;
                     if (Screen) Material = Screen;
                     // A split (decal/glass/glow) section without its instance is hidden, never drawn opaque.

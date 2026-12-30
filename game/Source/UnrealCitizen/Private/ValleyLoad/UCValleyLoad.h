@@ -80,7 +80,12 @@ private:
     double PreviousStreamUs = 0;
     int32 WindDistance = 10000;
     bool bPlantsInRayTracing = true;
-    TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Plants;
+    struct FPlant
+    {
+        TWeakObjectPtr<UInstancedStaticMeshComponent> Component;
+        int32 WindLimit = MAX_int32;
+    };
+    TArray<FPlant> Plants;
 
     FString Leg, Variant, OutDir, End, Frames;
     double Duration = 0, StartWall = 0, LastWall = 0, EndWall = 0, NextWarningSample = 0;

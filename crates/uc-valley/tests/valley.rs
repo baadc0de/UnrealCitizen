@@ -154,6 +154,31 @@ fn full_valley() {
 
     let single = valley.bake_tile(Grid::Core, 5, 5).unwrap();
     let manifest: serde_json::Value = serde_json::from_slice(&output.files["valley.json"]).unwrap();
+    assert_eq!(manifest["far"]["step_mm"], 32_000);
+    assert_eq!(manifest["far"]["posts"], 257);
+    for (grid, posts) in [("core", 513), ("ring", 257), ("far", 257)] {
+        let name = format!("cover_{grid}.bin");
+        let bytes = &output.files[name.as_str()];
+        assert_eq!(bytes.len(), posts * posts * 2);
+        assert!(bytes.iter().any(|&v| v > 0));
+        assert_eq!(
+            manifest["files"][&name],
+            blake3::hash(bytes).to_hex().as_str()
+        );
+    }
+    assert_eq!(
+        manifest["files"]["height_far.bin"],
+        blake3::hash(&output.files["height_far.bin"])
+            .to_hex()
+            .as_str()
+    );
+    assert!(
+        manifest["tiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tile| tile["grid"] != "far")
+    );
     assert_eq!(
         manifest["files"]["env.ucpack"],
         blake3::hash(&output.pack).to_hex().as_str()

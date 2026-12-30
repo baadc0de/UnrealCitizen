@@ -55,12 +55,12 @@ D's values: a place on Nyx 1; `geology`, `soil`, `region` index the body's lists
 bytes <digest> meshes=<n> archive=<build>`. `meshes` go by `id`, the rest by GUID, then file order.
 
 ```text
-{version:1,archive,key,gravity_um_s2,meshes[],species[],rocks[],ground[],missing[]{source,field}}
+{version:1,archive,key,gravity_um_s2,meshes[],species[],rocks[],ground[],ground_tint_srgb?,cover_tint_srgb?,litter_tint_srgb?,bedrock_slope_mdeg?,missing[]{source,field}}
 meshes[]    {id,glb,kind,surface,min_mm,max_mm,stem_mm,crown_mm,points_mm,triangles}
 species[]   {guid,limits,no_soils,no_regions,dominance_ppm,sparsity_ppm,season_ppm,shade_ppm[],
              growth{weight_ppm[3][3],mode[3]},variants[]}
 rocks[]     {guid,limits,chance_ppm,variants[1]}
-variants[]  {mesh,size_mm,weight,stages[2],cover,scale_ppm[2],z_mm[2],
+variants[]  {mesh,size_mm,weight,stages[2],cover,canopy_mm?,litter?,scale_ppm[2],z_mm[2],
              turn_min_mdeg[3],turn_max_mdeg[3],turn_step_mdeg[3],slope_align_ppm}
 ground[]    {layer,use,surface,color,normal,smoothness,height,tile_mm}
 limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_ppm}{min,max,low_ppm,high_ppm}
@@ -74,7 +74,13 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
 - `slope_align_ppm`: the record's. It is 1,000,000 when all materials of the mesh carry `CONFORM_TO_TERRAIN`: the
   client's shader bends such cover to the ground, our rigid instances lie along the slope instead.
 - `use`: `soil`, `scree`, `bedrock`; pictures are package paths; a gloss file of kind roughness counts as missing.
-  When the ground record has no authored tile period, write `tile_mm: null` and record it in `missing`.
+  When the ground record has no authored tile period, write `tile_mm: null` and record it in `missing`; G draws
+  such a layer with 4 m a tile.
+- `ground[].color` holds codes, not a colour: G is a lightness laid over the ground's colour, B the share of stones
+  that take the bedrock's colour (`docs/pu/planet-materials.md`).
+- `ground_tint_srgb` samples the body's near-colour lookup at the kit's temperature and rainfall.
+  Living cover uses its species' far lookup, and litter uses their under-canopy ground-cover lookups.
+  The bedrock slope comes from the body's cutoff in one minus cos(angle).
 - A limit's factor is the product of its two sides. A null side is not tested at all, even outside `min..max`.
   A present side gives 0 beyond its bound. Inside the bound, an impact of 0 gives 1 and a positive impact raises
   the smoothstep from that bound to the middle to the given power. Slope uses 0 on both sides. For `soil_mm`,
@@ -98,9 +104,13 @@ limits      {height_mm,temperature_mc,rain_mm,soil_mm,rock_ppm,slope_mdeg,light_
 `scviewer valley --kit <kit.json> --key <key.json> --id <scenario id> <dir>/env.ucpack` writes all files; last line in
 `WritePack`'s form.
 
-- `valley.json`: `{version:1,kit,core,ring,ground[],tiles[]{grid,ix,iy,first,count},files{name:digest}}`; `kit`: digest;
-  `core`, `ring`: `{posts,step_mm,tile_quads}`; `ground`: up to 4 kit indexes
-- `height_{core,ring}.bin`: `i32` mm per post; `ground_{core,ring}.bin`: `u8`×4 layer weights, sum 255
+- `valley.json`: `{version:1,kit,core,ring,far,ground[],tiles[]{grid,ix,iy,first,count},files{name:digest}}`; `kit`: digest;
+  `core`, `ring`, `far`: `{posts,step_mm,tile_quads}`; `ground`: up to 4 kit indexes
+- `height_{core,ring,far}.bin`: `i32` mm per post; `ground_{core,ring,far}.bin`: `u8`×4 layer weights, sum 255.
+  The far grid draws the same relief out to 4,096 m from centre at 32 m spacing. Its inner edge joins the playable
+  ring. It contributes no tile rows, plants or contact.
+- `cover_{core,ring,far}.bin`: two bytes per post for living cover and litter. Prospective small-cell cover uses
+  the scatter rules and local crown shade beyond the core. Prep puts these weights in UV1.
 - `contact.bin`, the pack's triangles for C++: per tile `u32` count, then per triangle `i32`×9 mm and `u32`: 0 ground,
   else 1 + `meshes` index
 - `instances.bin`, 32 bytes each:
@@ -137,9 +147,14 @@ know neither the grids nor flat ground.
    `v·effect·light`. Rocks in either slot use `share·chance·factors`.
 5. One random number against the best chance. Choose the species by chance × dominance, then the variant by weight ×
    its own chance from rule 4.
-6. Start with full light and multiply by 1 − shade (interpolated at s) for each kept plant of a larger cell whose
-   crown covers the point. Cover does not shade. Evaluate the light limit on the light that is left.
-7. A blocker falls when a higher-ranked one (cell, rock, hash), kept or not, lies within both stem radii and a gap.
+6. Start with full light and multiply by 1 − shade for each kept plant in a larger cell. Interpolate the authored
+   shade by growth stage and taper it to zero at the authored canopy radius. Evaluate living plants' light limits
+   on the light left. Younger variants favour light gaps in patches along the clearing. Untagged cover and untagged
+   non-upright sub-assets are litter. Their chance follows the strongest nearby canopy of a litter-bearing plant,
+   independent of light.
+7. A living blocker falls when a higher-ranked one (cell, rock, hash), kept or not, lies within both stem radii and a gap.
+   The litter pass reads these settled plants, including crowns of its own cell size. Loose litter thins out from
+   the crowns' centres. Fallen wood uses its authored variant frequency and projected contact shape to clear stems.
 
 ### S4 In the engine: C, E, F, G, H
 
@@ -169,11 +184,19 @@ Packed: `Organic` with `ORGANIC_WIND_BENDING`; `Vegetation` with `PackedVertexDa
   the Vegetation master with `AlphaTest` > 0 (the limit); coverage: alpha of slot 3, other families slot 1. `Derive` sees
   only the GLB: the job hands it the mesh's material sidecar, which names the exported texture. Decode its first mip up
   to 1,024 texels; its hash and the cutter's version join `ContentHash`. No texture: warn, do not cut.
-  `sc.Import.CutLeaves` is in the mesh key: E adds it at 0, F sets it to 1; G draws these slots opaque at 1, masked at 0.
+  `sc.Import.CutLeaves` is in the mesh key: E adds it at 0, F sets it to 1. The cutter records the slots it cut in
+  `FSCDerivedMesh::CutLeafSlots`; G draws those opaque and every other one masked.
+  The default is 6 texels. Closing fills the thinnest gaps first. Weighted by the real cards, the cut covers more area
+  than the mask by 46% for tall grass, 43% for grass seeds, 37% for achillea, 6% for birch, 5% for nettle, 2% for hazel,
+  and about 3% for poplar.
 - **Masters (G):** `M_SC_Vegetation` (also other families but `Organic` with a wind token, without table and
   transmission), `M_SC_Organic`, `M_SC_Ground`. One wind function, the game's parameter names; leaves two-sided;
   `used_with_voxels` and instancing on. Ground: `Color1`–`4`, `Normal1`–`4`, `Smoothness1`–`4`, `Height1`–`4`,
   `TileM1`–`4`, bound from `valley.json`'s `ground` in place of C's Illum master with layer 1.
+  The ground gives texture patches random quarter-turns. It trades fine detail for coarser repeats with distance,
+  using the same texture samples. Three scales of noise break the soil–rock boundary and fine height resolves
+  the near overlap. The smallest scatter cells thin where the baked forecast carries their colour. In the core,
+  overlapping crowns and metre-scale noise give the close forest floor its rough litter bed.
 
 ### S5 The level: C
 
@@ -216,9 +239,12 @@ Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
 - **Base,** in brackets the variants, one change each: `r.Nanite.Foliage` 1 in both projects (0, plants PreserveArea);
   plants Voxelize, `NumRays` 64, `bVoxelNDF`, no `bVoxelOpacity` (100,000; 1,000,000; not in ray tracing); fallback of
   plants and `Organic` by relative error 1, not 100 %; cut leaves, `r.MegaLights.HardwareRayTracing.EvaluateMaterialMode`
-  0 (masked, 1); `WorldPositionOffsetDisableDistance` 100 m, before voxels start (50, 200, no wind);
+  0 (masked, 1); `WorldPositionOffsetDisableDistance` up to 100 m (50, 200, no wind). For voxel meshes, prep caps it
+  before the first projected voxel transition at the shorter test resolution. Without voxel size data, that mesh stands still.
   `r.RayTracing.Nanite.Mode` 0 (2); `r.RayTracing.Culling.Radius` 30000 (60000); `r.Nanite.Streaming.StreamingPoolSize`
   1024 (512, 2048); Lumen World Cache on, sun moving every frame (sun at rest), shadows and upscaler as today (High; TSR).
+- **Leaf comparisons:** prepare with `-LeafErrorTexels=6`, `12`, `24`, or `-UncutLeaves`. The valley stamp includes the
+  leaf settings and the cutter version for cut levels, so each preparation reuses only a matching level.
 - **Pass** (H2, base): p95 at most 16.7 ms on every leg, no overflow warning, every tile drawn within 1 s of its request;
   a hangar and a ship look as before the switch.
 

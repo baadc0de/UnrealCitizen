@@ -140,6 +140,12 @@ TArray<FBox> FSCVehiclePlacement::AccessLanes(const ASCVehicle* Environment)
     return Lanes;
 }
 
+FBox FSCVehiclePlacement::FloorSearchArea(const AActor& Environment)
+{
+    const FBox Bounds = Environment.GetComponentsBoundingBox(false);
+    return Bounds.IsValid ? FBox(FVector(Bounds.Min.X, Bounds.Min.Y, 0), FVector(Bounds.Max.X, Bounds.Max.Y, 0)) : FBox(ForceInit);
+}
+
 FSCVehiclePlacementResult FSCVehiclePlacement::FindFreeFloor(UWorld* World, const FSCVehiclePlacementQuery& Q)
 {
     FSCVehiclePlacementResult R;
@@ -853,13 +859,8 @@ bool FSCVehicleInstances::Place(FInstance& I, const TArray<const AActor*>& Other
     Q.Ignore = Others;
     Q.Ignore.AddUnique(V);
     const ASCVehicle* Environment = Viewer.GetEnvironment();
-    if (Environment)
-    {
-        const FBox Bounds = Environment->GetComponentsBoundingBox(true);
-        Q.SearchArea = FBox(FVector(Bounds.Min.X, Bounds.Min.Y, 0), FVector(Bounds.Max.X, Bounds.Max.Y, 0));
-    }
-    else
-        Q.SearchArea = MapFloorArea(V->GetWorld(), Q.FloorZ, Q.FloorToleranceCm);
+    Q.SearchArea = Environment ? FSCVehiclePlacement::FloorSearchArea(*Environment)
+                               : MapFloorArea(V->GetWorld(), Q.FloorZ, Q.FloorToleranceCm);
     Q.KeepOut = FSCVehiclePlacement::AccessLanes(Environment);
     FBox Bay(ForceInit);
     if (I.bGarageFloor && FSCEnvironment::FindShipBay(Environment, Bay))

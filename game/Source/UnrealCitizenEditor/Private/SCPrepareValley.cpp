@@ -2,8 +2,10 @@
 #include "SCPrepareValley.h"
 #include "SCCookLibrary.h"
 #include "SCFootSurface.h"
+#include "SCFoliageWind.h"
 #include "SCImporter.h"
 #include "SCMaterialBuilder.h"
+#include "SCMeshImporter.h"
 #include "SCMeshes.h"
 #include "SCPackageSource.h"
 #include "SCPlayerKit.h"
@@ -22,6 +24,7 @@
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "LevelEditorSubsystem.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -118,15 +121,15 @@ double Beyond(const FGrid& G, int32 X, int32 Y)
     if (CY != Y) Height += Edge - G.Heights[(CY - (Y - CY)) * G.Posts + CX];
     return Height;
 }
-/** The ring's surface at a place (mm from the middle), on its triangles: split from the lowest post to the highest. */
-double OnRing(const FGrid& Ring, double XMm, double YMm)
+/** A grid's surface at a place (mm from the middle), on its triangles. */
+double OnGrid(const FGrid& Grid, double XMm, double YMm)
 {
-    const double Half = (Ring.Posts - 1) / 2.0;
-    const double X = XMm / Ring.StepMm + Half, Y = YMm / Ring.StepMm + Half;
-    const int32 IX = FMath::Clamp(FMath::FloorToInt32(X), 0, Ring.Posts - 2), IY = FMath::Clamp(FMath::FloorToInt32(Y), 0, Ring.Posts - 2);
+    const double Half = (Grid.Posts - 1) / 2.0;
+    const double X = XMm / Grid.StepMm + Half, Y = YMm / Grid.StepMm + Half;
+    const int32 IX = FMath::Clamp(FMath::FloorToInt32(X), 0, Grid.Posts - 2), IY = FMath::Clamp(FMath::FloorToInt32(Y), 0, Grid.Posts - 2);
     const double FX = X - IX, FY = Y - IY;
-    const double A = Beyond(Ring, IX, IY), C = Beyond(Ring, IX + 1, IY + 1);
-    const double B = FX >= FY ? Beyond(Ring, IX + 1, IY) : Beyond(Ring, IX, IY + 1);
+    const double A = Beyond(Grid, IX, IY), C = Beyond(Grid, IX + 1, IY + 1);
+    const double B = FX >= FY ? Beyond(Grid, IX + 1, IY) : Beyond(Grid, IX, IY + 1);
     return FX >= FY ? A + FX * (B - A) + FY * (C - B) : A + FY * (B - A) + FX * (C - B);
 }
 
@@ -153,7 +156,7 @@ FSCDerivedMesh ContactMesh(const FValley& Valley, const TArray<FTriangle>& Trian
     for (const FTriangle& T : Triangles)
     {
         if (T.Corners[0] == T.Corners[1] || T.Corners[1] == T.Corners[2] || T.Corners[2] == T.Corners[0]) continue; // no area
-        const FString& Surface = T.Mesh == 0 ? Valley.Ground[0].Surface : Valley.Meshes[T.Mesh - 1].Surface;
+        const FString& Surface = T.Mesh == 0 ? Valley.Surfaces[0] : Valley.Meshes[T.Mesh - 1].Surface;
         int32 Slot = Surfaces.IndexOfByKey(Surface);
         if (Slot == INDEX_NONE)
         {
@@ -168,21 +171,9 @@ FSCDerivedMesh ContactMesh(const FValley& Valley, const TArray<FTriangle>& Trian
     return Out;
 }
 
-/** The first layer over all the ground (the masters for the blend of four are not there yet). Null without its colour. */
-UMaterialInstanceDynamic* GroundMaterial(ASCVehicle& Place, const FSCPackageSource& Package, const FKitGround& Ground, FString& Error)
+/** The ground's layers, blended by the tiles' vertex colours. Null when a picture of theirs does not read. */
+UMaterialInstanceDynamic* GroundMaterial(ASCVehicle& Place, const FSCPackageSource& Package, const FSCMaterialDesc& Desc, FString& Error)
 {
-    FSCMaterialDesc Desc;
-    Desc.Name = TEXT("ValleyGround");
-    Desc.Master = ESCMaster::Illum;
-    Desc.Scalars.Add(TEXT("Tiling"), 1000.f / Ground.TileMm); // the tiles' UVs are metres
-    const auto Map = [&Desc](const TCHAR* Slot, const FString& Path, ESCTextureRole Role) {
-        if (!Path.IsEmpty()) Desc.Textures.Add(Slot, {Path, Role});
-    };
-    Map(TEXT("DiffuseMap"), Ground.Color, ESCTextureRole::Color);
-    Map(TEXT("NormalGlossMap"), Ground.Normal, ESCTextureRole::Normal);
-    Map(TEXT("SmoothnessMap"), Ground.Smoothness,
-        Ground.Smoothness.EndsWith(TEXT(".dds"), ESearchCase::IgnoreCase) ? ESCTextureRole::Linear : ESCTextureRole::DerivedRoughness);
-    Desc.Scalars.Add(TEXT("UseSmoothnessMap"), Ground.Smoothness.IsEmpty() ? 0.f : 1.f);
     TArray<FSCTextureKey> Keys;
     Desc.Textures.GenerateValueArray(Keys);
     TMap<FSCTextureKey, UTexture2D*> Textures;
@@ -201,9 +192,9 @@ UMaterialInstanceDynamic* GroundMaterial(ASCVehicle& Place, const FSCPackageSour
     }
     TArray<FString> Warnings;
     UMaterialInstanceDynamic* Material = FSCMaterialBuilder::Create(Desc, Textures, &Place, Warnings);
-    if (!Material || !Warnings.IsEmpty() || Ground.Color.IsEmpty())
+    if (!Material || !Warnings.IsEmpty())
     {
-        Error = TEXT("the ground's material: ") + (Warnings.IsEmpty() ? TEXT("no colour map") : FString::Join(Warnings, TEXT("; ")));
+        Error = TEXT("the ground's material: ") + FString::Join(Warnings, TEXT("; "));
         return nullptr;
     }
     Place.Materials.Add(Material);
@@ -237,7 +228,21 @@ template <typename T> T* AddComponent(ASCVehicle& Place, const FString& Name)
 
 FString SCPrepareValley::StampLines(const FStamp& S)
 {
-    return FString::Printf(TEXT("key=%s\nkit=%s\npack=%s\nwriter=%s"), *S.Key, *S.Kit, *S.Pack, *S.Writer);
+    return FString::Printf(TEXT("key=%s\nkit=%s\npack=%s\nwriter=%s\nleaves=%s"), *S.Key, *S.Kit, *S.Pack, *S.Writer, *S.Leaves);
+}
+
+FString SCPrepareValley::LeafSettings(TOptional<int32> OutlineVersion)
+{
+    const auto& Vars = IConsoleManager::Get();
+    const auto* Cut = Vars.FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
+    const auto* Error = Vars.FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
+    if (!Cut || !Cut->GetInt() || !Error) return TEXT("uncut");
+
+    const auto* Pixels = Vars.FindConsoleVariable(TEXT("r.Nanite.MaxPixelsPerEdge"));
+    const auto* Foliage = Vars.FindConsoleVariable(TEXT("r.Nanite.Foliage"));
+    const auto* Voxels = Vars.FindConsoleVariable(TEXT("r.Nanite.AllowVoxels"));
+    return FString::Printf(TEXT("wpo1:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
+        Error->GetFloat(), Pixels ? Pixels->GetFloat() : 0.f, Foliage ? Foliage->GetInt() : 0, Voxels ? Voxels->GetInt() : 0);
 }
 
 bool SCPrepareValley::ReadStamp(const FString& Level, FStamp& Out)
@@ -253,8 +258,9 @@ bool SCPrepareValley::ReadStamp(const FString& Level, FStamp& Out)
         else if (Key == TEXT("kit")) Out.Kit = Value;
         else if (Key == TEXT("pack")) Out.Pack = Value;
         else if (Key == TEXT("writer")) Out.Writer = Value;
+        else if (Key == TEXT("leaves")) Out.Leaves = Value;
     }
-    return !Out.Key.IsEmpty() && !Out.Kit.IsEmpty() && !Out.Pack.IsEmpty() && !Out.Writer.IsEmpty();
+    return !Out.Key.IsEmpty() && !Out.Kit.IsEmpty() && !Out.Pack.IsEmpty() && !Out.Writer.IsEmpty() && !Out.Leaves.IsEmpty();
 }
 
 bool SCPrepareValley::Write(const FString& Id, const FUCScenario::FValley& Key, const FString& Writer, const FString& ArchivePath,
@@ -294,6 +300,7 @@ bool SCPrepareValley::Write(const FString& Id, const FUCScenario::FValley& Key, 
         return false;
     }
     UE_LOG(LogSCPrepareValley, Display, TEXT("SC_PREPARE valley kit %s seconds=%.1f"), *Last, Seconds);
+    Out.Stamp.Leaves = LeafSettings();
     return WritePack(FString::Printf(TEXT("valley --kit \"%s\" --key \"%s\" --id \"%s\" \"%s\""), *KitFile, *KeyFile, *Id, *Out.Pack()), Out.Pack(),
                      Out.Stamp.Pack, Error) &&
            SCPrepareDeep::FileDigest(KeyFile, Out.Stamp.Key, Error) && SCPrepareDeep::FileDigest(Writer, Out.Stamp.Writer, Error);
@@ -338,20 +345,39 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
         if (!O) continue;
         Out.Meshes.Add({Text(*O, TEXT("glb")), Text(*O, TEXT("surface")), Text(*O, TEXT("kind")) == TEXT("plant")});
     }
-    for (const TSharedPtr<FJsonValue>& Value : *Layers)
+    FString KitJson, ValleyJson;
+    if (!FFileHelper::LoadFileToString(KitJson, *KitFile) || !FFileHelper::LoadFileToString(ValleyJson, *(Files.Folder / TEXT("valley.json"))) ||
+        !FSCMaterialBuilder::DescribeGround(KitJson, ValleyJson, Out.Ground, Error))
+        return false;
+    for (const FString& Warning : Out.Ground.Warnings) UE_LOG(LogSCPrepareValley, Warning, TEXT("SC_PREPARE valley %s"), *Warning);
+    for (const TSharedPtr<FJsonValue>& Value : *Layers) Out.Surfaces.Add(Text(*(*Grounds)[int32(Value->AsNumber())]->AsObject(), TEXT("surface")));
+    if (!ReadGrid(*Root, TEXT("core"), Files.Folder, Out.Core, Error) || !ReadGrid(*Root, TEXT("ring"), Files.Folder, Out.Ring, Error)) return false;
+    if (Root->HasField(TEXT("far")))
     {
-        const int32 Index = Value->Type == EJson::Number ? int32(Value->AsNumber()) : INDEX_NONE;
-        const TSharedPtr<FJsonObject> O = Grounds->IsValidIndex(Index) ? (*Grounds)[Index]->AsObject() : nullptr;
-        if (!O)
+        for (const TCHAR* Name : {TEXT("height_far.bin"), TEXT("ground_far.bin")})
+            if (!Fits(Files.Folder / Name, Text(**Names, Name))) return false;
+        if (!ReadGrid(*Root, TEXT("far"), Files.Folder, Out.Far, Error)) return false;
+        const int64 RingHalf = int64(Out.Ring.Posts - 1) * Out.Ring.StepMm / 2;
+        const int64 FarHalf = int64(Out.Far.Posts - 1) * Out.Far.StepMm / 2;
+        const int64 Tile = int64(Out.Far.TileQuads) * Out.Far.StepMm;
+        if (Out.Far.StepMm % Out.Ring.StepMm || Tile != RingHalf || FarHalf <= RingHalf || FarHalf > MAX_int32 / 2 || FarHalf % Tile)
         {
-            Error = TEXT("valley.json names a ground layer that the kit has not");
+            Error = TEXT("valley.json: the far grid does not join the ring");
             return false;
         }
-        FKitGround G{Text(*O, TEXT("surface")), Text(*O, TEXT("color")), Text(*O, TEXT("normal")), Text(*O, TEXT("smoothness"))};
-        if (int32 Tile = 0; O->TryGetNumberField(TEXT("tile_mm"), Tile) && Tile > 0) G.TileMm = Tile;
-        Out.Ground.Add(G);
     }
-    if (!ReadGrid(*Root, TEXT("core"), Files.Folder, Out.Core, Error) || !ReadGrid(*Root, TEXT("ring"), Files.Folder, Out.Ring, Error)) return false;
+    if ((**Names).HasField(TEXT("cover_core.bin")))
+    {
+        FGrid* Grids[] = {&Out.Core, &Out.Ring, &Out.Far};
+        const TCHAR* CoverFiles[] = {TEXT("cover_core.bin"), TEXT("cover_ring.bin"), TEXT("cover_far.bin")};
+        for (int32 I = 0; I < UE_ARRAY_COUNT(Grids); ++I)
+        {
+            FGrid& Grid = *Grids[I];
+            const FString File = Files.Folder / CoverFiles[I];
+            if (Grid.Posts && (!Fits(File, Text(**Names, CoverFiles[I])) || !LoadBytes(File, int64(Grid.Posts) * Grid.Posts * 2, Grid.Cover, Error)))
+                return false;
+        }
+    }
 
     TArray<uint8> Bytes;
     if (!LoadBytes(Files.Folder / TEXT("instances.bin"), -1, Bytes, Error)) return false;
@@ -424,26 +450,31 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
     return true;
 }
 
-FSCTerrainTile SCPrepareValley::GroundTile(const FValley& Valley, const FTile& Tile)
+namespace
 {
-    const FGrid& G = Tile.bRing ? Valley.Ring : Valley.Core;
+FSCTerrainTile MakeGroundTile(const FGrid& G, int32 TileX, int32 TileY, const FGrid* Outside)
+{
     FSCTerrainTile Out;
     Out.Quads = G.TileQuads;
     Out.StepMm = G.StepMm;
     const int32 Middle = (G.Posts - 1) / 2;
-    const FIntPoint Low(Tile.X * G.TileQuads, Tile.Y * G.TileQuads);
+    const FIntPoint Low(TileX * G.TileQuads, TileY * G.TileQuads);
     int32 Least = MAX_int32, Most = MIN_int32;
     for (int32 Y = Low.Y - 1; Y <= Low.Y + G.TileQuads + 1; ++Y)
         for (int32 X = Low.X - 1; X <= Low.X + G.TileQuads + 1; ++X)
         {
             const FIntPoint In(FMath::Clamp(X, 0, G.Posts - 1), FMath::Clamp(Y, 0, G.Posts - 1));
             const bool bInside = In == FIntPoint(X, Y);
-            // Beyond the core lies the ring; beyond the ring the ground goes on as it ends.
-            const int32 Height = bInside      ? G.Heights[Y * G.Posts + X]
-                                 : Tile.bRing ? FMath::RoundToInt32(Beyond(G, X, Y))
-                                              : FMath::RoundToInt32(OnRing(Valley.Ring, double(X - Middle) * G.StepMm, double(Y - Middle) * G.StepMm));
+            const int32 Height = bInside ? G.Heights[Y * G.Posts + X]
+                : FMath::RoundToInt32(Outside ? OnGrid(*Outside, double(X - Middle) * G.StepMm, double(Y - Middle) * G.StepMm)
+                                             : Beyond(G, X, Y));
             Out.Heights.Add(Height);
             Out.Weights.Add(G.Weights[In.Y * G.Posts + In.X]);
+            if (!G.Cover.IsEmpty())
+            {
+                const int32 At = 2 * (In.Y * G.Posts + In.X);
+                Out.Cover.Emplace(G.Cover[At] / 255.f, G.Cover[At + 1] / 255.f);
+            }
             if (bInside)
             {
                 Least = FMath::Min(Least, Height);
@@ -453,6 +484,13 @@ FSCTerrainTile SCPrepareValley::GroundTile(const FValley& Valley, const FTile& T
     Out.CentreMm = FIntVector((Low.X - Middle) * G.StepMm + G.TileQuads * G.StepMm / 2, (Low.Y - Middle) * G.StepMm + G.TileQuads * G.StepMm / 2,
                               FMath::RoundToInt32((double(Least) + Most) / 2.0 / CentreStepMm) * CentreStepMm);
     return Out;
+}
+} // namespace
+
+FSCTerrainTile SCPrepareValley::GroundTile(const FValley& Valley, const FTile& Tile)
+{
+    return Tile.bRing ? MakeGroundTile(Valley.Ring, Tile.X, Tile.Y, Valley.Far.Posts ? &Valley.Far : nullptr)
+                      : MakeGroundTile(Valley.Core, Tile.X, Tile.Y, &Valley.Ring);
 }
 
 ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const FString& KitFolder, const FString& Source, double FloorZ, FString& Error)
@@ -500,10 +538,51 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
         TArray<const UStaticMeshComponent*>& Of = Parts.FindOrAdd(C->ComponentTags[0]);
         if (Of.IsEmpty() || Of[0]->GetAttachParent() == C->GetAttachParent()) Of.Add(C);
     }
-    UMaterialInstanceDynamic* Ground = GroundMaterial(*Place, Package, Valley.Ground[0], Error);
+    UMaterialInstanceDynamic* Ground = GroundMaterial(*Place, Package, Valley.Ground, Error);
     if (!Ground) return nullptr;
+    Ground->SetScalarParameterValue(TEXT("UseCoverWeights"), Valley.Core.Cover.IsEmpty() ? 0.f : 1.f);
+    Ground->SetScalarParameterValue(TEXT("CoreHalfM"), float(Valley.Core.Posts - 1) * Valley.Core.StepMm / 2000.f);
 
+    const auto AddGround = [&](const FSCTerrainTile& Posts, const FString& Name, const TCHAR* GridName) {
+        UStaticMesh* Mesh = SCTerrainTile::Build(Posts, Place, FName(*(TEXT("SM_Ground_") + Name)));
+        if (!Mesh)
+        {
+            Error = TEXT("the ground tile ") + Name + TEXT(" was not built (TERRAIN_TILE in the log)");
+            return false;
+        }
+        Place->Meshes.Add(Mesh);
+        Place->SourcePaths.Add(Mesh, FString::Printf(TEXT("%s/height_%s.bin/%s"), *Source, GridName, *Name));
+        UStaticMeshComponent* Drawn = AddComponent<UStaticMeshComponent>(*Place, TEXT("Ground_") + Name);
+        Drawn->SetRelativeLocation(FVector(Posts.CentreMm) / 10.0);
+        Drawn->SetStaticMesh(Mesh);
+        SCTerrainTile::SetUp(*Drawn, Ground);
+        Drawn->RegisterComponent();
+        return true;
+    };
+    if (const FGrid& Far = Valley.Far; Far.Posts)
+    {
+        const int32 Tiles = (Far.Posts - 1) / Far.TileQuads;
+        const int32 FirstRingTile = Tiles / 2 - 1;
+        for (int32 Y = 0; Y < Tiles; ++Y)
+            for (int32 X = 0; X < Tiles; ++X)
+            {
+                if (X >= FirstRingTile && X <= FirstRingTile + 1 && Y >= FirstRingTile && Y <= FirstRingTile + 1) continue;
+                const FString Name = FString::Printf(TEXT("far_%d_%d"), X, Y);
+                if (!AddGround(MakeGroundTile(Far, X, Y, nullptr), Name, TEXT("far"))) return nullptr;
+            }
+    }
     TMap<FString, UMaterialInterface*> SurfaceMaterials;
+    TArray<FVector2d> PlantScales;
+    PlantScales.Init(FVector2d(TNumericLimits<double>::Max(), 0), Valley.Meshes.Num());
+    for (const auto& Instance : Valley.Instances)
+        if (Valley.Meshes[Instance.Mesh].bPlant)
+        {
+            const FVector S = Instance.Transform.GetScale3D().GetAbs();
+            auto& Range = PlantScales[Instance.Mesh];
+            Range.X = FMath::Min(Range.X, S.GetMin());
+            Range.Y = FMath::Max(Range.Y, S.GetMax());
+        }
+    TMap<TPair<int32, const UStaticMesh*>, TOptional<SCFoliageWind::FCutoff>> PlantWind;
     int32 Colliders = 0, Groups = 0;
     for (int32 Index = 0; Index < Valley.Tiles.Num(); ++Index)
     {
@@ -511,19 +590,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
         const FString Name = Tile.Name();
         const FSCTerrainTile Posts = GroundTile(Valley, Tile);
         const FVector Centre = FVector(Posts.CentreMm) / 10.0;
-        UStaticMesh* Mesh = SCTerrainTile::Build(Posts, Place, FName(*(TEXT("SM_Ground_") + Name)));
-        if (!Mesh)
-        {
-            Error = TEXT("the ground tile ") + Name + TEXT(" was not built (TERRAIN_TILE in the log)");
-            return nullptr;
-        }
-        Place->Meshes.Add(Mesh);
-        Place->SourcePaths.Add(Mesh, FString::Printf(TEXT("%s/height_%s.bin/%s"), *Source, Tile.bRing ? TEXT("ring") : TEXT("core"), *Name));
-        UStaticMeshComponent* Drawn = AddComponent<UStaticMeshComponent>(*Place, TEXT("Ground_") + Name);
-        Drawn->SetRelativeLocation(Centre);
-        Drawn->SetStaticMesh(Mesh);
-        SCTerrainTile::SetUp(*Drawn, Ground);
-        Drawn->RegisterComponent();
+        if (!AddGround(Posts, Name, Tile.bRing ? TEXT("ring") : TEXT("core"))) return nullptr;
 
         TArray<FString> Surfaces;
         FSCDerivedMesh Contact = ContactMesh(Valley, Valley.Contact[Index], Posts.CentreMm, Surfaces);
@@ -582,7 +649,24 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
                 To->SetCollisionProfileName(TEXT("NoCollision"));
                 To->ComponentTags = {From->ComponentTags[0]};
                 if (Which.Value) To->ComponentTags.Add(TEXT("SCCover"));
-                if (What.bPlant) To->SetWorldPositionOffsetDisableDistance(WindDistance);
+                if (What.bPlant)
+                {
+                    const TPair<int32, const UStaticMesh*> Key(Which.Key, From->GetStaticMesh());
+                    auto* Safe = PlantWind.Find(Key);
+                    if (!Safe)
+                    {
+                        const FVector S = From->GetRelativeScale3D().GetAbs();
+                        const auto Scale = PlantScales[Which.Key];
+                        Safe = &PlantWind.Add(Key, SCFoliageWind::ForMesh(*Key.Value, FVector2d(Scale.X * S.GetMin(), Scale.Y * S.GetMax())));
+                        if (*Safe)
+                            UE_LOG(LogSCPrepareValley, Display, TEXT("SC_PREPARE plant wind mesh=%s voxel_cm=%.6f wpo_cm=%d"),
+                                   *What.Glb, (*Safe)->FinestVoxelCm, (*Safe)->DistanceCm);
+                    }
+                    const int32 Distance = *Safe ? (*Safe)->DistanceCm : WindDistance;
+                    To->SetEvaluateWorldPositionOffset(Distance > 0);
+                    To->SetWorldPositionOffsetDisableDistance(Distance);
+                    if (*Safe) To->ComponentTags.Add(TEXT("SCVoxelWind"));
+                }
                 TArray<FTransform> Transforms;
                 TArray<float> Custom;
                 for (const int32 I : Members)
@@ -616,7 +700,9 @@ void SCPrepareValley::AddSky(UWorld& World)
     Sky->SetActorLabel(TEXT("Sky light"));
     Sky->GetLightComponent()->SetMobility(EComponentMobility::Movable);
     Sky->GetLightComponent()->bRealTimeCapture = true;
-    World.SpawnActor<ASkyAtmosphere>()->SetActorLabel(TEXT("Sky atmosphere"));
+    auto* Atmosphere = World.SpawnActor<ASkyAtmosphere>();
+    Atmosphere->SetActorLabel(TEXT("Sky atmosphere"));
+    Atmosphere->GetComponent()->SetAerialPespectiveViewDistanceScale(4.f);
 }
 
 bool SCPrepareValley::Fill(UWorld& World, const FFiles& Files, const FString& Source, const FString& Root, const FString& Shared, const FString& Build,
