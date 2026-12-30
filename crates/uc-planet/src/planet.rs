@@ -153,6 +153,37 @@ impl Planet {
     }
 }
 
+#[cfg(test)]
+mod pin {
+    //! Large-body witness made with the crate's piece library.
+    use super::*;
+
+    #[test]
+    #[ignore = "builds a 1,000 km body and requires UC_PLANET_PIECES"]
+    fn library_posts() {
+        let folder = std::env::var_os("UC_PLANET_PIECES")
+            .expect("set UC_PLANET_PIECES to the library folder");
+        let pieces = Pieces::open(std::path::Path::new(&folder)).expect("open the pinned library");
+        let planet = Planet::new(
+            1,
+            Body {
+                id: 1,
+                radius_m: 1_000_000,
+                sea_mm: 0,
+                relief_q16: FULL_RELIEF_Q16,
+            },
+            Arc::new(pieces),
+            8,
+        )
+        .unwrap();
+        let posts = planet.posts_hash();
+        assert_eq!(
+            posts.to_hex().as_str(),
+            "503afdea187cbd6a476314e6edd6e51f861aca008141089781136d2765be23dd"
+        );
+    }
+}
+
 fn lattice_level(radius_m: u32) -> u8 {
     (12..)
         .find(|&k| 1_570_797 * i64::from(radius_m) <= 1_000_000i64 << k)

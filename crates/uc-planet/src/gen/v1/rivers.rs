@@ -2,6 +2,7 @@
 use arrayvec::ArrayVec;
 
 use super::parallel;
+use super::root::floor_sqrt;
 use super::{Ground, Q, Texel, between};
 
 /// The eight ways out of a texel; bits 0..=2 of `Texel::link`, bit 3: the texel is a river and drains that way.
@@ -115,7 +116,7 @@ impl Beds {
         d - self.all(|l| {
             // Room down to the river's level; where the map itself lies about that level or lower, a little: no crease on its line.
             let (over, some) = (self.base - l.level, l.cap / 8);
-            let room = (over + ((over * over + 4 * some * some) as u64).isqrt() as i64) / 2;
+            let room = (over + floor_sqrt((over * over + 4 * some * some) as u64) as i64) / 2;
             ((d - under(d, room.max(0))) * l.hold) >> 16
         })
     }
@@ -446,7 +447,7 @@ impl Ground {
                     (gi * ox * ox + 2 * gm * ox * oy + gj * oy * oy).max(0),
                 )
             };
-            let far = |d2: i64| (((d2 as u64).isqrt() as i64) * 1000) >> 18;
+            let far = |d2: i64| ((floor_sqrt(d2 as u64) as i64) * 1000) >> 18;
             let (mut free, mut t, d2) = seen(px, py);
             const FULL: i64 = (REACH / 1000) * (REACH / 1000) << 36;
             if d2 >= FULL {
@@ -505,7 +506,7 @@ impl Ground {
             // The falling line: through the texels, at each as steep as the river's mean fall there, so that no crease lies
             // across the valley. Before the head it goes on rising, less and less; behind the end it falls a little.
             let fall = i64::from(to.h - from.h);
-            let long = ((den as u64) << 16).isqrt() as i64;
+            let long = floor_sqrt((den as u64) << 16) as i64;
             let steep = |a: i64, b: i64| {
                 -(fall_of(self.tilt[self.index(at.f, at.ti - 1 + a, at.tj - 1 + b)]) * long >> 16)
                     .min(-3 * fall)

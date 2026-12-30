@@ -2,6 +2,7 @@
 mod maps;
 mod parallel;
 mod rivers;
+mod root;
 use crate::{
     Body, Pieces,
     hash::{mix, stream},
@@ -832,7 +833,7 @@ impl Ground {
             total += weight;
             squares += weight * weight;
         }
-        let root = (squares as u64).isqrt() as i64;
+        let root = root::floor_sqrt(squares as u64) as i64;
         if root == 0 {
             [0; 3]
         } else {

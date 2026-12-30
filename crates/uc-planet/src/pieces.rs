@@ -12,8 +12,8 @@ const SHEET_COUNT: usize = 36;
 /// An in-memory tile keeps a four-by-four interpolation window in a few cache lines.
 const TILE: usize = 8;
 const SHEETS: [&str; 4] = ["sheets.i16", "sheets_1.i16", "sheets_2.i16", "sheets_3.i16"];
-/// Expected digest for the first library, whose metadata has no digest field.
-const FIRST_LIBRARY: &str = "6135dec30f7eb294bebd03e0c54007ba31d80af69f4d563d3eecdb3c27ff1bda";
+/// Digest of the library produced by the versioned piece maker.
+const LIBRARY_DIGEST: &str = "6ada5d605016ce6ecf7c1d010ab5b8de35062ea337b70523273a4877f9ffbb06";
 
 pub struct Pieces {
     sheets: [Vec<i16>; 4],
@@ -24,21 +24,19 @@ pub struct Pieces {
 
 impl Pieces {
     /// The digest is BLAKE3 of the four sheet files from finest to coarsest,
-    /// then nodes.i32 and landscape.u8, with no separators. The expected
-    /// lowercase hex digest can be stored in sheets.json as `digest`.
+    /// then nodes.i32 and landscape.u8, with no separators. The digest
+    /// declared in sheets.json and the file bytes must match the pin.
     pub fn open(folder: &Path) -> Result<Self, String> {
         let manifest = folder.join("sheets.json");
         let bytes = fs::read(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
         let metadata: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", manifest.display()))?;
-        let fields = metadata
-            .as_object()
-            .ok_or("sheets.json: expected a JSON object")?;
-        let expected = fields.get("digest").map_or(Ok(FIRST_LIBRARY), |value| {
-            value
-                .as_str()
-                .ok_or("sheets.json: digest must be a hex string")
-        })?;
+        let declared = metadata["digest"]
+            .as_str()
+            .ok_or("sheets.json: digest must be a hex string")?;
+        let declared = blake3::Hash::from_hex(declared)
+            .map_err(|error| format!("sheets.json: invalid BLAKE3 digest: {error}"))?;
+        check_digest(declared, LIBRARY_DIGEST)?;
         let mut hasher = blake3::Hasher::new();
         let mut sheets = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         for (mip, (sheet, name)) in sheets.iter_mut().zip(SHEETS).enumerate() {
@@ -61,7 +59,7 @@ impl Pieces {
         }
         hasher.update(&landscapes);
         let digest = hasher.finalize();
-        check_digest(digest, expected)?;
+        check_digest(digest, LIBRARY_DIGEST)?;
         Ok(Self {
             sheets,
             nodes,

@@ -156,6 +156,8 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
 - `gen::v1` is sections 3 to 4a, **pinned, not yet frozen:** `tests/pin.rs` holds the maps' digest, the library's and the probe
   hash from PR 4 on. A change of output changes the constant in the same pull request and says so. The freeze (§3 D3)
   begins with the first world that is stored or shared, at the earliest when step 5 is accepted.
+- The opt-in `planet::pin::library_posts` test reads the crate-made library from `UC_PLANET_PIECES` and checks
+  the seed-1 body's post digest on Windows and Linux.
 - Bodies, seed `0x7C3A_91E5_0000_0001`: **moon** `{2, 100,000 m, sea 0, relief 16,384}`; **big** `{3, 1,000,000 m, sea 0,
   relief 65,536}`. The **corpus** body is `{1, 10,000 m, sea 0, relief 65,536}`. The witness uses `Pieces::sample()`.
 - **Probe hash:** BLAKE3 `derive_key("UnrealCitizen planet probe v1")` over, little endian: (1) seed, id, radius, sea,
