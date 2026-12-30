@@ -432,16 +432,37 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     if (auto* X = Check(TEXT("ping_shield"), ESCMaster::Ping, ESCBlend::Translucent, false, true))
     {
         TestEqual(TEXT("ping parent"), FSCMaterialBuilder::ParentPath(X->Master, X->Blend, X->bTwoSided), FString(TEXT("/SCBridge/Materials/M_SC_Ping.M_SC_Ping")));
-        TestEqual(TEXT("ping noise = TexSlot1"), X->Textures.Contains(TEXT("DiffuseMap")) ? X->Textures[TEXT("DiffuseMap")].Path : FString(), FString(TEXT("tex/forcefield_diff.png")));
+        const auto Picture = [X](const TCHAR* Name) { const auto* T = X->Textures.Find(Name); return T ? T->Path : FString(); };
+        TestEqual(TEXT("ping ring noise = TexSlot1"), Picture(TEXT("RingNoiseMap")), FString(TEXT("tex/forcefield_diff.png")));
+        TestEqual(TEXT("ping ring gradient = TexSlot3"), Picture(TEXT("RingGradientMap")), FString(TEXT("tex/ping_gradient.png")));
+        TestEqual(TEXT("ping rim noise = TexSlot4"), Picture(TEXT("RimNoiseMap")), FString(TEXT("tex/forcefield_rim_diff.png")));
+        TestEqual(TEXT("ping rim gradient = TexSlot11"), Picture(TEXT("RimGradientMap")), FString(TEXT("tex/ping_rim_gradient.png")));
         TestTrue(TEXT("ping colour = authored Emissive"), Near(X->Vectors[TEXT("EmissiveColor")], FLinearColor(0.13f, 0.25f, 1.f)));
-        TestEqual(TEXT("ping strength = Glow in scene units (linear)"), X->Scalars[TEXT("EmissiveStrength")], UnitGlowNits() * 0.05f);
+        TestTrue(TEXT("ping rim colour = authored Specular"), Near(X->Vectors[TEXT("SpecularColor")], FLinearColor(0.48f, 0.77f, 0.81f)));
+        const FSCStarEngine& Game = FSCStarEngine::Get();
+        TestEqual(TEXT("ping strength = its glow, not under one scene unit, x 0.99 of full opacity"), X->Scalars[TEXT("EmissiveStrength")],
+            FMath::Max(GlowNits(0.05), float(Game.SceneUnitNits)) * 0.99f, 0.01f);
         TestEqual(TEXT("ping rim weight"), X->Scalars[TEXT("RimWeight")], 2.f);
         TestEqual(TEXT("ping rim power"), X->Scalars[TEXT("OuterRimPower")], 0.5f);
         TestEqual(TEXT("ping intersection weight"), X->Scalars[TEXT("IntersectionWeight")], 0.2f);
         TestEqual(TEXT("ping intersection softening (m)"), X->Scalars[TEXT("IntersectionRimSoftening")], 1.2f);
         TestEqual(TEXT("ping noise tiling"), X->Scalars[TEXT("NoiseOctave0")], 6.f);
+        TestEqual(TEXT("ping noise tiling along V"), X->Scalars[TEXT("NoiseOctave1")], 0.002f);
         TestEqual(TEXT("ping noise speed"), X->Scalars[TEXT("NoiseSpeed0")], 0.1f);
+        TestEqual(TEXT("a parameter that the material leaves out: the shader's default"), X->Scalars[TEXT("InnerRimPower")], float(Game.PingDefaults[TEXT("InnerRimPower")]));
+        int32 Checked = 0, Dropped = 0;
+        CheckParameters(*this, *X, true, Checked, Dropped);
         TestFalse(TEXT("ping is not reported as an unknown family"), X->Warnings.ContainsByPredicate([](const FString& W) { return W.Contains(TEXT("Unknown shader family")); }));
+    }
+    // The strips of the same field: Illum with a strong glow at 1 % opacity, their picture in constant motion along U.
+    if (auto* X = Check(TEXT("shield_edge"), ESCMaster::Translucent, ESCBlend::Translucent, false, true))
+    {
+        TestEqual(TEXT("strip opacity"), X->Scalars[TEXT("Opacity")], 0.01f);
+        TestEqual(TEXT("strip glow"), X->Scalars[TEXT("EmissiveStrength")], GlowNits(2.));
+        TestEqual(TEXT("strip opacity x vertex alpha"), X->Scalars[TEXT("UseVertexAlpha")], 1.f);
+        TestTrue(TEXT("strip moves by rate x amplitude; other modes stand still"), Near(X->Vectors[TEXT("UVSpeed")], FLinearColor(0.15f, 0.f, 0.f)));
+        int32 Checked = 0, Dropped = 0;
+        CheckParameters(*this, *X, true, Checked, Dropped);
     }
     if (auto* X = Check(TEXT("forward_glow"), ESCMaster::EmissiveUnlit, ESCBlend::Translucent, false, true))
     {
@@ -947,7 +968,8 @@ bool FSCMaterialsPackageRules::RunTest(const FString&)
                 const FLinearColor C = D.Vectors.FindRef(TEXT("EmissiveColor")) * D.Vectors.FindRef(TEXT("DiffuseColor"));
                 TestTrue(Where + TEXT(" emits blue (b > g > r)"), Strength > 0.f && C.B > C.G && C.G > C.R);
             }
-            if (!bGlow && !Sub.Json.Contains(TEXT("EMITTANCE_MAP"), ESearchCase::CaseSensitive)) { ++Silent; TestEqual(Where + TEXT(" no Glow -> no emission"), Strength, 0.f); }
+            // Ping shines with one scene unit at the least, whatever its Glow.
+            if (!bGlow && D.Master != ESCMaster::Ping && !Sub.Json.Contains(TEXT("EMITTANCE_MAP"), ESearchCase::CaseSensitive)) { ++Silent; TestEqual(Where + TEXT(" no Glow -> no emission"), Strength, 0.f); }
             else if (Strength > 0.f)
             {
                 ++Glowing;
@@ -1117,6 +1139,36 @@ bool FSCMaterialsValleyGround::RunTest(const FString&)
     }
     return true;
 }
+
+#if WITH_EDITOR
+// A blended Illum surface glows by its finished opacity, once more than it is blended by it: a picture's alpha alone would make
+// a strip of 1 % opacity a hundred times too bright (the force fields of hangar doors).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsBlendedGlow, "SCBridge.Materials.BlendedGlow", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCMaterialsBlendedGlow::RunTest(const FString&)
+{
+    for (ESCMaster Master : {ESCMaster::Translucent, ESCMaster::IllumBlend})
+    {
+        const FString Path = FSCMaterialBuilder::ParentPath(Master, ESCBlend::Translucent, false);
+        const UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *Path);
+        if (!TestNotNull(Path, Parent)) continue;
+        TSet<FName> Names; TSet<UMaterialExpression*> Seen; TArray<UMaterialExpression*> Open;
+        for (UMaterialExpression* E : Parent->GetMaterial()->GetPartial<FMaterialBuildData>().GetExpressions())
+            if (const auto* Slab = Cast<UMaterialExpressionSubstrateSlabBSDF>(E)) Open.Add(Slab->EmissiveColor.Expression);
+        TestEqual(Path + TEXT(" slabs"), Open.Num(), 1);
+        while (Open.Num())
+        {
+            UMaterialExpression* E = Open.Pop(); bool bSeen = false;
+            if (E) Seen.Add(E, &bSeen);
+            if (!E || bSeen) continue;
+            if (E->HasAParameterName()) Names.Add(E->GetParameterName());
+            for (FExpressionInputIterator It{E}; It; ++It) Open.Add(It->Expression);
+        }
+        TestTrue(Path + TEXT(" glow reads the material's opacity"), Names.Contains(TEXT("Opacity")) && Names.Contains(TEXT("AlphaGlowCutoff")));
+        if (Master == ESCMaster::Translucent) TestTrue(Path + TEXT(" glow reads the vertex opacity"), Names.Contains(TEXT("UseVertexAlpha")));
+    }
+    return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsMasters, "SCBridge.Materials.MasterAssets", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCMaterialsMasters::RunTest(const FString&)

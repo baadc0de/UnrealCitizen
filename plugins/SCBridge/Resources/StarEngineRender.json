@@ -46,6 +46,13 @@
         "version": "5.0.205.51942",
         "change": 13486822,
         "entries": ["illumBlendFactorDefault", "illumBlendFalloffDefault", "illumBlendGlossDefault", "shader_textures.HueLUT"]
+      },
+      {
+        "work_package": "WP-U2 force fields",
+        "source": "Ping.cfxb in Engine/ShaderCache_Vulkan.pak read in place from the installed LIVE Data.p4k by scripts/verify_star_engine_render.py's Shaders reader on 2026-12-30",
+        "version": "5.0.205.51942",
+        "change": 13486822,
+        "entries": ["pingRimWeightDefault", "pingOuterRimPowerDefault", "pingInnerRimPowerDefault", "pingIntersectionWeightDefault", "pingIntersectionRingSofteningDefault", "pingIntersectionRimSofteningDefault", "pingNoiseOctave0Default", "pingNoiseOctave1Default", "pingNoiseSpeed0Default", "pingNoiseSpeed1Default", "PingPS", "ComputeDepthIntersection", "ComputeRim", "GenNoise"]
       }
     ]
   },
@@ -362,6 +369,56 @@
       "file": "Illum.cfxb",
       "pattern": "float BlendLayer2Glossiness < .*? ; > = (\\S+) ;"
     },
+    "pingRimWeightDefault": {
+      "value": 1.0,
+      "file": "Ping.cfxb",
+      "pattern": "float RimWeight < .*? ; > = (\\S+) ;"
+    },
+    "pingOuterRimPowerDefault": {
+      "value": 3.0,
+      "file": "Ping.cfxb",
+      "pattern": "float OuterRimPower < .*? ; > = (\\S+) ;"
+    },
+    "pingInnerRimPowerDefault": {
+      "value": 0.5,
+      "file": "Ping.cfxb",
+      "pattern": "float InnerRimPower < .*? ; > = (\\S+) ;"
+    },
+    "pingIntersectionWeightDefault": {
+      "value": 1.0,
+      "file": "Ping.cfxb",
+      "pattern": "float IntersectionWeight < .*? ; > = (\\S+) ;"
+    },
+    "pingIntersectionRingSofteningDefault": {
+      "value": 1.0,
+      "file": "Ping.cfxb",
+      "pattern": "float IntersectionRingSoftening < .*? ; > = (\\S+) ;"
+    },
+    "pingIntersectionRimSofteningDefault": {
+      "value": 4.0,
+      "file": "Ping.cfxb",
+      "pattern": "float IntersectionRimSoftening < .*? ; > = (\\S+) ;"
+    },
+    "pingNoiseOctave0Default": {
+      "value": 4.0,
+      "file": "Ping.cfxb",
+      "pattern": "float NoiseOctave0 < .*? ; > = (\\S+) ;"
+    },
+    "pingNoiseOctave1Default": {
+      "value": 0.5,
+      "file": "Ping.cfxb",
+      "pattern": "float NoiseOctave1 < .*? ; > = (\\S+) ;"
+    },
+    "pingNoiseSpeed0Default": {
+      "value": 1.0,
+      "file": "Ping.cfxb",
+      "pattern": "float NoiseSpeed0 < .*? ; > = (\\S+) ;"
+    },
+    "pingNoiseSpeed1Default": {
+      "value": 1.0,
+      "file": "Ping.cfxb",
+      "pattern": "float NoiseSpeed1 < .*? ; > = (\\S+) ;"
+    },
     "monitorViewAngleModeDefault": {
       "value": 0.0,
       "file": "MonitorEffects.cfib",
@@ -381,6 +438,22 @@
     }
   },
   "shader_functions": {
+    "PingPS": {
+      "file": "Ping.cfxb",
+      "sha256": "cfb2daef65e2ed5975eead61fe14a958791cd3218dbe3c0d4e422f46517a0612"
+    },
+    "ComputeDepthIntersection": {
+      "file": "Ping.cfxb",
+      "sha256": "825d9fdc2e1259adb042c68de5ae9275e9b442cdc79dbc1ac5434d9a38e021ff"
+    },
+    "ComputeRim": {
+      "file": "Ping.cfxb",
+      "sha256": "ba11ae5e5df7dd300b19dd76e18cc34783088e06766e6f6f27e37240f1cff19f"
+    },
+    "GenNoise": {
+      "file": "Ping.cfxb",
+      "sha256": "6c902bd3d3d1f3926074c7d006e9615f35d6966b6c763682964244122235ad89"
+    },
     "MaterialGlowToLinearGlow": {
       "file": "common.cfib",
       "sha256": "bdd3b1019809ce903c2d9de1ebab0793caad0b063b21b754f487e27c676f53f1"

@@ -3096,6 +3096,10 @@
      "value": "0.13,0.25,1"
     },
     {
+     "name": "Specular",
+     "value": "0.48,0.77,0.81"
+    },
+    {
      "name": "Opacity",
      "value": "1"
     },
@@ -3119,6 +3123,18 @@
      "role": "unknown",
      "is_virtual": false,
      "export_path": "tex/ping_gradient.png"
+    },
+    {
+     "slot": "TexSlot4",
+     "role": "unknown",
+     "is_virtual": false,
+     "export_path": "tex/forcefield_rim_diff.png"
+    },
+    {
+     "slot": "TexSlot11",
+     "role": "unknown",
+     "is_virtual": false,
+     "export_path": "tex/ping_rim_gradient.png"
     }
    ],
    "derived_textures": [],
@@ -3133,7 +3149,72 @@
     "IntersectionWeight": 0.2,
     "IntersectionRimSoftening": 1.2,
     "NoiseOctave0": 6,
+    "NoiseOctave1": 0.002,
     "NoiseSpeed0": 0.1
+   },
+   "activation_state": {
+    "state": "active",
+    "reason": "synthetic"
+   }
+  },
+  {
+   "index": 40,
+   "submaterial_name": "shield_edge",
+   "shader_family": "Illum",
+   "shader": "Illum",
+   "authored_attributes": [
+    {
+     "name": "Shader",
+     "value": "Illum"
+    },
+    {
+     "name": "Diffuse",
+     "value": "0.13,0.25,1"
+    },
+    {
+     "name": "Emissive",
+     "value": "0,0,0"
+    },
+    {
+     "name": "Opacity",
+     "value": "0.01"
+    },
+    {
+     "name": "Glow",
+     "value": "2"
+    }
+   ],
+   "decoded_feature_flags": {
+    "tokens": [
+     "VERTCOLORS"
+    ]
+   },
+   "texture_slots": [
+    {
+     "slot": "TexSlot1",
+     "role": "base_color",
+     "is_virtual": false,
+     "export_path": "tex/noise.png",
+     "texture_transform": {
+      "attributes": {
+       "TexMod_UOscillatorType": 2,
+       "TexMod_UOscillatorRate": 0.3,
+       "TexMod_UOscillatorAmplitude": 0.5,
+       "TexMod_VOscillatorType": 4,
+       "TexMod_VOscillatorRate": 2,
+       "TexMod_VOscillatorAmplitude": 1
+      }
+     }
+    }
+   ],
+   "derived_textures": [],
+   "layer_manifest": [],
+   "palette_routing": {
+    "layer_channels": [],
+    "material_channel": null
+   },
+   "public_params": {
+    "AlphaGlowCutoff": 0
    },
    "activation_state": {
     "state": "active",

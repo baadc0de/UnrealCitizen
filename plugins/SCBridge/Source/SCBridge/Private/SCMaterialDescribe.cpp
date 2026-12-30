@@ -284,21 +284,37 @@ void Direct(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPa
     SurfaceGloss(D, Sub, A);
     Emission(D, Sub, A);
 }
-/** Ping.cfx (M_SC_Ping): the noise texture in TexSlot1 (the shader's slot, whatever role the exporter gives it), the
- *  authored emission (Emissive x Glow, the Illum rule) and the shader's own rim, intersection and noise parameters. */
-void Ping(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
+/** Ping.cfx (M_SC_Ping): a noise and a gradient for the ring (TexSlot1, 3) and for the rim (TexSlot4, 11), which are the shader's
+ *  $Diffuse, $CustomMap, $Specular and $CustomSecondaryMap (StarCitizen.exe 5.0.205.51942 sub_140b27480), the colours of the two,
+ *  and the shader's parameters, with its own defaults where the material has none. */
+void Ping(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, float Opacity)
 {
-    if (const FObj Noise = SlotAt(Sub, 1)) Tex(D, TEXT("DiffuseMap"), Str(Noise, TEXT("export_path")), ESCTextureRole::Color);
-    Emission(D, Sub, A);
-    // The quadratic glow rule (MaterialGlowToLinearGlow) is Illum's; Ping's Glow scales its glow linearly in scene units
-    // (the quadratic one made the hangar fields a bright sheet: 0.05 -> 1000 cd/m2 against 50 here).
-    D.Scalars.Add(TEXT("EmissiveStrength"), float(FSCStarEngine::Get().InstanceGlowNits(AuthoredGlow(A))));
-    D.Scalars.Add(TEXT("RimWeight"), A.Param(TEXT("RimWeight"), 0.f));
-    D.Scalars.Add(TEXT("OuterRimPower"), A.Param(TEXT("OuterRimPower"), 1.f));
-    D.Scalars.Add(TEXT("IntersectionWeight"), A.Param(TEXT("IntersectionWeight"), 0.f));
-    D.Scalars.Add(TEXT("IntersectionRimSoftening"), A.Param(TEXT("IntersectionRimSoftening"), 1.f));
-    D.Scalars.Add(TEXT("NoiseOctave0"), A.Param(TEXT("NoiseOctave0"), 1.f));
-    D.Scalars.Add(TEXT("NoiseSpeed0"), A.Param(TEXT("NoiseSpeed0"), 0.f));
+    const auto Picture = [&](int32 Index, const TCHAR* Param, ESCTextureRole Role)
+    { if (const FObj Slot = SlotAt(Sub, Index)) Tex(D, Param, Str(Slot, TEXT("export_path")), Role); };
+    Picture(1, TEXT("RingNoiseMap"), ESCTextureRole::Color);
+    Picture(4, TEXT("RimNoiseMap"), ESCTextureRole::Color);
+    Picture(3, TEXT("RingGradientMap"), ESCTextureRole::Linear);
+    Picture(11, TEXT("RimGradientMap"), ESCTextureRole::Linear);
+    D.Vectors.Add(TEXT("DiffuseColor"), A.Color(TEXT("Diffuse"), FLinearColor::White));
+    D.Vectors.Add(TEXT("SpecularColor"), A.Color(TEXT("Specular"), FLinearColor::Black));
+    D.Vectors.Add(TEXT("EmissiveColor"), A.Color(TEXT("Emissive"), FLinearColor::Black));
+    const FSCStarEngine& Game = FSCStarEngine::Get();
+    for (const auto& Default : Game.PingDefaults) D.Scalars.Add(Default.Key, A.Param(*Default.Key.ToString(), float(Default.Value)));
+    // PingPS: the material's linear glow, but never less than one scene unit, and at most 0.99 of the opacity.
+    D.Scalars.Add(TEXT("EmissiveStrength"), float(FMath::Max(Game.GlowNits(AuthoredGlow(A)), Game.SceneUnitNits)) * FMath::Min(Opacity, 0.99f));
+}
+/** The constant move of a blended surface's picture (TexMod_*OscillatorType 2): rate x amplitude turns per second. The other
+ *  modes stand still. */
+void MovingPicture(FSCMaterialDesc& D, const FObj& Sub)
+{
+    const FObj Mod = Child(Child(Slot(Sub, TEXT("base_color")), TEXT("texture_transform")), TEXT("attributes"));
+    if (!Mod) return;
+    const auto Speed = [&Mod](const TCHAR* Axis)
+    {
+        const auto Value = [&](const TCHAR* What) { return float(Num(Mod, *FString::Printf(TEXT("TexMod_%sOscillator%s"), Axis, What), 0.)); };
+        return Value(TEXT("Type")) == 2.f ? Value(TEXT("Rate")) * Value(TEXT("Amplitude")) : 0.f;
+    };
+    D.Vectors.Add(TEXT("UVSpeed"), FLinearColor(Speed(TEXT("U")), Speed(TEXT("V")), 0.f));
 }
 /** The colour of hair by its pigments. Chiang et al. 2016, "A Practical and Controllable Hair and Fur Model for Production
  *  Path Tracing", relate a fibre's absorption s to the colour C many of them show: s = (ln C / F(b))^2, F a quintic of the
@@ -927,7 +943,7 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     // HairPBR: card coverage from the `opacity` slot (masked), colour from the authored melanin parameters.
     else if (F == TEXT("HumanSkin_V2") || F == TEXT("Eye") || F == TEXT("HairPBR")) D.Master = ESCMaster::Illum;
     // Ping.cfx, the game's ping / shield surface (hangar force fields): the exporter has no family for it, so it is
-    // named by its shader. M_SC_Ping: additive unlit glow (see Ping() below).
+    // named by its shader. M_SC_Ping: additive unlit glow (see Ping() above).
     else if (D.Shader == TEXT("Ping")) D.Master = ESCMaster::Ping;
     else if (F != TEXT("NoDraw"))
         D.Warnings.Add(FString::Printf(TEXT("Unknown shader family '%s' (shader '%s'); using M_SC_Fallback"), *F, *D.Shader));
@@ -1042,7 +1058,7 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     }
     else if (D.Master == ESCMaster::Ping)
     {
-        Ping(D, Sub, A);
+        Ping(D, Sub, A, Opacity);
     }
     else
     {
@@ -1052,6 +1068,7 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
             IllumBlend(D, Sub, A);
             if (D.Blend == ESCBlend::Translucent) D.Scalars.Add(TEXT("Opacity"), Opacity);
         }
+        if (D.Master == ESCMaster::Translucent || (D.Master == ESCMaster::IllumBlend && D.Blend == ESCBlend::Translucent)) MovingPicture(D, Sub);
         if (F == TEXT("DisplayScreen")) PanePrint(D, Sub, A); // reports an enabled sheet whose export is missing
         if (F == TEXT("HairPBR")) Hair(D, Sub, A);
         const bool bDecalInputs = D.Master == ESCMaster::MeshDecal || D.Master == ESCMaster::Translucent;
