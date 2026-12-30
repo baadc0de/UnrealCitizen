@@ -7,7 +7,6 @@
 class UNiagaraComponent;
 class USceneComponent;
 class USCRigComponent;
-class UMaterialInstanceDynamic;
 
 UENUM(BlueprintType)
 enum class ESCThrusterPreviewMode : uint8
@@ -48,7 +47,6 @@ struct FSCThrusterBinding
     GENERATED_BODY()
 
     UPROPERTY() TArray<FSCThrusterEmitter> Emitters;
-    UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> Materials;
     UPROPERTY() TObjectPtr<USCRigComponent> Rig;
     UPROPERTY() FString NozzleAnimation;
     UPROPERTY() FVector Glow = FVector::ZeroVector;

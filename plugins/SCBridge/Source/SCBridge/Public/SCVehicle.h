@@ -32,6 +32,16 @@ struct SCBRIDGE_API FSCInstanceHelpers
     GENERATED_BODY()
     UPROPERTY() TMap<FString, FTransform> Frames;
 };
+/** One mesh material slot driven by controls.engine_glow (Thruster: index in ASCVehicle::Thrusters, or INDEX_NONE).
+ *  Recorded at import, kept through instancing/bake, and saved with a prepared level. */
+USTRUCT()
+struct SCBRIDGE_API FSCEngineGlowSlot
+{
+    GENERATED_BODY()
+    UPROPERTY() TWeakObjectPtr<UMeshComponent> Component;
+    UPROPERTY() int32 Slot = INDEX_NONE;
+    UPROPERTY() int32 Thruster = INDEX_NONE;
+};
 /** WP-I1 I1-3: a screen face (one material slot of one component) showing an operating panel's image, and the exporter's
  *  renders of the panel owner's other states (`ui_bindings[].state_images[]`), one material instance each. The face swaps
  *  instances; any other material (a viewer-drawn render target, later) can be put on it with SetScreenFaceMaterial. */
@@ -1203,6 +1213,12 @@ private:
         FVector Offset = FVector::ZeroVector; // an entrance's, from its joint
     };
     TArray<FPendingSpawn> PendingItemSpawns;
+    /** Per-vehicle dynamic instances created lazily for glow slots (never shared with other copies, never saved). */
+    UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> OwnedEngineGlowMaterials;
+    /** Emissive strength (nits) set by SetEngineGlow; unset before use or while SetThrusterPreview owns glow. */
+    TOptional<float> EngineGlowOverride;
+    void ApplyEngineGlowValues(TFunctionRef<float(int32)> EmissiveFor, bool bLog = false, float ControlStrength = 0.f);
+    void ApplyThrusterPreviewGlow(ESCThrusterPreviewMode Mode);
     UPROPERTY() uint64 NextOrder = 0; // saved with the held layers it orders
     FRandomStream FragmentRandom{0x5343};
 
@@ -1214,10 +1230,14 @@ public:
      *  across environments by it. */
     UPROPERTY() TMap<TObjectPtr<UObject>, FString> SourcePaths;
     UPROPERTY(BlueprintReadOnly, Category = "SC") TArray<TObjectPtr<UMaterialInstanceDynamic>> Materials;
-    /** Instances driven by scene controls.engine_glow (main thrusters). */
-    UPROPERTY(BlueprintReadOnly, Category = "SC") TArray<TObjectPtr<UMaterialInstanceDynamic>> EngineGlowMaterials;
+    /** Mesh slots driven by scene controls.engine_glow (recorded at import, saved with a prepared level). */
+    UPROPERTY() TArray<FSCEngineGlowSlot> EngineGlowSlots;
+    /** Record a mesh material slot as engine-glow driven (Thruster: index in Thrusters, or INDEX_NONE). */
+    void RecordEngineGlowSlot(UMeshComponent* Component, int32 Slot, int32 Thruster = INDEX_NONE);
     /** Sets the engine-glow control value (package units, clamped to its range); see EngineGlowToEmissive. */
     UFUNCTION(BlueprintCallable, Category = "SC") void SetEngineGlow(float Strength);
+    /** Re-applies the active engine-glow or thruster-preview strength after paint swaps (SetPaint / SetPaintColors). */
+    void ReapplyEngineGlow();
     UPROPERTY() TArray<FSCThrusterBinding> Thrusters;
     UPROPERTY(Transient) ESCThrusterPreviewMode ThrusterPreview = ESCThrusterPreviewMode::Minimum;
     UPROPERTY(Transient) bool bThrusterPreviewActive = false;

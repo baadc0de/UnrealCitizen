@@ -654,24 +654,40 @@ bool FSCMaterialsEngineGlowMesh::RunTest(const FString&)
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     ON_SCOPE_EXIT { World->DestroyWorld(false); };
     auto Strength = [](UMaterialInterface* Material) { float V = -1.f; if (Material) Material->GetScalarParameterValue(FName(TEXT("EmissiveStrength")), V); return V; };
-    auto Import = [&](ASCVehicle* V, UMaterialInterface*& Hull, UMaterialInterface*& Thruster)
+    auto Import = [&](ASCVehicle* V, UMaterialInterface*& Hull, UMaterialInterface*& Thruster, FSCImportMaterials& Phase)
     {
         V->Manifest = M;
-        FSCImportMaterials Phase; TArray<FString> Warnings;
+        TArray<FString> Warnings;
         Phase.Describe(M); Phase.Instantiate(V, Warnings, 0);
         Hull = Phase.Find(Set.Path, FString(), 0, TEXT("hull.glb")); Thruster = Phase.Find(Set.Path, FString(), 0, TEXT("engine.glb"));
     };
     UMaterialInterface *Hull = nullptr, *Thruster = nullptr;
     auto* V = World->SpawnActor<ASCVehicle>();
-    Import(V, Hull, Thruster);
+    FSCImportMaterials Phase;
+    Import(V, Hull, Thruster, Phase);
     if (!TestTrue(TEXT("both have a material"), Hull && Thruster)) return false;
     TestTrue(TEXT("the thruster's is its own"), Hull != Thruster);
     TestEqual(TEXT("the thruster glows"), Strength(Thruster), 50.f);
     TestTrue(TEXT("the hull does not"), Strength(Hull) <= 0.f);
+    TestTrue(TEXT("only the thruster instance is marked as engine glow"),
+        Phase.EngineGlowCount == 1 && Phase.IsEngineGlow(Thruster) && !Phase.IsEngineGlow(Hull));
+    auto BindSlot = [&](const FString& Asset, UMaterialInterface* Material) {
+        auto* C = NewObject<UStaticMeshComponent>(V);
+        V->AddInstanceComponent(C);
+        C->ComponentTags.Add(FName(*Asset));
+        C->SetMaterial(0, Material);
+        if (Phase.IsEngineGlow(Material)) V->RecordEngineGlowSlot(C, 0);
+        return C;
+    };
+    UStaticMeshComponent* HullComp = BindSlot(TEXT("hull.glb"), Hull);
+    UStaticMeshComponent* ThrusterComp = BindSlot(TEXT("engine.glb"), Thruster);
     V->SetEngineGlow(100.f);
-    TestTrue(TEXT("the control drives the thruster alone"), Strength(Thruster) == 100.f && Strength(Hull) <= 0.f && V->EngineGlowMaterials.Num() == 1);
+    TestTrue(TEXT("the control drives the thruster alone"),
+        Strength(ThrusterComp->GetMaterial(0)) == 100.f && Strength(HullComp->GetMaterial(0)) <= 0.f &&
+        Strength(Thruster) == 50.f && V->EngineGlowSlots.Num() == 1);
     M.EngineGlow.Targets[0].MeshAsset.Reset(); // an export that names no mesh
-    Import(World->SpawnActor<ASCVehicle>(), Hull, Thruster);
+    FSCImportMaterials AllPhase;
+    Import(World->SpawnActor<ASCVehicle>(), Hull, Thruster, AllPhase);
     TestTrue(TEXT("no mesh named: every mesh with the material"), Hull == Thruster && Strength(Hull) == 50.f);
     return true;
 }

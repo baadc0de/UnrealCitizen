@@ -192,7 +192,7 @@ bool FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warni
                 if (!Lit) continue;
                 BindSurface(Lit, Set.FootSurfaces[I]);
                 Vehicle->Materials.Add(Lit); ++MaterialCount;
-                Vehicle->EngineGlowMaterials.Add(Lit); ++EngineGlowCount;
+                GlowInstances.Add(Lit); ++EngineGlowCount;
             }
         }
     MaterialSeconds += FPlatformTime::Seconds() - Start;
