@@ -205,10 +205,8 @@ impl Planet {
     fn tile_slopes(&self, grid: &Grid, dirs: &[[f64; 3]], surface: &mut [SurfaceFields]) {
         let radius = f64::from(self.body.radius_m) * 1000.0;
         let n = 1 << self.k;
-        let post_mm = std::f64::consts::FRAC_PI_2 * radius / f64::from(n);
-        // A body-wide stencil spans about 24 m. A power-of-two step lets finer tiles reuse their posts.
-        let shift = libm::round(libm::log2(SLOPE_RUN_MM / post_mm)).max(0.0) as u32;
-        let run = 1 << shift;
+        let angle = SLOPE_RUN_MM / radius;
+        let (sin, cos) = (libm::sin(angle), libm::cos(angle));
         let refine = self.k - grid.detail;
         for j in 0..TILE_SIDE {
             for i in 0..TILE_SIDE {
@@ -218,9 +216,20 @@ impl Planet {
                 let k = j * TILE_SIDE + i;
                 let (_, face, _, a, b) = owner(grid.address(i, j)).parts();
                 let [x, y] = [a << refine, b << refine];
-                let target = |v| if v + run <= n { v + run } else { v - run };
+                let center = dirs[k];
+                let normal = usize::from(face / 2);
+                let sign = if face & 1 == 0 { 1.0 } else { -1.0 };
+                let target_u =
+                    slope_target(center[(normal + 1) % 3], center[normal].abs(), sin, cos, n);
+                let target_v = slope_target(
+                    sign * center[(normal + 2) % 3],
+                    center[normal].abs(),
+                    sin,
+                    cos,
+                    n,
+                );
                 let height = surface[k].heights_mm[2];
-                let [u, v] = [(target(x), y), (x, target(y))].map(|(x, y)| {
+                let [u, v] = [(target_u, y), (x, target_v)].map(|(x, y)| {
                     let a = PostAddr::new(grid.body, face, self.k, x, y);
                     let (direction, h) = if let Some(q) = grid.index_of(a, self.k) {
                         (dirs[q], surface[q].heights_mm[2])
@@ -233,7 +242,7 @@ impl Planet {
                             ),
                         )
                     };
-                    let offset = std::array::from_fn(|i| (direction[i] - dirs[k][i]) * radius);
+                    let offset = std::array::from_fn(|i| (direction[i] - center[i]) * radius);
                     (offset, f64::from(h) - f64::from(height))
                 });
                 let (uu, vv, uv) = (
@@ -317,6 +326,22 @@ impl Planet {
         let sag = radius * step * step / 8.0;
         libm::ceil(gap + sag + SKIRT_MARGIN_MM) as u32
     }
+}
+
+/// Move along a face line by the requested arc, using the inward direction at
+/// a positive edge, and round once to the body's finest lattice.
+fn slope_target(component: f64, normal: f64, sin: f64, cos: f64, side: u32) -> u32 {
+    let remaining = 1.0 - component * component;
+    let turn = sin / libm::sqrt(remaining);
+    let tangent = |t| (component * cos + remaining * t) / (normal * (cos - component * t));
+    let positive = tangent(turn);
+    let u = if positive <= 1.0 {
+        positive
+    } else {
+        tangent(-turn)
+    };
+    let line = (1.0 + libm::atan(u) / std::f64::consts::FRAC_PI_4) * f64::from(side) * 0.5;
+    libm::round(line).clamp(0.0, f64::from(side)) as u32
 }
 
 /// Intersect the other edge's straight segment with this post's radial ray.

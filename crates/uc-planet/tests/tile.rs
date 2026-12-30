@@ -106,7 +106,7 @@ fn surface_fields_are_identical_through_three_levels() {
             let field = c.surface[index(i * 4, j * 4)];
             assert_eq!(field, a.surface[index(48 + i, 16 + j)]);
             assert_eq!(field, b.surface[index(32 + i * 2, 32 + j * 2)]);
-            has_wall |= field.wall_q16 > 0;
+            has_wall |= field.wall_q16 > 0 && field.slope_q16 > 0;
         }
     }
     assert!(has_wall);
