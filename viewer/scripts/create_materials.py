@@ -1437,7 +1437,10 @@ bent = lerp(bent, bent * (reach / max(length(bent), 1e-4)), PivotRotationInfluen
 float gust = saturate(speed) * lerp(max(speed, 2.0), max(1.0, 10.0 * pow(speed * 0.1, 0.75)), DetailWindResponse);
 float3 fast = sin(6.28319 * (Time * AssetNoiseFreq * float3(1.975, 0.793, 0.75) + PhaseX + Phase * float3(1.0, 1.0, 0.5)
                              + dot(p, float3(0.7, 0.7, 0.7))));
-bent += fast * (0.025 * Flutter * AssetNoiseIntensity * gust);
+// Bound phase-driven strain to 10%: both the spatial gradient and the three-axis wave derivative
+// can reach sqrt(3). The material only supplies the short motion of each leaf.
+float flutterReach = min(0.025 * Flutter * AssetNoiseIntensity * gust, 0.10 / (6.28319 * 0.7 * 3.0));
+bent += fast * flutterReach;
 return (bent - p) * 100.0;"""
 # The colour table: column = season, upper half the healthy rows, lower half the dying ones; the index map's G picks the row.
 # Half a texel of its 256 stays free at every edge, so neither the halves nor the table's ends run into each other.
