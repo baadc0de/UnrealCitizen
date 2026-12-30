@@ -7,6 +7,7 @@
 #include "Components/MeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -90,6 +91,8 @@ bool ASCVehicle::SetPaintColors(const TMap<FString, FLinearColor>& Overrides)
     }
     CustomPaintMaterials.Reset();
     PaintColorOverrides = Overrides;
+    // Restore any active engine-glow / thruster-preview strength on top of the updated or reset paint materials.
+    ON_SCOPE_EXIT { ReapplyEngineGlow(); };
     if (Overrides.IsEmpty()) return true;
 
     // The edited copy of each palette the active paint's slots use.
