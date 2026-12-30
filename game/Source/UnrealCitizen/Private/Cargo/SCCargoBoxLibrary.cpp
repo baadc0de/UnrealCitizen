@@ -175,6 +175,7 @@ void FSCCargoBoxLibrary::Tick(USCViewerSubsystem* Viewer, UWorld* World, const T
     const bool bSerial = !Together.Get(USCViewerSubsystem::StreamsPreparedTogether());
     // No viewer (a test): no scene loads to wait for.
     const bool bSettled = StepPrepared(World, Levels, bSerial, /*bSceneIdle=*/!Viewer || !Viewer->IsBusy());
+    if (Viewer && (AnyStreaming() || !Running.IsEmpty())) Viewer->NoteLoading();
     if (!Viewer || bSettled) return; // bSettled: a prepared box settled in the default order, nothing else starts this tick
     if (Running.IsEmpty())
     {
