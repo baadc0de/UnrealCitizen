@@ -91,6 +91,11 @@ namespace SCRuntimeMesh
 /// Loads what Build needs. Game thread, once, before the first Build; Launch does it itself.
 SCMESHBUILDER_API void Prepare();
 
+/// Cache key for the runtime builder and its resident render-data layout. Game thread.
+SCMESHBUILDER_API FString CacheVersion();
+/// Serializes a single resident Nanite LOD and its raster fallback before Install takes ownership.
+SCMESHBUILDER_API bool SerializeRenderData(FArchive& Ar, FSCRuntimeMeshData& Data);
+
 /// Runs `Step` on worker threads again and again until it returns false, with one Build in each call: a loop over many
 /// builds within one task starves the tasks that Nanite's builder leaves behind (SCRuntimeMesh.cpp). The game's exit waits
 /// until the last call has returned and what `Step` holds is gone. False when the exit has begun. Game thread.

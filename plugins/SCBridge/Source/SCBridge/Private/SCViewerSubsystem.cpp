@@ -56,6 +56,10 @@
 #include "RenderingThread.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/Package.h"
+#if SC_WITH_MESH_BUILDER
+#include "Misc/App.h"
+#include "RenderUtils.h"
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCViewer, Log, All);
 
@@ -117,7 +121,10 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     if (!CacheDir.IsEmpty() && Importer)
         ProcessedCache = Importer->NewProcessedCache(CacheDir / TEXT("processed"),
             int64(USCViewerSettings::Get()->ProcessedCacheMiB) * (1ll << 20));
-#if WITH_EDITOR
+#if SC_WITH_MESH_BUILDER
+    if (Importer && FApp::CanEverRender() && UseNanite(GMaxRHIShaderPlatform))
+        GeometryStreaming = Importer->NewGeometryStreaming();
+#elif WITH_EDITOR
     if (Importer && !GIsEditor && !FParse::Param(FCommandLine::Get(), TEXT("SCMaxQuality")) &&
         FParse::Param(FCommandLine::Get(), TEXT("SCStreamGeometry")))
         GeometryStreaming = Importer->NewGeometryStreaming();
@@ -1255,16 +1262,18 @@ void USCViewerSubsystem::ConfigureProcessedImport(FSCImportOptions& Import, bool
     // A folder may be used without opening any archive. The cache still keys each mesh on its
     // path and GLB content and each texture on its bytes. Separate folders from archive exports.
     Import.CacheArchiveBuild = bFolderPackage ? TEXT("folder-package") : ArchiveBuildId;
-    if (GeometryStreaming && !bGeometryCapturePrepared)
+    if (GeometryStreaming && (!bGeometryCapturePrepared || SC_WITH_MESH_BUILDER))
     {
         Import.GeometryStreaming = GeometryStreaming;
+#if !SC_WITH_MESH_BUILDER
         Import.bRetainAssets = false; // streaming replacements belong to a single assembled actor
+#endif
     }
 }
 
 bool USCViewerSubsystem::PrepareGeometryForCapture()
 {
-    if (!GeometryStreaming || bGeometryCapturePrepared) return true;
+    if (!GeometryStreaming || (bGeometryCapturePrepared && !SC_WITH_MESH_BUILDER)) return true;
     if (IsBusy() || (VehicleInstances && VehicleInstances->IsSpawning())) return false;
     bGeometryCapturePrepared = true; // cuts and console-triggered loads in a capture use exact geometry
     GeometryStreaming->FlushForCapture(GetViewerWorld());
@@ -1830,7 +1839,8 @@ bool USCViewerSubsystem::Tick(float)
     PollClientPanic();
     LogPhaseChange();
     if (Automation) Automation->Tick();
-    if (GeometryStreaming && !bGeometryCapturePrepared && !IsBusy() &&
+    if (GeometryStreaming && (!bGeometryCapturePrepared || SC_WITH_MESH_BUILDER) && !IsBusy() &&
+        (!SC_WITH_MESH_BUILDER || !IsSpawningVehicles()) &&
         (KitState == EPlayerKitState::None || KitState == EPlayerKitState::Ready || KitState == EPlayerKitState::Failed))
         GeometryStreaming->Tick(GetViewerWorld());
     return true;
@@ -2218,7 +2228,7 @@ void USCViewerSubsystem::StampPlacementShipId(int32 Id, ASCVehicle* Actor)
            *Actor->Manifest.Root.EntityName);
 }
 
-void USCViewerSubsystem::AdoptPackageVehicle(ASCVehicle* Imported)
+void USCViewerSubsystem::AdoptPackageVehicle(ASCVehicle* Imported, const TSharedPtr<FSCImportedAssets>& Assets)
 {
     if (!Imported || Imported->GetWorld() != GetViewerWorld()) return;
     Vehicle = Imported;
@@ -2227,7 +2237,7 @@ void USCViewerSubsystem::AdoptPackageVehicle(ASCVehicle* Imported)
     LoadedShipLevel.Empty();
     Report.Entity = LoadedEntity;
     Phase = Report.Result = ESCLoadPhase::Succeeded;
-    if (VehicleInstances) VehicleInstances->SetPrimary(Imported, nullptr, FString()); // folder harness: instances import fresh
+    if (VehicleInstances) VehicleInstances->SetPrimary(Imported, Assets, FString());
     ApplyStartSkin();
     FrameAll();
 }

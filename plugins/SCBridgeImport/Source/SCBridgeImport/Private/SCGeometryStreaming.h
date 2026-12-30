@@ -1,11 +1,15 @@
 // Coarse render meshes and the view-driven queue for their full-detail replacements.
 #pragma once
 #include "CoreMinimal.h"
+#include "Async/Future.h"
 #include "SCImport.h"
 #include "SCMeshes.h"
 #include "UObject/StrongObjectPtrTemplates.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include <atomic>
+#if SC_WITH_MESH_BUILDER
+#include "SCRuntimeMesh.h"
+#endif
 
 class ASCVehicle;
 class FSCProcessedCache;
@@ -22,6 +26,9 @@ public:
     void Defer(ASCVehicle* Owner, UStaticMesh* Proxy, FSCDerivedMesh&& Fine, FString Label, double Deviation,
         bool bCollision, TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache, const FString& Key);
     void Attach(ASCVehicle* Owner);
+#if SC_WITH_MESH_BUILDER
+    void TrackRetained(ASCVehicle* Owner, const TFunction<void(UStaticMesh*, UStaticMesh*)>& Replace);
+#endif
     void QueueWrite(ASCVehicle* Owner, UStaticMesh* Mesh, const FSCDerivedMesh& Data, const FSCMeshBuildStats& Stats,
         TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache, const FString& Key);
     virtual void Forget(ASCVehicle* Owner) override;
@@ -37,6 +44,9 @@ public:
     static double Priority(const FBox& Bounds, const FVector& Eye, const FVector& Forward,
         double Fov, double Deviation, bool bInsideRoom, bool bRendered);
 private:
+#if SC_WITH_MESH_BUILDER
+    struct FPipelinePrecache;
+#endif
     struct FPending
     {
         TWeakObjectPtr<ASCVehicle> Owner;
@@ -47,6 +57,10 @@ private:
         bool bCollision = false, bAttached = false;
         TArray<TPair<TWeakObjectPtr<UStaticMeshComponent>, FString>> Components;
         TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache;
+#if SC_WITH_MESH_BUILDER
+        TFunction<void(UStaticMesh*, UStaticMesh*)> ReplaceRetained;
+        TSharedPtr<FPipelinePrecache> Pipelines;
+#endif
     };
     struct FWrite
     {
@@ -56,7 +70,20 @@ private:
         FSCDerivedMesh Collision;
         FSCMeshBuildStats Stats;
         TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache;
+#if SC_WITH_MESH_BUILDER
+        TArray<uint8> RuntimeBlob;
+#endif
     };
+#if SC_WITH_MESH_BUILDER
+    struct FRuntimeBuild
+    {
+        FSCRuntimeMeshCancel Cancel;
+        UE::Tasks::FTaskEvent Ready{UE_SOURCE_LOCATION};
+        TUniquePtr<FSCRuntimeMeshData> Data;
+        TArray<uint8> CacheBlob;
+        FString Error;
+    };
+#endif
     struct FFineBuild
     {
         FPending Item;
@@ -65,16 +92,23 @@ private:
         FSCMeshBuildStats Stats;
         double Started = 0;
         bool bSubmitted = false;
+#if SC_WITH_MESH_BUILDER
+        TSharedPtr<FRuntimeBuild> Runtime;
+#endif
     };
 
     void BeginPromotion(int32 Index);
     void SubmitPromotion();
     void FinishPromotion(bool bWait);
     void WriteOne();
+    void PublishIfDue();
+    void StartPublish();
     TArray<FPending> Pending;
     TOptional<FFineBuild> InFlight;
     TArray<FWrite> Writes;
     TSet<TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe>> DirtyCaches;
+    TSet<TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe>> PublishingCaches;
+    TFuture<void> Publishing;
     std::atomic<int32> PendingTriangles{0};
     int32 Promoted = 0, Failed = 0, Written = 0;
     FVector LastEye = FVector::ZeroVector;
