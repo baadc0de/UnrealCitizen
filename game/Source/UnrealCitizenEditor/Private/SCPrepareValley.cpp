@@ -240,12 +240,12 @@ FString SCPrepareValley::LeafSettings(TOptional<int32> OutlineVersion)
     const auto& Vars = IConsoleManager::Get();
     const auto* Cut = Vars.FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
     const auto* Error = Vars.FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
-    if (!Cut || !Cut->GetInt() || !Error) return TEXT("wind2:uncut");
+    if (!Cut || !Cut->GetInt() || !Error) return TEXT("wind3:uncut");
 
     const auto* Pixels = Vars.FindConsoleVariable(TEXT("r.Nanite.MaxPixelsPerEdge"));
     const auto* Foliage = Vars.FindConsoleVariable(TEXT("r.Nanite.Foliage"));
     const auto* Voxels = Vars.FindConsoleVariable(TEXT("r.Nanite.AllowVoxels"));
-    return FString::Printf(TEXT("wind2:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
+    return FString::Printf(TEXT("wind3:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
         Error->GetFloat(), Pixels ? Pixels->GetFloat() : 0.f, Foliage ? Foliage->GetInt() : 0, Voxels ? Voxels->GetInt() : 0);
 }
 
@@ -649,6 +649,8 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
             Range.Y = FMath::Max(Range.Y, S.GetMax());
         }
     TMap<TPair<int32, const UStaticMesh*>, TOptional<SCFoliageWind::FCutoff>> PlantWind;
+    // Nanite reserves transforms per component, even when the provider is shared.
+    TMap<FIntVector, UInstancedSkinnedMeshComponent*> WindComponents;
     int32 Colliders = 0, Groups = 0;
     for (int32 Index = 0; Index < Valley.Tiles.Num(); ++Index)
     {
@@ -738,12 +740,18 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
                         Error = What.Glb + TEXT(": ") + Error;
                         return nullptr;
                     }
-                    auto* To = AddComponent<UInstancedSkinnedMeshComponent>(*Place, ComponentName);
-                    if (!Asset.Bind(*To, Error)) return nullptr;
-                    CopyAppearance(*To);
-                    To->ComponentTags.Add(SCPlantWind::Tag);
-                    if (What.bWindCover) To->ComponentTags.Add(SCPlantWind::CoverTag);
-                    To->SetNumCustomDataFloats(4);
+                    auto*& To = WindComponents.FindOrAdd(FIntVector(Which.Key, Part, int32(Which.Value)));
+                    if (!To)
+                    {
+                        const FString WindName = FString::Printf(TEXT("Wind_%d_%d_%d"), Which.Key, Part, int32(Which.Value));
+                        To = AddComponent<UInstancedSkinnedMeshComponent>(*Place, WindName);
+                        if (!Asset.Bind(*To, Error)) return nullptr;
+                        CopyAppearance(*To);
+                        To->ComponentTags.Add(SCPlantWind::Tag);
+                        if (What.bWindCover) To->ComponentTags.Add(SCPlantWind::CoverTag);
+                        To->SetNumCustomDataFloats(4);
+                        ++Groups;
+                    }
                     for (const int32 I : Members)
                     {
                         const FInstance& Instance = Valley.Instances[I];
@@ -756,8 +764,6 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
                             return nullptr;
                         }
                     }
-                    To->RegisterComponent();
-                    ++Groups;
                     continue;
                 }
                 auto* To = AddComponent<UInstancedStaticMeshComponent>(*Place, ComponentName);
@@ -788,6 +794,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
             }
         }
     }
+    for (const auto& [Key, Component] : WindComponents) Component->RegisterComponent();
     Kit->Destroy();
     Place->bCollisionBuilt = Place->bCollisionReady = true;
     UE_LOG(LogSCPrepareValley, Display, TEXT("SC_PREPARE valley %s tiles=%d instances=%d instanced_components=%d meshes=%d collision_triangles=%d warnings=%d"),

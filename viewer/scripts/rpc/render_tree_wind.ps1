@@ -87,6 +87,10 @@ try {
     if ($ValleyShots) {
         $ready = Invoke-SC /wait @{ until='scenario'; timeout_s=480 } -TimeoutSec 500
         if (!$ready.ok) { throw "Prepared valley did not load. $($ready.error)" }
+        Console 'sc.PlantWind.Audit'
+        if (Select-String -Quiet -LiteralPath $log -SimpleMatch 'skinning buffer reached max capacity') {
+            throw 'The renderer dropped plant poses while loading the valley'
+        }
     } else {
         Console ('sc.TreeProof.Load "{0}" "{1}"' -f $kit, $proof)
         $deadline = (Get-Date).AddMinutes(5)
@@ -234,6 +238,9 @@ try {
             }
             $result = Receive-Job $job
             if (!$result.ok -or $result.frames -ne $frames) { throw "Render $($shot.name) failed. $($result.error)" }
+            if ($ValleyShots -and (Select-String -Quiet -LiteralPath $log -SimpleMatch 'skinning buffer reached max capacity')) {
+                throw 'The renderer dropped plant poses during the shot'
+            }
             Console 't.MaxFPS 15'
             "$($shot.name) $frames native frames in $([math]::Round($result.render_s,1)) s"
             if ($encoders.Count -and $sent -ne $frames) { throw "Sent $sent of $frames frames to the encoders" }

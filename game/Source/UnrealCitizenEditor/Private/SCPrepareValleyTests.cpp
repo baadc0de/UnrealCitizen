@@ -357,13 +357,14 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
     }
     // Trees and any early-voxel cover keep their prepared provider after reloading the level.
     const FVector Tree(800, -500, -5);
-    int32 There = 0, Woody = 0;
+    int32 There = 0, Woody = 0, WoodyComponents = 0;
     TArray<UInstancedSkinnedMeshComponent*> Skinned;
     Actor->GetComponents(Skinned);
     for (const auto* C : Skinned)
     {
         const bool bCover = C->ComponentHasTag(SCPlantWind::CoverTag);
         const int32 Count = C->GetInstanceCount();
+        WoodyComponents += !bCover;
         Woody += bCover ? 0 : Count;
         Covers += bCover ? Count : 0;
         Plants += Count;
@@ -388,6 +389,7 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         }
     }
     TestEqual(TEXT("every fixture tree is skinned"), Woody, 3);
+    TestEqual(TEXT("one component shares the tree's poses across tiles"), WoodyComponents, 1);
     TestTrue(FString::Printf(TEXT("ground %d, contact %d, instances %d, plants %d, covers %d"), Ground, Contact, Instances, Plants, Covers),
              Ground == 16 && Contact == 16 && Instances == 9 && Plants == 6 && Covers == 3);
     // The raised post is in the core's last tile, where it was put; the others are flat.
