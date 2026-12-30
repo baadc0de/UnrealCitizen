@@ -150,11 +150,9 @@ impl Weather {
         // Height above the climate's ground, metres at 2^16.
         let up = aloft(((distance(place) - sky.ball.radius) << 6) - ground);
         let mean: Vec3 = std::array::from_fn(|x| low[x] + mul(high[x] - low[x], up));
-        let gust = ONE
-            + mul(
-                sky.gust(place, mean, tick),
-                ONE * 3 / 10 + i64::from(storminess) * 3 / 4,
-            );
+        // The higher, the smaller the gusts' share of the wind: half of it at 8 km.
+        let rough = mul(ONE * 3 / 10 + i64::from(storminess) * 3 / 4, ONE - up / 2);
+        let gust = ONE + mul(sky.gust(place, mean, tick), rough);
         Sample {
             wind: mean.map(|c| mul((c * 10) >> 16, gust) as i32),
             cover_low: share(|n| i64::from(n.cover_low)),
@@ -188,7 +186,8 @@ fn aloft(height: i64) -> i64 {
 }
 
 impl BodySky {
-    /// Travelling noise of two sizes, about +-1 at 2^16. `wind` in cm/s at 2^16.
+    /// Travelling noise of two sizes, about +-1 at 2^16: gusts of a quarter the size are 0.63 times as strong (the
+    /// third root, Kolmogorov). `wind` in cm/s at 2^16.
     fn gust(&self, place: Vec3, wind: Vec3, tick: u64) -> i64 {
         [0, 1]
             .map(|c| {
@@ -201,7 +200,7 @@ impl BodySky {
                 });
                 let weight = sin(((age << 31) / GUST_LIFE) as u32) >> 14;
                 let [wide, small] = [0, 1].map(|o| self.gusts[o].sample(from) >> (6 + o));
-                mul(wide + small, weight)
+                mul(wide + small * 5 / 8, weight)
             })
             .iter()
             .sum()

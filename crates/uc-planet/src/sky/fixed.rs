@@ -71,12 +71,13 @@ pub(super) fn blend(p: Vec3, a: i64, q: Vec3, b: i64) -> Vec3 {
     std::array::from_fn(|x| (p[x] * a + q[x] * b) >> 30)
 }
 
-/// East and poleward at a place that is not a pole; both unit vectors at 2^30.
+/// East and poleward at a place that is not a pole; both unit vectors at 2^30. A body turns by a falling angle about +z
+/// (`uc-rules`, `spin`), so at +x the sun rises at -y, and that is east.
 pub(super) fn axes(place: Vec3) -> [Vec3; 2] {
     let [x, y, z] = place;
     let level = sqrt(x * x + y * y).max(1);
-    let east = [-(y << 30) / level, (x << 30) / level, 0];
-    let north = cross(place, east);
+    let east = [(y << 30) / level, -(x << 30) / level, 0];
+    let north = cross(east, place);
     [east, if z < 0 { north.map(|c| -c) } else { north }]
 }
 

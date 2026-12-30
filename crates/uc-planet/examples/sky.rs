@@ -19,7 +19,12 @@ use uc_planet::{
     },
 };
 
+#[path = "sky/orbit.rs"]
+mod orbit;
+use orbit::Orbit;
+
 const USAGE: &str = "usage: sky node <face> <i> <j> | storms | storm <id> | belts | cost | picture <png> | film <mp4>
+  | orbit <png> | orbit <mp4> (from near the body, under a low sun; --hours 7)
   --seed 1 --radius 1000 (km) --rate 1 (storms) --keyframe 0 --level 0 (film and picture: 1) --threads 8
   film, belts: --hours 21 (three days of the body); belts: --step 60 (keyframes)";
 /// Hours of the body's day, for the clock in the corner.
@@ -114,7 +119,29 @@ fn main() -> Result<()> {
         }
         ["film", file] => {
             let screen = Screen::new(&weather, body, args.option("level", 1)?, rate, threads);
-            film(&screen, &weather, keyframe, hours * 60, Path::new(file))?;
+            film(Path::new(file), hours * 60, |n| {
+                screen.frame(&weather, keyframe, keyframe + n)
+            })?;
+        }
+        ["orbit", file] => {
+            let ground = ground(&weather, body);
+            let level = args.option("level", 0)?;
+            let view = Orbit::new(&weather, body, level, threads, ground);
+            let file = Path::new(file);
+            let mut clouds = [keyframe, keyframe + 1].map(|k| view.clouds(k));
+            if file.extension().is_some_and(|e| e == "png") {
+                write_png(file, &view.frame([&clouds[0], &clouds[1]], 0.0))?;
+            } else {
+                // Two frames a keyframe, blended as a sample blends them.
+                let frames = args.option("hours", DAY_H as u32)? * 120;
+                film(file, frames, |n| {
+                    if n > 0 && n % 2 == 0 {
+                        clouds.rotate_left(1);
+                        clouds[1] = view.clouds(keyframe + n / 2 + 1);
+                    }
+                    view.frame([&clouds[0], &clouds[1]], (n % 2) as f32 * 0.5)
+                })?;
+            }
         }
         _ => return Err(USAGE.into()),
     }
@@ -378,6 +405,22 @@ fn climate_at(weather: &Weather, body: Body, latitude: f64) -> Climate {
     ))
 }
 
+/// The colour of the ground by whole degrees of latitude from the south pole: ochre where the climate is dry.
+fn ground(weather: &Weather, body: Body) -> Vec<[f32; 3]> {
+    (0..=180)
+        .map(|d| {
+            let rain = f32::from(climate_at(weather, body, f64::from(d) - 90.0).rain) / 16.0;
+            let dry = ((3.4 - rain) / 3.4).clamp(0.0, 1.0)
+                * if (40..=140).contains(&d) { 1.0 } else { 0.0 };
+            mix(
+                [36.0, 74.0, 124.0],
+                [186.0, 142.0, 84.0],
+                dry * dry * (3.0 - 2.0 * dry),
+            )
+        })
+        .collect()
+}
+
 /// All nodes of a level: six faces, each with both its edges.
 fn whole(
     weather: &Weather,
@@ -464,18 +507,7 @@ struct Screen {
 impl Screen {
     fn new(weather: &Weather, body: Body, level: u8, rate: f64, threads: usize) -> Self {
         let side = (weather.nodes_a_side(body.id) >> level) as usize;
-        let ground: Vec<[f32; 3]> = (0..=180)
-            .map(|d| {
-                let rain = f32::from(climate_at(weather, body, f64::from(d) - 90.0).rain) / 16.0;
-                let dry = ((3.4 - rain) / 3.4).clamp(0.0, 1.0)
-                    * if (40..=140).contains(&d) { 1.0 } else { 0.0 };
-                mix(
-                    [36.0, 74.0, 124.0],
-                    [186.0, 142.0, 84.0],
-                    dry * dry * (3.0 - 2.0 * dry),
-                )
-            })
-            .collect();
+        let ground = ground(weather, body);
         let mut pixels = vec![];
         let mut pixel = |x: usize, y: usize, d: Vec3, light: f64| {
             let (face, i, j) = project(d);
@@ -620,8 +652,8 @@ fn mix(p: [f32; 3], q: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|x| p[x] + (q[x] - p[x]) * t)
 }
 
-/// One keyframe a frame, 30 a second, straight into ffmpeg.
-fn film(screen: &Screen, weather: &Weather, start: u32, keyframes: u32, file: &Path) -> Result<()> {
+/// 30 frames a second, straight into ffmpeg.
+fn film(file: &Path, frames: u32, mut frame: impl FnMut(u32) -> Vec<u8>) -> Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -640,8 +672,8 @@ fn film(screen: &Screen, weather: &Weather, start: u32, keyframes: u32, file: &P
         .stdin(Stdio::piped())
         .spawn()?;
     let mut to = ffmpeg.stdin.take().unwrap();
-    for keyframe in start..start + keyframes {
-        to.write_all(&screen.frame(weather, start, keyframe))?;
+    for n in 0..frames {
+        to.write_all(&frame(n))?;
     }
     drop(to);
     if !ffmpeg.wait()?.success() {
@@ -650,7 +682,7 @@ fn film(screen: &Screen, weather: &Weather, start: u32, keyframes: u32, file: &P
     println!(
         "{} {} frames, {} bytes",
         file.display(),
-        keyframes,
+        frames,
         fs::metadata(file)?.len()
     );
     Ok(())

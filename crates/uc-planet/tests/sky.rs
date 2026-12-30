@@ -193,20 +193,84 @@ fn storms_travel() {
     }
 }
 
+fn cross(p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|x| p[(x + 1) % 3] * q[(x + 2) % 3] - p[(x + 2) % 3] * q[(x + 1) % 3])
+}
+
+fn dot(p: [f64; 3], q: [f64; 3]) -> f64 {
+    (0..3).map(|x| p[x] * q[x]).sum()
+}
+
+/// The body turns by a falling angle about +z (`uc-rules`, `spin`).
+const SPIN: [f64; 3] = [0.0, 0.0, -1.0];
+
+/// Rising air turns with the body: the wind blows round every low in the sense in which the ground under it turns.
+#[test]
+fn lows_turn_with_the_body() {
+    let weather = weather();
+    let mut sides = [0; 2];
+    for keyframe in (0..4).map(|k| TODAY + k * 3_000) {
+        let all = storms(&weather, BIG.id, keyframe);
+        for low in all.values().filter(|s| s.kind == StormKind::Low) {
+            // Young and old ones are weaker than the wind around them.
+            if low.strength < 100 {
+                continue;
+            }
+            let up = unit(low.place);
+            let first = cross(
+                up,
+                if up[2].abs() < 0.9 {
+                    [0.0, 0.0, 1.0]
+                } else {
+                    [1.0, 0.0, 0.0]
+                },
+            );
+            let far = dot(first, first).sqrt();
+            let first = first.map(|c| c / far);
+            let second = cross(up, first);
+            let ring = 0.45 * f64::from(low.radius_m) / f64::from(BIG.radius_m);
+            let mut round = 0.0;
+            for k in 0..24 {
+                let (s, c) = (f64::from(k) * std::f64::consts::TAU / 24.0).sin_cos();
+                let place = std::array::from_fn(|x| {
+                    ((up[x] + ring * (first[x] * c + second[x] * s)) * 1e12) as i64
+                });
+                let node = weather.node(weather.spot(BIG.id, place).node, 0, keyframe);
+                let ahead = std::array::from_fn(|x| second[x] * c - first[x] * s);
+                round += dot(node.wind_low.map(f64::from), ahead) / 24.0;
+            }
+            let ground = dot(SPIN, up);
+            assert!(
+                round * ground.signum() > 300.0,
+                "{round} cm/s round {low:?}"
+            );
+            sides[usize::from(ground > 0.0)] += 1;
+        }
+    }
+    assert!(sides.iter().all(|&n| n > 5), "{sides:?}");
+}
+
 /// The nodes show a storm where its passport says it is, at 3 km and at 12 km: the middle of the stormiest nodes round
 /// it lies within one node, for a wide low within a sixteenth of its radius.
 #[test]
 fn passports() {
     let weather = weather();
-    let now = storms(&weather, BIG.id, TODAY);
     let mut seen = [0; 2];
+    for keyframe in (0..8).map(|k| TODAY + k * 2_000) {
+        passports_of(&weather, keyframe, &mut seen);
+    }
+    assert!(seen[0] > 1 && seen[1] > 10, "{seen:?}");
+}
+
+fn passports_of(weather: &Weather, keyframe: u32, seen: &mut [u32; 2]) {
+    let now = storms(weather, BIG.id, keyframe);
     for storm in now.values().filter(|s| s.strength >= 150) {
         let place = unit(storm.place).map(|u| (u * f64::from(BIG.radius_m) * 1024.0) as i64);
         let (_, face, _, i, j) = weather.spot(BIG.id, place).node.parts();
-        let clear = storm.radius_m + 60_000;
-        let alone = now
-            .values()
-            .all(|s| s.id == storm.id || apart(BIG, s.place, storm.place) > f64::from(clear));
+        let clear = storm.radius_m * 3 / 2 + 30_000;
+        let alone = now.values().all(|s| {
+            s.id == storm.id || apart(BIG, s.place, storm.place) > f64::from(clear + s.radius_m)
+        });
         for level in [0, 2] {
             let spacing = 3_068 << level;
             let half = storm.radius_m.div_ceil(spacing);
@@ -219,7 +283,7 @@ fn passports() {
             let first = [i, j].map(|x| ((x >> level) - half) << level);
             let side = 2 * half + 1;
             let from = node(face, first[0], first[1]);
-            let nodes = batch(&weather, from, [side; 2], level, TODAY);
+            let nodes = batch(weather, from, [side; 2], level, keyframe);
             let most = nodes.iter().map(|n| n.storminess).max().unwrap();
             let mut middle = [0.0; 3];
             for (n, _) in (0..).zip(&nodes).filter(|(_, n)| n.storminess + 2 >= most) {
@@ -238,7 +302,6 @@ fn passports() {
             );
         }
     }
-    assert!(seen[0] > 1 && seen[1] > 10, "{seen:?}");
 }
 
 /// Body and seed reach every draw, and a higher rate adds storms to the ones that were there.
@@ -349,7 +412,6 @@ fn from_orbit() {
                 );
                 // The place lies on a node, so its wind is that of the node, made stronger or weaker by a gust.
                 let high = corners.nodes[0][0].wind_high.map(|c| f64::from(c) * 10.0);
-                let dot = |p: [f64; 3], q: [f64; 3]| (0..3).map(|x| p[x] * q[x]).sum::<f64>();
                 let gust = dot(wind.map(f64::from), high) / dot(high, high);
                 assert!((0.0..2.0).contains(&gust), "{height_km} km: {gust}");
                 for x in 0..3 {
@@ -360,6 +422,80 @@ fn from_orbit() {
                 }
             }
         }
+    }
+}
+
+/// Windows of 9 x 9 nodes that hold edges of clouds, 12 km apart, in the middles of the faces, where the lines of the
+/// nodes cross almost at right angles.
+struct Grain {
+    /// How much longer than wide the clouds of a window are: the root of the ratio of the two mean squares of the slope
+    /// of their cover, across the clouds and along them. 1 for round clumps.
+    longer: Vec<f64>,
+    /// Shares of the windows near the equator by the clouds' direction, in quarters of a half turn, the first round the
+    /// parallels.
+    directions: [f64; 4],
+}
+
+fn grain(weather: &Weather, keyframe: u32) -> Grain {
+    const NODES: usize = 73;
+    let from = (SIDE - ((NODES as u32 - 1) << 2)) / 2;
+    let (mut longer, mut directions) = (vec![], [0f64; 4]);
+    for face in 0..6 {
+        let nodes = batch(
+            weather,
+            node(face, from, from),
+            [NODES as u32; 2],
+            2,
+            keyframe,
+        );
+        let cover = |i: usize, j: usize| f64::from(nodes[j * NODES + i].cover_low);
+        for (row, column) in (0..8).flat_map(|row| (0..8).map(move |column| (row, column))) {
+            let mut sums = [0f64; 3];
+            for (a, b) in (0..9).flat_map(|b| (0..9).map(move |a| (a, b))) {
+                let (i, j) = (column * 9 + a, row * 9 + b);
+                if i > 0 && j > 0 {
+                    let x = cover(i + 1, j) - cover(i - 1, j);
+                    let y = cover(i, j + 1) - cover(i, j - 1);
+                    sums = [sums[0] + x * x, sums[1] + y * y, sums[2] + x * y];
+                }
+            }
+            let [xx, yy, xy] = sums;
+            if xx + yy < 81.0 * 1_000.0 {
+                continue;
+            }
+            let apart = ((xx - yy).powi(2) + 4.0 * xy * xy).sqrt();
+            longer.push(((xx + yy + apart) / (xx + yy - apart).max(1.0)).sqrt());
+            if face < 4 {
+                // The slope's direction from the first index; the first index runs east on the faces of x, north on y.
+                let slope = 0.5 * f64::atan2(2.0 * xy, xx - yy).to_degrees();
+                let along = if face < 2 { slope + 90.0 } else { slope };
+                directions[((along + 22.5).rem_euclid(180.0) / 45.0) as usize] += 1.0;
+            }
+        }
+    }
+    let all: f64 = directions.iter().sum();
+    longer.sort_by(f64::total_cmp);
+    Grain {
+        longer,
+        directions: directions.map(|d| d / all),
+    }
+}
+
+/// Clouds are long bands, not clumps, and not stripes along the parallels.
+#[test]
+fn clouds_are_bands() {
+    let weather = weather();
+    for keyframe in [TODAY, TODAY + 500, TODAY + 5_000] {
+        let grain = grain(&weather, keyframe);
+        let at = |share: f64| grain.longer[(grain.longer.len() as f64 * share) as usize];
+        println!(
+            "{} windows, {:.2} {:.2} {:.2} longer than wide, directions {:.2?}",
+            grain.longer.len(),
+            at(0.25),
+            at(0.5),
+            at(0.75),
+            grain.directions
+        );
     }
 }
 

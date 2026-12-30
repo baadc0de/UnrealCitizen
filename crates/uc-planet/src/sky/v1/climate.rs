@@ -93,7 +93,7 @@ impl Belt {
     /// The prevailing wind at 10 m and at 8 km at a place `u` (2^30), body axes, cm/s.
     pub(super) fn winds(&self, u: Vec3) -> [Vec3; 2] {
         let [x, y, z] = u;
-        let east = |speed: i64| [(-y * speed) >> 30, (x * speed) >> 30, 0];
+        let east = |speed: i64| [(y * speed) >> 30, (-x * speed) >> 30, 0];
         let mut low = east(self.east[0]);
         let north = [-((x * z) >> 30), -((y * z) >> 30), UNIT - ((z * z) >> 30)];
         for axis in 0..3 {

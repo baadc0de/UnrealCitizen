@@ -1,22 +1,41 @@
 //! Fair weather: noise that the prevailing wind carries. Every field is two copies half a life apart; each is carried
 //! for one life and comes back from a new hash while it cannot be seen. Their weights are a sine and a cosine of one
 //! angle, so their squares sum to 1 and the spread of the field never changes.
+//!
+//! The clouds are long bands. Noise that is squeezed along one axis lies in thin sheets, and the ball cuts sheets into
+//! bands that run side by side; the place is bent twice before the noise is read, so they bend together and hook round.
+//! There are three axes, and by regions another one rules, so bands of different directions meet at angles.
 use super::{Ball, climate::Belt};
 use crate::{
     hash::{mix, stream},
-    noise::Noise,
-    sky::fixed::{ONE, Vec3, add, cos, mul, sin, sub},
+    noise::{self, Noise},
+    sky::fixed::{ONE, Vec3, add, cos, mul, sin, smooth, sub},
 };
 
-/// Strength of the three broad octaves (524 to 131 km on the 1,000 km body) at 2^16.
-const BROAD: [i64; 3] = [62_000, 43_000, 30_000];
-/// Strength of the finer octaves, from an eighth of the broadest on (65 km) down to a node's spacing.
-const FINE: [i64; 4] = [23_000, 18_000, 14_000, 11_000];
+/// Strength of the two broad octaves (524 and 262 km on the 1,000 km body) at 2^16: decks and wide clear regions.
+const BROAD: [i64; 2] = [78_000, 60_000];
+/// How far a place is shifted before the broad noise and the bands are read, in cells of the same two sizes, at 2^16.
+const BEND: [i64; 2] = [50_000, 36_000];
+/// Strength of the bands at 2^16, and the part of it that is left where they are weakest.
+const BANDS: i64 = 110_000;
+const WEAKEST: i64 = 20_000;
+/// How many times a sheet of the bands' noise is longer than thick, at 2^16: 131 by 43 km on the 1,000 km body.
+const SQUEEZE: i64 = 200_000;
+/// By how much an axis loses against the others where it stands upright on the ball, at 2^16: there its sheets lie flat.
+const UPRIGHT: i64 = 130_000;
+/// Half the width of the step from one ruling axis to another and from weak bands to strong ones, in noise at 2^16.
+const BORDER: [i64; 2] = [8_000, 25_000];
+/// Twice the mean of the noise's absolute value: what a crest `CREST - 2 |noise|` is above zero, so that its mean is 0.
+const CREST: i64 = noise::ONE * 415 / 1_000;
+/// Strength of the finer octaves, from an eighth of the broadest on (65 km) down to a node's spacing. The first two are
+/// left weak, else they tear the bands into clumps; the others are crests, which billow the edges.
+const FINE: [i64; 4] = [6_000, 6_000, 12_000, 9_000];
+const CRESTS_FROM: usize = 2;
 /// The same for the streaks of the high deck.
 const STREAKS: [i64; 4] = [26_000, 18_000, 12_000, 8_000];
 /// The streaks are this much longer along the parallels, at 2^16.
 const STRETCH: i64 = 20_000;
-/// How far a place is shifted before the noise is read, in cells of the shifting noise, at 2^16.
+/// How far a place is shifted before the finer noise is read, in cells of the shifting noise, at 2^16.
 const WARP: i64 = 36_000;
 /// Spread of the time of rebirth over the body, in lives, at 2^16.
 const SPREAD: i64 = 50_000;
@@ -29,8 +48,11 @@ pub(super) struct Fair {
     /// `ilog2` of the widest cell of noise.
     top: u32,
     jumps: u64,
-    broad: [Noise; 3],
-    broad_warp: Vec3Noise,
+    broad: [Noise; 2],
+    bend: [Vec3Noise; 2],
+    /// Where which axis rules, and the bands across it.
+    rulers: Vec3Noise,
+    sheets: Vec3Noise,
     fine: Vec<Noise>,
     fine_warp: Vec3Noise,
     streaks: Vec<Noise>,
@@ -45,6 +67,8 @@ type Vec3Noise = [Noise; 3];
 pub(super) struct Fields {
     pub broad: i64,
     pub low: i64,
+    /// The finer octaves of the low deck alone.
+    pub clumps: i64,
     pub high: i64,
     pub mist: i64,
 }
@@ -80,7 +104,9 @@ impl Fair {
             top,
             jumps: stream(seed, body, 9_000),
             broad: std::array::from_fn(|o| noise(10 + o as u32, top - o as u32)),
-            broad_warp: three(20, top - 1),
+            bend: [three(70, top), three(20, top - 1)],
+            rulers: three(80, top),
+            sheets: three(90, (top - 2).max(25)),
             fine: down(100, FINE.len()),
             fine_warp: three(30, top - 3),
             streaks: down(200, STREAKS.len()),
@@ -99,7 +125,13 @@ impl Fair {
             .filter(|&(m, _)| m < least(level))
             .map(|(_, gain)| gain * gain)
             .sum();
-        squares.isqrt()
+        let bands = if self.has_bands(level) { 0 } else { BANDS * 2 / 3 };
+        (squares + bands * bands).isqrt()
+    }
+
+    /// The bands are about 40 km wide on the big body: nodes 12 km apart still show them, a coarser level leaves them out.
+    fn has_bands(&self, level: u8) -> bool {
+        self.top.saturating_sub(4).max(23) >= least(level)
     }
 
     fn life(&self, broad: bool) -> i64 {
@@ -125,18 +157,51 @@ impl Fair {
         })
     }
 
+    /// Where a copy of the broad fields is read for a place, and the place that the air comes from, aslant.
+    fn bent(&self, ball: &Ball, p: Vec3, belt: &Belt, copy: &Copy) -> [Vec3; 2] {
+        let aslant = askew(ball.carried_from(p, belt.east[0], belt.north, copy.ticks));
+        let mut from = add(aslant, copy.jump);
+        for (o, noise) in self.bend.iter().enumerate() {
+            from = add(from, warp(noise, from, BEND[o], self.top - o as u32));
+        }
+        [from, aslant]
+    }
+
     /// The broad field alone, which says where thunder is born. `p` in units; `twist` is the shift by the lows' bands.
     pub(super) fn broad(&self, ball: &Ball, p: Vec3, belt: &Belt, now: i64, twist: Vec3) -> i64 {
-        let q = add(p, twist);
         self.copies(p, now, true)
             .iter()
             .map(|copy| {
-                let from = ball.carried_from(q, belt.east[0], belt.north, copy.ticks);
-                let from = add(askew(from), copy.jump);
-                let from = add(from, warp(&self.broad_warp, from, self.top - 1));
+                let [from, _] = self.bent(ball, add(p, twist), belt, copy);
                 mul(sum(&self.broad, &BROAD, from), copy.weight)
             })
             .sum()
+    }
+
+    fn bands(&self, ball: &Ball, [from, aslant]: [Vec3; 2]) -> i64 {
+        let ruler: Vec3 = std::array::from_fn(|axis| self.rulers[axis].sample(from) >> 6);
+        let score: Vec3 = std::array::from_fn(|axis| {
+            let upright = (aslant[axis] << 16) / ball.radius;
+            ruler[axis] - mul(mul(upright, upright), UPRIGHT)
+        });
+        let (mut value, mut squares) = (0, 0);
+        for axis in 0..3 {
+            let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
+            let lead = score[axis] - score[next].max(score[last]);
+            let weight = smooth(lead, -BORDER[0], BORDER[0]);
+            if weight == 0 {
+                continue;
+            }
+            let mut at = from;
+            at[axis] = mul(at[axis], SQUEEZE);
+            let crest = CREST - 2 * self.sheets[axis].sample(at).abs();
+            let strong = smooth(ruler[next], -BORDER[1], BORDER[1]);
+            let gain = mul(BANDS, WEAKEST + mul(ONE - WEAKEST, strong));
+            value += mul((crest * gain) >> 22, weight);
+            squares += weight * weight;
+        }
+        // (where two axes meet, the spread stays)
+        (value << 16) / squares.isqrt()
     }
 
     /// All fields at a place. `twist(over)` is the shift by the lows when a share `over` of a copy's life has passed.
@@ -149,7 +214,15 @@ impl Fair {
         level: u8,
         twist: impl Fn(i64) -> Vec3,
     ) -> Fields {
-        let broad = self.broad(ball, p, belt, now, twist(0));
+        let (mut broad, mut bands) = (0, 0);
+        let wound = add(p, twist(0));
+        for copy in self.copies(p, now, true) {
+            let read = self.bent(ball, wound, belt, &copy);
+            broad += mul(sum(&self.broad, &BROAD, read[0]), copy.weight);
+            if self.has_bands(level) {
+                bands += mul(self.bands(ball, read), copy.weight);
+            }
+        }
         let kept = |octaves: &[Noise]| {
             let finest = self.top - 2 - octaves.len() as u32;
             octaves.len() - (least(level).saturating_sub(finest) as usize).min(octaves.len())
@@ -160,7 +233,8 @@ impl Fair {
         );
         let mut fields = Fields {
             broad,
-            low: broad,
+            low: broad + bands,
+            clumps: 0,
             high: 0,
             mist: 0,
         };
@@ -168,14 +242,20 @@ impl Fair {
             let q = add(p, twist(copy.over));
             let low = ball.carried_from(q, belt.east[0], belt.north, copy.ticks);
             let low = add(askew(low), copy.jump);
-            let low = add(low, warp(&self.fine_warp, low, self.top - 3));
-            fields.low += mul(sum(fine, &FINE, low), copy.weight);
+            let low = add(low, warp(&self.fine_warp, low, WARP, self.top - 3));
+            let split = fine.len().min(CRESTS_FROM);
+            let mut clumps = sum(&fine[..split], &FINE, low);
+            for (noise, gain) in fine.iter().zip(FINE).skip(split) {
+                clumps += ((CREST - 2 * noise.sample(low).abs()) * gain) >> 22;
+            }
+            fields.clumps += mul(clumps, copy.weight);
             fields.mist += mul(sum(&self.mist, &[ONE, ONE / 2], low), copy.weight);
             let [x, y, z] = ball.carried_from(q, belt.east[1], 0, copy.ticks);
             let high = add(askew([mul(x, STRETCH), mul(y, STRETCH), z]), copy.jump);
-            let high = add(high, warp(&self.fine_warp, high, self.top - 3));
+            let high = add(high, warp(&self.fine_warp, high, WARP, self.top - 3));
             fields.high += mul(sum(streaks, &STREAKS, high), copy.weight);
         }
+        fields.low += fields.clumps;
         fields
     }
 
@@ -204,14 +284,16 @@ fn sum(octaves: &[Noise], gains: &[i64], p: Vec3) -> i64 {
         .sum()
 }
 
-fn warp(noise: &Vec3Noise, p: Vec3, m: u32) -> Vec3 {
-    std::array::from_fn(|x| (noise[x].sample(p) * (WARP << (m - 16))) >> 22)
+/// The shift of a place by up to `most` (2^16) cells of 2^m units.
+fn warp(noise: &Vec3Noise, p: Vec3, most: i64, m: u32) -> Vec3 {
+    std::array::from_fn(|x| (noise[x].sample(p) * (most << (m - 16))) >> 22)
 }
 
 impl Ball {
     /// Where the air at `p` was `ticks` ago, under winds over the cosine of the latitude in cm/s.
     fn carried_from(&self, p: Vec3, east: i64, north: i64, ticks: i64) -> Vec3 {
-        let turn = self.turn(east, ticks) as u32;
+        // (to the east is against the longitude)
+        let turn = self.turn(-east, ticks) as u32;
         let (s, c) = (sin(turn), cos(turn));
         let [x, y, z] = p;
         // The wind to the north points to (-xz, -yz, 1 - z^2) on the unit ball.

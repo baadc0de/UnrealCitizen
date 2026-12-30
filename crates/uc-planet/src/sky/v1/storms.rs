@@ -32,12 +32,12 @@ const LOW_TILT: [i64; 2] = [TURN * 4 / 360, TURN * 10 / 360];
 /// Thunder: draws in one hour and birth cell of 100 x 100 km at rate 1.
 const CELL_DRAWS: i64 = 7;
 const CELL_LIFE: [i64; 2] = [30 * MINUTE, 90 * MINUTE];
-const CELL_RADIUS: [i64; 2] = [5_000, 12_000];
+const CELL_RADIUS: [i64; 2] = [7_000, 14_000];
 const CELL_SPEED: [i64; 2] = [500, 2_000];
 /// The storms of one birth cell and hour stand along a line: units from its middle, along it and to its sides.
 const CELL_LINE: [i64; 2] = [70_000 << 10, 14_000 << 10];
 /// The broad cloud from which on thunder is born, and from which on every draw is, at 2^16.
-const CLUSTER: [i64; 2] = [-6_000, 16_000];
+const CLUSTER: [i64; 2] = [-9_000, 13_000];
 /// Flashes a minute of the strongest cell.
 const STRIKES: i64 = 12;
 /// A birth cell is 2^17 lattice cells wide, 75 to 100 km.
@@ -321,7 +321,8 @@ impl BodySky {
             speed: d.between(9, LOW_SPEED),
             middle,
             x: sub(birth, middle),
-            y: cross(axis, birth),
+            // (east is against the longitude)
+            y: cross(birth, axis),
         })
     }
 
@@ -426,9 +427,7 @@ impl BodySky {
             kind: StormKind::Cell,
             born,
             life,
-            // More small ones than large.
-            radius_m: CELL_RADIUS[0]
-                + ((d.between(7, [0, CELL_RADIUS[1] - CELL_RADIUS[0]]) * (TURN + d.get(13))) >> 33),
+            radius_m: d.between(7, CELL_RADIUS),
             peak: d.between(8, [ONE / 2, ONE]),
             speed,
             middle: [0; 3],
@@ -524,7 +523,7 @@ impl BodySky {
 fn thunder(belt: &Belt) -> i64 {
     mul(
         smooth(belt.temperature, 0, 2_300),
-        smooth(belt.moist, ONE / 4, ONE * 3 / 4),
+        smooth(belt.moist, ONE * 3 / 8, ONE * 3 / 4),
     )
 }
 
