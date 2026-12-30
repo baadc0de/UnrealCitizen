@@ -203,10 +203,11 @@ At night the same rows hold: one light for the clouds, the moon's shadow in plac
 | Walk | 7.83 | 6.15 | 6.30 | 10.3 (at rest 7.3) |
 | Far view | 4.77 | 3.86 | 3.87 | 5.1 |
 | Forest at 2160p | 16.42 | 13.66 | 13.76 | 17.4 |
+| Edge at 2160p | 19.88 | 15.82 | 15.96 | 21.3 |
 
-A sun that turns in every frame costs 0.9 to 2.2 ms at 1080p and 2.8 ms at 2160p, because every shadow is drawn again each time. In steps it costs up to 0.15 ms; the four or five frames after a step cost 1.2 ms (far view) to 4 ms more. With a day of 5 to 11 h a step of 0.1° comes every 5 to 11 s [C]. **So the sun turns in steps.** Trees that end at 2 km, 1 km or 500 m change nothing in the forest or at its edge; in the far view, 1 km before the forest, 2 km saves 0.3 ms, and with no tree left at all it is 1.1 ms.
+A sun that turns in every frame costs 0.9 to 2.2 ms at 1080p and 2.8 to 4.1 ms at 2160p, because every shadow is drawn again each time. In steps it costs up to 0.15 ms; the four or five frames after a step cost 1.2 ms (far view) to 4 ms more, at 2160p up to 5.4 ms. With a day of 5 to 11 h a step of 0.1° comes every 5 to 11 s [C]. **So the sun turns in steps.** Trees that end at 2 km, 1 km or 500 m change nothing in the forest or at its edge; in the far view, 1 km before the forest, 2 km saves 0.3 ms, and with no tree left at all it is 1.1 ms.
 
-Open: how a step looks at a low sun. The tip of a 20 m tree's shadow moves 7 cm at 45° and 1.2 m at 10°, where the edge of that shadow is about 6 m wide [C]. Step 4 shows it; smaller steps cost the same for each step. And 4,096 shadow pages are too few for the edge of the forest at 2160p with steps; the engine's 2,048 are too few at 2160p at all, and its 2,097,152 Nanite nodes too few at that edge.
+Open: how a step looks at a low sun. The tip of a 20 m tree's shadow moves 7 cm at 45° and 1.2 m at 10°, where the edge of that shadow is about 6 m wide [C]. Step 4 shows it; smaller steps cost the same for each step. And the shadow map needs room: at 2160p the engine's 2,048 pages are too few, 4,096 are too few at the edge with steps, 8,192 suffice; its 2,097,152 Nanite nodes are too few at that edge.
 
 **Video memory** at 1080p [C; the shadow map and the sky capture A]: node textures 4 MB; two noise volumes of 128³ RGBA8 with mips 19; nine cloud targets of mode 0 28; sky capture 8; cloud shadow map 2 on the RTX 3070 and 6 on the RTX 4090; fog volumes, at least four, 17 at 16 px and 64 slices on the RTX 3070 and 133 at 8 px and 128 slices on the RTX 4090. Sum: about 80 MB on the RTX 3070, where docs/06's 6.7 of 8 GB becomes 6.8, and about 200 MB on the RTX 4090. **Main memory:** climate 13 MB, nodes in use under 10 [C].
 
