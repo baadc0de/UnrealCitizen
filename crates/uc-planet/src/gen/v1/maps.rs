@@ -1,74 +1,106 @@
 //! Plate uplift, climate and drainage on six connected faces.
+use crate::{
+    hash::{mix, stream as body_stream},
+    noise::{Noise, ONE, smooth16 as smooth},
+};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
-use std::time::Instant;
+use std::sync::atomic::{
+    AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*,
+};
 
-const ONE: i64 = 1 << 22;
 const HU: i64 = 64_000; // height units a metre: 2^-6 mm
 const NODONE: i32 = i32::MIN;
-const NONE: u32 = u32::MAX;
 
-fn mix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
-    z ^ (z >> 31)
+/// Number of erosion steps, from the coarsest grid to the finest.
+const STEP_COUNTS: [usize; 5] = [120, 60, 30, 14, 7];
+/// Erodibility times the duration of a step, Q16 by grid.
+const EROSION_STEP_Q16: [i64; 5] = [32_768, 39_321, 52_428, 65_536, 65_536];
+/// Percentage of crust below the initial shoreline.
+const SEA_PERCENT: usize = 55;
+/// A separate sea covers at least this many millionths of the sphere.
+const MIN_SEA_PPM: i64 = 1000;
+/// Zero-based grid at which the surface and causes first shift in place.
+const WARP_LEVEL: u32 = 2;
+/// Amplitude in kilometres of the shift applied to the finer grids.
+const WARP_KM: i64 = 40;
+/// Number of isolated volcanoes.
+const VOLCANOES: u64 = 5;
+/// Creep fades as the water approaches this many texels, Q8 at the finest grid.
+const CREEP_WATER_Q8: u64 = 8 << 8;
+/// Fraction of the height difference that creeps in a step, Q16.
+const CREEP_Q16: i64 = 39_321;
+/// Hillsides erode less below this many texels of flow, Q8 at the finest grid.
+const HILLSIDE_WATER_Q8: u64 = 14 << 8;
+/// Uplift applied in a step, as a fraction in Q16.
+const UPLIFT_Q16: i64 = 36_044;
+/// Sediment deposition coefficient in Q16.
+const DEPOSITION_Q16: i64 = 52_428;
+/// Fraction of the landscape's nominal angle-of-rest slope in Q16.
+const TALUS_Q16: i64 = 36_700;
+/// Maximum fraction of uplift lost to frost in Q8.
+const FROST_UPLIFT_DROP_Q8: i64 = 60;
+/// Sea advances over this many metres at low shores.
+const DROWN_M: i64 = 15;
+/// Fraction of nearby uplift applied to foothills, Q8.
+const FOOTHILL_UPLIFT_Q8: i64 = 110;
+/// Variation in uplift at wavelengths of 2 to 33 km, Q16.
+const ROUGH_UPLIFT_Q16: i64 = 60_000;
+/// Amplitude of the first surface's plains swells in metres.
+const PLAINS_SWELL_M: i64 = 400;
+/// Uplift of the swells during erosion, millimetres per unit step.
+const UPLIFT_SWELL_MM: i64 = 14_000;
+/// Minimum flow, in texels, for diagonal channels through a map cell.
+const CUT_WATER_TEXELS: u64 = 4;
+
+/// The plate and erosion streams have their own namespace, independent of body IDs.
+fn stream(seed: u64, salt: u32) -> u64 {
+    body_stream(seed, 0, salt)
 }
-fn stream(seed: u64, salt: u64) -> u64 {
-    mix(seed.wrapping_add(0x9E3779B97F4A7C15u64.wrapping_mul(salt + 1)))
-}
-const GRAD: [[i64; 3]; 16] = [
-    [1, 1, 0], [-1, 1, 0], [1, -1, 0], [-1, -1, 0], [1, 0, 1], [-1, 0, 1], [1, 0, -1], [-1, 0, -1],
-    [0, 1, 1], [0, -1, 1], [0, 1, -1], [0, -1, -1], [1, 1, 0], [0, -1, 1], [-1, 1, 0], [0, -1, -1],
-];
-/// The gradient noise of the probe's brief, section 4: cells of 2^m units of 2^-10 m, result in Q22.
-fn gnoise(s: u64, p: [i64; 3], m: u32) -> i64 {
-    let (mut c, mut t, mut w) = ([0i64; 3], [0i64; 3], [0i64; 3]);
-    for x in 0..3 {
-        let q = p[x] + (mix(s.wrapping_add(x as u64 + 1)) & ((1u64 << m) - 1)) as i64;
-        c[x] = q >> m;
-        let f = q & ((1i64 << m) - 1);
-        t[x] = if m <= 22 { f << (22 - m) } else { f >> (m - 22) };
-        w[x] = (((t[x] * t[x]) >> 14) * (3 * ONE - 2 * t[x])) >> 30;
-    }
-    let mk = (1i64 << 21) - 1;
-    let corner = |dx: i64, dy: i64, dz: i64| -> i64 {
-        let key = (((c[0] + dx) & mk) | (((c[1] + dy) & mk) << 21) | (((c[2] + dz) & mk) << 42)) as u64;
-        let g = GRAD[(mix(s ^ key) >> 60) as usize];
-        g[0] * (t[0] - dx * ONE) + g[1] * (t[1] - dy * ONE) + g[2] * (t[2] - dz * ONE)
-    };
-    let l = |a: i64, b: i64, w: i64| a + (((b - a) * w) >> 22);
-    let y0 = l(l(corner(0, 0, 0), corner(1, 0, 0), w[0]), l(corner(0, 1, 0), corner(1, 1, 0), w[0]), w[1]);
-    let y1 = l(l(corner(0, 0, 1), corner(1, 0, 1), w[0]), l(corner(0, 1, 1), corner(1, 1, 1), w[0]), w[1]);
-    l(y0, y1, w[2]).clamp(-ONE, ONE)
+
+#[inline]
+fn gnoise(stream: u64, place: [i64; 3], wavelength: u32) -> i64 {
+    Noise::new(stream, wavelength).sample(place)
 }
 /// Sum of octaves, each half of the one before it.
 fn fbm(s: u64, p: [i64; 3], hi: u32, lo: u32) -> i64 {
-    (lo..=hi).rev().enumerate().map(|(i, m)| gnoise(s.wrapping_add(m as u64 * 0x9E37_79B9), p, m) >> i).sum()
+    (lo..=hi)
+        .rev()
+        .enumerate()
+        .map(|(i, m)| gnoise(s.wrapping_add(m as u64 * 0x9E37_79B9), p, m) >> i)
+        .sum()
 }
-/// 0..=65536
-fn smooth(x: i64, lo: i64, hi: i64) -> i64 {
-    let t = (((x - lo) * 65536).div_euclid(hi - lo)).clamp(0, 65536);
-    (t * t * (3 * 65536 - 2 * t)) >> 32
-}
-
-// ---------------------------------------------------------------------------------------------- the plates
 #[derive(Clone)]
-struct Pair { bis: [i64; 3], conv: [i64; 3], salt: u64 }
-struct Plates { site: Vec<[i64; 3]>, crust: Vec<bool>, pair: Vec<Vec<Pair>> }
+struct Pair {
+    bis: [i64; 3],
+    conv: [i64; 3],
+    salt: u64,
+}
+struct Plates {
+    site: Vec<[i64; 3]>,
+    crust: Vec<bool>,
+    pair: Vec<Vec<Pair>>,
+}
 
 fn norm30(v: [f64; 3]) -> [i64; 3] {
     let r = libm::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     [0, 1, 2].map(|k| libm::round(v[k] / r * (1i64 << 30) as f64) as i64)
 }
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn unit(s: u64, i: u64) -> [f64; 3] {
     let mut k = 0u64;
     loop {
-        let v = [0, 1, 2].map(|x| (mix(s ^ (i * 4096 + k * 4 + x)) >> 11) as f64 / (1u64 << 52) as f64 - 1.0);
+        let v = [0, 1, 2]
+            .map(|x| (mix(s ^ (i * 4096 + k * 4 + x)) >> 11) as f64 / (1u64 << 52) as f64 - 1.0);
         let r = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-        if r > 0.01 && r <= 1.0 { return norm30(v).map(|x| x as f64 / (1i64 << 30) as f64); }
+        if r > 0.01 && r <= 1.0 {
+            return norm30(v).map(|x| x as f64 / (1i64 << 30) as f64);
+        }
         k += 1;
     }
 }
@@ -77,62 +109,118 @@ impl Plates {
         // Mitchell's best of twelve, so that no two centres stand close.
         let mut site: Vec<[f64; 3]> = vec![];
         for i in 0..n as u64 {
-            let best = (0..12).map(|c| unit(s, i * 16 + c)).map(|v| {
-                let d = site.iter().map(|w| v[0] * w[0] + v[1] * w[1] + v[2] * w[2]).fold(-2.0, f64::max);
-                (d, v)
-            }).fold((9.0, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a });
+            let best = (0..12)
+                .map(|c| unit(s, i * 16 + c))
+                .map(|v| {
+                    let d = site
+                        .iter()
+                        .map(|w| v[0] * w[0] + v[1] * w[1] + v[2] * w[2])
+                        .fold(-2.0, f64::max);
+                    (d, v)
+                })
+                .fold((9.0, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a });
             site.push(best.1);
         }
-        let spin: Vec<[f64; 3]> = (0..n as u64).map(|i| {
-            let r = 0.4 + 0.6 * (mix(s ^ (0x5151 + i)) >> 48) as f64 / 65536.0;
-            unit(s ^ 0xABCD, i).map(|x| x * r)
-        }).collect();
-        let crust = (0..n as u64).map(|i| (mix(s ^ (0x7777 + i)) >> 48) < land_q16).collect();
-        let pair = (0..n).map(|a| (0..n).map(|b| {
-            if a == b { return Pair { bis: [0; 3], conv: [0; 3], salt: 0 } }
-            let d = [0, 1, 2].map(|k| site[a][k] - site[b][k]);
-            let bis = norm30(d);
-            let nab = bis.map(|x| -(x as f64) / (1i64 << 30) as f64); // from a to b
-            let w = [0, 1, 2].map(|k| spin[a][k] - spin[b][k]);
-            let c = cross(nab, w); // ((w x P) . n) = P . (n x w)
-            let (lo, hi) = (a.min(b) as u64, a.max(b) as u64);
-            Pair { bis, conv: c.map(|x| libm::round(x * (1i64 << 30) as f64) as i64), salt: mix(s ^ (lo * 64 + hi) ^ 0x3333) }
-        }).collect()).collect();
-        Plates { site: site.iter().map(|v| norm30(*v)).collect(), crust, pair }
+        let spin: Vec<[f64; 3]> = (0..n as u64)
+            .map(|i| {
+                let r = 0.4 + 0.6 * (mix(s ^ (0x5151 + i)) >> 48) as f64 / 65536.0;
+                unit(s ^ 0xABCD, i).map(|x| x * r)
+            })
+            .collect();
+        let crust = (0..n as u64)
+            .map(|i| (mix(s ^ (0x7777 + i)) >> 48) < land_q16)
+            .collect();
+        let pair = (0..n)
+            .map(|a| {
+                (0..n)
+                    .map(|b| {
+                        if a == b {
+                            return Pair {
+                                bis: [0; 3],
+                                conv: [0; 3],
+                                salt: 0,
+                            };
+                        }
+                        let d = [0, 1, 2].map(|k| site[a][k] - site[b][k]);
+                        let bis = norm30(d);
+                        let nab = bis.map(|x| -(x as f64) / (1i64 << 30) as f64); // from a to b
+                        let w = [0, 1, 2].map(|k| spin[a][k] - spin[b][k]);
+                        let c = cross(nab, w); // ((w x P) . n) = P . (n x w)
+                        let (lo, hi) = (a.min(b) as u64, a.max(b) as u64);
+                        Pair {
+                            bis,
+                            conv: c.map(|x| libm::round(x * (1i64 << 30) as f64) as i64),
+                            salt: mix(s ^ (lo * 64 + hi) ^ 0x3333),
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        Plates {
+            site: site.iter().map(|v| norm30(*v)).collect(),
+            crust,
+            pair,
+        }
     }
 }
-fn dot30(a: [i64; 3], p: [i64; 3]) -> i64 { (a[0] * p[0] + a[1] * p[1] + a[2] * p[2]) >> 30 }
-
+fn dot30(a: [i64; 3], p: [i64; 3]) -> i64 {
+    (a[0] * p[0] + a[1] * p[1] + a[2] * p[2]) >> 30
+}
 
 /// The rain's share behind and before mountains, on a coarse grid (256 = unchanged).
-struct Shadow { n: usize, tab: Vec<i64>, fac: Vec<u16> }
-pub struct World { r_m: i64, seed: u64, young: Plates, old: Plates, hot: Vec<[i64; 3]>, pub sea: i64, shadow: Option<Shadow>, basins: Option<Basins>, warp_km: i64,
-    /// The strong uplift nearby (`feet_of`), and the share of it that lifts foothills, in 1/256.
-    feet: Option<Shadow>, foot: i64,
-    /// round3b: how uneven the uplift is over 2 to 33 km (Q16 at the noise's greatest value): crests with peaks and passes.
-    rough: i64, swell_mm: i64 }
+struct Shadow {
+    n: usize,
+    tab: Vec<i64>,
+    fac: Vec<u16>,
+}
+struct World {
+    r_m: i64,
+    seed: u64,
+    young: Plates,
+    old: Plates,
+    hot: Vec<[i64; 3]>,
+    sea: i64,
+    shadow: Option<Shadow>,
+    basins: Option<Basins>,
+    feet: Option<Shadow>,
+}
 /// What a texel is made of. `f`: young belt, old belt, volcanic, rift, cold, plateau.
 #[derive(Clone, Copy, Default)]
-pub struct Cause { pub hu: i32, pub rock: u16, pub rain: u16, pub talus: u8, pub f: [u8; 6],
+struct Cause {
+    pub hu: i32,
+    pub rock: u16,
+    pub rain: u16,
+    pub talus: u8,
+    pub f: [u8; 6],
     /// Land in a basin whose crust lies below the sea's level (`Basins`).
-    pub filled: bool }
+    pub filled: bool,
+}
 
-/// Exact floor of the square root.
-fn isqrt(n: u128) -> u128 { n.isqrt() }
 /// The lattice lines of a face with n intervals, as tangents in Q30.
-pub fn tab_of(n: usize) -> Vec<i64> { (0..=n as i64).map(|k| libm::round(crate::lattice::coord(k, n as i64) * (1i64 << 30) as f64) as i64).collect() }
+pub(super) fn tab_of(n: usize) -> Vec<i64> {
+    (0..=n as i64)
+        .map(|k| libm::round(crate::lattice::coord(k, n as i64) * (1i64 << 30) as f64) as i64)
+        .collect()
+}
 /// The face, the cell and the place in it (0..=256) of a point: comparisons with the table, no arc tangent.
-fn locate(tab: &[i64], x: [i64; 3]) -> (usize, usize, usize, i64, i64) { locate_in(tab, x, 256) }
+fn locate(tab: &[i64], x: [i64; 3]) -> (usize, usize, usize, i64, i64) {
+    locate_in(tab, x, 256)
+}
 /// The same with the place in the cell as 0..=one.
-pub fn locate_in(tab: &[i64], x: [i64; 3], one: i64) -> (usize, usize, usize, i64, i64) {
+fn locate_in(tab: &[i64], x: [i64; 3], one: i64) -> (usize, usize, usize, i64, i64) {
     let n = tab.len() - 1;
-    let ax = (0..3).max_by_key(|&k| (x[k].abs(), std::cmp::Reverse(k))).unwrap();
+    let ax = (0..3)
+        .max_by_key(|&k| (x[k].abs(), std::cmp::Reverse(k)))
+        .unwrap();
     let s = if x[ax] < 0 { -1 } else { 1 };
     let den = x[ax].abs().max(1);
     let coord = |v: i64| -> (usize, i64) {
         let u = (v << 30).div_euclid(den); // below 2^61
         let k = tab.partition_point(|&t| t <= u).clamp(1, n) - 1;
-        (k, ((u - tab[k]) * one / (tab[k + 1] - tab[k])).clamp(0, one))
+        (
+            k,
+            ((u - tab[k]) * one / (tab[k + 1] - tab[k])).clamp(0, one),
+        )
     };
     let (i, a) = coord(x[(ax + 1) % 3]);
     let (j, b) = coord(s * x[(ax + 2) % 3]);
@@ -143,18 +231,23 @@ impl Shadow {
         let (f, i, j, a, b) = locate(&self.tab, p);
         let w = self.n + 3;
         let id = |i: usize, j: usize| self.fac[f * w * w + (j + 1) * w + i + 1] as i64;
-        ((id(i, j) * (256 - a) + id(i + 1, j) * a) * (256 - b) + (id(i, j + 1) * (256 - a) + id(i + 1, j + 1) * a) * b) >> 16
+        ((id(i, j) * (256 - a) + id(i + 1, j) * a) * (256 - b)
+            + (id(i, j + 1) * (256 - a) + id(i + 1, j + 1) * a) * b)
+            >> 16
     }
 }
 
 /// Per landscape (0 alpine, 1 glacial, 2 fluvial hills, 3 old rounded, 4 arid basin and range, 5 canyon and plateau, 6 volcanic,
 /// 7 plain): the slope limit in 1/128, and the erodibility in 1/256.
-pub const TALUS: [i64; 8] = [115, 128, 58, 49, 90, 180, 77, 38];
-pub const ROCK: [i64; 8] = [256, 256, 256, 256, 200, 150, 256, 256];
-/// The weights of the eight landscapes (sum 255) from the causes; with a height, cold comes from it too.
-pub fn klass(f: [u8; 6], rain: i64, hu: i64, h_m: Option<i64>) -> [u8; 8] {
+const TALUS: [i64; 8] = [115, 128, 58, 49, 90, 180, 77, 38];
+const ROCK: [i64; 8] = [256, 256, 256, 256, 200, 150, 256, 256];
+/// Eight landscape weights sum to 255. Elevation also contributes to cold when known.
+fn klass(f: [u8; 6], rain: i64, hu: i64, h_m: Option<i64>) -> [u8; 8] {
     let [bel, old, arc, rif, cold, plat] = f.map(|x| x as i64);
-    let cold = match h_m { Some(h) => (cold + (smooth(h, 2000, 4200) * 255 >> 16)).min(255), None => cold };
+    let cold = match h_m {
+        Some(h) => (cold + (smooth(h, 2000, 4200) * 255 >> 16)).min(255),
+        None => cold,
+    };
     let dry = ((230 - rain) * 2).clamp(0, 255);
     let mut s = [0i64; 8];
     s[0] = bel * (255 - cold) / 255;
@@ -170,7 +263,9 @@ pub fn klass(f: [u8; 6], rain: i64, hu: i64, h_m: Option<i64>) -> [u8; 8] {
     let total: i64 = s.iter().sum();
     let mut w = s.map(|x| (x * 255 / total) as u8);
     let rest = 255 - w.iter().map(|&x| x as i64).sum::<i64>();
-    let big = (0..8).max_by_key(|&k| (w[k], std::cmp::Reverse(k))).unwrap();
+    let big = (0..8)
+        .max_by_key(|&k| (w[k], std::cmp::Reverse(k)))
+        .unwrap();
     w[big] += rest as u8;
     w
 }
@@ -178,63 +273,135 @@ pub fn klass(f: [u8; 6], rain: i64, hu: i64, h_m: Option<i64>) -> [u8; 8] {
 const KM: i64 = 1024 * 1000;
 
 impl World {
-    pub fn new(seed: u64, r_m: i64, warp_km: i64, volcanoes: u64, foot: i64, rough: i64, swell_mm: i64) -> Self {
-        let hot = (0..volcanoes).map(|i| norm30(unit(stream(seed, 3), i))).collect();
-        World { r_m, seed, young: Plates::new(stream(seed, 1), 18, 30000), old: Plates::new(stream(seed, 2), 14, 65536), hot, sea: 0, shadow: None, basins: None, warp_km, feet: None, foot, rough, swell_mm }
+    fn new(seed: u64, r_m: i64) -> Self {
+        let hot = (0..VOLCANOES)
+            .map(|i| norm30(unit(stream(seed, 3), i)))
+            .collect();
+        World {
+            r_m,
+            seed,
+            young: Plates::new(stream(seed, 1), 18, 30000),
+            old: Plates::new(stream(seed, 2), 14, 65536),
+            hot,
+            sea: 0,
+            shadow: None,
+            basins: None,
+            feet: None,
+        }
     }
     /// Where a texel of the fine levels takes its causes and its first ground from: the place, shifted by up to some tens of km.
     /// Rivers that the coarse levels laid along the lattice's eight directions bend with it.
     fn warp(&self, p: [i64; 3]) -> [i64; 3] {
-        if self.warp_km == 0 { return p }
         let mut q = p;
-        for x in 0..3 { q[x] += (fbm(stream(self.seed, 40 + x as u64), p, 27, 24) * (self.warp_km * KM)) >> 22; }
-        let len = isqrt((q[0] as i128 * q[0] as i128 + q[1] as i128 * q[1] as i128 + q[2] as i128 * q[2] as i128) as u128) as i128;
+        for x in 0..3 {
+            q[x] += (fbm(stream(self.seed, 40 + x as u32), p, 27, 24) * (WARP_KM * KM)) >> 22;
+        }
+        let len = ((q[0] as i128 * q[0] as i128
+            + q[1] as i128 * q[1] as i128
+            + q[2] as i128 * q[2] as i128) as u128)
+            .isqrt() as i128;
         let r = (self.r_m * 1024) as i128;
         [0, 1, 2].map(|k| (q[k] as i128 * r + len / 2).div_euclid(len) as i64)
     }
     /// The belts of one set of plates: "metres" of U/K, by the distance from the boundary and the speed of approach.
-    fn belts(&self, pl: &Plates, p: [i64; 3], q: [i64; 3], along: i64, old: bool) -> (i64, i64, i64, i64, i64) {
+    fn belts(
+        &self,
+        pl: &Plates,
+        p: [i64; 3],
+        q: [i64; 3],
+        along: i64,
+        old: bool,
+    ) -> (i64, i64, i64, i64, i64) {
         let r = self.r_m * 1024;
-        let a = (0..pl.site.len()).max_by_key(|&k| (dot30(pl.site[k], q), std::cmp::Reverse(k))).unwrap();
+        let a = (0..pl.site.len())
+            .max_by_key(|&k| (dot30(pl.site[k], q), std::cmp::Reverse(k)))
+            .unwrap();
         let (mut hu, mut arc, mut band, mut bel, mut rif) = (0i64, 0i64, 0i64, 0i64, 0i64);
         for b in 0..pl.site.len() {
-            if a == b { continue }
+            if a == b {
+                continue;
+            }
             let pr = &pl.pair[a][b];
             let d = dot30(pr.bis, q);
-            if d > 330 * KM { continue }
+            if d > 330 * KM {
+                continue;
+            }
             let c = (dot30(pr.conv, p) << 16) / r; // Q16 of the speed of approach, about -1..1
             let (ca, cb) = (pl.crust[a] || old, pl.crust[b] || old);
             let first = (pr.salt & 1 == 0) == (a < b); // which of two equals overrides
             if c > 0 {
                 let s = smooth(c, 5000, 36000);
-                let side = match (ca, cb) { (true, false) => 65536, (false, true) => 0, _ => if first { 65536 } else if ca { 26000 } else { 0 } };
-                if s == 0 || side == 0 { continue }
+                let side = match (ca, cb) {
+                    (true, false) => 65536,
+                    (false, true) => 0,
+                    _ => {
+                        if first {
+                            65536
+                        } else if ca {
+                            26000
+                        } else {
+                            0
+                        }
+                    }
+                };
+                if s == 0 || side == 0 {
+                    continue;
+                }
                 // A belt 60 to 150 km wide, its trench or suture line, its foreland.
-                let width = ((if old { 70 } else { 105 }) * KM * (65536 + (along * 45000 >> 22)) >> 16) * (if side == 65536 { 65536 } else { 40000 }) >> 16;
+                let width = ((if old { 70 } else { 105 }) * KM * (65536 + (along * 45000 >> 22))
+                    >> 16)
+                    * (if side == 65536 { 65536 } else { 40000 })
+                    >> 16;
                 let off = if ca && cb { -(8 * KM) } else { 38 * KM };
                 let x = ((d - off) << 16) / width;
                 let prof = (smooth(x, 0, 15000) * (65536 - smooth(x, 40000, 65536))) >> 16;
                 // Sheets thrust over each other: ridges along the belt, 24 to 34 km apart, that end and start anew.
                 let ph = ((d << 16) / (29 * KM)) + (gnoise(pr.salt, p, 26) * 3 >> 7);
                 let tri = ((ph & 0xFFFF) - 32768).abs() * 2;
-                let sheet = 65536 - ((65536 - smooth(tri, 8000, 60000)) * (if old { 44000 } else { 30000 }) >> 16);
-                let ph2 = ((d << 16) / (12 * KM)) + (gnoise(pr.salt ^ 5, p, 26) * 3 >> 7) + (gnoise(pr.salt ^ 6, p, 24) >> 7);
+                let sheet = 65536
+                    - ((65536 - smooth(tri, 8000, 60000)) * (if old { 44000 } else { 30000 })
+                        >> 16);
+                let ph2 = ((d << 16) / (12 * KM))
+                    + (gnoise(pr.salt ^ 5, p, 26) * 3 >> 7)
+                    + (gnoise(pr.salt ^ 6, p, 24) >> 7);
                 let fold = smooth(gnoise(pr.salt ^ 7, p, 26), -ONE / 4, ONE / 2);
-                band += ((smooth(((ph2 & 0xFFFF) - 32768).abs() * 2, 8000, 58000) - 32768) * (prof * s >> 16) >> 16) * fold >> 16;
-                let top = if ca || cb { if old { 95 } else { 470 } } else { 260 };
+                band += ((smooth(((ph2 & 0xFFFF) - 32768).abs() * 2, 8000, 58000) - 32768)
+                    * (prof * s >> 16)
+                    >> 16)
+                    * fold
+                    >> 16;
+                let top = if ca || cb {
+                    if old { 95 } else { 470 }
+                } else {
+                    260
+                };
                 hu += ((((prof * s >> 16) * side >> 16) * sheet >> 16) * top * 1000) >> 16;
                 let fx = ((d - off - width * 7 / 8) << 16) / (90 * KM);
-                if !old && fx > 0 && fx < 65536 { hu -= ((smooth(fx, 0, 16000) * (65536 - smooth(fx, 20000, 65536)) >> 16) * (s * side >> 16) >> 16) * 26_000 >> 16; }
-                if !ca { arc += (prof * s >> 16) * side >> 16; } else { bel = bel.max((prof * s >> 16) * side >> 16); }
+                if !old && fx > 0 && fx < 65536 {
+                    hu -= ((smooth(fx, 0, 16000) * (65536 - smooth(fx, 20000, 65536)) >> 16)
+                        * (s * side >> 16)
+                        >> 16)
+                        * 26_000
+                        >> 16;
+                }
+                if !ca {
+                    arc += (prof * s >> 16) * side >> 16;
+                } else {
+                    bel = bel.max((prof * s >> 16) * side >> 16);
+                }
             } else if ca && cb && !old {
                 let s = smooth(-c, 9000, 42000);
-                // round3b: wider and narrower along the rift (6 to 26 km), and one shoulder high where the other is low, by turns: with even
+                // wider and narrower along the rift (6 to 26 km), and one shoulder high where the other is low, by turns: with even
                 // ones it was a channel between twin ridges.
-                let half = 15 * KM + (gnoise(pr.salt ^ 8, p, 26) * (22 * KM) >> 22).clamp(-9 * KM, 11 * KM);
+                let half = 15 * KM
+                    + (gnoise(pr.salt ^ 8, p, 26) * (22 * KM) >> 22).clamp(-9 * KM, 11 * KM);
                 let lean = gnoise(pr.salt ^ 9, p, 27) * if a < b { 1 } else { -1 };
                 let high = (30_000 + (lean * 130_000 >> 22)).clamp(0, 100_000);
-                hu += if d < half { -(((65536 - smooth(d, half / 2, half)) * s >> 16) * 60_000 >> 16) }
-                      else { ((65536 - smooth(d, half, 70 * KM)) * s >> 16) * (30_000 + high) >> 16 };
+                hu += if d < half {
+                    -(((65536 - smooth(d, half / 2, half)) * s >> 16) * 60_000 >> 16)
+                } else {
+                    ((65536 - smooth(d, half, 70 * KM)) * s >> 16) * (30_000 + high) >> 16
+                };
                 rif = rif.max((65536 - smooth(d, half, 90 * KM)) * s >> 16);
             }
         }
@@ -243,11 +410,12 @@ impl World {
     /// `crust_only`: the crust field alone, the causes empty.
     fn causes(&self, p: [i64; 3], crust_only: bool) -> (Cause, i32) {
         let s = self.seed;
-        let mut q = p; let mut q2 = p;
+        let mut q = p;
+        let mut q2 = p;
         for x in 0..3 {
-            let w = fbm(stream(s, 10 + x as u64), p, 28, 24);
+            let w = fbm(stream(s, 10 + x as u32), p, 28, 24);
             q[x] += (w * (115 * KM)) >> 22;
-            q2[x] += (fbm(stream(s, 20 + x as u64), p, 28, 25) * (150 * KM)) >> 22;
+            q2[x] += (fbm(stream(s, 20 + x as u32), p, 28, 25) * (150 * KM)) >> 22;
         }
         // Crust: a mean of the plates' own, over 130 km on each side of a boundary.
         let pl = &self.young;
@@ -255,23 +423,34 @@ impl World {
         let top = *dots.iter().max().unwrap();
         let (mut num, mut den) = (0i64, 0i64);
         for (k, d) in dots.iter().enumerate() {
-            let w = (top - d < 110 * KM).then(|| (110 * KM - (top - d)) / KM).unwrap_or(0);
+            let w = (top - d < 110 * KM)
+                .then(|| (110 * KM - (top - d)) / KM)
+                .unwrap_or(0);
             let w = w * w;
-            den += w; num += if pl.crust[k] { w } else { -w };
+            den += w;
+            num += if pl.crust[k] { w } else { -w };
         }
         // A volcano or two: a cone of uplift 34 km wide, an island where it stands in the sea.
         let r = self.r_m * 1024;
         let mut hot = 0i64;
         for v in &self.hot {
             let gap = r - dot30(*v, p);
-            if gap < 0 || gap > KM { continue }
+            if gap < 0 || gap > KM {
+                continue;
+            }
             let x = 2 * gap * r / ((34 * KM) * (34 * KM) >> 16);
             hot = hot.max(65536 - smooth(x, 0, 65536));
         }
         let along = gnoise(stream(s, 31), p, 28);
         let (mut hu, arc, band, bel, rif) = self.belts(&self.young, p, q, along, false);
-        let cont = num * (ONE * 42 / 100) / den + fbm(stream(s, 30), q2, 29, 20) + (arc * ONE * 55 / 100 >> 16) + (hot * ONE * 45 / 100 >> 16) + (bel * ONE * 40 / 100 >> 16);
-        if crust_only { return (Cause::default(), cont.clamp(-(1 << 30), 1 << 30) as i32) }
+        let cont = num * (ONE * 42 / 100) / den
+            + fbm(stream(s, 30), q2, 29, 20)
+            + (arc * ONE * 55 / 100 >> 16)
+            + (hot * ONE * 45 / 100 >> 16)
+            + (bel * ONE * 40 / 100 >> 16);
+        if crust_only {
+            return (Cause::default(), cont.clamp(-(1 << 30), 1 << 30) as i32);
+        }
         let (huo, _, band_o, belo, _) = self.belts(&self.old, p, q2, along, true);
         // Old ranges only well inside the land.
         let inland = smooth(cont, 0, ONE / 3);
@@ -279,21 +458,26 @@ impl World {
         let up = fbm(stream(s, 32), p, 28, 24) + ONE / 8;
         let swell = smooth(up, 0, ONE * 3 / 4);
         hu += 7_000 + (swell * swell >> 16) * 60_000 / 65536;
-        // round3b: low swells of 30 to 130 km on the plains, for the same reason.
-        hu += (fbm(stream(s, 51), q2, 27, 25) + ONE / 4).max(0) * self.swell_mm >> 22;
+        // low swells of 30 to 130 km on the plains, for the same reason.
+        hu += (fbm(stream(s, 51), q2, 27, 25) + ONE / 4).max(0) * UPLIFT_SWELL_MM >> 22;
         // Plateaus: broad uplift of hard rock, inland.
         let plat = smooth(fbm(stream(s, 36), q2, 27, 25), ONE / 6, ONE / 2) * inland >> 16;
         hu += plat * 240_000 >> 16;
         hu += hot * 520_000 >> 16;
-        hu = hu * (65536 + (fbm(stream(s, 33), p, 25, 21) * self.rough >> 22)).max(8_000) >> 16;
+        hu = hu * (65536 + (fbm(stream(s, 33), p, 25, 21) * ROUGH_UPLIFT_Q16 >> 22)).max(8_000)
+            >> 16;
         // Foothills: within 60 km of mountains low folds along their edge, 11 km apart, in some places more than in others.
         if let Some(feet) = &self.feet {
             let near = feet.at(p) * FEET;
-            if near * self.foot >> 8 > hu {
-                let ph = ((near << 16) / (400_000 * 11 / 60)) + (gnoise(stream(s, 37), p, 25) * 3 >> 7) + (gnoise(stream(s, 38), p, 23) >> 7);
-                let fold = 30_000 + (smooth(((ph & 0xFFFF) - 32768).abs() * 2, 8000, 58000) * 60_000 >> 16);
-                let much = 22_000 + (smooth(gnoise(stream(s, 39), p, 26), -ONE / 3, ONE / 3) * 64_000 >> 16);
-                hu = hu.max(((near * self.foot >> 8) * fold >> 16) * much >> 16);
+            if near * FOOTHILL_UPLIFT_Q8 >> 8 > hu {
+                let ph = ((near << 16) / (400_000 * 11 / 60))
+                    + (gnoise(stream(s, 37), p, 25) * 3 >> 7)
+                    + (gnoise(stream(s, 38), p, 23) >> 7);
+                let fold = 30_000
+                    + (smooth(((ph & 0xFFFF) - 32768).abs() * 2, 8000, 58000) * 60_000 >> 16);
+                let much = 22_000
+                    + (smooth(gnoise(stream(s, 39), p, 26), -ONE / 3, ONE / 3) * 64_000 >> 16);
+                hu = hu.max(((near * FOOTHILL_UPLIFT_Q8 >> 8) * fold >> 16) * much >> 16);
             }
         }
         // Climate: the sine of the latitude; a dry belt at 27 degrees, cold from 45 degrees; the shadow of mountains.
@@ -303,194 +487,357 @@ impl World {
         let mut rain = 256 + (fbm(stream(s, 35), p, 28, 26) * 190 >> 22);
         rain = rain * (65536 - dry_belt * 55 / 100) >> 16;
         rain = rain * (65536 - cold * 35 / 100) >> 16;
-        if let Some(sh) = &self.shadow { rain = rain * sh.at(p) >> 8 }
+        if let Some(sh) = &self.shadow {
+            rain = rain * sh.at(p) >> 8
+        }
         let rain = rain.clamp(40, 600);
-        let f = [bel, belo * inland >> 16, (arc + hot).min(65535), rif, cold, plat].map(|x| (x >> 8).clamp(0, 255) as u8);
+        let f = [
+            bel,
+            belo * inland >> 16,
+            (arc + hot).min(65535),
+            rif,
+            cold,
+            plat,
+        ]
+        .map(|x| (x >> 8).clamp(0, 255) as u8);
         let hu = hu.clamp(-40_000, 900_000);
-        // The landscapes' weights set the erosion's own numbers: the owner's weighted sum, before the erosion.
+        // Blend slope limits and erodibility by landscape before erosion.
         let w = klass(f, rain, hu, None);
         let blend = |t: [i64; 8]| (0..8).map(|k| w[k] as i64 * t[k]).sum::<i64>() / 255;
         let mut rock = 65536 + (fbm(stream(s, 34), q, 25, 21) * 30000 >> 22);
         rock = rock * blend(ROCK) >> 8;
         let b = (band + band_o).clamp(-32768, 32768); // the hardest band 1/2.5, the softest 2.5
-        rock = if b > 0 { rock * (65536 + 2 * b) >> 16 } else { (rock << 16) / (65536 - 2 * b) };
-        (Cause { hu: hu as i32, rock: (rock.clamp(16000, 260000) >> 2) as u16, rain: rain as u16, talus: blend(TALUS).clamp(1, 255) as u8, f, filled: false }, cont.clamp(-(1 << 30), 1 << 30) as i32)
+        rock = if b > 0 {
+            rock * (65536 + 2 * b) >> 16
+        } else {
+            (rock << 16) / (65536 - 2 * b)
+        };
+        (
+            Cause {
+                hu: hu as i32,
+                rock: (rock.clamp(16000, 260000) >> 2) as u16,
+                rain: rain as u16,
+                talus: blend(TALUS).clamp(1, 255) as u8,
+                f,
+                filled: false,
+            },
+            cont.clamp(-(1 << 30), 1 << 30) as i32,
+        )
     }
 }
 
-// ---------------------------------------------------------------------------------------------- the grid
-struct Grid { faces: usize, n: usize, w: usize, cell_m: f64, kind: Vec<u8>, copies: Vec<(u32, u32)>, map: HashMap<u32, u32>, inv: [Vec<u32>; 4], cellw: Vec<u32>, r_m: i64, flat: bool }
+struct Grid {
+    faces: usize,
+    n: usize,
+    w: usize,
+    cell_m: i64,
+    cell_mm: i64,
+    cell_place: i64,
+    kind: Vec<u8>,
+    copies: Vec<(u32, u32)>,
+    map: HashMap<u32, u32>,
+    inv: [Vec<u32>; 4],
+    cellw: Vec<u32>,
+    r_m: i64,
+}
 fn face_axes(f: usize) -> ([i64; 3], [i64; 3], [i64; 3]) {
     let (a, s) = (f >> 1, if f & 1 == 0 { 1 } else { -1 });
-    let e = |k: usize, v: i64| { let mut r = [0; 3]; r[k % 3] = v; r };
+    let e = |k: usize, v: i64| {
+        let mut r = [0; 3];
+        r[k % 3] = v;
+        r
+    };
     (e(a, s), e(a + 1, 1), e(a + 2, s))
 }
-fn d3(a: [i64; 3], b: [i64; 3]) -> i64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+fn d3(a: [i64; 3], b: [i64; 3]) -> i64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
 const DI: [i32; 8] = [1, 0, 1, -1, -1, 0, -1, 1];
 const DJ: [i32; 8] = [0, 1, 1, 1, 0, -1, -1, -1];
 
 impl Grid {
-    fn id(&self, f: usize, i: i64, j: i64) -> u32 { (f * self.w * self.w + (j + 1) as usize * self.w + (i + 1) as usize) as u32 }
+    fn id(&self, f: usize, i: i64, j: i64) -> u32 {
+        (f * self.w * self.w + (j + 1) as usize * self.w + (i + 1) as usize) as u32
+    }
     fn dir(&self, f: usize, i: i64, j: i64) -> [f64; 3] {
         let n = self.n as i64;
-        if self.flat {
-            let (x, y) = ((i - n / 2) as f64 * self.cell_m / self.r_m as f64, (j - n / 2) as f64 * self.cell_m / self.r_m as f64);
-            let r = 1.0 / libm::sqrt(1.0 + (x * x + y * y));
-            return [r, x * r, y * r];
-        }
         let coord = |x: i64| crate::lattice::coord(x, n);
         let (u, v) = (coord(i), coord(j));
         let r = libm::sqrt(1.0 + (u * u + v * v));
         let (nv, uv, vv) = face_axes(f);
         [0, 1, 2].map(|k| (nv[k] as f64 + uv[k] as f64 * u + vv[k] as f64 * v) / r)
     }
-    fn place(&self, f: usize, i: i64, j: i64) -> [i64; 3] { self.dir(f, i, j).map(|x| libm::round(x * (self.r_m * 1024) as f64) as i64) }
+    fn place(&self, f: usize, i: i64, j: i64) -> [i64; 3] {
+        self.dir(f, i, j)
+            .map(|x| libm::round(x * (self.r_m * 1024) as f64) as i64)
+    }
     fn canon(&self, q: [i64; 3]) -> u32 {
         let n = self.n as i64;
         for f in 0..6 {
             let (nv, uv, vv) = face_axes(f);
-            if d3(q, nv) == n { return self.id(f, (d3(q, uv) + n) / 2, (d3(q, vv) + n) / 2) }
+            if d3(q, nv) == n {
+                return self.id(f, (d3(q, uv) + n) / 2, (d3(q, vv) + n) / 2);
+            }
         }
         unreachable!()
     }
-    fn new(n: usize, flat: bool, r_m: i64, flat_cell_m: f64) -> Self {
+    fn new(n: usize, r_m: i64) -> Self {
         let w = n + 3;
-        let faces = if flat { 1 } else { 6 };
-        let cell_m = if flat { flat_cell_m } else { libm::sqrt(4.0 * std::f64::consts::PI / (6 * n * n) as f64) * r_m as f64 };
-        let mut g = Grid { faces, n, w, cell_m, kind: vec![0; faces * w * w], copies: vec![], map: HashMap::new(), inv: Default::default(), cellw: vec![256; w * w], r_m, flat };
+        let faces = 6;
+        let cell_m = libm::sqrt(4.0 * std::f64::consts::PI / (6 * n * n) as f64) * r_m as f64;
+        let mut g = Grid {
+            faces,
+            n,
+            w,
+            cell_m: cell_m as i64,
+            cell_mm: (cell_m * 1000.0) as i64,
+            cell_place: (cell_m * 1024.0) as i64,
+            kind: vec![0; faces * w * w],
+            copies: vec![],
+            map: HashMap::new(),
+            inv: Default::default(),
+            cellw: vec![256; w * w],
+            r_m,
+        };
         let ni = n as i64;
         for f in 0..faces {
-            for j in 1..ni { let s = g.id(f, 1, j) as usize; g.kind[s..s + n - 1].fill(1) }
+            for j in 1..ni {
+                let s = g.id(f, 1, j) as usize;
+                g.kind[s..s + n - 1].fill(1)
+            }
             let (nv, uv, vv) = face_axes(f);
             for k in -1..=ni + 1 {
-                for (i, j) in [(-1, k), (0, k), (ni, k), (ni + 1, k), (k, -1), (k, 0), (k, ni), (k, ni + 1)] {
+                for (i, j) in [
+                    (-1, k),
+                    (0, k),
+                    (ni, k),
+                    (ni + 1, k),
+                    (k, -1),
+                    (k, 0),
+                    (k, ni),
+                    (k, ni + 1),
+                ] {
                     let me = g.id(f, i, j);
                     let (oi, oj) = (i < 0 || i > ni, j < 0 || j > ni);
-                    if flat { if !oi && !oj { g.kind[me as usize] = 1 } continue }
-                    if oi && oj { continue }
+                    if oi && oj {
+                        continue;
+                    }
                     let (ci, cj) = (i.clamp(0, ni), j.clamp(0, ni));
-                    let mut q = [0, 1, 2].map(|x| ni * nv[x] + (2 * ci - ni) * uv[x] + (2 * cj - ni) * vv[x]);
-                    if oi || oj { q = [0, 1, 2].map(|x| q[x] - 2 * nv[x]) }
+                    let mut q = [0, 1, 2]
+                        .map(|x| ni * nv[x] + (2 * ci - ni) * uv[x] + (2 * cj - ni) * vv[x]);
+                    if oi || oj {
+                        q = [0, 1, 2].map(|x| q[x] - 2 * nv[x])
+                    }
                     let c = g.canon(q);
-                    if c == me { g.kind[me as usize] = 1 } else if g.map.insert(me, c).is_none() { g.copies.push((me, c)) }
+                    if c == me {
+                        g.kind[me as usize] = 1
+                    } else if g.map.insert(me, c).is_none() {
+                        g.copies.push((me, c))
+                    }
                 }
             }
         }
         // 65,536 times mean cell / distance, for E, S, SE, SW from each post; and the cell's share of area (256 is 1).
-        let pts: Vec<[f64; 3]> = (0..w * w).map(|k| g.dir(0, (k % w) as i64 - 1, (k / w) as i64 - 1)).collect();
+        let pts: Vec<[f64; 3]> = (0..w * w)
+            .map(|k| g.dir(0, (k % w) as i64 - 1, (k / w) as i64 - 1))
+            .collect();
         let r = r_m as f64;
-        let di = |a: [f64; 3], b: [f64; 3]| { let d = [0, 1, 2].map(|x| a[x] - b[x]); libm::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * r };
+        let di = |a: [f64; 3], b: [f64; 3]| {
+            let d = [0, 1, 2].map(|x| a[x] - b[x]);
+            libm::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * r
+        };
         for (t, off) in [1, w, w + 1, w - 1].into_iter().enumerate() {
-            g.inv[t] = (0..w * w).map(|k| if k + off < w * w {
-                let d = if flat { cell_m * if t < 2 { 1.0 } else { std::f64::consts::SQRT_2 } } else { di(pts[k], pts[k + off]) };
-                libm::round(65536.0 * cell_m / d).min(4e6) as u32 } else { 65536 }).collect();
+            g.inv[t] = (0..w * w)
+                .map(|k| {
+                    if k + off < w * w {
+                        let d = di(pts[k], pts[k + off]);
+                        libm::round(65536.0 * cell_m / d).min(4e6) as u32
+                    } else {
+                        65536
+                    }
+                })
+                .collect();
         }
-        if !flat { for j in 1..w - 1 { for i in 1..w - 1 {
-            let k = j * w + i;
-            let (a, b) = ([0, 1, 2].map(|x| pts[k + 1][x] - pts[k - 1][x]), [0, 1, 2].map(|x| pts[k + w][x] - pts[k - w][x]));
-            let c = cross(a, b);
-            let ar = libm::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) / 4.0 * r * r;
-            g.cellw[k] = libm::round(256.0 * ar / (cell_m * cell_m)) as u32;
-        } } }
+        for j in 1..w - 1 {
+            for i in 1..w - 1 {
+                let k = j * w + i;
+                let (a, b) = (
+                    [0, 1, 2].map(|x| pts[k + 1][x] - pts[k - 1][x]),
+                    [0, 1, 2].map(|x| pts[k + w][x] - pts[k - w][x]),
+                );
+                let c = cross(a, b);
+                let ar = libm::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) / 4.0 * r * r;
+                g.cellw[k] = libm::round(256.0 * ar / (cell_m * cell_m)) as u32;
+            }
+        }
         g
     }
     fn inv_of(&self, k: usize, d: usize) -> u32 {
-        if d < 4 { self.inv[d][k] } else { let o = [1, self.w, self.w + 1, self.w - 1][d - 4]; if k >= o { self.inv[d - 4][k - o] } else { 65536 } }
+        if d < 4 {
+            self.inv[d][k]
+        } else {
+            let o = [1, self.w, self.w + 1, self.w - 1][d - 4];
+            if k >= o {
+                self.inv[d - 4][k - o]
+            } else {
+                65536
+            }
+        }
     }
     /// The node itself, or for a ghost the node that it copies.
-    fn owner_of(&self, c: usize) -> usize { if self.kind[c] == 0 { self.map.get(&(c as u32)).map_or(c, |&m| m as usize) } else { c } }
-    fn target(&self, g: usize, d: usize) -> usize { (g as i64 + DJ[d] as i64 * self.w as i64 + DI[d] as i64) as usize }
+    fn owner_of(&self, c: usize) -> usize {
+        if self.kind[c] == 0 {
+            self.map.get(&(c as u32)).map_or(c, |&m| m as usize)
+        } else {
+            c
+        }
+    }
+    fn target(&self, g: usize, d: usize) -> usize {
+        (g as i64 + DJ[d] as i64 * self.w as i64 + DI[d] as i64) as usize
+    }
 }
 
 /// Runs `body(row range of face rows)` over all face rows on the threads.
 fn par<F: Fn(usize) + Sync>(threads: usize, count: usize, body: F) {
     let next = AtomicUsize::new(0);
-    std::thread::scope(|s| for _ in 0..threads { s.spawn(|| loop {
-        let a = next.fetch_add(8, Relaxed);
-        if a >= count { break }
-        for r in a..(a + 8).min(count) { body(r) }
-    }); });
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let a = next.fetch_add(8, Relaxed);
+                    if a >= count {
+                        break;
+                    }
+                    for r in a..(a + 8).min(count) {
+                        body(r)
+                    }
+                }
+            });
+        }
+    });
 }
 
 /// `area`, `pin`, `rin` and `cause` are kept for land nodes only, at `ix`. For a sea node `ix` is its depth in m, by the crust field.
-struct State { ix: Vec<u32>, h: Vec<AtomicI32>, new: Vec<AtomicI32>, rdir: Vec<AtomicU8>, area: Vec<AtomicU64>, pin: Vec<AtomicI64>, rin: Vec<AtomicI64>, deg: Vec<AtomicU8>, cause: Vec<Cause> }
-struct Par { diff_q8: u64, diff_q16: i64, thr_q8: u64, head_q8: u64, up_q16: i64, threads: usize, dep_q16: i64, talus_q16: i64, saw_q8: i64, seed: u64 }
+struct State {
+    ix: Vec<u32>,
+    h: Vec<AtomicI32>,
+    new: Vec<AtomicI32>,
+    rdir: Vec<AtomicU8>,
+    area: Vec<AtomicU64>,
+    pin: Vec<AtomicI64>,
+    rin: Vec<AtomicI64>,
+    deg: Vec<AtomicU8>,
+    cause: Vec<Cause>,
+}
+struct Erosion {
+    threads: usize,
+    seed: u64,
+}
 
-fn refresh(g: &Grid, h: &[AtomicI32]) { for &(d, s) in &g.copies { h[d as usize].store(h[s as usize].load(Relaxed), Relaxed) } }
+fn refresh(g: &Grid, h: &[AtomicI32]) {
+    for &(d, s) in &g.copies {
+        h[d as usize].store(h[s as usize].load(Relaxed), Relaxed)
+    }
+}
 
 /// kappa in Q16: the step, as the erodibility times the time.
-fn step(g: &Grid, st: &mut State, p: &Par, kappa: i64, uplift_q16: i64, head_shift: u32, times: &mut [f64; 3]) {
+fn step(g: &Grid, st: &mut State, p: &Erosion, kappa: i64, head_shift: u32) {
     let w = g.w;
     let rows = g.faces * w;
-    let t0 = Instant::now();
     receivers(g, st, p);
-    times[0] += t0.elapsed().as_secs_f64();
-    let t1 = Instant::now();
     let st_ = &*st;
     let cell = |c: usize| -> (i64, i64, i64, i64, i64) {
         // F, z, q0, 1 + R, D: all Q16 but z and q0.
         let a = st_.area[st_.ix[c] as usize].load(Relaxed);
         let cs = &st_.cause[st_.ix[c] as usize];
-        let root = ((a + p.head_q8) << 8).isqrt() as i64; // Q8; exact below 2^53
+        let root = (a << 8).isqrt() as i64; // Q8; exact below 2^53
         // Below some texels of water a slope is a hillside, not a bed: the water cuts less, the ground stands steeper.
-        let thr = p.thr_q8 >> head_shift;
+        let thr = HILLSIDE_WATER_Q8 >> head_shift;
         let root = root * a as i64 / (a + thr) as i64;
         let hm = st_.h[c].load(Relaxed) as i64 / HU; // ice and frost: high ground wears faster and rises less
         let saw = smooth(hm, 2400, 5200);
-        let f = (((kappa * (cs.rock as i64 * 4) >> 16) * (65536 + 2 * saw) >> 16) * root >> 8) * g.inv_of(c % (w * w), st_.rdir[c].load(Relaxed) as usize) as i64 >> 16;
+        let f = (((kappa * (cs.rock as i64 * 4) >> 16) * (65536 + 2 * saw) >> 16) * root >> 8)
+            * g.inv_of(c % (w * w), st_.rdir[c].load(Relaxed) as usize) as i64
+            >> 16;
         // Hillsides creep: ground with little water moves towards the mean of its neighbours, so that not every texel cuts a gully of its own.
         let h0 = st_.h[c].load(Relaxed) as i64;
-        let soft = p.diff_q8 >> head_shift;
-        let dq = p.diff_q16 * soft as i64 / (a + soft) as i64;
+        let soft = CREEP_WATER_Q8 >> head_shift;
+        let dq = CREEP_Q16 * soft as i64 / (a + soft) as i64;
         let hd = if dq > 256 {
             let (mut sum, mut count) = (0i64, 0i64);
-            for d in 0..8 { let v = st_.h[g.target(c, d)].load(Relaxed); if v != i32::MAX { sum += v as i64; count += 1 } }
+            for d in 0..8 {
+                let v = st_.h[g.target(c, d)].load(Relaxed);
+                if v != i32::MAX {
+                    sum += v as i64;
+                    count += 1
+                }
+            }
             h0 + ((sum / count - h0) * dq >> 16)
-        } else { h0 };
-        let z = hd + ((((kappa * cs.hu as i64) >> 16) * uplift_q16 >> 16) * ((65536 - saw * p.saw_q8 / 256) * (65536 - smooth(hm, 4500, 7500)) >> 16) >> 16) * (HU / 1000);
+        } else {
+            h0
+        };
+        let z = hd
+            + ((((kappa * cs.hu as i64) >> 16) * UPLIFT_Q16 >> 16)
+                * ((65536 - saw * FROST_UPLIFT_DROP_Q8 / 256) * (65536 - smooth(hm, 4500, 7500))
+                    >> 16)
+                >> 16)
+                * (HU / 1000);
         let r1 = 65536 + st_.rin[st_.ix[c] as usize].load(Relaxed);
-        let q0 = st_.pin[st_.ix[c] as usize].load(Relaxed) - ((st_.rin[st_.ix[c] as usize].load(Relaxed) as i128 * z as i128) >> 16) as i64;
-        let gq = (p.dep_q16 << 24) / a as i64; // Q32: G over the area in cells
+        let q0 = st_.pin[st_.ix[c] as usize].load(Relaxed)
+            - ((st_.rin[st_.ix[c] as usize].load(Relaxed) as i128 * z as i128) >> 16) as i64;
+        let gq = (DEPOSITION_Q16 << 24) / a as i64; // Q32: G over the area in cells
         let d = 65536 + f + ((gq as i128 * r1 as i128) >> 32) as i64;
-        let gflux = ((gq as i128 * q0 as i128) >> 16) as i64; // Q16 of a height
-        (f, z, q0, r1, d + 0 * gflux)
+        (f, z, q0, r1, d)
     };
     let erode = |f: i64, z: i64, q0: i64, d: i64, a: u64, hr: i64| -> i64 {
-        let gq = (p.dep_q16 << 24) / a as i64;
+        let gq = (DEPOSITION_Q16 << 24) / a as i64;
         ((f as i128 * (z - hr) as i128 - ((gq as i128 * q0 as i128) >> 16)) / d as i128) as i64
     };
     // 2. Down the rivers: water and sediment. A post goes on when its last donor has come; sums of whole numbers have no order.
-    par(p.threads, rows, |r| for c0 in r * w..r * w + w {
-        if g.kind[c0] != 1 || st_.deg[c0].load(Relaxed) != 255 { continue }
-        let mut c = c0;
-        loop {
-            let t = rec_of(g, st_, c);
-            if g.kind[t] != 1 { break }
-            let a = st_.area[st_.ix[c] as usize].load(Relaxed);
-            let (f, z, q0, r1, d) = cell(c);
-            let e0 = erode(f, z, q0, d, a, 0);
-            st_.pin[st_.ix[t] as usize].fetch_add(q0 + ((r1 as i128 * e0 as i128) >> 16) as i64, Relaxed);
-            st_.rin[st_.ix[t] as usize].fetch_add((r1 as i128 * f as i128 / d as i128) as i64, Relaxed);
-            st_.area[st_.ix[t] as usize].fetch_add(a, Relaxed);
-            if st_.deg[t].fetch_sub(1, AcqRel) != 1 { break }
-            c = t;
+    par(p.threads, rows, |r| {
+        for c0 in r * w..r * w + w {
+            if g.kind[c0] != 1 || st_.deg[c0].load(Relaxed) != 255 {
+                continue;
+            }
+            let mut c = c0;
+            loop {
+                let t = rec_of(g, st_, c);
+                if g.kind[t] != 1 {
+                    break;
+                }
+                let a = st_.area[st_.ix[c] as usize].load(Relaxed);
+                let (f, z, q0, r1, d) = cell(c);
+                let e0 = erode(f, z, q0, d, a, 0);
+                st_.pin[st_.ix[t] as usize]
+                    .fetch_add(q0 + ((r1 as i128 * e0 as i128) >> 16) as i64, Relaxed);
+                st_.rin[st_.ix[t] as usize]
+                    .fetch_add((r1 as i128 * f as i128 / d as i128) as i64, Relaxed);
+                st_.area[st_.ix[t] as usize].fetch_add(a, Relaxed);
+                if st_.deg[t].fetch_sub(1, AcqRel) != 1 {
+                    break;
+                }
+                c = t;
+            }
         }
     });
-    times[1] += t1.elapsed().as_secs_f64();
-    let t2 = Instant::now();
     // 3. Up the rivers: a post's new height from its receiver's. Two threads may compute one post: the same number.
     par(p.threads, rows, |r| {
         let mut path: Vec<u32> = vec![];
         for c0 in r * w..r * w + w {
             let mut c = c0;
-            while st_.new[c].load(Relaxed) == NODONE { path.push(c as u32); c = rec_of(g, st_, c); }
+            while st_.new[c].load(Relaxed) == NODONE {
+                path.push(c as u32);
+                c = rec_of(g, st_, c);
+            }
             let mut hr = st_.new[c].load(Relaxed) as i64;
             while let Some(c) = path.pop() {
                 let c = c as usize;
                 let (f, z, q0, _, d) = cell(c);
                 let e = erode(f, z, q0, d, st_.area[st_.ix[c] as usize].load(Relaxed), hr);
-                let tq = st_.cause[st_.ix[c] as usize].talus as i64 * 512 * p.talus_q16 >> 16;
-                let most = hr + (tq * (g.cell_m as i64) * HU / g.inv_of(c % (w * w), st_.rdir[c].load(Relaxed) as usize) as i64);
+                let tq = st_.cause[st_.ix[c] as usize].talus as i64 * 512 * TALUS_Q16 >> 16;
+                let most = hr
+                    + (tq * (g.cell_m) * HU
+                        / g.inv_of(c % (w * w), st_.rdir[c].load(Relaxed) as usize) as i64);
                 // Sinking ground is kept filled: a least fall of 2.5 m a cell at a spring, shrinking with the root of the water.
                 let least = least(st_.area[st_.ix[c] as usize].load(Relaxed));
                 hr = (z - e).min(most).min(700_000_000).max(hr + least);
@@ -500,41 +847,70 @@ fn step(g: &Grid, st: &mut State, p: &Par, kappa: i64, uplift_q16: i64, head_shi
     });
     std::mem::swap(&mut st.h, &mut st.new);
     refresh(g, &st.h);
-    times[2] += t2.elapsed().as_secs_f64();
 }
 /// Where each land node drains to, its own rain as its water, and how many nodes drain into it (255: none, a spring).
-fn receivers(g: &Grid, st: &State, p: &Par) {
+fn receivers(g: &Grid, st: &State, p: &Erosion) {
     let w = g.w;
     let rows = g.faces * w;
     {
         // 1. Each land post drains to its steepest lower neighbour (slope times a fixed roughness of the way; a tie: the first direction).
-        par(p.threads, rows, |r| for c in r * w..r * w + w {
-            st.deg[c].store(0, Relaxed);
-            st.new[c].store([i32::MAX, NODONE, 0][g.kind[c] as usize], Relaxed);
-            if g.kind[c] != 1 { continue }
-            let gc = &st.cause[st.ix[c] as usize];
-            st.area[st.ix[c] as usize].store(g.cellw[c % (w * w)] as u64 * gc.rain as u64 >> 8, Relaxed);
-            st.pin[st.ix[c] as usize].store(0, Relaxed); st.rin[st.ix[c] as usize].store(0, Relaxed);
-            let (h, k) = (st.h[c].load(Relaxed) as i64, c % (w * w));
-            let rough = mix(p.seed ^ c as u64);
-            let (mut best, mut bd) = (0i64, 8usize);
-            for d in 0..8 {
-                let drop = h - st.h[g.target(c, d)].load(Relaxed) as i64;
-                if drop <= 0 { continue }
-                let ran = ((rough >> (d * 8)) & 255) as i64;
-                let s = (drop * g.inv_of(k, d) as i64 >> 8) * if DI[d] * DJ[d] != 0 { 92_682 / (512 - ran) } else { 224 + (ran >> 2) };
-                if s > best || bd == 8 { best = s; bd = d }
+        par(p.threads, rows, |r| {
+            for c in r * w..r * w + w {
+                st.deg[c].store(0, Relaxed);
+                st.new[c].store([i32::MAX, NODONE, 0][g.kind[c] as usize], Relaxed);
+                if g.kind[c] != 1 {
+                    continue;
+                }
+                let gc = &st.cause[st.ix[c] as usize];
+                st.area[st.ix[c] as usize]
+                    .store(g.cellw[c % (w * w)] as u64 * gc.rain as u64 >> 8, Relaxed);
+                st.pin[st.ix[c] as usize].store(0, Relaxed);
+                st.rin[st.ix[c] as usize].store(0, Relaxed);
+                let (h, k) = (st.h[c].load(Relaxed) as i64, c % (w * w));
+                let rough = mix(p.seed ^ c as u64);
+                let (mut best, mut bd) = (0i64, 8usize);
+                for d in 0..8 {
+                    let drop = h - st.h[g.target(c, d)].load(Relaxed) as i64;
+                    if drop <= 0 {
+                        continue;
+                    }
+                    let ran = ((rough >> (d * 8)) & 255) as i64;
+                    let s = (drop * g.inv_of(k, d) as i64 >> 8)
+                        * if DI[d] * DJ[d] != 0 {
+                            92_682 / (512 - ran)
+                        } else {
+                            224 + (ran >> 2)
+                        };
+                    if s > best || bd == 8 {
+                        best = s;
+                        bd = d
+                    }
+                }
+                assert!(bd < 8, "a pit at {c}: h {h}");
+                st.rdir[c].store(bd as u8, Relaxed);
             }
-            assert!(bd < 8, "a pit at {c}: h {h}");
-            st.rdir[c].store(bd as u8, Relaxed);
         });
-        par(p.threads, rows, |r| for c in r * w..r * w + w { if g.kind[c] == 1 { st.deg[rec_of(g, st, c)].fetch_add(1, Relaxed); } });
+        par(p.threads, rows, |r| {
+            for c in r * w..r * w + w {
+                if g.kind[c] == 1 {
+                    st.deg[rec_of(g, st, c)].fetch_add(1, Relaxed);
+                }
+            }
+        });
         // A leaf has no donor. Marked before the walk, which takes the counts down.
-        par(p.threads, rows, |r| for c in r * w..r * w + w { if g.kind[c] == 1 && st.deg[c].load(Relaxed) == 0 { st.deg[c].store(255, Relaxed) } });
+        par(p.threads, rows, |r| {
+            for c in r * w..r * w + w {
+                if g.kind[c] == 1 && st.deg[c].load(Relaxed) == 0 {
+                    st.deg[c].store(255, Relaxed)
+                }
+            }
+        });
     }
 }
 /// The least that a node stands above the one it drains to, in height units: 2.5 m at a spring, less with the root of the water.
-fn least(water: u64) -> i64 { 4 + 5 * HU / 2 * 256 / (256 + (water << 8).isqrt() as i64) }
+fn least(water: u64) -> i64 {
+    4 + 5 * HU / 2 * 256 / (256 + (water << 8).isqrt() as i64)
+}
 
 /// The ground at the sea, once, after the last step. The land sinks by `drown` metres, and the sea keeps what it wins where that is wider than
 /// twice `NARROW` texels; the notches that it would cut along the rivers are filled by them.
@@ -542,46 +918,77 @@ fn least(water: u64) -> i64 { 4 + 5 * HU / 2 * 256 / (256 + (water << 8).isqrt()
 /// Every node keeps a lower neighbour: the first part goes up the rivers and holds each node above its receiver, the second lowers a
 /// node only onto a neighbour that has the lower one. At the end the water is gathered anew on the new ground.
 /// Heights are above the sea afterwards.
-fn mouths(g: &Grid, st: &mut State, p: &Par, drown_m: i64, straight: bool) {
-    let (w, rows, t) = (g.w, g.faces * g.w, Instant::now());
+fn mouths(g: &Grid, st: &mut State, p: &Erosion) {
+    let (w, rows) = (g.w, g.faces * g.w);
     let texels = |st: &State, c: usize| (st.area[st.ix[c] as usize].load(Relaxed) >> 8) as i64;
     receivers(g, st, p);
     gather(g, st, p);
     // What is wide: water whose neighbours are water, `NARROW` times over, and then as many times back.
-    let wet = |c: usize| g.kind[c] == 2 || g.kind[c] == 1 && st.h[c].load(Relaxed) as i64 <= drown_m * HU;
+    let wet =
+        |c: usize| g.kind[c] == 2 || g.kind[c] == 1 && st.h[c].load(Relaxed) as i64 <= DROWN_M * HU;
     let mut wide: Vec<AtomicU8> = atoms(g.kind.len(), |c| AtomicU8::new(wet(g.owner_of(c)) as u8));
     for pass in 0..2 * NARROW {
         let next: Vec<AtomicU8> = atoms(g.kind.len(), |_| AtomicU8::new(0));
         let shrink = pass < NARROW;
-        par(p.threads, rows, |r| for c in r * w..r * w + w {
-            if g.kind[c] == 0 { continue }
-            // Four and eight neighbours by turns: a disc of eight sides.
-            let around: &[usize] = if pass & 1 == 1 { &[0, 1, 4, 5] } else { &[0, 1, 2, 3, 4, 5, 6, 7] };
-            let mut near = around.iter().map(|&d| wide[g.target(c, d)].load(Relaxed));
-            let own = wide[c].load(Relaxed);
-            next[c].store(if shrink { own & near.all(|x| x == 1) as u8 } else { own | (wet(c) && near.any(|x| x == 1)) as u8 }, Relaxed);
+        par(p.threads, rows, |r| {
+            for c in r * w..r * w + w {
+                if g.kind[c] == 0 {
+                    continue;
+                }
+                // Four and eight neighbours by turns: a disc of eight sides.
+                let around: &[usize] = if pass & 1 == 1 {
+                    &[0, 1, 4, 5]
+                } else {
+                    &[0, 1, 2, 3, 4, 5, 6, 7]
+                };
+                let mut near = around.iter().map(|&d| wide[g.target(c, d)].load(Relaxed));
+                let own = wide[c].load(Relaxed);
+                next[c].store(
+                    if shrink {
+                        own & near.all(|x| x == 1) as u8
+                    } else {
+                        own | (wet(c) && near.any(|x| x == 1)) as u8
+                    },
+                    Relaxed,
+                );
+            }
         });
-        for &(d, s) in &g.copies { next[d as usize].store(next[s as usize].load(Relaxed), Relaxed) }
+        for &(d, s) in &g.copies {
+            next[d as usize].store(next[s as usize].load(Relaxed), Relaxed)
+        }
         wide = next;
     }
     {
         let st = &*st;
-        let deep = -(drown_m + 10) * HU;
+        let deep = -(DROWN_M + 10) * HU;
         par(p.threads, rows, |r| {
             let mut path: Vec<u32> = vec![];
             for c0 in r * w..r * w + w {
                 let mut c = c0;
-                if g.kind[c] == 2 { st.new[c].store(deep as i32, Relaxed) }
-                while g.kind[c] == 1 && st.new[c].load(Relaxed) == NODONE { path.push(c as u32); c = rec_of(g, st, c); }
-                let mut below = if g.kind[c] == 2 { deep } else { st.new[c].load(Relaxed) as i64 };
+                if g.kind[c] == 2 {
+                    st.new[c].store(deep as i32, Relaxed)
+                }
+                while g.kind[c] == 1 && st.new[c].load(Relaxed) == NODONE {
+                    path.push(c as u32);
+                    c = rec_of(g, st, c);
+                }
+                let mut below = if g.kind[c] == 2 {
+                    deep
+                } else {
+                    st.new[c].load(Relaxed) as i64
+                };
                 while let Some(c) = path.pop() {
                     let c = c as usize;
-                    let z = st.h[c].load(Relaxed) as i64 - drown_m * HU;
+                    let z = st.h[c].load(Relaxed) as i64 - DROWN_M * HU;
                     // The shore stands 1.5 m up, and what is under water 1.5 m down, so that the fine detail opens no ponds and lifts no islets.
                     let step = HU * 3 / 2;
-                    let z = if z > 0 { z + (step * (65536 - smooth(z, 0, 10 * HU)) >> 16) }
-                        else if wide[c].load(Relaxed) == 1 { z - step }
-                        else { step + z / 20 };
+                    let z = if z > 0 {
+                        z + (step * (65536 - smooth(z, 0, 10 * HU)) >> 16)
+                    } else if wide[c].load(Relaxed) == 1 {
+                        z - step
+                    } else {
+                        step + z / 20
+                    };
                     below = z.max(below + least(st.area[st.ix[c] as usize].load(Relaxed)));
                     st.new[c].store(below as i32, Relaxed);
                 }
@@ -590,57 +997,85 @@ fn mouths(g: &Grid, st: &mut State, p: &Par, drown_m: i64, straight: bool) {
     }
     std::mem::swap(&mut st.h, &mut st.new);
     refresh(g, &st.h);
-    if straight { straighten(g, st, p) }
+    straighten(g, st, p);
     // The floors: from each node of a large river near its mouth outwards, the lowest first.
-    struct Bed { h: i64, half: i64 }
+    struct Bed {
+        h: i64,
+        half: i64,
+    }
     let mut beds: Vec<Bed> = vec![];
     let mut heap = std::collections::BinaryHeap::new();
-    let km = 1024_000i64; // units of a place
-    let mut count = 0;
     for c0 in 0..g.kind.len() {
-        if g.kind[c0] != 1 { continue }
+        if g.kind[c0] != 1 {
+            continue;
+        }
         let a = texels(st, c0);
-        if a < 400 { continue }
+        if a < 400 {
+            continue;
+        }
         // Half the width at the mouth, on ground as low as the river: 22 m times the root of the water in texels, at most 9 km; the floor begins five of these and 3 km up the river.
-        let half = (((a as u64) << 8).isqrt() as i64 * 22 * 1024 / 16).min(9 * km);
-        let reach = 5 * half + 3 * km;
+        let half = (((a as u64) << 8).isqrt() as i64 * 22 * 1024 / 16).min(9 * KM);
+        let reach = 5 * half + 3 * KM;
         let (mut c, mut s) = (c0, 0i64);
         while s < reach && g.kind[c] == 1 && st.h[c].load(Relaxed) > 0 {
-            s += (g.cell_m * 1024.0) as i64 * 65536 / g.inv_of(c % (w * w), st.rdir[c].load(Relaxed) as usize) as i64;
+            s += g.cell_place * 65536
+                / g.inv_of(c % (w * w), st.rdir[c].load(Relaxed) as usize) as i64;
             c = rec_of(g, st, c);
         }
-        if s >= reach || st.h[c0].load(Relaxed) <= 0 { continue }
-        beds.push(Bed { h: st.h[c0].load(Relaxed) as i64, half: half * (reach - s) / reach });
-        heap.push(std::cmp::Reverse((st.h[c0].load(Relaxed), c0 as u32, beds.len() as u32 - 1, 0i64)));
+        if s >= reach || st.h[c0].load(Relaxed) <= 0 {
+            continue;
+        }
+        beds.push(Bed {
+            h: st.h[c0].load(Relaxed) as i64,
+            half: half * (reach - s) / reach,
+        });
+        heap.push(std::cmp::Reverse((
+            st.h[c0].load(Relaxed),
+            c0 as u32,
+            beds.len() as u32 - 1,
+            0i64,
+        )));
     }
     let edge = stream(p.seed, 0x77);
     while let Some(std::cmp::Reverse((h, c, b, way))) = heap.pop() {
         let c = c as usize;
-        if st.h[c].load(Relaxed) != h { continue } // reached from a lower one in the meantime
+        if st.h[c].load(Relaxed) != h {
+            continue;
+        } // reached from a lower one in the meantime
         for d in 0..8 {
             let t = g.owner_of(g.target(c, d));
-            if g.kind[t] != 1 { continue }
+            if g.kind[t] != 1 {
+                continue;
+            }
             let bed = &beds[b as usize];
             // The way counts more where the ground stands high (twice at 25 m above the river): the floor fills the low ground, and a
             // steep coast keeps a narrow one. Its edge winds by a third.
             let above = (st.h[t].load(Relaxed) as i64 - bed.h).max(0) / HU;
-            let len = (g.cell_m * 1024.0) as i64 * 65536 / g.inv_of(c % (w * w), d) as i64;
-            let y = g.place(t / (w * w), (t % w) as i64 - 1, (t % (w * w) / w) as i64 - 1);
-            let way = way + (len * (25 + above) / 25) * (65536 + (gnoise(edge, y, 22) * 32768 >> 22)) / 65536;
+            let len = g.cell_place * 65536 / g.inv_of(c % (w * w), d) as i64;
+            let y = g.place(
+                t / (w * w),
+                (t % w) as i64 - 1,
+                (t % (w * w) / w) as i64 - 1,
+            );
+            let way = way
+                + (len * (25 + above) / 25) * (65536 + (gnoise(edge, y, 22) * 32768 >> 22)) / 65536;
             // On the floor the ground rises by 3 m in all, outside it more and more steeply (12 m after 1.5 km, 45 m after 3): with a
             // fortieth from the edge on, the edge was a step that followed the texels in scallops.
             let out = (way - bed.half).max(0) / 1024;
-            let rise = 3 * HU * way.min(bed.half) / bed.half.max(1) + (out * HU / 400 + out * out / 1000 * HU / 220);
+            let rise = 3 * HU * way.min(bed.half) / bed.half.max(1)
+                + (out * HU / 400 + out * out / 1000 * HU / 220);
             let to = (bed.h + rise).max(h as i64 + least(0) / 16);
-            if to < st.h[t].load(Relaxed) as i64 { st.h[t].store(to as i32, Relaxed); heap.push(std::cmp::Reverse((to as i32, t as u32, b, way))); count += 1 }
+            if to < st.h[t].load(Relaxed) as i64 {
+                st.h[t].store(to as i32, Relaxed);
+                heap.push(std::cmp::Reverse((to as i32, t as u32, b, way)));
+            }
         }
     }
     refresh(g, &st.h);
     receivers(g, st, p);
     gather(g, st, p);
-    eprintln!("mouths: {} nodes of large rivers, {count} times a node lowered, {:.2} s", beds.len(), t.elapsed().as_secs_f64());
 }
-/// round3b: the coast without the forms of single texels, in the baked heights (mm). Knobs, necks and islets of one texel go to the sea, notches
+/// the coast without the forms of single texels, in the baked heights (mm). Knobs, necks and islets of one texel go to the sea, notches
 /// of one texel to the land; then the heights on both sides of the shore are set so that it runs between the texels where a smooth line
 /// through land and sea would, and not close around each texel. Land is only lowered beside the sea, and a filled notch keeps a lower
 /// neighbour, so no pit arises.
@@ -650,41 +1085,90 @@ fn coast(g: &Grid, h: &mut [i32], water: &mut [u32], threads: usize) {
     // The eight neighbours in turn around the node.
     const ROUND: [usize; 8] = [0, 2, 1, 3, 4, 6, 5, 7];
     let list = |f: &(dyn Fn(usize) -> Option<i32> + Sync)| -> Vec<(usize, i32)> {
-        super::parallel(rows, threads, || (), |(), r| (r * w..r * w + w).filter(|&c| g.kind[c] != 0).filter_map(|c| f(c).map(|v| (c, v))).collect::<Vec<_>>()).concat()
+        super::parallel(
+            rows,
+            threads,
+            || (),
+            |(), r| {
+                (r * w..r * w + w)
+                    .filter(|&c| g.kind[c] != 0)
+                    .filter_map(|c| f(c).map(|v| (c, v)))
+                    .collect::<Vec<_>>()
+            },
+        )
+        .concat()
     };
-    let (mut to_sea, mut to_land) = (0, 0);
     for pass in 0..5 {
         let old = &*h;
-        let sunk = list(&|c| (old[c] > 0 && old[c] < 80_000 && near(c).filter(|&t| old[t] > 0).count() <= 3).then_some(-4_000));
-        to_sea += sunk.len();
-        for (c, z) in sunk { h[c] = z; water[c] = 0 }
+        let sunk = list(&|c| {
+            (old[c] > 0 && old[c] < 80_000 && near(c).filter(|&t| old[t] > 0).count() <= 3)
+                .then_some(-4_000)
+        });
+        for (c, z) in sunk {
+            h[c] = z;
+            water[c] = 0
+        }
         let old = &*h;
         let notches = list(&|c| {
-            if old[c] > 0 { return None }
-            let wet: Vec<usize> = (0..8).filter(|&k| old[g.owner_of(g.target(c, ROUND[k]))] <= 0).collect();
+            if old[c] > 0 {
+                return None;
+            }
+            let wet: Vec<usize> = (0..8)
+                .filter(|&k| old[g.owner_of(g.target(c, ROUND[k]))] <= 0)
+                .collect();
             // Lower than all land beside it.
-            let z = near(c).map(|t| old[t]).filter(|&x| x > 0).min().map_or(0, |x| (x - 1).min(600 - 80 * pass));
-            (z > 0 && (wet.len() == 1 || wet.len() == 2 && (wet[1] - wet[0] == 1 || wet[1] - wet[0] == 7))).then_some(z)
+            let z = near(c)
+                .map(|t| old[t])
+                .filter(|&x| x > 0)
+                .min()
+                .map_or(0, |x| (x - 1).min(600 - 80 * pass));
+            (z > 0
+                && (wet.len() == 1
+                    || wet.len() == 2 && (wet[1] - wet[0] == 1 || wet[1] - wet[0] == 7)))
+                .then_some(z)
         });
         let mut done: std::collections::HashSet<usize> = Default::default();
         for (c, z) in notches {
-            if near(c).any(|t| done.contains(&t)) { continue }
+            if near(c).any(|t| done.contains(&t)) {
+                continue;
+            }
             done.insert(c);
-            to_land += 1;
             h[c] = z;
             water[c] = near(c).map(|t| water[t]).max().unwrap();
         }
     }
     // The share of land around each node, over 5 x 5 with weights 1 4 6 4 1 (twice 1 2 1), Q12.
-    let mut share: Vec<u16> = (0..h.len()).map(|c| if g.kind[c] != 0 && h[c] > 0 { 4096 } else { 0 }).collect();
+    let mut share: Vec<u16> = (0..h.len())
+        .map(|c| if g.kind[c] != 0 && h[c] > 0 { 4096 } else { 0 })
+        .collect();
     for _ in 0..2 {
-        for &(d, s) in &g.copies { share[d as usize] = share[s as usize] }
+        for &(d, s) in &g.copies {
+            share[d as usize] = share[s as usize]
+        }
         let old = &share;
-        share = super::parallel(rows, threads, || (), |(), r| (r * w..r * w + w).map(|c| {
-            if g.kind[c] == 0 { return 0 }
-            let v = |d: usize| u32::from(old[g.owner_of(g.target(c, d))]);
-            ((4 * u32::from(old[c]) + 2 * (v(0) + v(1) + v(4) + v(5)) + v(2) + v(3) + v(6) + v(7)) / 16) as u16
-        }).collect::<Vec<_>>()).concat();
+        share = super::parallel(
+            rows,
+            threads,
+            || (),
+            |(), r| {
+                (r * w..r * w + w)
+                    .map(|c| {
+                        if g.kind[c] == 0 {
+                            return 0;
+                        }
+                        let v = |d: usize| u32::from(old[g.owner_of(g.target(c, d))]);
+                        ((4 * u32::from(old[c])
+                            + 2 * (v(0) + v(1) + v(4) + v(5))
+                            + v(2)
+                            + v(3)
+                            + v(6)
+                            + v(7))
+                            / 16) as u16
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .concat();
     }
     // 1,024 on the land side of a straight shore, -1,024 on the other.
     let side = |c: usize| (i64::from(share[c]) - 2048) * 1024 / 768;
@@ -692,30 +1176,40 @@ fn coast(g: &Grid, h: &mut [i32], water: &mut [u32], threads: usize) {
     let new = list(&|c| {
         let z = i64::from(old[c]);
         if z > 0 {
-            if z >= 80_000 || near(c).all(|t| old[t] > 0) { return None }
+            if z >= 80_000 || near(c).all(|t| old[t] > 0) {
+                return None;
+            }
             return Some(z.min((z * side(c).clamp(150, 1024) / 1024).max(700.min(z))) as i32);
         }
-        let dry: Vec<i64> = near(c).map(|t| i64::from(old[t])).filter(|&x| x > 0).collect();
-        if dry.is_empty() { return None }
+        let dry: Vec<i64> = near(c)
+            .map(|t| i64::from(old[t]))
+            .filter(|&x| x > 0)
+            .collect();
+        if dry.is_empty() {
+            return None;
+        }
         let high = (dry.iter().sum::<i64>() / dry.len() as i64).clamp(3_000, 200_000);
         Some(-(high * (-side(c)).clamp(150, 1536) / 1024).max(1_500) as i32)
     });
-    for (c, z) in new { h[c] = z }
-    eprintln!("coast: {to_sea} nodes of knobs and islets to the sea, {to_land} notches to the land");
+    for (c, z) in new {
+        h[c] = z
+    }
 }
 const NARROW: usize = 3;
 /// Rivers from this many texels of water get a smooth course.
 const STEMS: i64 = 48;
-/// round3b: the great rivers' courses, smoothed over some texels where the valley has room. The erosion lays them from texel to texel by the
+/// the great rivers' courses, smoothed over some texels where the valley has room. The erosion lays them from texel to texel by the
 /// steepest of eight ways, with a chance in it, and on flat floors that makes zigzags with hairpins. The new course is cut 1 m under the old
 /// one: ground is only lowered, each node of it stands above the next, so no pit arises. Needs `receivers` and `gather`.
-fn straighten(g: &Grid, st: &mut State, p: &Par) {
+fn straighten(g: &Grid, st: &mut State, p: &Erosion) {
     let w2 = g.w * g.w;
     let tab = tab_of(g.n);
     let water = |c: usize| (st.area[st.ix[c] as usize].load(Relaxed) >> 8) as i64;
     let h = |c: usize| st.h[c].load(Relaxed) as i64;
     let land = |c: usize| g.kind[c] == 1 && h(c) > 0;
-    let rivers: Vec<usize> = (0..g.kind.len()).filter(|&c| land(c) && water(c) >= STEMS).collect();
+    let rivers: Vec<usize> = (0..g.kind.len())
+        .filter(|&c| land(c) && water(c) >= STEMS)
+        .collect();
     // The greatest that comes into each, and the stems: from each head or lesser branch down to the sea or into a greater river.
     let mut main: HashMap<usize, (i64, usize)> = HashMap::new();
     for &c in &rivers {
@@ -724,163 +1218,251 @@ fn straighten(g: &Grid, st: &mut State, p: &Par) {
         *e = (*e).max((water(c), c));
     }
     // A stem by its lowest node: one that drains into the sea or is not the greatest that comes in.
-    let mut ends: Vec<(i64, usize)> = rivers.iter().filter(|&&c| { let t = rec_of(g, st, c); !land(t) || main[&t].1 != c }).map(|&c| (water(c), c)).collect();
+    let mut ends: Vec<(i64, usize)> = rivers
+        .iter()
+        .filter(|&&c| {
+            let t = rec_of(g, st, c);
+            !land(t) || main[&t].1 != c
+        })
+        .map(|&c| (water(c), c))
+        .collect();
     ends.sort_unstable_by(|a, b| b.cmp(a));
     let place = |c: usize| g.place(c / w2, (c % g.w) as i64 - 1, (c % w2 / g.w) as i64 - 1);
-    let node = |q: [i64; 3]| { let (f, i, j, a, b) = locate(&tab, q); g.owner_of(g.id(f, (i + (a >= 128) as usize) as i64, (j + (b >= 128) as usize) as i64) as usize) };
+    let node = |q: [i64; 3]| {
+        let (f, i, j, a, b) = locate(&tab, q);
+        g.owner_of(g.id(
+            f,
+            (i + (a >= 128) as usize) as i64,
+            (j + (b >= 128) as usize) as i64,
+        ) as usize)
+    };
     let beside = |a: usize, b: usize| (0..8).any(|d| g.owner_of(g.target(a, d)) == b);
     let mut course: HashMap<usize, bool> = HashMap::new();
-    let (mut moved, mut kept, mut nodes) = (0, 0, 0);
     for (_, end) in ends {
         let mut old = vec![end];
-        while let Some(&(_, c)) = main.get(old.last().unwrap()) { old.push(c) }
+        while let Some(&(_, c)) = main.get(old.last().unwrap()) {
+            old.push(c)
+        }
         old.reverse();
         // On, by the old way, to the sea or to a course that lies already.
         loop {
             let t = rec_of(g, st, *old.last().unwrap());
             old.push(t);
-            if !land(t) || course.contains_key(&t) { break }
+            if !land(t) || course.contains_key(&t) {
+                break;
+            }
         }
         let n = old.len();
         let at: Vec<[i64; 3]> = old.iter().map(|&c| place(c)).collect();
-        let level: Vec<i64> = old.iter().map(|&c| if land(c) { h(c) } else { 0 }).collect();
+        let level: Vec<i64> = old
+            .iter()
+            .map(|&c| if land(c) { h(c) } else { 0 })
+            .collect();
         let mut q = at.clone();
         for _ in 0..3 {
             let from = q.clone();
             for k in 1..n - 1 {
                 let r = 4.min(k).min(n - 1 - k);
                 let (mut sum, mut all) = ([0i64; 3], 0);
-                for m in k - r..=k + r { let v = (r + 1 - m.abs_diff(k)) as i64; all += v; for x in 0..3 { sum[x] += from[m][x] * v } }
+                for m in k - r..=k + r {
+                    let v = (r + 1 - m.abs_diff(k)) as i64;
+                    all += v;
+                    for x in 0..3 {
+                        sum[x] += from[m][x] * v
+                    }
+                }
                 q[k] = sum.map(|s| s / all);
             }
         }
         // As far towards the smooth course as the ground there lies less than 15 m over the river, in quarters; no more than the nodes beside.
-        let share: Vec<i64> = (0..n).map(|k| (0..=4).rev().find(|&v| {
-            let t = node([0, 1, 2].map(|x| at[k][x] + (q[k][x] - at[k][x]) * v / 4));
-            v == 0 || !land(t) || h(t) <= level[k] + 15 * HU
-        }).unwrap()).collect();
-        let share: Vec<i64> = (0..n).map(|k| share[k.saturating_sub(2)..(k + 3).min(n)].iter().sum::<i64>() * 4 / (k + 3).min(n).abs_diff(k.saturating_sub(2)) as i64).map(|v| v.min(16)).collect();
-        let q: Vec<[i64; 3]> = (0..n).map(|k| [0, 1, 2].map(|x| at[k][x] + (q[k][x] - at[k][x]) * share[k] / 16)).collect();
+        let share: Vec<i64> = (0..n)
+            .map(|k| {
+                (0..=4)
+                    .rev()
+                    .find(|&v| {
+                        let t = node([0, 1, 2].map(|x| at[k][x] + (q[k][x] - at[k][x]) * v / 4));
+                        v == 0 || !land(t) || h(t) <= level[k] + 15 * HU
+                    })
+                    .unwrap()
+            })
+            .collect();
+        let share: Vec<i64> = (0..n)
+            .map(|k| {
+                share[k.saturating_sub(2)..(k + 3).min(n)]
+                    .iter()
+                    .sum::<i64>()
+                    * 4
+                    / (k + 3).min(n).abs_diff(k.saturating_sub(2)) as i64
+            })
+            .map(|v| v.min(16))
+            .collect();
+        let q: Vec<[i64; 3]> = (0..n)
+            .map(|k| [0, 1, 2].map(|x| at[k][x] + (q[k][x] - at[k][x]) * share[k] / 16))
+            .collect();
         // The nodes along it, without loops, without corners that a slanting step cuts; to the first that is sea or another course.
         let mut new: Vec<(usize, i64)> = vec![(old[0], level[0])];
-        'walk: for k in 0..n - 1 { for m in 1..=4i64 {
-            let c = if k == n - 2 && m == 4 { old[n - 1] } else { node([0, 1, 2].map(|x| q[k][x] + (q[k + 1][x] - q[k][x]) * m / 4)) };
-            if c == new.last().unwrap().0 { continue }
-            if let Some(back) = new.iter().rposition(|x| x.0 == c) { new.truncate(back + 1); continue }
-            while new.len() > 1 && beside(new[new.len() - 2].0, c) { new.pop(); }
-            new.push((c, level[k] + (level[k + 1] - level[k]) * m / 4));
-            if !land(c) || course.contains_key(&c) { break 'walk }
-        } }
+        'walk: for k in 0..n - 1 {
+            for m in 1..=4i64 {
+                let c = if k == n - 2 && m == 4 {
+                    old[n - 1]
+                } else {
+                    node([0, 1, 2].map(|x| q[k][x] + (q[k + 1][x] - q[k][x]) * m / 4))
+                };
+                if c == new.last().unwrap().0 {
+                    continue;
+                }
+                if let Some(back) = new.iter().rposition(|x| x.0 == c) {
+                    new.truncate(back + 1);
+                    continue;
+                }
+                while new.len() > 1 && beside(new[new.len() - 2].0, c) {
+                    new.pop();
+                }
+                new.push((c, level[k] + (level[k + 1] - level[k]) * m / 4));
+                if !land(c) || course.contains_key(&c) {
+                    break 'walk;
+                }
+            }
+        }
         let (last, count) = (new.last().unwrap().0, new.len() as i64);
         let foot = if land(last) { h(last) } else { HU / 4 };
         let tiny = 100i64; // the baked heights are whole millimetres, 64 of these
-        let fits = count > 1 && new.windows(2).all(|x| beside(x[0].0, x[1].0)) && new.iter().enumerate().all(|(k, x)| k as i64 == count - 1 || h(x.0) > foot + (count - k as i64) * tiny);
-        if !fits { kept += 1; for &c in &old { if land(c) { course.insert(c, false); } } continue }
-        moved += 1;
+        let fits = count > 1
+            && new.windows(2).all(|x| beside(x[0].0, x[1].0))
+            && new
+                .iter()
+                .enumerate()
+                .all(|(k, x)| k as i64 == count - 1 || h(x.0) > foot + (count - k as i64) * tiny);
+        if !fits {
+            for &c in &old {
+                if land(c) {
+                    course.insert(c, false);
+                }
+            }
+            continue;
+        }
         let mut above = i64::MAX;
         for (k, &(c, level)) in new.iter().enumerate() {
-            if k as i64 == count - 1 { break }
+            if k as i64 == count - 1 {
+                break;
+            }
             let left = count - k as i64;
-            let x = h(c).min(level - if k == 0 { 0 } else { HU }).min(above - 4 * tiny).max(foot + left * tiny).min(above - tiny);
+            let x = h(c)
+                .min(level - if k == 0 { 0 } else { HU })
+                .min(above - 4 * tiny)
+                .max(foot + left * tiny)
+                .min(above - tiny);
             st.h[c].store(x as i32, Relaxed);
             above = x;
             course.insert(c, true);
-            nodes += 1;
         }
     }
     refresh(g, &st.h);
     receivers(g, st, p);
     gather(g, st, p);
-    eprintln!("courses: {moved} rivers from {STEMS} texels of water laid anew, {nodes} nodes; {kept} kept");
 }
 /// The water down the rivers, after `receivers`.
-fn gather(g: &Grid, st: &State, p: &Par) {
+fn gather(g: &Grid, st: &State, p: &Erosion) {
     let w = g.w;
-    par(p.threads, g.faces * w, |r| for c0 in r * w..r * w + w {
-        if g.kind[c0] != 1 || st.deg[c0].load(Relaxed) != 255 { continue }
-        let mut c = c0;
-        loop {
-            let t = rec_of(g, st, c);
-            if g.kind[t] != 1 { break }
-            st.area[st.ix[t] as usize].fetch_add(st.area[st.ix[c] as usize].load(Relaxed), Relaxed);
-            if st.deg[t].fetch_sub(1, AcqRel) != 1 { break }
-            c = t;
+    par(p.threads, g.faces * w, |r| {
+        for c0 in r * w..r * w + w {
+            if g.kind[c0] != 1 || st.deg[c0].load(Relaxed) != 255 {
+                continue;
+            }
+            let mut c = c0;
+            loop {
+                let t = rec_of(g, st, c);
+                if g.kind[t] != 1 {
+                    break;
+                }
+                st.area[st.ix[t] as usize]
+                    .fetch_add(st.area[st.ix[c] as usize].load(Relaxed), Relaxed);
+                if st.deg[t].fetch_sub(1, AcqRel) != 1 {
+                    break;
+                }
+                c = t;
+            }
         }
     });
 }
-/// Widens the floors of large rivers, pass by pass. A post is lowered only onto a neighbour, so it keeps a lower one: no pit arises.
-fn widen(g: &Grid, st: &mut State, p: &Par, passes: i32) {
-    let (w, rows) = (g.w, g.faces * g.w);
-    // The posts that a river still has to widen by, from its water: none below 60 cells, one more for each four times as much.
-    let reach: Vec<AtomicI32> = atoms(g.kind.len(), |c| AtomicI32::new(if g.kind[c] == 1 {
-        let (a, mut k, mut t) = (st.area[st.ix[c] as usize].load(Relaxed) >> 8, 0i32, 120u64);
-        while a >= t && k < passes { k += 1; t *= 4 }
-        k } else { 0 }));
-    refresh(g, &reach);
-    for _ in 0..passes {
-        let old: Vec<i32> = reach.iter().map(|x| x.load(Relaxed)).collect();
-        {
-            let st = &*st;
-            par(p.threads, rows, |r| for c in r * w..r * w + w {
-                let h = st.h[c].load(Relaxed);
-                st.new[c].store(h, Relaxed);
-                if g.kind[c] != 1 { continue }
-                let (mut to, mut left) = (h, 0);
-                for d in 0..8 {
-                    let t = g.target(c, d);
-                    if g.kind[t] == 2 || old[t] < 1 { continue }
-                    let ht = st.h[t].load(Relaxed);
-                    let own = (mix(p.seed ^ 0x77 ^ c as u64) >> 50) as i32; // 0..16383: the step up is 4 to 12 m and a sixth of the height above
-                    let up = ht.saturating_add(4 * HU as i32 + own * 31).saturating_add((h.saturating_sub(ht)).max(0) / 5 * 2);
-                    if h > up && up < to { to = up; left = old[t] - 1 }
-                }
-                if to < h { st.new[c].store(to, Relaxed); reach[c].store(old[c].max(left), Relaxed) }
-            });
-        }
-        std::mem::swap(&mut st.h, &mut st.new);
-        refresh(g, &st.h); refresh(g, &reach);
-    }
-}
-
 fn causes_of(g: &Grid, wo: &World, threads: usize, warped: bool) -> (Vec<Cause>, Vec<i32>) {
     let w = g.w;
     let mut out = vec![Cause::default(); g.kind.len()];
     let mut cont = vec![0i32; g.kind.len()];
     let next = AtomicUsize::new(0);
-    let rows: Vec<std::sync::Mutex<(&mut [Cause], &mut [i32])>> = out.chunks_mut(w).zip(cont.chunks_mut(w)).map(std::sync::Mutex::new).collect();
-    std::thread::scope(|s| for _ in 0..threads { s.spawn(|| loop {
-        let r = next.fetch_add(1, Relaxed);
-        if r >= rows.len() { break }
-        let mut row = rows[r].lock().unwrap();
-        let (f, j) = (r / w, (r % w) as i64 - 1);
-        for i in 0..w { if g.kind[r * w + i] != 0 {
-            let p = g.place(f, i as i64 - 1, j);
-            (row.0[i], row.1[i]) = wo.causes(if warped { wo.warp(p) } else { p }, false);
-        } }
-    }); });
+    let rows: Vec<std::sync::Mutex<(&mut [Cause], &mut [i32])>> = out
+        .chunks_mut(w)
+        .zip(cont.chunks_mut(w))
+        .map(std::sync::Mutex::new)
+        .collect();
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let r = next.fetch_add(1, Relaxed);
+                    if r >= rows.len() {
+                        break;
+                    }
+                    let mut row = rows[r].lock().unwrap();
+                    let (f, j) = (r / w, (r % w) as i64 - 1);
+                    for i in 0..w {
+                        if g.kind[r * w + i] != 0 {
+                            let p = g.place(f, i as i64 - 1, j);
+                            (row.0[i], row.1[i]) =
+                                wo.causes(if warped { wo.warp(p) } else { p }, false);
+                        }
+                    }
+                }
+            });
+        }
+    });
     drop(rows);
-    for &(d, s) in &g.copies { out[d as usize] = out[s as usize]; cont[d as usize] = cont[s as usize] }
+    for &(d, s) in &g.copies {
+        out[d as usize] = out[s as usize];
+        cont[d as usize] = cont[s as usize]
+    }
     (out, cont)
 }
 /// Which ground below the crust's sea level is sea: the ocean and every body of water of at least `share` of the sphere. The others are
 /// basins that become land. Decided once, on a grid of its own (cells of 2.8 km: a narrower strait does not count), for all levels.
-struct Basins { n: usize, share_ppm: i64, tab: Vec<i64>, mark: Vec<u8> }
+struct Basins {
+    n: usize,
+    share_ppm: i64,
+    tab: Vec<i64>,
+    mark: Vec<u8>,
+}
 const SEA: u8 = 1;
 const FILL: u8 = 2;
 impl Basins {
     fn new(wo: &World, n: usize, share_ppm: i64, threads: usize) -> Self {
-        let g = Grid::new(n, false, wo.r_m, 490.0);
+        let g = Grid::new(n, wo.r_m);
         let w = g.w;
-        let rows: Vec<Vec<u8>> = super::parallel(g.faces * w, threads, || (), |(), r| (0..w).map(|i| {
-            if g.kind[r * w + i] == 0 { return 0 }
-            u8::from(wo.causes(g.place(r / w, i as i64 - 1, (r % w) as i64 - 1), true).1 as i64 <= wo.sea) * FILL
-        }).collect());
+        let rows: Vec<Vec<u8>> = super::parallel(
+            g.faces * w,
+            threads,
+            || (),
+            |(), r| {
+                (0..w)
+                    .map(|i| {
+                        if g.kind[r * w + i] == 0 {
+                            return 0;
+                        }
+                        u8::from(
+                            wo.causes(g.place(r / w, i as i64 - 1, (r % w) as i64 - 1), true)
+                                .1 as i64
+                                <= wo.sea,
+                        ) * FILL
+                    })
+                    .collect()
+            },
+        );
         let mut mark = rows.concat();
         let least = (6 * n * n) as i64 * 256 / 1_000_000 * share_ppm;
         let mut done = vec![false; mark.len()];
-        let mut bodies: Vec<i64> = vec![];
         for c0 in 0..mark.len() {
-            if mark[c0] == 0 || done[c0] { continue }
+            if mark[c0] == 0 || done[c0] {
+                continue;
+            }
             let (mut body, mut k, mut area) = (vec![c0], 0, 0i64);
             done[c0] = true;
             while k < body.len() {
@@ -889,19 +1471,27 @@ impl Basins {
                 area += g.cellw[c % (w * w)] as i64;
                 for d in 0..8 {
                     let t = g.owner_of(g.target(c, d));
-                    if mark[t] != 0 && !done[t] { done[t] = true; body.push(t) }
+                    if mark[t] != 0 && !done[t] {
+                        done[t] = true;
+                        body.push(t)
+                    }
                 }
             }
-            if area >= least { for c in body { mark[c] = SEA } }
-            bodies.push(area);
+            if area >= least {
+                for c in body {
+                    mark[c] = SEA
+                }
+            }
         }
-        bodies.sort_unstable();
-        let km2 = |a: i64| a * 12_566_371 / (6 * n * n * 256) as i64;
-        let (kept, filled): (Vec<i64>, Vec<i64>) = bodies.iter().rev().map(|&a| a).partition(|&a| a >= least);
-        eprintln!("seas from {} km2: {:?} km2; basins made land: {}, together {} km2, the greatest {:?}", km2(least), kept.iter().map(|&a| km2(a)).collect::<Vec<_>>(),
-            filled.len(), km2(filled.iter().sum()), filled.iter().take(3).map(|&a| km2(a)).collect::<Vec<_>>());
-        for &(d, s) in &g.copies { mark[d as usize] = mark[s as usize] }
-        Basins { n, share_ppm, tab: tab_of(n), mark }
+        for &(d, s) in &g.copies {
+            mark[d as usize] = mark[s as usize]
+        }
+        Basins {
+            n,
+            share_ppm,
+            tab: tab_of(n),
+            mark,
+        }
     }
     /// The marks of the four nodes around a place, together.
     fn at(&self, p: [i64; 3]) -> u8 {
@@ -913,141 +1503,328 @@ impl Basins {
 }
 /// Divides the nodes into land (1) and sea (2). `cont` is the crust field. A node that the coarser level holds keeps what it is there; one
 /// between them follows the coarse nodes around it. What neither these nor `Basins` know is sea where it hangs together with the sea.
-fn shores(g: &mut Grid, wo: &World, cause: &mut [Cause], cont: &[i32], prev: Option<(&Grid, &State)>, warped: bool, threads: usize) {
+fn shores(
+    g: &mut Grid,
+    wo: &World,
+    cause: &mut [Cause],
+    cont: &[i32],
+    prev: Option<(&Grid, &State)>,
+    warped: bool,
+    threads: usize,
+) {
     let (w, basins) = (g.w, wo.basins.as_ref().unwrap());
     const OPEN: u8 = 4;
-    let rows: Vec<Vec<u8>> = super::parallel(g.faces * w, threads, || (), |(), r| (0..w).map(|x| {
-        let c = r * w + x;
-        if g.kind[c] != 1 { return 0 }
-        let (f, i, j, low) = (r / w, x as i64 - 1, (r % w) as i64 - 1, cont[c] as i64 <= wo.sea);
-        let around = match prev {
-            Some((pg, ps)) => {
-                let of = |i: i64, j: i64| { let t = pg.owner_of(pg.id(f, i, j) as usize); if pg.kind[t] == 2 { SEA } else if ps.cause[ps.ix[t] as usize].filled { FILL } else { 0 } };
-                let (a, b, x, y) = (i >> 1, j >> 1, i & 1, j & 1);
-                if x + y == 0 { return if of(a, b) == 0 { 1 } else { of(a, b) << 4 } }
-                of(a, b) | of(a + x, b + y) | of(a + x, b) | of(a, b + y)
-            }
-            None => if low { let p = g.place(f, i, j); basins.at(if warped { wo.warp(p) } else { p }) } else { 0 },
-        };
-        if !low { 1 } else if around & SEA != 0 { SEA << 4 } else if around & FILL != 0 { FILL << 4 } else { OPEN << 4 }
-    }).collect());
+    let rows: Vec<Vec<u8>> = super::parallel(
+        g.faces * w,
+        threads,
+        || (),
+        |(), r| {
+            (0..w)
+                .map(|x| {
+                    let c = r * w + x;
+                    if g.kind[c] != 1 {
+                        return 0;
+                    }
+                    let (f, i, j, low) = (
+                        r / w,
+                        x as i64 - 1,
+                        (r % w) as i64 - 1,
+                        cont[c] as i64 <= wo.sea,
+                    );
+                    let around = match prev {
+                        Some((pg, ps)) => {
+                            let of = |i: i64, j: i64| {
+                                let t = pg.owner_of(pg.id(f, i, j) as usize);
+                                if pg.kind[t] == 2 {
+                                    SEA
+                                } else if ps.cause[ps.ix[t] as usize].filled {
+                                    FILL
+                                } else {
+                                    0
+                                }
+                            };
+                            let (a, b, x, y) = (i >> 1, j >> 1, i & 1, j & 1);
+                            if x + y == 0 {
+                                return if of(a, b) == 0 { 1 } else { of(a, b) << 4 };
+                            }
+                            of(a, b) | of(a + x, b + y) | of(a + x, b) | of(a, b + y)
+                        }
+                        None => {
+                            if low {
+                                let p = g.place(f, i, j);
+                                basins.at(if warped { wo.warp(p) } else { p })
+                            } else {
+                                0
+                            }
+                        }
+                    };
+                    if !low {
+                        1
+                    } else if around & SEA != 0 {
+                        SEA << 4
+                    } else if around & FILL != 0 {
+                        FILL << 4
+                    } else {
+                        OPEN << 4
+                    }
+                })
+                .collect()
+        },
+    );
     let mut mark = rows.concat();
     // The open ones: from the sea, neighbour by neighbour. What is reached does not depend on the order.
     let mut reached: Vec<u32> = vec![];
-    for c in 0..mark.len() { if mark[c] == OPEN << 4 && (0..8).any(|d| mark[g.owner_of(g.target(c, d))] == SEA << 4) { reached.push(c as u32) } }
+    for c in 0..mark.len() {
+        if mark[c] == OPEN << 4 && (0..8).any(|d| mark[g.owner_of(g.target(c, d))] == SEA << 4) {
+            reached.push(c as u32)
+        }
+    }
     while let Some(c) = reached.pop() {
-        if mark[c as usize] != OPEN << 4 { continue }
+        if mark[c as usize] != OPEN << 4 {
+            continue;
+        }
         mark[c as usize] = SEA << 4;
-        for d in 0..8 { let t = g.owner_of(g.target(c as usize, d)); if mark[t] == OPEN << 4 { reached.push(t as u32) } }
+        for d in 0..8 {
+            let t = g.owner_of(g.target(c as usize, d));
+            if mark[t] == OPEN << 4 {
+                reached.push(t as u32)
+            }
+        }
     }
     for c in 0..mark.len() {
-        if mark[c] >> 4 == SEA { g.kind[c] = 2 } else if mark[c] >> 4 != 0 { cause[c].filled = true }
+        if mark[c] >> 4 == SEA {
+            g.kind[c] = 2
+        } else if mark[c] >> 4 != 0 {
+            cause[c].filled = true
+        }
     }
-    if warped { join_seas(g, cause, cont, wo.sea, prev.is_some(), wo.basins.as_ref().unwrap().share_ppm, threads) }
+    if warped {
+        join_seas(
+            g,
+            cause,
+            cont,
+            wo.sea,
+            prev.is_some(),
+            wo.basins.as_ref().unwrap().share_ppm,
+            threads,
+        )
+    }
 }
 /// A strait that `Basins` saw can close between two nodes of this level, and ponds arise at a coast. A pond (under 100 km2, and not in the
 /// coarser level) becomes land; any other piece of the sea gets its strait back, by the shortest way over low crust.
-fn join_seas(g: &mut Grid, cause: &mut [Cause], cont: &[i32], sea: i64, finer: bool, share_ppm: i64, threads: usize) {
-    fn find(up: &mut [u32], mut x: u32) -> u32 { while up[x as usize] != x { up[x as usize] = up[up[x as usize] as usize]; x = up[x as usize]; } x }
-    fn join(up: &mut [u32], a: u32, b: u32) { let (a, b) = (find(up, a), find(up, b)); up[a.max(b) as usize] = a.min(b); }
+fn join_seas(
+    g: &mut Grid,
+    cause: &mut [Cause],
+    cont: &[i32],
+    sea: i64,
+    finer: bool,
+    share_ppm: i64,
+    threads: usize,
+) {
+    fn find(up: &mut [u32], mut x: u32) -> u32 {
+        while up[x as usize] != x {
+            up[x as usize] = up[up[x as usize] as usize];
+            x = up[x as usize];
+        }
+        x
+    }
+    fn join(up: &mut [u32], a: u32, b: u32) {
+        let (a, b) = (find(up, a), find(up, b));
+        up[a.max(b) as usize] = a.min(b);
+    }
     let w = g.w;
     // Each row's pieces of sea, first and last column, ghosts among them; then pieces that touch, in the next row or as a ghost and its owner.
-    let rows: Vec<Vec<(u32, u32)>> = super::parallel(g.faces * w, threads, || (), |(), r| {
-        let mut out: Vec<(u32, u32)> = vec![];
-        for x in 0..w { if g.kind[g.owner_of(r * w + x)] == 2 { match out.last_mut() { Some(l) if l.1 + 1 == x as u32 => l.1 += 1, _ => out.push((x as u32, x as u32)) } } }
-        out
-    });
-    let first: Vec<u32> = rows.iter().scan(0u32, |n, r| { let a = *n; *n += r.len() as u32; Some(a) }).collect();
-    let run_of = |c: usize| -> u32 { let r = c / w; first[r] + rows[r].partition_point(|l| l.1 < (c % w) as u32) as u32 };
+    let rows: Vec<Vec<(u32, u32)>> = super::parallel(
+        g.faces * w,
+        threads,
+        || (),
+        |(), r| {
+            let mut out: Vec<(u32, u32)> = vec![];
+            for x in 0..w {
+                if g.kind[g.owner_of(r * w + x)] == 2 {
+                    match out.last_mut() {
+                        Some(l) if l.1 + 1 == x as u32 => l.1 += 1,
+                        _ => out.push((x as u32, x as u32)),
+                    }
+                }
+            }
+            out
+        },
+    );
+    let first: Vec<u32> = rows
+        .iter()
+        .scan(0u32, |n, r| {
+            let a = *n;
+            *n += r.len() as u32;
+            Some(a)
+        })
+        .collect();
+    let run_of = |c: usize| -> u32 {
+        let r = c / w;
+        first[r] + rows[r].partition_point(|l| l.1 < (c % w) as u32) as u32
+    };
     let mut up: Vec<u32> = (0..first[rows.len() - 1] + rows[rows.len() - 1].len() as u32).collect();
     for r in 0..rows.len() {
-        if (r + 1) % w == 0 { continue }
+        if (r + 1) % w == 0 {
+            continue;
+        }
         let mut k = 0;
         for (a, l) in rows[r].iter().enumerate() {
-            while k < rows[r + 1].len() && rows[r + 1][k].1 + 1 < l.0 { k += 1 }
+            while k < rows[r + 1].len() && rows[r + 1][k].1 + 1 < l.0 {
+                k += 1
+            }
             let mut b = k;
-            while b < rows[r + 1].len() && rows[r + 1][b].0 <= l.1 + 1 { join(&mut up, first[r] + a as u32, first[r + 1] + b as u32); b += 1 }
+            while b < rows[r + 1].len() && rows[r + 1][b].0 <= l.1 + 1 {
+                join(&mut up, first[r] + a as u32, first[r + 1] + b as u32);
+                b += 1
+            }
         }
     }
-    for &(d, s) in &g.copies { if g.kind[s as usize] == 2 { join(&mut up, run_of(d as usize), run_of(s as usize)) } }
+    for &(d, s) in &g.copies {
+        if g.kind[s as usize] == 2 {
+            join(&mut up, run_of(d as usize), run_of(s as usize))
+        }
+    }
     let mut size = vec![0u32; up.len()];
-    for r in 0..rows.len() { for (a, l) in rows[r].iter().enumerate() {
-        let k = find(&mut up, first[r] + a as u32);
-        size[k as usize] += (l.0..=l.1).filter(|&x| g.kind[r * w + x as usize] == 2).count() as u32;
-    } }
+    for r in 0..rows.len() {
+        for (a, l) in rows[r].iter().enumerate() {
+            let k = find(&mut up, first[r] + a as u32);
+            size[k as usize] += (l.0..=l.1)
+                .filter(|&x| g.kind[r * w + x as usize] == 2)
+                .count() as u32;
+        }
+    }
     let all = (g.faces * g.n * g.n) as u64;
     let least = (all * share_ppm as u64 / 1_000_000) as u32;
     let pond = (all * 100 / 12_566_371) as u32;
     let mut parts: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
-    for r in 0..rows.len() { for (a, l) in rows[r].iter().enumerate() {
-        let k = find(&mut up, first[r] + a as u32);
-        // A share of the least size is spared for the lattice's uneven cells: such a sea is one that `Basins` kept.
-        if size[k as usize] < least / 2 { parts.entry(k).or_default().extend((l.0..=l.1).map(|x| (r * w) as u32 + x).filter(|&c| g.kind[c as usize] == 2)) }
-    } }
-    let (mut ponds, mut straits, mut longest) = (0, 0, 0);
+    for r in 0..rows.len() {
+        for (a, l) in rows[r].iter().enumerate() {
+            let k = find(&mut up, first[r] + a as u32);
+            // A share of the least size is spared for the lattice's uneven cells: such a sea is one that `Basins` kept.
+            if size[k as usize] < least / 2 {
+                parts.entry(k).or_default().extend(
+                    (l.0..=l.1)
+                        .map(|x| (r * w) as u32 + x)
+                        .filter(|&c| g.kind[c as usize] == 2),
+                )
+            }
+        }
+    }
     let mut dug: HashMap<usize, u32> = HashMap::new();
     for (k, nodes) in parts {
         let coarse = |c: usize| finer && (c % w) & 1 == 1 && (c / w % w) & 1 == 1; // (i, j) = (column - 1, row - 1), both even
         if (nodes.len() as u32) < pond.max(1) && !nodes.iter().any(|&c| coarse(c as usize)) {
-            for &c in &nodes { g.kind[c as usize] = 1; cause[c as usize].filled = true }
-            ponds += 1;
+            for &c in &nodes {
+                g.kind[c as usize] = 1;
+                cause[c as usize].filled = true
+            }
             continue;
         }
         let mine = find(&mut up, k);
-        let mut from: HashMap<usize, usize> = nodes.iter().map(|&c| (c as usize, usize::MAX)).collect();
-        let mut heap: std::collections::BinaryHeap<_> = nodes.iter().map(|&c| std::cmp::Reverse((0i64, c as usize))).collect();
+        let mut from: HashMap<usize, usize> =
+            nodes.iter().map(|&c| (c as usize, usize::MAX)).collect();
+        let mut heap: std::collections::BinaryHeap<_> = nodes
+            .iter()
+            .map(|&c| std::cmp::Reverse((0i64, c as usize)))
+            .collect();
         'way: while let Some(std::cmp::Reverse((far, c))) = heap.pop() {
             for d in 0..8 {
                 let t = g.owner_of(g.target(c, d));
-                if g.kind[t] == 0 || from.contains_key(&t) { continue }
+                if g.kind[t] == 0 || from.contains_key(&t) {
+                    continue;
+                }
                 if g.kind[t] == 2 {
-                    let other = match dug.get(&t) { Some(&o) => o, None => run_of(t) };
-                    if find(&mut up, other) == mine { continue }
-                    let (mut x, mut len) = (c, 0);
-                    while from[&x] != usize::MAX { g.kind[x] = 2; dug.insert(x, k); x = from[&x]; len += 1 }
+                    let other = match dug.get(&t) {
+                        Some(&o) => o,
+                        None => run_of(t),
+                    };
+                    if find(&mut up, other) == mine {
+                        continue;
+                    }
+                    let mut x = c;
+                    while from[&x] != usize::MAX {
+                        g.kind[x] = 2;
+                        dug.insert(x, k);
+                        x = from[&x];
+                    }
                     join(&mut up, k, other);
-                    straits += 1;
-                    longest = longest.max(len);
-                    break 'way
+                    break 'way;
                 }
                 from.insert(t, c);
-                heap.push(std::cmp::Reverse((far + 30 + ((cont[t] as i64 - sea) * 1000 / ONE).max(0), t)));
+                heap.push(std::cmp::Reverse((
+                    far + 30 + ((cont[t] as i64 - sea) * 1000 / ONE).max(0),
+                    t,
+                )));
             }
         }
     }
-    eprintln!("  {ponds} ponds made land, {straits} straits opened, the longest of {longest} nodes");
 }
-fn atoms<T, F: Fn(usize) -> T>(n: usize, f: F) -> Vec<T> { (0..n).map(f).collect() }
+fn atoms<T, F: Fn(usize) -> T>(n: usize, f: F) -> Vec<T> {
+    (0..n).map(f).collect()
+}
 fn state(g: &Grid, mut cause: Vec<Cause>, depth: Vec<u32>) -> State {
     let n = g.kind.len();
     // The causes of the land nodes move to the front of their own array, which is then cut: no second array beside it.
     let mut ix = depth;
     let mut m = 1;
     assert!(g.kind[0] != 1);
-    for c in 0..n { if g.kind[c] == 1 { cause[m] = cause[c]; ix[c] = m as u32; m += 1 } }
+    for c in 0..n {
+        if g.kind[c] == 1 {
+            cause[m] = cause[c];
+            ix[c] = m as u32;
+            m += 1
+        }
+    }
     cause.truncate(m);
     cause.shrink_to_fit();
-    State { ix, h: atoms(n, |_| AtomicI32::new(i32::MAX)), new: atoms(n, |_| AtomicI32::new(0)), rdir: atoms(n, |_| AtomicU8::new(0)),
-        area: atoms(m, |_| AtomicU64::new(0)), pin: atoms(m, |_| AtomicI64::new(0)), rin: atoms(m, |_| AtomicI64::new(0)), deg: atoms(n, |_| AtomicU8::new(0)), cause }
+    State {
+        ix,
+        h: atoms(n, |_| AtomicI32::new(i32::MAX)),
+        new: atoms(n, |_| AtomicI32::new(0)),
+        rdir: atoms(n, |_| AtomicU8::new(0)),
+        area: atoms(m, |_| AtomicU64::new(0)),
+        pin: atoms(m, |_| AtomicI64::new(0)),
+        rin: atoms(m, |_| AtomicI64::new(0)),
+        deg: atoms(n, |_| AtomicU8::new(0)),
+        cause,
+    }
 }
 /// The node that a land node drains to: its neighbour in the chosen direction, or the owner of that ghost.
 fn rec_of(g: &Grid, st: &State, c: usize) -> usize {
     let t = g.target(c, st.rdir[c].load(Relaxed) as usize);
-    if g.kind[t] == 0 { g.map.get(&(t as u32)).map_or(t, |&m| m as usize) } else { t }
+    if g.kind[t] == 0 {
+        g.map.get(&(t as u32)).map_or(t, |&m| m as usize)
+    } else {
+        t
+    }
 }
 
 /// A surface without pits: a flood from the sea (a heap keyed by height, then index); a land node gets its own height, or one unit
 /// more than the node the flood came from.
 fn flood<F: Fn(usize) -> i64>(g: &Grid, st: &State, own: F) {
     let mut heap = std::collections::BinaryHeap::new();
-    for c in 0..g.kind.len() { if g.kind[c] == 2 { heap.push(std::cmp::Reverse((0i64, c))) } }
-    if heap.is_empty() { panic!("no sea") }
+    for c in 0..g.kind.len() {
+        if g.kind[c] == 2 {
+            heap.push(std::cmp::Reverse((0i64, c)))
+        }
+    }
+    if heap.is_empty() {
+        panic!("no sea")
+    }
     while let Some(std::cmp::Reverse((h, c))) = heap.pop() {
         for d in 0..8 {
             // The heap holds owners; an owner's ghosts lead on.
             let mut t = g.target(c, d);
-            if g.kind[t] == 0 { match g.map.get(&(t as u32)) { Some(&m) => t = m as usize, None => continue } }
-            if g.kind[t] != 1 || st.h[t].load(Relaxed) != i32::MAX { continue }
+            if g.kind[t] == 0 {
+                match g.map.get(&(t as u32)) {
+                    Some(&m) => t = m as usize,
+                    None => continue,
+                }
+            }
+            if g.kind[t] != 1 || st.h[t].load(Relaxed) != i32::MAX {
+                continue;
+            }
             let nh = (h + 1).max(own(t));
             st.h[t].store(nh as i32, Relaxed);
             heap.push(std::cmp::Reverse((nh, t)));
@@ -1061,16 +1838,30 @@ const FEET: i64 = 8;
 /// takes it to nothing in 60 km. It falls evenly away from the mountains, so its contour lines run along their edge.
 fn feet_of(g: &Grid, cause: &[Cause]) -> Shadow {
     let w = g.w;
-    let mut fac: Vec<u16> = cause.iter().map(|c| (c.hu.clamp(0, 400_000) as i64 * (255 - c.f[2] as i64) / 255 / FEET) as u16).collect();
+    let mut fac: Vec<u16> = cause
+        .iter()
+        .map(|c| (c.hu.clamp(0, 400_000) as i64 * (255 - c.f[2] as i64) / 255 / FEET) as u16)
+        .collect();
     for _ in 0..16 {
         let old = fac.clone();
-        for c in 0..fac.len() { if g.kind[c] != 0 { for d in 0..8 {
-            let drop = 400_000 / FEET * g.cell_m as i64 / 60_000 * 65536 / g.inv_of(c % (w * w), d) as i64;
-            fac[c] = fac[c].max((old[g.target(c, d)] as i64 - drop).max(0) as u16);
-        } } }
-        for &(d, s) in &g.copies { fac[d as usize] = fac[s as usize] }
+        for c in 0..fac.len() {
+            if g.kind[c] != 0 {
+                for d in 0..8 {
+                    let drop = 400_000 / FEET * g.cell_m / 60_000 * 65536
+                        / g.inv_of(c % (w * w), d) as i64;
+                    fac[c] = fac[c].max((old[g.target(c, d)] as i64 - drop).max(0) as u16);
+                }
+            }
+        }
+        for &(d, s) in &g.copies {
+            fac[d as usize] = fac[s as usize]
+        }
     }
-    Shadow { n: g.n, tab: tab_of(g.n), fac }
+    Shadow {
+        n: g.n,
+        tab: tab_of(g.n),
+        fac,
+    }
 }
 /// Rain behind and before mountains, from a coarse level's ground: the wind blows along the parallels (from the east in the tropics and
 /// at the poles, from the west between), and 24 samples 12 km apart look upwind.
@@ -1079,34 +1870,55 @@ fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
     let w = g.w;
     let fac: Vec<AtomicU32> = atoms(g.kind.len(), |_| AtomicU32::new(256));
     let r = g.r_m * 1024;
-    par(threads, g.faces * w, |row| for c in row * w..row * w + w {
-        if g.kind[c] == 0 { continue }
-        let (f, i, j) = (row / w, (c % w) as i64 - 1, (row % w) as i64 - 1);
-        let x = g.place(f, i, j);
-        let rxy = isqrt((x[0] as i128 * x[0] as i128 + x[1] as i128 * x[1] as i128) as u128) as i64;
-        if rxy < r / 50 { continue }
-        let lat = (x[2].abs() << 16) / r;
-        let turn = 65536 - 2 * smooth(lat, 28_000, 36_000) + 2 * smooth(lat, 54_000, 60_000);
-        let h0 = st.h[c].load(Relaxed) as i64 / HU;
-        let (mut bar, mut land, mut h2) = (0i64, 0i64, 0i64);
-        for k in 1..=24i64 {
-            let s = 12 * KM * k * turn >> 16;
-            let y = [x[0] - x[1] * s / rxy, x[1] + x[0] * s / rxy, x[2]];
-            let (cf, ci, cj, a, b) = locate(&tab, y);
-            let t = g.id(cf, (ci + (a >= 128) as usize) as i64, (cj + (b >= 128) as usize) as i64) as usize;
-            let hk = st.h[t].load(Relaxed) as i64 / HU;
-            if hk > 0 { land += 1 }
-            if k == 2 { h2 = hk }
-            bar = bar.max((hk - h0) * (25 - k) / 24);
+    par(threads, g.faces * w, |row| {
+        for c in row * w..row * w + w {
+            if g.kind[c] == 0 {
+                continue;
+            }
+            let (f, i, j) = (row / w, (c % w) as i64 - 1, (row % w) as i64 - 1);
+            let x = g.place(f, i, j);
+            let rxy = ((x[0] as i128 * x[0] as i128 + x[1] as i128 * x[1] as i128) as u128).isqrt()
+                as i64;
+            if rxy < r / 50 {
+                continue;
+            }
+            let lat = (x[2].abs() << 16) / r;
+            let turn = 65536 - 2 * smooth(lat, 28_000, 36_000) + 2 * smooth(lat, 54_000, 60_000);
+            let h0 = st.h[c].load(Relaxed) as i64 / HU;
+            let (mut bar, mut land, mut h2) = (0i64, 0i64, 0i64);
+            for k in 1..=24i64 {
+                let s = 12 * KM * k * turn >> 16;
+                let y = [x[0] - x[1] * s / rxy, x[1] + x[0] * s / rxy, x[2]];
+                let (cf, ci, cj, a, b) = locate(&tab, y);
+                let t = g.id(
+                    cf,
+                    (ci + (a >= 128) as usize) as i64,
+                    (cj + (b >= 128) as usize) as i64,
+                ) as usize;
+                let hk = st.h[t].load(Relaxed) as i64 / HU;
+                if hk > 0 {
+                    land += 1
+                }
+                if k == 2 {
+                    h2 = hk
+                }
+                bar = bar.max((hk - h0) * (25 - k) / 24);
+            }
+            let mut v = 256 * 1400 / (1400 + bar);
+            v = v * (256 - 90 * land / 24) >> 8;
+            v += (h0 - h2).clamp(0, 1000) * 120 / 1000;
+            fac[c].store(v.clamp(50, 400) as u32, Relaxed);
         }
-        let mut v = 256 * 1400 / (1400 + bar);
-        v = v * (256 - 90 * land / 24) >> 8;
-        v += (h0 - h2).clamp(0, 1000) * 120 / 1000;
-        fac[c].store(v.clamp(50, 400) as u32, Relaxed);
     });
     let mut out: Vec<u16> = fac.iter().map(|x| x.load(Relaxed) as u16).collect();
-    for &(d, s) in &g.copies { out[d as usize] = out[s as usize] }
-    Shadow { n: g.n, tab, fac: out }
+    for &(d, s) in &g.copies {
+        out[d as usize] = out[s as usize]
+    }
+    Shadow {
+        n: g.n,
+        tab,
+        fac: out,
+    }
 }
 
 /// The ghosts that no other face holds, once the others are copied.
@@ -1116,251 +1928,525 @@ fn ends(g: &Grid, h: &mut [i32], water: &mut [u32], kl: &mut [[u8; 8]], amp: &mu
     let n = g.n as i64;
     for f in 0..g.faces {
         for (ci, cj) in [(0, 0), (n, 0), (0, n), (n, n)] {
-            let (c, gi, gj) = (g.id(f, ci, cj) as usize, if ci == 0 { -1 } else { n + 1 }, if cj == 0 { -1 } else { n + 1 });
-            let (inner_i, inner_j) = (g.id(f, if ci == 0 { 1 } else { n - 1 }, cj) as usize, g.id(f, ci, if cj == 0 { 1 } else { n - 1 }) as usize);
-            let (corner, along_i, along_j) = (g.id(f, gi, gj) as usize, g.id(f, gi, cj) as usize, g.id(f, ci, gj) as usize);
-            h[corner] = h[c]; water[corner] = water[c]; kl[corner] = kl[c]; amp[corner] = amp[c];
+            let (c, gi, gj) = (
+                g.id(f, ci, cj) as usize,
+                if ci == 0 { -1 } else { n + 1 },
+                if cj == 0 { -1 } else { n + 1 },
+            );
+            let (inner_i, inner_j) = (
+                g.id(f, if ci == 0 { 1 } else { n - 1 }, cj) as usize,
+                g.id(f, ci, if cj == 0 { 1 } else { n - 1 }) as usize,
+            );
+            let (corner, along_i, along_j) = (
+                g.id(f, gi, gj) as usize,
+                g.id(f, gi, cj) as usize,
+                g.id(f, ci, gj) as usize,
+            );
+            h[corner] = h[c];
+            water[corner] = water[c];
+            kl[corner] = kl[c];
+            amp[corner] = amp[c];
             h[along_i] = 2 * h[c] - h[inner_i];
             h[along_j] = 2 * h[c] - h[inner_j];
         }
     }
 }
-fn digest_of(h: &[i32], water: &[u32], kl: &[[u8; 8]], amp: &[u16], cut: &[u8]) -> u64 {
-    let mut digest = 0u64;
-    for c in 0..h.len() { digest = mix(digest ^ h[c] as u32 as u64 ^ ((water[c] as u64) << 32)); digest = mix(digest ^ u64::from_le_bytes(kl[c]) ^ amp[c] as u64 ^ ((cut[c] as u64) << 16)) }
-    digest
-}
-
-pub struct Cfg { pub n: usize, pub levels: u32, pub seed: u64, pub threads: usize, pub land: f64, pub steps: Vec<usize>, pub kappa: Vec<f64>, pub lift: f64, pub dep: f64,
-    pub talus: f64, pub slope_cells: f64, pub cut_cells: u64, pub soft_cells: f64, pub soft: f64, pub widen: i32, pub drown: i64, pub warp_level: u32, pub warp_km: i64, pub volcanoes: u64, pub shadow: bool,
-    /// The least sea of its own, in millionths of the sphere.
-    pub sea_ppm: i64, pub mouths: bool, pub foot: i64, pub rough: i64, pub saw: i64, pub swells: i64, pub swell_mm: i64, pub straighten: bool, pub coast: bool }
 /// The baked maps, each face with the ring of one ghost texel: index `face * w * w + (j + 1) * w + (i + 1)`, `w = n + 3`.
-pub struct Out { pub n: usize, pub w: usize, pub cell_m: f64, pub h: Vec<i32>, pub water: Vec<u32>, pub klass: Vec<[u8; 8]>, pub amp: Vec<u16>,
+pub(super) struct Maps {
+    pub n: usize,
+    pub w: usize,
+    pub h: Vec<i32>,
+    pub water: Vec<u32>,
+    pub klass: Vec<[u8; 8]>,
+    pub amp: Vec<u16>,
     /// Per cell, at its corner (i, j): bit 0, a river runs through it from corner to corner along i = j; bit 1, along the other diagonal.
-    pub cut: Vec<u8>, pub digest: u64 }
+    pub cut: Vec<u8>,
+}
 
 /// The strength of the fine detail per landscape: the mean slope (Q16), the greatest factor (Q8), the strength (Q8).
 const S0: [i64; 8] = [16384, 16384, 6554, 6554, 7864, 6554, 7864, 1311];
 const FOCUS: [i64; 8] = [448, 448, 576, 448, 512, 512, 512, 448];
 const STRENGTH: [i64; 8] = [256, 230, 115, 102, 154, 180, 154, 30];
 
-pub fn run(cfg: &Cfg) -> Out {
-    let (flat, n_top, levels, seed, threads) = (false, cfg.n, cfg.levels, cfg.seed, cfg.threads);
-    let mut par_ = Par { diff_q8: (cfg.soft_cells * 256.0) as u64, diff_q16: (cfg.soft * 65536.0) as i64, thr_q8: (cfg.slope_cells * 256.0) as u64, head_q8: 0, up_q16: (cfg.lift * 65536.0) as i64, threads, dep_q16: (cfg.dep * 65536.0) as i64, talus_q16: (cfg.talus * 65536.0) as i64, saw_q8: cfg.saw, seed: stream(seed, 90) };
-    let mut world = World::new(seed, 1_000_000, cfg.warp_km, cfg.volcanoes, cfg.foot, cfg.rough, cfg.swell_mm);
-    let start = Instant::now();
+pub(super) fn build(seed: u64, radius_m: u32, n_top: usize, workers: usize) -> Maps {
+    // The cubed-sphere ghost ring needs at least four intervals on the first grid.
+    let levels = (STEP_COUNTS.len() as u32 - 1).min(n_top.ilog2() - 2);
+    let mut erosion = Erosion {
+        threads: workers,
+        seed: stream(seed, 90),
+    };
+    let mut world = World::new(seed, i64::from(radius_m));
     let mut prev: Option<(Grid, State)> = None;
     for l in 0..=levels {
         let n = n_top >> (levels - l);
         // Small levels on one thread: starting threads costs more than their work. The result does not depend on the count.
-        let threads = if n <= 128 { 1 } else { threads };
-        par_.threads = threads;
-        let t = Instant::now();
-        let mut g = Grid::new(n, flat, world.r_m, 490.0);
-        let tg = t.elapsed().as_secs_f64();
-        let warped = cfg.warp_level > 0 && l >= cfg.warp_level;
+        let threads = if n <= 128 && n != n_top { 1 } else { workers };
+        erosion.threads = threads;
+        let mut g = Grid::new(n, world.r_m);
+        let warped = l >= WARP_LEVEL;
         let (mut cause, cont) = causes_of(&g, &world, threads, warped);
-        let tc = t.elapsed().as_secs_f64() - tg;
         if l == 0 {
             // Sea level: the quantile of the crust field that gives the wanted share of land.
-            let mut v: Vec<i64> = (0..g.kind.len()).filter(|&c| g.kind[c] == 1).map(|c| cont[c] as i64).collect();
+            let mut v: Vec<i64> = (0..g.kind.len())
+                .filter(|&c| g.kind[c] == 1)
+                .map(|c| cont[c] as i64)
+                .collect();
             v.sort_unstable();
-            world.sea = v[((v.len() - 1) as f64 * (1.0 - cfg.land)) as usize];
-            world.basins = Some(Basins::new(&world, 512, cfg.sea_ppm, cfg.threads));
+            world.sea = v[(v.len() - 1) * SEA_PERCENT / 100];
+            world.basins = Some(Basins::new(&world, n_top / 4, MIN_SEA_PPM, workers));
         }
-        let from = if warped && l == cfg.warp_level { None } else { prev.as_ref().map(|(g, st)| (g, st)) };
+        let from = if warped && l == WARP_LEVEL {
+            None
+        } else {
+            prev.as_ref().map(|(g, st)| (g, st))
+        };
         shores(&mut g, &world, &mut cause, &cont, from, warped, threads);
-        let feet = (l == 1 && cfg.foot > 0).then(|| feet_of(&g, &cause));
+        let feet = (l == 1).then(|| feet_of(&g, &cause));
         // The sea's depth by the crust field, in m; the rest of the field is not kept.
-        let depth: Vec<u32> = (0..g.kind.len()).map(|c| if g.kind[c] == 2 { ((world.sea - cont[c] as i64) * 1000 / ONE).clamp(0, 32767) as u32 } else { 0 }).collect();
+        let depth: Vec<u32> = (0..g.kind.len())
+            .map(|c| {
+                if g.kind[c] == 2 {
+                    ((world.sea - cont[c] as i64) * 1000 / ONE).clamp(0, 32767) as u32
+                } else {
+                    0
+                }
+            })
+            .collect();
         drop(cont);
         let st = state(&g, cause, depth);
-        for c in 0..g.kind.len() { if g.kind[c] == 2 { st.h[c].store(0, Relaxed) } }
+        for c in 0..g.kind.len() {
+            if g.kind[c] == 2 {
+                st.h[c].store(0, Relaxed)
+            }
+        }
         match &prev {
             // The first surface: a flood from the sea over random heights.
-            // round3b: and over broad swells, which send the first rivers of the plains round about; over random heights alone they ran in
+            // and over broad swells, which send the first rivers of the plains round about; over random heights alone they ran in
             // straight lines along the lattice, side by side.
             None => flood(&g, &st, |t| {
-                let y = g.place(t / (g.w * g.w), (t % g.w) as i64 - 1, (t % (g.w * g.w) / g.w) as i64 - 1);
-                (((fbm(stream(seed, 50), y, 28, 25) + ONE) * cfg.swells) >> 22).max(0) * HU + (mix(par_.seed ^ 77 ^ t as u64) >> 44) as i64 * 40
+                let y = g.place(
+                    t / (g.w * g.w),
+                    (t % g.w) as i64 - 1,
+                    (t % (g.w * g.w) / g.w) as i64 - 1,
+                );
+                (((fbm(stream(seed, 50), y, 28, 25) + ONE) * PLAINS_SWELL_M) >> 22).max(0) * HU
+                    + (mix(erosion.seed ^ 77 ^ t as u64) >> 44) as i64 * 40
             }),
-            Some((pg, ps)) if warped && l == cfg.warp_level => {
+            Some((pg, ps)) if warped && l == WARP_LEVEL => {
                 // The coarse ground read at shifted places, then flooded: the shift bends what the lattice made straight.
                 let tab = tab_of(pg.n);
                 let own: Vec<AtomicI32> = atoms(g.kind.len(), |_| AtomicI32::new(0));
-                par(threads, g.faces * g.w, |r| for c in r * g.w..(r + 1) * g.w {
-                    if g.kind[c] != 1 { continue }
-                    let (f, i, j) = (r / g.w, (c % g.w) as i64 - 1, (r % g.w) as i64 - 1);
-                    let (cf, ci, cj, a, b) = locate(&tab, world.warp(g.place(f, i, j)));
-                    let at = |i: usize, j: usize| ps.h[pg.id(cf, i as i64, j as i64) as usize].load(Relaxed) as i64;
-                    let v = ((at(ci, cj) * (256 - a) + at(ci + 1, cj) * a) * (256 - b) + (at(ci, cj + 1) * (256 - a) + at(ci + 1, cj + 1) * a) * b) >> 16;
-                    let ran = (mix(par_.seed ^ 99 ^ c as u64) >> 46) as i64;
-                    own[c].store((v + ran).clamp(1, 700_000_000) as i32, Relaxed);
+                par(threads, g.faces * g.w, |r| {
+                    for c in r * g.w..(r + 1) * g.w {
+                        if g.kind[c] != 1 {
+                            continue;
+                        }
+                        let (f, i, j) = (r / g.w, (c % g.w) as i64 - 1, (r % g.w) as i64 - 1);
+                        let (cf, ci, cj, a, b) = locate(&tab, world.warp(g.place(f, i, j)));
+                        let at = |i: usize, j: usize| {
+                            ps.h[pg.id(cf, i as i64, j as i64) as usize].load(Relaxed) as i64
+                        };
+                        let v = ((at(ci, cj) * (256 - a) + at(ci + 1, cj) * a) * (256 - b)
+                            + (at(ci, cj + 1) * (256 - a) + at(ci + 1, cj + 1) * a) * b)
+                            >> 16;
+                        let ran = (mix(erosion.seed ^ 99 ^ c as u64) >> 46) as i64;
+                        own[c].store((v + ran).clamp(1, 700_000_000) as i32, Relaxed);
+                    }
                 });
                 flood(&g, &st, |t| own[t].load(Relaxed) as i64);
             }
             Some((pg, ps)) => {
                 // Twice as fine. A post between others stands above the lowest of them: so no pit arises, and nothing has to be filled.
-                let at = |f: usize, i: i64, j: i64| -> i64 { let c = pg.id(f, i, j); let h = ps.h[c as usize].load(Relaxed); h as i64 };
+                let at = |f: usize, i: i64, j: i64| -> i64 {
+                    let c = pg.id(f, i, j);
+                    let h = ps.h[c as usize].load(Relaxed);
+                    h as i64
+                };
                 // 1. Every river link of the coarse grid gets a way through the fine grid: straight or bent, by the hash of its upper end.
                 //    A post on a way takes the lowest of its ways' heights; so it stands below its source and above the next post.
                 let via: Vec<AtomicI32> = atoms(g.kind.len(), |_| AtomicI32::new(i32::MAX));
-                let own_fine = |c: u32| -> usize { if g.kind[c as usize] != 0 { c as usize } else { g.map.get(&c).copied().unwrap_or(c) as usize } };
+                let own_fine = |c: u32| -> usize {
+                    if g.kind[c as usize] != 0 {
+                        c as usize
+                    } else {
+                        g.map.get(&c).copied().unwrap_or(c) as usize
+                    }
+                };
                 let pw = pg.w;
-                par(threads, pg.faces * pw, |r| for c in r * pw..r * pw + pw {
-                    if pg.kind[c] != 1 { continue }
-                    let (f, i, j) = (r / pw, (c % pw) as i64 - 1, (r % pw) as i64 - 1);
-                    let d = ps.rdir[c].load(Relaxed) as usize;
-                    let (hs, hr) = (ps.h[c].load(Relaxed) as i64, ps.h[rec_of(pg, ps, c)].load(Relaxed) as i64);
-                    let (x, y) = (DI[d] as i64, DJ[d] as i64);
-                    let ran = mix(par_.seed ^ 0x99 ^ ((l as u64) << 40) ^ c as u64);
-                    let pick = ran & 7;
-                    let (ii, jj) = (2 * i, 2 * j);
-                    // Links at a cube's corner stay straight, and slanting ones over a face's edge: no way leaves the ghost ring.
-                    let pn = pg.n as i64;
-                    let corner = (i == 0 || i == pn) && (j == 0 || j == pn);
-                    let free = !corner && (x == 0 || y == 0 || (i + x >= 0 && i + x <= pn && j + y >= 0 && j + y <= pn));
-                    let set = |a: i64, b: i64, num: i64, den: i64| {
-                        let c = own_fine(g.id(f, a, b));
-                        if g.kind[c] != 1 { return }
-                        via[c].fetch_min((hr + (hs - hr) * num / den).clamp(hr + 1, (hs - 1).max(hr + 1)) as i32, Relaxed);
-                    };
-                    if x == 0 || y == 0 {
-                        let side = if !free || pick < 2 { 0 } else if pick < 5 { 1 } else { -1 };
-                        set(ii + x + side * y, jj + y + side * x, 1, 2);
-                    } else if !free || pick < 3 { set(ii + x, jj + y, 1, 2) }
-                    else if pick < 5 { set(ii + x, jj, 2, 3); set(ii + 2 * x, jj + y, 1, 3) }
-                    else { set(ii, jj + y, 2, 3); set(ii + x, jj + 2 * y, 1, 3) }
+                par(threads, pg.faces * pw, |r| {
+                    for c in r * pw..r * pw + pw {
+                        if pg.kind[c] != 1 {
+                            continue;
+                        }
+                        let (f, i, j) = (r / pw, (c % pw) as i64 - 1, (r % pw) as i64 - 1);
+                        let d = ps.rdir[c].load(Relaxed) as usize;
+                        let (hs, hr) = (
+                            ps.h[c].load(Relaxed) as i64,
+                            ps.h[rec_of(pg, ps, c)].load(Relaxed) as i64,
+                        );
+                        let (x, y) = (DI[d] as i64, DJ[d] as i64);
+                        let ran = mix(erosion.seed ^ 0x99 ^ ((l as u64) << 40) ^ c as u64);
+                        let pick = ran & 7;
+                        let (ii, jj) = (2 * i, 2 * j);
+                        // Links at a cube's corner stay straight, and slanting ones over a face's edge: no way leaves the ghost ring.
+                        let pn = pg.n as i64;
+                        let corner = (i == 0 || i == pn) && (j == 0 || j == pn);
+                        let free = !corner
+                            && (x == 0
+                                || y == 0
+                                || (i + x >= 0 && i + x <= pn && j + y >= 0 && j + y <= pn));
+                        let set = |a: i64, b: i64, num: i64, den: i64| {
+                            let c = own_fine(g.id(f, a, b));
+                            if g.kind[c] != 1 {
+                                return;
+                            }
+                            via[c].fetch_min(
+                                (hr + (hs - hr) * num / den).clamp(hr + 1, (hs - 1).max(hr + 1))
+                                    as i32,
+                                Relaxed,
+                            );
+                        };
+                        if x == 0 || y == 0 {
+                            let side = if !free || pick < 2 {
+                                0
+                            } else if pick < 5 {
+                                1
+                            } else {
+                                -1
+                            };
+                            set(ii + x + side * y, jj + y + side * x, 1, 2);
+                        } else if !free || pick < 3 {
+                            set(ii + x, jj + y, 1, 2)
+                        } else if pick < 5 {
+                            set(ii + x, jj, 2, 3);
+                            set(ii + 2 * x, jj + y, 1, 3)
+                        } else {
+                            set(ii, jj + y, 2, 3);
+                            set(ii + x, jj + 2 * y, 1, 3)
+                        }
+                    }
                 });
                 // 2. The others stand between their neighbours, above the lowest of them: no pit arises, nothing has to be filled.
                 for pass in 0..2 {
                     par(threads, g.faces * g.w, |r| {
                         let (f, j) = (r / g.w, (r % g.w) as i64 - 1);
-                        if j < 0 || j > n as i64 { return }
+                        if j < 0 || j > n as i64 {
+                            return;
+                        }
                         for i in 0..=n as i64 {
-                        let c = g.id(f, i, j) as usize;
-                        let odd = (i & 1) + (j & 1);
-                        if g.kind[c] != 1 || (odd == 2) != (pass == 1) { continue }
-                        let (a, b) = (i >> 1, j >> 1);
-                        if odd == 0 { st.h[c].store(at(f, a, b).max(1) as i32, Relaxed); continue }
-                        let on = via[c].load(Relaxed);
-                        if on != i32::MAX { st.h[c].store(on, Relaxed); continue }
-                        let mut v = if odd == 1 { vec![at(f, a, b), at(f, a + (i & 1), b + (j & 1))] } else { vec![at(f, a, b), at(f, a + 1, b), at(f, a, b + 1), at(f, a + 1, b + 1)] };
-                        if odd == 2 { for (x, y) in [(1, 0), (-1, 0), (0, 1), (0, -1)] { let h = st.h[g.id(f, i + x, j + y) as usize].load(Relaxed); if h != i32::MAX { v.push(h as i64) } } }
-                        let (lo, hi) = (*v.iter().min().unwrap(), *v.iter().max().unwrap());
-                        let mean = v.iter().sum::<i64>() / v.len() as i64;
-                        let ran = (mix(par_.seed ^ 99 ^ c as u64) >> 48) as i64 - 32768;
-                        st.h[c].store((mean + (hi - lo) * (ran + 9000) / 80000 + (ran + 32768) * 3).max(lo + 1) as i32, Relaxed);
-                    } });
+                            let c = g.id(f, i, j) as usize;
+                            let odd = (i & 1) + (j & 1);
+                            if g.kind[c] != 1 || (odd == 2) != (pass == 1) {
+                                continue;
+                            }
+                            let (a, b) = (i >> 1, j >> 1);
+                            if odd == 0 {
+                                st.h[c].store(at(f, a, b).max(1) as i32, Relaxed);
+                                continue;
+                            }
+                            let on = via[c].load(Relaxed);
+                            if on != i32::MAX {
+                                st.h[c].store(on, Relaxed);
+                                continue;
+                            }
+                            let mut v = if odd == 1 {
+                                vec![at(f, a, b), at(f, a + (i & 1), b + (j & 1))]
+                            } else {
+                                vec![
+                                    at(f, a, b),
+                                    at(f, a + 1, b),
+                                    at(f, a, b + 1),
+                                    at(f, a + 1, b + 1),
+                                ]
+                            };
+                            if odd == 2 {
+                                for (x, y) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                                    let h = st.h[g.id(f, i + x, j + y) as usize].load(Relaxed);
+                                    if h != i32::MAX {
+                                        v.push(h as i64)
+                                    }
+                                }
+                            }
+                            let (lo, hi) = (*v.iter().min().unwrap(), *v.iter().max().unwrap());
+                            let mean = v.iter().sum::<i64>() / v.len() as i64;
+                            let ran = (mix(erosion.seed ^ 99 ^ c as u64) >> 48) as i64 - 32768;
+                            st.h[c].store(
+                                (mean + (hi - lo) * (ran + 9000) / 80000 + (ran + 32768) * 3)
+                                    .max(lo + 1) as i32,
+                                Relaxed,
+                            );
+                        }
+                    });
                     refresh(&g, &st.h);
                 }
             }
         }
-        prev = None;
+        drop(prev.take());
         let mut st = st;
         refresh(&g, &st.h);
-        let ti = t.elapsed().as_secs_f64() - tg - tc;
-        let mut times = [0.0; 3];
-        let ts = Instant::now();
-        for _ in 0..cfg.steps[l as usize] { step(&g, &mut st, &par_, (cfg.kappa[l as usize] * 65536.0) as i64, par_.up_q16, 2 * (levels - l), &mut times) }
-        let nodes = g.kind.iter().filter(|&&k| k == 1).count();
-        eprintln!("n {n}: cell {:.0} m, land {nodes}; grid {tg:.2} causes {tc:.2} start {ti:.2} steps {} in {:.2} s (receivers {:.2}, down {:.2}, up {:.2}); top {} m",
-            g.cell_m, cfg.steps[l as usize], ts.elapsed().as_secs_f64(), times[0], times[1], times[2],
-            (0..g.kind.len()).filter(|&c| g.kind[c] == 1).map(|c| st.h[c].load(Relaxed) as i64 / HU).max().unwrap_or(0));
-        if feet.is_some() { world.feet = feet }
-        if l == 1 && cfg.shadow { world.shadow = Some(shadow_of(&g, &st, threads)) }
+        for _ in 0..STEP_COUNTS[l as usize] {
+            step(
+                &g,
+                &mut st,
+                &erosion,
+                EROSION_STEP_Q16[l as usize],
+                2 * (levels - l),
+            );
+        }
+        if feet.is_some() {
+            world.feet = feet
+        }
+        if l == 1 {
+            world.shadow = Some(shadow_of(&g, &st, threads))
+        }
         prev = Some((g, st));
     }
     let (g, mut st) = prev.unwrap();
-    let tw = Instant::now();
-    par_.threads = threads;
-    if cfg.widen > 0 { widen(&g, &mut st, &par_, cfg.widen) }
-    if cfg.mouths { mouths(&g, &mut st, &par_, cfg.drown, cfg.straighten) }
+    let threads = workers;
+    erosion.threads = threads;
+    mouths(&g, &mut st, &erosion);
     // Rivers that cross a cell slantwise, for the reader, which cuts them through the saddle that its curves leave there.
     let (len, w) = (g.kind.len(), g.w);
     let mut cut = vec![0u8; len];
     {
-        let own = |c: usize| if g.kind[c] == 0 { g.map.get(&(c as u32)).map_or(c, |&m| m as usize) } else { c };
-        let link = |a: usize, b: usize| { let (a, b) = (own(a), own(b)); g.kind[a] == 1 && rec_of(&g, &st, a) == b && st.h[a].load(Relaxed) > st.h[b].load(Relaxed)
+        let own = |c: usize| {
+            if g.kind[c] == 0 {
+                g.map.get(&(c as u32)).map_or(c, |&m| m as usize)
+            } else {
+                c
+            }
+        };
+        let link = |a: usize, b: usize| {
+            let (a, b) = (own(a), own(b));
+            g.kind[a] == 1 && rec_of(&g, &st, a) == b && st.h[a].load(Relaxed) > st.h[b].load(Relaxed)
             // Not the gullies of single texels: their cuts crease rough high ground, and their pits are shallow.
-            && st.area[st.ix[a] as usize].load(Relaxed) >= cfg.cut_cells << 8 };
-        let rows: Vec<Vec<u8>> = super::parallel(g.faces * w, threads, || (), |(), r| (0..w).map(|x| {
-            let (i, j) = (x as i64 - 1, (r % w) as i64 - 1);
-            if i < 0 || j < 0 || i >= g.n as i64 || j >= g.n as i64 { return 0 }
-            let c = r * w + x;
-            // Only where the river's two texels lie below both others: on an even slope the curves leave no dam, and a cut would
-            // crease it.
-            let hh = |x: usize| st.h[x].load(Relaxed);
-            let (a, b, d, e) = (hh(c), hh(c + w + 1), hh(c + 1), hh(c + w));
-            u8::from((link(c, c + w + 1) || link(c + w + 1, c)) && d.min(e) > a.max(b))
-                | u8::from((link(c + 1, c + w) || link(c + w, c + 1)) && a.min(b) > d.max(e)) << 1
-        }).collect());
-        for (r, row) in rows.into_iter().enumerate() { cut[r * w..r * w + w].copy_from_slice(&row) }
+            && st.area[st.ix[a] as usize].load(Relaxed) >= CUT_WATER_TEXELS << 8
+        };
+        let rows: Vec<Vec<u8>> = super::parallel(
+            g.faces * w,
+            threads,
+            || (),
+            |(), r| {
+                (0..w)
+                    .map(|x| {
+                        let (i, j) = (x as i64 - 1, (r % w) as i64 - 1);
+                        if i < 0 || j < 0 || i >= g.n as i64 || j >= g.n as i64 {
+                            return 0;
+                        }
+                        let c = r * w + x;
+                        // Only where the river's two texels lie below both others: on an even slope the curves leave no dam, and a cut would
+                        // crease it.
+                        let hh = |x: usize| st.h[x].load(Relaxed);
+                        let (a, b, d, e) = (hh(c), hh(c + w + 1), hh(c + 1), hh(c + w));
+                        u8::from((link(c, c + w + 1) || link(c + w + 1, c)) && d.min(e) > a.max(b))
+                            | u8::from(
+                                (link(c + 1, c + w) || link(c + w, c + 1)) && a.min(b) > d.max(e),
+                            ) << 1
+                    })
+                    .collect()
+            },
+        );
+        for (r, row) in rows.into_iter().enumerate() {
+            cut[r * w..r * w + w].copy_from_slice(&row)
+        }
     }
-    st.new = vec![]; st.pin = vec![]; st.rin = vec![]; st.deg = vec![]; st.rdir = vec![];
+    st.new = vec![];
+    st.pin = vec![];
+    st.rin = vec![];
+    st.deg = vec![];
+    st.rdir = vec![];
     // The bake. Height in mm (sea: minus a depth by the crust field), water in texels, the landscapes' weights, the detail's strength.
     let mut h = vec![0i32; len];
     for c in 0..len {
         match g.kind[c] {
-            2 => { let d = st.ix[c] as i64; h[c] = -((cfg.drown + 10 + (smooth(d, 0, 260) * 3300 >> 16) + d * 2) as i32) * 1000 }
-            1 => h[c] = st.h[c].load(Relaxed) / 64 - if cfg.mouths { 0 } else { cfg.drown as i32 * 1000 },
+            2 => {
+                let d = st.ix[c] as i64;
+                h[c] = -((DROWN_M + 10 + (smooth(d, 0, 260) * 3300 >> 16) + d * 2) as i32) * 1000
+            }
+            1 => h[c] = st.h[c].load(Relaxed) / 64,
             _ => {}
         }
     }
     st.h = vec![];
     // Before a low shore the first texel of the sea is as shallow as the land is low, so the shore runs between the texels and not from
     // one land texel to the next.
-    if cfg.mouths {
-        let rows: Vec<Vec<(usize, i32)>> = super::parallel(g.faces * w, threads, || (), |(), r| (r * w..r * w + w).filter(|&c| g.kind[c] == 2).filter_map(|c| {
-            let low = (0..8).map(|d| h[g.owner_of(g.target(c, d))]).filter(|&x| x > 0).min()?;
-            (low < 12_000 && h[c] < -3000 - low).then_some((c, -3000 - low))
-        }).collect());
-        for (c, z) in rows.into_iter().flatten() { h[c] = z }
+    {
+        let rows: Vec<Vec<(usize, i32)>> = super::parallel(
+            g.faces * w,
+            threads,
+            || (),
+            |(), r| {
+                (r * w..r * w + w)
+                    .filter(|&c| g.kind[c] == 2)
+                    .filter_map(|c| {
+                        let low = (0..8)
+                            .map(|d| h[g.owner_of(g.target(c, d))])
+                            .filter(|&x| x > 0)
+                            .min()?;
+                        (low < 12_000 && h[c] < -3000 - low).then_some((c, -3000 - low))
+                    })
+                    .collect()
+            },
+        );
+        for (c, z) in rows.into_iter().flatten() {
+            h[c] = z
+        }
     }
     let mut water = vec![0u32; len];
-    for c in 0..len { if g.kind[c] == 1 { water[c] = (st.area[st.ix[c] as usize].load(Relaxed) >> 8).min(u32::MAX as u64) as u32 } }
+    for c in 0..len {
+        if g.kind[c] == 1 {
+            water[c] = (st.area[st.ix[c] as usize].load(Relaxed) >> 8).min(u32::MAX as u64) as u32
+        }
+    }
     st.area = vec![];
-    if cfg.coast { coast(&g, &mut h, &mut water, threads) }
+    coast(&g, &mut h, &mut water, threads);
     let mut kl = vec![[0u8, 0, 0, 0, 0, 0, 0, 255]; len];
-    for c in 0..len { if g.kind[c] == 1 && h[c] > 0 {
-        let cs = &st.cause[st.ix[c] as usize];
-        kl[c] = klass(cs.f, cs.rain as i64, cs.hu as i64, Some(h[c] as i64 / 1000));
-    } }
+    for c in 0..len {
+        if g.kind[c] == 1 && h[c] > 0 {
+            let cs = &st.cause[st.ix[c] as usize];
+            kl[c] = klass(cs.f, cs.rain as i64, cs.hu as i64, Some(h[c] as i64 / 1000));
+        }
+    }
     drop(st);
-    for &(d, s) in &g.copies { h[d as usize] = h[s as usize]; water[d as usize] = water[s as usize]; kl[d as usize] = kl[s as usize] }
+    for &(d, s) in &g.copies {
+        h[d as usize] = h[s as usize];
+        water[d as usize] = water[s as usize];
+        kl[d as usize] = kl[s as usize]
+    }
     let mut amp = vec![20u16; len];
-    let cell_mm = (g.cell_m * 1000.0) as i64;
-    let rows: Vec<Vec<u16>> = super::parallel(g.faces * w, threads, || (), |(), r| (r * w..r * w + w).map(|c| {
-        // The octaves reach 60 m times the strength: never more than the ground's distance from the sea's level, so that they open no
-        // ponds on a shore and lift no islets before it; within 30 m of that level down to a fifth of it, because stamps reach further
-        // than octaves; and beside a low river bed little more than there.
-        let bed = if g.kind[c] == 1 { (0..8).map(|d| h[g.owner_of(g.target(c, d))]).filter(|&x| x > 0).min().unwrap_or(0) as i64 } else { i64::MAX / 8 };
-        let off = (h[c].abs() as i64).min(4 * bed);
-        let most = off * 256 / 60_000 * (off / 300).clamp(20, 100) / 100 + 1;
-        if g.kind[c] != 1 || h[c] <= 0 { return most.min(20) as u16 }
-        let k = c % (w * w);
-        let hh = |x: usize| h[x].max(0) as i64; // a shore is no cliff because the sea is deep
-        // round3b: from the steps to both sides, not from the one across: that is 0 in a narrow valley, and the feet of its walls were as smooth
-        // as a plain. The joined program holds the detail down beside the rivers itself (rivers.rs).
-        let side = |a: usize, b: usize, inv: i64| { let (x, y) = ((hh(a) - hh(c)) * inv / cell_mm, (hh(b) - hh(c)) * inv / cell_mm); (x * x + y * y) / 2 };
-        let slope = ((side(c + 1, c - 1, g.inv[0][k] as i64) + side(c + w, c - w, g.inv[1][k] as i64)) as u64).isqrt() as i64; // Q16; exact below 2^50
-        let crest = hh(c) - (hh(c + 1) + hh(c - 1) + hh(c + w) + hh(c - w)) / 4;
-        let wk = kl[c];
-        let blend = |t: [i64; 8]| (0..8).map(|k| wk[k] as i64 * t[k]).sum::<i64>() / 255;
-        let s0 = blend(S0).max(1);
-        let l0 = (s0 * cell_mm >> 17).max(1);
-        let t1 = (slope * 256 / s0).clamp(51, blend(FOCUS));
-        let t2 = (256 + 128 * crest / l0).clamp(160, 448);
-        let wat = water[c] as i64;
-        let fade = if wat <= 48 { 256 } else { (256 * 48 / wat).max(140) };
-        ((((blend(STRENGTH) * t1 >> 8) * t2 >> 8) * fade >> 8).clamp(1, 4000)).min(most) as u16
-    }).collect());
-    for (r, row) in rows.into_iter().enumerate() { amp[r * w..r * w + w].copy_from_slice(&row) }
-    for &(d, s) in &g.copies { amp[d as usize] = amp[s as usize] }
+    let cell_mm = g.cell_mm;
+    let rows: Vec<Vec<u16>> = super::parallel(
+        g.faces * w,
+        threads,
+        || (),
+        |(), r| {
+            (r * w..r * w + w)
+                .map(|c| {
+                    // The octaves reach 60 m times the strength: never more than the ground's distance from the sea's level, so that they open no
+                    // ponds on a shore and lift no islets before it; within 30 m of that level down to a fifth of it, because stamps reach further
+                    // than octaves; and beside a low river bed little more than there.
+                    let bed = if g.kind[c] == 1 {
+                        (0..8)
+                            .map(|d| h[g.owner_of(g.target(c, d))])
+                            .filter(|&x| x > 0)
+                            .min()
+                            .unwrap_or(0) as i64
+                    } else {
+                        i64::MAX / 8
+                    };
+                    let off = (h[c].abs() as i64).min(4 * bed);
+                    let most = off * 256 / 60_000 * (off / 300).clamp(20, 100) / 100 + 1;
+                    if g.kind[c] != 1 || h[c] <= 0 {
+                        return most.min(20) as u16;
+                    }
+                    let k = c % (w * w);
+                    let hh = |x: usize| h[x].max(0) as i64; // a shore is no cliff because the sea is deep
+                    // from the steps to both sides, not from the one across: that is 0 in a narrow valley, and the feet of its walls were as smooth
+                    // as a plain. The joined program holds the detail down beside the rivers itself (rivers.rs).
+                    let side = |a: usize, b: usize, inv: i64| {
+                        let (x, y) = (
+                            (hh(a) - hh(c)) * inv / cell_mm,
+                            (hh(b) - hh(c)) * inv / cell_mm,
+                        );
+                        (x * x + y * y) / 2
+                    };
+                    let slope = ((side(c + 1, c - 1, g.inv[0][k] as i64)
+                        + side(c + w, c - w, g.inv[1][k] as i64))
+                        as u64)
+                        .isqrt() as i64; // Q16; exact below 2^50
+                    let crest = hh(c) - (hh(c + 1) + hh(c - 1) + hh(c + w) + hh(c - w)) / 4;
+                    let wk = kl[c];
+                    let blend =
+                        |t: [i64; 8]| (0..8).map(|k| wk[k] as i64 * t[k]).sum::<i64>() / 255;
+                    let s0 = blend(S0).max(1);
+                    let l0 = (s0 * cell_mm >> 17).max(1);
+                    let t1 = (slope * 256 / s0).clamp(51, blend(FOCUS));
+                    let t2 = (256 + 128 * crest / l0).clamp(160, 448);
+                    let wat = water[c] as i64;
+                    let fade = if wat <= 48 {
+                        256
+                    } else {
+                        (256 * 48 / wat).max(140)
+                    };
+                    ((((blend(STRENGTH) * t1 >> 8) * t2 >> 8) * fade >> 8).clamp(1, 4000)).min(most)
+                        as u16
+                })
+                .collect()
+        },
+    );
+    for (r, row) in rows.into_iter().enumerate() {
+        amp[r * w..r * w + w].copy_from_slice(&row)
+    }
+    for &(d, s) in &g.copies {
+        amp[d as usize] = amp[s as usize]
+    }
     ends(&g, &mut h, &mut water, &mut kl, &mut amp);
-    let digest = digest_of(&h, &water, &kl, &amp, &cut);
-    eprintln!("widen and bake {:.2} s; all {:.2} s; digest {digest:016x}", tw.elapsed().as_secs_f64(), start.elapsed().as_secs_f64());
-    Out { n: g.n, w, cell_m: g.cell_m, h, water, klass: kl, amp, cut, digest }
+    Maps {
+        n: g.n,
+        w: g.w,
+        h,
+        water,
+        klass: kl,
+        amp,
+        cut,
+    }
 }
 
+#[cfg(test)]
+mod tests {
+    //! Map invariants on the same small body as the witness.
+    use super::*;
+    use crate::planet::{CORPUS_RADIUS_M, CORPUS_SEED};
+
+    const TEXELS: usize = 16;
+
+    #[test]
+    fn one_and_three_threads() {
+        let a = build(CORPUS_SEED, CORPUS_RADIUS_M, TEXELS, 1);
+        let b = build(CORPUS_SEED, CORPUS_RADIUS_M, TEXELS, 3);
+        assert!(
+            a.h == b.h
+                && a.water == b.water
+                && a.klass == b.klass
+                && a.amp == b.amp
+                && a.cut == b.cut
+        );
+    }
+
+    #[test]
+    fn edges_agree() {
+        let maps = build(CORPUS_SEED, CORPUS_RADIUS_M, TEXELS, 1);
+        let grid = Grid::new(TEXELS, i64::from(CORPUS_RADIUS_M));
+        for &(copy, owner) in &grid.copies {
+            let (a, b) = (copy as usize, owner as usize);
+            let (i, j) = (a % grid.w, a / grid.w % grid.w);
+            if !(1..=TEXELS + 1).contains(&i) || !(1..=TEXELS + 1).contains(&j) {
+                continue;
+            }
+            assert_eq!(maps.h[a], maps.h[b]);
+            assert_eq!(maps.water[a], maps.water[b]);
+            assert_eq!(maps.klass[a], maps.klass[b]);
+            assert_eq!(maps.amp[a], maps.amp[b]);
+        }
+    }
+
+    #[test]
+    fn water_runs_down() {
+        let maps = build(CORPUS_SEED, CORPUS_RADIUS_M, TEXELS, 1);
+        let grid = Grid::new(TEXELS, i64::from(CORPUS_RADIUS_M));
+        let mut rivers = 0;
+        for (c, &h) in maps.h.iter().enumerate() {
+            if grid.kind[c] == 0 || h <= 0 {
+                continue;
+            }
+            let water = maps.water[c];
+            let has_lower = (0..8).any(|d| {
+                let t = grid.owner_of(grid.target(c, d));
+                maps.h[t] < h && (water < 3 || maps.h[t] <= 0 || maps.water[t] >= water)
+            });
+            assert!(has_lower, "texel {c}, {h} mm, flow {water}");
+            rivers += usize::from(water >= 3);
+        }
+        assert!(rivers > 0);
+    }
+}

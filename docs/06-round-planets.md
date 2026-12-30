@@ -46,7 +46,7 @@ From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; 
 
 **One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, four octaves of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
 
-**Face edges.** A face reads its own map and one ring beyond each edge, filled from the neighbour along the neighbour's lines. An edge is a texel line of both faces, and past a corner it runs on as the third face's diagonal, texel on texel [C]. So both faces compute one height along an edge and at a corner, to the bit: 4.8 million posts read from both faces differ by 0 [M]. The crease that stays is a third greater than the ground's own change beside it [M].
+**Face edges.** A face reads its own map and a ring beyond each edge. Each face continues its line into its neighbour and averages both slopes at the edge. Past a corner the ghost texel extrapolates the edge line. A post shifts its place on the sphere and samples the face that holds the shifted point. Both addresses of an edge post therefore produce the same height. The crease that stays is a third greater than the ground's own change beside it [M].
 
 A post on a shared edge or corner is still stamped, edited and hashed only under its address on the lowest face; so are its plant candidate and its edit tile.
 

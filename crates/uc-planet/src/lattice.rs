@@ -175,7 +175,8 @@ pub(crate) fn direction(face: u8, i: i64, j: i64, n: i64) -> [f64; 3] {
     direction_uv(face, coord(i, n), coord(j, n))
 }
 
-pub(crate) fn direction_uv(face: u8, u: f64, v: f64) -> [f64; 3] {
+/// Unit direction on a face from the tangents of its two grid angles.
+pub fn direction_uv(face: u8, u: f64, v: f64) -> [f64; 3] {
     let f = Face::new(face);
     let r = libm::sqrt(1.0 + (u * u + v * v));
     let c = [1.0 / r, u / r, v / r];

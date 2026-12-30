@@ -1,5 +1,8 @@
 //! Ordered results from independent work on scoped threads.
-use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 /// Runs `work` for 0..count, in order of the result, each thread with a state of its own.
 pub fn parallel<S, T: Send>(

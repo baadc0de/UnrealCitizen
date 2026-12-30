@@ -4,8 +4,8 @@
 mod r#gen;
 mod hash;
 pub mod lattice;
-mod pieces;
 mod noise;
+mod pieces;
 mod planet;
 
 pub use lattice::{Node, PatchFrame, PostAddr, owner, step};

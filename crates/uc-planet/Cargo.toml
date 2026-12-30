@@ -4,8 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+arrayvec = "0.7"
 blake3 = "1.8"
 libm = "=0.2.16"
+serde_json.workspace = true
 
 [dev-dependencies]
 png = "0.18"

@@ -1,7 +1,18 @@
-//! Lazy per-face maps, post evaluation and the cross-platform witness.
+//! Body dimensions, post evaluation and the cross-platform witness.
 use std::sync::Arc;
 
-use crate::{Node, PatchFrame, PostAddr, Pieces, r#gen::v1::Joined, hash::mix, lattice};
+use crate::{Node, PatchFrame, Pieces, PostAddr, r#gen::v1::Ground, hash::mix, lattice};
+
+pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
+pub(crate) const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
+const FULL_RELIEF_Q16: u32 = 1 << 16;
+const REFERENCE_DETAIL: u8 = 21;
+/// Millimetres omitted at each nominal detail, indexed from finest to coarsest.
+/// The margins allow for local differences in the fitted relief and river beds.
+const LEFT_OUT_MM: [i64; 12] = [
+    0, 3_000, 5_000, 7_000, 10_000, 15_000, 40_000, 75_000, 80_000, 125_000, 125_000, 125_000,
+];
+const MAP_ONLY_LEFT_OUT_MM: i64 = 2_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Body {
@@ -29,23 +40,31 @@ pub struct Planet {
     seed: u64,
     body: Body,
     k: u8,
-    ground: Joined,
+    ground: Ground,
 }
 
 impl Planet {
+    /// Make the maps for all six faces and fit the pieces to them.
     pub fn new(seed: u64, body: Body, pieces: Arc<Pieces>, threads: usize) -> Result<Self, String> {
-        if !(10_000..=1_300_000).contains(&body.radius_m) || body.relief_q16 > 65536 {
+        if !(100_000..=1_300_000).contains(&body.radius_m) || body.relief_q16 > FULL_RELIEF_Q16 {
             return Err(
-                "planet needs radius_m in 10000..=1300000 and relief_q16 at most 65536".into(),
+                "planet needs radius_m in 100000..=1300000 and relief_q16 at most 65536".into(),
             );
         }
+        if threads == 0 {
+            return Err("planet needs at least one thread".into());
+        }
+        Ok(Self::build(seed, body, pieces, threads))
+    }
+
+    fn build(seed: u64, body: Body, pieces: Arc<Pieces>, threads: usize) -> Self {
         let k = lattice_level(body.radius_m);
-        Ok(Self {
+        Self {
             seed,
             body,
             k,
-            ground: Joined::build(seed, pieces, threads),
-        })
+            ground: Ground::build(seed, body, k, pieces, threads),
+        }
     }
 
     pub fn k(&self) -> u8 {
@@ -57,10 +76,42 @@ impl Planet {
         let (body, face, level, i, j) = a.parts();
         assert!(body == self.body.id && face < 6 && level <= self.k && detail <= self.k);
         assert!(i <= 1 << level && j <= 1 << level);
-        let h = self.ground.post(a.place(self.body.radius_m), detail);
-        let height_mm = (i64::from(self.body.sea_mm) + (h * i64::from(self.body.relief_q16) >> 16))
-            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        // Piece and map levels are relative to the texel grid. On the reference
+        // body the finest grid has level 21.
+        let h = self.ground.post(
+            a.place(self.body.radius_m),
+            detail + REFERENCE_DETAIL - self.k,
+        );
+        let height_mm = if self.body.relief_q16 == FULL_RELIEF_Q16 && self.body.sea_mm == 0 {
+            h as i32
+        } else {
+            (i64::from(self.body.sea_mm) + ((h * i64::from(self.body.relief_q16)) >> 16))
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+        };
         Post { height_mm }
+    }
+
+    pub fn left_out_mm(&self, detail: u8) -> i32 {
+        assert!(detail <= self.k);
+        let unscaled = LEFT_OUT_MM
+            .get(usize::from(self.k - detail))
+            .copied()
+            .unwrap_or(MAP_ONLY_LEFT_OUT_MM);
+        ((unscaled * i64::from(self.body.relief_q16) + 65_535) >> 16) as i32
+    }
+
+    fn corpus(seed: u64) -> Self {
+        Self::build(
+            seed,
+            Body {
+                id: 1,
+                radius_m: CORPUS_RADIUS_M,
+                sea_mm: 0,
+                relief_q16: FULL_RELIEF_Q16,
+            },
+            Arc::new(Pieces::sample()),
+            1,
+        )
     }
 
     fn posts_hash(&self) -> blake3::Hash {
@@ -144,16 +195,14 @@ fn lattice_hash() -> blake3::Hash {
 }
 
 pub fn witness() -> String {
-    let corpus = Body {
-        id: 1,
-        radius_m: 10_000,
-        sea_mm: 0,
-        relief_q16: 4096,
-    };
-    let planet = Planet::new(0x7C3A_91E5_0000_0001, corpus, Arc::new(Pieces::sample()), 1).unwrap();
+    let planet = Planet::corpus(CORPUS_SEED);
     format!(
         "planet lattice={} posts={}",
         lattice_hash(),
         planet.posts_hash()
     )
 }
+
+#[cfg(test)]
+#[path = "ground_tests.rs"]
+mod ground;
