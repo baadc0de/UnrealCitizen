@@ -45,6 +45,8 @@ at start and closes.
 
 ## 2. Download and start
 
+SC Viewer runs on an independently maintained fork of Unreal Engine. It is not an official Epic Games release.
+
 1. Open the [latest release](https://github.com/baadc0de/UnrealCitizen/releases/latest) and download
    `SCViewer-<version>-win64.zip` under **Assets** (about 0.5 GB).
 2. Unzip it into a folder you can write to, for example `C:\Games` or `D:\Games`. This makes a folder `SCViewer`.
@@ -80,7 +82,8 @@ the exact error.
 
 ## 4. Pick a hangar, a ship and a paint
 
-The menu opens by itself at start. Open it any time with **F1** or **Menu (F1)** in the top bar.
+The menu opens by itself at start. Open it any time with **F1** or **Menu (F1)** in the top bar. Click **About** for the
+engine notice and trademark credits.
 
 ![The menu: hangars, vehicles and paints](images/menu.jpg)
 

@@ -42,6 +42,10 @@ SCBRIDGE_API UWorld* ViewerWorld();
 SCBRIDGE_API void SetAppName(const FText& Name);
 SCBRIDGE_API FText AppName();
 
+/** Optional engine notice supplied by the application. */
+SCBRIDGE_API void SetEngineNotice(const FText& Notice);
+SCBRIDGE_API FText EngineNotice();
+
 /** Whether ships and environments stream their cooked levels (/Game/SC/Ships, /Game/SC/Hangars) when the project has
  *  them (default) or always import from the archive through the local cache (the viewer: it does not cook). */
 SCBRIDGE_API void SetCookedLevels(bool bUse);
