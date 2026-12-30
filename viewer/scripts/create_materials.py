@@ -316,6 +316,11 @@ class Graph:
                 return
         raise RuntimeError(f"{self.m.get_name()}: cannot link {a.get_name()} -> {b.get_name()}.{names}")
 
+    def mean_light(self, name):
+        """The brightness of a picture's mean colour (FSCMaterialBuilder MeanLight; white: the picture as it is), never 0."""
+        mean = self.op(unreal.MaterialExpressionDotProduct, self.vector(name, (1, 1, 1)), self.const3((1 / 3, 1 / 3, 1 / 3)))
+        return self.op(unreal.MaterialExpressionMax, mean, self.const(1.0e-3))
+
     def glow(self, colour, alpha, ramp=False):
         """Emission = colour x Emissive x EmissiveStrength (builder: cd/m2 from the game's glow rule, FSCStarEngine; 0 when the material does not emit),
         optionally from the emittance map, gated by texture alpha above AlphaGlowCutoff: a step, or with `ramp` the
@@ -405,6 +410,8 @@ def surface_master(name, second=False, translucent=False):
     if second:
         emissive = g.mul(emissive, g.one_minus(g.mul(weight, g.scalar("BlendLayerMaskGlow", 0.0, "Second Layer"))))
     base = g.mul(base, vertex_albedo)
+    if translucent:
+        base = g.mul(base, g.scalar("LitAmount", 1.0))
     slab = g.slab(g.conserve(base, f0), f0, None, g.gloss_to_roughness(smooth), normal, emissive, front=not translucent)
     if translucent:
         g.weight(slab, alpha)
@@ -1203,7 +1210,9 @@ def translucent_master():
     """M_SC_Translucent: lit translucent surface for faded / blended Illum (Opacity < 1, alpha_config blend):
     coverage = diffuse alpha x Opacity x vertex alpha through a Substrate weight. The glow is masked by that same coverage
     above AlphaGlowCutoff (Illum GetMaterialAttribs: alphaGlowMask of the finished opacity) and blended by it once more, so a
-    surface of 1 % opacity adds a ten-thousandth of its glow. Such records are authored so: hangar fields have Glow 2 at 0.01."""
+    surface of 1 % opacity adds a ten-thousandth of its glow. Such records are authored so: hangar fields have Glow 2 at 0.01.
+    LitAmount 0: the surface is light, not matter, and takes no light of its surroundings (FSCMaterialBuilder).
+    PictureMean: the mean colour of a field's picture, which its glow is divided by."""
     g = Graph("M_SC_Translucent", unreal.BlendMode.BLEND_TRANSLUCENT,
               unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
     uv, diffuse, normal, coverage = decal_surface(g, moving=True)
@@ -1213,7 +1222,8 @@ def translucent_master():
     vertex_albedo, vertex_glow, vertex_alpha = g.vertex_illum()  # Illum %VERTCOLORS (WP-U2c)
     coverage = g.mul(coverage, vertex_alpha)
     emissive = g.mul(g.glow(base, coverage, ramp=True), vertex_glow)
-    base = g.mul(base, vertex_albedo)
+    emissive = g.op(unreal.MaterialExpressionDivide, emissive, g.mean_light("PictureMean"))
+    base = g.mul(g.mul(base, vertex_albedo), g.scalar("LitAmount", 1.0))
     slab = g.slab(g.conserve(base, f0), f0, None, g.roughness("", uv), normal, emissive, front=False)
     g.weight(slab, coverage)
     return g.save()
@@ -1334,13 +1344,14 @@ float2 lines = 0.0;
     n *= n; n *= n; n *= n;
     lines += n;
 }
-float3 light = Texture2DSample(RingGradient, View.SharedBilinearClampedSampler, float2(ring, open)).rgb * RingColour * lines.x;
-light += Texture2DSample(RimGradient, View.SharedBilinearClampedSampler, float2(rim, rim)).rgb * RimColour * lines.y;
+float3 light = Texture2DSample(RingGradient, View.SharedBilinearClampedSampler, float2(ring, open)).rgb * RingColour * lines.x / RingMean;
+light += Texture2DSample(RimGradient, View.SharedBilinearClampedSampler, float2(rim, rim)).rgb * RimColour * lines.y / RimMean;
 return light * Colour * Strength;"""
 
 
 def ping_master():
-    """M_SC_Ping: Ping.cfx surfaces (PING), additive, unlit and two-sided: a force field is seen from both sides."""
+    """M_SC_Ping: Ping.cfx surfaces (PING), additive, unlit and two-sided: a force field is seen from both sides. Ours:
+    each gradient is divided by its mean (RingMean, RimMean), so the authored glow is the mean light of its lines."""
     check_ported(PING_PORTED)
     g = Graph("M_SC_Ping", unreal.BlendMode.BLEND_ADDITIVE, two_sided=True)
 
@@ -1360,6 +1371,7 @@ def ping_master():
                      RimNoise=picture("RimNoiseMap", g.white, ST.SAMPLERTYPE_COLOR),
                      RingGradient=picture("RingGradientMap", g.white_linear, ST.SAMPLERTYPE_MASKS),
                      RimGradient=picture("RimGradientMap", g.white_linear, ST.SAMPLERTYPE_MASKS),
+                     RingMean=g.mean_light("RingMean"), RimMean=g.mean_light("RimMean"),
                      Tiling=pair("NoiseOctave0", "NoiseOctave1"), Speed=pair("NoiseSpeed0", "NoiseSpeed1"),
                      RingColour=g.vector("DiffuseColor", (1, 1, 1)), RimColour=g.vector("SpecularColor", (1, 1, 1)),
                      Colour=g.vector("EmissiveColor", (1, 1, 1)), Strength=g.scalar("EmissiveStrength", 0.0),

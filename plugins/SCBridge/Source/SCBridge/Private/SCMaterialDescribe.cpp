@@ -284,6 +284,15 @@ void Direct(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPa
     SurfaceGloss(D, Sub, A);
     Emission(D, Sub, A);
 }
+/** A picture of a field's light says where the light is, not how much of it there is: the master divides it by its mean
+ *  (Param, the picture's mean colour once it is decoded), so that the authored glow is the mean light of the field. */
+void MeanLight(FSCMaterialDesc& D, const TCHAR* Param, const TCHAR* Map)
+{
+    const FSCTextureKey* Key = D.Textures.Find(Map);
+    if (!Key) return;
+    D.Vectors.Add(Param, FLinearColor::White);
+    D.VectorMeans.Add(Param, FSCTextureKey(*Key));
+}
 /** Ping.cfx (M_SC_Ping): a noise and a gradient for the ring (TexSlot1, 3) and for the rim (TexSlot4, 11), which are the shader's
  *  $Diffuse, $CustomMap, $Specular and $CustomSecondaryMap (StarCitizen.exe 5.0.205.51942 sub_140b27480), the colours of the two,
  *  and the shader's parameters, with its own defaults where the material has none. */
@@ -295,6 +304,8 @@ void Ping(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, float Opacity
     Picture(4, TEXT("RimNoiseMap"), ESCTextureRole::Color);
     Picture(3, TEXT("RingGradientMap"), ESCTextureRole::Linear);
     Picture(11, TEXT("RimGradientMap"), ESCTextureRole::Linear);
+    MeanLight(D, TEXT("RingMean"), TEXT("RingGradientMap"));
+    MeanLight(D, TEXT("RimMean"), TEXT("RimGradientMap"));
     D.Vectors.Add(TEXT("DiffuseColor"), A.Color(TEXT("Diffuse"), FLinearColor::White));
     D.Vectors.Add(TEXT("SpecularColor"), A.Color(TEXT("Specular"), FLinearColor::Black));
     D.Vectors.Add(TEXT("EmissiveColor"), A.Color(TEXT("Emissive"), FLinearColor::Black));
@@ -302,6 +313,16 @@ void Ping(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, float Opacity
     for (const auto& Default : Game.PingDefaults) D.Scalars.Add(Default.Key, A.Param(*Default.Key.ToString(), float(Default.Value)));
     // PingPS: the material's linear glow, but never less than one scene unit, and at most 0.99 of the opacity.
     D.Scalars.Add(TEXT("EmissiveStrength"), float(FMath::Max(Game.GlowNits(AuthoredGlow(A)), Game.SceneUnitNits)) * FMath::Min(Opacity, 0.99f));
+}
+/** A blended surface that glows with at least one unit of the scene and reflects nothing (Specular 0,0,0, which no matter
+ *  has) is light, not matter: the light of a room makes no patches on it. When its picture moves as well, it is a field. */
+void LitAmount(FSCMaterialDesc& D, const FAuthored& A)
+{
+    const bool bLight = A.Color(TEXT("Specular"), FLinearColor::White).IsAlmostBlack()
+        && D.Scalars.FindRef(TEXT("EmissiveStrength")) >= FSCStarEngine::Get().SceneUnitNits;
+    D.Scalars.Add(TEXT("LitAmount"), bLight ? 0.f : 1.f);
+    const FLinearColor* Speed = D.Vectors.Find(TEXT("UVSpeed"));
+    if (bLight && D.Master == ESCMaster::Translucent && Speed && (Speed->R != 0.f || Speed->G != 0.f)) MeanLight(D, TEXT("PictureMean"), TEXT("DiffuseMap"));
 }
 /** The constant move of a blended surface's picture (TexMod_*OscillatorType 2): rate x amplitude turns per second. The other
  *  modes stand still. */
@@ -1068,7 +1089,11 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
             IllumBlend(D, Sub, A);
             if (D.Blend == ESCBlend::Translucent) D.Scalars.Add(TEXT("Opacity"), Opacity);
         }
-        if (D.Master == ESCMaster::Translucent || (D.Master == ESCMaster::IllumBlend && D.Blend == ESCBlend::Translucent)) MovingPicture(D, Sub);
+        if (D.Master == ESCMaster::Translucent || (D.Master == ESCMaster::IllumBlend && D.Blend == ESCBlend::Translucent))
+        {
+            MovingPicture(D, Sub);
+            LitAmount(D, A);
+        }
         if (F == TEXT("DisplayScreen")) PanePrint(D, Sub, A); // reports an enabled sheet whose export is missing
         if (F == TEXT("HairPBR")) Hair(D, Sub, A);
         const bool bDecalInputs = D.Master == ESCMaster::MeshDecal || D.Master == ESCMaster::Translucent;

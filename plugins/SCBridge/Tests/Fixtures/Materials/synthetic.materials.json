@@ -3176,6 +3176,10 @@
      "value": "0,0,0"
     },
     {
+     "name": "Specular",
+     "value": "0,0,0"
+    },
+    {
      "name": "Opacity",
      "value": "0.01"
     },

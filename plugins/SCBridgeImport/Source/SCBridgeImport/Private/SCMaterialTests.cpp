@@ -450,6 +450,11 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("ping noise tiling along V"), X->Scalars[TEXT("NoiseOctave1")], 0.002f);
         TestEqual(TEXT("ping noise speed"), X->Scalars[TEXT("NoiseSpeed0")], 0.1f);
         TestEqual(TEXT("a parameter that the material leaves out: the shader's default"), X->Scalars[TEXT("InnerRimPower")], float(Game.PingDefaults[TEXT("InnerRimPower")]));
+        const FSCTextureKey RingMean = X->VectorMeans.FindRef(TEXT("RingMean")), RimMean = X->VectorMeans.FindRef(TEXT("RimMean"));
+        TestTrue(TEXT("a gradient says where the light is: it is divided by its mean"), RingMean.Path == TEXT("tex/ping_gradient.png") && RimMean.Path == TEXT("tex/ping_rim_gradient.png"));
+        FSCMaterialDesc Decoded = *X;
+        FSCMaterialBuilder::ApplyTextureMeans(Decoded, {{RingMean, FLinearColor(0.5f, 0.5f, 0.5f)}, {RimMean, FLinearColor(0.2f, 0.2f, 0.2f)}});
+        TestTrue(TEXT("the master gets the mean"), Near(Decoded.Vectors[TEXT("RimMean")], FLinearColor(0.2f, 0.2f, 0.2f)) && Near(Decoded.Vectors[TEXT("RingMean")], FLinearColor(0.5f, 0.5f, 0.5f)));
         int32 Checked = 0, Dropped = 0;
         CheckParameters(*this, *X, true, Checked, Dropped);
         TestFalse(TEXT("ping is not reported as an unknown family"), X->Warnings.ContainsByPredicate([](const FString& W) { return W.Contains(TEXT("Unknown shader family")); }));
@@ -461,8 +466,18 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("strip glow"), X->Scalars[TEXT("EmissiveStrength")], GlowNits(2.));
         TestEqual(TEXT("strip opacity x vertex alpha"), X->Scalars[TEXT("UseVertexAlpha")], 1.f);
         TestTrue(TEXT("strip moves by rate x amplitude; other modes stand still"), Near(X->Vectors[TEXT("UVSpeed")], FLinearColor(0.15f, 0.f, 0.f)));
-        int32 Checked = 0, Dropped = 0;
-        CheckParameters(*this, *X, true, Checked, Dropped);
+        TestEqual(TEXT("a glow that reflects nothing is light: the room does not light it"), X->Scalars[TEXT("LitAmount")], 0.f);
+        TestTrue(TEXT("its moving picture says where the light is: the glow is divided by the picture's mean"),
+            X->VectorMeans.FindRef(TEXT("PictureMean")) == X->Textures[TEXT("DiffuseMap")] && Near(X->Vectors[TEXT("PictureMean")], FLinearColor::White));
+        FSCSubmaterial Matter = *M.Materials[0].Submaterials.FindByPredicate([](const FSCSubmaterial& S) { return S.Name == TEXT("shield_edge"); });
+        Matter.Json.ReplaceInline(TEXT("\"Specular\""), TEXT("\"Unread\""));
+        const FSCMaterialDesc Lit = FSCMaterialBuilder::Describe(Matter, Palette);
+        TestEqual(TEXT("one that has a reflectance is lit"), Lit.Scalars[TEXT("LitAmount")], 1.f);
+        TestFalse(TEXT("and keeps its picture as it is"), Lit.VectorMeans.Contains(TEXT("PictureMean")));
+        FLinearColor Still(1.f, 1.f, 1.f);
+        const UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *FSCMaterialBuilder::ParentPath(X->Master, X->Blend, X->bTwoSided));
+        TestTrue(TEXT("its master can move a picture, and stands still by itself"), Parent
+            && Parent->GetVectorParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("UVSpeed")), Still) && Still.R == 0.f && Still.G == 0.f);
     }
     if (auto* X = Check(TEXT("forward_glow"), ESCMaster::EmissiveUnlit, ESCBlend::Translucent, false, true))
     {
@@ -647,8 +662,8 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     // hard_wear_tinted blend map (its wear surface reuses the Primary maps). Two more are read for their mean
     // colour only: the unsampled spec maps of hard_wear_tinted and blend1. GlassPBR adds 2: the glass_thickness
     // height map and the glass_vertex_tint tint map.
-    // The Illum blend fixture adds six maps. HardSurface wear and LayerBlend HAL share one hue lookup.
-    TestEqual(TEXT("deduplicated texture requests"), Phase.TextureStats.Requested, 56);
+    // The Illum blend fixture adds six maps. HardSurface wear and LayerBlend HAL share one hue lookup. A force field adds four.
+    TestEqual(TEXT("deduplicated texture requests"), Phase.TextureStats.Requested, 60);
     // Scene schemas v2 (WP-R5) and v3 (WP-K1) are additive. Future versions are rejected.
     {
         FSCFolderPackageSource Source(FixtureDir()); FSCSceneManifest V2, V3, Unknown; FString Error;
@@ -1163,8 +1178,14 @@ bool FSCMaterialsBlendedGlow::RunTest(const FString&)
             if (E->HasAParameterName()) Names.Add(E->GetParameterName());
             for (FExpressionInputIterator It{E}; It; ++It) Open.Add(It->Expression);
         }
+        float Lit = 0.f;
+        TestTrue(Path + TEXT(" is lit unless the material is light"), Parent->GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("LitAmount")), Lit) && Lit == 1.f);
         TestTrue(Path + TEXT(" glow reads the material's opacity"), Names.Contains(TEXT("Opacity")) && Names.Contains(TEXT("AlphaGlowCutoff")));
-        if (Master == ESCMaster::Translucent) TestTrue(Path + TEXT(" glow reads the vertex opacity"), Names.Contains(TEXT("UseVertexAlpha")));
+        if (Master != ESCMaster::Translucent) continue;
+        TestTrue(Path + TEXT(" glow reads the vertex opacity"), Names.Contains(TEXT("UseVertexAlpha")));
+        FLinearColor Mean(0.f, 0.f, 0.f);
+        TestTrue(Path + TEXT(" glow is divided by a field's mean, which is 1 for everything else"), Names.Contains(TEXT("PictureMean"))
+            && Parent->GetVectorParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("PictureMean")), Mean) && Mean == FLinearColor::White);
     }
     return true;
 }

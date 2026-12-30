@@ -84,13 +84,9 @@ shader rebuild. No C++ change.
   `M_SC_MeshDecal` (DBuffer colour decal via Substrate *Convert To Decal*),
   `M_SC_MeshDecal_Relief` (DBuffer normal + roughness only), `M_SC_Translucent` (lit forward/faded
   surfaces), `M_SC_Emissive_Unlit` (additive screens), plus 4×4 neutral default textures.
-  `M_SC_Ping` (2026-11-26): the game's `Ping` shader, which the exporter gives no family (`Unknown`), so the describer
-  maps it by shader name. Hangar atmosphere force fields (`hangar_shield_a` `shield_interference`) use it; before this
-  they fell back to the opaque `M_SC_Fallback` and showed as a flat sheet across the hangar mouth. Additive, unlit,
-  two-sided. Emissive colour × Glow (the Illum rule) × the `TexSlot1` noise, tiled by `NoiseOctave0` and panned by
-  `NoiseSpeed0`, raised by a rim term (`RimWeight` × (1 − |N·V|)^`OuterRimPower`) and an intersection glow
-  (`IntersectionWeight` × (1 − depth fade over `IntersectionRimSoftening` m)). The shader text is not in the archive,
-  so the curves are an approximation named after its public parameters.
+  `M_SC_Ping`: the game's `Ping` shader, which the exporter gives no family (`Unknown`), so the describer maps it by
+  shader name. Force fields of hangar doors use it (`hangar_shield_a` `shield_interference`). Additive, unlit, two-sided:
+  see "Force fields" below.
 - **`FSCMaterialBuilder`** (`Public/SCMaterialBuilder.h`, `Private/SCMaterialDescribe.cpp` pure mapping,
   `Private/SCMaterialBuilder.cpp` MID creation): family → master, roles → texture params, authored
   attributes / public params / palette routing → scalars and colours, blend/two-sided/D6 decision.
@@ -603,7 +599,7 @@ in git), DataCore or the P4k. Nothing is tuned from the reference images.
 | Separate wear layer | `%WEAR_LAYER`: `BlendLayers_SeparatePrimaryAndWear`, second layer with its own maps, tint, F0, gloss | `layer_manifest[]` layer `Wear` | `Wear*` parameters (same set as `Layer0*`) |
 | Tinted wear | no `%WEAR_LAYER`: `BlendLayers_TintedPrimaryWear` + `LayerAttribs_ApplyWearTints`: the primary maps with wear tints | `WearDiffuseColor`, `WearSpecularColor`, `WearGlossiness`, palette `wear_tint` / `wear_gloss` | `Wear*` filled from the Layer0 maps × the wear tints |
 | Vertex AO | `attribs.Albedo.rgb *= attribs.AO; attribs.Reflectance.rgb *= attribs.AO` | `COLOR_0` B | graph |
-| Emission | `GetMaterialAttribs`: `glowColour = attribs.Albedo` (wear-blended, after AO) `× saturate((alpha − AlphaGlowCutoff) / (1 − AlphaGlowCutoff)) × vertData.glow` | `COLOR_0` G | `Graph.glow(..., ramp=True)` × vertex glow (other masters keep their step gate) |
+| Emission | `GetMaterialAttribs`: `glowColour = attribs.Albedo` (wear-blended, after AO) `× saturate((alpha − AlphaGlowCutoff) / (1 − AlphaGlowCutoff)) × vertData.glow` | `COLOR_0` G | `Graph.glow(..., ramp=True)` × vertex glow (opaque masters without a blend layer keep their step gate) |
 
 The constants are the game's `#define`s in `layerLibConstants.cfi`: `PaintComplementStart 0.9`,
 `PaintPrimerStart 0.5`, `ClothComplementStart 0.75` (the cross-review could not see this file; it was missing
@@ -898,3 +894,33 @@ decoded all requested textures, and no longer issued the paint/cloth hue warning
 GPU timing used the same settled orbit pose at full resolution, with dynamic resolution off, under the exclusive
 lock. On the RTX 4090, the median GPU frame was 5.44 ms in both six-second samples. The 95th percentile was
 5.49 ms before and 5.48 ms after. Both captures precede the frame cap added by REND-6.
+
+## Force fields (2026-12-30)
+
+A hangar's door field has two materials: strips of blended Illum (`shield_edge`) and a Ping sheet (`shield_interference`).
+Each was switched off in turn in Levski's medium hangar, seen straight on. The strips made the bright flat sheet: without them the
+field's luminance in the picture fell from 0.58 to 0.014, without the sheet it stayed at 0.58.
+
+**The glow of blended Illum.** `Illum.cfxb` `GetMaterialAttribs` masks the glow by the finished opacity, `saturate((opacity − AlphaGlowCutoff) /
+(1 − AlphaGlowCutoff))`, where the opacity is the picture's alpha × `Opacity` × vertex alpha. The pass then blends by the same opacity.
+The glow thus falls with the square of the opacity: `Glow` 2 at `Opacity` 0.01 is a faint veil. Our masters masked it by the picture's
+alpha alone and drew it a hundred times too bright. `M_SC_Translucent` and `M_SC_Illum_Blend_Translucent` now use the finished
+opacity, for every blended Illum surface. `UVSpeed` moves its picture by the constant TexMod mode (type 2): rate × amplitude turns per second.
+
+**Light, not matter (our reading).** The game also lights such a surface. At the door our lamps are so strong that their patches showed
+on the veil as pale rectangles. A blended surface that glows with at least one scene unit and has `Specular` 0,0,0 reflects nothing, as
+no matter does, so we take it for light: `LitAmount` 0 leaves out its lit colour. Glow strips, markings and holograms are authored
+so as well; their glow hides the lit colour anyway.
+
+**A pattern says where the light is, the glow how much (our reading).** With the record's values alone the field was all but gone: a hundredth
+of the glow, times a noise of mean 0.2 (strips) or a gradient of mean 0.15 (Ping). So we divide such a picture by its mean colour, which the
+import measures (`FSCMaterialDesc::VectorMeans`; `PictureMean`, `RingMean`, `RimMean`), and the record's `Glow` and `Opacity` give the mean light.
+This holds for both gradients of Ping, and for light (as above) of blended Illum whose picture moves. A picture that stands still, a sign
+or a lamp, stays as it is.
+
+**Ping.** `M_SC_Ping` follows `Ping.cfxb` `PingPS`, `ComputeDepthIntersection`, `ComputeRim` and `GenNoise`. It adds two layers of light. The ring
+follows the distance to what lies behind. The rim follows the angle of view and fades out where the field touches the hangar.
+A gradient turns each amount into lines, and a moving noise lets only its brightest threads through. `NoiseOctave0` / `1` are the noise's tiling
+along U and V, `NoiseSpeed0` / `1` its speed. The strength is the material's glow, but at least one scene unit. `DepthOffset` is left out.
+
+`SCBridge.Materials.FamilyMapping` checks the values, `SCBridge.Materials.BlendedGlow` what the masters' glow reads.
