@@ -4,6 +4,20 @@
 #include "SCTreeSkeleton.h"
 #include "StaticMeshAttributes.h"
 
+SCTreeSkeleton::FWeights SCTreeBoneGeometry::RootWeights(const SCTreeSkeleton::FTree& Tree, double HeightCm)
+{
+    const int32 Count = Tree.Bones.Num();
+    const double Base = Tree.Bones[0].Pivot.Z;
+    const double Height = Tree.Bones.Last().Pivot.Z - Base;
+    const double T = FMath::Clamp((HeightCm - Base) / Height, 0., 1.) * (Count - 1);
+    SCTreeSkeleton::FWeights Weights;
+    Weights.Joints[0] = FMath::Min(Count - 2, FMath::FloorToInt(T));
+    Weights.Joints[1] = Weights.Joints[0] + 1;
+    Weights.Values[1] = float(T - Weights.Joints[0]);
+    Weights.Values[0] = 1.f - Weights.Values[1];
+    return Weights;
+}
+
 namespace
 {
 struct FCornerData
@@ -99,15 +113,7 @@ bool SCTreeBoneGeometry::Prepare(FSCDerivedMesh& Mesh, const TSet<int32>& CardSl
             Tree.Bones.Add({Base + FVector::UpVector * (Height * B / (Count - 1)), FVector::UpVector,
                 B - 1, EWindGroup::Trunk});
         for (const FVertexInstanceID Corner : D.VertexInstances().GetElementIDs())
-        {
-            const double T = FMath::Clamp((Positions[D.GetVertexInstanceVertex(Corner)].Z - Base.Z) / Height, 0., 1.) * (Count - 1);
-            FWeights Weights;
-            Weights.Joints[0] = FMath::Min(Count - 2, FMath::FloorToInt(T));
-            Weights.Joints[1] = Weights.Joints[0] + 1;
-            Weights.Values[1] = float(T - Weights.Joints[0]);
-            Weights.Values[0] = 1.f - Weights.Values[1];
-            Encode(Corner, Weights);
-        }
+            Encode(Corner, RootWeights(Tree, Positions[D.GetVertexInstanceVertex(Corner)].Z));
         return true;
     }
     for (int32 I = 0; I < Faces.Num(); ++I)

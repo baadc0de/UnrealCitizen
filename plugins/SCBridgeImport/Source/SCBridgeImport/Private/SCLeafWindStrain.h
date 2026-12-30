@@ -12,6 +12,7 @@ struct FStrain
 {
     int32 Triangles = 0;
     int32 Torn = 0;
+    int32 MixedSkin = 0;
     double MaxRelativeChange = 0.;
 };
 

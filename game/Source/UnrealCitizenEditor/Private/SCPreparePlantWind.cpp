@@ -13,6 +13,8 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "UObject/Package.h"
@@ -29,15 +31,70 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
     FSCDerivedMesh Derived;
     SCTreeSkeleton::FTree Tree;
     if (!FSCMeshImporter::Derive(Source, Glb, Derived, Error, Sidecars, nullptr, nullptr, &Tree, Budget, SprayBudget)) return false;
+    FSCDerivedMesh LeafGeometry;
+    SCTreeSkeleton::FTree LeafTree;
+    UMaterialInterface* Master = nullptr;
+    if (!Derived.CutLeafSlots.IsEmpty())
+    {
+        Master = LoadObject<UMaterialInterface>(nullptr,
+            TEXT("/SCBridge/Materials/M_SC_Vegetation_LeafTurn.M_SC_Vegetation_LeafTurn"));
+        if (!Master)
+        {
+            Error = TEXT("the prepared leaf turn material is missing");
+            return false;
+        }
+        const auto Mode = bCover ? FSCMeshImporter::ELeafTurn::Stalk : FSCMeshImporter::ELeafTurn::Crown;
+        FString LeafError;
+        if (FSCMeshImporter::Derive(Source, Glb, LeafGeometry, LeafError, Sidecars, nullptr, nullptr, &LeafTree, Budget, SprayBudget, Mode)
+            && LeafGeometry.RigidLeafCount > 0 && LeafGeometry.CutLeafSlots.Num() == Derived.CutLeafSlots.Num())
+        {
+            const SCTreeWindFit::FLeafTurn Turn{*Master, Sidecars.IsEmpty() ? nullptr : Sidecars[0], FVector::ForwardVector};
+            if (Turn.Check(LeafGeometry, LeafError)) RigidLeafSlots = LeafGeometry.RigidLeafSlots;
+        }
+        UE_LOGF(LogTemp, Display, "SC_PREPARE leaf mesh=%ls blades=%d rule=%ls reason=%ls", *Glb, LeafGeometry.RigidLeafCount,
+            !RigidLeafSlots.IsEmpty() ? TEXT("rigid") : bCover ? TEXT("rooted") : TEXT("original"), *LeafError);
+    }
+
+    // Fit using the authored wind attributes. The turning mesh uses those UV channels for blade pivots.
     SCTreeWindFit::FPlantFit Fit;
-    if (!SCTreeWindFit::MeasurePlant(Derived, Tree, Static, FMath::Max(Height, ReferenceHeight), Fit))
+    if (!SCTreeWindFit::MeasurePlant(Derived, Tree, Static, FMath::Max(Height, ReferenceHeight), Fit, !RigidLeafSlots.IsEmpty() && !bCover))
     {
         Error = TEXT("could not calibrate the plant's bend");
         return false;
     }
 
     UPackage* Package = CreatePackage(*PackagePath);
-    Mesh = SCTreeWindFit::BuildMesh(*Package, FPackageName::GetShortName(PackagePath), Derived, Tree, Static, Error);
+    if (RigidLeafSlots.IsEmpty())
+        Mesh = SCTreeWindFit::BuildMesh(*Package, FPackageName::GetShortName(PackagePath), Derived, Tree, Static, Error);
+    else
+    {
+        const SCTreeWindFit::FLeafTurn Turn{*Master, Sidecars.IsEmpty() ? nullptr : Sidecars[0], FVector::ForwardVector};
+        Mesh = SCTreeWindFit::BuildMesh(*Package, FPackageName::GetShortName(PackagePath), LeafGeometry, LeafTree, Static, Error, &Turn);
+        if (Mesh)
+            for (int32 Slot = 0; Slot < Static.GetNumMaterials(); ++Slot)
+            {
+                auto* Original = Static.GetMaterial(Slot);
+                const bool bTurn = RigidLeafSlots.Contains(Slot);
+                static const FName Flexibility(TEXT("Wind_AssetFlexibiliy"));
+                static const FName Noise(TEXT("Wind_AssetNoiseIntensity"));
+                float Value;
+                if (!bTurn && !(Original && Original->GetScalarParameterValue(Flexibility, Value))) continue;
+                auto* Material = NewObject<UMaterialInstanceConstant>(Package, FName(*FString::Printf(TEXT("Leaf_%d"), Slot)),
+                    RF_Public | RF_Standalone);
+                auto& Edit = Material->GetPartial<FMaterialInstanceConstantBuildData>();
+                Edit.SetParentEditorOnly(bTurn ? Master : Original);
+                if (bTurn)
+                    Edit.CopyMaterialUniformParametersEditorOnly(Original, false);
+                else
+                {
+                    // This component evaluates offsets for turning leaves. The bones already move its other surfaces.
+                    Edit.SetScalarParameterValueEditorOnly(FMaterialParameterInfo(Flexibility), 0.f);
+                    Edit.SetScalarParameterValueEditorOnly(FMaterialParameterInfo(Noise), 0.f);
+                }
+                Material->PostEditChange();
+                Mesh->GetMaterials()[Slot].MaterialInterface = Material;
+            }
+    }
     if (!Mesh) return false;
     using SCTreeWindFit::FPlantFit;
     UAnimSequence* Rest = SCTreeWindFit::PlantSequence(*Mesh, *Package, TEXT("Rest"), Fit, 0, 0.);
@@ -142,7 +199,9 @@ bool SCPreparePlantWind::FAsset::Bind(UInstancedSkinnedMeshComponent& Component,
     }
     Component.SetTransformProvider(Provider);
     Component.SetAnimationMinScreenSize(.001f);
-    Component.SetEvaluateWorldPositionOffset(false);
+    Component.SetEvaluateWorldPositionOffset(!RigidLeafSlots.IsEmpty());
+    if (!RigidLeafSlots.IsEmpty())
+        Component.SetWorldPositionOffsetDisableDistance(1500 + FMath::CeilToInt(Mesh->GetBounds().SphereRadius));
     Component.SetCollisionProfileName(TEXT("NoCollision"));
     Component.ComponentTags.Add(SCPlantWind::Tag);
     return true;

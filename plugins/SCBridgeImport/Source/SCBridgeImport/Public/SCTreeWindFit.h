@@ -16,6 +16,7 @@ namespace SCTreeWindFit
 constexpr int32 FrameRate = 60;
 // Our look: make the authored branch and spray movement legible from 50 m.
 inline constexpr double CanopyMotionGain = 4.48;
+inline constexpr double BranchRollDegreesPerMps = 1.5;
 struct FFit
 {
     // Skin transforms in tree space and frame order: 6 m/s, 10 m/s, 10 m/s sliding.
@@ -25,7 +26,7 @@ struct FFit
 };
 
 SCBRIDGEIMPORT_API bool Measure(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree, const UStaticMeshComponent& Static,
-             FVector Direction, FFit& Fit, bool bRollProof = false);
+             FVector Direction, FFit& Fit, bool bRollProof = false, bool bPinFeet = false);
 SCBRIDGEIMPORT_API UAnimSequence* Sequence(USkeletalMesh& Mesh, UObject& Outer, const FFit& Fit, int32 WindIndex);
 
 struct FLeafTurn
@@ -33,6 +34,7 @@ struct FLeafTurn
     UMaterialInterface& Master;
     const FSCMaterialSet* Materials;
     FVector WindDirection;
+    SCBRIDGEIMPORT_API bool Check(const FSCDerivedMesh& Derived, FString& Error) const;
 };
 
 SCBRIDGEIMPORT_API USkeletalMesh* BuildMesh(UPackage& Package, const FString& Name, FSCDerivedMesh& Derived,
@@ -62,7 +64,7 @@ inline int32 SprayBudget(double HeightCm, bool bCover)
 }
 
 SCBRIDGEIMPORT_API bool MeasurePlant(const FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree,
-    const UStaticMeshComponent& Static, double ReferenceHeight, FPlantFit& Fit);
+    const UStaticMeshComponent& Static, double ReferenceHeight, FPlantFit& Fit, bool bBranchRoll = false);
 SCBRIDGEIMPORT_API UAnimSequence* PlantSequence(USkeletalMesh& Mesh, UObject& Outer, FName Name,
     const FPlantFit& Fit, int32 Speed, double DirectionRadians);
 }

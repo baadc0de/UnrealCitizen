@@ -83,7 +83,7 @@ bool Wind(UWorld& World, float Speed)
     return true;
 }
 
-bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FString& Error, bool bLeafProof)
+bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FString& Error, bool bLeafProof, bool bPinFeet)
 {
     if (IFileManager::Get().FileExists(*(Folder / TEXT("Tree.uasset"))))
     {
@@ -133,7 +133,7 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     }
 
     SCTreeWindFit::FFit Fit;
-    if (!SCTreeWindFit::Measure(Derived, Tree, **Original, Proof.Direction, Fit, bLeafProof))
+    if (!SCTreeWindFit::Measure(Derived, Tree, **Original, Proof.Direction, Fit, bLeafProof, bPinFeet))
     {
         Error = TEXT("could not fit the skeletal motion to the measured material wind");
         return false;
@@ -162,15 +162,17 @@ bool Load(UWorld& World, const FString& PackageRoot, const FString& Folder, FStr
     {
         FSCDerivedMesh LeafGeometry;
         SCTreeSkeleton::FTree LeafTree;
-        if (!FSCMeshImporter::Derive(Source, Placement.MeshAsset, LeafGeometry, Error, Sets, nullptr, nullptr, &LeafTree, 64, 160, true))
+        if (!FSCMeshImporter::Derive(Source, Placement.MeshAsset, LeafGeometry, Error, Sets, nullptr, nullptr, &LeafTree, 64, 160,
+            FSCMeshImporter::ELeafTurn::Crown))
             return false;
-        LeafMaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Vegetation_LeafProof.M_SC_Vegetation_LeafProof"));
+        LeafMaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Vegetation_LeafTurn.M_SC_Vegetation_LeafTurn"));
         if (!LeafMaster)
         {
             Error = TEXT("generate the leaf proof material before loading the witness");
             return false;
         }
         const SCTreeWindFit::FLeafTurn LeafTurn{*LeafMaster, Sets[0], Proof.Direction};
+        if (!LeafTurn.Check(LeafGeometry, Error)) return false;
         LeafMesh = SCTreeWindFit::BuildMesh(*Asset, TEXT("TreeLeafRotation"), LeafGeometry, LeafTree, **Original, Error, &LeafTurn);
         if (!LeafMesh) return false;
     }
@@ -297,10 +299,11 @@ void Start(const TArray<FString>& Args, UWorld* World)
     const TWeakObjectPtr<UWorld> Weak(World);
     const FString Root = FPaths::ConvertRelativePathToFull(Args[0]);
     const FString Folder = FPaths::ConvertRelativePathToFull(Args[1]);
-    const bool bLeafProof = Args.Num() == 3 && Args[2] == TEXT("leaves");
-    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Root, Folder, bLeafProof](float) {
+    const bool bPinFeet = Args.Num() == 3 && Args[2] == TEXT("anchored-leaves");
+    const bool bLeafProof = bPinFeet || (Args.Num() == 3 && Args[2] == TEXT("leaves"));
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Root, Folder, bLeafProof, bPinFeet](float) {
         FString Error;
-        if (Weak.IsValid() && !Load(*Weak.Get(), Root, Folder, Error, bLeafProof)) UE_LOGF(LogTemp, Error, "TREEPROOF failed %ls", *Error);
+        if (Weak.IsValid() && !Load(*Weak.Get(), Root, Folder, Error, bLeafProof, bPinFeet)) UE_LOGF(LogTemp, Error, "TREEPROOF failed %ls", *Error);
         return false;
     }));
 }

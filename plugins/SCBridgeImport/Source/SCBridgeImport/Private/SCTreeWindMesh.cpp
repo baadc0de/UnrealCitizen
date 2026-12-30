@@ -23,26 +23,34 @@ static FName IndexedName(const TCHAR* Prefix, int32 Index)
     return FName(*FString::Printf(TEXT("%s_%d"), Prefix, Index));
 }
 
+bool SCTreeWindFit::FLeafTurn::Check(const FSCDerivedMesh& Derived, FString& Error) const
+{
+    if (Derived.bUnsafeLeafTurn)
+    {
+        Error = TEXT("the atlas leaf crosses a folded card");
+        return false;
+    }
+    float Gain;
+    if (!Master.GetScalarParameterValue(FName(TEXT("LeafFlutterLookGain")), Gain))
+    {
+        Error = TEXT("the leaf material has no flutter gain");
+        return false;
+    }
+    const auto Strain = SCLeafWind::MeasureStrain(Derived, Materials, WindDirection, Gain);
+    UE_LOGF(LogTemp, Display, "LEAF_TURN blades=%d triangles=%d torn=%d worst_percent=%.5f",
+        Derived.RigidLeafCount, Strain.Triangles, Strain.Torn, Strain.MaxRelativeChange * 100.);
+    if (Strain.Torn || Strain.MixedSkin)
+    {
+        Error = FString::Printf(TEXT("leaf turn stretches %d of %d triangles (max %.3f%%), %d have mixed weights"),
+            Strain.Torn, Strain.Triangles, Strain.MaxRelativeChange * 100., Strain.MixedSkin);
+        return false;
+    }
+    return true;
+}
+
 USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, FSCDerivedMesh& Derived, const SCTreeSkeleton::FTree& Tree,
                         const UStaticMeshComponent& Static, FString& Error, const FLeafTurn* LeafTurn)
 {
-    if (LeafTurn)
-    {
-        float Gain;
-        if (!LeafTurn->Master.GetScalarParameterValue(FName(TEXT("LeafFlutterLookGain")), Gain))
-        {
-            Error = TEXT("the leaf material has no flutter gain");
-            return nullptr;
-        }
-        const auto Strain = SCLeafWind::MeasureStrain(Derived, LeafTurn->Materials, LeafTurn->WindDirection, Gain);
-        if (Strain.Torn)
-        {
-            Error = FString::Printf(TEXT("leaf turn stretches %d of %d triangles (max %.3f%%)"),
-                Strain.Torn, Strain.Triangles, Strain.MaxRelativeChange * 100.);
-            return nullptr;
-        }
-    }
-
     auto* Skeleton = NewObject<USkeleton>(&Package, FName(*(Name + TEXT("_Skeleton"))), RF_Public | RF_Standalone);
     auto* Mesh = NewObject<USkeletalMesh>(&Package, FName(*Name), RF_Public | RF_Standalone);
 
@@ -77,7 +85,7 @@ USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, 
         Groups[Group] = SlotName(Group.GetValue());
     for (int32 Slot = 0; Slot < Static.GetNumMaterials(); ++Slot)
     {
-        auto* Material = LeafTurn && Derived.CutLeafSlots.Contains(Slot) ? &LeafTurn->Master : Static.GetMaterial(Slot);
+        auto* Material = LeafTurn && Derived.RigidLeafSlots.Contains(Slot) ? &LeafTurn->Master : Static.GetMaterial(Slot);
         // The persisted mesh can refer to the masters. The witness components bind the imported material instances.
         if (const auto* Instance = Cast<UMaterialInstanceDynamic>(Material)) Material = Instance->Parent;
         if (Material && (!Material->CheckMaterialUsage_Concurrent(MATUSAGE_SkeletalMesh) ||

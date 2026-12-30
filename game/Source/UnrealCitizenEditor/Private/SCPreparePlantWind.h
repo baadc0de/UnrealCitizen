@@ -16,6 +16,7 @@ namespace SCPreparePlantWind
 struct FAsset
 {
     USkeletalMesh* Mesh = nullptr;
+    TSet<int32> RigidLeafSlots;
     UAnimSequenceTransformProviderDataInstance* Provider = nullptr;
     TArray<UAnimSequence*> Sequences;
     TArray<UBlendSpace*> Directions;

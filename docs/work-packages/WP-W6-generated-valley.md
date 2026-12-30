@@ -248,6 +248,9 @@ Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
 - **Valley wind:** format 82 saves instanced skinned meshes and shared 0, 3, 6 and 10 m/s tracks for living trees and bushes.
   Their bones carry the stem, branches and sprays through the voxel transition. Ground cover uses material wind to
   40 m where the mesh can stay in triangles that far, and a three-bone rig where it would voxelize sooner.
+  The wind preparation also saves rigid leaf regions where a cut atlas and a uniform skin transform support them.
+  These meshes use triangle Nanite for the leaf material's rotation and lighting. Ground blades stay on their root bend.
+  An unsafe atlas uses the original rig and materials.
   Skinned instances with the same mesh and drawing flags share a level-wide component to fit Nanite's transform buffer.
   The kit carries the authored biome tag so prep can leave untagged stumps static while keeping their placement.
   Each instance picks a track from its position along the wind and its own phase.

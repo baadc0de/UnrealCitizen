@@ -1,4 +1,5 @@
 #include "SCLeafWind.h"
+#include "SCTreeBoneGeometry.h"
 #include "SCTreeSkeleton.h"
 #include "StaticMeshAttributes.h"
 
@@ -105,9 +106,9 @@ FAtlas Split(const FSCCoverage& Coverage, uint8 Limit)
     return Atlas;
 }
 
-void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
+int32 Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
     const TMap<FTriangleID, int32>& Faces, const TMap<FTriangleID, int32>& Owners,
-    TConstArrayView<FIntPoint> Tags, const SCTreeSkeleton::FTree& Tree)
+    TConstArrayView<FIntPoint> Tags, const SCTreeSkeleton::FTree& Tree, bool bStalkOnly, bool bLegacy, bool& bUnsafe)
 {
     FStaticMeshAttributes Attr(Mesh);
     auto UVs = Attr.GetVertexInstanceUVs();
@@ -120,12 +121,40 @@ void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
     const FVector2d Size(W, H);
     auto UV = [&](FVertexInstanceID V) { return FVector2d(UVs.Get(V, 0)) * Size; };
     auto Pos = [&](FVertexInstanceID V) { return FVector(Positions[Mesh.GetVertexInstanceVertex(V)]); };
+    auto LegacyOwner = [&](FVector2d P) {
+        const int32 X = (FMath::FloorToInt(P.X) % W + W) % W, Y = (FMath::FloorToInt(P.Y) % H + H) % H;
+        return Atlas.Labels[Y * W + X];
+    };
     struct FChart
     {
         TArray<FTriangleID> Triangles;
         FTriangleID Reference;
+        int32 Part = INDEX_NONE;
         double Area = 0.;
     };
+    TArray<int32> Connected;
+    auto Find = [&](int32 V) {
+        while (Connected[V] != V)
+        {
+            Connected[V] = Connected[Connected[V]];
+            V = Connected[V];
+        }
+        return V;
+    };
+    if (bStalkOnly && !bLegacy)
+    {
+        // A blade can cross a source face edge. All its connected triangles follow the same stalk weights.
+        Connected.SetNumUninitialized(Mesh.Vertices().GetArraySize());
+        for (int32 I = 0; I < Connected.Num(); ++I) Connected[I] = I;
+        for (const FTriangleID Id : Mesh.GetPolygonGroupTriangles(Group))
+        {
+            if (!Owners.FindRef(Id)) continue;
+            const auto Points = Mesh.GetTriangleVertices(Id);
+            const int32 First = Find(Points[0].GetValue());
+            Connected[Find(Points[1].GetValue())] = First;
+            Connected[Find(Points[2].GetValue())] = First;
+        }
+    }
     TMap<FIntPoint, FChart> Charts;
     for (const FTriangleID Id : Mesh.GetPolygonGroupTriangles(Group))
     {
@@ -139,14 +168,15 @@ void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
             UVs.Set(Corner, 3, FVector2f(0, UVs.Get(Corner, 3).Y));
         }
         const FVector2d A = UV(V[0]), B = UV(V[1]), C = UV(V[2]);
-        const int32 Island = Owners.FindRef(Id);
+        const int32 Island = bLegacy ? LegacyOwner((A + B + C) / 3.) : Owners.FindRef(Id);
         const int32 Tag = Faces.FindRef(Id);
         if (!Island || !Tags.IsValidIndex(Tag)) continue;
         // A connected part can contain overlapping cards. Keep each source face's UV-to-mesh chart.
-        FChart& Chart = Charts.FindOrAdd({Tag, Island});
+        const int32 Region = Connected.IsEmpty() ? Tag : Find(Mesh.GetVertexInstanceVertex(V[0]).GetValue());
+        FChart& Chart = Charts.FindOrAdd({Region, Island});
         Chart.Triangles.Add(Id);
         const double Area = FMath::Abs(FVector2d::CrossProduct(B - A, C - A));
-        if (Area > Chart.Area) { Chart.Area = Area; Chart.Reference = Id; }
+        if (Area > Chart.Area) { Chart.Area = Area; Chart.Reference = Id; Chart.Part = Tags[Tag].Y; }
     }
     int32 Animated = 0;
     double Residual = 0.;
@@ -160,17 +190,22 @@ void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
         const double Det = FVector2d::CrossProduct(B, C);
         const FVector Du = (E * C.Y - F * B.Y) / Det, Dv = (F * B.X - E * C.X) / Det;
         const FIsland& Island = Atlas.Islands[Pair.Key.Y];
+        if (bStalkOnly && !Island.bAttached) continue;
         const FVector2d Repeat(FMath::RoundToDouble((A.X - Island.Centre.X) / W) * W,
             FMath::RoundToDouble((A.Y - Island.Centre.Y) / H) * H);
         auto OnCard = [&](FVector2d Pixel) { const FVector2d D = Pixel + Repeat - A; return P + Du * D.X + Dv * D.Y; };
         FVector Z = FVector::CrossProduct(Du, Dv).GetSafeNormal();
         if (FVector::DotProduct(Z, FVector(Normals[V[0]])) < 0) Z = -Z;
         const FVector Centre = OnCard(Island.Centre);
-        const FVector PartFoot = Tree.Parts[Tags[Pair.Key.X].Y].Foot;
+        const int32 Part = Chart.Part;
+        const FVector Base = Tree.Bones[0].Pivot;
+        const FVector PartFoot = Tree.Parts.IsValidIndex(Part) ? Tree.Parts[Part].Foot : Base;
         const FVector Foot = Island.bAttached ? OnCard(Island.Foot) : PartFoot - Z * FVector::DotProduct(PartFoot - P, Z);
         const FVector X = (Centre - Foot).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, Dv.GetSafeNormal());
         const FVector Y = FVector::CrossProduct(Z, X).GetSafeNormal();
         if (X.IsNearlyZero() || Y.IsNearlyZero()) continue;
+        // A leaf growing out of a stem has a raised foot and points away from the stem.
+        if (bStalkOnly && (Foot.Z - Base.Z <= FVector::Distance(Centre, Foot) || FMath::Abs(X.Z) > UE_DOUBLE_INV_SQRT_2)) continue;
         double Error = 0.;
         for (const FTriangleID Id : Chart.Triangles)
             for (const auto Corner : Mesh.GetTriangleVertexInstances(Id))
@@ -179,8 +214,9 @@ void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
                 Error = FMath::Max(Error, FMath::Abs(FVector::DotProduct(Delta, Z)));
             }
         Residual = FMath::Max(Residual, Error);
-        if (Error > .05) continue;
-        const uint32 Seed = HashCombineFast(GetTypeHash(FIntPoint(Tags[Pair.Key.X].Y, Pair.Key.Y)),
+        if (Error > .05) { bUnsafe = true; continue; }
+        const auto StalkWeights = bStalkOnly ? SCTreeBoneGeometry::RootWeights(Tree, Foot.Z) : SCTreeSkeleton::FWeights{};
+        const uint32 Seed = HashCombineFast(GetTypeHash(FIntPoint(Part, Pair.Key.Y)),
             GetTypeHash(FIntVector(FMath::RoundToInt(Foot.X * .25), FMath::RoundToInt(Foot.Y * .25),
                 FMath::RoundToInt(Foot.Z * .25)))) & 31;
         const double Reach = FMath::Max(Du.Length() * Island.Extent.X, Dv.Length() * Island.Extent.Y);
@@ -193,15 +229,22 @@ void Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
             {
                 const FVector Delta = Pos(Corner) - Foot;
                 UVs.Set(Corner, 2, FVector2f(FVector::DotProduct(Delta, X), FVector::DotProduct(Delta, Y)));
-                UVs.Set(Corner, 3, FVector2f(Code, FVector::DotProduct(Delta, Z)));
+                UVs.Set(Corner, 3, FVector2f(Code, bLegacy ? 0. : FVector::DotProduct(Delta, Z)));
+                if (bStalkOnly)
+                    for (int32 I = 0; I < 2; ++I)
+                    {
+                        UVs.Set(Corner, 4 + I, FVector2f(StalkWeights.Joints[2 * I], StalkWeights.Joints[2 * I + 1]));
+                        UVs.Set(Corner, 6 + I, FVector2f(StalkWeights.Values[2 * I], StalkWeights.Values[2 * I + 1]));
+                    }
                 Tangents[Corner] = FVector3f(X);
                 Normals[Corner] = FVector3f(Z);
                 Signs[Corner] = 1;
             }
         ++Animated;
     }
-    UE_LOGF(LogTemp, Display, "LEAF_WIND atlas_islands=%d charts=%d rotating=%d worst_plane_cm=%.4f",
+    UE_LOGF(LogTemp, Verbose, "LEAF_WIND atlas_islands=%d charts=%d rotating=%d worst_plane_cm=%.4f",
         Atlas.Islands.Num() - 1, Charts.Num(), Animated, Residual);
+    return Animated;
 }
 }
 
