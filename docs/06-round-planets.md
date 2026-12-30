@@ -200,7 +200,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 - The shadow cache is keyed on the exact light direction: a sun that turned every frame would never have its shadows cached, and all tiles and trees would be drawn into the map each frame (`VirtualShadowMapCacheManager.h:137-145`, `.cpp:362-385` [P]). That cost 0.9 to 2.2 ms in the valley at 1080p and 2.8 to 4.1 ms at 2160p [M]. So **the light turns in steps of 0.1°**, and the cache holds in between: up to 0.15 ms, and 1.2 to 4 ms more in the four or five frames after a step, at 2160p up to 5.4 ms (`docs/07-sky-and-weather.md` §10). Steps 2 and 4 measure both, the frames after a step with `r.Shadow.Virtual.Cache.ForceInvalidateDirectional 1`.
 - The shadow map ends 13 to 39 km out, by internal width (`VirtualShadowMapClipmap.cpp:62-67, 246-252` [P, C]). Bodies set `r.Shadow.Virtual.Clipmap.LastLevel` to 25 (105 to 315 km).
 
-| Budget [A] | RTX 4090, 4K upscaled | RTX 3070 8 GB, 1080p upscaled |
+| Budget [A] | RTX 4090, 4K upscaled | RTX 3080 10 GB, 1080p upscaled |
 |---|---|---|
 | Frame | 16.7 ms | 33 ms (decision 2) |
 | Terrain raster; its sun shadows | 2.5; 2.5 ms | 3; 3 ms |
@@ -210,7 +210,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 | Upscaling to the output | to 4K: not measured | not measured |
 | Trees; grass | 4 km, 0.75-0.95 M instances [P]; 80 m | 1.6 km, 0.15 M; 30 m |
 | Video memory, planet | 1.64 GB, of it kit textures 1.0 | 1.14 GB, of it kit textures 0.7 |
-| Video memory, all | not the limit | 1.14 + shadow pool 0.51 [C] + Nanite pool 1.0 [A] + ships, Lumen, targets ≤ 4.0 = 6.7 of 8 GB |
+| Video memory, all | not the limit | 1.14 + shadow pool 0.51 [C] + Nanite pool 1.0 [A] + ships, Lumen, targets ≤ 4.0 = 6.7 of 10 GB |
 
 The 4090's rows sum to 20 to 20.45 ms before upscaling, 20.4 to 20.85 in rain, with a large ship in view and shared passes counted twice [C on A] (decision 8).
 
@@ -265,7 +265,7 @@ planet hash. The valley's hash, noise and fixtures stay in `uc-valley`.
 3. A post costs more than 1 µs.
 4. Derived frames and the neighbourhood reach deep into registry, walking and encoding.
 5. A Z-up habit in an engine feature not listed here; Chaos at 10⁸ cm was not read.
-6. The ground near the eye is smooth without its plants, rocks and material; Nanite Foliage is experimental; 8 GB is tight.
+6. The ground near the eye is smooth without its plants, rocks and material; Nanite Foliage is experimental; 10 GB is tight.
 7. Edits without rollback rest on the effective tick's lead; one `persistd` transaction over several tiles was not checked.
 
 **We give this up** if a post cannot be bit-equal below 5 µs with relief the owner accepts (then servers send ground); if neither tile path reaches 60 fps on the 4090 (then GPU displacement, an engine task); or if derived frames do not fit the replay budget.
@@ -276,7 +276,8 @@ Before the architecture: the ground changes only by edits of its surface and by 
 land, walk and drive anywhere; caves only as sites; seas and lakes level, no flowing rivers at first; a player's machine
 may prepare maps at the start of an episode (minutes, a few GB); the first episodes have one big planet and up to three
 moons, 100 to 1,000 km in radius, which spin and do not orbit within an episode; the ground may be known from the seed,
-ore and sites are hidden until surveyed; the smallest machine is about an RTX 3070 with 8 GB at 1080p. Stars may be
+ore and sites are hidden until surveyed; the smallest machine is an RTX 3080 with 10 GB at 1080p
+(the owner, 2026-12-30, for the memory; before: about an RTX 3070 with 8 GB). Stars may be
 binary for the eye only, so close that they are one far light with one shadow map. Asteroid fields come later, as a
 system of their own.
 
@@ -286,7 +287,7 @@ With the architecture:
 |---|---|---|
 | 1 | The shard may send the kit pack (the collision shapes of plants and rocks) to clients, also after a game update | D5 |
 | 2 | 30 fps at 1080p, upscaled, is enough on the smallest machine | every budget in section 10 |
-| 3 | Fast and low the ground is coarser: 12 m posts at 1,200 m/s on an RTX 4090, 24 m on an RTX 3070. No speed limit for it | streaming demand; flight rules |
+| 3 | Fast and low the ground is coarser: 12 m posts at 1,200 m/s on an RTX 4090, 24 m on an RTX 3080. No speed limit for it | streaming demand; flight rules |
 | 4 | A generator fix that changes the ground waits for the next episode; operator edits repair single places | the fix rule in section 8 |
 | 5 | A site's place and outer shape become known to a client that comes within 10 s of flight of it; its contents and interior only by survey or at the door. An unsurveyed site is not seen from afar: it appears 1.2 to 6 km away on foot, never from orbit | D6; the overlay; what orbit shows |
 | 6 | If version 1's relief looks bland, eroded stamps come before the first episode | the date of relief v2 |
