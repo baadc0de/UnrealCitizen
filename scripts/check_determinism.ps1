@@ -73,7 +73,7 @@ function Invoke-BothTargets([string]$Name, [string[]]$BotArgs) {
         foreach ($side in @($windows, $linux)) {
             if (-not $side.HasExited) { try { $side.Kill() } catch {} }
             # WaitForExit without an argument also waits for the end of the redirected output: PS 5.1 pumps it
-            # itself, and the files stay open until the pump has ended (review r2, P2 3).
+            # itself, and the files stay open until the pump has ended.
             $null = $side.WaitForExit()
         }
         $winExit = $windows.ExitCode
