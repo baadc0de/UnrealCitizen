@@ -69,7 +69,7 @@ void SCLookLighting::MigrateLookSettings()
     USCViewerSettings* Settings = USCViewerSettings::Get();
     if (!Settings->MigrateLook()) return;
     Settings->Save();
-    UE_LOG(LogSCLookLighting, Display, TEXT("LOOK settings migrated to look revision %d (star_bloom=%.2f)"), Settings->LookRevision,
+    UE_LOGF(LogSCLookLighting, Display, "LOOK settings migrated to look revision %d (star_bloom=%.2f)", Settings->LookRevision,
            Settings->StarBloom);
 }
 
@@ -95,7 +95,7 @@ void SCLookLighting::ApplyDefaults(UWorld* World)
         S.AutoExposureBias = Settings->ExposureBias;
         ++Volumes;
     }
-    UE_LOG(LogSCLookLighting, Display, TEXT("LOOK defaults star_bloom=%.2f bloom=%.2f threshold=%.2f exposure_bias=%.2f volumes=%d"),
+    UE_LOGF(LogSCLookLighting, Display, "LOOK defaults star_bloom=%.2f bloom=%.2f threshold=%.2f exposure_bias=%.2f volumes=%d",
            Settings->StarBloom, Settings->BloomIntensity, Settings->BloomThreshold, Settings->ExposureBias, Volumes);
 }
 
@@ -139,12 +139,12 @@ int32 SCLookLighting::SetPerimeterFloorWash(UWorld* World, float Scale)
     GScaledFloorWash.Reset();
     USCViewerSubsystem* Viewer = World ? USCViewerSubsystem::Get(World) : nullptr;
     ASCVehicle* Environment = Viewer ? Viewer->GetEnvironment() : nullptr;
-    if (!Environment || FMath::IsNearlyEqual(Scale, 1.f)) { UE_LOG(LogSCLookLighting, Display, TEXT("LOOK floor_wash scale=1 lights=0")); return 0; }
+    if (!Environment || FMath::IsNearlyEqual(Scale, 1.f)) { UE_LOGF(LogSCLookLighting, Display, "LOOK floor_wash scale=1 lights=0"); return 0; }
     // The ship bay: the cooked hangar's measured elevator (centred under the world origin by placement), else none.
     const FString Folder = Viewer->GetEnvironmentRequest().Replace(TEXT("\\"), TEXT("/"));
     const USCHangarIndex* Index = USCHangarIndex::Load();
     const FSCHangarCapacity* Bay = Index ? Index->Find(FPaths::GetCleanFilename(FPaths::GetPath(Folder)), FPaths::GetBaseFilename(Folder)) : nullptr;
-    if (!Bay) { UE_LOG(LogSCLookLighting, Warning, TEXT("LOOK floor_wash: the environment's ship bay is not measured (cooked hangars only)")); return 0; }
+    if (!Bay) { UE_LOGF(LogSCLookLighting, Warning, "LOOK floor_wash: the environment's ship bay is not measured (cooked hangars only)"); return 0; }
     const FVector2D Half = Bay->BayCm / 2;
     FCollisionQueryParams Query(SCENE_QUERY_STAT(SCFloorWash), true);
     if (ASCVehicle* Ship = Viewer->GetVehicle()) Query.AddIgnoredActor(Ship);
@@ -180,7 +180,7 @@ int32 SCLookLighting::SetPerimeterFloorWash(UWorld* World, float Scale)
         }
         ++Lights;
     }
-    UE_LOG(LogSCLookLighting, Display, TEXT("LOOK floor_wash scale=%.2f lights=%d considered=%d bay_m=%.0fx%.0f"), Scale, Lights, Considered,
+    UE_LOGF(LogSCLookLighting, Display, "LOOK floor_wash scale=%.2f lights=%d considered=%d bay_m=%.0fx%.0f", Scale, Lights, Considered,
            Bay->BayCm.X / 100, Bay->BayCm.Y / 100);
     return Lights;
 }

@@ -285,7 +285,7 @@ void EndBuilds()
     if (GRunning == 0) return;
     const double Start = FPlatformTime::Seconds();
     while (GRunning > 0) FPlatformProcess::Sleep(0.001f);
-    UE_LOG(LogSCMeshBuilder, Display, TEXT("RUNTIME_MESH_EXIT waited %.0f ms for the running builds"), (FPlatformTime::Seconds() - Start) * 1000.0);
+    UE_LOGF(LogSCMeshBuilder, Display, "RUNTIME_MESH_EXIT waited %.0f ms for the running builds", (FPlatformTime::Seconds() - Start) * 1000.0);
 }
 }
 
@@ -489,7 +489,7 @@ UStaticMesh* SCRuntimeMesh::Install(FSCRuntimeMeshData& Data, UObject* Outer, TC
         Error = FString::Printf(TEXT("no room for its %u Nanite pages: the living run-time meshes hold %u of the %u that they may have, half of the engine's %u root pages"),
             Pages, GUsedPages, Pool / 2, Pool);
         // Once until a mesh goes: the next ones will not fit either, and a caller may try every frame.
-        if (!GRefusing) UE_LOG(LogSCMeshBuilder, Warning, TEXT("RUNTIME_MESH_REFUSED %s"), *Error);
+        if (!GRefusing) UE_LOGF(LogSCMeshBuilder, Warning, "RUNTIME_MESH_REFUSED %ls", *Error);
         GRefusing = true;
         return nullptr;
     }

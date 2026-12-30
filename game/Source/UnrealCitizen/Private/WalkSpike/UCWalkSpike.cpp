@@ -208,7 +208,7 @@ bool AUCWalkSpikeFixture::Begin(const FUCWalkSpikeRun& InRun, FString& Error)
         const FVector To = ShipWorld.TransformPosition(FVector(Bounds.Min.X - 2000, 0, Bounds.Min.Z - 5000));
         FHitResult Hit;
         if (World->LineTraceSingleByChannel(Hit, From, To, ECC_Pawn, Params)) FloorZ = ShipWorld.InverseTransformPosition(Hit.ImpactPoint).Z;
-        UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_FLOOR traced=%d floor_z_cm=%.2f bounds=%s"), Hit.bBlockingHit, FloorZ, *Bounds.ToString());
+        UE_LOGF(LogUCWalkSpike, Display, "WALK_SPIKE_FLOOR traced=%d floor_z_cm=%.2f bounds=%ls", Hit.bBlockingHit, FloorZ, *Bounds.ToString());
     }
     DockLocal = FVector(Bounds.Max.X, 0, FloorZ);
 
@@ -300,7 +300,7 @@ bool AUCWalkSpikeFixture::Begin(const FUCWalkSpikeRun& InRun, FString& Error)
     WaypointSince = 0;
     bRunning = true;
     SetActorTickEnabled(true);
-    UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_BEGIN label=%s mode=%s seconds=%.0f waypoints=%d fixed_fps=%.0f t0=%.1f freeze_step=%.1f terrain_n=%d collision=%d inject=%s@%lld dock_local=%s station=%s ship_world=%s TEST_FIXTURE=1"),
+    UE_LOGF(LogUCWalkSpike, Display, "WALK_SPIKE_BEGIN label=%ls mode=%ls seconds=%.0f waypoints=%d fixed_fps=%.0f t0=%.1f freeze_step=%.1f terrain_n=%d collision=%d inject=%ls@%lld dock_local=%ls station=%ls ship_world=%ls TEST_FIXTURE=1",
            *Run.Label, FUCWalkSpikeRun::ModeName(Run.Mode), Run.Seconds, Run.Waypoints.Num(), Run.FixedFps, Run.T0, Run.FreezeStepS, NX,
            int32(Run.bTerrainCollision), *Run.Inject, Run.InjectTick, *DockLocal.ToCompactString(), *StationUniverse.GetLocation().ToCompactString(),
            *ShipWorld.ToString());
@@ -345,7 +345,7 @@ void AUCWalkSpikeFixture::HideScene()
         A->SetActorEnableCollision(false);
         ++Count;
     }
-    UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_HIDE actors=%d environment=%s"), Count, Env ? *Env->GetName() : TEXT("-"));
+    UE_LOGF(LogUCWalkSpike, Display, "WALK_SPIKE_HIDE actors=%d environment=%ls", Count, Env ? *Env->GetName() : TEXT("-"));
 }
 
 void AUCWalkSpikeFixture::ShowScene()
@@ -359,7 +359,7 @@ void AUCWalkSpikeFixture::ShowScene()
             for (const auto& [L, bVisible] : H.Lights)
                 if (ULightComponent* Light = L.Get()) Light->SetVisibility(bVisible);
         }
-    if (!Hidden.IsEmpty()) UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_SHOW actors=%d"), Hidden.Num());
+    if (!Hidden.IsEmpty()) UE_LOGF(LogUCWalkSpike, Display, "WALK_SPIKE_SHOW actors=%d", Hidden.Num());
     Hidden.Reset();
 }
 
@@ -470,7 +470,7 @@ void AUCWalkSpikeFixture::StreamTerrain(double ShipX)
         for (int64 R = Centre - NX / 2; R < Centre + NX / 2; ++R) WriteRow(R);
         TerrainCentreRow = Centre;
         ++TerrainRebases;
-        UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_REBASE tick=%lld base_row=%lld"), TickIndex, Base);
+        UE_LOGF(LogUCWalkSpike, Display, "WALK_SPIKE_REBASE tick=%lld base_row=%lld", TickIndex, Base);
         return;
     }
     if (Centre == TerrainCentreRow) return;
@@ -538,7 +538,7 @@ void AUCWalkSpikeFixture::Steer()
         else
         {
             ++WaypointTimeouts;
-            UE_LOG(LogUCWalkSpike, Warning, TEXT("WALK_SPIKE_WAYPOINT_TIMEOUT index=%d at=%s target=%s"), Waypoint, *L.ToCompactString(),
+            UE_LOGF(LogUCWalkSpike, Warning, "WALK_SPIKE_WAYPOINT_TIMEOUT index=%d at=%ls target=%ls", Waypoint, *L.ToCompactString(),
                    *Run.Waypoints[Waypoint].At.ToString());
         }
         Waypoint = (Waypoint + 1) % Run.Waypoints.Num();
@@ -663,7 +663,7 @@ void AUCWalkSpikeFixture::PostPhysicsTick(float DeltaSeconds)
         const UPrimitiveComponent* P = Fl.bBlockingHit ? Fl.HitResult.GetComponent() : nullptr;
         if (P != LastFloor.Get() || bOnFloor != bLastOnFloor)
         {
-            UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_FLOOR_CHANGE tick=%lld floor=%s owner=%s on_floor=%d mode=%d ship_local=%s dist=%.2f"), TickIndex,
+            UE_LOGF(LogUCWalkSpike, Display, "WALK_SPIKE_FLOOR_CHANGE tick=%lld floor=%ls owner=%ls on_floor=%d mode=%d ship_local=%ls dist=%.2f", TickIndex,
                    P ? *P->GetName() : TEXT("-"), P && P->GetOwner() ? *P->GetOwner()->GetName() : TEXT("-"), bOnFloor, int32(Move->MovementMode.GetValue()),
                    *ShipLocal.ToCompactString(), Fl.bBlockingHit ? Fl.FloorDist : -1.0);
             LastFloor = P;
@@ -676,7 +676,7 @@ void AUCWalkSpikeFixture::PostPhysicsTick(float DeltaSeconds)
     {
         ++Gen;
         Teleports.Add(TickIndex);
-        UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_TELEPORT tick=%lld jump_cm=%.1f gen=%u"), TickIndex, FVector::Dist(World, PrevWorld), Gen);
+        UE_LOGF(LogUCWalkSpike, Display, "WALK_SPIKE_TELEPORT tick=%lld jump_cm=%.1f gen=%u", TickIndex, FVector::Dist(World, PrevWorld), Gen);
     }
     PrevWorld = World;
     const FTransform FrameWorld = Frames.Current == EFrame::Station ? Station->GetComponentTransform() : ShipWorld;
@@ -833,7 +833,7 @@ void AUCWalkSpikeFixture::WriteResults()
     const FString Summary = PrintJson(O);
     FFileHelper::SaveStringToFile(Summary, *FPaths::Combine(Run.OutDir, TEXT("summary.json")));
     GLastResult = O;
-    UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_END label=%s reason=%s ticks=%lld root_us_p99=%.1f obs_a_mm_p99=%.2f obs_a_mm_max=%.2f obs_h_mm_max=%.2f switches=%lld stale_applied=%lld,%lld out=%s"),
+    UE_LOGF(LogUCWalkSpike, Display, "WALK_SPIKE_END label=%ls reason=%ls ticks=%lld root_us_p99=%.1f obs_a_mm_p99=%.2f obs_a_mm_max=%.2f obs_h_mm_max=%.2f switches=%lld stale_applied=%lld,%lld out=%ls",
            *Run.Label, *EndReason, TickIndex + 1, Percentile(Root, 99), Percentile(ErrA, 99), Percentile(ErrA, 100), Percentile(ErrH, 100), Frames.Switches, ObserverA.StaleApplied,
            ObserverB.StaleApplied, *Run.OutDir);
 }

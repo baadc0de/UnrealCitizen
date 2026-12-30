@@ -86,7 +86,7 @@ bool USCImportLibrary::VerifyRig(ASCVehicle* Vehicle, const FString& PoseReferen
         }
         Vehicle->ResetPose();
     }
-    UE_LOG(LogSCImport, Display, TEXT("RIG_VERIFY passed=%d clips=%d bound=%d sequences=%d tracks=%d rigs=%d soft_triangles=%d lights=%d"),
+    UE_LOGF(LogSCImport, Display, "RIG_VERIFY passed=%d clips=%d bound=%d sequences=%d tracks=%d rigs=%d soft_triangles=%d lights=%d",
            OK, Vehicle->ClipCatalog->Clips.Num(), Bound, Sequences, Tracks, Vehicle->Rigs.Num(), SoftTriangles, Vehicle->Lights.Num());
     OK &= SCVerifySourcePose(Vehicle);
     OK &= FSCLights::Verify(Vehicle);
@@ -98,7 +98,7 @@ bool USCImportLibrary::VerifyRig(ASCVehicle* Vehicle, const FString& PoseReferen
         if (!FSCMeshImporter::Derive(Source, FPaths::GetCleanFilename(PoseReference), Reference, Error) ||
             !Vehicle->SnapClip(PoseClip, true))
         {
-            UE_LOG(LogSCImport, Error, TEXT("POSE_CHECK failed: %s clip=%s"), *Error, *PoseClip.ToString());
+            UE_LOGF(LogSCImport, Error, "POSE_CHECK failed: %ls clip=%ls", *Error, *PoseClip.ToString());
             return false;
         }
         const auto* Clip = Vehicle->ClipCatalog->Clips.FindByPredicate([&](const FSCImportedClip& C) { return C.Id == PoseClip; });
@@ -126,17 +126,17 @@ bool USCImportLibrary::VerifyRig(ASCVehicle* Vehicle, const FString& PoseReferen
                         else if (Degrees > 5)
                             ++UnauthoredDifferences;
                         if (Degrees > 5 || Centimetres > 0.01)
-                            UE_LOG(LogSCImport, Display, TEXT("POSE_DIFFERENCE bone=%s degrees=%.5f centimetres=%.6f"), *Bone, Degrees,
+                            UE_LOGF(LogSCImport, Display, "POSE_DIFFERENCE bone=%ls degrees=%.5f centimetres=%.6f", *Bone, Degrees,
                                    Centimetres);
                     }
         const bool PoseOK = Compared > 0 && MaxDegrees <= 5 && MaxCentimetres <= 0.01;
         OK &= PoseOK;
-        UE_LOG(LogSCImport, Display,
-               TEXT("POSE_CHECK pending=WP-R6 oracle=0 passed=%d clip=%s bones=%d max_degrees=%.6f max_centimetres=%.6f "
-                    "tolerance_degrees=5 tolerance_cm=0.01 reference=%s"),
+        UE_LOGF(LogSCImport, Display,
+               "POSE_CHECK pending=WP-R6 oracle=0 passed=%d clip=%ls bones=%d max_degrees=%.6f max_centimetres=%.6f "
+                    "tolerance_degrees=5 tolerance_cm=0.01 reference=%ls",
                PoseOK, *PoseClip.ToString(), Compared, MaxDegrees, MaxCentimetres, *PoseReference);
-        UE_LOG(LogSCImport, Display,
-               TEXT("POSE_AUTHORED_ROTATIONS passed=%d bones=%d max_degrees=%.6f unauthored_reference_differences=%d"),
+        UE_LOGF(LogSCImport, Display,
+               "POSE_AUTHORED_ROTATIONS passed=%d bones=%d max_degrees=%.6f unauthored_reference_differences=%d",
                Authored > 0 && MaxAuthoredDegrees <= 5, Authored, MaxAuthoredDegrees, UnauthoredDifferences);
         Vehicle->ResetPose();
     }

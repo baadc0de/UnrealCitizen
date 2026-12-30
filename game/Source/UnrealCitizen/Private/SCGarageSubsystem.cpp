@@ -518,7 +518,7 @@ void USCGarageSubsystem::WithGrants(TArray<FSCGrantKey> Keys, TFunction<void(con
                         : Key.Kind == ESCGrantKind::Pad ? TEXT("The bay is reserved in another session")
                                                         : TEXT("This ship is out in another session");
                 if (!O.bImmediate)
-                    UE_LOG(LogTemp, Display, TEXT("GARAGE_GRANT %s %016llx granted=%d superseded=%d epoch=%llu tick=%llu holder=%llu"), SCGrants::KindName(Key.Kind),
+                    UE_LOGF(LogTemp, Display, "GARAGE_GRANT %ls %016llx granted=%d superseded=%d epoch=%llu tick=%llu holder=%llu", SCGrants::KindName(Key.Kind),
                            (unsigned long long)Key.Id, O.bGranted, O.bSuperseded, (unsigned long long)O.Epoch, (unsigned long long)O.Tick, (unsigned long long)O.Holder);
                 if (--Join->Left > 0) return;
                 USCGarageSubsystem* G = Weak.Get();
@@ -539,7 +539,7 @@ void USCGarageSubsystem::OnGrantLost(const FSCGrantKey& Key)
     for (auto& [Entity, Keys] : ShipGrants)
         if (Keys.Remove(Key))
         {
-            UE_LOG(LogTemp, Warning, TEXT("GARAGE_GRANT_LOST entity=%s %s %016llx pending=%d"), *Entity, SCGrants::KindName(Key.Kind),
+            UE_LOGF(LogTemp, Warning, "GARAGE_GRANT_LOST entity=%ls %ls %016llx pending=%d", *Entity, SCGrants::KindName(Key.Kind),
                    (unsigned long long)Key.Id, Pending.IsSet() && Pending->Entity.Equals(Entity, ESearchCase::IgnoreCase));
             if (Pending.IsSet() && Pending->Entity.Equals(Entity, ESearchCase::IgnoreCase)) Pending->bLost = true;
         }
@@ -627,7 +627,7 @@ FSCGarageOrder USCGarageSubsystem::Retrieve(const FString& Name, ESCGaragePlacem
         }
         if (!*bReturned) *Inline = R;
         else if (!R.Refusal.IsEmpty()) G->Failures.Add(Entity.ToLower(), R.Refusal); // the row shows it (no caller waits)
-        UE_LOG(LogTemp, Display, TEXT("GARAGE_RETRIEVE entity=%s granted=%d refusal=\"%s\" ship=%d"), *Entity, Denied.IsEmpty(), *R.Refusal, R.Ship);
+        UE_LOGF(LogTemp, Display, "GARAGE_RETRIEVE entity=%ls granted=%d refusal=\"%ls\" ship=%d", *Entity, Denied.IsEmpty(), *R.Refusal, R.Ship);
     });
     *bReturned = true;
     if (Inline->IsSet()) return Inline->GetValue();
@@ -667,7 +667,7 @@ int32 USCGarageSubsystem::BayOccupant(const FBox& Bay) const
         const FVector At = Candidate->GetActorLocation();
         const bool bOverBay = At.X >= Bay.Min.X && At.X <= Bay.Max.X && At.Y >= Bay.Min.Y && At.Y <= Bay.Max.Y;
         const bool bOnTop = Current.IsValid && bOverBay && Current.Min.Z <= Bay.Max.Z + 100.0 && Current.Max.Z > Bay.Max.Z + 100.0;
-        UE_LOG(LogTemp, Display, TEXT("GARAGE_BAY_CANDIDATE ship=%d entity=%s placed_here=%d bounds_valid=%d min_z=%.1f bay_top=%.1f over_bay=%d on_top=%d"), Info.Id,
+        UE_LOGF(LogTemp, Display, "GARAGE_BAY_CANDIDATE ship=%d entity=%ls placed_here=%d bounds_valid=%d min_z=%.1f bay_top=%.1f over_bay=%d on_top=%d", Info.Id,
                *Info.Entity, bPlacedHere, Current.IsValid, Current.IsValid ? Current.Min.Z : 0.0, Bay.Max.Z, bOverBay, bOnTop);
         if (bPlacedHere || bOnTop) return Info.Id;
     }
@@ -781,7 +781,7 @@ FString USCGarageSubsystem::Store(int32 Id)
         if (Denied.IsEmpty() && !Result.IsEmpty()) SCGrants::For(G).Release(G->FleetKey(Entity)); // the store did not happen
         Finish(Result);
         if (!Result.IsEmpty()) G->Failures.Add(Entity.ToLower(), Result);
-        UE_LOG(LogTemp, Display, TEXT("GARAGE_STORE ship=%d entity=%s granted=%d result=\"%s\""), Id, *Entity, Denied.IsEmpty(), *Result);
+        UE_LOGF(LogTemp, Display, "GARAGE_STORE ship=%d entity=%ls granted=%d result=\"%ls\"", Id, *Entity, Denied.IsEmpty(), *Result);
     });
     return {};
 }
@@ -860,7 +860,7 @@ void USCGarageSubsystem::FinishRetrieve(const FString& InError, ASCVehicle* Ship
         {
             USCViewerSubsystem* V = Viewer();
             const bool bRemoved = V && (Id == 0 ? V->StoreGaragePrimary() : V->DestroyVehicleInstance(Id));
-            UE_LOG(LogTemp, Warning, TEXT("GARAGE_PLACEMENT_ROLLED_BACK entity=%s ship=%d why=\"%s\" removed=%d"), *Entity, Id, *Why, bRemoved);
+            UE_LOGF(LogTemp, Warning, "GARAGE_PLACEMENT_ROLLED_BACK entity=%ls ship=%d why=\"%ls\" removed=%d", *Entity, Id, *Why, bRemoved);
             Error = Why;
             Ship = nullptr;
         }

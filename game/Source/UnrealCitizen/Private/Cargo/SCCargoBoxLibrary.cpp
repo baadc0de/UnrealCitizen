@@ -100,7 +100,7 @@ void FSCCargoBoxLibrary::Fail(const FString& Entity, const FString& Error)
         Unload(E->Level);
         E->Level = nullptr;
     }
-    UE_LOG(LogSCCargoBoxes, Warning, TEXT("CARGO_BOX_PACKAGE entity=%s ok=0 error=\"%s\""), *Entity, *Error);
+    UE_LOGF(LogSCCargoBoxes, Warning, "CARGO_BOX_PACKAGE entity=%ls ok=0 error=\"%ls\"", *Entity, *Error);
     if (Entity != Running) return; // a prepared box: the archive export in flight is another entity's
     Running.Reset();
     Source.Reset();
@@ -261,11 +261,11 @@ void FSCCargoBoxLibrary::Adopt(const FString& Entity, ASCVehicle* Template, cons
     }
     E.State = EState::Ready;
     ++Adopted;
-    UE_LOG(LogSCCargoBoxes, Display, TEXT("CARGO_BOX_PACKAGE entity=%s ok=1 source=%s seconds=%.2f size_m=%s scu=%d mass=%.0f surface=%s meshes=%d"), *Entity, From,
+    UE_LOGF(LogSCCargoBoxes, Display, "CARGO_BOX_PACKAGE entity=%ls ok=1 source=%ls seconds=%.2f size_m=%ls scu=%d mass=%.0f surface=%ls meshes=%d", *Entity, From,
            FPlatformTime::Seconds() - E.Started, *E.Occupancy.Dimensions.ToString(), E.Occupancy.StandardCargoUnits, E.Occupancy.Mass,
            *E.Occupancy.SurfaceGroup, Template->Meshes.Num());
     if (E.Occupancy.SurfaceGroup.IsEmpty())
-        UE_LOG(LogSCCargoBoxes, Warning, TEXT("CARGO_BOX_PACKAGE entity=%s names no surface: beams and knocks on it play no effect"), *Entity);
+        UE_LOGF(LogSCCargoBoxes, Warning, "CARGO_BOX_PACKAGE entity=%ls names no surface: beams and knocks on it play no effect", *Entity);
     if (Entity != Running) return; // a prepared box: the archive export in flight is another entity's
     Running.Reset();
     Source.Reset();

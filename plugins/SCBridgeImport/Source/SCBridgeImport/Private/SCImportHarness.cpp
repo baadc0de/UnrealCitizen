@@ -91,7 +91,7 @@ void FSCImportHarness::Start()
                                 Character->ClearInput();
                                 bool Passed = Character->RecoveryCount==0 && FloorFrames>20 &&
                                     FVector::Dist2D(Start,Character->GetActorLocation())>20;
-                                UE_LOG(LogTemp,Display,TEXT("P1_GAME_WALK passed=%d position=%s distance_cm=%.2f floor_frames=%d capsule_hits=%d recovery=%d"),
+                                UE_LOGF(LogTemp,Display,"P1_GAME_WALK passed=%d position=%ls distance_cm=%.2f floor_frames=%d capsule_hits=%d recovery=%d",
                                     Passed,*Character->GetActorLocation().ToString(),FVector::Dist(Start,Character->GetActorLocation()),FloorFrames,Character->CapsuleHits,Character->RecoveryCount);
                                 auto* S = USCViewerSubsystem::Get(Character->GetWorld());
                                 const bool Switched = S && S->SetCameraMode(ESCCameraMode::Orbit) &&
@@ -104,7 +104,7 @@ void FSCImportHarness::Start()
                                 if (Again) S->AdoptPackageVehicle(Again);
                                 const bool Reentered = Again && S->SetCameraMode(ESCCameraMode::FirstPerson) && S->GetFirstPerson();
                                 Passed &= Switched && Unloaded && Reentered;
-                                UE_LOG(LogTemp,Display,TEXT("P1_GAME_LIFECYCLE passed=%d switched=%d unloaded=%d reloaded=%d quit_in_first_person=%d"),
+                                UE_LOGF(LogTemp,Display,"P1_GAME_LIFECYCLE passed=%d switched=%d unloaded=%d reloaded=%d quit_in_first_person=%d",
                                     Passed,Switched,Unloaded,Again!=nullptr,Reentered);
                                 FPlatformMisc::RequestExitWithStatus(false,Passed?0:1);
                                 return false;

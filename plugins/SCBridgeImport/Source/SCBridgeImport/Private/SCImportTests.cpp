@@ -1687,8 +1687,8 @@ bool USCImportLibrary::RunUnitTests()
         if (!GIsAutomationTesting) return false;
         FAutomationTestExecutionInfo Info;
         const bool OK = FAutomationTestFramework::Get().StopTest(Info);
-        UE_LOG(LogSCImport, Display, TEXT("UNIT_TEST name=%s passed=%d"), *Name, OK);
-        for (const auto& Entry : Info.GetEntries()) UE_LOG(LogSCImport, Display, TEXT("UNIT_DETAIL %s"), *Entry.ToString());
+        UE_LOGF(LogSCImport, Display, "UNIT_TEST name=%ls passed=%d", *Name, OK);
+        for (const auto& Entry : Info.GetEntries()) UE_LOGF(LogSCImport, Display, "UNIT_DETAIL %ls", *Entry.ToString());
         Passed &= OK;
     }
     return Passed;

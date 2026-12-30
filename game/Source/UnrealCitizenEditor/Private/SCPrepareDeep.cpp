@@ -107,7 +107,7 @@ bool SCPrepareDeep::LevelManifest(const FString& Level, FString& OutManifest, FS
                     Error = TEXT("no level ") + Level;
                     return false;
                 }
-                UE_LOG(LogSCPrepareDeep, Warning, TEXT("SC_PREPARE level %s depends on %s, which does not exist"), *Level, *Package.ToString());
+                UE_LOGF(LogSCPrepareDeep, Warning, "SC_PREPARE level %ls depends on %ls, which does not exist", *Level, *Package.ToString());
                 continue;
             }
             Files.Add(FPaths::ConvertRelativePathToFull(File));
@@ -167,7 +167,7 @@ bool SCPrepareDeep::LevelManifest(const FString& Level, FString& OutManifest, FS
         }
         Manifest += All[I].Key + TEXT(" ") + Digests[I] + TEXT("\n");
     }
-    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE level_manifest %s packages=%d loose_files=%d"), *Level, Packages.Num(), Loose.Num());
+    UE_LOGF(LogSCPrepareDeep, Display, "SC_PREPARE level_manifest %ls packages=%d loose_files=%d", *Level, Packages.Num(), Loose.Num());
     OutManifest = MoveTemp(Manifest);
     return true;
 }
@@ -255,7 +255,7 @@ bool SCPrepareDeep::ResolveWriter(const FString& Params, FString& OutExe, FStrin
     int32 Code = -1;
     FString Out, Err;
     const double Start = FPlatformTime::Seconds();
-    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE building the writer: %s build -p scviewer-cli (CARGO_TARGET_DIR=%s)"), *Cargo, *Target);
+    UE_LOGF(LogSCPrepareDeep, Display, "SC_PREPARE building the writer: %ls build -p scviewer-cli (CARGO_TARGET_DIR=%ls)", *Cargo, *Target);
     if (!FPlatformProcess::ExecProcess(Shell.IsEmpty() ? TEXT("cmd.exe") : *Shell, *Command, &Code, &Out, &Err, *Root) || Code != 0)
     {
         Error = FString::Printf(TEXT("cargo build -p scviewer-cli exited with %d: %s"), Code, *Err.TrimStartAndEnd().Right(2000));
@@ -267,7 +267,7 @@ bool SCPrepareDeep::ResolveWriter(const FString& Params, FString& OutExe, FStrin
         Error = TEXT("the build left no ") + OutExe;
         return false;
     }
-    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE writer=%s built_seconds=%.1f"), *OutExe, FPlatformTime::Seconds() - Start);
+    UE_LOGF(LogSCPrepareDeep, Display, "SC_PREPARE writer=%ls built_seconds=%.1f", *OutExe, FPlatformTime::Seconds() - Start);
     return true;
 }
 
@@ -440,7 +440,7 @@ bool SCPrepareDeep::RunWriter(const FString& Exe, const FString& Args, FString& 
     FString Err;
     // The one cache directory of the run (PIPE-10): the editor's, not the child's own default.
     const FString Full = WriterCacheArgs() + Args;
-    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE writer %s"), *Full);
+    UE_LOGF(LogSCPrepareDeep, Display, "SC_PREPARE writer %ls", *Full);
     const bool bRan = RunChild(Exe, Full, RepositoryRoot(), Out, Err, Code, Peak);
     OutSeconds = FPlatformTime::Seconds() - Start;
     if (OutPeakMb) *OutPeakMb = double(Peak) / 1048576.0;
@@ -449,8 +449,8 @@ bool SCPrepareDeep::RunWriter(const FString& Exe, const FString& Args, FString& 
     FString Warning;
     const FString CacheStatus = ChildCacheOutcome(Err, Warning);
     // Every child's wall time and peak working set (WP-F10 §6 "Resources").
-    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE_CHILD %s seconds=%.1f peak_child_mb=%.0f exit=%d cache=%s"), *Args.Left(160), OutSeconds, double(Peak) / 1048576.0, Code, *CacheStatus);
-    if (!Warning.IsEmpty()) UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE_WARN %s: %s"), *Args.Left(160), *Warning);
+    UE_LOGF(LogSCPrepareDeep, Display, "SC_PREPARE_CHILD %ls seconds=%.1f peak_child_mb=%.0f exit=%d cache=%ls", *Args.Left(160), OutSeconds, double(Peak) / 1048576.0, Code, *CacheStatus);
+    if (!Warning.IsEmpty()) UE_LOGF(LogSCPrepareDeep, Display, "SC_PREPARE_WARN %ls: %ls", *Args.Left(160), *Warning);
     if (!bRan || Code != 0)
     {
         Error = FString::Printf(TEXT("scviewer %s exited with %d: %s %s"), *Args.Left(200), Code, *Out.TrimStartAndEnd().Right(1500), *Err.TrimStartAndEnd().Right(1500));
@@ -629,7 +629,7 @@ FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Sou
         return FString::Printf(TEXT("scenario %s: scenario-verify refuses its packs: %s%s"), *Record.Scenario,
                                Fails.IsEmpty() ? *Error : *FString::Join(Fails, TEXT("; ")), *Fix);
     }
-    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE scenario_verify %s seconds=%.1f"), *LastLine(Out), Seconds);
+    UE_LOGF(LogSCPrepareDeep, Display, "SC_PREPARE scenario_verify %ls seconds=%.1f", *LastLine(Out), Seconds);
     // The terrain level's stamp: made from this glb, bundle, frame, texels and writer; then the glb terrain-mesh writes now
     // hashes to the recorded mesh digest.
     if (FString Why = SCPrepareTerrain::StampProblem(Record, Source); !Why.IsEmpty()) return Why;

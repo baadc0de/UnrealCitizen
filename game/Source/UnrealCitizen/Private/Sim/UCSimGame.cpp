@@ -42,9 +42,9 @@ FAutoConsoleCommandWithWorldAndArgs GSimStall(TEXT("uc.Sim.Stall"), TEXT("uc.Sim
 FAutoConsoleCommand GSimCorpus(TEXT("uc.Sim.Corpus"), TEXT("uc.Sim.Corpus: the WP-N2/N5 replay corpus through ucsim.dll; logs every line (WP-N1b)"),
                                FConsoleCommandDelegate::CreateLambda([] {
                                    const FUCSimCorpusResult R = UCSimCorpus::Run(UCSimCorpus::DefaultDir());
-                                   for (const FString& L : R.Lines) UE_LOG(LogUCSimGame, Display, TEXT("UCSIM_CORPUS %s"), *L);
-                                   for (const FString& E : R.Errors) UE_LOG(LogUCSimGame, Error, TEXT("UCSIM_CORPUS_ERROR %s"), *E);
-                                   UE_LOG(LogUCSimGame, Display, TEXT("UCSIM_CORPUS pass=%d cases=%d ticks=%d perturbed=\"%s\" build=\"%s\""), R.bPass, R.Cases, R.Ticks, *R.Perturbed,
+                                   for (const FString& L : R.Lines) UE_LOGF(LogUCSimGame, Display, "UCSIM_CORPUS %ls", *L);
+                                   for (const FString& E : R.Errors) UE_LOGF(LogUCSimGame, Error, "UCSIM_CORPUS_ERROR %ls", *E);
+                                   UE_LOGF(LogUCSimGame, Display, "UCSIM_CORPUS pass=%d cases=%d ticks=%d perturbed=\"%ls\" build=\"%ls\"", R.bPass, R.Cases, R.Ticks, *R.Perturbed,
                                           *R.Build);
                                }));
 } // namespace

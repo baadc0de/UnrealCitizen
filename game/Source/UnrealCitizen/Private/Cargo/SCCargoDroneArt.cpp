@@ -204,21 +204,21 @@ const FSCCargoDroneArt& FSCCargoDroneArt::Get()
         FSCCargoDroneArt Parsed;
         if (File.Equals(TEXT("none"), ESearchCase::IgnoreCase))
         {
-            UE_LOG(LogSCCargoDroneArt, Display, TEXT("CARGO_DRONE_ART none (-SCDroneArt=none): the stand-in drone, default heading"));
+            UE_LOGF(LogSCCargoDroneArt, Display, "CARGO_DRONE_ART none (-SCDroneArt=none): the stand-in drone, default heading");
         }
         else if (!FFileHelper::LoadFileToString(Text, *File))
         {
-            UE_LOG(LogSCCargoDroneArt, Display, TEXT("CARGO_DRONE_ART none (%s missing): the stand-in drone, default heading"), *File);
+            UE_LOGF(LogSCCargoDroneArt, Display, "CARGO_DRONE_ART none (%ls missing): the stand-in drone, default heading", *File);
         }
         else if (!Parse(Text, Parsed, Error))
         {
-            UE_LOG(LogSCCargoDroneArt, Warning, TEXT("CARGO_DRONE_ART %s: %s: the stand-in drone, default heading"), *File, *Error);
+            UE_LOGF(LogSCCargoDroneArt, Warning, "CARGO_DRONE_ART %ls: %ls: the stand-in drone, default heading", *File, *Error);
         }
         else
         {
             A = Parsed;
             A.Source = File;
-            UE_LOG(LogSCCargoDroneArt, Display, TEXT("CARGO_DRONE_ART %s mesh=%s turn_deg_s=%.0f hover_cm_s=%.0f clips=%d"), *File, A.HasArt() ? *A.Mesh : TEXT("(stand-in)"),
+            UE_LOGF(LogSCCargoDroneArt, Display, "CARGO_DRONE_ART %ls mesh=%ls turn_deg_s=%.0f hover_cm_s=%.0f clips=%d", *File, A.HasArt() ? *A.Mesh : TEXT("(stand-in)"),
                    A.TurnRateDegS, A.HoverSpeedCmS, A.AssetPaths().Num() - (A.HasArt() ? 1 : 0));
         }
         return A;

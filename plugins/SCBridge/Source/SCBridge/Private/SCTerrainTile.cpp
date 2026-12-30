@@ -108,7 +108,7 @@ UStaticMesh* SCTerrainTile::Build(const FSCTerrainTile& Tile, UObject* Outer, FN
     FSCMeshBuildStats Stats;
     FString Error;
     UStaticMesh* Mesh = Describe(Tile, Data, Error) ? FSCMeshes::Instantiate(Data, Outer, Name, /*bBuildCollision*/ false, nullptr, Stats, Error) : nullptr;
-    if (!Mesh) UE_LOG(LogSCTerrainTile, Error, TEXT("TERRAIN_TILE %s: %s"), *Name.ToString(), *Error);
+    if (!Mesh) UE_LOGF(LogSCTerrainTile, Error, "TERRAIN_TILE %ls: %ls", *Name.ToString(), *Error);
     return Mesh;
 }
 

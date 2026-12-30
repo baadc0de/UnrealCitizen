@@ -72,7 +72,7 @@ bool USCCargoSubsystem::StretchAheadFree(const FSCCargoMove& M, const ASCCargoCo
 {
     const FSCCargoRouteQuery Guard = LoadQuery(M, A, InsideWaitingLoadAt(M, A, Here));
     if (Guard.Blocked(Here) || Guard.Free(Here, Ahead)) return true;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_GUARD move=%d box=%d here=%s ahead=%s box_at=%s hits=%s"), M.MoveId, M.Plan.BoxId, *Here.ToCompactString(), *Ahead.ToCompactString(),
+    UE_LOGF(LogSCCargo, Display, "CARGO_GUARD move=%d box=%d here=%ls ahead=%ls box_at=%ls hits=%ls", M.MoveId, M.Plan.BoxId, *Here.ToCompactString(), *Ahead.ToCompactString(),
            *A->GetActorLocation().ToCompactString(), *Guard.Describe(Here, Ahead));
     return false;
 }
@@ -92,7 +92,7 @@ bool USCCargoSubsystem::ReSlotMove(const FSCCargoJob& Job, FSCCargoMove& M, cons
     FSCCargoPlacement Back;
     if (!FSCCargoPlanner::ReturnSlot(To->Model(), Item, SCCargoSlotOf(M.Plan), Back)) return false;
     if (Back.Origin == M.Plan.Origin && Back.Cells == M.Plan.Cells && Back.bRotated == M.Plan.bRotated) return true;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_RESLOT job=%d move=%d box=%d reason=%s slot=%s planned=%s"), Job.Id, M.MoveId, Box->Id, Why,
+    UE_LOGF(LogSCCargo, Display, "CARGO_RESLOT job=%d move=%d box=%d reason=%ls slot=%ls planned=%ls", Job.Id, M.MoveId, Box->Id, Why,
            *Back.Origin.ToString(), *M.Plan.Origin.ToString());
     To->Placed.RemoveAll([&](const FSCCargoPlacement& P) { return P.ItemId == Box->Id; });
     To->Placed.Add(Back);
@@ -173,7 +173,7 @@ bool USCCargoSubsystem::ReplanLoad(const FSCCargoJob& Job, FSCCargoMove& M, cons
     // Stopped by space kept for another team's drones alone: they move on, and it is not counted against the limit.
     const bool bKept = !bFound && M.bKeptHit;
     if (!bKept) ++M.Replans;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_REPLAN job=%d move=%d box=%d reason=%s found=%d replans=%d%s"), Job.Id, M.MoveId, M.Plan.BoxId, Why, bFound, M.Replans,
+    UE_LOGF(LogSCCargo, Display, "CARGO_REPLAN job=%d move=%d box=%d reason=%ls found=%d replans=%d%ls", Job.Id, M.MoveId, M.Plan.BoxId, Why, bFound, M.Replans,
            bKept ? TEXT(" waits_for_drones=1") : TEXT(""));
     if (!bFound) return false;
     M.FromRotation = A->GetActorQuat();
@@ -244,6 +244,6 @@ int32 USCCargoSubsystem::EntranceAxis(USCCargoGridComponent* G) const
                 G->Placed.Add(P);
                 ++Structure;
             }
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_HOLD_ENTRANCE grid=%d axis=%d structure_cells=%d of %d"), G->GridId, G->EntranceAxis, Structure, G->Lattice.NumCells());
+    UE_LOGF(LogSCCargo, Display, "CARGO_HOLD_ENTRANCE grid=%d axis=%d structure_cells=%d of %d", G->GridId, G->EntranceAxis, Structure, G->Lattice.NumCells());
     return G->EntranceAxis;
 }

@@ -127,7 +127,7 @@ namespace
 USCCargoSubsystem* Cargo(UWorld* World)
 {
     USCCargoSubsystem* S = USCCargoSubsystem::Get(World);
-    if (!S) UE_LOG(LogSCCargo, Warning, TEXT("CARGO_CMD no cargo subsystem in this world"));
+    if (!S) UE_LOGF(LogSCCargo, Warning, "CARGO_CMD no cargo subsystem in this world");
     return S;
 }
 // A camera boom: the view pulled in towards the target until nothing stands between them (cargo and drones aside), so a
@@ -156,7 +156,7 @@ bool Request(USCCargoSubsystem* S, const TArray<FString>& InArgs, FSCCargoTransf
     }
     if (Args.Num() < 4)
     {
-        UE_LOG(LogSCCargo, Warning, TEXT("CARGO_CMD usage: <from grids> <to grids> <commodity> <scu> [--owner=<id>] (grids: id, ship, elevator, label text; join with +)"));
+        UE_LOGF(LogSCCargo, Warning, "CARGO_CMD usage: <from grids> <to grids> <commodity> <scu> [--owner=<id>] (grids: id, ship, elevator, label text; join with +)");
         return false;
     }
     Out.FromGrids = S->ResolveGrids(Args[0], Out.Requester);
@@ -169,19 +169,19 @@ void LogPreview(const FSCCargoTransferPreview& P, const FString& Tag)
 {
     FString Stops;
     for (const int32 S : P.AchievableSCU) Stops += FString::Printf(TEXT(" %d"), S);
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_PREVIEW %s valid=%d requested=%d planned=%d moves=%d refusals=%d eta_s=%.0f achievable=[%s ]"), *Tag, P.bValid, P.RequestedSCU,
+    UE_LOGF(LogSCCargo, Display, "CARGO_PREVIEW %ls valid=%d requested=%d planned=%d moves=%d refusals=%d eta_s=%.0f achievable=[%ls ]", *Tag, P.bValid, P.RequestedSCU,
            P.PlannedSCU, P.Moves.Num(), P.Refusals.Num(), P.EstimatedSeconds, *Stops);
     for (const FSCCargoMovePlan& M : P.Moves)
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_PREVIEW_MOVE box=%d scu=%d from=%d to=%d origin=%s cells=%s rotated=%d drones=%d"), M.BoxId, M.SCU, M.FromGrid,
+        UE_LOGF(LogSCCargo, Display, "CARGO_PREVIEW_MOVE box=%d scu=%d from=%d to=%d origin=%ls cells=%ls rotated=%d drones=%d", M.BoxId, M.SCU, M.FromGrid,
                M.ToGrid, *M.Origin.ToString(), *M.Cells.ToString(), M.bRotated, M.DronesNeeded);
     for (const FSCCargoRefusal& R : P.Refusals)
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_PREVIEW_REFUSAL box=%d scu=%d reason=\"%s\""), R.BoxId, R.SCU, *R.Reason.ToString());
+        UE_LOGF(LogSCCargo, Display, "CARGO_PREVIEW_REFUSAL box=%d scu=%d reason=\"%ls\"", R.BoxId, R.SCU, *R.Reason.ToString());
 }
 
 FAutoConsoleCommandWithWorldAndArgs GSCCargoList(TEXT("sc.Cargo.List"), TEXT("sc.Cargo.List: grids, commodities, moving boxes, drones and jobs"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
         if (USCCargoSubsystem* S = Cargo(World))
-            for (const FString& Line : S->Describe()) UE_LOG(LogSCCargo, Display, TEXT("CARGO_LIST %s"), *Line);
+            for (const FString& Line : S->Describe()) UE_LOGF(LogSCCargo, Display, "CARGO_LIST %ls", *Line);
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCCargoPreview(TEXT("sc.Cargo.Preview"), TEXT("sc.Cargo.Preview <from> <to> <commodity> <scu>: plan only, log moves and refusals"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
@@ -196,7 +196,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoTransfer(TEXT("sc.Cargo.Transfer"), 
         LogPreview(S->Preview(R), FString::Join(Args, TEXT(" ")));
         FText Error;
         const int32 Job = S->Submit(R, Error);
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_TRANSFER job=%d%s"), Job, Job == INDEX_NONE ? *(TEXT(" error=\"") + Error.ToString() + TEXT("\"")) : TEXT(""));
+        UE_LOGF(LogSCCargo, Display, "CARGO_TRANSFER job=%d%ls", Job, Job == INDEX_NONE ? *(TEXT(" error=\"") + Error.ToString() + TEXT("\"")) : TEXT(""));
     }));
 // Live spawning (SCCargoSpawnLive.cpp): a developer feature, console (and RPC /console) only.
 FAutoConsoleCommandWithWorldAndArgs GSCCargoSpawn(TEXT("sc.Cargo.Spawn"),
@@ -216,7 +216,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoSpawn(TEXT("sc.Cargo.Spawn"),
         }
         if (Args.Num() < 2)
         {
-            UE_LOG(LogSCCargo, Warning, TEXT("CARGO_CMD usage: sc.Cargo.Spawn <grids> <commodity|entity> [<scu>|x<count>] [--size=<scu>] [--owner=<id>]"));
+            UE_LOGF(LogSCCargo, Warning, "CARGO_CMD usage: sc.Cargo.Spawn <grids> <commodity|entity> [<scu>|x<count>] [--size=<scu>] [--owner=<id>]");
             return;
         }
         // The amount, when the last word is one: SCU ("48") or a box count ("x3"); the words between name the commodity.
@@ -234,7 +234,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoSpawn(TEXT("sc.Cargo.Spawn"),
         for (int32 I = 1; I < Args.Num(); ++I) R.What += (I > 1 ? TEXT(" ") : TEXT("")) + Args[I];
         if (!BadAmount.IsEmpty() || !BadSize.IsEmpty())
         {
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_SPAWN refused=%s grid=%s what=\"%s\" reason=\"%s is not a whole number from 1 to 999999\""),
+            UE_LOGF(LogSCCargo, Display, "CARGO_SPAWN refused=%ls grid=%ls what=\"%ls\" reason=\"%ls is not a whole number from 1 to 999999\"",
                    BadAmount.IsEmpty() ? TEXT("size") : TEXT("amount"), *Args[0], *R.What, BadAmount.IsEmpty() ? *BadSize : *BadAmount);
             return;
         }
@@ -247,13 +247,13 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoClear(TEXT("sc.Cargo.Clear"),
         USCCargoSubsystem* S = Cargo(World);
         if (!S || Args.IsEmpty()) return;
         const TArray<int32> Ids = S->ResolveGrids(FString::Join(Args, TEXT(" ")));
-        if (Ids.IsEmpty()) UE_LOG(LogSCCargo, Display, TEXT("CARGO_CLEAR refused=grid reason=\"no grid or beacon matches %s\""), *FString::Join(Args, TEXT(" ")));
+        if (Ids.IsEmpty()) UE_LOGF(LogSCCargo, Display, "CARGO_CLEAR refused=grid reason=\"no grid or beacon matches %ls\"", *FString::Join(Args, TEXT(" ")));
         for (const int32 Id : Ids)
         {
             TArray<int32> Removed;
             int32 Kept = 0;
             FString Error;
-            if (!S->ClearLocation(Id, Removed, Kept, Error)) UE_LOG(LogSCCargo, Display, TEXT("CARGO_CLEAR refused=grid reason=\"%s\""), *Error);
+            if (!S->ClearLocation(Id, Removed, Kept, Error)) UE_LOGF(LogSCCargo, Display, "CARGO_CLEAR refused=grid reason=\"%ls\"", *Error);
         }
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCCargoCatalog(TEXT("sc.Cargo.Catalog"),
@@ -264,7 +264,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoCatalog(TEXT("sc.Cargo.Catalog"),
 FAutoConsoleCommandWithWorldAndArgs GSCCargoCancel(TEXT("sc.Cargo.Cancel"), TEXT("sc.Cargo.Cancel <job id>: cancel a transfer (boxes in the air finish their move)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         if (USCCargoSubsystem* S = Cargo(World); S && Args.Num() > 0)
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_CANCEL job=%s ok=%d"), *Args[0], S->Cancel(FCString::Atoi(*Args[0])));
+            UE_LOGF(LogSCCargo, Display, "CARGO_CANCEL job=%ls ok=%d", *Args[0], S->Cancel(FCString::Atoi(*Args[0])));
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCCargoAccess(TEXT("sc.Cargo.Access"), TEXT("sc.Cargo.Access <grids> open|close: extend or retract grids (refused while loaded)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
@@ -275,7 +275,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoAccess(TEXT("sc.Cargo.Access"), TEXT
         {
             FText Error;
             const bool bOK = S->RequestGridAccess(Id, bOpen, Error);
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_ACCESS grid=%d request=%s ok=%d%s"), Id, bOpen ? TEXT("open") : TEXT("close"), bOK,
+            UE_LOGF(LogSCCargo, Display, "CARGO_ACCESS grid=%d request=%ls ok=%d%ls", Id, bOpen ? TEXT("open") : TEXT("close"), bOK,
                    Error.IsEmpty() ? TEXT("") : *(TEXT(" reason=\"") + Error.ToString() + TEXT("\"")));
         }
     }));
@@ -291,7 +291,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoViewMoving(TEXT("sc.Cargo.ViewMoving
         if (!bFound)
             for (const FSCCargoDroneView& D : S->GetDrones())
                 if (D.State != ESCCargoDroneState::Docked) { Target = D.WorldLocation; bFound = true; break; }
-        if (!bFound) { UE_LOG(LogSCCargo, Display, TEXT("CARGO_VIEW nothing in the air")); return; }
+        if (!bFound) { UE_LOGF(LogSCCargo, Display, "CARGO_VIEW nothing in the air"); return; }
         const double Distance = (Args.IsValidIndex(0) ? FCString::Atod(*Args[0]) : 14.0) * 100.0;
         const double Height = (Args.IsValidIndex(1) ? FCString::Atod(*Args[1]) : 6.0) * 100.0;
         const double Yaw = Args.IsValidIndex(2) ? FCString::Atod(*Args[2]) : 30.0;
@@ -303,7 +303,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoViewMoving(TEXT("sc.Cargo.ViewMoving
             PC->GetPawn()->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
             PC->SetControlRotation(View);
         }
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_VIEW moving target=%s at=%s"), *Target.ToCompactString(), *At.ToCompactString());
+        UE_LOGF(LogSCCargo, Display, "CARGO_VIEW moving target=%ls at=%ls", *Target.ToCompactString(), *At.ToCompactString());
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCCargoLoseDrone(TEXT("sc.Cargo.LoseDrone"),
     TEXT("sc.Cargo.LoseDrone <drone id | busy>: destroy a drone (verification: a team losing a member mid-move)"),
@@ -313,11 +313,11 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoLoseDrone(TEXT("sc.Cargo.LoseDrone")
         for (TActorIterator<ASCCargoDrone> It(World); It; ++It)
             if (bBusy ? It->MoveId != INDEX_NONE && It->CarryingBoxId != INDEX_NONE : It->DroneId == FCString::Atoi(*Args[0]))
             {
-                UE_LOG(LogSCCargo, Display, TEXT("CARGO_LOSE_DRONE drone=%d move=%d box=%d"), It->DroneId, It->MoveId, It->CarryingBoxId);
+                UE_LOGF(LogSCCargo, Display, "CARGO_LOSE_DRONE drone=%d move=%d box=%d", It->DroneId, It->MoveId, It->CarryingBoxId);
                 It->Destroy();
                 return;
             }
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_LOSE_DRONE none matches %s"), *Args[0]);
+        UE_LOGF(LogSCCargo, Display, "CARGO_LOSE_DRONE none matches %ls", *Args[0]);
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCCargoInterrupt(TEXT("sc.Cargo.Interrupt"),
     TEXT("sc.Cargo.Interrupt [job id]: fail the first load in flight (of that job) as a lost route would (verification: the load is set down on the nearest free slot, else loose)"),
@@ -343,7 +343,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoOrigin(TEXT("sc.Cargo.Origin"), TEXT
                                           : Rule == TEXT("centre") || Rule == TEXT("center") ? ESCCargoGridOrigin::Centre
                                           : Rule == TEXT("corner")                          ? ESCCargoGridOrigin::MinCorner
                                                                                             : ESCCargoGridOrigin::BottomCentre;
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_ORIGIN rule=%d (0 corner, 1 bottom centre, 2 centre; placed boxes keep their pose)"), int32(USCCargoGridComponent::OriginRule));
+        UE_LOGF(LogSCCargo, Display, "CARGO_ORIGIN rule=%d (0 corner, 1 bottom centre, 2 centre; placed boxes keep their pose)", int32(USCCargoGridComponent::OriginRule));
     }));
 FAutoConsoleCommandWithWorldAndArgs GSCCargoView(TEXT("sc.Cargo.View"),
     TEXT("sc.Cargo.View <grids> [distance m=20] [height m=8] [yaw deg=0] [free]: put the camera looking at the grids (route shots); free: no boom"),
@@ -354,7 +354,7 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoView(TEXT("sc.Cargo.View"),
         FBox Box(ForceInit);
         for (const int32 Id : S->ResolveGrids(Args[0]))
             if (FSCCargoGridView V; S->GetGrid(Id, V)) Box += V.WorldBounds;
-        if (!Box.IsValid) { UE_LOG(LogSCCargo, Warning, TEXT("CARGO_VIEW no grid matches %s"), *Args[0]); return; }
+        if (!Box.IsValid) { UE_LOGF(LogSCCargo, Warning, "CARGO_VIEW no grid matches %ls", *Args[0]); return; }
         const double Distance = (Args.IsValidIndex(1) ? FCString::Atod(*Args[1]) : 20.0) * 100.0;
         const double Height = (Args.IsValidIndex(2) ? FCString::Atod(*Args[2]) : 8.0) * 100.0;
         const double Yaw = Args.IsValidIndex(3) ? FCString::Atod(*Args[3]) : 0.0;
@@ -368,6 +368,6 @@ FAutoConsoleCommandWithWorldAndArgs GSCCargoView(TEXT("sc.Cargo.View"),
             PC->GetPawn()->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
             PC->SetControlRotation(View);
         }
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_VIEW grids=%s at=%s view=%s"), *Args[0], *At.ToCompactString(), *View.ToCompactString());
+        UE_LOGF(LogSCCargo, Display, "CARGO_VIEW grids=%ls at=%ls view=%ls", *Args[0], *At.ToCompactString(), *View.ToCompactString());
     }));
 } // namespace

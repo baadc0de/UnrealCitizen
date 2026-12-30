@@ -373,7 +373,7 @@ bool FSCMobiGlasModel::Confirm()
     const int32 Job = Source->Submit(Request(), SubmitError);
     if (Job == INDEX_NONE && SubmitError.IsEmpty()) SubmitError = LOCTEXT("SubmitFailed", "The transfer could not be started.");
     bPreviewDirty = true;
-    UE_LOG(LogTemp, Display, TEXT("MOBIGLAS_SUBMIT job=%d amount=%d error=\"%s\""), Job, Amount, *SubmitError.ToString());
+    UE_LOGF(LogTemp, Display, "MOBIGLAS_SUBMIT job=%d amount=%d error=\"%ls\"", Job, Amount, *SubmitError.ToString());
     return Job != INDEX_NONE;
 }
 
@@ -429,7 +429,7 @@ bool FSCMobiGlasModel::RequestAccess(const TArray<int32>& GridIds, bool bOpen)
             if (AccessError.IsEmpty()) AccessError = Error;
         }
     }
-    UE_LOG(LogTemp, Display, TEXT("MOBIGLAS_ACCESS open=%d grids=%d ok=%d error=\"%s\""), bOpen, GridIds.Num(), bAll, *AccessError.ToString());
+    UE_LOGF(LogTemp, Display, "MOBIGLAS_ACCESS open=%d grids=%d ok=%d error=\"%ls\"", bOpen, GridIds.Num(), bAll, *AccessError.ToString());
     return bAll;
 }
 

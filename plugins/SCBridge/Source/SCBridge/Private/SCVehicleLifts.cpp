@@ -49,11 +49,11 @@ int32 ASCVehicle::SendInteraction(const FString& SourceEntityId, FName Interacti
     int32 Holders = 0;
     for (const FSCInteractionInterior& Ids : Interactions.Interiors) Holders += Ids.Entities.Contains(SourceEntityId);
     if (Holders > 1) // ids are unique within one container: a container placed twice repeats them
-        UE_LOG(LogSCLiftLinks, Warning, TEXT("LINK_SEND source=%s is in %d interiors; sending in the first (%d). Panels send in their own."),
+        UE_LOGF(LogSCLiftLinks, Warning, "LINK_SEND source=%ls is in %d interiors; sending in the first (%d). Panels send in their own.",
                *SourceEntityId, Holders, Interior);
     if (Interior == INDEX_NONE)
     {
-        UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_SEND source=%s interaction=\"%s\" deliveries=0 reason=unknown_entity"), *SourceEntityId,
+        UE_LOGF(LogSCLiftLinks, Display, "LINK_SEND source=%ls interaction=\"%ls\" deliveries=0 reason=unknown_entity", *SourceEntityId,
                *Interaction.ToString());
         return 0;
     }
@@ -67,7 +67,7 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
     // any claim, call or renewal.
     if (CallStop != INDEX_NONE && (!Lifts[LiftIndex]->Stops.IsValidIndex(CallStop) || !SCGrants::IsEncodableLiftStop(CallStop)))
     {
-        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_INPUT_REFUSED lift=%d stop=%d via=%s: no such stop (%d)"), LiftIndex, CallStop, What, Lifts[LiftIndex]->Stops.Num());
+        UE_LOGF(LogSCLiftLinks, Display, "LIFT_INPUT_REFUSED lift=%d stop=%d via=%ls: no such stop (%d)", LiftIndex, CallStop, What, Lifts[LiftIndex]->Stops.Num());
         return false;
     }
     // The denying arbiter while the ship's placement is not registered or is being torn down (review r4 #4, #5).
@@ -108,7 +108,7 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
     Grant.bPending = true;
     Grant.ClaimId = ++NextLiftClaim; // review r8 #8: its completion and loss act only on this claim
     const uint64 ClaimId = Grant.ClaimId;
-    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_CLAIM lift=%d id=%016llx via=%s claim=%llu"), LiftIndex, (unsigned long long)Key.Id, What, (unsigned long long)ClaimId);
+    UE_LOGF(LogSCLiftLinks, Display, "LIFT_CLAIM lift=%d id=%016llx via=%ls claim=%llu", LiftIndex, (unsigned long long)Key.Id, What, (unsigned long long)ClaimId);
     Grant.Release = Release; // kept with the grant: the vehicle's teardown releases or abandons through it
     Arbiter.Claim(Key,
         [Weak = TWeakObjectPtr<ASCVehicle>(this), LiftIndex, Key, Release, ClaimId, Serial](const FSCGrantOutcome& O) {
@@ -122,7 +122,7 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
             G->bPending = false;
             TArray<TFunction<bool()>> Inputs = MoveTemp(G->Inputs);
             const TArray<int32> Stops = MoveTemp(G->InputStops);
-            UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_GRANT lift=%d id=%016llx granted=%d superseded=%d holder=%llu inputs=%d"), LiftIndex,
+            UE_LOGF(LogSCLiftLinks, Display, "LIFT_GRANT lift=%d id=%016llx granted=%d superseded=%d holder=%llu inputs=%d", LiftIndex,
                    (unsigned long long)Key.Id, O.bGranted, O.bSuperseded, (unsigned long long)O.Holder, Inputs.Num());
             if (!O.IsDecided() || !O.bGranted)
             {
@@ -141,7 +141,7 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
                 // Review r10 #15: a delayed input runs only while the registrar still says this claim holds the lift.
                 if (!Now || Now->ClaimId != ClaimId || !Now->bHeld || Self->LiftAuthority(LiftIndex, O.Epoch) != ELiftAuthority::Holds)
                 {
-                    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_GRANT lift=%d claim=%llu ended before input %d of %d: the rest dropped"), LiftIndex,
+                    UE_LOGF(LogSCLiftLinks, Display, "LIFT_GRANT lift=%d claim=%llu ended before input %d of %d: the rest dropped", LiftIndex,
                            (unsigned long long)ClaimId, I, Inputs.Num());
                     break;
                 }
@@ -193,7 +193,7 @@ FSCLiftIntent ASCVehicle::LiftIntent(int32 LiftIndex) const
         {
             if (I.Queue.Num() == SCGrants::LiftQueueMax)
             {
-                UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_PUBLISH lift=%d queue of %d stops: the first %d are published"), LiftIndex, L.Queue.Num(),
+                UE_LOGF(LogSCLiftLinks, Warning, "LIFT_PUBLISH lift=%d queue of %d stops: the first %d are published", LiftIndex, L.Queue.Num(),
                        SCGrants::LiftQueueMax);
                 break;
             }
@@ -221,7 +221,7 @@ void ASCVehicle::WriteLiftCall(int32 LiftIndex, int32 CallStop)
     Arbiter.UseValue(Key, FSCGrantValue::Decided(SCGrants::LiftValue(Call), TEXT("ship_lift_call")));
     Arbiter.RenewNow(Key);
     ++LiftCalls;
-    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_CALL lift=%d id=%016llx stop=%d call=%u"), LiftIndex, (unsigned long long)Key.Id, CallStop, Call.Revision);
+    UE_LOGF(LogSCLiftLinks, Display, "LIFT_CALL lift=%d id=%016llx stop=%d call=%u", LiftIndex, (unsigned long long)Key.Id, CallStop, Call.Revision);
 }
 
 void ASCVehicle::PublishHeldLifts()
@@ -251,7 +251,7 @@ void ASCVehicle::PublishHeldLifts()
         Arbiter.Use(Key, SCGrants::LiftValue(I));
         FString Queued;
         for (int32 Stop : I.Queue) Queued += FString::Printf(TEXT("%s%d"), Queued.IsEmpty() ? TEXT("") : TEXT(","), Stop);
-        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_PUBLISH lift=%d at=%d target=%d queue=[%s] revision=%u"), Index, I.At, I.Target, *Queued, I.Revision);
+        UE_LOGF(LogSCLiftLinks, Display, "LIFT_PUBLISH lift=%d at=%d target=%d queue=[%ls] revision=%u", Index, I.At, I.Target, *Queued, I.Revision);
     }
 }
 
@@ -263,7 +263,7 @@ void ASCVehicle::EndLiftControl(int32 LiftIndex, const TCHAR* Why)
     LiftLossesWhileMoving += G && G->bHeld && bMoving;
     // From here the lift only presents the registrar's state: a leg still moving finishes locally, and its arrival and
     // gateway doors change nothing shared (OperatesLift).
-    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_CONTROL_ENDED lift=%d why=%s held=%d moving=%d inputs_dropped=%d"), LiftIndex, Why, G && G->bHeld,
+    UE_LOGF(LogSCLiftLinks, Display, "LIFT_CONTROL_ENDED lift=%d why=%ls held=%d moving=%d inputs_dropped=%d", LiftIndex, Why, G && G->bHeld,
            bMoving, G ? G->Inputs.Num() : 0);
     if (State)
     {
@@ -290,7 +290,7 @@ void ASCVehicle::CancelSettledLiftStops(int32 LiftIndex, uint64 Serial)
         if (!State || (G && G->bHeld) || State->LiftFollows.Contains(LiftIndex)) return;
         Lift->CancelStop(Stop);
     }
-    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_SESSION_ENDED lift=%d stops_cancelled=%d"), LiftIndex, Stops.Num());
+    UE_LOGF(LogSCLiftLinks, Display, "LIFT_SESSION_ENDED lift=%d stops_cancelled=%d", LiftIndex, Stops.Num());
 }
 
 bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
@@ -336,7 +336,7 @@ bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
         F.bApplied = bAll;
         Store();
         bApplied = bAll && bRequested;
-        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_REMOTE lift=%d holder=%llu epoch=%llu revision=%u at=%d target=%d queued=%d doors_open=%d final=%d applied=%d requested=%d"),
+        UE_LOGF(LogSCLiftLinks, Display, "LIFT_REMOTE lift=%d holder=%llu epoch=%llu revision=%u at=%d target=%d queued=%d doors_open=%d final=%d applied=%d requested=%d",
                LiftIndex, (unsigned long long)View.Holder, (unsigned long long)View.Epoch, Auth.Revision, Auth.At, Auth.Target, Auth.Queue.Num(),
                Auth.bDoorsOpen, Auth.Final(), bAll, bRequested);
     }
@@ -351,7 +351,7 @@ bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
         {
             bRequested = true;
             ++LiftDoorFollows;
-            UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_DOORS_FOLLOW lift=%d stop=%d open=%d"), LiftIndex, L.CurrentStop, Auth.bDoorsOpen);
+            UE_LOGF(LogSCLiftLinks, Display, "LIFT_DOORS_FOLLOW lift=%d stop=%d open=%d", LiftIndex, L.CurrentStop, Auth.bDoorsOpen);
         }
     }
     // A follower idle away from the authoritative final stop (its leg was blocked and cancelled, it missed a revision, or
@@ -365,7 +365,7 @@ bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
         const bool bOk = L.RequestStop(Final, TEXT("recover"), NAME_None);
         bRequested |= bOk;
         ++LiftRecoveries;
-        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_RECOVER lift=%d at=%d final=%d requested=%d"), LiftIndex, L.CurrentStop, Final, bOk);
+        UE_LOGF(LogSCLiftLinks, Display, "LIFT_RECOVER lift=%d at=%d final=%d requested=%d", LiftIndex, L.CurrentStop, Final, bOk);
     }
     if (bRequested) UpdateTickEnabled();
     return bApplied;
@@ -398,7 +398,7 @@ void ASCVehicle::ReleaseLiftsOnTeardown()
     for (auto& [Index, G] : Taken)
         if (G.Release)
         {
-            UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_TEARDOWN lift=%d held=%d pending=%d"), Index, G.bHeld, G.bPending);
+            UE_LOGF(LogSCLiftLinks, Display, "LIFT_TEARDOWN lift=%d held=%d pending=%d", Index, G.bHeld, G.bPending);
             G.Release(SCGrants::LiftKey(*this, Index), {});
         }
 }
@@ -439,7 +439,7 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
     // no handle its links would otherwise reach the lift and its doors through the immediate arbiter.
     if (SendDepth == 0 && !bLiftGrantedSend && EmittingLift == INDEX_NONE && SCGrants::RefusesNew(*this))
     {
-        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_PRESS_REFUSED source=%s interaction=\"%s\": the ship's placement is not registered yet or is being torn down"),
+        UE_LOGF(LogSCLiftLinks, Display, "LIFT_PRESS_REFUSED source=%ls interaction=\"%ls\": the ship's placement is not registered yet or is being torn down",
                *SourceEntityId, *Interaction.ToString());
         return 0;
     }
@@ -482,7 +482,7 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
     ON_SCOPE_EXIT { --SendDepth; };
     if (Depth > MaxLinkDepth)
     {
-        UE_LOG(LogSCLiftLinks, Warning, TEXT("LINK_SEND source=%s interaction=\"%s\" depth=%d: link chain too deep (a cycle), not followed"),
+        UE_LOGF(LogSCLiftLinks, Warning, "LINK_SEND source=%ls interaction=\"%ls\" depth=%d: link chain too deep (a cycle), not followed",
                *SourceEntityId, *Interaction.ToString(), Depth);
         return 0;
     }
@@ -542,7 +542,7 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                     else bOpen = !IsRigOpen(Rig);
                 }
                 else if (bToggle) bOpen = !IsRigOpen(Rig);
-                if (bRefused) UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_DOOR_REFUSED door=%d: the registrar's state is unavailable"), DoorIndex);
+                if (bRefused) UE_LOGF(LogSCLiftLinks, Display, "LINK_DOOR_REFUSED door=%d: the registrar's state is unavailable", DoorIndex);
                 // WP-I1: a press through a hull item port is the hull door's own order (its checks, and its grant when shared).
                 const bool bPortOrder = PlayerUse.IsSet() && D.Target.StartsWith(PortEndpointPrefix);
                 // Either way the write keeps the fence of the snapshot that decided it.
@@ -557,12 +557,12 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
             Kind = TEXT("port relay");
             bHandled = SendInteractionIn(Interior, D.Target, D.TargetSlot, PlayerUse) > 0;
         }
-        UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_DELIVER source=%s slot=\"%s\" target=%s (%s) target_slot=\"%s\" kind=%s handled=%d depth=%d"),
+        UE_LOGF(LogSCLiftLinks, Display, "LINK_DELIVER source=%ls slot=\"%ls\" target=%ls (%ls) target_slot=\"%ls\" kind=%ls handled=%d depth=%d",
                *D.Source, *D.SourceSlot.ToString(), *D.Target, Target ? *Target->Name : TEXT("-"), *D.TargetSlot.ToString(), Kind, bHandled, Depth);
         Handled += bHandled;
     }
     if (Depth == 0)
-        UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_SEND source=%s interaction=\"%s\" deliveries=%d handled=%d"), *SourceEntityId,
+        UE_LOGF(LogSCLiftLinks, Display, "LINK_SEND source=%ls interaction=\"%ls\" deliveries=%d handled=%d", *SourceEntityId,
                *Interaction.ToString(), Deliveries.Num(), Handled);
     UpdateTickEnabled();
     return Handled;
@@ -650,7 +650,7 @@ int32 ASCVehicle::RedeliverDoorLinks(int32 Interior, const FString& SourceEntity
         if (bFenced ? FencedDoorPlay(DoorIndex, true, NAME_None, false, Target->DoorSpeed) : PlayDoorRig(Rig, true, Target->DoorSpeed))
         {
             ++Started;
-            UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_REDELIVER source=%s slot=\"%s\" target=%s (%s) target_slot=\"%s\""), *SourceEntityId,
+            UE_LOGF(LogSCLiftLinks, Display, "LINK_REDELIVER source=%ls slot=\"%ls\" target=%ls (%ls) target_slot=\"%ls\"", *SourceEntityId,
                    *Interaction.ToString(), *D.Target, *Target->Name, *D.TargetSlot.ToString());
         }
     }
@@ -856,7 +856,7 @@ const TArray<TWeakObjectPtr<UPrimitiveComponent>>& ASCVehicle::LiftPathObstacles
         Path.Obstacles.Add(C);
         Names.Add(C->ComponentTags.IsEmpty() ? C->GetName() : FPaths::GetBaseFilename(C->ComponentTags[0].ToString()));
     }
-    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_PATH lift=%d from=%d to=%d obstacles=%d passed=%s"), LiftIndex, Path.From, Path.To, Path.Obstacles.Num(),
+    UE_LOGF(LogSCLiftLinks, Display, "LIFT_PATH lift=%d from=%d to=%d obstacles=%d passed=%ls", LiftIndex, Path.From, Path.To, Path.Obstacles.Num(),
            Names.IsEmpty() ? TEXT("-") : *FString::Join(Names, TEXT(",")));
     return Path.Obstacles;
 }
@@ -968,7 +968,7 @@ void ASCVehicle::SaveLifts()
     if (!LiftsAtRest())
     {
         bLiftsOmitted = true;
-        UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_SAVE skipped: the vehicle is not at rest (a lift moving, or a clip playing); its lifts are not saved"));
+        UE_LOGF(LogSCLiftLinks, Warning, "LIFT_SAVE skipped: the vehicle is not at rest (a lift moving, or a clip playing); its lifts are not saved");
         return;
     }
     for (const TSharedPtr<FSCLift>& Lift : Lifts)
@@ -986,7 +986,7 @@ int32 ASCVehicle::RestoreLifts()
         for (FSCInteractionInterior& Interior : Interactions.Interiors)
             for (auto& [Id, Endpoint] : Interior.Entities)
                 Endpoint.Lift = Endpoint.LiftOfNode = Endpoint.Stop = INDEX_NONE;
-        UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_RESTORE none: the level was saved with its lifts left out"));
+        UE_LOGF(LogSCLiftLinks, Warning, "LIFT_RESTORE none: the level was saved with its lifts left out");
         return 0;
     }
     for (const FSCSavedLift& Saved : SavedLifts)
@@ -998,7 +998,7 @@ int32 ASCVehicle::RestoreLifts()
         Lifts.Add(MoveTemp(Lift));
     }
     if (!Lifts.IsEmpty())
-        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_RESTORE lifts=%d panels=%d points=%d driven_doors=%d"), Lifts.Num(), LiftPanels.Num(), LiftPoints.Num(),
+        UE_LOGF(LogSCLiftLinks, Display, "LIFT_RESTORE lifts=%d panels=%d points=%d driven_doors=%d", Lifts.Num(), LiftPanels.Num(), LiftPoints.Num(),
                LiftDrivenRigs.Num());
     return Lifts.Num();
 }
@@ -1039,7 +1039,7 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
             if (!Entity.IsDoor() || E.DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(L.TargetSlot, bOpen, bToggle) || !bOpen) continue;
             E.DoorRig = V->PortRigs.FindRef(L.TargetPort);
             E.DoorSpeed = 0.f; // the hull door's own
-            UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_SHAFT_DOOR entity=%s (%s) port=%s door=%s"), *Entity.EntityId, *Entity.EntityName, *L.TargetPort,
+            UE_LOGF(LogSCLiftLinks, Display, "LIFT_SHAFT_DOOR entity=%ls (%ls) port=%ls door=%ls", *Entity.EntityId, *Entity.EntityName, *L.TargetPort,
                    E.DoorRig.IsValid() ? *E.DoorRig->OwnerEntity : TEXT("- (no door there)"));
         }
     }
@@ -1053,7 +1053,7 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
             USCRigComponent* Rig = V->PortRigs.FindRef(L.TargetPort).Get();
             if (!Rig || L.SourceSlot.IsNone() || !FSCInteractionNetwork::DoorVerb(L.TargetSlot, bOpen, bToggle))
             {
-                UE_LOG(LogSCLiftLinks, Warning, TEXT("SWITCH_PORT source=%s slot=%s port=%s target_slot=%s unresolved=%s"),
+                UE_LOGF(LogSCLiftLinks, Warning, "SWITCH_PORT source=%ls slot=%ls port=%ls target_slot=%ls unresolved=%ls",
                        *Id, *L.SourceSlot.ToString(), *L.TargetPort, *L.TargetSlot.ToString(),
                        Rig ? TEXT("interaction") : TEXT("port rig"));
                 continue;
@@ -1140,7 +1140,7 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
             }
         if (!P || !Part || !Part->Rig || !P->Door.bValid) return {};
         if (!P->Door.bSpeedKnown || P->Door.AnimationSpeed <= 0)
-            UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_BUILD door=%s (%s): no usable DoorAnimationSpeed in the data; its clips play at their own rate"),
+            UE_LOGF(LogSCLiftLinks, Warning, "LIFT_BUILD door=%ls (%ls): no usable DoorAnimationSpeed in the data; its clips play at their own rate",
                    *Id, *P->SocEntityName);
         FSCLiftDoor D;
         D.EntityId = Id;
@@ -1155,7 +1155,7 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
         const FSCLiftBuildPart* Carriage = Parts.Find(Record.EntityId);
         if (!Carriage || !Carriage->Anchor)
         {
-            UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_BUILD entity=%s: the carriage was not placed; lift not operable"), *Record.EntityId);
+            UE_LOGF(LogSCLiftLinks, Warning, "LIFT_BUILD entity=%ls: the carriage was not placed; lift not operable", *Record.EntityId);
             continue;
         }
         TSharedPtr<FSCLift> Lift = MakeShared<FSCLift>();
@@ -1172,7 +1172,7 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
         // (4.10.2): the lift would stop at one.
         for (const FSCLiftStopRecord& S : Record.Stops)
             if (S.Kind != TEXT("stop"))
-                UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_BUILD lift=%d stop=%d: a node of kind %s is treated as a stop"), Lift->Id, S.Index, *S.Kind);
+                UE_LOGF(LogSCLiftLinks, Warning, "LIFT_BUILD lift=%d stop=%d: a node of kind %ls is treated as a stop", Lift->Id, S.Index, *S.Kind);
         // The moving anchor: identity under the container; the carriage and its riders keep their world transforms below it.
         USceneComponent* Anchor = NewObject<USceneComponent>(
             V, MakeUniqueObjectName(V, USceneComponent::StaticClass(), FName(*FString::Printf(TEXT("Lift_%s"), *Record.EntityId))), RF_Transient);
@@ -1216,14 +1216,14 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
         for (int32 S = 0; S < Record.Stops.Num() && S < Lift->Stops.Num(); ++S)
             for (const FString& Id : Record.Stops[S].LandingDoorIds)
                 if (TOptional<FSCLiftDoor> D = Door(Id)) Lift->Stops[S].LandingDoors.Add(*D);
-                else UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_BUILD lift=%d stop=%d landing door %s has no placed door rig: the stop opens without it"),
+                else UE_LOGF(LogSCLiftLinks, Warning, "LIFT_BUILD lift=%d stop=%d landing door %ls has no placed door rig: the stop opens without it",
                             Lift->Id, S, *Id);
         // Run-time links the game builds from a stop's traversal tree reach a vehicle item port the export does not resolve
         // (Q4): reported, not delivered. The explicit links (the C2's panel and buttons to its hatch) carry the ride.
         for (const FSCLiftStopRecord& S : Record.Stops)
             if (const FSCInteriorEntity* Node = Interior.Entities.FindByPredicate([&](const FSCInteriorEntity& E) { return E.EntityId == S.NodeEntityId; }))
                 for (const FSCTraversalLink& T : Node->TraversalLinks)
-                    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_TRAVERSAL lift=%d stop=%d interaction=%s item_port=%s linked=%s resolved=0 reason=item_port_not_exported"),
+                    UE_LOGF(LogSCLiftLinks, Display, "LIFT_TRAVERSAL lift=%d stop=%d interaction=%ls item_port=%ls linked=%ls resolved=0 reason=item_port_not_exported",
                            Lift->Id, S.Index, *T.LocalInteraction.ToString(), *T.ItemPortName, *T.LinkedInteraction.ToString());
         // Who operates the lift: the carriage, its riders and every entity with a link to the carriage or a stop.
         TSet<FString> LiftIds{Record.EntityId};
@@ -1336,7 +1336,7 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
                 continue;
             if (!IsOutside(Entity.InteractionLinks))
             {
-                UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_BUILD lift=%d button %s (%s) has no mesh and calls to a landing: not offered"), Lift->Id,
+                UE_LOGF(LogSCLiftLinks, Warning, "LIFT_BUILD lift=%d button %ls (%ls) has no mesh and calls to a landing: not offered", Lift->Id,
                        *Entity.EntityId, *Entity.EntityName);
                 continue;
             }
@@ -1356,8 +1356,8 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
         }
         Lift->CarriageAnchor = Carriage->Anchor;
         SCVehicleLifts::BindLift(V, *Lift);
-        UE_LOG(LogSCLiftLinks, Display,
-               TEXT("LIFT_BUILD lift=%d entity=%s class=%s stops=%d rest=%d riders=%d moved=%d lights=%d gate=%d gateways=%d panels=%d points=%d"), Lift->Id,
+        UE_LOGF(LogSCLiftLinks, Display,
+               "LIFT_BUILD lift=%d entity=%ls class=%ls stops=%d rest=%d riders=%d moved=%d lights=%d gate=%d gateways=%d panels=%d points=%d", Lift->Id,
                *Record.EntityId, *Record.EntityClass, Lift->Stops.Num(), Lift->RestStop, Record.Riders.Num(), Moved, LightsMoved, Lift->Gate.Num(),
                Lift->GatewayDoors.Num(), Panels, Points);
         V->Lifts.Add(MoveTemp(Lift));

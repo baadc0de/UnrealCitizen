@@ -96,7 +96,7 @@ bool FUCLaneQueue::Admit(UcCommand& Command, uint64 InEpoch, uint64 Placement, F
     if (FailurePending && FailurePending())
     {
         ++FailPendingDropCount;
-        UE_LOG(LogUCLaneQueue, Log, TEXT("UCSIM_FAIL_PENDING_DROP lane=%llu kind=%u producer=%s epoch=%llu: the session is failing closed; not submitted"),
+        UE_LOGF(LogUCLaneQueue, Log, "UCSIM_FAIL_PENDING_DROP lane=%llu kind=%u producer=%ls epoch=%llu: the session is failing closed; not submitted",
                (unsigned long long)Lane, Command.header.kind, *Producer.ToString(), (unsigned long long)Epoch);
         OutCode = UCSim::NoSession;
         return false;
@@ -104,7 +104,7 @@ bool FUCLaneQueue::Admit(UcCommand& Command, uint64 InEpoch, uint64 Placement, F
     if (InEpoch != Epoch)
     {
         ++StaleSessionDropCount;
-        UE_LOG(LogUCLaneQueue, Log, TEXT("UCSIM_STALE_SESSION lane=%llu kind=%u producer=%s request_epoch=%llu session_epoch=%llu: dropped before submission"),
+        UE_LOGF(LogUCLaneQueue, Log, "UCSIM_STALE_SESSION lane=%llu kind=%u producer=%ls request_epoch=%llu session_epoch=%llu: dropped before submission",
                (unsigned long long)Lane, Command.header.kind, *Producer.ToString(), (unsigned long long)InEpoch, (unsigned long long)Epoch);
         OutCode = UCSim::StaleSession;
         return false;
@@ -112,7 +112,7 @@ bool FUCLaneQueue::Admit(UcCommand& Command, uint64 InEpoch, uint64 Placement, F
     if (Placement && (!ResolvePlacement || !ResolvePlacement(Placement, Lane)))
     {
         ++StalePlacementDropCount;
-        UE_LOG(LogUCLaneQueue, Log, TEXT("UCSIM_STALE_PLACEMENT lane=%llu kind=%u producer=%s placement=%llu epoch=%llu: dropped before submission"),
+        UE_LOGF(LogUCLaneQueue, Log, "UCSIM_STALE_PLACEMENT lane=%llu kind=%u producer=%ls placement=%llu epoch=%llu: dropped before submission",
                (unsigned long long)Lane, Command.header.kind, *Producer.ToString(), (unsigned long long)Placement, (unsigned long long)Epoch);
         OutCode = UCSim::StalePlacement;
         return false;
@@ -120,7 +120,7 @@ bool FUCLaneQueue::Admit(UcCommand& Command, uint64 InEpoch, uint64 Placement, F
     if (UCSim::LaneClassOf(Command) == EUCLaneClass::Unknown)
     {
         ++UnknownKindCount;
-        UE_LOG(LogUCLaneQueue, Warning, TEXT("UCSIM_UNKNOWN_KIND lane=%llu kind=%u producer=%s: refused before submission"), (unsigned long long)Lane,
+        UE_LOGF(LogUCLaneQueue, Warning, "UCSIM_UNKNOWN_KIND lane=%llu kind=%u producer=%ls: refused before submission", (unsigned long long)Lane,
                Command.header.kind, *Producer.ToString());
         OutCode = UCSim::UnknownKind;
         return false;

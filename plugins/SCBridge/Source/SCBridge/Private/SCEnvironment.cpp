@@ -51,7 +51,7 @@ int32 FSCEnvironment::SetState(ASCVehicle* Environment, const FString& State)
     Environment->PresentedState = Lower == TEXT("open") || Lower == TEXT("closed") ? Lower : FString(TEXT("bind"));
     if (Lower != TEXT("open") && Lower != TEXT("closed"))
     {
-        UE_LOG(LogSCEnvironment, Display, TEXT("ENVIRONMENT_STATE bind"));
+        UE_LOGF(LogSCEnvironment, Display, "ENVIRONMENT_STATE bind");
         FSCEnvironmentAccess::Reapply(Environment); // inventory containers kept accessible (WP-K1)
         return 0;
     }
@@ -96,7 +96,7 @@ int32 FSCEnvironment::SetState(ASCVehicle* Environment, const FString& State)
         Snapped += bAny;
     }
     if (bRecorded && !Environment->ScreenFaces.IsEmpty()) Environment->RefreshPanelScreens(); // the pads show the state
-    UE_LOG(LogSCEnvironment, Display, TEXT("ENVIRONMENT_STATE %s parts=%d"), *Lower, Snapped);
+    UE_LOGF(LogSCEnvironment, Display, "ENVIRONMENT_STATE %ls parts=%d", *Lower, Snapped);
     FSCEnvironmentAccess::Reapply(Environment); // inventory containers kept accessible (WP-K1)
     return Snapped;
 }
@@ -128,7 +128,7 @@ bool FSCEnvironment::FindShipBay(const ASCVehicle* Environment, FBox& OutBay, FS
     double Largest = 0;
     for (const FCandidate& Candidate : Candidates)
     {
-        UE_LOG(LogSCEnvironment, Display, TEXT("ENVIRONMENT_FLOOR_CANDIDATE %s area_m2=%.0f top_z=%.1f centre=%s"), *Candidate.Name,
+        UE_LOGF(LogSCEnvironment, Display, "ENVIRONMENT_FLOOR_CANDIDATE %ls area_m2=%.0f top_z=%.1f centre=%ls", *Candidate.Name,
                Candidate.Area / 1.0e4, Candidate.Box.Max.Z, *FVector2D(Candidate.Box.GetCenter()).ToString());
         Largest = FMath::Max(Largest, Candidate.Area);
     }
@@ -204,7 +204,7 @@ FVector FSCEnvironment::PlaceOnFloor(ASCVehicle* Environment, double FloorZ, con
     if (bBay)
     {
         Offset = FVector(-Bay.GetCenter().X, -Bay.GetCenter().Y, FloorZ - Bay.Max.Z);
-        UE_LOG(LogSCEnvironment, Display, TEXT("ENVIRONMENT_PLACE elevator=%s floor_z=%.1f bay_m=%.1fx%.1f offset=%s"), *BayName, Bay.Max.Z,
+        UE_LOGF(LogSCEnvironment, Display, "ENVIRONMENT_PLACE elevator=%ls floor_z=%.1f bay_m=%.1fx%.1f offset=%ls", *BayName, Bay.Max.Z,
                Bay.GetSize().X / 100, Bay.GetSize().Y / 100, *Offset.ToString());
     }
     else
@@ -228,7 +228,7 @@ FVector FSCEnvironment::PlaceOnFloor(ASCVehicle* Environment, double FloorZ, con
             if (Hit.GetComponent()) Query.AddIgnoredComponent(Hit.GetComponent());
             From = Hit.ImpactPoint.Z;
         }
-        UE_LOG(LogSCEnvironment, Display, TEXT("ENVIRONMENT_PLACE elevator=none offset=%s"), *Offset.ToString());
+        UE_LOGF(LogSCEnvironment, Display, "ENVIRONMENT_PLACE elevator=none offset=%ls", *Offset.ToString());
     }
     if (!Offset.IsZero()) Environment->AddActorWorldOffset(Offset);
     return Offset;
@@ -262,7 +262,7 @@ FSCRigBakeStats FSCEnvironment::BakeRigsStatic(ASCVehicle* Environment)
         const UMeshComponent* C = Entry.Component.Get();
         return !C || C->IsBeingDestroyed();
     });
-    UE_LOG(LogSCEnvironment, Display, TEXT("ENVIRONMENT_BAKE rigs=%d parts=%d skinned_dropped=%d"), Stats.Rigs, Stats.Parts, Stats.SkinnedDropped);
+    UE_LOGF(LogSCEnvironment, Display, "ENVIRONMENT_BAKE rigs=%d parts=%d skinned_dropped=%d", Stats.Rigs, Stats.Parts, Stats.SkinnedDropped);
     return Stats;
 }
 
