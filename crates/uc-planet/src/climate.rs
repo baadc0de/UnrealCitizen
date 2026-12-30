@@ -1,4 +1,5 @@
 //! Prevailing winds in the rotating body's axes.
+//! Weather uses the opposite east–west convention until the cloud bands pull request adopts these winds.
 
 const Q: i64 = 1 << 16;
 pub(crate) const UNIT: i64 = 1 << 30;
@@ -84,7 +85,7 @@ pub fn winds([x, y, z]: [i64; 3]) -> [[i64; 3]; 2] {
 
 #[cfg(test)]
 mod tests {
-    //! Ground and weather share the same rotating-frame wind bands.
+    //! Checks of the rotating frame and its latitude bands.
     use super::*;
 
     #[test]
