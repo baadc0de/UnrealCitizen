@@ -1,7 +1,8 @@
 //! Height envelopes from map texels and piece ranges.
 use super::{
-    CHANNEL_SHIFT_M, CREST_HALF_MM, GENTLE_STRENGTH_Q6, Ground, MAP_SHIFT_PER_MILLE, NONE,
-    OCTAVE_MM, PIECE_SPACING, SMALL_CREST_HALF_MM, SMALL_SCALE_SHIFT, STARTS, WALL_RIBS_Q8, rivers,
+    CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, MAP_SHIFT_PER_MILLE, NONE, OCTAVE_MM, PIECE_SPACING, Q,
+    SMALL_CREST_HALF_MM, SMALL_SCALE_SHIFT, STARTS, big_strength, fine_strength, octave_strength,
+    rivers, small_amp, small_wall_strength,
 };
 use crate::{Node, PostAddr};
 
@@ -14,6 +15,14 @@ const METRIC_DIAGONAL_Q2: i64 = 9_000;
 const MAP_ROUNDING_MM: i64 = 64;
 
 impl Ground {
+    fn min_face_normal(&self, normal: i64) -> i64 {
+        // A small cell may pick a sheet four half-texel cells away.
+        // The fade extends its post reach by 1/16 texel, and an edge hop
+        // can add another 1/8 along the edge. Three texels cover all three.
+        let edge = self.lines[self.texels - 3];
+        (normal * edge >> 30).max(1)
+    }
+
     pub(crate) fn bound(&self, node: Node, radius_m: u32) -> (i64, i64) {
         let (body, face, level, i, j) = node.parts();
         let middle = PostAddr::new(body, face, level + 1, i * 2 + 1, j * 2 + 1).place(radius_m);
@@ -38,15 +47,12 @@ impl Ground {
 
         let n = self.texels as i64;
         let cells = self.texels / PIECE_SPACING;
-        let edge = self.lines[self.texels - 1];
         let normal = centre
             .iter()
             .map(|c| (c.abs() - reach).max(0))
             .max()
             .unwrap_or(0);
-        // Rivers may read the next face. A small piece can also take a sheet
-        // across the next edge, so allow two near-edge projections.
-        let min_normal = ((normal * edge >> 30) * edge >> 30).max(1);
+        let min_normal = self.min_face_normal(normal);
         let mut lo = i64::MAX;
         let mut hi = i64::MIN;
         let mut amp = 0u8;
@@ -115,15 +121,19 @@ impl Ground {
         let amp = i64::from(amp);
         let blend = if near_edge { 250 } else { 200 };
         let stamp = |x: i32| i64::from(x).abs() * blend + 12;
-        let strength = amp.clamp(GENTLE_STRENGTH_Q6, 64) * 308;
-        let big_mm = |x| (stamp(x) * strength + 64 * 256 - 1) / (64 * 256);
+        let amp_q8 = amp << 8;
+        let strength = big_strength(amp_q8, Q);
+        let big_mm = |x| (stamp(x) * strength + Q - 1) / Q;
+        let fine_k = fine_strength(Q);
         let small_mm = |x| {
-            let scale = amp.clamp(24, 96) * 330 * (256 + WALL_RIBS_Q8);
-            let divisor = (64 << SMALL_SCALE_SHIFT) * 256 * 256;
-            (stamp(x) * scale + divisor - 1) / divisor
+            let base = (stamp(x) * small_amp(amp_q8) + (1 << (14 + SMALL_SCALE_SHIFT)) - 1)
+                >> (14 + SMALL_SCALE_SHIFT);
+            let uneven = (base * fine_k + Q - 1) / Q;
+            (uneven * small_wall_strength(Q, Q) + Q - 1) / Q
         };
         let crest = |x: i64, half: i64| x * half / (half + x);
-        let octave = OCTAVE_MM.iter().sum::<i64>() * amp.clamp(40, 140) * 330 / (64 * 256) + 2;
+        let octave =
+            OCTAVE_MM.iter().sum::<i64>() * octave_strength(amp_q8, fine_k) / (64 << 8) + 2;
         let fine = octave + if amp > 40 { 7_400 } else { 0 };
         (
             lo - (tangent + 7) / 8
@@ -144,4 +154,68 @@ impl Ground {
 fn include(a: &mut [i32; 2], b: [i32; 2]) {
     a[0] = a[0].min(b[0]);
     a[1] = a[1].max(b[1]);
+}
+
+#[cfg(test)]
+mod tests {
+    //! Regressions for the corner-hop face and the rounded strength envelope.
+    use super::super::Q;
+    use super::*;
+    use crate::{Body, Pieces, lattice};
+    use std::sync::Arc;
+
+    fn fixture(texels: usize, radius_m: u32) -> Ground {
+        let stride = texels + 3;
+        let body = Body {
+            id: 0,
+            radius_m,
+            sea_mm: 0,
+            relief_q16: 65_536,
+        };
+        Ground::new(1, body, texels, stride, Arc::new(Pieces::sample()))
+    }
+
+    #[test]
+    fn includes_face_read_by_small_pieces_two_texels_in() {
+        let n = 256;
+        let mut ground = fixture(n, 100_000);
+        let cells = n / PIECE_SPACING;
+        let k = ground.hops[0][0].face as usize;
+        ground.choice = vec![NONE; 6 * cells * cells];
+        ground.choice[k * cells * cells..(k + 1) * cells * cells].fill(0);
+        ground.map = vec![Default::default(); 6 * ground.stride * ground.stride];
+        let x = 2 * Q + Q / 100;
+        let y = (n as i64 / 2 * Q..)
+            .step_by((Q / 2) as usize)
+            .take(16)
+            .find(|&y| ground.gather::<true>(0, x, y, &mut [(0, 0, 0, 0); 4]) != 0)
+            .expect("a small choice across the edge");
+        let tc = |q: i64| {
+            libm::tan(std::f64::consts::FRAC_PI_4 * (2.0 * q as f64 / (n as i64 * Q) as f64 - 1.0))
+        };
+        let p = lattice::place(lattice::direction_uv(0, tc(x), tc(y)), 100_000);
+        let reach = 2 * 1024;
+        assert!(p[k / 2].abs() + reach >= ground.min_face_normal(p[0] - reach));
+    }
+
+    #[test]
+    fn encloses_big_pieces_at_rounded_strength() {
+        let n = 16;
+        let mut ground = fixture(n, 10_000);
+        let count = 6 * ground.stride * ground.stride;
+        ground.map = vec![
+            super::super::Texel {
+                amp: 16,
+                ..Default::default()
+            };
+            count
+        ];
+        ground.tilt = vec![0; count];
+        ground.choice = vec![0; 6 * (n / PIECE_SPACING).pow(2)];
+        ground.reach = vec![[0, 2500]; STARTS * STARTS];
+        ground.sheet_reach = vec![[0, 0]];
+        let (_, hi) = ground.bound(Node::new(0, 0, 14, 8192, 8192), 10_000);
+        let raw = 500_000 * 20_944 / Q;
+        assert!(hi >= raw * CREST_HALF_MM / (CREST_HALF_MM + raw), "{hi}");
+    }
 }

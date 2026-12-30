@@ -1,8 +1,10 @@
 //! Single-thread release measurements for round-body ground queries.
 mod common;
 
-use common::{BODY, SEED, indexes, mix, pieces};
+use common::{BODY, SEED, default_piece_folder, indexes, mix, pieces};
 use std::{hint::black_box, time::Instant};
+use std::{path::Path, sync::Arc};
+use uc_planet::Pieces;
 use uc_planet::{Node, PatchFrame, Planet, PostAddr};
 
 const POSTS: usize = 1_000_000;
@@ -12,7 +14,13 @@ const BOUNDS: usize = 10_000;
 #[test]
 #[ignore = "release measurement on an idle machine with the canonical piece library"]
 fn planet_cost() {
-    let pieces = pieces();
+    let named = std::env::var_os("UC_PLANET_PIECES").map(std::path::PathBuf::from);
+    let Some(pieces) = cost_pieces(named.as_deref(), &default_piece_folder())
+        .expect("open the canonical planet piece library")
+    else {
+        eprintln!("UCPLANET_COST skipped: canonical piece library is absent");
+        return;
+    };
     let start = Instant::now();
     let planet = Planet::new(SEED, BODY, pieces, 8).expect("build the big body");
     let face_s = start.elapsed().as_secs_f64() / 6.0;
@@ -75,4 +83,18 @@ fn planet_cost() {
         mean_width(k - 4),
         mean_width(k - 8)
     );
+}
+
+fn cost_pieces(named: Option<&Path>, default: &Path) -> Result<Option<Arc<Pieces>>, String> {
+    if named.is_none() && !default.try_exists().map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    pieces(named.unwrap_or(default)).map(Some)
+}
+
+#[test]
+fn absent_default_library_skips_but_a_named_folder_fails() {
+    let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/planet_cost_missing_library");
+    assert!(matches!(cost_pieces(None, &missing), Ok(None)));
+    assert!(cost_pieces(Some(&missing), &missing).is_err());
 }

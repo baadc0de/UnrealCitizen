@@ -211,6 +211,26 @@ fn held(v: i64, lo: i64, hi: i64) -> i64 {
     }
 }
 
+fn big_strength(amp: i64, variation: i64) -> i64 {
+    (held(amp, GENTLE_STRENGTH_Q6 << 8, 64 << 8) * ((230 << 8) + variation * 78 / 256)) >> 14
+}
+
+fn fine_strength(variation: i64) -> i64 {
+    ((225 << 8) + variation * 130 / 256).clamp(110 << 8, 330 << 8)
+}
+
+fn small_amp(amp: i64) -> i64 {
+    amp.clamp(24 << 8, 96 << 8)
+}
+
+fn small_wall_strength(share: i64, wall: i64) -> i64 {
+    share + ((wall * WALL_RIBS_Q8) >> 8)
+}
+
+fn octave_strength(amp: i64, fine_k: i64) -> i64 {
+    amp.clamp(40 << 8, 140 << 8) * fine_k / Q
+}
+
 /// Weight of a stamp along one axis, Q15, `l` in 2^-18 of its cell: 1 in the middle 2 texels, smooth to 0 over 2 texels at each end.
 fn fade(l: i64) -> i64 {
     let t = if l < 1 << 17 {
@@ -1155,7 +1175,7 @@ impl Ground {
         );
         let v = ((2 * far + mid) >> 5).clamp(-Q, Q);
         let w = ((2 * mid - far) >> 5).clamp(-Q, Q);
-        let fine_k = ((225 << 8) + w * 130 / 256).clamp(110 << 8, 330 << 8);
+        let fine_k = fine_strength(w);
         let base = self.base(&rows, qi, qj, true);
         let beds = self.rivers(at, p, &rows, base, Q + v / 4);
         let base = beds.base;
@@ -1173,8 +1193,7 @@ impl Ground {
         let amp = mix(|t| t.amp);
         // On gentle ground the relief of the stamps is lowered with the map's slope (down to a quarter): fewer pits. And 0.6 to
         // 1.2 times over kilometres.
-        let strength =
-            (held(amp, GENTLE_STRENGTH_Q6 << 8, 64 << 8) * ((230 << 8) + v * 78 / 256)) >> 14;
+        let strength = big_strength(amp, v);
         let [d, ex, ey] = self
             .blend_pieces::<true>(&big)
             .map(|x| (x * strength) >> 16);
@@ -1226,7 +1245,7 @@ impl Ground {
         let mut steep_here = 0;
         if ns > 0 {
             // A small piece uses the same sheets at one eighth of their height.
-            let mut tiny = (self.blend_pieces::<false>(&small)[0] * amp.clamp(24 << 8, 96 << 8))
+            let mut tiny = (self.blend_pieces::<false>(&small)[0] * small_amp(amp))
                 >> (14 + SMALL_SCALE_SHIFT);
             tiny = (tiny * fine_k) >> 16;
             {
@@ -1277,7 +1296,7 @@ impl Ground {
                 };
                 let wall = (wall * ((inside * inside * (3 * Q - 2 * inside)) >> 32)) >> 16;
                 steep_here = wall;
-                tiny = (tiny * (share + ((wall * WALL_RIBS_Q8) >> 8))) >> 16;
+                tiny = (tiny * small_wall_strength(share, wall)) >> 16;
             }
             if tiny > 0 {
                 tiny = tiny * SMALL_CREST_HALF_MM / (SMALL_CREST_HALF_MM + tiny)
@@ -1305,7 +1324,7 @@ impl Ground {
             }
         }
         if detail >= 18 && down > 0 {
-            let strength = amp.clamp(40 << 8, 140 << 8) * fine_k / Q;
+            let strength = octave_strength(amp, fine_k);
             let mut sum = 0i64;
             for (n, o) in self.octaves.iter().enumerate() {
                 if OCTAVES[n] + u32::from(detail) >= 33 {
@@ -1353,6 +1372,12 @@ impl Ground {
         let landscapes = ground.load_maps(baked, threads);
         ground.choose(&landscapes, threads);
         ground
+    }
+
+    pub(crate) fn map_amplitude(&self, place: [i64; 3]) -> u8 {
+        let q = self.shifted(place);
+        let at = self.on_face(q, Self::home(q));
+        self.map[self.index(at.f, at.ti, at.tj)].amp
     }
 
     pub(crate) fn map_digest(&self) -> [u8; 32] {

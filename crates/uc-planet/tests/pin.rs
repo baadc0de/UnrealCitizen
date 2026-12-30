@@ -1,7 +1,9 @@
 //! Cross-platform generation pins and the big-body checks used by the night.
 mod common;
+#[path = "common/bounds.rs"]
+mod tight_bounds;
 
-use common::{BODY, SEED, indexes, mix, pieces};
+use common::{BODY, SEED, default_piece_folder, indexes, mix, pieces};
 use std::{cmp::Reverse, collections::BinaryHeap};
 use uc_planet::{Node, PatchFrame, Planet, PostAddr, owner, step, witness};
 
@@ -21,7 +23,9 @@ fn probe() {
 #[test]
 #[ignore = "generates a big body and checks its ground with the canonical piece library"]
 fn big_ground() {
-    let pieces = pieces();
+    let folder = std::env::var_os("UC_PLANET_PIECES")
+        .map_or_else(default_piece_folder, std::path::PathBuf::from);
+    let pieces = pieces(&folder).expect("open the canonical planet piece library");
     let library = pieces.digest();
     let planet = Planet::new(SEED, BODY, pieces, 8).expect("build the big body");
     let hex = |digest| blake3::Hash::from_bytes(digest).to_hex().to_string();
@@ -102,6 +106,7 @@ fn big_edges(planet: &Planet) {
 
 fn big_bounds(planet: &Planet) {
     let k = planet.k();
+    tight_bounds::targeted(planet, BODY.id);
     for q in 0..10_000 {
         let z = mix(q + 1);
         let level = 6 + (q % u64::from(k - 5)) as u8;

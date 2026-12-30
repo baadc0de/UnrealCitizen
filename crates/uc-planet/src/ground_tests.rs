@@ -2,6 +2,9 @@
 use super::{CORPUS_SEED, Planet, PostAddr, mix};
 use crate::{Node, PatchFrame, lattice, owner, step};
 
+#[path = "../tests/common/bounds.rs"]
+mod tight_bounds;
+
 fn edge_posts(planet: &Planet, mut check: impl FnMut(PostAddr, i32, i32)) {
     let n = 1 << planet.k();
     for face in 0..6 {
@@ -101,6 +104,7 @@ fn bounds_hold() {
     let mut planet = Planet::corpus(CORPUS_SEED);
     let body = planet.body.id;
     let k = planet.k();
+    tight_bounds::targeted(&planet, body);
     for (sea, relief) in [(0, 65_536), (-12_345, 16_384), (99, 0)] {
         planet.body.sea_mm = sea;
         planet.body.relief_q16 = relief;

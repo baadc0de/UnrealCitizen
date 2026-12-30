@@ -81,6 +81,12 @@ impl Planet {
         self.ground.map_digest()
     }
 
+    /// Strength of the map texel at the shifted post position, in Q6.
+    pub fn map_amplitude(&self, a: PostAddr) -> u8 {
+        assert_eq!(a.parts().0, self.body.id);
+        self.ground.map_amplitude(a.place(self.body.radius_m))
+    }
+
     /// Shift the post's sphere position and evaluate on the face that contains it.
     pub fn post(&self, a: PostAddr, detail: u8) -> Post {
         let (body, face, level, i, j) = a.parts();

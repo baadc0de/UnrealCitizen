@@ -1,5 +1,8 @@
 //! Shared real-library fixture for the night and the cost measurement.
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use uc_planet::{Body, Pieces};
 
 pub const SEED: u64 = 0x7C3A_91E5_0000_0001;
@@ -10,12 +13,12 @@ pub const BODY: Body = Body {
     relief_q16: 65_536,
 };
 
-pub fn pieces() -> Arc<Pieces> {
-    let folder = std::env::var_os("UC_PLANET_PIECES").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/planet/pieces"),
-        PathBuf::from,
-    );
-    Arc::new(Pieces::open(&folder).expect("open the canonical planet piece library"))
+pub fn default_piece_folder() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/planet/pieces")
+}
+
+pub fn pieces(folder: &Path) -> Result<Arc<Pieces>, String> {
+    Pieces::open(folder).map(Arc::new)
 }
 
 pub fn mix(z: u64) -> u64 {
