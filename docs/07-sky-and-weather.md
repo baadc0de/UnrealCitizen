@@ -61,24 +61,24 @@ From the project: servers have no Unreal; canonical results are bit-equal on Win
 
 **A node has a level**, as a post has: it leaves out noise finer than its spacing, and takes a storm by the share of its cell that the storm covers. A point sample at 12.3 km would miss a storm of 5 km radius in 48 % of places [C], and the storm would blink as it drifts.
 
-**How a node is made**, in the crate's hash and integer noise. (1) Climate and prevailing wind. (2) Fair weather: noise that travels with the wind, in two copies that are reborn from a new hash every few hours and fade into each other, with the rain map as threshold, so the mean over weeks follows it. The mix is divided by √(a² + b²), else cover of 30 % falls to 23 % halfway [C]; the time of rebirth shifts with the place, else the whole planet pulses. (3) Storms: body and time are cut into birth cells, each draws records `{kind, birth tick, life, place, course, radius, strength}`; the place at a tick is a closed form and the strength a curve from 0 to 0, so a storm moves, grows and ends without memory. (4) Slopes: wind against rising ground adds cloud and rain. With the rates below a mean place has bad weather a tenth of the time, wet land more and dry land almost none. This is taste: decision 6.
+**How a node is made**, in the crate's hash and integer noise. (1) Climate and prevailing wind. (2) Fair weather: noise that travels with the wind, in two copies that are reborn from a new hash every few hours and fade into each other, with the rain map as threshold, so the mean over weeks follows it. The copies stand half a life apart and weigh the sine and the cosine of one angle, so a² + b² = 1; with weights that sum to 1 cover of 30 % would fall to 23 % halfway [C]. The time of rebirth shifts with the place, else the whole planet pulses. On the big body the cells of 131 km and more live 17 h, the finer ones 4.3 h, a smaller body's shorter. The noise is laid aslant to the body's axes, else clouds end in straight lines along the meridians, and its finest cell is 2.5 nodes wide, else the grid of the nodes shows. (3) Storms: body and time are cut into birth cells, each draws records `{kind, birth tick, life, place, course, radius, strength}`; the place at a tick is a closed form and the strength a curve from 0 to 0, so a storm moves, grows and ends without memory. The thunder of one birth cell and hour stands along a line, and only under thick broad cloud: this makes clusters. A higher rate adds storms and keeps the ones that were there. (4) Slopes: wind against rising ground adds cloud and rain; not built, it waits for the ground heights of the body maps. With the rates below a mean place has bad weather (rain from 0.5 mm/h on, or a storm) 10 % of the time, the wettest belt 21 %, the dry belts under 1 %; at half the rates a mean place has 8 %, at double 15 % [M, 400 h]. The owner took the rates as they stand: decision 6.
 
-| Storm kind [A] | Radius, life, speed | Births, at most | Live, share of the big body | A node tests at most [C] |
+| Storm kind [A] | Radius, life, speed | Births, at most | Live, share of the big body [M] | A node alone tests at most [C] |
 |---|---|---|---|---|
-| Low with its cloud band; dust on dry bodies | 100-250 km, 20-60 h, 5-15 m/s | 4 per 10 h and body | 12; 9 % | 28 records |
-| Thunder cell | 5-12 km, 30-90 min, 5-20 m/s | 2 per hour and birth cell of about 100 km | 1,000; 2.5 % | 150 records |
+| Low with its cloud band; dust on dry bodies | 100-250 km, 20-60 h, 5-15 m/s | 4 per 10 h and body | 11.5; 8.4 % | 28 records |
+| Thunder cell | 5-12 km, 30-90 min, 5-20 m/s | 7 per hour and birth cell of about 100 km, under the thickest cloud | 940; 1.2 % | the draws of the birth cells within 330 km, 900 records; fewer than one of them touches it on average |
 
 | Field of a node, 24 B | Type | Read by |
 |---|---|---|
 | Wind at 10 m and at 8 km, body axes | cm/s, 3 × `i16` each | cloud drift, plants, rain slant, sound; later ships and people |
 | Cover of the low and the high deck | 2 × `u8` | the picture |
 | Base and top of the low deck | 64 m steps from −2,048 m, 2 × `u8`: to 14.3 km | the picture; visibility |
-| Precipitation rate; kind (water, dust, ash) | `u8`, `u8` | rain, wetness, sound; snow or rain follows from the temperature |
+| Precipitation rate, steps of 0.25 mm/h; kind (water, dust, ash) | `u8`, `u8` | rain, wetness, sound; snow or rain follows from the temperature |
 | Visibility below the base | logarithmic, 50 m to 100 km, `u8` | haze and mist; later sensors and bots |
-| Temperature at sea level; storminess | `i16`; `u8` | snow line; gusts |
+| Temperature at sea level, 0.01 °C; storminess | `i16`; `u8` | snow line; gusts |
 | Reserved | 2 B | |
 
-**Derived at a query:** wind with height, where both heights count from the climate's ground height, blended between nodes; below 10 m the lower wind holds. The true ground would cost a post, 0.52 to 0.81 µs [M on the prototype, WP-W7 §8]; so the floor of a narrow valley gets the wind of the ground around it. Gusts from two octaves of travelling noise. Lightning, per storm and minute a hashed list `{tick, place, strength}`, so everybody sees the same flash. **Gates** [A]: 5 µs a node in a batch, where the storm records are shared; 20 µs for one cold node alone; 0.2 µs a sample. Then a client in orbit pays 0.5 s of one thread a minute, the window below 0.33 s, and later a verifier at most 0.52 µs a tick for an entity at 1,200 m/s [C].
+**Derived at a query:** wind with height, where both heights count from the climate's ground height, blended between nodes; below 10 m the lower wind holds, above 8 km the upper one, also for a camera 3,000 km up. The true ground would cost a post, 0.52 to 0.81 µs [M on the prototype, WP-W7 §8]; so the floor of a narrow valley gets the wind of the ground around it. Gusts from two octaves of noise, 256 and 64 m, that travel with the wind: with them it changes by at most 0.1 m/s a tick and 0.3 m/s a metre [M, at 3,000 places, half of them under storms, across keyframes, and where storms are born and end, `tests/sky.rs`]. Lightning, per storm and minute a hashed list `{tick, place, strength}`, so everybody sees the same flash. **Gates** and what one thread of the development machine needs [M, `sky cost`, medians]: a node in a batch, where the storm records are shared, 5 µs: 0.8 to 0.9 µs; one cold node alone 20 µs: 8.3 to 9.4 µs (one in twenty takes longer than 15.1 to 18.3 µs); a sample from its eight nodes 0.2 µs: 0.11 µs. So a client in orbit pays 0.08 s of one thread a minute, the window of 256² nodes 0.06 s, and later a verifier at most 0.23 µs a tick for an entity at 1,200 m/s, which needs two new nodes at two keyframes every 154 ticks [C].
 
 **Versions, operator storms.** Version and seed are in the manifest, so they are part of the world's identity: another version in mid-episode would void every checkpoint and tile cache [P docs/06 §8, `ucsim/src/checkpoint.rs:112-117`]. A fix waits for the next episode. A change within an episode, or a storm that an operator declares, needs an ordered record with an effective tick and a list head in the state hash: it can come after docs/06 step 7, blended over an hour. Version 1 has neither, and the owner has not asked for an operator's storms.
 
@@ -156,7 +156,7 @@ pub trait Sky: Send + Sync {
 
 | Part | Offers |
 |---|---|
-| `uc-planet` | `sky::v1`; climate per node; `sky` CLI: a node, a storm's passport, a picture of the whole body over a day |
+| `uc-planet` | built: `sky::v1` with this trait, a rectangle of nodes in one call, the spot under a place, the sample, the climate of a node (from latitude alone). The example `sky`: a node, the storms, a storm's passport, means by latitude, the cost, a picture and a film of the whole body |
 | `ucsim` | built (`UC_CAP_SKY`): a session's start label (`uc_create_at`), and calls without a session that take the body with them: `uc_sun` (from the rules' own spin) and `uc_local_sun` (hour, next sunrise and sunset at a place). To come, on a planet handle: nodes of a rectangle, storms, sample. No command, no event, no encoding; numbers in `docs/pu/allocations.md` |
 | `uc-rules` | nothing before step 8, so no digest moves; then `Sky` beside `Ground`, wind in `World::atmosphere`, shelter |
 | Shared plugin, Runtime: `SCSky` | `Install(World)` makes or takes over the one sun, moon, sky light, air, cloud and fog of a world; `Apply(State)` with sun and moon directions, the body's place and rotation (for stars, shell and ball), up, altitude, air density, node textures, the sample at the camera, the room the camera is in. Knows no archive and no rules |
@@ -166,7 +166,7 @@ pub trait Sky: Send + Sync {
 
 A prepared level holds the sun, sky light and air as actors, and a test demands exactly one of each [P `SCPrepareValleyTests.cpp:387-392`]: `Install` takes those over. Cloud, fog and moon are made at run time; step 2 lists them with their measured cost under "Rebuilt at load" in `WP-C1-cooked-hangars.md`. Nothing here lives only behind `WITH_EDITOR`.
 
-**Tests that stay:** one witness of nodes, storm lists and sun directions on both systems; a node alone equals the same node of a batch and from both faces of an edge; late join; a storm's passport equal in Rust, in the window and in the whole-body set within a texel; cover per hour over 48 h stays level, and mean rain over 2,000 h follows the map; wind changes by at most a stated amount a tick and a metre.
+**Tests that stay** (those of the crate: `crates/uc-planet/tests/sky.rs`): one witness of nodes, storm lists and strikes on both systems, pinned there and a line of `uc-bot`; the sun directions in `ucsim/tests/sky.rs`; a node alone equals the same node of a batch and from both faces of an edge; late join; a storm's passport equal in Rust, in the window and in the whole-body set within a texel; cover per hour over 48 h stays level, and mean rain over 2,000 h follows the climate (`mean_rain_follows_the_climate`, one to two minutes, so it is `#[ignore]`d); wind changes by at most a stated amount a tick and a metre.
 
 ## 10. Budgets
 
@@ -238,7 +238,7 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 | 2 Outdoors | `SCSky` with a movable sun, noon to sunset; "Outdoors" as a place in the viewer; a ship in sunlight, with a picture from inside its rooms; the exposure range. Then the cloud layer in a few fixed weathers, a ship in a cloud's shadow | whole frame of a ship outdoors, clear and cloudy, sun turning against at rest, with ray tracing and in Basic lighting, with TSR | to build: nothing; its clouds: step 1. **No release has "Outdoors" before its clouds are ready** and accepted by the owner (decision 8) |
 | 3 Clock (built, WP-Y2) | Rust: the start label, sun and local hour as read calls, the capability bit; the stand-in body; the same sun on two machines | the sun is the same to the bit on Windows and Linux (`ucsim/tests/sky.rs`) | nothing |
 | 4 A day in the valley | the sun by the clock over the forest, dusk, lifted night, moon handover, stars | whole frame at noon, dusk and night against step 0; the grey card at night that the owner accepts | steps 2 and 3; E1 and E3 for the night |
-| 5 Weather in Rust | `sky::v1`: nodes, storms, witness on both systems; videos of the whole body over days at two or three storm rates | µs a node, in a batch and cold, against the gates; over them: rarer keyframes or fewer storms | step 3; read wind, rain and temperature from the body's climate |
+| 5 Weather in Rust (built, WP-Y5) | `sky::v1`: nodes, storms, witness on both systems; films of the whole body over three of its days at half, once and twice the storm rates | 0.8 to 0.9 µs a node in a batch, 8.3 to 9.4 µs cold, 0.11 µs a sample (section 6): all under the gates, so keyframes and storms stay as they are | step 3; uses latitude climate, with body-map climate available for a follow-up |
 | 6 Weather drawn | in the valley: node textures, cloud shadows, haze, mist, rain, wet ground, wind in plants, a rain bed; hour and forecast in mobiGlas. A dark board at half the visibility is seen and at twice it is not, at 100 m, 300 m, 1 km and 3 km, on every setting | bad-weather sky ms against the row; the sights that no form can draw | steps 1, 4, 5; the plant wind without jumps |
 | 7 Ball | on docs/06's step 2: terminator on clouds, storms from orbit, the shell, the handover, a flight across the border of the body frame; the same storm from above and below | handover height; whole-body set at 12 or 6 km | docs/06 step 2; step 6; E2, E4 |
 | 8 Weather in the rules | mean wind, gusts and shelter for ships; bots that do not see through fog; solar power; flight-through and late-join tests | replay cost per entity-tick with weather | step 5; the project's own flight model |
@@ -248,7 +248,7 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 
 1. The cloud layer's even steps are too coarse in flight, or it smears at 1,200 m/s. Nobody has published one system for orbit, fast flight and foot with its cost.
 2. The frame has no room: 1.75 ms are left on the RTX 4090 before the planet's tiles, a ship and 4K, and the frames after a step of the sun already take more than that; nothing at all is known of the RTX 3080.
-3. All gates and the cost of a node are assumed.
+3. The budgets of the picture are assumed; only the cost of a node is measured (section 6).
 4. Shell, layer and mist disagree in brightness or cover, and the handover shows.
 5. Sight between 160 m and about 3 km has no proven form.
 6. Bright sky, dark ship: a sun of 8,000 lux already clipped white from inside a hold; in Basic lighting a bright sky may leak into closed ships [A].
@@ -258,7 +258,7 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 
 ## 14. What can start now, and what waits
 
-**Now:** step 1, whose sphere has the pole under the camera, where the engine's +Z habits are right; steps 2 and 3 side by side (step 2 is not released before its clouds are ready), then 4, with E1 and E3, which are small and wanted by docs/06 anyway; step 5 after 3, using the climate from the body maps. **Waits:** step 0's second half, for the merge of the boned plants; the terminator on clouds, E2 and E4, the shell, the handover and node textures across real face edges, for docs/06 step 2.
+**Now:** step 1, whose sphere has the pole under the camera, where the engine's +Z habits are right; steps 2 and 3 side by side (step 2 is not released before its clouds are ready), then 4, with E1 and E3, which are small and wanted by docs/06 anyway. Step 5's weather runs with latitude climate and can later read the body maps. **Waits:** step 0's second half, for the merge of the boned plants; the terminator on clouds, E2 and E4, the shell, the handover and node textures across real face edges, for docs/06 step 2.
 
 ## 15. Decisions of the owner, 2026-12-30
 
@@ -271,7 +271,7 @@ All nine as recommended, with two changes: "Outdoors" is not released before its
 | 3 | Night is lifted, set by the owner's eye in step 4, once for viewer and game | S6 |
 | 4 | The sky may take 2.6 ms on the RTX 4090 and 4.0 ms on the RTX 3080, 3.0 and 5.0 in rain; trees give way first. A card of the RTX 3080's class is not at hand; somebody who has one will run the package of step 1, and until then its numbers are paper | section 10; S5 |
 | 5 | Everybody may forecast the weather to the last day; single clouds are picture, not hiding places. A key per day can hide the future later | S2, S3 |
-| 6 | Bad weather a tenth of the time at a mean place, more in wet lands; chosen from the videos of step 5 | storm rates |
+| 6 | Bad weather a tenth of the time at a mean place, more in wet lands. Chosen on 2026-12-30 from the films of step 5: the rates of section 6 as they stand, neither half nor double | storm rates |
 | 7 | No rule reads the weather until the project's own flight model. Wanted then: solar power, and hiding from bots in fog. Not wanted for now: storms that an operator calls | step 8 |
 | 8 | "Outdoors", a place with a movable sun, comes to the public viewer **when its clouds are ready, not before**. The place may be built earlier; no package shows it until then | the release of step 2 waits for step 1 and the clouds |
 | 9 | The body maps are corrected after the planet probe's PR 3 and before docs/06 step 5: tropical wind from the sunrise side, rain kept, temperature. A change of its own, with new pictures for the owner | section 5; climate |
