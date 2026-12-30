@@ -4,12 +4,12 @@
 mod r#gen;
 mod hash;
 pub mod lattice;
-mod map;
+mod pieces;
 mod noise;
 mod planet;
-mod spline;
 
 pub use lattice::{Node, PatchFrame, PostAddr, owner, step};
+pub use pieces::Pieces;
 pub use planet::{Body, Chunk, Planet, Post, witness};
 
 #[cfg(test)]

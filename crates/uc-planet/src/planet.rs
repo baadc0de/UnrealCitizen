@@ -1,7 +1,7 @@
 //! Lazy per-face maps, post evaluation and the cross-platform witness.
-use std::sync::OnceLock;
+use std::sync::Arc;
 
-use crate::{Node, PatchFrame, PostAddr, r#gen::v1::Generator, hash::mix, lattice, map::Map};
+use crate::{Node, PatchFrame, PostAddr, Pieces, r#gen::v1::Joined, hash::mix, lattice};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Body {
@@ -29,12 +29,11 @@ pub struct Planet {
     seed: u64,
     body: Body,
     k: u8,
-    generator: Generator,
-    maps: [OnceLock<Map>; 6],
+    ground: Joined,
 }
 
 impl Planet {
-    pub fn new(seed: u64, body: Body) -> Result<Self, String> {
+    pub fn new(seed: u64, body: Body, pieces: Arc<Pieces>, threads: usize) -> Result<Self, String> {
         if !(10_000..=1_300_000).contains(&body.radius_m) || body.relief_q16 > 65536 {
             return Err(
                 "planet needs radius_m in 10000..=1300000 and relief_q16 at most 65536".into(),
@@ -45,8 +44,7 @@ impl Planet {
             seed,
             body,
             k,
-            generator: Generator::new(seed, body),
-            maps: std::array::from_fn(|_| OnceLock::new()),
+            ground: Joined::build(seed, pieces, threads),
         })
     }
 
@@ -59,24 +57,10 @@ impl Planet {
         let (body, face, level, i, j) = a.parts();
         assert!(body == self.body.id && face < 6 && level <= self.k && detail <= self.k);
         assert!(i <= 1 << level && j <= 1 << level);
-        let map = self.maps[usize::from(face)]
-            .get_or_init(|| Map::new(&self.generator, face, self.k, self.body.radius_m));
-        let shift = self.k - level;
-        let texel = map.sample(i << shift, j << shift);
-        let octaves = Generator::octaves_at(self.k - detail);
-        let height_mm = if octaves == 0 {
-            Generator::clamp_height(texel[0])
-        } else {
-            self.generator
-                .height(texel, a.place(self.body.radius_m), octaves)
-        };
+        let h = self.ground.post(a.place(self.body.radius_m), detail);
+        let height_mm = (i64::from(self.body.sea_mm) + (h * i64::from(self.body.relief_q16) >> 16))
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
         Post { height_mm }
-    }
-
-    pub fn left_out_mm(&self, detail: u8) -> i32 {
-        assert!(detail <= self.k);
-        self.generator
-            .left_out_mm(Generator::octaves_at(self.k - detail))
     }
 
     fn posts_hash(&self) -> blake3::Hash {
@@ -166,7 +150,7 @@ pub fn witness() -> String {
         sea_mm: 0,
         relief_q16: 4096,
     };
-    let planet = Planet::new(0x7C3A_91E5_0000_0001, corpus).unwrap();
+    let planet = Planet::new(0x7C3A_91E5_0000_0001, corpus, Arc::new(Pieces::sample()), 1).unwrap();
     format!(
         "planet lattice={} posts={}",
         lattice_hash(),
