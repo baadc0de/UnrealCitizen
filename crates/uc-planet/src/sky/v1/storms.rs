@@ -411,9 +411,9 @@ impl BodySky {
             kind: StormKind::Cell,
             born,
             life,
-            // Most are small.
+            // More small ones than large.
             radius_m: CELL_RADIUS[0]
-                + ((d.between(7, [0, CELL_RADIUS[1] - CELL_RADIUS[0]]) * d.get(13)) >> 32),
+                + ((d.between(7, [0, CELL_RADIUS[1] - CELL_RADIUS[0]]) * (TURN + d.get(13))) >> 33),
             peak: d.between(8, [ONE / 2, ONE]),
             speed,
             middle: [0; 3],

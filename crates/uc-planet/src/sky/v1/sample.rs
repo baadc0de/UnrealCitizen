@@ -153,13 +153,13 @@ impl Weather {
                 ONE * 3 / 10 + i64::from(storminess) * 3 / 4,
             );
         Sample {
-            wind: mean.map(|c| ((c * 10 >> 16) * gust >> 16) as i32),
+            wind: mean.map(|c| mul((c * 10) >> 16, gust) as i32),
             cover_low: share(|n| i64::from(n.cover_low)),
             cover_high: share(|n| i64::from(n.cover_high)),
             storminess,
             base_m: (field(|n| i64::from(n.base_m())) >> 16) as i32,
             top_m: (field(|n| i64::from(n.top_m())) >> 16) as i32,
-            rain: (field(|n| i64::from(n.rain)) * 250 >> 16) as i32,
+            rain: mul(field(|n| i64::from(n.rain)), 250) as i32,
             visibility_m: sight_m(field(|n| i64::from(n.visibility))) as i32,
             temperature: (field(|n| i64::from(n.temperature)) >> 16) as i32,
         }

@@ -76,7 +76,7 @@ impl Belt {
         Self {
             rain,
             moist: sqrt((rain << 32) / 2048),
-            temperature: 2800 - ((((z >> 14) * (z >> 14)) >> 16) * 5300 >> 16),
+            temperature: 2800 - mul(mul(z >> 14, z >> 14), 5300),
             east: [low, high],
             north: mul(poleward, side),
         }

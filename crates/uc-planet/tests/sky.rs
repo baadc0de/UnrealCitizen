@@ -55,7 +55,11 @@ fn storms(weather: &Weather, body: u8, keyframe: u32) -> HashMap<u64, Storm> {
 #[test]
 fn pinned() {
     // Another line is another version of the weather: every stored picture and forecast is void.
-    assert_eq!(witness(), "pending");
+    assert_eq!(
+        witness(),
+        "sky v1 nodes=10b9d04791c210c877df82a5375e9d05 storms=aee969a5112d02716cc498268761e4b9 \
+         strikes=af28a4bf4d9103a8ebbc0ccb3fa5215f samples=a41c8a66ee19f4b8bb7cbcbcf5387ddf"
+    );
 }
 
 /// A node alone, the same node of batches of two sizes, and an edge node from every face that holds it.
@@ -262,8 +266,8 @@ fn cover_stays_level() {
 }
 
 /// Steps of the wind with its gusts, in mm/s: over one tick at a place, and over one metre along each axis.
-const TICK_STEP: f64 = 400.0;
-const METRE_STEP: f64 = 800.0;
+const TICK_STEP: f64 = 100.0;
+const METRE_STEP: f64 = 300.0;
 
 #[test]
 fn wind_is_smooth() {
@@ -338,6 +342,6 @@ fn mean_rain_follows_the_climate() {
         );
     }
     for (row, [_, rain, climate]) in rows.iter().enumerate() {
-        assert!((0.4..2.0).contains(&(rain / climate)), "belt {row}");
+        assert!((0.4..1.5).contains(&(rain / climate)), "belt {row}");
     }
 }

@@ -421,7 +421,7 @@ fn whole(
             .collect()
     });
     parts.sort_by_key(|(at, _)| *at);
-    let mut faces = vec![Vec::with_capacity((side * side) as usize); 6];
+    let mut faces = vec![vec![]; 6];
     for (at, part) in parts {
         faces[usize::from(strips[at].0)].extend(part);
     }

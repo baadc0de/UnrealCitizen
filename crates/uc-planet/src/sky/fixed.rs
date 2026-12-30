@@ -101,7 +101,7 @@ pub(super) fn sight_m(code: i64) -> i64 {
     let above = code * SIGHT_DOUBLINGS / (255 << 16);
     let f = above & (ONE - 1);
     let mantissa = ONE + f - mul(mul(f, ONE - f), 22_600);
-    (50 * mantissa << (above >> 16)) >> 16
+    ((50 * mantissa) << (above >> 16)) >> 16
 }
 
 #[cfg(test)]

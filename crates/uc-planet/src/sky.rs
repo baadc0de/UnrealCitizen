@@ -67,7 +67,7 @@ impl Node {
     pub fn to_bytes(&self) -> [u8; 24] {
         let mut bytes = [0; 24];
         for (to, wind) in bytes
-            .chunks_exact_mut(2)
+            .chunks_mut(2)
             .zip(self.wind_low.iter().chain(&self.wind_high))
         {
             to.copy_from_slice(&wind.to_le_bytes());

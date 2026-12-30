@@ -312,15 +312,15 @@ impl BodySky {
 
         // Rain, 1/256 mm/h: showers under thick cloud, the band of a low, thunder.
         let thick = (low - SHOWER).max(0);
-        let mut rain = mul(mul(thick, belt.moist), 256 * 4);
-        rain += mul(mul(band, smooth(low, 0, ONE * 3 / 4)), 256 * 11);
+        let mut rain = mul(mul(thick, (ONE + belt.moist) / 2), 256 * 4);
+        rain += mul(mul(band, smooth(low, 0, ONE * 3 / 4)), 256 * 10);
         let mut tall = mul(smooth(low, 0, ONE), ONE / 4).max(mul(band, ONE * 11 / 16));
         let torn = ((fields.low - fields.broad) * 3).clamp(-ONE * 7 / 16, ONE);
         for cell in cells {
             let Some([core, deck]) = cell.shares(p, torn) else {
                 continue;
             };
-            rain += mul(core, 256 * 26) + mul(mul(deck, deck), 256 * 2);
+            rain += mul(core, 256 * 21) + mul(mul(deck, deck), 256 * 2);
             cover_low = either(cover_low, smooth(core, 0, ONE / 4));
             cover_high = either(cover_high, smooth(deck, 0, ONE * 5 / 8) * 7 / 8);
             tall = tall.max(smooth(core, 0, ONE / 2));
@@ -380,6 +380,6 @@ const COLD: [i64; 2] = [10_000, 8_000];
 /// Half the width of the step from clear to covered, 2^16.
 const EDGE: [i64; 2] = [15_000, 26_000];
 /// The noise from which on fair cloud rains.
-const SHOWER: i64 = 26_000;
+const SHOWER: i64 = 24_000;
 /// The noise between which mist forms.
 const MIST: [i64; 2] = [17_000, 42_000];
