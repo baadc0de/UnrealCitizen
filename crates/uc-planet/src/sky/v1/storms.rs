@@ -321,7 +321,7 @@ impl BodySky {
             speed: d.between(9, LOW_SPEED),
             middle,
             x: sub(birth, middle),
-            // (east is against the longitude)
+            // To the east, as `climate::east` round +z.
             y: cross(birth, axis),
         })
     }

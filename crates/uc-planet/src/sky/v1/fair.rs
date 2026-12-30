@@ -7,6 +7,7 @@
 //! There are three axes, and by regions another one rules, so bands of different directions meet at angles.
 use super::{Ball, climate::Belt};
 use crate::{
+    climate,
     hash::{mix, stream},
     noise::{self, Noise},
     sky::fixed::{ONE, Vec3, add, cos, mul, sin, smooth, sub},
@@ -125,7 +126,11 @@ impl Fair {
             .filter(|&(m, _)| m < least(level))
             .map(|(_, gain)| gain * gain)
             .sum();
-        let bands = if self.has_bands(level) { 0 } else { BANDS * 2 / 3 };
+        let bands = if self.has_bands(level) {
+            0
+        } else {
+            BANDS * 2 / 3
+        };
         (squares + bands * bands).isqrt()
     }
 
@@ -292,13 +297,13 @@ fn warp(noise: &Vec3Noise, p: Vec3, most: i64, m: u32) -> Vec3 {
 impl Ball {
     /// Where the air at `p` was `ticks` ago, under winds over the cosine of the latitude in cm/s.
     fn carried_from(&self, p: Vec3, east: i64, north: i64, ticks: i64) -> Vec3 {
-        // (to the east is against the longitude)
-        let turn = self.turn(-east, ticks) as u32;
+        let turn = self.turn(east, ticks) as u32;
         let (s, c) = (sin(turn), cos(turn));
         let [x, y, z] = p;
+        let [to_x, to_y, _] = climate::east(p);
         // The wind to the north points to (-xz, -yz, 1 - z^2) on the unit ball.
         let way = self.units(north, ticks);
-        let q = [((x * c + y * s) >> 30), ((y * c - x * s) >> 30), z];
+        let q = [(x * c - to_x * s) >> 30, (y * c - to_y * s) >> 30, z];
         let lift = (z << 16) / self.radius;
         let rise = [
             -mul(q[0], lift),

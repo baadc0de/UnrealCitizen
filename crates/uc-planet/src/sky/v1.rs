@@ -281,7 +281,7 @@ impl BodySky {
             .fields(&self.ball, p, &belt, scene.now, scene.level, twist);
 
         // Wind: the prevailing one, slow eddies in it, the lows.
-        let mut winds = belt.winds(up);
+        let mut winds = crate::climate::winds(up);
         let eddy = self.fair.eddies(p, scene.now);
         let radial = dot(eddy, up) >> 30;
         let eddy: Vec3 = std::array::from_fn(|x| eddy[x] - ((up[x] * radial) >> 30));

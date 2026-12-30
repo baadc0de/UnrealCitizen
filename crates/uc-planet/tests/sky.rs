@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use uc_planet::{
-    PostAddr, owner,
+    PostAddr, climate, owner,
     sky::{
         Body, Fall, KEYFRAME_TICKS, Node, Sky, SkyNode, Storm, StormKind,
         v1::{Corners, Sample, Weather},
@@ -201,8 +201,70 @@ fn dot(p: [f64; 3], q: [f64; 3]) -> f64 {
     (0..3).map(|x| p[x] * q[x]).sum()
 }
 
-/// The body turns by a falling angle about +z (`uc-rules`, `spin`).
+/// The body turns by a falling angle about +z (`uc-rules`, `spin`), so the sun rises at -y over +x.
 const SPIN: [f64; 3] = [0.0, 0.0, -1.0];
+
+/// The mean of the weather's winds over places round a parallel and over two weeks is the prevailing wind, the same
+/// vector as the maps' (`climate::winds`): near the ground from the sunrise side at the equator, from the other side in
+/// the middle latitudes. Storms go with it.
+#[test]
+fn winds_blow_as_over_the_maps() {
+    let weather = weather();
+    let to_i64 = |up: [f64; 3]| up.map(|c| (c * f64::from(1 << 30)) as i64);
+    for (latitude, from_sunrise) in [
+        (0.0, true),
+        (12.0, true),
+        (-12.0, true),
+        (48.0, false),
+        (-48.0, false),
+    ] {
+        let (z, level) = f64::to_radians(latitude).sin_cos();
+        // Of the weather and of the maps: at 10 m and at 8 km, to the east and to the north.
+        let mut sums = [[[0.0; 2]; 2]; 2];
+        const PLACES: u32 = 24;
+        const TIMES: u32 = 60;
+        for n in 0..PLACES {
+            let (y, x) = (f64::from(n) / f64::from(PLACES) * std::f64::consts::TAU).sin_cos();
+            let up = [x * level, y * level, z];
+            let east = cross(SPIN, [x, y, 0.0]);
+            let axes = [east, cross(up, east)];
+            let node = weather.spot(BIG.id, above(up, 0.0)).node;
+            let mut add = |of: usize, winds: [[f64; 3]; 2]| {
+                for (sums, wind) in sums[of].iter_mut().zip(winds) {
+                    for (sum, axis) in sums.iter_mut().zip(axes) {
+                        *sum += dot(wind, axis) / f64::from(PLACES * TIMES);
+                    }
+                }
+            };
+            for k in 0..TIMES {
+                let node = weather.node(node, 0, TODAY + k * 337);
+                add(0, [node.wind_low, node.wind_high].map(|w| w.map(f64::from)));
+                add(1, climate::winds(to_i64(up)).map(|w| w.map(|c| c as f64)));
+            }
+        }
+        let [weathers, maps] = sums;
+        println!("{latitude}: {weathers:.0?} {maps:.0?}");
+        assert_eq!(weathers[0][0] < 0.0, from_sunrise);
+        for (weathers, maps) in weathers.iter().flatten().zip(maps.iter().flatten()) {
+            assert!(
+                (weathers - maps).abs() < 100.0,
+                "{latitude}: {weathers} {maps} cm/s"
+            );
+        }
+    }
+    for storm in storms(&weather, BIG.id, TODAY).values() {
+        let up = unit(storm.place);
+        let east = |wind: [f64; 3]| dot(wind, cross(SPIN, up));
+        let [low, high] = climate::winds(to_i64(up)).map(|w| east(w.map(|c| c as f64)));
+        let steers = match storm.kind {
+            StormKind::Low => high,
+            StormKind::Cell => low + high,
+        };
+        let goes = east(storm.velocity.map(f64::from));
+        // (thunder keeps the course that it was born with, 50 km away at most)
+        assert!(steers.abs() < 300.0 || goes * steers > 0.0, "{storm:?}");
+    }
+}
 
 /// Rising air turns with the body: the wind blows round every low in the sense in which the ground under it turns.
 #[test]
@@ -425,77 +487,78 @@ fn from_orbit() {
     }
 }
 
-/// Windows of 9 x 9 nodes that hold edges of clouds, 12 km apart, in the middles of the faces, where the lines of the
-/// nodes cross almost at right angles.
-struct Grain {
-    /// How much longer than wide the clouds of a window are: the root of the ratio of the two mean squares of the slope
-    /// of their cover, across the clouds and along them. 1 for round clumps.
-    longer: Vec<f64>,
-    /// Shares of the windows near the equator by the clouds' direction, in quarters of a half turn, the first round the
-    /// parallels.
-    directions: [f64; 4],
-}
+/// Steps from node to node in eight directions, 18 to 27 degrees apart.
+const WAYS: [[i32; 2]; 8] = [
+    [1, 0],
+    [2, 1],
+    [1, 1],
+    [1, 2],
+    [0, 1],
+    [-1, 2],
+    [-1, 1],
+    [-2, 1],
+];
 
-fn grain(weather: &Weather, keyframe: u32) -> Grain {
-    const NODES: usize = 73;
-    let from = (SIDE - ((NODES as u32 - 1) << 2)) / 2;
-    let (mut longer, mut directions) = (vec![], [0f64; 4]);
-    for face in 0..6 {
-        let nodes = batch(
-            weather,
-            node(face, from, from),
-            [NODES as u32; 2],
-            2,
-            keyframe,
-        );
-        let cover = |i: usize, j: usize| f64::from(nodes[j * NODES + i].cover_low);
-        for (row, column) in (0..8).flat_map(|row| (0..8).map(move |column| (row, column))) {
-            let mut sums = [0f64; 3];
-            for (a, b) in (0..9).flat_map(|b| (0..9).map(move |a| (a, b))) {
-                let (i, j) = (column * 9 + a, row * 9 + b);
-                if i > 0 && j > 0 {
-                    let x = cover(i + 1, j) - cover(i - 1, j);
-                    let y = cover(i, j + 1) - cover(i, j - 1);
-                    sums = [sums[0] + x * x, sums[1] + y * y, sums[2] + x * y];
-                }
-            }
-            let [xx, yy, xy] = sums;
-            if xx + yy < 81.0 * 1_000.0 {
-                continue;
-            }
-            let apart = ((xx - yy).powi(2) + 4.0 * xy * xy).sqrt();
-            longer.push(((xx + yy + apart) / (xx + yy - apart).max(1.0)).sqrt());
-            if face < 4 {
-                // The slope's direction from the first index; the first index runs east on the faces of x, north on y.
-                let slope = 0.5 * f64::atan2(2.0 * xy, xx - yy).to_degrees();
-                let along = if face < 2 { slope + 90.0 } else { slope };
-                directions[((along + 22.5).rem_euclid(180.0) / 45.0) as usize] += 1.0;
-            }
-        }
-    }
-    let all: f64 = directions.iter().sum();
-    longer.sort_by(f64::total_cmp);
-    Grain {
-        longer,
-        directions: directions.map(|d| d / all),
-    }
-}
-
-/// Clouds are long bands, not clumps, and not stripes along the parallels.
+/// The clouds are long bands, not clumps, and not stripes along the parallels: seen at nodes 12 km apart, much of the
+/// cloud lies in filaments at most 50 km wide and at least four times as long, and they run in every direction.
 #[test]
 fn clouds_are_bands() {
+    const LEVEL: u8 = 2;
+    const NODES: i32 = (SIDE >> LEVEL) as i32 + 1;
+    const RIM: i32 = 24;
     let weather = weather();
     for keyframe in [TODAY, TODAY + 500, TODAY + 5_000] {
-        let grain = grain(&weather, keyframe);
-        let at = |share: f64| grain.longer[(grain.longer.len() as f64 * share) as usize];
-        println!(
-            "{} windows, {:.2} {:.2} {:.2} longer than wide, directions {:.2?}",
-            grain.longer.len(),
-            at(0.25),
-            at(0.5),
-            at(0.75),
-            grain.directions
-        );
+        let (mut clouds, mut filaments, mut ways) = (0, 0, [0; 8]);
+        for face in 0..6 {
+            let nodes = batch(
+                &weather,
+                node(face, 0, 0),
+                [NODES as u32; 2],
+                LEVEL,
+                keyframe,
+            );
+            let cloud = |i: i32, j: i32| {
+                let there = (0..NODES).contains(&i) && (0..NODES).contains(&j);
+                there && nodes[(j * NODES + i) as usize].cover_low >= 128
+            };
+            let inside = RIM..NODES - RIM;
+            for (i, j) in inside
+                .clone()
+                .flat_map(|j| inside.clone().map(move |i| (i, j)))
+            {
+                if !cloud(i, j) {
+                    continue;
+                }
+                // How far the cloud goes through this node, in nodes.
+                let long = WAYS.map(|[a, b]| {
+                    let steps = |s: i32| {
+                        (1..30)
+                            .take_while(|k| cloud(i + a * s * k, j + b * s * k))
+                            .count()
+                    };
+                    f64::from(a * a + b * b).sqrt() * (1 + steps(1) + steps(-1)) as f64
+                });
+                let wide = long.into_iter().fold(f64::MAX, f64::min);
+                let (way, long) = (0..)
+                    .zip(long)
+                    .max_by(|(_, p), (_, q)| p.total_cmp(q))
+                    .unwrap();
+                clouds += 1;
+                if wide <= 4.0 && long >= 4.0 * wide {
+                    filaments += 1;
+                    // Round the parallels goes the first index on the faces of x, the second on those of y.
+                    if face < 4 {
+                        ways[if face < 2 { way } else { (way + 4) % 8 }] += 1;
+                    }
+                }
+            }
+        }
+        let share = f64::from(filaments) / f64::from(clouds);
+        let all = f64::from(ways.iter().sum::<i32>());
+        let ways = ways.map(|n| f64::from(n) / all);
+        println!("{share:.2} of the cloud in filaments, directions {ways:.2?}");
+        assert!(share > 0.3, "{share}");
+        assert!(ways.iter().all(|&way| way < 0.3), "{ways:?}");
     }
 }
 
