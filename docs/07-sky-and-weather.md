@@ -15,7 +15,7 @@ The sky of a body is a pure function of (manifest, place, tick). The clock gives
 | Flight | 1,200 m/s at 200 m, under, through and above cloud, seen from outside and from a cockpit; cloud cut by ships and by mountains (relief ±10 km, docs/06 decision 7) | 20 m a frame at 60 fps, 40 m at 30; from 200 m the ground horizon is 20 km away and cloud tops at 12 km show to about 175 km [C] |
 | Foot | light through a day, cloud shadows, haze, mist, rain, snow, wind in plants, night | with a 7 h day the sun moves 0.86° a minute and the sunset line runs 249 m/s at the equator [C] |
 
-From the project: servers have no Unreal; canonical results are bit-equal on Windows and Linux; a verifier reproduces every decision from inputs and content alone, without rollback [P docs/04:114]; the smallest machine is an RTX 3080 with 10 GB at 1080p and 30 fps (docs/06 decision 2).
+From the project: servers have no Unreal; canonical results are bit-equal on Windows and Linux; a verifier reproduces every decision from inputs and content alone, without rollback [P docs/04:114]; the smallest machine is an RTX 3080 with 10 GB, 32 GB of RAM and an NVMe drive, at 1080p and 30 fps (docs/06 decision 2).
 
 **One cannot be met to the letter:** "weather hides you". Positions are sent by distance, not by sight, so a changed client sees through fog out to the interest range. No rule between players may rest on fog; hiding from bots in fog, which the owner wants, can (decision 7). **One is put off:** weather that is felt in flight. The reference flight model holds the velocity exactly inside its thrust limits [P `flight/reference.rs:104-141`], which is about 100 m/s of side wind [C]. Until the project's own flight model a storm is picture and sound.
 

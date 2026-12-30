@@ -276,8 +276,9 @@ Before the architecture: the ground changes only by edits of its surface and by 
 land, walk and drive anywhere; caves only as sites; seas and lakes level, no flowing rivers at first; a player's machine
 may prepare maps at the start of an episode (minutes, a few GB); the first episodes have one big planet and up to three
 moons, 100 to 1,000 km in radius, which spin and do not orbit within an episode; the ground may be known from the seed,
-ore and sites are hidden until surveyed; the smallest machine is an RTX 3080 with 10 GB at 1080p
-(the owner, 2026-12-30, for the memory; before: about an RTX 3070 with 8 GB). Stars may be
+ore and sites are hidden until surveyed; the smallest machine is an RTX 3080 with 10 GB at 1080p,
+32 GB of RAM and an NVMe drive (the owner, 2026-12-30: the card for its memory, before about an RTX 3070 with 8 GB; the measure is
+what players of Star Citizen and other demanding games own, not the average PC of a survey). Stars may be
 binary for the eye only, so close that they are one far light with one shadow map. Asteroid fields come later, as a
 system of their own.
 
@@ -286,7 +287,7 @@ With the architecture:
 | # | Decision | Rests on it |
 |---|---|---|
 | 1 | The shard may send the kit pack (the collision shapes of plants and rocks) to clients, also after a game update | D5 |
-| 2 | 30 fps at 1080p, upscaled, is enough on the smallest machine | every budget in section 10 |
+| 2 | 30 fps at 1080p, upscaled, is enough on the smallest machine: RTX 3080 10 GB, 32 GB of RAM, NVMe drive | every budget in section 10 |
 | 3 | Fast and low the ground is coarser: 12 m posts at 1,200 m/s on an RTX 4090, 24 m on an RTX 3080. No speed limit for it | streaming demand; flight rules |
 | 4 | A generator fix that changes the ground waits for the next episode; operator edits repair single places | the fix rule in section 8 |
 | 5 | A site's place and outer shape become known to a client that comes within 10 s of flight of it; its contents and interior only by survey or at the door. An unsurveyed site is not seen from afar: it appears 1.2 to 6 km away on foot, never from orbit | D6; the overlay; what orbit shows |
