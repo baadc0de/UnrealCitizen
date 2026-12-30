@@ -7,10 +7,7 @@
 #include "NiagaraSystem.h"
 #include "SCFxContract.h"
 #include "SCFxNames.h"
-#include "SCMaterialBuilder.h"
 #include "SCRigComponent.h"
-#include "SCStarEngine.h"
-#include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/Paths.h"
 #include "SCViewerSubsystem.h"
 
@@ -74,14 +71,8 @@ bool ASCVehicle::SetThrusterPreview(ESCThrusterPreviewMode Mode)
     if (Thrusters.IsEmpty() && !bAudio) return false;
     ThrusterPreview = Mode;
     bThrusterPreviewActive = true;
-    float DefaultGlow = 0;
-    if (!bOff)
-    {
-        const FSCEngineGlow& Glow = Manifest.EngineGlow;
-        DefaultGlow = FSCMaterialBuilder::EngineGlowToEmissive(Glow, bMinimum ? Glow.MinStrength : Glow.DefaultStrength);
-    }
-    for (UMaterialInstanceDynamic* MID : EngineGlowMaterials)
-        if (MID) MID->SetScalarParameterValue(TEXT("EmissiveStrength"), DefaultGlow);
+    EngineGlowOverride.Reset();
+    ApplyThrusterPreviewGlow(Mode);
 
     int32 Active = 0;
     int32 BoostEffects = 0;
@@ -120,13 +111,6 @@ bool ASCVehicle::SetThrusterPreview(ESCThrusterPreviewMode Mode)
             }
         }
 
-        if (Thruster.bHasGlow && !bOff)
-        {
-            const FVector& Glow = Thruster.Glow;
-            const float Driver = float(bIdle ? Glow.X : (bBoost ? Glow.Z : Glow.Y));
-            for (UMaterialInstanceDynamic* MID : Thruster.Materials)
-                if (MID) MID->SetScalarParameterValue(TEXT("EmissiveStrength"), Driver * FSCStarEngine::Get().SceneUnitNits);
-        }
         if (ClipCatalog && Thruster.Rig && !Thruster.NozzleAnimation.IsEmpty())
         {
             const FString Animation = FPaths::GetBaseFilename(Thruster.NozzleAnimation);

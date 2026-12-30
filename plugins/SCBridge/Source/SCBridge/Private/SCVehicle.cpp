@@ -2,7 +2,6 @@
 #include "SCVehicle.h"
 #include "Algo/AnyOf.h"
 #include "SCMeshes.h"
-#include "SCPlantWind.h"
 #include "SCClipCatalog.h"
 #include "SCAudioSystem.h"
 #include "UObject/ObjectSaveContext.h"
@@ -40,19 +39,6 @@ bool ASCVehicle::PortRelative(const FString& Id, const FString& Helper, const FM
     // The helper (anchor space) lands on the joint frame plus the port offset; offset axes are the joint's own.
     Out = Frame->Inverse() * FTransform(FSCMeshes::Transform(Offset));
     return true;
-}
-void ASCVehicle::SetEngineGlow(float Strength)
-{
-    const float Value = FSCMaterialBuilder::EngineGlowToEmissive(Manifest.EngineGlow, Strength);
-    for (UMaterialInstanceDynamic* MID : EngineGlowMaterials)
-        if (MID)
-        {
-            MID->SetScalarParameterValue(TEXT("EmissiveStrength"), Value);
-            float ReadBack = -1.f;
-            MID->GetScalarParameterValue(FName(TEXT("EmissiveStrength")), ReadBack);
-            UE_LOGF(LogTemp, Display, "ENGINE_GLOW control=%g emissive=%g instance=%ls parent=%ls readback=%g", Strength, Value,
-                   *MID->GetName(), MID->Parent ? *MID->Parent->GetName() : TEXT("none"), ReadBack);
-        }
 }
 
 void ASCVehicle::MarkDirty(int32 ClipIndex)
@@ -840,12 +826,6 @@ void ASCVehicle::Tick(float DeltaSeconds)
 void ASCVehicle::BeginPlay()
 {
     Super::BeginPlay();
-    if (ActorHasTag(SCPlantWind::Tag))
-    {
-        FLinearColor Wind = SCPlantWind::Read(*GetWorld());
-        Wind.A = SCPlantWind::Breeze;
-        SCPlantWind::Set(*GetWorld(), Wind);
-    }
     FSCLights::ResumeStyles(this);
     if (!CookedAudio.IsEmpty() && !bDeferCookedAudio) FSCAudioScene::LoadCooked(this); // WP-A1: a cooked level's audio
     if (!Lifts.IsEmpty()) UpdateTickEnabled(); // a prepared vehicle's lifts (RestoreLifts) tick with it

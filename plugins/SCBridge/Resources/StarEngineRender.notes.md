@@ -33,6 +33,12 @@ The whole fixture was validated against this build (102/102 checks). Seven entri
 The shader sources of 5.0 carry the cache version `0x00CC82FA`: three keywords were inserted into the game's list, so all later token
 ids moved. The validator translates them back to 4.10's ids before it compares, and refuses a version whose list it does not know.
 
+WP-U2 adds the clean blend factor, falloff and second-layer gloss from `Illum.cfxb`, and the default `HueLUT` path
+from `layerLib.cfib`. Illum also declares a white `BlendLayer2SpecularColor`. Its `SpecularMap2Texture` is the
+two-dimensional `$Subsurface` slot. When that slot is empty, the resource binder uses the white fallback
+(`StarCitizen.exe 5.0.205.51942 sub_1407de890` and `sub_140b2d850`). The fallback is loaded from `White.dds`
+(`sub_140b25380`), so the master's white defaults match both inputs.
+
 Inputs, both part of the installed game (untrusted data, never checked in):
 
 - `LIVE/Bin64/StarCitizen.exe` — the cvar defaults.

@@ -36,19 +36,17 @@ From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; 
 | # | Layer | Content | Who, when | Canonical |
 |---|---|---|---|---|
 | 0 | Manifest | seed, generator version, bodies (R, spin, sea level, k, climate, relief range), kit and map digests, probe hash, error table, site reach (horizontal H, vertical), key root | operator | digested |
-| 1 | Body maps | per face 2^(k−10) + 1 texels a side, on lattice lines 1,024 cells apart (430 to 920 m [C]), edge rows shared, and a border of two: height, rain, temperature, soil, rock size, ids, lake level, height range; 12 B | everybody, at episode start | bit-equal, checked |
-| 2 | Relief, below a texel | v1: noise shaped by the maps. v2 adds eroded 4 km stamps, 70-270 MB [A]. Both behind `post()` | on demand | bit-equal |
+| 1 | Body maps | per face 2^(k−10) + 1 texels a side, on lattice lines 1,024 cells apart (430 to 920 m [C]), edge rows shared, read with a ring of the neighbours: height, water, rain, temperature, soil, rock size, ids, lake level, height range; 12 B | everybody, at episode start | bit-equal, checked |
+| 2 | Relief, below a texel | eroded pieces of our own making, 36 sheets, 100 MB [M]; the beds of the maps' rivers; four octaves of noise. Behind `post()` (WP-W7 sections 4 and 4a) | on demand | bit-equal |
 | 3 | Site stamps | level, hole, exclusion | key holders | bit-equal |
 | 4 | Edits | stamps, removed blockers | arbiter orders, all apply | state |
 | 5 | Fields, placement | slope, soil, light, surface; one candidate per cell | on demand | blockers bit-equal |
 | 6 | Chunk | 16 x 16 cells: triangles and blockers in mm | on demand, cached | derived |
 | 7 | Picture | tile meshes, weights, instances, sky, water | client; disk cache 2 GB | may differ |
 
-**One post.** 16 texels of layer 1 (Catmull-Rom: exact integer weights, one rounding), plus about ten octaves of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out the fine octaves; the manifest gives the greatest sum left out per level.
+**One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, four octaves of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
 
-**Face edges.** The 16 texels never leave the face's own map; the bake fills border texels from the face that holds their direction (a tie: the lower face id). On a texel line the spline reads that line's texels only. An edge is a texel line of both faces, and past a corner it runs on as the third face's diagonal, texel on texel [C]. So both faces compute one height along an edge and at a corner, to the bit: continuous ground.
-
-In a model of 20 rough fields the faces differ by 0, and the largest step over one cell across an edge is 0.65 to 1.19 times the largest inside; with texels at cell centres, 16 to 35 times [C]. A crease stays: about a tenth of the local slope.
+**Face edges.** A face reads its own map and a ring beyond each edge. Each face continues its line into its neighbour and averages both slopes at the edge. Past a corner the ghost texel extrapolates the edge line. A post shifts its place on the sphere and samples the face that holds the shifted point. Both addresses of an edge post therefore produce the same height. The crease that stays is a third greater than the ground's own change beside it [M].
 
 A post on a shared edge or corner is still stamped, edited and hashed only under its address on the lowest face; so are its plant candidate and its edit tile.
 
@@ -184,9 +182,9 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 
 **Plants.** One instanced component per mesh and tile, from Rust arrays. **Far forest:** the same rule writes cover and colour into coarse tiles before the objects end. **Water:** tiles at the canonical sea or lake level.
 
-**Sky.** The renderer draws one atmosphere, the last registered (`SkyAtmosphereRendering.cpp:761, 794-804` [P]). So: one component, on the anchor body, its bottom sphere at that body's lowest ground, with zero density where there is no air. Other bodies' air is a limb shell material.
+**Sky.** The renderer draws one atmosphere, the last registered (`SkyAtmosphereRendering.cpp:761, 794-804` [P]). So: one component, on the anchor body, its bottom sphere 200 m under the sea, or at the lowest dry ground where that is deeper (`docs/07-sky-and-weather.md` section 8), with zero density where there is no air. Other bodies' air is a limb shell material.
 
-**Sun.** One directional light points to the pair's centre, with the sum of both colours; its direction turns with the spin, every frame. Never dimmed for night, it is the atmosphere's light, with `bPerPixelAtmosphereTransmittance` (`DirectionalLightComponent.h:184`).
+**Sun.** One directional light points to the pair's centre, with the sum of both colours; its direction turns with the spin, in steps of 0.1° (section 10). Never dimmed for night, it is the atmosphere's light, with `bPerPixelAtmosphereTransmittance` (`DirectionalLightComponent.h:184`).
 
 | Wanted | What does it [P] |
 |---|---|
@@ -199,23 +197,24 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 | Two discs | the light's own disc off (`AtmosphereSunDiskColorScale`, `SkyAtmosphereRendering.cpp:603`); two emissive discs, each times the air's transmittance (`MaterialTemplate.ush:2317-2326`) [A] |
 | Eclipse by another body | the light is scaled by the uncovered share of the pair seen from the camera, and the sky dims with it |
 
-- The shadow cache is keyed on the exact light direction, so **the sun's shadows are never cached**: all tiles and trees are drawn into the map each frame (`VirtualShadowMapCacheManager.h:137-145`, `.cpp:362-385` [P]). Steps 2 and 4 measure with `r.Shadow.Virtual.Cache.ForceInvalidateDirectional 1`. If it does not fit: the light turns in steps of 0.1° and the step's spike is measured.
+- The shadow cache is keyed on the exact light direction: a sun that turned every frame would never have its shadows cached, and all tiles and trees would be drawn into the map each frame (`VirtualShadowMapCacheManager.h:137-145`, `.cpp:362-385` [P]). That cost 0.9 to 2.2 ms in the valley at 1080p and 2.8 to 4.1 ms at 2160p [M]. So **the light turns in steps of 0.1°**, and the cache holds in between: up to 0.15 ms, and 1.2 to 4 ms more in the four or five frames after a step, at 2160p up to 5.4 ms (`docs/07-sky-and-weather.md` §10). Steps 2 and 4 measure both, the frames after a step with `r.Shadow.Virtual.Cache.ForceInvalidateDirectional 1`.
 - The shadow map ends 13 to 39 km out, by internal width (`VirtualShadowMapClipmap.cpp:62-67, 246-252` [P, C]). Bodies set `r.Shadow.Virtual.Clipmap.LastLevel` to 25 (105 to 315 km).
 
-| Budget [A] | RTX 4090, 4K upscaled | RTX 3070 8 GB, 1080p upscaled |
+| Budget [A] | RTX 4090, 4K upscaled | RTX 3080 10 GB, 1080p upscaled |
 |---|---|---|
 | Frame | 16.7 ms | 33 ms (decision 2) |
 | Terrain raster; its sun shadows | 2.5; 2.5 ms | 3; 3 ms |
-| Plants with their shadows; sky and water | 3.5; 1.2 ms | 3; 2 ms |
+| Plants with their shadows; water | 3.5; 0.4 ms | 3; 0.6 ms |
+| Sky with clouds, clear or cloudy; in rain (`docs/07-sky-and-weather.md` section 10) | 2.6; 3.0 ms | 4.0; 5.0 ms |
 | A ship in view, whole frame | 8.5-8.95 ms at 1080p, DLAA [P WP-U6 §7.2] | not measured |
 | Upscaling to the output | to 4K: not measured | not measured |
 | Trees; grass | 4 km, 0.75-0.95 M instances [P]; 80 m | 1.6 km, 0.15 M; 30 m |
 | Video memory, planet | 1.64 GB, of it kit textures 1.0 | 1.14 GB, of it kit textures 0.7 |
-| Video memory, all | not the limit | 1.14 + shadow pool 0.51 [C] + Nanite pool 1.0 [A] + ships, Lumen, targets ≤ 4.0 = 6.7 of 8 GB |
+| Video memory, all | not the limit | 1.14 + shadow pool 0.51 [C] + Nanite pool 1.0 [A] + ships, Lumen, targets ≤ 4.0 = 6.7 of 10 GB |
 
-The 4090's rows sum to 18.5 ms before upscaling, with a large ship in view [C on A] (decision 8).
+The 4090's rows sum to 20 to 20.45 ms before upscaling, 20.4 to 20.85 in rain, with a large ship in view and shared passes counted twice [C on A] (decision 8).
 
-**The first content: 1,000 km, with moons of 300, 200 and 100 km.** Body maps 345 MB, mapped from disk [C]. Client disk: tile cache ≤ 2 GB, kits 1-3 GB [A]. Bake: v1 under 1 minute, v2 at most 5 on 8 cores [A]. Edits: 0.15 GB a day (10,000 players, 20 an hour); folds write up to 2.5 GB a day [C].
+**The first content: 1,000 km, with moons of 300, 200 and 100 km.** At k = 21, the ground keeps about 365 MB including 130 MB for the shared piece library [C from buffer sizes]. The generator peaks at 1.28 GB on eight threads [M, process working set]. Client disk: tile cache ≤ 2 GB, kits 1-3 GB [A]. Bake: 30 s for the big body on 8 threads [M]. Edits: 0.15 GB a day (10,000 players, 20 an hour); folds write up to 2.5 GB a day [C].
 
 ## 11. Sites, pads, claims, interiors; asteroid fields
 
@@ -249,11 +248,11 @@ planet hash. The valley's hash, noise and fixtures stay in `uc-valley`.
 
 | Step | Shows | The number that changes the plan | Waits for |
 |---|---|---|---|
-| 1 Probe | Rust only: lattice with exact edges and the owner rule, lazy per-face maps with borders, `post`, `bound`, `chunk`; Linux build. Tests, each on the maps alone and on the whole generated post, owner rule off: 10⁵ points of the 12 edge lines and the 8 corners are bit-equal from every face; the largest step over one cell across an edge or corner is at most 1.5 times the largest one texel inside, over as many points; a chunk alone equals the same chunk of a larger area | post ≤ 1 µs, chunk ≤ 0.5 ms; over 1 ms: fewer octaves or 24 m chunks. Digests differ between systems: integer mapping | nothing; valley fixtures stay, and limits, scatter and the instance record move in step 4 |
+| 1 Probe | Rust only: lattice with exact edges and the owner rule, eroded maps, pieces, rivers, `post`, `bound`, `chunk`; Linux build. Tests, each on the maps alone and on the whole generated post, owner rule off: 10⁵ points of the 12 edge lines and the 8 corners are bit-equal from every face; the largest step over one cell across an edge or corner is at most 1.5 times the largest one texel inside, over as many points; a chunk alone equals the same chunk of a larger area | post ≤ 1 µs, chunk ≤ 0.5 ms; over 1 ms: fewer octaves or 24 m chunks. Digests differ between systems: integer mapping | nothing; valley fixtures stay, and limits, scatter and the instance record move in step 4 |
 | 2 Ball | quadtree, tile factory, body, sky, sun, sea; body-fixed anchor. Legs: orbit straight down; 1,200 and 300 m/s at 200 m; stand on the equator and at 45° south; the sun table's rows, among them a ship hovering at night and one sunlit in orbit over the night side, an airless moon, dusk with a lit moon, a 5 km plateau after sunset, Lumen and fog at night; a low sun from 1 and 10 km; two bodies with air; again on a 100 km body, on both machines | terrain with its sun shadows ≤ 5 ms on the 4090, sun moving; game-thread ms per tile; section 5's two measurements | WP-U7; night in Lumen and fog: engine tasks (a) and (b) of section 10 |
 | 3 Stand | Rust: `Ground` with overlay and key state. A walker crosses 10 km of patches and a rung, walks down a ramp, back in, and out of a site's door; a ramp lift touches ground; a ship tries 300 points: flat ones are accepted; no accepted rest has a point below ground or under three gear points bearing. Then the game | section 6's three gates; cores per 10,000 walkers replayed cold; step at a switch ≤ 1 cm | step 1; landing: F7 PR 2; the game: F8 PR 4, F9 |
 | 4 Forest | trunks and boulders block; forest and far forest drawn | 60 fps on the 4090 with 0.75 M trees, sun moving, a ship in view; else 2 km and earlier far cover | WP-W6, steps 2-3 |
-| 5 Causes | bake with erosion, climate, sea, lakes; manifest | the owner's eye beside Nyx 1; over 10 minutes: half-size maps | step 1 |
+| 5 Causes | climate, lakes, soil, moons with craters; manifest. Erosion and the sea came forward into step 1 (2026-12-30) | the owner's eye beside Nyx 1; over 10 minutes: half-size maps | step 1 |
 | 6 Sites | a site with pad and interior; a claim; on foot from open ground onto the pad, into a parked ship and back; a ship against a building; a site across a key cell's border with one key missing | 1,600 sites in ≤ 1 s | step 3 |
 | 7 Edits | crater, pit, level, felled tree; two stamps over a tile border and a face edge; a walker and a landed ship inside a level stamp; a ship that enters rising ground after the grant; a pit under a landed ship; latecomer; replay; checkpoint | rebuild seen ≤ 0.2 s after the effective tick; append round trip | step 3, `persistd` |
 | 8 Secrets | survey reveals ore and site contents | key lead at 1,200 m/s | step 6 |
@@ -262,11 +261,11 @@ planet hash. The valley's hash, noise and fixtures stay in `uc-valley`.
 ## 14. Risks
 
 1. Run-time Nanite is slow.
-2. The sun's shadows are uncached, the frame has no slack with a ship in view, and night in Lumen and fog waits for two small engine tasks.
+2. The frames after a step of the sun draw all its shadows again, the frame has no slack with a ship in view, and night in Lumen and fog waits for two small engine tasks.
 3. A post costs more than 1 µs.
 4. Derived frames and the neighbourhood reach deep into registry, walking and encoding.
 5. A Z-up habit in an engine feature not listed here; Chaos at 10⁸ cm was not read.
-6. Noise relief looks bland beside Nyx 1; Nanite Foliage is experimental; 8 GB is tight.
+6. The ground near the eye is smooth without its plants, rocks and material; Nanite Foliage is experimental; 10 GB is tight.
 7. Edits without rollback rest on the effective tick's lead; one `persistd` transaction over several tiles was not checked.
 
 **We give this up** if a post cannot be bit-equal below 5 µs with relief the owner accepts (then servers send ground); if neither tile path reaches 60 fps on the 4090 (then GPU displacement, an engine task); or if derived frames do not fit the replay budget.
@@ -277,7 +276,9 @@ Before the architecture: the ground changes only by edits of its surface and by 
 land, walk and drive anywhere; caves only as sites; seas and lakes level, no flowing rivers at first; a player's machine
 may prepare maps at the start of an episode (minutes, a few GB); the first episodes have one big planet and up to three
 moons, 100 to 1,000 km in radius, which spin and do not orbit within an episode; the ground may be known from the seed,
-ore and sites are hidden until surveyed; the smallest machine is about an RTX 3070 with 8 GB at 1080p. Stars may be
+ore and sites are hidden until surveyed; the smallest machine is an RTX 3080 with 10 GB at 1080p,
+32 GB of RAM and an NVMe drive (the owner, 2026-12-30: the card for its memory, before about an RTX 3070 with 8 GB; the measure is
+what players of Star Citizen and other demanding games own, not the average PC of a survey). Stars may be
 binary for the eye only, so close that they are one far light with one shadow map. Asteroid fields come later, as a
 system of their own.
 
@@ -286,11 +287,14 @@ With the architecture:
 | # | Decision | Rests on it |
 |---|---|---|
 | 1 | The shard may send the kit pack (the collision shapes of plants and rocks) to clients, also after a game update | D5 |
-| 2 | 30 fps at 1080p, upscaled, is enough on the smallest machine | every budget in section 10 |
-| 3 | Fast and low the ground is coarser: 12 m posts at 1,200 m/s on an RTX 4090, 24 m on an RTX 3070. No speed limit for it | streaming demand; flight rules |
+| 2 | 30 fps at 1080p, upscaled, is enough on the smallest machine: RTX 3080 10 GB, 32 GB of RAM, NVMe drive | every budget in section 10 |
+| 3 | Fast and low the ground is coarser: 12 m posts at 1,200 m/s on an RTX 4090, 24 m on an RTX 3080. No speed limit for it | streaming demand; flight rules |
 | 4 | A generator fix that changes the ground waits for the next episode; operator edits repair single places | the fix rule in section 8 |
 | 5 | A site's place and outer shape become known to a client that comes within 10 s of flight of it; its contents and interior only by survey or at the door. An unsurveyed site is not seen from afar: it appears 1.2 to 6 km away on foot, never from orbit | D6; the overlay; what orbit shows |
 | 6 | If version 1's relief looks bland, eroded stamps come before the first episode | the date of relief v2 |
 | 7 | Relief stays within ±10 km of the reference sphere, and nobody walks or falls freely above that until the EVA package | the rungs; the manifest's range |
 | 8 | With a large ship in view the RTX 4090 keeps 60 fps; tree distance gives way first (4 km to 2 km), then the far shadow levels | step 4's gate |
 | 9 | Driving comes last (step 9), under a vehicle rule with its own brief | the order of steps |
+
+**On the relief, 2026-12-30.** Version 1's noise did look bland (decision 6), so eroded pieces came at once. Of three libraries,
+our own, real elevation and both mixed, the owner chose our own. No elevation data ships.

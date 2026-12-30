@@ -195,6 +195,9 @@ here** starts you at the spot on the ship you look at in Orbit or Fly.
 | 1–9, H | draw a weapon, holster it (once the HUD says "Character ready") |
 | left / right mouse button | fire / aim (with a weapon drawn) |
 
+**Frame limit** in the top bar is the most frames per second that the viewer draws. It starts at 60, which keeps the graphics
+card cooler and quieter; each click takes the next choice (120, none, 30, 60), and the viewer remembers it.
+
 **Quit** at the top right closes the viewer.
 
 ## 7. Troubleshooting

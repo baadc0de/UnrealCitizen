@@ -71,13 +71,18 @@ bool FSCStarEngine::Load(const FString& Path, FSCStarEngine& Out, FString& Error
     Out.MonitorEmissiveContrastDefault = Value(TEXT("shader_constants"), TEXT("monitorEmissiveContrastDefault"));
     Out.MonitorEmissiveSaturationDefault = Value(TEXT("shader_constants"), TEXT("monitorEmissiveSaturationDefault"));
     Out.MonitorViewAngleModeDefault = Value(TEXT("shader_constants"), TEXT("monitorViewAngleModeDefault"));
-    {
+    Out.IllumBlendFactor = Value(TEXT("shader_constants"), TEXT("illumBlendFactorDefault"));
+    Out.IllumBlendFalloff = Value(TEXT("shader_constants"), TEXT("illumBlendFalloffDefault"));
+    Out.IllumBlendGloss = Value(TEXT("shader_constants"), TEXT("illumBlendGlossDefault"));
+    const auto ShaderTexture = [&](const TCHAR* Name, FString& Path) {
         const TSharedPtr<FJsonObject>* Group = nullptr;
         const TSharedPtr<FJsonObject>* Entry = nullptr;
-        if (!Root->TryGetObjectField(TEXT("shader_textures"), Group) || !(*Group)->TryGetObjectField(TEXT("WearDirtFrostDetailMap"), Entry) ||
-            !(*Entry)->TryGetStringField(TEXT("value"), Out.WearDirtFrostDetailMap) || Out.WearDirtFrostDetailMap.IsEmpty())
-            Missing.Add(TEXT("shader_textures.WearDirtFrostDetailMap"));
-    }
+        if (!Root->TryGetObjectField(TEXT("shader_textures"), Group) || !(*Group)->TryGetObjectField(Name, Entry) ||
+            !(*Entry)->TryGetStringField(TEXT("value"), Path) || Path.IsEmpty())
+            Missing.Add(FString(TEXT("shader_textures.")) + Name);
+    };
+    ShaderTexture(TEXT("WearDirtFrostDetailMap"), Out.WearDirtFrostDetailMap);
+    ShaderTexture(TEXT("HueLUT"), Out.HueLUT);
     Out.MultiplierMin = Value(TEXT("exe_cvars"), TEXT("r_ExposureMultiplierMin"));
     Out.MultiplierMax = Value(TEXT("exe_cvars"), TEXT("r_ExposureMultiplierMax"));
     Out.AdaptTimeDark = Value(TEXT("exe_cvars"), TEXT("r_ExposureAdaptTimeDark"));

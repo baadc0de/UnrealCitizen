@@ -21,7 +21,8 @@ itself.
 
 Declared on 2026-11-29: the game direction (D23, `docs/05-game-direction.md`). WP-W0 is that record. WP-W1 … W5 are
 proposed in its §12 and have no briefs yet; WP-W6 (a generated valley and its load test) and WP-W7 (the
-planet probe, step 1 of `docs/06-round-planets.md`) are briefed.
+planet probe, step 1 of `docs/06-round-planets.md`) are briefed; so is WP-Y1 (the sky trial, steps 0 and 1 of
+`docs/07-sky-and-weather.md`; the Y series is that document's).
 
 Phase 1 (the F series; `WP-F0-phase1-plan.md` is the plan), as of 2026-12-04: F1 to F6 and F10 are merged (F6's PR 3
 waits on an owner choice); F7 PR 1 and F8 PRs 1–2 are merged, and the Part B sections of those two briefs are

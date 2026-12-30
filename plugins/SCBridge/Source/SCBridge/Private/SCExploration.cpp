@@ -611,6 +611,7 @@ bool ASCVehicle::SetPaint(int32 Index)
         if (Material && C->GetMaterial(Entry.Slot) != Material) { C->SetMaterial(Entry.Slot, Material); ++Swapped; }
     }
     ActivePaint = Index;
+    ReapplyEngineGlow();
     UE_LOGF(LogTemp, Display, "PAINT index=%d label=\"%ls\" palette=%ls slots=%d swapped=%d", Index,
            Index == INDEX_NONE ? TEXT("default") : *Manifest.Paints[Index].Label(), Index == INDEX_NONE ? *Manifest.Root.PaletteId : *Manifest.Paints[Index].PaletteId,
            PaintSlots.Num(), Swapped);

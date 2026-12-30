@@ -23,6 +23,10 @@ public:
     /** Free-fly speed in cm/s (mouse wheel changes it while flying). */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float FlySpeed = 1500.f;
 
+    /** The player's frame cap in frames per second (SCFrameCap); 0 = none, the default here. The viewer's is 60
+     *  (viewer/Config/DefaultGameUserSettings.ini). Button in the top bar, console sc.FrameCap. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") int32 FrameCap = 0;
+
     /** First-person player body (WP-P2): gender ("male"/"female"; empty = exporter default, male). */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") FString PlayerGender;
     /** Player loadout XML in Data.p4k (e.g. Data/Scripts/Loadouts/Player/DefaultLoadouts/<name>.xml); empty = the

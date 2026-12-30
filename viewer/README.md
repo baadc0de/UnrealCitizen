@@ -24,11 +24,11 @@ engine) are gone: WP-E1 replaced them with engine features (light falloff E1-2, 
 Contact occlusion (plan D15): Lumen's short-range AO is traced in ray-traced scenes within 20000 ray-tracing segments (LOOK-7;
 `sc.Look.ShortRangeAO auto|0|1`), where the SSDO applies only its direct term; everywhere else (larger scenes, and without
 hardware ray tracing) the SSDO replaces Lumen's short-range AO.
-No frame cap: the frame rate is the engine's (`t.MaxFPS`, the user's `FrameRateLimit`). A player's cap (holistic review
-REND-6) was withdrawn in the review of PR #117 and is a follow-up with its own design: an explicit `t.MaxFPS` has to survive
-the engine's settings writes, at start and in the frame it is set, without undoing a sequence's frame lock or PIE's rate
-(the reviewer's suggestion: a `UGameUserSettings` subclass overriding `GetEffectiveFrameRateLimit()`, keeping the saved
-settings when `GameUserSettingsClassName` changes).
+The viewer draws at most 60 frames per second (`USCViewerSettings::FrameCap`; "Frame limit" in the top bar: 30, 60, 120, none;
+console `sc.FrameCap <fps>|0`; saved per user). It is a wait of the viewer's own at the start of a frame (`SCFrameCap`) and never
+writes `t.MaxFPS`. It does not hold while something loads, in the editor, in unattended runs and with a fixed time step, nor
+wherever `t.MaxFPS` speaks: a sequence's frame lock, the engine's `FrameRateLimit`, or a value typed or sent by a script
+(`t.MaxFPS 0` = no limit at all, for measurements in a visible window). UnrealCitizen has the same button and starts without a cap.
 Glass reflectance is a look value too (2026-11-19, [verification/WP-U3b.md](verification/WP-U3b.md) §14.9): every glass
 instance reflects `max(F0 × GlassReflectanceScale, GlassReflectanceFloor)` (the floor only where the game's F0 is not 0),
 `USCViewerSettings` defaults, not saved; `sc.Look.GlassReflectance <scale> [<floor>]` sets both for one session
@@ -280,7 +280,8 @@ pipelines take more than five seconds after the build completes. A completed bui
 The editor host (`SCViewerEditor -game`) also builds mesh distance fields and Lumen cards for these imports.
 
 Shipping uses `%LOCALAPPDATA%\SCViewer\cache` by default. The package script checks for `embree4.dll`, `tbb12.dll` and
-`tbbmalloc.dll` in the archived binaries. The runtime builder uses the cooked shaders and the processed cache.
+`tbbmalloc.dll` in the archived binaries. With `-Release` it first builds `scbridge.dll` as a release build, and the
+package must contain exactly that file. The runtime builder uses the cooked shaders and the processed cache.
 
 SC Viewer runs on an independently maintained fork of Unreal Engine. It is not an official Epic Games release.
 

@@ -183,9 +183,8 @@ a strong specular sheen (Viewer lighting/exposure, not material data), thruster 
 
 TODO(WP-U2): `-SCEngineGlow=50` produced no visible glow in rear close-ups; check the engine_glow slot binding
 and its UV region against the alpha gate (texture `gladius_emissives_diff`, Illum + forward flag).
-TODO(WP-U2): wear/damage layers (`WearLayer*`, `wear_mask`, vertex colours), Illum secondary blend layer
-(TexSlot9/3/12), HardSurface iridescence (TexSlot10),
-glass dirt and `EmissiveOpacity`, TexMod tiling, UV1 (`SECOND_UVS`) are not mapped.
+TODO(WP-U2): see “Illum second layer and hue shift” for the current surface gaps. Glass dirt,
+`EmissiveOpacity` and TexMod tiling are still open.
 TODO(WP-U2): stencil / `$TintPaletteDecal` decals need the palette decal texture (`palettes.json decal.export_path`
 is null in r1); screens need `ui_bindings` images; paints.json variants as an actor dropdown.
 TODO(WP-U2): `MtlFlags & 0x8000` → translucent is a host reading of CryEngine's material flag; ask upstream to
@@ -507,10 +506,8 @@ of role `alternate_base_color` (not used). A `TexSlot3` normal without the token
 authored gloss above 0 are glossier than before (gloss 0.5: roughness 0.5 instead of 0.71; gloss 0.9: 0.1 instead
 of 0.32). Constant-smoothness defaults moved accordingly (Substrate default roughness 0.5 = smoothness 0.5).
 
-Not implemented (warnings where the data asks for it): HAL hue shift (R, needs the game's `HueLUT` volume),
-`RotateLayerUVs` (0 in every surveyed sidecar), `%USE_UV2_FOR_MACRO_MAPS` and LayerBlend wear (runtime
-per-instance; pristine = none). HardSurface static wear and vertex-colour AO were open here and are drawn
-since the "Static wear" section below.
+HAL hue uses R as described under “Illum second layer and hue shift”. HardSurface static wear and vertex-colour
+AO are described under “Static wear”.
 TODO(WP-U2): derived roughness maps are mip-mapped and filtered as `sqrt(1 − gloss)` (exporter encoding,
 `FSCTextureImporter::BuildMips`); the game filters linear gloss. Minified texels with varying gloss come out
 glossier (two texels gloss 0 and 1 average to 0.75 instead of 0.5). Needs a gloss texture role (decode to
@@ -749,8 +746,7 @@ Known and not fixed here: the Scorpius orbit view frames the ship from outside t
 6349 cm against a 4000 cm half-span) and shows a black viewport; pre-existing framing defect of the default
 orbit, unrelated to materials.
 
-TODO(WP-U2): complement-hue wear (`Layer_ApplyComplementWearAndHAL`, needs the game's `HueLUT`), dirt layer,
-damage map, `WearMasksSecondaryLayer`, per-instance wear; numeric tests of the `WEAR_*` nodes.
+TODO(WP-U2): `WearMasksSecondaryLayer`, per-instance wear and numeric tests of the `WEAR_*` nodes.
 
 ### Cross-review (Codex, on the uncommitted diff)
 
@@ -855,3 +851,50 @@ only for the arguments given; the timing labels above were ambiguous about the c
 else found in default propagation (core, CLI, FFI incl. null options, UE reset), cache keys and package
 names (both carry LOD and mip; no format bump), or tests. A user's saved options from before this change
 keep their LOD until "Core defaults" is pressed.
+
+
+## Illum second layer and hue shift
+
+Illum's `GetLayerBlendingFactor` and `GetMaterialAttribs` blend albedo, F0, normal XY and gloss by vertex
+alpha. An authored blend mask scales the vertex weight by its red channel and the clean blend factor, then
+the falloff shapes the result. The second layer uses its own colour, normal, gloss and specular maps
+(TexSlots 9, 3 and 10, with gloss from the second DDNA). TexSlot12 is the mask. The exporter already
+carries those maps and the authored parameters. The shader declarations supply omitted non-neutral defaults.
+Masked coverage blends the diffuse alphas, following Illum's depth and shadow passes. Translucent coverage
+also takes the material opacity. The second layer can suppress base glow by its weight.
+
+`Layer_ApplyComplementWearAndHAL` selects one of two colour grids by the sign of the shift and mixes the
+lookup with the input colour by the shift's magnitude. For HardSurface, `Layer_ApplyLayerEffects` shifts
+worn primary paint and cloth before mixing in the primer or the wear layer. LayerBlend_V2 shifts each
+layer's albedo and F0 after scaling luminance by HAL B. HAL R sets the signed shift and HAL G still sets AO.
+The exporter flattens the archive volume into a linear strip of slices at full resolution. The masters
+interpolate between slices. The 2D texture is saved with the prepared material like other maps, with
+uncompressed texels. The generated masters have a neutral default and bypass the lookup until the import
+binds it. A missing table gives one warning per import.
+
+Illum uses separate parents for the blend layer so other Illum materials keep their existing shaders.
+HardSurface and LayerBlend use a runtime branch around the lookup and one additional sampler. A material
+without a bound table takes the unshifted colour, including the existing HAL luminance and AO.
+
+Still open
+
+- Damage maps and per-instance wear stay off for an undamaged ship. Illum's second-layer height and detail
+  maps need the corresponding surface paths.
+- The second UV set for macro maps and rotated layer UVs need their UV transforms.
+- Retroreflective layers need their view-dependent normal rule. Iridescence outside glass needs its layer lobe.
+
+### Gladius witness
+
+The retained `8e4bed1a` build and `fe95007b` use the same procedural hangar and three camera poses.
+Pictures are at 1600 × 900 with HDR output disabled and the screenshot route's picture quality.
+Both sets are under `out/codex/surfaces/`. The updated import chose the Illum blend master for 24 instances,
+decoded all requested textures, and no longer issued the paint/cloth hue warning.
+
+- `before-front.png` and `after-front.png` show the canopy surround, left wing pod and nearby painted panels.
+- `before-cockpit.png` and `after-cockpit.png` are the upper hull close-up. Look at the dark vent caps on both
+  wing pods and the subtler wear colour around the painted panel edges.
+- `before-rear.png` and `after-rear.png` show the wing pod from behind and the paint around the fin roots.
+
+GPU timing used the same settled orbit pose at full resolution, with dynamic resolution off, under the exclusive
+lock. On the RTX 4090, the median GPU frame was 5.44 ms in both six-second samples. The 95th percentile was
+5.49 ms before and 5.48 ms after. Both captures precede the frame cap added by REND-6.

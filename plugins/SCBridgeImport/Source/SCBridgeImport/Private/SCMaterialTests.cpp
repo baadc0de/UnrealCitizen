@@ -109,6 +109,21 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("gloss = shininess / 255"), X->Scalars[TEXT("GlossMult")], 0.8f);
         TestEqual(TEXT("no glow"), X->Scalars[TEXT("EmissiveStrength")], 0.f);
     }
+    if (auto* X = Check(TEXT("illum_second_blend"), ESCMaster::IllumBlend, ESCBlend::Opaque, false, false))
+    {
+        TestEqual(TEXT("second diffuse"), X->Textures.FindRef(TEXT("BlendDiffuseMap")).Path, FString(TEXT("tex/second.png")));
+        TestEqual(TEXT("second normal"), X->Textures.FindRef(TEXT("BlendNormalGlossMap")).Path, FString(TEXT("tex/second_ddna.dds")));
+        TestEqual(TEXT("second gloss"), X->Textures.FindRef(TEXT("BlendSmoothnessMap")).Path, FString(TEXT("tex/second_smoothness.dds")));
+        TestEqual(TEXT("second specular"), X->Textures.FindRef(TEXT("BlendSpecularMap")).Path, FString(TEXT("tex/second_spec.png")));
+        TestEqual(TEXT("blend mask"), X->Textures.FindRef(TEXT("BlendMaskMap")).Path, FString(TEXT("tex/second_mask.dds")));
+        TestEqual(TEXT("blend factor"), X->Scalars.FindRef(TEXT("BlendFactor")), 2.f);
+        TestEqual(TEXT("blend falloff"), X->Scalars.FindRef(TEXT("BlendFalloff")), 0.75f);
+        TestEqual(TEXT("second layer tiling"), X->Scalars.FindRef(TEXT("BlendTiling")), 3.f);
+        TestEqual(TEXT("mask tiling"), X->Scalars.FindRef(TEXT("BlendMaskTiling")), 4.f);
+        TestEqual(TEXT("second gloss scale"), X->Scalars.FindRef(TEXT("BlendGlossMult")), 0.8f);
+        TestEqual(TEXT("vertex alpha blends the layer, not opacity"), X->Scalars.FindRef(TEXT("UseVertexAlpha"), -1.f), 0.f);
+        TestTrue(TEXT("second diffuse tint"), Near(X->Vectors.FindRef(TEXT("BlendDiffuseColor")), FLinearColor(0.5f, 0.25f, 1.f)));
+    }
     if (auto* X = Check(TEXT("illum_masked_glow"), ESCMaster::Illum, ESCBlend::Masked, false, false))
     {
         TestEqual(TEXT("alpha test"), X->Scalars[TEXT("AlphaTest")], 0.25f);
@@ -163,7 +178,8 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("blend softness = Primary WearDirtBlendFalloff"), X->Scalars[TEXT("WearFalloff")], 0.25f);
         TestEqual(TEXT("Primary ShadingModel 2 = paint"), X->Scalars[TEXT("WearPaint")], 1.f);
         TestEqual(TEXT("not cloth"), X->Scalars[TEXT("WearCloth")], 0.f);
-        TestTrue(TEXT("complement hue is reported"), X->Warnings.ContainsByPredicate([](const FString& W) { return W.Contains(TEXT("complement hue")); }));
+        TestEqual(TEXT("worn paint binds the hue table"), X->Textures.FindRef(TEXT("HueLUT")).Path, FSCStarEngine::Get().HueLUT);
+        TestFalse(TEXT("paint hue no longer warns"), X->Warnings.ContainsByPredicate([](const FString& W) { return W.Contains(TEXT("complement hue")); }));
         TestEqual(TEXT("wear layer diffuse"), X->Textures[TEXT("WearDiffuseMap")].Path, FString(TEXT("tex/Wear_diff.png")));
         TestEqual(TEXT("wear layer gloss"), X->Textures[TEXT("WearSmoothnessMap")].Path, FString(TEXT("tex/Wear_ddna_smoothness.dds")));
         TestTrue(TEXT("wear layer tint x palette"), Near(X->Vectors[TEXT("WearTint")], FLinearColor(0.5f, 0.5f, 0.25f)));
@@ -237,6 +253,7 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestEqual(TEXT("HAL map"), X->Textures[TEXT("HalMap")].Path, FString(TEXT("tex/blend_hal.png")));
         TestEqual(TEXT("HAL is data, not colour"), int32(X->Textures[TEXT("HalMap")].Role), int32(ESCTextureRole::Linear));
         TestEqual(TEXT("HAL on"), X->Scalars[TEXT("UseHalMap")], 1.f);
+        TestEqual(TEXT("HAL binds the same hue table"), X->Textures.FindRef(TEXT("HueLUT")).Path, FSCStarEngine::Get().HueLUT);
         TestFalse(TEXT("LayerBlend has no macro AO map"), X->Textures.Contains(TEXT("MacroAOMap")));
         // LayerBlend_V2.cfx: WearMap (TexSlot11, R = wear/curvature) is the dirt blend map; %WEAR_DIRT_AO_VERTEX adds
         // vertex wear (R -> dirt) and vertex AO (B) (WP-U2b).
@@ -278,6 +295,7 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
         TestFalse(TEXT("no macro normal"), X->Textures.Contains(TEXT("MacroNormalMap")));
         TestEqual(TEXT("no macro gloss"), X->Scalars[TEXT("UseMacroGloss")], 0.f);
         TestEqual(TEXT("no HAL"), X->Scalars[TEXT("UseHalMap")], 0.f);
+        TestFalse(TEXT("no HAL needs no hue table"), X->Textures.Contains(TEXT("HueLUT")));
         TestFalse(TEXT("no wear map"), X->Textures.Contains(TEXT("WearMap")));
         TestEqual(TEXT("no vertex wear/dirt/AO without the token"), X->Scalars.FindRef(TEXT("UseWearDirtAOVertex"), -1.f), 0.f);
     }
@@ -608,7 +626,8 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     // hard_wear_tinted blend map (its wear surface reuses the Primary maps). Two more are read for their mean
     // colour only: the unsampled spec maps of hard_wear_tinted and blend1. GlassPBR adds 2: the glass_thickness
     // height map and the glass_vertex_tint tint map.
-    TestEqual(TEXT("deduplicated texture requests"), Phase.TextureStats.Requested, 49); // + the Ping noise map, Layered WearMap, the decal DirtBlendMap, the engine detail map (WP-U2b), the HardSurface stencil
+    // The Illum blend fixture adds six maps. HardSurface wear and LayerBlend HAL share one hue lookup.
+    TestEqual(TEXT("deduplicated texture requests"), Phase.TextureStats.Requested, 56);
     // Scene schemas v2 (WP-R5) and v3 (WP-K1) are additive. Future versions are rejected.
     {
         FSCFolderPackageSource Source(FixtureDir()); FSCSceneManifest V2, V3, Unknown; FString Error;
@@ -654,24 +673,40 @@ bool FSCMaterialsEngineGlowMesh::RunTest(const FString&)
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     ON_SCOPE_EXIT { World->DestroyWorld(false); };
     auto Strength = [](UMaterialInterface* Material) { float V = -1.f; if (Material) Material->GetScalarParameterValue(FName(TEXT("EmissiveStrength")), V); return V; };
-    auto Import = [&](ASCVehicle* V, UMaterialInterface*& Hull, UMaterialInterface*& Thruster)
+    auto Import = [&](ASCVehicle* V, UMaterialInterface*& Hull, UMaterialInterface*& Thruster, FSCImportMaterials& Phase)
     {
         V->Manifest = M;
-        FSCImportMaterials Phase; TArray<FString> Warnings;
+        TArray<FString> Warnings;
         Phase.Describe(M); Phase.Instantiate(V, Warnings, 0);
         Hull = Phase.Find(Set.Path, FString(), 0, TEXT("hull.glb")); Thruster = Phase.Find(Set.Path, FString(), 0, TEXT("engine.glb"));
     };
     UMaterialInterface *Hull = nullptr, *Thruster = nullptr;
     auto* V = World->SpawnActor<ASCVehicle>();
-    Import(V, Hull, Thruster);
+    FSCImportMaterials Phase;
+    Import(V, Hull, Thruster, Phase);
     if (!TestTrue(TEXT("both have a material"), Hull && Thruster)) return false;
     TestTrue(TEXT("the thruster's is its own"), Hull != Thruster);
     TestEqual(TEXT("the thruster glows"), Strength(Thruster), 50.f);
     TestTrue(TEXT("the hull does not"), Strength(Hull) <= 0.f);
+    TestTrue(TEXT("only the thruster instance is marked as engine glow"),
+        Phase.EngineGlowCount == 1 && Phase.IsEngineGlow(Thruster) && !Phase.IsEngineGlow(Hull));
+    auto BindSlot = [&](const FString& Asset, UMaterialInterface* Material) {
+        auto* C = NewObject<UStaticMeshComponent>(V);
+        V->AddInstanceComponent(C);
+        C->ComponentTags.Add(FName(*Asset));
+        C->SetMaterial(0, Material);
+        if (Phase.IsEngineGlow(Material)) V->RecordEngineGlowSlot(C, 0);
+        return C;
+    };
+    UStaticMeshComponent* HullComp = BindSlot(TEXT("hull.glb"), Hull);
+    UStaticMeshComponent* ThrusterComp = BindSlot(TEXT("engine.glb"), Thruster);
     V->SetEngineGlow(100.f);
-    TestTrue(TEXT("the control drives the thruster alone"), Strength(Thruster) == 100.f && Strength(Hull) <= 0.f && V->EngineGlowMaterials.Num() == 1);
+    TestTrue(TEXT("the control drives the thruster alone"),
+        Strength(ThrusterComp->GetMaterial(0)) == 100.f && Strength(HullComp->GetMaterial(0)) <= 0.f &&
+        Strength(Thruster) == 50.f && V->EngineGlowSlots.Num() == 1);
     M.EngineGlow.Targets[0].MeshAsset.Reset(); // an export that names no mesh
-    Import(World->SpawnActor<ASCVehicle>(), Hull, Thruster);
+    FSCImportMaterials AllPhase;
+    Import(World->SpawnActor<ASCVehicle>(), Hull, Thruster, AllPhase);
     TestTrue(TEXT("no mesh named: every mesh with the material"), Hull == Thruster && Strength(Hull) == 50.f);
     return true;
 }
@@ -1467,18 +1502,18 @@ bool FSCMaterialsMasterParameters::RunTest(const FString&)
 {
     // Presence only; graph output is GPU-verified.
     FSCSceneManifest M; if (!ReadFixture(*this, M)) return false;
-    int32 Checked = 0, Dropped = 0, Layered = 0;
+    int32 Checked = 0, Dropped = 0, Strict = 0;
     for (const auto& Sub : M.Materials[0].Submaterials)
     {
         const FSCMaterialDesc D = FSCMaterialBuilder::Describe(Sub, &M.Palettes[0]);
-        // Strict for the layered family; the other families share describe code that writes a common parameter set,
+        // Strict for the layered masters; the other families share describe code that writes a common parameter set,
         // so their drops are only counted (viewer/verification/WP-U2.md, open issues).
-        const bool bStrict = D.Master == ESCMaster::HardSurface || D.Master == ESCMaster::Layered;
+        const bool bStrict = D.Master == ESCMaster::HardSurface || D.Master == ESCMaster::Layered || D.Master == ESCMaster::IllumBlend;
         CheckParameters(*this, D, bStrict, Checked, Dropped);
-        Layered += bStrict;
+        Strict += bStrict;
     }
-    AddInfo(FString::Printf(TEXT("MASTER_PARAMETERS present=%d layered_family=%d dropped_other_families=%d"), Checked, Layered, Dropped));
-    return TestTrue(TEXT("fixture has layered-family materials"), Layered > 0);
+    AddInfo(FString::Printf(TEXT("MASTER_PARAMETERS present=%d strict_materials=%d dropped_other_families=%d"), Checked, Strict, Dropped));
+    return TestTrue(TEXT("fixture has layered materials"), Strict > 0);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsTextures, "SCBridge.Materials.TextureDecode", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -1680,7 +1715,23 @@ bool FSCMaterialsDdsTextures::RunTest(const FString&)
     FFileHelper::SaveArrayToFile(MakeDds(72, 4, 4, 1, 8, {0x30, 0x84, 0x30, 0x84, 0, 0, 0, 0}), *(Dir / TEXT("c.dds")));
     FFileHelper::SaveArrayToFile(MakeDds(71, 4, 4, 1, 8, {0x30, 0x84, 0x30, 0x84, 0, 0, 0, 0}), *(Dir / TEXT("l.dds")));
     FFileHelper::SaveArrayToFile(MakeDds(84, 8, 8, 2, 64, TArray<uint8>(Bc5.GetData(), 64)), *(Dir / TEXT("short.dds")));
+    TArray<uint8> Atlas; Atlas.SetNumZeroed(8 * 128 * 4);
+    FFileHelper::SaveArrayToFile(MakeDds(87, 8, 128, 1, Atlas.Num(), Atlas), *(Dir / TEXT("lookup.dds")));
     FSCFolderPackageSource Source(Dir);
+
+    FSCDecodedTexture Lookup;
+    if (TestTrue(TEXT("decode lookup atlas"), FSCTextureImporter::Decode(Source, {TEXT("lookup.dds"), ESCTextureRole::Lookup}, Lookup)))
+    {
+        UTexture2D* Table = FSCTextureImporter::Create(MoveTemp(Lookup), GetTransientPackage());
+        if (TestNotNull(TEXT("lookup texture"), Table))
+        {
+            TestEqual(TEXT("lookup mip count"), Table->GetNumMips(), 1);
+            TestEqual(TEXT("lookup LOD group"), Table->LODGroup.GetValue(), TEXTUREGROUP_ColorLookupTable);
+#if WITH_EDITORONLY_DATA
+            TestEqual(TEXT("lookup mip generation on cook"), Table->GetMipGenSettings(), TMGS_NoMipmaps);
+#endif
+        }
+    }
 
     FSCDecodedTexture Normal, Color, Linear, Short, AsColor;
     TestTrue(TEXT("decode BC5 normal"), FSCTextureImporter::Decode(Source, {TEXT("n.dds"), ESCTextureRole::Normal}, Normal));

@@ -3053,6 +3053,31 @@
    }
   },
   {
+   "index": 40,
+   "submaterial_name": "illum_second_blend",
+   "shader_family": "Illum",
+   "shader": "Illum",
+   "decoded_feature_flags": {"tokens":["BLENDLAYER","VERTCOLORS"]},
+   "texture_slots": [
+    {"slot":"TexSlot1","role":"base_color","export_path":"tex/first.png"},
+    {"slot":"TexSlot3","role":"secondary_normal_gloss","export_path":"tex/second_ddna.dds","source_path":"tex/second_ddna.tif"},
+    {"slot":"TexSlot9","role":"alternate_base_color","export_path":"tex/second.png"},
+    {"slot":"TexSlot10","role":"secondary_specular","export_path":"tex/second_spec.png"},
+    {"slot":"TexSlot12","role":"blend_mask","export_path":"tex/second_mask.dds"}
+   ],
+   "derived_textures": [
+    {"role":"roughness","export_path":"tex/second_smoothness.dds","source_path":"tex/second_ddna.tif"}
+   ],
+   "public_params": {
+    "BlendFactor": 2.0,
+    "BlendFalloff": 0.75,
+    "BlendLayer2Tiling": 3.0,
+    "BlendMaskTiling": 4.0,
+    "BlendLayer2DiffuseColor": "0.5,0.25,1",
+    "BlendLayer2Glossiness": 204
+   }
+  },
+  {
    "index": 39,
    "submaterial_name": "ping_shield",
    "shader_family": "Unknown",

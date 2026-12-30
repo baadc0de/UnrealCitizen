@@ -11,6 +11,7 @@
 #include "RenderUtils.h"
 #include "SCNativeFileDialog.h"
 #include "SCViewerSettings.h"
+#include "../SCFrameCap.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/ViewportSplitScreen.h"
@@ -226,6 +227,21 @@ TSharedRef<SWidget> SSCViewerRoot::MakeTopBar()
                 return FReply::Handled();
             })
             [SNew(STextBlock).Font(Font(9, true)).Text(LOCTEXT("Keep", "Keep as assets"))]
+        ]
+        + SHorizontalBox::Slot().AutoWidth().Padding(12, 0, 0, 0)
+        [
+            SNew(SButton)
+            .ToolTipText(LOCTEXT("FrameCapTip", "The most frames per second that are drawn. A lower number keeps the graphics card cooler and quieter. Click for the next one."))
+            .OnClicked_Lambda([] {
+                USCViewerSettings* Settings = USCViewerSettings::Get();
+                Settings->FrameCap = SCFrameCap::Following(Settings->FrameCap);
+                Settings->Save();
+                return FReply::Handled();
+            })
+            [SNew(STextBlock).Font(Font(9)).Text_Lambda([] {
+                const int32 Cap = USCViewerSettings::Get()->FrameCap;
+                return Cap > 0 ? FText::Format(LOCTEXT("FrameCap", "Frame limit: {0}"), Cap) : LOCTEXT("FrameCapNone", "Frame limit: none");
+            })]
         ]
         + SHorizontalBox::Slot().AutoWidth().Padding(12, 0, 0, 0)
         [SNew(SButton).Text(LOCTEXT("Quit", "Quit")).ToolTipText(LOCTEXT("QuitTip", "Close the viewer"))

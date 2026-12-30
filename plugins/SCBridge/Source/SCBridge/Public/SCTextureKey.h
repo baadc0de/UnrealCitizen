@@ -7,8 +7,8 @@
  *  role only decides the encoding of a PNG that does not state one (Color: sRGB, Linear: linear).
  *  DerivedRoughness is the exporter's PNG fallback for a DDNA smoothness map, r = sqrt(1 - smoothness): it is
  *  decoded back to the game's smoothness (1 - r^2, linear) before its mips are built, so the masters read the
- *  same quantity from it as from the DDS smoothness map (WP-T1). */
-enum class ESCTextureRole : uint8 { Color, Normal, Linear, DerivedRoughness };
+ *  same quantity from it as from the DDS smoothness map (WP-T1). Lookup keeps the hue atlas uncompressed. */
+enum class ESCTextureRole : uint8 { Color, Normal, Linear, DerivedRoughness, Lookup };
 
 struct SCBRIDGE_API FSCTextureKey
 {

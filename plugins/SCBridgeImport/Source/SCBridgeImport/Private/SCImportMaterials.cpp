@@ -151,7 +151,13 @@ bool FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warni
             return false;
         }
         FSCDecodedTexture& D = Decoded[NextTexture++];
-        if (!D.Error.IsEmpty()) { ++TextureStats.Failed; Warnings.Add(D.Key.Path + TEXT(": ") + D.Error); continue; }
+        if (!D.Error.IsEmpty())
+        {
+            ++TextureStats.Failed;
+            Warnings.Add(D.Key.Role == ESCTextureRole::Lookup ? TEXT("HueLUT unavailable; hue shift disabled: ") + D.Error
+                                                            : D.Key.Path + TEXT(": ") + D.Error);
+            continue;
+        }
         if (!SampledKeys.Contains(D.Key)) continue; // mean-only: resolved in Decode
         TextureStats.Bytes += D.UploadBytes();
         TextureStats.Reduced += D.SkipMips > 0;
@@ -192,7 +198,7 @@ bool FSCImportMaterials::Instantiate(ASCVehicle* Vehicle, TArray<FString>& Warni
                 if (!Lit) continue;
                 BindSurface(Lit, Set.FootSurfaces[I]);
                 Vehicle->Materials.Add(Lit); ++MaterialCount;
-                Vehicle->EngineGlowMaterials.Add(Lit); ++EngineGlowCount;
+                GlowInstances.Add(Lit); ++EngineGlowCount;
             }
         }
     MaterialSeconds += FPlatformTime::Seconds() - Start;

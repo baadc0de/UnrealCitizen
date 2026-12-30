@@ -6,7 +6,8 @@
 # -Release makes the public download (docs/viewer/USER_GUIDE.md): Shipping, no debug symbols, the Visual C++ runtime
 # installer staged, and out/release/SCViewer-<Version>-win64.zip with one SCViewer folder (SCViewer.exe, README.txt).
 # The engine is the SCViewer fork of UE 6 (ue6-main) built from source (plan D24): -Engine, else $env:UE_ENGINE_ROOT, else
-# %USERPROFILE%\UnrealEngine-6-src. The FFI library must be built first (scripts/build_ffi.ps1 [-Release]).
+# %USERPROFILE%\UnrealEngine-6-src. -Release builds the FFI library itself, as a release build: with a debug one a user's
+# first load of a ship takes several times longer. Without -Release it must be there (scripts/build_ffi.ps1).
 # Usage: viewer/scripts/package_viewer.ps1 [-Config Development|Shipping] [-Out <dir>] [-Engine <dir>]
 #        viewer/scripts/package_viewer.ps1 -Release -Version 0.1.0
 param(
@@ -29,7 +30,10 @@ $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($
 if (-not (Test-Path (Join-Path $Engine 'Engine\Build\BatchFiles\RunUAT.bat'))) {
     throw "No UE 6 source fork at $Engine (pass -Engine or set UE_ENGINE_ROOT)."
 }
-if (-not (Test-Path (Join-Path $Root 'plugins\SCBridgeImport\Source\ThirdParty\SCBridgeLib\lib\Win64\scbridge.dll'))) {
+$Library = Join-Path $Root 'plugins\SCBridgeImport\Source\ThirdParty\SCBridgeLib\lib\Win64\scbridge.dll'
+# cargo reports its progress on stderr: with Stop and redirected output that would end the script.
+if ($Release) { & { $ErrorActionPreference = 'Continue'; & (Join-Path $Root 'scripts\build_ffi.ps1') -Release -NoHeaderWrite } }
+if (-not (Test-Path $Library)) {
     throw 'No scbridge.dll: run scripts/build_ffi.ps1 first.'
 }
 $Extra = @()
@@ -42,6 +46,8 @@ foreach ($Dll in @('embree4.dll', 'tbb12.dll', 'tbbmalloc.dll')) {
     $Path = Join-Path $From "SCViewer\Binaries\Win64\$Dll"
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing mesh builder dependency: $Path" }
 }
+$Packaged = Join-Path $From 'SCViewer\Binaries\Win64\scbridge.dll'
+if ((Get-FileHash -LiteralPath $Packaged).Hash -ne (Get-FileHash -LiteralPath $Library).Hash) { throw "The package has another scbridge.dll than $Library" }
 Write-Output "PACKAGED $Out"
 if (-not $Release) { return }
 
@@ -57,6 +63,6 @@ Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $Stage 'LICENSE.txt')
 $Zip = Join-Path $Root "out\release\SCViewer-$Version-win64.zip"
 if (Test-Path $Zip) { Remove-Item -Force $Zip }
 Push-Location (Split-Path $Stage)
-try { & tar.exe -a -c -f $Zip SCViewer; if ($LASTEXITCODE -ne 0) { throw "zip failed ($LASTEXITCODE)" } } finally { Pop-Location }
+try { & "$env:SystemRoot\System32\tar.exe" -a -c -f $Zip SCViewer; if ($LASTEXITCODE -ne 0) { throw "zip failed ($LASTEXITCODE)" } } finally { Pop-Location }
 $MB = [math]::Round((Get-Item $Zip).Length / 1MB)
 Write-Output "RELEASE_ZIP $Zip ${MB} MB"

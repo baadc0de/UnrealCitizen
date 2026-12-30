@@ -10,6 +10,8 @@
 #include "SCEnvironment.h"
 #include "Misc/PackageName.h"
 #include "SCDirt.h"
+#include "SCFrameCap.h"
+#include "Misc/CoreDelegates.h"
 #include "Engine/Level.h"
 #include "Engine/LevelStreamingDynamic.h"
 #include "Components/DecalComponent.h"
@@ -142,6 +144,9 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         GeometryStreaming = Importer->NewGeometryStreaming();
 #endif
     TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USCViewerSubsystem::Tick));
+    FrameCapHandle = FCoreDelegates::OnBeginFrame.AddWeakLambda(this, [this] {
+        SCFrameCap::Wait(IsLoadingByFrames());
+    });
     WorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddUObject(this, &USCViewerSubsystem::OnWorldCleanup);
     WorldActorsHandle = FWorldDelegates::OnWorldInitializedActors.AddWeakLambda(this, [this](const FActorsInitializedParams& P) {
         if (!P.World || P.World != GetViewerWorld()) return; // another game instance's world (PIE clients) is not ours
@@ -261,6 +266,7 @@ bool USCViewerSubsystem::RefuseInTornDownWorld(const TCHAR* What) const
 void USCViewerSubsystem::Deinitialize()
 {
     LogLoadPicture();
+    FCoreDelegates::OnBeginFrame.Remove(FrameCapHandle);
     FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
     FWorldDelegates::OnWorldInitializedActors.Remove(WorldActorsHandle);
     FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
@@ -466,6 +472,12 @@ bool USCViewerSubsystem::IsAppearing() const
     for (const ASCVehicle* V : GetVehicles())
         if (V && V->IsAppearing()) return true;
     return false;
+}
+bool USCViewerSubsystem::IsLoadingByFrames() const
+{
+    const bool bCharacter = KitState != EPlayerKitState::None && KitState != EPlayerKitState::Ready && KitState != EPlayerKitState::Failed;
+    return IsBusy() || IsAppearing() || IsSpawningVehicles() || bCharacter || (GeometryStreaming && GeometryStreaming->IsWorking()) ||
+           (LoadingNotedFrame.IsSet() && GFrameCounter <= *LoadingNotedFrame + 1);
 }
 bool USCViewerSubsystem::StreamsPreparedTogether()
 {
