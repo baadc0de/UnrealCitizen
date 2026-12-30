@@ -130,8 +130,10 @@ try {
         if ($ValleyShots) {
             # Set the shot before the recorder's fixed-step warmup.
             $camera = @{ mode='fly'; at=$shot.at; look_at=$shot.look }
+            $wind = "sc.PlantWind $($shot.speed)"
+            if ($null -ne $shot.heading) { $wind += " $(Decimal $shot.heading)" }
             $setup = @(@{console='t.MaxFPS 0'}, @{camera=$camera},
-                       @{console="sc.PlantWind $($shot.speed)"},
+                       @{console=$wind},
                        @{console="sc.PlantWind.Lens $($shot.lens)"},
                        @{console="sc.PlantWind.Sun $($shot.sun[0]) $($shot.sun[1])"})
             $steps = @()
