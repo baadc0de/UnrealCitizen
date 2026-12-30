@@ -55,6 +55,10 @@ const TCHAR* FSCMaterialBuilder::MasterName(ESCMaster Master)
     case ESCMaster::Screen: return TEXT("SC_Screen");
     case ESCMaster::Ping: return TEXT("SC_Ping");
     case ESCMaster::ProjectedDecal: return TEXT("SC_ProjectedDecal");
+    case ESCMaster::Vegetation: return TEXT("SC_Vegetation");
+    case ESCMaster::Organic: return TEXT("SC_Organic");
+    case ESCMaster::OrganicWind: return TEXT("SC_Organic_Wind");
+    case ESCMaster::Ground: return TEXT("SC_Ground");
     default: return TEXT("SC_Fallback");
     }
 }
@@ -75,11 +79,14 @@ void FSCMaterialBuilder::ApplyTextureMeans(FSCMaterialDesc& Desc, const TMap<FSC
 FString FSCMaterialBuilder::ParentPath(ESCMaster Master, ESCBlend Blend, bool bTwoSided)
 {
     // Opaque families have masked / two-sided constant variants; decal and lit-translucent masters have a
-    // two-sided variant (is_double_sided); glass and screens are single-sided by their data. A screen with authored
+    // two-sided variant (is_double_sided), and so have rocks and bark, which know no alpha; glass and screens are
+    // single-sided by their data. A screen with authored
     // partial opacity has its own translucent master (WP-I1 review).
     if (Master == ESCMaster::Screen && Blend == ESCBlend::Translucent) return TEXT("/SCBridge/Materials/M_SC_Screen_Translucent.M_SC_Screen_Translucent");
-    const bool bOpaque = Master == ESCMaster::Illum || Master == ESCMaster::HardSurface || Master == ESCMaster::Layered || Master == ESCMaster::Fallback;
-    const bool bSided = Master == ESCMaster::MeshDecal || Master == ESCMaster::MeshDecalRelief || Master == ESCMaster::Translucent;
+    const bool bOpaque = Master == ESCMaster::Illum || Master == ESCMaster::HardSurface || Master == ESCMaster::Layered || Master == ESCMaster::Fallback
+        || Master == ESCMaster::Vegetation;
+    const bool bSided = Master == ESCMaster::MeshDecal || Master == ESCMaster::MeshDecalRelief || Master == ESCMaster::Translucent
+        || Master == ESCMaster::Organic || Master == ESCMaster::OrganicWind;
     const bool bMasked = (bOpaque || Master == ESCMaster::Screen) && Blend == ESCBlend::Masked;
     const bool bTwo = (bOpaque || bSided) && bTwoSided;
     FString Name = (bMasked || bTwo ? FString(TEXT("MI_")) : FString(TEXT("M_"))) + MasterName(Master);

@@ -1,0 +1,9 @@
+{
+ "version": 1,
+ "export_kind": "Decomposed",
+ "root_entity": {
+  "entity_name": "Root",
+  "mesh_asset": "missing.glb",
+  "material_sidecar": "plants.materials.json"
+ }
+}

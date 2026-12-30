@@ -238,9 +238,7 @@ void Emission(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
 void Direct(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPalette* Palette)
 {
     FObj Base = Slot(Sub, TEXT("base_color"));
-    // TODO(WP-R5): Vegetation's colour is its lookup table read by season and by the index map (TexSlot3); the masters
-    // have no lookup, so the table is drawn as a picture.
-    if (!Base) Base = Slot(Sub, TEXT("color_lookup"));
+    if (!Base) Base = Slot(Sub, TEXT("color_lookup")); // Vegetation's colour table (Plant)
     if (Base) Tex(D, TEXT("DiffuseMap"), Str(Base, TEXT("export_path")), ESCTextureRole::Color);
     if (const FObj Spec = Slot(Sub, TEXT("specular_support"))) Tex(D, TEXT("SpecularMap"), Str(Spec, TEXT("export_path")), ESCTextureRole::Color);
     // Authored Diffuse multiplies the texture; without either, the Substrate default albedo (0.18) applies.
@@ -687,6 +685,120 @@ int32 Layers(FSCMaterialDesc& D, const FObj& Sub, const FSCPalette* Palette, int
     }
     return Count;
 }
+/** Whether a part bends in the wind (WP-W6 S4: these tokens also make its mesh a plant, with the vertex channels of one). */
+bool BendsInWind(const FObj& Sub)
+{
+    return HasToken(Sub, TEXT("WIND_BENDING_VEGETATION")) || HasToken(Sub, TEXT("WIND_BENDING_MAIN")) || HasToken(Sub, TEXT("ORGANIC_WIND_BENDING"));
+}
+/** The game's wind parameters, under the game's names. A part without a wind token stands still. */
+void Wind(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A)
+{
+    const TPair<const TCHAR*, float> Names[] = {{TEXT("Wind_AssetFlexibiliy"), 1.f}, {TEXT("Wind_AssetScale"), 5.f}, {TEXT("Wind_AssetScale2"), 2.5f},
+        {TEXT("Wind_AssetInertia"), 0.f}, {TEXT("Wind_PivotRotationInfluence"), 1.f}, {TEXT("Wind_AssetNoiseFreq"), 1.f},
+        {TEXT("Wind_AssetNoiseIntensity"), 1.f}, {TEXT("Wind_DetailWindResponse"), 0.f}};
+    for (const auto& [Name, Default] : Names) D.Scalars.Add(Name, A.Param(Name, Default));
+    // Illum bends in two passes, each with a token of its own; the other families' one token has both.
+    const bool bBends = BendsInWind(Sub);
+    const bool bFlutters = HasToken(Sub, TEXT("WIND_BENDING_MAIN")) ? HasToken(Sub, TEXT("WIND_BENDING_DETAIL")) : bBends;
+    if (!bBends) D.Scalars.Add(TEXT("Wind_AssetFlexibiliy"), 0.f);
+    if (!bFlutters) D.Scalars.Add(TEXT("Wind_AssetNoiseIntensity"), 0.f);
+}
+/** M_SC_Vegetation: the family Vegetation, and with Family false a part of another one that bends in the wind, which has
+ *  neither colour table nor transmission. Slots by the game's Vegetation.cfx. */
+void Plant(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPalette* Palette, bool bFamily)
+{
+    Direct(D, Sub, A, Palette);
+    Wind(D, Sub, A);
+    // The master has neither a map of the reflectance nor one of the emission: the first one's mean goes into the colour.
+    if (const FSCTextureKey* Spec = D.Textures.Find(TEXT("SpecularMap")))
+    {
+        if (D.Vectors.Contains(TEXT("SpecularColor"))) D.VectorMeans.Add(TEXT("SpecularColor"), FSCTextureKey(*Spec));
+        D.Textures.Remove(TEXT("SpecularMap"));
+    }
+    D.Scalars.Remove(TEXT("UseEmissiveMap"));
+    if (D.Textures.Remove(TEXT("EmissiveMap"))) D.Warnings.Add(TEXT("a plant's emittance map is not drawn"));
+    if (!bFamily)
+    {
+        // Illum's %VERTCOLORS under wind: colour x vertex alpha, which is the plant's ambient occlusion.
+        D.Scalars.Add(TEXT("ApplyVertexAO"), HasToken(Sub, TEXT("VERTCOLORS")) ? 1.f : 0.f);
+        return;
+    }
+    const FObj Table = SlotAt(Sub, 1), Index = SlotAt(Sub, 3);
+    const bool bTable = !HasToken(Sub, TEXT("DISABLE_SEASON")) && Str(Table, TEXT("role")) == TEXT("color_lookup");
+    if (bTable && !Index) D.Warnings.Add(TEXT("a colour table without its index map: the first row is used"));
+    D.Scalars.Add(TEXT("UseColorLookup"), bTable ? 1.f : 0.f);
+    if (bTable) Tex(D, TEXT("ColorIndexMap"), Str(Index, TEXT("export_path")), ESCTextureRole::Linear);
+    if (const FObj Detail = HasToken(Sub, TEXT("DETAIL_MAPPING")) ? SlotAt(Sub, 5) : nullptr)
+    {
+        Tex(D, TEXT("DetailMap"), Str(Detail, TEXT("export_path")), ESCTextureRole::Linear);
+        D.Scalars.Add(TEXT("DetailTilingMultiplier"), A.Param(TEXT("DetailTilingMultiplier"), 10.f));
+        for (const TCHAR* Name : {TEXT("DetailBumpScale"), TEXT("DetailDiffuseScale"), TEXT("DetailGlossScale")}) D.Scalars.Add(Name, A.Param(Name, 0.5f));
+    }
+    // TexSlot6: R = how much light comes through, G = the glow under %ENABLE_GLOW, without which the family has none.
+    if (const FObj Mask = SlotAt(Sub, 6)) Tex(D, TEXT("SubsurfaceMap"), Str(Mask, TEXT("export_path")), ESCTextureRole::Linear);
+    const bool bMask = D.Textures.Contains(TEXT("SubsurfaceMap"));
+    D.Scalars.Add(TEXT("UseTransmission"), bMask ? 1.f : 0.f);
+    FLinearColor Through = FLinearColor::White; // grass (%USE_KAJIYA_KAY) names none
+    if (A.Params.Contains(TEXT("TransmittanceColorMultiplier"))) ParseRgb(A.Params[TEXT("TransmittanceColorMultiplier")], Through);
+    D.Vectors.Add(TEXT("TransmittanceColorMultiplier"), Through);
+    D.Scalars.Add(TEXT("UseGlowMask"), bMask ? 1.f : 0.f);
+    if (!HasToken(Sub, TEXT("ENABLE_GLOW"))) D.Scalars.Add(TEXT("EmissiveStrength"), 0.f);
+    for (const TCHAR* Name : {TEXT("ApplyVertexAO"), TEXT("VertexAOFadeInDistance"), TEXT("FlipBackfaceNormals")}) D.Scalars.Add(Name, A.Param(Name, 0.f));
+}
+/** M_SC_Organic: bark and rocks, up to four height-blended layers under a normal and an overlay of the whole body. Slots by
+ *  the game's Organic.cfx. Not drawn: what the ground lays on slopes, mining palettes, light through a layer. False: no layers. */
+bool Organic(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, const FSCPalette* Palette)
+{
+    const bool bPlanet = HasToken(Sub, TEXT("PLANET_DRIVEN_SHADING"));
+    FLinearColor Used(0, 0, 0, 0), Bias(0, 0, 0, 0), Scale(1, 1, 1, 1), Falloff(0, 0, 0, 0);
+    int32 Count = 0;
+    for (const auto& V : Arr(Sub, TEXT("layer_manifest")))
+    {
+        const FObj L = V->Type == EJson::Object ? V->AsObject() : nullptr;
+        if (!L || IsWear(L)) continue;
+        // The fourth layer of a planet-driven surface is the ground's own colour, the lowest of all (not drawn).
+        if (Count == (bPlanet ? 3 : 4)) { D.Warnings.Add(TEXT("more layers than the shader has; the rest is left out")); break; }
+        const int32 I = Count++;
+        const FString P = FString::Printf(TEXT("Layer%d"), Count);
+        Layer(D, L, P, Palette, false);
+        const TMap<FString, FString> Params = LayerParams(L);
+        const auto Param = [&Params](const TCHAR* Name, float Default) { const FString* S = Params.Find(Name); return S ? FCString::Atof(**S) : Default; };
+        if (const FObj Height = SlotAt(L, 3)) Tex(D, *(P + TEXT("HeightMap")), Str(Height, TEXT("export_path")), ESCTextureRole::Linear);
+        Used.Component(I) = 1.f;
+        Bias.Component(I) = float(Num(L, TEXT("height_bias"), 0.));
+        Scale.Component(I) = float(Num(L, TEXT("height_scale"), 1.));
+        Falloff.Component(I) = Param(TEXT("WearDirtBlendFalloff"), 0.f);
+        if (const FObj Detail = HasToken(Sub, TEXT("USE_DETAIL_MAPS")) ? SlotAt(L, 7) : nullptr)
+        {
+            Tex(D, *(P + TEXT("DetailMap")), Str(Detail, TEXT("export_path")), ESCTextureRole::Linear);
+            for (const TCHAR* Name : {TEXT("DetailTiling"), TEXT("DetailBump"), TEXT("DetailDiffuse"), TEXT("DetailGloss")})
+                D.Scalars.Add(*(P + Name), Param(Name, 1.f));
+        }
+        for (const TCHAR* Name : {TEXT("_TerrainBlendAmount"), TEXT("_UseGroundLUT")}) D.Scalars.Add(*(P + Name), A.Param(*(P + Name), 0.f));
+        if (HasToken(Sub, TEXT("TRANSMITTANCE_LIGHTING")) && A.Param(*(P + TEXT("_UseTransmittance")), 0.f) != 0.f)
+            D.Warnings.Add(P + TEXT(": light through a layer is not drawn"));
+    }
+    if (!Count) return false;
+    D.Vectors.Add(TEXT("LayersUsed"), Used); D.Vectors.Add(TEXT("LayerHeightBias"), Bias);
+    D.Vectors.Add(TEXT("LayerHeightScale"), Scale); D.Vectors.Add(TEXT("LayerFalloff"), Falloff);
+    D.Scalars.Add(TEXT("PlanetDriven"), bPlanet ? 1.f : 0.f);
+    D.Scalars.Add(TEXT("UseHeightBlend"), HasToken(Sub, TEXT("HEIGHT_BLEND")) ? 1.f : 0.f);
+    D.Scalars.Add(TEXT("HeightBlendMode"), A.Param(TEXT("HeightBlendMode"), 1.f));
+    for (const TCHAR* Name : {TEXT("VertexColorHeightBlend"), TEXT("WorldSpaceLayerTiling")}) D.Scalars.Add(Name, A.Param(Name, 0.f));
+    D.Scalars.Add(TEXT("MacroTiling"), A.Param(TEXT("MacroTiling"), 1.f));
+    if (const FObj Mask = SlotAt(Sub, 1)) Tex(D, TEXT("BlendMaskMap"), Str(Mask, TEXT("export_path")), ESCTextureRole::Linear);
+    D.Scalars.Add(TEXT("UseBlendMask"), D.Textures.Contains(TEXT("BlendMaskMap")) ? 1.f : 0.f);
+    const FObj Normal = HasToken(Sub, TEXT("MACRO_NORMAL_MAP")) ? SlotAt(Sub, 2) : nullptr;
+    const FString Rough = DerivedSmoothness(Sub, Normal);
+    if (Normal) Tex(D, TEXT("MacroNormalMap"), Str(Normal, TEXT("export_path")), ESCTextureRole::Normal);
+    Tex(D, TEXT("MacroSmoothnessMap"), Rough, SmoothnessRole(Rough));
+    D.Scalars.Add(TEXT("UseMacroGloss"), Rough.IsEmpty() ? 0.f : 1.f);
+    if (const FObj Overlay = bPlanet ? SlotAt(Sub, 11) : nullptr) Tex(D, TEXT("MacroOverlayMap"), Str(Overlay, TEXT("export_path")), ESCTextureRole::Color);
+    D.Scalars.Add(TEXT("UseMacroOverlay"), D.Textures.Contains(TEXT("MacroOverlayMap")) ? 1.f : 0.f);
+    if (HasToken(Sub, TEXT("LAYERS_AS_DETAIL"))) D.Warnings.Add(TEXT("%LAYERS_AS_DETAIL: the whole body's picture is not drawn"));
+    if (D.Master == ESCMaster::OrganicWind) Wind(D, Sub, A);
+    return true;
+}
 /** Game shading models of a layer .mtl (layerLibConstants.cfi SHADING_*), authored as the `ShadingModel` param. */
 enum class ESCLayerShading { Standard = 0, ClearCoat = 1, Paint = 2, ClearCoatPaint = 3, Cloth = 4, RetroReflective = 5 };
 /** HardSurface vertex data and static wear (game HardSurface.cfx GetLayerAttribs, CalcAlphas_BlendBased,
@@ -771,6 +883,8 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     if (F == TEXT("Illum")) D.Master = ESCMaster::Illum;
     else if (F == TEXT("HardSurface")) D.Master = ESCMaster::HardSurface;
     else if (F == TEXT("LayerBlend_V2") || F == TEXT("Layer")) D.Master = ESCMaster::Layered;
+    else if (F == TEXT("Vegetation")) D.Master = ESCMaster::Vegetation;
+    else if (F == TEXT("Organic")) D.Master = HasToken(Sub, TEXT("ORGANIC_WIND_BENDING")) ? ESCMaster::OrganicWind : ESCMaster::Organic;
     else if (F == TEXT("GlassPBR")) D.Master = ESCMaster::Glass;
     else if (F == TEXT("MeshDecal")) D.Master = ESCMaster::MeshDecal;
     // WP-I1: the display face of a panel or MFD, whose image the game renders at run time into the virtual
@@ -819,6 +933,12 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     D.bTwoSided = bDecal; // v1: mtl.rs is_double_sided
     if (AC) AC->TryGetBoolField(TEXT("two_sided"), D.bTwoSided); // v2: authored MtlFlags two-sided
     if (D.Master == ESCMaster::Glass || D.Master == ESCMaster::EmissiveUnlit || D.Master == ESCMaster::Ping) D.Blend = ESCBlend::Translucent;
+    if (D.Master == ESCMaster::Organic || D.Master == ESCMaster::OrganicWind) D.Blend = ESCBlend::Opaque; // the family writes full coverage
+    // Solid parts of the other families that bend in the wind are plants too. Those that are built of layers keep them and stand still.
+    else if (D.Master == ESCMaster::Illum && F == TEXT("Illum") && !bDecal && !bForward && D.Blend != ESCBlend::Translucent && BendsInWind(Sub))
+        D.Master = ESCMaster::Vegetation;
+    // No pass of the game culls the family's back faces, although few of its materials carry the two-sided flag.
+    if (F == TEXT("Vegetation")) D.bTwoSided = true;
     // DisplayScreenPS sets coverage to one. Keep the existing partial-coverage path for live overlay faces.
     if (D.Master == ESCMaster::Screen)
     {
@@ -829,7 +949,8 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
         // The height mask does not implement the authored AlphaTest of the screen image.
         if (AlphaTest > 0.f) D.Warnings.Add(TEXT("DisplayScreen image AlphaTest is not applied"));
     }
-    const bool bOpaqueFamily = D.Master == ESCMaster::Illum || D.Master == ESCMaster::HardSurface || D.Master == ESCMaster::Layered || D.Master == ESCMaster::Fallback;
+    const bool bOpaqueFamily = D.Master == ESCMaster::Illum || D.Master == ESCMaster::HardSurface || D.Master == ESCMaster::Layered || D.Master == ESCMaster::Fallback
+        || D.Master == ESCMaster::Vegetation;
     // Decal surfaces (MeshDecal, %DECAL sheets) modify the host through the DBuffer; other blended surfaces of
     // the opaque families (Opacity < 1, alpha_config blend) are lit translucent surfaces.
     // A forward-flag Illum with %DECAL is a glow-only overlay (CryEngine: drawn over the host, its diffuse scaled
@@ -868,6 +989,19 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
             MacroSurface(D, Sub, A);
             Emission(D, Sub, A);
         }
+    }
+    else if (D.Master == ESCMaster::Organic || D.Master == ESCMaster::OrganicWind)
+    {
+        if (!Organic(D, Sub, A, Palette))
+        {
+            D.Warnings.Add(TEXT("Organic without layers; using M_SC_Fallback with authored colours"));
+            D.Master = ESCMaster::Fallback;
+            Direct(D, Sub, A, Palette);
+        }
+    }
+    else if (D.Master == ESCMaster::Vegetation)
+    {
+        Plant(D, Sub, A, Palette, F == TEXT("Vegetation"));
     }
     else if (D.Master == ESCMaster::Glass)
     {
@@ -952,7 +1086,7 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     // x vertex alpha under wind bending / %TRANSMITTANCE_LIGHTING / %OCEAN_SWAY (mode 3). The glow (taken from the albedo
     // before that multiply) is masked by the same channels (green under the damage map); blending opacity x vertex alpha
     // unless %BLENDLAYER. Every master an Illum surface lands on reads these (the relief decal draws no colour).
-    if (F == TEXT("Illum") && D.Master != ESCMaster::MeshDecalRelief)
+    if (F == TEXT("Illum") && D.Master != ESCMaster::MeshDecalRelief && D.Master != ESCMaster::Vegetation)
     {
         int32 Mode = 0;
         if (HasToken(Sub, TEXT("VERTCOLORS")))
@@ -965,6 +1099,47 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
     D.bNonNanite = D.Blend == ESCBlend::Translucent || D.Master == ESCMaster::Glass || D.Master == ESCMaster::MeshDecal
         || D.Master == ESCMaster::MeshDecalRelief || D.Master == ESCMaster::Translucent || D.Master == ESCMaster::EmissiveUnlit;
     return D;
+}
+
+bool FSCMaterialBuilder::DescribeGround(const FString& KitJson, const FString& ValleyJson, FSCMaterialDesc& Out, FString& OutError)
+{
+    Out = FSCMaterialDesc();
+    Out.Name = TEXT("ValleyGround");
+    Out.Master = ESCMaster::Ground;
+    const FObj Kit = Parse(KitJson), Valley = Parse(ValleyJson);
+    const auto &Layers = Arr(Kit, TEXT("ground")), &Chosen = Arr(Valley, TEXT("ground"));
+    if (Chosen.IsEmpty() || Chosen.Num() > 4)
+    {
+        OutError = FString::Printf(TEXT("valley.json names %d ground layers; 1 to 4 can be drawn"), Chosen.Num());
+        return false;
+    }
+    for (int32 I = 0; I < Chosen.Num(); ++I)
+    {
+        double Index = -1;
+        const bool bIndex = Chosen[I]->TryGetNumber(Index) && Index == FMath::FloorToDouble(Index) && Index >= 0 && Index < Layers.Num();
+        const FObj Layer = bIndex && Layers[int32(Index)]->Type == EJson::Object ? Layers[int32(Index)]->AsObject() : nullptr;
+        // A kit from the archive names none (docs/pu/planet-materials.md, "Ground"): the client's tile is 2.67 to 5.33 m.
+        const double TileMm = Num(Layer, TEXT("tile_mm"), 4000.);
+        if (!Layer || Str(Layer, TEXT("color")).IsEmpty() || TileMm <= 0.)
+        {
+            OutError = FString::Printf(TEXT("ground layer %d of valley.json: the kit has no such layer with a picture and a usable tile size"), I + 1);
+            return false;
+        }
+        const auto Name = [I](const TCHAR* What) { return FString::Printf(TEXT("%s%d"), What, I + 1); };
+        const auto Picture = [&](const TCHAR* Param, const TCHAR* Key, TOptional<ESCTextureRole> Role)
+        {
+            const FString Path = Str(Layer, Key);
+            if (Path.IsEmpty()) Out.Warnings.Add(FString::Printf(TEXT("ground layer %d has no %s picture"), I + 1, Key));
+            Tex(Out, *Name(Param), Path, Role.Get(SmoothnessRole(Path)));
+        };
+        Picture(TEXT("Color"), TEXT("color"), ESCTextureRole::Color);
+        Picture(TEXT("Normal"), TEXT("normal"), ESCTextureRole::Normal);
+        Picture(TEXT("Smoothness"), TEXT("smoothness"), {});
+        Picture(TEXT("Height"), TEXT("height"), ESCTextureRole::Linear);
+        Out.Scalars.Add(*Name(TEXT("TileM")), float(TileMm / 1000.));
+        Out.Scalars.Add(*Name(TEXT("Rock")), Str(Layer, TEXT("use")) == TEXT("bedrock") ? 1.f : 0.f);
+    }
+    return true;
 }
 
 TArray<FSCMaterialDesc> FSCMaterialBuilder::DescribeProjectedDecal(const FSCSubmaterial& Material, TArray<FString>& Warnings)

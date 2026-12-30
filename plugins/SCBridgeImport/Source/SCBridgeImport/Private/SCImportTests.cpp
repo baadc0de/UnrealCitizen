@@ -1200,8 +1200,11 @@ bool FSCSlicedAssemblyTest::RunTest(const FString&)
             if (!Scene) continue;
             FString Part = Scene->GetClass()->GetName() + TEXT(" ") + Scene->GetComponentLocation().ToCompactString() + (Scene->IsRegistered() ? TEXT("") : TEXT(" not registered"));
             if (const auto* Drawn = Cast<UStaticMeshComponent>(Scene))
+            {
                 for (int32 Slot = 0; Slot < Drawn->GetNumMaterials(); ++Slot)
                     Part += TEXT(" ") + (Drawn->GetMaterial(Slot) ? Drawn->GetMaterial(Slot)->GetMaterial()->GetName() : FString(TEXT("-")));
+                if (Drawn->bEvaluateWorldPositionOffset) Part += TEXT(" bends");
+            }
             if (const auto* Instances = Cast<UInstancedStaticMeshComponent>(Scene)) Part += FString::Printf(TEXT(" x%d"), Instances->GetInstanceCount());
             Parts.Add(Part);
         }
@@ -1234,6 +1237,7 @@ bool FSCSlicedAssemblyTest::RunTest(const FString&)
     if (!TestTrue(TEXT("blocking import"), FSCImporter::Import(Source, Options, Reference)) || !Reference.Vehicle.IsValid()) return false;
     const FString Expected = Describe(Reference.Vehicle.Get());
     TestTrue(TEXT("a slot of a Nanite mesh that none of its triangles use has no material"), Expected.Contains(TEXT(" -")));
+    TestFalse(TEXT("nothing in an imported place bends in the wind"), Expected.Contains(TEXT(" bends")));
     TestFalse(TEXT("a blocking import's actor is there at once"), Reference.Vehicle->IsAppearing() || Reference.Vehicle->IsHidden());
 
     TSharedPtr<FSCImportedAssets> Assets;
