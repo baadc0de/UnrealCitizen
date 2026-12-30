@@ -32,7 +32,7 @@ pub fn write(
         let field = Field::new(planet);
         // Camera marks on the example's seed-1 body.
         let valley = [0.80747217881408, -0.5661383212214067, -0.16575910739941205];
-        let hills = walk(valley, heading(valley, 3.68), 1050.0);
+        let hills = walk(valley, heading(valley, 5.105), 1720.0);
         let shore = [0.676392441255748, -0.6139919833730066, -0.4068256503291931];
         let coast = walk(shore, heading(shore, -2.35), 1100.0);
         let forest = [-0.4398152832377417, 0.8743830900775649, 0.20497982441429186];
@@ -42,7 +42,7 @@ pub fn write(
             0.21094625359577487,
         ];
         for (name, up, azimuth, above_ground, pitch, size) in [
-            ("hills", hills, 3.61, 700.0, -8.0, SIZE),
+            ("hills", hills, 3.57, 750.0, -7.0, SIZE),
             ("coast", coast, -0.56, 940.0, -18.0, CONTACT),
             (
                 "desert",
@@ -56,8 +56,9 @@ pub fn write(
             ("mountains", peak, 1.338097245096, 2300.0, -12.0, CONTACT),
         ] {
             let altitude = field.probe(up, 1.0).max(0.0) + above_ground;
+            let sun_side = if name == "hills" { 1.44 } else { -1.34 };
             let camera = Camera::new(up, altitude, azimuth, f64::to_radians(pitch), size)
-                .warm_light(up, azimuth - 1.34);
+                .warm_light(up, azimuth + sun_side);
             write_png(
                 folder,
                 name,
@@ -76,7 +77,7 @@ pub fn write(
 }
 
 fn orbital(planet: &Planet, threads: usize) -> Result<Vec<V3>, String> {
-    let eye = direction(-117.0, -7.0);
+    let eye = direction(-82.0, -5.0);
     let (right, up) = compass(eye);
     let sun = unit(add(
         scale(right, 0.66),
@@ -106,10 +107,11 @@ fn orbital(planet: &Planet, threads: usize) -> Result<Vec<V3>, String> {
                     if r2 >= 1.0 {
                         let height = (r2.sqrt() - 1.0) * RADIUS;
                         let sun = dot(unit(plane), sun);
-                        return scale(
-                            [57., 108., 198.],
-                            (-height / 8800.0).exp() * ((sun + 0.18) / 0.7).clamp(0.04, 1.0),
+                        let glow = add(
+                            scale([57., 108., 184.], (-height / 8800.0).exp()),
+                            scale([87., 100., 71.], (-height / 3200.0).exp()),
                         );
+                        return scale(glow, ((sun + 0.18) / 0.7).clamp(0.04, 1.0));
                     }
                     let z = (1.0 - r2).sqrt();
                     let radial = add(plane, scale(eye, z));
