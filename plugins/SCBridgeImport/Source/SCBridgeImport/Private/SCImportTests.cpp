@@ -298,7 +298,8 @@ private:
             "mesh_asset":"triangle.glb","material_sidecar":"mixed.json","animations":[{"name":"Open","sidecar":"open.json"}],
             "lights":[{"name":"Lamp","semantic_light_kind":"point","transform_basis":"cryengine_z_up","radius_m":3,"intensity_candela_proxy":25}]},
             "children":[{"entity_name":"Panel","parent_entity_name":"Fixture","mesh_asset":"triangle.glb","material_sidecar":"mixed.json",
-            "parent_attachment":{"attachment_target":"Synthetic","attachment_type":"bone"},"door":{"animation_speed":2}}]})"));
+            "source_transform_basis":"gltf_y_up","parent_attachment":{"attachment_target":"Synthetic","attachment_type":"bone"},
+            "door":{"animation_speed":2}}]})"));
         Source.Add(TEXT("open.json"), FString::Printf(TEXT(R"({"fps":30,"frame_count":1,"bones":{"0x%X":[{"source_node_name":"Synthetic",
             "has_position":true,"position":[[0,0,0],[0,1,0]]}]}})"), FSCClipSampling::BoneHash(TEXT("Synthetic"))));
         TArray<uint8> Bytes;
@@ -316,6 +317,7 @@ struct FIndexedShipSnapshot
     FVector Socket = FVector::ZeroVector;
     FBox Bounds{ForceInit};
     int32 Lights = 0, Doors = 0, ClipTracks = 0, CollisionTriangles = 0;
+    float LightIntensity = 0.f, DoorSpeed = 0.f;
 };
 
 bool ImportIndexedShip(FIndexedShipFixture& Source, const FString& CacheDir, FIndexedShipSnapshot& Snapshot)
@@ -333,6 +335,8 @@ bool ImportIndexedShip(FIndexedShipFixture& Source, const FString& CacheDir, FIn
     Snapshot.Bounds = Ship.GetComponentsBoundingBox(true);
     Snapshot.Lights = Ship.Lights.Num();
     Snapshot.Doors = Ship.DoorRecords.Num();
+    for (const ULightComponent* Light : Ship.Lights) Snapshot.LightIntensity += Light->Intensity;
+    for (const auto& Pair : Ship.DoorRecords) Snapshot.DoorSpeed += Pair.Value.Door.AnimationSpeed;
     for (const auto& Pair : Result.MeshStats) Snapshot.CollisionTriangles += Pair.Value.CollisionTriangles;
     for (const auto& Clip : Ship.ClipCatalog->Clips)
         for (const auto& Binding : Clip.Bindings) Snapshot.ClipTracks += Binding.Tracks.Num();
@@ -396,6 +400,8 @@ bool FSCEntityIndexRoundTrip::RunTest(const FString&)
     TestTrue(TEXT("collision triangles"), Cold.CollisionTriangles > 0 && Warm.CollisionTriangles == Cold.CollisionTriangles);
     TestTrue(TEXT("lights"), Cold.Lights == 1 && Warm.Lights == Cold.Lights);
     TestTrue(TEXT("door bindings"), Cold.Doors == 1 && Warm.Doors == Cold.Doors);
+    TestTrue(TEXT("light intensity"), Cold.LightIntensity > 0.f && Warm.LightIntensity == Cold.LightIntensity);
+    TestTrue(TEXT("door animation speed"), Cold.DoorSpeed == 2.f && Warm.DoorSpeed == Cold.DoorSpeed);
     TestTrue(TEXT("animation tracks"), Cold.ClipTracks > 0 && Warm.ClipTracks == Cold.ClipTracks);
     return true;
 }
