@@ -109,10 +109,13 @@ pub(super) struct Cap {
 impl Cap {
     pub(super) fn near(&self, p: Vec3, reach: i64) -> bool {
         let d = sub(p, self.middle);
-        let r = self.radius + reach;
+        let r = (self.radius + reach).min(EVERYWHERE);
         dot(d, d) <= r * r
     }
 }
+
+/// Units that no two places of the largest body are apart (2 x 1,300 km), and whose square still fits.
+const EVERYWHERE: i64 = 3_000_000_000;
 
 fn unit(p: Vec3) -> Vec3 {
     let length = sqrt(dot(p, p));
@@ -497,7 +500,8 @@ impl BodySky {
         let count = (storm.strength * STRIKES + (d.get(0) >> 16)) >> 16;
         for n in 0..count as u64 {
             let [when, way, far, strength] = [1, 2, 3, 4].map(|x| d.get(4 * n + x));
-            let out_by = sqrt(far << 32) >> 16;
+            // The root, so that the flashes lie evenly over the area; of 2^32 it is 2^16.
+            let out_by = sqrt(far);
             let step = blend(
                 storm.axes[0],
                 cos(way as u32),
@@ -505,7 +509,7 @@ impl BodySky {
                 sin(way as u32),
             );
             let step = step.map(|c| (c * mul(storm.radius, out_by)) >> 30);
-            let place = add(storm.at, step).map(|c| ((c << 30) / self.ball.radius) as i32);
+            let place = unit(add(storm.at, step)).map(|c| c as i32);
             out.push(Strike {
                 tick: (now + ((when * MINUTE) >> 32)) as u64,
                 place,
@@ -524,6 +528,17 @@ fn thunder(belt: &Belt) -> i64 {
     )
 }
 
+/// What the square of a cell's radius grows by at a spacing. The coarsest spacing, 1.6 radii of the body, has a square
+/// that fits, but not five times it.
+fn spread(spacing: i64) -> i64 {
+    (i128::from(spacing * spacing) * 5 / 8) as i64
+}
+
+/// How far a cell with this square of a radius reaches.
+fn reach(core: i64) -> i64 {
+    mul(sqrt(core) * ANVIL, TORN).min(EVERYWHERE)
+}
+
 /// A thunder cell as the nodes of one level see it.
 pub(super) struct CellShape {
     pub at: Vec3,
@@ -540,22 +555,19 @@ impl CellShape {
     /// the sum over the nodes is the same at every level.
     pub(super) fn new(storm: &Live, spacing: i64) -> Self {
         let own = storm.radius * storm.radius;
-        let core = own + spacing * spacing * 5 / 8;
+        let core = own + spread(spacing);
         Self {
             at: storm.at,
             core,
             strength: storm.strength * (own >> 16) / (core >> 16),
-            reach: mul(sqrt(core) * ANVIL, TORN),
+            reach: reach(core),
         }
     }
 
     /// The farthest that any cell reaches at a spacing.
     pub(super) fn farthest(spacing: i64) -> i64 {
         let own = CELL_RADIUS[1] * 1024;
-        mul(
-            (sqrt(own * own + spacing * spacing * 5 / 8) + 1) * ANVIL,
-            TORN,
-        )
+        reach(own * own + spread(spacing))
     }
 
     /// Shares of the core and of the high deck at a place; `torn` pushes the edges in and out.

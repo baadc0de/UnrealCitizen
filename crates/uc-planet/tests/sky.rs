@@ -3,7 +3,11 @@ use std::collections::HashMap;
 
 use uc_planet::{
     PostAddr, owner,
-    sky::{Body, Fall, KEYFRAME_TICKS, Node, Sky, SkyNode, Storm, StormKind, v1::Weather, witness},
+    sky::{
+        Body, Fall, KEYFRAME_TICKS, Node, Sky, SkyNode, Storm, StormKind,
+        v1::{Corners, Sample, Weather},
+        witness,
+    },
 };
 
 const SEED: u64 = 0x7C3A_91E5_0000_0001;
@@ -58,7 +62,7 @@ fn pinned() {
     assert_eq!(
         witness(),
         "sky v1 nodes=10b9d04791c210c877df82a5375e9d05 storms=aee969a5112d02716cc498268761e4b9 \
-         strikes=af28a4bf4d9103a8ebbc0ccb3fa5215f samples=a41c8a66ee19f4b8bb7cbcbcf5387ddf"
+         strikes=b08e3633285247adc805bcb8c6c6cb87 samples=a41c8a66ee19f4b8bb7cbcbcf5387ddf"
     );
 }
 
@@ -83,6 +87,31 @@ fn alone_in_a_batch_and_over_an_edge() {
                 let at = at(line(n as u32 % 21), line(n as u32 / 21));
                 assert_eq!(weather.node(owner(at), level, keyframe), in_batch, "{at:?}");
             }
+        }
+    }
+}
+
+/// Every level that a body has, from the smallest body to the largest, with the most storms and up to the last keyframe:
+/// up to the level whose only nodes are the corners of the faces, where a node's cell is wider than the body's radius.
+#[test]
+fn every_level() {
+    for radius_m in [100_000, 420_000, 1_000_000, 1_300_000] {
+        let body = Body {
+            radius_m,
+            storm_rate_q8: 1_024,
+            ..BIG
+        };
+        let weather = Weather::new(SEED, &[body]).unwrap();
+        let side = weather.nodes_a_side(body.id);
+        let line = side.ilog2() as u8;
+        for (level, face) in (0..=line).flat_map(|level| (0..6).map(move |face| (level, face))) {
+            let keyframe = [TODAY, u32::MAX][face as usize % 2];
+            let from = side - (1 << level);
+            let at = |i, j| PostAddr::new(body.id, face, line, i, j);
+            let nodes = batch(&weather, at(from, from), [2, 2], level, keyframe);
+            let alone = [(from, from), (side, from), (from, side), (side, side)]
+                .map(|(i, j)| weather.node(owner(at(i, j)), level, keyframe));
+            assert_eq!(nodes, alone, "{radius_m} m, level {level}, face {face}");
         }
     }
 }
@@ -115,12 +144,19 @@ fn apart(body: Body, p: [i32; 3], q: [i32; 3]) -> f64 {
     squares.sqrt() * f64::from(body.radius_m)
 }
 
+/// How far the length of a direction is from 1.
+fn off_unit(place: [i32; 3]) -> f64 {
+    (unit(place).map(|c| c * c).iter().sum::<f64>().sqrt() - 1.0).abs()
+}
+
 /// A storm moves from minute to minute at the speed in its passport, also when it goes round a small body more than
-/// once, and its lightning strikes within its radius and the minute.
+/// once, and its lightning strikes within its radius and the minute, spread evenly over the storm.
 #[test]
 fn storms_travel() {
     let weather = weather();
     let mut strikes = vec![];
+    // Flashes in the rings of equal width from the middle of their storm to its edge.
+    let mut rings = [0u32; 4];
     for body in [MOON, BIG] {
         let now = storms(&weather, body.id, TODAY);
         let next = storms(&weather, body.id, TODAY + 1);
@@ -136,12 +172,24 @@ fn storms_travel() {
             }
             weather.strikes(storm.id, TODAY, &mut strikes);
             assert!(storm.kind == StormKind::Cell || strikes.is_empty());
+            assert!(off_unit(storm.place) < 1e-5, "{storm:?}");
             for flash in &strikes {
                 let far = apart(body, storm.place, flash.place);
                 assert!(far <= f64::from(storm.radius_m) + 1.0);
+                assert!(off_unit(flash.place) < 1e-7, "{flash:?}");
+                rings[((far / f64::from(storm.radius_m) * 4.0) as usize).min(3)] += 1;
                 assert_eq!(flash.tick / KEYFRAME_TICKS, u64::from(TODAY));
             }
         }
+    }
+    // The rings hold 1, 3, 5 and 7 sixteenths of the area.
+    let all = f64::from(rings.iter().sum::<u32>());
+    assert!(all > 2_000.0, "{rings:?}");
+    for (ring, share) in rings.iter().zip([1.0, 3.0, 5.0, 7.0]) {
+        assert!(
+            (f64::from(*ring) / all - share / 16.0).abs() < 0.04,
+            "{rings:?}"
+        );
     }
 }
 
@@ -270,52 +318,185 @@ fn cover_stays_level() {
     }
 }
 
+/// From a camera far above the body to the ground under it: the same weather, and above 8 km the wind at 8 km.
+#[test]
+fn from_orbit() {
+    for radius_m in [100_000, 1_000_000, 1_300_000] {
+        let body = Body { radius_m, ..BIG };
+        let weather = Weather::new(SEED, &[body]).unwrap();
+        let side = weather.nodes_a_side(body.id);
+        for (face, i, j) in (0..6).flat_map(|f| [(f, side / 2, side / 2), (f, 1, 1), (f, 3, 9)]) {
+            let up = PostAddr::new(body.id, face, side.ilog2() as u8, i, j).direction();
+            let at = |height_km: f64| {
+                let far = (f64::from(radius_m) + height_km * 1e3) * 1024.0;
+                let place = up.map(|c| (c * far).round() as i64);
+                let spot = weather.spot(body.id, place);
+                let corners = weather.corners(spot.node, TODAY);
+                let tick = u64::from(TODAY) * KEYFRAME_TICKS;
+                (corners, weather.sample(&corners, &spot, place, tick))
+            };
+            let (_, ground) = at(0.01);
+            for height_km in [8.1, 1_000.0, 3_000.0, 5_000.0, 1e6, 1e12] {
+                let (corners, sample) = at(height_km);
+                let wind = sample.wind;
+                assert_eq!(
+                    Sample {
+                        wind: ground.wind,
+                        ..sample
+                    },
+                    ground,
+                    "{height_km} km"
+                );
+                // The place lies on a node, so its wind is that of the node, made stronger or weaker by a gust.
+                let high = corners.nodes[0][0].wind_high.map(|c| f64::from(c) * 10.0);
+                let dot = |p: [f64; 3], q: [f64; 3]| (0..3).map(|x| p[x] * q[x]).sum::<f64>();
+                let gust = dot(wind.map(f64::from), high) / dot(high, high);
+                assert!((0.0..2.0).contains(&gust), "{height_km} km: {gust}");
+                for x in 0..3 {
+                    assert!(
+                        (f64::from(wind[x]) - gust * high[x]).abs() < 3.0,
+                        "{height_km} km"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Steps of the wind with its gusts, in mm/s: over one tick at a place, and over one metre along each axis.
 const TICK_STEP: f64 = 100.0;
 const METRE_STEP: f64 = 300.0;
 
+/// The big body's wind at places and ticks; the corners of a cell and a minute are made once.
+struct Winds<'a> {
+    weather: &'a Weather,
+    corners: HashMap<(SkyNode, u32), Corners>,
+}
+
+impl Winds<'_> {
+    fn at(&mut self, place: [i64; 3], tick: u64) -> [i32; 3] {
+        let spot = self.weather.spot(BIG.id, place);
+        let keyframe = (tick / KEYFRAME_TICKS) as u32;
+        let mut corners = |keyframe| {
+            *self
+                .corners
+                .entry((spot.node, keyframe))
+                .or_insert_with(|| self.weather.corners(spot.node, keyframe))
+        };
+        let now = corners(keyframe);
+        let sample = self.weather.sample(&now, &spot, place, tick);
+        if tick.is_multiple_of(KEYFRAME_TICKS) {
+            // The end of one minute is the beginning of the next.
+            let before = corners(keyframe - 1);
+            assert_eq!(self.weather.sample(&before, &spot, place, tick), sample);
+        }
+        sample.wind
+    }
+
+    /// The largest change over one tick, from the tick before `tick` to the one after it.
+    fn step(&mut self, place: [i64; 3], tick: u64) -> f64 {
+        let [before, now, after] = [tick - 1, tick, tick + 1].map(|t| self.at(place, t));
+        change(before, now).max(change(now, after))
+    }
+}
+
+fn change(p: [i32; 3], q: [i32; 3]) -> f64 {
+    let squares: f64 = (0..3).map(|x| f64::from(p[x] - q[x]).powi(2)).sum();
+    squares.sqrt()
+}
+
+/// A place at a height over the big body.
+fn above(up: [f64; 3], height: f64) -> [i64; 3] {
+    up.map(|c| (c * (f64::from(BIG.radius_m) + height) * 1024.0) as i64)
+}
+
 #[test]
 fn wind_is_smooth() {
     let weather = weather();
+    let mut winds = Winds {
+        weather: &weather,
+        corners: HashMap::new(),
+    };
     let (mut tick_most, mut metre_most) = (0f64, 0f64);
-    let at = |place: [i64; 3], tick: u64| {
-        let spot = weather.spot(BIG.id, place);
-        let corners = weather.corners(spot.node, (tick / KEYFRAME_TICKS) as u32);
-        weather.sample(&corners, &spot, place, tick).wind
-    };
-    let step = |p: [i32; 3], q: [i32; 3]| {
-        (0..3)
-            .map(|x| f64::from(p[x] - q[x]).powi(2))
-            .sum::<f64>()
-            .sqrt()
-    };
     let mut live = vec![];
     weather.storms(BIG.id, TODAY, &mut live);
-    // Under storms and between them, on edges and corners of the faces, at every kind of height and across keyframes.
+    // Under storms and between them, on edges and corners of the faces, at every kind of height; a third of the places
+    // on the tick of a keyframe.
     for n in 0..3_000u32 {
         let up = if n % 2 == 0 {
-            live[n as usize % live.len()]
-                .place
-                .map(|c| f64::from(c) / f64::from(1 << 30))
+            unit(live[n as usize % live.len()].place)
         } else {
             let line = |x: u32| if n % 16 == 1 { 0 } else { x % SIDE };
             node((n % 6) as u8, line(n * 7919), n * 104_729 % SIDE).direction()
         };
-        let height = [1.0, 12.0, 95.0, 640.0, 3_100.0, 9_000.0][n as usize % 6];
-        let place = up.map(|c| (c * (f64::from(BIG.radius_m) + height) * 1024.0) as i64);
+        let place = above(
+            up,
+            [1.0, 12.0, 95.0, 640.0, 3_100.0, 9_000.0][n as usize % 6],
+        );
         let tick = (u64::from(TODAY) + 1) * KEYFRAME_TICKS - u64::from(n % 3) * 1_201;
-        let here = at(place, tick);
-        tick_most = tick_most.max(step(here, at(place, tick - 1)));
+        let here = winds.at(place, tick);
+        tick_most = tick_most.max(winds.step(place, tick));
         for x in 0..3 {
             let mut beside = place;
             beside[x] += 1024;
-            metre_most = metre_most.max(step(here, at(beside, tick)));
+            metre_most = metre_most.max(change(here, winds.at(beside, tick)));
         }
     }
     println!("wind changes by up to {tick_most:.0} mm/s a tick and {metre_most:.0} mm/s a metre");
     assert!(
         tick_most < TICK_STEP && metre_most < METRE_STEP,
         "{tick_most} {metre_most}"
+    );
+}
+
+/// A storm comes and goes without a jump: on the tick of its birth and of its end, on the keyframes round them, and in
+/// what the nodes under it say from one keyframe to the next (where other storms pass meanwhile).
+#[test]
+fn births_and_ends_are_smooth() {
+    let weather = weather();
+    let mut winds = Winds {
+        weather: &weather,
+        corners: HashMap::new(),
+    };
+    let ticks = KEYFRAME_TICKS as i64;
+    let now = i64::from(TODAY) * ticks;
+    let mut events = [0; 2];
+    let (mut tick_most, mut minute_most) = (0f64, 0);
+    for storm in storms(&weather, BIG.id, TODAY).values() {
+        let end = storm.born + i64::from(storm.life_ticks);
+        // Of the thunder cells those that were born in the last minutes or end in the next ones, of the lows all.
+        for (event, near) in [(storm.born, now - storm.born), (end, end - now)] {
+            if storm.kind == StormKind::Cell && near > 3 * ticks {
+                continue;
+            }
+            // The keyframes before and after the event; the storm is alive at one of them.
+            let before = (event - 1).div_euclid(ticks) as u32;
+            let alive = if event == end { before } else { before + 1 };
+            let there = storms(&weather, BIG.id, alive)[&storm.id.0];
+            events[storm.kind as usize] += 1;
+            assert!(there.strength < 12, "{there:?}");
+            let radius = f64::from(there.radius_m) / f64::from(BIG.radius_m);
+            let up = unit(there.place);
+            // The middle, and the ring where the wind of a low is strongest.
+            for up in [up, [up[0], up[1], up[2] - 0.45 * radius]] {
+                let place = above(up, 10.0);
+                for tick in [event as u64]
+                    .into_iter()
+                    .chain([before, before + 1].map(|k| u64::from(k) * KEYFRAME_TICKS))
+                {
+                    tick_most = tick_most.max(winds.step(place, tick));
+                }
+                let node = weather.spot(BIG.id, place).node;
+                let [p, q] = [before, before + 1].map(|k| weather.node(node, 0, k));
+                minute_most = minute_most.max(p.storminess.abs_diff(q.storminess));
+            }
+        }
+    }
+    println!("{events:?}: {tick_most:.0} mm/s a tick, storminess {minute_most} a minute");
+    assert!(events[0] > 10 && events[1] > 50, "{events:?}");
+    assert!(
+        tick_most < TICK_STEP && minute_most < 40,
+        "{tick_most} {minute_most}"
     );
 }
 

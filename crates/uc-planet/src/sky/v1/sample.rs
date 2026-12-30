@@ -8,7 +8,7 @@ use crate::{
     noise::Noise,
     sky::{
         KEYFRAME_TICKS, NODE_SHIFT, Node, SkyNode,
-        fixed::{ONE, Vec3, mul, sight_m, sin, sqrt},
+        fixed::{ONE, Vec3, mul, sight_m, sin},
     },
 };
 
@@ -106,6 +106,10 @@ impl Weather {
     }
 
     /// `place`: 2^-10 m from the body's centre. `tick` lies in the minute of the corners.
+    ///
+    /// A sample must work for a camera 3,000 km above the largest body, 4,300 km from its centre. The sums hold for up
+    /// to 2^60 on each axis, a million million km; farther out they overflow. From 8 km above the climate's ground on
+    /// the wind is that at 8 km, however thin the air is; the other fields do not depend on the height.
     pub fn sample(&self, corners: &Corners, spot: &Spot, place: [i64; 3], tick: u64) -> Sample {
         let sky = self.body(spot.node.parts().0);
         let into = tick - u64::from(corners.keyframe) * KEYFRAME_TICKS;
@@ -144,8 +148,7 @@ impl Weather {
         ];
         let storminess = share(|n| i64::from(n.storminess));
         // Height above the climate's ground, metres at 2^16.
-        let far = sqrt(place.iter().map(|&c| c * c).sum());
-        let up = aloft(((far - sky.ball.radius) << 6) - ground);
+        let up = aloft(((distance(place) - sky.ball.radius) << 6) - ground);
         let mean: Vec3 = std::array::from_fn(|x| low[x] + mul(high[x] - low[x], up));
         let gust = ONE
             + mul(
@@ -164,6 +167,13 @@ impl Weather {
             temperature: (field(|n| i64::from(n.temperature)) >> 16) as i32,
         }
     }
+}
+
+/// Units from the centre, exact as far as every axis is below 2^31 (2,097 km). Beyond it an axis counts as 2^31, which is
+/// still far above the weather of the largest body, 1,300 km; so the squares fit whatever the place.
+fn distance(place: Vec3) -> i64 {
+    let squares = place.map(|c| c.unsigned_abs().min(1 << 31).pow(2));
+    squares.iter().sum::<u64>().isqrt() as i64
 }
 
 /// The share of the wind at 8 km at a height in metres at 2^16.
