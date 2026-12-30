@@ -57,5 +57,5 @@ static FAutoConsoleCommand GSCFrameCap(
             Settings->FrameCap = FMath::Max(FCString::Atoi(*Args[0]), 0);
             Settings->Save();
         }
-        UE_LOG(LogTemp, Display, TEXT("FRAME_CAP fps=%d"), Settings->FrameCap);
+        UE_LOGF(LogTemp, Display, "FRAME_CAP fps=%d", Settings->FrameCap);
     }));

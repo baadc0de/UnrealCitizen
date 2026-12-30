@@ -42,7 +42,7 @@ bool FSCTraversalClips::Start(const USCPlayerBodyComponent& Body, USCViewerSubsy
         bPrepared = ServeFromPrepared(Set.Get(), Names, Viewer->GetArchiveState() == ESCArchiveState::Ready, Prepared, bSkipMissing);
     }
     const bool bFixture = !bPrepared && FParse::Value(FCommandLine::Get(), FixtureOption, File);
-    UE_LOG(LogSCTraversal, Display, TEXT("TRAVERSAL_CLIPS_SOURCE source=%s names=%d%s"), bPrepared ? TEXT("prepared") : bFixture ? TEXT("fixture") : TEXT("archive"),
+    UE_LOGF(LogSCTraversal, Display, "TRAVERSAL_CLIPS_SOURCE source=%ls names=%d%ls", bPrepared ? TEXT("prepared") : bFixture ? TEXT("fixture") : TEXT("archive"),
            Names.Num(), Viewer && Viewer->UsesPreparedTraversalClips() && !bPrepared ? TEXT(" (not in the prepared set)") : TEXT(""));
     if (bPrepared)
     {
@@ -79,7 +79,7 @@ FSCTraversalClips::FResult FSCTraversalClips::Read(FSCPackageBytes&& Tar, const 
     TArray<FString> Skipped;
     if (!Source.IsValid()) Result.Error = Source.GetError();
     else if (!SCTraversal::ReadClips(Source, Gender, Names, Bones, bSkipMissing, Result.Clips, Skipped, Result.Error)) Result.Clips.Reset();
-    for (const FString& Clip : Skipped) UE_LOG(LogSCTraversal, Display, TEXT("TRAVERSAL_CLIPS_SKIPPED %s"), *Clip);
+    for (const FString& Clip : Skipped) UE_LOGF(LogSCTraversal, Display, "TRAVERSAL_CLIPS_SKIPPED %ls", *Clip);
     return Result;
 }
 

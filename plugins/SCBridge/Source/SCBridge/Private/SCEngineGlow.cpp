@@ -96,7 +96,7 @@ void ASCVehicle::ApplyEngineGlowValues(TFunctionRef<float(int32)> EmissiveFor, b
         {
             float ReadBack = -1.f;
             MID->GetScalarParameterValue(FHashedMaterialParameterInfo(EmissiveStrengthParam), ReadBack);
-            UE_LOG(LogTemp, Display, TEXT("ENGINE_GLOW control=%g emissive=%g instance=%s parent=%s readback=%g"), ControlStrength, Value,
+            UE_LOGF(LogTemp, Display, "ENGINE_GLOW control=%g emissive=%g instance=%ls parent=%ls readback=%g", ControlStrength, Value,
                    *MID->GetName(), MID->Parent ? *MID->Parent->GetName() : TEXT("none"), ReadBack);
         }
     }

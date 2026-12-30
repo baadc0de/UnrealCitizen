@@ -113,7 +113,7 @@ int32 ASCVehicle::BuildWaypoints()
             Pad->Transform = FTransform(GetActorTransform().InverseTransformPosition(FVector(Bay.GetCenter().X, Bay.GetCenter().Y, Bay.Max.Z)));
             ++WaypointRevision;
         }
-        UE_LOG(LogTemp, Display, TEXT("HANGAR_WAYPOINTS kept=%d (no sources: a cooked environment, or no waypoints in the data)"), Waypoints.Num());
+        UE_LOGF(LogTemp, Display, "HANGAR_WAYPOINTS kept=%d (no sources: a cooked environment, or no waypoints in the data)", Waypoints.Num());
         return Waypoints.Num();
     }
     TArray<FSCSpawnPoint> Points;
@@ -133,12 +133,12 @@ int32 ASCVehicle::BuildWaypoints()
     for (int32 I = 0; I < Points.Num(); ++I)
     {
         Points[I].DisplayName = Labels[I];
-        UE_LOG(LogTemp, Display, TEXT("HANGAR_WAYPOINT index=%d source=%s pos=%s label=\"%s\""), I, *Points[I].Source.ToString(),
+        UE_LOGF(LogTemp, Display, "HANGAR_WAYPOINT index=%d source=%ls pos=%ls label=\"%ls\"", I, *Points[I].Source.ToString(),
                *Points[I].Transform.GetLocation().ToCompactString(), *Labels[I]);
     }
     Waypoints = MoveTemp(Points);
     ++WaypointRevision;
-    UE_LOG(LogTemp, Display, TEXT("HANGAR_WAYPOINTS count=%d sources=%d ship_pad=%d"), Waypoints.Num(), WaypointSources.Num(), bBay);
+    UE_LOGF(LogTemp, Display, "HANGAR_WAYPOINTS count=%d sources=%d ship_pad=%d", Waypoints.Num(), WaypointSources.Num(), bBay);
     return Waypoints.Num();
 }
 

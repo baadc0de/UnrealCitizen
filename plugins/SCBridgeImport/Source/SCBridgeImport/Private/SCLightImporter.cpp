@@ -78,9 +78,9 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
     ON_SCOPE_EXIT
     {
         if (Unlit)
-            UE_LOG(LogSCImport, Display, TEXT("LIGHT_SKIPPED instance=%s lights_no_surface=%d of %d"), *Instance.EntityName, Unlit, Instance.LightJson.Num());
+            UE_LOGF(LogSCImport, Display, "LIGHT_SKIPPED instance=%ls lights_no_surface=%d of %d", *Instance.EntityName, Unlit, Instance.LightJson.Num());
         if (NonUnitSpecular)
-            UE_LOG(LogSCImport, Display, TEXT("LIGHT_SPECULAR instance=%s non_unit=%d of %d"), *Instance.EntityName, NonUnitSpecular,
+            UE_LOGF(LogSCImport, Display, "LIGHT_SPECULAR instance=%ls non_unit=%d of %d", *Instance.EntityName, NonUnitSpecular,
                    Instance.LightJson.Num());
     };
     for (const auto& Text : Instance.LightJson)
@@ -90,7 +90,7 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
         const FString Kind = LightString(J, TEXT("semantic_light_kind")), Name = LightString(J, TEXT("name"));
         if (Kind == TEXT("ambient_proxy"))
         {
-            UE_LOG(LogSCImport, Display, TEXT("LIGHT_SKIPPED ambient_proxy %s"), *Name);
+            UE_LOGF(LogSCImport, Display, "LIGHT_SKIPPED ambient_proxy %ls", *Name);
             continue;
         }
         if (LightString(J, TEXT("transform_basis")) != TEXT("cryengine_z_up"))

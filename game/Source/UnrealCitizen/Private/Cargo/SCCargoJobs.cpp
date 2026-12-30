@@ -47,7 +47,7 @@ void USCCargoSubsystem::SetJobState(FSCCargoJob& Job, ESCCargoJobState NewState,
     if (!Job.IsActive()) Job.Finished = Job.StateSince;
     int32 Done = 0;
     for (const FSCCargoMove& M : Job.Moves) Done += M.Step == EStep::Done;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_JOB id=%d state=%s t=%.1f moves=%d done=%d overlaps=%d%s"), Job.Id, *StaticEnum<ESCCargoJobState>()->GetNameStringByValue(int64(NewState)),
+    UE_LOGF(LogSCCargo, Display, "CARGO_JOB id=%d state=%ls t=%.1f moves=%d done=%d overlaps=%d%ls", Job.Id, *StaticEnum<ESCCargoJobState>()->GetNameStringByValue(int64(NewState)),
            Job.StateSince - Job.Created, Job.Moves.Num(), Done, ASCCargoDrone::Overlaps, Reason.IsEmpty() ? TEXT("") : *(TEXT(" reason=\"") + Reason.ToString() + TEXT("\"")));
     ++Revision;
 }
@@ -55,7 +55,7 @@ void USCCargoSubsystem::SetJobState(FSCCargoJob& Job, ESCCargoJobState NewState,
 void USCCargoSubsystem::FinishMove(FSCCargoJob& Job, FSCCargoMove& Move, bool bOK)
 {
     Move.Step = bOK ? EStep::Done : EStep::Failed;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_MOVE job=%d move=%d box=%d kind=%s step=%s%s"), Job.Id, Move.MoveId, Move.Plan.BoxId,
+    UE_LOGF(LogSCCargo, Display, "CARGO_MOVE job=%d move=%d box=%d kind=%ls step=%ls%ls", Job.Id, Move.MoveId, Move.Plan.BoxId,
            *StaticEnum<ESCCargoMoveKind>()->GetNameStringByValue(int64(Move.Plan.Kind)), bOK ? TEXT("Done") : TEXT("Failed"),
            Move.Failure.IsEmpty() ? TEXT("") : *(TEXT(" reason=\"") + Move.Failure + TEXT("\"")));
     ++Revision;
@@ -226,7 +226,7 @@ bool USCCargoSubsystem::StartMove(FSCCargoJob& Job, FSCCargoMove& M, double Now)
             if (M.bRoutePending)
             {
                 if (!M.bPlanning)
-                    UE_LOG(LogSCCargo, Display, TEXT("CARGO_MOVE job=%d move=%d box=%d step=Planning drones=%d"), Job.Id, M.MoveId, Box->Id, M.Drones.Num());
+                    UE_LOGF(LogSCCargo, Display, "CARGO_MOVE job=%d move=%d box=%d step=Planning drones=%d", Job.Id, M.MoveId, Box->Id, M.Drones.Num());
                 M.bPlanning = true;
                 return false;
             }
@@ -252,7 +252,7 @@ bool USCCargoSubsystem::StartMove(FSCCargoJob& Job, FSCCargoMove& M, double Now)
         ++Job.PickFailures;
         (bLift ? Job.bLiftFailures : Job.bRouteFailures) = true;
         Job.PickReasons.Add(Why);
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_PICK job=%d move=%d box=%d ok=0 reason=\"%s\" failures=%d"), Job.Id, M.MoveId, Box->Id, *Why, Job.PickFailures);
+        UE_LOGF(LogSCCargo, Display, "CARGO_PICK job=%d move=%d box=%d ok=0 reason=\"%ls\" failures=%d", Job.Id, M.MoveId, Box->Id, *Why, Job.PickFailures);
         if (M.Plan.Kind == ESCCargoMoveKind::Carry && Job.PickFailures < Settings->CargoPickAttempts)
         {
             // Another box of the transfer: the same commodity from the same sources that fits the destination now.
@@ -282,7 +282,7 @@ bool USCCargoSubsystem::StartMove(FSCCargoJob& Job, FSCCargoMove& M, double Now)
                     To->Placed.Add(Slot);
                     To->Reserved.Add(Swap.BoxId);
                 }
-                UE_LOG(LogSCCargo, Display, TEXT("CARGO_PICK job=%d move=%d substitute box=%d scu=%d to=%d"), Job.Id, M.MoveId, Swap.BoxId, Swap.SCU, Swap.ToGrid);
+                UE_LOGF(LogSCCargo, Display, "CARGO_PICK job=%d move=%d substitute box=%d scu=%d to=%d", Job.Id, M.MoveId, Swap.BoxId, Swap.SCU, Swap.ToGrid);
                 ++Revision;
                 return false;
             }
@@ -331,7 +331,7 @@ bool USCCargoSubsystem::StartMove(FSCCargoJob& Job, FSCCargoMove& M, double Now)
         int32 ByForce = 0, ByVolume = 0;
         if (const FSCCargoItem* Item = In.Items.Find(Box->Id))
             FSCCargoPlanner::TeamSize(In, *Item, In.DronesAvailable, &ByForce, &ByVolume);
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_TEAM job=%d move=%d box=%d scu=%d volume_scu=%.1f mass=%.0f byForce=%d byVolume=%d team=%d beam_max_volume=%.1f"), Job.Id,
+        UE_LOGF(LogSCCargo, Display, "CARGO_TEAM job=%d move=%d box=%d scu=%d volume_scu=%.1f mass=%.0f byForce=%d byVolume=%d team=%d beam_max_volume=%.1f", Job.Id,
                M.MoveId, Box->Id, Box->Occupancy.StandardCargoUnits, Box->VolumeSCU(), Box->Occupancy.Mass, ByForce, ByVolume, M.Drones.Num(),
                State->Scenario.Drone.MaxVolume);
     }
@@ -339,7 +339,7 @@ bool USCCargoSubsystem::StartMove(FSCCargoJob& Job, FSCCargoMove& M, double Now)
     M.Searches.Empty();
     M.EntranceOut = 0;
     M.bReeledIn = M.bRefine = false;
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_PICK job=%d move=%d box=%d ok=1 kind=%s drones=%d"), Job.Id, M.MoveId, Box->Id,
+    UE_LOGF(LogSCCargo, Display, "CARGO_PICK job=%d move=%d box=%d ok=1 kind=%ls drones=%d", Job.Id, M.MoveId, Box->Id,
            *StaticEnum<ESCCargoMoveKind>()->GetNameStringByValue(int64(M.Plan.Kind)), M.Drones.Num());
     (void)Now;
     return true;
@@ -436,7 +436,7 @@ void USCCargoSubsystem::TickJobs(float DeltaSeconds)
                     if (M.Step == EStep::Waiting) { if (StartMove(J, M, Now)) TickMove(J, M, Now, DeltaSeconds); }
                     else if (!Ended(M.Step)) TickMove(J, M, Now, DeltaSeconds);
                     if (const double Ms = (FPlatformTime::Seconds() - T0) * 1000.0; Ms > 30.0)
-                        UE_LOG(LogSCCargo, Display, TEXT("CARGO_SLOW move=%d box=%d step=%d ms=%.1f grip_ms=%.1f tug_ms=%.1f"), M.MoveId, M.Plan.BoxId, int32(M.Step), Ms, M.GripMs, M.TugMs);
+                        UE_LOGF(LogSCCargo, Display, "CARGO_SLOW move=%d box=%d step=%d ms=%.1f grip_ms=%.1f tug_ms=%.1f", M.MoveId, M.Plan.BoxId, int32(M.Step), Ms, M.GripMs, M.TugMs);
                 }
                 bAllEnded &= Ended(M.Step);
             }

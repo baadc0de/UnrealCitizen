@@ -76,11 +76,11 @@ bool USCInterchangeBaseline::ImportGLB(const FString& Filename)
                     bAttributes &= Imported.GetVertexInstanceUVs().Get(IC[K], 1).Equals(Own.GetVertexInstanceUVs().Get(DC[K], 1), 0.001f);
                     bAttributes &= Imported.GetVertexInstanceColors()[IC[K]].Equals(Own.GetVertexInstanceColors()[DC[K]], 0.001f);
                 }
-                UE_LOG(LogTemp, Display, TEXT("SC_BASELINE synthetic_attributes_match=%d imported_sign=%.1f direct_sign=%.1f"), bAttributes,
+                UE_LOGF(LogTemp, Display, "SC_BASELINE synthetic_attributes_match=%d imported_sign=%.1f direct_sign=%.1f", bAttributes,
                     Imported.GetVertexInstanceBinormalSigns()[IC[0]], Own.GetVertexInstanceBinormalSigns()[DC[0]]);
                 bMatch &= bAttributes;
             }
-            UE_LOG(LogTemp, Display, TEXT("SC_BASELINE mesh=%s triangles=%d nanite=%d uv_channels=%d colours=%d bounds_cm=%s direct_bounds_match=%d seconds=%.4f"),
+            UE_LOGF(LogTemp, Display, "SC_BASELINE mesh=%ls triangles=%d nanite=%d uv_channels=%d colours=%d bounds_cm=%ls direct_bounds_match=%d seconds=%.4f",
                 *Mesh->GetName(), D ? D->Triangles().Num() : 0, R && R->HasValidNaniteData(),
                 R && !R->LODResources.IsEmpty() ? R->LODResources[0].VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords() : 0,
                 R && !R->LODResources.IsEmpty() ? R->LODResources[0].VertexBuffers.ColorVertexBuffer.GetNumVertices() : 0,
@@ -88,6 +88,6 @@ bool USCInterchangeBaseline::ImportGLB(const FString& Filename)
         }
         Object->ClearFlags(RF_Public | RF_Standalone); Object->SetFlags(RF_Transient); Object->GetOutermost()->SetDirtyFlag(false);
     }
-    UE_LOG(LogTemp, Display, TEXT("SC_BASELINE complete=%d meshes=%d direct_match=%d error=%s"), bOK, Meshes, bMatch, *Error);
+    UE_LOGF(LogTemp, Display, "SC_BASELINE complete=%d meshes=%d direct_match=%d error=%ls", bOK, Meshes, bMatch, *Error);
     return bOK && Meshes > 0 && bMatch;
 }

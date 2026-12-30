@@ -428,7 +428,7 @@ int32 USCCargoSubsystem::Submit(const FSCCargoTransferRequest& Request, FText& O
             Q.NextQueueTry = Q.Created + 2;
             Q.QueueReason = NSLOCTEXT("SCCargo", "QueuedReason", "Waiting for the cargo lift: boxes or cells are held by another transfer");
             Q.Summary = FText::Format(NSLOCTEXT("SCCargo", "QueuedSummary", "{0} SCU · queued"), Request.AmountSCU);
-            UE_LOG(LogSCCargo, Display, TEXT("CARGO_JOB id=%d state=Queued owner=%s reason=\"%s\""), Q.Id, *RequesterOf(Request).ToString(), *Q.QueueReason.ToString());
+            UE_LOGF(LogSCCargo, Display, "CARGO_JOB id=%d state=Queued owner=%ls reason=\"%ls\"", Q.Id, *RequesterOf(Request).ToString(), *Q.QueueReason.ToString());
             ++Revision;
             return Q.Id;
         }
@@ -474,10 +474,10 @@ void USCCargoSubsystem::Materialize(FSCCargoJob& J, const FSCCargoTransferPrevie
         Move.DistanceCm = FVector::Dist(LocationCentre(M.FromGrid), LocationCentre(M.ToGrid)) * 2;
     }
     J.Summary = FText::Format(NSLOCTEXT("SCCargo", "JobSummary", "{0} · {1} SCU · {2} → {3}"), CommodityLabel, P.PlannedSCU, FromLabel, ToLabel);
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_JOB id=%d state=Planned owner=%s moves=%d scu=%d requested=%d refusals=%d summary=\"%s\""), J.Id,
+    UE_LOGF(LogSCCargo, Display, "CARGO_JOB id=%d state=Planned owner=%ls moves=%d scu=%d requested=%d refusals=%d summary=\"%ls\"", J.Id,
            *RequesterOf(Request).ToString(), J.Moves.Num(), P.PlannedSCU, P.RequestedSCU, P.Refusals.Num(), *J.Summary.ToString());
     for (const FSCCargoRefusal& R : P.Refusals)
-        UE_LOG(LogSCCargo, Display, TEXT("CARGO_REFUSAL job=%d box=%d scu=%d reason=\"%s\""), J.Id, R.BoxId, R.SCU, *R.Reason.ToString());
+        UE_LOGF(LogSCCargo, Display, "CARGO_REFUSAL job=%d box=%d scu=%d reason=\"%ls\"", J.Id, R.BoxId, R.SCU, *R.Reason.ToString());
     ++Revision;
 }
 
@@ -529,7 +529,7 @@ bool USCCargoSubsystem::Cancel(int32 JobId)
         }
     J->bCancelRequested = true;
     if (J->State == ESCCargoJobState::Queued) SetJobState(*J, ESCCargoJobState::Cancelled, NSLOCTEXT("SCCargo", "CancelledReason", "Cancelled"));
-    UE_LOG(LogSCCargo, Display, TEXT("CARGO_JOB id=%d cancel=1 state=%s"), J->Id, *StaticEnum<ESCCargoJobState>()->GetNameStringByValue(int64(J->State)));
+    UE_LOGF(LogSCCargo, Display, "CARGO_JOB id=%d cancel=1 state=%ls", J->Id, *StaticEnum<ESCCargoJobState>()->GetNameStringByValue(int64(J->State)));
     if (J->State == ESCCargoJobState::Planned || J->State == ESCCargoJobState::OpeningGrids) SetJobState(*J, ESCCargoJobState::ClosingGrids);
     ++Revision;
     return true;

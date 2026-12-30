@@ -99,7 +99,7 @@ uint64 FUCShipIdentity::Place(uint64 RequestedId, const UcCreate& Create, TArray
     P.bHasPending = true;
     Reserved.Add(RequestedId, P.Token);
     FUCPlacement& Stored = Placements.Add(P.Token, MoveTemp(P));
-    UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT reserve token=%llu id=%s epoch=%llu producer=%s"), (unsigned long long)Stored.Token,
+    UE_LOGF(LogUCShipIdentity, Log, "UCSIM_PLACEMENT reserve token=%llu id=%ls epoch=%llu producer=%ls", (unsigned long long)Stored.Token,
            *UCSim::IdString(RequestedId), (unsigned long long)Epoch, *Producer.ToString());
     SubmitPending(Stored, LastSealed);
     return Stored.Token;
@@ -116,7 +116,7 @@ void FUCShipIdentity::SubmitPending(FUCPlacement& P, uint64 SealedTick)
     {
         // Busy, no session, a closed lane or dropped as stale: nothing was submitted. Reported when the cause changes.
         if (Rc != P.PendingCause)
-            UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT not submitted token=%llu id=%s kind=%u: %s (0x%x)"), (unsigned long long)P.Token,
+            UE_LOGF(LogUCShipIdentity, Log, "UCSIM_PLACEMENT not submitted token=%llu id=%ls kind=%u: %ls (0x%x)", (unsigned long long)P.Token,
                    *UCSim::IdString(P.Id), P.Pending.header.kind, UCSim::CodeName(Rc), Rc);
         P.PendingCause = Rc;
         return;
@@ -160,7 +160,7 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
         if (P->bAdmitted)
         {
             P->State = EUCPlacementState::Leaving; // remembered: the create's receipt goes on from here (Matched)
-            UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s before its create's receipt: destroyed once that is in"),
+            UE_LOGF(LogUCShipIdentity, Log, "UCSIM_PLACEMENT leaving token=%llu id=%ls before its create's receipt: destroyed once that is in",
                    (unsigned long long)P->Token, *UCSim::IdString(P->Id));
             return true;
         }
@@ -228,7 +228,7 @@ void FUCShipIdentity::OnPublication(const FUCSimPublication& Pub, bool bBaseline
         // Tests: a broken invariant raised from inside the publication's processing, as a mismatched receipt would.
         bInvariantOnPublication = false;
         ++InvariantCount;
-        UE_LOG(LogUCShipIdentity, Error, TEXT("UCSIM_IDENTITY_INVARIANT (injected) epoch=%llu: raised inside OnPublication; the session closes"),
+        UE_LOGF(LogUCShipIdentity, Error, "UCSIM_IDENTITY_INVARIANT (injected) epoch=%llu: raised inside OnPublication; the session closes",
                (unsigned long long)Epoch);
         Halt(0, 0, TEXT("injected inside OnPublication"));
     }
@@ -302,7 +302,7 @@ void FUCShipIdentity::Matched(FUCPlacement& P, const UcReceipt& R, const UcEntit
         if (bPresenting)
         {
             Found->bAwaitingRows = true;
-            UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT proven token=%llu id=%s generation=%llu: presenting"), (unsigned long long)Found->Token,
+            UE_LOGF(LogUCShipIdentity, Log, "UCSIM_PLACEMENT proven token=%llu id=%ls generation=%llu: presenting", (unsigned long long)Found->Token,
                    *UCSim::IdString(Found->Id), (unsigned long long)Found->Generation);
             return;
         }
@@ -334,7 +334,7 @@ void FUCShipIdentity::Register(FUCPlacement& InP)
             P.bAwaitingRegister = false;
             P.State = EUCPlacementState::Live;
             P.Failure = Vanished;
-            UE_LOG(LogUCShipIdentity, Warning, TEXT("UCSIM_PLACEMENT failed token=%llu id=%s before registration: %s; torn down"), (unsigned long long)P.Token,
+            UE_LOGF(LogUCShipIdentity, Warning, "UCSIM_PLACEMENT failed token=%llu id=%ls before registration: %ls; torn down", (unsigned long long)P.Token,
                    *UCSim::IdString(P.Id), *Vanished);
             FString Ignored;
             Teardown(P.Token, Ignored);
@@ -355,7 +355,7 @@ void FUCShipIdentity::Register(FUCPlacement& InP)
             // teardown hooks run on a session that is failing).
             if (IsTerminalTransport(Rc))
             {
-                UE_LOG(LogUCShipIdentity, Warning, TEXT("UCSIM_PLACEMENT registration token=%llu id=%s returned %s; stopped"), (unsigned long long)P.Token,
+                UE_LOGF(LogUCShipIdentity, Warning, "UCSIM_PLACEMENT registration token=%llu id=%ls returned %ls; stopped", (unsigned long long)P.Token,
                        *UCSim::IdString(P.Id), UCSim::CodeName(Rc));
                 if (OnTerminal) OnTerminal(Rc, TEXT("a registration returned a terminal code"));
                 return;
@@ -366,7 +366,7 @@ void FUCShipIdentity::Register(FUCPlacement& InP)
             if (Rc == UC_BUSY && Waited < CreateAdmissionTicks)
             {
                 if (!P.bAwaitingRegister)
-                    UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT registration busy token=%llu id=%s: retried on the next latch"), (unsigned long long)P.Token,
+                    UE_LOGF(LogUCShipIdentity, Log, "UCSIM_PLACEMENT registration busy token=%llu id=%ls: retried on the next latch", (unsigned long long)P.Token,
                            *UCSim::IdString(P.Id));
                 P.bAwaitingRegister = true;
                 if (!P.RegisterBusySince) P.RegisterBusySince = FMath::Max<uint64>(LastSealed, 1);
@@ -377,7 +377,7 @@ void FUCShipIdentity::Register(FUCPlacement& InP)
             {
                 P.State = EUCPlacementState::Live;
                 P.Failure = FString::Printf(TEXT("registration refused: %s (%d rows)"), UCSim::CodeName(Rc), P.Rows.Num());
-                UE_LOG(LogUCShipIdentity, Warning, TEXT("UCSIM_PLACEMENT failed token=%llu id=%s: %s; torn down"), (unsigned long long)P.Token,
+                UE_LOGF(LogUCShipIdentity, Warning, "UCSIM_PLACEMENT failed token=%llu id=%ls: %ls; torn down", (unsigned long long)P.Token,
                        *UCSim::IdString(P.Id), *P.Failure);
                 FString Ignored;
                 Teardown(P.Token, Ignored);
@@ -386,7 +386,7 @@ void FUCShipIdentity::Register(FUCPlacement& InP)
             P.Handle = H;
         }
         P.State = EUCPlacementState::Live;
-        UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT stamped token=%llu id=%s generation=%llu handle=%llu rows=%d"), (unsigned long long)P.Token,
+        UE_LOGF(LogUCShipIdentity, Log, "UCSIM_PLACEMENT stamped token=%llu id=%ls generation=%llu handle=%llu rows=%d", (unsigned long long)P.Token,
                *UCSim::IdString(P.Id), (unsigned long long)P.Generation, (unsigned long long)P.Handle, P.Rows.Num());
         if (OnStamped) OnStamped(P);
     }
@@ -414,7 +414,7 @@ void FUCShipIdentity::FailProven(uint64 Token, const FString& Why)
     P->bAwaitingRows = false;
     P->State = EUCPlacementState::Live; // proven: the incarnation exists and is this placement's to destroy
     P->Failure = Why;
-    UE_LOG(LogUCShipIdentity, Warning, TEXT("UCSIM_PLACEMENT failed token=%llu id=%s after APPLIED: %s; torn down"), (unsigned long long)P->Token,
+    UE_LOGF(LogUCShipIdentity, Warning, "UCSIM_PLACEMENT failed token=%llu id=%ls after APPLIED: %ls; torn down", (unsigned long long)P->Token,
            *UCSim::IdString(P->Id), *Why);
     FString Ignored;
     Teardown(Token, Ignored);
@@ -472,7 +472,7 @@ void FUCShipIdentity::Fail(FUCPlacement& P, const FString& Why)
     P.bHasPending = false;
     if (Reserved.FindRef(P.Id) == P.Token) Reserved.Remove(P.Id);
     Queue.ReleaseLane(P.Id);
-    UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT failed token=%llu id=%s: %s; nothing was created, the reservation released"),
+    UE_LOGF(LogUCShipIdentity, Log, "UCSIM_PLACEMENT failed token=%llu id=%ls: %ls; nothing was created, the reservation released",
            (unsigned long long)P.Token, *UCSim::IdString(P.Id), *Why);
     if (OnGone)
     {
@@ -495,7 +495,7 @@ void FUCShipIdentity::Gone(FUCPlacement& P)
 {
     P.State = EUCPlacementState::Gone;
     if (Reserved.FindRef(P.Id) == P.Token) Reserved.Remove(P.Id);
-    UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT gone token=%llu id=%s generation=%llu"), (unsigned long long)P.Token, *UCSim::IdString(P.Id),
+    UE_LOGF(LogUCShipIdentity, Log, "UCSIM_PLACEMENT gone token=%llu id=%ls generation=%llu", (unsigned long long)P.Token, *UCSim::IdString(P.Id),
            (unsigned long long)P.Generation);
     if (OnGone)
     {
@@ -530,7 +530,7 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
         // (no destroy goes); anything else is read again at the next latch.
         if (IsTerminalTransport(Rc))
         {
-            UE_LOG(LogUCShipIdentity, Warning, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s: the membership read returned %s; stopped"), (unsigned long long)P.Token,
+            UE_LOGF(LogUCShipIdentity, Warning, "UCSIM_PLACEMENT leaving token=%llu id=%ls: the membership read returned %ls; stopped", (unsigned long long)P.Token,
                    *UCSim::IdString(P.Id), UCSim::CodeName(Rc));
             if (OnTerminal) OnTerminal(Rc, TEXT("a teardown's membership read returned a terminal code"));
             return ELeave::Stop;
@@ -581,7 +581,7 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
     }
     // Logged when reframes went, and for refusals at the first and every 600th (a lane refusing at every latch).
     if (Sent || (Refused && P.LeaveRefusals % 600 == Refused))
-        UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s: %d member(s) aboard, %d reframed into frame %u, %d not admitted (retried; the destroy waits)"),
+        UE_LOGF(LogUCShipIdentity, Log, "UCSIM_PLACEMENT leaving token=%llu id=%ls: %d member(s) aboard, %d reframed into frame %u, %d not admitted (retried; the destroy waits)",
                (unsigned long long)P.Token, *UCSim::IdString(P.Id), Members, Sent, Ship->frame, Refused);
     return Members ? ELeave::Waiting : ELeave::None;
 }
@@ -604,7 +604,7 @@ void FUCShipIdentity::LeaveOrDestroy(FUCPlacement& InP)
         if (LastSealed >= P.LeaveWaitReported + CreateAdmissionTicks)
         {
             P.LeaveWaitReported = LastSealed;
-            UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s: waiting for %s"), (unsigned long long)P.Token,
+            UE_LOGF(LogUCShipIdentity, Log, "UCSIM_PLACEMENT leaving token=%llu id=%ls: waiting for %ls", (unsigned long long)P.Token,
                    *UCSim::IdString(P.Id), *What);
         }
         return;
@@ -630,7 +630,7 @@ void FUCShipIdentity::Invariant(FUCPlacement& P, const FString& Why)
 {
     ++InvariantCount;
     const uint64 Request = P.Pending.header.request_id;
-    UE_LOG(LogUCShipIdentity, Error, TEXT("UCSIM_IDENTITY_INVARIANT lane=%s request=%llu token=%llu epoch=%llu: %s; nothing is destroyed, the session closes"),
+    UE_LOGF(LogUCShipIdentity, Error, "UCSIM_IDENTITY_INVARIANT lane=%ls request=%llu token=%llu epoch=%llu: %ls; nothing is destroyed, the session closes",
            *UCSim::IdString(P.Id), (unsigned long long)Request, (unsigned long long)P.Token, (unsigned long long)Epoch, *Why);
     P.Failure = Why;
     Halt(P.Id, Request, Why);
@@ -683,7 +683,7 @@ void FUCShipIdentity::Tick(uint64 SealedTick)
         if (P->Pending.header.kind == UC_DESTROY && Waited >= P->LastReportTick + CreateAdmissionTicks)
         {
             P->LastReportTick = Waited;
-            UE_LOG(LogUCShipIdentity, Warning, TEXT("UCSIM_DESTROY_PENDING token=%llu id=%s waited=%llu cause=%s"), (unsigned long long)Token,
+            UE_LOGF(LogUCShipIdentity, Warning, "UCSIM_DESTROY_PENDING token=%llu id=%ls waited=%llu cause=%ls", (unsigned long long)Token,
                    *UCSim::IdString(P->Id), (unsigned long long)Waited, UCSim::DispositionName(P->PendingCause));
         }
         SubmitPending(*P, LastSealed);

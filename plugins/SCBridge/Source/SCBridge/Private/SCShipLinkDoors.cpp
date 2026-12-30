@@ -450,7 +450,7 @@ FString ASCVehicle::ToggleShipDoor(int32 Index, bool bLockControl, FName Actor, 
     FDoorSnapshot Snap;
     if (!ReadDoorSnapshot(Index, SCGrants::DoorKey(*this, Index), Snap))
     {
-        UE_LOG(LogTemp, Display, TEXT("DOOR_TOGGLE_REFUSED door=%d: the registrar's state is unavailable"), Index);
+        UE_LOGF(LogTemp, Display, "DOOR_TOGGLE_REFUSED door=%d: the registrar's state is unavailable", Index);
         return TEXT("Grant service unavailable");
     }
     const ESCShipDoorAction Action = bLockControl ? (Snap.Bits.bLocked ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
@@ -583,7 +583,7 @@ bool ASCVehicle::PresentDoorBits(int32 Index, const FDoorBits& Bits)
     if (IsDoorLocked(Index) != Bits.bLocked) bChanged |= SetDoorLocked(Index, Bits.bLocked);
     if (!Bits.bAtRest && !IsDoorOrderMet(Index, Bits.bOpen)) bChanged |= PlayDoor(Index, Bits.bOpen);
     if (bChanged)
-        UE_LOG(LogTemp, Display, TEXT("DOOR_REMOTE door=%d open=%d locked=%d at_rest=%d label=\"%s\""), Index, Bits.bOpen, Bits.bLocked, Bits.bAtRest,
+        UE_LOGF(LogTemp, Display, "DOOR_REMOTE door=%d open=%d locked=%d at_rest=%d label=\"%ls\"", Index, Bits.bOpen, Bits.bLocked, Bits.bAtRest,
                *ShipDoorLabel(Index));
     return bChanged;
 }
@@ -709,7 +709,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
     while (const FDoorGrant* Head = Waiting())
     {
         if (!Head->Session || Head->Session == SessionNow) break;
-        UE_LOG(LogTemp, Display, TEXT("DOOR_GRANT door=%d id=%016llx order=%llu settled: made in session %llu, the arbiter's is now %llu"), Index,
+        UE_LOGF(LogTemp, Display, "DOOR_GRANT door=%d id=%016llx order=%llu settled: made in session %llu, the arbiter's is now %llu", Index,
                (unsigned long long)Key.Id, (unsigned long long)Head->OrderId, (unsigned long long)Head->Session, (unsigned long long)SessionNow);
         AnswerHead(Head->OrderId, TEXT("Grant session ended"));
     }
@@ -725,7 +725,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
     }
     else if (!ReadDoorSnapshot(Index, Key, Snap))
     {
-        UE_LOG(LogTemp, Warning, TEXT("DOOR_GRANT door=%d id=%016llx: the registrar's state is unavailable; its queued orders are refused"), Index,
+        UE_LOGF(LogTemp, Warning, "DOOR_GRANT door=%d id=%016llx: the registrar's state is unavailable; its queued orders are refused", Index,
                (unsigned long long)Key.Id);
         while (const FDoorGrant* Head = Waiting()) AnswerHead(Head->OrderId, TEXT("Grant service unavailable"));
         return First;
@@ -795,7 +795,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         {
             const TArray<FDoorGrant>* Behind = Self->DoorQueue(Index, Serial);
             if (!O.bImmediate)
-                UE_LOG(LogTemp, Display, TEXT("DOOR_GRANT door=%d id=%016llx order=%llu action=%d play=%d granted=%d superseded=%d epoch=%llu current=%llu tick=%llu result=\"%s\" queued=%d"),
+                UE_LOGF(LogTemp, Display, "DOOR_GRANT door=%d id=%016llx order=%llu action=%d play=%d granted=%d superseded=%d epoch=%llu current=%llu tick=%llu result=\"%ls\" queued=%d",
                        Index, (unsigned long long)SCGrants::DoorId(*Self, Index), (unsigned long long)OrderId, int32(Done->Action), Done->bPlay, O.bGranted,
                        O.bSuperseded, (unsigned long long)O.Epoch, (unsigned long long)O.CurrentEpoch, (unsigned long long)O.Tick, *Result, Behind ? Behind->Num() : 0);
             if (!*bReturned) *Inline = Result;
@@ -883,7 +883,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         if (SCGrants::IsBundleWorld(Self))
         {
             ++Self->DoorPresentationFailures;
-            UE_LOG(LogTemp, Warning, TEXT("DOOR_PRESENTATION_FAILED door=%d id=%016llx target=%lld shown=%lld result=\"%s\""), Index, (unsigned long long)Key.Id,
+            UE_LOGF(LogTemp, Warning, "DOOR_PRESENTATION_FAILED door=%d id=%016llx target=%lld shown=%lld result=\"%ls\"", Index, (unsigned long long)Key.Id,
                    (long long)Written, (long long)Shown, *Result);
             Self->SyncDoorFromRegistrar(Index, Key);
             Finish(Result, O);
@@ -907,7 +907,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
                     ++T->DoorCorrectionsDenied;
                     T->SyncDoorFromRegistrar(Index, Key);
                 }
-                UE_LOG(LogTemp, Display, TEXT("DOOR_CORRECTION door=%d id=%016llx fence=%llu value=%lld granted=%d current=%llu"), Index,
+                UE_LOGF(LogTemp, Display, "DOOR_CORRECTION door=%d id=%016llx fence=%llu value=%lld granted=%d current=%llu", Index,
                        (unsigned long long)Key.Id, (unsigned long long)O.Epoch, (long long)Shown, C.bGranted, (unsigned long long)C.CurrentEpoch);
                 Finish(Result, O);
             });
@@ -952,7 +952,7 @@ void ASCVehicle::DropLiftDoorWrites(int32 LiftIndex)
             for (const TFunction<void(const FString&)>& W : G.Waiters) W(TEXT("Lift control ended"));
         }
         if (!Dropped.IsEmpty())
-            UE_LOG(LogTemp, Display, TEXT("DOOR_GRANT door=%d dropped=%d in_flight=%d: lift %d's control ended"), Index, Dropped.Num(), bHeadDropped, LiftIndex);
+            UE_LOGF(LogTemp, Display, "DOOR_GRANT door=%d dropped=%d in_flight=%d: lift %d's control ended", Index, Dropped.Num(), bHeadDropped, LiftIndex);
         if (bHeadDropped && DoorQueue(Index, Serial)) IssueDoorGrant(Index);
     }
 }
@@ -1267,7 +1267,7 @@ int32 ASCVehicle::SwapArbiterSession(uint64 Generation, TArray<TFunction<void()>
     Settled += Old->Secure.Num() + Old->Relocks.Num() + Old->SensorOpened.Num() + Old->LiftGrants.Num() + Old->LiftFollows.Num();
     if (Settled)
     {
-        UE_LOG(LogTemp, Display, TEXT("ARBITER_SESSION_SETTLED vehicle=%s generation=%llu->%llu items=%d answers=%d end=%d"), *GetName(),
+        UE_LOGF(LogTemp, Display, "ARBITER_SESSION_SETTLED vehicle=%ls generation=%llu->%llu items=%d answers=%d end=%d", *GetName(),
                (unsigned long long)Old->Generation, (unsigned long long)Generation, Settled, Out.Num(), bEnd);
         UpdateTickEnabled();
     }
@@ -1327,7 +1327,7 @@ void ASCVehicle::RestoreCargoDoorLocks()
             // bundle world only a reopening does: a door somebody closed is still locked again.
             if (Snap.Epoch != Bound.Epoch && (IsStrictDoor(Id) || Snap.Bits.bOpen))
             {
-                UE_LOG(LogTemp, Display, TEXT("DOOR_RELOCK door=%d id=%016llx consumed: epoch %llu superseded its %llu (open=%d locked=%d)"), Id,
+                UE_LOGF(LogTemp, Display, "DOOR_RELOCK door=%d id=%016llx consumed: epoch %llu superseded its %llu (open=%d locked=%d)", Id,
                        (unsigned long long)SCGrants::DoorKey(*this, Id).Id, (unsigned long long)Snap.Epoch, (unsigned long long)Bound.Epoch, Snap.Bits.bOpen,
                        Snap.Bits.bLocked);
                 Consume();

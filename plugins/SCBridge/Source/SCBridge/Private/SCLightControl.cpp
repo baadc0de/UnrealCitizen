@@ -75,7 +75,7 @@ int32 ASCVehicle::DeliverLightGroupTag(int32 Group, const FString& LinkingTag, F
     const FSCLightGroupInteraction* I = G.Interactions.FindByPredicate([&](const FSCLightGroupInteraction& X) { return X.LinkingTag == LinkingTag; });
     if (!I)
     {
-        UE_LOG(LogSCLightControl, Display, TEXT("LIGHT_GROUP_STATE group=%s tag=%s handled=0 (the group receives no such tag)"), *G.Name, *LinkingTag);
+        UE_LOGF(LogSCLightControl, Display, "LIGHT_GROUP_STATE group=%ls tag=%ls handled=0 (the group receives no such tag)", *G.Name, *LinkingTag);
         return 0;
     }
     if (OutState) *OutState = I->LightState;
@@ -91,7 +91,7 @@ int32 ASCVehicle::DeliverLightGroupTag(int32 Group, const FString& LinkingTag, F
         if (LightStates[L].bEnabled) Candela += LightStates[L].BaseCandela;
     }
     G.LightState = I->LightState;
-    UE_LOG(LogSCLightControl, Display, TEXT("LIGHT_GROUP_STATE group=%s entity=%s tag=%s interaction=\"%s\" state=%s key=%s lights=%d changed=%d unauthored=%d candela_sum=%.1f"),
+    UE_LOGF(LogSCLightControl, Display, "LIGHT_GROUP_STATE group=%ls entity=%ls tag=%ls interaction=\"%ls\" state=%ls key=%ls lights=%d changed=%d unauthored=%d candela_sum=%.1f",
            *G.Name, *G.EntityId, *LinkingTag, *I->Name.ToString(), *I->LightState, *Key.ToString(), Members, Changed, Unauthored, Candela);
     // Every panel driving the group follows it: a linked state tag of the group's family naming its new state
     // (/State/LightGroup/Emergency -> LightState.LightsAlarm). A reading of the tag tree: the group's own state tags are not
@@ -119,7 +119,7 @@ int32 ASCVehicle::PressDoorPadButton(int32 Pad, FName Interaction)
     FString Refusal;
     DoorPadButtonLabel(Pad, Interaction, Refusal); // greyed in the prompt
     if (Refusal.IsEmpty()) return PressPanelInteraction(DoorPanelLocks[Pad], Interaction);
-    UE_LOG(LogSCLightControl, Display, TEXT("LIGHT_PANEL_PRESS pad=%d interaction=\"%s\" refused=\"%s\""), Pad, *Interaction.ToString(), *Refusal);
+    UE_LOGF(LogSCLightControl, Display, "LIGHT_PANEL_PRESS pad=%d interaction=\"%ls\" refused=\"%ls\"", Pad, *Interaction.ToString(), *Refusal);
     return 0;
 }
 
@@ -169,7 +169,7 @@ int32 ASCVehicle::PressPanelInteraction(FSCFloorPanel& P, FName Interaction)
     RefreshFloorPanels();
     // A pad's face is a screen face: the state it shows.
     const FString Image = ScreenFaces.IsValidIndex(P.Face) && P.DefaultImage.IsEmpty() ? ScreenFaces[P.Face].Shown : FPaths::GetBaseFilename(P.ImageForState());
-    UE_LOG(LogSCLightControl, Display, TEXT("LIGHT_PANEL_PRESS entity=%s interaction=\"%s\" tag=%s groups=%s group_state=%s lights_changed=%d panel_state=%s image=%s"),
+    UE_LOGF(LogSCLightControl, Display, "LIGHT_PANEL_PRESS entity=%ls interaction=\"%ls\" tag=%ls groups=%ls group_state=%ls lights_changed=%d panel_state=%ls image=%ls",
            *P.EntityId, *Interaction.ToString(), Tag.IsEmpty() ? TEXT("-") : *Tag, Groups.IsEmpty() ? TEXT("-") : *FString::Join(Groups, TEXT(",")),
            States.IsEmpty() ? TEXT("-") : *FString::Join(States, TEXT(",")), Changed, *FString::Join(Shown, TEXT(",")), *Image);
     return Changed > 0 ? Changed : int32(bOwnState);
@@ -196,7 +196,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCDoorsPose(
                 // A point 3 m out along every axis of the joint's frame: it moves when the joint only turns (a hinge).
                 const FVector Tip = V->GetActorTransform().InverseTransformPosition(Door.Rig->GetSocketTransform(Door.Joint).TransformPosition(FVector(300)));
                 const FSCClipPlayback* P = V->Playback.FindByPredicate([&](const FSCClipPlayback& X) { return X.TargetRig.Get() == Door.Rig; });
-                UE_LOG(LogSCLightControl, Display, TEXT("DOOR_POSE index=%d owner=%s rig=%s joint=%s pos=%.2f,%.2f,%.2f tip=%.2f,%.2f,%.2f open=%d starts_open=%d reverse_close=%d clip=%s frame=%.2f speed=%.2f t=%.3f"),
+                UE_LOGF(LogSCLightControl, Display, "DOOR_POSE index=%d owner=%ls rig=%ls joint=%ls pos=%.2f,%.2f,%.2f tip=%.2f,%.2f,%.2f open=%d starts_open=%d reverse_close=%d clip=%ls frame=%.2f speed=%.2f t=%.3f",
                        D, *Door.Rig->OwnerEntity, *Door.Rig->GetName(), *Door.Joint.ToString(), Joint.X, Joint.Y, Joint.Z, Tip.X, Tip.Y, Tip.Z, V->IsDoorOpen(D), Door.bStartsOpen, Door.bReverseClose,
                        P && V->ClipCatalog ? *V->ClipCatalog->Clips[P->Clip].Id.ToString() : TEXT("-"), P ? P->Frame : -1.0, P ? P->Speed : 0.f,
                        World->GetTimeSeconds());
@@ -212,7 +212,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCDoorsPlay(
         const FString Verb = Args.Num() >= 2 ? Args[1].ToLower() : FString();
         if (Verb != TEXT("open") && Verb != TEXT("close") && Verb != TEXT("toggle"))
         {
-            UE_LOG(LogSCLightControl, Warning, TEXT("DOOR_PLAY usage: sc.Doors.Play <owner substring> <open|close|toggle>"));
+            UE_LOGF(LogSCLightControl, Warning, "DOOR_PLAY usage: sc.Doors.Play <owner substring> <open|close|toggle>");
             return;
         }
         // Every matching door's target first (a toggle reads the state before any order), and the batch is known to the
@@ -236,13 +236,13 @@ static FAutoConsoleCommandWithWorldAndArgs GSCDoorsPlay(
             // game (sc.Lift.Doors drives them through the lift).
             if (SCGrants::For(V).IsShared() && V->IsLiftControlled(D))
             {
-                UE_LOG(LogSCLightControl, Display, TEXT("DOOR_PLAY vehicle=%s door=%d refused=lift_driven (use sc.Lift.Doors)"), *V->GetName(), D);
+                UE_LOGF(LogSCLightControl, Display, "DOOR_PLAY vehicle=%ls door=%d refused=lift_driven (use sc.Lift.Doors)", *V->GetName(), D);
                 continue;
             }
             // Shared, the target is resolved against the registrar (a no-op included), not the recorded state.
             const bool bPlayed = SCGrants::For(V).IsShared() ? !V->DoorOrderDelivered.Contains(D) && V->FencedDoorPlay(D, bOpen)
                                                              : !bAtTarget && V->PlayDoor(D, bOpen);
-            UE_LOG(LogSCLightControl, Display, TEXT("DOOR_PLAY vehicle=%s door=%d owner=%s open=%d played=%d"), *V->GetName(), D, *V->Doors[D].Rig->OwnerEntity, bOpen, bPlayed);
+            UE_LOGF(LogSCLightControl, Display, "DOOR_PLAY vehicle=%ls door=%d owner=%ls open=%d played=%d", *V->GetName(), D, *V->Doors[D].Rig->OwnerEntity, bOpen, bPlayed);
         }
         for (const auto& [V, D, bOpen] : Orders)
         {
@@ -259,7 +259,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCDoorsTrace(
         for (TActorIterator<ASCVehicle> It(World); It; ++It)
         {
             It->TraceDoor = Args.Num() >= 1 && It->Doors.IsValidIndex(FCString::Atoi(*Args[0])) ? FCString::Atoi(*Args[0]) : INDEX_NONE;
-            UE_LOG(LogSCLightControl, Display, TEXT("DOOR_TRACE vehicle=%s door=%d"), *It->GetName(), It->TraceDoor);
+            UE_LOGF(LogSCLightControl, Display, "DOOR_TRACE vehicle=%ls door=%d", *It->GetName(), It->TraceDoor);
         }
     }));
 
@@ -279,7 +279,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCDoorsSensors(
                 const FBox Box = Sensor.Box.TransformBy(ToVehicle);
                 TArray<FString> Doors;
                 for (const auto& Rig : Sensor.Doors) Doors.Add(FString::FromInt(V->DoorForRig(Rig.Get())));
-                UE_LOG(LogSCLightControl, Display, TEXT("DOOR_SENSOR index=%d centre=%.1f,%.1f,%.1f half=%.1f,%.1f,%.1f exit_delay=%.2f doors=%s"), S,
+                UE_LOGF(LogSCLightControl, Display, "DOOR_SENSOR index=%d centre=%.1f,%.1f,%.1f half=%.1f,%.1f,%.1f exit_delay=%.2f doors=%ls", S,
                        Box.GetCenter().X, Box.GetCenter().Y, Box.GetCenter().Z, Box.GetExtent().X, Box.GetExtent().Y, Box.GetExtent().Z, Sensor.ExitDelay,
                        *FString::Join(Doors, TEXT(",")));
             }
@@ -308,7 +308,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLightsGroups(
                         ++Lights;
                         if (L.Component) Candela += L.Component->Intensity;
                     }
-                UE_LOG(LogSCLightControl, Display, TEXT("LIGHT_GROUP index=%d name=%s entity=%s interior=%d state=%s lights=%d candela_sum=%.1f"), G, *Group.Name,
+                UE_LOGF(LogSCLightControl, Display, "LIGHT_GROUP index=%d name=%ls entity=%ls interior=%d state=%ls lights=%d candela_sum=%.1f", G, *Group.Name,
                        *Group.EntityId, Group.Interior, Group.LightState.IsEmpty() ? TEXT("imported") : *Group.LightState, Lights, Candela);
             }
         }
@@ -342,15 +342,15 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLightStylesProbe(
                     Changed += FSCLights::ApplyState(Vehicle, I, Key);
             const int32 Index = RequestedIndex != INDEX_NONE ? RequestedIndex
                 : (Vehicle->LoopingLights.IsEmpty() ? INDEX_NONE : *Vehicle->LoopingLights.begin());
-            UE_LOG(LogSCLightControl, Display, TEXT("LIGHT_STYLES ship=%s definitions=%d lights=%d loops=%d changed=%d"),
+            UE_LOGF(LogSCLightControl, Display, "LIGHT_STYLES ship=%ls definitions=%d lights=%d loops=%d changed=%d",
                 *Vehicle->Manifest.Root.EntityName, Vehicle->Manifest.LightStyles.Num(), Vehicle->LightStates.Num(),
                 Vehicle->LoopingLights.Num(), Changed);
             if (!Vehicle->LightStates.IsValidIndex(Index)) continue;
             const FSCImportedLightState& State = Vehicle->LightStates[Index];
             if (!State.Component) continue;
             const FLinearColor Color = State.Component->GetLightColor();
-            UE_LOG(LogSCLightControl, Display,
-                TEXT("LIGHT_STYLE_SAMPLE ship=%s index=%d state=%s style=%d speed=%.3f phase=%.3f time=%.5f cd=%.6f rgb=(%.4f,%.4f,%.4f)"),
+            UE_LOGF(LogSCLightControl, Display,
+                "LIGHT_STYLE_SAMPLE ship=%ls index=%d state=%ls style=%d speed=%.3f phase=%.3f time=%.5f cd=%.6f rgb=(%.4f,%.4f,%.4f)",
                 *Vehicle->Manifest.Root.EntityName, Index, *State.ActiveState.ToString(), State.LightStyleId,
                 State.AnimationSpeed, State.AnimationPhase, World->GetTimeSeconds(), State.Component->Intensity, Color.R, Color.G, Color.B);
         }

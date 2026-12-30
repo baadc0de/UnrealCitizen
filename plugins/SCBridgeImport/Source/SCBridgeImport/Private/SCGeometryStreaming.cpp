@@ -260,8 +260,8 @@ void FSCGeometryStreaming::Attach(ASCVehicle* Owner)
         Rigged += Item.Fine.SocketNode != INDEX_NONE;
         Triangles += Item.Fine.Description.Triangles().Num();
     }
-    UE_LOG(LogSCImport, Display,
-        TEXT("GEOMETRY_STREAM_ATTACH entity=%s variants=%d triangles=%d room_components=%d outside_components=%d translucent=%d rigged=%d"),
+    UE_LOGF(LogSCImport, Display,
+        "GEOMETRY_STREAM_ATTACH entity=%ls variants=%d triangles=%d room_components=%d outside_components=%d translucent=%d rigged=%d",
         *Owner->Manifest.Root.EntityName, ByMesh.Num(), Triangles, Inside, Outside, Translucent, Rigged);
 }
 
@@ -327,7 +327,7 @@ void FSCGeometryStreaming::BeginPromotion(int32 Index)
         MakeUniqueObjectName(Proxy->GetOuter(), UStaticMesh::StaticClass(), TEXT("Fine")), Item.bCollision,
         InFlight->Stats, InFlight->SourceCommit));
 #endif
-    UE_LOG(LogSCImport, Display, TEXT("GEOMETRY_STREAM_PREPARE path=%s ms=%.2f"),
+    UE_LOGF(LogSCImport, Display, "GEOMETRY_STREAM_PREPARE path=%ls ms=%.2f",
         *Item.Label, (FPlatformTime::Seconds() - InFlight->Started) * 1000);
 }
 
@@ -342,7 +342,7 @@ void FSCGeometryStreaming::SubmitPromotion()
     FSCMeshes::SubmitFineBuild(Build.Mesh.Get(), Build.Item.Fine);
     Build.bSubmitted = true;
     Build.Stats.BuildSeconds = FPlatformTime::Seconds() - Start;
-    UE_LOG(LogSCImport, Display, TEXT("GEOMETRY_STREAM_SUBMIT path=%s ms=%.2f compiling=%d"),
+    UE_LOGF(LogSCImport, Display, "GEOMETRY_STREAM_SUBMIT path=%ls ms=%.2f compiling=%d",
         *Build.Item.Label, Build.Stats.BuildSeconds * 1000, Build.Mesh->IsCompiling());
 }
 
@@ -410,7 +410,7 @@ void FSCGeometryStreaming::FinishPromotion(bool bWait)
         UE_LOGF(LogSCImport, Warning, "RUNTIME_NANITE_FALLBACK entity=%ls path=%ls error=%ls",
             *Owner->Manifest.Root.EntityName, *Item.Label, *Error);
 #else
-        UE_LOG(LogSCImport, Warning, TEXT("GEOMETRY_STREAM_FAILED path=%s error=%s"), *Item.Label, *Error);
+        UE_LOGF(LogSCImport, Warning, "GEOMETRY_STREAM_FAILED path=%ls error=%ls", *Item.Label, *Error);
 #endif
         return;
     }
@@ -434,7 +434,7 @@ void FSCGeometryStreaming::FinishPromotion(bool bWait)
 #endif
     ++Promoted;
     const double End = FPlatformTime::Seconds();
-    UE_LOG(LogSCImport, Display, TEXT("GEOMETRY_STREAM_PROMOTE entity=%s path=%s triangles=%d components=%d apply_ms=%.2f elapsed_ms=%.2f waited=%d pending=%d"),
+    UE_LOGF(LogSCImport, Display, "GEOMETRY_STREAM_PROMOTE entity=%ls path=%ls triangles=%d components=%d apply_ms=%.2f elapsed_ms=%.2f waited=%d pending=%d",
         *Owner->Manifest.Root.EntityName, *Item.Label, Build.Stats.Triangles, Item.Components.Num(),
         (End - Start) * 1000, (End - Build.Started) * 1000, bWait, Pending.Num());
 }
@@ -645,7 +645,7 @@ void FSCGeometryStreaming::DropWrites()
 
 void FSCGeometryStreaming::LogStatus(UWorld* World) const
 {
-    UE_LOG(LogSCImport, Display, TEXT("GEOMETRY_STREAM_STATUS pending=%d pending_triangles=%d promoted=%d failed=%d writes_pending=%d written=%d in_flight=%d"),
+    UE_LOGF(LogSCImport, Display, "GEOMETRY_STREAM_STATUS pending=%d pending_triangles=%d promoted=%d failed=%d writes_pending=%d written=%d in_flight=%d",
         Pending.Num(), PendingTriangles.load(), Promoted, Failed, Writes.Num(), Written, InFlight.IsSet());
 }
 

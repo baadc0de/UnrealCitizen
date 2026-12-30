@@ -35,7 +35,7 @@ void AddDataLoadedAssetsToCook(TConstArrayView<const ITargetPlatform*>, TArray<F
         ToCook.AddUnique(A.PackageName);
         ++Fx;
     }
-    UE_LOG(LogTemp, Display, TEXT("SC_COOK drone art packages=%d (%s), effect packages=%d (%s)"), Art, *FSCCargoDroneArt::Get().Source, Fx, SCFxNames::Root());
+    UE_LOGF(LogTemp, Display, "SC_COOK drone art packages=%d (%ls), effect packages=%d (%ls)", Art, *FSCCargoDroneArt::Get().Source, Fx, SCFxNames::Root());
 }
 } // namespace
 class FUnrealCitizenEditorModule : public IModuleInterface
