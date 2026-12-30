@@ -1,7 +1,7 @@
 # Unreal automation tests (docs/development/testing.md), -nullrhi, one editor process per project.
 # From the repository root.
 #
-#   powershell -ExecutionPolicy Bypass -File scripts/ue_tests.ps1 -Full     # THE GATE: rebuild everything, run every test
+#   powershell -ExecutionPolicy Bypass -File scripts/ue_tests.ps1 -Full     # rebuild everything, run every test
 #   ... (no switch)                                  # iteration: the modules a change since -Base reaches
 #   ... -Fast                                        # iteration: the test files a changed file reaches through includes
 #   ... -Base HEAD                                   # uncommitted changes only
@@ -14,7 +14,8 @@
 #   & scripts/ue_tests.ps1 -Filter SCBridge.Materials.PackageRules -RequireWitness -ExtraArgs @('-SCPackage=C:\export')
 #                                                    # A DEDICATED GATE: fails if a selected test exits early again
 #
-# The gate (-Full) is what the nightly run does (scripts/nightly.ps1), not a PR: every library rebuilt (header
+# The nightly run uses -Full -Project <project> -NoRebuild after building that project's editor. A standalone -Full
+# rebuilds every library (header
 # drift checked first), every automation test of the game project and of the viewer project (about 10 minutes).
 # Selection exists to iterate faster and is not a gate: it can miss a test, and it leaves the slow ones ($nightlyTests) to
 # the nightly run.
@@ -149,7 +150,7 @@ $nightlyTests = 'SCBridge.FirstPerson.SkeletalCollision', 'SCBridge.Player.Blend
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {
-    if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project and of the viewer project on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
+    if ($Filter -or $Fast -or $RequireWitness) { throw '-Full takes no -Filter, -Fast or -RequireWitness' }
     $everything = $true
     foreach ($m in $names) { $selectedTests += @($modules[$m].Tests) }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
@@ -220,9 +221,8 @@ if ($Full) {
 }
 
 
-# The projects to run. The game project loads every module but the viewer's; the gate (-Full) also runs the viewer project:
-# its configuration differs, and SCViewer's tests run only there.
-$projects = @(if ($Full) { 'game', 'viewer' } else { $Project })
+# Without -Project, -Full runs both projects. The viewer has different settings and runs SCViewer's own tests.
+$projects = @(if ($Full -and -not $PSBoundParameters.ContainsKey('Project')) { 'game', 'viewer' } else { $Project })
 function Get-Loaded([string]$Proj) {
     if ($Proj -eq 'game') { @($names | Where-Object { $_ -ne 'SCViewer' }) }
     else { @($names | Where-Object { $_ -notmatch '^(UnrealCitizen|UnrealCitizenEditor|UcSimLib)$' }) }
