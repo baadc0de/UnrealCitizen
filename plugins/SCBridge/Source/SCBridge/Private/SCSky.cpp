@@ -64,7 +64,9 @@ void FSCSky::Install(UWorld& World)
             Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
             Sun->GetLightComponent()->SetIntensity(SunLux);
             Sun->GetLightComponent()->SetCastShadows(true);
-            CastChecked<UDirectionalLightComponent>(Sun->GetLightComponent())->SetAtmosphereSunLight(true);
+            UDirectionalLightComponent* C = CastChecked<UDirectionalLightComponent>(Sun->GetLightComponent());
+            C->SetAtmosphereSunLight(true);
+            C->SetAtmosphereSunDiskColorScale(FLinearColor(0.1f, 0.1f, 0.1f)); // the disc in the sky, not the light: its full glow shows rings
         }
     }
 
