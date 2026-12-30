@@ -248,6 +248,7 @@ Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
 - **Valley wind:** prep saves instanced skinned meshes and shared 0, 3, 6 and 10 m/s tracks for living trees and bushes.
   Their bones carry the stem, branches and sprays through the voxel transition. Ground cover uses material wind to
   40 m where the mesh can stay in triangles that far, and a three-bone rig where it would voxelize sooner.
+  The kit carries the authored biome tag so prep can leave untagged stumps static while keeping their placement.
   `sc.PlantWind <m/s> [heading]` sets the shared wind and blends the saved strengths. Contact stays on the tile colliders.
 - **Pass** (H2, base): p95 at most 16.7 ms on every leg, no overflow warning, every tile drawn within 1 s of its request;
   a hangar and a ship look as before the switch.

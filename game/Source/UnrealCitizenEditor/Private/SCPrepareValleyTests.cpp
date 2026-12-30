@@ -178,6 +178,19 @@ bool FSCPrepareValleyFilesTest::RunTest(const FString&)
     FString Text, Before, After;
     FFileHelper::LoadFileToArray(Bytes, *Instances);
     FFileHelper::LoadFileToString(Text, *Json);
+    // An upright stump can use the same scatter path, but its source biome tag is zero.
+    const FString KitJson = Written.KitFolder / TEXT("kit.json");
+    FString KitText, Tagged, Untagged;
+    FValley WithStump;
+    if (!FFileHelper::LoadFileToString(KitText, *KitJson) || !SCPrepareDeep::FileDigest(KitJson, Tagged, Error) ||
+        !FFileHelper::SaveStringToFile(KitText.Replace(TEXT("\"mesh\": 2,"), TEXT("\"mesh\": 2, \"biome_tag\": 0,")), *KitJson,
+            FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ||
+        !SCPrepareDeep::FileDigest(KitJson, Untagged, Error) ||
+        !FFileHelper::SaveStringToFile(Text.Replace(*Tagged, *Untagged), *Json, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ||
+        !TestTrue(TEXT("the kit with an untagged plant reads"), Read(Written, WithStump, Error))) return false;
+    TestTrue(TEXT("the untagged plant scatters with contact and has no wind rig"),
+        WithStump.Meshes[2].bPlant && !WithStump.Meshes[2].bLiving && WithStump.Instances.Num() == 9 && WithStump.Contact.Num() == 16);
+    Text = Text.Replace(*Tagged, *Untagged);
     SCPrepareDeep::FileDigest(Instances, Before, Error);
     Bytes.SetNum(Bytes.Num() - 32);
     FFileHelper::SaveArrayToFile(Bytes, *Instances);

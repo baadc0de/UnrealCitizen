@@ -240,12 +240,12 @@ FString SCPrepareValley::LeafSettings(TOptional<int32> OutlineVersion)
     const auto& Vars = IConsoleManager::Get();
     const auto* Cut = Vars.FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
     const auto* Error = Vars.FindConsoleVariable(TEXT("sc.Import.LeafErrorTexels"));
-    if (!Cut || !Cut->GetInt() || !Error) return TEXT("wind1:uncut");
+    if (!Cut || !Cut->GetInt() || !Error) return TEXT("wind2:uncut");
 
     const auto* Pixels = Vars.FindConsoleVariable(TEXT("r.Nanite.MaxPixelsPerEdge"));
     const auto* Foliage = Vars.FindConsoleVariable(TEXT("r.Nanite.Foliage"));
     const auto* Voxels = Vars.FindConsoleVariable(TEXT("r.Nanite.AllowVoxels"));
-    return FString::Printf(TEXT("wind1:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
+    return FString::Printf(TEXT("wind2:%d:%.9g:%.9g:%d:%d"), OutlineVersion.Get(FSCMeshImporter::LeafOutlineVersion()),
         Error->GetFloat(), Pixels ? Pixels->GetFloat() : 0.f, Foliage ? Foliage->GetInt() : 0, Voxels ? Voxels->GetInt() : 0);
 }
 
@@ -350,6 +350,14 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
         Out.Meshes.Add({Text(*O, TEXT("glb")), Text(*O, TEXT("surface")), Text(*O, TEXT("kind")) == TEXT("plant")});
     }
     const TArray<TSharedPtr<FJsonValue>>* Species;
+    const auto IsLiving = [](const FJsonObject& Variant) {
+        bool bLitter = false;
+        double Tag = 1.;
+        Variant.TryGetBoolField(TEXT("litter"), bLitter);
+        Variant.TryGetNumberField(TEXT("biome_tag"), Tag);
+        // Upright stumps still take part in scatter, but share the untagged state of fallen wood.
+        return !bLitter && Tag != 0.;
+    };
     if (Kit->TryGetArrayField(TEXT("species"), Species))
         for (const auto& Entry : *Species)
         {
@@ -360,20 +368,15 @@ bool SCPrepareValley::Read(const FFiles& Files, FValley& Out, FString& Error)
             const bool bWoody = Variants->ContainsByPredicate([&](const auto& Variant) {
                 const auto Record = Variant->AsObject();
                 int32 Index, Stem = 0;
-                bool bLitter = false;
-                if (!Record || !Record->TryGetNumberField(TEXT("mesh"), Index) || !Meshes->IsValidIndex(Index)) return false;
-                Record->TryGetBoolField(TEXT("litter"), bLitter);
+                if (!Record || !IsLiving(*Record) || !Record->TryGetNumberField(TEXT("mesh"), Index) || !Meshes->IsValidIndex(Index)) return false;
                 const auto Mesh = (*Meshes)[Index]->AsObject();
-                return !bLitter && Mesh && Mesh->TryGetNumberField(TEXT("stem_mm"), Stem) && Stem > 0;
+                return Mesh && Mesh->TryGetNumberField(TEXT("stem_mm"), Stem) && Stem > 0;
             });
             for (const auto& Variant : *Variants)
             {
                 const auto Record = Variant->AsObject();
-                if (!Record) continue;
                 int32 Index;
-                bool bLitter = false;
-                Record->TryGetBoolField(TEXT("litter"), bLitter);
-                if (bLitter || !Record->TryGetNumberField(TEXT("mesh"), Index) || !Out.Meshes.IsValidIndex(Index)) continue;
+                if (!Record || !IsLiving(*Record) || !Record->TryGetNumberField(TEXT("mesh"), Index) || !Out.Meshes.IsValidIndex(Index)) continue;
                 auto& Mesh = Out.Meshes[Index];
                 Mesh.bWindCover = !bWoody && (!Mesh.bLiving || Mesh.bWindCover);
                 Mesh.bLiving = Mesh.bPlant;
