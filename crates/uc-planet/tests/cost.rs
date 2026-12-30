@@ -90,50 +90,28 @@ fn planet_cost() {
 }
 
 fn tile_cost_rows(planet: &Planet) {
-    let painter = Painter::new(0.18);
     let node = |level, q| {
         let z = mix(q + 1);
         let (i, j) = indexes(z, 1u32 << level);
         Node::new(BODY.id, (z % 6) as u8, level, i, j)
     };
-    let summarize = |mut times: [f64; TILES]| {
-        times.sort_unstable_by(f64::total_cmp);
-        (
-            (times[TILES / 2 - 1] + times[TILES / 2]) * 0.5,
-            times[(TILES * 99).div_ceil(100) - 1],
-        )
-    };
-    let measure = |query: fn(&Planet, Node) -> Option<uc_planet::Tile>, detail, paint| {
+    let measure = |query: fn(&Planet, Node) -> Option<uc_planet::Tile>, detail| {
         let mut times = [0.0; TILES];
-        let mut painting = [0.0; TILES];
         for (q, time) in times.iter_mut().enumerate() {
             let a = node(detail - 6, q as u64);
             let start = Instant::now();
             let tile = black_box(query(planet, black_box(a)).expect("tile on the body"));
             *time = start.elapsed().as_secs_f64() * 1_000.0;
-            if paint {
-                let start = Instant::now();
-                let records = black_box(
-                    planet
-                        .paint_tile(&tile, &painter)
-                        .expect("tile has surface fields"),
-                );
-                painting[q] = start.elapsed().as_secs_f64() * 1_000.0;
-                drop(records);
-            }
             drop(tile);
         }
-        (summarize(times), summarize(painting))
+        median_and_tail(times)
     };
     let k = planet.k();
     for detail in [k, k - 3, k - 6, 12, 9] {
-        let ((heights, heights_p99), _) = measure(Planet::tile_heights, detail, false);
-        let ((full, full_p99), (paint, paint_p99)) = measure(Planet::tile, detail, true);
+        let (heights, heights_p99) = measure(Planet::tile_heights, detail);
+        let (full, full_p99) = measure(Planet::tile, detail);
         println!(
             "UCPLANET_TILE_COST detail={detail} tiles={TILES} heights_ms={heights:.3} heights_p99_ms={heights_p99:.3} full_ms={full:.3} full_p99_ms={full_p99:.3}"
-        );
-        println!(
-            "UCPLANET_PAINT_COST detail={detail} tiles={TILES} tile_ms={full:.3} paint_ms={paint:.3} paint_p99_ms={paint_p99:.3}"
         );
     }
     for level in 0..=k - 6 {
@@ -145,6 +123,52 @@ fn tile_cost_rows(planet: &Planet) {
         let mean_us = start.elapsed().as_secs_f64() * 1_000_000.0 / LEVEL_BOUNDS as f64;
         println!("UCPLANET_BOUND_COST level={level} nodes={LEVEL_BOUNDS} mean_us={mean_us:.3}");
     }
+}
+
+fn median_and_tail(mut times: [f64; TILES]) -> (f64, f64) {
+    times.sort_unstable_by(f64::total_cmp);
+    (
+        (times[TILES / 2 - 1] + times[TILES / 2]) * 0.5,
+        times[(TILES * 99).div_ceil(100) - 1],
+    )
+}
+
+#[test]
+#[ignore = "release measurement on an idle machine with the canonical piece library"]
+fn planet_paint_cost() {
+    let named = std::env::var_os("UC_PLANET_PIECES").map(std::path::PathBuf::from);
+    let Some(pieces) = cost_pieces(named.as_deref(), &default_piece_folder())
+        .expect("open the canonical planet piece library")
+    else {
+        eprintln!("UCPLANET_PAINT skipped: canonical piece library is absent");
+        return;
+    };
+    let planet = Planet::new(SEED, BODY, pieces, 8).expect("build the big body");
+    let painter = Painter::new(0.18);
+    let detail = planet.k();
+    let level = detail - 6;
+    let (mut geometry, mut painting) = ([0.0; TILES], [0.0; TILES]);
+    for q in 0..TILES {
+        let z = mix(q as u64 + 1);
+        let (i, j) = indexes(z, 1u32 << level);
+        let node = Node::new(BODY.id, (z % 6) as u8, level, i, j);
+        let start = Instant::now();
+        let tile = black_box(planet.tile(black_box(node)).expect("tile on the body"));
+        geometry[q] = start.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let records = black_box(
+            planet
+                .paint_tile(&tile, &painter)
+                .expect("tile has surface fields"),
+        );
+        painting[q] = start.elapsed().as_secs_f64() * 1000.0;
+        drop(records);
+    }
+    let (tile_ms, tile_p99_ms) = median_and_tail(geometry);
+    let (paint_ms, paint_p99_ms) = median_and_tail(painting);
+    println!(
+        "UCPLANET_PAINT_COST detail={detail} tiles={TILES} tile_ms={tile_ms:.3} tile_p99_ms={tile_p99_ms:.3} paint_ms={paint_ms:.3} paint_p99_ms={paint_p99_ms:.3}"
+    );
     let start = Instant::now();
     let map = black_box(
         planet
