@@ -506,6 +506,7 @@ private:
     TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client;
     FTSTicker::FDelegateHandle TickHandle;
     FDelegateHandle WorldCleanupHandle;
+    FDelegateHandle FrameCapHandle;
     FDelegateHandle WorldActorsHandle;
     TSharedPtr<FSCViewerAutomation> Automation; // shared: type-erased deleter, the class stays private
     TSharedPtr<FSCVehicleInstances> VehicleInstances;
