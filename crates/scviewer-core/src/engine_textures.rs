@@ -1,17 +1,14 @@
 //! Engine textures the game's shaders bind by default but no material authors (WP-U2b). The paths are the
 //! `shader_textures` of the extracted render fixture (`plugins/SCBridge/Resources/StarEngineRender.json`, re-checked
 //! against the installed game by `scripts/verify_star_engine_render.py`); [`add_to_package`] copies each one from
-//! Data.p4k into a decomposed package that has a material of the shader family sampling it, at the package's texture
-//! mip, under its P4k path. The viewer's material builder reads the same fixture for the path.
+//! Data.p4k into a decomposed package that has a material of the shader family sampling it, under its P4k path.
+//! The viewer's material builder reads the same fixture for the path.
 use anyhow::{Context, Result};
 use starbreaker_3d::{DecomposedExport, ExportedFile, ExportedFileKind};
 use starbreaker_dds::{DdsFile, ReadSibling};
 use starbreaker_p4k::MappedP4k;
 
 const FIXTURE: &str = include_str!("../../../plugins/SCBridge/Resources/StarEngineRender.json");
-/// Fixture texture -> the shader family whose materials sample it (LayerBlend_V2 `GetAlphaBlendDetailMaps`).
-const USERS: &[(&str, &str)] = &[("WearDirtFrostDetailMap", "LayerBlend_V2")];
-
 /// (fixture name, package-relative path with forward slashes) of every fixture texture.
 pub(crate) fn fixture_textures() -> Result<Vec<(String, String)>> {
     let fixture: serde_json::Value = serde_json::from_str(FIXTURE).context("render fixture is not JSON")?;
@@ -65,14 +62,62 @@ impl crate::Session {
     }
 }
 
+/// Store the hue volume as a strip of XY slices in a linear BGRA8 package texture.
+/// The material interpolates between slices, so the existing 2D save and cook path can keep it lossless.
+fn hue_atlas_dds(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut dds = DdsFile::headers_only(bytes).ok()?;
+    let h = &mut dds.header;
+    let pf = h.pixel_format;
+    if dds.dxt10_header.is_some()
+        || (h.width, h.height, h.depth, h.mipmap_count) != (8, 8, 16, 1)
+        || h.cubemap_flags != 0x200000
+        || (pf.four_cc, pf.rgb_bit_count, pf.r_bit_mask, pf.g_bit_mask, pf.b_bit_mask, pf.a_bit_mask)
+            != ([0; 4], 24, 0xff0000, 0xff00, 0xff, 0)
+    {
+        return None;
+    }
+    let bgr = bytes.get(4 + size_of_val(h)..)?;
+    let pixels = (h.width * h.height * h.depth) as usize;
+    if bgr.len() != pixels * 3 {
+        return None;
+    }
+    let mut bgra = Vec::with_capacity(pixels * 4);
+    for pixel in bgr.chunks_exact(3) {
+        bgra.extend_from_slice(pixel);
+        bgra.push(255);
+    }
+    h.height *= h.depth;
+    h.depth = 0;
+    h.flags &= !0x800000;
+    h.cubemap_flags = 0;
+    h.reserved1 = [0; 11];
+    h.pixel_format.rgb_bit_count = 32;
+    h.pixel_format.a_bit_mask = 0xff000000;
+    dds.mip_data.push(bgra);
+    starbreaker_dds::package::write_package_dds(&dds, 0, false)
+}
+
 /// Add the fixture textures a package's materials sample (once; an existing file is kept).
 pub(crate) fn add_to_package(package: &mut DecomposedExport, p4k: &MappedP4k, mip: u32) -> Result<()> {
+    let layered = package_uses_family(package, "LayerBlend_V2");
     for (name, path) in fixture_textures()? {
-        let Some((_, family)) = USERS.iter().find(|(n, _)| *n == name) else { continue };
-        if !package_uses_family(package, family) || package.files.iter().any(|f| f.relative_path.eq_ignore_ascii_case(&path)) {
+        if package.files.iter().any(|f| f.relative_path.eq_ignore_ascii_case(&path)) {
             continue;
         }
-        let bytes = read_package_dds(p4k, &path, mip)?;
+        let bytes = match name.as_str() {
+            "WearDirtFrostDetailMap" if layered => read_package_dds(p4k, &path, mip)?,
+            "HueLUT" if layered || package_uses_family(package, "HardSurface") => {
+                let Some(atlas) = p4k.entry_case_insensitive(&path.replace('/', "\\"))
+                    .and_then(|entry| p4k.read(entry).ok())
+                    .and_then(|bytes| hue_atlas_dds(&bytes))
+                else {
+                    // The importer reports a missing lookup once and keeps the unshifted colour.
+                    continue;
+                };
+                atlas
+            }
+            _ => continue,
+        };
         package.files.push(ExportedFile { relative_path: path, bytes, kind: ExportedFileKind::TextureAsset });
     }
     Ok(())

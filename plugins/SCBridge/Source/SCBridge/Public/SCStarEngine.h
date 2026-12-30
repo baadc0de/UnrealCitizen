@@ -55,6 +55,8 @@ struct SCBRIDGE_API FSCStarEngine
     // LayerBlend_V2 GetAlphaBlendDetailMaps (WP-U2b): the engine's wear/dirt/frost detail map (shader_textures; scviewer-core
     // copies it into packages with a LayerBlend_V2 material under this path) sampled at baseUV * DirtDetailScale.
     FString WearDirtFrostDetailMap;
+    FString HueLUT;
+    double IllumBlendFactor = 0, IllumBlendFalloff = 0, IllumBlendGloss = 0;
     double DirtDetailScale = 0;
     // GetLightForcedDistanceFade: every local light ends at its radius through saturate((1 - d / R) / fraction)^2, full
     // strength until the last `fraction` of the radius. The importer sets it as the light's range fade (engine fork,
