@@ -9,6 +9,7 @@ use crate::{
     noise::Noise,
     pieces::{NODES, SHEET},
 };
+use arrayvec::ArrayVec;
 use parallel::parallel;
 use rivers::{Laws, Spot};
 use std::sync::Arc;
@@ -89,6 +90,14 @@ struct PieceCandidates {
     keys: Vec<i16>,
 }
 
+struct SheetSample {
+    rows: [[i16; 4]; 4],
+    fx: i64,
+    fy: i64,
+    turn: usize,
+    weight: i64,
+}
+
 pub(crate) struct Ground {
     seed: u64,
     /// Number of texel intervals along a face.
@@ -116,13 +125,15 @@ pub(crate) struct Ground {
     /// Two broad reading shifts and a finer shift, one field per axis at each scale.
     bends: [Noise; 9],
     lines: Vec<i64>,
+    /// Rounded-up Q64 reciprocals of the widths between lattice lines.
+    interval_reciprocals: Vec<u64>,
     guess: Vec<u16>,
     laws: Laws,
     /// The class of a river's fall at its texels (rivers::fall_of), the same on all faces that hold one.
     tilt: Vec<u8>,
 }
 
-/// The slope at a texel tapers to zero at a crest or a valley floor.
+/// The slope tapers to zero at a crest or a valley floor.
 #[inline]
 fn slope(a: i64, b: i64) -> i64 {
     let (ab, squares) = (a * b, a * a + b * b);
@@ -239,14 +250,13 @@ fn corner(d: i64) -> i64 {
     (t * t * (3 * Q - 2 * t)) >> 32
 }
 
-fn turn(t: u32, mut x: i64, mut y: i64, e: i64) -> (i64, i64) {
-    if t & 4 != 0 {
-        x = e - x;
-    }
-    for _ in 0..t & 3 {
-        (x, y) = (y, e - x);
-    }
-    (x, y)
+fn turn(t: u32, x: i64, y: i64, e: i64) -> (i64, i64) {
+    let x = if t & 4 == 0 { x } else { e - x };
+    let (a, b) = if t & 1 == 0 { (x, y) } else { (y, x) };
+    (
+        if t & 2 == 0 { a } else { e - a },
+        if (t + 1) & 2 == 0 { b } else { e - b },
+    )
 }
 
 fn hops() -> [[FaceEdge; 4]; 6] {
@@ -288,6 +298,10 @@ fn hops() -> [[FaceEdge; 4]; 6] {
 impl Ground {
     fn new(seed: u64, body: Body, texels: usize, stride: usize, pieces: Arc<Pieces>) -> Self {
         let lines = maps::tab_of(texels);
+        let interval_reciprocals = lines
+            .windows(2)
+            .map(|pair| u64::MAX / (pair[1] - pair[0]) as u64 + 1)
+            .collect();
         let stream = |salt| stream(seed, body.id, salt);
         // Calibrate the slope law to the same effective two-texel span at any radius.
         let slope_run_m = 1498 * i64::from(body.radius_m) * 2048 / (1_000_000 * texels as i64);
@@ -326,6 +340,7 @@ impl Ground {
             reach: Vec::new(),
             bends: std::array::from_fn(|k| Noise::new(stream(800 + k as u32), [22, 24, 20][k / 3])),
             lines,
+            interval_reciprocals,
             guess,
             laws: Laws::new(),
             tilt: Vec::new(),
@@ -697,13 +712,11 @@ impl Ground {
     /// The deepest and highest relief under every start of every sheet (blocks of 24 posts, then 6 x 6 of them), with an
     /// eighth of their span for the curve between the posts: for the bound of a node.
     fn reaches(&mut self, threads: usize) {
-        let sheets = &self.pieces.sheets[0];
         self.reach = parallel(
             self.pieces.landscapes.len(),
             threads,
             || (),
             |(), s| {
-                let sheet = &sheets[s * SHEET * SHEET..(s + 1) * SHEET * SHEET];
                 let side = NODES - 1;
                 // A block with the posts beside it that its curve reads.
                 let blocks: Vec<[i16; 2]> = (0..side * side)
@@ -711,7 +724,8 @@ impl Ground {
                         let (y0, x0) = (8 + 24 * (k / side), 8 + 24 * (k % side));
                         let (mut lo, mut hi) = (i16::MAX, i16::MIN);
                         for y in y0 - 8..(y0 + 32).min(SHEET) {
-                            for &v in &sheet[y * SHEET + x0 - 8..y * SHEET + (x0 + 32).min(SHEET)] {
+                            for x in x0 - 8..(x0 + 32).min(SHEET) {
+                                let v = self.pieces.full_resolution(s, x, y);
                                 (lo, hi) = (lo.min(v), hi.max(v))
                             }
                         }
@@ -741,11 +755,8 @@ impl Ground {
         .concat();
     }
 
-    /// One stamp at a place in it (1/65,536 texel from its corner): its relief, mm, and its fall along i and j, 1/640 with 8 more places (a smooth
-    /// one: the differences over two posts, mixed between the four posts around). `m` the coarse copy, `k` sheet posts in a
-    /// texel: 24 for a stamp, 192 for a small one.
     #[inline]
-    fn stamp(&self, c: u32, li: i64, lj: i64, m: u32, k: i64) -> [i64; 3] {
+    fn read_piece(&self, c: u32, li: i64, lj: i64, m: u32, k: i64, weight: i64) -> SheetSample {
         let (s, sy, sx, t) = (
             (c >> 16) as usize,
             i64::from((c >> 10) & 63),
@@ -757,33 +768,31 @@ impl Ground {
             (((sx * 24 + 8) << 16) + x) >> m,
             (((sy * 24 + 8) << 16) + y) >> m,
         );
-        let size = SHEET >> m;
         let (xi, yi) = ((x >> 16) as usize, (y >> 16) as usize);
-        let (fx, fy) = (x & 65_535, y & 65_535);
+        SheetSample {
+            rows: self.pieces.stencil(m as usize, s, xi, yi),
+            fx: x & 65_535,
+            fy: y & 65_535,
+            turn: t as usize,
+            weight,
+        }
+    }
+
+    /// Interpolated height in mm and, when needed, the slope along the two axes.
+    #[inline]
+    fn stamp<const SLOPE: bool>(&self, sample: &SheetSample) -> [i64; 3] {
+        let (fx, fy) = (sample.fx, sample.fy);
         let (wx, wy) = (cubic(fx), cubic(fy));
         let (fx, fy) = (fx >> 6, fy >> 6);
-        let sheet = &self.pieces.sheets[m as usize][s * size * size..(s + 1) * size * size];
-        let v: [[i64; 4]; 4] = if xi >= 1 && xi + 2 < size && yi >= 1 && yi + 2 < size {
-            std::array::from_fn(|b| {
-                let row: &[i16; 4] = sheet[(yi + b - 1) * size + xi - 1..][..4]
-                    .try_into()
-                    .unwrap();
-                row.map(i64::from)
-            })
-        } else {
-            std::array::from_fn(|b| {
-                std::array::from_fn(|a| {
-                    i64::from(
-                        sheet[(yi + b).saturating_sub(1).min(size - 1) * size
-                            + (xi + a).saturating_sub(1).min(size - 1)],
-                    )
-                })
-            })
-        };
+        let v = sample.rows.map(|row| row.map(i64::from));
         let mut sum = 0i64;
         for b in 0..4 {
             let r = wx[0] * v[b][0] + wx[1] * v[b][1] + wx[2] * v[b][2] + wx[3] * v[b][3];
             sum += wy[b] * (r >> 17);
+        }
+        let height = ((sum >> 20) * 100) >> 25;
+        if !SLOPE {
+            return [height, 0, 0];
         }
         let between = |p: i64, q: i64, r: i64, s: i64| {
             ((p * (1024 - fx) + q * fx) * (1024 - fy) + (r * (1024 - fx) + s * fx) * fy) >> 12
@@ -800,12 +809,35 @@ impl Ground {
             v[3][1] - v[1][1],
             v[3][2] - v[1][2],
         );
-        let [a0, a1, b0, b1] = self.turns[t as usize];
-        [
-            ((sum >> 20) * 100) >> 25,
-            a0 * gx + a1 * gy,
-            b0 * gx + b1 * gy,
-        ]
+        let [a0, a1, b0, b1] = self.turns[sample.turn];
+        [height, a0 * gx + a1 * gy, b0 * gx + b1 * gy]
+    }
+
+    /// Blend overlapping pieces without smoothing away their relief.
+    #[inline]
+    fn blend_pieces<const SLOPE: bool>(&self, list: &[SheetSample]) -> [i64; 3] {
+        if let [piece] = list {
+            // The root of one squared weight cancels the normalisation.
+            return self
+                .stamp::<SLOPE>(piece)
+                .map(|value| (value * piece.weight) >> 30);
+        }
+        let (mut sum, mut total, mut squares) = ([0i64; 3], 0i64, 0i64);
+        for piece in list {
+            let v = self.stamp::<SLOPE>(piece);
+            let weight = piece.weight;
+            for (sum, v) in sum.iter_mut().zip(v) {
+                *sum += v * weight;
+            }
+            total += weight;
+            squares += weight * weight;
+        }
+        let root = (squares as u64).isqrt() as i64;
+        if root == 0 {
+            [0; 3]
+        } else {
+            sum.map(|v| (v >> 30) * total / root)
+        }
     }
     /// The small stamp of a cell: the same sheets an eighth as large (posts of 4 m), one for each 1/8 cell by the hash; the
     /// caller divides the height by 8 as well.
@@ -879,20 +911,19 @@ impl Ground {
         best.1
     }
     /// The stamps over a post, whose place on the face is (i, j) in 2^-16 texel: (stamp, place in it, weight Q30).
-    fn gather(
+    fn gather<const SMALL: bool>(
         &self,
         f: usize,
         i: i64,
         j: i64,
-        small: bool,
         list: &mut [(u32, i64, i64, i64); 4],
     ) -> usize {
         // A stamp's cell is 4 texels, a small one's half a texel; 1,024 << u is a quarter of it.
         let e = SMALL_SCALE_SHIFT;
-        let u = if small { 6 - e } else { 6 };
+        let u = if SMALL { 6 - e } else { 6 };
         let n = (self.texels as i64) << 16;
         let cells = self.texels / PIECE_SPACING;
-        let cell_count = if small {
+        let cell_count = if SMALL {
             (cells as i64) << e
         } else {
             cells as i64
@@ -902,16 +933,24 @@ impl Ground {
         let (ci, ri, cj, rj) = (ti >> (12 + u), ti & mask, tj >> (12 + u), tj & mask);
         let xs = [(ci, ri), (ci - 1, ri + (4096 << u))];
         let ys = [(cj, rj), (cj - 1, rj + (4096 << u))];
-        let (di, dj) = if small {
+        let (di, dj) = if SMALL {
             (i.min(n - i) << e, j.min(n - j) << e)
         } else {
             (i.min(n - i), j.min(n - j))
         };
+        let edge = 1024i64 << u;
+        let interior = di.min(dj) >= Q;
+        let edge_weights = if interior {
+            [Q, Q]
+        } else {
+            [corner(di), corner(dj)]
+        };
+        let near = Q - (((Q - edge_weights[0]) * (Q - edge_weights[1])) >> 16);
         let last = cell_count - 1;
         let mut count = 0;
         for &(cy, lj) in &ys[..if rj < (2048 << u) { 2 } else { 1 }] {
             for &(cx, li) in &xs[..if ri < (2048 << u) { 2 } else { 1 }] {
-                let w = if small {
+                let w = if SMALL {
                     fade_short(li >> (3 - e)) * fade_short(lj >> (3 - e))
                 } else {
                     fade(li) * fade(lj)
@@ -920,9 +959,8 @@ impl Ground {
                 if w == 0 || cx < 0 || cx > last || cy < 0 || cy > last {
                     continue;
                 }
-                let near = Q - (((Q - corner(di)) * (Q - corner(dj))) >> 16);
                 let (c, a, b, extra) = (
-                    if small {
+                    if SMALL {
                         self.small(f, cx, cy)
                     } else {
                         self.choice[(f * cells + cy as usize) * cells + cx as usize]
@@ -939,12 +977,14 @@ impl Ground {
         }
         // Cells beyond an edge: the place as the neighbour's own lines have it, which turn on the edge by up to 90 degrees less the corner's
         // angle. Read along this face's lines the pieces had a crease there.
-        let edge = 1024i64 << u;
+        if interior {
+            return count;
+        }
         for (side, depth, along, extra) in [
-            (0, i, j, corner(dj)),
-            (1, n - i, j, corner(dj)),
-            (2, j, i, corner(di)),
-            (3, n - j, i, corner(di)),
+            (0, i, j, edge_weights[1]),
+            (1, n - i, j, edge_weights[1]),
+            (2, j, i, edge_weights[0]),
+            (3, n - j, i, edge_weights[0]),
         ] {
             if depth >= edge || extra == 0 {
                 continue;
@@ -976,7 +1016,7 @@ impl Ground {
                     (ac, pc, al, pl)
                 };
                 let g = hop.face as usize;
-                let w = if small {
+                let w = if SMALL {
                     fade_short(a >> (3 - e)) * fade_short(b >> (3 - e))
                 } else {
                     fade(a) * fade(b)
@@ -984,7 +1024,7 @@ impl Ground {
                 if w == 0 {
                     continue;
                 }
-                let c = if small {
+                let c = if SMALL {
                     self.small(g, gx, gy)
                 } else {
                     self.choice[(g * cells + gy as usize) * cells + gx as usize]
@@ -1002,9 +1042,9 @@ impl Ground {
     fn shifted(&self, p: [i64; 3]) -> [i64; 3] {
         let mut q = p;
         for x in 0..3 {
-            q[x] += (self.bends[x].sample(p) * MAP_SHIFT_PER_MILLE * 1229) >> 22;
-            q[x] += (self.bends[3 + x].sample(p) * MAP_SHIFT_PER_MILLE * 3072) >> 22;
-            q[x] += (self.bends[6 + x].sample(p) * CHANNEL_SHIFT_M) >> 12;
+            q[x] += (self.bends[x].sample_at::<22>(p) * MAP_SHIFT_PER_MILLE * 1229) >> 22;
+            q[x] += (self.bends[3 + x].sample_at::<24>(p) * MAP_SHIFT_PER_MILLE * 3072) >> 22;
+            q[x] += (self.bends[6 + x].sample_at::<20>(p) * CHANNEL_SHIFT_M) >> 12;
         }
         q
     }
@@ -1063,15 +1103,37 @@ impl Ground {
             detail
         };
         let rows = self.rows(at);
-        let base = self.base(&rows, qi, qj, detail >= 12);
         if detail < 12 {
-            return base;
+            return self.base(&rows, qi, qj, false);
         }
+        let (mut big, mut small) = ([(0u32, 0i64, 0i64, 0i64); 4], [(0u32, 0i64, 0i64, 0i64); 4]);
+        let (mb, ms) = (
+            u32::from(15u8.saturating_sub(detail)),
+            (15 + SMALL_SCALE_SHIFT).saturating_sub(detail.into()),
+        );
+        let nb = self.gather::<false>(f, (ti << 16) + qi, (tj << 16) + qj, &mut big);
+        let ns = if u32::from(detail) >= 12 + SMALL_SCALE_SHIFT {
+            self.gather::<true>(f, (ti << 16) + qi, (tj << 16) + qj, &mut small)
+        } else {
+            0
+        };
+        // Read all selected sheet windows before computing the river and relief laws.
+        let read = |list: &[(u32, i64, i64, i64)], mip, posts| -> ArrayVec<SheetSample, 4> {
+            list.iter()
+                .map(|&(piece, x, y, weight)| self.read_piece(piece, x, y, mip, posts, weight))
+                .collect()
+        };
+        let big = read(&big[..nb], mb, 24);
+        let small = read(&small[..ns], ms, 24 << SMALL_SCALE_SHIFT);
         // Slow fields vary the strength of the large and small pieces across kilometres.
-        let (far, mid) = (self.field[0].sample(p), self.field[1].sample(p));
+        let (far, mid) = (
+            self.field[0].sample_at::<22>(p),
+            self.field[1].sample_at::<20>(p),
+        );
         let v = ((2 * far + mid) >> 5).clamp(-Q, Q);
         let w = ((2 * mid - far) >> 5).clamp(-Q, Q);
         let fine_k = ((225 << 8) + w * 130 / 256).clamp(110 << 8, 330 << 8);
+        let base = self.base(&rows, qi, qj, true);
         let beds = self.rivers(at, p, &rows, base, Q + v / 4);
         let base = beds.base;
         let near = [rows[1][1], rows[1][2], rows[2][1], rows[2][2]];
@@ -1085,40 +1147,14 @@ impl Ground {
         let over = mix(|t| t.over);
         // Relief above the base comes back up to 60 m over the river, relief below it up to 20 m.
         let (up, down) = (smooth16(over, 1), smooth16(over, 3));
-        let (mut big, mut small) = ([(0u32, 0i64, 0i64, 0i64); 4], [(0u32, 0i64, 0i64, 0i64); 4]);
-        let (mb, ms) = (
-            u32::from(15u8.saturating_sub(detail)),
-            (15 + SMALL_SCALE_SHIFT).saturating_sub(detail.into()),
-        );
-        let nb = self.gather(f, (ti << 16) + qi, (tj << 16) + qj, false, &mut big);
-        let ns = if u32::from(detail) >= 12 + SMALL_SCALE_SHIFT {
-            self.gather(f, (ti << 16) + qi, (tj << 16) + qj, true, &mut small)
-        } else {
-            0
-        };
-        // Where stamps overlap, their sum is divided by the root of the sum of the squared weights, not by the sum:
-        // two unlike reliefs averaged would be half as rough, and the overlaps would show as a plaid.
-        let even = |list: &[(u32, i64, i64, i64)], m: u32, k: i64| {
-            let (mut sum, mut total, mut squares) = ([0i64; 3], 0i64, 0i64);
-            for &(c, a, b, w) in list {
-                let s = self.stamp(c, a, b, m, k);
-                sum = [sum[0] + s[0] * w, sum[1] + s[1] * w, sum[2] + s[2] * w];
-                total += w;
-                squares += w * w;
-            }
-            let root = (squares as u64).isqrt() as i64;
-            if root == 0 {
-                [0; 3]
-            } else {
-                sum.map(|s| (s >> 30) * total / root)
-            }
-        };
         let amp = mix(|t| t.amp);
         // On gentle ground the relief of the stamps is lowered with the map's slope (down to a quarter): fewer pits. And 0.6 to
         // 1.2 times over kilometres.
         let strength =
             (held(amp, GENTLE_STRENGTH_Q6 << 8, 64 << 8) * ((230 << 8) + v * 78 / 256)) >> 14;
-        let [d, ex, ey] = even(&big[..nb], mb, 24).map(|x| (x * strength) >> 16);
+        let [d, ex, ey] = self
+            .blend_pieces::<true>(&big)
+            .map(|x| (x * strength) >> 16);
         // What stands above the base is bent over (half at 600 m): crests lose their needles, gullies keep their depth.
         let d = if d > 0 {
             d * CREST_HALF_MM / (CREST_HALF_MM + d)
@@ -1167,8 +1203,7 @@ impl Ground {
         let mut steep_here = 0;
         if ns > 0 {
             // A small piece uses the same sheets at one eighth of their height.
-            let mut tiny = (even(&small[..ns], ms, 24 << SMALL_SCALE_SHIFT)[0]
-                * amp.clamp(24 << 8, 96 << 8))
+            let mut tiny = (self.blend_pieces::<false>(&small)[0] * amp.clamp(24 << 8, 96 << 8))
                 >> (14 + SMALL_SCALE_SHIFT);
             tiny = (tiny * fine_k) >> 16;
             {
@@ -1234,7 +1269,7 @@ impl Ground {
             // Ledges along the contours, 65 m of height apart, wandering by 30 m over 256 m, only where it is steep.
             let open = (amp - (40 << 8)).clamp(0, 56 << 8);
             if open > 0 {
-                let x = base + d + ((self.wobble.sample(p) * 40_000) >> 22) + (1 << 30);
+                let x = base + d + ((self.wobble.sample_at::<18>(p) * 40_000) >> 22) + (1 << 30);
                 fine += ledges(self.seed, x, 16, 150) * open / (56 << 8);
                 // and on walls lesser ones, 16 m apart, on some mountains more than on others. Both together still rise with the height.
                 let banks = ((v + Q * 3 / 4).clamp(0, Q) * steep_here) >> 16;
@@ -1259,8 +1294,12 @@ impl Ground {
         // Ledges and octaves come back first.
         fine = (fine * beds.share(4_000)) >> 16;
         // Keep fine relief from crossing sea level on low shores.
-        let share = base.abs().clamp(SHORE_FADE_MM / 20, SHORE_FADE_MM);
-        base + d * share / SHORE_FADE_MM + fine * share / SHORE_FADE_MM - beds.cut
+        if base.abs() >= SHORE_FADE_MM {
+            base + d + fine - beds.cut
+        } else {
+            let share = base.abs().max(SHORE_FADE_MM / 20);
+            base + d * share / SHORE_FADE_MM + fine * share / SHORE_FADE_MM - beds.cut
+        }
     }
 }
 

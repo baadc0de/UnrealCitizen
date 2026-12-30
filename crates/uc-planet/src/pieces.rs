@@ -9,12 +9,14 @@ use std::{
 pub(crate) const SHEET: usize = 1024;
 pub(crate) const NODES: usize = 43;
 const SHEET_COUNT: usize = 36;
+/// An in-memory tile keeps a four-by-four interpolation window in a few cache lines.
+const TILE: usize = 8;
 const SHEETS: [&str; 4] = ["sheets.i16", "sheets_1.i16", "sheets_2.i16", "sheets_3.i16"];
 /// Expected digest for the first library, whose metadata has no digest field.
 const FIRST_LIBRARY: &str = "6135dec30f7eb294bebd03e0c54007ba31d80af69f4d563d3eecdb3c27ff1bda";
 
 pub struct Pieces {
-    pub(crate) sheets: [Vec<i16>; 4],
+    sheets: [Vec<i16>; 4],
     pub(crate) nodes: Vec<i32>,
     pub(crate) landscapes: Vec<u8>,
     digest: [u8; 32],
@@ -43,11 +45,9 @@ impl Pieces {
             let side = SHEET >> mip;
             let bytes = read_binary(&folder.join(name), SHEET_COUNT * side * side * 2)?;
             hasher.update(&bytes);
-            sheet.extend(
-                bytes
-                    .chunks_exact(2)
-                    .map(|p| i16::from_le_bytes([p[0], p[1]])),
-            );
+            *sheet = tiled_sheets(SHEET_COUNT, side, |index| {
+                i16::from_le_bytes([bytes[2 * index], bytes[2 * index + 1]])
+            });
         }
         let bytes = read_binary(&folder.join("nodes.i32"), SHEET_COUNT * NODES * NODES * 4)?;
         hasher.update(&bytes);
@@ -76,7 +76,7 @@ impl Pieces {
         let mut hasher = blake3::Hasher::new();
         let sheets = std::array::from_fn(|mip| {
             let side = SHEET >> mip;
-            (0..2 * side * side)
+            let values: Vec<i16> = (0..2 * side * side)
                 .map(|k| {
                     let (s, x, y) = (
                         k / (side * side),
@@ -87,7 +87,8 @@ impl Pieces {
                     hasher.update(&(height as i16).to_le_bytes());
                     height as i16
                 })
-                .collect()
+                .collect();
+            tiled_sheets(2, side, |index| values[index])
         });
         let nodes = (0..2 * NODES * NODES)
             .map(|k| {
@@ -110,6 +111,50 @@ impl Pieces {
     pub fn digest(&self) -> [u8; 32] {
         self.digest
     }
+
+    #[inline]
+    pub(crate) fn stencil(&self, mip: usize, sheet: usize, x: usize, y: usize) -> [[i16; 4]; 4] {
+        let side = SHEET >> mip;
+        let sheet = &self.sheets[mip][sheet * side * side..][..side * side];
+        if x >= 1 && x + 2 < side && y >= 1 && y + 2 < side && (x - 1) % TILE <= TILE - 4 {
+            std::array::from_fn(|b| {
+                let at = tile_index(side, x - 1, y + b - 1);
+                sheet[at..][..4].try_into().unwrap()
+            })
+        } else {
+            let xs: [usize; 4] = std::array::from_fn(|a| (x + a).saturating_sub(1).min(side - 1));
+            std::array::from_fn(|b| {
+                let y = (y + b).saturating_sub(1).min(side - 1);
+                xs.map(|x| sheet[tile_index(side, x, y)])
+            })
+        }
+    }
+
+    #[inline]
+    pub(crate) fn full_resolution(&self, sheet: usize, x: usize, y: usize) -> i16 {
+        self.sheets[0][sheet * SHEET * SHEET + tile_index(SHEET, x, y)]
+    }
+}
+
+#[inline]
+fn tile_index(side: usize, x: usize, y: usize) -> usize {
+    (y & !(TILE - 1)) * side + (x & !(TILE - 1)) * TILE + (y % TILE) * TILE + x % TILE
+}
+
+fn tiled_sheets(count: usize, side: usize, sample: impl Fn(usize) -> i16) -> Vec<i16> {
+    let mut values = Vec::with_capacity(count * side * side);
+    for sheet in 0..count {
+        for top in (0..side).step_by(TILE) {
+            for left in (0..side).step_by(TILE) {
+                for y in top..top + TILE {
+                    for x in left..left + TILE {
+                        values.push(sample((sheet * side + y) * side + x));
+                    }
+                }
+            }
+        }
+    }
+    values
 }
 
 fn read_binary(path: &Path, len: usize) -> Result<Vec<u8>, String> {
@@ -165,7 +210,11 @@ mod tests {
     fn one_small_sheet() {
         let sample = Pieces::sample();
         assert_eq!(sample.sheets[0].len(), 2 * SHEET * SHEET);
-        assert_eq!(sample.sheets[0][SHEET + 2], 26);
+        assert_eq!(sample.full_resolution(0, 2, 1), 26);
+        assert_eq!(
+            sample.stencil(0, 0, 7, 7)[2][3],
+            sample.full_resolution(0, 9, 8)
+        );
         assert_eq!(sample.nodes[NODES + 2], 2_000);
     }
 }

@@ -2199,6 +2199,16 @@ pub(super) fn build(seed: u64, radius_m: u32, n_top: usize, workers: usize) -> M
         if l == 1 {
             world.shadow = Some(shadow_of(&g, &st, threads))
         }
+        if l < levels {
+            // Refinement reuses the coarse heights, receivers and shores.
+            st.new = Vec::new();
+            st.area = Vec::new();
+            st.pin = Vec::new();
+            st.rin = Vec::new();
+            st.deg = Vec::new();
+            g.inv = Default::default();
+            g.cellw = Vec::new();
+        }
         prev = Some((g, st));
     }
     let (g, mut st) = prev.unwrap();

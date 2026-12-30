@@ -44,11 +44,21 @@ impl Noise {
     }
 
     pub(crate) fn sample(&self, p: [i64; 3]) -> i64 {
-        let m = self.m;
+        self.sample_with_shift(p, self.m, self.fraction_shift)
+    }
+
+    #[inline]
+    pub(crate) fn sample_at<const M: u32>(&self, p: [i64; 3]) -> i64 {
+        debug_assert_eq!(self.m, M);
+        self.sample_with_shift(p, M, 64 - M)
+    }
+
+    #[inline(always)]
+    fn sample_with_shift(&self, p: [i64; 3], m: u32, fraction_shift: u32) -> i64 {
         let [x, y, z] = std::array::from_fn(|axis| p[axis] + self.offsets[axis]);
         let [cx, cy, cz] = [x >> m, y >> m, z >> m];
         // Move the low m bits to the top, then take the 22 most significant.
-        let [tx, ty, tz] = [x, y, z].map(|v| (((v as u64) << self.fraction_shift) >> 42) as i64);
+        let [tx, ty, tz] = [x, y, z].map(|v| (((v as u64) << fraction_shift) >> 42) as i64);
         let [wx, wy, wz] = [tx, ty, tz].map(|t| (((t * t) >> 14) * (3 * ONE - 2 * t)) >> 30);
         let x0 = (cx & MASK) as u64;
         let x1 = ((cx + 1) & MASK) as u64;

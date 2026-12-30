@@ -46,8 +46,8 @@ const UNDER_FALL_64THS: i64 = 48;
 /// Share of the allowance used by diagonal beds, in sixty-fourths.
 const DIAGONAL_64THS: i64 = 32;
 
-/// A place on a face: the cell, the place in it (Q16; outside 0..=Q when the place lies over the edge) and the metric
-/// there (m2 a texel2: along i, mixed, along j).
+/// A place on a face with cell fractions in Q16 and
+/// tangents in Q30.
 #[derive(Clone, Copy, Debug)]
 pub struct Spot {
     pub f: usize,
@@ -55,7 +55,7 @@ pub struct Spot {
     pub tj: i64,
     pub x: i64,
     pub y: i64,
-    pub g: [i64; 3],
+    tangents: [i64; 2],
 }
 
 /// One river near a post.
@@ -212,6 +212,19 @@ pub fn under(d: i64, cap: i64) -> i64 {
     if d <= 0 { d } else { d * cap / (d + cap) }
 }
 
+/// Exact truncating division by a positive cell width using its Q64 reciprocal.
+#[inline]
+fn fraction(numerator: i64, width: u64, reciprocal: u64) -> i64 {
+    let magnitude = numerator.unsigned_abs();
+    let guess = ((u128::from(magnitude) * u128::from(reciprocal)) >> 64) as u64;
+    let quotient = guess - u64::from(guess * width > magnitude);
+    if numerator < 0 {
+        -(quotient as i64)
+    } else {
+        quotient as i64
+    }
+}
+
 impl Ground {
     /// A place (2^-10 m) on face `f`, which need not be the one that holds it: near an edge both faces' rivers count, each
     /// measured on its own face, so that the ground is the same from both.
@@ -227,9 +240,11 @@ impl Ground {
             while k + 1 < n && self.lines[k + 1] <= u {
                 k += 1
             }
+            let origin = self.lines[k];
+            let width = (self.lines[k + 1] - origin) as u64;
             (
                 k as i64,
-                (u - self.lines[k]) * Q / (self.lines[k + 1] - self.lines[k]),
+                fraction((u - origin) * Q, width, self.interval_reciprocals[k]),
                 u,
             )
         };
@@ -241,7 +256,7 @@ impl Ground {
             tj,
             x,
             y,
-            g: metric(u, v),
+            tangents: [u, v],
         }
     }
 
@@ -369,7 +384,12 @@ impl Ground {
                 }
             }
         }
-        if !found.lines.is_empty() {
+        if let [line] = found.lines.as_mut_slice() {
+            if line.part > 0 {
+                line.part = Q;
+                found.base -= line.lower;
+            }
+        } else if !found.lines.is_empty() {
             let total = found.lines.iter().map(|l| l.part).sum::<i64>().max(1);
             for l in &mut found.lines {
                 l.part = (l.part << 16) / total;
@@ -389,153 +409,159 @@ impl Ground {
         wide: i64,
         out: &mut Beds,
     ) {
-        let [gi, gm, gj] = at.g;
-        for b in 0..4i64 {
-            for a in 0..4i64 {
-                let from = &rows[b as usize][a as usize];
-                if from.link & LINK == 0 {
-                    continue;
-                }
-                let (di, dj) = WAYS[(from.link & 7) as usize];
-                let (a2, b2) = (a + di, b + dj);
-                // A line that leaves the 16 texels is out of reach.
-                if (a2 | b2) & !3 != 0 {
-                    continue;
-                }
-                let (mut px, mut py) = (at.x - ((a - 1) << 16), at.y - ((b - 1) << 16));
-                let (ei, ej) = (gi * di + gm * dj, gm * di + gj * dj);
-                let den = ei * di + ej * dj;
-                // How far down the line a place is, Q20 (before its beginning less than 0, behind its end more than 1), and its
-                // distance from it squared, m2 with 36 more places.
-                let seen = |px: i64, py: i64| {
-                    let free = ((px * ei + py * ej) << 4) / den;
-                    let t = free.clamp(0, 1 << 20);
-                    let (ox, oy) = (px - ((di * t) >> 4), py - ((dj * t) >> 4));
-                    (
-                        free,
+        let mut links = 0u16;
+        for row in rows.iter().rev() {
+            for texel in row.iter().rev() {
+                links = (links << 1) | u16::from(texel.link & LINK != 0);
+            }
+        }
+        if links == 0 {
+            return;
+        }
+        let [u, v] = at.tangents;
+        let [gi, gm, gj] = metric(u, v);
+        while links != 0 {
+            let index = links.trailing_zeros() as i64;
+            links &= links - 1;
+            let (a, b) = (index & 3, index >> 2);
+            let from = &rows[b as usize][a as usize];
+            let (di, dj) = WAYS[(from.link & 7) as usize];
+            let (a2, b2) = (a + di, b + dj);
+            // A line that leaves the 16 texels is out of reach.
+            if (a2 | b2) & !3 != 0 {
+                continue;
+            }
+            let (mut px, mut py) = (at.x - ((a - 1) << 16), at.y - ((b - 1) << 16));
+            let (ei, ej) = (gi * di + gm * dj, gm * di + gj * dj);
+            let den = ei * di + ej * dj;
+            // How far down the line a place is, Q20 (before its beginning less than 0, behind its end more than 1), and its
+            // distance from it squared, m2 with 36 more places.
+            let seen = |px: i64, py: i64| {
+                let free = ((px * ei + py * ej) << 4) / den;
+                let t = free.clamp(0, 1 << 20);
+                let (ox, oy) = (px - ((di * t) >> 4), py - ((dj * t) >> 4));
+                (
+                    free,
+                    t,
+                    (gi * ox * ox + 2 * gm * ox * oy + gj * oy * oy).max(0),
+                )
+            };
+            let far = |d2: i64| (((d2 as u64).isqrt() as i64) * 1000) >> 18;
+            let (mut free, mut t, d2) = seen(px, py);
+            const FULL: i64 = (REACH / 1000) * (REACH / 1000) << 36;
+            if d2 >= FULL {
+                continue;
+            }
+            let mut away = far(d2);
+            let round = i64::from(self.laws.round[from.water as usize]);
+            if round > 0 {
+                let near = ((REACH - away) * Q / (REACH - HOLDS)).min(Q) * round >> 16;
+                let aside = self
+                    .course(
+                        at.f,
+                        at.ti - 1 + a,
+                        at.tj - 1 + b,
+                        (from.link & 7) as usize,
+                        [ei, ej],
+                        den,
                         t,
-                        (gi * ox * ox + 2 * gm * ox * oy + gj * oy * oy).max(0),
                     )
-                };
-                let far = |d2: i64| (((d2 as u64).isqrt() as i64) * 1000) >> 18;
-                let (mut free, mut t, d2) = seen(px, py);
-                const FULL: i64 = (REACH / 1000) * (REACH / 1000) << 36;
-                if d2 >= FULL {
-                    continue;
-                }
-                let mut away = far(d2);
-                let round = i64::from(self.laws.round[from.water as usize]);
-                if round > 0 {
-                    let near = ((REACH - away) * Q / (REACH - HOLDS)).min(Q) * round >> 16;
-                    let aside = self
-                        .course(
-                            at.f,
-                            at.ti - 1 + a,
-                            at.tj - 1 + b,
-                            (from.link & 7) as usize,
-                            [ei, ej],
-                            den,
-                            t,
-                        )
-                        .map(|x| x * near >> 16);
-                    if aside != [0; 2] {
-                        (px, py) = (px - aside[0], py - aside[1]);
-                        let d2;
-                        (free, t, d2) = seen(px, py);
-                        away = far(d2);
-                    }
-                }
-                if away < WIND.1 {
-                    // The bed winds in its valley: near the line the place is moved by a field, not at all on a face's edge, where the
-                    // two faces' axes differ.
-                    let [mx, my] = *out
-                        .wind
-                        .get_or_insert_with(|| [0, 1].map(|k| self.winds[k].sample(q)));
-                    let n = self.texels as i64;
-                    let inside = ((at.ti << 16) + at.x)
-                        .min((n - at.ti << 16) - at.x)
-                        .min((at.tj << 16) + at.y)
-                        .min((n - at.tj << 16) - at.y);
-                    let near = ((WIND.1 - away) * Q / (WIND.1 - WIND.0)).min(Q)
-                        * (inside * 4).clamp(0, Q)
-                        >> 16;
-                    // Metres at the noise's greatest value, then texels (767 m, Q16) times the noise (Q22).
-                    let size = 45 + (i64::from(self.laws.half[from.water as usize]) / 500).min(40);
-                    let part = |m: i64| (m * size >> 16) * near / 49_088;
+                    .map(|x| x * near >> 16);
+                if aside != [0; 2] {
+                    (px, py) = (px - aside[0], py - aside[1]);
                     let d2;
-                    (free, t, d2) = seen(px + part(mx), py + part(my));
+                    (free, t, d2) = seen(px, py);
                     away = far(d2);
                 }
-                let to = &rows[b2 as usize][a2 as usize];
-                let (wa, wb) = (
-                    i64::from(self.laws.half[from.water as usize]),
-                    i64::from(self.laws.half[to.water as usize]),
-                );
-                // Down the line the bed takes the width of the next texel, but a brook does not open like a funnel into a great river.
-                let half = wa + ((((wb.min(wa + (wa >> 2) + 1000) - wa).max(0)) * t) >> 20);
-                // The falling line: through the texels, at each as steep as the river's mean fall there, so that no crease lies
-                // across the valley. Before the head it goes on rising, less and less; behind the end it falls a little.
-                let fall = i64::from(to.h - from.h);
-                let long = ((den as u64) << 16).isqrt() as i64;
-                let steep = |a: i64, b: i64| {
-                    -(fall_of(self.tilt[self.index(at.f, at.ti - 1 + a, at.tj - 1 + b)]) * long
-                        >> 16)
-                        .min(-3 * fall)
-                };
-                let (s0, s1) = (steep(a, b), steep(a2, b2));
-                let beyond = free - t;
-                let level = between(i64::from(from.h), fall, s0, s1, t >> 4)
-                    + if beyond < 0 {
-                        (s0 * ((beyond << 20) / ((1 << 20) - beyond))) >> 20
-                    } else {
-                        (s1 * ((beyond << 20) / ((1 << 20) + 8 * beyond))) >> 20
-                    };
-                let r = (away - half).max(0);
-                // round at the bottom, not a crease.
-                let true_r = r;
-                let r = r * r / (r + SOLE_MM).max(1);
-                // The floor rises by a twelfth, then more, and from a slope of 0.65 on evenly.
-                let bow = i64::from(self.laws.bow[from.water as usize]);
-                let (near, more) = {
-                    let turn = i64::from(self.laws.turn[from.water as usize]);
-                    (r.min(turn), (r - turn).max(0))
-                };
-                let cap = ((near / 12 + ((((near * near) >> 10) * bow) >> 30) + more * 13 / 20)
-                    * wide)
-                    >> 16;
-                let hold = {
-                    let u = ((REACH - away) * Q / (REACH - HELD)).min(Q);
-                    (u * u * (3 * Q - 2 * u)) >> 32
-                };
-                if away < half {
-                    let deep = i64::from(self.laws.deep[from.water as usize]);
-                    out.cut = out
-                        .cut
-                        .max(deep - deep * ((away * away) >> 8) / ((half * half) >> 8).max(1));
-                }
-                // The map's own ground is brought to the line on it, and may stand so much over it and lie so much under it beside it: the
-                // map falls in steps from texel to texel, and stands across the way in cells that the river crosses from corner to corner.
-                let off = base - level;
-                let free = if off > 0 {
-                    (STAND_CAP_EIGHTHS * cap / 8 + STAND_DISTANCE_64THS * r / 64)
-                        * if di * dj != 0 { DIAGONAL_64THS } else { 64 }
-                        / 64
-                } else {
-                    // ground under the line that still lies over the river's next texel is not lifted to it (or only a little): a brook
-                    // down an open slope ran on a dam, and where two of them met the dams made a star.
-                    UNDER_DISTANCE_64THS * r / 64
-                        + (level - i64::from(to.h).max(0)).max(0) * UNDER_FALL_64THS / 64
-                };
-                let lower = off.signum() * (((off.abs() - under(off.abs(), free)) * hold) >> 16);
-                out.lines.push(Line {
-                    level: level + r / 50,
-                    cap,
-                    hold,
-                    lower,
-                    part: (hold << 40) / (true_r * true_r + 1_000_000),
-                    r,
-                });
             }
+            if away < WIND.1 {
+                // The bed winds in its valley: near the line the place is moved by a field, not at all on a face's edge, where the
+                // two faces' axes differ.
+                let [mx, my] = *out
+                    .wind
+                    .get_or_insert_with(|| [0, 1].map(|k| self.winds[k].sample_at::<18>(q)));
+                let n = self.texels as i64;
+                let inside = ((at.ti << 16) + at.x)
+                    .min((n - at.ti << 16) - at.x)
+                    .min((at.tj << 16) + at.y)
+                    .min((n - at.tj << 16) - at.y);
+                let near = ((WIND.1 - away) * Q / (WIND.1 - WIND.0)).min(Q)
+                    * (inside * 4).clamp(0, Q)
+                    >> 16;
+                // Metres at the noise's greatest value, then texels (767 m, Q16) times the noise (Q22).
+                let size = 45 + (i64::from(self.laws.half[from.water as usize]) / 500).min(40);
+                let part = |m: i64| (m * size >> 16) * near / 49_088;
+                let d2;
+                (free, t, d2) = seen(px + part(mx), py + part(my));
+                away = far(d2);
+            }
+            let to = &rows[b2 as usize][a2 as usize];
+            let (wa, wb) = (
+                i64::from(self.laws.half[from.water as usize]),
+                i64::from(self.laws.half[to.water as usize]),
+            );
+            // Down the line the bed takes the width of the next texel, but a brook does not open like a funnel into a great river.
+            let half = wa + ((((wb.min(wa + (wa >> 2) + 1000) - wa).max(0)) * t) >> 20);
+            // The falling line: through the texels, at each as steep as the river's mean fall there, so that no crease lies
+            // across the valley. Before the head it goes on rising, less and less; behind the end it falls a little.
+            let fall = i64::from(to.h - from.h);
+            let long = ((den as u64) << 16).isqrt() as i64;
+            let steep = |a: i64, b: i64| {
+                -(fall_of(self.tilt[self.index(at.f, at.ti - 1 + a, at.tj - 1 + b)]) * long >> 16)
+                    .min(-3 * fall)
+            };
+            let (s0, s1) = (steep(a, b), steep(a2, b2));
+            let beyond = free - t;
+            let level = between(i64::from(from.h), fall, s0, s1, t >> 4)
+                + if beyond < 0 {
+                    (s0 * ((beyond << 20) / ((1 << 20) - beyond))) >> 20
+                } else {
+                    (s1 * ((beyond << 20) / ((1 << 20) + 8 * beyond))) >> 20
+                };
+            let r = (away - half).max(0);
+            // round at the bottom, not a crease.
+            let true_r = r;
+            let r = r * r / (r + SOLE_MM).max(1);
+            // The floor rises by a twelfth, then more, and from a slope of 0.65 on evenly.
+            let bow = i64::from(self.laws.bow[from.water as usize]);
+            let (near, more) = {
+                let turn = i64::from(self.laws.turn[from.water as usize]);
+                (r.min(turn), (r - turn).max(0))
+            };
+            let cap =
+                ((near / 12 + ((((near * near) >> 10) * bow) >> 30) + more * 13 / 20) * wide) >> 16;
+            let hold = {
+                let u = ((REACH - away) * Q / (REACH - HELD)).min(Q);
+                (u * u * (3 * Q - 2 * u)) >> 32
+            };
+            if away < half {
+                let deep = i64::from(self.laws.deep[from.water as usize]);
+                out.cut = out
+                    .cut
+                    .max(deep - deep * ((away * away) >> 8) / ((half * half) >> 8).max(1));
+            }
+            // The map's own ground is brought to the line on it, and may stand so much over it and lie so much under it beside it: the
+            // map falls in steps from texel to texel, and stands across the way in cells that the river crosses from corner to corner.
+            let off = base - level;
+            let free = if off > 0 {
+                (STAND_CAP_EIGHTHS * cap / 8 + STAND_DISTANCE_64THS * r / 64)
+                    * if di * dj != 0 { DIAGONAL_64THS } else { 64 }
+                    / 64
+            } else {
+                // ground under the line that still lies over the river's next texel is not lifted to it (or only a little): a brook
+                // down an open slope ran on a dam, and where two of them met the dams made a star.
+                UNDER_DISTANCE_64THS * r / 64
+                    + (level - i64::from(to.h).max(0)).max(0) * UNDER_FALL_64THS / 64
+            };
+            let lower = off.signum() * (((off.abs() - under(off.abs(), free)) * hold) >> 16);
+            out.lines.push(Line {
+                level: level + r / 50,
+                cap,
+                hold,
+                lower,
+                part: (hold << 40) / (true_r * true_r + 1_000_000),
+                r,
+            });
         }
     }
 
