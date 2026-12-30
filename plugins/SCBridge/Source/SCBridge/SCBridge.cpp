@@ -8,6 +8,9 @@ class FSCBridgeModule : public IModuleInterface
 public:
     virtual void StartupModule() override
     {
+#if SC_WITH_MESH_BUILDER
+        FModuleManager::LoadModuleChecked<IModuleInterface>(TEXT("SCMeshBuilder"));
+#endif
         GlowCommand = MakeUnique<FAutoConsoleCommandWithWorldAndArgs>(TEXT("sc.EngineGlow"), TEXT("sc.EngineGlow <strength>: main-thruster emission (scene controls.engine_glow range)"),
             FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
             {

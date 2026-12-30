@@ -10,7 +10,7 @@ using UnrealBuildTool;
 ///  - all of NaniteBuilder, with a stand-in for the one RenderCooker header (EngineShims);
 ///  - the three files of MeshUtilities that make cards and distance fields (Private/SCEngine*.cpp).
 /// Nothing of the engine is copied and the engine is not changed. In the editor the engine's own modules do the work:
-/// the plugin lists this one for game targets only.
+/// SCBridge links and loads this module in game targets (in Shipping the viewer's only).
 public class SCMeshBuilder : ModuleRules
 {
     public SCMeshBuilder(ReadOnlyTargetRules Target) : base(Target)

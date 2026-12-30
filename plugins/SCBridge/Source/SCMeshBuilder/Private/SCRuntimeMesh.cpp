@@ -305,7 +305,7 @@ void USCRuntimeStaticMesh::FinishDestroy()
 }
 
 TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Source, const FSCRuntimeMeshOptions& Options, FString& Error,
-    const FSCRuntimeMeshCancel* Cancel)
+    const FSCRuntimeMeshCancel* Cancel, const FMeshNaniteSettings* SettingsOverride)
 {
     const FRunning Running;
     const auto Ended = [Cancel, &Error] {
@@ -376,14 +376,17 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
     Input.VertexBounds += Box.Min;
     Input.VertexBounds += Box.Max;
 
-    FMeshNaniteSettings Settings;
-    Settings.bEnabled = true;
-    Settings.bExplicitTangents = true;
+    FMeshNaniteSettings Settings = SettingsOverride ? *SettingsOverride : FMeshNaniteSettings();
+    if (!SettingsOverride)
+    {
+        Settings.bEnabled = true;
+        Settings.bExplicitTangents = true;
+        Settings.FallbackTarget = ENaniteFallbackTarget::PercentTriangles;
+        Settings.FallbackPercentTriangles = Options.FallbackPercent;
+        Settings.FallbackRelativeError = 0.0f;
+    }
     // The streamed pages of a cooked mesh are read from its files. This mesh has none: every page is a root page.
     Settings.TargetMinimumResidencyInKB = MAX_uint32;
-    Settings.FallbackTarget = ENaniteFallbackTarget::PercentTriangles;
-    Settings.FallbackPercentTriangles = Options.FallbackPercent;
-    Settings.FallbackRelativeError = 0.0f;
     Nanite::IBuilderModule::FOutputMeshData Fallback;
     auto& Resources = Render.NaniteData->Resources;
     if (Ended()) return nullptr;

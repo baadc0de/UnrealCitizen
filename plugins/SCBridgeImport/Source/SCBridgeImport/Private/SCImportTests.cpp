@@ -33,6 +33,13 @@
 #include "SCViewOptions.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
+#if SC_WITH_MESH_BUILDER
+#include "SCRuntimeMesh.h"
+#include "Engine/MeshNaniteSettings.h"
+#include "Rendering/NaniteResources.h"
+#include "RenderUtils.h"
+#include "StaticMeshResources.h"
+#endif
 #include "Components/StaticMeshComponent.h"
 #include "Components/DecalComponent.h"
 #include "Components/LightComponent.h"
@@ -984,7 +991,8 @@ bool FSCBasis::RunTest(const FString&)
     TestFalse(TEXT("truncated header rejected"), FSCMeshImporter::Derive(Source, TEXT("triangle.glb"), D, Error));
     return true;
 }
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlantMeshes, "SCBridge.Mesh.Plants", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlantMeshes, "SCBridge.Mesh.Plants",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FSCPlantMeshes::RunTest(const FString&)
 {
     TestEqual(TEXT("Ten-centimetre voxels at 1080p and a 60-degree vertical FOV"),
@@ -1073,6 +1081,7 @@ bool FSCPlantMeshes::RunTest(const FString&)
         FSCMeshBuildStats Stats;
         const UStaticMesh* Mesh = FSCMeshes::Instantiate(Part, GetTransientPackage(), NAME_None, false, nullptr, Stats, Error);
         if (!TestNotNull(TEXT("Build triangle"), Mesh)) { AddError(Error); return false; }
+#if WITH_EDITOR
         const auto& Settings = Mesh->GetNaniteSettings();
         TestTrue(TEXT("Nanite stays enabled with explicit tangents"), Settings.bEnabled && Settings.bExplicitTangents);
         TestTrue(TEXT("Plant PreserveArea, rock default shape"), Settings.ShapePreservation ==
@@ -1082,7 +1091,48 @@ bool FSCPlantMeshes::RunTest(const FString&)
         TestEqual(TEXT("Fallback relative error"), Settings.FallbackRelativeError, Layout.bPlant ? 1.0f : 0.0f);
         TestEqual(TEXT("Fallback percent"), Settings.FallbackPercentTriangles, 1.0f);
         TestTrue(TEXT("Voxel sampling defaults"), Settings.NumRays == 64 && Settings.bVoxelNDF && !Settings.bVoxelOpacity);
+#endif
     }
+
+#if SC_WITH_MESH_BUILDER
+    FSCDerivedMesh Leaves;
+    Leaves.bPlant = Leaves.bVoxelizePlant = Leaves.bHasGeometry = true;
+    Leaves.MaterialNames.Add(TEXT("Leaves"));
+    Leaves.CutLeafSlots.Add(0);
+    FStaticMeshAttributes LeafAttributes(Leaves.Description);
+    LeafAttributes.Register();
+    LeafAttributes.GetVertexInstanceUVs().SetNumChannels(4);
+    const FPolygonGroupID LeafSlot = Leaves.Description.CreatePolygonGroup();
+    for (int32 Layer = 0; Layer < 4; ++Layer)
+    {
+        for (int32 Leaf = 0; Leaf < 144; ++Leaf)
+        {
+            FVertexInstanceID Corners[3];
+            const FVector3f Origin(Leaf % 12 * 8.f, Leaf / 12 * 8.f, Layer * 8.f);
+            const FVector3f Tips[] = {Origin, Origin + FVector3f(6, 0, 0), Origin + FVector3f(1, 5, 0)};
+            for (int32 Corner = 0; Corner < 3; ++Corner)
+            {
+                const FVertexID Vertex = Leaves.Description.CreateVertex();
+                LeafAttributes.GetVertexPositions()[Vertex] = Tips[Corner];
+                Corners[Corner] = Leaves.Description.CreateVertexInstance(Vertex);
+                LeafAttributes.GetVertexInstanceNormals()[Corners[Corner]] = FVector3f::ZAxisVector;
+                LeafAttributes.GetVertexInstanceTangents()[Corners[Corner]] = FVector3f::XAxisVector;
+                LeafAttributes.GetVertexInstanceBinormalSigns()[Corners[Corner]] = 1.f;
+            }
+            Leaves.Description.CreateTriangle(LeafSlot, Corners);
+        }
+    }
+    const auto LeafSettings = FSCMeshes::NaniteSettings(Leaves);
+    TestTrue(TEXT("Runtime uses the plant fallback and sampling settings"),
+        LeafSettings.FallbackTarget == ENaniteFallbackTarget::RelativeError && LeafSettings.FallbackRelativeError == 1.0f &&
+        LeafSettings.NumRays == 64 && LeafSettings.bVoxelNDF && !LeafSettings.bVoxelOpacity);
+    SCRuntimeMesh::Prepare();
+    FString LeafError;
+    const auto BuiltLeaves = FSCMeshes::BuildRuntimeNanite(Leaves, TEXT("Plant fixture"), LeafError);
+    if (!TestNotNull(*LeafError, BuiltLeaves.Get())) return false;
+    TestEqual(TEXT("Runtime encodes voxels when the project supports them"),
+        BuiltLeaves->Render->GetNaniteResources()->VoxelMaterialsMask != 0, NaniteVoxelsSupported());
+#endif
 
     IConsoleVariable* CutLeaves = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Import.CutLeaves"));
     if (!TestNotNull(TEXT("Leaf cutter switch"), CutLeaves)) return false;

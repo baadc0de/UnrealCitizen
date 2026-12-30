@@ -20,7 +20,15 @@ FString USCViewerSettings::ResolveCacheDir() const
     FString Dir = CacheDir;
     FParse::Value(FCommandLine::Get(), TEXT("SCCacheDir="), Dir);
     if (Dir.Equals(TEXT("none"), ESearchCase::IgnoreCase)) return FString();
-    if (Dir.IsEmpty()) Dir = TEXT("cache");
+    if (Dir.IsEmpty())
+    {
+#if UE_BUILD_SHIPPING && SC_WITH_MESH_BUILDER
+        // Shipping uses the engine's per-user folder even when the install is read-only.
+        Dir = FPaths::ProjectUserDir() / TEXT("cache");
+#else
+        Dir = TEXT("cache");
+#endif
+    }
     // A relative directory is under the editor host's launch directory (the shell's working directory before UE switched
     // to the binary directory: run from the repository root), and under a packaged build's own folder (the one holding
     // SCViewer.exe), whatever a shortcut's start directory is.

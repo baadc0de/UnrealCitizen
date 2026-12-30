@@ -113,7 +113,7 @@ public:
     TArray<FString> ResolvePlayerWeapons() const;
     bool ResolvePlayerSpareAttachments() const;
     void AddRecent(const FString& Entity);
-    /** Absolute cache dir resolved from the launch directory (UE changes cwd at startup); empty when disabled.
+    /** Absolute cache directory. Shipping viewer defaults to the user directory. Empty when disabled.
      *  -SCCacheDir=<dir> overrides the setting for one run. */
     FString ResolveCacheDir() const;
     /** -SCArchive=<path> overrides the setting for one run. */

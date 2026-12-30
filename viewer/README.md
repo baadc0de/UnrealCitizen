@@ -271,15 +271,16 @@ rendering test; WP-U3 must validate our soft-skinned import before enabling it b
 
 ## Packaged viewer (the public download)
 
-`viewer/scripts/package_viewer.ps1 -Release` makes a Windows Shipping build of the SCViewer game target. The viewer
-builds triangle meshes at run time (`SCMeshBuild`: `disabled:non_editor_host`). The editor host
-(`SCViewerEditor -game`) builds Nanite, mesh distance fields and Lumen cards.
+`viewer/scripts/package_viewer.ps1 -Release` makes a Windows Shipping build of the SCViewer game target. Both the
+Shipping and Development game targets display triangle meshes first, then replace eligible static meshes with Nanite.
+The replacements keep the imported collision and a ray tracing fallback. Plants use the editor's Nanite settings,
+including voxelization for cut leaves when the project supports it. The processed cache stores the Nanite data
+and fallback for later loads. A mesh keeps its triangle stand-in if the build fails, the root page budget is full, or its
+pipelines take more than five seconds after the build completes. A completed build is cached even if the wait times out.
+The editor host (`SCViewerEditor -game`) also builds mesh distance fields and Lumen cards for these imports.
 
-The Win64 Development game target displays the triangle meshes first, then replaces eligible static meshes with
-Nanite as the worker finishes them. The replacements keep the imported collision and full ray tracing fallback.
-The processed cache stores the resident Nanite data and fallback for later loads. A mesh keeps its triangle
-stand-in if the build fails or the root page budget is full. Distance fields and Lumen cards are editor features
-for these imports.
+Shipping uses `%LOCALAPPDATA%\SCViewer\cache` by default. The package script checks for `embree4.dll`, `tbb12.dll` and
+`tbbmalloc.dll` in the archived binaries. The runtime builder uses the cooked shaders and the processed cache.
 
 SC Viewer runs on an independently maintained fork of Unreal Engine. It is not an official Epic Games release.
 

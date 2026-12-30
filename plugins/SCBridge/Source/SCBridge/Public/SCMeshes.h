@@ -11,6 +11,7 @@
 class UStaticMesh;
 class UMaterialInterface;
 class UBodySetup;
+struct FMeshNaniteSettings;
 #if SC_WITH_MESH_BUILDER
 struct FSCRuntimeMeshData;
 class FSCRuntimeMeshCancel;
@@ -113,6 +114,7 @@ public:
     /** Restore the exact collision derived for this variant, including translucent sections deliberately omitted from its render mesh. */
     static bool InstallCollision(UBodySetup* Body, const TArray<uint8>& Bytes, const FCustomVersionContainer& Versions,
         int32& TriangleCount, FString& Error);
+    static FMeshNaniteSettings NaniteSettings(const FSCDerivedMesh& Data);
     static UStaticMesh* Instantiate(const FSCDerivedMesh& Data, UObject* Outer, FName Name,
         bool bBuildCollision, UMaterialInterface* Material, FSCMeshBuildStats& Stats, FString& Error, bool bCoarseProxy = false);
     static UStaticMesh* PrepareFineBuild(FSCDerivedMesh& Data, const UStaticMesh& Proxy, FName Name,

@@ -48,6 +48,9 @@
 #include "Modules/ModuleManager.h"
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
+#if SC_WITH_MESH_BUILDER
+#include "Engine/MeshNaniteSettings.h"
+#endif
 #include "Components/StaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -1107,12 +1110,21 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
         TArray<int32> Owners;
         Rigid.GetKeys(Owners);
         Owners.Sort();
-        FString SplitKey;
+        FString SplitKey, PlantKey;
         if (!MeshCacheNamespace.IsEmpty())
         {
             TArray<int32> SortedSlots = TranslucentSlots.Array();
             SortedSlots.Sort();
             for (int32 MaterialSlot : SortedSlots) SplitKey += FString::Printf(TEXT(",%d"), MaterialSlot);
+#if SC_WITH_MESH_BUILDER
+            if (Data.bPlant && Data.bEnableNanite)
+            {
+                const FMeshNaniteSettings Settings = FSCMeshes::NaniteSettings(Data);
+                PlantKey = FString::Printf(TEXT("|plant=%d,%d,%d,%d,%d,%.9g,%.9g"), int32(Settings.ShapePreservation),
+                    Settings.NumRays, Settings.bVoxelNDF, Settings.bVoxelOpacity, int32(Settings.FallbackTarget),
+                    Settings.FallbackPercentTriangles, Settings.FallbackRelativeError);
+            }
+#endif
         }
         for (int32 Owner : Owners)
         {
@@ -1122,7 +1134,7 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
             if (!MeshCacheNamespace.IsEmpty() && !Data.ContentHash.IsEmpty())
             {
                 BaseKey = FSCProcessedCache::Key(Path,
-                    FString::Printf(TEXT("%s|owner=%d|animated=%d|split=%s"), *Data.ContentHash, Owner, Slot.bAnimated, *SplitKey));
+                    FString::Printf(TEXT("%s|owner=%d|animated=%d|split=%s%s"), *Data.ContentHash, Owner, Slot.bAnimated, *SplitKey, *PlantKey));
                 ProbeMeshCache(Part.OpaqueCache, BaseKey + (Options.bBuildCollision ? TEXT("|visual+collision") : TEXT("|visual")));
             }
             if (DeferCachedRigidPart(Part, Data, Rigid[Owner], TranslucentSlots, BaseKey))
