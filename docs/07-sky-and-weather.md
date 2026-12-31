@@ -176,14 +176,27 @@ docs/06 §10 has one row "sky and water": 1.2 ms on the RTX 4090, 2 ms on the RT
 | GPU ms | RTX 4090, 60 fps | RTX 3080, 30 fps | Basis |
 |---|---|---|---|
 | Air: tables, aerial perspective | 0.2 | 0.4 | 0.05 ms in the valley on the 4090 [M]; 0.31 ms on a GTX 1080 at 720p (EGSR 2020 sky paper) |
-| Cloud layer | 1.5 target. 1.70–1.98 in the trial | 2.5 | RTX 4090 [M], 1080p DLAA, mode 0, 40 km. Includes reconstruction and compositing. Passage uses 288 samples, foot 192 and above 160. See [WP-Y1](work-packages/WP-Y1-sky-trial.md) for stills and tails. The Outdoors TSR sweep is pending. The RTX 3080 figure remains [A]. |
-| Cloud shadow map, 1024 and 512 texels | 0.4 | 0.3 | [A]: 17 and 4 million samples, against 12 million of the layer at 1080p before its light rays [C] |
+| Cloud layer | 1.5 target. 1.23–1.46 in Outdoors | 2.5 [A] | RTX 4090 [M], 1080p native TSR, mode 0. Includes reconstruction and compositing. The sheet below includes the shadow map. [WP-Y1](work-packages/WP-Y1-sky-trial.md) has the 40 km trial. |
+| Cloud shadow map, 1024 and 512 texels | 0.19–0.31 at 512 [M] | 0.3 [A] | The 1024-texel budget is 0.4 [A]. Outdoors uses 512. |
 | Sky capture with clouds; mist | 0.2; 0.3 | 0.3; 0.5 | [A] |
 | **Sky, clear or cloudy** | **2.6** | **4.0** | [C] |
 | Rain or snow, wet surfaces | 0.4 | 1.0 | [A]; 2.8 ms on a PS3 for a full rain |
 | **Sky in rain** | **3.0** | **5.0** | [C] |
 
-Outdoors uses a 192-sample cap and a 26 km march by default, or 144 and 18 km at Low. The ray-length ramp reaches the cap at 8 km. Mode 0 starts history at 0.6 km. The warmed 1080p TSR witness shows cloud shadow on a Gladius and the ground in `out/outdoors-clouds/probe/modes.jpg`. The timing sweep and flight quality checks remain open.
+Outdoors uses a 192-sample cap and a 26 km march by default, or 144 and 18 km at Low. The ray-length ramp reaches the cap at 5 km, with a minimum of 12 samples. Mode 0 starts history at 4 km. The game meter opened 2.4 stops between clear and storm at 35° sun. Outdoors keeps its adaptation and biases the deck and storm by −0.65 and −1.65 stops to preserve their darker tones.
+
+**Outdoors [M].** RTX 4090, one Gladius, native TSR, 40° sun. Each cell gives the median cloud and whole-frame GPU times in ms. Cloud time sums tracing, reconstruction, compositing and the shadow map per frame. Sky-light capture is part of the whole frame. The CSVs are in `out/outdoors-clouds/cost`.
+
+| Viewport and lighting | Clear | Broken | Deck | Storm |
+|---|---:|---:|---:|---:|
+| 1080p ray tracing | 0.00 / 5.56 | 1.65 / 7.18 | 1.50 / 7.03 | 1.65 / 7.17 |
+| 1080p Basic | 0.00 / 5.18 | 1.62 / 6.88 | 1.46 / 6.76 | 1.63 / 6.90 |
+| 2160p ray tracing | 0.00 / 12.28 | 2.80 / 14.90 | 2.28 / 14.33 | 2.55 / 14.58 |
+| 2160p Basic | 0.00 / 10.23 | 2.73 / 13.02 | 2.28 / 12.50 | 2.56 / 12.78 |
+| 1080p ray tracing, Low | — | 1.38 / 6.90 | 1.47 / 6.99 | 1.69 / 7.21 |
+| 1080p Basic, Low | — | 1.36 / 6.62 | 1.46 / 6.71 | 1.69 / 6.96 |
+
+Default fits the 2 ms limit at 1080p. Low saves 0.26–0.28 ms in broken cloud. The deck and storm stay within 0.06 ms of Default. Both levels were measured on the RTX 4090. The RTX 3080 remains to be measured.
 
 At night the same rows hold: one light for the clouds, the moon's shadow in place of the sun's [A, step 4]. Water keeps 0.4 and 0.6 ms [A].
 
@@ -249,7 +262,7 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 |---|---|---|---|
 | 0 Turning sun | the valley's load run as it is on `main`, sun turning against at rest; then with trees ended at 2 km, 1 km and 500 m; again with boned plants when they are merged | measured without bones (section 10): 0.9 to 2.2 ms when it turns every frame, up to 0.15 ms in steps of 0.1°. The sun turns in steps | the boned plants, for the second half |
 | 1 Trial | the engine's clouds and air on a 1,000 km sphere in a flat trial world: on foot, 1,200 m/s under, through and over a deck, from a cockpit, from 300 to 3,000 km; videos | RTX 4090 [M]. The rounded material costs 1.81 ms through at 288 samples, 1.98 ms on foot at 192 and 1.70 ms above at 160. The march is 40 km. Starting mode 0 history at 4 km cut mean moving cloud error from 5.12% to 2.61% on seven approach poses with DLAA at 60 fps on the earlier material. S5 stays open until a card of the RTX 3080's class runs the trial. | nothing |
-| 2 Outdoors (WP-Y3) | Shared `SCSky` with a movable sun from noon (55°) to sunset, clear, broken cloud, closed deck and storm. Clouds cast sun shadows on the ground and the ship and contribute to the sky-light capture. The viewer lists Outdoors with `-SCOutdoors` while the films await acceptance. | Whole frame of a ship outdoors at 1080p and 2160p with TSR, ray tracing and Basic lighting. Section 10 records the cloud budget and the sun costs. | Owner acceptance of the Outdoors films (decision 8). |
+| 2 Outdoors (WP-Y3) | Shared `SCSky` with a movable sun from noon (55°) to sunset, clear, broken cloud, closed deck and storm. Clouds cast sun shadows on the ground and the ship and contribute to the sky-light capture. The viewer lists Outdoors with `-SCOutdoors`. | The layer with shadows peaks at 1.65 ms at 1080p and 2.80 ms at 2160p [M] (section 10). `out/outdoors-clouds/video/ship.mp4` shows the moving shadow and four presets. `climb.mp4` shows local wisps at the exit and a continuous deck above. | Owner acceptance of the Outdoors films (decision 8). |
 | 3 Clock (built, WP-Y2) | Rust: the start label, sun and local hour as read calls, the capability bit; the stand-in body; the same sun on two machines | the sun is the same to the bit on Windows and Linux (`ucsim/tests/sky.rs`) | nothing |
 | 4 A day in the valley | the sun by the clock over the forest, dusk, lifted night, moon handover, stars | whole frame at noon, dusk and night against step 0; the grey card at night that the owner accepts | steps 2 and 3; E1 and E3 for the night |
 | 5 Weather in Rust (built, WP-Y5) | `sky::v1`: nodes, storms, witness on both systems; films of the whole body over three of its days at half, once and twice the storm rates | 0.8 to 0.9 µs a node in a batch, 8.3 to 9.4 µs cold, 0.11 µs a sample (section 6): all under the gates, so keyframes and storms stay as they are | step 3; uses latitude climate, with body-map climate available for a follow-up |
