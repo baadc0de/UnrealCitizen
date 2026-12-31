@@ -83,6 +83,41 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     TestFalse(TEXT("sea skirts cast no shadows onto water"), Sections[2].bCastShadow);
     TestFalse(TEXT("sea skirts stay out of static ray-tracing BLAS"), Sections[2].bVisibleInRayTracing);
 
+#if WITH_EDITOR || SC_WITH_MESH_BUILDER
+    // Verify the Nanite build path keeps the same 3 slots (ground, sea surface, sea skirt), skirt shadow exclusion,
+    // and signed-depth vertex colours for wet sand/foam.
+    FSCMeshes::PrepareNaniteBuilder();
+    FSCDerivedMesh NaniteShore;
+    FUCPlanetTilePlacement NanitePlacement;
+    if (!TestTrue(TEXT("describe a Nanite shore tile"),
+                  UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, NaniteShore, NanitePlacement, Error, 1000, true)))
+        return false;
+    TestTrue(TEXT("Nanite shore tile enables Nanite"), NaniteShore.bEnableNanite);
+    TestTrue(TEXT("Nanite shore marks skirt slot non-shadow-casting"), NaniteShore.NoShadowSlots.Contains(2));
+    FSCNaniteBuildCheck NaniteCheck;
+    if (!TestTrue(TEXT("build Nanite shore tile: ") + Error,
+                  FSCMeshes::BuildNaniteForGate(NaniteShore, TEXT("SeaDepthNaniteShore"), NaniteCheck, Error)))
+        return false;
+    if (TestEqual(TEXT("Nanite shore keeps all 3 sections"), NaniteCheck.SectionCastShadows.Num(), 3))
+    {
+        TestTrue(TEXT("Nanite land section casts shadows"), NaniteCheck.SectionCastShadows[0]);
+        TestTrue(TEXT("Nanite sea surface section casts shadows"), NaniteCheck.SectionCastShadows[1]);
+        TestFalse(TEXT("Nanite sea skirt stays out of shadow maps"), NaniteCheck.SectionCastShadows[2]);
+    }
+    TestEqual(TEXT("Nanite shore kept all triangles including sea skirts"),
+              NaniteCheck.NumKeptTriangles, NaniteCheck.NumSourceTriangles);
+    TestEqual(TEXT("Nanite shore preserves vertex colours for every corner"),
+              NaniteCheck.InputColors.Num(), NaniteCheck.InputPositions.Num());
+    bool bFoundWetColor = false, bFoundDryColor = false;
+    for (const FColor& C : NaniteCheck.InputColors)
+    {
+        const double D = (int32(C.R) * 256 + int32(C.G) - 32768) / 32.0;
+        if (FMath::IsNearlyEqual(D, 0.25, 1e-4) && C.B == 0 && C.A == 255) bFoundWetColor = true;
+        if (FMath::IsNearlyEqual(D, -0.25, 1e-4) && C.B == 0 && C.A == 255) bFoundDryColor = true;
+    }
+    TestTrue(TEXT("Nanite shore carries exact wet and dry signed-depth vertex colours"), bFoundWetColor && bFoundDryColor);
+#endif
+
     Tile.height_range_mm[0] = Tile.height_range_mm[1] = -1000;
     for (UcPlanetPost& Post : Posts) Post.height_mm = -1000;
     if (!TestTrue(TEXT("build a submerged tile"), UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, Mesh, Placement, Error, 1000)))

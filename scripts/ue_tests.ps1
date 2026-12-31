@@ -147,7 +147,7 @@ $left = @()
 # change of the exporter) or play whole sessions, and take longer than all the others together.
 $nightlyTests = 'SCBridge.FirstPerson.SkeletalCollision', 'SCBridge.Player.BlendWeights', 'SCBridge.Player.KitRigAndWeapons', 'SCBridge.Rpc.Server',
     'UnrealCitizen.Grants.PIE', 'UnrealCitizen.Sim.PIE', 'UnrealCitizen.Prepare.DeepRefusals',
-    'UnrealCitizen.Planet.Gate1Cm', 'UnrealCitizen.Planet.HostLifecycle'
+    'UnrealCitizen.Planet.Gate1Cm', 'UnrealCitizen.Planet.Gate1CmNanite', 'UnrealCitizen.Planet.HostLifecycle', 'UnrealCitizen.Planet.LegPlayback'
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {

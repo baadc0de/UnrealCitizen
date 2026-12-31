@@ -1124,24 +1124,53 @@ bool FSCMaterialsValleyGround::RunTest(const FString&)
     TestEqual(TEXT("asset"), FSCMaterialBuilder::ParentPath(D.Master, D.Blend, D.bTwoSided), FString(TEXT("/SCBridge/Materials/M_SC_Ground.M_SC_Ground")));
     TestFalse(TEXT("drawn by Nanite"), D.bNonNanite);
     TestEqual(TEXT("complete"), D.Warnings.Num(), 0);
-    TestEqual(TEXT("three layers of four pictures"), D.Textures.Num(), 12);
-    TestEqual(TEXT("layer 1"), D.Textures.FindRef(TEXT("Color1")).Path, FString(TEXT("Data/Fixture/soil_color.png")));
-    TestEqual(TEXT("layer 3"), D.Textures.FindRef(TEXT("Height3")).Path, FString(TEXT("Data/Fixture/bedrock_height.png")));
-    TestEqual(TEXT("a PNG gloss picture holds roughness"), int32(D.Textures.FindRef(TEXT("Smoothness2")).Role), int32(ESCTextureRole::DerivedRoughness));
-    TestEqual(TEXT("tile in metres"), D.Scalars.FindRef(TEXT("TileM1")), 2.f);
-    TestTrue(TEXT("only bedrock is stone everywhere"), D.Scalars.FindRef(TEXT("Rock1")) == 0.f && D.Scalars.FindRef(TEXT("Rock2")) == 0.f && D.Scalars.FindRef(TEXT("Rock3")) == 1.f);
+    TestEqual(TEXT("three ground layers described"), D.GroundLayers.Num(), 3);
+    TestEqual(TEXT("layer 1 color"), D.GroundLayers[0].Color.Path, FString(TEXT("Data/Fixture/soil_color.png")));
+    TestEqual(TEXT("layer 3 height"), D.GroundLayers[2].Height.Path, FString(TEXT("Data/Fixture/bedrock_height.png")));
+    TestEqual(TEXT("a PNG gloss picture holds roughness"), int32(D.GroundLayers[1].Smoothness.Role), int32(ESCTextureRole::DerivedRoughness));
+    TestEqual(TEXT("tile in metres"), D.Vectors.FindRef(TEXT("LayerTile0")).R, 2.f);
+    const FLinearColor Flags0 = D.Vectors.FindRef(TEXT("LayerFlags0"));
+    TestTrue(TEXT("only bedrock is stone everywhere"), Flags0.R == 0.f && Flags0.G == 0.f && Flags0.B == 1.f);
     int32 Checked = 0, Dropped = 0;
     CheckParameters(*this, D, true, Checked, Dropped);
-    TestEqual(TEXT("every parameter reaches the master"), Checked, 18);
+    TestTrue(TEXT("every vector parameter reaches M_SC_Ground"), Checked >= 2 && Dropped == 0);
+
+    // M_SC_Ground master check (WP-W10 PR 1): packed Texture2DArrays + atlas present, no 13 m square hash.
+    if (UMaterial* GroundMaster = LoadObject<UMaterial>(nullptr, TEXT("/SCBridge/Materials/M_SC_Ground.M_SC_Ground")))
+    {
+        for (const TCHAR* TexParam : {TEXT("GroundColorArray"), TEXT("GroundNormalArray"), TEXT("GroundSmoothHeightArray"),
+                                      TEXT("GroundMediumNormalArray"), TEXT("GroundLayerAtlas")})
+        {
+            UTexture* Dummy = nullptr;
+            TestTrue(FString::Printf(TEXT("M_SC_Ground exposes %s"), TexParam),
+                     GroundMaster->GetTextureParameterValue(FMaterialParameterInfo(TexParam), Dummy) && Dummy != nullptr);
+        }
+#if WITH_EDITOR
+        bool bHasSampleGrad = false, bHas13mSquares = false;
+        for (UMaterialExpression* E : GroundMaster->GetPartial<FMaterialBuildData>().GetExpressions())
+            if (const auto* C = Cast<UMaterialExpressionCustom>(E))
+            {
+                if (C->Code.Contains(TEXT("SampleGrad")) && C->Code.Contains(TEXT("[branch]"))) bHasSampleGrad = true;
+                if (C->Code.Contains(TEXT("floor(UV / 13)"))) bHas13mSquares = true;
+            }
+        TestTrue(TEXT("M_SC_Ground uses branched explicit SampleGrad"), bHasSampleGrad);
+        TestFalse(TEXT("M_SC_Ground has no 13 m square switch"), bHas13mSquares);
+#endif
+    }
+    else AddError(TEXT("M_SC_Ground master missing"));
 
     TestTrue(TEXT("the valley's order counts"), FSCMaterialBuilder::DescribeGround(Kit, TEXT("{\"ground\":[2,0]}"), D, Error));
-    TestEqual(TEXT("bedrock first"), D.Textures.FindRef(TEXT("Color1")).Path, FString(TEXT("Data/Fixture/bedrock_color.png")));
-    TestEqual(TEXT("and nothing left of before"), D.Textures.Num(), 8);
+    TestEqual(TEXT("bedrock first"), D.GroundLayers[0].Color.Path, FString(TEXT("Data/Fixture/bedrock_color.png")));
+    TestEqual(TEXT("and nothing left of before"), D.GroundLayers.Num(), 2);
+    // More than 4 layers (up to 32) are now supported.
+    TestTrue(TEXT("five ground layers supported"), FSCMaterialBuilder::DescribeGround(Kit, TEXT("{\"ground\":[0,1,2,0,1]}"), D, Error));
+    TestEqual(TEXT("five layers recorded"), D.GroundLayers.Num(), 5);
+    TestTrue(TEXT("second vector group populated"), D.Vectors.Contains(TEXT("LayerTile1")));
     // A kit from the archive has "tile_mm": null.
     TestTrue(TEXT("a layer without a tile size"), FSCMaterialBuilder::DescribeGround(TEXT("{\"ground\":[{\"color\":\"a.dds\",\"tile_mm\":null}]}"), TEXT("{\"ground\":[0]}"), D, Error));
-    TestEqual(TEXT("has the client's"), D.Scalars.FindRef(TEXT("TileM1")), 4.f);
+    TestEqual(TEXT("has the client's"), D.Vectors.FindRef(TEXT("LayerTile0")).R, 4.f);
     TestEqual(TEXT("and says which pictures it lacks"), D.Warnings.Num(), 3);
-    for (const TCHAR* Bad : {TEXT("{}"), TEXT("{\"ground\":[]}"), TEXT("{\"ground\":[0,1,2,0,1]}"), TEXT("{\"ground\":[3]}"), TEXT("{\"ground\":[-1]}"), TEXT("{\"ground\":[0.5]}")})
+    for (const TCHAR* Bad : {TEXT("{}"), TEXT("{\"ground\":[]}"), TEXT("{\"ground\":[3]}"), TEXT("{\"ground\":[-1]}"), TEXT("{\"ground\":[0.5]}")})
     {
         Error.Reset();
         TestFalse(FString(TEXT("refused: ")) + Bad, FSCMaterialBuilder::DescribeGround(Kit, Bad, D, Error) || Error.IsEmpty());

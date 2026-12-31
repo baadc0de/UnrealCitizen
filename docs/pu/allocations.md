@@ -292,12 +292,13 @@ total, and are not asserted one by one.
 | Item | Value | Defined in | Owner, PR | Status |
 |---|---|---|---|---|
 | `FUCPrepared::RecordFormat` | 36 | `game/Source/UnrealCitizen/Public/UCScenario.h` | WP-F10 PR 1, #98; 36: WP-K4 | Merged |
-| `FUCPrepared::StampFormat` | 87 | `UCScenario.h` | WP-L4 PR 3, saved fog volumes and fog lights | Merged |
-| `CACHE_FORMAT_VERSION` | 87 | `crates/scviewer-core/src/cache.rs` | WP-L4 PR 3, in step with the level stamp | Merged |
+| `FUCPrepared::StampFormat` | 89 | `UCScenario.h` | WP-L4 PR 4, saved authored fog inputs | In review |
+| `CACHE_FORMAT_VERSION` | 89 | `crates/scviewer-core/src/cache.rs` | WP-L4 PR 4, in step with the level stamp | In review |
 | `CATALOGUE_VERSION` | 2 | `crates/scviewer-core/src/catalogue.rs` | viewer | Merged |
 | Contact gate script | `contact-gate-v1` | `crates/uc-conformance/src/gate.rs` | WP-N6b, #85 | Merged |
 
-WP-L4 PR 1 (#272) moved the stamp and cache to 86 for the light fog multiplier.
+WP-L4 PR 1 (#272) moved the stamp and cache to 86 for the light fog multiplier. WP-L4 PR 3 (#275) moved both to 87 for saved fog volumes and fog
+lights. WP-W10 PR 1 (#278) moved both to 88 for prepared valleys with the packed ground arrays.
 
 `RecordFormat` stayed 35 (36 since WP-K4) while the record gained `terrain_level` (#99), the actor pack and an always-present bundle
 (#106) and `player_start` (#107); the rule from here on, accepted by the owner on 2026-12-04, is `WP-F10-scenario.md` §3 "When `RecordFormat`
