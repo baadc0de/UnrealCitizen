@@ -36,6 +36,16 @@ function Console([string[]]$Commands) {
     foreach ($cmd in $Commands) { [void](Call /console @{ cmd = $cmd }) }
 }
 
+function Assert-Pose($Actual, [hashtable]$Expected, [string]$Label) {
+    if ($Actual.at.Count -ne 3 -or $Actual.rot.Count -ne 3) { throw "$Label did not return a pose." }
+    foreach ($axis in 0..2) {
+        if ([math]::Abs($Actual.at[$axis] - $Expected.at[$axis]) -gt 1e-5 -or
+            [math]::Abs($Actual.rot[$axis] - $Expected.rot[$axis]) -gt 1e-5) {
+            throw "$Label did not reach the requested pose."
+        }
+    }
+}
+
 function Render([hashtable]$Request, [string]$Kind) {
     $result = Invoke-SCRender $Request
     if (-not $result.ok -or $result.frames -ne $Request.frames) { throw "Render failed in $($Request.path). $($result.error)" }
@@ -55,7 +65,7 @@ try {
         $pose = $sites[$name]
         [void](Call /measure/card @{ at = @(2, $pose.at[1], $pose.at[2]); rot = $pose.rot })
         $camera = Call /pose @{ camera = $pose + @{ fov = 20 } }
-        if ([math]::Abs($camera.camera.rot[2] - $pose.rot[2]) -gt 1e-5) { throw "$name lost camera roll." }
+        Assert-Pose $camera.camera $pose "$name camera"
         $request = @{
             path = Join-Path $OutDir "card/$name/still"; frames = 100; fps = 30
             width = 1920; height = 1080; warmup_frames = 16; outputs = @('png8')
@@ -86,7 +96,7 @@ try {
         $labels = if ($name -eq 'origin') { @('origin-0', 'origin-1', 'origin-2', 'origin-3') } else { @($name) }
         foreach ($label in $labels) {
             $placed = Call /pose @{ ship = $pose; camera = $camera }
-            if ([math]::Abs($placed.ship.rot[2] - $pose.rot[2]) -gt 1e-5) { throw "$name lost ship roll." }
+            Assert-Pose $placed.ship $pose "$name ship"
             Render @{ path = Join-Path $OutDir "interior/$label"; frames = 1; fps = 30; width = 1920; height = 1080
                 warmup_frames = 256; outputs = @('png16') } 'interior'
         }
