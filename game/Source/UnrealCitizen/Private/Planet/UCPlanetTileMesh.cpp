@@ -24,8 +24,15 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     const FQuat Rotation = FMatrix(AxisX, AxisY, AxisZ, FVector::ZeroVector).ToQuat().GetNormalized();
     OutPlacement.RelativeTransform = FTransform(Rotation, CenterCm, FVector::OneVector);
 
-    const double TileEdgeM = SCPlanetLattice::NominalEdgeM(BodyRadiusM, uint8(UcTile.level));
-    const int32 StepMm = FMath::Max(1, FMath::RoundToInt32((TileEdgeM / double(Quads)) * 1000.0));
+    // Compute the finest leaf post step once from BodyRadiusM and double it per coarser level so parent/child and
+    // cross-level neighbour edges meet on the exact same millimetre lattice coordinate across all levels.
+    uint8 LatticeK = 6;
+    while (LatticeK < SCPlanetLattice::MaxLevel && SCPlanetLattice::NominalEdgeM(BodyRadiusM, LatticeK) > 1.0) ++LatticeK;
+    const uint8 LeafLevel = uint8(LatticeK - 6);
+    const int32 LeafStepMm = FMath::Max(1, FMath::RoundToInt32(SCPlanetLattice::NominalEdgeM(BodyRadiusM, LatticeK) * 1000.0));
+    const int32 StepMm = (UcTile.level <= LeafLevel)
+        ? int32(FMath::Min<int64>(int64(MAX_int32), int64(LeafStepMm) << (LeafLevel - uint8(UcTile.level))))
+        : FMath::Max(1, FMath::RoundToInt32((SCPlanetLattice::NominalEdgeM(BodyRadiusM, uint8(UcTile.level)) / double(Quads)) * 1000.0));
     const int64 TileSpanMm = int64(StepMm) * int64(Quads);
     OutPlacement.CentreXmm = int64(UcTile.i) * TileSpanMm + TileSpanMm / 2;
     OutPlacement.CentreYmm = int64(UcTile.j) * TileSpanMm + TileSpanMm / 2;

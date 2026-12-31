@@ -334,27 +334,14 @@ public:
 
             const double TimeoutS = FMath::Max(1.0, SCRpcArgs::Num(Body, TEXT("timeout_s"), 120.0));
             const double Started = FPlatformTime::Seconds();
+            AUCPlanetHost* Host = AUCPlanetHost::Find(World);
+            const uint64 ExpectedLoadId = Host ? Host->GetLoadId() : 0;
+            const uint64 ExpectedPoseId = Host ? Host->GetPoseId() : 0;
             TWeakObjectPtr<UWorld> WeakWorld = World;
-            RpcHost.Defer(TEXT("/planet/pose"), TimeoutS, [WeakWorld, Started](bool bTimedOut) -> TSharedPtr<FJsonObject> {
-                AUCPlanetHost* Host = AUCPlanetHost::Find(WeakWorld.Get());
-                if (!Host || !Host->IsLoaded()) return ErrorObj(TEXT("The planet was unloaded while waiting."));
-                if (Host->HasBakeFailed()) return ErrorObj(Host->BakeError());
-                if (Host->IsSettled())
-                {
-                    TSharedRef<FJsonObject> O = Host->StatusJson();
-                    O->SetNumberField(TEXT("waited_s"), FPlatformTime::Seconds() - Started);
-                    return O;
-                }
-                if (bTimedOut)
-                {
-                    TSharedRef<FJsonObject> O = Host->StatusJson();
-                    O->SetBoolField(TEXT("ok"), false);
-                    O->SetStringField(TEXT("error"), TEXT("Timed out waiting for drawn tiles to equal wanted tiles."));
-                    O->SetNumberField(TEXT("waited_s"), FPlatformTime::Seconds() - Started);
-                    return O;
-                }
-                return nullptr;
-            });
+            RpcHost.Defer(TEXT("/planet/pose"), TimeoutS,
+                          [WeakWorld, ExpectedLoadId, ExpectedPoseId, Started](bool bTimedOut) -> TSharedPtr<FJsonObject> {
+                              return UCPlanetRpc::PollPoseWait(WeakWorld.Get(), ExpectedLoadId, ExpectedPoseId, Started, bTimedOut);
+                          });
         });
     }
 
@@ -392,6 +379,35 @@ TSharedRef<FJsonObject> Dispatch(UWorld* World, const FString& Path, const TShar
         return HandlePose(World, Body, bApplied);
     }
     return ErrorObj(FString::Printf(TEXT("Unknown planet route: %s"), *Path));
+}
+
+TSharedPtr<FJsonObject> PollPoseWait(UWorld* World, uint64 ExpectedLoadId, uint64 ExpectedPoseId,
+                                     double StartedWallS, bool bTimedOut)
+{
+    AUCPlanetHost* Host = AUCPlanetHost::Find(World);
+    if (!Host || !Host->IsLoaded())
+        return ErrorObj(TEXT("The planet was unloaded while waiting for /planet/pose."));
+    if (Host->GetLoadId() != ExpectedLoadId)
+        return ErrorObj(TEXT("A new planet was loaded while waiting for /planet/pose."));
+    if (Host->GetPoseId() != ExpectedPoseId)
+        return ErrorObj(TEXT("The /planet/pose wait was superseded by a newer pose."));
+    if (Host->HasBakeFailed())
+        return ErrorObj(Host->BakeError());
+    if (Host->IsSettled())
+    {
+        TSharedRef<FJsonObject> O = Host->StatusJson();
+        O->SetNumberField(TEXT("waited_s"), FPlatformTime::Seconds() - StartedWallS);
+        return O;
+    }
+    if (bTimedOut)
+    {
+        TSharedRef<FJsonObject> O = Host->StatusJson();
+        O->SetBoolField(TEXT("ok"), false);
+        O->SetStringField(TEXT("error"), TEXT("Timed out waiting for drawn tiles to equal wanted tiles."));
+        O->SetNumberField(TEXT("waited_s"), FPlatformTime::Seconds() - StartedWallS);
+        return O;
+    }
+    return nullptr;
 }
 
 void Register()

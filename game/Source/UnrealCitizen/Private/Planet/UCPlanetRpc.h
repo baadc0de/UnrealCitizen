@@ -12,4 +12,8 @@ void Register();
 void Unregister();
 /** Direct route dispatch helper for automation tests (synchronous routes; /planet/pose with wait=true runs synchronously without waiting). */
 TSharedRef<FJsonObject> Dispatch(UWorld* World, const FString& Path, const TSharedPtr<FJsonObject>& Body);
+/** Evaluate one poll of a deferred /planet/pose wait bound to a specific (ExpectedLoadId, ExpectedPoseId).
+ *  Returns nullptr while still waiting, or the reply once settled, superseded, unloaded, replaced, failed or timed out. */
+TSharedPtr<FJsonObject> PollPoseWait(UWorld* World, uint64 ExpectedLoadId, uint64 ExpectedPoseId,
+                                     double StartedWallS, bool bTimedOut);
 } // namespace UCPlanetRpc

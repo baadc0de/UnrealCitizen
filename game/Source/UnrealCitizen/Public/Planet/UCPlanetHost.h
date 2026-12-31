@@ -34,6 +34,8 @@ struct UNREALCITIZEN_API FUCPlanetLoadParams
     /** Empty uses Saved/PlanetCache (second start < 1 s); "none" disables disk caching. */
     FString CacheDir;
     uint32 Threads = 8;
+    /** Star latitude for the surface paint rule (radians); matches ground_maps (0.18 rad). */
+    double SunLatRad = 0.18;
     bool bCorpus = false;
     bool bAirless = false;
 };
@@ -83,10 +85,42 @@ public:
     bool IsBakeReady() const { return bBakeReady; }
     bool HasBakeFailed() const { return bBakeFailed; }
     FString BakeError() const { return BakeFailureText; }
-    /** True while baking, building/installing tiles, or Drawn != Wanted. */
+    /** Monotonic process-wide identifier for the current load (0 when unloaded). */
+    uint64 GetLoadId() const { return LoadGeneration; }
+    /** Monotonic identifier incremented on every accepted SetPoseLeg call for this load. */
+    uint64 GetPoseId() const { return PoseGeneration; }
+    uint32 GetBodyK() const { return BodyInfo.k; }
+    uint32 GetLeafLevel() const { return BodyInfo.levels > 0 ? BodyInfo.levels - 1 : 0; }
+    FString GetGroundMaterialKind() const { return GroundMaterialKind; }
+    bool AreOrbitMapsMatched() const { return bOrbitMapsMatched; }
+    int32 GetFailedTileCount() const { return GivenUpTileCount; }
+    /** True while baking, building/installing tiles, or actionable requests remain. */
     bool IsBusy() const;
-    /** True once baked, all requests/workers/installs drained, and Drawn equals Wanted. */
+    /** True once baked, all actionable requests/workers/installs drained, and Drawn equals Wanted (or only given-up tiles remain). */
     bool IsSettled() const;
+
+    struct FDrawnTileInfo
+    {
+        FSCPlanetNode Node;
+        const UStaticMeshComponent* Component = nullptr;
+    };
+    /** Snapshot all currently drawn host-installed tile components (for the 1 cm gate and inspection). */
+    void GetDrawnTiles(TArray<FDrawnTileInfo>& Out) const;
+    /** Query exact ground height in mm above the reference sphere under a body-frame unit direction. */
+    bool QueryHeightMm(const FVector& UnitDir, int32& OutMm) const;
+
+    /** Test support: override the prepared planet content root (default "/Game/SC/Planet"). */
+    void SetGroundContentRootForTest(const FString& Root);
+    /** Test support: inject deterministic worker tile failures for matching nodes. */
+    void SetTileFailFilterForTest(TFunction<bool(const FSCPlanetNode&)> Filter);
+    /** Test support: advance the host's retry back-off clock without sleeping. */
+    void AdvanceClockForTest(double DeltaSeconds);
+    /** Test support: wait for all currently launched worker tasks to finish without stepping the host. */
+    void WaitForInFlightTasksForTest();
+    int32 GetWorkerLaunchCountForTest(const FSCPlanetNode& Node) const;
+    bool WasNodeInstalledForTest(const FSCPlanetNode& Node) const;
+    int32 GetInstalledTileCountForTest() const { return InstalledTileCount; }
+    int32 GetDiscardedObsoleteCountForTest() const { return DiscardedObsoleteCount; }
 
     TSharedRef<FJsonObject> StatusJson() const;
     static TSharedRef<FJsonObject> UnloadedStatusJson();
@@ -110,20 +144,33 @@ private:
         FString Error;
     };
 
+    struct FTileFailure
+    {
+        int32 Attempts = 0;
+        double RetryAfterWallS = 0.0;
+        bool bGivenUp = false;
+    };
+
     struct FWorkerState;
 
     void InstallSceneAndSky();
     void ApplyAirlessSetting();
     void UpdateSunRotation();
     void ApplyPoseNow();
+    double CurrentWallSeconds() const;
     double QueryGroundHeightM(const FVector& UnitDir) const;
     double MedianFrameMs() const;
     bool DrawnEqualsWanted() const;
+    bool HasActionableRequests() const;
+    void RecordTileFailure(const FSCPlanetNode& Node, double NowWallS);
+    void RunSelection(TSet<FSCPlanetNode>& OutBuiltNodeSet);
     void DestroyTileEntry(FBuiltTile& Entry);
 
     TSharedPtr<FWorkerState> Workers;
     TArray<UE::Tasks::FTask> ActiveTasks;
     bool bHandleCounted = false;
+    uint64 LoadGeneration = 0;
+    uint64 PoseGeneration = 0;
 
     FUCPlanetLoadParams LoadParams;
     UcPlanetStatus LastBakeStatus{};
@@ -133,6 +180,9 @@ private:
     bool bBakeFailed = false;
     FString BakeFailureText;
     bool bBottomRadiusUpdated = false;
+    FString GroundContentRoot;
+    FString GroundMaterialKind = TEXT("none");
+    bool bOrbitMapsMatched = false;
 
     FSCPlanetBoundCache BoundCache;
     FSCPlanetSelection LastSelection;
@@ -140,7 +190,17 @@ private:
     TSet<FSCPlanetNode> Drawn;
     TSet<FSCPlanetNode> InFlight;
     TArray<FCompletedTile> PendingInstall;
+    TMap<FSCPlanetNode, FTileFailure> FailedTiles;
+    int32 GivenUpTileCount = 0;
     bool bNeedSelection = true;
+
+    // Test hooks and counters
+    TFunction<bool(const FSCPlanetNode&)> TileFailFilterForTest;
+    double TestClockOffsetS = 0.0;
+    TMap<FSCPlanetNode, int32> WorkerLaunchCounts;
+    TSet<FSCPlanetNode> InstalledNodesForTest;
+    int32 InstalledTileCount = 0;
+    int32 DiscardedObsoleteCount = 0;
 
     // Camera / PoseAt state
     FUCPlanetLeg ActiveLeg;
