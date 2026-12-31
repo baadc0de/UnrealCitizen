@@ -18,3 +18,20 @@ public:
     /** Trim whitespace, verify 64 hexadecimal characters, and output lowercase canonical hex. */
     static bool ParseHex(const FString& Raw, FString& OutCanonicalHex);
 };
+
+namespace UCPlanetGroundFormat
+{
+/** Bumped when SCPreparePlanetGround's material parameter layout changes (v2: packed Texture2DArray layers). */
+inline constexpr int32 CurrentVersion = 2;
+} // namespace UCPlanetGroundFormat
+
+/** Preparation format version attached to MI_SC_PlanetGround and MI_SC_PlanetGroundBody by SCPreparePlanetGround. */
+UCLASS()
+class UNREALCITIZEN_API UUCPlanetGroundVersion final : public UAssetUserData
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY()
+    int32 Version = 0;
+};

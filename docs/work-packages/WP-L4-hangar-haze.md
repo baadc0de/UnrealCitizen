@@ -70,7 +70,7 @@ Uncommitted console trial (`sc.Fog.Trial`) in `hangar_lrgtop_001` with `DRAK_Cut
 3. **PR 3 — Shared fog host, volumes and fog lights (`SCBridge`, `SCBridgeImport`, `UnrealCitizenEditor`).** `USCVolumetricFog` serves both the sky and saved `M_SC_FogVolume` box and ellipsoid components from `SCPackageReader`. The light importer applies `affects_fog`, `fog_multiplier`, the fog-only bulb floor and the Basic lighting shadow policy. `sc.Look.Haze` controls local haze. The format step is shared by the package cache and the level stamp. Tests cover fog lights, volume import, viewer geometry and the outdoor rays.
 4. **PR 4 — Calibration and idle-machine GPU gate.** Calibrate `globalDensity`/`fogMultiplier`/falloff/noise on hangars, rest stop and C2; verify Basic lighting VSM cost and `bComputeFogPerPixel` on canopies; record clean 1080p/4K numbers on RTX 4090 (and RTX 3080 when available).
 
-**Format step.** PR 1 moved `CACHE_FORMAT_VERSION` and `FUCPrepared::StampFormat` from 85 to 86 for `fog_multiplier`. PR 3 moved both to 87 for saved fog volumes and fog-only lights. PR 4 moves both to 88 because the volume component now saves its authored inputs.
+**Format step.** PR 1 moved `CACHE_FORMAT_VERSION` and `FUCPrepared::StampFormat` from 85 to 86 for `fog_multiplier`. PR 3 moved both to 87 for saved fog volumes and fog-only lights. PR 4 moves both from 88 to 89 because the volume component now saves its authored inputs.
 
 `sc.Look.Haze 0` disables the authored volume meshes and local light scattering. Low cloud quality also disables them. The sky's god rays keep their own switch and share the same world fog actor while active. `sc.Look.HazeStrength` defaults to 1 and changes the volume extinction immediately in both imported and prepared scenes.
 

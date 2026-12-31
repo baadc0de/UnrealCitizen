@@ -25,6 +25,7 @@
 #include "Planet/UCPlanetHost.h"
 #include "Planet/UCPlanetOrbitKey.h"
 #include "Planet/UCPlanetRpc.h"
+#include "Planet/UCPlanetTileBuilder.h"
 #include "SCTerrainTile.h"
 #include "SCViewerSubsystem.h"
 
@@ -367,6 +368,55 @@ bool FUCPlanetGroundMaterialTest::RunTest(const FString&)
         AttachOrbitKey(TexNormal, OtherSeedKey);
         TestFalse(TEXT("disagreeing BodyAlbedo and BodyNormal keys rejected"),
                   UCPlanetGround::OrbitMapsMatchKey(SynthBody, BaseKey, Detail));
+
+        // 1b. Preparation format version check: unversioned and older versions are refused in one line naming
+        //     SCPreparePlanetGround; CurrentVersion loads cleanly.
+        UMaterialInstanceDynamic* SynthNear = UMaterialInstanceDynamic::Create(GroundBase, GetTransientPackage());
+        AttachOrbitKey(TexNormal, BaseKey);
+        FString Kind;
+        bool bOrbitMatched = false;
+
+        TestFalse(TEXT("unversioned near material rejected"), UCPlanetGround::HasCurrentPrepVersion(SynthNear, Detail));
+        TestTrue(TEXT("unversioned refusal names SCPreparePlanetGround on one line"),
+                 Detail.Contains(TEXT("-run=SCPreparePlanetGround")) && !Detail.Contains(TEXT("\n")));
+
+        UMaterialInterface* Resolved = UCPlanetGround::ResolveLoadedMaterials(
+            GetTransientPackage(), SynthNear, SynthBody, TEXT("/Game/SC/Planet"), BaseKey, Kind, bOrbitMatched, Detail);
+        TestNotNull(TEXT("unversioned ResolveLoadedMaterials falls back"), Resolved);
+        TestEqual(TEXT("unversioned materials fall back instead of showing defaults"), Kind, FString(TEXT("fallback")));
+        TestFalse(TEXT("unversioned materials do not claim orbit match"), bOrbitMatched);
+        TestTrue(TEXT("unversioned ResolveLoadedMaterials detail names command"),
+                 Detail.Contains(TEXT("-run=SCPreparePlanetGround")) && !Detail.Contains(TEXT("\n")));
+
+        auto StampVersion = [](UMaterialInterface* Mat, int32 VerNum)
+        {
+            Mat->RemoveUserDataOfClass(UUCPlanetGroundVersion::StaticClass());
+            auto* Ver = NewObject<UUCPlanetGroundVersion>(Mat);
+            Ver->Version = VerNum;
+            Mat->AddAssetUserData(Ver);
+        };
+        StampVersion(SynthNear, UCPlanetGroundFormat::CurrentVersion - 1);
+        StampVersion(SynthBody, UCPlanetGroundFormat::CurrentVersion - 1);
+        TestFalse(TEXT("old format version rejected"), UCPlanetGround::HasCurrentPrepVersion(SynthNear, Detail));
+        UCPlanetGround::ResolveLoadedMaterials(
+            GetTransientPackage(), SynthNear, SynthBody, TEXT("/Game/SC/Planet"), BaseKey, Kind, bOrbitMatched, Detail);
+        TestEqual(TEXT("old format version falls back"), Kind, FString(TEXT("fallback")));
+        TestTrue(TEXT("old format refusal names command on one line"),
+                 Detail.Contains(TEXT("-run=SCPreparePlanetGround")) && !Detail.Contains(TEXT("\n")));
+
+        StampVersion(SynthNear, UCPlanetGroundFormat::CurrentVersion);
+        StampVersion(SynthBody, UCPlanetGroundFormat::CurrentVersion);
+        TestTrue(TEXT("current format version accepted"), UCPlanetGround::HasCurrentPrepVersion(SynthNear, Detail));
+        Resolved = UCPlanetGround::ResolveLoadedMaterials(
+            GetTransientPackage(), SynthNear, SynthBody, TEXT("/Game/SC/Planet"), BaseKey, Kind, bOrbitMatched, Detail);
+        TestEqual(TEXT("current format version with matching orbit loads body"), Resolved, static_cast<UMaterialInterface*>(SynthBody));
+        TestEqual(TEXT("current format version reports planet_ground_body"), Kind, FString(TEXT("planet_ground_body")));
+        TestTrue(TEXT("current format version reports orbit match"), bOrbitMatched);
+        Resolved = UCPlanetGround::ResolveLoadedMaterials(
+            GetTransientPackage(), SynthNear, SynthBody, TEXT("/Game/SC/Planet"), OtherSeedKey, Kind, bOrbitMatched, Detail);
+        TestEqual(TEXT("current format version without orbit match loads near"), Resolved, static_cast<UMaterialInterface*>(SynthNear));
+        TestEqual(TEXT("current format version reports planet_ground"), Kind, FString(TEXT("planet_ground")));
+        TestFalse(TEXT("mismatched orbit reports no orbit match"), bOrbitMatched);
     }
 
     // 2. Host material selection: corpus body refuses foreign orbit maps and selects MI_SC_PlanetGround when
@@ -619,6 +669,181 @@ bool FUCPlanetObsoleteTileDiscardTest::RunTest(const FString&)
 
     UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>());
     TestEqual(TEXT("zero open handles after obsolete discard test"), AUCPlanetHost::OpenHandleCount(), 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetLaunchSettingsRefusalTest, "UnrealCitizen.Planet.LaunchSettings", HostTestFlags)
+bool FUCPlanetLaunchSettingsRefusalTest::RunTest(const FString&)
+{
+    FPlanetTestWorld TestWorld;
+    UWorld* World = TestWorld.World;
+    FEnablePlanetGuard Guard(1);
+
+    // Under default headless launch (without -ini overrides), check_launch_settings=true must refuse in one line
+    // and leak zero handles and zero host actors.
+    const TSharedRef<FJsonObject> LoadBody = MakeCorpusLoadJson();
+    LoadBody->SetBoolField(TEXT("check_launch_settings"), true);
+    const TSharedRef<FJsonObject> Res = UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), LoadBody);
+    TestFalse(TEXT("missing launch settings refused by /planet/load"), Res->GetBoolField(TEXT("ok")));
+    const FString Err = Res->GetStringField(TEXT("error"));
+    TestTrue(TEXT("refusal is a single non-empty line"), !Err.IsEmpty() && !Err.Contains(TEXT("\n")));
+    TestTrue(TEXT("refusal names r.Nanite.Streaming.NumInitialRootPages"), Err.Contains(TEXT("r.Nanite.Streaming.NumInitialRootPages")));
+    TestNull(TEXT("refused load leaves no host actor"), AUCPlanetHost::Find(World));
+    TestEqual(TEXT("refused load leaks 0 handles"), AUCPlanetHost::OpenHandleCount(), 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetPipelineWarmupTest, "UnrealCitizen.Planet.PipelineWarmup", HostTestFlags)
+bool FUCPlanetPipelineWarmupTest::RunTest(const FString&)
+{
+    FUCPlanetPipelineWarmup Warmup;
+    // Before Start, warmup must NOT claim pipelines are already ready.
+    TestFalse(TEXT("default warmup starts not ready"), Warmup.IsReady());
+
+    // Submit an incomplete graph event (simulating async PSO compilation): IsReady() must wait for it.
+    FGraphEventRef PendingPso = FGraphEvent::CreateGraphEvent();
+    Warmup.StartWithEventsForTest({PendingPso});
+    TestFalse(TEXT("IsReady() returns false while submitted PSO event is incomplete"), Warmup.IsReady());
+    TestFalse(TEXT("IsReady() stays false on repeated polls while event is incomplete"), Warmup.IsReady());
+
+    // Completing the event must immediately flip IsReady() to true.
+    PendingPso->DispatchSubsequents();
+    TestTrue(TEXT("IsReady() becomes true once all submitted PSO events complete"), Warmup.IsReady());
+
+    // Submitting a new incomplete event after a previous warmup must reset readiness and wait again.
+    FGraphEventRef SecondPso = FGraphEvent::CreateGraphEvent();
+    Warmup.StartWithEventsForTest({SecondPso});
+    TestFalse(TEXT("new Start waits for newly submitted incomplete PSO event"), Warmup.IsReady());
+    SecondPso->DispatchSubsequents();
+    TestTrue(TEXT("IsReady() becomes true once second PSO event completes"), Warmup.IsReady());
+
+    // Empty event list (all PSOs already cached) is ready immediately.
+    Warmup.StartWithEventsForTest({});
+    TestTrue(TEXT("empty PSO event list is immediately ready"), Warmup.IsReady());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetHiddenHostTest, "UnrealCitizen.Planet.HiddenHost", HostTestFlags)
+bool FUCPlanetHiddenHostTest::RunTest(const FString&)
+{
+    if (!TestTrue(TEXT("ucsim supports UC_CAP_PLANET"), UCSim::HasPlanet())) return false;
+
+    FPlanetTestWorld TestWorld;
+    UWorld* World = TestWorld.World;
+    FEnablePlanetGuard Guard(1);
+
+    const TSharedRef<FJsonObject> Loaded = UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), MakeCorpusLoadJson());
+    if (!TestTrue(TEXT("loaded corpus for hidden host test"), Loaded->GetBoolField(TEXT("ok")))) return false;
+    AUCPlanetHost* Host = AUCPlanetHost::Find(World);
+    if (!TestNotNull(TEXT("host exists"), Host)) return false;
+
+    // Hide the planet host before tiles register: Unreal creates no scene proxy for hidden actors,
+    // so the factory must treat hidden components as standing, enter roots, and settle cleanly.
+    Host->SetActorHiddenInGame(true);
+    if (!TestTrue(TEXT("high orbit pose set"), UCPlanetRpc::Dispatch(World, TEXT("/planet/pose"), MakePoseJson(0.0, 0.0, 30000.0))->GetBoolField(TEXT("ok"))))
+        return false;
+    if (!TestTrue(TEXT("hidden host settles without stalling on missing proxies"),
+                  PumpUntil(Host, [Host] { return Host->IsSettled(); })))
+        return false;
+
+    TArray<AUCPlanetHost::FDrawnTileInfo> Drawn;
+    Host->GetDrawnTiles(Drawn);
+    TestTrue(TEXT("roots entered Drawn while host is hidden"), Drawn.Num() > 0);
+    for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
+    {
+        TestFalse(TEXT("hidden host component ShouldRender is false"), Info.Component->ShouldRender());
+        TestFalse(TEXT("hidden host component ShouldComponentAddToScene is false"), Info.Component->ShouldComponentAddToScene());
+        // With bNoRendering=false (real GPU path), hidden component with null proxy must count as standing.
+        TestTrue(TEXT("hidden component counts as proxy-ready even with rendering enabled"),
+                 FUCPlanetTileBuilder::IsComponentProxyReady(Info.Component, /*bNoRendering*/ false));
+    }
+
+    // Show the host again: every drawn tile component becomes renderable and expects a real scene proxy.
+    Host->SetActorHiddenInGame(false);
+    Host->StepHost(0.016f);
+    for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
+    {
+        TestTrue(TEXT("shown component is registered"), Info.Component->IsRegistered());
+        TestNotNull(TEXT("shown component holds its static mesh"), Info.Component->GetStaticMesh().Get());
+        TestTrue(TEXT("shown component ShouldRender is true"), Info.Component->ShouldRender());
+        TestTrue(TEXT("shown component ShouldComponentAddToScene is true"), Info.Component->ShouldComponentAddToScene());
+        // Under -nullrhi GetSceneProxy() is null, so bNoRendering=false now properly requires a real proxy.
+        TestFalse(TEXT("visible component with null proxy waits for a real proxy when rendering is enabled"),
+                  FUCPlanetTileBuilder::IsComponentProxyReady(Info.Component, /*bNoRendering*/ false));
+    }
+
+    UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>());
+    TestEqual(TEXT("zero open handles after hidden host test"), AUCPlanetHost::OpenHandleCount(), 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetLegPlaybackStatusTest, "UnrealCitizen.Planet.LegPlayback", HostTestFlags)
+bool FUCPlanetLegPlaybackStatusTest::RunTest(const FString&)
+{
+    if (!TestTrue(TEXT("ucsim supports UC_CAP_PLANET"), UCSim::HasPlanet())) return false;
+
+    FPlanetTestWorld TestWorld;
+    UWorld* World = TestWorld.World;
+    FEnablePlanetGuard Guard(1);
+
+    if (!TestTrue(TEXT("loaded corpus"), UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), MakeCorpusLoadJson())->GetBoolField(TEXT("ok"))))
+        return false;
+    AUCPlanetHost* Host = AUCPlanetHost::Find(World);
+    if (!TestNotNull(TEXT("host exists"), Host)) return false;
+
+    // Settle at starting pose (lat=0, lon=0, 200 m).
+    if (!TestTrue(TEXT("start pose set"), UCPlanetRpc::Dispatch(World, TEXT("/planet/pose"), MakePoseJson(0.0, 0.0, 200.0, 90.0, -10.0))->GetBoolField(TEXT("ok"))))
+        return false;
+    if (!TestTrue(TEXT("start pose settled"), PumpUntil(Host, [Host] { return Host->IsSettled(); }))) return false;
+
+    // Play a short 1 s linear flight leg eastward (~300 m/s on the 10 km corpus body -> ~1.72 deg lon in 1 s).
+    TSharedRef<FJsonObject> LegReq = MakeShared<FJsonObject>();
+    LegReq->SetBoolField(TEXT("play"), true);
+    LegReq->SetBoolField(TEXT("linear"), true);
+    auto MakeLegKey = [](double Lon, double T) {
+        TSharedRef<FJsonObject> K = MakeShared<FJsonObject>();
+        K->SetNumberField(TEXT("lat"), 0.0);
+        K->SetNumberField(TEXT("lon"), Lon);
+        K->SetNumberField(TEXT("height"), 200.0);
+        K->SetNumberField(TEXT("heading"), 90.0);
+        K->SetNumberField(TEXT("pitch"), -10.0);
+        K->SetNumberField(TEXT("t"), T);
+        return MakeShared<FJsonValueObject>(K);
+    };
+    LegReq->SetArrayField(TEXT("leg"), {MakeLegKey(0.0, 0.0), MakeLegKey(1.72, 1.0)});
+
+    const TSharedRef<FJsonObject> PlayRes = UCPlanetRpc::Dispatch(World, TEXT("/planet/pose"), LegReq);
+    TestTrue(TEXT("leg playback accepted"), PlayRes->GetBoolField(TEXT("ok")));
+    TestTrue(TEXT("leg is playing"), Host->IsPlayingLeg());
+
+    const uint64 LoadId = Host->GetLoadId();
+    const uint64 PoseId = Host->GetPoseId();
+    const double StartS = FPlatformTime::Seconds();
+    TestFalse(TEXT("leg wait stays pending while playing"),
+              UCPlanetRpc::PollPoseWait(World, LoadId, PoseId, StartS, false, true).IsValid());
+
+    for (int32 K = 0; K < 70 && Host->IsPlayingLeg(); ++K)
+    {
+        Host->StepHost(0.016f);
+        FPlatformProcess::Sleep(0.001f);
+    }
+    TestFalse(TEXT("leg finished playback"), Host->IsPlayingLeg());
+
+    const TSharedPtr<FJsonObject> Done = UCPlanetRpc::PollPoseWait(World, LoadId, PoseId, StartS, false, true);
+    if (TestTrue(TEXT("leg wait replies when playback finishes"), Done.IsValid()))
+    {
+        TestTrue(TEXT("leg reply ok"), Done->GetBoolField(TEXT("ok")));
+        TestTrue(TEXT("status reports plain_rate_tiles_s > 0"), Done->GetNumberField(TEXT("plain_rate_tiles_s")) > 0.0);
+        TestTrue(TEXT("status reports camera_speed_mps > 100"), Done->GetNumberField(TEXT("camera_speed_mps")) > 100.0);
+        TestTrue(TEXT("status reports queues object"), Done->HasTypedField<EJson::Object>(TEXT("queues")));
+        TestTrue(TEXT("status reports launch_settings object"), Done->HasTypedField<EJson::Object>(TEXT("launch_settings")));
+        TestTrue(TEXT("status reports double_draw_frames"), Done->HasField(TEXT("double_draw_frames")));
+        TestEqual(TEXT("status reports 0 holes during leg"), int32(Done->GetNumberField(TEXT("holes_seen"))), 0);
+        TestTrue(TEXT("status reports gt_ms_per_tile"), Done->HasField(TEXT("gt_ms_per_tile")));
+    }
+
+    UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>());
+    TestEqual(TEXT("zero open handles after leg playback test"), AUCPlanetHost::OpenHandleCount(), 0);
     return !HasAnyErrors();
 }
 #endif

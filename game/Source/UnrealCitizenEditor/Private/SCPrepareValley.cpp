@@ -4,6 +4,7 @@
 #include "SCFootSurface.h"
 #include "SCFoliageWind.h"
 #include "SCPlantWind.h"
+#include "SCGroundArrays.h"
 #include "SCImporter.h"
 #include "SCMaterialBuilder.h"
 #include "SCMeshImporter.h"
@@ -13,6 +14,7 @@
 #include "SCPlayerKit.h"
 #include "SCPrepareDeep.h"
 #include "SCPreparePlantWind.h"
+#include "SCTerrainLayerAtlas.h"
 #include "SCTextureImporter.h"
 #include "SCVehicle.h"
 #include "Components/DirectionalLightComponent.h"
@@ -26,6 +28,7 @@
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
+#include "Engine/Texture2DArray.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
@@ -175,32 +178,23 @@ FSCDerivedMesh ContactMesh(const FValley& Valley, const TArray<FTriangle>& Trian
     return Out;
 }
 
-/** The ground's layers, blended by the tiles' vertex colours. Null when a picture of theirs does not read. */
+/** The ground's packed Texture2DArray layers (WP-W10 PR 1). Null when a picture does not read. */
 UMaterialInstanceDynamic* GroundMaterial(ASCVehicle& Place, const FSCPackageSource& Package, const FSCMaterialDesc& Desc, FString& Error)
 {
-    TArray<FSCTextureKey> Keys;
-    Desc.Textures.GenerateValueArray(Keys);
-    TMap<FSCTextureKey, UTexture2D*> Textures;
-    for (FSCDecodedTexture& Decoded : FSCTextureImporter::DecodeAll(Package, Keys))
-    {
-        const FSCTextureKey Key = Decoded.Key;
-        if (!Decoded.Error.IsEmpty())
-        {
-            Error = Key.Path + TEXT(": ") + Decoded.Error;
-            return nullptr;
-        }
-        UTexture2D* Texture = FSCTextureImporter::Create(MoveTemp(Decoded), &Place);
-        Textures.Add(Key, Texture);
-        Place.Textures.Add(Texture);
-        Place.SourcePaths.Add(Texture, FString::Printf(TEXT("%s#%d"), *Key.Path, int32(Key.Role))); // as an import names it: one pooled asset
-    }
+    FSCBuiltGroundArrays Arrays;
+    if (!SCGroundArrays::Build(Package, Desc.GroundLayers, &Place, FString(), Arrays, Error)) return nullptr;
+    TMap<FSCTextureKey, UTexture2D*> EmptyTextures;
     TArray<FString> Warnings;
-    UMaterialInstanceDynamic* Material = FSCMaterialBuilder::Create(Desc, Textures, &Place, Warnings);
+    UMaterialInstanceDynamic* Material = FSCMaterialBuilder::Create(Desc, EmptyTextures, &Place, Warnings);
     if (!Material || !Warnings.IsEmpty())
     {
         Error = TEXT("the ground's material: ") + FString::Join(Warnings, TEXT("; "));
         return nullptr;
     }
+    Arrays.ApplyToDynamic(*Material);
+    Place.SourcePaths.Add(Arrays.Color, Arrays.SourceKeyPrefix + TEXT("_Color"));
+    Place.SourcePaths.Add(Arrays.Normal, Arrays.SourceKeyPrefix + TEXT("_Normal"));
+    Place.SourcePaths.Add(Arrays.SmoothHeight, Arrays.SourceKeyPrefix + TEXT("_SmoothHeight"));
     Place.Materials.Add(Material);
     return Material;
 }
@@ -609,11 +603,35 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
     Ground->SetScalarParameterValue(TEXT("UseCoverWeights"), Valley.Core.Cover.IsEmpty() ? 0.f : 1.f);
     Ground->SetScalarParameterValue(TEXT("CoreHalfM"), float(Valley.Core.Posts - 1) * Valley.Core.StepMm / 2000.f);
 
-    const auto AddGround = [&](const FSCTerrainTile& Posts, const FString& Name, const TCHAR* GridName) {
+    // Size the shared 2D layer atlas from the exact number of valley ground tiles (core + ring + far).
+    int32 FarTileCount = 0;
+    int32 MaxQuads = FMath::Max(Valley.Core.TileQuads, Valley.Ring.TileQuads);
+    if (Valley.Far.Posts)
+    {
+        const int32 FarAlong = (Valley.Far.Posts - 1) / Valley.Far.TileQuads;
+        FarTileCount = FarAlong * FarAlong - 4;
+        MaxQuads = FMath::Max(MaxQuads, Valley.Far.TileQuads);
+    }
+    FSCTerrainLayerAtlas Atlas;
+    const int32 TotalGroundTiles = FMath::Max(1, Valley.Tiles.Num() + FarTileCount);
+    if (!Atlas.Init(MaxQuads + 1, TotalGroundTiles, 0, Place, /*bKeepCpuMirror*/ true))
+    {
+        Error = TEXT("cannot initialize the valley ground layer atlas");
+        return nullptr;
+    }
+
+    const auto AddGround = [&](FSCTerrainTile Posts, const FString& Name, const TCHAR* GridName) {
+        Posts.bUV0FromCentre = true;
         UStaticMesh* Mesh = SCTerrainTile::Build(Posts, Place, FName(*(TEXT("SM_Ground_") + Name)));
         if (!Mesh)
         {
             Error = TEXT("the ground tile ") + Name + TEXT(" was not built (TERRAIN_TILE in the log)");
+            return false;
+        }
+        const int32 Slot = Atlas.Acquire();
+        if (Slot == INDEX_NONE || !Atlas.UploadTile(Slot, Posts))
+        {
+            Error = TEXT("the ground layer atlas could not store tile ") + Name;
             return false;
         }
         Place->Meshes.Add(Mesh);
@@ -622,6 +640,11 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
         Drawn->SetRelativeLocation(FVector(Posts.CentreMm) / 10.0);
         Drawn->SetStaticMesh(Mesh);
         SCTerrainTile::SetUp(*Drawn, Ground);
+        Drawn->SetDefaultCustomPrimitiveDataFloat(0, float(Posts.CentreMm.X) / 1000.f);
+        Drawn->SetDefaultCustomPrimitiveDataFloat(1, float(Posts.CentreMm.Y) / 1000.f);
+        Drawn->SetCustomPrimitiveDataFloat(0, float(Posts.CentreMm.X) / 1000.f);
+        Drawn->SetCustomPrimitiveDataFloat(1, float(Posts.CentreMm.Y) / 1000.f);
+        FSCTerrainLayerAtlas::SetComponentSlot(*Drawn, Slot, float(Posts.StepMm) / 1000.f, Posts.Quads);
         Drawn->RegisterComponent();
         return true;
     };
@@ -798,6 +821,14 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
             }
         }
     }
+    if (!Atlas.FlushCpuMirrorToBulkData())
+    {
+        Error = TEXT("cannot flush the valley ground layer atlas");
+        return nullptr;
+    }
+    Atlas.BindMaterial(*Ground);
+    Place->Textures.Add(Atlas.GetTexture());
+    Place->SourcePaths.Add(Atlas.GetTexture(), Source + TEXT("/ground_layer_atlas"));
     for (const auto& [Key, Component] : WindComponents) Component->RegisterComponent();
     Kit->Destroy();
     Place->bCollisionBuilt = Place->bCollisionReady = true;

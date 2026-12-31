@@ -26,6 +26,8 @@
 #include "StaticMeshEngineData.h"
 #include "StaticMeshEditorData.h"
 #include "Engine/Texture2D.h"
+#include "Engine/Texture2DArray.h"
+#include "RenderCooker/TextureBuildData.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
@@ -87,6 +89,14 @@ FString ContentId(const UObject* Object, const FString& Fallback)
         Mip.BulkData.Unlock();
         if (!Data) return Fallback;
         return FString::Printf(TEXT("%016llx_%dx%d_%d"), Hash.Hash, Mip.SizeX, Mip.SizeY, int32(Platform->PixelFormat));
+    }
+    if (const auto* Array = Cast<UTexture2DArray>(Object))
+    {
+        const auto& Source = Array->GetPartial<FTextureBuildData>().Source;
+        if (Source.IsValid())
+            return FString::Printf(TEXT("%s_%lldx%lldx%d_%d"), *Source.GetId().ToString(),
+                                   int64(Source.GetSizeX()), int64(Source.GetSizeY()), Source.GetNumSlices(), int32(Array->CompressionSettings.GetValue()));
+        return Fallback;
     }
     return Fallback;
 }
