@@ -20,8 +20,9 @@ TAutoConsoleVariable<int32> CVarHaze(TEXT("sc.Look.Haze"), 1,
 TAutoConsoleVariable<float> CVarHazeStrength(TEXT("sc.Look.HazeStrength"), 1.f,
     TEXT("Scale authored haze extinction (1 = normal)."));
 
-// StarCitizen.exe 5.0.205.51942 sub_140ba3530 and sub_140828620.
-constexpr float FogExtinctionScale = 0.3f;
+// Match the existing bay haze and cap the optical depth across larger volumes.
+constexpr float FogExtinctionScale = 0.25f;
+constexpr float FogMaxOpticalDepth = 2.f;
 
 float HazeStrength()
 {
@@ -32,7 +33,8 @@ float HazeStrength()
 
 float FSCFogVolumeAuthored::ExtinctionPerM() const
 {
-    return FMath::Max(0.f, GlobalDensity) * FogExtinctionScale;
+    const double LengthM = FMath::Max(SizeM.GetMax(), UE_DOUBLE_SMALL_NUMBER);
+    return float(FMath::Min(double(FMath::Max(0.f, GlobalDensity) * FogExtinctionScale), FogMaxOpticalDepth / LengthM));
 }
 
 FVector3f FSCFogVolumeAuthored::RampCoefficients() const
@@ -119,8 +121,7 @@ void USCVolumetricFog::RegisterVolume(USCFogVolumeComponent& Volume)
         Color.R, Color.G, Color.B, 1.f,
         float(HalfExtent.X), float(HalfExtent.Y), float(HalfExtent.Z), 0.f,
         float(Data.FalloffDirection.X), float(Data.FalloffDirection.Y), float(Data.FalloffDirection.Z), 0.f,
-        Ramp.X, Ramp.Y, Ramp.Z, Data.DensityOffset,
-        float(Data.SizeM.X), float(Data.SizeM.Y), float(Data.SizeM.Z), 0.f, Data.FalloffShift,
+        Ramp.X, Ramp.Y, Ramp.Z, Data.DensityOffset, Data.FalloffShift,
     };
     Volume.SetCustomPrimitiveDataFloatArray(USCFogVolumeComponent::ExtinctionDataIndex, MakeArrayView(MaterialData));
     Volume.SetVisibility(IsHazeEnabled());

@@ -2181,8 +2181,8 @@ def fog_volume_master():
         float3 axes = abs(position);
         float radius = lerp(max(axes.x, max(axes.y, axes.z)), length(position), Ellipsoid);
         float edge = smoothstep(0, max(SoftEdges, 0.0001), 1 - radius * radius);
-        float heightM = dot(position * (SizeM * 0.5), FalloffDirection) - FalloffShift;
-        float profile = saturate(edge * exp(min(80, -FalloffScale * heightM)));
+        float height = max(0, dot(position, FalloffDirection) - FalloffShift);
+        float profile = edge * exp2(-max(0, FalloffScale) * height);
         float depthM = DepthCm * 0.01;
         float ramp = smoothstep(0, 1, depthM * RampSlope + RampBias);
         return Extinction * step(radius, 1) * max(0, profile + DensityOffset - 1)
@@ -2190,10 +2190,9 @@ def fog_volume_master():
         """, unreal.CustomMaterialOutputType.CMOT_FLOAT1, P=p, DepthCm=depth,
         Extinction=scalar("Extinction", 8), Ellipsoid=scalar("Ellipsoid", 9),
         SoftEdges=scalar("SoftEdges", 10), FalloffScale=scalar("FalloffScale", 11),
-        HalfExtent=vector("HalfExtent", 16, (50, 50, 50)), FalloffShift=scalar("FalloffShift", 32),
+        HalfExtent=vector("HalfExtent", 16, (50, 50, 50)), FalloffShift=scalar("FalloffShift", 28),
         FalloffDirection=vector("FalloffDirection", 20, (0, 0, 1)), DensityOffset=scalar("DensityOffset", 27, 1),
-        RampSlope=scalar("RampSlope", 24), RampBias=scalar("RampBias", 25), RampInfluence=scalar("RampInfluence", 26),
-        SizeM=vector("SizeM", 28, (1, 1, 1)))
+        RampSlope=scalar("RampSlope", 24), RampBias=scalar("RampBias", 25), RampInfluence=scalar("RampInfluence", 26))
     fog = g.node(unreal.MaterialExpressionSubstrateVolumetricFogCloudBSDF)
     g.link(*extinction, fog, "Extinction")
     g.link(*vector("FogColor", 12, (1, 1, 1)), fog, "Albedo")

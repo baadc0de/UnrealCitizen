@@ -727,9 +727,9 @@ bool FSCFogAuthoredStrengthTest::RunTest(const FString&)
         FVector Ramp;
         float Base, Before, Midpoint;
     } Cases[] = {
-        {TEXT("large bay"), FVector(130, 200, 66), 0.03f, FVector(2, 10, 0.9), 0.009f, 0.0009f, 0.00495f},
-        {TEXT("XL bay"), FVector(256, 360, 240), 0.03f, FVector(2, 10, 0.9), 0.009f, 0.0009f, 0.00495f},
-        {TEXT("hold ellipsoid"), FVector(18.600033, 54.499741, 14.61002), 0.1f, FVector(7.5, 30, 1), 0.03f, 0.f, 0.015f},
+        {TEXT("large bay"), FVector(130, 200, 66), 0.03f, FVector(2, 10, 0.9), 0.0075f, 0.00075f, 0.004125f},
+        {TEXT("XL bay"), FVector(256, 360, 240), 0.03f, FVector(2, 10, 0.9), 0.005556f, 0.000556f, 0.003056f},
+        {TEXT("hold ellipsoid"), FVector(18.600033, 54.499741, 14.61002), 0.1f, FVector(7.5, 30, 1), 0.025f, 0.f, 0.0125f},
     };
     for (const auto& Case : Cases)
     {
