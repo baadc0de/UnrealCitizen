@@ -5,7 +5,7 @@ param(
     [string]$ValleyDir,
     [string]$OutDir,
     [int]$Plants = 300000,
-    [ValidateSet('forest','edge','walk','flight','far')][string[]]$Leg = @('forest','edge','walk','flight','far'),
+    [ValidateSet('forest','edge','walk','flight','far','repose')][string[]]$Leg = @('forest','edge','walk','flight','far'),
     [ValidateSet('base','plants-100k','plants-1m','sun-rest','foliage-off','plants-no-rt','masked','wpo-50','wpo-200','no-wind','rt-mode-2','rt-radius-600','pool-512','pool-2048','shadows-high','tsr','plants-2km','plants-1km','plants-500m','sun-steps')]
     [string]$Variant = 'base',
     [ValidateSet(1080,2160)][int[]]$Height = @(1080,2160),
@@ -32,6 +32,7 @@ if ($Witness) {
     if ($Variant -eq 'plants-100k') { $Plants = 100000 }
     if ($Variant -eq 'plants-1m') { $Plants = 1000000 }
 }
+if ($Leg -contains 'repose' -and $Variant -ne 'plants-1m') { throw 'The re-pose leg requires -Variant plants-1m.' }
 if ($Map -notmatch '^/Game/[A-Za-z0-9_/]+$' -or -not $ValleyDir) { throw 'Supply -Map and -ValleyDir for the prepared valley.' }
 $mapFile = "$root\game\Content\$($Map.Substring(6)).umap"
 if (-not (Test-Path -LiteralPath $mapFile -PathType Leaf)) { throw "Prepared map missing at $mapFile" }
@@ -45,10 +46,11 @@ function Call([string]$Route, [hashtable]$Body = @{}) {
     $answer
 }
 
-function Run-Leg([string]$Name, [string]$Setting, [string]$Folder, [double]$Seconds = 0, [bool]$Warmup = $false) {
+function Run-Leg([string]$Name, [string]$Setting, [string]$Folder, [double]$Seconds = 0, [bool]$Warmup = $false, [bool]$Pictures = $false) {
     $body = @{ leg = $Name; variant = $Setting; out = $Folder }
     if ($Seconds -gt 0) { $body.seconds = $Seconds }
     if ($Warmup) { $body.warmup = $true }
+    if ($Pictures) { $body.pictures = $true }
     [void](Call /valley/run $body)
     $deadline = (Get-Date).AddSeconds(180)
     do {
@@ -61,6 +63,26 @@ function Run-Leg([string]$Name, [string]$Setting, [string]$Folder, [double]$Seco
         throw "$Name $Setting did not write both result files."
     }
     Get-Content -LiteralPath "$Folder\result.json" -Raw | ConvertFrom-Json
+}
+
+function Write-ReposeSummary([string]$Folder) {
+    $frames = @(Import-Csv -LiteralPath "$Folder\repose.csv")
+    $baseline = @($frames | Where-Object offset -eq -1)
+    $events = @($frames | Where-Object { [int]$_.offset -ge 0 })
+    if (-not $baseline -or $events.Count -ne 33) { throw 'Expected a baseline and three sets of 11 re-pose frames.' }
+    foreach ($step in 1..3) {
+        $offsets = @($events | Where-Object step -eq $step | ForEach-Object { [int]$_.offset })
+        if (($offsets -join ',') -ne ((0..10) -join ',')) { throw "Re-pose $step did not record offsets 0 through 10." }
+    }
+    $summary = [ordered]@{}
+    foreach ($metric in 'wall_ms','game_ms','render_ms','gpu_ms') {
+        $between = ($baseline | ForEach-Object { [double]$_.$metric } | Measure-Object -Maximum).Maximum
+        $around = ($events | ForEach-Object { [double]$_.$metric } | Measure-Object -Maximum).Maximum
+        if ($between -le 0 -or $around -le 0) { throw "Missing $metric timings." }
+        $summary[$metric] = @{ between_max = $between; repose_max = $around; difference = [math]::Round($around - $between, 3) }
+    }
+    $summary | ConvertTo-Json | Set-Content -LiteralPath "$Folder\repose-summary.json" -Encoding ASCII
+    "Largest re-pose frame adds $($summary.wall_ms.difference) ms of wall time (4 ms limit)."
 }
 
 function Assert-ValleyResult($Result, [int]$Width, [int]$Height, [string]$Setting = '') {
@@ -104,6 +126,7 @@ foreach ($y in $Height) {
         $disabled = Invoke-SC /valley/status
         if ($disabled.ok -or $disabled.error -notmatch 'uc\.Valley\.Enable') { throw 'The valley gate did not refuse the request.' }
         [void](Call /console @{ cmd = 'uc.Valley.Enable 1' })
+        if ($Leg -contains 'repose') { [void](Call /console @{ cmd = 'r.HDR.EnableHDROutput 0' }) }
         if ($Witness) {
             $overLimit = Invoke-SC /valley/load @{ plants = 10000000; dir = $ValleyDir }
             if ($overLimit.ok -or $overLimit.error -notmatch 'GPU Scene instances.*engine limit is 16777216') {
@@ -122,6 +145,22 @@ foreach ($y in $Height) {
                 Run-Leg $name $setting $folder $seconds $true
                 $result = Run-Leg $name $setting $folder $seconds
                 Assert-ValleyResult $result $x $y $setting
+                if ($name -eq 'repose') {
+                    $config = $result.settings
+                    if ($config.reposes -ne 3 -or -not $config.sun_shadows -or $config.'r.ShadowQuality' -le 0 -or
+                        $config.'r.DynamicGlobalIlluminationMethod' -ne 1 -or $config.'r.Lumen.DiffuseIndirect.Allow' -ne 1 -or
+                        $config.'r.HDR.EnableHDROutput' -ne 0) { throw 'Re-pose needs three turns, sun shadows and Lumen, with HDR off.' }
+                    Write-ReposeSummary $folder
+                    # Screenshot readback changes frame time, so replay for pictures.
+                    $pictures = Join-Path $folder 'pictures'
+                    $evidence = Run-Leg $name $setting $pictures 0 $false $true
+                    Assert-ValleyResult $evidence $x $y $setting
+                    foreach ($file in @('baseline.png') + @(foreach ($step in 1..3) {
+                        foreach ($offset in 0..10) { 'repose-{0}-{1:D2}.png' -f $step, $offset }
+                    })) {
+                        if (-not (Test-Path -LiteralPath "$pictures\$file" -PathType Leaf)) { throw "Missing re-pose still $file." }
+                    }
+                }
                 if ($Witness) {
                     $frames = @(Import-Csv -LiteralPath "$folder\frames.csv")
                     if ($frames.Count -lt 2 -or $result.blocking -ne 4 -or $result.cover -ne 6 -or
