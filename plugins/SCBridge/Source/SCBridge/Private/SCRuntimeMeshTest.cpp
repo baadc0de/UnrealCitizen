@@ -304,6 +304,159 @@ void FScopedClipmapLastLevel::Release()
         UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_CLIPMAP restored=%d", Old);
     }
 }
+
+namespace
+{
+void AddVertex(FMeshBuildVertexData& Out, const FVector3f& Position, const FVector3f& Along, const FVector3f& Normal, const FVector2f& UV)
+{
+    const FVector3f Tangent = (Along - Normal * (Along | Normal)).GetSafeNormal();
+    Out.Position.Add(Position);
+    Out.TangentX.Add(Tangent);
+    Out.TangentY.Add((Normal ^ Tangent).GetSafeNormal());
+    Out.TangentZ.Add(Normal);
+    Out.UVs[0].Add(UV);
+}
+
+// The two triangles of a quad whose corner indices are A, B (next along the first axis), C (next along the second), D.
+void AddQuad(TArray<uint32>& Out, uint32 A, uint32 B, uint32 C, uint32 D) { Out.Append({A, C, B, B, C, D}); }
+
+FBareMesh TerrainTile(int32 TileX, int32 TileY)
+{
+    FBareMesh Out;
+    Out.Name = FString::Printf(TEXT("Tile_%d_%d"), TileX, TileY);
+    Out.Vertices.Empty(FMath::Square(BareTileQuads + 1), 1);
+    const float BaseX = TileX * BareTileCm, BaseY = TileY * BareTileCm;
+    for (int32 J = 0; J <= BareTileQuads; ++J)
+        for (int32 I = 0; I <= BareTileQuads; ++I)
+        {
+            const float X = I * BareQuadCm, Y = J * BareQuadCm, WX = BaseX + X, WY = BaseY + Y;
+            // From the height function, not from the triangles: neighbouring tiles agree along their edge.
+            const FVector3f AlongX(2 * BareQuadCm, 0, Relief(WX + BareQuadCm, WY) - Relief(WX - BareQuadCm, WY));
+            const FVector3f AlongY(0, 2 * BareQuadCm, Relief(WX, WY + BareQuadCm) - Relief(WX, WY - BareQuadCm));
+            AddVertex(Out.Vertices, {X, Y, Relief(WX, WY)}, AlongX, (AlongX ^ AlongY).GetSafeNormal(), {WX / 400.0f, WY / 400.0f});
+        }
+    constexpr uint32 Row = BareTileQuads + 1;
+    for (uint32 J = 0; J < BareTileQuads; ++J)
+        for (uint32 I = 0; I < BareTileQuads; ++I) AddQuad(Out.Indices, J * Row + I, J * Row + I + 1, (J + 1) * Row + I, (J + 1) * Row + I + 1);
+    Out.Sections.Add({0, 0, uint32(Out.Indices.Num() / 3), false});
+    return Out;
+}
+
+// A ribbed ring of 320 x 160 quads (102,400 triangles) in `SectionCount` sections.
+FBareMesh Ring(int32 SectionCount)
+{
+    SectionCount = FMath::Clamp(SectionCount, 1, 64);
+    constexpr int32 Around = 320, Tube = 160;
+    FBareMesh Out;
+    Out.Name = TEXT("Ring");
+    Out.Vertices.Empty((Around + 1) * (Tube + 1), 1);
+    const auto Point = [](float U, float V) {
+        const float Radius = 130.0f + 14.0f * FMath::Sin(24 * U) * FMath::Cos(3 * V) + 5.0f * FMath::Sin(40 * V);
+        const float Reach = 400.0f + Radius * FMath::Cos(V);
+        return FVector3f(Reach * FMath::Cos(U), Reach * FMath::Sin(U), Radius * FMath::Sin(V));
+    };
+    for (int32 I = 0; I <= Around; ++I)
+        for (int32 J = 0; J <= Tube; ++J)
+        {
+            const float U = UE_TWO_PI * I / Around, V = UE_TWO_PI * J / Tube, Step = 0.002f;
+            const FVector3f AlongU = Point(U + Step, V) - Point(U - Step, V), AlongV = Point(U, V + Step) - Point(U, V - Step);
+            AddVertex(Out.Vertices, Point(U, V), AlongU, (AlongU ^ AlongV).GetSafeNormal(), {24.0f * I / Around, 8.0f * J / Tube});
+        }
+    constexpr uint32 Row = Tube + 1;
+    for (int32 Section = 0; Section < SectionCount; ++Section)
+    {
+        const uint32 First = Out.Indices.Num();
+        for (uint32 I = Around * Section / SectionCount; I < uint32(Around * (Section + 1) / SectionCount); ++I)
+            for (uint32 J = 0; J < Tube; ++J) AddQuad(Out.Indices, I * Row + J, (I + 1) * Row + J, I * Row + J + 1, (I + 1) * Row + J + 1);
+        Out.Sections.Add({Section, First, (Out.Indices.Num() - First) / 3, false});
+    }
+    return Out;
+}
+} // namespace
+
+void MakeJobs(const FOptions& Options, TArray<FJob>& Out)
+{
+    Out.Reset();
+    const bool bPlanet = Options.bPlanet || Options.Kind == EKind::Rings;
+    const bool bSea = bPlanet && Options.Sections > 1;
+    if (Options.Kind == EKind::Ring)
+    {
+        const int32 Sections = FMath::Clamp(Options.Sections, 1, 64);
+        for (int32 I = 0; I < FMath::Clamp(Options.Count, 1, 1000); ++I)
+        {
+            FJob Job;
+            Job.Source = FJob::ESource::Ring;
+            Job.Name = TEXT("Ring");
+            Job.Place = FTransform(FVector(0, I * 1200.0, AboveTheLevel + 2500.0));
+            Job.Materials = Sections;
+            Out.Add(MoveTemp(Job));
+        }
+    }
+    else if (Options.Kind == EKind::Rings)
+    {
+        TArray<FPlacedTile> Placed;
+        RingsTiles(Placed);
+        for (const FPlacedTile& PlacedTile : Placed)
+        {
+            FJob Job;
+            Job.Source = FJob::ESource::PlanetTile;
+            Job.Name = FString::Printf(TEXT("PlanetRing_%d_%d"), PlacedTile.Level, Out.Num());
+            Job.Place = PlacedTile.Place;
+            Job.Materials = bSea ? 2 : 1;
+            Job.TileX = PlacedTile.TileX;
+            Job.TileY = PlacedTile.TileY;
+            Job.Level = PlacedTile.Level;
+            Job.bSea = bSea;
+            const FVector Centre = PlacedTile.Place.GetTranslation(); // cm
+            Job.CentreXmm = int64(Centre.X * 10.0);
+            Job.CentreYmm = int64(Centre.Y * 10.0);
+            Job.RadialMm = PlanetRadiusMm + int64(1000.0 * RingHeightM(Centre.X / 100.0, Centre.Y / 100.0, PlacedTile.Level));
+            Out.Add(MoveTemp(Job));
+        }
+    }
+    else if (Options.Kind == EKind::Tile || Options.Kind == EKind::Tiles)
+    {
+        // A square patch around the origin.
+        const float PlanetTileCm = float(PlanetTileMm) / 10.0f;
+        const int32 Count = FMath::Clamp(Options.Count, 1, 4096);
+        const int32 Side = FMath::CeilToInt(FMath::Sqrt(float(Count)));
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const int32 X = I % Side - Side / 2, Y = I / Side - Side / 2;
+            FJob Job;
+            if (bPlanet)
+            {
+                Job.Source = FJob::ESource::PlanetTile;
+                Job.Name = FString::Printf(TEXT("Planet_%d_%d"), X, Y);
+                Job.Place = FTransform(FVector((X + 0.5) * PlanetTileCm, (Y + 0.5) * PlanetTileCm, AboveTheLevel));
+                Job.Materials = bSea ? 2 : 1;
+                Job.TileX = X;
+                Job.TileY = Y;
+                Job.bSea = bSea;
+                Job.CentreXmm = int64(X) * PlanetTileMm;
+                Job.CentreYmm = int64(Y) * PlanetTileMm;
+                Job.RadialMm = PlanetRadiusMm + PlanetHeightMm(Job.CentreXmm, Job.CentreYmm);
+            }
+            else
+            {
+                Job.Source = FJob::ESource::BareTile;
+                Job.Name = FString::Printf(TEXT("Tile_%d_%d"), X, Y);
+                Job.Place = FTransform(FVector(X * BareTileCm, Y * BareTileCm, AboveTheLevel));
+                Job.TileX = X;
+                Job.TileY = Y;
+            }
+            Out.Add(MoveTemp(Job));
+        }
+    }
+}
+
+FBareMesh BuildBareMesh(const FJob& Job)
+{
+    if (Job.Source == FJob::ESource::Ring) return Ring(Job.Materials);
+    if (Job.Source == FJob::ESource::BareTile) return TerrainTile(Job.TileX, Job.TileY);
+    checkNoEntry();
+    return {};
+}
 } // namespace SCRuntimeMeshTest
 
 #if SC_WITH_MESH_BUILDER
@@ -339,10 +492,6 @@ CSV_DEFINE_CATEGORY(SCRuntimeMesh, true);
 namespace
 {
 const FName TestTag(TEXT("SCRuntimeMeshTest"));
-constexpr int32 TileQuads = 64;
-constexpr float QuadCm = 100.0f;
-constexpr float TileCm = TileQuads * QuadCm;
-constexpr float PlanetTileCm = float(SCRuntimeMeshTest::PlanetTileMm) / 10.0f;
 // The camera path (WP-W9 section 4): 215 m over the level — some 200 m over the ground — pitched 20 degrees down,
 // from the west edge of the tiles (the rings' centre), along +X at the speed the caller named. The same every time.
 constexpr double CameraEyeCm = 21500.0, CameraPitch = -20.0;
@@ -353,72 +502,7 @@ constexpr double ViewSettles = 3.0, ViewSeconds = 10.0, SunElevation = 25.0, Sun
 // Has the usage flag "Nanite" (a cooked material without it is not drawn as Nanite) and a colour.
 const TCHAR* const TintedMaterial = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
 
-void AddVertex(FMeshBuildVertexData& Out, const FVector3f& Position, const FVector3f& Along, const FVector3f& Normal, const FVector2f& UV)
-{
-    const FVector3f Tangent = (Along - Normal * (Along | Normal)).GetSafeNormal();
-    Out.Position.Add(Position);
-    Out.TangentX.Add(Tangent);
-    Out.TangentY.Add((Normal ^ Tangent).GetSafeNormal());
-    Out.TangentZ.Add(Normal);
-    Out.UVs[0].Add(UV);
-}
-
-// The two triangles of a quad whose corner indices are A, B (next along the first axis), C (next along the second), D.
-void AddQuad(TArray<uint32>& Out, uint32 A, uint32 B, uint32 C, uint32 D) { Out.Append({A, C, B, B, C, D}); }
-
-FSCRuntimeMeshSource TerrainTile(int32 TileX, int32 TileY)
-{
-    FSCRuntimeMeshSource Out;
-    Out.Name = FString::Printf(TEXT("Tile_%d_%d"), TileX, TileY);
-    Out.Vertices.Empty(FMath::Square(TileQuads + 1), 1);
-    const float BaseX = TileX * TileCm, BaseY = TileY * TileCm;
-    for (int32 J = 0; J <= TileQuads; ++J)
-        for (int32 I = 0; I <= TileQuads; ++I)
-        {
-            const float X = I * QuadCm, Y = J * QuadCm, WX = BaseX + X, WY = BaseY + Y;
-            // From the height function, not from the triangles: neighbouring tiles agree along their edge.
-            const FVector3f AlongX(2 * QuadCm, 0, SCRuntimeMeshTest::Relief(WX + QuadCm, WY) - SCRuntimeMeshTest::Relief(WX - QuadCm, WY));
-            const FVector3f AlongY(0, 2 * QuadCm, SCRuntimeMeshTest::Relief(WX, WY + QuadCm) - SCRuntimeMeshTest::Relief(WX, WY - QuadCm));
-            AddVertex(Out.Vertices, {X, Y, SCRuntimeMeshTest::Relief(WX, WY)}, AlongX, (AlongX ^ AlongY).GetSafeNormal(), {WX / 400.0f, WY / 400.0f});
-        }
-    constexpr uint32 Row = TileQuads + 1;
-    for (uint32 J = 0; J < TileQuads; ++J)
-        for (uint32 I = 0; I < TileQuads; ++I) AddQuad(Out.Indices, J * Row + I, J * Row + I + 1, (J + 1) * Row + I, (J + 1) * Row + I + 1);
-    Out.Sections.Add({0, 0, uint32(Out.Indices.Num() / 3), false});
-    return Out;
-}
-
-// A ribbed ring of 320 x 160 quads (102,400 triangles) in `SectionCount` sections.
-FSCRuntimeMeshSource Ring(int32 SectionCount)
-{
-    constexpr int32 Around = 320, Tube = 160;
-    FSCRuntimeMeshSource Out;
-    Out.Name = TEXT("Ring");
-    Out.Vertices.Empty((Around + 1) * (Tube + 1), 1);
-    const auto Point = [](float U, float V) {
-        const float Radius = 130.0f + 14.0f * FMath::Sin(24 * U) * FMath::Cos(3 * V) + 5.0f * FMath::Sin(40 * V);
-        const float Reach = 400.0f + Radius * FMath::Cos(V);
-        return FVector3f(Reach * FMath::Cos(U), Reach * FMath::Sin(U), Radius * FMath::Sin(V));
-    };
-    for (int32 I = 0; I <= Around; ++I)
-        for (int32 J = 0; J <= Tube; ++J)
-        {
-            const float U = UE_TWO_PI * I / Around, V = UE_TWO_PI * J / Tube, Step = 0.002f;
-            const FVector3f AlongU = Point(U + Step, V) - Point(U - Step, V), AlongV = Point(U, V + Step) - Point(U, V - Step);
-            AddVertex(Out.Vertices, Point(U, V), AlongU, (AlongU ^ AlongV).GetSafeNormal(), {24.0f * I / Around, 8.0f * J / Tube});
-        }
-    constexpr uint32 Row = Tube + 1;
-    for (int32 Section = 0; Section < SectionCount; ++Section)
-    {
-        const uint32 First = Out.Indices.Num();
-        for (uint32 I = Around * Section / SectionCount; I < uint32(Around * (Section + 1) / SectionCount); ++I)
-            for (uint32 J = 0; J < Tube; ++J) AddQuad(Out.Indices, I * Row + J, (I + 1) * Row + J, I * Row + J + 1, (I + 1) * Row + J + 1);
-        Out.Sections.Add({Section, First, (Out.Indices.Num() - First) / 3, false});
-    }
-    return Out;
-}
-
-// The level's own movable sun, and one made to order for a level without (as `sun` makes it).
+// A movable sun already in the level, and one made to order for a level without (as `sun` makes it).
 UDirectionalLightComponent* FindSun(UWorld& World);
 UDirectionalLightComponent* AddSun(UWorld& World, float Lux);
 
@@ -453,17 +537,6 @@ struct FFrameTimes
 class FTest : public TSharedFromThis<FTest>
 {
 public:
-    struct FJob
-    {
-        FString Name;
-        FTransform Place;
-        int32 Materials = 1;
-        bool bPlanet = false; // SCTerrainTile::SetUpPlanet sets the component up, and the tile builds without collision
-        int32 TileX = 0, TileY = 0, Level = INDEX_NONE;
-        bool bSea = false;
-        int64 CentreXmm = 0, CentreYmm = 0, RadialMm = 0; // the tile's lattice place, for the ground master's offsets
-    };
-
     FTest(UWorld& InWorld, const SCRuntimeMeshTest::FOptions& InOptions, UMaterialInterface* InMaterial)
         : World(&InWorld), Title(InOptions.KindWord()), Material(InMaterial), BudgetMs(InOptions.BudgetMs), Workers(InOptions.Workers),
           FramesBefore(InOptions.FramesBefore), Sections(InOptions.Sections), CameraMps(InOptions.CameraMps),
@@ -477,12 +550,21 @@ public:
     // Dropped by the ticker: at the end, after `clear`, when the world has gone and when the game exits.
     ~FTest() { Stop(); }
 
-    // The workers end at their next step, the clipmap goes back and the camera stops drawing.
+    // Cancels the run from `clear`: marks it inactive at once so a clean run can follow right away.
+    void Cancel()
+    {
+        bCleared = true;
+        bActive = false;
+        Stop();
+    }
+
+    // The workers end at their next step, the clipmap goes back, any CSV capture ends and the camera stops drawing.
     void Stop()
     {
         Work->Cancel.Cancel();
         Clipmap.Release();
-        if (Camera.IsValid())
+        EndCsvCapture();
+        if (Camera.IsValid() && World.IsValid() && !World->bIsTearingDown)
         {
             if (Player.IsValid() && Player->GetViewTarget() == Camera.Get())
             {
@@ -492,14 +574,16 @@ public:
             Camera->Destroy();
         }
     }
-    bool IsIn(const UWorld* Other) const { return World == Other; }
+    bool IsActiveIn(const UWorld* Other) const { return World == Other && bActive; }
 
-    void Start(TArray<FJob>&& InJobs)
+    void Start(TArray<SCRuntimeMeshTest::FJob>&& InJobs)
     {
+        bActive = true;
         Work->Jobs = MoveTemp(InJobs);
         // Beside which the tiles install (WP-W9 section 4): the camera starts one tile west of the first, the rings' centre.
         double West = 0;
-        for (const FJob& Job : Work->Jobs) West = FMath::Min(West, Job.Place.GetTranslation().X - TileCm);
+        for (const SCRuntimeMeshTest::FJob& Job : Work->Jobs)
+            West = FMath::Min(West, Job.Place.GetTranslation().X - SCRuntimeMeshTest::BareTileCm);
         CameraStartX = bRings ? 0.0 : West;
         FTSTicker::GetCoreTicker().AddTicker(TEXT("SCRuntimeMeshTest"), 0.0f, [Self = AsShared()](float) { return Self->Tick(); });
     }
@@ -514,7 +598,7 @@ private:
     // What the workers share with the test, which may go before the last of them: nothing here belongs to the game thread.
     struct FWork
     {
-        TArray<FJob> Jobs;
+        TArray<SCRuntimeMeshTest::FJob> Jobs;
         FSCRuntimeMeshOptions Options;
         FSCRuntimeMeshCancel Cancel;
         TMpscQueue<TUniquePtr<FBuilt>> Queue;
@@ -534,12 +618,33 @@ private:
         bool bMoves = false, bTiles = false, bJumps = false;
     };
 
+    void EndCsvCapture()
+    {
+        if (!bCsvCapture) return;
+        bCsvCapture = false;
+#if CSV_PROFILER
+        if (FCsvProfiler* Profiler = FCsvProfiler::Get())
+            if (Profiler->IsCapturing() || Profiler->IsStartCapturePending()) Profiler->EndCapture();
+#endif
+    }
+
     // One job's build, on a worker: the bare source through the runtime builder; the planet tile through SCTerrainTile's
     // description and FSCMeshes::BuildRuntimeNanite, which is the path the planet's tiles take (WP-W9 section 5.3).
-    static TUniquePtr<FSCRuntimeMeshData> Build(const FJob& Job, const FSCRuntimeMeshOptions& Options, const FSCRuntimeMeshCancel& Cancel,
-        FString& Error)
+    static TUniquePtr<FSCRuntimeMeshData> Build(const SCRuntimeMeshTest::FJob& Job, const FSCRuntimeMeshOptions& Options,
+        const FSCRuntimeMeshCancel& Cancel, FString& Error)
     {
-        if (!Job.bPlanet) return SCRuntimeMesh::Build(TerrainTile(Job.TileX, Job.TileY), Options, Error, &Cancel);
+        if (!Job.IsPlanet())
+        {
+            SCRuntimeMeshTest::FBareMesh Bare = SCRuntimeMeshTest::BuildBareMesh(Job);
+            FSCRuntimeMeshSource Source;
+            Source.Name = MoveTemp(Bare.Name);
+            Source.Vertices = MoveTemp(Bare.Vertices);
+            Source.Indices = MoveTemp(Bare.Indices);
+            Source.Sections.Reserve(Bare.Sections.Num());
+            for (const SCRuntimeMeshTest::FBareSection& Section : Bare.Sections)
+                Source.Sections.Add({Section.Material, Section.FirstIndex, Section.Triangles, Section.bTwoSided});
+            return SCRuntimeMesh::Build(MoveTemp(Source), Options, Error, &Cancel);
+        }
         SCRuntimeMeshTest::FPlanetTile Tile;
         Tile.TileX = Job.TileX;
         Tile.TileY = Job.TileY;
@@ -557,7 +662,12 @@ private:
 
     bool Tick()
     {
-        if (!World.IsValid() || World->bIsTearingDown || (Work->Cancel.IsCancelled() && !bRefused)) return false;
+        if (!World.IsValid() || World->bIsTearingDown || bCleared || (Work->Cancel.IsCancelled() && !bRefused))
+        {
+            bActive = false;
+            Stop();
+            return false;
+        }
         // The frame rate before the work, to hold the work's frames against.
         if (!bLaunched)
         {
@@ -577,6 +687,8 @@ private:
         if (bRings && !bRefused && TickViews()) return true;
         if (++FramesAfter < 60) return true; // the scene proxies exist and the last frames' cost is in
         Report();
+        bActive = false;
+        Stop();
         return false;
     }
 
@@ -642,7 +754,11 @@ private:
             if (Proxies < Components.Num() && Now - Work->StartSeconds < DoneSeconds + 30.0) return true;
             return BeginViews();
         }
-        if (!Views.IsValidIndex(ViewIndex) || !Camera.IsValid() || !Sun.IsValid()) return false;
+        if (!Views.IsValidIndex(ViewIndex) || !Camera.IsValid() || !Sun.IsValid())
+        {
+            EndCsvCapture();
+            return false;
+        }
         const FView& View = Views[ViewIndex];
         const double Seconds = Now - ViewStart;
         if (Seconds < ViewSeconds)
@@ -676,9 +792,7 @@ private:
             return true;
         }
         ++ViewIndex;
-#if CSV_PROFILER
-        if (!OutPath.IsEmpty()) FCsvProfiler::Get()->EndCapture();
-#endif
+        EndCsvCapture();
         return false;
     }
 
@@ -711,7 +825,16 @@ private:
         if (GEngine && GEngine->GameViewport) GEngine->GameViewport->GetViewportSize(Size);
         UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_SETTINGS viewport=%.0fx%.0f%ls", Size.X, Size.Y, *Settings);
 #if CSV_PROFILER
-        if (!OutPath.IsEmpty()) FCsvProfiler::Get()->BeginCapture(-1, OutPath, TEXT("rings.csv"));
+        if (!OutPath.IsEmpty())
+        {
+            FCsvProfiler* Profiler = FCsvProfiler::Get();
+            if (!Profiler->IsCapturing() && !Profiler->IsStartCapturePending())
+            {
+                Profiler->BeginCapture(-1, OutPath, TEXT("rings.csv"));
+                bCsvCapture = true;
+            }
+            else UE_LOGF(LogSCRuntimeMesh, Warning, "RUNTIME_MESH_CSV capture already running; rings.csv skipped");
+        }
 #endif
         EnterView(0);
         return true;
@@ -784,10 +907,10 @@ private:
                 Times->Microseconds += Sign * int64(FPlatformTime::Seconds() * 1e6);
             });
         };
-        const FJob& Job = Work->Jobs[Built.Job];
+        const SCRuntimeMeshTest::FJob& Job = Work->Jobs[Built.Job];
         TArray<UMaterialInterface*> Materials;
         for (int32 I = 0; I < Job.Materials; ++I)
-            Materials.Add(Job.bPlanet && I == 0 ? Material.Get() : SectionMaterial(I)); // the ground master, untinted
+            Materials.Add(Job.IsPlanet() && I == 0 ? Material.Get() : SectionMaterial(I)); // the ground master, untinted
         Mark(-1);
         UStaticMesh* Mesh = SCRuntimeMesh::Install(*Built.Data, Actor.Get(), Materials, Built.Error);
         Mark(1);
@@ -801,7 +924,7 @@ private:
         }
         const double PlaceStart = FPlatformTime::Seconds();
         auto* Component = NewObject<UStaticMeshComponent>(Actor.Get());
-        if (Job.bPlanet)
+        if (Job.IsPlanet())
         {
             // The planet's set-up (WP-W9 section 5.3): the mesh before registering, static, no collision, no height
             // field, and the tile's offsets as custom primitive data for the ground master's wrap.
@@ -914,12 +1037,12 @@ private:
     double DoneSeconds = 0, LastPlaceSeconds = 0, WorstTickMs = 0, WorstInstallMs = 0;
     int64 TotalBytes = 0;
     int32 Finished = 0, Failed = 0, FramesAfter = 0;
-    bool bLaunched = false, bRefused = false;
+    bool bLaunched = false, bRefused = false, bActive = false, bCleared = false, bCsvCapture = false;
 };
 
 TArray<TWeakPtr<FTest>> GTests; // the ones that may still run
 
-// The level's own movable sun, if it has one (the valley's way of finding it).
+// A movable sun already in the level: either the level's own ADirectionalLight or one AddSun spawned.
 UDirectionalLightComponent* FindSun(UWorld& World)
 {
     for (TActorIterator<ADirectionalLight> It(&World); It; ++It)
@@ -927,13 +1050,20 @@ UDirectionalLightComponent* FindSun(UWorld& World)
         auto* Component = Cast<UDirectionalLightComponent>(It->GetLightComponent());
         if (Component && Component->Mobility == EComponentMobility::Movable && Component->IsVisible()) return Component;
     }
+    for (TActorIterator<AActor> It(&World); It; ++It)
+    {
+        if (!It->ActorHasTag(TestTag)) continue;
+        if (auto* Component = It->FindComponentByClass<UDirectionalLightComponent>()) return Component;
+    }
     return nullptr;
 }
 
-// A sun, a sky and its light, for a level that has none. `clear` leaves them.
+// A sun, a sky and its light, for a level that has none; tagged so `clear` takes them away.
 UDirectionalLightComponent* AddSun(UWorld& World, float Lux)
 {
     auto* Actor = World.SpawnActor<AActor>();
+    if (!Actor) return nullptr;
+    Actor->Tags.Add(TestTag);
     const auto Add = [Actor](USceneComponent* Component) {
         Component->SetMobility(EComponentMobility::Movable);
         Actor->GetRootComponent() ? Component->SetupAttachment(Actor->GetRootComponent()) : (void)Actor->SetRootComponent(Component);
@@ -949,6 +1079,20 @@ UDirectionalLightComponent* AddSun(UWorld& World, float Lux)
     Sky->bRealTimeCapture = true;
     Add(Sky);
     return Sun;
+}
+
+bool HasActiveTest(const UWorld* World)
+{
+    for (const auto& Weak : GTests)
+        if (const auto Test = Weak.Pin(); Test && Test->IsActiveIn(World)) return true;
+    return false;
+}
+
+bool HasTestActors(UWorld& World)
+{
+    for (TActorIterator<AActor> It(&World); It; ++It)
+        if (It->ActorHasTag(TestTag)) return true;
+    return false;
 }
 
 void RunTest(const TArray<FString>& Args, UWorld* World)
@@ -967,9 +1111,9 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
         // First the ones that still run: they would place more.
         int32 Stopped = 0, Removed = 0;
         for (const auto& Weak : GTests)
-            if (const auto Test = Weak.Pin(); Test && Test->IsIn(World))
+            if (const auto Test = Weak.Pin(); Test && Test->IsActiveIn(World))
             {
-                Test->Stop();
+                Test->Cancel();
                 ++Stopped;
             }
         for (TActorIterator<AActor> It(World); It; ++It)
@@ -980,7 +1124,24 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
     }
     if (Options.Kind == SCRuntimeMeshTest::EKind::Sun)
     {
+        if (HasActiveTest(World))
+        {
+            UE_LOGF(LogSCRuntimeMesh, Warning, "RUNTIME_MESH_REFUSED another run is active; run clear first");
+            return;
+        }
+        if (const UDirectionalLightComponent* Existing = FindSun(*World))
+        {
+            const bool bOurs = Existing->GetOwner() && Existing->GetOwner()->ActorHasTag(TestTag);
+            UE_LOGF(LogSCRuntimeMesh, Warning, "RUNTIME_MESH_REFUSED %ls",
+                bOurs ? TEXT("the command's sun is already in the world; run clear first") : TEXT("the level already has a sun"));
+            return;
+        }
         AddSun(*World, Options.Lux);
+        return;
+    }
+    if (HasActiveTest(World) || HasTestActors(*World))
+    {
+        UE_LOGF(LogSCRuntimeMesh, Warning, "RUNTIME_MESH_REFUSED another run is active or its actors remain; run clear first");
         return;
     }
     UMaterialInterface* Material = nullptr;
@@ -997,69 +1158,8 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
     }
     else Material = LoadObject<UMaterialInterface>(nullptr, *Options.MaterialPath);
 
-    const bool bPlanet = Options.bPlanet || Options.Kind == SCRuntimeMeshTest::EKind::Rings;
-    const bool bSea = bPlanet && Options.Sections > 1;
-    TArray<FTest::FJob> Jobs;
-    if (Options.Kind == SCRuntimeMeshTest::EKind::Ring)
-        for (int32 I = 0; I < FMath::Clamp(Options.Count, 1, 1000); ++I)
-        {
-            FTest::FJob Job;
-            Job.Name = TEXT("Ring");
-            Job.Place = FTransform(FVector(0, I * 1200.0, SCRuntimeMeshTest::AboveTheLevel + 2500.0));
-            Job.Materials = FMath::Clamp(Options.Sections, 1, 64);
-            Jobs.Add(MoveTemp(Job));
-        }
-    else if (Options.Kind == SCRuntimeMeshTest::EKind::Rings)
-    {
-        TArray<SCRuntimeMeshTest::FPlacedTile> Placed;
-        SCRuntimeMeshTest::RingsTiles(Placed);
-        for (const SCRuntimeMeshTest::FPlacedTile& PlacedTile : Placed)
-        {
-            FTest::FJob Job;
-            Job.Name = FString::Printf(TEXT("PlanetRing_%d_%d"), PlacedTile.Level, Jobs.Num());
-            Job.Place = PlacedTile.Place;
-            Job.Materials = bSea ? 2 : 1;
-            Job.bPlanet = true;
-            Job.TileX = PlacedTile.TileX;
-            Job.TileY = PlacedTile.TileY;
-            Job.Level = PlacedTile.Level;
-            Job.bSea = bSea;
-            const FVector Centre = PlacedTile.Place.GetTranslation(); // cm
-            Job.CentreXmm = int64(Centre.X * 10.0);
-            Job.CentreYmm = int64(Centre.Y * 10.0);
-            Job.RadialMm = SCRuntimeMeshTest::PlanetRadiusMm + int64(1000.0 * SCRuntimeMeshTest::RingHeightM(Centre.X / 100.0, Centre.Y / 100.0, PlacedTile.Level));
-            Jobs.Add(MoveTemp(Job));
-        }
-    }
-    else
-    {
-        // A square patch around the origin.
-        const int32 Side = FMath::CeilToInt(FMath::Sqrt(float(Options.Count)));
-        for (int32 I = 0; I < Options.Count; ++I)
-        {
-            const int32 X = I % Side - Side / 2, Y = I / Side - Side / 2;
-            FTest::FJob Job;
-            if (bPlanet)
-            {
-                Job.Name = FString::Printf(TEXT("Planet_%d_%d"), X, Y);
-                Job.Place = FTransform(FVector((X + 0.5) * PlanetTileCm, (Y + 0.5) * PlanetTileCm, SCRuntimeMeshTest::AboveTheLevel));
-                Job.Materials = bSea ? 2 : 1;
-                Job.bPlanet = true;
-                Job.TileX = X;
-                Job.TileY = Y;
-                Job.bSea = bSea;
-                Job.CentreXmm = int64(X) * SCRuntimeMeshTest::PlanetTileMm;
-                Job.CentreYmm = int64(Y) * SCRuntimeMeshTest::PlanetTileMm;
-                Job.RadialMm = SCRuntimeMeshTest::PlanetRadiusMm + SCRuntimeMeshTest::PlanetHeightMm(Job.CentreXmm, Job.CentreYmm);
-            }
-            else
-            {
-                Job.Name = FString::Printf(TEXT("Tile_%d_%d"), X, Y);
-                Job.Place = FTransform(FVector(X * TileCm, Y * TileCm, SCRuntimeMeshTest::AboveTheLevel));
-            }
-            Jobs.Add(MoveTemp(Job));
-        }
-    }
+    TArray<SCRuntimeMeshTest::FJob> Jobs;
+    SCRuntimeMeshTest::MakeJobs(Options, Jobs);
     const auto Test = MakeShared<FTest>(*World, Options, Material);
     GTests.RemoveAll([](const TWeakPtr<FTest>& Weak) { return !Weak.IsValid(); });
     GTests.Add(Test);
