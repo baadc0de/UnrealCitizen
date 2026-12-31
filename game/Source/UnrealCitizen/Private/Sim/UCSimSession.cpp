@@ -39,6 +39,11 @@ struct FApiTable
             UE_LOGF(LogUCSim, Warning, "UCSIM_API an older ucsim.dll, without UC_CAP_SKY: sessions start at tick 0, not at the wall clock's "
                                            "(game/scripts/build_ucsim.ps1 builds a current one)");
         }
+        if (Code == UC_OK && !UCSim::HasPlanet(Table))
+        {
+            UE_LOGF(LogUCSim, Warning, "UCSIM_API an older ucsim.dll, without UC_CAP_PLANET: no planet "
+                                           "(game/scripts/build_ucsim.ps1 builds a current one)");
+        }
     }
 };
 const FApiTable& Table()
@@ -103,6 +108,8 @@ bool HasIncarnations(const UcApi& T)
 bool HasIncarnations() { return Api() && HasIncarnations(*Api()); }
 bool HasSky(const UcApi& T) { return (T.capabilities & UC_CAP_SKY) != 0 && T.size >= offsetof(UcApi, local_sun) + sizeof(T.local_sun); }
 bool HasSky() { return !GHideSky && Api() && HasSky(*Api()); }
+bool HasPlanet(const UcApi& T) { return (T.capabilities & UC_CAP_PLANET) != 0 && T.size >= offsetof(UcApi, planet_map) + sizeof(T.planet_map); }
+bool HasPlanet() { return Api() && HasPlanet(*Api()); }
 
 uint64 StartLabel(const TCHAR* CommandLine, const FDateTime& UtcNow)
 {

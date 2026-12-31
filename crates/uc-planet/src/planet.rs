@@ -9,8 +9,12 @@ pub mod paint;
 mod tile;
 pub use tile::{SurfaceFields, TILE_SIDE, Tile};
 
+/// Version of the ground generator and the surface rule that paints it (WP-W9 §5.1: the stored maps' key, pull
+/// request G). Moves whenever a bake's bits move.
+pub const GENERATOR_VERSION: u32 = 1;
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
-pub(crate) const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
+/// The corpus body's seed (WP-W9 §5.1 "A test door"): what `Planet::test_body()` bakes.
+pub const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
 const FULL_RELIEF_Q16: u32 = 1 << 16;
 const REFERENCE_DETAIL: u8 = 21;
 const CHUNK_SHIFT: u8 = 4;
@@ -132,6 +136,13 @@ impl Planet {
         }
     }
 
+    /// Height above the reference sphere at a body-frame direction, at the body's finest detail — the same bits as
+    /// `post` at detail k (WP-W9 §5.2: `planet_height`, the camera's floor and the 1 cm gate).
+    pub fn height_at(&self, direction: [f64; 3]) -> i32 {
+        let place = lattice::place(direction, self.body.radius_m);
+        self.height(place, self.k)
+    }
+
     /// Shift the post's sphere position and evaluate on the face that contains it.
     pub fn post(&self, a: PostAddr, detail: u8) -> Post {
         let (body, face, level, i, j) = a.parts();
@@ -247,8 +258,15 @@ impl Planet {
         Self::corpus(CORPUS_SEED)
     }
 
+    /// The corpus door (WP-W9 §5.1 "A test door"): a body baked with the embedded sample pieces, free of `new`'s
+    /// production bounds — the 10 km corpus body, or another small one a test names (a second, to cancel between
+    /// bodies through the C interface).
+    pub fn corpus_body(seed: u64, body: Body, threads: usize) -> Self {
+        Self::build(seed, body, Arc::new(Pieces::sample()), threads)
+    }
+
     fn corpus(seed: u64) -> Self {
-        Self::build(
+        Self::corpus_body(
             seed,
             Body {
                 id: 0,
@@ -256,7 +274,6 @@ impl Planet {
                 sea_mm: 0,
                 relief_q16: FULL_RELIEF_Q16,
             },
-            Arc::new(Pieces::sample()),
             1,
         )
     }
