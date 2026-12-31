@@ -47,6 +47,9 @@ struct SCBRIDGE_API FSCMaterialDesc
 class SCBRIDGE_API FSCMaterialBuilder
 {
 public:
+    /** Ours, not the game's: by the game's numbers alone a force field is all but invisible at our exposure. The light of
+     *  every surface that its material classes as a shield (`SurfaceType` shield_*) is multiplied by this. Chosen by eye. */
+    static constexpr float ShieldGlow = 5.f;
     /** Maps one sidecar submaterial; Palette is the scene instance's palettes.json record (may be null). */
     /** bUseV2Objects=false forces the v1 attribute path (used to cross-check v2 data). */
     static FSCMaterialDesc Describe(const FSCSubmaterial& Sub, const FSCPalette* Palette, bool bUseV2Objects = true);

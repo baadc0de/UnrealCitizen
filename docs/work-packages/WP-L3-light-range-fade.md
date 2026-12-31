@@ -264,8 +264,16 @@ Where the viewer still differs:
   those rays at the lens.
 - **Planar lights** have no cone (`fov_deg`, `plane_softness`: a soft round one, measured from the panel's nearest point) and UE integrates
   the panel exactly where the game takes five points: near a long strip the game is darker (0.36 to 0.98 of UE at 1 m).
-- **Fog** has its own rule (a bulb of at least 0.4 m, `fogMultiplier`, `affectsFog`). Clip boxes (`clipBoxParams`) and ambient
-  lights are not drawn.
+- **Fog** has its own rule (a bulb of at least 0.4 m, `fogMultiplier`, `affectsFog`). Ambient lights are not drawn.
+- **Clip boxes (`clipBoxParams`) are not drawn** (2026-12-31 study). Across the C2, the Cutlass Black, a large high-tech
+  hangar and a rest stop galleria, 278 of 2,884 surface lights (9.6 %; 250 enabled: 22 authored shadowed, 228 unshadowed)
+  carry `clip_box` in `scene.json` (0 on the Cutlass Black), with 44.7 % mean strength-weighted reach outside the box
+  (38.9 % excluding a 90°-offset cargo-elevator group). MegaLights' per-light shadows already block wall bleed for the
+  unshadowed majority; in A/B shots the worst hangar-wall and C2-hold leaks are subtle, and glaring open-air leaks appear
+  only at a few station storefronts where a lamp floats outside its box. Cheap substitutes fail (radius shrink 19.5 % mean
+  L1 error, optimal 2D angular light function 13.7 % and exhausts the atlas; UE's native `ClipRangeX/Y/Z` is deferred-only,
+  hard-edged, local-AABB and ignored by MegaLights, Lumen and fog). Extending every consumer's packed light data for an
+  oriented faded box is not worth the fork cost while ships and hangars barely change.
 - **Camera distance.** StarCitizen.exe 4.10.201.48085 `sub_14292aa30` treats zero and negative `maxDistance` as unlimited.
   `sub_146dde690` applies a smoothstep over the last `maxFade` metres before that cutoff. A nonpositive width gives a hard
   cutoff. `minDistance` and `minFade` describe a separate near ramp. `sub_146e13240` applies radius and

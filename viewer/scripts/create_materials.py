@@ -389,7 +389,7 @@ def surface_master(name, second=False, translucent=False):
     g = (Graph(name, unreal.BlendMode.BLEND_TRANSLUCENT, unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
          if translucent else Graph(name, unreal.BlendMode.BLEND_OPAQUE, nanite=True))
     if translucent:
-        uv, diffuse, normal, _ = decal_surface(g, with_coverage=False)
+        uv, diffuse, normal, _ = decal_surface(g, with_coverage=False, moving=True)
     else:
         uv = g.uv(g.scalar("Tiling", 1.0))
         diffuse = g.texture("DiffuseMap", g.white, ST.SAMPLERTYPE_COLOR, uv)
@@ -401,8 +401,8 @@ def surface_master(name, second=False, translucent=False):
     alpha = (diffuse, "A")
     if second:
         base, f0, normal, smooth, blend_alpha, weight = illum_second_layer(g, uv, diffuse, base, f0, normal, smooth)
-        if translucent:
-            alpha = blend_alpha
+        if translucent: # the glow's mask is the finished opacity, as in translucent_master
+            alpha = g.saturate(g.mul(blend_alpha, g.scalar("Opacity", 1.0)))
     vertex_albedo, vertex_glow, _ = g.vertex_illum()
     emissive = g.mul(g.glow(base, alpha, ramp=second), vertex_glow)
     if second:
@@ -410,7 +410,7 @@ def surface_master(name, second=False, translucent=False):
     base = g.mul(base, vertex_albedo)
     slab = g.slab(g.conserve(base, f0), f0, None, g.gloss_to_roughness(smooth), normal, emissive, front=not translucent)
     if translucent:
-        g.weight(slab, g.saturate(g.mul(alpha, g.scalar("Opacity", 1.0))))
+        g.weight(slab, alpha)
         return g.save()
     # Coverage = diffuse alpha x a separate opacity map (HairPBR cards: TexSlot1 `opacity`, red channel);
     # the white default leaves every other family's coverage unchanged.
@@ -1059,9 +1059,17 @@ def glass_master():
     return g.save()
 
 
-def decal_surface(g, with_coverage=True):
-    """Shared decal inputs: POM (bump offset from height) UVs, TexSlot1 sample, coverage = alpha x Opacity."""
+def decal_surface(g, with_coverage=True, moving=False):
+    """Shared decal inputs: POM (bump offset from height) UVs, TexSlot1 sample, coverage = alpha x Opacity.
+    moving: the coordinate of all maps is scaled by UVTiling and slides by UVSpeed (turns of U and V per second, the diffuse slot's
+    constant TexMod move and its tiling): the game applies the diffuse slot's matrix to the base coordinate, and Illum reads
+    every map there."""
     base_uv = g.uv(g.scalar("Tiling", 1.0))
+    if moving:
+        def pair(name, value):
+            v = g.node(unreal.MaterialExpressionVectorParameter, parameter_name=name, default_value=unreal.LinearColor(value, value, 0, 0), group="SC")
+            return g.op(unreal.MaterialExpressionAppendVector, (v, "R"), (v, "G"))
+        base_uv = g.add(g.mul(base_uv, pair("UVTiling", 1)), g.mul((g.node(unreal.MaterialExpressionTime), ""), pair("UVSpeed", 0)))
     height = (g.texture("HeightMap", g.black_linear, ST.SAMPLERTYPE_MASKS, base_uv), "R")
     bump = g.node(unreal.MaterialExpressionBumpOffset)
     g.link(*base_uv, bump, "Coordinate")
@@ -1199,18 +1207,22 @@ def projected_decal_master(channels):
 
 def translucent_master():
     """M_SC_Translucent: lit translucent surface for faded / blended Illum (Opacity < 1, alpha_config blend):
-    coverage = diffuse alpha x Opacity through a Substrate weight, glow = colour x emissive x strength."""
+    coverage = diffuse alpha x Opacity x vertex alpha through a Substrate weight. The glow is masked by that same coverage
+    above AlphaGlowCutoff (Illum GetMaterialAttribs: alphaGlowMask of the finished opacity) and blended by it once more, so a
+    surface of 1 % opacity adds a ten-thousandth of its glow. Such records are authored so: hangar fields have Glow 2 at 0.01.
+    The light of the surroundings is blended by the opacity once (Reflectance_SingleColourBlend: colour and opacity apart)."""
     g = Graph("M_SC_Translucent", unreal.BlendMode.BLEND_TRANSLUCENT,
               unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
-    uv, diffuse, normal, coverage = decal_surface(g)
+    uv, diffuse, normal, coverage = decal_surface(g, moving=True)
     base = g.mul((diffuse, "RGB"), g.vector("DiffuseColor", (1, 1, 1)))
     f0 = g.mul(g.vector("SpecularColor", (0.04, 0.04, 0.04)),
                (g.texture("SpecularMap", g.white, ST.SAMPLERTYPE_COLOR, uv), "RGB"))
     vertex_albedo, vertex_glow, vertex_alpha = g.vertex_illum()  # Illum %VERTCOLORS (WP-U2c)
-    emissive = g.mul(g.glow(base, (diffuse, "A")), vertex_glow)
+    coverage = g.mul(coverage, vertex_alpha)
+    emissive = g.mul(g.glow(base, coverage, ramp=True), vertex_glow)
     base = g.mul(base, vertex_albedo)
     slab = g.slab(g.conserve(base, f0), f0, None, g.roughness("", uv), normal, emissive, front=False)
-    g.weight(slab, g.mul(coverage, vertex_alpha))
+    g.weight(slab, coverage)
     return g.save()
 
 
@@ -1297,35 +1309,78 @@ def unlit_master():
     return g.save()
 
 
-# Ping.cfx (the game's ping / shield surface: hangar force fields, shields): a see-through surface that glows by its
-# emissive colour x Glow only toward grazing angles (rim) and where it meets other geometry (intersection), both broken
-# up by a panning noise texture; seen face-on it is nearly invisible. The terms follow the shader's public parameters;
-# their exact curves are not transcribed (the shader text is not in the archive), so this is the documented
-# approximation: rim = RimWeight x (1 - |N.V|)^OuterRimPower, intersection = IntersectionWeight x (1 - depth fade over
-# IntersectionRimSoftening metres).
-PING = """float facing = abs(dot(normalize(N), normalize(V)));
-float rim = RimWeight * pow(saturate(1.0 - facing), max(OuterRimPower, 1e-3));
-float edge = IntersectionWeight * saturate(1.0 - Fade);
-return Colour * Strength * Noise * (rim + edge);"""
+# Ping.cfx, the game's force fields and shields: light added to what lies behind, in two layers. Ring: how near the
+# background is (within IntersectionRingSoftening metres). Rim: how grazing the view is; it fades out where the surface
+# touches something (within the first metre). Each layer looks its amount up in a gradient, which turns the amount into
+# contour lines, and shines only through its noise: three moving octaves, of which only the brightest lines pass (the
+# eighth power). NoiseOctave0 / 1 are the tiling along U and V, not two octaves, NoiseSpeed0 / 1 likewise the speed.
+# Written from the game's functions below; DepthOffset (a shift of the depth test) is left out.
+PING_PORTED = {
+    "PingPS": "cfb2daef65e2ed5975eead61fe14a958791cd3218dbe3c0d4e422f46517a0612",
+    "ComputeDepthIntersection": "825d9fdc2e1259adb042c68de5ae9275e9b442cdc79dbc1ac5434d9a38e021ff",
+    "ComputeRim": "ba11ae5e5df7dd300b19dd76e18cc34783088e06766e6f6f27e37240f1cff19f",
+    "GenNoise": "6c902bd3d3d1f3926074c7d006e9615f35d6966b6c763682964244122235ad89",
+}
+PING = """float gap = max(SceneZ - SurfaceZ, 0.0) * 0.01;
+float ring = saturate(1.0 - gap / max(RingSoftening, 1e-4));
+float open = saturate(saturate(gap) / max(RimSoftening, 1e-4));
+ring *= ring * IntersectionWeight;
+open *= open * IntersectionWeight;
+float facing = saturate(abs(dot(normalize(N), normalize(V))));
+float rim = pow(max(1.0 - facing, 1e-5), OuterRimPower) * RimWeight + 0.1 * pow(max(facing, 1e-5), InnerRimPower);
+rim *= RimWeight * open;
+// Ours: a layer whose gradient is black here, as over most of the field, needs no lines and reads no noise.
+float3 ringLight = Texture2DSample(RingGradient, View.SharedBilinearClampedSampler, float2(ring, open)).rgb * RingColour;
+float3 rimLight = Texture2DSample(RimGradient, View.SharedBilinearClampedSampler, float2(rim, rim)).rgb * RimColour;
+bool ringLit = any(ringLight > 0.0), rimLit = any(rimLight > 0.0);
+float2 dx = DDX(UV) * Tiling.xy, dy = DDY(UV) * Tiling.xy;
+float2 lines = 0.0;
+[unroll] for (int i = 0; i < 3; ++i)
+{
+    bool fine = i == 1;
+    float2 scale = fine ? float2(4.0, 2.0) : 1.0;
+    float2 uv = UV * Tiling.xy * scale + (fine ? float2(0.4, 0.2) : float2(0.2, 0.7));
+    uv += (fine ? Seconds : -Seconds) * Speed.xy * float2(1.0, 0.2 * i);
+    float2 n = 0.0;
+    [branch] if (ringLit) n.x = Texture2DSampleGrad(RingNoise, RingNoiseSampler, uv + 0.05 * lines.x, dx * scale, dy * scale).r;
+    [branch] if (rimLit) n.y = Texture2DSampleGrad(RimNoise, RimNoiseSampler, uv + 0.05 * lines.y, dx * scale, dy * scale).r;
+    n = saturate(2.0 * n - 1.0);
+    n *= n; n *= n; n *= n;
+    lines += n;
+}
+return (ringLight * lines.x + rimLight * lines.y) * Colour * Strength;"""
 
 
 def ping_master():
-    """M_SC_Ping: Ping.cfx surfaces, additive unlit and two-sided (a force field is seen from both sides). The noise
-    texture (TexSlot1) is tiled by NoiseOctave0 and panned by NoiseSpeed0 per second."""
+    """M_SC_Ping: Ping.cfx surfaces (PING), additive, unlit and two-sided: a force field is seen from both sides.
+    The gradients are white by default: a material without the ring's gradient (Glow_Walkway_Pulse) has no other light."""
+    check_ported(PING_PORTED)
     g = Graph("M_SC_Ping", unreal.BlendMode.BLEND_ADDITIVE, two_sided=True)
-    coords = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
-    time = (g.node(unreal.MaterialExpressionTime), "")
-    uv = g.add(g.mul(coords, g.scalar("NoiseOctave0", 1.0)), g.mul(time, g.scalar("NoiseSpeed0", 0.0)))
-    noise = (g.texture("DiffuseMap", g.white, ST.SAMPLERTYPE_COLOR, uv), "RGB")
-    fade = g.node(unreal.MaterialExpressionDepthFade)
-    g.link(*g.mul(g.scalar("IntersectionRimSoftening", 1.0), g.const(100.0)), fade, "FadeDistance")  # metres -> cm
+
+    def picture(name, default, sampler):
+        return (g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name=name, texture=default,
+                       sampler_type=sampler, group="SC"), "")
+
+    def pair(u, v):
+        return g.op(unreal.MaterialExpressionAppendVector, g.scalar(u, 1.0), g.scalar(v, 1.0))
+
+    light = g.custom(PING, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                     UV=(g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), ""),
+                     Seconds=(g.node(unreal.MaterialExpressionTime), ""),
+                     SceneZ=(g.node(unreal.MaterialExpressionSceneDepth), ""), SurfaceZ=(g.node(unreal.MaterialExpressionPixelDepth), ""),
+                     N=(g.node(unreal.MaterialExpressionVertexNormalWS), ""), V=(g.node(unreal.MaterialExpressionCameraVectorWS), ""),
+                     RingNoise=picture("DiffuseMap", g.white, ST.SAMPLERTYPE_COLOR),
+                     RimNoise=picture("RimNoiseMap", g.black, ST.SAMPLERTYPE_COLOR),
+                     RingGradient=picture("RingGradientMap", g.white_linear, ST.SAMPLERTYPE_MASKS),
+                     RimGradient=picture("RimGradientMap", g.white_linear, ST.SAMPLERTYPE_MASKS),
+                     Tiling=pair("NoiseOctave0", "NoiseOctave1"), Speed=pair("NoiseSpeed0", "NoiseSpeed1"),
+                     RingColour=g.vector("DiffuseColor", (1, 1, 1)), RimColour=g.vector("SpecularColor", (1, 1, 1)),
+                     Colour=g.vector("EmissiveColor", (1, 1, 1)), Strength=g.scalar("EmissiveStrength", 0.0),
+                     RimWeight=g.scalar("RimWeight", 1.0), OuterRimPower=g.scalar("OuterRimPower", 1.0),
+                     InnerRimPower=g.scalar("InnerRimPower", 1.0), IntersectionWeight=g.scalar("IntersectionWeight", 1.0),
+                     RingSoftening=g.scalar("IntersectionRingSoftening", 1.0), RimSoftening=g.scalar("IntersectionRimSoftening", 1.0))
     unlit = g.node(unreal.MaterialExpressionSubstrateUnlitBSDF)
-    glow = g.custom(PING, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Colour=g.vector("EmissiveColor", (1, 1, 1)),
-                    Strength=g.scalar("EmissiveStrength", 0.0), Noise=noise, Fade=(fade, ""),
-                    N=(g.node(unreal.MaterialExpressionVertexNormalWS), ""), V=(g.node(unreal.MaterialExpressionCameraVectorWS), ""),
-                    RimWeight=g.scalar("RimWeight", 0.0), OuterRimPower=g.scalar("OuterRimPower", 1.0),
-                    IntersectionWeight=g.scalar("IntersectionWeight", 0.0))
-    g.link(*glow, unlit, "EmissiveColor")
+    g.link(*light, unlit, "EmissiveColor")
     g.out(unlit, "", MP.MP_FRONT_MATERIAL)
     return g.save()
 
