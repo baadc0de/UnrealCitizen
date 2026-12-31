@@ -9,16 +9,15 @@
 #include "Planet/UCPlanet.h"
 #include "Planet/UCPlanetPose.h"
 #include "Planet/UCPlanetTileMesh.h"
+#include "SCSky.h"
 #include "Tasks/Task.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UCPlanetHost.generated.h"
 
 class ACameraActor;
-class ADirectionalLight;
 class APostProcessVolume;
-class ASkyAtmosphere;
-class ASkyLight;
 class UMaterialInterface;
+class UMaterialInstanceDynamic;
 class UStaticMesh;
 class UStaticMeshComponent;
 
@@ -38,6 +37,9 @@ struct UNREALCITIZEN_API FUCPlanetLoadParams
     double SunLatRad = 0.18;
     bool bCorpus = false;
     bool bAirless = false;
+    /** Water can be omitted from an atmospheric body. Airless bodies are always dry. */
+    bool bDrawSea = true;
+    bool DrawsSea() const { return bDrawSea && !bAirless && RadiusM + SeaMm * 0.001 > 1.0; }
 };
 
 /** Sun and atmosphere parameters (/planet/sun). */
@@ -153,9 +155,12 @@ private:
 
     struct FWorkerState;
 
-    void InstallSceneAndSky();
-    void ApplyAirlessSetting();
-    void UpdateSunRotation();
+    void InstallScene();
+    void EndForEnvironmentChange();
+    uint64 ClockTick() const;
+    void UpdateSunRotation(uint64 Tick);
+    void RefreshAir();
+    void ResolveGroundMaterial(FString& Detail);
     void ApplyPoseNow();
     double CurrentWallSeconds() const;
     double QueryGroundHeightM(const FVector& UnitDir) const;
@@ -165,6 +170,7 @@ private:
     void RecordTileFailure(const FSCPlanetNode& Node, double NowWallS);
     void RunSelection(TSet<FSCPlanetNode>& OutBuiltNodeSet);
     void DestroyTileEntry(FBuiltTile& Entry);
+    void ClearTiles();
 
     TSharedPtr<FWorkerState> Workers;
     TArray<UE::Tasks::FTask> ActiveTasks;
@@ -179,7 +185,6 @@ private:
     bool bBakeReady = false;
     bool bBakeFailed = false;
     FString BakeFailureText;
-    bool bBottomRadiusUpdated = false;
     FString GroundContentRoot;
     FString GroundMaterialKind = TEXT("none");
     FString OrbitKeyHex;
@@ -216,13 +221,19 @@ private:
     FUCPlanetPose CurrentPose;
 
     // Sun & sky state
-    bool bSunRelativeToPose = true;
+    FSCSky Sky;
+    FSCSkyBody SkyBody;
+    UcSkyBody SunBody{};
+    uint64 SunStartTick = 0;
+    double SunElapsedS = 0.0;
+    bool bSunOverride = false;
+    bool bSunRelativeToPose = false;
     double SunElevationDeg = 12.0;
     double SunAzimuthDeg = 100.0;
     FVector SunToDirection = FVector::UpVector;
     float SunLux = 100000.f;
-    bool bAirless = false;
     bool bSceneInstalled = false;
+    FDelegateHandle EnvironmentRequestedHandle;
 
     // Timing & measurement
     double PoseStartWallS = 0.0;
@@ -232,11 +243,9 @@ private:
     int32 FrameMsCursor = 0;
 
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> GroundMaterial;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> SeaMaterial;
     TWeakObjectPtr<ACameraActor> CameraActor;
     TWeakObjectPtr<AActor> OldViewTarget;
-    TWeakObjectPtr<ADirectionalLight> SunActor;
-    TWeakObjectPtr<ASkyAtmosphere> AirActor;
-    TWeakObjectPtr<ASkyLight> SkyLightActor;
     TArray<TWeakObjectPtr<AActor>> SpawnedActors;
     TArray<TFunction<void()>> PutBack;
 };

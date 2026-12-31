@@ -184,7 +184,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 
 **Plants.** One instanced component per mesh and tile, from Rust arrays. **Far forest:** the same rule writes cover and colour into coarse tiles before the objects end. **Water:** tiles at the canonical sea or lake level.
 
-**Sky.** The renderer draws one atmosphere, the last registered (`SkyAtmosphereRendering.cpp:761, 794-804` [P]). So: one component, on the anchor body, its bottom sphere 200 m under the sea, or at the lowest dry ground where that is deeper (`docs/07-sky-and-weather.md` section 8), with zero density where there is no air. Other bodies' air is a limb shell material.
+**Sky.** The renderer draws one atmosphere, the last registered (`SkyAtmosphereRendering.cpp:761, 794-804` [P]). The anchor body has one component. Its bottom sphere lies 200 m below the sea surface, or 200 m below the lowest ground on a body without sea. Airless bodies have zero air density and no sea. Other bodies' air is a limb shell material.
 
 **Sun.** One directional light points to the pair's centre, with the sum of both colours; its direction turns with the spin, in steps of 0.1° (section 10). Never dimmed for night, it is the atmosphere's light, with `bPerPixelAtmosphereTransmittance` (`DirectionalLightComponent.h:184`).
 

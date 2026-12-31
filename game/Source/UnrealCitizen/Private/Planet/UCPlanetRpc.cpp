@@ -171,6 +171,7 @@ TSharedRef<FJsonObject> HandleLoad(UWorld* World, const TSharedPtr<FJsonObject>&
 
     P.bCorpus = SCRpcArgs::Flag(Body, TEXT("corpus"), false);
     P.bAirless = SCRpcArgs::Flag(SrcBody, TEXT("airless"), SCRpcArgs::Flag(Body, TEXT("airless"), false));
+    P.bDrawSea = SCRpcArgs::Flag(SrcBody, TEXT("draw_sea"), SCRpcArgs::Flag(Body, TEXT("draw_sea"), true));
     P.PiecesDir = SCRpcArgs::Str(Body, TEXT("pieces"));
     if (Body.IsValid() && Body->HasField(TEXT("cache")))
     {

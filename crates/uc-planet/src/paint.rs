@@ -10,7 +10,7 @@ use crate::{
 use std::sync::LazyLock;
 
 /// Version of the surface paint rule (`WP-W9` §5.1, stored orbit maps' key). Moves whenever painted records move.
-pub const PAINT_VERSION: u32 = 1;
+pub const PAINT_VERSION: u32 = 2;
 
 const SHORE_MM: i64 = 6_000;
 const BANK_MM: i64 = 65_000;
@@ -394,6 +394,8 @@ struct Palette {
     snow: [f64; 3],
     orbit_dry: [f64; 3],
     orbit_wet: [f64; 3],
+    sea_deep: [f64; 3],
+    sea_shallow: [f64; 3],
 }
 
 static PALETTE: LazyLock<Palette> = LazyLock::new(|| {
@@ -408,6 +410,8 @@ static PALETTE: LazyLock<Palette> = LazyLock::new(|| {
         snow: colour("snow"),
         orbit_dry: colour("orbit_dry"),
         orbit_wet: colour("orbit_wet"),
+        sea_deep: colour("sea_deep"),
+        sea_shallow: colour("sea_shallow"),
     }
 });
 
@@ -444,10 +448,10 @@ pub fn colour(sample: PaintTexel, from_orbit: bool) -> [f64; 3] {
     })
 }
 
-/// Water colour by depth in metres, in the example's palette.
+/// Water colour by depth in metres, in sRGB steps.
 pub fn water(depth_m: f64) -> [f64; 3] {
-    let deep = [13., 27., 36.];
-    let shallow = [59., 115., 105.];
+    let deep = PALETTE.sea_deep;
+    let shallow = PALETTE.sea_shallow;
     let clear = (1.0 - depth_m / 210.0).clamp(0.0, 1.0).powi(2);
     std::array::from_fn(|i| deep[i] + (shallow[i] - deep[i]) * clear)
 }
