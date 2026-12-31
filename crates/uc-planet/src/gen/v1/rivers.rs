@@ -1,9 +1,13 @@
 //! River beds, valley floors and the space left for relief beside them.
 use arrayvec::ArrayVec;
 
-use super::parallel;
+use super::parallel_try;
 use super::root::floor_sqrt;
 use super::{Ground, Q, Texel, between};
+use crate::{
+    BakeError, Progress,
+    progress::{check, tick},
+};
 
 /// The eight ways out of a texel; bits 0..=2 of `Texel::link`, bit 3: the texel is a river and drains that way.
 pub const WAYS: [(i64, i64); 8] = [
@@ -582,62 +586,81 @@ impl Ground {
     }
 
     /// The way of every river texel: down the steepest of its lower neighbours that carry at least its water.
-    pub fn links(&mut self, water: &[u32], least: u32, threads: usize) {
+    pub fn links(
+        &mut self,
+        water: &[u32],
+        least: u32,
+        threads: usize,
+        face_weight: u32,
+        tail_weight: u32,
+        progress: &dyn Progress,
+    ) -> Result<(), BakeError> {
         let n = self.texels as i64;
         let side = self.texels + 1;
         let raw = |f, i, j| water[self.index(f, i, j)];
-        let rows = parallel(
-            6 * side,
-            threads,
-            || (),
-            |(), row| {
-                let (f, tj) = (row / side, (row % side) as i64);
-                let mut found = Vec::new();
-                for ti in 0..=n {
-                    let (w, h) = (raw(f, ti, tj), self.map[self.index(f, ti, tj)].h);
-                    if w < least || h <= 0 {
-                        continue;
-                    }
-                    let held = self.holders(f, ti, tj);
-                    if held.iter().any(|x| x.0 < f) {
-                        continue;
-                    }
-                    let mut best: [Option<(i128, usize, i64, i64, usize, i64)>; 2] = [None, None];
-                    for &(g, i, j) in &held {
-                        let m = metric(self.lines[i as usize], self.lines[j as usize]);
-                        for (way, &(di, dj)) in WAYS.iter().enumerate() {
-                            let (a, b) = (i + di, j + dj);
-                            if a < 0 || b < 0 || a > n || b > n {
-                                continue;
-                            }
-                            let drop = i128::from(h - self.map[self.index(g, a, b)].h);
-                            if drop <= 0 {
-                                continue;
-                            }
-                            let len =
-                                i128::from(m[0] * di * di + 2 * m[1] * di * dj + m[2] * dj * dj);
-                            let steep = (drop * drop << 24) / len;
-                            // Millimetres over metres, 1/256. Into the sea it falls to the sea's level only: a coast may drop 4 km in one texel, and a
-                            // line so steep at a source would lift the land above it by a kilometre.
-                            let tilt = ((drop.min(h.into()) * 256)
-                                / (len as u128).isqrt().max(1) as i128)
-                                as i64;
-                            let carries = raw(g, a, b) >= w || self.map[self.index(g, a, b)].h <= 0;
-                            for (k, slot) in best.iter_mut().enumerate() {
-                                if (k == 1 || carries) && slot.is_none_or(|s| steep > s.0) {
-                                    *slot = Some((steep, g, i, j, way, tilt))
+        let mut rows = Vec::new();
+        for f in 0..6 {
+            let face_rows = parallel_try(
+                side,
+                threads,
+                &|| progress.cancelled(),
+                || (),
+                |(), row| {
+                    let tj = row as i64;
+                    let mut found = Vec::new();
+                    for ti in 0..=n {
+                        let (w, h) = (raw(f, ti, tj), self.map[self.index(f, ti, tj)].h);
+                        if w < least || h <= 0 {
+                            continue;
+                        }
+                        let held = self.holders(f, ti, tj);
+                        if held.iter().any(|x| x.0 < f) {
+                            continue;
+                        }
+                        let mut best: [Option<(i128, usize, i64, i64, usize, i64)>; 2] =
+                            [None, None];
+                        for &(g, i, j) in &held {
+                            let m = metric(self.lines[i as usize], self.lines[j as usize]);
+                            for (way, &(di, dj)) in WAYS.iter().enumerate() {
+                                let (a, b) = (i + di, j + dj);
+                                if a < 0 || b < 0 || a > n || b > n {
+                                    continue;
+                                }
+                                let drop = i128::from(h - self.map[self.index(g, a, b)].h);
+                                if drop <= 0 {
+                                    continue;
+                                }
+                                let len = i128::from(
+                                    m[0] * di * di + 2 * m[1] * di * dj + m[2] * dj * dj,
+                                );
+                                let steep = (drop * drop << 24) / len;
+                                // Millimetres over metres, 1/256. Into the sea it falls to the sea's level only: a coast may drop 4 km in one texel, and a
+                                // line so steep at a source would lift the land above it by a kilometre.
+                                let tilt = ((drop.min(h.into()) * 256)
+                                    / (len as u128).isqrt().max(1) as i128)
+                                    as i64;
+                                let carries =
+                                    raw(g, a, b) >= w || self.map[self.index(g, a, b)].h <= 0;
+                                for (k, slot) in best.iter_mut().enumerate() {
+                                    if (k == 1 || carries) && slot.is_none_or(|s| steep > s.0) {
+                                        *slot = Some((steep, g, i, j, way, tilt))
+                                    }
                                 }
                             }
                         }
+                        if let Some((_, g, i, j, way, tilt)) = best[0].or(best[1]) {
+                            found.push((g, i, j, way, tilt, w))
+                        }
                     }
-                    if let Some((_, g, i, j, way, tilt)) = best[0].or(best[1]) {
-                        found.push((g, i, j, way, tilt, w))
-                    }
-                }
-                found
-            },
-        );
-        let rows: Vec<_> = rows.into_iter().flatten().collect();
+                    found
+                },
+            )
+            .ok_or(BakeError::Cancelled)?;
+            for found in face_rows {
+                rows.extend(found);
+            }
+            tick(progress, face_weight)?;
+        }
         // The fall at a texel: the harmonic mean of the river's fall to it (of the greatest that comes in) and from it.
         let first = |g: usize, i: i64, j: i64| {
             if i > 0 && j > 0 && i < n && j < n {
@@ -651,13 +674,19 @@ impl Ground {
             }
         };
         let mut comes = vec![(0u32, 0u32); self.map.len()];
-        for &(g, i, j, way, tilt, w) in &rows {
+        for (idx, &(g, i, j, way, tilt, w)) in rows.iter().enumerate() {
+            if idx & 65_535 == 0 {
+                check(progress)?;
+            }
             let slot = &mut comes[first(g, i + WAYS[way].0, j + WAYS[way].1)];
             // Tilt is a sub-texel height change in Q8 millimetres per metre.
             *slot = (*slot).max((w, tilt as u32));
         }
         let mut tilts = vec![0u8; self.map.len()];
-        for &(g, i, j, _, tilt, _) in &rows {
+        for (idx, &(g, i, j, _, tilt, _)) in rows.iter().enumerate() {
+            if idx & 65_535 == 0 {
+                check(progress)?;
+            }
             let slot = &mut comes[first(g, i, j)];
             let mean = if slot.0 == 0 {
                 tilt
@@ -684,6 +713,7 @@ impl Ground {
             let index = self.index(g, i, j);
             self.map[index].link |= LINK | way as u8;
         }
+        tick(progress, tail_weight)
     }
 
     /// A texel's addresses on all faces that hold it: one, two on an edge, three at a corner.

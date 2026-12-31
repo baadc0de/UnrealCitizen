@@ -1,24 +1,32 @@
 //! The planet handle (`docs/work-packages/WP-W9-planet-in-unreal.md` §5.2, `UC_CAP_PLANET`): `planet_open` validates
 //! the whole config, reads the piece library and returns at once, and the bake runs on the library's own thread —
-//! bodies one after another, then each body's six orbit maps. The other slots answer from any thread, without a
+//! bodies one after another (loading from the cache folder when present and valid), then each uncached body's six
+//! orbit maps (saving the finished body to the cache folder). The other slots answer from any thread, without a
 //! session and without a callback into the host. `ucsim.h` carries the contract: which call refuses what, the
 //! buffers' layouts and units, and that a closed handle is recognised for the life of the process.
 use crate::records::*;
 use std::{
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
     ptr,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        mpsc,
     },
     thread::{Builder, JoinHandle, sleep},
     time::Duration,
 };
-use uc_planet::paint::{PaintMap, Painter};
-use uc_planet::{Body, GENERATOR_VERSION, Node, Planet, Pieces};
+use uc_planet::{
+    BakeError, Body, GENERATOR_VERSION, Node, Pieces, Planet, Progress,
+    cache::{self, CacheRefusal},
+    paint::{PaintMap, Painter, map_steps},
+};
 
-use crate::{CallResult, Sizes, aligned, guard, input, output, prefix, record, write, write_record};
+use crate::{
+    CallResult, Sizes, aligned, guard, input, output, prefix, record, write, write_record,
+};
 
 /// A lock whose data survives a panic elsewhere: the slots hold Arcs and plain values, and a panic between two
 /// writes leaves them consistent.
@@ -37,7 +45,32 @@ struct Handles {
     open: BTreeMap<usize, Arc<Shared>>,
 }
 
-static HANDLES: Mutex<Handles> = Mutex::new(Handles { last: 0, open: BTreeMap::new() });
+static HANDLES: Mutex<Handles> = Mutex::new(Handles {
+    last: 0,
+    open: BTreeMap::new(),
+});
+
+struct BodyPlan {
+    orbit_level: u8,
+    maps_steps: u32,
+    orbit_slice_weight: u32,
+    orbit_steps: u32,
+}
+
+struct ProgressState {
+    phase: u32,
+    /// The index of the body the bake is working on; `bodies.len()` when none is.
+    body: u32,
+    /// Weighted steps finished across the whole handle (ground maps and orbit maps).
+    done: u32,
+    /// Weighted steps in all across the configured bodies.
+    total: u32,
+    result: u32,
+    /// Per-handle cache counters for Rust integration tests (not part of the C ABI).
+    baked_bodies: u32,
+    loaded_bodies: u32,
+    cache_refusals: Vec<String>,
+}
 
 /// Everything the calls share. Each call works on its own clone of the Arc; a close waits until its own is the last.
 struct Shared {
@@ -45,17 +78,14 @@ struct Shared {
     threads: usize,
     corpus: bool,
     bodies: Vec<Body>,
+    plan: Vec<BodyPlan>,
     pieces: Arc<Pieces>,
     pieces_digest: [u8; 32],
     painter: Painter,
-    /// Per body, set when its maps are in (the orbit maps follow face by face).
+    cache: Option<PathBuf>,
+    /// Per body, set when its maps are in (the orbit maps follow face by face, or arrive together from cache).
     baked: Mutex<Vec<Option<Arc<Baked>>>>,
-    phase: AtomicU32,
-    /// The index of the body the bake is working on; `total` when none is.
-    body: AtomicU32,
-    /// Bodies finished in the current phase.
-    done: AtomicU32,
-    result: AtomicU32,
+    progress: Mutex<ProgressState>,
     cancel: AtomicBool,
     bake: Mutex<Option<JoinHandle<()>>>,
 }
@@ -70,11 +100,133 @@ struct Baked {
     orbit: Mutex<[Option<Arc<PaintMap>>; 6]>,
 }
 
+struct StepObserver<'a> {
+    shared: &'a Shared,
+    scale: u32,
+}
+
+impl Progress for StepObserver<'_> {
+    fn step(&self, weight: u32) -> bool {
+        if self.shared.cancel.load(SeqCst) {
+            return false;
+        }
+        let mut st = lock(&self.shared.progress);
+        st.done = st
+            .done
+            .saturating_add(weight.saturating_mul(self.scale))
+            .min(st.total);
+        !self.shared.cancel.load(SeqCst)
+    }
+
+    fn cancelled(&self) -> bool {
+        self.shared.cancel.load(SeqCst)
+    }
+}
+
+struct CancelOnly<'a>(&'a AtomicBool);
+
+impl Progress for CancelOnly<'_> {
+    fn cancelled(&self) -> bool {
+        self.0.load(SeqCst)
+    }
+}
+
+struct SaveGate {
+    folder: PathBuf,
+    entered: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+}
+
+static SAVE_HOLD: Mutex<Option<SaveGate>> = Mutex::new(None);
+
+/// Rust-only test hook (as in `registrar::hold`): pause the next `cache::save` into `folder` mid-write (after
+/// the last orbit face is published and the temp file is open) until the returned guard is dropped. Not part of
+/// the C ABI.
+///
+/// cbindgen:ignore
+pub struct PlanetSaveHold {
+    folder: PathBuf,
+    entered: mpsc::Receiver<()>,
+    release: Option<mpsc::Sender<()>>,
+}
+
+impl PlanetSaveHold {
+    /// Block until the bake thread has entered `cache::save` for this folder.
+    pub fn wait(&self) {
+        self.entered.recv().expect("planet save hold was entered");
+    }
+}
+
+impl Drop for PlanetSaveHold {
+    fn drop(&mut self) {
+        let mut slot = lock(&SAVE_HOLD);
+        if slot.as_ref().is_some_and(|g| g.folder == self.folder) {
+            *slot = None;
+        }
+        drop(slot);
+        drop(self.release.take());
+    }
+}
+
+/// Arm a one-shot pause inside `cache::save` for `folder` (Rust-only test support; not part of the C ABI).
+///
+/// cbindgen:ignore
+pub fn planet_hold_save(folder: &Path) -> PlanetSaveHold {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    *lock(&SAVE_HOLD) = Some(SaveGate {
+        folder: folder.to_path_buf(),
+        entered: entered_tx,
+        release: release_rx,
+    });
+    PlanetSaveHold {
+        folder: folder.to_path_buf(),
+        entered: entered_rx,
+        release: Some(release_tx),
+    }
+}
+
+struct SaveObserver<'a> {
+    cancel: &'a AtomicBool,
+    gate: Mutex<Option<SaveGate>>,
+    checks: AtomicUsize,
+}
+
+impl<'a> SaveObserver<'a> {
+    fn new(cancel: &'a AtomicBool, folder: &Path) -> Self {
+        let mut slot = lock(&SAVE_HOLD);
+        let gate = if slot.as_ref().is_some_and(|g| g.folder == folder) {
+            slot.take()
+        } else {
+            None
+        };
+        Self {
+            cancel,
+            gate: Mutex::new(gate),
+            checks: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Progress for SaveObserver<'_> {
+    fn cancelled(&self) -> bool {
+        // Trigger on the second check (first payload chunk write, after the temp file is open).
+        if self.checks.fetch_add(1, SeqCst) == 1
+            && let Some(gate) = lock(&self.gate).take()
+        {
+            let _ = gate.entered.send(());
+            let _ = gate.release.recv();
+        }
+        self.cancel.load(SeqCst)
+    }
+}
+
 impl Shared {
-    /// The bake thread: bodies one after another, then each body's orbit maps, then ready. A cancel is seen before
-    /// each body and each face of the orbit maps, and after the last one (until pull request G makes it finer,
-    /// WP-W9 §5.2); every failure lands in `result`, and the handle stays answerable. Unwinds end here: the entry
-    /// points' guard is not on this thread.
+    /// The bake thread: bodies one after another (loading from cache when available), then each uncached body's
+    /// six orbit maps (saving to cache once complete), then ready. Cancel is checked inside every step of both
+    /// maps and orbit painting; once the last face of the last body is published, a cancel leaves the handle
+    /// ready and only abandons an unfinished cache write (leaving no partial file). Every failure lands in
+    /// `result`, and the handle stays answerable. Unwinds end here: the entry points' guard is not on this thread.
     fn bake(self: &Arc<Self>) {
         if catch_unwind(AssertUnwindSafe(|| self.bake_bodies())).is_err() {
             self.stop(UC_PANIC);
@@ -82,29 +234,114 @@ impl Shared {
     }
 
     fn stop(&self, code: u32) {
-        self.result.store(code, SeqCst);
-        self.body.store(self.bodies.len() as u32, SeqCst);
+        let mut st = lock(&self.progress);
+        st.result = code;
+        st.body = self.bodies.len() as u32;
+    }
+
+    fn set_body(&self, index: usize) {
+        lock(&self.progress).body = index as u32;
     }
 
     fn bake_bodies(self: &Arc<Self>) {
+        let mut from_cache = vec![false; self.bodies.len()];
+        let cancel_only = CancelOnly(&self.cancel);
         for (index, body) in self.bodies.iter().enumerate() {
             if self.cancel.load(SeqCst) {
                 self.stop(UC_PLANET_CANCELLED);
                 return;
             }
-            self.body.store(index as u32, SeqCst);
+            self.set_body(index);
+            let plan = &self.plan[index];
+
+            // Try loading both ground maps and six orbit maps from the cache folder before baking.
+            if let Some(folder) = &self.cache {
+                match catch_unwind(AssertUnwindSafe(|| {
+                    cache::load(
+                        folder,
+                        self.seed,
+                        *body,
+                        self.pieces.clone(),
+                        plan.orbit_level,
+                        &self.painter,
+                        self.threads,
+                        &cancel_only,
+                    )
+                })) {
+                    Ok(Ok((planet, orbit_maps))) => {
+                        let planet = Arc::new(planet);
+                        let baked = Arc::new(Baked {
+                            map_digest: planet.map_digest(),
+                            orbit_level: plan.orbit_level,
+                            planet,
+                            orbit: Mutex::new(orbit_maps.map(|m| Some(Arc::new(m)))),
+                        });
+                        {
+                            let mut slots = lock(&self.baked);
+                            if self.cancel.load(SeqCst) {
+                                drop(slots);
+                                self.stop(UC_PLANET_CANCELLED);
+                                return;
+                            }
+                            slots[index] = Some(baked);
+                        }
+                        from_cache[index] = true;
+                        let mut st = lock(&self.progress);
+                        st.done = st
+                            .done
+                            .saturating_add(plan.maps_steps + plan.orbit_steps)
+                            .min(st.total);
+                        st.loaded_bodies += 1;
+                        continue;
+                    }
+                    Ok(Err(CacheRefusal::Cancelled)) => {
+                        self.stop(UC_PLANET_CANCELLED);
+                        return;
+                    }
+                    Ok(Err(CacheRefusal::Missing)) => {}
+                    Ok(Err(refusal)) => {
+                        let path = cache::file_path(folder, body.id);
+                        eprintln!(
+                            "ucsim: planet cache ignored for body {} ({}): {refusal}",
+                            body.id,
+                            path.display()
+                        );
+                        lock(&self.progress)
+                            .cache_refusals
+                            .push(refusal.to_string());
+                    }
+                    Err(_) => {
+                        self.stop(UC_PANIC);
+                        return;
+                    }
+                }
+            }
+
+            let observer = StepObserver {
+                shared: self,
+                scale: 1,
+            };
             let make = || {
                 if self.corpus {
-                    Ok(Planet::corpus_body(self.seed, *body, self.threads))
+                    Planet::corpus_body_with_progress(self.seed, *body, self.threads, &observer)
                 } else {
-                    Planet::new(self.seed, *body, self.pieces.clone(), self.threads)
-                        .map_err(|_| UC_INVALID)
+                    Planet::new_with_progress(
+                        self.seed,
+                        *body,
+                        self.pieces.clone(),
+                        self.threads,
+                        &observer,
+                    )
                 }
             };
             let planet = match catch_unwind(AssertUnwindSafe(make)) {
                 Ok(Ok(planet)) => planet,
-                Ok(Err(code)) => {
-                    self.stop(code);
+                Ok(Err(BakeError::Cancelled)) => {
+                    self.stop(UC_PLANET_CANCELLED);
+                    return;
+                }
+                Ok(Err(BakeError::Invalid(_))) => {
+                    self.stop(UC_INVALID);
                     return;
                 }
                 Err(_) => {
@@ -115,50 +352,114 @@ impl Shared {
             let planet = Arc::new(planet);
             let baked = Arc::new(Baked {
                 map_digest: planet.map_digest(),
-                orbit_level: 10u8.min(planet.k() - 6),
+                orbit_level: plan.orbit_level,
                 planet,
                 orbit: Mutex::new(std::array::from_fn(|_| None)),
             });
             lock(&self.baked)[index] = Some(baked);
-            self.done.store(index as u32 + 1, SeqCst);
+            lock(&self.progress).baked_bodies += 1;
         }
-        self.phase.store(UC_PLANET_PHASE_ORBIT, SeqCst);
-        self.done.store(0, SeqCst);
-        for index in 0..self.bodies.len() {
-            self.body.store(index as u32, SeqCst);
-            let baked = lock(&self.baked)[index]
-                .clone()
-                .expect("the maps phase baked every body");
-            for face in 0..6u8 {
-                if self.cancel.load(SeqCst) {
-                    self.stop(UC_PLANET_CANCELLED);
-                    return;
+
+        if from_cache.iter().any(|&loaded| !loaded) {
+            lock(&self.progress).phase = UC_PLANET_PHASE_ORBIT;
+            for (index, &loaded) in from_cache.iter().enumerate() {
+                if loaded {
+                    continue;
                 }
-                // A panic painting one face ends the bake in `result` (the handle stays answerable for the rest).
-                let map = match catch_unwind(AssertUnwindSafe(|| {
-                    baked.planet.map(face, baked.orbit_level, &self.painter, self.threads)
-                })) {
-                    Ok(Some(map)) => map,
-                    Ok(None) => {
-                        self.stop(UC_INVALID);
-                        return;
-                    }
-                    Err(_) => {
-                        self.stop(UC_PANIC);
-                        return;
-                    }
+                self.set_body(index);
+                let plan = &self.plan[index];
+                let baked = lock(&self.baked)[index]
+                    .clone()
+                    .expect("the maps phase baked every body");
+                let observer = StepObserver {
+                    shared: self,
+                    scale: plan.orbit_slice_weight,
                 };
-                lock(&baked.orbit)[usize::from(face)] = Some(Arc::new(map));
+                for face in 0..6u8 {
+                    if self.cancel.load(SeqCst) {
+                        self.stop(UC_PLANET_CANCELLED);
+                        return;
+                    }
+                    // A panic painting one face ends the bake in `result` (the handle stays answerable for the rest).
+                    let map = match catch_unwind(AssertUnwindSafe(|| {
+                        baked.planet.map_with_progress(
+                            face,
+                            baked.orbit_level,
+                            &self.painter,
+                            self.threads,
+                            &observer,
+                        )
+                    })) {
+                        Ok(Ok(map)) => map,
+                        Ok(Err(BakeError::Cancelled)) => {
+                            self.stop(UC_PLANET_CANCELLED);
+                            return;
+                        }
+                        Ok(Err(BakeError::Invalid(_))) => {
+                            self.stop(UC_INVALID);
+                            return;
+                        }
+                        Err(_) => {
+                            self.stop(UC_PANIC);
+                            return;
+                        }
+                    };
+                    {
+                        // Check cancel under the orbit lock so a cancel observed before face publication never
+                        // races into READY while a caller still sees the face missing.
+                        let mut orbit = lock(&baked.orbit);
+                        if self.cancel.load(SeqCst) {
+                            drop(orbit);
+                            self.stop(UC_PLANET_CANCELLED);
+                            return;
+                        }
+                        orbit[usize::from(face)] = Some(Arc::new(map));
+                    }
+                }
+                if let Some(folder) = &self.cache
+                    && !self.cancel.load(SeqCst)
+                {
+                    let orbit_arcs: [Arc<PaintMap>; 6] = {
+                        let guard = lock(&baked.orbit);
+                        std::array::from_fn(|f| guard[f].clone().expect("all six faces painted"))
+                    };
+                    let orbit_refs: [&PaintMap; 6] =
+                        std::array::from_fn(|f| orbit_arcs[f].as_ref());
+                    let save_observer = SaveObserver::new(&self.cancel, folder);
+                    match catch_unwind(AssertUnwindSafe(|| {
+                        cache::save(
+                            folder,
+                            &baked.planet,
+                            &orbit_refs,
+                            baked.orbit_level,
+                            &self.painter,
+                            &save_observer,
+                        )
+                    })) {
+                        // A cancelled save cleans up its temp file and is simply given up: if another body
+                        // still waits for orbit maps, the next iteration stops with UC_PLANET_CANCELLED; if
+                        // this was the last body, everything is already baked and the handle goes to READY.
+                        Ok(Ok(())) | Ok(Err(CacheRefusal::Cancelled)) => {}
+                        Ok(Err(err)) => {
+                            eprintln!(
+                                "ucsim: planet cache write failed for body {}: {err}",
+                                self.bodies[index].id
+                            );
+                        }
+                        Err(_) => {
+                            self.stop(UC_PANIC);
+                            return;
+                        }
+                    }
+                }
             }
-            self.done.store(index as u32 + 1, SeqCst);
         }
-        // Nobody reads it after this: a cancel that comes later changes nothing.
-        if self.cancel.load(SeqCst) {
-            self.stop(UC_PLANET_CANCELLED);
-            return;
-        }
-        self.phase.store(UC_PLANET_PHASE_READY, SeqCst);
-        self.body.store(self.bodies.len() as u32, SeqCst);
+
+        // Every body and every orbit face is published: a cancel from here on leaves the handle ready.
+        let mut st = lock(&self.progress);
+        st.done = st.total;
+        st.phase = UC_PLANET_PHASE_READY;
+        st.body = self.bodies.len() as u32;
     }
 
     /// A body's baked state: UC_INVALID for an index out of range, UC_NO_DATA until its maps are in.
@@ -176,18 +477,29 @@ impl Shared {
                 *digest = baked.map_digest;
             }
         }
+        let st = lock(&self.progress);
         UcPlanetStatus {
-            phase: self.phase.load(SeqCst),
-            body: self.body.load(SeqCst),
-            done: self.done.load(SeqCst),
-            total: self.bodies.len() as u32,
-            result: self.result.load(SeqCst),
+            phase: st.phase,
+            body: st.body,
+            done: st.done,
+            total: st.total,
+            result: st.result,
             generator_version: GENERATOR_VERSION,
             pieces_digest: self.pieces_digest,
             map_digests,
             ..Default::default()
         }
     }
+}
+
+/// Rust-only diagnostic counters for one live handle: `(baked_bodies, loaded_bodies, ignored_cache_reasons)`.
+/// Not part of the C ABI.
+///
+/// cbindgen:ignore
+pub fn planet_cache_report(planet: *mut UcPlanet) -> Option<(u32, u32, Vec<String>)> {
+    let shared = lock(&HANDLES).open.get(&planet.addr()).cloned()?;
+    let st = lock(&shared.progress);
+    Some((st.baked_bodies, st.loaded_bodies, st.cache_refusals.clone()))
 }
 
 /// Validate the whole config and read the pieces before any handle exists: every wrong input is UC_INVALID here,
@@ -206,7 +518,11 @@ fn open_shared(cfg: UcPlanetConfig) -> Result<Shared, u32> {
     }
     let corpus = cfg.corpus == 1;
     // The crate's own bound (Planet::new); the corpus door lets a test body go below it.
-    let radius_lo = if corpus { UC_PLANET_TEST_RADIUS_MIN_M } else { UC_PLANET_RADIUS_MIN_M };
+    let radius_lo = if corpus {
+        UC_PLANET_TEST_RADIUS_MIN_M
+    } else {
+        UC_PLANET_RADIUS_MIN_M
+    };
     let rows = unsafe { input(cfg.bodies, cfg.body_count)? };
     // body_count is at least one, so the base is a real pointer; a plain array element, read whole.
     if !(rows.as_ptr() as usize).is_multiple_of(align_of::<UcPlanetBody>()) {
@@ -243,24 +559,54 @@ fn open_shared(cfg: UcPlanetConfig) -> Result<Shared, u32> {
         let folder = std::str::from_utf8(bytes).map_err(|_| UC_INVALID)?;
         Arc::new(Pieces::open(std::path::Path::new(folder)).map_err(|_| UC_INVALID)?)
     };
-    // The cache folder is pull request G's (the stored maps); it is not read until then.
-    if !cfg.cache.is_null() && std::str::from_utf8(unsafe { input(cfg.cache, cfg.cache_len)? }).is_err() {
-        return Err(UC_INVALID);
-    }
+    let cache_bytes = unsafe { input(cfg.cache, cfg.cache_len)? };
+    let cache = if cache_bytes.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(
+            std::str::from_utf8(cache_bytes).map_err(|_| UC_INVALID)?,
+        ))
+    };
+    let plan: Vec<BodyPlan> = bodies
+        .iter()
+        .map(|body| {
+            let k = Planet::lattice_level(body.radius_m);
+            let orbit_level = 10u8.min(k - 6);
+            let maps_steps = Planet::bake_steps(body.radius_m);
+            let face_slices = map_steps(orbit_level);
+            let orbit_slice_weight = (maps_steps / (4 * 6 * face_slices)).max(1);
+            let orbit_steps = 6 * face_slices * orbit_slice_weight;
+            BodyPlan {
+                orbit_level,
+                maps_steps,
+                orbit_slice_weight,
+                orbit_steps,
+            }
+        })
+        .collect();
+    let total: u32 = plan.iter().map(|p| p.maps_steps + p.orbit_steps).sum();
     let painter = Painter::new(f64::from(cfg.sun_lat_q22) / (1u32 << 22) as f64);
     Ok(Shared {
         seed: cfg.seed,
         threads: cfg.threads as usize,
         corpus,
         bodies,
+        plan,
         pieces_digest: pieces.digest(),
         pieces,
         painter,
+        cache,
         baked: Mutex::new((0..cfg.body_count).map(|_| None).collect()),
-        phase: AtomicU32::new(UC_PLANET_PHASE_MAPS),
-        body: AtomicU32::new(0),
-        done: AtomicU32::new(0),
-        result: AtomicU32::new(UC_OK),
+        progress: Mutex::new(ProgressState {
+            phase: UC_PLANET_PHASE_MAPS,
+            body: 0,
+            done: 0,
+            total,
+            result: UC_OK,
+            baked_bodies: 0,
+            loaded_bodies: 0,
+            cache_refusals: Vec::new(),
+        }),
         cancel: AtomicBool::new(false),
         bake: Mutex::new(None),
     })
@@ -270,21 +616,29 @@ fn open_shared(cfg: UcPlanetConfig) -> Result<Shared, u32> {
 /// with the table's lock let go. A number that names nothing (closed, null) is UC_INVALID.
 fn planet_call(handle: *mut UcPlanet, call: impl FnOnce(&Shared) -> CallResult) -> u32 {
     guard(|| {
-        let shared = lock(&HANDLES).open.get(&handle.addr()).cloned().ok_or(UC_INVALID)?;
+        let shared = lock(&HANDLES)
+            .open
+            .get(&handle.addr())
+            .cloned()
+            .ok_or(UC_INVALID)?;
         call(&shared)
     })
 }
 
-/// UC_CAP_PLANET: open a handle that bakes the named bodies on its own threads and answers queries from any
-/// thread. Validates the whole config, reads the piece library (a missing or wrong one is UC_INVALID) and returns
-/// at once; the bake's progress is in `planet_status`. The handle is a number that no other open of this process
-/// gets, before or after. On failure the handle is null, except on UC_BAD_FP_MODE, which writes nothing.
+/// UC_CAP_PLANET: open a handle that bakes the named bodies (or loads their verified maps and orbit maps from
+/// `cache`) on its own threads and answers queries from any thread. Validates the whole config, reads the piece
+/// library (a missing or wrong one is UC_INVALID) and returns at once; the bake's progress is in `planet_status`.
+/// The handle is a number that no other open of this process gets, before or after. On failure the handle is null,
+/// except on UC_BAD_FP_MODE, which writes nothing.
 ///
 /// # Safety
 /// `config` must point to an aligned, initialized record readable for the call. `out` must point to separate,
 /// exclusively writable handle storage.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn uc_planet_open(config: *const UcPlanetConfig, out: *mut *mut UcPlanet) -> u32 {
+pub unsafe extern "C" fn uc_planet_open(
+    config: *const UcPlanetConfig,
+    out: *mut *mut UcPlanet,
+) -> u32 {
     guard(|| unsafe {
         write(out, ptr::null_mut())?;
         let shared = Arc::new(open_shared(record(config)?)?);
@@ -314,12 +668,15 @@ pub unsafe extern "C" fn uc_planet_open(config: *const UcPlanetConfig, out: *mut
 /// `planet` is any value (ucsim.h); `out` is aligned storage for one `UcPlanetStatus` whose size is set.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_planet_status(planet: *mut UcPlanet, out: *mut UcPlanetStatus) -> u32 {
-    planet_call(planet, |shared| unsafe { write_record(out, shared.status()) })
+    planet_call(planet, |shared| unsafe {
+        write_record(out, shared.status())
+    })
 }
 
-/// UC_CAP_PLANET: stop the bake after the body, or the face of the orbit maps, that it is working on (until pull
-/// request G makes that finer); what is already baked stays answerable. `planet_status` then reports
-/// `UC_PLANET_CANCELLED`, always when a body or a face was left out. A no-op once everything is baked.
+/// UC_CAP_PLANET: stop the bake within the current step of the body or orbit face it is working on; what is
+/// already baked stays answerable. `planet_status` then reports `UC_PLANET_CANCELLED` whenever any body or face
+/// was left out. Once the last face of the last body is in, a cancel leaves the handle ready and only gives up
+/// an unfinished cache write (leaving no partial file).
 ///
 /// # Safety
 /// `planet` is any value (ucsim.h).
@@ -331,16 +688,19 @@ pub unsafe extern "C" fn uc_planet_cancel(planet: *mut UcPlanet) -> u32 {
     })
 }
 
-/// UC_CAP_PLANET: close the handle: cancel the bake, join it (until pull request G that may wait for the body being
-/// baked), wait for the calls in flight, free the planet. Every call with this handle that comes
-/// after the close has begun, a second close included, is UC_INVALID, from any thread, for the life of the process.
+/// UC_CAP_PLANET: close the handle: cancel the bake, join it (stopping within the current step), wait for the
+/// calls in flight, and free the planet. Every call with this handle that comes after the close has begun, a
+/// second close included, is UC_INVALID, from any thread, for the life of the process.
 ///
 /// # Safety
 /// `planet` is any value (ucsim.h).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_planet_close(planet: *mut UcPlanet) -> u32 {
     guard(|| {
-        let shared = lock(&HANDLES).open.remove(&planet.addr()).ok_or(UC_INVALID)?;
+        let shared = lock(&HANDLES)
+            .open
+            .remove(&planet.addr())
+            .ok_or(UC_INVALID)?;
         shared.cancel.store(true, SeqCst);
         let bake = lock(&shared.bake).take();
         if let Some(bake) = bake {
@@ -410,7 +770,12 @@ pub unsafe extern "C" fn uc_planet_tile(
         aligned(tile)?;
         prefix(UcPlanetTile::SIZES, tile.cast::<u32>().read()).ok_or(UC_INVALID)?;
         aligned(posts)?;
-        if body >= shared.bodies.len() as u32 || face >= 6 || level > 23 || i >= 1 << level || j >= 1 << level {
+        if body >= shared.bodies.len() as u32
+            || face >= 6
+            || level > 23
+            || i >= 1 << level
+            || j >= 1 << level
+        {
             return Err(UC_INVALID);
         }
         let baked = shared.baked(body)?;
@@ -472,7 +837,12 @@ pub unsafe extern "C" fn uc_planet_bound(
 ) -> u32 {
     planet_call(planet, |shared| unsafe {
         aligned(out)?;
-        if body >= shared.bodies.len() as u32 || face >= 6 || level > 23 || i >= 1 << level || j >= 1 << level {
+        if body >= shared.bodies.len() as u32
+            || face >= 6
+            || level > 23
+            || i >= 1 << level
+            || j >= 1 << level
+        {
             return Err(UC_INVALID);
         }
         let baked = shared.baked(body)?;
@@ -480,7 +850,9 @@ pub unsafe extern "C" fn uc_planet_bound(
         if level > u32::from(baked.planet.k()) {
             return Err(UC_INVALID);
         }
-        let (lo, hi) = baked.planet.bound(Node::new(spec.id, face as u8, level as u8, i, j));
+        let (lo, hi) = baked
+            .planet
+            .bound(Node::new(spec.id, face as u8, level as u8, i, j));
         out.write(lo);
         out.add(1).write(hi);
         Ok(())
@@ -548,7 +920,9 @@ pub unsafe extern "C" fn uc_planet_map(
         }
         let map = if u32::from(baked.orbit_level) == level {
             // The baked level: served as painted; a face not yet in is UC_NO_DATA.
-            lock(&baked.orbit)[face as usize].clone().ok_or(UC_NO_DATA)?
+            lock(&baked.orbit)[face as usize]
+                .clone()
+                .ok_or(UC_NO_DATA)?
         } else {
             Arc::new(
                 baked

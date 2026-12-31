@@ -5,22 +5,23 @@ mod parallel;
 mod rivers;
 mod root;
 use crate::{
-    Body, Pieces,
+    BakeError, Body, Pieces, Progress,
     climate::RAIN_TILE,
     hash::{body_seed, mix, stream},
     lattice,
     noise::Noise,
     pieces::{NODES, SHEET},
+    progress::{check, slice_weight, tick},
 };
 use arrayvec::ArrayVec;
-pub(crate) use parallel::parallel;
+pub(crate) use parallel::parallel_try;
 use rivers::{Laws, Spot};
 use std::sync::Arc;
 
 /// Finest post intervals per map texel, as a power of two.
 pub(crate) const TEXEL_SHIFT: u8 = 10;
 /// Texel intervals between adjacent large piece centres.
-const PIECE_SPACING: usize = 4;
+pub(crate) const PIECE_SPACING: usize = 4;
 /// The small pieces are one eighth as wide and high.
 const SMALL_SCALE_SHIFT: u32 = 3;
 /// Width of a piece in Q16 sheet posts.
@@ -59,8 +60,8 @@ const BROOK_HEIGHT_MM: i32 = 45_000;
 const SHORE_FADE_MM: i64 = 30_000;
 /// Each position in a four-by-four patch selects one of four ordered groups of pieces.
 const CHOICE_GROUP_MASK: u64 = 3;
-const NONE: u32 = u32::MAX;
-const STARTS: usize = NODES - 6;
+pub(crate) const NONE: u32 = u32::MAX;
+pub(crate) const STARTS: usize = NODES - 6;
 /// The octaves: wavelengths of 2^-10 m (32, 16, 8 and 4 m), and their amplitudes in mm where the law is 1.
 const OCTAVES: [u32; 4] = [15, 14, 13, 12];
 const OCTAVE_MM: [i64; 4] = [1_300, 1_000, 800, 500];
@@ -68,16 +69,16 @@ const Q: i64 = 1 << 16;
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
-struct Texel {
-    h: i32,
+pub(crate) struct Texel {
+    pub(crate) h: i32,
     /// Height over the river that the texel drains to: 0..=255 for 0 .. 60 m and more.
-    over: u8,
+    pub(crate) over: u8,
     /// The law's strength, 64 = 1.
-    amp: u8,
+    pub(crate) amp: u8,
     /// Eighths of a power of two of the texels drained.
-    water: u8,
+    pub(crate) water: u8,
     /// Bits 0..=3: the river's way out of the texel (rivers.rs); bits 4 and 5: the maps' cut of the cell at this corner.
-    link: u8,
+    pub(crate) link: u8,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -416,7 +417,14 @@ impl Ground {
             _ => None,
         }
     }
-    fn load_maps(&mut self, baked: maps::Maps, threads: usize) -> Vec<[u8; 8]> {
+    fn load_maps(
+        &mut self,
+        baked: maps::Maps,
+        threads: usize,
+        unit: u32,
+        progress: &dyn Progress,
+    ) -> Result<Vec<[u8; 8]>, BakeError> {
+        check(progress)?;
         let maps::Maps {
             h,
             rain,
@@ -431,6 +439,7 @@ impl Ground {
         let stride = self.stride;
         let mut map = vec![Texel::default(); 6 * stride * stride];
         for f in 0..6 {
+            check(progress)?;
             for j in 0..=n {
                 for i in 0..=n {
                     let k = self.index(f, i, j);
@@ -511,7 +520,9 @@ impl Ground {
             }
         }
         self.map = map;
-        self.links(&water, BED_FLOW_TEXELS, threads);
+        tick(progress, unit)?;
+        let half = (unit / 2).max(1);
+        self.links(&water, BED_FLOW_TEXELS, threads, half, unit, progress)?;
         // Height over the river that a texel drains to, by the steepest way down (over face edges too).
         let total = 6 * stride * stride;
         let mut over = vec![-1i32; total];
@@ -544,6 +555,9 @@ impl Ground {
         };
         for f in 0..6 {
             for tj in 0..=n {
+                if tj & 63 == 0 {
+                    check(progress)?;
+                }
                 for ti in 0..=n {
                     let mut k = self.index(f, ti, tj);
                     stack.clear();
@@ -574,6 +588,7 @@ impl Ground {
                     }
                 }
             }
+            tick(progress, half)?;
         }
         for (t, o) in self.map.iter_mut().zip(over) {
             t.over = (i64::from(o.max(0)).min(60_000) * 255 / 60_000) as u8
@@ -610,15 +625,16 @@ impl Ground {
                 }
             }
         }
-        klass
+        Ok(klass)
     }
 
-    /// One piece for each cell: the least (misfit + 25 m2) / weight of its landscape, among the 64th of the library
-    /// that the cell may use (so no stamp lies twice within 4 cells).
-    fn choose(&mut self, klass: &[[u8; 8]], threads: usize) {
-        self.reaches(threads);
-        let kinds = &self.pieces.landscapes;
-        let count = kinds.len();
+    fn init_piece_tables(
+        &mut self,
+        threads: usize,
+        progress: &dyn Progress,
+    ) -> Result<(), BakeError> {
+        self.reaches(threads, progress)?;
+        let count = self.pieces.landscapes.len();
         let nodes = &self.pieces.nodes;
         // The fall of the ground that a start was cut from, from its 7 x 7 nodes.
         self.lean = (0..count * STARTS * STARTS)
@@ -634,6 +650,22 @@ impl Ground {
                 [gx, gy]
             })
             .collect();
+        Ok(())
+    }
+
+    /// One piece for each cell: the least (misfit + 25 m2) / weight of its landscape, among the 64th of the library
+    /// that the cell may use (so no stamp lies twice within 4 cells).
+    fn choose(
+        &mut self,
+        klass: &[[u8; 8]],
+        threads: usize,
+        unit: u32,
+        progress: &dyn Progress,
+    ) -> Result<(), BakeError> {
+        self.init_piece_tables(threads, progress)?;
+        let kinds = &self.pieces.landscapes;
+        let count = kinds.len();
+        let nodes = &self.pieces.nodes;
         let order = order();
         let cells = self.texels / PIECE_SPACING;
         let mut groups: Vec<PieceCandidates> = (0..64)
@@ -644,6 +676,7 @@ impl Ground {
             })
             .collect();
         for s in 0..count {
+            check(progress)?;
             for sy in 0..STARTS {
                 for sx in 0..STARTS {
                     let g = (mix(self.seed
@@ -674,78 +707,98 @@ impl Ground {
                 }
             }
         }
-        let rows = parallel(
-            6 * cells,
-            threads,
-            || (),
-            |(), row| {
-                let (f, cy) = (row / cells, (row % cells) as i64);
-                (0..cells as i64)
-                    .map(|cx| {
-                        let mut key = [0i64; 49];
-                        for b in 0..7 {
-                            for a in 0..7 {
-                                key[b * 7 + a] = i64::from(
-                                    self.map[self.index(
-                                        f,
-                                        4 * cx - 1 + a as i64,
-                                        4 * cy - 1 + b as i64,
-                                    )]
-                                    .h,
-                                );
+        tick(progress, unit)?;
+        let total_rows = 6 * cells;
+        let slices = choose_slices(self.texels);
+        let match_weight = 12 * unit;
+        let mut choice = Vec::with_capacity(total_rows * cells);
+        for chunk in 0..slices {
+            let start = chunk * total_rows / slices;
+            let end = (chunk + 1) * total_rows / slices;
+            let rows = parallel_try(
+                end - start,
+                threads,
+                &|| progress.cancelled(),
+                || (),
+                |(), offset| {
+                    let row = start + offset;
+                    let (f, cy) = (row / cells, (row % cells) as i64);
+                    (0..cells as i64)
+                        .map(|cx| {
+                            let mut key = [0i64; 49];
+                            for b in 0..7 {
+                                for a in 0..7 {
+                                    key[b * 7 + a] = i64::from(
+                                        self.map[self.index(
+                                            f,
+                                            4 * cx - 1 + a as i64,
+                                            4 * cy - 1 + b as i64,
+                                        )]
+                                        .h,
+                                    );
+                                }
                             }
-                        }
-                        let hi = *key.iter().max().unwrap();
-                        if hi < -20_000 {
-                            return NONE;
-                        }
-                        let mean = key.iter().sum::<i64>() / 49;
-                        let q: [i32; 49] = std::array::from_fn(|k| {
-                            ((key[order[k]] - mean) / 100).clamp(-32767, 32767) as i32
-                        });
-                        let weights = klass[self.index(f, 4 * cx + 2, 4 * cy + 2)];
-                        let inv: [i64; 8] =
-                            std::array::from_fn(|c| 65_280 / i64::from(weights[c]).max(1));
-                        let pattern = (cx & 3) as u64 | ((cy & 3) as u64) << 2;
-                        let block = mix(self.seed
-                            ^ 0xB10C
-                            ^ ((f as u64) << 40 | ((cy >> 2) as u64) << 20 | (cx >> 2) as u64))
-                            & CHOICE_GROUP_MASK;
-                        let group = &groups[(pattern * 4 + block) as usize];
-                        let (mut best, mut pick) = (i64::MAX, NONE);
-                        for (c, k) in group.keys.chunks_exact(49).enumerate() {
-                            let w = inv[group.kind[c] as usize];
-                            let mut d = 2500i64;
-                            for x in 0..9 {
-                                let e = i64::from(q[x] - i32::from(k[x]));
-                                d += e * e;
+                            let hi = *key.iter().max().unwrap();
+                            if hi < -20_000 {
+                                return NONE;
                             }
-                            if d * w >= best {
-                                continue;
+                            let mean = key.iter().sum::<i64>() / 49;
+                            let q: [i32; 49] = std::array::from_fn(|k| {
+                                ((key[order[k]] - mean) / 100).clamp(-32767, 32767) as i32
+                            });
+                            let weights = klass[self.index(f, 4 * cx + 2, 4 * cy + 2)];
+                            let inv: [i64; 8] =
+                                std::array::from_fn(|c| 65_280 / i64::from(weights[c]).max(1));
+                            let pattern = (cx & 3) as u64 | ((cy & 3) as u64) << 2;
+                            let block = mix(self.seed
+                                ^ 0xB10C
+                                ^ ((f as u64) << 40
+                                    | ((cy >> 2) as u64) << 20
+                                    | (cx >> 2) as u64))
+                                & CHOICE_GROUP_MASK;
+                            let group = &groups[(pattern * 4 + block) as usize];
+                            let (mut best, mut pick) = (i64::MAX, NONE);
+                            for (c, k) in group.keys.chunks_exact(49).enumerate() {
+                                let w = inv[group.kind[c] as usize];
+                                let mut d = 2500i64;
+                                for x in 0..9 {
+                                    let e = i64::from(q[x] - i32::from(k[x]));
+                                    d += e * e;
+                                }
+                                if d * w >= best {
+                                    continue;
+                                }
+                                let mut rest = 0i64;
+                                for x in 9..49 {
+                                    let e = q[x] - i32::from(k[x]);
+                                    rest += i64::from(e) * i64::from(e);
+                                }
+                                let cost = (d + rest) * w;
+                                if cost < best {
+                                    (best, pick) = (cost, group.ids[c]);
+                                }
                             }
-                            let mut rest = 0i64;
-                            for x in 9..49 {
-                                let e = q[x] - i32::from(k[x]);
-                                rest += i64::from(e) * i64::from(e);
-                            }
-                            let cost = (d + rest) * w;
-                            if cost < best {
-                                (best, pick) = (cost, group.ids[c]);
-                            }
-                        }
-                        pick
-                    })
-                    .collect::<Vec<_>>()
-            },
-        );
-        self.choice = rows.concat();
+                            pick
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .ok_or(BakeError::Cancelled)?;
+            for row in rows {
+                choice.extend(row);
+            }
+            tick(progress, slice_weight(match_weight, slices, chunk))?;
+        }
+        self.choice = choice;
+        Ok(())
     }
 
     /// Bound each piece at every mip from the full-resolution samples that feed it.
-    fn reaches(&mut self, threads: usize) {
-        self.reach = parallel(
+    fn reaches(&mut self, threads: usize, progress: &dyn Progress) -> Result<(), BakeError> {
+        self.reach = parallel_try(
             self.pieces.landscapes.len(),
             threads,
+            &|| progress.cancelled(),
             || (),
             |(), s| {
                 let side = NODES - 1;
@@ -791,6 +844,7 @@ impl Ground {
                 out
             },
         )
+        .ok_or(BakeError::Cancelled)?
         .concat();
         self.sheet_reach = self
             .reach
@@ -801,6 +855,7 @@ impl Ground {
                     .fold([0i32; 2], |[lo, hi], &[a, b]| [lo.min(a), hi.max(b)])
             })
             .collect();
+        Ok(())
     }
 
     #[inline]
@@ -1409,19 +1464,100 @@ fn order() -> [usize; 49] {
     }
     out
 }
+fn choose_slices(n_top: usize) -> usize {
+    if n_top >= 2048 {
+        24
+    } else if n_top >= 1024 {
+        12
+    } else {
+        6
+    }
+}
+
+pub(crate) struct CachedGround {
+    pub(crate) map: Vec<Texel>,
+    pub(crate) tilt: Vec<u8>,
+    pub(crate) rain: Vec<u8>,
+    pub(crate) choice: Vec<u32>,
+}
+
 impl Ground {
+    /// Total weighted progress units reported by [`Ground::build_with_progress`] for lattice level `k`.
+    pub(crate) fn bake_steps(k: u8) -> u32 {
+        let n_top = 1usize << (k - TEXEL_SHIFT);
+        let levels = (maps::STEP_COUNTS.len() as u32 - 1).min(n_top.ilog2() - 2);
+        let mut total = 0u32;
+        for l in 0..=levels {
+            let u = 1u32 << (2 * l);
+            total += 6 * u; // causes_of
+            if l == 0 {
+                total += 4 * (maps::grid_slices(n_top / 4) as u32 + 1); // Basins
+            }
+            total += 2 * u; // shores + flood/refine
+            total += 3 * maps::STEP_COUNTS[l as usize] as u32 * u; // erosion steps
+        }
+        let u_top = 1u32 << (2 * levels);
+        let q_top = (u_top / 4).max(1);
+        let h_top = (u_top / 2).max(1);
+        total += 3 * u_top + 6 * q_top; // mouths
+        total += u_top; // cut + h + water
+        total += u_top + 5 * q_top; // coast
+        total += u_top; // kl + amp + ends
+        total += 2 * u_top + 12 * h_top; // load_maps (map+ghost, links, over)
+        total += 13 * u_top; // choose (tables+groups, piece matching)
+        total
+    }
+
+    #[cfg(test)]
     pub(crate) fn build(seed: u64, body: Body, k: u8, pieces: Arc<Pieces>, threads: usize) -> Self {
-        let baked = maps::build(
-            seed,
-            body.id,
-            body.radius_m,
-            1 << (k - TEXEL_SHIFT),
-            threads,
-        );
+        Self::build_with_progress(seed, body, k, pieces, threads, &crate::progress::NoProgress)
+            .expect("uncancellable ground build")
+    }
+
+    pub(crate) fn build_with_progress(
+        seed: u64,
+        body: Body,
+        k: u8,
+        pieces: Arc<Pieces>,
+        threads: usize,
+        progress: &dyn Progress,
+    ) -> Result<Self, BakeError> {
+        let n_top = 1usize << (k - TEXEL_SHIFT);
+        let levels = (maps::STEP_COUNTS.len() as u32 - 1).min(n_top.ilog2() - 2);
+        let u_top = 1u32 << (2 * levels);
+        let baked = maps::build_with_progress(seed, body.id, body.radius_m, n_top, threads, progress)?;
         let mut ground = Self::new(seed, body, baked.n, baked.w, pieces);
-        let landscapes = ground.load_maps(baked, threads);
-        ground.choose(&landscapes, threads);
-        ground
+        let landscapes = ground.load_maps(baked, threads, u_top, progress)?;
+        ground.choose(&landscapes, threads, u_top, progress)?;
+        Ok(ground)
+    }
+
+    pub(crate) fn from_cached(
+        seed: u64,
+        body: Body,
+        k: u8,
+        pieces: Arc<Pieces>,
+        cached: CachedGround,
+        threads: usize,
+        progress: &dyn Progress,
+    ) -> Result<Self, BakeError> {
+        let texels = 1usize << (k - TEXEL_SHIFT);
+        let stride = texels + 3;
+        let mut ground = Self::new(seed, body, texels, stride, pieces);
+        ground.map = cached.map;
+        ground.tilt = cached.tilt;
+        ground.rain = cached.rain;
+        ground.choice = cached.choice;
+        ground.init_piece_tables(threads, progress)?;
+        Ok(ground)
+    }
+
+    pub(crate) fn pieces(&self) -> &Arc<Pieces> {
+        &self.pieces
+    }
+
+    pub(crate) fn cached_arrays(&self) -> (&[Texel], &[u8], &[u8], &[u32]) {
+        (&self.map, &self.tilt, &self.rain, &self.choice)
     }
 
     pub(crate) fn map_amplitude(&self, place: [i64; 3]) -> u8 {

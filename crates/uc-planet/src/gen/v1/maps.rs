@@ -1,19 +1,34 @@
 //! Plate uplift, climate and drainage on six connected faces.
 use crate::{
+    BakeError, Progress,
     climate::{RAIN_TILE, UNIT, UNITS_PER_RAIN_STEP, winds},
     hash::{body_seed, mix, seed_stream as stream},
     noise::{Noise, ONE, smooth16 as smooth},
+    progress::{check, slice_weight, tick},
 };
 use std::collections::HashMap;
 use std::sync::atomic::{
-    AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*,
+    AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*,
 };
 
 const HU: i64 = 64_000; // height units a metre: 2^-6 mm
 const NODONE: i32 = i32::MIN;
 
 /// Number of erosion steps, from the coarsest grid to the finest.
-const STEP_COUNTS: [usize; 5] = [120, 60, 30, 14, 7];
+pub(super) const STEP_COUNTS: [usize; 5] = [120, 60, 30, 14, 7];
+
+/// Number of sequential progress slices used for row-parallel map stages at grid width `n`.
+pub(super) fn grid_slices(n: usize) -> usize {
+    if n >= 2048 {
+        24
+    } else if n >= 1024 {
+        12
+    } else if n >= 512 {
+        6
+    } else {
+        1
+    }
+}
 /// Erodibility times the duration of a step, Q16 by grid.
 const EROSION_STEP_Q16: [i64; 5] = [32_768, 39_321, 52_428, 65_536, 65_536];
 /// Percentage of crust below the initial shoreline.
@@ -696,13 +711,24 @@ impl Grid {
     }
 }
 
-/// Runs `body(row range of face rows)` over all face rows on the threads.
-fn par<F: Fn(usize) + Sync>(threads: usize, count: usize, body: F) {
+/// Runs `body(row)` over all face rows on the threads, stopping before the next chunk on cancel.
+fn par<F: Fn(usize) + Sync>(
+    threads: usize,
+    count: usize,
+    progress: &dyn Progress,
+    body: F,
+) -> Result<(), BakeError> {
+    check(progress)?;
     let next = AtomicUsize::new(0);
+    let stopped = AtomicBool::new(false);
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
                 loop {
+                    if stopped.load(Relaxed) || progress.cancelled() {
+                        stopped.store(true, Relaxed);
+                        break;
+                    }
                     let a = next.fetch_add(8, Relaxed);
                     if a >= count {
                         break;
@@ -714,6 +740,11 @@ fn par<F: Fn(usize) + Sync>(threads: usize, count: usize, body: F) {
             });
         }
     });
+    if stopped.load(Relaxed) || progress.cancelled() {
+        Err(BakeError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// `area`, `pin`, `rin` and `cause` are kept for land nodes only, at `ix`. For a sea node `ix` is its depth in m, by the crust field.
@@ -740,10 +771,19 @@ fn refresh(g: &Grid, h: &[AtomicI32]) {
 }
 
 /// kappa in Q16: the step, as the erodibility times the time.
-fn step(g: &Grid, st: &mut State, p: &Erosion, kappa: i64, head_shift: u32) {
+fn step(
+    g: &Grid,
+    st: &mut State,
+    p: &Erosion,
+    kappa: i64,
+    head_shift: u32,
+    unit: u32,
+    progress: &dyn Progress,
+) -> Result<(), BakeError> {
     let w = g.w;
     let rows = g.faces * w;
-    receivers(g, st, p);
+    receivers(g, st, p, progress)?;
+    tick(progress, unit)?;
     let st_ = &*st;
     let cell = |c: usize| -> (i64, i64, i64, i64, i64) {
         // F, z, q0, 1 + R, D: all Q16 but z and q0.
@@ -793,7 +833,7 @@ fn step(g: &Grid, st: &mut State, p: &Erosion, kappa: i64, head_shift: u32) {
         ((f as i128 * (z - hr) as i128 - ((gq as i128 * q0 as i128) >> 16)) / d as i128) as i64
     };
     // 2. Down the rivers: water and sediment. A post goes on when its last donor has come; sums of whole numbers have no order.
-    par(p.threads, rows, |r| {
+    par(p.threads, rows, progress, |r| {
         for c0 in r * w..r * w + w {
             if g.kind[c0] != 1 || st_.deg[c0].load(Relaxed) != 255 {
                 continue;
@@ -818,9 +858,10 @@ fn step(g: &Grid, st: &mut State, p: &Erosion, kappa: i64, head_shift: u32) {
                 c = t;
             }
         }
-    });
+    })?;
+    tick(progress, unit)?;
     // 3. Up the rivers: a post's new height from its receiver's. Two threads may compute one post: the same number.
-    par(p.threads, rows, |r| {
+    par(p.threads, rows, progress, |r| {
         let mut path: Vec<u32> = vec![];
         for c0 in r * w..r * w + w {
             let mut c = c0;
@@ -843,17 +884,18 @@ fn step(g: &Grid, st: &mut State, p: &Erosion, kappa: i64, head_shift: u32) {
                 st_.new[c].store(hr as i32, Relaxed);
             }
         }
-    });
+    })?;
     std::mem::swap(&mut st.h, &mut st.new);
     refresh(g, &st.h);
+    tick(progress, unit)
 }
 /// Where each land node drains to, its own rain as its water, and how many nodes drain into it (255: none, a spring).
-fn receivers(g: &Grid, st: &State, p: &Erosion) {
+fn receivers(g: &Grid, st: &State, p: &Erosion, progress: &dyn Progress) -> Result<(), BakeError> {
     let w = g.w;
     let rows = g.faces * w;
     {
         // 1. Each land post drains to its steepest lower neighbour (slope times a fixed roughness of the way; a tie: the first direction).
-        par(p.threads, rows, |r| {
+        par(p.threads, rows, progress, |r| {
             for c in r * w..r * w + w {
                 st.deg[c].store(0, Relaxed);
                 st.new[c].store([i32::MAX, NODONE, 0][g.kind[c] as usize], Relaxed);
@@ -888,23 +930,24 @@ fn receivers(g: &Grid, st: &State, p: &Erosion) {
                 assert!(bd < 8, "a pit at {c}: h {h}");
                 st.rdir[c].store(bd as u8, Relaxed);
             }
-        });
-        par(p.threads, rows, |r| {
+        })?;
+        par(p.threads, rows, progress, |r| {
             for c in r * w..r * w + w {
                 if g.kind[c] == 1 {
                     st.deg[rec_of(g, st, c)].fetch_add(1, Relaxed);
                 }
             }
-        });
+        })?;
         // A leaf has no donor. Marked before the walk, which takes the counts down.
-        par(p.threads, rows, |r| {
+        par(p.threads, rows, progress, |r| {
             for c in r * w..r * w + w {
                 if g.kind[c] == 1 && st.deg[c].load(Relaxed) == 0 {
                     st.deg[c].store(255, Relaxed)
                 }
             }
-        });
+        })?;
     }
+    Ok(())
 }
 /// The least that a node stands above the one it drains to, in height units: 2.5 m at a spring, less with the root of the water.
 fn least(water: u64) -> i64 {
@@ -917,11 +960,19 @@ fn least(water: u64) -> i64 {
 /// Every node keeps a lower neighbour: the first part goes up the rivers and holds each node above its receiver, the second lowers a
 /// node only onto a neighbour that has the lower one. At the end the water is gathered anew on the new ground.
 /// Heights are above the sea afterwards.
-fn mouths(g: &Grid, st: &mut State, p: &Erosion) {
+fn mouths(
+    g: &Grid,
+    st: &mut State,
+    p: &Erosion,
+    unit: u32,
+    quarter: u32,
+    progress: &dyn Progress,
+) -> Result<(), BakeError> {
     let (w, rows) = (g.w, g.faces * g.w);
     let texels = |st: &State, c: usize| (st.area[st.ix[c] as usize].load(Relaxed) >> 8) as i64;
-    receivers(g, st, p);
-    gather(g, st, p);
+    receivers(g, st, p, progress)?;
+    gather(g, st, p, progress)?;
+    tick(progress, unit)?;
     // What is wide: water whose neighbours are water, `NARROW` times over, and then as many times back.
     let wet =
         |c: usize| g.kind[c] == 2 || g.kind[c] == 1 && st.h[c].load(Relaxed) as i64 <= DROWN_M * HU;
@@ -929,7 +980,7 @@ fn mouths(g: &Grid, st: &mut State, p: &Erosion) {
     for pass in 0..2 * NARROW {
         let next: Vec<AtomicU8> = atoms(g.kind.len(), |_| AtomicU8::new(0));
         let shrink = pass < NARROW;
-        par(p.threads, rows, |r| {
+        par(p.threads, rows, progress, |r| {
             for c in r * w..r * w + w {
                 if g.kind[c] == 0 {
                     continue;
@@ -951,16 +1002,17 @@ fn mouths(g: &Grid, st: &mut State, p: &Erosion) {
                     Relaxed,
                 );
             }
-        });
+        })?;
         for &(d, s) in &g.copies {
             next[d as usize].store(next[s as usize].load(Relaxed), Relaxed)
         }
         wide = next;
+        tick(progress, quarter)?;
     }
     {
         let st = &*st;
         let deep = -(DROWN_M + 10) * HU;
-        par(p.threads, rows, |r| {
+        par(p.threads, rows, progress, |r| {
             let mut path: Vec<u32> = vec![];
             for c0 in r * w..r * w + w {
                 let mut c = c0;
@@ -992,11 +1044,12 @@ fn mouths(g: &Grid, st: &mut State, p: &Erosion) {
                     st.new[c].store(below as i32, Relaxed);
                 }
             }
-        });
+        })?;
     }
     std::mem::swap(&mut st.h, &mut st.new);
     refresh(g, &st.h);
-    straighten(g, st, p);
+    straighten(g, st, p, progress)?;
+    tick(progress, unit)?;
     // The floors: from each node of a large river near its mouth outwards, the lowest first.
     struct Bed {
         h: i64,
@@ -1005,6 +1058,9 @@ fn mouths(g: &Grid, st: &mut State, p: &Erosion) {
     let mut beds: Vec<Bed> = vec![];
     let mut heap = std::collections::BinaryHeap::new();
     for c0 in 0..g.kind.len() {
+        if c0 & 65_535 == 0 {
+            check(progress)?;
+        }
         if g.kind[c0] != 1 {
             continue;
         }
@@ -1036,7 +1092,12 @@ fn mouths(g: &Grid, st: &mut State, p: &Erosion) {
         )));
     }
     let edge = stream(p.seed, 0x77);
+    let mut pops = 0u32;
     while let Some(std::cmp::Reverse((h, c, b, way))) = heap.pop() {
+        if pops & 4095 == 0 {
+            check(progress)?;
+        }
+        pops = pops.wrapping_add(1);
         let c = c as usize;
         if st.h[c].load(Relaxed) != h {
             continue;
@@ -1071,22 +1132,32 @@ fn mouths(g: &Grid, st: &mut State, p: &Erosion) {
         }
     }
     refresh(g, &st.h);
-    receivers(g, st, p);
-    gather(g, st, p);
+    receivers(g, st, p, progress)?;
+    gather(g, st, p, progress)?;
+    tick(progress, unit)
 }
 /// the coast without the forms of single texels, in the baked heights (mm). Knobs, necks and islets of one texel go to the sea, notches
 /// of one texel to the land; then the heights on both sides of the shore are set so that it runs between the texels where a smooth line
 /// through land and sea would, and not close around each texel. Land is only lowered beside the sea, and a filled notch keeps a lower
 /// neighbour, so no pit arises.
-fn coast(g: &Grid, h: &mut [i32], water: &mut [u32], threads: usize) {
+fn coast(
+    g: &Grid,
+    h: &mut [i32],
+    water: &mut [u32],
+    threads: usize,
+    unit: u32,
+    quarter: u32,
+    progress: &dyn Progress,
+) -> Result<(), BakeError> {
     let (w, rows) = (g.w, g.faces * g.w);
     let near = |c: usize| (0..8).map(move |d| g.owner_of(g.target(c, d)));
     // The eight neighbours in turn around the node.
     const ROUND: [usize; 8] = [0, 2, 1, 3, 4, 6, 5, 7];
-    let list = |f: &(dyn Fn(usize) -> Option<i32> + Sync)| -> Vec<(usize, i32)> {
-        super::parallel(
+    let list = |f: &(dyn Fn(usize) -> Option<i32> + Sync)| -> Result<Vec<(usize, i32)>, BakeError> {
+        super::parallel_try(
             rows,
             threads,
+            &|| progress.cancelled(),
             || (),
             |(), r| {
                 (r * w..r * w + w)
@@ -1095,14 +1166,15 @@ fn coast(g: &Grid, h: &mut [i32], water: &mut [u32], threads: usize) {
                     .collect::<Vec<_>>()
             },
         )
-        .concat()
+        .map(|rows| rows.concat())
+        .ok_or(BakeError::Cancelled)
     };
     for pass in 0..5 {
         let old = &*h;
         let sunk = list(&|c| {
             (old[c] > 0 && old[c] < 80_000 && near(c).filter(|&t| old[t] > 0).count() <= 3)
                 .then_some(-4_000)
-        });
+        })?;
         for (c, z) in sunk {
             h[c] = z;
             water[c] = 0
@@ -1125,7 +1197,7 @@ fn coast(g: &Grid, h: &mut [i32], water: &mut [u32], threads: usize) {
                 && (wet.len() == 1
                     || wet.len() == 2 && (wet[1] - wet[0] == 1 || wet[1] - wet[0] == 7)))
                 .then_some(z)
-        });
+        })?;
         let mut done: std::collections::HashSet<usize> = Default::default();
         for (c, z) in notches {
             if near(c).any(|t| done.contains(&t)) {
@@ -1135,6 +1207,7 @@ fn coast(g: &Grid, h: &mut [i32], water: &mut [u32], threads: usize) {
             h[c] = z;
             water[c] = near(c).map(|t| water[t]).max().unwrap();
         }
+        tick(progress, quarter)?;
     }
     // The share of land around each node, over 5 x 5 with weights 1 4 6 4 1 (twice 1 2 1), Q12.
     let mut share: Vec<u16> = (0..h.len())
@@ -1145,9 +1218,10 @@ fn coast(g: &Grid, h: &mut [i32], water: &mut [u32], threads: usize) {
             share[d as usize] = share[s as usize]
         }
         let old = &share;
-        share = super::parallel(
+        share = super::parallel_try(
             rows,
             threads,
+            &|| progress.cancelled(),
             || (),
             |(), r| {
                 (r * w..r * w + w)
@@ -1167,6 +1241,7 @@ fn coast(g: &Grid, h: &mut [i32], water: &mut [u32], threads: usize) {
                     .collect::<Vec<_>>()
             },
         )
+        .ok_or(BakeError::Cancelled)?
         .concat();
     }
     // 1,024 on the land side of a straight shore, -1,024 on the other.
@@ -1189,10 +1264,11 @@ fn coast(g: &Grid, h: &mut [i32], water: &mut [u32], threads: usize) {
         }
         let high = (dry.iter().sum::<i64>() / dry.len() as i64).clamp(3_000, 200_000);
         Some(-(high * (-side(c)).clamp(150, 1536) / 1024).max(1_500) as i32)
-    });
+    })?;
     for (c, z) in new {
         h[c] = z
     }
+    tick(progress, unit)
 }
 const NARROW: usize = 3;
 /// Rivers from this many texels of water get a smooth course.
@@ -1200,7 +1276,8 @@ const STEMS: i64 = 48;
 /// the great rivers' courses, smoothed over some texels where the valley has room. The erosion lays them from texel to texel by the
 /// steepest of eight ways, with a chance in it, and on flat floors that makes zigzags with hairpins. The new course is cut 1 m under the old
 /// one: ground is only lowered, each node of it stands above the next, so no pit arises. Needs `receivers` and `gather`.
-fn straighten(g: &Grid, st: &mut State, p: &Erosion) {
+fn straighten(g: &Grid, st: &mut State, p: &Erosion, progress: &dyn Progress) -> Result<(), BakeError> {
+    check(progress)?;
     let w2 = g.w * g.w;
     let tab = tab_of(g.n);
     let water = |c: usize| (st.area[st.ix[c] as usize].load(Relaxed) >> 8) as i64;
@@ -1237,7 +1314,10 @@ fn straighten(g: &Grid, st: &mut State, p: &Erosion) {
     };
     let beside = |a: usize, b: usize| (0..8).any(|d| g.owner_of(g.target(a, d)) == b);
     let mut course: HashMap<usize, bool> = HashMap::new();
-    for (_, end) in ends {
+    for (stem_idx, (_, end)) in ends.into_iter().enumerate() {
+        if stem_idx & 63 == 0 {
+            check(progress)?;
+        }
         let mut old = vec![end];
         while let Some(&(_, c)) = main.get(old.last().unwrap()) {
             old.push(c)
@@ -1357,13 +1437,13 @@ fn straighten(g: &Grid, st: &mut State, p: &Erosion) {
         }
     }
     refresh(g, &st.h);
-    receivers(g, st, p);
-    gather(g, st, p);
+    receivers(g, st, p, progress)?;
+    gather(g, st, p, progress)
 }
 /// The water down the rivers, after `receivers`.
-fn gather(g: &Grid, st: &State, p: &Erosion) {
+fn gather(g: &Grid, st: &State, p: &Erosion, progress: &dyn Progress) -> Result<(), BakeError> {
     let w = g.w;
-    par(p.threads, g.faces * w, |r| {
+    par(p.threads, g.faces * w, progress, |r| {
         for c0 in r * w..r * w + w {
             if g.kind[c0] != 1 || st.deg[c0].load(Relaxed) != 255 {
                 continue;
@@ -1382,45 +1462,70 @@ fn gather(g: &Grid, st: &State, p: &Erosion) {
                 c = t;
             }
         }
-    });
+    })
 }
-fn causes_of(g: &Grid, wo: &World, threads: usize, warped: bool) -> (Vec<Cause>, Vec<i32>) {
+fn causes_of(
+    g: &Grid,
+    wo: &World,
+    threads: usize,
+    warped: bool,
+    total_weight: u32,
+    progress: &dyn Progress,
+) -> Result<(Vec<Cause>, Vec<i32>), BakeError> {
+    check(progress)?;
     let w = g.w;
+    let total_rows = g.faces * w;
+    let slices = grid_slices(g.n);
     let mut out = vec![Cause::default(); g.kind.len()];
     let mut cont = vec![0i32; g.kind.len()];
-    let next = AtomicUsize::new(0);
-    let rows: Vec<std::sync::Mutex<(&mut [Cause], &mut [i32])>> = out
-        .chunks_mut(w)
-        .zip(cont.chunks_mut(w))
-        .map(std::sync::Mutex::new)
-        .collect();
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                loop {
-                    let r = next.fetch_add(1, Relaxed);
-                    if r >= rows.len() {
-                        break;
-                    }
-                    let mut row = rows[r].lock().unwrap();
-                    let (f, j) = (r / w, (r % w) as i64 - 1);
-                    for i in 0..w {
-                        if g.kind[r * w + i] != 0 {
-                            let p = g.place(f, i as i64 - 1, j);
-                            (row.0[i], row.1[i]) =
-                                wo.causes(if warped { wo.warp(p) } else { p }, false);
+    for chunk in 0..slices {
+        check(progress)?;
+        let start = chunk * total_rows / slices;
+        let end = (chunk + 1) * total_rows / slices;
+        let rows: Vec<std::sync::Mutex<(&mut [Cause], &mut [i32])>> = out[start * w..end * w]
+            .chunks_mut(w)
+            .zip(cont[start * w..end * w].chunks_mut(w))
+            .map(std::sync::Mutex::new)
+            .collect();
+        let next = AtomicUsize::new(0);
+        let stopped = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    loop {
+                        if stopped.load(Relaxed) || progress.cancelled() {
+                            stopped.store(true, Relaxed);
+                            break;
+                        }
+                        let offset = next.fetch_add(1, Relaxed);
+                        if offset >= rows.len() {
+                            break;
+                        }
+                        let r = start + offset;
+                        let mut row = rows[offset].lock().unwrap();
+                        let (f, j) = (r / w, (r % w) as i64 - 1);
+                        for i in 0..w {
+                            if g.kind[r * w + i] != 0 {
+                                let p = g.place(f, i as i64 - 1, j);
+                                (row.0[i], row.1[i]) =
+                                    wo.causes(if warped { wo.warp(p) } else { p }, false);
+                            }
                         }
                     }
-                }
-            });
+                });
+            }
+        });
+        drop(rows);
+        if stopped.load(Relaxed) || progress.cancelled() {
+            return Err(BakeError::Cancelled);
         }
-    });
-    drop(rows);
+        tick(progress, slice_weight(total_weight, slices, chunk))?;
+    }
     for &(d, s) in &g.copies {
         out[d as usize] = out[s as usize];
         cont[d as usize] = cont[s as usize]
     }
-    (out, cont)
+    Ok((out, cont))
 }
 /// Which ground below the crust's sea level is sea: the ocean and every body of water of at least `share` of the sphere. The others are
 /// basins that become land. Decided once, on a grid of its own (cells of 2.8 km: a narrower strait does not count), for all levels.
@@ -1433,38 +1538,64 @@ struct Basins {
 const SEA: u8 = 1;
 const FILL: u8 = 2;
 impl Basins {
-    fn new(wo: &World, n: usize, share_ppm: i64, threads: usize) -> Self {
+    fn new(
+        wo: &World,
+        n: usize,
+        share_ppm: i64,
+        threads: usize,
+        progress: &dyn Progress,
+    ) -> Result<Self, BakeError> {
+        check(progress)?;
         let g = Grid::new(n, wo.r_m);
         let w = g.w;
-        let rows: Vec<Vec<u8>> = super::parallel(
-            g.faces * w,
-            threads,
-            || (),
-            |(), r| {
-                (0..w)
-                    .map(|i| {
-                        if g.kind[r * w + i] == 0 {
-                            return 0;
-                        }
-                        u8::from(
-                            wo.causes(g.place(r / w, i as i64 - 1, (r % w) as i64 - 1), true)
-                                .1 as i64
-                                <= wo.sea,
-                        ) * FILL
-                    })
-                    .collect()
-            },
-        );
-        let mut mark = rows.concat();
+        let total_rows = g.faces * w;
+        let slices = grid_slices(n);
+        let mut mark = Vec::with_capacity(g.kind.len());
+        for chunk in 0..slices {
+            let start = chunk * total_rows / slices;
+            let end = (chunk + 1) * total_rows / slices;
+            let rows: Vec<Vec<u8>> = super::parallel_try(
+                end - start,
+                threads,
+                &|| progress.cancelled(),
+                || (),
+                |(), offset| {
+                    let r = start + offset;
+                    (0..w)
+                        .map(|i| {
+                            if g.kind[r * w + i] == 0 {
+                                return 0;
+                            }
+                            u8::from(
+                                wo.causes(g.place(r / w, i as i64 - 1, (r % w) as i64 - 1), true)
+                                    .1 as i64
+                                    <= wo.sea,
+                            ) * FILL
+                        })
+                        .collect()
+                },
+            )
+            .ok_or(BakeError::Cancelled)?;
+            for row in rows {
+                mark.extend(row);
+            }
+            tick(progress, 4)?;
+        }
         let least = (6 * n * n) as i64 * 256 / 1_000_000 * share_ppm;
         let mut done = vec![false; mark.len()];
         for c0 in 0..mark.len() {
+            if c0 & 65_535 == 0 {
+                check(progress)?;
+            }
             if mark[c0] == 0 || done[c0] {
                 continue;
             }
             let (mut body, mut k, mut area) = (vec![c0], 0, 0i64);
             done[c0] = true;
             while k < body.len() {
+                if k & 16_383 == 0 {
+                    check(progress)?;
+                }
                 let c = body[k];
                 k += 1;
                 area += g.cellw[c % (w * w)] as i64;
@@ -1485,12 +1616,13 @@ impl Basins {
         for &(d, s) in &g.copies {
             mark[d as usize] = mark[s as usize]
         }
-        Basins {
+        tick(progress, 4)?;
+        Ok(Basins {
             n,
             share_ppm,
             tab: tab_of(n),
             mark,
-        }
+        })
     }
     /// The marks of the four nodes around a place, together.
     fn at(&self, p: [i64; 3]) -> u8 {
@@ -1502,6 +1634,7 @@ impl Basins {
 }
 /// Divides the nodes into land (1) and sea (2). `cont` is the crust field. A node that the coarser level holds keeps what it is there; one
 /// between them follows the coarse nodes around it. What neither these nor `Basins` know is sea where it hangs together with the sea.
+#[allow(clippy::too_many_arguments)]
 fn shores(
     g: &mut Grid,
     wo: &World,
@@ -1510,12 +1643,14 @@ fn shores(
     prev: Option<(&Grid, &State)>,
     warped: bool,
     threads: usize,
-) {
+    progress: &dyn Progress,
+) -> Result<(), BakeError> {
     let (w, basins) = (g.w, wo.basins.as_ref().unwrap());
     const OPEN: u8 = 4;
-    let rows: Vec<Vec<u8>> = super::parallel(
+    let rows: Vec<Vec<u8>> = super::parallel_try(
         g.faces * w,
         threads,
+        &|| progress.cancelled(),
         || (),
         |(), r| {
             (0..w)
@@ -1569,7 +1704,8 @@ fn shores(
                 })
                 .collect()
         },
-    );
+    )
+    .ok_or(BakeError::Cancelled)?;
     let mut mark = rows.concat();
     // The open ones: from the sea, neighbour by neighbour. What is reached does not depend on the order.
     let mut reached: Vec<u32> = vec![];
@@ -1578,7 +1714,12 @@ fn shores(
             reached.push(c as u32)
         }
     }
+    let mut pops = 0u32;
     while let Some(c) = reached.pop() {
+        if pops & 16_383 == 0 {
+            check(progress)?;
+        }
+        pops = pops.wrapping_add(1);
         if mark[c as usize] != OPEN << 4 {
             continue;
         }
@@ -1606,11 +1747,14 @@ fn shores(
             prev.is_some(),
             wo.basins.as_ref().unwrap().share_ppm,
             threads,
-        )
+            progress,
+        )?;
     }
+    Ok(())
 }
 /// A strait that `Basins` saw can close between two nodes of this level, and ponds arise at a coast. A pond (under 100 km2, and not in the
 /// coarser level) becomes land; any other piece of the sea gets its strait back, by the shortest way over low crust.
+#[allow(clippy::too_many_arguments)]
 fn join_seas(
     g: &mut Grid,
     cause: &mut [Cause],
@@ -1619,7 +1763,8 @@ fn join_seas(
     finer: bool,
     share_ppm: i64,
     threads: usize,
-) {
+    progress: &dyn Progress,
+) -> Result<(), BakeError> {
     fn find(up: &mut [u32], mut x: u32) -> u32 {
         while up[x as usize] != x {
             up[x as usize] = up[up[x as usize] as usize];
@@ -1633,9 +1778,10 @@ fn join_seas(
     }
     let w = g.w;
     // Each row's pieces of sea, first and last column, ghosts among them; then pieces that touch, in the next row or as a ghost and its owner.
-    let rows: Vec<Vec<(u32, u32)>> = super::parallel(
+    let rows: Vec<Vec<(u32, u32)>> = super::parallel_try(
         g.faces * w,
         threads,
+        &|| progress.cancelled(),
         || (),
         |(), r| {
             let mut out: Vec<(u32, u32)> = vec![];
@@ -1649,7 +1795,8 @@ fn join_seas(
             }
             out
         },
-    );
+    )
+    .ok_or(BakeError::Cancelled)?;
     let first: Vec<u32> = rows
         .iter()
         .scan(0u32, |n, r| {
@@ -1712,6 +1859,7 @@ fn join_seas(
     }
     let mut dug: HashMap<usize, u32> = HashMap::new();
     for (k, nodes) in parts {
+        check(progress)?;
         let coarse = |c: usize| finer && (c % w) & 1 == 1 && (c / w % w) & 1 == 1; // (i, j) = (column - 1, row - 1), both even
         if (nodes.len() as u32) < pond.max(1) && !nodes.iter().any(|&c| coarse(c as usize)) {
             for &c in &nodes {
@@ -1727,7 +1875,12 @@ fn join_seas(
             .iter()
             .map(|&c| std::cmp::Reverse((0i64, c as usize)))
             .collect();
+        let mut pops = 0u32;
         'way: while let Some(std::cmp::Reverse((far, c))) = heap.pop() {
+            if pops & 4095 == 0 {
+                check(progress)?;
+            }
+            pops = pops.wrapping_add(1);
             for d in 0..8 {
                 let t = g.owner_of(g.target(c, d));
                 if g.kind[t] == 0 || from.contains_key(&t) {
@@ -1758,6 +1911,7 @@ fn join_seas(
             }
         }
     }
+    Ok(())
 }
 fn atoms<T, F: Fn(usize) -> T>(n: usize, f: F) -> Vec<T> {
     (0..n).map(f).collect()
@@ -1801,7 +1955,13 @@ fn rec_of(g: &Grid, st: &State, c: usize) -> usize {
 
 /// A surface without pits: a flood from the sea (a heap keyed by height, then index); a land node gets its own height, or one unit
 /// more than the node the flood came from.
-fn flood<F: Fn(usize) -> i64>(g: &Grid, st: &State, own: F) {
+fn flood<F: Fn(usize) -> i64>(
+    g: &Grid,
+    st: &State,
+    progress: &dyn Progress,
+    own: F,
+) -> Result<(), BakeError> {
+    check(progress)?;
     let mut heap = std::collections::BinaryHeap::new();
     for c in 0..g.kind.len() {
         if g.kind[c] == 2 {
@@ -1811,7 +1971,12 @@ fn flood<F: Fn(usize) -> i64>(g: &Grid, st: &State, own: F) {
     if heap.is_empty() {
         panic!("no sea")
     }
+    let mut pops = 0u32;
     while let Some(std::cmp::Reverse((h, c))) = heap.pop() {
+        if pops & 4095 == 0 {
+            check(progress)?;
+        }
+        pops = pops.wrapping_add(1);
         for d in 0..8 {
             // The heap holds owners; an owner's ghosts lead on.
             let mut t = g.target(c, d);
@@ -1829,6 +1994,7 @@ fn flood<F: Fn(usize) -> i64>(g: &Grid, st: &State, own: F) {
             heap.push(std::cmp::Reverse((nh, t)));
         }
     }
+    Ok(())
 }
 
 /// `feet_of` keeps the uplift in steps of this.
@@ -1864,12 +2030,17 @@ fn feet_of(g: &Grid, cause: &[Cause]) -> Shadow {
 }
 /// Rain behind and before mountains, from a coarse level's ground and 24 samples
 /// 12 km apart against the prevailing low wind.
-fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
+fn shadow_of(
+    g: &Grid,
+    st: &State,
+    threads: usize,
+    progress: &dyn Progress,
+) -> Result<Shadow, BakeError> {
     let tab = tab_of(g.n);
     let w = g.w;
     let fac: Vec<AtomicU32> = atoms(g.kind.len(), |_| AtomicU32::new(256));
     let r = g.r_m * 1024;
-    par(threads, g.faces * w, |row| {
+    par(threads, g.faces * w, progress, |row| {
         for c in row * w..row * w + w {
             if g.kind[c] == 0 {
                 continue;
@@ -1911,16 +2082,16 @@ fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
             v += (h0 - h2).clamp(0, 1000) * 120 / 1000;
             fac[c].store(v.clamp(50, 400) as u32, Relaxed);
         }
-    });
+    })?;
     let mut out: Vec<u16> = fac.iter().map(|x| x.load(Relaxed) as u16).collect();
     for &(d, s) in &g.copies {
         out[d as usize] = out[s as usize]
     }
-    Shadow {
+    Ok(Shadow {
         n: g.n,
         tab,
         fac: out,
-    }
+    })
 }
 
 fn wind_height(height: i32) -> i64 {
@@ -1976,7 +2147,28 @@ const S0: [i64; 8] = [16384, 16384, 6554, 6554, 7864, 6554, 7864, 1311];
 const FOCUS: [i64; 8] = [448, 448, 576, 448, 512, 512, 512, 448];
 const STRENGTH: [i64; 8] = [256, 230, 115, 102, 154, 180, 154, 30];
 
+#[cfg(test)]
 pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usize) -> Maps {
+    build_with_progress(
+        seed,
+        id,
+        radius_m,
+        n_top,
+        workers,
+        &crate::progress::NoProgress,
+    )
+    .expect("uncancellable maps build")
+}
+
+pub(super) fn build_with_progress(
+    seed: u64,
+    id: u8,
+    radius_m: u32,
+    n_top: usize,
+    workers: usize,
+    progress: &dyn Progress,
+) -> Result<Maps, BakeError> {
+    check(progress)?;
     let seed = body_seed(seed, id);
     // The cubed-sphere ghost ring needs at least four intervals on the first grid.
     let levels = (STEP_COUNTS.len() as u32 - 1).min(n_top.ilog2() - 2);
@@ -1988,13 +2180,15 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
     let mut prev: Option<(Grid, State)> = None;
     let mut rain = Vec::new();
     for l in 0..=levels {
+        check(progress)?;
         let n = n_top >> (levels - l);
+        let u = 1u32 << (2 * l);
         // Small levels on one thread: starting threads costs more than their work. The result does not depend on the count.
         let threads = if n <= 128 && n != n_top { 1 } else { workers };
         erosion.threads = threads;
         let mut g = Grid::new(n, world.r_m);
         let warped = l >= WARP_LEVEL;
-        let (mut cause, cont) = causes_of(&g, &world, threads, warped);
+        let (mut cause, cont) = causes_of(&g, &world, threads, warped, 6 * u, progress)?;
         if l == 0 {
             // Sea level: the quantile of the crust field that gives the wanted share of land.
             let mut v: Vec<i64> = (0..g.kind.len())
@@ -2003,18 +2197,27 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
                 .collect();
             v.sort_unstable();
             world.sea = v[(v.len() - 1) * SEA_PERCENT / 100];
-            world.basins = Some(Basins::new(&world, n_top / 4, MIN_SEA_PPM, workers));
+            world.basins = Some(Basins::new(
+                &world,
+                n_top / 4,
+                MIN_SEA_PPM,
+                workers,
+                progress,
+            )?);
         }
         let from = if warped && l == WARP_LEVEL {
             None
         } else {
             prev.as_ref().map(|(g, st)| (g, st))
         };
-        shores(&mut g, &world, &mut cause, &cont, from, warped, threads);
+        shores(
+            &mut g, &world, &mut cause, &cont, from, warped, threads, progress,
+        )?;
+        tick(progress, u)?;
         if l == levels {
             // The state compacts causes to land cells. Keep the final grid's
             // rain here, while it still covers the sea.
-            rain = rain_tiles(&g, &cause, threads);
+            rain = rain_tiles(&g, &cause, threads, progress)?;
         }
         let feet = (l == 1).then(|| feet_of(&g, &cause));
         // The sea's depth by the crust field, in m; the rest of the field is not kept.
@@ -2038,7 +2241,7 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
             // The first surface: a flood from the sea over random heights.
             // and over broad swells, which send the first rivers of the plains round about; over random heights alone they ran in
             // straight lines along the lattice, side by side.
-            None => flood(&g, &st, |t| {
+            None => flood(&g, &st, progress, |t| {
                 let y = g.place(
                     t / (g.w * g.w),
                     (t % g.w) as i64 - 1,
@@ -2046,12 +2249,12 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
                 );
                 (((fbm(stream(seed, 50), y, 28, 25) + ONE) * PLAINS_SWELL_M) >> 22).max(0) * HU
                     + (mix(erosion.seed ^ 77 ^ t as u64) >> 44) as i64 * 40
-            }),
+            })?,
             Some((pg, ps)) if warped && l == WARP_LEVEL => {
                 // The coarse ground read at shifted places, then flooded: the shift bends what the lattice made straight.
                 let tab = tab_of(pg.n);
                 let own: Vec<AtomicI32> = atoms(g.kind.len(), |_| AtomicI32::new(0));
-                par(threads, g.faces * g.w, |r| {
+                par(threads, g.faces * g.w, progress, |r| {
                     for c in r * g.w..(r + 1) * g.w {
                         if g.kind[c] != 1 {
                             continue;
@@ -2067,8 +2270,8 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
                         let ran = (mix(erosion.seed ^ 99 ^ c as u64) >> 46) as i64;
                         own[c].store((v + ran).clamp(1, 700_000_000) as i32, Relaxed);
                     }
-                });
-                flood(&g, &st, |t| own[t].load(Relaxed) as i64);
+                })?;
+                flood(&g, &st, progress, |t| own[t].load(Relaxed) as i64)?;
             }
             Some((pg, ps)) => {
                 // Twice as fine. A post between others stands above the lowest of them: so no pit arises, and nothing has to be filled.
@@ -2088,7 +2291,7 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
                     }
                 };
                 let pw = pg.w;
-                par(threads, pg.faces * pw, |r| {
+                par(threads, pg.faces * pw, progress, |r| {
                     for c in r * pw..r * pw + pw {
                         if pg.kind[c] != 1 {
                             continue;
@@ -2140,10 +2343,10 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
                             set(ii + x, jj + 2 * y, 1, 3)
                         }
                     }
-                });
+                })?;
                 // 2. The others stand between their neighbours, above the lowest of them: no pit arises, nothing has to be filled.
                 for pass in 0..2 {
-                    par(threads, g.faces * g.w, |r| {
+                    par(threads, g.faces * g.w, progress, |r| {
                         let (f, j) = (r / g.w, (r % g.w) as i64 - 1);
                         if j < 0 || j > n as i64 {
                             return;
@@ -2191,7 +2394,7 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
                                 Relaxed,
                             );
                         }
-                    });
+                    })?;
                     refresh(&g, &st.h);
                 }
             }
@@ -2199,6 +2402,7 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
         drop(prev.take());
         let mut st = st;
         refresh(&g, &st.h);
+        tick(progress, u)?;
         for _ in 0..STEP_COUNTS[l as usize] {
             step(
                 &g,
@@ -2206,13 +2410,15 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
                 &erosion,
                 EROSION_STEP_Q16[l as usize],
                 2 * (levels - l),
-            );
+                u,
+                progress,
+            )?;
         }
         if feet.is_some() {
             world.feet = feet
         }
         if l == 1 {
-            world.shadow = Some(shadow_of(&g, &st, threads))
+            world.shadow = Some(shadow_of(&g, &st, threads, progress)?)
         }
         if l < levels {
             // Refinement reuses the coarse heights, receivers and shores.
@@ -2229,7 +2435,9 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
     let (g, mut st) = prev.unwrap();
     let threads = workers;
     erosion.threads = threads;
-    mouths(&g, &mut st, &erosion);
+    let u_top = 1u32 << (2 * levels);
+    let q_top = (u_top / 4).max(1);
+    mouths(&g, &mut st, &erosion, u_top, q_top, progress)?;
     // Rivers that cross a cell slantwise, for the reader, which cuts them through the saddle that its curves leave there.
     let (len, w) = (g.kind.len(), g.w);
     let mut cut = vec![0u8; len];
@@ -2247,9 +2455,10 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
             // Not the gullies of single texels: their cuts crease rough high ground, and their pits are shallow.
             && st.area[st.ix[a] as usize].load(Relaxed) >= CUT_WATER_TEXELS << 8
         };
-        let rows: Vec<Vec<u8>> = super::parallel(
+        let rows: Vec<Vec<u8>> = super::parallel_try(
             g.faces * w,
             threads,
+            &|| progress.cancelled(),
             || (),
             |(), r| {
                 (0..w)
@@ -2270,7 +2479,8 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
                     })
                     .collect()
             },
-        );
+        )
+        .ok_or(BakeError::Cancelled)?;
         for (r, row) in rows.into_iter().enumerate() {
             cut[r * w..r * w + w].copy_from_slice(&row)
         }
@@ -2296,9 +2506,10 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
     // Before a low shore the first texel of the sea is as shallow as the land is low, so the shore runs between the texels and not from
     // one land texel to the next.
     {
-        let rows: Vec<Vec<(usize, i32)>> = super::parallel(
+        let rows: Vec<Vec<(usize, i32)>> = super::parallel_try(
             g.faces * w,
             threads,
+            &|| progress.cancelled(),
             || (),
             |(), r| {
                 (r * w..r * w + w)
@@ -2312,7 +2523,8 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
                     })
                     .collect()
             },
-        );
+        )
+        .ok_or(BakeError::Cancelled)?;
         for (c, z) in rows.into_iter().flatten() {
             h[c] = z
         }
@@ -2324,7 +2536,8 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
         }
     }
     st.area = vec![];
-    coast(&g, &mut h, &mut water, threads);
+    tick(progress, u_top)?;
+    coast(&g, &mut h, &mut water, threads, u_top, q_top, progress)?;
     let mut kl = vec![[0u8, 0, 0, 0, 0, 0, 0, 255]; len];
     for c in 0..len {
         if g.kind[c] == 1 && h[c] > 0 {
@@ -2340,9 +2553,10 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
     }
     let mut amp = vec![20u16; len];
     let cell_mm = g.cell_mm;
-    let rows: Vec<Vec<u16>> = super::parallel(
+    let rows: Vec<Vec<u16>> = super::parallel_try(
         g.faces * w,
         threads,
+        &|| progress.cancelled(),
         || (),
         |(), r| {
             (r * w..r * w + w)
@@ -2398,7 +2612,8 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
                 })
                 .collect()
         },
-    );
+    )
+    .ok_or(BakeError::Cancelled)?;
     for (r, row) in rows.into_iter().enumerate() {
         amp[r * w..r * w + w].copy_from_slice(&row)
     }
@@ -2406,7 +2621,8 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
         amp[d as usize] = amp[s as usize]
     }
     ends(&g, &mut h, &mut water, &mut kl, &mut amp);
-    Maps {
+    tick(progress, u_top)?;
+    Ok(Maps {
         n: g.n,
         w: g.w,
         h,
@@ -2415,16 +2631,22 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
         klass: kl,
         amp,
         cut,
-    }
+    })
 }
 
-fn rain_tiles(g: &Grid, cause: &[Cause], threads: usize) -> Vec<u8> {
+fn rain_tiles(
+    g: &Grid,
+    cause: &[Cause],
+    threads: usize,
+    progress: &dyn Progress,
+) -> Result<Vec<u8>, BakeError> {
     let side = g.n / RAIN_TILE;
     let tile = RAIN_TILE as i64;
     let divisor = (RAIN_TILE * RAIN_TILE) as u32 * UNITS_PER_RAIN_STEP;
-    super::parallel(
+    super::parallel_try(
         g.faces * side,
         threads,
+        &|| progress.cancelled(),
         || (),
         |(), row| {
             let (face, y) = (row / side, (row % side) as i64 * tile);
@@ -2442,7 +2664,8 @@ fn rain_tiles(g: &Grid, cause: &[Cause], threads: usize) -> Vec<u8> {
                 .collect::<Vec<_>>()
         },
     )
-    .concat()
+    .map(|rows| rows.concat())
+    .ok_or(BakeError::Cancelled)
 }
 
 #[cfg(test)]
@@ -2472,7 +2695,7 @@ mod tests {
         let sea = grid.id(0, 1, 1) as usize;
         grid.kind[sea] = 2;
         causes[sea].rain = 512;
-        let rain = rain_tiles(&grid, &causes, 1);
+        let rain = rain_tiles(&grid, &causes, 1, &crate::progress::NoProgress).unwrap();
         assert_eq!(rain, [68, 64, 64, 64, 64, 64]);
     }
 

@@ -1016,8 +1016,9 @@ pub const UC_PLANET_SUN_LAT_MAX_Q22: i32 = 6_587_193;
 /// pieces (tests; the pieces folder must then be null) and lets the radius go down to
 /// `UC_PLANET_TEST_RADIUS_MIN_M`. `sun_lat_q22`: the star's latitude for the paint rule. `pieces`: the piece
 /// library's folder as UTF-8, `pieces_len` bytes without a terminator, read before the call returns (a missing or
-/// wrong folder is UC_INVALID). `cache`: the folder the library will store maps under (pull request G; unread
-/// until then), UTF-8 or null. `reserved` zero.
+/// wrong folder is UC_INVALID). `cache`: folder where each body's ground maps and six orbit maps are cached as
+/// verified files (null or `cache_len == 0`: nothing is read or written; a damaged, short, foreign, older, or
+/// key-mismatched file is logged, ignored and baked anew). `reserved` zero.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct UcPlanetConfig {
@@ -1053,11 +1054,11 @@ pub struct UcPlanetBody {
 
 /// UC_CAP_PLANET: the bake's progress, an output record under the extension rule. Polled from any thread; no
 /// callback ever runs from the library. `phase`: `UC_PLANET_PHASE_*`. `body`: the index of the body the bake is
-/// working on, `total` when none is (ready, cancelled, failed). `done`: bodies finished in the current phase;
-/// `total`: bodies named by the config. `result`: UC_OK while the bake runs, the failure's code if a body could not
-/// be baked, `UC_PLANET_CANCELLED` once a `planet_cancel` has stopped the bake. `pieces_digest`: the piece
-/// library's; `map_digests`: each body's ground maps, index order, zeros until baked; `generator_version`: the
-/// crate's generator (the stored maps' key).
+/// working on, `body_count` when none is (ready, cancelled, failed). `done`: weighted steps finished across the
+/// configured bodies' ground maps and orbit maps; `total`: weighted steps in all (`done == total` once ready).
+/// `result`: UC_OK while the bake runs, the failure's code if a body could not be baked, `UC_PLANET_CANCELLED`
+/// once a `planet_cancel` has stopped the bake. `pieces_digest`: the piece library's; `map_digests`: each body's
+/// ground maps, index order, zeros until baked; `generator_version`: the crate's generator (part of the cache key).
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcPlanetStatus {
