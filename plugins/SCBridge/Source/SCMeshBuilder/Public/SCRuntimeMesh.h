@@ -112,8 +112,14 @@ SCMESHBUILDER_API TUniquePtr<FSCRuntimeMeshData> Build(FSCRuntimeMeshSource&& So
 /// when the page budget (above) has no room; `Data` is as before then, for another try.
 SCMESHBUILDER_API UStaticMesh* Install(FSCRuntimeMeshData& Data, UObject* Outer, TConstArrayView<UMaterialInterface*> Materials, FString& Error);
 
+/// Game thread. Gives back the root pages and render resources of a retired run-time mesh at once, without waiting for
+/// garbage collection. Any frame the render thread is already drawing finishes before the resources are released; every
+/// component that used the mesh must have destroyed its render state first (unregistered or destroyed). Safe to call
+/// twice, or on null or a mesh not made by Install.
+SCMESHBUILDER_API void Release(UStaticMesh* Mesh);
+
 /// The page budget: whether `Wanted` pages fit beside the `Used` ones of the living run-time meshes in a pool of `Pool`.
 SCMESHBUILDER_API bool FitsPageBudget(uint32 Used, uint32 Wanted, uint32 Pool);
-/// Root pages of the living run-time meshes. A mesh gives its pages back when the garbage collector destroys it. Game thread.
+/// Root pages of the living run-time meshes. A mesh gives its pages back on Release or when the garbage collector destroys it. Game thread.
 SCMESHBUILDER_API uint32 UsedPages();
 }

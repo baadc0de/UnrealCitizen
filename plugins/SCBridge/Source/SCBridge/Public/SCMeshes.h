@@ -6,8 +6,10 @@
 #include "CoreMinimal.h"
 #include "Tasks/Task.h"
 #include "MeshDescription.h"
+#include "MeshUVChannelInfo.h"
 #include "Serialization/CustomVersion.h"
 
+class FStaticMeshRenderData;
 class UStaticMesh;
 class UMaterialInterface;
 class UBodySetup;
@@ -91,6 +93,32 @@ struct SCBRIDGE_API FSCMeshBuildStats
     bool bMeshCards = false, bDistanceField = false, bRayTracingGeometry = false, bCollision = false;
     double BuildSeconds = 0, RepresentationSeconds = 0, CollisionSeconds = 0;
 };
+/** Timings and size of FSCMeshes::BuildPlain and FSCMeshes::InstallPlain. */
+struct SCBRIDGE_API FSCPlainMeshStats
+{
+    int32 Triangles = 0;
+    int64 Bytes = 0;
+    double BuildMs = 0;      ///< worker LOD 0 buffers, sections, bounds and UV densities
+    double RayTracingMs = 0; ///< worker ray tracing representation setup (BLAS is built by the renderer)
+    double InstallMs = 0;    ///< game-thread UStaticMesh setup and InitResources
+    uint32 BuildThread = 0;
+    bool bBuiltOnGameThread = false;
+
+    double WorkerMs() const { return BuildMs + RayTracingMs; }
+};
+/** Pure CPU LOD 0 render data built off the game thread by FSCMeshes::BuildPlain and consumed by InstallPlain. */
+struct SCBRIDGE_API FSCPlainMeshData
+{
+    FSCPlainMeshData();
+    ~FSCPlainMeshData();
+    FSCPlainMeshData(const FSCPlainMeshData&) = delete;
+    FSCPlainMeshData& operator=(const FSCPlainMeshData&) = delete;
+
+    TUniquePtr<FStaticMeshRenderData> Render;
+    TMap<int32, FMeshUVChannelInfo> UVDensities;
+    int32 MaterialSlots = 0;
+    FSCPlainMeshStats Stats;
+};
 class SCBRIDGE_API FSCMeshes
 {
 public:
@@ -126,6 +154,15 @@ public:
     static bool IsFineBuildReady(const UStaticMesh* Mesh);
     static bool FinishFineBuild(UStaticMesh* Mesh, const FSCDerivedMesh& Data, UStaticMesh* Proxy,
         bool bBuildCollision, bool bWait, FSCMeshBuildStats& Stats, FString& Error);
+    /** Any thread; touches no UObjects. Turns Data into plain LOD 0 render data with full-precision tangents and
+     *  all UV channels, sRGB vertex colours, sections, bounds, UV densities and the ray tracing representation from
+     *  the same triangles; no Nanite, distance field, cards or collision.
+     *  One build per Data at a time: FMeshDescription::GetPolygonGroupTriangles may populate an internal index. */
+    static TUniquePtr<FSCPlainMeshData> BuildPlain(const FSCDerivedMesh& Data, FString& Error);
+    /** Game thread. Installs worker-built plain render data into a new transient static mesh and fills Stats.
+     *  Built.Stats stays valid and receives InstallMs. */
+    static UStaticMesh* InstallPlain(FSCPlainMeshData& Built, UObject* Outer, FName Name,
+        TConstArrayView<UMaterialInterface*> Materials, FSCMeshBuildStats& Stats, FString& Error);
 #if SC_WITH_MESH_BUILDER
     static TUniquePtr<FSCRuntimeMeshData> BuildRuntimeNanite(const FSCDerivedMesh& Data, const FString& Label,
         FString& Error, const FSCRuntimeMeshCancel* Cancel = nullptr);
