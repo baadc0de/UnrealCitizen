@@ -176,12 +176,14 @@ docs/06 §10 has one row "sky and water": 1.2 ms on the RTX 4090, 2 ms on the RT
 | GPU ms | RTX 4090, 60 fps | RTX 3080, 30 fps | Basis |
 |---|---|---|---|
 | Air: tables, aerial perspective | 0.2 | 0.4 | 0.05 ms in the valley on the 4090 [M]; 0.31 ms on a GTX 1080 at 720p (EGSR 2020 sky paper) |
-| Cloud layer | 1.5 target. 1.70–1.98 measured | 2.5 | RTX 4090 [M], 1080p DLAA, mode 0, 40 km. Includes reconstruction and compositing. Passage uses 288 samples, foot 192 and above 160. See [WP-Y1](work-packages/WP-Y1-sky-trial.md) for stills and tails. The RTX 3080 figure remains [A]. |
+| Cloud layer | 1.5 target. 1.70–1.98 in the trial | 2.5 | RTX 4090 [M], 1080p DLAA, mode 0, 40 km. Includes reconstruction and compositing. Passage uses 288 samples, foot 192 and above 160. See [WP-Y1](work-packages/WP-Y1-sky-trial.md) for stills and tails. The Outdoors TSR sweep is pending. The RTX 3080 figure remains [A]. |
 | Cloud shadow map, 1024 and 512 texels | 0.4 | 0.3 | [A]: 17 and 4 million samples, against 12 million of the layer at 1080p before its light rays [C] |
 | Sky capture with clouds; mist | 0.2; 0.3 | 0.3; 0.5 | [A] |
 | **Sky, clear or cloudy** | **2.6** | **4.0** | [C] |
 | Rain or snow, wet surfaces | 0.4 | 1.0 | [A]; 2.8 ms on a PS3 for a full rain |
 | **Sky in rain** | **3.0** | **5.0** | [C] |
+
+Outdoors uses a 192-sample cap and a 26 km march by default, or 144 and 18 km at Low. The ray-length ramp reaches the cap at 8 km. Mode 0 starts history at 0.6 km. The warmed 1080p TSR witness shows cloud shadow on a Gladius and the ground in `out/outdoors-clouds/probe/modes.jpg`. The timing sweep and flight quality checks remain open.
 
 At night the same rows hold: one light for the clouds, the moon's shadow in place of the sun's [A, step 4]. Water keeps 0.4 and 0.6 ms [A].
 
