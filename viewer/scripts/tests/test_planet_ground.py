@@ -43,6 +43,51 @@ class GroundMaterialTests(unittest.TestCase):
                 self.assertEqual(sample(0.5), (straight + turned) / 2)
                 self.assertEqual(sample(1.0), turned)
 
+    def test_face_gradients_stay_local_across_an_edge_and_corner(self):
+        code = planet_ground.FACE_GRADIENT.removeprefix("return ").removesuffix(";")
+
+        def unit(p):
+            return tuple(x / math.hypot(*p) for x in p)
+
+        def face(p):
+            axis = max(range(3), key=lambda i: abs(p[i]))
+            return axis, 1 if p[axis] >= 0 else -1
+
+        def frame(p, chart):
+            axis, sign = chart
+            return p[(axis + 1) % 3], sign * p[(axis + 2) % 3], sign * p[axis]
+
+        def project(p, chart):
+            u, v, major = frame(p, chart)
+            return tuple(math.atan(x / major) * (2 / math.pi) + 0.5 for x in (u, v))
+
+        def gradient(p, dq, chart):
+            u, v, major = frame(p, chart)
+            du, dv, dmajor = frame(dq, chart)
+            return tuple(eval(code, {"__builtins__": {}},
+                              {"UV": uv / major, "Duv": delta, "Major": major, "Dmajor": dmajor})
+                         for uv, delta in ((u, du), (v, dv)))
+
+        epsilon = 0.0002
+        interior_a, interior_b = map(unit, ((1, 0.2, -0.1 - epsilon), (1, 0.2, -0.1 + epsilon)))
+        interior = math.dist(project(interior_a, face(interior_a)), project(interior_b, face(interior_b)))
+        pairs = (
+            ((1 + epsilon, 1 - epsilon, 0.125), (1 - epsilon, 1 + epsilon, 0.125)),
+            ((1 + epsilon, -1, 1 - epsilon), (1 - epsilon, -1, 1 + epsilon)),
+        )
+        for a, b in pairs:
+            p, q = map(unit, (a, b))
+            self.assertNotEqual(face(p), face(q))
+            self.assertGreater(math.dist(project(p, face(p)), project(q, face(q))), 20 * interior)
+            dp = tuple(y - x for x, y in zip(p, q))
+            for sample in (p, q):
+                chart = face(sample)
+                analytic = gradient(sample, dp, chart)
+                finite = tuple(y - x for x, y in zip(project(p, chart), project(q, chart)))
+                self.assertLess(math.dist(analytic, finite), interior * 0.005)
+                self.assertGreater(math.hypot(*analytic), interior / 2.5)
+                self.assertLess(math.hypot(*analytic), interior * 2.5)
+
 
 if __name__ == "__main__":
     unittest.main()

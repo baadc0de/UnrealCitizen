@@ -24,7 +24,7 @@ import zlib
 import unreal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from planet_ground import FACE, NEAR_COLOUR, PALETTE, PATCH_JOIN, ROCK_AXES, SINE_PERIODS, WRAP
+from planet_ground import FACE, FACE_FRAME, FACE_GRADIENTS, NEAR_COLOUR, PALETTE, PATCH_JOIN, ROCK_AXES, SINE_PERIODS, WRAP
 
 ROOT = "/SCBridge/Materials"
 TEX = ROOT + "/Textures"
@@ -1784,20 +1784,52 @@ def organic_master(name, plant):
 
 def planet_face_function():
     function = tools.create_asset("MF_SC_PlanetFace", ROOT, unreal.MaterialFunction, unreal.MaterialFunctionFactoryNew())
-    create = lambda cls, x: mel.create_material_expression_in_function(function, cls, x, 0)
-    position = create(unreal.MaterialExpressionFunctionInput, -400)
+    create = lambda cls, x, y=0: mel.create_material_expression_in_function(function, cls, x, y)
+
+    def connect(source, target, pin=""):
+        if not mel.connect_material_expressions(source, "", target, pin):
+            raise RuntimeError(f"Cannot connect {target.get_class().get_name()} in the planet face lookup")
+
+    def custom(code, kind, x, y, **inputs):
+        node = create(unreal.MaterialExpressionCustom, x, y)
+        node.set_editor_property("code", code)
+        node.set_editor_property("output_type", kind)
+        pins = []
+        for name in inputs:
+            pin = unreal.CustomInput()
+            pin.set_editor_property("input_name", name)
+            pins.append(pin)
+        node.set_editor_property("inputs", pins)
+        for name, source in inputs.items():
+            connect(source, node, name)
+        return node
+
+    position = create(unreal.MaterialExpressionFunctionInput, -800)
     position.set_editor_property("input_name", "Position")
     position.set_editor_property("input_type", unreal.FunctionInputType.FUNCTION_INPUT_VECTOR3)
-    lookup = create(unreal.MaterialExpressionCustom, 0)
-    lookup.set_editor_property("code", FACE)
-    lookup.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    pin = unreal.CustomInput()
-    pin.set_editor_property("input_name", "Position")
-    lookup.set_editor_property("inputs", [pin])
-    output = create(unreal.MaterialExpressionFunctionOutput, 400)
-    output.set_editor_property("output_name", "UVFace")
-    if not mel.connect_material_expressions(position, "", lookup, "Position") or not mel.connect_material_expressions(lookup, "", output, ""):
-        raise RuntimeError("Cannot connect the planet face lookup")
+    direction = create(unreal.MaterialExpressionNormalize, -600)
+    connect(position, direction)
+    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+    f4 = unreal.CustomMaterialOutputType.CMOT_FLOAT4
+    frame = custom(FACE_FRAME, f4, -400, 0, Direction=direction)
+    lookup = custom(FACE, f3, 0, 0, Frame=frame)
+    # Keep the look-up usable on its own, including where pixel derivatives do not exist.
+    gradients = custom(FACE_GRADIENTS, f4, 0, 220, Direction=direction, Frame=frame)
+    zero = create(unreal.MaterialExpressionConstant, 320, 570)
+    for name, row, channels in (("UVFace", 0, ""), ("UVdx", 220, "rg"), ("UVdy", 420, "ba")):
+        source = lookup
+        if channels:
+            pair = create(unreal.MaterialExpressionComponentMask, 320, row)
+            for channel in "rgba":
+                pair.set_editor_property(channel, channel in channels)
+            connect(gradients, pair)
+            # The array sampler's derivative pins take three components, including a zero slice derivative.
+            source = create(unreal.MaterialExpressionAppendVector, 520, row)
+            connect(pair, source, "A")
+            connect(zero, source, "B")
+        output = create(unreal.MaterialExpressionFunctionOutput, 720, row)
+        output.set_editor_property("output_name", name)
+        connect(source, output)
     mel.update_material_function(function)
     eal.save_loaded_asset(function)
     return function
@@ -1981,8 +2013,11 @@ def ground_master():
         """, f3, N=result["normal"], A=axis, Detail=g.mul(detail, g.lerp(g.const(1.0), g.const(1.6), forest_bed)))
     def orbit_map(parameter, fallback, sampler):
         node = g.node(unreal.MaterialExpressionTextureSampleParameter2DArray, parameter_name=parameter,
-                      texture=fallback, sampler_type=sampler, group="Planet")
+                      texture=fallback, sampler_type=sampler, group="Planet",
+                      mip_value_mode=unreal.TextureMipValueMode.TMVM_DERIVATIVE)
         g.link(*face, node, "UVs")
+        g.link(lookup, "UVdx", node, "DDX(UVs)")
+        g.link(lookup, "UVdy", node, "DDY(UVs)")
         return (node, "RGB")
 
     body_albedo = orbit_map("BodyAlbedo", ground_array("T_SC_GroundBodyDefault", g.white), ST.SAMPLERTYPE_COLOR)
