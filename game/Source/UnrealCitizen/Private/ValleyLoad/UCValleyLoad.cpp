@@ -86,6 +86,12 @@ void CopyDrawing(UStaticMeshComponent& To, const UStaticMeshComponent& From)
 {
     To.SetStaticMesh(From.GetStaticMesh());
     CopyAppearance(To, From);
+    const TArray<float>& Cpd = From.GetCustomPrimitiveData().Data;
+    for (int32 I = 0; I < Cpd.Num(); ++I)
+    {
+        To.SetDefaultCustomPrimitiveDataFloat(I, Cpd[I]);
+        To.SetCustomPrimitiveDataFloat(I, Cpd[I]);
+    }
 }
 
 template <typename T>

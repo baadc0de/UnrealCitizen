@@ -1855,6 +1855,7 @@ void USCViewerSubsystem::StepCookedShip()
     Vehicle = Cooked;
     StampLoadShipIdentity(Cooked); // WP-N5b: the load request's identity, consumed by its actor
     Cooked->RefreshLightShadowPolicy();
+    FSCDirt::MarkExterior(Cooked);
     FSCDirt::Push(GetViewerWorld());
     Report.ImportSeconds = FPlatformTime::Seconds() - ImportStart;
     LoadedEntity = PendingEntity;

@@ -54,6 +54,8 @@ struct SCBRIDGE_API FSCSkyWeatherState
     /** Low quality disables the depth capture (materials fall back to DirtExterior). */
     bool bLow = false;
     float Wetness = 0.f;
+    /** Continuous 0..1 drying-curve mix (0 = wetting/rain regime, 1 = dry-weather drying regime; avoids curve pops). */
+    float Drying = 0.f;
     float RainIntensity = 0.f;
     float SnowAmount = 0.f;
     float SnowIntensity = 0.f;
@@ -118,6 +120,14 @@ public:
     /** Session wetness override (sc.Weather.Wetness); unset restores normal weather wetting/drying. */
     static void SetWetnessOverride(TOptional<float> Value);
     static TOptional<float> GetWetnessOverride();
+    /** Effective wetness reported by sc.Weather.Wetness (0 when no sky is active, e.g. in hangars or empty studio). */
+    static float GetReportedWetness();
+    /** Evaluates porous-ground wetting/drying curves (matching MF_SC_WeatherSurface) for continuity tests. */
+    static void EvaluateGroundCurves(float Wetness, float Drying, float DryRoughness, float& OutGroundBlend,
+                                     float& OutPuddleFill, float& OutRoughness);
+    /** Evaluates steep-side runoff noise (matching MF_SC_WeatherSurface) for 65,536 cm origin-grid invariance tests. */
+    static float EvaluateRunoffNoise(const FVector3f& TilePos, const FVector3f& Right, const FVector3f& Forward,
+                                     const FVector3f& Up, float WeatherTime);
     /** Resets all MPC_SCWeather scalars and vectors to zero for World. */
     static void ZeroParameters(UWorld* World);
     /** Hides all live shelter canopy proxies from another scene capture so they never appear outside RT_SC_SkyShelter. */

@@ -12,6 +12,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "SCMaterialBuilder.h"
+#include "SCDirt.h"
 #include "SCLights.h"
 #include "SCRigComponent.h"
 #include "Materials/MaterialInterface.h"
@@ -835,6 +836,8 @@ void ASCVehicle::BeginPlay()
         SCPlantWind::Set(*GetWorld(), Wind);
     }
     FSCLights::ResumeStyles(this);
+    // Prepared / streamed vehicles: restore transient DirtExterior CPD slot 0 from saved LightingChannels.
+    if (!bAssembling) FSCDirt::MarkExterior(this);
     if (!CookedAudio.IsEmpty() && !bDeferCookedAudio) FSCAudioScene::LoadCooked(this); // WP-A1: a cooked level's audio
     if (!Lifts.IsEmpty()) UpdateTickEnabled(); // a prepared vehicle's lifts (RestoreLifts) tick with it
     // A prepared vehicle's drawn panels (WP-O1-4b-1c): their render targets' pixels are not saved, so they are drawn now,

@@ -1,5 +1,6 @@
 // SCBridge.Weather.Shelter: sky-openness basis/snap/border/far-origin LWC arithmetic, recapture rate-limit and
 // 2 s refresh rules, isolated canopy depth proxies, MPC_SCWeather reset and debug view (WP-Y6 PR 1). Stand-in geometry only.
+#include "SCDirt.h"
 #include "SCOutdoors.h"
 #include "SCRigComponent.h"
 #include "SCSky.h"
@@ -9,16 +10,34 @@
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/Level.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
+#include "UObject/LinkerLoad.h"
+#include "UObject/SavePackage.h"
+#if WITH_EDITOR
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionFunctionInput.h"
+#include "Materials/MaterialExpressionFunctionOutput.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionSubstrate.h"
+#include "Materials/MaterialExpressionSubstrateEngineTypes.h"
+#include "Materials/MaterialFunction.h"
+#include "Materials/MaterialFunctionBuildData.h"
+#endif
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -453,16 +472,100 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
     } Restore;
     FSCSkyShelter::SetWetnessOverride({});
 
-    // 1. One shared master function asset MF_SC_WeatherSurface exists and MPC_SCWeather carries PuddleRoughnessFloor.
-    UObject* WeatherFn = LoadObject<UObject>(nullptr, TEXT("/SCBridge/Materials/MF_SC_WeatherSurface.MF_SC_WeatherSurface"));
-    TestNotNull(TEXT("MF_SC_WeatherSurface asset exists"), WeatherFn);
+    // 1. One shared master function asset MF_SC_WeatherSurface exists, is non-empty, and all 13 masters have every pin
+    //    connected to live input/output GUIDs (catches empty functions, disconnected calls, and broken single-master rebuilds).
+    UObject* WeatherFnObj = LoadObject<UObject>(nullptr, TEXT("/SCBridge/Materials/MF_SC_WeatherSurface.MF_SC_WeatherSurface"));
+    TestNotNull(TEXT("MF_SC_WeatherSurface asset exists"), WeatherFnObj);
     auto* Mpc = LoadObject<UMaterialParameterCollection>(nullptr, FSCSkyShelter::MpcPath);
     if (TestNotNull(TEXT("MPC_SCWeather exists"), Mpc))
     {
-        const bool bHasFloor = Mpc->ScalarParameters.ContainsByPredicate(
-            [](const FCollectionScalarParameter& P) { return P.ParameterName == TEXT("PuddleRoughnessFloor"); });
-        TestTrue(TEXT("MPC_SCWeather has PuddleRoughnessFloor"), bHasFloor);
+        auto HasScalar = [Mpc](const TCHAR* Name) {
+            return Mpc->ScalarParameters.ContainsByPredicate(
+                [Name](const FCollectionScalarParameter& P) { return P.ParameterName == Name; });
+        };
+        TestTrue(TEXT("MPC_SCWeather has PuddleRoughnessFloor"), HasScalar(TEXT("PuddleRoughnessFloor")));
+        TestTrue(TEXT("MPC_SCWeather has Drying"), HasScalar(TEXT("Drying")));
     }
+#if WITH_EDITOR
+    if (auto* WeatherFn = Cast<UMaterialFunction>(WeatherFnObj))
+    {
+        const TArray<TObjectPtr<UMaterialExpression>>& FnExprs =
+            WeatherFn->GetPartial<FMaterialFunctionBuildData>().GetExpressionCollection().Expressions;
+        TestTrue(TEXT("MF_SC_WeatherSurface is non-empty"), FnExprs.Num() >= 10);
+        TMap<FName, FGuid> LiveInIds, LiveOutIds;
+        bool bHasCustomCode = false;
+        int32 WiredOutputs = 0;
+        for (const UMaterialExpression* E : FnExprs)
+        {
+            if (const auto* In = Cast<UMaterialExpressionFunctionInput>(E); In && In->Id.IsValid())
+                LiveInIds.Add(In->InputName, In->Id);
+            if (const auto* Out = Cast<UMaterialExpressionFunctionOutput>(E); Out && Out->Id.IsValid())
+            {
+                LiveOutIds.Add(Out->OutputName, Out->Id);
+                if (Out->A.Expression != nullptr) ++WiredOutputs;
+            }
+            if (const auto* Custom = Cast<UMaterialExpressionCustom>(E);
+                Custom && Custom->Code.Contains(TEXT("Drying")) && Custom->Code.Contains(TEXT("noise2p")))
+                bHasCustomCode = true;
+        }
+        TestTrue(TEXT("MF_SC_WeatherSurface custom HLSL is populated"), bHasCustomCode);
+        for (const TCHAR* InName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal"), TEXT("Exterior")})
+            TestTrue(FString::Printf(TEXT("MF_SC_WeatherSurface has input %ls"), InName), LiveInIds.Contains(InName));
+        for (const TCHAR* OutName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal")})
+            TestTrue(FString::Printf(TEXT("MF_SC_WeatherSurface has output %ls"), OutName), LiveOutIds.Contains(OutName));
+        TestEqual(TEXT("all 3 MF_SC_WeatherSurface outputs are wired"), WiredOutputs, 3);
+
+        struct FMasterExpect { const TCHAR* Name; bool bHasAlbedo; };
+        constexpr FMasterExpect Masters[] = {
+            {TEXT("M_SC_Outdoors"), true},           {TEXT("M_SC_Ground"), true},
+            {TEXT("M_SC_Vegetation"), true},         {TEXT("M_SC_Vegetation_LeafTurn"), true},
+            {TEXT("M_SC_Organic"), true},            {TEXT("M_SC_Organic_Wind"), true},
+            {TEXT("M_SC_Layered"), true},            {TEXT("M_SC_HardSurface"), true},
+            {TEXT("M_SC_Illum"), true},              {TEXT("M_SC_Illum_Blend"), true},
+            {TEXT("M_SC_Fallback"), true},           {TEXT("M_SC_MeshDecal"), true},
+            {TEXT("M_SC_MeshDecal_Relief"), false},
+        };
+        for (const FMasterExpect& M : Masters)
+        {
+            const FString Path = FString::Printf(TEXT("/SCBridge/Materials/%ls.%ls"), M.Name, M.Name);
+            UMaterial* Mat = LoadObject<UMaterial>(nullptr, *Path);
+            if (!TestNotNull(FString::Printf(TEXT("%ls loads"), M.Name), Mat)) continue;
+            const UMaterialEditorOnlyData* Ed = Mat->GetEditorOnlyData();
+            const UMaterialExpressionMaterialFunctionCall* Call = nullptr;
+            const UMaterialExpressionSubstrateSlabBSDF* Slab = nullptr;
+            for (const UMaterialExpression* E : Ed->ExpressionCollection.Expressions)
+            {
+                if (const auto* C = Cast<UMaterialExpressionMaterialFunctionCall>(E); C && C->MaterialFunction == WeatherFn)
+                    Call = C;
+                if (const auto* S = Cast<UMaterialExpressionSubstrateSlabBSDF>(E))
+                    Slab = S;
+            }
+            if (!TestNotNull(FString::Printf(TEXT("%ls calls MF_SC_WeatherSurface"), M.Name), Call)) continue;
+            int32 ConnectedInputs = 0;
+            for (const FFunctionExpressionInput& FI : Call->FunctionInputs)
+            {
+                const FGuid* Live = LiveInIds.Find(FI.ExpressionInput ? FI.ExpressionInput->InputName : NAME_None);
+                const bool bIdMatches = Live && *Live == FI.ExpressionInputId;
+                if (bIdMatches && FI.Input.Expression != nullptr) ++ConnectedInputs;
+            }
+            TestEqual(FString::Printf(TEXT("%ls has all 4 weather inputs bound to live GUIDs"), M.Name), ConnectedInputs, 4);
+            int32 MatchedOutputs = 0;
+            for (const FFunctionExpressionOutput& FO : Call->FunctionOutputs)
+            {
+                const FGuid* Live = LiveOutIds.Find(FO.ExpressionOutput ? FO.ExpressionOutput->OutputName : NAME_None);
+                if (Live && *Live == FO.ExpressionOutputId) ++MatchedOutputs;
+            }
+            TestEqual(FString::Printf(TEXT("%ls has all 3 weather outputs bound to live GUIDs"), M.Name), MatchedOutputs, 3);
+            if (TestNotNull(FString::Printf(TEXT("%ls has Substrate slab"), M.Name), Slab))
+            {
+                TestTrue(FString::Printf(TEXT("%ls slab Roughness reads weather call"), M.Name), Slab->Roughness.Expression == Call);
+                TestTrue(FString::Printf(TEXT("%ls slab Normal reads weather call"), M.Name), Slab->Normal.Expression == Call);
+                if (M.bHasAlbedo)
+                    TestTrue(FString::Printf(TEXT("%ls slab Albedo reads weather call"), M.Name), Slab->DiffuseAlbedo.Expression == Call);
+            }
+        }
+    }
+#endif
 
     // 2. Pure wetting/drying ramp arithmetic (time dilation / clock speed scales DeltaSec).
     TestNearlyEqual(TEXT("half wetting duration reaches 0.5"),
@@ -551,11 +654,147 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
     TestFalse(TEXT("clearing override restores dry inactivity"), Shelter.IsActive());
     TestTrue(TEXT("clearing override re-zeroes MPC_SCWeather"), MpcAllZero(World));
 
-    // Leaving Outdoors (e.g. entering a hangar) keeps MPC_SCWeather zero even if override is set.
+    // Leaving Outdoors (e.g. entering a hangar) keeps MPC_SCWeather zero and reports 0 wetness even if override is set.
     FSCSkyShelter::SetWetnessOverride(1.f);
     Outdoors.Leave();
     TestTrue(TEXT("leaving Outdoors zeroes MPC_SCWeather"), MpcAllZero(World));
+    TestNearlyEqual(TEXT("sc.Weather.Wetness reports 0 in hangar even with override"),
+                    FSCSkyShelter::GetReportedWetness(), 0.f, 1e-5f);
     FSCSkyShelter::SetWetnessOverride({});
+
+    // 5. Weather-switch continuity at 60 Hz around wetness 0.5: no material output jumps > 0.02 in one frame.
+    {
+        Outdoors.Enter(*World, 0.0);
+        World->TimeSeconds = 0.0;
+        Outdoors.SetWeather(ESCSkyWeather::Storm, false);
+        TickView(0.0);
+        double T = FSCOutdoors::WetDurationSec * 0.5; // wetness = 0.5
+        TickView(T);
+        TestNearlyEqual(TEXT("pre-switch wetness is 0.5"), Outdoors.GetWetness(), 0.5f, 1e-3f);
+
+        float PrevGround = 0.f, PrevPuddle = 0.f, PrevRough = 0.f;
+        FSCSkyShelter::EvaluateGroundCurves(MpcScalar(World, TEXT("Wetness")), MpcScalar(World, TEXT("Drying")), 0.95f,
+                                            PrevGround, PrevPuddle, PrevRough);
+        float PrevRain = MpcScalar(World, TEXT("RainIntensity"));
+        float MaxGroundStep = 0.f, MaxPuddleStep = 0.f, MaxRoughStep = 0.f, MaxRainStep = 0.f;
+
+        constexpr double Dt60 = 1.0 / 60.0;
+        Outdoors.SetWeather(ESCSkyWeather::Clear, false);
+        for (int32 Frame = 0; Frame < 120; ++Frame)
+        {
+            T += Dt60;
+            TickView(T);
+            float G = 0.f, P = 0.f, R = 0.f;
+            FSCSkyShelter::EvaluateGroundCurves(MpcScalar(World, TEXT("Wetness")), MpcScalar(World, TEXT("Drying")), 0.95f, G, P, R);
+            const float Rain = MpcScalar(World, TEXT("RainIntensity"));
+            MaxGroundStep = FMath::Max(MaxGroundStep, FMath::Abs(G - PrevGround));
+            MaxPuddleStep = FMath::Max(MaxPuddleStep, FMath::Abs(P - PrevPuddle));
+            MaxRoughStep = FMath::Max(MaxRoughStep, FMath::Abs(R - PrevRough));
+            MaxRainStep = FMath::Max(MaxRainStep, FMath::Abs(Rain - PrevRain));
+            PrevGround = G; PrevPuddle = P; PrevRough = R; PrevRain = Rain;
+        }
+        Outdoors.SetWeather(ESCSkyWeather::Storm, false);
+        for (int32 Frame = 0; Frame < 120; ++Frame)
+        {
+            T += Dt60;
+            TickView(T);
+            float G = 0.f, P = 0.f, R = 0.f;
+            FSCSkyShelter::EvaluateGroundCurves(MpcScalar(World, TEXT("Wetness")), MpcScalar(World, TEXT("Drying")), 0.95f, G, P, R);
+            const float Rain = MpcScalar(World, TEXT("RainIntensity"));
+            MaxGroundStep = FMath::Max(MaxGroundStep, FMath::Abs(G - PrevGround));
+            MaxPuddleStep = FMath::Max(MaxPuddleStep, FMath::Abs(P - PrevPuddle));
+            MaxRoughStep = FMath::Max(MaxRoughStep, FMath::Abs(R - PrevRough));
+            MaxRainStep = FMath::Max(MaxRainStep, FMath::Abs(Rain - PrevRain));
+            PrevGround = G; PrevPuddle = P; PrevRough = R; PrevRain = Rain;
+        }
+        TestTrue(TEXT("ground blend step <= 0.02 at 60 Hz across Storm->Clear->Storm"), MaxGroundStep <= 0.02f);
+        TestTrue(TEXT("puddle fill step <= 0.02 at 60 Hz across Storm->Clear->Storm"), MaxPuddleStep <= 0.02f);
+        TestTrue(TEXT("roughness/gloss step <= 0.02 at 60 Hz across Storm->Clear->Storm"), MaxRoughStep <= 0.02f);
+        TestTrue(TEXT("rain ripple intensity step <= 0.02 at 60 Hz across Storm->Clear->Storm"), MaxRainStep <= 0.02f);
+        Outdoors.Leave();
+    }
+
+    // 6. Steep-side runoff noise repeats identically across 65,536 cm coarse origin boundaries in X, Y and Z.
+    {
+        const FVector WorldPt(65540.25, 65521.75, 65549.5);
+        const FVector3f Right(1.f, 0.f, 0.f), Forward(0.f, 1.f, 0.f), Up(0.f, 0.f, 1.f);
+        auto SampleForOrigin = [&](const FVector& CamOrigin) -> float {
+            FVector3f Hi, Lo;
+            FSCSkyShelterBasis::SplitOrigin(CamOrigin, Hi, Lo);
+            const FVector3f TilePos(float(WorldPt.X - double(Hi.X)), float(WorldPt.Y - double(Hi.Y)), float(WorldPt.Z - double(Hi.Z)));
+            return FSCSkyShelter::EvaluateRunoffNoise(TilePos, Right, Forward, Up, 17.3f);
+        };
+        const float Base = SampleForOrigin(FVector(65000.0, 65000.0, 65000.0));
+        TestNearlyEqual(TEXT("runoff invariant across X 65536 cm origin boundary"),
+                        SampleForOrigin(FVector(66000.0, 65000.0, 65000.0)), Base, 1e-3f);
+        TestNearlyEqual(TEXT("runoff invariant across Y 65536 cm origin boundary"),
+                        SampleForOrigin(FVector(65000.0, 66000.0, 65000.0)), Base, 1e-3f);
+        TestNearlyEqual(TEXT("runoff invariant across Z 65536 cm origin boundary"),
+                        SampleForOrigin(FVector(65000.0, 65000.0, 66000.0)), Base, 1e-3f);
+    }
+
+    // 7. Prepared ship loaded from a saved level restores transient DirtExterior CPD slot 0 from saved LightingChannels.
+    {
+        const FString Name = TEXT("PreparedExterior_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString LongName = TEXT("/Game/SCTests/") + Name;
+        const FString Map = FPackageName::LongPackageNameToFilename(LongName, FPackageName::GetMapPackageExtension());
+        UPackage* Package = CreatePackage(*LongName);
+        UPackage* Loaded = nullptr;
+        UWorld* SaveWorld = UWorld::CreateWorld(EWorldType::Editor, false, FName(*Name), Package);
+        SaveWorld->SetFlags(RF_Public | RF_Standalone);
+        ON_SCOPE_EXIT
+        {
+            SaveWorld->DestroyWorld(false);
+            ResetLoaders(Package);
+            if (Loaded) ResetLoaders(Loaded);
+            if (UWorld* Read = Loaded ? UWorld::FindWorldInPackage(Loaded) : nullptr; Read && Read->IsInitialized()) Read->CleanupWorld();
+            IFileManager::Get().Delete(*Map, false, true, true);
+        };
+        ASCVehicle* SavedShip = SaveWorld->SpawnActor<ASCVehicle>();
+        UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+        auto AddPart = [&](const TCHAR* PartName, bool C0, bool C1) {
+            auto* C = NewObject<UStaticMeshComponent>(SavedShip, PartName);
+            C->SetStaticMesh(Cube);
+            C->SetupAttachment(SavedShip->GetRootComponent());
+            C->SetLightingChannels(C0, C1, false);
+            C->RegisterComponent();
+            SavedShip->AddInstanceComponent(C);
+            return C;
+        };
+        AddPart(TEXT("ExteriorHull"), true, false);
+        AddPart(TEXT("InteriorHold"), false, true);
+        // Intentionally do NOT write DefaultCustomPrimitiveData: matches existing cooked levels where CPD was transient.
+        FSavePackageArgs Args;
+        Args.TopLevelFlags = RF_Public | RF_Standalone;
+        if (TestTrue(TEXT("save prepared ship test level"), UPackage::SavePackage(Package, SaveWorld, *Map, Args)))
+        {
+            ResetLoaders(Package);
+            Package->Rename(*FString::Printf(TEXT("/Temp/%s_Orig"), *Name), nullptr, REN_DontCreateRedirectors | REN_NonTransactional);
+            Loaded = LoadPackage(nullptr, *LongName, LOAD_None);
+            UWorld* ReadWorld = Loaded ? UWorld::FindWorldInPackage(Loaded) : nullptr;
+            if (TestNotNull(TEXT("reloaded prepared ship level"), ReadWorld))
+            {
+                ASCVehicle* ReadShip = nullptr;
+                for (AActor* A : ReadWorld->PersistentLevel->Actors)
+                    if ((ReadShip = Cast<ASCVehicle>(A)) != nullptr) break;
+                if (TestNotNull(TEXT("reloaded prepared vehicle actor"), ReadShip))
+                {
+                    ReadShip->DispatchBeginPlay();
+                    float ExtVal = -1.f, IntVal = -1.f;
+                    TInlineComponentArray<UStaticMeshComponent*> Meshes(ReadShip);
+                    for (const UStaticMeshComponent* M : Meshes)
+                    {
+                        const TArray<float>& D = M->GetCustomPrimitiveData().Data;
+                        const float V = D.IsValidIndex(FSCDirt::ExteriorDataIndex) ? D[FSCDirt::ExteriorDataIndex] : -1.f;
+                        if (M->GetFName() == TEXT("ExteriorHull")) ExtVal = V;
+                        if (M->GetFName() == TEXT("InteriorHold")) IntVal = V;
+                    }
+                    TestNearlyEqual(TEXT("prepared ship exterior hull gets DirtExterior=1 on load"), ExtVal, 1.f, 1e-4f);
+                    TestNearlyEqual(TEXT("prepared ship interior hold gets DirtExterior=0 on load"), IntVal, 0.f, 1e-4f);
+                }
+            }
+        }
+    }
 
     return true;
 }

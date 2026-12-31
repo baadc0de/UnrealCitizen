@@ -72,7 +72,7 @@ TAutoConsoleVariable<int32> CVarShelterEveryFrame(
 // Scalar and vector names in MPC_SCWeather (shared across WP-Y6 PRs 1..4).
 constexpr const TCHAR* ScalarNames[] = {
     TEXT("ShelterActive"), TEXT("ShelterInvWidth"), TEXT("ShelterTopOffset"), TEXT("ShelterSpan"), TEXT("ShelterBias"),
-    TEXT("Wetness"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("SnowIntensity"), TEXT("WeatherTime"),
+    TEXT("Wetness"), TEXT("Drying"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("SnowIntensity"), TEXT("WeatherTime"),
     TEXT("PuddleRoughnessFloor"),
 };
 constexpr const TCHAR* VectorNames[] = {
@@ -103,7 +103,7 @@ FAutoConsoleCommand GWetnessCmd(
             else
                 FSCSkyShelter::SetWetnessOverride(FMath::Clamp(FCString::Atof(*Arg), 0.f, 1.f));
         }
-        const float Effective = GActiveShelters.IsEmpty() ? GWetnessOverride.Get(0.f) : GActiveShelters.Last()->GetEffectiveWetness();
+        const float Effective = FSCSkyShelter::GetReportedWetness();
         const float Floor = FSCSkyShelter::ComputePuddleRoughnessFloor(EffectiveReflectionQuality(), false);
         const FString OverrideStr = GWetnessOverride.IsSet() ? FString::Printf(TEXT("%.3f"), *GWetnessOverride) : TEXT("auto");
         UE_LOGF(LogSCSkyShelter, Display, "WEATHER_WETNESS wetness=%.3f override=%ls reflection_quality=%d puddle_floor=%.3f",
@@ -226,16 +226,25 @@ struct SCWetUtil
         int2 m = p % period;
         return m + select(m < 0, period, 0);
     }
-    float noise2(float2 uv, int period)
+    int2 wrap2(int2 p, int2 period)
+    {
+        int2 m = p % period;
+        return m + select(m < 0, period, 0);
+    }
+    float noise2p(float2 uv, int2 period)
     {
         int2 p = (int2)floor(uv);
         float2 f = frac(uv);
         float2 t = f * f * (3.0 - 2.0 * f);
-        float a = hash2(wrap(p, period));
-        float b = hash2(wrap(p + int2(1, 0), period));
-        float c = hash2(wrap(p + int2(0, 1), period));
-        float d = hash2(wrap(p + int2(1, 1), period));
+        float a = hash2(wrap2(p, period));
+        float b = hash2(wrap2(p + int2(1, 0), period));
+        float c = hash2(wrap2(p + int2(0, 1), period));
+        float d = hash2(wrap2(p + int2(1, 1), period));
         return lerp(lerp(a, b, t.x), lerp(c, d, t.x), t.y);
+    }
+    float noise2(float2 uv, int period)
+    {
+        return noise2p(uv, int2(period, period));
     }
     float rotNoise(float2 uTile, int a, int b, int period, float2 off)
     {
@@ -388,8 +397,8 @@ if (maxW <= 0.001)
     return Albedo;
 }
 
-// Drying order on porous ground: open damp ground dries first while puddles shrink from their edges.
-float raining = saturate(RainIntensity * 4.0);
+// Drying order on porous ground: continuous Drying state (0 = wetting, 1 = drying) avoids curve pops on weather change.
+float raining = saturate(1.0 - Drying);
 float groundCurve = lerp(smoothstep(0.34, 0.92, Wetness), smoothstep(0.02, 0.65, Wetness), raining);
 float puddleCurve = lerp(smoothstep(0.04, 0.78, Wetness), smoothstep(0.18, 0.98, Wetness), raining);
 float wHull = saturate(Wetness * hullOpen);
@@ -451,9 +460,9 @@ if (levelMask > 0.001)
 
 if (steepMask > 0.01)
 {
-    float horizCoord = dot(tilePos, ShelterRight.xyz) + dot(tilePos, ShelterForward.xyz) * 0.73;
-    float s1 = U.noise2(float2(horizCoord / 16.0, (pH + WeatherTime * 42.0) / 128.0), 4096);
-    float s2 = U.noise2(float2(horizCoord / 32.0 + 11.4, (pH + WeatherTime * 28.0) / 256.0), 2048);
+    // Exact integer mixes and periods dividing 65536 cm repeat identically across coarse origin boundaries in X, Y and Z.
+    float s1 = U.noise2p(float2((pXY.x + pXY.y) / 16.0, (pH + WeatherTime * 42.0) / 128.0), int2(4096, 512));
+    float s2 = U.noise2p(float2((2.0 * pXY.x - pXY.y) / 32.0 + 11.4, (pH + WeatherTime * 28.0) / 256.0), int2(2048, 256));
     float streak = smoothstep(0.54, 0.82, s1 * 0.65 + s2 * 0.35) * steepMask * wHull;
     float streakR = max(0.06, PuddleRoughnessFloor * 0.55);
     wetR = lerp(wetR, min(wetR, streakR), streak * 0.85);
@@ -699,7 +708,7 @@ void BakeWeatherAssets()
     FnWire(TEXT("ShelterTex"), FnTex);
     FnWire(TEXT("ShelterOriginLo"), FnOriginLo);
     for (const TCHAR* Name : {TEXT("ShelterActive"), TEXT("ShelterInvWidth"), TEXT("ShelterTopOffset"), TEXT("ShelterBias"),
-                              TEXT("Wetness"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("WeatherTime"),
+                              TEXT("Wetness"), TEXT("Drying"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("WeatherTime"),
                               TEXT("PuddleRoughnessFloor"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp")})
         FnWire(Name, AddFnMpc(Name));
 
@@ -943,6 +952,61 @@ void FSCSkyShelter::SetWetnessOverride(TOptional<float> Value)
 TOptional<float> FSCSkyShelter::GetWetnessOverride()
 {
     return GWetnessOverride;
+}
+
+float FSCSkyShelter::GetReportedWetness()
+{
+    return GActiveShelters.IsEmpty() ? 0.f : GActiveShelters.Last()->GetEffectiveWetness();
+}
+
+void FSCSkyShelter::EvaluateGroundCurves(float Wetness, float Drying, float DryRoughness, float& OutGroundBlend,
+                                         float& OutPuddleFill, float& OutRoughness)
+{
+    const float W = FMath::Clamp(Wetness, 0.f, 1.f);
+    const float DryR = FMath::Clamp(DryRoughness, 0.f, 1.f);
+    const float Porous = FMath::SmoothStep(0.66f, 0.86f, DryR);
+    const float Raining = FMath::Clamp(1.f - Drying, 0.f, 1.f);
+    const float GroundCurve = FMath::Lerp(FMath::SmoothStep(0.34f, 0.92f, W), FMath::SmoothStep(0.02f, 0.65f, W), Raining);
+    const float PuddleCurve = FMath::Lerp(FMath::SmoothStep(0.04f, 0.78f, W), FMath::SmoothStep(0.18f, 0.98f, W), Raining);
+    OutGroundBlend = FMath::Lerp(W, GroundCurve, Porous);
+    OutPuddleFill = PuddleCurve;
+    const float HullFilmR = FMath::Lerp(FMath::Min(DryR, 0.24f), 0.11f, FMath::Clamp(DryR / 0.68f, 0.f, 1.f));
+    const float DampGroundR = FMath::Lerp(0.48f, 0.56f, FMath::Clamp((DryR - 0.72f) / 0.28f, 0.f, 1.f));
+    const float TargetR = FMath::Lerp(FMath::Max(HullFilmR, MirrorPuddleRoughness * 0.65f), DampGroundR, Porous);
+    OutRoughness = FMath::Lerp(DryR, TargetR, OutGroundBlend);
+}
+
+float FSCSkyShelter::EvaluateRunoffNoise(const FVector3f& TilePos, const FVector3f& Right, const FVector3f& Forward,
+                                         const FVector3f& Up, float WeatherTime)
+{
+    auto Hash2 = [](int32 X, int32 Y) -> float {
+        uint32 H = uint32(X) * 1597334677u ^ uint32(Y) * 3812015801u;
+        H = (H ^ (H >> 16)) * 0x7feb352du;
+        return float((H ^ (H >> 15)) & 0xffffu) / 65535.f;
+    };
+    auto Wrap = [](int32 V, int32 Period) -> int32 {
+        const int32 M = V % Period;
+        return M < 0 ? M + Period : M;
+    };
+    auto Noise2P = [&](float U, float V, int32 PeriodX, int32 PeriodY) -> float {
+        const int32 Px = FMath::FloorToInt(U);
+        const int32 Py = FMath::FloorToInt(V);
+        const float Fx = U - float(Px);
+        const float Fy = V - float(Py);
+        const float Tx = Fx * Fx * (3.f - 2.f * Fx);
+        const float Ty = Fy * Fy * (3.f - 2.f * Fy);
+        const float A = Hash2(Wrap(Px, PeriodX), Wrap(Py, PeriodY));
+        const float B = Hash2(Wrap(Px + 1, PeriodX), Wrap(Py, PeriodY));
+        const float C = Hash2(Wrap(Px, PeriodX), Wrap(Py + 1, PeriodY));
+        const float D = Hash2(Wrap(Px + 1, PeriodX), Wrap(Py + 1, PeriodY));
+        return FMath::Lerp(FMath::Lerp(A, B, Tx), FMath::Lerp(C, D, Tx), Ty);
+    };
+    const float Px = FVector3f::DotProduct(TilePos, Right);
+    const float Py = FVector3f::DotProduct(TilePos, Forward);
+    const float Ph = FVector3f::DotProduct(TilePos, Up);
+    const float S1 = Noise2P((Px + Py) / 16.f, (Ph + WeatherTime * 42.f) / 128.f, 4096, 512);
+    const float S2 = Noise2P((2.f * Px - Py) / 32.f + 11.4f, (Ph + WeatherTime * 28.f) / 256.f, 2048, 256);
+    return FMath::SmoothStep(0.54f, 0.82f, S1 * 0.65f + S2 * 0.35f);
 }
 
 float FSCSkyShelter::GetEffectiveWetness() const
@@ -1390,6 +1454,7 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive) const
     Inst->SetScalarParameterValue(TEXT("ShelterSpan"), Basis.SpanCm);
     Inst->SetScalarParameterValue(TEXT("ShelterBias"), Basis.BiasCm);
     Inst->SetScalarParameterValue(TEXT("Wetness"), Wet);
+    Inst->SetScalarParameterValue(TEXT("Drying"), FMath::Clamp(WeatherState.Drying, 0.f, 1.f));
     Inst->SetScalarParameterValue(TEXT("RainIntensity"), WeatherState.RainIntensity);
     Inst->SetScalarParameterValue(TEXT("SnowAmount"), WeatherState.SnowAmount);
     Inst->SetScalarParameterValue(TEXT("SnowIntensity"), WeatherState.SnowIntensity);

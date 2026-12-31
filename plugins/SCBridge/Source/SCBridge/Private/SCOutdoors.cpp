@@ -46,6 +46,20 @@ float FSCOutdoors::AdvanceWetness(float Current, bool bRaining, double DeltaSec)
     return FMath::Clamp(Current + Step, 0.f, 1.f);
 }
 
+float FSCOutdoors::AdvanceDrying(float Current, bool bRaining, double DeltaSec)
+{
+    const float Dt = float(FMath::Max(0.0, DeltaSec));
+    const float Step = (bRaining ? -Dt : Dt) / WetDurationSec;
+    return FMath::Clamp(Current + Step, 0.f, 1.f);
+}
+
+float FSCOutdoors::AdvanceRainIntensity(float Current, bool bRaining, double DeltaSec)
+{
+    const float Dt = float(FMath::Max(0.0, DeltaSec));
+    const float Step = (bRaining ? Dt : -Dt) / RainFadeDurationSec;
+    return FMath::Clamp(Current + Step, 0.f, 1.f);
+}
+
 const TCHAR* FSCOutdoors::WeatherId(ESCSkyWeather Weather)
 {
     return Weathers[uint8(Weather)];
@@ -123,16 +137,20 @@ void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double>
     SkyState.Clouds.bLow = bLow;
     SkyState.Clouds.bDrift = !CloudTime.IsSet();
     SkyState.Clouds.WindKm = CloudTime.Get(0) * FVector2D(0.014, 0.005);
-    // Preserve wetness across weather changes so switching out of Storm dries surfaces over time; dry entry stays at 0.
+    // Preserve wetness and continuous drying/rain blends across weather changes so switching mid-wetness never pops.
     const bool bRaining = (Weather == ESCSkyWeather::Storm);
     const float KeptWetness = SkyState.Weather.Wetness;
+    const float KeptDrying = SkyState.Weather.Drying;
+    const float KeptRain = SkyState.Weather.RainIntensity;
     const float KeptTime = SkyState.Weather.WeatherTime;
+    const bool bAlreadyWet = KeptWetness > 0.001f;
     SkyState.Weather = {};
     SkyState.Weather.bLow = bLow;
     SkyState.Weather.Wetness = KeptWetness;
+    SkyState.Weather.Drying = bAlreadyWet ? KeptDrying : (bRaining ? 0.f : 1.f);
+    SkyState.Weather.RainIntensity = bAlreadyWet ? KeptRain : (bRaining ? 1.f : 0.f);
     SkyState.Weather.WeatherTime = KeptTime;
-    SkyState.Weather.RainIntensity = bRaining ? 1.f : 0.f;
-    SkyState.Weather.bNeedsShelter = bRaining || KeptWetness > 0.001f;
+    SkyState.Weather.bNeedsShelter = bRaining || bAlreadyWet || SkyState.Weather.RainIntensity > 0.001f;
     if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld() && LastWeatherTimeSec < 0.0)
         LastWeatherTimeSec = Actor->GetWorld()->GetTimeSeconds();
     Sky.Apply(SkyState);
@@ -150,11 +168,12 @@ void FSCOutdoors::UpdateView(const FVector& Position)
         const double Dt = LastWeatherTimeSec >= 0.0 ? FMath::Max(0.0, Now - LastWeatherTimeSec) : 0.0;
         LastWeatherTimeSec = Now;
         const bool bRaining = (SkyState.Clouds.Weather == ESCSkyWeather::Storm);
-        SkyState.Weather.RainIntensity = bRaining ? 1.f : 0.f;
         SkyState.Weather.Wetness = AdvanceWetness(SkyState.Weather.Wetness, bRaining, Dt);
+        SkyState.Weather.Drying = AdvanceDrying(SkyState.Weather.Drying, bRaining, Dt);
+        SkyState.Weather.RainIntensity = AdvanceRainIntensity(SkyState.Weather.RainIntensity, bRaining, Dt);
         if (SkyState.Weather.Wetness > 0.001f || bRaining || FSCSkyShelter::GetWetnessOverride().Get(0.f) > 0.001f)
             SkyState.Weather.WeatherTime += float(Dt);
-        SkyState.Weather.bNeedsShelter = bRaining || SkyState.Weather.Wetness > 0.001f;
+        SkyState.Weather.bNeedsShelter = bRaining || SkyState.Weather.Wetness > 0.001f || SkyState.Weather.RainIntensity > 0.001f;
         Sky.UpdateWeather(SkyState.Weather);
     }
     Sky.UpdateView(Position);
