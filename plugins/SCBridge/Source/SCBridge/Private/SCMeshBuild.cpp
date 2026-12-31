@@ -23,6 +23,7 @@
 #include "SCRuntimeMesh.h"
 #endif
 #if WITH_EDITOR
+#include "NaniteBuilder.h"
 #include "StaticMeshEditorData.h"
 #include "StaticMeshCompiler.h"
 #include "DistanceFieldAtlas.h"
@@ -789,6 +790,159 @@ UStaticMesh* FSCMeshes::InstallRuntimeNanite(FSCRuntimeMeshData& Render, UObject
         Stats.CollisionTriangles = Render.Collision->Elements().GetNumTriangles();
     }
     return FinishMesh(Mesh, Collision, false, Stats, Error) ? Mesh : nullptr;
+}
+#endif
+
+#if WITH_EDITOR || SC_WITH_MESH_BUILDER
+namespace
+{
+#if WITH_EDITOR && !SC_WITH_MESH_BUILDER
+Nanite::IBuilderModule* GNaniteBuilderForGate = nullptr;
+#endif
+} // namespace
+
+void FSCMeshes::PrepareNaniteBuilder()
+{
+    check(IsInGameThread());
+#if SC_WITH_MESH_BUILDER
+    SCRuntimeMesh::Prepare();
+#elif WITH_EDITOR
+    if (!GNaniteBuilderForGate) GNaniteBuilderForGate = &Nanite::IBuilderModule::Get();
+#endif
+}
+
+bool FSCMeshes::BuildNaniteFinestLevel(const FSCDerivedMesh& Data, const FString& Label, FSCNaniteFinestLevel& Out,
+    FString& Error, const FMeshNaniteSettings* SettingsOverride)
+{
+    Out = FSCNaniteFinestLevel();
+    if (!Data.bEnableNanite || !Data.bHasGeometry)
+    {
+        Error = TEXT("no eligible geometry for Nanite build");
+        return false;
+    }
+
+    FMeshNaniteSettings Settings = SettingsOverride ? *SettingsOverride : NaniteSettings(Data);
+    Settings.bEnabled = true;
+    // Keep 100% of whatever Nanite's finest level retains (after KeepPercentTriangles / TrimRelativeError) in the
+    // output mesh, and place every page in RootData so no streaming payload is left out.
+    Settings.FallbackTarget = ENaniteFallbackTarget::PercentTriangles;
+    Settings.FallbackPercentTriangles = 1.0f;
+    Settings.FallbackRelativeError = 0.0f;
+    Settings.TargetMinimumResidencyInKB = MAX_uint32;
+
+    FMeshBuildVertexData Vertices;
+    TArray<uint32> Indices;
+    TArray<FExtractedSection> Sections;
+    if (!ExtractMeshData(Data, Vertices, Indices, Sections, Error)) return false;
+    Out.NumSourceTriangles = uint32(Indices.Num() / 3);
+
+#if SC_WITH_MESH_BUILDER
+    FSCRuntimeMeshSource Source;
+    Source.Name = Label;
+    Source.Vertices = MoveTemp(Vertices);
+    Source.Indices = MoveTemp(Indices);
+    Source.Sections.Reserve(Sections.Num());
+    for (const FExtractedSection& Section : Sections)
+        Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles});
+    FSCRuntimeMeshOptions Options;
+    Options.bCollision = false;
+    Options.FallbackPercent = 1.0f;
+    TUniquePtr<FSCRuntimeMeshData> Built = SCRuntimeMesh::Build(MoveTemp(Source), Options, Error, nullptr, &Settings);
+    if (!Built || !Built->Render || !Built->Render->HasValidNaniteData() || Built->Render->LODResources.IsEmpty())
+    {
+        if (Error.IsEmpty()) Error = TEXT("runtime Nanite build returned no data");
+        return false;
+    }
+    const Nanite::FResources& Resources = Built->Render->NaniteData->Resources;
+    const FStaticMeshLODResources& LOD = Built->Render->LODResources[0];
+    const FPositionVertexBuffer& PosBuf = LOD.VertexBuffers.PositionVertexBuffer;
+    const FIndexArrayView IdxView = LOD.IndexBuffer.GetArrayView();
+    const float Scale = FMath::Exp2(float(Resources.PositionPrecision));
+    const float InvScale = 1.0f / Scale;
+    Out.Positions.SetNumUninitialized(PosBuf.GetNumVertices());
+    for (uint32 V = 0; V < PosBuf.GetNumVertices(); ++V)
+    {
+        const FVector3f P = PosBuf.VertexPosition(V);
+        Out.Positions[V] = FVector3f(FMath::RoundToFloat(P.X * Scale) * InvScale,
+                                     FMath::RoundToFloat(P.Y * Scale) * InvScale,
+                                     FMath::RoundToFloat(P.Z * Scale) * InvScale);
+    }
+    Out.Indices.SetNumUninitialized(IdxView.Num());
+    for (int32 K = 0; K < IdxView.Num(); ++K) Out.Indices[K] = IdxView[K];
+    Out.PositionPrecision = Resources.PositionPrecision;
+    Out.NumClusters = Resources.NumClusters;
+    Out.NumRootPages = Resources.NumRootPages;
+    Out.NumKeptTriangles = Resources.NumInputTriangles;
+    return true;
+#elif WITH_EDITOR
+    Nanite::IBuilderModule* Builder = GNaniteBuilderForGate;
+    if (!Builder)
+    {
+        if (!IsInGameThread())
+        {
+            Error = TEXT("call FSCMeshes::PrepareNaniteBuilder() on the game thread first");
+            return false;
+        }
+        Builder = &Nanite::IBuilderModule::Get();
+        GNaniteBuilderForGate = Builder;
+    }
+
+    Nanite::IBuilderModule::FInputMeshData Input;
+    Input.DebugName = Label;
+    const FBox3f Box(Vertices.Position);
+    for (const FExtractedSection& From : Sections)
+    {
+        auto& To = Input.Sections.AddDefaulted_GetRef();
+        To.MaterialIndex = From.MaterialIndex;
+        To.FirstIndex = From.FirstIndex;
+        To.NumTriangles = From.NumTriangles;
+        To.MinVertexIndex = From.MinVertexIndex;
+        To.MaxVertexIndex = From.MaxVertexIndex;
+        To.Flags = Nanite::EMeshDataSectionFlags::CastShadow | Nanite::EMeshDataSectionFlags::VisibleInRayTracing;
+    }
+    if (!Builder->BuildMaterialIndices(Input.Sections, Out.NumSourceTriangles, Input.MaterialIndices, Label))
+    {
+        Error = TEXT("Nanite BuildMaterialIndices refused the sections");
+        return false;
+    }
+    Input.NumTexCoords = uint8(Vertices.UVs.Num());
+    Input.Vertices = MoveTemp(Vertices);
+    Input.TriangleIndices = MoveTemp(Indices);
+    Input.TriangleCounts.Add(Out.NumSourceTriangles);
+    Input.VertexBounds += Box.Min;
+    Input.VertexBounds += Box.Max;
+
+    Nanite::FResources Resources;
+    Nanite::IBuilderModule::FOutputMeshData Finest;
+    if (!Builder->Build(Resources, Input, &Finest, nullptr, nullptr, Settings) || Resources.NumClusters == 0)
+    {
+        Error = TEXT("Nanite builder refused the mesh");
+        return false;
+    }
+    if (Resources.HasStreamingData())
+    {
+        Error = TEXT("Nanite left streaming pages outside RootData");
+        return false;
+    }
+
+    // Apply Nanite's exact uniform position quantization step 2^(-PositionPrecision) cm.
+    const float Scale = FMath::Exp2(float(Resources.PositionPrecision));
+    const float InvScale = 1.0f / Scale;
+    Out.Positions.SetNumUninitialized(Finest.Vertices.Position.Num());
+    for (int32 V = 0; V < Finest.Vertices.Position.Num(); ++V)
+    {
+        const FVector3f P = Finest.Vertices.Position[V];
+        Out.Positions[V] = FVector3f(FMath::RoundToFloat(P.X * Scale) * InvScale,
+                                     FMath::RoundToFloat(P.Y * Scale) * InvScale,
+                                     FMath::RoundToFloat(P.Z * Scale) * InvScale);
+    }
+    Out.Indices = MoveTemp(Finest.TriangleIndices);
+    Out.PositionPrecision = Resources.PositionPrecision;
+    Out.NumClusters = Resources.NumClusters;
+    Out.NumRootPages = Resources.NumRootPages;
+    Out.NumKeptTriangles = Resources.NumInputTriangles;
+    return true;
+#endif
 }
 #endif
 

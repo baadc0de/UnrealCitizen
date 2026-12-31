@@ -171,6 +171,22 @@ TSharedRef<FJsonObject> HandleLoad(UWorld* World, const TSharedPtr<FJsonObject>&
 
     P.bCorpus = SCRpcArgs::Flag(Body, TEXT("corpus"), false);
     P.bAirless = SCRpcArgs::Flag(SrcBody, TEXT("airless"), SCRpcArgs::Flag(Body, TEXT("airless"), false));
+    if (Body.IsValid() && Body->HasField(TEXT("check_launch_settings")))
+    {
+        P.CheckLaunchSettings = SCRpcArgs::Flag(Body, TEXT("check_launch_settings"), true);
+    }
+    if (Body.IsValid() && Body->HasField(TEXT("plain_workers")))
+    {
+        if (!TryGetNum(Body, TEXT("plain_workers"), Tmp) || Tmp < 1.0 || Tmp > 64.0 || FMath::FloorToDouble(Tmp) != Tmp)
+            return ErrorObj(TEXT("plain_workers must be an integer between 1 and 64."));
+        P.PlainWorkers = int32(Tmp);
+    }
+    if (Body.IsValid() && Body->HasField(TEXT("nanite_workers")))
+    {
+        if (!TryGetNum(Body, TEXT("nanite_workers"), Tmp) || Tmp < 0.0 || Tmp > 64.0 || FMath::FloorToDouble(Tmp) != Tmp)
+            return ErrorObj(TEXT("nanite_workers must be an integer between 0 and 64."));
+        P.NaniteWorkers = int32(Tmp);
+    }
     P.PiecesDir = SCRpcArgs::Str(Body, TEXT("pieces"));
     if (Body.IsValid() && Body->HasField(TEXT("cache")))
     {
@@ -204,6 +220,10 @@ TSharedRef<FJsonObject> HandlePose(UWorld* World, const TSharedPtr<FJsonObject>&
     FUCPlanetKey DisplayKey;
     FString Err;
 
+    const bool bPlay = SCRpcArgs::Flag(Body, TEXT("play"), false);
+    const bool bResetStats = SCRpcArgs::Flag(Body, TEXT("reset_stats"), false);
+    Leg.bLinear = SCRpcArgs::Flag(Body, TEXT("linear"), false);
+
     const TArray<TSharedPtr<FJsonValue>>* LegArr = nullptr;
     if (Body.IsValid() && Body->TryGetArrayField(TEXT("leg"), LegArr) && LegArr)
     {
@@ -214,6 +234,7 @@ TSharedRef<FJsonObject> HandlePose(UWorld* World, const TSharedPtr<FJsonObject>&
             if (!ReadKey(Val.IsValid() ? Val->AsObject() : nullptr, K, Err)) return ErrorObj(Err);
             Leg.Keys.Add(K);
         }
+        TimeS = Leg.Keys[0].TimeS;
         if (Body->HasField(TEXT("t")) && !TryGetNum(Body, TEXT("t"), TimeS))
             return ErrorObj(TEXT("t must be a finite number."));
         DisplayKey = Leg.Keys[0];
@@ -236,7 +257,7 @@ TSharedRef<FJsonObject> HandlePose(UWorld* World, const TSharedPtr<FJsonObject>&
     }
 
     if (!Host->SetPoseLeg(Leg, TimeS, DisplayKey.LatitudeDeg, DisplayKey.LongitudeDeg, DisplayKey.HeadingDeg,
-                          DisplayKey.PitchDeg, DisplayKey.RollDeg, Fov, Err))
+                          DisplayKey.PitchDeg, DisplayKey.RollDeg, Fov, Err, bPlay, bResetStats))
     {
         return ErrorObj(Err);
     }
@@ -334,13 +355,14 @@ public:
 
             const double TimeoutS = FMath::Max(1.0, SCRpcArgs::Num(Body, TEXT("timeout_s"), 120.0));
             const double Started = FPlatformTime::Seconds();
+            const bool bWaitForLegEnd = SCRpcArgs::Flag(Body, TEXT("play"), false);
             AUCPlanetHost* Host = AUCPlanetHost::Find(World);
             const uint64 ExpectedLoadId = Host ? Host->GetLoadId() : 0;
             const uint64 ExpectedPoseId = Host ? Host->GetPoseId() : 0;
             TWeakObjectPtr<UWorld> WeakWorld = World;
             RpcHost.Defer(TEXT("/planet/pose"), TimeoutS,
-                          [WeakWorld, ExpectedLoadId, ExpectedPoseId, Started](bool bTimedOut) -> TSharedPtr<FJsonObject> {
-                              return UCPlanetRpc::PollPoseWait(WeakWorld.Get(), ExpectedLoadId, ExpectedPoseId, Started, bTimedOut);
+                          [WeakWorld, ExpectedLoadId, ExpectedPoseId, Started, bWaitForLegEnd](bool bTimedOut) -> TSharedPtr<FJsonObject> {
+                              return UCPlanetRpc::PollPoseWait(WeakWorld.Get(), ExpectedLoadId, ExpectedPoseId, Started, bTimedOut, bWaitForLegEnd);
                           });
         });
     }
@@ -382,7 +404,7 @@ TSharedRef<FJsonObject> Dispatch(UWorld* World, const FString& Path, const TShar
 }
 
 TSharedPtr<FJsonObject> PollPoseWait(UWorld* World, uint64 ExpectedLoadId, uint64 ExpectedPoseId,
-                                     double StartedWallS, bool bTimedOut)
+                                     double StartedWallS, bool bTimedOut, bool bWaitForLegEnd)
 {
     AUCPlanetHost* Host = AUCPlanetHost::Find(World);
     if (!Host || !Host->IsLoaded())
@@ -393,7 +415,8 @@ TSharedPtr<FJsonObject> PollPoseWait(UWorld* World, uint64 ExpectedLoadId, uint6
         return ErrorObj(TEXT("The /planet/pose wait was superseded by a newer pose."));
     if (Host->HasBakeFailed())
         return ErrorObj(Host->BakeError());
-    if (Host->IsSettled())
+    const bool bDone = bWaitForLegEnd ? (Host->IsBakeReady() && !Host->IsPlayingLeg()) : Host->IsSettled();
+    if (bDone)
     {
         TSharedRef<FJsonObject> O = Host->StatusJson();
         O->SetNumberField(TEXT("waited_s"), FPlatformTime::Seconds() - StartedWallS);
@@ -403,7 +426,9 @@ TSharedPtr<FJsonObject> PollPoseWait(UWorld* World, uint64 ExpectedLoadId, uint6
     {
         TSharedRef<FJsonObject> O = Host->StatusJson();
         O->SetBoolField(TEXT("ok"), false);
-        O->SetStringField(TEXT("error"), TEXT("Timed out waiting for drawn tiles to equal wanted tiles."));
+        O->SetStringField(TEXT("error"), bWaitForLegEnd
+            ? TEXT("Timed out waiting for scripted /planet/pose leg playback to finish.")
+            : TEXT("Timed out waiting for drawn tiles to equal wanted tiles."));
         O->SetNumberField(TEXT("waited_s"), FPlatformTime::Seconds() - StartedWallS);
         return O;
     }

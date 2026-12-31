@@ -6,7 +6,7 @@
 namespace UCPlanetTileMesh
 {
 bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, double BodyRadiusM,
-              FSCDerivedMesh& OutMesh, FUCPlanetTilePlacement& OutPlacement, FString& OutError)
+              FSCDerivedMesh& OutMesh, FUCPlanetTilePlacement& OutPlacement, FString& OutError, bool bEnableNanite)
 {
     constexpr int32 Quads = int32(UC_PLANET_TILE_SIDE) - 3; // 64
     if (Posts.Num() != int32(UC_PLANET_TILE_POSTS) || BodyRadiusM <= 0.0 || UcTile.face >= 6 || UcTile.level > SCPlanetLattice::MaxLevel)
@@ -65,7 +65,7 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     }
 
     if (!SCTerrainTile::Describe(Tile, OutMesh, OutError)) return false;
-    OutMesh.bEnableNanite = false;
+    OutMesh.bEnableNanite = bEnableNanite;
     return true;
 }
 } // namespace UCPlanetTileMesh

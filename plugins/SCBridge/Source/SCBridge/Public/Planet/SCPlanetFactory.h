@@ -1,0 +1,388 @@
+// WP-W9 §5.3, §5.4 (L): tile factory for a round planet, behind an interface that knows no ucsim.
+// Owns:
+// - plain worker builds and a 2 s measured plain rate fed into SCPlanetSelection's speed rule;
+// - a 2 ms per-frame game-thread install budget, with 1 s back-off on page-budget refusal (parent stays drawn);
+// - a Nanite follow-up queue over a one-build-per-step worker launcher (SCRuntimeMesh::Launch in game targets)
+//   with settable worker count, expected-life > wait + 2 s gating, unwanted-entry dropping, and immediate early release;
+// - proxy-gated atomic swaps (children registered in one frame after ground pipelines are warm; parent retired in the
+//   exact frame all four children have proxies; Nanite replaces plain the same way; double-draw frames and holes counted).
+#pragma once
+#include "CoreMinimal.h"
+#include "Planet/SCPlanetSelection.h"
+#include "Templates/Function.h"
+#include <atomic>
+
+enum class ESCPlanetTileForm : uint8
+{
+    Plain = 0,
+    Nanite = 1,
+};
+
+enum class ESCPlanetInstallStatus : uint8
+{
+    Installed = 0,
+    PageBudgetRefused = 1,
+    Failed = 2,
+};
+
+/** Worker-produced tile payload passed from ISCPlanetTileBuilder build calls to InstallMesh. */
+struct SCBRIDGE_API FSCPlanetBuiltPayload
+{
+    FSCPlanetNode Node;
+    ESCPlanetTileForm Form = ESCPlanetTileForm::Plain;
+    FSCPlanetHeightBound HeightRange;
+    double WorkerBuildMs = 0.0;
+    uint32 EstimatedPages = 0;
+    FString Error;
+    /** Opaque builder-owned CPU mesh data; non-null iff build succeeded. Kept intact on PageBudgetRefused for retry. */
+    TSharedPtr<void, ESPMode::ThreadSafe> Data;
+};
+
+/** Tunable budgets and worker limits for FSCPlanetFactory (defaults match WP-W9 §5.4). */
+struct SCBRIDGE_API FSCPlanetFactoryConfig
+{
+    /** Steady-state concurrent plain worker tasks once the first cut is covered. */
+    int32 PlainWorkers = 2;
+    /** Concurrent plain worker tasks during cold start / first fill before all visible roots are covered. */
+    int32 ColdStartPlainWorkers = 4;
+    /** Settable worker count for the Nanite follow-up queue (0 disables Nanite follow-up). */
+    int32 NaniteWorkers = 4;
+    /** Maximum game-thread time spent installing meshes per frame (ms). */
+    double InstallBudgetMs = 2.0;
+    /** Wait time (s) before retrying an install refused by the Nanite page budget. */
+    double PageBudgetRetryDelayS = 1.0;
+    /** Sliding window (s) over which plain and Nanite throughput rates are measured. */
+    double RateWindowS = 2.0;
+    /** Initial plain rate (tiles/s) before any completions are measured (docs/06 §10: N = 30). */
+    double DefaultPlainRateTilesPerSec = 30.0;
+    /** Initial per-worker Nanite rate (tiles/s) before any Nanite builds complete (WP-W9 §4 M3: 5.2). */
+    double DefaultNaniteRatePerWorker = 5.2;
+    /** Minimum extra expected life (s) beyond the Nanite queue's wait before queueing a tile (WP-W9 §5.4: 2 s). */
+    double NaniteLifeMarginS = 2.0;
+    /** Per-tick safe height bound question budget passed to SCPlanetSelection::Select. */
+    int32 MaxBoundQuestionsPerTick = 32;
+    /** Consecutive worker/install errors before a tile is given up. */
+    int32 MaxTileRetries = 3;
+    /** Initial exponential back-off (s) on a failed tile build/install. */
+    double InitialTileBackoffS = 0.5;
+    /** Allowed frames of double drawing during a proxy-gated swap (WP-W9 §5.4: at most 3). */
+    int32 MaxDoubleDrawFrames = 3;
+    /** Request-to-first-drawn latency threshold (s) above which a tile is counted as late (WP-W9 §7: 1 s). */
+    double LateTileThresholdS = 1.0;
+};
+
+/** Host/test abstraction implemented by the game's ucsim+Unreal builder or a fast stand-in builder in unit tests. */
+class SCBRIDGE_API ISCPlanetTileBuilder
+{
+public:
+    virtual ~ISCPlanetTileBuilder() = default;
+
+    /** Safe height-bound oracle for SCPlanetSelection::Select (may be null). */
+    virtual const ISCPlanetBounds* Bounds() const = 0;
+
+    /** True if this host supports Nanite follow-up builds (true in game targets and stand-in tests; false in editor host). */
+    virtual bool SupportsNanite() const = 0;
+
+    /** True once the ground material's pipelines (plain and Nanite) are warm; no tile component registers before this. */
+    virtual bool ArePipelinesWarm() const = 0;
+
+    /** Launch an asynchronous plain tile build for Node. Must invoke OnDone once (on a worker or game thread). */
+    virtual void LaunchPlainBuild(const FSCPlanetNode& Node, TUniqueFunction<void(FSCPlanetBuiltPayload&&)>&& OnDone) = 0;
+
+    /** Launch a Nanite worker loop (SCRuntimeMesh::Launch in game targets): invokes Step on worker threads with
+     *  strictly one build per Step call until Step returns false. Returns false if the launcher refused (e.g. shutdown). */
+    virtual bool LaunchNaniteWorker(TUniqueFunction<bool()>&& Step) = 0;
+
+    /** Run one synchronous Nanite build on the calling worker thread (called inside a Step of LaunchNaniteWorker). */
+    virtual FSCPlanetBuiltPayload BuildNaniteOnWorker(const FSCPlanetNode& Node) = 0;
+
+    /** Cancel in-flight plain and Nanite builds and wait until every worker callback / Nanite step has finished. */
+    virtual void CancelAndJoin() = 0;
+
+    /** Game thread. Install Payload into a mesh handle. On PageBudgetRefused, Payload.Data stays intact for retry. */
+    virtual ESCPlanetInstallStatus InstallMesh(FSCPlanetBuiltPayload& Payload, uint64& OutMeshHandle,
+                                               double& OutInstallMs, FString& OutError) = 0;
+
+    /** Game thread. Create and register a component for Node using MeshHandle. Returns a non-zero ComponentHandle. */
+    virtual uint64 RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form) = 0;
+
+    /** Game thread. True once ComponentHandle has an active scene proxy (drawn by the renderer). */
+    virtual bool HasSceneProxy(uint64 ComponentHandle) const = 0;
+
+    /** Game thread. Unregister and destroy ComponentHandle (always called before ReleaseMesh). */
+    virtual void DestroyTileComponent(uint64 ComponentHandle) = 0;
+
+    /** Game thread. Immediately release a retired mesh's resources (calls SCRuntimeMesh::Release for Nanite). */
+    virtual void ReleaseMesh(uint64 MeshHandle, ESCPlanetTileForm Form) = 0;
+
+    /** Game thread. Root pages currently held by living runtime Nanite meshes (0 if unsupported). */
+    virtual uint32 UsedNanitePages() const { return 0; }
+};
+
+/** Live and cumulative telemetry reported by FSCPlanetFactory (exposed through /planet/status). */
+struct SCBRIDGE_API FSCPlanetFactoryStats
+{
+    double PlainRateTilesPerSec = 30.0;
+    double NaniteRateTilesPerSec = 0.0;
+    double CameraSpeedMps = 0.0;
+    uint8 FinestAllowedLevel = 0;
+
+    int32 TilesWanted = 0;
+    int32 TilesDrawn = 0;
+    int32 TilesDrawnPlain = 0;
+    int32 TilesDrawnNanite = 0;
+    int32 TilesBuilt = 0;
+    int32 TilesWaiting = 0;
+    int32 TilesFailed = 0;
+
+    int32 PlainRequests = 0;
+    int32 PlainInFlight = 0;
+    int32 PlainPendingInstall = 0;
+    int32 NaniteQueued = 0;
+    int32 NaniteInFlight = 0;
+    int32 NanitePendingInstall = 0;
+    int32 NaniteWorkers = 0;
+
+    int32 ActiveSwaps = 0;
+    bool bPipelinesWarm = false;
+    bool bCoveredOnce = false;
+
+    int64 DoubleDrawFrames = 0;
+    int32 MaxDoubleDrawFrames = 0;
+    int64 HolesSeen = 0;
+    int64 LevelJumpViolations = 0;
+    int64 LateTiles = 0;
+    int32 LateTilesPending = 0;
+    double MaxRequestToDrawMs = 0.0;
+    double MeanRequestToDrawMs = 0.0;
+
+    double PlainShare = 0.0;
+    double PlainShareMean = 0.0;
+
+    double GtMsPerTile = 0.0;
+    double GtMsPerPlainTile = 0.0;
+    double GtMsPerNaniteTile = 0.0;
+    double GtWorstInstallTickMs = 0.0;
+    double GtWorstTileInstallMs = 0.0;
+    double PlainBuildMsMean = 0.0;
+    double NaniteBuildMsMean = 0.0;
+
+    int64 TilesInstalledPlain = 0;
+    int64 TilesInstalledNanite = 0;
+    int64 DiscardedObsolete = 0;
+    int64 NaniteDroppedUnwanted = 0;
+    int64 NaniteSkippedShortLife = 0;
+    int64 InstallRefusals = 0;
+    int64 NaniteMeshesReleased = 0;
+    uint32 NanitePagesUsed = 0;
+};
+
+/** Drawn tile descriptor returned by FSCPlanetFactory::GetDrawnTiles. */
+struct SCBRIDGE_API FSCPlanetDrawnTile
+{
+    FSCPlanetNode Node;
+    uint64 MeshHandle = 0;
+    uint64 ComponentHandle = 0;
+    ESCPlanetTileForm Form = ESCPlanetTileForm::Plain;
+    FSCPlanetHeightBound HeightRange;
+};
+
+namespace SCPlanetFactoryUtil
+{
+/** Expected remaining lifetime (seconds) of Node before the camera splits it (when Node.Level < FinestAllowedLevel)
+ *  or leaves its parent's coarsen radius / root horizon. Returns +inf when camera speed is near zero. */
+SCBRIDGE_API double ExpectedTileLifeS(const FSCPlanetBody& Body, const FSCPlanetNode& Node, uint8 FinestAllowedLevel,
+                                      const FVector& CameraPositionM, const FVector& CameraVelocityMps,
+                                      const FSCPlanetHeightBound& SafeBound);
+} // namespace SCPlanetFactoryUtil
+
+/** Planet tile factory managing plain workers, Nanite follow-up queue, install budget, and proxy-gated swaps. */
+class SCBRIDGE_API FSCPlanetFactory
+{
+public:
+    FSCPlanetFactory(const FSCPlanetBody& InBody, ISCPlanetTileBuilder& InBuilder,
+                     const FSCPlanetFactoryConfig& InConfig = FSCPlanetFactoryConfig());
+    ~FSCPlanetFactory();
+
+    FSCPlanetFactory(const FSCPlanetFactory&) = delete;
+    FSCPlanetFactory& operator=(const FSCPlanetFactory&) = delete;
+
+    /** Update the Nanite worker limit at run time (0 disables new Nanite builds). */
+    void SetNaniteWorkerCount(int32 Count);
+    /** Update the steady-state plain worker limit at run time (>= 1). */
+    void SetPlainWorkerCount(int32 Count);
+    /** Notify the factory that the camera teleported (forces fresh selection and resets cold-start coverage gate). */
+    void NoteTeleport();
+    /** Force selection to re-run on the next Step (e.g. after a small pose change without teleporting). */
+    void MarkSelectionDirty() { bNeedSelection = true; }
+    /** Reset per-leg telemetry (holes, late tiles, double-draw frames, plain share, install ms) without dropping tiles. */
+    void ResetLegStats();
+
+    /** Advance one game-thread factory step at NowWallS (monotonic seconds) and frame step DeltaSeconds. */
+    void Step(const FVector& CameraPositionM, const FVector& CameraVelocityMps, double NowWallS, double DeltaSeconds);
+
+    /** Cancel all workers, join them, destroy every component, and immediately release every mesh. */
+    void Shutdown();
+
+    /** True while selection is pending, plain tiles are building/installing, or proxy-gated swaps are active. */
+    bool IsBusy() const;
+    /** True once pipelines are warm, plain work and active swaps are drained, and Drawn equals Wanted (or only given-up tiles remain). */
+    bool IsSettled() const;
+    /** True while any Nanite follow-up entry is queued, building, or awaiting install/swap. */
+    bool HasPendingNaniteWork() const;
+
+    const FSCPlanetSelection& GetLastSelection() const { return LastSelection; }
+    const FSCPlanetBoundCache& GetBoundCache() const { return BoundCache; }
+    const FSCPlanetBody& GetBody() const { return Body; }
+    int32 GetGivenUpTileCount() const { return GivenUpTileCount; }
+    int64 GetDiscardedObsoleteCount() const { return DiscardedObsoleteCount; }
+
+    /** Snapshot currently drawn tiles (their active component and mesh handles). */
+    void GetDrawnTiles(TArray<FSCPlanetDrawnTile>& Out) const;
+    /** Compute current live and cumulative statistics. */
+    FSCPlanetFactoryStats Stats() const;
+
+private:
+    struct FBuiltTile
+    {
+        uint64 MeshHandle = 0;
+        uint64 ComponentHandle = 0;
+        ESCPlanetTileForm Form = ESCPlanetTileForm::Plain;
+        FSCPlanetHeightBound HeightRange;
+        /** Installed Nanite upgrade waiting to start or finish a NaniteUpgrade swap on this tile. */
+        uint64 PendingNaniteMeshHandle = 0;
+    };
+
+    struct FPendingInstall
+    {
+        FSCPlanetBuiltPayload Payload;
+        double RetryAfterWallS = 0.0;
+    };
+
+    struct FTileFailure
+    {
+        int32 Attempts = 0;
+        double RetryAfterWallS = 0.0;
+        bool bGivenUp = false;
+    };
+
+    enum class ESwapKind : uint8
+    {
+        Refine = 0,
+        Coarsen = 1,
+        NaniteUpgrade = 2,
+    };
+
+    struct FActiveSwap
+    {
+        ESwapKind Kind = ESwapKind::Refine;
+        FSCPlanetNode RootNode;
+        /** Nodes being retired once all Entering components have proxies. */
+        TArray<FSCPlanetNode> RetiringNodes;
+        /** Nodes entering Drawn once all Entering components have proxies. */
+        TArray<FSCPlanetNode> EnteringNodes;
+        /** For NaniteUpgrade only: the single tile node and its new component/mesh handles. */
+        FSCPlanetNode UpgradeNode;
+        uint64 UpgradeOldComp = 0;
+        uint64 UpgradeOldMesh = 0;
+        uint64 UpgradeNewComp = 0;
+        uint64 UpgradeNewMesh = 0;
+        int32 OverlapFrames = 0;
+    };
+
+    struct FRateWindow
+    {
+        struct FBusySample { double WallS = 0.0; double BusyDtS = 0.0; };
+        TArray<double> Completions;
+        TArray<FBusySample> BusySamples;
+        double LastMeasuredRate = 0.0;
+
+        void Reset(double InitialRate);
+        void Prune(double NowWallS, double WindowS);
+        void NoteBusy(double NowWallS, double BusyDtS, double WindowS);
+        void NoteCompletion(double NowWallS, double WindowS);
+        double CurrentRate(double NowWallS, double WindowS, double FallbackRate) const;
+    };
+
+    struct FSharedWorkerState;
+
+    FSCPlanetNode RootOf(const FSCPlanetNode& N) const;
+    bool DrawnEqualsWanted() const;
+    bool HasActionablePlainRequests() const;
+    bool IsNodeInActiveSwap(const FSCPlanetNode& N) const;
+    bool HasActiveSwapInSubtree(const FSCPlanetNode& Ancestor) const;
+    void RecordTileFailure(const FSCPlanetNode& Node, double NowWallS);
+    void RunSelection(const FVector& CameraPositionM, const FVector& CameraVelocityMps, double NowWallS);
+    void HarvestWorkers(double NowWallS);
+    void ProcessInstalls(double NowWallS);
+    void AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, bool& bOutHadOverlap);
+    void LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, bool& bOutHadOverlap);
+    void LaunchNaniteUpgradeSwaps(double NowWallS, bool& bOutHadOverlap);
+    void RetireAndDropBuiltNode(const FSCPlanetNode& Node);
+    void CheckPartitionAndTelemetry(const TSet<uint64>& VisibleRoots, double NowWallS);
+    void LaunchPlainWorkers(double NowWallS);
+    void UpdateNaniteQueue(const FVector& CameraPositionM, const FVector& CameraVelocityMps, double NowWallS);
+    void RecordFirstDrawn(const FSCPlanetNode& Node, double NowWallS);
+    void ReleaseMeshTracked(uint64& Handle, ESCPlanetTileForm Form);
+    void DestroyComponentTracked(uint64& Handle);
+
+    FSCPlanetBody Body;
+    ISCPlanetTileBuilder& Builder;
+    FSCPlanetFactoryConfig Config;
+    TSharedPtr<FSharedWorkerState> Shared;
+
+    FSCPlanetBoundCache BoundCache;
+    FSCPlanetSelection LastSelection;
+    TMap<FSCPlanetNode, FBuiltTile> Built;
+    TSet<FSCPlanetNode> Drawn;
+    TSet<uint64> CatchingUpRoots;
+    TSet<FSCPlanetNode> PlainInFlight;
+    TArray<FPendingInstall> PendingPlainInstall;
+    TArray<FPendingInstall> PendingNaniteInstall;
+    TMap<FSCPlanetNode, FTileFailure> FailedTiles;
+    TArray<FActiveSwap> ActiveSwaps;
+    TMap<FSCPlanetNode, double> FirstRequestedWallS;
+
+    FRateWindow PlainRate;
+    FRateWindow NaniteRate;
+
+    FVector LastCameraPosM = FVector::ZeroVector;
+    FVector LastCameraVelMps = FVector::ZeroVector;
+    double LastStepWallS = 0.0;
+    bool bHaveCameraState = false;
+    bool bNeedSelection = true;
+    bool bCoveredOnce = false;
+    bool bShutdown = false;
+
+    int32 GivenUpTileCount = 0;
+
+    // Telemetry accumulators (resettable per leg via ResetLegStats)
+    int64 DoubleDrawFrames = 0;
+    int32 MaxDoubleDrawFrames = 0;
+    int64 HolesSeen = 0;
+    int64 LevelJumpViolations = 0;
+    int64 LateTiles = 0;
+    double RequestToDrawTotalMs = 0.0;
+    int64 RequestToDrawSamples = 0;
+    double MaxRequestToDrawMs = 0.0;
+
+    double PlainShareSum = 0.0;
+    int64 PlainShareSamples = 0;
+
+    double PlainInstallTotalMs = 0.0;
+    int64 PlainInstallCount = 0;
+    double NaniteInstallTotalMs = 0.0;
+    int64 NaniteInstallCount = 0;
+    double GtWorstInstallTickMs = 0.0;
+    double GtWorstTileInstallMs = 0.0;
+    double PlainBuildTotalMs = 0.0;
+    int64 PlainBuildCount = 0;
+    double NaniteBuildTotalMs = 0.0;
+    int64 NaniteBuildCount = 0;
+
+    int64 DiscardedObsoleteCount = 0;
+    int64 NaniteDroppedUnwantedCount = 0;
+    int64 NaniteSkippedShortLifeCount = 0;
+    int64 InstallRefusalCount = 0;
+    int64 NaniteMeshesReleasedCount = 0;
+};

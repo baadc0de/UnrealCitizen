@@ -1,6 +1,7 @@
 // WP-W9 §5.4, §5.7-5.9 (J2): AUCPlanetHost implementation.
 #include "Planet/UCPlanetHost.h"
 #include "Planet/UCPlanetGround.h"
+#include "Planet/UCPlanetTileBuilder.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/DirectionalLightComponent.h"
@@ -26,6 +27,7 @@
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/App.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
 #include "SCMeshes.h"
@@ -44,12 +46,14 @@ namespace
 std::atomic<int32> GOpenPlanetHandles{0};
 std::atomic<uint64> GNextPlanetLoadId{1};
 const FName PlanetCVarTag(TEXT("UCPlanetHost"));
-constexpr int32 MaxInFlightWorkers = 4;
-constexpr int32 MaxInstallsPerFrame = 8;
-constexpr int32 MaxBoundQuestionsPerTick = 32;
 constexpr int32 FrameHistorySize = 64;
-constexpr int32 MaxTileRetries = 3;
-constexpr double InitialTileBackoffS = 0.5;
+
+TAutoConsoleVariable<int32> CVarUCPlanetNaniteWorkers(
+    TEXT("uc.Planet.NaniteWorkers"), 4,
+    TEXT("Worker count for the planet Nanite follow-up queue (0 disables Nanite upgrades)."));
+TAutoConsoleVariable<int32> CVarUCPlanetPlainWorkers(
+    TEXT("uc.Planet.PlainWorkers"), 2,
+    TEXT("Steady-state worker count for plain planet tile builds."));
 
 FString DigestHex(const uint8 (&Bytes)[32])
 {
@@ -79,32 +83,7 @@ FString ResolveInputDir(const FString& Raw)
     if (IFileManager::Get().DirectoryExists(*FromRepo)) return FromRepo;
     return FPaths::ConvertRelativePathToFull(Raw);
 }
-
-class FUCPlanetBoundsAdapter final : public ISCPlanetBounds
-{
-public:
-    FUCPlanet* Planet = nullptr;
-    uint32 BodyIndex = 0;
-
-    bool Bound(const FSCPlanetNode& Node, FSCPlanetHeightBound& Out) const override
-    {
-        if (!Planet) return false;
-        int32 Mm[2] = {0, 0};
-        if (Planet->Bound(BodyIndex, Node.Face, Node.Level, Node.I, Node.J, Mm) != UC_OK) return false;
-        Out.MinM = double(Mm[0]) * 0.001;
-        Out.MaxM = double(Mm[1]) * 0.001;
-        return true;
-    }
-};
 } // namespace
-
-struct AUCPlanetHost::FWorkerState
-{
-    TSharedPtr<FUCPlanet> Planet;
-    std::atomic<bool> bCancelled{false};
-    FCriticalSection CompletedMutex;
-    TArray<FCompletedTile> Completed;
-};
 
 AUCPlanetHost::AUCPlanetHost()
 {
@@ -116,6 +95,8 @@ AUCPlanetHost::AUCPlanetHost()
     PrimaryActorTick.TickGroup = TG_PrePhysics;
     SunLux = FSCSky::SunLux;
 }
+
+AUCPlanetHost::~AUCPlanetHost() = default;
 
 AUCPlanetHost* AUCPlanetHost::Find(UWorld* World)
 {
@@ -134,7 +115,7 @@ int32 AUCPlanetHost::OpenHandleCount()
 
 bool AUCPlanetHost::IsLoaded() const
 {
-    return Workers.IsValid() && Workers->Planet.IsValid();
+    return PlanetHandle.IsValid();
 }
 
 bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
@@ -142,6 +123,16 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     if (IsLoaded())
     {
         OutError = TEXT("A planet is already loaded; call /planet/unload first.");
+        return false;
+    }
+    // WP-W9 §5.4: read back the read-only launch CVars and refuse in one line when missing in rendering runs
+    // (or whenever explicitly requested via CheckLaunchSettings).
+    const bool bEnforceLaunchSettings = Params.CheckLaunchSettings.Get(!GUsingNullRHI && FApp::CanEverRender());
+    FString LaunchErr;
+    const bool bLaunchOk = SCPlanetLaunchSettings::Check(LaunchErr, &LaunchSettingsSnapshot);
+    if (bEnforceLaunchSettings && !bLaunchOk)
+    {
+        OutError = LaunchErr;
         return false;
     }
     if (!UCSim::HasPlanet())
@@ -253,26 +244,23 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     BodyInfo = UCSim::Record<UcPlanetBodyInfo>();
     SelectionBody = FSCPlanetBody();
     SelectionBody.RadiusM = double(Params.RadiusM);
-    BoundCache.Reset();
-    LastSelection = FSCPlanetSelection();
-    FailedTiles.Reset();
-    GivenUpTileCount = 0;
-    WorkerLaunchCounts.Reset();
-    InstalledNodesForTest.Reset();
-    InstalledTileCount = 0;
-    DiscardedObsoleteCount = 0;
     RecentFrameMs.Reset();
     FrameMsCursor = 0;
     FirstFullSeconds = -1.0;
     bMeasuredFirstFull = false;
+    bPlayingLeg = false;
+    bPendingResetStats = false;
+    CurrentVelocityMps = FVector::ZeroVector;
     LoadGeneration = GNextPlanetLoadId.fetch_add(1);
     PoseGeneration = 0;
 
-    Workers = MakeShared<FWorkerState>();
-    Workers->Planet = TSharedPtr<FUCPlanet>(Opened.Release());
+    PlanetHandle = TSharedPtr<FUCPlanet>(Opened.Release());
     GOpenPlanetHandles.fetch_add(1);
     bHandleCounted = true;
-    Workers->Planet->Status(LastBakeStatus);
+    PlanetHandle->Status(LastBakeStatus);
+
+    OverflowLog = MakeShared<FUCPlanetOverflowLog>();
+    OverflowLog->Start();
 
     // Body-fixed root at world origin, offset 0 (WP-W9 §5.8).
     SetActorLocationAndRotation(FVector::ZeroVector, FQuat::Identity, false, nullptr, ETeleportType::TeleportPhysics);
@@ -281,6 +269,9 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     OrbitKeyHex.Empty();
     bOrbitMapsMatched = false;
     InstallSceneAndSky();
+    // Refresh snapshot after InstallSceneAndSky sets r.Shadow.Virtual.Clipmap.LastLevel = 25.
+    FString UnusedLaunchErr;
+    SCPlanetLaunchSettings::Check(UnusedLaunchErr, &LaunchSettingsSnapshot);
 
     // Default orbit view at (0, 0), altitude = body radius, looking straight down.
     FUCPlanetKey DefaultKey;
@@ -544,18 +535,28 @@ bool AUCPlanetHost::QueryHeightMm(const FVector& UnitDir, int32& OutMm) const
     if (!bBakeReady || !IsLoaded()) return false;
     const FVector D = UnitDir.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::XAxisVector);
     const double Arr[3] = {D.X, D.Y, D.Z};
-    return Workers->Planet->Height(0, Arr, OutMm) == UC_OK;
+    return PlanetHandle->Height(0, Arr, OutMm) == UC_OK;
+}
+
+bool AUCPlanetHost::QueryTile(const FSCPlanetNode& Node, UcPlanetTile& OutTile, TArray<UcPlanetPost>& OutPosts) const
+{
+    if (!bBakeReady || !IsLoaded()) return false;
+    OutTile = UCSim::Record<UcPlanetTile>();
+    return PlanetHandle->Tile(0, Node.Face, Node.Level, Node.I, Node.J, OutTile, OutPosts) == UC_OK;
 }
 
 void AUCPlanetHost::GetDrawnTiles(TArray<FDrawnTileInfo>& Out) const
 {
     Out.Reset();
-    Out.Reserve(Drawn.Num());
-    for (const FSCPlanetNode& Node : Drawn)
+    if (!TileFactory || !TileBuilder) return;
+    TArray<FSCPlanetDrawnTile> FactoryDrawn;
+    TileFactory->GetDrawnTiles(FactoryDrawn);
+    Out.Reserve(FactoryDrawn.Num());
+    for (const FSCPlanetDrawnTile& Item : FactoryDrawn)
     {
-        if (const FBuiltTile* Entry = Built.Find(Node); Entry && Entry->Component)
+        if (const UStaticMeshComponent* Comp = TileBuilder->FindComponent(Item.ComponentHandle))
         {
-            Out.Add({Node, Entry->Component.Get()});
+            Out.Add({Item.Node, Comp});
         }
     }
 }
@@ -568,6 +569,7 @@ void AUCPlanetHost::SetGroundContentRootForTest(const FString& Root)
 void AUCPlanetHost::SetTileFailFilterForTest(TFunction<bool(const FSCPlanetNode&)> Filter)
 {
     TileFailFilterForTest = MoveTemp(Filter);
+    if (TileBuilder) TileBuilder->SetTileFailFilterForTest(TileFailFilterForTest);
 }
 
 void AUCPlanetHost::AdvanceClockForTest(double DeltaSeconds)
@@ -577,21 +579,32 @@ void AUCPlanetHost::AdvanceClockForTest(double DeltaSeconds)
 
 void AUCPlanetHost::WaitForInFlightTasksForTest()
 {
-    if (!ActiveTasks.IsEmpty())
-    {
-        UE::Tasks::Wait(ActiveTasks);
-    }
+    if (TileBuilder) TileBuilder->WaitForInFlightPlainTasksForTest();
 }
 
 int32 AUCPlanetHost::GetWorkerLaunchCountForTest(const FSCPlanetNode& Node) const
 {
-    const int32* Count = WorkerLaunchCounts.Find(Node);
-    return Count ? *Count : 0;
+    return TileBuilder ? TileBuilder->GetWorkerLaunchCountForTest(Node) : 0;
 }
 
 bool AUCPlanetHost::WasNodeInstalledForTest(const FSCPlanetNode& Node) const
 {
-    return InstalledNodesForTest.Contains(Node);
+    return TileBuilder ? TileBuilder->WasNodeInstalledForTest(Node) : false;
+}
+
+int32 AUCPlanetHost::GetInstalledTileCountForTest() const
+{
+    return TileBuilder ? TileBuilder->GetInstalledTileCountForTest() : 0;
+}
+
+int32 AUCPlanetHost::GetDiscardedObsoleteCountForTest() const
+{
+    return TileFactory ? int32(TileFactory->GetDiscardedObsoleteCount()) : 0;
+}
+
+int32 AUCPlanetHost::GetFailedTileCount() const
+{
+    return TileFactory ? TileFactory->GetGivenUpTileCount() : 0;
 }
 
 double AUCPlanetHost::QueryGroundHeightM(const FVector& UnitDir) const
@@ -604,7 +617,30 @@ double AUCPlanetHost::QueryGroundHeightM(const FVector& UnitDir) const
 void AUCPlanetHost::ApplyPoseNow()
 {
     ActiveLeg.BodyRadiusM = double(LoadParams.RadiusM);
-    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, [this](const FVector& Up) { return QueryGroundHeightM(Up); });
+    const FVector PrevPosM = CurrentPose.PositionM;
+    const bool bHadPrevPose = !PrevPosM.IsZero();
+    auto GroundFn = [this](const FVector& Up) { return QueryGroundHeightM(Up); };
+    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, GroundFn);
+
+    if (bPlayingLeg && ActiveLeg.Keys.Num() >= 2)
+    {
+        const double EndS = ActiveLeg.Keys.Last().TimeS;
+        const double StepS = FMath::Min(0.05, FMath::Max(1e-3, EndS - ActiveLegTimeS));
+        if (ActiveLegTimeS < EndS)
+        {
+            const FUCPlanetPose NextPose = UCPlanet::PoseAt(ActiveLeg, FMath::Min(EndS, ActiveLegTimeS + StepS), GroundFn);
+            CurrentVelocityMps = (NextPose.PositionM - CurrentPose.PositionM) / StepS;
+        }
+        else
+        {
+            CurrentVelocityMps = FVector::ZeroVector;
+        }
+    }
+    else
+    {
+        CurrentVelocityMps = FVector::ZeroVector;
+    }
+
     const FTransform CamTransform = CurrentPose.WorldTransformCm();
     if (ACameraActor* Cam = CameraActor.Get())
     {
@@ -626,12 +662,79 @@ void AUCPlanetHost::ApplyPoseNow()
         PoseStartWallS = FPlatformTime::Seconds();
         FirstFullSeconds = -1.0;
         bMeasuredFirstFull = false;
-        bNeedSelection = true;
+        if (TileFactory)
+        {
+            if (bPendingResetStats)
+            {
+                TileFactory->ResetLegStats();
+                if (OverflowLog) OverflowLog->Reset();
+                bPendingResetStats = false;
+            }
+            const bool bJumpedFar = !bHadPrevPose || (CurrentPose.PositionM - PrevPosM).Size() > 500.0;
+            if (!bPlayingLeg || bJumpedFar) TileFactory->NoteTeleport();
+            else TileFactory->MarkSelectionDirty();
+        }
+    }
+}
+
+void AUCPlanetHost::AdvanceLegPlayback(double DeltaSeconds)
+{
+    if (!bPlayingLeg || ActiveLeg.Keys.Num() < 2) return;
+    const double Dt = FMath::Max(0.0, DeltaSeconds);
+    const double EndS = ActiveLeg.Keys.Last().TimeS;
+    const FVector PrevPosM = CurrentPose.PositionM;
+
+    ActiveLegTimeS += Dt;
+    const bool bFinishedLeg = ActiveLegTimeS >= EndS;
+    if (bFinishedLeg)
+    {
+        ActiveLegTimeS = EndS;
+        bPlayingLeg = false;
+    }
+
+    auto GroundFn = [this](const FVector& Up) { return QueryGroundHeightM(Up); };
+    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, GroundFn);
+    if (Dt > 1e-6)
+    {
+        CurrentVelocityMps = (CurrentPose.PositionM - PrevPosM) / Dt;
+    }
+
+    const FVector Up = CurrentPose.Up;
+    LastLatDeg = FMath::RadiansToDegrees(std::asin(FMath::Clamp(Up.Z, -1.0, 1.0)));
+    if (FMath::Abs(Up.Z) < 0.999999) LastLonDeg = FMath::RadiansToDegrees(std::atan2(-Up.Y, Up.X));
+
+    const FTransform CamTransform = CurrentPose.WorldTransformCm();
+    if (ACameraActor* Cam = CameraActor.Get())
+    {
+        Cam->SetActorTransform(CamTransform, false, nullptr, ETeleportType::TeleportPhysics);
+    }
+    if (ASkyLight* Sky = SkyLightActor.Get())
+    {
+        Sky->SetActorLocation(CamTransform.GetLocation());
+    }
+    UpdateSunRotation();
+    if (bFinishedLeg && TileFactory)
+    {
+        const FSCPlanetFactoryStats S = TileFactory->Stats();
+        const int32 Overflows = OverflowLog ? OverflowLog->Snapshot().Num() : 0;
+        UE_LOGF(LogUCPlanetHost, Display,
+                "PLANET_LEG_END dur_s=%.2f speed_mps=%.1f finest_lv=%u plain_rate=%.2f nanite_rate=%.2f "
+                "drawn=%d(plain=%d,nanite=%d) plain_share=%.3f plain_share_mean=%.3f "
+                "holes=%lld level_jumps=%lld late=%lld(pending=%d) max_req_ms=%.1f "
+                "dbl_frames=%lld dbl_max=%d gt_ms_tile=%.4f gt_worst_tick=%.3f gt_worst_tile=%.3f "
+                "plain_build_ms=%.2f installed_plain=%lld frame_ms=%.2f overflows=%d",
+                EndS - ActiveLeg.Keys[0].TimeS, CurrentVelocityMps.Size(), S.FinestAllowedLevel,
+                S.PlainRateTilesPerSec, S.NaniteRateTilesPerSec, S.TilesDrawn, S.TilesDrawnPlain, S.TilesDrawnNanite,
+                S.PlainShare, S.PlainShareMean, S.HolesSeen, S.LevelJumpViolations, S.LateTiles, S.LateTilesPending,
+                S.MaxRequestToDrawMs, S.DoubleDrawFrames, S.MaxDoubleDrawFrames, S.GtMsPerTile,
+                S.GtWorstInstallTickMs, S.GtWorstTileInstallMs, S.PlainBuildMsMean, S.TilesInstalledPlain,
+                MedianFrameMs(), Overflows);
     }
 }
 
 bool AUCPlanetHost::SetPoseLeg(const FUCPlanetLeg& Leg, double TimeS, double KeyLatDeg, double KeyLonDeg, double KeyHeadingDeg,
-                               double KeyPitchDeg, double KeyRollDeg, TOptional<float> FovDeg, FString& OutError)
+                               double KeyPitchDeg, double KeyRollDeg, TOptional<float> FovDeg, FString& OutError,
+                               bool bPlay, bool bResetStats)
 {
     if (!IsLoaded())
     {
@@ -656,6 +759,8 @@ bool AUCPlanetHost::SetPoseLeg(const FUCPlanetLeg& Leg, double TimeS, double Key
     ActiveLeg = Leg;
     ActiveLeg.BodyRadiusM = double(LoadParams.RadiusM);
     ActiveLegTimeS = TimeS;
+    bPlayingLeg = bPlay && ActiveLeg.Keys.Num() >= 2 && ActiveLegTimeS < ActiveLeg.Keys.Last().TimeS;
+    bPendingResetStats = bResetStats || bPlayingLeg;
     LastLatDeg = KeyLatDeg;
     LastLonDeg = KeyLonDeg;
     LastHeadingDeg = KeyHeadingDeg;
@@ -717,90 +822,17 @@ bool AUCPlanetHost::SetSun(const FUCPlanetSunParams& Params, FString& OutError)
     return true;
 }
 
-bool AUCPlanetHost::DrawnEqualsWanted() const
-{
-    if (Drawn.Num() != LastSelection.Wanted.Num()) return false;
-    for (const FSCPlanetNode& W : LastSelection.Wanted)
-    {
-        if (!Drawn.Contains(W)) return false;
-    }
-    return true;
-}
-
-bool AUCPlanetHost::HasActionableRequests() const
-{
-    for (const FSCPlanetNode& Req : LastSelection.Requests)
-    {
-        const FTileFailure* Fail = FailedTiles.Find(Req);
-        if (!Fail || !Fail->bGivenUp) return true;
-    }
-    return false;
-}
-
-void AUCPlanetHost::RecordTileFailure(const FSCPlanetNode& Node, double NowWallS)
-{
-    FTileFailure& Fail = FailedTiles.FindOrAdd(Node);
-    ++Fail.Attempts;
-    if (Fail.Attempts >= MaxTileRetries)
-    {
-        if (!Fail.bGivenUp)
-        {
-            Fail.bGivenUp = true;
-            ++GivenUpTileCount;
-            UE_LOGF(LogUCPlanetHost, Warning, "PLANET_TILE_GIVEUP (%u,%u,%u,%u) after %d attempts",
-                    Node.Face, Node.Level, Node.I, Node.J, Fail.Attempts);
-        }
-    }
-    else
-    {
-        const double BackoffS = InitialTileBackoffS * double(1 << (Fail.Attempts - 1));
-        Fail.RetryAfterWallS = NowWallS + BackoffS;
-    }
-}
-
-void AUCPlanetHost::RunSelection(TSet<FSCPlanetNode>& OutBuiltNodeSet)
-{
-    FUCPlanetBoundsAdapter BoundsAdapter;
-    BoundsAdapter.Planet = Workers->Planet.Get();
-    BoundsAdapter.BodyIndex = 0;
-
-    TMap<FSCPlanetNode, FSCPlanetHeightBound> BuiltRanges;
-    BuiltRanges.Reserve(Built.Num());
-    OutBuiltNodeSet.Reset();
-    OutBuiltNodeSet.Reserve(Built.Num());
-    for (const TPair<FSCPlanetNode, FBuiltTile>& Pair : Built)
-    {
-        BuiltRanges.Add(Pair.Key, {Pair.Value.Placement.MinHeightM, Pair.Value.Placement.MaxHeightM});
-        OutBuiltNodeSet.Add(Pair.Key);
-    }
-
-    // Simple J2 host: no speed rule (zero velocity passed to Select).
-    FSCPlanetSelectionInput SelIn;
-    SelIn.CameraPositionM = CurrentPose.PositionM;
-    SelIn.CameraVelocityMps = FVector::ZeroVector;
-    SelIn.Body = SelectionBody;
-    SelIn.Built = &BuiltRanges;
-    SelIn.Bounds = &BoundsAdapter;
-    SelIn.BoundCache = &BoundCache;
-    SelIn.MaxBoundQuestions = MaxBoundQuestionsPerTick;
-
-    LastSelection = SCPlanetSelection::Select(SelIn);
-    bNeedSelection = LastSelection.BudgetFallbacks > 0;
-}
-
 bool AUCPlanetHost::IsBusy() const
 {
     if (!IsLoaded() || bBakeFailed) return false;
-    if (!bBakeReady || bPosePending || bNeedSelection) return true;
-    if (!InFlight.IsEmpty() || !PendingInstall.IsEmpty() || HasActionableRequests()) return true;
-    return GivenUpTileCount == 0 && !DrawnEqualsWanted();
+    if (!bBakeReady || bPosePending || bPlayingLeg || !TileFactory) return true;
+    return TileFactory->IsBusy();
 }
 
 bool AUCPlanetHost::IsSettled() const
 {
-    if (!IsLoaded() || !bBakeReady || bBakeFailed || bPosePending || bNeedSelection) return false;
-    if (!InFlight.IsEmpty() || !PendingInstall.IsEmpty() || HasActionableRequests()) return false;
-    return GivenUpTileCount > 0 || DrawnEqualsWanted();
+    if (!IsLoaded() || !bBakeReady || bBakeFailed || bPosePending || bPlayingLeg || !TileFactory) return false;
+    return TileFactory->IsSettled();
 }
 
 double AUCPlanetHost::MedianFrameMs() const
@@ -809,16 +841,6 @@ double AUCPlanetHost::MedianFrameMs() const
     TArray<double> Sorted = RecentFrameMs;
     Sorted.Sort();
     return Sorted[Sorted.Num() / 2];
-}
-
-void AUCPlanetHost::DestroyTileEntry(FBuiltTile& Entry)
-{
-    if (Entry.Component)
-    {
-        Entry.Component->DestroyComponent();
-        Entry.Component = nullptr;
-    }
-    Entry.Mesh.Reset();
 }
 
 void AUCPlanetHost::Tick(float DeltaSeconds)
@@ -848,7 +870,7 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
     // 1. Poll background bake status until ready or failed.
     if (!bBakeReady && !bBakeFailed)
     {
-        const uint32 Rc = Workers->Planet->Status(LastBakeStatus);
+        const uint32 Rc = PlanetHandle->Status(LastBakeStatus);
         if (Rc != UC_OK)
         {
             bBakeFailed = true;
@@ -866,7 +888,7 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
             if (USCViewerSubsystem* V = USCViewerSubsystem::Get(this)) V->NoteLoading();
             return;
         }
-        const uint32 BodyRc = Workers->Planet->Body(0, BodyInfo);
+        const uint32 BodyRc = PlanetHandle->Body(0, BodyInfo);
         if (BodyRc != UC_OK || BodyInfo.levels == 0)
         {
             bBakeFailed = true;
@@ -881,222 +903,67 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
         FString GroundDetail;
         GroundMaterial = UCPlanetGround::ResolveMaterial(
             this, GroundContentRoot, OrbitKeyHex, GroundMaterialKind, bOrbitMapsMatched, GroundDetail);
+
+        TileBuilder = MakeShared<FUCPlanetTileBuilder>(this, PlanetHandle, SelectionBody.RadiusM, GroundMaterial.Get());
+        if (TileFailFilterForTest) TileBuilder->SetTileFailFilterForTest(TileFailFilterForTest);
+
+        FSCPlanetFactoryConfig FactoryCfg;
+        FactoryCfg.PlainWorkers = LoadParams.PlainWorkers > 0
+            ? LoadParams.PlainWorkers
+            : FMath::Max(1, CVarUCPlanetPlainWorkers.GetValueOnGameThread());
+        FactoryCfg.ColdStartPlainWorkers = FMath::Max(4, FactoryCfg.PlainWorkers);
+        FactoryCfg.NaniteWorkers = LoadParams.NaniteWorkers >= 0
+            ? LoadParams.NaniteWorkers
+            : FMath::Max(0, CVarUCPlanetNaniteWorkers.GetValueOnGameThread());
+        TileFactory = MakeUnique<FSCPlanetFactory>(SelectionBody, *TileBuilder, FactoryCfg);
+
         bBakeReady = true;
         ApplyPoseNow();
-        UE_LOGF(LogUCPlanetHost, Display, "PLANET_READY radius_m=%u k=%u levels=%u ground=%ls (%ls)",
-                BodyInfo.radius_m, BodyInfo.k, BodyInfo.levels, *GroundMaterialKind, *GroundDetail);
+        UE_LOGF(LogUCPlanetHost, Display, "PLANET_READY radius_m=%u k=%u levels=%u ground=%ls (%ls) plain_workers=%d nanite_workers=%d",
+                BodyInfo.radius_m, BodyInfo.k, BodyInfo.levels, *GroundMaterialKind, *GroundDetail,
+                FactoryCfg.PlainWorkers, FactoryCfg.NaniteWorkers);
     }
-    if (bBakeFailed) return;
+    if (bBakeFailed || !TileFactory) return;
 
-    const double NowWallS = CurrentWallSeconds();
-
-    // 2. Harvest completed worker builds and prune finished task handles.
-    ActiveTasks.RemoveAllSwap([](const UE::Tasks::FTask& T) { return T.IsCompleted(); });
+    // 2. Advance real-time scripted flight leg playback if active.
+    if (bPlayingLeg)
     {
-        TArray<FCompletedTile> NewlyDone;
-        {
-            FScopeLock Lock(&Workers->CompletedMutex);
-            NewlyDone = MoveTemp(Workers->Completed);
-        }
-        for (FCompletedTile& Item : NewlyDone)
-        {
-            InFlight.Remove(Item.Node);
-            if (Item.PlainData)
-            {
-                PendingInstall.Add(MoveTemp(Item));
-            }
-            else if (!Workers->bCancelled.load())
-            {
-                UE_LOGF(LogUCPlanetHost, Warning, "PLANET_TILE_FAIL (%u,%u,%u,%u): %ls",
-                        Item.Node.Face, Item.Node.Level, Item.Node.I, Item.Node.J, *Item.Error);
-                RecordTileFailure(Item.Node, NowWallS);
-            }
-        }
+        AdvanceLegPlayback(double(DeltaSeconds));
     }
-
-    // 3. Refresh selection before installing when the pose changed so tiles made obsolete by a jump are dropped first.
-    TSet<FSCPlanetNode> BuiltNodeSet;
-    bool bSelectionFresh = false;
-    if (bNeedSelection)
+    else
     {
-        RunSelection(BuiltNodeSet);
-        bSelectionFresh = true;
+        CurrentVelocityMps = FVector::ZeroVector;
     }
 
-    // 4. Discard obsolete completed tiles before InstallPlain, then install a bounded number on the game thread.
-    if (!PendingInstall.IsEmpty())
+    // 3. Step the tile factory (speed rule, 2 ms install budget, proxy-gated swaps, Nanite queue, early release).
+    TileFactory->Step(CurrentPose.PositionM, CurrentVelocityMps, CurrentWallSeconds(), double(DeltaSeconds));
+
+    // 4. Once the 6 root safe bounds are cached, align SkyAtmosphere's bottom sphere 200 m below lowest ground/sea.
+    if (!bBottomRadiusUpdated && AirActor.IsValid())
     {
-        TSet<FSCPlanetNode> StillWanted;
-        StillWanted.Reserve(LastSelection.Wanted.Num() + LastSelection.Requests.Num());
-        for (const FSCPlanetNode& N : LastSelection.Wanted) StillWanted.Add(N);
-        for (const FSCPlanetNode& N : LastSelection.Requests) StillWanted.Add(N);
-
-        int32 InstalledThisTick = 0;
-        int32 Cursor = 0;
-        while (Cursor < PendingInstall.Num())
+        const FSCPlanetBoundCache& Cache = TileFactory->GetBoundCache();
+        double LowestM = double(LoadParams.SeaMm) * 0.001;
+        int32 CachedRoots = 0;
+        for (uint8 Face = 0; Face < SCPlanetLattice::FaceCount; ++Face)
         {
-            const FSCPlanetNode Node = PendingInstall[Cursor].Node;
-            if (Built.Contains(Node))
+            if (const FSCPlanetHeightBound* B = Cache.Entries.Find(FSCPlanetNode{Face, 0, 0, 0}))
             {
-                PendingInstall.RemoveAt(Cursor, EAllowShrinking::No);
-                continue;
+                LowestM = FMath::Min(LowestM, B->MinM);
+                ++CachedRoots;
             }
-            if (!StillWanted.Contains(Node))
+        }
+        if (CachedRoots == SCPlanetLattice::FaceCount)
+        {
+            if (USkyAtmosphereComponent* C = AirActor->GetComponent())
             {
-                PendingInstall.RemoveAt(Cursor, EAllowShrinking::No);
-                ++DiscardedObsoleteCount;
-                continue;
+                C->SetBottomRadius(float(FMath::Max(0.1, (SelectionBody.RadiusM + LowestM - 200.0) * 0.001)));
+                C->MarkRenderStateDirty();
             }
-            if (InstalledThisTick >= MaxInstallsPerFrame)
-            {
-                ++Cursor;
-                continue;
-            }
-
-            FCompletedTile Item = MoveTemp(PendingInstall[Cursor]);
-            PendingInstall.RemoveAt(Cursor, EAllowShrinking::No);
-
-            FSCMeshBuildStats Stats;
-            FString InstallErr;
-            UStaticMesh* Mesh = FSCMeshes::InstallPlain(*Item.PlainData, this, NAME_None, {GroundMaterial.Get()}, Stats, InstallErr);
-            if (!Mesh)
-            {
-                UE_LOGF(LogUCPlanetHost, Warning, "PLANET_INSTALL_FAIL (%u,%u,%u,%u): %ls",
-                        Item.Node.Face, Item.Node.Level, Item.Node.I, Item.Node.J, *InstallErr);
-                RecordTileFailure(Item.Node, NowWallS);
-                continue;
-            }
-            FailedTiles.Remove(Item.Node);
-            FBuiltTile Entry;
-            Entry.Mesh = TStrongObjectPtr<UStaticMesh>(Mesh);
-            Entry.Placement = Item.Placement;
-            Built.Add(Item.Node, MoveTemp(Entry));
-            InstalledNodesForTest.Add(Item.Node);
-            ++InstalledThisTick;
-            ++InstalledTileCount;
-            bNeedSelection = true;
-            bSelectionFresh = false;
+            bBottomRadiusUpdated = true;
         }
     }
 
-    // 5. Run pure selection (if not already fresh) and shared swap step.
-    const bool bWantSwapStep = bSelectionFresh || bNeedSelection || HasActionableRequests() ||
-                               LastSelection.BudgetFallbacks > 0 || (GivenUpTileCount == 0 && !DrawnEqualsWanted());
-    if (bWantSwapStep)
-    {
-        if (!bSelectionFresh) RunSelection(BuiltNodeSet);
-
-        // Once the 6 root safe bounds are cached, align SkyAtmosphere's bottom sphere 200 m below lowest ground/sea.
-        if (!bBottomRadiusUpdated && AirActor.IsValid())
-        {
-            double LowestM = double(LoadParams.SeaMm) * 0.001;
-            int32 CachedRoots = 0;
-            for (uint8 Face = 0; Face < SCPlanetLattice::FaceCount; ++Face)
-            {
-                if (const FSCPlanetHeightBound* B = BoundCache.Entries.Find(FSCPlanetNode{Face, 0, 0, 0}))
-                {
-                    LowestM = FMath::Min(LowestM, B->MinM);
-                    ++CachedRoots;
-                }
-            }
-            if (CachedRoots == SCPlanetLattice::FaceCount)
-            {
-                if (USkyAtmosphereComponent* C = AirActor->GetComponent())
-                {
-                    C->SetBottomRadius(float(FMath::Max(0.1, (SelectionBody.RadiusM + LowestM - 200.0) * 0.001)));
-                    C->MarkRenderStateDirty();
-                }
-                bBottomRadiusUpdated = true;
-            }
-        }
-
-        const FSCPlanetSwapResult Swap = SCPlanetSelection::StepSwap(SelectionBody, LastSelection.Wanted, BuiltNodeSet, Drawn);
-
-        // Register newly drawn components first (with mesh and SetUpPlanet applied before RegisterComponent), then retire replaced ones.
-        for (const FSCPlanetNode& AddNode : Swap.AddedToDrawn)
-        {
-            FBuiltTile* Entry = Built.Find(AddNode);
-            if (!Entry || !Entry->Mesh.IsValid() || Entry->Component) continue;
-            UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(this, NAME_None, RF_Transient);
-            AddInstanceComponent(Comp);
-            Comp->SetupAttachment(GetRootComponent());
-            Comp->SetRelativeTransform(Entry->Placement.RelativeTransform);
-            Comp->SetStaticMesh(Entry->Mesh.Get());
-            SCTerrainTile::SetUpPlanet(*Comp, GroundMaterial.Get(), Entry->Placement.CentreXmm,
-                                       Entry->Placement.CentreYmm, Entry->Placement.RadialMm);
-            Comp->RegisterComponent();
-            Entry->Component = Comp;
-        }
-        for (const FSCPlanetNode& RemNode : Swap.RemovedFromDrawn)
-        {
-            if (FBuiltTile* Entry = Built.Find(RemNode); Entry && Entry->Component)
-            {
-                Entry->Component->DestroyComponent();
-                Entry->Component = nullptr;
-            }
-        }
-        for (const FSCPlanetNode& DropNode : Swap.DroppedFromBuilt)
-        {
-            if (FBuiltTile* Entry = Built.Find(DropNode))
-            {
-                DestroyTileEntry(*Entry);
-                Built.Remove(DropNode);
-            }
-        }
-    }
-
-    // 6. Launch worker tasks for the highest-priority actionable unbuilt requests (honouring failure back-off and give-up).
-    TSet<FSCPlanetNode> PendingSet;
-    PendingSet.Reserve(PendingInstall.Num());
-    for (const FCompletedTile& Item : PendingInstall) PendingSet.Add(Item.Node);
-
-    for (const FSCPlanetNode& Req : LastSelection.Requests)
-    {
-        if (InFlight.Num() >= MaxInFlightWorkers) break;
-        if (Built.Contains(Req) || InFlight.Contains(Req) || PendingSet.Contains(Req)) continue;
-        if (const FTileFailure* Fail = FailedTiles.Find(Req))
-        {
-            if (Fail->bGivenUp || NowWallS < Fail->RetryAfterWallS) continue;
-        }
-
-        InFlight.Add(Req);
-        ++WorkerLaunchCounts.FindOrAdd(Req);
-        const bool bForceFail = TileFailFilterForTest && TileFailFilterForTest(Req);
-        TSharedPtr<FWorkerState> State = Workers;
-        const double BodyRadiusM = SelectionBody.RadiusM;
-        UE::Tasks::FTask Task = UE::Tasks::Launch(UE_SOURCE_LOCATION, [State, BodyRadiusM, Req, bForceFail] {
-            FCompletedTile Result;
-            Result.Node = Req;
-            if (bForceFail)
-            {
-                Result.Error = TEXT("injected tile failure");
-            }
-            else if (!State->bCancelled.load())
-            {
-                UcPlanetTile UcTile = UCSim::Record<UcPlanetTile>();
-                TArray<UcPlanetPost> Posts;
-                const uint32 Rc = State->Planet->Tile(0, Req.Face, Req.Level, Req.I, Req.J, UcTile, Posts);
-                if (Rc == UC_OK && !State->bCancelled.load())
-                {
-                    FSCDerivedMesh Derived;
-                    if (UCPlanetTileMesh::Describe(UcTile, Posts, BodyRadiusM, Derived, Result.Placement, Result.Error) &&
-                        !State->bCancelled.load())
-                    {
-                        Result.PlainData = FSCMeshes::BuildPlain(Derived, Result.Error);
-                    }
-                }
-                else if (Rc != UC_OK)
-                {
-                    Result.Error = FString::Printf(TEXT("planet_tile failed (code %u)"), Rc);
-                }
-            }
-            FScopeLock Lock(&State->CompletedMutex);
-            State->Completed.Add(MoveTemp(Result));
-        });
-        ActiveTasks.Add(MoveTemp(Task));
-    }
-
-    // 6. Keep frame cap open while loading; record first-full time once Drawn == Wanted.
+    // 5. Keep frame cap open while loading; record first-full time once settled.
     if (IsBusy())
     {
         if (USCViewerSubsystem* V = USCViewerSubsystem::Get(this)) V->NoteLoading();
@@ -1105,8 +972,9 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
     {
         FirstFullSeconds = FPlatformTime::Seconds() - PoseStartWallS;
         bMeasuredFirstFull = true;
-        UE_LOGF(LogUCPlanetHost, Display, "PLANET_FULL alt=%.1fm tiles=%d first_full_s=%.3f frame_ms=%.2f",
-                CurrentPose.AltitudeM, Drawn.Num(), FirstFullSeconds, MedianFrameMs());
+        const FSCPlanetFactoryStats St = TileFactory->Stats();
+        UE_LOGF(LogUCPlanetHost, Display, "PLANET_FULL alt=%.1fm tiles=%d first_full_s=%.3f frame_ms=%.2f gt_ms_tile=%.3f",
+                CurrentPose.AltitudeM, St.TilesDrawn, FirstFullSeconds, MedianFrameMs(), St.GtMsPerTile);
     }
 }
 
@@ -1126,12 +994,18 @@ TSharedRef<FJsonObject> AUCPlanetHost::UnloadedStatusJson()
     O->SetBoolField(TEXT("orbit_maps_matched"), false);
     O->SetBoolField(TEXT("settled"), false);
     O->SetNumberField(TEXT("handles"), OpenHandleCount());
+    FSCPlanetLaunchSettingsSnapshot Snap;
+    FString UnusedErr;
+    SCPlanetLaunchSettings::Check(UnusedErr, &Snap);
+    FUCPlanetTileBuilder::AppendUnloadedStatusJson(Snap, *O);
     return O;
 }
 
 TSharedRef<FJsonObject> AUCPlanetHost::StatusJson() const
 {
     if (!IsLoaded()) return UnloadedStatusJson();
+
+    const FSCPlanetFactoryStats St = TileFactory ? TileFactory->Stats() : FSCPlanetFactoryStats();
 
     TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
     O->SetBoolField(TEXT("ok"), true);
@@ -1144,20 +1018,13 @@ TSharedRef<FJsonObject> AUCPlanetHost::StatusJson() const
     O->SetNumberField(TEXT("result"), double(LastBakeStatus.result));
     if (bBakeFailed && !BakeFailureText.IsEmpty()) O->SetStringField(TEXT("bake_error"), BakeFailureText);
 
-    int32 ActionableRequests = 0;
-    for (const FSCPlanetNode& Req : LastSelection.Requests)
-    {
-        const FTileFailure* Fail = FailedTiles.Find(Req);
-        if (!Fail || !Fail->bGivenUp) ++ActionableRequests;
-    }
-    const int32 Waiting = FMath::Max(ActionableRequests, InFlight.Num() + PendingInstall.Num());
-    O->SetNumberField(TEXT("tiles_wanted"), LastSelection.Wanted.Num());
-    O->SetNumberField(TEXT("tiles_drawn"), Drawn.Num());
-    O->SetNumberField(TEXT("tiles_built"), Built.Num());
-    O->SetNumberField(TEXT("tiles_waiting"), Waiting);
-    O->SetNumberField(TEXT("tiles_in_flight"), InFlight.Num());
-    O->SetNumberField(TEXT("tiles_pending_install"), PendingInstall.Num());
-    O->SetNumberField(TEXT("tiles_failed"), GivenUpTileCount);
+    O->SetNumberField(TEXT("tiles_wanted"), St.TilesWanted);
+    O->SetNumberField(TEXT("tiles_drawn"), St.TilesDrawn);
+    O->SetNumberField(TEXT("tiles_built"), St.TilesBuilt);
+    O->SetNumberField(TEXT("tiles_waiting"), St.TilesWaiting);
+    O->SetNumberField(TEXT("tiles_in_flight"), St.PlainInFlight);
+    O->SetNumberField(TEXT("tiles_pending_install"), St.PlainPendingInstall);
+    O->SetNumberField(TEXT("tiles_failed"), St.TilesFailed);
     O->SetStringField(TEXT("ground_material"), GroundMaterialKind);
     O->SetBoolField(TEXT("orbit_maps_matched"), bOrbitMapsMatched);
     O->SetBoolField(TEXT("settled"), IsSettled());
@@ -1165,27 +1032,34 @@ TSharedRef<FJsonObject> AUCPlanetHost::StatusJson() const
     O->SetNumberField(TEXT("first_full_s"), FirstFullSeconds);
     O->SetNumberField(TEXT("frame_ms"), MedianFrameMs());
 
+    const TArray<FString> Overflows = OverflowLog ? OverflowLog->Snapshot() : TArray<FString>();
+    const double LegEndS = !ActiveLeg.Keys.IsEmpty() ? ActiveLeg.Keys.Last().TimeS : 0.0;
+    FUCPlanetTileBuilder::AppendStatusJson(St, LaunchSettingsSnapshot, Overflows, bPlayingLeg, ActiveLegTimeS, LegEndS, *O);
+
     // Least and greatest height across drawn tiles (or cached root bounds before tiles draw).
     bool bHaveHeight = false;
     double MinH = 0.0, MaxH = 0.0;
-    for (const FSCPlanetNode& N : Drawn)
+    if (TileFactory)
     {
-        if (const FBuiltTile* Entry = Built.Find(N))
+        TArray<FSCPlanetDrawnTile> DrawnTiles;
+        TileFactory->GetDrawnTiles(DrawnTiles);
+        for (const FSCPlanetDrawnTile& Item : DrawnTiles)
         {
-            MinH = bHaveHeight ? FMath::Min(MinH, Entry->Placement.MinHeightM) : Entry->Placement.MinHeightM;
-            MaxH = bHaveHeight ? FMath::Max(MaxH, Entry->Placement.MaxHeightM) : Entry->Placement.MaxHeightM;
+            MinH = bHaveHeight ? FMath::Min(MinH, Item.HeightRange.MinM) : Item.HeightRange.MinM;
+            MaxH = bHaveHeight ? FMath::Max(MaxH, Item.HeightRange.MaxM) : Item.HeightRange.MaxM;
             bHaveHeight = true;
         }
-    }
-    if (!bHaveHeight)
-    {
-        for (uint8 Face = 0; Face < SCPlanetLattice::FaceCount; ++Face)
+        if (!bHaveHeight)
         {
-            if (const FSCPlanetHeightBound* B = BoundCache.Entries.Find(FSCPlanetNode{Face, 0, 0, 0}))
+            const FSCPlanetBoundCache& Cache = TileFactory->GetBoundCache();
+            for (uint8 Face = 0; Face < SCPlanetLattice::FaceCount; ++Face)
             {
-                MinH = bHaveHeight ? FMath::Min(MinH, B->MinM) : B->MinM;
-                MaxH = bHaveHeight ? FMath::Max(MaxH, B->MaxM) : B->MaxM;
-                bHaveHeight = true;
+                if (const FSCPlanetHeightBound* B = Cache.Entries.Find(FSCPlanetNode{Face, 0, 0, 0}))
+                {
+                    MinH = bHaveHeight ? FMath::Min(MinH, B->MinM) : B->MinM;
+                    MaxH = bHaveHeight ? FMath::Max(MaxH, B->MaxM) : B->MaxM;
+                    bHaveHeight = true;
+                }
             }
         }
     }
@@ -1242,44 +1116,39 @@ TSharedRef<FJsonObject> AUCPlanetHost::StatusJson() const
 
 void AUCPlanetHost::Unload()
 {
-    if (Workers.IsValid())
+    if (TileFactory)
     {
-        Workers->bCancelled.store(true);
-        if (Workers->Planet.IsValid()) Workers->Planet->Cancel();
-        if (!ActiveTasks.IsEmpty())
-        {
-            UE::Tasks::Wait(ActiveTasks);
-            ActiveTasks.Reset();
-        }
-        if (Workers->Planet.IsValid())
-        {
-            Workers->Planet->Close();
-            Workers->Planet.Reset();
-        }
+        TileFactory->Shutdown();
+        TileFactory.Reset();
+    }
+    if (TileBuilder)
+    {
+        TileBuilder->CancelAndJoin();
+        TileBuilder.Reset();
+    }
+    if (OverflowLog)
+    {
+        OverflowLog->Stop();
+        OverflowLog.Reset();
+    }
+    if (PlanetHandle.IsValid())
+    {
+        PlanetHandle->Cancel();
+        PlanetHandle->Close();
+        PlanetHandle.Reset();
         if (bHandleCounted)
         {
             GOpenPlanetHandles.fetch_sub(1);
             bHandleCounted = false;
         }
-        Workers.Reset();
-    }
-    else
-    {
-        ActiveTasks.Reset();
     }
 
-    for (TPair<FSCPlanetNode, FBuiltTile>& Pair : Built) DestroyTileEntry(Pair.Value);
-    Built.Reset();
-    Drawn.Reset();
-    InFlight.Reset();
-    PendingInstall.Reset();
-    FailedTiles.Reset();
-    GivenUpTileCount = 0;
-    BoundCache.Reset();
-    LastSelection = FSCPlanetSelection();
     bBakeReady = false;
     bBakeFailed = false;
     bBottomRadiusUpdated = false;
+    bPlayingLeg = false;
+    bPendingResetStats = false;
+    CurrentVelocityMps = FVector::ZeroVector;
     LoadGeneration = 0;
     PoseGeneration = 0;
     GroundMaterial = nullptr;
