@@ -1,7 +1,9 @@
 #include "Planet/UCPlanetTileMesh.h"
+#include "Planet/UCPlanetSea.h"
 #include "Planet/SCPlanetLattice.h"
 #include "Misc/AutomationTest.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshResources.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaTest, "UnrealCitizen.Planet.SeaDepth",
@@ -61,6 +63,13 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     TestEqual(TEXT("depth interpolates to zero at the shore"), (DepthM(Corners[0]) + DepthM(Corners[2])) * 0.5, 0.0);
     const FVector Position = Placement.RelativeTransform.TransformPosition(FVector(Positions[Mesh.Description.GetVertexInstanceVertex(Corners[0])]));
     TestNearlyEqual(TEXT("sea lies on its body sphere within shoreline bias"), Position.Size(), 100000100.0, 3.0);
+    const TUniquePtr<FSCPlainMeshData> Plain = FSCMeshes::BuildPlain(Mesh, Error);
+    if (!TestNotNull(TEXT("build a plain shore mesh"), Plain.Get())) return false;
+    UCPlanetSea::SetSectionFlags(*Plain);
+    const auto& Sections = Plain->Render->LODResources[0].Sections;
+    if (!TestEqual(TEXT("plain shore renders both sections"), Sections.Num(), 2)) return false;
+    TestTrue(TEXT("land casts shadows onto water"), Sections[0].bCastShadow);
+    TestFalse(TEXT("sea skirts cast no shadows onto water"), Sections[1].bCastShadow);
 
     Tile.height_range_mm[0] = Tile.height_range_mm[1] = -1000;
     for (UcPlanetPost& Post : Posts) Post.height_mm = -1000;

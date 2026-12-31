@@ -1,6 +1,12 @@
 #include "Planet/UCPlanetSea.h"
 #include "Planet/SCPlanetLattice.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshResources.h"
+
+namespace
+{
+constexpr int32 SeaSlot = 1;
+}
 
 void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost> Posts, double RadiusM, int32 SeaMm,
                         const FTransform& Placement, FSCDerivedMesh& Out)
@@ -33,6 +39,7 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
     Mesh.ReserveNewVertexInstances(Side * Side + 4 * Quads);
     Mesh.ReserveNewTriangles(2 * Quads * Quads + 8 * Quads);
     const FPolygonGroupID Sea = Mesh.CreatePolygonGroup();
+    check(Sea.GetValue() == SeaSlot);
     Attributes.GetPolygonGroupMaterialSlotNames()[Sea] = TEXT("Slot_1");
     Out.MaterialNames.Add(TEXT("Sea"));
     auto Positions = Attributes.GetVertexPositions();
@@ -95,4 +102,11 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         Mesh.CreateTriangle(Sea, {A, B, Bottom[I]});
         Mesh.CreateTriangle(Sea, {B, Bottom[Next], Bottom[I]});
     }
+}
+
+void UCPlanetSea::SetSectionFlags(FSCPlainMeshData& Mesh)
+{
+    // The sea receives terrain shadows. Its LOD skirts must not shade neighbouring water.
+    for (FStaticMeshSection& Section : Mesh.Render->LODResources[0].Sections)
+        if (Section.MaterialIndex == SeaSlot) Section.bCastShadow = false;
 }

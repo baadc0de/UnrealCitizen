@@ -1,6 +1,7 @@
 // WP-W9 §5.4, §5.7-5.9 (J2): AUCPlanetHost implementation.
 #include "Planet/UCPlanetHost.h"
 #include "Planet/UCPlanetGround.h"
+#include "Planet/UCPlanetSea.h"
 #include "Planet/UCSky.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -1005,6 +1006,8 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
                         !State->bCancelled.load())
                     {
                         Result.PlainData = FSCMeshes::BuildPlain(Derived, Result.Error);
+                        if (Result.PlainData && Result.PlainData->MaterialSlots > 1)
+                            UCPlanetSea::SetSectionFlags(*Result.PlainData);
                     }
                 }
                 else if (Rc != UC_OK)
