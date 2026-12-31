@@ -1,6 +1,7 @@
 // SCBridge.Weather.Shelter: sky-openness basis/snap/border/far-origin LWC arithmetic, recapture rate-limit and
 // 2 s refresh rules, isolated canopy depth proxies, MPC_SCWeather reset and debug view (WP-Y6 PR 1). Stand-in geometry only.
 #include "SCOutdoors.h"
+#include "SCRigComponent.h"
 #include "SCSky.h"
 #include "SCSkyShelter.h"
 #include "SCVehicle.h"
@@ -8,6 +9,7 @@
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
@@ -222,6 +224,33 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
     FarShip->SetActorLocation(FVector(15000, 0, 0)); // 150 m away (outside 80 m window)
     AddBox(FarShip, FarRoot, FVector(0, 0, 300), FVector(600, 400, 40));
 
+    // Helper: 3-bone rig whose outer bone dominates bounds while an inner door bone can move with unchanged bounds.
+    auto AddTestRig = [](ASCVehicle* Owner, USceneComponent* Parent, const FVector& RelLoc) -> USCRigComponent* {
+        FReferenceSkeleton Ref;
+        {
+            FReferenceSkeletonModifier Edit(Ref, nullptr);
+            Edit.Add({TEXT("Root"), TEXT("Root"), INDEX_NONE}, FTransform::Identity);
+            Edit.Add({TEXT("Outer"), TEXT("Outer"), 0}, FTransform(FVector(500, 0, 0)));
+            Edit.Add({TEXT("InnerDoor"), TEXT("InnerDoor"), 0}, FTransform(FVector(50, 0, 0)));
+        }
+        auto* Mesh = NewObject<USkeletalMesh>(GetTransientPackage());
+        Mesh->SetRefSkeleton(Ref);
+        Mesh->SetImportedBounds(FBoxSphereBounds(FBox(FVector(-500, -200, -200), FVector(500, 200, 200))));
+        auto* Rig = NewObject<USCRigComponent>(Owner, NAME_None, RF_Transient);
+        Rig->SetupAttachment(Parent);
+        Rig->SetRelativeLocation(RelLoc);
+        Rig->SetSkeletalMeshAsset(Mesh);
+        Rig->RegisterComponent();
+        Owner->AddInstanceComponent(Rig);
+        Rig->ResetPose();
+        // Extend the outer bone so its union dominates the rig's bounds while InnerDoor moves inside them.
+        Rig->LocalPose[1].SetLocation(FVector(600, 100, 0));
+        Rig->RefreshBoneTransforms();
+        return Rig;
+    };
+    USCRigComponent* DoorRig = AddTestRig(Ship, ShipRoot, FVector(0, 0, 250));
+    USCRigComponent* FarRig = AddTestRig(FarShip, FarRoot, FVector(0, 0, 250));
+
     // 3. Dry weathers: no capture, no proxies, MPC_SCWeather zero.
     FSCOutdoors Outdoors;
     Outdoors.Enter(*World, 0.0);
@@ -303,10 +332,12 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
     TickView(FVector(90, 70, 190), 11.95);
     TestEqual(TEXT("sub-texel move and idle PoseEvaluations trigger no recapture"), Shelter.GetCaptureCount(), BaseCount);
 
-    // Far ship (150 m away) moving 5 m triggers zero recaptures.
+    // Far ship (150 m away) moving 5 m or refreshing its rig pose triggers zero recaptures.
     FarShip->SetActorLocation(FVector(15500, 300, 0));
+    FarRig->LocalPose[2].SetLocation(FVector(80, 0, 0));
+    FarRig->RefreshBoneTransforms();
     TickView(FVector(90, 70, 190), 11.98);
-    TestEqual(TEXT("far ship outside window triggers no recapture"), Shelter.GetCaptureCount(), BaseCount);
+    TestEqual(TEXT("far ship and far rig outside window trigger no recapture"), Shelter.GetCaptureCount(), BaseCount);
 
     // 2 s periodic refresh while wet (catches non-vehicle movers like place doors / removed roofs).
     TickView(FVector(90, 70, 190), 12.05);
@@ -314,12 +345,30 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
     TickView(FVector(90, 70, 190), 12.5);
     TestEqual(TEXT("immediately after 2 s refresh stays idle"), Shelter.GetCaptureCount(), BaseCount + 1);
 
+    // In-window rig whose inner bone pose changes while its bounds stay identical: triggers recapture (held back by 0.25 s).
+    const FBoxSphereBounds RigBoundsBefore = DoorRig->Bounds;
+    const int32 BeforeRigPose = Shelter.GetCaptureCount();
+    DoorRig->LocalPose[2].SetLocation(FVector(60, 10, 0));
+    DoorRig->RefreshBoneTransforms();
+    TestTrue(TEXT("inner bone pose change keeps rig bounds identical"),
+             DoorRig->Bounds.Origin.Equals(RigBoundsBefore.Origin, 1e-3) &&
+                 DoorRig->Bounds.BoxExtent.Equals(RigBoundsBefore.BoxExtent, 1e-3));
+    TickView(FVector(90, 70, 190), 12.55); // >= 0.25 s since 12.05 refresh -> captures
+    TestEqual(TEXT("in-window rig pose change with unchanged bounds triggers recapture"), Shelter.GetCaptureCount(), BeforeRigPose + 1);
+    // Repeated rig pose updates within the 0.25 s cooldown are held back until 0.25 s elapses.
+    DoorRig->LocalPose[2].SetLocation(FVector(70, 10, 0));
+    DoorRig->RefreshBoneTransforms();
+    TickView(FVector(90, 70, 190), 12.65);
+    TestEqual(TEXT("rig pose change within 0.25 s cooldown is held back"), Shelter.GetCaptureCount(), BeforeRigPose + 1);
+    TickView(FVector(90, 70, 190), 12.82);
+    TestEqual(TEXT("pending rig pose change captures once 0.25 s elapses"), Shelter.GetCaptureCount(), BeforeRigPose + 2);
+
     // Hovering / continuously moving ship inside window: 20 frames at 50 Hz (0.40 s) must NOT capture every frame (0.25 s limit).
     const int32 BeforeHover = Shelter.GetCaptureCount();
     for (int32 Frame = 1; Frame <= 20; ++Frame)
     {
         Hull->SetRelativeLocation(FVector(Frame * 50.0, 0, 300)); // > 3 texels per frame
-        TickView(FVector(90, 70, 190), 12.5 + Frame * 0.02);
+        TickView(FVector(90, 70, 190), 12.85 + Frame * 0.02);
     }
     const int32 HoverCaptures = Shelter.GetCaptureCount() - BeforeHover;
     TestTrue(TEXT("continuously moving ship captures at least once"), HoverCaptures >= 1);
@@ -328,7 +377,7 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
     // Canopy opens -> attached proxy moves in lockstep and triggers recapture after cooldown.
     const int32 BeforeCanopy = Shelter.GetCaptureCount();
     Canopy->SetRelativeLocation(FVector(450, 500, 320));
-    TickView(FVector(90, 70, 190), 13.5);
+    TickView(FVector(90, 70, 190), 13.6);
     TestEqual(TEXT("opening canopy triggers recapture after cooldown"), Shelter.GetCaptureCount(), BeforeCanopy + 1);
     bool bProxyMovedWithCanopy = false;
     for (UStaticMeshComponent* M : ShipMeshes)
@@ -338,7 +387,7 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
 
     // Crossing 2.5 m snap boundary triggers immediate recapture.
     const int32 BeforeSnap = Shelter.GetCaptureCount();
-    TickView(FVector(260, 0, 180), 13.55);
+    TickView(FVector(260, 0, 180), 13.65);
     TestEqual(TEXT("crossing 2.5 m snap step triggers immediate recapture"), Shelter.GetCaptureCount(), BeforeSnap + 1);
     TestTrue(TEXT("origin snapped to 2.5 m grid"), Shelter.GetBasis().Origin.Equals(FVector(250, 0, 0), 1.0));
 

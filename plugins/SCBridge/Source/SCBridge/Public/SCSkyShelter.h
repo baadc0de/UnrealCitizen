@@ -82,7 +82,8 @@ public:
     static constexpr float DefaultSpanCm = 100000.f;         // 1,000 m total depth span ([-500 m, +500 m])
     static constexpr float DefaultBiasCm = 28.f;             // self-shadow / texel step margin
     static constexpr float MinCanopyRadiusCm = 20.f;         // skip tiny indicator lenses when proxying M_SC_Glass
-    static constexpr double MinRecaptureIntervalSec = 0.25;  // rate limit while in-window geometry keeps moving
+    /** Rate limit between any two captures (including right after a 2 s periodic refresh) while in-window geometry moves. */
+    static constexpr double MinRecaptureIntervalSec = 0.25;
     static constexpr double MaxRefreshIntervalSec = 2.0;     // periodic refresh while wet for non-vehicle movers
 
     ~FSCSkyShelter() { Remove(); }

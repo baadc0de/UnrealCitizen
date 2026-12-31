@@ -3,6 +3,7 @@
 #include "SCSkyShelter.h"
 #include "SCLook.h"
 #include "SCMaterialBuilder.h"
+#include "SCRigComponent.h"
 #include "SCSky.h"
 #include "SCVehicle.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -669,6 +670,8 @@ uint64 FSCSkyShelter::ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelt
             if (!P || !P->IsRegistered() || !P->IsVisible() || P->bVisibleInSceneCaptureOnly) continue;
             if (!SphereOverlapsWindow(P->Bounds, Window)) continue;
             Hash = HashCombine64(Hash, uint64(P->GetUniqueID()));
+            if (const auto* Rig = Cast<USCRigComponent>(P))
+                Hash = HashCombine64(Hash, Rig->PoseEvaluations);
             Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.Origin.X));
             Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.Origin.Y));
             Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.Origin.Z));
