@@ -9,6 +9,8 @@
 #include "Planet/SCPlanetLaunchSettings.h"
 #include "Planet/UCPlanet.h"
 #include "Planet/UCPlanetTileMesh.h"
+#include "Async/TaskGraphInterfaces.h"
+#include "Engine/StaticMesh.h"
 #include "Tasks/Task.h"
 #include "UObject/StrongObjectPtr.h"
 #include <atomic>
@@ -40,6 +42,29 @@ private:
     TSet<FString> Messages;
 };
 
+/** Tracks asynchronous PSO precache compilation events for the planet ground material (WP-W9 §5.4).
+ *  Starts not warm until either precaching is unavailable/empty or every submitted FGraphEvent completes. */
+class FUCPlanetPipelineWarmup
+{
+public:
+    ~FUCPlanetPipelineWarmup();
+
+    void Start(AActor* Owner, UMaterialInterface* Material);
+    /** Test seam: submit explicit PSO precache completion events and verify IsReady() waits for them. */
+    void StartWithEventsForTest(FGraphEventArray InEvents);
+    bool IsReady();
+    void Reset();
+
+private:
+    FGraphEventArray Events;
+#if UE_WITH_PSO_PRECACHING
+    TArray<uint32> RequestIDs;
+#endif
+    TStrongObjectPtr<UStaticMesh> DummyMesh;
+    bool bStarted = false;
+    bool bWarm = false;
+};
+
 /** Game implementation of ISCPlanetTileBuilder for AUCPlanetHost. */
 class FUCPlanetTileBuilder final : public ISCPlanetTileBuilder
 {
@@ -58,10 +83,11 @@ public:
     void CancelAndJoin() override;
     ESCPlanetInstallStatus InstallMesh(FSCPlanetBuiltPayload& Payload, uint64& OutMeshHandle,
                                        double& OutInstallMs, FString& OutError) override;
-    uint64 RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form) override;
+    uint64 RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form,
+                                 double* OutMs = nullptr) override;
     bool HasSceneProxy(uint64 ComponentHandle) const override;
-    void DestroyTileComponent(uint64 ComponentHandle) override;
-    void ReleaseMesh(uint64 MeshHandle, ESCPlanetTileForm Form) override;
+    void DestroyTileComponent(uint64 ComponentHandle, double* OutMs = nullptr) override;
+    void ReleaseMesh(uint64 MeshHandle, ESCPlanetTileForm Form, double* OutMs = nullptr) override;
     uint32 UsedNanitePages() const override;
 
     /** Lookup a registered component by opaque ComponentHandle (for GetDrawnTiles / 1 cm gate). */
@@ -95,8 +121,6 @@ private:
         ESCPlanetTileForm Form = ESCPlanetTileForm::Plain;
     };
 
-    struct FPipelineWarmup;
-
     void StartWarmingPipelines();
 
     TWeakObjectPtr<AActor> Owner;
@@ -111,7 +135,7 @@ private:
     TSharedPtr<std::atomic<int32>> LiveNaniteWorkers;
 #endif
     TArray<UE::Tasks::FTask> ActivePlainTasks;
-    TUniquePtr<FPipelineWarmup> PipelineWarmup;
+    TUniquePtr<FUCPlanetPipelineWarmup> PipelineWarmup;
 
     uint64 NextHandle = 1;
     TMap<uint64, FMeshRecord> Meshes;

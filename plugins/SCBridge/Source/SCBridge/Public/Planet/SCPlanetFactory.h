@@ -104,16 +104,17 @@ public:
                                                double& OutInstallMs, FString& OutError) = 0;
 
     /** Game thread. Create and register a component for Node using MeshHandle. Returns a non-zero ComponentHandle. */
-    virtual uint64 RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form) = 0;
+    virtual uint64 RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form,
+                                         double* OutMs = nullptr) = 0;
 
     /** Game thread. True once ComponentHandle has an active scene proxy (drawn by the renderer). */
     virtual bool HasSceneProxy(uint64 ComponentHandle) const = 0;
 
     /** Game thread. Unregister and destroy ComponentHandle (always called before ReleaseMesh). */
-    virtual void DestroyTileComponent(uint64 ComponentHandle) = 0;
+    virtual void DestroyTileComponent(uint64 ComponentHandle, double* OutMs = nullptr) = 0;
 
     /** Game thread. Immediately release a retired mesh's resources (calls SCRuntimeMesh::Release for Nanite). */
-    virtual void ReleaseMesh(uint64 MeshHandle, ESCPlanetTileForm Form) = 0;
+    virtual void ReleaseMesh(uint64 MeshHandle, ESCPlanetTileForm Form, double* OutMs = nullptr) = 0;
 
     /** Game thread. Root pages currently held by living runtime Nanite meshes (0 if unsupported). */
     virtual uint32 UsedNanitePages() const { return 0; }
@@ -175,6 +176,8 @@ struct SCBRIDGE_API FSCPlanetFactoryStats
     int64 InstallRefusals = 0;
     int64 NaniteMeshesReleased = 0;
     uint32 NanitePagesUsed = 0;
+    int64 FullWorkSteps = 0;
+    int64 IdleStepsSkipped = 0;
 };
 
 /** Drawn tile descriptor returned by FSCPlanetFactory::GetDrawnTiles. */
@@ -214,7 +217,7 @@ public:
     /** Notify the factory that the camera teleported (forces fresh selection and resets cold-start coverage gate). */
     void NoteTeleport();
     /** Force selection to re-run on the next Step (e.g. after a small pose change without teleporting). */
-    void MarkSelectionDirty() { bNeedSelection = true; }
+    void MarkSelectionDirty() { bNeedSelection = true; bWorkDirty = true; }
     /** Reset per-leg telemetry (holes, late tiles, double-draw frames, plain share, install ms) without dropping tiles. */
     void ResetLegStats();
 
@@ -271,6 +274,7 @@ private:
         Refine = 0,
         Coarsen = 1,
         NaniteUpgrade = 2,
+        RootEntry = 3,
     };
 
     struct FActiveSwap
@@ -288,6 +292,58 @@ private:
         uint64 UpgradeNewComp = 0;
         uint64 UpgradeNewMesh = 0;
         int32 OverlapFrames = 0;
+        /** For RootEntry: true if this root rose from under the horizon after initial planet coverage. */
+        bool bNewRootAfterCover = false;
+    };
+
+    /** Rolling mean of the last 8 measured game-thread costs (ms) for one operation kind. */
+    struct FRollingMs
+    {
+        static constexpr int32 Cap = 8;
+        double Samples[Cap] = {};
+        int32 Count = 0;
+        int32 Cursor = 0;
+
+        void Add(double Ms)
+        {
+            const double Clean = (Ms > 0.0 && FMath::IsFinite(Ms)) ? Ms : 0.0;
+            Samples[Cursor] = Clean;
+            Cursor = (Cursor + 1) % Cap;
+            if (Count < Cap) ++Count;
+        }
+
+        double Expected() const
+        {
+            if (Count == 0) return 0.0;
+            double Sum = 0.0;
+            for (int32 I = 0; I < Count; ++I) Sum += Samples[I];
+            return Sum / double(Count);
+        }
+    };
+
+    /** Single per-frame game-thread budget shared by installs, registrations, swaps, destroys, and releases. */
+    struct FFrameGtBudget
+    {
+        double BudgetMs = 2.0;
+        double SpentMs = 0.0;
+        int32 PiecesDone = 0;
+
+        bool CanAfford(double ExpectedMs) const
+        {
+            // Always allow at least one piece per frame so progress never stalls.
+            if (PiecesDone == 0) return true;
+            return (SpentMs + FMath::Max(0.0, ExpectedMs)) <= BudgetMs + 1e-9;
+        }
+
+        void Charge(double ActualMs)
+        {
+            if (ActualMs > 0.0 && FMath::IsFinite(ActualMs)) SpentMs += ActualMs;
+        }
+
+        void FinishPiece()
+        {
+            ++PiecesDone;
+        }
     };
 
     struct FRateWindow
@@ -312,19 +368,26 @@ private:
     bool IsNodeInActiveSwap(const FSCPlanetNode& N) const;
     bool HasActiveSwapInSubtree(const FSCPlanetNode& Ancestor) const;
     void RecordTileFailure(const FSCPlanetNode& Node, double NowWallS);
+    void AddToDrawn(const FSCPlanetNode& Node);
+    void RemoveFromDrawn(const FSCPlanetNode& Node);
     void RunSelection(const FVector& CameraPositionM, const FVector& CameraVelocityMps, double NowWallS);
-    void HarvestWorkers(double NowWallS);
-    void ProcessInstalls(double NowWallS);
-    void AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, bool& bOutHadOverlap);
-    void LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, bool& bOutHadOverlap);
-    void LaunchNaniteUpgradeSwaps(double NowWallS, bool& bOutHadOverlap);
-    void RetireAndDropBuiltNode(const FSCPlanetNode& Node);
+    bool HarvestWorkers(double NowWallS);
+    void ProcessInstalls(double NowWallS, FFrameGtBudget& Budget, bool& bOutDeferred);
+    void AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, FFrameGtBudget& Budget,
+                            bool& bOutHadOverlap, bool& bOutChanged);
+    void LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, FFrameGtBudget& Budget,
+                        bool& bOutHadOverlap, bool& bOutChanged, bool& bOutDeferred);
+    void LaunchNaniteUpgradeSwaps(double NowWallS, FFrameGtBudget& Budget, bool& bOutHadOverlap,
+                                  bool& bOutChanged, bool& bOutDeferred);
+    void RetireAndDropBuiltNode(const FSCPlanetNode& Node, FFrameGtBudget* Budget);
     void CheckPartitionAndTelemetry(const TSet<uint64>& VisibleRoots, double NowWallS);
     void LaunchPlainWorkers(double NowWallS);
     void UpdateNaniteQueue(const FVector& CameraPositionM, const FVector& CameraVelocityMps, double NowWallS);
     void RecordFirstDrawn(const FSCPlanetNode& Node, double NowWallS);
-    void ReleaseMeshTracked(uint64& Handle, ESCPlanetTileForm Form);
-    void DestroyComponentTracked(uint64& Handle);
+    void ReleaseMeshTracked(uint64& Handle, ESCPlanetTileForm Form, FFrameGtBudget* Budget);
+    void DestroyComponentTracked(uint64& Handle, FFrameGtBudget* Budget);
+    uint64 RegisterComponentTracked(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form,
+                                    FFrameGtBudget& Budget);
 
     FSCPlanetBody Body;
     ISCPlanetTileBuilder& Builder;
@@ -351,10 +414,22 @@ private:
     double LastStepWallS = 0.0;
     bool bHaveCameraState = false;
     bool bNeedSelection = true;
+    bool bWorkDirty = true;
+    bool bSawPipelinesWarm = false;
     bool bCoveredOnce = false;
     bool bShutdown = false;
 
     int32 GivenUpTileCount = 0;
+    int32 DrawnPlainCount = 0;
+
+    FRollingMs EstPlainInstallMs;
+    FRollingMs EstNaniteInstallMs;
+    FRollingMs EstRegisterMs;
+    FRollingMs EstDestroyMs;
+    FRollingMs EstReleaseMs;
+
+    int64 FullWorkSteps = 0;
+    int64 IdleStepsSkipped = 0;
 
     // Telemetry accumulators (resettable per leg via ResetLegStats)
     int64 DoubleDrawFrames = 0;

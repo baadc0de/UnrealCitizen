@@ -119,17 +119,25 @@ struct SCBRIDGE_API FSCPlainMeshData
     int32 MaterialSlots = 0;
     FSCPlainMeshStats Stats;
 };
-/** Finest-level triangle geometry kept by a Nanite build, with vertex positions quantized to the build's
- *  Resources.PositionPrecision grid (WP-W9 row L: the 1 cm gate for the Nanite form, trimmed error included). */
-struct SCBRIDGE_API FSCNaniteFinestLevel
+/** Input mesh handed to Nanite's builder together with the built Nanite::FResources's own counts and position
+ *  precision. The engine exposes no public reader for encoded Nanite cluster triangles, so the Nanite 1 cm gate
+ *  proves (a) the input triangles stay within the limit and nothing was trimmed (NumKeptTriangles == NumSourceTriangles)
+ *  and (b) adding the 3D position-quantization bound from PositionPrecision stays within 1 cm. */
+struct SCBRIDGE_API FSCNaniteBuildCheck
 {
-    TArray<FVector3f> Positions;
-    TArray<uint32> Indices;
+    TArray<FVector3f> InputPositions;
+    TArray<uint32> InputIndices;
     int32 PositionPrecision = 0;
     uint32 NumClusters = 0;
     uint32 NumRootPages = 0;
     uint32 NumSourceTriangles = 0;
     uint32 NumKeptTriangles = 0;
+
+    /** Worst-case 3D Euclidean vertex shift (mm) from rounding each axis onto 2^(-PositionPrecision) cm. */
+    double MaxQuantizationShiftMm() const
+    {
+        return 0.5 * FMath::Sqrt(3.0) * 10.0 * FMath::Exp2(-double(PositionPrecision));
+    }
 };
 class SCBRIDGE_API FSCMeshes
 {
@@ -183,12 +191,12 @@ public:
         bool* bInstallRefused = nullptr);
 #endif
 #if WITH_EDITOR || SC_WITH_MESH_BUILDER
-    /** Game thread, once before calling BuildNaniteFinestLevel from worker threads. */
+    /** Game thread, once before calling BuildNaniteForGate from worker threads. */
     static void PrepareNaniteBuilder();
     /** Any thread (after PrepareNaniteBuilder). Runs Nanite's builder on Data with NaniteSettings(Data) (or
-     *  SettingsOverride) and extracts the exact finest-level triangles kept by Nanite (trimmed when KeepPercentTriangles
-     *  < 1 or TrimRelativeError > 0, and quantized onto Nanite's Resources.PositionPrecision grid). */
-    static bool BuildNaniteFinestLevel(const FSCDerivedMesh& Data, const FString& Label, FSCNaniteFinestLevel& Out,
+     *  SettingsOverride) and returns the exact input mesh passed to Nanite plus the built Nanite::FResources's
+     *  own cluster/page/kept-triangle counts and PositionPrecision (does not read fallback triangles). */
+    static bool BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& Label, FSCNaniteBuildCheck& Out,
         FString& Error, const FMeshNaniteSettings* SettingsOverride = nullptr);
 #endif
     // glTF (right, up, backward), metres -> UE (forward, right, up), centimetres.

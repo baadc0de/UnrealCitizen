@@ -17,6 +17,7 @@ struct FSCPlanetFactory::FSharedWorkerState
     TArray<FSCPlanetNode> NaniteQueue;
     TSet<FSCPlanetNode> NaniteInFlight;
     TArray<FSCPlanetBuiltPayload> CompletedNanite;
+    TSet<FSCPlanetNode> CompletedNaniteNodes;
     int32 ActiveNaniteWorkers = 0;
     int32 MaxNaniteWorkers = 4;
 };
@@ -196,6 +197,7 @@ FSCPlanetFactory::~FSCPlanetFactory()
 void FSCPlanetFactory::SetNaniteWorkerCount(int32 Count)
 {
     Config.NaniteWorkers = FMath::Max(0, Count);
+    bWorkDirty = true;
     if (Shared.IsValid())
     {
         FScopeLock Lock(&Shared->NaniteMutex);
@@ -207,11 +209,13 @@ void FSCPlanetFactory::SetPlainWorkerCount(int32 Count)
 {
     Config.PlainWorkers = FMath::Max(1, Count);
     Config.ColdStartPlainWorkers = FMath::Max(Config.PlainWorkers, Config.ColdStartPlainWorkers);
+    bWorkDirty = true;
 }
 
 void FSCPlanetFactory::NoteTeleport()
 {
     bNeedSelection = true;
+    bWorkDirty = true;
     bCoveredOnce = false;
     CatchingUpRoots.Reset();
     FirstRequestedWallS.Reset();
@@ -244,6 +248,8 @@ void FSCPlanetFactory::ResetLegStats()
     NaniteSkippedShortLifeCount = 0;
     InstallRefusalCount = 0;
     NaniteMeshesReleasedCount = 0;
+    FullWorkSteps = 0;
+    IdleStepsSkipped = 0;
     FirstRequestedWallS.Reset();
 }
 
@@ -334,29 +340,69 @@ void FSCPlanetFactory::RecordTileFailure(const FSCPlanetNode& Node, double NowWa
     }
 }
 
-void FSCPlanetFactory::ReleaseMeshTracked(uint64& Handle, ESCPlanetTileForm Form)
+void FSCPlanetFactory::AddToDrawn(const FSCPlanetNode& Node)
+{
+    bool bAlready = false;
+    Drawn.Add(Node, &bAlready);
+    if (!bAlready)
+    {
+        if (const FBuiltTile* Entry = Built.Find(Node); Entry && Entry->Form == ESCPlanetTileForm::Plain)
+        {
+            ++DrawnPlainCount;
+        }
+    }
+}
+
+void FSCPlanetFactory::RemoveFromDrawn(const FSCPlanetNode& Node)
+{
+    if (Drawn.Remove(Node) > 0)
+    {
+        if (const FBuiltTile* Entry = Built.Find(Node); Entry && Entry->Form == ESCPlanetTileForm::Plain)
+        {
+            DrawnPlainCount = FMath::Max(0, DrawnPlainCount - 1);
+        }
+    }
+}
+
+void FSCPlanetFactory::ReleaseMeshTracked(uint64& Handle, ESCPlanetTileForm Form, FFrameGtBudget* Budget)
 {
     if (Handle == 0) return;
-    Builder.ReleaseMesh(Handle, Form);
+    double Ms = 0.0;
+    Builder.ReleaseMesh(Handle, Form, &Ms);
+    EstReleaseMs.Add(Ms);
+    if (Budget) Budget->Charge(Ms);
     if (Form == ESCPlanetTileForm::Nanite) ++NaniteMeshesReleasedCount;
     Handle = 0;
 }
 
-void FSCPlanetFactory::DestroyComponentTracked(uint64& Handle)
+void FSCPlanetFactory::DestroyComponentTracked(uint64& Handle, FFrameGtBudget* Budget)
 {
     if (Handle == 0) return;
-    Builder.DestroyTileComponent(Handle);
+    double Ms = 0.0;
+    Builder.DestroyTileComponent(Handle, &Ms);
+    EstDestroyMs.Add(Ms);
+    if (Budget) Budget->Charge(Ms);
     Handle = 0;
 }
 
-void FSCPlanetFactory::RetireAndDropBuiltNode(const FSCPlanetNode& Node)
+uint64 FSCPlanetFactory::RegisterComponentTracked(const FSCPlanetNode& Node, uint64 MeshHandle,
+                                                  ESCPlanetTileForm Form, FFrameGtBudget& Budget)
+{
+    double Ms = 0.0;
+    const uint64 Comp = Builder.RegisterTileComponent(Node, MeshHandle, Form, &Ms);
+    EstRegisterMs.Add(Ms);
+    Budget.Charge(Ms);
+    return Comp;
+}
+
+void FSCPlanetFactory::RetireAndDropBuiltNode(const FSCPlanetNode& Node, FFrameGtBudget* Budget)
 {
     FBuiltTile* Entry = Built.Find(Node);
     if (!Entry) return;
     // Always destroy the component's render state BEFORE calling ReleaseMesh (SCRuntimeMesh::Release contract).
-    DestroyComponentTracked(Entry->ComponentHandle);
-    ReleaseMeshTracked(Entry->MeshHandle, Entry->Form);
-    ReleaseMeshTracked(Entry->PendingNaniteMeshHandle, ESCPlanetTileForm::Nanite);
+    DestroyComponentTracked(Entry->ComponentHandle, Budget);
+    ReleaseMeshTracked(Entry->MeshHandle, Entry->Form, Budget);
+    ReleaseMeshTracked(Entry->PendingNaniteMeshHandle, ESCPlanetTileForm::Nanite, Budget);
     Built.Remove(Node);
 }
 
@@ -421,8 +467,9 @@ void FSCPlanetFactory::RunSelection(const FVector& CameraPositionM, const FVecto
     }
 }
 
-void FSCPlanetFactory::HarvestWorkers(double NowWallS)
+bool FSCPlanetFactory::HarvestWorkers(double NowWallS)
 {
+    bool bAnyHarvested = false;
     TArray<FSCPlanetBuiltPayload> DonePlain;
     {
         FScopeLock Lock(&Shared->PlainMutex);
@@ -430,6 +477,7 @@ void FSCPlanetFactory::HarvestWorkers(double NowWallS)
     }
     for (FSCPlanetBuiltPayload& Item : DonePlain)
     {
+        bAnyHarvested = true;
         PlainInFlight.Remove(Item.Node);
         if (Item.Data.IsValid())
         {
@@ -449,9 +497,11 @@ void FSCPlanetFactory::HarvestWorkers(double NowWallS)
     {
         FScopeLock Lock(&Shared->NaniteMutex);
         DoneNanite = MoveTemp(Shared->CompletedNanite);
+        Shared->CompletedNaniteNodes.Reset();
     }
     for (FSCPlanetBuiltPayload& Item : DoneNanite)
     {
+        bAnyHarvested = true;
         if (Item.Data.IsValid())
         {
             NaniteBuildTotalMs += Item.WorkerBuildMs;
@@ -464,9 +514,10 @@ void FSCPlanetFactory::HarvestWorkers(double NowWallS)
                     Item.Node.Face, Item.Node.Level, Item.Node.I, Item.Node.J, *Item.Error);
         }
     }
+    return bAnyHarvested;
 }
 
-void FSCPlanetFactory::ProcessInstalls(double NowWallS)
+void FSCPlanetFactory::ProcessInstalls(double NowWallS, FFrameGtBudget& Budget, bool& bOutDeferred)
 {
     if (PendingPlainInstall.IsEmpty() && PendingNaniteInstall.IsEmpty()) return;
 
@@ -479,10 +530,8 @@ void FSCPlanetFactory::ProcessInstalls(double NowWallS)
     StillWantedNanite.Reserve(LastSelection.Wanted.Num());
     for (const FSCPlanetNode& N : LastSelection.Wanted) StillWantedNanite.Add(N);
 
-    double TickInstallMs = 0.0;
-
     // 1. Plain installs first (coarse before fine, so parents always install before children regardless of worker
-    //    finish order), bounded by the 2 ms game-thread budget.
+    //    finish order), sharing the frame's 2 ms game-thread budget.
     if (PendingPlainInstall.Num() > 1)
     {
         PendingPlainInstall.Sort([](const FPendingInstall& A, const FPendingInstall& B) {
@@ -513,8 +562,9 @@ void FSCPlanetFactory::ProcessInstalls(double NowWallS)
                 ++Cursor;
                 continue;
             }
-            if (TickInstallMs >= Config.InstallBudgetMs)
+            if (!Budget.CanAfford(EstPlainInstallMs.Expected()))
             {
+                bOutDeferred = true;
                 ++Cursor;
                 continue;
             }
@@ -524,7 +574,8 @@ void FSCPlanetFactory::ProcessInstalls(double NowWallS)
             FString InstallErr;
             const ESCPlanetInstallStatus Status =
                 Builder.InstallMesh(PendingPlainInstall[Cursor].Payload, MeshHandle, InstallMs, InstallErr);
-            TickInstallMs += FMath::Max(0.0, InstallMs);
+            Budget.Charge(InstallMs);
+            Budget.FinishPiece();
 
             if (Status == ESCPlanetInstallStatus::PageBudgetRefused)
             {
@@ -554,15 +605,17 @@ void FSCPlanetFactory::ProcessInstalls(double NowWallS)
             Entry.HeightRange = Range;
             Built.Add(Node, Entry);
 
+            EstPlainInstallMs.Add(InstallMs);
             PlainInstallTotalMs += InstallMs;
             ++PlainInstallCount;
             GtWorstTileInstallMs = FMath::Max(GtWorstTileInstallMs, InstallMs);
             PlainRate.NoteCompletion(NowWallS, Config.RateWindowS);
             bNeedSelection = true;
+            bWorkDirty = true;
         }
     }
 
-    // 2. Nanite upgrades (coarse before fine) use whatever remains of the same 2 ms game-thread install budget.
+    // 2. Nanite upgrades (coarse before fine) share the same 2 ms game-thread budget.
     if (PendingNaniteInstall.Num() > 1)
     {
         PendingNaniteInstall.Sort([](const FPendingInstall& A, const FPendingInstall& B) {
@@ -595,8 +648,9 @@ void FSCPlanetFactory::ProcessInstalls(double NowWallS)
                 ++Cursor;
                 continue;
             }
-            if (TickInstallMs >= Config.InstallBudgetMs)
+            if (!Budget.CanAfford(EstNaniteInstallMs.Expected()))
             {
+                bOutDeferred = true;
                 ++Cursor;
                 continue;
             }
@@ -606,7 +660,8 @@ void FSCPlanetFactory::ProcessInstalls(double NowWallS)
             FString InstallErr;
             const ESCPlanetInstallStatus Status =
                 Builder.InstallMesh(PendingNaniteInstall[Cursor].Payload, MeshHandle, InstallMs, InstallErr);
-            TickInstallMs += FMath::Max(0.0, InstallMs);
+            Budget.Charge(InstallMs);
+            Budget.FinishPiece();
 
             if (Status == ESCPlanetInstallStatus::PageBudgetRefused)
             {
@@ -628,51 +683,70 @@ void FSCPlanetFactory::ProcessInstalls(double NowWallS)
             PendingNaniteInstall.RemoveAt(Cursor, EAllowShrinking::No);
             Existing->PendingNaniteMeshHandle = MeshHandle;
 
+            EstNaniteInstallMs.Add(InstallMs);
             NaniteInstallTotalMs += InstallMs;
             ++NaniteInstallCount;
             GtWorstTileInstallMs = FMath::Max(GtWorstTileInstallMs, InstallMs);
             NaniteRate.NoteCompletion(NowWallS, Config.RateWindowS);
+            bWorkDirty = true;
         }
-    }
-
-    if (TickInstallMs > 0.0)
-    {
-        GtWorstInstallTickMs = FMath::Max(GtWorstInstallTickMs, TickInstallMs);
     }
 }
 
-void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, bool& bOutHadOverlap)
+void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, FFrameGtBudget& Budget,
+                                          bool& bOutHadOverlap, bool& bOutChanged)
 {
     for (int32 Idx = ActiveSwaps.Num() - 1; Idx >= 0; --Idx)
     {
         FActiveSwap& Swap = ActiveSwaps[Idx];
 
-        // If the swap's root went under the horizon, tear down both sides immediately.
+        // If the swap's root went under the horizon, tear down both sides immediately and charge the frame budget.
         if (!VisibleRoots.Contains(Swap.RootNode.Key()))
         {
             if (Swap.Kind == ESwapKind::NaniteUpgrade)
             {
-                DestroyComponentTracked(Swap.UpgradeNewComp);
-                ReleaseMeshTracked(Swap.UpgradeNewMesh, ESCPlanetTileForm::Nanite);
+                DestroyComponentTracked(Swap.UpgradeNewComp, &Budget);
+                ReleaseMeshTracked(Swap.UpgradeNewMesh, ESCPlanetTileForm::Nanite, &Budget);
                 if (FBuiltTile* Entry = Built.Find(Swap.UpgradeNode))
                 {
-                    DestroyComponentTracked(Entry->ComponentHandle);
+                    DestroyComponentTracked(Entry->ComponentHandle, &Budget);
                 }
-                Drawn.Remove(Swap.UpgradeNode);
+                RemoveFromDrawn(Swap.UpgradeNode);
             }
             else
             {
                 for (const FSCPlanetNode& E : Swap.EnteringNodes)
                 {
-                    if (FBuiltTile* Entry = Built.Find(E)) DestroyComponentTracked(Entry->ComponentHandle);
+                    if (FBuiltTile* Entry = Built.Find(E)) DestroyComponentTracked(Entry->ComponentHandle, &Budget);
                 }
                 for (const FSCPlanetNode& R : Swap.RetiringNodes)
                 {
-                    if (FBuiltTile* Entry = Built.Find(R)) DestroyComponentTracked(Entry->ComponentHandle);
-                    Drawn.Remove(R);
+                    if (FBuiltTile* Entry = Built.Find(R)) DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+                    RemoveFromDrawn(R);
                 }
             }
+            Budget.FinishPiece();
             ActiveSwaps.RemoveAtSwap(Idx, EAllowShrinking::No);
+            bOutChanged = true;
+            continue;
+        }
+
+        if (Swap.Kind == ESwapKind::RootEntry)
+        {
+            const FSCPlanetNode RootNode = Swap.EnteringNodes[0];
+            const FBuiltTile* Entry = Built.Find(RootNode);
+            if (Entry && Entry->ComponentHandle != 0 && Builder.HasSceneProxy(Entry->ComponentHandle))
+            {
+                AddToDrawn(RootNode);
+                if (Swap.bNewRootAfterCover)
+                {
+                    CatchingUpRoots.Add(RootOf(RootNode).Key());
+                }
+                RecordFirstDrawn(RootNode, NowWallS);
+                ActiveSwaps.RemoveAtSwap(Idx, EAllowShrinking::No);
+                bOutChanged = true;
+            }
+            // RootEntry has no retiring parent, so it is not double-drawing.
             continue;
         }
 
@@ -681,15 +755,21 @@ void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, doub
             if (Builder.HasSceneProxy(Swap.UpgradeNewComp))
             {
                 // Retire the plain component in the exact frame the Nanite component has its proxy.
-                DestroyComponentTracked(Swap.UpgradeOldComp);
-                ReleaseMeshTracked(Swap.UpgradeOldMesh, ESCPlanetTileForm::Plain);
+                DestroyComponentTracked(Swap.UpgradeOldComp, &Budget);
+                ReleaseMeshTracked(Swap.UpgradeOldMesh, ESCPlanetTileForm::Plain, &Budget);
+                Budget.FinishPiece();
                 if (FBuiltTile* Entry = Built.Find(Swap.UpgradeNode))
                 {
+                    if (Drawn.Contains(Swap.UpgradeNode) && Entry->Form == ESCPlanetTileForm::Plain)
+                    {
+                        DrawnPlainCount = FMath::Max(0, DrawnPlainCount - 1);
+                    }
                     Entry->ComponentHandle = Swap.UpgradeNewComp;
                     Entry->MeshHandle = Swap.UpgradeNewMesh;
                     Entry->Form = ESCPlanetTileForm::Nanite;
                 }
                 ActiveSwaps.RemoveAtSwap(Idx, EAllowShrinking::No);
+                bOutChanged = true;
             }
             else
             {
@@ -718,16 +798,18 @@ void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, doub
             {
                 if (FBuiltTile* Entry = Built.Find(R))
                 {
-                    DestroyComponentTracked(Entry->ComponentHandle);
+                    DestroyComponentTracked(Entry->ComponentHandle, &Budget);
                 }
-                Drawn.Remove(R);
+                RemoveFromDrawn(R);
             }
+            Budget.FinishPiece();
             for (const FSCPlanetNode& E : Swap.EnteringNodes)
             {
-                Drawn.Add(E);
+                AddToDrawn(E);
                 RecordFirstDrawn(E, NowWallS);
             }
             ActiveSwaps.RemoveAtSwap(Idx, EAllowShrinking::No);
+            bOutChanged = true;
         }
         else
         {
@@ -738,7 +820,8 @@ void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, doub
     }
 }
 
-void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, bool& bOutHadOverlap)
+void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, FFrameGtBudget& Budget,
+                                      bool& bOutHadOverlap, bool& bOutChanged, bool& bOutDeferred)
 {
     if (!Builder.ArePipelinesWarm()) return;
 
@@ -822,6 +905,7 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
         bool bCommittedAny = false;
 
         // A. 4-child refine swaps: parent P in RemovedSet whose four children are in AddedSet.
+        //    All 4 children belong together and are budgeted and registered as one atomic piece.
         for (const FSCPlanetNode& P : SwapRes.RemovedFromDrawn)
         {
             if (ConsumedRemoved.Contains(P) || IsNodeInActiveSwap(P)) continue;
@@ -839,17 +923,25 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             if (!bFourChildren) continue;
 
             ConsumedRemoved.Add(P);
+            for (int32 Q = 0; Q < 4; ++Q) ConsumedAdded.Add(Children[Q]);
+
+            const double ExpectedRefineMs = 4.0 * EstRegisterMs.Expected() + EstDestroyMs.Expected();
+            if (!Budget.CanAfford(ExpectedRefineMs))
+            {
+                bOutDeferred = true;
+                continue;
+            }
+
             bool bAllProxiesNow = true;
             for (int32 Q = 0; Q < 4; ++Q)
             {
-                ConsumedAdded.Add(Children[Q]);
                 FBuiltTile* ChildEntry = Built.Find(Children[Q]);
                 if (ChildEntry && ChildEntry->MeshHandle != 0)
                 {
                     if (ChildEntry->ComponentHandle == 0)
                     {
                         ChildEntry->ComponentHandle =
-                            Builder.RegisterTileComponent(Children[Q], ChildEntry->MeshHandle, ChildEntry->Form);
+                            RegisterComponentTracked(Children[Q], ChildEntry->MeshHandle, ChildEntry->Form, Budget);
                     }
                     bAllProxiesNow &= Builder.HasSceneProxy(ChildEntry->ComponentHandle);
                 }
@@ -864,12 +956,12 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
                 // All 4 children already have proxies on this frame: retire parent immediately (0 overlap frames).
                 if (FBuiltTile* ParentEntry = Built.Find(P))
                 {
-                    DestroyComponentTracked(ParentEntry->ComponentHandle);
+                    DestroyComponentTracked(ParentEntry->ComponentHandle, &Budget);
                 }
-                Drawn.Remove(P);
+                RemoveFromDrawn(P);
                 for (int32 Q = 0; Q < 4; ++Q)
                 {
-                    Drawn.Add(Children[Q]);
+                    AddToDrawn(Children[Q]);
                     RecordFirstDrawn(Children[Q], NowWallS);
                 }
                 bCommittedAny = true;
@@ -886,9 +978,11 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
                 ActiveSwaps.Add(MoveTemp(Pending));
                 bOutHadOverlap = true;
             }
+            Budget.FinishPiece();
+            bOutChanged = true;
         }
 
-        // B. Coarsen swaps: tile W in AddedSet replacing its removed descendants in RemovedSet.
+        // B. Coarsen swaps: tile W in AddedSet replacing its removed descendants in RemovedSet (one atomic piece).
         for (const FSCPlanetNode& W : SwapRes.AddedToDrawn)
         {
             if (ConsumedAdded.Contains(W) || IsNodeInActiveSwap(W)) continue;
@@ -907,20 +1001,28 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             ConsumedAdded.Add(W);
             for (const FSCPlanetNode& D : Descendants) ConsumedRemoved.Add(D);
 
+            const double ExpectedCoarsenMs =
+                EstRegisterMs.Expected() + double(Descendants.Num()) * EstDestroyMs.Expected();
+            if (!Budget.CanAfford(ExpectedCoarsenMs))
+            {
+                bOutDeferred = true;
+                continue;
+            }
+
             FBuiltTile* WEntry = Built.Find(W);
             if (!WEntry || WEntry->MeshHandle == 0) continue;
             if (WEntry->ComponentHandle == 0)
             {
-                WEntry->ComponentHandle = Builder.RegisterTileComponent(W, WEntry->MeshHandle, WEntry->Form);
+                WEntry->ComponentHandle = RegisterComponentTracked(W, WEntry->MeshHandle, WEntry->Form, Budget);
             }
             if (Builder.HasSceneProxy(WEntry->ComponentHandle))
             {
                 for (const FSCPlanetNode& D : Descendants)
                 {
-                    if (FBuiltTile* DEntry = Built.Find(D)) DestroyComponentTracked(DEntry->ComponentHandle);
-                    Drawn.Remove(D);
+                    if (FBuiltTile* DEntry = Built.Find(D)) DestroyComponentTracked(DEntry->ComponentHandle, &Budget);
+                    RemoveFromDrawn(D);
                 }
-                Drawn.Add(W);
+                AddToDrawn(W);
                 RecordFirstDrawn(W, NowWallS);
                 bCommittedAny = true;
             }
@@ -936,32 +1038,62 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
                 ActiveSwaps.Add(MoveTemp(Pending));
                 bOutHadOverlap = true;
             }
+            Budget.FinishPiece();
+            bOutChanged = true;
         }
 
-        // C. Newly visible roots (added with no retiring parent) and under-horizon drops (removed with no entering replacement).
+        // C. Newly visible roots (count as drawn ONLY once their scene proxy stands!) and under-horizon drops.
         for (const FSCPlanetNode& AddNode : SwapRes.AddedToDrawn)
         {
-            if (ConsumedAdded.Contains(AddNode)) continue;
+            if (ConsumedAdded.Contains(AddNode) || IsNodeInActiveSwap(AddNode)) continue;
+            if (!Budget.CanAfford(EstRegisterMs.Expected()))
+            {
+                bOutDeferred = true;
+                continue;
+            }
             FBuiltTile* Entry = Built.Find(AddNode);
             if (!Entry || Entry->MeshHandle == 0) continue;
             if (Entry->ComponentHandle == 0)
             {
-                Entry->ComponentHandle = Builder.RegisterTileComponent(AddNode, Entry->MeshHandle, Entry->Form);
+                Entry->ComponentHandle = RegisterComponentTracked(AddNode, Entry->MeshHandle, Entry->Form, Budget);
             }
-            Drawn.Add(AddNode);
-            if (bCoveredOnce && !PrevDrawnRoots.Contains(RootOf(AddNode).Key()))
+            Budget.FinishPiece();
+            bOutChanged = true;
+
+            const bool bNewRootAfterCover = bCoveredOnce && !PrevDrawnRoots.Contains(RootOf(AddNode).Key());
+            if (Builder.HasSceneProxy(Entry->ComponentHandle))
             {
-                CatchingUpRoots.Add(RootOf(AddNode).Key());
+                AddToDrawn(AddNode);
+                if (bNewRootAfterCover)
+                {
+                    CatchingUpRoots.Add(RootOf(AddNode).Key());
+                }
+                RecordFirstDrawn(AddNode, NowWallS);
+                bCommittedAny = true;
             }
-            RecordFirstDrawn(AddNode, NowWallS);
-            bCommittedAny = true;
+            else
+            {
+                FActiveSwap Pending;
+                Pending.Kind = ESwapKind::RootEntry;
+                Pending.RootNode = RootOf(AddNode);
+                Pending.EnteringNodes.Add(AddNode);
+                Pending.bNewRootAfterCover = bNewRootAfterCover;
+                ActiveSwaps.Add(MoveTemp(Pending));
+            }
         }
         for (const FSCPlanetNode& RemNode : SwapRes.RemovedFromDrawn)
         {
             if (ConsumedRemoved.Contains(RemNode) || IsNodeInActiveSwap(RemNode)) continue;
-            if (FBuiltTile* Entry = Built.Find(RemNode)) DestroyComponentTracked(Entry->ComponentHandle);
-            Drawn.Remove(RemNode);
+            if (!Budget.CanAfford(EstDestroyMs.Expected()))
+            {
+                bOutDeferred = true;
+                continue;
+            }
+            if (FBuiltTile* Entry = Built.Find(RemNode)) DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+            RemoveFromDrawn(RemNode);
+            Budget.FinishPiece();
             bCommittedAny = true;
+            bOutChanged = true;
         }
 
         if (!bCommittedAny)
@@ -971,6 +1103,7 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
     }
 
     // D. Drop built tiles that are neither drawn, nor in any active swap, nor wanted, nor needed as swap inner nodes.
+    //    Releases share the same 2 ms game-thread budget.
     TSet<FSCPlanetNode> AllBuiltNodes;
     AllBuiltNodes.Reserve(Built.Num());
     for (const TPair<FSCPlanetNode, FBuiltTile>& Pair : Built) AllBuiltNodes.Add(Pair.Key);
@@ -981,7 +1114,14 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
     for (const FSCPlanetNode& DropNode : DropCheck.DroppedFromBuilt)
     {
         if (Drawn.Contains(DropNode) || IsNodeInActiveSwap(DropNode)) continue;
-        RetireAndDropBuiltNode(DropNode);
+        if (!Budget.CanAfford(EstDestroyMs.Expected() + EstReleaseMs.Expected()))
+        {
+            bOutDeferred = true;
+            break;
+        }
+        RetireAndDropBuiltNode(DropNode, &Budget);
+        Budget.FinishPiece();
+        bOutChanged = true;
     }
 
     // Also drop any built tiles whose root went under the horizon and are not in active swaps.
@@ -993,10 +1133,21 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             OffHorizon.Add(Pair.Key);
         }
     }
-    for (const FSCPlanetNode& N : OffHorizon) RetireAndDropBuiltNode(N);
+    for (const FSCPlanetNode& N : OffHorizon)
+    {
+        if (!Budget.CanAfford(EstDestroyMs.Expected() + EstReleaseMs.Expected()))
+        {
+            bOutDeferred = true;
+            break;
+        }
+        RetireAndDropBuiltNode(N, &Budget);
+        Budget.FinishPiece();
+        bOutChanged = true;
+    }
 }
 
-void FSCPlanetFactory::LaunchNaniteUpgradeSwaps(double /*NowWallS*/, bool& bOutHadOverlap)
+void FSCPlanetFactory::LaunchNaniteUpgradeSwaps(double /*NowWallS*/, FFrameGtBudget& Budget, bool& bOutHadOverlap,
+                                                bool& bOutChanged, bool& bOutDeferred)
 {
     if (!Builder.ArePipelinesWarm()) return;
 
@@ -1006,18 +1157,26 @@ void FSCPlanetFactory::LaunchNaniteUpgradeSwaps(double /*NowWallS*/, bool& bOutH
         FBuiltTile* Entry = Built.Find(Node);
         if (!Entry || Entry->Form != ESCPlanetTileForm::Plain || Entry->PendingNaniteMeshHandle == 0) continue;
 
+        const double ExpectedUpgradeMs = EstRegisterMs.Expected() + EstDestroyMs.Expected() + EstReleaseMs.Expected();
+        if (!Budget.CanAfford(ExpectedUpgradeMs))
+        {
+            bOutDeferred = true;
+            break;
+        }
+
         const uint64 NewMesh = Entry->PendingNaniteMeshHandle;
         Entry->PendingNaniteMeshHandle = 0;
-        const uint64 NewComp = Builder.RegisterTileComponent(Node, NewMesh, ESCPlanetTileForm::Nanite);
+        const uint64 NewComp = RegisterComponentTracked(Node, NewMesh, ESCPlanetTileForm::Nanite, Budget);
 
         if (Builder.HasSceneProxy(NewComp))
         {
             // Nanite proxy ready on this same frame: retire plain component and release plain mesh immediately.
-            DestroyComponentTracked(Entry->ComponentHandle);
-            ReleaseMeshTracked(Entry->MeshHandle, ESCPlanetTileForm::Plain);
+            DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+            ReleaseMeshTracked(Entry->MeshHandle, ESCPlanetTileForm::Plain, &Budget);
             Entry->ComponentHandle = NewComp;
             Entry->MeshHandle = NewMesh;
             Entry->Form = ESCPlanetTileForm::Nanite;
+            DrawnPlainCount = FMath::Max(0, DrawnPlainCount - 1);
         }
         else
         {
@@ -1034,23 +1193,17 @@ void FSCPlanetFactory::LaunchNaniteUpgradeSwaps(double /*NowWallS*/, bool& bOutH
             ActiveSwaps.Add(MoveTemp(Pending));
             bOutHadOverlap = true;
         }
+        Budget.FinishPiece();
+        bOutChanged = true;
     }
 }
 
 void FSCPlanetFactory::CheckPartitionAndTelemetry(const TSet<uint64>& VisibleRoots, double /*NowWallS*/)
 {
-    // Track plain share across ticks once tiles are drawn.
-    int32 PlainCount = 0;
-    for (const FSCPlanetNode& D : Drawn)
-    {
-        if (const FBuiltTile* Entry = Built.Find(D); Entry && Entry->Form == ESCPlanetTileForm::Plain)
-        {
-            ++PlainCount;
-        }
-    }
+    // Track plain share in O(1) using DrawnPlainCount.
     if (!Drawn.IsEmpty())
     {
-        PlainShareSum += double(PlainCount) / double(Drawn.Num());
+        PlainShareSum += double(DrawnPlainCount) / double(Drawn.Num());
         ++PlainShareSamples;
     }
 
@@ -1223,7 +1376,7 @@ void FSCPlanetFactory::UpdateNaniteQueue(const FVector& CameraPositionM, const F
             const FBuiltTile* Entry = Built.Find(N);
             if (!Entry || Entry->Form != ESCPlanetTileForm::Plain || Entry->PendingNaniteMeshHandle != 0) continue;
             if (IsNodeInActiveSwap(N) || QueuedSet.Contains(N) || Shared->NaniteInFlight.Contains(N) ||
-                PendingInstallSet.Contains(N))
+                Shared->CompletedNaniteNodes.Contains(N) || PendingInstallSet.Contains(N))
             {
                 continue;
             }
@@ -1296,6 +1449,7 @@ void FSCPlanetFactory::UpdateNaniteQueue(const FVector& CameraPositionM, const F
                 FScopeLock Lock(&State->NaniteMutex);
                 State->NaniteInFlight.Remove(Job);
                 State->CompletedNanite.Add(MoveTemp(BuiltPayload));
+                State->CompletedNaniteNodes.Add(Job);
                 if (State->bCancelled.load() || State->NaniteQueue.IsEmpty() ||
                     State->ActiveNaniteWorkers > State->MaxNaniteWorkers)
                 {
@@ -1319,19 +1473,6 @@ void FSCPlanetFactory::Step(const FVector& CameraPositionM, const FVector& Camer
     if (bShutdown) return;
     LastStepWallS = NowWallS;
 
-    const double SafeDt = (DeltaSeconds > 0.0 && FMath::IsFinite(DeltaSeconds)) ? DeltaSeconds : 0.0;
-
-    // Track 2 s busy intervals before harvesting so in-flight work counts toward the current tick.
-    const bool bPlainBusy = !PlainInFlight.IsEmpty() || !PendingPlainInstall.IsEmpty();
-    PlainRate.NoteBusy(NowWallS, bPlainBusy ? SafeDt : 0.0, Config.RateWindowS);
-
-    bool bNaniteBusy = !PendingNaniteInstall.IsEmpty();
-    {
-        FScopeLock Lock(&Shared->NaniteMutex);
-        bNaniteBusy |= !Shared->NaniteInFlight.IsEmpty();
-    }
-    NaniteRate.NoteBusy(NowWallS, bNaniteBusy ? SafeDt : 0.0, Config.RateWindowS);
-
     if (!bHaveCameraState || !CameraPositionM.Equals(LastCameraPosM, 1e-4) ||
         !CameraVelocityMps.Equals(LastCameraVelMps, 1e-4))
     {
@@ -1339,10 +1480,62 @@ void FSCPlanetFactory::Step(const FVector& CameraPositionM, const FVector& Camer
         LastCameraVelMps = CameraVelocityMps;
         bHaveCameraState = true;
         bNeedSelection = true;
+        bWorkDirty = true;
     }
 
+    if (!bSawPipelinesWarm && Builder.ArePipelinesWarm())
+    {
+        bSawPipelinesWarm = true;
+        bWorkDirty = true;
+    }
+
+    bool bHasCompletedPlain = false;
+    {
+        FScopeLock Lock(&Shared->PlainMutex);
+        bHasCompletedPlain = !Shared->CompletedPlain.IsEmpty();
+    }
+    bool bHasNaniteWork = !PendingNaniteInstall.IsEmpty();
+    bool bNaniteInFlight = false;
+    {
+        FScopeLock Lock(&Shared->NaniteMutex);
+        bNaniteInFlight = !Shared->NaniteInFlight.IsEmpty();
+        bHasNaniteWork |= bNaniteInFlight || !Shared->NaniteQueue.IsEmpty() || !Shared->CompletedNanite.IsEmpty();
+    }
+
+    const int32 ActiveRetryCount = FailedTiles.Num() - GivenUpTileCount;
+
+    // O(1) idle fast path: when selection, built set, swaps, and queues are all unchanged, do nothing O(N).
+    if (!bWorkDirty && !bNeedSelection && ActiveSwaps.IsEmpty() && PlainInFlight.IsEmpty() &&
+        PendingPlainInstall.IsEmpty() && !bHasCompletedPlain && !bHasNaniteWork && ActiveRetryCount <= 0 &&
+        LastSelection.BudgetFallbacks == 0)
+    {
+        if (!Drawn.IsEmpty())
+        {
+            PlainShareSum += double(DrawnPlainCount) / double(Drawn.Num());
+            ++PlainShareSamples;
+        }
+        ++IdleStepsSkipped;
+        return;
+    }
+
+    ++FullWorkSteps;
+    const double SafeDt = (DeltaSeconds > 0.0 && FMath::IsFinite(DeltaSeconds)) ? DeltaSeconds : 0.0;
+
+    // Track 2 s busy intervals before harvesting so in-flight work counts toward the current tick.
+    const bool bPlainBusy = !PlainInFlight.IsEmpty() || !PendingPlainInstall.IsEmpty() || bHasCompletedPlain;
+    PlainRate.NoteBusy(NowWallS, bPlainBusy ? SafeDt : 0.0, Config.RateWindowS);
+
+    const bool bNaniteBusy = bNaniteInFlight || !PendingNaniteInstall.IsEmpty();
+    NaniteRate.NoteBusy(NowWallS, bNaniteBusy ? SafeDt : 0.0, Config.RateWindowS);
+
+    FFrameGtBudget Budget;
+    Budget.BudgetMs = Config.InstallBudgetMs;
+    bool bHadOverlapThisFrame = false;
+    bool bSwapChanged = false;
+    bool bDeferredByBudget = false;
+
     // 1. Harvest completed plain and Nanite worker builds.
-    HarvestWorkers(NowWallS);
+    const bool bHarvested = HarvestWorkers(NowWallS);
 
     // 2. Refresh selection before installing so obsolete completed tiles are discarded before InstallMesh.
     bool bSelectionFresh = false;
@@ -1352,16 +1545,6 @@ void FSCPlanetFactory::Step(const FVector& CameraPositionM, const FVector& Camer
         bSelectionFresh = true;
     }
 
-    // 3. Install ready plain and Nanite builds within the 2 ms game-thread budget.
-    ProcessInstalls(NowWallS);
-
-    // 4. Refresh selection if new tiles were installed or bound budget had fallbacks.
-    if (!bSelectionFresh && (bNeedSelection || HasActionablePlainRequests() || LastSelection.BudgetFallbacks > 0 ||
-                             (GivenUpTileCount == 0 && !DrawnEqualsWanted())))
-    {
-        RunSelection(CameraPositionM, CameraVelocityMps, NowWallS);
-    }
-
     TSet<uint64> VisibleRoots;
     VisibleRoots.Reserve(SCPlanetLattice::FaceCount);
     for (const FSCPlanetNode& W : LastSelection.Wanted)
@@ -1369,26 +1552,59 @@ void FSCPlanetFactory::Step(const FVector& CameraPositionM, const FVector& Camer
         VisibleRoots.Add(RootOf(W).Key());
     }
 
-    // 5. Advance existing proxy-gated swaps (retiring parents in the exact frame entering proxies appear).
-    bool bHadOverlapThisFrame = false;
-    AdvanceActiveSwaps(VisibleRoots, NowWallS, bHadOverlapThisFrame);
+    // 3. Advance existing proxy-gated swaps first (retiring parents in the exact frame entering proxies appear).
+    AdvanceActiveSwaps(VisibleRoots, NowWallS, Budget, bHadOverlapThisFrame, bSwapChanged);
 
-    // 6. Launch new refine/coarsen/root swaps and Nanite-over-plain upgrades (only once ground pipelines are warm).
-    LaunchNewSwaps(VisibleRoots, NowWallS, bHadOverlapThisFrame);
-    LaunchNaniteUpgradeSwaps(NowWallS, bHadOverlapThisFrame);
+    // 4. Launch any already-built swaps before installing new tiles so ready families cannot starve under the 2 ms cap.
+    LaunchNewSwaps(VisibleRoots, NowWallS, Budget, bHadOverlapThisFrame, bSwapChanged, bDeferredByBudget);
+
+    // 5. Install ready plain and Nanite builds within the remaining 2 ms game-thread budget.
+    ProcessInstalls(NowWallS, Budget, bDeferredByBudget);
+
+    // 6. Refresh selection if new tiles were installed or bound budget had fallbacks.
+    if (!bSelectionFresh && (bNeedSelection || HasActionablePlainRequests() || LastSelection.BudgetFallbacks > 0 ||
+                             (GivenUpTileCount == 0 && !DrawnEqualsWanted())))
+    {
+        RunSelection(CameraPositionM, CameraVelocityMps, NowWallS);
+        VisibleRoots.Reset();
+        for (const FSCPlanetNode& W : LastSelection.Wanted) VisibleRoots.Add(RootOf(W).Key());
+    }
+
+    // 7. Commit any swaps newly enabled by step 5 installs and start Nanite-over-plain upgrades (same 2 ms budget).
+    LaunchNewSwaps(VisibleRoots, NowWallS, Budget, bHadOverlapThisFrame, bSwapChanged, bDeferredByBudget);
+    LaunchNaniteUpgradeSwaps(NowWallS, Budget, bHadOverlapThisFrame, bSwapChanged, bDeferredByBudget);
     if (bHadOverlapThisFrame)
     {
         ++DoubleDrawFrames;
     }
+    if (Budget.SpentMs > 0.0)
+    {
+        GtWorstInstallTickMs = FMath::Max(GtWorstInstallTickMs, Budget.SpentMs);
+    }
 
-    // 7. Verify partition integrity (holes, 2:1 balance) and accumulate telemetry.
+    // 8. Verify partition integrity (holes, 2:1 balance) and accumulate telemetry.
     CheckPartitionAndTelemetry(VisibleRoots, NowWallS);
 
-    // 8. Launch plain workers for highest-priority unbuilt requests.
+    // 9. Launch plain workers for highest-priority unbuilt requests.
     LaunchPlainWorkers(NowWallS);
 
-    // 9. Prune unwanted Nanite entries, enqueue long-lived plain tiles, and launch Nanite workers.
+    // 10. Prune unwanted Nanite entries, enqueue long-lived plain tiles, and launch Nanite workers.
     UpdateNaniteQueue(CameraPositionM, CameraVelocityMps, NowWallS);
+
+    // Clear dirty flag once settled and no deferred or queued work remains.
+    bool bStillHasNanite = !PendingNaniteInstall.IsEmpty();
+    {
+        FScopeLock Lock(&Shared->NaniteMutex);
+        bStillHasNanite |= !Shared->NaniteQueue.IsEmpty() || !Shared->NaniteInFlight.IsEmpty() ||
+                           !Shared->CompletedNanite.IsEmpty();
+    }
+    if (!bDeferredByBudget && !bNeedSelection && !bSwapChanged && !bHarvested && ActiveSwaps.IsEmpty() &&
+        PlainInFlight.IsEmpty() && PendingPlainInstall.IsEmpty() && !bStillHasNanite && bSawPipelinesWarm &&
+        LastSelection.BudgetFallbacks == 0 && !HasActionablePlainRequests() &&
+        (GivenUpTileCount > 0 || DrawnEqualsWanted()))
+    {
+        bWorkDirty = false;
+    }
 }
 
 void FSCPlanetFactory::Shutdown()
@@ -1416,6 +1632,7 @@ void FSCPlanetFactory::Shutdown()
         {
             FScopeLock Lock(&Shared->NaniteMutex);
             Shared->CompletedNanite.Reset();
+            Shared->CompletedNaniteNodes.Reset();
             Shared->NaniteInFlight.Reset();
         }
     }
@@ -1425,8 +1642,8 @@ void FSCPlanetFactory::Shutdown()
     {
         if (Swap.Kind == ESwapKind::NaniteUpgrade)
         {
-            DestroyComponentTracked(Swap.UpgradeNewComp);
-            ReleaseMeshTracked(Swap.UpgradeNewMesh, ESCPlanetTileForm::Nanite);
+            DestroyComponentTracked(Swap.UpgradeNewComp, nullptr);
+            ReleaseMeshTracked(Swap.UpgradeNewMesh, ESCPlanetTileForm::Nanite, nullptr);
         }
     }
     ActiveSwaps.Reset();
@@ -1435,10 +1652,11 @@ void FSCPlanetFactory::Shutdown()
     Built.GetKeys(AllBuilt);
     for (const FSCPlanetNode& N : AllBuilt)
     {
-        RetireAndDropBuiltNode(N);
+        RetireAndDropBuiltNode(N, nullptr);
     }
     Built.Reset();
     Drawn.Reset();
+    DrawnPlainCount = 0;
     CatchingUpRoots.Reset();
     PlainInFlight.Reset();
     PendingPlainInstall.Reset();
@@ -1585,5 +1803,7 @@ FSCPlanetFactoryStats FSCPlanetFactory::Stats() const
     S.InstallRefusals = InstallRefusalCount;
     S.NaniteMeshesReleased = NaniteMeshesReleasedCount;
     S.NanitePagesUsed = Builder.UsedNanitePages();
+    S.FullWorkSteps = FullWorkSteps;
+    S.IdleStepsSkipped = IdleStepsSkipped;
     return S;
 }

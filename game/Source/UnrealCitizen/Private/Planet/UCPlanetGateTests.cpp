@@ -334,7 +334,7 @@ bool FUCPlanetGate1CmTest::RunTest(const FString&)
 #if WITH_EDITOR || SC_WITH_MESH_BUILDER
 namespace
 {
-struct FNaniteTileGrid
+struct FNaniteInputGrid
 {
     static constexpr int32 GridN = 16;
     FTransform CompTransform = FTransform::Identity;
@@ -345,17 +345,17 @@ struct FNaniteTileGrid
     TArray<uint32> Indices;
     TArray<int32> Bins[GridN * GridN];
 
-    void Build(const FSCNaniteFinestLevel& Finest, const FTransform& InCompTransform)
+    void Build(const FSCNaniteBuildCheck& Check, const FTransform& InCompTransform)
     {
         CompTransform = InCompTransform;
         InvTransform = InCompTransform.Inverse();
-        const int32 NumVerts = Finest.Positions.Num();
+        const int32 NumVerts = Check.InputPositions.Num();
         WorldPos.SetNumUninitialized(NumVerts);
         FVector2D Lo(BIG_NUMBER, BIG_NUMBER);
         FVector2D Hi(-BIG_NUMBER, -BIG_NUMBER);
         for (int32 V = 0; V < NumVerts; ++V)
         {
-            const FVector Local(Finest.Positions[V]);
+            const FVector Local(Check.InputPositions[V]);
             Lo.X = FMath::Min(Lo.X, Local.X);
             Lo.Y = FMath::Min(Lo.Y, Local.Y);
             Hi.X = FMath::Max(Hi.X, Local.X);
@@ -367,13 +367,13 @@ struct FNaniteTileGrid
         InvSpanXY.X = Span.X > 1e-3 ? (double(GridN) / Span.X) : 1.0;
         InvSpanXY.Y = Span.Y > 1e-3 ? (double(GridN) / Span.Y) : 1.0;
 
-        Indices = Finest.Indices;
+        Indices = Check.InputIndices;
         const int32 NumTris = Indices.Num() / 3;
         for (int32 T = 0; T < NumTris; ++T)
         {
-            const FVector3f& A = Finest.Positions[Indices[T * 3 + 0]];
-            const FVector3f& B = Finest.Positions[Indices[T * 3 + 1]];
-            const FVector3f& C = Finest.Positions[Indices[T * 3 + 2]];
+            const FVector3f& A = Check.InputPositions[Indices[T * 3 + 0]];
+            const FVector3f& B = Check.InputPositions[Indices[T * 3 + 1]];
+            const FVector3f& C = Check.InputPositions[Indices[T * 3 + 2]];
             const double TMinX = FMath::Min3(double(A.X), double(B.X), double(C.X));
             const double TMaxX = FMath::Max3(double(A.X), double(B.X), double(C.X));
             const double TMinY = FMath::Min3(double(A.Y), double(B.Y), double(C.Y));
@@ -423,8 +423,11 @@ struct FNaniteTileGrid
 };
 } // namespace
 
-// WP-W9 §5.3, row L: the 1 cm gate for the Nanite form (what Nanite keeps at its finest level, quantized onto
-// Resources.PositionPrecision, with trimmed error counted and proven by a trimmed negative control). Listed on $nightlyTests.
+// WP-W9 §5.3, row L: the 1 cm gate for the Nanite build path. Because the engine has no public API to decode
+// encoded Nanite cluster triangles, this gate proves (a) the exact input mesh handed to Nanite stays within 1 cm
+// of canonical ground and nothing was trimmed from it (Nanite::FResources::NumInputTriangles == source triangles,
+// with a trimmed negative control proving trimming is caught), and (b) adding the 3D position-quantization bound
+// from Nanite::FResources::PositionPrecision on top stays within 1 cm. Listed on $nightlyTests.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetGate1CmNaniteTest, "UnrealCitizen.Planet.Gate1CmNanite", PlanetGateFlags)
 bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
 {
@@ -493,7 +496,7 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
         FTransform CompTransform;
         UcPlanetTile UcTile{};
         TArray<UcPlanetPost> Posts;
-        FSCNaniteFinestLevel Finest;
+        FSCNaniteBuildCheck Check;
         FString BuildError;
         bool bBuilt = false;
     };
@@ -558,7 +561,7 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
         }
     }
 
-    // Build Nanite finest-level data for all 36 host-selected leaf tiles in parallel.
+    // Run Nanite's builder on all 36 host-selected leaf tiles in parallel.
     ParallelFor(Leaves.Num(), [&](int32 Idx) {
         FSelectedLeaf& Leaf = Leaves[Idx];
         FSCDerivedMesh Derived;
@@ -567,7 +570,7 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
             return;
         const FString Label = FString::Printf(TEXT("Gate1CmNanite_%u_%u_%u_%u"),
                                               Leaf.Node.Face, Leaf.Node.Level, Leaf.Node.I, Leaf.Node.J);
-        Leaf.bBuilt = FSCMeshes::BuildNaniteFinestLevel(Derived, Label, Leaf.Finest, Leaf.BuildError);
+        Leaf.bBuilt = FSCMeshes::BuildNaniteForGate(Derived, Label, Leaf.Check, Leaf.BuildError);
     });
 
     const double Bary[4][3] = {
@@ -581,10 +584,12 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
     constexpr int32 CellStride = 11;         // coprime to 62, covers both halves of cells evenly
 
     int32 TestedPoints = 0;
-    int32 NaniteMisses = 0;
+    int32 InputMisses = 0;
     int32 CanonicalMisses = 0;
     int32 Exceeds1Cm = 0;
-    double WorstNaniteErrMm = 0.0;
+    double WorstInputErrMm = 0.0;
+    double WorstQuantBoundMm = 0.0;
+    double WorstTotalBoundMm = 0.0;
     int32 MinPositionPrecision = MAX_int32;
     int32 SteepestIdx = 0;
     int32 SteepestReliefMm = -1;
@@ -592,13 +597,15 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
     for (int32 Idx = 0; Idx < Leaves.Num(); ++Idx)
     {
         const FSelectedLeaf& Leaf = Leaves[Idx];
-        if (!TestTrue(FString::Printf(TEXT("Nanite finest build succeeded (%s)"), *Leaf.BuildError), Leaf.bBuilt))
+        if (!TestTrue(FString::Printf(TEXT("Nanite gate build succeeded (%s)"), *Leaf.BuildError), Leaf.bBuilt))
             continue;
-        TestTrue(TEXT("Nanite produced clusters"), Leaf.Finest.NumClusters > 0);
-        TestTrue(TEXT("Nanite produced root pages"), Leaf.Finest.NumRootPages > 0);
-        TestEqual(TEXT("untrimmed planet Nanite keeps all source triangles"),
-                  Leaf.Finest.NumKeptTriangles, Leaf.Finest.NumSourceTriangles);
-        MinPositionPrecision = FMath::Min(MinPositionPrecision, Leaf.Finest.PositionPrecision);
+        TestTrue(TEXT("Nanite resource produced clusters"), Leaf.Check.NumClusters > 0);
+        TestTrue(TEXT("Nanite resource produced root pages"), Leaf.Check.NumRootPages > 0);
+        TestEqual(TEXT("Nanite resource trimmed zero triangles (NumInputTriangles == source)"),
+                  Leaf.Check.NumKeptTriangles, Leaf.Check.NumSourceTriangles);
+        MinPositionPrecision = FMath::Min(MinPositionPrecision, Leaf.Check.PositionPrecision);
+        const double TileQuantMm = Leaf.Check.MaxQuantizationShiftMm();
+        WorstQuantBoundMm = FMath::Max(WorstQuantBoundMm, TileQuantMm);
 
         const int32 ReliefMm = Leaf.UcTile.height_range_mm[1] - Leaf.UcTile.height_range_mm[0];
         if (ReliefMm > SteepestReliefMm)
@@ -607,8 +614,8 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
             SteepestIdx = Idx;
         }
 
-        FNaniteTileGrid Grid;
-        Grid.Build(Leaf.Finest, Leaf.CompTransform);
+        FNaniteInputGrid Grid;
+        Grid.Build(Leaf.Check, Leaf.CompTransform);
         const double ApproxRadiusCm = (BodyRadiusMm + 0.5 * double(Leaf.UcTile.height_range_mm[0] + Leaf.UcTile.height_range_mm[1])) * 0.1;
         const uint32 BaseI = Leaf.Node.I * 64u;
         const uint32 BaseJ = Leaf.Node.J * 64u;
@@ -628,14 +635,14 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
             const FVector Dir = (bUpperHalf ? (DA * W[0] + DD * W[1] + DC * W[2])
                                             : (DA * W[0] + DC * W[1] + DB * W[2])).GetSafeNormal();
 
-            double NaniteHitCm = 0.0;
-            if (!Grid.TraceRadial(Dir, ApproxRadiusCm, NaniteHitCm))
+            double InputHitCm = 0.0;
+            if (!Grid.TraceRadial(Dir, ApproxRadiusCm, InputHitCm))
             {
-                ++NaniteMisses;
+                ++InputMisses;
             }
             else
             {
-                const double NaniteHeightMm = NaniteHitCm * 10.0 - BodyRadiusMm;
+                const double InputHeightMm = InputHitCm * 10.0 - BodyRadiusMm;
                 double CanonicalHeightMm = 0.0;
                 if (!CanonicalCellHeightMm(*Host, BodyK, BodyRadiusMm, Dir, true, CanonicalHeightMm))
                 {
@@ -643,18 +650,18 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
                 }
                 else
                 {
-                    const double ErrMm = FMath::Abs(NaniteHeightMm - CanonicalHeightMm);
-                    WorstNaniteErrMm = FMath::Max(WorstNaniteErrMm, ErrMm);
-                    if (ErrMm > 10.0) ++Exceeds1Cm;
+                    const double InputErrMm = FMath::Abs(InputHeightMm - CanonicalHeightMm);
+                    const double TotalBoundMm = InputErrMm + TileQuantMm;
+                    WorstInputErrMm = FMath::Max(WorstInputErrMm, InputErrMm);
+                    WorstTotalBoundMm = FMath::Max(WorstTotalBoundMm, TotalBoundMm);
+                    if (TotalBoundMm > 10.0) ++Exceeds1Cm;
                 }
             }
             ++TestedPoints;
         }
     }
 
-    // Negative control: verify trimmed Nanite error is caught by the gate when KeepPercentTriangles / TrimRelativeError trims the mesh.
-    double WorstTrimmedErrMm = 0.0;
-    int32 TrimmedOver1Cm = 0;
+    // Negative control: verify the built Nanite::FResources reports fewer kept triangles when trimming is enabled.
     uint32 TrimmedKeptTris = 0;
     uint32 TrimmedSourceTris = 0;
     if (Leaves.IsValidIndex(SteepestIdx))
@@ -669,38 +676,12 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
             FMeshNaniteSettings TrimSettings = FSCMeshes::NaniteSettings(Derived);
             TrimSettings.KeepPercentTriangles = 0.05f;
             TrimSettings.TrimRelativeError = 5.0f;
-            FSCNaniteFinestLevel Trimmed;
+            FSCNaniteBuildCheck Trimmed;
             if (TestTrue(TEXT("built trimmed Nanite control: ") + TrimErr,
-                         FSCMeshes::BuildNaniteFinestLevel(Derived, TEXT("Gate1CmNanite_TrimControl"), Trimmed, TrimErr, &TrimSettings)))
+                         FSCMeshes::BuildNaniteForGate(Derived, TEXT("Gate1CmNanite_TrimControl"), Trimmed, TrimErr, &TrimSettings)))
             {
                 TrimmedKeptTris = Trimmed.NumKeptTriangles;
                 TrimmedSourceTris = Trimmed.NumSourceTriangles;
-                FNaniteTileGrid TrimGrid;
-                TrimGrid.Build(Trimmed, Steep.CompTransform);
-                const double ApproxRadiusCm = (BodyRadiusMm + 0.5 * double(Steep.UcTile.height_range_mm[0] + Steep.UcTile.height_range_mm[1])) * 0.1;
-                const uint32 BaseI = Steep.Node.I * 64u;
-                const uint32 BaseJ = Steep.Node.J * 64u;
-                for (int32 P = 0; P < PointsPerTile; ++P)
-                {
-                    const int32 CellIdx = (P * CellStride) % InteriorCells;
-                    const uint32 CI = BaseI + 1u + uint32(CellIdx % 62);
-                    const uint32 CJ = BaseJ + 1u + uint32(CellIdx / 62);
-                    const FVector DA = SCPlanetLattice::PostDirection(Steep.Node.Face, BodyK, CI, CJ);
-                    const FVector DB = SCPlanetLattice::PostDirection(Steep.Node.Face, BodyK, CI + 1, CJ);
-                    const FVector DC = SCPlanetLattice::PostDirection(Steep.Node.Face, BodyK, CI + 1, CJ + 1);
-                    const FVector DD = SCPlanetLattice::PostDirection(Steep.Node.Face, BodyK, CI, CJ + 1);
-                    const double* W = Bary[P & 3];
-                    const FVector Dir = ((P & 1) ? (DA * W[0] + DD * W[1] + DC * W[2])
-                                                 : (DA * W[0] + DC * W[1] + DB * W[2])).GetSafeNormal();
-                    double HitCm = 0.0, CanonMm = 0.0;
-                    if (TrimGrid.TraceRadial(Dir, ApproxRadiusCm, HitCm) &&
-                        CanonicalCellHeightMm(*Host, BodyK, BodyRadiusMm, Dir, true, CanonMm))
-                    {
-                        const double ErrMm = FMath::Abs(HitCm * 10.0 - BodyRadiusMm - CanonMm);
-                        WorstTrimmedErrMm = FMath::Max(WorstTrimmedErrMm, ErrMm);
-                        if (ErrMm > 10.0) ++TrimmedOver1Cm;
-                    }
-                }
             }
         }
     }
@@ -709,20 +690,22 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
     Host->Destroy();
 
     UE_LOGF(LogUCPlanetGateTest, Display,
-            "PLANET_GATE_1CM_NANITE points=%d tiles=%d faces=0x%02x min_pos_prec=%d nanite_misses=%d canonical_misses=%d "
-            "over_1cm=%d worst_nanite_mm=%.3f trim_kept=%u/%u trim_worst_mm=%.3f trim_over_1cm=%d",
-            TestedPoints, Leaves.Num(), FacesCoveredMask, MinPositionPrecision, NaniteMisses, CanonicalMisses,
-            Exceeds1Cm, WorstNaniteErrMm, TrimmedKeptTris, TrimmedSourceTris, WorstTrimmedErrMm, TrimmedOver1Cm);
+            "PLANET_GATE_1CM_NANITE points=%d tiles=%d faces=0x%02x min_pos_prec=%d input_misses=%d canonical_misses=%d "
+            "over_1cm=%d worst_input_mm=%.3f quant_bound_mm=%.3f total_bound_mm=%.3f trim_kept=%u/%u",
+            TestedPoints, Leaves.Num(), FacesCoveredMask, MinPositionPrecision, InputMisses, CanonicalMisses,
+            Exceeds1Cm, WorstInputErrMm, WorstQuantBoundMm, WorstTotalBoundMm, TrimmedKeptTris, TrimmedSourceTris);
 
-    TestEqual(TEXT("all 6 cube faces tested via Nanite finest level"), FacesCoveredMask, 0x3Fu);
-    TestTrue(TEXT("at least 10,000 interior points tested on Nanite finest level"), TestedPoints >= 10000);
-    TestEqual(TEXT("zero Nanite ray misses"), NaniteMisses, 0);
+    TestEqual(TEXT("all 6 cube faces tested via Nanite input + resource precision check"), FacesCoveredMask, 0x3Fu);
+    TestTrue(TEXT("at least 10,000 interior points tested on Nanite input mesh"), TestedPoints >= 10000);
+    TestEqual(TEXT("zero input mesh ray misses"), InputMisses, 0);
     TestEqual(TEXT("zero canonical ray misses"), CanonicalMisses, 0);
-    TestEqual(TEXT("zero Nanite points exceed 1 cm from canonical ground"), Exceeds1Cm, 0);
-    TestTrue(FString::Printf(TEXT("worst Nanite finest-level error %.3f mm <= 10 mm"), WorstNaniteErrMm), WorstNaniteErrMm <= 10.0);
-    TestTrue(FString::Printf(TEXT("trimmed negative control reduced triangles (%u < %u) and exceeded 1 cm (%.3f mm, %d points)"),
-                             TrimmedKeptTris, TrimmedSourceTris, WorstTrimmedErrMm, TrimmedOver1Cm),
-             TrimmedKeptTris < TrimmedSourceTris && WorstTrimmedErrMm > 10.0 && TrimmedOver1Cm > 0);
+    TestEqual(TEXT("zero points exceed 1 cm after adding Nanite PositionPrecision bound"), Exceeds1Cm, 0);
+    TestTrue(FString::Printf(TEXT("input error + PositionPrecision bound %.3f mm <= 10 mm (input=%.3f, quant=%.3f)"),
+                             WorstTotalBoundMm, WorstInputErrMm, WorstQuantBoundMm),
+             WorstTotalBoundMm <= 10.0);
+    TestTrue(FString::Printf(TEXT("trimmed negative control caught by Resources.NumInputTriangles (%u < %u)"),
+                             TrimmedKeptTris, TrimmedSourceTris),
+             TrimmedKeptTris < TrimmedSourceTris);
     TestEqual(TEXT("zero open handles after Nanite gate test"), AUCPlanetHost::OpenHandleCount(), 0);
     return !HasAnyErrors();
 }

@@ -19,6 +19,7 @@
 #include "Planet/UCPlanetHost.h"
 #include "Planet/UCPlanetOrbitKey.h"
 #include "Planet/UCPlanetRpc.h"
+#include "Planet/UCPlanetTileBuilder.h"
 #include "SCTerrainTile.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUCPlanetHostTest, Log, All);
@@ -550,6 +551,36 @@ bool FUCPlanetLaunchSettingsRefusalTest::RunTest(const FString&)
     TestTrue(TEXT("refusal names r.Nanite.Streaming.NumInitialRootPages"), Err.Contains(TEXT("r.Nanite.Streaming.NumInitialRootPages")));
     TestNull(TEXT("refused load leaves no host actor"), AUCPlanetHost::Find(World));
     TestEqual(TEXT("refused load leaks 0 handles"), AUCPlanetHost::OpenHandleCount(), 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetPipelineWarmupTest, "UnrealCitizen.Planet.PipelineWarmup", HostTestFlags)
+bool FUCPlanetPipelineWarmupTest::RunTest(const FString&)
+{
+    FUCPlanetPipelineWarmup Warmup;
+    // Before Start, warmup must NOT claim pipelines are already ready.
+    TestFalse(TEXT("default warmup starts not ready"), Warmup.IsReady());
+
+    // Submit an incomplete graph event (simulating async PSO compilation): IsReady() must wait for it.
+    FGraphEventRef PendingPso = FGraphEvent::CreateGraphEvent();
+    Warmup.StartWithEventsForTest({PendingPso});
+    TestFalse(TEXT("IsReady() returns false while submitted PSO event is incomplete"), Warmup.IsReady());
+    TestFalse(TEXT("IsReady() stays false on repeated polls while event is incomplete"), Warmup.IsReady());
+
+    // Completing the event must immediately flip IsReady() to true.
+    PendingPso->DispatchSubsequents();
+    TestTrue(TEXT("IsReady() becomes true once all submitted PSO events complete"), Warmup.IsReady());
+
+    // Submitting a new incomplete event after a previous warmup must reset readiness and wait again.
+    FGraphEventRef SecondPso = FGraphEvent::CreateGraphEvent();
+    Warmup.StartWithEventsForTest({SecondPso});
+    TestFalse(TEXT("new Start waits for newly submitted incomplete PSO event"), Warmup.IsReady());
+    SecondPso->DispatchSubsequents();
+    TestTrue(TEXT("IsReady() becomes true once second PSO event completes"), Warmup.IsReady());
+
+    // Empty event list (all PSOs already cached) is ready immediately.
+    Warmup.StartWithEventsForTest({});
+    TestTrue(TEXT("empty PSO event list is immediately ready"), Warmup.IsReady());
     return !HasAnyErrors();
 }
 

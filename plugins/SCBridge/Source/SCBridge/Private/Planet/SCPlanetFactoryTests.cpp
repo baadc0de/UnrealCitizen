@@ -1,10 +1,11 @@
 // WP-W9 §5.3, §5.4, row L: unit tests for FSCPlanetFactory and SCPlanetLaunchSettings using a deterministic slow
 // stand-in builder (no archive, no ucsim, no UWorld, each test well under 1 s).
-//   SCBridge.Planet.Factory.ProxyGatedSwap        ground pipelines gate; parent goes in exact frame all 4 children have proxies; <= 3 double-draw frames
+//   SCBridge.Planet.Factory.ProxyGatedSwap        ground pipelines gate; root proxy gate; parent goes in exact frame all 4 children have proxies; <= 3 double-draw frames
 //   SCBridge.Planet.Factory.NeighborGuard         four children wait while a drawn neighbour is coarser, then swap with 0 holes / 0 level jumps
-//   SCBridge.Planet.Factory.InstallBudgetRefusal  2 ms per-frame install budget; page-budget refusal keeps parent and waits 1 s before retry
-//   SCBridge.Planet.Factory.NaniteQueueAndRelease 1 build/step, settable workers, life > wait+2s gate, unwanted drop, proxy swap, immediate early release
+//   SCBridge.Planet.Factory.InstallBudgetRefusal  unified 2 ms GT budget (installs/registrations/swaps/releases, atomic 4-child swap, >=1 piece/frame); 1 s refusal wait
+//   SCBridge.Planet.Factory.NaniteQueueAndRelease 1 build/step, settable workers, life > wait+2s, unwanted drop, completed-job race guard, immediate early release
 //   SCBridge.Planet.Factory.SpeedRuleAndRate      2 s measured plain rate feeds selection's speed rule during a moving flight with 0 holes
+//   SCBridge.Planet.Factory.IdleStepCost          settled stationary factory does O(1) work (zero bounds/proxy/install/swap calls)
 //   SCBridge.Planet.Factory.LaunchSettings        required launch CVars pass when present and refuse in one line when missing or too low
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
@@ -19,8 +20,10 @@ constexpr EAutomationTestFlags FactoryTestFlags = EAutomationTestFlags_Applicati
 class FFlatBounds final : public ISCPlanetBounds
 {
 public:
+    mutable int32 Calls = 0;
     bool Bound(const FSCPlanetNode&, FSCPlanetHeightBound& Out) const override
     {
+        ++Calls;
         Out = {0.0, 0.0};
         return true;
     }
@@ -83,12 +86,17 @@ public:
     double NaniteBuildDurationS = 0.18;
     double PlainInstallMs = 0.2;
     double NaniteInstallMs = 0.2;
+    double RegisterComponentMs = 0.0;
+    double DestroyComponentMs = 0.0;
+    double ReleaseMeshMs = 0.0;
     int32 ProxyDelayFrames = 0;
     uint32 PagesPerNaniteTile = 10;
     uint32 PagePoolLimit = 10000;
 
     /** Optional per-node install refusal predicate (returns true to refuse with PageBudgetRefused). */
     TFunction<bool(const FSCPlanetNode&, ESCPlanetTileForm)> RefuseInstallFilter;
+    /** Optional hook invoked inside ArePipelinesWarm() (strictly between HarvestWorkers and UpdateNaniteQueue). */
+    TFunction<void()> OnBetweenHarvestAndQueue;
 
     // Instrumentation
     TArray<FPlainJob> PendingPlainJobs;
@@ -98,10 +106,28 @@ public:
     int32 TotalNaniteBuilds = 0;
     int32 MaxBuildsInSingleNaniteStep = 0;
     int32 CurrentStepBuilds = 0;
+    TMap<FSCPlanetNode, int32> NaniteBuildsPerNode;
     TMap<FSCPlanetNode, int32> InstallAttempts;
     int32 DestroyBeforeReleaseViolations = 0;
     int32 ReleasedNaniteMeshes = 0;
     uint32 UsedPages = 0;
+
+    // Per-operation call counters (for O(1) idle-step and budget tests)
+    mutable int32 HasSceneProxyCalls = 0;
+    int32 InstallCalls = 0;
+    int32 RegisterCalls = 0;
+    int32 DestroyCalls = 0;
+    int32 ReleaseCalls = 0;
+
+    void ResetCallCounters()
+    {
+        FlatBounds.Calls = 0;
+        HasSceneProxyCalls = 0;
+        InstallCalls = 0;
+        RegisterCalls = 0;
+        DestroyCalls = 0;
+        ReleaseCalls = 0;
+    }
 
     uint64 NextHandle = 1;
     TMap<uint64, FMeshState> Meshes;
@@ -109,7 +135,15 @@ public:
 
     const ISCPlanetBounds* Bounds() const override { return &FlatBounds; }
     bool SupportsNanite() const override { return bSupportsNanite; }
-    bool ArePipelinesWarm() const override { return bPipelinesWarm; }
+    bool ArePipelinesWarm() const override
+    {
+        if (OnBetweenHarvestAndQueue)
+        {
+            TFunction<void()> Hook = MoveTemp(const_cast<FStandInPlanetBuilder*>(this)->OnBetweenHarvestAndQueue);
+            Hook();
+        }
+        return bPipelinesWarm;
+    }
 
     void LaunchPlainBuild(const FSCPlanetNode& Node, TUniqueFunction<void(FSCPlanetBuiltPayload&&)>&& OnDone) override
     {
@@ -126,6 +160,7 @@ public:
     FSCPlanetBuiltPayload BuildNaniteOnWorker(const FSCPlanetNode& Node) override
     {
         ++TotalNaniteBuilds;
+        ++NaniteBuildsPerNode.FindOrAdd(Node);
         ++CurrentStepBuilds;
         MaxBuildsInSingleNaniteStep = FMath::Max(MaxBuildsInSingleNaniteStep, CurrentStepBuilds);
         FSCPlanetBuiltPayload P;
@@ -147,6 +182,7 @@ public:
     ESCPlanetInstallStatus InstallMesh(FSCPlanetBuiltPayload& Payload, uint64& OutMeshHandle,
                                        double& OutInstallMs, FString& OutError) override
     {
+        ++InstallCalls;
         ++InstallAttempts.FindOrAdd(Payload.Node);
         OutInstallMs = Payload.Form == ESCPlanetTileForm::Nanite ? NaniteInstallMs : PlainInstallMs;
         if (RefuseInstallFilter && RefuseInstallFilter(Payload.Node, Payload.Form))
@@ -170,8 +206,11 @@ public:
         return ESCPlanetInstallStatus::Installed;
     }
 
-    uint64 RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form) override
+    uint64 RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form,
+                                 double* OutMs = nullptr) override
     {
+        ++RegisterCalls;
+        if (OutMs) *OutMs = RegisterComponentMs;
         const uint64 Handle = NextHandle++;
         FCompState CS;
         CS.Node = Node;
@@ -185,17 +224,22 @@ public:
 
     bool HasSceneProxy(uint64 ComponentHandle) const override
     {
+        ++HasSceneProxyCalls;
         const FCompState* CS = Components.Find(ComponentHandle);
         return CS && CS->bHasProxy;
     }
 
-    void DestroyTileComponent(uint64 ComponentHandle) override
+    void DestroyTileComponent(uint64 ComponentHandle, double* OutMs = nullptr) override
     {
+        ++DestroyCalls;
+        if (OutMs) *OutMs = DestroyComponentMs;
         Components.Remove(ComponentHandle);
     }
 
-    void ReleaseMesh(uint64 MeshHandle, ESCPlanetTileForm Form) override
+    void ReleaseMesh(uint64 MeshHandle, ESCPlanetTileForm Form, double* OutMs = nullptr) override
     {
+        ++ReleaseCalls;
+        if (OutMs) *OutMs = ReleaseMeshMs;
         // Verify SCRuntimeMesh::Release contract: no living component may still reference this mesh.
         for (const TPair<uint64, FCompState>& Pair : Components)
         {
@@ -211,6 +255,24 @@ public:
             }
             Meshes.Remove(MeshHandle);
         }
+    }
+
+    /** Run one active Nanite worker immediately (for deterministic race tests). */
+    bool RunFirstNaniteWorkerNow()
+    {
+        if (ActiveNaniteWorkers.IsEmpty()) return false;
+        CurrentStepBuilds = 0;
+        ++TotalNaniteStepsRun;
+        const bool bKeepGoing = ActiveNaniteWorkers[0].StepFn();
+        if (bKeepGoing)
+        {
+            ActiveNaniteWorkers[0].NextReadyAtS = NowS + NaniteBuildDurationS;
+        }
+        else
+        {
+            ActiveNaniteWorkers.RemoveAtSwap(0, EAllowShrinking::No);
+        }
+        return true;
     }
 
     uint32 UsedNanitePages() const override { return UsedPages; }
@@ -331,10 +393,12 @@ bool FSCPlanetFactoryProxySwapTest::RunTest(const FString&)
     TestEqual(TEXT("zero components registered before ground pipelines are warm"), Builder.Components.Num(), 0);
     TestFalse(TEXT("factory not settled while pipelines cold"), Factory.IsSettled());
 
-    // 2. Warm pipelines: verify parent {0,0,0,0} stays registered while its 4 children await proxies,
-    //    and disappears in the EXACT frame all 4 children have proxies (with <= 3 frames of double drawing).
+    // 2. Warm pipelines: verify a newly visible root does NOT count as drawn until its proxy stands,
+    //    then parent {0,0,0,0} stays registered while its 4 children await proxies and disappears in the EXACT
+    //    frame all 4 children have proxies (with <= 3 frames of double drawing).
     Builder.bPipelinesWarm = true;
     const FSCPlanetNode Root0{0, 0, 0, 0};
+    bool bSawRootWaitingForProxy = false;
     bool bSawOverlapWithParent = false;
     bool bParentRetiredOnExactProxyFrame = false;
 
@@ -346,6 +410,18 @@ bool FSCPlanetFactoryProxySwapTest::RunTest(const FString&)
         const bool bAllFourProxiesBefore = (ChildrenBefore == 4) && Builder.AllChildrenHaveProxies(Root0);
 
         Factory.Step(CamPos, FVector::ZeroVector, Builder.NowS, 0.016);
+
+        if (K == 0)
+        {
+            // On the frame Root0 registers with ProxyDelayFrames == 2, its component exists but has no proxy yet:
+            // it must NOT be counted as drawn until its proxy stands.
+            TestTrue(TEXT("Root0 registered on first warm frame"), Builder.IsNodeRegistered(Root0));
+            TestEqual(TEXT("root does not count as drawn before its proxy stands"), Factory.Stats().TilesDrawn, 0);
+            TArray<FSCPlanetDrawnTile> DrawnNow;
+            Factory.GetDrawnTiles(DrawnNow);
+            TestEqual(TEXT("GetDrawnTiles excludes root without proxy"), DrawnNow.Num(), 0);
+            bSawRootWaitingForProxy = true;
+        }
 
         const bool bParentAfter = Builder.IsNodeRegistered(Root0);
         const int32 ChildrenAfter = Builder.RegisteredChildCount(Root0);
@@ -365,6 +441,7 @@ bool FSCPlanetFactoryProxySwapTest::RunTest(const FString&)
 
     const FSCPlanetFactoryStats St = Factory.Stats();
     TestTrue(TEXT("factory settled cleanly"), Factory.IsSettled());
+    TestTrue(TEXT("verified root waited for proxy before counting as drawn"), bSawRootWaitingForProxy);
     TestTrue(TEXT("saw 4 children registered alongside parent while waiting for proxies"), bSawOverlapWithParent);
     TestTrue(TEXT("parent went in the exact frame all four children had proxies"), bParentRetiredOnExactProxyFrame);
     TestEqual(TEXT("exact 2-frame proxy delay -> max double-draw frames == 2"), St.MaxDoubleDrawFrames, 2);
@@ -445,12 +522,17 @@ bool FSCPlanetFactoryNeighborGuardTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetFactoryInstallBudgetRefusalTest, "SCBridge.Planet.Factory.InstallBudgetRefusal", FactoryTestFlags)
 bool FSCPlanetFactoryInstallBudgetRefusalTest::RunTest(const FString&)
 {
-    // Part A: 2 ms game-thread install budget installs only what fits in 2 ms per tick (not a fixed count of 8).
+    // Part A: unified 2 ms game-thread budget stops BEFORE exceeding 2 ms (at 0.75 ms/tile, installs 2 tiles = 1.50 ms,
+    // never 3 tiles = 2.25 ms), accounts for registrations/swaps/releases in the same budget, keeps 4-child refine
+    // swaps atomic in one frame, and always performs at least one piece per frame so progress never stalls.
     {
         FStandInPlanetBuilder Builder;
         Builder.bSupportsNanite = false;
         Builder.PlainBuildDurationS = 0.01;
-        Builder.PlainInstallMs = 0.75; // 3 tiles = 2.25 ms -> stops after 3 tiles per frame, never 8!
+        Builder.PlainInstallMs = 0.75; // 2 tiles = 1.50 ms <= 2.0 ms; 3rd tile would be 2.25 ms -> stopped before 3rd!
+        Builder.RegisterComponentMs = 0.20;
+        Builder.DestroyComponentMs = 0.05;
+        Builder.ReleaseMeshMs = 0.10;
         Builder.ProxyDelayFrames = 0;
 
         FSCPlanetFactoryConfig Cfg;
@@ -462,16 +544,75 @@ bool FSCPlanetFactoryInstallBudgetRefusalTest::RunTest(const FString&)
         FSCPlanetFactory Factory(Body, Builder, Cfg);
         const FVector CamPos(Body.RadiusM + 2000.0, 0.0, 0.0);
 
-        // Tick 1 launches workers (up to 16), Tick 2 harvests all 16 completed plain builds and runs 1 install budget tick.
+        // Tick 1 launches workers (up to 16), Tick 2 harvests all 16 completed plain builds and runs 1 budgeted tick.
         Builder.AdvanceFrame(0.016);
         Factory.Step(CamPos, FVector::ZeroVector, Builder.NowS, 0.016);
         Builder.AdvanceFrame(0.016);
         Factory.Step(CamPos, FVector::ZeroVector, Builder.NowS, 0.016);
 
         const FSCPlanetFactoryStats Mid = Factory.Stats();
-        TestEqual(TEXT("2 ms budget at 0.75 ms/tile installs 3 tiles in one tick (not 8)"), int32(Mid.TilesInstalledPlain), 3);
+        TestEqual(TEXT("2 ms budget at 0.75 ms/tile installs 2 tiles (1.50 ms <= 2.0 ms, never 2.25 ms)"),
+                  int32(Mid.TilesInstalledPlain), 2);
+        TestTrue(TEXT("tick GT work stayed within 2 ms budget"), Mid.GtWorstInstallTickMs <= 2.0 + 1e-6);
         TestTrue(TEXT("remaining completed tiles stay queued for subsequent frames"), Mid.PlainPendingInstall > 0);
         TestNearlyEqual(TEXT("gt_ms_per_tile reports 0.75 ms"), Mid.GtMsPerTile, 0.75, 1e-4);
+
+        // Continue to settle: every frame must respect the 2 ms budget across installs + registrations + destroys + releases,
+        // and the 4 children of Root0 must register all 4 together in one frame when Root0 refines (never 1..3).
+        const FSCPlanetNode Root0{0, 0, 0, 0};
+        bool bRoot0RefinedAtomically = false;
+        bool bRoot0Seen = Builder.IsNodeRegistered(Root0);
+        for (int32 K = 0; K < 80 && !Factory.IsSettled(); ++K)
+        {
+            Builder.AdvanceFrame(0.016);
+            const bool bRoot0Before = Builder.IsNodeRegistered(Root0);
+            Factory.Step(CamPos, FVector::ZeroVector, Builder.NowS, 0.016);
+            const bool bRoot0After = Builder.IsNodeRegistered(Root0);
+            if (bRoot0After) bRoot0Seen = true;
+            const int32 C = Builder.RegisteredChildCount(Root0);
+            if (bRoot0Before && bRoot0After)
+            {
+                TestTrue(TEXT("while Root0 is drawn, its children register 0 or all 4 together"), C == 0 || C == 4);
+            }
+            else if (bRoot0Before && !bRoot0After)
+            {
+                TestEqual(TEXT("when Root0 refines, all 4 children are registered together in one frame"), C, 4);
+                bRoot0RefinedAtomically = (C == 4);
+            }
+        }
+        const FSCPlanetFactoryStats Settled = Factory.Stats();
+        TestTrue(TEXT("Root0 was drawn and refined atomically into 4 children in one frame"), bRoot0Seen && bRoot0RefinedAtomically);
+        TestTrue(TEXT("budgeted factory settled cleanly"), Factory.IsSettled());
+        TestTrue(FString::Printf(TEXT("worst GT tick %.3f ms <= 2.0 ms across installs, swaps, and releases"),
+                                 Settled.GtWorstInstallTickMs),
+                 Settled.GtWorstInstallTickMs <= 2.0 + 1e-6);
+        Factory.Shutdown();
+    }
+
+    // Part A2: when a single piece costs more than the 2 ms budget (3.0 ms), at least one piece still runs per frame.
+    {
+        FStandInPlanetBuilder Builder;
+        Builder.bSupportsNanite = false;
+        Builder.PlainBuildDurationS = 0.01;
+        Builder.PlainInstallMs = 3.0;
+        Builder.ProxyDelayFrames = 0;
+
+        FSCPlanetFactoryConfig Cfg;
+        Cfg.PlainWorkers = 4;
+        Cfg.ColdStartPlainWorkers = 4;
+        Cfg.InstallBudgetMs = 2.0;
+
+        const FSCPlanetBody Body = SmallFactoryBody(/*LeafLevel*/ 0, 10000.0);
+        FSCPlanetFactory Factory(Body, Builder, Cfg);
+        const FVector CamPos(Body.RadiusM + 2000.0, 0.0, 0.0);
+
+        Builder.AdvanceFrame(0.016);
+        Factory.Step(CamPos, FVector::ZeroVector, Builder.NowS, 0.016);
+        Builder.AdvanceFrame(0.016);
+        Factory.Step(CamPos, FVector::ZeroVector, Builder.NowS, 0.016);
+
+        TestEqual(TEXT("single 3 ms tile still installs 1 piece per frame without stalling"),
+                  int32(Factory.Stats().TilesInstalledPlain), 1);
         Factory.Shutdown();
     }
 
@@ -645,6 +786,123 @@ bool FSCPlanetFactoryNaniteQueueTest::RunTest(const FString&)
     TestEqual(TEXT("0 Nanite pages leaked after Shutdown"), Builder.UsedNanitePages(), 0u);
     TestEqual(TEXT("0 component-before-release violations"), Builder.DestroyBeforeReleaseViolations, 0);
     (void)WantedCount;
+
+    // 3. Race guard: a Nanite job that completes strictly BETWEEN HarvestWorkers and UpdateNaniteQueue must count
+    //    as taken until harvested and installed, never queued a second time.
+    {
+        FStandInPlanetBuilder RaceBuilder;
+        RaceBuilder.bSupportsNanite = true;
+        RaceBuilder.PlainBuildDurationS = 0.01;
+        RaceBuilder.NaniteBuildDurationS = 1.0; // slow so we trigger completion via hook inside Step
+        RaceBuilder.ProxyDelayFrames = 0;
+
+        FSCPlanetFactoryConfig RaceCfg;
+        RaceCfg.PlainWorkers = 4;
+        RaceCfg.ColdStartPlainWorkers = 4;
+        RaceCfg.NaniteWorkers = 1;
+        RaceCfg.InstallBudgetMs = 2.0;
+
+        const FSCPlanetBody SmallBody = SmallFactoryBody(/*LeafLevel*/ 0, 10000.0);
+        FSCPlanetFactory RaceFactory(SmallBody, RaceBuilder, RaceCfg);
+        const FVector CamPos(SmallBody.RadiusM + 500.0, 0.0, 0.0);
+
+        // Settle the single visible root {0,0,0,0} in plain form and let the Nanite worker pick it up.
+        for (int32 K = 0; K < 20; ++K)
+        {
+            RaceBuilder.AdvanceFrame(0.016);
+            RaceFactory.Step(CamPos, FVector::ZeroVector, RaceBuilder.NowS, 0.016);
+            if (RaceFactory.IsSettled() && RaceFactory.Stats().NaniteInFlight >= 1) break;
+        }
+        const FSCPlanetNode Root0{0, 0, 0, 0};
+        TestEqual(TEXT("1 Nanite worker active before mid-step completion"), RaceBuilder.ActiveNaniteWorkers.Num(), 1);
+
+        // Trigger the Nanite worker's completion strictly between HarvestWorkers and UpdateNaniteQueue on the next Step.
+        bool bHookRan = false;
+        RaceBuilder.OnBetweenHarvestAndQueue = [&RaceBuilder, &bHookRan]() {
+            bHookRan = RaceBuilder.RunFirstNaniteWorkerNow();
+        };
+        RaceBuilder.AdvanceFrame(0.016);
+        RaceFactory.Step(CamPos, FVector::ZeroVector, RaceBuilder.NowS, 0.016);
+
+        TestTrue(TEXT("mid-step Nanite completion hook executed between harvest and queue"), bHookRan);
+        TestEqual(TEXT("completed Nanite job was NOT re-queued during the same Step"), RaceFactory.Stats().NaniteQueued, 0);
+        TestEqual(TEXT("no duplicate Nanite worker launched"), RaceFactory.Stats().NaniteInFlight, 0);
+
+        // Drain the harvested job into its installed Nanite mesh and confirm Root0 was built strictly ONCE.
+        for (int32 K = 0; K < 10 && RaceFactory.HasPendingNaniteWork(); ++K)
+        {
+            RaceBuilder.AdvanceFrame(0.016);
+            RaceFactory.Step(CamPos, FVector::ZeroVector, RaceBuilder.NowS, 0.016);
+        }
+        TestEqual(TEXT("Root0 upgraded to Nanite"), RaceFactory.Stats().TilesDrawnNanite, RaceFactory.Stats().TilesWanted);
+        TestEqual(TEXT("Root0 was built by Nanite strictly once (zero double builds)"),
+                  RaceBuilder.NaniteBuildsPerNode.FindRef(Root0), 1);
+        RaceFactory.Shutdown();
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetFactoryIdleStepTest, "SCBridge.Planet.Factory.IdleStepCost", FactoryTestFlags)
+bool FSCPlanetFactoryIdleStepTest::RunTest(const FString&)
+{
+    FStandInPlanetBuilder Builder;
+    Builder.bSupportsNanite = false;
+    Builder.PlainBuildDurationS = 0.01;
+    Builder.PlainInstallMs = 0.1;
+    Builder.ProxyDelayFrames = 0;
+
+    FSCPlanetFactoryConfig Cfg;
+    Cfg.PlainWorkers = 8;
+    Cfg.ColdStartPlainWorkers = 8;
+    Cfg.InstallBudgetMs = 4.0;
+
+    const FSCPlanetBody Body = SmallFactoryBody(/*LeafLevel*/ 3, 10000.0);
+    FSCPlanetFactory Factory(Body, Builder, Cfg);
+    const FVector CamPos(Body.RadiusM + 800.0, 0.0, 0.0);
+
+    // Settle a multi-tile view, then let one post-settle step latch the clean state.
+    for (int32 K = 0; K < 120; ++K)
+    {
+        Builder.AdvanceFrame(0.016);
+        Factory.Step(CamPos, FVector::ZeroVector, Builder.NowS, 0.016);
+        if (Factory.IsSettled()) break;
+    }
+    TestTrue(TEXT("settled before idle check"), Factory.IsSettled());
+    TestTrue(TEXT("multiple tiles drawn before idle check"), Factory.Stats().TilesDrawn >= 16);
+
+    // One confirming step clears bWorkDirty once everything is settled.
+    Builder.AdvanceFrame(0.016);
+    Factory.Step(CamPos, FVector::ZeroVector, Builder.NowS, 0.016);
+
+    Builder.ResetCallCounters();
+    const int64 WorkBefore = Factory.Stats().FullWorkSteps;
+    const int64 IdleBefore = Factory.Stats().IdleStepsSkipped;
+
+    constexpr int32 IdleFrames = 50;
+    for (int32 K = 0; K < IdleFrames; ++K)
+    {
+        Builder.AdvanceFrame(0.016);
+        Factory.Step(CamPos, FVector::ZeroVector, Builder.NowS, 0.016);
+    }
+
+    const FSCPlanetFactoryStats AfterIdle = Factory.Stats();
+    TestEqual(TEXT("zero FullWorkSteps across 50 stationary frames"), AfterIdle.FullWorkSteps - WorkBefore, int64(0));
+    TestEqual(TEXT("all 50 stationary frames took O(1) idle fast path"), AfterIdle.IdleStepsSkipped - IdleBefore, int64(IdleFrames));
+    TestEqual(TEXT("zero Bounds calls while stationary"), Builder.FlatBounds.Calls, 0);
+    TestEqual(TEXT("zero HasSceneProxy calls while stationary"), Builder.HasSceneProxyCalls, 0);
+    TestEqual(TEXT("zero InstallMesh calls while stationary"), Builder.InstallCalls, 0);
+    TestEqual(TEXT("zero RegisterTileComponent calls while stationary"), Builder.RegisterCalls, 0);
+    TestEqual(TEXT("zero DestroyTileComponent calls while stationary"), Builder.DestroyCalls, 0);
+    TestEqual(TEXT("zero ReleaseMesh calls while stationary"), Builder.ReleaseCalls, 0);
+
+    // Moving the camera wakes the factory on the very next Step.
+    const FVector MovedCam(Body.RadiusM + 800.0, 500.0, 0.0);
+    Builder.AdvanceFrame(0.016);
+    Factory.Step(MovedCam, FVector::ZeroVector, Builder.NowS, 0.016);
+    TestEqual(TEXT("moving camera immediately resumes full work step"),
+              Factory.Stats().FullWorkSteps - WorkBefore, int64(1));
+
+    Factory.Shutdown();
     return !HasAnyErrors();
 }
 
