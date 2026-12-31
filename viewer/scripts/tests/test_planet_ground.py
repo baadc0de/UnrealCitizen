@@ -6,6 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import planet_ground
 from planet_ground import PALETTE, PERIOD_M, SINE_PERIODS, WRAP
 
 
@@ -30,6 +31,17 @@ class GroundMaterialTests(unittest.TestCase):
         for name in ("soil", "scree", "rock", "sand", "dry_cover", "wet_cover", "litter", "snow"):
             self.assertEqual(len(PALETTE[name]), 3)
             self.assertTrue(all(isinstance(value, int) and 0 <= value <= 255 for value in PALETTE[name]))
+
+    def test_patch_join_keeps_the_same_texture_from_both_cells(self):
+        code = planet_ground.PATCH_JOIN.removeprefix("return ").removesuffix(";")
+        for straight in (0.25, 0.75):
+            for turned in (0.125, 0.875):
+                def sample(weight):
+                    return eval(code, {"__builtins__": {}}, {"Straight": straight, "Turned": turned, "Blend": weight})
+
+                self.assertEqual(sample(0.0), straight)
+                self.assertEqual(sample(0.5), (straight + turned) / 2)
+                self.assertEqual(sample(1.0), turned)
 
 
 if __name__ == "__main__":

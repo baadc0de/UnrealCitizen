@@ -14,6 +14,8 @@ PALETTE = json.loads((HERE / "planet_palette.json").read_text(encoding="utf-8"))
 
 WRAP = "return P - floor(P / Period) * Period;"
 
+PATCH_JOIN = "return Straight + Blend * (Turned - Straight);"
+
 FACE = """float3 p = normalize(Position);
 float3 a = abs(p);
 uint axis = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);

@@ -24,7 +24,7 @@ import zlib
 import unreal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from planet_ground import FACE, NEAR_COLOUR, PALETTE, ROCK_AXES, SINE_PERIODS, WRAP
+from planet_ground import FACE, NEAR_COLOUR, PALETTE, PATCH_JOIN, ROCK_AXES, SINE_PERIODS, WRAP
 
 ROOT = "/SCBridge/Materials"
 TEX = ROOT + "/Textures"
@@ -1865,12 +1865,15 @@ def ground_master():
 
     def gradients(source):
         # A wrap changes the sample coordinates, but must not change their mip gradients.
-        return [rotate(g.op(cls, source, names=("",))) for cls in (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY)]
+        return [g.op(cls, source, names=("",)) for cls in (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY)]
 
     derivatives = gradients(uv0)
-    detail = g.mul(part(g, turn, "b"), g.custom("return S == 1 ? 1 - smoothstep(5000, 30000, D) : 0;", f1,
+    turned_derivatives = [rotate(grad) for grad in derivatives]
+    patch_blend = part(g, turn, "b")
+    strength = planet_value(g.const(1.0), patch_blend)
+    detail = g.mul(strength, g.custom("return S == 1 ? 1 - smoothstep(5000, 30000, D) : 0;", f1,
                                                   D=distance, S=part(g, turn, "a")))
-    grain = g.mul(part(g, turn, "b"), g.custom("return S == 1 ? 1 : (S == 12 ? 0.42 : 0.30);",
+    grain = g.mul(strength, g.custom("return S == 1 ? 1 : (S == 12 ? 0.42 : 0.30);",
                                                 f1, S=part(g, turn, "a")))
     macro = g.custom(GROUND_MACRO, f2, UV=uv, Wrap=wrap, Macro=macro_length)
     up = g.normalize(world)
@@ -1887,6 +1890,8 @@ def ground_master():
         """, f1, R=radius, Delta=delta, Up=up)
     z = g.add(radial, g.primitive_scalar("GroundOffsetZ", 2, 0.0, "Planet"))
     projections = [join(part(g, raw_uv, channel), z) for channel in "gr"]
+    straight_sides = [(wrap_uv(raw, raw), gradients(raw)) for raw in projections]
+    turned_sides = [(rotate(value), [rotate(grad) for grad in grads]) for value, grads in straight_sides]
     rock_weights = g.custom(ROCK_AXES, f3, Face=part(g, face, "b"), Up=up,
                             N=(g.node(unreal.MaterialExpressionVertexNormalWS), ""))
     layers, heights, roles = [], [], []
@@ -1899,22 +1904,30 @@ def ground_master():
             return (g.op(unreal.MaterialExpressionDivide, value, period),
                     [g.op(unreal.MaterialExpressionDivide, grad, period) for grad in dxdy])
 
-        tc, grads = coords(turned_uv, derivatives)
-        sides = [coords(rotate(wrap_uv(raw, raw)), gradients(raw)) for raw in projections] if i == 3 else []
-
         def surface_map(name, fallback, sampler):
-            def sample(coordinates, derivatives):
+            def sample(value, derivatives):
+                coordinates, derivatives = coords(value, derivatives)
                 texture = g.texture(f"{name}{i}", fallback, sampler, coordinates, p)
                 texture.set_editor_property("mip_value_mode", unreal.TextureMipValueMode.TMVM_DERIVATIVE)
                 for grad, pin in zip(derivatives, ("DDX(UVs)", "DDY(UVs)")):
                     g.link(*grad, texture, pin)
                 return (texture, "RGB")
 
-            xy = sample(tc, grads)
-            if not sides:
+            def project(xy, sides):
+                if i == 3:
+                    yz, xz = (sample(*projection) for projection in sides)
+                    return g.custom("return X * W.x + Y * W.y + Z * W.z;", f3, X=yz, Y=xz, Z=xy, W=rock_weights)
                 return xy
-            yz, xz = (sample(*projection) for projection in sides)
-            blended = g.custom("return X * W.x + Y * W.y + Z * W.z;", f3, X=yz, Y=xz, Z=xy, W=rock_weights)
+
+            xy = sample(turned_uv, turned_derivatives)
+            turned = project(xy, turned_sides)
+            straight = project(sample(uv, derivatives), straight_sides)
+            if sampler == ST.SAMPLERTYPE_NORMAL:
+                # Combine both samples in the turned basis. The final normal rotates back to the tile's tangent basis.
+                straight = g.custom("return float3(A.x * N.x - A.y * N.y, A.y * N.x + A.x * N.y, N.z);", f3,
+                                    A=axis, N=straight)
+            # At either side of a join both cells reach the same unturned picture, with its detail intact.
+            blended = g.custom(PATCH_JOIN, f3, Straight=straight, Turned=turned, Blend=patch_blend)
             return planet_value(blended, xy)
 
         picture = surface_map("Color", g.white, ST.SAMPLERTYPE_COLOR)
