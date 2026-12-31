@@ -151,6 +151,7 @@ bool Instance(const FReaderObject& O, FSCSceneInstance& Out, FString& Error, con
     if (!O) { Error = TEXT("Expected scene instance object"); return false; }
     // Keep the entire light record, including the optional camera fade distances and widths.
     for (const auto& V : ReaderArray(O, TEXT("lights"))) if (V->Type == EJson::Object) Out.LightJson.Add(Json(V->AsObject()));
+    for (const auto& V : ReaderArray(O, TEXT("fog_volumes"))) if (V->Type == EJson::Object) Out.FogVolumeJson.Add(Json(V->AsObject()));
     ReadThrusters(O, Out);
     Out.EntityName = String(O, TEXT("entity_name"));
     Out.DisplayName = String(O, TEXT("display_name"));
@@ -905,6 +906,8 @@ bool FSCPackageReader::Read(const FSCPackageSource& Source, FSCSceneManifest& Ou
     if (!Scene->TryGetObjectField(TEXT("root_entity"), Root)) { Error = TEXT("Scene has no root_entity object"); return false; }
     FString Detail;
     if (!Instance(*Root, Out.Root, Detail)) { Out.Root.ImportWarning = Detail; Warn(TEXT("root_entity"), Detail); }
+    for (const auto& V : ReaderArray(Scene, TEXT("fog_volumes")))
+        if (V->Type == EJson::Object) Out.Root.FogVolumeJson.Add(Json(V->AsObject()));
     // WP-P3: the vehicle's physics-grid volume, in the native SC frame (metres) of the root entity.
     if (const FReaderObject* Grid; (*Root)->TryGetObjectField(TEXT("physics_grid"), Grid))
     {

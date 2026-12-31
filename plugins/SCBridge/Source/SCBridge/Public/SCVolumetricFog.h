@@ -1,11 +1,23 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Components/StaticMeshComponent.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "SCVolumetricFog.generated.h"
 
 class AExponentialHeightFog;
 class UExponentialHeightFogComponent;
+
+/** A saved volume primitive that requests the host when registered in a game world. */
+UCLASS()
+class SCBRIDGE_API USCFogVolumeComponent : public UStaticMeshComponent
+{
+    GENERATED_BODY()
+
+protected:
+    void OnRegister() override;
+    void OnUnregister() override;
+};
 
 struct FSCVolumetricFogSky
 {
@@ -25,6 +37,8 @@ class SCBRIDGE_API USCVolumetricFog : public UWorldSubsystem
 public:
     void SetSky(TOptional<FSCVolumetricFogSky> Settings);
     UExponentialHeightFogComponent* GetSkyFog() const;
+    void RegisterVolume(USCFogVolumeComponent& Volume);
+    void UnregisterVolume(USCFogVolumeComponent& Volume);
     void Deinitialize() override;
 
 private:
@@ -32,6 +46,7 @@ private:
     void Release();
 
     TOptional<FSCVolumetricFogSky> Sky;
+    TSet<TWeakObjectPtr<USCFogVolumeComponent>> Volumes;
     TWeakObjectPtr<AExponentialHeightFog> Actor;
     TSharedPtr<class FSCVolumetricFogCVars> CVars;
 };

@@ -5,6 +5,12 @@
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 
+namespace
+{
+// Small positive density keeps the voxelization pass active for the authored primitives.
+const FSCVolumetricFogSky IndoorFog{FVector::ZeroVector, 1e-6f, 0.f, 0.65f, 18000.f};
+}
+
 // Froxel grid and history for crisp near-ship volumetric shafts while a world uses volumetric fog.
 class FSCVolumetricFogCVars
 {
@@ -56,10 +62,36 @@ UExponentialHeightFogComponent* USCVolumetricFog::GetSkyFog() const
     return Sky && Actor.IsValid() ? Actor->GetComponent() : nullptr;
 }
 
+void USCFogVolumeComponent::OnRegister()
+{
+    Super::OnRegister();
+    if (UWorld* World = GetWorld(); World && World->IsGameWorld())
+        if (USCVolumetricFog* Host = World->GetSubsystem<USCVolumetricFog>()) Host->RegisterVolume(*this);
+}
+
+void USCFogVolumeComponent::OnUnregister()
+{
+    if (UWorld* World = GetWorld(); World && World->IsGameWorld() && !World->bIsTearingDown)
+        if (USCVolumetricFog* Host = World->GetSubsystem<USCVolumetricFog>()) Host->UnregisterVolume(*this);
+    Super::OnUnregister();
+}
+
+void USCVolumetricFog::RegisterVolume(USCFogVolumeComponent& Volume)
+{
+    Volumes.Add(&Volume);
+    Refresh();
+}
+
+void USCVolumetricFog::UnregisterVolume(USCFogVolumeComponent& Volume)
+{
+    Volumes.Remove(&Volume);
+    Refresh();
+}
+
 void USCVolumetricFog::Refresh()
 {
     UWorld* World = GetWorld();
-    if (!Sky || !World || World->bIsTearingDown)
+    if ((!Sky && Volumes.IsEmpty()) || !World || World->bIsTearingDown)
     {
         Release();
         return;
@@ -86,10 +118,11 @@ void USCVolumetricFog::Refresh()
         C->SetVolumetricFogNearFadeInDistance(150.f);
     }
 
-    const FSCVolumetricFogSky& Fog = *Sky;
+    const FSCVolumetricFogSky& Fog = Sky ? *Sky : IndoorFog;
     if (!Actor->GetActorLocation().Equals(Fog.Origin, 1.0)) Actor->SetActorLocation(Fog.Origin);
     UExponentialHeightFogComponent* C = Actor->GetComponent();
-    if (!FMath::IsNearlyEqual(C->FogDensity, Fog.Density, 1e-5f)) C->SetFogDensity(Fog.Density);
+    if (Sky ? !FMath::IsNearlyEqual(C->FogDensity, Fog.Density, 1e-5f) : C->FogDensity != Fog.Density)
+        C->SetFogDensity(Fog.Density);
     if (!FMath::IsNearlyEqual(C->FogHeightFalloff, Fog.HeightFalloff, 1e-4f)) C->SetFogHeightFalloff(Fog.HeightFalloff);
     if (!FMath::IsNearlyEqual(C->VolumetricFogScatteringDistribution, Fog.Phase, 1e-4f))
         C->SetVolumetricFogScatteringDistribution(Fog.Phase);

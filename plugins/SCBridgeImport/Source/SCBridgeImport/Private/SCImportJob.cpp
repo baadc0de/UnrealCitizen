@@ -28,6 +28,7 @@
 #include "SCSkeletonBuilder.h"
 #include "SCAnimImporter.h"
 #include "SCLightImporter.h"
+#include "SCFogVolumeImporter.h"
 #include "SCLightAreas.h"
 #include "SCAudioSystem.h"
 #include "SCDirt.h"
@@ -2440,6 +2441,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 V->EngineGlowSlots[Index].Thruster = ThrusterIndex;
         }
         const double LightStart = FPlatformTime::Seconds();
+        SCFogVolumeImporter::Build(I.FogVolumeJson, *V, *E.Anchor, false, Result.Warnings);
         FSCLightImporter::Build(
             *Source, I, V, E.Anchor,
             [&](const FString& Name) -> USceneComponent* {
@@ -2680,6 +2682,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             ProjectorCount += bPlaced;
         }
         const int32 LightsBefore = V->LightStates.Num();
+        SCFogVolumeImporter::Build(Interior.Container.FogVolumeJson, *V, *Container, bHelper, Result.Warnings);
         FSCLightImporter::Build(
             *Source, Interior.Container, V, Container, [](const FString&) -> USceneComponent* { return nullptr; }, Result.Warnings,
             bHelper, Options.bEnvironment);
