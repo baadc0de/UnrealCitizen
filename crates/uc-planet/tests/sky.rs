@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use uc_planet::{
-    PostAddr, owner,
+    PostAddr, climate, owner,
     sky::{
         Body, Fall, KEYFRAME_TICKS, Node, Sky, SkyNode, Storm, StormKind,
         v1::{Corners, Sample, Weather},
@@ -61,8 +61,8 @@ fn pinned() {
     // Another line is another version of the weather: every stored picture and forecast is void.
     assert_eq!(
         witness(),
-        "sky v1 nodes=10b9d04791c210c877df82a5375e9d05 storms=aee969a5112d02716cc498268761e4b9 \
-         strikes=b08e3633285247adc805bcb8c6c6cb87 samples=a41c8a66ee19f4b8bb7cbcbcf5387ddf"
+        "sky v1 nodes=caff2624a7f4f560fbd506e96e59419a storms=a4c13124634b4ceb72016e36f323ae9d \
+         strikes=7c328594595db78296f4314f530fec83 samples=97f6b1ff22e64530375417a2e2dd6de4"
     );
 }
 
@@ -193,20 +193,146 @@ fn storms_travel() {
     }
 }
 
+fn cross(p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|x| p[(x + 1) % 3] * q[(x + 2) % 3] - p[(x + 2) % 3] * q[(x + 1) % 3])
+}
+
+fn dot(p: [f64; 3], q: [f64; 3]) -> f64 {
+    (0..3).map(|x| p[x] * q[x]).sum()
+}
+
+/// The body turns by a falling angle about +z (`uc-rules`, `spin`), so the sun rises at -y over +x.
+const SPIN: [f64; 3] = [0.0, 0.0, -1.0];
+
+/// The mean of the weather's winds over places round a parallel and over two weeks is the prevailing wind, the same
+/// vector as the maps' (`climate::winds`): near the ground from the sunrise side at the equator, from the other side in
+/// the middle latitudes. Storms go with it.
+#[test]
+fn winds_blow_as_over_the_maps() {
+    let weather = weather();
+    let to_i64 = |up: [f64; 3]| up.map(|c| (c * f64::from(1 << 30)) as i64);
+    for (latitude, from_sunrise) in [
+        (0.0, true),
+        (12.0, true),
+        (-12.0, true),
+        (48.0, false),
+        (-48.0, false),
+    ] {
+        let (z, level) = f64::to_radians(latitude).sin_cos();
+        // Of the weather and of the maps: at 10 m and at 8 km, to the east and to the north.
+        let mut sums = [[[0.0; 2]; 2]; 2];
+        const PLACES: u32 = 24;
+        const TIMES: u32 = 60;
+        for n in 0..PLACES {
+            let (y, x) = (f64::from(n) / f64::from(PLACES) * std::f64::consts::TAU).sin_cos();
+            let up = [x * level, y * level, z];
+            let east = cross(SPIN, [x, y, 0.0]);
+            let axes = [east, cross(up, east)];
+            let node = weather.spot(BIG.id, above(up, 0.0)).node;
+            let mut add = |of: usize, winds: [[f64; 3]; 2]| {
+                for (sums, wind) in sums[of].iter_mut().zip(winds) {
+                    for (sum, axis) in sums.iter_mut().zip(axes) {
+                        *sum += dot(wind, axis) / f64::from(PLACES * TIMES);
+                    }
+                }
+            };
+            for k in 0..TIMES {
+                let node = weather.node(node, 0, TODAY + k * 337);
+                add(0, [node.wind_low, node.wind_high].map(|w| w.map(f64::from)));
+                add(1, climate::winds(to_i64(up)).map(|w| w.map(|c| c as f64)));
+            }
+        }
+        let [weathers, maps] = sums;
+        println!("{latitude}: {weathers:.0?} {maps:.0?}");
+        assert_eq!(weathers[0][0] < 0.0, from_sunrise);
+        for (weathers, maps) in weathers.iter().flatten().zip(maps.iter().flatten()) {
+            assert!(
+                (weathers - maps).abs() < 100.0,
+                "{latitude}: {weathers} {maps} cm/s"
+            );
+        }
+    }
+    for storm in storms(&weather, BIG.id, TODAY).values() {
+        let up = unit(storm.place);
+        let east = |wind: [f64; 3]| dot(wind, cross(SPIN, up));
+        let [low, high] = climate::winds(to_i64(up)).map(|w| east(w.map(|c| c as f64)));
+        let steers = match storm.kind {
+            StormKind::Low => high,
+            StormKind::Cell => low + high,
+        };
+        let goes = east(storm.velocity.map(f64::from));
+        // (thunder keeps the course that it was born with, 50 km away at most)
+        assert!(steers.abs() < 300.0 || goes * steers > 0.0, "{storm:?}");
+    }
+}
+
+/// Rising air turns with the body: the wind blows round every low in the sense in which the ground under it turns.
+#[test]
+fn lows_turn_with_the_body() {
+    let weather = weather();
+    let mut sides = [0; 2];
+    for keyframe in (0..4).map(|k| TODAY + k * 3_000) {
+        let all = storms(&weather, BIG.id, keyframe);
+        for low in all.values().filter(|s| s.kind == StormKind::Low) {
+            // Young and old ones are weaker than the wind around them.
+            if low.strength < 100 {
+                continue;
+            }
+            let up = unit(low.place);
+            let first = cross(
+                up,
+                if up[2].abs() < 0.9 {
+                    [0.0, 0.0, 1.0]
+                } else {
+                    [1.0, 0.0, 0.0]
+                },
+            );
+            let far = dot(first, first).sqrt();
+            let first = first.map(|c| c / far);
+            let second = cross(up, first);
+            let ring = 0.45 * f64::from(low.radius_m) / f64::from(BIG.radius_m);
+            let mut round = 0.0;
+            for k in 0..24 {
+                let (s, c) = (f64::from(k) * std::f64::consts::TAU / 24.0).sin_cos();
+                let place = std::array::from_fn(|x| {
+                    ((up[x] + ring * (first[x] * c + second[x] * s)) * 1e12) as i64
+                });
+                let node = weather.node(weather.spot(BIG.id, place).node, 0, keyframe);
+                let ahead = std::array::from_fn(|x| second[x] * c - first[x] * s);
+                round += dot(node.wind_low.map(f64::from), ahead) / 24.0;
+            }
+            let ground = dot(SPIN, up);
+            assert!(
+                round * ground.signum() > 300.0,
+                "{round} cm/s round {low:?}"
+            );
+            sides[usize::from(ground > 0.0)] += 1;
+        }
+    }
+    assert!(sides.iter().all(|&n| n > 5), "{sides:?}");
+}
+
 /// The nodes show a storm where its passport says it is, at 3 km and at 12 km: the middle of the stormiest nodes round
 /// it lies within one node, for a wide low within a sixteenth of its radius.
 #[test]
 fn passports() {
     let weather = weather();
-    let now = storms(&weather, BIG.id, TODAY);
     let mut seen = [0; 2];
+    for keyframe in (0..8).map(|k| TODAY + k * 2_000) {
+        passports_of(&weather, keyframe, &mut seen);
+    }
+    assert!(seen[0] > 1 && seen[1] > 10, "{seen:?}");
+}
+
+fn passports_of(weather: &Weather, keyframe: u32, seen: &mut [u32; 2]) {
+    let now = storms(weather, BIG.id, keyframe);
     for storm in now.values().filter(|s| s.strength >= 150) {
         let place = unit(storm.place).map(|u| (u * f64::from(BIG.radius_m) * 1024.0) as i64);
         let (_, face, _, i, j) = weather.spot(BIG.id, place).node.parts();
-        let clear = storm.radius_m + 60_000;
-        let alone = now
-            .values()
-            .all(|s| s.id == storm.id || apart(BIG, s.place, storm.place) > f64::from(clear));
+        let clear = storm.radius_m * 3 / 2 + 30_000;
+        let alone = now.values().all(|s| {
+            s.id == storm.id || apart(BIG, s.place, storm.place) > f64::from(clear + s.radius_m)
+        });
         for level in [0, 2] {
             let spacing = 3_068 << level;
             let half = storm.radius_m.div_ceil(spacing);
@@ -219,7 +345,7 @@ fn passports() {
             let first = [i, j].map(|x| ((x >> level) - half) << level);
             let side = 2 * half + 1;
             let from = node(face, first[0], first[1]);
-            let nodes = batch(&weather, from, [side; 2], level, TODAY);
+            let nodes = batch(weather, from, [side; 2], level, keyframe);
             let most = nodes.iter().map(|n| n.storminess).max().unwrap();
             let mut middle = [0.0; 3];
             for (n, _) in (0..).zip(&nodes).filter(|(_, n)| n.storminess + 2 >= most) {
@@ -238,7 +364,6 @@ fn passports() {
             );
         }
     }
-    assert!(seen[0] > 1 && seen[1] > 10, "{seen:?}");
 }
 
 /// Body and seed reach every draw, and a higher rate adds storms to the ones that were there.
@@ -349,7 +474,6 @@ fn from_orbit() {
                 );
                 // The place lies on a node, so its wind is that of the node, made stronger or weaker by a gust.
                 let high = corners.nodes[0][0].wind_high.map(|c| f64::from(c) * 10.0);
-                let dot = |p: [f64; 3], q: [f64; 3]| (0..3).map(|x| p[x] * q[x]).sum::<f64>();
                 let gust = dot(wind.map(f64::from), high) / dot(high, high);
                 assert!((0.0..2.0).contains(&gust), "{height_km} km: {gust}");
                 for x in 0..3 {
@@ -361,6 +485,150 @@ fn from_orbit() {
             }
         }
     }
+}
+
+/// Steps from node to node in eight directions, 18 to 27 degrees apart.
+const WAYS: [[i32; 2]; 8] = [
+    [1, 0],
+    [2, 1],
+    [1, 1],
+    [1, 2],
+    [0, 1],
+    [-1, 2],
+    [-1, 1],
+    [-2, 1],
+];
+
+/// The clouds are long bands, not clumps, and not stripes along the parallels: seen at nodes 12 km apart, much of the
+/// cloud lies in filaments at most 50 km wide and at least four times as long, and they run in every direction.
+#[test]
+fn clouds_are_bands() {
+    const LEVEL: u8 = 2;
+    const NODES: i32 = (SIDE >> LEVEL) as i32 + 1;
+    const RIM: i32 = 24;
+    let weather = weather();
+    for keyframe in [TODAY, TODAY + 500, TODAY + 5_000] {
+        let (mut clouds, mut filaments, mut ways) = (0, 0, [0; 8]);
+        for face in 0..6 {
+            let nodes = batch(
+                &weather,
+                node(face, 0, 0),
+                [NODES as u32; 2],
+                LEVEL,
+                keyframe,
+            );
+            let cloud = |i: i32, j: i32| {
+                let there = (0..NODES).contains(&i) && (0..NODES).contains(&j);
+                there && nodes[(j * NODES + i) as usize].cover_low >= 128
+            };
+            let inside = RIM..NODES - RIM;
+            for (i, j) in inside
+                .clone()
+                .flat_map(|j| inside.clone().map(move |i| (i, j)))
+            {
+                if !cloud(i, j) {
+                    continue;
+                }
+                // How far the cloud goes through this node, in nodes.
+                let long = WAYS.map(|[a, b]| {
+                    let steps = |s: i32| {
+                        (1..30)
+                            .take_while(|k| cloud(i + a * s * k, j + b * s * k))
+                            .count()
+                    };
+                    f64::from(a * a + b * b).sqrt() * (1 + steps(1) + steps(-1)) as f64
+                });
+                let wide = long.into_iter().fold(f64::MAX, f64::min);
+                let (way, long) = (0..)
+                    .zip(long)
+                    .max_by(|(_, p), (_, q)| p.total_cmp(q))
+                    .unwrap();
+                clouds += 1;
+                if wide <= 4.0 && long >= 4.0 * wide {
+                    filaments += 1;
+                    // Round the parallels goes the first index on the faces of x, the second on those of y.
+                    if face < 4 {
+                        ways[if face < 2 { way } else { (way + 4) % 8 }] += 1;
+                    }
+                }
+            }
+        }
+        let share = f64::from(filaments) / f64::from(clouds);
+        let all = f64::from(ways.iter().sum::<i32>());
+        let ways = ways.map(|n| f64::from(n) / all);
+        println!("{share:.2} of the cloud in filaments, directions {ways:.2?}");
+        assert!(share > 0.3, "{share}");
+        assert!(ways.iter().all(|&way| way < 0.3), "{ways:?}");
+    }
+}
+
+/// A band does not end from one node to the next: its cover falls over several, frayed, with veils and small clumps
+/// round it. With the hard step that there was before, 12 % of the ground had thin cover and half the flanks were two
+/// nodes wide. Wide regions stay clear all the same.
+#[test]
+fn bands_have_thin_flanks() {
+    let weather = weather();
+    let (mut thin, mut clear, mut all, mut flanks) = (0, 0, 0, vec![]);
+    for keyframe in [TODAY, TODAY + 500, TODAY + 5_000] {
+        for (face, row) in (0..6).flat_map(|f| (0..8).map(move |r| (f, 32 + 64 * r))) {
+            let nodes = batch(&weather, node(face, 0, row), [SIDE, 1], 0, keyframe);
+            let covers = nodes.iter().map(|n| f64::from(n.cover_low) / 255.0);
+            // The last clear node before cloud that is all but closed.
+            let mut open = None;
+            for (i, cover) in covers.enumerate() {
+                thin += i32::from(cover > 0.05 && cover < 0.6);
+                clear += i32::from(cover <= 0.05);
+                all += 1;
+                if cover <= 0.1 {
+                    open = Some(i);
+                } else if cover >= 0.8 {
+                    flanks.extend(open.take().map(|open| i - open));
+                }
+            }
+        }
+    }
+    flanks.sort_unstable();
+    let share = |n: i32| f64::from(n) / f64::from(all);
+    let (thin, clear, flank) = (share(thin), share(clear), flanks[flanks.len() / 2]);
+    println!("{thin:.2} thin, {clear:.2} clear, flanks of {flank} nodes");
+    assert!((0.25..0.45).contains(&thin), "{thin}");
+    assert!(clear > 0.2, "{clear}");
+    assert!((4..=8).contains(&flank), "{flank}");
+}
+
+/// The clouds travel with the wind at their height: after two hours the cover is found again where that wind has taken it,
+/// 90 km on at 50 degrees, and far less of it at the place where it was.
+#[test]
+fn clouds_travel_with_the_wind() {
+    const MINUTES: u32 = 120;
+    let weather = weather();
+    let (mut carried, mut standing) = (0.0, 0.0);
+    for latitude in [-54, -50, -46, 46, 50, 54] {
+        let (z, level) = f64::from(latitude).to_radians().sin_cos();
+        // 0.46 of the way from the wind at 10 m to that at 8 km: the profile at 1,500 m.
+        let [low, high] = climate::winds([
+            (level * f64::from(1 << 30)) as i64,
+            0,
+            (z * f64::from(1 << 30)) as i64,
+        ])
+        .map(|w| -w[1] as f64 / 100.0);
+        let way = (low + 0.46 * (high - low)) * f64::from(MINUTES) * 60.0;
+        // (to the east is against the longitude)
+        let turn = -way / (f64::from(BIG.radius_m) * level);
+        let cover = |longitude: f64, keyframe: u32| {
+            let (y, x) = longitude.sin_cos();
+            let spot = weather.spot(BIG.id, above([x * level, y * level, z], 0.0));
+            f64::from(weather.node(spot.node, 0, keyframe).cover_low)
+        };
+        for n in 0..300 {
+            let longitude = f64::from(n) * std::f64::consts::TAU / 300.0;
+            let before = cover(longitude, TODAY);
+            carried += (cover(longitude + turn, TODAY + MINUTES) - before).abs();
+            standing += (cover(longitude, TODAY + MINUTES) - before).abs();
+        }
+    }
+    println!("cover differs by {carried:.0} along the wind and by {standing:.0} in place");
+    assert!(carried < 0.5 * standing, "{carried} {standing}");
 }
 
 /// Steps of the wind with its gusts, in mm/s: over one tick at a place, and over one metre along each axis.

@@ -57,6 +57,7 @@ struct SCBRIDGE_API FSCStarEngine
     FString WearDirtFrostDetailMap;
     FString HueLUT;
     double IllumBlendFactor = 0, IllumBlendFalloff = 0, IllumBlendGloss = 0;
+    TMap<FName, double> PingDefaults; // Ping.cfxb: what its parameters are where a material does not set them
     double DirtDetailScale = 0;
     // GetLightForcedDistanceFade: every local light ends at its radius through saturate((1 - d / R) / fraction)^2, full
     // strength until the last `fraction` of the radius. The importer sets it as the light's range fade (engine fork,

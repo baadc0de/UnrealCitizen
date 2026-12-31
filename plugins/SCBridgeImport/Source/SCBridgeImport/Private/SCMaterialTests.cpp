@@ -27,9 +27,13 @@
 // The material graph (expressions, the root node's inputs) and a constant instance's editing are editor data.
 #include "Materials/MaterialEditorBuildData.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionSceneColor.h"
+#include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/MaterialExpressionSubstrateEngineTypes.h"
+#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
 #endif
 #include "Modules/ModuleManager.h"
@@ -432,16 +436,42 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     if (auto* X = Check(TEXT("ping_shield"), ESCMaster::Ping, ESCBlend::Translucent, false, true))
     {
         TestEqual(TEXT("ping parent"), FSCMaterialBuilder::ParentPath(X->Master, X->Blend, X->bTwoSided), FString(TEXT("/SCBridge/Materials/M_SC_Ping.M_SC_Ping")));
-        TestEqual(TEXT("ping noise = TexSlot1"), X->Textures.Contains(TEXT("DiffuseMap")) ? X->Textures[TEXT("DiffuseMap")].Path : FString(), FString(TEXT("tex/forcefield_diff.png")));
+        const auto Picture = [X](const TCHAR* Name) { const auto* T = X->Textures.Find(Name); return T ? T->Path : FString(); };
+        TestEqual(TEXT("ping ring noise = TexSlot1"), Picture(TEXT("DiffuseMap")), FString(TEXT("tex/forcefield_diff.png")));
+        TestEqual(TEXT("ping ring gradient = TexSlot3"), Picture(TEXT("RingGradientMap")), FString(TEXT("tex/ping_gradient.png")));
+        TestEqual(TEXT("ping rim noise = TexSlot4"), Picture(TEXT("RimNoiseMap")), FString(TEXT("tex/forcefield_rim_diff.png")));
+        TestEqual(TEXT("ping rim gradient = TexSlot11"), Picture(TEXT("RimGradientMap")), FString(TEXT("tex/ping_rim_gradient.png")));
         TestTrue(TEXT("ping colour = authored Emissive"), Near(X->Vectors[TEXT("EmissiveColor")], FLinearColor(0.13f, 0.25f, 1.f)));
-        TestEqual(TEXT("ping strength = Glow in scene units (linear)"), X->Scalars[TEXT("EmissiveStrength")], UnitGlowNits() * 0.05f);
+        TestTrue(TEXT("ping rim colour = authored Specular"), Near(X->Vectors[TEXT("SpecularColor")], FLinearColor(0.48f, 0.77f, 0.81f)));
+        const FSCStarEngine& Game = FSCStarEngine::Get();
+        TestEqual(TEXT("ping strength = its glow, not under one scene unit, x 0.99 of full opacity, x ours for shields"), X->Scalars[TEXT("EmissiveStrength")],
+            FMath::Max(GlowNits(0.05), float(Game.SceneUnitNits)) * 0.99f * FSCMaterialBuilder::ShieldGlow, 0.01f);
         TestEqual(TEXT("ping rim weight"), X->Scalars[TEXT("RimWeight")], 2.f);
         TestEqual(TEXT("ping rim power"), X->Scalars[TEXT("OuterRimPower")], 0.5f);
         TestEqual(TEXT("ping intersection weight"), X->Scalars[TEXT("IntersectionWeight")], 0.2f);
         TestEqual(TEXT("ping intersection softening (m)"), X->Scalars[TEXT("IntersectionRimSoftening")], 1.2f);
         TestEqual(TEXT("ping noise tiling"), X->Scalars[TEXT("NoiseOctave0")], 6.f);
+        TestEqual(TEXT("ping noise tiling along V"), X->Scalars[TEXT("NoiseOctave1")], 0.002f);
         TestEqual(TEXT("ping noise speed"), X->Scalars[TEXT("NoiseSpeed0")], 0.1f);
+        TestEqual(TEXT("a parameter that the material leaves out: the shader's default"), X->Scalars[TEXT("InnerRimPower")], float(Game.PingDefaults[TEXT("InnerRimPower")]));
+        int32 Checked = 0, Dropped = 0;
+        CheckParameters(*this, *X, true, Checked, Dropped);
         TestFalse(TEXT("ping is not reported as an unknown family"), X->Warnings.ContainsByPredicate([](const FString& W) { return W.Contains(TEXT("Unknown shader family")); }));
+    }
+    // The strips of the same field: Illum with a strong glow at 1 % opacity, their picture in constant motion along U.
+    if (auto* X = Check(TEXT("shield_edge"), ESCMaster::Translucent, ESCBlend::Translucent, false, true))
+    {
+        TestEqual(TEXT("strip opacity"), X->Scalars[TEXT("Opacity")], 0.01f);
+        TestEqual(TEXT("strip glow, x ours for shields"), X->Scalars[TEXT("EmissiveStrength")], GlowNits(2.) * FSCMaterialBuilder::ShieldGlow);
+        TestEqual(TEXT("strip opacity x vertex alpha"), X->Scalars[TEXT("UseVertexAlpha")], 1.f);
+        TestTrue(TEXT("strip moves by rate x amplitude; other modes stand still"), Near(X->Vectors[TEXT("UVSpeed")], FLinearColor(0.15f, 0.f, 0.f)));
+        FSCSubmaterial Sign = *M.Materials[0].Submaterials.FindByPredicate([](const FSCSubmaterial& S) { return S.Name == TEXT("shield_edge"); });
+        Sign.Json.ReplaceInline(TEXT("shield_human"), TEXT("metal_shell"));
+        TestEqual(TEXT("the same record of another surface has the game's glow"), FSCMaterialBuilder::Describe(Sign, Palette).Scalars[TEXT("EmissiveStrength")], GlowNits(2.));
+        FLinearColor Still(1.f, 1.f, 1.f);
+        const UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *FSCMaterialBuilder::ParentPath(X->Master, X->Blend, X->bTwoSided));
+        TestTrue(TEXT("its master can move a picture, and stands still by itself"), Parent
+            && Parent->GetVectorParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("UVSpeed")), Still) && Still.R == 0.f && Still.G == 0.f);
     }
     if (auto* X = Check(TEXT("forward_glow"), ESCMaster::EmissiveUnlit, ESCBlend::Translucent, false, true))
     {
@@ -626,8 +656,8 @@ bool FSCMaterialsFamilies::RunTest(const FString&)
     // hard_wear_tinted blend map (its wear surface reuses the Primary maps). Two more are read for their mean
     // colour only: the unsampled spec maps of hard_wear_tinted and blend1. GlassPBR adds 2: the glass_thickness
     // height map and the glass_vertex_tint tint map.
-    // The Illum blend fixture adds six maps. HardSurface wear and LayerBlend HAL share one hue lookup.
-    TestEqual(TEXT("deduplicated texture requests"), Phase.TextureStats.Requested, 56);
+    // The Illum blend fixture adds six maps. HardSurface wear and LayerBlend HAL share one hue lookup. A force field adds four.
+    TestEqual(TEXT("deduplicated texture requests"), Phase.TextureStats.Requested, 60);
     // Scene schemas v2 (WP-R5) and v3 (WP-K1) are additive. Future versions are rejected.
     {
         FSCFolderPackageSource Source(FixtureDir()); FSCSceneManifest V2, V3, Unknown; FString Error;
@@ -947,7 +977,8 @@ bool FSCMaterialsPackageRules::RunTest(const FString&)
                 const FLinearColor C = D.Vectors.FindRef(TEXT("EmissiveColor")) * D.Vectors.FindRef(TEXT("DiffuseColor"));
                 TestTrue(Where + TEXT(" emits blue (b > g > r)"), Strength > 0.f && C.B > C.G && C.G > C.R);
             }
-            if (!bGlow && !Sub.Json.Contains(TEXT("EMITTANCE_MAP"), ESearchCase::CaseSensitive)) { ++Silent; TestEqual(Where + TEXT(" no Glow -> no emission"), Strength, 0.f); }
+            // Ping shines with one scene unit at the least, whatever its Glow.
+            if (!bGlow && D.Master != ESCMaster::Ping && !Sub.Json.Contains(TEXT("EMITTANCE_MAP"), ESearchCase::CaseSensitive)) { ++Silent; TestEqual(Where + TEXT(" no Glow -> no emission"), Strength, 0.f); }
             else if (Strength > 0.f)
             {
                 ++Glowing;
@@ -1117,6 +1148,138 @@ bool FSCMaterialsValleyGround::RunTest(const FString&)
     }
     return true;
 }
+
+#if WITH_EDITOR
+namespace
+{
+/** What a master's graph gives for one input, with white pictures and vertex colours (Set's `VertexColor` replaces them), and Set (also for
+ *  `TextureCoordinate` and `Time`) in place of the parameters' defaults. A custom node of these graphs gives 1 there. Only the arithmetic that they use. */
+FLinearColor GraphValue(FAutomationTestBase& Test, const UMaterialInterface& Master, const FExpressionInput* Input, const TMap<FName, float>& Set)
+{
+    UMaterialExpression* E = nullptr;
+    if (Input) E = Input->Expression;
+    if (!Test.TestNotNull(TEXT("a connected input"), E)) return FLinearColor::Black;
+    const auto Splat = [](float V) { return FLinearColor(V, V, V, V); };
+    const auto In = [&](int32 I) { return GraphValue(Test, Master, E->GetInput(I), Set); };
+    const FString Kind = E->GetClass()->GetName().Replace(TEXT("MaterialExpression"), TEXT(""));
+    if (Kind == TEXT("VertexColor")) return Splat(Set.Contains(TEXT("VertexColor")) ? Set[TEXT("VertexColor")] : 1.f);
+    if (Kind == TEXT("TextureCoordinate") || Kind == TEXT("Time")) return Splat(Set.FindRef(FName(*Kind)));
+    if (Kind == TEXT("BumpOffset")) return In(0); // where the height map is black
+    if (Kind == TEXT("AppendVector"))
+    {
+        const auto Part = [&](int32 I)
+        {
+            const FExpressionInput& From = *E->GetInput(I);
+            const auto Green = [](const auto& M) { return M.MaskG && !M.MaskR; };
+            const bool bOutput = !From.Mask && From.Expression && From.Expression->GetOutputs().IsValidIndex(From.OutputIndex);
+            return Green(From) || (bOutput && Green(From.Expression->GetOutputs()[From.OutputIndex])) ? In(I).G : In(I).R;
+        };
+        return FLinearColor(Part(0), Part(1), 0.f);
+    }
+    if (Kind.StartsWith(TEXT("TextureSample")) || Kind == TEXT("Custom")) return Splat(1.f);
+    if (E->HasAParameterName())
+    {
+        const FName Name = E->GetParameterName();
+        if (const float* V = Set.Find(Name)) return Splat(*V);
+        float Scalar = 0.f; FLinearColor Vector(0.f, 0.f, 0.f);
+        if (Master.GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(Name), Scalar)) return Splat(Scalar);
+        Test.TestTrue(Name.ToString() + TEXT(" has a default"), Master.GetVectorParameterDefaultValue(FHashedMaterialParameterInfo(Name), Vector));
+        return Vector;
+    }
+    if (const auto* C = Cast<UMaterialExpressionConstant>(E)) return Splat(C->R);
+    if (const auto* C3 = Cast<UMaterialExpressionConstant3Vector>(E)) return C3->Constant;
+    if (Kind == TEXT("Multiply")) return In(0) * In(1);
+    if (Kind == TEXT("Add")) return In(0) + In(1);
+    if (Kind == TEXT("Subtract")) return In(0) - In(1);
+    if (Kind == TEXT("Divide")) return In(0) / In(1);
+    if (Kind == TEXT("OneMinus")) return Splat(1.f) - In(0);
+    if (Kind == TEXT("LinearInterpolate")) { const FLinearColor A = In(0), T = In(2); return A + (In(1) - A) * T; }
+    if (Kind == TEXT("DotProduct")) { const FLinearColor P = In(0) * In(1); return Splat(P.R + P.G + P.B); }
+    const auto Each = [](const FLinearColor& A, auto&& F) { return FLinearColor(F(A.R), F(A.G), F(A.B), F(A.A)); };
+    if (Kind == TEXT("Saturate")) return Each(In(0), [](float V) { return FMath::Clamp(V, 0.f, 1.f); });
+    if (Kind == TEXT("Max"))
+    {
+        const FLinearColor A = In(0), B = In(1);
+        return FLinearColor(FMath::Max(A.R, B.R), FMath::Max(A.G, B.G), FMath::Max(A.B, B.B), FMath::Max(A.A, B.A));
+    }
+    Test.AddError(TEXT("GraphValue does not know ") + Kind);
+    return FLinearColor::Black;
+}
+}
+
+// Illum.cfxb GetMaterialAttribs: the glow of a blended surface is masked by its finished opacity, and the pass blends by that opacity
+// once more. The light of the room is only blended. By numbers, from the graphs of both masters.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsBlendedGlow, "SCBridge.Materials.BlendedGlow", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCMaterialsBlendedGlow::RunTest(const FString&)
+{
+    for (ESCMaster Master : {ESCMaster::Translucent, ESCMaster::IllumBlend})
+    {
+        const FString Path = FSCMaterialBuilder::ParentPath(Master, ESCBlend::Translucent, false);
+        const UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *Path);
+        if (!TestNotNull(Path, Parent)) continue;
+        const UMaterialExpressionSubstrateSlabBSDF* Slab = nullptr; const UMaterialExpressionSubstrateWeight* Weight = nullptr;
+        for (UMaterialExpression* E : Parent->GetMaterial()->GetPartial<FMaterialBuildData>().GetExpressions())
+        {
+            if (const auto* S = Cast<UMaterialExpressionSubstrateSlabBSDF>(E)) Slab = S;
+            if (const auto* W = Cast<UMaterialExpressionSubstrateWeight>(E)) Weight = W;
+        }
+        if (!TestNotNull(Path + TEXT(" slab"), Slab) || !TestNotNull(Path + TEXT(" weight"), Weight)) continue;
+        const auto At = [&](const FExpressionInput& Input, float Opacity, float Cutoff = 0.f, float Vertex = 1.f)
+        {
+            return GraphValue(*this, *Parent, &Input, {{TEXT("Opacity"), Opacity}, {TEXT("AlphaGlowCutoff"), Cutoff}, {TEXT("VertexColor"), Vertex},
+                {TEXT("UseVertexAlpha"), 1.f}, {TEXT("EmissiveStrength"), 1000.f}, {TEXT("EmissiveColor"), 1.f}, {TEXT("BlendSpecularColor"), 0.04f}}).G;
+        };
+        const FExpressionInput &Glow = Slab->EmissiveColor, &Lit = Slab->DiffuseAlbedo;
+        TestEqual(Path + TEXT(": the whole glow at opacity 1"), At(Glow, 1.f), 1000.f, 0.01f);
+        TestEqual(Path + TEXT(": a hundredth of it at opacity 0.01"), At(Glow, 0.01f), 10.f, 0.01f);
+        TestEqual(Path + TEXT(": the cutoff is a ramp"), At(Glow, 0.75f, 0.5f), 500.f, 0.01f);
+        TestEqual(Path + TEXT(": and it is blended by the same opacity"), At(Weight->Weight, 0.01f), 0.01f, 1e-5f);
+        TestTrue(Path + TEXT(": the room lights it"), At(Lit, 1.f) > 0.5f);
+        TestEqual(Path + TEXT(": and that light is only blended"), At(Lit, 0.01f), At(Lit, 1.f), 1e-5f);
+        // Without a second layer the vertex alpha is part of the opacity; with one it blends the layers.
+        if (Master == ESCMaster::Translucent) TestEqual(Path + TEXT(": vertex alpha"), At(Glow, 0.01f, 0.f, 0.5f), 5.f, 0.01f);
+    }
+    return true;
+}
+
+// The constant move of a blended Illum surface: the diffuse slot's matrix gives a scale of TileU and a move of TileU x rate x amplitude.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsMovingPicture, "SCBridge.Materials.MovingPicture", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCMaterialsMovingPicture::RunTest(const FString&)
+{
+    const auto Describe = [](const TCHAR* Family, const TCHAR* TexMod)
+    {
+        FSCSubmaterial S; S.Name = TEXT("m"); S.ShaderFamily = Family;
+        S.Json = FString::Printf(TEXT(R"({"authored_attributes":[{"name":"Shader","value":"%s"},{"name":"Opacity","value":"0.5"}],"texture_slots":[
+            {"slot":"TexSlot1","role":"base_color","is_virtual":false,"export_path":"tex/1.png","texture_transform":{"attributes":%s}}]})"), Family, TexMod);
+        return FSCMaterialBuilder::Describe(S, nullptr);
+    };
+    const TCHAR* Moves = TEXT(R"({"TileU":2,"TileV":0,"TexMod_UOscillatorType":2,"TexMod_UOscillatorRate":1,"TexMod_UOscillatorAmplitude":1})");
+    const FSCMaterialDesc D = Describe(TEXT("Illum"), Moves);
+    TestEqual(TEXT("a blended surface"), int32(D.Master), int32(ESCMaster::Translucent));
+    TestEqual(TEXT("scale 2, and a tiling of 0 is 1"), D.Vectors.FindRef(TEXT("UVTiling"), FLinearColor::Black), FLinearColor(2.f, 1.f, 0.f));
+    TestEqual(TEXT("two turns a second"), D.Vectors.FindRef(TEXT("UVSpeed"), FLinearColor::Black), FLinearColor(2.f, 0.f, 0.f));
+    const FSCMaterialDesc Still = Describe(TEXT("Illum"), TEXT(R"({"TileU":2,"TexMod_UOscillatorType":4,"TexMod_UOscillatorRate":1,"TexMod_UOscillatorAmplitude":1})"));
+    TestFalse(TEXT("no constant move: nothing changes"), Still.Vectors.Contains(TEXT("UVSpeed")) || Still.Vectors.Contains(TEXT("UVTiling")));
+    for (const TCHAR* Family : {TEXT("VFX_Transparent"), TEXT("Vegetation")})
+        TestFalse(FString(Family) + TEXT(": not known to move, stands still"), Describe(Family, Moves).Vectors.Contains(TEXT("UVSpeed")));
+    for (ESCMaster Master : {ESCMaster::Translucent, ESCMaster::IllumBlend})
+    {
+        const FString Path = FSCMaterialBuilder::ParentPath(Master, ESCBlend::Translucent, false);
+        const UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, *Path);
+        if (!TestNotNull(Path, Parent)) continue;
+        const FExpressionInput* Coordinate = nullptr;
+        for (UMaterialExpression* E : Parent->GetMaterial()->GetPartial<FMaterialBuildData>().GetExpressions())
+            if (const auto* T = Cast<UMaterialExpressionTextureSampleParameter2D>(E); T && T->ParameterName == TEXT("DiffuseMap")) Coordinate = &T->Coordinates;
+        if (!TestNotNull(Path + TEXT(" DiffuseMap"), Coordinate)) continue;
+        TMap<FName, float> At{{TEXT("TextureCoordinate"), 0.25f}, {TEXT("Time"), 3.f}};
+        const auto UV = [&] { const FLinearColor V = GraphValue(*this, *Parent, Coordinate, At); return FVector2D(V.R, V.G); };
+        TestEqual(Path + TEXT(": by itself the picture stands still"), UV(), FVector2D(0.25));
+        At.Add(TEXT("UVTiling"), 2.f); At.Add(TEXT("UVSpeed"), 2.f);
+        TestEqual(Path + TEXT(": 0.25 x 2 + 3 s x 2 turns"), UV(), FVector2D(6.5));
+    }
+    return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMaterialsMasters, "SCBridge.Materials.MasterAssets", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCMaterialsMasters::RunTest(const FString&)

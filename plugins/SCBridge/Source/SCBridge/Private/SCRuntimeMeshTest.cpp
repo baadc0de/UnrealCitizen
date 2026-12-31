@@ -2,13 +2,16 @@
 // field, in a running game, puts them into the level and logs what each cost. WP-W9 pull request B adds what the cost
 // of a tile needs (docs/work-packages/WP-W9-planet-in-unreal.md section 4): `collision=0`, a planet tile (`tile=planet`),
 // `rings`, a camera path beside which the tiles install, and the logs that say what was measured alone and what beside
-// the camera. Development games only; nothing runs until it is typed. The options, the planet tile and the rings
-// layout (SCRuntimeMeshTest.h) need no world and no Nanite, so tests check them where no game runs
-// (SCRuntimeMeshTestTests.cpp); the command itself is the guarded half below.
+// the camera. WP-W9 pull request C adds `plain=1` and BLAS GPU timing. Development games only; nothing runs until it is
+// typed. The options, the planet tile and the rings layout (SCRuntimeMeshTest.h) need no world and no Nanite, so tests
+// check them where no game runs (SCRuntimeMeshTestTests.cpp); the command itself is the guarded half below.
 #include "SCRuntimeMeshTest.h"
 #include "CoreMinimal.h"
+#include "GPUProfiler.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/ScopeLock.h"
 #include "StaticMeshAttributes.h"
+#include <atomic>
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCRuntimeMesh, Log, All);
 
@@ -152,6 +155,213 @@ bool DescribePlanetTile(const FPlanetTile& Tile, FSCDerivedMesh& Out, FString& E
     return true;
 }
 
+void DescribeBareTile(int32 TileX, int32 TileY, FSCDerivedMesh& Out)
+{
+    Out = FSCDerivedMesh();
+    Out.MaterialNames.Add(TEXT("Ground"));
+    Out.bHasGeometry = true;
+    Out.bEnableNanite = false;
+    FMeshDescription& Mesh = Out.Description;
+    FStaticMeshAttributes Attributes(Mesh);
+    Attributes.Register();
+    Attributes.GetVertexInstanceUVs().SetNumChannels(1);
+    const int32 Side = BareTileQuads + 1;
+    Mesh.ReserveNewVertices(Side * Side);
+    Mesh.ReserveNewVertexInstances(Side * Side);
+    Mesh.ReserveNewTriangles(2 * BareTileQuads * BareTileQuads);
+    const FPolygonGroupID Group = Mesh.CreatePolygonGroup();
+    Attributes.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Slot_0");
+    auto Positions = Attributes.GetVertexPositions();
+    auto Normals = Attributes.GetVertexInstanceNormals();
+    auto Tangents = Attributes.GetVertexInstanceTangents();
+    auto Signs = Attributes.GetVertexInstanceBinormalSigns();
+    auto Colors = Attributes.GetVertexInstanceColors();
+    auto UVs = Attributes.GetVertexInstanceUVs();
+    const float BaseX = TileX * BareTileCm, BaseY = TileY * BareTileCm;
+    TArray<FVertexInstanceID> Grid;
+    Grid.Reserve(Side * Side);
+    for (int32 J = 0; J <= BareTileQuads; ++J)
+        for (int32 I = 0; I <= BareTileQuads; ++I)
+        {
+            const float X = I * BareQuadCm, Y = J * BareQuadCm, WX = BaseX + X, WY = BaseY + Y;
+            const FVector3f AlongX(2 * BareQuadCm, 0, Relief(WX + BareQuadCm, WY) - Relief(WX - BareQuadCm, WY));
+            const FVector3f AlongY(0, 2 * BareQuadCm, Relief(WX, WY + BareQuadCm) - Relief(WX, WY - BareQuadCm));
+            const FVector3f Normal = (AlongX ^ AlongY).GetSafeNormal();
+            const FVector3f Tangent = (AlongX - Normal * (AlongX | Normal)).GetSafeNormal();
+            const FVertexID Id = Mesh.CreateVertex();
+            Positions[Id] = FVector3f(X, Y, Relief(WX, WY));
+            const FVertexInstanceID Corner = Mesh.CreateVertexInstance(Id);
+            Normals[Corner] = Normal;
+            Tangents[Corner] = Tangent;
+            Signs[Corner] = 1.f;
+            Colors[Corner] = FVector4f(1.f, 1.f, 1.f, 1.f);
+            UVs.Set(Corner, 0, FVector2f(WX / 400.0f, WY / 400.0f));
+            Grid.Add(Corner);
+        }
+    for (int32 J = 0; J < BareTileQuads; ++J)
+        for (int32 I = 0; I < BareTileQuads; ++I)
+        {
+            const FVertexInstanceID A = Grid[J * Side + I], B = Grid[J * Side + I + 1],
+                                    C = Grid[(J + 1) * Side + I], D = Grid[(J + 1) * Side + I + 1];
+            Mesh.CreateTriangle(Group, {A, C, B});
+            Mesh.CreateTriangle(Group, {B, C, D});
+        }
+}
+
+TUniquePtr<FSCPlainMeshData> BuildPlainTile(const FPlanetTile& Tile, bool bPlanet, double& OutDescribeMs, FString& Error)
+{
+    const double Start = FPlatformTime::Seconds();
+    FSCDerivedMesh Mesh;
+    if (bPlanet)
+    {
+        if (!DescribePlanetTile(Tile, Mesh, Error)) return nullptr;
+    }
+    else DescribeBareTile(Tile.TileX, Tile.TileY, Mesh);
+    OutDescribeMs = (FPlatformTime::Seconds() - Start) * 1000.0;
+    return FSCMeshes::BuildPlain(Mesh, Error);
+}
+
+void FBlasAccounting::BeginDuring()
+{
+    FScopeLock Guard(&Lock);
+    if (Phase == EPhase::Before) Phase = EPhase::During;
+}
+
+void FBlasAccounting::MarkLastInstall()
+{
+    FScopeLock Guard(&Lock);
+    if (Phase == EPhase::During)
+    {
+        Phase = EPhase::Draining;
+        DrainedFrames = 0;
+    }
+    else if (Phase == EPhase::Before) Phase = EPhase::Closed;
+}
+
+void FBlasAccounting::Close()
+{
+    FScopeLock Guard(&Lock);
+    Phase = EPhase::Closed;
+}
+
+bool FBlasAccounting::IsClosed() const
+{
+    FScopeLock Guard(&Lock);
+    return Phase == EPhase::Closed;
+}
+
+bool FBlasAccounting::HasSamples() const
+{
+    FScopeLock Guard(&Lock);
+    return BeforeFrames > 0 || DuringFrames > 0;
+}
+
+void FBlasAccounting::RecordFrame(double BusyMs)
+{
+    const double ClampedMs = FMath::Max(0.0, BusyMs);
+    FScopeLock Guard(&Lock);
+    if (Phase == EPhase::Before)
+    {
+        BeforeSumMs += ClampedMs;
+        ++BeforeFrames;
+    }
+    else if (Phase == EPhase::During)
+    {
+        DuringSumMs += ClampedMs;
+        ++DuringFrames;
+    }
+    else if (Phase == EPhase::Draining)
+    {
+        DuringSumMs += ClampedMs;
+        ++DuringFrames;
+        if (++DrainedFrames >= DrainFrames) Phase = EPhase::Closed;
+    }
+}
+
+FBlasAccounting::FResult FBlasAccounting::Summarize(int32 TileCount, int32 MaxBuiltPrimitivesPerFrame) const
+{
+    FScopeLock Guard(&Lock);
+    FResult Out;
+    Out.BaselineFrames = BeforeFrames;
+    Out.MeasuredFrames = DuringFrames;
+    Out.RawSumMs = DuringSumMs;
+    Out.bHasBaseline = BeforeFrames > 0;
+    Out.bBuildLimitSet = MaxBuiltPrimitivesPerFrame > 0;
+    if (Out.bHasBaseline)
+    {
+        Out.BaselineMsPerFrame = BeforeSumMs / BeforeFrames;
+        Out.AboveBaselineMs = FMath::Max(0.0, DuringSumMs - Out.BaselineMsPerFrame * DuringFrames);
+    }
+    Out.bHasPerTile = DuringFrames > 0 && TileCount > 0 && Out.bHasBaseline && !Out.bBuildLimitSet;
+    Out.PerTileMs = Out.bHasPerTile ? Out.AboveBaselineMs / TileCount : 0.0;
+    return Out;
+}
+
+FString FBlasAccounting::Format(const FResult& Result)
+{
+    if (Result.MeasuredFrames <= 0) return TEXT("rt_geometry_gpu: unavailable");
+    const FString BaselineAndSum = Result.bHasBaseline
+        ? FString::Printf(TEXT("baseline_ms_per_frame=%.3f(%d) raw_sum_ms=%.3f above_baseline_ms=%.3f"),
+              Result.BaselineMsPerFrame, Result.BaselineFrames, Result.RawSumMs, Result.AboveBaselineMs)
+        : FString::Printf(TEXT("baseline=none raw_sum_ms=%.3f"), Result.RawSumMs);
+    const FString PerTile = Result.bBuildLimitSet ? TEXT("n/a (build limit set)")
+        : Result.bHasPerTile                      ? FString::Printf(TEXT("%.3f"), Result.PerTileMs)
+                                                  : TEXT("n/a");
+    return FString::Printf(TEXT("rt_geometry_gpu: frames=%d %ls per_tile_ms=%ls"), Result.MeasuredFrames, *BaselineAndSum, *PerTile);
+}
+
+// Watches the renderer's RayTracingGeometry GPU stat (BLAS builds in DeferredShadingRenderer) across a test's
+// baseline, install and post-install drain windows. Lives outside SC_WITH_MESH_BUILDER so editor targets compile-check
+// the RHI API.
+class FBlasObserver
+{
+public:
+    void Begin()
+    {
+#if HAS_GPU_STATS
+        if (bActive) return;
+        State = MakeShared<FBlasAccounting>();
+        Token = ++GNextToken;
+        bActive = true;
+        UE::RHI::GPUProfiler::FGPUStat::SetGlobalObserver(FName(TEXT("RayTracingGeometry")),
+            [S = State](double BusyMs) { S->RecordFrame(BusyMs); });
+#endif
+    }
+    void MarkDuring()
+    {
+        if (State) State->BeginDuring();
+    }
+    void MarkLastInstall()
+    {
+        if (State) State->MarkLastInstall();
+    }
+    void End()
+    {
+        if (State) State->Close();
+#if HAS_GPU_STATS
+        if (!bActive) return;
+        bActive = false;
+        if (GNextToken.load() == Token) UE::RHI::GPUProfiler::FGPUStat::SetGlobalObserver(NAME_None, nullptr);
+#endif
+    }
+    ~FBlasObserver() { End(); }
+
+    bool IsClosed() const { return !State || State->IsClosed(); }
+    bool HasSamples() const { return State && State->HasSamples(); }
+    FBlasAccounting::FResult Summarize(int32 TileCount, int32 MaxBuiltPrimitivesPerFrame = -1) const
+    {
+        return State ? State->Summarize(TileCount, MaxBuiltPrimitivesPerFrame) : FBlasAccounting::FResult{};
+    }
+
+private:
+#if HAS_GPU_STATS
+    static inline std::atomic<uint64> GNextToken = 0;
+    uint64 Token = 0;
+    bool bActive = false;
+#endif
+    TSharedPtr<FBlasAccounting> State;
+};
+
 void RingsTiles(TArray<FPlacedTile>& Out)
 {
     Out.Reset();
@@ -175,8 +385,8 @@ void RingsTiles(TArray<FPlacedTile>& Out)
 FString Usage()
 {
     return TEXT("sc.RuntimeMesh.Test tile|tiles|ring|rings|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] "
-                "[lux=] [fallback=0..1] [field=0..126] [cards=0|1] [material=] [collision=0|1] [tile=bare|planet] [camera=<m/s>] "
-                "[out=<folder>]");
+                "[lux=] [fallback=0..1] [field=0..126] [cards=0|1] [material=] [collision=0|1] [tile=bare|planet] [plain=0|1] "
+                "[camera=<m/s>] [out=<folder>]");
 }
 
 bool Parse(const TArray<FString>& Args, FOptions& Out, FString& Refusal)
@@ -194,6 +404,7 @@ bool Parse(const TArray<FString>& Args, FOptions& Out, FString& Refusal)
     if (!Refusal.IsEmpty()) return false;
     Out.Sections = Out.Kind == EKind::Ring ? 6 : 1;
 
+    bool bSawFallback = false, bSawCollision = false;
     for (int32 I = 1; I < Args.Num(); ++I)
     {
         const FString& Token = Args[I];
@@ -211,14 +422,24 @@ bool Parse(const TArray<FString>& Args, FOptions& Out, FString& Refusal)
         else if (Name == TEXT("workers")) { if (!LexTryParseString(Out.Workers, *Value)) { NotANumber(); return false; } }
         else if (Name == TEXT("before")) { if (!LexTryParseString(Out.FramesBefore, *Value)) { NotANumber(); return false; } }
         else if (Name == TEXT("lux")) { if (!LexTryParseString(Out.Lux, *Value)) { NotANumber(); return false; } }
-        else if (Name == TEXT("fallback")) { if (!LexTryParseString(Out.FallbackPercent, *Value)) { NotANumber(); return false; } }
-        else if (Name == TEXT("field")) { if (!LexTryParseString(Out.DistanceFieldVoxels, *Value)) { NotANumber(); return false; } }
-        else if (Name == TEXT("cards") || Name == TEXT("collision"))
+        else if (Name == TEXT("fallback"))
         {
-            bool& To = Name == TEXT("cards") ? Out.bCards : Out.bCollision;
+            if (!LexTryParseString(Out.FallbackPercent, *Value)) { NotANumber(); return false; }
+            bSawFallback = true;
+        }
+        else if (Name == TEXT("field")) { if (!LexTryParseString(Out.DistanceFieldVoxels, *Value)) { NotANumber(); return false; } }
+        else if (Name == TEXT("cards") || Name == TEXT("collision") || Name == TEXT("plain"))
+        {
+            if (Name == TEXT("plain") && (Out.Kind == EKind::Ring || Out.Kind == EKind::Sun || Out.Kind == EKind::Clear))
+            {
+                Refusal = TEXT("plain= is for tile, tiles and rings");
+                return false;
+            }
+            bool& To = Name == TEXT("cards") ? Out.bCards : (Name == TEXT("collision") ? Out.bCollision : Out.bPlain);
             if (Value == TEXT("0")) To = false;
             else if (Value == TEXT("1")) To = true;
             else { Refusal = FString::Printf(TEXT("%ls is 0 or 1"), *Token); return false; }
+            if (Name == TEXT("collision")) bSawCollision = true;
         }
         else if (Name == TEXT("material")) Out.MaterialPath = Value;
         else if (Name == TEXT("tile"))
@@ -263,6 +484,14 @@ bool Parse(const TArray<FString>& Args, FOptions& Out, FString& Refusal)
             Refusal = FString::Printf(TEXT("unknown option %ls: %ls"), *Token, *Usage());
             return false;
         }
+    }
+    if (Out.bPlain)
+    {
+        if (Out.bCards) { Refusal = TEXT("plain=1 has no Lumen cards: drop cards=1"); return false; }
+        if (Out.DistanceFieldVoxels != 0) { Refusal = TEXT("plain=1 has no distance field: drop field="); return false; }
+        if (bSawFallback) { Refusal = TEXT("plain=1 has no Nanite fallback: drop fallback="); return false; }
+        if (bSawCollision && Out.bCollision) { Refusal = TEXT("plain=1 builds without collision: drop collision=1"); return false; }
+        Out.bCollision = false;
     }
     // WP-U7's clamps keep their numbers; a planet tile takes one optional second section.
     if (Out.Kind == EKind::Ring)
@@ -469,6 +698,7 @@ FBareMesh BuildBareMesh(const FJob& Job)
 #include "Components/StaticMeshComponent.h"
 #include "Containers/MpscQueue.h"
 #include "Containers/Ticker.h"
+#include "DynamicRHI.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -478,7 +708,6 @@ FBareMesh BuildBareMesh(const FJob& Job)
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "DynamicRHI.h"
 #include "PrimitiveSceneProxy.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "RenderTimer.h"
@@ -486,7 +715,8 @@ FBareMesh BuildBareMesh(const FJob& Job)
 #include "SCRuntimeMesh.h"
 #include "UnrealClient.h"
 
-// Per frame in rings.csv: the view that it belongs to (from 1; 0 while one settles) and whether the sun jumped in it.
+// Per frame in rings.csv: the view that it belongs to (from 1; 0 while one settles), whether the run is plain (1 or 0),
+// and whether the sun jumped in it.
 CSV_DEFINE_CATEGORY(SCRuntimeMesh, true);
 
 namespace
@@ -540,8 +770,10 @@ public:
     FTest(UWorld& InWorld, const SCRuntimeMeshTest::FOptions& InOptions, UMaterialInterface* InMaterial)
         : World(&InWorld), Title(InOptions.KindWord()), Material(InMaterial), BudgetMs(InOptions.BudgetMs), Workers(InOptions.Workers),
           FramesBefore(InOptions.FramesBefore), Sections(InOptions.Sections), CameraMps(InOptions.CameraMps),
-          bRings(InOptions.Kind == SCRuntimeMeshTest::EKind::Rings), bPlanet(bRings || InOptions.bPlanet), OutPath(InOptions.OutPath)
+          bRings(InOptions.Kind == SCRuntimeMeshTest::EKind::Rings), bPlanet(bRings || InOptions.bPlanet), bPlain(InOptions.bPlain),
+          OutPath(InOptions.OutPath)
     {
+        Work->bPlain = InOptions.bPlain;
         Work->Options.bCards = InOptions.bCards;
         Work->Options.bCollision = InOptions.bCollision;
         Work->Options.FallbackPercent = InOptions.FallbackPercent;
@@ -562,6 +794,7 @@ public:
     void Stop()
     {
         Work->Cancel.Cancel();
+        Blas.End();
         Clipmap.Release();
         EndCsvCapture();
         if (Camera.IsValid() && World.IsValid() && !World->bIsTearingDown)
@@ -585,6 +818,7 @@ public:
         for (const SCRuntimeMeshTest::FJob& Job : Work->Jobs)
             West = FMath::Min(West, Job.Place.GetTranslation().X - SCRuntimeMeshTest::BareTileCm);
         CameraStartX = bRings ? 0.0 : West;
+        Blas.Begin();
         FTSTicker::GetCoreTicker().AddTicker(TEXT("SCRuntimeMeshTest"), 0.0f, [Self = AsShared()](float) { return Self->Tick(); });
     }
 
@@ -594,12 +828,15 @@ private:
         int32 Job = 0;
         FString Name, Error;
         TUniquePtr<FSCRuntimeMeshData> Data;
+        TUniquePtr<FSCPlainMeshData> Plain;
+        double DescribeMs = 0;
     };
     // What the workers share with the test, which may go before the last of them: nothing here belongs to the game thread.
     struct FWork
     {
         TArray<SCRuntimeMeshTest::FJob> Jobs;
         FSCRuntimeMeshOptions Options;
+        bool bPlain = false;
         FSCRuntimeMeshCancel Cancel;
         TMpscQueue<TUniquePtr<FBuilt>> Queue;
         double StartSeconds = 0;
@@ -683,7 +920,11 @@ private:
         while ((FPlatformTime::Seconds() - FrameStart) * 1000.0 < BudgetMs && !bRefused && Work->Queue.Dequeue(Built)) Place(*Built);
         WorstTickMs = FMath::Max(WorstTickMs, (FPlatformTime::Seconds() - FrameStart) * 1000.0);
         if (Finished < Work->Jobs.Num() && !bRefused) return true;
-        if (DoneSeconds == 0) DoneSeconds = FPlatformTime::Seconds() - Work->StartSeconds;
+        if (DoneSeconds == 0)
+        {
+            DoneSeconds = FPlatformTime::Seconds() - Work->StartSeconds;
+            Blas.MarkLastInstall();
+        }
         if (bRings && !bRefused && TickViews()) return true;
         if (++FramesAfter < 60) return true; // the scene proxies exist and the last frames' cost is in
         Report();
@@ -719,8 +960,9 @@ private:
             }
             PoseCamera(0.0);
         }
-        UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_START test=%ls tiles=%d workers=%d tile=%ls sections=%d collision=%d camera_mps=%.0f",
-            *Title, Work->Jobs.Num(), Workers, bPlanet ? TEXT("planet") : TEXT("bare"), Sections, Work->Options.bCollision, CameraMps);
+        UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_START test=%ls tiles=%d workers=%d tile=%ls plain=%d sections=%d collision=%d camera_mps=%.0f",
+            *Title, Work->Jobs.Num(), Workers, bPlanet ? TEXT("planet") : TEXT("bare"), bPlain, Sections, Work->Options.bCollision, CameraMps);
+        Blas.MarkDuring();
         for (int32 Worker = 0; Worker < FMath::Min(Workers, Work->Jobs.Num()); ++Worker)
             SCRuntimeMesh::Launch([Work = Work] {
                 const int32 I = Work->NextJob++;
@@ -728,7 +970,16 @@ private:
                 auto Built = MakeUnique<FBuilt>();
                 Built->Job = I;
                 Built->Name = Work->Jobs[I].Name;
-                Built->Data = Build(Work->Jobs[I], Work->Options, Work->Cancel, Built->Error);
+                if (Work->bPlain)
+                {
+                    SCRuntimeMeshTest::FPlanetTile Tile;
+                    Tile.TileX = Work->Jobs[I].TileX;
+                    Tile.TileY = Work->Jobs[I].TileY;
+                    Tile.Level = Work->Jobs[I].Level;
+                    Tile.bSea = Work->Jobs[I].bSea;
+                    Built->Plain = SCRuntimeMeshTest::BuildPlainTile(Tile, Work->Jobs[I].IsPlanet(), Built->DescribeMs, Built->Error);
+                }
+                else Built->Data = Build(Work->Jobs[I], Work->Options, Work->Cancel, Built->Error);
                 Work->WorkersDone = FPlatformTime::Seconds() - Work->StartSeconds;
                 Work->Queue.Enqueue(MoveTemp(Built));
                 return true;
@@ -748,10 +999,15 @@ private:
         const double Now = FPlatformTime::Seconds();
         if (Views.IsEmpty())
         {
+            ++RingsDrainFrames;
             // A tile has its scene proxy when its material's pipelines are compiled. One that never gets it shows in the
-            // line RUNTIME_MESH_DRAWN.
+            // line RUNTIME_MESH_DRAWN. Also wait for late GPU profiler frames from the final installs before closing the
+            // observer and starting the views (capped at 60 ticks if GPU stats are absent).
             const int32 Proxies = Algo::CountIf(Components, [](const auto& Component) { return Component.IsValid() && Component->GetSceneProxy(); });
-            if (Proxies < Components.Num() && Now - Work->StartSeconds < DoneSeconds + 30.0) return true;
+            const bool bProxiesReady = Proxies >= Components.Num() || Now - Work->StartSeconds >= DoneSeconds + 30.0;
+            const bool bBlasReady = Blas.IsClosed() || RingsDrainFrames >= 60 ||
+                                    (!Blas.HasSamples() && RingsDrainFrames >= SCRuntimeMeshTest::FBlasAccounting::DrainFrames);
+            if (!bProxiesReady || !bBlasReady) return true;
             return BeginViews();
         }
         if (!Views.IsValidIndex(ViewIndex) || !Camera.IsValid() || !Sun.IsValid())
@@ -767,6 +1023,7 @@ private:
             if (Seconds < 0) return true; // it settles
             ViewTimes.Sample();
             CSV_CUSTOM_STAT(SCRuntimeMesh, View, ViewIndex + 1, ECsvCustomStatOp::Set);
+            CSV_CUSTOM_STAT(SCRuntimeMesh, Plain, bPlain ? 1 : 0, ECsvCustomStatOp::Set);
             if (const int32 Jumps = View.bJumps ? FMath::FloorToInt32(Seconds + 0.5) : 0; Jumps != SunJumps)
             {
                 TurnSun(Jumps);
@@ -798,6 +1055,8 @@ private:
 
     bool BeginViews()
     {
+        // Stop BLAS accumulation before the views run so only the tiles' installation window is counted.
+        Blas.End();
         Sun = FindSun(*World);
         if (!Sun.IsValid()) Sun = AddSun(*World, 2500.0f);
         if (!Camera.IsValid()) LookThroughCamera();
@@ -888,7 +1147,7 @@ private:
     {
         ++Finished;
         LastPlaceSeconds = FPlatformTime::Seconds() - Work->StartSeconds;
-        if (!Built.Data)
+        if (bPlain ? !Built.Plain : !Built.Data)
         {
             ++Failed;
             UE_LOGF(LogSCRuntimeMesh, Error, "RUNTIME_MESH name=%ls failed: %ls", *Built.Name, *Built.Error);
@@ -912,12 +1171,23 @@ private:
         for (int32 I = 0; I < Job.Materials; ++I)
             Materials.Add(Job.IsPlanet() && I == 0 ? Material.Get() : SectionMaterial(I)); // the ground master, untinted
         Mark(-1);
-        UStaticMesh* Mesh = SCRuntimeMesh::Install(*Built.Data, Actor.Get(), Materials, Built.Error);
+        UStaticMesh* Mesh = nullptr;
+        if (bPlain)
+        {
+            FSCMeshBuildStats PlainStats;
+            Mesh = FSCMeshes::InstallPlain(*Built.Plain, Actor.Get(), NAME_None, Materials, PlainStats, Built.Error);
+        }
+        else Mesh = SCRuntimeMesh::Install(*Built.Data, Actor.Get(), Materials, Built.Error);
         Mark(1);
         if (!Mesh)
         {
-            // The log has the reason. The rest would be built for nothing.
             ++Failed;
+            if (bPlain)
+            {
+                UE_LOGF(LogSCRuntimeMesh, Error, "RUNTIME_MESH name=%ls install failed: %ls", *Built.Name, *Built.Error);
+                return;
+            }
+            // The log has the reason. The rest would be built for nothing.
             bRefused = true;
             Stop();
             return;
@@ -943,6 +1213,26 @@ private:
         const double PlaceMs = (FPlatformTime::Seconds() - PlaceStart) * 1000.0;
         Components.Add(Component);
 
+        if (bPlain)
+        {
+            const auto& P = Built.Plain->Stats;
+            Threads.Add(P.BuildThread);
+            UE_LOGF(LogSCRuntimeMesh, Display,
+                "RUNTIME_MESH name=%ls triangles=%d fallback_triangles=%d clusters=0 pages=0 cards=0 | nanite_ms=0.00 distance_field_ms=0.00 cards_ms=0.00 "
+                "fallback_ms=%.2f collision_ms=0.00 thread=%u game_thread_build=%d | nanite_bytes=0 distance_field_bytes=0 fallback_bytes=%lld | "
+                "install_ms=%.3f place_ms=%.3f | describe_ms=%.2f plain_ms=%.2f rt_setup_ms=%.2f",
+                *Built.Name, P.Triangles, P.Triangles, P.WorkerMs(), P.BuildThread, P.bBuiltOnGameThread, P.Bytes, P.InstallMs, PlaceMs,
+                Built.DescribeMs, P.BuildMs, P.RayTracingMs);
+            Sum.Triangles += P.Triangles;
+            Sum.FallbackMs += P.WorkerMs();
+            Sum.InstallMs += P.InstallMs + PlaceMs;
+            SumDescribeMs += Built.DescribeMs;
+            SumPlainBuildMs += P.BuildMs;
+            SumRtSetupMs += P.RayTracingMs;
+            WorstInstallMs = FMath::Max(WorstInstallMs, P.InstallMs + PlaceMs);
+            TotalBytes += P.Bytes;
+            return;
+        }
         const auto& S = Built.Data->Stats;
         Threads.Add(S.BuildThread);
         const int64 Bytes = S.NaniteBytes + S.DistanceFieldBytes + S.FallbackBytes;
@@ -979,6 +1269,7 @@ private:
 
     void Report()
     {
+        Blas.End();
         int32 NaniteProxies = 0, Proxies = 0, Hits = 0;
         for (const auto& Component : Components)
         {
@@ -993,14 +1284,23 @@ private:
         const int32 N = FMath::Max(1, Components.Num());
         // What was measured alone and what beside the camera: camera_mps=0 stands still (WP-W9 section 4).
         const double TilesPerSecond = LastPlaceSeconds > 0 ? Finished / LastPlaceSeconds : 0.0;
+        const FString PlainPart = bPlain
+            ? FString::Printf(TEXT(" | plain: describe_ms=%.2f build_ms=%.2f rt_setup_ms=%.2f"),
+                SumDescribeMs / N, SumPlainBuildMs / N, SumRtSetupMs / N)
+            : FString();
+        const IConsoleVariable* const RtBuildLimitVar =
+            IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.Geometry.MaxBuiltPrimitivesPerFrame"));
+        const int32 RtBuildLimit = RtBuildLimitVar ? RtBuildLimitVar->GetInt() : -1;
+        const FString BlasPart = FString::Printf(TEXT(" | %ls"),
+            *SCRuntimeMeshTest::FBlasAccounting::Format(Blas.Summarize(Components.Num(), RtBuildLimit)));
         UE_LOGF(LogSCRuntimeMesh, Display,
             "RUNTIME_MESH_DONE test=%ls meshes=%d failed=%d refused=%d pages_in_use=%u triangles=%d workers=%d worker_wall_s=%.2f all_placed_s=%.2f | "
             "mean per mesh: nanite_ms=%.2f distance_field_ms=%.2f cards_ms=%.2f fallback_ms=%.2f collision_ms=%.2f cards=%.1f pages=%.1f bytes=%lld | "
-            "game thread: mean_ms=%.3f worst_mesh_ms=%.3f worst_tick_ms=%.2f render_thread_ms=%.3f | rate: tiles_per_second=%.1f camera_mps=%.0f",
+            "game thread: mean_ms=%.3f worst_mesh_ms=%.3f worst_tick_ms=%.2f render_thread_ms=%.3f | rate: tiles_per_second=%.1f camera_mps=%.0f%ls%ls",
             *Title, Components.Num(), Failed, bRefused, SCRuntimeMesh::UsedPages(), Sum.Triangles, Threads.Num(), Work->WorkersDone.load(), DoneSeconds,
             Sum.NaniteMs / N, Sum.DistanceFieldMs / N, Sum.CardsMs / N, Sum.FallbackMs / N, Sum.CollisionMs / N, double(Sum.Cards) / N,
             double(Sum.Pages) / N, TotalBytes / N, Sum.InstallMs / N, WorstInstallMs, WorstTickMs, RenderTimes->Microseconds.load() / 1000.0 / N,
-            TilesPerSecond, CameraMps);
+            TilesPerSecond, CameraMps, *PlainPart, *BlasPart);
         UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_FRAMES test=%ls before: %ls | during: %ls", *Title, *Before.Describe(), *During.Describe());
         UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_DRAWN test=%ls scene_proxies=%d nanite_proxies=%d complex_trace_hits=%d/%d", *Title, Proxies,
             NaniteProxies, Hits, Components.Num());
@@ -1013,7 +1313,7 @@ private:
     double BudgetMs;
     int32 Workers, FramesBefore, Sections;
     double CameraMps, CameraStartX = 0;
-    bool bRings, bPlanet;
+    bool bRings, bPlanet, bPlain;
     TSharedRef<FWork> Work = MakeShared<FWork>();
     TWeakObjectPtr<AActor> Actor;
     TWeakObjectPtr<ACameraActor> Camera;
@@ -1021,6 +1321,7 @@ private:
     TWeakObjectPtr<AActor> OldView;
     TArray<TWeakObjectPtr<UStaticMeshComponent>> Components;
     SCRuntimeMeshTest::FScopedClipmapLastLevel Clipmap;
+    SCRuntimeMeshTest::FBlasObserver Blas;
     TSharedRef<FRenderTimes> RenderTimes = MakeShared<FRenderTimes>();
     TSet<uint32> Threads;
     FFrameTimes Before, During;
@@ -1034,9 +1335,10 @@ private:
     bool bViewReported = false;
 
     FSCRuntimeMeshStats Sum;
+    double SumDescribeMs = 0, SumPlainBuildMs = 0, SumRtSetupMs = 0;
     double DoneSeconds = 0, LastPlaceSeconds = 0, WorstTickMs = 0, WorstInstallMs = 0;
     int64 TotalBytes = 0;
-    int32 Finished = 0, Failed = 0, FramesAfter = 0;
+    int32 Finished = 0, Failed = 0, FramesAfter = 0, RingsDrainFrames = 0;
     bool bLaunched = false, bRefused = false, bActive = false, bCleared = false, bCsvCapture = false;
 };
 
@@ -1169,8 +1471,8 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
 
 FAutoConsoleCommandWithWorldAndArgs GRuntimeMeshTest(TEXT("sc.RuntimeMesh.Test"),
     TEXT("sc.RuntimeMesh.Test tile|tiles|ring|rings|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] "
-         "[field=0..126] [cards=0|1] [material=] [collision=0|1] [tile=bare|planet] [camera=<m/s>] [out=<folder>]: builds Nanite meshes in "
-         "the running game and logs their cost (WP-U7); tile=planet, rings and camera= measure a tile's cost, rings "
+         "[field=0..126] [cards=0|1] [material=] [collision=0|1] [tile=bare|planet] [plain=0|1] [camera=<m/s>] [out=<folder>]: builds Nanite or plain "
+         "meshes in the running game and logs their cost (WP-U7); tile=planet, rings, plain=1 and camera= measure a tile's cost, rings "
          "also what the ground costs to draw once its last tile stands (WP-W9 section 4)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunTest));
 } // namespace

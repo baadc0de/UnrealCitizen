@@ -41,10 +41,22 @@ pub struct WrittenKit {
 impl Session {
     /// Write a level-zero package and publish its manifest once its files are available.
     pub fn export_kit(&self, key: Key, directory: &Path) -> Result<WrittenKit> {
+        self.write_kit(key, directory, false)
+    }
+
+    /// Write a kit with the body's resolved sand surface for the planet ground material.
+    pub fn export_planet_kit(&self, key: Key, directory: &Path) -> Result<WrittenKit> {
+        self.write_kit(key, directory, true)
+    }
+
+    fn write_kit(&self, key: Key, directory: &Path, include_sand: bool) -> Result<WrittenKit> {
         let loaded = self.loaded()?;
         let p4k = &loaded.p4k;
         let (body, ground_tint) = read_body(p4k, &key)?;
         let mut kit = Library::from_archive(p4k)?.select(key, self.build_id(), &body)?;
+        if include_sand {
+            kit.add_sand(&body)?;
+        }
         kit.ground_tint_srgb = ground_tint;
         let actor = crate::actor_data::actor(self, "Player")?;
         let placed: Vec<_> = kit
