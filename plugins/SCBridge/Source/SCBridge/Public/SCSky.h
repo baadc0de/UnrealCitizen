@@ -78,6 +78,8 @@ public:
     void InstallBody(UWorld& World, const FSCSkyBody& Body, const FVector& CameraCm);
     void SetBody(const FSCSkyBody& Body);
     void ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float Lux);
+    /** Drives FSCSkyShelter and MPC_SCWeather on a round body when weather needs sky openness (e.g. rain ripples). */
+    void ApplyBodyWeather(const FVector& CameraCm, const FVector& Up, const FSCSkyWeatherState& Weather);
     /** Updates view-centred sky state (shelter height capture around the camera). */
     void UpdateView(const FVector& Position);
     /** Destroys what Install made and puts back what it changed. */

@@ -16,6 +16,22 @@ const FUCSkyPlace& UCSky::ValleyStandIn()
     return Place;
 }
 
+FUCSkyWind UCSky::DefaultWind()
+{
+    FUCSkyWind Wind;
+    Wind.Direction = FVector(0.453, 0.731, -0.511).GetSafeNormal();
+    Wind.SpeedMps = 7.f;
+    return Wind;
+}
+
+FUCSkyWind UCSky::SampleWind(const FVector& BodyPositionM, uint64 Tick)
+{
+    // Single hook for uc-planet::sky::v1 wind_low once ucsim exposes the sky sample call on a planet handle.
+    (void)BodyPositionM;
+    (void)Tick;
+    return DefaultWind();
+}
+
 FSCSkyBody UCSky::GeneratedAir(double RadiusM, int32 SeaMm, bool bAirless)
 {
     FSCSkyBody Air;

@@ -179,6 +179,52 @@ TSharedRef<FJsonObject> HandleLoad(UWorld* World, const TSharedPtr<FJsonObject>&
         if (P.CacheDir.IsEmpty()) P.CacheDir = TEXT("none");
     }
 
+    const TSharedPtr<FJsonObject>* WindObj = nullptr;
+    const TSharedPtr<FJsonObject> WindSrc = (Body.IsValid() && Body->TryGetObjectField(TEXT("wind"), WindObj) && WindObj && WindObj->IsValid())
+                                                ? *WindObj
+                                                : Body;
+    if (WindSrc.IsValid())
+    {
+        for (const TCHAR* Key : {TEXT("wind_speed"), TEXT("wind_mps"), TEXT("speed"), TEXT("speed_mps")})
+        {
+            if (WindSrc != Body && (FCString::Strcmp(Key, TEXT("wind_speed")) == 0 || FCString::Strcmp(Key, TEXT("wind_mps")) == 0))
+                continue;
+            if (WindSrc == Body && (FCString::Strcmp(Key, TEXT("speed")) == 0 || FCString::Strcmp(Key, TEXT("speed_mps")) == 0))
+                continue;
+            if (WindSrc->HasField(Key))
+            {
+                if (!TryGetNum(WindSrc, Key, Tmp)) return ErrorObj(TEXT("wind speed must be a finite number."));
+                P.bHasWindSpeed = true;
+                P.WindSpeedMps = float(Tmp);
+                break;
+            }
+        }
+        const TCHAR* DirKey = (WindSrc == Body) ? TEXT("wind_direction") : TEXT("direction");
+        if (WindSrc->HasField(DirKey))
+        {
+            if (!SCRpcArgs::Vec(WindSrc, DirKey, P.WindDirection, 1.0))
+                return ErrorObj(TEXT("wind direction must be a [x, y, z] vector."));
+            P.bHasWindDirection = true;
+        }
+        const TCHAR* AzKey = nullptr;
+        if (WindSrc == Body)
+            AzKey = WindSrc->HasField(TEXT("wind_azimuth_deg")) ? TEXT("wind_azimuth_deg")
+                  : (WindSrc->HasField(TEXT("wind_azimuth")) ? TEXT("wind_azimuth") : nullptr);
+        else
+            AzKey = WindSrc->HasField(TEXT("azimuth_deg")) ? TEXT("azimuth_deg")
+                  : (WindSrc->HasField(TEXT("azimuth")) ? TEXT("azimuth") : nullptr);
+        if (AzKey)
+        {
+            if (!TryGetNum(WindSrc, AzKey, P.WindAzimuthDeg)) return ErrorObj(TEXT("wind azimuth must be a finite number."));
+            P.bHasWindAzimuth = true;
+        }
+        if (WindSrc->HasField(TEXT("rain")))
+        {
+            if (!TryGetNum(WindSrc, TEXT("rain"), Tmp)) return ErrorObj(TEXT("rain must be a finite number."));
+            P.RainIntensity = float(Tmp);
+        }
+    }
+
     FActorSpawnParameters SpawnParams;
     SpawnParams.ObjectFlags |= RF_Transient;
     AUCPlanetHost* Host = World->SpawnActor<AUCPlanetHost>(SpawnParams);
@@ -293,6 +339,59 @@ TSharedRef<FJsonObject> HandleSun(UWorld* World, const TSharedPtr<FJsonObject>& 
     return Host->StatusJson();
 }
 
+TSharedRef<FJsonObject> HandleWind(UWorld* World, const TSharedPtr<FJsonObject>& Body)
+{
+    AUCPlanetHost* Host = AUCPlanetHost::Find(World);
+    if (!Host || !Host->IsLoaded())
+        return ErrorObj(TEXT("No planet is loaded; call /planet/load first."));
+
+    FUCPlanetWindParams P;
+    if (Body.IsValid())
+    {
+        P.bReset = SCRpcArgs::Flag(Body, TEXT("reset"), false);
+        double Tmp = 0.0;
+        for (const TCHAR* Key : {TEXT("speed"), TEXT("speed_mps"), TEXT("wind_speed"), TEXT("wind_mps")})
+        {
+            if (Body->HasField(Key))
+            {
+                if (!TryGetNum(Body, Key, Tmp)) return ErrorObj(TEXT("wind speed must be a finite number."));
+                P.bHasSpeed = true;
+                P.SpeedMps = float(Tmp);
+                break;
+            }
+        }
+        const TCHAR* DirKey = Body->HasField(TEXT("direction")) ? TEXT("direction")
+                            : (Body->HasField(TEXT("wind_direction")) ? TEXT("wind_direction") : nullptr);
+        if (DirKey)
+        {
+            if (!SCRpcArgs::Vec(Body, DirKey, P.Direction, 1.0))
+                return ErrorObj(TEXT("direction must be a [x, y, z] vector."));
+            P.bHasDirection = true;
+        }
+        for (const TCHAR* Key : {TEXT("azimuth_deg"), TEXT("azimuth"), TEXT("wind_azimuth_deg"), TEXT("wind_azimuth")})
+        {
+            if (Body->HasField(Key))
+            {
+                if (!TryGetNum(Body, Key, P.AzimuthDeg)) return ErrorObj(TEXT("azimuth must be a finite number."));
+                P.bHasAzimuth = true;
+                break;
+            }
+        }
+        const TCHAR* RainKey = Body->HasField(TEXT("rain")) ? TEXT("rain")
+                             : (Body->HasField(TEXT("rain_intensity")) ? TEXT("rain_intensity") : nullptr);
+        if (RainKey)
+        {
+            if (!TryGetNum(Body, RainKey, Tmp)) return ErrorObj(TEXT("rain must be a finite number."));
+            P.bHasRain = true;
+            P.RainIntensity = float(Tmp);
+        }
+    }
+
+    FString Err;
+    if (!Host->SetWind(P, Err)) return ErrorObj(Err);
+    return Host->StatusJson();
+}
+
 TSharedRef<FJsonObject> HandleUnload(UWorld* World)
 {
     if (AUCPlanetHost* Host = AUCPlanetHost::Find(World))
@@ -315,7 +414,7 @@ class FUCPlanetRpcExtension final : public ISCRpcExtension
 public:
     void Routes(TMap<FString, FRoute>& Out) override
     {
-        for (const TCHAR* Path : {TEXT("/planet/load"), TEXT("/planet/status"), TEXT("/planet/sun"), TEXT("/planet/unload")})
+        for (const TCHAR* Path : {TEXT("/planet/load"), TEXT("/planet/status"), TEXT("/planet/sun"), TEXT("/planet/wind"), TEXT("/planet/unload")})
         {
             Out.Add(Path, [Route = FString(Path)](const TSharedPtr<FJsonObject>& Body, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
                 Reply(UCPlanetRpc::Dispatch(Host.World(), Route, Body));
@@ -373,6 +472,7 @@ TSharedRef<FJsonObject> Dispatch(UWorld* World, const FString& Path, const TShar
     if (Path == TEXT("/planet/load")) return HandleLoad(World, Body);
     if (Path == TEXT("/planet/status")) return HandleStatus(World);
     if (Path == TEXT("/planet/sun")) return HandleSun(World, Body);
+    if (Path == TEXT("/planet/wind")) return HandleWind(World, Body);
     if (Path == TEXT("/planet/unload")) return HandleUnload(World);
     if (Path == TEXT("/planet/pose"))
     {

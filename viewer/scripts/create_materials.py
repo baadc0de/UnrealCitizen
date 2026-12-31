@@ -25,7 +25,7 @@ import unreal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from planet_ground import FACE, FACE_FRAME, FACE_GRADIENTS, NEAR_COLOUR, PALETTE, PATCH_JOIN, ROCK_AXES, SINE_PERIODS, WRAP
-from planet_sea import SEA_SURFACE
+from planet_sea import SEA_CONSTANTS, SEA_SURFACE, SEA_WPO
 
 ROOT = "/SCBridge/Materials"
 TEX = ROOT + "/Textures"
@@ -2096,26 +2096,71 @@ def ground_master():
 
 def planet_sea_master():
     g = Graph("M_SC_PlanetSea", unreal.BlendMode.BLEND_OPAQUE, two_sided=True, nanite=True)
+    g.m.set_editor_property("max_world_position_offset_displacement", SEA_CONSTANTS["max_wpo_cm"])
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
     f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
     vertex = g.node(unreal.MaterialExpressionVertexColor)
     depth = g.custom("return dot(float2(R, G), float2(2040.0, 7.96875)) - 1024.0;",
                      f1, R=(vertex, "R"), G=(vertex, "G"))
-    world = (g.node(unreal.MaterialExpressionWorldPosition), "")
-    distance = g.op(unreal.MaterialExpressionDistance, world, (g.node(unreal.MaterialExpressionCameraPositionWS), ""))
+    # Exclude WPO offsets so vertex and pixel shaders compute the exact same camera distance and shelter lookup.
+    world_no_wpo = (g.node(unreal.MaterialExpressionWorldPosition,
+                           world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS), "")
+    distance = g.op(unreal.MaterialExpressionDistance, world_no_wpo, (g.node(unreal.MaterialExpressionCameraPositionWS), ""))
+    metres = g.mul(distance, g.const(0.01))
     uv = lambda index: (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=index), "")
+    uv0, uv1, uv2 = uv(0), uv(1), uv(2)
+
+    wave_phase = g.scalar("WavePhase", 0.0, "Sea")
+    prev_wave_phase = g.scalar("PrevWavePhase", 0.0, "Sea")
+    wind_dir = g.vector("WindDirection", (0.453, 0.731, -0.511), "Sea")
+    prev_wind_dir = g.vector("PrevWindDirection", (0.453, 0.731, -0.511), "Sea")
+    wind_speed = g.scalar("WindSpeed", 7.0, "Sea")
+    prev_wind_speed = g.scalar("PrevWindSpeed", 7.0, "Sea")
+    fade_start = g.scalar("WaveFadeStartM", SEA_CONSTANTS["fade_start_m"], "Sea")
+    fade_end = g.scalar("WaveFadeEndM", SEA_CONSTANTS["fade_end_m"], "Sea")
+    # Slot 3 (slots 0..2 belong to SCTerrainTile::SetUpPlanet): 1 on leaf tiles, 0 on coarser tiles.
+    wave_enable = g.primitive_scalar("SeaWaveEnable", 3, 1.0, "Sea")
+
+    wpo_now = g.custom(SEA_WPO, f3, XY=uv0, ZCell=uv1, CellXY=uv2, Depth=depth, Metres=metres,
+                       SeaWaveEnable=wave_enable, WavePhase=wave_phase, WindDirection=wind_dir,
+                       WindSpeed=wind_speed, FadeStartM=fade_start, FadeEndM=fade_end)
+    wpo_prev = g.custom(SEA_WPO, f3, XY=uv0, ZCell=uv1, CellXY=uv2, Depth=depth, Metres=metres,
+                        SeaWaveEnable=wave_enable, WavePhase=prev_wave_phase, WindDirection=prev_wind_dir,
+                        WindSpeed=prev_wind_speed, FadeStartM=fade_start, FadeEndM=fade_end)
+    prev_switch = g.node(unreal.MaterialExpressionPreviousFrameSwitch)
+    g.link_any(*wpo_now, prev_switch, ("Current Frame", "CurrentFrame"))
+    g.link_any(*wpo_prev, prev_switch, ("Previous Frame", "PreviousFrame"))
+    g.out(prev_switch, "", MP.MP_WORLD_POSITION_OFFSET)
+
+    origin_hi = g.collection("ShelterOriginHi", vector=True, of=Graph.weather_collection)
+    origin_lo = g.collection("ShelterOriginLo", vector=True, of=Graph.weather_collection)
+    shelter_rel = g.sub(g.sub(world_no_wpo, origin_hi), origin_lo)
+    shelter_tex = (g.node(unreal.MaterialExpressionTextureObject, texture=Graph.shelter_rt, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
     surface = g.custom(SEA_SURFACE, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
-                       XY=uv(0), ZCell=uv(1), CellXY=uv(2), Depth=depth, Metres=g.mul(distance, g.const(.01)),
-                       WavePhase=g.scalar("WavePhase", 0.0, "Sea"),
+                       XY=uv0, ZCell=uv1, CellXY=uv2, Depth=depth, Metres=metres,
+                       SeaWaveEnable=wave_enable, WavePhase=wave_phase, WindDirection=wind_dir,
+                       WindSpeed=wind_speed, FadeStartM=fade_start, FadeEndM=fade_end,
                        TangentX=g.transform(g.const3((1, 0, 0)), "TANGENT", "WORLD"),
-                       TangentY=g.transform(g.const3((0, 1, 0)), "TANGENT", "WORLD"))
+                       TangentY=g.transform(g.const3((0, 1, 0)), "TANGENT", "WORLD"),
+                       ShelterRelPos=shelter_rel, ShelterTex=shelter_tex,
+                       ShelterActive=g.collection("ShelterActive", of=Graph.weather_collection),
+                       ShelterInvWidth=g.collection("ShelterInvWidth", of=Graph.weather_collection),
+                       ShelterTopOffset=g.collection("ShelterTopOffset", of=Graph.weather_collection),
+                       ShelterBias=g.collection("ShelterBias", of=Graph.weather_collection),
+                       ShelterRight=g.collection("ShelterRight", vector=True, of=Graph.weather_collection),
+                       ShelterForward=g.collection("ShelterForward", vector=True, of=Graph.weather_collection),
+                       ShelterUp=g.collection("ShelterUp", vector=True, of=Graph.weather_collection),
+                       RainIntensity=g.collection("RainIntensity", of=Graph.weather_collection),
+                       WeatherTime=g.collection("WeatherTime", of=Graph.weather_collection))
     colour = g.custom("""
         float clear = saturate(1 - Depth / 210.0);
         float3 rgb = lerp(Deep, Shallow, clear * clear);
-        float near = 1 - smoothstep(450, 2000, Distance * .01);
+        float near = 1 - smoothstep(500, 2600, Distance * .01);
         float3 wetSand = Sand * lerp(1, float3(.59, .66, .72), near);
         rgb = lerp(wetSand, rgb, smoothstep(0, 1.5, Depth));
-        rgb = lerp(rgb, float3(176, 187, 180), Foam) / 255.0;
+        // Thin trailing foam tints toward pale seafoam-aqua (subsurface bubbles); dense crests stay below full clip so froth texture reads under noon sun.
+        float3 bubbleTint = lerp(rgb + float3(28, 56, 58), float3(204, 214, 216), smoothstep(0.14, 0.72, Foam));
+        rgb = lerp(rgb, bubbleTint, smoothstep(0.0, 0.90, Foam)) / 255.0;
         return lerp(rgb / 12.92, pow((rgb + 0.055) / 1.055, 2.4), step(0.04045, rgb));
         """, f3, Depth=depth, Distance=distance, Foam=part(g, surface, "a"), Deep=g.const3(PALETTE["sea_deep"]),
         Shallow=g.const3(PALETTE["sea_shallow"]), Sand=g.const3(PALETTE["sand"]))

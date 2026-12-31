@@ -294,6 +294,20 @@ void FSCSky::ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float 
     }
 }
 
+void FSCSky::ApplyBodyWeather(const FVector& CameraCm, const FVector& Up, const FSCSkyWeatherState& Weather)
+{
+    if (!bBodySky) return;
+    if (UWorld* World = Installed.Get())
+    {
+        FSCSkyState State;
+        State.bOn = true;
+        State.Up = Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+        State.Weather = Weather;
+        Shelter.Apply(*World, State);
+        if (Weather.bNeedsShelter) Shelter.UpdateView(CameraCm);
+    }
+}
+
 void FSCSky::TurnSun(const FVector& WantedSun)
 {
     if (ADirectionalLight* A = Sun.Get())

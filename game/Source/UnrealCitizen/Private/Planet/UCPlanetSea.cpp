@@ -1,14 +1,105 @@
 #include "Planet/UCPlanetSea.h"
 #include "Planet/SCPlanetLattice.h"
+#include "Planet/SCPlanetSelection.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshResources.h"
+#include <cmath>
 
 namespace
 {
 constexpr int32 SeaSlot = 1;
 constexpr int32 SkirtSlot = 2;
+constexpr float TwoPi = 6.28318530717958647692f;
+
+FVector4f NoiseCorner(const FIntVector& Cell)
+{
+    const uint32 X = uint32(Cell.X);
+    const uint32 Y = uint32(Cell.Y);
+    const uint32 Z = uint32(Cell.Z);
+    uint32 H = (X * 1597334677u) ^ (Y * 3812015801u) ^ (Z * 2798796415u);
+    H = (H ^ (H >> 16)) * 0x7feb352du;
+    H = (H ^ (H >> 15)) * 0x846ca68bu;
+    H ^= H >> 16;
+    return FVector4f(float(H & 255u) / 255.f, float((H >> 8) & 255u) / 255.f,
+                     float((H >> 16) & 255u) / 255.f, float(H >> 24) / 255.f);
 }
+
+FVector4f SampleNoise(const FIntVector& Origin, const FVector3f& Local)
+{
+    const FIntVector Fl(FMath::FloorToInt(Local.X), FMath::FloorToInt(Local.Y), FMath::FloorToInt(Local.Z));
+    const FIntVector C = Origin + Fl;
+    FVector3f T(Local.X - float(Fl.X), Local.Y - float(Fl.Y), Local.Z - float(Fl.Z));
+    T = T * T * (FVector3f(3.f) - T * 2.f);
+    const auto Lerp4 = [](const FVector4f& A, const FVector4f& B, float S) { return A + (B - A) * S; };
+    const FVector4f A = Lerp4(NoiseCorner(C), NoiseCorner(C + FIntVector(1, 0, 0)), T.X);
+    const FVector4f B = Lerp4(NoiseCorner(C + FIntVector(0, 1, 0)), NoiseCorner(C + FIntVector(1, 1, 0)), T.X);
+    const FVector4f D = Lerp4(NoiseCorner(C + FIntVector(0, 0, 1)), NoiseCorner(C + FIntVector(1, 0, 1)), T.X);
+    const FVector4f E = Lerp4(NoiseCorner(C + FIntVector(0, 1, 1)), NoiseCorner(C + FIntVector(1, 1, 1)), T.X);
+    return Lerp4(Lerp4(A, B, T.Y), Lerp4(D, E, T.Y), T.Z);
+}
+
+float SmoothStep(float Edge0, float Edge1, float X)
+{
+    const float T = FMath::Clamp((X - Edge0) / FMath::Max(Edge1 - Edge0, 1e-6f), 0.f, 1.f);
+    return T * T * (3.f - 2.f * T);
+}
+
+float Frac(float X)
+{
+    return X - FMath::FloorToFloat(X);
+}
+
+// High-precision fractional phase of dot(K, Origin + Local) across 256 m cell borders without float32 wrap seams.
+float SplitCellPhase(const FVector3f& K, const FIntVector& Origin, const FVector3f& Local)
+{
+    const FVector3f KInt(FMath::RoundToFloat(K.X), FMath::RoundToFloat(K.Y), FMath::RoundToFloat(K.Z));
+    const FVector3f KRem = K - KInt;
+    const FVector3f KHi(FMath::FloorToFloat(KRem.X * 512.f) * (1.f / 512.f),
+                        FMath::FloorToFloat(KRem.Y * 512.f) * (1.f / 512.f),
+                        FMath::FloorToFloat(KRem.Z * 512.f) * (1.f / 512.f));
+    const FVector3f KLo = KRem - KHi;
+    const FVector3f O(float(Origin.X), float(Origin.Y), float(Origin.Z));
+    const float CellFrac = Frac(KHi.X * O.X) + KLo.X * O.X +
+                           Frac(KHi.Y * O.Y) + KLo.Y * O.Y +
+                           Frac(KHi.Z * O.Z) + KLo.Z * O.Z;
+    return Frac(CellFrac + FVector3f::DotProduct(K, Local));
+}
+
+void WindBasis(const FVector3f& WindDir, FVector3f& OutW0, FVector3f& OutB1, FVector3f& OutB2)
+{
+    OutW0 = WindDir.GetSafeNormal(1e-6f, FVector3f(0.453f, 0.731f, -0.511f).GetSafeNormal());
+    const FVector3f Ref = FMath::Abs(OutW0.Z) < 0.9f ? FVector3f(0.f, 0.f, 1.f) : FVector3f(1.f, 0.f, 0.f);
+    OutB1 = FVector3f::CrossProduct(Ref, OutW0).GetSafeNormal();
+    OutB2 = FVector3f::CrossProduct(OutW0, OutB1);
+}
+
+// JONSWAP (Hasselmann et al., 1973) fetch-limited spectrum bounded in light wind by Pierson-Moskowitz (1964).
+float CarrierPeakSlope(int32 Index, float WindSpeedMps)
+{
+    if (WindSpeedMps <= 0.05f) return 0.f;
+    const float U = FMath::Max(WindSpeedMps, 0.25f);
+    const float G = UCPlanetSea::GravityMps2;
+    const float Wpm = 0.855f * G / U;
+    const float Wfetch = 22.f * std::pow((G * G) / (U * UCPlanetSea::FetchM), 1.f / 3.f);
+    const float Wp = FMath::Max(Wpm, Wfetch);
+    const float AlphaJ = 0.076f * std::pow((U * U) / (G * UCPlanetSea::FetchM), 0.22f);
+    const float Gamma = 1.f + 2.3f * FMath::Clamp((U - 3.5f) / 14.5f, 0.f, 1.f);
+    const bool bRipple = Index >= UCPlanetSea::WpoCarrierCount;
+    const float Calm = bRipple ? (0.28f + 0.72f * SmoothStep(0.f, 7.f, U))
+                               : FMath::Min(1.f, std::pow(U / 5.f, 0.6f));
+    const float Gain = bRipple ? 0.72f : 1.08f;
+    const UCPlanetSea::FCarrierSpec& C = UCPlanetSea::Carriers[Index];
+    const float W = std::sqrt(G * TwoPi / C.WavelengthM);
+    const float R = Wp / W;
+    const float R2 = R * R;
+    const float Pm = std::exp(-0.625f * R2 * R2);
+    const float Sigma = W <= Wp ? 0.07f : 0.09f;
+    const float D = (W - Wp) / (Sigma * Wp);
+    const float Peak = std::pow(Gamma, 0.5f * std::exp(-0.5f * D * D));
+    return std::sqrt(2.f * AlphaJ * C.BinDlnW) * Pm * Peak * Calm * Gain;
+}
+} // namespace
 
 UMaterialInstanceDynamic* UCPlanetSea::CreateMaterial(UObject& Owner)
 {
@@ -23,12 +114,157 @@ float UCPlanetSea::PhaseAtTick(uint64 Tick)
     return float(Tick % PeriodTicks) / float(PeriodTicks);
 }
 
+void UCPlanetSea::WpoFadeRange(double RadiusM, uint8 LeafLevel, float& OutStartM, float& OutEndM)
+{
+    OutStartM = DefaultFadeStartM;
+    OutEndM = DefaultFadeEndM;
+    if (RadiusM > 0.0 && LeafLevel > 0)
+    {
+        // Keep WPO strictly inside the leaf-tile ring (<= 0.85 * K * leaf-parent edge) so no LOD border cracks.
+        const double ParentEdgeM = SCPlanetLattice::NominalEdgeM(RadiusM, uint8(LeafLevel - 1));
+        const double SafeEndM = 0.85 * SCPlanetSelection::SplitRatioK * ParentEdgeM;
+        if (SafeEndM < double(OutEndM))
+        {
+            OutEndM = float(FMath::Max(1.0, SafeEndM));
+            OutStartM = OutEndM * (DefaultFadeStartM / DefaultFadeEndM);
+        }
+    }
+}
+
+void UCPlanetSea::ApplyMaterialParameters(UMaterialInstanceDynamic& Material, float WavePhase, float PrevWavePhase,
+                                          const FVector& WindDir, float WindSpeedMps, const FVector& PrevWindDir,
+                                          float PrevWindSpeedMps, float FadeStartM, float FadeEndM)
+{
+    const FVector Dir = WindDir.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector(0.453, 0.731, -0.511).GetSafeNormal());
+    const FVector PrevDir = PrevWindDir.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, Dir);
+    Material.SetScalarParameterValue(TEXT("WavePhase"), WavePhase);
+    Material.SetScalarParameterValue(TEXT("PrevWavePhase"), PrevWavePhase);
+    Material.SetVectorParameterValue(TEXT("WindDirection"), FLinearColor(float(Dir.X), float(Dir.Y), float(Dir.Z), 0.f));
+    Material.SetVectorParameterValue(TEXT("PrevWindDirection"), FLinearColor(float(PrevDir.X), float(PrevDir.Y), float(PrevDir.Z), 0.f));
+    Material.SetScalarParameterValue(TEXT("WindSpeed"), FMath::Max(0.f, WindSpeedMps));
+    Material.SetScalarParameterValue(TEXT("PrevWindSpeed"), FMath::Max(0.f, PrevWindSpeedMps));
+    Material.SetScalarParameterValue(TEXT("WaveFadeStartM"), FadeStartM);
+    Material.SetScalarParameterValue(TEXT("WaveFadeEndM"), FadeEndM);
+}
+
+UCPlanetSea::FWaveSample UCPlanetSea::EvaluateWave(const FIntVector& CellOrigin, const FVector3f& CellLocal, float DepthM,
+                                                   float CameraDistanceM, bool bLeafTile, uint64 Tick, const FVector& WindDir,
+                                                   float WindSpeedMps, float FadeStartM, float FadeEndM)
+{
+    FWaveSample Out;
+    const float WpoFade = bLeafTile ? (1.f - SmoothStep(FadeStartM, FadeEndM, CameraDistanceM)) : 0.f;
+    Out.WpoFade = WpoFade;
+    if (WindSpeedMps <= 0.05f) return Out;
+
+    const float WavePhase = PhaseAtTick(Tick);
+    const FVector3f Up = (FVector3f(float(CellOrigin.X), float(CellOrigin.Y), float(CellOrigin.Z)) + CellLocal).GetSafeNormal();
+    // Orthonormal tangent frame around Up for the 2D horizontal Jacobian determinant.
+    const FVector3f TanRef = FMath::Abs(Up.Z) < 0.9f ? FVector3f(0.f, 0.f, 1.f) : FVector3f(1.f, 0.f, 0.f);
+    const FVector3f TanX = FVector3f::CrossProduct(TanRef, Up).GetSafeNormal();
+    const FVector3f TanY = FVector3f::CrossProduct(Up, TanX);
+
+    FVector3f W0, B1, B2;
+    WindBasis(FVector3f(float(WindDir.X), float(WindDir.Y), float(WindDir.Z)), W0, B1, B2);
+
+    float HeightM = 0.f;
+    FVector3f ChopM = FVector3f::ZeroVector;
+    float Jxx[FoamTapCount], Jyy[FoamTapCount], Jxy[FoamTapCount];
+    for (int32 Tap = 0; Tap < FoamTapCount; ++Tap)
+    {
+        Jxx[Tap] = 1.f;
+        Jyy[Tap] = 1.f;
+        Jxy[Tap] = 0.f;
+    }
+
+    int32 CarrierIdx = 0;
+    for (int32 Band = 0; Band < 2; ++Band)
+    {
+        const FVector3f Travel = W0 * (PeriodSeconds * GroupSpeedMps[Band] / WaveCellM);
+        const FVector3f SampleAt = (CellLocal - Travel * WavePhase) * float(BandCells[Band]);
+        const FIntVector NoiseCell = CellOrigin * BandCells[Band];
+        FVector4f Packet = SampleNoise(NoiseCell, SampleAt);
+        if (WavePhase > 0.875f)
+        {
+            const FVector4f Wrapped = SampleNoise(NoiseCell, SampleAt + Travel * float(BandCells[Band]));
+            const float Blend = SmoothStep(0.875f, 1.f, WavePhase);
+            Packet = Packet + (Wrapped - Packet) * Blend;
+        }
+        const float Damping = SmoothStep(0.04f, ShallowDepthM[Band], DepthM);
+
+        for (int32 W = 0; W < BandSizes[Band]; ++W, ++CarrierIdx)
+        {
+            const FCarrierSpec& C = Carriers[CarrierIdx];
+            const float KMagCell = WaveCellM / C.WavelengthM;
+            const FVector3f Dir3 = W0 * std::cos(C.SpreadRad) +
+                                   (B1 * std::cos(C.RollRad) + B2 * std::sin(C.RollRad)) * std::sin(C.SpreadRad);
+            const FVector3f WVec = Dir3 * KMagCell;
+            const FVector3f KProj = WVec - Up * FVector3f::DotProduct(WVec, Up);
+            const float KProjLenSq = FVector3f::DotProduct(KProj, KProj);
+            if (KProjLenSq < 1e-8f) continue;
+            const float KProjLen = std::sqrt(KProjLenSq);
+            const FVector3f KHat = KProj / KProjLen;
+            const float ProjRatio = KProjLen / KMagCell;
+
+            const float Gate = FMath::Lerp(0.08f, 1.60f, SmoothStep(0.16f, 0.84f, Packet[(W + 1) & 3]));
+            const float PeakSlope = CarrierPeakSlope(CarrierIdx, WindSpeedMps) * Damping * Gate * ProjRatio;
+            if (PeakSlope <= 1e-6f) continue;
+
+            const float KRadPerM = TwoPi / C.WavelengthM;
+            const float AmpM = PeakSlope / KRadPerM;
+            const float Cycles = FMath::RoundToFloat(PeriodSeconds * std::sqrt(1.5607765f * KMagCell / WaveCellM));
+            const float BasePhase = SplitCellPhase(WVec, CellOrigin, CellLocal) + BandPhaseWarp[Band] * (Packet[W & 3] - 0.5f);
+
+            const float Phase0 = BasePhase - Frac(WavePhase * Cycles);
+            const float Angle0 = TwoPi * Phase0;
+            const float Cos0 = std::cos(Angle0);
+            const float Sin0 = std::sin(Angle0);
+
+            if (WpoFade > 0.f)
+            {
+                HeightM += AmpM * Cos0 * WpoFade;
+                ChopM -= KHat * (C.ChopQ * AmpM * Sin0 * WpoFade);
+            }
+
+            const float Kx = FVector3f::DotProduct(KHat, TanX);
+            const float Ky = FVector3f::DotProduct(KHat, TanY);
+            const float QS = C.ChopQ * PeakSlope;
+            Jxx[0] -= QS * Cos0 * Kx * Kx;
+            Jyy[0] -= QS * Cos0 * Ky * Ky;
+            Jxy[0] -= QS * Cos0 * Kx * Ky;
+
+            for (int32 Tap = 1; Tap < FoamTapCount; ++Tap)
+            {
+                const float PastPhase = Frac(WavePhase - FoamLagSeconds[Tap] / PeriodSeconds);
+                const float CosT = std::cos(TwoPi * (BasePhase - Frac(PastPhase * Cycles)));
+                Jxx[Tap] -= QS * CosT * Kx * Kx;
+                Jyy[Tap] -= QS * CosT * Ky * Ky;
+                Jxy[Tap] -= QS * CosT * Kx * Ky;
+            }
+        }
+    }
+
+    const float Det0 = Jxx[0] * Jyy[0] - Jxy[0] * Jxy[0];
+    Out.Folding = FMath::Max(0.f, 1.f - Det0);
+    float Lasting = 0.f;
+    for (int32 Tap = 0; Tap < FoamTapCount; ++Tap)
+    {
+        const float Fold = FMath::Max(0.f, 1.f - (Jxx[Tap] * Jyy[Tap] - Jxy[Tap] * Jxy[Tap]));
+        const float Crest = SmoothStep(FoamFoldLow, FoamFoldHigh, Fold);
+        Lasting = FMath::Max(Lasting, Crest * FoamLagWeights[Tap]);
+    }
+    Out.CrestFoam = Lasting;
+    Out.HeightM = double(HeightM);
+    Out.ChopM = FVector(ChopM);
+    Out.DisplacementM = FVector(Up) * double(HeightM) + FVector(ChopM);
+    return Out;
+}
+
 void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost> Posts, double RadiusM, int32 SeaMm,
                         const FTransform& Placement, FSCDerivedMesh& Out)
 {
     constexpr int32 Quads = UC_PLANET_TILE_SIDE - 3;
     constexpr int32 Side = Quads + 1;
-    constexpr double WaveCellCm = 25600.0;
+    constexpr double WaveCellCm = double(WaveCellM) * 100.0;
     // Keep an exactly level beach out of the depth tie. The mesh remains inside the requested sea sphere.
     constexpr double ShoreBiasCm = 2.0;
     const double SeaRadiusCm = RadiusM * 100.0 + SeaMm * 0.1 - ShoreBiasCm;
@@ -134,6 +370,11 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
 void UCPlanetSea::SetSectionFlags(FSCPlainMeshData& Mesh)
 {
     // The flat surface closes the horizon. Only the skirts stay out of shadow maps.
+    // Keep sea sections out of the static ray-tracing BLAS so WPO wave troughs never self-intersect the flat proxy.
     for (FStaticMeshSection& Section : Mesh.Render->LODResources[0].Sections)
+    {
         if (Section.MaterialIndex == SkirtSlot) Section.bCastShadow = false;
+        if (Section.MaterialIndex == SeaSlot || Section.MaterialIndex == SkirtSlot)
+            Section.bVisibleInRayTracing = false;
+    }
 }

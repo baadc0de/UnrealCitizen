@@ -39,7 +39,29 @@ struct UNREALCITIZEN_API FUCPlanetLoadParams
     bool bAirless = false;
     /** Water can be omitted from an atmospheric body. Airless bodies are always dry. */
     bool bDrawSea = true;
+    /** Optional sea wind override; when unset, UCSky::DefaultWind() supplies direction and speed. */
+    bool bHasWindDirection = false;
+    FVector WindDirection = FVector::ZeroVector;
+    bool bHasWindAzimuth = false;
+    double WindAzimuthDeg = 0.0;
+    bool bHasWindSpeed = false;
+    float WindSpeedMps = 0.f;
+    float RainIntensity = 0.f;
     bool DrawsSea() const { return bDrawSea && !bAirless && RadiusM + SeaMm * 0.001 > 1.0; }
+};
+
+/** Wind and rain parameters for the planet sea (/planet/wind). */
+struct UNREALCITIZEN_API FUCPlanetWindParams
+{
+    bool bHasDirection = false;
+    FVector Direction = FVector::ZeroVector;
+    bool bHasAzimuth = false;
+    double AzimuthDeg = 0.0;
+    bool bHasSpeed = false;
+    float SpeedMps = 0.f;
+    bool bHasRain = false;
+    float RainIntensity = 0.f;
+    bool bReset = false;
 };
 
 /** Sun and atmosphere parameters (/planet/sun). */
@@ -79,6 +101,8 @@ public:
                     double KeyPitchDeg, double KeyRollDeg, TOptional<float> FovDeg, FString& OutError);
     /** Configure the sun direction (body-frame or local elevation/azimuth at current pose), lux, or airless mode. */
     bool SetSun(const FUCPlanetSunParams& Params, FString& OutError);
+    /** Configure sea wind direction/speed and rain ripple intensity while loaded (/planet/wind). */
+    bool SetWind(const FUCPlanetWindParams& Params, FString& OutError);
 
     /** Advance one host step (called from Tick, and directly from headless unit tests). */
     void StepHost(float DeltaSeconds);
@@ -159,6 +183,8 @@ private:
     void EndForEnvironmentChange();
     uint64 ClockTick() const;
     void UpdateSunRotation(uint64 Tick);
+    void UpdateSea(uint64 Tick, bool bAdvanceFrame);
+    FVector LocalHorizontalFromAzimuth(double AzimuthDeg) const;
     void RefreshAir();
     void ResolveGroundMaterial(FString& Detail);
     void ApplyPoseNow();
@@ -232,6 +258,20 @@ private:
     double SunAzimuthDeg = 100.0;
     FVector SunToDirection = FVector::UpVector;
     float SunLux = 100000.f;
+    bool bWindOverride = false;
+    FVector WindDirection = FVector::ForwardVector;
+    float WindSpeedMps = 0.f;
+    float RainIntensity = 0.f;
+    bool bBodyRainActive = false;
+    bool bHasLastSeaFrame = false;
+    float LastWavePhase = 0.f;
+    float PrevWavePhase = 0.f;
+    FVector LastWindDirection = FVector::ForwardVector;
+    FVector PrevWindDirection = FVector::ForwardVector;
+    float LastWindSpeedMps = 0.f;
+    float PrevWindSpeedMps = 0.f;
+    float SeaFadeStartM = 60.f;
+    float SeaFadeEndM = 110.f;
     bool bSceneInstalled = false;
     FDelegateHandle EnvironmentRequestedHandle;
 
