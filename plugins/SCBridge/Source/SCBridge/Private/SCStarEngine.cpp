@@ -74,6 +74,10 @@ bool FSCStarEngine::Load(const FString& Path, FSCStarEngine& Out, FString& Error
     Out.IllumBlendFactor = Value(TEXT("shader_constants"), TEXT("illumBlendFactorDefault"));
     Out.IllumBlendFalloff = Value(TEXT("shader_constants"), TEXT("illumBlendFalloffDefault"));
     Out.IllumBlendGloss = Value(TEXT("shader_constants"), TEXT("illumBlendGlossDefault"));
+    for (const TCHAR* Name : {TEXT("RimWeight"), TEXT("OuterRimPower"), TEXT("InnerRimPower"), TEXT("IntersectionWeight"),
+             TEXT("IntersectionRingSoftening"), TEXT("IntersectionRimSoftening"), TEXT("NoiseOctave0"), TEXT("NoiseOctave1"),
+             TEXT("NoiseSpeed0"), TEXT("NoiseSpeed1")})
+        Out.PingDefaults.Add(Name, Value(TEXT("shader_constants"), *FString::Printf(TEXT("ping%sDefault"), Name)));
     const auto ShaderTexture = [&](const TCHAR* Name, FString& Path) {
         const TSharedPtr<FJsonObject>* Group = nullptr;
         const TSharedPtr<FJsonObject>* Entry = nullptr;

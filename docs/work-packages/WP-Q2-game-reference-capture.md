@@ -65,5 +65,5 @@ Paste into a new Codex desktop session whose working folder is this repository:
 ## Done when
 
 - The three hangar force-field shots have viewer and game pictures and the page shows them.
-- The force field's look in the viewer is calibrated against them (follow-up WP; the shield_edge strips read as a bright
-  flat sheet in the viewer today).
+- The force field's look in the viewer is calibrated against them (they are the check on our own reading
+  in `viewer/verification/WP-U2.md`, "Force fields").

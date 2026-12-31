@@ -89,7 +89,7 @@ FString FSCMaterialBuilder::ParentPath(ESCMaster Master, ESCBlend Blend, bool bT
         || Master == ESCMaster::HardSurface || Master == ESCMaster::Layered || Master == ESCMaster::Fallback
         || Master == ESCMaster::Vegetation;
     const bool bSided = Master == ESCMaster::MeshDecal || Master == ESCMaster::MeshDecalRelief || Master == ESCMaster::Translucent
-        || Master == ESCMaster::Organic || Master == ESCMaster::OrganicWind;
+        || Master == ESCMaster::Organic || Master == ESCMaster::OrganicWind || Master == ESCMaster::Ground;
     const bool bMasked = (bOpaque || Master == ESCMaster::Screen) && Blend == ESCBlend::Masked;
     const bool bTwo = (bOpaque || bSided || bBlendTranslucent) && bTwoSided;
     FString Name = (bMasked || bTwo ? FString(TEXT("MI_")) : FString(TEXT("M_"))) + MasterName(Master);
