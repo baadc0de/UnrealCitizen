@@ -2,6 +2,8 @@
 
 #[path = "view/atlas.rs"]
 mod atlas;
+#[path = "view/edge.rs"]
+mod edge;
 #[path = "view/field.rs"]
 mod field;
 #[path = "view/flat.rs"]
@@ -36,7 +38,7 @@ const K: u8 = 21;
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: view <library> <picture-directory> [--climate|--atlas-only|--paint|--paint-land|--paint-orbit]";
+    let usage = "usage: view <library> <picture-directory> [--climate|--atlas-only|--paint|--paint-land|--paint-orbit|--edge|--edge-ablate]";
     let library = PathBuf::from(args.next().ok_or(usage)?);
     let folder = PathBuf::from(args.next().ok_or(usage)?);
     let flag = args.next();
@@ -47,14 +49,29 @@ fn main() -> Result<(), String> {
     if args.next().is_some()
         || !matches!(
             mode,
-            "" | "--climate" | "--atlas-only" | "--paint" | "--paint-land" | "--paint-orbit"
+            "" | "--climate"
+                | "--atlas-only"
+                | "--paint"
+                | "--paint-land"
+                | "--paint-orbit"
+                | "--edge"
+                | "--edge-ablate"
         )
     {
         return Err(usage.into());
     }
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let planet = Planet::new(1, BODY, Arc::new(Pieces::open(&library)?), threads)?;
+    let pieces = Arc::new(Pieces::open(&library)?);
     fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    if matches!(mode, "--edge" | "--edge-ablate") {
+        let planet = Planet::new(edge::BIG_SEED, edge::BIG_BODY, pieces, threads)?;
+        return if mode == "--edge-ablate" {
+            edge::write_ablate(&folder, &planet, threads)
+        } else {
+            edge::write(&folder, &planet, threads)
+        };
+    }
+    let planet = Planet::new(1, BODY, pieces, threads)?;
     if matches!(mode, "--climate" | "--atlas-only") {
         atlas::write(&folder, &planet)?;
     }
