@@ -441,9 +441,13 @@ the archive through the local cache; it does not cook or stream cooked levels.
 for its clouds (`docs/07-sky-and-weather.md` section 12), so the menu lists it only with `-SCOutdoors`;
 `FSCOutdoors::bReleased` is the one switch for all. `-SCEnvironment=outdoors`, `sc.Environment outdoors` and RPC
 `/environment @{ folder = 'outdoors' }` go there too, but a Shipping build refuses while the menu does not list the place. The
-menu's Sun panel shows there: the height from noon (55°) to sunset (0°) and the heading, clockwise from the ship's nose; both are
-saved. RPC `/sky @{ sun_height = 15; sun_heading = 40 }` sets the same two and answers with them; `save = $false` turns the sun without
-writing the settings. The sun moves in steps of 0.1°, so that shadows are not drawn again in every frame.
+menu's Sun panel shows there: the height from noon (55°) to sunset (0°), the heading clockwise from the ship's nose, the
+weather (`clear`, `broken`, `deck`, `storm`) and Low cloud quality; all are saved. RPC
+`/sky @{ sun_height = 15; sun_heading = 40; weather = 'broken'; low_cloud_quality = $false }` sets them and answers with them;
+`save = $false` changes the sky without writing the settings. The sun moves in steps of 0.1°, so that shadows are not drawn
+again in every frame. Sun and cloud god rays (`SCSkyRays.cpp`) scale with weather and sun height — per-pixel cloud shafts, thin
+ground volumetric fog round ships and open holds, and subtle solar edge bloom — fading out at sunset and off in clear noon
+light (bloom-only on Low cloud quality; `sc.Sky.Rays 0` disables them for diagnostics).
 
 ### Animation
 

@@ -6,8 +6,10 @@
 
 class AActor;
 class ADirectionalLight;
+class AExponentialHeightFog;
 class ASkyAtmosphere;
 class ASkyLight;
+class UExponentialHeightFogComponent;
 class UVolumetricCloudComponent;
 class UWorld;
 
@@ -59,6 +61,7 @@ public:
     ASkyLight* GetSkyLight() const { return SkyLight.Get(); }
     ASkyAtmosphere* GetAir() const { return Air.Get(); }
     UVolumetricCloudComponent* GetCloud() const;
+    UExponentialHeightFogComponent* GetFog() const;
     float CoverAbove(const FVector& Position) const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
@@ -66,12 +69,23 @@ public:
 private:
     void ApplyClouds(const FSCSkyState& State);
     void RemoveClouds();
+    void ApplyRays(const FSCSkyState& State);
+    void RemoveRays();
     TWeakObjectPtr<AActor> Cloud;
     FSCSkyCloudState ShownClouds;
     TArray<FColor> WeatherCells;
     FVector CloudUp = FVector::UpVector;
     TFunction<void()> RestoreCloudSun;
     TSharedPtr<class FSCCloudSampling> CloudSampling;
+    TWeakObjectPtr<AExponentialHeightFog> Fog;
+    TFunction<void()> RestoreRayLight;
+    TFunction<void()> RestoreRayAir;
+    float BaseMieScatteringScale = 0.f;
+    float BaseMieAnisotropy = 0.f;
+    float BaseSunVolumetricScattering = 1.f;
+    bool bRayAirSaved = false;
+    TSharedPtr<class FSCAirRayCVars> AirRayCVars;
+    TSharedPtr<class FSCFogRayCVars> FogRayCVars;
     TWeakObjectPtr<UWorld> Installed;
     TWeakObjectPtr<ADirectionalLight> Sun;
     TWeakObjectPtr<ASkyLight> SkyLight;

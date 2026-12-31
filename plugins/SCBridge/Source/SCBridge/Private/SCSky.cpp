@@ -172,10 +172,12 @@ void FSCSky::Apply(const FSCSkyState& State)
         if (!A->GetActorLocation().Equals(Centre, 0.01)) A->SetActorLocation(Centre);
     }
     ApplyClouds(State);
+    ApplyRays(State);
 }
 
 void FSCSky::Remove()
 {
+    RemoveRays();
     RemoveClouds();
     const UWorld* World = Installed.Get();
     // A world that is going takes its actors along.

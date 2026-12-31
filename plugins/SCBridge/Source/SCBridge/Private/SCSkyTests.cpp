@@ -5,12 +5,14 @@
 #include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/PostProcessComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
+#include "Engine/ExponentialHeightFog.h"
 #include "Engine/SkyLight.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -250,6 +252,189 @@ bool FSCOutdoorsTest::RunTest(const FString&)
     TestEqual(TEXT("saved and not listed: the default place"), FSCOutdoors::Restorable(Saved, false), FString(USCViewerSettings::DefaultEnvironment));
     TestEqual(TEXT("saved and listed: itself"), FSCOutdoors::Restorable(Saved, true), Saved);
     TestEqual(TEXT("another place is not touched"), FSCOutdoors::Restorable(TEXT("none"), false), FString(TEXT("none")));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyRaysTest, "SCBridge.Sky.Rays", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkyRaysTest::RunTest(const FString&)
+{
+    const TCHAR* CVarNames[] = {
+        TEXT("r.SkyAtmosphere.FastSkyLUT"),
+        TEXT("r.SkyAtmosphere.AerialPerspectiveLUT.FastApplyOnOpaque"),
+        TEXT("r.SkyAtmosphere.SampleCountMin"),
+        TEXT("r.SkyAtmosphere.SampleCountMax"),
+        TEXT("r.SkyAtmosphere.DistanceToSampleCountMax"),
+        TEXT("r.VolumetricCloud.HighQualityAerialPerspective"),
+        TEXT("r.VolumetricFog.GridPixelSize"),
+        TEXT("r.VolumetricFog.GridSizeZ"),
+        TEXT("r.VolumetricFog.HistoryWeight"),
+        TEXT("r.VolumetricFog.DepthDistributionScale"),
+    };
+    TArray<IConsoleVariable*> CVars;
+    TArray<float> SavedValues;
+    TArray<uint32> SavedSetBy;
+    auto Priority = [](const IConsoleVariable* C) { return uint32(C->GetFlags()) & uint32(ECVF_SetByMask); };
+    for (const TCHAR* Name : CVarNames)
+    {
+        IConsoleVariable* C = IConsoleManager::Get().FindConsoleVariable(Name);
+        if (!TestNotNull(*FString::Printf(TEXT("cvar %s exists"), Name), C)) return false;
+        CVars.Add(C);
+        SavedValues.Add(C->GetFloat());
+        SavedSetBy.Add(Priority(C));
+    }
+    auto CheckCVarsRestored = [&](const TCHAR* Context) {
+        for (int32 I = 0; I < CVars.Num(); ++I)
+        {
+            TestNearlyEqual(*FString::Printf(TEXT("%s restores %s"), Context, CVarNames[I]), CVars[I]->GetFloat(), SavedValues[I], 1e-4f);
+            TestEqual(*FString::Printf(TEXT("%s restores priority of %s"), Context, CVarNames[I]), Priority(CVars[I]), SavedSetBy[I]);
+        }
+    };
+
+    // Use a level's own sun and air so we verify every property is restored on Clear noon and on leaving.
+    FTestWorld Level;
+    ADirectionalLight* SunActor = Level.World->SpawnActor<ADirectionalLight>();
+    Level.World->SpawnActor<ASkyLight>();
+    ASkyAtmosphere* AirActor = Level.World->SpawnActor<ASkyAtmosphere>();
+    auto* Light = CastChecked<UDirectionalLightComponent>(SunActor->GetLightComponent());
+    USkyAtmosphereComponent* Air = AirActor->GetComponent();
+    Light->SetMobility(EComponentMobility::Movable);
+    Light->SetVolumetricScatteringIntensity(1.5f);
+    Air->SetMieScatteringScale(0.005f);
+    Air->SetMieAnisotropy(0.78f);
+    const float OldCloudAtm = Light->CloudShadowOnAtmosphereStrength;
+    const float OldVSI = Light->VolumetricScatteringIntensity;
+    const bool bOldBloom = bool(Light->bEnableLightShaftBloom);
+    const float OldBloomScale = Light->BloomScale;
+    const float OldBloomThreshold = Light->BloomThreshold;
+    const float OldBloomMax = Light->BloomMaxBrightness;
+    const FColor OldBloomTint = Light->BloomTint;
+    const float OldMie = Air->MieScatteringScale;
+    const float OldAniso = Air->MieAnisotropy;
+
+    FSCSky Sky;
+    Sky.Install(*Level.World);
+    FSCSkyState State;
+
+    // 1. Clear noon: nothing active.
+    State.ToSun = FSCOutdoors::ToSun(FSCOutdoors::NoonHeight, 0);
+    State.Clouds.Weather = ESCSkyWeather::Clear;
+    Sky.Apply(State);
+    TestNull(TEXT("clear noon spawns no fog"), Sky.GetFog());
+    TestEqual(TEXT("clear noon spawns no fog actor"), Level.Count<AExponentialHeightFog>(), 0);
+    TestNearlyEqual(TEXT("clear noon keeps Mie"), Air->MieScatteringScale, OldMie, 1e-6f);
+    TestNearlyEqual(TEXT("clear noon keeps anisotropy"), Air->MieAnisotropy, OldAniso, 1e-6f);
+    TestFalse(TEXT("clear noon enables no light shaft bloom"), bool(Light->bEnableLightShaftBloom));
+    TestNearlyEqual(TEXT("clear noon keeps volumetric scattering"), Light->VolumetricScatteringIntensity, OldVSI, 1e-6f);
+    CheckCVarsRestored(TEXT("clear noon"));
+
+    // 2. Broken cloud at 12 deg sun: per-pixel air + volumetric ground mist + subtle bloom.
+    State.ToSun = FSCOutdoors::ToSun(12.f, 0);
+    State.Clouds.Weather = ESCSkyWeather::Broken;
+    State.Clouds.bLow = false;
+    Sky.Apply(State);
+    TestEqual(TEXT("broken default disables FastSkyLUT"), CVars[0]->GetInt(), 0);
+    TestEqual(TEXT("broken default disables FastApplyOnOpaque"), CVars[1]->GetInt(), 0);
+    TestEqual(TEXT("broken default enables HighQualityAerialPerspective"), CVars[5]->GetInt(), 1);
+    TestEqual(TEXT("broken default sets volumetric fog grid"), CVars[6]->GetInt(), 8);
+    TestEqual(TEXT("broken default sets volumetric fog slices"), CVars[7]->GetInt(), 64);
+    TestNearlyEqual(TEXT("broken enables cloud shadow on atmosphere"), Light->CloudShadowOnAtmosphereStrength, 1.f, 1e-4f);
+    TestFalse(TEXT("broken avoids expensive opaque shadow on atmosphere"), bool(Light->bCastShadowsOnAtmosphere));
+    const float BrokenMie = Air->MieScatteringScale;
+    TestTrue(TEXT("broken boosts Mie haze"), BrokenMie > OldMie * 4.f);
+    TestTrue(TEXT("broken raises Mie anisotropy"), Air->MieAnisotropy > OldAniso);
+    UExponentialHeightFogComponent* Fog = Sky.GetFog();
+    if (!TestNotNull(TEXT("broken low sun installs ground fog"), Fog)) return false;
+    TestTrue(TEXT("ground fog enables volumetric fog"), Fog->bEnableVolumetricFog);
+    TestTrue(TEXT("ground fog suppresses analytical veil"), Fog->FogMaxOpacity <= 0.001f && Fog->FogCutoffDistance <= 10.f);
+    TestFalse(TEXT("ground fog stays out of real-time sky capture"), bool(Fog->bVisibleInRealTimeSkyCaptures));
+    const float BrokenFogDensity = Fog->FogDensity;
+    const float BrokenVSI = Light->VolumetricScatteringIntensity;
+    TestTrue(TEXT("broken boosts sun volumetric scattering"), BrokenVSI > OldVSI);
+    TestTrue(TEXT("broken enables subtle bloom"), bool(Light->bEnableLightShaftBloom) && Light->BloomScale > 0.f && Light->BloomScale < 0.1f);
+
+    // 3. High sun under broken cloud: air haze weakens and near-ship ground fog / bloom fade off.
+    State.ToSun = FSCOutdoors::ToSun(50.f, 0);
+    Sky.Apply(State);
+    TestTrue(TEXT("high sun reduces Mie haze"), Air->MieScatteringScale < BrokenMie && Air->MieScatteringScale > OldMie);
+    TestNull(TEXT("high sun drops ground fog"), Sky.GetFog());
+    TestFalse(TEXT("high sun drops light shaft bloom"), bool(Light->bEnableLightShaftBloom));
+
+    // 4. Closed deck at 14 deg sun: strong air haze for holes in the deck.
+    State.ToSun = FSCOutdoors::ToSun(14.f, 90.f);
+    State.Clouds.Weather = ESCSkyWeather::Deck;
+    Sky.Apply(State);
+    TestEqual(TEXT("deck default uses per-pixel sky"), CVars[0]->GetInt(), 0);
+    TestTrue(TEXT("deck haze is at least broken's"), Air->MieScatteringScale >= BrokenMie);
+    TestNotNull(TEXT("deck low sun keeps ground fog"), Sky.GetFog());
+
+    // 5. Storm at 12 deg sun: keeps LUT sky and cloud shadow on air (no unshadowed orb), gentler mist, no bloom.
+    State.ToSun = FSCOutdoors::ToSun(12.f, 0);
+    State.Clouds.Weather = ESCSkyWeather::Storm;
+    Sky.Apply(State);
+    TestNearlyEqual(TEXT("storm keeps FastSkyLUT"), CVars[0]->GetFloat(), SavedValues[0], 1e-4f);
+    TestNearlyEqual(TEXT("storm keeps cloud shadow on atmosphere"), Light->CloudShadowOnAtmosphereStrength, 1.f, 1e-4f);
+    TestTrue(TEXT("storm uses less Mie haze than broken"), Air->MieScatteringScale < BrokenMie);
+    TestFalse(TEXT("storm disables light shaft bloom"), bool(Light->bEnableLightShaftBloom));
+    if (TestNotNull(TEXT("storm keeps damp ground mist"), Sky.GetFog()))
+        TestTrue(TEXT("storm mist is thinner than broken"), Sky.GetFog()->FogDensity < BrokenFogDensity && Light->VolumetricScatteringIntensity < BrokenVSI);
+
+    // 6. Clear at low sun (10 deg): near-ship rays without per-pixel sky tracing.
+    State.ToSun = FSCOutdoors::ToSun(10.f, 0);
+    State.Clouds.Weather = ESCSkyWeather::Clear;
+    Sky.Apply(State);
+    TestNearlyEqual(TEXT("clear low sun keeps FastSkyLUT"), CVars[0]->GetFloat(), SavedValues[0], 1e-4f);
+    TestNotNull(TEXT("clear low sun enables near-ship volumetric fog"), Sky.GetFog());
+    TestTrue(TEXT("clear low sun enables subtle bloom"), bool(Light->bEnableLightShaftBloom));
+
+    // 7. Low quality on broken cloud: no per-pixel sky tracing, no Mie boost over coarse LUT, no volumetric fog, subtle bloom only.
+    State.ToSun = FSCOutdoors::ToSun(12.f, 0);
+    State.Clouds.Weather = ESCSkyWeather::Broken;
+    State.Clouds.bLow = true;
+    Sky.Apply(State);
+    TestNull(TEXT("low quality spawns no fog"), Sky.GetFog());
+    TestEqual(TEXT("low quality leaves no fog actor"), Level.Count<AExponentialHeightFog>(), 0);
+    CheckCVarsRestored(TEXT("low quality"));
+    TestNearlyEqual(TEXT("low quality keeps base Mie haze"), Air->MieScatteringScale, OldMie, 1e-6f);
+    TestNearlyEqual(TEXT("low quality keeps cloud shadow on air"), Light->CloudShadowOnAtmosphereStrength, 1.f, 1e-4f);
+    TestTrue(TEXT("low quality keeps subtle bloom"), bool(Light->bEnableLightShaftBloom));
+
+    // 8. Sunset (0 deg): gone when the sun goes.
+    State.Clouds.bLow = false;
+    Sky.Apply(State);
+    State.ToSun = FSCOutdoors::ToSun(0.f, 0);
+    Sky.Apply(State);
+    TestNull(TEXT("sunset removes fog"), Sky.GetFog());
+    TestFalse(TEXT("sunset disables bloom"), bool(Light->bEnableLightShaftBloom));
+    TestNearlyEqual(TEXT("sunset restores Mie"), Air->MieScatteringScale, OldMie, 1e-6f);
+    CheckCVarsRestored(TEXT("sunset"));
+
+    // 9. Two worlds holding rays; leaving puts back every cvar and every actor property.
+    State.ToSun = FSCOutdoors::ToSun(12.f, 0);
+    State.Clouds.Weather = ESCSkyWeather::Broken;
+    State.Clouds.bLow = false;
+    Sky.Apply(State);
+    {
+        FTestWorld Other;
+        FSCSky Second;
+        Second.Install(*Other.World);
+        Second.Apply(State);
+        Sky.Remove();
+        TestEqual(TEXT("other world keeps per-pixel sky active"), CVars[0]->GetInt(), 0);
+        TestEqual(TEXT("other world keeps fog grid active"), CVars[6]->GetInt(), 8);
+        Second.Remove();
+    }
+    CheckCVarsRestored(TEXT("leaving"));
+    TestEqual(TEXT("leaving removes fog actors"), Level.Count<AExponentialHeightFog>(), 0);
+    TestNearlyEqual(TEXT("leaving restores CloudShadowOnAtmosphereStrength"), Light->CloudShadowOnAtmosphereStrength, OldCloudAtm, 1e-6f);
+    TestNearlyEqual(TEXT("leaving restores VolumetricScatteringIntensity"), Light->VolumetricScatteringIntensity, OldVSI, 1e-6f);
+    TestEqual(TEXT("leaving restores bEnableLightShaftBloom"), bool(Light->bEnableLightShaftBloom), bOldBloom);
+    TestNearlyEqual(TEXT("leaving restores BloomScale"), Light->BloomScale, OldBloomScale, 1e-6f);
+    TestNearlyEqual(TEXT("leaving restores BloomThreshold"), Light->BloomThreshold, OldBloomThreshold, 1e-6f);
+    TestNearlyEqual(TEXT("leaving restores BloomMaxBrightness"), Light->BloomMaxBrightness, OldBloomMax, 1e-6f);
+    TestEqual(TEXT("leaving restores BloomTint"), Light->BloomTint, OldBloomTint);
+    TestNearlyEqual(TEXT("leaving restores MieScatteringScale"), Air->MieScatteringScale, OldMie, 1e-6f);
+    TestNearlyEqual(TEXT("leaving restores MieAnisotropy"), Air->MieAnisotropy, OldAniso, 1e-6f);
+
     return true;
 }
 
