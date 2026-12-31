@@ -53,6 +53,46 @@ bool FSCRuntimeMeshOptionsTest::RunTest(const FString&)
     TestEqual(TEXT("the folder"), Options.OutPath, FString(TEXT("C:/x")));
     TestFalse(TEXT("only rings writes"), Parse({TEXT("tiles"), TEXT("out=C:/x")}, Refused, Refusal));
     TestFalse(TEXT("a bare word refuses"), Parse({TEXT("tiles"), TEXT("planet")}, Refused, Refusal));
+
+    // Plain mode (WP-W9 pull request C): accepted on tiles, rings and tile=planet; nonsense refuses in one line.
+    const auto ExpectRefusal = [&](const TCHAR* What, const TArray<FString>& Args) {
+        FOptions Bad;
+        FString Why;
+        TestFalse(What, Parse(Args, Bad, Why));
+        TestTrue(FString::Printf(TEXT("%s: has a reason"), What), !Why.IsEmpty());
+        TestFalse(FString::Printf(TEXT("%s: in one line"), What), Why.Contains(TEXT("\n")));
+    };
+    FOptions Plain;
+    TestTrue(TEXT("tiles planet plain=1 parses"),
+        Parse({TEXT("tiles"), TEXT("count=500"), TEXT("workers=16"), TEXT("tile=planet"), TEXT("sections=2"), TEXT("plain=1"), TEXT("camera=300")},
+            Plain, Refusal));
+    TestTrue(TEXT("plain mode on"), Plain.bPlain);
+    TestTrue(TEXT("planet tile on"), Plain.bPlanet);
+    TestFalse(TEXT("plain mode clears default collision"), Plain.bCollision);
+    TestEqual(TEXT("sea section kept"), Plain.Sections, 2);
+    TestTrue(TEXT("tiles planet collision=0 plain=1 parses"),
+        Parse({TEXT("tiles"), TEXT("tile=planet"), TEXT("collision=0"), TEXT("plain=1")}, Plain, Refusal));
+    TestTrue(TEXT("plain mode on with collision=0"), Plain.bPlain);
+    TestTrue(TEXT("tiles bare plain=1 parses"), Parse({TEXT("tiles"), TEXT("plain=1")}, Plain, Refusal));
+    TestTrue(TEXT("bare plain"), Plain.bPlain && !Plain.bPlanet);
+    TestTrue(TEXT("tile planet plain=1 parses"), Parse({TEXT("tile"), TEXT("tile=planet"), TEXT("plain=1")}, Plain, Refusal));
+    TestTrue(TEXT("single planet plain"), Plain.bPlain && Plain.bPlanet);
+    TestTrue(TEXT("rings plain=1 parses"), Parse({TEXT("rings"), TEXT("plain=1"), TEXT("out=C:/x")}, Plain, Refusal));
+    TestTrue(TEXT("rings plain"), Plain.bPlain && Plain.Kind == EKind::Rings);
+    TestTrue(TEXT("plain=0 keeps Nanite mode"), Parse({TEXT("tiles"), TEXT("tile=planet"), TEXT("plain=0")}, Plain, Refusal));
+    TestFalse(TEXT("plain=0 off"), Plain.bPlain);
+
+    ExpectRefusal(TEXT("plain=2 refuses"), {TEXT("tiles"), TEXT("plain=2")});
+    ExpectRefusal(TEXT("plain=yes refuses"), {TEXT("tiles"), TEXT("plain=yes")});
+    ExpectRefusal(TEXT("ring plain=1 refuses"), {TEXT("ring"), TEXT("plain=1")});
+    ExpectRefusal(TEXT("sun plain=1 refuses"), {TEXT("sun"), TEXT("plain=1")});
+    ExpectRefusal(TEXT("clear plain=1 refuses"), {TEXT("clear"), TEXT("plain=1")});
+    ExpectRefusal(TEXT("plain=1 cards=1 refuses"), {TEXT("tiles"), TEXT("plain=1"), TEXT("cards=1")});
+    ExpectRefusal(TEXT("cards=1 plain=1 refuses"), {TEXT("tiles"), TEXT("cards=1"), TEXT("plain=1")});
+    ExpectRefusal(TEXT("plain=1 field=63 refuses"), {TEXT("tiles"), TEXT("plain=1"), TEXT("field=63")});
+    ExpectRefusal(TEXT("plain=1 fallback=0.5 refuses"), {TEXT("tiles"), TEXT("plain=1"), TEXT("fallback=0.5")});
+    ExpectRefusal(TEXT("plain=1 collision=1 refuses"), {TEXT("tiles"), TEXT("plain=1"), TEXT("collision=1")});
+    ExpectRefusal(TEXT("collision=1 plain=1 refuses"), {TEXT("tiles"), TEXT("collision=1"), TEXT("plain=1")});
     return !HasAnyErrors();
 }
 

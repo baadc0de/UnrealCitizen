@@ -26,6 +26,7 @@ struct FOptions
     bool bCards = false;           ///< `cards=`
     bool bCollision = true;        ///< `collision=`
     bool bPlanet = false;          ///< `tile=planet`
+    bool bPlain = false;           ///< `plain=1`: plain LOD 0 mesh (no Nanite, cards, distance field or collision)
     double CameraMps = 0.0;        ///< `camera=`: metres a second; 0 stands still, and the run measures alone
     FString OutPath;               ///< `out=`: where `rings` writes its pictures and the frames of its views (rings.csv)
     FString MaterialPath;          ///< `material=`
@@ -82,6 +83,12 @@ struct FPlanetTile
  *  tile's grid at its sea level as a second section, its depth in the vertex colour (section 5.6's stand-in). False,
  *  with `Error`, when SCTerrainTile::Describe refuses. */
 bool DescribePlanetTile(const FPlanetTile& Tile, FSCDerivedMesh& Out, FString& Error);
+
+/** The bare 64 x 64 relief tile as an FSCDerivedMesh, for `plain=1` without `tile=planet`. */
+void DescribeBareTile(int32 TileX, int32 TileY, FSCDerivedMesh& Out);
+
+/** Worker-thread plain build of a bare or planet tile, reporting the description ms separately from plain build ms. */
+TUniquePtr<FSCPlainMeshData> BuildPlainTile(const FPlanetTile& Tile, bool bPlanet, double& OutDescribeMs, FString& Error);
 
 /** `rings` (WP-W9 section 4): eleven levels of tiles, each twice as wide as the one before by the component's scale,
  *  laid as the planet's selection lays them round a camera at the origin: whole parents split into four, no hole, no two
