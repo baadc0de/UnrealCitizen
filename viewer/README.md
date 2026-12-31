@@ -447,7 +447,7 @@ weather (`clear`, `broken`, `deck`, `storm`) and Low cloud quality; all are save
 `save = $false` changes the sky without writing the settings. The sun moves in steps of 0.1°, so that shadows are not drawn
 again in every frame. Sun and cloud god rays (`SCSkyRays.cpp`) scale with weather and sun height — per-pixel cloud shafts, thin
 ground volumetric fog round ships and open holds, and subtle solar edge bloom — fading out at sunset and off in clear noon
-light (bloom-only on Low cloud quality; `sc.Sky.Rays 0` disables them for diagnostics).
+light (on Low cloud quality, only edge bloom and the cloudy presets' cloud shadow on the air stay on; `sc.Sky.Rays 0` disables them at once for diagnostics).
 
 ### Animation
 

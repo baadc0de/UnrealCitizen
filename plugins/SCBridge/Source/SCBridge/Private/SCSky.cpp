@@ -177,7 +177,7 @@ void FSCSky::Apply(const FSCSkyState& State)
 
 void FSCSky::Remove()
 {
-    RemoveRays();
+    RemoveRays(true);
     RemoveClouds();
     const UWorld* World = Installed.Get();
     // A world that is going takes its actors along.

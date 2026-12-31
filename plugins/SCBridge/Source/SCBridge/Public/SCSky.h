@@ -70,7 +70,7 @@ private:
     void ApplyClouds(const FSCSkyState& State);
     void RemoveClouds();
     void ApplyRays(const FSCSkyState& State);
-    void RemoveRays();
+    void RemoveRays(bool bLeaving = false);
     TWeakObjectPtr<AActor> Cloud;
     FSCSkyCloudState ShownClouds;
     TArray<FColor> WeatherCells;
@@ -78,6 +78,8 @@ private:
     TFunction<void()> RestoreCloudSun;
     TSharedPtr<class FSCCloudSampling> CloudSampling;
     TWeakObjectPtr<AExponentialHeightFog> Fog;
+    TOptional<FSCSkyState> RayState;
+    FDelegateHandle RayToggleHandle;
     TFunction<void()> RestoreRayLight;
     TFunction<void()> RestoreRayAir;
     float BaseMieScatteringScale = 0.f;

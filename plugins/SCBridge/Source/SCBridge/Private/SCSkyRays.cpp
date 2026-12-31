@@ -138,16 +138,33 @@ private:
 void FSCSky::ApplyRays(const FSCSkyState& State)
 {
     UWorld* World = Installed.Get();
-    if (!World || !State.bOn || CVarSkyRays.GetValueOnGameThread() == 0)
+    if (!World || World->bIsTearingDown) return;
+
+    RayState = State;
+    if (!RayToggleHandle.IsValid())
+    {
+        if (IConsoleVariable* Var = CVarSkyRays.AsVariable())
+        {
+            RayToggleHandle = Var->OnChangedDelegate().AddLambda([this](IConsoleVariable*) {
+                UWorld* W = Installed.Get();
+                if (!W || W->bIsTearingDown || !RayState.IsSet()) return;
+                const FSCSkyState Copy = *RayState;
+                ApplyRays(Copy);
+            });
+        }
+    }
+
+    if (!State.bOn || CVarSkyRays.GetValueOnGameThread() == 0)
     {
         RemoveRays();
         return;
     }
 
+    // Decide on/off and strengths from the requested sun so sub-step moves to 0 deg or clear noon do not leave rays on.
     const FVector Up = State.Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
-    const FVector SunDir = ToSun.Get(State.ToSun).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
-    const float SunUp = float(SunDir | Up);
-    const float SunDeg = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(SunUp, -1.f, 1.f)));
+    const FVector SunDir = State.ToSun.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+    const double SunUp = FMath::Clamp(SunDir | Up, -1.0, 1.0);
+    const float SunDeg = float(FMath::RadiansToDegrees(FMath::Asin(SunUp)));
 
     // Gone when the sun sets, strongest at low sun, off in clear noon light.
     const float AboveHorizon = FMath::SmoothStep(0.f, 2.5f, SunDeg);
@@ -311,8 +328,17 @@ UExponentialHeightFogComponent* FSCSky::GetFog() const
     return Actor ? Actor->GetComponent() : nullptr;
 }
 
-void FSCSky::RemoveRays()
+void FSCSky::RemoveRays(bool bLeaving)
 {
+    if (bLeaving)
+    {
+        if (RayToggleHandle.IsValid())
+        {
+            if (IConsoleVariable* Var = CVarSkyRays.AsVariable()) Var->OnChangedDelegate().Remove(RayToggleHandle);
+            RayToggleHandle.Reset();
+        }
+        RayState.Reset();
+    }
     if (UWorld* World = Installed.Get(); World && !World->bIsTearingDown)
     {
         if (Fog.IsValid()) Fog->Destroy();
