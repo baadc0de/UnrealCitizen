@@ -115,8 +115,9 @@ extinction = custom(240, """
 """, unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape, Noise=noise)
 albedo = node(unreal.MaterialExpressionConstant, -540, 460, r=0.985)
 fill = node(unreal.MaterialExpressionScalarParameter, -900, 910, parameter_name="DiffuseBounce", default_value=350)
-ambient = custom(600, "return lerp(0.42, 0.72, Shape.y);",
-                 unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape)
+sky = node(unreal.MaterialExpressionScalarParameter, -900, 1040, parameter_name="SkyBounce", default_value=1)
+ambient = custom(600, "return Sky * lerp(0.42, 0.72, Shape.y);",
+                 unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape, Sky=sky)
 bounce = custom(750, """
     // Approximate neutral diffuse light scattered through the cloud interior.
     float light = Fill * lerp(0.28, 1.0, smoothstep(0.12, 0.8, Shape.y));

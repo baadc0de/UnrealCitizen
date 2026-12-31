@@ -15,6 +15,8 @@ namespace
 constexpr float LayerBaseKm = 1.5f;
 constexpr float LayerHeightKm = 5.f;
 constexpr float WeatherTileKm = 96.f;
+constexpr struct { float Sun, Sky, Bounce; } CloudLighting[] = {
+    {}, {1.12f, 0.9f, 590.f}, {0.72f, 0.62f, 210.f}, {0.26f, 0.16f, 45.f}};
 
 uint8 Pack(float Value)
 {
@@ -168,8 +170,8 @@ private:
     template <typename F> static void Visit(F Apply)
     {
         const struct { const TCHAR* Name; float Value; } Settings[] = {
-            {TEXT("r.VolumetricCloud.DistanceToSampleMaxCount"), 8.f},
-            {TEXT("r.VolumetricCloud.SampleMinCount"), 8.f},
+            {TEXT("r.VolumetricCloud.DistanceToSampleMaxCount"), 5.f},
+            {TEXT("r.VolumetricCloud.SampleMinCount"), 12.f},
             {TEXT("r.VolumetricRenderTarget.MinimumDistanceKmToEnableReprojection"), 4.f}};
         for (const auto& Setting : Settings)
             if (auto* C = IConsoleManager::Get().FindConsoleVariable(Setting.Name)) Apply(*C, Setting.Value);
@@ -217,19 +219,20 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
         {
             auto* C = CastChecked<UDirectionalLightComponent>(Light->GetLightComponent());
             RestoreCloudSun = [Weak = MakeWeakObjectPtr(C), bCast = bool(C->bCastCloudShadows),
-                               Extent = C->CloudShadowExtent, Scale = C->CloudShadowMapResolutionScale] {
+                               Extent = C->CloudShadowExtent, Scale = C->CloudShadowMapResolutionScale,
+                               Scattered = C->CloudScatteredLuminanceScale] {
                 if (auto* Saved = Weak.Get())
                 {
                     Saved->bCastCloudShadows = bCast;
                     Saved->CloudShadowExtent = Extent;
                     Saved->CloudShadowMapResolutionScale = Scale;
+                    Saved->CloudScatteredLuminanceScale = Scattered;
                     Saved->MarkRenderStateDirty();
                 }
             };
             C->bCastCloudShadows = true;
             C->CloudShadowExtent = 12;
             C->CloudShadowMapResolutionScale = 1;
-            C->MarkRenderStateDirty();
         }
     }
     else
@@ -238,6 +241,17 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
         Material = CastChecked<UMaterialInstanceDynamic>(Layer->GetMaterial());
     }
 
+    const auto& Lighting = CloudLighting[uint8(Next.Weather)];
+    if (bNew || Next.Weather != ShownClouds.Weather)
+    {
+        Material->SetScalarParameterValue(TEXT("SkyBounce"), Lighting.Sky);
+        if (ADirectionalLight* Light = Sun.Get())
+        {
+            auto* C = CastChecked<UDirectionalLightComponent>(Light->GetLightComponent());
+            C->CloudScatteredLuminanceScale = FLinearColor(Lighting.Sun, Lighting.Sun, Lighting.Sun);
+            C->MarkRenderStateDirty();
+        }
+    }
     if (Next.Weather != ShownClouds.Weather || Next.Seed != ShownClouds.Seed)
     {
         auto* Map = MakeCoverage(Next.Weather, Next.Seed);
@@ -256,8 +270,7 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     Material->SetVectorParameterValue(TEXT("WindKm"), FLinearColor(Next.WindKm.X, Next.WindKm.Y, Next.bDrift ? 1 : 0, 0));
     const float SunUp = State.ToSun.GetSafeNormal() | Basis.GetUnitAxis(EAxis::Z);
     const float Daylight = FMath::GetMappedRangeValueClamped(FVector2f(0, 0.55f), FVector2f(0, 1), SunUp);
-    constexpr float DiffuseBounce[] = {0, 450, 180, 70};
-    Material->SetScalarParameterValue(TEXT("DiffuseBounce"), Daylight * DiffuseBounce[uint8(Next.Weather)]);
+    Material->SetScalarParameterValue(TEXT("DiffuseBounce"), Daylight * Lighting.Bounce);
     if (bNew)
     {
         Layer->SetMaterial(Material);

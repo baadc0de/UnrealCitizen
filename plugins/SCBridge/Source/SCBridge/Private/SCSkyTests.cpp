@@ -133,6 +133,7 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     if (!Sky.GetSun()) return false;
     auto* Light = CastChecked<UDirectionalLightComponent>(Sky.GetSun()->GetLightComponent());
     const bool bOldCloudShadows = Light->bCastCloudShadows;
+    const FLinearColor OldScatteredScale = Light->CloudScatteredLuminanceScale;
     auto Count = [&] { return Level.Clouds(); };
     TestEqual(TEXT("clear installs no renderable cloud"), Count(), 0);
     State.Clouds.Weather = ESCSkyWeather::Broken;
@@ -151,14 +152,17 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     Sky.Apply(State);
     TestTrue(TEXT("the seed changes the coverage input"), Coverage != Material->K2_GetTextureParameterValue(TEXT("Coverage")));
     Coverage = Material->K2_GetTextureParameterValue(TEXT("Coverage"));
+    const float BrokenSkyBounce = Material->K2_GetScalarParameterValue(TEXT("SkyBounce"));
     State.Clouds.Weather = ESCSkyWeather::Storm;
     Sky.Apply(State);
     TestTrue(TEXT("weather replaces coverage on the same layer"), Count() == 1 &&
         Coverage != Material->K2_GetTextureParameterValue(TEXT("Coverage")));
+    TestTrue(TEXT("storm admits less sky light than broken cloud"), Material->K2_GetScalarParameterValue(TEXT("SkyBounce")) < BrokenSkyBounce);
     State.Clouds.Weather = ESCSkyWeather::Clear;
     Sky.Apply(State);
     TestEqual(TEXT("clear tears the renderable layer down"), Count(), 0);
     TestEqual(TEXT("clear restores the sun's cloud shadow setting"), bool(Light->bCastCloudShadows), bOldCloudShadows);
+    TestEqual(TEXT("clear restores the sun's cloud scattering scale"), Light->CloudScatteredLuminanceScale, OldScatteredScale);
     State.Clouds.Weather = ESCSkyWeather::Deck;
     Sky.Apply(State);
     Sky.Remove();
