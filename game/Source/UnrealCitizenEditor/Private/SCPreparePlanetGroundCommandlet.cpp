@@ -10,6 +10,7 @@
 #include "Misc/Paths.h"
 #include "Planet/UCPlanetOrbitKey.h"
 #include "RenderCooker/TextureBuildData.h"
+#include "SCGroundArrays.h"
 #include "SCMaterialBuilder.h"
 #include "SCPackageSource.h"
 #include "SCPrepareDeep.h"
@@ -92,22 +93,6 @@ bool ReadLayers(const FString& Folder, FSCMaterialDesc& Out, FString& Error)
     return true;
 }
 
-UTexture2D* PersistLayer(FSCDecodedTexture&& Decoded, const FString& Folder, FString& Error)
-{
-    FString Digest;
-    if (!SCPrepareDeep::FileDigest(Folder / Decoded.Key.Path, Digest, Error)) return nullptr;
-    const FString Name = FString::Printf(TEXT("T_Layer_%s_%d"), *Digest.Left(16), int32(Decoded.Key.Role));
-    const FString PackageName = Root / TEXT("Layers") / Name;
-    if (FPackageName::DoesPackageExist(PackageName))
-        return LoadObject<UTexture2D>(nullptr, *(PackageName + TEXT(".") + Name));
-    auto* Texture = FSCTextureImporter::Create(MoveTemp(Decoded), GetTransientPackage());
-    if (!Texture || !SCTextureSource::Add(Texture, Error)) return nullptr;
-    Texture->Rename(*Name, CreatePackage(*PackageName), REN_DontCreateRedirectors | REN_NonTransactional);
-    Texture->ClearFlags(RF_Transient);
-    Texture->SetFlags(RF_Public | RF_Standalone);
-    return Save(*Texture, Error) ? Texture : nullptr;
-}
-
 bool ReadOrbitKey(const FString& Orbit, FString& OutKeyHex, FString& Error)
 {
     FString Raw;
@@ -171,32 +156,12 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
         Error = TEXT("regenerate M_SC_Ground and its two-sided instance");
         return false;
     }
-    TArray<FSCTextureKey> Keys;
-    Desc.Textures.GenerateValueArray(Keys);
-    TMap<FSCTextureKey, UTexture2D*> Textures;
     const FSCFolderPackageSource Source(Folder);
-    for (FSCDecodedTexture& Decoded : FSCTextureImporter::DecodeAll(Source, Keys))
-    {
-        const FSCTextureKey Key = Decoded.Key;
-        if (!Decoded.Error.IsEmpty())
-        {
-            Error = Key.Path + TEXT(": ") + Decoded.Error;
-            return false;
-        }
-        auto* Texture = PersistLayer(MoveTemp(Decoded), Folder, Error);
-        if (!Texture)
-        {
-            if (Error.IsEmpty()) Error = TEXT("cannot create ") + Key.Path;
-            return false;
-        }
-        Textures.Add(Key, Texture);
-    }
-    for (const auto& Pair : Desc.Textures)
-        if (!Textures.Contains(Pair.Value))
-        {
-            Error = TEXT("missing ground texture ") + Pair.Value.Path;
-            return false;
-        }
+    FSCBuiltGroundArrays GroundArrays;
+    if (!SCGroundArrays::Build(Source, Desc.GroundLayers, nullptr, Root / TEXT("Layers"), GroundArrays, Error))
+        return false;
+    if (!Save(*GroundArrays.Color, Error) || !Save(*GroundArrays.Normal, Error) || !Save(*GroundArrays.SmoothHeight, Error))
+        return false;
 
     auto* BodyColour = OrbitArray(TEXT("T_PlanetOrbitColour"), Albedo, Edge, true, KeyHex, Error);
     auto* BodyNormal = BodyColour ? OrbitArray(TEXT("T_PlanetOrbitNormal"), Normal, Edge, false, KeyHex, Error) : nullptr;
@@ -207,9 +172,9 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
     Edit.SetParentEditorOnly(Parent);
     Material->GetPartial<FMaterialInstanceBuildData>().SetStaticSwitchParameterValueEditorOnly(FMaterialParameterInfo(TEXT("PlanetGround")), true);
     const auto Scalar = [&Edit](FName Name, float Value) { Edit.SetScalarParameterValueEditorOnly(FMaterialParameterInfo(Name), Value); };
-    const auto Bind = [&Edit](FName Name, UTexture* Texture) { Edit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(Name), Texture); };
     for (const auto& Pair : Desc.Scalars) Scalar(Pair.Key, Pair.Value);
-    for (const auto& Pair : Desc.Textures) Bind(Pair.Key, Textures[Pair.Value]);
+    for (const auto& Pair : Desc.Vectors) Edit.SetVectorParameterValueEditorOnly(FMaterialParameterInfo(Pair.Key), Pair.Value);
+    GroundArrays.ApplyToConstant(Edit);
     Scalar(TEXT("GroundWrapM"), float(SCTerrainTile::PeriodMm) / 1000.f);
     Scalar(TEXT("GroundMacroM"), 208.f);
     Scalar(TEXT("CoreHalfM"), 0.f);

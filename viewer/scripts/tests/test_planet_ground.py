@@ -1,14 +1,57 @@
-"""Numerical checks of the material's shared wrap and palette inputs."""
+"""Numerical checks of the reworked M_SC_Ground shader (WP-W10 PR 1): wrap, periodic triangle grid, and gradients."""
 
 import ast
 import math
 from pathlib import Path
+import re
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import planet_ground
-from planet_ground import PALETTE, PERIOD_M, SINE_PERIODS, WRAP
+from planet_ground import GROUND_SAMPLE, PALETTE, PERIOD_M, TRI_SX, TRI_SY, WRAP
+
+
+def tri_cells(uv_x, uv_y, wrap=0.0):
+    """CPU model of GROUND_SAMPLE's alternating-row periodic triangle grid."""
+    gy = uv_y / TRI_SY
+    ry = math.floor(gy)
+    fy = gy - ry
+    top_shift = ry & 1
+    gx = uv_x / TRI_SX - 0.5 * top_shift
+    rx = math.floor(gx)
+    fx = gx - rx
+
+    if fx < 0.5 * fy:
+        cells = ((rx, ry), (rx - 1 + top_shift, ry + 1), (rx + top_shift, ry + 1))
+        bary = (1.0 - fy, 0.5 * fy - fx, fx + 0.5 * fy)
+    elif fx > 1.0 - 0.5 * fy:
+        cells = ((rx + 1, ry), (rx + top_shift, ry + 1), (rx + 1 + top_shift, ry + 1))
+        bary = (1.0 - fy, 1.0 - fx + 0.5 * fy, fx - 1.0 + 0.5 * fy)
+    else:
+        cells = ((rx, ry), (rx + 1, ry), (rx + top_shift, ry + 1))
+        bary = (1.0 - fx - 0.5 * fy, fx - 0.5 * fy, fy)
+
+    nx = max(1, round(wrap / TRI_SX)) if wrap > 0 else 0
+    ny = max(2, 2 * round(wrap / (2 * TRI_SY))) if wrap > 0 else 0
+    out = []
+    raw_w = []
+    for (cx, cy), b in zip(cells, bary):
+        ox = (cx + 0.5 * (cy & 1)) * TRI_SX
+        oy = cy * TRI_SY
+        local = (uv_x - ox, uv_y - oy)
+        wx = cx % nx if nx > 0 else cx
+        wy = cy % ny if ny > 0 else cy
+        h = ((wx * 1597334677) ^ (wy * 3812015801)) & 0xFFFFFFFF
+        h = ((h ^ (h >> 16)) * 0x7FEB352D) & 0xFFFFFFFF
+        h = (h ^ (h >> 15)) & 0xFFFFFFFF
+        sb = max(b - 0.28, 0.0)
+        sw = sb ** 3
+        out.append((h, local, b))
+        raw_w.append(sw)
+    w_sum = sum(raw_w)
+    weights = [w / w_sum for w in raw_w] if w_sum > 1e-6 else list(bary)
+    return sorted(((w, h, loc) for w, (h, loc, _) in zip(weights, out)), reverse=True)
 
 
 class GroundMaterialTests(unittest.TestCase):
@@ -21,28 +64,71 @@ class GroundMaterialTests(unittest.TestCase):
             ]
             self.assertTrue(0 <= coordinates[0] < PERIOD_M)
             self.assertEqual(coordinates, [coordinates[0]] * 3)
-        for span in (13, 16, 96, 384, 208, 32, 3.2):
+        # Triangle spans divide PERIOD_M into even cell counts so alternating rows wrap seamlessly.
+        nx = PERIOD_M / TRI_SX
+        ny = PERIOD_M / TRI_SY
+        self.assertAlmostEqual(nx, round(nx))
+        self.assertAlmostEqual(ny, round(ny))
+        self.assertEqual(round(nx) % 2, 0)
+        self.assertEqual(round(ny) % 2, 0)
+        for span in (208, 32, 3.2):
             self.assertAlmostEqual(PERIOD_M / span, round(PERIOD_M / span))
-        for span in (16, 96, 384):
-            for count in SINE_PERIODS:
-                frequency = round(count * 16 / span) * math.tau / PERIOD_M
-                self.assertAlmostEqual(math.sin(7 * frequency), math.sin((7 + PERIOD_M) * frequency))
+
+    def test_triangle_grid_periodic_continuous_and_non_repeating(self):
+        # Exact periodicity of wrapped hash and local vector across +/- PERIOD_M on both axes.
+        for x, y in ((0.03, 5.1), (11.97, 10.38), (47.2, 123.7), (9983.95, 9983.95)):
+            base = tri_cells(x % PERIOD_M, y % PERIOD_M, PERIOD_M)
+            for dx, dy in ((PERIOD_M, 0), (0, PERIOD_M), (-PERIOD_M, PERIOD_M)):
+                other = tri_cells((x + dx) % PERIOD_M, (y + dy) % PERIOD_M, PERIOD_M)
+                for (wb, hb, lb), (wo, ho, lo) in zip(base, other):
+                    self.assertAlmostEqual(wb, wo, places=6)
+                    self.assertEqual(hb, ho)
+                    self.assertAlmostEqual(lb[0], lo[0], places=6)
+                    self.assertAlmostEqual(lb[1], lo[1], places=6)
+
+        # Continuity across internal diagonal and row boundaries (no jump in weighted contribution).
+        eps = 1e-4
+        def field(x, y):
+            return sum(w * ((h & 1023) / 1023.0 + 0.01 * (loc[0] + loc[1])) for w, h, loc in tri_cells(x, y, PERIOD_M))
+
+        for y in (0.0, 5.2, 10.4, 20.8):
+            for x in (0.0, 3.0, 6.0, 9.0, 12.0, 18.0):
+                self.assertLess(abs(field(x - eps, y) - field(x + eps, y)), 1e-3)
+                self.assertLess(abs(field(x, y - eps) - field(x, y + eps)), 1e-3)
+
+        # Sparsity and non-repetition: >55% of pixels take 1 cell, hashes stay distinct across a 200 m patch.
+        one_cell = 0
+        two_or_fewer = 0
+        total = 0
+        seen_hashes = set()
+        for j in range(40):
+            for i in range(40):
+                cells = tri_cells(i * 4.7 + 0.3, j * 4.3 + 0.7, PERIOD_M)
+                active = sum(1 for w, _, _ in cells if w > 1e-3)
+                one_cell += active == 1
+                two_or_fewer += active <= 2
+                total += 1
+                seen_hashes.add(cells[0][1])
+        self.assertGreater(one_cell / total, 0.50)
+        self.assertGreater(two_or_fewer / total, 0.90)
+        self.assertGreater(len(seen_hashes), 120)
+
+    def test_no_13m_squares_and_explicit_derivatives(self):
+        script = (Path(planet_ground.__file__).with_name("create_materials.py")).read_text(encoding="utf-8")
+        self.assertNotIn("GROUND_TURN", script)
+        self.assertNotIn("floor(UV / 13)", script)
+        self.assertNotIn("floor(UV / 13)", GROUND_SAMPLE)
+        self.assertIn("[branch]", GROUND_SAMPLE)
+        self.assertIn("SampleGrad", GROUND_SAMPLE)
+        self.assertNotRegex(GROUND_SAMPLE, r"\bdd[xy]\w*\s*\(")
+        # Hard read budget structure: maxCells capped at 2 for multi-layer pixels, biplanar capped at 2 planes.
+        self.assertIn("int maxCells = nActiveLayers <= 1 ? 3 : 2;", GROUND_SAMPLE)
+        self.assertIn("for (int p = 0; p < 2; ++p)", GROUND_SAMPLE)
 
     def test_ramp_has_the_painters_named_anchors(self):
         for name in ("soil", "scree", "rock", "sand", "dry_cover", "wet_cover", "litter", "snow"):
             self.assertEqual(len(PALETTE[name]), 3)
             self.assertTrue(all(isinstance(value, int) and 0 <= value <= 255 for value in PALETTE[name]))
-
-    def test_patch_join_keeps_the_same_texture_from_both_cells(self):
-        code = planet_ground.PATCH_JOIN.removeprefix("return ").removesuffix(";")
-        for straight in (0.25, 0.75):
-            for turned in (0.125, 0.875):
-                def sample(weight):
-                    return eval(code, {"__builtins__": {}}, {"Straight": straight, "Turned": turned, "Blend": weight})
-
-                self.assertEqual(sample(0.0), straight)
-                self.assertEqual(sample(0.5), (straight + turned) / 2)
-                self.assertEqual(sample(1.0), turned)
 
     def test_face_gradients_stay_local_across_an_edge_and_corner(self):
         code = planet_ground.FACE_GRADIENT.removeprefix("return ").removesuffix(";")

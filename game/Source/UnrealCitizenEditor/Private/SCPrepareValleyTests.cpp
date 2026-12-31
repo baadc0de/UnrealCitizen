@@ -381,14 +381,17 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         {
             ++Ground;
             TestTrue(C->GetName() + TEXT(" is ground for Lumen"), C->bLumenHeightfield && Mesh->IsNaniteEnabled());
-            for (const TCHAR* Name : {TEXT("Color1"), TEXT("Color2"), TEXT("Color3"), TEXT("Height3")})
+            for (const TCHAR* Name : {TEXT("GroundColorArray"), TEXT("GroundNormalArray"), TEXT("GroundSmoothHeightArray"), TEXT("GroundLayerAtlas")})
             {
                 UTexture* Picture = nullptr;
                 C->GetMaterial(0)->GetTextureParameterValue(FMaterialParameterInfo(Name), Picture);
                 TestTrue(FString::Printf(TEXT("%s has its picture %s"), *C->GetName(), Name), IsSaved(Picture));
             }
-            float Tile = 0;
-            TestTrue(C->GetName() + TEXT(" has the first layer's tile"), C->GetMaterial(0)->GetScalarParameterValue(FMaterialParameterInfo(TEXT("TileM1")), Tile) && Tile == 2.f);
+            FLinearColor TilePack;
+            TestTrue(C->GetName() + TEXT(" has the first layer's tile"),
+                     C->GetMaterial(0)->GetVectorParameterValue(FMaterialParameterInfo(TEXT("LayerTile0")), TilePack) && TilePack.R == 2.f);
+            const TArray<float>& Cpd = C->GetCustomPrimitiveData().Data;
+            TestTrue(C->GetName() + TEXT(" has a valid GroundAtlasSlot in CPD 3"), Cpd.Num() >= 6 && Cpd[3] >= 0.f && Cpd[4] > 0.f && Cpd[5] >= 1.f);
         }
     }
     // Trees and any early-voxel cover keep their prepared provider after reloading the level.

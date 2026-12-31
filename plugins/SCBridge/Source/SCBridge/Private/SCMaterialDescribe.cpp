@@ -1197,11 +1197,24 @@ bool FSCMaterialBuilder::DescribeGround(const FString& KitJson, const FString& V
         Out.Vectors.Add(Entry.Value, FLinearColor::FromSRGBColor(FColor(uint8(RGB[0]), uint8(RGB[1]), uint8(RGB[2]))));
     }
     const auto &Layers = Arr(Kit, TEXT("ground")), &Chosen = Arr(Valley, TEXT("ground"));
-    if (Chosen.IsEmpty() || Chosen.Num() > 4)
+    if (Chosen.IsEmpty() || Chosen.Num() > 32)
     {
-        OutError = FString::Printf(TEXT("valley.json names %d ground layers; 1 to 4 can be drawn"), Chosen.Num());
+        OutError = FString::Printf(TEXT("valley.json names %d ground layers; 1 to 32 can be drawn"), Chosen.Num());
         return false;
     }
+    FLinearColor TilePack[8], FlagPack[8];
+    for (int32 G = 0; G < 8; ++G)
+    {
+        TilePack[G] = FLinearColor(4.f, 4.f, 4.f, 4.f);
+        FlagPack[G] = FLinearColor(0.f, 0.f, 0.f, 0.f);
+    }
+    auto SetLane = [](FLinearColor& V, int32 Lane, float Val) {
+        if (Lane == 0) V.R = Val;
+        else if (Lane == 1) V.G = Val;
+        else if (Lane == 2) V.B = Val;
+        else V.A = Val;
+    };
+    Out.GroundLayers.Reserve(Chosen.Num());
     for (int32 I = 0; I < Chosen.Num(); ++I)
     {
         double Index = -1;
@@ -1214,19 +1227,35 @@ bool FSCMaterialBuilder::DescribeGround(const FString& KitJson, const FString& V
             OutError = FString::Printf(TEXT("ground layer %d of valley.json: the kit has no such layer with a picture and a usable tile size"), I + 1);
             return false;
         }
-        const auto Name = [I](const TCHAR* What) { return FString::Printf(TEXT("%s%d"), What, I + 1); };
-        const auto Picture = [&](const TCHAR* Param, const TCHAR* Key, TOptional<ESCTextureRole> Role)
+        auto KeyOf = [&](const TCHAR* Key, TOptional<ESCTextureRole> Role) -> FSCTextureKey
         {
             const FString Path = Str(Layer, Key);
-            if (Path.IsEmpty()) Out.Warnings.Add(FString::Printf(TEXT("ground layer %d has no %s picture"), I + 1, Key));
-            Tex(Out, *Name(Param), Path, Role.Get(SmoothnessRole(Path)));
+            if (Path.IsEmpty())
+            {
+                Out.Warnings.Add(FString::Printf(TEXT("ground layer %d has no %s picture"), I + 1, Key));
+                return {};
+            }
+            return {Path, Role.Get(SmoothnessRole(Path))};
         };
-        Picture(TEXT("Color"), TEXT("color"), ESCTextureRole::Color);
-        Picture(TEXT("Normal"), TEXT("normal"), ESCTextureRole::Normal);
-        Picture(TEXT("Smoothness"), TEXT("smoothness"), {});
-        Picture(TEXT("Height"), TEXT("height"), ESCTextureRole::Linear);
-        Out.Scalars.Add(*Name(TEXT("TileM")), float(TileMm / 1000.));
-        Out.Scalars.Add(*Name(TEXT("Rock")), Str(Layer, TEXT("use")) == TEXT("bedrock") ? 1.f : 0.f);
+        FSCGroundLayerDesc Entry;
+        Entry.Color = KeyOf(TEXT("color"), ESCTextureRole::Color);
+        Entry.Normal = KeyOf(TEXT("normal"), ESCTextureRole::Normal);
+        Entry.Smoothness = KeyOf(TEXT("smoothness"), {});
+        Entry.Height = KeyOf(TEXT("height"), ESCTextureRole::Linear);
+        Entry.TileM = float(TileMm / 1000.);
+        Entry.bRock = Str(Layer, TEXT("use")) == TEXT("bedrock");
+        Entry.MediumNormalSlice = uint8(FMath::Clamp(int32(Num(Layer, TEXT("medium_normal"), 0.)), 0, 31));
+        Out.GroundLayers.Add(Entry);
+
+        const int32 Group = I >> 2, Lane = I & 3;
+        SetLane(TilePack[Group], Lane, Entry.TileM);
+        SetLane(FlagPack[Group], Lane, float((Entry.bRock ? 1 : 0) | (int32(Entry.MediumNormalSlice) << 1)));
+    }
+    const int32 Groups = (Chosen.Num() + 3) / 4;
+    for (int32 G = 0; G < Groups; ++G)
+    {
+        Out.Vectors.Add(*FString::Printf(TEXT("LayerTile%d"), G), TilePack[G]);
+        Out.Vectors.Add(*FString::Printf(TEXT("LayerFlags%d"), G), FlagPack[G]);
     }
     return true;
 }
