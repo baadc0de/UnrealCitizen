@@ -19,12 +19,8 @@ use uc_planet::{
     },
 };
 
-#[path = "sky/orbit.rs"]
-mod orbit;
-use orbit::Orbit;
-
 const USAGE: &str = "usage: sky node <face> <i> <j> | storms | storm <id> | belts | cost | picture <png> | film <mp4>
-  | orbit <png> | orbit <mp4> (from near the body, under a low sun; --hours 7)
+  | nodes <folder> (one file a keyframe for a renderer; --count 1 --step 1, in keyframes; --level 0)
   --seed 1 --radius 1000 (km) --rate 1 (storms) --keyframe 0 --level 0 (film and picture: 1) --threads 8
   film, belts: --hours 21 (three days of the body); belts: --step 60 (keyframes)";
 /// Hours of the body's day, for the clock in the corner.
@@ -125,24 +121,14 @@ fn main() -> Result<()> {
                 screen.frame(&weather, keyframe, keyframe + n)
             })?;
         }
-        ["orbit", file] => {
-            let ground = ground(&weather, body);
-            let level = args.option("level", 0)?;
-            let view = Orbit::new(&weather, body, level, threads, ground);
-            let file = Path::new(file);
-            let mut clouds = [keyframe, keyframe + 1].map(|k| view.clouds(k));
-            if file.extension().is_some_and(|e| e == "png") {
-                write_png(file, &view.frame([&clouds[0], &clouds[1]], 0.0))?;
-            } else {
-                // Two frames a keyframe, blended as a sample blends them.
-                let frames = args.option("hours", DAY_H as u32)? * 120;
-                film(file, frames, |n| {
-                    if n > 0 && n % 2 == 0 {
-                        clouds.rotate_left(1);
-                        clouds[1] = view.clouds(keyframe + n / 2 + 1);
-                    }
-                    view.frame([&clouds[0], &clouds[1]], (n % 2) as f32 * 0.5)
-                })?;
+        ["nodes", folder] => {
+            fs::create_dir_all(folder)?;
+            let (count, step) = (args.option("count", 1u32)?, args.option("step", 1u32)?);
+            for keyframe in (0..count).map(|n| keyframe + n * step) {
+                // Face after face, row by row, both edges of a face included; a node as its 24 bytes.
+                let faces = whole(&weather, body, args.option("level", 0)?, keyframe, threads);
+                let bytes: Vec<u8> = faces.iter().flatten().flat_map(Node::to_bytes).collect();
+                fs::write(Path::new(folder).join(format!("{keyframe}.nodes")), bytes)?;
             }
         }
         _ => return Err(USAGE.into()),
