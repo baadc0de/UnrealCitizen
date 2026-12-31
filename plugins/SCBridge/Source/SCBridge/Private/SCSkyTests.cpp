@@ -140,6 +140,9 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     auto* Light = CastChecked<UDirectionalLightComponent>(Sky.GetSun()->GetLightComponent());
     const bool bOldCloudShadows = Light->bCastCloudShadows;
     const FLinearColor OldScatteredScale = Light->CloudScatteredLuminanceScale;
+    const auto* ShadowDistance = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricCloud.ShadowMap.LightDistanceOverride"));
+    if (!TestNotNull(TEXT("the renderer's shadow ray origin setting"), ShadowDistance)) return false;
+    const float OriginalDistance = ShadowDistance->GetFloat();
     auto Count = [&] { return Level.Clouds(); };
     TestEqual(TEXT("clear installs no renderable cloud"), Count(), 0);
     State.Clouds.Weather = ESCSkyWeather::Broken;
@@ -193,11 +196,17 @@ bool FSCSkyCloudTest::RunTest(const FString&)
         const float OpticalDepth = Material->K2_GetVectorParameterValue(TEXT("ShadowFillOpticalDepth")).R;
         TestEqual(TEXT("the vertical mean reaches the shadow material"), OpticalDepth, -FMath::Loge(Data->ShadowTransmittance.Last().R));
     }
+    const float NoonDistance = ShadowDistance->GetFloat();
+    const double Elevation = FMath::DegreesToRadians(12.0);
+    State.ToSun = FVector(FMath::Cos(Elevation), 0, FMath::Sin(Elevation));
+    Sky.Apply(State);
+    TestTrue(TEXT("the shadow rays start higher at low sun"), ShadowDistance->GetFloat() > NoonDistance);
     State.Clouds.Weather = ESCSkyWeather::Clear;
     Sky.Apply(State);
     TestEqual(TEXT("clear tears the renderable layer down"), Count(), 0);
     TestEqual(TEXT("clear restores the sun's cloud shadow setting"), bool(Light->bCastCloudShadows), bOldCloudShadows);
     TestEqual(TEXT("clear restores the sun's cloud scattering scale"), Light->CloudScatteredLuminanceScale, OldScatteredScale);
+    TestEqual(TEXT("clear restores the renderer's shadow ray origin setting"), ShadowDistance->GetFloat(), OriginalDistance);
     State.Clouds.Weather = ESCSkyWeather::Deck;
     Sky.Apply(State);
     Sky.Remove();
