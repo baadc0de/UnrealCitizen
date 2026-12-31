@@ -109,7 +109,7 @@ public:
      *  When bPlay is true and Leg has >= 2 keys, plays the leg in real time across StepHost ticks. */
     bool SetPoseLeg(const FUCPlanetLeg& Leg, double TimeS, double KeyLatDeg, double KeyLonDeg, double KeyHeadingDeg,
                     double KeyPitchDeg, double KeyRollDeg, TOptional<float> FovDeg, FString& OutError,
-                    bool bPlay = false, bool bResetStats = false);
+                    bool bPlay = false, bool bResetStats = false, bool bInRideSea = false);
     /** Configure the sun direction (body-frame or local elevation/azimuth at current pose), lux, or airless mode. */
     bool SetSun(const FUCPlanetSunParams& Params, FString& OutError);
     /** Configure sea wind direction/speed and rain ripple intensity while loaded (/planet/wind). */
@@ -182,6 +182,7 @@ private:
     void AdvanceLegPlayback(double DeltaSeconds);
     double CurrentWallSeconds() const;
     double QueryGroundHeightM(const FVector& UnitDir) const;
+    double QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) const;
     double MedianFrameMs() const;
 
     TSharedPtr<FUCPlanet> PlanetHandle;
@@ -213,6 +214,7 @@ private:
     FUCPlanetLeg ActiveLeg;
     double ActiveLegTimeS = 0.0;
     bool bPlayingLeg = false;
+    bool bRideSea = false;
     bool bPendingResetStats = false;
     FVector CurrentVelocityMps = FVector::ZeroVector;
     double LastLatDeg = 0.0;
@@ -248,8 +250,8 @@ private:
     FVector PrevWindDirection = FVector::ForwardVector;
     float LastWindSpeedMps = 0.f;
     float PrevWindSpeedMps = 0.f;
-    float SeaFadeStartM = 60.f;
-    float SeaFadeEndM = 110.f;
+    float SeaFadeStartM[3] = {220.f, 120.f, 60.f};
+    float SeaFadeEndM[3] = {380.f, 210.f, 110.f};
     bool bSceneInstalled = false;
     FDelegateHandle EnvironmentRequestedHandle;
 

@@ -23,6 +23,7 @@
 #include "Planet/SCPlanetLattice.h"
 #include "Planet/UCPlanetGround.h"
 #include "Planet/UCPlanetHost.h"
+#include "Planet/UCPlanetSea.h"
 #include "Planet/UCPlanetOrbitKey.h"
 #include "Planet/UCPlanetRpc.h"
 #include "Planet/UCPlanetTileBuilder.h"
@@ -309,21 +310,23 @@ bool FUCPlanetSeaWindTest::RunTest(const FString&)
     TestTrue(TEXT("orbit draws coarse tiles with WPO disabled"), Drawn.Num() > 0);
     for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
     {
-        const bool bExpectLeaf = Info.Node.Level >= Host->GetLeafLevel();
-        TestEqual(TEXT("orbit WPO enabled iff leaf tile"), bool(Info.Component->bEvaluateWorldPositionOffset), bExpectLeaf);
+        const int32 ExpectTier = UCPlanetSea::WaveTierForLevel(Info.Node.Level, uint8(Host->GetLeafLevel()));
+        TestEqual(TEXT("orbit WPO enabled iff WPO tier > 0"), bool(Info.Component->bEvaluateWorldPositionOffset), ExpectTier > 0);
     }
-    const TSharedRef<FJsonObject> LowPose = UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/pose"), MakePoseJson(0.0, 0.0, 5.0, 0.0, -30.0));
+    TSharedRef<FJsonObject> LowReq = MakePoseJson(0.0, 0.0, 5.0, 0.0, -30.0);
+    LowReq->SetBoolField(TEXT("ride_sea"), true);
+    const TSharedRef<FJsonObject> LowPose = UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/pose"), LowReq);
     if (!TestTrue(TEXT("low pose ok"), LowPose->GetBoolField(TEXT("ok")))) return false;
     if (!TestTrue(TEXT("settle leaf tiles"), PumpUntil(Host, [Host] { return Host->IsSettled(); }))) return false;
     Host->GetDrawnTiles(Drawn);
     int32 LeafCount = 0;
     for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
     {
-        const bool bExpectLeaf = Info.Node.Level >= Host->GetLeafLevel();
-        LeafCount += bExpectLeaf ? 1 : 0;
-        TestEqual(TEXT("low pose WPO enabled iff leaf tile"), bool(Info.Component->bEvaluateWorldPositionOffset), bExpectLeaf);
+        const int32 ExpectTier = UCPlanetSea::WaveTierForLevel(Info.Node.Level, uint8(Host->GetLeafLevel()));
+        LeafCount += (ExpectTier == 3) ? 1 : 0;
+        TestEqual(TEXT("low pose WPO enabled iff WPO tier > 0"), bool(Info.Component->bEvaluateWorldPositionOffset), ExpectTier > 0);
     }
-    TestTrue(TEXT("low pose draws leaf tiles with WPO enabled"), LeafCount > 0);
+    TestTrue(TEXT("low pose draws leaf tiles with WPO tier 3"), LeafCount > 0);
     return !HasAnyErrors();
 }
 
@@ -512,8 +515,8 @@ bool FUCPlanetGroundMaterialTest::RunTest(const FString&)
             {
                 TestTrue(TEXT("GroundOffset in [0, P)"), Cpd[Slot] >= 0.f && Cpd[Slot] < PeriodM);
             }
-            TestEqual(TEXT("SeaWaveEnable slot matches leaf level"), Cpd[3],
-                      Info.Node.Level >= Host->GetLeafLevel() ? 1.f : 0.f);
+            TestEqual(TEXT("SeaWaveEnable slot matches WPO tier"), Cpd[3],
+                      float(UCPlanetSea::WaveTierForLevel(Info.Node.Level, uint8(Host->GetLeafLevel()))));
         }
         UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>());
     }

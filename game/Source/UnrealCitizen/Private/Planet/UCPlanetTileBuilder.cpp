@@ -85,7 +85,11 @@ bool FUCPlanetTileBuilder::FBoundsAdapter::Bound(const FSCPlanetNode& Node, FSCP
     if (Planet->Bound(BodyIndex, Node.Face, Node.Level, Node.I, Node.J, Mm) != UC_OK) return false;
     Out.MinM = double(Mm[0]) * 0.001;
     Out.MaxM = double(Mm[1]) * 0.001;
-    if (SeaLevelM.IsSet()) Out.MaxM = FMath::Max(Out.MaxM, *SeaLevelM);
+    if (SeaLevelM.IsSet())
+    {
+        const double MaxWaveM = double(UCPlanetSea::MaxWpoDisplacementCm) * 0.01;
+        Out.MaxM = FMath::Max(Out.MaxM, *SeaLevelM + MaxWaveM);
+    }
     return true;
 }
 
@@ -523,17 +527,17 @@ uint64 FUCPlanetTileBuilder::RegisterTileComponent(const FSCPlanetNode& Node, ui
     Comp->SetStaticMesh(Rec->Mesh.Get());
     SCTerrainTile::SetUpPlanet(*Comp, GroundMaterial.Get(),
                                Rec->Placement.CentreXmm, Rec->Placement.CentreYmm, Rec->Placement.RadialMm);
-    // Wave WPO runs strictly on finest leaf tiles so coarser tiles never crack against LOD borders.
-    const bool bLeafTile = Node.Level >= LeafLevel;
+    // Per-wavelength wave WPO tiers: finest leaves get all 3 bands, parent ring gets long+mid, grandparent gets long only.
+    const int32 WpoTier = UCPlanetSea::WaveTierForLevel(Node.Level, LeafLevel);
     const bool bHasSea = Rec->Mesh->GetStaticMaterials().Num() > 1;
     const bool bPureSea = bHasSea && Rec->Mesh->GetRenderData() &&
                           !Rec->Mesh->GetRenderData()->LODResources[0].Sections.IsEmpty() &&
                           Rec->Mesh->GetRenderData()->LODResources[0].Sections[0].MaterialIndex != 0;
-    Comp->SetEvaluateWorldPositionOffset(bLeafTile);
-    Comp->SetCustomPrimitiveDataFloat(3, bLeafTile ? 1.f : 0.f);
-    if (bLeafTile && bHasSea)
+    Comp->SetEvaluateWorldPositionOffset(WpoTier > 0);
+    Comp->SetCustomPrimitiveDataFloat(3, float(WpoTier));
+    if (WpoTier > 0 && bHasSea)
     {
-        // Avoid stale static VSM pages on WPO-displaced sea tiles, and skip BLAS on pure-ocean leaves.
+        // Avoid stale static VSM pages on WPO-displaced sea tiles, and skip BLAS on pure-ocean WPO tiles.
         Comp->ShadowCacheInvalidationBehavior = EShadowCacheInvalidationBehavior::Auto;
         if (bPureSea) Comp->SetVisibleInRayTracing(false);
     }

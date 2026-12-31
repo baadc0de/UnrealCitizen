@@ -2085,10 +2085,12 @@ def planet_sea_master():
     prev_wind_dir = g.vector("PrevWindDirection", (0.453, 0.731, -0.511), "Sea")
     wind_speed = g.scalar("WindSpeed", 7.0, "Sea")
     prev_wind_speed = g.scalar("PrevWindSpeed", 7.0, "Sea")
-    fade_start = g.scalar("WaveFadeStartM", SEA_CONSTANTS["fade_start_m"], "Sea")
-    fade_end = g.scalar("WaveFadeEndM", SEA_CONSTANTS["fade_end_m"], "Sea")
-    # Slot 3 (slots 0..2 belong to SCTerrainTile::SetUpPlanet): 1 on leaf tiles, 0 on coarser tiles.
-    wave_enable = g.primitive_scalar("SeaWaveEnable", 3, 1.0, "Sea")
+    fade_start = g.vector("WaveFadeStartM", tuple(SEA_CONSTANTS["fade_start"]), "Sea")
+    fade_end = g.vector("WaveFadeEndM", tuple(SEA_CONSTANTS["fade_end"]), "Sea")
+    sun_dir = g.vector("SunDirection", (0.0, 0.0, 1.0), "Sea")
+    sun_lux = g.scalar("SunLux", 100000.0, "Sea")
+    # Slot 3 (slots 0..2 belong to SCTerrainTile::SetUpPlanet): WPO tier 0..3 (0=none, 1=long, 2=long+mid, 3=all).
+    wave_enable = g.primitive_scalar("SeaWaveEnable", 3, 3.0, "Sea")
 
     wpo_now = g.custom(SEA_WPO, f3, XY=uv0, ZCell=uv1, CellXY=uv2, Depth=depth, Metres=metres,
                        SeaWaveEnable=wave_enable, WavePhase=wave_phase, WindDirection=wind_dir,
@@ -2106,6 +2108,7 @@ def planet_sea_master():
     shelter_rel = g.sub(g.sub(world_no_wpo, origin_hi), origin_lo)
     shelter_tex = (g.node(unreal.MaterialExpressionTextureObject, texture=Graph.shelter_rt, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
     surface = g.custom(SEA_SURFACE, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
+                       outputs=(("CrestThin", f1),),
                        XY=uv0, ZCell=uv1, CellXY=uv2, Depth=depth, Metres=metres,
                        SeaWaveEnable=wave_enable, WavePhase=wave_phase, WindDirection=wind_dir,
                        WindSpeed=wind_speed, FadeStartM=fade_start, FadeEndM=fade_end,
@@ -2121,22 +2124,42 @@ def planet_sea_master():
                        ShelterUp=g.collection("ShelterUp", vector=True, of=Graph.weather_collection),
                        RainIntensity=g.collection("RainIntensity", of=Graph.weather_collection),
                        WeatherTime=g.collection("WeatherTime", of=Graph.weather_collection))
+    crest_thin = (surface[0], "CrestThin")
+    view_dir_ws = (g.node(unreal.MaterialExpressionCameraVectorWS), "")
+    up_ws = (g.node(unreal.MaterialExpressionVertexNormalWS), "")
     colour = g.custom("""
         float clear = saturate(1 - Depth / 210.0);
         float3 rgb = lerp(Deep, Shallow, clear * clear);
-        float near = 1 - smoothstep(500, 2600, Distance * .01);
+        float near = 1 - smoothstep(600, 2800, Distance * .01);
         float3 wetSand = Sand * lerp(1, float3(.59, .66, .72), near);
         rgb = lerp(wetSand, rgb, smoothstep(0, 1.5, Depth));
-        // Thin trailing foam tints toward pale seafoam-aqua (subsurface bubbles); dense crests stay below full clip so froth texture reads under noon sun.
-        float3 bubbleTint = lerp(rgb + float3(28, 56, 58), float3(204, 214, 216), smoothstep(0.14, 0.72, Foam));
+        // Thin elevated crests shift slightly lighter and greener even under diffuse sky light.
+        rgb = lerp(rgb, float3(22, 114, 102), CrestThin * 0.35);
+        // Thin trailing/subsurface bubbles tint pale seafoam-aqua; dense matte froth stays below clip so texture reads under sun.
+        float3 bubbleTint = lerp(rgb + float3(26, 58, 62), float3(188, 198, 202), smoothstep(0.18, 0.82, Foam));
         rgb = lerp(rgb, bubbleTint, smoothstep(0.0, 0.90, Foam)) / 255.0;
         return lerp(rgb / 12.92, pow((rgb + 0.055) / 1.055, 2.4), step(0.04045, rgb));
-        """, f3, Depth=depth, Distance=distance, Foam=part(g, surface, "a"), Deep=g.const3(PALETTE["sea_deep"]),
-        Shallow=g.const3(PALETTE["sea_shallow"]), Sand=g.const3(PALETTE["sand"]))
+        """, f3, Depth=depth, Distance=distance, Foam=part(g, surface, "a"), CrestThin=crest_thin,
+        Deep=g.const3(PALETTE["sea_deep"]), Shallow=g.const3(PALETTE["sea_shallow"]), Sand=g.const3(PALETTE["sand"]))
+
+    # Backlit thin-crest transmission against the sun (jade-emerald forward scatter, zero at night or away from sun).
+    crest_scatter = g.custom("""
+        if (CrestThin <= 0.001 || SunLux <= 1.0)
+            return float3(0, 0, 0);
+        float3 up = normalize(UpWS);
+        float3 sDir = normalize(SunDir);
+        float sunUp = dot(sDir, up);
+        float sunVis = smoothstep(-0.02, 0.14, sunUp);
+        float3 viewDir = normalize(ViewDirWS);
+        float backAlign = saturate(dot(-viewDir, sDir));
+        float lobe = pow(backAlign, 3.0) * 1.90 + pow(backAlign, 9.0) * 1.40;
+        float scatter = CrestThin * sunVis * lobe * (SunLux * 0.000032);
+        return float3(0.022, 0.195, 0.140) * scatter * 1000.0;
+        """, f3, CrestThin=crest_thin, SunDir=sun_dir, SunLux=sun_lux, UpWS=up_ws, ViewDirWS=view_dir_ws)
 
     normal = g.custom("return normalize(float3(Slope.xy, 1));", f3, Slope=surface)
     f0 = g.const3((0.02, 0.02, 0.02))
-    g.slab(g.conserve(colour, f0), f0, None, part(g, surface, "b"), normal)
+    g.slab(g.conserve(colour, f0), f0, None, part(g, surface, "b"), normal, emissive=crest_scatter)
     return g.save()
 
 

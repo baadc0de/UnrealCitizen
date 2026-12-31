@@ -323,8 +323,11 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     LastWavePhase = PrevWavePhase = 0.f;
     LastWindDirection = PrevWindDirection = WindDirection;
     LastWindSpeedMps = PrevWindSpeedMps = WindSpeedMps;
-    SeaFadeStartM = UCPlanetSea::DefaultFadeStartM;
-    SeaFadeEndM = UCPlanetSea::DefaultFadeEndM;
+    for (int32 B = 0; B < UCPlanetSea::WpoBandCount; ++B)
+    {
+        SeaFadeStartM[B] = UCPlanetSea::DefaultFadeStartM[B];
+        SeaFadeEndM[B] = UCPlanetSea::DefaultFadeEndM[B];
+    }
     bBakeReady = false;
     bBakeFailed = false;
     BakeFailureText.Empty();
@@ -339,6 +342,7 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     FirstFullSeconds = -1.0;
     bMeasuredFirstFull = false;
     bPlayingLeg = false;
+    bRideSea = false;
     bPendingResetStats = false;
     CurrentVelocityMps = FVector::ZeroVector;
     LoadGeneration = GNextPlanetLoadId.fetch_add(1);
@@ -534,7 +538,7 @@ void AUCPlanetHost::UpdateSea(uint64 Tick, bool bAdvanceFrame)
         WindDirection = Sampled.Direction;
         WindSpeedMps = Sampled.SpeedMps;
     }
-    UCPlanetSea::WpoFadeRange(SelectionBody.RadiusM, SelectionBody.LeafLevel, SeaFadeStartM, SeaFadeEndM);
+    UCPlanetSea::WpoFadeRanges(SelectionBody.RadiusM, SelectionBody.LeafLevel, SeaFadeStartM, SeaFadeEndM);
     const float Phase = UCPlanetSea::PhaseAtTick(Tick);
     if (bAdvanceFrame)
     {
@@ -558,7 +562,8 @@ void AUCPlanetHost::UpdateSea(uint64 Tick, bool bAdvanceFrame)
     if (SeaMaterial)
     {
         UCPlanetSea::ApplyMaterialParameters(*SeaMaterial, Phase, PrevWavePhase, WindDirection, WindSpeedMps,
-                                             PrevWindDirection, PrevWindSpeedMps, SeaFadeStartM, SeaFadeEndM);
+                                             PrevWindDirection, PrevWindSpeedMps, SeaFadeStartM, SeaFadeEndM,
+                                             SunToDirection, SunLux);
     }
     const bool bWantRain = RainIntensity > 0.f && !LoadParams.bAirless && LoadParams.DrawsSea();
     if (bWantRain || bBodyRainActive)
@@ -599,6 +604,12 @@ void AUCPlanetHost::UpdateSunRotation(uint64 Tick)
     }
     if (const ACameraActor* Camera = CameraActor.Get())
         Sky.ApplyBody(Camera->GetActorLocation(), SunToDirection, SunLux);
+    if (SeaMaterial)
+    {
+        const FVector Sun = SunToDirection.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
+        SeaMaterial->SetVectorParameterValue(TEXT("SunDirection"), FLinearColor(float(Sun.X), float(Sun.Y), float(Sun.Z), 0.f));
+        SeaMaterial->SetScalarParameterValue(TEXT("SunLux"), FMath::Max(0.f, SunLux));
+    }
 }
 
 void AUCPlanetHost::RefreshAir()
@@ -754,13 +765,36 @@ double AUCPlanetHost::QueryGroundHeightM(const FVector& UnitDir) const
     return double(HeightMm) * 0.001;
 }
 
+double AUCPlanetHost::QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) const
+{
+    const double GroundM = QueryGroundHeightM(UnitDir);
+    if (!bRideSea || !LoadParams.DrawsSea()) return GroundM;
+    const double SeaM = double(LoadParams.SeaMm) * 0.001;
+    const double DepthM = SeaM - GroundM;
+    if (DepthM <= 0.0) return GroundM;
+    const FVector Up = UnitDir.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::XAxisVector);
+    const double SeaRadiusM = double(LoadParams.RadiusM) + SeaM - 0.02;
+    const FVector SeaPosM = Up * SeaRadiusM;
+    const double CellM = double(UCPlanetSea::WaveCellM);
+    const FIntVector Origin(FMath::FloorToInt(SeaPosM.X / CellM),
+                            FMath::FloorToInt(SeaPosM.Y / CellM),
+                            FMath::FloorToInt(SeaPosM.Z / CellM));
+    const FVector3f Local(float(SeaPosM.X / CellM - double(Origin.X)),
+                          float(SeaPosM.Y / CellM - double(Origin.Y)),
+                          float(SeaPosM.Z / CellM - double(Origin.Z)));
+    const UCPlanetSea::FWaveSample Wave = UCPlanetSea::EvaluateWave(
+        Origin, Local, float(DepthM), 0.f, 3, Tick, WindDirection, WindSpeedMps, SeaFadeStartM, SeaFadeEndM);
+    return SeaM + Wave.HeightM;
+}
+
 void AUCPlanetHost::ApplyPoseNow()
 {
     ActiveLeg.BodyRadiusM = double(LoadParams.RadiusM);
     const FVector PrevPosM = CurrentPose.PositionM;
     const bool bHadPrevPose = !PrevPosM.IsZero();
-    auto GroundFn = [this](const FVector& Up) { return QueryGroundHeightM(Up); };
-    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, GroundFn);
+    const uint64 Tick = ClockTick();
+    auto SurfaceFn = [this, Tick](const FVector& Up) { return QuerySurfaceHeightM(Up, Tick); };
+    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, SurfaceFn);
 
     if (bPlayingLeg && ActiveLeg.Keys.Num() >= 2)
     {
@@ -768,7 +802,7 @@ void AUCPlanetHost::ApplyPoseNow()
         const double StepS = FMath::Min(0.05, FMath::Max(1e-3, EndS - ActiveLegTimeS));
         if (ActiveLegTimeS < EndS)
         {
-            const FUCPlanetPose NextPose = UCPlanet::PoseAt(ActiveLeg, FMath::Min(EndS, ActiveLegTimeS + StepS), GroundFn);
+            const FUCPlanetPose NextPose = UCPlanet::PoseAt(ActiveLeg, FMath::Min(EndS, ActiveLegTimeS + StepS), SurfaceFn);
             CurrentVelocityMps = (NextPose.PositionM - CurrentPose.PositionM) / StepS;
         }
         else
@@ -828,8 +862,9 @@ void AUCPlanetHost::AdvanceLegPlayback(double DeltaSeconds)
         bPlayingLeg = false;
     }
 
-    auto GroundFn = [this](const FVector& Up) { return QueryGroundHeightM(Up); };
-    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, GroundFn);
+    const uint64 Tick = ClockTick();
+    auto SurfaceFn = [this, Tick](const FVector& Up) { return QuerySurfaceHeightM(Up, Tick); };
+    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, SurfaceFn);
     if (Dt > 1e-6)
     {
         CurrentVelocityMps = (CurrentPose.PositionM - PrevPosM) / Dt;
@@ -866,7 +901,7 @@ void AUCPlanetHost::AdvanceLegPlayback(double DeltaSeconds)
 
 bool AUCPlanetHost::SetPoseLeg(const FUCPlanetLeg& Leg, double TimeS, double KeyLatDeg, double KeyLonDeg, double KeyHeadingDeg,
                                double KeyPitchDeg, double KeyRollDeg, TOptional<float> FovDeg, FString& OutError,
-                               bool bPlay, bool bResetStats)
+                               bool bPlay, bool bResetStats, bool bInRideSea)
 {
     if (!IsLoaded())
     {
@@ -892,6 +927,7 @@ bool AUCPlanetHost::SetPoseLeg(const FUCPlanetLeg& Leg, double TimeS, double Key
     ActiveLeg.BodyRadiusM = double(LoadParams.RadiusM);
     ActiveLegTimeS = TimeS;
     bPlayingLeg = bPlay && ActiveLeg.Keys.Num() >= 2 && ActiveLegTimeS < ActiveLeg.Keys.Last().TimeS;
+    bRideSea = bInRideSea;
     bPendingResetStats = bResetStats || bPlayingLeg;
     LastLatDeg = KeyLatDeg;
     LastLonDeg = KeyLonDeg;
@@ -1146,7 +1182,7 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
     }
     if (bBakeFailed || !TileFactory) return;
 
-    // 2. Advance real-time scripted flight leg playback if active.
+    // 2. Advance real-time scripted flight leg playback if active, or ride moving sea surface when stationary.
     if (bPlayingLeg)
     {
         AdvanceLegPlayback(double(DeltaSeconds));
@@ -1154,6 +1190,16 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
     else
     {
         CurrentVelocityMps = FVector::ZeroVector;
+        if (bRideSea && LoadParams.DrawsSea() && !ActiveLeg.Keys.IsEmpty())
+        {
+            auto SurfaceFn = [this, Tick](const FVector& Up) { return QuerySurfaceHeightM(Up, Tick); };
+            CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, SurfaceFn);
+            if (ACameraActor* Cam = CameraActor.Get())
+            {
+                Cam->SetActorTransform(CurrentPose.WorldTransformCm(), false, nullptr, ETeleportType::TeleportPhysics);
+            }
+            UpdateSunRotation(Tick);
+        }
     }
 
     // 3. Step the tile factory (speed rule, 2 ms GT budget, proxy-gated swaps, Nanite queue, early release).
@@ -1312,8 +1358,14 @@ TSharedRef<FJsonObject> AUCPlanetHost::StatusJson() const
     TSharedRef<FJsonObject> WindObj = MakeShared<FJsonObject>();
     WindObj->SetNumberField(TEXT("speed_mps"), double(WindSpeedMps));
     WindObj->SetNumberField(TEXT("rain"), double(RainIntensity));
-    WindObj->SetNumberField(TEXT("fade_start_m"), double(SeaFadeStartM));
-    WindObj->SetNumberField(TEXT("fade_end_m"), double(SeaFadeEndM));
+    WindObj->SetNumberField(TEXT("fade_start_m"), double(SeaFadeStartM[2]));
+    WindObj->SetNumberField(TEXT("fade_end_m"), double(SeaFadeEndM[0]));
+    WindObj->SetNumberField(TEXT("fade_long_start_m"), double(SeaFadeStartM[0]));
+    WindObj->SetNumberField(TEXT("fade_long_end_m"), double(SeaFadeEndM[0]));
+    WindObj->SetNumberField(TEXT("fade_mid_start_m"), double(SeaFadeStartM[1]));
+    WindObj->SetNumberField(TEXT("fade_mid_end_m"), double(SeaFadeEndM[1]));
+    WindObj->SetNumberField(TEXT("fade_short_start_m"), double(SeaFadeStartM[2]));
+    WindObj->SetNumberField(TEXT("fade_short_end_m"), double(SeaFadeEndM[2]));
     TArray<TSharedPtr<FJsonValue>> WindDirArr = {
         MakeShared<FJsonValueNumber>(WindDirection.X),
         MakeShared<FJsonValueNumber>(WindDirection.Y),
@@ -1361,6 +1413,7 @@ void AUCPlanetHost::Unload()
     bBakeReady = false;
     bBakeFailed = false;
     bPlayingLeg = false;
+    bRideSea = false;
     bPendingResetStats = false;
     CurrentVelocityMps = FVector::ZeroVector;
     LoadGeneration = 0;

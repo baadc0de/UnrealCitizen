@@ -221,7 +221,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaWavesTest, "UnrealCitizen.Planet.Se
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FUCPlanetSeaWavesTest::RunTest(const FString&)
 {
-    // 1. Material exposes all wind, fade, and previous-frame motion-vector parameters.
+    // 1. Material exposes all wind, 3-band fade, sun scatter, and previous-frame motion-vector parameters.
     UMaterialInstanceDynamic* Sea = UCPlanetSea::CreateMaterial(*GetTransientPackage());
     if (!TestNotNull(TEXT("load the sea master"), Sea)) return false;
     TestTrue(TEXT("sea master supports Nanite"), Sea->GetMaterial()->GetUsageByFlag(MATUSAGE_Nanite));
@@ -230,14 +230,14 @@ bool FUCPlanetSeaWavesTest::RunTest(const FString&)
 #if WITH_EDITOR
     TestTrue(TEXT("sea master connects WPO"), Sea->GetMaterial()->GetEditorOnlyData()->WorldPositionOffset.IsConnected());
 #endif
-    for (const TCHAR* Scalar : {TEXT("WavePhase"), TEXT("PrevWavePhase"), TEXT("WindSpeed"), TEXT("PrevWindSpeed"),
-                                TEXT("WaveFadeStartM"), TEXT("WaveFadeEndM")})
+    for (const TCHAR* Scalar : {TEXT("WavePhase"), TEXT("PrevWavePhase"), TEXT("WindSpeed"), TEXT("PrevWindSpeed"), TEXT("SunLux")})
     {
         float Val = -1.f;
         TestTrue(*FString::Printf(TEXT("sea master has scalar %ls"), Scalar),
                  Sea->GetScalarParameterValue(FHashedMaterialParameterInfo(Scalar), Val));
     }
-    for (const TCHAR* Vec : {TEXT("WindDirection"), TEXT("PrevWindDirection")})
+    for (const TCHAR* Vec : {TEXT("WindDirection"), TEXT("PrevWindDirection"),
+                             TEXT("WaveFadeStartM"), TEXT("WaveFadeEndM"), TEXT("SunDirection")})
     {
         FLinearColor Val;
         TestTrue(*FString::Printf(TEXT("sea master has vector %ls"), Vec),
@@ -253,15 +253,16 @@ bool FUCPlanetSeaWavesTest::RunTest(const FString&)
     constexpr uint64 PeriodTicks = 64 * 60;
     constexpr uint64 Late = (uint64(1) << 40) * PeriodTicks;
     const UCPlanetSea::FWaveSample Early =
-        UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 25.f, true, 731, DefaultWind.Direction, 18.f);
+        UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 25.f, 3, 731, DefaultWind.Direction, 18.f);
     const UCPlanetSea::FWaveSample Repeated =
-        UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 25.f, true, Late + 731, DefaultWind.Direction, 18.f);
+        UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 25.f, 3, Late + 731, DefaultWind.Direction, 18.f);
     TestEqual(TEXT("height is equal at the same tick across periods"), Early.HeightM, Repeated.HeightM);
     TestEqual(TEXT("chop is equal at the same tick across periods"), Early.ChopM, Repeated.ChopM);
+    TestEqual(TEXT("Jacobian det is equal at the same tick across periods"), Early.JacobianDet, Repeated.JacobianDet);
     TestEqual(TEXT("folding is equal at the same tick across periods"), Early.Folding, Repeated.Folding);
     TestEqual(TEXT("lasting crest foam is equal at the same tick across periods"), Early.CrestFoam, Repeated.CrestFoam);
 
-    // Independent check of height, chop, and folding against the material's closed-form formula (one source of numbers).
+    // Independent binary64 check of height, chop, and folding against the material's closed-form formula.
     {
         auto CornerRef = [](const FIntVector& C) {
             uint32 H = (uint32(C.X) * 1597334677u) ^ (uint32(C.Y) * 3812015801u) ^ (uint32(C.Z) * 2798796415u);
@@ -281,12 +282,17 @@ bool FUCPlanetSeaWavesTest::RunTest(const FString&)
                        Mix(Mix(CornerRef(C + FIntVector(0, 0, 1)), CornerRef(C + FIntVector(1, 0, 1)), T.X),
                            Mix(CornerRef(C + FIntVector(0, 1, 1)), CornerRef(C + FIntVector(1, 1, 1)), T.X), T.Y), T.Z);
         };
+        auto Smooth = [](float A, float B, float X) {
+            const float T = FMath::Clamp((X - A) / (B - A), 0.f, 1.f);
+            return T * T * (3.f - 2.f * T);
+        };
         const float Phase = UCPlanetSea::PhaseAtTick(731);
         const float U = 18.f;
         const float G = UCPlanetSea::GravityMps2;
         const float Wp = FMath::Max(0.855f * G / U, 22.f * std::pow((G * G) / (U * UCPlanetSea::FetchM), 1.f / 3.f));
-        const float AlphaJ = 0.076f * std::pow((U * U) / (G * UCPlanetSea::FetchM), 0.22f);
-        const float Gamma = 1.f + 2.3f * FMath::Clamp((U - 3.5f) / 14.5f, 0.f, 1.f);
+        const float AlphaJ = FMath::Max(0.0081f, 0.076f * std::pow((U * U) / (G * UCPlanetSea::FetchM), 0.22f));
+        const float Gamma = 1.f + 2.3f * Smooth(9.f, 17.f, U);
+        const float Beta = UCPlanetSea::LeeAsymmetryMax * Smooth(6.f, 16.f, U);
         const FVector3f UpRef = (FVector3f(float(Origin.X), float(Origin.Y), float(Origin.Z)) + Local).GetSafeNormal();
         const FVector3f TxRef = FVector3f::CrossProduct(FVector3f::UpVector, UpRef).GetSafeNormal();
         const FVector3f TyRef = FVector3f::CrossProduct(UpRef, TxRef);
@@ -297,10 +303,12 @@ bool FUCPlanetSeaWavesTest::RunTest(const FString&)
         FVector3f RefChop = FVector3f::ZeroVector;
         float Jxx = 1.f, Jyy = 1.f, Jxy = 0.f;
         int32 Idx = 0;
-        for (int32 Band = 0; Band < 2; ++Band)
+        for (int32 Band = 0; Band < UCPlanetSea::WpoBandCount; ++Band)
         {
             const FVector3f Travel = W0 * (UCPlanetSea::PeriodSeconds * UCPlanetSea::GroupSpeedMps[Band] / UCPlanetSea::WaveCellM);
             const FVector4f Pkt = SampleRef(Origin * UCPlanetSea::BandCells[Band], (Local - Travel * Phase) * float(UCPlanetSea::BandCells[Band]));
+            const float GLo = (Band == 0) ? 0.12f : 0.10f;
+            const float GHi = (Band == 0) ? 1.72f : 1.62f;
             for (int32 W = 0; W < UCPlanetSea::BandSizes[Band]; ++W, ++Idx)
             {
                 const UCPlanetSea::FCarrierSpec& C = UCPlanetSea::Carriers[Idx];
@@ -309,14 +317,15 @@ bool FUCPlanetSeaWavesTest::RunTest(const FString&)
                 const FVector3f KProj = WVec - UpRef * FVector3f::DotProduct(WVec, UpRef);
                 const float KLen = KProj.Size();
                 const FVector3f KHat = KProj / KLen;
-                const float Wt = FMath::Clamp((Pkt[(W + 1) & 3] - 0.16f) / 0.68f, 0.f, 1.f);
-                const float Gate = FMath::Lerp(0.08f, 1.60f, Wt * Wt * (3.f - 2.f * Wt));
+                const float Gate = FMath::Lerp(GLo, GHi, Smooth(0.14f, 0.86f, Pkt[(W + 1) & 3]));
                 const float Omega = std::sqrt(G * UE_TWO_PI / C.WavelengthM);
                 const float R = Wp / Omega;
                 const float Sigma = Omega <= Wp ? 0.07f : 0.09f;
                 const float D = (Omega - Wp) / (Sigma * Wp);
+                const float CosHalf = std::cos(0.5f * C.SpreadRad);
+                const float DirWt = 0.45f + 0.55f * (CosHalf * CosHalf * CosHalf * CosHalf);
                 const float Slope = std::sqrt(2.f * AlphaJ * C.BinDlnW) * std::exp(-0.625f * R * R * R * R) *
-                                    std::pow(Gamma, 0.5f * std::exp(-0.5f * D * D)) * 1.08f * Gate * (KLen / KMag);
+                                    std::pow(Gamma, 0.5f * std::exp(-0.5f * D * D)) * 1.00f * DirWt * Gate * (KLen / KMag);
                 const float Amp = Slope / (UE_TWO_PI / C.WavelengthM);
                 const double ExactDot = double(WVec.X) * (double(Origin.X) + Local.X) +
                                         double(WVec.Y) * (double(Origin.Y) + Local.Y) +
@@ -324,103 +333,201 @@ bool FUCPlanetSeaWavesTest::RunTest(const FString&)
                 const float Cycles = FMath::RoundToFloat(UCPlanetSea::PeriodSeconds * std::sqrt(1.5607765f * KMag / UCPlanetSea::WaveCellM));
                 const float Ang = UE_TWO_PI * float(ExactDot - std::floor(ExactDot) + UCPlanetSea::BandPhaseWarp[Band] * (Pkt[W & 3] - 0.5f) - Phase * Cycles);
                 const float Cs = std::cos(Ang), Sn = std::sin(Ang);
-                RefH += Amp * Cs;
-                RefChop -= KHat * (C.ChopQ * Amp * Sn);
+                RefH += Amp * (Cs + 0.5f * UCPlanetSea::StokesSharpness * Slope * (2.f * Cs * Cs - 1.f));
+                RefChop -= KHat * (C.ChopQ * Amp * (Sn - Beta * Cs));
                 const float Kx = FVector3f::DotProduct(KHat, TxRef), Ky = FVector3f::DotProduct(KHat, TyRef);
-                Jxx -= C.ChopQ * Slope * Cs * Kx * Kx;
-                Jyy -= C.ChopQ * Slope * Cs * Ky * Ky;
-                Jxy -= C.ChopQ * Slope * Cs * Kx * Ky;
+                const float Asym = Cs + Beta * Sn;
+                Jxx -= C.ChopQ * Slope * Asym * Kx * Kx;
+                Jyy -= C.ChopQ * Slope * Asym * Ky * Ky;
+                Jxy -= C.ChopQ * Slope * Asym * Kx * Ky;
             }
         }
+        const float MaxAmp = UCPlanetSea::ShallowDepthCapRatio * 50.f;
+        const float Cap = MaxAmp / std::sqrt(MaxAmp * MaxAmp + float(RefH * RefH) + 1e-6f);
+        RefH *= Cap;
+        RefChop *= Cap;
         TestNearlyEqual(TEXT("height matches binary64 material formula"), Early.HeightM, RefH, 1e-4);
         TestTrue(TEXT("chop matches binary64 material formula"), Early.ChopM.Equals(FVector(RefChop), 1e-4));
+        TestNearlyEqual(TEXT("Jacobian det matches binary64 material formula"), Early.JacobianDet, Jxx * Jyy - Jxy * Jxy, 1e-4f);
         TestNearlyEqual(TEXT("folding matches binary64 material formula"), Early.Folding, FMath::Max(0.f, 1.f - (Jxx * Jyy - Jxy * Jxy)), 1e-4f);
     }
 
-    // 3. Zero WPO beyond the 60-110 m fade, zero on non-leaf tiles, and capped fade on smaller bodies.
-    const UCPlanetSea::FWaveSample BeyondFade =
-        UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 110.f, true, 731, DefaultWind.Direction, 18.f);
-    TestEqual(TEXT("WPO fade is zero at 110 m"), BeyondFade.WpoFade, 0.f);
-    TestEqual(TEXT("height is zero at 110 m"), BeyondFade.HeightM, 0.0);
-    TestTrue(TEXT("chop is zero at 110 m"), BeyondFade.ChopM.IsZero());
-    TestTrue(TEXT("displacement is zero beyond the fade"),
-             UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 250.f, true, 731, DefaultWind.Direction, 18.f).DisplacementM.IsZero());
+    // 3. Per-wavelength 3-tier WPO fade, zero jump across LOD/fade borders, and smaller-body capping.
+    TestEqual(TEXT("leaf tile gets WPO tier 3"), UCPlanetSea::WaveTierForLevel(15, 15), 3);
+    TestEqual(TEXT("parent ring gets WPO tier 2"), UCPlanetSea::WaveTierForLevel(14, 15), 2);
+    TestEqual(TEXT("grandparent ring gets WPO tier 1"), UCPlanetSea::WaveTierForLevel(13, 15), 1);
+    TestEqual(TEXT("outer tiles get WPO tier 0"), UCPlanetSea::WaveTierForLevel(12, 15), 0);
 
-    const UCPlanetSea::FWaveSample NonLeaf =
-        UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 20.f, false, 731, DefaultWind.Direction, 18.f);
-    TestEqual(TEXT("WPO is zero where finest tiles are not drawn"), NonLeaf.HeightM, 0.0);
-    TestTrue(TEXT("chop is zero on non-leaf tiles"), NonLeaf.ChopM.IsZero());
+    float Start1000[UCPlanetSea::WpoBandCount], End1000[UCPlanetSea::WpoBandCount];
+    UCPlanetSea::WpoFadeRanges(1000000.0, 15, Start1000, End1000);
+    for (int32 B = 0; B < UCPlanetSea::WpoBandCount; ++B)
+    {
+        TestNearlyEqual(TEXT("1,000 km body uses default fade start"), Start1000[B], UCPlanetSea::DefaultFadeStartM[B], 1e-4f);
+        TestNearlyEqual(TEXT("1,000 km body uses default fade end"), End1000[B], UCPlanetSea::DefaultFadeEndM[B], 1e-4f);
+    }
 
-    float Start1000 = 0.f, End1000 = 0.f;
-    UCPlanetSea::WpoFadeRange(1000000.0, 15, Start1000, End1000);
-    TestNearlyEqual(TEXT("1,000 km body uses 60 m fade start"), Start1000, 60.f, 1e-4f);
-    TestNearlyEqual(TEXT("1,000 km body uses 110 m fade end"), End1000, 110.f, 1e-4f);
-
-    float Start100 = 0.f, End100 = 0.f;
-    UCPlanetSea::WpoFadeRange(100000.0, 12, Start100, End100);
-    const double MoonCap = 0.85 * SCPlanetSelection::SplitRatioK * SCPlanetLattice::NominalEdgeM(100000.0, 11);
-    TestTrue(TEXT("100 km moon caps WPO fade inside leaf ring"), End100 <= float(MoonCap) + 1e-3f && End100 < 110.f);
-    TestTrue(TEXT("100 km moon displacement is zero past its capped fade"),
-             UCPlanetSea::EvaluateWave(Origin, Local, 50.f, End100 + 1.f, true, 731, DefaultWind.Direction, 18.f, Start100, End100)
+    // Continuity at each fade/tier boundary: short (110 m, tier 3->2), mid (210 m, tier 2->1), long (380 m, tier 1->0).
+    for (int32 B = 0; B < UCPlanetSea::WpoBandCount; ++B)
+    {
+        const int32 InnerTier = B + 1;
+        const int32 OuterTier = B;
+        const float EdgeM = End1000[B];
+        const UCPlanetSea::FWaveSample JustInside =
+            UCPlanetSea::EvaluateWave(Origin, Local, 50.f, EdgeM - 0.1f, InnerTier, 731, DefaultWind.Direction, 18.f, Start1000, End1000);
+        const UCPlanetSea::FWaveSample AtEdgeInner =
+            UCPlanetSea::EvaluateWave(Origin, Local, 50.f, EdgeM, InnerTier, 731, DefaultWind.Direction, 18.f, Start1000, End1000);
+        const UCPlanetSea::FWaveSample AtEdgeOuter =
+            UCPlanetSea::EvaluateWave(Origin, Local, 50.f, EdgeM, OuterTier, 731, DefaultWind.Direction, 18.f, Start1000, End1000);
+        TestTrue(TEXT("displacement is continuous right before fade end"),
+                 JustInside.DisplacementM.Equals(AtEdgeInner.DisplacementM, 5e-3));
+        TestTrue(TEXT("displacement matches exactly across tier transition at fade end"),
+                 AtEdgeInner.DisplacementM.Equals(AtEdgeOuter.DisplacementM, 1e-5));
+    }
+    TestTrue(TEXT("long swells still displace at 200 m on Tier 1 tiles"),
+             !UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 200.f, 1, 731, DefaultWind.Direction, 18.f, Start1000, End1000)
+                  .DisplacementM.IsZero());
+    TestTrue(TEXT("displacement is zero past the long fade (380 m)"),
+             UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 380.f, 3, 731, DefaultWind.Direction, 18.f, Start1000, End1000)
+                 .DisplacementM.IsZero());
+    TestTrue(TEXT("displacement is zero on Tier 0 tiles"),
+             UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 20.f, 0, 731, DefaultWind.Direction, 18.f, Start1000, End1000)
                  .DisplacementM.IsZero());
 
-    // 4. Calm vs storm physics: calm is low with zero crest foam; storm has tall sharp crests and lasting foam.
-    double MaxCalmH = 0.0, MaxStormH = 0.0;
-    float MaxCalmFoam = 0.f, MaxStormFoam = 0.f, MaxStormFold = 0.f;
-    double CrestFoldSum = 0.0, TroughFoldSum = 0.0;
-    int32 CrestCount = 0, TroughCount = 0;
-    bool bFoundTrailingFoam = false;
+    float Start100[UCPlanetSea::WpoBandCount], End100[UCPlanetSea::WpoBandCount];
+    UCPlanetSea::WpoFadeRanges(100000.0, 12, Start100, End100);
+    for (int32 B = 0; B < UCPlanetSea::WpoBandCount; ++B)
+    {
+        const double OuterCap = 0.85 * SCPlanetSelection::SplitRatioK *
+                                SCPlanetLattice::NominalEdgeM(100000.0, uint8(12 - (UCPlanetSea::WpoBandCount - B)));
+        TestTrue(TEXT("100 km moon caps each WPO band fade inside its tile ring"),
+                 End100[B] <= float(OuterCap) + 1e-3f);
+    }
+    TestTrue(TEXT("100 km moon shrinks short-wave fade below 110 m"), End100[2] < UCPlanetSea::DefaultFadeEndM[2]);
+    TestTrue(TEXT("100 km moon displacement is zero past its capped long fade"),
+             UCPlanetSea::EvaluateWave(Origin, Local, 50.f, End100[0] + 1.f, 3, 731, DefaultWind.Direction, 18.f, Start100, End100)
+                 .DisplacementM.IsZero());
+
+    // 4. Significant wave height Hs, foam share, no self-intersection (det J > 0), and lee-side steepness vs wind.
     const FVector3f Up = (FVector3f(float(Origin.X), float(Origin.Y), float(Origin.Z)) + Local).GetSafeNormal();
     const FVector3f TanX = FVector3f::CrossProduct(FVector3f::UpVector, Up).GetSafeNormal();
     const FVector3f TanY = FVector3f::CrossProduct(Up, TanX);
-    for (int32 Iy = 0; Iy < 16; ++Iy)
+    const FVector HorizWind(TanX); // pure horizontal wind at the test point so lee/windward slopes are well-defined
+
+    struct FWindStats
     {
-        for (int32 Ix = 0; Ix < 16; ++Ix)
+        double HsM = 0.0;
+        float MinDet = 99.f;
+        float FoamShare = 0.f;
+        double MeanLeeSlope = 0.0;
+        double MeanWindwardSlope = 0.0;
+        double CrestFoldMean = 0.0;
+        double TroughFoldMean = 0.0;
+        bool bHasTrailingFoam = false;
+    };
+    auto MeasureWind = [&](float WindMps) {
+        FWindStats S;
+        TArray<double> Heights;
+        Heights.Reserve(800);
+        int32 FoamHits = 0, LeeN = 0, WindN = 0, CrestN = 0, TroughN = 0;
+        double LeeSum = 0.0, WindSum = 0.0, CrestFold = 0.0, TroughFold = 0.0;
+        for (const uint64 Tick : {uint64(420), uint64(1980)})
         {
-            const FVector3f Step = TanX * (float(Ix) * 4.f / 256.f) + TanY * (float(Iy) * 4.f / 256.f);
-            const FVector3f SampleLocal = Local + Step;
-            const UCPlanetSea::FWaveSample Calm =
-                UCPlanetSea::EvaluateWave(Origin, SampleLocal, 50.f, 20.f, true, 500, DefaultWind.Direction, 3.f);
-            const UCPlanetSea::FWaveSample Storm =
-                UCPlanetSea::EvaluateWave(Origin, SampleLocal, 50.f, 20.f, true, 500, DefaultWind.Direction, 18.f);
-            MaxCalmH = FMath::Max(MaxCalmH, FMath::Abs(Calm.HeightM));
-            MaxCalmFoam = FMath::Max(MaxCalmFoam, Calm.CrestFoam);
-            MaxStormH = FMath::Max(MaxStormH, FMath::Abs(Storm.HeightM));
-            MaxStormFold = FMath::Max(MaxStormFold, Storm.Folding);
-            MaxStormFoam = FMath::Max(MaxStormFoam, Storm.CrestFoam);
-            if (Storm.HeightM > 0.35)
+            for (int32 Iy = 0; Iy < 20; ++Iy)
             {
-                CrestFoldSum += Storm.Folding;
-                ++CrestCount;
-            }
-            else if (Storm.HeightM < -0.35)
-            {
-                TroughFoldSum += Storm.Folding;
-                ++TroughCount;
-            }
-            if (Storm.Folding < UCPlanetSea::FoamFoldLow && Storm.CrestFoam > 0.05f)
-            {
-                bFoundTrailingFoam = true;
+                for (int32 Ix = 0; Ix < 20; ++Ix)
+                {
+                    const FVector3f Step = TanX * (float(Ix) * 7.f / 256.f) + TanY * (float(Iy) * 7.f / 256.f);
+                    const UCPlanetSea::FWaveSample W =
+                        UCPlanetSea::EvaluateWave(Origin, Local + Step, 100.f, 20.f, 3, Tick, HorizWind, WindMps);
+                    Heights.Add(W.HeightM);
+                    S.MinDet = FMath::Min(S.MinDet, W.JacobianDet);
+                    if (W.CrestFoam > 0.05f) ++FoamHits;
+                    if (W.Folding < UCPlanetSea::FoamFoldLow && W.CrestFoam > 0.05f) S.bHasTrailingFoam = true;
+                    if (W.LeeSlope < -0.14f) { LeeSum += -double(W.LeeSlope); ++LeeN; }
+                    else if (W.LeeSlope > 0.14f) { WindSum += double(W.LeeSlope); ++WindN; }
+                    if (W.HeightM > 0.8) { CrestFold += W.Folding; ++CrestN; }
+                    else if (W.HeightM < -0.8) { TroughFold += W.Folding; ++TroughN; }
+                }
             }
         }
-    }
-    TestTrue(TEXT("calm sea (3 m/s) stays low"), MaxCalmH > 0.01 && MaxCalmH < 0.25);
-    TestEqual(TEXT("calm sea has zero crest foam (no grey film)"), MaxCalmFoam, 0.f);
-    TestTrue(TEXT("storm sea (18 m/s) builds tall waves"), MaxStormH > 0.65 && MaxStormH > MaxCalmH * 4.0);
-    TestTrue(TEXT("storm sea folds and foams on crests"), MaxStormFold > UCPlanetSea::FoamFoldLow && MaxStormFoam > 0.25f);
-    TestTrue(TEXT("Gerstner crests fold more than troughs (sharp crests, flat troughs)"),
-             CrestCount > 0 && TroughCount > 0 && (CrestFoldSum / CrestCount) > (TroughFoldSum / TroughCount));
-    TestTrue(TEXT("crest foam persists after instantaneous folding drops"), bFoundTrailingFoam);
+        double Mean = 0.0;
+        for (double H : Heights) Mean += H;
+        Mean /= double(Heights.Num());
+        double Var = 0.0;
+        for (double H : Heights) Var += (H - Mean) * (H - Mean);
+        Var /= double(Heights.Num());
+        S.HsM = 4.0 * std::sqrt(Var);
+        S.FoamShare = float(FoamHits) / float(Heights.Num());
+        S.MeanLeeSlope = LeeN > 0 ? LeeSum / double(LeeN) : 0.0;
+        S.MeanWindwardSlope = WindN > 0 ? WindSum / double(WindN) : 0.0;
+        S.CrestFoldMean = CrestN > 0 ? CrestFold / double(CrestN) : 0.0;
+        S.TroughFoldMean = TroughN > 0 ? TroughFold / double(TroughN) : 0.0;
+        return S;
+    };
 
-    // 5. Equal on both sides of a 256 m cell border, an interior tile border, and a cube-face border.
+    const FWindStats S3 = MeasureWind(3.f);
+    const FWindStats S8 = MeasureWind(8.f);
+    const FWindStats S12 = MeasureWind(12.f);
+    const FWindStats S18 = MeasureWind(18.f);
+
+    TestTrue(*FString::Printf(TEXT("Hs(3 m/s)=%.2fm in [0.06, 0.35]"), S3.HsM), S3.HsM >= 0.06 && S3.HsM <= 0.35);
+    TestTrue(*FString::Printf(TEXT("Hs(8 m/s)=%.2fm in [0.80, 2.00]"), S8.HsM), S8.HsM >= 0.80 && S8.HsM <= 2.00);
+    TestTrue(*FString::Printf(TEXT("Hs(12 m/s)=%.2fm in [2.20, 4.20]"), S12.HsM), S12.HsM >= 2.20 && S12.HsM <= 4.20);
+    TestTrue(*FString::Printf(TEXT("Hs(18 m/s)=%.2fm in [4.00, 6.20]"), S18.HsM), S18.HsM >= 4.00 && S18.HsM <= 6.20);
+    TestTrue(TEXT("Hs grows strictly across 3, 8, 12, 18 m/s"), S3.HsM < S8.HsM && S8.HsM < S12.HsM && S12.HsM < S18.HsM);
+
+    TestTrue(*FString::Printf(TEXT("no self-intersection at 18 m/s (min det J=%.3f > 0.02)"), S18.MinDet), S18.MinDet > 0.02f);
+    TestTrue(*FString::Printf(TEXT("lee side steeper than windward at 18 m/s (%.3f vs %.3f)"), S18.MeanLeeSlope, S18.MeanWindwardSlope),
+             S18.MeanLeeSlope > S18.MeanWindwardSlope * 1.10);
+    TestTrue(TEXT("Gerstner crests fold more than troughs (sharp crests, flat troughs)"),
+             S18.CrestFoldMean > S18.TroughFoldMean);
+
+    TestEqual(TEXT("calm sea (3 m/s) has zero crest foam"), S3.FoamShare, 0.f);
+    TestTrue(*FString::Printf(TEXT("moderate sea (8 m/s) foam share=%.3f < 0.03"), S8.FoamShare), S8.FoamShare < 0.03f);
+    TestTrue(*FString::Printf(TEXT("fresh gale (12 m/s) single whitecaps share=%.3f in (0.005, 0.14)"), S12.FoamShare),
+             S12.FoamShare > 0.005f && S12.FoamShare < 0.14f);
+    TestTrue(*FString::Printf(TEXT("storm (18 m/s) breaking foam share=%.3f > 0.08 and > 12 m/s"), S18.FoamShare),
+             S18.FoamShare > 0.08f && S18.FoamShare > S12.FoamShare);
+    TestTrue(TEXT("crest foam persists after instantaneous folding drops"), S18.bHasTrailingFoam);
+
+    // 5. Shallow-water depth limit: height falls with depth and never exceeds 0.6 * depth (0 on land).
+    double PrevMaxH = 1e9;
+    for (const float DepthM : {6.0f, 3.0f, 1.0f, 0.25f, 0.0f, -0.5f})
+    {
+        double MaxAbsH = 0.0;
+        for (int32 Iy = 0; Iy < 10; ++Iy)
+        {
+            for (int32 Ix = 0; Ix < 10; ++Ix)
+            {
+                const FVector3f Step = TanX * (float(Ix) * 8.f / 256.f) + TanY * (float(Iy) * 8.f / 256.f);
+                const UCPlanetSea::FWaveSample W =
+                    UCPlanetSea::EvaluateWave(Origin, Local + Step, DepthM, 20.f, 3, 500, HorizWind, 18.f);
+                MaxAbsH = FMath::Max(MaxAbsH, FMath::Abs(W.HeightM));
+                if (DepthM <= 0.f)
+                {
+                    TestEqual(TEXT("dry shore has zero wave height"), W.HeightM, 0.0);
+                    TestTrue(TEXT("dry shore has zero chop"), W.ChopM.IsZero());
+                }
+            }
+        }
+        if (DepthM > 0.f)
+        {
+            TestTrue(*FString::Printf(TEXT("shallow depth %.2fm caps wave height %.3fm <= 0.6*depth"), DepthM, MaxAbsH),
+                     MaxAbsH <= 0.6 * double(DepthM) + 1e-6);
+            TestTrue(TEXT("wave height falls as water shallows"), MaxAbsH <= PrevMaxH + 1e-6);
+            PrevMaxH = MaxAbsH;
+        }
+    }
+
+    // 6. Equal on both sides of a 256 m cell border, an interior tile border, and a cube-face border.
     for (const FIntVector Shift : {FIntVector(1, 0, 0), FIntVector(0, -1, 1), FIntVector(-1, 1, 0)})
     {
         const FIntVector ShiftedOrigin = Origin + Shift;
         const FVector3f ShiftedLocal = Local - FVector3f(float(Shift.X), float(Shift.Y), float(Shift.Z));
         const UCPlanetSea::FWaveSample A =
-            UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 30.f, true, 900, DefaultWind.Direction, 18.f);
+            UCPlanetSea::EvaluateWave(Origin, Local, 50.f, 30.f, 3, 900, DefaultWind.Direction, 18.f);
         const UCPlanetSea::FWaveSample B =
-            UCPlanetSea::EvaluateWave(ShiftedOrigin, ShiftedLocal, 50.f, 30.f, true, 900, DefaultWind.Direction, 18.f);
+            UCPlanetSea::EvaluateWave(ShiftedOrigin, ShiftedLocal, 50.f, 30.f, 3, 900, DefaultWind.Direction, 18.f);
         TestNearlyEqual(TEXT("height matches across 256 m cell border"), A.HeightM, B.HeightM, 1e-4);
         TestTrue(TEXT("chop matches across 256 m cell border"), A.ChopM.Equals(B.ChopM, 1e-4));
         TestNearlyEqual(TEXT("folding matches across 256 m cell border"), A.Folding, B.Folding, 1e-4f);
@@ -463,7 +570,7 @@ bool FUCPlanetSeaWavesTest::RunTest(const FString&)
                 const FIntVector TileOrigin(FMath::RoundToInt(UV2.X), FMath::RoundToInt(UV2.Y), FMath::RoundToInt(UV1.Y));
                 const FVector3f TileLocal(UV0.X, UV0.Y, UV1.X);
                 const UCPlanetSea::FWaveSample Sample =
-                    UCPlanetSea::EvaluateWave(TileOrigin, TileLocal, 50.f, 25.f, true, 1234, DefaultWind.Direction, 18.f);
+                    UCPlanetSea::EvaluateWave(TileOrigin, TileLocal, 50.f, 25.f, 3, 1234, DefaultWind.Direction, 18.f);
                 if (!FirstSample.IsSet()) FirstSample = Sample;
                 else
                 {

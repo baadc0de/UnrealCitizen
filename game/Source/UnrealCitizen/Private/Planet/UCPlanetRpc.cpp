@@ -269,6 +269,7 @@ TSharedRef<FJsonObject> HandlePose(UWorld* World, const TSharedPtr<FJsonObject>&
 
     const bool bPlay = SCRpcArgs::Flag(Body, TEXT("play"), false);
     const bool bResetStats = SCRpcArgs::Flag(Body, TEXT("reset_stats"), false);
+    const bool bRideSea = SCRpcArgs::Flag(Body, TEXT("ride_sea"), false);
     Leg.bLinear = SCRpcArgs::Flag(Body, TEXT("linear"), false);
 
     const TArray<TSharedPtr<FJsonValue>>* LegArr = nullptr;
@@ -304,7 +305,7 @@ TSharedRef<FJsonObject> HandlePose(UWorld* World, const TSharedPtr<FJsonObject>&
     }
 
     if (!Host->SetPoseLeg(Leg, TimeS, DisplayKey.LatitudeDeg, DisplayKey.LongitudeDeg, DisplayKey.HeadingDeg,
-                          DisplayKey.PitchDeg, DisplayKey.RollDeg, Fov, Err, bPlay, bResetStats))
+                          DisplayKey.PitchDeg, DisplayKey.RollDeg, Fov, Err, bPlay, bResetStats, bRideSea))
     {
         return ErrorObj(Err);
     }
