@@ -2,14 +2,30 @@
 #include "Planet/UCPlanetTileMesh.h"
 #include "Planet/UCPlanetSea.h"
 #include "Planet/SCPlanetLattice.h"
+#include "SCTerrainLayerAtlas.h"
 #include "SCTerrainTile.h"
+
+namespace
+{
+// Exact snow share from uc-planet's surface colour rule (crates/uc-planet/src/paint.rs & NEAR_COLOUR).
+uint8 ComputePostSnow(const UcPlanetPost& P)
+{
+    const float Warmth = float(P.record[7]) / 255.0f;
+    const float T = FMath::Clamp((Warmth - 75.0f / 255.0f) / ((120.0f - 75.0f) / 255.0f), 0.0f, 1.0f);
+    const float Frost = 1.0f - T * T * (3.0f - 2.0f * T);
+    const float Wet = float(P.record[6]) / 255.0f;
+    const float Snow = Frost * (1.0f - float(P.record[2]) / 320.0f) * (0.65f + 0.35f * Wet);
+    return uint8(FMath::Clamp(FMath::RoundToInt(Snow * 255.0f), 0, 255));
+}
+} // namespace
 
 namespace UCPlanetTileMesh
 {
 bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, double BodyRadiusM,
               FSCDerivedMesh& OutMesh, FUCPlanetTilePlacement& OutPlacement, FString& OutError,
-              TOptional<int32> SeaMm, bool bEnableNanite)
+              TOptional<int32> SeaMm, bool bEnableNanite, TArray<uint16>* OutPackedLayers)
 {
+    if (OutPackedLayers) OutPackedLayers->Reset();
     constexpr int32 Quads = int32(UC_PLANET_TILE_SIDE) - 3; // 64
     if (Posts.Num() != int32(UC_PLANET_TILE_POSTS) || BodyRadiusM <= 0.0 || UcTile.face >= 6 || UcTile.level > SCPlanetLattice::MaxLevel)
     {
@@ -41,6 +57,8 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     OutPlacement.RadialMm = FMath::RoundToInt64(FVector(UcTile.center_mm[0], UcTile.center_mm[1], UcTile.center_mm[2]).Size());
     OutPlacement.MinHeightM = double(UcTile.height_range_mm[0]) * 0.001;
     OutPlacement.MaxHeightM = double(UcTile.height_range_mm[1]) * 0.001;
+    OutPlacement.StepM = float(double(StepMm) * 0.001);
+    OutPlacement.Quads = Quads;
 
     const bool bSea = SeaMm.IsSet() && UcTile.height_range_mm[0] < *SeaMm && BodyRadiusM + *SeaMm * 0.001 > 1.0;
     if (bSea && int64(UcTile.height_range_mm[1]) < int64(*SeaMm) - 1000)
@@ -66,6 +84,9 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     Tile.Cover.SetNumUninitialized(Count);
     Tile.Climate.SetNumUninitialized(Count);
 
+    TArray<FSCTerrainPostLayers> LayerPosts;
+    if (OutPackedLayers) LayerPosts.SetNumUninitialized(Count);
+
     for (int32 K = 0; K < Count; ++K)
     {
         const UcPlanetPost& P = Posts[K];
@@ -74,9 +95,17 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
         Tile.Weights[K] = FColor(P.record[0], P.record[1], P.record[2], P.record[3]);
         Tile.Cover[K] = FVector2f(float(P.record[4]) / 255.f, float(P.record[5]) / 255.f);
         Tile.Climate[K] = FVector2f(float(P.record[6]) / 255.f, float(P.record[7]) / 255.f);
+        if (OutPackedLayers)
+        {
+            LayerPosts[K] = FSCTerrainPostLayers::FromLayerWeights(MakeArrayView(P.record, 4), ComputePostSnow(P));
+        }
     }
 
     if (!SCTerrainTile::Describe(Tile, OutMesh, OutError)) return false;
+    if (OutPackedLayers)
+    {
+        FSCTerrainLayerAtlas::PackTileWeights(Quads, LayerPosts, *OutPackedLayers);
+    }
     if (bSea)
     {
         OutPlacement.MaxHeightM = FMath::Max(OutPlacement.MaxHeightM, double(*SeaMm) * 0.001);

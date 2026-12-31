@@ -93,6 +93,27 @@ double ExpectedTileLifeS(const FSCPlanetBody& Body, const FSCPlanetNode& Node, u
 
     return FMath::Max(0.0, FMath::Min(TimeToSplit, TimeToDrop));
 }
+
+void ComputeLayerAtlasSizing(const FSCPlanetBody& Body, const FSCPlanetFactoryConfig& Config,
+                             int32& OutMaxResidentTiles, int32& OutExchangeHeadroom)
+{
+    const int32 Depth = Body.LeafLevel >= Body.CoarsestLevel ? int32(Body.LeafLevel - Body.CoarsestLevel) : 0;
+    // Per split level, tiles within radius (K + 0.5) edges split: bounding square side = 2 * ceil(K + 0.5),
+    // each split adding 3 net leaves. Cap by exact full-tree leaf count on shallow test bodies.
+    const int32 SplitSide = 2 * FMath::CeilToInt(SCPlanetSelection::SplitRatioK + 0.5);
+    const int32 PerLevelNet = 3 * SplitSide * SplitSide;
+    int32 Resident = int32(SCPlanetLattice::FaceCount) + Depth * PerLevelNet;
+    if (Depth <= 10)
+    {
+        const int64 ExactFull = int64(SCPlanetLattice::FaceCount) << (2 * Depth);
+        Resident = int32(FMath::Min<int64>(Resident, ExactFull));
+    }
+    const int32 OverlapAndDrainFrames = FMath::Max(1, Config.MaxDoubleDrawFrames + FMath::Max(0, Config.LayerSlotReleaseDelayFrames));
+    const int32 ColdWorkers = FMath::Max(1, FMath::Max(Config.PlainWorkers, Config.ColdStartPlainWorkers));
+    const int32 Exchange = FMath::Max(int32(SCPlanetLattice::FaceCount), 4 * ColdWorkers * OverlapAndDrainFrames);
+    OutMaxResidentTiles = FMath::Max(1, Resident);
+    OutExchangeHeadroom = FMath::Max(0, Exchange);
+}
 } // namespace SCPlanetFactoryUtil
 
 void FSCPlanetFactory::FRateWindow::Reset(double InitialRate)
@@ -187,6 +208,13 @@ FSCPlanetFactory::FSCPlanetFactory(const FSCPlanetBody& InBody, ISCPlanetTileBui
     PlainRate.Reset(InitPlain);
     const double InitNanite = Config.NaniteWorkers > 0 ? Config.DefaultNaniteRatePerWorker * double(Config.NaniteWorkers) : 0.0;
     NaniteRate.Reset(InitNanite);
+
+    if (Builder.UsesLayerAtlas())
+    {
+        int32 MaxResident = 0, ExchangeHeadroom = 0;
+        SCPlanetFactoryUtil::ComputeLayerAtlasSizing(Body, Config, MaxResident, ExchangeHeadroom);
+        Builder.InitLayerAtlas(MaxResident, ExchangeHeadroom);
+    }
 }
 
 FSCPlanetFactory::~FSCPlanetFactory()
@@ -248,6 +276,9 @@ void FSCPlanetFactory::ResetLegStats()
     NaniteSkippedShortLifeCount = 0;
     InstallRefusalCount = 0;
     NaniteMeshesReleasedCount = 0;
+    LayerUploadCount = 0;
+    LayerUploadTotalMs = 0.0;
+    LayerAtlasFallbackCount = 0;
     FullWorkSteps = 0;
     IdleStepsSkipped = 0;
     FirstRequestedWallS.Reset();
@@ -386,21 +417,92 @@ void FSCPlanetFactory::DestroyComponentTracked(uint64& Handle, FFrameGtBudget* B
 }
 
 uint64 FSCPlanetFactory::RegisterComponentTracked(const FSCPlanetNode& Node, uint64 MeshHandle,
-                                                  ESCPlanetTileForm Form, FFrameGtBudget& Budget)
+                                                  ESCPlanetTileForm Form, FFrameGtBudget& Budget,
+                                                  int32 LayerSlot, float TileStepM, int32 TileQuads)
 {
     double Ms = 0.0;
-    const uint64 Comp = Builder.RegisterTileComponent(Node, MeshHandle, Form, &Ms);
+    const uint64 Comp = Builder.RegisterTileComponent(Node, MeshHandle, Form, &Ms, LayerSlot, TileStepM, TileQuads);
     EstRegisterMs.Add(Ms);
     Budget.Charge(Ms);
     return Comp;
+}
+
+void FSCPlanetFactory::AcquireAndUploadLayerSlot(FBuiltTile& Entry, FFrameGtBudget& Budget)
+{
+    if (!Builder.UsesLayerAtlas() || Entry.LayerPosts.IsEmpty() || Entry.LayerSlot != INDEX_NONE) return;
+
+    const int32 Slot = Builder.AcquireLayerSlot();
+    if (Slot == INDEX_NONE)
+    {
+        // Atlas full: never steal or alias a slot in use; tile falls back cleanly to vertex colours.
+        ++LayerAtlasFallbackCount;
+        return;
+    }
+
+    double UploadMs = 0.0;
+    if (Builder.UploadLayerSlot(Slot, Entry.LayerPosts, &UploadMs))
+    {
+        Entry.LayerSlot = Slot;
+        EstLayerUploadMs.Add(UploadMs);
+        Budget.Charge(UploadMs);
+        LayerUploadTotalMs += UploadMs;
+        ++LayerUploadCount;
+        GtWorstTileInstallMs = FMath::Max(GtWorstTileInstallMs, UploadMs);
+    }
+    else
+    {
+        Builder.ReleaseUnboundLayerSlot(Slot);
+        ++LayerAtlasFallbackCount;
+    }
+}
+
+void FSCPlanetFactory::QueueLayerSlotRelease(int32& Slot, uint64 RetiredComponentHandle)
+{
+    if (Slot == INDEX_NONE) return;
+    if (RetiredComponentHandle == 0)
+    {
+        Builder.ReleaseUnboundLayerSlot(Slot);
+        Slot = INDEX_NONE;
+        return;
+    }
+    PendingSlotReleases.Add({Slot, RetiredComponentHandle, FMath::Max(0, Config.LayerSlotReleaseDelayFrames)});
+    Slot = INDEX_NONE;
+    bWorkDirty = true;
+}
+
+void FSCPlanetFactory::ProcessPendingSlotReleases(FFrameGtBudget& Budget, bool& bOutDidWork)
+{
+    for (int32 I = PendingSlotReleases.Num() - 1; I >= 0; --I)
+    {
+        FPendingSlotRelease& Item = PendingSlotReleases[I];
+        if (Item.FramesRemaining > 0)
+        {
+            --Item.FramesRemaining;
+            continue;
+        }
+        if (!Builder.IsLayerSlotFenceComplete(Item.RetiredComponentHandle))
+        {
+            continue;
+        }
+        double ReleaseMs = 0.0;
+        if (Builder.ReleaseLayerSlot(Item.Slot, Item.RetiredComponentHandle, &ReleaseMs))
+        {
+            Budget.Charge(ReleaseMs);
+            PendingSlotReleases.RemoveAtSwap(I, EAllowShrinking::No);
+            bOutDidWork = true;
+        }
+    }
 }
 
 void FSCPlanetFactory::RetireAndDropBuiltNode(const FSCPlanetNode& Node, FFrameGtBudget* Budget)
 {
     FBuiltTile* Entry = Built.Find(Node);
     if (!Entry) return;
-    // Always destroy the component's render state BEFORE calling ReleaseMesh (SCRuntimeMesh::Release contract).
+    // Always destroy the component's render state BEFORE calling ReleaseMesh (SCRuntimeMesh::Release contract)
+    // and queue any owned layer-atlas slot for deferred release after in-flight GPU frames clear.
+    const uint64 RetiredComp = Entry->ComponentHandle;
     DestroyComponentTracked(Entry->ComponentHandle, Budget);
+    QueueLayerSlotRelease(Entry->LayerSlot, RetiredComp);
     ReleaseMeshTracked(Entry->MeshHandle, Entry->Form, Budget);
     ReleaseMeshTracked(Entry->PendingNaniteMeshHandle, ESCPlanetTileForm::Nanite, Budget);
     Built.Remove(Node);
@@ -593,6 +695,9 @@ void FSCPlanetFactory::ProcessPlainInstalls(double NowWallS, FFrameGtBudget& Bud
         }
 
         const FSCPlanetHeightBound Range = PendingPlainInstall[Cursor].Payload.HeightRange;
+        TArray<uint16> LayerPosts = MoveTemp(PendingPlainInstall[Cursor].Payload.LayerPosts);
+        const float TileStepM = PendingPlainInstall[Cursor].Payload.TileStepM;
+        const int32 TileQuads = PendingPlainInstall[Cursor].Payload.TileQuads;
         PendingPlainInstall.RemoveAt(Cursor, EAllowShrinking::No);
         FailedTiles.Remove(Node);
 
@@ -600,7 +705,10 @@ void FSCPlanetFactory::ProcessPlainInstalls(double NowWallS, FFrameGtBudget& Bud
         Entry.MeshHandle = MeshHandle;
         Entry.Form = ESCPlanetTileForm::Plain;
         Entry.HeightRange = Range;
-        Built.Add(Node, Entry);
+        Entry.LayerPosts = MoveTemp(LayerPosts);
+        Entry.TileStepM = TileStepM;
+        Entry.TileQuads = TileQuads;
+        Built.Add(Node, MoveTemp(Entry));
 
         EstPlainInstallMs.Add(InstallMs);
         PlainInstallTotalMs += InstallMs;
@@ -721,11 +829,14 @@ void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, doub
             }
             if (Swap.Kind == ESwapKind::NaniteUpgrade)
             {
+                const uint64 RetiredNew = Swap.UpgradeNewComp;
                 DestroyComponentTracked(Swap.UpgradeNewComp, &Budget);
                 ReleaseMeshTracked(Swap.UpgradeNewMesh, ESCPlanetTileForm::Nanite, &Budget);
                 if (FBuiltTile* Entry = Built.Find(Swap.UpgradeNode))
                 {
+                    const uint64 RetiredOld = Entry->ComponentHandle;
                     DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+                    QueueLayerSlotRelease(Entry->LayerSlot, RetiredOld != 0 ? RetiredOld : RetiredNew);
                 }
                 RemoveFromDrawn(Swap.UpgradeNode);
             }
@@ -733,11 +844,21 @@ void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, doub
             {
                 for (const FSCPlanetNode& E : Swap.EnteringNodes)
                 {
-                    if (FBuiltTile* Entry = Built.Find(E)) DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+                    if (FBuiltTile* Entry = Built.Find(E))
+                    {
+                        const uint64 RetiredComp = Entry->ComponentHandle;
+                        DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+                        QueueLayerSlotRelease(Entry->LayerSlot, RetiredComp);
+                    }
                 }
                 for (const FSCPlanetNode& R : Swap.RetiringNodes)
                 {
-                    if (FBuiltTile* Entry = Built.Find(R)) DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+                    if (FBuiltTile* Entry = Built.Find(R))
+                    {
+                        const uint64 RetiredComp = Entry->ComponentHandle;
+                        DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+                        QueueLayerSlotRelease(Entry->LayerSlot, RetiredComp);
+                    }
                     RemoveFromDrawn(R);
                 }
             }
@@ -832,7 +953,9 @@ void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, doub
             {
                 if (FBuiltTile* Entry = Built.Find(R))
                 {
+                    const uint64 RetiredComp = Entry->ComponentHandle;
                     DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+                    QueueLayerSlotRelease(Entry->LayerSlot, RetiredComp);
                 }
                 RemoveFromDrawn(R);
             }
@@ -959,7 +1082,9 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             ConsumedRemoved.Add(P);
             for (int32 Q = 0; Q < 4; ++Q) ConsumedAdded.Add(Children[Q]);
 
-            if (!Budget.CanAfford(4.0 * EstRegisterMs.Expected()))
+            const double ExpectedChildMs = EstRegisterMs.Expected() +
+                (Builder.UsesLayerAtlas() ? EstLayerUploadMs.Expected() : 0.0);
+            if (!Budget.CanAfford(4.0 * ExpectedChildMs))
             {
                 bOutDeferred = true;
                 continue;
@@ -973,8 +1098,16 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
                 {
                     if (ChildEntry->ComponentHandle == 0)
                     {
-                        ChildEntry->ComponentHandle =
-                            RegisterComponentTracked(Children[Q], ChildEntry->MeshHandle, ChildEntry->Form, Budget);
+                        const bool bFreshSlot = ChildEntry->LayerSlot == INDEX_NONE;
+                        AcquireAndUploadLayerSlot(*ChildEntry, Budget);
+                        ChildEntry->ComponentHandle = RegisterComponentTracked(
+                            Children[Q], ChildEntry->MeshHandle, ChildEntry->Form, Budget,
+                            ChildEntry->LayerSlot, ChildEntry->TileStepM, ChildEntry->TileQuads);
+                        if (ChildEntry->ComponentHandle == 0 && bFreshSlot && ChildEntry->LayerSlot != INDEX_NONE)
+                        {
+                            Builder.ReleaseUnboundLayerSlot(ChildEntry->LayerSlot);
+                            ChildEntry->LayerSlot = INDEX_NONE;
+                        }
                     }
                     bAllProxiesNow &= Builder.HasSceneProxy(ChildEntry->ComponentHandle);
                 }
@@ -993,7 +1126,9 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             {
                 if (FBuiltTile* ParentEntry = Built.Find(P))
                 {
+                    const uint64 RetiredComp = ParentEntry->ComponentHandle;
                     DestroyComponentTracked(ParentEntry->ComponentHandle, &Budget);
+                    QueueLayerSlotRelease(ParentEntry->LayerSlot, RetiredComp);
                 }
                 RemoveFromDrawn(P);
                 for (int32 Q = 0; Q < 4; ++Q)
@@ -1038,7 +1173,9 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             ConsumedAdded.Add(W);
             for (const FSCPlanetNode& D : Descendants) ConsumedRemoved.Add(D);
 
-            if (!Budget.CanAfford(EstRegisterMs.Expected()))
+            const double ExpectedCoarsenMs = EstRegisterMs.Expected() +
+                (Builder.UsesLayerAtlas() ? EstLayerUploadMs.Expected() : 0.0);
+            if (!Budget.CanAfford(ExpectedCoarsenMs))
             {
                 bOutDeferred = true;
                 continue;
@@ -1048,7 +1185,16 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             if (!WEntry || WEntry->MeshHandle == 0) continue;
             if (WEntry->ComponentHandle == 0)
             {
-                WEntry->ComponentHandle = RegisterComponentTracked(W, WEntry->MeshHandle, WEntry->Form, Budget);
+                const bool bFreshSlot = WEntry->LayerSlot == INDEX_NONE;
+                AcquireAndUploadLayerSlot(*WEntry, Budget);
+                WEntry->ComponentHandle = RegisterComponentTracked(
+                    W, WEntry->MeshHandle, WEntry->Form, Budget,
+                    WEntry->LayerSlot, WEntry->TileStepM, WEntry->TileQuads);
+                if (WEntry->ComponentHandle == 0 && bFreshSlot && WEntry->LayerSlot != INDEX_NONE)
+                {
+                    Builder.ReleaseUnboundLayerSlot(WEntry->LayerSlot);
+                    WEntry->LayerSlot = INDEX_NONE;
+                }
             }
             Budget.FinishPiece();
             bOutDidWork = true;
@@ -1058,7 +1204,12 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             {
                 for (const FSCPlanetNode& D : Descendants)
                 {
-                    if (FBuiltTile* DEntry = Built.Find(D)) DestroyComponentTracked(DEntry->ComponentHandle, &Budget);
+                    if (FBuiltTile* DEntry = Built.Find(D))
+                    {
+                        const uint64 RetiredComp = DEntry->ComponentHandle;
+                        DestroyComponentTracked(DEntry->ComponentHandle, &Budget);
+                        QueueLayerSlotRelease(DEntry->LayerSlot, RetiredComp);
+                    }
                     RemoveFromDrawn(D);
                 }
                 AddToDrawn(W);
@@ -1085,7 +1236,9 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
         for (const FSCPlanetNode& AddNode : SwapRes.AddedToDrawn)
         {
             if (ConsumedAdded.Contains(AddNode) || IsNodeInActiveSwap(AddNode)) continue;
-            if (!Budget.CanAfford(EstRegisterMs.Expected()))
+            const double ExpectedRootMs = EstRegisterMs.Expected() +
+                (Builder.UsesLayerAtlas() ? EstLayerUploadMs.Expected() : 0.0);
+            if (!Budget.CanAfford(ExpectedRootMs))
             {
                 bOutDeferred = true;
                 continue;
@@ -1094,7 +1247,16 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             if (!Entry || Entry->MeshHandle == 0) continue;
             if (Entry->ComponentHandle == 0)
             {
-                Entry->ComponentHandle = RegisterComponentTracked(AddNode, Entry->MeshHandle, Entry->Form, Budget);
+                const bool bFreshSlot = Entry->LayerSlot == INDEX_NONE;
+                AcquireAndUploadLayerSlot(*Entry, Budget);
+                Entry->ComponentHandle = RegisterComponentTracked(
+                    AddNode, Entry->MeshHandle, Entry->Form, Budget,
+                    Entry->LayerSlot, Entry->TileStepM, Entry->TileQuads);
+                if (Entry->ComponentHandle == 0 && bFreshSlot && Entry->LayerSlot != INDEX_NONE)
+                {
+                    Builder.ReleaseUnboundLayerSlot(Entry->LayerSlot);
+                    Entry->LayerSlot = INDEX_NONE;
+                }
             }
             Budget.FinishPiece();
             bOutDidWork = true;
@@ -1128,7 +1290,12 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
                 bOutDeferred = true;
                 continue;
             }
-            if (FBuiltTile* Entry = Built.Find(RemNode)) DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+            if (FBuiltTile* Entry = Built.Find(RemNode))
+            {
+                const uint64 RetiredComp = Entry->ComponentHandle;
+                DestroyComponentTracked(Entry->ComponentHandle, &Budget);
+                QueueLayerSlotRelease(Entry->LayerSlot, RetiredComp);
+            }
             RemoveFromDrawn(RemNode);
             Budget.FinishPiece();
             bCommittedAny = true;
@@ -1238,7 +1405,10 @@ void FSCPlanetFactory::LaunchNaniteUpgradeSwaps(double /*NowWallS*/, FFrameGtBud
 
         const uint64 NewMesh = Entry->PendingNaniteMeshHandle;
         Entry->PendingNaniteMeshHandle = 0;
-        const uint64 NewComp = RegisterComponentTracked(Node, NewMesh, ESCPlanetTileForm::Nanite, Budget);
+        // Plain and Nanite forms of a tile share the same atlas slot (no re-acquire or re-upload).
+        const uint64 NewComp = RegisterComponentTracked(
+            Node, NewMesh, ESCPlanetTileForm::Nanite, Budget,
+            Entry->LayerSlot, Entry->TileStepM, Entry->TileQuads);
 
         if (Builder.HasSceneProxy(NewComp))
         {
@@ -1584,10 +1754,10 @@ void FSCPlanetFactory::Step(const FVector& CameraPositionM, const FVector& Camer
 
     const int32 ActiveRetryCount = FailedTiles.Num() - GivenUpTileCount;
 
-    // O(1) idle fast path: when selection, built set, swaps, and queues are all unchanged, do nothing O(N).
-    if (!bWorkDirty && !bNeedSelection && ActiveSwaps.IsEmpty() && PlainInFlight.IsEmpty() &&
-        PendingPlainInstall.IsEmpty() && !bHasCompletedPlain && !bHasNaniteWork && ActiveRetryCount <= 0 &&
-        LastSelection.BudgetFallbacks == 0)
+    // O(1) idle fast path: when selection, built set, swaps, deferred slot releases, and queues are all unchanged, do nothing O(N).
+    if (!bWorkDirty && !bNeedSelection && ActiveSwaps.IsEmpty() && PendingSlotReleases.IsEmpty() &&
+        PlainInFlight.IsEmpty() && PendingPlainInstall.IsEmpty() && !bHasCompletedPlain && !bHasNaniteWork &&
+        ActiveRetryCount <= 0 && LastSelection.BudgetFallbacks == 0)
     {
         if (!Drawn.IsEmpty())
         {
@@ -1613,6 +1783,10 @@ void FSCPlanetFactory::Step(const FVector& CameraPositionM, const FVector& Camer
     bool bHadOverlapThisFrame = false;
     bool bSwapChanged = false;
     bool bDeferredByBudget = false;
+
+    // 0. Drain retired layer-atlas slots whose frames-in-flight fence has completed so new swaps can reuse them.
+    bool bSlotReleased = false;
+    ProcessPendingSlotReleases(Budget, bSlotReleased);
 
     // 1. Harvest completed plain and Nanite worker builds.
     const bool bHarvested = HarvestWorkers(NowWallS);
@@ -1744,8 +1918,8 @@ void FSCPlanetFactory::Step(const FVector& CameraPositionM, const FVector& Camer
                            !Shared->CompletedNanite.IsEmpty();
     }
     if (!bDeferredByBudget && !bNeedSelection && !bSwapChanged && !bHarvested && ActiveSwaps.IsEmpty() &&
-        PlainInFlight.IsEmpty() && PendingPlainInstall.IsEmpty() && !bStillHasNanite && bSawPipelinesWarm &&
-        LastSelection.BudgetFallbacks == 0 && !HasActionablePlainRequests() &&
+        PendingSlotReleases.IsEmpty() && PlainInFlight.IsEmpty() && PendingPlainInstall.IsEmpty() &&
+        !bStillHasNanite && bSawPipelinesWarm && LastSelection.BudgetFallbacks == 0 && !HasActionablePlainRequests() &&
         (GivenUpTileCount > 0 || DrawnEqualsWanted()))
     {
         bWorkDirty = false;
@@ -1800,6 +1974,15 @@ void FSCPlanetFactory::Shutdown()
         RetireAndDropBuiltNode(N, nullptr);
     }
     Built.Reset();
+    if (!PendingSlotReleases.IsEmpty())
+    {
+        Builder.FlushLayerAtlasForShutdown();
+        for (const FPendingSlotRelease& Item : PendingSlotReleases)
+        {
+            Builder.ReleaseLayerSlot(Item.Slot, Item.RetiredComponentHandle, nullptr);
+        }
+        PendingSlotReleases.Reset();
+    }
     Drawn.Reset();
     DrawnPlainCount = 0;
     CatchingUpRoots.Reset();
@@ -1861,7 +2044,7 @@ void FSCPlanetFactory::GetDrawnTiles(TArray<FSCPlanetDrawnTile>& Out) const
     {
         if (const FBuiltTile* Entry = Built.Find(Node); Entry && Entry->ComponentHandle != 0)
         {
-            Out.Add({Node, Entry->MeshHandle, Entry->ComponentHandle, Entry->Form, Entry->HeightRange});
+            Out.Add({Node, Entry->MeshHandle, Entry->ComponentHandle, Entry->Form, Entry->HeightRange, Entry->LayerSlot});
         }
     }
 }
@@ -1949,6 +2132,13 @@ FSCPlanetFactoryStats FSCPlanetFactory::Stats() const
     S.InstallRefusals = InstallRefusalCount;
     S.NaniteMeshesReleased = NaniteMeshesReleasedCount;
     S.NanitePagesUsed = Builder.UsedNanitePages();
+    S.LayerAtlasCapacity = Builder.GetLayerAtlasCapacity();
+    S.LayerAtlasAllocated = Builder.GetLayerAtlasAllocatedCount();
+    S.LayerAtlasPendingRelease = PendingSlotReleases.Num();
+    S.LayerAtlasMemoryBytes = Builder.GetLayerAtlasMemoryBytes();
+    S.LayerUploads = LayerUploadCount;
+    S.LayerAtlasFallbacks = LayerAtlasFallbackCount;
+    S.LayerUploadMsMean = LayerUploadCount > 0 ? (LayerUploadTotalMs / double(LayerUploadCount)) : 0.0;
     S.FullWorkSteps = FullWorkSteps;
     S.IdleStepsSkipped = IdleStepsSkipped;
     return S;

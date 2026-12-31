@@ -116,7 +116,11 @@ bool FSCTerrainAtlasLifecycleTest::RunTest(const FString&)
     TestEqual(TEXT("full atlas returns INDEX_NONE (caller waits, never aliases)"), Atlas.Acquire(), INDEX_NONE);
     TestEqual(TEXT("free count is 0"), Atlas.GetFreeCount(), 0);
 
-    // A slot cannot be released while its tile component is still registered.
+    // Untracked slot cannot be released with nullptr (prevents bypassing the component check).
+    TestFalse(TEXT("untracked slot refuses null component release"), Atlas.Release(Held[1], nullptr));
+    TestTrue(TEXT("untracked slot still allocated"), Atlas.IsAllocated(Held[1]));
+
+    // A slot cannot be released while any bound component (e.g. Plain or Nanite sharing a slot) is still registered.
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     if (!TestNotNull(TEXT("test world"), World)) return false;
     World->InitializeActorsForPlay(FURL());
@@ -124,19 +128,41 @@ bool FSCTerrainAtlasLifecycleTest::RunTest(const FString&)
     auto* Comp = NewObject<UStaticMeshComponent>(Actor);
     Actor->SetRootComponent(Comp);
     Comp->RegisterComponent();
-    FSCTerrainLayerAtlas::SetComponentSlot(*Comp, Held[0], 0.75f, 64);
+    TestTrue(TEXT("bind plain component"), Atlas.BindComponent(Held[0], *Comp, 0.75f, 64));
     TestEqual(TEXT("CPD slot written (1-based)"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdSlotIndex], float(Held[0] + 1));
     TestEqual(TEXT("CPD step written"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdStepIndex], 0.75f);
     TestEqual(TEXT("CPD quads written"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdQuadsIndex], 64.0f);
+
+    // Second component (Nanite form) binds to the same slot during overlap.
+    auto* NaniteComp = NewObject<UStaticMeshComponent>(Actor);
+    NaniteComp->SetupAttachment(Comp);
+    NaniteComp->RegisterComponent();
+    TestTrue(TEXT("bind shared Nanite component"), Atlas.BindComponent(Held[0], *NaniteComp, 0.75f, 64));
 
     TestFalse(TEXT("release refused while component is registered"), Atlas.Release(Held[0], Comp));
     TestTrue(TEXT("slot still allocated"), Atlas.IsAllocated(Held[0]));
     TestEqual(TEXT("still full"), Atlas.Acquire(), INDEX_NONE);
 
+    // Unregistering only the plain component must STILL refuse release while NaniteComp is registered.
     Comp->UnregisterComponent();
-    TestTrue(TEXT("release succeeds once component is gone"), Atlas.Release(Held[0], Comp));
+    Atlas.UnbindComponent(Held[0], *Comp);
+    TestEqual(TEXT("pooled/retired component CPD cleared to 0"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdSlotIndex], 0.0f);
+    TestFalse(TEXT("release refused while shared Nanite sibling is registered"), Atlas.Release(Held[0], Comp));
+    TestTrue(TEXT("slot still allocated for Nanite sibling"), Atlas.IsAllocated(Held[0]));
+
+    NaniteComp->UnregisterComponent();
+    TestTrue(TEXT("release succeeds once every bound component is gone"), Atlas.Release(Held[0], NaniteComp));
     TestFalse(TEXT("slot now free"), Atlas.IsAllocated(Held[0]));
     TestEqual(TEXT("re-acquire returns freed slot"), Atlas.Acquire(), Held[0]);
+
+    // Multi-layer (>4) projection picks top-3 in ascending ID order summing to 255.
+    const uint8 EightLayers[8] = {10, 5, 80, 0, 120, 40, 0, 0};
+    const FSCTerrainPostLayers Multi = FSCTerrainPostLayers::FromLayerWeights(MakeArrayView(EightLayers, 8), 99);
+    TestEqual(TEXT("top-3 id 0"), int32(Multi.Id[0]), 2);
+    TestEqual(TEXT("top-3 id 1"), int32(Multi.Id[1]), 4);
+    TestEqual(TEXT("top-3 id 2"), int32(Multi.Id[2]), 5);
+    TestEqual(TEXT("top-3 weights sum to 255"), int32(Multi.Weight[0]) + int32(Multi.Weight[1]) + int32(Multi.Weight[2]), 255);
+    TestEqual(TEXT("snow preserved"), int32(Multi.Snow), 99);
 
     World->DestroyWorld(false);
     return !HasAnyErrors();

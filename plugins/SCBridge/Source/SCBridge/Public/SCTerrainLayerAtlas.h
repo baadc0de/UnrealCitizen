@@ -19,6 +19,8 @@ struct SCBRIDGE_API FSCTerrainPostLayers
     uint8 Weight[3] = {255, 0, 0};
     uint8 Snow = 0;
 
+    /** Project any 1..32 layer weight byte array onto top-3 (id, weight) summing to 255 in canonical ascending ID order. */
+    static FSCTerrainPostLayers FromLayerWeights(TConstArrayView<uint8> Weights, uint8 InSnow = 0);
     /** Project a 4-layer RGBA weight byte tuple onto top-3 (id, weight) summing to 255. */
     static FSCTerrainPostLayers FromRgba(FColor Weights, uint8 InSnow = 0);
 };
@@ -38,6 +40,8 @@ public:
 
     /** Pack PostSide x PostSide FSCTerrainPostLayers into 4 uint16 half-float bit patterns per post. */
     static void PackPosts(TConstArrayView<FSCTerrainPostLayers> Posts, TArray<uint16>& OutRGBA16F);
+    /** Extract the (Quads+1) x (Quads+1) interior posts from a (Quads+3) x (Quads+3) bordered array and pack for Upload(). */
+    static void PackTileWeights(int32 Quads, TConstArrayView<FSCTerrainPostLayers> PostsWithBorder, TArray<uint16>& OutRGBA16F);
     /** Extract the (Quads+1) x (Quads+1) surface posts from Tile.Weights and pack them for Upload(). */
     static void PackTileWeights(const FSCTerrainTile& Tile, TArray<uint16>& OutRGBA16F);
 
@@ -51,17 +55,25 @@ public:
     bool Upload(int32 Slot, TConstArrayView<uint16> PackedRGBA16F);
     bool UploadPosts(int32 Slot, TConstArrayView<FSCTerrainPostLayers> Posts);
     bool UploadTile(int32 Slot, const FSCTerrainTile& Tile);
-    /** Free Slot only when its owning component is gone (null or unregistered). Returns false if still registered. */
-    bool Release(int32 Slot, const UPrimitiveComponent* RetiredComponent = nullptr);
+    /** Free Slot only when every bound component is unregistered/gone (RetiredComponent must be unregistered, or null only
+     *  if BindComponent tracked the slot's components and all of them have expired or unregistered). */
+    bool Release(int32 Slot, const UPrimitiveComponent* RetiredComponent);
+    /** Free an acquired slot that was never bound to any component (e.g. after a failed upload). */
+    bool ReleaseUnbound(int32 Slot);
 
     /** Copy the CPU mirror into Mip 0 BulkData so editor cooking (SCTextureSource) persists all uploaded slots. */
     bool FlushCpuMirrorToBulkData();
 
     /** Bind GroundLayerAtlas, GroundAtlasCols and GroundAtlasPostSide onto a dynamic ground material instance. */
     void BindMaterial(UMaterialInstanceDynamic& MID) const;
+    /** Bind Slot onto Component (sets CPD 3..5 and records Component so Release cannot alias a registered user,
+     *  including when Plain and Nanite components of the same tile share one slot during a swap). */
+    bool BindComponent(int32 Slot, UStaticMeshComponent& Component, float StepM, int32 Quads);
+    /** Clear GroundAtlasSlot on Component (safe before pooling or destroying) and drop it from Slot's tracked users. */
+    void UnbindComponent(int32 Slot, UStaticMeshComponent& Component);
     /** Set custom primitive data slots 3..5 (GroundAtlasSlot, GroundTileStepM, GroundTileQuads) on a tile component. */
     static void SetComponentSlot(UStaticMeshComponent& Component, int32 Slot, float StepM, int32 Quads);
-    /** Clear GroundAtlasSlot to -1 (vertex-color fallback) on a component. */
+    /** Clear GroundAtlasSlot to 0 (vertex-color fallback) on a component. */
     static void ClearComponentSlot(UStaticMeshComponent& Component);
 
     /** CPU mirror of M_SC_Ground's 4-corner bilinear atlas lookup (requires bKeepCpuMirror=true; for tests). */
@@ -86,5 +98,7 @@ private:
     bool bCpuMirror = false;
     TArray<int32> FreeSlots;
     TBitArray<> Occupied;
+    TBitArray<> SlotHadBoundComponent;
+    TArray<TArray<TWeakObjectPtr<const UPrimitiveComponent>>> SlotBoundComponents;
     TArray<uint16> CpuMirror; // TexWidth * TexHeight * 4 uint16s when bCpuMirror is true
 };

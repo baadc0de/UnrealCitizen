@@ -507,8 +507,17 @@ void AUCPlanetHost::RefreshAir()
 void AUCPlanetHost::ResolveGroundMaterial(FString& Detail)
 {
     // The prepared orbit colours contain water, so a dry body uses the terrain palette at every distance.
-    GroundMaterial = UCPlanetGround::ResolveMaterial(this, GroundContentRoot, LoadParams.DrawsSea() ? OrbitKeyHex : FString(),
-                                                    GroundMaterialKind, bOrbitMapsMatched, Detail);
+    // Wrap prepared materials in a transient MID so FSCTerrainLayerAtlas binds at run time without touching assets.
+    UMaterialInterface* Base = UCPlanetGround::ResolveMaterial(this, GroundContentRoot, LoadParams.DrawsSea() ? OrbitKeyHex : FString(),
+                                                               GroundMaterialKind, bOrbitMapsMatched, Detail);
+    if (Base && GroundMaterialKind != TEXT("fallback"))
+    {
+        GroundMaterial = UMaterialInstanceDynamic::Create(Base, this);
+    }
+    else
+    {
+        GroundMaterial = Base;
+    }
 }
 
 void AUCPlanetHost::RebuildTileFactory()
@@ -526,8 +535,9 @@ void AUCPlanetHost::RebuildTileFactory()
     if (!PlanetHandle.IsValid()) return;
 
     const TOptional<int32> SeaMm = LoadParams.DrawsSea() ? TOptional<int32>(LoadParams.SeaMm) : TOptional<int32>();
+    const bool bUseLayerAtlas = GroundMaterialKind != TEXT("fallback") && Cast<UMaterialInstanceDynamic>(GroundMaterial.Get()) != nullptr;
     TileBuilder = MakeShared<FUCPlanetTileBuilder>(
-        this, PlanetHandle, SelectionBody.RadiusM, GroundMaterial.Get(), SeaMaterial.Get(), SeaMm);
+        this, PlanetHandle, SelectionBody.RadiusM, GroundMaterial.Get(), SeaMaterial.Get(), SeaMm, bUseLayerAtlas);
     if (TileFailFilterForTest) TileBuilder->SetTileFailFilterForTest(TileFailFilterForTest);
 
     FSCPlanetFactoryConfig FactoryCfg;

@@ -11,21 +11,50 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCTerrainAtlas, Log, All);
 
-FSCTerrainPostLayers FSCTerrainPostLayers::FromRgba(FColor Weights, uint8 InSnow)
+FSCTerrainPostLayers FSCTerrainPostLayers::FromLayerWeights(TConstArrayView<uint8> Weights, uint8 InSnow)
 {
     FSCTerrainPostLayers Out;
     Out.Snow = InSnow;
-    const uint8 Raw[4] = {Weights.R, Weights.G, Weights.B, Weights.A};
-    int32 Order[4] = {0, 1, 2, 3};
-    for (int32 I = 0; I < 3; ++I)
-        for (int32 J = I + 1; J < 4; ++J)
-            if (Raw[Order[J]] > Raw[Order[I]]) Swap(Order[I], Order[J]);
+    const int32 Count = FMath::Min(Weights.Num(), FSCTerrainLayerAtlas::MaxLayers);
+    if (Count <= 0)
+    {
+        return Out;
+    }
+
+    int32 TopId[3] = {0, 1, 2};
+    uint8 TopW[3] = {0, 0, 0};
+    int32 Found = 0;
+    for (int32 Id = 0; Id < Count; ++Id)
+    {
+        const uint8 W = Weights[Id];
+        if (Found < 3)
+        {
+            TopId[Found] = Id;
+            TopW[Found] = W;
+            ++Found;
+        }
+        else
+        {
+            int32 MinSlot = 0;
+            if (TopW[1] < TopW[MinSlot]) MinSlot = 1;
+            if (TopW[2] < TopW[MinSlot]) MinSlot = 2;
+            if (W > TopW[MinSlot])
+            {
+                TopId[MinSlot] = Id;
+                TopW[MinSlot] = W;
+            }
+        }
+    }
     // Keep canonical ascending ID order among the top 3.
     for (int32 I = 0; I < 3; ++I)
         for (int32 J = I + 1; J < 3; ++J)
-            if (Order[J] < Order[I]) Swap(Order[I], Order[J]);
+            if (TopId[J] < TopId[I])
+            {
+                Swap(TopId[I], TopId[J]);
+                Swap(TopW[I], TopW[J]);
+            }
 
-    const int32 Sum = int32(Raw[Order[0]]) + int32(Raw[Order[1]]) + int32(Raw[Order[2]]);
+    const int32 Sum = int32(TopW[0]) + int32(TopW[1]) + int32(TopW[2]);
     if (Sum <= 0)
     {
         Out.Id[0] = 0; Out.Id[1] = 1; Out.Id[2] = 2;
@@ -36,14 +65,20 @@ FSCTerrainPostLayers FSCTerrainPostLayers::FromRgba(FColor Weights, uint8 InSnow
     int32 MaxSlot = 0;
     for (int32 I = 0; I < 3; ++I)
     {
-        Out.Id[I] = uint8(Order[I]);
-        const int32 Q = Sum == 255 ? int32(Raw[Order[I]]) : FMath::Clamp(FMath::RoundToInt(255.0f * Raw[Order[I]] / float(Sum)), 0, 255);
+        Out.Id[I] = uint8(TopId[I]);
+        const int32 Q = Sum == 255 ? int32(TopW[I]) : FMath::Clamp(FMath::RoundToInt(255.0f * TopW[I] / float(Sum)), 0, 255);
         Out.Weight[I] = uint8(Q);
         Rem -= Q;
-        if (Raw[Order[I]] > Raw[Order[MaxSlot]]) MaxSlot = I;
+        if (TopW[I] > TopW[MaxSlot]) MaxSlot = I;
     }
     Out.Weight[MaxSlot] = uint8(FMath::Clamp(int32(Out.Weight[MaxSlot]) + Rem, 0, 255));
     return Out;
+}
+
+FSCTerrainPostLayers FSCTerrainPostLayers::FromRgba(FColor Weights, uint8 InSnow)
+{
+    const uint8 Raw[4] = {Weights.R, Weights.G, Weights.B, Weights.A};
+    return FromLayerWeights(MakeArrayView(Raw, 4), InSnow);
 }
 
 uint16 FSCTerrainLayerAtlas::EncodeHalf(uint8 LayerId, uint8 Weight)
@@ -73,6 +108,30 @@ void FSCTerrainLayerAtlas::PackPosts(TConstArrayView<FSCTerrainPostLayers> Posts
         Dst[1] = EncodeHalf(P.Id[1], P.Weight[1]);
         Dst[2] = EncodeHalf(P.Id[2], P.Weight[2]);
         Dst[3] = EncodeHalf(0, P.Snow);
+    }
+}
+
+void FSCTerrainLayerAtlas::PackTileWeights(int32 Quads, TConstArrayView<FSCTerrainPostLayers> PostsWithBorder, TArray<uint16>& OutRGBA16F)
+{
+    const int32 Side = Quads + 1;
+    const int32 Stride = Quads + 3;
+    if (Quads < 1 || PostsWithBorder.Num() != Stride * Stride)
+    {
+        OutRGBA16F.Reset();
+        return;
+    }
+    OutRGBA16F.SetNumUninitialized(Side * Side * 4);
+    for (int32 Y = 0; Y < Side; ++Y)
+    {
+        for (int32 X = 0; X < Side; ++X)
+        {
+            const FSCTerrainPostLayers& P = PostsWithBorder[(Y + 1) * Stride + (X + 1)];
+            uint16* Dst = &OutRGBA16F[(Y * Side + X) * 4];
+            Dst[0] = EncodeHalf(P.Id[0], P.Weight[0]);
+            Dst[1] = EncodeHalf(P.Id[1], P.Weight[1]);
+            Dst[2] = EncodeHalf(P.Id[2], P.Weight[2]);
+            Dst[3] = EncodeHalf(0, P.Snow);
+        }
     }
 }
 
@@ -170,6 +229,8 @@ bool FSCTerrainLayerAtlas::Init(int32 InPostSide, int32 MaxResidentTiles, int32 
     }
 
     Occupied.Init(false, Capacity);
+    SlotHadBoundComponent.Init(false, Capacity);
+    SlotBoundComponents.SetNum(Capacity);
     FreeSlots.Reserve(Capacity);
     for (int32 S = Capacity - 1; S >= 0; --S) FreeSlots.Add(S); // pop gives 0, 1, 2, ...
     return true;
@@ -182,6 +243,8 @@ void FSCTerrainLayerAtlas::Reset()
     bCpuMirror = false;
     FreeSlots.Reset();
     Occupied.Empty();
+    SlotHadBoundComponent.Empty();
+    SlotBoundComponents.Reset();
     CpuMirror.Reset();
 }
 
@@ -190,6 +253,8 @@ int32 FSCTerrainLayerAtlas::Acquire()
     if (FreeSlots.IsEmpty()) return INDEX_NONE;
     const int32 Slot = FreeSlots.Pop(EAllowShrinking::No);
     Occupied[Slot] = true;
+    SlotHadBoundComponent[Slot] = false;
+    SlotBoundComponents[Slot].Reset();
     return Slot;
 }
 
@@ -252,6 +317,38 @@ bool FSCTerrainLayerAtlas::Release(int32 Slot, const UPrimitiveComponent* Retire
                 Slot, *RetiredComponent->GetName());
         return false;
     }
+    TArray<TWeakObjectPtr<const UPrimitiveComponent>>& Bound = SlotBoundComponents[Slot];
+    for (int32 I = Bound.Num() - 1; I >= 0; --I)
+    {
+        const UPrimitiveComponent* Comp = Bound[I].Get();
+        if (!Comp || Comp == RetiredComponent)
+        {
+            Bound.RemoveAtSwap(I, EAllowShrinking::No);
+            continue;
+        }
+        if (Comp->IsRegistered())
+        {
+            UE_LOGF(LogSCTerrainAtlas, Warning, "TERRAIN_ATLAS refused release of slot %d while sibling component %ls is still registered",
+                    Slot, *Comp->GetName());
+            return false;
+        }
+    }
+    if (!RetiredComponent && !SlotHadBoundComponent[Slot])
+    {
+        UE_LOGF(LogSCTerrainAtlas, Warning, "TERRAIN_ATLAS refused release of untracked slot %d with null component", Slot);
+        return false;
+    }
+    Bound.Reset();
+    SlotHadBoundComponent[Slot] = false;
+    Occupied[Slot] = false;
+    FreeSlots.Add(Slot);
+    return true;
+}
+
+bool FSCTerrainLayerAtlas::ReleaseUnbound(int32 Slot)
+{
+    if (!IsAllocated(Slot) || SlotHadBoundComponent[Slot] || !SlotBoundComponents[Slot].IsEmpty())
+        return false;
     Occupied[Slot] = false;
     FreeSlots.Add(Slot);
     return true;
@@ -278,6 +375,28 @@ void FSCTerrainLayerAtlas::BindMaterial(UMaterialInstanceDynamic& MID) const
     MID.SetTextureParameterValue(TEXT("GroundLayerAtlas"), AtlasTexture.Get());
     MID.SetScalarParameterValue(TEXT("GroundAtlasCols"), float(Cols));
     MID.SetScalarParameterValue(TEXT("GroundAtlasPostSide"), float(PostSide));
+}
+
+bool FSCTerrainLayerAtlas::BindComponent(int32 Slot, UStaticMeshComponent& Component, float StepM, int32 Quads)
+{
+    if (!IsAllocated(Slot)) return false;
+    SetComponentSlot(Component, Slot, StepM, Quads);
+    SlotHadBoundComponent[Slot] = true;
+    TArray<TWeakObjectPtr<const UPrimitiveComponent>>& Bound = SlotBoundComponents[Slot];
+    for (const TWeakObjectPtr<const UPrimitiveComponent>& Existing : Bound)
+        if (Existing.Get() == &Component) return true;
+    Bound.Add(&Component);
+    return true;
+}
+
+void FSCTerrainLayerAtlas::UnbindComponent(int32 Slot, UStaticMeshComponent& Component)
+{
+    ClearComponentSlot(Component);
+    if (!IsAllocated(Slot)) return;
+    TArray<TWeakObjectPtr<const UPrimitiveComponent>>& Bound = SlotBoundComponents[Slot];
+    for (int32 I = Bound.Num() - 1; I >= 0; --I)
+        if (!Bound[I].IsValid() || Bound[I].Get() == &Component)
+            Bound.RemoveAtSwap(I, EAllowShrinking::No);
 }
 
 void FSCTerrainLayerAtlas::SetComponentSlot(UStaticMeshComponent& Component, int32 Slot, float StepM, int32 Quads)
