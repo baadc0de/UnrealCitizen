@@ -66,25 +66,32 @@ function Render-Interior([hashtable]$Pose, [string]$Path, [int]$Warmup = 256) {
         warmup_frames = $Warmup; outputs = @('png16') } 'interior'
 }
 
-function Capture-Control([string[]]$Names, [int]$Warmup, [string]$Folder) {
-    $near = [ordered]@{
-        'near-1' = @(19.37, -31.91, 13.43)
-        'near-2' = @(-113.27, 149.83, -96.61)
-        'near-3' = @(613.71, -743.29, -279.37)
-    }
-    foreach ($name in $Names) {
+function Capture-Control {
+    $offsets = @(
+        @(2.71, -3.19, 2.83),
+        @(19.37, -31.91, 13.43),
+        @(-33.81, 54.47, 44.63),
+        @(89.61, -60.37, 75.29),
+        @(-113.27, 149.83, -96.61),
+        @(-217.71, -179.03, 196.59),
+        @(413.71, 391.27, -341.63),
+        @(603.71, -735.29, -276.37)
+    )
+    foreach ($name in 'pole', 'equator', 'south45') {
         $far = $sites[$name]
-        foreach ($label in $near.Keys) {
-            Render-Interior @{ at = $near[$label]; rot = $far.rot } "$Folder/$name/$label" $Warmup
+        foreach ($index in 1..8) {
+            $offset = $offsets[$index - 1]
+            $positions = @{
+                near = $offset
+                far = @(foreach ($axis in 0..2) { $far.at[$axis] + $offset[$axis] })
+            }
+            # Balance which distance gets rendered first across the shared offsets.
+            $order = if ($index % 2) { @('near', 'far') } else { @('far', 'near') }
+            foreach ($distance in $order) {
+                Render-Interior @{ at = $positions[$distance]; rot = $far.rot } "control/$name/$distance-$index"
+            }
         }
-        Render-Interior $far "$Folder/$name/far" $Warmup
     }
-}
-
-function Read-Control {
-    & uv run python "$PSScriptRoot\anchor-stills.py" --ffmpeg $ffmpeg control $OutDir | Write-Host
-    if ($LASTEXITCODE -ne 0) { throw "Cannot compare the M1 control captures in $OutDir." }
-    Get-Content -LiteralPath (Join-Path $OutDir 'control-summary.json') -Raw | ConvertFrom-Json
 }
 
 function Capture-Checker {
@@ -124,13 +131,7 @@ try {
     [void](Call /wait @{ until = 'settled'; timeout_s = 1800 } 1830)
     Console @('sc.Lights.StyleProbe Default')
     if ($Control) {
-        Capture-Control @('pole', 'equator', 'south45') 256 'control'
-        $summary = Read-Control
-        $failed = @($summary.sites.PSObject.Properties | Where-Object { -not $_.Value.pass } | ForEach-Object Name)
-        if ($failed) {
-            Capture-Control $failed 512 'control-512'
-            [void](Read-Control)
-        }
+        Capture-Control
         return
     }
     foreach ($name in $sites.Keys) {

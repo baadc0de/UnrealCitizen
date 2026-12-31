@@ -2,7 +2,7 @@
 
 import argparse
 from array import array
-from itertools import combinations
+from itertools import combinations, product
 import json
 import math
 from pathlib import Path
@@ -44,7 +44,7 @@ def decode(path, ffmpeg, *, sixteen):
     return (width, height), pixels
 
 
-def differences(first, second):
+def differences(first, second, scale=1):
     shape, a = first
     size = shape[0] * shape[1]
     if shape != second[0] or size == 0:
@@ -53,7 +53,7 @@ def differences(first, second):
     rank = (999 * size + 999) // 1000
     stats = {}
     for channel, name in enumerate(CHANNELS):
-        histogram = [0] * 65536
+        histogram = [0] * ((65535 * scale) + 1)
         total = 0
         for x, y in zip(a[channel::3], b[channel::3], strict=True):
             delta = abs(x - y)
@@ -63,7 +63,7 @@ def differences(first, second):
         for delta, count in enumerate(histogram):
             seen += count
             if seen >= rank:
-                stats[name] = {"mean": total / size, "p99_9": delta}
+                stats[name] = {"mean": total / (size * scale), "p99_9": delta if scale == 1 else delta / scale}
                 break
     return stats
 
@@ -167,58 +167,83 @@ def interior(root, ffmpeg):
     return {"origin_pairs": repeats, "limits": limits, "sites": sites}
 
 
-def channel_max(pairs):
-    return {
-        channel: {metric: max(pair[channel][metric] for pair in pairs) for metric in ("mean", "p99_9")}
+def pair_means(pairs):
+    stats = [differences(a, b) for a, b in pairs]
+    return {"pairs": len(stats), "rgb": {
+        channel: {metric: math.fsum(pair[channel][metric] for pair in stats) / len(stats)
+                  for metric in ("mean", "p99_9")}
         for channel in CHANNELS
-    }
+    }}
+
+
+def picture_sum(shots):
+    shape = shots[0][0]
+    return shape, array("I", map(sum, zip(*(rgb for _, rgb in shots), strict=True)))
 
 
 def compare_rotation(near, far):
-    near_pairs = {f"{i + 1}-{j + 1}": differences(near[i], near[j]) for i, j in combinations(range(len(near)), 2)}
-    far_pairs = {str(i + 1): differences(shot, far) for i, shot in enumerate(near)}
-    near_max, far_max = channel_max(near_pairs.values()), channel_max(far_pairs.values())
-    return {
-        "near_pairs": near_pairs, "far_pairs": far_pairs, "near_max": near_max, "far_max": far_max,
-        "pass": all(value <= 1.2 * near_max[channel][metric]
-                    for channel, values in far_max.items() for metric, value in values.items()),
+    if len(near) != 8 or len(far) != 8:
+        raise ValueError("the control needs eight near stills and eight far stills per rotation")
+    near_near = pair_means(combinations(near, 2))
+    far_far = pair_means(combinations(far, 2))
+    far_near = pair_means(product(far, near))
+    limits = {
+        channel: {metric: 1.2 * max(near_near["rgb"][channel][metric], far_far["rgb"][channel][metric])
+                  for metric in ("mean", "p99_9")}
+        for channel in CHANNELS
     }
+    pictures = picture_sum(near), picture_sum(far)
+    return {
+        "near_near": near_near, "far_far": far_far, "far_near": far_near, "limits": limits,
+        "systematic": differences(*pictures, scale=8),
+        "pass": all(value <= limits[channel][metric]
+                    for channel, values in far_near["rgb"].items() for metric, value in values.items()),
+    }, pictures
+
+
+def write_rgb16(path, ffmpeg, shape, samples):
+    width, height = shape
+    rgb = array("H", samples)
+    if sys.byteorder == "big":
+        rgb.byteswap()
+    subprocess.run([
+        ffmpeg, "-loglevel", "error", "-nostdin", "-y", "-f", "rawvideo", "-pixel_format", "rgb48le",
+        "-video_size", f"{width}x{height}", "-i", "-", "-frames:v", "1", "-threads", "1",
+        "-pix_fmt", "rgb48be", str(path),
+    ], input=rgb.tobytes(), check=True)
 
 
 def control(root, ffmpeg):
-    def group(directory):
-        def still(label):
-            return decode(directory / label / "png16" / "000000.png", ffmpeg, sixteen=True)
+    sites = {}
+    for site, roll in FAR_ROTATIONS.items():
+        def stills(distance):
+            return [decode(root / "control" / site / f"{distance}-{i}" / "png16" / "000000.png",
+                           ffmpeg, sixteen=True) for i in range(1, 9)]
 
-        return [still(f"near-{i}") for i in range(1, 4)], still("far")
-
-    shots = {site: group(root / "control" / site) for site in FAR_ROTATIONS}
-    sites = {site: compare_rotation(*pair) for site, pair in shots.items()}
-    turns = {
-        site: {str(i): differences(a, b) for i, (a, b) in enumerate(zip(shots["pole"][0], shots[site][0], strict=True), 1)}
-        for site in ("equator", "south45")
-    }
-    longer = {
-        site: compare_rotation(*group(root / "control-512" / site))
-        for site in FAR_ROTATIONS if (root / "control-512" / site).is_dir()
-    }
-    return {"sites": sites, "turns": turns, "warmup_512": longer}
+        result, ((shape, near), (_, far)) = compare_rotation(stills("near"), stills("far"))
+        output = root / "averages" / site
+        output.mkdir(parents=True, exist_ok=True)
+        write_rgb16(output / "near.png", ffmpeg, shape, ((x + 4) // 8 for x in near))
+        write_rgb16(output / "far.png", ffmpeg, shape, ((x + 4) // 8 for x in far))
+        # The sums are already eight times the averages.
+        write_rgb16(output / "difference-x8.png", ffmpeg, shape, (min(65535, abs(a - b)) for a, b in zip(near, far, strict=True)))
+        sites[site] = result
+        print(f"{roll} degrees: {'pass' if result['pass'] else 'fail'}", flush=True)
+    return {"sites": sites, "pass": all(site["pass"] for site in sites.values())}
 
 
 class StillTests(unittest.TestCase):
-    def test_control_uses_all_near_pairs_and_all_far_pairs(self):
-        def pixel(red, green, blue):
-            return (1, 1), [red, green, blue]
-
-        near = [pixel(10, 4, 8), pixel(20, 2, 8), pixel(0, 0, 8)]
-        passing = compare_rotation(near, pixel(24, 4, 8))
-        self.assertEqual(passing["near_max"]["red"], {"mean": 20, "p99_9": 20})
-        self.assertEqual(passing["far_max"]["red"], {"mean": 24, "p99_9": 24})
-        self.assertEqual(len(passing["near_pairs"]), 3)
-        self.assertEqual(len(passing["far_pairs"]), 3)
-        self.assertTrue(passing["pass"])
-        self.assertFalse(compare_rotation(near, pixel(25, 4, 8))["pass"])
-        self.assertFalse(compare_rotation(near, pixel(24, 4, 9))["pass"])
+    def test_control_averages_all_pairs_and_uses_the_larger_baseline(self):
+        dark = ((1, 1), [0, 0, 0])
+        light = ((1, 1), [1, 0, 0])
+        result, _ = compare_rotation([dark] * 8, [dark] * 7 + [light])
+        self.assertEqual([result[key]["pairs"] for key in ("near_near", "far_far", "far_near")], [28, 28, 64])
+        self.assertEqual(result["near_near"]["rgb"]["red"], {"mean": 0, "p99_9": 0})
+        self.assertEqual(result["far_far"]["rgb"]["red"], {"mean": 0.25, "p99_9": 0.25})
+        self.assertEqual(result["far_near"]["rgb"]["red"], {"mean": 0.125, "p99_9": 0.125})
+        self.assertEqual(result["systematic"]["red"], {"mean": 0.125, "p99_9": 0.125})
+        self.assertTrue(result["pass"])
+        self.assertFalse(compare_rotation([dark] * 8, [light] * 8)[0]["pass"])
 
     def test_identity_and_single_code_difference(self):
         a = ((1, 1), [12345, 505, 65535])
@@ -249,6 +274,9 @@ class StillTests(unittest.TestCase):
             self.assertEqual(tuple(first[1]), sample)
             self.assertEqual(differences(first, decode(path, self.ffmpeg, sixteen=True)),
                              dict.fromkeys(CHANNELS, {"mean": 0, "p99_9": 0}))
+            average = Path(directory) / "average.png"
+            write_rgb16(average, self.ffmpeg, first[0], first[1])
+            self.assertEqual(decode(average, self.ffmpeg, sixteen=True), first)
 
 
 def main():
@@ -275,8 +303,6 @@ def main():
         results = control(args.root, args.ffmpeg)
         output = args.root / "control-summary.json"
         output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
-        for site, result in results["sites"].items():
-            print(f"{FAR_ROTATIONS[site]} degrees: {'pass' if result['pass'] else 'fail'}")
         print(output)
         return 0
     card = jitter(args.root, args.ffmpeg)
