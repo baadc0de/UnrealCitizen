@@ -84,8 +84,9 @@ $gates = @(
     # Not run at all: two cases of DeepRefusals (a placement moved to another environment, a second vehicle that points at another ship's level), which only phase1_clearance could
     # give, where the test cannot pass with -RequireWitness.
     # Last, those whose tests change prepared files or a scenario's definition for a check and put them back: one that is cut off leaves them changed, and no other gate reads them then.
-    # Restore the debug FFI after Shipping and leave the shared editor plugins built for the game.
-    @{ Name = 'game-editor-last'; Needs = 'build'; Do = 'Invoke-Checked { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build_ffi.ps1 -NoHeaderWrite }; Build-Target UnrealCitizenEditor "game\UnrealCitizen.uproject"' }
+    # Restore the debug FFI after Shipping and leave the shared editor plugins built for the game. The pack writer is built by itself after it, as prep builds it: built together with
+    # the library it is another file, and the deep checks refuse a level whose writer changed.
+    @{ Name = 'game-editor-last'; Needs = 'build'; Do = 'Invoke-Checked { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build_ffi.ps1 -NoHeaderWrite }; Invoke-Checked { & cargo build --locked -q -p scviewer-cli --bin scviewer --target-dir target }; Build-Target UnrealCitizenEditor "game\UnrealCitizen.uproject"' }
     @{ Name = 'ue-game'; Needs = 'game-editor-last'; Hours = 4; Do = '& scripts/ue_tests.ps1 -Full -Project game -NoRebuild' }
     @{ Name = 'record-only'; Needs = 'prep-golem_showcase', 'prep-c2_hangar', 'prep-phase1_clearance', 'prep-phase1_route', 'game-editor-last'
        Do = '& game/scripts/record_only_startup.ps1 -Scenario golem_showcase, c2_hangar, phase1_clearance, phase1_route' }
