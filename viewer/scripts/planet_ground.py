@@ -292,20 +292,6 @@ for (int i = 0; i < 2; ++i)
     }
 }
 
-int nActiveLayers = (topW[0] > 1e-3 ? 1 : 0) + (topW[1] > 1e-3 ? 1 : 0) + (topW[2] > 1e-3 ? 1 : 0);
-int maxCells = nActiveLayers <= 1 ? 3 : 2;
-if (maxCells == 2)
-{
-    // Subtract the dropped 3rd weight so the 2nd cell reaches 0 right where 2nd and 3rd swap rank.
-    float drop = cellW[2];
-    float w0 = max(cellW[0] - drop, 0.0);
-    float w1 = max(cellW[1] - drop, 0.0);
-    float s2 = w0 + w1;
-    if (s2 > 1e-6) { cellW[0] = w0 / s2; cellW[1] = w1 / s2; }
-    else { cellW[0] = 1.0; cellW[1] = 0.0; }
-    cellW[2] = 0.0;
-}
-
 // 4. Sample active layers with real branches and explicit SampleGrad derivatives.
 bool bDetail = Detail > 1e-3;
 float slope = 1.0 - abs(dot(WorldNormal, Up));
@@ -410,7 +396,7 @@ for (int li = 0; li < 3; ++li)
         [branch]
         if (biplanarBlend < 1.0)
         {
-            // Stochastic triangle-grid tiling (1 cell on ~60%, 2 on cell joins, 3 only on 1-layer centroid).
+            // Stochastic triangle-grid tiling (1 cell on ~60%, 2 on cell joins, 3 on the ~2.6% round a triangle's centre).
             float cG[3] = { 0.5, 0.5, 0.5 };
             float cB[3] = { 0.0, 0.0, 0.0 };
             float2 cN[3] = { float2(0, 0), float2(0, 0), float2(0, 0) };
@@ -422,7 +408,7 @@ for (int li = 0; li < 3; ++li)
             for (int c = 0; c < 3; ++c)
             {
                 [branch]
-                if (c < maxCells && cW[c] > 1e-3)
+                if (cW[c] > 1e-3)
                 {
                     uint h = cellHash[c] ^ (topId[li] * 2654435761u);
                     float angle = ((h & 65535u) / 65535.0) * 6.283185307179586;
@@ -455,7 +441,7 @@ for (int li = 0; li < 3; ++li)
             {
                 float h0 = cW[0] + (cHt[0] - 0.5) * 0.30 * saturate(4.0 * cW[0]);
                 float h1 = cW[1] + (cHt[1] - 0.5) * 0.30 * saturate(4.0 * cW[1]);
-                float h2 = (maxCells > 2 && cW[2] > 1e-3) ? (cW[2] + (cHt[2] - 0.5) * 0.30 * saturate(4.0 * cW[2])) : -10.0;
+                float h2 = cW[2] > 1e-3 ? (cW[2] + (cHt[2] - 0.5) * 0.30 * saturate(4.0 * cW[2])) : -10.0;
                 float hc = max(max(h0, h1), h2) - 0.14;
                 float w0 = max(h0 - hc, 0.0) * step(1e-3, cW[0]);
                 float w1 = max(h1 - hc, 0.0) * step(1e-3, cW[1]);

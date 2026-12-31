@@ -12,7 +12,7 @@ import planet_ground
 from planet_ground import GROUND_SAMPLE, PALETTE, PERIOD_M, TRI_SX, TRI_SY, WRAP
 
 
-def tri_cells(uv_x, uv_y, wrap=0.0, max_cells=3):
+def tri_cells(uv_x, uv_y, wrap=0.0):
     """CPU model of GROUND_SAMPLE's alternating-row periodic triangle grid."""
     gy = uv_y / TRI_SY
     ry = math.floor(gy)
@@ -51,20 +51,7 @@ def tri_cells(uv_x, uv_y, wrap=0.0, max_cells=3):
         raw_w.append(sw)
     w_sum = sum(raw_w)
     weights = [w / w_sum for w in raw_w] if w_sum > 1e-6 else list(bary)
-    ordered = sorted(((w, h, loc) for w, (h, loc, _) in zip(weights, out)), reverse=True)
-    if max_cells == 2:
-        drop = ordered[2][0]
-        w0 = max(ordered[0][0] - drop, 0.0)
-        w1 = max(ordered[1][0] - drop, 0.0)
-        s2 = w0 + w1
-        if s2 > 1e-6:
-            w0, w1 = w0 / s2, w1 / s2
-        else:
-            w0, w1 = 1.0, 0.0
-        return [(w0, ordered[0][1], ordered[0][2]),
-                (w1, ordered[1][1], ordered[1][2]),
-                (0.0, ordered[2][1], ordered[2][2])]
-    return ordered
+    return sorted(((w, h, loc) for w, (h, loc, _) in zip(weights, out)), reverse=True)
 
 
 def hlsl_smoothstep(lo, hi, x):
@@ -131,43 +118,30 @@ class GroundMaterialTests(unittest.TestCase):
         self.assertGreater(two_or_fewer / total, 0.90)
         self.assertGreater(len(seen_hashes), 120)
 
-    def test_two_layer_triangle_joins_stay_continuous_across_centroid(self):
-        # Verify the shader subtracts cellW[2] before renormalizing the 2-cell path.
-        self.assertIn("float drop = cellW[2];", GROUND_SAMPLE)
-        self.assertIn("max(cellW[0] - drop, 0.0)", GROUND_SAMPLE)
-        self.assertIn("max(cellW[1] - drop, 0.0)", GROUND_SAMPLE)
+    def test_cell_joins_stay_continuous_through_the_centroid(self):
+        # Every layer blends all three cells: a limit of two cannot be continuous where three weights are equal, and a
+        # limit that depends on the number of layers jumps where a second layer begins.
+        self.assertNotIn("maxCells", GROUND_SAMPLE)
+        self.assertNotIn("nActiveLayers", GROUND_SAMPLE)
 
-        # Triangle (0,0)-(6,0)-(3,5.2) has centroid (3.0, 5.2 / 3). Assign maximally distinct cell values
-        # (0.0, 0.5, 1.0) so any jump when 2nd and 3rd cells swap rank shows up directly.
+        # Maximally distinct cell values, so a jump at a change of rank shows directly.
         cx, cy = TRI_SX * 0.5, TRI_SY / 3.0
-        corner_hashes = [tri_cells(x, y, PERIOD_M, max_cells=2)[0][1]
-                         for x, y in ((0.01, 0.01), (TRI_SX - 0.01, 0.01), (cx, TRI_SY - 0.01))]
-        palette = {corner_hashes[0]: 0.0, corner_hashes[1]: 0.5, corner_hashes[2]: 1.0}
+        corners = ((0.01, 0.01), (TRI_SX - 0.01, 0.01), (cx, TRI_SY - 0.01))
+        palette = {tri_cells(x, y, PERIOD_M)[0][1]: value for (x, y), value in zip(corners, (0.0, 0.5, 1.0))}
 
-        def field2(x, y):
-            cells = tri_cells(x, y, PERIOD_M, max_cells=2)
-            self.assertEqual(cells[2][0], 0.0)
-            self.assertAlmostEqual(cells[0][0] + cells[1][0], 1.0, places=6)
-            return sum(w * palette.get(h, (h & 1023) / 1023.0) for w, h, _ in cells[:2])
+        def field(x, y):
+            cells = tri_cells(x, y, PERIOD_M)
+            self.assertAlmostEqual(sum(w for w, _, _ in cells), 1.0, places=6)
+            return sum(w * palette.get(h, 0.0) for w, h, _ in cells)
 
-        # Walks passing across the centroid zone cross the rank-swap lines where cellW[1] == cellW[2].
-        # Without subtracting cellW[2], the neighbouring-sample step exceeds 0.15 even for 5 mm steps.
-        for dy in (-0.25, -0.12, 0.12, 0.25):
-            samples = [field2(cx - 1.5 + i * 0.005, cy + dy) for i in range(601)]
-            max_step = max(abs(b - a) for a, b in zip(samples, samples[1:]))
-            self.assertLess(max_step, 0.04, f"2-layer jump across centroid walk dy={dy}: {max_step}")
-
-        # Circular walk around the centroid crosses all three rank-swap rays and all three 0/1 equal rays.
-        radius = 0.15
-        ring = [field2(cx + radius * math.cos(2 * math.pi * i / 720),
-                       cy + radius * math.sin(2 * math.pi * i / 720)) for i in range(721)]
-        ring_step = max(abs(b - a) for a, b in zip(ring, ring[1:]))
-        self.assertLess(ring_step, 0.02, f"2-layer jump on ring around centroid: {ring_step}")
-
-        # Exact centroid hits the s2 <= 1e-6 guard cleanly without NaN and with weights summing to 1.
-        exact = tri_cells(cx, cy, PERIOD_M, max_cells=2)
-        self.assertAlmostEqual(exact[0][0] + exact[1][0], 1.0, places=6)
-        self.assertEqual(exact[2][0], 0.0)
+        for turn in range(12):
+            dx, dy = math.cos(math.pi * turn / 12), math.sin(math.pi * turn / 12)
+            samples = [field(cx + dx * (i - 200) * 0.005, cy + dy * (i - 200) * 0.005) for i in range(401)]
+            step = max(abs(b - a) for a, b in zip(samples, samples[1:]))
+            self.assertLess(step, 0.04, f"jump on the walk through the centroid at {turn * 15} degrees: {step}")
+        for turn in range(24):
+            dx, dy = math.cos(math.pi * turn / 12), math.sin(math.pi * turn / 12)
+            self.assertAlmostEqual(field(cx + dx * 1e-4, cy + dy * 1e-4), field(cx, cy), places=3)
 
     def test_rock_biplanar_blend_band(self):
         self.assertNotIn("slope > 0.13", GROUND_SAMPLE)
@@ -204,8 +178,7 @@ class GroundMaterialTests(unittest.TestCase):
         self.assertIn("[branch]", GROUND_SAMPLE)
         self.assertIn("SampleGrad", GROUND_SAMPLE)
         self.assertNotRegex(GROUND_SAMPLE, r"\bdd[xy]\w*\s*\(")
-        # Hard read budget structure: maxCells capped at 2 for multi-layer pixels, biplanar capped at 2 planes.
-        self.assertIn("int maxCells = nActiveLayers <= 1 ? 3 : 2;", GROUND_SAMPLE)
+        # Rock reads at most two planes.
         self.assertIn("for (int p = 0; p < 2; ++p)", GROUND_SAMPLE)
 
     def test_ramp_has_the_painters_named_anchors(self):
