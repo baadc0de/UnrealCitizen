@@ -1,7 +1,16 @@
 //! Ground layers and climate colours shared by tiles and the orbit maps.
 
 use super::{Planet, PostAddr, TILE_SIDE, Tile, climate, lattice};
-use crate::{r#gen::v1::parallel, noise::Noise};
+use crate::{
+    BakeError, Progress,
+    r#gen::v1::parallel_try,
+    noise::Noise,
+    progress::{NoProgress, check, tick},
+};
+use std::sync::LazyLock;
+
+/// Version of the surface paint rule (`WP-W9` §5.1, stored orbit maps' key). Moves whenever painted records move.
+pub const PAINT_VERSION: u32 = 1;
 
 const SHORE_MM: i64 = 6_000;
 const BANK_MM: i64 = 65_000;
@@ -139,6 +148,11 @@ impl Painter {
         }
     }
 
+    /// Bit representation of the star's incidence parameters, used to key cached orbit maps.
+    pub(crate) fn sun_bits(&self) -> [u64; 2] {
+        self.sun.map(|v| if v == 0.0 { 0 } else { v.to_bits() })
+    }
+
     /// Fine albedo variation for the example, faded out as the pixel grows.
     pub fn preview_colour(
         &self,
@@ -214,6 +228,15 @@ pub struct PaintMap {
     pub texels: Vec<PaintTexel>,
 }
 
+/// Number of progress steps reported by [`Planet::map_with_progress`] for one face at `level`.
+pub fn map_steps(level: u8) -> u32 {
+    map_slices(level) as u32
+}
+
+fn map_slices(level: u8) -> usize {
+    (1usize << level).min(16)
+}
+
 impl Planet {
     /// Paint the mesh and neighbour posts of a tile. The four unused corners stay empty.
     pub fn paint_tile(&self, tile: &Tile, painter: &Painter) -> Option<Vec<SurfaceRecord>> {
@@ -256,37 +279,63 @@ impl Planet {
 
     /// Paint four quarter-texel points per cell of an equiangular cube face.
     pub fn map(&self, face: u8, level: u8, painter: &Painter, threads: usize) -> Option<PaintMap> {
+        self.map_with_progress(face, level, painter, threads, &NoProgress)
+            .ok()
+    }
+
+    /// Like [`Planet::map`], reporting progress and stopping within a slice when cancelled.
+    pub fn map_with_progress(
+        &self,
+        face: u8,
+        level: u8,
+        painter: &Painter,
+        threads: usize,
+        progress: &dyn Progress,
+    ) -> Result<PaintMap, BakeError> {
         if face >= 6 || level > 11 || level + 2 > self.k || threads == 0 {
-            return None;
+            return Err(BakeError::Invalid(
+                "orbit map needs face < 6, level <= 11, level + 2 <= k, and threads > 0".into(),
+            ));
         }
-        let side = 1 << level;
+        check(progress)?;
+        let side = 1usize << level;
+        let slices = map_slices(level);
         let arc = self.slope_arc();
-        let texels = parallel(
-            side,
-            threads,
-            || (),
-            |(), j| {
-                (0..side)
-                    .map(|i| {
-                        let samples = [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| {
-                            let at = PostAddr::new(
-                                self.body.id,
-                                face,
-                                level + 2,
-                                4 * i as u32 + x,
-                                4 * j as u32 + y,
-                            );
-                            self.paint_at(at, painter, arc)
-                        });
-                        average(samples)
-                    })
-                    .collect::<Vec<_>>()
-            },
-        )
-        .into_iter()
-        .flatten()
-        .collect();
-        Some(PaintMap { side, texels })
+        let mut texels = Vec::with_capacity(side * side);
+        for chunk in 0..slices {
+            let start = chunk * side / slices;
+            let end = (chunk + 1) * side / slices;
+            let rows = parallel_try(
+                end - start,
+                threads,
+                &|| progress.cancelled(),
+                || (),
+                |(), offset| {
+                    let j = start + offset;
+                    (0..side)
+                        .map(|i| {
+                            let samples = [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| {
+                                let at = PostAddr::new(
+                                    self.body.id,
+                                    face,
+                                    level + 2,
+                                    4 * i as u32 + x,
+                                    4 * j as u32 + y,
+                                );
+                                self.paint_at(at, painter, arc)
+                            });
+                            average(samples)
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .ok_or(BakeError::Cancelled)?;
+            for row in rows {
+                texels.extend(row);
+            }
+            tick(progress, 1)?;
+        }
+        Ok(PaintMap { side, texels })
     }
 }
 
@@ -324,22 +373,36 @@ fn average(samples: [PaintTexel; 4]) -> PaintTexel {
     }
 }
 
-// Original sRGB palette, in the order soil, scree, rock, sand.
-const LAYERS: [[f64; 3]; 4] = [
-    [159., 116., 73.],
-    [144., 123., 99.],
-    [113., 103., 97.],
-    [190., 146., 98.],
-];
-const DRY_COVER: [f64; 3] = [151., 148., 78.];
-const WET_COVER: [f64; 3] = [92., 119., 66.];
-const LITTER: [f64; 3] = [147., 117., 74.];
-const SNOW: [f64; 3] = [225., 225., 216.];
-const ORBIT_DRY: [f64; 3] = [183., 132., 92.];
-const ORBIT_WET: [f64; 3] = [126., 92., 65.];
+const PALETTE_JSON: &str = include_str!("../../../viewer/scripts/planet_palette.json");
+
+struct Palette {
+    layers: [[f64; 3]; 4],
+    dry_cover: [f64; 3],
+    wet_cover: [f64; 3],
+    litter: [f64; 3],
+    snow: [f64; 3],
+    orbit_dry: [f64; 3],
+    orbit_wet: [f64; 3],
+}
+
+static PALETTE: LazyLock<Palette> = LazyLock::new(|| {
+    let entries: std::collections::BTreeMap<String, [u8; 3]> =
+        serde_json::from_str(PALETTE_JSON).expect("the shared planet palette is JSON RGB bytes");
+    let colour = |name: &str| entries[name].map(f64::from);
+    Palette {
+        layers: ["soil", "scree", "rock", "sand"].map(colour),
+        dry_cover: colour("dry_cover"),
+        wet_cover: colour("wet_cover"),
+        litter: colour("litter"),
+        snow: colour("snow"),
+        orbit_dry: colour("orbit_dry"),
+        orbit_wet: colour("orbit_wet"),
+    }
+});
 
 /// The example's dry ground colour, in sRGB steps from 0 to 255.
 pub fn colour(sample: PaintTexel, from_orbit: bool) -> [f64; 3] {
+    let palette = &*PALETTE;
     let record = sample.record;
     let wet = f64::from(record.moisture) / 255.0;
     let cover = f64::from(record.cover) / 255.0;
@@ -351,18 +414,22 @@ pub fn colour(sample: PaintTexel, from_orbit: bool) -> [f64; 3] {
     std::array::from_fn(|i| {
         let rock = f64::from(record.layers[2]) / 255.0;
         let tint = [1.0, 0.58, 0.26][i] * f64::from(sample.rock_tint) * rock;
-        let base = LAYERS
+        let base = palette
+            .layers
             .iter()
             .zip(record.layers)
             .map(|(c, w)| c[i] * f64::from(w) / 255.0)
             .sum::<f64>()
             + tint;
         let near = base
-            + (DRY_COVER[i] + (WET_COVER[i] - DRY_COVER[i]) * wet - LAYERS[0][i]) * cover
-            + (LITTER[i] - LAYERS[0][i]) * litter;
-        let orbit = base * 0.33 + (ORBIT_DRY[i] + (ORBIT_WET[i] - ORBIT_DRY[i]) * wet) * 0.67;
+            + (palette.dry_cover[i] + (palette.wet_cover[i] - palette.dry_cover[i]) * wet
+                - palette.layers[0][i])
+                * cover
+            + (palette.litter[i] - palette.layers[0][i]) * litter;
+        let orbit = base * 0.33
+            + (palette.orbit_dry[i] + (palette.orbit_wet[i] - palette.orbit_dry[i]) * wet) * 0.67;
         let ground = if from_orbit { orbit } else { near };
-        ground + (SNOW[i] - ground) * snow
+        ground + (palette.snow[i] - ground) * snow
     })
 }
 

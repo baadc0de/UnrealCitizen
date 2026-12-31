@@ -16,9 +16,11 @@
 //   SCBridge.TerrainTile.Planet      a planet tile's UVs, and how SetUpPlanet leaves its component
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "SCTerrainTile.h"
+#include "SCMaterialBuilder.h"
 #include "SCMeshes.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Materials/MaterialInterface.h"
 #include "Misc/AutomationTest.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
@@ -356,6 +358,27 @@ bool FSCTerrainTileLeafTest::RunTest(const FString&)
     const double Farthest = double(Quads) * StepMm / 2000.; // the leaf's half edge in metres: the farthest UV0
     const double Step = FMath::Exp2(FMath::FloorToInt32(FMath::Log2(Farthest)) - NaniteUvMantissaBits);
     TestTrue(FString::Printf(TEXT("Nanite's UV step at %.0f m is %.3f mm, at most 1.6"), Farthest, Step * 1000.), Step <= 0.0016);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCTerrainGroundParentTest, "SCBridge.TerrainTile.GroundParent", Flags)
+bool FSCTerrainGroundParentTest::RunTest(const FString&)
+{
+    const FString Flat = FSCMaterialBuilder::ParentPath(ESCMaster::Ground, ESCBlend::Opaque, false);
+    const FString Round = FSCMaterialBuilder::ParentPath(ESCMaster::Ground, ESCBlend::Opaque, true);
+    TestTrue(TEXT("valley keeps its ground master"), Flat.EndsWith(TEXT("M_SC_Ground.M_SC_Ground")));
+    if (auto* Material = LoadObject<UMaterialInterface>(nullptr, *Flat))
+    {
+        float Wrap = -1.f, Macro = -1.f;
+        TestTrue(TEXT("the valley has no wrap"), Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("GroundWrapM")), Wrap) && Wrap == 0.f);
+        TestTrue(TEXT("the valley keeps its macro length"), Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("GroundMacroM")), Macro) && Macro == 235.f);
+    }
+    else AddError(TEXT("the valley ground master is missing"));
+    TestTrue(TEXT("planet selects the two-sided instance"), Round.EndsWith(TEXT("MI_SC_Ground_TwoSided.MI_SC_Ground_TwoSided")));
+    if (auto* Material = LoadObject<UMaterialInterface>(nullptr, *Round))
+        TestTrue(TEXT("the saved instance is two-sided"), Material->IsTwoSided());
+    else
+        AddError(TEXT("the two-sided ground instance is missing"));
     return true;
 }
 

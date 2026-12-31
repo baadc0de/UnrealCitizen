@@ -2,6 +2,16 @@
 
 For looking up, by a task that prepares scenarios or changes what a package or a prepared level contains.
 
+## Planet ground
+
+Use `scviewer kit --planet-ground --key <key.json> <kit-folder>` for soil, scree, bedrock and a resolved sand surface. The default kit command still exports the valley kit. The `uc-planet` example `ground_maps <pieces> <map-folder> <seed> <body-id> <radius-m> <level>` writes six equiangular BGRA faces for each of the colour and world-normal maps. Level 10 gives 1,024 texels per side.
+
+Run the game editor with `-run=SCPreparePlanetGround -Kit=<kit-folder> -Orbit=<map-folder>`. It writes the near instance `MI_SC_PlanetGround`, its body-texture child `MI_SC_PlanetGroundBody`, `T_PlanetOrbitColour`, `T_PlanetOrbitNormal` and the layer textures to `/Game/SC/Planet`. Pass `game/Content/SC/Planet` as `-PlanetContent` when staging a map that needs it. Both instances use the plugin's `MI_SC_Ground_TwoSided` and the `MF_SC_PlanetFace` lookup. The colour table is `viewer/scripts/planet_palette.json`, shared with the Rust painter.
+
+`MF_SC_PlanetFace` returns `UVFace` for the array lookup and `UVdx` and `UVdy` for its mip gradients. The gradients project the direction's derivatives onto the pixel's own face, with a zero slice component.
+
+## Scenarios
+
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack

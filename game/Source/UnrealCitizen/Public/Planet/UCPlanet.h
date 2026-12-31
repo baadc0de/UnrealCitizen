@@ -4,6 +4,7 @@
 // records' layouts and units are in ucsim.h.
 #pragma once
 #include "CoreMinimal.h"
+#include "Planet/UCPlanetPose.h"
 #include "Sim/UCSimSession.h"
 
 /** One planet handle, opened with the corpus flag or a piece folder. Open comes before the object is shared with
@@ -20,7 +21,7 @@ public:
     FUCPlanet& operator=(const FUCPlanet&) = delete;
     /** The bake's progress; poll from any thread (no callback ever runs from the library). */
     uint32 Status(UcPlanetStatus& Out);
-    /** Stop the bake at the next body or face boundary; a no-op once everything is baked. */
+    /** Stop the bake within the current step; a no-op once everything is baked. */
     uint32 Cancel();
     /** Cancels, joins the bake, waits for the calls in flight and frees the planet. Every call that comes after it,
      *  a second Close included, answers UC_INVALID and does nothing. */

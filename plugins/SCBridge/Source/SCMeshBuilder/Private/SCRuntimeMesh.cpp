@@ -296,6 +296,22 @@ bool SCRuntimeMesh::FitsPageBudget(uint32 Used, uint32 Wanted, uint32 Pool)
 
 uint32 SCRuntimeMesh::UsedPages() { return GUsedPages; }
 
+void SCRuntimeMesh::Release(UStaticMesh* Mesh)
+{
+    check(IsInGameThread());
+    auto* Runtime = Cast<USCRuntimeStaticMesh>(Mesh);
+    if (!Runtime) return;
+    // Enqueued on the render thread after any frame already being drawn and after the retired component's proxy
+    // removal. RenderData stays alive until GC's IsReadyForFinishDestroy sees ReleaseResourcesFence complete.
+    if (Runtime->AreRenderingResourcesInitialized()) Runtime->ReleaseResources();
+    if (Runtime->RootPages > 0)
+    {
+        GUsedPages -= Runtime->RootPages;
+        GRefusing = false;
+        Runtime->RootPages = 0;
+    }
+}
+
 void USCRuntimeStaticMesh::FinishDestroy()
 {
     GUsedPages -= RootPages;
