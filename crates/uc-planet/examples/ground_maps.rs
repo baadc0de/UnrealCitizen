@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 use uc_planet::{
-    Body, Pieces, Planet,
+    Body, Pieces, Planet, cache,
     paint::{Painter, colour},
 };
 
@@ -65,5 +65,7 @@ fn main() -> Result<(), String> {
     }
     albedo.flush().map_err(|e| e.to_string())?;
     normal.flush().map_err(|e| e.to_string())?;
-    fs::write(folder.join("edge.txt"), (1u32 << level).to_string()).map_err(|e| e.to_string())
+    fs::write(folder.join("edge.txt"), (1u32 << level).to_string()).map_err(|e| e.to_string())?;
+    fs::write(folder.join("key.txt"), cache::orbit_key_hex(&planet, &painter))
+        .map_err(|e| e.to_string())
 }
