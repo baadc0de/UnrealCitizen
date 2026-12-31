@@ -10,8 +10,8 @@ if material is None:
     material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
         NAME, PATH, unreal.Material, unreal.MaterialFactoryNew())
 EDIT.delete_all_material_expressions(material)
-material.set_editor_property("material_domain", unreal.MaterialDomain.MD_VOLUME)
 material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+material.set_editor_property("material_domain", unreal.MaterialDomain.MD_VOLUME)
 material.set_editor_property("used_with_volumetric_cloud", True)
 
 
@@ -59,7 +59,12 @@ shape = custom(0, """
     float3 contour = float3(xy, altitude * 1.35) / 5.7 + float3(0.17, 0.53, 0.31);
     float2 offset = Noise.SampleLevel(NoiseSampler, contour, 0).gb - 0.48;
     // Coverage is RGB: cover, base and top in normalized layer height.
-    float3 w = Cover.SampleLevel(CoverSampler, (xy + 2.0 * offset) / Tile + 0.5, 0).rgb;
+    uint width, height;
+    Cover.GetDimensions(width, height);
+    float2 dimensions = float2(width, height);
+    float2 pixel = ((xy + 2.0 * offset) / Tile + 0.5) * dimensions - 0.5;
+    float2 uv = (floor(pixel) + smoothstep(0, 1, frac(pixel)) + 0.5) / dimensions;
+    float3 w = Cover.SampleLevel(CoverSampler, uv, 0).rgb;
     float aboveBase = MaterialExpressionCloudSampleNormAltitudeInLayer(Parameters) - w.g;
     float h = saturate(aboveBase / max(0.04, w.b - w.g));
     float profile = smoothstep(0, 0.04, aboveBase) * lerp(0.64, 1, smoothstep(0, 0.32, h))
@@ -82,12 +87,12 @@ extinction = custom(240, """
     float3 p = float3(Shape.zw, altitude);
     float broad = Noise.SampleLevel(NoiseSampler, p / 18.8, 0).r;
     float body = saturate((broad + Shape.x - 1) / max(Shape.x, 0.01));
-    if (body <= 0.06) return 0;
+    if (body <= 0.1) return 0;
     float upper = smoothstep(0.06, 0.72, Shape.y);
     float medium = Noise.SampleLevel(NoiseSampler, p / 5.2 + float3(0.39, 0.13, 0.53), 0).g;
     float fine = Noise.SampleLevel(NoiseSampler, p.zxy / 1.32 + float3(0.23, 0.71, 0.39), 0).g;
     float erosion = 0.28 * (1 - medium) + lerp(0.16, 0.43, upper) * (1 - fine);
-    float density = saturate((body - erosion) / (1 - erosion)) * smoothstep(0.06, 0.26, body);
+    float density = saturate((body - erosion) / (1 - erosion)) * smoothstep(0.10, 0.32, body);
     [branch] if (density > 0 && density < 0.78 && MaterialExpressionVolumeSampleShadowSampleDistance(Parameters) <= 0)
     {
         float3 delta = (GetTranslatedWorldPosition(Parameters) - ResolvedView.TranslatedWorldCameraOrigin) * 0.00001;
@@ -106,12 +111,22 @@ extinction = custom(240, """
             density = saturate(density - wear * (1 - smoothstep(0.17, 0.78, density)));
         }
     }
-    return 0.018 * density;
+    return 0.022 * density;
 """, unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape, Noise=noise)
 albedo = node(unreal.MaterialExpressionConstant, -540, 460, r=0.985)
+fill = node(unreal.MaterialExpressionScalarParameter, -900, 910, parameter_name="DiffuseBounce", default_value=350)
+ambient = custom(600, "return lerp(0.42, 0.72, Shape.y);",
+                 unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape)
+bounce = custom(750, """
+    // Approximate neutral diffuse light scattered through the cloud interior.
+    float light = Fill * lerp(0.28, 1.0, smoothstep(0.12, 0.8, Shape.y));
+    return float3(1, 0.98, 0.94) * Extinction * light;
+""", unreal.CustomMaterialOutputType.CMOT_FLOAT3, Shape=shape, Extinction=extinction, Fill=fill)
 cloud = node(unreal.MaterialExpressionSubstrateVolumetricFogCloudBSDF, -160, 240)
 link(extinction, cloud, "Extinction")
 link(albedo, cloud, "Albedo")
+link(ambient, cloud, "AmbientOcclusion")
+link(bounce, cloud, "EmissiveColor")
 assert EDIT.connect_material_property(cloud, "", unreal.MaterialProperty.MP_FRONT_MATERIAL)
 EDIT.recompile_material(material)
 assert unreal.EditorAssetLibrary.save_loaded_asset(material, only_if_is_dirty=False)

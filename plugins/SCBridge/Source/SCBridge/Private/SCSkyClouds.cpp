@@ -26,8 +26,8 @@ UTexture2D* MakeCoverage(ESCSkyWeather Weather, int32 Seed)
 {
     constexpr int32 Side = 256;
     struct FProfile { float Cover, Contrast, Base, Top, Relief; };
-    const FProfile Profiles[] = {{}, {0.41f, 1.45f, 0.06f, 0.53f, 0.36f},
-        {0.73f, 0.49f, 0.03f, 0.47f, 0.18f}, {0.79f, 0.75f, 0.02f, 0.78f, 0.36f}};
+    const FProfile Profiles[] = {{}, {0.49f, 1.45f, 0.06f, 0.62f, 0.46f},
+        {0.89f, 0.39f, 0.03f, 0.54f, 0.18f}, {0.95f, 0.24f, 0.02f, 0.88f, 0.23f}};
     const FProfile& Profile = Profiles[uint8(Weather)];
     UTexture2D* Map = UTexture2D::CreateTransient(Side, Side, PF_B8G8R8A8);
     if (!Map) return nullptr;
@@ -170,7 +170,7 @@ private:
         const struct { const TCHAR* Name; float Value; } Settings[] = {
             {TEXT("r.VolumetricCloud.DistanceToSampleMaxCount"), 8.f},
             {TEXT("r.VolumetricCloud.SampleMinCount"), 8.f},
-            {TEXT("r.VolumetricRenderTarget.MinimumDistanceKmToEnableReprojection"), 0.6f}};
+            {TEXT("r.VolumetricRenderTarget.MinimumDistanceKmToEnableReprojection"), 4.f}};
         for (const auto& Setting : Settings)
             if (auto* C = IConsoleManager::Get().FindConsoleVariable(Setting.Name)) Apply(*C, Setting.Value);
     }
@@ -210,7 +210,7 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
         Layer->SetLayerBottomAltitude(LayerBaseKm);
         Layer->SetLayerHeight(LayerHeightKm);
         Layer->SetbUsePerSampleAtmosphericLightTransmittance(true);
-        Layer->SetGroundAlbedo(FColor(105, 105, 105));
+        Layer->SetGroundAlbedo(FColor(125, 125, 125));
         Layer->TracingMaxDistanceMode = EVolumetricCloudTracingMaxDistanceMode::DistanceFromCloudLayerEntryPoint;
         CloudSampling = FSCCloudSampling::Hold();
         if (ADirectionalLight* Light = Sun.Get())
@@ -254,6 +254,10 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     Material->SetVectorParameterValue(TEXT("East"), FLinearColor(X.X, X.Y, X.Z, 0));
     Material->SetVectorParameterValue(TEXT("North"), FLinearColor(Y.X, Y.Y, Y.Z, 0));
     Material->SetVectorParameterValue(TEXT("WindKm"), FLinearColor(Next.WindKm.X, Next.WindKm.Y, Next.bDrift ? 1 : 0, 0));
+    const float SunUp = State.ToSun.GetSafeNormal() | Basis.GetUnitAxis(EAxis::Z);
+    const float Daylight = FMath::GetMappedRangeValueClamped(FVector2f(0, 0.55f), FVector2f(0, 1), SunUp);
+    constexpr float DiffuseBounce[] = {0, 450, 180, 70};
+    Material->SetScalarParameterValue(TEXT("DiffuseBounce"), Daylight * DiffuseBounce[uint8(Next.Weather)]);
     if (bNew)
     {
         Layer->SetMaterial(Material);
