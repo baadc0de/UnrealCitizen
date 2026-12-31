@@ -1,5 +1,4 @@
-//! Prevailing winds in the rotating body's axes.
-//! Weather uses the opposite east–west convention until the cloud bands pull request adopts these winds.
+//! Prevailing winds in the rotating body's axes. The rain of the maps and the weather (`sky`) both take them from here.
 
 const Q: i64 = 1 << 16;
 pub(crate) const UNIT: i64 = 1 << 30;
@@ -49,8 +48,15 @@ const WIND: [[i64; 3]; 17] = [
     [-300, 1500, -80],
 ];
 
-/// Prevailing wind vectors at 10 m and 8 km, in cm/s, for a Q30 unit direction.
-pub fn winds([x, y, z]: [i64; 3]) -> [[i64; 3]; 2] {
+/// To the east at a place, as long as the place is far from the axis. At +X, negative body spin brings the Sun up from
+/// -Y, so east is -Y.
+pub(crate) fn east([x, y, _]: [i64; 3]) -> [i64; 3] {
+    [y, -x, 0]
+}
+
+/// A row between the rows of a table by the absolute sine of latitude (Q30), in sixteenths: a uniform cubic B-spline,
+/// smooth and never beyond the rows. Mirrored at the equator, held at the pole.
+pub(crate) fn between<const N: usize>(table: &[[i64; N]; 17], z: i64) -> [i64; N] {
     let latitude = z.abs().min(UNIT);
     let row = (latitude >> 26).min(15);
     let f = (latitude - (row << 26)) >> 10;
@@ -62,20 +68,31 @@ pub fn winds([x, y, z]: [i64; 3]) -> [[i64; 3]; 2] {
         Q + 3 * f + 3 * f2 - 3 * f3,
         f3,
     ];
-    let mut speeds = [0; 3];
+    let mut sums = [0; N];
     for (offset, weight) in weights.into_iter().enumerate() {
         let belt = (row + offset as i64 - 1).abs().min(16) as usize;
-        for (sum, speed) in speeds.iter_mut().zip(WIND[belt]) {
-            *sum += weight * speed;
+        for (sum, value) in sums.iter_mut().zip(table[belt]) {
+            *sum += weight * value;
         }
     }
-    let [low, high, poleward] = speeds.map(|speed| speed / (6 * Q));
-    // At +X, negative body spin brings the Sun up from -Y, so east is -Y.
-    let east = |speed| [(y * speed) >> 30, (-x * speed) >> 30, 0];
-    let north = [-((x * z) >> 30), -((y * z) >> 30), UNIT - ((z * z) >> 30)];
+    sums.map(|sum| sum / (6 * Q))
+}
+
+/// Speeds of the prevailing winds at a sine of latitude (Q30), in cm/s divided by latitude cosine: to the east at 10 m
+/// and at 8 km, and to the north at 10 m.
+pub(crate) fn speeds(z: i64) -> [i64; 3] {
+    let [low, high, poleward] = between(&WIND, z);
     let t = (((z + UNIT / 16) << 16) / (UNIT / 8)).clamp(0, Q);
     let side = 2 * ((t * t * (3 * Q - 2 * t)) >> 32) - Q;
-    let northward = (poleward * side) >> 16;
+    [low, high, (poleward * side) >> 16]
+}
+
+/// Prevailing wind vectors at 10 m and 8 km, in cm/s, for a Q30 unit direction.
+pub fn winds(place: [i64; 3]) -> [[i64; 3]; 2] {
+    let [x, y, z] = place;
+    let [low, high, northward] = speeds(z);
+    let east = |speed| east(place).map(|c| (c * speed) >> 30);
+    let north = [-((x * z) >> 30), -((y * z) >> 30), UNIT - ((z * z) >> 30)];
     let low = east(low);
     [
         std::array::from_fn(|axis| low[axis] + ((north[axis] * northward) >> 30)),
