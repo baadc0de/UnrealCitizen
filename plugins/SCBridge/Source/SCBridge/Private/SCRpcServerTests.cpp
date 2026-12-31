@@ -17,6 +17,7 @@
 #include "Misc/Paths.h"
 #include "SCRpcExtension.h"
 #include "SCRpcPolicy.h"
+#include "SCRpcPose.h"
 #include "SCRpcStateLog.h"
 #include "SCRpcSubsystem.h"
 #include "SocketSubsystem.h"
@@ -270,6 +271,20 @@ private:
     TArray<uint8> Answer;
 };
 } // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRpcFullPoseTest, "SCBridge.Rpc.FullPose", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCRpcFullPoseTest::RunTest(const FString& Parameters)
+{
+    FTransform Pose, Returned;
+    const auto Request = SCRpcJson::Parse(TEXT("{\"at\":[0,1000000,0],\"rot\":[12,30,27]}"));
+    if (!TestTrue(TEXT("read an equator pose"), SCRpcPose::Read(Request, Pose))) return false;
+    TestTrue(TEXT("retain the full rotation"), Pose.GetRotation().Equals(FRotator(12, 30, 27).Quaternion(), 1e-8));
+    TestEqual(TEXT("retain the world position"), Pose.GetLocation(), FVector(0, 100000000, 0));
+    if (!TestTrue(TEXT("read the returned pose"), SCRpcPose::Read(SCRpcPose::Write(Pose), Returned))) return false;
+    TestTrue(TEXT("round-trip the roll"), FMath::IsNearlyEqual(Returned.Rotator().Roll, 27.0, 1e-6));
+    TestFalse(TEXT("reject a string angle"), SCRpcPose::Read(SCRpcJson::Parse(TEXT("{\"at\":[0,0,0],\"rot\":[0,0,\"1\"]}")), Returned));
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRpcPolicyTest, "SCBridge.Rpc.Policy", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCRpcPolicyTest::RunTest(const FString&)
