@@ -132,7 +132,7 @@ use std::{
 // 85: no change of an exported file; in step with the level stamp (force fields and blended surfaces that move). WP-U2.
 // 86: lights carry the fog multiplier from the resolved component. WP-L4 PR 1.
 // 87: in step with the level stamp for authored haze and fog lights. WP-L4 PR 3.
-pub const CACHE_FORMAT_VERSION: u32 = 87;
+pub const CACHE_FORMAT_VERSION: u32 = 88;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
 // and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.

@@ -136,7 +136,7 @@ class Graph:
         return self.op(unreal.MaterialExpressionComponentMask, e, names=("",), r=True, g=True, b=True, a=False) if vector else e
 
     def primitive_scalar(self, name, index, value, group="SC"):
-        """A scalar read from the component's custom primitive data slot `index` (FSCDirt writes it)."""
+        """A scalar read from the component's custom primitive data slot `index`."""
         return (self.node(unreal.MaterialExpressionScalarParameter, parameter_name=name, default_value=value, group=group,
                           use_custom_primitive_data=True, primitive_data_index=index), "")
 
@@ -2166,21 +2166,37 @@ def fog_volume_master():
     g.m.set_editor_property("material_domain", unreal.MaterialDomain.MD_VOLUME)
     p = (g.node(unreal.MaterialExpressionLocalPosition, local_origin=unreal.LocalPositionOrigin.INSTANCE,
                 included_offsets=unreal.PositionIncludedOffsets.EXCLUDE_OFFSETS), "")
+    depth = (g.node(unreal.MaterialExpressionPixelDepth), "")
+    # USCVolumetricFog fills these slots when a saved volume registers.
+    def scalar(name, index, value=0):
+        return g.primitive_scalar(name, index, value)
+
+    def vector(name, index, value):
+        return (g.node(unreal.MaterialExpressionVectorParameter, parameter_name=name,
+                      default_value=unreal.LinearColor(*value), use_custom_primitive_data=True,
+                      primitive_data_index=index), "RGB")
+
     extinction = g.custom("""
-        float3 position = P / HalfExtent;
+        float3 position = P / max(HalfExtent, 0.001);
         float3 axes = abs(position);
         float radius = lerp(max(axes.x, max(axes.y, axes.z)), length(position), Ellipsoid);
-        float edge = SoftEdges > 0 ? smoothstep(0, SoftEdges, 1 - radius) : step(radius, 1);
-        float height = max(0, dot(position, FalloffDirection) - FalloffShift);
-        return Extinction * edge * exp2(-max(0, FalloffScale) * height);
-        """, unreal.CustomMaterialOutputType.CMOT_FLOAT1, P=p,
-        HalfExtent=g.vector("HalfExtent", (50, 50, 50)), Ellipsoid=g.scalar("Ellipsoid", 0),
-        SoftEdges=g.scalar("SoftEdges", 0), Extinction=g.scalar("Extinction", 0),
-        FalloffDirection=g.vector("FalloffDirection", (0, 0, 1)), FalloffScale=g.scalar("FalloffScale", 0),
-        FalloffShift=g.scalar("FalloffShift", 0))
+        float edge = smoothstep(0, max(SoftEdges, 0.0001), 1 - radius * radius);
+        float heightM = dot(position * (SizeM * 0.5), FalloffDirection) - FalloffShift;
+        float profile = saturate(edge * exp(min(80, -FalloffScale * heightM)));
+        float depthM = DepthCm * 0.01;
+        float ramp = smoothstep(0, 1, depthM * RampSlope + RampBias);
+        return Extinction * step(radius, 1) * max(0, profile + DensityOffset - 1)
+            * lerp(1, ramp, RampInfluence);
+        """, unreal.CustomMaterialOutputType.CMOT_FLOAT1, P=p, DepthCm=depth,
+        Extinction=scalar("Extinction", 8), Ellipsoid=scalar("Ellipsoid", 9),
+        SoftEdges=scalar("SoftEdges", 10), FalloffScale=scalar("FalloffScale", 11),
+        HalfExtent=vector("HalfExtent", 16, (50, 50, 50)), FalloffShift=scalar("FalloffShift", 32),
+        FalloffDirection=vector("FalloffDirection", 20, (0, 0, 1)), DensityOffset=scalar("DensityOffset", 27, 1),
+        RampSlope=scalar("RampSlope", 24), RampBias=scalar("RampBias", 25), RampInfluence=scalar("RampInfluence", 26),
+        SizeM=vector("SizeM", 28, (1, 1, 1)))
     fog = g.node(unreal.MaterialExpressionSubstrateVolumetricFogCloudBSDF)
     g.link(*extinction, fog, "Extinction")
-    g.link(*g.vector("FogColor", (1, 1, 1)), fog, "Albedo")
+    g.link(*vector("FogColor", 12, (1, 1, 1)), fog, "Albedo")
     g.out(fog, "", MP.MP_FRONT_MATERIAL)
     return g.save()
 

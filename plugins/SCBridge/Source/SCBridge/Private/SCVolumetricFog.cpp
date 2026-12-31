@@ -3,6 +3,7 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/LightComponent.h"
 #include "Engine/ExponentialHeightFog.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
@@ -16,6 +17,28 @@ namespace
 const FSCVolumetricFogSky IndoorFog{FVector::ZeroVector, 1e-6f, 0.f, 0.65f, 18000.f};
 TAutoConsoleVariable<int32> CVarHaze(TEXT("sc.Look.Haze"), 1,
     TEXT("Enable authored local haze and light scattering (0 = off)."));
+TAutoConsoleVariable<float> CVarHazeStrength(TEXT("sc.Look.HazeStrength"), 1.f,
+    TEXT("Scale authored haze extinction (1 = normal)."));
+
+// StarCitizen.exe 5.0.205.51942 sub_140ba3530 and sub_140828620.
+constexpr float FogExtinctionScale = 0.3f;
+
+float HazeStrength()
+{
+    const float Scale = CVarHazeStrength.GetValueOnGameThread();
+    return FMath::IsFinite(Scale) ? FMath::Max(0.f, Scale) : 1.f;
+}
+}
+
+float FSCFogVolumeAuthored::ExtinctionPerM() const
+{
+    return FMath::Max(0.f, GlobalDensity) * FogExtinctionScale;
+}
+
+FVector3f FSCFogVolumeAuthored::RampCoefficients() const
+{
+    const double InverseSpan = 1. / FMath::Max(DepthRamp.Y - DepthRamp.X, UE_KINDA_SMALL_NUMBER);
+    return FVector3f(InverseSpan, -DepthRamp.X * InverseSpan, FMath::Clamp(DepthRamp.Z, 0., 1.));
 }
 
 // Froxel grid and history for crisp near-ship volumetric shafts while a world uses volumetric fog.
@@ -86,6 +109,20 @@ void USCFogVolumeComponent::OnUnregister()
 void USCVolumetricFog::RegisterVolume(USCFogVolumeComponent& Volume)
 {
     Volumes.Add(&Volume);
+    const auto& Data = Volume.Authored;
+    const UStaticMesh* Mesh = Volume.GetStaticMesh();
+    const FVector HalfExtent = Mesh ? Mesh->GetBounds().BoxExtent : FVector::OneVector;
+    const FLinearColor Color = (Data.Color * FMath::Exp2(Data.HdrDynamic)).GetClamped();
+    const FVector3f Ramp = Data.RampCoefficients();
+    const float MaterialData[] = {
+        Data.ExtinctionPerM() * HazeStrength(), Data.bEllipsoid ? 1.f : 0.f, Data.SoftEdges, Data.FalloffScale,
+        Color.R, Color.G, Color.B, 1.f,
+        float(HalfExtent.X), float(HalfExtent.Y), float(HalfExtent.Z), 0.f,
+        float(Data.FalloffDirection.X), float(Data.FalloffDirection.Y), float(Data.FalloffDirection.Z), 0.f,
+        Ramp.X, Ramp.Y, Ramp.Z, Data.DensityOffset,
+        float(Data.SizeM.X), float(Data.SizeM.Y), float(Data.SizeM.Z), 0.f, Data.FalloffShift,
+    };
+    Volume.SetCustomPrimitiveDataFloatArray(USCFogVolumeComponent::ExtinctionDataIndex, MakeArrayView(MaterialData));
     Volume.SetVisibility(IsHazeEnabled());
     Refresh();
 }
@@ -101,6 +138,15 @@ void USCVolumetricFog::Initialize(FSubsystemCollectionBase& Collection)
     Super::Initialize(Collection);
     bLowQuality = USCViewerSettings::Get()->bLowCloudQuality;
     HazeToggle = CVarHaze.AsVariable()->OnChangedDelegate().AddUObject(this, &USCVolumetricFog::RefreshHaze);
+    StrengthChanged = CVarHazeStrength.AsVariable()->OnChangedDelegate().AddUObject(this, &USCVolumetricFog::RefreshStrength);
+}
+
+void USCVolumetricFog::RefreshStrength(IConsoleVariable*)
+{
+    const float Scale = HazeStrength();
+    for (const auto& Entry : Volumes)
+        if (auto* Volume = Entry.Get())
+            Volume->SetCustomPrimitiveDataFloat(USCFogVolumeComponent::ExtinctionDataIndex, Volume->Authored.ExtinctionPerM() * Scale);
 }
 
 bool USCVolumetricFog::IsHazeEnabled() const
@@ -179,6 +225,7 @@ void USCVolumetricFog::Release()
 void USCVolumetricFog::Deinitialize()
 {
     CVarHaze.AsVariable()->OnChangedDelegate().Remove(HazeToggle);
+    CVarHazeStrength.AsVariable()->OnChangedDelegate().Remove(StrengthChanged);
     Release();
     Super::Deinitialize();
 }

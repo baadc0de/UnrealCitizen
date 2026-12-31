@@ -1,18 +1,12 @@
 #include "SCFogVolumeImporter.h"
 
 #include "Engine/StaticMesh.h"
-#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "SCLightJson.h"
 #include "SCLights.h"
 #include "SCVehicle.h"
 #include "SCVolumetricFog.h"
 #include "Serialization/JsonSerializer.h"
-
-namespace
-{
-// The volume material takes extinction per metre. Voxelization converts it to centimetres.
-constexpr float FogExtinctionScale = 0.25f;
-}
 
 void SCFogVolumeImporter::Build(const TArray<FString>& Records, ASCVehicle& Vehicle, USceneComponent& Parent,
                                 bool bHelperFrame, TArray<FString>& Warnings)
@@ -46,7 +40,8 @@ void SCFogVolumeImporter::Build(const TArray<FString>& Records, ASCVehicle& Vehi
             continue;
         }
         const FVector Dimensions(LightNumber(*Size, TEXT("x")), LightNumber(*Size, TEXT("y")), LightNumber(*Size, TEXT("z")));
-        const FVector DimensionsCm = 100. * Dimensions * LightVector(Record, TEXT("scale"), FVector::OneVector);
+        const FVector ScaledSize = Dimensions * LightVector(Record, TEXT("scale"), FVector::OneVector);
+        const FVector DimensionsCm = 100. * ScaledSize;
         if (Dimensions.GetMin() <= 0 || DimensionsCm.GetAbsMin() <= UE_SMALL_NUMBER) continue;
 
         const bool bEllipsoid = Shape == 0;
@@ -76,18 +71,22 @@ void SCFogVolumeImporter::Build(const TArray<FString>& Records, ASCVehicle& Vehi
         Volume->SetStaticMesh(Mesh);
         Volume->SetRelativeTransform(FTransform(Orientation, PositionCm, DimensionsCm / (2. * HalfExtent)));
 
-        auto* Material = UMaterialInstanceDynamic::Create(Master, Volume);
-        Material->SetScalarParameterValue(TEXT("Extinction"), FogExtinctionScale * Density);
-        Material->SetScalarParameterValue(TEXT("Ellipsoid"), bEllipsoid ? 1.f : 0.f);
-        Material->SetScalarParameterValue(TEXT("SoftEdges"), LightNumber(*Params, TEXT("softEdges")));
-        Material->SetScalarParameterValue(TEXT("FalloffScale"), LightNumber(*Params, TEXT("fallOffScale")));
-        Material->SetScalarParameterValue(TEXT("FalloffShift"), LightNumber(*Params, TEXT("fallOffShift")));
-        Material->SetVectorParameterValue(TEXT("HalfExtent"), FLinearColor(HalfExtent.X, HalfExtent.Y, HalfExtent.Z));
-        Material->SetVectorParameterValue(TEXT("FalloffDirection"), FLinearColor(LocalFalloff.X, LocalFalloff.Y, LocalFalloff.Z));
+        auto& Data = Volume->Authored;
+        Data.SizeM = ScaledSize.GetAbs();
+        Data.GlobalDensity = Density;
+        Data.DensityOffset = LightNumber(*Params, TEXT("densityOffset"), 1.);
+        Data.HdrDynamic = LightNumber(*Params, TEXT("hdrDynamic"));
+        Data.bEllipsoid = bEllipsoid;
+        Data.SoftEdges = LightNumber(*Params, TEXT("softEdges"));
+        Data.FalloffScale = LightNumber(*Params, TEXT("fallOffScale"));
+        Data.FalloffShift = LightNumber(*Params, TEXT("fallOffShift"));
+        Data.FalloffDirection = LocalFalloff;
+        Data.DepthRamp = FVector(LightNumber(*Params, TEXT("rampStart")), LightNumber(*Params, TEXT("rampEnd")),
+            LightNumber(*Params, TEXT("rampInfluence")));
         if (const FLightJson* Color; (*Params)->TryGetObjectField(TEXT("color"), Color))
-            Material->SetVectorParameterValue(TEXT("FogColor"), FLinearColor(
-                LightNumber(*Color, TEXT("r"), 1), LightNumber(*Color, TEXT("g"), 1), LightNumber(*Color, TEXT("b"), 1)));
-        Volume->SetMaterial(0, Material);
+            Data.Color = FLinearColor(LightNumber(*Color, TEXT("r"), 1), LightNumber(*Color, TEXT("g"), 1),
+                LightNumber(*Color, TEXT("b"), 1));
+        Volume->SetMaterial(0, Master);
         Volume->RegisterComponent();
     }
 }

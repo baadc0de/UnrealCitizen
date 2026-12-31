@@ -12,6 +12,8 @@
 #include "SCAnimImporter.h"
 #include "StaticMeshAttributes.h"
 #include "UObject/Package.h"
+#include "Serialization/ObjectReader.h"
+#include "Serialization/ObjectWriter.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Base64.h"
 #include "Misc/Paths.h"
@@ -713,6 +715,41 @@ bool FSCReaderFragmentCharacters::RunTest(const FString&)
     TestTrue(TEXT("A fragment without scopes stays, for every rig"), Clip.Fragments[2].Scopes.IsEmpty() && Clip.Fragments[2].Contexts.IsEmpty());
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFogAuthoredStrengthTest, "SCBridge.Fog.AuthoredStrength",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCFogAuthoredStrengthTest::RunTest(const FString&)
+{
+    const struct
+    {
+        const TCHAR* Label;
+        FVector SizeM;
+        float Density;
+        FVector Ramp;
+        float Base, Before, Midpoint;
+    } Cases[] = {
+        {TEXT("large bay"), FVector(130, 200, 66), 0.03f, FVector(2, 10, 0.9), 0.009f, 0.0009f, 0.00495f},
+        {TEXT("XL bay"), FVector(256, 360, 240), 0.03f, FVector(2, 10, 0.9), 0.009f, 0.0009f, 0.00495f},
+        {TEXT("hold ellipsoid"), FVector(18.600033, 54.499741, 14.61002), 0.1f, FVector(7.5, 30, 1), 0.03f, 0.f, 0.015f},
+    };
+    for (const auto& Case : Cases)
+    {
+        FSCFogVolumeAuthored Data;
+        Data.SizeM = Case.SizeM;
+        Data.GlobalDensity = Case.Density;
+        Data.DepthRamp = Case.Ramp;
+        const float Base = Data.ExtinctionPerM();
+        TestEqual(FString::Printf(TEXT("%s extinction per metre"), Case.Label), Base, Case.Base, 1e-6f);
+        const FVector3f Ramp = Data.RampCoefficients();
+        const auto Sample = [&](float DepthM) {
+            return Base * FMath::Lerp(1.f, FMath::SmoothStep(0.f, 1.f, DepthM * Ramp.X + Ramp.Y), Ramp.Z);
+        };
+        TestEqual(FString::Printf(TEXT("%s before ramp"), Case.Label), Sample(0), Case.Before, 1e-6f);
+        TestEqual(FString::Printf(TEXT("%s midway through ramp"), Case.Label), Sample((Case.Ramp.X + Case.Ramp.Y) * 0.5), Case.Midpoint, 1e-6f);
+        TestEqual(FString::Printf(TEXT("%s after ramp"), Case.Label), Sample(Case.Ramp.Y + 1), Case.Base, 1e-6f);
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFogVolumesTest, "SCBridge.Fog.Volumes",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCFogVolumesTest::RunTest(const FString&)
@@ -721,7 +758,9 @@ bool FSCFogVolumesTest::RunTest(const FString&)
     Source.Add(TEXT("scene.json"), TEXT(R"({"version":2,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture"},
         "fog_volumes":[{"name":"Box","transform_basis":"cryengine_z_up","position":[2,1,3],
             "rotation":[0.70710678,0,0,0.70710678],"scale":[1,2,1],
-            "params":{"active":true,"volumeType":1,"size":{"x":4,"y":3,"z":2},"globalDensity":0.125,"softEdges":0.5}}],
+            "params":{"active":true,"volumeType":1,"size":{"x":4,"y":3,"z":2},"globalDensity":0.125,
+                "densityOffset":1,"hdrDynamic":2,"softEdges":0.5,"fallOffDirLati":90,"fallOffShift":0.25,"fallOffScale":0.75,
+                "rampStart":2,"rampEnd":10,"rampInfluence":0.9}}],
         "interiors":[{"name":"Hold","fog_volumes":[{"name":"Ellipsoid","transform_basis":"cryengine_z_up",
             "params":{"volumeType":0,"size":{"x":2,"y":3,"z":4},"globalDensity":0.25,"color":{"r":0.5,"g":0.25,"b":1}}}]}]})"));
     FSCSceneManifest Scene;
@@ -743,15 +782,47 @@ bool FSCFogVolumesTest::RunTest(const FString&)
     if (!TestEqual(TEXT("box and ellipsoid components"), Volumes.Num(), 2)) return false;
     auto* const* BoxEntry = Volumes.FindByPredicate([](const USCFogVolumeComponent* C) { return C->GetRelativeLocation().Z > 0; });
     if (!TestNotNull(TEXT("box at the authored height"), BoxEntry)) return false;
-    const auto* Box = *BoxEntry;
+    auto* Box = *BoxEntry;
     TestEqual(TEXT("metres and Cry basis"), Box->GetRelativeLocation(), FVector(100, 200, 300));
     TestTrue(TEXT("rotation follows authored X axis"), Box->GetRelativeRotation().Vector().Equals(FVector::ForwardVector, 1e-4));
     TestTrue(TEXT("dimensions include entity scale"),
         (Box->GetStaticMesh()->GetBounds().BoxExtent * Box->GetRelativeScale3D()).Equals(FVector(200, 300, 100)));
-    float Extinction = 0.f;
-    TestTrue(TEXT("material consumes extinction per metre"),
-        Box->GetMaterial(0)->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Extinction")), Extinction));
-    TestEqual(TEXT("one scale applies to authored density"), Extinction, 0.03125f);
+    auto* Strength = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Look.HazeStrength"));
+    if (!TestNotNull(TEXT("runtime haze strength"), Strength)) return false;
+    const FName TestTag(TEXT("FogVolumesTest"));
+    ON_SCOPE_EXIT { Strength->Unset(ECVF_SetByConsole, TestTag); };
+    const auto Extinction = [](const USCFogVolumeComponent& Volume) {
+        const auto& Data = Volume.GetCustomPrimitiveData().Data;
+        return Data.IsValidIndex(USCFogVolumeComponent::ExtinctionDataIndex) ? Data[USCFogVolumeComponent::ExtinctionDataIndex] : -1.f;
+    };
+    Strength->Set(1.f, ECVF_SetByConsole, TestTag);
+    const float Base = Extinction(*Box);
+    TestTrue(TEXT("registered fog has positive extinction"), Base > 0.f);
+    Strength->Set(0.5f, ECVF_SetByConsole, TestTag);
+    TestEqual(TEXT("strength immediately scales existing fog"), Extinction(*Box), Base * 0.5f);
+
+    TArray<uint8> Bytes;
+    FObjectWriter Writer(Bytes);
+    Writer.SetIsPersistent(true);
+    Box->Serialize(Writer);
+    auto* ReadBack = NewObject<USCFogVolumeComponent>(Vehicle);
+    FObjectReader Reader(Bytes);
+    Reader.SetIsPersistent(true);
+    ReadBack->Serialize(Reader);
+    TestFalse(TEXT("volume serialization succeeds"), Reader.IsError());
+    TestEqual(TEXT("saved size includes entity scale"), ReadBack->Authored.SizeM, FVector(4, 6, 2));
+    TestEqual(TEXT("saved density"), ReadBack->Authored.GlobalDensity, 0.125f);
+    TestEqual(TEXT("saved density offset"), ReadBack->Authored.DensityOffset, 1.f);
+    TestEqual(TEXT("saved HDR dynamic"), ReadBack->Authored.HdrDynamic, 2.f);
+    TestEqual(TEXT("saved soft edge"), ReadBack->Authored.SoftEdges, 0.5f);
+    TestTrue(TEXT("saved falloff direction"), ReadBack->Authored.FalloffDirection.Equals(FVector::UpVector));
+    TestEqual(TEXT("saved falloff shift"), ReadBack->Authored.FalloffShift, 0.25f);
+    TestEqual(TEXT("saved falloff scale"), ReadBack->Authored.FalloffScale, 0.75f);
+    TestTrue(TEXT("saved depth ramp"), ReadBack->Authored.DepthRamp.Equals(FVector(2, 10, 0.9), 1e-6));
+    TestEqual(TEXT("saved master material"), ReadBack->GetMaterial(0), Box->GetMaterial(0));
+    ReadBack->RegisterComponent();
+    TestEqual(TEXT("saved volume applies the current strength at registration"), Extinction(*ReadBack), Base * 0.5f);
+    ReadBack->DestroyComponent();
     for (const auto* Volume : Volumes)
     {
         TestEqual(TEXT("noncolliding volume"), Volume->GetCollisionEnabled(), ECollisionEnabled::NoCollision);
