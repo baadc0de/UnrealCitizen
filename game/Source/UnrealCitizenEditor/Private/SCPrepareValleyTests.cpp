@@ -391,7 +391,7 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
             TestTrue(C->GetName() + TEXT(" has the first layer's tile"),
                      C->GetMaterial(0)->GetVectorParameterValue(FMaterialParameterInfo(TEXT("LayerTile0")), TilePack) && TilePack.R == 2.f);
             const TArray<float>& Cpd = C->GetCustomPrimitiveData().Data;
-            TestTrue(C->GetName() + TEXT(" has a valid GroundAtlasSlot in CPD 3"), Cpd.Num() >= 6 && Cpd[3] >= 0.f && Cpd[4] > 0.f && Cpd[5] >= 1.f);
+            TestTrue(C->GetName() + TEXT(" has a valid 1-based GroundAtlasSlot in CPD 3"), Cpd.Num() >= 6 && Cpd[3] >= 1.f && Cpd[4] > 0.f && Cpd[5] >= 1.f);
         }
     }
     // Trees and any early-voxel cover keep their prepared provider after reloading the level.

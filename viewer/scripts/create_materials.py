@@ -1993,7 +1993,7 @@ def ground_master():
         VertexW=join((vertex, "RGB"), (vertex, "A")),
         WorldNormal=world_normal, Up=up, RockAxesW=rock_weights,
         Atlas=atlas_tex,
-        AtlasSlot=g.primitive_scalar("GroundAtlasSlot", 3, -1.0, "Layers"),
+        AtlasSlot=g.primitive_scalar("GroundAtlasSlot", 3, 0.0, "Layers"),
         TileStepM=g.primitive_scalar("GroundTileStepM", 4, 1.0, "Layers"),
         TileQuads=g.primitive_scalar("GroundTileQuads", 5, 64.0, "Layers"),
         AtlasCols=g.scalar("GroundAtlasCols", 1.0, "Layers"),

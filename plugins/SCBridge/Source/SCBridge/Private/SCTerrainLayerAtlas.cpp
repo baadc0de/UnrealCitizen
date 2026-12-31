@@ -282,18 +282,20 @@ void FSCTerrainLayerAtlas::BindMaterial(UMaterialInstanceDynamic& MID) const
 
 void FSCTerrainLayerAtlas::SetComponentSlot(UStaticMeshComponent& Component, int32 Slot, float StepM, int32 Quads)
 {
-    Component.SetDefaultCustomPrimitiveDataFloat(CpdSlotIndex, float(Slot));
+    // 1-based slot index in CPD 3 so unset CPD (0.0 in UE GPU Scene) falls back cleanly to vertex-color weights.
+    const float EncodedSlot = Slot >= 0 ? float(Slot + 1) : 0.0f;
+    Component.SetDefaultCustomPrimitiveDataFloat(CpdSlotIndex, EncodedSlot);
     Component.SetDefaultCustomPrimitiveDataFloat(CpdStepIndex, StepM);
     Component.SetDefaultCustomPrimitiveDataFloat(CpdQuadsIndex, float(Quads));
-    Component.SetCustomPrimitiveDataFloat(CpdSlotIndex, float(Slot));
+    Component.SetCustomPrimitiveDataFloat(CpdSlotIndex, EncodedSlot);
     Component.SetCustomPrimitiveDataFloat(CpdStepIndex, StepM);
     Component.SetCustomPrimitiveDataFloat(CpdQuadsIndex, float(Quads));
 }
 
 void FSCTerrainLayerAtlas::ClearComponentSlot(UStaticMeshComponent& Component)
 {
-    Component.SetDefaultCustomPrimitiveDataFloat(CpdSlotIndex, -1.0f);
-    Component.SetCustomPrimitiveDataFloat(CpdSlotIndex, -1.0f);
+    Component.SetDefaultCustomPrimitiveDataFloat(CpdSlotIndex, 0.0f);
+    Component.SetCustomPrimitiveDataFloat(CpdSlotIndex, 0.0f);
 }
 
 bool FSCTerrainLayerAtlas::SampleCell(int32 Slot, float LocalUm, float LocalVm, float StepM, int32 Quads,

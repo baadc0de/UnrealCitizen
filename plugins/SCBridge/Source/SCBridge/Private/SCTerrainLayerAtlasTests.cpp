@@ -125,7 +125,7 @@ bool FSCTerrainAtlasLifecycleTest::RunTest(const FString&)
     Actor->SetRootComponent(Comp);
     Comp->RegisterComponent();
     FSCTerrainLayerAtlas::SetComponentSlot(*Comp, Held[0], 0.75f, 64);
-    TestEqual(TEXT("CPD slot written"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdSlotIndex], float(Held[0]));
+    TestEqual(TEXT("CPD slot written (1-based)"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdSlotIndex], float(Held[0] + 1));
     TestEqual(TEXT("CPD step written"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdStepIndex], 0.75f);
     TestEqual(TEXT("CPD quads written"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdQuadsIndex], 64.0f);
 

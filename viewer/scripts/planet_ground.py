@@ -12,11 +12,10 @@ PERIOD_M = int(re.search(r"\bPeriodMm\s*=\s*(\d+);", HEADER.read_text(encoding="
 PALETTE = json.loads((HERE / "planet_palette.json").read_text(encoding="utf-8"))
 
 # Alternating-row equilateral-like triangle grid for stochastic tiling.
-# Both spans divide PERIOD_M (9,984 m) into even cell counts: 9984 / 12 = 832, 9984 / 10.4 = 960.
-# Ratio 10.4 / 12 = 0.86667 (within 0.07% of sqrt(3)/2 = 0.86603), so triangles are nearly equilateral and
-# wrap seamlessly across PERIOD_M on both X and Y with zero skew drift.
-TRI_SX = 12.0
-TRI_SY = 10.4
+# Both spans divide PERIOD_M (9,984 m) into even cell counts: 9984 / 6.0 = 1664, 9984 / 5.2 = 1920.
+# Ratio 5.2 / 6.0 = 0.86667 (within 0.07% of sqrt(3)/2 = 0.86603); ~1.4x a 4 m tile so no 2x2 repeat forms inside a cell.
+TRI_SX = 6.0
+TRI_SY = 5.2
 MAX_GROUND_LAYERS = 32
 
 WRAP = "return P - floor(P / Period) * Period;"
@@ -73,16 +72,17 @@ return w / max(dot(w, 1), 1e-6);"""
 #     1-layer triple core (3 cells): 9 near / 10 mid / 4 far
 #     3-layer border or steep rock cliff (max 6 taps x 3 arrays + 1 macro): 19 hard max.
 GROUND_SAMPLE = """
-// 1. Decode top-3 layer IDs & weights (from shared 2D PF_FloatRGBA atlas, or VertexColor RGBA fallback).
+// 1. Decode top-3 layer IDs & weights (1-based AtlasSlot > 0 reads shared PF_FloatRGBA atlas; 0 = VertexColor RGBA fallback,
+// because unset Custom Primitive Data defaults to 0.0 in Unreal's GPU Scene).
 uint topId[3] = { 0u, 1u, 2u };
 float topW[3] = { 1.0, 0.0, 0.0 };
 float4 roleW = float4(0.0, 0.0, 0.0, 0.0);
 float snowW = 0.0;
 
 [branch]
-if (AtlasSlot >= -0.5)
+if (AtlasSlot > 0.5)
 {
-    int slot = (int)round(AtlasSlot);
+    int slot = (int)round(AtlasSlot) - 1;
     int cols = max(1, (int)round(AtlasCols));
     int postSide = max(2, (int)round(AtlasPostSide));
     int quads = max(1, (int)round(TileQuads));
@@ -210,12 +210,12 @@ for (int i = 0; i < 3; ++i)
     layerMed[i] = fl >> 1;
 }
 
-// 3. Alternating-row periodic triangle grid (12.0 m x 10.4 m; divides 9,984 m into 832 x 960 even cells).
-float gy = UV.y / 10.4;
+// 3. Alternating-row periodic triangle grid (6.0 m x 5.2 m; divides 9,984 m into 1,664 x 1,920 even cells).
+float gy = UV.y / 5.2;
 int ry = (int)floor(gy);
 float fy = gy - (float)ry;
 int topShift = ry & 1;
-float gx = UV.x / 12.0 - 0.5 * (float)topShift;
+float gx = UV.x / 6.0 - 0.5 * (float)topShift;
 int rx = (int)floor(gx);
 float fx = gx - (float)rx;
 
@@ -253,14 +253,14 @@ else
 float2 cellLocal[3];
 uint cellHash[3];
 float cellW[3];
-int nx = Wrap > 0.0 ? max(1, (int)round(Wrap / 12.0)) : 0;
-int ny = Wrap > 0.0 ? max(2, 2 * (int)round(Wrap / 20.8)) : 0;
+int nx = Wrap > 0.0 ? max(1, (int)round(Wrap / 6.0)) : 0;
+int ny = Wrap > 0.0 ? max(2, 2 * (int)round(Wrap / 10.4)) : 0;
 float wSumC = 0.0;
 [unroll]
 for (int k = 0; k < 3; ++k)
 {
     int2 ci = cellIdx[k];
-    float2 origin = float2(((float)ci.x + 0.5 * (float)(ci.y & 1)) * 12.0, (float)ci.y * 10.4);
+    float2 origin = float2(((float)ci.x + 0.5 * (float)(ci.y & 1)) * 6.0, (float)ci.y * 5.2);
     cellLocal[k] = UV - origin;
     int2 wi = ci;
     if (nx > 0) wi.x = (wi.x % nx + nx) % nx;
