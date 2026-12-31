@@ -26,6 +26,8 @@
 #include "Planet/UCPlanetOrbitKey.h"
 #include "Planet/UCPlanetRpc.h"
 #include "Planet/UCPlanetTileBuilder.h"
+#include "Planet/UCPlanetTileMesh.h"
+#include "SCTerrainLayerAtlas.h"
 #include "SCTerrainTile.h"
 #include "SCViewerSubsystem.h"
 
@@ -446,18 +448,50 @@ bool FUCPlanetGroundMaterialTest::RunTest(const FString&)
             TestFalse(TEXT("no orbit maps matched without prepared folder"), bOrbitMatched);
         }
 
-        // Verify every drawn host component carries valid 3-slot CustomPrimitiveData (GroundOffsetX/Y/Z in [0, P)).
+        // Verify every drawn host component carries valid CustomPrimitiveData:
+        //   0..2: GroundOffsetX/Y/Z in [0, P)
+        //   3..5: GroundAtlasSlot (1-based > 0 when prepared), GroundTileStepM (> 0), GroundTileQuads (64)
         TArray<AUCPlanetHost::FDrawnTileInfo> Drawn;
         Host->GetDrawnTiles(Drawn);
         TestTrue(TEXT("tiles drawn for ground material check"), !Drawn.IsEmpty());
         const float PeriodM = float(SCTerrainTile::PeriodMm) / 1000.f;
+        TSet<int32> SeenAtlasSlots;
+        int32 NonZeroOffsetTiles = 0;
         for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
         {
             const TArray<float>& Cpd = Info.Component->GetCustomPrimitiveData().Data;
-            if (!TestEqual(TEXT("tile has 3 custom primitive data offsets (X,Y,Z)"), Cpd.Num(), 3)) break;
+            const int32 WantCpd = bHasPreparedPlanet ? 6 : 4;
+            if (!TestTrue(TEXT("tile carries GroundOffset + layer atlas CPD"), Cpd.Num() >= WantCpd)) break;
             for (int32 Slot = 0; Slot < 3; ++Slot)
             {
                 TestTrue(TEXT("GroundOffset in [0, P)"), Cpd[Slot] >= 0.f && Cpd[Slot] < PeriodM);
+            }
+            if (Cpd[0] > 0.f || Cpd[1] > 0.f || Cpd[2] > 0.f) ++NonZeroOffsetTiles;
+            if (bHasPreparedPlanet)
+            {
+                const int32 EncSlot = FMath::RoundToInt(Cpd[FSCTerrainLayerAtlas::CpdSlotIndex]);
+                TestTrue(TEXT("prepared planet tile has 1-based layer atlas slot"), EncSlot >= 1);
+                TestFalse(TEXT("no two drawn planet tiles share an atlas slot"), SeenAtlasSlots.Contains(EncSlot));
+                SeenAtlasSlots.Add(EncSlot);
+                TestTrue(TEXT("GroundTileStepM > 0"), Cpd[FSCTerrainLayerAtlas::CpdStepIndex] > 0.f);
+                TestEqual(TEXT("GroundTileQuads == 64"), FMath::RoundToInt(Cpd[FSCTerrainLayerAtlas::CpdQuadsIndex]), 64);
+            }
+            else
+            {
+                TestEqual(TEXT("fallback planet tile has GroundAtlasSlot == 0"),
+                          Cpd[FSCTerrainLayerAtlas::CpdSlotIndex], 0.f);
+            }
+        }
+        TestTrue(TEXT("GroundOffsetX/Y/Z preserved (not wiped to 0 by BindComponent)"), NonZeroOffsetTiles == Drawn.Num());
+        if (bHasPreparedPlanet)
+        {
+            const TSharedPtr<FJsonObject>* AtlasObj = nullptr;
+            if (TestTrue(TEXT("status includes layer_atlas object"), Status->TryGetObjectField(TEXT("layer_atlas"), AtlasObj) && AtlasObj && AtlasObj->IsValid()))
+            {
+                TestTrue(TEXT("layer_atlas capacity > 0"), int32((*AtlasObj)->GetNumberField(TEXT("capacity"))) > 0);
+                TestTrue(TEXT("layer_atlas allocated >= drawn"), int32((*AtlasObj)->GetNumberField(TEXT("allocated"))) >= Drawn.Num());
+                TestTrue(TEXT("layer_atlas uploads >= drawn"), int32((*AtlasObj)->GetNumberField(TEXT("uploads"))) >= Drawn.Num());
+                TestEqual(TEXT("layer_atlas fallbacks == 0"), int32((*AtlasObj)->GetNumberField(TEXT("fallbacks"))), 0);
             }
         }
         UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>());
@@ -844,6 +878,141 @@ bool FUCPlanetLegPlaybackStatusTest::RunTest(const FString&)
 
     UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>());
     TestEqual(TEXT("zero open handles after leg playback test"), AUCPlanetHost::OpenHandleCount(), 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetLayerAtlasEdgesTest, "UnrealCitizen.Planet.LayerAtlasEdges", HostTestFlags)
+bool FUCPlanetLayerAtlasEdgesTest::RunTest(const FString&)
+{
+    // Real ucsim corpus planet tiles: verify packed layer posts match across same-level, 2:1 different-level,
+    // and cross-face edges with no step in any layer weight or snow.
+    FPlanetTestWorld TestWorld;
+    UWorld* World = TestWorld.World;
+    FEnablePlanetGuard Guard(1);
+
+    const TSharedRef<FJsonObject> Res = UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), MakeCorpusLoadJson());
+    if (!TestTrue(TEXT("load corpus planet"), Res->GetBoolField(TEXT("ok")))) return false;
+    AUCPlanetHost* Host = AUCPlanetHost::Find(World);
+    if (!TestTrue(TEXT("corpus baked"), PumpUntil(Host, [Host] { return Host->IsBakeReady(); }))) return false;
+
+    constexpr int32 Quads = int32(UC_PLANET_TILE_SIDE) - 3; // 64
+    constexpr int32 PostSide = Quads + 1;                   // 65
+    FSCTerrainLayerAtlas Atlas;
+    if (!TestTrue(TEXT("init CPU-mirror atlas"), Atlas.Init(PostSide, 6, 0, nullptr, /*bKeepCpuMirror*/ true)))
+        return false;
+
+    struct FUploadedTile
+    {
+        int32 Slot = INDEX_NONE;
+        float StepM = 0.f;
+        int32 Quads = 0;
+    };
+    auto DescribeAndUpload = [&](const FSCPlanetNode& Node, FUploadedTile& Out) -> bool {
+        UcPlanetTile UcTile = UCSim::Record<UcPlanetTile>();
+        TArray<UcPlanetPost> Posts;
+        if (!TestTrue(TEXT("QueryTile succeeded"), Host->QueryTile(Node, UcTile, Posts))) return false;
+        FSCDerivedMesh Mesh;
+        FUCPlanetTilePlacement Placement;
+        TArray<uint16> Packed;
+        FString Err;
+        if (!TestTrue(TEXT("UCPlanetTileMesh::Describe packed layers: ") + Err,
+                      UCPlanetTileMesh::Describe(UcTile, Posts, 10000.0, Mesh, Placement, Err, {}, false, &Packed)))
+            return false;
+        if (!TestEqual(TEXT("packed layer count is 65*65*4"), Packed.Num(), PostSide * PostSide * 4)) return false;
+        const int32 Slot = Atlas.Acquire();
+        if (!TestTrue(TEXT("acquired slot"), Slot != INDEX_NONE && Atlas.Upload(Slot, Packed))) return false;
+        Out = {Slot, Placement.StepM, Placement.Quads};
+        return true;
+    };
+
+    // 1. Same-level neighbours on Face 0: A=(0,2,1,1) east edge meets B=(0,2,2,1) west edge.
+    FUploadedTile TileA, TileB;
+    if (!DescribeAndUpload({0, 2, 1, 1}, TileA) || !DescribeAndUpload({0, 2, 2, 1}, TileB)) return false;
+    const float HalfA = 0.5f * TileA.Quads * TileA.StepM;
+    const float HalfB = 0.5f * TileB.Quads * TileB.StepM;
+    for (int32 S = 0; S <= 64; ++S)
+    {
+        const float LocalY = (float(S) - 0.5f * TileA.Quads) * TileA.StepM;
+        float WA[FSCTerrainLayerAtlas::MaxLayers], WB[FSCTerrainLayerAtlas::MaxLayers];
+        float SnowA = 0.f, SnowB = 0.f;
+        TestTrue(TEXT("sample A"), Atlas.SampleCell(TileA.Slot, +HalfA, LocalY, TileA.StepM, TileA.Quads, WA, SnowA));
+        TestTrue(TEXT("sample B"), Atlas.SampleCell(TileB.Slot, -HalfB, LocalY, TileB.StepM, TileB.Quads, WB, SnowB));
+        for (int32 L = 0; L < FSCTerrainLayerAtlas::MaxLayers; ++L)
+            if (FMath::Abs(WA[L] - WB[L]) > 1e-5f)
+                AddError(FString::Printf(TEXT("same-level edge mismatch post %d layer %d: %.5f vs %.5f"), S, L, WA[L], WB[L]));
+        if (FMath::Abs(SnowA - SnowB) > 1e-5f)
+            AddError(FString::Printf(TEXT("same-level snow mismatch post %d: %.5f vs %.5f"), S, SnowA, SnowB));
+    }
+
+    // 2. 2:1 different-level neighbours on Face 0: Coarse C=(0,1,0,0) east edge (Y=0..32) meets Fine F=(0,2,2,0) west edge (Y=0..64).
+    //    With CoarseEdgeMask bit 0 (-X) set on F, both sides must agree within 2/255 at even posts, odd posts, and between posts!
+    FUploadedTile CoarseC, FineF;
+    if (!DescribeAndUpload({0, 1, 0, 0}, CoarseC) || !DescribeAndUpload({0, 2, 2, 0}, FineF)) return false;
+    const float HalfC = 0.5f * CoarseC.Quads * CoarseC.StepM;
+    const float HalfF = 0.5f * FineF.Quads * FineF.StepM;
+    for (int32 Step = 0; Step <= 256; ++Step)
+    {
+        const float FinePostY = Step * 0.25f; // covers even posts, odd posts, and quarter-cell points between posts!
+        const float LocalYC = (FinePostY * 0.5f - 0.5f * CoarseC.Quads) * CoarseC.StepM;
+        const float LocalYF = (FinePostY - 0.5f * FineF.Quads) * FineF.StepM;
+        float WC[FSCTerrainLayerAtlas::MaxLayers], WF[FSCTerrainLayerAtlas::MaxLayers];
+        float SnowC = 0.f, SnowF = 0.f;
+        TestTrue(TEXT("sample coarse"), Atlas.SampleCell(CoarseC.Slot, +HalfC, LocalYC, CoarseC.StepM, CoarseC.Quads, WC, SnowC, 0));
+        TestTrue(TEXT("sample fine"), Atlas.SampleCell(FineF.Slot, -HalfF, LocalYF, FineF.StepM, FineF.Quads, WF, SnowF, /*CoarseEdgeMask*/ 1));
+        for (int32 L = 0; L < FSCTerrainLayerAtlas::MaxLayers; ++L)
+            if (FMath::Abs(WC[L] - WF[L]) > 2.0f / 255.0f)
+                AddError(FString::Printf(TEXT("2:1 LOD edge mismatch fine y=%.2f layer %d: %.5f vs %.5f"), FinePostY, L, WC[L], WF[L]));
+        if (FMath::Abs(SnowC - SnowF) > 2.0f / 255.0f)
+            AddError(FString::Printf(TEXT("2:1 LOD snow mismatch fine y=%.2f: %.5f vs %.5f"), FinePostY, SnowC, SnowF));
+    }
+
+    // 3. Cross-face neighbours: Face 0 east edge FA=(0,2,3,1) meets FB on adjacent cube face.
+    const FSCPlanetNode FaceA{0, 2, 3, 1};
+    const FSCPlanetNode FaceB = SCPlanetLattice::StepNode(FaceA, 1, 0);
+    TestTrue(TEXT("crossed cube face"), FaceB.Face != FaceA.Face);
+    FUploadedTile UpA, UpB;
+    if (!DescribeAndUpload(FaceA, UpA) || !DescribeAndUpload(FaceB, UpB)) return false;
+
+    double AU0, AU1, AV0, AV1, BU0, BU1, BV0, BV1;
+    SCPlanetLattice::NodeUVBounds(FaceA, AU0, AU1, AV0, AV1);
+    SCPlanetLattice::NodeUVBounds(FaceB, BU0, BU1, BV0, BV1);
+    const FVector AStart = SCPlanetLattice::DirectionUV(FaceA.Face, AU1, AV0);
+    const FVector AEnd = SCPlanetLattice::DirectionUV(FaceA.Face, AU1, AV1);
+    const float HalfFA = 0.5f * UpA.Quads * UpA.StepM;
+    const float HalfFB = 0.5f * UpB.Quads * UpB.StepM;
+    auto FindBLocal = [&](const FVector& Target, float& OutU, float& OutV) -> bool {
+        const double Corners[4][2] = {{BU0, BV0}, {BU1, BV0}, {BU1, BV1}, {BU0, BV1}};
+        const float Locals[4][2] = {{-HalfFB, -HalfFB}, {+HalfFB, -HalfFB}, {+HalfFB, +HalfFB}, {-HalfFB, +HalfFB}};
+        for (int32 C = 0; C < 4; ++C)
+            if (SCPlanetLattice::DirectionUV(FaceB.Face, Corners[C][0], Corners[C][1]).Equals(Target, 1e-6))
+            {
+                OutU = Locals[C][0]; OutV = Locals[C][1];
+                return true;
+            }
+        return false;
+    };
+    float BStartU = 0.f, BStartV = 0.f, BEndU = 0.f, BEndV = 0.f;
+    TestTrue(TEXT("cube edge start matched"), FindBLocal(AStart, BStartU, BStartV));
+    TestTrue(TEXT("cube edge end matched"), FindBLocal(AEnd, BEndU, BEndV));
+    for (int32 S = 0; S <= 64; ++S)
+    {
+        const float T = float(S) / 64.0f;
+        const float LocalVA = FMath::Lerp(-HalfFA, +HalfFA, T);
+        const float LocalUB = FMath::Lerp(BStartU, BEndU, T);
+        const float LocalVB = FMath::Lerp(BStartV, BEndV, T);
+        float W0[FSCTerrainLayerAtlas::MaxLayers], W1[FSCTerrainLayerAtlas::MaxLayers];
+        float Snow0 = 0.f, Snow1 = 0.f;
+        TestTrue(TEXT("sample face A"), Atlas.SampleCell(UpA.Slot, +HalfFA, LocalVA, UpA.StepM, UpA.Quads, W0, Snow0));
+        TestTrue(TEXT("sample face B"), Atlas.SampleCell(UpB.Slot, LocalUB, LocalVB, UpB.StepM, UpB.Quads, W1, Snow1));
+        for (int32 L = 0; L < FSCTerrainLayerAtlas::MaxLayers; ++L)
+            if (FMath::Abs(W0[L] - W1[L]) > 1e-5f)
+                AddError(FString::Printf(TEXT("cube-face edge mismatch post %d layer %d: %.5f vs %.5f"), S, L, W0[L], W1[L]));
+        if (FMath::Abs(Snow0 - Snow1) > 1e-5f)
+            AddError(FString::Printf(TEXT("cube-face snow mismatch post %d: %.5f vs %.5f"), S, Snow0, Snow1));
+    }
+
+    UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>());
+    TestEqual(TEXT("zero open handles after layer atlas edge test"), AUCPlanetHost::OpenHandleCount(), 0);
     return !HasAnyErrors();
 }
 #endif

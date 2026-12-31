@@ -644,7 +644,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
         Drawn->SetDefaultCustomPrimitiveDataFloat(1, float(Posts.CentreMm.Y) / 1000.f);
         Drawn->SetCustomPrimitiveDataFloat(0, float(Posts.CentreMm.X) / 1000.f);
         Drawn->SetCustomPrimitiveDataFloat(1, float(Posts.CentreMm.Y) / 1000.f);
-        FSCTerrainLayerAtlas::SetComponentSlot(*Drawn, Slot, float(Posts.StepMm) / 1000.f, Posts.Quads);
+        FSCTerrainLayerAtlas::SetComponentSlot(*Drawn, Slot, float(Posts.StepMm) / 1000.f, Posts.Quads, /*bPersistDefault*/ true);
         Drawn->RegisterComponent();
         return true;
     };

@@ -11,6 +11,8 @@
 #include "Planet/UCPlanetTileMesh.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Engine/StaticMesh.h"
+#include "RenderCommandFence.h"
+#include "SCTerrainLayerAtlas.h"
 #include "Tasks/Task.h"
 #include "UObject/StrongObjectPtr.h"
 #include <atomic>
@@ -71,7 +73,7 @@ class FUCPlanetTileBuilder final : public ISCPlanetTileBuilder
 public:
     FUCPlanetTileBuilder(AActor* InOwner, TSharedPtr<FUCPlanet> InPlanet, double InBodyRadiusM,
                          UMaterialInterface* InGroundMaterial, UMaterialInterface* InSeaMaterial = nullptr,
-                         TOptional<int32> InSeaMm = {});
+                         TOptional<int32> InSeaMm = {}, bool bInUseLayerAtlas = false);
     ~FUCPlanetTileBuilder() override;
 
     // ISCPlanetTileBuilder
@@ -84,8 +86,23 @@ public:
     void CancelAndJoin() override;
     ESCPlanetInstallStatus InstallMesh(FSCPlanetBuiltPayload& Payload, uint64& OutMeshHandle,
                                        double& OutInstallMs, FString& OutError) override;
+    bool UsesLayerAtlas() const override { return bUseLayerAtlas; }
+    void InitLayerAtlas(int32 MaxResidentTiles, int32 ExchangeHeadroom) override;
+    int32 AcquireLayerSlot() override;
+    bool UploadLayerSlot(int32 Slot, TConstArrayView<uint16> PackedPosts, double* OutMs = nullptr) override;
+    bool IsLayerSlotFenceComplete(uint64 RetiredComponentHandle, double* OutMs = nullptr) const override;
+    bool ReleaseLayerSlot(int32 Slot, uint64 RetiredComponentHandle, double* OutMs = nullptr) override;
+    bool ReleaseUnboundLayerSlot(int32 Slot) override;
+    bool BindLayerSlotToComponent(uint64 ComponentHandle, int32 LayerSlot,
+                                  float TileStepM, int32 TileQuads, double* OutMs = nullptr) override;
+    void SetTileCoarseEdges(uint64 ComponentHandle, uint8 CoarseEdgeMask) override;
+    void FlushLayerAtlasForShutdown() override;
+    int32 GetLayerAtlasCapacity() const override { return LayerAtlas.GetCapacity(); }
+    int32 GetLayerAtlasAllocatedCount() const override { return LayerAtlas.GetAllocatedCount(); }
+    int64 GetLayerAtlasMemoryBytes() const override { return LayerAtlas.GetMemoryBytes(); }
     uint64 RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form,
-                                 double* OutMs = nullptr) override;
+                                 double* OutMs = nullptr, int32 LayerSlot = INDEX_NONE,
+                                 float TileStepM = 0.0f, int32 TileQuads = 0) override;
     bool HasSceneProxy(uint64 ComponentHandle) const override;
     void DestroyTileComponent(uint64 ComponentHandle, double* OutMs = nullptr) override;
     void ReleaseMesh(uint64 MeshHandle, ESCPlanetTileForm Form, double* OutMs = nullptr) override;
@@ -125,15 +142,30 @@ private:
         ESCPlanetTileForm Form = ESCPlanetTileForm::Plain;
     };
 
+    struct FCompRecord
+    {
+        TWeakObjectPtr<UStaticMeshComponent> Comp;
+        int32 LayerSlot = INDEX_NONE;
+    };
+
+    struct FRetiredComponent
+    {
+        TWeakObjectPtr<UStaticMeshComponent> Comp;
+        FRenderCommandFence Fence;
+        int32 LayerSlot = INDEX_NONE;
+    };
+
     void StartWarmingPipelines();
 
     TWeakObjectPtr<AActor> Owner;
     TSharedPtr<FUCPlanet> Planet;
     double BodyRadiusM = 1000000.0;
     TOptional<int32> SeaMm;
+    bool bUseLayerAtlas = false;
     TStrongObjectPtr<UMaterialInterface> GroundMaterial;
     TStrongObjectPtr<UMaterialInterface> SeaMaterial;
     FBoundsAdapter BoundsAdapter;
+    FSCTerrainLayerAtlas LayerAtlas;
 
     TSharedPtr<std::atomic<bool>> bCancelled;
 #if SC_WITH_MESH_BUILDER
@@ -145,7 +177,8 @@ private:
 
     uint64 NextHandle = 1;
     TMap<uint64, FMeshRecord> Meshes;
-    TMap<uint64, TWeakObjectPtr<UStaticMeshComponent>> Components;
+    TMap<uint64, FCompRecord> Components;
+    TMap<uint64, FRetiredComponent> RetiredComponents;
 
     // Test hooks and counters
     TFunction<bool(const FSCPlanetNode&)> TileFailFilterForTest;

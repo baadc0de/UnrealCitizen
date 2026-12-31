@@ -91,7 +91,34 @@ if (AtlasSlot > 0.5)
     int2 c0 = clamp((int2)floor(gp), int2(0, 0), int2(quads - 1, quads - 1));
     float2 f = saturate(gp - (float2)c0);
     float cb[4] = { (1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y };
-    int2 off[4] = { int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 1) };
+    int2 p[4] = { c0, c0 + int2(1, 0), c0 + int2(0, 1), c0 + int2(1, 1) };
+
+    // On a 2:1 edge whose neighbour is coarser (4-bit CoarseEdges mask: 1=-X, 2=+X, 4=-Y, 8=+Y), replace the
+    // fine tile's odd edge post with the mean of its two adjacent even posts (0 extra texture reads).
+    uint coarseMask = (uint)round(max(CoarseEdges, 0.0));
+    if (coarseMask != 0u)
+    {
+        if ((coarseMask & 1u) != 0u && c0.x == 0)
+        {
+            if ((c0.y & 1) == 0) { cb[0] += 0.5 * cb[2]; cb[2] *= 0.5; p[2].y += 1; }
+            else                 { cb[2] += 0.5 * cb[0]; cb[0] *= 0.5; p[0].y -= 1; }
+        }
+        if ((coarseMask & 2u) != 0u && c0.x == quads - 1)
+        {
+            if ((c0.y & 1) == 0) { cb[1] += 0.5 * cb[3]; cb[3] *= 0.5; p[3].y += 1; }
+            else                 { cb[3] += 0.5 * cb[1]; cb[1] *= 0.5; p[1].y -= 1; }
+        }
+        if ((coarseMask & 4u) != 0u && c0.y == 0)
+        {
+            if ((c0.x & 1) == 0) { cb[0] += 0.5 * cb[1]; cb[1] *= 0.5; p[1].x += 1; }
+            else                 { cb[1] += 0.5 * cb[0]; cb[0] *= 0.5; p[0].x -= 1; }
+        }
+        if ((coarseMask & 8u) != 0u && c0.y == quads - 1)
+        {
+            if ((c0.x & 1) == 0) { cb[2] += 0.5 * cb[3]; cb[3] *= 0.5; p[3].x += 1; }
+            else                 { cb[3] += 0.5 * cb[2]; cb[2] *= 0.5; p[2].x -= 1; }
+        }
+    }
 
     uint uid[4] = { 255u, 255u, 255u, 255u };
     float uw[4] = { 0.0, 0.0, 0.0, 0.0 };
@@ -100,17 +127,22 @@ if (AtlasSlot > 0.5)
     [unroll]
     for (int k = 0; k < 4; ++k)
     {
-        uint4 h = f32tof16(Atlas.Load(int3(slotOrigin + c0 + off[k], 0)));
-        uint cid[3] = {
+        uint4 h = f32tof16(Atlas.Load(int3(slotOrigin + p[k], 0)));
+        uint cid[4] = {
             (((h.r >> 10) & 31u) - 1u) * 4u + ((h.r >> 8) & 3u),
             (((h.g >> 10) & 31u) - 1u) * 4u + ((h.g >> 8) & 3u),
-            (((h.b >> 10) & 31u) - 1u) * 4u + ((h.b >> 8) & 3u)
+            (((h.b >> 10) & 31u) - 1u) * 4u + ((h.b >> 8) & 3u),
+            (((h.a >> 10) & 31u) - 1u) * 4u + ((h.a >> 8) & 3u)
         };
-        float cw[3] = { (h.r & 255u) / 255.0, (h.g & 255u) / 255.0, (h.b & 255u) / 255.0 };
+        uint w0i = h.r & 255u;
+        uint w1i = h.g & 255u;
+        uint w2i = h.b & 255u;
+        uint w3i = (w0i + w1i + w2i < 255u) ? (255u - (w0i + w1i + w2i)) : 0u;
+        float cw[4] = { w0i / 255.0, w1i / 255.0, w2i / 255.0, w3i / 255.0 };
         snowW += cb[k] * ((h.a & 255u) / 255.0);
 
         [unroll]
-        for (int s = 0; s < 3; ++s)
+        for (int s = 0; s < 4; ++s)
         {
             float contrib = cb[k] * cw[s];
             if (contrib > 1e-4)

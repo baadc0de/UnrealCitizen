@@ -170,6 +170,51 @@ class GroundMaterialTests(unittest.TestCase):
         max_step = max(b - a for a, b in zip(weights, weights[1:]))
         self.assertLess(max_step, 0.06)
 
+    def test_four_layer_alpha_decode_and_coarse_edge_blend(self):
+        # Verify GROUND_SAMPLE decodes the 4th layer ID from alpha's upper 5 bits and implicit 255 - sum(0..2) weight.
+        self.assertIn("(((h.a >> 10) & 31u) - 1u) * 4u + ((h.a >> 8) & 3u)", GROUND_SAMPLE)
+        self.assertIn("255u - (w0i + w1i + w2i)", GROUND_SAMPLE)
+        self.assertIn("for (int s = 0; s < 4; ++s)", GROUND_SAMPLE)
+        self.assertIn("uint coarseMask = (uint)round(max(CoarseEdges, 0.0));", GROUND_SAMPLE)
+
+        # CPU check of the 4-layer pack/decode: [64, 63, 64, 64] must round-trip losslessly without scaling up.
+        def encode_half(lid, val):
+            return ((1 + (lid >> 2)) << 10) | ((lid & 3) << 8) | val
+
+        def decode_texel(h):
+            ids = [((((x >> 10) & 31) - 1) * 4 + ((x >> 8) & 3)) for x in h]
+            w0, w1, w2 = h[0] & 255, h[1] & 255, h[2] & 255
+            w3 = (255 - (w0 + w1 + w2)) if (w0 + w1 + w2) < 255 else 0
+            snow = h[3] & 255
+            return list(zip(ids, (w0, w1, w2, w3))), snow
+
+        packed = (encode_half(0, 64), encode_half(2, 64), encode_half(3, 64), encode_half(1, 77))
+        pairs, snow = decode_texel(packed)
+        recovered = {lid: w for lid, w in pairs}
+        self.assertEqual(recovered, {0: 64, 1: 63, 2: 64, 3: 64})
+        self.assertEqual(snow, 77)
+
+        # CPU check of the 2:1 coarse-edge odd-post blend: fine edge with coarseMask bit 0 (-X) matches coarse
+        # linear interpolation at even posts, odd posts, and fractional points between posts.
+        coarse_posts = [0.0, 0.8, 0.2]  # at coarse y = 0, 1, 2 (fine y = 0, 2, 4)
+        fine_posts = [0.0, 0.95, 0.8, 0.05, 0.2]  # sharp peaks/troughs at odd posts 1 and 3!
+        for step in range(41):
+            gy = step * 0.1  # 0.0 .. 4.0 along fine edge
+            y0 = min(3, int(math.floor(gy)))
+            fy = gy - y0
+            cb0, cb2 = 1.0 - fy, fy
+            p0y, p2y = y0, y0 + 1
+            if (y0 & 1) == 0:
+                cb0 += 0.5 * cb2; cb2 *= 0.5; p2y += 1
+            else:
+                cb2 += 0.5 * cb0; cb0 *= 0.5; p0y -= 1
+            fine_val = cb0 * fine_posts[p0y] + cb2 * fine_posts[p2y]
+            cy = gy * 0.5
+            cy0 = min(1, int(math.floor(cy)))
+            cfy = cy - cy0
+            coarse_val = (1.0 - cfy) * coarse_posts[cy0] + cfy * coarse_posts[cy0 + 1]
+            self.assertAlmostEqual(fine_val, coarse_val, places=6)
+
     def test_no_13m_squares_and_explicit_derivatives(self):
         script = (Path(planet_ground.__file__).with_name("create_materials.py")).read_text(encoding="utf-8")
         self.assertNotIn("GROUND_TURN", script)
