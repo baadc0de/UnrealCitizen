@@ -1,7 +1,9 @@
 // Static mesh partitioning, worker-thread Chaos derivation, and game-thread UObject construction.
 #include "SCMeshes.h"
+#include "Components.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/MeshNaniteSettings.h"
+#include "HAL/PlatformTLS.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 #include "Util/ColorConstants.h"
@@ -26,6 +28,9 @@
 #include "DistanceFieldAtlas.h"
 #include "MeshCardBuild.h"
 #endif
+
+FSCPlainMeshData::FSCPlainMeshData() = default;
+FSCPlainMeshData::~FSCPlainMeshData() = default;
 
 FSCDerivedMesh FSCMeshes::Select(const FSCDerivedMesh& Data, const TArray<FTriangleID>& Triangles)
 {
@@ -191,6 +196,146 @@ FMeshNaniteSettings FSCMeshes::NaniteSettings(const FSCDerivedMesh& Data)
 
 namespace
 {
+struct FExtractedSection
+{
+    int32 MaterialIndex = 0;
+    uint32 FirstIndex = 0;
+    uint32 NumTriangles = 0;
+    uint32 MinVertexIndex = 0;
+    uint32 MaxVertexIndex = 0;
+};
+
+double MillisecondsSince(double& Clock)
+{
+    const double Now = FPlatformTime::Seconds();
+    const double Elapsed = (Now - Clock) * 1000.0;
+    Clock = Now;
+    return Elapsed;
+}
+
+// Worker-safe extraction shared by plain and runtime-Nanite builds: positions, tangents, all UV channels, sRGB
+// vertex colours, indices and sections in polygon-group order. Touches no UObjects.
+bool ExtractMeshData(const FSCDerivedMesh& Data, FMeshBuildVertexData& OutVertices, TArray<uint32>& OutIndices,
+                     TArray<FExtractedSection>& OutSections, FString& Error)
+{
+    const FMeshDescription& Description = Data.Description;
+    if (Description.Triangles().Num() == 0)
+    {
+        Error = TEXT("no triangles");
+        return false;
+    }
+    const FStaticMeshConstAttributes Attributes(Description);
+    const auto Positions = Attributes.GetVertexPositions();
+    if (!Positions.IsValid())
+    {
+        Error = TEXT("missing vertex positions");
+        return false;
+    }
+    const auto Normals = Attributes.GetVertexInstanceNormals();
+    const auto Tangents = Attributes.GetVertexInstanceTangents();
+    const auto Signs = Attributes.GetVertexInstanceBinormalSigns();
+    const auto Colors = Attributes.GetVertexInstanceColors();
+    const auto UVs = Attributes.GetVertexInstanceUVs();
+    const int32 SourceUVs = UVs.IsValid() ? UVs.GetNumChannels() : 0;
+    if (SourceUVs > MAX_STATIC_TEXCOORDS)
+    {
+        Error = TEXT("too many UV channels");
+        return false;
+    }
+    const int32 NumUVs = FMath::Max(1, SourceUVs);
+    const int32 NumCorners = Description.VertexInstances().Num();
+    OutVertices.Empty(NumCorners, NumUVs);
+    OutVertices.Color.Reserve(NumCorners);
+
+    TArray<uint32> IndexByCorner;
+    IndexByCorner.SetNumUninitialized(Description.VertexInstances().GetArraySize());
+    for (const FVertexInstanceID Corner : Description.VertexInstances().GetElementIDs())
+    {
+        const FVector3f Normal = Normals.IsValid() ? Normals[Corner] : FVector3f::ZAxisVector;
+        const FVector3f Tangent = Tangents.IsValid() ? Tangents[Corner] : FVector3f::XAxisVector;
+        const float Sign = Signs.IsValid() ? Signs[Corner] : 1.0f;
+        IndexByCorner[Corner.GetValue()] = OutVertices.Position.Add(Positions[Description.GetVertexInstanceVertex(Corner)]);
+        OutVertices.TangentX.Add(Tangent);
+        OutVertices.TangentY.Add((Normal ^ Tangent).GetSafeNormal() * Sign);
+        OutVertices.TangentZ.Add(Normal);
+        OutVertices.Color.Add(Colors.IsValid() ? FLinearColor(Colors[Corner]).ToFColorSRGB() : FColor::White);
+        for (int32 Channel = 0; Channel < NumUVs; ++Channel)
+            OutVertices.UVs[Channel].Add(Channel < SourceUVs ? UVs.Get(Corner, Channel) : FVector2f::ZeroVector);
+    }
+
+    OutIndices.Reserve(Description.Triangles().Num() * 3);
+    for (const FPolygonGroupID Group : Description.PolygonGroups().GetElementIDs())
+    {
+        const auto Triangles = Description.GetPolygonGroupTriangles(Group);
+        if (Triangles.IsEmpty()) continue;
+        if (!Data.MaterialNames.IsValidIndex(Group.GetValue()))
+        {
+            Error = TEXT("render section has no matching import slot");
+            return false;
+        }
+        FExtractedSection Section;
+        Section.MaterialIndex = Group.GetValue();
+        Section.FirstIndex = uint32(OutIndices.Num());
+        Section.NumTriangles = uint32(Triangles.Num());
+        Section.MinVertexIndex = MAX_uint32;
+        Section.MaxVertexIndex = 0;
+        for (const FTriangleID Triangle : Triangles)
+            for (const FVertexInstanceID Corner : Description.GetTriangleVertexInstances(Triangle))
+            {
+                const uint32 Index = IndexByCorner[Corner.GetValue()];
+                Section.MinVertexIndex = FMath::Min(Section.MinVertexIndex, Index);
+                Section.MaxVertexIndex = FMath::Max(Section.MaxVertexIndex, Index);
+                OutIndices.Add(Index);
+            }
+        OutSections.Add(Section);
+    }
+    if (OutSections.IsEmpty() || OutIndices.IsEmpty())
+    {
+        Error = TEXT("no triangles");
+        return false;
+    }
+    return true;
+}
+
+void InstallPlainOnMesh(UStaticMesh& Mesh, FSCPlainMeshData& Built, bool bEnableCollision)
+{
+    check(IsInGameThread() && Built.Render);
+    if (Mesh.AreRenderingResourcesInitialized())
+    {
+        Mesh.ReleaseResources();
+        Mesh.ReleaseResourcesFence.Wait();
+    }
+    Mesh.NeverStream = true;
+    Mesh.bSupportRayTracing = true;
+    for (int32 SlotIndex = 0; SlotIndex < Mesh.GetStaticMaterials().Num(); ++SlotIndex)
+    {
+        if (const FMeshUVChannelInfo* Density = Built.UVDensities.Find(SlotIndex))
+            Mesh.GetStaticMaterials()[SlotIndex].UVChannelData = *Density;
+        else if (!Mesh.GetStaticMaterials()[SlotIndex].UVChannelData.bInitialized)
+            Mesh.GetStaticMaterials()[SlotIndex].UVChannelData = FMeshUVChannelInfo(0.0f);
+    }
+    FStaticMeshLODResources& LOD = Built.Render->LODResources[0];
+    for (FStaticMeshSection& Section : LOD.Sections) Section.bEnableCollision = bEnableCollision;
+#if WITH_EDITOR
+    // In uncooked editor targets FStaticMeshRenderData::InitResources runs ResolveSectionInfo, which overwrites each
+    // LOD section's MaterialIndex and flags from SectionInfoMap; populate it first so sections survive intact.
+    for (int32 SectionIndex = 0; SectionIndex < LOD.Sections.Num(); ++SectionIndex)
+    {
+        const FStaticMeshSection& Section = LOD.Sections[SectionIndex];
+        FMeshSectionInfo Info(Section.MaterialIndex);
+        Info.bEnableCollision = Section.bEnableCollision;
+        Info.bCastShadow = Section.bCastShadow;
+        Info.bVisibleInRayTracing = Section.bVisibleInRayTracing;
+        Info.bAffectDistanceFieldLighting = Section.bAffectDistanceFieldLighting;
+        Info.bForceOpaque = Section.bForceOpaque;
+        Mesh.GetSectionInfoMap().Set(0, SectionIndex, Info);
+    }
+#endif
+    Mesh.SetRenderData(MoveTemp(Built.Render));
+    Mesh.InitResources();
+    Mesh.CalculateExtendedBounds();
+}
+
 void CommitSource(UStaticMesh& Mesh)
 {
 #if WITH_EDITOR
@@ -263,20 +408,12 @@ UStaticMesh* ConfigureMesh(const FSCDerivedMesh& Data, UObject* Outer, FName Nam
 #endif
     return Mesh;
 }
-void BuildRuntime(UStaticMesh* Mesh, const FSCDerivedMesh& Data, bool bCoarseProxy = false)
+bool BuildRuntime(UStaticMesh* Mesh, const FSCDerivedMesh& Data, bool bEnableCollision, FString& Error)
 {
-    UStaticMesh::FBuildMeshDescriptionsParams Params;
-    Params.bFastBuild = true;
-    Params.bAllowCpuAccess = false;
-    Params.bBuildSimpleCollision = false;
-    if (bCoarseProxy)
-    {
-        Params.bCommitMeshDescription = false;
-        auto& LOD = Params.PerLODOverrides.AddDefaulted_GetRef();
-        LOD.bUseFullPrecisionUVs = true;
-        LOD.bUseHighPrecisionTangentBasis = true;
-    }
-    Mesh->BuildFromMeshDescriptions({&Data.Description}, Params);
+    auto Built = FSCMeshes::BuildPlain(Data, Error);
+    if (!Built) return false;
+    InstallPlainOnMesh(*Mesh, *Built, bEnableCollision);
+    return true;
 }
 void AwaitRepresentations(UStaticMesh* Mesh, FSCMeshBuildStats& Stats)
 {
@@ -375,14 +512,17 @@ UStaticMesh* FSCMeshes::Instantiate(const FSCDerivedMesh& Data, UObject* Outer, 
     if (Data.Description.Triangles().Num() == 0) return Mesh;
     const double Start = FPlatformTime::Seconds();
 #if WITH_EDITOR
-    if (bCoarseProxy) BuildRuntime(Mesh, Data, true);
+    if (bCoarseProxy)
+    {
+        if (!BuildRuntime(Mesh, Data, bBuildCollision, Error)) return nullptr;
+    }
     else
     {
         Mesh->Build(true);
         FStaticMeshCompilingManager::Get().FinishCompilation({Mesh});
     }
 #else
-    BuildRuntime(Mesh, Data);
+    if (!BuildRuntime(Mesh, Data, bBuildCollision, Error)) return nullptr;
 #endif
     Stats.BuildSeconds = FPlatformTime::Seconds() - Start;
     if (!bCoarseProxy) AwaitRepresentations(Mesh, Stats);
@@ -409,7 +549,8 @@ void FSCMeshes::SubmitFineBuild(UStaticMesh* Mesh, const FSCDerivedMesh& Data)
 #if WITH_EDITOR
     Mesh->Build(true);
 #else
-    BuildRuntime(Mesh, Data);
+    FString Ignored;
+    BuildRuntime(Mesh, Data, !Data.CollisionBytes.IsEmpty(), Ignored);
 #endif
 }
 
@@ -443,6 +584,150 @@ bool FSCMeshes::FinishFineBuild(UStaticMesh* Mesh, const FSCDerivedMesh& Data, U
         bBuildCollision ? Proxy->GetPartial<FStaticMeshEngineData>().GetBodySetup() : nullptr);
 }
 
+TUniquePtr<FSCPlainMeshData> FSCMeshes::BuildPlain(const FSCDerivedMesh& Data, FString& Error)
+{
+    double Clock = FPlatformTime::Seconds();
+    FMeshBuildVertexData Vertices;
+    TArray<uint32> Indices;
+    TArray<FExtractedSection> Sections;
+    if (!ExtractMeshData(Data, Vertices, Indices, Sections, Error)) return nullptr;
+
+    auto Result = MakeUnique<FSCPlainMeshData>();
+    Result->MaterialSlots = Data.MaterialNames.Num();
+    auto& Stats = Result->Stats;
+    Stats.Triangles = Indices.Num() / 3;
+    Stats.BuildThread = FPlatformTLS::GetCurrentThreadId();
+    Stats.bBuiltOnGameThread = IsInGameThread();
+
+    Result->Render = MakeUnique<FStaticMeshRenderData>();
+    FStaticMeshRenderData& Render = *Result->Render;
+    Render.AllocateLODResources(1);
+    FStaticMeshLODResources& LOD = Render.LODResources[0];
+
+    Render.Bounds = FBoxSphereBounds(FBoxSphereBounds3f(Vertices.Position.GetData(), Vertices.Position.Num()));
+    LOD.SourceMeshBounds = Render.Bounds;
+
+    const FConstMeshBuildVertexView View = MakeConstMeshBuildVertexView(Vertices);
+    LOD.VertexBuffers.PositionVertexBuffer.Init(View, false);
+    FStaticMeshVertexBufferFlags Flags;
+    Flags.bNeedsCPUAccess = false;
+    LOD.VertexBuffers.StaticMeshVertexBuffer.SetUseFullPrecisionUVs(true);
+    LOD.VertexBuffers.StaticMeshVertexBuffer.SetUseHighPrecisionTangentBasis(true);
+    LOD.VertexBuffers.StaticMeshVertexBuffer.Init(View, Flags);
+    LOD.bHasColorVertexData = true;
+    LOD.VertexBuffers.ColorVertexBuffer.Init(View, false);
+
+    // UV densities in cm per UV unit, per section (editor-only fields) and per material slot (texture streaming).
+    struct FAreas
+    {
+        double World = 0;
+        double Flat[MAX_STATIC_TEXCOORDS] = {};
+    };
+    TMap<int32, FAreas> MaterialAreas;
+    const int32 NumUVs = Vertices.UVs.Num();
+    const int32 StreamUVs = FMath::Min(NumUVs, int32(MAX_TEXCOORDS));
+
+    for (const FExtractedSection& From : Sections)
+    {
+        FStaticMeshSection& To = LOD.Sections.AddDefaulted_GetRef();
+        To.MaterialIndex = From.MaterialIndex;
+        To.FirstIndex = From.FirstIndex;
+        To.NumTriangles = From.NumTriangles;
+        To.MinVertexIndex = From.MinVertexIndex;
+        To.MaxVertexIndex = From.MaxVertexIndex;
+        To.bEnableCollision = false;
+        To.bCastShadow = true;
+        To.bVisibleInRayTracing = true;
+        To.bAffectDistanceFieldLighting = false;
+        To.bForceOpaque = false;
+
+        FAreas SectionAreas;
+        for (uint32 I = From.FirstIndex; I < From.FirstIndex + From.NumTriangles * 3; I += 3)
+        {
+            const uint32 A = Indices[I], B = Indices[I + 1], C = Indices[I + 2];
+            SectionAreas.World += ((Vertices.Position[B] - Vertices.Position[A]) ^ (Vertices.Position[C] - Vertices.Position[A])).Size();
+            for (int32 Channel = 0; Channel < NumUVs; ++Channel)
+            {
+                const auto& UV = Vertices.UVs[Channel];
+                SectionAreas.Flat[Channel] += FMath::Abs((UV[B] - UV[A]) ^ (UV[C] - UV[A]));
+            }
+        }
+        FAreas& MaterialSum = MaterialAreas.FindOrAdd(From.MaterialIndex);
+        MaterialSum.World += SectionAreas.World;
+        for (int32 Channel = 0; Channel < NumUVs; ++Channel)
+        {
+            MaterialSum.Flat[Channel] += SectionAreas.Flat[Channel];
+#if WITH_EDITORONLY_DATA
+            if (SectionAreas.Flat[Channel] > 0.0)
+            {
+                To.UVDensities[Channel] = float(FMath::Sqrt(SectionAreas.World / SectionAreas.Flat[Channel]));
+                To.Weights[Channel] = float(SectionAreas.World);
+            }
+#endif
+        }
+    }
+    for (const auto& [Material, Sum] : MaterialAreas)
+    {
+        FMeshUVChannelInfo& Density = Result->UVDensities.Add(Material, FMeshUVChannelInfo(0.0f));
+        for (int32 Channel = 0; Channel < StreamUVs; ++Channel)
+            if (Sum.Flat[Channel] > 0.0) Density.LocalUVDensities[Channel] = float(FMath::Sqrt(Sum.World / Sum.Flat[Channel]));
+    }
+
+    LOD.IndexBuffer.SetIndices(Indices,
+        Vertices.Position.Num() > MAX_uint16 ? EIndexBufferStride::Force32Bit : EIndexBufferStride::Force16Bit);
+    LOD.bBuffersInlined = true;
+
+    const int64 NumVertices = Vertices.Position.Num();
+    const int64 Bytes = NumVertices * LOD.VertexBuffers.PositionVertexBuffer.GetStride() +
+                        int64(LOD.VertexBuffers.StaticMeshVertexBuffer.GetResourceSize()) +
+                        NumVertices * LOD.VertexBuffers.ColorVertexBuffer.GetStride() +
+                        int64(LOD.IndexBuffer.GetIndexDataSize());
+    LOD.BuffersSize = uint32(FMath::Min<int64>(Bytes, MAX_uint32));
+    Render.ScreenSize[0].Default = 1.0f;
+    Render.NumInlinedLODs = 1;
+    Render.CurrentFirstLODIdx = 0;
+    Stats.Bytes = Bytes;
+    Stats.BuildMs = MillisecondsSince(Clock);
+
+#if RHI_RAYTRACING
+#if WITH_EDITOR
+    Render.InitializeRayTracingRepresentationFromRenderingLODs();
+#else
+    if (IsRayTracingAllowed()) Render.InitializeRayTracingRepresentationFromRenderingLODs();
+#endif
+#endif
+    Stats.RayTracingMs = MillisecondsSince(Clock);
+    return Result;
+}
+
+UStaticMesh* FSCMeshes::InstallPlain(FSCPlainMeshData& Built, UObject* Outer, FName Name,
+    TConstArrayView<UMaterialInterface*> Materials, FSCMeshBuildStats& Stats, FString& Error)
+{
+    check(IsInGameThread());
+    if (!Built.Render || Built.Render->LODResources.IsEmpty())
+    {
+        Error = TEXT("plain mesh has no render data");
+        return nullptr;
+    }
+    const double Start = FPlatformTime::Seconds();
+    UStaticMesh* Mesh = NewObject<UStaticMesh>(Outer ? Outer : GetTransientPackage(), Name, RF_Transient);
+    const int32 SlotCount = FMath::Max(Built.MaterialSlots, Materials.Num());
+    for (int32 I = 0; I < SlotCount; ++I)
+    {
+        UMaterialInterface* Mat = I < Materials.Num() && Materials[I] ? Materials[I] : UMaterial::GetDefaultMaterial(MD_Surface);
+        Mesh->GetStaticMaterials().Add(FStaticMaterial(Mat, FName(*FString::Printf(TEXT("Slot_%d"), I))));
+    }
+    InstallPlainOnMesh(*Mesh, Built, /*bEnableCollision*/ false);
+    Built.Stats.InstallMs = (FPlatformTime::Seconds() - Start) * 1000.0;
+
+    Stats = FSCMeshBuildStats();
+    Stats.Triangles = Built.Stats.Triangles;
+    Stats.BuildSeconds = Built.Stats.WorkerMs() / 1000.0;
+    Stats.NaniteReason = TEXT("disabled:plain");
+    FSCDerivedMesh Empty;
+    return FinishMesh(Mesh, Empty, /*bBuildCollision*/ false, Stats, Error) ? Mesh : nullptr;
+}
+
 #if SC_WITH_MESH_BUILDER
 TUniquePtr<FSCRuntimeMeshData> FSCMeshes::BuildRuntimeNanite(const FSCDerivedMesh& Data, const FString& Label,
     FString& Error, const FSCRuntimeMeshCancel* Cancel)
@@ -452,45 +737,13 @@ TUniquePtr<FSCRuntimeMeshData> FSCMeshes::BuildRuntimeNanite(const FSCDerivedMes
         Error = TEXT("no eligible geometry or build cancelled");
         return nullptr;
     }
-    const FMeshDescription& Description = Data.Description;
-    const FStaticMeshConstAttributes Attributes(Description);
-    const auto Positions = Attributes.GetVertexPositions();
-    const auto Normals = Attributes.GetVertexInstanceNormals();
-    const auto Tangents = Attributes.GetVertexInstanceTangents();
-    const auto Signs = Attributes.GetVertexInstanceBinormalSigns();
-    const auto Colors = Attributes.GetVertexInstanceColors();
-    const auto UVs = Attributes.GetVertexInstanceUVs();
     FSCRuntimeMeshSource Source;
     Source.Name = Label;
-    auto& Vertices = Source.Vertices;
-    Vertices.UVs.SetNum(FMath::Max(1, UVs.GetNumChannels()));
-    TArray<uint32> IndexByCorner;
-    IndexByCorner.SetNumUninitialized(Description.VertexInstances().GetArraySize());
-    for (const FVertexInstanceID Corner : Description.VertexInstances().GetElementIDs())
-    {
-        IndexByCorner[Corner.GetValue()] = Vertices.Position.Add(Positions[Description.GetVertexInstanceVertex(Corner)]);
-        Vertices.TangentX.Add(Tangents[Corner]);
-        Vertices.TangentY.Add((Normals[Corner] ^ Tangents[Corner]).GetSafeNormal() * Signs[Corner]);
-        Vertices.TangentZ.Add(Normals[Corner]);
-        Vertices.Color.Add(FLinearColor(Colors[Corner]).ToFColorSRGB());
-        for (int32 Channel = 0; Channel < Vertices.UVs.Num(); ++Channel)
-            Vertices.UVs[Channel].Add(Channel < UVs.GetNumChannels() ? UVs.Get(Corner, Channel) : FVector2f::ZeroVector);
-    }
-    Source.Indices.Reserve(Description.Triangles().Num() * 3);
-    for (const FPolygonGroupID Group : Description.PolygonGroups().GetElementIDs())
-    {
-        const auto Triangles = Description.GetPolygonGroupTriangles(Group);
-        if (Triangles.IsEmpty()) continue;
-        if (!Data.MaterialNames.IsValidIndex(Group.GetValue()))
-        {
-            Error = TEXT("render section has no matching import slot");
-            return nullptr;
-        }
-        Source.Sections.Add({Group.GetValue(), uint32(Source.Indices.Num()), uint32(Triangles.Num())});
-        for (const FTriangleID Triangle : Triangles)
-            for (const FVertexInstanceID Corner : Description.GetTriangleVertexInstances(Triangle))
-                Source.Indices.Add(IndexByCorner[Corner.GetValue()]);
-    }
+    TArray<FExtractedSection> Sections;
+    if (!ExtractMeshData(Data, Source.Vertices, Source.Indices, Sections, Error)) return nullptr;
+    Source.Sections.Reserve(Sections.Num());
+    for (const FExtractedSection& Section : Sections)
+        Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles});
     FSCRuntimeMeshOptions Options;
     Options.bCollision = false; // The importer has the exact, unsplit Chaos geometry.
     const FMeshNaniteSettings Settings = NaniteSettings(Data);

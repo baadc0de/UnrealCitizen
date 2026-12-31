@@ -3,6 +3,7 @@
 #include "Engine/StaticMesh.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
+#include "RenderingThread.h"
 #include "Tasks/Task.h"
 #include "UObject/Package.h"
 
@@ -136,6 +137,50 @@ bool FSCRuntimeMeshCancelTest::RunTest(const FString&)
     Cancel.Cancel();
     TestFalse(TEXT("a cancelled build returns data"), Build.GetResult());
     TestEqual(TEXT("reason"), Error, FString(TEXT("cancelled")));
+    return !HasAnyErrors();
+}
+
+// WP-W9 pull request C: early release gives back root pages and render resources before any garbage collection,
+// calling twice is harmless, and GC afterwards does not double-subtract.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRuntimeMeshEarlyReleaseTest, "SCBridge.RuntimeMesh.EarlyRelease", EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FSCRuntimeMeshEarlyReleaseTest::RunTest(const FString&)
+{
+    SCRuntimeMesh::Prepare();
+    FString Error;
+    const auto Built = SCRuntimeMesh::Build(Bump(16), {}, Error);
+    if (!TestNotNull(*Error, Built.Get())) return false;
+    const uint32 Before = SCRuntimeMesh::UsedPages();
+    UStaticMesh* Mesh = SCRuntimeMesh::Install(*Built, nullptr, {nullptr, nullptr}, Error);
+    if (!TestNotNull(*Error, Mesh)) return false;
+    TestEqual(TEXT("installed mesh holds its root pages"), SCRuntimeMesh::UsedPages(), Before + Built->Stats.Pages);
+    TestTrue(TEXT("render resources are initialized"), Mesh->AreRenderingResourcesInitialized());
+
+    SCRuntimeMesh::Release(Mesh);
+    TestEqual(TEXT("released mesh returns its pages before any collection"), SCRuntimeMesh::UsedPages(), Before);
+    TestFalse(TEXT("render resources are released"), Mesh->AreRenderingResourcesInitialized());
+
+    // Twice, null and a non-runtime mesh are harmless.
+    SCRuntimeMesh::Release(Mesh);
+    SCRuntimeMesh::Release(nullptr);
+    UStaticMesh* Other = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
+    SCRuntimeMesh::Release(Other);
+    TestEqual(TEXT("second release does not change UsedPages"), SCRuntimeMesh::UsedPages(), Before);
+    FlushRenderingCommands();
+
+    // A later Install sees the freed budget, and GC after early release does not double-subtract.
+    const auto Second = SCRuntimeMesh::Build(Bump(8), {}, Error);
+    if (!TestNotNull(*Error, Second.Get())) return false;
+    UStaticMesh* Mesh2 = SCRuntimeMesh::Install(*Second, nullptr, {nullptr, nullptr}, Error);
+    if (!TestNotNull(*Error, Mesh2)) return false;
+    TestEqual(TEXT("second install counts only its own pages"), SCRuntimeMesh::UsedPages(), Before + Second->Stats.Pages);
+    SCRuntimeMesh::Release(Mesh2);
+    TestEqual(TEXT("second mesh returns its pages immediately"), SCRuntimeMesh::UsedPages(), Before);
+
+    Mesh->MarkAsGarbage();
+    Mesh2->MarkAsGarbage();
+    Other->MarkAsGarbage();
+    CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+    TestEqual(TEXT("GC after early release leaves UsedPages exact"), SCRuntimeMesh::UsedPages(), Before);
     return !HasAnyErrors();
 }
 #endif
