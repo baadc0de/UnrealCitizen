@@ -10,6 +10,7 @@ class AExponentialHeightFog;
 class ASkyAtmosphere;
 class ASkyLight;
 class UExponentialHeightFogComponent;
+class USCCloudCoverageData;
 class UVolumetricCloudComponent;
 class UWorld;
 
@@ -73,7 +74,7 @@ private:
     void RemoveRays(bool bLeaving = false);
     TWeakObjectPtr<AActor> Cloud;
     FSCSkyCloudState ShownClouds;
-    TArray<FColor> WeatherCells;
+    TWeakObjectPtr<USCCloudCoverageData> WeatherCoverage;
     FVector CloudUp = FVector::UpVector;
     TFunction<void()> RestoreCloudSun;
     TSharedPtr<class FSCCloudSampling> CloudSampling;

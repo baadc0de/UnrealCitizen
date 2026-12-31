@@ -170,7 +170,7 @@ pub trait Sky: Send + Sync {
 | mobiGlas; the viewer | local hour, next sunrise and sunset, a short forecast, because with a day that is not 24 h nobody can guess dusk; the viewer fills the state from a preset of hour, heading and one of a few weathers |
 | Importer | air colours, cloud profile table, noise volumes, rain textures from the game's data |
 
-A prepared level holds the sun, sky light and air as actors, and a test demands exactly one of each [P `SCPrepareValleyTests.cpp:387-392`]. `Install` takes those over. Cloud state defaults to clear, and prepared hangars have no cloud layer. Outdoors sets weather in the Sun panel or through `/sky` with `weather` set to `clear`, `broken`, `deck` or `storm`. The Sun panel and `low_cloud_quality` select the lower cloud budget.
+A prepared level holds the sun, sky light and air as actors, and a test demands exactly one of each [P `SCPrepareValleyTests.cpp:387-392`]. `Install` takes those over. Cloud state defaults to clear, and prepared hangars have no cloud layer. Outdoors sets weather in the Sun panel or through `/sky` with `weather` set to `clear`, `broken`, `deck` or `storm`. The Sun panel and `low_cloud_quality` select the lower cloud budget. The fixed weathers load baked coverage maps and a shared noise volume. On first entry, generating these used to block the game thread for 15.1 ms for coverage and 26.8 ms for noise [M].
 
 **Tests that stay** (those of the crate: `crates/uc-planet/tests/sky.rs`): one witness of nodes, storm lists and strikes on both systems, pinned there and a line of `uc-bot`; the sun directions in `ucsim/tests/sky.rs`; a node alone equals the same node of a batch and from both faces of an edge; late join; a storm's passport equal in Rust, in the window and in the whole-body set within a texel; cover per hour over 48 h stays level; the clouds are bands, in every direction, with thin flanks, and travel with the wind; the mean wind is the maps' (`climate::winds`), storms go with it and lows turn with the body; mean rain over 2,000 h follows the climate (`mean_rain_follows_the_climate`, one to two minutes, so it is `#[ignore]`d); wind changes by at most a stated amount a tick and a metre.
 
@@ -188,7 +188,7 @@ docs/06 §10 has one row "sky and water": 1.2 ms on the RTX 4090, 2 ms on the RT
 | Rain or snow, wet surfaces | 0.4 | 1.0 | [A]; 2.8 ms on a PS3 for a full rain |
 | **Sky in rain** | **3.0** | **5.0** | [C] |
 
-Outdoors marches up to 26 km with 192 samples at Default and about 62 at Low. The ray-length ramp reaches the cap at 5 km, with a minimum of 12 samples. Mode 0 starts history at 4 km. Shadow density fades from 8 to 20 km across the sun's projection. The deck and storm use exposure biases of −0.65 and −1.65 stops under cover. The weather grid blends each bias out as the overhead cover thins on the climb.
+Outdoors marches up to 26 km with 192 samples at Default and about 62 at Low. The ray-length ramp reaches the cap at 5 km, with a minimum of 12 samples. Mode 0 starts history at 4 km. Shadow density fades to zero across the sun's projection by the configured 12 km extent less one full snap (9 km by default). The deck and storm use exposure biases of −0.65 and −1.65 stops under cover. The weather grid blends each bias out as the overhead cover thins on the climb.
 
 **Outdoors [M].** RTX 4090, one Gladius, native TSR, 40° sun. Each cell gives the median cloud and whole-frame GPU times in ms. Cloud time sums tracing, reconstruction, compositing and the shadow map per frame. Sky-light capture is part of the whole frame. Clear and 2160p are the Run 8 reference. The updated 1080p weather CSVs are in `out/outdoors-clouds/run9-cost`.
 
@@ -295,7 +295,7 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 
 1. The cloud layer's even steps are too coarse in flight, or it smears at 1,200 m/s. Nobody has published one system for orbit, fast flight and foot with its cost.
 2. The frame has no room: 1.75 ms are left on the RTX 4090 before the planet's tiles, a ship and 4K, and the frames after a step of the sun already take more than that; nothing at all is known of the RTX 3080.
-3. The budgets of the picture are assumed; only the cost of a node is measured (section 6).
+3. Section 10 measures the cloud layer and shadows in Outdoors on the RTX 4090. The RTX 3080 budget and the combined planet, cloud and mist budget are still estimates.
 4. Shell, layer and mist disagree in brightness or cover, and the handover shows.
 5. Sight between 160 m and about 3 km has no proven form.
 6. Bright sky, dark ship: a sun of 8,000 lux already clipped white from inside a hold; in Basic lighting a bright sky may leak into closed ships [A].

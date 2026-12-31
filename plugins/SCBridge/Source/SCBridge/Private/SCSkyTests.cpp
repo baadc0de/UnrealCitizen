@@ -18,6 +18,7 @@
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -153,14 +154,29 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     TestEqual(TEXT("the material gets wind"), Material->K2_GetVectorParameterValue(TEXT("WindKm")), FLinearColor(1, 2, 0, 0));
     State.Clouds.Seed = 7;
     Sky.Apply(State);
-    TestTrue(TEXT("the seed changes the coverage input"), Coverage != Material->K2_GetTextureParameterValue(TEXT("Coverage")));
-    Coverage = Material->K2_GetTextureParameterValue(TEXT("Coverage"));
+    TestTrue(TEXT("the seed shifts the baked weather"),
+        Material->K2_GetVectorParameterValue(TEXT("WindKm")) != FLinearColor(1, 2, 0, 0));
+    TestTrue(TEXT("the seed reuses the baked map"), Coverage == Material->K2_GetTextureParameterValue(TEXT("Coverage")));
     const float BrokenSkyBounce = Material->K2_GetScalarParameterValue(TEXT("SkyBounce"));
     State.Clouds.Weather = ESCSkyWeather::Storm;
     Sky.Apply(State);
     TestTrue(TEXT("weather replaces coverage on the same layer"), Count() == 1 &&
         Coverage != Material->K2_GetTextureParameterValue(TEXT("Coverage")));
     TestTrue(TEXT("storm admits less sky light than broken cloud"), Material->K2_GetScalarParameterValue(TEXT("SkyBounce")) < BrokenSkyBounce);
+    const auto* Snap = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricCloud.ShadowMap.SnapLength"));
+    if (!TestNotNull(TEXT("the renderer's shadow snap setting"), Snap)) return false;
+    const FMaterialParameterInfo ReachParameter(TEXT("ShadowReachKm"));
+    float DefaultReach;
+    TestTrue(TEXT("the cloud material exposes its shadow reach"), Material->GetMaterial()->GetScalarParameterValue(ReachParameter, DefaultReach));
+    const float SafeReach = Light->CloudShadowExtent - Snap->GetFloat();
+    for (const ESCSkyWeather Weather : {ESCSkyWeather::Broken, ESCSkyWeather::Deck, ESCSkyWeather::Storm})
+    {
+        State.Clouds.Weather = Weather;
+        Sky.Apply(State);
+        const float Reach = Material->K2_GetScalarParameterValue(TEXT("ShadowReachKm"));
+        TestTrue(TEXT("cloud shadows still reach the ground near the camera"), Reach > 0);
+        TestTrue(TEXT("shadow density is zero at the smallest reach"), Reach <= SafeReach);
+    }
     State.Clouds.Weather = ESCSkyWeather::Clear;
     Sky.Apply(State);
     TestEqual(TEXT("clear tears the renderable layer down"), Count(), 0);
