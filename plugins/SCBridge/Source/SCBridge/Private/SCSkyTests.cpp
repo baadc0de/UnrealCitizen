@@ -1,5 +1,6 @@
 // SCBridge.Sky: FSCSky takes over the sun, the sky light and the air of a world or makes them; FSCOutdoors leaves nothing behind.
 #include "SCSky.h"
+#include "SCCloudCoverageData.h"
 #include "SCLightAreas.h"
 #include "SCOutdoors.h"
 #include "SCVehicle.h"
@@ -12,6 +13,7 @@
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
 #include "Engine/SkyLight.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
@@ -167,13 +169,27 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     float DefaultReach;
     TestTrue(TEXT("the cloud material exposes its shadow reach"), Material->GetMaterial()->GetScalarParameterValue(ReachParameter, DefaultReach));
     const float SafeReach = Light->CloudShadowExtent - Snap->GetFloat();
+    TArray<float> Previous;
+    Previous.Init(1.f, USCCloudCoverageData::ShadowAngleCount);
     for (const ESCSkyWeather Weather : {ESCSkyWeather::Broken, ESCSkyWeather::Deck, ESCSkyWeather::Storm})
     {
         State.Clouds.Weather = Weather;
         Sky.Apply(State);
         const float Reach = Material->K2_GetScalarParameterValue(TEXT("ShadowReachKm"));
         TestTrue(TEXT("cloud shadows still reach the ground near the camera"), Reach > 0);
-        TestTrue(TEXT("shadow density is zero at the smallest reach"), Reach <= SafeReach);
+        TestTrue(TEXT("the shadow blend completes inside the smallest reach"), Reach <= SafeReach);
+        UTexture2D* Map = Cast<UTexture2D>(Material->K2_GetTextureParameterValue(TEXT("Coverage")));
+        const auto* Data = Map ? Cast<USCCloudCoverageData>(Map->GetAssetUserDataOfClass(USCCloudCoverageData::StaticClass())) : nullptr;
+        if (!TestTrue(TEXT("each weather stores its angular shadow mean"), Data && Data->ShadowTransmittance.Num() == Previous.Num())) return false;
+        for (int32 I = 0; I < Previous.Num(); ++I)
+        {
+            const FLinearColor T = Data->ShadowTransmittance[I];
+            TestTrue(TEXT("mean direct sun falls from clear through storm"), T.R > 0.f && T.R < Previous[I]);
+            TestTrue(TEXT("lighter shadow profiles transmit more sun"), T.R <= T.G && T.G <= T.B && T.B <= T.A && T.A <= 1.f);
+            Previous[I] = T.R;
+        }
+        const float OpticalDepth = Material->K2_GetVectorParameterValue(TEXT("ShadowFillOpticalDepth")).R;
+        TestEqual(TEXT("the vertical mean reaches the shadow material"), OpticalDepth, -FMath::Loge(Data->ShadowTransmittance.Last().R));
     }
     State.Clouds.Weather = ESCSkyWeather::Clear;
     Sky.Apply(State);

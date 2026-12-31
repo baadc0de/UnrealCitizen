@@ -183,7 +183,7 @@ docs/06 §10 has one row "sky and water": 1.2 ms on the RTX 4090, 2 ms on the RT
 | Rain or snow, wet surfaces | 0.4 | 1.0 | [A]; 2.8 ms on a PS3 for a full rain |
 | **Sky in rain** | **3.0** | **5.0** | [C] |
 
-Outdoors marches up to 26 km with 192 samples at Default and about 62 at Low. The ray-length ramp reaches the cap at 5 km, with a minimum of 12 samples. Mode 0 starts history at 4 km. Shadow density fades to zero across the sun's projection by the configured 12 km extent less one full snap (9 km by default). The deck and storm use exposure biases of −0.65 and −1.65 stops under cover. The weather grid blends each bias out as the overhead cover thins on the climb.
+Outdoors marches up to 26 km with 192 samples at Default and about 62 at Low. The ray-length ramp reaches the cap at 5 km, with a minimum of 12 samples. Mode 0 starts history at 4 km. Cloud shadows blend to an even layer by the configured extent less one snap (9 km by default). The clamped edge then carries the weather's mean direct-sun transmittance. The bake estimates it from slanted rays through the weather tile at several sun angles and averages their transmitted light. The sky-light occlusion and view passes keep the cloud density. The deck and storm use exposure biases of −0.65 and −1.65 stops under cover. The weather grid blends each bias out as the overhead cover thins on the climb.
 
 **Outdoors [M].** RTX 4090, one Gladius, native TSR, 40° sun. Each cell gives the median cloud and whole-frame GPU times in ms. Cloud time sums tracing, reconstruction, compositing and the shadow map per frame. Sky-light capture is part of the whole frame. Clear and 2160p are the Run 8 reference. The updated 1080p weather CSVs are in `out/outdoors-clouds/run9-cost`.
 
