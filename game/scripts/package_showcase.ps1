@@ -26,8 +26,8 @@
 # ucsim.dll must lie in the stage (UcSimLib.Build.cs stages it beside the game module): without it the script refuses in
 # one line naming game/scripts/build_ucsim.ps1. Last, unless -NoStart, the staged game starts by itself (the map as its
 # URL, -SCRpc=<-Port>), answers /health (Start-SCProcess waits for it) and ends (/quit); -StartOnly starts the game of a
-# stage an earlier run made, without building anything. Hold the caller's lock: a cook and a stage under `ue`, a start
-# under `run`.
+# stage an earlier run finished (staged.txt, the last file written into it: a stage without it was never finished and
+# refuses), without building anything. Hold the caller's lock: a cook and a stage under `ue`, a start under `run`.
 # Usage: game/scripts/package_showcase.ps1 -Scenario golem_showcase
 #        [-Config Development|Shipping] [-Out <dir>] [-Engine <UE 6 source fork>] [-ListOnly] [-SimPackCli <exe>]
 #        game/scripts/package_showcase.ps1 -StageOnly [-Map /Game/Maps/Presets/Viewer_Space] [-PlanetContent <folder>]
@@ -55,8 +55,9 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $Root 'scripts\lib\editor.ps1')
 . (Join-Path $PSScriptRoot 'lib\scenario_bundle.ps1')
 $Project = Join-Path $Root 'game\UnrealCitizen.uproject'
-# The deploy directory is UAT's (DeploymentContext): -Out itself when a part of its path starts with the platform's name
-# (Windows / Win64), else -Out\Windows.
+# The archive directory is UAT's (DeploymentContext): -Out itself when a part of its path starts with the platform's
+# name (Windows / Win64), else -Out\Windows. The staging directory is not this: the engine always appends the platform's
+# name to it (DeploymentContext: StageDirectory = Combine(BaseStageDirectory, FinalCookPlatform)).
 function Get-DeployDir([string]$Out) {
     if ($Out.Split('\', [StringSplitOptions]::RemoveEmptyEntries) | Where-Object { $_ -like 'Windows*' -or $_ -like 'Win64*' }) { $Out } else { Join-Path $Out 'Windows' }
 }
@@ -78,11 +79,15 @@ if ($StageOnly) {
     if (-not $Out) { $Out = Join-Path $Root ('out\stage\' + ($Map -split '/' | Select-Object -Last 1)) }
     # Absolute here: UAT resolves a relative -stagingdirectory against the engine root, not this directory.
     $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
-    $StageDir = Get-DeployDir $Out
+    # The stage is always <Out>\Windows: the engine appends the platform's name to -stagingdirectory whatever the path
+    # (only the archive keeps its rule above, Get-DeployDir).
+    $StageDir = Join-Path $Out 'Windows'
     $GameExe = Join-Path $StageDir 'UnrealCitizen\Binaries\Win64\UnrealCitizen.exe'
+    $StagedFile = Join-Path $StageDir 'staged.txt'
     if ($StartOnly) {
         if ($PlanetContent -or $PieceLibrary) { throw '-StartOnly starts the stage as it stands: -PlanetContent and -PieceLibrary go with staging' }
         if (-not (Test-Path -LiteralPath $GameExe -PathType Leaf)) { throw "no staged game at $GameExe (stage one first: -StageOnly, without -StartOnly)" }
+        if (-not (Test-Path -LiteralPath $StagedFile -PathType Leaf)) { throw "the stage at $StageDir was never finished (no staged.txt): stage again (-StageOnly, without -StartOnly)" }
     } else {
         if (Test-Path -LiteralPath $Out) { throw "the stage $Out is there already: remove it, or pass another -Out" }
         if ($PlanetContent) {
@@ -94,6 +99,8 @@ if ($StageOnly) {
             $PieceLibrary = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PieceLibrary)
             if (-not (Test-Path -LiteralPath $PieceLibrary -PathType Container)) { throw "the piece library $PieceLibrary is missing" }
         }
+        # No marker while a stage is being made: only a finished one may say so.
+        if (Test-Path -LiteralPath $StagedFile) { Remove-Item -LiteralPath $StagedFile -Force }
         # Loose files, as the nightly runtime-mesh gate stages the viewer: -NoDefaultMaps cooks the one named map only.
         $Cooker = "-NoDefaultMaps -Cook.AllowLooseCookedPackageWriter=true$(if ($PlanetContent) { " -COOKDIR=$PlanetContent" })"
         $Begin = Get-Date
@@ -110,6 +117,9 @@ if ($StageOnly) {
         # The game links the sim library in every target (UcSimLib.Build.cs): a stage without it is not the game.
         $UcSim = Join-Path $StageDir 'UnrealCitizen\Binaries\Win64\ucsim.dll'
         if (-not (Test-Path -LiteralPath $UcSim -PathType Leaf)) { throw "No ucsim.dll in the stage ($UcSim): run game/scripts/build_ucsim.ps1 and stage again" }
+        # Last thing written into the stage: -StartOnly takes a stage only with it (a marker from a stage that was
+        # interrupted half way says a wrong thing).
+        [IO.File]::WriteAllText($StagedFile, "map=$Map config=$Config staged=$(Get-Date -Format s)")
         $Bytes = (Get-ChildItem -LiteralPath $StageDir -Recurse -File -Force | Measure-Object Length -Sum).Sum
         Write-Output ("STAGED {0} map={1} config={2} seconds={3} bytes={4}" -f $StageDir, $Map, $Config, [int]((Get-Date) - $Begin).TotalSeconds, $Bytes)
     }

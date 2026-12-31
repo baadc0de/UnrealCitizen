@@ -1,18 +1,23 @@
 # game/scripts/package_showcase.ps1 (WP-W9 K): -StageOnly refuses in one line a planet content folder or a piece
 # library that is given and missing, and a stage without ucsim.dll (naming game/scripts/build_ucsim.ps1, which builds
-# it); -StartOnly refuses in one line without a stage. The showcase mode passes the engine's tool the arguments it
-# always had. In a scratch checkout with a stand-in engine (RunUAT.bat records its arguments and writes the layout its
-# caller expects; the editor runs are stubbed): nothing cooks, nothing starts.
+# it); -StartOnly refuses in one line without a stage or without the staged.txt that a finished stage writes last. The
+# stage is always <Out>\Windows, also when -Out names Windows (the staging directory is not the archive). The showcase
+# mode passes the engine's tool the arguments it always had. In a scratch checkout with a stand-in engine (RunUAT.bat
+# records its arguments and writes the layout its caller expects; the editor runs are stubbed): nothing cooks, nothing
+# starts.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $scratch = Join-Path $root "out\codex\package-showcase-$PID"
 $game = Join-Path $scratch 'game'
 $engineOld = Join-Path $scratch 'engine-old'
 $engineNew = Join-Path $scratch 'engine-new'
+$engineWin = Join-Path $scratch 'engine-win'
 $outOld = Join-Path $scratch 'out-old'
 $outNew = Join-Path $scratch 'out-new'
+$outWin = Join-Path $scratch 'Windows-measure'
 $uatOld = Join-Path $scratch 'uat-old.txt'
 $uatNew = Join-Path $scratch 'uat-new.txt'
+$uatWin = Join-Path $scratch 'uat-win.txt'
 $showcase = Join-Path $game 'scripts\package_showcase.ps1'
 function New-File([string]$Path, [string[]]$Text) {
     New-Item -ItemType Directory -Force (Split-Path $Path) | Out-Null
@@ -56,6 +61,8 @@ function Invoke-Editor {
     [IO.File]::WriteAllText("$scratch\scripts\lib\editor.ps1", $stub)
     New-RunUat $engineOld $uatOld '' (Join-Path $outOld 'Windows\UnrealCitizen\Content')
     New-RunUat $engineNew $uatNew (Join-Path $outNew 'Windows\UnrealCitizen\Binaries\Win64') (Join-Path $outNew 'Windows\UnrealCitizen\Content')
+    # The stand-in of a -Out whose path names Windows: the engine appends Windows to the staging directory all the same.
+    New-RunUat $engineWin $uatWin (Join-Path $outWin 'Windows\UnrealCitizen\Binaries\Win64') (Join-Path $outWin 'Windows\UnrealCitizen\Content')
     New-File "$engineOld\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" @('editor') # the stub checks the path the script names
     # The showcase mode's scenario, as prepared as it checks: record, definition, one level, the traversal clips, a bundle.
     New-Item -ItemType Directory -Force "$game\Content\SCPrepared", "$game\Config\Scenarios" | Out-Null
@@ -124,6 +131,7 @@ function Invoke-Editor {
     if ($got.Count -ne 1 -or $got[0] -cne (Join-ToolArgs $expectedNew)) { throw "the stage-only mode's arguments to the engine's tool changed: $($got -join ' ')" }
     foreach ($file in 'sheets.json', 'sheets.i16') { if (-not (Test-Path "$outNew\Windows\UnrealCitizen\Content\SCPacks\PlanetPieces\$file")) { throw "the piece library was not staged: $file" } }
     foreach ($file in 'UnrealCitizen.exe', 'ucsim.dll') { if (-not (Test-Path "$outNew\Windows\UnrealCitizen\Binaries\Win64\$file")) { throw "the stand-in engine did not stage $file" } }
+    if (-not (Test-Path "$outNew\Windows\staged.txt")) { throw 'the finished stage has no staged.txt marker' }
 
     # 4. A stage without ucsim.dll refuses in one line that names the script which builds it.
     Remove-Item -LiteralPath $outNew -Recurse -Force
@@ -136,11 +144,37 @@ function Invoke-Editor {
         if (-not $refused) { throw 'a stage without ucsim.dll was accepted' }
     } finally { Remove-Item Env:NOUCSIM -ErrorAction SilentlyContinue }
 
-    # 5. -StartOnly refuses in one line when no stage is there.
+    # 5. -StartOnly refuses in one line a stage that was never finished (case 4 left one: a game, no ucsim, no marker).
+    $refused = $false
+    try { & $showcase -StageOnly -StartOnly -Map /Game/Maps/StageTest -Engine $engineNew -Out $outNew | Out-Null }
+    catch { $refused = $_.Exception.Message -like 'the stage at * was never finished (no staged.txt)*' }
+    if (-not $refused) { throw '-StartOnly accepted a stage that was never finished' }
+
+    # 6. -StartOnly refuses in one line when no stage is there.
     $refused = $false
     try { & $showcase -StageOnly -StartOnly -Map /Game/Maps/StageTest -Engine $engineNew -Out "$outNew-2" | Out-Null }
     catch { $refused = $_.Exception.Message -like 'no staged game at *' }
     if (-not $refused) { throw '-StartOnly without a stage was accepted' }
+
+    # 7. The stage is always <Out>\Windows: a part of -Out's path that starts with Windows changes nothing (unlike the
+    #    archive, whose rule the stage does not follow).
+    $said = @(& $showcase -StageOnly -NoStart -Map /Game/Maps/StageTest -PieceLibrary "$scratch\pieces" -Engine $engineWin -Out $outWin)
+    if (-not ($said | Where-Object { $_ -like "STAGED $outWin\Windows *" })) { throw 'a -Out naming Windows did not stage into <Out>\Windows' }
+    $expectedWin = @(
+        'BuildCookRun',
+        "-project=$game\UnrealCitizen.uproject",
+        '-platform=Win64',
+        '-clientconfig=Development',
+        '-build', '-cook', '-stage', '-skipzenstore', '-nocompileeditor', '-nodebuginfo', '-unattended', '-utf8output',
+        "-stagingdirectory=$outWin",
+        '-map=/Game/Maps/StageTest',
+        '-AdditionalCookerOptions=-NoDefaultMaps -Cook.AllowLooseCookedPackageWriter=true'
+    )
+    $got = @(Get-Content -LiteralPath $uatWin)
+    if ($got.Count -ne 1 -or $got[0] -cne (Join-ToolArgs $expectedWin)) { throw "the stage-only mode's arguments to the engine's tool changed: $($got -join ' ')" }
+    if (Test-Path "$outWin\UnrealCitizen") { throw 'the stage went into <Out> itself (the archive rule), not <Out>\Windows' }
+    if (-not (Test-Path "$outWin\Windows\UnrealCitizen\Content\SCPacks\PlanetPieces\sheets.json")) { throw 'the piece library did not land in <Out>\Windows' }
+    if (-not (Test-Path "$outWin\Windows\staged.txt")) { throw 'the finished stage has no staged.txt marker' }
 } finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
