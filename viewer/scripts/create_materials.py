@@ -1332,21 +1332,26 @@ open *= open * IntersectionWeight;
 float facing = saturate(abs(dot(normalize(N), normalize(V))));
 float rim = pow(max(1.0 - facing, 1e-5), OuterRimPower) * RimWeight + 0.1 * pow(max(facing, 1e-5), InnerRimPower);
 rim *= RimWeight * open;
+// Ours: a layer whose gradient is black here, as over most of the field, needs no lines and reads no noise.
+float3 ringLight = Texture2DSample(RingGradient, View.SharedBilinearClampedSampler, float2(ring, open)).rgb * RingColour / RingMean;
+float3 rimLight = Texture2DSample(RimGradient, View.SharedBilinearClampedSampler, float2(rim, rim)).rgb * RimColour / RimMean;
+bool ringLit = any(ringLight > 0.0), rimLit = any(rimLight > 0.0);
+float2 dx = DDX(UV) * Tiling.xy, dy = DDY(UV) * Tiling.xy;
 float2 lines = 0.0;
 [unroll] for (int i = 0; i < 3; ++i)
 {
     bool fine = i == 1;
-    float2 uv = UV * Tiling.xy * (fine ? float2(4.0, 2.0) : 1.0) + (fine ? float2(0.4, 0.2) : float2(0.2, 0.7));
+    float2 scale = fine ? float2(4.0, 2.0) : 1.0;
+    float2 uv = UV * Tiling.xy * scale + (fine ? float2(0.4, 0.2) : float2(0.2, 0.7));
     uv += (fine ? Seconds : -Seconds) * Speed.xy * float2(1.0, 0.2 * i);
-    float2 n = float2(Texture2DSample(RingNoise, RingNoiseSampler, uv + 0.05 * lines.x).r,
-                      Texture2DSample(RimNoise, RimNoiseSampler, uv + 0.05 * lines.y).r);
+    float2 n = 0.0;
+    [branch] if (ringLit) n.x = Texture2DSampleGrad(RingNoise, RingNoiseSampler, uv + 0.05 * lines.x, dx * scale, dy * scale).r;
+    [branch] if (rimLit) n.y = Texture2DSampleGrad(RimNoise, RimNoiseSampler, uv + 0.05 * lines.y, dx * scale, dy * scale).r;
     n = saturate(2.0 * n - 1.0);
     n *= n; n *= n; n *= n;
     lines += n;
 }
-float3 light = Texture2DSample(RingGradient, View.SharedBilinearClampedSampler, float2(ring, open)).rgb * RingColour * lines.x / RingMean;
-light += Texture2DSample(RimGradient, View.SharedBilinearClampedSampler, float2(rim, rim)).rgb * RimColour * lines.y / RimMean;
-return light * Colour * Strength;"""
+return (ringLight * lines.x + rimLight * lines.y) * Colour * Strength;"""
 
 
 def ping_master():
