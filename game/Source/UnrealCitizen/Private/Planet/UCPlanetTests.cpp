@@ -43,7 +43,7 @@ bool FUCPlanetTileTest::RunTest(const FString&)
     } while (St.phase != UC_PLANET_PHASE_READY && FPlatformTime::Seconds() < Until);
     TestEqual(TEXT("the status answers"), Code, uint32(UC_OK));
     TestEqual(TEXT("ready"), St.phase, uint32(UC_PLANET_PHASE_READY));
-    TestEqual(TEXT("one body"), St.total, uint32(1));
+    TestTrue(TEXT("all steps done"), St.total > 1 && St.done == St.total);
     TestEqual(TEXT("nothing failed"), St.result, uint32(UC_OK));
 
     // The body's numbers: the corpus body's lattice level.
