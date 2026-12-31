@@ -281,7 +281,7 @@ impl BodySky {
             .fields(&self.ball, p, &belt, scene.now, scene.level, twist);
 
         // Wind: the prevailing one, slow eddies in it, the lows.
-        let mut winds = belt.winds(up);
+        let mut winds = crate::climate::winds(up);
         let eddy = self.fair.eddies(p, scene.now);
         let radial = dot(eddy, up) >> 30;
         let eddy: Vec3 = std::array::from_fn(|x| eddy[x] - ((up[x] * radial) >> 30));
@@ -302,29 +302,44 @@ impl BodySky {
                 *wind = add(*wind, more);
             }
         }
-        let low = fields.low + low + DRY[0] + mul(belt.moist, WET[0]) + mul(cold, COLD[0]);
+        let band_low = fields.low + low + DRY[0] + mul(belt.moist, WET[0]) + mul(cold, COLD[0]);
+        let low = band_low + fields.clumps;
+        // Along its edges a band is torn: the clumps count twice there, and the frays tell.
+        let flank = ONE - smooth(band_low.abs(), FLANK[0], FLANK[1]);
+        let frayed = low + mul(fields.clumps + fields.frays, flank);
         let high = fields.broad * 5 / 8
             + fields.high
             + high
             + DRY[1]
             + mul(belt.moist, WET[1])
             + mul(cold, COLD[1]);
+        // What a level leaves out still covers and rains: the steps are as much wider.
         let blur = self.fair.left_out(scene.level);
-        let edge = |own: i64| sqrt(own * own + blur * blur / 4);
-        let mut cover_low = smooth(low, -edge(EDGE[0]), edge(EDGE[0]));
-        let mut cover_high = smooth(high, -EDGE[1], EDGE[1]);
+        let step = |noise: i64, [from, to]: [i64; 2]| {
+            let (middle, half) = ((from + to) / 2, (to - from) / 2);
+            let half = sqrt(half * half + blur * blur / 4);
+            smooth(noise, middle - half, middle + half)
+        };
+        let mut cover_low = either(mul(step(frayed, THIN), THINNED), step(frayed, THICK));
+        let mut cover_high = smooth(high, -EDGE, EDGE);
 
         // Rain, 1/256 mm/h: showers under thick cloud, the band of a low, thunder.
-        let thick = (low - SHOWER).max(0);
-        let mut rain = mul(mul(thick, (ONE + belt.moist) / 2), 256 * 4);
+        let (thick, half) = (low - SHOWER, (blur / 2).max(1));
+        let thick = if thick < half {
+            (thick + half).max(0).pow(2) / (4 * half)
+        } else {
+            thick
+        };
+        let mut rain =
+            mul(thick, mul((ONE + 4 * belt.moist) / 8, ONE + cold * 5 / 8)) * (256 * 19 / 4) / ONE;
         rain += mul(mul(band, smooth(low, 0, ONE * 3 / 4)), 256 * 10);
-        let mut tall = mul(smooth(low, 0, ONE), ONE / 4).max(mul(band, ONE * 11 / 16));
-        let torn = ((fields.low - fields.broad) * 3).clamp(-ONE * 7 / 16, ONE);
+        let mut tall = mul(smooth(low, 0, ONE * 5 / 4), ONE * 2 / 5).max(mul(band, ONE * 11 / 16));
+        let torn = (fields.clumps * 5).clamp(-ONE * 7 / 16, ONE);
         for cell in cells {
             let Some([core, deck]) = cell.shares(p, torn) else {
                 continue;
             };
-            rain += mul(core, 256 * 21) + mul(mul(deck, deck), 256 * 2);
+            rain += mul(core, 256 * 7) + mul(mul(deck, deck), 256);
             cover_low = either(cover_low, smooth(core, 0, ONE / 4));
             cover_high = either(cover_high, smooth(deck, 0, ONE * 5 / 8) * 7 / 8);
             tall = tall.max(smooth(core, 0, ONE / 2));
@@ -378,12 +393,19 @@ impl BodySky {
 /// Strength of the slow eddies in the wind at 10 m and at 8 km, cm/s.
 const EDDIES: [i64; 2] = [700, 1_100];
 /// What is added to the noise of the low and the high deck: always, for a wet climate, for a cold one; 2^16.
-const DRY: [i64; 2] = [-34_000, -40_000];
-const WET: [i64; 2] = [46_000, 46_000];
-const COLD: [i64; 2] = [10_000, 8_000];
-/// Half the width of the step from clear to covered, 2^16.
-const EDGE: [i64; 2] = [15_000, 26_000];
+const DRY: [i64; 2] = [-39_500, -40_000];
+const WET: [i64; 2] = [41_000, 46_000];
+const COLD: [i64; 2] = [4_000, 8_000];
+/// How far from the edge of a band, in noise at 2^16, the frays begin to go, and where they are gone.
+const FLANK: [i64; 2] = [8_000, 42_000];
+/// The low deck begins as a veil that covers no more than this, and closes later; the noise from which on it does so and
+/// where it has done so, 2^16.
+const THIN: [i64; 2] = [-50_000, 8_000];
+const THINNED: i64 = 26_000;
+const THICK: [i64; 2] = [-18_000, 50_000];
+/// Half the width of the step from clear to covered in the high deck, 2^16.
+const EDGE: i64 = 26_000;
 /// The noise from which on fair cloud rains.
-const SHOWER: i64 = 24_000;
+const SHOWER: i64 = 37_000;
 /// The noise between which mist forms.
 const MIST: [i64; 2] = [17_000, 42_000];
