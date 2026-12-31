@@ -1272,9 +1272,10 @@ bool FSCMaterialsMovingPicture::RunTest(const FString&)
             if (const auto* T = Cast<UMaterialExpressionTextureSampleParameter2D>(E); T && T->ParameterName == TEXT("DiffuseMap")) Coordinate = &T->Coordinates;
         if (!TestNotNull(Path + TEXT(" DiffuseMap"), Coordinate)) continue;
         TMap<FName, float> At{{TEXT("TextureCoordinate"), 0.25f}, {TEXT("Time"), 3.f}};
-        TestEqual(Path + TEXT(": by itself the picture stands still"), GraphValue(*this, *Parent, Coordinate, At), FLinearColor(0.25f, 0.25f, 0.f));
+        const auto UV = [&] { const FLinearColor V = GraphValue(*this, *Parent, Coordinate, At); return FVector2D(V.R, V.G); };
+        TestEqual(Path + TEXT(": by itself the picture stands still"), UV(), FVector2D(0.25));
         At.Add(TEXT("UVTiling"), 2.f); At.Add(TEXT("UVSpeed"), 2.f);
-        TestEqual(Path + TEXT(": 0.25 x 2 + 3 s x 2 turns"), GraphValue(*this, *Parent, Coordinate, At), FLinearColor(6.5f, 6.5f, 0.f));
+        TestEqual(Path + TEXT(": 0.25 x 2 + 3 s x 2 turns"), UV(), FVector2D(6.5));
     }
     return true;
 }
