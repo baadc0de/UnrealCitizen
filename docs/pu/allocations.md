@@ -134,7 +134,7 @@ powers of two and pairwise disjoint. Library capabilities: `uc_get_api` advertis
 | 22 | 4,194,304 | `UC_CAP_CONTENT` | WP-F9 PR 1 | #193 | Merged |
 | 23 | 8,388,608 | `UC_CAP_LOG` (WP-F9 Part B's; #193 defines it, never advertises it) | WP-F9 Part B | #193 | Reserved |
 | 24 | 16,777,216 | `UC_CAP_SKY` | WP-Y2 | #229 | Merged |
-| 25 | 33,554,432 | `UC_CAP_PLANET` (the planet handle, WP-W9 §5.2) | WP-W9 PR F | this PR | Planned (Merged with this PR) |
+| 25 | 33,554,432 | `UC_CAP_PLANET` (the planet handle, WP-W9 §5.2) | WP-W9 PR F | #252 | Merged |
 | 26–63 | — | — | — | — | Free |
 
 ## 4. Command kinds (`UcCommandHeader.kind`) and refusal tags
@@ -267,7 +267,7 @@ total, and are not asserted one by one.
 | 20 | 296 | `lane_receipt` | WP-F1 | #92 | Merged |
 | 21–27 | 304–352 | `create_strict_with_pack`, `registrar_register`, `registrar_retire`, `admitted_counts`, `content_count`, `content_item`, `content_id` (each offset asserted in `cbindgen.toml`) | WP-F9 PR 1 | #193 | Merged |
 | 28–30 | 360–376 | `create_at`, `sun`, `local_sun` | WP-Y2 | #229 | Merged |
-| 31–39 | 384–448 | `planet_open`, `planet_status`, `planet_cancel`, `planet_close`, `planet_body`, `planet_tile`, `planet_bound`, `planet_height`, `planet_map` (`UC_CAP_PLANET`, WP-W9 §5.2; each offset asserted in `cbindgen.toml`) | WP-W9 PR F | this PR | Planned (Merged with this PR) |
+| 31–39 | 384–448 | `planet_open`, `planet_status`, `planet_cancel`, `planet_close`, `planet_body`, `planet_tile`, `planet_bound`, `planet_height`, `planet_map` (`UC_CAP_PLANET`, WP-W9 §5.2; each offset asserted in `cbindgen.toml`) | WP-W9 PR F | #252 | Merged |
 | next two | — | `log_control`, `log_read` | WP-F9 Part B | — | Planned; renumber past F's nine if it merges second (rule 3) |
 | next | — | a walking-sample read call | WP-F8 PR 3 | — | Planned (named in WP-F9 "Numbering" only); likewise |
 
