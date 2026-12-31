@@ -83,7 +83,7 @@ process (and the game that a package's bootstrap executable started, also when o
   cargo scenario has been placed, no job is active, no grid is extending or retracting, every drone is docked, no box
   is off its grid, and no RPC answer is pending (waits aside). The causes are the `reasons` keys: `loading`,
   `vehicle_spawning`, `environment`, `archive`, `cargo_packages`, `cargo_scenario`, `cargo_jobs`,
-  `cargo_grid_access`, `cargo_drones`, `cargo_boxes_moving`, `cargo_boxes_settling` (loose boxes falling or coming to rest, WP-K2), `rpc:<path>`.
+  `cargo_grid_access`, `cargo_drones`, `cargo_boxes_moving`, `cargo_boxes_settling` (loose boxes falling or coming to rest, WP-K2), `planet`, `rpc:<path>`.
 - **Settled**: idle, and for 0.5 s nothing has moved faster than 1 cm/s (simulated boxes, drones, vehicles, the
   first-person pawn) and nothing is left to stream or compile (`unsettled` keys: `moving`, `camera` (it moved more than 0.5 cm or 0.05° in the last frame), `streaming`, `shaders`,
   `assets`). Screenshots after a settled wait show the final scene.
@@ -144,6 +144,11 @@ JSON objects with `ok` (HTTP 200) or `ok: false` and `error` (HTTP 400; 403, 405
 | `/grants/keys` | optional `entity` | The scene's persistent ids as this game instance derives them: `fleet` (for `entity`), `bay`, `ships` (instance, entity, ship, doors) |
 | `/grants/submit` | `kind`, `id`, `op` (`claim` \| `release` \| `use` \| `renew` \| `set`), optional `epoch` (default: observed), `value`, `wait` | A raw request (tests, e.g. an old-epoch command after a handoff): `request_id`, `admitted`, `admission_tick`, `due_tick`, `terminal`, `terminal_epoch`, `effective_tick`, `holder`; with `wait` the answer waits for the terminal (10 s) |
 | `/grants/drop_ack` | `count` (1) | The next admissions are treated as lost and the same command is retried (the gate's dropped acknowledgement) |
+| `/planet/load` | WP-W9 J2 (UnrealCitizen, refused unless `uc.Planet.Enable` 1 or `-UCPlanet`): `radius_m` (or `body` object/id), `seed`, `pieces` folder (or `corpus: true`), `relief` (0..1), optional `sea_m`/`sea_mm`, `threads`, `cache` (`"none"` to disable), `airless` | Answers at once while the bake runs; returns planet status (`phase`, `progress`, `tiles_*`, `digests`, `handles`) |
+| `/planet/status` | — | `loaded`, `phase` (`none` \| `maps` \| `orbit` \| `ready` \| `failed` \| `cancelled`), `progress`, `tiles_wanted`, `tiles_drawn`, `tiles_built`, `tiles_waiting`, `settled`, `min_height_m`, `max_height_m`, `digests` (`pieces`, `map`, `generator_version`), `camera`, `sun`, `first_full_s`, `frame_ms`, `handles` |
+| `/planet/pose` | `lat`/`latitude`, `lon`/`longitude`, `height`/`altitude_m`, `heading`, `pitch`, `roll`, optional `fov`, or `leg` + `t` (evaluated through `UCPlanet::PoseAt`); `wait` (bool), `timeout_s` | Moves the planet camera; with `wait: true`, answers once the bake is ready and `tiles_drawn` equals `tiles_wanted` (with `waited_s`) |
+| `/planet/sun` | `elevation`/`elevation_deg`, `azimuth`/`azimuth_deg` (at current pose), or body-frame `direction` `[x, y, z]`, optional `lux` and `airless` | Updates the planet sun and atmosphere; returns planet status |
+| `/planet/unload` | — | Cancels bake/workers, closes the planet handle, frees all tiles and restores the world/sky/camera (`loaded: false`, `handles: 0`) |
 | `/quit` | `code` | Exits |
 
 ## State log (NDJSON)
