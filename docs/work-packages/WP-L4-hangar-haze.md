@@ -77,7 +77,7 @@ Uncommitted console trial (`sc.Fog.Trial`) in `hangar_lrgtop_001` with `DRAK_Cut
 - **RTX 3080 (30 fps):** **0.75 ms** target / **1.00 ms** cap (estimated ~2x 4090; unmeasured on 3080).
 - **Falls away first when missed:** (1) `r.VolumetricFog.GridPixelSize 8 -> 16` (`GridSizeZ 64`, ~34 % saving); (2) `r.MegaLights.Volume.GridPixelSize 8 -> 16`, `GridSizeZ 128 -> 64` (~54 % total saving); (3) disable `MD_Volume` 3D noise; (4) shorten volumetric distance (`180 -> 100 m`) and restrict `bCastVolumetricShadow` to authored casters; (5) disable volumetric fog (matching `low_cloud_quality` in `rays.patch`).
 
-**Questions for the owner:**
+**Decided by the owner on 2026-12-31: yes to all three recommendations.** The questions were:
 1. **Budgets:** Adopt **0.45 ms (0.60 ms cap)** on RTX 4090 and **0.75 ms (1.00 ms cap)** on RTX 3080 at 1080p with the five-step degradation order above? *Recommendation: yes.*
 2. **Engine fork change (PR 2):** Approve the small `LightGridInjection.cpp:891-903` (+ shader) fix so `DiffuseScale=0, SpecularScale=0` fog-only lights are not culled at default `r.LightCulling.MinSampleWeight`? *Recommendation: yes — disabling culling globally costs MegaLights performance across 1,000+ lights.*
 3. **Ship interior `FogVolume`s:** Enable authored ellipsoids inside ships (C2 hold/deck, Cutlass cockpit/body) through the same PR 3 path, or gate ship interiors until PR 4 calibration? *Recommendation: import both with one data-driven rule, calibrate on hangars first, and tune density scale in PR 4 so cabins stay clear.*

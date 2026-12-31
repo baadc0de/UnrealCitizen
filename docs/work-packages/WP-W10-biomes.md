@@ -160,7 +160,7 @@ deduplicated in cache to **~550–650 MB** for the first 3 biomes and **~0.9–1
 | **5. Biome relief in `uc-planet`** | Limestone fine-terrace pieces, wind-aligned dunes, closed-basin lakes & marsh flats, small coastal islets, arctic sea-ice shelves + low-grip surface tag in `Post` | All 6 landforms present with post time ≤1 µs and intact face-edge continuity | Rust unit tests per landform (dune axis vs `winds()`, lake retention, terrace steps, ice tag, edge continuity) |
 | **6. Planet scatter & WP-W11 handoff** | Move scatter into `uc-planet::scatter(node, classes)`, compile whole-body kit pack (<1.5 MB), snap `bSpawnOceanSurface` to `Ground::water()`, freeze 32-byte instance contract for WP-W11 | Deterministic blocker cut (≥20 mm stem / rock), cell independence, kit-pack digest match, tile-density report for WP-W11 | Rust unit tests for blocker cut, water-surface height, cell independence, and whole-body pack round-trip |
 
-**Questions for the owner (at most 3):**
+**Decided by the owner on 2026-12-31: yes to all three recommendations.** The questions were:
 1. **Desert cacti from outside `nyx1`?** The body's own list has yucca, agave and scrub, but no cacti, and broadleaf trees only; the archive holds cactus records that other bodies use.
    The owner's description of the biomes names cactus-heavy deserts. **Recommendation:** yes, right after pull request 2: first see whether the two species that could not be identified are the cacti,
    then take the species of the archive's shared plant records whose climate limits fit arid ground, by a rule and not by a list of names. Conifers wait for a cold place that looks wrong without them.
