@@ -82,6 +82,12 @@ bool FSCRuntimeMeshOptionsTest::RunTest(const FString&)
     TestTrue(TEXT("plain=0 keeps Nanite mode"), Parse({TEXT("tiles"), TEXT("tile=planet"), TEXT("plain=0")}, Plain, Refusal));
     TestFalse(TEXT("plain=0 off"), Plain.bPlain);
 
+    TArray<FJob> PlainJobs;
+    Parse({TEXT("tiles"), TEXT("count=4"), TEXT("tile=planet"), TEXT("plain=1")}, Plain, Refusal);
+    MakeJobs(Plain, PlainJobs);
+    TestEqual(TEXT("plain planet MakeJobs builds four planet jobs"), PlainJobs.Num(), 4);
+    TestTrue(TEXT("plain planet job is planet"), PlainJobs.Num() == 4 && PlainJobs[0].IsPlanet());
+
     ExpectRefusal(TEXT("plain=2 refuses"), {TEXT("tiles"), TEXT("plain=2")});
     ExpectRefusal(TEXT("plain=yes refuses"), {TEXT("tiles"), TEXT("plain=yes")});
     ExpectRefusal(TEXT("ring plain=1 refuses"), {TEXT("ring"), TEXT("plain=1")});
@@ -202,6 +208,82 @@ bool FSCRuntimeMeshRingsTest::RunTest(const FString&)
     TestNearlyEqual(TEXT("neighbours meet"), Apart, 0.f, 0.001f);
     TestTrue(TEXT("a hundred metres of relief along one edge of 6 km"), (High - Low) * 128.f > 10000.f);
     TestNearlyEqual(TEXT("the camera stands over height zero"), float(RingHeightM(0, 0, 0)), 0.f, 0.001f);
+    return !HasAnyErrors();
+}
+
+// `ring` builds its 102,400-triangle ribbed ring in the requested sections, and bare `tiles` builds each cell's own tile
+// so neighbours differ in relief and meet along their shared edge (WP-U7).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRuntimeMeshBareJobsTest, "SCBridge.RuntimeMesh.BareJobs", TestFlags)
+bool FSCRuntimeMeshBareJobsTest::RunTest(const FString&)
+{
+    using namespace SCRuntimeMeshTest;
+    FOptions RingOptions;
+    FString Refusal;
+    if (!TestTrue(TEXT("ring parses"), Parse({TEXT("ring"), TEXT("sections=6")}, RingOptions, Refusal))) return false;
+    TArray<FJob> RingJobs;
+    MakeJobs(RingOptions, RingJobs);
+    if (!TestEqual(TEXT("one ring job"), RingJobs.Num(), 1)) return false;
+    TestFalse(TEXT("ring is not a planet tile"), RingJobs[0].IsPlanet());
+    TestEqual(TEXT("six materials for six sections"), RingJobs[0].Materials, 6);
+    const FBareMesh RingMesh = BuildBareMesh(RingJobs[0]);
+    TestEqual(TEXT("ring name"), RingMesh.Name, FString(TEXT("Ring")));
+    TestEqual(TEXT("ring triangles"), RingMesh.Indices.Num() / 3, 102400);
+    if (!TestEqual(TEXT("ring sections"), RingMesh.Sections.Num(), 6)) return false;
+    uint32 ExpectedFirst = 0;
+    for (int32 Section = 0; Section < 6; ++Section)
+    {
+        TestEqual(FString::Printf(TEXT("section %d material"), Section), RingMesh.Sections[Section].Material, Section);
+        TestEqual(FString::Printf(TEXT("section %d first index"), Section), RingMesh.Sections[Section].FirstIndex, ExpectedFirst);
+        TestTrue(FString::Printf(TEXT("section %d has triangles"), Section), RingMesh.Sections[Section].Triangles > 0);
+        ExpectedFirst += RingMesh.Sections[Section].Triangles * 3;
+    }
+    TestEqual(TEXT("sections cover every index"), ExpectedFirst, uint32(RingMesh.Indices.Num()));
+
+    FOptions TileOptions;
+    if (!TestTrue(TEXT("bare tiles parse"), Parse({TEXT("tiles"), TEXT("count=4")}, TileOptions, Refusal))) return false;
+    TArray<FJob> TileJobs;
+    MakeJobs(TileOptions, TileJobs);
+    if (!TestEqual(TEXT("four bare tile jobs"), TileJobs.Num(), 4)) return false;
+    TestEqual(TEXT("left job X"), TileJobs[0].TileX, -1);
+    TestEqual(TEXT("right job X"), TileJobs[1].TileX, 0);
+    TestEqual(TEXT("top job Y"), TileJobs[2].TileY, 0);
+    TestEqual(TEXT("left and right share row"), TileJobs[0].TileY, TileJobs[1].TileY);
+    TestEqual(TEXT("left and top share column"), TileJobs[0].TileX, TileJobs[2].TileX);
+    const FBareMesh Left = BuildBareMesh(TileJobs[0]), Right = BuildBareMesh(TileJobs[1]), Top = BuildBareMesh(TileJobs[2]);
+    TestEqual(TEXT("left tile name"), Left.Name, TileJobs[0].Name);
+    TestEqual(TEXT("right tile name"), Right.Name, TileJobs[1].Name);
+    TestEqual(TEXT("top tile name"), Top.Name, TileJobs[2].Name);
+    TestEqual(TEXT("left tile triangles"), Left.Indices.Num() / 3, 8192);
+    TestEqual(TEXT("right tile triangles"), Right.Indices.Num() / 3, 8192);
+    TestEqual(TEXT("left tile section"), Left.Sections.Num(), 1);
+    TestEqual(TEXT("right tile section"), Right.Sections.Num(), 1);
+
+    float MaxDiffX = 0.f, MaxDiffY = 0.f;
+    for (int32 K = 0; K < Left.Vertices.Position.Num(); ++K)
+    {
+        MaxDiffX = FMath::Max(MaxDiffX, FMath::Abs(Left.Vertices.Position[K].Z - Right.Vertices.Position[K].Z));
+        MaxDiffY = FMath::Max(MaxDiffY, FMath::Abs(Left.Vertices.Position[K].Z - Top.Vertices.Position[K].Z));
+    }
+    TestTrue(TEXT("X neighbours differ"), MaxDiffX > 10.f);
+    TestTrue(TEXT("Y neighbours differ"), MaxDiffY > 10.f);
+
+    constexpr int32 Row = BareTileQuads + 1;
+    double MaxGapX = 0.0, MaxGapY = 0.0;
+    float MaxNormalDiff = 0.f;
+    for (int32 K = 0; K <= BareTileQuads; ++K)
+    {
+        const int32 LeftEdge = K * Row + BareTileQuads, RightEdge = K * Row;
+        MaxGapX = FMath::Max(MaxGapX, FVector::Dist(TileJobs[0].Place.TransformPosition(FVector(Left.Vertices.Position[LeftEdge])),
+                                          TileJobs[1].Place.TransformPosition(FVector(Right.Vertices.Position[RightEdge]))));
+        MaxNormalDiff = FMath::Max(MaxNormalDiff, (Left.Vertices.TangentZ[LeftEdge] - Right.Vertices.TangentZ[RightEdge]).Size());
+
+        const int32 BottomEdge = BareTileQuads * Row + K, TopEdge = K;
+        MaxGapY = FMath::Max(MaxGapY, FVector::Dist(TileJobs[0].Place.TransformPosition(FVector(Left.Vertices.Position[BottomEdge])),
+                                          TileJobs[2].Place.TransformPosition(FVector(Top.Vertices.Position[TopEdge]))));
+    }
+    TestNearlyEqual(TEXT("X neighbours meet along their edge"), float(MaxGapX), 0.f, 0.01f);
+    TestNearlyEqual(TEXT("X neighbours share edge normals"), MaxNormalDiff, 0.f, 0.001f);
+    TestNearlyEqual(TEXT("Y neighbours meet along their edge"), float(MaxGapY), 0.f, 0.01f);
     return !HasAnyErrors();
 }
 

@@ -2,6 +2,7 @@
 // parsed and built with no Nanite and no renderer, so tests check them where no game runs (SCRuntimeMeshTestTests.cpp).
 // The command itself is the guarded half of SCRuntimeMeshTest.cpp, in a Development game only.
 #pragma once
+#include "Components.h"
 #include "CoreMinimal.h"
 #include "SCMeshes.h"
 #include "SCTerrainTile.h"
@@ -59,6 +60,9 @@ constexpr int64 PlanetRadiusMm = 500000000;
 constexpr int32 PlanetTileMm = 48000;
 constexpr int32 PlanetQuads = 64; ///< the tile's quads, as the bare tile's
 constexpr int32 PlanetStepMm = PlanetTileMm / PlanetQuads;
+constexpr int32 BareTileQuads = 64;
+constexpr float BareQuadCm = 100.0f;
+constexpr float BareTileCm = BareTileQuads * BareQuadCm;
 /** Clear of whatever the level has at its origin, where the command's tiles stand. */
 constexpr double AboveTheLevel = 100000.0;
 /** The ground master, an asset the build may or may not contain (WP-W9 section 3); the planet tile's material when it does. */
@@ -112,6 +116,45 @@ struct FPlacedTile
 double RingHeightM(double Xm, double Ym, int32 Level);
 
 void RingsTiles(TArray<FPlacedTile>& Out);
+
+/** One mesh that a run will build and place. */
+struct FJob
+{
+    enum class ESource { BareTile, Ring, PlanetTile };
+    ESource Source = ESource::BareTile;
+    FString Name;
+    FTransform Place;
+    int32 Materials = 1;
+    int32 TileX = 0, TileY = 0, Level = INDEX_NONE;
+    bool bSea = false;
+    int64 CentreXmm = 0, CentreYmm = 0, RadialMm = 0; ///< lattice place in mm, for the ground master's offsets
+
+    bool IsPlanet() const { return Source == ESource::PlanetTile; }
+};
+
+/** Builds the job list for `tile`, `tiles`, `ring` or `rings`; empty for `sun` and `clear`. */
+void MakeJobs(const FOptions& Options, TArray<FJob>& Out);
+
+/** One section of a bare mesh (`BareTile` or `Ring`); matches `FSCRuntimeMeshSource::FSection`. */
+struct FBareSection
+{
+    int32 Material = 0;
+    uint32 FirstIndex = 0;
+    uint32 Triangles = 0;
+    bool bTwoSided = false;
+};
+
+/** Triangles of a bare job (`BareTile` or `Ring`), built without Nanite or a world. */
+struct FBareMesh
+{
+    FString Name;
+    FMeshBuildVertexData Vertices;
+    TArray<uint32> Indices;
+    TArray<FBareSection> Sections;
+};
+
+/** Builds the triangles of a bare job (`BareTile` or `Ring`). */
+FBareMesh BuildBareMesh(const FJob& Job);
 
 /** `r.Shadow.Virtual.Clipmap.LastLevel`, set to 25 for the rings run and put back when it ends (WP-W9 section 5.4). */
 class FScopedClipmapLastLevel
