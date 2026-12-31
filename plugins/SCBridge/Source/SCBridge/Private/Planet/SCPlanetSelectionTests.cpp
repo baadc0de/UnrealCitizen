@@ -1,11 +1,13 @@
 // WP-W9 §5.4 (J1): unit tests for the cube-sphere lattice and pure quadtree tile selection.
 //   SCBridge.Planet.Selection.Counts                 1,000 km body across 5 altitudes x 5 places, smooth and with relief
-//   SCBridge.Planet.Selection.CutInvariants          no hole, no overlap, 4 children per split, 2:1 balance on all faces/edges/corners
+//   SCBridge.Planet.Selection.CutInvariants          no hole, no overlap, 4 children per split, 2:1 edge balance across all six faces and twelve edges
 //   SCBridge.Planet.Selection.SpeedRule              speed rule edge at 0, 80, 300 and 1,200 m/s (N = 30 and N = 10)
 //   SCBridge.Planet.Selection.RequestsAndHorizon     coarse before fine, along camera path, peak behind horizon stays
-//   SCBridge.Planet.Selection.BoundsAndBudget        asked once, built heights replace bound, safe parent fallback on budget
+//   SCBridge.Planet.Selection.BoundsAndBudget        asked once, safe parent fallback on budget, built range tightens split distance only
 //   SCBridge.Planet.Selection.DeterminismAndHysteresis identical inputs -> identical cut; 1 m wobble swaps zero tiles
 //   SCBridge.Planet.Selection.Flight1000             1,000-step flight: median/worst selection ms and tile churn
+//   SCBridge.Planet.Selection.BuiltRangeNotBound     peak between root posts keeps root wanted before/after built; children inherit safe bound
+//   SCBridge.Planet.Selection.FactorySwaps           stand-in factory orbit->2m->sideways->orbit: no hole/overlap, converges, 0 requests at rest
 #if WITH_DEV_AUTOMATION_TESTS
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
@@ -127,7 +129,8 @@ bool CheckCutInvariants(FAutomationTestBase& Test, const FString& Label, const F
         }
     }
 
-    // 2:1 balance across every cardinal edge (interior, face edges, and all 8 cube corners where 3 faces meet).
+    // 2:1 balance across every shared edge (interior and all twelve face edges); single-point neighbours are not
+    // balanced because skirts act along edges.
     auto CoveringLeafLevel = [&](const FSCPlanetNode& Target) -> int32 {
         FSCPlanetNode Cur = Target;
         while (true)
@@ -405,7 +408,18 @@ bool FSCPlanetSelectionRequestsHorizonTest::RunTest(const FString&)
     In.Bounds = &Smooth;
     In.BoundCache = &Cache;
     const FSCPlanetSelection Cold = SCPlanetSelection::Select(In);
-    TestEqual(TEXT("cold start requests every wanted leaf"), Cold.Requests.Num(), Cold.Wanted.Num());
+    TSet<uint64> ColdRoots;
+    for (const FSCPlanetNode& W : Cold.Wanted) ColdRoots.Add(FSCPlanetNode{W.Face, Body.CoarsestLevel, W.I >> W.Level, W.J >> W.Level}.Key());
+    const int32 ExpectedInner = (Cold.Wanted.Num() - ColdRoots.Num()) / 3;
+    TestEqual(TEXT("cold start requests every wanted leaf plus every inner node"), Cold.Requests.Num(), Cold.Wanted.Num() + ExpectedInner);
+    for (const FSCPlanetNode& W : Cold.Wanted)
+    {
+        if (!Cold.Requests.Contains(W))
+        {
+            AddError(TEXT("wanted leaf missing from cold start Requests"));
+            return false;
+        }
+    }
     for (int32 K = 1; K < Cold.Requests.Num(); ++K)
     {
         if (Cold.Requests[K].Level < Cold.Requests[K - 1].Level)
@@ -428,6 +442,13 @@ bool FSCPlanetSelectionRequestsHorizonTest::RunTest(const FString&)
         TestTrue(TEXT("first finest request is ahead (+Y)"), FirstDir.Y > 0.0);
         TestTrue(TEXT("last finest request is behind (-Y)"), LastDir.Y < 0.0);
     }
+
+    // Once all wanted leaves are built and ancestors retired, Requests is empty.
+    TMap<FSCPlanetNode, FSCPlanetHeightBound> AllBuilt;
+    for (const FSCPlanetNode& W : Cold.Wanted) AllBuilt.Add(W, {0.0, 0.0});
+    In.Built = &AllBuilt;
+    const FSCPlanetSelection Settled = SCPlanetSelection::Select(In);
+    TestEqual(TEXT("all wanted leaves built with parents retired -> 0 requests"), Settled.Requests.Num(), 0);
 
     // Mark half of Wanted as Built: none of them appear in Requests.
     TMap<FSCPlanetNode, FSCPlanetHeightBound> Built;
@@ -525,7 +546,10 @@ bool FSCPlanetSelectionBoundsBudgetTest::RunTest(const FString&)
     TestEqual(TEXT("repeat call asks 0 questions"), Repeat.BoundQuestions, 0);
     TestEqual(TEXT("total questions unchanged"), Cache.TotalQuestions, WarmQuestions);
 
-    // Built tile's own heights replace the oracle without querying it.
+    // A built tile's own height range tightens split distance without bypassing the safe bound oracle.
+    // Face 0 root chord edge is 2/sqrt(3) * R = 1,154,700.5 m (1.5 edges = 1,732,050.8 m).
+    // From R + 1,735,000 m over face 0 with safe bound +-10 km: unbuilt DistM = 1,725 km (< 1.5 edges, splits);
+    // built with flat range {0, 0}: DistM = 1,735 km (> 1.5 edges, stays unsplit), while the oracle is still asked once.
     class FCountBounds final : public ISCPlanetBounds
     {
     public:
@@ -533,26 +557,29 @@ bool FSCPlanetSelectionBoundsBudgetTest::RunTest(const FString&)
         bool Bound(const FSCPlanetNode& Node, FSCPlanetHeightBound& Out) const override
         {
             Asked.Add(Node.Key());
-            Out = {0.0, 0.0};
+            Out = {-10000.0, 10000.0};
             return true;
         }
     };
     FCountBounds Spy;
     FSCPlanetBoundCache FreshCache;
+    const FSCPlanetNode Face0{0, 0, 0, 0};
+    FSCPlanetSelectionInput DistIn;
+    DistIn.Body = Body;
+    DistIn.CameraPositionM = FVector(Body.RadiusM + 1735000.0, 0.0, 0.0);
+    DistIn.Bounds = &Spy;
+    DistIn.BoundCache = &FreshCache;
+    const FSCPlanetSelection UnbuiltSplit = SCPlanetSelection::Select(DistIn);
+    TestFalse(TEXT("unbuilt face 0 splits under +-10 km safe bound"), UnbuiltSplit.Wanted.Contains(Face0));
+
     TMap<FSCPlanetNode, FSCPlanetHeightBound> Built;
-    // Face 2 (+Y) built with a 10 km peak while the oracle says (0, 0): built heights must win and skip querying face 2.
-    const FSCPlanetNode Face2{2, 0, 0, 0};
-    Built.Add(Face2, {0.0, 10000.0});
-    FSCPlanetSelectionInput BuiltIn;
-    BuiltIn.Body = Body;
-    BuiltIn.CameraPositionM = SCPlanetLattice::DirectionUV(0, std::tan(FMath::DegreesToRadians(42.0)), 0.0) * (Body.RadiusM + 2.0);
-    BuiltIn.Built = &Built;
-    BuiltIn.Bounds = &Spy;
-    BuiltIn.BoundCache = &FreshCache;
-    const FSCPlanetSelection WithBuilt = SCPlanetSelection::Select(BuiltIn);
-    TestFalse(TEXT("oracle was never asked for built root face 2"), Spy.Asked.Contains(Face2.Key()));
-    TestTrue(TEXT("built root's 10 km peak kept face 2 above horizon"),
-             WithBuilt.Wanted.ContainsByPredicate([](const FSCPlanetNode& N) { return N.Face == 2; }));
+    Built.Add(Face0, {0.0, 0.0});
+    FreshCache.Reset();
+    Spy.Asked.Reset();
+    DistIn.Built = &Built;
+    const FSCPlanetSelection BuiltNoSplit = SCPlanetSelection::Select(DistIn);
+    TestTrue(TEXT("oracle still asked for built face 0's safe bound"), Spy.Asked.Contains(Face0.Key()));
+    TestTrue(TEXT("built face 0's tighter {0, 0} range prevents split"), BuiltNoSplit.Wanted.Contains(Face0));
     return true;
 }
 
@@ -701,6 +728,523 @@ bool FSCPlanetSelectionFlightTest::RunTest(const FString&)
 
     TestTrue(FString::Printf(TEXT("median selection time %.3f ms < 0.5 ms"), MedianMs), MedianMs < 0.5);
     TestTrue(TEXT("tiles came and went during a 15 km flight"), TotalAdded > 0 && TotalRemoved > 0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetSelectionBuiltRangeNotBoundTest, "SCBridge.Planet.Selection.BuiltRangeNotBound", SelectionTestFlags)
+bool FSCPlanetSelectionBuiltRangeNotBoundTest::RunTest(const FString&)
+{
+    // A 10 km spire placed dead-centre between four 65 x 65 posts of root face 2 (+Y):
+    // root posts sit at even indices of /128, so (65/128, 125/128) is ~12 km from every root post and ~37 km past the
+    // +X/+Y edge. From face 0, 3 deg (52 km) before the edge at 2 m altitude, the spire (~89 km away) is well above
+    // its 143 km horizon while every 65 x 65 root post (height 0) is well under the 2 km smooth horizon.
+    const FSCPlanetBody Body = BigBody();
+    const double SpireU = SCPlanetLattice::Coord(65, 128);
+    const double SpireV = SCPlanetLattice::Coord(125, 128);
+    const FVector SpireDir = SCPlanetLattice::DirectionUV(2, SpireU, SpireV);
+    const double CosSpireRadius = std::cos(2000.0 / Body.RadiusM); // 2 km wide spire
+
+    auto SampleHeight = [&](const FVector& Dir) -> double {
+        return (Dir | SpireDir) >= CosSpireRadius ? 10000.0 : 0.0;
+    };
+
+    // Measure the actual 65 x 65 post height range of root face 2 (level 0 -> posts at detail 6).
+    double RootLo = 1e30, RootHi = -1e30;
+    for (uint32 J = 0; J <= 64; ++J)
+    {
+        for (uint32 I = 0; I <= 64; ++I)
+        {
+            const double H = SampleHeight(SCPlanetLattice::PostDirection(2, 6, I, J));
+            RootLo = FMath::Min(RootLo, H);
+            RootHi = FMath::Max(RootHi, H);
+        }
+    }
+    TestEqual(TEXT("65x65 root posts miss the spire (min=0)"), RootLo, 0.0);
+    TestEqual(TEXT("65x65 root posts miss the spire (max=0)"), RootHi, 0.0);
+
+    class FSpireBounds final : public ISCPlanetBounds
+    {
+    public:
+        double U = 0.0, V = 0.0;
+        bool bWholeFace2 = false;
+        bool Bound(const FSCPlanetNode& Node, FSCPlanetHeightBound& Out) const override
+        {
+            if (Node.Face == 2)
+            {
+                if (bWholeFace2)
+                {
+                    Out = {0.0, 10000.0};
+                    return true;
+                }
+                double U0, U1, V0, V1;
+                SCPlanetLattice::NodeUVBounds(Node, U0, U1, V0, V1);
+                if (U >= U0 && U <= U1 && V >= V0 && V <= V1)
+                {
+                    Out = {0.0, 10000.0};
+                    return true;
+                }
+            }
+            Out = {0.0, 0.0};
+            return true;
+        }
+    };
+
+    FSpireBounds Oracle;
+    Oracle.U = SpireU;
+    Oracle.V = SpireV;
+
+    auto HasFace = [](const TArray<FSCPlanetNode>& List, uint8 Face) {
+        return List.ContainsByPredicate([Face](const FSCPlanetNode& N) { return N.Face == Face; });
+    };
+
+    const FSCPlanetNode Face2Root{2, 0, 0, 0};
+    const FVector CamAt42 = SCPlanetLattice::DirectionUV(0, std::tan(FMath::DegreesToRadians(42.0)), 0.0) * (Body.RadiusM + 2.0);
+    FSCPlanetBoundCache Cache;
+    TMap<FSCPlanetNode, FSCPlanetHeightBound> Built;
+
+    FSCPlanetSelectionInput In;
+    In.Body = Body;
+    In.CameraPositionM = CamAt42;
+    In.Bounds = &Oracle;
+    In.BoundCache = &Cache;
+    In.Built = &Built;
+
+    // Before face 2 is built, the spire keeps face 2 above the horizon.
+    const FSCPlanetSelection Before = SCPlanetSelection::Select(In);
+    TestTrue(TEXT("face 2 wanted before built"), HasFace(Before.Wanted, 2));
+
+    // After face 2 is built with its own 65 x 65 post range {0, 0}, it must stay wanted over many calls (no flapping).
+    Built.Add(Face2Root, {RootLo, RootHi});
+    for (int32 Call = 0; Call < 20; ++Call)
+    {
+        const FSCPlanetSelection After = SCPlanetSelection::Select(In);
+        if (!TestTrue(FString::Printf(TEXT("face 2 stays wanted after built (call %d)"), Call), HasFace(After.Wanted, 2)))
+        {
+            return false;
+        }
+    }
+
+    // Even with a fresh cache when face 2 is already in Built, the safe bound oracle still governs the horizon.
+    FSCPlanetBoundCache FreshCache;
+    In.BoundCache = &FreshCache;
+    const FSCPlanetSelection FreshAfter = SCPlanetSelection::Select(In);
+    TestTrue(TEXT("face 2 stays wanted with fresh cache while built"), HasFace(FreshAfter.Wanted, 2));
+
+    // When the per-call bound budget is spent after the 6 roots, children of built root face 2 inherit face 2's
+    // safe bound {0, 10000} rather than its built post range {0, 0}. At 44.5 deg (8.7 km from face 2), node (2,4,8,14)
+    // begins 107 km away: above the 143 km horizon and within 1.5 edges (133 km) under {0, 10000}, so it must split.
+    FSCPlanetBoundCache BudgetCache;
+    FSCPlanetSelectionInput BudgetIn;
+    BudgetIn.Body = Body;
+    BudgetIn.CameraPositionM = SCPlanetLattice::DirectionUV(0, std::tan(FMath::DegreesToRadians(44.5)), 0.0) * (Body.RadiusM + 2.0);
+    BudgetIn.Bounds = &Oracle;
+    BudgetIn.BoundCache = &BudgetCache;
+    BudgetIn.Built = &Built;
+    BudgetIn.MaxBoundQuestions = 6; // resolves the 6 roots only; every child inherits its parent's safe bound
+    const FSCPlanetSelection BudgetSel = SCPlanetSelection::Select(BudgetIn);
+    const FSCPlanetNode FarChild{2, 4, 8, 14};
+    TestFalse(TEXT("child (2,4,8,14) inherits safe bound {0, 10000} and splits under spent budget"),
+              BudgetSel.Wanted.Contains(FarChild));
+    const bool bHasLevel5UnderFarChild = BudgetSel.Wanted.ContainsByPredicate([&](const FSCPlanetNode& N) {
+        return N.Face == 2 && N.Level >= 5 && (N.I >> (N.Level - 4)) == 8 && (N.J >> (N.Level - 4)) == 14;
+    });
+    TestTrue(TEXT("descendants of (2,4,8,14) are present at level >= 5"), bHasLevel5UnderFarChild);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetSelectionFactorySwapsTest, "SCBridge.Planet.Selection.FactorySwaps", SelectionTestFlags)
+bool FSCPlanetSelectionFactorySwapsTest::RunTest(const FString&)
+{
+    const FSCPlanetBody Body = BigBody();
+    FReliefBounds Relief;
+    const FSmoothBounds Smooth;
+
+    // Measure cold-start extra inner-node request share at 2 m (off-grid) on smooth and with relief.
+    const FVector StartDir = SCPlanetLattice::DirectionUV(0, 0.23, 0.41);
+    auto MeasureCold2m = [&](const ISCPlanetBounds& Oracle, double GroundH, int32& OutLeaves, int32& OutInner) {
+        FSCPlanetBoundCache C;
+        FSCPlanetSelectionInput In;
+        In.Body = Body;
+        In.CameraPositionM = StartDir * (Body.RadiusM + GroundH + 2.0);
+        In.Bounds = &Oracle;
+        In.BoundCache = &C;
+        const FSCPlanetSelection Sel = SCPlanetSelection::Select(In);
+        OutLeaves = Sel.Wanted.Num();
+        OutInner = Sel.Requests.Num() - Sel.Wanted.Num();
+    };
+    int32 ColdSmoothLeaves = 0, ColdSmoothInner = 0, ColdReliefLeaves = 0, ColdReliefInner = 0;
+    MeasureCold2m(Smooth, 0.0, ColdSmoothLeaves, ColdSmoothInner);
+    MeasureCold2m(Relief, FReliefBounds::HeightAt(StartDir), ColdReliefLeaves, ColdReliefInner);
+
+    // Stand-in factory implementing WP-W9 §5.4 Swap:
+    //   - builds the first K requests of each Select() call into Built
+    //   - parent goes when all four direct children are built, only if no drawn cardinal neighbour is coarser than parent
+    //   - a coarser wanted leaf replaces its drawn descendants when built
+    //   - drops from Built what is neither drawn nor wanted nor needed for an active swap
+    constexpr int32 BuildsPerCall = 8;
+    FSCPlanetBoundCache Cache;
+    TMap<FSCPlanetNode, FSCPlanetHeightBound> Built;
+    TSet<FSCPlanetNode> Drawn;
+    bool bCoveredOnce = false;
+    int64 TotalBuiltLeaves = 0, TotalBuiltInner = 0;
+    int64 RefineSwaps = 0, CoarsenSwaps = 0, GuardWaits = 0;
+
+    auto SimulatedBuiltRange = [](const FSCPlanetNode& Node) -> FSCPlanetHeightBound {
+        FVector Corners[4];
+        SCPlanetLattice::NodeCornerDirections(Node, Corners);
+        double Lo = FReliefBounds::HeightAt(SCPlanetLattice::NodeCenterDirection(Node));
+        double Hi = Lo;
+        for (const FVector& C : Corners)
+        {
+            const double H = FReliefBounds::HeightAt(C);
+            Lo = FMath::Min(Lo, H);
+            Hi = FMath::Max(Hi, H);
+        }
+        return {Lo, Hi};
+    };
+
+    auto CheckDrawnPartition = [&](const FString& Label, const TSet<uint64>& VisibleRoots) -> bool {
+        TSet<uint64> DrawnKeys;
+        DrawnKeys.Reserve(Drawn.Num());
+        for (const FSCPlanetNode& N : Drawn) DrawnKeys.Add(N.Key());
+
+        TMap<uint64, uint64> RootAreas;
+        for (const uint64 RK : VisibleRoots) RootAreas.Add(RK, 0ULL);
+        const uint64 FullRootArea = 1ULL << (2u * uint32(Body.LeafLevel - Body.CoarsestLevel));
+
+        for (const FSCPlanetNode& N : Drawn)
+        {
+            FSCPlanetNode Cur = N;
+            while (Cur.Level > Body.CoarsestLevel)
+            {
+                Cur = Cur.Parent();
+                if (DrawnKeys.Contains(Cur.Key()))
+                {
+                    AddError(FString::Printf(TEXT("%s: drawn overlap between (%u,%u,%u,%u) and ancestor (%u,%u,%u,%u)"),
+                                             *Label, N.Face, N.Level, N.I, N.J, Cur.Face, Cur.Level, Cur.I, Cur.J));
+                    return false;
+                }
+            }
+            uint64* Area = RootAreas.Find(Cur.Key());
+            if (!Area)
+            {
+                AddError(FString::Printf(TEXT("%s: drawn tile on invisible root face %u"), *Label, Cur.Face));
+                return false;
+            }
+            *Area += 1ULL << (2u * uint32(Body.LeafLevel - N.Level));
+        }
+
+        for (const TPair<uint64, uint64>& Pair : RootAreas)
+        {
+            if (Pair.Value != FullRootArea)
+            {
+                AddError(FString::Printf(TEXT("%s: hole in drawn set on visible root (area %llu != %llu)"),
+                                         *Label, Pair.Value, FullRootArea));
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto DrawnEqualsWanted = [&](const TArray<FSCPlanetNode>& Wanted) -> bool {
+        if (Drawn.Num() != Wanted.Num()) return false;
+        for (const FSCPlanetNode& W : Wanted)
+        {
+            if (!Drawn.Contains(W)) return false;
+        }
+        return true;
+    };
+
+    auto StepFactory = [&](const FString& Label, const FVector& CamPos, const FVector& CamVel, FSCPlanetSelection& OutSel) -> bool {
+        FSCPlanetSelectionInput In;
+        In.Body = Body;
+        In.CameraPositionM = CamPos;
+        In.CameraVelocityMps = CamVel;
+        In.Built = &Built;
+        In.Bounds = &Relief;
+        In.BoundCache = &Cache;
+        OutSel = SCPlanetSelection::Select(In);
+
+        TSet<uint64> WantedSet;
+        WantedSet.Reserve(OutSel.Wanted.Num());
+        TSet<uint64> WantedInnerSet;
+        WantedInnerSet.Reserve(OutSel.Wanted.Num());
+        TSet<uint64> VisibleRoots;
+        for (const FSCPlanetNode& W : OutSel.Wanted)
+        {
+            WantedSet.Add(W.Key());
+            FSCPlanetNode Cur = W;
+            while (Cur.Level > Body.CoarsestLevel)
+            {
+                Cur = Cur.Parent();
+                WantedInnerSet.Add(Cur.Key());
+            }
+            VisibleRoots.Add(Cur.Key());
+        }
+
+        // Build the first K requests of this call.
+        const int32 ToBuild = FMath::Min(BuildsPerCall, OutSel.Requests.Num());
+        for (int32 K = 0; K < ToBuild; ++K)
+        {
+            const FSCPlanetNode& Req = OutSel.Requests[K];
+            if (!Built.Contains(Req))
+            {
+                Built.Add(Req, SimulatedBuiltRange(Req));
+                if (WantedSet.Contains(Req.Key())) ++TotalBuiltLeaves;
+                else ++TotalBuiltInner;
+            }
+        }
+
+        // Drop drawn tiles whose root went under the horizon.
+        for (auto It = Drawn.CreateIterator(); It; ++It)
+        {
+            const uint32 Shift = uint32(It->Level - Body.CoarsestLevel);
+            const FSCPlanetNode Root{It->Face, Body.CoarsestLevel, It->I >> Shift, It->J >> Shift};
+            if (!VisibleRoots.Contains(Root.Key())) It.RemoveCurrent();
+        }
+
+        // Enter any newly visible root once built, if not yet covered in Drawn.
+        TSet<uint64> CoveredRoots;
+        for (const FSCPlanetNode& D : Drawn)
+        {
+            const uint32 Shift = uint32(D.Level - Body.CoarsestLevel);
+            CoveredRoots.Add(FSCPlanetNode{D.Face, Body.CoarsestLevel, D.I >> Shift, D.J >> Shift}.Key());
+        }
+        for (const uint64 RK : VisibleRoots)
+        {
+            if (CoveredRoots.Contains(RK)) continue;
+            const FSCPlanetNode Root{uint8((RK >> 53) & 7u), uint8((RK >> 48) & 31u), uint32((RK >> 24) & 0xFFFFFFu), uint32(RK & 0xFFFFFFu)};
+            if (Built.Contains(Root))
+            {
+                Drawn.Add(Root);
+                CoveredRoots.Add(RK);
+            }
+        }
+
+        TSet<uint64> DrawnKeys;
+        DrawnKeys.Reserve(Drawn.Num() * 2);
+        for (const FSCPlanetNode& D : Drawn) DrawnKeys.Add(D.Key());
+
+        // Refine swaps: parent goes when all four children are built and no drawn cardinal neighbour is coarser.
+        constexpr int32 Cardinal[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        bool bRefined = true;
+        while (bRefined)
+        {
+            bRefined = false;
+            TArray<FSCPlanetNode> Candidates;
+            for (const FSCPlanetNode& P : Drawn)
+            {
+                if (!WantedInnerSet.Contains(P.Key())) continue;
+                bool bAllBuilt = true;
+                for (int32 Q = 0; Q < 4; ++Q) bAllBuilt &= Built.Contains(P.Child(Q));
+                if (bAllBuilt) Candidates.Add(P);
+            }
+            Candidates.Sort([](const FSCPlanetNode& A, const FSCPlanetNode& B) {
+                return A.Level != B.Level ? A.Level < B.Level : A.Key() < B.Key();
+            });
+            for (const FSCPlanetNode& P : Candidates)
+            {
+                if (!DrawnKeys.Contains(P.Key())) continue;
+                bool bBlocked = false;
+                for (const auto& D : Cardinal)
+                {
+                    FSCPlanetNode Cur = SCPlanetLattice::StepNode(P, D[0], D[1]);
+                    while (Cur.Level > Body.CoarsestLevel)
+                    {
+                        Cur = Cur.Parent();
+                        if (DrawnKeys.Contains(Cur.Key()))
+                        {
+                            bBlocked = true;
+                            break;
+                        }
+                    }
+                    if (bBlocked) break;
+                }
+                if (bBlocked)
+                {
+                    ++GuardWaits;
+                    continue;
+                }
+                Drawn.Remove(P);
+                DrawnKeys.Remove(P.Key());
+                for (int32 Q = 0; Q < 4; ++Q)
+                {
+                    const FSCPlanetNode C = P.Child(Q);
+                    Drawn.Add(C);
+                    DrawnKeys.Add(C.Key());
+                }
+                ++RefineSwaps;
+                bRefined = true;
+            }
+        }
+
+        // Coarsen swaps: a coarser wanted leaf replaces all of its drawn descendants once built.
+        for (const FSCPlanetNode& W : OutSel.Wanted)
+        {
+            if (!Built.Contains(W) || DrawnKeys.Contains(W.Key())) continue;
+            TArray<FSCPlanetNode> Descendants;
+            for (const FSCPlanetNode& D : Drawn)
+            {
+                if (D.Face == W.Face && D.Level > W.Level)
+                {
+                    const uint32 Shift = uint32(D.Level - W.Level);
+                    if ((D.I >> Shift) == W.I && (D.J >> Shift) == W.J) Descendants.Add(D);
+                }
+            }
+            if (!Descendants.IsEmpty())
+            {
+                for (const FSCPlanetNode& D : Descendants)
+                {
+                    Drawn.Remove(D);
+                    DrawnKeys.Remove(D.Key());
+                }
+                Drawn.Add(W);
+                DrawnKeys.Add(W.Key());
+                ++CoarsenSwaps;
+            }
+        }
+
+        // Drop from Built anything that is neither drawn, nor wanted, nor an inner node needed for an active swap.
+        TSet<uint64> DrawnAncestors;
+        DrawnAncestors.Reserve(Drawn.Num());
+        for (const FSCPlanetNode& D : Drawn)
+        {
+            FSCPlanetNode Cur = D;
+            while (Cur.Level > Body.CoarsestLevel)
+            {
+                Cur = Cur.Parent();
+                bool bSeen = false;
+                DrawnAncestors.Add(Cur.Key(), &bSeen);
+                if (bSeen) break;
+            }
+        }
+        auto HasDrawnAncestor = [&](const FSCPlanetNode& N) -> bool {
+            FSCPlanetNode Cur = N;
+            while (Cur.Level > Body.CoarsestLevel)
+            {
+                Cur = Cur.Parent();
+                if (DrawnKeys.Contains(Cur.Key())) return true;
+            }
+            return false;
+        };
+        for (auto It = Built.CreateIterator(); It; ++It)
+        {
+            const FSCPlanetNode& N = It.Key();
+            const uint64 NK = N.Key();
+            const bool bKeep = DrawnKeys.Contains(NK) || WantedSet.Contains(NK) ||
+                               (WantedInnerSet.Contains(NK) && (HasDrawnAncestor(N) || !DrawnAncestors.Contains(NK)));
+            if (!bKeep) It.RemoveCurrent();
+        }
+
+        // Once every visible root is covered for the first time, check zero holes and zero overlap on every step.
+        if (!bCoveredOnce)
+        {
+            bool bAllCovered = !VisibleRoots.IsEmpty();
+            for (const uint64 RK : VisibleRoots) bAllCovered &= CoveredRoots.Contains(RK);
+            if (bAllCovered) bCoveredOnce = true;
+        }
+        if (bCoveredOnce && !CheckDrawnPartition(Label, VisibleRoots)) return false;
+        return true;
+    };
+
+    auto SettleAndVerifyRest = [&](const FString& Phase, const FVector& CamPos, int32 MaxCalls) -> bool {
+        FSCPlanetSelection Sel;
+        bool bConverged = false;
+        int32 Calls = 0;
+        for (; Calls < MaxCalls; ++Calls)
+        {
+            if (!StepFactory(FString::Printf(TEXT("%s settle %d"), *Phase, Calls), CamPos, FVector::ZeroVector, Sel)) return false;
+            if (bCoveredOnce && DrawnEqualsWanted(Sel.Wanted))
+            {
+                bConverged = true;
+                break;
+            }
+        }
+        if (!TestTrue(FString::Printf(TEXT("%s: converged to Wanted within %d calls (used %d)"), *Phase, MaxCalls, Calls + 1), bConverged))
+        {
+            return false;
+        }
+        // At rest after convergence, Requests must be empty and Drawn must not change.
+        const TSet<FSCPlanetNode> Snapshot = Drawn;
+        for (int32 K = 0; K < 8; ++K)
+        {
+            if (!StepFactory(FString::Printf(TEXT("%s rest %d"), *Phase, K), CamPos, FVector::ZeroVector, Sel)) return false;
+            if (!TestEqual(FString::Printf(TEXT("%s rest %d: 0 requests"), *Phase, K), Sel.Requests.Num(), 0)) return false;
+            if (!TestTrue(FString::Printf(TEXT("%s rest %d: Drawn unchanged"), *Phase, K),
+                          Drawn.Num() == Snapshot.Num() && DrawnEqualsWanted(Sel.Wanted)))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // Phase 1: cold start in orbit (1,000 km) and settle.
+    const double StartGroundH = FReliefBounds::HeightAt(StartDir);
+    const FVector OrbitPos = StartDir * (Body.RadiusM + StartGroundH + 1000000.0);
+    if (!SettleAndVerifyRest(TEXT("cold orbit"), OrbitPos, 25)) return false;
+    TestTrue(TEXT("first cover achieved in orbit"), bCoveredOnce);
+
+    // Phase 2: descend from 1,000 km down to 2 m over 60 steps.
+    FSCPlanetSelection Sel;
+    constexpr int32 DescentSteps = 60;
+    for (int32 S = 1; S <= DescentSteps; ++S)
+    {
+        const double T = double(S) / double(DescentSteps);
+        const double Alt = 1000000.0 * std::pow(2.0 / 1000000.0, T);
+        const double Speed = FMath::Min(Alt / 15.0, 2000.0);
+        const FVector Pos = StartDir * (Body.RadiusM + StartGroundH + Alt);
+        const FVector Vel = -StartDir * Speed;
+        if (!StepFactory(FString::Printf(TEXT("descent %d"), S), Pos, Vel, Sel)) return false;
+    }
+
+    // Phase 3: stand still at 2 m until Drawn == Wanted, then verify rest.
+    const FVector GroundPos = StartDir * (Body.RadiusM + StartGroundH + 2.0);
+    if (!SettleAndVerifyRest(TEXT("ground 2m"), GroundPos, 250)) return false;
+
+    // Phase 4: move sideways at moderate speed (60 m/s, 2 m over ground, 40 steps = 600 m).
+    FVector CurDir = StartDir;
+    const FVector Axis = (StartDir ^ FVector(0.0, 0.0, 1.0)).GetSafeNormal();
+    const FVector Tangent0 = (Axis ^ StartDir).GetSafeNormal();
+    constexpr double SideSpeed = 60.0;
+    constexpr double SideDt = 0.25;
+    const double StepAngle = (SideSpeed * SideDt) / Body.RadiusM;
+    for (int32 S = 1; S <= 40; ++S)
+    {
+        const double Angle = double(S) * StepAngle;
+        CurDir = (StartDir * std::cos(Angle) + Tangent0 * std::sin(Angle)).GetSafeNormal();
+        const FVector Tangent = (-StartDir * std::sin(Angle) + Tangent0 * std::cos(Angle)).GetSafeNormal();
+        const double H = FReliefBounds::HeightAt(CurDir);
+        const FVector Pos = CurDir * (Body.RadiusM + H + 2.0);
+        if (!StepFactory(FString::Printf(TEXT("sideways %d"), S), Pos, Tangent * SideSpeed, Sel)) return false;
+    }
+
+    // Phase 5: climb back up from 2 m to 1,000 km orbit over 60 steps.
+    const double ClimbGroundH = FReliefBounds::HeightAt(CurDir);
+    constexpr int32 ClimbSteps = 60;
+    for (int32 S = 1; S <= ClimbSteps; ++S)
+    {
+        const double T = double(S) / double(ClimbSteps);
+        const double Alt = 2.0 * std::pow(1000000.0 / 2.0, T);
+        const double Speed = FMath::Min(Alt / 15.0, 2000.0);
+        const FVector Pos = CurDir * (Body.RadiusM + ClimbGroundH + Alt);
+        if (!StepFactory(FString::Printf(TEXT("climb %d"), S), Pos, CurDir * Speed, Sel)) return false;
+    }
+
+    // Phase 6: stand still in orbit until Drawn == Wanted, then verify rest.
+    const FVector EndOrbitPos = CurDir * (Body.RadiusM + ClimbGroundH + 1000000.0);
+    if (!SettleAndVerifyRest(TEXT("end orbit"), EndOrbitPos, 60)) return false;
+
+    const double ColdSmoothPct = ColdSmoothLeaves > 0 ? 100.0 * double(ColdSmoothInner) / double(ColdSmoothLeaves) : 0.0;
+    const double ColdReliefPct = ColdReliefLeaves > 0 ? 100.0 * double(ColdReliefInner) / double(ColdReliefLeaves) : 0.0;
+    const double FlightExtraPct = TotalBuiltLeaves > 0 ? 100.0 * double(TotalBuiltInner) / double(TotalBuiltLeaves) : 0.0;
+    UE_LOGF(LogSCPlanetSelectionTest, Display,
+            "SELECT_FACTORY refine=%lld coarsen=%lld guard_waits=%lld built_leaves=%lld built_inner=%lld flight_extra=%.1f%% cold2m_smooth=%d/%d(%.1f%%) cold2m_relief=%d/%d(%.1f%%)",
+            RefineSwaps, CoarsenSwaps, GuardWaits, TotalBuiltLeaves, TotalBuiltInner, FlightExtraPct,
+            ColdSmoothInner, ColdSmoothLeaves, ColdSmoothPct, ColdReliefInner, ColdReliefLeaves, ColdReliefPct);
+
+    TestTrue(TEXT("performed refine swaps during descent and sideways flight"), RefineSwaps > 0);
+    TestTrue(TEXT("performed coarsen swaps during sideways flight and climb"), CoarsenSwaps > 0);
     return true;
 }
 #endif

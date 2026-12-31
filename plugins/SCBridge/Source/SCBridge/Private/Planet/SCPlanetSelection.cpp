@@ -20,7 +20,8 @@ struct FWorkNode
     double U1 = 0.0;
     double V0 = 0.0;
     double V1 = 0.0;
-    FSCPlanetHeightBound Bound;
+    FSCPlanetHeightBound SafeBound;
+    bool bHasBuiltAncestor = false;
     int32 Children[4] = {-1, -1, -1, -1};
 };
 
@@ -141,14 +142,8 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
         }
     }
 
-    auto ResolveBound = [&](const FSCPlanetNode& Node, const FSCPlanetHeightBound& ParentFallback) -> FSCPlanetHeightBound {
-        if (Input.Built)
-        {
-            if (const FSCPlanetHeightBound* BuiltBound = Input.Built->Find(Node))
-            {
-                return BuiltBound->Sanitized();
-            }
-        }
+    // Safe height bound from cache / oracle / parent's safe bound. Never replaced by a built tile's 65 x 65 post range.
+    auto ResolveSafeBound = [&](const FSCPlanetNode& Node, const FSCPlanetHeightBound& ParentSafeBound) -> FSCPlanetHeightBound {
         if (Input.BoundCache)
         {
             if (const FSCPlanetHeightBound* Cached = Input.BoundCache->Entries.Find(Node))
@@ -169,7 +164,7 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
             }
         }
         ++Out.BudgetFallbacks;
-        return ParentFallback;
+        return ParentSafeBound;
     };
 
     // Enumerate all roots at CoarsestLevel, nearest to the camera first so tight question budgets resolve the camera's
@@ -200,13 +195,14 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
         });
     }
 
-    // Resolve root bounds and determine the horizon occluding sphere from the lowest ground on the body.
+    // Resolve root safe bounds and determine the horizon occluding sphere from the lowest ground on the body.
     double HorizonFloorM = SafeFallback.MinM;
     bool bHaveRootMin = false;
     for (FWorkNode& Root : RootCandidates)
     {
-        Root.Bound = ResolveBound(Root.Node, SafeFallback);
-        HorizonFloorM = bHaveRootMin ? FMath::Min(HorizonFloorM, Root.Bound.MinM) : Root.Bound.MinM;
+        Root.SafeBound = ResolveSafeBound(Root.Node, SafeFallback);
+        Root.bHasBuiltAncestor = false;
+        HorizonFloorM = bHaveRootMin ? FMath::Min(HorizonFloorM, Root.SafeBound.MinM) : Root.SafeBound.MinM;
         bHaveRootMin = true;
     }
     const double HorizonFloorRadiusM = FMath::Max(0.0, Body.RadiusM + HorizonFloorM);
@@ -226,7 +222,7 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
         const double Slack = BuiltRoots.Contains(Root.Node.Key()) ? HorizonHysteresisRad : 0.0;
         const bool bVisible = !bHasCamDir || CamR <= HorizonFloorRadiusM ||
             SCPlanetLattice::MaxDotOnNode(CamDir, Root.Node.Face, Root.U0, Root.U1, Root.V0, Root.V1) >=
-                HorizonCosLimit(CamR, HorizonFloorRadiusM, FMath::Max(0.0, Body.RadiusM + Root.Bound.MaxM), Slack);
+                HorizonCosLimit(CamR, HorizonFloorRadiusM, FMath::Max(0.0, Body.RadiusM + Root.SafeBound.MaxM), Slack);
         if (!bVisible) continue;
         const int32 Idx = Arena.Add(Root);
         if (Body.CoarsestLevel == 0) FaceRoots[Root.Node.Face] = Idx;
@@ -240,7 +236,8 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
         const double U1 = Arena[ParentIdx].U1;
         const double V0 = Arena[ParentIdx].V0;
         const double V1 = Arena[ParentIdx].V1;
-        const FSCPlanetHeightBound ParentBound = Arena[ParentIdx].Bound;
+        const FSCPlanetHeightBound ParentSafeBound = Arena[ParentIdx].SafeBound;
+        const bool bChildHasBuiltAncestor = Arena[ParentIdx].bHasBuiltAncestor || (Input.Built && Input.Built->Contains(ParentNode));
         const int64 N2 = int64(1) << (ParentNode.Level + 1);
         const double UM = SCPlanetLattice::Coord(2 * int64(ParentNode.I) + 1, N2);
         const double VM = SCPlanetLattice::Coord(2 * int64(ParentNode.J) + 1, N2);
@@ -258,7 +255,8 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
             Child.U1 = Us[Di + 1];
             Child.V0 = Vs[Dj];
             Child.V1 = Vs[Dj + 1];
-            Child.Bound = ResolveBound(Child.Node, ParentBound);
+            Child.SafeBound = ResolveSafeBound(Child.Node, ParentSafeBound);
+            Child.bHasBuiltAncestor = bChildHasBuiltAncestor;
             ChildIndices[Q] = Arena.Add(Child);
         }
         for (int32 Q = 0; Q < 4; ++Q) Arena[ParentIdx].Children[Q] = ChildIndices[Q];
@@ -272,22 +270,32 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
         if (Node.Level >= Out.FinestAllowedLevel) continue;
 
         const double U0 = Arena[Idx].U0, U1 = Arena[Idx].U1, V0 = Arena[Idx].V0, V1 = Arena[Idx].V1;
-        const FSCPlanetHeightBound Bound = Arena[Idx].Bound;
-        const double RLo = FMath::Max(0.0, Body.RadiusM + Bound.MinM);
-        const double RHi = FMath::Max(RLo, Body.RadiusM + Bound.MaxM);
+        const FSCPlanetHeightBound SafeBound = Arena[Idx].SafeBound;
+        const double SafeRHi = FMath::Max(0.0, Body.RadiusM + SafeBound.MaxM);
         const bool bRefined = BuiltAncestors.Contains(Node.Key());
 
         const double MaxDot = bHasCamDir ? SCPlanetLattice::MaxDotOnNode(CamDir, Node.Face, U0, U1, V0, V1) : 1.0;
         if (bHasCamDir && CamR > HorizonFloorRadiusM)
         {
             const double Slack = bRefined ? HorizonHysteresisRad : 0.0;
-            if (MaxDot < HorizonCosLimit(CamR, HorizonFloorRadiusM, RHi, Slack))
+            if (MaxDot < HorizonCosLimit(CamR, HorizonFloorRadiusM, SafeRHi, Slack))
             {
                 // Keep under-horizon children as unsplit leaves so their split parent retains all four children.
                 continue;
             }
         }
 
+        // A built tile's own height range may tighten split distance only; never horizon or descendant bounds.
+        FSCPlanetHeightBound DistBound = SafeBound;
+        if (Input.Built)
+        {
+            if (const FSCPlanetHeightBound* BuiltRange = Input.Built->Find(Node))
+            {
+                DistBound = BuiltRange->Sanitized();
+            }
+        }
+        const double RLo = FMath::Max(0.0, Body.RadiusM + DistBound.MinM);
+        const double RHi = FMath::Max(RLo, Body.RadiusM + DistBound.MaxM);
         const double DistM = bHasCamDir ? MinDistanceToShell(CamR, MaxDot, RLo, RHi) : RLo;
         const double EdgeM = SCPlanetLattice::NodeMeanEdgeM(Node.Face, U0, U1, V0, V1, Body.RadiusM);
         const double KEff = bRefined ? SplitRatioK * (1.0 + HysteresisFraction) : SplitRatioK;
@@ -298,7 +306,8 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
         }
     }
 
-    // 2:1 neighbour balance across all six faces, twelve edges and eight cube corners (single-pass queue).
+    // 2:1 edge-neighbour balance across all six faces and twelve edges (single-pass queue); tiles that touch only at a
+    // single point are not balanced, because skirts act along edges.
     auto FindRootIndex = [&](const FSCPlanetNode& Target) -> int32 {
         if (Body.CoarsestLevel == 0) return FaceRoots[Target.Face];
         const uint32 Shift = uint32(Target.Level - Body.CoarsestLevel);
@@ -356,7 +365,8 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
         }
     }
 
-    // Collect wanted leaves and build requests (coarse first, then along the camera's path).
+    // Collect wanted leaves and build requests (missing leaves + missing inner nodes needed for swaps; coarse first,
+    // then along the camera's path).
     const double ForwardBias = SpeedMps > 1e-3 ? 0.5 * FMath::Min(1.0, SpeedMps) : 0.0;
     const FVector VelHat = SpeedMps > 1e-3 ? (Input.CameraVelocityMps / SpeedMps) : FVector::ZeroVector;
 
@@ -366,17 +376,20 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
 
     for (const FWorkNode& W : Arena)
     {
-        if (W.Children[0] >= 0) continue;
-        Out.Wanted.Add(W.Node);
-        if (!Input.Built || !Input.Built->Contains(W.Node))
+        const bool bIsLeaf = W.Children[0] < 0;
+        if (bIsLeaf) Out.Wanted.Add(W.Node);
+        if (Input.Built && Input.Built->Contains(W.Node)) continue;
+        if (!bIsLeaf)
         {
-            const double RMid = FMath::Max(0.0, Body.RadiusM + 0.5 * (W.Bound.MinM + W.Bound.MaxM));
-            const FVector CenterM = SCPlanetLattice::NodeCenterDirection(W.Node) * RMid;
-            const FVector Offset = CenterM - Input.CameraPositionM;
-            const double Dist = Offset.Size();
-            const double Score = Dist - ForwardBias * (Offset | VelHat);
-            Pending.Add({W.Node.Level, Score, W.Node.Key(), W.Node});
+            // Skip unbuilt inner nodes already covered by finer built tiles with no built ancestor to step down.
+            if (BuiltAncestors.Contains(W.Node.Key()) && !W.bHasBuiltAncestor) continue;
         }
+        const double RMid = FMath::Max(0.0, Body.RadiusM + 0.5 * (W.SafeBound.MinM + W.SafeBound.MaxM));
+        const FVector CenterM = SCPlanetLattice::NodeCenterDirection(W.Node) * RMid;
+        const FVector Offset = CenterM - Input.CameraPositionM;
+        const double Dist = Offset.Size();
+        const double Score = Dist - ForwardBias * (Offset | VelHat);
+        Pending.Add({W.Node.Level, Score, W.Node.Key(), W.Node});
     }
 
     Out.Wanted.Sort([](const FSCPlanetNode& A, const FSCPlanetNode& B) { return A.Key() < B.Key(); });

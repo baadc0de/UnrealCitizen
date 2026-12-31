@@ -1,6 +1,7 @@
 // WP-W9 §5.4 (J1): pure quadtree tile selection for a round body. Given a camera place and velocity, body parameters,
 // the currently built tiles with their own height ranges, and a height-bound provider behind a caller-owned cache,
-// produces the wanted leaves of the cut and the build requests (coarse first, then along the camera's path).
+// produces the wanted leaves of the cut and the build requests (missing wanted leaves plus missing inner nodes needed
+// for 4-child swaps, ordered coarse first, then along the camera's path).
 // Knows no ucsim and nothing of the game.
 #pragma once
 #include "CoreMinimal.h"
@@ -18,7 +19,7 @@ struct SCBRIDGE_API FSCPlanetHeightBound
     }
 };
 
-/** Height-bound oracle for unbuilt nodes (e.g. planet_bound in the game, or a stand-in in tests). */
+/** Safe height-bound oracle (e.g. planet_bound in the game, or a stand-in in tests). */
 class SCBRIDGE_API ISCPlanetBounds
 {
 public:
@@ -60,22 +61,25 @@ struct SCBRIDGE_API FSCPlanetSelectionInput
     /** Camera velocity in metres/second in the body frame (binary64). */
     FVector CameraVelocityMps = FVector::ZeroVector;
     FSCPlanetBody Body;
-    /** Tiles already built, mapped to their own measured [MinM, MaxM] height range (replaces cached planet_bound). */
+    /** Tiles already built, mapped to their own measured [MinM, MaxM] height range. Used only for split distance, never for horizon tests or descendant inheritance. */
     const TMap<FSCPlanetNode, FSCPlanetHeightBound>* Built = nullptr;
-    /** Height-bound oracle for unbuilt nodes; may be null (falls back to cache / parent / Body.FallbackBound). */
+    /** Safe height-bound oracle; governs all horizon tests and descendant inheritance (falls back to cache / parent's safe bound / Body.FallbackBound). */
     const ISCPlanetBounds* Bounds = nullptr;
-    /** Caller-owned cache updated with newly queried bounds; may be null. */
+    /** Caller-owned cache updated with newly queried safe bounds; may be null. */
     FSCPlanetBoundCache* BoundCache = nullptr;
-    /** Per-call budget of ISCPlanetBounds::Bound questions; when spent, the parent's bound is used safely. */
+    /** Per-call budget of ISCPlanetBounds::Bound questions; when spent, the parent's safe bound is inherited. */
     int32 MaxBoundQuestions = MAX_int32;
 };
 
 /** Output of one selection call. */
 struct SCBRIDGE_API FSCPlanetSelection
 {
-    /** Wanted leaves of the quadtree cut, in deterministic key order. Every split parent has all four children. */
+    /** Wanted leaves of the quadtree cut, in deterministic key order. Every split parent has all four children, and
+     *  edge-sharing neighbours differ by at most one level (single-point neighbours are not balanced, because skirts act along edges). */
     TArray<FSCPlanetNode> Wanted;
-    /** Wanted leaves not present in Built, ordered coarse first, then along the camera's path. */
+    /** Build requests, ordered coarse first, then along the camera's path: every missing wanted leaf, plus every missing
+     *  inner node of the wanted tree except those with a built descendant and no built ancestor (whose area is already
+     *  drawn by finer tiles). Empty at rest once wanted leaves are built and their ancestors retired. */
     TArray<FSCPlanetNode> Requests;
     /** Number of ISCPlanetBounds::Bound queries made during this call. */
     int32 BoundQuestions = 0;
