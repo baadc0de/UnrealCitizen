@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][double[]]$InteriorAt,
     [Parameter(Mandatory)][double[]]$InteriorRot,
     [string]$OutDir,
-    [int]$Port = 9140
+    [int]$Port = 9140,
+    [switch]$Control
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
@@ -57,31 +58,63 @@ function Render([hashtable]$Request, [string]$Kind) {
     }
 }
 
-$p = Start-SCViewer -Extra "$flags -SCNoArchive" -Port $Port -Log 'AnchorCard.log'
-try {
-    Console @('r.HDR.EnableHDROutput 0', 'r.EyeAdaptationQuality 0', 'r.AntiAliasingMethod 0',
-        'r.MotionBlurQuality 0', 'r.DynamicRes.OperationMode 0', 'r.ScreenPercentage 100')
-    foreach ($name in $sites.Keys) {
-        $pose = $sites[$name]
-        [void](Call /measure/card @{ at = @(2, $pose.at[1], $pose.at[2]); rot = $pose.rot })
-        $camera = Call /pose @{ camera = $pose + @{ fov = 20 } }
-        Assert-Pose $camera.camera $pose "$name camera"
-        $request = @{
-            path = Join-Path $OutDir "card/$name/still"; frames = 100; fps = 30
-            width = 1920; height = 1080; warmup_frames = 16; outputs = @('png8')
-        }
-        Render $request 'card'
-        [void](Call /pose @{ camera = $pose + @{ fov = 20 } })
-        $request.path = Join-Path $OutDir "card/$name/creep"
-        $seconds = $request.frames / $request.fps
-        $end = @{ at = @((0.01 * $seconds), $pose.at[1], $pose.at[2]); rot = $pose.rot }
-        $request.steps = @(@{ at = 0; move = @{ from = $pose; to = $end; seconds = $seconds; ease = 'linear' } })
-        Render $request 'card'
-    }
-} finally {
-    "card viewer $(Stop-SCViewer $p)"
+function Render-Interior([hashtable]$Pose, [string]$Path, [int]$Warmup = 256) {
+    $camera = @{ at = $InteriorAt; rot = $InteriorRot; fov = 60; relative_to_ship = $true }
+    $placed = Call /pose @{ ship = $Pose; camera = $camera }
+    Assert-Pose $placed.ship $Pose $Path
+    Render @{ path = Join-Path $OutDir $Path; frames = 1; fps = 30; width = 1920; height = 1080
+        warmup_frames = $Warmup; outputs = @('png16') } 'interior'
 }
 
+function Capture-Control([string[]]$Names, [int]$Warmup, [string]$Folder) {
+    $near = [ordered]@{
+        'near-1' = @(19.37, -31.91, 13.43)
+        'near-2' = @(-113.27, 149.83, -96.61)
+        'near-3' = @(613.71, -743.29, -279.37)
+    }
+    foreach ($name in $Names) {
+        $far = $sites[$name]
+        foreach ($label in $near.Keys) {
+            Render-Interior @{ at = $near[$label]; rot = $far.rot } "$Folder/$name/$label" $Warmup
+        }
+        Render-Interior $far "$Folder/$name/far" $Warmup
+    }
+}
+
+function Read-Control {
+    & uv run python "$PSScriptRoot\anchor-stills.py" --ffmpeg $ffmpeg control $OutDir | Write-Host
+    if ($LASTEXITCODE -ne 0) { throw "Cannot compare the M1 control captures in $OutDir." }
+    Get-Content -LiteralPath (Join-Path $OutDir 'control-summary.json') -Raw | ConvertFrom-Json
+}
+
+function Capture-Checker {
+    $p = Start-SCViewer -Extra "$flags -SCNoArchive" -Port $Port -Log 'AnchorCard.log'
+    try {
+        Console @('r.HDR.EnableHDROutput 0', 'r.EyeAdaptationQuality 0', 'r.AntiAliasingMethod 0',
+            'r.MotionBlurQuality 0', 'r.DynamicRes.OperationMode 0', 'r.ScreenPercentage 100')
+        foreach ($name in $sites.Keys) {
+            $pose = $sites[$name]
+            [void](Call /measure/card @{ at = @(2, $pose.at[1], $pose.at[2]); rot = $pose.rot })
+            $camera = Call /pose @{ camera = $pose + @{ fov = 20 } }
+            Assert-Pose $camera.camera $pose "$name camera"
+            $request = @{
+                path = Join-Path $OutDir "card/$name/still"; frames = 100; fps = 30
+                width = 1920; height = 1080; warmup_frames = 16; outputs = @('png8')
+            }
+            Render $request 'card'
+            [void](Call /pose @{ camera = $pose + @{ fov = 20 } })
+            $request.path = Join-Path $OutDir "card/$name/creep"
+            $seconds = $request.frames / $request.fps
+            $end = @{ at = @((0.01 * $seconds), $pose.at[1], $pose.at[2]); rot = $pose.rot }
+            $request.steps = @(@{ at = 0; move = @{ from = $pose; to = $end; seconds = $seconds; ease = 'linear' } })
+            Render $request 'card'
+        }
+    } finally {
+        "card viewer $(Stop-SCViewer $p)"
+    }
+}
+
+if (-not $Control) { Capture-Checker }
 $p = Start-SCViewer -Extra $flags -Port $Port -Log 'AnchorInterior.log'
 try {
     Console @('r.HDR.EnableHDROutput 0', 'r.EyeAdaptationQuality 0', 'r.MotionBlurQuality 0',
@@ -90,15 +123,20 @@ try {
     [void](Call /load @{ entity = $Ship })
     [void](Call /wait @{ until = 'settled'; timeout_s = 1800 } 1830)
     Console @('sc.Lights.StyleProbe Default')
+    if ($Control) {
+        Capture-Control @('pole', 'equator', 'south45') 256 'control'
+        $summary = Read-Control
+        $failed = @($summary.sites.PSObject.Properties | Where-Object { -not $_.Value.pass } | ForEach-Object Name)
+        if ($failed) {
+            Capture-Control $failed 512 'control-512'
+            [void](Read-Control)
+        }
+        return
+    }
     foreach ($name in $sites.Keys) {
-        $pose = $sites[$name]
-        $camera = @{ at = $InteriorAt; rot = $InteriorRot; fov = 60; relative_to_ship = $true }
         $labels = if ($name -eq 'origin') { @('origin-0', 'origin-1', 'origin-2', 'origin-3') } else { @($name) }
         foreach ($label in $labels) {
-            $placed = Call /pose @{ ship = $pose; camera = $camera }
-            Assert-Pose $placed.ship $pose "$name ship"
-            Render @{ path = Join-Path $OutDir "interior/$label"; frames = 1; fps = 30; width = 1920; height = 1080
-                warmup_frames = 256; outputs = @('png16') } 'interior'
+            Render-Interior $sites[$name] "interior/$label"
         }
     }
 } finally {
