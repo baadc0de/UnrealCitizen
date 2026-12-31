@@ -1,5 +1,6 @@
 //! Plate uplift, climate and drainage on six connected faces.
 use crate::{
+    climate::{RAIN_TILE, UNIT, UNITS_PER_RAIN_STEP, winds},
     hash::{body_seed, mix, seed_stream as stream},
     noise::{Noise, ONE, smooth16 as smooth},
 };
@@ -475,17 +476,7 @@ impl World {
                 hu = hu.max(((near * FOOTHILL_UPLIFT_Q8 >> 8) * fold >> 16) * much >> 16);
             }
         }
-        // Climate: the sine of the latitude; a dry belt at 27 degrees, cold from 45 degrees; the shadow of mountains.
-        let lat = (p[2].abs() << 16) / r;
-        let cold = smooth(lat, 46_000, 62_000);
-        let dry_belt = 65536 - smooth((lat - 30_000).abs(), 5_000, 17_000);
-        let mut rain = 256 + (fbm(stream(s, 35), p, 28, 26) * 190 >> 22);
-        rain = rain * (65536 - dry_belt * 55 / 100) >> 16;
-        rain = rain * (65536 - cold * 35 / 100) >> 16;
-        if let Some(sh) = &self.shadow {
-            rain = rain * sh.at(p) >> 8
-        }
-        let rain = rain.clamp(40, 600);
+        let (rain, cold) = self.rain_at(p);
         let f = [
             bel,
             belo * inland >> 16,
@@ -518,6 +509,19 @@ impl World {
             },
             cont.clamp(-(1 << 30), 1 << 30) as i32,
         )
+    }
+
+    fn rain_at(&self, p: [i64; 3]) -> (i64, i64) {
+        let lat = (p[2].abs() << 16) / (self.r_m * 1024);
+        let cold = smooth(lat, 46_000, 62_000);
+        let dry_belt = 65536 - smooth((lat - 30_000).abs(), 5_000, 17_000);
+        let mut rain = 256 + (fbm(stream(self.seed, 35), p, 28, 26) * 190 >> 22);
+        rain = rain * (65536 - dry_belt * 55 / 100) >> 16;
+        rain = rain * (65536 - cold * 35 / 100) >> 16;
+        if let Some(sh) = &self.shadow {
+            rain = rain * sh.at(p) >> 8;
+        }
+        (rain.clamp(40, 600), cold)
     }
 }
 
@@ -1858,8 +1862,8 @@ fn feet_of(g: &Grid, cause: &[Cause]) -> Shadow {
         fac,
     }
 }
-/// Rain behind and before mountains, from a coarse level's ground: the wind blows along the parallels (from the east in the tropics and
-/// at the poles, from the west between), and 24 samples 12 km apart look upwind.
+/// Rain behind and before mountains, from a coarse level's ground and 24 samples
+/// 12 km apart against the prevailing low wind.
 fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
     let tab = tab_of(g.n);
     let w = g.w;
@@ -1877,20 +1881,23 @@ fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
             if rxy < r / 50 {
                 continue;
             }
-            let lat = (x[2].abs() << 16) / r;
-            let turn = 65536 - 2 * smooth(lat, 28_000, 36_000) + 2 * smooth(lat, 54_000, 60_000);
-            let h0 = st.h[c].load(Relaxed) as i64 / HU;
+            let [wind, _] = winds(x.map(|v| v * UNIT / r));
+            let speed = wind.iter().map(|v| v * v).sum::<i64>().isqrt();
+            if speed == 0 {
+                continue;
+            }
+            let h0 = wind_height(st.h[c].load(Relaxed));
             let (mut bar, mut land, mut h2) = (0i64, 0i64, 0i64);
             for k in 1..=24i64 {
-                let s = 12 * KM * k * turn >> 16;
-                let y = [x[0] - x[1] * s / rxy, x[1] + x[0] * s / rxy, x[2]];
+                let s = 12 * KM * k;
+                let y = std::array::from_fn(|axis| x[axis] - wind[axis] * s / speed);
                 let (cf, ci, cj, a, b) = locate(&tab, y);
                 let t = g.id(
                     cf,
                     (ci + (a >= 128) as usize) as i64,
                     (cj + (b >= 128) as usize) as i64,
                 ) as usize;
-                let hk = st.h[t].load(Relaxed) as i64 / HU;
+                let hk = wind_height(st.h[t].load(Relaxed));
                 if hk > 0 {
                     land += 1
                 }
@@ -1914,6 +1921,11 @@ fn shadow_of(g: &Grid, st: &State, threads: usize) -> Shadow {
         tab,
         fac: out,
     }
+}
+
+fn wind_height(height: i32) -> i64 {
+    // Wind sees the surface of an ocean, not its floor.
+    i64::from(height.max(0)) / HU
 }
 
 /// The ghosts that no other face holds, once the others are copied.
@@ -1952,6 +1964,7 @@ pub(super) struct Maps {
     pub w: usize,
     pub h: Vec<i32>,
     pub water: Vec<u32>,
+    pub rain: Vec<u8>,
     pub klass: Vec<[u8; 8]>,
     pub amp: Vec<u16>,
     /// Per cell, at its corner (i, j): bit 0, a river runs through it from corner to corner along i = j; bit 1, along the other diagonal.
@@ -1973,6 +1986,7 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
     };
     let mut world = World::new(seed, i64::from(radius_m));
     let mut prev: Option<(Grid, State)> = None;
+    let mut rain = Vec::new();
     for l in 0..=levels {
         let n = n_top >> (levels - l);
         // Small levels on one thread: starting threads costs more than their work. The result does not depend on the count.
@@ -1997,6 +2011,11 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
             prev.as_ref().map(|(g, st)| (g, st))
         };
         shores(&mut g, &world, &mut cause, &cont, from, warped, threads);
+        if l == levels {
+            // The state compacts causes to land cells. Keep the final grid's
+            // rain here, while it still covers the sea.
+            rain = rain_tiles(&g, &cause, threads);
+        }
         let feet = (l == 1).then(|| feet_of(&g, &cause));
         // The sea's depth by the crust field, in m; the rest of the field is not kept.
         let depth: Vec<u32> = (0..g.kind.len())
@@ -2392,10 +2411,38 @@ pub(super) fn build(seed: u64, id: u8, radius_m: u32, n_top: usize, workers: usi
         w: g.w,
         h,
         water,
+        rain,
         klass: kl,
         amp,
         cut,
     }
+}
+
+fn rain_tiles(g: &Grid, cause: &[Cause], threads: usize) -> Vec<u8> {
+    let side = g.n / RAIN_TILE;
+    let tile = RAIN_TILE as i64;
+    let divisor = (RAIN_TILE * RAIN_TILE) as u32 * UNITS_PER_RAIN_STEP;
+    super::parallel(
+        g.faces * side,
+        threads,
+        || (),
+        |(), row| {
+            let (face, y) = (row / side, (row % side) as i64 * tile);
+            (0..g.n as i64)
+                .step_by(RAIN_TILE)
+                .map(|x| {
+                    let mut sum = 0u32;
+                    for j in y..y + tile {
+                        for i in x..x + tile {
+                            sum += u32::from(cause[g.id(face, i, j) as usize].rain);
+                        }
+                    }
+                    ((sum + divisor / 2) / divisor).min(u8::MAX.into()) as u8
+                })
+                .collect::<Vec<_>>()
+        },
+    )
+    .concat()
 }
 
 #[cfg(test)]
@@ -2407,12 +2454,36 @@ mod tests {
     const TEXELS: usize = 16;
 
     #[test]
+    fn bathymetry_does_not_obstruct_wind() {
+        assert_eq!(wind_height(-2000 * HU as i32), wind_height(0));
+        assert_eq!(wind_height(500 * HU as i32), 500);
+    }
+
+    #[test]
+    fn rain_tiles_include_the_sea_before_causes_are_compacted() {
+        let mut grid = Grid::new(RAIN_TILE, i64::from(CORPUS_RADIUS_M));
+        let mut causes = vec![
+            Cause {
+                rain: 256,
+                ..Cause::default()
+            };
+            grid.kind.len()
+        ];
+        let sea = grid.id(0, 1, 1) as usize;
+        grid.kind[sea] = 2;
+        causes[sea].rain = 512;
+        let rain = rain_tiles(&grid, &causes, 1);
+        assert_eq!(rain, [68, 64, 64, 64, 64, 64]);
+    }
+
+    #[test]
     fn one_and_three_threads() {
         let a = build(CORPUS_SEED, 0, CORPUS_RADIUS_M, TEXELS, 1);
         let b = build(CORPUS_SEED, 0, CORPUS_RADIUS_M, TEXELS, 3);
         assert!(
             a.h == b.h
                 && a.water == b.water
+                && a.rain == b.rain
                 && a.klass == b.klass
                 && a.amp == b.amp
                 && a.cut == b.cut

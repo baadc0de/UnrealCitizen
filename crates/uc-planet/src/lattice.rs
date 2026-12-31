@@ -82,21 +82,26 @@ impl PatchFrame {
         let i = i64::from((self.0 >> 9) & 511);
         let j = i64::from(self.0 & 511);
         let z = direction(face, 2 * i + 1, 2 * j + 1, 1024);
-        let u = (usize::from(face >> 1) + 1) % 3;
-        let t = z[u];
-        let mut e = [0.0; 3];
-        e[u] = 1.0;
-        let x = std::array::from_fn(|axis| e[axis] - t * z[axis]);
-        let length = libm::sqrt(dot(x, x));
-        let x = x.map(|p| p / length);
-        let y = [
-            z[1] * x[2] - z[2] * x[1],
-            z[2] * x[0] - z[0] * x[2],
-            z[0] * x[1] - z[1] * x[0],
-        ];
+        let [x, y, z] = radial_axes(face, z);
         let radius_mm = i64::from(radius_m) * 1000 + (4096 * rung - 6144) * 1000;
         [x, y, z, z.map(|p| p * radius_mm as f64)]
     }
+}
+
+pub(crate) fn radial_axes(face: u8, z: [f64; 3]) -> [[f64; 3]; 3] {
+    let u = (usize::from(face >> 1) + 1) % 3;
+    let t = z[u];
+    let mut e = [0.0; 3];
+    e[u] = 1.0;
+    let x = std::array::from_fn(|axis| e[axis] - t * z[axis]);
+    let length = libm::sqrt(dot(x, x));
+    let x = x.map(|p| p / length);
+    let y = [
+        z[1] * x[2] - z[2] * x[1],
+        z[2] * x[0] - z[0] * x[2],
+        z[0] * x[1] - z[1] * x[0],
+    ];
+    [x, y, z]
 }
 
 pub(crate) fn dot(p: [f64; 3], q: [f64; 3]) -> f64 {

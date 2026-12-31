@@ -1,5 +1,7 @@
 //! Nine views from fixed positions on the seed-1 planet.
 
+#[path = "view/atlas.rs"]
+mod atlas;
 #[path = "view/field.rs"]
 mod field;
 #[path = "view/flat.rs"]
@@ -8,6 +10,8 @@ mod flat;
 mod maths;
 #[path = "view/paint.rs"]
 mod paint;
+#[path = "view/painted.rs"]
+mod painted;
 #[path = "view/perspective.rs"]
 mod perspective;
 #[path = "../src/gen/v1/parallel.rs"]
@@ -32,15 +36,40 @@ const K: u8 = 21;
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: view <library> <picture-directory>";
+    let usage = "usage: view <library> <picture-directory> [--climate|--atlas-only|--paint|--paint-land|--paint-orbit]";
     let library = PathBuf::from(args.next().ok_or(usage)?);
     let folder = PathBuf::from(args.next().ok_or(usage)?);
-    if args.next().is_some() {
+    let flag = args.next();
+    let mode = match flag.as_ref() {
+        Some(flag) => flag.to_str().ok_or(usage)?,
+        None => "",
+    };
+    if args.next().is_some()
+        || !matches!(
+            mode,
+            "" | "--climate" | "--atlas-only" | "--paint" | "--paint-land" | "--paint-orbit"
+        )
+    {
         return Err(usage.into());
     }
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     let planet = Planet::new(1, BODY, Arc::new(Pieces::open(&library)?), threads)?;
     fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    if matches!(mode, "--climate" | "--atlas-only") {
+        atlas::write(&folder, &planet)?;
+    }
+    if mode == "--atlas-only" {
+        return Ok(());
+    }
+    if mode.starts_with("--paint") {
+        return painted::write(
+            &folder,
+            &planet,
+            threads,
+            mode != "--paint-orbit",
+            mode != "--paint-land",
+        );
+    }
 
     // Exact binary64 directions and headings keep the cameras on their marks.
     let [range, coast, valley, flank, approach, stand] = [

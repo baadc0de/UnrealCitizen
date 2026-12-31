@@ -44,6 +44,8 @@ From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; 
 | 6 | Chunk | 16 x 16 cells: triangles and blockers in mm | on demand, cached | derived |
 | 7 | Picture | tile meshes, weights, instances, sky, water | client; disk cache 2 GB | may differ |
 
+The ground reader keeps the mean rain in a separate grid, one byte per four by four texels and 1/16 mm per day per step. The grid adds 1.6 MB at k = 21. Temperature follows latitude and the map height. Upwind samples use the body-frame wind bands in docs/07 §5 and read the ocean surface at sea level.
+
 **One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, four octaves of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
 
 **Face edges.** A face reads its own map and a ring beyond each edge. Each face continues its line into its neighbour and averages both slopes at the edge. Past a corner the ghost texel extrapolates the edge line. A post shifts its place on the sphere and samples the face that holds the shifted point. Both addresses of an edge post therefore produce the same height. The crease that stays is a third greater than the ground's own change beside it [M].

@@ -1,11 +1,12 @@
 # The gates of docs/development/testing.md, each once, one after the other, and a report of them. From the repository root:
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/nightly.ps1 -Here [-Only game-editor,ue]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/nightly.ps1 -Here [-Only viewer-package,viewer-check]
 #       the gates in this checkout as it stands: all, or those named and nothing that they need, so name the build too. Work on nothing here meanwhile.
 #   ... -Register [-At 02:17]     makes a clone beside this checkout, "<name>-nightly", and the task of the Windows Task Scheduler that runs -Night in it, each night
 #   ... -Unregister               takes the task away; the clone stays until somebody deletes it
 #
 # out/nightly/<time>/report.md says how it went, with a log for each gate beside it. The exit code is 1 when a gate failed or did not run.
+# After the gates, -Night can publish a verified viewer as a date-stamped GitHub prerelease. A publication failure also exits 1. -Here runs the checks locally.
 #
 # -Night runs only in that clone, which is the night's alone: it throws away all that is not committed there, brings the clone to origin/main, runs the gates, and writes the
 # report on the card "Nightly gates" of the board "Engine and Tooling", after a failure with a triage at its head (Get-Triage); the exit code is 1 when that could not be written, too. It runs while the user is logged on (the
@@ -14,6 +15,7 @@
 # When main has a version of this file that does not run: repair it, then -Register again.
 [CmdletBinding()]
 param([switch]$Here, [string[]]$Only = @(), [switch]$Night, [switch]$Register, [string]$At = '02:17', [switch]$Unregister, [switch]$Updated, # (-Updated: from -Night alone)
+      [string]$ViewerLockScript, # local proof: build and stage release FFI under the cargo lock first
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -22,6 +24,7 @@ $marker = '.git\nightly-clone' # -Register writes it into the clone
 $own = Test-Path -LiteralPath "$root\$marker"
 $taskName = 'UnrealCitizen nightly gates'
 $board = @('4', '--owner', 'baadc0de')
+$day = Get-Date -Format 'yyyy-MM-dd'
 
 # In the order in which they run. Needs: gates without whose success this one says nothing. Do: PowerShell, run by itself from the repository root with
 # scripts/lib/nightly.ps1 loaded. Hours: after so many the night ends it (2 unless said).
@@ -73,13 +76,17 @@ $gates = @(
     @{ Name = 'gpu-window'; Needs = 'viewer-editor'; Do = "Invoke-Tests gpu-window 'viewer\SCViewer.uproject' 'SCBridge.RenderGpu.FrozenOutputDevice', 'SCBridge.RenderGpu.PathTracerProbe' '-game', '-windowed', '-resx=1280', '-resy=720', '-RenderOffScreen' UnrealEditor.exe" }
     @{ Name = 'gpu-editor'; Needs = 'viewer-editor'; Do = "Invoke-Tests gpu-editor 'viewer\SCViewer.uproject' '^Nvidia.DLSS.', '^SCBridge.Lights.', '^SCBridge.Lights.PlanarLuminance$' '-RenderOffScreen'" }
     @{ Name = 'gpu-route'; Needs = 'viewer-editor'; Do = "Invoke-Route pathtraced-waitpt '-SCLoad=DRAK_Cutlass_Black', '-SCCamera=first' 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'VEHICLE_SPAWN idx=1 \S+ ok=1 ', 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'SCRIPT_DONE '" }
+    @{ Name = 'ue-viewer'; Needs = 'viewer-editor'; Hours = 4; Do = '& scripts/ue_tests.ps1 -Full -Project viewer -NoRebuild' }
     @{ Name = 'game-targets'; Needs = 'build'; Hours = 4; Do = "Build-Target UnrealCitizen 'game\UnrealCitizen.uproject'; Build-Target SCViewer 'viewer\SCViewer.uproject'" }
     @{ Name = 'runtime-mesh'; Needs = 'viewer-editor', 'game-targets'; Do = 'Invoke-RuntimeMeshTests' }
+    @{ Name = 'viewer-package'; Needs = 'viewer-editor', 'game-targets'; Hours = 4; Lock = 'ue'; Do = 'Invoke-ViewerPackage' }
+    @{ Name = 'viewer-check'; Needs = 'viewer-package'; Lock = 'run'; Do = 'Invoke-ViewerCheck' }
     # Not run at all: two cases of DeepRefusals (a placement moved to another environment, a second vehicle that points at another ship's level), which only phase1_clearance could
     # give, where the test cannot pass with -RequireWitness.
     # Last, those whose tests change prepared files or a scenario's definition for a check and put them back: one that is cut off leaves them changed, and no other gate reads them then.
-    @{ Name = 'ue'; Needs = 'build'; Hours = 4; Do = '& scripts/ue_tests.ps1 -Full' }
-    @{ Name = 'game-editor-last'; Needs = 'build'; Do = "Build-Target UnrealCitizenEditor 'game\UnrealCitizen.uproject'" } # (both editors' projects share the plugins: the one that was built last starts)
+    # Restore the debug FFI after Shipping and leave the shared editor plugins built for the game.
+    @{ Name = 'game-editor-last'; Needs = 'build'; Do = 'Invoke-Checked { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build_ffi.ps1 -NoHeaderWrite }; Build-Target UnrealCitizenEditor "game\UnrealCitizen.uproject"' }
+    @{ Name = 'ue-game'; Needs = 'game-editor-last'; Hours = 4; Do = '& scripts/ue_tests.ps1 -Full -Project game -NoRebuild' }
     @{ Name = 'record-only'; Needs = 'prep-golem_showcase', 'prep-c2_hangar', 'prep-phase1_clearance', 'prep-phase1_route', 'game-editor-last'
        Do = '& game/scripts/record_only_startup.ps1 -Scenario golem_showcase, c2_hangar, phase1_clearance, phase1_route' }
     @{ Name = 'deep-golem'; Needs = 'prep-golem_showcase', 'game-editor-last'; Do = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -RequireWitness -Extra '-UCDeepScenario=golem_showcase'" }
@@ -140,10 +147,13 @@ function Invoke-Gate([hashtable]$Gate, [string]$Out) {
     $quote = { "'" + $args[0].Replace("'", "''") + "'" }
     $file = "$Out\$($Gate.Name).ps1"
     $other = if ($own) { 'Remove-Item Env:CARGO_TARGET_DIR, Env:UC_* -ErrorAction SilentlyContinue' }
+    $locked = $Here -and $ViewerLockScript -and $Gate.Lock
     [IO.File]::WriteAllLines($file, [string[]]@("`$ErrorActionPreference = 'Stop'", $other, "`$root = $(& $quote $root); `$engine = $(& $quote $Engine); `$out = $(& $quote $Out); `$env:UE_ENGINE_ROOT = `$engine",
+        "`$day = '$day'; `$prebuiltViewerFfi = `$$locked",
         'Set-Location -LiteralPath $root', '. "$root\scripts\lib\nightly.ps1"', '$global:LASTEXITCODE = 0', $Gate.Do, 'exit $global:LASTEXITCODE'), (New-Object Text.UTF8Encoding $true))
     # (cmd writes the log: Windows PowerShell would make errors of what a program writes to its error stream.)
-    $process = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -PassThru -WindowStyle Hidden -WorkingDirectory $root -ArgumentList "/d /c `"powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$file`" > `"$Out\$($Gate.Name).log`" 2>&1`""
+    $command = if ($locked) { "-File `"$ViewerLockScript`" -Lock $($Gate.Lock) -WaitMin 180 -Command `"& $(& $quote $file)`"" } else { "-File `"$file`"" }
+    $process = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -PassThru -WindowStyle Hidden -WorkingDirectory $root -ArgumentList "/d /c `"powershell.exe -NoProfile -ExecutionPolicy Bypass $command > `"$Out\$($Gate.Name).log`" 2>&1`""
     $null = $process.Handle
     # (By hand a gate has the time it takes: ended, it could leave somebody's files as a test had changed them.)
     $hours = if ($Gate.Hours) { $Gate.Hours } else { 2 }
@@ -176,7 +186,7 @@ function Invoke-Gates([string]$Out, [string[]]$Chosen) {
     }
     [IO.File]::WriteAllLines("$Out\report.md", [string[]]$lines)
     Write-Host "NIGHTLY verdict: $verdict; $Out\report.md"
-    return [pscustomobject]@{ Verdict = $verdict; Good = -not $bad }
+    return [pscustomobject]@{ Verdict = $verdict; Good = -not $bad; Passed = @($results | Where-Object Result -eq 'passed' | ForEach-Object Gate) }
 }
 
 # Builds and editors, also what an earlier night has left running. Waits for them for an hour.
@@ -228,13 +238,16 @@ if ($Register) {
 
 if ([bool]$Here -eq [bool]$Night) { throw 'say what to do: -Here runs the gates in this checkout as it stands, -Register makes the task for each night' }
 if ($Night -and $Only) { throw '-Night runs every gate: -Only goes with -Here' }
+if ($ViewerLockScript) {
+    if (-not $Here) { throw '-ViewerLockScript goes with -Here' }
+    $ViewerLockScript = (Resolve-Path -LiteralPath $ViewerLockScript).Path
+}
 if ($Night -and -not $own) { throw '-Night throws away what is not committed: it runs only in the clone that -Register makes' }
 $chosen = @($Only -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $unknown = @($chosen | Where-Object { $_ -notin $gates.Name })
 if ($unknown) { throw "no gate has the name $($unknown -join ', '). There are: $($gates.Name -join ', ')" }
 $lock = Lock-Checkout $root
 $passed = if (Test-Path -LiteralPath "$nightly\passed") { [IO.File]::ReadAllText("$nightly\passed") } # the commit on which every gate last passed
-$day = Get-Date -Format 'yyyy-MM-dd'
 $out = "$nightly\$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 $exit = 1
 try {
@@ -243,7 +256,7 @@ try {
         $null = Start-Transcript -LiteralPath "$nightly\night.log" -Force
         Wait-ForQuiet
         Get-ChildItem -LiteralPath "$root\.git" -Recurse -Force -File -Filter '*.lock' | Remove-Item -Force # (git's own, of one that was cut off with the computer)
-        $null = Invoke-Git $root 'fetch', '-q', 'origin', 'main'
+        $null = Invoke-Git $root 'fetch', '-q', '--tags', 'origin', 'main'
         $null = Invoke-Git $root 'checkout', '-q', '-f', '--detach', 'origin/main'
         $null = Invoke-Git $root 'submodule', 'update', '-q', '--init', '--force'
         # What stays is what makes the next night faster, and the reports: what was built, the archive cache, and NVIDIA's plugins, which are in no repository.
@@ -260,10 +273,20 @@ try {
         Get-ChildItem -LiteralPath $nightly -Directory | Where-Object Name -match '^\d{8}-\d{6}$' | Sort-Object Name -Descending | Select-Object -Skip 29 | ForEach-Object { [IO.Directory]::Delete("\\?\$($_.FullName)", $true) }
         if (Test-Path -LiteralPath "$root\target") { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\prune_target.ps1" -Apply -Quiet | Out-Host }
         $end = Invoke-Gates $out @()
-        $report = [IO.File]::ReadAllText("$out\report.md")
+        . "$root\scripts\lib\nightly.ps1"
+        $zip = Get-ViewerZip $out $day
+        $release = Invoke-ViewerRelease $end.Passed $day $main $root $out $zip 'gh'
+        Write-Host $release.Line
+        $report = "$($release.Line)`n`n" + [IO.File]::ReadAllText("$out\report.md")
+        [IO.File]::WriteAllText("$out\report.md", $report)
+        if ('viewer-package' -in $end.Passed) {
+            Get-ChildItem -LiteralPath $nightly -Directory | Where-Object { $_.Name -match '^\d{8}-\d{6}$' -and $_.FullName -ne $out } |
+                ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -File -Filter 'SCViewer-nightly-*-win64.zip' } |
+                ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Continue }
+        }
         if ($passed -and $passed -ne $main) { $report += "`n### On main since every gate passed`n`n$((Invoke-Git $root 'log', '-50', '--format=- %h %s', "$passed..$main") -join "`n")`n" }
         if ($end.Good) { [IO.File]::WriteAllText("$nightly\passed", $main) } else { $report = "$(Get-Triage $out $passed)`n`n---`n$report" }
-        $exit = [int](-not ((Set-Card "Nightly gates: $($end.Verdict) on $day ($($main.Substring(0, 8)))" $report) -and $end.Good))
+        $exit = [int](-not ((Set-Card "Nightly gates: $($end.Verdict) on $day ($($main.Substring(0, 8)))" $report) -and $end.Good -and -not $release.Failed))
     }
 }
 catch {
